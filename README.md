@@ -34,7 +34,17 @@ in exactly the order they read it.
 ```sh
 cargo test                    # default members: no CUDA, no Lance
 cargo build -p forebay-cuda   # needs the CUDA toolkit
-pip install -e ./python       # builds the extension with maturin
+pip install -e ./python       # builds the extension with maturin (no CUDA)
+MATURIN_PEP517_ARGS="--features cuda" pip install -e ./python   # with NVDEC + DLPack (needs CUDA toolkit)
+FOREBAY_GPU_TESTS=1 cargo test -p forebay-cuda --release          # GPU tests (need ffmpeg with NVENC/NVDEC)
+FOREBAY_GPU_TESTS=1 pytest python/tests
+```
+
+```python
+import torch, forebay._forebay as fb
+dec = fb.VideoDecoder("h264", output="rgb_planar", size=(224, 224))
+frames = dec.feed(annexb_bytes) + dec.finish()
+x = torch.from_dlpack(frames[0])      # zero-copy uint8 CUDA tensor, shape (3, 224, 224)
 ```
 
 ## License

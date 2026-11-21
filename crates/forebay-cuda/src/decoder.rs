@@ -3,10 +3,14 @@
 //! Bytes go into the NVDEC parser (`cuvidParseVideoData`), which calls back synchronously on the
 //! feeding thread: `sequence` (create/reconfigure the decoder), `decode` (submit a picture) and
 //! `display` (a picture is ready in output order). On display we map the decoded surface and copy it
-//! into a tightly packed NV12 device buffer owned by forebay, then unmap.
+//! straight into a forebay-owned device buffer (packed NV12, or RGB via a fused convert+resize
+//! kernel that reads the mapped surface directly, so each output pixel is written once), then unmap.
+use crate::color::{ColorParams, Matrix};
 use crate::nvcuvid::{self, Api};
 use crate::sys;
-use cudarc::driver::{CudaContext, CudaSlice, CudaStream, DevicePtrMut};
+use cudarc::driver::{
+    CudaContext, CudaFunction, CudaSlice, CudaStream, DevicePtrMut, LaunchConfig, PushKernelArg,
+};
 use std::collections::VecDeque;
 use std::ffi::{c_int, c_void};
 use std::sync::Arc;
@@ -52,14 +56,48 @@ fn check(call: &'static str, r: sys::CUresult) -> Result<(), DecodeError> {
     }
 }
 
-/// A decoded frame: tightly packed NV12 (luma `height` rows of `width`, then interleaved chroma
-/// `height / 2` rows of `width`), resident on the device.
+/// Pixel layout of a [`Frame`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameFormat {
+    /// Packed NV12: `height` rows of `width` luma, then `height / 2` rows of `width` interleaved UV.
+    Nv12,
+    /// RGB uint8, interleaved (HWC).
+    RgbInterleaved,
+    /// RGB uint8, planar (CHW).
+    RgbPlanar,
+}
+
+/// Requested decoder output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Output {
+    Nv12,
+    /// RGB uint8, optionally resized to `size` (width, height), interleaved or planar.
+    Rgb {
+        size: Option<(u32, u32)>,
+        planar: bool,
+    },
+}
+
+/// A decoded frame resident on the device.
 pub struct Frame {
     pub data: CudaSlice<u8>,
+    pub format: FrameFormat,
     pub width: u32,
     pub height: u32,
     /// Timestamp passed in with the packet that produced this picture (`None` if not given).
     pub pts: Option<i64>,
+    /// Recorded on the decoder's stream after the frame was written; consumers on other streams
+    /// must wait on it before reading `data`.
+    pub ready: cudarc::driver::CudaEvent,
+}
+
+impl Frame {
+    /// Raw device pointer of the frame data (valid while the frame is alive).
+    pub fn device_ptr(&self, stream: &CudaStream) -> u64 {
+        use cudarc::driver::DevicePtr;
+        let (p, _sync) = self.data.device_ptr(stream);
+        p
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -68,6 +106,11 @@ pub struct DecoderConfig {
     pub max_display_delay: u32,
     /// Extra decode surfaces on top of the stream's minimum.
     pub extra_surfaces: u32,
+    pub output: Output,
+    /// Override the stream's colour matrix (default: from the bitstream; unspecified -> BT.601).
+    pub matrix: Option<Matrix>,
+    /// Override the stream's range flag (default: from the bitstream).
+    pub full_range: Option<bool>,
 }
 
 impl Default for DecoderConfig {
@@ -76,6 +119,9 @@ impl Default for DecoderConfig {
         Self {
             max_display_delay: 4,
             extra_surfaces: 4,
+            output: Output::Nv12,
+            matrix: None,
+            full_range: None,
         }
     }
 }
@@ -99,6 +145,10 @@ struct Inner {
     width: u32,
     height: u32,
     surface_height: u32,
+    out_w: u32,
+    out_h: u32,
+    color: ColorParams,
+    kernel: Option<CudaFunction>,
     out: VecDeque<Frame>,
     pool: Vec<CudaSlice<u8>>,
     error: Option<String>,
@@ -132,7 +182,7 @@ impl Decoder {
         })?;
         let mut inner = Box::new(Inner {
             api,
-            ctx,
+            ctx: ctx.clone(),
             stream,
             lock,
             decoder: std::ptr::null_mut(),
@@ -140,6 +190,13 @@ impl Decoder {
             width: 0,
             height: 0,
             surface_height: 0,
+            out_w: 0,
+            out_h: 0,
+            color: ColorParams::new(Matrix::Bt601, false),
+            kernel: match cfg.output {
+                Output::Nv12 => None,
+                Output::Rgb { .. } => Some(crate::kernels::nv12_to_rgb(&ctx)?),
+            },
             out: VecDeque::new(),
             pool: Vec::new(),
             error: None,
@@ -205,7 +262,7 @@ impl Decoder {
 
     /// Return a frame's buffer to the pool for reuse.
     pub fn recycle(&mut self, frame: Frame) {
-        if frame.width == self.inner.width && frame.height == self.inner.height {
+        if frame.width == self.inner.out_w && frame.height == self.inner.out_h {
             self.inner.pool.push(frame.data);
         }
     }
@@ -345,6 +402,20 @@ impl Inner {
         self.width = w;
         self.height = h;
         self.surface_height = h;
+        (self.out_w, self.out_h) = match self.cfg.output {
+            Output::Rgb { size: Some(sz), .. } => sz,
+            _ => (w, h),
+        };
+        let vsd = &fmt.video_signal_description;
+        let matrix = self
+            .cfg
+            .matrix
+            .unwrap_or(Matrix::from_h273(vsd.matrix_coefficients));
+        let full = self
+            .cfg
+            .full_range
+            .unwrap_or(vsd.video_full_range_flag() != 0);
+        self.color = ColorParams::new(matrix, full);
         Ok(surfaces)
     }
 
@@ -371,14 +442,47 @@ impl Inner {
             return Err(format!("cuvidMapVideoFrame failed: {}", r.0));
         }
         let (w, h) = (self.width as usize, self.height as usize);
+        let (ow, oh) = (self.out_w as usize, self.out_h as usize);
+        let (len, format) = match self.cfg.output {
+            Output::Nv12 => (w * h * 3 / 2, FrameFormat::Nv12),
+            Output::Rgb { planar, .. } => (
+                ow * oh * 3,
+                if planar {
+                    FrameFormat::RgbPlanar
+                } else {
+                    FrameFormat::RgbInterleaved
+                },
+            ),
+        };
         let mut dst = match self.pool.pop() {
             Some(b) => b,
-            // SAFETY: every byte is written by the two copies below before the frame is handed out.
-            None => unsafe { self.stream.alloc::<u8>(w * h * 3 / 2) }.map_err(|e| e.to_string())?,
+            // SAFETY: every byte is written by the copies / kernel below before the frame is handed out.
+            None => unsafe { self.stream.alloc::<u8>(len) }.map_err(|e| e.to_string())?,
         };
-        let copy_result = {
+        let chroma_src = src + pitch as u64 * self.surface_height.next_multiple_of(2) as u64;
+        let copy_result = if let Some(kernel) = &self.kernel {
+            let planar = matches!(self.cfg.output, Output::Rgb { planar: true, .. }) as i32;
+            let (pitch, sw, sh, dw, dh) = (pitch as i32, w as i32, h as i32, ow as i32, oh as i32);
+            let cfg = LaunchConfig {
+                grid_dim: ((ow as u32).div_ceil(32), (oh as u32).div_ceil(8), 1),
+                block_dim: (32, 8, 1),
+                shared_mem_bytes: 0,
+            };
+            let mut b = self.stream.launch_builder(kernel);
+            b.arg(&src)
+                .arg(&chroma_src)
+                .arg(&pitch)
+                .arg(&sw)
+                .arg(&sh)
+                .arg(&mut dst);
+            b.arg(&dw).arg(&dh).arg(&planar).arg(&self.color);
+            // SAFETY: argument list matches the kernel signature; src/chroma point into the mapped
+            // surface (pitch x surface height x 1.5), dst holds ow * oh * 3 bytes.
+            unsafe { b.launch(cfg) }
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        } else {
             let (dptr, _guard) = dst.device_ptr_mut(&self.stream);
-            let chroma_src = src + pitch as u64 * self.surface_height.next_multiple_of(2) as u64;
             let planes = [(src, dptr, h), (chroma_src, dptr + (w * h) as u64, h / 2)];
             let mut res = Ok(());
             for (s, d, rows) in planes {
@@ -421,11 +525,14 @@ impl Inner {
             return Err(format!("cuvidUnmapVideoFrame failed: {}", r.0));
         }
         self.stats.frames_output += 1;
+        let ready = self.stream.record_event(None).map_err(|e| e.to_string())?;
         self.out.push_back(Frame {
             data: dst,
-            width: self.width,
-            height: self.height,
+            format,
+            width: self.out_w,
+            height: self.out_h,
             pts: Some(disp.timestamp),
+            ready,
         });
         Ok(())
     }

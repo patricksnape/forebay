@@ -1,0 +1,52 @@
+// NV12 (pitched, as mapped from NVDEC) -> RGB uint8, with optional bilinear resize.
+// One thread per output pixel. Sampling uses pixel centres (align_corners = false).
+// Chroma is sampled bilinearly at its own (half) resolution with the same convention.
+
+struct ColorParams {
+    float y_off, y_scale;      // Y' = (Y - y_off) * y_scale
+    float c_scale;             // C' = (C - 128) * c_scale
+    float r_cr, g_cb, g_cr, b_cb;
+};
+
+__device__ __forceinline__ float sample(const unsigned char* p, int pitch, int w, int h, int stride, int comp,
+                                        float x, float y) {
+    x = fminf(fmaxf(x, 0.f), (float)(w - 1));
+    y = fminf(fmaxf(y, 0.f), (float)(h - 1));
+    int x0 = (int)x, y0 = (int)y;
+    int x1 = min(x0 + 1, w - 1), y1 = min(y0 + 1, h - 1);
+    float fx = x - x0, fy = y - y0;
+    float a = p[y0 * pitch + x0 * stride + comp], b = p[y0 * pitch + x1 * stride + comp];
+    float c = p[y1 * pitch + x0 * stride + comp], d = p[y1 * pitch + x1 * stride + comp];
+    return (a * (1.f - fx) + b * fx) * (1.f - fy) + (c * (1.f - fx) + d * fx) * fy;
+}
+
+__device__ __forceinline__ unsigned char clamp_u8(float v) {
+    return (unsigned char)fminf(fmaxf(rintf(v), 0.f), 255.f);
+}
+
+extern "C" __global__ void nv12_to_rgb(const unsigned char* luma, const unsigned char* chroma, int pitch,
+                                       int sw, int sh, unsigned char* out, int dw, int dh, int planar,
+                                       ColorParams cp) {
+    int dx = blockIdx.x * blockDim.x + threadIdx.x;
+    int dy = blockIdx.y * blockDim.y + threadIdx.y;
+    if (dx >= dw || dy >= dh) return;
+    float sx = (dx + 0.5f) * (float)sw / (float)dw - 0.5f;
+    float sy = (dy + 0.5f) * (float)sh / (float)dh - 0.5f;
+    float Y = (sw == dw && sh == dh) ? (float)luma[dy * pitch + dx] : sample(luma, pitch, sw, sh, 1, 0, sx, sy);
+    int cw = (sw + 1) / 2, ch = (sh + 1) / 2;
+    float cx = (sx + 0.5f) * 0.5f - 0.5f, cy = (sy + 0.5f) * 0.5f - 0.5f;
+    float U = sample(chroma, pitch, cw, ch, 2, 0, cx, cy);
+    float V = sample(chroma, pitch, cw, ch, 2, 1, cx, cy);
+    float y = (Y - cp.y_off) * cp.y_scale;
+    float u = (U - 128.f) * cp.c_scale, v = (V - 128.f) * cp.c_scale;
+    unsigned char r = clamp_u8(y + cp.r_cr * v);
+    unsigned char g = clamp_u8(y + cp.g_cb * u + cp.g_cr * v);
+    unsigned char b = clamp_u8(y + cp.b_cb * u);
+    size_t i = (size_t)dy * dw + dx;
+    if (planar) {
+        size_t plane = (size_t)dw * dh;
+        out[i] = r; out[plane + i] = g; out[2 * plane + i] = b;
+    } else {
+        out[3 * i] = r; out[3 * i + 1] = g; out[3 * i + 2] = b;
+    }
+}

@@ -88,6 +88,8 @@ version = "0.0.1"
 name = "forebay-python"
 version = "0.0.1"
 dependencies = [
+ "cudarc",
+ "forebay-cuda",
  "pyo3",
 ]
 

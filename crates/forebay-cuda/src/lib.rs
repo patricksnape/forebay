@@ -2,9 +2,15 @@
 //!
 //! `libnvcuvid` is loaded at runtime from the NVIDIA driver; the interface headers are vendored from
 //! FFmpeg's nv-codec-headers (MIT).
+pub mod color;
 pub mod decoder;
+pub mod dlpack;
+pub mod kernels;
 pub mod nvcuvid;
 #[allow(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 pub mod sys;
 
-pub use decoder::{Codec, DecodeError, Decoder, DecoderConfig, DecoderStats, Frame};
+pub use color::{ColorParams, Matrix};
+pub use decoder::{
+    Codec, DecodeError, Decoder, DecoderConfig, DecoderStats, Frame, FrameFormat, Output,
+};
