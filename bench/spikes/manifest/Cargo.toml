@@ -1,0 +1,20 @@
+[package]
+name = "manifest"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+lance = "=14.0.3"
+lance-core = "=14.0.3"
+lance-table = "=14.0.3"
+arrow = { version = "58", features = ["ipc"] }
+object_store = { version = "0.14.2", features = ["aws"] }
+tokio = { version = "1", features = ["full"] }
+futures = "0.3"
+clap = { version = "4", features = ["derive"] }
+rand = "0.9"
+anyhow = "1"
+
+[profile.release]
+debug = 1
+codegen-units = 16

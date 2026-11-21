@@ -1,0 +1,13 @@
+[package]
+name = "forebay-index"
+description = "Ingest-time video/audio packet index: GOPs, packet offsets, A/V timing corrections."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

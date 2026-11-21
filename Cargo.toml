@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+exclude = ["bench/spikes"]
+members = [
+    "crates/forebay-core",
+    "crates/forebay-io",
+    "crates/forebay-plan",
+    "crates/forebay-manifest",
+    "crates/forebay-index",
+    "crates/forebay-cuda",
+    "crates/forebay-audio",
+    "crates/forebay-lance",
+    "python",
+]
+# Heavy crates (lance, CUDA, python) are excluded from the default build/test set.
+default-members = [
+    "crates/forebay-core",
+    "crates/forebay-io",
+    "crates/forebay-plan",
+    "crates/forebay-manifest",
+    "crates/forebay-index",
+    "crates/forebay-audio",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/patricksnape/forebay"
+rust-version = "1.90"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
+[profile.release]
+debug = 1

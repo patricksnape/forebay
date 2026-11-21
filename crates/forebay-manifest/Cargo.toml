@@ -1,0 +1,13 @@
+[package]
+name = "forebay-manifest"
+description = "Compact, mmap-able manifest of per-sample byte ranges and planner metadata."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

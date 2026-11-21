@@ -1,0 +1,20 @@
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[project]
+name = "forebay"
+description = "Fast, framework-agnostic multimodal data loading for GPU training."
+requires-python = ">=3.12"
+license = "Apache-2.0"
+readme = "../README.md"
+dynamic = ["version"]
+classifiers = ["Programming Language :: Rust", "Programming Language :: Python :: Implementation :: CPython"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.maturin]
+module-name = "forebay._forebay"
+python-source = "."
+features = []
