@@ -52,6 +52,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut refs: HashMap<u64, (Vec<i64>, Vec<String>)> = HashMap::new();
     let (mut t_idx, mut t_media, mut t_dec, mut bytes, mut frames, mut checked, mut bad) =
         (0f64, 0f64, 0f64, 0u64, 0usize, 0usize, 0usize);
+    let (mut t_audio, mut audio_frames) = (0f64, 0usize);
     let t_all = Instant::now();
     for _ in 0..n {
         let row = (rng() * m.len() as f64) as u64;
@@ -95,6 +96,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 e.insert(Decoder::new(ctx.clone(), codec, DecoderConfig::default())?)
             }
         };
+        // Audio first: it reads the fetched bytes before video packets are rewritten in place.
+        let ta = Instant::now();
+        for cut in &plan.audio {
+            let track = &ix.audio[cut.track];
+            if forebay_audio::supported(&track.codec) {
+                let mut ad = forebay_audio::TrackDecoder::new(track)?;
+                let au = ad.decode_cut(track, cut, &buf)?;
+                audio_frames += au.frames();
+            }
+        }
+        t_audio += ta.elapsed().as_secs_f64();
         let kept = forebay_cuda::clip::decode_clip(dec, v, &plan, &mut buf)?;
         t_dec += t.elapsed().as_secs_f64();
         frames += kept.len();
@@ -151,11 +163,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let dt = t_all.elapsed().as_secs_f64();
     println!(
-        "{n} clips of {clip}s: {:.1} ms/clip = index GET {:.1} + media GET {:.1} + decode {:.1}; {:.0} KiB/clip; {frames} frames{}",
+        "{n} clips of {clip}s: {:.1} ms/clip = index GET {:.1} + media GET {:.1} + decode {:.1} (of which audio CPU {:.2}); {:.0} KiB/clip; {frames} frames, {audio_frames} audio samples{}",
         dt * 1e3 / n as f64,
         t_idx * 1e3 / n as f64,
         t_media * 1e3 / n as f64,
         t_dec * 1e3 / n as f64,
+        t_audio * 1e3 / n as f64,
         bytes as f64 / n as f64 / 1024.0,
         if verify_dir.is_some() {
             format!("; verified {checked} frames vs ffmpeg: {bad} mismatches")

@@ -18,6 +18,7 @@ forebay-index = { path = "../forebay-index" }
 
 [dev-dependencies]
 forebay-manifest = { path = "../forebay-manifest" }
+forebay-audio = { path = "../forebay-audio" }
 object_store = { version = "0.14.2", features = ["aws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 arrow = "58"

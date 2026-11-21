@@ -46,6 +46,42 @@ pub struct Packets {
     pub discard: Vec<bool>,
     /// Samples to drop from the start of this packet's decoded output (audio priming).
     pub skip_start: Vec<u32>,
+    /// Audio only: sample index (at the track's sample rate) of this packet's first decoded sample.
+    /// Exact even when container timestamps are coarser than a sample (e.g. Matroska's 1 ms);
+    /// filled by `forebay_audio::refine_timeline`. Empty = derive from `pts`.
+    #[serde(default)]
+    pub sample_start: Vec<i64>,
+}
+
+impl AudioTrack {
+    /// Whether container timestamps already resolve individual samples.
+    pub fn sample_exact_timestamps(&self) -> bool {
+        let tb = self.time_base;
+        tb.num == 1 && tb.den > 0 && tb.den % self.sample_rate.max(1) as i64 == 0
+    }
+
+    /// Sample index of packet `i`'s first decoded sample.
+    pub fn sample_start(&self, i: usize) -> i64 {
+        match self.packets.sample_start.get(i) {
+            Some(&s) => s,
+            None => {
+                let tb = self.time_base;
+                (self.packets.pts[i] as f64 * self.sample_rate as f64 * tb.num as f64
+                    / tb.den as f64)
+                    .round() as i64
+            }
+        }
+    }
+
+    /// Number of samples packet `i` decodes to.
+    pub fn sample_len(&self, i: usize) -> i64 {
+        if i + 1 < self.packets.sample_start.len() {
+            return self.packets.sample_start[i + 1] - self.packets.sample_start[i];
+        }
+        let tb = self.time_base;
+        (self.packets.duration[i] as f64 * self.sample_rate as f64 * tb.num as f64 / tb.den as f64)
+            .round() as i64
+    }
 }
 
 impl Packets {
@@ -96,6 +132,9 @@ pub struct AudioTrack {
     pub extradata: Vec<u8>,
     /// Encoder delay declared by the stream (informational; per-packet `skip_start` is authoritative).
     pub initial_padding: u32,
+    /// Presentation start of the track in seconds (first sample after priming), as the demuxer reports it.
+    #[serde(default)]
+    pub start_time_s: f64,
     pub packets: Packets,
 }
 
@@ -169,15 +208,13 @@ pub fn plan_clip(ix: &MediaIndex, t0: f64, t1: f64) -> Result<ClipPlan, PlanErro
     let mut hi = p.end(last);
     for (ti, a) in ix.audio.iter().enumerate() {
         let ap = &a.packets;
-        let tb = a.time_base;
-        // Packets whose [pts, pts + duration) overlaps the window (priming packets come along).
+        let sr = a.sample_rate as f64;
+        let (s0, s1) = ((t0 * sr).round() as i64, (t1 * sr).round() as i64);
+        // Packets whose samples overlap [s0, s1) (priming packets come along).
         let mut idx: Vec<usize> = (0..ap.len())
             .filter(|&i| {
-                let (s, e) = (
-                    tb.seconds(ap.pts[i]),
-                    tb.seconds(ap.pts[i] + ap.duration[i]),
-                );
-                e > t0 && s < t1
+                let st = a.sample_start(i);
+                st + a.sample_len(i) > s0 && st < s1
             })
             .collect();
         if idx.is_empty() {
@@ -188,13 +225,10 @@ pub fn plan_clip(ix: &MediaIndex, t0: f64, t1: f64) -> Result<ClipPlan, PlanErro
         if idx[0] > 0 {
             idx.insert(0, idx[0] - 1);
         }
-        let samples_per_tb = a.sample_rate as f64 * tb.num as f64 / tb.den as f64;
-        let first_pts = ap.pts[idx[0]];
-        // Decoded output starts at first_pts (after the packet's own skip_start is applied).
-        let out_start = first_pts as f64 * samples_per_tb + ap.skip_start[idx[0]] as f64;
-        let want_start = t0 * a.sample_rate as f64;
-        let drop = (want_start - out_start).round().max(0.0) as u64;
-        let len = ((t1 - t0) * a.sample_rate as f64).round() as u64;
+        // Decoded output starts at the first packet's first sample, after its own skip_start.
+        let out_start = a.sample_start(idx[0]) + ap.skip_start[idx[0]] as i64;
+        let drop = (s0 - out_start).max(0) as u64;
+        let len = (s1 - s0) as u64;
         for &i in &idx {
             lo = lo.min(ap.pos[i]);
             hi = hi.max(ap.end(i));
@@ -234,6 +268,7 @@ mod tests {
             key: key.to_vec(),
             discard: vec![false; n],
             skip_start: vec![0; n],
+            sample_start: vec![],
         };
         MediaIndex {
             format: "test".into(),
@@ -293,6 +328,7 @@ mod tests {
             time_base: TimeBase { num: 1, den: 48000 },
             extradata: vec![0x11, 0x90],
             initial_padding: 1024,
+            start_time_s: 0.0,
             packets: Packets {
                 pts: vec![-1024, 0, 1024],
                 dts: vec![-1024, 0, 1024],
@@ -302,6 +338,7 @@ mod tests {
                 key: vec![true; 3],
                 discard: vec![true, false, false],
                 skip_start: vec![1024, 0, 0],
+                sample_start: vec![-1024, 0, 1024],
             },
         });
         let b = ix.to_bytes();

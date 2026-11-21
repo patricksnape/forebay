@@ -165,6 +165,7 @@ pub fn ingest_with(path: impl AsRef<Path>, opts: IngestOptions) -> Result<MediaI
                     time_base: time_base(st)?,
                     extradata: extradata(st),
                     initial_padding: num(st, "initial_padding").unwrap_or(0),
+                    start_time_s: num(st, "start_time").unwrap_or(0.0),
                     packets: Packets::default(),
                 });
             }

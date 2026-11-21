@@ -4,6 +4,10 @@
 
 Each row keeps the original container bytes verbatim (packed blob, never one object per file) plus
 forebay's compact binary media index (blob) and planner metadata columns.
+
+Audio codecs forebay cannot decode (e.g. AC-3) are kept as-is and flagged (`audio_decodable`), or with
+`--transcode-audio flac|aac` the file is remuxed with the video stream copied untouched and only the
+audio re-encoded (needs ffmpeg).
 """
 
 from __future__ import annotations
@@ -11,6 +15,9 @@ from __future__ import annotations
 import argparse
 import concurrent.futures as cf
 import os
+import shutil
+import subprocess
+import tempfile
 
 import pyarrow as pa
 
@@ -38,14 +45,37 @@ def schema():
         pa.field("audio_codec", pa.string()),
         pa.field("audio_rate", pa.int32()),
         pa.field("audio_channels", pa.int32()),
+        pa.field("audio_decodable", pa.bool_()),
+        pa.field("audio_transcoded", pa.bool_()),
     ])
+
+
+TRANSCODE = None  # set from --transcode-audio
+
+
+def _transcode_audio(path, codec):
+    """Remux `path` with video copied and audio re-encoded to `codec`; returns the new file path."""
+    tmp = tempfile.NamedTemporaryFile(suffix=os.path.splitext(path)[1], delete=False)
+    tmp.close()
+    enc = {"flac": ["-c:a", "flac"], "aac": ["-c:a", "aac", "-b:a", "192k"]}[codec]
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", path, "-map", "0:v:0", "-map", "0:a?",
+                    "-c:v", "copy", *enc, tmp.name], check=True)
+    return tmp.name
 
 
 def _row(i_path):
     i, path = i_path
     index, s = fb.ingest(path)
-    with open(path, "rb") as f:
+    src, transcoded = path, False
+    if TRANSCODE and s.get("audio_codec") and not s.get("audio_decodable"):
+        src = _transcode_audio(path, TRANSCODE)
+        index, s = fb.ingest(src)
+        transcoded = True
+    with open(src, "rb") as f:
         media = f.read()
+    if transcoded:
+        os.unlink(src)
+    s["audio_transcoded"] = transcoded
     return i, path, media, index, s
 
 
@@ -82,6 +112,8 @@ def _batch(rows, sch, blob_array):
         pa.array(get("audio_codec")),
         pa.array(get("audio_rate"), pa.int32()),
         pa.array(get("audio_channels"), pa.int32()),
+        pa.array(get("audio_decodable"), pa.bool_()),
+        pa.array([r[4]["audio_transcoded"] for r in rows], pa.bool_()),
     ], schema=sch)
 
 
@@ -93,7 +125,13 @@ def main(argv=None):
     ap.add_argument("files", nargs="+")
     ap.add_argument("--storage-option", action="append", default=[], metavar="K=V")
     ap.add_argument("--rows-per-file", type=int, default=None, help="rows per Lance fragment")
+    ap.add_argument("--transcode-audio", choices=["flac", "aac"], default=None,
+                    help="re-encode audio forebay cannot decode (video is copied untouched)")
     a = ap.parse_args(argv)
+    global TRANSCODE
+    TRANSCODE = a.transcode_audio
+    if TRANSCODE and shutil.which("ffmpeg") is None:
+        ap.error("--transcode-audio needs ffmpeg")
     so = dict(kv.split("=", 1) for kv in a.storage_option)
     sch = schema()
     reader = pa.RecordBatchReader.from_batches(sch, batches(a.files))

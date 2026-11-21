@@ -6,7 +6,7 @@
 use crate::{AudioTrack, MediaIndex, Packets, TimeBase, VideoCodec, VideoTrack};
 
 const MAGIC: &[u8; 4] = b"FBIX";
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum CodecError {
@@ -127,6 +127,8 @@ fn put_packets(w: &mut W, p: &Packets) {
         w.u(i as u64);
         w.u(s as u64);
     }
+    w.u(p.sample_start.len() as u64);
+    w.deltas(&p.sample_start);
 }
 
 fn get_packets(r: &mut R) -> Result<Packets, CodecError> {
@@ -148,6 +150,11 @@ fn get_packets(r: &mut R) -> Result<Packets, CodecError> {
         let i = r.u()? as usize;
         *skip_start.get_mut(i).ok_or(CodecError::Corrupt)? = r.u()? as u32;
     }
+    let ns = r.u()? as usize;
+    if ns != 0 && ns != n {
+        return Err(CodecError::Corrupt);
+    }
+    let sample_start = r.deltas(ns)?;
     Ok(Packets {
         pts,
         dts,
@@ -157,6 +164,7 @@ fn get_packets(r: &mut R) -> Result<Packets, CodecError> {
         key,
         discard,
         skip_start,
+        sample_start,
     })
 }
 
@@ -203,6 +211,7 @@ impl MediaIndex {
             put_tb(&mut w, a.time_base);
             w.bytes(&a.extradata);
             w.u(a.initial_padding as u64);
+            w.f64(a.start_time_s);
             put_packets(&mut w, &a.packets);
         }
         w.0
@@ -252,6 +261,7 @@ impl MediaIndex {
                 time_base: get_tb(&mut r)?,
                 extradata: r.bytes()?,
                 initial_padding: r.u()? as u32,
+                start_time_s: r.f64()?,
                 packets: get_packets(&mut r)?,
             });
         }
