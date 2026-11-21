@@ -1,1 +1,383 @@
-//! Compact, mmap-able manifest of per-sample byte ranges and planner metadata.
+//! forebay manifest: per-sample byte ranges (one triple per blob column) plus planner metadata.
+//!
+//! On disk a manifest is a directory:
+//! - `rows.arrow`: Arrow IPC file, one row per sample, written batch by batch. For every blob column
+//!   `b` it has `b.object` (u32 index into the object table), `b.offset` (u64) and `b.len` (u32),
+//!   followed by any carried scalar/list columns.
+//! - `objects.arrow`: object table (`path`: utf8), relative to the object store root.
+//! - `fragments.arrow`: (`fragment_id`, `first_row`, `rows`) so Lance row addresses can be derived
+//!   without storing them per row.
+//! - `meta.json`: [`Meta`].
+//!
+//! [`Manifest::open`] memory-maps `rows.arrow` and decodes it zero-copy, so every rank on a node
+//! shares one copy through the page cache.
+use arrow::array::{Array, ArrayRef, AsArray, RecordBatch, StringArray, UInt32Array, UInt64Array};
+use arrow::buffer::Buffer;
+use arrow::datatypes::{DataType, Field, Schema, SchemaRef, UInt32Type, UInt64Type};
+use arrow::ipc::convert::fb_to_schema;
+use arrow::ipc::reader::{FileDecoder, read_footer_length};
+use arrow::ipc::root_as_footer;
+use arrow::ipc::writer::FileWriter;
+use serde::{Deserialize, Serialize};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub const FORMAT_VERSION: u32 = 1;
+pub const ROWS: &str = "rows.arrow";
+pub const OBJECTS: &str = "objects.arrow";
+pub const FRAGMENTS: &str = "fragments.arrow";
+pub const META: &str = "meta.json";
+
+#[derive(Debug, thiserror::Error)]
+pub enum ManifestError {
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("arrow: {0}")]
+    Arrow(#[from] arrow::error::ArrowError),
+    #[error("meta.json: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("unsupported manifest format version {0}")]
+    Version(u32),
+    #[error("{0}")]
+    Invalid(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Meta {
+    pub format_version: u32,
+    pub dataset_uri: String,
+    pub dataset_version: u64,
+    pub blob_columns: Vec<String>,
+    pub scalar_columns: Vec<String>,
+    pub rows: u64,
+    pub builder: String,
+}
+
+/// Arrow fields holding the location of blob column `blob`.
+pub fn location_fields(blob: &str) -> [Field; 3] {
+    [
+        Field::new(format!("{blob}.object"), DataType::UInt32, false),
+        Field::new(format!("{blob}.offset"), DataType::UInt64, false),
+        Field::new(format!("{blob}.len"), DataType::UInt32, false),
+    ]
+}
+
+/// Streaming writer: rows are appended batch by batch; objects/fragments are written at the end.
+pub struct ManifestWriter {
+    dir: PathBuf,
+    rows: FileWriter<File>,
+    n: u64,
+}
+
+impl ManifestWriter {
+    pub fn create(dir: impl AsRef<Path>, schema: SchemaRef) -> Result<Self, ManifestError> {
+        let dir = dir.as_ref().to_path_buf();
+        std::fs::create_dir_all(&dir)?;
+        let rows = FileWriter::try_new(File::create(dir.join(ROWS))?, &schema)?;
+        Ok(Self { dir, rows, n: 0 })
+    }
+
+    pub fn write(&mut self, batch: &RecordBatch) -> Result<(), ManifestError> {
+        self.rows.write(batch)?;
+        self.n += batch.num_rows() as u64;
+        Ok(())
+    }
+
+    pub fn rows(&self) -> u64 {
+        self.n
+    }
+
+    pub fn finish(
+        mut self,
+        objects: &[String],
+        fragments: &[(u64, u64, u64)],
+        mut meta: Meta,
+    ) -> Result<(), ManifestError> {
+        self.rows.finish()?;
+        let os = Arc::new(Schema::new(vec![Field::new("path", DataType::Utf8, false)]));
+        let ob = RecordBatch::try_new(
+            os.clone(),
+            vec![Arc::new(StringArray::from_iter_values(objects.iter()))],
+        )?;
+        let mut w = FileWriter::try_new(File::create(self.dir.join(OBJECTS))?, &os)?;
+        w.write(&ob)?;
+        w.finish()?;
+        let fs = Arc::new(Schema::new(vec![
+            Field::new("fragment_id", DataType::UInt64, false),
+            Field::new("first_row", DataType::UInt64, false),
+            Field::new("rows", DataType::UInt64, false),
+        ]));
+        let col = |i: usize| {
+            Arc::new(UInt64Array::from_iter_values(
+                fragments.iter().map(move |f| [f.0, f.1, f.2][i]),
+            )) as ArrayRef
+        };
+        let fb = RecordBatch::try_new(fs.clone(), vec![col(0), col(1), col(2)])?;
+        let mut w = FileWriter::try_new(File::create(self.dir.join(FRAGMENTS))?, &fs)?;
+        w.write(&fb)?;
+        w.finish()?;
+        meta.rows = self.n;
+        meta.format_version = FORMAT_VERSION;
+        std::fs::write(self.dir.join(META), serde_json::to_vec_pretty(&meta)?)?;
+        Ok(())
+    }
+}
+
+/// Where one blob value lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Location<'a> {
+    pub object: &'a str,
+    pub offset: u64,
+    pub len: u32,
+}
+
+struct BlobCols {
+    object: Vec<UInt32Array>,
+    offset: Vec<UInt64Array>,
+    len: Vec<UInt32Array>,
+}
+
+/// A memory-mapped manifest.
+pub struct Manifest {
+    pub meta: Meta,
+    objects: Vec<String>,
+    fragments: Vec<(u64, u64, u64)>,
+    batches: Vec<RecordBatch>,
+    /// Cumulative row counts: batch `i` holds rows `starts[i]..starts[i + 1]`.
+    starts: Vec<u64>,
+    blobs: Vec<BlobCols>,
+    _mmap: Arc<memmap2::Mmap>,
+}
+
+fn read_small(path: &Path) -> Result<RecordBatch, ManifestError> {
+    let r = arrow::ipc::reader::FileReader::try_new(File::open(path)?, None)?;
+    let schema = r.schema();
+    let batches: Vec<RecordBatch> = r.collect::<Result<_, _>>()?;
+    Ok(arrow::compute::concat_batches(&schema, &batches)?)
+}
+
+/// Zero-copy decode of an Arrow IPC file held in `buf`.
+fn decode_ipc(buf: Buffer) -> Result<Vec<RecordBatch>, ManifestError> {
+    let trailer: [u8; 10] = buf[buf.len() - 10..].try_into().unwrap();
+    let footer_len = read_footer_length(trailer)?;
+    let footer = root_as_footer(&buf[buf.len() - 10 - footer_len..buf.len() - 10])
+        .map_err(|e| ManifestError::Invalid(format!("bad IPC footer: {e}")))?;
+    let schema = fb_to_schema(
+        footer
+            .schema()
+            .ok_or_else(|| ManifestError::Invalid("IPC file without schema".into()))?,
+    );
+    let mut dec = FileDecoder::new(Arc::new(schema), footer.version());
+    for d in footer.dictionaries().iter().flatten() {
+        let b = buf.slice_with_length(
+            d.offset() as usize,
+            d.metaDataLength() as usize + d.bodyLength() as usize,
+        );
+        dec.read_dictionary(d, &b)?;
+    }
+    let mut out = Vec::new();
+    for blk in footer.recordBatches().iter().flatten() {
+        let b = buf.slice_with_length(
+            blk.offset() as usize,
+            blk.metaDataLength() as usize + blk.bodyLength() as usize,
+        );
+        if let Some(batch) = dec.read_record_batch(blk, &b)? {
+            out.push(batch);
+        }
+    }
+    Ok(out)
+}
+
+impl Manifest {
+    pub fn open(dir: impl AsRef<Path>) -> Result<Self, ManifestError> {
+        let dir = dir.as_ref();
+        let meta: Meta = serde_json::from_slice(&std::fs::read(dir.join(META))?)?;
+        if meta.format_version != FORMAT_VERSION {
+            return Err(ManifestError::Version(meta.format_version));
+        }
+        let f = File::open(dir.join(ROWS))?;
+        // SAFETY: the manifest is immutable once written; we never write through the mapping.
+        let mmap = Arc::new(unsafe { memmap2::Mmap::map(&f)? });
+        let ptr = std::ptr::NonNull::new(mmap.as_ptr() as *mut u8)
+            .ok_or_else(|| ManifestError::Invalid("empty rows file".into()))?;
+        // SAFETY: `ptr`/`len` describe the live mapping, which the Buffer keeps alive via the Arc.
+        let buf = unsafe { Buffer::from_custom_allocation(ptr, mmap.len(), mmap.clone()) };
+        let batches = decode_ipc(buf)?;
+        let mut starts = vec![0u64];
+        for b in &batches {
+            starts.push(starts.last().unwrap() + b.num_rows() as u64);
+        }
+        if *starts.last().unwrap() != meta.rows {
+            return Err(ManifestError::Invalid(format!(
+                "meta says {} rows, rows.arrow has {}",
+                meta.rows,
+                starts.last().unwrap()
+            )));
+        }
+        let mut blobs = Vec::new();
+        for c in &meta.blob_columns {
+            let get = |suffix: &str| -> Result<Vec<ArrayRef>, ManifestError> {
+                batches
+                    .iter()
+                    .map(|b| {
+                        b.column_by_name(&format!("{c}.{suffix}"))
+                            .cloned()
+                            .ok_or_else(|| ManifestError::Invalid(format!("missing {c}.{suffix}")))
+                    })
+                    .collect()
+            };
+            blobs.push(BlobCols {
+                object: get("object")?
+                    .iter()
+                    .map(|a| a.as_primitive::<UInt32Type>().clone())
+                    .collect(),
+                offset: get("offset")?
+                    .iter()
+                    .map(|a| a.as_primitive::<UInt64Type>().clone())
+                    .collect(),
+                len: get("len")?
+                    .iter()
+                    .map(|a| a.as_primitive::<UInt32Type>().clone())
+                    .collect(),
+            });
+        }
+        let ob = read_small(&dir.join(OBJECTS))?;
+        let objects = ob
+            .column(0)
+            .as_string::<i32>()
+            .iter()
+            .map(|s| s.unwrap_or("").to_string())
+            .collect();
+        let fb = read_small(&dir.join(FRAGMENTS))?;
+        let fc = |i: usize| fb.column(i).as_primitive::<UInt64Type>().values().to_vec();
+        let (a, b, c) = (fc(0), fc(1), fc(2));
+        let fragments = (0..a.len()).map(|i| (a[i], b[i], c[i])).collect();
+        Ok(Self {
+            meta,
+            objects,
+            fragments,
+            batches,
+            starts,
+            blobs,
+            _mmap: mmap,
+        })
+    }
+
+    pub fn len(&self) -> u64 {
+        self.meta.rows
+    }
+    pub fn is_empty(&self) -> bool {
+        self.meta.rows == 0
+    }
+    pub fn objects(&self) -> &[String] {
+        &self.objects
+    }
+    pub fn batches(&self) -> &[RecordBatch] {
+        &self.batches
+    }
+
+    fn locate(&self, row: u64) -> (usize, usize) {
+        let b = self.starts.partition_point(|&s| s <= row) - 1;
+        (b, (row - self.starts[b]) as usize)
+    }
+
+    /// Index of blob column `name`.
+    pub fn blob(&self, name: &str) -> Option<usize> {
+        self.meta.blob_columns.iter().position(|c| c == name)
+    }
+
+    pub fn location(&self, row: u64, blob: usize) -> Location<'_> {
+        let (b, i) = self.locate(row);
+        let c = &self.blobs[blob];
+        Location {
+            object: &self.objects[c.object[b].value(i) as usize],
+            offset: c.offset[b].value(i),
+            len: c.len[b].value(i),
+        }
+    }
+
+    /// Lance row address (`fragment_id << 32 | offset in fragment`) of `row`, for fallbacks/debugging.
+    pub fn row_addr(&self, row: u64) -> Option<u64> {
+        let f = self
+            .fragments
+            .iter()
+            .find(|f| row >= f.1 && row < f.1 + f.2)?;
+        Some((f.0 << 32) | (row - f.1))
+    }
+
+    /// The value of a carried column for `row` (as a length-1 array slice).
+    pub fn value(&self, row: u64, column: &str) -> Option<ArrayRef> {
+        let (b, i) = self.locate(row);
+        Some(self.batches[b].column_by_name(column)?.slice(i, 1))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arrow::array::Float64Array;
+
+    #[test]
+    fn roundtrip_streamed_batches() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut fields: Vec<Field> = location_fields("media").into();
+        fields.push(Field::new("duration_s", DataType::Float64, false));
+        let schema = Arc::new(Schema::new(fields));
+        let mut w = ManifestWriter::create(dir.path(), schema.clone()).unwrap();
+        for b in 0..3u64 {
+            let n = 1000u64;
+            let rows: Vec<u64> = (b * n..(b + 1) * n).collect();
+            let batch = RecordBatch::try_new(
+                schema.clone(),
+                vec![
+                    Arc::new(UInt32Array::from_iter_values(
+                        rows.iter().map(|r| (r % 2) as u32),
+                    )),
+                    Arc::new(UInt64Array::from_iter_values(rows.iter().map(|r| r * 4096))),
+                    Arc::new(UInt32Array::from_iter_values(
+                        rows.iter().map(|r| *r as u32 + 1),
+                    )),
+                    Arc::new(Float64Array::from_iter_values(
+                        rows.iter().map(|r| *r as f64 / 10.0),
+                    )),
+                ],
+            )
+            .unwrap();
+            w.write(&batch).unwrap();
+        }
+        let meta = Meta {
+            format_version: 0,
+            dataset_uri: "s3://x/y".into(),
+            dataset_version: 7,
+            blob_columns: vec!["media".into()],
+            scalar_columns: vec!["duration_s".into()],
+            rows: 0,
+            builder: "test".into(),
+        };
+        w.finish(
+            &["a.blob".into(), "b.blob".into()],
+            &[(0, 0, 1500), (3, 1500, 1500)],
+            meta,
+        )
+        .unwrap();
+        let m = Manifest::open(dir.path()).unwrap();
+        assert_eq!(m.len(), 3000);
+        let mb = m.blob("media").unwrap();
+        assert_eq!(
+            m.location(2001, mb),
+            Location {
+                object: "b.blob",
+                offset: 2001 * 4096,
+                len: 2002
+            }
+        );
+        assert_eq!(m.row_addr(1499), Some(1499));
+        assert_eq!(m.row_addr(1500), Some(3 << 32));
+        let d = m.value(2999, "duration_s").unwrap();
+        assert_eq!(
+            d.as_primitive::<arrow::datatypes::Float64Type>().value(0),
+            299.9
+        );
+    }
+}

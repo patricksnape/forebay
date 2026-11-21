@@ -42,6 +42,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             au.packets.pts.first().copied().unwrap_or(0)
         );
     }
+    let t = std::time::Instant::now();
+    let bin = ix.to_bytes();
+    let back = forebay_index::MediaIndex::from_bytes(&bin)?;
+    assert!(back == ix, "binary roundtrip mismatch");
+    let pk = ix.video.as_ref().map_or(0, |v| v.packets.len())
+        + ix.audio.iter().map(|a| a.packets.len()).sum::<usize>();
+    println!(
+        "  binary index: {} B ({:.1} B/packet, {:.3}% of file), roundtrip ok ({:.1} ms), json {} B",
+        bin.len(),
+        bin.len() as f64 / pk as f64,
+        100.0 * bin.len() as f64 / ix.size as f64,
+        t.elapsed().as_secs_f64() * 1e3,
+        serde_json::to_vec(&ix)?.len()
+    );
     if let Some(i) = a.iter().position(|x| x == "--json") {
         std::fs::write(&a[i + 1], serde_json::to_vec(&ix)?)?;
     }

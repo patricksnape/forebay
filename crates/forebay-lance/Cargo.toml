@@ -11,3 +11,18 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+lance = "=14.0.3"
+lance-core = "=14.0.3"
+lance-table = "=14.0.3"
+arrow = { version = "58", features = ["ipc"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+clap = { version = "4", features = ["derive"] }
+forebay-manifest = { path = "../forebay-manifest" }
+
+[[bin]]
+name = "forebay-manifest"
+path = "src/main.rs"

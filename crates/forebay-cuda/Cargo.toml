@@ -17,4 +17,8 @@ thiserror = "2"
 forebay-index = { path = "../forebay-index" }
 
 [dev-dependencies]
+forebay-manifest = { path = "../forebay-manifest" }
+object_store = { version = "0.14.2", features = ["aws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+arrow = "58"
 md-5 = "0.10"

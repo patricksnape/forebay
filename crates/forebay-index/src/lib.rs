@@ -6,9 +6,11 @@
 //! along) and the exact packets to feed, and [`annexb`] rewrites length-prefixed (MP4/MKV "AVCC")
 //! H.264/HEVC packets into the Annex-B form NVDEC's parser takes, in place. No demuxer runs at read time.
 pub mod annexb;
+mod codec;
 mod ffprobe;
 mod matroska;
 
+pub use codec::CodecError;
 pub use ffprobe::{IngestError, IngestOptions, ingest, ingest_with};
 use serde::{Deserialize, Serialize};
 
@@ -275,6 +277,41 @@ mod tests {
         );
         assert_eq!(p.range, 400..800);
         assert_eq!(p.video[0].1, 0);
+    }
+
+    #[test]
+    fn binary_roundtrip_and_truncation() {
+        let mut ix = track(
+            &[0, 3, 1, 2, 4, 7, 5, 6],
+            &[true, false, false, false, true, false, false, false],
+        );
+        ix.audio.push(AudioTrack {
+            stream_index: 1,
+            codec: "aac".into(),
+            sample_rate: 48000,
+            channels: 2,
+            time_base: TimeBase { num: 1, den: 48000 },
+            extradata: vec![0x11, 0x90],
+            initial_padding: 1024,
+            packets: Packets {
+                pts: vec![-1024, 0, 1024],
+                dts: vec![-1024, 0, 1024],
+                duration: vec![1024; 3],
+                pos: vec![50, 250, 450],
+                size: vec![10, 11, 12],
+                key: vec![true; 3],
+                discard: vec![true, false, false],
+                skip_start: vec![1024, 0, 0],
+            },
+        });
+        let b = ix.to_bytes();
+        assert_eq!(MediaIndex::from_bytes(&b).unwrap(), ix);
+        for n in 0..b.len() {
+            assert!(
+                MediaIndex::from_bytes(&b[..n]).is_err(),
+                "prefix {n} accepted"
+            );
+        }
     }
 
     #[test]

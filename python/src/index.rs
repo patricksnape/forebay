@@ -1,0 +1,51 @@
+//! Media indexing (no CUDA needed).
+use pyo3::exceptions::PyRuntimeError;
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyDict};
+
+/// Index a local media file. Returns `(index_bytes, summary)` where `index_bytes` is forebay's compact
+/// binary index (store it next to the media) and `summary` holds planner metadata.
+#[pyfunction]
+fn ingest<'py>(
+    py: Python<'py>,
+    path: std::path::PathBuf,
+) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyDict>)> {
+    let ix = py
+        .detach(|| forebay_index::ingest(&path))
+        .map_err(|e| PyRuntimeError::new_err(format!("{}: {e}", path.display())))?;
+    let d = PyDict::new(py);
+    d.set_item("format", &ix.format)?;
+    d.set_item("size", ix.size)?;
+    d.set_item("duration_s", ix.duration_s)?;
+    if let Some(v) = &ix.video {
+        let p = &v.packets;
+        let n = p.len();
+        let fps = if n > 1 {
+            let (lo, hi) = (p.pts.iter().min().unwrap(), p.pts.iter().max().unwrap());
+            (n - 1) as f64 / v.time_base.seconds(hi - lo).max(1e-9)
+        } else {
+            0.0
+        };
+        let keys: Vec<f64> = (0..n)
+            .filter(|&i| p.key[i])
+            .map(|i| v.time_base.seconds(p.pts[i]))
+            .collect();
+        d.set_item("video_codec", format!("{:?}", v.codec).to_lowercase())?;
+        d.set_item("width", v.width)?;
+        d.set_item("height", v.height)?;
+        d.set_item("fps", fps)?;
+        d.set_item("frames", n)?;
+        d.set_item("keyframe_times", keys)?;
+    }
+    if let Some(a) = ix.audio.first() {
+        d.set_item("audio_codec", &a.codec)?;
+        d.set_item("audio_rate", a.sample_rate)?;
+        d.set_item("audio_channels", a.channels)?;
+    }
+    d.set_item("audio_tracks", ix.audio.len())?;
+    Ok((PyBytes::new(py, &ix.to_bytes()), d))
+}
+
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(ingest, m)?)
+}
