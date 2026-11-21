@@ -98,8 +98,8 @@ fn frame_offsets(hdr: &[u8], n: usize, sizes: &[u32], at: u64) -> Result<Vec<u64
 /// Rewrite every packet's `pos` from block-payload start to frame-data start.
 pub fn fix_positions<F: Read + Seek>(f: &mut F, p: &mut Packets) -> Result<(), BlockError> {
     let mut groups: HashMap<u64, Vec<usize>> = HashMap::new();
-    for i in 0..p.len() {
-        groups.entry(p.pos[i]).or_default().push(i);
+    for (i, &pos) in p.pos.iter().enumerate() {
+        groups.entry(pos).or_default().push(i);
     }
     let mut hdr = vec![0u8; 4096];
     for (pos, idx) in groups {
