@@ -2,6 +2,7 @@
 //!
 //! `libnvcuvid` is loaded at runtime from the NVIDIA driver; the interface headers are vendored from
 //! FFmpeg's nv-codec-headers (MIT).
+pub mod clip;
 pub mod color;
 pub mod decoder;
 pub mod dlpack;

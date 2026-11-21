@@ -14,6 +14,7 @@ workspace = true
 cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-version-from-build-system"] }
 libloading = "0.9"
 thiserror = "2"
+forebay-index = { path = "../forebay-index" }
 
 [dev-dependencies]
 md-5 = "0.10"

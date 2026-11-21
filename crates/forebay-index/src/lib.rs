@@ -1,1 +1,288 @@
-//! Ingest-time video/audio packet index: GOPs, packet offsets, A/V timing corrections.
+//! Ingest-time media index and clip planning.
+//!
+//! At ingest, [`ingest`] records, per media file, every video and audio packet's byte position,
+//! size, timestamps and flags, plus codec configuration (extradata) and audio priming. At read time,
+//! [`plan_clip`] turns a time window into one contiguous byte range to fetch (interleaved audio comes
+//! along) and the exact packets to feed, and [`annexb`] rewrites length-prefixed (MP4/MKV "AVCC")
+//! H.264/HEVC packets into the Annex-B form NVDEC's parser takes, in place. No demuxer runs at read time.
+pub mod annexb;
+mod ffprobe;
+mod matroska;
+
+pub use ffprobe::{IngestError, IngestOptions, ingest, ingest_with};
+use serde::{Deserialize, Serialize};
+
+/// Rational time base: a timestamp `t` means `t * num / den` seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeBase {
+    pub num: i64,
+    pub den: i64,
+}
+
+impl TimeBase {
+    pub fn seconds(&self, t: i64) -> f64 {
+        t as f64 * self.num as f64 / self.den as f64
+    }
+    /// Smallest timestamp whose time is >= `s` seconds.
+    pub fn ceil_ts(&self, s: f64) -> i64 {
+        (s * self.den as f64 / self.num as f64 - 1e-9).ceil() as i64
+    }
+}
+
+/// Packet tables are stored column-wise (they become Lance list columns).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Packets {
+    /// Presentation timestamps (stream time base; edit lists already applied by the demuxer).
+    pub pts: Vec<i64>,
+    pub dts: Vec<i64>,
+    pub duration: Vec<i64>,
+    /// Byte offset of the packet payload in the file.
+    pub pos: Vec<u64>,
+    pub size: Vec<u32>,
+    pub key: Vec<bool>,
+    /// Packet must be decoded but its output discarded (e.g. AAC priming).
+    pub discard: Vec<bool>,
+    /// Samples to drop from the start of this packet's decoded output (audio priming).
+    pub skip_start: Vec<u32>,
+}
+
+impl Packets {
+    pub fn len(&self) -> usize {
+        self.pts.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.pts.is_empty()
+    }
+    pub fn end(&self, i: usize) -> u64 {
+        self.pos[i] + self.size[i] as u64
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VideoCodec {
+    H264,
+    Hevc,
+    Vp9,
+    Av1,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VideoTrack {
+    pub stream_index: u32,
+    pub codec: VideoCodec,
+    pub width: u32,
+    pub height: u32,
+    pub time_base: TimeBase,
+    /// Raw codec configuration (avcC / hvcC / ...).
+    pub extradata: Vec<u8>,
+    /// NAL length prefix size for length-prefixed H.264/HEVC packets; 0 if packets are Annex-B.
+    pub nal_length_size: u8,
+    /// Parameter sets (SPS/PPS/VPS) as Annex-B, to prepend before the first packet of a clip.
+    pub param_sets: Vec<u8>,
+    /// Packets in decode order.
+    pub packets: Packets,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AudioTrack {
+    pub stream_index: u32,
+    pub codec: String,
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub time_base: TimeBase,
+    pub extradata: Vec<u8>,
+    /// Encoder delay declared by the stream (informational; per-packet `skip_start` is authoritative).
+    pub initial_padding: u32,
+    pub packets: Packets,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MediaIndex {
+    pub format: String,
+    pub size: u64,
+    pub duration_s: f64,
+    pub video: Option<VideoTrack>,
+    pub audio: Vec<AudioTrack>,
+}
+
+/// What to fetch and feed for one clip.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipPlan {
+    /// One contiguous byte range covering every needed packet (audio and video interleave).
+    pub range: std::ops::Range<u64>,
+    /// Video packets to feed, in decode order: (index into the track's packets, offset within `range`).
+    pub video: Vec<(usize, u64)>,
+    /// Video timestamps to keep: frames with `keep.start <= pts < keep.end` (others are pre-roll).
+    pub keep: std::ops::Range<i64>,
+    /// Audio packets to decode (decode order) and the sample window to keep, per audio track.
+    pub audio: Vec<AudioCut>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AudioCut {
+    pub track: usize,
+    /// (packet index, offset within `range`).
+    pub packets: Vec<(usize, u64)>,
+    /// Samples to drop from the start of the decoded packets (pre-roll + priming), then keep `len`.
+    pub drop: u64,
+    pub len: u64,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum PlanError {
+    #[error("no video track")]
+    NoVideo,
+    #[error("window [{0}, {1}) s has no video frames")]
+    Empty(f64, f64),
+}
+
+/// Plan a clip covering `[t0, t1)` seconds.
+///
+/// Video: start at the last keyframe (in decode order) at or before the first frame in the window,
+/// and run through the last packet (in decode order) whose frame is in the window, which also covers
+/// B-frame references. Audio: packets overlapping the window, with sample-accurate trimming that
+/// accounts for priming. Audio frames are independent, so audio adds no over-read beyond the window.
+pub fn plan_clip(ix: &MediaIndex, t0: f64, t1: f64) -> Result<ClipPlan, PlanError> {
+    let v = ix.video.as_ref().ok_or(PlanError::NoVideo)?;
+    let p = &v.packets;
+    let (k0, k1) = (v.time_base.ceil_ts(t0), v.time_base.ceil_ts(t1));
+    let inside: Vec<usize> = (0..p.len())
+        .filter(|&i| p.pts[i] >= k0 && p.pts[i] < k1)
+        .collect();
+    let (&first, &last) = match (inside.iter().min(), inside.iter().max()) {
+        (Some(a), Some(b)) => (a, b),
+        _ => return Err(PlanError::Empty(t0, t1)),
+    };
+    let min_pts = inside.iter().map(|&i| p.pts[i]).min().unwrap();
+    // Last keyframe in decode order at or before `first` whose pts <= the first kept frame.
+    let start = (0..=first)
+        .rev()
+        .find(|&i| p.key[i] && p.pts[i] <= min_pts)
+        .unwrap_or(0);
+    let video_ix: Vec<usize> = (start..=last).collect();
+
+    let mut audio_cuts = Vec::new();
+    let mut lo = p.pos[start];
+    let mut hi = p.end(last);
+    for (ti, a) in ix.audio.iter().enumerate() {
+        let ap = &a.packets;
+        let tb = a.time_base;
+        // Packets whose [pts, pts + duration) overlaps the window (priming packets come along).
+        let mut idx: Vec<usize> = (0..ap.len())
+            .filter(|&i| {
+                let (s, e) = (
+                    tb.seconds(ap.pts[i]),
+                    tb.seconds(ap.pts[i] + ap.duration[i]),
+                );
+                e > t0 && s < t1
+            })
+            .collect();
+        if idx.is_empty() {
+            continue;
+        }
+        // Include the preceding packet too: many codecs (AAC, Opus) need one packet of pre-roll for
+        // the overlap-add of the first kept packet to be correct.
+        if idx[0] > 0 {
+            idx.insert(0, idx[0] - 1);
+        }
+        let samples_per_tb = a.sample_rate as f64 * tb.num as f64 / tb.den as f64;
+        let first_pts = ap.pts[idx[0]];
+        // Decoded output starts at first_pts (after the packet's own skip_start is applied).
+        let out_start = first_pts as f64 * samples_per_tb + ap.skip_start[idx[0]] as f64;
+        let want_start = t0 * a.sample_rate as f64;
+        let drop = (want_start - out_start).round().max(0.0) as u64;
+        let len = ((t1 - t0) * a.sample_rate as f64).round() as u64;
+        for &i in &idx {
+            lo = lo.min(ap.pos[i]);
+            hi = hi.max(ap.end(i));
+        }
+        audio_cuts.push(AudioCut {
+            track: ti,
+            packets: idx.iter().map(|&i| (i, ap.pos[i])).collect(),
+            drop,
+            len,
+        });
+    }
+    for c in &mut audio_cuts {
+        for (_, off) in &mut c.packets {
+            *off -= lo;
+        }
+    }
+    Ok(ClipPlan {
+        range: lo..hi,
+        video: video_ix.into_iter().map(|i| (i, p.pos[i] - lo)).collect(),
+        keep: k0..k1,
+        audio: audio_cuts,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(pts: &[i64], key: &[bool]) -> MediaIndex {
+        let n = pts.len();
+        let pk = Packets {
+            pts: pts.to_vec(),
+            dts: (0..n as i64).collect(),
+            duration: vec![1; n],
+            pos: (0..n as u64).map(|i| i * 100).collect(),
+            size: vec![100; n],
+            key: key.to_vec(),
+            discard: vec![false; n],
+            skip_start: vec![0; n],
+        };
+        MediaIndex {
+            format: "test".into(),
+            size: n as u64 * 100,
+            duration_s: n as f64,
+            video: Some(VideoTrack {
+                stream_index: 0,
+                codec: VideoCodec::H264,
+                width: 2,
+                height: 2,
+                time_base: TimeBase { num: 1, den: 1 },
+                extradata: vec![],
+                nal_length_size: 4,
+                param_sets: vec![],
+                packets: pk,
+            }),
+            audio: vec![],
+        }
+    }
+
+    #[test]
+    fn starts_at_keyframe_and_covers_bframe_refs() {
+        // Decode order I0 P3 B1 B2 | I4 P7 B5 B6 (pts shown), keyframes at decode idx 0 and 4.
+        let ix = track(
+            &[0, 3, 1, 2, 4, 7, 5, 6],
+            &[true, false, false, false, true, false, false, false],
+        );
+        // Window [1, 3): frames pts 1, 2 -> need I0 (key), P3 (ref), B1, B2.
+        let p = plan_clip(&ix, 1.0, 3.0).unwrap();
+        assert_eq!(
+            p.video.iter().map(|v| v.0).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3]
+        );
+        assert_eq!(p.keep, 1..3);
+        assert_eq!(p.range, 0..400);
+        // Window [5, 7): pts 5, 6 -> key at decode idx 4, through idx 7.
+        let p = plan_clip(&ix, 5.0, 7.0).unwrap();
+        assert_eq!(
+            p.video.iter().map(|v| v.0).collect::<Vec<_>>(),
+            vec![4, 5, 6, 7]
+        );
+        assert_eq!(p.range, 400..800);
+        assert_eq!(p.video[0].1, 0);
+    }
+
+    #[test]
+    fn empty_window_is_an_error() {
+        let ix = track(&[0, 1, 2], &[true, false, false]);
+        assert_eq!(
+            plan_clip(&ix, 10.0, 11.0),
+            Err(PlanError::Empty(10.0, 11.0))
+        );
+    }
+}

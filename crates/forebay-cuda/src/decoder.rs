@@ -132,6 +132,8 @@ pub struct DecoderStats {
     pub frames_output: u64,
     pub bytes_in: u64,
     pub reconfigures: u64,
+    /// Frames decoded but not output because they fell outside the keep window.
+    pub frames_skipped: u64,
 }
 
 /// Mutable state shared with the parser callbacks (lives in a `Box` so its address is stable).
@@ -147,6 +149,8 @@ struct Inner {
     surface_height: u32,
     out_w: u32,
     out_h: u32,
+    /// Only frames with pts in this window are mapped and output (pre-roll is decoded, not copied).
+    keep: Option<std::ops::Range<i64>>,
     color: ColorParams,
     kernel: Option<CudaFunction>,
     out: VecDeque<Frame>,
@@ -192,6 +196,7 @@ impl Decoder {
             surface_height: 0,
             out_w: 0,
             out_h: 0,
+            keep: None,
             color: ColorParams::new(Matrix::Bt601, false),
             kernel: match cfg.output {
                 Output::Nv12 => None,
@@ -253,6 +258,12 @@ impl Decoder {
             return Err(DecodeError::Callback(e));
         }
         check("cuvidParseVideoData", r)
+    }
+
+    /// Output only frames whose pts is in `keep` (e.g. a clip's window); frames outside it are
+    /// decoded (they may be references) but never mapped, copied or converted. `None` keeps all.
+    pub fn set_keep(&mut self, keep: Option<std::ops::Range<i64>>) {
+        self.inner.keep = keep;
     }
 
     /// Take the next decoded frame in display order, if any.
@@ -421,6 +432,12 @@ impl Inner {
 
     /// Map a displayed picture, copy it into a packed NV12 buffer, unmap.
     fn output(&mut self, disp: &sys::CUVIDPARSERDISPINFO) -> Result<(), String> {
+        if let Some(k) = &self.keep
+            && !k.contains(&disp.timestamp)
+        {
+            self.stats.frames_skipped += 1;
+            return Ok(());
+        }
         // SAFETY: zero is a valid bit pattern for this plain C struct.
         let mut pp: sys::CUVIDPROCPARAMS = unsafe { std::mem::zeroed() };
         pp.progressive_frame = disp.progressive_frame;
