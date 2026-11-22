@@ -253,6 +253,77 @@ pub fn plan_clip(ix: &MediaIndex, t0: f64, t1: f64) -> Result<ClipPlan, PlanErro
     })
 }
 
+/// One decode run of a frame set: decode `video` (decode order) and output the frames with the
+/// `keep` presentation timestamps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrameGroup {
+    /// Byte range of the run's packets (within the media object).
+    pub range: std::ops::Range<u64>,
+    /// (packet index, offset within `range`), decode order.
+    pub video: Vec<(usize, u64)>,
+    /// Presentation timestamps to output, ascending, deduplicated.
+    pub keep: Vec<i64>,
+}
+
+/// Plan a set of individual frames: the frame shown at each time in `times` (the last frame whose
+/// pts <= t; the first frame for times before it). Each frame needs a decode run from its keyframe
+/// (the same rule as [`plan_clip`]); frames whose runs overlap — same GOP, or a run that passes
+/// through the next one's keyframe — share one run, so sparse frames in one GOP are decoded once.
+pub fn plan_frames(ix: &MediaIndex, times: &[f64]) -> Result<Vec<FrameGroup>, PlanError> {
+    let v = ix.video.as_ref().ok_or(PlanError::NoVideo)?;
+    let p = &v.packets;
+    if p.is_empty() {
+        return Err(PlanError::Empty(0.0, 0.0));
+    }
+    // Display order.
+    let mut by_pts: Vec<usize> = (0..p.len()).filter(|&i| !p.discard[i]).collect();
+    if by_pts.is_empty() {
+        by_pts = (0..p.len()).collect();
+    }
+    by_pts.sort_by_key(|&i| p.pts[i]);
+    // Target packets (decode indices) and their decode-run starts.
+    let mut runs: Vec<(usize, usize, i64)> = Vec::with_capacity(times.len()); // (start, last, pts)
+    for &t in times {
+        // The frame shown at t: last pts <= t, rounding down with a tolerance so a time exactly on a
+        // frame (0.1 s at 1/90000) does not slip to the previous frame through float error.
+        let x = t * v.time_base.den as f64 / v.time_base.num as f64;
+        let ts = (x + 1e-6).floor() as i64;
+        let k = by_pts.partition_point(|&i| p.pts[i] <= ts);
+        let i = by_pts[k.saturating_sub(1)];
+        let start = (0..=i)
+            .rev()
+            .find(|&j| p.key[j] && p.pts[j] <= p.pts[i])
+            .unwrap_or(0);
+        runs.push((start, i, p.pts[i]));
+    }
+    runs.sort_unstable();
+    let mut groups: Vec<(usize, usize, Vec<i64>)> = Vec::new();
+    for (start, last, pts) in runs {
+        match groups.last_mut() {
+            // Overlapping or adjacent decode runs: continue the previous one.
+            Some(g) if start <= g.1 + 1 => {
+                g.1 = g.1.max(last);
+                g.2.push(pts);
+            }
+            _ => groups.push((start, last, vec![pts])),
+        }
+    }
+    Ok(groups
+        .into_iter()
+        .map(|(start, last, mut keep)| {
+            keep.sort_unstable();
+            keep.dedup();
+            let lo = (start..=last).map(|i| p.pos[i]).min().unwrap();
+            let hi = (start..=last).map(|i| p.end(i)).max().unwrap();
+            FrameGroup {
+                range: lo..hi,
+                video: (start..=last).map(|i| (i, p.pos[i] - lo)).collect(),
+                keep,
+            }
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,6 +420,39 @@ mod tests {
                 "prefix {n} accepted"
             );
         }
+    }
+
+    #[test]
+    fn sparse_frames_share_decode_runs_per_gop() {
+        // Decode order I0 P3 B1 B2 | I4 P7 B5 B6 | I8 P9 (pts), keyframes at decode idx 0, 4, 8.
+        let ix = track(
+            &[0, 3, 1, 2, 4, 7, 5, 6, 8, 9],
+            &[
+                true, false, false, false, true, false, false, false, true, false,
+            ],
+        );
+        // Frames at t=1.5 (pts 1), 2 (pts 2) share GOP 0; t=9.9 (pts 9) is in GOP 2.
+        let g = plan_frames(&ix, &[9.9, 1.5, 2.0]).unwrap();
+        assert_eq!(g.len(), 2);
+        // pts 2 is B2 at decode idx 3: run I0..B2 covers pts 1 (B1, idx 2) too.
+        assert_eq!(
+            g[0].video.iter().map(|v| v.0).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3]
+        );
+        assert_eq!(g[0].keep, vec![1, 2]);
+        assert_eq!(
+            g[1].video.iter().map(|v| v.0).collect::<Vec<_>>(),
+            vec![8, 9]
+        );
+        assert_eq!(g[1].keep, vec![9]);
+        assert_eq!(g[1].range, 800..1000);
+        // A keyframe itself decodes alone; the same frame twice is decoded once.
+        let g = plan_frames(&ix, &[4.0, 4.2]).unwrap();
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].video.len(), 1);
+        assert_eq!(g[0].keep, vec![4]);
+        // Before the first frame: the first frame.
+        assert_eq!(plan_frames(&ix, &[-3.0]).unwrap()[0].keep, vec![0]);
     }
 
     #[test]

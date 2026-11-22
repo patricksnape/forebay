@@ -2534,6 +2534,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "forebay-explain"
+version = "0.0.1"
+dependencies = [
+ "arrow",
+ "forebay-core",
+ "forebay-index",
+ "forebay-io",
+ "forebay-manifest",
+ "forebay-plan",
+ "futures",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "forebay-index"
 version = "0.0.1"
 dependencies = [

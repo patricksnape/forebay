@@ -7,6 +7,7 @@ members = [
     "crates/forebay-plan",
     "crates/forebay-manifest",
     "crates/forebay-index",
+    "crates/forebay-explain",
     "crates/forebay-cuda",
     "crates/forebay-audio",
     "crates/forebay-lance",
@@ -19,6 +20,7 @@ default-members = [
     "crates/forebay-plan",
     "crates/forebay-manifest",
     "crates/forebay-index",
+    "crates/forebay-explain",
     "crates/forebay-audio",
 ]
 
