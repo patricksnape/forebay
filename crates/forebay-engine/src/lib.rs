@@ -6,9 +6,11 @@
 pub mod device;
 pub mod image;
 pub mod pack;
+pub mod video;
 
 pub use device::{DType, DeviceTensor};
 pub use image::{ImageBatch, ImageConfig, ImageLane, Resize, Source};
+pub use video::{Spacing, VideoBatch, VideoConfig, VideoLane};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

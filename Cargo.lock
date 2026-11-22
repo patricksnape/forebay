@@ -2563,9 +2563,11 @@ version = "0.0.1"
 dependencies = [
  "arrow",
  "cudarc",
+ "fast_image_resize",
  "forebay-core",
  "forebay-cuda",
  "forebay-image",
+ "forebay-index",
  "forebay-io",
  "forebay-manifest",
  "forebay-plan",

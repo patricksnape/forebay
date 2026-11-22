@@ -96,7 +96,7 @@ impl Packets {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum VideoCodec {
     H264,
     Hevc,
@@ -265,6 +265,30 @@ pub struct FrameGroup {
     pub keep: Vec<i64>,
 }
 
+/// Packet indices of the displayable frames (not `discard`) in presentation order; all packets if
+/// every one is marked discard.
+pub fn display_order(v: &VideoTrack) -> Vec<usize> {
+    let p = &v.packets;
+    let mut by_pts: Vec<usize> = (0..p.len()).filter(|&i| !p.discard[i]).collect();
+    if by_pts.is_empty() {
+        by_pts = (0..p.len()).collect();
+    }
+    by_pts.sort_by_key(|&i| p.pts[i]);
+    by_pts
+}
+
+/// The packet index of the frame shown at time `t` (seconds): the last frame with pts <= t, the
+/// first frame for earlier times. Rounds down with a tolerance so a time exactly on a frame (0.1 s
+/// at 1/90000) does not slip to the previous frame through float error. `order` is
+/// [`display_order`]; [`plan_frames`] uses the same rule, so its `keep` lists hold exactly these.
+pub fn shown_at(v: &VideoTrack, order: &[usize], t: f64) -> usize {
+    let p = &v.packets;
+    let x = t * v.time_base.den as f64 / v.time_base.num as f64;
+    let ts = (x + 1e-6).floor() as i64;
+    let k = order.partition_point(|&i| p.pts[i] <= ts);
+    order[k.saturating_sub(1)]
+}
+
 /// Plan a set of individual frames: the frame shown at each time in `times` (the last frame whose
 /// pts <= t; the first frame for times before it). Each frame needs a decode run from its keyframe
 /// (the same rule as [`plan_clip`]); frames whose runs overlap — same GOP, or a run that passes
@@ -275,21 +299,11 @@ pub fn plan_frames(ix: &MediaIndex, times: &[f64]) -> Result<Vec<FrameGroup>, Pl
     if p.is_empty() {
         return Err(PlanError::Empty(0.0, 0.0));
     }
-    // Display order.
-    let mut by_pts: Vec<usize> = (0..p.len()).filter(|&i| !p.discard[i]).collect();
-    if by_pts.is_empty() {
-        by_pts = (0..p.len()).collect();
-    }
-    by_pts.sort_by_key(|&i| p.pts[i]);
+    let by_pts = display_order(v);
     // Target packets (decode indices) and their decode-run starts.
     let mut runs: Vec<(usize, usize, i64)> = Vec::with_capacity(times.len()); // (start, last, pts)
     for &t in times {
-        // The frame shown at t: last pts <= t, rounding down with a tolerance so a time exactly on a
-        // frame (0.1 s at 1/90000) does not slip to the previous frame through float error.
-        let x = t * v.time_base.den as f64 / v.time_base.num as f64;
-        let ts = (x + 1e-6).floor() as i64;
-        let k = by_pts.partition_point(|&i| p.pts[i] <= ts);
-        let i = by_pts[k.saturating_sub(1)];
+        let i = shown_at(v, &by_pts, t);
         let start = (0..=i)
             .rev()
             .find(|&j| p.key[j] && p.pts[j] <= p.pts[i])
