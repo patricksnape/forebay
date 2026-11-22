@@ -115,14 +115,14 @@ def _gpu_sleep_cycles(ms: float) -> int:
 def consume(make_loader, *, warmup: int, batches: int, step_ms: float = 0.0, device: str = "cuda") -> dict:
     """Build the loader, skip `warmup` batches, then time `batches` batches.
 
-    Each batch is moved to `device` (if not already there) and, with `step_ms`, followed by a GPU-only
-    busy wait of that length (a stand-in for a training step); the host waits for the GPU every batch.
+    Each batch is moved to `device` (if not already there) and the host waits for the GPU; with
+    `step_ms`, the consumer then sleeps that long (a fixed-pace training step), so the run measures
+    what the loader costs at that rate rather than at its maximum.
     """
     import numpy as np
     import torch
 
     dev = torch.device(device)
-    cycles = _gpu_sleep_cycles(step_ms) if step_ms > 0 else 0
     proc = psutil.Process(os.getpid())
     t_build = time.perf_counter()
     it = iter(make_loader())
@@ -143,9 +143,10 @@ def consume(make_loader, *, warmup: int, batches: int, step_ms: float = 0.0, dev
         torch.cuda.synchronize()
         waits.append(time.perf_counter() - tw)
         samples += _first_tensor(b).shape[0]
-        if cycles:
-            torch.cuda._sleep(cycles)
-            torch.cuda.synchronize()
+        if step_ms > 0:
+            # Host-side pacing (a training step of this length). A GPU busy-wait would also stall
+            # loaders that copy on their own CUDA streams (FFCV), so it is not used.
+            time.sleep(step_ms / 1e3)
     wall = time.perf_counter() - t0
     cpu = _cpu_seconds(proc) - cpu0
     sampler.stop()

@@ -60,8 +60,9 @@ class _JpegBytes:
         return self.tf(Image.open(io.BytesIO(jpeg)).convert("RGB")), label
 
 
-def mds(local: str, batch: int = 256, workers: int = 6, shuffle_algo: str = "py1e"):
-    """MosaicML Streaming (MDS shards of the original JPEG bytes), local, + DataLoader."""
+def mds(local: str, batch: int = 256, workers: int = 6, shuffle_algo: str = "py1e", remote: str | None = None):
+    """MosaicML Streaming (MDS shards of the original JPEG bytes) + DataLoader. With `remote`
+    (s3://...), shards are downloaded into `local` (a cache dir) as they are needed."""
     from streaming import StreamingDataset
 
     dec = _JpegBytes()
@@ -71,7 +72,7 @@ def mds(local: str, batch: int = 256, workers: int = 6, shuffle_algo: str = "py1
             s = super().__getitem__(i)
             return dec(s["jpeg"], s["label"])
 
-    ds = DS(local=local, shuffle=True, shuffle_algo=shuffle_algo, batch_size=batch)
+    ds = DS(local=local, remote=remote, shuffle=True, shuffle_algo=shuffle_algo, batch_size=batch)
     dl = _dl(ds, batch, workers, shuffle=False)
     return _forever(lambda e: dl)
 

@@ -215,6 +215,8 @@ struct Args {
     window_blocks: u64,
     coalesce_kb: u64,
     block_items: u64,
+    step_ms: f64,
+    staging_mb: usize,
 }
 
 fn main() -> R<()> {
@@ -237,6 +239,8 @@ fn main() -> R<()> {
         window_blocks: num("--window-blocks", 64),
         coalesce_kb: num("--coalesce-kb", 4),
         block_items: num("--block-items", 0),
+        step_ms: opt("--step-ms").map_or(0.0, |v| v.parse().unwrap()),
+        staging_mb: num("--staging-mb", 0) as usize,
     };
     if let Some(root) = opt("--build") {
         build(root.as_ref(), &args.pack, flag("--shuffle-pack"))?;
@@ -258,7 +262,11 @@ fn run(a: Args) -> R<()> {
             if a.evict {
                 evict(&a.pack.join("images.pack"))?;
             } else {
-                let _ = std::fs::read(a.pack.join("images.pack"))?; // warm the page cache
+                // Warm the page cache through a small buffer (no big allocation in our RSS).
+                use std::io::Read as _;
+                let mut f = std::fs::File::open(a.pack.join("images.pack"))?;
+                let mut buf = vec![0u8; 1 << 20];
+                while f.read(&mut buf)? > 0 {}
             }
             (Arc::new(FileTransport::new(&a.pack)), "images.pack".into())
         }
@@ -335,7 +343,11 @@ fn run(a: Args) -> R<()> {
     // Per image: a scaled crop decode is <= ~(2 x 224 + iMCU) per side (~0.7 MB); unscaled, a crop
     // of a large image can be bigger (overflow is counted as a failure).
     let per_img = if a.scale { 1 << 20 } else { 3 << 20 };
-    let staging_bytes = (a.batch * per_img).min(1 << 30);
+    let staging_bytes = if a.staging_mb > 0 {
+        a.staging_mb << 20
+    } else {
+        (a.batch * per_img).min(1 << 30)
+    };
     let nstage = 3;
     let (free_tx, free_rx) = sync_channel::<Arc<PinnedRegion>>(nstage);
     for _ in 0..nstage {
@@ -435,6 +447,7 @@ fn run(a: Args) -> R<()> {
     let (mut t0, mut c0) = (Instant::now(), process_cpu_seconds());
     let mut t_wait = Instant::now();
     let mut check_done = false;
+    let mut peak_used = 0usize;
     while next < steps {
         let b = match pending.remove(&next) {
             Some(b) => b,
@@ -446,6 +459,7 @@ fn run(a: Args) -> R<()> {
         };
         let k = (next % nout as u64) as usize;
         let used = b.used.load(Relaxed);
+        peak_used = peak_used.max(used);
         let descs = b.descs.lock().unwrap().clone();
         fails += b.fails.load(Relaxed);
         // H2D: descriptors + the used part of the staging buffer (pinned) into a device staging copy.
@@ -480,6 +494,11 @@ fn run(a: Args) -> R<()> {
         let staging = b.staging.clone();
         drop(b);
         let _ = free_tx.send(staging); // the reader may have finished (its end of the pool closed)
+        if a.step_ms > 0.0 {
+            // Fixed-pace consumer (a training step of this length): measures the loader's cost at a
+            // target rate rather than at its maximum.
+            std::thread::sleep(std::time::Duration::from_secs_f64(a.step_ms / 1e3));
+        }
         waits.push(t_wait.elapsed().as_secs_f64() * 1e3);
         t_wait = Instant::now();
         next += 1;
@@ -510,6 +529,23 @@ fn run(a: Args) -> R<()> {
         fails,
         st.requests,
         st.bytes as f64 / st.requests.max(1) as f64 / 1e3,
+    );
+    let status = std::fs::read_to_string("/proc/self/status")?;
+    let kb = |k: &str| {
+        status
+            .lines()
+            .find(|l| l.starts_with(k))
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(0.0)
+    };
+    println!(
+        "memory: peak RSS {:.2} GB (now {:.2} GB); pinned staging {} x {} MB, peak batch use {:.0} MB; IO arena 256 MB",
+        kb("VmHWM:") / 1e6,
+        kb("VmRSS:") / 1e6,
+        nstage,
+        staging_bytes >> 20,
+        peak_used as f64 / 1e6
     );
     io.abort();
     std::process::exit(0);
