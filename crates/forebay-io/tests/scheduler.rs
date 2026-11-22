@@ -341,8 +341,9 @@ async fn read_stream_memory_is_bounded_by_window() {
     }
     assert_eq!(n, 64 << 20);
     let a = s.arena().stats();
-    // window in flight + the one chunk the consumer holds.
-    assert!(a.peak_used <= 5 << 20, "{a:?}");
+    // Streamed (one request per 8 MiB segment, 2 segments in flight): the window, one partly
+    // filled chunk per segment, and the chunk the consumer holds.
+    assert!(a.peak_used <= (4 + 2 + 1) << 20, "{a:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -357,11 +358,130 @@ async fn read_stream_ends_after_first_error() {
         window: 2,
         ordered: true,
     };
-    // Chunks 0-2 exist, 3-5 are past the end of the object.
+    // Chunks 0-2 exist, 3-5 are past the end of the object. Streamed, the range is one request,
+    // which fails before any byte: correct chunks (if any) first, then exactly one error.
     let items: Vec<_> = s.read_stream(Read::new("a", 0..6 << 20), o).collect().await;
-    assert_eq!(items.len(), 4, "3 chunks then one error");
-    assert!(items[..3].iter().all(|c| c.is_ok()));
-    assert_eq!(items[3].as_ref().unwrap_err().kind, ErrorKind::NotFound);
+    let (last, ok) = items.split_last().unwrap();
+    assert!(
+        ok.len() <= 3 && ok.iter().all(|c| c.is_ok()),
+        "{}",
+        items.len()
+    );
+    assert_eq!(last.as_ref().unwrap_err().kind, ErrorKind::NotFound);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn read_stream_uses_one_request_per_segment() {
+    let cfg = Config {
+        part_size: 8 << 20,
+        ..Default::default()
+    };
+    let (s, store) = sched(fast_sim(), cfg, 64);
+    let o = StreamOpts {
+        chunk: 1 << 20,
+        window: 4,
+        ordered: true,
+    };
+    let chunks: Vec<_> = s
+        .read_stream(Read::new("obj/r", 0..32 << 20), o)
+        .map(|c| c.unwrap())
+        .collect()
+        .await;
+    assert_eq!(chunks.len(), 32);
+    assert!(
+        chunks
+            .windows(2)
+            .all(|w| w[0].offset + (1 << 20) == w[1].offset)
+    );
+    for c in &chunks {
+        assert!(*c.buf == *expected("obj/r", c.offset, 1 << 20));
+    }
+    // 32 MiB in 8 MiB segments: 4 requests, not 32.
+    assert_eq!(store.counters.requests.load(Ordering::Relaxed), 4);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn read_stream_resumes_broken_bodies() {
+    let sim = SimConfig {
+        stream_break_p: 0.5,
+        ..fast_sim()
+    };
+    let cfg = Config {
+        max_transient_attempts: 50,
+        ..Default::default()
+    };
+    let (s, store) = sched(sim, cfg, 64);
+    let (start, len) = (4096u64, 48u64 << 20);
+    for ordered in [false, true] {
+        let o = StreamOpts {
+            chunk: 1 << 20,
+            window: 6,
+            ordered,
+        };
+        let mut seen = [false; 48];
+        let mut st = s.read_stream(Read::new("obj/b", start..start + len), o);
+        while let Some(c) = st.next().await {
+            let c = c.unwrap();
+            let i = ((c.offset - start) >> 20) as usize;
+            assert!(!seen[i], "chunk {i} delivered twice");
+            seen[i] = true;
+            assert!(*c.buf == *expected("obj/b", c.offset, c.buf.len()));
+        }
+        assert!(seen.iter().all(|&x| x), "ordered={ordered}");
+    }
+    let st = s.stats();
+    assert!(st.retries > 0, "{st}");
+    // Resumed, not restarted: the server sent little more than the payload.
+    let sent = store.counters.bytes.load(Ordering::Relaxed);
+    assert!(sent < 2 * 2 * len, "server sent {sent} B for 2 x {len} B");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn read_stream_cancels_on_drop() {
+    let (s, store) = sched(fast_sim(), Config::default(), 64);
+    let o = StreamOpts::default();
+    let mut st = s.read_stream(Read::new("obj/c", 0..256 << 20), o);
+    st.next().await.unwrap().unwrap();
+    drop(st);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(s.arena().stats().used, 0);
+    let sent = store.counters.bytes.load(Ordering::Relaxed);
+    assert!(sent < 64 << 20, "kept downloading after drop: {sent} B");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn read_stream_files_chunk_per_read() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("stream-files");
+    std::fs::create_dir_all(&dir).unwrap();
+    let len = (6 << 20) + 123;
+    std::fs::write(dir.join("f"), expected("f", 0, len)).unwrap();
+    let s = Scheduler::new(
+        Arc::new(FileTransport::new(&dir)),
+        Arena::heap(64 << 20),
+        Config::default(),
+    );
+    let o = StreamOpts {
+        chunk: 1 << 20,
+        window: 3,
+        ordered: true,
+    };
+    let chunks: Vec<_> = s
+        .read_stream(Read::new("f", 0..len as u64), o.clone())
+        .map(|c| c.unwrap())
+        .collect()
+        .await;
+    assert_eq!(chunks.len(), 7);
+    let got: Vec<u8> = chunks.iter().flat_map(|c| c.buf.iter().copied()).collect();
+    assert!(got == expected("f", 0, len));
+    // Past the end: correct chunks, then the error.
+    let items: Vec<_> = s
+        .read_stream(Read::new("f", 0..(len as u64) + (2 << 20)), o)
+        .collect()
+        .await;
+    let (last, ok) = items.split_last().unwrap();
+    assert_eq!(ok.len(), 6);
+    assert!(ok.iter().all(|c| c.is_ok()));
+    assert!(last.is_err());
 }
 
 struct ToyCache(Mutex<HashMap<(String, u64, u64), Vec<u8>>>, Arena);

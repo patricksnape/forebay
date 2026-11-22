@@ -24,7 +24,8 @@
 //!   deadline would be missed, gets a duplicate request into a second buffer; the first to finish
 //!   wins (no copy) and the other is cancelled. Budgeted to a small fraction of requests.
 //! * **Cache hook** consulted before the transport (implementations come in v1).
-use crate::transport::{Error, ErrorKind, Transport};
+pub use crate::transport::Chunk;
+use crate::transport::{ChunkSink, Error, ErrorKind, Transport};
 use forebay_core::stats::Histogram;
 use forebay_core::{Arena, Buf, BufMut};
 use std::collections::BTreeMap;
@@ -138,14 +139,6 @@ impl Default for StreamOpts {
             ordered: false,
         }
     }
-}
-
-/// One delivered piece of a streamed read.
-#[derive(Debug, Clone)]
-pub struct Chunk {
-    /// Object offset of the first byte (the read's `range.start` + offset within the read).
-    pub offset: u64,
-    pub buf: Buf,
 }
 
 /// One byte-range read.
@@ -800,10 +793,18 @@ impl Scheduler {
         out.into_iter().map(Option::unwrap).collect()
     }
 
-    /// Read `r` as a stream of chunks (see [`StreamOpts`]). Every chunk goes through the normal
-    /// path (cache hook, admission, retries, hedging); chunks of all streams share the limiter. The
-    /// stream ends after the first error, which it yields. Dropping the stream cancels the chunks
-    /// still in flight.
+    /// Read `r` as a stream of chunks (see [`StreamOpts`]). The stream ends after the first error,
+    /// which it yields. Dropping the stream cancels what is still in flight.
+    ///
+    /// * Transports that stream ([`Transport::streams`], remote stores): the read is cut into
+    ///   `part_size` segments, each **one request** whose body is cut into chunks as it arrives.
+    ///   At least two segments are in flight per stream, so the next request's TTFB overlaps the
+    ///   current body; a body that breaks is resumed after its last delivered chunk. Memory is about
+    ///   `window` chunks plus one partly filled chunk per segment in flight. A segment holds its
+    ///   limiter permit for the whole body (the connection is busy), including while its consumer
+    ///   is slow. No hedging and no cache hook on this path.
+    /// * Otherwise (local files): every chunk is a normal read (cache hook, admission, retries,
+    ///   hedging), up to `window` at once — parallel copies, no request cost.
     pub fn read_stream(
         &self,
         r: Read,
@@ -817,6 +818,52 @@ impl Scheduler {
             range,
             deadline,
         } = r;
+        let end_after_error = |s: futures::stream::BoxStream<'static, Result<Chunk, Error>>| {
+            s.scan(false, |failed, c| {
+                let out = (!*failed).then(|| {
+                    *failed = c.is_err();
+                    c
+                });
+                std::future::ready(out)
+            })
+            .boxed()
+        };
+        if self.0.transport.streams() {
+            self.0.c.requests.fetch_add(1, Ordering::Relaxed);
+            let seg = (self.0.cfg.part_size as u64)
+                .max(chunk)
+                .next_multiple_of(chunk);
+            let nseg = (range.end - range.start).div_ceil(seg) as usize;
+            let chunks_per_seg = (seg / chunk) as usize;
+            let k = window.div_ceil(chunks_per_seg).max(2).min(nseg.max(1));
+            let cap = (window / k).max(1);
+            let inner = self.0.clone();
+            let segs = (range.start..range.end)
+                .step_by(seg as usize)
+                .map(move |a| (a, (a + seg).min(range.end)));
+            let open = move |(a, b): (u64, u64)| {
+                let (tx, rx) = futures::channel::mpsc::channel(cap);
+                let sink = ChunkSink::new(inner.arena.clone(), chunk as usize, a, b, tx);
+                let task = AbortOnDrop(tokio::spawn(stream_segment(
+                    inner.clone(),
+                    object.clone(),
+                    sink,
+                    deadline,
+                )));
+                Segment { _task: task, rx }
+            };
+            let segs = futures::stream::iter(segs).map(open);
+            let chunks = if o.ordered {
+                // Up to k-1 segments started ahead of the one being drained.
+                segs.map(std::future::ready)
+                    .buffered((k - 1).max(1))
+                    .flatten()
+                    .boxed()
+            } else {
+                segs.flatten_unordered(k).boxed()
+            };
+            return end_after_error(chunks);
+        }
         let starts = (range.start..range.end).step_by(chunk as usize);
         let s = self.clone();
         let reads = futures::stream::iter(starts).map(move |start| {
@@ -830,16 +877,7 @@ impl Scheduler {
         } else {
             reads.buffer_unordered(window).boxed()
         };
-        // End after the first error.
-        chunks
-            .scan(false, |failed, c| {
-                let out = (!*failed).then(|| {
-                    *failed = c.is_err();
-                    c
-                });
-                std::future::ready(out)
-            })
-            .boxed()
+        end_after_error(chunks)
     }
 
     fn cache_get(&self, r: &Read) -> Option<Buf> {
@@ -994,6 +1032,94 @@ impl Inner {
 }
 
 /// One attempt of one part through the limiter. Returns the buffer on error for retry.
+/// One streamed segment as seen by the consumer: its chunks, and the task producing them (aborted
+/// when the consumer drops the stream).
+struct Segment {
+    _task: AbortOnDrop<()>,
+    rx: futures::channel::mpsc::Receiver<Result<Chunk, Error>>,
+}
+
+impl futures::Stream for Segment {
+    type Item = Result<Chunk, Error>;
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Pin::new(&mut self.rx).poll_next(cx)
+    }
+}
+
+/// Fetch one segment as one request (resumed after the last delivered chunk on retryable errors),
+/// delivering chunks through `sink`. A final error is passed to the consumer.
+async fn stream_segment(
+    inner: Arc<Inner>,
+    object: Arc<str>,
+    mut sink: ChunkSink,
+    deadline: Option<Instant>,
+) {
+    let t_start = Instant::now();
+    let (mut transient, mut throttled) = (0u32, 0u32);
+    loop {
+        let len = (sink.end() - sink.offset()) as usize;
+        if len == 0 {
+            return;
+        }
+        let permit = inner.lim.acquire(len, deadline).await;
+        inner.c.parts.fetch_add(1, Ordering::Relaxed);
+        let t0 = Instant::now();
+        let r = inner.transport.get_stream(object.clone(), sink).await;
+        drop(permit);
+        let e = match r {
+            Ok(done) => {
+                inner.lim.on_success(done.ttfb, len);
+                inner.c.ttfb_us.record(done.ttfb.as_micros() as u64);
+                inner
+                    .c
+                    .part_latency_us
+                    .record(t0.elapsed().as_micros() as u64);
+                inner.c.bytes.fetch_add(len as u64, Ordering::Relaxed);
+                // A segment is the streamed path's unit of "read" in the stats.
+                inner
+                    .c
+                    .latency_us
+                    .record(t_start.elapsed().as_micros() as u64);
+                return;
+            }
+            Err(f) => {
+                sink = f.sink;
+                f.err
+            }
+        };
+        if sink.is_closed() {
+            return; // consumer gone
+        }
+        sink.discard_partial();
+        let n = match e.kind {
+            ErrorKind::Throttled => {
+                inner.c.throttles.fetch_add(1, Ordering::Relaxed);
+                inner.lim.on_throttle();
+                throttled += 1;
+                throttled
+            }
+            ErrorKind::Transient if transient + 1 < inner.cfg.max_transient_attempts => {
+                inner.c.transient_errors.fetch_add(1, Ordering::Relaxed);
+                transient += 1;
+                transient
+            }
+            _ => {
+                inner.c.failures.fetch_add(1, Ordering::Relaxed);
+                sink.fail(e).await;
+                return;
+            }
+        };
+        if t_start.elapsed() > inner.cfg.request_timeout {
+            inner.c.failures.fetch_add(1, Ordering::Relaxed);
+            let msg = format!("gave up after {:?}: {}", inner.cfg.request_timeout, e.msg);
+            sink.fail(Error::new(e.kind, msg)).await;
+            return;
+        }
+        inner.c.retries.fetch_add(1, Ordering::Relaxed);
+        tokio::time::sleep(inner.backoff(n)).await;
+    }
+}
+
 /// Where a part lands: an existing buffer, or `n` bytes to allocate once admitted.
 enum Dst {
     Buf(BufMut),

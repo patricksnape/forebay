@@ -1,10 +1,14 @@
-//! Transports move one byte range of one object into a caller-provided arena buffer.
+//! Transports move one byte range of one object into a caller-provided arena buffer — or, for
+//! streamed reads ([`Transport::get_stream`]), one request's body into a [`ChunkSink`] that cuts it
+//! into chunk buffers as it arrives.
 //!
 //! Transports are deliberately dumb: no retries, no splitting, no concurrency control. All of that is
 //! the scheduler's job, so it sees every throttle and every latency sample. A transport only
 //! classifies failures ([`ErrorKind`]) and reports time-to-first-byte, the scheduler's congestion
 //! signal.
-use forebay_core::BufMut;
+use forebay_core::{Arena, Buf, BufMut};
+use futures::SinkExt;
+use futures::channel::mpsc;
 use futures::future::BoxFuture;
 use std::fmt;
 use std::sync::Arc;
@@ -76,6 +80,158 @@ pub type GetResult = Result<Filled, Failed>;
 pub trait Transport: Send + Sync + 'static {
     fn get(&self, object: Arc<str>, offset: u64, dst: BufMut) -> BoxFuture<'static, GetResult>;
     fn name(&self) -> &str;
+    /// True when [`Transport::get_stream`] is implemented: one request whose body is cut into
+    /// chunks as it arrives (remote stores). Otherwise streamed reads issue one `get` per chunk,
+    /// which is the better choice for local files (chunks are read in parallel).
+    fn streams(&self) -> bool {
+        false
+    }
+    /// Fetch `[sink.offset(), sink.end())` of `object` as one request, writing the body into `sink`
+    /// as it arrives ([`ChunkSink::write`], then [`ChunkSink::finish`]). On failure the sink comes
+    /// back so the scheduler can resume after the last delivered chunk.
+    fn get_stream(&self, object: Arc<str>, sink: ChunkSink) -> BoxFuture<'static, StreamResult> {
+        let _ = object;
+        Box::pin(async move {
+            Err(StreamFailed {
+                err: Error::new(ErrorKind::Fatal, "transport does not stream"),
+                sink,
+            })
+        })
+    }
+}
+
+/// One delivered piece of a streamed read.
+#[derive(Debug, Clone)]
+pub struct Chunk {
+    /// Object offset of the first byte.
+    pub offset: u64,
+    pub buf: Buf,
+}
+
+/// A finished streamed request.
+pub struct StreamDone {
+    pub ttfb: Duration,
+}
+
+/// A failed streamed request; `sink` knows how much was delivered.
+pub struct StreamFailed {
+    pub err: Error,
+    pub sink: ChunkSink,
+}
+
+pub type StreamResult = Result<StreamDone, StreamFailed>;
+
+/// Where a streamed request's body goes: cuts it into chunk-sized arena buffers and hands each to
+/// the consumer as soon as it is full. Bounded by the channel: when the consumer falls behind,
+/// `write` waits, and the transport stops reading the body (TCP backpressure).
+pub struct ChunkSink {
+    arena: Arena,
+    chunk: usize,
+    /// Offset of the first byte not yet delivered (start of `cur`).
+    delivered: u64,
+    end: u64,
+    cur: Option<(BufMut, usize)>,
+    tx: mpsc::Sender<Result<Chunk, Error>>,
+}
+
+impl ChunkSink {
+    /// Deliver `[start, end)` in `chunk`-sized pieces (the last may be shorter) to `tx`.
+    pub fn new(
+        arena: Arena,
+        chunk: usize,
+        start: u64,
+        end: u64,
+        tx: mpsc::Sender<Result<Chunk, Error>>,
+    ) -> Self {
+        assert!(chunk > 0 && start <= end);
+        ChunkSink {
+            arena,
+            chunk,
+            delivered: start,
+            end,
+            cur: None,
+            tx,
+        }
+    }
+
+    /// Where the next request should start: after the last delivered chunk.
+    pub fn offset(&self) -> u64 {
+        self.delivered
+    }
+
+    pub fn end(&self) -> u64 {
+        self.end
+    }
+
+    /// True when the consumer has gone away (stop the transfer).
+    pub fn is_closed(&self) -> bool {
+        self.tx.is_closed()
+    }
+
+    /// Append body bytes. Waits for arena memory and for the consumer.
+    pub async fn write(&mut self, mut data: &[u8]) -> Result<(), Error> {
+        while !data.is_empty() {
+            let (buf, at) = match &mut self.cur {
+                Some(c) => c,
+                None => {
+                    let left = self.end - self.delivered;
+                    if left == 0 {
+                        return Err(Error::new(
+                            ErrorKind::Fatal,
+                            format!("server sent more than the {} B asked for", self.end),
+                        ));
+                    }
+                    let n = (self.chunk as u64).min(left) as usize;
+                    let b = self
+                        .arena
+                        .alloc(n)
+                        .await
+                        .map_err(|e| Error::new(ErrorKind::Fatal, e.to_string()))?;
+                    self.cur.insert((b, 0))
+                }
+            };
+            let n = (buf.len() - *at).min(data.len());
+            buf[*at..*at + n].copy_from_slice(&data[..n]);
+            *at += n;
+            data = &data[n..];
+            if *at == buf.len() {
+                let (b, _) = self.cur.take().expect("current chunk");
+                let len = b.len() as u64;
+                let c = Chunk {
+                    offset: self.delivered,
+                    buf: b.freeze(),
+                };
+                self.tx
+                    .send(Ok(c))
+                    .await
+                    .map_err(|_| Error::new(ErrorKind::Fatal, "stream dropped by consumer"))?;
+                self.delivered += len;
+            }
+        }
+        Ok(())
+    }
+
+    /// The body ended: everything must have been delivered.
+    pub fn finish(&mut self) -> Result<(), Error> {
+        if self.delivered != self.end {
+            let got = self.delivered + self.cur.as_ref().map_or(0, |c| c.1 as u64);
+            return Err(Error::new(
+                ErrorKind::Transient,
+                format!("short body: ended at {got}, expected {}", self.end),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Drop a partly filled chunk (before a retry resumes at [`ChunkSink::offset`]).
+    pub fn discard_partial(&mut self) {
+        self.cur = None;
+    }
+
+    /// Pass a final error to the consumer.
+    pub async fn fail(&mut self, e: Error) {
+        let _ = self.tx.send(Err(e)).await;
+    }
 }
 
 /// Copy a streamed body into `dst`, checking the length.
@@ -189,6 +345,43 @@ mod object_store_impl {
         }
         fn name(&self) -> &str {
             &self.name
+        }
+        fn streams(&self) -> bool {
+            true
+        }
+        fn get_stream(
+            &self,
+            object: Arc<str>,
+            mut sink: ChunkSink,
+        ) -> BoxFuture<'static, StreamResult> {
+            let store = self.store.clone();
+            Box::pin(async move {
+                let t0 = Instant::now();
+                let opts = GetOptions {
+                    range: Some(GetRange::Bounded(sink.offset()..sink.end())),
+                    ..Default::default()
+                };
+                let fail = |err, sink| Err(StreamFailed { err, sink });
+                let r = match store.get_opts(&Path::from(&*object), opts).await {
+                    Ok(r) => r,
+                    Err(e) => return fail(Error::new(classify(&e), e.to_string()), sink),
+                };
+                let ttfb = t0.elapsed();
+                let mut body = r.into_stream();
+                while let Some(piece) = body.next().await {
+                    let res = match piece {
+                        Ok(c) => sink.write(&c).await,
+                        Err(e) => Err(Error::new(classify(&e), e.to_string())),
+                    };
+                    if let Err(e) = res {
+                        return fail(e, sink);
+                    }
+                }
+                match sink.finish() {
+                    Ok(()) => Ok(StreamDone { ttfb }),
+                    Err(e) => fail(e, sink),
+                }
+            })
         }
     }
 

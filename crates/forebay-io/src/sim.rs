@@ -2,7 +2,10 @@
 //! a shared server bandwidth, a server-side queue that inflates time-to-first-byte past a knee, a hard
 //! concurrency cap that answers 503 SlowDown, and optional stragglers. Object contents are a
 //! deterministic function of (object name, byte position), so any range can be verified.
-use crate::transport::{Error, ErrorKind, Failed, Filled, GetResult, Transport};
+use crate::transport::{
+    ChunkSink, Error, ErrorKind, Failed, Filled, GetResult, StreamDone, StreamFailed, StreamResult,
+    Transport,
+};
 use forebay_core::BufMut;
 use futures::future::BoxFuture;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -30,6 +33,8 @@ pub struct SimConfig {
     pub jitter: Duration,
     /// Object size (all objects); reads past the end are `NotFound`.
     pub object_size: u64,
+    /// Probability that a streamed body breaks part-way (transient error after some bytes).
+    pub stream_break_p: f64,
     pub seed: u64,
 }
 
@@ -46,6 +51,7 @@ impl Default for SimConfig {
             straggler_delay: Duration::from_millis(500),
             jitter: Duration::ZERO,
             object_size: 1 << 30,
+            stream_break_p: 0.0,
             seed: 1,
         }
     }
@@ -174,6 +180,76 @@ impl Transport for SimStore {
     fn name(&self) -> &str {
         "sim"
     }
+    fn streams(&self) -> bool {
+        true
+    }
+    fn get_stream(
+        &self,
+        object: Arc<str>,
+        mut sink: ChunkSink,
+    ) -> BoxFuture<'static, StreamResult> {
+        let cfg = self.cfg.clone();
+        let c = self.counters.clone();
+        c.requests.fetch_add(1, Ordering::Relaxed);
+        let n = self.active.fetch_add(1, Ordering::Relaxed) + 1;
+        c.peak_active.fetch_max(n, Ordering::Relaxed);
+        let guard = Active(self.active.clone());
+        let jitter = cfg.jitter.mul_f64(self.uniform());
+        // Break after this fraction of the body (if at all).
+        let break_at = (self.uniform() < cfg.stream_break_p).then(|| self.uniform());
+        let active = self.active.clone();
+        Box::pin(async move {
+            let _guard = guard;
+            let t0 = std::time::Instant::now();
+            let (start, end) = (sink.offset(), sink.end());
+            let fail = |kind, msg: &str, sink| {
+                Err(StreamFailed {
+                    err: Error::new(kind, msg),
+                    sink,
+                })
+            };
+            if n > cfg.max_concurrent {
+                tokio::time::sleep(cfg.rtt).await;
+                c.throttled.fetch_add(1, Ordering::Relaxed);
+                return fail(ErrorKind::Throttled, "503 SlowDown (simulated)", sink);
+            }
+            if end > cfg.object_size {
+                tokio::time::sleep(cfg.rtt).await;
+                return fail(ErrorKind::NotFound, "range past end", sink);
+            }
+            let queued = n.saturating_sub(cfg.knee) as u32;
+            tokio::time::sleep(cfg.rtt + cfg.queue_delay * queued + jitter).await;
+            let ttfb = t0.elapsed();
+            // The body arrives in 256 KiB pieces, paced at this connection's share of bandwidth.
+            let len = end - start;
+            let stop = break_at.map_or(len, |f| (len as f64 * f) as u64);
+            let mut piece = vec![0u8; 256 << 10];
+            let body_t0 = tokio::time::Instant::now();
+            let mut sent = 0u64;
+            while sent < len {
+                if sent >= stop {
+                    return fail(ErrorKind::Transient, "connection reset (simulated)", sink);
+                }
+                let k = (piece.len() as u64).min(len - sent) as usize;
+                fill_expected(&object, start + sent, &mut piece[..k]);
+                let share = cfg.server_bw / active.load(Ordering::Relaxed).max(1) as f64;
+                let bw = cfg.conn_bw.min(share);
+                tokio::time::sleep_until(
+                    body_t0 + Duration::from_secs_f64((sent + k as u64) as f64 / bw),
+                )
+                .await;
+                if let Err(e) = sink.write(&piece[..k]).await {
+                    return Err(StreamFailed { err: e, sink });
+                }
+                c.bytes.fetch_add(k as u64, Ordering::Relaxed);
+                sent += k as u64;
+            }
+            match sink.finish() {
+                Ok(()) => Ok(StreamDone { ttfb }),
+                Err(e) => Err(StreamFailed { err: e, sink }),
+            }
+        })
+    }
 }
 
 /// Wraps a transport and injects failures: throttles and transient errors with fixed probabilities.
@@ -197,21 +273,27 @@ impl<T> Faulty<T> {
     }
 }
 
-impl<T: Transport> Transport for Faulty<T> {
-    fn get(&self, object: Arc<str>, offset: u64, dst: BufMut) -> BoxFuture<'static, GetResult> {
+impl<T> Faulty<T> {
+    /// The failure to inject into the next request, if any.
+    fn draw(&self) -> Option<ErrorKind> {
         let u = {
             let mut s = self.rng.lock().unwrap();
             *s = mix(*s);
             (*s >> 11) as f64 / (1u64 << 53) as f64
         };
-        let kind = if u < self.throttle_p {
+        if u < self.throttle_p {
             Some(ErrorKind::Throttled)
         } else if u < self.throttle_p + self.transient_p {
             Some(ErrorKind::Transient)
         } else {
             None
-        };
-        match kind {
+        }
+    }
+}
+
+impl<T: Transport> Transport for Faulty<T> {
+    fn get(&self, object: Arc<str>, offset: u64, dst: BufMut) -> BoxFuture<'static, GetResult> {
+        match self.draw() {
             Some(k) => {
                 self.injected.fetch_add(1, Ordering::Relaxed);
                 Box::pin(async move { Err(Failed::new(Error::new(k, "injected"), Some(dst))) })
@@ -221,5 +303,22 @@ impl<T: Transport> Transport for Faulty<T> {
     }
     fn name(&self) -> &str {
         "faulty"
+    }
+    fn streams(&self) -> bool {
+        self.inner.streams()
+    }
+    fn get_stream(&self, object: Arc<str>, sink: ChunkSink) -> BoxFuture<'static, StreamResult> {
+        match self.draw() {
+            Some(k) => {
+                self.injected.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async move {
+                    Err(StreamFailed {
+                        err: Error::new(k, "injected"),
+                        sink,
+                    })
+                })
+            }
+            None => self.inner.get_stream(object, sink),
+        }
     }
 }
