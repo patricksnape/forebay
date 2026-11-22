@@ -117,7 +117,7 @@ impl<U: Units> Plan<U> {
     fn fingerprint(&self) -> u64 {
         let c = self.config();
         let s = c.shuffle;
-        let mix = [
+        [
             self.units().len(),
             c.global_batch,
             s.block,
@@ -133,8 +133,7 @@ impl<U: Units> Plan<U> {
                 (h >> 32) as u32,
             );
             (b[0] as u64) << 32 | b[1] as u64
-        });
-        mix
+        })
     }
 
     /// A cursor at step 0.
