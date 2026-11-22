@@ -8,7 +8,7 @@ pub mod image;
 pub mod pack;
 
 pub use device::{DType, DeviceTensor};
-pub use image::{ImageBatch, ImageConfig, ImageLane, Source};
+pub use image::{ImageBatch, ImageConfig, ImageLane, Resize, Source};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

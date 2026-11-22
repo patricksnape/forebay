@@ -1,5 +1,5 @@
 //! Lanes: device batches for training loops (images in v0), exported to frameworks via DLPack.
-use forebay_engine::{DeviceTensor, ImageConfig, ImageLane as Lane, Source};
+use forebay_engine::{DeviceTensor, ImageConfig, ImageLane as Lane, Resize, Source};
 use forebay_plan::Shuffle;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -129,7 +129,7 @@ impl ImageLane {
     #[pyo3(signature = (source, batch, size=(224, 224), seed=0, start_step=0, shuffle="global",
         scale=(0.08, 1.0), ratio=(0.75, 4.0 / 3.0), flip=true, dct_scaling=true, threads=6,
         lookahead=4, device=0, max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
-        kind="lance"))]
+        kind="lance", resize="gpu"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -151,6 +151,7 @@ impl ImageLane {
         endpoint: Option<String>,
         region: &str,
         kind: &str,
+        resize: &str,
     ) -> PyResult<Self> {
         let src = match (kind, source.strip_prefix("s3://")) {
             ("lance", _) => Source::Lance {
@@ -181,6 +182,11 @@ impl ImageLane {
         cfg.ratio = ratio;
         cfg.flip = flip;
         cfg.dct_scaling = dct_scaling;
+        cfg.resize = match resize {
+            "gpu" => Resize::Gpu,
+            "cpu" => Resize::Cpu,
+            _ => return Err(PyValueError::new_err("resize: 'gpu' or 'cpu'")),
+        };
         cfg.threads = threads;
         cfg.lookahead = lookahead;
         cfg.device = device;

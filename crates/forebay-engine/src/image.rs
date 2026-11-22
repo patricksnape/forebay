@@ -125,6 +125,17 @@ fn manifest_items(dir: &std::path::Path) -> Result<(Vec<Arc<str>>, Vec<Item>)> {
     Ok((objects, items))
 }
 
+/// Where the crop is resized to the output size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resize {
+    /// Decode threads write the decoded crop; the `crop_resize` kernel resizes, flips and lays out
+    /// the batch on the lane stream (CPU does decode only).
+    Gpu,
+    /// Decode threads also resize (antialiased bilinear convolution, like PIL), flip and write
+    /// planar pixels; the GPU only receives one copy per batch.
+    Cpu,
+}
+
 #[derive(Debug, Clone)]
 pub struct ImageConfig {
     pub source: Source,
@@ -138,6 +149,7 @@ pub struct ImageConfig {
     pub scale: (f64, f64),
     pub ratio: (f64, f64),
     pub flip: bool,
+    pub resize: Resize,
     /// Use DCT downscaling when the crop is much larger than the output.
     pub dct_scaling: bool,
     pub threads: usize,
@@ -165,6 +177,7 @@ impl ImageConfig {
             scale: (0.08, 1.0),
             ratio: (0.75, 4.0 / 3.0),
             flip: true,
+            resize: Resize::Gpu,
             dct_scaling: true,
             threads: 6,
             lookahead: 4,
@@ -215,6 +228,7 @@ struct Aug {
     flip: bool,
     dct: bool,
     seed: u64,
+    cpu_resize: bool,
 }
 
 /// splitmix64 stream keyed by (seed, position): the item's augmentation draws.
@@ -264,22 +278,107 @@ fn decode_one(
     })
 }
 
+/// CPU resize: decoded crop -> resized, flipped, planar uint8 [3, H, W] at the item's slot.
+struct CpuResize {
+    scratch: Vec<u8>,
+    rs: fast_image_resize::Resizer,
+    dst: fast_image_resize::images::Image<'static>,
+}
+
+fn decode_one_cpu(
+    dec: &mut Decoder,
+    cr: &mut CpuResize,
+    b: &Batch,
+    slot: usize,
+    jpeg: &[u8],
+    position: u64,
+    aug: Aug,
+) -> Option<()> {
+    use fast_image_resize::images::ImageRef;
+    use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions};
+    let mut rng = Rng::new(aug.seed, position);
+    let hd = dec.header(jpeg).ok()?;
+    let crop = random_resized_crop(hd.width, hd.height, aug.scale, aug.ratio, || rng.f());
+    let plan = CropPlan::for_output(hd, crop, (aug.out.1, aug.out.0), aug.dct);
+    cr.scratch.resize(plan.bytes(), 0);
+    let d = dec.decode_into(jpeg, &plan, &mut cr.scratch).ok()?;
+    let src = ImageRef::new(
+        d.width,
+        d.height,
+        &cr.scratch[..plan.bytes()],
+        PixelType::U8x3,
+    )
+    .ok()?;
+    let opt = ResizeOptions::new()
+        .crop(d.crop.x, d.crop.y, d.crop.w, d.crop.h)
+        .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear));
+    cr.rs.resize(&src, &mut cr.dst, &opt).ok()?;
+    let flip = aug.flip && rng.f() < 0.5;
+    let (h, w) = (aug.out.0 as usize, aug.out.1 as usize);
+    let plane = h * w;
+    // SAFETY: slot `slot` owns [3 + slot * 3 * plane, + 3 * plane) of the staging region (sized
+    // for the batch in CPU mode); no other item writes there.
+    let out = unsafe {
+        std::slice::from_raw_parts_mut(b.staging.as_ptr().add(3 + slot * 3 * plane), 3 * plane)
+    };
+    let px = cr.dst.buffer();
+    for y in 0..h {
+        for x in 0..w {
+            let sx = if flip { w - 1 - x } else { x };
+            let s = (y * w + sx) * 3;
+            let o = y * w + x;
+            out[o] = px[s];
+            out[plane + o] = px[s + 1];
+            out[2 * plane + o] = px[s + 2];
+        }
+    }
+    Some(())
+}
+
 fn decode_worker(jobs: Arc<Mutex<Receiver<Job>>>, done: SyncSender<Arc<Batch>>, aug: Aug) {
     let Ok(mut dec) = Decoder::new() else { return };
+    let mut cr = CpuResize {
+        scratch: Vec::new(),
+        rs: fast_image_resize::Resizer::new(),
+        dst: fast_image_resize::images::Image::new(
+            aug.out.1,
+            aug.out.0,
+            fast_image_resize::PixelType::U8x3,
+        ),
+    };
     loop {
         let job = match jobs.lock().unwrap().recv() {
             Ok(j) => j,
             Err(_) => return,
         };
         let b = &job.batch;
-        let d = job
-            .jpeg
-            .as_ref()
-            .and_then(|j| decode_one(&mut dec, b, j, job.position, aug));
-        match d {
-            Some(d) => b.descs.lock().unwrap()[job.slot] = d,
-            None => {
+        if aug.cpu_resize {
+            let ok = job
+                .jpeg
+                .as_ref()
+                .and_then(|j| decode_one_cpu(&mut dec, &mut cr, b, job.slot, j, job.position, aug));
+            if ok.is_none() {
                 b.fails.fetch_add(1, Relaxed);
+                let plane = (aug.out.0 * aug.out.1) as usize;
+                // SAFETY: as in decode_one_cpu: this slot's planes belong to this item alone.
+                unsafe {
+                    std::ptr::write_bytes(
+                        b.staging.as_ptr().add(3 + job.slot * 3 * plane),
+                        0,
+                        3 * plane,
+                    )
+                };
+            }
+        } else {
+            let d = job
+                .jpeg
+                .as_ref()
+                .and_then(|j| decode_one(&mut dec, b, j, job.position, aug));
+            match d {
+                Some(d) => b.descs.lock().unwrap()[job.slot] = d,
+                None => {
+                    b.fails.fetch_add(1, Relaxed);
+                }
             }
         }
         drop(job.jpeg);
@@ -426,7 +525,11 @@ impl ImageLane {
         let kernel = crop_resize(&ctx)?;
         // Staging: a scaled crop decode is <= ~(2 x out + iMCU) per side (~0.7 MB at 224); one
         // reserved zero pixel at offset 0 for failed items.
-        let staging_bytes = if cfg.staging_bytes > 0 {
+        let cpu = cfg.resize == Resize::Cpu;
+        let out_bytes = cfg.batch * 3 * (cfg.size.0 * cfg.size.1) as usize;
+        let staging_bytes = if cpu {
+            3 + out_bytes // zero pixel + finished planar batch
+        } else if cfg.staging_bytes > 0 {
             cfg.staging_bytes
         } else {
             let side = 2 * cfg.size.0.max(cfg.size.1) as usize + 64;
@@ -441,7 +544,6 @@ impl ImageLane {
                 .send(Arc::new(r))
                 .map_err(|e| Error::Other(e.to_string()))?;
         }
-        let out_bytes = cfg.batch * 3 * (cfg.size.0 * cfg.size.1) as usize;
         let pool = BufferPool::new(ctx.clone(), out_bytes, cfg.max_batches_out);
         // SAFETY: written by H2D before every kernel read.
         let dstage = unsafe { stream.alloc::<u8>(staging_bytes) }?;
@@ -457,6 +559,7 @@ impl ImageLane {
             flip: cfg.flip,
             dct: cfg.dct_scaling,
             seed: cfg.seed,
+            cpu_resize: cpu,
         };
         for _ in 0..cfg.threads.max(1) {
             let (j, d) = (job_rx.clone(), done_tx.clone());
@@ -591,6 +694,17 @@ impl ImageLane {
                 }
             }
         };
+        let (h, w) = (self.cfg.size.0 as i32, self.cfg.size.1 as i32);
+        let mut out = self.pool.get(&self.stream)?;
+        if self.cfg.resize == Resize::Cpu {
+            // The decode threads wrote the finished batch: one H2D straight into the output.
+            let n = self.cfg.batch * 3 * (h * w) as usize;
+            // SAFETY: [3, 3 + n) holds the batch (every slot written or zeroed); the region stays
+            // alive (Arc in `inflight`) until the event below completes.
+            let host = unsafe { std::slice::from_raw_parts(b.staging.as_ptr().add(3), n) };
+            self.stream.memcpy_htod(host, &mut out.slice_mut(0..n))?;
+            return self.finish(b, out, h, w);
+        }
         let used = b.used.load(Relaxed).min(b.staging.len());
         let descs = b.descs.lock().unwrap().clone();
         // SAFETY: `used` bytes of the staging region are initialised (decoded crops + zero pixel) and
@@ -599,8 +713,6 @@ impl ImageLane {
         self.stream
             .memcpy_htod(host, &mut self.dstage.slice_mut(0..used))?;
         self.stream.memcpy_htod(&descs, &mut self.ddescs)?;
-        let mut out = self.pool.get(&self.stream)?;
-        let (h, w) = (self.cfg.size.0 as i32, self.cfg.size.1 as i32);
         let lc = LaunchConfig {
             grid_dim: (
                 (w as u32).div_ceil(32),
@@ -619,6 +731,11 @@ impl ImageLane {
         // SAFETY: arguments match crop_resize(staging, descs, out, dw, dh); every desc lies inside
         // the uploaded staging bytes; `out` holds batch * 3 * h * w bytes; grid z = batch.
         unsafe { lb.launch(lc) }?;
+        self.finish(b, out, h, w)
+    }
+
+    /// Record the batch's ready event, queue its staging buffer for retirement, wrap it up.
+    fn finish(&mut self, b: Arc<Batch>, out: CudaSlice<u8>, h: i32, w: i32) -> Result<ImageBatch> {
         let ready = self.ctx.new_event(None)?;
         ready.record(&self.stream)?;
         let upload_done = self.ctx.new_event(None)?;

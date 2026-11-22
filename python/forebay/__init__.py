@@ -70,6 +70,7 @@ class _Image:
     ratio: tuple[float, float] = (3 / 4, 4 / 3)
     flip: bool = True
     dct_scaling: bool = True
+    resize: str = "gpu"
 
 
 @dataclass(frozen=True)
@@ -87,11 +88,14 @@ class Pipeline:
     _state: dict = field(default_factory=dict, compare=False)
 
     def image(self, size: int | tuple[int, int] = 224, crop: str = "random_resized",
-              scale=(0.08, 1.0), ratio=(3 / 4, 4 / 3), flip: bool = True, dct_scaling: bool = True) -> Pipeline:
+              scale=(0.08, 1.0), ratio=(3 / 4, 4 / 3), flip: bool = True, dct_scaling: bool = True,
+              resize: str = "gpu") -> Pipeline:
+        """resize: "gpu" (decode threads only decode the crop; a kernel resizes on the lane stream) or
+        "cpu" (decode threads also resize, flip and lay out; the GPU only receives a copy)."""
         if crop != "random_resized":
             raise ValueError("v0 supports crop='random_resized'")
         hw = (size, size) if isinstance(size, int) else tuple(size)
-        return replace(self, _image=_Image(hw, tuple(scale), tuple(ratio), flip, dct_scaling))
+        return replace(self, _image=_Image(hw, tuple(scale), tuple(ratio), flip, dct_scaling, resize))
 
     def to_torch(self, device="cuda", threads: int = 6, lookahead: int = 4, max_batches_out: int = 4,
                  io_limit: int = 16) -> Pipeline:
@@ -124,7 +128,7 @@ class Pipeline:
             p.source.uri, p.batch, size=im.size, seed=p.seed, start_step=self._start_step, shuffle=p.shuffle,
             scale=im.scale, ratio=im.ratio, flip=im.flip, dct_scaling=im.dct_scaling, threads=self._threads,
             lookahead=self._lookahead, device=self._device, max_batches_out=self._max_batches_out,
-            io_limit=self._io_limit, endpoint=p.source.endpoint, region=p.source.region, kind=p.source.kind)
+            io_limit=self._io_limit, endpoint=p.source.endpoint, region=p.source.region, kind=p.source.kind, resize=im.resize)
         dev = torch.device("cuda", self._device)
         while True:
             step, images, labels, positions, failures = lane.next()
