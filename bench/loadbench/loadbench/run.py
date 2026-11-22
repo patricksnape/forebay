@@ -1,0 +1,46 @@
+"""Run one loader configuration and append the result as a JSON line.
+
+    python -m loadbench.run <module>.<loader> --cfg '{...}' [--batches N] [--warmup N] [--step-ms X]
+"""
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import os
+import platform
+import sys
+import time
+
+from .measure import consume
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("loader", help="module.function under loadbench.loaders, e.g. images.torch_folder")
+    ap.add_argument("--cfg", default="{}")
+    ap.add_argument("--batches", type=int, default=200)
+    ap.add_argument("--warmup", type=int, default=20)
+    ap.add_argument("--step-ms", type=float, default=0.0)
+    ap.add_argument("--tag", default="")
+    ap.add_argument("--out", default=os.environ.get(
+        "LOADBENCH_OUT", os.path.expanduser("~/.cache/claude-scratch/loadbench/results.jsonl")))
+    a = ap.parse_args()
+    mod, fn = a.loader.rsplit(".", 1)
+    make = getattr(importlib.import_module(f"loadbench.loaders.{mod}"), fn)
+    cfg = json.loads(a.cfg)
+    res = consume(lambda: make(**cfg), warmup=a.warmup, batches=a.batches, step_ms=a.step_ms)
+    rec = {"loader": a.loader, "cfg": cfg, "tag": a.tag, "time": time.strftime("%Y-%m-%dT%H:%M:%S"),
+           "python": sys.version.split()[0], "host": platform.node(), **res}
+    os.makedirs(os.path.dirname(a.out), exist_ok=True)
+    with open(a.out, "a") as f:
+        f.write(json.dumps(rec) + "\n")
+    keys = ["samples_per_s", "cpu_cores", "cpu_ms_per_sample", "pss_peak_gb", "wait_ms_p50", "wait_ms_p99",
+            "first_batch_s", "gpu_util_mean", "dec_util_mean"]
+    print(a.loader, a.tag, " ".join(f"{k}={rec[k]:.3g}" if isinstance(rec[k], float) else f"{k}={rec[k]}"
+                                    for k in keys))
+    os._exit(0)  # don't wait on loader worker teardown
+
+
+if __name__ == "__main__":
+    main()
