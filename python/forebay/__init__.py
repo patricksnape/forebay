@@ -1,5 +1,125 @@
-"""forebay: fast, framework-agnostic multimodal data loading for GPU training."""
+"""forebay: fast, framework-agnostic multimodal data loading for GPU training.
 
+    import forebay as fb
+    plan = fb.Plan(fb.Pack("imagenet.pack"), batch=256, seed=0)
+    pipe = fb.Pipeline(plan).image(size=224).to_torch("cuda:0")
+    for step, batch in pipe:            # batch["image"]: uint8 [256, 3, 224, 224] on the GPU
+        ...
+    state = pipe.state_dict()            # {"step": ...}: exact resume with load_state_dict
+
+Batches are made by native threads and handed over whole; the consumer's CUDA stream waits on each
+batch's ready event (no host synchronisation).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+
+from forebay import _forebay
 from forebay._forebay import __version__
 
-__all__ = ["__version__"]
+__all__ = ["__version__", "Pack", "Plan", "Pipeline", "build_pack"]
+
+
+def build_pack(root: str, out: str, shuffle_seed: int | None = 0) -> int:
+    """Pack an ImageFolder tree (one directory per class) into `out`: images.pack + images.idx.
+    Images are written in a random order unless `shuffle_seed` is None."""
+    return _forebay.build_pack(root, out, shuffle_seed)
+
+
+@dataclass(frozen=True)
+class Pack:
+    """An image pack: a local directory or `s3://bucket/prefix` (images.pack + images.idx)."""
+
+    uri: str
+    endpoint: str | None = None
+    region: str = "us-east-1"
+
+
+@dataclass(frozen=True)
+class Plan:
+    """What each step contains: `batch` items per step in a seeded order.
+
+    shuffle: "global" (every item anywhere), "runs:K" (each batch is batch/K runs of K adjacent items:
+    one read per run, for object stores), or "block:B,W" (blocks of B items mixed in windows of W).
+    """
+
+    source: Pack
+    batch: int = 256
+    seed: int = 0
+    shuffle: str = "global"
+
+
+@dataclass(frozen=True)
+class _Image:
+    size: tuple[int, int] = (224, 224)
+    scale: tuple[float, float] = (0.08, 1.0)
+    ratio: tuple[float, float] = (3 / 4, 4 / 3)
+    flip: bool = True
+    dct_scaling: bool = True
+
+
+@dataclass(frozen=True)
+class Pipeline:
+    """How batches are produced. Build with .image(...) and .to_torch(...), then iterate."""
+
+    plan: Plan
+    _image: _Image | None = None
+    _device: int = 0
+    _threads: int = 6
+    _lookahead: int = 4
+    _max_batches_out: int = 4
+    _io_limit: int = 16
+    _start_step: int = 0
+    _state: dict = field(default_factory=dict, compare=False)
+
+    def image(self, size: int | tuple[int, int] = 224, crop: str = "random_resized",
+              scale=(0.08, 1.0), ratio=(3 / 4, 4 / 3), flip: bool = True, dct_scaling: bool = True) -> Pipeline:
+        if crop != "random_resized":
+            raise ValueError("v0 supports crop='random_resized'")
+        hw = (size, size) if isinstance(size, int) else tuple(size)
+        return replace(self, _image=_Image(hw, tuple(scale), tuple(ratio), flip, dct_scaling))
+
+    def to_torch(self, device="cuda", threads: int = 6, lookahead: int = 4, max_batches_out: int = 4,
+                 io_limit: int = 16) -> Pipeline:
+        import torch
+
+        d = torch.device(device)
+        return replace(self, _device=d.index or 0, _threads=threads, _lookahead=lookahead,
+                       _max_batches_out=max_batches_out, _io_limit=io_limit)
+
+    def state_dict(self) -> dict:
+        return {"step": self._state.get("step", self._start_step)}
+
+    def load_state_dict(self, state: dict) -> None:
+        object.__setattr__(self, "_start_step", int(state["step"]))
+        self._state["step"] = int(state["step"])
+
+    def iter(self, start_step: int | None = None):
+        if start_step is not None:
+            object.__setattr__(self, "_start_step", start_step)
+            self._state["step"] = start_step
+        return iter(self)
+
+    def __iter__(self):
+        import torch
+
+        if self._image is None:
+            raise ValueError("call .image(...) first")
+        im, p = self._image, self.plan
+        lane = _forebay.ImageLane(
+            p.source.uri, p.batch, size=im.size, seed=p.seed, start_step=self._start_step, shuffle=p.shuffle,
+            scale=im.scale, ratio=im.ratio, flip=im.flip, dct_scaling=im.dct_scaling, threads=self._threads,
+            lookahead=self._lookahead, device=self._device, max_batches_out=self._max_batches_out,
+            io_limit=self._io_limit, endpoint=p.source.endpoint, region=p.source.region)
+        dev = torch.device("cuda", self._device)
+        while True:
+            step, images, labels, positions, failures = lane.next()
+            batch = {
+                "image": torch.from_dlpack(images),
+                "label": torch.tensor(labels, dtype=torch.int64).to(dev, non_blocking=True),
+                "position": positions,
+                "failures": failures,
+            }
+            self._state["step"] = step + 1
+            yield step, batch

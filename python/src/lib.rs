@@ -3,6 +3,8 @@ use pyo3::prelude::*;
 
 #[cfg(feature = "cuda")]
 mod cuda;
+#[cfg(feature = "cuda")]
+mod engine;
 mod index;
 
 /// Native extension module, imported as `forebay._forebay`.
@@ -13,5 +15,7 @@ fn _forebay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     index::register(m)?;
     #[cfg(feature = "cuda")]
     cuda::register(m)?;
+    #[cfg(feature = "cuda")]
+    engine::register(m)?;
     Ok(())
 }

@@ -2558,6 +2558,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "forebay-engine"
+version = "0.0.1"
+dependencies = [
+ "cudarc",
+ "forebay-core",
+ "forebay-cuda",
+ "forebay-image",
+ "forebay-io",
+ "forebay-plan",
+ "futures",
+ "libc",
+ "object_store 0.14.2",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "forebay-explain"
 version = "0.0.1"
 dependencies = [
@@ -2648,7 +2665,9 @@ dependencies = [
  "cudarc",
  "forebay-audio",
  "forebay-cuda",
+ "forebay-engine",
  "forebay-index",
+ "forebay-plan",
  "pyo3",
 ]
 

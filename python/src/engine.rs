@@ -1,0 +1,229 @@
+//! Lanes: device batches for training loops (images in v0), exported to frameworks via DLPack.
+use forebay_engine::{DeviceTensor, ImageConfig, ImageLane as Lane, Source};
+use forebay_plan::Shuffle;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::PyCapsule;
+use std::sync::Mutex;
+
+fn err<E: std::fmt::Display>(e: E) -> PyErr {
+    PyRuntimeError::new_err(e.to_string())
+}
+
+/// A GPU tensor owned by forebay until exported (once) through DLPack. Exporting makes the
+/// consumer's stream wait on the tensor's ready event: no host synchronisation.
+#[pyclass(module = "forebay._forebay")]
+pub struct GpuTensor {
+    inner: Mutex<Option<DeviceTensor>>,
+    #[pyo3(get)]
+    shape: Vec<i64>,
+    device: i32,
+}
+
+#[pymethods]
+impl GpuTensor {
+    fn __dlpack_device__(&self) -> (i32, i32) {
+        (2, self.device)
+    }
+
+    #[pyo3(signature = (stream=None, max_version=None, dl_device=None, copy=None))]
+    fn __dlpack__<'py>(
+        &self,
+        py: Python<'py>,
+        stream: Option<isize>,
+        max_version: Option<(u32, u32)>,
+        dl_device: Option<(i32, i32)>,
+        copy: Option<bool>,
+    ) -> PyResult<Bound<'py, PyCapsule>> {
+        let _ = (max_version, dl_device);
+        if copy == Some(true) {
+            return Err(PyValueError::new_err(
+                "forebay tensors are exported without copying",
+            ));
+        }
+        let t = self
+            .inner
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or_else(|| PyRuntimeError::new_err("tensor already exported"))?;
+        // 1 = legacy default stream, 2 = per-thread default stream (CUDA array interface rules).
+        let consumer = stream.filter(|&s| s != -1).map(|s| match s {
+            1 => std::ptr::null_mut(),
+            2 => 0x2 as cudarc::driver::sys::CUstream,
+            p => p as cudarc::driver::sys::CUstream,
+        });
+        let mt = t.into_dlpack(consumer).map_err(err)?;
+        // SAFETY: `mt` is a valid DLManagedTensor; the capsule destructor calls its deleter only if
+        // the consumer never took ownership (it renames the capsule to "used_dltensor" when it does).
+        unsafe {
+            let cap =
+                pyo3::ffi::PyCapsule_New(mt.cast(), c"dltensor".as_ptr(), Some(capsule_destructor));
+            if cap.is_null() {
+                if let Some(d) = (*mt).deleter {
+                    d(mt);
+                }
+                return Err(PyErr::fetch(py));
+            }
+            Ok(Bound::from_owned_ptr(py, cap).cast_into_unchecked())
+        }
+    }
+}
+
+unsafe extern "C" fn capsule_destructor(cap: *mut pyo3::ffi::PyObject) {
+    // SAFETY: called by CPython with our capsule; only an unconsumed "dltensor" still owns the tensor.
+    unsafe {
+        if pyo3::ffi::PyCapsule_IsValid(cap, c"dltensor".as_ptr()) == 1 {
+            let mt = pyo3::ffi::PyCapsule_GetPointer(cap, c"dltensor".as_ptr())
+                .cast::<forebay_cuda::dlpack::DLManagedTensor>();
+            if let Some(d) = (*mt).deleter {
+                d(mt);
+            }
+        }
+    }
+}
+
+fn parse_shuffle(s: &str, batch: usize) -> PyResult<Shuffle> {
+    match s.split_once(':') {
+        None if s == "global" => Ok(Shuffle::GLOBAL),
+        Some(("runs", k)) => {
+            let k: u64 = k
+                .parse()
+                .map_err(|_| PyValueError::new_err("shuffle='runs:K'"))?;
+            Ok(Shuffle {
+                block: k.max(1),
+                window: (batch as u64 / k.max(1)).max(1),
+            })
+        }
+        Some(("block", spec)) => {
+            let (b, w) = spec.split_once(',').unwrap_or((spec, "64"));
+            let p = |v: &str| {
+                v.parse::<u64>()
+                    .map_err(|_| PyValueError::new_err("shuffle='block:B[,W]'"))
+            };
+            Ok(Shuffle {
+                block: p(b)?.max(1),
+                window: p(w)?.max(1),
+            })
+        }
+        _ => Err(PyValueError::new_err(
+            "shuffle: 'global', 'runs:K' or 'block:B[,W]'",
+        )),
+    }
+}
+
+/// (step, images, labels, positions, failures).
+type NextBatch = (u64, GpuTensor, Vec<i64>, Vec<u64>, usize);
+
+/// Image training lane (RandomResizedCrop + flip -> uint8 [B, 3, H, W] on the GPU).
+#[pyclass(module = "forebay._forebay")]
+pub struct ImageLane {
+    lane: Mutex<Lane>,
+    #[pyo3(get)]
+    len: u64,
+}
+
+#[pymethods]
+impl ImageLane {
+    #[new]
+    #[pyo3(signature = (source, batch, size=(224, 224), seed=0, start_step=0, shuffle="global",
+        scale=(0.08, 1.0), ratio=(0.75, 4.0 / 3.0), flip=true, dct_scaling=true, threads=6,
+        lookahead=4, device=0, max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1"))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        py: Python<'_>,
+        source: &str,
+        batch: usize,
+        size: (u32, u32),
+        seed: u64,
+        start_step: u64,
+        shuffle: &str,
+        scale: (f64, f64),
+        ratio: (f64, f64),
+        flip: bool,
+        dct_scaling: bool,
+        threads: usize,
+        lookahead: usize,
+        device: usize,
+        max_batches_out: usize,
+        io_limit: usize,
+        endpoint: Option<String>,
+        region: &str,
+    ) -> PyResult<Self> {
+        let src = match source.strip_prefix("s3://") {
+            Some(rest) => {
+                let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
+                Source::S3 {
+                    endpoint,
+                    bucket: bucket.into(),
+                    prefix: prefix.into(),
+                    region: region.into(),
+                }
+            }
+            None => Source::File(source.into()),
+        };
+        let shuffle = parse_shuffle(shuffle, batch)?;
+        let mut cfg = ImageConfig::new(src, batch);
+        cfg.size = size;
+        cfg.seed = seed;
+        cfg.start_step = start_step;
+        cfg.coalesce_gap = if shuffle.block > 1 { 4096 } else { 0 };
+        cfg.shuffle = shuffle;
+        cfg.scale = scale;
+        cfg.ratio = ratio;
+        cfg.flip = flip;
+        cfg.dct_scaling = dct_scaling;
+        cfg.threads = threads;
+        cfg.lookahead = lookahead;
+        cfg.device = device;
+        cfg.max_batches_out = max_batches_out;
+        cfg.io_limit = io_limit;
+        let lane = py.detach(|| Lane::new(cfg)).map_err(err)?;
+        let len = lane.len();
+        Ok(ImageLane {
+            lane: Mutex::new(lane),
+            len,
+        })
+    }
+
+    /// The step the next batch will be.
+    fn step(&self) -> u64 {
+        self.lane.lock().unwrap().step()
+    }
+
+    /// Next batch: (step, images GpuTensor, labels list, positions list, failures). The GIL is
+    /// released while waiting.
+    fn next(&self, py: Python<'_>) -> PyResult<NextBatch> {
+        let b = py
+            .detach(|| self.lane.lock().unwrap().next_batch())
+            .map_err(err)?;
+        let shape = b.images.shape.clone();
+        let device = b.images.device;
+        Ok((
+            b.step,
+            GpuTensor {
+                inner: Mutex::new(Some(b.images)),
+                shape,
+                device,
+            },
+            b.labels,
+            b.positions,
+            b.failures,
+        ))
+    }
+}
+
+/// Pack an ImageFolder tree into `out` (images.pack + images.idx); returns the image count.
+#[pyfunction]
+#[pyo3(signature = (root, out, shuffle_seed=Some(0)))]
+fn build_pack(py: Python<'_>, root: &str, out: &str, shuffle_seed: Option<u64>) -> PyResult<usize> {
+    py.detach(|| forebay_engine::pack::build(root.as_ref(), out.as_ref(), shuffle_seed))
+        .map_err(err)
+}
+
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<GpuTensor>()?;
+    m.add_class::<ImageLane>()?;
+    m.add_function(wrap_pyfunction!(build_pack, m)?)?;
+    Ok(())
+}

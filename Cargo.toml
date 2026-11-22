@@ -12,6 +12,7 @@ members = [
     "crates/forebay-audio",
     "crates/forebay-lance",
     "crates/forebay-image",
+    "crates/forebay-engine",
     "python",
 ]
 # Heavy crates (lance, CUDA, python) are excluded from the default build/test set.
