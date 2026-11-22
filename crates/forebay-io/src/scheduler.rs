@@ -1,7 +1,11 @@
 //! Read scheduler: turns byte-range reads into transport requests.
 //!
-//! * **Arena first.** Every read allocates its destination in the arena before any request is sent;
-//!   the arena capacity bounds memory in flight and is the backpressure.
+//! * **Arena before transport.** Every request lands in an arena allocation taken before it is sent;
+//!   the arena capacity bounds memory in flight and is the backpressure. Single-part reads allocate
+//!   only once admitted by the limiter, so queued reads hold no memory: buffers being written stay
+//!   few and cache-resident (allocating at queue time kept every queued read's buffer live and made
+//!   page-cache copies ~2.6x dearer per byte, notes results-m3/d2-runtime.txt). A read never holds a
+//!   permit while blocked on memory. Multi-part reads still allocate the whole destination first.
 //! * **Parts.** Reads larger than `part_size` are split into parts fetched in parallel straight into
 //!   disjoint pieces of the one destination buffer (no reassembly copy).
 //! * **Coalescing.** [`Scheduler::read_many`] merges nearby ranges of the same object.
@@ -780,14 +784,13 @@ impl Scheduler {
         let t0 = Instant::now();
         self.0.c.requests.fetch_add(1, Ordering::Relaxed);
         let len = r.len();
-        let mut buf = self.alloc(len).await?;
         let res = if len <= self.0.cfg.part_size {
             // Own task: the transfer must progress even while the caller is not polling (a busy
             // consumer would otherwise stall the socket and inflate TTFB, misleading the limiter).
             // Optionally poll once inline first (see `Config::inline_first`).
             let (inner, obj, start, deadline) =
                 (self.0.clone(), r.object.clone(), r.range.start, r.deadline);
-            let mut f = Box::pin(fetch_single(inner, obj, start, buf, deadline));
+            let mut f = Box::pin(fetch_single(inner, obj, start, len, deadline));
             let first = if self.0.cfg.inline_first {
                 std::future::poll_fn(|cx| Poll::Ready(f.as_mut().poll(cx))).await
             } else {
@@ -802,6 +805,7 @@ impl Scheduler {
             }
         } else {
             // Split into parts; each part runs as its own task so body copies spread over workers.
+            let mut buf = self.alloc(len).await?;
             let ps = self.0.cfg.part_size;
             let mut pieces = Vec::with_capacity(len.div_ceil(ps));
             let mut off = 0usize;
@@ -818,7 +822,7 @@ impl Scheduler {
                     let start = r.range.start + off as u64;
                     let deadline = r.deadline;
                     AbortOnDrop(tokio::spawn(async move {
-                        run_part(inner, obj, start, p, deadline).await
+                        run_part(inner, obj, start, Dst::Buf(p), deadline).await
                     }))
                 })
                 .collect();
@@ -912,15 +916,52 @@ impl Inner {
 }
 
 /// One attempt of one part through the limiter. Returns the buffer on error for retry.
+/// Where a part lands: an existing buffer, or `n` bytes to allocate once admitted.
+enum Dst {
+    Buf(BufMut),
+    Alloc(usize),
+}
+
+impl Dst {
+    fn len(&self) -> usize {
+        match self {
+            Dst::Buf(b) => b.len(),
+            Dst::Alloc(n) => *n,
+        }
+    }
+}
+
+/// Admit, then make sure there is a destination. Never holds a permit while waiting for memory:
+/// if the arena cannot serve the read right away, the permit goes back while it waits.
+async fn admit(
+    inner: &Arc<Inner>,
+    dst: Dst,
+    deadline: Option<Instant>,
+) -> Result<(Permit, BufMut), Error> {
+    let size = dst.len();
+    let permit = inner.lim.acquire(size, deadline).await;
+    let n = match dst {
+        Dst::Buf(b) => return Ok((permit, b)),
+        Dst::Alloc(n) => n,
+    };
+    let fatal = |e: forebay_core::AllocError| Error::new(ErrorKind::Fatal, e.to_string());
+    if let Some(b) = inner.arena.try_alloc(n).map_err(fatal)? {
+        return Ok((permit, b));
+    }
+    drop(permit);
+    let b = inner.arena.alloc(n).await.map_err(fatal)?;
+    Ok((inner.lim.acquire(size, deadline).await, b))
+}
+
 async fn attempt(
     inner: &Arc<Inner>,
     object: &Arc<str>,
     offset: u64,
-    buf: BufMut,
+    dst: Dst,
     deadline: Option<Instant>,
 ) -> Result<BufMut, (Error, Option<BufMut>)> {
-    let size = buf.len();
-    let permit = inner.lim.acquire(size, deadline).await;
+    let size = dst.len();
+    let (permit, buf) = admit(inner, dst, deadline).await.map_err(|e| (e, None))?;
     let t0 = Instant::now();
     inner.c.parts.fetch_add(1, Ordering::Relaxed);
     let r = inner.transport.get(object.clone(), offset, buf).await;
@@ -944,20 +985,29 @@ async fn run_part(
     inner: Arc<Inner>,
     object: Arc<str>,
     offset: u64,
-    mut buf: BufMut,
+    mut dst: Dst,
     deadline: Option<Instant>,
 ) -> Result<BufMut, Error> {
     let t_start = Instant::now();
     let mut transient = 0u32;
     let mut throttled = 0u32;
     loop {
-        match attempt(&inner, &object, offset, buf, deadline).await {
+        let had_buf = matches!(dst, Dst::Buf(_));
+        let len = dst.len();
+        match attempt(&inner, &object, offset, dst, deadline).await {
             Ok(b) => return Ok(b),
             Err((e, b)) => {
-                let Some(b) = b else {
-                    return Err(Error::new(e.kind, format!("{} (buffer lost)", e.msg)));
+                dst = match b {
+                    Some(b) => Dst::Buf(b),
+                    // No buffer back. A piece of a multi-part read cannot be re-allocated alone;
+                    // a single-part read retries into a fresh allocation. Allocation errors (and
+                    // other fatal errors) are final.
+                    None if had_buf => {
+                        return Err(Error::new(e.kind, format!("{} (buffer lost)", e.msg)));
+                    }
+                    None if e.kind == ErrorKind::Fatal => return Err(e),
+                    None => Dst::Alloc(len),
                 };
-                buf = b;
                 let n = match e.kind {
                     ErrorKind::Throttled => {
                         inner.c.throttles.fetch_add(1, Ordering::Relaxed);
@@ -993,14 +1043,19 @@ async fn fetch_single(
     inner: Arc<Inner>,
     object: Arc<str>,
     offset: u64,
-    buf: BufMut,
+    len: usize,
     deadline: Option<Instant>,
 ) -> Result<BufMut, Error> {
-    let len = buf.len();
     let t0 = Instant::now();
     let hedge_cfg = inner.cfg.hedge.clone();
     inner.earn_hedge_token();
-    let primary = run_part(inner.clone(), object.clone(), offset, buf, deadline);
+    let primary = run_part(
+        inner.clone(),
+        object.clone(),
+        offset,
+        Dst::Alloc(len),
+        deadline,
+    );
     let Some(h) = hedge_cfg else {
         return primary.await;
     };
