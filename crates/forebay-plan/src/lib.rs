@@ -1,1 +1,17 @@
-//! Deterministic planner: global permutation, mesh-aware sharding, clip sampling, batching, resume, trace.
+//! Deterministic planner: what every data-parallel rank reads at every step, as a pure function of
+//! (config, step, rank). See `plan` for the stream/sharding model, `items` for what an epoch is made
+//! of (per sample, segments, weighted, tables), `shuffle` for the block + buffer shuffle, `sampler`
+//! for clips and frames, `keys` for the Philox draws behind every random choice.
+pub mod feistel;
+pub mod items;
+pub mod keys;
+pub mod philox;
+pub mod plan;
+pub mod sampler;
+pub mod shuffle;
+
+pub use items::{PerSample, Repeats, Segments, Table, Unit, Units};
+pub use keys::{ItemKeys, Op};
+pub use plan::{Config, Item, Plan};
+pub use sampler::{Align, NeedKeyframes, Pick, Resolved, Sampler, Selection};
+pub use shuffle::Shuffle;
