@@ -983,15 +983,16 @@ mod tests {
     fn backpressure_fifo() {
         let a = Arena::heap(8 * GRANULE);
         let big = a.alloc_blocking(8 * GRANULE).unwrap();
-        let order = Arc::new(Mutex::new(Vec::new()));
+        let base = big.as_ptr() as usize;
         let mut hs = Vec::new();
         for (i, n) in [6usize, 1, 1].into_iter().enumerate() {
-            let (a2, order) = (a.clone(), order.clone());
+            let a2 = a.clone();
             hs.push(std::thread::spawn(move || {
                 let b = a2.alloc_blocking(n * GRANULE).unwrap();
-                order.lock().unwrap().push(i);
+                let at = b.as_ptr() as usize;
                 std::thread::sleep(Duration::from_millis(20));
                 drop(b);
+                at
             }));
             // make queue order deterministic
             while a.stats().waiting_now < i + 1 {
@@ -1003,11 +1004,10 @@ mod tests {
             "queued => no barging"
         );
         drop(big);
-        for h in hs {
-            h.join().unwrap();
-        }
-        let o = order.lock().unwrap().clone();
-        assert_eq!(o[0], 0, "large head request served first: {o:?}");
+        let at: Vec<usize> = hs.into_iter().map(|h| h.join().unwrap() - base).collect();
+        // The freed 8 granules go to the queue in order: the large head request is carved first,
+        // at the start of the arena (logging order after allocation would race between threads).
+        assert_eq!(at[0], 0, "large head request served first: offsets {at:?}");
         let s = a.stats();
         assert_eq!((s.used, s.waits, s.waiting_now), (0, 3, 0));
     }
