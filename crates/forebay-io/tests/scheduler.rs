@@ -1,6 +1,8 @@
 use forebay_core::{Arena, Buf};
 use forebay_io::sim::{Faulty, SimConfig, SimStore, expected};
-use forebay_io::{Cache, Config, ErrorKind, FileTransport, HedgeConfig, Read, Scheduler};
+use forebay_io::{
+    Cache, Config, ErrorKind, FileTransport, HedgeConfig, Read, Scheduler, StreamOpts,
+};
 use futures::StreamExt;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -284,6 +286,82 @@ async fn queued_reads_hold_no_memory() {
     assert_eq!(a.used, 2 << 20, "{a:?}");
     run.await.unwrap();
     assert_eq!(s.arena().stats().used, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn read_stream_delivers_every_byte_once() {
+    let (s, _) = sched(fast_sim(), Config::default(), 64);
+    // Unaligned start and an end that is not a chunk boundary.
+    let (start, len) = (12_345u64, (5 << 20) + 777);
+    let want = expected("obj/s", start, len as usize);
+    for ordered in [false, true] {
+        let o = StreamOpts {
+            chunk: 1 << 20,
+            window: 3,
+            ordered,
+        };
+        let chunks: Vec<_> = s
+            .read_stream(Read::new("obj/s", start..start + len), o)
+            .map(|c| c.unwrap())
+            .collect()
+            .await;
+        assert_eq!(chunks.len(), 6);
+        if ordered {
+            assert!(chunks.windows(2).all(|w| w[0].offset < w[1].offset));
+        }
+        let mut got = vec![0u8; len as usize];
+        let mut seen = 0;
+        for c in &chunks {
+            let at = (c.offset - start) as usize;
+            assert_eq!(at % (1 << 20), 0, "chunks start on chunk boundaries");
+            got[at..at + c.buf.len()].copy_from_slice(&c.buf);
+            seen += c.buf.len();
+        }
+        assert_eq!(seen, len as usize);
+        assert!(got == *want, "ordered={ordered}");
+    }
+    assert_eq!(s.arena().stats().used, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn read_stream_memory_is_bounded_by_window() {
+    let (s, _) = sched(fast_sim(), Config::default(), 256);
+    let o = StreamOpts {
+        chunk: 1 << 20,
+        window: 4,
+        ordered: false,
+    };
+    let mut st = s.read_stream(Read::new("obj/big", 0..64 << 20), o);
+    let mut n = 0;
+    while let Some(c) = st.next().await {
+        let c = c.unwrap();
+        // A slow consumer: the stream must not run ahead while it works.
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        n += c.buf.len();
+    }
+    assert_eq!(n, 64 << 20);
+    let a = s.arena().stats();
+    // window in flight + the one chunk the consumer holds.
+    assert!(a.peak_used <= 5 << 20, "{a:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn read_stream_ends_after_first_error() {
+    let sim = SimConfig {
+        object_size: 3 << 20,
+        ..fast_sim()
+    };
+    let (s, _) = sched(sim, Config::default(), 16);
+    let o = StreamOpts {
+        chunk: 1 << 20,
+        window: 2,
+        ordered: true,
+    };
+    // Chunks 0-2 exist, 3-5 are past the end of the object.
+    let items: Vec<_> = s.read_stream(Read::new("a", 0..6 << 20), o).collect().await;
+    assert_eq!(items.len(), 4, "3 chunks then one error");
+    assert!(items[..3].iter().all(|c| c.is_ok()));
+    assert_eq!(items[3].as_ref().unwrap_err().kind, ErrorKind::NotFound);
 }
 
 struct ToyCache(Mutex<HashMap<(String, u64, u64), Vec<u8>>>, Arena);

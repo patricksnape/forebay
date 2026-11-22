@@ -11,6 +11,14 @@
 //! path reaches 89-97% of pinned H2D. Each chunk is copied to its slice of the device tensor as it
 //! lands.
 //!              [--mode calib,pinned,pageable,noh2d,mmap,s3] [--s3-count 64]
+//!              [--stream] [--tensor-par 1]
+//!
+//! `--stream`: read each whole tensor with `Scheduler::read_stream` (chunk = `--chunk-mb`, window =
+//! `--inflight`, `--tensor-par` tensors streaming at once) instead of issuing the chunk reads here.
+//! With per-L3 arena hot lists the arena no longer has to be tiny to stay cache-resident: streaming
+//! into a 512 MiB pinned arena reaches 97-98% of pinned H2D (notes results-m3/tensor-stream.txt). An
+//! arena smaller than what the consumer holds plus the reads in flight (~9 MiB here) serialises
+//! the reads (~9 GB/s).
 //!
 //! Modes: `calib` pinned H2D peak (same process); `pinned` the real path; `pageable` the same with a
 //! pageable arena (driver staging copy); `noh2d` host side only; `mmap` the file mapped and
@@ -22,7 +30,7 @@ use forebay_core::{Arena, Buf};
 use forebay_cuda::pinned::pinned_arena;
 use forebay_io::sim::fill_expected;
 use forebay_io::{
-    Config, FileTransport, ObjectStoreTransport, Read, Scheduler, Transport, s3_store,
+    Config, FileTransport, ObjectStoreTransport, Read, Scheduler, StreamOpts, Transport, s3_store,
 };
 use futures::StreamExt;
 use std::collections::VecDeque;
@@ -190,6 +198,7 @@ fn run_sched(
     let (tx, mut rx) = tokio::sync::mpsc::channel::<(usize, usize, usize, Buf)>(a.inflight);
     let secs = a.secs;
     let inflight = a.inflight;
+    let (stream, tensor_par) = (a.stream, a.tensor_par);
     let reader = {
         let sched = sched.clone();
         let objects = objects.clone();
@@ -203,6 +212,34 @@ fn run_sched(
                 seed ^= seed << 17;
                 (Instant::now() < deadline).then_some((k, seed as usize % nobj))
             });
+            if stream {
+                // The library cuts each tensor into chunks and bounds what is in flight.
+                let mut s = futures::stream::iter(tensors)
+                    .map(|(k, id)| {
+                        let off = objects[id].1;
+                        let o = StreamOpts {
+                            chunk,
+                            window: inflight,
+                            ordered: false,
+                        };
+                        sched
+                            .read_stream(
+                                Read::new(objects[id].0.clone(), off..off + tensor as u64),
+                                o,
+                            )
+                            .map(move |c| {
+                                let c = c.expect("read");
+                                (k, id, (c.offset - off) as usize / chunk, c.buf)
+                            })
+                    })
+                    .flatten_unordered(tensor_par);
+                while let Some(x) = s.next().await {
+                    if tx.send(x).await.is_err() {
+                        break;
+                    }
+                }
+                return;
+            }
             let ops = tensors.flat_map(move |(k, id)| (0..nchunks).map(move |c| (k, id, c)));
             let mut s = futures::stream::iter(ops)
                 .map(|(k, id, c)| {
@@ -226,7 +263,7 @@ fn run_sched(
         })
     };
     // Enough device slots that a slot is never reused while its previous tensor is in flight.
-    let nslots = a.depth / nchunks + inflight / nchunks + 4;
+    let nslots = a.depth / nchunks + inflight / nchunks + 4 + a.tensor_par;
     let g = Gpu::new(ctx, a.streams, nslots, a.depth + 1, tensor)?;
     let mut pending: VecDeque<(usize, Buf)> = VecDeque::new();
     let mut last_in_slot = vec![usize::MAX; nslots];
@@ -391,6 +428,8 @@ struct Args {
     streams: usize,
     depth: usize,
     inflight: usize,
+    stream: bool,
+    tensor_par: usize,
 }
 
 fn main() -> R<()> {
@@ -410,6 +449,8 @@ fn main() -> R<()> {
         streams: num("--streams", 2.0) as usize,
         depth: num("--depth", 2.0) as usize,
         inflight: num("--inflight", 3.0) as usize,
+        stream: a.iter().any(|x| x == "--stream"),
+        tensor_par: num("--tensor-par", 1.0) as usize,
     };
     let arena_bytes = (num("--arena-mb", 6.0) as usize) << 20;
     let modes = opt("--mode").unwrap_or("calib,pinned,pageable,noh2d,mmap".into());

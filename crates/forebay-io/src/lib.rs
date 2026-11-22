@@ -4,7 +4,9 @@ pub mod scheduler;
 pub mod sim;
 pub mod transport;
 
-pub use scheduler::{Cache, Config, HedgeConfig, Read, Scheduler, StatsSnapshot};
+pub use scheduler::{
+    Cache, Chunk, Config, HedgeConfig, Read, Scheduler, StatsSnapshot, StreamOpts,
+};
 #[cfg(feature = "crt")]
 pub use transport::{CrtStats, CrtTransport};
 pub use transport::{

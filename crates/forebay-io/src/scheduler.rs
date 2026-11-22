@@ -9,6 +9,11 @@
 //! * **Parts.** Reads larger than `part_size` are split into parts fetched in parallel straight into
 //!   disjoint pieces of the one destination buffer (no reassembly copy).
 //! * **Coalescing.** [`Scheduler::read_many`] merges nearby ranges of the same object.
+//! * **Streaming.** [`Scheduler::read_stream`] delivers a read as small chunks, each in its own
+//!   arena buffer, with a bounded window per stream: memory per consumer is `window x chunk` however
+//!   large the read, and each chunk is handed over while still cache-resident (the consumer takes it
+//!   and the buffer is reused at once). Use it for PCIe/DRAM-bound consumers (H2D of tensors); use
+//!   [`Scheduler::read`] when the consumer needs the whole range contiguous (a video packet).
 //! * **Concurrency control.** A limiter admits parts in deadline order. Its limit adapts: it grows
 //!   while there is queued demand and time-to-first-byte (TTFB) stays near the observed baseline, is
 //!   cut when TTFB inflates (server queueing), and halved on 503 SlowDown. In-flight bytes are capped
@@ -110,6 +115,37 @@ impl Default for Config {
             inline_first: false,
         }
     }
+}
+
+/// How [`Scheduler::read_stream`] cuts a read into chunks.
+#[derive(Debug, Clone)]
+pub struct StreamOpts {
+    /// Chunk size in bytes (rounded up to the arena granule, so chunk offsets stay page-aligned when
+    /// the read start is). ~1 MiB keeps a few chunks per core within L3.
+    pub chunk: usize,
+    /// Chunks in flight or delivered-but-not-yet-taken per stream. The stream fetches ahead only as
+    /// the consumer pulls, so this bounds the stream's memory.
+    pub window: usize,
+    /// Deliver chunks in offset order (sequential consumers) instead of as they complete.
+    pub ordered: bool,
+}
+
+impl Default for StreamOpts {
+    fn default() -> Self {
+        StreamOpts {
+            chunk: 1 << 20,
+            window: 4,
+            ordered: false,
+        }
+    }
+}
+
+/// One delivered piece of a streamed read.
+#[derive(Debug, Clone)]
+pub struct Chunk {
+    /// Object offset of the first byte (the read's `range.start` + offset within the read).
+    pub offset: u64,
+    pub buf: Buf,
 }
 
 /// One byte-range read.
@@ -762,6 +798,48 @@ impl Scheduler {
             }
         }
         out.into_iter().map(Option::unwrap).collect()
+    }
+
+    /// Read `r` as a stream of chunks (see [`StreamOpts`]). Every chunk goes through the normal
+    /// path (cache hook, admission, retries, hedging); chunks of all streams share the limiter. The
+    /// stream ends after the first error, which it yields. Dropping the stream cancels the chunks
+    /// still in flight.
+    pub fn read_stream(
+        &self,
+        r: Read,
+        o: StreamOpts,
+    ) -> futures::stream::BoxStream<'static, Result<Chunk, Error>> {
+        use futures::StreamExt;
+        let chunk = o.chunk.max(1).next_multiple_of(forebay_core::GRANULE) as u64;
+        let window = o.window.max(1);
+        let Read {
+            object,
+            range,
+            deadline,
+        } = r;
+        let starts = (range.start..range.end).step_by(chunk as usize);
+        let s = self.clone();
+        let reads = futures::stream::iter(starts).map(move |start| {
+            let s = s.clone();
+            let mut sub = Read::new(object.clone(), start..(start + chunk).min(range.end));
+            sub.deadline = deadline;
+            async move { s.read(sub).await.map(|buf| Chunk { offset: start, buf }) }
+        });
+        let chunks = if o.ordered {
+            reads.buffered(window).boxed()
+        } else {
+            reads.buffer_unordered(window).boxed()
+        };
+        // End after the first error.
+        chunks
+            .scan(false, |failed, c| {
+                let out = (!*failed).then(|| {
+                    *failed = c.is_err();
+                    c
+                });
+                std::future::ready(out)
+            })
+            .boxed()
     }
 
     fn cache_get(&self, r: &Read) -> Option<Buf> {
