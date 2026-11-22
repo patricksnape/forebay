@@ -6,14 +6,18 @@ pub mod bucket;
 pub mod feistel;
 pub mod items;
 pub mod keys;
+pub mod mesh;
 pub mod philox;
 pub mod plan;
 pub mod sampler;
 pub mod shuffle;
+#[cfg(feature = "arrow")]
+pub mod trace;
 
 pub use bucket::{BucketBatch, BucketCursor};
 pub use items::{BySample, PerSample, Repeats, Segments, Table, Unit, Units, buckets_by_edges};
 pub use keys::{ItemKeys, Op};
+pub use mesh::Mesh;
 pub use plan::{Config, Item, Plan};
 pub use sampler::{Align, NeedKeyframes, Pick, Resolved, Sampler, Selection};
 pub use shuffle::Shuffle;

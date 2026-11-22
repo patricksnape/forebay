@@ -2587,6 +2587,7 @@ dependencies = [
 name = "forebay-plan"
 version = "0.0.1"
 dependencies = [
+ "arrow",
  "proptest",
 ]
 

@@ -16,6 +16,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      - run: cargo clippy -p forebay-plan --features arrow --all-targets -- -D warnings
+      - run: cargo test -p forebay-plan --features arrow
 
   # Transports against a real S3-compatible server (rustfs): object_store and the AWS CRT client,
   # including zero-copy buffer lending and streamed reads. Dummy credentials, local container only.
