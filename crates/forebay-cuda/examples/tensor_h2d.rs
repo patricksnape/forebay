@@ -11,11 +11,13 @@
 //! path reaches 89-97% of pinned H2D. Each chunk is copied to its slice of the device tensor as it
 //! lands.
 //!              [--mode calib,pinned,pageable,noh2d,mmap,s3] [--s3-count 64]
-//!              [--stream] [--tensor-par 1] [--crt] [--crt-part-mb 8]
+//!              [--stream] [--tensor-par 1] [--crt] [--crt-part-mb 8] [--limit N]
 //!
 //! `--crt` (feature `crt`): `s3` mode through the CRT client (zero-copy, streaming); CRT parts of
 //! `--crt-part-mb`. With `--stream`, parts equal to `--chunk-mb` are handed over as chunks without a
 //! copy; other sizes are copied into chunks.
+//! `--limit`: the scheduler's initial concurrency limit (default `--inflight`, times `--tensor-par`
+//! when streaming, so every stream's requests can be admitted).
 //! `--stream`: read each whole tensor with `Scheduler::read_stream` (chunk = `--chunk-mb`, window =
 //! `--inflight`, `--tensor-par` tensors streaming at once) instead of issuing the chunk reads here.
 //! With per-L3 arena hot lists the arena no longer has to be tiny to stay cache-resident: streaming
@@ -188,7 +190,7 @@ fn run_sched(
 ) -> R<Outcome> {
     let cfg = Config {
         hedge: None,
-        initial_limit: a.inflight,
+        initial_limit: a.limit,
         ..Default::default()
     };
     let sched = Scheduler::new(transport, arena, cfg);
@@ -460,6 +462,7 @@ struct Args {
     inflight: usize,
     stream: bool,
     tensor_par: usize,
+    limit: usize,
 }
 
 fn main() -> R<()> {
@@ -481,6 +484,14 @@ fn main() -> R<()> {
         inflight: num("--inflight", 3.0) as usize,
         stream: a.iter().any(|x| x == "--stream"),
         tensor_par: num("--tensor-par", 1.0) as usize,
+        limit: 0,
+    };
+    let args = Args {
+        limit: opt("--limit").map_or(
+            args.inflight * if args.stream { args.tensor_par } else { 1 },
+            |v| v.parse().unwrap(),
+        ),
+        ..args
     };
     let arena_bytes = (num("--arena-mb", 6.0) as usize) << 20;
     let modes = opt("--mode").unwrap_or("calib,pinned,pageable,noh2d,mmap".into());
