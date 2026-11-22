@@ -23,6 +23,9 @@ forebay-core = { path = "../forebay-core" }
 libc = "0.2"
 
 [dev-dependencies]
+forebay-image = { path = "../forebay-image" }
+forebay-plan = { path = "../forebay-plan" }
+fast_image_resize = "6"
 forebay-io = { path = "../forebay-io" }
 futures = "0.3"
 forebay-manifest = { path = "../forebay-manifest" }

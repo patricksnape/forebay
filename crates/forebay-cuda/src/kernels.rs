@@ -18,3 +18,40 @@ pub fn nv12_to_rgb(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> 
     };
     ctx.load_module(ptx)?.load_function("nv12_to_rgb")
 }
+
+const CROP_RESIZE_SRC: &str = include_str!("kernels/crop_resize.cu");
+
+/// Per-image crop + resize descriptor for [`crop_resize`] (layout matches `CropDesc` in the kernel).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CropDesc {
+    /// Byte offset of the packed RGB image in the staging buffer.
+    pub offset: u64,
+    pub width: i32,
+    pub height: i32,
+    /// Crop inside the image, in pixels.
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// Mirror horizontally (non-zero).
+    pub flip: i32,
+}
+
+// SAFETY: plain-old-data with the kernel's layout (repr(C)); any bit pattern is a valid value.
+unsafe impl cudarc::driver::DeviceRepr for CropDesc {}
+// SAFETY: all fields are integers / floats, for which all-zero bits are valid.
+unsafe impl cudarc::driver::ValidAsZeroBits for CropDesc {}
+
+/// Load the batched crop + resize kernel (packed RGB staging -> planar uint8 [B, 3, h, w]):
+/// `crop_resize(staging, descs, out, dw, dh)`, grid (ceil(dw/32), ceil(dh/8), B), block (32, 8).
+pub fn crop_resize(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> {
+    static PTX: OnceLock<Result<Ptx, String>> = OnceLock::new();
+    let ptx = match PTX
+        .get_or_init(|| cudarc::nvrtc::compile_ptx(CROP_RESIZE_SRC).map_err(|e| format!("{e:?}")))
+    {
+        Ok(p) => p.clone(),
+        Err(e) => panic!("NVRTC failed to compile crop_resize.cu (a bug in forebay): {e}"),
+    };
+    ctx.load_module(ptx)?.load_function("crop_resize")
+}

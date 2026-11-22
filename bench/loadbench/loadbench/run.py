@@ -15,6 +15,17 @@ import time
 from .measure import consume
 
 
+def evict(root: str):
+    """posix_fadvise(DONTNEED) every file under `root` (clean pages leave the page cache; no root)."""
+    paths = [root] if os.path.isfile(root) else [os.path.join(d, f) for d, _, fs in os.walk(root) for f in fs]
+    for p in paths:
+        fd = os.open(p, os.O_RDONLY)
+        try:
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        finally:
+            os.close(fd)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("loader", help="module.function under loadbench.loaders, e.g. images.torch_folder")
@@ -23,12 +34,16 @@ def main():
     ap.add_argument("--warmup", type=int, default=20)
     ap.add_argument("--step-ms", type=float, default=0.0)
     ap.add_argument("--tag", default="")
+    ap.add_argument("--evict", nargs="*", default=[],
+                    help="files/dirs to drop from the page cache first (cold local disk)")
     ap.add_argument("--out", default=os.environ.get(
         "LOADBENCH_OUT", os.path.expanduser("~/.cache/claude-scratch/loadbench/results.jsonl")))
     a = ap.parse_args()
     mod, fn = a.loader.rsplit(".", 1)
     make = getattr(importlib.import_module(f"loadbench.loaders.{mod}"), fn)
     cfg = json.loads(a.cfg)
+    for root in a.evict:
+        evict(root)
     res = consume(lambda: make(**cfg), warmup=a.warmup, batches=a.batches, step_ms=a.step_ms)
     rec = {"loader": a.loader, "cfg": cfg, "tag": a.tag, "time": time.strftime("%Y-%m-%dT%H:%M:%S"),
            "python": sys.version.split()[0], "host": platform.node(), **res}

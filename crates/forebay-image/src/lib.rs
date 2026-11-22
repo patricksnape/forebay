@@ -119,68 +119,111 @@ impl Decoder {
             w: hd.width as f64,
             h: hd.height as f64,
         };
-        self.decode(jpeg, hd, full, 8, false, out)
+        let p = CropPlan::new(hd, full, 8, false);
+        out.resize(p.bytes(), 0);
+        self.decode_into(jpeg, &p, out)
     }
 
-    /// Decodes just enough of `jpeg` to produce `crop` (source pixels) at >= `(min_w, min_h)`:
-    /// the smallest DCT scale n/8 at which the crop still covers the output size (`scale = false`
-    /// keeps full resolution), cropped to whole iMCU columns and to the crop's rows.
+    /// Decodes just enough of `jpeg` to produce `crop` (source pixels) at >= `min` (w, h): see
+    /// [`CropPlan::for_output`]. Resizes `out` to fit.
     pub fn decode_crop(
         &mut self,
         jpeg: &[u8],
         hd: Header,
         crop: Rect,
-        (min_w, min_h): (u32, u32),
+        min: (u32, u32),
         scale: bool,
         out: &mut Vec<u8>,
     ) -> Result<Decoded> {
-        let mut eighths = 8;
-        if scale {
-            while eighths > 1 {
-                let n = eighths - 1;
-                if crop.w * n as f64 / 8.0 >= min_w as f64
-                    && crop.h * n as f64 / 8.0 >= min_h as f64
-                {
-                    eighths = n;
-                } else {
-                    break;
-                }
-            }
-            // libjpeg-turbo's fast scaled IDCTs are the power-of-two ones; others are slower.
-            eighths = match eighths {
-                1 => 1,
-                2..=3 => 2,
-                4..=7 => 4,
-                _ => 8,
-            };
-            // Rounding down to a power of two must not drop below the output size.
-            while eighths < 8
-                && (crop.w * eighths as f64 / 8.0 < min_w as f64
-                    || crop.h * eighths as f64 / 8.0 < min_h as f64)
-            {
-                eighths *= 2;
-            }
-        }
-        self.decode(jpeg, hd, crop, eighths, true, out)
+        let p = CropPlan::for_output(hd, crop, min, scale);
+        out.resize(p.bytes(), 0);
+        self.decode_into(jpeg, &p, out)
     }
 
-    fn decode(
-        &mut self,
-        jpeg: &[u8],
-        hd: Header,
-        crop: Rect,
-        eighths: u32,
-        region: bool,
-        out: &mut Vec<u8>,
-    ) -> Result<Decoded> {
+    /// Decodes per `plan` into `out` (at least `plan.bytes()` long; packed RGB, pitch width * 3).
+    /// The header of this `jpeg` must be the last one read on this decoder ([`Decoder::header`]).
+    pub fn decode_into(&mut self, jpeg: &[u8], plan: &CropPlan, out: &mut [u8]) -> Result<Decoded> {
+        assert!(out.len() >= plan.bytes(), "output buffer too small");
         // libjpeg-turbo matches scaling factors as reduced fractions (1/1, 1/2, 3/8, ...).
-        let g = gcd(eighths, 8);
+        let g = gcd(plan.eighths, 8);
         let sf = tj::tjscalingfactor {
-            num: (eighths / g) as i32,
+            num: (plan.eighths / g) as i32,
             denom: (8 / g) as i32,
         };
-        // SAFETY: valid handle; the header was read for this jpeg (decode_full / caller).
+        // SAFETY: valid handle; the header of this jpeg was read on it (documented precondition).
         self.check(unsafe { tj::tj3SetScalingFactor(self.h, sf) })?;
+        let reg = if plan.whole {
+            tj::tjregion {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+            }
+        } else {
+            tj::tjregion {
+                x: plan.x,
+                y: plan.y,
+                w: plan.width as i32,
+                h: plan.height as i32,
+            }
+        };
+        // SAFETY: valid handle; the region obeys the iMCU alignment rule (CropPlan::new).
+        self.check(unsafe { tj::tj3SetCroppingRegion(self.h, reg) })?;
+        // SAFETY: `out` holds >= width * height * 3 bytes = pitch * destination height (packed RGB).
+        let rc = unsafe {
+            tj::tj3Decompress8(
+                self.h,
+                jpeg.as_ptr(),
+                jpeg.len() as _,
+                out.as_mut_ptr(),
+                (plan.width * 3) as i32,
+                tj::TJPF_TJPF_RGB,
+            )
+        };
+        self.check(rc)?;
+        Ok(Decoded {
+            width: plan.width,
+            height: plan.height,
+            crop: plan.crop,
+            eighths: plan.eighths,
+        })
+    }
+}
+
+/// What [`Decoder::decode_into`] will produce for a crop: computed from the header alone, so a
+/// caller can reserve the output space (e.g. in a pinned batch buffer) before decoding.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CropPlan {
+    /// DCT scaling in eighths (8 = full resolution).
+    pub eighths: u32,
+    /// Decoded region in scaled-image pixels (x aligned to the scaled iMCU width).
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    /// The crop inside the decoded region, in decoded pixels.
+    pub crop: Rect,
+    whole: bool,
+}
+
+impl CropPlan {
+    /// The smallest power-of-two DCT scale n/8 at which `crop` still covers `min` (w, h)
+    /// (`scale = false` keeps full resolution), cropped to whole iMCU columns and the crop's rows.
+    pub fn for_output(hd: Header, crop: Rect, (min_w, min_h): (u32, u32), scale: bool) -> Self {
+        let mut eighths = 8;
+        if scale {
+            // libjpeg-turbo's fast scaled IDCTs are the power-of-two ones.
+            while eighths > 1
+                && crop.w * (eighths / 2) as f64 / 8.0 >= min_w as f64
+                && crop.h * (eighths / 2) as f64 / 8.0 >= min_h as f64
+            {
+                eighths /= 2;
+            }
+        }
+        Self::new(hd, crop, eighths, true)
+    }
+
+    fn new(hd: Header, crop: Rect, eighths: u32, region: bool) -> Self {
         let s = eighths as f64 / 8.0;
         // Scaled image size: TJSCALED(dim) = ceil(dim * num / denom).
         let sw = (hd.width as u64 * eighths as u64).div_ceil(8) as i32;
@@ -200,49 +243,25 @@ impl Decoder {
         } else {
             (0, 0, sw, sh)
         };
-        let full = rx == 0 && ry == 0 && rw == sw && rh == sh;
-        let reg = if full {
-            tj::tjregion {
-                x: 0,
-                y: 0,
-                w: 0,
-                h: 0,
-            }
-        } else {
-            tj::tjregion {
-                x: rx,
-                y: ry,
-                w: rw,
-                h: rh,
-            }
-        };
-        // SAFETY: valid handle; region obeys the iMCU alignment rule computed above.
-        self.check(unsafe { tj::tj3SetCroppingRegion(self.h, reg) })?;
-        let (ow, oh) = (rw as usize, rh as usize);
-        out.resize(ow * oh * 3, 0);
-        // SAFETY: `out` holds ow * oh * 3 bytes = pitch * destination height for packed RGB.
-        let rc = unsafe {
-            tj::tj3Decompress8(
-                self.h,
-                jpeg.as_ptr(),
-                jpeg.len() as _,
-                out.as_mut_ptr(),
-                (ow * 3) as i32,
-                tj::TJPF_TJPF_RGB,
-            )
-        };
-        self.check(rc)?;
-        Ok(Decoded {
-            width: ow as u32,
-            height: oh as u32,
+        CropPlan {
+            eighths,
+            x: rx,
+            y: ry,
+            width: rw as u32,
+            height: rh as u32,
             crop: Rect {
                 x: crop.x * s - rx as f64,
                 y: crop.y * s - ry as f64,
                 w: crop.w * s,
                 h: crop.h * s,
             },
-            eighths,
-        })
+            whole: rx == 0 && ry == 0 && rw == sw && rh == sh,
+        }
+    }
+
+    /// Output bytes (packed RGB).
+    pub fn bytes(&self) -> usize {
+        self.width as usize * self.height as usize * 3
     }
 }
 
