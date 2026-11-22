@@ -2561,11 +2561,13 @@ dependencies = [
 name = "forebay-engine"
 version = "0.0.1"
 dependencies = [
+ "arrow",
  "cudarc",
  "forebay-core",
  "forebay-cuda",
  "forebay-image",
  "forebay-io",
+ "forebay-manifest",
  "forebay-plan",
  "futures",
  "libc",

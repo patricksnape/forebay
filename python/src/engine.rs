@@ -128,7 +128,8 @@ impl ImageLane {
     #[new]
     #[pyo3(signature = (source, batch, size=(224, 224), seed=0, start_step=0, shuffle="global",
         scale=(0.08, 1.0), ratio=(0.75, 4.0 / 3.0), flip=true, dct_scaling=true, threads=6,
-        lookahead=4, device=0, max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1"))]
+        lookahead=4, device=0, max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
+        kind="lance"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -149,9 +150,15 @@ impl ImageLane {
         io_limit: usize,
         endpoint: Option<String>,
         region: &str,
+        kind: &str,
     ) -> PyResult<Self> {
-        let src = match source.strip_prefix("s3://") {
-            Some(rest) => {
+        let src = match (kind, source.strip_prefix("s3://")) {
+            ("lance", _) => Source::Lance {
+                uri: source.into(),
+                endpoint,
+                region: region.into(),
+            },
+            ("pack", Some(rest)) => {
                 let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
                 Source::S3 {
                     endpoint,
@@ -160,7 +167,8 @@ impl ImageLane {
                     region: region.into(),
                 }
             }
-            None => Source::File(source.into()),
+            ("pack", None) => Source::File(source.into()),
+            _ => return Err(PyValueError::new_err("kind: 'lance' or 'pack'")),
         };
         let shuffle = parse_shuffle(shuffle, batch)?;
         let mut cfg = ImageConfig::new(src, batch);

@@ -1,7 +1,7 @@
 """forebay: fast, framework-agnostic multimodal data loading for GPU training.
 
     import forebay as fb
-    plan = fb.Plan(fb.Pack("imagenet.pack"), batch=256, seed=0)
+    plan = fb.Plan(fb.Dataset("s3://bucket/imagenet.lance"), batch=256, seed=0)
     pipe = fb.Pipeline(plan).image(size=224).to_torch("cuda:0")
     for step, batch in pipe:            # batch["image"]: uint8 [256, 3, 224, 224] on the GPU
         ...
@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from forebay import _forebay
 from forebay._forebay import __version__
 
-__all__ = ["__version__", "Pack", "Plan", "Pipeline", "build_pack"]
+__all__ = ["__version__", "Dataset", "Pack", "Plan", "Pipeline", "build_pack"]
 
 
 def build_pack(root: str, out: str, shuffle_seed: int | None = 0) -> int:
@@ -28,12 +28,25 @@ def build_pack(root: str, out: str, shuffle_seed: int | None = 0) -> int:
 
 
 @dataclass(frozen=True)
+class Dataset:
+    """A Lance dataset (local path or `s3://bucket/prefix`) and its forebay manifest (`_forebay/`,
+    built with `forebay-manifest`). Images: an `image` blob column and a `label` column (see
+    `python -m forebay.tools.ingest_images_lance`)."""
+
+    uri: str
+    endpoint: str | None = None
+    region: str = "us-east-1"
+    kind: str = "lance"
+
+
+@dataclass(frozen=True)
 class Pack:
     """An image pack: a local directory or `s3://bucket/prefix` (images.pack + images.idx)."""
 
     uri: str
     endpoint: str | None = None
     region: str = "us-east-1"
+    kind: str = "pack"
 
 
 @dataclass(frozen=True)
@@ -44,7 +57,7 @@ class Plan:
     one read per run, for object stores), or "block:B,W" (blocks of B items mixed in windows of W).
     """
 
-    source: Pack
+    source: Dataset | Pack
     batch: int = 256
     seed: int = 0
     shuffle: str = "global"
@@ -111,7 +124,7 @@ class Pipeline:
             p.source.uri, p.batch, size=im.size, seed=p.seed, start_step=self._start_step, shuffle=p.shuffle,
             scale=im.scale, ratio=im.ratio, flip=im.flip, dct_scaling=im.dct_scaling, threads=self._threads,
             lookahead=self._lookahead, device=self._device, max_batches_out=self._max_batches_out,
-            io_limit=self._io_limit, endpoint=p.source.endpoint, region=p.source.region)
+            io_limit=self._io_limit, endpoint=p.source.endpoint, region=p.source.region, kind=p.source.kind)
         dev = torch.device("cuda", self._device)
         while True:
             step, images, labels, positions, failures = lane.next()

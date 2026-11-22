@@ -31,16 +31,98 @@ use crate::device::{BufferPool, DType, DeviceTensor};
 use crate::pack::{Entry, parse_index};
 use crate::{Error, Result};
 
-/// Where the pack lives: a local directory, or an S3 prefix (`<prefix>/images.pack`, `.idx`).
+/// Where the images live.
 #[derive(Debug, Clone)]
 pub enum Source {
+    /// A Lance dataset (local path or `s3://bucket/prefix`) with an `image` blob column and a
+    /// `label` column, plus its forebay manifest in `<dataset>/_forebay` (forebay-manifest).
+    Lance {
+        uri: String,
+        endpoint: Option<String>,
+        region: String,
+    },
+    /// A pack directory (`images.pack` + `images.idx`): the benchmark's raw layout.
     File(PathBuf),
+    /// A pack under an S3 prefix.
     S3 {
         endpoint: Option<String>,
         bucket: String,
         prefix: String,
         region: String,
     },
+}
+
+/// One image: which object, where in it, and its label.
+#[derive(Debug, Clone, Copy)]
+struct Item {
+    object: u32,
+    offset: u64,
+    len: u32,
+    label: i64,
+}
+
+/// Copy a dataset's forebay manifest from S3 into a local cache directory (it is mmap'd).
+fn fetch_manifest(
+    rt: &tokio::runtime::Runtime,
+    store: &Arc<dyn object_store::ObjectStore>,
+    bucket: &str,
+    prefix: &str,
+) -> Result<PathBuf> {
+    use object_store::ObjectStoreExt;
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    let dir = PathBuf::from(home)
+        .join(".cache/forebay/manifests")
+        .join(format!("{bucket}/{prefix}"));
+    std::fs::create_dir_all(&dir)?;
+    for f in [
+        "meta.json",
+        "objects.arrow",
+        "fragments.arrow",
+        "rows.arrow",
+    ] {
+        let path = object_store::path::Path::from(format!("{prefix}/_forebay/{f}"));
+        let b = rt
+            .block_on(async { store.get(&path).await?.bytes().await })
+            .map_err(|e| Error::Read(format!("{path}: {e}")))?;
+        std::fs::write(dir.join(f), b)?;
+    }
+    Ok(dir)
+}
+
+/// Rows of a manifest with an `image` blob and a `label` column.
+fn manifest_items(dir: &std::path::Path) -> Result<(Vec<Arc<str>>, Vec<Item>)> {
+    use arrow::array::{Array, AsArray};
+    use arrow::datatypes::{DataType, Int32Type, Int64Type};
+    let m = forebay_manifest::Manifest::open(dir)
+        .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
+    let blob = m
+        .blob("image")
+        .ok_or_else(|| Error::Other("manifest has no `image` blob column".into()))?;
+    let objects: Vec<Arc<str>> = m.objects().iter().map(|o| Arc::from(o.as_str())).collect();
+    let index: std::collections::HashMap<&str, u32> = m
+        .objects()
+        .iter()
+        .enumerate()
+        .map(|(i, o)| (o.as_str(), i as u32))
+        .collect();
+    let mut items = Vec::with_capacity(m.len() as usize);
+    for row in 0..m.len() {
+        let l = m.location(row, blob);
+        let label = match m.value(row, "label") {
+            Some(a) if a.data_type() == &DataType::Int32 => {
+                a.as_primitive::<Int32Type>().value(0) as i64
+            }
+            Some(a) if a.data_type() == &DataType::Int64 => a.as_primitive::<Int64Type>().value(0),
+            _ => -1,
+        };
+        items.push(Item {
+            object: index[l.object],
+            offset: l.offset,
+            len: l.len,
+            label,
+        });
+    }
+    Ok((objects, items))
 }
 
 #[derive(Debug, Clone)]
@@ -247,35 +329,72 @@ impl ImageLane {
             .worker_threads(2)
             .enable_all()
             .build()?;
-        let (transport, object, idx_bytes): (Arc<dyn Transport>, Arc<str>, Vec<u8>) =
-            match &cfg.source {
-                Source::File(dir) => {
-                    let idx = std::fs::read(dir.join("images.idx"))?;
-                    (Arc::new(FileTransport::new(dir)), "images.pack".into(), idx)
-                }
-                Source::S3 {
-                    endpoint,
-                    bucket,
-                    prefix,
-                    region,
-                } => {
+        let pack_items = |idx: Vec<u8>| -> Vec<Item> {
+            parse_index(&idx)
+                .into_iter()
+                .map(|e: Entry| Item {
+                    object: 0,
+                    offset: e.offset,
+                    len: e.len,
+                    label: e.label as i64,
+                })
+                .collect()
+        };
+        let (transport, objects, idx): (Arc<dyn Transport>, Vec<Arc<str>>, Vec<Item>) = match &cfg
+            .source
+        {
+            Source::Lance {
+                uri,
+                endpoint,
+                region,
+            } => match uri.strip_prefix("s3://") {
+                Some(rest) => {
+                    let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
                     let store = s3_store(endpoint.as_deref(), bucket, region)
                         .map_err(|e| Error::Read(e.to_string()))?;
-                    let p = prefix.trim_end_matches('/');
-                    let idx = rt.block_on(async {
-                        use object_store::ObjectStoreExt;
-                        let path = object_store::path::Path::from(format!("{p}/images.idx"));
-                        store.get(&path).await?.bytes().await
-                    });
-                    let idx = idx.map_err(|e| Error::Read(e.to_string()))?.to_vec();
-                    (
-                        Arc::new(ObjectStoreTransport::new(store)),
-                        format!("{p}/images.pack").into(),
-                        idx,
-                    )
+                    let dir = fetch_manifest(&rt, &store, bucket, prefix.trim_end_matches('/'))?;
+                    let (objects, items) = manifest_items(&dir)?;
+                    (Arc::new(ObjectStoreTransport::new(store)), objects, items)
                 }
-            };
-        let idx: Arc<Vec<Entry>> = Arc::new(parse_index(&idx_bytes));
+                None => {
+                    // Local manifests name objects relative to the filesystem root.
+                    let (objects, items) = manifest_items(&PathBuf::from(uri).join("_forebay"))?;
+                    (Arc::new(FileTransport::new("/")), objects, items)
+                }
+            },
+            Source::File(dir) => {
+                let idx = std::fs::read(dir.join("images.idx"))?;
+                (
+                    Arc::new(FileTransport::new(dir)),
+                    vec!["images.pack".into()],
+                    pack_items(idx),
+                )
+            }
+            Source::S3 {
+                endpoint,
+                bucket,
+                prefix,
+                region,
+            } => {
+                let store = s3_store(endpoint.as_deref(), bucket, region)
+                    .map_err(|e| Error::Read(e.to_string()))?;
+                let p = prefix.trim_end_matches('/');
+                let idx = rt.block_on(async {
+                    use object_store::ObjectStoreExt;
+                    let path = object_store::path::Path::from(format!("{p}/images.idx"));
+                    store.get(&path).await?.bytes().await
+                });
+                let idx = idx.map_err(|e| Error::Read(e.to_string()))?.to_vec();
+                let object: Arc<str> = format!("{p}/images.pack").into();
+                (
+                    Arc::new(ObjectStoreTransport::new(store)),
+                    vec![object],
+                    pack_items(idx),
+                )
+            }
+        };
+        let idx: Arc<Vec<Item>> = Arc::new(idx);
+        let objects = Arc::new(objects);
         let n = idx.len() as u64;
         if n == 0 {
             return Err(Error::Other("empty pack".into()));
@@ -348,19 +467,27 @@ impl ImageLane {
         drop(done_tx);
 
         let (batch, lookahead, start) = (cfg.batch, cfg.lookahead.max(1), cfg.start_step);
-        let (sched2, plan2, idx2) = (sched.clone(), plan.clone(), idx.clone());
+        let (sched2, plan2, idx2, objects2) =
+            (sched.clone(), plan.clone(), idx.clone(), objects.clone());
         let io = rt.spawn(async move {
             let reads = futures::stream::iter(start..)
                 .map(|s| {
-                    let (sched, plan, idx, object) =
-                        (sched2.clone(), plan2.clone(), idx2.clone(), object.clone());
+                    let (sched, plan, idx, objects) = (
+                        sched2.clone(),
+                        plan2.clone(),
+                        idx2.clone(),
+                        objects2.clone(),
+                    );
                     async move {
                         let items = plan.global_batch(s);
                         let reqs = items
                             .iter()
                             .map(|it| {
                                 let e = idx[it.unit as usize];
-                                Read::new(object.clone(), e.offset..e.offset + e.len as u64)
+                                Read::new(
+                                    objects[e.object as usize].clone(),
+                                    e.offset..e.offset + e.len as u64,
+                                )
                             })
                             .collect();
                         let bufs = sched.read_many(reqs).await;
@@ -380,10 +507,7 @@ impl ImageLane {
                     descs: Mutex::new(vec![zero_desc(); batch]),
                     left: AtomicUsize::new(batch),
                     fails: AtomicUsize::new(0),
-                    labels: items
-                        .iter()
-                        .map(|it| idx[it.unit as usize].label as i64)
-                        .collect(),
+                    labels: items.iter().map(|it| idx[it.unit as usize].label).collect(),
                     positions: items.iter().map(|it| it.position).collect(),
                 });
                 for (slot, (it, buf)) in items.iter().zip(bufs).enumerate() {
