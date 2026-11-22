@@ -3,12 +3,15 @@
 //! `--cold` evicts the files from the page cache (`posix_fadvise(DONTNEED)`) before every cell, so
 //! cold cells measure the device; warm cells measure page cache -> arena copies. `--direct` uses
 //! `O_DIRECT` for both (raw threads get 4 KiB-aligned buffers; the scheduler `FileTransport::direct`).
+//! Extra baselines: `tokio` (spawn per read + plain pread, pooled buffers), `xport` (spawn per read +
+//! arena alloc + `FileTransport::get`, no scheduler) and `xport-m` (the same, but allocating on the
+//! caller before spawning, as the scheduler does: every queued read holds a buffer).
 //!
 //!   file_sweep <dir> [--create-mb 4096] [--read-kb 64,256,1024,4096,16384,65536] [--conc 1,4,16,64]
-//!              [--total-mb 2048] [--cold] [--direct] [--inline] [--arena-mb 1024] [--modes raw,sched]
+//!              [--total-mb 2048] [--cold] [--direct] [--inline] [--fixed-limit N] [--arena-mb 1024] [--modes raw,tokio,xport,xport-m,sched]
 use forebay_core::Arena;
 use forebay_core::stats::process_cpu_seconds;
-use forebay_io::{FileTransport, Read, Scheduler};
+use forebay_io::{FileTransport, Read, Scheduler, Transport};
 use futures::StreamExt;
 use std::io::Write;
 use std::os::unix::fs::FileExt;
@@ -81,6 +84,8 @@ impl Aligned {
         unsafe { std::slice::from_raw_parts_mut(self.0, self.1.size()) }
     }
 }
+// SAFETY: uniquely owned heap allocation.
+unsafe impl Send for Aligned {}
 impl Drop for Aligned {
     fn drop(&mut self) {
         // SAFETY: allocated in `new` with this layout.
@@ -133,6 +138,84 @@ async fn sched(s: &Scheduler, reqs: &[(usize, u64)], rb: u64, c: usize) -> Cell 
             let b = s.read(Read::new(name(o), off..off + rb)).await.unwrap();
             assert_eq!(b.len() as u64, rb);
             t.elapsed().as_secs_f64() * 1e3
+        })
+        .buffer_unordered(c)
+        .collect()
+        .await;
+    cell(t, cpu0, lat, rb)
+}
+
+/// One `tokio::spawn` per read doing a plain `pread` on the worker thread into a pooled buffer: the
+/// runtime's per-read cost with no scheduler, arena or transport.
+async fn tokio_raw(
+    files: &Arc<Vec<std::fs::File>>,
+    reqs: &[(usize, u64)],
+    rb: u64,
+    c: usize,
+) -> Cell {
+    let pool = Arc::new(std::sync::Mutex::new(
+        (0..c)
+            .map(|_| Aligned::new(rb as usize))
+            .collect::<Vec<_>>(),
+    ));
+    let cpu0 = process_cpu_seconds();
+    let t = Instant::now();
+    let lat: Vec<f64> = futures::stream::iter(reqs.iter().copied())
+        .map(|(o, off)| {
+            let (files, pool) = (files.clone(), pool.clone());
+            async move {
+                tokio::spawn(async move {
+                    let t = Instant::now();
+                    let mut buf = pool.lock().unwrap().pop().unwrap();
+                    files[o].read_exact_at(buf.slice(), off).unwrap();
+                    pool.lock().unwrap().push(buf);
+                    t.elapsed().as_secs_f64() * 1e3
+                })
+                .await
+                .unwrap()
+            }
+        })
+        .buffer_unordered(c)
+        .collect()
+        .await;
+    cell(t, cpu0, lat, rb)
+}
+
+/// One `tokio::spawn` per read doing arena alloc + `FileTransport::get`: the scheduler minus its
+/// limiter, stats and part planning.
+async fn xport(
+    ft: &Arc<FileTransport>,
+    arena: &Arena,
+    reqs: &[(usize, u64)],
+    rb: u64,
+    c: usize,
+    alloc_outside: bool,
+) -> Cell {
+    let names: Vec<Arc<str>> = (0..COUNT).map(|o| name(o).into()).collect();
+    let cpu0 = process_cpu_seconds();
+    let t = Instant::now();
+    let lat: Vec<f64> = futures::stream::iter(reqs.iter().copied())
+        .map(|(o, off)| {
+            let (ft, arena, obj) = (ft.clone(), arena.clone(), names[o].clone());
+            async move {
+                let t = Instant::now();
+                let pre = if alloc_outside {
+                    Some(arena.alloc(rb as usize).await.unwrap())
+                } else {
+                    None
+                };
+                tokio::spawn(async move {
+                    let buf = match pre {
+                        Some(b) => b,
+                        None => arena.alloc(rb as usize).await.unwrap(),
+                    };
+                    let f = ft.get(obj, off, buf).await.ok().expect("read failed");
+                    drop(f);
+                    t.elapsed().as_secs_f64() * 1e3
+                })
+                .await
+                .unwrap()
+            }
         })
         .buffer_unordered(c)
         .collect()
@@ -193,17 +276,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         FileTransport::new(&dir)
     };
     let fstats = ft.stats();
+    let ft = Arc::new(ft);
+    let xarena = Arena::heap((arena_mb as usize) << 20);
+    let files = Arc::new(
+        (0..COUNT)
+            .map(|o| std::fs::File::open(format!("{dir}/{}", name(o))))
+            .collect::<Result<Vec<_>, _>>()?,
+    );
     let inline_first = a.iter().any(|x| x == "--inline");
     let s = Scheduler::new(
-        Arc::new(ft),
+        ft.clone(),
         Arena::heap((arena_mb as usize) << 20),
-        forebay_io::Config {
-            inline_first,
-            ..Default::default()
+        match opt("--fixed-limit").map(|v| v.parse::<usize>().unwrap()) {
+            // Pin the concurrency limit (no adaptation).
+            Some(n) => forebay_io::Config {
+                inline_first,
+                initial_limit: n,
+                min_limit: n,
+                max_limit: n,
+                ..Default::default()
+            },
+            None => forebay_io::Config {
+                inline_first,
+                ..Default::default()
+            },
         },
     );
     // Spot check: scheduler reads equal the written contents.
-    for (o, off, len) in [(0usize, 12_345u64, 100_000usize), (7, 33 << 20, 9 << 20)] {
+    let big = (9usize << 20).min((arena_mb as usize) << 19);
+    for (o, off, len) in [(0usize, 12_345u64, 100_000usize), (7, 33 << 20, big)] {
         let b = s.read(Read::new(name(o), off..off + len as u64)).await?;
         assert!(
             *b == *forebay_io::sim::expected(&name(o), off, len),
@@ -258,10 +359,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         tokio::task::spawn_blocking(move || raw(&d, &q, rb, c as usize, direct))
                             .await?
                     }
+                    "tokio" => tokio_raw(&files, &reqs, rb, c as usize).await,
+                    "xport" => xport(&ft, &xarena, &reqs, rb, c as usize, false).await,
+                    // Allocate on the caller's task, read on a worker (as the scheduler does).
+                    "xport-m" => xport(&ft, &xarena, &reqs, rb, c as usize, true).await,
                     _ => sched(&s, &reqs, rb, c as usize).await,
                 };
                 let st = s.stats();
-                let state = if mode == "raw" {
+                let state = if mode != "sched" {
                     String::new()
                 } else {
                     format!("limit {:.0} parts {}", st.limit, st.parts - before.parts)
