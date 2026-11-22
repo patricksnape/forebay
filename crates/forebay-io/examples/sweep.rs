@@ -136,7 +136,9 @@ async fn crt_transport(
     reference: &Arc<dyn Transport>,
 ) -> Result<Arc<dyn Transport>, Box<dyn std::error::Error>> {
     use mountpoint_s3_client::S3CrtClient;
-    use mountpoint_s3_client::config::{AddressingStyle, Allocator, EndpointConfig, S3ClientConfig, Uri};
+    use mountpoint_s3_client::config::{
+        AddressingStyle, Allocator, EndpointConfig, S3ClientConfig, Uri,
+    };
     let ep = EndpointConfig::new("us-east-1")
         .endpoint(Uri::new_from_str(&Allocator::default(), endpoint)?)
         .addressing_style(AddressingStyle::Path);
@@ -149,10 +151,19 @@ async fn crt_transport(
     )?;
     let crt: Arc<dyn Transport> = Arc::new(forebay_io::CrtTransport::new(client, bucket));
     let arena = Arena::heap(64 << 20);
-    for (i, (off, len)) in [(0u64, 4096usize), (12_345, 1 << 20), (77 << 20, 5 << 20)].into_iter().enumerate() {
+    for (i, (off, len)) in [(0u64, 4096usize), (12_345, 1 << 20), (77 << 20, 5 << 20)]
+        .into_iter()
+        .enumerate()
+    {
         let obj: Arc<str> = format!("blob/{:04}", i % 16).into();
-        let a = crt.get(obj.clone(), off, arena.alloc(len).await?).await.map_err(|f| f.err)?;
-        let b = reference.get(obj, off, arena.alloc(len).await?).await.map_err(|f| f.err)?;
+        let a = crt
+            .get(obj.clone(), off, arena.alloc(len).await?)
+            .await
+            .map_err(|f| f.err)?;
+        let b = reference
+            .get(obj, off, arena.alloc(len).await?)
+            .await
+            .map_err(|f| f.err)?;
         if a.buf[..] != b.buf[..] {
             return Err(format!("CRT bytes differ from object_store at read {i}").into());
         }
