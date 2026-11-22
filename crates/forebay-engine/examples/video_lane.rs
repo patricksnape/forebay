@@ -27,7 +27,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let steps = num("--steps", 30.0) as u64;
     let t = Instant::now();
     let mut lane = VideoLane::new(cfg.clone())?;
-    let ctx = cudarc::driver::CudaContext::new(cfg.device)?;
     let mut first = None;
     let (mut clips, mut fails) = (0usize, 0usize);
     let mut t0 = Instant::now();
