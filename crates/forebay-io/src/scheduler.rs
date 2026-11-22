@@ -843,7 +843,7 @@ impl Scheduler {
                 .map(move |a| (a, (a + seg).min(range.end)));
             let open = move |(a, b): (u64, u64)| {
                 let (tx, rx) = futures::channel::mpsc::channel(cap);
-                let sink = ChunkSink::new(inner.arena.clone(), chunk as usize, a, b, tx);
+                let sink = ChunkSink::new(inner.arena.clone(), chunk as usize, cap, a, b, tx);
                 let task = AbortOnDrop(tokio::spawn(stream_segment(
                     inner.clone(),
                     object.clone(),
@@ -1083,6 +1083,7 @@ async fn stream_segment(
                 return;
             }
             Err(f) => {
+                let f = *f;
                 sink = f.sink;
                 f.err
             }

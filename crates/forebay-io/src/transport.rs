@@ -92,10 +92,10 @@ pub trait Transport: Send + Sync + 'static {
     fn get_stream(&self, object: Arc<str>, sink: ChunkSink) -> BoxFuture<'static, StreamResult> {
         let _ = object;
         Box::pin(async move {
-            Err(StreamFailed {
-                err: Error::new(ErrorKind::Fatal, "transport does not stream"),
+            Err(StreamFailed::new(
+                Error::new(ErrorKind::Fatal, "transport does not stream"),
                 sink,
-            })
+            ))
         })
     }
 }
@@ -119,7 +119,14 @@ pub struct StreamFailed {
     pub sink: ChunkSink,
 }
 
-pub type StreamResult = Result<StreamDone, StreamFailed>;
+impl StreamFailed {
+    pub fn new(err: Error, sink: ChunkSink) -> Box<Self> {
+        Box::new(StreamFailed { err, sink })
+    }
+}
+
+/// Boxed failure: the sink is large and failures are rare.
+pub type StreamResult = Result<StreamDone, Box<StreamFailed>>;
 
 /// Where a streamed request's body goes: cuts it into chunk-sized arena buffers and hands each to
 /// the consumer as soon as it is full. Bounded by the channel: when the consumer falls behind,
@@ -127,6 +134,8 @@ pub type StreamResult = Result<StreamDone, StreamFailed>;
 pub struct ChunkSink {
     arena: Arena,
     chunk: usize,
+    /// Chunks the consumer side can hold for this request (channel capacity).
+    window: usize,
     /// Offset of the first byte not yet delivered (start of `cur`).
     delivered: u64,
     end: u64,
@@ -139,6 +148,7 @@ impl ChunkSink {
     pub fn new(
         arena: Arena,
         chunk: usize,
+        window: usize,
         start: u64,
         end: u64,
         tx: mpsc::Sender<Result<Chunk, Error>>,
@@ -147,6 +157,7 @@ impl ChunkSink {
         ChunkSink {
             arena,
             chunk,
+            window: window.max(1),
             delivered: start,
             end,
             cur: None,
@@ -161,6 +172,51 @@ impl ChunkSink {
 
     pub fn end(&self) -> u64 {
         self.end
+    }
+
+    pub fn chunk_size(&self) -> usize {
+        self.chunk
+    }
+
+    /// Bytes a transport may fetch ahead of [`ChunkSink::offset`] (its own read-ahead window).
+    pub fn window_bytes(&self) -> usize {
+        self.window * self.chunk
+    }
+
+    /// The arena chunk buffers come from (for transports that receive straight into chunks).
+    pub fn arena(&self) -> &Arena {
+        &self.arena
+    }
+
+    /// Hand over an already filled buffer as the next chunk (zero-copy transports). Falls back to
+    /// copying through [`ChunkSink::write`] if a partly filled chunk is pending.
+    pub async fn deliver(&mut self, buf: BufMut) -> Result<(), Error> {
+        if self.cur.is_some() {
+            return self.write(&buf).await;
+        }
+        if buf.len() as u64 > self.end - self.delivered {
+            return Err(Error::new(
+                ErrorKind::Fatal,
+                format!("server sent more than the {} B asked for", self.end),
+            ));
+        }
+        // A larger received buffer is cut into chunk-sized pieces of the same allocation (no copy;
+        // its memory returns once every piece is dropped).
+        let mut buf = buf;
+        while !buf.is_empty() {
+            let piece = buf.split_to(self.chunk.min(buf.len()));
+            let len = piece.len() as u64;
+            let c = Chunk {
+                offset: self.delivered,
+                buf: piece.freeze(),
+            };
+            self.tx
+                .send(Ok(c))
+                .await
+                .map_err(|_| Error::new(ErrorKind::Fatal, "stream dropped by consumer"))?;
+            self.delivered += len;
+        }
+        Ok(())
     }
 
     /// True when the consumer has gone away (stop the transfer).
@@ -361,7 +417,7 @@ mod object_store_impl {
                     range: Some(GetRange::Bounded(sink.offset()..sink.end())),
                     ..Default::default()
                 };
-                let fail = |err, sink| Err(StreamFailed { err, sink });
+                let fail = |err, sink| Err(StreamFailed::new(err, sink));
                 let r = match store.get_opts(&Path::from(&*object), opts).await {
                     Ok(r) => r,
                     Err(e) => return fail(Error::new(classify(&e), e.to_string()), sink),
@@ -680,7 +736,9 @@ mod crt_impl {
         Cancellation, CancellationToken, MemoryPool, MetaRequest, S3ClientConfig,
     };
     use mountpoint_s3_client::error::{GetObjectError, ObjectClientError};
-    use mountpoint_s3_client::types::GetObjectParams;
+    use mountpoint_s3_client::types::{
+        ClientBackpressureHandle, GetObjectParams, GetObjectResponse,
+    };
     use mountpoint_s3_client::{NewClientError, ObjectClient, S3CrtClient};
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -707,8 +765,29 @@ mod crt_impl {
     /// >= scheduler part size) for the loan to match.
     #[derive(Clone, Default)]
     struct ArenaPool {
-        loans: Arc<Mutex<HashMap<u64, Loan>>>,
+        loans: Arc<Mutex<HashMap<u64, Reg>>>,
         stats: Arc<CrtStats>,
+    }
+
+    /// What a meta request's custom id is registered for.
+    enum Reg {
+        /// `get`: one destination, lent whole to a reservation of exactly its size.
+        Loan(Loan),
+        /// `get_stream`: every reservation gets a fresh arena buffer (one CRT part = one chunk).
+        Stream(StreamReg),
+    }
+
+    /// Arena buffers lent to the CRT for one streamed request, keyed by address so a delivered part
+    /// can be matched back to its buffer.
+    #[derive(Clone)]
+    struct StreamReg {
+        arena: forebay_core::Arena,
+        lent: Arc<Mutex<Vec<(usize, BufMut, LoanWatch)>>>,
+    }
+
+    enum Grant {
+        Loan(Loan),
+        Stream(StreamReg),
     }
 
     enum PoolBuf {
@@ -733,24 +812,41 @@ mod crt_impl {
             meta_request: &MetaRequest,
             _token: CancellationToken,
         ) -> impl Future<Output = Result<PoolBuf, Cancellation>> + Send {
-            let loan = meta_request.custom_id().and_then(|id| {
+            let grant = meta_request.custom_id().and_then(|id| {
                 let mut m = self.loans.lock().unwrap();
-                // Only a reservation for the whole destination can take it: the pool is not told
-                // where in the range a smaller reservation's data goes.
-                if m.get(&id).is_some_and(|l| l.len() == size) {
-                    m.remove(&id)
-                } else {
-                    None
+                match m.get(&id) {
+                    // Only a reservation for the whole destination can take it: the pool is not
+                    // told where in the range a smaller reservation's data goes.
+                    Some(Reg::Loan(l)) if l.len() == size => match m.remove(&id) {
+                        Some(Reg::Loan(l)) => Some(Grant::Loan(l)),
+                        _ => None,
+                    },
+                    Some(Reg::Stream(r)) => Some(Grant::Stream(r.clone())),
+                    _ => None,
                 }
             });
-            let buf = match loan {
-                Some(l) => PoolBuf::Loan(l),
-                None => {
-                    self.stats.heap_reservations.fetch_add(1, Ordering::Relaxed);
+            let stats = self.stats.clone();
+            async move {
+                let heap = |stats: &CrtStats| {
+                    stats.heap_reservations.fetch_add(1, Ordering::Relaxed);
                     PoolBuf::Heap(vec![0u8; size].into_boxed_slice())
-                }
-            };
-            std::future::ready(Ok(buf))
+                };
+                Ok(match grant {
+                    Some(Grant::Loan(l)) => PoolBuf::Loan(l),
+                    // Waits for arena memory: the stream's memory bound applies to the CRT too.
+                    Some(Grant::Stream(r)) => match r.arena.alloc(size).await {
+                        Ok(mut b) => {
+                            // SAFETY: `b` sits untouched in `lent` until its watch reports the
+                            // loan returned (see `get_stream`).
+                            let (loan, watch) = unsafe { b.loan() };
+                            r.lent.lock().unwrap().push((b.as_ptr() as usize, b, watch));
+                            PoolBuf::Loan(loan)
+                        }
+                        Err(_) => heap(&stats),
+                    },
+                    None => heap(&stats),
+                })
+            }
         }
         fn trim(&self) -> bool {
             false
@@ -779,6 +875,8 @@ mod crt_impl {
         bucket: String,
         pool: Option<ArenaPool>,
         next_id: AtomicU64,
+        /// The client was built with read backpressure (required for `get_stream`).
+        backpressure: bool,
     }
 
     impl CrtTransport {
@@ -789,20 +887,50 @@ mod crt_impl {
                 bucket: bucket.into(),
                 pool: None,
                 next_id: AtomicU64::new(1),
+                backpressure: false,
             }
         }
 
-        /// Zero-copy transport: builds the client with a pool that lends arena buffers to the CRT.
+        /// Zero-copy transport: builds the client with a pool that lends arena buffers to the CRT,
+        /// and with read backpressure so it can stream ([`Transport::get_stream`]: each CRT part
+        /// lands in its own arena buffer and is handed over as a chunk, no copy, when the CRT part
+        /// size equals the stream's chunk size; otherwise parts are copied into chunks).
         pub fn zero_copy(
             config: S3ClientConfig,
             bucket: impl Into<String>,
         ) -> Result<Self, NewClientError> {
             let pool = ArenaPool::default();
-            let client = S3CrtClient::new(config.memory_pool(pool.clone()))?;
+            // Window 1 B: each request starts with its first part; `get` then opens the window to
+            // its whole range, `get_stream` to its read-ahead.
+            let config = config
+                .memory_pool(pool.clone())
+                .read_backpressure(true)
+                .initial_read_window(1);
+            let client = S3CrtClient::new(config)?;
             Ok(CrtTransport {
                 pool: Some(pool),
+                backpressure: true,
                 ..CrtTransport::new(client, bucket)
             })
+        }
+
+        /// Zero-copy streaming transport for an S3-compatible endpoint (path-style addressing),
+        /// with CRT retries off (the scheduler retries) and CRT part size `part_size`.
+        pub fn for_endpoint(
+            endpoint: &str,
+            region: &str,
+            bucket: impl Into<String>,
+            part_size: usize,
+        ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+            use mountpoint_s3_client::config::{AddressingStyle, Allocator, EndpointConfig, Uri};
+            let ep = EndpointConfig::new(region)
+                .endpoint(Uri::new_from_str(&Allocator::default(), endpoint)?)
+                .addressing_style(AddressingStyle::Path);
+            let config = S3ClientConfig::new()
+                .endpoint_config(ep)
+                .part_size(part_size)
+                .max_attempts(std::num::NonZeroUsize::new(1).expect("1 > 0"));
+            Ok(CrtTransport::zero_copy(config, bucket)?)
         }
 
         /// Zero-copy counters (all zero for a copying transport).
@@ -857,7 +985,7 @@ mod crt_impl {
                 // written through raw pointers into ranges the CRT did not receive into (heap
                 // fallback parts), and only read after `reclaim`.
                 let (loan, watch) = unsafe { dst.loan() };
-                pool.loans.lock().unwrap().insert(id, loan);
+                pool.loans.lock().unwrap().insert(id, Reg::Loan(loan));
                 (Registration { pool, id }, watch)
             });
             let base = dst.as_mut_ptr();
@@ -876,6 +1004,12 @@ mod crt_impl {
                         .get_object(&bucket, &object, &params)
                         .await
                         .map_err(|e| Error::new(classify(&e), e.to_string()))?;
+                    // Past the end: mountpoint reports EmptyReadWindow if the response is polled
+                    // between the last part and completion while the window ends exactly at the
+                    // range end (the range bounds the request, so nothing more is fetched).
+                    if let Some(h) = resp.backpressure_handle() {
+                        h.ensure_read_window(end + 1);
+                    }
                     let mut ttfb = None;
                     let mut got = 0usize;
                     while let Some(part) = resp.next().await {
@@ -942,6 +1076,108 @@ mod crt_impl {
         }
         fn name(&self) -> &str {
             "crt"
+        }
+        fn streams(&self) -> bool {
+            self.pool.is_some() && self.backpressure
+        }
+        fn get_stream(
+            &self,
+            object: Arc<str>,
+            mut sink: ChunkSink,
+        ) -> BoxFuture<'static, StreamResult> {
+            let (client, bucket) = (self.client.clone(), self.bucket.clone());
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            let pool = self
+                .pool
+                .clone()
+                .expect("streams() requires the zero-copy pool");
+            let stats = pool.stats.clone();
+            let reg = StreamReg {
+                arena: sink.arena().clone(),
+                lent: Default::default(),
+            };
+            pool.loans
+                .lock()
+                .unwrap()
+                .insert(id, Reg::Stream(reg.clone()));
+            // Unregistered on return or drop; buffers still lent are freed when the CRT lets go.
+            let registration = Registration { pool, id };
+            Box::pin(async move {
+                let _registration = registration;
+                let t0 = Instant::now();
+                let (start, end) = (sink.offset(), sink.end());
+                let params = GetObjectParams::new()
+                    .range(Some(start..end))
+                    .custom_id(Some(id));
+                macro_rules! fail {
+                    ($e:expr) => {
+                        return Err(StreamFailed::new($e, sink))
+                    };
+                }
+                let mut resp = match client.get_object(&bucket, &object, &params).await {
+                    Ok(r) => r,
+                    Err(e) => fail!(Error::new(classify(&e), e.to_string())),
+                };
+                let ttfb = t0.elapsed();
+                // Read-ahead = what the consumer side can hold; opened as chunks are handed over.
+                let ahead = sink.window_bytes() as u64;
+                // Never clamped to the range end (see `get`: EmptyReadWindow at completion).
+                let mut bp = resp.backpressure_handle().cloned();
+                if let Some(h) = &mut bp {
+                    h.ensure_read_window(start + ahead.max(1));
+                }
+                let mut next = start;
+                while let Some(part) = resp.next().await {
+                    let part = match part {
+                        Ok(p) => p,
+                        Err(e) => fail!(Error::new(classify(&e), e.to_string())),
+                    };
+                    let n = part.data.len();
+                    if part.offset != next || next + n as u64 > end {
+                        fail!(Error::new(
+                            ErrorKind::Fatal,
+                            "CRT part out of order or range"
+                        ));
+                    }
+                    next += n as u64;
+                    let addr = part.data.as_ptr() as usize;
+                    let hit = {
+                        let mut l = reg.lent.lock().unwrap();
+                        l.iter().position(|e| e.0 == addr).map(|i| l.swap_remove(i))
+                    };
+                    let res = match hit {
+                        Some((_, mut buf, watch)) => {
+                            // Received in place: release the CRT's handle, wait for the loan to
+                            // come back, then the buffer is ours to hand over.
+                            drop(part);
+                            if !reclaim(&watch).await {
+                                stats.unreturned.fetch_add(1, Ordering::Relaxed);
+                                fail!(Error::new(
+                                    ErrorKind::Transient,
+                                    "CRT did not release a part buffer"
+                                ));
+                            }
+                            buf.truncate(n);
+                            stats.zero_copy_bytes.fetch_add(n as u64, Ordering::Relaxed);
+                            sink.deliver(buf).await
+                        }
+                        None => {
+                            stats.copied_bytes.fetch_add(n as u64, Ordering::Relaxed);
+                            sink.write(&part.data).await
+                        }
+                    };
+                    if let Err(e) = res {
+                        fail!(e);
+                    }
+                    if let Some(h) = &mut bp {
+                        h.ensure_read_window(sink.offset() + ahead.max(1));
+                    }
+                }
+                match sink.finish() {
+                    Ok(()) => Ok(StreamDone { ttfb }),
+                    Err(e) => fail!(e),
+                }
+            })
         }
     }
 }

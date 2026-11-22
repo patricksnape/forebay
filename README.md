@@ -46,6 +46,8 @@ cargo run --release -p forebay-io --example sweep                 # raw client v
 cargo run --release -p forebay-io --features crt --example sweep -- --crt   # zero-copy AWS CRT transport
 cargo run --release -p forebay-io --example file_sweep -- <dir> [--cold] [--direct] [--inline]  # local files vs pread
 cargo run --release -p forebay-cuda --example tensor_h2d          # page cache -> pinned arena -> GPU
+cargo run --release -p forebay-cuda --example tensor_h2d -- --stream --arena-mb 512   # via Scheduler::read_stream
+cargo run --release -p forebay-cuda --features crt --example tensor_h2d -- --mode s3 --stream --crt --tensor-par 16  # needs local S3
 cargo run --release -p forebay-cuda --example t1_pipeline <manifest dir>   # overlapped IO + NVDEC
 ```
 

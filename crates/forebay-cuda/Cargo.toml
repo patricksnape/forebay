@@ -10,6 +10,10 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# tensor_h2d --crt (AWS CRT S3 client; needs a C toolchain, built by mountpoint-s3-crt-sys).
+crt = ["forebay-io/crt"]
+
 [dependencies]
 cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-version-from-build-system"] }
 libloading = "0.9"

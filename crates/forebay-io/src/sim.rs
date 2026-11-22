@@ -202,12 +202,7 @@ impl Transport for SimStore {
             let _guard = guard;
             let t0 = std::time::Instant::now();
             let (start, end) = (sink.offset(), sink.end());
-            let fail = |kind, msg: &str, sink| {
-                Err(StreamFailed {
-                    err: Error::new(kind, msg),
-                    sink,
-                })
-            };
+            let fail = |kind, msg: &str, sink| Err(StreamFailed::new(Error::new(kind, msg), sink));
             if n > cfg.max_concurrent {
                 tokio::time::sleep(cfg.rtt).await;
                 c.throttled.fetch_add(1, Ordering::Relaxed);
@@ -239,14 +234,14 @@ impl Transport for SimStore {
                 )
                 .await;
                 if let Err(e) = sink.write(&piece[..k]).await {
-                    return Err(StreamFailed { err: e, sink });
+                    return Err(StreamFailed::new(e, sink));
                 }
                 c.bytes.fetch_add(k as u64, Ordering::Relaxed);
                 sent += k as u64;
             }
             match sink.finish() {
                 Ok(()) => Ok(StreamDone { ttfb }),
-                Err(e) => Err(StreamFailed { err: e, sink }),
+                Err(e) => Err(StreamFailed::new(e, sink)),
             }
         })
     }
@@ -311,12 +306,7 @@ impl<T: Transport> Transport for Faulty<T> {
         match self.draw() {
             Some(k) => {
                 self.injected.fetch_add(1, Ordering::Relaxed);
-                Box::pin(async move {
-                    Err(StreamFailed {
-                        err: Error::new(k, "injected"),
-                        sink,
-                    })
-                })
+                Box::pin(async move { Err(StreamFailed::new(Error::new(k, "injected"), sink)) })
             }
             None => self.inner.get_stream(object, sink),
         }

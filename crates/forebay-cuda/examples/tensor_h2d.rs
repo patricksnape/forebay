@@ -11,8 +11,11 @@
 //! path reaches 89-97% of pinned H2D. Each chunk is copied to its slice of the device tensor as it
 //! lands.
 //!              [--mode calib,pinned,pageable,noh2d,mmap,s3] [--s3-count 64]
-//!              [--stream] [--tensor-par 1]
+//!              [--stream] [--tensor-par 1] [--crt] [--crt-part-mb 8]
 //!
+//! `--crt` (feature `crt`): `s3` mode through the CRT client (zero-copy, streaming); CRT parts of
+//! `--crt-part-mb`. With `--stream`, parts equal to `--chunk-mb` are handed over as chunks without a
+//! copy; other sizes are copied into chunks.
 //! `--stream`: read each whole tensor with `Scheduler::read_stream` (chunk = `--chunk-mb`, window =
 //! `--inflight`, `--tensor-par` tensors streaming at once) instead of issuing the chunk reads here.
 //! With per-L3 arena hot lists the arena no longer has to be tiny to stay cache-resident: streaming
@@ -422,6 +425,33 @@ fn run_mmap(
     out
 }
 
+type Report = Box<dyn Fn() -> String>;
+
+#[cfg(feature = "crt")]
+fn crt(part_mb: f64) -> R<(Arc<dyn Transport>, Report)> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let part = (part_mb * (1 << 20) as f64) as usize;
+    let t =
+        forebay_io::CrtTransport::for_endpoint("http://localhost:9000", "us-east-1", "bench", part)
+            .map_err(|e| e.to_string())?;
+    let st = t.stats();
+    let report: Report = Box::new(move || {
+        format!(
+            "; crt part {part_mb} MiB: {:.0} MB in place, {:.0} MB copied, {} heap reservations, {} unreturned",
+            st.zero_copy_bytes.load(Relaxed) as f64 / 1e6,
+            st.copied_bytes.load(Relaxed) as f64 / 1e6,
+            st.heap_reservations.load(Relaxed),
+            st.unreturned.load(Relaxed)
+        )
+    });
+    Ok((Arc::new(t), report))
+}
+
+#[cfg(not(feature = "crt"))]
+fn crt(_: f64) -> R<(Arc<dyn Transport>, Report)> {
+    Err("built without the `crt` feature".into())
+}
+
 struct Args {
     chunk: Option<usize>,
     secs: f64,
@@ -570,16 +600,27 @@ fn main() -> R<()> {
                     .map(|i| (Arc::<str>::from(format!("tensors/{i:04}")), 0u64))
                     .collect();
                 let _guard = rt.enter();
-                run_sched(
+                let (transport, report): (Arc<dyn Transport>, Box<dyn Fn() -> String>) =
+                    if a.iter().any(|x| x == "--crt") {
+                        crt(num("--crt-part-mb", 8.0))?
+                    } else {
+                        (
+                            Arc::new(ObjectStoreTransport::new(store)),
+                            Box::new(String::new),
+                        )
+                    };
+                let mut o = run_sched(
                     &ctx,
                     &rt,
-                    Arc::new(ObjectStoreTransport::new(store)),
+                    transport,
                     pinned_arena(&ctx, arena_bytes)?,
                     objs,
                     tensor,
                     &args,
                     true,
-                )?
+                )?;
+                o.note += &report();
+                o
             }
             m => return Err(format!("unknown mode {m}").into()),
         };

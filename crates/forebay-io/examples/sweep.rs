@@ -218,6 +218,59 @@ async fn crt_transport(
     }
     let cancel_ms = t.elapsed().as_millis();
     println!("crt: cancelled reads released their arena space after {cancel_ms} ms");
+    // Streamed reads (one CRT request per segment, parts handed over as chunks without a copy):
+    // unaligned start, several segments, compared byte for byte; then a stream dropped early must
+    // release its arena space.
+    {
+        use forebay_io::{Read, Scheduler, StreamOpts};
+        use futures::StreamExt;
+        let sched = Scheduler::new(crt.clone(), arena.clone(), forebay_io::Config::default());
+        let (off, len) = (12_345u64, 3 * part_size as u64 + (1 << 20) + 77);
+        for ordered in [true, false] {
+            let o = StreamOpts {
+                chunk: 1 << 20,
+                window: 4,
+                ordered,
+            };
+            let mut st = sched.read_stream(Read::new("blob/0005", off..off + len), o);
+            let mut n = 0u64;
+            while let Some(c) = st.next().await {
+                let c = c?;
+                let want = reference
+                    .get(
+                        "blob/0005".into(),
+                        c.offset,
+                        arena.alloc(c.buf.len()).await?,
+                    )
+                    .await
+                    .map_err(|f| f.err)?;
+                if c.buf[..] != want.buf[..] {
+                    return Err(format!("CRT streamed chunk at {} differs", c.offset).into());
+                }
+                n += c.buf.len() as u64;
+            }
+            if n != len {
+                return Err(format!("CRT stream delivered {n} of {len} B").into());
+            }
+        }
+        let mut st = sched.read_stream(Read::new("blob/0006", 0..64 << 20), StreamOpts::default());
+        st.next().await.ok_or("empty CRT stream")??;
+        drop(st);
+        let t = std::time::Instant::now();
+        while arena.stats().used > 0 {
+            if t.elapsed().as_secs() > 10 {
+                return Err(
+                    format!("arena leak after dropped CRT stream: {:?}", arena.stats()).into(),
+                );
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        println!(
+            "crt: streamed reads (ordered/unordered, unaligned, {} segments) byte-identical; dropped stream released its arena space after {} ms",
+            len.div_ceil(forebay_io::Config::default().part_size as u64),
+            t.elapsed().as_millis()
+        );
+    }
     println!(
         "crt: 5 ranged reads byte-identical to object_store, missing object returns its buffer; {}",
         report()
