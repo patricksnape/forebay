@@ -261,19 +261,29 @@ async fn arena_backpressure_bounds_memory() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn queued_reads_hold_no_memory() {
-    // 64 callers, 2 admitted at a time: only admitted reads (plus results the callers have not
-    // dropped yet) may hold arena memory, not the whole queue.
+    // 64 callers, 2 admitted at a time, and no read can finish before 200 ms: while they are all
+    // pending only the 2 admitted reads may hold arena memory, not the whole queue.
     let cfg = Config {
         initial_limit: 2,
         min_limit: 2,
         max_limit: 2,
         ..Default::default()
     };
-    let (s, _) = sched(fast_sim(), cfg, 128);
-    run_many(&s, random_reads(256, 1 << 20, 4, 23), 64).await;
+    let sim = SimConfig {
+        rtt: Duration::from_millis(200),
+        ..fast_sim()
+    };
+    let (s, _) = sched(sim, cfg, 128);
+    let reads = random_reads(64, 1 << 20, 4, 23);
+    let run = tokio::spawn({
+        let s = s.clone();
+        async move { run_many(&s, reads, 64).await }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
     let a = s.arena().stats();
-    assert!(a.peak_used <= 8 << 20, "{a:?}");
-    assert_eq!(a.used, 0);
+    assert_eq!(a.used, 2 << 20, "{a:?}");
+    run.await.unwrap();
+    assert_eq!(s.arena().stats().used, 0);
 }
 
 struct ToyCache(Mutex<HashMap<(String, u64, u64), Vec<u8>>>, Arena);
