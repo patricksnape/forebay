@@ -1,0 +1,406 @@
+//! Transports move one byte range of one object into a caller-provided arena buffer.
+//!
+//! Transports are deliberately dumb: no retries, no splitting, no concurrency control. All of that is
+//! the scheduler's job, so it sees every throttle and every latency sample. A transport only
+//! classifies failures ([`ErrorKind`]) and reports time-to-first-byte, the scheduler's congestion
+//! signal.
+use forebay_core::BufMut;
+use futures::future::BoxFuture;
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    /// Server asked us to slow down (HTTP 503 SlowDown, 429). Retry after backing off; never fatal.
+    Throttled,
+    /// Connection reset, timeout, 5xx, short body: retry.
+    Transient,
+    /// Object or range does not exist.
+    NotFound,
+    /// Anything else (auth, bad request): do not retry.
+    Fatal,
+}
+
+#[derive(Debug, Clone)]
+pub struct Error {
+    pub kind: ErrorKind,
+    pub msg: String,
+}
+
+impl Error {
+    pub fn new(kind: ErrorKind, msg: impl Into<String>) -> Self {
+        Error {
+            kind,
+            msg: msg.into(),
+        }
+    }
+    pub fn is_retryable(&self) -> bool {
+        matches!(self.kind, ErrorKind::Throttled | ErrorKind::Transient)
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}: {}", self.kind, self.msg)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// A completed transfer: the filled buffer and the time to first byte.
+pub struct Filled {
+    pub buf: BufMut,
+    pub ttfb: Duration,
+}
+
+/// A failed transfer. The buffer comes back when the transport still owns it, so a retry need not
+/// re-enter the arena queue.
+pub struct Failed {
+    pub err: Error,
+    pub buf: Option<BufMut>,
+}
+
+impl Failed {
+    pub fn new(err: Error, buf: Option<BufMut>) -> Self {
+        Failed { err, buf }
+    }
+}
+
+pub type GetResult = Result<Filled, Failed>;
+
+/// Fetch `[offset, offset + dst.len())` of `object` into `dst`, entirely.
+///
+/// The future owns `dst`; dropping the future cancels the transfer (the buffer is freed once the
+/// transport has let go of it).
+pub trait Transport: Send + Sync + 'static {
+    fn get(&self, object: Arc<str>, offset: u64, dst: BufMut) -> BoxFuture<'static, GetResult>;
+    fn name(&self) -> &str;
+}
+
+/// Copy a streamed body into `dst`, checking the length.
+pub(crate) fn copy_chunk(dst: &mut BufMut, at: &mut usize, chunk: &[u8]) -> Result<(), Error> {
+    let end = *at + chunk.len();
+    if end > dst.len() {
+        return Err(Error::new(
+            ErrorKind::Fatal,
+            format!("server sent {end} B for a {} B range", dst.len()),
+        ));
+    }
+    dst[*at..end].copy_from_slice(chunk);
+    *at = end;
+    Ok(())
+}
+
+#[cfg(feature = "object-store")]
+pub use self::object_store_impl::ObjectStoreTransport;
+
+#[cfg(feature = "object-store")]
+mod object_store_impl {
+    use super::*;
+    use futures::StreamExt;
+    use object_store::{GetOptions, GetRange, ObjectStore, path::Path};
+    use std::time::Instant;
+
+    /// Any `object_store` backend (S3, GCS, Azure, local, memory). Build the store with retries disabled
+    /// (`RetryConfig { max_retries: 0, .. }`) so throttles reach the scheduler; see [`s3_store`].
+    pub struct ObjectStoreTransport {
+        store: Arc<dyn ObjectStore>,
+        name: String,
+    }
+
+    impl ObjectStoreTransport {
+        pub fn new(store: Arc<dyn ObjectStore>) -> Self {
+            let name = format!("object_store:{store}");
+            ObjectStoreTransport { store, name }
+        }
+    }
+
+    fn classify(e: &object_store::Error) -> ErrorKind {
+        if matches!(e, object_store::Error::NotFound { .. }) {
+            return ErrorKind::NotFound;
+        }
+        // RetryError (which carries the status) is crate-private, so classify from the error chain.
+        let s = format!("{e:?}");
+        if s.contains("SlowDown")
+            || s.contains("503")
+            || s.contains("SERVICE_UNAVAILABLE")
+            || s.contains("429")
+            || s.contains("TOO_MANY_REQUESTS")
+        {
+            ErrorKind::Throttled
+        } else if s.contains("400")
+            || s.contains("401")
+            || s.contains("403")
+            || s.contains("InvalidRange")
+            || s.contains("416")
+        {
+            ErrorKind::Fatal
+        } else {
+            ErrorKind::Transient
+        }
+    }
+
+    impl Transport for ObjectStoreTransport {
+        fn get(
+            &self,
+            object: Arc<str>,
+            offset: u64,
+            mut dst: BufMut,
+        ) -> BoxFuture<'static, GetResult> {
+            let store = self.store.clone();
+            Box::pin(async move {
+                let t0 = Instant::now();
+                let end = offset + dst.len() as u64;
+                let opts = GetOptions {
+                    range: Some(GetRange::Bounded(offset..end)),
+                    ..Default::default()
+                };
+                let r = match store.get_opts(&Path::from(&*object), opts).await {
+                    Ok(r) => r,
+                    Err(e) => {
+                        return Err(Failed::new(
+                            Error::new(classify(&e), e.to_string()),
+                            Some(dst),
+                        ));
+                    }
+                };
+                let ttfb = t0.elapsed();
+                let mut body = r.into_stream();
+                let mut at = 0usize;
+                while let Some(chunk) = body.next().await {
+                    let res = match chunk {
+                        Ok(c) => copy_chunk(&mut dst, &mut at, &c),
+                        Err(e) => Err(Error::new(classify(&e), e.to_string())),
+                    };
+                    if let Err(e) = res {
+                        return Err(Failed::new(e, Some(dst)));
+                    }
+                }
+                if at != dst.len() {
+                    let e = Error::new(
+                        ErrorKind::Transient,
+                        format!("short body: {at} of {} B", dst.len()),
+                    );
+                    return Err(Failed::new(e, Some(dst)));
+                }
+                Ok(Filled { buf: dst, ttfb })
+            })
+        }
+        fn name(&self) -> &str {
+            &self.name
+        }
+    }
+
+    /// S3 (or S3-compatible) store configured for use under the scheduler: no internal retries,
+    /// a large connection pool.
+    pub fn s3_store(
+        endpoint: Option<&str>,
+        bucket: &str,
+        region: &str,
+    ) -> object_store::Result<Arc<dyn ObjectStore>> {
+        use object_store::aws::AmazonS3Builder;
+        use object_store::{ClientOptions, RetryConfig};
+        let mut b = AmazonS3Builder::from_env()
+            .with_bucket_name(bucket)
+            .with_region(region)
+            .with_retry(RetryConfig {
+                max_retries: 0,
+                ..Default::default()
+            })
+            .with_client_options(
+                ClientOptions::new()
+                    .with_pool_max_idle_per_host(1024)
+                    .with_allow_http(endpoint.is_some_and(|e| e.starts_with("http://"))),
+            );
+        if let Some(e) = endpoint {
+            b = b.with_endpoint(e);
+        }
+        Ok(Arc::new(b.build()?))
+    }
+}
+
+#[cfg(feature = "object-store")]
+pub use self::object_store_impl::s3_store;
+
+/// Local files (page cache or local NVMe): `pread` straight into the arena on the blocking pool, one
+/// kernel copy and no user-space copy. Object names are paths relative to `root`.
+pub struct FileTransport {
+    root: std::path::PathBuf,
+    files: std::sync::Mutex<std::collections::HashMap<Arc<str>, Arc<std::fs::File>>>,
+}
+
+impl FileTransport {
+    pub fn new(root: impl Into<std::path::PathBuf>) -> Self {
+        FileTransport {
+            root: root.into(),
+            files: Default::default(),
+        }
+    }
+
+    fn open(&self, object: &Arc<str>) -> Result<Arc<std::fs::File>, Error> {
+        let mut m = self.files.lock().unwrap();
+        if let Some(f) = m.get(object) {
+            return Ok(f.clone());
+        }
+        let f = std::fs::File::open(self.root.join(&**object)).map_err(|e| {
+            let kind = if e.kind() == std::io::ErrorKind::NotFound {
+                ErrorKind::NotFound
+            } else {
+                ErrorKind::Fatal
+            };
+            Error::new(kind, format!("{object}: {e}"))
+        })?;
+        let f = Arc::new(f);
+        m.insert(object.clone(), f.clone());
+        Ok(f)
+    }
+}
+
+impl Transport for FileTransport {
+    fn get(&self, object: Arc<str>, offset: u64, mut dst: BufMut) -> BoxFuture<'static, GetResult> {
+        let file = self.open(&object);
+        Box::pin(async move {
+            let file = match file {
+                Ok(f) => f,
+                Err(e) => return Err(Failed::new(e, Some(dst))),
+            };
+            let t0 = std::time::Instant::now();
+            let r = tokio::task::spawn_blocking(move || {
+                use std::os::unix::fs::FileExt;
+                let r = file.read_exact_at(&mut dst, offset);
+                (r, dst)
+            })
+            .await;
+            match r {
+                Ok((Ok(()), buf)) => Ok(Filled {
+                    buf,
+                    ttfb: t0.elapsed(),
+                }),
+                Ok((Err(e), buf)) => {
+                    let kind = if e.kind() == std::io::ErrorKind::UnexpectedEof {
+                        ErrorKind::Fatal
+                    } else {
+                        ErrorKind::Transient
+                    };
+                    Err(Failed::new(
+                        Error::new(kind, format!("{object}: {e}")),
+                        Some(buf),
+                    ))
+                }
+                Err(e) => Err(Failed::new(
+                    Error::new(ErrorKind::Fatal, e.to_string()),
+                    None,
+                )),
+            }
+        })
+    }
+    fn name(&self) -> &str {
+        "file"
+    }
+}
+
+#[cfg(feature = "crt")]
+pub use self::crt_impl::CrtTransport;
+
+#[cfg(feature = "crt")]
+mod crt_impl {
+    use super::*;
+    use futures::StreamExt;
+    use mountpoint_s3_client::error::{GetObjectError, ObjectClientError};
+    use mountpoint_s3_client::types::GetObjectParams;
+    use mountpoint_s3_client::{ObjectClient, S3CrtClient};
+    use std::time::Instant;
+
+    /// AWS CRT S3 client (mountpoint-s3-client). Configure its part size >= the scheduler's so every
+    /// scheduler part is one CRT request; the CRT's own retries should be limited (see
+    /// `S3ClientConfig::max_attempts`).
+    pub struct CrtTransport {
+        client: Arc<S3CrtClient>,
+        bucket: String,
+    }
+
+    impl CrtTransport {
+        pub fn new(client: S3CrtClient, bucket: impl Into<String>) -> Self {
+            CrtTransport {
+                client: Arc::new(client),
+                bucket: bucket.into(),
+            }
+        }
+    }
+
+    fn classify<E: std::fmt::Debug>(e: &ObjectClientError<GetObjectError, E>) -> ErrorKind {
+        match e {
+            ObjectClientError::ServiceError(GetObjectError::NoSuchKey(_)) => ErrorKind::NotFound,
+            ObjectClientError::ServiceError(_) => ErrorKind::Fatal,
+            _ => {
+                let s = format!("{e:?}");
+                if s.contains("SlowDown") || s.contains("503") || s.contains("Throttl") {
+                    ErrorKind::Throttled
+                } else {
+                    ErrorKind::Transient
+                }
+            }
+        }
+    }
+
+    impl Transport for CrtTransport {
+        fn get(
+            &self,
+            object: Arc<str>,
+            offset: u64,
+            mut dst: BufMut,
+        ) -> BoxFuture<'static, GetResult> {
+            let (client, bucket) = (self.client.clone(), self.bucket.clone());
+            Box::pin(async move {
+                let t0 = Instant::now();
+                let end = offset + dst.len() as u64;
+                let params = GetObjectParams::new().range(Some(offset..end));
+                let mut resp = match client.get_object(&bucket, &object, &params).await {
+                    Ok(r) => r,
+                    Err(e) => {
+                        return Err(Failed::new(
+                            Error::new(classify(&e), e.to_string()),
+                            Some(dst),
+                        ));
+                    }
+                };
+                let mut ttfb = None;
+                let mut got = 0usize;
+                while let Some(part) = resp.next().await {
+                    ttfb.get_or_insert_with(|| t0.elapsed());
+                    let part = match part {
+                        Ok(p) => p,
+                        Err(e) => {
+                            return Err(Failed::new(
+                                Error::new(classify(&e), e.to_string()),
+                                Some(dst),
+                            ));
+                        }
+                    };
+                    let at = (part.offset - offset) as usize;
+                    if at + part.data.len() > dst.len() {
+                        let e = Error::new(ErrorKind::Fatal, "CRT part outside requested range");
+                        return Err(Failed::new(e, Some(dst)));
+                    }
+                    dst[at..at + part.data.len()].copy_from_slice(&part.data);
+                    got += part.data.len();
+                }
+                if got != dst.len() {
+                    let e = Error::new(
+                        ErrorKind::Transient,
+                        format!("short body: {got} of {} B", dst.len()),
+                    );
+                    return Err(Failed::new(e, Some(dst)));
+                }
+                Ok(Filled {
+                    buf: dst,
+                    ttfb: ttfb.unwrap_or_else(|| t0.elapsed()),
+                })
+            })
+        }
+        fn name(&self) -> &str {
+            "crt"
+        }
+    }
+}

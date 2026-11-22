@@ -1,0 +1,362 @@
+use forebay_core::{Arena, Buf};
+use forebay_io::sim::{Faulty, SimConfig, SimStore, expected};
+use forebay_io::{Cache, Config, ErrorKind, FileTransport, HedgeConfig, Read, Scheduler};
+use futures::StreamExt;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+fn fast_sim() -> SimConfig {
+    SimConfig {
+        rtt: Duration::from_millis(2),
+        conn_bw: 2e9,
+        server_bw: 20e9,
+        knee: 1000,
+        max_concurrent: 10_000,
+        ..Default::default()
+    }
+}
+
+fn sched(sim: SimConfig, cfg: Config, arena_mb: usize) -> (Scheduler, Arc<SimStore>) {
+    let store = Arc::new(SimStore::new(sim));
+    let s = Scheduler::new(store.clone(), Arena::heap(arena_mb << 20), cfg);
+    (s, store)
+}
+
+async fn run_many(s: &Scheduler, reads: Vec<Read>, conc: usize) {
+    futures::stream::iter(reads)
+        .map(|r| {
+            let s = s.clone();
+            async move {
+                let b = s.read(r.clone()).await.unwrap();
+                assert_eq!(&b[..], &expected(&r.object, r.range.start, r.len())[..]);
+            }
+        })
+        .buffer_unordered(conc)
+        .collect::<Vec<_>>()
+        .await;
+}
+
+fn random_reads(n: usize, len: u64, objects: usize, seed: u64) -> Vec<Read> {
+    let mut x = seed | 1;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let off = (x >> 20) % (1 << 28);
+            Read::new(format!("obj/{}", x % objects as u64), off..off + len)
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bytes_are_correct_single_and_multipart() {
+    let cfg = Config {
+        part_size: 64 << 10,
+        ..Default::default()
+    };
+    let (s, store) = sched(fast_sim(), cfg, 64);
+    for len in [1u64, 4095, 4096, 65_536, 65_537, 1_000_000, 3 << 20] {
+        let r = Read::new("a", 12_345..12_345 + len);
+        let b = s.read_mut(r.clone()).await.unwrap();
+        assert_eq!(b.len() as u64, len);
+        assert_eq!(
+            &b[..],
+            &expected("a", 12_345, len as usize)[..],
+            "len {len}"
+        );
+    }
+    let st = s.stats();
+    assert_eq!(st.requests, 7);
+    assert!(st.parts > 7, "large reads were split: {st}");
+    assert_eq!(st.failures, 0);
+    assert_eq!(store.counters.requests.load(Ordering::Relaxed), st.parts);
+    assert_eq!(s.arena().stats().used, 0, "all buffers returned");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn read_many_coalesces_nearby_ranges() {
+    let (s, store) = sched(fast_sim(), Config::default(), 64);
+    let reads = vec![
+        Read::new("x", 1000..2000),
+        Read::new("y", 0..10),
+        Read::new("x", 0..500),
+        Read::new("x", 2100..3000),             // gap 100 B -> merged
+        Read::new("x", 10_000_000..10_000_100), // far -> separate
+    ];
+    let out = s.read_many(reads.clone()).await;
+    for (r, b) in reads.iter().zip(&out) {
+        let b = b.as_ref().unwrap();
+        assert_eq!(&b[..], &expected(&r.object, r.range.start, r.len())[..]);
+    }
+    assert_eq!(store.counters.requests.load(Ordering::Relaxed), 3);
+    let st = s.stats();
+    assert_eq!(st.coalesced_reads, 2);
+    assert_eq!(st.overread_bytes, 500 + 100);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn survives_slowdown_storm() {
+    let sim = SimConfig {
+        max_concurrent: 8,
+        ..fast_sim()
+    };
+    let cfg = Config {
+        initial_limit: 64,
+        hedge: None,
+        ..Default::default()
+    };
+    let (s, store) = sched(sim, cfg, 256);
+    run_many(&s, random_reads(600, 256 << 10, 4, 7), 128).await;
+    let st = s.stats();
+    assert_eq!(st.failures, 0);
+    assert!(st.throttles > 0, "storm happened: {st}");
+    assert!(st.limit <= 16.0, "limit backed off to the server cap: {st}");
+    // Once backed off, most requests go through without a 503.
+    assert!(
+        store.counters.throttled.load(Ordering::Relaxed) < 300,
+        "{st}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn retries_transient_errors() {
+    let store = Arc::new(Faulty::new(SimStore::new(fast_sim()), 0.05, 0.15, 3));
+    // 15% transient failures: allow enough attempts that exhausting them is astronomically rare.
+    let cfg = Config {
+        max_transient_attempts: 12,
+        ..Default::default()
+    };
+    let s = Scheduler::new(store.clone(), Arena::heap(64 << 20), cfg);
+    run_many(&s, random_reads(400, 64 << 10, 4, 9), 32).await;
+    let st = s.stats();
+    assert_eq!(st.failures, 0, "{st}");
+    // Every injected failure was retried, except on hedges (whose failure just leaves the primary).
+    assert!(
+        st.retries + st.hedges >= store.injected.load(Ordering::Relaxed),
+        "{st}"
+    );
+    assert!(st.transient_errors > 20 && st.throttles > 5, "{st}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn not_found_is_not_retried() {
+    let sim = SimConfig {
+        object_size: 1 << 20,
+        ..fast_sim()
+    };
+    let (s, _) = sched(sim, Config::default(), 8);
+    let e = s
+        .read(Read::new("a", (1 << 20) - 10..(1 << 20) + 10))
+        .await
+        .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::NotFound);
+    let st = s.stats();
+    assert_eq!((st.failures, st.retries), (1, 0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn limit_grows_under_demand() {
+    let sim = SimConfig {
+        rtt: Duration::from_millis(5),
+        ..fast_sim()
+    };
+    let cfg = Config {
+        initial_limit: 4,
+        hedge: None,
+        ..Default::default()
+    };
+    let (s, _) = sched(sim, cfg, 64);
+    let t = Instant::now();
+    run_many(&s, random_reads(4000, 4096, 4, 11), 256).await;
+    let st = s.stats();
+    assert!(st.limit >= 64.0, "{st}");
+    // 4000 x 5 ms at 4 in flight would take 5 s.
+    assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn limit_settles_near_server_knee() {
+    // Past 16 concurrent requests every extra one adds 2 ms of server queueing to TTFB.
+    let sim = SimConfig {
+        rtt: Duration::from_millis(5),
+        knee: 16,
+        queue_delay: Duration::from_millis(2),
+        ..fast_sim()
+    };
+    let cfg = Config {
+        initial_limit: 8,
+        hedge: None,
+        ..Default::default()
+    };
+    let (s, store) = sched(sim, cfg, 64);
+    run_many(&s, random_reads(3000, 4096, 4, 13), 256).await;
+    let st = s.stats();
+    let peak = store.counters.peak_active.load(Ordering::Relaxed);
+    assert!(st.limit >= 8.0 && st.limit <= 40.0, "{st}, peak {peak}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hedging_cuts_straggler_tail() {
+    let sim = SimConfig {
+        rtt: Duration::from_millis(3),
+        straggler_p: 0.03,
+        straggler_delay: Duration::from_millis(400),
+        ..fast_sim()
+    };
+    let cfg = Config {
+        hedge: Some(HedgeConfig {
+            max_fraction: 0.1,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let (s, store) = sched(sim, cfg, 64);
+    // Tight deadlines: a straggler would miss them, so it is worth a hedge.
+    let reads = random_reads(1500, 64 << 10, 4, 17);
+    futures::stream::iter(reads)
+        .map(|r| {
+            let s = s.clone();
+            async move {
+                let r = r.deadline(Instant::now() + Duration::from_millis(30));
+                let b = s.read(r.clone()).await.unwrap();
+                assert_eq!(&b[..], &expected(&r.object, r.range.start, r.len())[..]);
+            }
+        })
+        .buffer_unordered(16)
+        .collect::<Vec<_>>()
+        .await;
+    let st = s.stats();
+    assert!(store.counters.stragglers.load(Ordering::Relaxed) > 20);
+    assert!(st.hedges > 10 && st.hedge_wins > 10, "{st}");
+    assert!(st.latency_p99 < Duration::from_millis(200), "{st}");
+    assert_eq!(s.arena().stats().used, 0, "losing hedges freed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_hedges_without_deadlines() {
+    let sim = SimConfig {
+        rtt: Duration::from_millis(3),
+        straggler_p: 0.05,
+        straggler_delay: Duration::from_millis(100),
+        ..fast_sim()
+    };
+    let (s, _) = sched(sim, Config::default(), 64);
+    run_many(&s, random_reads(600, 64 << 10, 4, 29), 16).await;
+    assert_eq!(s.stats().hedges, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn arena_backpressure_bounds_memory() {
+    let (s, _) = sched(fast_sim(), Config::default(), 4);
+    run_many(&s, random_reads(200, 1 << 20, 4, 19), 64).await;
+    let a = s.arena().stats();
+    assert!(a.waits > 0, "{a:?}");
+    assert!(a.peak_used <= 4 << 20);
+    assert_eq!(a.used, 0);
+}
+
+struct ToyCache(Mutex<HashMap<(String, u64, u64), Vec<u8>>>, Arena);
+
+impl Cache for ToyCache {
+    fn get(&self, object: &str, range: Range<u64>) -> Option<Buf> {
+        let m = self.0.lock().unwrap();
+        let v = m.get(&(object.to_string(), range.start, range.end))?;
+        let mut b = self.1.alloc_blocking(v.len()).ok()?;
+        b.copy_from_slice(v);
+        Some(b.freeze())
+    }
+    fn put(&self, object: &str, offset: u64, data: &[u8]) {
+        self.0.lock().unwrap().insert(
+            (object.to_string(), offset, offset + data.len() as u64),
+            data.to_vec(),
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cache_hook_is_consulted() {
+    let store = Arc::new(SimStore::new(fast_sim()));
+    let cache = Arc::new(ToyCache(Default::default(), Arena::heap(1 << 20)));
+    let s =
+        Scheduler::new(store.clone(), Arena::heap(8 << 20), Config::default()).with_cache(cache);
+    let r = Read::new("c", 100..5000);
+    let a = s.read(r.clone()).await.unwrap();
+    let b = s.read(r.clone()).await.unwrap();
+    let m = s.read_mut(r.clone()).await.unwrap();
+    assert_eq!(&a[..], &b[..]);
+    assert_eq!(&a[..], &m[..]);
+    assert_eq!(store.counters.requests.load(Ordering::Relaxed), 1);
+    assert_eq!(s.stats().cache_hits, 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn file_transport_reads_ranges() {
+    let dir = std::env::temp_dir().join(format!("forebay-io-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = expected("f", 0, 3 << 20);
+    std::fs::write(dir.join("f.bin"), &data).unwrap();
+    let cfg = Config {
+        part_size: 256 << 10,
+        ..Default::default()
+    };
+    let s = Scheduler::new(
+        Arc::new(FileTransport::new(&dir)),
+        Arena::heap(16 << 20),
+        cfg,
+    );
+    for (a, b) in [(0usize, 10usize), (5000, 1 << 20), (1, 3 << 20)] {
+        let got = s
+            .read(Read::new("f.bin", a as u64..b as u64))
+            .await
+            .unwrap();
+        assert_eq!(&got[..], &data[a..b]);
+    }
+    let e = s
+        .read(Read::new("f.bin", (3 << 20) - 1..(3 << 20) + 1))
+        .await
+        .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Fatal);
+    let e = s.read(Read::new("missing", 0..1)).await.unwrap_err();
+    assert_eq!(e.kind, ErrorKind::NotFound);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn limit_does_not_grow_past_demand() {
+    // Only 16 reads are ever outstanding: the limit must not run away above that.
+    let cfg = Config {
+        initial_limit: 16,
+        hedge: None,
+        ..Default::default()
+    };
+    // Jittery latency makes goodput noisy, as on a real server.
+    let sim = SimConfig {
+        jitter: Duration::from_millis(4),
+        ..fast_sim()
+    };
+    let (s, _) = sched(sim, cfg, 64);
+    run_many(&s, random_reads(4000, 4096, 4, 23), 16).await;
+    let st = s.stats();
+    assert!(st.limit <= 24.0, "{st}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn io_progresses_while_caller_is_busy() {
+    // A caller that starts a read and then stops polling for a while (a busy consumer) must not
+    // stall the transfer: the measured TTFB stays at the server's, not the caller's delay.
+    let (s, _) = sched(fast_sim(), Config::default(), 8);
+    let mut f = Box::pin(s.read(Read::new("busy", 0..4096)));
+    assert!(futures::poll!(f.as_mut()).is_pending());
+    std::thread::sleep(Duration::from_millis(200));
+    let b = f.await.unwrap();
+    assert_eq!(&b[..], &expected("busy", 0, 4096)[..]);
+    assert!(
+        s.stats().ttfb_p50 < Duration::from_millis(50),
+        "{}",
+        s.stats()
+    );
+}

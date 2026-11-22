@@ -15,8 +15,12 @@ cudarc = { version = "0.19", default-features = false, features = ["std", "drive
 libloading = "0.9"
 thiserror = "2"
 forebay-index = { path = "../forebay-index" }
+forebay-core = { path = "../forebay-core" }
+libc = "0.2"
 
 [dev-dependencies]
+forebay-io = { path = "../forebay-io" }
+futures = "0.3"
 forebay-manifest = { path = "../forebay-manifest" }
 forebay-audio = { path = "../forebay-audio" }
 object_store = { version = "0.14.2", features = ["aws"] }

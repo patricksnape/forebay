@@ -1,0 +1,195 @@
+//! Page-locked host memory for [`forebay_core::Arena`]: the one host copy of every byte that goes to
+//! the GPU lives here, so H2D copies are DMA straight from the arena (no staging copy in the driver).
+use cudarc::driver::{CudaContext, DriverError, sys};
+use forebay_core::{Arena, HeapRegion, Region};
+use std::sync::Arc;
+
+/// `cuMemHostAlloc`'d memory (portable: usable from every context).
+pub struct PinnedRegion {
+    ptr: *mut u8,
+    len: usize,
+    ctx: Arc<CudaContext>,
+}
+
+// SAFETY: plain host memory; access is mediated by the owning arena.
+unsafe impl Send for PinnedRegion {}
+// SAFETY: as above.
+unsafe impl Sync for PinnedRegion {}
+
+impl PinnedRegion {
+    pub fn alloc(ctx: &Arc<CudaContext>, len: usize) -> Result<Self, DriverError> {
+        let len = len.div_ceil(forebay_core::GRANULE) * forebay_core::GRANULE;
+        ctx.bind_to_thread()?;
+        let mut p = std::ptr::null_mut();
+        // SAFETY: valid out-pointer; the context is current.
+        unsafe { sys::cuMemHostAlloc(&mut p, len, sys::CU_MEMHOSTALLOC_PORTABLE) }.result()?;
+        // cuMemHostAlloc returns page-aligned memory.
+        assert_eq!(p as usize % forebay_core::GRANULE, 0);
+        Ok(PinnedRegion {
+            ptr: p as *mut u8,
+            len,
+            ctx: ctx.clone(),
+        })
+    }
+}
+
+impl Drop for PinnedRegion {
+    fn drop(&mut self) {
+        let _ = self.ctx.bind_to_thread();
+        // SAFETY: allocated by cuMemHostAlloc in `alloc`; no handles remain (the arena owns us).
+        let _ = unsafe { sys::cuMemFreeHost(self.ptr as *mut _) };
+    }
+}
+
+// SAFETY: fixed, page-aligned allocation owned by this value.
+unsafe impl Region for PinnedRegion {
+    fn as_ptr(&self) -> *mut u8 {
+        self.ptr
+    }
+    fn len(&self) -> usize {
+        self.len
+    }
+    fn is_pinned(&self) -> bool {
+        true
+    }
+    fn kind(&self) -> &'static str {
+        "pinned"
+    }
+}
+
+/// Existing heap memory page-locked with `cuMemHostRegister`; keeps the pages' NUMA placement, so
+/// combined with [`numa_heap_region`] it gives a GPU-local pinned arena.
+pub struct RegisteredRegion {
+    heap: HeapRegion,
+    ctx: Arc<CudaContext>,
+}
+
+impl RegisteredRegion {
+    pub fn new(ctx: &Arc<CudaContext>, heap: HeapRegion) -> Result<Self, DriverError> {
+        ctx.bind_to_thread()?;
+        // SAFETY: the heap region is valid for its whole length and outlives the registration.
+        unsafe {
+            sys::cuMemHostRegister_v2(
+                heap.as_ptr() as *mut _,
+                heap.len(),
+                sys::CU_MEMHOSTREGISTER_PORTABLE,
+            )
+        }
+        .result()?;
+        Ok(RegisteredRegion {
+            heap,
+            ctx: ctx.clone(),
+        })
+    }
+}
+
+impl Drop for RegisteredRegion {
+    fn drop(&mut self) {
+        let _ = self.ctx.bind_to_thread();
+        // SAFETY: registered in `new`.
+        let _ = unsafe { sys::cuMemHostUnregister(self.heap.as_ptr() as *mut _) };
+    }
+}
+
+// SAFETY: delegates to the owned heap region, which never moves.
+unsafe impl Region for RegisteredRegion {
+    fn as_ptr(&self) -> *mut u8 {
+        self.heap.as_ptr()
+    }
+    fn len(&self) -> usize {
+        self.heap.len()
+    }
+    fn is_pinned(&self) -> bool {
+        true
+    }
+    fn kind(&self) -> &'static str {
+        "registered"
+    }
+}
+
+/// Parse a sysfs cpulist such as `0-5,12-17`.
+fn parse_cpulist(s: &str) -> Vec<usize> {
+    let mut v = Vec::new();
+    for part in s.trim().split(',').filter(|p| !p.is_empty()) {
+        let mut it = part.splitn(2, '-').map(|x| x.parse::<usize>());
+        match (it.next(), it.next()) {
+            (Some(Ok(a)), None) => v.push(a),
+            (Some(Ok(a)), Some(Ok(b))) => v.extend(a..=b),
+            _ => {}
+        }
+    }
+    v
+}
+
+/// Heap region whose pages are first touched by a thread pinned to the CPUs of `node`, so Linux
+/// first-touch placement puts them on that node. Falls back to a plain allocation when the node or
+/// affinity is unavailable.
+pub fn numa_heap_region(len: usize, node: Option<usize>) -> HeapRegion {
+    let cpus = node
+        .and_then(|n| {
+            std::fs::read_to_string(format!("/sys/devices/system/node/node{n}/cpulist")).ok()
+        })
+        .map(|s| parse_cpulist(&s))
+        .unwrap_or_default();
+    if cpus.is_empty() {
+        return HeapRegion::new(len);
+    }
+    std::thread::spawn(move || {
+        // SAFETY: cpu_set_t is plain data; CPU_SET only writes inside it; pid 0 = this thread.
+        unsafe {
+            let mut set: libc::cpu_set_t = std::mem::zeroed();
+            for &c in &cpus {
+                libc::CPU_SET(c, &mut set);
+            }
+            libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
+        }
+        HeapRegion::new(len)
+    })
+    .join()
+    .expect("numa alloc thread")
+}
+
+/// NUMA node of a CUDA device (from sysfs via its PCI bus id), if the platform reports one.
+pub fn device_numa_node(ctx: &CudaContext) -> Option<usize> {
+    let mut id = [0i8; 32];
+    // SAFETY: buffer of the advertised length; device ordinal is valid for this context.
+    unsafe { sys::cuDeviceGetPCIBusId(id.as_mut_ptr(), id.len() as i32, ctx.cu_device()) }
+        .result()
+        .ok()?;
+    // SAFETY: NUL-terminated by the driver.
+    let id = unsafe { std::ffi::CStr::from_ptr(id.as_ptr()) }
+        .to_str()
+        .ok()?
+        .to_lowercase();
+    let n: i64 = std::fs::read_to_string(format!("/sys/bus/pci/devices/{id}/numa_node"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    (n >= 0).then_some(n as usize)
+}
+
+/// A pinned arena of `bytes` for `ctx`'s GPU.
+pub fn pinned_arena(ctx: &Arc<CudaContext>, bytes: usize) -> Result<Arena, DriverError> {
+    Ok(Arena::new(PinnedRegion::alloc(ctx, bytes)?))
+}
+
+/// Pinned arena placed on the GPU's NUMA node when the platform reports one.
+pub fn local_pinned_arena(ctx: &Arc<CudaContext>, bytes: usize) -> Result<Arena, DriverError> {
+    match device_numa_node(ctx) {
+        Some(n) => Ok(Arena::new(RegisteredRegion::new(
+            ctx,
+            numa_heap_region(bytes, Some(n)),
+        )?)),
+        None => pinned_arena(ctx, bytes),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn cpulist() {
+        assert_eq!(super::parse_cpulist("0-2,5,7-8\n"), vec![0, 1, 2, 5, 7, 8]);
+        assert!(super::parse_cpulist("").is_empty());
+    }
+}

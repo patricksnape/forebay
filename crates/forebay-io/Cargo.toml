@@ -10,4 +10,22 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["object-store"]
+object-store = ["dep:object_store"]
+# AWS CRT S3 client (heavy C build).
+crt = ["dep:mountpoint-s3-client"]
+
 [dependencies]
+forebay-core = { path = "../forebay-core" }
+futures = "0.3"
+tokio = { version = "1", features = ["rt", "time", "macros"] }
+object_store = { version = "0.14.2", features = ["aws"], optional = true }
+mountpoint-s3-client = { version = "0.23", optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+
+[[example]]
+name = "sweep"
+required-features = ["object-store"]

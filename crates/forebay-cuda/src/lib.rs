@@ -8,6 +8,7 @@ pub mod decoder;
 pub mod dlpack;
 pub mod kernels;
 pub mod nvcuvid;
+pub mod pinned;
 #[allow(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 pub mod sys;
 

@@ -1,0 +1,1124 @@
+//! Read scheduler: turns byte-range reads into transport requests.
+//!
+//! * **Arena first.** Every read allocates its destination in the arena before any request is sent;
+//!   the arena capacity bounds memory in flight and is the backpressure.
+//! * **Parts.** Reads larger than `part_size` are split into parts fetched in parallel straight into
+//!   disjoint pieces of the one destination buffer (no reassembly copy).
+//! * **Coalescing.** [`Scheduler::read_many`] merges nearby ranges of the same object.
+//! * **Concurrency control.** A limiter admits parts in deadline order. Its limit adapts: it grows
+//!   while there is queued demand and time-to-first-byte (TTFB) stays near the observed baseline, is
+//!   cut when TTFB inflates (server queueing), and halved on 503 SlowDown. In-flight bytes are capped
+//!   too (the bandwidth-delay product).
+//! * **Retries** with jittered exponential backoff; throttles are never fatal (bounded by
+//!   `request_timeout`).
+//! * **Hedging.** A single-part read that runs much longer than recent reads of its size, and whose
+//!   deadline would be missed, gets a duplicate request into a second buffer; the first to finish
+//!   wins (no copy) and the other is cancelled. Budgeted to a small fraction of requests.
+//! * **Cache hook** consulted before the transport (implementations come in v1).
+use crate::transport::{Error, ErrorKind, Transport};
+use forebay_core::stats::Histogram;
+use forebay_core::{Arena, Buf, BufMut};
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::ops::Range;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Reads larger than this are split into parallel parts.
+    pub part_size: usize,
+    /// `read_many`: merge ranges of one object whose gap is at most this many bytes...
+    pub coalesce_gap: u64,
+    /// ...as long as the merged read stays at most this large.
+    pub max_coalesced: usize,
+    pub initial_limit: usize,
+    pub min_limit: usize,
+    pub max_limit: usize,
+    /// Cap on bytes requested but not yet received (~ target bandwidth x RTT).
+    pub max_inflight_bytes: usize,
+    /// Mean TTFB above `ceiling x baseline + slack` is treated as congestion (server queueing) and
+    /// cuts the limit even while goodput still rises. Below it, the limit follows goodput.
+    pub latency_ceiling: f64,
+    pub latency_slack: Duration,
+    /// A probe (limit raised) is kept only if goodput rose by more than this fraction.
+    pub probe_gain: f64,
+    /// Attempts for transient errors (throttles are retried until `request_timeout`).
+    pub max_transient_attempts: u32,
+    pub backoff_base: Duration,
+    pub backoff_max: Duration,
+    pub request_timeout: Duration,
+    pub hedge: Option<HedgeConfig>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HedgeConfig {
+    /// Hedge once a read has run `multiplier x` the recent p95 latency of reads of its size...
+    pub multiplier: f64,
+    /// ...but never sooner than this.
+    pub min_delay: Duration,
+    /// At most this fraction of reads may be hedged (token bucket).
+    pub max_fraction: f64,
+    /// Hedge only reads whose deadline would otherwise be missed; reads without a deadline are never
+    /// hedged. When false, every straggling read may be hedged.
+    pub deadline_aware: bool,
+}
+
+impl Default for HedgeConfig {
+    fn default() -> Self {
+        HedgeConfig {
+            multiplier: 3.0,
+            min_delay: Duration::from_millis(20),
+            max_fraction: 0.05,
+            deadline_aware: true,
+        }
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            part_size: 8 << 20,
+            coalesce_gap: 256 << 10,
+            max_coalesced: 64 << 20,
+            initial_limit: 16,
+            min_limit: 2,
+            max_limit: 512,
+            max_inflight_bytes: 512 << 20,
+            latency_ceiling: 8.0,
+            latency_slack: Duration::from_millis(5),
+            probe_gain: 0.05,
+            max_transient_attempts: 5,
+            backoff_base: Duration::from_millis(20),
+            backoff_max: Duration::from_secs(2),
+            request_timeout: Duration::from_secs(120),
+            hedge: Some(HedgeConfig::default()),
+        }
+    }
+}
+
+/// One byte-range read.
+#[derive(Debug, Clone)]
+pub struct Read {
+    pub object: Arc<str>,
+    pub range: Range<u64>,
+    /// When the consumer needs the bytes. Earlier deadlines are admitted first.
+    pub deadline: Option<Instant>,
+}
+
+impl Read {
+    pub fn new(object: impl Into<Arc<str>>, range: Range<u64>) -> Self {
+        Read {
+            object: object.into(),
+            range,
+            deadline: None,
+        }
+    }
+    pub fn deadline(mut self, d: Instant) -> Self {
+        self.deadline = Some(d);
+        self
+    }
+    pub fn len(&self) -> usize {
+        (self.range.end - self.range.start) as usize
+    }
+    pub fn is_empty(&self) -> bool {
+        self.range.is_empty()
+    }
+}
+
+/// Cache consulted before the transport. Implementations (DRAM, NVMe) come in v1.
+pub trait Cache: Send + Sync + 'static {
+    /// A buffer holding exactly `object[range]`, if cached.
+    fn get(&self, object: &str, range: Range<u64>) -> Option<Buf>;
+    /// Offer freshly fetched bytes `object[offset..offset + data.len()]`.
+    fn put(&self, object: &str, offset: u64, data: &[u8]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Limiter
+
+struct Waiter {
+    size: usize,
+    waker: Option<Waker>,
+    admitted: bool,
+}
+
+struct LimState {
+    limit: f64,
+    inflight: usize,
+    inflight_bytes: usize,
+    /// (deadline key, seq) -> waiter
+    queue: BTreeMap<(u64, u64), Waiter>,
+    seq: u64,
+    // congestion estimate
+    base: f64,
+    base_cur: f64,
+    base_prev: f64,
+    window_start: Instant,
+    epoch_start: Instant,
+    epoch_sum: f64,
+    epoch_n: u32,
+    epoch_bytes: u64,
+    epoch_demand: bool,
+    /// Most parts in flight at once during this epoch.
+    epoch_peak: usize,
+    /// Goodput and limit of the epoch before the current probe.
+    prev_goodput: f64,
+    prev_limit: f64,
+    probing: bool,
+    hold: u32,
+    slow_start: bool,
+    last_cut: Instant,
+}
+
+struct Limiter {
+    cfg: Config,
+    epoch0: Instant,
+    st: Mutex<LimState>,
+}
+
+const BASE_WINDOW: Duration = Duration::from_secs(10);
+
+impl Limiter {
+    fn new(cfg: Config) -> Self {
+        let now = Instant::now();
+        Limiter {
+            st: Mutex::new(LimState {
+                limit: cfg.initial_limit as f64,
+                inflight: 0,
+                inflight_bytes: 0,
+                queue: BTreeMap::new(),
+                seq: 0,
+                base: f64::INFINITY,
+                base_cur: f64::INFINITY,
+                base_prev: f64::INFINITY,
+                window_start: now,
+                epoch_start: now,
+                epoch_sum: 0.0,
+                epoch_n: 0,
+                epoch_bytes: 0,
+                epoch_demand: false,
+                epoch_peak: 0,
+                prev_goodput: 0.0,
+                prev_limit: cfg.initial_limit as f64,
+                probing: false,
+                hold: 0,
+                slow_start: true,
+                last_cut: now,
+            }),
+            cfg,
+            epoch0: now,
+        }
+    }
+
+    fn key(&self, deadline: Option<Instant>) -> u64 {
+        deadline.map_or(u64::MAX, |d| {
+            d.saturating_duration_since(self.epoch0).as_nanos() as u64
+        })
+    }
+
+    fn fits(&self, s: &LimState, size: usize) -> bool {
+        s.inflight == 0
+            || (s.inflight < s.limit.floor().max(1.0) as usize
+                && s.inflight_bytes + size <= self.cfg.max_inflight_bytes)
+    }
+
+    /// Admit waiters from the head of the queue while capacity allows.
+    fn pump(&self, s: &mut LimState) {
+        let keys: Vec<(u64, u64)> = s
+            .queue
+            .iter()
+            .filter(|(_, w)| !w.admitted)
+            .map(|(k, _)| *k)
+            .collect();
+        for k in keys {
+            let size = s.queue[&k].size;
+            if !self.fits(s, size) {
+                s.epoch_demand = true;
+                break;
+            }
+            s.inflight += 1;
+            s.inflight_bytes += size;
+            s.epoch_peak = s.epoch_peak.max(s.inflight);
+            let w = s.queue.get_mut(&k).unwrap();
+            w.admitted = true;
+            if let Some(wk) = w.waker.take() {
+                wk.wake();
+            }
+        }
+    }
+
+    fn release(&self, size: usize) {
+        let mut s = self.st.lock().unwrap();
+        s.inflight -= 1;
+        s.inflight_bytes -= size;
+        self.pump(&mut s);
+    }
+
+    /// Outside the queue (hedges): admitted immediately, counted in flight.
+    fn force(&self, size: usize) {
+        let mut s = self.st.lock().unwrap();
+        s.inflight += 1;
+        s.inflight_bytes += size;
+    }
+
+    /// Goodput hill climbing, one decision per epoch (>= max(limit, 16) completions and >= 3 baseline
+    /// TTFBs). With queued demand the limit is probed upwards (x1.5 in slow start, then x1.2); a probe
+    /// is kept if goodput rose by more than `probe_gain`, otherwise the limit reverts and holds for a
+    /// few epochs. A mean TTFB above the latency ceiling cuts the limit by 20%.
+    fn on_success(&self, ttfb: Duration, bytes: usize) {
+        let t = ttfb.as_secs_f64();
+        let now = Instant::now();
+        let mut s = self.st.lock().unwrap();
+        if now.duration_since(s.window_start) > BASE_WINDOW {
+            s.base_prev = s.base_cur;
+            s.base_cur = f64::INFINITY;
+            s.window_start = now;
+        }
+        s.base_cur = s.base_cur.min(t);
+        s.base = s.base_cur.min(s.base_prev);
+        s.epoch_sum += t;
+        s.epoch_n += 1;
+        s.epoch_bytes += bytes as u64;
+        let elapsed = now.duration_since(s.epoch_start).as_secs_f64();
+        if s.epoch_n < (s.limit as u32).max(16) || elapsed < 3.0 * s.base {
+            return;
+        }
+        let goodput = s.epoch_bytes as f64 / elapsed.max(1e-6);
+        let avg = s.epoch_sum / s.epoch_n as f64;
+        let (lo, hi) = (self.cfg.min_limit as f64, self.cfg.max_limit as f64);
+        if avg > self.cfg.latency_ceiling * s.base + self.cfg.latency_slack.as_secs_f64() {
+            s.limit = (s.limit * 0.8).max(lo);
+            s.probing = false;
+            s.slow_start = false;
+            s.hold = 2;
+        } else if s.probing {
+            // A probe counts only if it was used (more parts in flight than the old limit) and paid.
+            let used = s.epoch_peak as f64 > s.prev_limit;
+            if used && goodput > s.prev_goodput * (1.0 + self.cfg.probe_gain) {
+                s.prev_goodput = goodput;
+                s.prev_limit = s.limit;
+                let f = if s.slow_start { 1.5 } else { 1.2 };
+                if s.epoch_demand {
+                    s.limit = (s.limit * f).max(s.limit + 1.0).min(hi);
+                } else {
+                    s.probing = false;
+                }
+            } else {
+                s.limit = s.prev_limit;
+                s.probing = false;
+                s.slow_start = false;
+                s.hold = 3;
+            }
+        } else if s.hold > 0 {
+            s.hold -= 1;
+            s.prev_goodput = goodput;
+        } else if s.epoch_demand && s.limit < hi {
+            s.prev_goodput = goodput;
+            s.prev_limit = s.limit;
+            let f = if s.slow_start { 1.5 } else { 1.2 };
+            s.limit = (s.limit * f).max(s.limit + 1.0).min(hi);
+            s.probing = true;
+        } else {
+            s.prev_goodput = goodput;
+        }
+        s.epoch_start = now;
+        s.epoch_sum = 0.0;
+        s.epoch_n = 0;
+        s.epoch_bytes = 0;
+        s.epoch_peak = s.inflight;
+        // Demand = a waiter that could not be admitted (admitted waiters stay queued until polled).
+        s.epoch_demand = s.queue.values().any(|w| !w.admitted);
+        self.pump(&mut s);
+    }
+
+    fn on_throttle(&self) {
+        let now = Instant::now();
+        let mut s = self.st.lock().unwrap();
+        let min_gap = if s.base.is_finite() {
+            Duration::from_secs_f64(s.base).max(Duration::from_millis(20))
+        } else {
+            Duration::from_millis(50)
+        };
+        if now.duration_since(s.last_cut) >= min_gap {
+            s.limit = (s.limit * 0.5).max(self.cfg.min_limit as f64);
+            s.slow_start = false;
+            s.probing = false;
+            s.hold = 2;
+            s.prev_limit = s.limit;
+            s.last_cut = now;
+            s.epoch_start = now;
+            s.epoch_sum = 0.0;
+            s.epoch_n = 0;
+            s.epoch_bytes = 0;
+        }
+    }
+
+    fn acquire(self: &Arc<Self>, size: usize, deadline: Option<Instant>) -> Acquire {
+        Acquire {
+            lim: self.clone(),
+            size,
+            key: self.key(deadline),
+            id: None,
+            done: false,
+        }
+    }
+}
+
+struct Acquire {
+    lim: Arc<Limiter>,
+    size: usize,
+    key: u64,
+    id: Option<(u64, u64)>,
+    done: bool,
+}
+
+/// An admitted slot; releases on drop.
+struct Permit {
+    lim: Arc<Limiter>,
+    size: usize,
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.lim.release(self.size);
+    }
+}
+
+impl Future for Acquire {
+    type Output = Permit;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Permit> {
+        let this = self.get_mut();
+        let lim = this.lim.clone();
+        let mut s = lim.st.lock().unwrap();
+        let id = match this.id {
+            Some(id) => id,
+            None => {
+                s.seq += 1;
+                let id = (this.key, s.seq);
+                s.queue.insert(
+                    id,
+                    Waiter {
+                        size: this.size,
+                        waker: None,
+                        admitted: false,
+                    },
+                );
+                this.id = Some(id);
+                lim.pump(&mut s);
+                id
+            }
+        };
+        let w = s.queue.get_mut(&id).expect("waiter");
+        if w.admitted {
+            s.queue.remove(&id);
+            this.done = true;
+            return Poll::Ready(Permit {
+                lim: this.lim.clone(),
+                size: this.size,
+            });
+        }
+        w.waker = Some(cx.waker().clone());
+        Poll::Pending
+    }
+}
+
+impl Drop for Acquire {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        if let Some(id) = self.id {
+            let mut s = self.lim.st.lock().unwrap();
+            if let Some(w) = s.queue.remove(&id)
+                && w.admitted
+            {
+                s.inflight -= 1;
+                s.inflight_bytes -= w.size;
+                self.lim.pump(&mut s);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Stats
+
+/// Live counters; read with [`Scheduler::stats`].
+#[derive(Default)]
+pub struct Counters {
+    pub requests: AtomicU64,
+    pub parts: AtomicU64,
+    pub bytes: AtomicU64,
+    pub retries: AtomicU64,
+    pub throttles: AtomicU64,
+    pub transient_errors: AtomicU64,
+    pub failures: AtomicU64,
+    pub hedges: AtomicU64,
+    pub hedge_wins: AtomicU64,
+    pub coalesced_reads: AtomicU64,
+    pub overread_bytes: AtomicU64,
+    pub cache_hits: AtomicU64,
+    /// Request latency (read() call to bytes ready), microseconds.
+    pub latency_us: Histogram,
+    /// Per-part transport latency, microseconds.
+    pub part_latency_us: Histogram,
+    pub ttfb_us: Histogram,
+}
+
+#[derive(Debug, Clone)]
+pub struct StatsSnapshot {
+    pub requests: u64,
+    pub parts: u64,
+    pub bytes: u64,
+    pub retries: u64,
+    pub throttles: u64,
+    pub transient_errors: u64,
+    pub failures: u64,
+    pub hedges: u64,
+    pub hedge_wins: u64,
+    pub coalesced_reads: u64,
+    pub overread_bytes: u64,
+    pub cache_hits: u64,
+    pub limit: f64,
+    pub inflight: usize,
+    pub queued: usize,
+    pub baseline_ttfb: Duration,
+    pub latency_p50: Duration,
+    pub latency_p99: Duration,
+    pub ttfb_p50: Duration,
+    pub ttfb_p99: Duration,
+}
+
+impl std::fmt::Display for StatsSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} reads ({} parts, {:.1} MB), limit {:.0} (in flight {}, queued {}), latency p50 {:.1} / p99 {:.1} ms, ttfb p50 {:.1} / p99 {:.1} ms (base {:.1}), retries {} (throttles {}, transient {}), failures {}, hedges {} (won {}), coalesced {} (+{:.1} MB over-read), cache hits {}",
+            self.requests,
+            self.parts,
+            self.bytes as f64 / 1e6,
+            self.limit,
+            self.inflight,
+            self.queued,
+            self.latency_p50.as_secs_f64() * 1e3,
+            self.latency_p99.as_secs_f64() * 1e3,
+            self.ttfb_p50.as_secs_f64() * 1e3,
+            self.ttfb_p99.as_secs_f64() * 1e3,
+            self.baseline_ttfb.as_secs_f64() * 1e3,
+            self.retries,
+            self.throttles,
+            self.transient_errors,
+            self.failures,
+            self.hedges,
+            self.hedge_wins,
+            self.coalesced_reads,
+            self.overread_bytes as f64 / 1e6,
+            self.cache_hits,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Scheduler
+
+/// Recent single-part latencies by size class (log2 of bytes), for the hedging threshold.
+struct Recent {
+    by_class: Vec<Vec<f64>>,
+    pos: Vec<usize>,
+}
+
+const RECENT: usize = 64;
+
+impl Recent {
+    fn new() -> Self {
+        Recent {
+            by_class: vec![Vec::new(); 40],
+            pos: vec![0; 40],
+        }
+    }
+    fn class(bytes: usize) -> usize {
+        (usize::BITS - bytes.max(1).leading_zeros()).min(39) as usize
+    }
+    fn record(&mut self, bytes: usize, secs: f64) {
+        let c = Self::class(bytes);
+        let v = &mut self.by_class[c];
+        if v.len() < RECENT {
+            v.push(secs);
+        } else {
+            v[self.pos[c]] = secs;
+            self.pos[c] = (self.pos[c] + 1) % RECENT;
+        }
+    }
+    fn p95(&self, bytes: usize) -> Option<f64> {
+        let v = &self.by_class[Self::class(bytes)];
+        if v.len() < 16 {
+            return None;
+        }
+        let mut s = v.clone();
+        s.sort_by(f64::total_cmp);
+        Some(s[(s.len() as f64 * 0.95) as usize - 1])
+    }
+}
+
+struct Inner {
+    cfg: Config,
+    transport: Arc<dyn Transport>,
+    arena: Arena,
+    cache: Option<Arc<dyn Cache>>,
+    lim: Arc<Limiter>,
+    c: Counters,
+    recent: Mutex<Recent>,
+    hedge_tokens: Mutex<f64>,
+    rng: Mutex<u64>,
+}
+
+/// Cheap to clone (shared handle).
+#[derive(Clone)]
+pub struct Scheduler(Arc<Inner>);
+
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl Scheduler {
+    pub fn new(transport: Arc<dyn Transport>, arena: Arena, cfg: Config) -> Self {
+        assert!(cfg.part_size > 0 && cfg.min_limit >= 1 && cfg.max_limit >= cfg.min_limit);
+        Scheduler(Arc::new(Inner {
+            lim: Arc::new(Limiter::new(cfg.clone())),
+            cfg,
+            transport,
+            arena,
+            cache: None,
+            c: Counters::default(),
+            recent: Mutex::new(Recent::new()),
+            hedge_tokens: Mutex::new(4.0),
+            rng: Mutex::new(0x2545f4914f6cdd1d),
+        }))
+    }
+
+    /// Attach a cache (before first use).
+    pub fn with_cache(self, cache: Arc<dyn Cache>) -> Self {
+        let mut inner = Arc::try_unwrap(self.0)
+            .ok()
+            .expect("with_cache must be called before the scheduler is shared");
+        inner.cache = Some(cache);
+        Scheduler(Arc::new(inner))
+    }
+
+    pub fn arena(&self) -> &Arena {
+        &self.0.arena
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.0.cfg
+    }
+
+    pub fn counters(&self) -> &Counters {
+        &self.0.c
+    }
+
+    pub fn stats(&self) -> StatsSnapshot {
+        let c = &self.0.c;
+        let l = self.0.lim.st.lock().unwrap();
+        let us = |v: u64| Duration::from_micros(v);
+        StatsSnapshot {
+            requests: c.requests.load(Ordering::Relaxed),
+            parts: c.parts.load(Ordering::Relaxed),
+            bytes: c.bytes.load(Ordering::Relaxed),
+            retries: c.retries.load(Ordering::Relaxed),
+            throttles: c.throttles.load(Ordering::Relaxed),
+            transient_errors: c.transient_errors.load(Ordering::Relaxed),
+            failures: c.failures.load(Ordering::Relaxed),
+            hedges: c.hedges.load(Ordering::Relaxed),
+            hedge_wins: c.hedge_wins.load(Ordering::Relaxed),
+            coalesced_reads: c.coalesced_reads.load(Ordering::Relaxed),
+            overread_bytes: c.overread_bytes.load(Ordering::Relaxed),
+            cache_hits: c.cache_hits.load(Ordering::Relaxed),
+            limit: l.limit,
+            inflight: l.inflight,
+            queued: l.queue.len(),
+            baseline_ttfb: if l.base.is_finite() {
+                Duration::from_secs_f64(l.base)
+            } else {
+                Duration::ZERO
+            },
+            latency_p50: us(c.latency_us.quantile(0.5)),
+            latency_p99: us(c.latency_us.quantile(0.99)),
+            ttfb_p50: us(c.ttfb_us.quantile(0.5)),
+            ttfb_p99: us(c.ttfb_us.quantile(0.99)),
+        }
+    }
+
+    /// Reset latency histograms (e.g. between benchmark phases); counters keep running.
+    pub fn reset_histograms(&self) {
+        self.0.c.latency_us.reset();
+        self.0.c.part_latency_us.reset();
+        self.0.c.ttfb_us.reset();
+    }
+
+    /// Read into a shared buffer.
+    pub async fn read(&self, r: Read) -> Result<Buf, Error> {
+        if let Some(b) = self.cache_get(&r) {
+            return Ok(b);
+        }
+        let b = self.fetch(&r).await?.freeze();
+        if let Some(c) = &self.0.cache {
+            c.put(&r.object, r.range.start, &b);
+        }
+        Ok(b)
+    }
+
+    /// Read into a unique, writable buffer (e.g. for in-place bitstream rewriting).
+    pub async fn read_mut(&self, r: Read) -> Result<BufMut, Error> {
+        if let Some(b) = self.cache_get(&r) {
+            return match b.try_mut() {
+                Ok(m) => Ok(m),
+                Err(b) => {
+                    let mut m = self.alloc(b.len()).await?;
+                    m.copy_from_slice(&b);
+                    Ok(m)
+                }
+            };
+        }
+        let b = self.fetch(&r).await?;
+        if let Some(c) = &self.0.cache {
+            c.put(&r.object, r.range.start, &b);
+        }
+        Ok(b)
+    }
+
+    /// Read many ranges, coalescing nearby ranges of the same object into single reads. Results are
+    /// in request order; coalesced results share one allocation.
+    pub async fn read_many(&self, reqs: Vec<Read>) -> Vec<Result<Buf, Error>> {
+        let cfg = &self.0.cfg;
+        let mut order: Vec<usize> = (0..reqs.len()).collect();
+        order.sort_by(|&a, &b| {
+            (&reqs[a].object, reqs[a].range.start).cmp(&(&reqs[b].object, reqs[b].range.start))
+        });
+        // groups of request indices with their merged range
+        let mut groups: Vec<(Read, Vec<usize>)> = Vec::new();
+        for i in order {
+            let r = &reqs[i];
+            if let Some((g, members)) = groups.last_mut()
+                && g.object == r.object
+                && r.range.start <= g.range.end + cfg.coalesce_gap
+                && (r.range.end.max(g.range.end) - g.range.start) as usize <= cfg.max_coalesced
+            {
+                g.range.end = g.range.end.max(r.range.end);
+                g.deadline = match (g.deadline, r.deadline) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                members.push(i);
+                continue;
+            }
+            groups.push((r.clone(), vec![i]));
+        }
+        let mut out: Vec<Option<Result<Buf, Error>>> = (0..reqs.len()).map(|_| None).collect();
+        let futs = groups.into_iter().map(|(g, members)| {
+            let s = self.clone();
+            let useful: u64 = members.iter().map(|&i| reqs_len(&reqs[i])).sum();
+            async move {
+                if members.len() > 1 {
+                    s.0.c
+                        .coalesced_reads
+                        .fetch_add(members.len() as u64 - 1, Ordering::Relaxed);
+                    s.0.c.overread_bytes.fetch_add(
+                        (g.range.end - g.range.start).saturating_sub(useful),
+                        Ordering::Relaxed,
+                    );
+                }
+                let base = g.range.start;
+                let res = s.read(g).await;
+                (members, base, res)
+            }
+        });
+        for (members, base, res) in futures::future::join_all(futs).await {
+            for i in members {
+                let r = &reqs[i].range;
+                out[i] = Some(match &res {
+                    Ok(b) => Ok(b.slice((r.start - base) as usize..(r.end - base) as usize)),
+                    Err(e) => Err(e.clone()),
+                });
+            }
+        }
+        out.into_iter().map(Option::unwrap).collect()
+    }
+
+    fn cache_get(&self, r: &Read) -> Option<Buf> {
+        let c = self.0.cache.as_ref()?;
+        let b = c.get(&r.object, r.range.clone())?;
+        self.0.c.cache_hits.fetch_add(1, Ordering::Relaxed);
+        self.0.c.requests.fetch_add(1, Ordering::Relaxed);
+        Some(b)
+    }
+
+    async fn alloc(&self, len: usize) -> Result<BufMut, Error> {
+        self.0
+            .arena
+            .alloc(len)
+            .await
+            .map_err(|e| Error::new(ErrorKind::Fatal, e.to_string()))
+    }
+
+    async fn fetch(&self, r: &Read) -> Result<BufMut, Error> {
+        let t0 = Instant::now();
+        self.0.c.requests.fetch_add(1, Ordering::Relaxed);
+        let len = r.len();
+        let mut buf = self.alloc(len).await?;
+        let res = if len <= self.0.cfg.part_size {
+            // Own task: the transfer must progress even while the caller is not polling (a busy
+            // consumer would otherwise stall the socket and inflate TTFB, misleading the limiter).
+            let (inner, obj, start, deadline) =
+                (self.0.clone(), r.object.clone(), r.range.start, r.deadline);
+            let h = AbortOnDrop(tokio::spawn(async move {
+                fetch_single(inner, obj, start, buf, deadline).await
+            }));
+            match h.await {
+                Ok(r) => r,
+                Err(e) => Err(Error::new(ErrorKind::Fatal, format!("read task: {e}"))),
+            }
+        } else {
+            // Split into parts; each part runs as its own task so body copies spread over workers.
+            let ps = self.0.cfg.part_size;
+            let mut pieces = Vec::with_capacity(len.div_ceil(ps));
+            let mut off = 0usize;
+            while !buf.is_empty() {
+                let n = ps.min(buf.len());
+                pieces.push((off, buf.split_to(n)));
+                off += n;
+            }
+            let handles: Vec<_> = pieces
+                .into_iter()
+                .map(|(off, p)| {
+                    let inner = self.0.clone();
+                    let obj = r.object.clone();
+                    let start = r.range.start + off as u64;
+                    let deadline = r.deadline;
+                    AbortOnDrop(tokio::spawn(async move {
+                        run_part(inner, obj, start, p, deadline).await
+                    }))
+                })
+                .collect();
+            let mut whole: Option<BufMut> = None;
+            let mut err = None;
+            for h in handles {
+                let r = match h.await {
+                    Ok(r) => r,
+                    Err(e) => Err(Error::new(ErrorKind::Fatal, format!("part task: {e}"))),
+                };
+                match r {
+                    Ok(p) => match &mut whole {
+                        None => whole = Some(p),
+                        Some(w) => {
+                            if w.unsplit(p).is_err() {
+                                err.get_or_insert(Error::new(
+                                    ErrorKind::Fatal,
+                                    "parts not adjacent",
+                                ));
+                            }
+                        }
+                    },
+                    Err(e) => {
+                        err.get_or_insert(e);
+                    }
+                }
+            }
+            match err {
+                Some(e) => Err(e),
+                None => Ok(whole.expect("at least one part")),
+            }
+        };
+        match &res {
+            Ok(_) => {
+                self.0.c.bytes.fetch_add(len as u64, Ordering::Relaxed);
+                self.0.c.latency_us.record(t0.elapsed().as_micros() as u64);
+            }
+            Err(_) => {
+                self.0.c.failures.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        res
+    }
+}
+
+fn reqs_len(r: &Read) -> u64 {
+    r.range.end - r.range.start
+}
+
+impl<T> Future for AbortOnDrop<T> {
+    type Output = Result<T, tokio::task::JoinError>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.get_mut().0).poll(cx)
+    }
+}
+
+impl Inner {
+    fn jitter(&self) -> f64 {
+        let mut s = self.rng.lock().unwrap();
+        *s ^= *s << 13;
+        *s ^= *s >> 7;
+        *s ^= *s << 17;
+        (*s >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn backoff(&self, attempt: u32) -> Duration {
+        let cap = self
+            .cfg
+            .backoff_base
+            .saturating_mul(1u32 << attempt.min(16))
+            .min(self.cfg.backoff_max);
+        cap.mul_f64(0.5 + 0.5 * self.jitter())
+    }
+
+    fn take_hedge_token(&self) -> bool {
+        let mut t = self.hedge_tokens.lock().unwrap();
+        if *t >= 1.0 {
+            *t -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn earn_hedge_token(&self) {
+        if let Some(h) = &self.cfg.hedge {
+            let mut t = self.hedge_tokens.lock().unwrap();
+            *t = (*t + h.max_fraction).min(16.0);
+        }
+    }
+}
+
+/// One attempt of one part through the limiter. Returns the buffer on error for retry.
+async fn attempt(
+    inner: &Arc<Inner>,
+    object: &Arc<str>,
+    offset: u64,
+    buf: BufMut,
+    deadline: Option<Instant>,
+) -> Result<BufMut, (Error, Option<BufMut>)> {
+    let size = buf.len();
+    let permit = inner.lim.acquire(size, deadline).await;
+    let t0 = Instant::now();
+    inner.c.parts.fetch_add(1, Ordering::Relaxed);
+    let r = inner.transport.get(object.clone(), offset, buf).await;
+    drop(permit);
+    match r {
+        Ok(f) => {
+            inner.lim.on_success(f.ttfb, size);
+            inner.c.ttfb_us.record(f.ttfb.as_micros() as u64);
+            inner
+                .c
+                .part_latency_us
+                .record(t0.elapsed().as_micros() as u64);
+            Ok(f.buf)
+        }
+        Err(f) => Err((f.err, f.buf)),
+    }
+}
+
+/// A part (or a whole small read) with retries.
+async fn run_part(
+    inner: Arc<Inner>,
+    object: Arc<str>,
+    offset: u64,
+    mut buf: BufMut,
+    deadline: Option<Instant>,
+) -> Result<BufMut, Error> {
+    let t_start = Instant::now();
+    let mut transient = 0u32;
+    let mut throttled = 0u32;
+    loop {
+        match attempt(&inner, &object, offset, buf, deadline).await {
+            Ok(b) => return Ok(b),
+            Err((e, b)) => {
+                let Some(b) = b else {
+                    return Err(Error::new(e.kind, format!("{} (buffer lost)", e.msg)));
+                };
+                buf = b;
+                let n = match e.kind {
+                    ErrorKind::Throttled => {
+                        inner.c.throttles.fetch_add(1, Ordering::Relaxed);
+                        inner.lim.on_throttle();
+                        throttled += 1;
+                        throttled
+                    }
+                    ErrorKind::Transient => {
+                        inner.c.transient_errors.fetch_add(1, Ordering::Relaxed);
+                        transient += 1;
+                        if transient >= inner.cfg.max_transient_attempts {
+                            return Err(e);
+                        }
+                        transient
+                    }
+                    _ => return Err(e),
+                };
+                if t_start.elapsed() > inner.cfg.request_timeout {
+                    return Err(Error::new(
+                        e.kind,
+                        format!("gave up after {:?}: {}", inner.cfg.request_timeout, e.msg),
+                    ));
+                }
+                inner.c.retries.fetch_add(1, Ordering::Relaxed);
+                tokio::time::sleep(inner.backoff(n)).await;
+            }
+        }
+    }
+}
+
+/// A read that fits in one part: retries, plus a hedged duplicate when it straggles.
+async fn fetch_single(
+    inner: Arc<Inner>,
+    object: Arc<str>,
+    offset: u64,
+    buf: BufMut,
+    deadline: Option<Instant>,
+) -> Result<BufMut, Error> {
+    let len = buf.len();
+    let t0 = Instant::now();
+    let hedge_cfg = inner.cfg.hedge.clone();
+    inner.earn_hedge_token();
+    let primary = run_part(inner.clone(), object.clone(), offset, buf, deadline);
+    let Some(h) = hedge_cfg else {
+        return primary.await;
+    };
+    let mut primary = std::pin::pin!(primary);
+    // Wait for the primary, or until it has run long enough to look like a straggler.
+    let threshold = inner.recent.lock().unwrap().p95(len);
+    // When to hedge: once the read looks like a straggler (multiplier x recent p95 of its size), and
+    // -- deadline-aware -- not before the point where waiting any longer would miss the deadline
+    // (deadline - expected time of a fresh request). Reads without a deadline are not hedged: a hedge
+    // cancels the loser mid-body, which costs its connection, so hedging without need is not free.
+    let hedge_at = threshold.and_then(|p| {
+        let straggler = t0 + Duration::from_secs_f64(p * h.multiplier).max(h.min_delay);
+        match (h.deadline_aware, deadline) {
+            (false, _) => Some(straggler),
+            (true, None) => None,
+            (true, Some(d)) => {
+                Some(straggler.max(d.checked_sub(Duration::from_secs_f64(p)).unwrap_or(d)))
+            }
+        }
+    });
+    let res = tokio::select! {
+        r = &mut primary => Some(r),
+        _ = sleep_until_maybe(hedge_at) => None,
+    };
+    let res = match res {
+        Some(r) => r,
+        None => {
+            let scratch = if inner.take_hedge_token() {
+                inner.arena.try_alloc(len).ok().flatten()
+            } else {
+                None
+            };
+            match scratch {
+                None => primary.await,
+                Some(scratch) => {
+                    inner.c.hedges.fetch_add(1, Ordering::Relaxed);
+                    let hedge = async {
+                        // Hedges bypass the queue: they exist to beat it.
+                        inner.lim.force(len);
+                        let permit = Permit {
+                            lim: inner.lim.clone(),
+                            size: len,
+                        };
+                        let r = inner.transport.get(object.clone(), offset, scratch).await;
+                        drop(permit);
+                        r
+                    };
+                    tokio::select! {
+                        r = &mut primary => r,
+                        r = hedge => match r {
+                            Ok(f) => {
+                                inner.c.hedge_wins.fetch_add(1, Ordering::Relaxed);
+                                Ok(f.buf)
+                            }
+                            // Hedge failed: keep waiting for the primary.
+                            Err(_) => primary.await,
+                        },
+                    }
+                }
+            }
+        }
+    };
+    if res.is_ok() {
+        inner
+            .recent
+            .lock()
+            .unwrap()
+            .record(len, t0.elapsed().as_secs_f64());
+    }
+    res
+}
+
+async fn sleep_until_maybe(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at.into()).await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn epoch(lim: &Limiter, bytes: usize) {
+        for _ in 0..16 {
+            lim.on_success(Duration::ZERO, bytes);
+        }
+    }
+
+    #[test]
+    fn unused_probe_is_reverted() {
+        let lim = Limiter::new(Config {
+            initial_limit: 4,
+            ..Default::default()
+        });
+        lim.st.lock().unwrap().epoch_demand = true;
+        epoch(&lim, 1000);
+        let l1 = lim.st.lock().unwrap().limit;
+        assert!(l1 > 4.0, "demand => probe up ({l1})");
+        // Goodput jumps (noise), but nothing ever used the extra slots: the probe must not stick.
+        lim.st.lock().unwrap().epoch_demand = true;
+        epoch(&lim, 100_000);
+        let s = lim.st.lock().unwrap();
+        assert_eq!(s.limit, 4.0);
+        assert!(!s.probing);
+    }
+
+    #[test]
+    fn admitted_waiters_are_not_demand() {
+        let lim = Arc::new(Limiter::new(Config {
+            initial_limit: 4,
+            ..Default::default()
+        }));
+        let mut cx = Context::from_waker(Waker::noop());
+        // One admitted-but-not-yet-polled waiter at the end of an epoch.
+        let mut a = Box::pin(lim.acquire(10, None));
+        let mut s = lim.st.lock().unwrap();
+        s.seq += 1;
+        let id = (u64::MAX, s.seq);
+        s.queue.insert(
+            id,
+            Waiter {
+                size: 10,
+                waker: None,
+                admitted: true,
+            },
+        );
+        s.inflight += 1;
+        s.inflight_bytes += 10;
+        drop(s);
+        epoch(&lim, 1000);
+        assert!(!lim.st.lock().unwrap().epoch_demand);
+        lim.st.lock().unwrap().queue.remove(&id);
+        let _ = a.as_mut().poll(&mut cx);
+    }
+}
