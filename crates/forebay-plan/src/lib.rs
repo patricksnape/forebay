@@ -2,6 +2,7 @@
 //! (config, step, rank). See `plan` for the stream/sharding model, `items` for what an epoch is made
 //! of (per sample, segments, weighted, tables), `shuffle` for the block + buffer shuffle, `sampler`
 //! for clips and frames, `keys` for the Philox draws behind every random choice.
+pub mod bucket;
 pub mod feistel;
 pub mod items;
 pub mod keys;
@@ -10,7 +11,8 @@ pub mod plan;
 pub mod sampler;
 pub mod shuffle;
 
-pub use items::{PerSample, Repeats, Segments, Table, Unit, Units};
+pub use bucket::{BucketBatch, BucketCursor};
+pub use items::{BySample, PerSample, Repeats, Segments, Table, Unit, Units, buckets_by_edges};
 pub use keys::{ItemKeys, Op};
 pub use plan::{Config, Item, Plan};
 pub use sampler::{Align, NeedKeyframes, Pick, Resolved, Sampler, Selection};

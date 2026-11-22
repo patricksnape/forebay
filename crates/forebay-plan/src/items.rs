@@ -142,6 +142,41 @@ impl Units for Table {
     }
 }
 
+/// Any unit table with a bucket per *sample* (e.g. resolution class from the manifest): a unit's
+/// bucket is its sample's.
+#[derive(Debug, Clone)]
+pub struct BySample<U> {
+    pub units: U,
+    pub buckets: Vec<u32>,
+}
+
+impl<U: Units> BySample<U> {
+    pub fn new(units: U, buckets: Vec<u32>) -> Self {
+        BySample { units, buckets }
+    }
+}
+
+impl<U: Units> Units for BySample<U> {
+    fn len(&self) -> u64 {
+        self.units.len()
+    }
+    fn unit(&self, u: u64) -> Unit {
+        self.units.unit(u)
+    }
+    fn bucket(&self, u: u64) -> u32 {
+        self.buckets[self.units.unit(u).sample as usize]
+    }
+}
+
+/// Bucket of each value given ascending `edges`: bucket i holds values in [edges[i-1], edges[i]).
+pub fn buckets_by_edges(values: &[f64], edges: &[f64]) -> Vec<u32> {
+    debug_assert!(edges.windows(2).all(|w| w[0] <= w[1]));
+    values
+        .iter()
+        .map(|&v| edges.partition_point(|&e| e <= v) as u32)
+        .collect()
+}
+
 /// Fixed-point scale of repeat weights (2^-20 resolution).
 const SCALE_BITS: u32 = 20;
 const SCALE: u64 = 1 << SCALE_BITS;
@@ -244,6 +279,14 @@ impl Repeats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edges_bucket_values() {
+        assert_eq!(
+            buckets_by_edges(&[0.5, 1.0, 4.9, 5.0, 99.0], &[1.0, 5.0]),
+            [0, 1, 1, 2, 2]
+        );
+    }
 
     #[test]
     fn segments_cover_each_sample() {

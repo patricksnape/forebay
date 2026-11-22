@@ -1,6 +1,8 @@
 //! M4 done criteria as properties over random configurations: deterministic, full coverage per
 //! epoch, world-size-invariant items and keys, resume == uninterrupted run.
-use forebay_plan::{Align, Config, Item, PerSample, Plan, Repeats, Sampler, Shuffle};
+use forebay_plan::{
+    Align, BySample, Config, Item, PerSample, Plan, Repeats, Sampler, Shuffle, Units,
+};
 use proptest::prelude::*;
 use std::collections::HashMap;
 
@@ -132,5 +134,54 @@ proptest! {
     #[test]
     fn deterministic(c in case(), pos in 0u64..500) {
         prop_assert_eq!(plan(&c, LCM).item(pos), plan(&c, LCM).item(pos));
+    }
+
+    #[test]
+    fn bucketed_batches_cover_and_resume(c in case(), nb in 1u32..6, k in 1u64..20, threads in 1usize..4) {
+        let g = c.per_rank * 4;
+        let buckets: Vec<u32> = (0..c.n).map(|i| ((i * 2654435761) % nb as u64) as u32).collect();
+        let repeats = match &c.weights {
+            Some(w) => Repeats::weighted(w),
+            None => Repeats::once(c.n),
+        };
+        let p = Plan::new(
+            BySample::new(PerSample(c.n), buckets),
+            repeats,
+            Config {
+                seed: c.seed,
+                global_batch: g,
+                shuffle: c.shuffle,
+                sampler: Sampler::Whole,
+                aug_epoch_offset: 0,
+            },
+        );
+        let mut cur = p.bucket_cursor();
+        let run: Vec<_> = (0..25).map(|_| p.next_bucket_batch(&mut cur)).collect();
+        // Single bucket per batch, no position twice, nothing scanned is lost.
+        let mut seen = std::collections::HashSet::new();
+        for b in &run {
+            prop_assert_eq!(b.positions.len() as u64, g);
+            for &pos in &b.positions {
+                prop_assert_eq!(p.units().bucket(p.item(pos).unit), b.bucket);
+                prop_assert!(seen.insert(pos));
+            }
+        }
+        for (_, w) in cur.pending() {
+            for &pos in w {
+                prop_assert!(seen.insert(pos));
+            }
+        }
+        prop_assert_eq!(seen.len() as u64, cur.next);
+        // Resume by replay and by saved cursor.
+        let mut r = p.bucket_cursor_at(k, threads);
+        let rest: Vec<_> = (k..25).map(|_| p.next_bucket_batch(&mut r)).collect();
+        prop_assert_eq!(&rest[..], &run[k as usize..]);
+        let mut mid = p.bucket_cursor();
+        for _ in 0..k {
+            p.next_bucket_batch(&mut mid);
+        }
+        let mut back = p.resume_cursor(&mid.to_bytes()).unwrap();
+        let rest2: Vec<_> = (k..25).map(|_| p.next_bucket_batch(&mut back)).collect();
+        prop_assert_eq!(&rest2[..], &run[k as usize..]);
     }
 }

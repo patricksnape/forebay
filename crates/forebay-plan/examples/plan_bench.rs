@@ -1,5 +1,7 @@
 //! Planner cost per item: plan_bench [--items 1000000]
-use forebay_plan::{Align, Config, PerSample, Plan, Repeats, Sampler, Segments, Shuffle, Units};
+use forebay_plan::{
+    Align, BySample, Config, PerSample, Plan, Repeats, Sampler, Segments, Shuffle, Units,
+};
 use std::time::Instant;
 
 fn run<U: Units>(name: &str, p: &Plan<U>, items: u64) {
@@ -69,5 +71,33 @@ fn main() {
         &format!("10M videos -> {:.0}M 10 s segments, global", k as f64 / 1e6),
         &Plan::new(seg, Repeats::once(k), cfg(Shuffle::GLOBAL)),
         items,
+    );
+    // Bucketed: next batch cost, and resume by replay (no saved cursor).
+    let buckets: Vec<u32> = (0..n).map(|i| (i % 5) as u32).collect();
+    let p = Plan::new(
+        BySample::new(PerSample(n), buckets),
+        Repeats::once(n),
+        cfg(Shuffle::GLOBAL),
+    );
+    let mut cur = p.bucket_cursor();
+    let t = Instant::now();
+    for _ in 0..2000 {
+        p.next_bucket_batch(&mut cur);
+    }
+    let per = t.elapsed().as_secs_f64() / 2000.0;
+    println!(
+        "bucketed (5 buckets, G 256): next batch {:.0} us ({:.0} ns/item)",
+        per * 1e6,
+        per * 1e9 / 256.0
+    );
+    let threads = std::thread::available_parallelism().map_or(1, |t| t.get());
+    let step = 40_000u64; // ~10M positions
+    let t = Instant::now();
+    let c = p.bucket_cursor_at(step, threads);
+    let dt = t.elapsed().as_secs_f64();
+    println!(
+        "resume by replay to step {step} ({:.1}M positions) on {threads} threads: {dt:.2} s ({:.0} ns/position)",
+        c.next as f64 / 1e6,
+        dt * 1e9 / c.next as f64
     );
 }

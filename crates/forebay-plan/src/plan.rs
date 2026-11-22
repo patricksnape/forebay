@@ -121,6 +121,28 @@ impl<U: Units> Plan<U> {
         }
     }
 
+    /// (epoch, unit, copy) at global position `p`, through a caller-owned epoch-order cache (for
+    /// scanning many positions on several threads without sharing the plan's cache).
+    pub(crate) fn unit_at(&self, p: u64, cache: &mut Option<(u32, EpochOrder)>) -> (u32, u64, u32) {
+        let (epoch, q) = self.locate(p);
+        let slot = match cache {
+            Some((e, ord)) if *e == epoch => ord.slot(q),
+            _ => {
+                let mut ord = EpochOrder::new(
+                    self.epoch_len(epoch),
+                    self.cfg.shuffle,
+                    self.cfg.seed,
+                    epoch,
+                );
+                let x = ord.slot(q);
+                *cache = Some((epoch, ord));
+                x
+            }
+        };
+        let (unit, copy) = self.repeats.locate(self.cfg.seed, epoch, slot);
+        (epoch, unit, copy)
+    }
+
     /// The item at global position `p`.
     pub fn item(&self, p: u64) -> Item {
         let (epoch, q) = self.locate(p);
