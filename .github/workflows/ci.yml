@@ -17,6 +17,37 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
 
+  # Transports against a real S3-compatible server (rustfs): object_store and the AWS CRT client,
+  # including zero-copy buffer lending and streamed reads. Dummy credentials, local container only.
+  s3:
+    runs-on: ubuntu-latest
+    services:
+      rustfs:
+        image: rustfs/rustfs:latest
+        ports: ["9000:9000"]
+        env:
+          RUSTFS_ACCESS_KEY: forebay-ci
+          RUSTFS_SECRET_KEY: forebay-ci-secret
+          RUSTFS_VOLUMES: /data
+    env:
+      AWS_ACCESS_KEY_ID: forebay-ci
+      AWS_SECRET_ACCESS_KEY: forebay-ci-secret
+      AWS_DEFAULT_REGION: us-east-1
+      FOREBAY_S3_ENDPOINT: http://localhost:9000
+      FOREBAY_S3_BUCKET: ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy -p forebay-io --features crt --all-targets -- -D warnings
+      - name: wait for rustfs, create bucket
+        run: |
+          for i in $(seq 60); do curl -s -o /dev/null http://localhost:9000 && break; sleep 1; done
+          aws --endpoint-url "$FOREBAY_S3_ENDPOINT" s3 mb "s3://$FOREBAY_S3_BUCKET"
+      - run: cargo test -p forebay-io --features crt --test s3 -- --nocapture
+
   python:
     runs-on: ubuntu-latest
     steps:
