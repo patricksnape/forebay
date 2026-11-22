@@ -40,7 +40,7 @@ FOREBAY_GPU_TESTS=1 cargo test -p forebay-cuda --release          # GPU tests (n
 FOREBAY_GPU_TESTS=1 pytest python/tests
 ```
 
-Benchmarks (need a local S3 endpoint for the first and last; see `crates/*/examples` headers):
+Benchmarks (`sweep` and `t1_pipeline` need a local S3 endpoint; see `crates/*/examples` headers):
 ```sh
 cargo run --release -p forebay-io --example sweep                 # raw client vs read scheduler
 cargo run --release -p forebay-io --features crt --example sweep -- --crt   # zero-copy AWS CRT transport
