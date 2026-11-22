@@ -1,0 +1,16 @@
+[package]
+name = "forebay-image"
+description = "Crop-aware JPEG decoding for training loaders (libjpeg-turbo)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+turbojpeg-sys = { version = "1", default-features = false, features = ["pkg-config"] }
+thiserror = "2"
+
+[dev-dependencies]
+fast_image_resize = "6"
+libc = "0.2"

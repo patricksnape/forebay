@@ -1,0 +1,289 @@
+//! Crop-aware JPEG decoding for training loaders.
+//!
+//! A training crop (e.g. RandomResizedCrop) is drawn from the image size *before* decoding, so the
+//! decoder only has to produce the crop, at the smallest resolution that still covers the output
+//! size. libjpeg-turbo does both cheaply: DCT-domain scaling (n/8, skipping most of the IDCT work)
+//! and region cropping (whole iMCU columns outside the region are never decoded or colour-converted;
+//! rows above it are entropy-decoded but not reconstructed, rows below it not at all).
+//!
+//! [`Decoder::decode_crop`] returns the decoded pixels plus the crop's exact position inside them,
+//! so the caller (CPU resizer or a GPU kernel) finishes the crop and resize.
+use std::ffi::CStr;
+
+use turbojpeg_sys as tj;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("libjpeg-turbo: {0}")]
+    Tj(String),
+    #[error("unsupported JPEG: {0}")]
+    Unsupported(&'static str),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Width, height and chroma subsampling of a JPEG.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Header {
+    pub width: u32,
+    pub height: u32,
+    subsamp: i32,
+}
+
+/// A rectangle in source-image pixels (fractional: crops come from continuous distributions).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// Decoded pixels (packed RGB, `width * height * 3` bytes at the start of the buffer) and where the
+/// requested crop lies inside them, in decoded pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Decoded {
+    pub width: u32,
+    pub height: u32,
+    /// The crop inside the decoded pixels.
+    pub crop: Rect,
+    /// DCT scaling used, in eighths (8 = full resolution).
+    pub eighths: u32,
+}
+
+/// One libjpeg-turbo decompressor (not thread-safe: one per worker thread).
+pub struct Decoder {
+    h: tj::tjhandle,
+}
+
+// SAFETY: a TurboJPEG handle is owned exclusively by this struct; moving it to another thread is fine
+// (the library has no thread affinity), only concurrent use is not, which `&mut self` prevents.
+unsafe impl Send for Decoder {}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        // SAFETY: `h` came from tj3Init and is destroyed once.
+        unsafe { tj::tj3Destroy(self.h) }
+    }
+}
+
+impl Decoder {
+    pub fn new() -> Result<Self> {
+        // SAFETY: plain constructor; a null handle is checked below.
+        let h = unsafe { tj::tj3Init(tj::TJINIT_TJINIT_DECOMPRESS as i32) };
+        if h.is_null() {
+            return Err(Error::Tj("tj3Init failed".into()));
+        }
+        Ok(Decoder { h })
+    }
+
+    fn err(&self) -> Error {
+        // SAFETY: tj3GetErrorStr returns a NUL-terminated string owned by the handle.
+        let s = unsafe { CStr::from_ptr(tj::tj3GetErrorStr(self.h)) };
+        Error::Tj(s.to_string_lossy().into_owned())
+    }
+
+    fn check(&self, rc: i32) -> Result<()> {
+        if rc == 0 { Ok(()) } else { Err(self.err()) }
+    }
+
+    /// Reads the header (size, subsampling) without decoding.
+    pub fn header(&mut self, jpeg: &[u8]) -> Result<Header> {
+        // SAFETY: `jpeg` is a valid buffer of the given length for the duration of the call.
+        let rc = unsafe { tj::tj3DecompressHeader(self.h, jpeg.as_ptr(), jpeg.len() as _) };
+        self.check(rc)?;
+        // SAFETY: plain getters on a valid handle.
+        let (w, h, s) = unsafe {
+            (
+                tj::tj3Get(self.h, tj::TJPARAM_TJPARAM_JPEGWIDTH as i32),
+                tj::tj3Get(self.h, tj::TJPARAM_TJPARAM_JPEGHEIGHT as i32),
+                tj::tj3Get(self.h, tj::TJPARAM_TJPARAM_SUBSAMP as i32),
+            )
+        };
+        if w <= 0 || h <= 0 {
+            return Err(Error::Unsupported("bad dimensions"));
+        }
+        Ok(Header {
+            width: w as u32,
+            height: h as u32,
+            subsamp: s,
+        })
+    }
+
+    /// Decodes the whole image at full resolution into `out` (resized as needed).
+    pub fn decode_full(&mut self, jpeg: &[u8], out: &mut Vec<u8>) -> Result<Decoded> {
+        let hd = self.header(jpeg)?;
+        let full = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: hd.width as f64,
+            h: hd.height as f64,
+        };
+        self.decode(jpeg, hd, full, 8, false, out)
+    }
+
+    /// Decodes just enough of `jpeg` to produce `crop` (source pixels) at >= `(min_w, min_h)`:
+    /// the smallest DCT scale n/8 at which the crop still covers the output size (`scale = false`
+    /// keeps full resolution), cropped to whole iMCU columns and to the crop's rows.
+    pub fn decode_crop(
+        &mut self,
+        jpeg: &[u8],
+        hd: Header,
+        crop: Rect,
+        (min_w, min_h): (u32, u32),
+        scale: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<Decoded> {
+        let mut eighths = 8;
+        if scale {
+            while eighths > 1 {
+                let n = eighths - 1;
+                if crop.w * n as f64 / 8.0 >= min_w as f64
+                    && crop.h * n as f64 / 8.0 >= min_h as f64
+                {
+                    eighths = n;
+                } else {
+                    break;
+                }
+            }
+            // libjpeg-turbo's fast scaled IDCTs are the power-of-two ones; others are slower.
+            eighths = match eighths {
+                1 => 1,
+                2..=3 => 2,
+                4..=7 => 4,
+                _ => 8,
+            };
+            // Rounding down to a power of two must not drop below the output size.
+            while eighths < 8
+                && (crop.w * eighths as f64 / 8.0 < min_w as f64
+                    || crop.h * eighths as f64 / 8.0 < min_h as f64)
+            {
+                eighths *= 2;
+            }
+        }
+        self.decode(jpeg, hd, crop, eighths, true, out)
+    }
+
+    fn decode(
+        &mut self,
+        jpeg: &[u8],
+        hd: Header,
+        crop: Rect,
+        eighths: u32,
+        region: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<Decoded> {
+        // libjpeg-turbo matches scaling factors as reduced fractions (1/1, 1/2, 3/8, ...).
+        let g = gcd(eighths, 8);
+        let sf = tj::tjscalingfactor {
+            num: (eighths / g) as i32,
+            denom: (8 / g) as i32,
+        };
+        // SAFETY: valid handle; the header was read for this jpeg (decode_full / caller).
+        self.check(unsafe { tj::tj3SetScalingFactor(self.h, sf) })?;
+        let s = eighths as f64 / 8.0;
+        // Scaled image size: TJSCALED(dim) = ceil(dim * num / denom).
+        let sw = (hd.width as u64 * eighths as u64).div_ceil(8) as i32;
+        let sh = (hd.height as u64 * eighths as u64).div_ceil(8) as i32;
+        let (rx, ry, rw, rh) = if region && hd.subsamp >= 0 {
+            // iMCU width per TJSAMP (turbojpeg.h `tjMCUWidth`, a header-only table): 444, 422, 420,
+            // GRAY, 440, 411, 441.
+            const MCU_W: [i32; 7] = [8, 16, 16, 8, 8, 32, 8];
+            let mcu = MCU_W.get(hd.subsamp as usize).copied().unwrap_or(8);
+            let smcu = ((mcu as u32 * eighths).div_ceil(8)).max(1) as i32;
+            let x0 = ((crop.x * s).floor() as i32).clamp(0, sw - 1);
+            let x0 = x0 / smcu * smcu;
+            let y0 = ((crop.y * s).floor() as i32).clamp(0, sh - 1);
+            let x1 = (((crop.x + crop.w) * s).ceil() as i32).clamp(x0 + 1, sw);
+            let y1 = (((crop.y + crop.h) * s).ceil() as i32).clamp(y0 + 1, sh);
+            (x0, y0, x1 - x0, y1 - y0)
+        } else {
+            (0, 0, sw, sh)
+        };
+        let full = rx == 0 && ry == 0 && rw == sw && rh == sh;
+        let reg = if full {
+            tj::tjregion {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+            }
+        } else {
+            tj::tjregion {
+                x: rx,
+                y: ry,
+                w: rw,
+                h: rh,
+            }
+        };
+        // SAFETY: valid handle; region obeys the iMCU alignment rule computed above.
+        self.check(unsafe { tj::tj3SetCroppingRegion(self.h, reg) })?;
+        let (ow, oh) = (rw as usize, rh as usize);
+        out.resize(ow * oh * 3, 0);
+        // SAFETY: `out` holds ow * oh * 3 bytes = pitch * destination height for packed RGB.
+        let rc = unsafe {
+            tj::tj3Decompress8(
+                self.h,
+                jpeg.as_ptr(),
+                jpeg.len() as _,
+                out.as_mut_ptr(),
+                (ow * 3) as i32,
+                tj::TJPF_TJPF_RGB,
+            )
+        };
+        self.check(rc)?;
+        Ok(Decoded {
+            width: ow as u32,
+            height: oh as u32,
+            crop: Rect {
+                x: crop.x * s - rx as f64,
+                y: crop.y * s - ry as f64,
+                w: crop.w * s,
+                h: crop.h * s,
+            },
+            eighths,
+        })
+    }
+}
+
+fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// torchvision's RandomResizedCrop parameter draw (scale, ratio ranges; 10 tries, then centre crop).
+pub fn random_resized_crop(
+    w: u32,
+    h: u32,
+    scale: (f64, f64),
+    ratio: (f64, f64),
+    mut uniform: impl FnMut() -> f64,
+) -> Rect {
+    let (w, h) = (w as f64, h as f64);
+    let area = w * h;
+    let (lr0, lr1) = (ratio.0.ln(), ratio.1.ln());
+    for _ in 0..10 {
+        let target = area * (scale.0 + (scale.1 - scale.0) * uniform());
+        let ar = (lr0 + (lr1 - lr0) * uniform()).exp();
+        let cw = (target * ar).sqrt().round();
+        let ch = (target / ar).sqrt().round();
+        if cw > 0.0 && ch > 0.0 && cw <= w && ch <= h {
+            let x = ((w - cw + 1.0) * uniform()).floor();
+            let y = ((h - ch + 1.0) * uniform()).floor();
+            return Rect { x, y, w: cw, h: ch };
+        }
+    }
+    let r = w / h;
+    let (cw, ch) = if r < ratio.0 {
+        (w, (w / ratio.0).round())
+    } else if r > ratio.1 {
+        ((h * ratio.1).round(), h)
+    } else {
+        (w, h)
+    };
+    Rect {
+        x: ((w - cw) / 2.0).floor(),
+        y: ((h - ch) / 2.0).floor(),
+        w: cw,
+        h: ch,
+    }
+}
