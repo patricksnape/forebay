@@ -364,6 +364,15 @@ impl Arena {
         }
     }
 
+    /// Bound each cache-domain hot list to `bytes` (0 disables hot lists). The default is one L3 of
+    /// the domain, at most a quarter of the arena across domains. Changing it flushes the lists.
+    pub fn set_hot_list_bytes(&self, bytes: usize) {
+        let mut s = self.0.state.lock().unwrap();
+        s.flush_hot();
+        s.hot_cap = bytes;
+        s.wake_head();
+    }
+
     fn check(&self, len: usize) -> Result<usize, AllocError> {
         let size = round_up(len.max(1));
         if size > self.0.capacity {
@@ -819,6 +828,8 @@ mod tests {
     #[test]
     fn alloc_free_coalesce() {
         let a = Arena::heap(16 * GRANULE);
+        // The pool itself (hot lists are machine-dependent; see hot_list_bounds).
+        a.set_hot_list_bytes(0);
         let x = a.try_alloc(GRANULE).unwrap().unwrap();
         let y = a.try_alloc(3 * GRANULE + 1).unwrap().unwrap();
         let z = a.try_alloc(GRANULE).unwrap().unwrap();
@@ -832,6 +843,24 @@ mod tests {
         assert!(a.try_alloc(16 * GRANULE).unwrap().is_some());
         let s = a.stats();
         assert_eq!((s.used, s.free_blocks, s.hot_blocks), (0, 1, 0));
+    }
+
+    #[test]
+    fn hot_list_bounds() {
+        let a = Arena::heap(16 * GRANULE);
+        a.set_hot_list_bytes(2 * GRANULE);
+        let x = a.try_alloc(GRANULE).unwrap().unwrap();
+        let y = a.try_alloc(4 * GRANULE).unwrap().unwrap();
+        let z = a.try_alloc(GRANULE).unwrap().unwrap();
+        drop(y); // larger than the bound: straight to the pool
+        assert_eq!((a.stats().hot_blocks, a.stats().free_blocks), (0, 2));
+        drop(x);
+        drop(z); // both fit (2 granules) if they share a domain; at most 2 parked either way
+        let s = a.stats();
+        assert_eq!(s.used, 0);
+        assert!(s.hot_bytes <= 2 * 2 * GRANULE * crate::topology::cache_domains());
+        assert!(a.try_alloc(16 * GRANULE).unwrap().is_some());
+        assert_eq!(a.stats().hot_blocks, 0);
     }
 
     /// Pin the calling thread to the CPU it is on, so its cache domain cannot change.
