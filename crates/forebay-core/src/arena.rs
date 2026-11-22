@@ -5,6 +5,14 @@
 //! large request cannot be starved by small ones) until enough memory is freed. That is the
 //! backpressure between IO and the consumers.
 //!
+//! **Cache-domain hot lists.** A freed block first goes to a short LIFO list belonging to the L3
+//! domain (CCX/CCD) that allocated it, and an allocation of the same size on that domain takes it
+//! back from there. Buffers are then rewritten while still in the domain's L3 instead of pulling dirty
+//! lines over from another domain (cached file reads: ~17 -> ~23 GB/s on a 2-CCX Ryzen; notes
+//! results-m3/d2-runtime.txt). Hot lists are bounded by the L3 size and never hold memory anyone is
+//! waiting for: a free goes straight to the pool when allocations are queued, and an allocation the
+//! pool cannot serve flushes every hot list back into the pool first.
+//!
 //! [`BufMut`] is a unique, writable handle to (part of) an allocation; it can be split into disjoint
 //! pieces that are filled concurrently, glued back with [`BufMut::unsplit`], and frozen into a shared,
 //! sliceable [`Buf`]. The allocation returns to the arena when its last handle is dropped.
@@ -123,8 +131,24 @@ pub struct ArenaStats {
     /// Allocations that had to wait for memory (backpressure events).
     pub waits: u64,
     pub waiting_now: usize,
+    /// Free blocks in the pool (excluding hot lists).
     pub free_blocks: usize,
+    /// Freed blocks parked in cache-domain hot lists, and their bytes.
+    pub hot_blocks: usize,
+    pub hot_bytes: usize,
+    /// Allocations served from the caller's domain hot list.
+    pub hot_reuses: u64,
 }
+
+/// Recently freed blocks of one L3 domain, most recent last.
+#[derive(Default)]
+struct HotList {
+    blocks: VecDeque<(usize, usize)>,
+    bytes: usize,
+}
+
+/// Most blocks one hot list keeps (it is scanned linearly).
+const HOT_MAX_BLOCKS: usize = 64;
 
 struct State {
     /// start -> len of free blocks.
@@ -137,10 +161,79 @@ struct State {
     waits: u64,
     /// FIFO of waiting allocations: (ticket, rounded size, waker).
     waiters: VecDeque<(u64, usize, Waker)>,
+    /// One per L3 domain.
+    hot: Vec<HotList>,
+    /// Byte bound of one hot list (0 disables them).
+    hot_cap: usize,
+    hot_reuses: u64,
 }
 
 impl State {
-    fn take(&mut self, size: usize) -> Option<usize> {
+    /// Allocate `size` (rounded) bytes, preferring a hot block of `domain`.
+    fn take(&mut self, size: usize, domain: usize) -> Option<usize> {
+        if let Some(h) = self.hot.get_mut(domain)
+            && let Some(i) = h.blocks.iter().rposition(|&(_, l)| l == size)
+        {
+            let (start, _) = h.blocks.remove(i).expect("index from rposition");
+            h.bytes -= size;
+            self.hot_reuses += 1;
+            return Some(self.mark_used(start, size));
+        }
+        if let Some(start) = self.take_pool(size) {
+            return Some(start);
+        }
+        // The pool is short: hand back everything parked in hot lists, then retry.
+        if self.flush_hot() {
+            return self.take_pool(size);
+        }
+        None
+    }
+
+    fn mark_used(&mut self, start: usize, size: usize) -> usize {
+        self.used += size;
+        self.peak_used = self.peak_used.max(self.used);
+        self.allocs += 1;
+        start
+    }
+
+    fn flush_hot(&mut self) -> bool {
+        let mut any = false;
+        for i in 0..self.hot.len() {
+            let blocks = std::mem::take(&mut self.hot[i].blocks);
+            self.hot[i].bytes = 0;
+            for (start, len) in blocks {
+                self.insert_free(start, len);
+                any = true;
+            }
+        }
+        any
+    }
+
+    /// Return a block: to its domain's hot list when nobody is waiting, else to the pool.
+    fn release(&mut self, start: usize, size: usize, domain: usize) {
+        self.used -= size;
+        let cap = self.hot_cap;
+        if self.waiters.is_empty()
+            && size <= cap
+            && let Some(h) = self.hot.get_mut(domain)
+        {
+            h.blocks.push_back((start, size));
+            h.bytes += size;
+            let mut evicted = Vec::new();
+            while h.bytes > cap || h.blocks.len() > HOT_MAX_BLOCKS {
+                let (s, l) = h.blocks.pop_front().expect("non-empty");
+                h.bytes -= l;
+                evicted.push((s, l));
+            }
+            for (s, l) in evicted {
+                self.insert_free(s, l);
+            }
+            return;
+        }
+        self.insert_free(start, size);
+    }
+
+    fn take_pool(&mut self, size: usize) -> Option<usize> {
         let &(len, start) = self.by_size.range((size, 0)..).next()?;
         self.by_size.remove(&(len, start));
         self.by_addr.remove(&start);
@@ -148,14 +241,11 @@ impl State {
             self.by_addr.insert(start + size, len - size);
             self.by_size.insert((len - size, start + size));
         }
-        self.used += size;
-        self.peak_used = self.peak_used.max(self.used);
-        self.allocs += 1;
-        Some(start)
+        Some(self.mark_used(start, size))
     }
 
-    fn give(&mut self, mut start: usize, mut len: usize) {
-        self.used -= len;
+    /// Put a block back into the pool, coalescing with its neighbours.
+    fn insert_free(&mut self, mut start: usize, mut len: usize) {
         if let Some((&ps, &pl)) = self.by_addr.range(..start).next_back()
             && ps + pl == start
         {
@@ -225,6 +315,17 @@ impl Arena {
                 allocs: 0,
                 waits: 0,
                 waiters: VecDeque::new(),
+                hot: (0..crate::topology::cache_domains())
+                    .map(|_| HotList::default())
+                    .collect(),
+                // A domain's L3 worth (blocks older than that are no longer hot), and at most a
+                // quarter of the arena across all domains.
+                hot_cap: match crate::topology::cache_domain_bytes() {
+                    0 => 16 << 20,
+                    b => b,
+                }
+                .min(capacity / 4 / crate::topology::cache_domains()),
+                hot_reuses: 0,
             }),
             next_ticket: AtomicU64::new(0),
         }))
@@ -257,6 +358,9 @@ impl Arena {
             waits: s.waits,
             waiting_now: s.waiters.len(),
             free_blocks: s.by_addr.len(),
+            hot_blocks: s.hot.iter().map(|h| h.blocks.len()).sum(),
+            hot_bytes: s.hot.iter().map(|h| h.bytes).sum(),
+            hot_reuses: s.hot_reuses,
         }
     }
 
@@ -271,12 +375,13 @@ impl Arena {
         Ok(size)
     }
 
-    fn make(&self, start: usize, size: usize, len: usize) -> BufMut {
+    fn make(&self, start: usize, size: usize, len: usize, domain: usize) -> BufMut {
         BufMut {
             alloc: Arc::new(Alloc {
                 arena: self.clone(),
                 start,
                 size,
+                domain,
             }),
             off: 0,
             len,
@@ -286,13 +391,14 @@ impl Arena {
     /// Allocate without waiting. `None` when the arena is (currently) too full or others are queued.
     pub fn try_alloc(&self, len: usize) -> Result<Option<BufMut>, AllocError> {
         let size = self.check(len)?;
+        let domain = crate::topology::current_cache_domain();
         let mut s = self.0.state.lock().unwrap();
         if !s.waiters.is_empty() {
             return Ok(None);
         }
-        Ok(s.take(size).map(|start| {
+        Ok(s.take(size, domain).map(|start| {
             drop(s);
-            self.make(start, size, len)
+            self.make(start, size, len, domain)
         }))
     }
 
@@ -311,9 +417,9 @@ impl Arena {
         block_on(self.alloc(len))
     }
 
-    fn free(&self, start: usize, size: usize) {
+    fn free(&self, start: usize, size: usize, domain: usize) {
         let mut s = self.0.state.lock().unwrap();
-        s.give(start, size);
+        s.release(start, size, domain);
         s.wake_head();
     }
 }
@@ -348,19 +454,20 @@ impl Future for AllocFuture {
             Err(e) => return Poll::Ready(Err(e.clone())),
         };
         let inner = &this.arena.0;
+        let domain = crate::topology::current_cache_domain();
         let mut s = inner.state.lock().unwrap();
         let is_head = match this.ticket {
             None => s.waiters.is_empty(),
             Some(t) => s.waiters.front().is_some_and(|w| w.0 == t),
         };
-        if is_head && let Some(start) = s.take(size) {
+        if is_head && let Some(start) = s.take(size, domain) {
             if this.ticket.take().is_some() {
                 s.waiters.pop_front();
                 // The next waiter may fit in what is left.
                 s.wake_head();
             }
             drop(s);
-            return Poll::Ready(Ok(this.arena.make(start, size, this.len)));
+            return Poll::Ready(Ok(this.arena.make(start, size, this.len, domain)));
         }
         match this.ticket {
             None => {
@@ -396,11 +503,13 @@ struct Alloc {
     arena: Arena,
     start: usize,
     size: usize,
+    /// L3 domain that allocated (and most likely wrote) the block: where it is reused.
+    domain: usize,
 }
 
 impl Drop for Alloc {
     fn drop(&mut self) {
-        self.arena.free(self.start, self.size);
+        self.arena.free(self.start, self.size, self.domain);
     }
 }
 
@@ -718,10 +827,68 @@ mod tests {
         assert_eq!(a.stats().free_blocks, 2);
         drop(x);
         drop(z);
-        let s = a.stats();
-        assert_eq!((s.used, s.free_blocks), (0, 1));
-        // whole arena available again
+        assert_eq!(a.stats().used, 0);
+        // Whole arena available again (hot blocks are flushed back into the pool on demand).
         assert!(a.try_alloc(16 * GRANULE).unwrap().is_some());
+        let s = a.stats();
+        assert_eq!((s.used, s.free_blocks, s.hot_blocks), (0, 1, 0));
+    }
+
+    /// Pin the calling thread to the CPU it is on, so its cache domain cannot change.
+    #[cfg(target_os = "linux")]
+    fn pin_here() {
+        // SAFETY: plain libc calls on a zeroed cpu_set_t for the current thread.
+        unsafe {
+            let cpu = libc::sched_getcpu();
+            let mut set: libc::cpu_set_t = std::mem::zeroed();
+            libc::CPU_SET(cpu as usize, &mut set);
+            libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn freed_block_is_reused_on_its_domain() {
+        let a = Arena::heap(64 << 20);
+        std::thread::spawn(move || {
+            pin_here();
+            let _keep = a.try_alloc(1 << 20).unwrap().unwrap();
+            let p = a.try_alloc(1 << 20).unwrap().unwrap().as_ptr();
+            // Freed (dropped above) into this domain's hot list; a different size skips it.
+            let q = a.try_alloc(2 << 20).unwrap().unwrap();
+            assert_ne!(q.as_ptr(), p);
+            drop(q);
+            assert_eq!(a.try_alloc(1 << 20).unwrap().unwrap().as_ptr(), p);
+            assert!(a.stats().hot_reuses >= 1);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn hot_lists_never_hold_memory_a_waiter_needs() {
+        // Fill the arena with small blocks, free them all (they park in hot lists where they fit),
+        // then a whole-arena request must still succeed without waiting.
+        let a = Arena::heap(64 << 20);
+        let bufs: Vec<_> = (0..64)
+            .map(|_| a.try_alloc(1 << 20).unwrap().unwrap())
+            .collect();
+        drop(bufs);
+        assert!(a.stats().hot_blocks > 0 || crate::topology::cache_domain_bytes() == 0);
+        let all = a.alloc_blocking(64 << 20).unwrap();
+        assert_eq!(a.stats().waits, 0);
+        drop(all);
+        // And a blocked waiter is served from frees, not starved by hot lists.
+        let held: Vec<_> = (0..64)
+            .map(|_| a.try_alloc(1 << 20).unwrap().unwrap())
+            .collect();
+        let a2 = a.clone();
+        let t = std::thread::spawn(move || a2.alloc_blocking(8 << 20).map(|b| b.len()));
+        while a.stats().waiting_now == 0 {
+            std::thread::yield_now();
+        }
+        drop(held);
+        assert_eq!(t.join().unwrap().unwrap(), 8 << 20);
     }
 
     #[test]
@@ -863,7 +1030,10 @@ mod tests {
             assert!(b.iter().all(|&v| v == *tag));
         }
         live.clear();
+        assert_eq!(a.stats().used, 0);
+        let cap = a.capacity();
+        assert!(a.try_alloc(cap).unwrap().is_some(), "{:?}", a.stats());
         let s = a.stats();
-        assert_eq!((s.used, s.free_blocks), (0, 1));
+        assert_eq!((s.used, s.free_blocks, s.hot_blocks), (0, 1, 0));
     }
 }
