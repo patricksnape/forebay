@@ -1,0 +1,237 @@
+//! Local POSIX files through the scheduler (`FileTransport`) vs a plain `pread` baseline: N threads,
+//! each `pread`ing into its own preallocated buffer, pulling from a shared queue of random ranges.
+//! `--cold` evicts the files from the page cache (`posix_fadvise(DONTNEED)`) before every cell, so
+//! cold cells measure the device; warm cells measure page cache -> arena copies.
+//!
+//!   file_sweep <dir> [--create-mb 4096] [--read-kb 64,256,1024,4096,16384,65536] [--conc 1,4,16,64]
+//!              [--total-mb 2048] [--cold] [--arena-mb 1024] [--modes raw,sched]
+use forebay_core::Arena;
+use forebay_core::stats::process_cpu_seconds;
+use forebay_io::{FileTransport, Read, Scheduler};
+use futures::StreamExt;
+use std::io::Write;
+use std::os::unix::fs::FileExt;
+use std::os::unix::io::AsRawFd;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
+
+const COUNT: usize = 16;
+
+struct Cell {
+    gbps: f64,
+    p50: f64,
+    p99: f64,
+    cpu_per_gb: f64,
+}
+
+fn pct(v: &mut [f64], p: f64) -> f64 {
+    v.sort_by(f64::total_cmp);
+    v[((v.len() as f64 - 1.0) * p) as usize]
+}
+
+fn cell(t: Instant, cpu0: f64, mut lat: Vec<f64>, rb: u64) -> Cell {
+    let dt = t.elapsed().as_secs_f64();
+    let gb = lat.len() as f64 * rb as f64 / 1e9;
+    Cell {
+        gbps: gb / dt,
+        p50: pct(&mut lat, 0.5),
+        p99: pct(&mut lat, 0.99),
+        cpu_per_gb: (process_cpu_seconds() - cpu0) / gb,
+    }
+}
+
+fn mem_available() -> u64 {
+    std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("MemAvailable:"))?
+                .split_whitespace()
+                .nth(1)?
+                .parse::<u64>()
+                .ok()
+        })
+        .map_or(0, |kb| kb << 10)
+}
+
+fn name(o: usize) -> String {
+    format!("f{o:02}")
+}
+
+fn evict(dir: &str) {
+    for o in 0..COUNT {
+        let f = std::fs::File::open(format!("{dir}/{}", name(o))).unwrap();
+        // SAFETY: valid fd; advisory only.
+        unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+    }
+}
+
+fn raw(dir: &str, reqs: &[(usize, u64)], rb: u64, c: usize) -> Cell {
+    let files: Vec<std::fs::File> = (0..COUNT)
+        .map(|o| std::fs::File::open(format!("{dir}/{}", name(o))).unwrap())
+        .collect();
+    let next = AtomicUsize::new(0);
+    let cpu0 = process_cpu_seconds();
+    let t = Instant::now();
+    let lat = std::thread::scope(|s| {
+        let hs: Vec<_> = (0..c)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut buf = vec![0u8; rb as usize];
+                    let mut lat = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&(o, off)) = reqs.get(i) else { break };
+                        let t = Instant::now();
+                        files[o].read_exact_at(&mut buf, off).unwrap();
+                        lat.push(t.elapsed().as_secs_f64() * 1e3);
+                    }
+                    lat
+                })
+            })
+            .collect();
+        hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    cell(t, cpu0, lat, rb)
+}
+
+async fn sched(s: &Scheduler, reqs: &[(usize, u64)], rb: u64, c: usize) -> Cell {
+    let cpu0 = process_cpu_seconds();
+    let t = Instant::now();
+    let lat: Vec<f64> = futures::stream::iter(reqs.iter().copied())
+        .map(|(o, off)| async move {
+            let t = Instant::now();
+            let b = s.read(Read::new(name(o), off..off + rb)).await.unwrap();
+            assert_eq!(b.len() as u64, rb);
+            t.elapsed().as_secs_f64() * 1e3
+        })
+        .buffer_unordered(c)
+        .collect()
+        .await;
+    cell(t, cpu0, lat, rb)
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let a: Vec<String> = std::env::args().collect();
+    let opt = |k: &str| a.iter().position(|x| x == k).map(|i| a[i + 1].clone());
+    let list = |k: &str, d: &str| -> Vec<u64> {
+        opt(k)
+            .unwrap_or(d.into())
+            .split(',')
+            .map(|v| v.parse().unwrap())
+            .collect()
+    };
+    let dir = a.get(1).ok_or("usage: file_sweep <dir> ...")?.clone();
+    let cold = a.iter().any(|x| x == "--cold");
+    let read_kb = list("--read-kb", "64,256,1024,4096,16384,65536");
+    let conc = list("--conc", "1,4,16,64");
+    let total_mb: u64 = opt("--total-mb").map_or(2048, |v| v.parse().unwrap());
+    let modes = opt("--modes").unwrap_or("raw,sched".into());
+    let arena_mb: u64 = opt("--arena-mb").map_or(1024, |v| v.parse().unwrap());
+    let budget = mem_available() / 4;
+    if arena_mb << 20 > budget {
+        return Err(format!("arena {arena_mb} MiB exceeds 25% of MemAvailable").into());
+    }
+    // Files: COUNT x (create_mb / COUNT), written once.
+    let create_mb: u64 = opt("--create-mb").map_or(4096, |v| v.parse().unwrap());
+    let obj = (create_mb << 20) / COUNT as u64;
+    std::fs::create_dir_all(&dir)?;
+    for o in 0..COUNT {
+        let p = format!("{dir}/{}", name(o));
+        if std::fs::metadata(&p).map(|m| m.len()).ok() != Some(obj) {
+            let mut f = std::io::BufWriter::new(std::fs::File::create(&p)?);
+            let mut chunk = vec![0u8; 1 << 20];
+            for i in 0..obj >> 20 {
+                forebay_io::sim::fill_expected(&name(o), i << 20, &mut chunk);
+                f.write_all(&chunk)?;
+            }
+        }
+    }
+    if !cold {
+        // Warm the page cache.
+        for o in 0..COUNT {
+            std::io::copy(
+                &mut std::fs::File::open(format!("{dir}/{}", name(o)))?,
+                &mut std::io::sink(),
+            )?;
+        }
+    }
+    let s = Scheduler::new(
+        Arc::new(FileTransport::new(&dir)),
+        Arena::heap((arena_mb as usize) << 20),
+        Default::default(),
+    );
+    // Spot check: scheduler reads equal the written contents.
+    for (o, off, len) in [(0usize, 12_345u64, 100_000usize), (7, 33 << 20, 9 << 20)] {
+        let b = s.read(Read::new(name(o), off..off + len as u64)).await?;
+        assert!(
+            *b == *forebay_io::sim::expected(&name(o), off, len),
+            "content mismatch"
+        );
+    }
+    println!(
+        "file_sweep {dir}: {COUNT} x {} MiB, {}",
+        obj >> 20,
+        if cold {
+            "cold (evicted per cell)"
+        } else {
+            "warm page cache"
+        }
+    );
+    println!(
+        "{:>8} {:>5} {:>6} {:>7} {:>8} {:>8} {:>8}  sched state",
+        "read_KiB", "conc", "mode", "GB/s", "p50_ms", "p99_ms", "cpu_s/GB"
+    );
+    let mut seed = 0x1234_5678u64;
+    for &rk in &read_kb {
+        for &c in &conc {
+            let rb = rk << 10;
+            if c * rb > budget {
+                println!(
+                    "{rk:>8} {c:>5}   skip: {} MiB of buffers > budget",
+                    (c * rb) >> 20
+                );
+                continue;
+            }
+            let n = ((total_mb << 20) / rb)
+                .max(c * 4)
+                .min(if cold { 4000 } else { 20_000 });
+            let reqs: Vec<(usize, u64)> = (0..n)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    let off = ((seed >> 16) % ((obj - rb) / 4096 + 1)) * 4096;
+                    ((seed % COUNT as u64) as usize, off)
+                })
+                .collect();
+            for mode in modes.split(',') {
+                if cold {
+                    evict(&dir);
+                }
+                let before = s.stats();
+                let r = match mode {
+                    "raw" => {
+                        let (d, q) = (dir.clone(), reqs.clone());
+                        tokio::task::spawn_blocking(move || raw(&d, &q, rb, c as usize)).await?
+                    }
+                    _ => sched(&s, &reqs, rb, c as usize).await,
+                };
+                let st = s.stats();
+                let state = if mode == "raw" {
+                    String::new()
+                } else {
+                    format!("limit {:.0} parts {}", st.limit, st.parts - before.parts)
+                };
+                println!(
+                    "{rk:>8} {c:>5} {mode:>6} {:>7.3} {:>8.2} {:>8.2} {:>8.2}  {state}",
+                    r.gbps, r.p50, r.p99, r.cpu_per_gb
+                );
+            }
+        }
+    }
+    println!("scheduler totals: {}", s.stats());
+    Ok(())
+}

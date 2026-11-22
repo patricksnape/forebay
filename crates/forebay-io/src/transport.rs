@@ -301,31 +301,147 @@ impl Transport for FileTransport {
 }
 
 #[cfg(feature = "crt")]
-pub use self::crt_impl::CrtTransport;
+pub use self::crt_impl::{CrtStats, CrtTransport};
 
 #[cfg(feature = "crt")]
 mod crt_impl {
     use super::*;
+    use forebay_core::{Loan, LoanWatch};
     use futures::StreamExt;
+    use mountpoint_s3_client::config::{
+        Cancellation, CancellationToken, MemoryPool, MetaRequest, S3ClientConfig,
+    };
     use mountpoint_s3_client::error::{GetObjectError, ObjectClientError};
     use mountpoint_s3_client::types::GetObjectParams;
-    use mountpoint_s3_client::{ObjectClient, S3CrtClient};
-    use std::time::Instant;
+    use mountpoint_s3_client::{NewClientError, ObjectClient, S3CrtClient};
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    /// Zero-copy counters for [`CrtTransport`].
+    #[derive(Debug, Default)]
+    pub struct CrtStats {
+        /// Bytes the CRT wrote straight into arena buffers.
+        pub zero_copy_bytes: AtomicU64,
+        /// Bytes copied from CRT pool buffers into the arena.
+        pub copied_bytes: AtomicU64,
+        /// CRT buffer reservations served from the heap (no loan matched).
+        pub heap_reservations: AtomicU64,
+        /// Reads whose buffer the CRT had not released in time (returned without a buffer).
+        pub unreturned: AtomicU64,
+    }
+
+    /// Buffer pool given to the CRT. A read registers its destination (as a [`Loan`]) under the meta
+    /// request's custom id; a reservation for that id covering the whole destination receives the
+    /// loan, so the CRT receives straight into the arena. Anything else gets a heap buffer and the
+    /// transport copies, as without the pool. One scheduler part must be one CRT part (CRT part size
+    /// >= scheduler part size) for the loan to match.
+    #[derive(Clone, Default)]
+    struct ArenaPool {
+        loans: Arc<Mutex<HashMap<u64, Loan>>>,
+        stats: Arc<CrtStats>,
+    }
+
+    enum PoolBuf {
+        Loan(Loan),
+        Heap(Box<[u8]>),
+    }
+
+    impl AsMut<[u8]> for PoolBuf {
+        fn as_mut(&mut self) -> &mut [u8] {
+            match self {
+                PoolBuf::Loan(l) => l.as_mut(),
+                PoolBuf::Heap(h) => h,
+            }
+        }
+    }
+
+    impl MemoryPool for ArenaPool {
+        type Buffer = PoolBuf;
+        fn get_buffer_async(
+            &self,
+            size: usize,
+            meta_request: &MetaRequest,
+            _token: CancellationToken,
+        ) -> impl Future<Output = Result<PoolBuf, Cancellation>> + Send {
+            let loan = meta_request.custom_id().and_then(|id| {
+                let mut m = self.loans.lock().unwrap();
+                // Only a reservation for the whole destination can take it: the pool is not told
+                // where in the range a smaller reservation's data goes.
+                if m.get(&id).is_some_and(|l| l.len() == size) {
+                    m.remove(&id)
+                } else {
+                    None
+                }
+            });
+            let buf = match loan {
+                Some(l) => PoolBuf::Loan(l),
+                None => {
+                    self.stats.heap_reservations.fetch_add(1, Ordering::Relaxed);
+                    PoolBuf::Heap(vec![0u8; size].into_boxed_slice())
+                }
+            };
+            std::future::ready(Ok(buf))
+        }
+        fn trim(&self) -> bool {
+            false
+        }
+    }
+
+    /// Unregisters a read's loan when the read ends or is dropped, so an unclaimed loan never
+    /// outlives its read.
+    struct Registration {
+        pool: ArenaPool,
+        id: u64,
+    }
+
+    impl Drop for Registration {
+        fn drop(&mut self) {
+            self.pool.loans.lock().unwrap().remove(&self.id);
+        }
+    }
 
     /// AWS CRT S3 client (mountpoint-s3-client). Configure its part size >= the scheduler's so every
     /// scheduler part is one CRT request; the CRT's own retries should be limited (see
-    /// `S3ClientConfig::max_attempts`).
+    /// `S3ClientConfig::max_attempts`). Built with [`CrtTransport::zero_copy`], the CRT receives
+    /// straight into the arena (one copy fewer per byte).
     pub struct CrtTransport {
         client: Arc<S3CrtClient>,
         bucket: String,
+        pool: Option<ArenaPool>,
+        next_id: AtomicU64,
     }
 
     impl CrtTransport {
+        /// Copying transport around an existing client.
         pub fn new(client: S3CrtClient, bucket: impl Into<String>) -> Self {
             CrtTransport {
                 client: Arc::new(client),
                 bucket: bucket.into(),
+                pool: None,
+                next_id: AtomicU64::new(1),
             }
+        }
+
+        /// Zero-copy transport: builds the client with a pool that lends arena buffers to the CRT.
+        pub fn zero_copy(
+            config: S3ClientConfig,
+            bucket: impl Into<String>,
+        ) -> Result<Self, NewClientError> {
+            let pool = ArenaPool::default();
+            let client = S3CrtClient::new(config.memory_pool(pool.clone()))?;
+            Ok(CrtTransport {
+                pool: Some(pool),
+                ..CrtTransport::new(client, bucket)
+            })
+        }
+
+        /// Zero-copy counters (all zero for a copying transport).
+        pub fn stats(&self) -> Arc<CrtStats> {
+            self.pool
+                .as_ref()
+                .map_or_else(Default::default, |p| p.stats.clone())
         }
     }
 
@@ -344,6 +460,21 @@ mod crt_impl {
         }
     }
 
+    /// Wait (bounded) for the CRT to drop a loan; it releases buffers on its event loop shortly
+    /// after the last body part is delivered.
+    async fn reclaim(watch: &LoanWatch) -> bool {
+        let t = Instant::now();
+        let mut pause = Duration::from_micros(20);
+        while !watch.returned() {
+            if t.elapsed() > Duration::from_secs(5) {
+                return false;
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(Duration::from_millis(5));
+        }
+        true
+    }
+
     impl Transport for CrtTransport {
         fn get(
             &self,
@@ -352,51 +483,93 @@ mod crt_impl {
             mut dst: BufMut,
         ) -> BoxFuture<'static, GetResult> {
             let (client, bucket) = (self.client.clone(), self.bucket.clone());
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            let lent = self.pool.clone().map(|pool| {
+                // SAFETY: until the watch reports the loan returned, `dst`'s bytes are only
+                // written through raw pointers into ranges the CRT did not receive into (heap
+                // fallback parts), and only read after `reclaim`.
+                let (loan, watch) = unsafe { dst.loan() };
+                pool.loans.lock().unwrap().insert(id, loan);
+                (Registration { pool, id }, watch)
+            });
+            let base = dst.as_mut_ptr();
+            let len = dst.len();
+            // Raw pointer is !Send; carry it as an address.
+            let base_addr = base as usize;
+            let stats = self.pool.as_ref().map(|p| p.stats.clone());
             Box::pin(async move {
                 let t0 = Instant::now();
-                let end = offset + dst.len() as u64;
-                let params = GetObjectParams::new().range(Some(offset..end));
-                let mut resp = match client.get_object(&bucket, &object, &params).await {
-                    Ok(r) => r,
-                    Err(e) => {
-                        return Err(Failed::new(
-                            Error::new(classify(&e), e.to_string()),
-                            Some(dst),
-                        ));
-                    }
-                };
-                let mut ttfb = None;
-                let mut got = 0usize;
-                while let Some(part) = resp.next().await {
-                    ttfb.get_or_insert_with(|| t0.elapsed());
-                    let part = match part {
-                        Ok(p) => p,
-                        Err(e) => {
-                            return Err(Failed::new(
-                                Error::new(classify(&e), e.to_string()),
-                                Some(dst),
+                let end = offset + len as u64;
+                let params = GetObjectParams::new()
+                    .range(Some(offset..end))
+                    .custom_id(Some(id));
+                let res: Result<Duration, Error> = async {
+                    let mut resp = client
+                        .get_object(&bucket, &object, &params)
+                        .await
+                        .map_err(|e| Error::new(classify(&e), e.to_string()))?;
+                    let mut ttfb = None;
+                    let mut got = 0usize;
+                    while let Some(part) = resp.next().await {
+                        ttfb.get_or_insert_with(|| t0.elapsed());
+                        let part = part.map_err(|e| Error::new(classify(&e), e.to_string()))?;
+                        let at = (part.offset - offset) as usize;
+                        let n = part.data.len();
+                        if at + n > len {
+                            return Err(Error::new(
+                                ErrorKind::Fatal,
+                                "CRT part outside requested range",
                             ));
                         }
-                    };
-                    let at = (part.offset - offset) as usize;
-                    if at + part.data.len() > dst.len() {
-                        let e = Error::new(ErrorKind::Fatal, "CRT part outside requested range");
-                        return Err(Failed::new(e, Some(dst)));
+                        let target = (base_addr + at) as *mut u8;
+                        if std::ptr::eq(part.data.as_ptr(), target) {
+                            if let Some(s) = &stats {
+                                s.zero_copy_bytes.fetch_add(n as u64, Ordering::Relaxed);
+                            }
+                        } else {
+                            // SAFETY: [at, at+n) is inside dst and was not received in place (the
+                            // loan only ever covers a whole single-part range), so nothing else
+                            // writes it.
+                            unsafe { std::ptr::copy_nonoverlapping(part.data.as_ptr(), target, n) };
+                            if let Some(s) = &stats {
+                                s.copied_bytes.fetch_add(n as u64, Ordering::Relaxed);
+                            }
+                        }
+                        got += n;
                     }
-                    dst[at..at + part.data.len()].copy_from_slice(&part.data);
-                    got += part.data.len();
+                    if got != len {
+                        return Err(Error::new(
+                            ErrorKind::Transient,
+                            format!("short body: {got} of {len} B"),
+                        ));
+                    }
+                    Ok(ttfb.unwrap_or_else(|| t0.elapsed()))
                 }
-                if got != dst.len() {
-                    let e = Error::new(
-                        ErrorKind::Transient,
-                        format!("short body: {got} of {} B", dst.len()),
-                    );
-                    return Err(Failed::new(e, Some(dst)));
+                .await;
+                // Give the buffer back only once the CRT has let go of it.
+                let dst = match lent {
+                    None => Some(dst),
+                    Some((reg, watch)) => {
+                        drop(reg);
+                        if reclaim(&watch).await {
+                            Some(dst)
+                        } else {
+                            if let Some(s) = &stats {
+                                s.unreturned.fetch_add(1, Ordering::Relaxed);
+                            }
+                            // Dropping dst is safe: the loan keeps the memory until the CRT frees it.
+                            None
+                        }
+                    }
+                };
+                match (res, dst) {
+                    (Ok(ttfb), Some(buf)) => Ok(Filled { buf, ttfb }),
+                    (Ok(_), None) => Err(Failed::new(
+                        Error::new(ErrorKind::Transient, "CRT did not release the buffer"),
+                        None,
+                    )),
+                    (Err(e), buf) => Err(Failed::new(e, buf)),
                 }
-                Ok(Filled {
-                    buf: dst,
-                    ttfb: ttfb.unwrap_or_else(|| t0.elapsed()),
-                })
             })
         }
         fn name(&self) -> &str {

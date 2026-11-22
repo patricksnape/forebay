@@ -2502,6 +2502,7 @@ version = "0.0.1"
 dependencies = [
  "forebay-core",
  "futures",
+ "libc",
  "mountpoint-s3-client",
  "object_store 0.14.2",
  "tokio",

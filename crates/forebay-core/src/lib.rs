@@ -2,4 +2,6 @@
 pub mod arena;
 pub mod stats;
 
-pub use arena::{AllocError, Arena, ArenaStats, Buf, BufMut, GRANULE, HeapRegion, Region};
+pub use arena::{
+    AllocError, Arena, ArenaStats, Buf, BufMut, GRANULE, HeapRegion, Loan, LoanWatch, Region,
+};

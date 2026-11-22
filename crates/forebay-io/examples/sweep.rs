@@ -4,6 +4,7 @@
 //!
 //!   sweep [--endpoint http://localhost:9000] [--bucket bench] [--read-kb 64,1024,16384,65536]
 //!         [--conc 1,16,64,256] [--total-mb 1024] [--reps 2] [--modes raw,sched]
+//!   sweep --crt [--crt-copy] [--crt-part-mb 8]   # AWS CRT transport (zero-copy unless --crt-copy)
 //!   sweep --storm   # 64 MiB x 256 in flight: the setting that drew 503s from rustfs in the spike
 use forebay_core::Arena;
 use forebay_core::stats::process_cpu_seconds;
@@ -133,8 +134,9 @@ async fn crt_transport(
     endpoint: &str,
     bucket: &str,
     part_size: usize,
+    zero_copy: bool,
     reference: &Arc<dyn Transport>,
-) -> Result<Arc<dyn Transport>, Box<dyn std::error::Error>> {
+) -> Result<(Arc<dyn Transport>, CrtReport), Box<dyn std::error::Error>> {
     use mountpoint_s3_client::S3CrtClient;
     use mountpoint_s3_client::config::{
         AddressingStyle, Allocator, EndpointConfig, S3ClientConfig, Uri,
@@ -143,17 +145,39 @@ async fn crt_transport(
         .endpoint(Uri::new_from_str(&Allocator::default(), endpoint)?)
         .addressing_style(AddressingStyle::Path);
     // CRT part size >= ours: each scheduler part is one CRT request; retries stay with the scheduler.
-    let client = S3CrtClient::new(
-        S3ClientConfig::new()
-            .endpoint_config(ep)
-            .part_size(part_size)
-            .max_attempts(std::num::NonZeroUsize::new(1).unwrap()),
-    )?;
-    let crt: Arc<dyn Transport> = Arc::new(forebay_io::CrtTransport::new(client, bucket));
+    let config = S3ClientConfig::new()
+        .endpoint_config(ep)
+        .part_size(part_size)
+        .max_attempts(std::num::NonZeroUsize::new(1).unwrap());
+    let t = if zero_copy {
+        forebay_io::CrtTransport::zero_copy(config, bucket)?
+    } else {
+        forebay_io::CrtTransport::new(S3CrtClient::new(config)?, bucket)
+    };
+    let stats = t.stats();
+    let report: CrtReport = Box::new(move || {
+        use std::sync::atomic::Ordering::Relaxed;
+        format!(
+            "crt zero_copy {}: {:.1} MB received in place, {:.1} MB copied, {} heap reservations, {} unreturned",
+            zero_copy,
+            stats.zero_copy_bytes.load(Relaxed) as f64 / 1e6,
+            stats.copied_bytes.load(Relaxed) as f64 / 1e6,
+            stats.heap_reservations.load(Relaxed),
+            stats.unreturned.load(Relaxed)
+        )
+    });
+    let crt: Arc<dyn Transport> = Arc::new(t);
     let arena = Arena::heap(64 << 20);
-    for (i, (off, len)) in [(0u64, 4096usize), (12_345, 1 << 20), (77 << 20, 5 << 20)]
-        .into_iter()
-        .enumerate()
+    // The last read spans two CRT parts when the CRT part size is 8 MiB: exercises the copy fallback.
+    for (i, (off, len)) in [
+        (0u64, 4096usize),
+        (12_345, 1 << 20),
+        (77 << 20, 5 << 20),
+        (3 << 20, part_size),
+        (5 << 20, part_size + (1 << 20)),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let obj: Arc<str> = format!("blob/{:04}", i % 16).into();
         let a = crt
@@ -168,17 +192,49 @@ async fn crt_transport(
             return Err(format!("CRT bytes differ from object_store at read {i}").into());
         }
     }
-    println!("crt: 3 ranged reads byte-identical to object_store");
-    Ok(crt)
+    // A failed read (missing object) must hand its buffer back for reuse.
+    match crt
+        .get("blob/missing".into(), 0, arena.alloc(1 << 20).await?)
+        .await
+    {
+        Err(f) if f.buf.is_some() => {}
+        Err(f) => return Err(format!("CRT error lost its buffer: {}", f.err).into()),
+        Ok(_) => return Err("CRT read of a missing object succeeded".into()),
+    }
+    // Reads dropped mid-download (hedge losers, timeouts): the CRT may still hold the loans, but the
+    // arena space must come back once it lets go.
+    for _ in 0..8 {
+        let f = crt.get("blob/0003".into(), 0, arena.alloc(part_size).await?);
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(30), f).await;
+    }
+    let t = std::time::Instant::now();
+    while arena.stats().used > 0 {
+        if t.elapsed().as_secs() > 10 {
+            return Err(
+                format!("arena leak after cancelled CRT reads: {:?}", arena.stats()).into(),
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let cancel_ms = t.elapsed().as_millis();
+    println!("crt: cancelled reads released their arena space after {cancel_ms} ms");
+    println!(
+        "crt: 5 ranged reads byte-identical to object_store, missing object returns its buffer; {}",
+        report()
+    );
+    Ok((crt, report))
 }
+
+type CrtReport = Box<dyn Fn() -> String>;
 
 #[cfg(not(feature = "crt"))]
 async fn crt_transport(
     _: &str,
     _: &str,
     _: usize,
+    _: bool,
     _: &Arc<dyn Transport>,
-) -> Result<Arc<dyn Transport>, Box<dyn std::error::Error>> {
+) -> Result<(Arc<dyn Transport>, CrtReport), Box<dyn std::error::Error>> {
     Err("built without the `crt` feature".into())
 }
 
@@ -268,8 +324,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &bucket,
         "us-east-1",
     )?));
+    let mut crt_report = None;
     let transport = if a.iter().any(|x| x == "--crt") {
-        crt_transport(&endpoint, &bucket, cfg.part_size, &os_transport).await?
+        // --crt-part-mb lets the CRT split a scheduler part into its own (parallel) sub-requests.
+        let crt_part =
+            opt("--crt-part-mb").map_or(cfg.part_size, |v| v.parse::<usize>().unwrap() << 20);
+        let zero_copy = !a.iter().any(|x| x == "--crt-copy");
+        let (t, r) = crt_transport(&endpoint, &bucket, crt_part, zero_copy, &os_transport).await?;
+        crt_report = Some(r);
+        t
     } else {
         os_transport
     };
@@ -336,5 +399,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     println!("scheduler totals: {}", s.stats());
+    if let Some(r) = crt_report {
+        println!("{}", r());
+    }
     Ok(())
 }

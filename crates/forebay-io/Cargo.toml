@@ -25,6 +25,7 @@ mountpoint-s3-client = { version = "0.23", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+libc = "0.2"
 
 [[example]]
 name = "sweep"

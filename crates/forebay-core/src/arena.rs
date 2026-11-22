@@ -444,6 +444,26 @@ impl BufMut {
         &self.alloc.arena
     }
 
+    /// Lend this buffer's bytes to foreign code that fills them in place (e.g. a C client's buffer
+    /// pool). The [`Loan`] keeps the allocation alive on its own, so this buffer may be dropped while
+    /// the loan is out; the [`LoanWatch`] reports when every loan has been dropped.
+    ///
+    /// # Safety
+    /// Until `watch.returned()`, the caller must not read or write this buffer's bytes: the loan holder
+    /// may be writing them concurrently.
+    pub unsafe fn loan(&mut self) -> (Loan, LoanWatch) {
+        let token = Arc::new(());
+        (
+            Loan {
+                _alloc: self.alloc.clone(),
+                ptr: self.as_mut_ptr(),
+                len: self.len,
+                _token: token.clone(),
+            },
+            LoanWatch(token),
+        )
+    }
+
     /// Split into `[0, at)` (kept in self) and `[at, len)` (returned).
     pub fn split_off(&mut self, at: usize) -> BufMut {
         assert!(at <= self.len, "split_off out of bounds");
@@ -518,6 +538,53 @@ impl fmt::Debug for BufMut {
             self.len,
             self.alloc.start + self.off
         )
+    }
+}
+
+/// Writable alias of a [`BufMut`]'s bytes handed to foreign code; see [`BufMut::loan`].
+pub struct Loan {
+    _alloc: Arc<Alloc>,
+    ptr: *mut u8,
+    len: usize,
+    _token: Arc<()>,
+}
+
+// SAFETY: the lender promised (BufMut::loan) not to touch the bytes while the loan is out, so the
+// loan is the only accessor and can move between threads.
+unsafe impl Send for Loan {}
+
+impl Loan {
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    pub fn as_ptr(&self) -> *const u8 {
+        self.ptr
+    }
+}
+
+impl AsMut<[u8]> for Loan {
+    fn as_mut(&mut self) -> &mut [u8] {
+        // SAFETY: the range is inside the live allocation and the lender does not access it.
+        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
+    }
+}
+
+impl fmt::Debug for Loan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Loan({} B)", self.len)
+    }
+}
+
+/// Reports whether the [`Loan`] from [`BufMut::loan`] has been dropped.
+#[derive(Debug)]
+pub struct LoanWatch(Arc<()>);
+
+impl LoanWatch {
+    pub fn returned(&self) -> bool {
+        Arc::strong_count(&self.0) == 1
     }
 }
 
@@ -615,6 +682,28 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn loan_keeps_memory_until_returned() {
+        let a = super::Arena::heap(1 << 20);
+        let mut b = a.try_alloc(8192).unwrap().unwrap();
+        // SAFETY: b's bytes are not touched until the watch reports the loan returned.
+        let (mut loan, watch) = unsafe { b.loan() };
+        assert!(!watch.returned());
+        drop(b); // the loan alone keeps the allocation
+        assert_eq!(a.stats().used, 8192);
+        loan.as_mut().fill(7);
+        drop(loan);
+        assert!(watch.returned());
+        assert_eq!(a.stats().used, 0);
+        let mut b = a.try_alloc(4096).unwrap().unwrap();
+        // SAFETY: as above.
+        let (mut loan, watch) = unsafe { b.loan() };
+        loan.as_mut()[0] = 42;
+        drop(loan);
+        assert!(watch.returned());
+        assert_eq!(b[0], 42);
+    }
+
     use super::*;
     use std::time::Duration;
 
