@@ -43,6 +43,8 @@ FOREBAY_GPU_TESTS=1 pytest python/tests
 Benchmarks (need a local S3 endpoint for the first and last; see `crates/*/examples` headers):
 ```sh
 cargo run --release -p forebay-io --example sweep                 # raw client vs read scheduler
+cargo run --release -p forebay-io --features crt --example sweep -- --crt   # zero-copy AWS CRT transport
+cargo run --release -p forebay-io --example file_sweep -- <dir> [--cold] [--direct] [--inline]  # local files vs pread
 cargo run --release -p forebay-cuda --example tensor_h2d          # page cache -> pinned arena -> GPU
 cargo run --release -p forebay-cuda --example t1_pipeline <manifest dir>   # overlapped IO + NVDEC
 ```

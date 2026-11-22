@@ -223,60 +223,235 @@ mod object_store_impl {
 #[cfg(feature = "object-store")]
 pub use self::object_store_impl::s3_store;
 
-/// Local files (page cache or local NVMe): `pread` straight into the arena on the blocking pool, one
-/// kernel copy and no user-space copy. Object names are paths relative to `root`.
+/// Direct-IO alignment (logical block size of common devices; 4 KiB covers 512 B devices too).
+const DIRECT_ALIGN: usize = 4096;
+
+/// Counters for [`FileTransport`].
+#[derive(Debug, Default)]
+pub struct FileStats {
+    /// Bytes read inline from the page cache (`preadv2(RWF_NOWAIT)`), never leaving the IO task.
+    pub inline_bytes: std::sync::atomic::AtomicU64,
+    /// Bytes read with buffered `pread` on the blocking pool (page-cache misses).
+    pub blocking_bytes: std::sync::atomic::AtomicU64,
+    /// Bytes read with `O_DIRECT` (device DMA straight into the arena, page cache bypassed).
+    pub direct_bytes: std::sync::atomic::AtomicU64,
+}
+
+struct OpenFile {
+    buffered: std::fs::File,
+    direct: Option<std::fs::File>,
+}
+
+/// Local files (page cache or local NVMe). Object names are paths relative to `root`.
+///
+/// Buffered mode ([`FileTransport::new`]): each read first tries `preadv2(RWF_NOWAIT)` on the IO task,
+/// which copies whatever is already in the page cache without blocking; only the rest goes to the
+/// blocking pool. Page-cache hits therefore cost one kernel copy and no thread handoff.
+///
+/// Direct mode ([`FileTransport::direct`]): reads whose offset is 4 KiB-aligned use `O_DIRECT` for
+/// their 4 KiB-aligned body (the device DMAs into the arena; no CPU copy, no page-cache pollution);
+/// unaligned reads and the unaligned tail are read buffered. Lay datasets out on 4 KiB boundaries to
+/// make every read direct.
 pub struct FileTransport {
     root: std::path::PathBuf,
-    files: std::sync::Mutex<std::collections::HashMap<Arc<str>, Arc<std::fs::File>>>,
+    direct: bool,
+    nowait_ok: Arc<std::sync::atomic::AtomicBool>,
+    files: std::sync::Mutex<std::collections::HashMap<Arc<str>, Arc<OpenFile>>>,
+    stats: Arc<FileStats>,
 }
 
 impl FileTransport {
     pub fn new(root: impl Into<std::path::PathBuf>) -> Self {
         FileTransport {
             root: root.into(),
+            direct: false,
+            nowait_ok: Arc::new(std::sync::atomic::AtomicBool::new(cfg!(
+                target_os = "linux"
+            ))),
             files: Default::default(),
+            stats: Default::default(),
         }
     }
 
-    fn open(&self, object: &Arc<str>) -> Result<Arc<std::fs::File>, Error> {
+    /// `O_DIRECT` reads where aligned (see the type docs).
+    pub fn direct(root: impl Into<std::path::PathBuf>) -> Self {
+        FileTransport {
+            direct: true,
+            ..FileTransport::new(root)
+        }
+    }
+
+    pub fn stats(&self) -> Arc<FileStats> {
+        self.stats.clone()
+    }
+
+    fn open(&self, object: &Arc<str>) -> Result<Arc<OpenFile>, Error> {
         let mut m = self.files.lock().unwrap();
         if let Some(f) = m.get(object) {
             return Ok(f.clone());
         }
-        let f = std::fs::File::open(self.root.join(&**object)).map_err(|e| {
+        let path = self.root.join(&**object);
+        let err = |e: std::io::Error| {
             let kind = if e.kind() == std::io::ErrorKind::NotFound {
                 ErrorKind::NotFound
             } else {
                 ErrorKind::Fatal
             };
             Error::new(kind, format!("{object}: {e}"))
-        })?;
-        let f = Arc::new(f);
+        };
+        let buffered = std::fs::File::open(&path).map_err(err)?;
+        let direct = if self.direct {
+            open_direct(&path).map_err(err)?
+        } else {
+            None
+        };
+        let f = Arc::new(OpenFile { buffered, direct });
         m.insert(object.clone(), f.clone());
         Ok(f)
     }
 }
 
+#[cfg(target_os = "linux")]
+fn open_direct(path: &std::path::Path) -> std::io::Result<Option<std::fs::File>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECT)
+        .open(path)
+    {
+        Ok(f) => Ok(Some(f)),
+        // Filesystem without direct IO: read buffered.
+        Err(e) if e.raw_os_error() == Some(libc::EINVAL) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open_direct(_: &std::path::Path) -> std::io::Result<Option<std::fs::File>> {
+    Ok(None)
+}
+
+/// Copy what the page cache already holds of `[offset, offset + dst.len())` without blocking.
+/// Returns the bytes read (a prefix of `dst`); stops at the first byte that would need IO.
+#[cfg(target_os = "linux")]
+fn read_cached(
+    file: &std::fs::File,
+    dst: &mut [u8],
+    offset: u64,
+    nowait_ok: &std::sync::atomic::AtomicBool,
+) -> usize {
+    use std::os::unix::io::AsRawFd;
+    use std::sync::atomic::Ordering;
+    let mut done = 0;
+    while done < dst.len() && nowait_ok.load(Ordering::Relaxed) {
+        let iov = libc::iovec {
+            iov_base: dst[done..].as_mut_ptr() as *mut libc::c_void,
+            iov_len: dst.len() - done,
+        };
+        // SAFETY: one valid iovec over the unfilled part of `dst`; fd is open for reading.
+        let n = unsafe {
+            libc::preadv2(
+                file.as_raw_fd(),
+                &iov,
+                1,
+                (offset + done as u64) as libc::off_t,
+                libc::RWF_NOWAIT,
+            )
+        };
+        if n > 0 {
+            done += n as usize;
+            continue;
+        }
+        if n < 0 {
+            let e = std::io::Error::last_os_error().raw_os_error();
+            if matches!(
+                e,
+                Some(libc::EOPNOTSUPP) | Some(libc::EINVAL) | Some(libc::ENOSYS)
+            ) {
+                // Kernel or filesystem without non-blocking buffered reads: stop trying.
+                nowait_ok.store(false, Ordering::Relaxed);
+            }
+        }
+        break; // 0 = EOF (the blocking path reports it), EAGAIN = needs IO
+    }
+    done
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_cached(
+    _: &std::fs::File,
+    _: &mut [u8],
+    _: u64,
+    _: &std::sync::atomic::AtomicBool,
+) -> usize {
+    0
+}
+
+/// Blocking read of `dst` at `offset`: `O_DIRECT` for the aligned body when possible, buffered else.
+/// Returns bytes read direct.
+fn read_blocking(f: &OpenFile, dst: &mut [u8], offset: u64) -> std::io::Result<u64> {
+    use std::os::unix::fs::FileExt;
+    let mut body = 0;
+    if let Some(d) = &f.direct
+        && (offset as usize).is_multiple_of(DIRECT_ALIGN)
+        && (dst.as_ptr() as usize).is_multiple_of(DIRECT_ALIGN)
+    {
+        body = dst.len() / DIRECT_ALIGN * DIRECT_ALIGN;
+        if body > 0 && d.read_exact_at(&mut dst[..body], offset).is_err() {
+            // E.g. the file ends inside the body (short direct read) or the fs refuses: buffered.
+            body = 0;
+        }
+    }
+    f.buffered
+        .read_exact_at(&mut dst[body..], offset + body as u64)?;
+    Ok(body as u64)
+}
+
 impl Transport for FileTransport {
     fn get(&self, object: Arc<str>, offset: u64, mut dst: BufMut) -> BoxFuture<'static, GetResult> {
+        use std::sync::atomic::Ordering;
         let file = self.open(&object);
+        let (stats, nowait_ok, direct) = (self.stats.clone(), self.nowait_ok.clone(), self.direct);
         Box::pin(async move {
             let file = match file {
                 Ok(f) => f,
                 Err(e) => return Err(Failed::new(e, Some(dst))),
             };
             let t0 = std::time::Instant::now();
+            // Direct mode skips the page cache entirely, so there is nothing to find inline.
+            let cached = if direct {
+                0
+            } else {
+                read_cached(&file.buffered, &mut dst, offset, &nowait_ok)
+            };
+            stats
+                .inline_bytes
+                .fetch_add(cached as u64, Ordering::Relaxed);
+            if cached == dst.len() {
+                return Ok(Filled {
+                    buf: dst,
+                    ttfb: t0.elapsed(),
+                });
+            }
             let r = tokio::task::spawn_blocking(move || {
-                use std::os::unix::fs::FileExt;
-                let r = file.read_exact_at(&mut dst, offset);
+                let r = read_blocking(&file, &mut dst[cached..], offset + cached as u64);
                 (r, dst)
             })
             .await;
             match r {
-                Ok((Ok(()), buf)) => Ok(Filled {
-                    buf,
-                    ttfb: t0.elapsed(),
-                }),
+                Ok((Ok(direct_bytes), buf)) => {
+                    let rest = (buf.len() - cached) as u64;
+                    stats
+                        .direct_bytes
+                        .fetch_add(direct_bytes, Ordering::Relaxed);
+                    stats
+                        .blocking_bytes
+                        .fetch_add(rest - direct_bytes, Ordering::Relaxed);
+                    Ok(Filled {
+                        buf,
+                        ttfb: t0.elapsed(),
+                    })
+                }
                 Ok((Err(e), buf)) => {
                     let kind = if e.kind() == std::io::ErrorKind::UnexpectedEof {
                         ErrorKind::Fatal
@@ -296,7 +471,7 @@ impl Transport for FileTransport {
         })
     }
     fn name(&self) -> &str {
-        "file"
+        if self.direct { "file-direct" } else { "file" }
     }
 }
 

@@ -19,13 +19,13 @@ crt = ["dep:mountpoint-s3-client"]
 [dependencies]
 forebay-core = { path = "../forebay-core" }
 futures = "0.3"
+libc = "0.2"
 tokio = { version = "1", features = ["rt", "time", "macros"] }
 object_store = { version = "0.14.2", features = ["aws"], optional = true }
 mountpoint-s3-client = { version = "0.23", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
-libc = "0.2"
 
 [[example]]
 name = "sweep"

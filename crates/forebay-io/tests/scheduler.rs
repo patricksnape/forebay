@@ -295,33 +295,65 @@ async fn cache_hook_is_consulted() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn file_transport_reads_ranges() {
-    let dir = std::env::temp_dir().join(format!("forebay-io-test-{}", std::process::id()));
+    // On disk (target dir), not tmpfs: O_DIRECT needs a real filesystem to mean anything.
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("forebay-io-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let data = expected("f", 0, 3 << 20);
+    // Not a multiple of 4 KiB, so direct reads near the end take the buffered tail.
+    let size = (3 << 20) + 123;
+    let data = expected("f", 0, size);
     std::fs::write(dir.join("f.bin"), &data).unwrap();
-    let cfg = Config {
-        part_size: 256 << 10,
-        ..Default::default()
-    };
-    let s = Scheduler::new(
-        Arc::new(FileTransport::new(&dir)),
-        Arena::heap(16 << 20),
-        cfg,
-    );
-    for (a, b) in [(0usize, 10usize), (5000, 1 << 20), (1, 3 << 20)] {
-        let got = s
-            .read(Read::new("f.bin", a as u64..b as u64))
-            .await
-            .unwrap();
-        assert_eq!(&got[..], &data[a..b]);
+    for direct in [false, true] {
+        for inline_first in [false, true] {
+            let cfg = Config {
+                part_size: 256 << 10,
+                inline_first,
+                ..Default::default()
+            };
+            let t = if direct {
+                FileTransport::direct(&dir)
+            } else {
+                FileTransport::new(&dir)
+            };
+            let stats = t.stats();
+            let s = Scheduler::new(Arc::new(t), Arena::heap(16 << 20), cfg);
+            for (a, b) in [
+                (0usize, 10usize),
+                (5000, 1 << 20),
+                (1, size),
+                (0, size),
+                (4096, 4096 * 3 + 7),
+                (size - 4096 - 5, size),
+            ] {
+                let got = s
+                    .read(Read::new("f.bin", a as u64..b as u64))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    &got[..],
+                    &data[a..b],
+                    "direct {direct} inline {inline_first} {a}..{b}"
+                );
+            }
+            let e = s
+                .read(Read::new("f.bin", size as u64 - 1..size as u64 + 1))
+                .await
+                .unwrap_err();
+            assert_eq!(e.kind, ErrorKind::Fatal);
+            let e = s.read(Read::new("missing", 0..1)).await.unwrap_err();
+            assert_eq!(e.kind, ErrorKind::NotFound);
+            let d = stats.direct_bytes.load(Ordering::Relaxed);
+            let inline = stats.inline_bytes.load(Ordering::Relaxed);
+            if direct {
+                assert!(d > 0, "no O_DIRECT bytes");
+                assert_eq!(inline, 0);
+            } else {
+                assert_eq!(d, 0);
+                // The file was just written: its pages are cached, so reads are served inline.
+                assert!(inline > 0, "no inline page-cache bytes");
+            }
+        }
     }
-    let e = s
-        .read(Read::new("f.bin", (3 << 20) - 1..(3 << 20) + 1))
-        .await
-        .unwrap_err();
-    assert_eq!(e.kind, ErrorKind::Fatal);
-    let e = s.read(Read::new("missing", 0..1)).await.unwrap_err();
-    assert_eq!(e.kind, ErrorKind::NotFound);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -1,10 +1,11 @@
 //! Local POSIX files through the scheduler (`FileTransport`) vs a plain `pread` baseline: N threads,
 //! each `pread`ing into its own preallocated buffer, pulling from a shared queue of random ranges.
 //! `--cold` evicts the files from the page cache (`posix_fadvise(DONTNEED)`) before every cell, so
-//! cold cells measure the device; warm cells measure page cache -> arena copies.
+//! cold cells measure the device; warm cells measure page cache -> arena copies. `--direct` uses
+//! `O_DIRECT` for both (raw threads get 4 KiB-aligned buffers; the scheduler `FileTransport::direct`).
 //!
 //!   file_sweep <dir> [--create-mb 4096] [--read-kb 64,256,1024,4096,16384,65536] [--conc 1,4,16,64]
-//!              [--total-mb 2048] [--cold] [--arena-mb 1024] [--modes raw,sched]
+//!              [--total-mb 2048] [--cold] [--direct] [--inline] [--arena-mb 1024] [--modes raw,sched]
 use forebay_core::Arena;
 use forebay_core::stats::process_cpu_seconds;
 use forebay_io::{FileTransport, Read, Scheduler};
@@ -67,9 +68,36 @@ fn evict(dir: &str) {
     }
 }
 
-fn raw(dir: &str, reqs: &[(usize, u64)], rb: u64, c: usize) -> Cell {
+/// 4 KiB-aligned heap buffer (O_DIRECT needs aligned memory).
+struct Aligned(*mut u8, std::alloc::Layout);
+impl Aligned {
+    fn new(len: usize) -> Self {
+        let l = std::alloc::Layout::from_size_align(len, 4096).unwrap();
+        // SAFETY: non-zero size layout.
+        Aligned(unsafe { std::alloc::alloc_zeroed(l) }, l)
+    }
+    fn slice(&mut self) -> &mut [u8] {
+        // SAFETY: allocated with this length, uniquely owned.
+        unsafe { std::slice::from_raw_parts_mut(self.0, self.1.size()) }
+    }
+}
+impl Drop for Aligned {
+    fn drop(&mut self) {
+        // SAFETY: allocated in `new` with this layout.
+        unsafe { std::alloc::dealloc(self.0, self.1) }
+    }
+}
+
+fn raw(dir: &str, reqs: &[(usize, u64)], rb: u64, c: usize, direct: bool) -> Cell {
+    use std::os::unix::fs::OpenOptionsExt;
     let files: Vec<std::fs::File> = (0..COUNT)
-        .map(|o| std::fs::File::open(format!("{dir}/{}", name(o))).unwrap())
+        .map(|o| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(if direct { libc::O_DIRECT } else { 0 })
+                .open(format!("{dir}/{}", name(o)))
+                .unwrap()
+        })
         .collect();
     let next = AtomicUsize::new(0);
     let cpu0 = process_cpu_seconds();
@@ -78,13 +106,13 @@ fn raw(dir: &str, reqs: &[(usize, u64)], rb: u64, c: usize) -> Cell {
         let hs: Vec<_> = (0..c)
             .map(|_| {
                 s.spawn(|| {
-                    let mut buf = vec![0u8; rb as usize];
+                    let mut buf = Aligned::new(rb as usize);
                     let mut lat = Vec::new();
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(&(o, off)) = reqs.get(i) else { break };
                         let t = Instant::now();
-                        files[o].read_exact_at(&mut buf, off).unwrap();
+                        files[o].read_exact_at(buf.slice(), off).unwrap();
                         lat.push(t.elapsed().as_secs_f64() * 1e3);
                     }
                     lat
@@ -125,6 +153,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let dir = a.get(1).ok_or("usage: file_sweep <dir> ...")?.clone();
     let cold = a.iter().any(|x| x == "--cold");
+    let direct = a.iter().any(|x| x == "--direct");
     let read_kb = list("--read-kb", "64,256,1024,4096,16384,65536");
     let conc = list("--conc", "1,4,16,64");
     let total_mb: u64 = opt("--total-mb").map_or(2048, |v| v.parse().unwrap());
@@ -158,10 +187,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )?;
         }
     }
+    let ft = if direct {
+        FileTransport::direct(&dir)
+    } else {
+        FileTransport::new(&dir)
+    };
+    let fstats = ft.stats();
+    let inline_first = a.iter().any(|x| x == "--inline");
     let s = Scheduler::new(
-        Arc::new(FileTransport::new(&dir)),
+        Arc::new(ft),
         Arena::heap((arena_mb as usize) << 20),
-        Default::default(),
+        forebay_io::Config {
+            inline_first,
+            ..Default::default()
+        },
     );
     // Spot check: scheduler reads equal the written contents.
     for (o, off, len) in [(0usize, 12_345u64, 100_000usize), (7, 33 << 20, 9 << 20)] {
@@ -180,6 +219,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "warm page cache"
         }
     );
+    println!("O_DIRECT: {direct}, inline_first: {inline_first}");
     println!(
         "{:>8} {:>5} {:>6} {:>7} {:>8} {:>8} {:>8}  sched state",
         "read_KiB", "conc", "mode", "GB/s", "p50_ms", "p99_ms", "cpu_s/GB"
@@ -215,7 +255,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let r = match mode {
                     "raw" => {
                         let (d, q) = (dir.clone(), reqs.clone());
-                        tokio::task::spawn_blocking(move || raw(&d, &q, rb, c as usize)).await?
+                        tokio::task::spawn_blocking(move || raw(&d, &q, rb, c as usize, direct))
+                            .await?
                     }
                     _ => sched(&s, &reqs, rb, c as usize).await,
                 };
@@ -233,5 +274,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     println!("scheduler totals: {}", s.stats());
+    let mb = |a: &std::sync::atomic::AtomicU64| a.load(Ordering::Relaxed) as f64 / 1e6;
+    println!(
+        "file transport: {:.0} MB inline from page cache, {:.0} MB blocking buffered, {:.0} MB O_DIRECT",
+        mb(&fstats.inline_bytes),
+        mb(&fstats.blocking_bytes),
+        mb(&fstats.direct_bytes)
+    );
     Ok(())
 }

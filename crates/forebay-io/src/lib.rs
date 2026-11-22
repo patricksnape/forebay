@@ -7,6 +7,8 @@ pub mod transport;
 pub use scheduler::{Cache, Config, HedgeConfig, Read, Scheduler, StatsSnapshot};
 #[cfg(feature = "crt")]
 pub use transport::{CrtStats, CrtTransport};
-pub use transport::{Error, ErrorKind, Failed, FileTransport, Filled, GetResult, Transport};
+pub use transport::{
+    Error, ErrorKind, Failed, FileStats, FileTransport, Filled, GetResult, Transport,
+};
 #[cfg(feature = "object-store")]
 pub use transport::{ObjectStoreTransport, s3_store};

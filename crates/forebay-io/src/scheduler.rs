@@ -52,6 +52,13 @@ pub struct Config {
     pub backoff_max: Duration,
     pub request_timeout: Duration,
     pub hedge: Option<HedgeConfig>,
+    /// Poll each single-part read once on the caller's task before spawning it. Reads that complete
+    /// immediately (page-cache hits on `FileTransport`, cache-hook hits) then skip a task spawn and
+    /// two cross-thread wakeups: 64 KiB page-cache reads, 1 in flight, 2.8 -> 8.7 GB/s. But reads
+    /// that complete inline run one after another on the caller's task, so a caller issuing many
+    /// reads from one task loses parallel copies (64 KiB x16 in flight: 16 -> 8.7 GB/s). For
+    /// sequential readers; off by default.
+    pub inline_first: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -96,6 +103,7 @@ impl Default for Config {
             backoff_max: Duration::from_secs(2),
             request_timeout: Duration::from_secs(120),
             hedge: Some(HedgeConfig::default()),
+            inline_first: false,
         }
     }
 }
@@ -776,14 +784,21 @@ impl Scheduler {
         let res = if len <= self.0.cfg.part_size {
             // Own task: the transfer must progress even while the caller is not polling (a busy
             // consumer would otherwise stall the socket and inflate TTFB, misleading the limiter).
+            // Optionally poll once inline first (see `Config::inline_first`).
             let (inner, obj, start, deadline) =
                 (self.0.clone(), r.object.clone(), r.range.start, r.deadline);
-            let h = AbortOnDrop(tokio::spawn(async move {
-                fetch_single(inner, obj, start, buf, deadline).await
-            }));
-            match h.await {
-                Ok(r) => r,
-                Err(e) => Err(Error::new(ErrorKind::Fatal, format!("read task: {e}"))),
+            let mut f = Box::pin(fetch_single(inner, obj, start, buf, deadline));
+            let first = if self.0.cfg.inline_first {
+                std::future::poll_fn(|cx| Poll::Ready(f.as_mut().poll(cx))).await
+            } else {
+                Poll::Pending
+            };
+            match first {
+                Poll::Ready(r) => r,
+                Poll::Pending => match AbortOnDrop(tokio::spawn(f)).await {
+                    Ok(r) => r,
+                    Err(e) => Err(Error::new(ErrorKind::Fatal, format!("read task: {e}"))),
+                },
             }
         } else {
             // Split into parts; each part runs as its own task so body copies spread over workers.
@@ -989,6 +1004,10 @@ async fn fetch_single(
     let Some(h) = hedge_cfg else {
         return primary.await;
     };
+    if h.deadline_aware && deadline.is_none() {
+        // Never hedged (see below): skip the p95 estimate, which clones and sorts recent samples.
+        return primary.await;
+    }
     let mut primary = std::pin::pin!(primary);
     // Wait for the primary, or until it has run long enough to look like a straggler.
     let threshold = inner.recent.lock().unwrap().p95(len);
