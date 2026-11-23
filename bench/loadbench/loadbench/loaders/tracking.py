@@ -119,3 +119,32 @@ def forebay_jpeg(uri: str, meta: str, batch: int = 8, frames: int = 8, size: int
         pts = np.stack([[lm[vids[v[i, j]]][f[i, j]] for j in range(rows.shape[1])] for i in range(rows.shape[0])])
         pts = (pts - cr[..., None, :2]) * (size / cr[..., None, 2:3])
         yield b["image"], torch.from_numpy(pts.astype(np.float32))
+
+
+def forebay_precrop(uri: str, meta: str, batch: int = 8, frames: int = 8, size: int = 256, jitter=(0.1, 0.05),
+                    decode: str = "nvdec", cpu_threads: int | None = None):
+    """Each unit pre-cut as its own small video around its face (precrop_300vw: 1.2x the box at
+    308^2); one unit per video, the box is the centred square, jittered and cropped on the GPU."""
+    import json as _json
+
+    import torch
+    import forebay as fb
+
+    pc = _json.load(open(os.path.join(meta, "precrop.json")))
+    side, pu = pc["side"], pc["units"]
+    vids = [os.path.basename(os.path.dirname(p)) for p in open(os.path.join(meta, "videos.txt")).read().split()]
+    lm = dict(np.load(os.path.join(meta, "landmarks.npz")))
+    b0 = side / 1.2
+    box = ((side - b0) / 2, (side - b0) / 2, (side + b0) / 2, (side + b0) / 2)
+    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=batch))
+            .video(frames=frames, stride=1, size=size, crop=[box] * len(pu), crop_jitter=tuple(jitter),
+                   decode=decode, cpu_threads=cpu_threads).to_torch("cuda:0"))
+    for _, b in pipe:
+        fr, cr = b["frame"].numpy(), b["crop"].numpy()
+        pts = []
+        for i, r in enumerate(b["row"]):
+            v, f0, n, (X0, Y0, S) = pu[r]
+            src = lm[vids[v]][f0 + np.clip(fr[i], 0, n - 1)]
+            pts.append((src - [X0, Y0]) * (side / S))
+        pts = (np.stack(pts) - cr[:, None, None, :2]) * (size / cr[:, None, None, 2:3])
+        yield b["video"], torch.from_numpy(pts.astype(np.float32))
