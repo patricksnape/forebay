@@ -35,7 +35,7 @@ async fn setup() -> Option<Env> {
         eprintln!("FOREBAY_S3_ENDPOINT not set: skipping S3 checks");
         return None;
     };
-    let bucket = std::env::var("FOREBAY_S3_BUCKET").unwrap_or("ci".into());
+    let bucket = std::env::var("FOREBAY_S3_BUCKET").unwrap_or("forebay-ci".into());
     let store = s3_store(Some(&endpoint), &bucket, "us-east-1").expect("store");
     for (name, size) in OBJECTS {
         let p = Path::from(name);

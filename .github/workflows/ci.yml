@@ -36,7 +36,7 @@ jobs:
       AWS_SECRET_ACCESS_KEY: forebay-ci-secret
       AWS_DEFAULT_REGION: us-east-1
       FOREBAY_S3_ENDPOINT: http://localhost:9000
-      FOREBAY_S3_BUCKET: ci
+      FOREBAY_S3_BUCKET: forebay-ci
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
