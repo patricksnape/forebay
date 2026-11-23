@@ -6,7 +6,7 @@ fn filt(kind: &str, img: &[u8], w: usize, h: usize) -> Vec<u8> {
     let mut o = vec![0u8; img.len()];
     if kind == "upg" || kind == "zpng" {
         let mut g = img.to_vec();
-        for p in g.chunks_exact_mut(3) {
+        for p in g.as_chunks_mut::<3>().0 {
             p[0] = p[0].wrapping_sub(p[1]);
             p[2] = p[2].wrapping_sub(p[1]);
         }
@@ -76,7 +76,7 @@ fn unfilt(kind: &str, o: &mut [u8], w: usize, h: usize) {
         "none" => {}
         "upg" => {
             unfilt("up", o, w, h);
-            for p in o.chunks_exact_mut(3) {
+            for p in o.as_chunks_mut::<3>().0 {
                 p[0] = p[0].wrapping_add(p[1]);
                 p[2] = p[2].wrapping_add(p[1]);
             }
