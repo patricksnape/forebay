@@ -2633,6 +2633,7 @@ dependencies = [
 name = "forebay-image"
 version = "0.0.1"
 dependencies = [
+ "cc",
  "fast_image_resize",
  "libc",
  "lz4_flex",

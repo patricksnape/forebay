@@ -327,10 +327,80 @@ pub fn png_size(data: &[u8]) -> Result<(u32, u32)> {
     Ok((w as u32, h as u32))
 }
 
+unsafe extern "C" {
+    fn forebay_wuffs_png_rgb(
+        data: *const u8,
+        len: usize,
+        out: *mut u8,
+        cap: usize,
+        w: *mut u32,
+        h: *mut u32,
+    ) -> i32;
+}
+
+/// Whether Wuffs decodes this PNG to the same bytes as [`png_decode_rgb`]'s rules: 8-bit grey or RGB
+/// without transparency. (Alpha, 16-bit and palette images keep zune-png, whose conversions -- alpha
+/// dropped, high byte kept -- are forebay's documented behaviour.)
+fn wuffs_handles(png: &[u8]) -> bool {
+    if png.len() < 33 || &png[12..16] != b"IHDR" {
+        return false;
+    }
+    let (depth, colour) = (png[24], png[25]);
+    if depth != 8 || !(colour == 0 || colour == 2) {
+        return false;
+    }
+    // A tRNS chunk before the image data would make Wuffs composite; leave those to zune-png.
+    let mut p = 8;
+    while p + 8 <= png.len() {
+        let n = u32::from_be_bytes(png[p..p + 4].try_into().unwrap()) as usize;
+        match &png[p + 4..p + 8] {
+            b"tRNS" => return false,
+            b"IDAT" => return true,
+            _ => p += 12 + n,
+        }
+    }
+    false
+}
+
+/// Decode an 8-bit RGB or grey PNG with Wuffs (~15% faster than zune-png, same bytes); None if this
+/// PNG is not one Wuffs takes ([`wuffs_handles`]) or it failed to decode.
+pub fn png_decode_rgb_wuffs(data: &[u8], out: &mut [u8]) -> Option<(u32, u32)> {
+    if !wuffs_handles(data) {
+        return None;
+    }
+    let (mut w, mut h) = (0u32, 0u32);
+    // SAFETY: the shim reads `data` and writes at most `out.len()` bytes of `out`.
+    let rc = unsafe {
+        forebay_wuffs_png_rgb(
+            data.as_ptr(),
+            data.len(),
+            out.as_mut_ptr(),
+            out.len(),
+            &mut w,
+            &mut h,
+        )
+    };
+    (rc == 0).then_some((w, h))
+}
+
 /// Decode a PNG to packed 8-bit RGB into `out` (width * height * 3 bytes; see [`png_size`]).
+/// 8-bit RGB and grey PNGs without transparency decode with Wuffs, everything else with zune-png
+/// (identical bytes where both apply: tests/png_wuffs.rs).
 /// Exact (lossless) for 8-bit RGB; 16-bit samples keep their high byte, alpha is dropped, grey and
 /// palette images are expanded. 8-bit RGB decodes straight into `out`.
 pub fn png_decode_rgb(data: &[u8], out: &mut [u8], scratch: &mut Vec<u8>) -> Result<(u32, u32)> {
+    if let Some(wh) = png_decode_rgb_wuffs(data, out) {
+        return Ok(wh);
+    }
+    png_decode_rgb_zune(data, out, scratch)
+}
+
+/// [`png_decode_rgb`] with zune-png only (every colour type and depth).
+pub fn png_decode_rgb_zune(
+    data: &[u8],
+    out: &mut [u8],
+    scratch: &mut Vec<u8>,
+) -> Result<(u32, u32)> {
     use zune_core::colorspace::ColorSpace;
     use zune_core::options::DecoderOptions;
     let opts = DecoderOptions::default().png_set_strip_to_8bit(true);
@@ -478,7 +548,8 @@ fn with_zing<T>(f: impl FnOnce(&mut zing::Zing) -> zing::Result<T>) -> Result<T>
             // Serial: forebay runs one decode thread per core already, and Zing's default budget
             // (up to 4 threads per call, encode and decode) would oversubscribe them.
             let mut c = zing::Zing::new().map_err(|e| Error::Zing(e.to_string()))?;
-            c.set_thread_count(1).map_err(|e| Error::Zing(e.to_string()))?;
+            c.set_thread_count(1)
+                .map_err(|e| Error::Zing(e.to_string()))?;
             *z = Some(c);
         }
         f(z.as_mut().unwrap()).map_err(|e| Error::Zing(e.to_string()))

@@ -15,6 +15,9 @@ zune-core = "0.5"
 # Zing lossless frames (submodule third_party/zing, the fork with our pending upstream changes).
 zing-codec = { path = "../../third_party/zing/bindings/rust", features = ["x86-64-v3"] }
 
+[build-dependencies]
+cc = "1"
+
 [dev-dependencies]
 fast_image_resize = "6"
 libc = "0.2"
