@@ -1,4 +1,4 @@
 [submodule "third_party/zing"]
 	path = third_party/zing
-	url = /home/psnape/.cache/claude-scratch/zing/src
+	url = https://gitlab.com/patricksnape/zing.git
 	branch = forebay
