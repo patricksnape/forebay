@@ -1,9 +1,10 @@
 """MPI-Sintel training -> exact forebay dataset: every frame once (original PNG bytes, scene order),
 and its flow to the next frame as a byte-shuffled zstd float32 blob (empty on a scene's last frame).
 
-    python -m loadbench.convert_flow_png SINTEL_ROOT OUT_URI [--level 3] [--frames png|fbl]
+    python -m loadbench.convert_flow_png SINTEL_ROOT OUT_URI [--level 3] [--frames png|zing]
 
---frames fbl stores each frame as forebay's FBL lossless format instead (exact, ~2x faster decode).
+--frames zing stores each frame as a .zing file instead (exact, ~2x faster decode; read with
+.image(format="zing")).
 
 Pairs are 2-frame clips over consecutive rows (units.json: [first row, 2, box]); see loaders/flow.py
 forebay_png. Then: forebay-manifest OUT --out OUT/_forebay --blob image --blob flow --column label
@@ -37,14 +38,14 @@ def main():
     level = int(sys.argv[sys.argv.index("--level") + 1]) if "--level" in sys.argv else 3
     cz = zs.ZstdCompressor(level)
     frames = sys.argv[sys.argv.index("--frames") + 1] if "--frames" in sys.argv else "png"
-    if frames == "fbl":
+    if frames == "zing":
         from concurrent.futures import ThreadPoolExecutor
 
-        from forebay._forebay import png_to_fbl
+        from forebay._forebay import png_to_zing
         pool = ThreadPoolExecutor(os.cpu_count())
 
         def frame_bytes(paths):
-            return list(pool.map(lambda p: png_to_fbl(open(p, "rb").read()), paths))
+            return list(pool.map(lambda p: png_to_zing(open(p, "rb").read()), paths))
     else:
         def frame_bytes(paths):
             return [open(p, "rb").read() for p in paths]

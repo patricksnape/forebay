@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, replace
 from forebay import _forebay
 from forebay._forebay import __version__
 
-__all__ = ["__version__", "trace", "Dataset", "Pack", "Plan", "Pipeline", "Segments", "UnitTable", "build_pack",
+__all__ = ["__version__", "trace", "encode_zing", "Dataset", "Pack", "Plan", "Pipeline", "Segments", "UnitTable", "build_pack",
            "data_parallel"]
 
 
@@ -146,6 +146,7 @@ class _Image:
     resize: str = "gpu"
     clips: object = None
     staging_mb: int = 0
+    format: str = "auto"
 
 
 @dataclass(frozen=True)
@@ -189,7 +190,8 @@ class Pipeline:
 
     def image(self, size: int | tuple[int, int] = 224, crop: str = "random_resized",
               scale=(0.08, 1.0), ratio=(3 / 4, 4 / 3), flip: bool = True, dct_scaling: bool = True,
-              resize: str = "gpu", clips: dict | None = None, staging_mb: int = 0) -> Pipeline:
+              resize: str = "gpu", clips: dict | None = None, staging_mb: int = 0,
+              format: str = "auto") -> Pipeline:
         """resize: "gpu" (decode threads only decode the crop; a kernel resizes on the lane stream) or
         "cpu" (decode threads also resize, flip and lay out; the GPU only receives a copy).
 
@@ -199,12 +201,18 @@ class Pipeline:
         decoded). batch["image"] is uint8 [B, T, 3, H, W]; batch["row"], batch["crop"] are [B, T(, 4)].
         A clips "extra" {"blob": column, "dtype", "shape", "codec": "raw" | "shuffle-zstd"} delivers
         that column of each clip's first row as batch[blob] [B, *shape] (e.g. optical flow with
-        frames=2). PNG rows decode whole (lossless sources); size staging_mb for full frames."""
+        frames=2). PNG rows decode whole (lossless sources); size staging_mb for full frames.
+
+        format: "auto" (each image is JPEG or PNG, detected per image) or "zing" (every image is a
+        `.zing` file, e.g. written with forebay.encode_zing: exact like PNG, ~2x faster to decode;
+        Zing files carry no magic number, so the dataset's format is stated here)."""
+        if format not in ("auto", "zing"):
+            raise ValueError("format: 'auto' (JPEG / PNG) or 'zing'")
         if crop != "random_resized":
             raise ValueError("v0 supports crop='random_resized'")
         hw = (size, size) if isinstance(size, int) else tuple(size)
         return replace(self, _image=_Image(hw, tuple(scale), tuple(ratio), flip, dct_scaling, resize, clips,
-                                           staging_mb))
+                                           staging_mb, format))
 
     def video(self, frames: int = 16, stride: int | None = None, fps: float | None = None,
               size=224, align: str = "random", short: str = "pad", sessions: int = 3,
@@ -469,7 +477,8 @@ class Pipeline:
             clip_units=[(int(a), int(n), tuple(map(float, bx))) for a, n, bx in im.clips["units"]] if im.clips else None,
             clip_jitter=tuple(im.clips.get("jitter", (0.0, 0.0))) if im.clips else (0.0, 0.0),
             clip_extra=_extra_spec(im.clips.get("extra")) if im.clips else None, staging_mb=im.staging_mb,
-            clip_extra_rows=[int(r) for r in im.clips["extra_rows"]] if im.clips and im.clips.get("extra_rows") else None)
+            clip_extra_rows=[int(r) for r in im.clips["extra_rows"]] if im.clips and im.clips.get("extra_rows") else None,
+            format=im.format)
         lanes.append(lane)
         dev = torch.device("cuda", self._device)
         while True:
@@ -539,3 +548,20 @@ def _nvtx_range(name):
         except ImportError:
             pass
     return contextlib.nullcontext()
+
+
+def encode_zing(rgb, width: int | None = None, height: int | None = None, level: int = 1) -> bytes:
+    """Encode an 8-bit RGB image as a `.zing` file (exact; read it with .image(format="zing")).
+    `rgb` is a uint8 array [H, W, 3] or packed bytes with width and height given. level is zstd's:
+    1 (default) encodes at ~265 MB/s per thread; 19 is ~10% smaller and ~70x slower to encode."""
+    from forebay import _forebay
+
+    if width is None or height is None:
+        import numpy as np
+
+        a = np.ascontiguousarray(rgb, dtype=np.uint8)
+        if a.ndim != 3 or a.shape[2] != 3:
+            raise ValueError("rgb: uint8 array [H, W, 3]")
+        height, width = a.shape[:2]
+        rgb = a.tobytes()
+    return _forebay.encode_zing(bytes(rgb), int(width), int(height), level)

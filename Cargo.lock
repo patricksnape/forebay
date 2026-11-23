@@ -2638,6 +2638,7 @@ dependencies = [
  "lz4_flex",
  "thiserror 2.0.21",
  "turbojpeg-sys",
+ "zing-codec",
  "zstd 0.13.5",
  "zune-core",
  "zune-png",
@@ -9153,6 +9154,14 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "zing-codec"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "zstd-sys",
 ]
 
 [[package]]

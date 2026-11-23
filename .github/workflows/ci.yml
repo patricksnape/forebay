@@ -9,6 +9,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true  # third_party/zing: Cargo reads every member's path dependencies
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -39,6 +41,8 @@ jobs:
       FOREBAY_S3_BUCKET: forebay-ci
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true  # third_party/zing: Cargo reads every member's path dependencies
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -54,6 +58,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true  # third_party/zing: Cargo reads every member's path dependencies
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"

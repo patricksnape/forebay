@@ -1,4 +1,4 @@
-"""FBL lossless frames and forebay.trace (CUDA build of forebay; no GPU work needed)."""
+"""Zing lossless frames and forebay.trace (CUDA build of forebay; no GPU work needed)."""
 import json
 import zlib
 import struct
@@ -20,17 +20,22 @@ def _png(w, h, rgb):
             + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
-def test_fbl_exact_and_png_reencode():
+def test_zing_exact_and_png_reencode():
+    import forebay
+
     w, h = 33, 17
     rgb = bytes((i * 37 + i // 7) % 256 for i in range(w * h * 3))
-    e = fb.encode_fbl(rgb, w, h, level=3)
-    assert e[:4] == b"FBL1"
-    assert fb.decode_lossless(e) == (h, w, rgb)
+    e = fb.encode_zing(rgb, w, h)
+    assert e[:8] == struct.pack("<II", w | (2 << 30), h)  # Zing CLI header: 3 channels, 1 byte
+    assert fb.decode_lossless(e, "zing") == (h, w, rgb)
+    assert forebay.encode_zing(rgb, w, h, level=19) != e
     p = _png(w, h, rgb)
     assert fb.decode_lossless(p) == (h, w, rgb)
-    assert fb.decode_lossless(fb.png_to_fbl(p, level=1)) == (h, w, rgb)
+    assert fb.decode_lossless(fb.png_to_zing(p), format="zing") == (h, w, rgb)
     with pytest.raises(Exception):
-        fb.encode_fbl(rgb[:-1], w, h)
+        fb.encode_zing(rgb[:-1], w, h)
+    with pytest.raises(ValueError):
+        fb.decode_lossless(e, "fbl")
 
 
 def test_trace_context_manager(tmp_path):

@@ -1,0 +1,4 @@
+[submodule "third_party/zing"]
+	path = third_party/zing
+	url = /home/psnape/.cache/claude-scratch/zing/src
+	branch = forebay

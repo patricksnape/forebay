@@ -150,7 +150,7 @@ impl ImageLane {
         scale=(0.08, 1.0), ratio=(0.75, 4.0 / 3.0), flip=true, dct_scaling=true, threads=6,
         lookahead=4, device=0, max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
         kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
-        clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None))]
+        clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -182,6 +182,7 @@ impl ImageLane {
         clip_extra: Option<(String, usize, String, usize)>,
         staging_mb: usize,
         clip_extra_rows: Option<Vec<u64>>,
+        format: &str,
     ) -> PyResult<Self> {
         let src = match (kind, source.strip_prefix("s3://")) {
             ("lance", _) => Source::Lance {
@@ -231,6 +232,7 @@ impl ImageLane {
             extra_rows: clip_extra_rows.unwrap_or_default(),
         });
         cfg.staging_bytes = staging_mb << 20;
+        cfg.format = image_format(format)?;
         cfg.rank = Rank {
             size: dp_size.max(1),
             rank: dp_rank,
@@ -691,11 +693,21 @@ fn build_pack(py: Python<'_>, root: &str, out: &str, shuffle_seed: Option<u64>) 
         .map_err(err)
 }
 
-/// Encode packed 8-bit RGB (`width * height * 3` bytes, row-major) as an FBL lossless frame (see
-/// forebay_image::fbl_encode_rgb): exact, about PNG's size, ~2x faster to decode.
+fn image_format(f: &str) -> PyResult<forebay_image::Format> {
+    match f {
+        "auto" => Ok(forebay_image::Format::Auto),
+        "zing" => Ok(forebay_image::Format::Zing),
+        _ => Err(PyValueError::new_err(
+            "format: 'auto' (JPEG / PNG) or 'zing'",
+        )),
+    }
+}
+
+/// Encode packed 8-bit RGB (`width * height * 3` bytes, row-major) as a `.zing` file (Zing's CLI
+/// layout header + payload): exact; decodes ~2x faster than PNG.
 #[pyfunction]
-#[pyo3(signature = (rgb, width, height, level=19))]
-fn encode_fbl<'py>(
+#[pyo3(signature = (rgb, width, height, level=1))]
+fn encode_zing<'py>(
     py: Python<'py>,
     rgb: &[u8],
     width: u32,
@@ -703,15 +715,15 @@ fn encode_fbl<'py>(
     level: i32,
 ) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
     let v = py
-        .detach(|| forebay_image::fbl_encode_rgb(rgb, width, height, level))
+        .detach(|| forebay_image::zing_encode_rgb(rgb, width, height, level))
         .map_err(err)?;
     Ok(pyo3::types::PyBytes::new(py, &v))
 }
 
-/// Re-encode a PNG (any colour type forebay reads) as FBL; returns the FBL bytes.
+/// Re-encode a PNG (any colour type forebay reads) as a `.zing` file.
 #[pyfunction]
-#[pyo3(signature = (png, level=19))]
-fn png_to_fbl<'py>(
+#[pyo3(signature = (png, level=1))]
+fn png_to_zing<'py>(
     py: Python<'py>,
     png: &[u8],
     level: i32,
@@ -721,23 +733,27 @@ fn png_to_fbl<'py>(
             let (w, h) = forebay_image::png_size(png)?;
             let mut rgb = vec![0; (w * h * 3) as usize];
             forebay_image::png_decode_rgb(png, &mut rgb, &mut Vec::new())?;
-            forebay_image::fbl_encode_rgb(&rgb, w, h, level)
+            forebay_image::zing_encode_rgb(&rgb, w, h, level)
         })
         .map_err(err)?;
     Ok(pyo3::types::PyBytes::new(py, &v))
 }
 
-/// Decode a PNG or FBL frame to (height, width, packed RGB bytes) on the CPU (for checks and tools).
+/// Decode a PNG (format "auto") or `.zing` file (format "zing") to (height, width, packed RGB bytes)
+/// on the CPU, for checks and tools.
 #[pyfunction]
+#[pyo3(signature = (data, format="auto"))]
 fn decode_lossless<'py>(
     py: Python<'py>,
     data: &[u8],
+    format: &str,
 ) -> PyResult<(u32, u32, Bound<'py, pyo3::types::PyBytes>)> {
+    let f = image_format(format)?;
     let (w, h, v) = py
         .detach(|| {
-            let (w, h) = forebay_image::lossless_size(data)?;
+            let (w, h) = forebay_image::lossless_size(data, f)?;
             let mut rgb = vec![0; (w * h * 3) as usize];
-            forebay_image::lossless_decode_rgb(data, &mut rgb, &mut Vec::new())?;
+            forebay_image::lossless_decode_rgb(data, f, &mut rgb, &mut Vec::new())?;
             Ok::<_, forebay_image::Error>((w, h, rgb))
         })
         .map_err(err)?;
@@ -767,8 +783,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(trace_dump, m)?)?;
     m.add_function(wrap_pyfunction!(trace_start, m)?)?;
     m.add_function(wrap_pyfunction!(trace_record, m)?)?;
-    m.add_function(wrap_pyfunction!(encode_fbl, m)?)?;
-    m.add_function(wrap_pyfunction!(png_to_fbl, m)?)?;
+    m.add_function(wrap_pyfunction!(encode_zing, m)?)?;
+    m.add_function(wrap_pyfunction!(png_to_zing, m)?)?;
     m.add_function(wrap_pyfunction!(decode_lossless, m)?)?;
     m.add_class::<GpuTensor>()?;
     m.add_class::<ImageLane>()?;

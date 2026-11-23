@@ -150,6 +150,8 @@ pub struct ImageConfig {
     /// Clips of consecutive images (video frames stored as JPEGs, in order): batches of `batch`
     /// clips x `frames` images, each clip cropped around its unit's box (only the box is decoded).
     pub clips: Option<ImageClips>,
+    /// Container format of the image blobs (Auto: JPEG or PNG per image; Zing: `.zing` files).
+    pub format: forebay_image::Format,
     /// Data-parallel slice of every global step this lane reads.
     pub rank: crate::Rank,
     pub shuffle: Shuffle,
@@ -183,6 +185,7 @@ impl ImageConfig {
             start_step: 0,
             start_position: None,
             clips: None,
+            format: forebay_image::Format::Auto,
             rank: crate::Rank::default(),
             shuffle: Shuffle::GLOBAL,
             scale: (0.08, 1.0),
@@ -287,7 +290,7 @@ fn decode_extra(codec: ExtraCodec, src: &[u8], out: &mut [u8]) -> Option<()> {
 pub struct ImageStats {
     pub images: std::sync::atomic::AtomicU64,
     pub png: std::sync::atomic::AtomicU64,
-    pub fbl: std::sync::atomic::AtomicU64,
+    pub zing: std::sync::atomic::AtomicU64,
     pub jpeg: std::sync::atomic::AtomicU64,
     pub bytes: std::sync::atomic::AtomicU64,
     pub decode_ns: std::sync::atomic::AtomicU64,
@@ -384,6 +387,7 @@ struct Aug {
     dct: bool,
     seed: u64,
     cpu_resize: bool,
+    format: forebay_image::Format,
 }
 
 /// splitmix64 stream keyed by (seed, position): the item's augmentation draws.
@@ -410,7 +414,7 @@ fn decode_one(
     aug: Aug,
 ) -> Option<CropDesc> {
     let mut rng = Rng::new(aug.seed, position);
-    if forebay_image::is_lossless(jpeg) {
+    if forebay_image::is_lossless(jpeg, aug.format) {
         return decode_png(b, jpeg, position, fixed, aug);
     }
     let hd = dec.header(jpeg).ok()?;
@@ -471,7 +475,7 @@ fn decode_one(
     })
 }
 
-/// PNG or FBL (lossless sources such as optical-flow frames): decoded whole into the staging region; the
+/// PNG or Zing (lossless sources such as optical-flow frames): decoded whole into the staging region; the
 /// crop (a given box or a random resized crop) is applied by the GPU kernel (which samples the edge
 /// for boxes past the image). No region decode or DCT scaling exists for PNG.
 fn decode_png(
@@ -484,7 +488,7 @@ fn decode_png(
     thread_local! {
         static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
     }
-    let (w, h) = forebay_image::lossless_size(png).ok()?;
+    let (w, h) = forebay_image::lossless_size(png, aug.format).ok()?;
     let bytes = (w * h * 3) as usize;
     let off = b.used.fetch_add(bytes, Relaxed);
     if off + bytes > b.staging.len() {
@@ -499,7 +503,7 @@ fn decode_png(
     // SAFETY: [off, off + bytes) was reserved for this image alone and lies inside the staging region.
     let out = unsafe { std::slice::from_raw_parts_mut(b.staging.as_ptr().add(off), bytes) };
     SCRATCH
-        .with(|s| forebay_image::lossless_decode_rgb(png, out, &mut s.borrow_mut()))
+        .with(|s| forebay_image::lossless_decode_rgb(png, aug.format, out, &mut s.borrow_mut()))
         .ok()?;
     let mut rng = Rng::new(aug.seed, position);
     let (r, flip) = match fixed {
@@ -609,10 +613,10 @@ fn decode_worker(
         if let Some(j) = &job.jpeg {
             stats.images.fetch_add(1, Relaxed);
             stats.bytes.fetch_add(j.len() as u64, Relaxed);
-            if forebay_image::is_png(j) {
+            if aug.format == forebay_image::Format::Zing {
+                stats.zing.fetch_add(1, Relaxed);
+            } else if forebay_image::is_png(j) {
                 stats.png.fetch_add(1, Relaxed);
-            } else if forebay_image::is_fbl(j) {
-                stats.fbl.fetch_add(1, Relaxed);
             } else {
                 stats.jpeg.fetch_add(1, Relaxed);
             }
@@ -652,10 +656,10 @@ fn decode_worker(
             }
         } else {
             let d = job.jpeg.as_ref().and_then(|j| {
-                let name = if forebay_image::is_png(j) {
+                let name = if aug.format == forebay_image::Format::Zing {
+                    c"image.decode.zing"
+                } else if forebay_image::is_png(j) {
                     c"image.decode.png"
-                } else if forebay_image::is_fbl(j) {
-                    c"image.decode.fbl"
                 } else {
                     c"image.decode.jpeg"
                 };
@@ -900,6 +904,7 @@ impl ImageLane {
             dct: cfg.dct_scaling,
             seed: cfg.seed,
             cpu_resize: cpu,
+            format: cfg.format,
         };
         let stats = Arc::new(ImageStats::default());
         for _ in 0..cfg.threads.max(1) {
@@ -1168,7 +1173,7 @@ impl ImageLane {
         vec![
             ("images", s.images.load(Relaxed)),
             ("png", s.png.load(Relaxed)),
-            ("fbl", s.fbl.load(Relaxed)),
+            ("zing", s.zing.load(Relaxed)),
             ("jpeg", s.jpeg.load(Relaxed)),
             ("bytes", s.bytes.load(Relaxed)),
             ("extra_bytes", s.extra_bytes.load(Relaxed)),

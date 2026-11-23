@@ -256,7 +256,7 @@ def _explain_image(pipe, st) -> Report:
     r.summary += [
         f"delivered: {st['samples']} {unit} in {wall:.1f} s = {st['samples'] / wall:.1f}/s; the training loop "
         f"waited {100 * waited / wall:.0f}% of the time for batches",
-        f"decode: {c.get('images', 0)} images ({c.get('png', 0)} PNG, {c.get('fbl', 0)} FBL, "
+        f"decode: {c.get('images', 0)} images ({c.get('png', 0)} PNG, {c.get('zing', 0)} Zing, "
         f"{c.get('jpeg', 0)} JPEG), "
         f"{c.get('bytes', 0) / n / 1e6:.2f} MB each; {threads} decode threads {100 * min(busy, 1):.0f}% busy",
     ]
@@ -278,15 +278,15 @@ def _explain_image(pipe, st) -> Report:
             "ffmpeg -c:v libx265 -pix_fmt yuv444p -x265-params crf=10:keyint=8 and ingest_lance",
             kind="cost"))
     if c.get("png", 0) > 0.5 * n and loader_bound and busy > 0.6:
-        # Measured on MPI-Sintel final (1024x436, Ryzen 5 3600): PNG 2.93x of raw at 243 decodes/s per
-        # thread, FBL 3.18x at 542/s; 12 threads 1,995 vs 3,777/s; flow pairs load-only 469 -> 616/s.
+        # Measured on MPI-Sintel (1024x436, Ryzen 5 3600, 12 threads, final / clean pass): PNG 2.93x /
+        # 2.20x of raw at 2,016 / 1,805 decodes/s; Zing level 1 2.83x / 2.34x at 4,003 / 4,413 (exact).
         r.findings.append(Finding(
-            "Store the frames as FBL: exact, a little smaller than PNG, ~2x faster to decode",
+            "Store the frames as Zing: exact like PNG, about the same size, ~2x faster to decode",
             f"the training loop waits and the decode threads are {100 * min(busy, 1):.0f}% busy decoding PNG. "
-            "FBL (forebay lossless: PNG's up filter over the whole image + zstd) is bit-exact like PNG, "
-            "~8% smaller on MPI-Sintel, and decodes ~2.2x faster per thread",
-            "re-encode each PNG with forebay._forebay.png_to_fbl(png_bytes) (or encode_fbl(rgb, w, h)) when "
-            "writing the dataset; forebay detects the format per row",
+            "Zing (a lossless codec built on zstd) is bit-exact and on MPI-Sintel decodes 2.0-2.4x faster "
+            "than PNG at -3% to +6% the size",
+            "re-encode each frame with forebay.encode_zing(rgb) (or forebay._forebay.png_to_zing(png_bytes)) "
+            "when writing the dataset, then .image(..., format=\"zing\")",
             gain=1.3))
     if loader_bound and busy > 0.8:
         r.findings.append(Finding(

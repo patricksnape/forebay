@@ -390,7 +390,7 @@ def forebay_raw(uri: str, batch: int = 6, shape=(436, 1024), crop=(368, 768), sc
 
 
 def forebay_png(uri: str, batch: int = 6, crop=(368, 768), scale=(-0.2, 0.6), augment: bool = True,
-                threads: int = 10, staging_mb: int = 96):
+                threads: int = 10, staging_mb: int = 96, format: str = "auto"):
     """Exact storage (convert_flow_png): every frame once as its original PNG, flow as byte-shuffled
     zstd (shared by Sintel's clean/final pairs); pairs are 2-frame clips through the image lane
     (PNG decode in the decode threads, flow decoded alongside), RAFT's augmentation on the GPU."""
@@ -401,7 +401,7 @@ def forebay_png(uri: str, batch: int = 6, crop=(368, 768), scale=(-0.2, 0.6), au
 
     u = json.load(open(os.path.join(uri, "units.json")))
     pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=batch))
-            .image(size=(436, 1024), dct_scaling=False, staging_mb=staging_mb,
+            .image(size=(436, 1024), dct_scaling=False, staging_mb=staging_mb, format=format,
                    clips={"frames": 2, "units": u["units"], "extra_rows": u["extra_rows"],
                           "extra": {"blob": "flow", "dtype": "float32", "shape": (436, 1024, 2),
                                     "codec": "shuffle-zstd"}})
