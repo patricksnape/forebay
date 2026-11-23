@@ -213,8 +213,8 @@ pub struct LaneStats {
     pub unsupported: AtomicU64,
     pub media_reads: AtomicU64,
     pub media_bytes: AtomicU64,
-    /// Packets fed to NVDEC, output frames, distinct frames, frames decoded before a run's first
-    /// kept frame (what keyframe-aligned starts save on the first run of a clip).
+    /// Packets fed to NVDEC, output frames, distinct frames, and fed frames before a run's first
+    /// kept frame (lead-in; on a clip's first run it is what keyframe-aligned starts save).
     pub packets_fed: AtomicU64,
     /// Non-reference pictures skipped (not output, nothing depends on them).
     pub packets_dropped: AtomicU64,
@@ -591,7 +591,8 @@ impl Session {
                 dec.feed(&v.param_sets, None)
                     .map_err(|e| format!("decode: {e}"))?;
                 let mut tmp = Vec::new();
-                let mut fed = 0u64;
+                let (mut fed, mut lead) = (0u64, 0u64);
+                let first_group = std::ptr::eq(g, groups.iter().min_by_key(|g| g.keep[0]).unwrap());
                 for &(pi, off) in &g.video {
                     let pkt = &mut buf[off as usize..off as usize + v.packets.size[pi] as usize];
                     let pts = Some(v.packets.pts[pi]);
@@ -612,6 +613,7 @@ impl Session {
                         continue;
                     }
                     fed += 1;
+                    lead += (v.packets.pts[pi] < g.keep[0]) as u64;
                     match nls {
                         0 => dec.feed(pkt, pts).map_err(|e| format!("decode: {e}"))?,
                         n => {
@@ -623,6 +625,10 @@ impl Session {
                     }
                 }
                 stats.packets_fed.fetch_add(fed, Relaxed);
+                stats.lead_in.fetch_add(lead, Relaxed);
+                if first_group {
+                    stats.lead_in_first.fetch_add(lead, Relaxed);
+                }
                 dec.finish().map_err(|e| format!("decode: {e}"))?;
                 while let Some(fr) = dec.next_frame() {
                     match fr.pts {
@@ -1238,18 +1244,7 @@ impl VideoLane {
                             let groups = plan_frames(&ix, &ct.times)
                                 .map_err(|e| debug(format_args!("plan row {row}: {e}")))
                                 .ok()?;
-                            // What the decode costs beyond the output frames.
-                            let lead = |g: &FrameGroup| {
-                                g.video
-                                    .iter()
-                                    .filter(|&&(pi, _)| v.packets.pts[pi] < g.keep[0])
-                                    .count() as u64
-                            };
-                            let lead_in: u64 = groups.iter().map(lead).sum();
-                            let first = groups.iter().min_by_key(|g| g.keep[0]).map_or(0, lead);
                             let distinct: u64 = groups.iter().map(|g| g.keep.len() as u64).sum();
-                            stats.lead_in.fetch_add(lead_in, Relaxed);
-                            stats.lead_in_first.fetch_add(first, Relaxed);
                             stats.frames_distinct.fetch_add(distinct, Relaxed);
                             stats.frames_out.fetch_add(frames as u64, Relaxed);
                             stats.gop_us.fetch_add((ct.gop * 1e6) as u64, Relaxed);

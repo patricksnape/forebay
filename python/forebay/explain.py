@@ -12,6 +12,11 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+#: Fixed per-picture NVDEC cost, in equivalent pixels: decode time per frame ~ PICTURE_PX + pixels.
+#: Fitted on an RTX 2060 SUPER (K400 at 684^2 vs 407^2 mean pixels: 1.84x per frame); a per-machine
+#: calibration replaces it later.
+PICTURE_PX = 0.19e6
+
 
 @dataclass
 class Finding:
@@ -83,11 +88,12 @@ def _explain_video(pipe, st) -> Report:
     ]
     decode_busy = c["decode_ns"] / 1e9 / (sessions * wall)
     packets_per_frame = c["packets_fed"] / max(c["frames_distinct"], 1)
+    fed = max(c["packets_fed"], 1)
     gop = c["gop_us"] / 1e6 / n
     clip = c["clip_us"] / 1e6 / n
     r.summary += [
         f"decode: {sessions} NVDEC session(s) {100 * min(decode_busy, 1):.0f}% busy; {packets_per_frame:.1f} frames "
-        f"decoded per output frame ({100 * c['lead_in'] / max(c['packets_fed'], 1):.0f}% of decoding is lead-in "
+        f"decoded per output frame ({100 * c['lead_in'] / fed:.0f}% of decoding is lead-in "
         f"from a keyframe to the first wanted frame; {c.get('packets_dropped', 0) / n:.0f} unneeded non-reference "
         "frames per clip skipped)",
         f"data: mean GOP {gop:.2f} s, clips span {clip:.2f} s; source frames "
@@ -106,9 +112,13 @@ def _explain_video(pipe, st) -> Report:
     out_px = vd.size[0] * vd.size[1]
     src_px = c["src_pixels"] / n
     long_gop = gop > max(1.0, 1.5 * clip)
-    oversized = src_px > 4 * out_px
+    side = max(256, 32 * round(1.43 * min(vd.size) / 32))  # 320 for 224 outputs (crop / scale jitter room)
+    short_src = math.sqrt(src_px * 3 / 4)  # mean short side, assuming ~4:3
+    new_px = src_px * (side / short_src) ** 2 if short_src > 0 else src_px
+    oversized = short_src > 1.25 * side
     gop_s = max(0.5, round(clip / 2, 1))
-    side = 2 * min(vd.size) if min(vd.size) >= 160 else 320
+    lead_first = c["lead_in_first"] / fed
+    engine_bound = decode_busy > 0.8 and (c.get("nvdec_call_ns", 0) + c.get("frame_output_ns", 0)) > 0.6 * c["decode_ns"]
     flags = (f" --gop {gop_s}" if long_gop else "") + (f" --short-side {side}" if oversized else "")
     uri = plan.source.uri.rstrip("/")
     ingest = f"python -m forebay.tools.ingest_lance {uri}.lance {uri}{flags}"
@@ -129,8 +139,12 @@ def _explain_video(pipe, st) -> Report:
             why.append(f"{_mb(c['index_download_bytes'])} of whole S3 objects were downloaded only to index them")
         if facts["remote"]:
             why.append(f"{facts['objects']} small objects on S3: one GET per clip per object, no coalescing")
-        share = c["index_build_ns"] / 1e9 / 4 / wall  # 4 builder processes
-        gain = 1 / max(1 - min(share, 0.9), 0.1) if loader_bound else 1.0
+        cores = c["index_build_ns"] / 1e9 / wall  # ffprobe processes busy, on average
+        if cores > 0.05:
+            why.append(f"indexing kept ~{cores:.1f} CPU cores busy"
+                       + (" (off the critical path: NVDEC is the binding resource)" if engine_bound else ""))
+        share = min(c["index_build_ns"] / 1e9 / 4 / wall, 0.5)  # 4 builder processes
+        gain = 1 / (1 - share) if loader_bound and not engine_bound else 1.0
         if c["index_download_bytes"]:
             gain = max(gain, (c["index_download_bytes"] + c["media_bytes"]) / max(c["media_bytes"], 1))
         f.append(Finding(
@@ -154,7 +168,6 @@ def _explain_video(pipe, st) -> Report:
         r.summary.append(f"decoder engine: {100 * engine_share:.0f}% of session time waits on NVDEC (it is the "
                          "binding resource: decode fewer or smaller frames)")
     # --- Keyframe alignment.
-    lead_first = c["lead_in_first"] / max(c["packets_fed"], 1)
     if vd.align == "random" and lead_first > 0.15:
         starts = max(1.0, 10.0 / max(gop, 1e-3))
         f.append(Finding(
@@ -163,7 +176,7 @@ def _explain_video(pipe, st) -> Report:
             f"{gop:.2f} s); aligned starts decode none of it. Trade-off: starts fall on the GOP grid "
             f"(~{starts:.0f} start points per 10 s of video)",
             '.video(..., align="keyframe")',
-            gain=1 / max(1 - lead_first * 0.7, 0.2) if loader_bound else 1.0))
+            gain=1 / max(1 - lead_first, 0.2) if loader_bound else 1.0))
     # --- GOP structure.
     if long_gop:
         f.append(Finding(
@@ -172,16 +185,18 @@ def _explain_video(pipe, st) -> Report:
             f"starts get few start points; a {gop_s} s GOP costs ~30% more bytes (K400 at 320p, CRF 20: +33%)",
             f"re-encode while ingesting: {ingest}" if facts["source"] == "folder" else
             f"re-encode the sources and re-ingest: python -m forebay.tools.ingest_lance NEW.lance <sources> --gop {gop_s}",
-            gain=1.2 if loader_bound else 1.0, kind="speed" if loader_bound else "quality"))
+            gain=1 / max(1 - lead_first * (1 - gop_s / gop), 0.2) if loader_bound and vd.align == "random" else 1.0,
+            kind="speed" if loader_bound and vd.align == "random" else "quality"))
     # --- Source resolution.
     if oversized:
         f.append(Finding(
             f"Store a downscaled copy (sources are {src_px / out_px:.0f}x the output pixels)",
-            "NVDEC decodes every frame at full size before the resize; decode time and bytes scale with "
-            "source pixels",
+            f"NVDEC decodes every frame at full size (mean short side ~{short_src:.0f} px) before the resize; "
+            f"decode time per frame ~ a fixed cost + pixels, so short side {side} decodes "
+            f"{(PICTURE_PX + src_px) / (PICTURE_PX + new_px):.1f}x faster (and reads fewer bytes)",
             f"downscale while ingesting: {ingest}" if facts["source"] == "folder" else
             f"re-ingest downscaled: python -m forebay.tools.ingest_lance NEW.lance <sources> --short-side {side}",
-            gain=min(4.0, src_px / (4 * out_px)) if loader_bound else 1.0))
+            gain=(PICTURE_PX + src_px) / (PICTURE_PX + new_px) if loader_bound else 1.0))
     # --- Data issues.
     if c["unsupported"]:
         f.append(Finding(
