@@ -4,6 +4,27 @@ use std::time::Instant;
 fn filt(kind: &str, img: &[u8], w: usize, h: usize) -> Vec<u8> {
     let s = w * 3;
     let mut o = vec![0u8; img.len()];
+    if kind == "upg" || kind == "zpng" {
+        let mut g = img.to_vec();
+        for p in g.chunks_exact_mut(3) {
+            p[0] = p[0].wrapping_sub(p[1]);
+            p[2] = p[2].wrapping_sub(p[1]);
+        }
+        if kind == "upg" {
+            return filt("up", &g, w, h);
+        }
+        let px = w * h;
+        for c in 0..3 {
+            for y in 0..h {
+                for x in 0..w {
+                    let v = g[(y * w + x) * 3 + c];
+                    let l = if x > 0 { g[(y * w + x - 1) * 3 + c] } else { 0 };
+                    o[c * px + y * w + x] = v.wrapping_sub(l);
+                }
+            }
+        }
+        return o;
+    }
     if kind == "pup" {
         let px = w * h;
         for c in 0..3 {
@@ -53,6 +74,29 @@ fn unfilt(kind: &str, o: &mut [u8], w: usize, h: usize) {
     let s = w * 3;
     match kind {
         "none" => {}
+        "upg" => {
+            unfilt("up", o, w, h);
+            for p in o.chunks_exact_mut(3) {
+                p[0] = p[0].wrapping_add(p[1]);
+                p[2] = p[2].wrapping_add(p[1]);
+            }
+        }
+        "zpng" => {
+            // planar rows: prefix sum per row (serial), then interleave + add green back
+            for r in o.chunks_exact_mut(w) {
+                for x in 1..w {
+                    r[x] = r[x].wrapping_add(r[x - 1]);
+                }
+            }
+            let px = w * h;
+            let pl = o.to_vec();
+            for i in 0..px {
+                let g = pl[px + i];
+                o[3 * i] = pl[i].wrapping_add(g);
+                o[3 * i + 1] = g;
+                o[3 * i + 2] = pl[2 * px + i].wrapping_add(g);
+            }
+        }
         "pup" => {
             for y in 1..3 * h {
                 let (prev, cur) = o.split_at_mut(y * w);
