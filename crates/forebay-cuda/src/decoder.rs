@@ -160,6 +160,9 @@ struct Inner {
     /// a new sequence that fits is reconfigured in place instead of rebuilding the decoder.
     coded: (u32, u32),
     max: (u32, u32, u32),
+    /// Output (target) size the decoder was created with: its post-processing output surfaces are
+    /// allocated at this size, so a reconfigure must not target anything larger.
+    created_target: (u32, u32),
     codec: i32,
     /// The live decoder outputs planar YUV444 surfaces (else NV12).
     c444: bool,
@@ -219,6 +222,7 @@ impl Decoder {
             surface_height: 0,
             coded: (0, 0),
             max: (0, 0, 0),
+            created_target: (0, 0),
             codec: -1,
             c444: false,
             kernel_444: match cfg.output {
@@ -444,27 +448,21 @@ impl Inner {
             }
             self.unmap_until(0)?;
             let (mw, mh, ms) = self.max;
+            // The target must also fit the output surfaces allocated at creation: reconfiguring to a
+            // larger target left the driver's ConvertNV12BLtoNV12 (inside cuvidMapVideoFrame)
+            // writing past them (compute-sanitizer: out-of-bounds global writes), which surfaced as
+            // intermittent CUDA_ERROR_ILLEGAL_ADDRESS and segfaults on mixed-aspect K400 clips.
             if fmt.codec.0 as i32 == self.codec
                 && c444 == self.c444
                 && coded.0 <= mw
                 && coded.1 <= mh
                 && surfaces <= ms
+                && w <= self.created_target.0
+                && h <= self.created_target.1
             {
                 // Same codec, fits the decoder's limits: reconfigure in place (cheap) instead of
                 // destroying and creating a decoder (tens of ms) whenever clips change resolution.
-                // SAFETY: zero is a valid bit pattern for this plain C struct.
-                let mut rc: sys::CUVIDRECONFIGUREDECODERINFO = unsafe { std::mem::zeroed() };
-                rc.ulWidth = coded.0;
-                rc.ulHeight = coded.1;
-                rc.ulTargetWidth = w;
-                rc.ulTargetHeight = h;
-                rc.ulNumDecodeSurfaces = ms;
-                rc.display_area.left = da.left as _;
-                rc.display_area.top = da.top as _;
-                rc.display_area.right = da.right as _;
-                rc.display_area.bottom = da.bottom as _;
-                // SAFETY: decoder is live; `rc` is fully initialised.
-                let r = unsafe { (self.api.reconfigure_decoder)(self.decoder, &mut rc) };
+                let r = self.reconfigure_to(coded, (w, h), ms, &da);
                 if r == sys::CUresult::CUDA_SUCCESS {
                     self.stats.reconfigures += 1;
                     self.coded = coded;
@@ -507,8 +505,12 @@ impl Inner {
         ci.display_area.top = da.top as _;
         ci.display_area.right = da.right as _;
         ci.display_area.bottom = da.bottom as _;
-        ci.ulTargetWidth = w as _;
-        ci.ulTargetHeight = h as _;
+        // Output surfaces at the largest target the decoder may be reconfigured to (they are sized
+        // at creation), then reconfigure down to this sequence: later sequences up to the limits
+        // reconfigure in place (cheap) instead of rebuilding (tens of ms) whenever the size grows.
+        let (tw, th) = (mw.max(w), mh.max(h));
+        ci.ulTargetWidth = tw as _;
+        ci.ulTargetHeight = th as _;
         ci.ulNumOutputSurfaces = OUTPUT_SURFACES as _;
         ci.vidLock = self.lock;
         // SAFETY: `ci` is fully initialised; the context is current on this thread (bound in parse()).
@@ -516,12 +518,54 @@ impl Inner {
         if r != sys::CUresult::CUDA_SUCCESS {
             return Err(format!("cuvidCreateDecoder failed: {}", r.0));
         }
+        self.created_target = (tw, th);
+        if (tw, th) != (w, h) {
+            let r = self.reconfigure_to(coded, (w, h), ms, &da);
+            if r != sys::CUresult::CUDA_SUCCESS {
+                // Fall back to a decoder whose surfaces are exactly this size.
+                // SAFETY: decoder is live and owned by us.
+                unsafe { (self.api.destroy_decoder)(self.decoder) };
+                self.decoder = std::ptr::null_mut();
+                ci.ulTargetWidth = w as _;
+                ci.ulTargetHeight = h as _;
+                // SAFETY: as above.
+                let r = unsafe { (self.api.create_decoder)(&mut self.decoder, &mut ci) };
+                if r != sys::CUresult::CUDA_SUCCESS {
+                    return Err(format!("cuvidCreateDecoder failed: {}", r.0));
+                }
+                self.created_target = (w, h);
+            }
+        }
         self.coded = coded;
         self.max = (mw, mh, ms);
         self.codec = fmt.codec.0 as i32;
         self.c444 = c444;
         self.set_size(w, h, fmt);
         Ok(ms)
+    }
+
+    /// cuvidReconfigureDecoder to `coded` size, output `target` (must fit `created_target`).
+    fn reconfigure_to(
+        &mut self,
+        coded: (u32, u32),
+        target: (u32, u32),
+        surfaces: u32,
+        da: &sys::CUVIDEOFORMAT__bindgen_ty_2,
+    ) -> sys::CUresult {
+        debug_assert!(target.0 <= self.created_target.0 && target.1 <= self.created_target.1);
+        // SAFETY: zero is a valid bit pattern for this plain C struct.
+        let mut rc: sys::CUVIDRECONFIGUREDECODERINFO = unsafe { std::mem::zeroed() };
+        rc.ulWidth = coded.0;
+        rc.ulHeight = coded.1;
+        rc.ulTargetWidth = target.0;
+        rc.ulTargetHeight = target.1;
+        rc.ulNumDecodeSurfaces = surfaces;
+        rc.display_area.left = da.left as _;
+        rc.display_area.top = da.top as _;
+        rc.display_area.right = da.right as _;
+        rc.display_area.bottom = da.bottom as _;
+        // SAFETY: the decoder is live; `rc` is fully initialised.
+        unsafe { (self.api.reconfigure_decoder)(self.decoder, &mut rc) }
     }
 
     /// Unmap the oldest mapped surfaces (after their conversion finished) until at most `keep` stay
