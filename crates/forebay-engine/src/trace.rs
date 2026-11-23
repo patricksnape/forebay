@@ -1,0 +1,239 @@
+//! Tracing spans for the engine's stages, two backends:
+//! - NVTX ranges (domain "forebay") when Nsight Systems is attached: `nsys profile -t cuda,nvtx
+//!   --sample=process-tree python train.py` shows decode / extra / copy / NVDEC spans beside CUDA calls
+//!   and CPU samples;
+//! - a built-in recorder, on between [`start`] and [`dump`] (Python: `with forebay.trace(path):`):
+//!   spans are kept in memory (up to the given cap) and [`dump`] writes Chrome trace JSON, which
+//!   ui.perfetto.dev and chrome://tracing open.
+//!
+//! Timestamps are CLOCK_MONOTONIC (Python's time.monotonic_ns), so spans from Python join the same
+//! timeline via [`record`]. With neither backend active a span is one relaxed load.
+use std::ffi::CStr;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed};
+
+struct Event {
+    name: &'static str,
+    tid: u32,
+    t0: u64,
+    t1: u64,
+    arg: Option<(&'static str, u64)>,
+}
+
+static STATE: AtomicU8 = AtomicU8::new(0); // 0 = unknown, else 1 | NVTX(2) | RECORD(4)
+const NVTX: u8 = 2;
+const RECORD: u8 = 4;
+static EVENTS: Mutex<Vec<Event>> = Mutex::new(Vec::new());
+static THREADS: Mutex<Vec<(u32, String)>> = Mutex::new(Vec::new());
+static DROPPED: AtomicUsize = AtomicUsize::new(0);
+
+fn state() -> u8 {
+    let s = STATE.load(Relaxed);
+    if s != 0 {
+        return s;
+    }
+    let mut s = 1;
+    if forebay_cuda::nvtx::enabled() {
+        s |= NVTX;
+    }
+    STATE.store(s, Relaxed);
+    s
+}
+
+/// Start recording spans in memory (at most `max_events`; later ones are counted and dropped),
+/// discarding any not yet dumped.
+pub fn start(max_events: usize) {
+    let s = state();
+    MAX.store(max_events, Relaxed);
+    EVENTS.lock().unwrap().clear();
+    DROPPED.store(0, Relaxed);
+    STATE.fetch_or(RECORD | s, Relaxed);
+}
+
+/// Stop recording (spans so far are kept for [`dump`]).
+pub fn stop() {
+    STATE.fetch_and(!RECORD, Relaxed);
+}
+
+/// Whether any backend is active.
+pub fn active() -> bool {
+    state() & (NVTX | RECORD) != 0
+}
+
+/// Now on CLOCK_MONOTONIC, ns.
+pub fn now_ns() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: clock_gettime writes the timespec it is given.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+fn tid() -> u32 {
+    thread_local! {
+        static TID: u32 = {
+            // SAFETY: gettid has no preconditions.
+            let t = unsafe { libc::gettid() } as u32;
+            let name = std::thread::current().name().unwrap_or("thread").to_string();
+            THREADS.lock().unwrap().push((t, name));
+            t
+        };
+    }
+    TID.with(|t| *t)
+}
+
+static MAX: AtomicUsize = AtomicUsize::new(0);
+
+fn push_event(e: Event) {
+    let mut ev = EVENTS.lock().unwrap();
+    if ev.len() < MAX.load(Relaxed) {
+        ev.push(e);
+    } else {
+        DROPPED.fetch_add(1, Relaxed);
+    }
+}
+
+/// A span: open from [`span`] until dropped (on the thread that opened it).
+#[must_use = "a span ends when dropped"]
+pub struct Span {
+    name: &'static CStr,
+    t0: u64,
+    st: u8,
+    arg: Option<(&'static str, u64)>,
+}
+
+/// Open a span named `name` (a stage: "decode.fbl", "extra", "h2d", ...).
+#[inline]
+pub fn span(name: &'static CStr) -> Span {
+    let st = state();
+    if st & NVTX != 0 {
+        forebay_cuda::nvtx::push(name);
+    }
+    Span {
+        name,
+        t0: if st & RECORD != 0 { now_ns() } else { 0 },
+        st,
+        arg: None,
+    }
+}
+
+impl Span {
+    /// Attach one numeric argument (bytes, row, ...) shown with the span in the recorder's trace.
+    pub fn arg(mut self, key: &'static str, v: u64) -> Self {
+        self.arg = Some((key, v));
+        self
+    }
+}
+
+impl Drop for Span {
+    fn drop(&mut self) {
+        if self.st & NVTX != 0 {
+            forebay_cuda::nvtx::pop();
+        }
+        if self.st & RECORD != 0 {
+            push_event(Event {
+                name: self.name.to_str().unwrap_or("?"),
+                tid: tid(),
+                t0: self.t0,
+                t1: now_ns(),
+                arg: self.arg,
+            });
+        }
+    }
+}
+
+/// Record a finished span from outside the engine (Python's consumer wait, ...) on this thread.
+pub fn record(name: &str, t0_ns: u64, t1_ns: u64) {
+    if state() & RECORD == 0 {
+        return;
+    }
+    // Names from Python are few and fixed: intern them for the process.
+    static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let name = {
+        let mut n = NAMES.lock().unwrap();
+        match n.iter().find(|s| **s == name) {
+            Some(s) => *s,
+            None => {
+                let s: &'static str = Box::leak(name.to_string().into_boxed_str());
+                n.push(s);
+                s
+            }
+        }
+    };
+    push_event(Event {
+        name,
+        tid: tid(),
+        t0: t0_ns,
+        t1: t1_ns,
+        arg: None,
+    });
+}
+
+/// Stop recording, write the recorded spans as Chrome trace JSON to `path` and clear them; returns
+/// the span count and the number dropped over the cap.
+pub fn dump(path: &std::path::Path) -> std::io::Result<(usize, usize)> {
+    stop();
+    use std::io::Write;
+    let ev = std::mem::take(&mut *EVENTS.lock().unwrap());
+    let threads = THREADS.lock().unwrap().clone();
+    let pid = std::process::id();
+    let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
+    write!(f, "{{\"displayTimeUnit\":\"ms\",\"traceEvents\":[")?;
+    let mut first = true;
+    let mut sep = |f: &mut std::io::BufWriter<std::fs::File>| -> std::io::Result<()> {
+        if !first {
+            f.write_all(b",\n")?;
+        }
+        first = false;
+        Ok(())
+    };
+    for (t, name) in &threads {
+        sep(&mut f)?;
+        let name = name.replace(['"', '\\'], "_");
+        write!(
+            f,
+            "{{\"ph\":\"M\",\"name\":\"thread_name\",\"pid\":{pid},\"tid\":{t},\"args\":{{\"name\":\"{name}\"}}}}"
+        )?;
+    }
+    for e in &ev {
+        sep(&mut f)?;
+        write!(
+            f,
+            "{{\"ph\":\"X\",\"name\":\"{}\",\"pid\":{pid},\"tid\":{},\"ts\":{:.3},\"dur\":{:.3}",
+            e.name.replace(['"', '\\'], "_"),
+            e.tid,
+            e.t0 as f64 / 1e3,
+            e.t1.saturating_sub(e.t0) as f64 / 1e3
+        )?;
+        match e.arg {
+            Some((k, v)) => write!(f, ",\"args\":{{\"{k}\":{v}}}}}")?,
+            None => write!(f, "}}")?,
+        }
+    }
+    writeln!(f, "]}}")?;
+    f.flush()?;
+    Ok((ev.len(), DROPPED.swap(0, Relaxed)))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn records_and_dumps() {
+        super::start(1000);
+        {
+            let _s = super::span(c"test.outer").arg("bytes", 7);
+            let _t = super::span(c"test.inner");
+        }
+        let t = super::now_ns();
+        super::record("py.wait", t, t + 1000);
+        let p = std::env::temp_dir().join(format!("forebay-trace-{}.json", std::process::id()));
+        assert!(super::dump(&p).unwrap().0 >= 3);
+        assert!(!super::active() || super::state() & super::RECORD == 0);
+        let s = std::fs::read_to_string(&p).unwrap();
+        std::fs::remove_file(&p).ok();
+        assert!(s.contains("\"test.outer\"") && s.contains("\"bytes\":7") && s.contains("py.wait"));
+        assert!(s.starts_with("{\"displayTimeUnit\""));
+    }
+}

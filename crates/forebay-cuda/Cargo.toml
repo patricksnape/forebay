@@ -22,6 +22,9 @@ forebay-index = { path = "../forebay-index" }
 forebay-core = { path = "../forebay-core" }
 libc = "0.2"
 
+[build-dependencies]
+cc = "1"
+
 [dev-dependencies]
 forebay-image = { path = "../forebay-image" }
 forebay-plan = { path = "../forebay-plan" }

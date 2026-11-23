@@ -20,6 +20,8 @@ pub enum Error {
     Unsupported(&'static str),
     #[error("png: {0}")]
     Png(String),
+    #[error("fbl: {0}")]
+    Fbl(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -377,4 +379,142 @@ pub fn png_decode_rgb(data: &[u8], out: &mut [u8], scratch: &mut Vec<u8>) -> Res
         }
     }
     Ok((w as u32, h as u32))
+}
+
+/// forebay lossless frame (FBL): exact 8-bit RGB that decodes ~2x faster than PNG at the same size or
+/// smaller. Each byte minus the byte one row above (PNG's "up" filter over the whole image), then one
+/// zstd frame. zstd's entropy decode is the cost; undoing the filter is a vector add per row.
+///
+/// Measured on Sintel final frames (1024x436, Ryzen 5 3600): PNG 2.93x at 243 decodes/s/thread,
+/// FBL (zstd 19) 3.18x at 542/s; 12 threads 1,995/s vs 3,777/s. Filters predicting from the left
+/// (sub, gradient, MED/LOCO-I) compress up to 9% better but their undo is serial along the row and
+/// costs as much as the entropy decode; a planar layout compresses worse.
+///
+/// Layout: b"FBL1", filter u8 (1 = up), channels u8 (3), 2 reserved bytes, width u32 LE, height u32 LE,
+/// then the zstd frame of width * height * 3 filtered bytes.
+pub const FBL_MAGIC: &[u8; 4] = b"FBL1";
+const FBL_HEADER: usize = 16;
+
+/// Whether `b` is an FBL frame.
+pub fn is_fbl(b: &[u8]) -> bool {
+    b.len() >= FBL_HEADER && b.starts_with(FBL_MAGIC)
+}
+
+/// Size of an FBL frame (from its header).
+pub fn fbl_size(b: &[u8]) -> Result<(u32, u32)> {
+    if !is_fbl(b) {
+        return Err(Error::Fbl("not an FBL frame".into()));
+    }
+    if b[4] != 1 || b[5] != 3 {
+        return Err(Error::Fbl(format!(
+            "unsupported filter {} / channels {}",
+            b[4], b[5]
+        )));
+    }
+    let w = u32::from_le_bytes(b[8..12].try_into().unwrap());
+    let h = u32::from_le_bytes(b[12..16].try_into().unwrap());
+    Ok((w, h))
+}
+
+/// Encode packed 8-bit RGB (`width * height * 3` bytes) as FBL at zstd `level` (19 recommended: the
+/// encode is one-off and decode speed barely depends on the level).
+pub fn fbl_encode_rgb(rgb: &[u8], width: u32, height: u32, level: i32) -> Result<Vec<u8>> {
+    let s = width as usize * 3;
+    if rgb.len() != s * height as usize {
+        return Err(Error::Fbl(format!(
+            "{} bytes for {width}x{height} RGB",
+            rgb.len()
+        )));
+    }
+    let mut f = rgb.to_vec();
+    for y in (1..height as usize).rev() {
+        let (prev, cur) = f.split_at_mut(y * s);
+        for (c, p) in cur[..s].iter_mut().zip(&prev[(y - 1) * s..]) {
+            *c = c.wrapping_sub(*p);
+        }
+    }
+    // The rows above are still unfiltered when each row is processed (bottom-up), as required.
+    let z = zstd::bulk::compress(&f, level).map_err(|e| Error::Fbl(e.to_string()))?;
+    let mut out = Vec::with_capacity(FBL_HEADER + z.len());
+    out.extend_from_slice(FBL_MAGIC);
+    out.extend_from_slice(&[1, 3, 0, 0]);
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&height.to_le_bytes());
+    out.extend_from_slice(&z);
+    Ok(out)
+}
+
+/// Decode an FBL frame to packed 8-bit RGB into `out` (at least width * height * 3 bytes; exact).
+pub fn fbl_decode_rgb(b: &[u8], out: &mut [u8]) -> Result<(u32, u32)> {
+    thread_local! {
+        static DZ: std::cell::RefCell<Option<zstd::bulk::Decompressor<'static>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let (w, h) = fbl_size(b)?;
+    let s = w as usize * 3;
+    let n = s * h as usize;
+    if out.len() < n {
+        return Err(Error::Fbl(format!("output {} < {n} bytes", out.len())));
+    }
+    let out = &mut out[..n];
+    let got = DZ.with(|d| {
+        let mut d = d.borrow_mut();
+        if d.is_none() {
+            *d = Some(zstd::bulk::Decompressor::new().map_err(|e| Error::Fbl(e.to_string()))?);
+        }
+        d.as_mut()
+            .unwrap()
+            .decompress_to_buffer(&b[FBL_HEADER..], out)
+            .map_err(|e| Error::Fbl(e.to_string()))
+    })?;
+    if got != n {
+        return Err(Error::Fbl(format!("{got} bytes decoded, {n} expected")));
+    }
+    for y in 1..h as usize {
+        let (prev, cur) = out.split_at_mut(y * s);
+        for (c, p) in cur[..s].iter_mut().zip(&prev[(y - 1) * s..]) {
+            *c = c.wrapping_add(*p);
+        }
+    }
+    Ok((w, h))
+}
+
+/// Whether `b` is a lossless frame forebay decodes whole on the CPU (PNG or FBL).
+pub fn is_lossless(b: &[u8]) -> bool {
+    is_png(b) || is_fbl(b)
+}
+
+/// Size of a PNG or FBL frame.
+pub fn lossless_size(b: &[u8]) -> Result<(u32, u32)> {
+    if is_fbl(b) { fbl_size(b) } else { png_size(b) }
+}
+
+/// Decode a PNG or FBL frame to packed 8-bit RGB (see [`png_decode_rgb`], [`fbl_decode_rgb`]).
+pub fn lossless_decode_rgb(b: &[u8], out: &mut [u8], scratch: &mut Vec<u8>) -> Result<(u32, u32)> {
+    if is_fbl(b) {
+        fbl_decode_rgb(b, out)
+    } else {
+        png_decode_rgb(b, out, scratch)
+    }
+}
+
+#[cfg(test)]
+mod fbl_tests {
+    #[test]
+    fn roundtrip_exact() {
+        let (w, h) = (37u32, 23u32);
+        let rgb: Vec<u8> = (0..w * h * 3)
+            .map(|i| (i.wrapping_mul(2654435761) >> 13) as u8)
+            .collect();
+        let e = super::fbl_encode_rgb(&rgb, w, h, 3).unwrap();
+        assert!(super::is_fbl(&e) && super::is_lossless(&e) && !super::is_png(&e));
+        assert_eq!(super::lossless_size(&e).unwrap(), (w, h));
+        let mut out = vec![0; rgb.len()];
+        assert_eq!(
+            super::lossless_decode_rgb(&e, &mut out, &mut Vec::new()).unwrap(),
+            (w, h)
+        );
+        assert_eq!(out, rgb);
+        assert!(super::fbl_decode_rgb(&e[..e.len() - 4], &mut out).is_err());
+    }
 }

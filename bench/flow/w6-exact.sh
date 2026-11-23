@@ -18,8 +18,10 @@ for rep in 1 2; do
   warm $S/lance-png
   run W6-fb-png-aug flow.forebay_png "{\"uri\":\"$S/lance-png\"}"
   run W6-fb-png-loadonly flow.forebay_png "{\"uri\":\"$S/lance-png\",\"augment\":false}"
-  warm $S/lance-raw
-  run W6-fb-raw-aug flow.forebay_raw "{\"uri\":\"$S/lance-raw\",\"batched\":true}"
+  if [ -d $S/lance-raw ]; then  # 13 GB raw tensors (not kept by default: convert_flow.py rebuilds it)
+    warm $S/lance-raw
+    run W6-fb-raw-aug flow.forebay_raw "{\"uri\":\"$S/lance-raw\",\"batched\":true}"
+  fi
 done
 ../pause-downloads.sh cont >/dev/null
 echo DONE

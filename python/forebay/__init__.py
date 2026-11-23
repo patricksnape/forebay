@@ -13,12 +13,14 @@ batch's ready event (no host synchronisation).
 
 from __future__ import annotations
 
+import contextlib
+
 from dataclasses import dataclass, field, replace
 
 from forebay import _forebay
 from forebay._forebay import __version__
 
-__all__ = ["__version__", "Dataset", "Pack", "Plan", "Pipeline", "Segments", "UnitTable", "build_pack",
+__all__ = ["__version__", "trace", "Dataset", "Pack", "Plan", "Pipeline", "Segments", "UnitTable", "build_pack",
            "data_parallel"]
 
 
@@ -331,9 +333,22 @@ class Pipeline:
         st = {"steps": 0, "samples": 0, "waits": [], "lanes": lanes, "t0": time.perf_counter()}
         st["last"] = st["t0"]
         self._state["stats"] = st
+        import os
+
+        nsys = bool(os.environ.get("NVTX_INJECTION64_PATH"))  # set by Nsight Systems itself
+        rec = _forebay.trace_record
         while True:
             t = time.perf_counter()
-            item = next(gen)
+            if _TRACING[0] or nsys:
+                w0 = time.monotonic_ns()
+                if st["steps"]:
+                    rec("python.step", st["step_ns"], w0)  # the consumer's time between batches
+                with _nvtx_range("forebay.wait"):
+                    item = next(gen)
+                st["step_ns"] = time.monotonic_ns()
+                rec("python.wait", w0, st["step_ns"])
+            else:
+                item = next(gen)
             now = time.perf_counter()
             st["waits"].append(now - t)
             st["waits"] = st["waits"][-10000:]
@@ -481,3 +496,46 @@ class Pipeline:
             self._state["step"] = step + 1
             self._state["position"] = end_position
             yield step, batch
+
+
+
+_TRACING = [False]
+
+
+@contextlib.contextmanager
+def trace(path, max_events: int = 2_000_000):
+    """Record what the pipelines do inside the block and write it to `path` as Chrome trace JSON
+    (open in ui.perfetto.dev): per-item decode / extra spans on the decode threads, the lanes' waits
+    and uploads, and on the consumer's thread `python.wait` (blocked on the loader) vs `python.step`
+    (your training step between batches).
+
+        with forebay.trace("run.json"):
+            for step, batch in pipe: ...
+
+    Under Nsight Systems the same spans are NVTX ranges (domain "forebay") without this."""
+    _forebay.trace_start(max_events)
+    _TRACING[0] = True
+    try:
+        yield
+    finally:
+        _TRACING[0] = False
+        _, dropped = _forebay.trace_dump(str(path))
+        if dropped:
+            import warnings
+
+            warnings.warn(f"forebay.trace: {dropped} spans over max_events={max_events} were dropped",
+                          stacklevel=3)
+
+
+def _nvtx_range(name):
+    """An NVTX range under nsys (via torch, when installed), else a no-op context."""
+    import os
+
+    if os.environ.get("NVTX_INJECTION64_PATH"):
+        try:
+            import torch
+
+            return torch.cuda.nvtx.range(name)
+        except ImportError:
+            pass
+    return contextlib.nullcontext()

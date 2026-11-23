@@ -878,7 +878,10 @@ fn session_thread(
             Ok(f) => f,
             Err(_) => return,
         };
-        let ok = f.item.is_some() && s.run(&mut f);
+        let ok = f.item.is_some() && {
+            let _s = crate::trace::span(c"video.nvdec.clip").arg("step", f.batch.step);
+            s.run(&mut f)
+        };
         if !complete(f, ok, audio, &s.stats, &done) {
             return;
         }
@@ -1017,7 +1020,10 @@ fn cpu_run(w: &mut crate::video_cpu::CpuWorker, f: &mut Fetched, stats: &LaneSta
         }
         stats.packets_fed.fetch_add(fed, Relaxed);
         stats.packets_dropped.fetch_add(dropped, Relaxed);
-        let n = w.decode(v.codec, runs, &targets, (h, wd), f.crop)?;
+        let n = {
+            let _s = crate::trace::span(c"video.cpu.clip").arg("frames", frames as u64);
+            w.decode(v.codec, runs, &targets, (h, wd), f.crop)?
+        };
         if n != frames as usize {
             return Err(format!("CPU decode produced {n} of {frames} frames"));
         }
@@ -1786,6 +1792,7 @@ impl VideoLane {
     pub fn next_batch(&mut self) -> Result<VideoBatch> {
         self.ctx.bind_to_thread()?;
         let t_wait = std::time::Instant::now();
+        let wait = crate::trace::span(c"video.wait");
         let b = loop {
             self.retire_audio();
             if let Some(b) = self.pending.remove(&self.next) {
@@ -1801,6 +1808,7 @@ impl VideoLane {
                 }
             }
         };
+        drop(wait);
         self.stats
             .wait_ns
             .fetch_add(t_wait.elapsed().as_nanos() as u64, Relaxed);

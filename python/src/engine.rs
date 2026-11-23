@@ -691,7 +691,85 @@ fn build_pack(py: Python<'_>, root: &str, out: &str, shuffle_seed: Option<u64>) 
         .map_err(err)
 }
 
+/// Encode packed 8-bit RGB (`width * height * 3` bytes, row-major) as an FBL lossless frame (see
+/// forebay_image::fbl_encode_rgb): exact, about PNG's size, ~2x faster to decode.
+#[pyfunction]
+#[pyo3(signature = (rgb, width, height, level=19))]
+fn encode_fbl<'py>(
+    py: Python<'py>,
+    rgb: &[u8],
+    width: u32,
+    height: u32,
+    level: i32,
+) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+    let v = py
+        .detach(|| forebay_image::fbl_encode_rgb(rgb, width, height, level))
+        .map_err(err)?;
+    Ok(pyo3::types::PyBytes::new(py, &v))
+}
+
+/// Re-encode a PNG (any colour type forebay reads) as FBL; returns the FBL bytes.
+#[pyfunction]
+#[pyo3(signature = (png, level=19))]
+fn png_to_fbl<'py>(
+    py: Python<'py>,
+    png: &[u8],
+    level: i32,
+) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+    let v = py
+        .detach(|| {
+            let (w, h) = forebay_image::png_size(png)?;
+            let mut rgb = vec![0; (w * h * 3) as usize];
+            forebay_image::png_decode_rgb(png, &mut rgb, &mut Vec::new())?;
+            forebay_image::fbl_encode_rgb(&rgb, w, h, level)
+        })
+        .map_err(err)?;
+    Ok(pyo3::types::PyBytes::new(py, &v))
+}
+
+/// Decode a PNG or FBL frame to (height, width, packed RGB bytes) on the CPU (for checks and tools).
+#[pyfunction]
+fn decode_lossless<'py>(
+    py: Python<'py>,
+    data: &[u8],
+) -> PyResult<(u32, u32, Bound<'py, pyo3::types::PyBytes>)> {
+    let (w, h, v) = py
+        .detach(|| {
+            let (w, h) = forebay_image::lossless_size(data)?;
+            let mut rgb = vec![0; (w * h * 3) as usize];
+            forebay_image::lossless_decode_rgb(data, &mut rgb, &mut Vec::new())?;
+            Ok::<_, forebay_image::Error>((w, h, rgb))
+        })
+        .map_err(err)?;
+    Ok((h, w, pyo3::types::PyBytes::new(py, &v)))
+}
+
+/// Start recording engine spans in memory (forebay.trace's context manager calls this).
+#[pyfunction]
+fn trace_start(max_events: usize) {
+    forebay_engine::trace::start(max_events)
+}
+
+/// Stop recording and write the spans as Chrome trace JSON to `path`; returns (spans, dropped).
+#[pyfunction]
+fn trace_dump(py: Python<'_>, path: std::path::PathBuf) -> PyResult<(usize, usize)> {
+    py.detach(|| forebay_engine::trace::dump(&path))
+        .map_err(err)
+}
+
+/// Record a finished span (CLOCK_MONOTONIC ns: time.monotonic_ns()) on the calling thread.
+#[pyfunction]
+fn trace_record(name: &str, t0_ns: u64, t1_ns: u64) {
+    forebay_engine::trace::record(name, t0_ns, t1_ns)
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(trace_dump, m)?)?;
+    m.add_function(wrap_pyfunction!(trace_start, m)?)?;
+    m.add_function(wrap_pyfunction!(trace_record, m)?)?;
+    m.add_function(wrap_pyfunction!(encode_fbl, m)?)?;
+    m.add_function(wrap_pyfunction!(png_to_fbl, m)?)?;
+    m.add_function(wrap_pyfunction!(decode_lossless, m)?)?;
     m.add_class::<GpuTensor>()?;
     m.add_class::<ImageLane>()?;
     m.add_class::<VideoLane>()?;

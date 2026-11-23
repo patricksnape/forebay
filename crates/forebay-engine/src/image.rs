@@ -241,17 +241,43 @@ fn decode_extra(codec: ExtraCodec, src: &[u8], out: &mut [u8]) -> Option<()> {
     match codec {
         ExtraCodec::Raw => (src.len() == out.len()).then(|| out.copy_from_slice(src)),
         ExtraCodec::ShuffleZstd { elem } => {
-            let d = zstd::bulk::decompress(src, out.len()).ok()?;
-            if d.len() != out.len() || !out.len().is_multiple_of(elem) {
+            thread_local! {
+                static Z: std::cell::RefCell<(Option<zstd::bulk::Decompressor<'static>>, Vec<u8>)> =
+                    const { std::cell::RefCell::new((None, Vec::new())) };
+            }
+            if elem == 0 || !out.len().is_multiple_of(elem) {
                 return None;
             }
-            let n = out.len() / elem;
-            for k in 0..elem {
-                for (i, &v) in d[k * n..(k + 1) * n].iter().enumerate() {
-                    out[i * elem + k] = v;
+            Z.with(|z| {
+                let (dz, d) = &mut *z.borrow_mut();
+                if dz.is_none() {
+                    *dz = Some(zstd::bulk::Decompressor::new().ok()?);
                 }
-            }
-            Some(())
+                // Into reused scratch (a fresh 4 MB allocation per item costs page faults), then one
+                // sequential pass over the output: the staging region is cold, and the per-byte-plane
+                // strided scatter this replaces (elem passes over it) cost ~2.5x the zstd decode.
+                d.resize(out.len(), 0);
+                let got = dz.as_mut()?.decompress_to_buffer(src, &mut d[..]).ok()?;
+                if got != out.len() {
+                    return None;
+                }
+                let n = out.len() / elem;
+                if elem == 4 {
+                    let (p0, r) = d.split_at(n);
+                    let (p1, r) = r.split_at(n);
+                    let (p2, p3) = r.split_at(n);
+                    for (i, o) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                        o.copy_from_slice(&[p0[i], p1[i], p2[i], p3[i]]);
+                    }
+                } else {
+                    for (i, o) in out.chunks_exact_mut(elem).enumerate() {
+                        for (k, v) in o.iter_mut().enumerate() {
+                            *v = d[k * n + i];
+                        }
+                    }
+                }
+                Some(())
+            })
         }
     }
 }
@@ -261,6 +287,7 @@ fn decode_extra(codec: ExtraCodec, src: &[u8], out: &mut [u8]) -> Option<()> {
 pub struct ImageStats {
     pub images: std::sync::atomic::AtomicU64,
     pub png: std::sync::atomic::AtomicU64,
+    pub fbl: std::sync::atomic::AtomicU64,
     pub jpeg: std::sync::atomic::AtomicU64,
     pub bytes: std::sync::atomic::AtomicU64,
     pub decode_ns: std::sync::atomic::AtomicU64,
@@ -383,7 +410,7 @@ fn decode_one(
     aug: Aug,
 ) -> Option<CropDesc> {
     let mut rng = Rng::new(aug.seed, position);
-    if forebay_image::is_png(jpeg) {
+    if forebay_image::is_lossless(jpeg) {
         return decode_png(b, jpeg, position, fixed, aug);
     }
     let hd = dec.header(jpeg).ok()?;
@@ -444,7 +471,7 @@ fn decode_one(
     })
 }
 
-/// PNG (lossless sources such as optical-flow frames): decoded whole into the staging region; the
+/// PNG or FBL (lossless sources such as optical-flow frames): decoded whole into the staging region; the
 /// crop (a given box or a random resized crop) is applied by the GPU kernel (which samples the edge
 /// for boxes past the image). No region decode or DCT scaling exists for PNG.
 fn decode_png(
@@ -457,7 +484,7 @@ fn decode_png(
     thread_local! {
         static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
     }
-    let (w, h) = forebay_image::png_size(png).ok()?;
+    let (w, h) = forebay_image::lossless_size(png).ok()?;
     let bytes = (w * h * 3) as usize;
     let off = b.used.fetch_add(bytes, Relaxed);
     if off + bytes > b.staging.len() {
@@ -472,7 +499,7 @@ fn decode_png(
     // SAFETY: [off, off + bytes) was reserved for this image alone and lies inside the staging region.
     let out = unsafe { std::slice::from_raw_parts_mut(b.staging.as_ptr().add(off), bytes) };
     SCRATCH
-        .with(|s| forebay_image::png_decode_rgb(png, out, &mut s.borrow_mut()))
+        .with(|s| forebay_image::lossless_decode_rgb(png, out, &mut s.borrow_mut()))
         .ok()?;
     let mut rng = Rng::new(aug.seed, position);
     let (r, flip) = match fixed {
@@ -578,11 +605,14 @@ fn decode_worker(
         };
         let b = &job.batch;
         let t0 = std::time::Instant::now();
+        let _item = crate::trace::span(c"image.item").arg("step", b.step);
         if let Some(j) = &job.jpeg {
             stats.images.fetch_add(1, Relaxed);
             stats.bytes.fetch_add(j.len() as u64, Relaxed);
             if forebay_image::is_png(j) {
                 stats.png.fetch_add(1, Relaxed);
+            } else if forebay_image::is_fbl(j) {
+                stats.fbl.fetch_add(1, Relaxed);
             } else {
                 stats.jpeg.fetch_add(1, Relaxed);
             }
@@ -596,6 +626,7 @@ fn decode_worker(
                 // SAFETY: [off, off + bytes) reserved for this clip's extra alone, inside the region.
                 let out =
                     unsafe { std::slice::from_raw_parts_mut(b.staging.as_ptr().add(off), x.bytes) };
+                let _s = crate::trace::span(c"image.extra").arg("bytes", buf.len() as u64);
                 if decode_extra(x.codec, buf, out).is_some() {
                     b.extra_offs.lock().unwrap()[*clip] = Some(off);
                 }
@@ -620,10 +651,17 @@ fn decode_worker(
                 };
             }
         } else {
-            let d = job
-                .jpeg
-                .as_ref()
-                .and_then(|j| decode_one(&mut dec, b, j, job.position, job.crop, aug));
+            let d = job.jpeg.as_ref().and_then(|j| {
+                let name = if forebay_image::is_png(j) {
+                    c"image.decode.png"
+                } else if forebay_image::is_fbl(j) {
+                    c"image.decode.fbl"
+                } else {
+                    c"image.decode.jpeg"
+                };
+                let _s = crate::trace::span(name).arg("bytes", j.len() as u64);
+                decode_one(&mut dec, b, j, job.position, job.crop, aug)
+            });
             match d {
                 Some(d) => b.descs.lock().unwrap()[job.slot] = d,
                 None => {
@@ -1130,6 +1168,7 @@ impl ImageLane {
         vec![
             ("images", s.images.load(Relaxed)),
             ("png", s.png.load(Relaxed)),
+            ("fbl", s.fbl.load(Relaxed)),
             ("jpeg", s.jpeg.load(Relaxed)),
             ("bytes", s.bytes.load(Relaxed)),
             ("extra_bytes", s.extra_bytes.load(Relaxed)),
@@ -1170,6 +1209,7 @@ impl ImageLane {
     /// waited for (consumers wait on the tensor's ready event).
     pub fn next_batch(&mut self) -> Result<ImageBatch> {
         self.ctx.bind_to_thread()?;
+        let wait = crate::trace::span(c"image.wait");
         let b = loop {
             self.retire();
             if let Some(b) = self.pending.remove(&self.next) {
@@ -1185,6 +1225,8 @@ impl ImageLane {
                 }
             }
         };
+        drop(wait);
+        let _up = crate::trace::span(c"image.upload").arg("step", b.step);
         let (h, w) = (self.cfg.size.0 as i32, self.cfg.size.1 as i32);
         let mut out = self.pool.get(&self.stream)?;
         if self.cfg.resize == Resize::Cpu {
@@ -1347,5 +1389,29 @@ impl Drop for ImageLane {
                 .unwrap(),
         );
         rt.shutdown_background();
+    }
+}
+
+#[cfg(test)]
+mod extra_tests {
+    use super::{ExtraCodec, decode_extra};
+
+    #[test]
+    fn shuffle_zstd_roundtrip() {
+        for elem in [1usize, 2, 4, 8] {
+            let raw: Vec<u8> = (0..elem * 1000).map(|i| (i * 7 + i / 13) as u8).collect();
+            let n = raw.len() / elem;
+            let mut sh = vec![0u8; raw.len()];
+            for i in 0..n {
+                for k in 0..elem {
+                    sh[k * n + i] = raw[i * elem + k];
+                }
+            }
+            let z = zstd::bulk::compress(&sh, 3).unwrap();
+            let mut out = vec![0u8; raw.len()];
+            decode_extra(ExtraCodec::ShuffleZstd { elem }, &z, &mut out).unwrap();
+            assert_eq!(out, raw, "elem {elem}");
+            assert!(decode_extra(ExtraCodec::ShuffleZstd { elem }, &z, &mut out[..elem]).is_none());
+        }
     }
 }

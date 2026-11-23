@@ -1,7 +1,9 @@
 """MPI-Sintel training -> exact forebay dataset: every frame once (original PNG bytes, scene order),
 and its flow to the next frame as a byte-shuffled zstd float32 blob (empty on a scene's last frame).
 
-    python -m loadbench.convert_flow_png SINTEL_ROOT OUT_URI [--level 3]
+    python -m loadbench.convert_flow_png SINTEL_ROOT OUT_URI [--level 3] [--frames png|fbl]
+
+--frames fbl stores each frame as forebay's FBL lossless format instead (exact, ~2x faster decode).
 
 Pairs are 2-frame clips over consecutive rows (units.json: [first row, 2, box]); see loaders/flow.py
 forebay_png. Then: forebay-manifest OUT --out OUT/_forebay --blob image --blob flow --column label
@@ -34,6 +36,18 @@ def main():
     root, out = sys.argv[1:3]
     level = int(sys.argv[sys.argv.index("--level") + 1]) if "--level" in sys.argv else 3
     cz = zs.ZstdCompressor(level)
+    frames = sys.argv[sys.argv.index("--frames") + 1] if "--frames" in sys.argv else "png"
+    if frames == "fbl":
+        from concurrent.futures import ThreadPoolExecutor
+
+        from forebay._forebay import png_to_fbl
+        pool = ThreadPoolExecutor(os.cpu_count())
+
+        def frame_bytes(paths):
+            return list(pool.map(lambda p: png_to_fbl(open(p, "rb").read()), paths))
+    else:
+        def frame_bytes(paths):
+            return [open(p, "rb").read() for p in paths]
     rows, units, extra_rows = [], [], []
     scenes = []
     clean_row = {}  # (scene, frame index) -> row holding that pair's flow (clean pass)
@@ -62,7 +76,7 @@ def main():
             yield pa.record_batch([
                 pa.array(range(s, s + len(ch)), pa.int64()), pa.array([r[0] for r in ch]),
                 pa.array([r[2] for r in ch], pa.int64()),
-                blob_array([open(r[0], "rb").read() for r in ch]),
+                blob_array(frame_bytes([r[0] for r in ch])),
                 blob_array([cz.compress(shuffle(read_flo(r[1]))) if r[1] else b"" for r in ch])], schema=sch)
 
     lance.write_dataset(pa.RecordBatchReader.from_batches(sch, batches()), out, schema=sch, mode="overwrite")

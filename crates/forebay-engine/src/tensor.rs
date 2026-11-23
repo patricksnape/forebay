@@ -509,6 +509,7 @@ impl TensorLane {
 
     pub fn next_batch(&mut self) -> Result<TensorBatch> {
         self.ctx.bind_to_thread()?;
+        let wait = crate::trace::span(c"tensor.wait");
         let (p, ready) = loop {
             if let Some(x) = self.pending.remove(&self.next) {
                 break x;
@@ -523,6 +524,7 @@ impl TensorLane {
                 }
             }
         };
+        drop(wait);
         let step = self.next;
         self.next += 1;
         let ready = Arc::new(ready);

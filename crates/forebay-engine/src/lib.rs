@@ -7,6 +7,7 @@ pub mod device;
 pub mod image;
 pub mod pack;
 pub mod tensor;
+pub mod trace;
 pub mod video;
 mod video_cpu;
 mod video_source;

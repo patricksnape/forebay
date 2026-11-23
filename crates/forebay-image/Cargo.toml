@@ -12,7 +12,9 @@ turbojpeg-sys = { version = "1", default-features = false, features = ["pkg-conf
 thiserror = "2"
 zune-png = "0.5"
 zune-core = "0.5"
+zstd = "0.13"
 
 [dev-dependencies]
 fast_image_resize = "6"
 libc = "0.2"
+lz4_flex = "0.13"

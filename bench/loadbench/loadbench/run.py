@@ -1,6 +1,7 @@
 """Run one loader configuration and append the result as a JSON line.
 
     python -m loadbench.run <module>.<loader> --cfg '{...}' [--batches N] [--warmup N] [--step-ms X]
+        [--trace run.json]
 """
 from __future__ import annotations
 
@@ -34,6 +35,7 @@ def main():
     ap.add_argument("--warmup", type=int, default=20)
     ap.add_argument("--step-ms", type=float, default=0.0)
     ap.add_argument("--tag", default="")
+    ap.add_argument("--trace", help="write a forebay trace (Chrome trace JSON, ui.perfetto.dev) here")
     ap.add_argument("--evict", nargs="*", default=[],
                     help="files/dirs to drop from the page cache first (cold local disk)")
     ap.add_argument("--out", default=os.environ.get(
@@ -45,7 +47,14 @@ def main():
     cfg = json.loads(a.cfg)
     for root in a.evict:
         evict(root)
-    res = consume(lambda: make(**cfg), warmup=a.warmup, batches=a.batches, step_ms=a.step_ms)
+    import contextlib
+    if a.trace:
+        import forebay
+        tracing = forebay.trace(a.trace)
+    else:
+        tracing = contextlib.nullcontext()
+    with tracing:
+        res = consume(lambda: make(**cfg), warmup=a.warmup, batches=a.batches, step_ms=a.step_ms)
     rec = {"loader": a.loader, "cfg": cfg, "tag": a.tag, "time": time.strftime("%Y-%m-%dT%H:%M:%S"),
            "python": sys.version.split()[0], "host": platform.node(), **res}
     if hasattr(module, "after"):
