@@ -88,7 +88,8 @@ def _explain_video(pipe, st) -> Report:
     r.summary += [
         f"decode: {sessions} NVDEC session(s) {100 * min(decode_busy, 1):.0f}% busy; {packets_per_frame:.1f} frames "
         f"decoded per output frame ({100 * c['lead_in'] / max(c['packets_fed'], 1):.0f}% of decoding is lead-in "
-        "from a keyframe to the first wanted frame)",
+        f"from a keyframe to the first wanted frame; {c.get('packets_dropped', 0) / n:.0f} unneeded non-reference "
+        "frames per clip skipped)",
         f"data: mean GOP {gop:.2f} s, clips span {clip:.2f} s; source frames "
         f"{math.sqrt(c['src_pixels'] / n):.0f}^2 px (mean), output {vd.size[0]}x{vd.size[1]}",
         f"reads: {c['media_reads'] / n:.1f} ranged reads and {_mb(c['media_bytes'] / n)} per clip "
@@ -102,6 +103,15 @@ def _explain_video(pipe, st) -> Report:
         r.summary.append("verdict: loader-bound: the training loop is waiting for data")
 
     f = r.findings
+    out_px = vd.size[0] * vd.size[1]
+    src_px = c["src_pixels"] / n
+    long_gop = gop > max(1.0, 1.5 * clip)
+    oversized = src_px > 4 * out_px
+    gop_s = max(0.5, round(clip / 2, 1))
+    side = 2 * min(vd.size) if min(vd.size) >= 160 else 320
+    flags = (f" --gop {gop_s}" if long_gop else "") + (f" --short-side {side}" if oversized else "")
+    uri = plan.source.uri.rstrip("/")
+    ingest = f"python -m forebay.tools.ingest_lance {uri}.lance {uri}{flags}"
     # --- Indexing on the fly (folder sources).
     if c["index_built"] or facts["source"] == "folder":
         built = c["index_built"]
@@ -126,20 +136,23 @@ def _explain_video(pipe, st) -> Report:
         f.append(Finding(
             "Ingest the folder once into a Lance dataset (indexes built once, travel with the data)",
             "; ".join(why) or "indexes are rebuilt per machine",
-            "python -m forebay.tools.ingest_lance OUT.lance <files...> && "
-            "forebay-manifest OUT.lance --out OUT.lance/_forebay --blob media --blob media_index "
-            "--column duration_s --column width --column height --column label; then "
-            "fb.Dataset('OUT.lance') (local or s3://)",
+            f"{ingest}  (builds the manifest too), then fb.Dataset('{uri}.lance'); upload the directory "
+            "for S3",
             gain=gain, kind="speed" if gain > 1.05 else "cost"))
-    # --- Sessions: latency-bound per clip.
-    if loader_bound and decode_busy > 0.8 and vd.sessions < 6:
+    # --- Sessions vs. the NVDEC engine. Session time splits into waiting on the engine (decode calls
+    # blocking on surfaces, mapping frames as they finish) and host-side work (parsing, feeding,
+    # flushing); more sessions only overlap the host-side part.
+    engine_share = (c.get("nvdec_call_ns", 0) + c.get("frame_output_ns", 0)) / max(c["decode_ns"], 1)
+    if loader_bound and decode_busy > 0.8 and engine_share < 0.6 and vd.sessions < 8:
+        more = min(8, vd.sessions * 2)
         f.append(Finding(
-            f"Use more NVDEC sessions (sessions={min(6, vd.sessions * 2)})",
-            f"the {vd.sessions} session(s) per GPU are {100 * min(decode_busy, 1):.0f}% busy; one session "
-            "spends most of each clip waiting on flush and copies, so more sessions overlap on one engine "
-            "(2060 SUPER, K400: 1 -> 2 -> 4 sessions = 18 -> 56 -> 65 clips/s)",
-            f".video(..., sessions={min(6, vd.sessions * 2)})",
-            gain=min(2.0, 1 + 0.6 * (min(6, vd.sessions * 2) - vd.sessions) / vd.sessions)))
+            f"Use more NVDEC sessions (sessions={more})",
+            f"the {vd.sessions} session(s) per GPU are {100 * min(decode_busy, 1):.0f}% busy but only "
+            f"{100 * engine_share:.0f}% of that is waiting on the decoder engine; more sessions overlap the rest",
+            f".video(..., sessions={more})", gain=min(2.0, 1 / max(engine_share, 0.5))))
+    elif loader_bound and decode_busy > 0.8:
+        r.summary.append(f"decoder engine: {100 * engine_share:.0f}% of session time waits on NVDEC (it is the "
+                         "binding resource: decode fewer or smaller frames)")
     # --- Keyframe alignment.
     lead_first = c["lead_in_first"] / max(c["packets_fed"], 1)
     if vd.align == "random" and lead_first > 0.15:
@@ -152,23 +165,22 @@ def _explain_video(pipe, st) -> Report:
             '.video(..., align="keyframe")',
             gain=1 / max(1 - lead_first * 0.7, 0.2) if loader_bound else 1.0))
     # --- GOP structure.
-    if gop > max(1.0, 1.5 * clip):
+    if long_gop:
         f.append(Finding(
             f"Re-encode with short GOPs (mean GOP is {gop:.1f} s, clips span {clip:.1f} s)",
             "long GOPs cap random access: random starts decode up to a whole GOP of lead-in, keyframe-aligned "
-            f"starts get few start points; a {max(0.5, round(clip / 2, 1))} s GOP costs ~5-15% more bytes",
-            f"ffmpeg -i in.mp4 -c:v libx264 -g <{max(0.5, round(clip / 2, 1))} s x fps> -bf 0 -c:a copy out.mp4 "
-            "(then ingest)", gain=1.2 if loader_bound else 1.0, kind="speed" if loader_bound else "quality"))
+            f"starts get few start points; a {gop_s} s GOP costs ~30% more bytes (K400 at 320p, CRF 20: +33%)",
+            f"re-encode while ingesting: {ingest}" if facts["source"] == "folder" else
+            f"re-encode the sources and re-ingest: python -m forebay.tools.ingest_lance NEW.lance <sources> --gop {gop_s}",
+            gain=1.2 if loader_bound else 1.0, kind="speed" if loader_bound else "quality"))
     # --- Source resolution.
-    out_px = vd.size[0] * vd.size[1]
-    src_px = c["src_pixels"] / n
-    if src_px > 4 * out_px:
-        side = 2 * min(vd.size)
+    if oversized:
         f.append(Finding(
             f"Store a downscaled copy (sources are {src_px / out_px:.0f}x the output pixels)",
             "NVDEC decodes every frame at full size before the resize; decode time and bytes scale with "
             "source pixels",
-            f"ffmpeg -i in.mp4 -vf scale=-2:{side} -c:v libx264 -g <fps> out.mp4 (then ingest)",
+            f"downscale while ingesting: {ingest}" if facts["source"] == "folder" else
+            f"re-ingest downscaled: python -m forebay.tools.ingest_lance NEW.lance <sources> --short-side {side}",
             gain=min(4.0, src_px / (4 * out_px)) if loader_bound else 1.0))
     # --- Data issues.
     if c["unsupported"]:

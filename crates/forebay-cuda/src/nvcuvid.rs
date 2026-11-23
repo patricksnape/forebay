@@ -32,6 +32,10 @@ pub struct Api {
         unsafe extern "C" fn(*mut sys::CUvideoctxlock, sys::CUcontext) -> sys::CUresult,
     pub ctx_lock_destroy: unsafe extern "C" fn(sys::CUvideoctxlock) -> sys::CUresult,
     pub get_decoder_caps: unsafe extern "C" fn(*mut sys::CUVIDDECODECAPS) -> sys::CUresult,
+    pub reconfigure_decoder: unsafe extern "C" fn(
+        sys::CUvideodecoder,
+        *mut sys::CUVIDRECONFIGUREDECODERINFO,
+    ) -> sys::CUresult,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -83,6 +87,7 @@ fn load() -> Result<Api, LoadError> {
         ctx_lock_create: sym!("cuvidCtxLockCreate"),
         ctx_lock_destroy: sym!("cuvidCtxLockDestroy"),
         get_decoder_caps: sym!("cuvidGetDecoderCaps"),
+        reconfigure_decoder: sym!("cuvidReconfigureDecoder"),
         _lib: lib,
     })
 }

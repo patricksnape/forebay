@@ -131,10 +131,19 @@ pub struct DecoderStats {
     pub pictures_decoded: u64,
     pub frames_output: u64,
     pub bytes_in: u64,
+    /// Sequence changes handled by reconfiguring the decoder in place / by rebuilding it.
     pub reconfigures: u64,
+    pub rebuilds: u64,
     /// Frames decoded but not output because they fell outside the keep window.
     pub frames_skipped: u64,
+    /// Time inside cuvidDecodePicture (blocks while every decode surface is in use) and in frame
+    /// output (map, convert, wait for the copy, unmap), nanoseconds.
+    pub decode_call_ns: u64,
+    pub output_ns: u64,
 }
+
+/// Output surfaces per decoder (mapped frames in flight + 1).
+const OUTPUT_SURFACES: usize = 4;
 
 /// Mutable state shared with the parser callbacks (lives in a `Box` so its address is stable).
 struct Inner {
@@ -147,6 +156,11 @@ struct Inner {
     width: u32,
     height: u32,
     surface_height: u32,
+    /// The live decoder's coded size, its creation limits (coded size, decode surfaces) and codec:
+    /// a new sequence that fits is reconfigured in place instead of rebuilding the decoder.
+    coded: (u32, u32),
+    max: (u32, u32, u32),
+    codec: i32,
     out_w: u32,
     out_h: u32,
     /// Only frames with pts in this window are mapped and output (pre-roll is decoded, not copied).
@@ -155,6 +169,9 @@ struct Inner {
     kernel: Option<CudaFunction>,
     out: VecDeque<Frame>,
     pool: Vec<CudaSlice<u8>>,
+    /// Mapped output surfaces whose conversion is in flight: unmapped once their event completes
+    /// (no stream synchronisation per frame; at most OUTPUT_SURFACES - 1 stay mapped).
+    mapped: VecDeque<(sys::CUdeviceptr, cudarc::driver::CudaEvent)>,
     error: Option<String>,
     stats: DecoderStats,
 }
@@ -194,6 +211,9 @@ impl Decoder {
             width: 0,
             height: 0,
             surface_height: 0,
+            coded: (0, 0),
+            max: (0, 0, 0),
+            codec: -1,
             out_w: 0,
             out_h: 0,
             keep: None,
@@ -204,6 +224,7 @@ impl Decoder {
             },
             out: VecDeque::new(),
             pool: Vec::new(),
+            mapped: VecDeque::new(),
             error: None,
             stats: DecoderStats::default(),
         });
@@ -254,6 +275,11 @@ impl Decoder {
         // `self.inner`, which we hold exclusively via `&mut self`.
         let r = unsafe { (self.api.parse_video_data)(self.parser, &mut pkt) };
         self.inner.stats.bytes_in += data.len() as u64;
+        if flags & sys::CUvideopacketflags::CUVID_PKT_ENDOFSTREAM.0 as u64 != 0
+            && let Err(e) = self.inner.unmap_until(0)
+        {
+            self.inner.error.get_or_insert(e);
+        }
         if let Some(e) = self.inner.error.take() {
             return Err(DecodeError::Callback(e));
         }
@@ -290,6 +316,7 @@ impl Decoder {
 impl Drop for Decoder {
     fn drop(&mut self) {
         let _ = self.inner.ctx.bind_to_thread();
+        let _ = self.inner.unmap_until(0);
         // SAFETY: handles were created by us and are destroyed exactly once, parser first.
         unsafe {
             (self.api.destroy_video_parser)(self.parser);
@@ -329,8 +356,10 @@ unsafe extern "C" fn on_decode(user: *mut c_void, pic: *mut sys::CUVIDPICPARAMS)
         st.error = Some("picture before sequence header".into());
         return 0;
     }
+    let t = std::time::Instant::now();
     // SAFETY: decoder is live; `pic` is valid for the duration of the callback.
     let r = unsafe { (st.api.decode_picture)(st.decoder, pic) };
+    st.stats.decode_call_ns += t.elapsed().as_nanos() as u64;
     if r != sys::CUresult::CUDA_SUCCESS {
         st.error = Some(format!("cuvidDecodePicture failed: {}", r.0));
         return 0;
@@ -345,8 +374,11 @@ unsafe extern "C" fn on_display(user: *mut c_void, disp: *mut sys::CUVIDPARSERDI
     if disp.is_null() {
         return 1; // end of stream marker
     }
+    let t = std::time::Instant::now();
     // SAFETY: non-null display info is valid for the duration of the callback.
-    match st.output(unsafe { &*disp }) {
+    let r = st.output(unsafe { &*disp });
+    st.stats.output_ns += t.elapsed().as_nanos() as u64;
+    match r {
         Ok(()) => 1,
         Err(e) => {
             st.error = Some(e);
@@ -370,23 +402,54 @@ impl Inner {
         let da = fmt.display_area;
         let (w, h) = ((da.right - da.left) as u32, (da.bottom - da.top) as u32);
         let surfaces = fmt.min_num_decode_surfaces as u32 + self.cfg.extra_surfaces;
+        let coded = (fmt.coded_width, fmt.coded_height);
         if !self.decoder.is_null() {
-            if (w, h) == (self.width, self.height) {
-                return Ok(surfaces);
+            if (w, h) == (self.width, self.height) && coded == self.coded {
+                return Ok(self.max.2);
+            }
+            self.unmap_until(0)?;
+            let (mw, mh, ms) = self.max;
+            if fmt.codec.0 as i32 == self.codec && coded.0 <= mw && coded.1 <= mh && surfaces <= ms
+            {
+                // Same codec, fits the decoder's limits: reconfigure in place (cheap) instead of
+                // destroying and creating a decoder (tens of ms) whenever clips change resolution.
+                // SAFETY: zero is a valid bit pattern for this plain C struct.
+                let mut rc: sys::CUVIDRECONFIGUREDECODERINFO = unsafe { std::mem::zeroed() };
+                rc.ulWidth = coded.0;
+                rc.ulHeight = coded.1;
+                rc.ulTargetWidth = w;
+                rc.ulTargetHeight = h;
+                rc.ulNumDecodeSurfaces = ms;
+                rc.display_area.left = da.left as _;
+                rc.display_area.top = da.top as _;
+                rc.display_area.right = da.right as _;
+                rc.display_area.bottom = da.bottom as _;
+                // SAFETY: decoder is live; `rc` is fully initialised.
+                let r = unsafe { (self.api.reconfigure_decoder)(self.decoder, &mut rc) };
+                if r == sys::CUresult::CUDA_SUCCESS {
+                    self.stats.reconfigures += 1;
+                    self.coded = coded;
+                    self.set_size(w, h, fmt);
+                    return Ok(ms);
+                }
             }
             // SAFETY: decoder is live and owned by us.
             unsafe { (self.api.destroy_decoder)(self.decoder) };
             self.decoder = std::ptr::null_mut();
             self.pool.clear();
-            self.stats.reconfigures += 1;
+            self.stats.rebuilds += 1;
         }
+        // Room to reconfigure for later sequences up to 1080p (or this one, if larger), with spare
+        // decode surfaces.
+        let (mw, mh) = (coded.0.max(1920), coded.1.max(1088));
+        let ms = surfaces.max(20);
         // SAFETY: zero is a valid bit pattern for this plain C struct.
         let mut ci: sys::CUVIDDECODECREATEINFO = unsafe { std::mem::zeroed() };
         ci.ulWidth = fmt.coded_width as _;
         ci.ulHeight = fmt.coded_height as _;
-        ci.ulMaxWidth = fmt.coded_width as _;
-        ci.ulMaxHeight = fmt.coded_height as _;
-        ci.ulNumDecodeSurfaces = surfaces as _;
+        ci.ulMaxWidth = mw as _;
+        ci.ulMaxHeight = mh as _;
+        ci.ulNumDecodeSurfaces = ms as _;
         ci.CodecType = fmt.codec;
         ci.ChromaFormat = fmt.chroma_format;
         ci.ulCreationFlags = sys::cudaVideoCreateFlags::cudaVideoCreate_PreferCUVID.0 as _;
@@ -403,20 +466,49 @@ impl Inner {
         ci.display_area.bottom = da.bottom as _;
         ci.ulTargetWidth = w as _;
         ci.ulTargetHeight = h as _;
-        ci.ulNumOutputSurfaces = 2;
+        ci.ulNumOutputSurfaces = OUTPUT_SURFACES as _;
         ci.vidLock = self.lock;
         // SAFETY: `ci` is fully initialised; the context is current on this thread (bound in parse()).
         let r = unsafe { (self.api.create_decoder)(&mut self.decoder, &mut ci) };
         if r != sys::CUresult::CUDA_SUCCESS {
             return Err(format!("cuvidCreateDecoder failed: {}", r.0));
         }
+        self.coded = coded;
+        self.max = (mw, mh, ms);
+        self.codec = fmt.codec.0 as i32;
+        self.set_size(w, h, fmt);
+        Ok(ms)
+    }
+
+    /// Unmap the oldest mapped surfaces (after their conversion finished) until at most `keep` stay
+    /// mapped.
+    fn unmap_until(&mut self, keep: usize) -> Result<(), String> {
+        while self.mapped.len() > keep {
+            let (src, ev) = self.mapped.pop_front().unwrap();
+            let sync = ev.synchronize().map_err(|e| e.to_string());
+            // SAFETY: `src` was mapped from this decoder and the work reading it has completed.
+            let r = unsafe { (self.api.unmap_video_frame)(self.decoder, src) };
+            sync?;
+            if r != sys::CUresult::CUDA_SUCCESS {
+                return Err(format!("cuvidUnmapVideoFrame failed: {}", r.0));
+            }
+        }
+        Ok(())
+    }
+
+    /// Display size of the current sequence: output size, frame pool, colour parameters.
+    fn set_size(&mut self, w: u32, h: u32, fmt: &sys::CUVIDEOFORMAT) {
         self.width = w;
         self.height = h;
         self.surface_height = h;
-        (self.out_w, self.out_h) = match self.cfg.output {
+        let out = match self.cfg.output {
             Output::Rgb { size: Some(sz), .. } => sz,
             _ => (w, h),
         };
+        if out != (self.out_w, self.out_h) {
+            self.pool.clear();
+        }
+        (self.out_w, self.out_h) = out;
         let vsd = &fmt.video_signal_description;
         let matrix = self
             .cfg
@@ -427,7 +519,6 @@ impl Inner {
             .full_range
             .unwrap_or(vsd.video_full_range_flag() != 0);
         self.color = ColorParams::new(matrix, full);
-        Ok(surfaces)
     }
 
     /// Map a displayed picture, copy it into a packed NV12 buffer, unmap.
@@ -532,15 +623,21 @@ impl Inner {
             }
             res
         };
-        // The mapped surface must not be unmapped until the copies have completed.
-        let sync = self.stream.synchronize().map_err(|e| e.to_string());
-        // SAFETY: `src` was returned by the map call above.
-        let r = unsafe { (self.api.unmap_video_frame)(self.decoder, src) };
-        copy_result?;
-        sync?;
-        if r != sys::CUresult::CUDA_SUCCESS {
-            return Err(format!("cuvidUnmapVideoFrame failed: {}", r.0));
+        // The mapped surface must not be unmapped until the conversion has read it: unmap once this
+        // event completes (when another surface is needed, or at end of stream).
+        let done = self.stream.record_event(None).map_err(|e| e.to_string());
+        match done {
+            Ok(ev) => self.mapped.push_back((src, ev)),
+            Err(e) => {
+                let _ = self.stream.synchronize();
+                // SAFETY: `src` was returned by the map call above; the stream is idle.
+                unsafe { (self.api.unmap_video_frame)(self.decoder, src) };
+                return Err(e);
+            }
         }
+        let unmapped = self.unmap_until(OUTPUT_SURFACES - 1);
+        copy_result?;
+        unmapped?;
         self.stats.frames_output += 1;
         let ready = self.stream.record_event(None).map_err(|e| e.to_string())?;
         self.out.push_back(Frame {

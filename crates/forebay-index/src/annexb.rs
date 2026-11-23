@@ -170,3 +170,64 @@ mod tests {
         assert_eq!(out2, vec![0, 0, 0, 1, 0x65, 7]);
     }
 }
+
+/// First bytes of each NAL unit of an access unit: length-prefixed (`nal_length_size` 1-4) or
+/// Annex-B (0). Stops at the first malformed length.
+fn nal_heads(au: &[u8], nal_length_size: u8) -> impl Iterator<Item = u8> + '_ {
+    let ls = nal_length_size as usize;
+    let mut i = 0usize;
+    std::iter::from_fn(move || {
+        if ls == 0 {
+            // Next start code (00 00 01; a 4-byte code ends the same way).
+            while i + 3 <= au.len() {
+                if au[i] == 0 && au[i + 1] == 0 && au[i + 2] == 1 {
+                    i += 3;
+                    return au.get(i).copied();
+                }
+                i += 1;
+            }
+            return None;
+        }
+        let pre = au.get(i..i + ls)?;
+        let n = pre.iter().fold(0usize, |a, &b| (a << 8) | b as usize);
+        let head = au.get(i + ls).copied();
+        i += ls + n;
+        head
+    })
+}
+
+/// Whether an H.264 access unit is a non-reference picture (its slices have nal_ref_idc 0): no other
+/// picture depends on it, so a reader that does not output it can skip decoding it.
+pub fn h264_non_reference(au: &[u8], nal_length_size: u8) -> bool {
+    for h in nal_heads(au, nal_length_size) {
+        match h & 0x1f {
+            1 => return h & 0x60 == 0, // non-IDR slice
+            5 => return false,         // IDR slice: always a reference
+            _ => {}                    // AUD, SEI, parameter sets, ...
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod non_reference_tests {
+    use super::h264_non_reference;
+
+    #[test]
+    fn detects_nal_ref_idc() {
+        // length-prefixed: SEI (6) then a non-IDR slice with nal_ref_idc 0 / 2.
+        let au = |ref_idc: u8| {
+            let mut v = vec![0, 0, 0, 2, 0x06, 0xff];
+            v.extend_from_slice(&[0, 0, 0, 2, (ref_idc << 5) | 1, 0x88]);
+            v
+        };
+        assert!(h264_non_reference(&au(0), 4));
+        assert!(!h264_non_reference(&au(2), 4));
+        // Annex-B IDR.
+        assert!(!h264_non_reference(&[0, 0, 0, 1, 0x65, 0x88], 0));
+        assert!(h264_non_reference(
+            &[0, 0, 1, 0x09, 0xf0, 0, 0, 1, 0x01, 0x9a],
+            0
+        ));
+    }
+}

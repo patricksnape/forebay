@@ -17,7 +17,23 @@ import glob
 import os
 
 
-def _files(root):
+def _s3(endpoint):
+    import boto3
+
+    return boto3.client("s3", endpoint_url=endpoint)
+
+
+def _files(root, endpoint=None):
+    if root.startswith("s3://"):
+        bucket, prefix = root[5:].split("/", 1)
+        keys, tok = [], None
+        cl = _s3(endpoint)
+        while True:
+            r = cl.list_objects_v2(Bucket=bucket, Prefix=prefix, **({"ContinuationToken": tok} if tok else {}))
+            keys += [f"s3://{bucket}/{o['Key']}" for o in r.get("Contents", []) if o["Key"].endswith(".mp4")]
+            if not r.get("IsTruncated"):
+                return sorted(keys)
+            tok = r["NextContinuationToken"]
     fs = sorted(glob.glob(os.path.join(root, "**", "*.mp4"), recursive=True))
     if not fs:
         raise FileNotFoundError(f"no mp4 under {root}")
@@ -49,9 +65,9 @@ def _resize(frames_thwc, size):
 
 
 class _Clips:
-    def __init__(self, root, frames, rate, size, backend, augment):
-        self.files, self.frames, self.rate, self.size = _files(root), frames, rate, size
-        self.backend, self.augment = backend, augment
+    def __init__(self, root, frames, rate, size, backend, augment, endpoint=None):
+        self.files, self.frames, self.rate, self.size = _files(root, endpoint), frames, rate, size
+        self.backend, self.augment, self.endpoint, self._cl = backend, augment, endpoint, None
 
     def __len__(self):
         return len(self.files)
@@ -63,6 +79,14 @@ class _Clips:
         torch.set_num_threads(1)
         rng = np.random.default_rng()
         f = self.files[i]
+        if f.startswith("s3://"):
+            # VideoMAE V2's petrel path: the whole object into memory, decord over a BytesIO.
+            import io
+
+            if self._cl is None:
+                self._cl = _s3(self.endpoint)
+            bucket, key = f[5:].split("/", 1)
+            f = io.BytesIO(self._cl.get_object(Bucket=bucket, Key=key)["Body"].read())
         if self.backend == "decord":
             import decord
 
@@ -95,10 +119,10 @@ class _Clips:
         return out, 0
 
 
-def _loader(root, batch, frames, rate, size, workers, backend, augment):
+def _loader(root, batch, frames, rate, size, workers, backend, augment, endpoint=None):
     import torch
 
-    ds = _Clips(root, frames, rate, size, backend, augment)
+    ds = _Clips(root, frames, rate, size, backend, augment, endpoint)
     dl = torch.utils.data.DataLoader(ds, batch_size=batch, shuffle=True, num_workers=workers, pin_memory=True,
                                      drop_last=True, persistent_workers=True, prefetch_factor=4)
     while True:
@@ -107,8 +131,8 @@ def _loader(root, batch, frames, rate, size, workers, backend, augment):
 
 
 def videomae(root: str, batch: int = 16, frames: int = 16, rate: int = 4, size: int = 224, workers: int = 10,
-             augment: bool = False):
-    return _loader(root, batch, frames, rate, size, workers, "decord", augment)
+             augment: bool = False, endpoint: str | None = None):
+    return _loader(root, batch, frames, rate, size, workers, "decord", augment, endpoint)
 
 
 def torchcodec_cpu(root: str, batch: int = 16, frames: int = 16, rate: int = 4, size: int = 224, workers: int = 10):

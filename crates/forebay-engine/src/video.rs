@@ -216,6 +216,8 @@ pub struct LaneStats {
     /// Packets fed to NVDEC, output frames, distinct frames, frames decoded before a run's first
     /// kept frame (what keyframe-aligned starts save on the first run of a clip).
     pub packets_fed: AtomicU64,
+    /// Non-reference pictures skipped (not output, nothing depends on them).
+    pub packets_dropped: AtomicU64,
     pub frames_out: AtomicU64,
     pub frames_distinct: AtomicU64,
     pub lead_in: AtomicU64,
@@ -228,6 +230,10 @@ pub struct LaneStats {
     pub src_pixels: AtomicU64,
     /// NVDEC session busy time; time `next_batch` waited for a batch.
     pub decode_ns: AtomicU64,
+    /// Of which: inside cuvidDecodePicture (waiting for a free decode surface) and in frame output
+    /// (map, colour convert + resize, wait, unmap).
+    pub nvdec_call_ns: AtomicU64,
+    pub frame_output_ns: AtomicU64,
     pub wait_ns: AtomicU64,
     pub batches: AtomicU64,
     /// One-off setup: listing + indexing every video up front (units / weights / buckets need them).
@@ -574,6 +580,7 @@ impl Session {
                 .decoder(codec, size)
                 .ok_or_else(|| format!("no decoder for {codec:?}"))?;
             let stream = dec.stream().clone();
+            let st0 = dec.stats();
             stream.wait(&b.writable).map_err(|e| e.to_string())?;
             // Frames by pts as they come out (display order within each run).
             let mut got: HashMap<i64, forebay_cuda::Frame> = HashMap::new();
@@ -584,17 +591,29 @@ impl Session {
                 dec.feed(&v.param_sets, None)
                     .map_err(|e| format!("decode: {e}"))?;
                 let mut tmp = Vec::new();
-                stats.packets_fed.fetch_add(g.video.len() as u64, Relaxed);
+                let mut fed = 0u64;
                 for &(pi, off) in &g.video {
                     let pkt = &mut buf[off as usize..off as usize + v.packets.size[pi] as usize];
                     let pts = Some(v.packets.pts[pi]);
-                    match v.nal_length_size {
+                    // 4-byte length prefixes become start codes in place (every packet, so the
+                    // buffer is uniformly Annex-B for verify).
+                    let mut nls = v.nal_length_size;
+                    if nls == 4 {
+                        forebay_index::annexb::convert_in_place(pkt).map_err(|e| e.to_string())?;
+                        nls = 0;
+                    }
+                    // Non-reference pictures that are not output are never needed: skip them (a
+                    // stride > 1 clip drops most B-frames this way).
+                    if codec == VideoCodec::H264
+                        && g.keep.binary_search(&v.packets.pts[pi]).is_err()
+                        && forebay_index::annexb::h264_non_reference(pkt, nls)
+                    {
+                        stats.packets_dropped.fetch_add(1, Relaxed);
+                        continue;
+                    }
+                    fed += 1;
+                    match nls {
                         0 => dec.feed(pkt, pts).map_err(|e| format!("decode: {e}"))?,
-                        4 => {
-                            forebay_index::annexb::convert_in_place(pkt)
-                                .map_err(|e| e.to_string())?;
-                            dec.feed(pkt, pts).map_err(|e| format!("decode: {e}"))?
-                        }
                         n => {
                             tmp.clear();
                             forebay_index::annexb::append(&mut tmp, pkt, n)
@@ -603,6 +622,7 @@ impl Session {
                         }
                     }
                 }
+                stats.packets_fed.fetch_add(fed, Relaxed);
                 dec.finish().map_err(|e| format!("decode: {e}"))?;
                 while let Some(fr) = dec.next_frame() {
                     match fr.pts {
@@ -638,6 +658,13 @@ impl Session {
             for (_, fr) in got.drain() {
                 dec.recycle(fr);
             }
+            let st1 = dec.stats();
+            stats
+                .nvdec_call_ns
+                .fetch_add(st1.decode_call_ns - st0.decode_call_ns, Relaxed);
+            stats
+                .frame_output_ns
+                .fetch_add(st1.output_ns - st0.output_ns, Relaxed);
             let ev = self.ctx.new_event(None).map_err(|e| e.to_string())?;
             ev.record(&stream).map_err(|e| e.to_string())?;
             b.copies.lock().unwrap().push(ev);
@@ -1633,6 +1660,7 @@ impl VideoLane {
             ("media_reads", s.media_reads.load(Relaxed)),
             ("media_bytes", s.media_bytes.load(Relaxed)),
             ("packets_fed", s.packets_fed.load(Relaxed)),
+            ("packets_dropped", s.packets_dropped.load(Relaxed)),
             ("frames_out", s.frames_out.load(Relaxed)),
             ("frames_distinct", s.frames_distinct.load(Relaxed)),
             ("lead_in", s.lead_in.load(Relaxed)),
@@ -1642,6 +1670,8 @@ impl VideoLane {
             ("keyframe_aligned", s.keyframe_aligned.load(Relaxed)),
             ("src_pixels", s.src_pixels.load(Relaxed)),
             ("decode_ns", s.decode_ns.load(Relaxed)),
+            ("nvdec_call_ns", s.nvdec_call_ns.load(Relaxed)),
+            ("frame_output_ns", s.frame_output_ns.load(Relaxed)),
             ("wait_ns", s.wait_ns.load(Relaxed)),
             ("batches", s.batches.load(Relaxed)),
             ("setup_ns", s.setup_ns.load(Relaxed)),
