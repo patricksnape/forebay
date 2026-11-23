@@ -115,10 +115,22 @@ class FlowAugmentor:
         return (np.ascontiguousarray(img1), np.ascontiguousarray(img2), np.ascontiguousarray(flow))
 
 
+def _raft_augmentor():
+    """RAFT's own core/utils/augmentor.py (princeton-vl/RAFT, fetched to sota/raft), so the baseline
+    runs the canonical code; the FlowAugmentor class above is the same algorithm, kept for reference."""
+    import importlib.util
+
+    path = os.path.expanduser("~/.cache/claude-scratch/sota/raft/augmentor.py")
+    spec = importlib.util.spec_from_file_location("raft_augmentor", path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m.FlowAugmentor
+
+
 class _Sintel:
     def __init__(self, root, crop, scale):
         self.pairs = sintel_pairs(root)
-        self.aug = FlowAugmentor(crop, *scale)
+        self.aug = _raft_augmentor()(list(crop), *scale)
         self.seeded = False
 
     def __len__(self):
@@ -256,25 +268,44 @@ def _jitter_params(n, g):
 
 
 def _jitter_batch(x, params, order):
-    """Apply per-image jitter `params` [N,4] to float [N,3,H,W] in [0,255] in op `order`."""
+    """Apply per-image jitter `params` [N,4] to float [N,3,H,W] in [0,255]. `order`: one op order for
+    all images ([4]) or one per image ([N,4], as torchvision draws it per call)."""
+    import numpy as np
     import torch
 
     dev = x.device
     P = torch.tensor(params, dtype=torch.float32, device=dev)
+    order = np.asarray(order)
     x = x / 255.0
-    for op in order:
-        if op == 0:
-            x = (x * P[:, 0, None, None, None]).clamp(0, 1)
-        elif op == 1:
+
+    def op(x, k):
+        if k == 0:
+            return (x * P[:, 0, None, None, None]).clamp(0, 1)
+        if k == 1:
             m = (0.299 * x[:, 0] + 0.587 * x[:, 1] + 0.114 * x[:, 2]).mean((1, 2))[:, None, None, None]
             c = P[:, 1, None, None, None]
-            x = (c * x + (1 - c) * m).clamp(0, 1)
-        elif op == 2:
+            return (c * x + (1 - c) * m).clamp(0, 1)
+        if k == 2:
             gray = (0.299 * x[:, 0] + 0.587 * x[:, 1] + 0.114 * x[:, 2])[:, None]
             c = P[:, 2, None, None, None]
-            x = (c * x + (1 - c) * gray).clamp(0, 1)
-        else:
-            x = _hsv_hue_shift(x, P[:, 3])
+            return (c * x + (1 - c) * gray).clamp(0, 1)
+        return _hsv_hue_shift(x, P[:, 3])
+
+    if order.ndim == 1:
+        for k in order:
+            x = op(x, int(k))
+    else:
+        for stage in range(order.shape[1]):
+            ks = order[:, stage]
+            out = torch.empty_like(x)
+            for k in np.unique(ks):
+                sel = torch.from_numpy(np.nonzero(ks == k)[0]).to(dev)
+                sub = x.index_select(0, sel)
+                Pk = P
+                P = P.index_select(0, sel)
+                out.index_copy_(0, sel, op(sub, int(k)))
+                P = Pk
+            x = out
     return x * 255.0
 
 
@@ -293,9 +324,11 @@ def gpu_augment_batched(img1, img2, flow, g, crop=(368, 768), scale=(-0.2, 0.6),
     # Photometric: one draw for both frames or, with p 0.2, a draw each (op order per batch).
     p1 = _jitter_params(B, g)
     p2 = np.where((g.random(B) < 0.2)[:, None], _jitter_params(B, g), p1)
-    order = g.permutation(4)
+    # A random op order per image (torchvision's ColorJitter); the symmetric draw shares img1's.
+    o1 = np.stack([g.permutation(4) for _ in range(B)])
+    o2 = np.where((p2 == p1).all(1, keepdims=True), o1, np.stack([g.permutation(4) for _ in range(B)]))
     if photo:
-        ab = _jitter_batch(torch.cat([a, b]), np.concatenate([p1, p2]), order)
+        ab = _jitter_batch(torch.cat([a, b]), np.concatenate([p1, p2]), np.concatenate([o1, o2]))
         a, b = ab[:B], ab[B:]
     # Eraser on img2: p 0.5, 1-2 boxes of 50-100 px filled with its mean colour.
     mean = b.mean((2, 3), keepdim=True)
@@ -354,3 +387,30 @@ def forebay_raw(uri: str, batch: int = 6, shape=(436, 1024), crop=(368, 768), sc
     for _, b in pipe:
         yield (gpu_augment_batched if batched else gpu_augment)(b["img1"], b["img2"], b["flow"], g, tuple(crop),
                                                                   tuple(scale))
+
+
+def forebay_png(uri: str, batch: int = 6, crop=(368, 768), scale=(-0.2, 0.6), augment: bool = True,
+                threads: int = 10, staging_mb: int = 96):
+    """Exact storage (convert_flow_png): every frame once as its original PNG, flow as byte-shuffled
+    zstd (shared by Sintel's clean/final pairs); pairs are 2-frame clips through the image lane
+    (PNG decode in the decode threads, flow decoded alongside), RAFT's augmentation on the GPU."""
+    import json
+
+    import numpy as np
+    import forebay as fb
+
+    u = json.load(open(os.path.join(uri, "units.json")))
+    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=batch))
+            .image(size=(436, 1024), dct_scaling=False, staging_mb=staging_mb,
+                   clips={"frames": 2, "units": u["units"], "extra_rows": u["extra_rows"],
+                          "extra": {"blob": "flow", "dtype": "float32", "shape": (436, 1024, 2),
+                                    "codec": "shuffle-zstd"}})
+            .to_torch("cuda:0", threads=threads))
+    g = np.random.default_rng(0)
+    for _, b in pipe:
+        im = b["image"]
+        if not augment:
+            yield im[:, 0], im[:, 1], b["flow"]
+            continue
+        yield gpu_augment_batched(im[:, 0].permute(0, 2, 3, 1), im[:, 1].permute(0, 2, 3, 1), b["flow"], g,
+                                  tuple(crop), tuple(scale))

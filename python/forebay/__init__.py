@@ -34,6 +34,18 @@ def data_parallel(mesh, data: list[str]) -> tuple[int, int]:
     return size, idx
 
 
+def _extra_spec(x):
+    """(blob, decoded bytes, codec, element bytes) for an image-clip extra column."""
+    if not x:
+        return None
+    import math
+
+    import numpy as np
+
+    el = np.dtype(x["dtype"]).itemsize
+    return (x["blob"], math.prod(x["shape"]) * el, x.get("codec", "raw"), el)
+
+
 def build_pack(root: str, out: str, shuffle_seed: int | None = 0) -> int:
     """Pack an ImageFolder tree (one directory per class) into `out`: images.pack + images.idx.
     Images are written in a random order unless `shuffle_seed` is None."""
@@ -131,6 +143,7 @@ class _Image:
     dct_scaling: bool = True
     resize: str = "gpu"
     clips: object = None
+    staging_mb: int = 0
 
 
 @dataclass(frozen=True)
@@ -174,18 +187,22 @@ class Pipeline:
 
     def image(self, size: int | tuple[int, int] = 224, crop: str = "random_resized",
               scale=(0.08, 1.0), ratio=(3 / 4, 4 / 3), flip: bool = True, dct_scaling: bool = True,
-              resize: str = "gpu", clips: dict | None = None) -> Pipeline:
+              resize: str = "gpu", clips: dict | None = None, staging_mb: int = 0) -> Pipeline:
         """resize: "gpu" (decode threads only decode the crop; a kernel resizes on the lane stream) or
         "cpu" (decode threads also resize, flip and lay out; the GPU only receives a copy).
 
         clips: video frames stored as JPEG rows in order: {"frames": T, "units": [(first row, n rows,
         (x0, y0, x1, y1)), ...], "jitter": (size, shift)}. The plan's items are then units; each
         becomes T consecutive rows at a random start, cropped around the unit's box (only the box is
-        decoded). batch["image"] is uint8 [B, T, 3, H, W]; batch["row"], batch["crop"] are [B, T(, 4)]."""
+        decoded). batch["image"] is uint8 [B, T, 3, H, W]; batch["row"], batch["crop"] are [B, T(, 4)].
+        A clips "extra" {"blob": column, "dtype", "shape", "codec": "raw" | "shuffle-zstd"} delivers
+        that column of each clip's first row as batch[blob] [B, *shape] (e.g. optical flow with
+        frames=2). PNG rows decode whole (lossless sources); size staging_mb for full frames."""
         if crop != "random_resized":
             raise ValueError("v0 supports crop='random_resized'")
         hw = (size, size) if isinstance(size, int) else tuple(size)
-        return replace(self, _image=_Image(hw, tuple(scale), tuple(ratio), flip, dct_scaling, resize, clips))
+        return replace(self, _image=_Image(hw, tuple(scale), tuple(ratio), flip, dct_scaling, resize, clips,
+                                           staging_mb))
 
     def video(self, frames: int = 16, stride: int | None = None, fps: float | None = None,
               size=224, align: str = "random", short: str = "pad", sessions: int = 3,
@@ -435,18 +452,24 @@ class Pipeline:
             start_position=self._state.get("position"),
             clip_frames=im.clips["frames"] if im.clips else 0,
             clip_units=[(int(a), int(n), tuple(map(float, bx))) for a, n, bx in im.clips["units"]] if im.clips else None,
-            clip_jitter=tuple(im.clips.get("jitter", (0.0, 0.0))) if im.clips else (0.0, 0.0))
+            clip_jitter=tuple(im.clips.get("jitter", (0.0, 0.0))) if im.clips else (0.0, 0.0),
+            clip_extra=_extra_spec(im.clips.get("extra")) if im.clips else None, staging_mb=im.staging_mb,
+            clip_extra_rows=[int(r) for r in im.clips["extra_rows"]] if im.clips and im.clips.get("extra_rows") else None)
         lanes.append(lane)
         dev = torch.device("cuda", self._device)
         while True:
-            step, images, labels, positions, (rows, failures, skipped, end_position, crops) = lane.next()
+            step, images, labels, positions, (rows, failures, skipped, end_position, crops, extra) = lane.next()
             img = torch.from_dlpack(images)
             if im.clips:
                 t = im.clips["frames"]
                 img = img.view(-1, t, *img.shape[1:])
                 rows = torch.tensor(rows).view(-1, t)
                 crops = torch.tensor(crops).view(-1, t, 4)
+            if extra is not None:
+                x = im.clips["extra"]
+                xt = torch.from_dlpack(extra).view(getattr(torch, x["dtype"])).view(-1, *x["shape"])
             batch = {
+                **({im.clips["extra"]["blob"]: xt} if extra is not None else {}),
                 "crop": crops,
                 "image": img,
                 "label": torch.tensor(labels, dtype=torch.int64).to(dev, non_blocking=True),

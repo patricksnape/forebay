@@ -160,19 +160,23 @@ fn crop_rect(
         return None;
     }
     let u = |i: u32| keys.uniform(Op::Aug(7), i) as f32 * 2.0 - 1.0;
-    let size = w.max(h) * (1.0 + js * u(0));
+    let sc = 1.0 + js * u(0);
+    let (bw, bh) = (w * sc, h * sc);
+    let m = bw.max(bh);
     let (cx, cy) = (
-        (b[0] + b[2]) / 2.0 + jt * size * u(1),
-        (b[1] + b[3]) / 2.0 + jt * size * u(2),
+        (b[0] + b[2]) / 2.0 + jt * m * u(1),
+        (b[1] + b[3]) / 2.0 + jt * m * u(2),
     );
-    // Expand the shorter side to the output aspect.
+    // Expand the box minimally to the output aspect ratio.
     let a = ow as f32 / oh as f32;
-    let (rw, rh) = if w.max(h) == w || a >= 1.0 {
-        let rw = size.max(size * a);
-        (rw, rw / a)
+    // (A box that already has the output's aspect is kept exactly: no resampling for a
+    // full-frame box at the frame's own size.)
+    let (rw, rh) = if ((bw / bh) / a - 1.0).abs() < 1e-5 {
+        (bw, bh)
+    } else if bw / bh < a {
+        (bh * a, bh)
     } else {
-        let rh = size.max(size / a);
-        (rh * a, rh)
+        (bw, bw / a)
     };
     Some([cx - rw / 2.0, cy - rh / 2.0, rw, rh])
 }

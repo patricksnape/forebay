@@ -1,8 +1,8 @@
 //! Lanes: device batches for training loops (images, video, tensors), exported via DLPack.
 use forebay_engine::{
-    Align, AudioOut, Crops, DType, DeviceTensor, ImageClips, ImageConfig, ImageLane as Lane, Rank,
-    Resize, Short, Source, SourceKind, Spacing, TensorConfig, TensorLane as TLane, TensorSpec,
-    VideoConfig, VideoLane as VLane, VideoUnits,
+    Align, AudioOut, Crops, DType, DeviceTensor, Extra, ExtraCodec, ImageClips, ImageConfig,
+    ImageLane as Lane, Rank, Resize, Short, Source, SourceKind, Spacing, TensorConfig,
+    TensorLane as TLane, TensorSpec, VideoConfig, VideoLane as VLane, VideoUnits,
 };
 use forebay_plan::Shuffle;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -116,13 +116,21 @@ fn parse_shuffle(s: &str, batch: usize) -> PyResult<Shuffle> {
     }
 }
 
-/// (step, images, labels, positions, (rows, decode failures, items skipped, end position, crops)).
+/// (step, images, labels, positions, (rows, decode failures, items skipped, end position, crops,
+/// extra)).
 type NextBatch = (
     u64,
     GpuTensor,
     Vec<i64>,
     Vec<u64>,
-    (Vec<u64>, usize, usize, u64, Vec<[f32; 4]>),
+    (
+        Vec<u64>,
+        usize,
+        usize,
+        u64,
+        Vec<[f32; 4]>,
+        Option<GpuTensor>,
+    ),
 );
 /// Image clip units: (first row, frames, box [x0, y0, x1, y1]).
 type ClipUnits = Vec<(u64, u32, [f32; 4])>;
@@ -142,7 +150,7 @@ impl ImageLane {
         scale=(0.08, 1.0), ratio=(0.75, 4.0 / 3.0), flip=true, dct_scaling=true, threads=6,
         lookahead=4, device=0, max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
         kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
-        clip_jitter=(0.0, 0.0)))]
+        clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -171,6 +179,9 @@ impl ImageLane {
         clip_frames: u32,
         clip_units: Option<ClipUnits>,
         clip_jitter: (f32, f32),
+        clip_extra: Option<(String, usize, String, usize)>,
+        staging_mb: usize,
+        clip_extra_rows: Option<Vec<u64>>,
     ) -> PyResult<Self> {
         let src = match (kind, source.strip_prefix("s3://")) {
             ("lance", _) => Source::Lance {
@@ -196,11 +207,30 @@ impl ImageLane {
         cfg.seed = seed;
         cfg.start_step = start_step;
         cfg.start_position = start_position;
+        let extra = match clip_extra {
+            None => None,
+            Some((blob, bytes, codec, elem)) => Some(Extra {
+                blob,
+                bytes,
+                codec: match codec.as_str() {
+                    "raw" => ExtraCodec::Raw,
+                    "shuffle-zstd" => ExtraCodec::ShuffleZstd { elem: elem.max(1) },
+                    o => {
+                        return Err(PyValueError::new_err(format!(
+                            "extra codec {o}: raw or shuffle-zstd"
+                        )));
+                    }
+                },
+            }),
+        };
         cfg.clips = clip_units.map(|units| ImageClips {
             frames: clip_frames.max(1),
             units,
             jitter: clip_jitter,
+            extra,
+            extra_rows: clip_extra_rows.unwrap_or_default(),
         });
+        cfg.staging_bytes = staging_mb << 20;
         cfg.rank = Rank {
             size: dp_size.max(1),
             rank: dp_rank,
@@ -256,7 +286,21 @@ impl ImageLane {
             },
             b.labels,
             b.positions,
-            (b.rows, b.failures, b.skipped, b.end_position, b.crops),
+            (
+                b.rows,
+                b.failures,
+                b.skipped,
+                b.end_position,
+                b.crops,
+                b.extra.map(|t| {
+                    let shape = t.shape.clone();
+                    GpuTensor {
+                        inner: Mutex::new(Some(t)),
+                        shape,
+                        device,
+                    }
+                }),
+            ),
         ))
     }
 }

@@ -10,6 +10,8 @@ rust-version.workspace = true
 [dependencies]
 turbojpeg-sys = { version = "1", default-features = false, features = ["pkg-config"] }
 thiserror = "2"
+zune-png = "0.5"
+zune-core = "0.5"
 
 [dev-dependencies]
 fast_image_resize = "6"

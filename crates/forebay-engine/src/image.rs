@@ -209,6 +209,51 @@ pub struct ImageClips {
     pub frames: u32,
     pub units: Vec<(u64, u32, [f32; 4])>,
     pub jitter: (f32, f32),
+    /// A per-row blob delivered with each clip (the clip's first row's), e.g. the optical flow from
+    /// a frame to the next: decoded on the CPU, uploaded with the batch, `bytes` per clip.
+    pub extra: Option<Extra>,
+    /// Per unit: the row whose extra the unit's clips carry (empty: the clip's first row), so
+    /// rows can share one extra (e.g. Sintel's clean and final passes share their flow).
+    pub extra_rows: Vec<u64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Extra {
+    /// Blob column name in the manifest.
+    pub blob: String,
+    /// Decoded bytes per row.
+    pub bytes: usize,
+    pub codec: ExtraCodec,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtraCodec {
+    Raw,
+    /// zstd of the byte-shuffled array (all elements' byte 0, then byte 1, ...) of `elem`-byte
+    /// elements: exact, ~1.6x on float32 optical flow (vs 1.17x unshuffled).
+    ShuffleZstd {
+        elem: usize,
+    },
+}
+
+/// Decode an extra blob into `out` (exactly `out.len()` bytes).
+fn decode_extra(codec: ExtraCodec, src: &[u8], out: &mut [u8]) -> Option<()> {
+    match codec {
+        ExtraCodec::Raw => (src.len() == out.len()).then(|| out.copy_from_slice(src)),
+        ExtraCodec::ShuffleZstd { elem } => {
+            let d = zstd::bulk::decompress(src, out.len()).ok()?;
+            if d.len() != out.len() || !out.len().is_multiple_of(elem) {
+                return None;
+            }
+            let n = out.len() / elem;
+            for k in 0..elem {
+                for (i, &v) in d[k * n..(k + 1) * n].iter().enumerate() {
+                    out[i * elem + k] = v;
+                }
+            }
+            Some(())
+        }
+    }
 }
 
 /// One training batch on the GPU.
@@ -222,6 +267,8 @@ pub struct ImageBatch {
     pub rows: Vec<u64>,
     /// Clips: the source rectangle [x, y, w, h] of every image (NaN otherwise).
     pub crops: Vec<[f32; 4]>,
+    /// Clips with an extra column: uint8 [B, bytes] (zeros where it failed).
+    pub extra: Option<DeviceTensor>,
     /// Items that failed to decode (their slot repeats another item of the batch).
     pub failures: usize,
     /// Unreadable items skipped before / within this batch (filled from the following items: later
@@ -233,6 +280,8 @@ pub struct ImageBatch {
 
 struct Batch {
     crops: Vec<[f32; 4]>,
+    /// Staging offset of each clip's decoded extra (None: failed / none).
+    extra_offs: Mutex<Vec<Option<usize>>>,
     skipped: usize,
     end_position: u64,
     step: u64,
@@ -252,14 +301,21 @@ struct Batch {
 /// and expanded around its centre to the output aspect (h, w).
 fn clip_rect(b: [f32; 4], (oh, ow): (u32, u32), (js, jt): (f32, f32), rng: &mut Rng) -> [f32; 4] {
     let mut u = || rng.f() as f32 * 2.0 - 1.0;
-    let size = (b[2] - b[0]).max(b[3] - b[1]).max(1.0) * (1.0 + js * u());
-    let cx = (b[0] + b[2]) / 2.0 + jt * size * u();
-    let cy = (b[1] + b[3]) / 2.0 + jt * size * u();
+    let sc = 1.0 + js * u();
+    let (bw, bh) = (((b[2] - b[0]) * sc).max(1.0), ((b[3] - b[1]) * sc).max(1.0));
+    let m = bw.max(bh);
+    let cx = (b[0] + b[2]) / 2.0 + jt * m * u();
+    let cy = (b[1] + b[3]) / 2.0 + jt * m * u();
+    // Expand the box minimally to the output aspect ratio.
     let a = ow as f32 / oh as f32;
-    let (rw, rh) = if a >= 1.0 {
-        (size * a, size)
+    // (A box that already has the output's aspect is kept exactly: no resampling for a
+    // full-frame box at the frame's own size.)
+    let (rw, rh) = if ((bw / bh) / a - 1.0).abs() < 1e-5 {
+        (bw, bh)
+    } else if bw / bh < a {
+        (bh * a, bh)
     } else {
-        (size, size / a)
+        (bw, bw / a)
     };
     [cx - rw / 2.0, cy - rh / 2.0, rw, rh]
 }
@@ -277,6 +333,8 @@ struct Job {
     position: u64,
     /// Source rectangle [x, y, w, h] to crop instead of a random resized crop.
     crop: Option<[f32; 4]>,
+    /// (clip index, encoded extra blob) carried by a clip's first frame.
+    extra: Option<(usize, Buf)>,
 }
 
 #[derive(Clone, Copy)]
@@ -314,6 +372,9 @@ fn decode_one(
     aug: Aug,
 ) -> Option<CropDesc> {
     let mut rng = Rng::new(aug.seed, position);
+    if forebay_image::is_png(jpeg) {
+        return decode_png(b, jpeg, position, fixed, aug);
+    }
     let hd = dec.header(jpeg).ok()?;
     // A given box may reach past the image: decode its part inside, sample the rest from the edge
     // (the kernel clamps), as a border-replicating affine crop does.
@@ -368,6 +429,59 @@ fn decode_one(
         y: d.crop.y as f32,
         w: d.crop.w as f32,
         h: d.crop.h as f32,
+        flip: flip as i32,
+    })
+}
+
+/// PNG (lossless sources such as optical-flow frames): decoded whole into the staging region; the
+/// crop (a given box or a random resized crop) is applied by the GPU kernel (which samples the edge
+/// for boxes past the image). No region decode or DCT scaling exists for PNG.
+fn decode_png(
+    b: &Batch,
+    png: &[u8],
+    position: u64,
+    fixed: Option<[f32; 4]>,
+    aug: Aug,
+) -> Option<CropDesc> {
+    thread_local! {
+        static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let (w, h) = forebay_image::png_size(png).ok()?;
+    let bytes = (w * h * 3) as usize;
+    let off = b.used.fetch_add(bytes, Relaxed);
+    if off + bytes > b.staging.len() {
+        if std::env::var_os("FOREBAY_DEBUG").is_some() {
+            eprintln!(
+                "forebay image: staging full ({} bytes): raise staging_mb",
+                b.staging.len()
+            );
+        }
+        return None;
+    }
+    // SAFETY: [off, off + bytes) was reserved for this image alone and lies inside the staging region.
+    let out = unsafe { std::slice::from_raw_parts_mut(b.staging.as_ptr().add(off), bytes) };
+    SCRATCH
+        .with(|s| forebay_image::png_decode_rgb(png, out, &mut s.borrow_mut()))
+        .ok()?;
+    let mut rng = Rng::new(aug.seed, position);
+    let (r, flip) = match fixed {
+        Some(r) => (r, false),
+        None => {
+            let c = random_resized_crop(w, h, aug.scale, aug.ratio, || rng.f());
+            (
+                [c.x as f32, c.y as f32, c.w as f32, c.h as f32],
+                aug.flip && rng.f() < 0.5,
+            )
+        }
+    };
+    Some(CropDesc {
+        offset: off as u64,
+        width: w as i32,
+        height: h as i32,
+        x: r[0],
+        y: r[1],
+        w: r[2],
+        h: r[3],
         flip: flip as i32,
     })
 }
@@ -429,7 +543,12 @@ fn decode_one_cpu(
     Some(())
 }
 
-fn decode_worker(jobs: Arc<Mutex<Receiver<Job>>>, done: SyncSender<Arc<Batch>>, aug: Aug) {
+fn decode_worker(
+    jobs: Arc<Mutex<Receiver<Job>>>,
+    done: SyncSender<Arc<Batch>>,
+    aug: Aug,
+    extra: Option<Extra>,
+) {
     let Ok(mut dec) = Decoder::new() else { return };
     let mut cr = CpuResize {
         scratch: Vec::new(),
@@ -446,6 +565,17 @@ fn decode_worker(jobs: Arc<Mutex<Receiver<Job>>>, done: SyncSender<Arc<Batch>>, 
             Err(_) => return,
         };
         let b = &job.batch;
+        if let (Some((clip, buf)), Some(x)) = (&job.extra, &extra) {
+            let off = b.used.fetch_add(x.bytes, Relaxed);
+            if off + x.bytes <= b.staging.len() {
+                // SAFETY: [off, off + bytes) reserved for this clip's extra alone, inside the region.
+                let out =
+                    unsafe { std::slice::from_raw_parts_mut(b.staging.as_ptr().add(off), x.bytes) };
+                if decode_extra(x.codec, buf, out).is_some() {
+                    b.extra_offs.lock().unwrap()[*clip] = Some(off);
+                }
+            }
+        }
         if aug.cpu_resize {
             let ok = job
                 .jpeg
@@ -502,6 +632,8 @@ pub struct ImageLane {
     cfg: ImageConfig,
     /// Image slots per batch (batch, or batch x frames for clips).
     slots: usize,
+    /// Device buffers for clip extras ([B, bytes]).
+    extra_pool: Option<BufferPool>,
     rt: tokio::runtime::Runtime,
     io: tokio::task::JoinHandle<()>,
     sched: Scheduler,
@@ -536,6 +668,7 @@ impl ImageLane {
                 })
                 .collect()
         };
+        let mut manifest_dir: Option<PathBuf> = None;
         let (transport, objects, idx): (Arc<dyn Transport>, Vec<Arc<str>>, Vec<Item>) = match &cfg
             .source
         {
@@ -549,11 +682,13 @@ impl ImageLane {
                     let store = s3_store(endpoint.as_deref(), bucket, region)
                         .map_err(|e| Error::Read(e.to_string()))?;
                     let dir = fetch_manifest(&rt, &store, bucket, prefix.trim_end_matches('/'))?;
+                    manifest_dir = Some(dir.clone());
                     let (objects, items) = manifest_items(&dir)?;
                     (Arc::new(ObjectStoreTransport::new(store)), objects, items)
                 }
                 None => {
                     // Local manifests name objects relative to the filesystem root.
+                    manifest_dir = Some(PathBuf::from(uri).join("_forebay"));
                     let (objects, items) = manifest_items(&PathBuf::from(uri).join("_forebay"))?;
                     (Arc::new(FileTransport::new("/")), objects, items)
                 }
@@ -589,6 +724,34 @@ impl ImageLane {
                 )
             }
         };
+        // Extra blob locations per row (clips with an extra column; Lance sources only).
+        let xlocs: Option<Arc<Vec<(u32, u64, u32)>>> =
+            match cfg.clips.as_ref().and_then(|c| c.extra.as_ref()) {
+                None => None,
+                Some(x) => {
+                    let dir = manifest_dir.as_ref().ok_or_else(|| {
+                        Error::Other("clip extras need a Lance (manifest) source".into())
+                    })?;
+                    let m = forebay_manifest::Manifest::open(dir)
+                        .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
+                    let bl = m.blob(&x.blob).ok_or_else(|| {
+                        Error::Other(format!("manifest has no `{}` blob column", x.blob))
+                    })?;
+                    let pos: std::collections::HashMap<&str, u32> = objects
+                        .iter()
+                        .enumerate()
+                        .map(|(i, o)| (&**o, i as u32))
+                        .collect();
+                    Some(Arc::new(
+                        (0..m.len())
+                            .map(|r| {
+                                let l = m.location(r, bl);
+                                (pos[l.object], l.offset, l.len)
+                            })
+                            .collect(),
+                    ))
+                }
+            };
         let idx: Arc<Vec<Item>> = Arc::new(idx);
         let objects = Arc::new(objects);
         let n = idx.len() as u64;
@@ -673,9 +836,10 @@ impl ImageLane {
         };
         for _ in 0..cfg.threads.max(1) {
             let (j, d) = (job_rx.clone(), done_tx.clone());
+            let xc = cfg.clips.as_ref().and_then(|c| c.extra.clone());
             std::thread::Builder::new()
                 .name("forebay-decode".into())
-                .spawn(move || decode_worker(j, d, aug))?;
+                .spawn(move || decode_worker(j, d, aug, xc))?;
         }
         drop(done_tx);
 
@@ -700,12 +864,13 @@ impl ImageLane {
                 // frames coalesce).
                 let reads = futures::stream::iter(start..)
                     .map(|s| {
-                        let (sched, plan, idx, objects, cl) = (
+                        let (sched, plan, idx, objects, cl, xlocs) = (
                             sched2.clone(),
                             plan2.clone(),
                             idx2.clone(),
                             objects2.clone(),
                             cl.clone(),
+                            xlocs.clone(),
                         );
                         async move {
                             let items = plan.rank_batch(s, rank.size, rank.rank);
@@ -735,18 +900,44 @@ impl ImageLane {
                                 })
                                 .collect();
                             let bufs = sched.read_many(reqs).await;
-                            (s, rows, crops, pos, bufs)
+                            let extras: Vec<Option<Buf>> = match &xlocs {
+                                Some(l) => {
+                                    let reqs = (0..items.len())
+                                        .map(|i| {
+                                            let xr = cl
+                                                .extra_rows
+                                                .get(items[i].unit as usize)
+                                                .copied()
+                                                .unwrap_or(rows[i * t as usize]);
+                                            let (o, off, len) = l[xr as usize];
+                                            Read::new(
+                                                objects[o as usize].clone(),
+                                                off..off + len as u64,
+                                            )
+                                        })
+                                        .collect();
+                                    sched
+                                        .read_many(reqs)
+                                        .await
+                                        .into_iter()
+                                        .map(|r| r.ok())
+                                        .collect()
+                                }
+                                None => Vec::new(),
+                            };
+                            (s, rows, crops, pos, bufs, extras)
                         }
                     })
                     .buffered(lookahead);
                 futures::pin_mut!(reads);
-                while let Some((s, rows, crops, pos, bufs)) = reads.next().await {
+                while let Some((s, rows, crops, pos, bufs, mut extras)) = reads.next().await {
                     let Ok(staging) = tokio::task::block_in_place(|| free_rx.recv()) else {
                         return;
                     };
                     let k = rows.len();
                     let b = Arc::new(Batch {
                         crops: crops.clone(),
+                        extra_offs: Mutex::new(vec![None; k / t as usize]),
                         step: s,
                         skipped: 0,
                         end_position: (s + 1) * batch as u64,
@@ -767,6 +958,14 @@ impl ImageLane {
                             jpeg: buf.ok().filter(|_| !injected_fail(rows[slot])),
                             position: pos[slot],
                             crop: Some(crops[slot]),
+                            extra: if slot % t as usize == 0 {
+                                extras
+                                    .get_mut(slot / t as usize)
+                                    .and_then(Option::take)
+                                    .map(|buf| (slot / t as usize, buf))
+                            } else {
+                                None
+                            },
                         };
                         if tokio::task::block_in_place(|| job_tx.send(job)).is_err() {
                             return;
@@ -835,6 +1034,7 @@ impl ImageLane {
                     let skipped_here = std::mem::take(&mut skipped);
                     let b = Arc::new(Batch {
                         crops: vec![[f32::NAN; 4]; batch],
+                        extra_offs: Mutex::new(Vec::new()),
                         step: s,
                         skipped: skipped_here,
                         end_position,
@@ -855,6 +1055,7 @@ impl ImageLane {
                             jpeg: buf.ok(),
                             position: it.position,
                             crop: None,
+                            extra: None,
                         };
                         if tokio::task::block_in_place(|| job_tx.send(job)).is_err() {
                             return;
@@ -864,7 +1065,13 @@ impl ImageLane {
                 }
             })
         };
+        let extra_pool = cfg
+            .clips
+            .as_ref()
+            .and_then(|c| c.extra.as_ref())
+            .map(|x| BufferPool::new(ctx.clone(), x.bytes * cfg.batch, cfg.max_batches_out));
         Ok(ImageLane {
+            extra_pool,
             slots,
             next: cfg.start_step,
             cfg,
@@ -999,7 +1206,56 @@ impl ImageLane {
         // SAFETY: arguments match crop_resize(staging, descs, out, dw, dh); every desc lies inside
         // the uploaded staging bytes; `out` holds batch * 3 * h * w bytes; grid z = batch.
         unsafe { lb.launch(lc) }?;
-        self.finish(b, out, h, w)
+        let extra = match (
+            &self.extra_pool,
+            self.cfg.clips.as_ref().and_then(|c| c.extra.as_ref()),
+        ) {
+            (Some(pool), Some(x)) => {
+                let dst = pool.get(&self.stream)?;
+                let dptr = {
+                    let (p, _s) = cudarc::driver::DevicePtr::device_ptr(&dst, &self.stream);
+                    p
+                };
+                let (src, _s) = cudarc::driver::DevicePtr::device_ptr(&self.dstage, &self.stream);
+                let offs = b.extra_offs.lock().unwrap().clone();
+                for (c, off) in offs.iter().enumerate() {
+                    let d = dptr + (c * x.bytes) as u64;
+                    // SAFETY: the clip's decoded extra is x.bytes inside the uploaded staging bytes;
+                    // the destination is clip c's row of the [B, bytes] buffer.
+                    unsafe {
+                        match off {
+                            Some(o) => cudarc::driver::sys::cuMemcpyDtoDAsync_v2(
+                                d,
+                                src + *o as u64,
+                                x.bytes,
+                                self.stream.cu_stream(),
+                            ),
+                            None => cudarc::driver::sys::cuMemsetD8Async(
+                                d,
+                                0,
+                                x.bytes,
+                                self.stream.cu_stream(),
+                            ),
+                        };
+                    }
+                }
+                Some((dst, pool.clone(), offs.len(), x.bytes))
+            }
+            _ => None,
+        };
+        let mut r = self.finish(b, out, h, w)?;
+        if let Some((dst, pool, n, bytes)) = extra {
+            r.extra = Some(DeviceTensor::new(
+                dst,
+                pool,
+                self.stream.clone(),
+                vec![n as i64, bytes as i64],
+                DType::U8,
+                r.images.ready.clone(),
+                self.cfg.device as i32,
+            ));
+        }
+        Ok(r)
     }
 
     /// Record the batch's ready event, queue its staging buffer for retirement, wrap it up.
@@ -1026,6 +1282,7 @@ impl ImageLane {
             positions: b.positions.clone(),
             rows: b.rows.clone(),
             crops: b.crops.clone(),
+            extra: None,
             failures: b.fails.load(Relaxed),
             skipped: b.skipped,
             end_position: b.end_position,

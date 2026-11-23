@@ -51,10 +51,13 @@ def main():
                 except OSError:
                     pass
     if a.cmd == "warm":
-        for f in tgt:
-            with open(f, "rb") as fh:
-                while fh.read(16 << 20):
-                    pass
+        # Twice: a second access moves the pages to the active list, where read-once data (other
+        # datasets, other jobs' files) no longer pushes them out.
+        for _ in range(2):
+            for f in tgt:
+                with open(f, "rb") as fh:
+                    while fh.read(16 << 20):
+                        pass
     r, t = resident(tgt)
     print(f"resident {r / 1e9:.2f} / {t / 1e9:.2f} GB ({100 * r / max(t, 1):.1f}%)")
     sys.exit(0 if r >= a.min * t else 1)

@@ -18,6 +18,8 @@ pub enum Error {
     Tj(String),
     #[error("unsupported JPEG: {0}")]
     Unsupported(&'static str),
+    #[error("png: {0}")]
+    Png(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -305,4 +307,74 @@ pub fn random_resized_crop(
         w: cw,
         h: ch,
     }
+}
+
+/// Whether `b` is a PNG file.
+pub fn is_png(b: &[u8]) -> bool {
+    b.starts_with(b"\x89PNG\r\n\x1a\n")
+}
+
+/// Size of a PNG (from its header).
+pub fn png_size(data: &[u8]) -> Result<(u32, u32)> {
+    let mut d = zune_png::PngDecoder::new(zune_core::bytestream::ZCursor::new(data));
+    d.decode_headers()
+        .map_err(|e| Error::Png(format!("{e:?}")))?;
+    let (w, h) = d
+        .dimensions()
+        .ok_or_else(|| Error::Png("no dimensions".into()))?;
+    Ok((w as u32, h as u32))
+}
+
+/// Decode a PNG to packed 8-bit RGB into `out` (width * height * 3 bytes; see [`png_size`]).
+/// Exact (lossless) for 8-bit RGB; 16-bit samples keep their high byte, alpha is dropped, grey and
+/// palette images are expanded. 8-bit RGB decodes straight into `out`.
+pub fn png_decode_rgb(data: &[u8], out: &mut [u8], scratch: &mut Vec<u8>) -> Result<(u32, u32)> {
+    use zune_core::colorspace::ColorSpace;
+    use zune_core::options::DecoderOptions;
+    let opts = DecoderOptions::default().png_set_strip_to_8bit(true);
+    let mut d =
+        zune_png::PngDecoder::new_with_options(zune_core::bytestream::ZCursor::new(data), opts);
+    let err = |e: zune_png::error::PngDecodeErrors| Error::Png(format!("{e:?}"));
+    d.decode_headers().map_err(err)?;
+    let (w, h) = d
+        .dimensions()
+        .ok_or_else(|| Error::Png("no dimensions".into()))?;
+    let n = w * h * 3;
+    if out.len() < n {
+        return Err(Error::Png(format!("output {} < {n} bytes", out.len())));
+    }
+    let cs = d
+        .colorspace()
+        .ok_or_else(|| Error::Png("no colorspace".into()))?;
+    if cs == ColorSpace::RGB {
+        let need = d
+            .output_buffer_size()
+            .ok_or_else(|| Error::Png("size".into()))?;
+        if need == n {
+            d.decode_into(&mut out[..n]).map_err(err)?;
+            return Ok((w as u32, h as u32));
+        }
+    }
+    let need = d
+        .output_buffer_size()
+        .ok_or_else(|| Error::Png("size".into()))?;
+    scratch.resize(need, 0);
+    d.decode_into(scratch).map_err(err)?;
+    let c = cs.num_components();
+    let px = w * h;
+    if need != px * c {
+        return Err(Error::Png(format!(
+            "unexpected sample layout ({need} bytes, {c} components)"
+        )));
+    }
+    for i in 0..px {
+        let s = &scratch[i * c..(i + 1) * c];
+        let o = &mut out[i * 3..i * 3 + 3];
+        match cs {
+            ColorSpace::Luma | ColorSpace::LumaA => o.copy_from_slice(&[s[0], s[0], s[0]]),
+            ColorSpace::BGR | ColorSpace::BGRA => o.copy_from_slice(&[s[2], s[1], s[0]]),
+            _ => o.copy_from_slice(&s[..3]),
+        }
+    }
+    Ok((w as u32, h as u32))
 }
