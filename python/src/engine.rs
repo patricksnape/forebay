@@ -1,6 +1,6 @@
 //! Lanes: device batches for training loops (images, video, tensors), exported via DLPack.
 use forebay_engine::{
-    Align, AudioOut, DType, DeviceTensor, ImageConfig, ImageLane as Lane, Rank, Resize, Short,
+    Align, AudioOut, Crops, DType, DeviceTensor, ImageConfig, ImageLane as Lane, Rank, Resize, Short,
     Source, SourceKind, Spacing, TensorConfig, TensorLane as TLane, TensorSpec, VideoConfig,
     VideoLane as VLane, VideoUnits,
 };
@@ -262,8 +262,18 @@ type NextClips = (
     ClipMeta,
 );
 
-/// (decode failures, items skipped, (slot, source slot) replacements, end position, bucket, short).
-type ClipMeta = (usize, usize, Vec<(usize, usize)>, u64, u32, usize);
+/// (decode failures, items skipped, (slot, source slot) replacements, end position, bucket, short,
+/// frame index [B * T], crop rects).
+type ClipMeta = (
+    usize,
+    usize,
+    Vec<(usize, usize)>,
+    u64,
+    u32,
+    usize,
+    Vec<i64>,
+    Vec<[f32; 4]>,
+);
 /// Explicit unit table: (video, start, end) columns.
 type UnitTable = (Vec<u64>, Vec<f64>, Vec<f64>);
 
@@ -282,7 +292,8 @@ impl VideoLane {
         shuffle="global", sessions=1, lookahead=32, device=0, max_batches_out=3, io_limit=16,
         arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, start_position=None,
         source="lance", align="random", short="pad", segments=None, table=None, weights=None, buckets=None,
-        sample_buckets=None, index_cache=true, index_builders=4, cpu_decoders=0))]
+        sample_buckets=None, index_cache=true, index_builders=4, cpu_decoders=0, crops=None,
+        crops_per_unit=false, crop_jitter=(0.0, 0.0)))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -321,9 +332,20 @@ impl VideoLane {
         index_cache: bool,
         index_builders: usize,
         cpu_decoders: usize,
+        crops: Option<Vec<[f32; 4]>>,
+        crops_per_unit: bool,
+        crop_jitter: (f32, f32),
     ) -> PyResult<Self> {
         let mut cfg = VideoConfig::new(uri, batch, frames);
         cfg.cpu_decoders = cpu_decoders;
+        cfg.crops = crops.map(|c| {
+            if crops_per_unit {
+                Crops::PerUnit(c)
+            } else {
+                Crops::PerVideo(c)
+            }
+        });
+        cfg.crop_jitter = crop_jitter;
         cfg.source = match source {
             "lance" => SourceKind::Manifest,
             "folder" => SourceKind::Folder,
@@ -445,6 +467,8 @@ impl VideoLane {
                 b.end_position,
                 b.bucket,
                 b.short,
+                b.frame_index,
+                b.crops,
             ),
         ))
     }

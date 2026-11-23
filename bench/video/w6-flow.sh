@@ -8,8 +8,9 @@ cd ~/git/forebay/bench/loadbench
 P=~/.cache/claude-scratch/lb-main/bin/python
 S=~/.cache/claude-scratch/datasets/flow/sintel
 OUT=${OUT:-~/.cache/claude-scratch/loadbench/w6-flow.jsonl}
+LOGDIR=${LOGDIR:-${OUT%.jsonl}.logs}; mkdir -p "$LOGDIR"
 ../pause-downloads.sh stop >/dev/null
-run() { LOADBENCH_OUT=$OUT timeout 1800 $P -m loadbench.run $2 --cfg "$3" --batches ${4:-100} --warmup 5 --tag $1 >/dev/null 2>&1 || echo "FAIL $1"; }
+run() { LOADBENCH_OUT=$OUT timeout 1800 $P -m loadbench.run $2 --cfg "$3" --batches ${4:-100} --warmup 5 --tag $1 >>"$LOGDIR/$1.log" 2>&1 || echo "FAIL $1 (log: $LOGDIR/$1.log)"; }
 warm() { find "$@" -type f -exec cat {} + >/dev/null; }
 for rep in 1 2; do
   warm $S/training

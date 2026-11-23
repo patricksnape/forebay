@@ -7,10 +7,11 @@ export AWS_ACCESS_KEY_ID=spike AWS_SECRET_ACCESS_KEY=spikespike AWS_DEFAULT_REGI
 P=~/.cache/claude-scratch/lb-main/bin/python
 E=http://localhost:9000
 OUT=${OUT:-~/.cache/claude-scratch/loadbench/video-ladder-s3.jsonl}
+LOGDIR=${LOGDIR:-${OUT%.jsonl}.logs}; mkdir -p "$LOGDIR"
 N=${N:-40}
 ../pause-downloads.sh stop >/dev/null
 run() { # tag loader cfg
-  LOADBENCH_OUT=$OUT timeout 1800 $P -m loadbench.run $2 --cfg "$3" --batches $N --warmup 5 --tag $1 >/dev/null 2>&1 || echo "FAIL $1"
+  LOADBENCH_OUT=$OUT timeout 1800 $P -m loadbench.run $2 --cfg "$3" --batches $N --warmup 5 --tag $1 >>"$LOGDIR/$1.log" 2>&1 || echo "FAIL $1 (log: $LOGDIR/$1.log)"
 }
 fb() { echo "{\"uri\":\"$1\",\"kind\":\"$2\",\"align\":\"$3\",\"endpoint\":\"$E\",\"cold_index\":${4:-false},\"lookahead\":${5:-32}}"; }
 for rep in 1 2; do

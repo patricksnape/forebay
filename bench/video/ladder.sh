@@ -8,6 +8,7 @@ cd ~/git/forebay/bench/loadbench
 P=~/.cache/claude-scratch/lb-main/bin/python
 D=~/.cache/claude-scratch/datasets/k400
 OUT=${OUT:-~/.cache/claude-scratch/loadbench/video-ladder.jsonl}
+LOGDIR=${LOGDIR:-${OUT%.jsonl}.logs}; mkdir -p "$LOGDIR"
 N=${N:-40}
 ../pause-downloads.sh stop >/dev/null
 warm() { find "$@" -type f -exec cat {} + > /dev/null; }

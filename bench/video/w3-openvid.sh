@@ -9,9 +9,10 @@ P=~/.cache/claude-scratch/lb-main/bin/python
 O=~/.cache/claude-scratch/datasets/openvid
 K=~/.cache/claude-scratch/datasets/k400
 OUT=${OUT:-~/.cache/claude-scratch/loadbench/w3-openvid.jsonl}
+LOGDIR=${LOGDIR:-${OUT%.jsonl}.logs}; mkdir -p "$LOGDIR"
 B='[[256,256],[192,336],[336,192]]'
 ../pause-downloads.sh stop >/dev/null
-run() { LOADBENCH_OUT=$OUT timeout 1800 $P -m loadbench.run $2 --cfg "$3" --batches ${4:-40} --warmup 3 --tag $1 >/dev/null 2>&1 || echo "FAIL $1"; }
+run() { LOADBENCH_OUT=$OUT timeout 1800 $P -m loadbench.run $2 --cfg "$3" --batches ${4:-40} --warmup 3 --tag $1 >>"$LOGDIR/$1.log" 2>&1 || echo "FAIL $1 (log: $LOGDIR/$1.log)"; }
 fb() { echo "{\"uri\":\"$1\",\"kind\":\"$2\",\"batch\":12,\"frames\":33,\"stride\":1,\"buckets\":$B,\"decode\":\"$3\",\"cpu_threads\":$4}"; }
 kb() { echo "{\"uri\":\"$K/lance/$1\",\"kind\":\"lance\",\"decode\":\"$2\",\"cpu_threads\":$3}"; }
 for rep in 1 2; do

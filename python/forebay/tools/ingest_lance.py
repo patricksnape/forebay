@@ -74,7 +74,8 @@ def _reencode(path, gop, short_side):
         vf = ["-vf", f"scale='if(lt(iw,ih),{short_side},-2)':'if(lt(iw,ih),-2,{short_side})'"]
     kf = ["-force_key_frames", f"expr:gte(t,n_forced*{gop})", "-sc_threshold", "0"] if gop else []
     subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", path, "-map", "0:v:0", "-map", "0:a?",
-                    *vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", *kf,
+                    *vf, "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                    "-pix_fmt", "yuv420p", *kf,
                     "-c:a", "copy", "-movflags", "+faststart", tmp.name], check=True)
     return tmp.name
 

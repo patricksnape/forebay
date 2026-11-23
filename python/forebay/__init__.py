@@ -88,6 +88,9 @@ class UnitTable:
     video: tuple
     start: tuple
     end: tuple
+    #: Optional crop box per unit (x0, y0, x1, y1 in source pixels), e.g. a face track's box over
+    #: the unit's span; used by .video(crop="units").
+    box: tuple | None = None
 
 
 @dataclass(frozen=True)
@@ -143,6 +146,8 @@ class _Video:
     sample_buckets: tuple | None = None
     decode: str = "nvdec"
     cpu_threads: int = 0
+    crop: object = None
+    crop_jitter: tuple = (0.0, 0.0)
     audio_rate: int | None = None
     audio_channels: int = 1
     audio_seconds: float | None = None
@@ -179,7 +184,7 @@ class Pipeline:
     def video(self, frames: int = 16, stride: int | None = None, fps: float | None = None,
               size=224, align: str = "random", short: str = "pad", sessions: int = 3,
               buckets=None, manifest: str | None = None, decode: str = "nvdec",
-              cpu_threads: int | None = None) -> Pipeline:
+              cpu_threads: int | None = None, crop=None, crop_jitter=(0.0, 0.0)) -> Pipeline:
         """Clips of `frames` frames: every `stride`th source frame (default 1), or at `fps` frames per
         second whatever the source rate (frames=4k+1 for Wan-style VAEs is just frames=81). Decoded
         with NVDEC (`sessions` decoder sessions), resized to `size` on the GPU.
@@ -196,7 +201,13 @@ class Pipeline:
 
         decode: "nvdec" (GPU decoder engine), "cpu" (libavcodec on `cpu_threads` threads; default:
         half the cores) or "hybrid" (both take clips from one queue). Colour conversion and resize
-        run on the GPU in every mode, so batches are byte-identical whichever decoder made them."""
+        run on the GPU in every mode, so batches are byte-identical whichever decoder made them.
+
+        crop: None (whole frame), a box (x0, y0, x1, y1) per video in source pixels, or "units" (the
+        UnitTable's boxes): that region, expanded to the output aspect ratio and jittered by
+        crop_jitter = (relative size, relative shift) from the planner's keys, is cropped and resized
+        in the colour-conversion pass. batch["crop"] [B, 4] (x, y, w, h) and batch["frame"] [B, T]
+        (each output frame's frame number) map per-frame labels into the output."""
         if decode not in ("nvdec", "cpu", "hybrid"):
             raise ValueError("decode: 'nvdec', 'cpu' or 'hybrid'")
         if cpu_threads is None:
@@ -213,6 +224,7 @@ class Pipeline:
             hw = (size, size) if isinstance(size, int) else tuple(size)
         return replace(self, _video=_Video(frames, stride, fps, hw, 0 if decode == "cpu" else sessions, manifest,
                                            align=align, short=short, decode=decode, cpu_threads=cpu_threads,
+                                           crop=crop, crop_jitter=tuple(crop_jitter),
                                            buckets=shapes,
                                            sample_buckets=None if buckets is None else tuple(buckets)))
 
@@ -374,12 +386,15 @@ class Pipeline:
             weights=None if p.weights is None else [float(w) for w in p.weights],
             buckets=None if vd.buckets is None else list(vd.buckets),
             sample_buckets=None if vd.sample_buckets is None else list(vd.sample_buckets),
-            cpu_decoders=vd.cpu_threads)
+            cpu_decoders=vd.cpu_threads,
+            crops=(list(map(tuple, p.units.box)) if vd.crop == "units" else
+                   None if vd.crop is None else [tuple(map(float, b)) for b in vd.crop]),
+            crops_per_unit=vd.crop == "units", crop_jitter=vd.crop_jitter)
         lanes.append(lane)
         dev = torch.device("cuda", self._device)
         while True:
             step, frames, audio, labels, rows, positions, starts, meta = lane.next()
-            failures, skipped, replaced, end_position, bucket, short = meta
+            failures, skipped, replaced, end_position, bucket, short, frame_index, crops = meta
             batch = {
                 "video": torch.from_dlpack(frames),
                 **({"audio": torch.from_dlpack(audio)} if audio is not None else {}),
@@ -392,6 +407,8 @@ class Pipeline:
                 "replaced": replaced,
                 "bucket": bucket,
                 "short": short,
+                "frame": torch.tensor(frame_index, dtype=torch.int64).view(len(rows), -1),
+                "crop": torch.tensor(crops, dtype=torch.float32),
             }
             self._state["step"] = step + 1
             self._state["position"] = end_position
