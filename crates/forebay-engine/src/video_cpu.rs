@@ -1,0 +1,326 @@
+//! CPU video decoding (libavcodec) for the video lane: the "decode on CPU" counterpart of the image
+//! lane's CPU resize, and extra decode capacity next to NVDEC ("hybrid").
+//!
+//! A CPU worker decodes an item's runs with libavcodec (one thread per decoder, many workers),
+//! writes each wanted frame as NV12 into pinned staging, uploads it, and runs the *same* NV12 -> RGB
+//! and resize kernel the NVDEC path uses. H.264 / HEVC decoding is bit-exact across conforming
+//! decoders, so a clip comes out byte-identical whichever decoder handled it.
+use std::collections::HashMap;
+use std::ptr;
+use std::sync::Arc;
+
+use cudarc::driver::{
+    CudaContext, CudaEvent, CudaFunction, CudaSlice, CudaStream, LaunchConfig, PushKernelArg,
+};
+use ffmpeg_sys_next as ff;
+use forebay_core::arena::Region;
+use forebay_cuda::pinned::PinnedRegion;
+use forebay_cuda::{ColorParams, Matrix};
+use forebay_index::VideoCodec;
+
+/// An item's decode runs: Annex-B parameter sets, then (access unit, pts) in decode order.
+pub(crate) type Runs<'a> = Vec<(Vec<u8>, Vec<(std::borrow::Cow<'a, [u8]>, i64)>)>;
+
+/// Frames in flight per worker (pinned staging + device NV12 scratch, reused round robin).
+const RING: usize = 4;
+
+pub(crate) struct CpuDecoder {
+    ctx: *mut ff::AVCodecContext,
+    pkt: *mut ff::AVPacket,
+    frame: *mut ff::AVFrame,
+    /// Packet bytes + AV_INPUT_BUFFER_PADDING_SIZE zeros (libavcodec reads past the end).
+    padded: Vec<u8>,
+}
+
+// SAFETY: the libavcodec objects are owned by one worker thread at a time.
+unsafe impl Send for CpuDecoder {}
+
+impl CpuDecoder {
+    pub fn new(codec: VideoCodec) -> Result<Self, String> {
+        let id = match codec {
+            VideoCodec::H264 => ff::AVCodecID::AV_CODEC_ID_H264,
+            VideoCodec::Hevc => ff::AVCodecID::AV_CODEC_ID_HEVC,
+            c => return Err(format!("no CPU decoder for {c:?}")),
+        };
+        // SAFETY: plain libavcodec allocation calls; results are checked.
+        unsafe {
+            let dec = ff::avcodec_find_decoder(id);
+            if dec.is_null() {
+                return Err("libavcodec has no decoder for the codec".into());
+            }
+            let ctx = ff::avcodec_alloc_context3(dec);
+            if ctx.is_null() {
+                return Err("avcodec_alloc_context3".into());
+            }
+            (*ctx).thread_count = 1;
+            let r = ff::avcodec_open2(ctx, dec, ptr::null_mut());
+            if r < 0 {
+                let mut c = ctx;
+                ff::avcodec_free_context(&mut c);
+                return Err(format!("avcodec_open2: {r}"));
+            }
+            Ok(CpuDecoder {
+                ctx,
+                pkt: ff::av_packet_alloc(),
+                frame: ff::av_frame_alloc(),
+                padded: Vec::new(),
+            })
+        }
+    }
+
+    /// Feed one Annex-B access unit (`data` empty = drain). Calls `out` for each decoded frame.
+    fn send(
+        &mut self,
+        data: &[u8],
+        pts: i64,
+        out: &mut dyn FnMut(&ff::AVFrame) -> Result<(), String>,
+    ) -> Result<(), String> {
+        // SAFETY: the packet borrows `data` only for this call (no ownership: buf is null, so
+        // libavcodec copies it); frames are unreferenced after `out`.
+        unsafe {
+            let r = if data.is_empty() {
+                ff::avcodec_send_packet(self.ctx, ptr::null())
+            } else {
+                self.padded.clear();
+                self.padded.extend_from_slice(data);
+                self.padded
+                    .resize(data.len() + ff::AV_INPUT_BUFFER_PADDING_SIZE as usize, 0);
+                (*self.pkt).data = self.padded.as_mut_ptr();
+                (*self.pkt).size = data.len() as i32;
+                (*self.pkt).pts = pts;
+                (*self.pkt).dts = ff::AV_NOPTS_VALUE;
+                let r = ff::avcodec_send_packet(self.ctx, self.pkt);
+                (*self.pkt).data = ptr::null_mut();
+                (*self.pkt).size = 0;
+                r
+            };
+            if r < 0 && r != ff::AVERROR_EOF {
+                return Err(format!("avcodec_send_packet: {r}"));
+            }
+            loop {
+                let r = ff::avcodec_receive_frame(self.ctx, self.frame);
+                if r == ff::AVERROR(ff::EAGAIN) || r == ff::AVERROR_EOF {
+                    return Ok(());
+                }
+                if r < 0 {
+                    return Err(format!("avcodec_receive_frame: {r}"));
+                }
+                let res = out(&*self.frame);
+                ff::av_frame_unref(self.frame);
+                res?;
+            }
+        }
+    }
+
+    /// End of a run: drain the remaining frames, then reset for the next run.
+    fn finish(
+        &mut self,
+        out: &mut dyn FnMut(&ff::AVFrame) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let r = self.send(&[], 0, out);
+        // SAFETY: context is open.
+        unsafe { ff::avcodec_flush_buffers(self.ctx) };
+        r
+    }
+}
+
+impl Drop for CpuDecoder {
+    fn drop(&mut self) {
+        // SAFETY: each object was allocated in `new` and is freed once.
+        unsafe {
+            ff::av_frame_free(&mut self.frame);
+            ff::av_packet_free(&mut self.pkt);
+            ff::avcodec_free_context(&mut self.ctx);
+        }
+    }
+}
+
+/// One output frame to produce: the decoded picture with this pts goes to these batch frame slots.
+pub(crate) struct Target {
+    /// Device address of each output frame (3 x H x W planar RGB) that shows this pts.
+    pub dst: Vec<u64>,
+}
+
+/// A CPU decode worker: decoders by codec, pinned NV12 staging + device scratch ring, the kernel.
+pub(crate) struct CpuWorker {
+    ctx: Arc<CudaContext>,
+    stream: Arc<CudaStream>,
+    kernel: CudaFunction,
+    decoders: HashMap<VideoCodec, CpuDecoder>,
+    ring: Vec<(PinnedRegion, CudaSlice<u8>, Option<CudaEvent>)>,
+    slot: usize,
+}
+
+impl CpuWorker {
+    pub fn new(ctx: Arc<CudaContext>) -> Result<Self, String> {
+        let stream = ctx.new_stream().map_err(|e| e.to_string())?;
+        let kernel = forebay_cuda::kernels::nv12_to_rgb(&ctx).map_err(|e| e.to_string())?;
+        Ok(CpuWorker {
+            ctx,
+            stream,
+            kernel,
+            decoders: HashMap::new(),
+            ring: Vec::new(),
+            slot: 0,
+        })
+    }
+
+    pub fn stream(&self) -> &Arc<CudaStream> {
+        &self.stream
+    }
+
+    /// Pinned + device buffers of at least `bytes` for the next ring slot (waits until its previous
+    /// upload and conversion finished).
+    fn buffers(&mut self, bytes: usize) -> Result<usize, String> {
+        let i = self.slot;
+        self.slot = (self.slot + 1) % RING;
+        if self.ring.len() < RING {
+            let p = PinnedRegion::alloc(&self.ctx, bytes).map_err(|e| e.to_string())?;
+            // SAFETY: fully written by the upload before the kernel reads it.
+            let d = unsafe { self.stream.alloc::<u8>(bytes) }.map_err(|e| e.to_string())?;
+            self.ring.push((p, d, None));
+            return Ok(self.ring.len() - 1);
+        }
+        if let Some(ev) = self.ring[i].2.take() {
+            ev.synchronize().map_err(|e| e.to_string())?;
+        }
+        if self.ring[i].0.len() < bytes || self.ring[i].1.len() < bytes {
+            self.ring[i].0 = PinnedRegion::alloc(&self.ctx, bytes).map_err(|e| e.to_string())?;
+            // SAFETY: as above.
+            self.ring[i].1 =
+                unsafe { self.stream.alloc::<u8>(bytes) }.map_err(|e| e.to_string())?;
+        }
+        Ok(i)
+    }
+
+    /// Decode `runs` (each: Annex-B parameter sets, then (access unit, pts) in decode order) and
+    /// convert every decoded frame whose pts is in `targets` into its output slots ((h, w) RGB).
+    pub fn decode(
+        &mut self,
+        codec: VideoCodec,
+        runs: Runs<'_>,
+        targets: &HashMap<i64, Target>,
+        size: (u32, u32),
+    ) -> Result<usize, String> {
+        let mut dec = match self.decoders.remove(&codec) {
+            Some(d) => d,
+            None => CpuDecoder::new(codec)?,
+        };
+        let mut done = 0usize;
+        let mut res = Ok(());
+        for (param_sets, aus) in runs {
+            let mut out = |f: &ff::AVFrame| self.convert(f, targets, size, &mut done);
+            res = (|| {
+                // Parameter sets ride in the run's first access unit (a packet without a slice is
+                // rejected).
+                for (i, (au, pts)) in aus.into_iter().enumerate() {
+                    if i == 0 {
+                        let mut first = param_sets.clone();
+                        first.extend_from_slice(&au);
+                        dec.send(&first, pts, &mut out)?;
+                    } else {
+                        dec.send(&au, pts, &mut out)?;
+                    }
+                }
+                dec.finish(&mut out)
+            })();
+            if res.is_err() {
+                // SAFETY: context is open; reset after a failed run.
+                unsafe { ff::avcodec_flush_buffers(dec.ctx) };
+                break;
+            }
+        }
+        self.decoders.insert(codec, dec);
+        res.map(|_| done)
+    }
+
+    fn convert(
+        &mut self,
+        f: &ff::AVFrame,
+        targets: &HashMap<i64, Target>,
+        (oh, ow): (u32, u32),
+        done: &mut usize,
+    ) -> Result<(), String> {
+        let pts = if f.pts != ff::AV_NOPTS_VALUE {
+            f.pts
+        } else {
+            f.best_effort_timestamp
+        };
+        let Some(t) = targets.get(&pts) else {
+            return Ok(());
+        };
+        let fmt = f.format;
+        let full = fmt == ff::AVPixelFormat::AV_PIX_FMT_YUVJ420P as i32
+            || f.color_range == ff::AVColorRange::AVCOL_RANGE_JPEG;
+        if fmt != ff::AVPixelFormat::AV_PIX_FMT_YUV420P as i32
+            && fmt != ff::AVPixelFormat::AV_PIX_FMT_YUVJ420P as i32
+        {
+            return Err(format!("CPU decode: pixel format {fmt} (only 8-bit 4:2:0)"));
+        }
+        let (w, h) = (f.width as usize, f.height as usize);
+        // NV12 at an even pitch: Y rows, then interleaved U/V rows (what an NVDEC surface holds).
+        let (pw, he) = (w.next_multiple_of(2), h.next_multiple_of(2));
+        let bytes = pw * he + pw * he / 2;
+        let i = self.buffers(bytes)?;
+        let host = self.ring[i].0.as_ptr();
+        // SAFETY: the pinned region holds >= bytes; the frame's planes hold h luma / ceil(h/2) chroma
+        // rows of their linesizes (>= w / ceil(w/2) bytes); this ring slot's GPU work has completed.
+        unsafe {
+            for y in 0..h {
+                ptr::copy_nonoverlapping(
+                    f.data[0].add(y * f.linesize[0] as usize),
+                    host.add(y * pw),
+                    w,
+                );
+            }
+            let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+            let uv = host.add(pw * he);
+            for y in 0..ch {
+                let u = f.data[1].add(y * f.linesize[1] as usize);
+                let v = f.data[2].add(y * f.linesize[2] as usize);
+                let row = uv.add(y * pw);
+                for x in 0..cw {
+                    *row.add(2 * x) = *u.add(x);
+                    *row.add(2 * x + 1) = *v.add(x);
+                }
+            }
+        }
+        let (pinned, dev, ev) = &mut self.ring[i];
+        // SAFETY: `pinned` holds `bytes` initialised bytes; `dev` >= bytes.
+        let host = unsafe { std::slice::from_raw_parts(pinned.as_ptr() as *const u8, bytes) };
+        self.stream
+            .memcpy_htod(host, &mut dev.slice_mut(0..bytes))
+            .map_err(|e| e.to_string())?;
+        let matrix = Matrix::from_h273(f.colorspace as u8);
+        let color = ColorParams::new(matrix, full);
+        let (src, _g) = cudarc::driver::DevicePtr::device_ptr(&*dev, &self.stream);
+        let chroma = src + (pw * he) as u64;
+        let (pitch, sw, sh, dw, dh, planar) =
+            (pw as i32, w as i32, h as i32, ow as i32, oh as i32, 1i32);
+        for &dst in &t.dst {
+            let cfg = LaunchConfig {
+                grid_dim: (ow.div_ceil(32), oh.div_ceil(8), 1),
+                block_dim: (32, 8, 1),
+                shared_mem_bytes: 0,
+            };
+            let mut b = self.stream.launch_builder(&self.kernel);
+            b.arg(&src)
+                .arg(&chroma)
+                .arg(&pitch)
+                .arg(&sw)
+                .arg(&sh)
+                .arg(&dst)
+                .arg(&dw)
+                .arg(&dh)
+                .arg(&planar)
+                .arg(&color);
+            // SAFETY: arguments match nv12_to_rgb(src, chroma, pitch, sw, sh, dst, dw, dh, planar,
+            // color); src/chroma hold the NV12 frame (pitch pw, he rows + he/2 chroma rows); dst is
+            // a 3 x oh x ow output frame inside the batch buffer.
+            unsafe { b.launch(cfg) }.map_err(|e| e.to_string())?;
+        }
+        *ev = Some(self.stream.record_event(None).map_err(|e| e.to_string())?);
+        *done += t.dst.len();
+        Ok(())
+    }
+}

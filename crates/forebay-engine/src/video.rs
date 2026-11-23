@@ -101,6 +101,10 @@ pub struct VideoConfig {
     pub buckets: Vec<(u32, u32, u32)>,
     /// Explicit bucket per video (index into `buckets`).
     pub sample_buckets: Option<Vec<u32>>,
+    /// CPU (libavcodec) decode workers next to the NVDEC sessions; with `sessions = 0`, CPU only.
+    /// Both pull from one queue (hybrid: whichever is free takes the next clip; outputs are
+    /// byte-identical either way).
+    pub cpu_decoders: usize,
     /// Folder source: keep built indexes in ~/.cache/forebay/index.
     pub index_cache: bool,
     /// Folder source: ffprobe processes at once.
@@ -170,6 +174,7 @@ impl VideoConfig {
             sample_buckets: None,
             index_cache: true,
             index_builders: 4,
+            cpu_decoders: 0,
         }
     }
 }
@@ -230,6 +235,9 @@ pub struct LaneStats {
     pub src_pixels: AtomicU64,
     /// NVDEC session busy time; time `next_batch` waited for a batch.
     pub decode_ns: AtomicU64,
+    /// Items decoded by CPU workers and their busy time.
+    pub cpu_items: AtomicU64,
+    pub cpu_decode_ns: AtomicU64,
     /// Of which: inside cuvidDecodePicture (waiting for a free decode surface) and in frame output
     /// (map, colour convert + resize, wait, unmap).
     pub nvdec_call_ns: AtomicU64,
@@ -811,41 +819,175 @@ fn session_thread(
             Err(_) => return,
         };
         let ok = f.item.is_some() && s.run(&mut f);
-        let b = f.batch.clone();
-        if let (Some((rate, ch, n)), Some(region)) = (audio, &b.audio) {
-            // SAFETY: slot `f.slot` owns floats [slot * ch * n, + ch * n) of the batch's pinned audio
-            // buffer (sized B * ch * n); no other item writes there.
-            let out = unsafe {
-                std::slice::from_raw_parts_mut(
-                    (region.as_ptr() as *mut f32).add(f.slot * ch as usize * n),
-                    ch as usize * n,
-                )
-            };
-            let decoded = (|| {
-                let a = f.audio.as_ref()?;
-                let (ix, ..) = f.item.as_ref()?;
-                let track = &ix.audio[a.track];
-                let mut dec = forebay_audio::TrackDecoder::new(track).ok()?;
-                dec.decode_cut(track, &a.cut, a.buf.as_ref()?).ok()
-            })();
-            match decoded {
-                Some(pcm) if ok => resample_into(&pcm, rate, ch, out),
-                _ => out.fill(0.0),
-            }
-        }
-        if !ok {
-            s.stats.decode_failed.fetch_add(1, Relaxed);
-            b.fails.fetch_add(1, Relaxed);
-            b.failed.lock().unwrap()[f.slot] = true;
-            b.starts.lock().unwrap()[f.slot] = f64::NAN;
-        } else if let Some((.., t0)) = &f.item {
-            b.starts.lock().unwrap()[f.slot] = *t0;
-        }
-        drop(f);
-        if b.left.fetch_sub(1, Relaxed) == 1 && done.send(b).is_err() {
+        if !complete(f, ok, audio, &s.stats, &done) {
             return;
         }
     }
+}
+
+/// After an item was decoded (or failed): its audio, start time / failure flags, and the batch
+/// handed on once its last item is done. False once the lane is gone.
+fn complete(
+    f: Fetched,
+    ok: bool,
+    audio: Option<(u32, u32, usize)>,
+    stats: &LaneStats,
+    done: &SyncSender<Arc<Batch>>,
+) -> bool {
+    let b = f.batch.clone();
+    if let (Some((rate, ch, n)), Some(region)) = (audio, &b.audio) {
+        // SAFETY: slot `f.slot` owns floats [slot * ch * n, + ch * n) of the batch's pinned audio
+        // buffer (sized B * ch * n); no other item writes there.
+        let out = unsafe {
+            std::slice::from_raw_parts_mut(
+                (region.as_ptr() as *mut f32).add(f.slot * ch as usize * n),
+                ch as usize * n,
+            )
+        };
+        let decoded = (|| {
+            let a = f.audio.as_ref()?;
+            let (ix, ..) = f.item.as_ref()?;
+            let track = &ix.audio[a.track];
+            let mut dec = forebay_audio::TrackDecoder::new(track).ok()?;
+            dec.decode_cut(track, &a.cut, a.buf.as_ref()?).ok()
+        })();
+        match decoded {
+            Some(pcm) if ok => resample_into(&pcm, rate, ch, out),
+            _ => out.fill(0.0),
+        }
+    }
+    if !ok {
+        stats.decode_failed.fetch_add(1, Relaxed);
+        b.fails.fetch_add(1, Relaxed);
+        b.failed.lock().unwrap()[f.slot] = true;
+        b.starts.lock().unwrap()[f.slot] = f64::NAN;
+    } else if let Some((.., t0)) = &f.item {
+        b.starts.lock().unwrap()[f.slot] = *t0;
+    }
+    drop(f);
+    !(b.left.fetch_sub(1, Relaxed) == 1 && done.send(b).is_err())
+}
+
+/// CPU decode worker thread (libavcodec; see video_cpu).
+fn cpu_thread(
+    ctx: Arc<CudaContext>,
+    jobs: Arc<Mutex<Receiver<Fetched>>>,
+    done: SyncSender<Arc<Batch>>,
+    audio: Option<(u32, u32, usize)>,
+    stats: Arc<LaneStats>,
+) {
+    if ctx.bind_to_thread().is_err() {
+        return;
+    }
+    let Ok(mut w) = crate::video_cpu::CpuWorker::new(ctx) else {
+        return;
+    };
+    loop {
+        let mut f = match jobs.lock().unwrap().recv() {
+            Ok(f) => f,
+            Err(_) => return,
+        };
+        let ok = f.item.is_some() && cpu_run(&mut w, &mut f, &stats);
+        if !complete(f, ok, audio, &stats, &done) {
+            return;
+        }
+    }
+}
+
+fn cpu_run(w: &mut crate::video_cpu::CpuWorker, f: &mut Fetched, stats: &LaneStats) -> bool {
+    use crate::video_cpu::Target;
+    use std::borrow::Cow;
+    let t = std::time::Instant::now();
+    let b = f.batch.clone();
+    let (frames, h, wd) = b.shape;
+    let frame_bytes = 3 * (h * wd) as usize;
+    let slot_off = f.slot * frames as usize * frame_bytes;
+    let row = b.rows.lock().unwrap()[f.slot];
+    let r = (|| -> std::result::Result<(), String> {
+        if injected("FOREBAY_FAIL_DECODE_ROWS", row) {
+            return Err(format!("injected decode failure (row {row})"));
+        }
+        let (ix, groups, bufs, shown, _) = f.item.as_mut().ok_or("no item")?;
+        let v = ix.video.as_ref().ok_or("no video track")?;
+        w.stream().wait(&b.writable).map_err(|e| e.to_string())?;
+        let mut targets: HashMap<i64, Target> = HashMap::new();
+        for (k, p) in shown.iter().enumerate() {
+            targets
+                .entry(*p)
+                .or_insert_with(|| Target { dst: Vec::new() })
+                .dst
+                .push(b.out_ptr + (slot_off + k * frame_bytes) as u64);
+        }
+        let nls = v.nal_length_size;
+        for (g, buf) in groups.iter().zip(bufs.iter_mut()) {
+            if nls == 4 {
+                for &(pi, off) in &g.video {
+                    let pkt = &mut buf[off as usize..off as usize + v.packets.size[pi] as usize];
+                    forebay_index::annexb::convert_in_place(pkt).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        let fed_nls = if nls == 4 { 0 } else { nls };
+        let mut runs = Vec::with_capacity(groups.len());
+        let (mut fed, mut dropped) = (0u64, 0u64);
+        for (g, buf) in groups.iter().zip(bufs.iter()) {
+            let mut aus = Vec::with_capacity(g.video.len());
+            for &(pi, off) in &g.video {
+                let pkt = &buf[off as usize..off as usize + v.packets.size[pi] as usize];
+                let pts = v.packets.pts[pi];
+                if v.codec == VideoCodec::H264
+                    && g.keep.binary_search(&pts).is_err()
+                    && forebay_index::annexb::h264_non_reference(pkt, fed_nls)
+                {
+                    dropped += 1;
+                    continue;
+                }
+                fed += 1;
+                let au = if fed_nls == 0 {
+                    Cow::Borrowed(pkt)
+                } else {
+                    let mut tmp = Vec::new();
+                    forebay_index::annexb::append(&mut tmp, pkt, fed_nls)
+                        .map_err(|e| e.to_string())?;
+                    Cow::Owned(tmp)
+                };
+                aus.push((au, pts));
+            }
+            runs.push((v.param_sets.clone(), aus));
+        }
+        stats.packets_fed.fetch_add(fed, Relaxed);
+        stats.packets_dropped.fetch_add(dropped, Relaxed);
+        let n = w.decode(v.codec, runs, &targets, (h, wd))?;
+        if n != frames as usize {
+            return Err(format!("CPU decode produced {n} of {frames} frames"));
+        }
+        let ev = w.stream().record_event(None).map_err(|e| e.to_string())?;
+        b.copies.lock().unwrap().push(ev);
+        Ok(())
+    })();
+    stats.cpu_items.fetch_add(1, Relaxed);
+    stats
+        .cpu_decode_ns
+        .fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+    if let Err(e) = &r {
+        debug(format_args!("CPU decode row {row}: {e}"));
+        // Zero the slot (replaced by another item's frames at hand-out).
+        let n = frames as usize * frame_bytes;
+        // SAFETY: the slot is n bytes inside the batch buffer; ordered after `writable`.
+        unsafe {
+            let _ = w.stream().wait(&b.writable);
+            cudarc::driver::sys::cuMemsetD8Async(
+                b.out_ptr + slot_off as u64,
+                0,
+                n,
+                w.stream().cu_stream(),
+            );
+        }
+        if let Ok(ev) = w.stream().record_event(None) {
+            b.copies.lock().unwrap().push(ev);
+        }
+    }
+    r.is_ok()
 }
 
 pub struct VideoLane {
@@ -1159,7 +1301,19 @@ impl VideoLane {
         };
         let audio_pool = (audio_bytes > 0)
             .then(|| BufferPool::new(ctx.clone(), audio_bytes, cfg.max_batches_out));
-        for _ in 0..cfg.sessions.max(1) {
+        if cfg.sessions + cfg.cpu_decoders == 0 {
+            return Err(Error::Other(
+                "no decoders: sessions and cpu_decoders are both 0".into(),
+            ));
+        }
+        for _ in 0..cfg.cpu_decoders {
+            let (c, j, d, st) = (ctx.clone(), job_rx.clone(), done_tx.clone(), stats.clone());
+            let aout = cfg.audio.zip(audio_shape).map(|(a, (c, n))| (a.rate, c, n));
+            std::thread::Builder::new()
+                .name("forebay-cpudec".into())
+                .spawn(move || cpu_thread(c, j, d, aout, st))?;
+        }
+        for _ in 0..cfg.sessions {
             let (c, j, d, st) = (ctx.clone(), job_rx.clone(), done_tx.clone(), stats.clone());
             let aout = cfg.audio.zip(audio_shape).map(|(a, (c, n))| (a.rate, c, n));
             std::thread::Builder::new()
@@ -1665,6 +1819,8 @@ impl VideoLane {
             ("keyframe_aligned", s.keyframe_aligned.load(Relaxed)),
             ("src_pixels", s.src_pixels.load(Relaxed)),
             ("decode_ns", s.decode_ns.load(Relaxed)),
+            ("cpu_items", s.cpu_items.load(Relaxed)),
+            ("cpu_decode_ns", s.cpu_decode_ns.load(Relaxed)),
             ("nvdec_call_ns", s.nvdec_call_ns.load(Relaxed)),
             ("frame_output_ns", s.frame_output_ns.load(Relaxed)),
             ("wait_ns", s.wait_ns.load(Relaxed)),

@@ -3,7 +3,7 @@
 //!   video_lane <dataset uri> [--manifest dir] [--endpoint http://localhost:9000] [--batch 8]
 //!              [--frames 16] [--stride 2 | --fps 8] [--size 224] [--steps 30] [--sessions 1]
 //!              [--folder] [--align keyframe] [--segments LEN] [--short skip] [--buckets F:H:W,F:H:W]
-//!              [--no-index-cache]
+//!              [--no-index-cache] [--cpu N (libavcodec workers; --sessions 0 = CPU only)] [--dump FILE]
 use forebay_engine::{Align, Short, SourceKind, Spacing, VideoConfig, VideoLane, VideoUnits};
 use std::time::Instant;
 
@@ -24,7 +24,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let s = num("--size", 224.0) as u32;
     cfg.size = (s, s);
-    cfg.sessions = num("--sessions", 1.0) as usize;
+    cfg.sessions = num("--sessions", 3.0) as usize;
+    cfg.cpu_decoders = num("--cpu", 0.0) as usize;
     cfg.lookahead = num("--lookahead", 32.0) as usize;
     if a.iter().any(|x| x == "--folder") {
         cfg.source = SourceKind::Folder;
@@ -79,6 +80,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 cudarc::driver::sys::cuMemcpyDtoH_v2(host.as_mut_ptr().cast(), b.frames.ptr(), n)
             };
             assert_eq!(r, cudarc::driver::sys::CUresult::CUDA_SUCCESS);
+            if let Some(p) = opt("--dump") {
+                std::fs::write(p, &host)?;
+            }
             let (_, bh, bw) = b.shape;
             let fb = 3 * (bh * bw) as usize;
             let mean = |k: usize| {

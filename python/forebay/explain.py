@@ -74,7 +74,7 @@ def _explain_video(pipe, st) -> Report:
     wall = max(st["last"] - st["t0"], 1e-9)
     waited = sum(st["waits"])
     n = max(c["items"], 1)
-    sessions = vd.sessions * len(lanes)
+    sessions = max(vd.sessions, 1) * len(lanes)
     rate = st["samples"] / wall
     r = Report()
 
@@ -122,6 +122,23 @@ def _explain_video(pipe, st) -> Report:
     flags = (f" --gop {gop_s}" if long_gop else "") + (f" --short-side {side}" if oversized else "")
     uri = plan.source.uri.rstrip("/")
     ingest = f"python -m forebay.tools.ingest_lance {uri}.lance {uri}{flags}"
+    # --- CPU decoders next to NVDEC. Per-clip CPU decode cost ~ fed frames x source pixels; the
+    # constant is fitted on this machine class (Ryzen, K400 320p: 26.5 clips/s per thread at 34 fed
+    # frames of 166k px, i.e. ~6.7 ns per pixel per frame; colour conversion stays on the GPU).
+    import os
+
+    cores = os.cpu_count() or 1
+    if engine_bound and loader_bound and vd.decode == "nvdec":
+        per_clip_s = (c["packets_fed"] / n) * src_px * 6.7e-9
+        threads = max(1, cores // 2)
+        cpu_rate = threads / max(per_clip_s, 1e-6)
+        gain = 1 + cpu_rate / max(rate, 1e-6)
+        f.append(Finding(
+            f'Decode on idle CPU cores too (decode="hybrid", {threads} threads)',
+            f"NVDEC is the binding resource while the CPU is mostly idle; libavcodec workers add an estimated "
+            f"{cpu_rate:.0f} clips/s ({per_clip_s * 1e3:.0f} ms of one core per clip) and batches stay "
+            "byte-identical (conversion and resize still run on the GPU). Costs those cores",
+            f'.video(..., decode="hybrid", cpu_threads={threads})', gain=gain))
     # --- Indexing on the fly (folder sources).
     if c["index_built"] or facts["source"] == "folder":
         built = c["index_built"]

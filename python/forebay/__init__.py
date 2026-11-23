@@ -141,6 +141,8 @@ class _Video:
     short: str = "pad"
     buckets: tuple | None = None
     sample_buckets: tuple | None = None
+    decode: str = "nvdec"
+    cpu_threads: int = 0
     audio_rate: int | None = None
     audio_channels: int = 1
     audio_seconds: float | None = None
@@ -176,7 +178,8 @@ class Pipeline:
 
     def video(self, frames: int = 16, stride: int | None = None, fps: float | None = None,
               size=224, align: str = "random", short: str = "pad", sessions: int = 3,
-              buckets=None, manifest: str | None = None) -> Pipeline:
+              buckets=None, manifest: str | None = None, decode: str = "nvdec",
+              cpu_threads: int | None = None) -> Pipeline:
         """Clips of `frames` frames: every `stride`th source frame (default 1), or at `fps` frames per
         second whatever the source rate (frames=4k+1 for Wan-style VAEs is just frames=81). Decoded
         with NVDEC (`sessions` decoder sessions), resized to `size` on the GPU.
@@ -189,7 +192,17 @@ class Pipeline:
         size: (H, W), or a list of (H, W) / (frames, H, W) shapes: bucketed batching, each video goes
         to the shape nearest its aspect ratio (or `buckets`: one bucket index per video) and every
         batch holds one shape. Batches: {"video": uint8 [B, T, 3, H, W], "label", "row", "start",
-        "bucket", ...}."""
+        "bucket", ...}.
+
+        decode: "nvdec" (GPU decoder engine), "cpu" (libavcodec on `cpu_threads` threads; default:
+        half the cores) or "hybrid" (both take clips from one queue). Colour conversion and resize
+        run on the GPU in every mode, so batches are byte-identical whichever decoder made them."""
+        if decode not in ("nvdec", "cpu", "hybrid"):
+            raise ValueError("decode: 'nvdec', 'cpu' or 'hybrid'")
+        if cpu_threads is None:
+            import os
+
+            cpu_threads = 0 if decode == "nvdec" else max(1, (os.cpu_count() or 2) // 2)
         if stride is not None and fps is not None:
             raise ValueError("give stride or fps, not both")
         shapes = None
@@ -198,7 +211,8 @@ class Pipeline:
             hw = shapes[0][1:]
         else:
             hw = (size, size) if isinstance(size, int) else tuple(size)
-        return replace(self, _video=_Video(frames, stride, fps, hw, sessions, manifest, align=align, short=short,
+        return replace(self, _video=_Video(frames, stride, fps, hw, 0 if decode == "cpu" else sessions, manifest,
+                                           align=align, short=short, decode=decode, cpu_threads=cpu_threads,
                                            buckets=shapes,
                                            sample_buckets=None if buckets is None else tuple(buckets)))
 
@@ -359,7 +373,8 @@ class Pipeline:
             if isinstance(p.units, UnitTable) else None,
             weights=None if p.weights is None else [float(w) for w in p.weights],
             buckets=None if vd.buckets is None else list(vd.buckets),
-            sample_buckets=None if vd.sample_buckets is None else list(vd.sample_buckets))
+            sample_buckets=None if vd.sample_buckets is None else list(vd.sample_buckets),
+            cpu_decoders=vd.cpu_threads)
         lanes.append(lane)
         dev = torch.device("cuda", self._device)
         while True:

@@ -8,6 +8,7 @@ pub mod image;
 pub mod pack;
 pub mod tensor;
 pub mod video;
+mod video_cpu;
 mod video_source;
 
 pub use device::{DType, DeviceTensor};
