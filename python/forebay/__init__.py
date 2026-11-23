@@ -147,11 +147,18 @@ class Pipeline:
                        _max_batches_out=max_batches_out, _io_limit=io_limit)
 
     def state_dict(self) -> dict:
-        return {"step": self._state.get("step", self._start_step)}
+        """Exact resume point: the next step and (video) the planner position it starts at, which
+        differs from step * batch once unreadable items have been skipped."""
+        d = {"step": self._state.get("step", self._start_step)}
+        if "position" in self._state:
+            d["position"] = self._state["position"]
+        return d
 
     def load_state_dict(self, state: dict) -> None:
         object.__setattr__(self, "_start_step", int(state["step"]))
         self._state["step"] = int(state["step"])
+        if "position" in state:
+            self._state["position"] = int(state["position"])
 
     def iter(self, start_step: int | None = None):
         if start_step is not None:
@@ -192,10 +199,12 @@ class Pipeline:
             start_step=self._start_step, shuffle=p.shuffle, sessions=vd.sessions, device=self._device,
             max_batches_out=self._max_batches_out, io_limit=self._io_limit, endpoint=p.source.endpoint,
             region=p.source.region, manifest=vd.manifest, audio_rate=vd.audio_rate,
-            audio_channels=vd.audio_channels, audio_seconds=vd.audio_seconds)
+            audio_channels=vd.audio_channels, audio_seconds=vd.audio_seconds,
+            start_position=self._state.get("position"))
         dev = torch.device("cuda", self._device)
         while True:
-            step, frames, audio, labels, rows, positions, starts, failures = lane.next()
+            step, frames, audio, labels, rows, positions, starts, meta = lane.next()
+            failures, skipped, replaced, end_position = meta
             batch = {
                 "video": torch.from_dlpack(frames),
                 **({"audio": torch.from_dlpack(audio)} if audio is not None else {}),
@@ -204,8 +213,11 @@ class Pipeline:
                 "position": positions,
                 "start": starts,
                 "failures": failures,
+                "skipped": skipped,
+                "replaced": replaced,
             }
             self._state["step"] = step + 1
+            self._state["position"] = end_position
             yield step, batch
 
     def _iter_image(self):

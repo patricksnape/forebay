@@ -38,6 +38,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             first = Some(t.elapsed());
         }
         if i == 2 {
+            println!(
+                "batch {} rows {:?} skipped {} replaced {:?} end_position {}",
+                b.step, b.rows, b.skipped, b.replaced, b.end_position
+            );
             // Sanity: copy the batch back, check frames are non-trivial and change over time.
             let n = b.frames.bytes();
             let mut host = vec![0u8; n];

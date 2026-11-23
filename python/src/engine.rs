@@ -230,7 +230,7 @@ impl ImageLane {
     }
 }
 
-/// (step, frames, audio, labels, rows, positions, starts, failures).
+/// (step, frames, audio, labels, rows, positions, starts, meta).
 type NextClips = (
     u64,
     GpuTensor,
@@ -239,8 +239,11 @@ type NextClips = (
     Vec<u64>,
     Vec<u64>,
     Vec<f64>,
-    usize,
+    ClipMeta,
 );
+
+/// (decode failures, items skipped, (slot, source slot) replacements, end position).
+type ClipMeta = (usize, usize, Vec<(usize, usize)>, u64);
 
 /// Video training lane (T-frame clips -> uint8 [B, T, 3, H, W] on the GPU, NVDEC).
 #[pyclass(module = "forebay._forebay")]
@@ -255,7 +258,7 @@ impl VideoLane {
     #[new]
     #[pyo3(signature = (uri, batch, frames, stride=None, fps=None, size=(224, 224), seed=0, start_step=0,
         shuffle="global", sessions=1, lookahead=32, device=0, max_batches_out=3, io_limit=16,
-        arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None))]
+        arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, start_position=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -280,8 +283,10 @@ impl VideoLane {
         audio_rate: Option<u32>,
         audio_channels: u32,
         audio_seconds: Option<f64>,
+        start_position: Option<u64>,
     ) -> PyResult<Self> {
         let mut cfg = VideoConfig::new(uri, batch, frames);
+        cfg.start_position = start_position;
         cfg.audio = audio_rate.map(|rate| AudioOut {
             rate,
             channels: audio_channels,
@@ -346,7 +351,7 @@ impl VideoLane {
             b.rows,
             b.positions,
             b.starts,
-            b.failures,
+            (b.failures, b.skipped, b.replaced, b.end_position),
         ))
     }
 }

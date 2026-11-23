@@ -64,6 +64,9 @@ pub struct VideoConfig {
     pub size: (u32, u32),
     pub seed: u64,
     pub start_step: u64,
+    /// Planner position the first batch starts at (default start_step * batch; from a saved
+    /// state when items were skipped before it).
+    pub start_position: Option<u64>,
     pub shuffle: Shuffle,
     /// NVDEC sessions (decode threads).
     pub sessions: usize,
@@ -90,6 +93,7 @@ impl VideoConfig {
             size: (224, 224),
             seed: 0,
             start_step: 0,
+            start_position: None,
             shuffle: Shuffle::GLOBAL,
             sessions: 1,
             lookahead: 32,
@@ -114,6 +118,13 @@ pub struct VideoBatch {
     pub starts: Vec<f64>,
     /// float32 [B, C, S] when audio is configured (zeros where the clip had no decodable audio).
     pub audio: Option<DeviceTensor>,
+    /// Items skipped before/within this batch because they could not be read or planned (the
+    /// batch was filled from the following items instead: later steps shift).
+    pub skipped: usize,
+    /// (slot, source slot): slots whose decode failed, filled with a copy of another item.
+    pub replaced: Vec<(usize, usize)>,
+    /// Planner position after this batch's last item: resume from here.
+    pub end_position: u64,
     pub failures: usize,
 }
 
@@ -188,6 +199,11 @@ pub(crate) fn fetch_manifest(
 }
 
 const BUDGET_UNIT: u64 = 64 << 10;
+
+/// Test hook: rows listed in env var `name` (comma-separated) fail on purpose.
+fn injected(name: &str, row: u64) -> bool {
+    std::env::var(name).is_ok_and(|v| v.split(',').any(|x| x.trim().parse() == Ok(row)))
+}
 
 fn debug(m: std::fmt::Arguments) {
     if std::env::var_os("FOREBAY_DEBUG").is_some() {
@@ -328,10 +344,13 @@ struct Batch {
     copies: Mutex<Vec<CudaEvent>>,
     left: AtomicUsize,
     fails: AtomicUsize,
-    labels: Vec<i64>,
-    rows: Vec<u64>,
-    positions: Vec<u64>,
+    labels: Mutex<Vec<i64>>,
+    rows: Mutex<Vec<u64>>,
+    positions: Mutex<Vec<u64>>,
     starts: Mutex<Vec<f64>>,
+    failed: Mutex<Vec<bool>>,
+    skipped: AtomicUsize,
+    end_position: std::sync::atomic::AtomicU64,
     /// Pinned float32 [B, C, S] audio for the batch (when configured).
     audio: Option<Arc<forebay_cuda::pinned::PinnedRegion>>,
 }
@@ -370,7 +389,11 @@ impl Session {
         let frame_bytes = 3 * (self.size.0 * self.size.1) as usize;
         let slot_off = f.slot * self.frames as usize * frame_bytes;
         let b = f.batch.clone();
+        let row = b.rows.lock().unwrap()[f.slot];
         let ok = (|| -> std::result::Result<(), String> {
+            if injected("FOREBAY_FAIL_DECODE_ROWS", row) {
+                return Err(format!("injected decode failure (row {row})"));
+            }
             let (ix, groups, bufs, shown, _) = f.item.as_mut().ok_or("no item")?;
             let v = ix.video.as_ref().ok_or("no video track")?;
             let codec = v.codec;
@@ -605,6 +628,7 @@ fn session_thread(
         }
         if !ok {
             b.fails.fetch_add(1, Relaxed);
+            b.failed.lock().unwrap()[f.slot] = true;
             b.starts.lock().unwrap()[f.slot] = f64::NAN;
         } else if let Some((.., t0)) = &f.item {
             b.starts.lock().unwrap()[f.slot] = *t0;
@@ -740,6 +764,9 @@ impl VideoLane {
         drop(done_tx);
 
         // IO: item by item, in planner order, `lookahead` items in flight.
+        let start_pos = cfg
+            .start_position
+            .unwrap_or(cfg.start_step * cfg.batch as u64);
         let (b, start, seed, frames, spacing) = (
             cfg.batch as u64,
             cfg.start_step,
@@ -764,7 +791,7 @@ impl VideoLane {
             let index_cache: Arc<Mutex<HashMap<u64, Arc<MediaIndex>>>> = Arc::default();
             let mut current: Option<Arc<Batch>> = None;
             // Stage 1 (concurrent, in order): index (cached) + frame plan. Small memory.
-            let planned = futures::stream::iter(start * b..)
+            let planned = futures::stream::iter(start_pos..)
                 .map(|p| {
                     let (sched, plan, rows, objects, cache) = (
                         sched2.clone(),
@@ -807,6 +834,7 @@ impl VideoLane {
                                 }
                             }
                         };
+                        let ix = ix.filter(|_| !injected("FOREBAY_FAIL_IO_ROWS", row));
                         let planned = ix.and_then(|ix| {
                             let v = ix.video.as_ref()?;
                             if v.packets.pts.is_empty() {
@@ -893,8 +921,16 @@ impl VideoLane {
                 })
                 .buffered(lookahead);
             futures::pin_mut!(items);
+            // Skip + shift: an item that could not be read or planned is skipped and the batch is
+            // filled from the following items (deterministic: the same failures give the same
+            // batches). Decode failures are handled at the batch (a copy of another item).
+            let (mut step, mut slot, mut skipped) = (start, 0usize, 0usize);
             while let Some((p, item, audio, permit)) = items.next().await {
-                let (step, slot) = (p / b, (p % b) as usize);
+                if item.is_none() {
+                    skipped += 1;
+                    debug(format_args!("position {p}: skipped (read / plan failed)"));
+                    continue;
+                }
                 if slot == 0 {
                     // New batch: its buffer, writable once the previous consumer released it.
                     let got = tokio::task::block_in_place(|| {
@@ -909,7 +945,15 @@ impl VideoLane {
                         let (p, _sync) = out.device_ptr(&stream2);
                         p
                     };
-                    let batch_items: Vec<_> = (0..b).map(|i| plan2.item(step * b + i)).collect();
+                    let audio_buf = match &audio_free2 {
+                        Some(rx) => {
+                            let Ok(r) = tokio::task::block_in_place(|| rx.recv()) else {
+                                return;
+                            };
+                            Some(r)
+                        }
+                        None => None,
+                    };
                     current = Some(Arc::new(Batch {
                         step,
                         out_ptr: ptr,
@@ -918,33 +962,43 @@ impl VideoLane {
                         copies: Mutex::new(Vec::new()),
                         left: AtomicUsize::new(b as usize),
                         fails: AtomicUsize::new(0),
-                        labels: batch_items
-                            .iter()
-                            .map(|it| rows2[it.unit as usize].label)
-                            .collect(),
-                        rows: batch_items.iter().map(|it| it.unit).collect(),
-                        positions: batch_items.iter().map(|it| it.position).collect(),
+                        labels: Mutex::new(vec![-1; b as usize]),
+                        rows: Mutex::new(vec![0; b as usize]),
+                        positions: Mutex::new(vec![0; b as usize]),
                         starts: Mutex::new(vec![f64::NAN; b as usize]),
-                        audio: match &audio_free2 {
-                            Some(rx) => {
-                                let Ok(r) = tokio::task::block_in_place(|| rx.recv()) else {
-                                    return;
-                                };
-                                Some(r)
-                            }
-                            None => None,
-                        },
+                        failed: Mutex::new(vec![false; b as usize]),
+                        skipped: AtomicUsize::new(std::mem::take(&mut skipped)),
+                        end_position: std::sync::atomic::AtomicU64::new(0),
+                        audio: audio_buf,
                     }));
+                }
+                let batch = current.clone().unwrap();
+                let it = plan2.item(p);
+                batch.labels.lock().unwrap()[slot] = rows2[it.unit as usize].label;
+                batch.rows.lock().unwrap()[slot] = it.unit;
+                batch.positions.lock().unwrap()[slot] = p;
+                if skipped > 0 {
+                    batch
+                        .skipped
+                        .fetch_add(std::mem::take(&mut skipped), Relaxed);
+                }
+                if slot + 1 == b as usize {
+                    batch.end_position.store(p + 1, Relaxed);
                 }
                 let f = Fetched {
                     slot,
-                    batch: current.clone().unwrap(),
+                    batch,
                     item,
                     audio,
                     _permit: permit,
                 };
                 if tokio::task::block_in_place(|| job_tx.send(f).map_err(|_| ())).is_err() {
                     return;
+                }
+                slot += 1;
+                if slot == b as usize {
+                    slot = 0;
+                    step += 1;
                 }
             }
         });
@@ -1018,6 +1072,43 @@ impl VideoLane {
             self.stream.wait(&ev)?;
         }
         self.next += 1;
+        // Decode failures: fill the slot with a copy of the next decoded item (cyclically), frames on
+        // the lane stream and audio in the pinned buffer before its upload.
+        let failed = b.failed.lock().unwrap().clone();
+        let mut replaced = Vec::new();
+        if failed.iter().any(|&f| f) && failed.iter().any(|&f| !f) {
+            let bsz = failed.len();
+            let slot_bytes =
+                self.cfg.frames as usize * 3 * (self.cfg.size.0 * self.cfg.size.1) as usize;
+            for (s, _) in failed.iter().enumerate().filter(|(_, f)| **f) {
+                let src = (1..bsz)
+                    .map(|d| (s + d) % bsz)
+                    .find(|&k| !failed[k])
+                    .unwrap();
+                // SAFETY: both slots lie inside the batch buffer; ordered on the lane stream after
+                // the sessions' copies (waited on above).
+                let r = unsafe {
+                    sys::cuMemcpyDtoDAsync_v2(
+                        b.out_ptr + (s * slot_bytes) as u64,
+                        b.out_ptr + (src * slot_bytes) as u64,
+                        slot_bytes,
+                        self.stream.cu_stream(),
+                    )
+                };
+                if r != sys::CUresult::CUDA_SUCCESS {
+                    return Err(Error::Other(format!("replace copy: {r:?}")));
+                }
+                if let (Some(region), Some((c, n))) = (&b.audio, self.audio_shape) {
+                    let per = c as usize * n;
+                    // SAFETY: the sessions are done with this batch; slots are disjoint ranges.
+                    unsafe {
+                        let base = region.as_ptr() as *mut f32;
+                        std::ptr::copy_nonoverlapping(base.add(src * per), base.add(s * per), per);
+                    }
+                }
+                replaced.push((s, src));
+            }
+        }
         // Audio: one H2D of the batch's pinned [B, C, S] buffer (released once the copy is done).
         let audio = match (&self.audio_pool, &b.audio, self.audio_shape) {
             (Some(pool), Some(region), Some((c, n))) => {
@@ -1067,10 +1158,13 @@ impl VideoLane {
         Ok(VideoBatch {
             step: b.step,
             frames,
-            labels: b.labels.clone(),
-            rows: b.rows.clone(),
-            positions: b.positions.clone(),
+            labels: b.labels.lock().unwrap().clone(),
+            rows: b.rows.lock().unwrap().clone(),
+            positions: b.positions.lock().unwrap().clone(),
             starts: b.starts.lock().unwrap().clone(),
+            skipped: b.skipped.load(Relaxed),
+            replaced,
+            end_position: b.end_position.load(Relaxed),
             audio,
             failures: b.fails.load(Relaxed),
         })

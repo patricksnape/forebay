@@ -706,7 +706,19 @@ impl ImageLane {
             return self.finish(b, out, h, w);
         }
         let used = b.used.load(Relaxed).min(b.staging.len());
-        let descs = b.descs.lock().unwrap().clone();
+        let mut descs = b.descs.lock().unwrap().clone();
+        // Failed items (read or decode): reuse another item's decoded crop (next good slot).
+        let failed: Vec<bool> = descs
+            .iter()
+            .map(|d| d.width == 1 && d.height == 1 && d.offset == 0)
+            .collect();
+        if failed.iter().any(|&f| f) && failed.iter().any(|&f| !f) {
+            let n = failed.len();
+            for s in (0..n).filter(|&s| failed[s]) {
+                let src = (1..n).map(|d| (s + d) % n).find(|&k| !failed[k]).unwrap();
+                descs[s] = descs[src];
+            }
+        }
         // SAFETY: `used` bytes of the staging region are initialised (decoded crops + zero pixel) and
         // the region stays alive (Arc in `inflight`) until the event below completes.
         let host = unsafe { std::slice::from_raw_parts(b.staging.as_ptr(), used) };
