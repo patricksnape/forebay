@@ -81,6 +81,9 @@ class _Video:
     size: tuple[int, int] = (224, 224)
     sessions: int = 1
     manifest: str | None = None
+    audio_rate: int | None = None
+    audio_channels: int = 1
+    audio_seconds: float | None = None
 
 
 @dataclass(frozen=True)
@@ -119,6 +122,15 @@ class Pipeline:
             raise ValueError("give stride or fps, not both")
         hw = (size, size) if isinstance(size, int) else tuple(size)
         return replace(self, _video=_Video(frames, stride, fps, hw, sessions, manifest))
+
+    def audio(self, rate: int = 16000, mono: bool = True, seconds: float | None = None) -> Pipeline:
+        """Audio for each video clip: the clip's window from its start, decoded on the CPU,
+        sample-accurate, downmixed (mono) and resampled to `rate`: batch["audio"] float32 [B, C, S].
+        `seconds` defaults to frames / fps; needed when frames are spaced by stride."""
+        if self._video is None:
+            raise ValueError("call .video(...) before .audio(...)")
+        return replace(self, _video=replace(self._video, audio_rate=rate, audio_channels=1 if mono else 2,
+                                            audio_seconds=seconds))
 
     def tensor(self, name: str, dtype: str = "bfloat16", shape=()) -> Pipeline:
         """A precomputed tensor column (Lance blob of raw bytes; see forebay.tools.ingest_tensors_lance):
@@ -179,12 +191,14 @@ class Pipeline:
             p.source.uri, p.batch, vd.frames, stride=vd.stride, fps=vd.fps, size=vd.size, seed=p.seed,
             start_step=self._start_step, shuffle=p.shuffle, sessions=vd.sessions, device=self._device,
             max_batches_out=self._max_batches_out, io_limit=self._io_limit, endpoint=p.source.endpoint,
-            region=p.source.region, manifest=vd.manifest)
+            region=p.source.region, manifest=vd.manifest, audio_rate=vd.audio_rate,
+            audio_channels=vd.audio_channels, audio_seconds=vd.audio_seconds)
         dev = torch.device("cuda", self._device)
         while True:
-            step, frames, labels, rows, positions, starts, failures = lane.next()
+            step, frames, audio, labels, rows, positions, starts, failures = lane.next()
             batch = {
                 "video": torch.from_dlpack(frames),
+                **({"audio": torch.from_dlpack(audio)} if audio is not None else {}),
                 "label": torch.tensor(labels, dtype=torch.int64).to(dev, non_blocking=True),
                 "row": rows,
                 "position": positions,

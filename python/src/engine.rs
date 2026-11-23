@@ -1,7 +1,7 @@
 //! Lanes: device batches for training loops (images, video, tensors), exported via DLPack.
 use forebay_engine::{
-    DType, DeviceTensor, ImageConfig, ImageLane as Lane, Resize, Source, Spacing, TensorConfig,
-    TensorLane as TLane, TensorSpec, VideoConfig, VideoLane as VLane,
+    AudioOut, DType, DeviceTensor, ImageConfig, ImageLane as Lane, Resize, Source, Spacing,
+    TensorConfig, TensorLane as TLane, TensorSpec, VideoConfig, VideoLane as VLane,
 };
 use forebay_plan::Shuffle;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -230,10 +230,11 @@ impl ImageLane {
     }
 }
 
-/// (step, frames, labels, rows, positions, starts, failures).
+/// (step, frames, audio, labels, rows, positions, starts, failures).
 type NextClips = (
     u64,
     GpuTensor,
+    Option<GpuTensor>,
     Vec<i64>,
     Vec<u64>,
     Vec<u64>,
@@ -254,7 +255,7 @@ impl VideoLane {
     #[new]
     #[pyo3(signature = (uri, batch, frames, stride=None, fps=None, size=(224, 224), seed=0, start_step=0,
         shuffle="global", sessions=1, lookahead=32, device=0, max_batches_out=3, io_limit=16,
-        arena_mb=256, endpoint=None, region="us-east-1", manifest=None))]
+        arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -276,8 +277,16 @@ impl VideoLane {
         endpoint: Option<String>,
         region: &str,
         manifest: Option<String>,
+        audio_rate: Option<u32>,
+        audio_channels: u32,
+        audio_seconds: Option<f64>,
     ) -> PyResult<Self> {
         let mut cfg = VideoConfig::new(uri, batch, frames);
+        cfg.audio = audio_rate.map(|rate| AudioOut {
+            rate,
+            channels: audio_channels,
+            seconds: audio_seconds,
+        });
         cfg.spacing = match (stride, fps) {
             (Some(_), Some(_)) => {
                 return Err(PyValueError::new_err("give stride or fps, not both"));
@@ -317,6 +326,14 @@ impl VideoLane {
             .map_err(err)?;
         let shape = b.frames.shape.clone();
         let device = b.frames.device;
+        let audio = b.audio.map(|a| {
+            let shape = a.shape.clone();
+            GpuTensor {
+                inner: Mutex::new(Some(a)),
+                shape,
+                device,
+            }
+        });
         Ok((
             b.step,
             GpuTensor {
@@ -324,6 +341,7 @@ impl VideoLane {
                 shape,
                 device,
             },
+            audio,
             b.labels,
             b.rows,
             b.positions,

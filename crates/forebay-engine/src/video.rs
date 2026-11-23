@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtr, sys};
 use forebay_core::BufMut;
+use forebay_core::arena::Region;
 use forebay_cuda::{Codec, Decoder, DecoderConfig, Output};
 use forebay_index::{FrameGroup, MediaIndex, VideoCodec, VideoTrack, plan_frames};
 use forebay_io::{
@@ -34,6 +35,18 @@ pub enum Spacing {
     Stride(u32),
     /// At this many frames per second, whatever the source rate (fixed clip duration).
     Fps(f64),
+}
+
+/// Audio for each clip: the clip's time window, decoded on the CPU, downmixed and resampled.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AudioOut {
+    /// Output sample rate.
+    pub rate: u32,
+    /// 1 = mono (average of the source channels), 2 = stereo (first two; mono duplicated).
+    pub channels: u32,
+    /// Window length from the clip start (default for `Spacing::Fps`: frames / fps; required for
+    /// `Spacing::Stride`, whose clip duration varies with the source frame rate).
+    pub seconds: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -61,6 +74,7 @@ pub struct VideoConfig {
     pub io_limit: usize,
     /// Pinned arena for compressed media in flight.
     pub arena_bytes: usize,
+    pub audio: Option<AudioOut>,
 }
 
 impl VideoConfig {
@@ -83,6 +97,7 @@ impl VideoConfig {
             max_batches_out: 3,
             io_limit: 16,
             arena_bytes: 256 << 20,
+            audio: None,
         }
     }
 }
@@ -97,6 +112,8 @@ pub struct VideoBatch {
     pub positions: Vec<u64>,
     /// Clip start times (seconds; NaN for failed items).
     pub starts: Vec<f64>,
+    /// float32 [B, C, S] when audio is configured (zeros where the clip had no decodable audio).
+    pub audio: Option<DeviceTensor>,
     pub failures: usize,
 }
 
@@ -202,7 +219,7 @@ fn timeline(v: &VideoTrack) -> (Vec<i64>, f64) {
 }
 
 /// The item's T frame times: a random start (keyed by seed + position) leaving room for the clip.
-fn frame_times(v: &VideoTrack, frames: u32, spacing: Spacing, u: f64) -> (Vec<f64>, Vec<i64>) {
+fn frame_times(v: &VideoTrack, frames: u32, spacing: Spacing, u: f64) -> (Vec<f64>, Vec<i64>, f64) {
     let (pts, period) = timeline(v);
     let first = v.time_base.seconds(pts[0]);
     let last = v.time_base.seconds(*pts.last().unwrap());
@@ -223,7 +240,49 @@ fn frame_times(v: &VideoTrack, frames: u32, spacing: Spacing, u: f64) -> (Vec<f6
         .iter()
         .map(|&t| v.packets.pts[forebay_index::shown_at(v, &order, t)])
         .collect();
-    (times, shown)
+    let _ = &pts;
+    (times, shown, t0)
+}
+
+/// The decoded audio cut for one clip (first decodable track), with its bytes.
+struct AudioItem {
+    track: usize,
+    cut: forebay_index::AudioCut,
+    range: std::ops::Range<u64>,
+    buf: Option<BufMut>,
+}
+
+/// Interleaved PCM -> `channels` planes of `n` samples at `rate` (linear interpolation; mono =
+/// channel average, stereo = first two channels or mono duplicated), written into `out` [C, n].
+fn resample_into(a: &forebay_audio::Audio, rate: u32, channels: u32, out: &mut [f32]) {
+    let (ch_in, n) = (a.channels.max(1) as usize, out.len() / channels as usize);
+    let frames = a.frames();
+    let ratio = a.sample_rate as f64 / rate as f64;
+    let at =
+        |f: usize, c: usize| a.samples[f.min(frames.saturating_sub(1)) * ch_in + c.min(ch_in - 1)];
+    for c in 0..channels as usize {
+        let plane = &mut out[c * n..(c + 1) * n];
+        for (i, o) in plane.iter_mut().enumerate() {
+            if frames == 0 {
+                *o = 0.0;
+                continue;
+            }
+            let x = i as f64 * ratio;
+            let (f0, w) = (x.floor() as usize, (x - x.floor()) as f32);
+            if f0 >= frames {
+                *o = 0.0;
+                continue;
+            }
+            let sample = |f: usize| {
+                if channels == 1 {
+                    (0..ch_in).map(|k| at(f, k)).sum::<f32>() / ch_in as f32
+                } else {
+                    at(f, c)
+                }
+            };
+            *o = sample(f0) * (1.0 - w) + sample(f0 + 1) * w;
+        }
+    }
 }
 
 /// A read item: its index, decode runs, their bytes, the pts each output frame shows, clip start.
@@ -235,6 +294,7 @@ struct Fetched {
     /// The item's share of the media byte budget, returned when the item is dropped (decoded).
     _permit: Option<tokio::sync::OwnedSemaphorePermit>,
     item: Option<Item>,
+    audio: Option<AudioItem>,
 }
 
 struct Batch {
@@ -251,6 +311,8 @@ struct Batch {
     rows: Vec<u64>,
     positions: Vec<u64>,
     starts: Mutex<Vec<f64>>,
+    /// Pinned float32 [B, C, S] audio for the batch (when configured).
+    audio: Option<Arc<forebay_cuda::pinned::PinnedRegion>>,
 }
 
 struct Session {
@@ -476,6 +538,7 @@ fn session_thread(
     done: SyncSender<Arc<Batch>>,
     size: (u32, u32),
     frames: u32,
+    audio: Option<(u32, u32, usize)>,
 ) {
     if ctx.bind_to_thread().is_err() {
         return;
@@ -498,6 +561,27 @@ fn session_thread(
         };
         let ok = f.item.is_some() && s.run(&mut f);
         let b = f.batch.clone();
+        if let (Some((rate, ch, n)), Some(region)) = (audio, &b.audio) {
+            // SAFETY: slot `f.slot` owns floats [slot * ch * n, + ch * n) of the batch's pinned audio
+            // buffer (sized B * ch * n); no other item writes there.
+            let out = unsafe {
+                std::slice::from_raw_parts_mut(
+                    (region.as_ptr() as *mut f32).add(f.slot * ch as usize * n),
+                    ch as usize * n,
+                )
+            };
+            let decoded = (|| {
+                let a = f.audio.as_ref()?;
+                let (ix, ..) = f.item.as_ref()?;
+                let track = &ix.audio[a.track];
+                let mut dec = forebay_audio::TrackDecoder::new(track).ok()?;
+                dec.decode_cut(track, &a.cut, a.buf.as_ref()?).ok()
+            })();
+            match decoded {
+                Some(pcm) if ok => resample_into(&pcm, rate, ch, out),
+                _ => out.fill(0.0),
+            }
+        }
         if !ok {
             b.fails.fetch_add(1, Relaxed);
             b.starts.lock().unwrap()[f.slot] = f64::NAN;
@@ -523,6 +607,12 @@ pub struct VideoLane {
     pending: BTreeMap<u64, Arc<Batch>>,
     next: u64,
     n: u64,
+    /// Device pool, host free list and shape (C, S) for audio.
+    audio_pool: Option<BufferPool>,
+    audio_free: Option<SyncSender<Arc<forebay_cuda::pinned::PinnedRegion>>>,
+    audio_shape: Option<(u32, usize)>,
+    /// Pinned audio buffers whose upload is in flight.
+    inflight: std::collections::VecDeque<(CudaEvent, Arc<forebay_cuda::pinned::PinnedRegion>)>,
 }
 
 impl VideoLane {
@@ -585,12 +675,46 @@ impl VideoLane {
         let (job_tx, job_rx) = sync_channel::<Fetched>(cfg.lookahead.max(1));
         let job_rx = Arc::new(Mutex::new(job_rx));
         let (done_tx, done_rx) = sync_channel::<Arc<Batch>>(cfg.max_batches_out.max(1));
+        // Audio: window length, pinned [B, C, S] host buffers (3), device pool.
+        let audio_secs = match (cfg.audio, cfg.spacing) {
+            (None, _) => None,
+            (Some(a), _) if a.seconds.is_some() => a.seconds,
+            (Some(_), Spacing::Fps(f)) => Some(cfg.frames as f64 / f),
+            (Some(_), Spacing::Stride(_)) => {
+                return Err(Error::Other(
+                    "audio with stride spacing needs AudioOut::seconds".into(),
+                ));
+            }
+        };
+        let audio_shape = cfg.audio.zip(audio_secs).map(|(a, secs)| {
+            (
+                a.channels.clamp(1, 2),
+                (secs * a.rate as f64).round() as usize,
+            )
+        });
+        let audio_bytes = audio_shape.map_or(0, |(c, n)| cfg.batch * c as usize * n * 4);
+        let (audio_free_tx, audio_free2) = if audio_bytes > 0 {
+            let (tx, rx) = sync_channel::<Arc<forebay_cuda::pinned::PinnedRegion>>(3);
+            for _ in 0..3 {
+                tx.send(Arc::new(forebay_cuda::pinned::PinnedRegion::alloc(
+                    &ctx,
+                    audio_bytes,
+                )?))
+                .map_err(|e| Error::Other(e.to_string()))?;
+            }
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
+        let audio_pool = (audio_bytes > 0)
+            .then(|| BufferPool::new(ctx.clone(), audio_bytes, cfg.max_batches_out));
         for _ in 0..cfg.sessions.max(1) {
             let (c, j, d) = (ctx.clone(), job_rx.clone(), done_tx.clone());
             let (size, frames) = (cfg.size, cfg.frames);
+            let aout = cfg.audio.zip(audio_shape).map(|(a, (c, n))| (a.rate, c, n));
             std::thread::Builder::new()
                 .name("forebay-nvdec".into())
-                .spawn(move || session_thread(c, j, d, size, frames))?;
+                .spawn(move || session_thread(c, j, d, size, frames, aout))?;
         }
         drop(done_tx);
 
@@ -667,12 +791,25 @@ impl VideoLane {
                             if v.packets.pts.is_empty() {
                                 return None;
                             }
-                            let (times, shown) =
+                            let (times, shown, t0) =
                                 frame_times(v, frames, spacing, uniform(seed, it.position));
                             let groups = plan_frames(&ix, &times)
                                 .map_err(|e| debug(format_args!("plan row {row}: {e}")))
                                 .ok()?;
-                            Some((ix.clone(), groups, shown, times[0]))
+                            let aud = audio_secs.and_then(|secs| {
+                                let cp = forebay_index::plan_clip(&ix, t0, t0 + secs).ok()?;
+                                let cut = cp
+                                    .audio
+                                    .into_iter()
+                                    .find(|c| forebay_audio::supported(&ix.audio[c.track].codec))?;
+                                Some(AudioItem {
+                                    track: cut.track,
+                                    cut,
+                                    range: cp.range,
+                                    buf: None,
+                                })
+                            });
+                            Some((ix.clone(), groups, shown, t0, aud))
                         });
                         (p, row, planned)
                     }
@@ -684,8 +821,9 @@ impl VideoLane {
             let reserved = planned.then(move |(p, row, planned)| {
                 let budget = budget2.clone();
                 async move {
-                    let need: u64 = planned.as_ref().map_or(0, |(_, g, _, _)| {
-                        g.iter().map(|g| g.range.end - g.range.start).sum()
+                    let need: u64 = planned.as_ref().map_or(0, |(_, g, _, _, a)| {
+                        g.iter().map(|g| g.range.end - g.range.start).sum::<u64>()
+                            + a.as_ref().map_or(0, |a| a.range.end - a.range.start)
                     });
                     let permits = (need.div_ceil(BUDGET_UNIT) as u32).clamp(1, budget_units);
                     let permit = budget.acquire_many_owned(permits).await.ok();
@@ -698,8 +836,17 @@ impl VideoLane {
                     let (sched, rows, objects) = (sched2.clone(), rows2.clone(), objects2.clone());
                     async move {
                         let r = &rows[row as usize];
+                        let mut audio = None;
                         let item = async {
-                            let (ix, groups, shown, t0) = planned?;
+                            let (ix, groups, shown, t0, aud) = planned?;
+                            if let Some(mut a) = aud {
+                                let rd = Read::new(
+                                    objects[r.media.0 as usize].clone(),
+                                    r.media.1 + a.range.start..r.media.1 + a.range.end,
+                                );
+                                a.buf = sched.read_mut(rd).await.ok();
+                                audio = a.buf.is_some().then_some(a);
+                            }
                             let obj = objects[r.media.0 as usize].clone();
                             let mut bufs = Vec::with_capacity(groups.len());
                             for g in &groups {
@@ -720,12 +867,12 @@ impl VideoLane {
                             Some((ix, groups, bufs, shown, t0))
                         }
                         .await;
-                        (p, item, permit)
+                        (p, item, audio, permit)
                     }
                 })
                 .buffered(lookahead);
             futures::pin_mut!(items);
-            while let Some((p, item, permit)) = items.next().await {
+            while let Some((p, item, audio, permit)) = items.next().await {
                 let (step, slot) = (p / b, (p % b) as usize);
                 if slot == 0 {
                     // New batch: its buffer, writable once the previous consumer released it.
@@ -757,15 +904,25 @@ impl VideoLane {
                         rows: batch_items.iter().map(|it| it.unit).collect(),
                         positions: batch_items.iter().map(|it| it.position).collect(),
                         starts: Mutex::new(vec![f64::NAN; b as usize]),
+                        audio: match &audio_free2 {
+                            Some(rx) => {
+                                let Ok(r) = tokio::task::block_in_place(|| rx.recv()) else {
+                                    return;
+                                };
+                                Some(r)
+                            }
+                            None => None,
+                        },
                     }));
                 }
                 let f = Fetched {
                     slot,
                     batch: current.clone().unwrap(),
                     item,
+                    audio,
                     _permit: permit,
                 };
-                if tokio::task::block_in_place(|| job_tx.send(f)).is_err() {
+                if tokio::task::block_in_place(|| job_tx.send(f).map_err(|_| ())).is_err() {
                     return;
                 }
             }
@@ -782,6 +939,10 @@ impl VideoLane {
             done_rx,
             pending: BTreeMap::new(),
             n,
+            audio_pool,
+            audio_free: audio_free_tx,
+            audio_shape,
+            inflight: std::collections::VecDeque::new(),
         })
     }
 
@@ -801,10 +962,24 @@ impl VideoLane {
         &self.sched
     }
 
+    /// Pinned audio buffers whose upload completed go back to the reader.
+    fn retire_audio(&mut self) {
+        while let Some((ev, _)) = self.inflight.front() {
+            if !ev.is_complete() {
+                break;
+            }
+            let (_, r) = self.inflight.pop_front().unwrap();
+            if let Some(tx) = &self.audio_free {
+                let _ = tx.send(r);
+            }
+        }
+    }
+
     /// The next batch in step order (blocks until its clips are decoded; GPU work is not waited on).
     pub fn next_batch(&mut self) -> Result<VideoBatch> {
         self.ctx.bind_to_thread()?;
         let b = loop {
+            self.retire_audio();
             if let Some(b) = self.pending.remove(&self.next) {
                 break b;
             }
@@ -821,9 +996,37 @@ impl VideoLane {
         for ev in b.copies.lock().unwrap().drain(..) {
             self.stream.wait(&ev)?;
         }
-        let ready = self.ctx.new_event(None)?;
-        ready.record(&self.stream)?;
         self.next += 1;
+        // Audio: one H2D of the batch's pinned [B, C, S] buffer (released once the copy is done).
+        let audio = match (&self.audio_pool, &b.audio, self.audio_shape) {
+            (Some(pool), Some(region), Some((c, n))) => {
+                let bytes = self.cfg.batch * c as usize * n * 4;
+                let mut dst = pool.get(&self.stream)?;
+                // SAFETY: the region holds `bytes` floats written by the sessions (every slot written
+                // or zero-filled) and stays alive in `inflight` until the event below completes.
+                let host = unsafe { std::slice::from_raw_parts(region.as_ptr(), bytes) };
+                self.stream
+                    .memcpy_htod(host, &mut dst.slice_mut(0..bytes))?;
+                let done = self.ctx.new_event(None)?;
+                done.record(&self.stream)?;
+                self.inflight.push_back((done, region.clone()));
+                Some((dst, pool.clone(), c, n))
+            }
+            _ => None,
+        };
+        let ready = Arc::new(self.ctx.new_event(None)?);
+        ready.record(&self.stream)?;
+        let audio = audio.map(|(dst, pool, c, n)| {
+            DeviceTensor::new(
+                dst,
+                pool,
+                self.stream.clone(),
+                vec![self.cfg.batch as i64, c as i64, n as i64],
+                DType::F32,
+                ready.clone(),
+                self.cfg.device as i32,
+            )
+        });
         let out = b
             .out
             .lock()
@@ -837,7 +1040,7 @@ impl VideoLane {
             self.stream.clone(),
             vec![self.cfg.batch as i64, self.cfg.frames as i64, 3, h, w],
             DType::U8,
-            Arc::new(ready),
+            ready,
             self.cfg.device as i32,
         );
         Ok(VideoBatch {
@@ -847,6 +1050,7 @@ impl VideoLane {
             rows: b.rows.clone(),
             positions: b.positions.clone(),
             starts: b.starts.lock().unwrap().clone(),
+            audio,
             failures: b.fails.load(Relaxed),
         })
     }

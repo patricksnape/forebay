@@ -2564,6 +2564,7 @@ dependencies = [
  "arrow",
  "cudarc",
  "fast_image_resize",
+ "forebay-audio",
  "forebay-core",
  "forebay-cuda",
  "forebay-image",

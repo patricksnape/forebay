@@ -12,7 +12,7 @@ pub mod video;
 pub use device::{DType, DeviceTensor};
 pub use image::{ImageBatch, ImageConfig, ImageLane, Resize, Source};
 pub use tensor::{TensorBatch, TensorConfig, TensorLane, TensorSpec};
-pub use video::{Spacing, VideoBatch, VideoConfig, VideoLane};
+pub use video::{AudioOut, Spacing, VideoBatch, VideoConfig, VideoLane};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
