@@ -61,6 +61,8 @@ struct PoolInner {
     cap: usize,
     state: Mutex<(Vec<Free>, usize)>, // (free buffers, buffers alive)
     cv: Condvar,
+    /// Buffers handed out as DeviceTensors and not yet dropped (held by the consumer).
+    out: std::sync::atomic::AtomicUsize,
 }
 
 /// Fixed-size device buffers, at most `cap` alive (the consumer holding `cap` batches stalls the lane).
@@ -75,6 +77,7 @@ impl BufferPool {
             cap: cap.max(1),
             state: Mutex::new((Vec::new(), 0)),
             cv: Condvar::new(),
+            out: std::sync::atomic::AtomicUsize::new(0),
         }))
     }
 
@@ -85,12 +88,17 @@ impl BufferPool {
         let t0 = std::time::Instant::now();
         let mut warned = false;
         loop {
-            if !warned && t0.elapsed() > Duration::from_secs(30) {
+            // Only when the consumer holds every buffer (not when they are in batches still being
+            // decoded: that is ordinary backpressure from a slow source).
+            if !warned
+                && t0.elapsed() > Duration::from_secs(30)
+                && p.out.load(std::sync::atomic::Ordering::Relaxed) >= p.cap
+            {
                 // The lane waits for a batch buffer to come back: normal while training steps are
                 // long, a deadlock if the consumer keeps references to every handed-out batch.
                 eprintln!(
-                    "forebay: all {} output batch buffers have been in use for 30 s; if the training \
-                     loop keeps batches (e.g. a list of tensors), clone what you keep or raise \
+                    "forebay: the training loop has held all {} output batch buffers for 30 s; if it \
+                     keeps batches (e.g. a list of tensors), clone what you keep or raise \
                      max_batches_out",
                     p.cap
                 );
@@ -146,6 +154,9 @@ impl DeviceTensor {
         ready: Arc<CudaEvent>,
         device: i32,
     ) -> Self {
+        pool.0
+            .out
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         DeviceTensor {
             buf: Some(buf),
             pool,
@@ -206,6 +217,10 @@ impl DeviceTensor {
 impl Drop for DeviceTensor {
     fn drop(&mut self) {
         let Some(buf) = self.buf.take() else { return };
+        self.pool
+            .0
+            .out
+            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         let ctx = self.pool.0.ctx.clone();
         let released = self.consumer.and_then(|s| {
             ctx.bind_to_thread().ok()?;

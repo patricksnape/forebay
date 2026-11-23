@@ -6,12 +6,16 @@ pub enum Matrix {
     Bt601,
     Bt709,
     Bt2020,
+    /// H.273 matrix coefficients 0 (GBR): RGB coded directly (G in the luma plane, B in Cb, R in Cr),
+    /// as x265 / x264rgb store lossless RGB; only meaningful with 4:4:4.
+    Identity,
 }
 
 impl Matrix {
     /// Map H.273 matrix coefficients. Unspecified/unknown follows FFmpeg/swscale's default (BT.601).
     pub fn from_h273(mc: u8) -> Self {
         match mc {
+            0 => Matrix::Identity,
             1 => Matrix::Bt709,
             9 | 10 => Matrix::Bt2020,
             _ => Matrix::Bt601,
@@ -23,6 +27,7 @@ impl Matrix {
             Matrix::Bt601 => (0.299, 0.114),
             Matrix::Bt709 => (0.2126, 0.0722),
             Matrix::Bt2020 => (0.2627, 0.0593),
+            Matrix::Identity => (0.299, 0.114), // unused (gbr)
         }
     }
 }
@@ -38,6 +43,8 @@ pub struct ColorParams {
     pub g_cb: f32,
     pub g_cr: f32,
     pub b_cb: f32,
+    /// 1: planes are G, B, R (identity matrix, full range); the other fields are ignored.
+    pub gbr: i32,
 }
 
 // SAFETY: plain `repr(C)` struct of f32s, passed to the kernel by value.
@@ -60,6 +67,7 @@ impl ColorParams {
             g_cb: -2.0 * kb * (1.0 - kb) / kg,
             g_cr: -2.0 * kr * (1.0 - kr) / kg,
             b_cb: 2.0 * (1.0 - kb),
+            gbr: (matrix == Matrix::Identity) as i32,
         }
     }
 }

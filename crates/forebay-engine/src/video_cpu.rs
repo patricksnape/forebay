@@ -147,6 +147,7 @@ pub(crate) struct CpuWorker {
     stream: Arc<CudaStream>,
     kernel: CudaFunction,
     kernel_crop: CudaFunction,
+    kernel_444: CudaFunction,
     decoders: HashMap<VideoCodec, CpuDecoder>,
     ring: Vec<(PinnedRegion, CudaSlice<u8>, Option<CudaEvent>)>,
     slot: usize,
@@ -158,11 +159,14 @@ impl CpuWorker {
         let kernel = forebay_cuda::kernels::nv12_to_rgb(&ctx).map_err(|e| e.to_string())?;
         let kernel_crop =
             forebay_cuda::kernels::nv12_to_rgb_crop(&ctx).map_err(|e| e.to_string())?;
+        let kernel_444 =
+            forebay_cuda::kernels::yuv444_to_rgb_crop(&ctx).map_err(|e| e.to_string())?;
         Ok(CpuWorker {
             ctx,
             stream,
             kernel,
             kernel_crop,
+            kernel_444,
             decoders: HashMap::new(),
             ring: Vec::new(),
             slot: 0,
@@ -239,6 +243,78 @@ impl CpuWorker {
         res.map(|_| done)
     }
 
+    /// Planar 8-bit 4:4:4 (yuv444p, or gbrp: G, B, R planes with the identity matrix): the three
+    /// planes into pinned staging (pitch w), then the 4:4:4 kernel (the NVDEC path's).
+    #[allow(clippy::too_many_arguments)]
+    fn convert_444(
+        &mut self,
+        f: &ff::AVFrame,
+        t: &Target,
+        (oh, ow): (u32, u32),
+        crop: Option<[f32; 4]>,
+        done: &mut usize,
+        gbr: bool,
+        full: bool,
+    ) -> Result<(), String> {
+        let (w, h) = (f.width as usize, f.height as usize);
+        let bytes = 3 * w * h;
+        let i = self.buffers(bytes)?;
+        let host = self.ring[i].0.as_ptr();
+        // gbrp's data[0..3] are G, B, R: as Y, Cb, Cr under the identity matrix.
+        // SAFETY: the pinned region holds >= 3 w h bytes; each plane has h rows of >= w bytes.
+        unsafe {
+            for p in 0..3 {
+                for y in 0..h {
+                    ptr::copy_nonoverlapping(
+                        f.data[p].add(y * f.linesize[p] as usize),
+                        host.add(p * w * h + y * w),
+                        w,
+                    );
+                }
+            }
+        }
+        let (pinned, dev, ev) = &mut self.ring[i];
+        // SAFETY: `pinned` holds `bytes` initialised bytes; `dev` >= bytes.
+        let hostb = unsafe { std::slice::from_raw_parts(pinned.as_ptr() as *const u8, bytes) };
+        self.stream
+            .memcpy_htod(hostb, &mut dev.slice_mut(0..bytes))
+            .map_err(|e| e.to_string())?;
+        let matrix = if gbr {
+            Matrix::Identity
+        } else {
+            Matrix::from_h273(f.colorspace as u8)
+        };
+        let color = ColorParams::new(matrix, full || gbr);
+        let (py, _g) = cudarc::driver::DevicePtr::device_ptr(&*dev, &self.stream);
+        let (pu, pv) = (py + (w * h) as u64, py + (2 * w * h) as u64);
+        let (pitch, sw, sh, dw, dh, planar) =
+            (w as i32, w as i32, h as i32, ow as i32, oh as i32, 1i32);
+        let r = crop.unwrap_or([0.0, 0.0, w as f32, h as f32]);
+        for &dst in &t.dst {
+            let cfg = LaunchConfig {
+                grid_dim: (ow.div_ceil(32), oh.div_ceil(8), 1),
+                block_dim: (32, 8, 1),
+                shared_mem_bytes: 0,
+            };
+            let mut b = self.stream.launch_builder(&self.kernel_444);
+            b.arg(&py)
+                .arg(&pu)
+                .arg(&pv)
+                .arg(&pitch)
+                .arg(&sw)
+                .arg(&sh)
+                .arg(&dst);
+            b.arg(&dw).arg(&dh).arg(&planar).arg(&color);
+            b.arg(&r[0]).arg(&r[1]).arg(&r[2]).arg(&r[3]);
+            // SAFETY: matches yuv444_to_rgb_crop; planes are w x h each in `dev`; dst is an output
+            // frame (3 x oh x ow) inside the batch buffer.
+            unsafe { b.launch(cfg) }.map_err(|e| e.to_string())?;
+        }
+        *ev = Some(self.stream.record_event(None).map_err(|e| e.to_string())?);
+        *done += t.dst.len();
+        Ok(())
+    }
+
     fn convert(
         &mut self,
         f: &ff::AVFrame,
@@ -258,10 +334,22 @@ impl CpuWorker {
         let fmt = f.format;
         let full = fmt == ff::AVPixelFormat::AV_PIX_FMT_YUVJ420P as i32
             || f.color_range == ff::AVColorRange::AVCOL_RANGE_JPEG;
+        use ff::AVPixelFormat as Px;
+        let p444 = [
+            Px::AV_PIX_FMT_YUV444P,
+            Px::AV_PIX_FMT_YUVJ444P,
+            Px::AV_PIX_FMT_GBRP,
+        ];
+        if p444.iter().any(|&p| fmt == p as i32) {
+            let gbr = fmt == Px::AV_PIX_FMT_GBRP as i32;
+            return self.convert_444(f, t, (oh, ow), crop, done, gbr, full);
+        }
         if fmt != ff::AVPixelFormat::AV_PIX_FMT_YUV420P as i32
             && fmt != ff::AVPixelFormat::AV_PIX_FMT_YUVJ420P as i32
         {
-            return Err(format!("CPU decode: pixel format {fmt} (only 8-bit 4:2:0)"));
+            return Err(format!(
+                "CPU decode: pixel format {fmt} (8-bit 4:2:0 / 4:4:4 / GBR only)"
+            ));
         }
         let (w, h) = (f.width as usize, f.height as usize);
         // NV12 at an even pitch: Y rows, then interleaved U/V rows (what an NVDEC surface holds).

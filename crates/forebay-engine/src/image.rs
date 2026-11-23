@@ -256,6 +256,17 @@ fn decode_extra(codec: ExtraCodec, src: &[u8], out: &mut [u8]) -> Option<()> {
     }
 }
 
+/// Image lane counters (monotonic).
+#[derive(Default)]
+pub struct ImageStats {
+    pub images: std::sync::atomic::AtomicU64,
+    pub png: std::sync::atomic::AtomicU64,
+    pub jpeg: std::sync::atomic::AtomicU64,
+    pub bytes: std::sync::atomic::AtomicU64,
+    pub decode_ns: std::sync::atomic::AtomicU64,
+    pub extra_bytes: std::sync::atomic::AtomicU64,
+}
+
 /// One training batch on the GPU.
 pub struct ImageBatch {
     pub step: u64,
@@ -548,6 +559,7 @@ fn decode_worker(
     done: SyncSender<Arc<Batch>>,
     aug: Aug,
     extra: Option<Extra>,
+    stats: Arc<ImageStats>,
 ) {
     let Ok(mut dec) = Decoder::new() else { return };
     let mut cr = CpuResize {
@@ -565,6 +577,19 @@ fn decode_worker(
             Err(_) => return,
         };
         let b = &job.batch;
+        let t0 = std::time::Instant::now();
+        if let Some(j) = &job.jpeg {
+            stats.images.fetch_add(1, Relaxed);
+            stats.bytes.fetch_add(j.len() as u64, Relaxed);
+            if forebay_image::is_png(j) {
+                stats.png.fetch_add(1, Relaxed);
+            } else {
+                stats.jpeg.fetch_add(1, Relaxed);
+            }
+        }
+        if let Some((_, buf)) = &job.extra {
+            stats.extra_bytes.fetch_add(buf.len() as u64, Relaxed);
+        }
         if let (Some((clip, buf)), Some(x)) = (&job.extra, &extra) {
             let off = b.used.fetch_add(x.bytes, Relaxed);
             if off + x.bytes <= b.staging.len() {
@@ -607,6 +632,9 @@ fn decode_worker(
             }
         }
         drop(job.jpeg);
+        stats
+            .decode_ns
+            .fetch_add(t0.elapsed().as_nanos() as u64, Relaxed);
         if b.left.fetch_sub(1, Relaxed) == 1 && done.send(job.batch.clone()).is_err() {
             return;
         }
@@ -634,6 +662,7 @@ pub struct ImageLane {
     slots: usize,
     /// Device buffers for clip extras ([B, bytes]).
     extra_pool: Option<BufferPool>,
+    stats: Arc<ImageStats>,
     rt: tokio::runtime::Runtime,
     io: tokio::task::JoinHandle<()>,
     sched: Scheduler,
@@ -834,12 +863,14 @@ impl ImageLane {
             seed: cfg.seed,
             cpu_resize: cpu,
         };
+        let stats = Arc::new(ImageStats::default());
         for _ in 0..cfg.threads.max(1) {
             let (j, d) = (job_rx.clone(), done_tx.clone());
             let xc = cfg.clips.as_ref().and_then(|c| c.extra.clone());
+            let st = stats.clone();
             std::thread::Builder::new()
                 .name("forebay-decode".into())
-                .spawn(move || decode_worker(j, d, aug, xc))?;
+                .spawn(move || decode_worker(j, d, aug, xc, st))?;
         }
         drop(done_tx);
 
@@ -1071,6 +1102,7 @@ impl ImageLane {
             .and_then(|c| c.extra.as_ref())
             .map(|x| BufferPool::new(ctx.clone(), x.bytes * cfg.batch, cfg.max_batches_out));
         Ok(ImageLane {
+            stats,
             extra_pool,
             slots,
             next: cfg.start_step,
@@ -1090,6 +1122,19 @@ impl ImageLane {
             pending: BTreeMap::new(),
             n,
         })
+    }
+
+    /// Counters since start, by name.
+    pub fn counters(&self) -> Vec<(&'static str, u64)> {
+        let s = &self.stats;
+        vec![
+            ("images", s.images.load(Relaxed)),
+            ("png", s.png.load(Relaxed)),
+            ("jpeg", s.jpeg.load(Relaxed)),
+            ("bytes", s.bytes.load(Relaxed)),
+            ("extra_bytes", s.extra_bytes.load(Relaxed)),
+            ("decode_ns", s.decode_ns.load(Relaxed)),
+        ]
     }
 
     /// Images in the source.

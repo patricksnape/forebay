@@ -6,6 +6,7 @@ struct ColorParams {
     float y_off, y_scale;      // Y' = (Y - y_off) * y_scale
     float c_scale;             // C' = (C - 128) * c_scale
     float r_cr, g_cb, g_cr, b_cb;
+    int gbr;                   // identity matrix: Y = G, Cb = B, Cr = R (full range)
 };
 
 __device__ __forceinline__ float sample(const unsigned char* p, int pitch, int w, int h, int stride, int comp,
@@ -78,4 +79,43 @@ extern "C" __global__ void nv12_to_rgb_crop(const unsigned char* luma, const uns
     } else {
         out[3 * i] = r; out[3 * i + 1] = g; out[3 * i + 2] = b;
     }
+}
+
+__device__ __forceinline__ void store_rgb(unsigned char* out, int dw, int dh, int dx, int dy, int planar,
+                                          ColorParams cp, float Y, float U, float V) {
+    unsigned char r, g, b;
+    if (cp.gbr) {
+        r = clamp_u8(V); g = clamp_u8(Y); b = clamp_u8(U);
+    } else {
+        float y = (Y - cp.y_off) * cp.y_scale;
+        float u = (U - 128.f) * cp.c_scale, v = (V - 128.f) * cp.c_scale;
+        r = clamp_u8(y + cp.r_cr * v);
+        g = clamp_u8(y + cp.g_cb * u + cp.g_cr * v);
+        b = clamp_u8(y + cp.b_cb * u);
+    }
+    size_t i = (size_t)dy * dw + dx;
+    if (planar) {
+        size_t plane = (size_t)dw * dh;
+        out[i] = r; out[plane + i] = g; out[2 * plane + i] = b;
+    } else {
+        out[3 * i] = r; out[3 * i + 1] = g; out[3 * i + 2] = b;
+    }
+}
+
+// Planar 8-bit 4:4:4 (Y, U, V planes of `pitch` bytes per row, as NVDEC's YUV444 surfaces and
+// libavcodec's yuv444p / gbrp): source rectangle (rx, ry, rw, rh) -> dw x dh RGB. A rectangle equal to
+// the frame at the frame's size samples exact pixel centres (a lossless RGB stream comes out exact).
+extern "C" __global__ void yuv444_to_rgb_crop(const unsigned char* py, const unsigned char* pu,
+                                              const unsigned char* pv, int pitch, int sw, int sh,
+                                              unsigned char* out, int dw, int dh, int planar, ColorParams cp,
+                                              float rx, float ry, float rw, float rh) {
+    int dx = blockIdx.x * blockDim.x + threadIdx.x;
+    int dy = blockIdx.y * blockDim.y + threadIdx.y;
+    if (dx >= dw || dy >= dh) return;
+    float sx = rx + (dx + 0.5f) * rw / (float)dw - 0.5f;
+    float sy = ry + (dy + 0.5f) * rh / (float)dh - 0.5f;
+    float Y = sample(py, pitch, sw, sh, 1, 0, sx, sy);
+    float U = sample(pu, pitch, sw, sh, 1, 0, sx, sy);
+    float V = sample(pv, pitch, sw, sh, 1, 0, sx, sy);
+    store_rgb(out, dw, dh, dx, dy, planar, cp, Y, U, V);
 }

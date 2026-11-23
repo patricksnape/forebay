@@ -269,6 +269,11 @@ impl ImageLane {
         self.lane.lock().unwrap().step()
     }
 
+    /// Counters since start (images, png, jpeg, bytes, extra_bytes, decode_ns).
+    fn counters(&self) -> std::collections::HashMap<&'static str, u64> {
+        self.lane.lock().unwrap().counters().into_iter().collect()
+    }
+
     /// Next batch: (step, images GpuTensor, labels list, positions list, failures). The GIL is
     /// released while waiting.
     fn next(&self, py: Python<'_>) -> PyResult<NextBatch> {

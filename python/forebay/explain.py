@@ -55,9 +55,12 @@ def explain(pipe, print_report: bool = True) -> dict:
     st = pipe._state.get("stats")
     if not st or not st["lanes"]:
         raise RuntimeError("iterate the pipeline for a while (a few hundred clips) before explain()")
-    if pipe._video is None:
-        raise NotImplementedError("explain() covers video pipelines for now")
-    r = _explain_video(pipe, st)
+    if pipe._video is not None:
+        r = _explain_video(pipe, st)
+    elif pipe._image is not None:
+        r = _explain_image(pipe, st)
+    else:
+        raise NotImplementedError("explain() covers video and image pipelines")
     if print_report:
         print(r.text())
     return r.as_dict()
@@ -234,4 +237,48 @@ def _explain_video(pipe, st) -> Report:
             "repeat another clip of the same batch",
             "FOREBAY_DEBUG=1 prints each failure", kind="quality"))
     f.sort(key=lambda x: (x.kind != "speed", -x.gain))
+    return r
+
+
+def _explain_image(pipe, st) -> Report:
+    im = pipe._image
+    c = {}
+    for lane in st["lanes"]:
+        for k, v in lane.counters().items():
+            c[k] = c.get(k, 0) + v
+    wall = max(st["last"] - st["t0"], 1e-9)
+    waited = sum(st["waits"])
+    n = max(c.get("images", 0), 1)
+    threads = pipe._threads * len(st["lanes"])
+    busy = c.get("decode_ns", 0) / 1e9 / (threads * wall)
+    r = Report()
+    unit = "clips" if im.clips else "images"
+    r.summary += [
+        f"delivered: {st['samples']} {unit} in {wall:.1f} s = {st['samples'] / wall:.1f}/s; the training loop "
+        f"waited {100 * waited / wall:.0f}% of the time for batches",
+        f"decode: {c.get('images', 0)} images ({c.get('png', 0)} PNG, {c.get('jpeg', 0)} JPEG), "
+        f"{c.get('bytes', 0) / n / 1e6:.2f} MB each; {threads} decode threads {100 * min(busy, 1):.0f}% busy",
+    ]
+    if c.get("extra_bytes"):
+        r.summary.append(f"extras: {c['extra_bytes'] / 1e6:.0f} MB read with the clips")
+    loader_bound = waited / wall > 0.10
+    r.summary.append("verdict: " + ("loader-bound" if loader_bound else "training-bound: the loader keeps up"))
+    if c.get("png", 0) > 0.5 * n:
+        # Measured on MPI-Sintel (1024x436): PNG 2.1x of raw; HEVC 4:4:4 CRF 10 ~20x smaller than PNG at
+        # 43-45 dB (mean |err| < 1 level); lossless RGB video ~1.4x smaller than PNG but 4-8x slower.
+        r.findings.append(Finding(
+            "Near-lossless video would store these frames ~20x smaller (lossless sources as PNG)",
+            "the images are PNG. On MPI-Sintel, HEVC 4:4:4 at CRF 10 is ~20x smaller than PNG at 43-45 dB PSNR "
+            "(mean per-pixel error < 1 of 255, far below the training-time colour jitter); forebay decodes "
+            "it on NVDEC or the CPU. It decodes slower than PNG (Sintel pairs: 250 vs 710/s here), so it pays "
+            "when storage or IO binds (object storage, datasets larger than RAM). Lossless RGB video is not "
+            "worth it: only ~1.4x smaller than PNG and 4-8x slower to decode",
+            "measure on your frames: python -m forebay.tools.storage_probe <frame dirs>; then encode with "
+            "ffmpeg -c:v libx265 -pix_fmt yuv444p -x265-params crf=10:keyint=8 and ingest_lance",
+            kind="cost"))
+    if loader_bound and busy > 0.8:
+        r.findings.append(Finding(
+            f"Use more decode threads (threads={threads * 2})",
+            f"the {threads} decode threads are {100 * min(busy, 1):.0f}% busy and the training loop waits",
+            f".to_torch(..., threads={threads * 2})", gain=1.5))
     return r

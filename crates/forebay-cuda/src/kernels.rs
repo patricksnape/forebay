@@ -19,6 +19,16 @@ pub fn nv12_to_rgb(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> 
     ctx.load_module(ptx)?.load_function("nv12_to_rgb")
 }
 
+/// Load the planar YUV 4:4:4 -> RGB crop + resize kernel (`py, pu, pv, pitch, sw, sh, out, dw, dh,
+/// planar, color, rx, ry, rw, rh`).
+pub fn yuv444_to_rgb_crop(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> {
+    let ptx = match nv12_to_rgb_ptx() {
+        Ok(p) => p.clone(),
+        Err(e) => panic!("NVRTC failed to compile nv12_to_rgb.cu (a bug in forebay): {e}"),
+    };
+    ctx.load_module(ptx)?.load_function("yuv444_to_rgb_crop")
+}
+
 /// Load the NV12 -> RGB crop + resize kernel (`nv12_to_rgb` args + source rect rx, ry, rw, rh).
 pub fn nv12_to_rgb_crop(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> {
     let ptx = match nv12_to_rgb_ptx() {

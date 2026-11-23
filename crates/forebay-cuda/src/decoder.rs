@@ -161,6 +161,9 @@ struct Inner {
     coded: (u32, u32),
     max: (u32, u32, u32),
     codec: i32,
+    /// The live decoder outputs planar YUV444 surfaces (else NV12).
+    c444: bool,
+    kernel_444: Option<CudaFunction>,
     out_w: u32,
     out_h: u32,
     /// Only frames with pts in this window are mapped and output (pre-roll is decoded, not copied).
@@ -217,6 +220,11 @@ impl Decoder {
             coded: (0, 0),
             max: (0, 0, 0),
             codec: -1,
+            c444: false,
+            kernel_444: match cfg.output {
+                Output::Nv12 => None,
+                Output::Rgb { .. } => Some(crate::kernels::yuv444_to_rgb_crop(&ctx)?),
+            },
             out_w: 0,
             out_h: 0,
             keep: None,
@@ -404,14 +412,27 @@ unsafe extern "C" fn on_display(user: *mut c_void, disp: *mut sys::CUVIDPARSERDI
 impl Inner {
     /// Create (or recreate) the decoder for a new sequence. Returns the number of decode surfaces.
     fn configure(&mut self, fmt: &sys::CUVIDEOFORMAT) -> Result<u32, String> {
+        // 8-bit 4:2:0 (NV12 surfaces) and 8-bit 4:4:4 (planar YUV444 surfaces; RGB output only).
+        //
+        // 4:4:4 is what near-lossless video needs (e.g. HEVC 4:4:4 CRF 10: ~20x smaller than PNG at
+        // ~43 dB on MPI-Sintel). Lossless RGB video (x265 lossless / x264rgb qp 0, GBR identity
+        // matrix) also decodes exactly through this path, but it is not worth storing: tested on an
+        // RTX 2060 SUPER (Turing), NVDEC decoded x265-lossless 1024x436 RGB at only 87-90 frames/s
+        // (FFmpeg hevc_cuvid; H.264 4:4:4 is not supported by NVDEC at all), libavcodec at 25-34
+        // frames/s per thread, versus PNG at 120 (FFmpeg) / 208 (forebay, zune-png) per thread, and
+        // it is only ~1.4x smaller than PNG (3.0x vs 2.1x of raw). Exact data: store PNG.
+        let c444 = fmt.chroma_format == sys::cudaVideoChromaFormat::cudaVideoChromaFormat_444;
         if fmt.bit_depth_luma_minus8 != 0
-            || fmt.chroma_format != sys::cudaVideoChromaFormat::cudaVideoChromaFormat_420
+            || !(c444 || fmt.chroma_format == sys::cudaVideoChromaFormat::cudaVideoChromaFormat_420)
         {
             return Err(format!(
-                "only 8-bit 4:2:0 supported for now (bit depth {}, chroma {})",
+                "only 8-bit 4:2:0 and 4:4:4 supported (bit depth {}, chroma {})",
                 fmt.bit_depth_luma_minus8 + 8,
                 fmt.chroma_format.0
             ));
+        }
+        if c444 && !matches!(self.cfg.output, Output::Rgb { .. }) {
+            return Err("4:4:4 decodes to RGB output only (no NV12 for 4:4:4)".into());
         }
         let da = fmt.display_area;
         let (w, h) = ((da.right - da.left) as u32, (da.bottom - da.top) as u32);
@@ -423,7 +444,11 @@ impl Inner {
             }
             self.unmap_until(0)?;
             let (mw, mh, ms) = self.max;
-            if fmt.codec.0 as i32 == self.codec && coded.0 <= mw && coded.1 <= mh && surfaces <= ms
+            if fmt.codec.0 as i32 == self.codec
+                && c444 == self.c444
+                && coded.0 <= mw
+                && coded.1 <= mh
+                && surfaces <= ms
             {
                 // Same codec, fits the decoder's limits: reconfigure in place (cheap) instead of
                 // destroying and creating a decoder (tens of ms) whenever clips change resolution.
@@ -468,7 +493,11 @@ impl Inner {
         ci.ChromaFormat = fmt.chroma_format;
         ci.ulCreationFlags = sys::cudaVideoCreateFlags::cudaVideoCreate_PreferCUVID.0 as _;
         ci.bitDepthMinus8 = 0;
-        ci.OutputFormat = sys::cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_NV12;
+        ci.OutputFormat = if c444 {
+            sys::cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_YUV444
+        } else {
+            sys::cudaVideoSurfaceFormat::cudaVideoSurfaceFormat_NV12
+        };
         ci.DeinterlaceMode = if fmt.progressive_sequence != 0 {
             sys::cudaVideoDeinterlaceMode::cudaVideoDeinterlaceMode_Weave
         } else {
@@ -490,6 +519,7 @@ impl Inner {
         self.coded = coded;
         self.max = (mw, mh, ms);
         self.codec = fmt.codec.0 as i32;
+        self.c444 = c444;
         self.set_size(w, h, fmt);
         Ok(ms)
     }
@@ -582,7 +612,34 @@ impl Inner {
             None => unsafe { self.stream.alloc::<u8>(len) }.map_err(|e| e.to_string())?,
         };
         let chroma_src = src + pitch as u64 * self.surface_height.next_multiple_of(2) as u64;
-        let copy_result = if let Some(kernel) = &self.kernel {
+        let copy_result = if let (true, Some(k444)) = (self.c444, &self.kernel_444) {
+            // Planar 4:4:4 surface: Y, then Cb, then Cr planes of `surface_height` rows.
+            let planar = matches!(self.cfg.output, Output::Rgb { planar: true, .. }) as i32;
+            let plane = pitch as u64 * self.surface_height as u64;
+            let (pu, pv) = (src + plane, src + 2 * plane);
+            let (pitch, sw, sh, dw, dh) = (pitch as i32, w as i32, h as i32, ow as i32, oh as i32);
+            let r = self.crop.unwrap_or([0.0, 0.0, w as f32, h as f32]);
+            let cfg = LaunchConfig {
+                grid_dim: ((ow as u32).div_ceil(32), (oh as u32).div_ceil(8), 1),
+                block_dim: (32, 8, 1),
+                shared_mem_bytes: 0,
+            };
+            let mut b = self.stream.launch_builder(k444);
+            b.arg(&src)
+                .arg(&pu)
+                .arg(&pv)
+                .arg(&pitch)
+                .arg(&sw)
+                .arg(&sh)
+                .arg(&mut dst);
+            b.arg(&dw).arg(&dh).arg(&planar).arg(&self.color);
+            b.arg(&r[0]).arg(&r[1]).arg(&r[2]).arg(&r[3]);
+            // SAFETY: matches yuv444_to_rgb_crop; the three planes lie in the mapped surface
+            // (pitch x surface height each), dst holds ow * oh * 3 bytes.
+            unsafe { b.launch(cfg) }
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        } else if let Some(kernel) = &self.kernel {
             let planar = matches!(self.cfg.output, Output::Rgb { planar: true, .. }) as i32;
             let (pitch, sw, sh, dw, dh) = (pitch as i32, w as i32, h as i32, ow as i32, oh as i32);
             let cfg = LaunchConfig {
