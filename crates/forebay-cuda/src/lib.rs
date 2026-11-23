@@ -7,6 +7,7 @@ pub mod color;
 pub mod decoder;
 pub mod dlpack;
 pub mod kernels;
+pub mod nvcomp;
 pub mod nvcuvid;
 pub mod nvtx;
 pub mod pinned;

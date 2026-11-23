@@ -74,3 +74,18 @@ pub fn crop_resize(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> 
     };
     ctx.load_module(ptx)?.load_function("crop_resize")
 }
+
+const UNSHUFFLE_SRC: &str = include_str!("kernels/unshuffle.cu");
+
+/// Load the byte un-shuffle kernel: `unshuffle(in, out, n, elem)`, grid (ceil(n/256), rows),
+/// block 256 (rows of n * elem bytes; see kernels/unshuffle.cu).
+pub fn unshuffle(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> {
+    static PTX: OnceLock<Result<Ptx, String>> = OnceLock::new();
+    let ptx = match PTX
+        .get_or_init(|| cudarc::nvrtc::compile_ptx(UNSHUFFLE_SRC).map_err(|e| format!("{e:?}")))
+    {
+        Ok(p) => p.clone(),
+        Err(e) => panic!("NVRTC failed to compile unshuffle.cu (a bug in forebay): {e}"),
+    };
+    ctx.load_module(ptx)?.load_function("unshuffle")
+}

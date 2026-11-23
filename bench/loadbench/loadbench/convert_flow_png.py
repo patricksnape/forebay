@@ -2,7 +2,10 @@
 and its flow to the next frame as a byte-shuffled zstd float32 blob (empty on a scene's last frame).
 
     python -m loadbench.convert_flow_png SINTEL_ROOT OUT_URI [--level 3] [--frames png|zing]
+        [--flow shuffle|chunked]
 
+--flow chunked stores the flow as FBZC (independent 32 KiB zstd frames of the shuffled bytes; codec
+"shuffle-zstd-chunked"), decompressed on the GPU with nvCOMP.
 --frames zing stores each frame as a .zing file instead (exact, ~2x faster decode; read with
 .image(format="zing")).
 
@@ -29,6 +32,14 @@ def shuffle(a):
     return np.ascontiguousarray(a.astype("<f4").view(np.uint8).reshape(-1, 4).T).tobytes()
 
 
+def fbzc(raw: bytes, cz, chunk: int = 32 << 10, elem: int = 4) -> bytes:
+    """FBZC (forebay image lane, ExtraCodec::ShuffleZstdChunked): header, compressed sizes, frames."""
+    import struct
+    frames = [cz.compress(raw[i:i + chunk]) for i in range(0, len(raw), chunk)]
+    head = b"FBZC" + bytes([1, elem, 0, 0]) + struct.pack("<IIQ", chunk, len(frames), len(raw))
+    return head + struct.pack(f"<{len(frames)}I", *map(len, frames)) + b"".join(frames)
+
+
 def main():
     import lance
     import lance.blob
@@ -37,6 +48,8 @@ def main():
     root, out = sys.argv[1:3]
     level = int(sys.argv[sys.argv.index("--level") + 1]) if "--level" in sys.argv else 3
     cz = zs.ZstdCompressor(level)
+    flow_codec = sys.argv[sys.argv.index("--flow") + 1] if "--flow" in sys.argv else "shuffle"
+    pack_flow = (lambda raw: fbzc(raw, cz)) if flow_codec == "chunked" else cz.compress
     frames = sys.argv[sys.argv.index("--frames") + 1] if "--frames" in sys.argv else "png"
     if frames == "zing":
         from concurrent.futures import ThreadPoolExecutor
@@ -78,7 +91,7 @@ def main():
                 pa.array(range(s, s + len(ch)), pa.int64()), pa.array([r[0] for r in ch]),
                 pa.array([r[2] for r in ch], pa.int64()),
                 blob_array(frame_bytes([r[0] for r in ch])),
-                blob_array([cz.compress(shuffle(read_flo(r[1]))) if r[1] else b"" for r in ch])], schema=sch)
+                blob_array([pack_flow(shuffle(read_flo(r[1]))) if r[1] else b"" for r in ch])], schema=sch)
 
     lance.write_dataset(pa.RecordBatchReader.from_batches(sch, batches()), out, schema=sch, mode="overwrite")
     json.dump({"units": units, "extra_rows": extra_rows}, open(os.path.join(out, "units.json"), "w"))

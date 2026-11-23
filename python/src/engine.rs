@@ -150,7 +150,7 @@ impl ImageLane {
         scale=(0.08, 1.0), ratio=(0.75, 4.0 / 3.0), flip=true, dct_scaling=true, threads=6,
         lookahead=4, device=0, max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
         kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
-        clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto"))]
+        clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", nvcomp_lib=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -183,6 +183,7 @@ impl ImageLane {
         staging_mb: usize,
         clip_extra_rows: Option<Vec<u64>>,
         format: &str,
+        nvcomp_lib: Option<std::path::PathBuf>,
     ) -> PyResult<Self> {
         let src = match (kind, source.strip_prefix("s3://")) {
             ("lance", _) => Source::Lance {
@@ -216,9 +217,10 @@ impl ImageLane {
                 codec: match codec.as_str() {
                     "raw" => ExtraCodec::Raw,
                     "shuffle-zstd" => ExtraCodec::ShuffleZstd { elem: elem.max(1) },
+                    "shuffle-zstd-chunked" => ExtraCodec::ShuffleZstdChunked { elem: elem.max(1) },
                     o => {
                         return Err(PyValueError::new_err(format!(
-                            "extra codec {o}: raw or shuffle-zstd"
+                            "extra codec {o}: raw, shuffle-zstd or shuffle-zstd-chunked"
                         )));
                     }
                 },
@@ -233,6 +235,7 @@ impl ImageLane {
         });
         cfg.staging_bytes = staging_mb << 20;
         cfg.format = image_format(format)?;
+        cfg.nvcomp_lib = nvcomp_lib;
         cfg.rank = Rank {
             size: dp_size.max(1),
             rank: dp_rank,

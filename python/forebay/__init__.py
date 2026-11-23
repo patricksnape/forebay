@@ -48,6 +48,28 @@ def _extra_spec(x):
     return (x["blob"], math.prod(x["shape"]) * el, x.get("codec", "raw"), el)
 
 
+def _nvcomp_lib(clips):
+    """libnvcomp from the nvidia-libnvcomp wheel when a clip extra is GPU-decompressed, else None."""
+    x = (clips or {}).get("extra") or {}
+    if x.get("codec") != "shuffle-zstd-chunked":
+        return None
+    import glob
+    import importlib.util
+    import os
+
+    spec = importlib.util.find_spec("nvidia.libnvcomp")
+    if spec is None or not spec.submodule_search_locations:
+        raise ImportError('codec "shuffle-zstd-chunked" decompresses on the GPU with nvCOMP: '
+                          "pip install nvidia-libnvcomp-cu13 (CUDA 13) or nvidia-libnvcomp-cu12")
+    root = list(spec.submodule_search_locations)[0]
+    libs = sorted(glob.glob(os.path.join(root, "lib64", "libnvcomp.so.*")) +
+                  glob.glob(os.path.join(root, "lib", "libnvcomp.so.*")))
+    libs = [p for p in libs if "_cpu" not in os.path.basename(p)]
+    if not libs:
+        raise ImportError(f"no libnvcomp.so in {root}")
+    return libs[0]
+
+
 def build_pack(root: str, out: str, shuffle_seed: int | None = 0) -> int:
     """Pack an ImageFolder tree (one directory per class) into `out`: images.pack + images.idx.
     Images are written in a random order unless `shuffle_seed` is None."""
@@ -199,7 +221,8 @@ class Pipeline:
         (x0, y0, x1, y1)), ...], "jitter": (size, shift)}. The plan's items are then units; each
         becomes T consecutive rows at a random start, cropped around the unit's box (only the box is
         decoded). batch["image"] is uint8 [B, T, 3, H, W]; batch["row"], batch["crop"] are [B, T(, 4)].
-        A clips "extra" {"blob": column, "dtype", "shape", "codec": "raw" | "shuffle-zstd"} delivers
+        A clips "extra" {"blob": column, "dtype", "shape", "codec": "raw" | "shuffle-zstd" |
+        "shuffle-zstd-chunked"} delivers
         that column of each clip's first row as batch[blob] [B, *shape] (e.g. optical flow with
         frames=2). PNG rows decode whole (lossless sources); size staging_mb for full frames.
 
@@ -482,7 +505,7 @@ class Pipeline:
             clip_jitter=tuple(im.clips.get("jitter", (0.0, 0.0))) if im.clips else (0.0, 0.0),
             clip_extra=_extra_spec(im.clips.get("extra")) if im.clips else None, staging_mb=im.staging_mb,
             clip_extra_rows=[int(r) for r in im.clips["extra_rows"]] if im.clips and im.clips.get("extra_rows") else None,
-            format=im.format)
+            format=im.format, nvcomp_lib=_nvcomp_lib(im.clips))
         lanes.append(lane)
         dev = torch.device("cuda", self._device)
         while True:
