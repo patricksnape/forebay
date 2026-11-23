@@ -90,6 +90,8 @@ class Pipeline:
     plan: Plan
     _image: _Image | None = None
     _video: _Video | None = None
+    _tensors: tuple = ()
+    _manifest: str | None = None
     _device: int = 0
     _threads: int = 6
     _lookahead: int = 4
@@ -118,6 +120,12 @@ class Pipeline:
         hw = (size, size) if isinstance(size, int) else tuple(size)
         return replace(self, _video=_Video(frames, stride, fps, hw, sessions, manifest))
 
+    def tensor(self, name: str, dtype: str = "bfloat16", shape=()) -> Pipeline:
+        """A precomputed tensor column (Lance blob of raw bytes; see forebay.tools.ingest_tensors_lance):
+        batches get {name: [B, *shape] of dtype on the GPU}, streamed in ~1 MiB chunks straight into
+        the batch (never staged whole in host memory). Call once per column."""
+        return replace(self, _tensors=self._tensors + ((name, dtype, list(shape)),))
+
     def to_torch(self, device="cuda", threads: int = 6, lookahead: int = 4, max_batches_out: int = 4,
                  io_limit: int = 16) -> Pipeline:
         import torch
@@ -140,10 +148,28 @@ class Pipeline:
         return iter(self)
 
     def __iter__(self):
+        if self._tensors:
+            yield from self._iter_tensors()
+            return
         if self._video is not None:
             yield from self._iter_video()
             return
         yield from self._iter_image()
+
+    def _iter_tensors(self):
+        import torch
+
+        p = self.plan
+        lane = _forebay.TensorLane(
+            p.source.uri, p.batch, list(self._tensors), seed=p.seed, start_step=self._start_step,
+            shuffle=p.shuffle, device=self._device, max_batches_out=self._max_batches_out,
+            io_limit=max(self._io_limit, 32), endpoint=p.source.endpoint, region=p.source.region)
+        while True:
+            step, tensors, rows, positions, failures = lane.next()
+            batch = {name: torch.from_dlpack(t) for name, t in tensors}
+            batch.update(row=rows, position=positions, failures=failures)
+            self._state["step"] = step + 1
+            yield step, batch
 
     def _iter_video(self):
         import torch

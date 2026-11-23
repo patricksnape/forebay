@@ -6,10 +6,12 @@
 pub mod device;
 pub mod image;
 pub mod pack;
+pub mod tensor;
 pub mod video;
 
 pub use device::{DType, DeviceTensor};
 pub use image::{ImageBatch, ImageConfig, ImageLane, Resize, Source};
+pub use tensor::{TensorBatch, TensorConfig, TensorLane, TensorSpec};
 pub use video::{Spacing, VideoBatch, VideoConfig, VideoLane};
 
 #[derive(Debug, thiserror::Error)]

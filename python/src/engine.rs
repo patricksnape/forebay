@@ -1,7 +1,7 @@
-//! Lanes: device batches for training loops (images in v0), exported to frameworks via DLPack.
+//! Lanes: device batches for training loops (images, video, tensors), exported via DLPack.
 use forebay_engine::{
-    DeviceTensor, ImageConfig, ImageLane as Lane, Resize, Source, Spacing, VideoConfig,
-    VideoLane as VLane,
+    DType, DeviceTensor, ImageConfig, ImageLane as Lane, Resize, Source, Spacing, TensorConfig,
+    TensorLane as TLane, TensorSpec, VideoConfig, VideoLane as VLane,
 };
 use forebay_plan::Shuffle;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -333,6 +333,116 @@ impl VideoLane {
     }
 }
 
+fn parse_dtype(s: &str) -> PyResult<DType> {
+    Ok(match s {
+        "uint8" => DType::U8,
+        "int64" => DType::I64,
+        "float32" => DType::F32,
+        "bfloat16" => DType::BF16,
+        _ => {
+            return Err(PyValueError::new_err(format!(
+                "dtype {s}: uint8, int64, float32 or bfloat16"
+            )));
+        }
+    })
+}
+
+/// (step, [(name, tensor)], rows, positions, failures).
+type NextTensors = (u64, Vec<(String, GpuTensor)>, Vec<u64>, Vec<u64>, usize);
+
+/// Precomputed-tensor lane: Lance blob columns of raw tensors -> device batches, streamed in chunks.
+#[pyclass(module = "forebay._forebay")]
+pub struct TensorLane {
+    lane: Mutex<TLane>,
+    #[pyo3(get)]
+    len: u64,
+}
+
+#[pymethods]
+impl TensorLane {
+    #[new]
+    #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, shuffle="global", items_in_flight=4,
+        chunk_mb=1, window=4, arena_mb=256, device=0, max_batches_out=3, io_limit=32, endpoint=None,
+        region="us-east-1", manifest=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        py: Python<'_>,
+        uri: &str,
+        batch: usize,
+        tensors: Vec<(String, String, Vec<i64>)>,
+        seed: u64,
+        start_step: u64,
+        shuffle: &str,
+        items_in_flight: usize,
+        chunk_mb: usize,
+        window: usize,
+        arena_mb: usize,
+        device: usize,
+        max_batches_out: usize,
+        io_limit: usize,
+        endpoint: Option<String>,
+        region: &str,
+        manifest: Option<String>,
+    ) -> PyResult<Self> {
+        let specs = tensors
+            .into_iter()
+            .map(|(name, dt, shape)| {
+                Ok(TensorSpec {
+                    name,
+                    dtype: parse_dtype(&dt)?,
+                    shape,
+                })
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        let mut cfg = TensorConfig::new(uri, batch, specs);
+        cfg.seed = seed;
+        cfg.start_step = start_step;
+        cfg.shuffle = parse_shuffle(shuffle, batch)?;
+        cfg.items_in_flight = items_in_flight;
+        cfg.chunk = chunk_mb << 20;
+        cfg.window = window;
+        cfg.arena_bytes = arena_mb << 20;
+        cfg.device = device;
+        cfg.max_batches_out = max_batches_out;
+        cfg.io_limit = io_limit;
+        cfg.endpoint = endpoint;
+        cfg.region = region.into();
+        cfg.manifest = manifest.map(Into::into);
+        let lane = py.detach(|| TLane::new(cfg)).map_err(err)?;
+        let len = lane.len();
+        Ok(TensorLane {
+            lane: Mutex::new(lane),
+            len,
+        })
+    }
+
+    fn step(&self) -> u64 {
+        self.lane.lock().unwrap().step()
+    }
+
+    fn next(&self, py: Python<'_>) -> PyResult<NextTensors> {
+        let b = py
+            .detach(|| self.lane.lock().unwrap().next_batch())
+            .map_err(err)?;
+        let ts = b
+            .tensors
+            .into_iter()
+            .map(|(n, t)| {
+                let (shape, device) = (t.shape.clone(), t.device);
+                (
+                    n,
+                    GpuTensor {
+                        inner: Mutex::new(Some(t)),
+                        shape,
+                        device,
+                    },
+                )
+            })
+            .collect();
+        Ok((b.step, ts, b.rows, b.positions, b.failures))
+    }
+}
+
 /// Pack an ImageFolder tree into `out` (images.pack + images.idx); returns the image count.
 #[pyfunction]
 #[pyo3(signature = (root, out, shuffle_seed=Some(0)))]
@@ -345,6 +455,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<GpuTensor>()?;
     m.add_class::<ImageLane>()?;
     m.add_class::<VideoLane>()?;
+    m.add_class::<TensorLane>()?;
     m.add_function(wrap_pyfunction!(build_pack, m)?)?;
     Ok(())
 }

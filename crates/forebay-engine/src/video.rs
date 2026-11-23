@@ -143,7 +143,7 @@ fn manifest_rows(dir: &std::path::Path) -> Result<(Vec<Arc<str>>, Vec<Row>)> {
     Ok((objects, rows))
 }
 
-fn fetch_manifest(
+pub(crate) fn fetch_manifest(
     rt: &tokio::runtime::Runtime,
     store: &Arc<dyn object_store::ObjectStore>,
     bucket: &str,
