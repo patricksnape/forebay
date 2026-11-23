@@ -8,7 +8,7 @@
 //! returns the batch with a ready event: no host synchronisation anywhere on the path.
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -89,8 +89,11 @@ fn fetch_manifest(
     Ok(dir)
 }
 
+/// Granularity of the clip read-byte budget.
+const BUDGET_UNIT: u64 = 64 << 10;
+
 /// Rows of a manifest with an `image` blob and a `label` column.
-fn manifest_items(dir: &std::path::Path) -> Result<(Vec<Arc<str>>, Vec<Item>)> {
+fn manifest_items(dir: &std::path::Path, uri: &str) -> Result<(Vec<Arc<str>>, Vec<Item>)> {
     use arrow::array::{Array, AsArray};
     use arrow::datatypes::{DataType, Int32Type, Int64Type};
     let m = forebay_manifest::Manifest::open(dir)
@@ -98,7 +101,11 @@ fn manifest_items(dir: &std::path::Path) -> Result<(Vec<Arc<str>>, Vec<Item>)> {
     let blob = m
         .blob("image")
         .ok_or_else(|| Error::Other("manifest has no `image` blob column".into()))?;
-    let objects: Vec<Arc<str>> = m.objects().iter().map(|o| Arc::from(o.as_str())).collect();
+    let objects: Vec<Arc<str>> = m
+        .objects_at(uri)
+        .iter()
+        .map(|o| Arc::from(o.as_str()))
+        .collect();
     let index: std::collections::HashMap<&str, u32> = m
         .objects()
         .iter()
@@ -336,6 +343,8 @@ struct Batch {
     rows: Vec<u64>,
     /// Slots whose decode failed (CPU resize: their bytes are copied from another slot).
     failed: Mutex<Vec<bool>>,
+    /// The batch's share of the read byte budget (clips), returned when its last decode finishes.
+    budget: Mutex<Option<tokio::sync::OwnedSemaphorePermit>>,
 }
 
 /// A clip's crop rectangle [x, y, w, h]: the box jittered (size x (1 +/- s), centre +/- t x size)
@@ -677,8 +686,12 @@ fn decode_worker(
         stats
             .decode_ns
             .fetch_add(t0.elapsed().as_nanos() as u64, Relaxed);
-        if b.left.fetch_sub(1, Relaxed) == 1 && done.send(job.batch.clone()).is_err() {
-            return;
+        if b.left.fetch_sub(1, Relaxed) == 1 {
+            // Every read buffer of the batch has been decoded and dropped: return its bytes.
+            b.budget.lock().unwrap().take();
+            if done.send(job.batch.clone()).is_err() {
+                return;
+            }
         }
     }
 }
@@ -719,6 +732,11 @@ pub struct ImageLane {
     inflight: VecDeque<(CudaEvent, Arc<PinnedRegion>)>,
     pending: BTreeMap<u64, Arc<Batch>>,
     next: u64,
+    /// Set by the IO stage when reading cannot succeed (every read of a batch failed, or a long run
+    /// of failures with no success): next_batch reports it instead of delivering zero-filled batches.
+    fatal: Arc<Mutex<Option<String>>>,
+    /// Steps the IO stage has fully handed to the decode threads (for the long-wait diagnostic).
+    dispatched: Arc<AtomicU64>,
     n: u64,
 }
 
@@ -754,13 +772,14 @@ impl ImageLane {
                         .map_err(|e| Error::Read(e.to_string()))?;
                     let dir = fetch_manifest(&rt, &store, bucket, prefix.trim_end_matches('/'))?;
                     manifest_dir = Some(dir.clone());
-                    let (objects, items) = manifest_items(&dir)?;
+                    let (objects, items) = manifest_items(&dir, uri)?;
                     (Arc::new(ObjectStoreTransport::new(store)), objects, items)
                 }
                 None => {
                     // Local manifests name objects relative to the filesystem root.
                     manifest_dir = Some(PathBuf::from(uri).join("_forebay"));
-                    let (objects, items) = manifest_items(&PathBuf::from(uri).join("_forebay"))?;
+                    let (objects, items) =
+                        manifest_items(&PathBuf::from(uri).join("_forebay"), uri)?;
                     (Arc::new(FileTransport::new("/")), objects, items)
                 }
             },
@@ -808,10 +827,13 @@ impl ImageLane {
                     let bl = m.blob(&x.blob).ok_or_else(|| {
                         Error::Other(format!("manifest has no `{}` blob column", x.blob))
                     })?;
-                    let pos: std::collections::HashMap<&str, u32> = objects
+                    // Keyed by the manifest's own object names (`objects` holds them rebased onto
+                    // the dataset's current root, in the same order).
+                    let pos: std::collections::HashMap<&str, u32> = m
+                        .objects()
                         .iter()
                         .enumerate()
-                        .map(|(i, o)| (&**o, i as u32))
+                        .map(|(i, o)| (o.as_str(), i as u32))
                         .collect();
                     Some(Arc::new(
                         (0..m.len())
@@ -861,7 +883,10 @@ impl ImageLane {
             max_coalesced: 8 << 20,
             ..Default::default()
         };
-        let sched = Scheduler::new(transport, Arena::heap(256 << 20), io_cfg);
+        const ARENA: usize = 256 << 20;
+        let sched = Scheduler::new(transport, Arena::heap(ARENA), io_cfg);
+        // Read bytes in flight for clip batches: 3/4 of the arena, in BUDGET_UNIT permits.
+        let budget_units = ((ARENA as u64 * 3 / 4) / BUDGET_UNIT).max(1) as u32;
 
         let ctx = CudaContext::new(cfg.device)?;
         ctx.bind_to_thread()?;
@@ -894,6 +919,8 @@ impl ImageLane {
         let ddescs = stream.alloc_zeros::<CropDesc>(slots)?;
 
         let (job_tx, job_rx) = sync_channel::<Job>(slots * 2);
+        let fatal: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let dispatched = Arc::new(AtomicU64::new(0));
         let job_rx = Arc::new(Mutex::new(job_rx));
         let (done_tx, done_rx) = sync_channel::<Arc<Batch>>(3);
         let aug = Aug {
@@ -922,6 +949,8 @@ impl ImageLane {
         let rank = cfg.rank;
         let (sched2, plan2, idx2, objects2) =
             (sched.clone(), plan.clone(), idx.clone(), objects.clone());
+        let fatal_io = fatal.clone();
+        let (dispatched_io, dispatched_io2) = (dispatched.clone(), dispatched.clone());
         let io = if let Some(cl) = clips {
             let (sched2, plan2, idx2, objects2, size, seed) = (
                 sched.clone(),
@@ -936,75 +965,101 @@ impl ImageLane {
                 // Step by step (clips are planned whole; an unreadable frame is a failed slot that
                 // repeats another): each clip's rows and box, one read_many per batch (adjacent
                 // frames coalesce).
-                let reads = futures::stream::iter(start..)
-                    .map(|s| {
-                        let (sched, plan, idx, objects, cl, xlocs) = (
-                            sched2.clone(),
-                            plan2.clone(),
-                            idx2.clone(),
-                            objects2.clone(),
-                            cl.clone(),
-                            xlocs.clone(),
-                        );
-                        async move {
-                            let items = plan.rank_batch(s, rank.size, rank.rank);
-                            let mut rows = Vec::with_capacity(items.len() * t as usize);
-                            let mut crops = Vec::with_capacity(rows.capacity());
-                            let mut pos = Vec::with_capacity(rows.capacity());
-                            for it in &items {
-                                let (first, len, bx) = cl.units[it.unit as usize];
-                                let mut rng = Rng::new(seed ^ 0xC11B_5EED, it.position);
-                                let room = (len as u64).saturating_sub(t) + 1;
-                                let s0 = first + ((rng.f() * room as f64) as u64).min(room - 1);
-                                let r = clip_rect(bx, size, cl.jitter, &mut rng);
-                                for j in 0..t {
-                                    rows.push((s0 + j).min(first + len as u64 - 1));
-                                    crops.push(r);
-                                    pos.push(it.position);
-                                }
+                // Stage 1 (sequential): plan each batch and reserve its read bytes in step order, so
+                // batches further ahead can never hold the read arena while the head batch waits
+                // (the reservation returns when the batch's decodes finish). Stage 2 (concurrent, in
+                // order): the reads.
+                let budget = Arc::new(tokio::sync::Semaphore::new(budget_units as usize));
+                let (plan3, idx3, objects3, cl3, xlocs3) = (
+                    plan2.clone(),
+                    idx2.clone(),
+                    objects2.clone(),
+                    cl.clone(),
+                    xlocs.clone(),
+                );
+                let planned = futures::stream::iter(start..).then(move |s| {
+                    let (plan, idx, objects, cl, xlocs, budget) = (
+                        plan3.clone(),
+                        idx3.clone(),
+                        objects3.clone(),
+                        cl3.clone(),
+                        xlocs3.clone(),
+                        budget.clone(),
+                    );
+                    async move {
+                        let items = plan.rank_batch(s, rank.size, rank.rank);
+                        let mut rows = Vec::with_capacity(items.len() * t as usize);
+                        let mut crops = Vec::with_capacity(rows.capacity());
+                        let mut pos = Vec::with_capacity(rows.capacity());
+                        for it in &items {
+                            let (first, len, bx) = cl.units[it.unit as usize];
+                            let mut rng = Rng::new(seed ^ 0xC11B_5EED, it.position);
+                            let room = (len as u64).saturating_sub(t) + 1;
+                            let s0 = first + ((rng.f() * room as f64) as u64).min(room - 1);
+                            let r = clip_rect(bx, size, cl.jitter, &mut rng);
+                            for j in 0..t {
+                                rows.push((s0 + j).min(first + len as u64 - 1));
+                                crops.push(r);
+                                pos.push(it.position);
                             }
-                            let reqs = rows
-                                .iter()
-                                .map(|&r| {
-                                    let e = idx[r as usize];
-                                    Read::new(
-                                        objects[e.object as usize].clone(),
-                                        e.offset..e.offset + e.len as u64,
-                                    )
-                                })
+                        }
+                        let mut reqs: Vec<Read> = rows
+                            .iter()
+                            .map(|&r| {
+                                let e = idx[r as usize];
+                                Read::new(
+                                    objects[e.object as usize].clone(),
+                                    e.offset..e.offset + e.len as u64,
+                                )
+                            })
+                            .collect();
+                        // The clips' extras go in the same read_many: a batch claims all its
+                        // read memory at once, in step order. (Reading them after the frames let
+                        // later batches fill the in-flight byte budget first, and this batch's
+                        // extras then waited for memory only its own delivery would free.)
+                        let nframes = reqs.len();
+                        if let Some(l) = &xlocs {
+                            reqs.extend((0..items.len()).map(|i| {
+                                let xr = cl
+                                    .extra_rows
+                                    .get(items[i].unit as usize)
+                                    .copied()
+                                    .unwrap_or(rows[i * t as usize]);
+                                let (o, off, len) = l[xr as usize];
+                                Read::new(objects[o as usize].clone(), off..off + len as u64)
+                            }));
+                        }
+                        let need: u64 = reqs.iter().map(|r| r.len() as u64).sum();
+                        let units = (need.div_ceil(BUDGET_UNIT) as u32).clamp(1, budget_units);
+                        let permit = budget.acquire_many_owned(units).await.ok();
+                        (s, rows, crops, pos, reqs, nframes, permit)
+                    }
+                });
+                let reads = planned
+                    .map(|(s, rows, crops, pos, reqs, nframes, permit)| {
+                        let sched = sched2.clone();
+                        async move {
+                            let mut bufs = sched.read_many(reqs).await;
+                            let extras: Vec<Option<Buf>> = bufs
+                                .split_off(nframes)
+                                .into_iter()
+                                .map(|r| r.ok())
                                 .collect();
-                            let bufs = sched.read_many(reqs).await;
-                            let extras: Vec<Option<Buf>> = match &xlocs {
-                                Some(l) => {
-                                    let reqs = (0..items.len())
-                                        .map(|i| {
-                                            let xr = cl
-                                                .extra_rows
-                                                .get(items[i].unit as usize)
-                                                .copied()
-                                                .unwrap_or(rows[i * t as usize]);
-                                            let (o, off, len) = l[xr as usize];
-                                            Read::new(
-                                                objects[o as usize].clone(),
-                                                off..off + len as u64,
-                                            )
-                                        })
-                                        .collect();
-                                    sched
-                                        .read_many(reqs)
-                                        .await
-                                        .into_iter()
-                                        .map(|r| r.ok())
-                                        .collect()
-                                }
-                                None => Vec::new(),
-                            };
-                            (s, rows, crops, pos, bufs, extras)
+                            (s, rows, crops, pos, bufs, extras, permit)
                         }
                     })
                     .buffered(lookahead);
                 futures::pin_mut!(reads);
-                while let Some((s, rows, crops, pos, bufs, mut extras)) = reads.next().await {
+                while let Some((s, rows, crops, pos, bufs, mut extras, permit)) = reads.next().await
+                {
+                    if !bufs.is_empty() && bufs.iter().all(|b| b.is_err()) {
+                        let e = bufs.iter().find_map(|b| b.as_ref().err()).unwrap();
+                        *fatal_io.lock().unwrap() = Some(format!(
+                            "every read of step {s} failed ({} reads), e.g. {e}",
+                            bufs.len()
+                        ));
+                        return;
+                    }
                     let Ok(staging) = tokio::task::block_in_place(|| free_rx.recv()) else {
                         return;
                     };
@@ -1024,6 +1079,7 @@ impl ImageLane {
                         positions: pos.clone(),
                         rows: rows.clone(),
                         failed: Mutex::new(vec![false; k]),
+                        budget: Mutex::new(permit),
                     });
                     for (slot, buf) in bufs.into_iter().enumerate() {
                         let job = Job {
@@ -1045,6 +1101,7 @@ impl ImageLane {
                             return;
                         }
                     }
+                    dispatched_io.store(s + 1, Relaxed);
                 }
             })
         } else {
@@ -1084,12 +1141,28 @@ impl ImageLane {
                 let mut good: std::collections::VecDeque<(u64, forebay_plan::Item, Buf)> =
                     Default::default();
                 let (mut s, mut skipped) = (start, 0usize);
+                // Consecutive failed reads: skip + shift would otherwise read an unreadable dataset
+                // forever. A run this long with no success means reading cannot succeed.
+                let (mut run, give_up) = (0usize, (64 * batch).max(1024));
                 while let Some((q0, items, bufs)) = reads.next().await {
                     for (i, (it, buf)) in items.into_iter().zip(bufs).enumerate() {
                         let q = q0 + i as u64;
                         match buf {
-                            Ok(b) if !injected_fail(it.unit) => good.push_back((q, it, b)),
-                            _ => skipped += 1,
+                            Ok(b) if !injected_fail(it.unit) => {
+                                run = 0;
+                                good.push_back((q, it, b))
+                            }
+                            Ok(_) => skipped += 1,
+                            Err(e) => {
+                                skipped += 1;
+                                run += 1;
+                                if run >= give_up {
+                                    *fatal_io.lock().unwrap() = Some(format!(
+                                        "{run} consecutive reads failed with none succeeding, e.g. {e}"
+                                    ));
+                                    return;
+                                }
+                            }
                         }
                     }
                     if good.len() < batch {
@@ -1121,6 +1194,7 @@ impl ImageLane {
                         positions: items.iter().map(|it| it.position).collect(),
                         rows: items.iter().map(|it| it.unit).collect(),
                         failed: Mutex::new(vec![false; batch]),
+                        budget: Mutex::new(None),
                     });
                     for (slot, (it, buf)) in items.iter().zip(bufs).enumerate() {
                         let job = Job {
@@ -1136,6 +1210,7 @@ impl ImageLane {
                         }
                     }
                     s += 1;
+                    dispatched_io2.store(s, Relaxed);
                 }
             })
         };
@@ -1145,6 +1220,8 @@ impl ImageLane {
             .and_then(|c| c.extra.as_ref())
             .map(|x| BufferPool::new(ctx.clone(), x.bytes * cfg.batch, cfg.max_batches_out));
         Ok(ImageLane {
+            fatal,
+            dispatched,
             stats,
             extra_pool,
             slots,
@@ -1199,6 +1276,24 @@ impl ImageLane {
         &self.sched
     }
 
+    /// Printed once when next_batch has waited 30 s: where the pipeline stands.
+    fn report_stall(&self) {
+        let pending: Vec<u64> = self.pending.keys().copied().take(8).collect();
+        eprintln!(
+            "forebay image lane: waited 30 s for step {}: IO has dispatched steps < {} ({}); decoded \
+             and waiting: {pending:?}; uploads in flight: {}; {}",
+            self.next,
+            self.dispatched.load(Relaxed),
+            if self.io.is_finished() {
+                "IO task ended"
+            } else {
+                "IO task running"
+            },
+            self.inflight.len(),
+            self.sched.stats(),
+        );
+    }
+
     /// Staging buffers whose upload has completed go back to the decode side.
     fn retire(&mut self) {
         while let Some((ev, _)) = self.inflight.front() {
@@ -1215,6 +1310,7 @@ impl ImageLane {
     pub fn next_batch(&mut self) -> Result<ImageBatch> {
         self.ctx.bind_to_thread()?;
         let wait = crate::trace::span(c"image.wait");
+        let (t_wait, mut warned) = (std::time::Instant::now(), false);
         let b = loop {
             self.retire();
             if let Some(b) = self.pending.remove(&self.next) {
@@ -1224,7 +1320,15 @@ impl ImageLane {
                 Ok(b) => {
                     self.pending.insert(b.step, b);
                 }
-                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Some(e) = self.fatal.lock().unwrap().clone() {
+                        return Err(Error::Read(e));
+                    }
+                    if !warned && t_wait.elapsed() > Duration::from_secs(30) {
+                        warned = true;
+                        self.report_stall();
+                    }
+                }
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(Error::Other("lane stopped".into()));
                 }

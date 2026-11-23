@@ -390,7 +390,9 @@ def forebay_raw(uri: str, batch: int = 6, shape=(436, 1024), crop=(368, 768), sc
 
 
 def forebay_png(uri: str, batch: int = 6, crop=(368, 768), scale=(-0.2, 0.6), augment: bool = True,
-                threads: int = 10, staging_mb: int = 96, format: str = "auto", aug: str = "triton"):
+                threads: int = 10, staging_mb: int = 96, format: str = "auto", aug: str = "triton",
+                endpoint: str | None = None, units: str | None = None, lookahead: int | None = None,
+                io_limit: int | None = None):
     """Exact storage (convert_flow_png): every frame once as its original PNG, flow as byte-shuffled
     zstd (shared by Sintel's clean/final pairs); pairs are 2-frame clips through the image lane
     (PNG decode in the decode threads, flow decoded alongside), RAFT's augmentation on the GPU."""
@@ -399,13 +401,15 @@ def forebay_png(uri: str, batch: int = 6, crop=(368, 768), scale=(-0.2, 0.6), au
     import numpy as np
     import forebay as fb
 
-    u = json.load(open(os.path.join(uri, "units.json")))
-    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=batch))
+    # units.json is read locally (for an S3 uri, pass the local copy as `units`).
+    u = json.load(open(units or os.path.join(uri, "units.json")))
+    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), batch=batch))
             .image(size=(436, 1024), dct_scaling=False, staging_mb=staging_mb, format=format,
                    clips={"frames": 2, "units": u["units"], "extra_rows": u["extra_rows"],
                           "extra": {"blob": "flow", "dtype": "float32", "shape": (436, 1024, 2),
                                     "codec": "shuffle-zstd"}})
-            .to_torch("cuda:0", threads=threads))
+            .to_torch("cuda:0", threads=threads, **({"lookahead": lookahead} if lookahead else {}),
+                      **({"io_limit": io_limit} if io_limit else {})))
     g = np.random.default_rng(0)
     for _, b in pipe:
         im = b["image"]

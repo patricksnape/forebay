@@ -97,7 +97,11 @@ pub struct TensorBatch {
 /// (object, offset, len) per tensor column, per row.
 type Locs = Vec<Vec<(u32, u64, u32)>>;
 
-fn manifest_locs(dir: &std::path::Path, specs: &[TensorSpec]) -> Result<(Vec<Arc<str>>, Locs)> {
+fn manifest_locs(
+    dir: &std::path::Path,
+    specs: &[TensorSpec],
+    uri: &str,
+) -> Result<(Vec<Arc<str>>, Locs)> {
     let m = forebay_manifest::Manifest::open(dir)
         .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
     let cols: Vec<usize> = specs
@@ -107,7 +111,11 @@ fn manifest_locs(dir: &std::path::Path, specs: &[TensorSpec]) -> Result<(Vec<Arc
                 .ok_or_else(|| Error::Other(format!("manifest has no blob column `{}`", s.name)))
         })
         .collect::<Result<_>>()?;
-    let objects: Vec<Arc<str>> = m.objects().iter().map(|o| Arc::from(o.as_str())).collect();
+    let objects: Vec<Arc<str>> = m
+        .objects_at(uri)
+        .iter()
+        .map(|o| Arc::from(o.as_str()))
+        .collect();
     let pos: HashMap<&str, u32> = m
         .objects()
         .iter()
@@ -326,7 +334,7 @@ impl TensorLane {
                         .unwrap_or_else(|| PathBuf::from(&cfg.uri).join("_forebay")),
                 ),
             };
-        let (objects, locs) = manifest_locs(&manifest, &cfg.tensors)?;
+        let (objects, locs) = manifest_locs(&manifest, &cfg.tensors, &cfg.uri)?;
         let n = locs.len() as u64;
         if n == 0 {
             return Err(Error::Other("empty dataset".into()));

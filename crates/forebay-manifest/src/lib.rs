@@ -54,6 +54,17 @@ pub struct Meta {
     pub builder: String,
 }
 
+/// The store-relative path of a dataset URI, which its objects are named under: `s3://bucket/a/b`
+/// -> `a/b`; `/a/b` or `file:///a/b` -> `a/b`.
+pub fn store_root(uri: &str) -> String {
+    let p = match uri.split_once("://") {
+        Some(("file", rest)) => rest,
+        Some((_, rest)) => rest.split_once('/').map(|(_, p)| p).unwrap_or(""),
+        None => uri,
+    };
+    p.trim_matches('/').to_string()
+}
+
 /// Arrow fields holding the location of blob column `blob`.
 pub fn location_fields(blob: &str) -> [Field; 3] {
     [
@@ -273,6 +284,31 @@ impl Manifest {
     pub fn objects(&self) -> &[String] {
         &self.objects
     }
+
+    /// Object paths for the dataset as it is now found at `dataset_uri`. Objects are named
+    /// relative to the store root of the URI the manifest was built from (`meta.dataset_uri`), so a
+    /// dataset copied elsewhere (a local build uploaded to S3, or a moved directory) is rebased onto
+    /// its new root. Objects outside the old root are kept as they are.
+    pub fn objects_at(&self, dataset_uri: &str) -> Vec<String> {
+        let (old, new) = (store_root(&self.meta.dataset_uri), store_root(dataset_uri));
+        if old == new {
+            return self.objects.clone();
+        }
+        self.objects
+            .iter()
+            .map(|o| match o.strip_prefix(old.as_str()) {
+                Some(rest) if old.is_empty() || rest.is_empty() || rest.starts_with('/') => {
+                    let rest = if old.is_empty() {
+                        format!("/{rest}")
+                    } else {
+                        rest.to_string()
+                    };
+                    format!("{new}{rest}").trim_start_matches('/').to_string()
+                }
+                _ => o.clone(),
+            })
+            .collect()
+    }
     pub fn batches(&self) -> &[RecordBatch] {
         &self.batches
     }
@@ -378,6 +414,50 @@ mod tests {
         assert_eq!(
             d.as_primitive::<arrow::datatypes::Float64Type>().value(0),
             299.9
+        );
+    }
+
+    #[test]
+    fn store_roots() {
+        assert_eq!(store_root("s3://bucket/a/b/"), "a/b");
+        assert_eq!(store_root("s3://bucket"), "");
+        assert_eq!(store_root("/home/u/ds"), "home/u/ds");
+        assert_eq!(store_root("file:///home/u/ds"), "home/u/ds");
+    }
+
+    #[test]
+    fn objects_rebase_onto_the_dataset_s_new_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let schema = Arc::new(Schema::new(Vec::from(location_fields("media"))));
+        let w = ManifestWriter::create(dir.path(), schema).unwrap();
+        let meta = Meta {
+            format_version: 0,
+            dataset_uri: "/home/u/ds".into(),
+            dataset_version: 1,
+            blob_columns: vec!["media".into()],
+            scalar_columns: vec![],
+            rows: 0,
+            builder: "test".into(),
+        };
+        let objs = [
+            "home/u/ds/data/a.blob".to_string(),
+            "elsewhere/b.blob".to_string(),
+        ];
+        w.finish(&objs, &[], meta).unwrap();
+        let m = Manifest::open(dir.path()).unwrap();
+        // Built locally, read from S3 (local -> bucket prefix) or from a moved directory.
+        assert_eq!(m.objects_at("/home/u/ds"), objs.to_vec());
+        assert_eq!(
+            m.objects_at("s3://bench/flow/ds"),
+            ["flow/ds/data/a.blob", "elsewhere/b.blob"]
+        );
+        assert_eq!(
+            m.objects_at("s3://bench"),
+            ["data/a.blob", "elsewhere/b.blob"]
+        );
+        assert_eq!(
+            m.objects_at("/mnt/x"),
+            ["mnt/x/data/a.blob", "elsewhere/b.blob"]
         );
     }
 }
