@@ -252,35 +252,56 @@ struct AudioItem {
     buf: Option<BufMut>,
 }
 
-/// Interleaved PCM -> `channels` planes of `n` samples at `rate` (linear interpolation; mono =
-/// channel average, stereo = first two channels or mono duplicated), written into `out` [C, n].
+/// Interleaved PCM -> `channels` planes of `n` samples at `rate`, written into `out` [C, n]. Mono =
+/// channel average, stereo = first two channels (mono duplicated). Band-limited windowed-sinc
+/// interpolation (Hann window, 16 zero crossings per side; cutoff at the lower Nyquist frequency of
+/// the two rates, so downsampling does not alias). Samples past the cut are zero.
 fn resample_into(a: &forebay_audio::Audio, rate: u32, channels: u32, out: &mut [f32]) {
+    const ZEROS: f64 = 16.0;
     let (ch_in, n) = (a.channels.max(1) as usize, out.len() / channels as usize);
     let frames = a.frames();
-    let ratio = a.sample_rate as f64 / rate as f64;
-    let at =
-        |f: usize, c: usize| a.samples[f.min(frames.saturating_sub(1)) * ch_in + c.min(ch_in - 1)];
+    let ratio = a.sample_rate as f64 / rate as f64; // input samples per output sample
+    let cutoff = (1.0 / ratio).min(1.0); // relative to the input Nyquist
+    let half = (ZEROS / cutoff).ceil() as isize; // kernel half-width in input samples
     for c in 0..channels as usize {
-        let plane = &mut out[c * n..(c + 1) * n];
-        for (i, o) in plane.iter_mut().enumerate() {
-            if frames == 0 {
-                *o = 0.0;
-                continue;
-            }
-            let x = i as f64 * ratio;
-            let (f0, w) = (x.floor() as usize, (x - x.floor()) as f32);
-            if f0 >= frames {
-                *o = 0.0;
-                continue;
-            }
-            let sample = |f: usize| {
+        // The source signal for this output channel.
+        let src: Vec<f32> = (0..frames)
+            .map(|f| {
+                let row = &a.samples[f * ch_in..(f + 1) * ch_in];
                 if channels == 1 {
-                    (0..ch_in).map(|k| at(f, k)).sum::<f32>() / ch_in as f32
+                    row.iter().sum::<f32>() / ch_in as f32
                 } else {
-                    at(f, c)
+                    row[c.min(ch_in - 1)]
                 }
-            };
-            *o = sample(f0) * (1.0 - w) + sample(f0 + 1) * w;
+            })
+            .collect();
+        let plane = &mut out[c * n..(c + 1) * n];
+        if ratio == 1.0 {
+            for (i, o) in plane.iter_mut().enumerate() {
+                *o = src.get(i).copied().unwrap_or(0.0);
+            }
+            continue;
+        }
+        for (i, o) in plane.iter_mut().enumerate() {
+            let x = i as f64 * ratio;
+            let centre = x.floor() as isize;
+            let mut acc = 0.0f64;
+            for k in (centre - half + 1)..=(centre + half) {
+                if k < 0 || k as usize >= frames {
+                    continue;
+                }
+                let t = (x - k as f64) * cutoff; // in output-rate sample units
+                let sinc = if t.abs() < 1e-9 {
+                    1.0
+                } else {
+                    (std::f64::consts::PI * t).sin() / (std::f64::consts::PI * t)
+                };
+                let w = 0.5 + 0.5 * (std::f64::consts::PI * t / ZEROS).cos(); // Hann over |t| <= ZEROS
+                if t.abs() <= ZEROS {
+                    acc += src[k as usize] as f64 * sinc * w * cutoff;
+                }
+            }
+            *o = acc as f32;
         }
     }
 }
@@ -1067,5 +1088,44 @@ impl Drop for VideoLane {
                 .unwrap(),
         );
         rt.shutdown_background();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resample_into;
+
+    fn tone(rate: u32, hz: f64, secs: f64) -> forebay_audio::Audio {
+        let n = (rate as f64 * secs) as usize;
+        forebay_audio::Audio {
+            sample_rate: rate,
+            channels: 1,
+            samples: (0..n)
+                .map(|i| (2.0 * std::f64::consts::PI * hz * i as f64 / rate as f64).sin() as f32)
+                .collect(),
+        }
+    }
+
+    fn rms(x: &[f32]) -> f64 {
+        (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt()
+    }
+
+    #[test]
+    fn passband_kept_and_aliases_removed() {
+        // 1 kHz survives 48k -> 16k; 12 kHz (above the 8 kHz output Nyquist) must not alias in.
+        let mut out = vec![0f32; 16000];
+        resample_into(&tone(48000, 1000.0, 1.0), 16000, 1, &mut out);
+        let mid = &out[2000..14000];
+        assert!(
+            (rms(mid) - std::f64::consts::FRAC_1_SQRT_2).abs() < 0.02,
+            "1 kHz rms {}",
+            rms(mid)
+        );
+        resample_into(&tone(48000, 12000.0, 1.0), 16000, 1, &mut out);
+        assert!(
+            rms(&out[2000..14000]) < 0.02,
+            "12 kHz leaked: rms {}",
+            rms(&out[2000..14000])
+        );
     }
 }
