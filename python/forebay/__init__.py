@@ -130,6 +130,7 @@ class _Image:
     flip: bool = True
     dct_scaling: bool = True
     resize: str = "gpu"
+    clips: object = None
 
 
 @dataclass(frozen=True)
@@ -173,13 +174,18 @@ class Pipeline:
 
     def image(self, size: int | tuple[int, int] = 224, crop: str = "random_resized",
               scale=(0.08, 1.0), ratio=(3 / 4, 4 / 3), flip: bool = True, dct_scaling: bool = True,
-              resize: str = "gpu") -> Pipeline:
+              resize: str = "gpu", clips: dict | None = None) -> Pipeline:
         """resize: "gpu" (decode threads only decode the crop; a kernel resizes on the lane stream) or
-        "cpu" (decode threads also resize, flip and lay out; the GPU only receives a copy)."""
+        "cpu" (decode threads also resize, flip and lay out; the GPU only receives a copy).
+
+        clips: video frames stored as JPEG rows in order: {"frames": T, "units": [(first row, n rows,
+        (x0, y0, x1, y1)), ...], "jitter": (size, shift)}. The plan's items are then units; each
+        becomes T consecutive rows at a random start, cropped around the unit's box (only the box is
+        decoded). batch["image"] is uint8 [B, T, 3, H, W]; batch["row"], batch["crop"] are [B, T(, 4)]."""
         if crop != "random_resized":
             raise ValueError("v0 supports crop='random_resized'")
         hw = (size, size) if isinstance(size, int) else tuple(size)
-        return replace(self, _image=_Image(hw, tuple(scale), tuple(ratio), flip, dct_scaling, resize))
+        return replace(self, _image=_Image(hw, tuple(scale), tuple(ratio), flip, dct_scaling, resize, clips))
 
     def video(self, frames: int = 16, stride: int | None = None, fps: float | None = None,
               size=224, align: str = "random", short: str = "pad", sessions: int = 3,
@@ -426,13 +432,23 @@ class Pipeline:
             scale=im.scale, ratio=im.ratio, flip=im.flip, dct_scaling=im.dct_scaling, threads=self._threads,
             lookahead=self._lookahead, device=self._device, max_batches_out=self._max_batches_out,
             io_limit=self._io_limit, endpoint=p.source.endpoint, region=p.source.region, kind=p.source.kind, resize=im.resize,
-            start_position=self._state.get("position"))
+            start_position=self._state.get("position"),
+            clip_frames=im.clips["frames"] if im.clips else 0,
+            clip_units=[(int(a), int(n), tuple(map(float, bx))) for a, n, bx in im.clips["units"]] if im.clips else None,
+            clip_jitter=tuple(im.clips.get("jitter", (0.0, 0.0))) if im.clips else (0.0, 0.0))
         lanes.append(lane)
         dev = torch.device("cuda", self._device)
         while True:
-            step, images, labels, positions, (rows, failures, skipped, end_position) = lane.next()
+            step, images, labels, positions, (rows, failures, skipped, end_position, crops) = lane.next()
+            img = torch.from_dlpack(images)
+            if im.clips:
+                t = im.clips["frames"]
+                img = img.view(-1, t, *img.shape[1:])
+                rows = torch.tensor(rows).view(-1, t)
+                crops = torch.tensor(crops).view(-1, t, 4)
             batch = {
-                "image": torch.from_dlpack(images),
+                "crop": crops,
+                "image": img,
                 "label": torch.tensor(labels, dtype=torch.int64).to(dev, non_blocking=True),
                 "position": positions,
                 "row": rows,

@@ -21,6 +21,8 @@ for rep in 1 2; do
   run W7-fb-nvdec tracking.forebay "$(fb nvdec 0)"
   run W7-fb-cpu10 tracking.forebay "$(fb cpu 10)"
   run W7-fb-hybrid8 tracking.forebay "$(fb hybrid 8)"
+  warm $W/lance-jpeg
+  run W7-fb-jpeg-clips10 tracking.forebay_jpeg "{\"uri\":\"$W/lance-jpeg\",\"meta\":\"$W\",\"threads\":10}"
 done
 ../pause-downloads.sh cont >/dev/null
 echo DONE

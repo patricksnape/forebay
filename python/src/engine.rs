@@ -1,8 +1,8 @@
 //! Lanes: device batches for training loops (images, video, tensors), exported via DLPack.
 use forebay_engine::{
-    Align, AudioOut, Crops, DType, DeviceTensor, ImageConfig, ImageLane as Lane, Rank, Resize, Short,
-    Source, SourceKind, Spacing, TensorConfig, TensorLane as TLane, TensorSpec, VideoConfig,
-    VideoLane as VLane, VideoUnits,
+    Align, AudioOut, Crops, DType, DeviceTensor, ImageClips, ImageConfig, ImageLane as Lane, Rank,
+    Resize, Short, Source, SourceKind, Spacing, TensorConfig, TensorLane as TLane, TensorSpec,
+    VideoConfig, VideoLane as VLane, VideoUnits,
 };
 use forebay_plan::Shuffle;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -116,14 +116,16 @@ fn parse_shuffle(s: &str, batch: usize) -> PyResult<Shuffle> {
     }
 }
 
-/// (step, images, labels, positions, (rows, decode failures, items skipped, end position)).
+/// (step, images, labels, positions, (rows, decode failures, items skipped, end position, crops)).
 type NextBatch = (
     u64,
     GpuTensor,
     Vec<i64>,
     Vec<u64>,
-    (Vec<u64>, usize, usize, u64),
+    (Vec<u64>, usize, usize, u64, Vec<[f32; 4]>),
 );
+/// Image clip units: (first row, frames, box [x0, y0, x1, y1]).
+type ClipUnits = Vec<(u64, u32, [f32; 4])>;
 
 /// Image training lane (RandomResizedCrop + flip -> uint8 [B, 3, H, W] on the GPU).
 #[pyclass(module = "forebay._forebay")]
@@ -139,7 +141,8 @@ impl ImageLane {
     #[pyo3(signature = (source, batch, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global",
         scale=(0.08, 1.0), ratio=(0.75, 4.0 / 3.0), flip=true, dct_scaling=true, threads=6,
         lookahead=4, device=0, max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
-        kind="lance", resize="gpu", start_position=None))]
+        kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
+        clip_jitter=(0.0, 0.0)))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -165,6 +168,9 @@ impl ImageLane {
         kind: &str,
         resize: &str,
         start_position: Option<u64>,
+        clip_frames: u32,
+        clip_units: Option<ClipUnits>,
+        clip_jitter: (f32, f32),
     ) -> PyResult<Self> {
         let src = match (kind, source.strip_prefix("s3://")) {
             ("lance", _) => Source::Lance {
@@ -190,6 +196,11 @@ impl ImageLane {
         cfg.seed = seed;
         cfg.start_step = start_step;
         cfg.start_position = start_position;
+        cfg.clips = clip_units.map(|units| ImageClips {
+            frames: clip_frames.max(1),
+            units,
+            jitter: clip_jitter,
+        });
         cfg.rank = Rank {
             size: dp_size.max(1),
             rank: dp_rank,
@@ -245,7 +256,7 @@ impl ImageLane {
             },
             b.labels,
             b.positions,
-            (b.rows, b.failures, b.skipped, b.end_position),
+            (b.rows, b.failures, b.skipped, b.end_position, b.crops),
         ))
     }
 }

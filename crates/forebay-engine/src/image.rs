@@ -147,6 +147,9 @@ pub struct ImageConfig {
     /// Index in this rank's item stream the first batch starts at (default start_step * batch; from
     /// a saved state once unreadable items were skipped).
     pub start_position: Option<u64>,
+    /// Clips of consecutive images (video frames stored as JPEGs, in order): batches of `batch`
+    /// clips x `frames` images, each clip cropped around its unit's box (only the box is decoded).
+    pub clips: Option<ImageClips>,
     /// Data-parallel slice of every global step this lane reads.
     pub rank: crate::Rank,
     pub shuffle: Shuffle,
@@ -179,6 +182,7 @@ impl ImageConfig {
             seed: 0,
             start_step: 0,
             start_position: None,
+            clips: None,
             rank: crate::Rank::default(),
             shuffle: Shuffle::GLOBAL,
             scale: (0.08, 1.0),
@@ -197,6 +201,16 @@ impl ImageConfig {
     }
 }
 
+/// Clip units over a dataset of frames stored in order: (first row, frames in the unit, box
+/// [x0, y0, x1, y1] in source pixels). A clip is `frames` consecutive rows at a random start inside
+/// its unit, all cropped with the unit's box (jittered per clip: relative size, relative shift).
+#[derive(Debug, Clone)]
+pub struct ImageClips {
+    pub frames: u32,
+    pub units: Vec<(u64, u32, [f32; 4])>,
+    pub jitter: (f32, f32),
+}
+
 /// One training batch on the GPU.
 pub struct ImageBatch {
     pub step: u64,
@@ -206,6 +220,8 @@ pub struct ImageBatch {
     /// Planner positions of the items (for logging / traces) and their dataset rows.
     pub positions: Vec<u64>,
     pub rows: Vec<u64>,
+    /// Clips: the source rectangle [x, y, w, h] of every image (NaN otherwise).
+    pub crops: Vec<[f32; 4]>,
     /// Items that failed to decode (their slot repeats another item of the batch).
     pub failures: usize,
     /// Unreadable items skipped before / within this batch (filled from the following items: later
@@ -216,6 +232,7 @@ pub struct ImageBatch {
 }
 
 struct Batch {
+    crops: Vec<[f32; 4]>,
     skipped: usize,
     end_position: u64,
     step: u64,
@@ -231,6 +248,22 @@ struct Batch {
     failed: Mutex<Vec<bool>>,
 }
 
+/// A clip's crop rectangle [x, y, w, h]: the box jittered (size x (1 +/- s), centre +/- t x size)
+/// and expanded around its centre to the output aspect (h, w).
+fn clip_rect(b: [f32; 4], (oh, ow): (u32, u32), (js, jt): (f32, f32), rng: &mut Rng) -> [f32; 4] {
+    let mut u = || rng.f() as f32 * 2.0 - 1.0;
+    let size = (b[2] - b[0]).max(b[3] - b[1]).max(1.0) * (1.0 + js * u());
+    let cx = (b[0] + b[2]) / 2.0 + jt * size * u();
+    let cy = (b[1] + b[3]) / 2.0 + jt * size * u();
+    let a = ow as f32 / oh as f32;
+    let (rw, rh) = if a >= 1.0 {
+        (size * a, size)
+    } else {
+        (size, size / a)
+    };
+    [cx - rw / 2.0, cy - rh / 2.0, rw, rh]
+}
+
 /// Test hook: rows listed in FOREBAY_FAIL_IO_ROWS (comma-separated) read as failed.
 fn injected_fail(row: u64) -> bool {
     std::env::var("FOREBAY_FAIL_IO_ROWS")
@@ -242,6 +275,8 @@ struct Job {
     slot: usize,
     jpeg: Option<Buf>,
     position: u64,
+    /// Source rectangle [x, y, w, h] to crop instead of a random resized crop.
+    crop: Option<[f32; 4]>,
 }
 
 #[derive(Clone, Copy)]
@@ -275,11 +310,32 @@ fn decode_one(
     b: &Batch,
     jpeg: &[u8],
     position: u64,
+    fixed: Option<[f32; 4]>,
     aug: Aug,
 ) -> Option<CropDesc> {
     let mut rng = Rng::new(aug.seed, position);
     let hd = dec.header(jpeg).ok()?;
-    let crop = random_resized_crop(hd.width, hd.height, aug.scale, aug.ratio, || rng.f());
+    // A given box may reach past the image: decode its part inside, sample the rest from the edge
+    // (the kernel clamps), as a border-replicating affine crop does.
+    let (crop, want) = match fixed {
+        Some(r) => {
+            let x0 = (r[0] as f64).clamp(0.0, hd.width as f64 - 1.0);
+            let y0 = (r[1] as f64).clamp(0.0, hd.height as f64 - 1.0);
+            let x1 = ((r[0] + r[2]) as f64).clamp(x0 + 1.0, hd.width as f64);
+            let y1 = ((r[1] + r[3]) as f64).clamp(y0 + 1.0, hd.height as f64);
+            let c = forebay_image::Rect {
+                x: x0,
+                y: y0,
+                w: x1 - x0,
+                h: y1 - y0,
+            };
+            (c, Some(r))
+        }
+        None => (
+            random_resized_crop(hd.width, hd.height, aug.scale, aug.ratio, || rng.f()),
+            None,
+        ),
+    };
     let plan = CropPlan::for_output(hd, crop, (aug.out.1, aug.out.0), aug.dct);
     let off = b.used.fetch_add(plan.bytes(), Relaxed);
     if off + plan.bytes() > b.staging.len() {
@@ -289,6 +345,20 @@ fn decode_one(
     // inside the staging region, which the batch keeps alive.
     let out = unsafe { std::slice::from_raw_parts_mut(b.staging.as_ptr().add(off), plan.bytes()) };
     let d = dec.decode_into(jpeg, &plan, out).ok()?;
+    if let Some(r) = want {
+        // The full box in decoded-region pixels.
+        let (sx, sy) = (d.crop.w / crop.w, d.crop.h / crop.h);
+        return Some(CropDesc {
+            offset: off as u64,
+            width: d.width as i32,
+            height: d.height as i32,
+            x: (d.crop.x + (r[0] as f64 - crop.x) * sx) as f32,
+            y: (d.crop.y + (r[1] as f64 - crop.y) * sy) as f32,
+            w: (r[2] as f64 * sx) as f32,
+            h: (r[3] as f64 * sy) as f32,
+            flip: 0,
+        });
+    }
     let flip = aug.flip && rng.f() < 0.5;
     Some(CropDesc {
         offset: off as u64,
@@ -398,7 +468,7 @@ fn decode_worker(jobs: Arc<Mutex<Receiver<Job>>>, done: SyncSender<Arc<Batch>>, 
             let d = job
                 .jpeg
                 .as_ref()
-                .and_then(|j| decode_one(&mut dec, b, j, job.position, aug));
+                .and_then(|j| decode_one(&mut dec, b, j, job.position, job.crop, aug));
             match d {
                 Some(d) => b.descs.lock().unwrap()[job.slot] = d,
                 None => {
@@ -430,6 +500,8 @@ fn zero_desc() -> CropDesc {
 
 pub struct ImageLane {
     cfg: ImageConfig,
+    /// Image slots per batch (batch, or batch x frames for clips).
+    slots: usize,
     rt: tokio::runtime::Runtime,
     io: tokio::task::JoinHandle<()>,
     sched: Scheduler,
@@ -523,9 +595,22 @@ impl ImageLane {
         if n == 0 {
             return Err(Error::Other("empty pack".into()));
         }
+        let clips = cfg.clips.clone().map(Arc::new);
+        if let Some(c) = &clips {
+            if cfg.resize == Resize::Cpu {
+                return Err(Error::Other("image clips need resize=\"gpu\"".into()));
+            }
+            if c.units.iter().any(|u| u.0 + u.1 as u64 > n || u.1 == 0) {
+                return Err(Error::Other("image clip unit outside the dataset".into()));
+            }
+        }
+        // Planned items: images, or clip units.
+        let n_items = clips.as_ref().map_or(n, |c| c.units.len() as u64);
+        // Image slots per batch.
+        let slots = cfg.batch * clips.as_ref().map_or(1, |c| c.frames as usize);
         let plan = Arc::new(Plan::new(
-            PerSample(n),
-            Repeats::once(n),
+            PerSample(n_items),
+            Repeats::once(n_items),
             PlanConfig {
                 seed: cfg.seed,
                 global_batch: cfg.batch as u64 * cfg.rank.size,
@@ -551,14 +636,14 @@ impl ImageLane {
         // Staging: a scaled crop decode is <= ~(2 x out + iMCU) per side (~0.7 MB at 224); one
         // reserved zero pixel at offset 0 for failed items.
         let cpu = cfg.resize == Resize::Cpu;
-        let out_bytes = cfg.batch * 3 * (cfg.size.0 * cfg.size.1) as usize;
+        let out_bytes = slots * 3 * (cfg.size.0 * cfg.size.1) as usize;
         let staging_bytes = if cpu {
             3 + out_bytes // zero pixel + finished planar batch
         } else if cfg.staging_bytes > 0 {
             cfg.staging_bytes
         } else {
             let side = 2 * cfg.size.0.max(cfg.size.1) as usize + 64;
-            (cfg.batch * side * side * 3 / 2).max(16 << 20)
+            (slots * side * side * 3 / 2).max(16 << 20)
         };
         let (free_tx, free_rx) = sync_channel::<Arc<PinnedRegion>>(3);
         for _ in 0..3 {
@@ -572,9 +657,9 @@ impl ImageLane {
         let pool = BufferPool::new(ctx.clone(), out_bytes, cfg.max_batches_out);
         // SAFETY: written by H2D before every kernel read.
         let dstage = unsafe { stream.alloc::<u8>(staging_bytes) }?;
-        let ddescs = stream.alloc_zeros::<CropDesc>(cfg.batch)?;
+        let ddescs = stream.alloc_zeros::<CropDesc>(slots)?;
 
-        let (job_tx, job_rx) = sync_channel::<Job>(cfg.batch * 2);
+        let (job_tx, job_rx) = sync_channel::<Job>(slots * 2);
         let job_rx = Arc::new(Mutex::new(job_rx));
         let (done_tx, done_rx) = sync_channel::<Arc<Batch>>(3);
         let aug = Aug {
@@ -599,93 +684,188 @@ impl ImageLane {
         let rank = cfg.rank;
         let (sched2, plan2, idx2, objects2) =
             (sched.clone(), plan.clone(), idx.clone(), objects.clone());
-        let io = rt.spawn(async move {
-            // Reads in blocks of `batch` consecutive stream positions (one read_many each, so runs of
-            // adjacent items coalesce); unreadable items are dropped and batches are filled from the
-            // following positions (skip + shift, deterministic for the same failures).
-            let reads = futures::stream::iter(0u64..)
-                .map(|k| {
-                    let (sched, plan, idx, objects) = (
-                        sched2.clone(),
-                        plan2.clone(),
-                        idx2.clone(),
-                        objects2.clone(),
-                    );
-                    async move {
-                        let q0 = start_pos + k * batch as u64;
-                        let items: Vec<_> = (q0..q0 + batch as u64)
-                            .map(|q| plan.item(rank.position(batch as u64, q)))
-                            .collect();
-                        let reqs = items
-                            .iter()
-                            .map(|it| {
-                                let e = idx[it.unit as usize];
-                                Read::new(
-                                    objects[e.object as usize].clone(),
-                                    e.offset..e.offset + e.len as u64,
-                                )
-                            })
-                            .collect();
-                        let bufs = sched.read_many(reqs).await;
-                        (q0, items, bufs)
-                    }
-                })
-                .buffered(lookahead);
-            futures::pin_mut!(reads);
-            let mut good: std::collections::VecDeque<(u64, forebay_plan::Item, Buf)> =
-                Default::default();
-            let (mut s, mut skipped) = (start, 0usize);
-            while let Some((q0, items, bufs)) = reads.next().await {
-                for (i, (it, buf)) in items.into_iter().zip(bufs).enumerate() {
-                    let q = q0 + i as u64;
-                    match buf {
-                        Ok(b) if !injected_fail(it.unit) => good.push_back((q, it, b)),
-                        _ => skipped += 1,
-                    }
-                }
-                if good.len() < batch {
-                    continue;
-                }
-                let taken: Vec<_> = good.drain(..batch).collect();
-                let end_position = taken.last().unwrap().0 + 1;
-                let Ok(staging) = tokio::task::block_in_place(|| free_rx.recv()) else {
-                    return;
-                };
-                let (items, bufs): (Vec<_>, Vec<_>) = taken
-                    .into_iter()
-                    .map(|(_, it, b)| (it, Ok::<Buf, ()>(b)))
-                    .unzip();
-                // Items read past this batch's end are counted with the next batch.
-                let skipped_here = std::mem::take(&mut skipped);
-                let b = Arc::new(Batch {
-                    step: s,
-                    skipped: skipped_here,
-                    end_position,
-                    staging,
-                    used: AtomicUsize::new(3), // [0, 3): the zero pixel for failed items
-                    descs: Mutex::new(vec![zero_desc(); batch]),
-                    left: AtomicUsize::new(batch),
-                    fails: AtomicUsize::new(0),
-                    labels: items.iter().map(|it| idx[it.unit as usize].label).collect(),
-                    positions: items.iter().map(|it| it.position).collect(),
-                    rows: items.iter().map(|it| it.unit).collect(),
-                    failed: Mutex::new(vec![false; batch]),
-                });
-                for (slot, (it, buf)) in items.iter().zip(bufs).enumerate() {
-                    let job = Job {
-                        batch: b.clone(),
-                        slot,
-                        jpeg: buf.ok(),
-                        position: it.position,
-                    };
-                    if tokio::task::block_in_place(|| job_tx.send(job)).is_err() {
+        let io = if let Some(cl) = clips {
+            let (sched2, plan2, idx2, objects2, size, seed) = (
+                sched.clone(),
+                plan.clone(),
+                idx.clone(),
+                objects.clone(),
+                cfg.size,
+                cfg.seed,
+            );
+            rt.spawn(async move {
+                let t = cl.frames as u64;
+                // Step by step (clips are planned whole; an unreadable frame is a failed slot that
+                // repeats another): each clip's rows and box, one read_many per batch (adjacent
+                // frames coalesce).
+                let reads = futures::stream::iter(start..)
+                    .map(|s| {
+                        let (sched, plan, idx, objects, cl) = (
+                            sched2.clone(),
+                            plan2.clone(),
+                            idx2.clone(),
+                            objects2.clone(),
+                            cl.clone(),
+                        );
+                        async move {
+                            let items = plan.rank_batch(s, rank.size, rank.rank);
+                            let mut rows = Vec::with_capacity(items.len() * t as usize);
+                            let mut crops = Vec::with_capacity(rows.capacity());
+                            let mut pos = Vec::with_capacity(rows.capacity());
+                            for it in &items {
+                                let (first, len, bx) = cl.units[it.unit as usize];
+                                let mut rng = Rng::new(seed ^ 0xC11B_5EED, it.position);
+                                let room = (len as u64).saturating_sub(t) + 1;
+                                let s0 = first + ((rng.f() * room as f64) as u64).min(room - 1);
+                                let r = clip_rect(bx, size, cl.jitter, &mut rng);
+                                for j in 0..t {
+                                    rows.push((s0 + j).min(first + len as u64 - 1));
+                                    crops.push(r);
+                                    pos.push(it.position);
+                                }
+                            }
+                            let reqs = rows
+                                .iter()
+                                .map(|&r| {
+                                    let e = idx[r as usize];
+                                    Read::new(
+                                        objects[e.object as usize].clone(),
+                                        e.offset..e.offset + e.len as u64,
+                                    )
+                                })
+                                .collect();
+                            let bufs = sched.read_many(reqs).await;
+                            (s, rows, crops, pos, bufs)
+                        }
+                    })
+                    .buffered(lookahead);
+                futures::pin_mut!(reads);
+                while let Some((s, rows, crops, pos, bufs)) = reads.next().await {
+                    let Ok(staging) = tokio::task::block_in_place(|| free_rx.recv()) else {
                         return;
+                    };
+                    let k = rows.len();
+                    let b = Arc::new(Batch {
+                        crops: crops.clone(),
+                        step: s,
+                        skipped: 0,
+                        end_position: (s + 1) * batch as u64,
+                        staging,
+                        used: AtomicUsize::new(3),
+                        descs: Mutex::new(vec![zero_desc(); k]),
+                        left: AtomicUsize::new(k),
+                        fails: AtomicUsize::new(0),
+                        labels: rows.iter().map(|&r| idx2[r as usize].label).collect(),
+                        positions: pos.clone(),
+                        rows: rows.clone(),
+                        failed: Mutex::new(vec![false; k]),
+                    });
+                    for (slot, buf) in bufs.into_iter().enumerate() {
+                        let job = Job {
+                            batch: b.clone(),
+                            slot,
+                            jpeg: buf.ok().filter(|_| !injected_fail(rows[slot])),
+                            position: pos[slot],
+                            crop: Some(crops[slot]),
+                        };
+                        if tokio::task::block_in_place(|| job_tx.send(job)).is_err() {
+                            return;
+                        }
                     }
                 }
-                s += 1;
-            }
-        });
+            })
+        } else {
+            rt.spawn(async move {
+                // Reads in blocks of `batch` consecutive stream positions (one read_many each, so runs of
+                // adjacent items coalesce); unreadable items are dropped and batches are filled from the
+                // following positions (skip + shift, deterministic for the same failures).
+                let reads = futures::stream::iter(0u64..)
+                    .map(|k| {
+                        let (sched, plan, idx, objects) = (
+                            sched2.clone(),
+                            plan2.clone(),
+                            idx2.clone(),
+                            objects2.clone(),
+                        );
+                        async move {
+                            let q0 = start_pos + k * batch as u64;
+                            let items: Vec<_> = (q0..q0 + batch as u64)
+                                .map(|q| plan.item(rank.position(batch as u64, q)))
+                                .collect();
+                            let reqs = items
+                                .iter()
+                                .map(|it| {
+                                    let e = idx[it.unit as usize];
+                                    Read::new(
+                                        objects[e.object as usize].clone(),
+                                        e.offset..e.offset + e.len as u64,
+                                    )
+                                })
+                                .collect();
+                            let bufs = sched.read_many(reqs).await;
+                            (q0, items, bufs)
+                        }
+                    })
+                    .buffered(lookahead);
+                futures::pin_mut!(reads);
+                let mut good: std::collections::VecDeque<(u64, forebay_plan::Item, Buf)> =
+                    Default::default();
+                let (mut s, mut skipped) = (start, 0usize);
+                while let Some((q0, items, bufs)) = reads.next().await {
+                    for (i, (it, buf)) in items.into_iter().zip(bufs).enumerate() {
+                        let q = q0 + i as u64;
+                        match buf {
+                            Ok(b) if !injected_fail(it.unit) => good.push_back((q, it, b)),
+                            _ => skipped += 1,
+                        }
+                    }
+                    if good.len() < batch {
+                        continue;
+                    }
+                    let taken: Vec<_> = good.drain(..batch).collect();
+                    let end_position = taken.last().unwrap().0 + 1;
+                    let Ok(staging) = tokio::task::block_in_place(|| free_rx.recv()) else {
+                        return;
+                    };
+                    let (items, bufs): (Vec<_>, Vec<_>) = taken
+                        .into_iter()
+                        .map(|(_, it, b)| (it, Ok::<Buf, ()>(b)))
+                        .unzip();
+                    // Items read past this batch's end are counted with the next batch.
+                    let skipped_here = std::mem::take(&mut skipped);
+                    let b = Arc::new(Batch {
+                        crops: vec![[f32::NAN; 4]; batch],
+                        step: s,
+                        skipped: skipped_here,
+                        end_position,
+                        staging,
+                        used: AtomicUsize::new(3), // [0, 3): the zero pixel for failed items
+                        descs: Mutex::new(vec![zero_desc(); batch]),
+                        left: AtomicUsize::new(batch),
+                        fails: AtomicUsize::new(0),
+                        labels: items.iter().map(|it| idx[it.unit as usize].label).collect(),
+                        positions: items.iter().map(|it| it.position).collect(),
+                        rows: items.iter().map(|it| it.unit).collect(),
+                        failed: Mutex::new(vec![false; batch]),
+                    });
+                    for (slot, (it, buf)) in items.iter().zip(bufs).enumerate() {
+                        let job = Job {
+                            batch: b.clone(),
+                            slot,
+                            jpeg: buf.ok(),
+                            position: it.position,
+                            crop: None,
+                        };
+                        if tokio::task::block_in_place(|| job_tx.send(job)).is_err() {
+                            return;
+                        }
+                    }
+                    s += 1;
+                }
+            })
+        };
         Ok(ImageLane {
+            slots,
             next: cfg.start_step,
             cfg,
             rt,
@@ -757,7 +937,7 @@ impl ImageLane {
         let mut out = self.pool.get(&self.stream)?;
         if self.cfg.resize == Resize::Cpu {
             // The decode threads wrote the finished batch: one H2D straight into the output.
-            let n = self.cfg.batch * 3 * (h * w) as usize;
+            let n = self.slots * 3 * (h * w) as usize;
             let failed: Vec<bool> = b.failed.lock().unwrap().clone();
             if failed.iter().any(|&f| f) && failed.iter().any(|&f| !f) {
                 let (slot, k) = (3 * (h * w) as usize, failed.len());
@@ -805,7 +985,7 @@ impl ImageLane {
             grid_dim: (
                 (w as u32).div_ceil(32),
                 (h as u32).div_ceil(8),
-                self.cfg.batch as u32,
+                self.slots as u32,
             ),
             block_dim: (32, 8, 1),
             shared_mem_bytes: 0,
@@ -834,7 +1014,7 @@ impl ImageLane {
             out,
             self.pool.clone(),
             self.stream.clone(),
-            vec![self.cfg.batch as i64, 3, h as i64, w as i64],
+            vec![self.slots as i64, 3, h as i64, w as i64],
             DType::U8,
             Arc::new(ready),
             self.cfg.device as i32,
@@ -845,6 +1025,7 @@ impl ImageLane {
             labels: b.labels.clone(),
             positions: b.positions.clone(),
             rows: b.rows.clone(),
+            crops: b.crops.clone(),
             failures: b.fails.load(Relaxed),
             skipped: b.skipped,
             end_position: b.end_position,

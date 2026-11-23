@@ -405,7 +405,10 @@ impl TensorLane {
                             // reads already in flight (older steps) while this waits.
                             let outs = tokio::task::spawn_blocking(move || {
                                 let _ = ctx.bind_to_thread();
-                                pools.iter().map(|p| p.get(&stream)).collect::<Result<Vec<_>>>()
+                                pools
+                                    .iter()
+                                    .map(|p| p.get(&stream))
+                                    .collect::<Result<Vec<_>>>()
                             })
                             .await
                             .map_err(|e| Error::Other(e.to_string()))
