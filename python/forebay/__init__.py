@@ -74,11 +74,22 @@ class _Image:
 
 
 @dataclass(frozen=True)
+class _Video:
+    frames: int = 16
+    stride: int | None = None
+    fps: float | None = None
+    size: tuple[int, int] = (224, 224)
+    sessions: int = 1
+    manifest: str | None = None
+
+
+@dataclass(frozen=True)
 class Pipeline:
     """How batches are produced. Build with .image(...) and .to_torch(...), then iterate."""
 
     plan: Plan
     _image: _Image | None = None
+    _video: _Video | None = None
     _device: int = 0
     _threads: int = 6
     _lookahead: int = 4
@@ -96,6 +107,16 @@ class Pipeline:
             raise ValueError("v0 supports crop='random_resized'")
         hw = (size, size) if isinstance(size, int) else tuple(size)
         return replace(self, _image=_Image(hw, tuple(scale), tuple(ratio), flip, dct_scaling, resize))
+
+    def video(self, frames: int = 16, stride: int | None = None, fps: float | None = None,
+              size: int | tuple[int, int] = 224, sessions: int = 1, manifest: str | None = None) -> Pipeline:
+        """Clips of `frames` frames: every `stride`th source frame (default 1), or at `fps` frames per
+        second whatever the source rate. Decoded with NVDEC (`sessions` decoder sessions), resized
+        to `size` on the GPU. Batches: {"video": uint8 [B, T, 3, H, W], "label", "row", "start", ...}."""
+        if stride is not None and fps is not None:
+            raise ValueError("give stride or fps, not both")
+        hw = (size, size) if isinstance(size, int) else tuple(size)
+        return replace(self, _video=_Video(frames, stride, fps, hw, sessions, manifest))
 
     def to_torch(self, device="cuda", threads: int = 6, lookahead: int = 4, max_batches_out: int = 4,
                  io_limit: int = 16) -> Pipeline:
@@ -119,6 +140,35 @@ class Pipeline:
         return iter(self)
 
     def __iter__(self):
+        if self._video is not None:
+            yield from self._iter_video()
+            return
+        yield from self._iter_image()
+
+    def _iter_video(self):
+        import torch
+
+        vd, p = self._video, self.plan
+        lane = _forebay.VideoLane(
+            p.source.uri, p.batch, vd.frames, stride=vd.stride, fps=vd.fps, size=vd.size, seed=p.seed,
+            start_step=self._start_step, shuffle=p.shuffle, sessions=vd.sessions, device=self._device,
+            max_batches_out=self._max_batches_out, io_limit=self._io_limit, endpoint=p.source.endpoint,
+            region=p.source.region, manifest=vd.manifest)
+        dev = torch.device("cuda", self._device)
+        while True:
+            step, frames, labels, rows, positions, starts, failures = lane.next()
+            batch = {
+                "video": torch.from_dlpack(frames),
+                "label": torch.tensor(labels, dtype=torch.int64).to(dev, non_blocking=True),
+                "row": rows,
+                "position": positions,
+                "start": starts,
+                "failures": failures,
+            }
+            self._state["step"] = step + 1
+            yield step, batch
+
+    def _iter_image(self):
         import torch
 
         if self._image is None:

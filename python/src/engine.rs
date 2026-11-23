@@ -1,5 +1,8 @@
 //! Lanes: device batches for training loops (images in v0), exported to frameworks via DLPack.
-use forebay_engine::{DeviceTensor, ImageConfig, ImageLane as Lane, Resize, Source};
+use forebay_engine::{
+    DeviceTensor, ImageConfig, ImageLane as Lane, Resize, Source, Spacing, VideoConfig,
+    VideoLane as VLane,
+};
 use forebay_plan::Shuffle;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -227,6 +230,109 @@ impl ImageLane {
     }
 }
 
+/// (step, frames, labels, rows, positions, starts, failures).
+type NextClips = (
+    u64,
+    GpuTensor,
+    Vec<i64>,
+    Vec<u64>,
+    Vec<u64>,
+    Vec<f64>,
+    usize,
+);
+
+/// Video training lane (T-frame clips -> uint8 [B, T, 3, H, W] on the GPU, NVDEC).
+#[pyclass(module = "forebay._forebay")]
+pub struct VideoLane {
+    lane: Mutex<VLane>,
+    #[pyo3(get)]
+    len: u64,
+}
+
+#[pymethods]
+impl VideoLane {
+    #[new]
+    #[pyo3(signature = (uri, batch, frames, stride=None, fps=None, size=(224, 224), seed=0, start_step=0,
+        shuffle="global", sessions=1, lookahead=32, device=0, max_batches_out=3, io_limit=16,
+        arena_mb=256, endpoint=None, region="us-east-1", manifest=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        py: Python<'_>,
+        uri: &str,
+        batch: usize,
+        frames: u32,
+        stride: Option<u32>,
+        fps: Option<f64>,
+        size: (u32, u32),
+        seed: u64,
+        start_step: u64,
+        shuffle: &str,
+        sessions: usize,
+        lookahead: usize,
+        device: usize,
+        max_batches_out: usize,
+        io_limit: usize,
+        arena_mb: usize,
+        endpoint: Option<String>,
+        region: &str,
+        manifest: Option<String>,
+    ) -> PyResult<Self> {
+        let mut cfg = VideoConfig::new(uri, batch, frames);
+        cfg.spacing = match (stride, fps) {
+            (Some(_), Some(_)) => {
+                return Err(PyValueError::new_err("give stride or fps, not both"));
+            }
+            (_, Some(f)) => Spacing::Fps(f),
+            (s, None) => Spacing::Stride(s.unwrap_or(1)),
+        };
+        cfg.size = size;
+        cfg.seed = seed;
+        cfg.start_step = start_step;
+        cfg.shuffle = parse_shuffle(shuffle, batch)?;
+        cfg.sessions = sessions;
+        cfg.lookahead = lookahead;
+        cfg.device = device;
+        cfg.max_batches_out = max_batches_out;
+        cfg.io_limit = io_limit;
+        cfg.arena_bytes = arena_mb << 20;
+        cfg.endpoint = endpoint;
+        cfg.region = region.into();
+        cfg.manifest = manifest.map(Into::into);
+        let lane = py.detach(|| VLane::new(cfg)).map_err(err)?;
+        let len = lane.len();
+        Ok(VideoLane {
+            lane: Mutex::new(lane),
+            len,
+        })
+    }
+
+    fn step(&self) -> u64 {
+        self.lane.lock().unwrap().step()
+    }
+
+    /// Next batch: (step, frames GpuTensor, labels, rows, positions, clip starts, failures).
+    fn next(&self, py: Python<'_>) -> PyResult<NextClips> {
+        let b = py
+            .detach(|| self.lane.lock().unwrap().next_batch())
+            .map_err(err)?;
+        let shape = b.frames.shape.clone();
+        let device = b.frames.device;
+        Ok((
+            b.step,
+            GpuTensor {
+                inner: Mutex::new(Some(b.frames)),
+                shape,
+                device,
+            },
+            b.labels,
+            b.rows,
+            b.positions,
+            b.starts,
+            b.failures,
+        ))
+    }
+}
+
 /// Pack an ImageFolder tree into `out` (images.pack + images.idx); returns the image count.
 #[pyfunction]
 #[pyo3(signature = (root, out, shuffle_seed=Some(0)))]
@@ -238,6 +344,7 @@ fn build_pack(py: Python<'_>, root: &str, out: &str, shuffle_seed: Option<u64>) 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<GpuTensor>()?;
     m.add_class::<ImageLane>()?;
+    m.add_class::<VideoLane>()?;
     m.add_function(wrap_pyfunction!(build_pack, m)?)?;
     Ok(())
 }
