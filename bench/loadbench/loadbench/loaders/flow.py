@@ -390,7 +390,7 @@ def forebay_raw(uri: str, batch: int = 6, shape=(436, 1024), crop=(368, 768), sc
 
 
 def forebay_png(uri: str, batch: int = 6, crop=(368, 768), scale=(-0.2, 0.6), augment: bool = True,
-                threads: int = 10, staging_mb: int = 96, format: str = "auto"):
+                threads: int = 10, staging_mb: int = 96, format: str = "auto", aug: str = "triton"):
     """Exact storage (convert_flow_png): every frame once as its original PNG, flow as byte-shuffled
     zstd (shared by Sintel's clean/final pairs); pairs are 2-frame clips through the image lane
     (PNG decode in the decode threads, flow decoded alongside), RAFT's augmentation on the GPU."""
@@ -412,5 +412,9 @@ def forebay_png(uri: str, batch: int = 6, crop=(368, 768), scale=(-0.2, 0.6), au
         if not augment:
             yield im[:, 0], im[:, 1], b["flow"]
             continue
-        yield gpu_augment_batched(im[:, 0].permute(0, 2, 3, 1), im[:, 1].permute(0, 2, 3, 1), b["flow"], g,
-                                  tuple(crop), tuple(scale))
+        if aug == "triton":  # fused kernels (flow_triton.py): same draws and maths, ~13x faster
+            from .flow_triton import gpu_augment_triton
+            yield gpu_augment_triton(im[:, 0], im[:, 1], b["flow"], g, tuple(crop), tuple(scale), planar=True)
+        else:
+            yield gpu_augment_batched(im[:, 0].permute(0, 2, 3, 1), im[:, 1].permute(0, 2, 3, 1), b["flow"], g,
+                                      tuple(crop), tuple(scale))
