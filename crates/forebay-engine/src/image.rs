@@ -144,6 +144,8 @@ pub struct ImageConfig {
     pub size: (u32, u32),
     pub seed: u64,
     pub start_step: u64,
+    /// Data-parallel slice of every global step this lane reads.
+    pub rank: crate::Rank,
     pub shuffle: Shuffle,
     /// RandomResizedCrop scale and ratio ranges.
     pub scale: (f64, f64),
@@ -173,6 +175,7 @@ impl ImageConfig {
             size: (224, 224),
             seed: 0,
             start_step: 0,
+            rank: crate::Rank::default(),
             shuffle: Shuffle::GLOBAL,
             scale: (0.08, 1.0),
             ratio: (0.75, 4.0 / 3.0),
@@ -503,7 +506,7 @@ impl ImageLane {
             Repeats::once(n),
             PlanConfig {
                 seed: cfg.seed,
-                global_batch: cfg.batch as u64,
+                global_batch: cfg.batch as u64 * cfg.rank.size,
                 shuffle: cfg.shuffle,
                 sampler: Sampler::Whole,
                 aug_epoch_offset: 0,
@@ -570,6 +573,7 @@ impl ImageLane {
         drop(done_tx);
 
         let (batch, lookahead, start) = (cfg.batch, cfg.lookahead.max(1), cfg.start_step);
+        let rank = cfg.rank;
         let (sched2, plan2, idx2, objects2) =
             (sched.clone(), plan.clone(), idx.clone(), objects.clone());
         let io = rt.spawn(async move {
@@ -582,7 +586,7 @@ impl ImageLane {
                         objects2.clone(),
                     );
                     async move {
-                        let items = plan.global_batch(s);
+                        let items = plan.rank_batch(s, rank.size, rank.rank);
                         let reqs = items
                             .iter()
                             .map(|it| {

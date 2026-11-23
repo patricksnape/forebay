@@ -18,7 +18,19 @@ from dataclasses import dataclass, field, replace
 from forebay import _forebay
 from forebay._forebay import __version__
 
-__all__ = ["__version__", "Dataset", "Pack", "Plan", "Pipeline", "build_pack"]
+__all__ = ["__version__", "Dataset", "Pack", "Plan", "Pipeline", "build_pack", "data_parallel"]
+
+
+def data_parallel(mesh, data: list[str]) -> tuple[int, int]:
+    """(size, rank) of this process along the named data dimensions of a torch DeviceMesh: ranks that
+    differ only along other dimensions (tensor, pipeline, context) get the same data."""
+    size, idx = 1, 0
+    coord = mesh.get_coordinate()
+    for i, name in enumerate(mesh.mesh_dim_names):
+        if name in data:
+            n = mesh.size(i)
+            idx, size = idx * n + coord[i], size * n
+    return size, idx
 
 
 def build_pack(root: str, out: str, shuffle_seed: int | None = 0) -> int:
@@ -61,6 +73,16 @@ class Plan:
     batch: int = 256
     seed: int = 0
     shuffle: str = "global"
+    #: (data-parallel size, this rank). `batch` is the global batch; each rank reads a contiguous
+    #: batch // size slice of every step (the sequence of global batches does not depend on size).
+    rank: tuple[int, int] = (1, 0)
+
+    @property
+    def local_batch(self) -> int:
+        size = self.rank[0]
+        if self.batch % size:
+            raise ValueError(f"global batch {self.batch} is not divisible by data-parallel size {size}")
+        return self.batch // size
 
 
 @dataclass(frozen=True)
@@ -101,6 +123,7 @@ class Pipeline:
     _max_batches_out: int = 4
     _io_limit: int = 16
     _start_step: int = 0
+    _devices: tuple = ()
     _state: dict = field(default_factory=dict, compare=False)
 
     def image(self, size: int | tuple[int, int] = 224, crop: str = "random_resized",
@@ -142,6 +165,10 @@ class Pipeline:
                  io_limit: int = 16) -> Pipeline:
         import torch
 
+        if isinstance(device, (list, tuple)):
+            devs = tuple(torch.device(x).index or 0 for x in device)
+            return replace(self, _devices=devs, _device=devs[0], _threads=threads, _lookahead=lookahead,
+                           _max_batches_out=max_batches_out, _io_limit=io_limit)
         d = torch.device(device)
         return replace(self, _device=d.index or 0, _threads=threads, _lookahead=lookahead,
                        _max_batches_out=max_batches_out, _io_limit=io_limit)
@@ -166,23 +193,85 @@ class Pipeline:
             self._state["step"] = start_step
         return iter(self)
 
+    def stats(self) -> dict:
+        """Steps and samples delivered, rate, time the consumer waited for batches (mean / p99 ms) and
+        the IO scheduler summary of the current lane(s)."""
+        st = self._state.get("stats")
+        if not st:
+            return {}
+        import statistics
+
+        waits = sorted(st["waits"]) or [0.0]
+        wall = max(st["last"] - st["t0"], 1e-9)
+        return {
+            "steps": st["steps"],
+            "samples": st["samples"],
+            "samples_per_s": st["samples"] / wall,
+            "wait_ms_mean": 1e3 * statistics.fmean(waits),
+            "wait_ms_p99": 1e3 * waits[min(len(waits) - 1, int(len(waits) * 0.99))],
+            "io": [lane.io_stats() for lane in st["lanes"]],
+        }
+
+    def _timed(self, gen, lanes, n_of):
+        import time
+
+        st = {"steps": 0, "samples": 0, "waits": [], "lanes": lanes, "t0": time.perf_counter()}
+        st["last"] = st["t0"]
+        self._state["stats"] = st
+        while True:
+            t = time.perf_counter()
+            item = next(gen)
+            now = time.perf_counter()
+            st["waits"].append(now - t)
+            st["waits"] = st["waits"][-10000:]
+            st["steps"] += 1
+            st["samples"] += n_of(item)
+            st["last"] = now
+            yield item
+
     def __iter__(self):
+        if self._devices and len(self._devices) > 1:
+            # One lane per device in this process: device i is data-parallel rank r * n + i.
+            n, (size, r) = len(self._devices), self.plan.rank
+            subs = [replace(self, plan=replace(self.plan, rank=(size * n, r * n + i)), _devices=(), _device=d,
+                            _state={}) for i, d in enumerate(self._devices)]
+            its = [iter(sp) for sp in subs]
+            lanes = []
+
+            def gen():
+                while True:
+                    outs = [next(it) for it in its]
+                    if not lanes:  # the sub-pipelines' lanes exist once they have started
+                        lanes.extend(lane for sp in subs for lane in sp._state["stats"]["lanes"])
+                    self._state["step"] = outs[0][0] + 1
+                    yield outs[0][0], [b for _, b in outs]
+
+            def n_of(item):
+                return sum(len(b.get("row", b.get("position", []))) for b in item[1])
+
+            yield from self._timed(gen(), lanes, n_of)
+            return
+        lanes = []
+        def n_of(item):
+            b = item[1]
+            return len(b.get("row", b.get("position", [])))
         if self._tensors:
-            yield from self._iter_tensors()
+            yield from self._timed(self._iter_tensors(lanes), lanes, n_of)
             return
         if self._video is not None:
-            yield from self._iter_video()
+            yield from self._timed(self._iter_video(lanes), lanes, n_of)
             return
-        yield from self._iter_image()
+        yield from self._timed(self._iter_image(lanes), lanes, n_of)
 
-    def _iter_tensors(self):
+    def _iter_tensors(self, lanes):
         import torch
 
         p = self.plan
         lane = _forebay.TensorLane(
-            p.source.uri, p.batch, list(self._tensors), seed=p.seed, start_step=self._start_step,
-            shuffle=p.shuffle, device=self._device, max_batches_out=self._max_batches_out,
+            p.source.uri, p.local_batch, list(self._tensors), seed=p.seed, start_step=self._start_step,
+            dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle, device=self._device, max_batches_out=self._max_batches_out,
             io_limit=max(self._io_limit, 32), endpoint=p.source.endpoint, region=p.source.region)
+        lanes.append(lane)
         while True:
             step, tensors, rows, positions, failures = lane.next()
             batch = {name: torch.from_dlpack(t) for name, t in tensors}
@@ -190,17 +279,18 @@ class Pipeline:
             self._state["step"] = step + 1
             yield step, batch
 
-    def _iter_video(self):
+    def _iter_video(self, lanes):
         import torch
 
         vd, p = self._video, self.plan
         lane = _forebay.VideoLane(
-            p.source.uri, p.batch, vd.frames, stride=vd.stride, fps=vd.fps, size=vd.size, seed=p.seed,
-            start_step=self._start_step, shuffle=p.shuffle, sessions=vd.sessions, device=self._device,
+            p.source.uri, p.local_batch, vd.frames, stride=vd.stride, fps=vd.fps, size=vd.size, seed=p.seed,
+            start_step=self._start_step, dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle, sessions=vd.sessions, device=self._device,
             max_batches_out=self._max_batches_out, io_limit=self._io_limit, endpoint=p.source.endpoint,
             region=p.source.region, manifest=vd.manifest, audio_rate=vd.audio_rate,
             audio_channels=vd.audio_channels, audio_seconds=vd.audio_seconds,
             start_position=self._state.get("position"))
+        lanes.append(lane)
         dev = torch.device("cuda", self._device)
         while True:
             step, frames, audio, labels, rows, positions, starts, meta = lane.next()
@@ -220,17 +310,19 @@ class Pipeline:
             self._state["position"] = end_position
             yield step, batch
 
-    def _iter_image(self):
+    def _iter_image(self, lanes):
         import torch
 
         if self._image is None:
             raise ValueError("call .image(...) first")
         im, p = self._image, self.plan
         lane = _forebay.ImageLane(
-            p.source.uri, p.batch, size=im.size, seed=p.seed, start_step=self._start_step, shuffle=p.shuffle,
+            p.source.uri, p.local_batch, size=im.size, seed=p.seed, start_step=self._start_step,
+            dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle,
             scale=im.scale, ratio=im.ratio, flip=im.flip, dct_scaling=im.dct_scaling, threads=self._threads,
             lookahead=self._lookahead, device=self._device, max_batches_out=self._max_batches_out,
             io_limit=self._io_limit, endpoint=p.source.endpoint, region=p.source.region, kind=p.source.kind, resize=im.resize)
+        lanes.append(lane)
         dev = torch.device("cuda", self._device)
         while True:
             step, images, labels, positions, failures = lane.next()

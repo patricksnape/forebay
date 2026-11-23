@@ -47,6 +47,8 @@ pub struct TensorConfig {
     pub batch: usize,
     pub seed: u64,
     pub start_step: u64,
+    /// Data-parallel slice of every global step this lane reads.
+    pub rank: crate::Rank,
     pub shuffle: Shuffle,
     /// Items streaming at once.
     pub items_in_flight: usize,
@@ -70,6 +72,7 @@ impl TensorConfig {
             batch,
             seed: 0,
             start_step: 0,
+            rank: crate::Rank::default(),
             shuffle: Shuffle::GLOBAL,
             items_in_flight: 4,
             chunk: 1 << 20,
@@ -325,7 +328,7 @@ impl TensorLane {
             Repeats::once(n),
             PlanConfig {
                 seed: cfg.seed,
-                global_batch: cfg.batch as u64,
+                global_batch: cfg.batch as u64 * cfg.rank.size,
                 shuffle: cfg.shuffle,
                 sampler: Sampler::Whole,
                 aug_epoch_offset: 0,
@@ -374,9 +377,11 @@ impl TensorLane {
         };
         let (sched2, plan2) = (sched.clone(), plan.clone());
         let par = cfg.items_in_flight.max(1);
+        let rank = cfg.rank;
         let io = rt.spawn(async move {
             let msgs = futures::stream::iter(start * b..)
-                .map(move |p| {
+                .map(move |q| {
+                    let p = rank.position(b, q);
                     let (sched, plan, locs, objects, specs, opts) = (
                         sched2.clone(),
                         plan2.clone(),
@@ -386,7 +391,7 @@ impl TensorLane {
                         opts.clone(),
                     );
                     let it = plan.item(p);
-                    let (step, slot) = (p / b, (p % b) as usize);
+                    let (step, slot) = (q / b, (q % b) as usize);
                     let row = &locs[it.unit as usize];
                     let streams: Vec<_> = specs
                         .iter()
@@ -500,7 +505,11 @@ impl TensorLane {
             })
             .collect();
         let items: Vec<_> = (0..self.cfg.batch as u64)
-            .map(|i| self.plan.item(step * self.cfg.batch as u64 + i))
+            .map(|i| {
+                let local = self.cfg.batch as u64;
+                self.plan
+                    .item(self.cfg.rank.position(local, step * local + i))
+            })
             .collect();
         Ok(TensorBatch {
             step,

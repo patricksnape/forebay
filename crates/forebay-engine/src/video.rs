@@ -64,8 +64,10 @@ pub struct VideoConfig {
     pub size: (u32, u32),
     pub seed: u64,
     pub start_step: u64,
-    /// Planner position the first batch starts at (default start_step * batch; from a saved
-    /// state when items were skipped before it).
+    /// Data-parallel slice of every global step this lane reads.
+    pub rank: crate::Rank,
+    /// Index in this rank's item stream the first batch starts at (default start_step * batch;
+    /// from a saved state when items were skipped before it).
     pub start_position: Option<u64>,
     pub shuffle: Shuffle,
     /// NVDEC sessions (decode threads).
@@ -93,6 +95,7 @@ impl VideoConfig {
             size: (224, 224),
             seed: 0,
             start_step: 0,
+            rank: crate::Rank::default(),
             start_position: None,
             shuffle: Shuffle::GLOBAL,
             sessions: 1,
@@ -123,7 +126,8 @@ pub struct VideoBatch {
     pub skipped: usize,
     /// (slot, source slot): slots whose decode failed, filled with a copy of another item.
     pub replaced: Vec<(usize, usize)>,
-    /// Planner position after this batch's last item: resume from here.
+    /// Index in this rank's item stream after the batch's last item: resume from here
+    /// (`VideoConfig::start_position`).
     pub end_position: u64,
     pub failures: usize,
 }
@@ -698,7 +702,7 @@ impl VideoLane {
             Repeats::once(n),
             PlanConfig {
                 seed: cfg.seed,
-                global_batch: cfg.batch as u64,
+                global_batch: cfg.batch as u64 * cfg.rank.size,
                 shuffle: cfg.shuffle,
                 sampler: Sampler::Whole,
                 aug_epoch_offset: 0,
@@ -764,6 +768,7 @@ impl VideoLane {
         drop(done_tx);
 
         // IO: item by item, in planner order, `lookahead` items in flight.
+        let rank = cfg.rank;
         let start_pos = cfg
             .start_position
             .unwrap_or(cfg.start_step * cfg.batch as u64);
@@ -792,7 +797,8 @@ impl VideoLane {
             let mut current: Option<Arc<Batch>> = None;
             // Stage 1 (concurrent, in order): index (cached) + frame plan. Small memory.
             let planned = futures::stream::iter(start_pos..)
-                .map(|p| {
+                .map(|q| {
+                    let p = rank.position(b, q);
                     let (sched, plan, rows, objects, cache) = (
                         sched2.clone(),
                         plan2.clone(),
@@ -860,7 +866,7 @@ impl VideoLane {
                             });
                             Some((ix.clone(), groups, shown, t0, aud))
                         });
-                        (p, row, planned)
+                        (q, row, planned)
                     }
                 })
                 .buffered(lookahead * 2);
@@ -973,10 +979,10 @@ impl VideoLane {
                     }));
                 }
                 let batch = current.clone().unwrap();
-                let it = plan2.item(p);
+                let it = plan2.item(rank.position(b, p));
                 batch.labels.lock().unwrap()[slot] = rows2[it.unit as usize].label;
                 batch.rows.lock().unwrap()[slot] = it.unit;
-                batch.positions.lock().unwrap()[slot] = p;
+                batch.positions.lock().unwrap()[slot] = it.position;
                 if skipped > 0 {
                     batch
                         .skipped

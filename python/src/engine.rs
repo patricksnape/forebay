@@ -1,6 +1,6 @@
 //! Lanes: device batches for training loops (images, video, tensors), exported via DLPack.
 use forebay_engine::{
-    AudioOut, DType, DeviceTensor, ImageConfig, ImageLane as Lane, Resize, Source, Spacing,
+    AudioOut, DType, DeviceTensor, ImageConfig, ImageLane as Lane, Rank, Resize, Source, Spacing,
     TensorConfig, TensorLane as TLane, TensorSpec, VideoConfig, VideoLane as VLane,
 };
 use forebay_plan::Shuffle;
@@ -129,7 +129,7 @@ pub struct ImageLane {
 #[pymethods]
 impl ImageLane {
     #[new]
-    #[pyo3(signature = (source, batch, size=(224, 224), seed=0, start_step=0, shuffle="global",
+    #[pyo3(signature = (source, batch, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global",
         scale=(0.08, 1.0), ratio=(0.75, 4.0 / 3.0), flip=true, dct_scaling=true, threads=6,
         lookahead=4, device=0, max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
         kind="lance", resize="gpu"))]
@@ -141,6 +141,8 @@ impl ImageLane {
         size: (u32, u32),
         seed: u64,
         start_step: u64,
+        dp_size: u64,
+        dp_rank: u64,
         shuffle: &str,
         scale: (f64, f64),
         ratio: (f64, f64),
@@ -179,6 +181,10 @@ impl ImageLane {
         cfg.size = size;
         cfg.seed = seed;
         cfg.start_step = start_step;
+        cfg.rank = Rank {
+            size: dp_size.max(1),
+            rank: dp_rank,
+        };
         cfg.coalesce_gap = if shuffle.block > 1 { 4096 } else { 0 };
         cfg.shuffle = shuffle;
         cfg.scale = scale;
@@ -204,6 +210,11 @@ impl ImageLane {
     }
 
     /// The step the next batch will be.
+    /// IO scheduler summary (requests, bytes, latency, limit, retries, hedges, coalescing).
+    fn io_stats(&self) -> String {
+        self.lane.lock().unwrap().scheduler().stats().to_string()
+    }
+
     fn step(&self) -> u64 {
         self.lane.lock().unwrap().step()
     }
@@ -256,7 +267,7 @@ pub struct VideoLane {
 #[pymethods]
 impl VideoLane {
     #[new]
-    #[pyo3(signature = (uri, batch, frames, stride=None, fps=None, size=(224, 224), seed=0, start_step=0,
+    #[pyo3(signature = (uri, batch, frames, stride=None, fps=None, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0,
         shuffle="global", sessions=1, lookahead=32, device=0, max_batches_out=3, io_limit=16,
         arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, start_position=None))]
     #[allow(clippy::too_many_arguments)]
@@ -270,6 +281,8 @@ impl VideoLane {
         size: (u32, u32),
         seed: u64,
         start_step: u64,
+        dp_size: u64,
+        dp_rank: u64,
         shuffle: &str,
         sessions: usize,
         lookahead: usize,
@@ -302,6 +315,10 @@ impl VideoLane {
         cfg.size = size;
         cfg.seed = seed;
         cfg.start_step = start_step;
+        cfg.rank = Rank {
+            size: dp_size.max(1),
+            rank: dp_rank,
+        };
         cfg.shuffle = parse_shuffle(shuffle, batch)?;
         cfg.sessions = sessions;
         cfg.lookahead = lookahead;
@@ -318,6 +335,11 @@ impl VideoLane {
             lane: Mutex::new(lane),
             len,
         })
+    }
+
+    /// IO scheduler summary (requests, bytes, latency, limit, retries, hedges, coalescing).
+    fn io_stats(&self) -> String {
+        self.lane.lock().unwrap().scheduler().stats().to_string()
     }
 
     fn step(&self) -> u64 {
@@ -384,7 +406,7 @@ pub struct TensorLane {
 #[pymethods]
 impl TensorLane {
     #[new]
-    #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, shuffle="global", items_in_flight=4,
+    #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", items_in_flight=4,
         chunk_mb=1, window=4, arena_mb=256, device=0, max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None))]
     #[allow(clippy::too_many_arguments)]
@@ -395,6 +417,8 @@ impl TensorLane {
         tensors: Vec<(String, String, Vec<i64>)>,
         seed: u64,
         start_step: u64,
+        dp_size: u64,
+        dp_rank: u64,
         shuffle: &str,
         items_in_flight: usize,
         chunk_mb: usize,
@@ -420,6 +444,10 @@ impl TensorLane {
         let mut cfg = TensorConfig::new(uri, batch, specs);
         cfg.seed = seed;
         cfg.start_step = start_step;
+        cfg.rank = Rank {
+            size: dp_size.max(1),
+            rank: dp_rank,
+        };
         cfg.shuffle = parse_shuffle(shuffle, batch)?;
         cfg.items_in_flight = items_in_flight;
         cfg.chunk = chunk_mb << 20;
@@ -437,6 +465,11 @@ impl TensorLane {
             lane: Mutex::new(lane),
             len,
         })
+    }
+
+    /// IO scheduler summary (requests, bytes, latency, limit, retries, hedges, coalescing).
+    fn io_stats(&self) -> String {
+        self.lane.lock().unwrap().scheduler().stats().to_string()
     }
 
     fn step(&self) -> u64 {

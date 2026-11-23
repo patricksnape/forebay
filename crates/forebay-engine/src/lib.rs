@@ -14,6 +14,27 @@ pub use image::{ImageBatch, ImageConfig, ImageLane, Resize, Source};
 pub use tensor::{TensorBatch, TensorConfig, TensorLane, TensorSpec};
 pub use video::{AudioOut, Spacing, VideoBatch, VideoConfig, VideoLane};
 
+/// This lane's data-parallel slice: rank `rank` of `size` reads `local` consecutive items of every
+/// global step (the planner's global batch is `local * size`; world-size invariant sharding).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rank {
+    pub size: u64,
+    pub rank: u64,
+}
+
+impl Default for Rank {
+    fn default() -> Self {
+        Rank { size: 1, rank: 0 }
+    }
+}
+
+impl Rank {
+    /// Planner position of the `q`th item of this rank's stream (`local` items per step).
+    pub fn position(&self, local: u64, q: u64) -> u64 {
+        (q / local) * local * self.size + self.rank * local + q % local
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("cuda: {0}")]
