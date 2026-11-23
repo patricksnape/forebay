@@ -8,11 +8,15 @@ pub mod image;
 pub mod pack;
 pub mod tensor;
 pub mod video;
+mod video_source;
 
 pub use device::{DType, DeviceTensor};
+pub use forebay_plan::Align;
 pub use image::{ImageBatch, ImageConfig, ImageLane, Resize, Source};
 pub use tensor::{TensorBatch, TensorConfig, TensorLane, TensorSpec};
-pub use video::{AudioOut, Spacing, VideoBatch, VideoConfig, VideoLane};
+pub use video::{
+    AudioOut, Facts, Short, SourceKind, Spacing, VideoBatch, VideoConfig, VideoLane, VideoUnits,
+};
 
 /// This lane's data-parallel slice: rank `rank` of `size` reads `local` consecutive items of every
 /// global step (the planner's global batch is `local * size`; world-size invariant sharding).

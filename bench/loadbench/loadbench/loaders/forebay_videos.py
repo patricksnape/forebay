@@ -1,0 +1,31 @@
+"""forebay video clips through fb.Pipeline: (uint8 [B, T, 3, H, W] on the GPU, labels on the GPU).
+
+The pipeline of the last run is kept in `LAST` so the harness can record `pipe.explain()` with the
+result (see run.py: a loader module's `after(record)` hook).
+"""
+
+LAST = {}
+
+
+def forebay(uri: str, batch: int = 16, frames: int = 16, stride: int = 4, size: int = 224, kind: str = "lance",
+            align: str = "random", sessions: int = 3, endpoint: str | None = None, segments: float | None = None,
+            cold_index: bool = False, lookahead: int = 32):
+    import forebay as fb
+
+    src = fb.Dataset(uri, endpoint=endpoint, kind=kind)
+    plan = fb.Plan(src, batch=batch, units=fb.Segments(segments) if segments else None)
+    pipe = (fb.Pipeline(plan).video(frames=frames, stride=stride, size=size, align=align, sessions=sessions)
+            .to_torch("cuda:0", lookahead=lookahead))
+    if cold_index:
+        import shutil, os
+        shutil.rmtree(os.path.expanduser("~/.cache/forebay/index"), ignore_errors=True)
+    LAST["pipe"] = pipe
+    for _, b in pipe:
+        yield b["video"], b["label"]
+
+
+def after(rec):
+    pipe = LAST.get("pipe")
+    if pipe is not None:
+        rec["explain"] = pipe.explain(print_report=False)
+        rec["counters"] = {k: v for lane in pipe._state["stats"]["lanes"] for k, v in lane.counters().items()}

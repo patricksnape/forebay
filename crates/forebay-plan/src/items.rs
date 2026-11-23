@@ -25,6 +25,19 @@ pub trait Units: Send + Sync {
     }
 }
 
+/// Boxed unit tables (a lane picks its unit table at run time).
+impl Units for Box<dyn Units> {
+    fn len(&self) -> u64 {
+        (**self).len()
+    }
+    fn unit(&self, u: u64) -> Unit {
+        (**self).unit(u)
+    }
+    fn bucket(&self, u: u64) -> u32 {
+        (**self).bucket(u)
+    }
+}
+
 /// One unit per sample, covering all of it.
 #[derive(Debug, Clone, Copy)]
 pub struct PerSample(pub u64);

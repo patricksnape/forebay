@@ -40,13 +40,16 @@ def main():
         "LOADBENCH_OUT", os.path.expanduser("~/.cache/claude-scratch/loadbench/results.jsonl")))
     a = ap.parse_args()
     mod, fn = a.loader.rsplit(".", 1)
-    make = getattr(importlib.import_module(f"loadbench.loaders.{mod}"), fn)
+    module = importlib.import_module(f"loadbench.loaders.{mod}")
+    make = getattr(module, fn)
     cfg = json.loads(a.cfg)
     for root in a.evict:
         evict(root)
     res = consume(lambda: make(**cfg), warmup=a.warmup, batches=a.batches, step_ms=a.step_ms)
     rec = {"loader": a.loader, "cfg": cfg, "tag": a.tag, "time": time.strftime("%Y-%m-%dT%H:%M:%S"),
            "python": sys.version.split()[0], "host": platform.node(), **res}
+    if hasattr(module, "after"):
+        module.after(rec)
     os.makedirs(os.path.dirname(a.out), exist_ok=True)
     with open(a.out, "a") as f:
         f.write(json.dumps(rec) + "\n")
@@ -54,6 +57,7 @@ def main():
             "first_batch_s", "gpu_util_mean", "dec_util_mean"]
     print(a.loader, a.tag, " ".join(f"{k}={rec[k]:.3g}" if isinstance(rec[k], float) else f"{k}={rec[k]}"
                                     for k in keys))
+    sys.stdout.flush()
     os._exit(0)  # don't wait on loader worker teardown
 
 

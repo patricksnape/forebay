@@ -2,7 +2,9 @@
 //!
 //!   video_lane <dataset uri> [--manifest dir] [--endpoint http://localhost:9000] [--batch 8]
 //!              [--frames 16] [--stride 2 | --fps 8] [--size 224] [--steps 30] [--sessions 1]
-use forebay_engine::{Spacing, VideoConfig, VideoLane};
+//!              [--folder] [--align keyframe] [--segments LEN] [--short skip] [--buckets F:H:W,F:H:W]
+//!              [--no-index-cache]
+use forebay_engine::{Align, Short, SourceKind, Spacing, VideoConfig, VideoLane, VideoUnits};
 use std::time::Instant;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -24,11 +26,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     cfg.size = (s, s);
     cfg.sessions = num("--sessions", 1.0) as usize;
     cfg.lookahead = num("--lookahead", 32.0) as usize;
+    if a.iter().any(|x| x == "--folder") {
+        cfg.source = SourceKind::Folder;
+    }
+    cfg.index_cache = !a.iter().any(|x| x == "--no-index-cache");
+    if opt("--align").as_deref() == Some("keyframe") {
+        cfg.align = Align::Keyframe;
+    }
+    if opt("--short").as_deref() == Some("skip") {
+        cfg.short = Short::Skip;
+    }
+    if let Some(l) = opt("--segments") {
+        let len: f64 = l.parse()?;
+        cfg.units = VideoUnits::Segments {
+            len,
+            stride: len,
+            min_tail: len / 2.0,
+        };
+    }
+    if let Some(bs) = opt("--buckets") {
+        cfg.buckets = bs
+            .split(',')
+            .map(|t| {
+                let v: Vec<u32> = t.split(':').map(|x| x.parse().unwrap()).collect();
+                (v[0], v[1], v[2])
+            })
+            .collect();
+    }
     let steps = num("--steps", 30.0) as u64;
     let t = Instant::now();
     let mut lane = VideoLane::new(cfg.clone())?;
     let mut first = None;
-    let (mut clips, mut fails) = (0usize, 0usize);
+    let (mut clips, mut fails, mut frames_out) = (0usize, 0usize, 0usize);
     let mut t0 = Instant::now();
     let c0 = forebay_core::stats::process_cpu_seconds();
     for i in 0..steps + 3 {
@@ -50,7 +79,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 cudarc::driver::sys::cuMemcpyDtoH_v2(host.as_mut_ptr().cast(), b.frames.ptr(), n)
             };
             assert_eq!(r, cudarc::driver::sys::CUresult::CUDA_SUCCESS);
-            let fb = 3 * (s * s) as usize;
+            let (_, bh, bw) = b.shape;
+            let fb = 3 * (bh * bw) as usize;
             let mean = |k: usize| {
                 host[k * fb..(k + 1) * fb]
                     .iter()
@@ -72,7 +102,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 b.frames.shape,
                 mean(0),
                 mean(1),
-                mean(cfg.frames as usize - 1),
+                mean(b.shape.0 as usize - 1),
                 diff(0),
                 &b.starts[..b.starts.len().min(4)],
                 &b.rows[..b.rows.len().min(4)]
@@ -84,19 +114,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if i >= 3 {
             clips += cfg.batch;
             fails += b.failures;
+            frames_out += cfg.batch * b.shape.0 as usize;
         }
     }
     let dt = t0.elapsed().as_secs_f64();
     let cpu = forebay_core::stats::process_cpu_seconds() - c0;
     println!(
-        "{clips} clips x {} frames: {:.1} clips/s, {:.0} frames/s, {:.1} ms/clip; first batch {:.2}s; failures {fails}; cpu {:.1} cores",
-        cfg.frames,
+        "{clips} clips: {:.1} clips/s, {:.0} frames/s, {:.1} ms/clip; first batch {:.2}s; failures {fails}; cpu {:.1} cores",
         clips as f64 / dt,
-        (clips * cfg.frames as usize) as f64 / dt,
+        frames_out as f64 / dt,
         dt * 1e3 / clips as f64,
         first.unwrap().as_secs_f64(),
         cpu / dt
     );
     println!("scheduler: {}", lane.scheduler().stats());
+    println!("facts: {:?}", {
+        let f = lane.facts();
+        (
+            f.source,
+            f.videos,
+            f.units,
+            f.objects,
+            &f.shapes,
+            &f.bucket_videos,
+        )
+    });
+    println!("counters: {:?}", lane.counters());
     Ok(())
 }

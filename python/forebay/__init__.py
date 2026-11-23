@@ -18,7 +18,8 @@ from dataclasses import dataclass, field, replace
 from forebay import _forebay
 from forebay._forebay import __version__
 
-__all__ = ["__version__", "Dataset", "Pack", "Plan", "Pipeline", "build_pack", "data_parallel"]
+__all__ = ["__version__", "Dataset", "Pack", "Plan", "Pipeline", "Segments", "UnitTable", "build_pack",
+           "data_parallel"]
 
 
 def data_parallel(mesh, data: list[str]) -> tuple[int, int]:
@@ -43,7 +44,12 @@ def build_pack(root: str, out: str, shuffle_seed: int | None = 0) -> int:
 class Dataset:
     """A Lance dataset (local path or `s3://bucket/prefix`) and its forebay manifest (`_forebay/`,
     built with `forebay-manifest`). Images: an `image` blob column and a `label` column (see
-    `python -m forebay.tools.ingest_images_lance`)."""
+    `python -m forebay.tools.ingest_images_lance`).
+
+    kind="folder": a plain folder of video files (local or `s3://bucket/prefix/`), no ingest step;
+    labels from the first sub-directory. Indexes are built on first touch (ffprobe; S3 objects are
+    downloaded whole for it) and cached in ~/.cache/forebay/index. `pipe.explain()` says what that
+    costs and what ingesting would save."""
 
     uri: str
     endpoint: str | None = None
@@ -62,6 +68,29 @@ class Pack:
 
 
 @dataclass(frozen=True)
+class Segments:
+    """Units of `len` seconds every `stride` seconds (default: back to back) of every video: long
+    videos contribute more clips per epoch. A trailing remainder of at least `min_tail` seconds
+    (default len / 2) gets a final segment ending at the video's end."""
+
+    len: float
+    stride: float | None = None
+    min_tail: float | None = None
+
+    def _args(self):
+        return (self.len, self.stride or self.len, self.len / 2 if self.min_tail is None else self.min_tail)
+
+
+@dataclass(frozen=True)
+class UnitTable:
+    """Explicit units (scenes, events, captions...): video row, start and end seconds per unit."""
+
+    video: tuple
+    start: tuple
+    end: tuple
+
+
+@dataclass(frozen=True)
 class Plan:
     """What each step contains: `batch` items per step in a seeded order.
 
@@ -76,6 +105,11 @@ class Plan:
     #: (data-parallel size, this rank). `batch` is the global batch; each rank reads a contiguous
     #: batch // size slice of every step (the sequence of global batches does not depend on size).
     rank: tuple[int, int] = (1, 0)
+    #: What an epoch is made of (video): one unit per video (None), Segments(len) or a UnitTable.
+    units: Segments | UnitTable | None = None
+    #: Expected repeats per epoch of each video (fractional allowed: 0.5 = every other epoch on
+    #: average, 3 = three clips per epoch); every unit of a video gets the video's weight.
+    weights: tuple | None = None
 
     @property
     def local_batch(self) -> int:
@@ -101,8 +135,12 @@ class _Video:
     stride: int | None = None
     fps: float | None = None
     size: tuple[int, int] = (224, 224)
-    sessions: int = 1
+    sessions: int = 3
     manifest: str | None = None
+    align: str = "random"
+    short: str = "pad"
+    buckets: tuple | None = None
+    sample_buckets: tuple | None = None
     audio_rate: int | None = None
     audio_channels: int = 1
     audio_seconds: float | None = None
@@ -137,14 +175,32 @@ class Pipeline:
         return replace(self, _image=_Image(hw, tuple(scale), tuple(ratio), flip, dct_scaling, resize))
 
     def video(self, frames: int = 16, stride: int | None = None, fps: float | None = None,
-              size: int | tuple[int, int] = 224, sessions: int = 1, manifest: str | None = None) -> Pipeline:
+              size=224, align: str = "random", short: str = "pad", sessions: int = 3,
+              buckets=None, manifest: str | None = None) -> Pipeline:
         """Clips of `frames` frames: every `stride`th source frame (default 1), or at `fps` frames per
-        second whatever the source rate. Decoded with NVDEC (`sessions` decoder sessions), resized
-        to `size` on the GPU. Batches: {"video": uint8 [B, T, 3, H, W], "label", "row", "start", ...}."""
+        second whatever the source rate (frames=4k+1 for Wan-style VAEs is just frames=81). Decoded
+        with NVDEC (`sessions` decoder sessions), resized to `size` on the GPU.
+
+        align: "random" (start anywhere; decoding starts at the preceding keyframe) or "keyframe"
+        (start on a keyframe, uniformly over keyframes that leave room: no wasted decode, starts on
+        the GOP grid). short: videos shorter than the clip are "pad"ded with their last frame or
+        "skip"ped (the batch is filled from the next items).
+
+        size: (H, W), or a list of (H, W) / (frames, H, W) shapes: bucketed batching, each video goes
+        to the shape nearest its aspect ratio (or `buckets`: one bucket index per video) and every
+        batch holds one shape. Batches: {"video": uint8 [B, T, 3, H, W], "label", "row", "start",
+        "bucket", ...}."""
         if stride is not None and fps is not None:
             raise ValueError("give stride or fps, not both")
-        hw = (size, size) if isinstance(size, int) else tuple(size)
-        return replace(self, _video=_Video(frames, stride, fps, hw, sessions, manifest))
+        shapes = None
+        if isinstance(size, list):
+            shapes = tuple((frames, *s) if len(s) == 2 else tuple(s) for s in size)
+            hw = shapes[0][1:]
+        else:
+            hw = (size, size) if isinstance(size, int) else tuple(size)
+        return replace(self, _video=_Video(frames, stride, fps, hw, sessions, manifest, align=align, short=short,
+                                           buckets=shapes,
+                                           sample_buckets=None if buckets is None else tuple(buckets)))
 
     def audio(self, rate: int = 16000, mono: bool = True, seconds: float | None = None) -> Pipeline:
         """Audio for each video clip: the clip's window from its start, decoded on the CPU,
@@ -174,8 +230,9 @@ class Pipeline:
                        _max_batches_out=max_batches_out, _io_limit=io_limit)
 
     def state_dict(self) -> dict:
-        """Exact resume point: the next step and (video) the planner position it starts at, which
-        differs from step * batch once unreadable items have been skipped."""
+        """Exact resume point: the next step and the position in this rank's item stream it starts
+        at, which differs from step * batch once unreadable items have been skipped. Bucketed video
+        pipelines resume from the step alone (the bucket cursor is replayed)."""
         d = {"step": self._state.get("step", self._start_step)}
         if "position" in self._state:
             d["position"] = self._state["position"]
@@ -211,6 +268,13 @@ class Pipeline:
             "wait_ms_p99": 1e3 * waits[min(len(waits) - 1, int(len(waits) * 0.99))],
             "io": [lane.io_stats() for lane in st["lanes"]],
         }
+
+    def explain(self, print_report: bool = True) -> dict:
+        """What the running pipeline is spending its time and bytes on, and what to change, most
+        valuable first (from the lanes' counters; iterate for a while first). Returns the findings."""
+        from forebay.explain import explain
+
+        return explain(self, print_report=print_report)
 
     def _timed(self, gen, lanes, n_of):
         import time
@@ -289,12 +353,18 @@ class Pipeline:
             max_batches_out=self._max_batches_out, io_limit=self._io_limit, endpoint=p.source.endpoint,
             region=p.source.region, manifest=vd.manifest, audio_rate=vd.audio_rate,
             audio_channels=vd.audio_channels, audio_seconds=vd.audio_seconds,
-            start_position=self._state.get("position"))
+            start_position=self._state.get("position"), source=p.source.kind, align=vd.align, short=vd.short,
+            segments=p.units._args() if isinstance(p.units, Segments) else None,
+            table=(list(p.units.video), list(p.units.start), list(p.units.end))
+            if isinstance(p.units, UnitTable) else None,
+            weights=None if p.weights is None else [float(w) for w in p.weights],
+            buckets=None if vd.buckets is None else list(vd.buckets),
+            sample_buckets=None if vd.sample_buckets is None else list(vd.sample_buckets))
         lanes.append(lane)
         dev = torch.device("cuda", self._device)
         while True:
             step, frames, audio, labels, rows, positions, starts, meta = lane.next()
-            failures, skipped, replaced, end_position = meta
+            failures, skipped, replaced, end_position, bucket, short = meta
             batch = {
                 "video": torch.from_dlpack(frames),
                 **({"audio": torch.from_dlpack(audio)} if audio is not None else {}),
@@ -305,6 +375,8 @@ class Pipeline:
                 "failures": failures,
                 "skipped": skipped,
                 "replaced": replaced,
+                "bucket": bucket,
+                "short": short,
             }
             self._state["step"] = step + 1
             self._state["position"] = end_position
@@ -321,16 +393,20 @@ class Pipeline:
             dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle,
             scale=im.scale, ratio=im.ratio, flip=im.flip, dct_scaling=im.dct_scaling, threads=self._threads,
             lookahead=self._lookahead, device=self._device, max_batches_out=self._max_batches_out,
-            io_limit=self._io_limit, endpoint=p.source.endpoint, region=p.source.region, kind=p.source.kind, resize=im.resize)
+            io_limit=self._io_limit, endpoint=p.source.endpoint, region=p.source.region, kind=p.source.kind, resize=im.resize,
+            start_position=self._state.get("position"))
         lanes.append(lane)
         dev = torch.device("cuda", self._device)
         while True:
-            step, images, labels, positions, failures = lane.next()
+            step, images, labels, positions, (rows, failures, skipped, end_position) = lane.next()
             batch = {
                 "image": torch.from_dlpack(images),
                 "label": torch.tensor(labels, dtype=torch.int64).to(dev, non_blocking=True),
                 "position": positions,
+                "row": rows,
                 "failures": failures,
+                "skipped": skipped,
             }
             self._state["step"] = step + 1
+            self._state["position"] = end_position
             yield step, batch

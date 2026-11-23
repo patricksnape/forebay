@@ -144,6 +144,9 @@ pub struct ImageConfig {
     pub size: (u32, u32),
     pub seed: u64,
     pub start_step: u64,
+    /// Index in this rank's item stream the first batch starts at (default start_step * batch; from
+    /// a saved state once unreadable items were skipped).
+    pub start_position: Option<u64>,
     /// Data-parallel slice of every global step this lane reads.
     pub rank: crate::Rank,
     pub shuffle: Shuffle,
@@ -175,6 +178,7 @@ impl ImageConfig {
             size: (224, 224),
             seed: 0,
             start_step: 0,
+            start_position: None,
             rank: crate::Rank::default(),
             shuffle: Shuffle::GLOBAL,
             scale: (0.08, 1.0),
@@ -199,13 +203,21 @@ pub struct ImageBatch {
     /// uint8 [B, 3, H, W].
     pub images: DeviceTensor,
     pub labels: Vec<i64>,
-    /// Planner positions of the items (for logging / traces).
+    /// Planner positions of the items (for logging / traces) and their dataset rows.
     pub positions: Vec<u64>,
-    /// Items that failed to read or decode (a zero image in their slot).
+    pub rows: Vec<u64>,
+    /// Items that failed to decode (their slot repeats another item of the batch).
     pub failures: usize,
+    /// Unreadable items skipped before / within this batch (filled from the following items: later
+    /// steps shift).
+    pub skipped: usize,
+    /// Index in this rank's item stream after the batch's last item (resume: `start_position`).
+    pub end_position: u64,
 }
 
 struct Batch {
+    skipped: usize,
+    end_position: u64,
     step: u64,
     staging: Arc<PinnedRegion>,
     used: AtomicUsize,
@@ -214,6 +226,15 @@ struct Batch {
     fails: AtomicUsize,
     labels: Vec<i64>,
     positions: Vec<u64>,
+    rows: Vec<u64>,
+    /// Slots whose decode failed (CPU resize: their bytes are copied from another slot).
+    failed: Mutex<Vec<bool>>,
+}
+
+/// Test hook: rows listed in FOREBAY_FAIL_IO_ROWS (comma-separated) read as failed.
+fn injected_fail(row: u64) -> bool {
+    std::env::var("FOREBAY_FAIL_IO_ROWS")
+        .is_ok_and(|v| v.split(',').any(|x| x.trim().parse() == Ok(row)))
 }
 
 struct Job {
@@ -361,6 +382,7 @@ fn decode_worker(jobs: Arc<Mutex<Receiver<Job>>>, done: SyncSender<Arc<Batch>>, 
                 .as_ref()
                 .and_then(|j| decode_one_cpu(&mut dec, &mut cr, b, job.slot, j, job.position, aug));
             if ok.is_none() {
+                b.failed.lock().unwrap()[job.slot] = true;
                 b.fails.fetch_add(1, Relaxed);
                 let plane = (aug.out.0 * aug.out.1) as usize;
                 // SAFETY: as in decode_one_cpu: this slot's planes belong to this item alone.
@@ -573,12 +595,16 @@ impl ImageLane {
         drop(done_tx);
 
         let (batch, lookahead, start) = (cfg.batch, cfg.lookahead.max(1), cfg.start_step);
+        let start_pos = cfg.start_position.unwrap_or(start * batch as u64);
         let rank = cfg.rank;
         let (sched2, plan2, idx2, objects2) =
             (sched.clone(), plan.clone(), idx.clone(), objects.clone());
         let io = rt.spawn(async move {
-            let reads = futures::stream::iter(start..)
-                .map(|s| {
+            // Reads in blocks of `batch` consecutive stream positions (one read_many each, so runs of
+            // adjacent items coalesce); unreadable items are dropped and batches are filled from the
+            // following positions (skip + shift, deterministic for the same failures).
+            let reads = futures::stream::iter(0u64..)
+                .map(|k| {
                     let (sched, plan, idx, objects) = (
                         sched2.clone(),
                         plan2.clone(),
@@ -586,7 +612,10 @@ impl ImageLane {
                         objects2.clone(),
                     );
                     async move {
-                        let items = plan.rank_batch(s, rank.size, rank.rank);
+                        let q0 = start_pos + k * batch as u64;
+                        let items: Vec<_> = (q0..q0 + batch as u64)
+                            .map(|q| plan.item(rank.position(batch as u64, q)))
+                            .collect();
                         let reqs = items
                             .iter()
                             .map(|it| {
@@ -598,17 +627,40 @@ impl ImageLane {
                             })
                             .collect();
                         let bufs = sched.read_many(reqs).await;
-                        (s, items, bufs)
+                        (q0, items, bufs)
                     }
                 })
                 .buffered(lookahead);
             futures::pin_mut!(reads);
-            while let Some((s, items, bufs)) = reads.next().await {
+            let mut good: std::collections::VecDeque<(u64, forebay_plan::Item, Buf)> =
+                Default::default();
+            let (mut s, mut skipped) = (start, 0usize);
+            while let Some((q0, items, bufs)) = reads.next().await {
+                for (i, (it, buf)) in items.into_iter().zip(bufs).enumerate() {
+                    let q = q0 + i as u64;
+                    match buf {
+                        Ok(b) if !injected_fail(it.unit) => good.push_back((q, it, b)),
+                        _ => skipped += 1,
+                    }
+                }
+                if good.len() < batch {
+                    continue;
+                }
+                let taken: Vec<_> = good.drain(..batch).collect();
+                let end_position = taken.last().unwrap().0 + 1;
                 let Ok(staging) = tokio::task::block_in_place(|| free_rx.recv()) else {
                     return;
                 };
+                let (items, bufs): (Vec<_>, Vec<_>) = taken
+                    .into_iter()
+                    .map(|(_, it, b)| (it, Ok::<Buf, ()>(b)))
+                    .unzip();
+                // Items read past this batch's end are counted with the next batch.
+                let skipped_here = std::mem::take(&mut skipped);
                 let b = Arc::new(Batch {
                     step: s,
+                    skipped: skipped_here,
+                    end_position,
                     staging,
                     used: AtomicUsize::new(3), // [0, 3): the zero pixel for failed items
                     descs: Mutex::new(vec![zero_desc(); batch]),
@@ -616,6 +668,8 @@ impl ImageLane {
                     fails: AtomicUsize::new(0),
                     labels: items.iter().map(|it| idx[it.unit as usize].label).collect(),
                     positions: items.iter().map(|it| it.position).collect(),
+                    rows: items.iter().map(|it| it.unit).collect(),
+                    failed: Mutex::new(vec![false; batch]),
                 });
                 for (slot, (it, buf)) in items.iter().zip(bufs).enumerate() {
                     let job = Job {
@@ -628,6 +682,7 @@ impl ImageLane {
                         return;
                     }
                 }
+                s += 1;
             }
         });
         Ok(ImageLane {
@@ -703,6 +758,23 @@ impl ImageLane {
         if self.cfg.resize == Resize::Cpu {
             // The decode threads wrote the finished batch: one H2D straight into the output.
             let n = self.cfg.batch * 3 * (h * w) as usize;
+            let failed: Vec<bool> = b.failed.lock().unwrap().clone();
+            if failed.iter().any(|&f| f) && failed.iter().any(|&f| !f) {
+                let (slot, k) = (3 * (h * w) as usize, failed.len());
+                for s in (0..k).filter(|&s| failed[s]) {
+                    let src = (1..k).map(|d| (s + d) % k).find(|&j| !failed[j]).unwrap();
+                    // SAFETY: slots are disjoint `slot`-byte ranges inside [3, 3 + n) of the region;
+                    // the decode threads are done with this batch.
+                    unsafe {
+                        let base = b.staging.as_ptr().add(3);
+                        std::ptr::copy_nonoverlapping(
+                            base.add(src * slot),
+                            base.add(s * slot),
+                            slot,
+                        );
+                    }
+                }
+            }
             // SAFETY: [3, 3 + n) holds the batch (every slot written or zeroed); the region stays
             // alive (Arc in `inflight`) until the event below completes.
             let host = unsafe { std::slice::from_raw_parts(b.staging.as_ptr().add(3), n) };
@@ -772,7 +844,10 @@ impl ImageLane {
             images,
             labels: b.labels.clone(),
             positions: b.positions.clone(),
+            rows: b.rows.clone(),
             failures: b.fails.load(Relaxed),
+            skipped: b.skipped,
+            end_position: b.end_position,
         })
     }
 }

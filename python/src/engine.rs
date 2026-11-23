@@ -1,7 +1,8 @@
 //! Lanes: device batches for training loops (images, video, tensors), exported via DLPack.
 use forebay_engine::{
-    AudioOut, DType, DeviceTensor, ImageConfig, ImageLane as Lane, Rank, Resize, Source, Spacing,
-    TensorConfig, TensorLane as TLane, TensorSpec, VideoConfig, VideoLane as VLane,
+    Align, AudioOut, DType, DeviceTensor, ImageConfig, ImageLane as Lane, Rank, Resize, Short,
+    Source, SourceKind, Spacing, TensorConfig, TensorLane as TLane, TensorSpec, VideoConfig,
+    VideoLane as VLane, VideoUnits,
 };
 use forebay_plan::Shuffle;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -115,8 +116,14 @@ fn parse_shuffle(s: &str, batch: usize) -> PyResult<Shuffle> {
     }
 }
 
-/// (step, images, labels, positions, failures).
-type NextBatch = (u64, GpuTensor, Vec<i64>, Vec<u64>, usize);
+/// (step, images, labels, positions, (rows, decode failures, items skipped, end position)).
+type NextBatch = (
+    u64,
+    GpuTensor,
+    Vec<i64>,
+    Vec<u64>,
+    (Vec<u64>, usize, usize, u64),
+);
 
 /// Image training lane (RandomResizedCrop + flip -> uint8 [B, 3, H, W] on the GPU).
 #[pyclass(module = "forebay._forebay")]
@@ -132,7 +139,7 @@ impl ImageLane {
     #[pyo3(signature = (source, batch, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global",
         scale=(0.08, 1.0), ratio=(0.75, 4.0 / 3.0), flip=true, dct_scaling=true, threads=6,
         lookahead=4, device=0, max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
-        kind="lance", resize="gpu"))]
+        kind="lance", resize="gpu", start_position=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -157,6 +164,7 @@ impl ImageLane {
         region: &str,
         kind: &str,
         resize: &str,
+        start_position: Option<u64>,
     ) -> PyResult<Self> {
         let src = match (kind, source.strip_prefix("s3://")) {
             ("lance", _) => Source::Lance {
@@ -181,6 +189,7 @@ impl ImageLane {
         cfg.size = size;
         cfg.seed = seed;
         cfg.start_step = start_step;
+        cfg.start_position = start_position;
         cfg.rank = Rank {
             size: dp_size.max(1),
             rank: dp_rank,
@@ -236,7 +245,7 @@ impl ImageLane {
             },
             b.labels,
             b.positions,
-            b.failures,
+            (b.rows, b.failures, b.skipped, b.end_position),
         ))
     }
 }
@@ -253,8 +262,10 @@ type NextClips = (
     ClipMeta,
 );
 
-/// (decode failures, items skipped, (slot, source slot) replacements, end position).
-type ClipMeta = (usize, usize, Vec<(usize, usize)>, u64);
+/// (decode failures, items skipped, (slot, source slot) replacements, end position, bucket, short).
+type ClipMeta = (usize, usize, Vec<(usize, usize)>, u64, u32, usize);
+/// Explicit unit table: (video, start, end) columns.
+type UnitTable = (Vec<u64>, Vec<f64>, Vec<f64>);
 
 /// Video training lane (T-frame clips -> uint8 [B, T, 3, H, W] on the GPU, NVDEC).
 #[pyclass(module = "forebay._forebay")]
@@ -269,7 +280,9 @@ impl VideoLane {
     #[new]
     #[pyo3(signature = (uri, batch, frames, stride=None, fps=None, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0,
         shuffle="global", sessions=1, lookahead=32, device=0, max_batches_out=3, io_limit=16,
-        arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, start_position=None))]
+        arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, start_position=None,
+        source="lance", align="random", short="pad", segments=None, table=None, weights=None, buckets=None,
+        sample_buckets=None, index_cache=true, index_builders=4))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -297,8 +310,58 @@ impl VideoLane {
         audio_channels: u32,
         audio_seconds: Option<f64>,
         start_position: Option<u64>,
+        source: &str,
+        align: &str,
+        short: &str,
+        segments: Option<(f64, f64, f64)>,
+        table: Option<UnitTable>,
+        weights: Option<Vec<f64>>,
+        buckets: Option<Vec<(u32, u32, u32)>>,
+        sample_buckets: Option<Vec<u32>>,
+        index_cache: bool,
+        index_builders: usize,
     ) -> PyResult<Self> {
         let mut cfg = VideoConfig::new(uri, batch, frames);
+        cfg.source = match source {
+            "lance" => SourceKind::Manifest,
+            "folder" => SourceKind::Folder,
+            o => {
+                return Err(PyValueError::new_err(format!(
+                    "source {o}: lance or folder"
+                )));
+            }
+        };
+        cfg.align = match align {
+            "random" => Align::Random,
+            "keyframe" => Align::Keyframe,
+            o => {
+                return Err(PyValueError::new_err(format!(
+                    "align {o}: random or keyframe"
+                )));
+            }
+        };
+        cfg.short = match short {
+            "pad" => Short::Pad,
+            "skip" => Short::Skip,
+            o => return Err(PyValueError::new_err(format!("short {o}: pad or skip"))),
+        };
+        cfg.units = match (segments, table) {
+            (Some(_), Some(_)) => {
+                return Err(PyValueError::new_err("give segments or table, not both"));
+            }
+            (Some((len, stride, min_tail)), None) => VideoUnits::Segments {
+                len,
+                stride,
+                min_tail,
+            },
+            (None, Some((sample, start, end))) => VideoUnits::Table { sample, start, end },
+            (None, None) => VideoUnits::PerVideo,
+        };
+        cfg.weights = weights;
+        cfg.buckets = buckets.unwrap_or_default();
+        cfg.sample_buckets = sample_buckets;
+        cfg.index_cache = index_cache;
+        cfg.index_builders = index_builders;
         cfg.start_position = start_position;
         cfg.audio = audio_rate.map(|rate| AudioOut {
             rate,
@@ -373,8 +436,43 @@ impl VideoLane {
             b.rows,
             b.positions,
             b.starts,
-            (b.failures, b.skipped, b.replaced, b.end_position),
+            (
+                b.failures,
+                b.skipped,
+                b.replaced,
+                b.end_position,
+                b.bucket,
+                b.short,
+            ),
         ))
+    }
+
+    /// Lane counters since start (items, bytes, packets fed, lead-in, index builds, times in ns).
+    fn counters(&self) -> std::collections::HashMap<&'static str, u64> {
+        self.lane.lock().unwrap().counters().into_iter().collect()
+    }
+
+    /// What the lane reads: source kind, videos, units, objects, bytes, classes, shapes, per bucket.
+    fn facts<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+        let l = self.lane.lock().unwrap();
+        let f = l.facts();
+        let d = pyo3::types::PyDict::new(py);
+        d.set_item(
+            "source",
+            match f.source {
+                SourceKind::Manifest => "lance",
+                SourceKind::Folder => "folder",
+            },
+        )?;
+        d.set_item("videos", f.videos)?;
+        d.set_item("units", f.units)?;
+        d.set_item("objects", f.objects)?;
+        d.set_item("media_bytes", f.media_bytes)?;
+        d.set_item("classes", f.classes.clone())?;
+        d.set_item("shapes", f.shapes.clone())?;
+        d.set_item("bucket_videos", f.bucket_videos.clone())?;
+        d.set_item("remote", f.remote)?;
+        Ok(d)
     }
 }
 
