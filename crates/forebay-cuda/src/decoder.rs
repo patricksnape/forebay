@@ -167,6 +167,9 @@ struct Inner {
     keep: Option<std::ops::Range<i64>>,
     color: ColorParams,
     kernel: Option<CudaFunction>,
+    /// Crop + resize variant, and the source rectangle (display pixels) to output when set.
+    kernel_crop: Option<CudaFunction>,
+    crop: Option<[f32; 4]>,
     out: VecDeque<Frame>,
     pool: Vec<CudaSlice<u8>>,
     /// Mapped output surfaces whose conversion is in flight: unmapped once their event completes
@@ -222,6 +225,11 @@ impl Decoder {
                 Output::Nv12 => None,
                 Output::Rgb { .. } => Some(crate::kernels::nv12_to_rgb(&ctx)?),
             },
+            kernel_crop: match cfg.output {
+                Output::Nv12 => None,
+                Output::Rgb { .. } => Some(crate::kernels::nv12_to_rgb_crop(&ctx)?),
+            },
+            crop: None,
             out: VecDeque::new(),
             pool: Vec::new(),
             mapped: VecDeque::new(),
@@ -288,6 +296,12 @@ impl Decoder {
 
     /// Output only frames whose pts is in `keep` (e.g. a clip's window); frames outside it are
     /// decoded (they may be references) but never mapped, copied or converted. `None` keeps all.
+    /// RGB output only: output this source rectangle `[x, y, w, h]` (display pixels) of each frame,
+    /// resized to the output size, instead of the whole frame. `None` = whole frame.
+    pub fn set_crop(&mut self, crop: Option<[f32; 4]>) {
+        self.inner.crop = crop;
+    }
+
     pub fn set_keep(&mut self, keep: Option<std::ops::Range<i64>>) {
         self.inner.keep = keep;
     }
@@ -576,7 +590,11 @@ impl Inner {
                 block_dim: (32, 8, 1),
                 shared_mem_bytes: 0,
             };
-            let mut b = self.stream.launch_builder(kernel);
+            let crop = self.crop.zip(self.kernel_crop.as_ref());
+            let mut b = match crop {
+                Some((_, k)) => self.stream.launch_builder(k),
+                None => self.stream.launch_builder(kernel),
+            };
             b.arg(&src)
                 .arg(&chroma_src)
                 .arg(&pitch)
@@ -584,6 +602,10 @@ impl Inner {
                 .arg(&sh)
                 .arg(&mut dst);
             b.arg(&dw).arg(&dh).arg(&planar).arg(&self.color);
+            let rect = crop.map(|(r, _)| r).unwrap_or_default();
+            if crop.is_some() {
+                b.arg(&rect[0]).arg(&rect[1]).arg(&rect[2]).arg(&rect[3]);
+            }
             // SAFETY: argument list matches the kernel signature; src/chroma point into the mapped
             // surface (pitch x surface height x 1.5), dst holds ow * oh * 3 bytes.
             unsafe { b.launch(cfg) }

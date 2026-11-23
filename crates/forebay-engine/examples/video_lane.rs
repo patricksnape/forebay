@@ -4,7 +4,9 @@
 //!              [--frames 16] [--stride 2 | --fps 8] [--size 224] [--steps 30] [--sessions 1]
 //!              [--folder] [--align keyframe] [--segments LEN] [--short skip] [--buckets F:H:W,F:H:W]
 //!              [--no-index-cache] [--cpu N (libavcodec workers; --sessions 0 = CPU only)] [--dump FILE]
-use forebay_engine::{Align, Short, SourceKind, Spacing, VideoConfig, VideoLane, VideoUnits};
+use forebay_engine::{
+    Align, Crops, Short, SourceKind, Spacing, VideoConfig, VideoLane, VideoUnits,
+};
 use std::time::Instant;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -26,6 +28,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     cfg.size = (s, s);
     cfg.sessions = num("--sessions", 3.0) as usize;
     cfg.cpu_decoders = num("--cpu", 0.0) as usize;
+    if let Some(b) = opt("--crop") {
+        // Same box [x0, y0, x1, y1] for every video (test hook).
+        let v: Vec<f32> = b.split(',').map(|x| x.parse().unwrap()).collect();
+        cfg.crops = Some(Crops::PerVideo(vec![[v[0], v[1], v[2], v[3]]; 100_000]));
+    }
     cfg.lookahead = num("--lookahead", 32.0) as usize;
     if a.iter().any(|x| x == "--folder") {
         cfg.source = SourceKind::Folder;

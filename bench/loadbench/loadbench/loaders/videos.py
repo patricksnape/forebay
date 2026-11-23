@@ -158,3 +158,95 @@ def torchcodec_cuda(root: str, batch: int = 16, frames: int = 16, rate: int = 4,
                 x = F.interpolate(x, size=(size, size), mode="bilinear", antialias=True, align_corners=False)
                 clips.append(x.round_().clamp_(0, 255).to(torch.uint8))
             yield torch.stack(clips), torch.zeros(batch, dtype=torch.int64, device="cuda")
+
+
+# --- Open-Sora (2.0) text-to-video loader: opensora/datasets/read_video.py `read_video_av` decodes the
+# whole video to RGB with PyAV, `temporal_random_crop` takes num_frames at sampling_interval, then the
+# bucket's resize_crop transform; batches come from a bucket sampler (one (frames, H, W) per batch).
+# Mirrored here with the canonical stage-1 shape for 33 frames at 256px (batch 12), aspect buckets.
+
+OPENSORA_BUCKETS = [(256, 256), (192, 336), (336, 192)]
+
+
+def _bucket_of(w, h, buckets):
+    import math
+
+    a = math.log(w / h)
+    return min(range(len(buckets)), key=lambda i: abs(a - math.log(buckets[i][1] / buckets[i][0])))
+
+
+class _OpenSora:
+    def __init__(self, root, frames, interval, buckets):
+        self.files, self.frames, self.interval, self.buckets = _files(root), frames, interval, buckets
+
+    def __len__(self):
+        return len(self.files)
+
+    def __getitem__(self, key):
+        import av
+        import numpy as np
+        import torch
+        import torch.nn.functional as F
+
+        torch.set_num_threads(1)
+        i, b = key
+        with av.open(self.files[i]) as c:
+            # read_video_av: every frame of the video, as RGB.
+            vframes = np.stack([fr.to_rgb().to_ndarray() for fr in c.decode(video=0)])
+        n = len(vframes)
+        span = (self.frames - 1) * self.interval + 1
+        s = np.random.randint(0, max(n - span, 0) + 1)
+        idx = np.clip(np.arange(s, s + span, self.interval), 0, n - 1)
+        x = torch.from_numpy(vframes[idx]).permute(0, 3, 1, 2).float()  # T C H W
+        th, tw = self.buckets[b]
+        h, w = x.shape[-2:]
+        r = max(th / h, tw / w)  # resize_crop: scale to cover, centre crop
+        x = F.interpolate(x, size=(max(th, round(h * r)), max(tw, round(w * r))), mode="bilinear",
+                          antialias=True, align_corners=False)
+        y0, x0 = (x.shape[-2] - th) // 2, (x.shape[-1] - tw) // 2
+        return x[..., y0:y0 + th, x0:x0 + tw].round_().clamp_(0, 255).to(torch.uint8), b
+
+
+class _BucketBatches:
+    """Shuffled batches of one bucket each (the Open-Sora VariableVideoBatchSampler role)."""
+
+    def __init__(self, files, buckets, batch, seed=0):
+        import av
+
+        self.batch, self.seed = batch, seed
+        self.of = []
+        for f in files:
+            with av.open(f) as c:
+                s = c.streams.video[0]
+                self.of.append(_bucket_of(s.width, s.height, buckets))
+
+    def __iter__(self):
+        import random
+
+        rng = random.Random(self.seed)
+        self.seed += 1
+        per = {}
+        order = list(range(len(self.of)))
+        rng.shuffle(order)
+        for i in order:
+            q = per.setdefault(self.of[i], [])
+            q.append((i, self.of[i]))
+            if len(q) == self.batch:
+                yield list(q)
+                q.clear()
+
+    def __len__(self):
+        return len(self.of) // self.batch
+
+
+def opensora(root: str, batch: int = 12, frames: int = 33, interval: int = 1, workers: int = 10):
+    import torch
+
+    ds = _OpenSora(root, frames, interval, OPENSORA_BUCKETS)
+    dl = torch.utils.data.DataLoader(ds, batch_sampler=_BucketBatches(ds.files, OPENSORA_BUCKETS, batch),
+                                     num_workers=workers, pin_memory=True, persistent_workers=True,
+                                     prefetch_factor=2, collate_fn=lambda xs: (torch.stack([x for x, _ in xs]),
+                                                                               torch.tensor([b for _, b in xs])))
+    while True:
+        for x, b in dl:
+            yield x, b

@@ -146,6 +146,7 @@ pub(crate) struct CpuWorker {
     ctx: Arc<CudaContext>,
     stream: Arc<CudaStream>,
     kernel: CudaFunction,
+    kernel_crop: CudaFunction,
     decoders: HashMap<VideoCodec, CpuDecoder>,
     ring: Vec<(PinnedRegion, CudaSlice<u8>, Option<CudaEvent>)>,
     slot: usize,
@@ -155,10 +156,13 @@ impl CpuWorker {
     pub fn new(ctx: Arc<CudaContext>) -> Result<Self, String> {
         let stream = ctx.new_stream().map_err(|e| e.to_string())?;
         let kernel = forebay_cuda::kernels::nv12_to_rgb(&ctx).map_err(|e| e.to_string())?;
+        let kernel_crop =
+            forebay_cuda::kernels::nv12_to_rgb_crop(&ctx).map_err(|e| e.to_string())?;
         Ok(CpuWorker {
             ctx,
             stream,
             kernel,
+            kernel_crop,
             decoders: HashMap::new(),
             ring: Vec::new(),
             slot: 0,
@@ -201,6 +205,7 @@ impl CpuWorker {
         runs: Runs<'_>,
         targets: &HashMap<i64, Target>,
         size: (u32, u32),
+        crop: Option<[f32; 4]>,
     ) -> Result<usize, String> {
         let mut dec = match self.decoders.remove(&codec) {
             Some(d) => d,
@@ -209,7 +214,7 @@ impl CpuWorker {
         let mut done = 0usize;
         let mut res = Ok(());
         for (param_sets, aus) in runs {
-            let mut out = |f: &ff::AVFrame| self.convert(f, targets, size, &mut done);
+            let mut out = |f: &ff::AVFrame| self.convert(f, targets, size, crop, &mut done);
             res = (|| {
                 // Parameter sets ride in the run's first access unit (a packet without a slice is
                 // rejected).
@@ -239,6 +244,7 @@ impl CpuWorker {
         f: &ff::AVFrame,
         targets: &HashMap<i64, Target>,
         (oh, ow): (u32, u32),
+        crop: Option<[f32; 4]>,
         done: &mut usize,
     ) -> Result<(), String> {
         let pts = if f.pts != ff::AV_NOPTS_VALUE {
@@ -303,7 +309,10 @@ impl CpuWorker {
                 block_dim: (32, 8, 1),
                 shared_mem_bytes: 0,
             };
-            let mut b = self.stream.launch_builder(&self.kernel);
+            let mut b = match crop {
+                Some(_) => self.stream.launch_builder(&self.kernel_crop),
+                None => self.stream.launch_builder(&self.kernel),
+            };
             b.arg(&src)
                 .arg(&chroma)
                 .arg(&pitch)
@@ -314,6 +323,10 @@ impl CpuWorker {
                 .arg(&dh)
                 .arg(&planar)
                 .arg(&color);
+            let r = crop.unwrap_or_default();
+            if crop.is_some() {
+                b.arg(&r[0]).arg(&r[1]).arg(&r[2]).arg(&r[3]);
+            }
             // SAFETY: arguments match nv12_to_rgb(src, chroma, pitch, sw, sh, dst, dw, dh, planar,
             // color); src/chroma hold the NV12 frame (pitch pw, he rows + he/2 chroma rows); dst is
             // a 3 x oh x ow output frame inside the batch buffer.

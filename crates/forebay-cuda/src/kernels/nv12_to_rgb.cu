@@ -50,3 +50,32 @@ extern "C" __global__ void nv12_to_rgb(const unsigned char* luma, const unsigned
         out[3 * i] = r; out[3 * i + 1] = g; out[3 * i + 2] = b;
     }
 }
+
+// Same, sampling the source rectangle (rx, ry, rw, rh) (display pixels; may extend past the frame:
+// edge pixels repeat) into the dw x dh output: a crop + resize in one pass.
+extern "C" __global__ void nv12_to_rgb_crop(const unsigned char* luma, const unsigned char* chroma, int pitch,
+                                            int sw, int sh, unsigned char* out, int dw, int dh, int planar,
+                                            ColorParams cp, float rx, float ry, float rw, float rh) {
+    int dx = blockIdx.x * blockDim.x + threadIdx.x;
+    int dy = blockIdx.y * blockDim.y + threadIdx.y;
+    if (dx >= dw || dy >= dh) return;
+    float sx = rx + (dx + 0.5f) * rw / (float)dw - 0.5f;
+    float sy = ry + (dy + 0.5f) * rh / (float)dh - 0.5f;
+    float Y = sample(luma, pitch, sw, sh, 1, 0, sx, sy);
+    int cw = (sw + 1) / 2, ch = (sh + 1) / 2;
+    float cx = (sx + 0.5f) * 0.5f - 0.5f, cy = (sy + 0.5f) * 0.5f - 0.5f;
+    float U = sample(chroma, pitch, cw, ch, 2, 0, cx, cy);
+    float V = sample(chroma, pitch, cw, ch, 2, 1, cx, cy);
+    float y = (Y - cp.y_off) * cp.y_scale;
+    float u = (U - 128.f) * cp.c_scale, v = (V - 128.f) * cp.c_scale;
+    unsigned char r = clamp_u8(y + cp.r_cr * v);
+    unsigned char g = clamp_u8(y + cp.g_cb * u + cp.g_cr * v);
+    unsigned char b = clamp_u8(y + cp.b_cb * u);
+    size_t i = (size_t)dy * dw + dx;
+    if (planar) {
+        size_t plane = (size_t)dw * dh;
+        out[i] = r; out[plane + i] = g; out[2 * plane + i] = b;
+    } else {
+        out[3 * i] = r; out[3 * i + 1] = g; out[3 * i + 2] = b;
+    }
+}

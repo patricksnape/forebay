@@ -82,7 +82,20 @@ impl BufferPool {
     pub fn get(&self, stream: &Arc<CudaStream>) -> Result<CudaSlice<u8>> {
         let p = &self.0;
         let mut g = p.state.lock().unwrap();
+        let t0 = std::time::Instant::now();
+        let mut warned = false;
         loop {
+            if !warned && t0.elapsed() > Duration::from_secs(30) {
+                // The lane waits for a batch buffer to come back: normal while training steps are
+                // long, a deadlock if the consumer keeps references to every handed-out batch.
+                eprintln!(
+                    "forebay: all {} output batch buffers have been in use for 30 s; if the training \
+                     loop keeps batches (e.g. a list of tensors), clone what you keep or raise \
+                     max_batches_out",
+                    p.cap
+                );
+                warned = true;
+            }
             if let Some(f) = g.0.pop() {
                 drop(g);
                 if let Some(ev) = &f.released {

@@ -19,6 +19,15 @@ pub fn nv12_to_rgb(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> 
     ctx.load_module(ptx)?.load_function("nv12_to_rgb")
 }
 
+/// Load the NV12 -> RGB crop + resize kernel (`nv12_to_rgb` args + source rect rx, ry, rw, rh).
+pub fn nv12_to_rgb_crop(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> {
+    let ptx = match nv12_to_rgb_ptx() {
+        Ok(p) => p.clone(),
+        Err(e) => panic!("NVRTC failed to compile nv12_to_rgb.cu (a bug in forebay): {e}"),
+    };
+    ctx.load_module(ptx)?.load_function("nv12_to_rgb_crop")
+}
+
 const CROP_RESIZE_SRC: &str = include_str!("kernels/crop_resize.cu");
 
 /// Per-image crop + resize descriptor for [`crop_resize`] (layout matches `CropDesc` in the kernel).

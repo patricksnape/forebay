@@ -138,6 +138,10 @@ enum Msg {
     },
     /// The item's tensor `col` failed (or had the wrong size): zero its slot.
     Fail { step: u64, slot: usize, col: usize },
+    /// Output buffers of `step` (one per tensor), sent before any of its chunks. Taken by the IO
+    /// stage in step order, so the copier never blocks on the pool (a straggler item cannot leave
+    /// the copier waiting for a buffer while older steps still need it).
+    Begin { step: u64, outs: Vec<CudaSlice<u8>> },
 }
 
 struct Pending {
@@ -154,7 +158,6 @@ struct Pending {
 struct Copier {
     ctx: Arc<CudaContext>,
     stream: Arc<CudaStream>,
-    pools: Vec<BufferPool>,
     specs: Vec<TensorSpec>,
     batch: usize,
     inflight: VecDeque<(CudaEvent, Buf)>,
@@ -162,33 +165,35 @@ struct Copier {
 }
 
 impl Copier {
+    fn begin(&mut self, step: u64, outs: Vec<CudaSlice<u8>>) {
+        let ptrs = outs
+            .iter()
+            .map(|o| {
+                let (ptr, _sync) = o.device_ptr(&self.stream);
+                ptr
+            })
+            .collect();
+        let total = self.specs.iter().map(|s| s.bytes()).sum::<usize>() * self.batch;
+        let k = self.batch * self.specs.len();
+        self.steps.insert(
+            step,
+            Pending {
+                outs,
+                ptrs,
+                left: total,
+                got: vec![0; k],
+                failed: vec![false; k],
+                fails: 0,
+            },
+        );
+    }
+
     fn pending(&mut self, step: u64) -> Result<&mut Pending> {
-        if !self.steps.contains_key(&step) {
-            let mut outs = Vec::new();
-            let mut ptrs = Vec::new();
-            for p in &self.pools {
-                let o = p.get(&self.stream)?;
-                ptrs.push({
-                    let (ptr, _sync) = o.device_ptr(&self.stream);
-                    ptr
-                });
-                outs.push(o);
-            }
-            let total = self.specs.iter().map(|s| s.bytes()).sum::<usize>() * self.batch;
-            let k = self.batch * self.specs.len();
-            self.steps.insert(
-                step,
-                Pending {
-                    outs,
-                    ptrs,
-                    left: total,
-                    got: vec![0; k],
-                    failed: vec![false; k],
-                    fails: 0,
-                },
-            );
-        }
-        Ok(self.steps.get_mut(&step).unwrap())
+        self.steps.get_mut(&step).ok_or_else(|| {
+            Error::Other(format!(
+                "tensor lane: chunk for step {step} before its buffers"
+            ))
+        })
     }
 
     fn retire(&mut self, block: bool) {
@@ -207,6 +212,10 @@ impl Copier {
     /// Returns the step if it is complete.
     fn handle(&mut self, m: Msg) -> Result<Option<(u64, Pending)>> {
         let (step, done) = match m {
+            Msg::Begin { step, outs } => {
+                self.begin(step, outs);
+                return Ok(None);
+            }
             Msg::Chunk {
                 step,
                 slot,
@@ -357,7 +366,6 @@ impl TensorLane {
             let mut c = Copier {
                 ctx: ctx.clone(),
                 stream: stream.clone(),
-                pools: pools.clone(),
                 specs: cfg.tensors.clone(),
                 batch: cfg.batch,
                 inflight: VecDeque::new(),
@@ -376,11 +384,45 @@ impl TensorLane {
             ordered: false,
         };
         let (sched2, plan2) = (sched.clone(), plan.clone());
+        let (pools2, stream2, ctx2, chunk_tx2) =
+            (pools.clone(), stream.clone(), ctx.clone(), chunk_tx.clone());
         let par = cfg.items_in_flight.max(1);
         let rank = cfg.rank;
         let io = rt.spawn(async move {
             let msgs = futures::stream::iter(start * b..)
+                .then(move |q| {
+                    // A step's buffers before its first item (in step order; waits for the consumer
+                    // to release one, which never needs the copier).
+                    let (pools, stream, ctx, tx) = (
+                        pools2.clone(),
+                        stream2.clone(),
+                        ctx2.clone(),
+                        chunk_tx2.clone(),
+                    );
+                    async move {
+                        if q % b == 0 {
+                            // On a blocking thread, awaited: the IO task keeps polling the
+                            // reads already in flight (older steps) while this waits.
+                            let outs = tokio::task::spawn_blocking(move || {
+                                let _ = ctx.bind_to_thread();
+                                pools.iter().map(|p| p.get(&stream)).collect::<Result<Vec<_>>>()
+                            })
+                            .await
+                            .map_err(|e| Error::Other(e.to_string()))
+                            .and_then(|r| r);
+                            match outs {
+                                Ok(outs) => {
+                                    let _ = tx.send(Msg::Begin { step: q / b, outs }).await;
+                                }
+                                Err(_) => return None,
+                            }
+                        }
+                        Some(q)
+                    }
+                })
+                .take_while(|q| futures::future::ready(q.is_some()))
                 .map(move |q| {
+                    let q = q.unwrap();
                     let p = rank.position(b, q);
                     let (sched, plan, locs, objects, specs, opts) = (
                         sched2.clone(),

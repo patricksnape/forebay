@@ -101,6 +101,12 @@ pub struct VideoConfig {
     pub buckets: Vec<(u32, u32, u32)>,
     /// Explicit bucket per video (index into `buckets`).
     pub sample_buckets: Option<Vec<u32>>,
+    /// Crop boxes [x0, y0, x1, y1] (source pixels): output that region of each frame (expanded to
+    /// the output's aspect ratio) instead of the whole frame. Per video, or per unit (unit tables).
+    pub crops: Option<Crops>,
+    /// Box jitter: (relative size, relative shift) ranges, drawn per item from the planner's keys
+    /// (size x U(1 - s, 1 + s), centre + U(-t, t) x size).
+    pub crop_jitter: (f32, f32),
     /// CPU (libavcodec) decode workers next to the NVDEC sessions; with `sessions = 0`, CPU only.
     /// Both pull from one queue (hybrid: whichever is free takes the next clip; outputs are
     /// byte-identical either way).
@@ -132,6 +138,43 @@ pub enum VideoUnits {
         start: Vec<f64>,
         end: Vec<f64>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Crops {
+    PerVideo(Vec<[f32; 4]>),
+    PerUnit(Vec<[f32; 4]>),
+}
+
+/// The source rectangle [x, y, w, h] for box [x0, y0, x1, y1]: jittered (planner keys), expanded
+/// around its centre to the output aspect ratio (h, w). None for an empty box.
+fn crop_rect(
+    b: [f32; 4],
+    (oh, ow): (u32, u32),
+    (js, jt): (f32, f32),
+    keys: &forebay_plan::ItemKeys,
+) -> Option<[f32; 4]> {
+    use forebay_plan::Op;
+    let (w, h) = (b[2] - b[0], b[3] - b[1]);
+    if !(w > 0.0 && h > 0.0) {
+        return None;
+    }
+    let u = |i: u32| keys.uniform(Op::Aug(7), i) as f32 * 2.0 - 1.0;
+    let size = w.max(h) * (1.0 + js * u(0));
+    let (cx, cy) = (
+        (b[0] + b[2]) / 2.0 + jt * size * u(1),
+        (b[1] + b[3]) / 2.0 + jt * size * u(2),
+    );
+    // Expand the shorter side to the output aspect.
+    let a = ow as f32 / oh as f32;
+    let (rw, rh) = if w.max(h) == w || a >= 1.0 {
+        let rw = size.max(size * a);
+        (rw, rw / a)
+    } else {
+        let rh = size.max(size / a);
+        (rh * a, rh)
+    };
+    Some([cx - rw / 2.0, cy - rh / 2.0, rw, rh])
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,6 +218,8 @@ impl VideoConfig {
             index_cache: true,
             index_builders: 4,
             cpu_decoders: 0,
+            crops: None,
+            crop_jitter: (0.0, 0.0),
         }
     }
 }
@@ -205,6 +250,10 @@ pub struct VideoBatch {
     pub shape: (u32, u32, u32),
     /// Clips that were shorter than requested (padded with their last frame).
     pub short: usize,
+    /// Display-order frame number of each output frame, [B * T] row-major (-1: failed slot).
+    pub frame_index: Vec<i64>,
+    /// Source rectangle [x, y, w, h] each clip was cropped from (NaN: whole frame).
+    pub crops: Vec<[f32; 4]>,
 }
 
 /// Lane counters (monotonic), for `stats()` / `explain()`.
@@ -510,6 +559,8 @@ struct Fetched {
     _permit: Option<tokio::sync::OwnedSemaphorePermit>,
     item: Option<Item>,
     audio: Option<AudioItem>,
+    /// Source rectangle [x, y, w, h] to output (crop + resize) instead of the whole frame.
+    crop: Option<[f32; 4]>,
 }
 
 struct Batch {
@@ -518,6 +569,10 @@ struct Batch {
     /// (frames, height, width) of every slot.
     shape: (u32, u32, u32),
     short: AtomicUsize,
+    /// Display-order frame number of every output frame, [B * frames] (-1 for failed slots).
+    frame_index: Mutex<Vec<i64>>,
+    /// Crop rectangle per slot (NaN when the whole frame is output).
+    crops: Mutex<Vec<[f32; 4]>>,
     out: Mutex<Option<CudaSlice<u8>>>,
     out_ptr: u64,
     /// Recorded on the lane stream once `out` may be written (its previous consumer is done).
@@ -587,6 +642,7 @@ impl Session {
             let dec = self
                 .decoder(codec, size)
                 .ok_or_else(|| format!("no decoder for {codec:?}"))?;
+            dec.set_crop(f.crop);
             let stream = dec.stream().clone();
             let st0 = dec.stats();
             stream.wait(&b.writable).map_err(|e| e.to_string())?;
@@ -957,7 +1013,7 @@ fn cpu_run(w: &mut crate::video_cpu::CpuWorker, f: &mut Fetched, stats: &LaneSta
         }
         stats.packets_fed.fetch_add(fed, Relaxed);
         stats.packets_dropped.fetch_add(dropped, Relaxed);
-        let n = w.decode(v.codec, runs, &targets, (h, wd))?;
+        let n = w.decode(v.codec, runs, &targets, (h, wd), f.crop)?;
         if n != frames as usize {
             return Err(format!("CPU decode produced {n} of {frames} frames"));
         }
@@ -1036,6 +1092,8 @@ struct Planned {
     t0: f64,
     short: bool,
     aud: Option<AudioItem>,
+    crop: Option<[f32; 4]>,
+    frame_index: Vec<i64>,
 }
 
 type Feed = Box<dyn Iterator<Item = (u64, PlanItem, u32)> + Send>;
@@ -1361,6 +1419,8 @@ impl VideoLane {
             stats.clone(),
         );
         let shapes2 = shapes.clone();
+        let crops = Arc::new(cfg.crops.clone());
+        let crop_jitter = cfg.crop_jitter;
         let lookahead = cfg.lookahead.max(1);
         // Media bytes in flight (read, not yet decoded): 3/4 of the arena, in BUDGET_UNIT permits.
         let budget_units = ((cfg.arena_bytes as u64 * 3 / 4) / BUDGET_UNIT).max(1) as u32;
@@ -1370,11 +1430,16 @@ impl VideoLane {
             // Stage 1 (concurrent, in order): index (cached / built) + frame plan. Small memory.
             let planned = futures::stream::iter(feed)
                 .map(|(q, it, bucket)| {
-                    let (indexes, shapes, stats) =
-                        (indexes.clone(), shapes2.clone(), stats2.clone());
+                    let (indexes, shapes, stats, crops) = (
+                        indexes.clone(),
+                        shapes2.clone(),
+                        stats2.clone(),
+                        crops.clone(),
+                    );
                     async move {
                         let row = it.span.sample;
                         let frames = shapes[bucket as usize].0;
+                        let shape_hw = (shapes[bucket as usize].1, shapes[bucket as usize].2);
                         let ix = indexes.get(row).await;
                         let ix = ix.filter(|_| !injected("FOREBAY_FAIL_IO_ROWS", row));
                         let planned = ix.and_then(|ix| {
@@ -1391,6 +1456,21 @@ impl VideoLane {
                                 return None;
                             }
                             let ct = clip_times(v, frames, spacing, &it.selection);
+                            // Frame numbers (display order) of the shown pts.
+                            let mut sorted = v.packets.pts.clone();
+                            sorted.sort_unstable();
+                            let frame_index: Vec<i64> = ct
+                                .shown
+                                .iter()
+                                .map(|p| sorted.binary_search(p).map_or(-1, |i| i as i64))
+                                .collect();
+                            let crop = Option::as_ref(&*crops).and_then(|c| {
+                                let bx = match c {
+                                    Crops::PerVideo(b) => *b.get(row as usize)?,
+                                    Crops::PerUnit(b) => *b.get(it.unit as usize)?,
+                                };
+                                crop_rect(bx, (shape_hw.0, shape_hw.1), crop_jitter, &it.keys)
+                            });
                             if ct.short && short_policy == Short::Skip {
                                 debug(format_args!("row {row}: shorter than the clip, skipped"));
                                 return None;
@@ -1428,6 +1508,8 @@ impl VideoLane {
                                 t0: ct.t0,
                                 short: ct.short,
                                 aud,
+                                crop,
+                                frame_index,
                             })
                         });
                         (q, it, bucket, planned)
@@ -1466,6 +1548,11 @@ impl VideoLane {
                         let r = &rows[row as usize];
                         let mut audio = None;
                         let short = planned.as_ref().is_some_and(|p| p.short);
+                        let crop = planned.as_ref().and_then(|p| p.crop);
+                        let frame_index = planned
+                            .as_ref()
+                            .map(|p| p.frame_index.clone())
+                            .unwrap_or_default();
                         let item = async {
                             let Planned {
                                 ix,
@@ -1507,7 +1594,15 @@ impl VideoLane {
                             Some((ix, groups, bufs, shown, t0))
                         }
                         .await;
-                        (q, it, bucket, item, audio, permit, short)
+                        (
+                            q,
+                            it,
+                            bucket,
+                            item,
+                            audio,
+                            permit,
+                            (short, crop, frame_index),
+                        )
                     }
                 })
                 .buffered(lookahead);
@@ -1517,7 +1612,9 @@ impl VideoLane {
             // batches). Decode failures are handled at the batch (a copy of another item); so are
             // read failures when bucketing (every batch is one bucket's planned items).
             let (mut step, mut slot, mut skipped) = (start, 0usize, 0usize);
-            while let Some((q, it, bucket, item, audio, permit, short)) = items.next().await {
+            while let Some((q, it, bucket, item, audio, permit, (short, crop, frame_index))) =
+                items.next().await
+            {
                 if item.is_none() && !bucketed {
                     skipped += 1;
                     stats2.skipped.fetch_add(1, Relaxed);
@@ -1552,6 +1649,12 @@ impl VideoLane {
                         bucket,
                         shape: shapes2[bucket as usize],
                         short: AtomicUsize::new(0),
+                        frame_index: Mutex::new(vec![
+                            -1;
+                            b as usize
+                                * shapes2[bucket as usize].0 as usize
+                        ]),
+                        crops: Mutex::new(vec![[f32::NAN; 4]; b as usize]),
                         out_ptr: ptr,
                         out: Mutex::new(Some(out)),
                         writable,
@@ -1585,7 +1688,18 @@ impl VideoLane {
                 if slot + 1 == b as usize {
                     batch.end_position.store(q + 1, Relaxed);
                 }
+                {
+                    let n = batch.shape.0 as usize;
+                    let mut fi = batch.frame_index.lock().unwrap();
+                    if frame_index.len() == n {
+                        fi[slot * n..(slot + 1) * n].copy_from_slice(&frame_index);
+                    }
+                    if let Some(c) = crop {
+                        batch.crops.lock().unwrap()[slot] = c;
+                    }
+                }
                 let f = Fetched {
+                    crop,
                     slot,
                     batch,
                     item,
@@ -1789,6 +1903,8 @@ impl VideoLane {
             bucket: b.bucket,
             shape,
             short: b.short.load(Relaxed),
+            frame_index: b.frame_index.lock().unwrap().clone(),
+            crops: b.crops.lock().unwrap().clone(),
         })
     }
 
