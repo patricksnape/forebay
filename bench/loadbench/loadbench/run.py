@@ -67,6 +67,15 @@ def main():
     print(a.loader, a.tag, " ".join(f"{k}={rec[k]:.3g}" if isinstance(rec[k], float) else f"{k}={rec[k]}"
                                     for k in keys))
     sys.stdout.flush()
+    if os.environ.get("NVTX_INJECTION64_PATH"):
+        # Under Nsight Systems: os._exit skips CUPTI's exit-time flush, losing every CUDA kernel and
+        # memcpy record (NVTX ranges survive). Stop the profiler first so the buffers are written.
+        try:
+            import torch
+            torch.cuda.synchronize()
+            torch.cuda.cudart().cudaProfilerStop()
+        except Exception:
+            pass
     os._exit(0)  # don't wait on loader worker teardown
 
 

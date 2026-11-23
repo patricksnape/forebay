@@ -349,7 +349,7 @@ class Pipeline:
             t = time.perf_counter()
             if _TRACING[0] or nsys:
                 w0 = time.monotonic_ns()
-                if st["steps"]:
+                if "step_ns" in st:  # (absent on the first traced step)
                     rec("python.step", st["step_ns"], w0)  # the consumer's time between batches
                 with _nvtx_range("forebay.wait"):
                     item = next(gen)
@@ -423,6 +423,10 @@ class Pipeline:
             p.source.uri, p.local_batch, vd.frames, stride=vd.stride, fps=vd.fps, size=vd.size, seed=p.seed,
             start_step=self._start_step, dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle, sessions=vd.sessions, device=self._device,
             max_batches_out=self._max_batches_out, io_limit=self._io_limit, endpoint=p.source.endpoint,
+            # The video lane counts lookahead in items (clips in flight), the others in batches.
+            # Hybrid: CPU workers only take clips whose batch is far enough ahead (their decode is
+            # slower), so keep >= 16 batches in flight.
+            lookahead=max(32, (max(self._lookahead, 16) if vd.decode == "hybrid" else self._lookahead) * p.local_batch),
             region=p.source.region, manifest=vd.manifest, audio_rate=vd.audio_rate,
             audio_channels=vd.audio_channels, audio_seconds=vd.audio_seconds,
             start_position=self._state.get("position"), source=p.source.kind, align=vd.align, short=vd.short,

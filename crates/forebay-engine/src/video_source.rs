@@ -176,7 +176,54 @@ pub(crate) struct Indexes {
     disk: Option<PathBuf>,
     /// ffprobe processes at once.
     builders: tokio::sync::Semaphore,
+    /// Whole-object downloads at once (S3 folders; network-bound, so separate from `builders`).
+    downloads: tokio::sync::Semaphore,
+    whole: Option<Arc<WholeObjects>>,
     pub stats: Arc<IndexStats>,
+}
+
+/// S3 folders: objects downloaded whole to build their index, kept (up to a byte budget, oldest
+/// out first) and served to the scheduler as a cache, so the item that triggered the download, and
+/// later clips of the same video, decode from those bytes instead of fetching them again.
+pub(crate) struct WholeObjects {
+    arena: forebay_core::arena::Arena,
+    held: Mutex<std::collections::VecDeque<(Arc<str>, forebay_core::arena::Buf)>>,
+}
+
+impl WholeObjects {
+    pub fn new(budget: usize) -> Self {
+        WholeObjects {
+            arena: forebay_core::arena::Arena::heap(budget),
+            held: Mutex::new(Default::default()),
+        }
+    }
+
+    fn insert(&self, object: Arc<str>, data: &[u8]) {
+        let mut held = self.held.lock().unwrap();
+        loop {
+            match self.arena.try_alloc(data.len()) {
+                Ok(Some(mut b)) => {
+                    b.copy_from_slice(data);
+                    held.push_back((object, b.freeze()));
+                    return;
+                }
+                // Full: drop the oldest (its bytes free once no read still holds a slice).
+                Ok(None) if !held.is_empty() => {
+                    held.pop_front();
+                }
+                _ => return,
+            }
+        }
+    }
+}
+
+impl forebay_io::Cache for WholeObjects {
+    fn get(&self, object: &str, range: std::ops::Range<u64>) -> Option<forebay_core::arena::Buf> {
+        let held = self.held.lock().unwrap();
+        let (_, b) = held.iter().rev().find(|(o, _)| &**o == object)?;
+        (range.end as usize <= b.len()).then(|| b.slice(range.start as usize..range.end as usize))
+    }
+    fn put(&self, _object: &str, _offset: u64, _data: &[u8]) {}
 }
 
 fn cache_root() -> PathBuf {
@@ -192,6 +239,7 @@ impl Indexes {
         store: Option<Arc<dyn object_store::ObjectStore>>,
         disk_cache: bool,
         builders: usize,
+        whole: Option<Arc<WholeObjects>>,
     ) -> Self {
         Indexes {
             sched,
@@ -201,6 +249,8 @@ impl Indexes {
             memory: Mutex::new(HashMap::new()),
             disk: disk_cache.then(cache_root),
             builders: tokio::sync::Semaphore::new(builders.max(1)),
+            downloads: tokio::sync::Semaphore::new(16),
+            whole,
             stats: Arc::default(),
         }
     }
@@ -270,17 +320,23 @@ impl Indexes {
             self.stats.disk_hits.fetch_add(1, Relaxed);
             return Some(ix);
         }
-        let _permit = self.builders.acquire().await.ok()?;
         let t = Instant::now();
         let (path, tmp) = match &self.store {
             None => (PathBuf::from(format!("/{object}")), None),
             Some(store) => {
                 use object_store::ObjectStoreExt;
                 let p = object_store::path::Path::from(&*object);
-                let bytes = async { store.get(&p).await?.bytes().await }
-                    .await
-                    .map_err(|e| debug(format_args!("download {object}: {e}")))
-                    .ok()?;
+                // Downloads overlap freely (up to `downloads`); only ffprobe is limited by `builders`.
+                let bytes = {
+                    let _d = self.downloads.acquire().await.ok()?;
+                    async { store.get(&p).await?.bytes().await }
+                        .await
+                        .map_err(|e| debug(format_args!("download {object}: {e}")))
+                        .ok()?
+                };
+                if let Some(w) = &self.whole {
+                    w.insert(object.clone(), &bytes);
+                }
                 self.stats
                     .download_bytes
                     .fetch_add(bytes.len() as u64, Relaxed);
@@ -292,6 +348,7 @@ impl Indexes {
                 (f.clone(), Some(f))
             }
         };
+        let _permit = self.builders.acquire().await.ok()?;
         let ix = tokio::task::spawn_blocking(move || {
             forebay_index::ingest_with(&path, forebay_index::IngestOptions { validate: false })
         })

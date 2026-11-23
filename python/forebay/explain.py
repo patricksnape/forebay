@@ -207,8 +207,9 @@ def _explain_video(pipe, st) -> Report:
             f"re-encode the sources and re-ingest: python -m forebay.tools.ingest_lance NEW.lance <sources> --gop {gop_s}",
             gain=1 / max(1 - lead_first * (1 - gop_s / gop), 0.2) if loader_bound and vd.align == "random" else 1.0,
             kind="speed" if loader_bound and vd.align == "random" else "quality"))
-    # --- Source resolution.
-    if oversized:
+    # --- Source resolution. (Not with crops: shrinking whole frames shrinks the crops too, often
+    # below the output size; the pre-crop finding covers those.)
+    if oversized and vd.crop is None:
         f.append(Finding(
             f"Store a downscaled copy (sources are {src_px / out_px:.0f}x the output pixels)",
             f"NVDEC decodes every frame at full size (mean short side ~{short_src:.0f} px) before the resize; "
@@ -217,6 +218,28 @@ def _explain_video(pipe, st) -> Report:
             f"downscale while ingesting: {ingest}" if facts["source"] == "folder" else
             f"re-ingest downscaled: python -m forebay.tools.ingest_lance NEW.lance <sources> --short-side {side}",
             gain=(PICTURE_PX + src_px) / (PICTURE_PX + new_px) if loader_bound else 1.0))
+    # --- Small crops: every frame is decoded whole, so a small region costs a full-frame decode.
+    # 300VW faces (~10-20% of a 720p frame), 32-frame clips: whole H.264 frames 2.7k frames/s (hybrid);
+    # pre-cropped H.264 18-19k; crop regions as JPEG frames (region decode) 12.75k.
+    boxes = None
+    if vd.crop == "units":
+        boxes = list(getattr(plan.units, "box", None) or [])
+    elif vd.crop is not None:
+        boxes = list(vd.crop)
+    if boxes:
+        areas = [max(b[2] - b[0], 1) * max(b[3] - b[1], 1) for b in boxes]
+        crop_frac = sum(areas) / len(areas) / max(src_px, 1)
+        if crop_frac < 0.25:
+            gain = min(1 / max(crop_frac, 0.02), 7.0) if loader_bound else 1.0
+            f.append(Finding(
+                f"Pre-crop the videos to the crop regions (crops are {100 * crop_frac:.0f}% of a frame)",
+                "video can't be region-decoded: every frame is decoded whole and the crop is cut after. "
+                "Re-encoding each video (or unit) cropped to its box (plus the jitter margin) decodes only "
+                "those pixels (300VW faces: 2.7k -> 18k frames/s); alternatively store the frames as JPEG "
+                "rows and use .image(clips=...), which decodes only the region (12.75k frames/s)",
+                "ffmpeg -i in.mp4 -vf crop=W:H:X:Y (even integer X, Y, W, H) -c:v libx264 -crf 18 out.mp4 per "
+                "box with margin, then shift the boxes by (X, Y)",
+                gain=gain))
     # --- Data issues.
     if c["unsupported"]:
         f.append(Finding(

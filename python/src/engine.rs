@@ -354,7 +354,7 @@ impl VideoLane {
         shuffle="global", sessions=1, lookahead=32, device=0, max_batches_out=3, io_limit=16,
         arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, start_position=None,
         source="lance", align="random", short="pad", segments=None, table=None, weights=None, buckets=None,
-        sample_buckets=None, index_cache=true, index_builders=4, cpu_decoders=0, crops=None,
+        sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0)))]
     #[allow(clippy::too_many_arguments)]
     fn new(

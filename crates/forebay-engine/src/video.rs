@@ -7,11 +7,11 @@
 //! session saturates a consumer GPU's single engine, datacenter GPUs have several) feed the packets,
 //! convert + resize on the GPU and copy each wanted frame into the item's slot of a pooled batch
 //! buffer. The batch is handed out with a ready event (no host sync).
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtr, sys};
@@ -113,7 +113,7 @@ pub struct VideoConfig {
     pub cpu_decoders: usize,
     /// Folder source: keep built indexes in ~/.cache/forebay/index.
     pub index_cache: bool,
-    /// Folder source: ffprobe processes at once.
+    /// Folder source: ffprobe processes at once (0 = half the cores, at least 4).
     pub index_builders: usize,
 }
 
@@ -301,7 +301,7 @@ pub struct LaneStats {
     pub setup_ns: AtomicU64,
 }
 
-fn manifest_rows(dir: &std::path::Path) -> Result<(Vec<Arc<str>>, Vec<Row>)> {
+fn manifest_rows(dir: &std::path::Path, uri: &str) -> Result<(Vec<Arc<str>>, Vec<Row>)> {
     use arrow::array::{Array, AsArray};
     use arrow::datatypes::{DataType, Int32Type, Int64Type};
     let m = forebay_manifest::Manifest::open(dir)
@@ -312,7 +312,11 @@ fn manifest_rows(dir: &std::path::Path) -> Result<(Vec<Arc<str>>, Vec<Row>)> {
     let ib = m
         .blob("media_index")
         .ok_or_else(|| Error::Other("manifest has no `media_index` blob".into()))?;
-    let objects: Vec<Arc<str>> = m.objects().iter().map(|o| Arc::from(o.as_str())).collect();
+    let objects: Vec<Arc<str>> = m
+        .objects_at(uri)
+        .iter()
+        .map(|o| Arc::from(o.as_str()))
+        .collect();
     let pos: HashMap<&str, u32> = m
         .objects()
         .iter()
@@ -556,6 +560,149 @@ fn resample_into(a: &forebay_audio::Audio, rate: u32, channels: u32, out: &mut [
 /// A read item: its index, decode runs, their bytes, the pts each output frame shows, clip start.
 type Item = (Arc<MediaIndex>, Vec<FrameGroup>, Vec<BufMut>, Vec<i64>, f64);
 
+/// Whether an access unit is a picture no other picture references (H.264 nal_ref_idc 0; HEVC
+/// sub-layer non-reference in the top temporal layer `hevc_tid`, None = unknown: keep everything).
+fn non_reference(codec: VideoCodec, au: &[u8], nls: u8, hevc_tid: Option<u8>) -> bool {
+    match codec {
+        VideoCodec::H264 => forebay_index::annexb::h264_non_reference(au, nls),
+        VideoCodec::Hevc => {
+            hevc_tid.is_some_and(|t| forebay_index::annexb::hevc_non_reference(au, nls, t))
+        }
+        _ => false,
+    }
+}
+
+/// Decode work between the IO stage and the decoders, at most `cap` items. NVDEC sessions take the
+/// oldest item (its batch is needed soonest). With NVDEC sessions present, CPU workers take the
+/// oldest item whose batch is far enough ahead that a CPU decode (measured) finishes before the
+/// consumer reaches it (earliest feasible deadline): a slow CPU item never holds up the in-order
+/// batch the consumer waits for. A CPU faster than NVDEC (small clips) therefore works at the
+/// front, a slower one (large / 4:4:4 frames) further back. CPU-only lanes take the oldest.
+struct JobQueue {
+    q: Mutex<(VecDeque<Fetched>, bool)>,
+    cv: Condvar,
+    cap: usize,
+    /// The consumer's next step (set by next_batch).
+    next: AtomicU64,
+    /// EWMA of the time between delivered batches, ns (0 = not yet known).
+    batch_ns: AtomicU64,
+    /// EWMA of one CPU item's decode time, ns (0 = not yet known).
+    cpu_ns: AtomicU64,
+    /// Sum of the queue depth seen at each pop, and pops (mean depth = depth_sum / pops).
+    depth_sum: AtomicU64,
+    pops: AtomicU64,
+    /// Items taken by CPU workers.
+    cpu_taken: AtomicU64,
+}
+
+impl JobQueue {
+    fn new(cap: usize) -> Self {
+        JobQueue {
+            q: Mutex::new((VecDeque::new(), false)),
+            cv: Condvar::new(),
+            cap: cap.max(1),
+            next: AtomicU64::new(0),
+            batch_ns: AtomicU64::new(0),
+            cpu_ns: AtomicU64::new(0),
+            depth_sum: AtomicU64::new(0),
+            pops: AtomicU64::new(0),
+            cpu_taken: AtomicU64::new(0),
+        }
+    }
+
+    /// Queue an item (blocks while full); false once closed.
+    fn push(&self, f: Fetched) -> bool {
+        let mut g = self.q.lock().unwrap();
+        while g.0.len() >= self.cap && !g.1 {
+            g = self.cv.wait(g).unwrap();
+        }
+        if g.1 {
+            return false;
+        }
+        g.0.push_back(f);
+        self.cv.notify_all();
+        true
+    }
+
+    fn close(&self) {
+        self.q.lock().unwrap().1 = true;
+        self.cv.notify_all();
+    }
+
+    /// The oldest item; None once closed and drained.
+    fn pop_oldest(&self) -> Option<Fetched> {
+        let mut g = self.q.lock().unwrap();
+        loop {
+            let depth = g.0.len() as u64;
+            if let Some(f) = g.0.pop_front() {
+                self.depth_sum.fetch_add(depth, Relaxed);
+                self.pops.fetch_add(1, Relaxed);
+                self.cv.notify_all();
+                return Some(f);
+            }
+            if g.1 {
+                return None;
+            }
+            g = self.cv.wait(g).unwrap();
+        }
+    }
+
+    /// For a CPU worker next to NVDEC sessions: the oldest item whose batch has enough slack.
+    fn pop_for_cpu(&self) -> Option<Fetched> {
+        let mut g = self.q.lock().unwrap();
+        loop {
+            // Steps only grow along the queue, so the first feasible step is the earliest one.
+            let mut i = 0;
+            let mut last = None;
+            while i < g.0.len() {
+                let step = g.0[i].batch.step;
+                if last != Some(step) {
+                    if self.cpu_may_take(step) {
+                        break;
+                    }
+                    last = Some(step);
+                }
+                i += 1;
+            }
+            if i < g.0.len() {
+                self.cpu_taken.fetch_add(1, Relaxed);
+                let f = g.0.remove(i);
+                self.cv.notify_all();
+                return f;
+            }
+            if g.0.is_empty() && g.1 {
+                return None;
+            }
+            // Slack grows as the consumer advances; re-check on any change or after a moment.
+            g = self.cv.wait_timeout(g, Duration::from_millis(2)).unwrap().0;
+        }
+    }
+
+    /// Whether a CPU decode of an item of `step` would finish (with a 1.5x margin) before the
+    /// consumer needs that batch. Optimistic until both times are measured.
+    fn cpu_may_take(&self, step: u64) -> bool {
+        let (cpu, batch) = (self.cpu_ns.load(Relaxed), self.batch_ns.load(Relaxed));
+        if cpu == 0 || batch == 0 {
+            return true;
+        }
+        let lead = step.saturating_sub(self.next.load(Relaxed)) as f64;
+        lead * batch as f64 > 1.5 * cpu as f64
+    }
+
+    fn note(ewma: &AtomicU64, ns: u64) {
+        let old = ewma.load(Relaxed);
+        ewma.store(if old == 0 { ns } else { (old * 7 + ns) / 8 }, Relaxed);
+    }
+}
+
+/// Closes the job queue when the IO stage ends (finished, failed or aborted with the lane).
+struct CloseOnDrop(Arc<JobQueue>);
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
 struct Fetched {
     slot: usize,
     batch: Arc<Batch>,
@@ -641,6 +788,7 @@ impl Session {
             let (ix, groups, bufs, shown, _) = f.item.as_mut().ok_or("no item")?;
             let v = ix.video.as_ref().ok_or("no video track")?;
             let codec = v.codec;
+            let hevc_tid = forebay_index::annexb::hevc_max_temporal_id(&v.param_sets);
             let ctx = self.ctx.clone();
             let stats = self.stats.clone();
             let dec = self
@@ -673,9 +821,8 @@ impl Session {
                     }
                     // Non-reference pictures that are not output are never needed: skip them (a
                     // stride > 1 clip drops most B-frames this way).
-                    if codec == VideoCodec::H264
-                        && g.keep.binary_search(&v.packets.pts[pi]).is_err()
-                        && forebay_index::annexb::h264_non_reference(pkt, nls)
+                    if g.keep.binary_search(&v.packets.pts[pi]).is_err()
+                        && non_reference(codec, pkt, nls, hevc_tid)
                     {
                         stats.packets_dropped.fetch_add(1, Relaxed);
                         continue;
@@ -753,6 +900,15 @@ impl Session {
             .decode_ns
             .fetch_add(t_start.elapsed().as_nanos() as u64, Relaxed);
         if ok.is_err() {
+            // A clip that failed part-way leaves its decoder mid-stream: pictures still queued in
+            // the parser would be displayed by the next clip's flush against a decoder that may
+            // since have been reconfigured or rebuilt for another size (a segfault in libnvcuvid).
+            // Drop this session's decoders; the next clip creates fresh ones. The slot's frames are
+            // zeroed on the default stream below, so wait for the decoders' streams first.
+            for d in self.decoders.values() {
+                let _ = d.stream().synchronize();
+            }
+            self.decoders.clear();
             // Zero the slot (on the first decoder's stream, or a fresh one).
             let n = frames as usize * frame_bytes;
             let stream = self.ctx.default_stream();
@@ -855,7 +1011,7 @@ fn verify(
 
 fn session_thread(
     ctx: Arc<CudaContext>,
-    jobs: Arc<Mutex<Receiver<Fetched>>>,
+    jobs: Arc<JobQueue>,
     done: SyncSender<Arc<Batch>>,
     slot_bytes: usize,
     audio: Option<(u32, u32, usize)>,
@@ -874,9 +1030,8 @@ fn session_thread(
         stats,
     };
     loop {
-        let mut f = match jobs.lock().unwrap().recv() {
-            Ok(f) => f,
-            Err(_) => return,
+        let Some(mut f) = jobs.pop_oldest() else {
+            return;
         };
         let ok = f.item.is_some() && {
             let _s = crate::trace::span(c"video.nvdec.clip").arg("step", f.batch.step);
@@ -934,7 +1089,8 @@ fn complete(
 /// CPU decode worker thread (libavcodec; see video_cpu).
 fn cpu_thread(
     ctx: Arc<CudaContext>,
-    jobs: Arc<Mutex<Receiver<Fetched>>>,
+    jobs: Arc<JobQueue>,
+    hybrid: bool,
     done: SyncSender<Arc<Batch>>,
     audio: Option<(u32, u32, usize)>,
     stats: Arc<LaneStats>,
@@ -946,11 +1102,19 @@ fn cpu_thread(
         return;
     };
     loop {
-        let mut f = match jobs.lock().unwrap().recv() {
-            Ok(f) => f,
-            Err(_) => return,
+        let job = if hybrid {
+            jobs.pop_for_cpu()
+        } else {
+            jobs.pop_oldest()
         };
+        let Some(mut f) = job else {
+            return;
+        };
+        let t0 = std::time::Instant::now();
         let ok = f.item.is_some() && cpu_run(&mut w, &mut f, &stats);
+        if ok {
+            JobQueue::note(&jobs.cpu_ns, t0.elapsed().as_nanos() as u64);
+        }
         if !complete(f, ok, audio, &stats, &done) {
             return;
         }
@@ -972,6 +1136,7 @@ fn cpu_run(w: &mut crate::video_cpu::CpuWorker, f: &mut Fetched, stats: &LaneSta
         }
         let (ix, groups, bufs, shown, _) = f.item.as_mut().ok_or("no item")?;
         let v = ix.video.as_ref().ok_or("no video track")?;
+        let hevc_tid = forebay_index::annexb::hevc_max_temporal_id(&v.param_sets);
         w.stream().wait(&b.writable).map_err(|e| e.to_string())?;
         let mut targets: HashMap<i64, Target> = HashMap::new();
         for (k, p) in shown.iter().enumerate() {
@@ -998,9 +1163,8 @@ fn cpu_run(w: &mut crate::video_cpu::CpuWorker, f: &mut Fetched, stats: &LaneSta
             for &(pi, off) in &g.video {
                 let pkt = &buf[off as usize..off as usize + v.packets.size[pi] as usize];
                 let pts = v.packets.pts[pi];
-                if v.codec == VideoCodec::H264
-                    && g.keep.binary_search(&pts).is_err()
-                    && forebay_index::annexb::h264_non_reference(pkt, fed_nls)
+                if g.keep.binary_search(&pts).is_err()
+                    && non_reference(v.codec, pkt, fed_nls, hevc_tid)
                 {
                     dropped += 1;
                     continue;
@@ -1057,6 +1221,8 @@ fn cpu_run(w: &mut crate::video_cpu::CpuWorker, f: &mut Fetched, stats: &LaneSta
 }
 
 pub struct VideoLane {
+    jobs: Arc<JobQueue>,
+    last_batch: Option<std::time::Instant>,
     cfg: VideoConfig,
     rt: tokio::runtime::Runtime,
     io: tokio::task::JoinHandle<()>,
@@ -1157,7 +1323,7 @@ impl VideoLane {
                     Some(d) => d.clone(),
                     None => fetch_manifest(&rt, st, bucket, prefix)?,
                 };
-                let (o, r) = manifest_rows(&dir)?;
+                let (o, r) = manifest_rows(&dir, &cfg.uri)?;
                 (o, r, Vec::new())
             }
             (SourceKind::Manifest, _, _) => {
@@ -1165,7 +1331,7 @@ impl VideoLane {
                     .manifest
                     .clone()
                     .unwrap_or_else(|| PathBuf::from(&cfg.uri).join("_forebay"));
-                let (o, r) = manifest_rows(&dir)?;
+                let (o, r) = manifest_rows(&dir, &cfg.uri)?;
                 (o, r, Vec::new())
             }
             (SourceKind::Folder, Some((_, prefix)), Some(st)) => {
@@ -1190,17 +1356,30 @@ impl VideoLane {
             max_limit: 1024,
             ..Default::default()
         };
-        let sched = Scheduler::new(transport, arena, io_cfg);
         let folder_store = (cfg.source == SourceKind::Folder)
             .then(|| store.clone())
             .flatten();
+        // S3 folders download whole objects to index them: keep those for the media reads.
+        let whole = folder_store
+            .as_ref()
+            .map(|_| Arc::new(crate::video_source::WholeObjects::new(512 << 20)));
+        let mut sched = Scheduler::new(transport, arena, io_cfg);
+        if let Some(w) = &whole {
+            sched = sched.with_cache(w.clone());
+        }
         let indexes = Arc::new(Indexes::new(
             sched.clone(),
             objects.clone(),
             rows.clone(),
             folder_store,
             cfg.index_cache,
-            cfg.index_builders,
+            // 0 = automatic: ffprobe is CPU-bound, so half the cores (at least 4).
+            if cfg.index_builders == 0 {
+                (std::thread::available_parallelism().map_or(8, |n| n.get()) / 2).max(4)
+            } else {
+                cfg.index_builders
+            },
+            whole,
         ));
         let index_stats = indexes.stats.clone();
 
@@ -1331,10 +1510,18 @@ impl VideoLane {
             .max()
             .unwrap();
         let out_bytes = cfg.batch * slot_bytes;
-        let pool = BufferPool::new(ctx.clone(), out_bytes, cfg.max_batches_out);
+        // Each batch holds an output buffer from creation (decoders write into it), so the pool bounds
+        // batches in flight. Hybrid needs CPU items' batches far enough ahead to have slack: add the
+        // lookahead's batches (at most 1 GiB more), else CPU workers find no item they can take.
+        let hybrid_extra = if cfg.sessions > 0 && cfg.cpu_decoders > 0 {
+            (cfg.lookahead.div_ceil(cfg.batch.max(1))).min((1usize << 30) / out_bytes.max(1))
+        } else {
+            0
+        };
+        let pool = BufferPool::new(ctx.clone(), out_bytes, cfg.max_batches_out + hybrid_extra);
 
-        let (job_tx, job_rx) = sync_channel::<Fetched>(cfg.lookahead.max(1));
-        let job_rx = Arc::new(Mutex::new(job_rx));
+        let jobs = Arc::new(JobQueue::new(cfg.lookahead.max(1)));
+        let hybrid = cfg.sessions > 0 && cfg.cpu_decoders > 0;
         let (done_tx, done_rx) = sync_channel::<Arc<Batch>>(cfg.max_batches_out.max(1));
         // Audio: window length, pinned [B, C, S] host buffers (3), device pool.
         let audio_secs = match (cfg.audio, cfg.spacing) {
@@ -1375,14 +1562,14 @@ impl VideoLane {
             ));
         }
         for _ in 0..cfg.cpu_decoders {
-            let (c, j, d, st) = (ctx.clone(), job_rx.clone(), done_tx.clone(), stats.clone());
+            let (c, j, d, st) = (ctx.clone(), jobs.clone(), done_tx.clone(), stats.clone());
             let aout = cfg.audio.zip(audio_shape).map(|(a, (c, n))| (a.rate, c, n));
             std::thread::Builder::new()
                 .name("forebay-cpudec".into())
-                .spawn(move || cpu_thread(c, j, d, aout, st))?;
+                .spawn(move || cpu_thread(c, j, hybrid, d, aout, st))?;
         }
         for _ in 0..cfg.sessions {
-            let (c, j, d, st) = (ctx.clone(), job_rx.clone(), done_tx.clone(), stats.clone());
+            let (c, j, d, st) = (ctx.clone(), jobs.clone(), done_tx.clone(), stats.clone());
             let aout = cfg.audio.zip(audio_shape).map(|(a, (c, n))| (a.rate, c, n));
             std::thread::Builder::new()
                 .name("forebay-nvdec".into())
@@ -1435,6 +1622,7 @@ impl VideoLane {
         // Media bytes in flight (read, not yet decoded): 3/4 of the arena, in BUDGET_UNIT permits.
         let budget_units = ((cfg.arena_bytes as u64 * 3 / 4) / BUDGET_UNIT).max(1) as u32;
         let budget = Arc::new(tokio::sync::Semaphore::new(budget_units as usize));
+        let jobs_io = CloseOnDrop(jobs.clone());
         let io = rt.spawn(async move {
             let mut current: Option<Arc<Batch>> = None;
             // Stage 1 (concurrent, in order): index (cached / built) + frame plan. Small memory.
@@ -1716,7 +1904,7 @@ impl VideoLane {
                     audio,
                     _permit: permit,
                 };
-                if tokio::task::block_in_place(|| job_tx.send(f).map_err(|_| ())).is_err() {
+                if !tokio::task::block_in_place(|| jobs_io.0.push(f)) {
                     return;
                 }
                 slot += 1;
@@ -1738,6 +1926,8 @@ impl VideoLane {
             remote: s3.is_some(),
         };
         Ok(VideoLane {
+            jobs,
+            last_batch: None,
             next: cfg.start_step,
             cfg,
             rt,
@@ -1813,6 +2003,13 @@ impl VideoLane {
             .wait_ns
             .fetch_add(t_wait.elapsed().as_nanos() as u64, Relaxed);
         self.stats.batches.fetch_add(1, Relaxed);
+        // Consumer pace for the hybrid queue's slack test.
+        let now = std::time::Instant::now();
+        if let Some(t) = self.last_batch.replace(now) {
+            JobQueue::note(&self.jobs.batch_ns, (now - t).as_nanos() as u64);
+        }
+        self.jobs.next.store(self.next + 1, Relaxed);
+        self.jobs.cv.notify_all();
         for ev in b.copies.lock().unwrap().drain(..) {
             self.stream.wait(&ev)?;
         }
@@ -1930,6 +2127,11 @@ impl VideoLane {
         let (s, x) = (&self.stats, &self.index_stats);
         vec![
             ("items", s.items.load(Relaxed)),
+            ("cpu_item_ns", self.jobs.cpu_ns.load(Relaxed)),
+            ("cpu_items", self.jobs.cpu_taken.load(Relaxed)),
+            ("queue_depth_sum", self.jobs.depth_sum.load(Relaxed)),
+            ("queue_pops", self.jobs.pops.load(Relaxed)),
+            ("batch_interval_ns", self.jobs.batch_ns.load(Relaxed)),
             ("skipped", s.skipped.load(Relaxed)),
             ("decode_failed", s.decode_failed.load(Relaxed)),
             ("short", s.short.load(Relaxed)),

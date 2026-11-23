@@ -196,6 +196,64 @@ fn nal_heads(au: &[u8], nal_length_size: u8) -> impl Iterator<Item = u8> + '_ {
     })
 }
 
+/// First two bytes of each NAL unit (HEVC NAL headers are two bytes), as [`nal_heads`].
+fn nal_heads2(au: &[u8], nal_length_size: u8) -> impl Iterator<Item = (u8, u8)> + '_ {
+    let ls = nal_length_size as usize;
+    let mut i = 0usize;
+    std::iter::from_fn(move || {
+        if ls == 0 {
+            while i + 3 <= au.len() {
+                if au[i] == 0 && au[i + 1] == 0 && au[i + 2] == 1 {
+                    i += 3;
+                    return Some((*au.get(i)?, *au.get(i + 1)?));
+                }
+                i += 1;
+            }
+            return None;
+        }
+        let pre = au.get(i..i + ls)?;
+        let n = pre.iter().fold(0usize, |a, &b| (a << 8) | b as usize);
+        let head = (*au.get(i + ls)?, *au.get(i + ls + 1)?);
+        i += ls + n;
+        Some(head)
+    })
+}
+
+/// The highest HEVC TemporalId a stream may use: `sps_max_sub_layers_minus1` of the first SPS in
+/// Annex-B parameter sets (None without one).
+pub fn hevc_max_temporal_id(param_sets: &[u8]) -> Option<u8> {
+    let mut i = 0usize;
+    while i + 5 <= param_sets.len() {
+        if param_sets[i] == 0 && param_sets[i + 1] == 0 && param_sets[i + 2] == 1 {
+            let (h0, b) = (param_sets[i + 3], param_sets[i + 5]);
+            if (h0 >> 1) & 0x3f == 33 {
+                // sps_video_parameter_set_id (4 bits), sps_max_sub_layers_minus1 (3 bits).
+                return Some((b >> 1) & 0x7);
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+/// Whether an HEVC access unit is a picture nothing references: a sub-layer non-reference picture
+/// (VCL type TRAIL_N, TSA_N, STSA_N, RADL_N, RASL_N or reserved RSV_VCL_N10/12/14) in the stream's
+/// highest temporal sub-layer `max_tid`. (A sub-layer non-reference picture can still be referenced
+/// from a higher sub-layer, so lower-layer ones are kept.) A reader that does not output it can
+/// skip decoding it.
+pub fn hevc_non_reference(au: &[u8], nal_length_size: u8, max_tid: u8) -> bool {
+    for (h0, h1) in nal_heads2(au, nal_length_size) {
+        let kind = (h0 >> 1) & 0x3f;
+        if kind < 32 {
+            let tid = (h1 & 0x7).saturating_sub(1);
+            return kind % 2 == 0 && kind <= 14 && tid == max_tid;
+        }
+    }
+    false
+}
+
 /// Whether an H.264 access unit is a non-reference picture (its slices have nal_ref_idc 0): no other
 /// picture depends on it, so a reader that does not output it can skip decoding it.
 pub fn h264_non_reference(au: &[u8], nal_length_size: u8) -> bool {
@@ -207,6 +265,44 @@ pub fn h264_non_reference(au: &[u8], nal_length_size: u8) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod hevc_non_reference_tests {
+    use super::{hevc_max_temporal_id, hevc_non_reference};
+
+    fn nal(kind: u8, tid: u8) -> Vec<u8> {
+        vec![0, 0, 0, 3, kind << 1, tid + 1, 0xaf]
+    }
+
+    #[test]
+    fn detects_sub_layer_non_reference_at_the_top_layer() {
+        // AUD (35) then a slice; length-prefixed.
+        let au = |kind, tid| [nal(35, 0), nal(kind, tid)].concat();
+        assert!(hevc_non_reference(&au(0, 0), 4, 0), "TRAIL_N, single layer");
+        assert!(!hevc_non_reference(&au(1, 0), 4, 0), "TRAIL_R");
+        assert!(!hevc_non_reference(&au(19, 0), 4, 0), "IDR_W_RADL");
+        assert!(hevc_non_reference(&au(8, 0), 4, 0), "RASL_N");
+        // With two sub-layers, a TRAIL_N in layer 0 may be referenced by layer 1: keep it.
+        assert!(!hevc_non_reference(&au(0, 0), 4, 1));
+        assert!(hevc_non_reference(&au(0, 1), 4, 1));
+        // Annex-B.
+        let ab = [vec![0, 0, 1, 0, 1, 0xaa], vec![0, 0, 1, 2, 1, 0xbb]].concat();
+        assert!(hevc_non_reference(&ab, 0, 0));
+    }
+
+    #[test]
+    fn reads_max_sub_layers_from_the_sps() {
+        // VPS (32), SPS (33) with sps_max_sub_layers_minus1 = 2, PPS (34).
+        let ps = [
+            vec![0, 0, 0, 1, 32 << 1, 1, 0x0c],
+            vec![0, 0, 0, 1, 33 << 1, 1, 0x05],
+            vec![0, 0, 0, 1, 34 << 1, 1, 0xc1],
+        ]
+        .concat();
+        assert_eq!(hevc_max_temporal_id(&ps), Some(2));
+        assert_eq!(hevc_max_temporal_id(&[0, 0, 1, 34 << 1, 1, 0]), None);
+    }
 }
 
 #[cfg(test)]
