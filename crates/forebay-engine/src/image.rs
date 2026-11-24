@@ -1029,73 +1029,345 @@ pub struct ImageLane {
     /// Steps the IO stage has fully handed to the decode threads (for the long-wait diagnostic).
     dispatched: Arc<AtomicU64>,
     n: u64,
-    /// What the plan reads (for read_plan).
-    model: ReadModel,
+    /// What the plan reads, without reading.
+    planner: ImagePlanner,
 }
 
 struct ReadModel {
     idx: Arc<Vec<Item>>,
     objects: Arc<Vec<Arc<str>>>,
     clips: Option<Arc<ImageClips>>,
-    xlocs: Option<Arc<Vec<(u32, u64, u32)>>>,
+    xlocs: Option<XLocs>,
     n_items: u64,
     max_coalesced: usize,
     /// Batches the lane merges reads over.
     group: usize,
 }
 
-/// Batches whose reads are merged together (item mode). A block shuffle keeps blocks contiguous but
-/// mixes each window of blocks over the batches that consume it, so a batch alone holds fragments
-/// of many blocks: merging over the window's batches recovers the blocks (ImageNet batch 256,
-/// block:64,64: 228 -> 11 GETs per batch). Capped so a group's bytes stay within a quarter of
-/// the read arena. `cfg.merge_batches` > 0 overrides.
-fn merge_batches(cfg: &ImageConfig, idx: &[Item], arena: usize) -> usize {
-    if cfg.merge_batches > 0 {
-        return cfg.merge_batches;
-    }
-    if cfg.clips.is_some() || cfg.shuffle.block <= 1 {
-        return 1;
-    }
-    let span = cfg.shuffle.block.saturating_mul(cfg.shuffle.window);
-    let want = span.div_ceil(cfg.batch as u64).clamp(1, 64) as usize;
-    let mean = idx.iter().map(|e| e.len as u64).sum::<u64>() / idx.len().max(1) as u64;
-    let fits = (arena as u64 / 4 / (cfg.batch as u64 * mean.max(1))).max(1) as usize;
-    want.min(fits)
-}
-
-/// (neighbouring rows sharing a label, the chance of two random rows sharing one), per million.
-fn label_runs(idx: &[Item]) -> (u64, u64) {
-    if idx.len() < 2 {
-        return (0, 0);
-    }
-    let same = idx.windows(2).filter(|w| w[0].label == w[1].label).count() as u64;
-    let mut counts: std::collections::HashMap<i64, u64> = Default::default();
-    for e in idx {
-        *counts.entry(e.label).or_default() += 1;
-    }
-    let n = idx.len() as f64;
-    let chance: f64 = counts.values().map(|&c| (c as f64 / n).powi(2)).sum();
-    (
-        same * 1_000_000 / (idx.len() as u64 - 1),
-        (chance * 1e6) as u64,
-    )
-}
-
-fn image_plan(cfg: &ImageConfig, n_items: u64, shuffle: Shuffle) -> Plan<PerSample> {
-    Plan::new(
-        PerSample(n_items),
-        Repeats::once(n_items),
-        PlanConfig {
-            seed: cfg.seed,
-            global_batch: cfg.batch as u64 * cfg.rank.size,
-            shuffle,
-            sampler: Sampler::Whole,
-            aug_epoch_offset: 0,
+/// The source's transport, object names, per-row blob locations and (Lance) manifest directory.
+#[allow(clippy::type_complexity)]
+fn open_source(
+    cfg: &ImageConfig,
+    rt: &tokio::runtime::Runtime,
+) -> Result<(
+    Arc<dyn Transport>,
+    Vec<Arc<str>>,
+    Vec<Item>,
+    Option<PathBuf>,
+)> {
+    let pack_items = |idx: Vec<u8>| -> Vec<Item> {
+        parse_index(&idx)
+            .into_iter()
+            .map(|e: Entry| Item {
+                object: 0,
+                offset: e.offset,
+                len: e.len,
+                label: e.label as i64,
+            })
+            .collect()
+    };
+    let mut manifest_dir: Option<PathBuf> = None;
+    let (transport, objects, idx): (Arc<dyn Transport>, Vec<Arc<str>>, Vec<Item>) = match &cfg
+        .source
+    {
+        Source::Lance {
+            uri,
+            endpoint,
+            region,
+        } => match uri.strip_prefix("s3://") {
+            Some(rest) => {
+                let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
+                let store = s3_store(endpoint.as_deref(), bucket, region)
+                    .map_err(|e| Error::Read(e.to_string()))?;
+                let dir = fetch_manifest(rt, &store, bucket, prefix.trim_end_matches('/'))?;
+                manifest_dir = Some(dir.clone());
+                let (objects, items) = manifest_items(&dir, uri)?;
+                (Arc::new(ObjectStoreTransport::new(store)), objects, items)
+            }
+            None => {
+                // Local manifests name objects relative to the filesystem root.
+                manifest_dir = Some(PathBuf::from(uri).join("_forebay"));
+                let (objects, items) = manifest_items(&PathBuf::from(uri).join("_forebay"), uri)?;
+                (Arc::new(FileTransport::new("/")), objects, items)
+            }
         },
-    )
+        Source::File(dir) => {
+            let idx = std::fs::read(dir.join("images.idx"))?;
+            (
+                Arc::new(FileTransport::new(dir)),
+                vec!["images.pack".into()],
+                pack_items(idx),
+            )
+        }
+        Source::S3 {
+            endpoint,
+            bucket,
+            prefix,
+            region,
+        } => {
+            let store = s3_store(endpoint.as_deref(), bucket, region)
+                .map_err(|e| Error::Read(e.to_string()))?;
+            let p = prefix.trim_end_matches('/');
+            let idx = rt.block_on(async {
+                use object_store::ObjectStoreExt;
+                let path = object_store::path::Path::from(format!("{p}/images.idx"));
+                store.get(&path).await?.bytes().await
+            });
+            let idx = idx.map_err(|e| Error::Read(e.to_string()))?.to_vec();
+            let object: Arc<str> = format!("{p}/images.pack").into();
+            (
+                Arc::new(ObjectStoreTransport::new(store)),
+                vec![object],
+                pack_items(idx),
+            )
+        }
+    };
+    Ok((transport, objects, idx, manifest_dir))
 }
 
-impl ImageLane {
+/// Per row: (object index, offset, length) of its extra blob.
+type XLocs = Arc<Vec<(u32, u64, u32)>>;
+
+/// Extra blob locations per row (clips with an extra column; Lance sources only).
+fn extra_locs(cfg: &ImageConfig, manifest_dir: Option<&std::path::Path>) -> Result<Option<XLocs>> {
+    // Extra blob locations per row (clips with an extra column; Lance sources only).
+    Ok(match cfg.clips.as_ref().and_then(|c| c.extra.as_ref()) {
+        None => None,
+        Some(x) => {
+            let dir = manifest_dir
+                .ok_or_else(|| Error::Other("clip extras need a Lance (manifest) source".into()))?;
+            let m = forebay_manifest::Manifest::open(dir)
+                .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
+            let bl = m
+                .blob(&x.blob)
+                .ok_or_else(|| Error::Other(format!("manifest has no `{}` blob column", x.blob)))?;
+            // Keyed by the manifest's own object names (`objects` holds them rebased onto
+            // the dataset's current root, in the same order).
+            let pos: std::collections::HashMap<&str, u32> = m
+                .objects()
+                .iter()
+                .enumerate()
+                .map(|(i, o)| (o.as_str(), i as u32))
+                .collect();
+            Some(Arc::new(
+                (0..m.len())
+                    .map(|r| {
+                        let l = m.location(r, bl);
+                        (pos[l.object], l.offset, l.len)
+                    })
+                    .collect(),
+            ))
+        }
+    })
+}
+
+/// What an image lane will read, step by step, without reading or a GPU: the plan's samples
+/// (rows, labels, bytes) and its requests (merged as the lane merges them), for any start and
+/// shuffle. Built from the same index, plan and row selection as the lane.
+pub struct ImagePlanner {
+    cfg: ImageConfig,
+    model: ReadModel,
+}
+
+/// Per planned sample (image, or clip of `rows` rows), in step order.
+#[derive(Debug, Clone, Default)]
+pub struct SampleTable {
+    pub step: Vec<u64>,
+    /// Index in the batch.
+    pub slot: Vec<u32>,
+    /// Position in the rank's sample stream, epoch, planned unit (image row or clip unit).
+    pub position: Vec<u64>,
+    pub epoch: Vec<u32>,
+    pub unit: Vec<u64>,
+    /// First dataset row read and rows read (1 for images, the clip's frames for clips).
+    pub row: Vec<u64>,
+    pub rows: Vec<u32>,
+    pub label: Vec<i64>,
+    /// Blob bytes the sample reads (frames and extra).
+    pub bytes: Vec<u64>,
+}
+
+/// Per step: its samples' reads and the GET requests they take (a merged read shared by several
+/// steps of a merge group is split between them by the bytes it serves each).
+#[derive(Debug, Clone, Default)]
+pub struct StepTable {
+    pub step: Vec<u64>,
+    /// First step of the merge group the step's reads are issued with.
+    pub group: Vec<u64>,
+    pub samples: Vec<u32>,
+    pub reads: Vec<u32>,
+    pub bytes: Vec<u64>,
+    pub gets: Vec<f64>,
+    pub fetched: Vec<f64>,
+}
+
+type StepReads = (Vec<forebay_plan::Item>, Vec<Read>, Vec<u64>);
+
+impl ImagePlanner {
+    pub fn new(cfg: ImageConfig) -> Result<Self> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let (_, objects, idx, manifest_dir) = open_source(&cfg, &rt)?;
+        let xlocs = extra_locs(&cfg, manifest_dir.as_deref())?;
+        Self::from_parts(cfg, Arc::new(idx), Arc::new(objects), xlocs)
+    }
+
+    fn from_parts(
+        cfg: ImageConfig,
+        idx: Arc<Vec<Item>>,
+        objects: Arc<Vec<Arc<str>>>,
+        xlocs: Option<XLocs>,
+    ) -> Result<Self> {
+        let n = idx.len() as u64;
+        if n == 0 {
+            return Err(Error::Other("empty pack".into()));
+        }
+        let clips = cfg.clips.clone().map(Arc::new);
+        if let Some(c) = &clips
+            && c.units.iter().any(|u| u.0 + u.1 as u64 > n || u.1 == 0)
+        {
+            return Err(Error::Other("image clip unit outside the dataset".into()));
+        }
+        let n_items = clips.as_ref().map_or(n, |c| c.units.len() as u64);
+        let group = merge_batches(&cfg, &idx, ARENA);
+        Ok(ImagePlanner {
+            model: ReadModel {
+                idx,
+                objects,
+                clips,
+                xlocs,
+                n_items,
+                max_coalesced: MAX_COALESCED,
+                group,
+            },
+            cfg,
+        })
+    }
+
+    /// Planned samples (images or clip units) per epoch.
+    pub fn len(&self) -> u64 {
+        self.model.n_items
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.model.n_items == 0
+    }
+
+    /// One step's samples, their reads, and each sample's first row.
+    fn step_reads(&self, plan: &Plan<PerSample>, step: u64) -> StepReads {
+        let (m, cfg) = (&self.model, &self.cfg);
+        let items = plan.rank_batch(step, cfg.rank.size, cfg.rank.rank);
+        match &m.clips {
+            Some(cl) => {
+                let (rows, _, _) = clip_rows(cl, &items, cfg.seed, cfg.size);
+                let reqs = clip_reads(cl, &items, &rows, &m.idx, &m.objects, m.xlocs.as_deref());
+                let t = cl.frames as usize;
+                let first = (0..items.len()).map(|i| rows[i * t]).collect();
+                (items, reqs, first)
+            }
+            None => {
+                let reqs = items
+                    .iter()
+                    .map(|it| item_read(&m.idx, &m.objects, it.unit))
+                    .collect();
+                let first = items.iter().map(|it| it.unit).collect();
+                (items, reqs, first)
+            }
+        }
+    }
+
+    /// The samples and requests of steps [start, start + steps) (`start`: the lane's start step
+    /// if None), with `shuffle` (default: the lane's) and the merge window the lane would use.
+    pub fn tables(
+        &self,
+        start: Option<u64>,
+        steps: u64,
+        shuffle: Option<Shuffle>,
+    ) -> (SampleTable, StepTable) {
+        let (m, cfg) = (&self.model, &self.cfg);
+        let sh = shuffle.unwrap_or(cfg.shuffle);
+        let plan = image_plan(cfg, m.n_items, sh);
+        let window = if shuffle.is_some() {
+            let mut c = cfg.clone();
+            c.shuffle = sh;
+            merge_batches(&c, &m.idx, ARENA)
+        } else {
+            m.group
+        } as u64;
+        let s0 = start.unwrap_or(cfg.start_step);
+        let (mut st, mut tt) = (SampleTable::default(), StepTable::default());
+        let per = m.clips.as_ref().map_or(1, |c| c.frames) as usize;
+        // Merge groups start at multiples of the window from the lane's start step.
+        let mut g = s0 - (s0.saturating_sub(cfg.start_step) % window);
+        while g < s0 + steps {
+            let mut reqs: Vec<Read> = Vec::new();
+            let mut spans = Vec::new();
+            for step in g..g + window {
+                let (items, step_reqs, first) = self.step_reads(&plan, step);
+                let k = items.len();
+                let in_range = step >= s0 && step < s0 + steps;
+                if in_range {
+                    for (i, it) in items.iter().enumerate() {
+                        // Frames (per per sample), then (clips with extras) one extra per clip.
+                        let mut b: u64 = step_reqs[i * per..(i + 1) * per]
+                            .iter()
+                            .map(|q| q.len() as u64)
+                            .sum();
+                        if step_reqs.len() > k * per {
+                            b += step_reqs[k * per + i].len() as u64;
+                        }
+                        st.step.push(step);
+                        st.slot.push(i as u32);
+                        st.position.push(it.position);
+                        st.epoch.push(it.epoch);
+                        st.unit.push(it.unit);
+                        st.row.push(first[i]);
+                        st.rows.push(per as u32);
+                        st.label.push(m.idx[first[i] as usize].label);
+                        st.bytes.push(b);
+                    }
+                }
+                spans.push((step, in_range, k, reqs.len()..reqs.len() + step_reqs.len()));
+                reqs.extend(step_reqs);
+            }
+            let groups = forebay_io::coalesce(&reqs, cfg.coalesce_gap, m.max_coalesced);
+            let mut owner = vec![0usize; reqs.len()];
+            for (si, span) in spans.iter().enumerate() {
+                for i in span.3.clone() {
+                    owner[i] = si;
+                }
+            }
+            let (mut gets, mut fetched) = (vec![0f64; spans.len()], vec![0f64; spans.len()]);
+            for (gr, members) in &groups {
+                let total = members
+                    .iter()
+                    .map(|&i| reqs[i].len() as u64)
+                    .sum::<u64>()
+                    .max(1);
+                let len = (gr.range.end - gr.range.start) as f64;
+                for &i in members {
+                    let f = reqs[i].len() as f64 / total as f64;
+                    gets[owner[i]] += f;
+                    fetched[owner[i]] += f * len;
+                }
+            }
+            for (si, (step, in_range, k, r)) in spans.into_iter().enumerate() {
+                if in_range {
+                    tt.step.push(step);
+                    tt.group.push(g);
+                    tt.samples.push(k as u32);
+                    tt.reads.push(r.len() as u32);
+                    tt.bytes.push(reqs[r].iter().map(|q| q.len() as u64).sum());
+                    tt.gets.push(gets[si]);
+                    tt.fetched.push(fetched[si]);
+                }
+            }
+            g += window;
+        }
+        (st, tt)
+    }
+
     /// Batches the lane merges reads over (1: each batch alone).
     pub fn merge_window(&self) -> usize {
         self.model.group
@@ -1168,111 +1440,72 @@ impl ImageLane {
         }
         r
     }
+}
+
+/// Batches whose reads are merged together (item mode). A block shuffle keeps blocks contiguous but
+/// mixes each window of blocks over the batches that consume it, so a batch alone holds fragments
+/// of many blocks: merging over the window's batches recovers the blocks (ImageNet batch 256,
+/// block:64,64: 228 -> 11 GETs per batch). Capped so a group's bytes stay within a quarter of
+/// the read arena. `cfg.merge_batches` > 0 overrides.
+fn merge_batches(cfg: &ImageConfig, idx: &[Item], arena: usize) -> usize {
+    if cfg.merge_batches > 0 {
+        return cfg.merge_batches;
+    }
+    if cfg.clips.is_some() || cfg.shuffle.block <= 1 {
+        return 1;
+    }
+    let span = cfg.shuffle.block.saturating_mul(cfg.shuffle.window);
+    let want = span.div_ceil(cfg.batch as u64).clamp(1, 64) as usize;
+    let mean = idx.iter().map(|e| e.len as u64).sum::<u64>() / idx.len().max(1) as u64;
+    let fits = (arena as u64 / 4 / (cfg.batch as u64 * mean.max(1))).max(1) as usize;
+    want.min(fits)
+}
+
+/// (neighbouring rows sharing a label, the chance of two random rows sharing one), per million.
+fn label_runs(idx: &[Item]) -> (u64, u64) {
+    if idx.len() < 2 {
+        return (0, 0);
+    }
+    let same = idx.windows(2).filter(|w| w[0].label == w[1].label).count() as u64;
+    let mut counts: std::collections::HashMap<i64, u64> = Default::default();
+    for e in idx {
+        *counts.entry(e.label).or_default() += 1;
+    }
+    let n = idx.len() as f64;
+    let chance: f64 = counts.values().map(|&c| (c as f64 / n).powi(2)).sum();
+    (
+        same * 1_000_000 / (idx.len() as u64 - 1),
+        (chance * 1e6) as u64,
+    )
+}
+
+fn image_plan(cfg: &ImageConfig, n_items: u64, shuffle: Shuffle) -> Plan<PerSample> {
+    Plan::new(
+        PerSample(n_items),
+        Repeats::once(n_items),
+        PlanConfig {
+            seed: cfg.seed,
+            global_batch: cfg.batch as u64 * cfg.rank.size,
+            shuffle,
+            sampler: Sampler::Whole,
+            aug_epoch_offset: 0,
+        },
+    )
+}
+
+impl ImageLane {
+    /// The lane's planner (what it reads, without reading).
+    pub fn planner(&self) -> &ImagePlanner {
+        &self.planner
+    }
 
     pub fn new(cfg: ImageConfig) -> Result<Self> {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()?;
-        let pack_items = |idx: Vec<u8>| -> Vec<Item> {
-            parse_index(&idx)
-                .into_iter()
-                .map(|e: Entry| Item {
-                    object: 0,
-                    offset: e.offset,
-                    len: e.len,
-                    label: e.label as i64,
-                })
-                .collect()
-        };
-        let mut manifest_dir: Option<PathBuf> = None;
-        let (transport, objects, idx): (Arc<dyn Transport>, Vec<Arc<str>>, Vec<Item>) = match &cfg
-            .source
-        {
-            Source::Lance {
-                uri,
-                endpoint,
-                region,
-            } => match uri.strip_prefix("s3://") {
-                Some(rest) => {
-                    let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
-                    let store = s3_store(endpoint.as_deref(), bucket, region)
-                        .map_err(|e| Error::Read(e.to_string()))?;
-                    let dir = fetch_manifest(&rt, &store, bucket, prefix.trim_end_matches('/'))?;
-                    manifest_dir = Some(dir.clone());
-                    let (objects, items) = manifest_items(&dir, uri)?;
-                    (Arc::new(ObjectStoreTransport::new(store)), objects, items)
-                }
-                None => {
-                    // Local manifests name objects relative to the filesystem root.
-                    manifest_dir = Some(PathBuf::from(uri).join("_forebay"));
-                    let (objects, items) =
-                        manifest_items(&PathBuf::from(uri).join("_forebay"), uri)?;
-                    (Arc::new(FileTransport::new("/")), objects, items)
-                }
-            },
-            Source::File(dir) => {
-                let idx = std::fs::read(dir.join("images.idx"))?;
-                (
-                    Arc::new(FileTransport::new(dir)),
-                    vec!["images.pack".into()],
-                    pack_items(idx),
-                )
-            }
-            Source::S3 {
-                endpoint,
-                bucket,
-                prefix,
-                region,
-            } => {
-                let store = s3_store(endpoint.as_deref(), bucket, region)
-                    .map_err(|e| Error::Read(e.to_string()))?;
-                let p = prefix.trim_end_matches('/');
-                let idx = rt.block_on(async {
-                    use object_store::ObjectStoreExt;
-                    let path = object_store::path::Path::from(format!("{p}/images.idx"));
-                    store.get(&path).await?.bytes().await
-                });
-                let idx = idx.map_err(|e| Error::Read(e.to_string()))?.to_vec();
-                let object: Arc<str> = format!("{p}/images.pack").into();
-                (
-                    Arc::new(ObjectStoreTransport::new(store)),
-                    vec![object],
-                    pack_items(idx),
-                )
-            }
-        };
-        // Extra blob locations per row (clips with an extra column; Lance sources only).
-        let xlocs: Option<Arc<Vec<(u32, u64, u32)>>> =
-            match cfg.clips.as_ref().and_then(|c| c.extra.as_ref()) {
-                None => None,
-                Some(x) => {
-                    let dir = manifest_dir.as_ref().ok_or_else(|| {
-                        Error::Other("clip extras need a Lance (manifest) source".into())
-                    })?;
-                    let m = forebay_manifest::Manifest::open(dir)
-                        .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
-                    let bl = m.blob(&x.blob).ok_or_else(|| {
-                        Error::Other(format!("manifest has no `{}` blob column", x.blob))
-                    })?;
-                    // Keyed by the manifest's own object names (`objects` holds them rebased onto
-                    // the dataset's current root, in the same order).
-                    let pos: std::collections::HashMap<&str, u32> = m
-                        .objects()
-                        .iter()
-                        .enumerate()
-                        .map(|(i, o)| (o.as_str(), i as u32))
-                        .collect();
-                    Some(Arc::new(
-                        (0..m.len())
-                            .map(|r| {
-                                let l = m.location(r, bl);
-                                (pos[l.object], l.offset, l.len)
-                            })
-                            .collect(),
-                    ))
-                }
-            };
+        let (transport, objects, idx, manifest_dir) = open_source(&cfg, &rt)?;
+        let xlocs = extra_locs(&cfg, manifest_dir.as_deref())?;
         let idx: Arc<Vec<Item>> = Arc::new(idx);
         let objects = Arc::new(objects);
         let n = idx.len() as u64;
@@ -1293,15 +1526,8 @@ impl ImageLane {
         // Image slots per batch.
         let slots = cfg.batch * clips.as_ref().map_or(1, |c| c.frames as usize);
         let plan = Arc::new(image_plan(&cfg, n_items, cfg.shuffle));
-        let model = ReadModel {
-            idx: idx.clone(),
-            objects: objects.clone(),
-            clips: clips.clone(),
-            xlocs: xlocs.clone(),
-            n_items,
-            max_coalesced: MAX_COALESCED,
-            group: 1,
-        };
+        let planner =
+            ImagePlanner::from_parts(cfg.clone(), idx.clone(), objects.clone(), xlocs.clone())?;
         let io_cfg = IoConfig {
             hedge: None,
             initial_limit: cfg.io_limit,
@@ -1384,9 +1610,7 @@ impl ImageLane {
             (sched.clone(), plan.clone(), idx.clone(), objects.clone());
         let fatal_io = fatal.clone();
         let (dispatched_io, dispatched_io2) = (dispatched.clone(), dispatched.clone());
-        let group = merge_batches(&cfg, &idx, ARENA);
-        let mut model = model;
-        model.group = group;
+        let group = planner.model.group;
         let io = if let Some(cl) = clips {
             let (sched2, plan2, idx2, objects2, size, seed) = (
                 sched.clone(),
@@ -1666,7 +1890,7 @@ impl ImageLane {
             pending_status: None,
             pending: BTreeMap::new(),
             n,
-            model,
+            planner,
         })
     }
 

@@ -630,14 +630,11 @@ class Pipeline:
             self._state["position"] = end_position
             yield step, batch
 
-    def _iter_image(self, lanes):
-        import torch
-
-        if self._image is None:
-            raise ValueError("call .image(...) first")
+    def _image_args(self, gpu: bool = True):
+        """ImageLane / ImagePlanner arguments of this pipeline."""
         im, p = self._image, self.plan
-        lane = _forebay.ImageLane(
-            p.source.uri, p.local_batch, size=im.size, seed=p.seed, start_step=self._start_step,
+        kw = dict(
+            size=im.size, seed=p.seed, start_step=self._start_step,
             dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle,
             scale=im.scale, ratio=im.ratio, flip=im.flip, dct_scaling=im.dct_scaling, threads=self._threads,
             lookahead=self._lookahead, device=self._device, max_batches_out=self._max_batches_out,
@@ -648,7 +645,81 @@ class Pipeline:
             clip_jitter=tuple(im.clips.get("jitter", (0.0, 0.0))) if im.clips else (0.0, 0.0),
             clip_extra=_extra_spec(im.clips.get("extra")) if im.clips else None, staging_mb=im.staging_mb,
             clip_extra_rows=[int(r) for r in im.clips["extra_rows"]] if im.clips and im.clips.get("extra_rows") else None,
-            format=im.format, **_decompress_args(im))
+            format=im.format, **(_decompress_args(im) if gpu else {}))
+        return (p.source.uri, p.local_batch), kw
+
+    def plan_view(self, steps: int = 200, start: int | None = None, shuffle: str | None = None):
+        """What this pipeline will read, step by step, without reading or a GPU: a PlanView of
+        per-sample and per-step columns (rows, labels, bytes, GET requests as the lane merges them)
+        with estimate() for a throughput model. `shuffle` overrides the plan's, to compare plans.
+        Image pipelines (.image)."""
+        from forebay.plan_view import PlanView
+
+        if self._image is None:
+            raise ValueError("plan_view needs .image(...) (audio / video: not yet)")
+        args, kw = self._image_args(gpu=False)
+        planner = _forebay.ImagePlanner(*args, **kw)
+        samples, steps_t = planner.tables(steps, start=start, shuffle=shuffle)
+        return PlanView(samples, steps_t, source=self.plan.source.uri, batch=self.plan.local_batch,
+                        shuffle=shuffle or self.plan.shuffle, epoch_samples=planner.len,
+                        ceiling=self._state.get("ceiling"))
+
+    def ceiling(self, step=None, steps: int = 50, warmup: int = 5, batches: int = 1) -> dict:
+        """The IO-free limit: read `batches` real batches once, then run `step(batch)` (your
+        training step; None: no step, the delivery rate of cached batches) on them over and over
+        with the .map transforms applied each time, so nothing is read or decoded. Returns
+        step_ms and samples_per_s; explain() and plan_view() then report how far the loader is
+        from it (speeding the loader past it gains nothing). The pipeline's position is unchanged."""
+        import time
+
+        import torch
+
+        saved = dict(step=self._state.get("step"), position=self._state.get("position"))
+        maps = self._maps
+        object.__setattr__(self, "_maps", ())
+        try:
+            gen = iter(self)
+            # Own copies: the lane's pooled buffers go when the reader stops.
+            raw = [{k: v.clone() if torch.is_tensor(v) else v for k, v in next(gen)[1].items()}
+                   for _ in range(batches)]
+            gen.close()
+        finally:
+            object.__setattr__(self, "_maps", maps)
+            for k, v in saved.items():
+                if v is None:
+                    self._state.pop(k, None)
+                else:
+                    self._state[k] = v
+        n = len(raw[0].get("row", raw[0].get("position", [])))
+
+        def one(i):
+            b = dict(raw[i % batches])
+            for f in maps:
+                b = f(b)
+            if step is not None:
+                step(b)
+
+        for i in range(warmup):
+            one(i)
+        torch.cuda.synchronize()
+        t = time.perf_counter()
+        for i in range(steps):
+            one(i)
+        torch.cuda.synchronize()
+        dt = (time.perf_counter() - t) / steps
+        res = {"step_ms": 1e3 * dt, "samples_per_s": n / dt, "batch": n, "with_step": step is not None,
+               "maps": len(maps)}
+        self._state["ceiling"] = res
+        return res
+
+    def _iter_image(self, lanes):
+        import torch
+
+        if self._image is None:
+            raise ValueError("call .image(...) first")
+        im = self._image
+        args, kw = self._image_args()
+        lane = _forebay.ImageLane(*args, **kw)
         lanes.append(lane)
         dev = torch.device("cuda", self._device)
         while True:

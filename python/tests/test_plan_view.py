@@ -1,0 +1,32 @@
+import numpy as np
+
+from forebay.plan_view import PlanView
+
+
+def view(gets_per_step, step_ms=None, remote=True):
+    steps = 10
+    samples = {"step": np.repeat(np.arange(steps), 4), "slot": np.tile(np.arange(4), steps),
+               "position": np.arange(40), "epoch": np.zeros(40, int), "unit": np.arange(40),
+               "row": np.arange(40), "rows": np.ones(40, int), "label": np.arange(40) % 3,
+               "bytes": np.full(40, 1000)}
+    st = {"step": np.arange(steps), "group": np.arange(steps), "samples": np.full(steps, 4),
+          "reads": np.full(steps, 4), "bytes": np.full(steps, 4000), "gets": np.full(steps, float(gets_per_step)),
+          "fetched": np.full(steps, 4000.0)}
+    ceiling = {"step_ms": step_ms} if step_ms else None
+    return PlanView(samples, st, source="s3://b/d" if remote else "/d", batch=4, shuffle="global",
+                    epoch_samples=40, ceiling=ceiling)
+
+
+def test_summary():
+    s = view(4).summary()
+    assert s["samples"] == 40 and s["labels"] == 3
+    assert s["gets_per_sample"] == 1.0 and abs(s["mb_per_get"] - 0.001) < 1e-12
+
+
+def test_estimate_binding_stage():
+    # 4 GETs over 2 streams at 10 ms = 20 ms of IO per step; training 5 ms: IO binds.
+    e = view(4, step_ms=5).estimate(latency_ms=10, concurrency=2, bandwidth_gbps=1000)
+    assert e["binding"] == "io" and abs(e["samples_per_s"] - 4 / 0.020) < 1
+    # Fewer GETs: training binds, and the rate is the ceiling's.
+    e = view(0.1, step_ms=5).estimate(latency_ms=10, concurrency=2, bandwidth_gbps=1000)
+    assert e["binding"] == "train" and abs(e["samples_per_s"] - 4 / 0.005) < 1

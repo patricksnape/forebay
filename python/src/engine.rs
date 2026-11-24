@@ -136,6 +136,136 @@ type NextBatch = (
 type ClipUnits = Vec<(u64, u32, [f32; 4])>;
 
 /// Image training lane (RandomResizedCrop + flip -> uint8 [B, 3, H, W] on the GPU).
+/// The image lane's configuration from the Python arguments (ImageLane and ImagePlanner).
+#[allow(clippy::too_many_arguments)]
+fn image_cfg(
+    source: &str,
+    batch: usize,
+    size: (u32, u32),
+    seed: u64,
+    start_step: u64,
+    dp_size: u64,
+    dp_rank: u64,
+    shuffle: &str,
+    scale: (f64, f64),
+    ratio: (f64, f64),
+    flip: bool,
+    dct_scaling: bool,
+    threads: usize,
+    lookahead: usize,
+    device: usize,
+    max_batches_out: usize,
+    io_limit: usize,
+    endpoint: Option<String>,
+    region: &str,
+    kind: &str,
+    resize: &str,
+    start_position: Option<u64>,
+    clip_frames: u32,
+    clip_units: Option<ClipUnits>,
+    clip_jitter: (f32, f32),
+    clip_extra: Option<(String, usize, String, usize)>,
+    staging_mb: usize,
+    clip_extra_rows: Option<Vec<u64>>,
+    format: &str,
+    gpu_decompress: bool,
+    nvcomp_lib: Option<std::path::PathBuf>,
+    merge_batches: usize,
+) -> PyResult<ImageConfig> {
+    let src = match (kind, source.strip_prefix("s3://")) {
+        ("lance", _) => Source::Lance {
+            uri: source.into(),
+            endpoint,
+            region: region.into(),
+        },
+        ("pack", Some(rest)) => {
+            let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
+            Source::S3 {
+                endpoint,
+                bucket: bucket.into(),
+                prefix: prefix.into(),
+                region: region.into(),
+            }
+        }
+        ("pack", None) => Source::File(source.into()),
+        _ => return Err(PyValueError::new_err("kind: 'lance' or 'pack'")),
+    };
+    let shuffle = parse_shuffle(shuffle, batch)?;
+    let mut cfg = ImageConfig::new(src, batch);
+    cfg.size = size;
+    cfg.seed = seed;
+    cfg.start_step = start_step;
+    cfg.start_position = start_position;
+    let extra = match clip_extra {
+        None => None,
+        Some((blob, bytes, codec, elem)) => Some(Extra {
+            blob,
+            bytes,
+            codec: match codec.as_str() {
+                "raw" => ExtraCodec::Raw,
+                "shuffle-zstd" => ExtraCodec::ShuffleZstd { elem: elem.max(1) },
+                "fbzc" => ExtraCodec::Fbzc,
+                o => {
+                    return Err(PyValueError::new_err(format!(
+                        "extra codec {o}: raw, shuffle-zstd or fbzc"
+                    )));
+                }
+            },
+        }),
+    };
+    cfg.clips = clip_units.map(|units| ImageClips {
+        frames: clip_frames.max(1),
+        units,
+        jitter: clip_jitter,
+        extra,
+        extra_rows: clip_extra_rows.unwrap_or_default(),
+    });
+    cfg.staging_bytes = staging_mb << 20;
+    cfg.format = image_format(format)?;
+    cfg.gpu_decompress = gpu_decompress;
+    cfg.merge_batches = merge_batches;
+    cfg.nvcomp_lib = nvcomp_lib;
+    cfg.rank = Rank {
+        size: dp_size.max(1),
+        rank: dp_rank,
+    };
+    cfg.shuffle = shuffle;
+    cfg.scale = scale;
+    cfg.ratio = ratio;
+    cfg.flip = flip;
+    cfg.dct_scaling = dct_scaling;
+    cfg.resize = match resize {
+        "gpu" => Resize::Gpu,
+        "cpu" => Resize::Cpu,
+        _ => return Err(PyValueError::new_err("resize: 'gpu' or 'cpu'")),
+    };
+    cfg.threads = threads;
+    cfg.lookahead = lookahead;
+    cfg.device = device;
+    cfg.max_batches_out = max_batches_out;
+    cfg.io_limit = io_limit;
+    Ok(cfg)
+}
+
+fn read_plan_dict(
+    r: &forebay_engine::image::ReadPlan,
+) -> std::collections::HashMap<&'static str, u64> {
+    [
+        ("steps", r.steps),
+        ("samples", r.samples),
+        ("reads", r.reads),
+        ("bytes", r.bytes),
+        ("fetched", r.fetched),
+        ("gets", r.gets),
+        ("baked_gets", r.baked_gets),
+        ("window", r.window),
+        ("adjacent_same_label_ppm", r.adjacent_same_label_ppm),
+        ("chance_same_label_ppm", r.chance_same_label_ppm),
+    ]
+    .into_iter()
+    .collect()
+}
+
 #[pyclass(module = "forebay._forebay")]
 pub struct ImageLane {
     lane: Mutex<Lane>,
@@ -187,78 +317,40 @@ impl ImageLane {
         nvcomp_lib: Option<std::path::PathBuf>,
         merge_batches: usize,
     ) -> PyResult<Self> {
-        let src = match (kind, source.strip_prefix("s3://")) {
-            ("lance", _) => Source::Lance {
-                uri: source.into(),
-                endpoint,
-                region: region.into(),
-            },
-            ("pack", Some(rest)) => {
-                let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
-                Source::S3 {
-                    endpoint,
-                    bucket: bucket.into(),
-                    prefix: prefix.into(),
-                    region: region.into(),
-                }
-            }
-            ("pack", None) => Source::File(source.into()),
-            _ => return Err(PyValueError::new_err("kind: 'lance' or 'pack'")),
-        };
-        let shuffle = parse_shuffle(shuffle, batch)?;
-        let mut cfg = ImageConfig::new(src, batch);
-        cfg.size = size;
-        cfg.seed = seed;
-        cfg.start_step = start_step;
-        cfg.start_position = start_position;
-        let extra = match clip_extra {
-            None => None,
-            Some((blob, bytes, codec, elem)) => Some(Extra {
-                blob,
-                bytes,
-                codec: match codec.as_str() {
-                    "raw" => ExtraCodec::Raw,
-                    "shuffle-zstd" => ExtraCodec::ShuffleZstd { elem: elem.max(1) },
-                    "fbzc" => ExtraCodec::Fbzc,
-                    o => {
-                        return Err(PyValueError::new_err(format!(
-                            "extra codec {o}: raw, shuffle-zstd or fbzc"
-                        )));
-                    }
-                },
-            }),
-        };
-        cfg.clips = clip_units.map(|units| ImageClips {
-            frames: clip_frames.max(1),
-            units,
-            jitter: clip_jitter,
-            extra,
-            extra_rows: clip_extra_rows.unwrap_or_default(),
-        });
-        cfg.staging_bytes = staging_mb << 20;
-        cfg.format = image_format(format)?;
-        cfg.gpu_decompress = gpu_decompress;
-        cfg.merge_batches = merge_batches;
-        cfg.nvcomp_lib = nvcomp_lib;
-        cfg.rank = Rank {
-            size: dp_size.max(1),
-            rank: dp_rank,
-        };
-        cfg.shuffle = shuffle;
-        cfg.scale = scale;
-        cfg.ratio = ratio;
-        cfg.flip = flip;
-        cfg.dct_scaling = dct_scaling;
-        cfg.resize = match resize {
-            "gpu" => Resize::Gpu,
-            "cpu" => Resize::Cpu,
-            _ => return Err(PyValueError::new_err("resize: 'gpu' or 'cpu'")),
-        };
-        cfg.threads = threads;
-        cfg.lookahead = lookahead;
-        cfg.device = device;
-        cfg.max_batches_out = max_batches_out;
-        cfg.io_limit = io_limit;
+        let cfg = image_cfg(
+            source,
+            batch,
+            size,
+            seed,
+            start_step,
+            dp_size,
+            dp_rank,
+            shuffle,
+            scale,
+            ratio,
+            flip,
+            dct_scaling,
+            threads,
+            lookahead,
+            device,
+            max_batches_out,
+            io_limit,
+            endpoint,
+            region,
+            kind,
+            resize,
+            start_position,
+            clip_frames,
+            clip_units,
+            clip_jitter,
+            clip_extra,
+            staging_mb,
+            clip_extra_rows,
+            format,
+            gpu_decompress,
+            nvcomp_lib,
+            merge_batches,
+        )?;
         let lane = py.detach(|| Lane::new(cfg)).map_err(err)?;
         let len = lane.len();
         Ok(ImageLane {
@@ -286,23 +378,16 @@ impl ImageLane {
         gap: Option<u64>,
         window: usize,
     ) -> PyResult<std::collections::HashMap<&'static str, u64>> {
-        let batch = self.lane.lock().unwrap().batch();
+        let batch = self.lane.lock().unwrap().planner().batch();
         let sh = shuffle.map(|s| parse_shuffle(s, batch)).transpose()?;
-        let r = py.detach(|| self.lane.lock().unwrap().read_plan(steps, sh, gap, window));
-        Ok([
-            ("steps", r.steps),
-            ("samples", r.samples),
-            ("reads", r.reads),
-            ("bytes", r.bytes),
-            ("fetched", r.fetched),
-            ("gets", r.gets),
-            ("baked_gets", r.baked_gets),
-            ("window", r.window),
-            ("adjacent_same_label_ppm", r.adjacent_same_label_ppm),
-            ("chance_same_label_ppm", r.chance_same_label_ppm),
-        ]
-        .into_iter()
-        .collect())
+        let r = py.detach(|| {
+            self.lane
+                .lock()
+                .unwrap()
+                .planner()
+                .read_plan(steps, sh, gap, window)
+        });
+        Ok(read_plan_dict(&r))
     }
 
     fn step(&self) -> u64 {
@@ -378,6 +463,158 @@ type ClipMeta = (
 type UnitTable = (Vec<u64>, Vec<f64>, Vec<f64>);
 
 /// Video training lane (T-frame clips -> uint8 [B, T, 3, H, W] on the GPU, NVDEC).
+/// What an image lane will read, without reading or a GPU (same arguments as ImageLane).
+#[pyclass(module = "forebay._forebay")]
+pub struct ImagePlanner {
+    planner: forebay_engine::image::ImagePlanner,
+    #[pyo3(get)]
+    len: u64,
+}
+
+#[pymethods]
+impl ImagePlanner {
+    #[new]
+    #[pyo3(signature = (source, batch, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global",
+        scale=(0.08, 1.0), ratio=(0.75, 4.0 / 3.0), flip=true, dct_scaling=true, threads=6,
+        lookahead=4, device=0, max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
+        kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
+        clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0))]
+    #[allow(clippy::too_many_arguments)]
+    #[allow(unused_variables)]
+    fn new(
+        py: Python<'_>,
+        source: &str,
+        batch: usize,
+        size: (u32, u32),
+        seed: u64,
+        start_step: u64,
+        dp_size: u64,
+        dp_rank: u64,
+        shuffle: &str,
+        scale: (f64, f64),
+        ratio: (f64, f64),
+        flip: bool,
+        dct_scaling: bool,
+        threads: usize,
+        lookahead: usize,
+        device: usize,
+        max_batches_out: usize,
+        io_limit: usize,
+        endpoint: Option<String>,
+        region: &str,
+        kind: &str,
+        resize: &str,
+        start_position: Option<u64>,
+        clip_frames: u32,
+        clip_units: Option<ClipUnits>,
+        clip_jitter: (f32, f32),
+        clip_extra: Option<(String, usize, String, usize)>,
+        staging_mb: usize,
+        clip_extra_rows: Option<Vec<u64>>,
+        format: &str,
+        gpu_decompress: bool,
+        nvcomp_lib: Option<std::path::PathBuf>,
+        merge_batches: usize,
+    ) -> PyResult<Self> {
+        let cfg = image_cfg(
+            source,
+            batch,
+            size,
+            seed,
+            start_step,
+            dp_size,
+            dp_rank,
+            shuffle,
+            scale,
+            ratio,
+            flip,
+            dct_scaling,
+            threads,
+            lookahead,
+            device,
+            max_batches_out,
+            io_limit,
+            endpoint,
+            region,
+            kind,
+            resize,
+            start_position,
+            clip_frames,
+            clip_units,
+            clip_jitter,
+            clip_extra,
+            staging_mb,
+            clip_extra_rows,
+            format,
+            gpu_decompress,
+            nvcomp_lib,
+            merge_batches,
+        )?;
+        let planner = py
+            .detach(|| forebay_engine::image::ImagePlanner::new(cfg))
+            .map_err(err)?;
+        let len = planner.len();
+        Ok(ImagePlanner { planner, len })
+    }
+
+    /// Steps [start, start + steps) (start: the configured start step if None), with `shuffle`
+    /// (default: the configured one): (samples, steps) as dicts of column lists. samples: step,
+    /// slot, position, epoch, unit, row, rows, label, bytes. steps: step, group (first step of
+    /// the merge group), samples, reads, bytes, gets, fetched (merged reads split by bytes).
+    #[pyo3(signature = (steps, start=None, shuffle=None))]
+    fn tables<'py>(
+        &self,
+        py: Python<'py>,
+        steps: u64,
+        start: Option<u64>,
+        shuffle: Option<&str>,
+    ) -> PyResult<(
+        Bound<'py, pyo3::types::PyDict>,
+        Bound<'py, pyo3::types::PyDict>,
+    )> {
+        let sh = shuffle
+            .map(|s| parse_shuffle(s, self.planner.batch()))
+            .transpose()?;
+        let (st, tt) = py.detach(|| self.planner.tables(start, steps, sh));
+        let a = pyo3::types::PyDict::new(py);
+        a.set_item("step", st.step)?;
+        a.set_item("slot", st.slot)?;
+        a.set_item("position", st.position)?;
+        a.set_item("epoch", st.epoch)?;
+        a.set_item("unit", st.unit)?;
+        a.set_item("row", st.row)?;
+        a.set_item("rows", st.rows)?;
+        a.set_item("label", st.label)?;
+        a.set_item("bytes", st.bytes)?;
+        let b = pyo3::types::PyDict::new(py);
+        b.set_item("step", tt.step)?;
+        b.set_item("group", tt.group)?;
+        b.set_item("samples", tt.samples)?;
+        b.set_item("reads", tt.reads)?;
+        b.set_item("bytes", tt.bytes)?;
+        b.set_item("gets", tt.gets)?;
+        b.set_item("fetched", tt.fetched)?;
+        Ok((a, b))
+    }
+
+    /// Predicted reads summed over `steps` steps (see ImageLane.read_plan).
+    #[pyo3(signature = (steps, shuffle=None, gap=None, window=0))]
+    fn read_plan(
+        &self,
+        py: Python<'_>,
+        steps: u64,
+        shuffle: Option<&str>,
+        gap: Option<u64>,
+        window: usize,
+    ) -> PyResult<std::collections::HashMap<&'static str, u64>> {
+        let sh = shuffle
+            .map(|s| parse_shuffle(s, self.planner.batch()))
+            .transpose()?;
+        let r = py.detach(|| self.planner.read_plan(steps, sh, gap, window));
+        Ok(read_plan_dict(&r))
+    }
+}
+
 #[pyclass(module = "forebay._forebay")]
 pub struct VideoLane {
     lane: Mutex<VLane>,
@@ -962,6 +1199,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(decode_lossless, m)?)?;
     m.add_class::<GpuTensor>()?;
     m.add_class::<ImageLane>()?;
+    m.add_class::<ImagePlanner>()?;
     m.add_class::<VideoLane>()?;
     m.add_class::<TensorLane>()?;
     m.add_class::<AudioLane>()?;

@@ -66,6 +66,30 @@ def _mb(b):
     return f"{b / 1e6:.1f} MB" if b < 1e9 else f"{b / 1e9:.2f} GB"
 
 
+def _apply_ceiling(pipe, st, r):
+    """With a measured IO-free limit (Pipeline.ceiling()): how far the loader is from it, and each
+    finding's gain capped there (past it the training step binds: a faster loader gains nothing)."""
+    c = pipe._state.get("ceiling")
+    if not c:
+        r.summary.append("ceiling: not measured; pipe.ceiling(train_step) measures the IO-free limit "
+                         "(one cached batch repeated), so speedups can be capped where they stop paying")
+        return
+    wall = max(st["last"] - st["t0"], 1e-9)
+    rate = st["samples"] / wall
+    cap = c["samples_per_s"] / max(rate, 1e-9)
+    what = "your training step" if c["with_step"] else "delivery of cached batches (no training step)"
+    r.summary.append(
+        f"ceiling: {c['samples_per_s']:.0f} samples/s IO-free ({what}, {c['step_ms']:.1f} ms per batch of "
+        f"{c['batch']}); the loader delivers {rate:.0f}/s = {100 / cap:.0f}% of it"
+        + (": the loader is not what limits training" if cap < 1.1 else
+           f"; at most {cap:.1f}x more from any loader change"))
+    for f in r.findings:
+        if f.kind == "speed" and f.gain > cap:
+            f.gain = max(cap, 1.0)
+            f.why += f" (gain capped at the measured ceiling: {c['samples_per_s']:.0f} samples/s)"
+    r.findings.sort(key=lambda f: -f.gain)
+
+
 def explain(pipe, print_report: bool = True) -> dict:
     st = pipe._state.get("stats")
     if not st or not st["lanes"]:
@@ -76,6 +100,7 @@ def explain(pipe, print_report: bool = True) -> dict:
         r = _explain_image(pipe, st)
     else:
         raise NotImplementedError("explain() covers video and image pipelines")
+    _apply_ceiling(pipe, st, r)
     if print_report:
         print(r.text())
     return r.as_dict()
@@ -372,7 +397,7 @@ def _explain_reads(pipe, st, r, wall, unit, loader_bound):
     r.summary.append(
         f"reads: {per:.2f} GETs per {unit[:-1]} ({mb:.2f} MB each{merged}) = {rate:.0f} GETs/s at this rate; "
         f"baked in plan order: {baked:.2f} per {unit[:-1]}")
-    if mb >= SMALL_GET_MB or per <= 1.5 * baked:
+    if mb >= SMALL_GET_MB or per <= 1.5 * baked or not remote:
         return
     # Alternatives: shuffles keeping runs of adjacent rows (item datasets; clips are already whole
     # runs), each read with the merge window the lane would use for it.
@@ -410,5 +435,5 @@ def _explain_reads(pipe, st, r, wall, unit, loader_bound):
         f"Issue fewer, larger reads ({per:.2f} -> {best / cur['samples']:.2f} GETs per {unit[:-1]})",
         why,
         "; ".join(lines) + mixing,
-        gain=min(cur["gets"] / best, 3.0) if (remote and loader_bound) else 1.0,
-        kind="speed" if remote else "cost"))
+        gain=min(cur["gets"] / best, 3.0) if loader_bound else 1.0,
+        kind="speed" if loader_bound else "cost"))
