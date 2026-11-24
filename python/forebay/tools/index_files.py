@@ -7,7 +7,7 @@ are files / byte ranges.
     forebay.tools.index_files.index_table("sintel/", rows, files={"img1": File(), "img2": File(),
                                           "flow": File(offset=12)})
 
-The manifest (DATASET/_forebay; uploaded for s3:// / gs://, written to out= for http(s)://) points
+The manifest (DATASET/_forebay; uploaded for s3://, written to out= for http(s)://) points
 at the files themselves: every lane reads them with ranged reads, nothing is copied. Files live in
 the dataset's store (one filesystem / bucket / host). Rows of a table may share files or ranges
 (Sintel's clean / final pairs share one flow file, neighbouring pairs share frames).

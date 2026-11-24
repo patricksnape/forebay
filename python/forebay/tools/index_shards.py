@@ -1,5 +1,5 @@
 """Index WebDataset-style tar shards (and STORED zip archives) as a forebay dataset, zero copy.
-Shards may be local, on s3:// / gs:// (listed by pattern) or http(s):// (pass the shard list);
+Shards may be local, on s3:// (listed by pattern) or http(s):// (pass the shard list);
 indexing reads only headers, with ranged reads.
 
     python -m forebay.tools.index_shards ROOT [--pattern '*.tar'] [--image-ext jpg,jpeg,png,webp]
@@ -79,7 +79,7 @@ def _shards(root: str, pattern: str, shards, endpoint):
 
 def index(root: str, pattern: str = "*.tar", image_ext=IMAGE_EXT, text_ext=TEXT_EXT, out: str | None = None,
           shards=None, endpoint: str | None = None) -> str:
-    """Scan ROOT's shards (local, s3://, gs://; http(s):// with an explicit `shards` list) with
+    """Scan ROOT's shards (local, s3://; http(s):// with an explicit `shards` list) with
     ranged reads (headers only, read ahead) and write the manifest (ROOT/_forebay, or `out`).
     Returns where it was written."""
     uris = _shards(root, pattern, shards, endpoint)

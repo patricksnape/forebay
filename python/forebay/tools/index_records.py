@@ -2,7 +2,7 @@
 text lines.
 
     from forebay.tools.index_records import index_tfrecord, index_lines, Bytes, Int, Float, Str, FloatList
-    index_tfrecord("gs://bucket/ds", "gs://bucket/ds/train-*.tfrecord", features={
+    index_tfrecord("s3://bucket/ds", "s3://bucket/ds/train-*.tfrecord", features={
         "image/encoded": Bytes("image"),             # a zero-copy blob inside the record
         "image/class/label": Int("label"),            # scalar column (attributes, .fields())
         "embedding": FloatList("emb", shape=(512,)),   # packed float32 -> a tensor blob (.tensor())

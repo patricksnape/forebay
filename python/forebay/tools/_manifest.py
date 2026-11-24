@@ -2,7 +2,7 @@
 
 A forebay manifest (rows.arrow, objects.arrow, fragments.arrow, meta.json under <dataset>/_forebay)
 names objects relative to the store root of the dataset URI (forebay_manifest::store_root): local
-paths without the leading '/', s3:// and gs:// keys within the bucket, http(s):// URL paths. Every
+paths without the leading '/', s3:// keys within the bucket, http(s):// URL paths. Every
 object of one dataset lives in the dataset's store (one transport per dataset).
 """
 from __future__ import annotations
@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 
 def split(uri: str) -> tuple[str, str, str]:
-    """(scheme, store, key): ("file", "", "/abs/path") | ("s3", bucket, key) | ("gs", bucket, key) |
+    """(scheme, store, key): ("file", "", "/abs/path") | ("s3", bucket, key) |
     ("http"/"https", host[:port], path without leading '/')."""
     if "://" not in uri or uri.startswith("file://"):
         p = uri[len("file://"):] if uri.startswith("file://") else uri
@@ -43,13 +43,13 @@ def _pa_fs(scheme: str, endpoint: str | None = None, region: str | None = None):
         if region:
             kw["region"] = region
         return pafs.S3FileSystem(**kw)
-    if scheme == "gs":
-        return pafs.GcsFileSystem()
+    if scheme != "file":
+        raise ValueError(f"unsupported scheme {scheme}:// (local paths, s3://, http(s)://)")
     return pafs.LocalFileSystem()
 
 
 def list_files(pattern: str, endpoint: str | None = None) -> list[tuple[str, int]]:
-    """(uri, size) of the files matching a glob (`**` recursive), local, s3:// or gs://, sorted."""
+    """(uri, size) of the files matching a glob (`**` recursive), local or s3://, sorted."""
     import glob
 
     scheme, store, key = split(pattern)
@@ -72,7 +72,7 @@ def list_files(pattern: str, endpoint: str | None = None) -> list[tuple[str, int
 
 
 def sizes(uris: list[str], endpoint: str | None = None, threads: int = 32) -> list[int]:
-    """Byte sizes of objects (local stat, s3 / gs metadata, http HEAD)."""
+    """Byte sizes of objects (local stat, s3 metadata, http HEAD)."""
     if not uris:
         return []
     scheme = split(uris[0])[0]
@@ -128,7 +128,7 @@ class _Ranged(io.RawIOBase):
 
 
 def open_ranged(uri: str, endpoint: str | None = None, block: int = 1 << 20):
-    """A seekable binary file over `uri` (local, s3, gs, http) reading with ranged requests of at
+    """A seekable binary file over `uri` (local, s3, http) reading with ranged requests of at
     least `block` bytes."""
     scheme, store, key = split(uri)
     if scheme == "file":
@@ -173,7 +173,7 @@ def write_manifest(dataset_uri: str, blobs: dict, scalars: dict, objects: list[s
                    out: str | None = None, endpoint: str | None = None) -> str:
     """Write a manifest. blobs: {column: (object index list, offset list, length list)}; scalars:
     {column: list} (ints, floats, strings); objects: store-relative names. Written to `out`, else
-    <dataset>/_forebay (uploaded for s3 / gs; http datasets need `out`, then serve it there).
+    <dataset>/_forebay (uploaded for s3; http datasets need `out`, then serve it there).
     Returns where it was written."""
     import pyarrow as pa
     import pyarrow.ipc as ipc
@@ -214,7 +214,7 @@ def write_manifest(dataset_uri: str, blobs: dict, scalars: dict, objects: list[s
             "builder": builder}
     with open(os.path.join(local, "meta.json"), "w") as f:
         json.dump(meta, f, indent=1)
-    if out is None and scheme in ("s3", "gs"):
+    if out is None and scheme == "s3":
         fsys = _pa_fs(scheme, endpoint)
         _, store, key = split(dataset_uri)
         for fn in ("rows.arrow", "objects.arrow", "fragments.arrow", "meta.json"):
