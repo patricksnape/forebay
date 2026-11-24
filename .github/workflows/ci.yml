@@ -59,9 +59,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: Jimver/cuda-toolkit@v0.2.24
+      - uses: Jimver/cuda-toolkit@v0.2.36
         with:
-          cuda: "12.9.1"
+          cuda: "13.3.1"
           method: network
           sub-packages: '["nvcc", "nvtx", "nvrtc"]'
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libturbojpeg0-dev libavcodec-dev libavutil-dev pkg-config clang libclang-dev
