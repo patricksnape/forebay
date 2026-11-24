@@ -1,0 +1,229 @@
+"""`Pipeline.check()`: problems with a pipeline's spec and plan, found before reading a byte.
+
+Two levels:
+- spec checks (instant; attributes and the compiled spec only): rules that cannot be met by the
+  data (groups too small for PerBatch k, Homogeneous groups smaller than a batch, Distinct groups
+  with more uses than there are steps), weights that need more reuse than the window allows,
+  `where` keeping almost nothing, window settings that defeat themselves. These also run (as
+  Python warnings, errors only raise in check()) when iteration starts.
+- plan checks (`plan=True`; plan_view over `steps`, no IO): the share of batches that meet the
+  rule as planned, GETs per sample on remote sources, over-reads, and patch padding.
+
+Every finding carries a measured number and the change that addresses it.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+#: Below this share of well-formed batches a rule is reported.
+WELL_FORMED_MIN = 0.95
+#: Remote plans above this many GETs per sample are reported.
+GETS_PER_SAMPLE_MAX = 0.5
+
+
+@dataclass
+class Issue:
+    severity: str  # "error" (the spec cannot do what it says), "warning" (costly or degraded), "info"
+    title: str
+    detail: str
+    fix: str = ""
+
+    def __str__(self):
+        s = f"[{self.severity}] {self.title}: {self.detail}"
+        return s + (f"\n    fix: {self.fix}" if self.fix else "")
+
+
+class CheckReport(list):
+    """A list of Issues, worst first, with text()."""
+
+    def text(self) -> str:
+        if not self:
+            return "check: no problems found"
+        return "\n".join(str(i) for i in self)
+
+    @property
+    def errors(self):
+        return [i for i in self if i.severity == "error"]
+
+
+_ORDER = {"error": 0, "warning": 1, "info": 2}
+
+
+def _units_and_groups(pipe):
+    """(expected uses per unit, rule, group code per unit or None) of the pipeline's spec."""
+    from forebay.spec import Rule
+
+    weights, rule, policy, groups = pipe._spec()
+    p = pipe.plan
+    w = None if weights is None else np.asarray(weights, float)
+    g = None if groups is None else np.asarray(groups, np.int64)
+    return w, (p.rule if isinstance(p.rule, Rule) else None), g
+
+
+def _spec_checks(pipe) -> list[Issue]:
+    out = []
+    p = pipe.plan
+    size = p.rank[0]
+    if p.batch % size:
+        out.append(Issue("error", "batch not divisible", f"global batch {p.batch} over {size} data-parallel ranks",
+                         f"Plan(batch=...) a multiple of {size}"))
+        return out
+    w, rule, groups = _units_and_groups(pipe)
+    win = p.window
+    if w is not None:
+        kept = (w > 0).mean()
+        if kept < 0.01:
+            out.append(Issue("warning", "where keeps almost nothing",
+                             f"{kept:.2%} of {len(w)} units have weight > 0", "check the where= expression"))
+        mx = float(w.max())
+        reuse = win.reuse if win is not None else 1
+        if mx > 1.5 and win is None:
+            out.append(Issue("warning", "oversampling costs reads",
+                             f"some units are used up to {mx:.1f}x per epoch; without a window plan each use is "
+                             f"another read", f"Plan(window=fb.Window(reuse={min(16, math.ceil(mx))})): a read "
+                             f"serves up to `reuse` uses"))
+        elif win is not None and mx > reuse:
+            out.append(Issue("info", "weights above the reuse budget",
+                             f"max {mx:.1f} uses per epoch vs reuse {reuse}: units above it are read "
+                             f"{math.ceil(mx / reuse)}x per epoch", f"Window(reuse={math.ceil(mx)}) reads each once"))
+        ess = w.sum() ** 2 / max((w ** 2).sum(), 1e-12)
+        if ess < 0.05 * (w > 0).sum():
+            out.append(Issue("info", "weights concentrate the epoch",
+                             f"effective sample size {ess:.0f} of {(w > 0).sum()} kept units",
+                             "fine if intended (e.g. strong balancing); check Balance(alpha=...)"))
+    if rule is not None and groups is not None:
+        uses = w if w is not None else np.ones(len(groups))
+        total = uses.sum()
+        steps = total / p.batch
+        gu = np.bincount(groups, weights=uses)
+        gu = gu[gu > 0]
+        if rule.kind == "distinct":
+            over = gu[gu > steps]
+            if len(over):
+                share = float((over - steps).sum() / total)
+                out.append(Issue("error" if rule.policy == "strict" else "warning", "Distinct cannot hold",
+                                 f"{len(over)} {rule.attr!r} values have more uses per epoch ({over.max():.0f}) than "
+                                 f"there are steps ({steps:.0f}): >= {share:.1%} of uses must share a batch",
+                                 "lower those values' weights (Balance) or use a coarser attribute"))
+            if len(gu) < p.batch:
+                out.append(Issue("error", "Distinct cannot hold",
+                                 f"{len(gu)} {rule.attr!r} values < batch {p.batch}", "a smaller batch or another attribute"))
+        elif rule.kind == "homogeneous":
+            small = gu[gu < p.batch]
+            if len(small):
+                out.append(Issue("warning", "Homogeneous leftovers",
+                                 f"{len(small)} of {len(gu)} {rule.attr!r} values have fewer uses per epoch than a "
+                                 f"batch ({p.batch}): {small.sum() / total:.1%} of uses cannot fill a batch of their own",
+                                 "merge small groups (derive a coarser attribute) or policy='relax'"))
+        elif rule.kind == "perbatch":
+            k = rule.k
+            if p.batch % k:
+                out.append(Issue("error", "PerBatch k does not divide the batch", f"k={k}, batch {p.batch}",
+                                 f"a batch that is a multiple of {k}"))
+            few = gu[gu < k]
+            if len(few):
+                out.append(Issue("warning", "PerBatch groups below k",
+                                 f"{len(few)} {rule.attr!r} values have fewer than k={k} uses per epoch "
+                                 f"({few.sum() / total:.1%} of uses)", "drop them with where= or lower k"))
+            if len(gu) < p.batch // max(k, 1):
+                out.append(Issue("error", "PerBatch cannot hold",
+                                 f"{len(gu)} {rule.attr!r} values < {p.batch // k} needed per batch", "lower the batch or k"))
+    if win is not None:
+        if win.block_mb * 2 > win.pool_mb:
+            out.append(Issue("warning", "window holds few blocks",
+                             f"pool {win.pool_mb} MB / block {win.block_mb} MB: a window mixes at most "
+                             f"{max(1, win.pool_mb // max(win.block_mb, 1))} blocks (low diversity, rules fail)",
+                             "Window(pool_mb >= 8 x block_mb)"))
+    if pipe._patches is not None and pipe._patches.samples > 1 and win is None:
+        out.append(Issue("info", "patches re-read their volume",
+                         f"{pipe._patches.samples} patches per volume, each reading its chunks",
+                         f"Plan(window=fb.Window(reuse={pipe._patches.samples})) reads a volume once for all of them"))
+    return out
+
+
+def _rule_share(rule, groups, sm, key) -> float | None:
+    """Share of the viewed batches that meet `rule` (group codes per unit, plan_view samples)."""
+    if rule is None or groups is None or key not in sm:
+        return None
+    steps = np.asarray(sm["step"])
+    g = groups[np.asarray(sm[key], np.int64)]
+    ok = []
+    for s in np.unique(steps):
+        b = g[steps == s]
+        u, c = np.unique(b, return_counts=True)
+        if rule.kind == "distinct":
+            ok.append(len(u) == len(b))
+        elif rule.kind == "homogeneous":
+            ok.append(len(u) == 1)
+        elif rule.kind == "perbatch":
+            ok.append(bool((c == rule.k).all()))
+    return float(np.mean(ok)) if ok else None
+
+
+def _plan_checks(pipe, steps: int) -> list[Issue]:
+    out = []
+    view = pipe.plan_view(steps=steps)
+    sm, st = view.samples, view.steps
+    w, rule, groups = _units_and_groups(pipe)
+    key = "unit" if "unit" in sm else "row"  # rule groups are per planned unit (= row for images)
+    share = _rule_share(rule, groups, sm, key)
+    if share is None and "well_formed" in st and len(st["well_formed"]):
+        share = float(np.mean(st["well_formed"]))
+    if share is not None and share < WELL_FORMED_MIN and rule is not None:
+        out.append(Issue("warning", f"{rule.kind} rule met in {share:.1%} of batches",
+                         f"over {len(np.unique(sm['step']))} planned steps (policy {rule.policy!r})",
+                         "smaller Window(block_mb) or larger pool_mb mixes more groups per window; or a coarser attribute"))
+    remote = "://" in pipe.plan.source.uri
+    s = view.summary()
+    gps = s.get("gets_per_sample")
+    if remote and gps is not None and gps > GETS_PER_SAMPLE_MAX:
+        out.append(Issue("warning", "many requests per sample",
+                         f"{gps:.2f} GETs per sample on {pipe.plan.source.uri} (each ~20-50 ms on object storage)",
+                         "Plan(window=fb.Window(...)) or shuffle='runs:K' merges reads; pipe.tradeoffs() compares them"))
+    over = s.get("over_read")
+    if over is not None and over > 1.0:
+        out.append(Issue("info", "reads fetch more than samples use",
+                         f"fetched bytes are {over + 1:.1f}x the samples' bytes", "smaller blocks or clip windows"))
+    if pipe._patches is not None and "start_d" in sm:
+        # Patches whose box leaves the volume (padded voxels).
+        from forebay import _forebay
+
+        args, kw = pipe._patch_args()
+        planner = _forebay.PatchPlanner(*args, **kw)
+        size = pipe._patches.size
+        pad = 0
+        for i in range(len(sm["row"])):
+            dims = planner.volume(int(sm["row"][i]))[2]
+            pad += any(int(sm[f"start_{a}"][i]) + size[k] > dims[k] for k, a in enumerate("dhw"))
+        if pad:
+            out.append(Issue("info", "padded patches",
+                             f"{pad / len(sm['row']):.1%} of patches extend past their volume (padded with pad_value)",
+                             "smaller patches or resample volumes at ingest"))
+    return out
+
+
+def check(pipe, plan: bool = True, steps: int = 300, print_report: bool = True) -> CheckReport:
+    """Spec checks, and with `plan` the plan checks over `steps` planned steps (no IO)."""
+    issues = _spec_checks(pipe)
+    if plan and not any(i.severity == "error" for i in issues):
+        issues += _plan_checks(pipe, steps)
+    rep = CheckReport(sorted(issues, key=lambda i: _ORDER[i.severity]))
+    if print_report:
+        print(rep.text())
+    return rep
+
+
+def warn_on_start(pipe) -> None:
+    """The spec checks as Python warnings (iteration start; errors raise in check() only)."""
+    import warnings
+
+    try:
+        issues = _spec_checks(pipe)
+    except Exception:  # checks must never stop a pipeline that would otherwise run
+        return
+    for i in issues:
+        if i.severity in ("error", "warning"):
+            warnings.warn(f"forebay: {i.title}: {i.detail}" + (f" (fix: {i.fix})" if i.fix else ""), stacklevel=3)

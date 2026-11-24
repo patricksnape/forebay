@@ -722,12 +722,36 @@ class Pipeline:
             st["last"] = now
             yield item
 
+    def check(self, plan: bool = True, steps: int = 300, print_report: bool = True):
+        """Problems with this pipeline's spec and plan, before reading a byte (see forebay.check):
+        rules the data cannot meet, oversampling without reuse, self-defeating windows, and with
+        `plan` the planned well-formed share, GETs per sample and padding over `steps` steps.
+        Returns a list of Issues (severity, title, detail, fix), worst first."""
+        from forebay.check import check
+
+        return check(self, plan=plan, steps=steps, print_report=print_report)
+
+    def tradeoffs(self, candidates: list | None = None, steps: int = 300, print_report: bool = True, **estimate_kw):
+        """The cost / quality curve of candidate plans (shuffles, window reuse / pool / block; or
+        `candidates`: dicts of Plan overrides), all planned without IO: predicted samples/s and its
+        binding stage, GETs and MB per sample, GET $ per epoch, read amplification, batch label
+        diversity and the rule's well-formed share, with the Pareto set marked (forebay.tradeoffs).
+        estimate_kw go to PlanView.estimate (e.g. decode_ms_per_sample=, step_ms=)."""
+        from forebay.tradeoffs import tradeoffs
+
+        return tradeoffs(self, candidates, steps=steps, print_report=print_report, **estimate_kw)
+
     def __iter__(self):
+        if not self._state.get("_checked"):
+            from forebay.check import warn_on_start
+
+            self._state["_checked"] = True
+            warn_on_start(self)
         if self._devices and len(self._devices) > 1:
             # One lane per device in this process: device i is data-parallel rank r * n + i.
             n, (size, r) = len(self._devices), self.plan.rank
             subs = [replace(self, plan=replace(self.plan, rank=(size * n, r * n + i)), _devices=(), _device=d,
-                            _state={}) for i, d in enumerate(self._devices)]
+                            _state={"_checked": True}) for i, d in enumerate(self._devices)]
             its = [iter(sp) for sp in subs]
             lanes = []
 

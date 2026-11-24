@@ -1,0 +1,120 @@
+"""`Pipeline.tradeoffs()`: the cost / quality curve of a pipeline's sampling and read plans.
+
+Each candidate plan (shuffle, window reuse / pool / block) is planned with plan_view (no IO) and
+estimated with PlanView.estimate (the pipelined throughput model), giving per candidate:
+- samples_per_s and the binding stage (io / decode / h2d / train) under the estimate's assumptions,
+- gets_per_sample, mb_per_sample (fetched) and usd_per_epoch for GETs (object storage pricing),
+- read_per_use: fetched bytes / bytes the samples use (< 1: reuse; > 1: over-read; over a short
+  horizon window plans also count the window prefetched for the next steps),
+- diversity: distinct labels per batch vs i.i.d. sampling (1 = as random as i.i.d.), when the
+  samples have labels,
+- well_formed: the share of batches that meet the plan's rule, when it has one.
+Candidates no other candidate beats on samples/s, GETs and diversity at once are marked `pareto`.
+Every number is a pure function of the spec (deterministic), so the curve can be computed before
+training and re-checked any time.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import replace
+
+import numpy as np
+
+#: S3 standard GET price per 1000 requests.
+USD_PER_1000_GET = 0.0004
+
+
+def default_candidates(pipe) -> list[dict]:
+    """Plan overrides worth comparing for this pipeline: the classic plans and a small window grid."""
+    from forebay import Window
+
+    cands = []
+    if pipe.plan.rule == "none":  # a rule needs a window plan: no classic candidates then
+        cands.append({"shuffle": "global", "window": None})
+        if pipe._video is None and pipe._patches is None:
+            cands.append({"shuffle": f"runs:{min(64, pipe.plan.local_batch)}", "window": None})
+    for block in (2, 8, 32):
+        for reuse in (1, 4):
+            cands.append({"window": Window(reuse=reuse, pool_mb=256, block_mb=block)})
+    return cands
+
+
+def _label(c: dict) -> str:
+    w = c.get("window")
+    parts = [f"shuffle={c['shuffle']}"] if "shuffle" in c else []
+    if w is not None:
+        parts.append(f"window(reuse={w.reuse}, pool={w.pool_mb}MB, block={w.block_mb}MB)")
+    elif "window" in c:
+        parts.append("no window")
+    parts += [f"{k}={v}" for k, v in c.items() if k not in ("shuffle", "window")]
+    return ", ".join(parts)
+
+
+def _pareto(rows):
+    """Mark rows not dominated on (samples_per_s up, gets_per_sample down, diversity up)."""
+    def key(r):
+        div = r.get("diversity")
+        return (r["samples_per_s"], -r["gets_per_sample"], div if div is not None else 0.0)
+
+    ks = [key(r) for r in rows]
+    for i, r in enumerate(rows):
+        r["pareto"] = not any(all(b >= a for a, b in zip(ks[i], ks[j])) and ks[j] != ks[i]
+                              for j in range(len(rows)) if j != i)
+
+
+class Tradeoffs(list):
+    """Rows (dicts) of the candidates, with text()."""
+
+    def text(self) -> str:
+        head = f"{'plan':<58} {'samples/s':>10} {'bound':>7} {'GET/smp':>8} {'MB/smp':>7} {'read/use':>8} " \
+               f"{'$/epoch':>8} {'divers.':>7} {'rule ok':>7}"
+        lines = [head]
+        for r in self:
+            f = lambda v, fmt: "-" if v is None or (isinstance(v, float) and math.isnan(v)) else format(v, fmt)
+            lines.append(f"{('* ' if r['pareto'] else '  ') + r['plan']:<58} {f(r['samples_per_s'], '10.0f')} "
+                         f"{r['binding']:>7} {f(r['gets_per_sample'], '8.3f')} {f(r['mb_per_sample'], '7.3f')} "
+                         f"{f(r['read_per_use'], '8.2f')} {f(r['usd_per_epoch'], '8.4f')} {f(r['diversity'], '7.2f')} "
+                         f"{f(r['well_formed'], '7.1%')}")
+        lines.append("* = Pareto (no other plan is faster, uses fewer GETs and mixes as well at once)")
+        return "\n".join(lines)
+
+
+def tradeoffs(pipe, candidates: list[dict] | None = None, steps: int = 300, print_report: bool = True,
+              **estimate_kw) -> Tradeoffs:
+    """Compare `candidates` (dicts of Plan overrides, default default_candidates) over `steps`
+    planned steps. `estimate_kw` go to PlanView.estimate (latency_ms, bandwidth_gbps, concurrency,
+    decode_ms_per_sample, decode_threads, step_ms...): without a decode cost the curve compares IO
+    only."""
+    from forebay import Pipeline
+    from forebay.check import _rule_share, _units_and_groups
+    from forebay.tools.plan_metrics import diversity
+
+    rows = Tradeoffs()
+    for c in candidates or default_candidates(pipe):
+        plan = replace(pipe.plan, **c)
+        p = replace(pipe, plan=plan, _state={})
+        view = p.plan_view(steps=steps, **({"resolve": True} if p._video is not None else {}))
+        est = view.estimate(**estimate_kw)
+        s = view.summary()
+        sm, st = view.samples, view.steps
+        n = max(len(sm["step"]), 1)
+        fetched, used = float(st["fetched"].sum()) if "fetched" in st else math.nan, \
+            float(st["bytes"].sum()) if "bytes" in st else math.nan
+        gets = float(st["gets"].sum()) if "gets" in st else math.nan
+        epoch_uses = view.epoch_samples
+        div = None
+        if "label" in sm and (np.asarray(sm["label"]) >= 0).any() and len(np.unique(sm["label"])) > 1:
+            div = diversity(view).get("diversity")
+        _, rule, groups = _units_and_groups(p)
+        wf = _rule_share(rule, groups, sm, "unit" if "unit" in sm else "row")
+        rows.append({
+            "plan": _label(c), "overrides": c, "samples_per_s": float(est["samples_per_s"]),
+            "binding": est["binding"], "gets_per_sample": gets / n, "mb_per_sample": fetched / n / 1e6,
+            "read_per_use": fetched / used if used else math.nan,
+            "usd_per_epoch": gets / n * epoch_uses / 1000 * USD_PER_1000_GET,
+            "diversity": div, "well_formed": wf, "distinct_units": s.get("distinct_units"),
+        })
+    _pareto(rows)
+    if print_report:
+        print(rows.text())
+    return rows
