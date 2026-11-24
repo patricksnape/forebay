@@ -755,6 +755,12 @@ fn video_cfg(
     crops: Option<Vec<[f32; 4]>>,
     crops_per_unit: bool,
     crop_jitter: (f32, f32),
+    window_reuse: u32,
+    window_pool_mb: u64,
+    window_block_mb: u64,
+    rule: &str,
+    rule_policy: &str,
+    groups: Option<Vec<u32>>,
 ) -> PyResult<forebay_engine::video::VideoConfig> {
     let mut cfg = VideoConfig::new(uri, batch, frames);
     cfg.cpu_decoders = cpu_decoders;
@@ -836,6 +842,14 @@ fn video_cfg(
     cfg.endpoint = endpoint;
     cfg.region = region.into();
     cfg.manifest = manifest.map(Into::into);
+    cfg.plan_window = window_spec(
+        window_reuse,
+        window_pool_mb,
+        window_block_mb,
+        rule,
+        rule_policy,
+        groups,
+    )?;
     Ok(cfg)
 }
 
@@ -855,7 +869,8 @@ impl VideoPlanner {
         arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, start_position=None,
         source="lance", align="random", short="pad", segments=None, table=None, weights=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
-        crops_per_unit=false, crop_jitter=(0.0, 0.0)))]
+        crops_per_unit=false, crop_jitter=(0.0, 0.0), window_reuse=0, window_pool_mb=256, window_block_mb=16,
+        rule="none", rule_policy="carry", groups=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -898,6 +913,12 @@ impl VideoPlanner {
         crops: Option<Vec<[f32; 4]>>,
         crops_per_unit: bool,
         crop_jitter: (f32, f32),
+        window_reuse: u32,
+        window_pool_mb: u64,
+        window_block_mb: u64,
+        rule: &str,
+        rule_policy: &str,
+        groups: Option<Vec<u32>>,
     ) -> PyResult<Self> {
         let cfg = video_cfg(
             uri,
@@ -938,6 +959,12 @@ impl VideoPlanner {
             crops,
             crops_per_unit,
             crop_jitter,
+            window_reuse,
+            window_pool_mb,
+            window_block_mb,
+            rule,
+            rule_policy,
+            groups,
         )?;
         let planner = py
             .detach(|| forebay_engine::video::VideoPlanner::new(cfg))
@@ -1020,7 +1047,8 @@ impl VideoLane {
         arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, start_position=None,
         source="lance", align="random", short="pad", segments=None, table=None, weights=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
-        crops_per_unit=false, crop_jitter=(0.0, 0.0)))]
+        crops_per_unit=false, crop_jitter=(0.0, 0.0), window_reuse=0, window_pool_mb=256, window_block_mb=16,
+        rule="none", rule_policy="carry", groups=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1062,6 +1090,12 @@ impl VideoLane {
         crops: Option<Vec<[f32; 4]>>,
         crops_per_unit: bool,
         crop_jitter: (f32, f32),
+        window_reuse: u32,
+        window_pool_mb: u64,
+        window_block_mb: u64,
+        rule: &str,
+        rule_policy: &str,
+        groups: Option<Vec<u32>>,
     ) -> PyResult<Self> {
         let cfg = video_cfg(
             uri,
@@ -1102,6 +1136,12 @@ impl VideoLane {
             crops,
             crops_per_unit,
             crop_jitter,
+            window_reuse,
+            window_pool_mb,
+            window_block_mb,
+            rule,
+            rule_policy,
+            groups,
         )?;
         let lane = py.detach(|| VLane::new(cfg)).map_err(err)?;
         let len = lane.len();

@@ -168,6 +168,30 @@ impl<U: Units> Plan<U> {
         }
     }
 
+    /// The item for a given (unit, copy) of `epoch` at stream `position`: the same keys and
+    /// selection (e.g. clip draw) the plan gives that use, for planners that choose units
+    /// themselves (window plans).
+    pub fn item_of(&self, unit: u64, copy: u32, epoch: u32, position: u64) -> Item {
+        let span = self.units.unit(unit);
+        let keys = ItemKeys {
+            seed: self.cfg.seed,
+            unit,
+            copy,
+            epoch,
+            aug_epoch: epoch + self.cfg.aug_epoch_offset,
+        };
+        let selection = self.cfg.sampler.select(&span, &keys);
+        Item {
+            position,
+            epoch,
+            unit,
+            copy,
+            span,
+            keys,
+            selection,
+        }
+    }
+
     /// Every item of global step `step`.
     pub fn global_batch(&self, step: u64) -> Vec<Item> {
         let g = self.cfg.global_batch;

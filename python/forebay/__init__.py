@@ -736,6 +736,10 @@ class Pipeline:
             crops=(list(map(tuple, p.units.box)) if vd.crop == "units" else
                    None if vd.crop is None else [tuple(map(float, b)) for b in vd.crop]),
             crops_per_unit=vd.crop == "units", crop_jitter=vd.crop_jitter)
+        spec = self._spec_kw()
+        if "weights" in spec:
+            spec["weights"] = [float(x) for x in spec["weights"]]
+        kw.update(spec)
         return (p.source.uri, p.local_batch, vd.frames), kw
 
     def _image_args(self, gpu: bool = True):

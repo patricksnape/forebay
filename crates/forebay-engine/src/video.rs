@@ -115,6 +115,10 @@ pub struct VideoConfig {
     pub index_cache: bool,
     /// Folder source: ffprobe processes at once (0 = half the cores, at least 4).
     pub index_builders: usize,
+    /// Window plan (manifest sources): blocks of adjacent videos are read whole into a resident
+    /// pool and clips are composed from it (several clips of a video per read). With aspect
+    /// buckets and no rule, batches are Homogeneous over the buckets.
+    pub plan_window: Option<crate::window_io::WindowSpec>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,6 +228,7 @@ impl VideoConfig {
             cpu_decoders: 0,
             crops: None,
             crop_jitter: (0.0, 0.0),
+            plan_window: None,
         }
     }
 }
@@ -1476,10 +1481,37 @@ impl VideoPlanner {
         };
         let b = cfg.batch as u64;
         let s0 = start.unwrap_or(cfg.start_step);
-        let items: Vec<(u64, PlanItem, u32)> =
-            video_feed(plan, m.bucketed, cfg.rank, s0, s0 * b, b)
+        // Window plans: the composed batches' uses (served from resident windows: no per-clip GETs;
+        // a window's block reads count at its first viewed step).
+        let wmode = m
+            .window
+            .as_ref()
+            .filter(|_| shuffle.is_none())
+            .map(|(wp, _)| wp.clone());
+        let items: Vec<(u64, PlanItem, u32)> = match &wmode {
+            Some(wp) => (s0..s0 + steps)
+                .flat_map(|s| {
+                    let bt = wp.rank_batch(s, cfg.rank.size, cfg.rank.rank);
+                    let plan = &plan;
+                    bt.uses
+                        .into_iter()
+                        .enumerate()
+                        .map(move |(i, x)| {
+                            let q = s * b + i as u64;
+                            (
+                                q,
+                                plan.item_of(x.unit, x.copy, bt.epoch, q),
+                                plan.units().bucket(x.unit),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect(),
+            None => video_feed(plan.clone(), m.bucketed, cfg.rank, s0, s0 * b, b)
                 .take((steps * b) as usize)
-                .collect();
+                .collect(),
+        };
+        let mut seen_windows: std::collections::BTreeSet<(u32, u32)> = Default::default();
         let audio_secs = match (cfg.audio, cfg.spacing) {
             (Some(a), _) if a.seconds.is_some() => a.seconds,
             (Some(_), Spacing::Fps(f)) if !m.bucketed => Some(cfg.frames as f64 / f),
@@ -1617,8 +1649,12 @@ impl VideoPlanner {
                     ));
                 }
                 bytes = reqs.iter().map(|q| q.len() as u64).sum();
-                gets = forebay_io::coalesce_disjoint(&reqs, io.coalesce_gap, io.max_coalesced).len()
-                    as u32;
+                gets = if wmode.is_some() {
+                    0 // served from the resident window
+                } else {
+                    forebay_io::coalesce_disjoint(&reqs, io.coalesce_gap, io.max_coalesced).len()
+                        as u32
+                };
             }
             st.ok.push(p.is_some());
             st.t0.push(p.as_ref().map_or(f64::NAN, |p| p.t0));
@@ -1647,10 +1683,32 @@ impl VideoPlanner {
             tt.decoded[i] += decoded as u64;
             tt.decoded_px[i] += decoded as u64 * w as u64 * h as u64;
             tt.bytes[i] += bytes;
-            // As the lane reads a clip: its ranges merged (read_many_mut), not across clips.
-            for (g, _) in forebay_io::coalesce_disjoint(&reqs, io.coalesce_gap, io.max_coalesced) {
-                tt.gets[i] += 1.0;
-                tt.fetched[i] += (g.range.end - g.range.start) as f64;
+            if let Some(wp) = &wmode {
+                let bt = wp.rank_batch(step, cfg.rank.size, cfg.rank.rank);
+                if seen_windows.insert((bt.epoch, bt.window)) {
+                    let mut wr = Vec::new();
+                    for (blk, _) in wp.window_reads(bt.epoch, bt.window) {
+                        for u in wp.layout().block_units(blk as usize) {
+                            let r = &m.rows[m.plan.units().unit(u).sample as usize];
+                            wr.push(Read::new(
+                                m.objects[r.media.0 as usize].clone(),
+                                r.media.1..r.media.1 + r.media.2,
+                            ));
+                        }
+                    }
+                    for (g, _) in forebay_io::coalesce(&wr, io.coalesce_gap, io.max_coalesced) {
+                        tt.gets[i] += 1.0;
+                        tt.fetched[i] += (g.range.end - g.range.start) as f64;
+                    }
+                }
+            } else {
+                // As the lane reads a clip: its ranges merged (read_many_mut), not across clips.
+                for (g, _) in
+                    forebay_io::coalesce_disjoint(&reqs, io.coalesce_gap, io.max_coalesced)
+                {
+                    tt.gets[i] += 1.0;
+                    tt.fetched[i] += (g.range.end - g.range.start) as f64;
+                }
             }
         }
         Ok((st, tt))
@@ -1666,7 +1724,7 @@ fn video_plan(
     n: u64,
     meta: &[(f64, u32, u32)],
     shapes: &[(u32, u32, u32)],
-) -> Result<(Arc<Plan<Box<dyn Units>>>, u64, Vec<u64>)> {
+) -> Result<(Arc<Plan<Box<dyn Units>>>, u64, Vec<u64>, Repeats)> {
     let bucketed = shapes.len() > 1;
     // Units, weights, buckets -> the plan.
     let base: Box<dyn Units> = match &cfg.units {
@@ -1732,7 +1790,7 @@ fn video_plan(
     };
     let plan = Arc::new(Plan::new(
         units,
-        repeats,
+        repeats.clone(),
         PlanConfig {
             seed: cfg.seed,
             global_batch: cfg.batch as u64 * cfg.rank.size,
@@ -1744,12 +1802,17 @@ fn video_plan(
             aug_epoch_offset: 0,
         },
     ));
-    Ok((plan, nu, bucket_videos))
+    Ok((plan, nu, bucket_videos, repeats))
 }
 
 /// A video source opened for planning: objects, rows, the media-index cache and reader, batch
 /// shapes, the plan. Shared by the lane and the planner (which reads with a heap arena).
 struct VideoModel {
+    /// Window plan (cfg.plan_window) and the cache its reads fill.
+    window: Option<(
+        Arc<forebay_plan::WindowPlan>,
+        Arc<crate::window_io::RangeCache>,
+    )>,
     remote: bool,
     objects: Arc<Vec<Arc<str>>>,
     rows: Arc<Vec<Row>>,
@@ -1833,7 +1896,7 @@ fn open_video(
     let whole = folder_store
         .as_ref()
         .map(|_| Arc::new(crate::video_source::WholeObjects::new(512 << 20)));
-    let mut sched = Scheduler::new(transport, arena, io_cfg);
+    let mut sched = Scheduler::new(transport.clone(), arena, io_cfg);
     if let Some(w) = &whole {
         sched = sched.with_cache(w.clone());
     }
@@ -1891,8 +1954,79 @@ fn open_video(
             }
         }
     }
-    let (plan, nu, bucket_videos) = video_plan(cfg, cfg.shuffle, n, &meta, &shapes)?;
+    let (plan, nu, bucket_videos, repeats) = video_plan(cfg, cfg.shuffle, n, &meta, &shapes)?;
+    // Window plan over the clip units: a unit's bytes are its video's share; a block read brings
+    // the whole media of its videos into the pool (RangeCache on the scheduler).
+    let (window, sched) = match &cfg.plan_window {
+        None => (None, sched),
+        Some(_) if cfg.source != SourceKind::Manifest => {
+            return Err(Error::Other(
+                "window plans need a manifest (Lance) video source".into(),
+            ));
+        }
+        Some(spec) => {
+            let mut spec = spec.clone();
+            let ub: Vec<u32> = (0..nu).map(|u| plan.units().bucket(u)).collect();
+            let unit_row: Vec<u64> = (0..nu).map(|u| plan.units().unit(u).sample).collect();
+            if bucketed {
+                // One output shape per batch: batches must never mix buckets, so leftovers that
+                // cannot fill a single-bucket batch are dropped (counted), never relaxed.
+                if spec.rule != crate::window_io::RuleSpec::None {
+                    return Err(Error::Other(
+                        "video window plans with aspect buckets: rules over other attributes are not supported yet".into(),
+                    ));
+                }
+                spec.rule = crate::window_io::RuleSpec::Homogeneous(forebay_plan::Policy::Strict);
+                spec.groups = Some(Arc::new(ub.clone()));
+            } else if let Some(g) = &spec.groups
+                && g.len() as u64 == n
+                && nu != n
+            {
+                // Groups given per video: every unit takes its video's group.
+                spec.groups = Some(Arc::new(unit_row.iter().map(|&r| g[r as usize]).collect()));
+            }
+            let mut per_video = vec![0u64; n as usize];
+            for &r in &unit_row {
+                per_video[r as usize] += 1;
+            }
+            let lens: Vec<u64> = unit_row
+                .iter()
+                .map(|&r| (rows[r as usize].media.2 / per_video[r as usize].max(1)).max(1))
+                .collect();
+            let wp = Arc::new(crate::window_io::build_plan(
+                cfg.seed,
+                cfg.batch as u64 * cfg.rank.size,
+                &spec,
+                &lens,
+                repeats,
+                || Arc::new(ub.clone()),
+            )?);
+            let (rows2, objects2) = (rows.clone(), objects.clone());
+            let unit_row = Arc::new(unit_row);
+            let reads: crate::window_io::UnitReads = Arc::new(move |u| {
+                let r = &rows2[unit_row[u as usize] as usize];
+                vec![Read::new(
+                    objects2[r.media.0 as usize].clone(),
+                    r.media.1..r.media.1 + r.media.2,
+                )]
+            });
+            let wsched = Scheduler::new(
+                transport.clone(),
+                forebay_core::arena::Arena::heap(crate::window_io::arena_bytes(&spec, 256 << 20)),
+                IoConfig {
+                    hedge: None,
+                    initial_limit: cfg.io_limit,
+                    max_limit: 1024,
+                    ..Default::default()
+                },
+            );
+            let rc = crate::window_io::RangeCache::new(wsched, wp.clone(), reads);
+            sched.set_cache(rc.clone());
+            (Some((wp, rc)), sched)
+        }
+    };
     Ok(VideoModel {
+        window,
         remote: s3.is_some(),
         objects,
         rows,
@@ -1956,6 +2090,7 @@ impl VideoLane {
             bucketed,
             plan,
             bucket_videos,
+            window,
         } = open_video(&cfg, &rt, arena)?;
         let stats = Arc::new(LaneStats::default());
         stats
@@ -2044,7 +2179,30 @@ impl VideoLane {
         let (b, start, spacing, short_policy) =
             (cfg.batch as u64, cfg.start_step, cfg.spacing, cfg.short);
         // The rank's item stream: (index in the stream, planner item, bucket).
-        let feed = video_feed(plan.clone(), bucketed, rank, start, start_pos, b);
+        // Window plans: the uses of each composed batch, as planner items (their clip draws), with
+        // stream index q = step * b + slot.
+        let feed: Feed = match &window {
+            Some((wp, _)) => {
+                let (wp, plan) = (wp.clone(), plan.clone());
+                Box::new((start..).flat_map(move |s| {
+                    let bt = wp.rank_batch(s, rank.size, rank.rank);
+                    let plan = plan.clone();
+                    bt.uses
+                        .into_iter()
+                        .enumerate()
+                        .map(move |(i, x)| {
+                            let q = s * b + i as u64;
+                            let it = plan.item_of(x.unit, x.copy, bt.epoch, q);
+                            let bucket = plan.units().bucket(x.unit);
+                            (q, it, bucket)
+                        })
+                        .collect::<Vec<_>>()
+                }))
+            }
+            None => video_feed(plan.clone(), bucketed, rank, start, start_pos, b),
+        };
+        let wcache = window.clone();
+        let no_skip = bucketed || window.is_some();
         let (sched2, rows2, objects2, pool2, stream2, ctx2, stats2) = (
             sched.clone(),
             rows.clone(),
@@ -2122,7 +2280,14 @@ impl VideoLane {
                         objects2.clone(),
                         stats2.clone(),
                     );
+                    let wcache = wcache.clone();
                     async move {
+                        // Window plans: the clip's window is resident before its ranges are read
+                        // (they are then served from it).
+                        if let Some((wp, rc)) = &wcache {
+                            let bt = wp.rank_batch(q / b, rank.size, rank.rank);
+                            rc.wait(bt.epoch, bt.window).await;
+                        }
                         let row = it.span.sample;
                         let r = &rows[row as usize];
                         let mut audio = None;
@@ -2199,7 +2364,7 @@ impl VideoLane {
             while let Some((q, it, bucket, item, audio, permit, (short, crop, frame_index))) =
                 items.next().await
             {
-                if item.is_none() && !bucketed {
+                if item.is_none() && !no_skip {
                     skipped += 1;
                     stats2.skipped.fetch_add(1, Relaxed);
                     debug(format_args!("position {q}: skipped (read / plan failed)"));

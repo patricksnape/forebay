@@ -609,7 +609,7 @@ struct Inner {
     cfg: Config,
     transport: Arc<dyn Transport>,
     arena: Arena,
-    cache: Option<Arc<dyn Cache>>,
+    cache: std::sync::OnceLock<Arc<dyn Cache>>,
     lim: Arc<Limiter>,
     c: Counters,
     recent: Mutex<Recent>,
@@ -636,7 +636,7 @@ impl Scheduler {
             cfg,
             transport,
             arena,
-            cache: None,
+            cache: std::sync::OnceLock::new(),
             c: Counters::default(),
             recent: Mutex::new(Recent::new()),
             hedge_tokens: Mutex::new(4.0),
@@ -646,11 +646,16 @@ impl Scheduler {
 
     /// Attach a cache (before first use).
     pub fn with_cache(self, cache: Arc<dyn Cache>) -> Self {
-        let mut inner = Arc::try_unwrap(self.0)
-            .ok()
-            .expect("with_cache must be called before the scheduler is shared");
-        inner.cache = Some(cache);
-        Scheduler(Arc::new(inner))
+        self.set_cache(cache);
+        self
+    }
+
+    /// Attach a cache (once; also after the scheduler is shared, e.g. when what it caches is only
+    /// planned later). Panics if a cache is already set.
+    pub fn set_cache(&self, cache: Arc<dyn Cache>) {
+        if self.0.cache.set(cache).is_err() {
+            panic!("the scheduler already has a cache");
+        }
     }
 
     pub fn arena(&self) -> &Arena {
@@ -710,7 +715,7 @@ impl Scheduler {
             return Ok(b);
         }
         let b = self.fetch(&r).await?.freeze();
-        if let Some(c) = &self.0.cache {
+        if let Some(c) = self.0.cache.get() {
             c.put(&r.object, r.range.start, &b);
         }
         Ok(b)
@@ -729,7 +734,7 @@ impl Scheduler {
             };
         }
         let b = self.fetch(&r).await?;
-        if let Some(c) = &self.0.cache {
+        if let Some(c) = self.0.cache.get() {
             c.put(&r.object, r.range.start, &b);
         }
         Ok(b)
@@ -905,7 +910,7 @@ impl Scheduler {
     }
 
     fn cache_get(&self, r: &Read) -> Option<Buf> {
-        let c = self.0.cache.as_ref()?;
+        let c = self.0.cache.get()?;
         let b = c.get(&r.object, r.range.clone())?;
         self.0.c.cache_hits.fetch_add(1, Ordering::Relaxed);
         self.0.c.requests.fetch_add(1, Ordering::Relaxed);

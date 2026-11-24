@@ -225,3 +225,110 @@ impl WindowReader {
         )
     }
 }
+
+/// One window's bytes, by object: (start offset, bytes) runs.
+type WinBytes = HashMap<Arc<str>, Vec<(u64, Buf)>>;
+/// A window's bytes once fetched (shared by everyone waiting for it).
+type WinCell = Arc<tokio::sync::OnceCell<Arc<WinBytes>>>;
+
+/// Window reads served through a scheduler cache: wait(e, w) fetches window w of epoch e (and
+/// starts the next), and any read of a range inside a resident window is then served from memory
+/// (Scheduler::with_cache). For lanes whose reads are planned per item (video clips) rather than per
+/// unit: their clip ranges are slices of the window's blocks.
+pub struct RangeCache {
+    sched: Scheduler,
+    plan: Arc<WindowPlan>,
+    reads: UnitReads,
+    wins: std::sync::Mutex<BTreeMap<(u32, u32), WinCell>>,
+}
+
+impl RangeCache {
+    /// `sched` reads the windows (it must not itself use this cache).
+    pub fn new(sched: Scheduler, plan: Arc<WindowPlan>, reads: UnitReads) -> Arc<Self> {
+        Arc::new(RangeCache {
+            sched,
+            plan,
+            reads,
+            wins: std::sync::Mutex::new(BTreeMap::new()),
+        })
+    }
+
+    fn cell(&self, k: (u32, u32)) -> WinCell {
+        self.wins.lock().unwrap().entry(k).or_default().clone()
+    }
+
+    async fn fetch(
+        sched: Scheduler,
+        plan: Arc<WindowPlan>,
+        reads: UnitReads,
+        e: u32,
+        w: u32,
+    ) -> Arc<WinBytes> {
+        let mut reqs = Vec::new();
+        for (b, _) in plan.window_reads(e, w) {
+            for u in plan.layout().block_units(b as usize) {
+                reqs.extend(reads(u));
+            }
+        }
+        let objs: Vec<(Arc<str>, u64)> = reqs
+            .iter()
+            .map(|r| (r.object.clone(), r.range.start))
+            .collect();
+        let bufs = sched.read_many(reqs).await;
+        let mut map: WinBytes = HashMap::new();
+        for ((o, start), b) in objs.into_iter().zip(bufs) {
+            if let Ok(b) = b {
+                map.entry(o).or_default().push((start, b));
+            }
+        }
+        Arc::new(map)
+    }
+
+    /// Make window (e, w) resident (fetching it if needed), start fetching the next, and release
+    /// windows older than the previous one.
+    pub async fn wait(&self, e: u32, w: u32) {
+        let next = if w + 1 < self.plan.windows(e) {
+            (e, w + 1)
+        } else {
+            (e + 1, 0)
+        };
+        {
+            let n = self.cell(next);
+            if !n.initialized() {
+                let (sched, plan, reads) =
+                    (self.sched.clone(), self.plan.clone(), self.reads.clone());
+                tokio::spawn(async move {
+                    n.get_or_init(|| Self::fetch(sched, plan, reads, next.0, next.1))
+                        .await;
+                });
+            }
+        }
+        let cell = self.cell((e, w));
+        let (sched, plan, reads) = (self.sched.clone(), self.plan.clone(), self.reads.clone());
+        cell.get_or_init(|| Self::fetch(sched, plan, reads, e, w))
+            .await;
+        let keep = (e, w.saturating_sub(1));
+        self.wins.lock().unwrap().retain(|k, _| *k >= keep);
+    }
+}
+
+impl forebay_io::Cache for RangeCache {
+    fn get(&self, object: &str, range: std::ops::Range<u64>) -> Option<Buf> {
+        let wins = self.wins.lock().unwrap();
+        for cell in wins.values().rev() {
+            let Some(map) = cell.get() else { continue };
+            if let Some(runs) = map.get(object) {
+                for (start, b) in runs {
+                    if range.start >= *start && range.end <= start + b.len() as u64 {
+                        return Some(
+                            b.slice((range.start - start) as usize..(range.end - start) as usize),
+                        );
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn put(&self, _object: &str, _offset: u64, _data: &[u8]) {}
+}
