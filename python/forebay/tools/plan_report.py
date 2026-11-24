@@ -58,21 +58,22 @@ CSS = """
   --ramp-0:#242422; --ramp-1:#104281; --ramp-2:#1c5cab; --ramp-3:#3987e5; --ramp-4:#86b6ef; --ramp-5:#cde2fb; }
 body { margin:0; background:var(--page); }
 .viz-root { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--text-primary);
-  background:var(--page); padding:24px; max-width:1100px; margin:0 auto; }
+  background:var(--page); padding:24px; max-width:980px; margin:0 auto; }
 h1 { font-size:22px; font-weight:600; margin:0 0 4px; } h2 { font-size:16px; font-weight:600; margin:32px 0 4px; }
-p.sub, p.note { color:var(--text-secondary); font-size:15px; margin:4px 0 14px; line-height:1.6; max-width:760px; }
-p.lead { color:var(--text-primary); font-size:16px; line-height:1.6; margin:6px 0 4px; max-width:760px; }
+p.sub, p.note { color:var(--text-secondary); font-size:15px; margin:4px 0 14px; line-height:1.6; }
+p.lead { color:var(--text-primary); font-size:16px; line-height:1.6; margin:6px 0 4px; }
 p.src { color:var(--muted); font-size:13px; margin:0 0 18px; overflow-wrap:anywhere; }
 .callout { background:var(--surface-1); border:1px solid var(--border); border-radius:8px; padding:14px 18px;
-  margin:16px 0 4px; max-width:760px; }
+  margin:16px 0 4px; }
 .callout h3 { font-size:15px; font-weight:600; margin:0 0 6px; }
 .callout p { font-size:15px; line-height:1.6; color:var(--text-secondary); margin:0 0 6px; }
-dl.defs { font-size:14px; line-height:1.55; color:var(--text-secondary); max-width:760px; margin:12px 0 0; }
+dl.defs { font-size:14px; line-height:1.55; color:var(--text-secondary); margin:12px 0 0; }
 dl.defs dt { font-weight:600; color:var(--text-primary); margin-top:10px; }
 dl.defs dd { margin:2px 0 0; }
 .card { background:var(--surface-1); border:1px solid var(--border); border-radius:8px; padding:16px; margin:8px 0; }
-.tiles { display:flex; gap:12px; flex-wrap:wrap; }
-.tile { background:var(--surface-1); border:1px solid var(--border); border-radius:8px; padding:12px 16px; min-width:140px; }
+.tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:12px; }
+.card { overflow-x:auto; } svg.wide { min-width:720px; }
+.tile { background:var(--surface-1); border:1px solid var(--border); border-radius:8px; padding:12px 16px; }
 .tile .label { color:var(--text-secondary); font-size:12px; } .tile .value { font-size:22px; font-weight:600; margin-top:2px; }
 svg text { font-family: inherit; } .axis text, .tick { fill:var(--muted); font-size:11px; }
 .lbl { fill:var(--text-secondary); font-size:12px; } .lbl-strong { fill:var(--text-primary); font-size:12px; font-weight:600; }
@@ -158,7 +159,7 @@ def _scatter(rows) -> str:
     for i, r in enumerate(rows):
         dominated = any((xs[j] >= xs[i] and ys[j] >= ys[i]) and (xs[j] > xs[i] or ys[j] > ys[i]) for j in range(len(rows)))
         front.append(not dominated)
-    out = [f'<svg viewBox="0 0 {W} {H}" width="100%" role="img" aria-label="Predicted throughput against label diversity per strategy">']
+    out = [f'<svg class="wide" viewBox="0 0 {W} {H}" width="100%" role="img" aria-label="Predicted throughput against label diversity per strategy">']
     out.append('<g class="grid">')
     for t in _ticks(0, ymax):
         out.append(f'<line x1="{L}" x2="{W - R}" y1="{Y(t):.1f}" y2="{Y(t):.1f}"/>')
@@ -204,7 +205,7 @@ def _bars(rows, key, fmt, unit, title) -> str:
     W, L, R, bh, gap = 1060, 210, 110, 16, 12
     H = len(rs) * (bh + gap) + 8
     vmax = max(r[key] for r in rs) or 1
-    out = [f'<svg viewBox="0 0 {W} {H}" width="100%" role="img" aria-label="{_e(title)}">']
+    out = [f'<svg class="wide" viewBox="0 0 {W} {H}" width="100%" role="img" aria-label="{_e(title)}">']
     for i, r in enumerate(rs):
         y = 4 + i * (bh + gap)
         w = max(2.0, (r[key] / vmax) * (W - L - R))
