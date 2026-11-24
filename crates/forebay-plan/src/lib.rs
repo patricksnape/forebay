@@ -13,6 +13,7 @@ pub mod sampler;
 pub mod shuffle;
 #[cfg(feature = "arrow")]
 pub mod trace;
+pub mod window;
 
 pub use bucket::{BucketBatch, BucketCursor};
 pub use items::{BySample, PerSample, Repeats, Segments, Table, Unit, Units, buckets_by_edges};
@@ -21,3 +22,4 @@ pub use mesh::Mesh;
 pub use plan::{Config, Item, Plan};
 pub use sampler::{Align, NeedKeyframes, Pick, Resolved, Sampler, Selection};
 pub use shuffle::Shuffle;
+pub use window::{EpochStats, Layout, Policy, Rule, Use, WindowBatch, WindowConfig, WindowPlan};
