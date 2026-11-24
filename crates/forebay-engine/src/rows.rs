@@ -8,7 +8,7 @@ use std::sync::Arc;
 use forebay_core::Buf;
 use forebay_core::arena::Arena;
 use forebay_io::{
-    Config as IoConfig, FileTransport, ObjectStoreTransport, Read, Scheduler, Transport, s3_store,
+    Config as IoConfig, FileTransport, ObjectStoreTransport, Read, Scheduler, Transport,
 };
 use forebay_plan::{
     Config as PlanConfig, ItemKeys, Op, PerSample, Plan, Repeats, Sampler, Shuffle, WindowPlan,
@@ -89,18 +89,15 @@ pub(crate) fn open_store(
     manifest: Option<&PathBuf>,
     rt: &tokio::runtime::Runtime,
 ) -> Result<(Arc<dyn Transport>, PathBuf)> {
-    Ok(match uri.strip_prefix("s3://") {
-        Some(rest) => {
-            let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
-            let store =
-                s3_store(endpoint, bucket, region).map_err(|e| Error::Read(e.to_string()))?;
+    let remote =
+        forebay_io::remote_store(uri, endpoint, region).map_err(|e| Error::Read(e.to_string()))?;
+    Ok(match remote {
+        Some(r) => {
             let dir = match manifest {
                 Some(d) => d.clone(),
-                None => {
-                    crate::video::fetch_manifest(rt, &store, bucket, prefix.trim_end_matches('/'))?
-                }
+                None => crate::video::fetch_manifest(rt, &r.store, &r.key, &r.prefix)?,
             };
-            (Arc::new(ObjectStoreTransport::new(store)), dir)
+            (Arc::new(ObjectStoreTransport::new(r.store)), dir)
         }
         None => (
             Arc::new(FileTransport::new("/")),

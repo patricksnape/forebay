@@ -20,7 +20,7 @@ use forebay_core::arena::Region;
 use forebay_cuda::{Codec, Decoder, DecoderConfig, Output};
 use forebay_index::{FrameGroup, MediaIndex, VideoCodec, VideoTrack, plan_frames};
 use forebay_io::{
-    Config as IoConfig, FileTransport, ObjectStoreTransport, Read, Scheduler, Transport, s3_store,
+    Config as IoConfig, FileTransport, ObjectStoreTransport, Read, Scheduler, Transport,
 };
 use forebay_plan::{
     Align, BySample, Config as PlanConfig, Item as PlanItem, PerSample, Pick, Plan, Repeats,
@@ -407,14 +407,14 @@ fn manifest_rows(dir: &std::path::Path, uri: &str) -> Result<(Vec<Arc<str>>, Vec
 pub(crate) fn fetch_manifest(
     rt: &tokio::runtime::Runtime,
     store: &Arc<dyn object_store::ObjectStore>,
-    bucket: &str,
+    key: &str,
     prefix: &str,
 ) -> Result<PathBuf> {
     use object_store::ObjectStoreExt;
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
     let dir = PathBuf::from(home)
         .join(".cache/forebay/manifests")
-        .join(format!("{bucket}/{prefix}"));
+        .join(key);
     std::fs::create_dir_all(&dir)?;
     for f in [
         "meta.json",
@@ -1977,17 +1977,11 @@ fn open_video(
     rt: &tokio::runtime::Runtime,
     arena: forebay_core::arena::Arena,
 ) -> Result<VideoModel> {
-    let s3 = cfg.uri.strip_prefix("s3://").map(|rest| {
-        let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
-        (bucket.to_string(), prefix.trim_end_matches('/').to_string())
-    });
-    let store = match &s3 {
-        Some((bucket, _)) => Some(
-            s3_store(cfg.endpoint.as_deref(), bucket, &cfg.region)
-                .map_err(|e| Error::Read(e.to_string()))?,
-        ),
-        None => None,
-    };
+    let remote = forebay_io::remote_store(&cfg.uri, cfg.endpoint.as_deref(), &cfg.region)
+        .map_err(|e| Error::Read(e.to_string()))?;
+    // (manifest cache key, prefix in the store) and the store of a remote (s3:// / http(s)://) URI.
+    let s3 = remote.as_ref().map(|r| (r.key.clone(), r.prefix.clone()));
+    let store = remote.map(|r| r.store);
     let transport: Arc<dyn Transport> = match &store {
         Some(st) => Arc::new(ObjectStoreTransport::new(st.clone())),
         None => Arc::new(FileTransport::new("/")),

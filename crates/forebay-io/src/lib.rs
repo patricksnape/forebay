@@ -15,4 +15,4 @@ pub use transport::{
 #[cfg(feature = "crt")]
 pub use transport::{CrtStats, CrtTransport};
 #[cfg(feature = "object-store")]
-pub use transport::{ObjectStoreTransport, s3_store};
+pub use transport::{ObjectStoreTransport, Remote, remote_store, s3_store};

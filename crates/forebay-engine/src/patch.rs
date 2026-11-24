@@ -21,9 +21,7 @@ use cudarc::driver::{CudaContext, CudaEvent, CudaStream, DevicePtr, sys};
 use forebay_core::arena::Arena;
 use forebay_core::{Buf, Region};
 use forebay_cuda::pinned::PinnedRegion;
-use forebay_io::{
-    Config as IoConfig, FileTransport, ObjectStoreTransport, Read, Scheduler, Transport, s3_store,
-};
+use forebay_io::{Config as IoConfig, Read, Scheduler, Transport};
 use forebay_plan::{
     Config as PlanConfig, ItemKeys, Op, PerSample, Plan, Repeats, Sampler, Shuffle,
 };
@@ -505,26 +503,13 @@ fn repeats_of(cfg: &PatchConfig, n: u64) -> Result<Repeats> {
 }
 
 fn open_patches(cfg: &PatchConfig, rt: &tokio::runtime::Runtime) -> Result<PatchModel> {
-    let (transport, dir): (Arc<dyn Transport>, PathBuf) = match cfg.uri.strip_prefix("s3://") {
-        Some(rest) => {
-            let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
-            let store = s3_store(cfg.endpoint.as_deref(), bucket, &cfg.region)
-                .map_err(|e| Error::Read(e.to_string()))?;
-            let dir = match &cfg.manifest {
-                Some(d) => d.clone(),
-                None => {
-                    crate::video::fetch_manifest(rt, &store, bucket, prefix.trim_end_matches('/'))?
-                }
-            };
-            (Arc::new(ObjectStoreTransport::new(store)), dir)
-        }
-        None => (
-            Arc::new(FileTransport::new("/")),
-            cfg.manifest
-                .clone()
-                .unwrap_or_else(|| PathBuf::from(&cfg.uri).join("_forebay")),
-        ),
-    };
+    let (transport, dir): (Arc<dyn Transport>, PathBuf) = crate::rows::open_store(
+        &cfg.uri,
+        cfg.endpoint.as_deref(),
+        &cfg.region,
+        cfg.manifest.as_ref(),
+        rt,
+    )?;
     let m = forebay_manifest::Manifest::open(&dir)
         .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
     let cols: Vec<usize> = ["image", "label", "patch_index"]

@@ -467,10 +467,60 @@ mod object_store_impl {
         }
         Ok(Arc::new(b.build()?))
     }
+
+    /// A remote dataset's store: the store, a local cache key for its manifest, and the dataset's
+    /// path inside the store (object names are relative to the store root).
+    pub struct Remote {
+        pub store: Arc<dyn ObjectStore>,
+        pub key: String,
+        pub prefix: String,
+    }
+
+    /// The store of a remote dataset URI: `s3://bucket/prefix` (S3 or an S3-compatible
+    /// `endpoint`) or `http(s)://host/path` (plain HTTP ranged GETs, e.g. a static file server or
+    /// a CDN; read-only, no listing). None for local paths.
+    pub fn remote_store(
+        uri: &str,
+        endpoint: Option<&str>,
+        region: &str,
+    ) -> object_store::Result<Option<Remote>> {
+        if let Some(rest) = uri.strip_prefix("s3://") {
+            let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
+            let prefix = prefix.trim_end_matches('/').to_string();
+            return Ok(Some(Remote {
+                store: s3_store(endpoint, bucket, region)?,
+                key: format!("{bucket}/{prefix}"),
+                prefix,
+            }));
+        }
+        let Some((scheme, rest)) = uri
+            .split_once("://")
+            .filter(|(s, _)| *s == "http" || *s == "https")
+        else {
+            return Ok(None);
+        };
+        use object_store::ClientOptions;
+        use object_store::http::HttpBuilder;
+        let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let store = HttpBuilder::new()
+            .with_url(format!("{scheme}://{host}"))
+            .with_client_options(
+                ClientOptions::new()
+                    .with_pool_max_idle_per_host(1024)
+                    .with_allow_http(scheme == "http"),
+            )
+            .build()?;
+        let prefix = path.trim_end_matches('/').to_string();
+        Ok(Some(Remote {
+            store: Arc::new(store),
+            key: format!("http/{host}/{prefix}"),
+            prefix,
+        }))
+    }
 }
 
 #[cfg(feature = "object-store")]
-pub use self::object_store_impl::s3_store;
+pub use self::object_store_impl::{Remote, remote_store, s3_store};
 
 /// Direct-IO alignment (logical block size of common devices; 4 KiB covers 512 B devices too).
 const DIRECT_ALIGN: usize = 4096;

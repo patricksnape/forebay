@@ -86,14 +86,51 @@ def _lance(ds):
     return lance.dataset(ds.uri, storage_options=opts or None)
 
 
+def _manifest_scalars(ds):
+    """The scalar columns of a dataset's forebay manifest (datasets that are not Lance, e.g. tar
+    shards indexed by forebay.tools.index_shards), as a pyarrow Table in row order."""
+    import pyarrow as pa
+    import pyarrow.ipc as ipc
+
+    path = ds.uri.rstrip("/") + "/_forebay/rows.arrow"
+    if ds.uri.startswith(("http://", "https://")):
+        import urllib.request
+
+        with urllib.request.urlopen(path) as r:
+            tbl = ipc.open_file(pa.BufferReader(r.read())).read_all()
+    else:
+        fs, root = _fs(ds)
+        with fs.open_input_file(root.rstrip("/") + "/_forebay/rows.arrow") as f:
+            tbl = ipc.open_file(f).read_all()
+    keep = [c for c in tbl.column_names if not c.endswith((".object", ".offset", ".len"))]
+    return tbl.select(keep)
+
+
+def _is_lance(ds) -> bool:
+    if ds.uri.startswith(("http://", "https://")):
+        return False
+    try:
+        _lance(ds)
+        return True
+    except Exception:  # noqa: BLE001 (not a Lance dataset)
+        return False
+
+
 def row_keys(ds, key: str | None = None) -> tuple[str, list]:
-    """(key column, keys in row order) of a Lance dataset: `key`, else `source`, else `id`."""
-    d = _lance(ds)
-    names = d.schema.names
+    """(key column, keys in row order): `key`, else `source`, else `id` (Lance datasets, or the
+    manifest's scalar columns otherwise)."""
+    if _is_lance(ds):
+        d = _lance(ds)
+        names = d.schema.names
+        get = lambda c: d.to_table(columns=[c]).column(c).to_pylist()  # noqa: E731
+    else:
+        t = _manifest_scalars(ds)
+        names = t.column_names
+        get = lambda c: t.column(c).to_pylist()  # noqa: E731
     col = key or ("source" if "source" in names else "id" if "id" in names else None)
     if col is None or col not in names:
         raise ValueError(f"no row key column (tried {key or 'source, id'}); pass key=")
-    return col, d.to_table(columns=[col]).column(col).to_pylist()
+    return col, get(col)
 
 
 def _fingerprint(keys) -> str:
@@ -468,6 +505,8 @@ def list_annotations(ds) -> dict:
     """{set name: [versions]} committed for `ds`."""
     import pyarrow.fs as pafs
 
+    if ds.uri.startswith(("http://", "https://")):
+        return {}  # read-only HTTP datasets: no annotation listing
     fs, root = _fs(ds)
     base = f"{root.rstrip('/')}/_forebay/annotations"
     out = {}
@@ -517,12 +556,18 @@ def builtin_attributes(ds) -> tuple[dict, dict, dict]:
     ck = (ds.uri, "__builtin__")
     if ck in _CACHE:
         return _CACHE[ck]
-    d = _lance(ds)
     vals, kinds, names = {}, {}, {}
-    scalar = [f.name for f in d.schema if not (f.metadata and b"lance-encoding:blob" in f.metadata)
-              and not pa.types.is_binary(f.type) and not pa.types.is_large_binary(f.type)]
+    if _is_lance(ds):
+        d = _lance(ds)
+        scalar = [f.name for f in d.schema if not (f.metadata and b"lance-encoding:blob" in f.metadata)
+                  and not pa.types.is_binary(f.type) and not pa.types.is_large_binary(f.type)]
+        load = lambda: d.to_table(columns=scalar)  # noqa: E731
+    else:
+        mt = _manifest_scalars(ds)
+        scalar = [c for c in mt.column_names if c != "source"]
+        load = lambda: mt.select(scalar)  # noqa: E731
     if scalar:
-        t = d.to_table(columns=scalar)
+        t = load()
         for c in scalar:
             col = t.column(c)
             typ = col.type

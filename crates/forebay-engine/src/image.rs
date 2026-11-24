@@ -62,34 +62,6 @@ struct Item {
     label: i64,
 }
 
-/// Copy a dataset's forebay manifest from S3 into a local cache directory (it is mmap'd).
-fn fetch_manifest(
-    rt: &tokio::runtime::Runtime,
-    store: &Arc<dyn object_store::ObjectStore>,
-    bucket: &str,
-    prefix: &str,
-) -> Result<PathBuf> {
-    use object_store::ObjectStoreExt;
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-    let dir = PathBuf::from(home)
-        .join(".cache/forebay/manifests")
-        .join(format!("{bucket}/{prefix}"));
-    std::fs::create_dir_all(&dir)?;
-    for f in [
-        "meta.json",
-        "objects.arrow",
-        "fragments.arrow",
-        "rows.arrow",
-    ] {
-        let path = object_store::path::Path::from(format!("{prefix}/_forebay/{f}"));
-        let b = rt
-            .block_on(async { store.get(&path).await?.bytes().await })
-            .map_err(|e| Error::Read(format!("{path}: {e}")))?;
-        std::fs::write(dir.join(f), b)?;
-    }
-    Ok(dir)
-}
-
 /// Granularity of the clip read-byte budget.
 const BUDGET_UNIT: u64 = 64 << 10;
 
@@ -1218,61 +1190,51 @@ fn open_source(
             .collect()
     };
     let mut manifest_dir: Option<PathBuf> = None;
-    let (transport, objects, idx): (Arc<dyn Transport>, Vec<Arc<str>>, Vec<Item>) = match &cfg
-        .source
-    {
-        Source::Lance {
-            uri,
-            endpoint,
-            region,
-        } => match uri.strip_prefix("s3://") {
-            Some(rest) => {
-                let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
-                let store = s3_store(endpoint.as_deref(), bucket, region)
-                    .map_err(|e| Error::Read(e.to_string()))?;
-                let dir = fetch_manifest(rt, &store, bucket, prefix.trim_end_matches('/'))?;
+    let (transport, objects, idx): (Arc<dyn Transport>, Vec<Arc<str>>, Vec<Item>) =
+        match &cfg.source {
+            Source::Lance {
+                uri,
+                endpoint,
+                region,
+            } => {
+                // s3:// and http(s):// datasets fetch their manifest; local manifests name objects
+                // relative to the filesystem root.
+                let (t, dir) = crate::rows::open_store(uri, endpoint.as_deref(), region, None, rt)?;
                 manifest_dir = Some(dir.clone());
                 let (objects, items) = manifest_items(&dir, uri)?;
-                (Arc::new(ObjectStoreTransport::new(store)), objects, items)
+                (t, objects, items)
             }
-            None => {
-                // Local manifests name objects relative to the filesystem root.
-                manifest_dir = Some(PathBuf::from(uri).join("_forebay"));
-                let (objects, items) = manifest_items(&PathBuf::from(uri).join("_forebay"), uri)?;
-                (Arc::new(FileTransport::new("/")), objects, items)
+            Source::File(dir) => {
+                let idx = std::fs::read(dir.join("images.idx"))?;
+                (
+                    Arc::new(FileTransport::new(dir)),
+                    vec!["images.pack".into()],
+                    pack_items(idx),
+                )
             }
-        },
-        Source::File(dir) => {
-            let idx = std::fs::read(dir.join("images.idx"))?;
-            (
-                Arc::new(FileTransport::new(dir)),
-                vec!["images.pack".into()],
-                pack_items(idx),
-            )
-        }
-        Source::S3 {
-            endpoint,
-            bucket,
-            prefix,
-            region,
-        } => {
-            let store = s3_store(endpoint.as_deref(), bucket, region)
-                .map_err(|e| Error::Read(e.to_string()))?;
-            let p = prefix.trim_end_matches('/');
-            let idx = rt.block_on(async {
-                use object_store::ObjectStoreExt;
-                let path = object_store::path::Path::from(format!("{p}/images.idx"));
-                store.get(&path).await?.bytes().await
-            });
-            let idx = idx.map_err(|e| Error::Read(e.to_string()))?.to_vec();
-            let object: Arc<str> = format!("{p}/images.pack").into();
-            (
-                Arc::new(ObjectStoreTransport::new(store)),
-                vec![object],
-                pack_items(idx),
-            )
-        }
-    };
+            Source::S3 {
+                endpoint,
+                bucket,
+                prefix,
+                region,
+            } => {
+                let store = s3_store(endpoint.as_deref(), bucket, region)
+                    .map_err(|e| Error::Read(e.to_string()))?;
+                let p = prefix.trim_end_matches('/');
+                let idx = rt.block_on(async {
+                    use object_store::ObjectStoreExt;
+                    let path = object_store::path::Path::from(format!("{p}/images.idx"));
+                    store.get(&path).await?.bytes().await
+                });
+                let idx = idx.map_err(|e| Error::Read(e.to_string()))?.to_vec();
+                let object: Arc<str> = format!("{p}/images.pack").into();
+                (
+                    Arc::new(ObjectStoreTransport::new(store)),
+                    vec![object],
+                    pack_items(idx),
+                )
+            }
+        };
     Ok((transport, objects, idx, manifest_dir))
 }
 

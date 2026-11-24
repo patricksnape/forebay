@@ -1,0 +1,36 @@
+"""forebay.tools.index_shards: tar members grouped by key, manifest offsets point at the bytes."""
+import io
+import os
+import tarfile
+
+import pytest
+
+
+def test_index_tar(tmp_path):
+    pa = pytest.importorskip("pyarrow")
+    import pyarrow.ipc as ipc
+
+    from forebay.tools.index_shards import index
+
+    data = {}
+    with tarfile.open(tmp_path / "a.tar", "w") as tf:
+        for i in range(5):
+            for ext, b in (("jpg", os.urandom(100 + i)), ("cls", str(i % 3).encode()), ("seg.png", b"p" * i),
+                           ("txt", f"caption {i}".encode())):
+                if ext == "seg.png" and i == 2:
+                    continue  # a sample without this member
+                ti = tarfile.TarInfo(f"d/k{i}.{ext}")
+                ti.size = len(b)
+                tf.addfile(ti, io.BytesIO(b))
+                data[(f"d/k{i}", ext)] = b
+    out = index(str(tmp_path))
+    rows = ipc.open_file(os.path.join(out, "rows.arrow")).read_all().to_pydict()
+    objs = ipc.open_file(os.path.join(out, "objects.arrow")).read_all().column("path").to_pylist()
+    assert rows["source"] == [f"d/k{i}" for i in range(5)]
+    assert rows["label"] == [0, 1, 2, 0, 1] and rows["txt"][3] == "caption 3"
+    assert objs[0].endswith("a.tar")
+    raw = open(tmp_path / "a.tar", "rb").read()
+    for i in range(5):
+        o, ln = rows["image.offset"][i], rows["image.len"][i]
+        assert raw[o:o + ln] == data[(f"d/k{i}", "jpg")]
+    assert rows["seg.png.len"][2] == 0 and rows["seg.png.len"][4] == 4

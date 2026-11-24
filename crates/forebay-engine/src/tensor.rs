@@ -13,10 +13,7 @@ use std::time::Duration;
 
 use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtr, sys};
 use forebay_core::Buf;
-use forebay_io::{
-    Config as IoConfig, FileTransport, ObjectStoreTransport, Read, Scheduler, StreamOpts,
-    Transport, s3_store,
-};
+use forebay_io::{Config as IoConfig, Read, Scheduler, StreamOpts, Transport};
 use forebay_plan::{Config as PlanConfig, PerSample, Plan, Repeats, Sampler, Shuffle};
 use futures::StreamExt;
 
@@ -148,26 +145,13 @@ fn open_tensors(
     cfg: &TensorConfig,
     rt: &tokio::runtime::Runtime,
 ) -> Result<(Arc<dyn Transport>, Vec<Arc<str>>, Locs, Option<Vec<i64>>)> {
-    let (transport, manifest): (Arc<dyn Transport>, PathBuf) = match cfg.uri.strip_prefix("s3://") {
-        Some(rest) => {
-            let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
-            let store = s3_store(cfg.endpoint.as_deref(), bucket, &cfg.region)
-                .map_err(|e| Error::Read(e.to_string()))?;
-            let dir = match &cfg.manifest {
-                Some(d) => d.clone(),
-                None => {
-                    crate::video::fetch_manifest(rt, &store, bucket, prefix.trim_end_matches('/'))?
-                }
-            };
-            (Arc::new(ObjectStoreTransport::new(store)), dir)
-        }
-        None => (
-            Arc::new(FileTransport::new("/")),
-            cfg.manifest
-                .clone()
-                .unwrap_or_else(|| PathBuf::from(&cfg.uri).join("_forebay")),
-        ),
-    };
+    let (transport, manifest): (Arc<dyn Transport>, PathBuf) = crate::rows::open_store(
+        &cfg.uri,
+        cfg.endpoint.as_deref(),
+        &cfg.region,
+        cfg.manifest.as_ref(),
+        rt,
+    )?;
     let (objects, locs) = manifest_locs(&manifest, &cfg.tensors, &cfg.uri)?;
     let labels = forebay_manifest::Manifest::open(&manifest)
         .ok()

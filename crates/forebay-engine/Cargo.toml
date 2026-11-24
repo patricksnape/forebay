@@ -24,7 +24,7 @@ arrow = "58"
 fast_image_resize = "6"
 zstd = "0.13"
 cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-version-from-build-system"] }
-object_store = { version = "0.14.2", features = ["aws"] }
+object_store = { version = "0.14.2", features = ["aws", "http"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 futures = "0.3"
 thiserror = "2"

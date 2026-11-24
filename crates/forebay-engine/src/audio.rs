@@ -20,9 +20,7 @@ use cudarc::driver::{CudaContext, CudaEvent, CudaStream, DevicePtr, sys};
 use forebay_core::Buf;
 use forebay_core::arena::Region;
 use forebay_cuda::pinned::PinnedRegion;
-use forebay_io::{
-    Config as IoConfig, FileTransport, ObjectStoreTransport, Read, Scheduler, Transport, s3_store,
-};
+use forebay_io::{Config as IoConfig, Read, Scheduler, Transport};
 use forebay_plan::{BySample, Config as PlanConfig, PerSample, Plan, Repeats, Sampler, Shuffle};
 use futures::StreamExt;
 
@@ -265,20 +263,8 @@ fn open_audio(
     rt: &tokio::runtime::Runtime,
     durations: bool,
 ) -> Result<(Arc<dyn Transport>, AudioModel)> {
-    let (transport, dir): (Arc<dyn Transport>, PathBuf) = match cfg.uri.strip_prefix("s3://") {
-        Some(rest) => {
-            let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
-            let store = s3_store(cfg.endpoint.as_deref(), bucket, &cfg.region)
-                .map_err(|e| Error::Read(e.to_string()))?;
-            let dir =
-                crate::video::fetch_manifest(rt, &store, bucket, prefix.trim_end_matches('/'))?;
-            (Arc::new(ObjectStoreTransport::new(store)), dir)
-        }
-        None => (
-            Arc::new(FileTransport::new("/")),
-            PathBuf::from(&cfg.uri).join("_forebay"),
-        ),
-    };
+    let (transport, dir): (Arc<dyn Transport>, PathBuf) =
+        crate::rows::open_store(&cfg.uri, cfg.endpoint.as_deref(), &cfg.region, None, rt)?;
     let m = forebay_manifest::Manifest::open(&dir)
         .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
     let bl = m
