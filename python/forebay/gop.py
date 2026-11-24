@@ -29,7 +29,9 @@ class Video:
     seconds ("auto": choose_gop for `pipeline`, default the bake's order pipeline), short side
     `short_side` (None: kept)."""
 
-    gop: float | str = "auto"
+    #: seconds, "auto" (one GOP for the dataset: choose_gop), "per-video" (one per video:
+    #: choose_per_video, under the same byte budget), or {source row: seconds}.
+    gop: float | str | dict = "auto"
     short_side: int | None = None
     crf: int = 20
     preset: str = "veryfast"
@@ -105,18 +107,20 @@ def _extract(src_uri, objs, rows_tbl, col, rows, endpoint, tmp):
     return paths
 
 
-def _write_sample(out, paths, workers):
-    """A small video Lance dataset (the ingest_lance layout) of `paths`, with its manifest."""
+def _write_sample(out, paths, workers, per_row=False):
+    """A video Lance dataset (the ingest_lance layout) of `paths` (row i = paths[i]), written in
+    chunks. Returns (total bytes, total seconds), or per_row: ([bytes], [seconds])."""
+    import concurrent.futures as cf
+
     import lance
     import pyarrow as pa
+    from lance.blob import blob_array
 
+    import forebay._forebay as fbn
     from forebay.tools import ingest_lance as IL
 
     sch = IL.schema()
-    rows = []
-    import concurrent.futures as cf
-
-    import forebay._forebay as fbn
+    sizes, secs = [], []
 
     def one(ip):
         i, p = ip
@@ -126,13 +130,16 @@ def _write_sample(out, paths, workers):
         st["audio_transcoded"] = False
         return (i, p, media, index, st, -1, None)
 
-    with cf.ThreadPoolExecutor(workers) as ex:
-        rows = list(ex.map(one, enumerate(paths)))
-    from lance.blob import blob_array
+    def batches():
+        with cf.ThreadPoolExecutor(workers) as ex:
+            for c in range(0, len(paths), 32):
+                rows = list(ex.map(one, [(i, paths[i]) for i in range(c, min(c + 32, len(paths)))]))
+                sizes.extend(len(r[2]) for r in rows)
+                secs.extend(r[4].get("duration_s") or 0.0 for r in rows)
+                yield IL._batch(rows, sch, blob_array)
 
-    lance.write_dataset(pa.RecordBatchReader.from_batches(sch, [IL._batch(rows, sch, blob_array)]), out, schema=sch,
-                        mode="overwrite")
-    return sum(len(r[2]) for r in rows), sum(r[4].get("duration_s") or 0 for r in rows)
+    lance.write_dataset(pa.RecordBatchReader.from_batches(sch, batches()), out, schema=sch, mode="overwrite")
+    return (sizes, secs) if per_row else (sum(sizes), sum(secs))
 
 
 def choose_gop(pipe, spec: Video | None = None, src=None, tmpdir: str | None = None, manifest_bin: str | None = None,
@@ -203,3 +210,144 @@ def choose_gop(pipe, spec: Video | None = None, src=None, tmpdir: str | None = N
         return GopReport(out, chosen, spec.budget, len(rows), clips, notes)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+@dataclass
+class PerVideoReport:
+    gops: dict  # source row -> GOP (s)
+    budget: float
+    predicted: dict  # {"per_video": (bytes, cost), "uniform": (gop, bytes, cost)}: totals, cost in NVDEC ms per epoch
+    counts: dict  # GOP -> videos
+    curves: dict = field(default_factory=dict)  # row -> (a, k, d_lo, d_hi, uses): bytes a + k / g, cost per clip
+    notes: list = field(default_factory=list)
+
+    @property
+    def chosen(self):
+        return self.gops
+
+    def text(self) -> str:
+        pv, un = self.predicted["per_video"], self.predicted["uniform"]
+        hist = ", ".join(f"{g:g} s: {n}" for g, n in sorted(self.counts.items()))
+        return (f"per-video GOPs ({hist}) within {self.budget:g}x the longest-GOP bytes: predicted "
+                f"{pv[0] / 1e6:.1f} MB, {pv[1] / 1e3:.2f} s NVDEC per epoch; best single GOP {un[0]:g} s: "
+                f"{un[1] / 1e6:.1f} MB, {un[2] / 1e3:.2f} s; per-video at those bytes: "
+                f"{self.predicted['per_video_same_bytes'][1] / 1e3:.2f} s "
+                f"({100 * (1 - self.predicted['per_video_same_bytes'][1] / max(un[2], 1e-9)):.0f}% less decode)"
+                + "".join(f"\n  note: {n}" for n in self.notes))
+
+
+def _uses(pipe, rows, epochs=4):
+    """Expected clips per epoch of each source row under `pipe`'s plan (weights, units, where)."""
+    a, b = pipe.epoch_bounds(0)
+    r = pipe.plan_view(steps=(b - a) * epochs, start=a).samples["row"]
+    c = np.bincount(r, minlength=max(rows) + 1 if len(rows) else 1) / epochs
+    return {int(x): float(c[x]) for x in rows}
+
+
+def _probe(pipe, ds, n, clips_per_video, unit, picture_px):
+    """Per probe-dataset row: mean NVDEC ms per clip of `pipe`'s clips over it (exact counts)."""
+    p2 = _sample_pipe(pipe, ds)
+    steps = max(1, -(-n * clips_per_video // p2.plan.batch))
+    s = p2.plan_view(steps=steps, resolve=True, media_sample=1 << 30).samples
+    ok = s["ok"]
+    cost = s["decoded"].astype(float) * (s["width"].astype(float) * s["height"].astype(float) + picture_px) / unit * 1e3
+    tot = np.bincount(s["row"][ok], weights=cost[ok], minlength=n)
+    cnt = np.bincount(s["row"][ok], minlength=n)
+    return np.where(cnt > 0, tot / np.maximum(cnt, 1), np.nan), cnt
+
+
+def choose_per_video(pipe, spec: Video, src_uri, rows, work, manifest_bin=None, endpoint=None, clips_per_video=6):
+    """One GOP per video. Every video is encoded at the shortest and the longest candidate GOP
+    (probes, kept in `work` for the bake to reuse); the pipeline's planner measures each probe's
+    decode per clip exactly; per video, bytes(g) = a + k / g and decode(g) linear in g through the
+    two probes (both hold on K400 to ~1%). The allocation minimises sum(uses x decode) with
+    sum(bytes) <= budget x sum(bytes at the longest GOP) (a Lagrangian sweep over the candidates);
+    uses = the plan's expected clips per epoch of each video (weights, units). Returns
+    (PerVideoReport, {(gop, row): probe path})."""
+    import concurrent.futures as cf
+
+    from forebay.plan_view import NVDEC_FPS_720P, PICTURE_PX
+    from forebay.tools import ingest_lance as IL
+    from forebay.tools.union import _objects_at, _read_manifest
+
+    if shutil.which("ffmpeg") is None:
+        raise RuntimeError("per-video GOPs need ffmpeg")
+    exe = manifest_bin or shutil.which("forebay-manifest")
+    if exe is None:
+        raise RuntimeError("per-video GOPs need forebay-manifest (manifest_bin= or on PATH)")
+    rows = [int(r) for r in rows]
+    rows_tbl, objs, meta = _read_manifest(src_uri, endpoint)
+    objs = _objects_at(objs, meta["dataset_uri"], src_uri)
+    col = "media" if "media" in meta["blob_columns"] else meta["blob_columns"][0]
+    cands = sorted(spec.candidates)
+    lo, hi = cands[0], cands[-1]
+    srcs = _extract(src_uri, objs, rows_tbl, col, rows, endpoint, work)
+    unit = (1280 * 720 + PICTURE_PX) * NVDEC_FPS_720P
+    probes, meas = {}, {}
+    for g in (lo, hi):
+        d = os.path.join(work, f"probe{g:g}")
+        os.makedirs(d, exist_ok=True)
+        paths = [os.path.join(d, f"{r}.mp4") for r in rows]
+        with cf.ThreadPoolExecutor(spec.workers) as ex:
+            list(ex.map(lambda ab: IL.encode_video(ab[0], ab[1], g, spec.short_side, spec.crf, spec.preset,
+                                                   spec.encoder), zip(srcs, paths)))
+        ds = os.path.join(d, "ds.lance")
+        sizes, _ = _write_sample(ds, paths, spec.workers, per_row=True)
+        IL.build_manifest(ds, manifest_bin=exe, quiet=True)
+        cost, cnt = _probe(pipe, ds, len(rows), clips_per_video, unit, PICTURE_PX)
+        meas[g] = (np.asarray(sizes, float), cost, cnt)
+        probes.update({(g, r): p for r, p in zip(rows, paths)})
+        shutil.rmtree(ds, ignore_errors=True)
+    for p in srcs:
+        os.unlink(p)
+    uses = _uses(pipe, rows)
+    b_lo, d_lo, _ = meas[lo]
+    b_hi, d_hi, _ = meas[hi]
+    fill = np.nanmean(d_hi / d_lo) if np.isfinite(d_hi / d_lo).any() else 1.0
+    d_lo = np.where(np.isfinite(d_lo), d_lo, np.where(np.isfinite(d_hi), d_hi / fill, 0.0))
+    d_hi = np.where(np.isfinite(d_hi), d_hi, d_lo * fill)
+    k = np.maximum(b_lo - b_hi, 0.0) / (1 / lo - 1 / hi)
+    a = b_hi - k / hi
+    w = np.asarray([uses[r] for r in rows])
+    G = np.asarray(cands)
+    B = a[:, None] + k[:, None] / G[None]  # [video, candidate]
+    D = w[:, None] * (d_lo[:, None] + (d_hi - d_lo)[:, None] * (G[None] - lo) / (hi - lo))
+    cap = spec.budget * B[:, -1].sum()
+
+    def pick(lam):
+        j = np.argmin(D + lam * B + 1e-12 * -G[None], axis=1)  # ties -> the longer GOP
+        return j, B[np.arange(len(rows)), j].sum()
+
+    def allocate(cap):
+        if pick(0.0)[1] <= cap:
+            return pick(0.0)[0]
+        lo_l, hi_l = 0.0, 1.0
+        while pick(hi_l)[1] > cap and hi_l < 1e30:
+            hi_l *= 4
+        for _ in range(80):
+            mid = (lo_l + hi_l) / 2
+            lo_l, hi_l = (lo_l, mid) if pick(mid)[1] <= cap else (mid, hi_l)
+        return pick(hi_l)[0]
+
+    j = allocate(cap)
+    gops = {r: float(G[i]) for r, i in zip(rows, j)}
+    pv = (float(B[np.arange(len(rows)), j].sum()), float(D[np.arange(len(rows)), j].sum()))
+    feas = [i for i in range(len(G)) if B[:, i].sum() <= cap] or [len(G) - 1]
+    ub = min(feas, key=lambda i: (D[:, i].sum(), -G[i]))
+    je = allocate(B[:, ub].sum())  # per-video at the single GOP's bytes: the like-for-like gain
+    same = (float(B[np.arange(len(rows)), je].sum()), float(D[np.arange(len(rows)), je].sum()))
+    counts = {}
+    for g in gops.values():
+        counts[g] = counts.get(g, 0) + 1
+    rep = PerVideoReport(gops, spec.budget, {"per_video": pv, "uniform": (float(G[ub]), float(B[:, ub].sum()),
+                                                                        float(D[:, ub].sum())),
+                                              "per_video_same_bytes": same}, counts,
+                         {r: (float(a[i]), float(k[i]), float(d_lo[i]), float(d_hi[i]), float(w[i]))
+                          for i, r in enumerate(rows)})
+    if pipe._video.align == "keyframe":
+        rep.notes.append("align='keyframe': longer GOPs also mean fewer distinct clip starts")
+    for g in (lo, hi):  # probes the allocation does not use
+        for r in rows:
+            if gops[r] != g:
+                os.unlink(probes.pop((g, r)))
+    return rep, probes

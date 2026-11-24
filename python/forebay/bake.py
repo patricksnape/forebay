@@ -195,7 +195,7 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
     import pyarrow as pa
     from lance.blob import blob_array, blob_field
 
-    from forebay.gop import Video, choose_gop
+    from forebay.gop import Video, choose_gop, choose_per_video
     from forebay.kinds import Kind, kinds as kinds_of
     from forebay.tools.union import _objects_at, _read_manifest
 
@@ -231,9 +231,16 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
         if ic in cols:
             cols.remove(ic)
         cols.insert(cols.index(c) + 1, ic)
-    gop_reports = {}
+    gop_reports, probes, pv_work = {}, {}, []
     for c, v in list(videos.items()):
-        if v.gop == "auto":
+        if v.gop == "per-video":
+            pipe = v.pipeline or (order if hasattr(order, "plan_view") else None)
+            if pipe is None:
+                raise ValueError(f"transcode {c}: fb.Video(gop='per-video') needs pipeline= (or order=pipe)")
+            pv_work.append(tempfile.mkdtemp(prefix="forebay-pergop-", dir=tmpdir))
+            gop_reports[c], probes[c] = choose_per_video(pipe, v, src_uri, perm, pv_work[-1], manifest_bin, endpoint)
+            videos[c] = transcode[c] = replace(v, gop=gop_reports[c].gops)
+        elif v.gop == "auto":
             pipe = v.pipeline or (order if hasattr(order, "plan_view") else None)
             if pipe is None:
                 raise ValueError(f"transcode {c}: fb.Video(gop='auto') needs pipeline= (or order=pipe)")
@@ -245,6 +252,7 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
                np.asarray(rows_tbl.column(f"{c}.len"))) for c in cols}
     # Unique blobs in first-use order (rows in the new order, a row's columns together).
     uid: dict = {}
+    uid_row: dict = {}  # video uid -> its first source row (per-video GOPs, probes)
     seq = []  # (column, object, offset, len, video uid for a derived index) per unique blob, in write order
     refs = {c: np.empty(n, np.int64) for c in cols}
     src_bytes = 0
@@ -261,13 +269,20 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
                 key, vu = (repr(transcode.get(c)), o, off, ln), None
             if key not in uid:
                 uid[key] = len(seq)
+                if c in videos:
+                    uid_row[len(seq)] = int(r)
                 seq.append((c, o, off, ln, vu))
             refs[c][new] = uid[key]
-    labels = {c: (v.label() if isinstance(v, Image) else f"h264 gop {v.gop:g} s ({v.encoder})"
-                  + (f" short side {v.short_side}" if v.short_side else "")) for c, v in transcode.items()}
+    def vlabel(v):
+        g = (f"per-video GOP ({len(set(v.gop.values()))} values)" if isinstance(v.gop, dict) else f"gop {v.gop:g} s")
+        return f"h264 {g} ({v.encoder})" + (f" short side {v.short_side}" if v.short_side else "")
+
+    labels = {c: (v.label() if isinstance(v, Image) else vlabel(v)) for c, v in transcode.items()}
     rep = BakeReport(rows=n, columns=cols, unique_blobs=len(seq), blob_refs=n * len(cols), source_bytes=src_bytes,
                      unique_bytes=sum(s[3] for s in seq), out=out, gop=gop_reports or None, transcoded=labels)
     if dry_run:
+        for d in pv_work:
+            shutil.rmtree(d, ignore_errors=True)
         return rep
     remote = out.startswith("s3://")
     if out.startswith(("http://", "https://")):
@@ -287,15 +302,24 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
     nw = workers or max([v.workers for v in transcode.values()] or [1])
     pool = cf.ThreadPoolExecutor(nw) if transcode else None
 
-    def video(u, b, v):
+    def video(u, b, v, c):
         import forebay._forebay as fbn
         from forebay.tools.ingest_lance import encode_video
 
+        row = uid_row.get(u)
+        g = v.gop[row] if isinstance(v.gop, dict) else v.gop
+        probe = probes.get(c, {}).get((g, row))
+        if probe is not None:  # encoded at this GOP while choosing it
+            ix, st = fbn.ingest(probe)
+            with open(probe, "rb") as f:
+                data = f.read()
+            os.unlink(probe)
+            return data, ix, st
         a, z = os.path.join(work, f"{u}.in"), os.path.join(work, f"{u}.mp4")
         with open(a, "wb") as f:
             f.write(b)
         try:
-            encode_video(a, z, v.gop, v.short_side, v.crf, v.preset, v.encoder)
+            encode_video(a, z, g, v.short_side, v.crf, v.preset, v.encoder)
             ix, st = fbn.ingest(z)
             with open(z, "rb") as f:
                 return f.read(), ix, st
@@ -323,7 +347,7 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
                 for j, (c, o, off, ln, vu) in enumerate(part):
                     if c in transcode and vu is None and ln:
                         t = transcode[c]
-                        jobs[j] = (pool.submit(video, s + j, raw[j], t) if isinstance(t, Video)
+                        jobs[j] = (pool.submit(video, s + j, raw[j], t, c) if isinstance(t, Video)
                                    else pool.submit(_image_job, raw[j], t, role[c]))
                 data = []
                 for j, (c, o, off, ln, vu) in enumerate(part):
@@ -359,6 +383,8 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
     finally:
         if pool is not None:
             pool.shutdown()
+        for d in pv_work:
+            shutil.rmtree(d, ignore_errors=True)
     bobjs = _objects_at(bobjs, bmeta["dataset_uri"], blobs_uri)
     shutil.rmtree(work, ignore_errors=True)
     ids = np.asarray(brows.column("id"))
