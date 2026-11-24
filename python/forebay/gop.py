@@ -33,6 +33,8 @@ class Video:
     short_side: int | None = None
     crf: int = 20
     preset: str = "veryfast"
+    #: "x264" (CPU) or "nvenc" (GPU encoder; crf is its constant-quality level).
+    encoder: str = "x264"
     candidates: tuple = (0.25, 0.5, 1.0, 2.0, 4.0)
     budget: float = 1.3
     sample: int = 24
@@ -77,10 +79,11 @@ def _sample_pipe(pipe, uri):
     return replace(pipe, plan=p2, _video=vd, _maps=())
 
 
-def _pick_rows(rows_tbl, n, sample):
-    """Rows spread over the dataset (deterministic)."""
-    k = min(sample, n)
-    return sorted(set(np.linspace(0, n - 1, k).round().astype(int).tolist()))
+def _pick_rows(n, sample, among=None):
+    """Rows spread over the dataset, or over `among` (the rows a bake writes; deterministic)."""
+    pool = np.arange(n) if among is None else np.sort(np.asarray(list(among), np.int64))
+    k = min(sample, len(pool))
+    return sorted(set(pool[np.linspace(0, len(pool) - 1, k).round().astype(int)].tolist()))
 
 
 def _extract(src_uri, objs, rows_tbl, col, rows, endpoint, tmp):
@@ -133,8 +136,9 @@ def _write_sample(out, paths, workers):
 
 
 def choose_gop(pipe, spec: Video | None = None, src=None, tmpdir: str | None = None, manifest_bin: str | None = None,
-               endpoint: str | None = None) -> GopReport:
-    """Measure each candidate GOP on a sample of `pipe`'s dataset (see the module doc)."""
+               endpoint: str | None = None, rows=None) -> GopReport:
+    """Measure each candidate GOP on a sample of `pipe`'s dataset (of `rows` when given: a bake
+    measures on the rows it writes). See the module doc."""
     import concurrent.futures as cf
 
     import forebay as fb
@@ -152,7 +156,7 @@ def choose_gop(pipe, spec: Video | None = None, src=None, tmpdir: str | None = N
     rows_tbl, objs, meta = _read_manifest(src_uri, endpoint)
     objs = _objects_at(objs, meta["dataset_uri"], src_uri)
     col = "media" if "media" in meta["blob_columns"] else meta["blob_columns"][0]
-    rows = _pick_rows(rows_tbl, rows_tbl.num_rows, spec.sample)
+    rows = _pick_rows(rows_tbl.num_rows, spec.sample, rows)
     tmp = tempfile.mkdtemp(prefix="forebay-gop-", dir=tmpdir)
     exe = manifest_bin or shutil.which("forebay-manifest")
     try:
@@ -169,7 +173,8 @@ def choose_gop(pipe, spec: Video | None = None, src=None, tmpdir: str | None = N
             else:
                 paths = [os.path.join(d, os.path.basename(p)) for p in srcs]
                 with cf.ThreadPoolExecutor(spec.workers) as ex:
-                    list(ex.map(lambda ab: IL.encode_video(ab[0], ab[1], g, spec.short_side, spec.crf, spec.preset),
+                    list(ex.map(lambda ab: IL.encode_video(ab[0], ab[1], g, spec.short_side, spec.crf, spec.preset,
+                                                                spec.encoder),
                                 zip(srcs, paths)))
             ds = os.path.join(d, "ds.lance")
             nbytes, secs = _write_sample(ds, paths, spec.workers)

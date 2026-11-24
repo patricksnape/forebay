@@ -2,27 +2,63 @@
 Lance dataset laid out for how it is read.
 
     report = fb.bake("sintel-index/", "sintel-baked/", order="scene", transcode={"img1": "fbzc", "img2": "fbzc"})
+    report = fb.bake(src, "s3://bucket/imnet-baked", order=pipe, endpoint=E,
+                     transcode={"image": fb.Image("jpeg", short_side=320, quality=90)}, verify=64)
     pipe = fb.Pipeline(fb.Plan(fb.Dataset("sintel-baked/"), ...)).image(column="img1", format="fbzc") ...
 
 Layout: OUT/blobs.lance holds every unique blob once (a blob shared by rows, e.g. a Sintel frame
 used by two pairs or one flow field used by the clean and final passes, is stored once), written in
-the order rows are read (`order`: "storage", "plan" (a Pipeline's / Plan's epoch-0 order), an
-attribute to group by (e.g. "scene"), or row indices), a row's columns next to each other, so one
-range read brings a whole sample. OUT/_forebay is the logical manifest: the dataset's rows (in the
-new order) pointing at those blobs, their scalar columns and kinds. Transcodes by kind
-(`transcode` {column: "fbzc"}: PNG images -> FBZC, exact and GPU-decodable) update the kinds.
+the order rows are read (`order`: "storage", an attribute to group by (e.g. "scene"), row indices,
+or a Pipeline: its epoch-0 first-use order), a row's columns next to each other, so one range read
+brings a whole sample. OUT/_forebay is the logical manifest: the dataset's rows (in the new order)
+pointing at those blobs, their scalar columns and kinds. OUT may be local or s3:// (endpoint=).
+
+Transcodes per column, run on a worker pool: fb.Image(codec, short_side / max_side, quality) (JPEG /
+PNG / FBZC, downscaled to training resolution: masks nearest and lossless only), "fbzc" (=
+fb.Image("fbzc"): exact, GPU-decodable), fb.Video(gop, short_side, encoder) (H.264 with a measured
+GOP, see forebay.gop; its media index is rebuilt). Kinds and width / height (/ fps / duration_s)
+scalars follow. verify=K decodes K sampled rows from the source and the bake and compares them
+(bytes for untouched columns, pixels for lossless transcodes, PSNR for lossy ones): report.verify.
 dry_run=True only returns the cost report (rows, unique blobs, bytes vs the source, duplication).
 """
 from __future__ import annotations
 
+import concurrent.futures as cf
 import os
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from forebay.tools import _manifest as M
+
+
+@dataclass(frozen=True)
+class Image:
+    """An image transcode for fb.bake: codec "jpeg" / "png" / "fbzc", scaled (area; masks nearest)
+    so the short side is at most `short_side` and the long side at most `max_side` (never upscaled),
+    JPEG `quality`."""
+
+    codec: str = "jpeg"
+    short_side: int | None = None
+    max_side: int | None = None
+    quality: int = 90
+    workers: int = 8
+
+    def __post_init__(self):
+        if self.codec not in ("jpeg", "png", "fbzc"):
+            raise ValueError(f"Image codec {self.codec!r}: 'jpeg', 'png' or 'fbzc'")
+
+    @property
+    def lossless(self) -> bool:
+        return self.codec != "jpeg"
+
+    def label(self) -> str:
+        s = self.codec + (f" q{self.quality}" if self.codec == "jpeg" else "")
+        return s + (f" short side <= {self.short_side}" if self.short_side else "") + (
+            f" long side <= {self.max_side}" if self.max_side else "")
 
 
 @dataclass
@@ -36,7 +72,8 @@ class BakeReport:
     out_bytes: int = 0  # bytes written (after transcodes)
     transcoded: dict = field(default_factory=dict)
     out: str | None = None
-    gop: object = None  # forebay.gop.GopReport per video column ({column: report})
+    gop: object = None  # {video column: forebay.gop.GopReport}
+    verify: dict | None = None  # {column: {"rows", "mode", "ok", ...}}
 
     def text(self) -> str:
         g = lambda b: f"{b / 2**30:.2f} GiB"  # noqa: E731
@@ -46,12 +83,15 @@ class BakeReport:
         if self.out_bytes:
             s += f", written {g(self.out_bytes)} ({self.out_bytes / max(self.unique_bytes, 1):.2f}x of unique)"
         s += f"; transcoded {self.transcoded}" if self.transcoded else ""
-        for c, g in (self.gop or {}).items():
-            s += f"\n{c}: " + g.text()
+        for c, v in (self.verify or {}).items():
+            extra = (f", PSNR mean {v['psnr_mean']:.1f} dB min {v['psnr_min']:.1f}" if "psnr_mean" in v else "")
+            s += f"\nverify {c}: {v['rows']} rows, {v['mode']}: {'ok' if v['ok'] else 'FAILED'}{extra}"
+        for c, r in (self.gop or {}).items():
+            s += f"\n{c}: " + r.text()
         return s
 
 
-def _order(src_uri, rows_tbl, order, n):
+def _order(rows_tbl, order, n):
     if isinstance(order, (list, tuple, np.ndarray)):
         o = np.asarray(order, np.int64)
         if sorted(o.tolist()) != list(range(n)):
@@ -59,7 +99,7 @@ def _order(src_uri, rows_tbl, order, n):
         return o
     if order == "storage":
         return np.arange(n)
-    if order == "plan" or hasattr(order, "plan_view") or hasattr(order, "source"):
+    if order == "plan":
         raise ValueError('order="plan": pass the Pipeline (order=pipe) whose epoch-0 order to bake')
     if isinstance(order, str):
         col = rows_tbl.column(order).to_pylist()
@@ -80,31 +120,82 @@ def _plan_order(pipe, n):
     return np.asarray(out, np.int64)
 
 
-def _transcode(data: bytes, how: str) -> bytes:
-    if how == "fbzc":
-        import cv2
+def _scale(h, w, spec):
+    s = 1.0
+    if spec.short_side:
+        s = min(s, spec.short_side / min(h, w))
+    if spec.max_side:
+        s = min(s, spec.max_side / max(h, w))
+    return (h, w) if s >= 1.0 else (max(1, round(h * s)), max(1, round(w * s)))
 
-        from forebay import encode_blob
 
-        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-        if img is None:
-            raise ValueError("fbzc transcode: not a decodable image")
-        return encode_blob(np.ascontiguousarray(img[..., ::-1]), filter="rgb8")
-    raise ValueError(f"transcode {how!r}: 'fbzc'")
+def _decode_image(data: bytes, role: str):
+    """Source pixels: RGB uint8 [H, W, 3] for images, the stored array for masks."""
+    import cv2
+
+    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED if role == "mask" else cv2.IMREAD_COLOR)
+    if img is None:
+        raise ValueError("image transcode: not a decodable image")
+    return img if role == "mask" else np.ascontiguousarray(img[..., ::-1])
+
+
+def _resized(img, spec, role):
+    import cv2
+
+    h, w = img.shape[:2]
+    nh, nw = _scale(h, w, spec)
+    if (nh, nw) == (h, w):
+        return img
+    return cv2.resize(img, (nw, nh), interpolation=cv2.INTER_NEAREST if role == "mask" else cv2.INTER_AREA)
+
+
+def _encode_image(img, spec, role) -> bytes:
+    import cv2
+
+    from forebay import encode_blob
+
+    if spec.codec == "fbzc":
+        if role == "mask" or img.ndim != 3:
+            raise ValueError("fbzc transcode: RGB images only (masks: png)")
+        return encode_blob(np.ascontiguousarray(img), filter="rgb8")
+    if role == "mask":
+        if spec.codec != "png":
+            raise ValueError("mask transcode: png only (lossless)")
+        return cv2.imencode(".png", img)[1].tobytes()
+    bgr = np.ascontiguousarray(img[..., ::-1])
+    if spec.codec == "png":
+        return cv2.imencode(".png", bgr)[1].tobytes()
+    return cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, spec.quality])[1].tobytes()
+
+
+def _image_job(data: bytes, spec: Image, role: str):
+    img = _resized(_decode_image(data, role), spec, role)
+    return _encode_image(img, spec, role), {"height": img.shape[0], "width": img.shape[1]}
+
+
+def _storage_options(uri: str, endpoint: str | None) -> dict:
+    if not uri.startswith("s3://"):
+        return {}
+    so = {"aws_region": os.environ.get("AWS_REGION", os.environ.get("AWS_DEFAULT_REGION", "us-east-1"))}
+    if endpoint:
+        so["aws_endpoint"] = endpoint
+        if endpoint.startswith("http://"):
+            so["allow_http"] = "true"
+    return so
 
 
 def bake(src, out: str, order="storage", columns=None, transcode: dict | None = None, rows_per_file: int = 4096,
          dry_run: bool = False, endpoint: str | None = None, manifest_bin: str | None = None, rows=None,
-         tmpdir: str | None = None) -> BakeReport:
-    """Bake `src` (a dataset URI or fb.Dataset) into OUT (a local directory). See the module doc.
-    rows: only these dataset rows (in `order`). transcode values: "fbzc" (images) or fb.Video(...)
-    (videos: re-encoded with a chosen GOP; the column's `<column>_index` media index is rebuilt and
-    the width / height / fps / duration_s scalars follow the new encode). tmpdir: scratch for
-    video encodes (default: the system temp directory)."""
+         tmpdir: str | None = None, verify: int = 0, workers: int | None = None) -> BakeReport:
+    """Bake `src` (a dataset URI or fb.Dataset) into OUT (a directory or s3:// prefix in the same
+    endpoint). See the module doc. rows: only these dataset rows (in `order`). tmpdir: scratch for
+    video encodes and manifests (default: the system temp directory). workers: the transcode pool
+    (default: the largest spec's)."""
     import lance
     import pyarrow as pa
     from lance.blob import blob_array, blob_field
 
+    from forebay.gop import Video, choose_gop
     from forebay.kinds import Kind, kinds as kinds_of
     from forebay.tools.union import _objects_at, _read_manifest
 
@@ -112,15 +203,24 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
     endpoint = endpoint or getattr(src, "endpoint", None)
     rows_tbl, objs, meta = _read_manifest(src_uri, endpoint)
     objs = _objects_at(objs, meta["dataset_uri"], src_uri)
-    n = rows_tbl.num_rows
+    n_src = rows_tbl.num_rows
     cols = list(columns or meta["blob_columns"])
-    transcode = dict(transcode or {})
-    perm = _plan_order(order, n) if hasattr(order, "plan_view") else _order(src_uri, rows_tbl, order, n)
+    transcode = {c: (Image("fbzc") if v == "fbzc" else v) for c, v in (transcode or {}).items()}
+    for c, v in transcode.items():
+        if not isinstance(v, (Image, Video)):
+            raise ValueError(f"transcode {c}: fb.Image(...), fb.Video(...) or 'fbzc'")
+    ks = kinds_of(src_uri)
+    role = {c: (ks[c].role if c in ks else "image") for c in cols}
+    for c, v in transcode.items():
+        k = ks.get(c)
+        if isinstance(v, Image) and (role.get(c, "image") not in ("image", "mask")
+                                     or (k is not None and k.codec in ("raw", "npy", "utf8", "h264", "hevc"))):
+            raise ValueError(f"transcode {c}: fb.Image on a {k.codec if k else '?'} {role.get(c)} column "
+                             "(images and masks only; fb.set_kinds if the kind is wrong)")
+    perm = _plan_order(order, n_src) if hasattr(order, "plan_view") else _order(rows_tbl, order, n_src)
     if rows is not None:
         keep = set(int(r) for r in rows)
         perm = np.asarray([r for r in perm if int(r) in keep], np.int64)
-    from forebay.gop import Video, choose_gop
-
     videos = {c: v for c, v in transcode.items() if isinstance(v, Video)}
     derived = {}  # index column -> its video column
     for c in videos:
@@ -138,9 +238,8 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
             if pipe is None:
                 raise ValueError(f"transcode {c}: fb.Video(gop='auto') needs pipeline= (or order=pipe)")
             gop_reports[c] = choose_gop(pipe, v, src=src_uri, tmpdir=tmpdir, manifest_bin=manifest_bin,
-                                        endpoint=endpoint)
-            videos[c] = v = replace(v, gop=gop_reports[c].chosen)
-        transcode[c] = v
+                                        endpoint=endpoint, rows=perm if rows is not None else None)
+            videos[c] = transcode[c] = replace(v, gop=gop_reports[c].chosen)
     n = len(perm)
     loc = {c: (np.asarray(rows_tbl.column(f"{c}.object")), np.asarray(rows_tbl.column(f"{c}.offset")),
                np.asarray(rows_tbl.column(f"{c}.len"))) for c in cols}
@@ -154,52 +253,49 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
             o, off, ln = int(loc[c][0][r]), int(loc[c][1][r]), int(loc[c][2][r])
             src_bytes += ln
             if c in derived:  # rebuilt from its video's new encode
-                vu = int(refs[derived[c]][new])
-                key = ("index of", vu)
-                if key not in uid:
-                    uid[key] = len(seq)
-                    seq.append((c, o, off, ln, vu))
-                refs[c][new] = uid[key]
-                continue
-            # Keyed by the transcode (not the column): a frame used as img2 and as the next pair's
-            # img1 is one blob; a raw and a transcoded copy of the same bytes are two.
-            key = (repr(transcode.get(c)), o, off, ln)
+                key = ("index of", int(refs[derived[c]][new]))
+                vu = key[1]
+            else:
+                # Keyed by the transcode (not the column): a frame used as img2 and as the next
+                # pair's img1 is one blob; a raw and a transcoded copy of the same bytes are two.
+                key, vu = (repr(transcode.get(c)), o, off, ln), None
             if key not in uid:
                 uid[key] = len(seq)
-                seq.append((c, o, off, ln, None))
+                seq.append((c, o, off, ln, vu))
             refs[c][new] = uid[key]
+    labels = {c: (v.label() if isinstance(v, Image) else f"h264 gop {v.gop:g} s ({v.encoder})"
+                  + (f" short side {v.short_side}" if v.short_side else "")) for c, v in transcode.items()}
     rep = BakeReport(rows=n, columns=cols, unique_blobs=len(seq), blob_refs=n * len(cols), source_bytes=src_bytes,
-                     unique_bytes=sum(s[3] for s in seq), out=out, gop=gop_reports or None,
-                     transcoded={c: (v if isinstance(v, str) else f"h264 gop {v.gop:g} s"
-                                     + (f" short side {v.short_side}" if v.short_side else "")) for c, v in transcode.items()})
+                     unique_bytes=sum(s[3] for s in seq), out=out, gop=gop_reports or None, transcoded=labels)
     if dry_run:
         return rep
-    blobs_dir = os.path.join(out, "blobs.lance")
-    shutil.rmtree(blobs_dir, ignore_errors=True)
-    os.makedirs(out, exist_ok=True)
+    remote = out.startswith("s3://")
+    if out.startswith(("http://", "https://")):
+        raise ValueError("bake: OUT is a local directory or s3:// prefix")
+    blobs_uri = out.rstrip("/") + "/blobs.lance"
+    so = _storage_options(out, endpoint)
+    if not remote:
+        shutil.rmtree(blobs_uri, ignore_errors=True)
+        os.makedirs(out, exist_ok=True)
     uri_of = [_obj_uri(src_uri, o) for o in objs]
     sch = pa.schema([pa.field("id", pa.int64()), pa.field("column", pa.string()),
                      blob_field("data", dedicated_size_threshold=1 << 40)])
     written = [0]
-
     new_index: dict = {}  # video uid -> its rebuilt media index
-    stats: dict = {}  # video uid -> ingest stats of its new encode
-    import concurrent.futures as cf
-    import tempfile
-
-    work = tempfile.mkdtemp(prefix="forebay-bake-", dir=tmpdir) if videos else None
-    pool = cf.ThreadPoolExecutor(max(v.workers for v in videos.values())) if videos else None
+    stats: dict = {}  # transcoded uid -> {width, height (, fps, duration_s)} of the new encode
+    work = tempfile.mkdtemp(prefix="forebay-bake-", dir=tmpdir)
+    nw = workers or max([v.workers for v in transcode.values()] or [1])
+    pool = cf.ThreadPoolExecutor(nw) if transcode else None
 
     def video(u, b, v):
-        from forebay.tools.ingest_lance import encode_video
-
         import forebay._forebay as fbn
+        from forebay.tools.ingest_lance import encode_video
 
         a, z = os.path.join(work, f"{u}.in"), os.path.join(work, f"{u}.mp4")
         with open(a, "wb") as f:
             f.write(b)
         try:
-            encode_video(a, z, v.gop, v.short_side, v.crf, v.preset)
+            encode_video(a, z, v.gop, v.short_side, v.crf, v.preset, v.encoder)
             ix, st = fbn.ingest(z)
             with open(z, "rb") as f:
                 return f.read(), ix, st
@@ -223,18 +319,24 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
                         f = files[o] = M.open_ranged(uri_of[o], endpoint)
                     f.seek(off)
                     raw.append(f.read(ln))
-                jobs = {j: pool.submit(video, s + j, raw[j], transcode[p[0]]) for j, p in enumerate(part)
-                        if p[0] in videos and p[3]}
+                jobs = {}
+                for j, (c, o, off, ln, vu) in enumerate(part):
+                    if c in transcode and vu is None and ln:
+                        t = transcode[c]
+                        jobs[j] = (pool.submit(video, s + j, raw[j], t) if isinstance(t, Video)
+                                   else pool.submit(_image_job, raw[j], t, role[c]))
                 data = []
                 for j, (c, o, off, ln, vu) in enumerate(part):
                     if vu is not None:
                         b = new_index.pop(vu, b"")
                     elif j in jobs:
-                        b, new_index[s + j], stats[s + j] = jobs[j].result()
+                        res = jobs[j].result()
+                        if c in videos:
+                            b, new_index[s + j], stats[s + j] = res
+                        else:
+                            b, stats[s + j] = res
                     else:
                         b = raw[j]
-                        if c in transcode and ln:
-                            b = _transcode(b, transcode[c])
                     written[0] += len(b)
                     data.append(b)
                 yield pa.record_batch([pa.array(range(s, s + len(part)), pa.int64()),
@@ -244,19 +346,21 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
                 f.close()
 
     try:
-        lance.write_dataset(pa.RecordBatchReader.from_batches(sch, batches()), blobs_dir, schema=sch,
-                            mode="overwrite", max_rows_per_file=rows_per_file)
+        lance.write_dataset(pa.RecordBatchReader.from_batches(sch, batches()), blobs_uri, schema=sch,
+                            mode="overwrite", max_rows_per_file=rows_per_file, storage_options=so or None)
+        exe = manifest_bin or shutil.which("forebay-manifest")
+        if exe is None:
+            raise RuntimeError("bake needs forebay-manifest (pass manifest_bin= or put it on PATH)")
+        bman = os.path.join(work, "blobs")
+        subprocess.run([exe, blobs_uri, "--out", os.path.join(bman, "_forebay"), "--blob", "data", "--column", "id",
+                        *[x for k, v in so.items() for x in ("--storage-option", f"{k}={v}")]],
+                       check=True, capture_output=True)
+        brows, bobjs, bmeta = _read_manifest(bman)
     finally:
         if pool is not None:
             pool.shutdown()
-            shutil.rmtree(work, ignore_errors=True)
-    exe = manifest_bin or shutil.which("forebay-manifest")
-    if exe is None:
-        raise RuntimeError("bake needs forebay-manifest (pass manifest_bin= or put it on PATH)")
-    subprocess.run([exe, blobs_dir, "--out", os.path.join(blobs_dir, "_forebay"), "--blob", "data", "--column", "id"],
-                   check=True, capture_output=True)
-    brows, bobjs, bmeta = _read_manifest(blobs_dir)
-    bobjs = _objects_at(bobjs, bmeta["dataset_uri"], blobs_dir)
+    bobjs = _objects_at(bobjs, bmeta["dataset_uri"], blobs_uri)
+    shutil.rmtree(work, ignore_errors=True)
     ids = np.asarray(brows.column("id"))
     pos = np.empty(len(ids), np.int64)
     pos[ids] = np.arange(len(ids))  # unique id -> manifest row
@@ -264,21 +368,108 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
     blobs = {c: (bo[pos[refs[c]]].tolist(), boff[pos[refs[c]]].tolist(), bln[pos[refs[c]]].tolist()) for c in cols}
     scal = [c for c in meta["scalar_columns"] if c in rows_tbl.column_names]
     scalars = {c: [rows_tbl.column(c)[int(r)].as_py() for r in perm] for c in scal}
-    for c in videos:  # the new encode's geometry / timing
+    geo = [c for c in transcode if c in cols]
+    if len(geo) == 1 or videos:  # width / height (/ fps / duration) describe the one transcoded column
+        c = next(iter(videos), geo[0] if geo else None)
         for k in ("width", "height", "fps", "duration_s"):
-            if k in scalars:
+            if k in scalars and c is not None:
                 scalars[k] = [stats.get(int(u), {}).get(k, x) for u, x in zip(refs[c], scalars[k])]
-    ks = kinds_of(src_uri)
     out_kinds = {c: ks[c] for c in cols if c in ks}
     for c, how in transcode.items():
-        if isinstance(how, Video):
-            out_kinds[c] = Kind("h264", out_kinds.get(c, Kind()).role)
-            continue
-        k = out_kinds.get(c, Kind(role="image"))
-        out_kinds[c] = Kind("fbzc", k.role, k.dtype, k.shape) if how == "fbzc" else k
-    M.write_manifest(os.path.abspath(out), blobs, scalars, bobjs, "forebay.bake", None, endpoint, out_kinds)
+        k = out_kinds.get(c, Kind(role="image" if isinstance(how, Image) else "none"))
+        out_kinds[c] = Kind("h264", k.role) if isinstance(how, Video) else Kind(how.codec, k.role, k.dtype, k.shape)
+    out_uri = out if remote else os.path.abspath(out)
+    M.write_manifest(out_uri, blobs, scalars, bobjs, "forebay.bake", None, endpoint, out_kinds)
     rep.out_bytes = written[0]
+    if verify:
+        rep.verify = _verify(rows_tbl, uri_of, perm, out_uri, cols, transcode, derived, role, verify, endpoint)
     return rep
+
+
+def _read(uri, off, ln, endpoint):
+    with M.open_ranged(uri, endpoint) as f:
+        f.seek(off)
+        return f.read(ln)
+
+
+def _psnr(a, b):
+    a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
+    return float(10 * np.log10(255.0 ** 2 / max(np.mean((a - b) ** 2), 1e-12)))
+
+
+def _video_frames(data: bytes, k: int, size=None):
+    import cv2
+
+    tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
+    try:
+        tmp.write(data)
+        tmp.close()
+        cap = cv2.VideoCapture(tmp.name)
+        out = []
+        while len(out) < k:
+            ok, fr = cap.read()
+            if not ok:
+                break
+            out.append(fr if size is None else cv2.resize(fr, size, interpolation=cv2.INTER_AREA))
+        cap.release()
+        return out
+    finally:
+        os.unlink(tmp.name)
+
+
+def _verify(rows_tbl, uri_of, perm, out_uri, cols, transcode, derived, role, k, endpoint) -> dict:
+    """Compare k sampled rows of the bake with the source, per column (see the module doc)."""
+    from forebay import decode_blob
+    from forebay.gop import Video
+    from forebay.tools.union import _objects_at, _read_manifest
+
+    brows, bobjs, bmeta = _read_manifest(out_uri, endpoint)
+    bobjs = _objects_at(bobjs, bmeta["dataset_uri"], out_uri)
+    b_uri = [_obj_uri(out_uri, o) for o in bobjs]
+    pick = sorted(set(np.linspace(0, len(perm) - 1, min(k, len(perm))).round().astype(int).tolist()))
+    res = {}
+    for c in cols:
+        if c in derived:
+            continue
+        t = transcode.get(c)
+        mode = ("bytes" if t is None else "psnr" if isinstance(t, Video) or not t.lossless else "pixels")
+        ps, ok = [], True
+        for new in pick:
+            r = int(perm[new])
+            sb = _read(uri_of[rows_tbl.column(f"{c}.object")[r].as_py()], rows_tbl.column(f"{c}.offset")[r].as_py(),
+                       rows_tbl.column(f"{c}.len")[r].as_py(), endpoint)
+            bb = _read(b_uri[brows.column(f"{c}.object")[new].as_py()], brows.column(f"{c}.offset")[new].as_py(),
+                       brows.column(f"{c}.len")[new].as_py(), endpoint)
+            if t is None:
+                ok &= sb == bb
+            elif isinstance(t, Video):
+                got = _video_frames(bb, 8)
+                if not got:
+                    ok = False
+                    continue
+                h, w = got[0].shape[:2]
+                want = _video_frames(sb, len(got), (w, h))
+                ok &= len(want) == len(got)
+                ps += [_psnr(x, y) for x, y in zip(want, got)]
+            else:
+                want = _resized(_decode_image(sb, role[c]), t, role[c])
+                if t.codec == "fbzc":
+                    got = np.frombuffer(decode_blob(bb), np.uint8)
+                    ok &= got.size == want.size and bool(np.array_equal(got, want.reshape(-1)))
+                else:
+                    got = _decode_image(bb, role[c])
+                    ok &= got.shape == want.shape
+                    if got.shape == want.shape:
+                        if t.lossless:
+                            ok &= bool(np.array_equal(got, want))
+                        else:
+                            ps.append(_psnr(got, want))
+        v = {"rows": len(pick), "mode": mode, "ok": bool(ok)}
+        if ps:
+            v.update(psnr_mean=float(np.mean(ps)), psnr_min=float(np.min(ps)))
+            v["ok"] = bool(ok and v["psnr_min"] > 30.0)
+        res[c] = v
+    return res
 
 
 def _obj_uri(src_uri: str, obj: str) -> str:

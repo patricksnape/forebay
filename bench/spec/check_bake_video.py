@@ -3,7 +3,7 @@ stride-2 clip pipeline -> bake N rows re-encoded at the chosen GOP with rebuilt 
 Checks: the baked keyframes sit on the chosen grid; the planner on the baked dataset decodes what the
 sample predicted (decoded / clip, bytes / s); the GPU lane decodes the baked clips, and its frames
 match the source video's frames at the same frame numbers (same timing, PSNR).
-python bench/spec/check_bake_video.py K400_LANCE SCRATCH MANIFEST_BIN [N]"""
+python bench/spec/check_bake_video.py K400_LANCE SCRATCH MANIFEST_BIN [N] [x264|nvenc]"""
 import os
 import shutil
 import sys
@@ -17,6 +17,7 @@ import pyarrow.ipc as ipc
 
 src, scratch, mbin = sys.argv[1:4]
 N = int(sys.argv[4]) if len(sys.argv) > 4 else 96
+ENC = sys.argv[5] if len(sys.argv) > 5 else "x264"
 os.makedirs(scratch, exist_ok=True)
 os.environ["PATH"] = os.path.dirname(mbin) + os.pathsep + os.environ["PATH"]  # forebay-manifest for choose_gop
 
@@ -27,9 +28,11 @@ def pipe_on(uri, **kw):
 
 p = pipe_on(src)
 out = os.path.join(scratch, "k400-baked")
-spec = fb.Video(gop="auto", sample=12, pipeline=p)
-rep = fb.bake(src, out, rows=range(N), transcode={"media": spec}, manifest_bin=mbin, tmpdir=scratch)
+spec = fb.Video(gop="auto", sample=12, pipeline=p, encoder=ENC, crf=20 if ENC == "x264" else 23,
+                workers=4 if ENC == "x264" else 3)
+rep = fb.bake(src, out, rows=range(N), transcode={"media": spec}, manifest_bin=mbin, tmpdir=scratch, verify=8)
 print(rep.text())
+assert rep.verify["media"]["ok"], rep.verify
 g = rep.gop["media"]
 chosen = next(r for r in g.rows if r["gop"] == g.chosen)
 

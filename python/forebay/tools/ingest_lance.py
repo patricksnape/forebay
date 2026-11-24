@@ -65,17 +65,25 @@ REENCODE = None  # (gop seconds | None, short side | None), set from --gop / --s
 MEDIA_EXT = (".mp4", ".m4v", ".mov", ".mkv", ".webm")
 
 
-def encode_video(path, dst, gop=None, short_side=None, crf=20, preset="veryfast"):
+def encode_video(path, dst, gop=None, short_side=None, crf=20, preset="veryfast", encoder="x264"):
     """H.264 re-encode of `path` into `dst`: a keyframe every `gop` seconds (on a fixed time grid,
-    no scene-cut keyframes), short side scaled to `short_side`, audio copied."""
+    no scene-cut keyframes), short side scaled to `short_side`, audio copied. encoder "x264"
+    (libx264 `preset`, CRF `crf`) or "nvenc" (h264_nvenc p4, constant quality `crf`, forced IDRs)."""
     vf = []
     if short_side:
         vf = ["-vf", f"scale='if(lt(iw,ih),{short_side},-2)':'if(lt(iw,ih),-2,{short_side})'"]
-    kf = ["-force_key_frames", f"expr:gte(t,n_forced*{gop})", "-sc_threshold", "0"] if gop else []
+    kf = ["-force_key_frames", f"expr:gte(t,n_forced*{gop})"] if gop else []
+    if encoder == "x264":
+        enc = ["-c:v", "libx264", "-preset", preset, "-crf", str(crf), *(["-sc_threshold", "0"] if gop else [])]
+    elif encoder == "nvenc":
+        # Only the forced keyframes (a GOP longer than any clip), as IDRs; no scene-cut I-frames.
+        enc = ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", str(crf), "-b:v", "0",
+               *(["-forced-idr", "1", "-g", "100000", "-no-scenecut", "1"] if gop else [])]
+    else:
+        raise ValueError(f"encoder {encoder!r}: 'x264' or 'nvenc'")
     subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", path, "-map", "0:v:0",
-                    "-map", "0:a?", *vf, "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", preset,
-                    "-crf", str(crf), "-pix_fmt", "yuv420p", *kf, "-c:a", "copy", "-movflags", "+faststart", dst],
-                   check=True)
+                    "-map", "0:a?", *vf, "-fps_mode", "passthrough", *enc, "-pix_fmt", "yuv420p", *kf,
+                    "-c:a", "copy", "-movflags", "+faststart", dst], check=True)
     return dst
 
 

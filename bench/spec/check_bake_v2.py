@@ -1,0 +1,95 @@
+"""Bake v2: image transcodes (downscale + JPEG / PNG / FBZC) with verify=, and a bake to S3.
+python bench/spec/check_bake_v2.py SINTEL_TRAINING SCRATCH MANIFEST_BIN [S3_ENDPOINT]
+(S3: credentials from the environment; writes s3://bench/check-bake-v2 and deletes it after.)"""
+import glob
+import os
+import shutil
+import sys
+
+import cv2
+import numpy as np
+import torch
+import forebay as fb
+from forebay.tools.index_files import File, index_table
+
+train, scratch, mbin = sys.argv[1:4]
+endpoint = sys.argv[4] if len(sys.argv) > 4 else None
+src = os.path.join(scratch, "v2-view")
+shutil.rmtree(src, ignore_errors=True)
+os.makedirs(src)
+rows = []
+for scene in sorted(os.listdir(os.path.join(train, "clean")))[:3]:
+    for f in sorted(glob.glob(os.path.join(train, "clean", scene, "*.png")))[:-1]:
+        rows.append({"img": f, "scene": scene, "width": 1024, "height": 436,
+                     "flow": os.path.join(train, "flow", scene, os.path.basename(f)[:-4] + ".flo")})
+index_table(src, rows, files={"img": File(),
+                              "flow": File(offset=12, kind=fb.Kind("raw", "vector_field", "float32", (436, 1024, 2)))})
+
+
+def take(uri, size, fmt="auto", n=3, endpoint=None):
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint) if endpoint else fb.Dataset(uri), batch=4, seed=0,
+                             shuffle="none"))
+         .image(column="img", size=size, crop="none", dct_scaling=False, staging_mb=96, format=fmt)
+         .tensor("flow", "float32", (436, 1024, 2)).to_torch("cuda:0", threads=8))
+    out = []
+    for i, (_, b) in enumerate(p):
+        out.append({k: v.clone() if torch.is_tensor(v) else v for k, v in b.items()})
+        if i == n - 1:
+            break
+    return out
+
+
+cases = {"jpeg-218": fb.Image("jpeg", short_side=218, quality=92), "png-218": fb.Image("png", short_side=218),
+         "fbzc-full": "fbzc"}
+for name, spec in cases.items():
+    out = os.path.join(scratch, "v2-" + name)
+    rep = fb.bake(src, out, transcode={"img": spec}, manifest_bin=mbin, verify=12)
+    print(name, rep.text().replace("\n", " | "))
+    assert all(v["ok"] for v in rep.verify.values()), rep.verify
+    assert rep.verify["flow"]["mode"] == "bytes"
+    a = fb.attributes(fb.Dataset(out))
+    h, w = (218, 512) if "218" in name else (436, 1024)
+    assert set(a["width"].tolist()) == {w} and set(a["height"].tolist()) == {h}, "width / height scalars"
+    k = fb.kinds(out)["img"]
+    assert k.codec == (spec.codec if not isinstance(spec, str) else "fbzc") and k.role == "image"
+    got = take(out, (h, w), "fbzc" if name.startswith("fbzc") else "auto")
+    for b in got:
+        for j, r in enumerate(b["row"]):
+            ref = cv2.imread(rows[r]["img"], cv2.IMREAD_COLOR)[..., ::-1]
+            if h != 436:
+                ref = cv2.resize(ref, (w, h), interpolation=cv2.INTER_AREA)
+            x = b["img"][j].permute(1, 2, 0).cpu().numpy()
+            if name.startswith(("png", "fbzc")):
+                assert np.array_equal(x, ref), name
+            else:
+                assert 10 * np.log10(255 ** 2 / np.mean((x.astype(float) - ref) ** 2)) > 35, name
+            fl = np.fromfile(rows[r]["flow"], np.float32, offset=12).reshape(436, 1024, 2)
+            assert np.array_equal(b["flow"][j].cpu().numpy(), fl)
+    print(f"  lane batches == source ({'exact' if not name.startswith('jpeg') else 'PSNR > 35 dB'}), flow exact; "
+          f"{rep.out_bytes / rep.unique_bytes:.2f}x bytes")
+    if name != "png-218":
+        shutil.rmtree(out)
+try:
+    fb.bake(src, os.path.join(scratch, "v2-bad"), transcode={"flow": fb.Image("jpeg")}, manifest_bin=mbin, dry_run=False)
+    raise SystemExit("jpeg of a raw tensor column should fail")
+except ValueError as e:
+    print("refused:", str(e)[:60])
+shutil.rmtree(os.path.join(scratch, "v2-bad"), ignore_errors=True)
+
+if endpoint:
+    import boto3
+
+    s3 = boto3.client("s3", endpoint_url=endpoint)
+    uri = "s3://bench/check-bake-v2"
+    rep = fb.bake(src, uri, transcode={"img": fb.Image("png", short_side=218)}, manifest_bin=mbin, endpoint=endpoint,
+                  verify=6, tmpdir=scratch)
+    print("s3", rep.text().replace("\n", " | "))
+    assert all(v["ok"] for v in rep.verify.values())
+    loc, rem = take(os.path.join(scratch, "v2-png-218"), (218, 512)), take(uri, (218, 512), endpoint=endpoint)
+    assert all(torch.equal(x[k], y[k]) for x, y in zip(loc, rem) for k in ("img", "flow")), "s3 bake != local bake"
+    print("s3 bake (rustfs) == the local bake (img, flow)")
+    for o in s3.list_objects_v2(Bucket="bench", Prefix="check-bake-v2/").get("Contents", []):
+        s3.delete_object(Bucket="bench", Key=o["Key"])
+shutil.rmtree(os.path.join(scratch, "v2-png-218"), ignore_errors=True)
+shutil.rmtree(src)
+print("ok")
