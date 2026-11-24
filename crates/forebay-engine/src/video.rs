@@ -1228,6 +1228,8 @@ pub struct VideoLane {
     rt: tokio::runtime::Runtime,
     io: tokio::task::JoinHandle<()>,
     sched: Scheduler,
+    /// Window plans: the scheduler of the window reads (a range cache under `sched`).
+    window_sched: Option<Scheduler>,
     stream: Arc<CudaStream>,
     ctx: Arc<CudaContext>,
     pool: BufferPool,
@@ -2242,6 +2244,7 @@ impl VideoLane {
             None => video_feed(plan.clone(), bucketed, rank, start, start_pos, b),
         };
         let wcache = window.clone();
+        let window_sched = window.as_ref().map(|(_, rc)| rc.scheduler().clone());
         let no_skip = bucketed || window.is_some();
         let (sched2, rows2, objects2, pool2, stream2, ctx2, stats2) = (
             sched.clone(),
@@ -2520,6 +2523,7 @@ impl VideoLane {
             remote,
         };
         Ok(VideoLane {
+            window_sched,
             jobs,
             last_batch: None,
             next: cfg.start_step,
@@ -2557,6 +2561,11 @@ impl VideoLane {
 
     pub fn scheduler(&self) -> &Scheduler {
         &self.sched
+    }
+
+    /// The window reads' scheduler (window plans: a range cache serves the lane's reads).
+    pub fn window_scheduler(&self) -> Option<&Scheduler> {
+        self.window_sched.as_ref()
     }
 
     /// Pinned audio buffers whose upload completed go back to the reader.

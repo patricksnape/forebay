@@ -142,3 +142,17 @@ def test_unit_attributes():
         (0, 0.0, 4.0), (0, 4.0, 8.0), (0, 6.0, 10.0), (1, 0.0, 3.0), (2, 0.0, 4.0), (2, 3.5, 7.5)]
     with pytest.raises(ValueError):
         unit_attributes(a, Intervals("nope"))
+
+
+def test_clip_windows():
+    import forebay as fb
+
+    box = (0.0, 0.0, 10.0, 10.0)
+    cl = fb._clip_windows({"frames": 8, "units": [(0, 50, box), (100, 5, box), (200, 20, box)],
+                           "extra_rows": [7, 8, 9], "windows": True})
+    # 50 rows: 0, 8, .. 40 (6 full; 2-row tail < 4: none); 5 rows: one short window; 20 rows: 0, 8 + tail 12.
+    assert [u[:2] for u in cl["units"]] == [(0, 8), (8, 8), (16, 8), (24, 8), (32, 8), (40, 8), (100, 5),
+                                            (200, 8), (208, 8), (212, 8)]
+    assert cl["window_of"] == [0] * 6 + [1, 2, 2, 2] and cl["extra_rows"] == [7] * 6 + [8, 9, 9, 9]
+    assert "windows" not in cl
+    assert len(fb._clip_windows({"frames": 8, "units": [(0, 50, box)], "windows": 2})["units"]) == 22

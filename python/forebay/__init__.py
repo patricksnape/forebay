@@ -68,6 +68,34 @@ def _field_tensors(fields, rows, dev):
     return out
 
 
+def _clip_windows(clips: dict) -> dict:
+    """clips with each unit split into T-row windows every clips["windows"] rows (see .image)."""
+    t = int(clips["frames"])
+    stride = t if clips["windows"] is True else int(clips["windows"])
+    if stride < 1:
+        raise ValueError("clips windows: stride must be >= 1 row")
+    xr = clips.get("extra_rows")
+    units, extra_rows, parent = [], [], []
+    for i, (first, n, box) in enumerate(clips["units"]):
+        first, n = int(first), int(n)
+        if n <= t:
+            starts = [0]
+        else:
+            full = (n - t) // stride + 1
+            starts = [j * stride for j in range(full)]
+            covered = (full - 1) * stride + t
+            if n - covered >= t / 2 and n > covered:
+                starts.append(n - t)
+        for s0 in starts:
+            units.append((first + s0, min(t, n - s0), box))
+            parent.append(i)
+            if xr:
+                extra_rows.append(xr[i])
+    out = {k: v for k, v in clips.items() if k != "windows"}
+    out.update(units=units, window_of=parent, **({"extra_rows": extra_rows} if xr else {}))
+    return out
+
+
 def _extra_spec(x):
     """(blob, decoded bytes, codec, element bytes) for an image-clip extra column."""
     if not x:
@@ -307,6 +335,11 @@ class Pipeline:
         (x0, y0, x1, y1)), ...], "jitter": (size, shift)}. The plan's items are then units; each
         becomes T consecutive rows at a random start, cropped around the unit's box (only the box is
         decoded). batch["image"] is uint8 [B, T, 3, H, W]; batch["row"], batch["crop"] are [B, T(, 4)].
+        "windows": stride (rows; True = T) splits every unit into T-row windows every `stride` rows
+        (a remainder of at least T / 2 rows gets a last window ending at the unit's end; a unit
+        shorter than T is one window): each window is a unit with a fixed start, so a long unit
+        contributes len / stride clips per epoch and a window plan reads only the frames its clips
+        show (overlapping windows share their rows' bytes).
         A clips "extra" {"blob": column, "dtype", "shape", "codec": "raw" | "shuffle-zstd" | "fbzc"}
         delivers
         that column of each clip's first row as batch[blob] [B, *shape] (e.g. optical flow with
@@ -325,6 +358,8 @@ class Pipeline:
         if crop != "random_resized":
             raise ValueError("v0 supports crop='random_resized'")
         hw = (size, size) if isinstance(size, int) else tuple(size)
+        if clips and clips.get("windows"):
+            clips = _clip_windows(clips)
         return replace(self, _image=_Image(hw, tuple(scale), tuple(ratio), flip, dct_scaling, resize, clips,
                                            staging_mb, format, decompress))
 

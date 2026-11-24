@@ -1017,6 +1017,8 @@ pub struct ImageLane {
     rt: tokio::runtime::Runtime,
     io: tokio::task::JoinHandle<()>,
     sched: Scheduler,
+    /// Window plans in clip mode: the scheduler of the window reads (a range cache under `sched`).
+    window_sched: Option<Scheduler>,
     stream: Arc<CudaStream>,
     ctx: Arc<CudaContext>,
     kernel: CudaFunction,
@@ -1181,19 +1183,27 @@ fn window_plan(
     idx: &[Item],
     clips: Option<&ImageClips>,
 ) -> Result<forebay_plan::WindowPlan> {
-    // Planned units: rows (item mode) or clip units (a unit's bytes: all of its rows).
+    // Planned units: rows (item mode) or clip units (a unit's bytes: its rows the previous unit
+    // does not already hold, so overlapping windows over one track count their shared rows once).
     let (lens, labels): (Vec<u64>, Vec<i64>) = match clips {
         None => idx.iter().map(|e| (e.len as u64, e.label)).unzip(),
-        Some(cl) => cl
-            .units
-            .iter()
-            .map(|&(first, len, _)| {
-                let b: u64 = (first..first + len as u64)
-                    .map(|r| idx[r as usize].len as u64)
-                    .sum();
-                (b, idx[first as usize].label)
-            })
-            .unzip(),
+        Some(cl) => {
+            let mut prev = 0..0u64;
+            cl.units
+                .iter()
+                .map(|&(first, len, _)| {
+                    let rows = first..first + len as u64;
+                    let from = if prev.contains(&first) {
+                        prev.end
+                    } else {
+                        first
+                    };
+                    let b: u64 = (from..rows.end).map(|r| idx[r as usize].len as u64).sum();
+                    prev = rows;
+                    (b.max(1), idx[first as usize].label)
+                })
+                .unzip()
+        }
     };
     let n = lens.len() as u64;
     crate::window_io::build_plan(
@@ -1860,6 +1870,7 @@ impl ImageLane {
             }
             _ => None,
         };
+        let cwin_sched = cwin.as_ref().map(|(_, rc)| rc.scheduler().clone());
         let io = if let (Some(wp), None) = (planner.model.window.clone(), &clips) {
             let (sched2, idx2) = (sched.clone(), idx.clone());
             let (idx3, objects3) = (idx.clone(), objects.clone());
@@ -2205,6 +2216,7 @@ impl ImageLane {
             None
         };
         Ok(ImageLane {
+            window_sched: cwin_sched,
             gpu,
             fatal,
             dispatched,
@@ -2262,6 +2274,11 @@ impl ImageLane {
 
     pub fn scheduler(&self) -> &Scheduler {
         &self.sched
+    }
+
+    /// The window reads' scheduler, when a range cache serves the lane's reads (clip mode).
+    pub fn window_scheduler(&self) -> Option<&Scheduler> {
+        self.window_sched.as_ref()
     }
 
     /// Plan the GPU decompression of the batch's staged FBZC blobs (before its upload): lay them out

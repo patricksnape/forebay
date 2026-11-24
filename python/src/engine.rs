@@ -442,7 +442,12 @@ impl ImageLane {
     /// The step the next batch will be.
     /// IO scheduler summary (requests, bytes, latency, limit, retries, hedges, coalescing).
     fn io_stats(&self) -> String {
-        self.lane.lock().unwrap().scheduler().stats().to_string()
+        let l = self.lane.lock().unwrap();
+        let s = l.scheduler().stats().to_string();
+        match l.window_scheduler() {
+            Some(w) => format!("{s}; window reads: {}", w.stats()),
+            None => s,
+        }
     }
 
     /// Predicted reads of `steps` steps (no IO): with `shuffle` ('global', 'runs:K', 'block:B[,W]';
@@ -1172,7 +1177,12 @@ impl VideoLane {
 
     /// IO scheduler summary (requests, bytes, latency, limit, retries, hedges, coalescing).
     fn io_stats(&self) -> String {
-        self.lane.lock().unwrap().scheduler().stats().to_string()
+        let l = self.lane.lock().unwrap();
+        let s = l.scheduler().stats().to_string();
+        match l.window_scheduler() {
+            Some(w) => format!("{s}; window reads: {}", w.stats()),
+            None => s,
+        }
     }
 
     fn step(&self) -> u64 {

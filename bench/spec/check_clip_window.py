@@ -39,9 +39,40 @@ for i, (_, b) in enumerate(it2):
         break
 assert rows2 == v.samples["row"][32:48].tolist(), "resume differs"
 print(f"window: 80 clips match plan_view, resume matches; {v.summary()['gets_per_sample']:.3f} GETs/clip predicted")
-for name, plan in (("classic", {}), ("window 32 MB", WIN)):
+def windowed(stride):
+    """The same clips as T-row windows every `stride` rows (fb.Pipeline.image clips["windows"])."""
+    cl = dict(base._image.clips, windows=stride)
+    return replace(base._image, clips=fb._clip_windows(cl))
+
+
+T = base._image.clips["frames"]
+# Windows: plan_view = lane, every clip inside its window, no row read twice within a block.
+im = windowed(T)
+p = replace(fb.Pipeline(replace(base.plan, **WIN)), _image=im).to_torch("cuda:0", threads=8)
+v = p.plan_view(steps=150)  # GETs/clip over 150 steps (20 are dominated by the first window)
+rows = []
+for i, (_, b) in enumerate(p):
+    rows.append(np.asarray(b["row"]).reshape(-1, T))
+    if i == 19:
+        break
+rows = np.concatenate(rows)
+assert rows[:, 0].tolist() == v.samples["row"][:80].tolist(), "windowed clip rows differ"
+assert (np.diff(rows, axis=1) == 1).all(), "window frames not consecutive"
+print(f"windows of {T}: {len(im.clips['units'])} units (from {len(base._image.clips['units'])}); 80 clips match "
+      f"plan_view; {v.summary()['gets_per_sample']:.3f} GETs/clip predicted")
+
+for name, plan, img in (("classic", {}, None), ("window 32 MB", WIN, None),
+                        (f"window 32 MB, windows {T}", WIN, windowed(T)),
+                        (f"window 32 MB, windows {T}, reuse 2", {"window": fb.Window(reuse=2, pool_mb=256, block_mb=32)},
+                         windowed(T)),
+                        (f"window 32 MB, windows stride {T // 4}", WIN, windowed(max(1, T // 4)))):
     it, p = make(**plan)
+    if img is not None:
+        p = replace(p, _image=img)
+        it = p
     for i, _ in enumerate(it):
         if i == 5: t = time.perf_counter()
         if i == 155: break
-    print(f"{name}: {150 * 4 / (time.perf_counter() - t):.0f} clips/s; {p.stats()['io'][0].split(', limit')[0]}")
+    io = p.stats()['io'][0]
+    io = io.split("; window reads: ")[-1]  # window plans read through the window scheduler
+    print(f"{name}: {150 * 4 / (time.perf_counter() - t):.0f} clips/s; {io.split(', limit')[0]}")

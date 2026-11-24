@@ -253,6 +253,11 @@ impl RangeCache {
         })
     }
 
+    /// The scheduler the window reads go through (its stats are the plan's real reads).
+    pub fn scheduler(&self) -> &Scheduler {
+        &self.sched
+    }
+
     fn cell(&self, k: (u32, u32)) -> WinCell {
         self.wins.lock().unwrap().entry(k).or_default().clone()
     }
