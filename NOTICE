@@ -17,7 +17,3 @@ crates/forebay-image/vendor/wuffs/wuffs-v0.4.c
   Copyright 2017 The Wuffs Authors. Apache License 2.0 or MIT, at your option (see the file header).
   Used for PNG decoding.
 
-third_party/zing/
-  Zing! (https://gitlab.com/csp256/zing), lossless image codec. Copyright (c) Christopher A. Taylor
-  and contributors. BSD 3-Clause licence (third_party/zing/LICENSE). Includes Google Highway
-  (Apache 2.0) as a submodule.

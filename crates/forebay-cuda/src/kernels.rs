@@ -77,9 +77,7 @@ pub fn crop_resize(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> 
 
 const UNSHUFFLE_SRC: &str = include_str!("kernels/unshuffle.cu");
 
-/// Load the byte un-shuffle kernel: `unshuffle(in, out, n, elem)`, grid (ceil(n/256), rows),
-/// block 256 (rows of n * elem bytes; see kernels/unshuffle.cu).
-pub fn unshuffle(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> {
+fn blob_filters(ctx: &Arc<CudaContext>, name: &str) -> Result<CudaFunction, DriverError> {
     static PTX: OnceLock<Result<Ptx, String>> = OnceLock::new();
     let ptx = match PTX
         .get_or_init(|| cudarc::nvrtc::compile_ptx(UNSHUFFLE_SRC).map_err(|e| format!("{e:?}")))
@@ -87,5 +85,30 @@ pub fn unshuffle(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> {
         Ok(p) => p.clone(),
         Err(e) => panic!("NVRTC failed to compile unshuffle.cu (a bug in forebay): {e}"),
     };
-    ctx.load_module(ptx)?.load_function("unshuffle")
+    ctx.load_module(ptx)?.load_function(name)
 }
+
+/// Byte un-shuffle: `unshuffle(in, out, n, elem, in_stride, out_stride)`, grid (ceil(n/256), rows),
+/// block 256 (see kernels/unshuffle.cu).
+pub fn unshuffle(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> {
+    blob_filters(ctx, "unshuffle")
+}
+
+/// Undo the Rgb8 filter in place: `unfilter_rgb8(base, images)` with [`Rgb8Image`] descriptors,
+/// grid (ceil(max_width / 128), images), block 128.
+pub fn unfilter_rgb8(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> {
+    blob_filters(ctx, "unfilter_rgb8")
+}
+
+/// One image for [`unfilter_rgb8`] (layout matches the kernel's struct).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Rgb8Image {
+    pub offset: u64,
+    pub width: i32,
+    pub height: i32,
+}
+// SAFETY: plain-old-data with the kernel's layout (repr(C)).
+unsafe impl cudarc::driver::DeviceRepr for Rgb8Image {}
+// SAFETY: integers only: all-zero bits are valid.
+unsafe impl cudarc::driver::ValidAsZeroBits for Rgb8Image {}

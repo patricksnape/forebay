@@ -2559,6 +2559,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "forebay-codec"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.21",
+ "zstd 0.13.5",
+]
+
+[[package]]
 name = "forebay-core"
 version = "0.0.1"
 dependencies = [
@@ -2598,6 +2606,7 @@ dependencies = [
  "fast_image_resize",
  "ffmpeg-sys-next",
  "forebay-audio",
+ "forebay-codec",
  "forebay-core",
  "forebay-cuda",
  "forebay-image",
@@ -2635,11 +2644,11 @@ version = "0.0.1"
 dependencies = [
  "cc",
  "fast_image_resize",
+ "forebay-codec",
  "libc",
  "lz4_flex",
  "thiserror 2.0.21",
  "turbojpeg-sys",
- "zing-codec",
  "zstd 0.13.5",
  "zune-core",
  "zune-png",
@@ -2709,6 +2718,7 @@ version = "0.0.1"
 dependencies = [
  "cudarc",
  "forebay-audio",
+ "forebay-codec",
  "forebay-cuda",
  "forebay-engine",
  "forebay-image",
@@ -9155,14 +9165,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "zing-codec"
-version = "0.1.0"
-dependencies = [
- "cc",
- "zstd-sys",
 ]
 
 [[package]]

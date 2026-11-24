@@ -12,6 +12,7 @@ members = [
     "crates/forebay-audio",
     "crates/forebay-lance",
     "crates/forebay-image",
+    "crates/forebay-codec",
     "crates/forebay-engine",
     "python",
 ]
@@ -24,6 +25,7 @@ default-members = [
     "crates/forebay-index",
     "crates/forebay-explain",
     "crates/forebay-audio",
+    "crates/forebay-codec",
 ]
 
 [workspace.package]

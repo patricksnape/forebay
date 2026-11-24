@@ -1,4 +1,0 @@
-[submodule "third_party/zing"]
-	path = third_party/zing
-	url = https://gitlab.com/patricksnape/zing.git
-	branch = forebay

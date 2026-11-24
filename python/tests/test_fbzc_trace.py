@@ -1,4 +1,4 @@
-"""Zing lossless frames and forebay.trace (CUDA build of forebay; no GPU work needed)."""
+"""FBZC blobs and forebay.trace (CUDA build of forebay; no GPU work needed)."""
 import json
 import zlib
 import struct
@@ -20,22 +20,28 @@ def _png(w, h, rgb):
             + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
-def test_zing_exact_and_png_reencode():
+def test_fbzc_blobs_roundtrip_and_png_reencode():
+    import numpy as np
+
     import forebay
 
     w, h = 33, 17
     rgb = bytes((i * 37 + i // 7) % 256 for i in range(w * h * 3))
-    e = fb.encode_zing(rgb, w, h)
-    assert e[:8] == struct.pack("<II", w | (2 << 30), h)  # Zing CLI header: 3 channels, 1 byte
-    assert fb.decode_lossless(e, "zing") == (h, w, rgb)
-    assert forebay.encode_zing(rgb, w, h, level=19) != e
+    img = np.frombuffer(rgb, np.uint8).reshape(h, w, 3)
+    e = forebay.encode_blob(img)
+    assert e[:4] == b"FBZC" and e[5] == 2  # rgb8 filter chosen from the array
+    assert fb.decode_lossless(e, "fbzc") == (h, w, rgb)
+    assert forebay.decode_blob(e) == rgb
+    flow = np.random.default_rng(0).standard_normal((9, 11, 2)).astype(np.float32)
+    f = forebay.encode_blob(flow, chunk=64)
+    assert f[5] == 1 and f[6] == 4  # shuffle by float32
+    assert np.array_equal(np.frombuffer(forebay.decode_blob(f), np.float32).reshape(flow.shape), flow)
     p = _png(w, h, rgb)
-    assert fb.decode_lossless(p) == (h, w, rgb)
-    assert fb.decode_lossless(fb.png_to_zing(p), format="zing") == (h, w, rgb)
-    with pytest.raises(Exception):
-        fb.encode_zing(rgb[:-1], w, h)
+    assert fb.decode_lossless(fb.png_to_fbzc(p), format="fbzc") == (h, w, rgb)
     with pytest.raises(ValueError):
-        fb.decode_lossless(e, "fbl")
+        fb.decode_lossless(e, "zing")
+    with pytest.raises(Exception):
+        fb.encode_blob(rgb[:-1], "rgb8", 0, w, h)
 
 
 def test_trace_context_manager(tmp_path):

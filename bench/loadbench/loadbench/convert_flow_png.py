@@ -1,13 +1,12 @@
 """MPI-Sintel training -> exact forebay dataset: every frame once (original PNG bytes, scene order),
 and its flow to the next frame as a byte-shuffled zstd float32 blob (empty on a scene's last frame).
 
-    python -m loadbench.convert_flow_png SINTEL_ROOT OUT_URI [--level 3] [--frames png|zing]
-        [--flow shuffle|chunked]
+    python -m loadbench.convert_flow_png SINTEL_ROOT OUT_URI [--level 3] [--frames png|fbzc]
+        [--flow shuffle|fbzc]
 
---flow chunked stores the flow as FBZC (independent 32 KiB zstd frames of the shuffled bytes; codec
-"shuffle-zstd-chunked"), decompressed on the GPU with nvCOMP.
---frames zing stores each frame as a .zing file instead (exact, ~2x faster decode; read with
-.image(format="zing")).
+--frames fbzc / --flow fbzc store frames / flow as FBZC blobs (forebay.encode_blob: rgb8 / shuffle
+filters, independent 32 KiB zstd chunks): exact, decompressed on the GPU (nvCOMP) or the CPU. Read with
+.image(format="fbzc") and the clips extra codec "fbzc".
 
 Pairs are 2-frame clips over consecutive rows (units.json: [first row, 2, box]); see loaders/flow.py
 forebay_png. Then: forebay-manifest OUT --out OUT/_forebay --blob image --blob flow --column label
@@ -32,14 +31,6 @@ def shuffle(a):
     return np.ascontiguousarray(a.astype("<f4").view(np.uint8).reshape(-1, 4).T).tobytes()
 
 
-def fbzc(raw: bytes, cz, chunk: int = 32 << 10, elem: int = 4) -> bytes:
-    """FBZC (forebay image lane, ExtraCodec::ShuffleZstdChunked): header, compressed sizes, frames."""
-    import struct
-    frames = [cz.compress(raw[i:i + chunk]) for i in range(0, len(raw), chunk)]
-    head = b"FBZC" + bytes([1, elem, 0, 0]) + struct.pack("<IIQ", chunk, len(frames), len(raw))
-    return head + struct.pack(f"<{len(frames)}I", *map(len, frames)) + b"".join(frames)
-
-
 def main():
     import lance
     import lance.blob
@@ -49,16 +40,20 @@ def main():
     level = int(sys.argv[sys.argv.index("--level") + 1]) if "--level" in sys.argv else 3
     cz = zs.ZstdCompressor(level)
     flow_codec = sys.argv[sys.argv.index("--flow") + 1] if "--flow" in sys.argv else "shuffle"
-    pack_flow = (lambda raw: fbzc(raw, cz)) if flow_codec == "chunked" else cz.compress
+    if flow_codec == "fbzc":
+        from forebay._forebay import encode_blob
+        pack_flow = lambda f: encode_blob(f.astype("<f4").tobytes(), "shuffle", 4, 0, 0, 32 << 10, level)
+    else:
+        pack_flow = lambda f: cz.compress(shuffle(f))
     frames = sys.argv[sys.argv.index("--frames") + 1] if "--frames" in sys.argv else "png"
-    if frames == "zing":
+    if frames == "fbzc":
         from concurrent.futures import ThreadPoolExecutor
 
-        from forebay._forebay import png_to_zing
+        from forebay._forebay import png_to_fbzc
         pool = ThreadPoolExecutor(os.cpu_count())
 
         def frame_bytes(paths):
-            return list(pool.map(lambda p: png_to_zing(open(p, "rb").read()), paths))
+            return list(pool.map(lambda p: png_to_fbzc(open(p, "rb").read(), level), paths))
     else:
         def frame_bytes(paths):
             return [open(p, "rb").read() for p in paths]
@@ -91,7 +86,7 @@ def main():
                 pa.array(range(s, s + len(ch)), pa.int64()), pa.array([r[0] for r in ch]),
                 pa.array([r[2] for r in ch], pa.int64()),
                 blob_array(frame_bytes([r[0] for r in ch])),
-                blob_array([pack_flow(shuffle(read_flo(r[1]))) if r[1] else b"" for r in ch])], schema=sch)
+                blob_array([pack_flow(read_flo(r[1])) if r[1] else b"" for r in ch])], schema=sch)
 
     lance.write_dataset(pa.RecordBatchReader.from_batches(sch, batches()), out, schema=sch, mode="overwrite")
     json.dump({"units": units, "extra_rows": extra_rows}, open(os.path.join(out, "units.json"), "w"))

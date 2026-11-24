@@ -20,8 +20,8 @@ pub enum Error {
     Unsupported(&'static str),
     #[error("png: {0}")]
     Png(String),
-    #[error("zing: {0}")]
-    Zing(String),
+    #[error("fbzc: {0}")]
+    Fbzc(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -451,125 +451,64 @@ pub fn png_decode_rgb_zune(
     Ok((w as u32, h as u32))
 }
 
-/// Container format of an image blob. `Auto` sniffs JPEG or PNG per image; Zing payloads carry no
-/// magic number, so a Zing dataset says so explicitly.
+/// Container format of an image blob. `Auto` sniffs JPEG or PNG per image; FBZC blobs (forebay's
+/// chunked codec, filter Rgb8) are stated explicitly by the dataset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Format {
     #[default]
     Auto,
-    /// A `.zing` file (Zing's CLI wrapper: an 8-byte layout header, then the Zing payload).
-    Zing,
+    /// FBZC with the Rgb8 filter (forebay_codec): exact; decodes on the GPU with nvCOMP, or here.
+    Fbzc,
 }
 
-/// Layout of a `.zing` file: (width, height, channels, bytes per channel), from its 8-byte header
-/// (docs/format.md in Zing: width | (channels - 1) << 30, height | (bytes - 1) << 30, little-endian).
-pub fn zing_layout(b: &[u8]) -> Result<zing::Layout> {
-    if b.len() < 9 {
-        return Err(Error::Zing(
-            "shorter than a .zing header and payload".into(),
-        ));
+/// (width, height) of an FBZC RGB image (from its header).
+pub fn fbzc_size(b: &[u8]) -> Result<(u32, u32)> {
+    match forebay_codec::parse(b)
+        .map_err(|e| Error::Fbzc(e.to_string()))?
+        .filter
+    {
+        forebay_codec::Filter::Rgb8 { width, height } => Ok((width, height)),
+        f => Err(Error::Fbzc(format!("not an RGB image blob (filter {f:?})"))),
     }
-    let w0 = u32::from_le_bytes(b[0..4].try_into().unwrap());
-    let w1 = u32::from_le_bytes(b[4..8].try_into().unwrap());
-    let l = zing::Layout {
-        width: w0 & 0x3fff_ffff,
-        height: w1 & 0x3fff_ffff,
-        channels: (w0 >> 30) + 1,
-        bytes_per_channel: (w1 >> 30) + 1,
-    };
-    if l.width == 0 || l.height == 0 || l.bytes_per_channel > 2 {
-        return Err(Error::Zing(format!("bad .zing header {l:?}")));
-    }
-    Ok(l)
 }
 
-/// Encode packed 8-bit RGB as a `.zing` file at zstd `level` (Zing's default 1 encodes at ~265 MB/s
-/// per thread; 19 is ~10% smaller on MPI-Sintel for ~1% slower decode and ~70x slower encode).
-pub fn zing_encode_rgb(rgb: &[u8], width: u32, height: u32, level: i32) -> Result<Vec<u8>> {
-    if width == 0 || height == 0 || width >= 1 << 30 || height >= 1 << 30 {
-        return Err(Error::Zing(format!("{width}x{height} out of range")));
-    }
-    let layout = zing::Layout {
-        width,
-        height,
-        channels: 3,
-        bytes_per_channel: 1,
-    };
-    let payload = with_zing(|z| {
-        z.set_compression_level(level)?;
-        z.compress(rgb, layout)
-    })?;
-    let mut out = Vec::with_capacity(8 + payload.len());
-    out.extend_from_slice(&(width | (2 << 30)).to_le_bytes());
-    out.extend_from_slice(&height.to_le_bytes());
-    out.extend_from_slice(&payload);
-    Ok(out)
+/// Encode packed 8-bit RGB as FBZC (Rgb8 filter, 32 KiB chunks) at zstd `level`.
+pub fn fbzc_encode_rgb(rgb: &[u8], width: u32, height: u32, level: i32) -> Result<Vec<u8>> {
+    forebay_codec::encode(
+        rgb,
+        forebay_codec::Filter::Rgb8 { width, height },
+        forebay_codec::DEFAULT_CHUNK,
+        level,
+    )
+    .map_err(|e| Error::Fbzc(e.to_string()))
 }
 
-/// Decode a `.zing` file to packed 8-bit RGB into `out` (at least width * height * 3 bytes; exact).
-/// 8-bit grey (1 channel) is expanded to RGB; other layouts are refused.
-pub fn zing_decode_rgb(b: &[u8], out: &mut [u8], scratch: &mut Vec<u8>) -> Result<(u32, u32)> {
-    let l = zing_layout(b)?;
-    let n = (l.width * l.height * 3) as usize;
+/// Decode an FBZC RGB image on the CPU into `out` (at least width * height * 3 bytes; exact).
+pub fn fbzc_decode_rgb(b: &[u8], out: &mut [u8], scratch: &mut Vec<u8>) -> Result<(u32, u32)> {
+    let (w, h) = fbzc_size(b)?;
+    let n = (w * h * 3) as usize;
     if out.len() < n {
-        return Err(Error::Zing(format!("output {} < {n} bytes", out.len())));
+        return Err(Error::Fbzc(format!("output {} < {n} bytes", out.len())));
     }
-    match (l.channels, l.bytes_per_channel) {
-        (3, 1) => with_zing(|z| z.decompress_into(&b[8..], l, &mut out[..n], l.row_bytes()))?,
-        (1, 1) => {
-            scratch.resize(l.image_bytes(), 0);
-            with_zing(|z| z.decompress_into(&b[8..], l, scratch, l.row_bytes()))?;
-            for (o, &g) in out[..n]
-                .as_chunks_mut::<3>()
-                .0
-                .iter_mut()
-                .zip(scratch.iter())
-            {
-                *o = [g, g, g];
-            }
-        }
-        _ => {
-            return Err(Error::Zing(format!(
-                "{} channels x {} bytes: forebay reads 8-bit RGB or grey",
-                l.channels, l.bytes_per_channel
-            )));
-        }
-    }
-    Ok((l.width, l.height))
+    forebay_codec::decode_into(b, &mut out[..n], scratch)
+        .map_err(|e| Error::Fbzc(e.to_string()))?;
+    Ok((w, h))
 }
 
-fn with_zing<T>(f: impl FnOnce(&mut zing::Zing) -> zing::Result<T>) -> Result<T> {
-    thread_local! {
-        static Z: std::cell::RefCell<Option<zing::Zing>> = const { std::cell::RefCell::new(None) };
-    }
-    Z.with(|z| {
-        let mut z = z.borrow_mut();
-        if z.is_none() {
-            // Serial: forebay runs one decode thread per core already, and Zing's default budget
-            // (up to 4 threads per call, encode and decode) would oversubscribe them.
-            let mut c = zing::Zing::new().map_err(|e| Error::Zing(e.to_string()))?;
-            c.set_thread_count(1)
-                .map_err(|e| Error::Zing(e.to_string()))?;
-            *z = Some(c);
-        }
-        f(z.as_mut().unwrap()).map_err(|e| Error::Zing(e.to_string()))
-    })
-}
-
-/// Whether `b` is a lossless image forebay decodes whole on the CPU (PNG, or any blob under Zing).
+/// Whether `b` is a lossless image forebay decodes whole (PNG, or any blob under Fbzc).
 pub fn is_lossless(b: &[u8], format: Format) -> bool {
-    format == Format::Zing || is_png(b)
+    format == Format::Fbzc || is_png(b)
 }
 
-/// Size of a lossless image (PNG, or `.zing` under [`Format::Zing`]).
+/// Size of a lossless image (PNG, or FBZC under [`Format::Fbzc`]).
 pub fn lossless_size(b: &[u8], format: Format) -> Result<(u32, u32)> {
     match format {
-        Format::Zing => zing_layout(b).map(|l| (l.width, l.height)),
+        Format::Fbzc => fbzc_size(b),
         Format::Auto => png_size(b),
     }
 }
 
-/// Decode a lossless image to packed 8-bit RGB (see [`png_decode_rgb`], [`zing_decode_rgb`]).
+/// Decode a lossless image to packed 8-bit RGB on the CPU.
 pub fn lossless_decode_rgb(
     b: &[u8],
     format: Format,
@@ -577,58 +516,29 @@ pub fn lossless_decode_rgb(
     scratch: &mut Vec<u8>,
 ) -> Result<(u32, u32)> {
     match format {
-        Format::Zing => zing_decode_rgb(b, out, scratch),
+        Format::Fbzc => fbzc_decode_rgb(b, out, scratch),
         Format::Auto => png_decode_rgb(b, out, scratch),
     }
 }
 
 #[cfg(test)]
-mod zing_tests {
+mod fbzc_tests {
     use super::*;
 
     #[test]
-    fn zing_file_roundtrip_exact() {
+    fn fbzc_image_roundtrip_exact() {
         let (w, h) = (37u32, 23u32);
         let rgb: Vec<u8> = (0..w * h * 3)
             .map(|i| (i.wrapping_mul(2654435761) >> 13) as u8)
             .collect();
-        for level in [1, 19] {
-            let e = zing_encode_rgb(&rgb, w, h, level).unwrap();
-            let l = zing_layout(&e).unwrap();
-            assert_eq!(
-                (l.width, l.height, l.channels, l.bytes_per_channel),
-                (w, h, 3, 1)
-            );
-            let mut out = vec![0; rgb.len()];
-            let got = lossless_decode_rgb(&e, Format::Zing, &mut out, &mut Vec::new()).unwrap();
-            assert_eq!(got, (w, h));
-            assert_eq!(out, rgb);
-            assert!(zing_decode_rgb(&e[..e.len() / 2], &mut out, &mut Vec::new()).is_err());
-        }
-    }
-
-    #[test]
-    fn zing_grey_expands_and_header_matches_the_cli() {
-        // Header per Zing's docs/format.md, built by hand: 5x2, 1 channel, 1 byte.
-        let grey: Vec<u8> = (0..10).collect();
-        let l = zing::Layout {
-            width: 5,
-            height: 2,
-            channels: 1,
-            bytes_per_channel: 1,
-        };
-        let payload = zing::Zing::new().unwrap().compress(&grey, l).unwrap();
-        let mut f = 5u32.to_le_bytes().to_vec();
-        f.extend_from_slice(&2u32.to_le_bytes());
-        f.extend_from_slice(&payload);
-        let mut out = vec![0; 30];
+        let e = fbzc_encode_rgb(&rgb, w, h, 3).unwrap();
+        assert_eq!(lossless_size(&e, Format::Fbzc).unwrap(), (w, h));
+        let mut out = vec![0; rgb.len()];
         assert_eq!(
-            zing_decode_rgb(&f, &mut out, &mut Vec::new()).unwrap(),
-            (5, 2)
+            lossless_decode_rgb(&e, Format::Fbzc, &mut out, &mut Vec::new()).unwrap(),
+            (w, h)
         );
-        assert_eq!(&out[..6], &[0, 0, 0, 1, 1, 1]);
-        // Our encoder writes the same header layout (3 channels -> (3 - 1) << 30).
-        let e = zing_encode_rgb(&[9; 30], 5, 2, 1).unwrap();
-        assert_eq!(&e[..8], &[5, 0, 0, 0x80, 2, 0, 0, 0]);
+        assert_eq!(out, rgb);
+        assert!(fbzc_decode_rgb(&e[..e.len() / 2], &mut out, &mut Vec::new()).is_err());
     }
 }

@@ -13,6 +13,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use cudarc::driver::DevicePtr;
 use cudarc::driver::{
     CudaContext, CudaEvent, CudaFunction, CudaSlice, CudaStream, LaunchConfig, PushKernelArg,
 };
@@ -157,9 +158,11 @@ pub struct ImageConfig {
     /// Clips of consecutive images (video frames stored as JPEGs, in order): batches of `batch`
     /// clips x `frames` images, each clip cropped around its unit's box (only the box is decoded).
     pub clips: Option<ImageClips>,
-    /// Container format of the image blobs (Auto: JPEG or PNG per image; Zing: `.zing` files).
+    /// Container format of the image blobs (Auto: JPEG or PNG per image; Fbzc: FBZC RGB blobs).
     pub format: forebay_image::Format,
-    /// libnvcomp to load for GPU-decompressed extras (None: the loader's search path).
+    /// Decompress FBZC frames and extras on the GPU with nvCOMP (else on the CPU).
+    pub gpu_decompress: bool,
+    /// libnvcomp to load for GPU decompression (None: the loader's search path).
     pub nvcomp_lib: Option<PathBuf>,
     /// Data-parallel slice of every global step this lane reads.
     pub rank: crate::Rank,
@@ -195,6 +198,7 @@ impl ImageConfig {
             start_position: None,
             clips: None,
             format: forebay_image::Format::Auto,
+            gpu_decompress: false,
             nvcomp_lib: None,
             rank: crate::Rank::default(),
             shuffle: Shuffle::GLOBAL,
@@ -247,46 +251,23 @@ pub enum ExtraCodec {
     ShuffleZstd {
         elem: usize,
     },
-    /// The shuffled bytes as independent zstd frames of `chunk` uncompressed bytes (format FBZC,
-    /// see [`parse_fbzc`]), decompressed on the GPU with nvCOMP: the decode threads only copy the
-    /// compressed chunks into staging, PCIe carries compressed bytes, and a kernel un-shuffles.
-    ShuffleZstdChunked {
-        elem: usize,
-    },
-}
-
-/// FBZC: b"FBZC", version u8 (1), elem u8, 2 reserved bytes, chunk u32 (uncompressed bytes per
-/// chunk; the last may be shorter), chunks u32, total u64 (uncompressed bytes), then `chunks` u32
-/// compressed sizes, then the zstd frames back to back. Returns (elem, chunk, total, frame ranges).
-pub fn parse_fbzc(b: &[u8]) -> Option<(usize, usize, usize, Vec<std::ops::Range<usize>>)> {
-    if b.len() < 24 || &b[..4] != b"FBZC" || b[4] != 1 {
-        return None;
-    }
-    let elem = b[5] as usize;
-    let chunk = u32::from_le_bytes(b[8..12].try_into().ok()?) as usize;
-    let n = u32::from_le_bytes(b[12..16].try_into().ok()?) as usize;
-    let total = u64::from_le_bytes(b[16..24].try_into().ok()?) as usize;
-    let mut at = 24 + 4 * n;
-    if chunk == 0 || b.len() < at || n != total.div_ceil(chunk) {
-        return None;
-    }
-    let mut frames = Vec::with_capacity(n);
-    for i in 0..n {
-        let len = u32::from_le_bytes(b[24 + 4 * i..28 + 4 * i].try_into().ok()?) as usize;
-        if at + len > b.len() {
-            return None;
-        }
-        frames.push(at..at + len);
-        at += len;
-    }
-    Some((elem, chunk, total, frames))
+    /// An FBZC blob (forebay_codec: filter + independent zstd chunks). With GPU decompression the
+    /// decode threads only copy its compressed chunks into staging (PCIe carries compressed bytes)
+    /// and nvCOMP + a filter kernel decode it on the GPU; otherwise it decodes on the CPU.
+    Fbzc,
 }
 
 /// Decode an extra blob into `out` (exactly `out.len()` bytes).
 fn decode_extra(codec: ExtraCodec, src: &[u8], out: &mut [u8]) -> Option<()> {
     match codec {
         ExtraCodec::Raw => (src.len() == out.len()).then(|| out.copy_from_slice(src)),
-        ExtraCodec::ShuffleZstdChunked { .. } => None, // GPU path (stage_chunks)
+        ExtraCodec::Fbzc => {
+            thread_local! {
+                static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+            }
+            SCRATCH.with(|sc| forebay_codec::decode_into(src, out, &mut sc.borrow_mut()).ok())?;
+            Some(())
+        }
         ExtraCodec::ShuffleZstd { elem } => {
             thread_local! {
                 static Z: std::cell::RefCell<(Option<zstd::bulk::Decompressor<'static>>, Vec<u8>)> =
@@ -334,7 +315,7 @@ fn decode_extra(codec: ExtraCodec, src: &[u8], out: &mut [u8]) -> Option<()> {
 pub struct ImageStats {
     pub images: std::sync::atomic::AtomicU64,
     pub png: std::sync::atomic::AtomicU64,
-    pub zing: std::sync::atomic::AtomicU64,
+    pub fbzc: std::sync::atomic::AtomicU64,
     pub jpeg: std::sync::atomic::AtomicU64,
     pub bytes: std::sync::atomic::AtomicU64,
     pub decode_ns: std::sync::atomic::AtomicU64,
@@ -380,32 +361,51 @@ struct Batch {
     rows: Vec<u64>,
     /// Slots whose decode failed (CPU resize: their bytes are copied from another slot).
     failed: Mutex<Vec<bool>>,
-    /// Chunked extras (GPU decompression): per clip, (chunk bytes, [(staging offset, length)]).
-    extra_chunks: Mutex<Vec<Option<ChunkedExtra>>>,
+    /// FBZC blobs staged for GPU decompression: frames per slot, extras per clip.
+    gpu_frames: Mutex<Vec<Option<Staged>>>,
+    gpu_extras: Mutex<Vec<Option<Staged>>>,
     /// The batch's share of the read byte budget (clips), returned when its last decode finishes.
     budget: Mutex<Option<tokio::sync::OwnedSemaphorePermit>>,
 }
 
-type ChunkedExtra = (usize, Vec<(usize, u32)>);
+/// What decode_gpu produced for a batch: whether frames are in the device region, and the extras'
+/// rows there (region offset, row stride, which clips decoded, their filter).
+#[derive(Default)]
+struct GpuOut {
+    frames: bool,
+    extras: Option<(usize, usize, Vec<bool>, forebay_codec::Filter)>,
+}
 
-struct GpuExtra {
+/// An FBZC blob staged for GPU decompression: its header and where each compressed chunk sits in
+/// the batch's staging region.
+#[derive(Clone)]
+struct Staged {
+    header: forebay_codec::Header,
+    chunks: Vec<(usize, u32)>,
+}
+
+/// GPU decompression state of a lane: nvCOMP, its batched decompressor (sized at first use), the
+/// filter kernels and the device-only region blobs decompress into.
+struct GpuDecode {
     nvcomp: Arc<forebay_cuda::nvcomp::Nvcomp>,
     zstd: Option<forebay_cuda::nvcomp::ZstdBatch>,
     unshuffle: CudaFunction,
-    scratch: CudaSlice<u8>,
+    unfilter: CudaFunction,
+    /// Decompressed blobs; the first REGION_PAD bytes stay zero (failed frames sample them).
+    region: CudaSlice<u8>,
+    images: CudaSlice<forebay_cuda::kernels::Rgb8Image>,
 }
+
+const REGION_PAD: usize = 256;
 
 /// Alignment of chunks copied into staging for nvCOMP (its input alignment is at most this).
 const CHUNK_ALIGN: usize = 16;
 
-/// Copy an FBZC blob's compressed chunks into the batch's staging (each CHUNK_ALIGN-aligned);
-/// None if the blob is not FBZC for `bytes` decoded bytes of `elem`-byte elements, or no room.
-fn stage_chunks(b: &Batch, blob: &[u8], bytes: usize, elem: usize) -> Option<ChunkedExtra> {
-    let (e, chunk, total, frames) = parse_fbzc(blob)?;
-    if e != elem || total != bytes {
-        return None;
-    }
-    let need: usize = frames
+/// Copy an FBZC blob's compressed chunks into the batch's staging (each CHUNK_ALIGN-aligned).
+fn stage_blob(b: &Batch, blob: &[u8]) -> Option<Staged> {
+    let header = forebay_codec::parse(blob).ok()?;
+    let need: usize = header
+        .frames
         .iter()
         .map(|r| r.len().div_ceil(CHUNK_ALIGN) * CHUNK_ALIGN)
         .sum();
@@ -414,9 +414,9 @@ fn stage_chunks(b: &Batch, blob: &[u8], bytes: usize, elem: usize) -> Option<Chu
         return None;
     }
     let mut at = start.div_ceil(CHUNK_ALIGN) * CHUNK_ALIGN;
-    let mut list = Vec::with_capacity(frames.len());
-    for r in frames {
-        // SAFETY: [start, start + need + CHUNK_ALIGN) was reserved for this clip alone and lies
+    let mut chunks = Vec::with_capacity(header.frames.len());
+    for r in &header.frames {
+        // SAFETY: [start, start + need + CHUNK_ALIGN) was reserved for this blob alone and lies
         // inside the staging region; `at` stays inside it (aligned up from start, sizes rounded up).
         unsafe {
             std::ptr::copy_nonoverlapping(
@@ -425,10 +425,32 @@ fn stage_chunks(b: &Batch, blob: &[u8], bytes: usize, elem: usize) -> Option<Chu
                 r.len(),
             )
         };
-        list.push((at, r.len() as u32));
+        chunks.push((at, r.len() as u32));
         at += r.len().div_ceil(CHUNK_ALIGN) * CHUNK_ALIGN;
     }
-    Some((chunk, list))
+    Some(Staged { header, chunks })
+}
+
+/// A frame for GPU decompression: stage its chunks and compute its crop as decode_png would (the
+/// staging offset is set once the batch's blobs are laid out in the device region).
+fn stage_frame(
+    b: &Batch,
+    slot: usize,
+    blob: &[u8],
+    position: u64,
+    fixed: Option<[f32; 4]>,
+    aug: Aug,
+) -> Option<CropDesc> {
+    let st = stage_blob(b, blob)?;
+    let forebay_codec::Filter::Rgb8 {
+        width: w,
+        height: h,
+    } = st.header.filter
+    else {
+        return None;
+    };
+    b.gpu_frames.lock().unwrap()[slot] = Some(st);
+    Some(lossless_desc(w, h, 0, position, fixed, aug))
 }
 
 /// A clip's crop rectangle [x, y, w, h]: the box jittered (size x (1 +/- s), centre +/- t x size)
@@ -481,6 +503,8 @@ struct Aug {
     seed: u64,
     cpu_resize: bool,
     format: forebay_image::Format,
+    /// FBZC blobs decompress on the GPU (nvCOMP).
+    gpu: bool,
 }
 
 /// splitmix64 stream keyed by (seed, position): the item's augmentation draws.
@@ -568,7 +592,7 @@ fn decode_one(
     })
 }
 
-/// PNG or Zing (lossless sources such as optical-flow frames): decoded whole into the staging region; the
+/// PNG or FBZC (lossless sources such as optical-flow frames): decoded whole into the staging region; the
 /// crop (a given box or a random resized crop) is applied by the GPU kernel (which samples the edge
 /// for boxes past the image). No region decode or DCT scaling exists for PNG.
 fn decode_png(
@@ -598,6 +622,19 @@ fn decode_png(
     SCRATCH
         .with(|s| forebay_image::lossless_decode_rgb(png, aug.format, out, &mut s.borrow_mut()))
         .ok()?;
+    Some(lossless_desc(w, h, off as u64, position, fixed, aug))
+}
+
+/// The crop of a whole decoded lossless image (w x h at staging `offset`): the given box, or a random
+/// resized crop (+ flip) from the item's draws.
+fn lossless_desc(
+    w: u32,
+    h: u32,
+    offset: u64,
+    position: u64,
+    fixed: Option<[f32; 4]>,
+    aug: Aug,
+) -> CropDesc {
     let mut rng = Rng::new(aug.seed, position);
     let (r, flip) = match fixed {
         Some(r) => (r, false),
@@ -609,8 +646,8 @@ fn decode_png(
             )
         }
     };
-    Some(CropDesc {
-        offset: off as u64,
+    CropDesc {
+        offset,
         width: w as i32,
         height: h as i32,
         x: r[0],
@@ -618,7 +655,7 @@ fn decode_png(
         w: r[2],
         h: r[3],
         flip: flip as i32,
-    })
+    }
 }
 
 /// CPU resize: decoded crop -> resized, flipped, planar uint8 [3, H, W] at the item's slot.
@@ -706,8 +743,8 @@ fn decode_worker(
         if let Some(j) = &job.jpeg {
             stats.images.fetch_add(1, Relaxed);
             stats.bytes.fetch_add(j.len() as u64, Relaxed);
-            if aug.format == forebay_image::Format::Zing {
-                stats.zing.fetch_add(1, Relaxed);
+            if aug.format == forebay_image::Format::Fbzc {
+                stats.fbzc.fetch_add(1, Relaxed);
             } else if forebay_image::is_png(j) {
                 stats.png.fetch_add(1, Relaxed);
             } else {
@@ -718,10 +755,12 @@ fn decode_worker(
             stats.extra_bytes.fetch_add(buf.len() as u64, Relaxed);
         }
         if let (Some((clip, buf)), Some(x)) = (&job.extra, &extra)
-            && let ExtraCodec::ShuffleZstdChunked { elem } = x.codec
+            && x.codec == ExtraCodec::Fbzc
+            && aug.gpu
         {
             let _s = crate::trace::span(c"image.extra.stage").arg("bytes", buf.len() as u64);
-            b.extra_chunks.lock().unwrap()[*clip] = stage_chunks(b, buf, x.bytes, elem);
+            b.gpu_extras.lock().unwrap()[*clip] =
+                stage_blob(b, buf).filter(|st| st.header.total == x.bytes);
         } else if let (Some((clip, buf)), Some(x)) = (&job.extra, &extra) {
             let off = b.used.fetch_add(x.bytes, Relaxed);
             if off + x.bytes <= b.staging.len() {
@@ -754,14 +793,17 @@ fn decode_worker(
             }
         } else {
             let d = job.jpeg.as_ref().and_then(|j| {
-                let name = if aug.format == forebay_image::Format::Zing {
-                    c"image.decode.zing"
+                let name = if aug.format == forebay_image::Format::Fbzc {
+                    c"image.decode.fbzc"
                 } else if forebay_image::is_png(j) {
                     c"image.decode.png"
                 } else {
                     c"image.decode.jpeg"
                 };
                 let _s = crate::trace::span(name).arg("bytes", j.len() as u64);
+                if aug.gpu && aug.format == forebay_image::Format::Fbzc {
+                    return stage_frame(b, job.slot, j, job.position, job.crop, aug);
+                }
                 decode_one(&mut dec, b, j, job.position, job.crop, aug)
             });
             match d {
@@ -806,9 +848,8 @@ pub struct ImageLane {
     slots: usize,
     /// Device buffers for clip extras ([B, bytes]).
     extra_pool: Option<BufferPool>,
-    /// Chunked extras: nvCOMP, its batched decompressor (created at the first batch), the un-shuffle
-    /// kernel and the [B, bytes] scratch the chunks decompress into.
-    gpu_extra: Option<GpuExtra>,
+    /// GPU decompression of FBZC frames and extras (cfg.gpu_decompress).
+    gpu: Option<GpuDecode>,
     stats: Arc<ImageStats>,
     rt: tokio::runtime::Runtime,
     io: tokio::task::JoinHandle<()>,
@@ -1024,6 +1065,7 @@ impl ImageLane {
             seed: cfg.seed,
             cpu_resize: cpu,
             format: cfg.format,
+            gpu: cfg.gpu_decompress,
         };
         let stats = Arc::new(ImageStats::default());
         for _ in 0..cfg.threads.max(1) {
@@ -1159,7 +1201,8 @@ impl ImageLane {
                     let b = Arc::new(Batch {
                         crops: crops.clone(),
                         extra_offs: Mutex::new(vec![None; k / t as usize]),
-                        extra_chunks: Mutex::new(vec![None; k / t as usize]),
+                        gpu_frames: Mutex::new(vec![None; k]),
+                        gpu_extras: Mutex::new(vec![None; k / t as usize]),
                         step: s,
                         skipped: 0,
                         end_position: (s + 1) * batch as u64,
@@ -1275,7 +1318,8 @@ impl ImageLane {
                     let b = Arc::new(Batch {
                         crops: vec![[f32::NAN; 4]; batch],
                         extra_offs: Mutex::new(Vec::new()),
-                        extra_chunks: Mutex::new(Vec::new()),
+                        gpu_frames: Mutex::new(vec![None; batch]),
+                        gpu_extras: Mutex::new(Vec::new()),
                         step: s,
                         skipped: skipped_here,
                         end_position,
@@ -1313,18 +1357,21 @@ impl ImageLane {
             .as_ref()
             .and_then(|c| c.extra.as_ref())
             .map(|x| BufferPool::new(ctx.clone(), x.bytes * cfg.batch, cfg.max_batches_out));
-        let gpu_extra = match cfg.clips.as_ref().and_then(|c| c.extra.as_ref()) {
-            Some(x) if matches!(x.codec, ExtraCodec::ShuffleZstdChunked { .. }) => Some(GpuExtra {
+        let gpu = if cfg.gpu_decompress {
+            Some(GpuDecode {
                 nvcomp: forebay_cuda::nvcomp::Nvcomp::load(cfg.nvcomp_lib.as_deref())
                     .map_err(Error::Other)?,
                 zstd: None,
                 unshuffle: forebay_cuda::kernels::unshuffle(&ctx)?,
-                scratch: stream.alloc_zeros::<u8>(x.bytes * cfg.batch)?,
-            }),
-            _ => None,
+                unfilter: forebay_cuda::kernels::unfilter_rgb8(&ctx)?,
+                region: stream.alloc_zeros::<u8>(REGION_PAD)?,
+                images: stream.alloc_zeros::<forebay_cuda::kernels::Rgb8Image>(1)?,
+            })
+        } else {
+            None
         };
         Ok(ImageLane {
-            gpu_extra,
+            gpu,
             fatal,
             dispatched,
             stats,
@@ -1355,7 +1402,7 @@ impl ImageLane {
         vec![
             ("images", s.images.load(Relaxed)),
             ("png", s.png.load(Relaxed)),
-            ("zing", s.zing.load(Relaxed)),
+            ("fbzc", s.fbzc.load(Relaxed)),
             ("jpeg", s.jpeg.load(Relaxed)),
             ("bytes", s.bytes.load(Relaxed)),
             ("extra_bytes", s.extra_bytes.load(Relaxed)),
@@ -1379,6 +1426,114 @@ impl ImageLane {
 
     pub fn scheduler(&self) -> &Scheduler {
         &self.sched
+    }
+
+    /// Decompress the batch's staged FBZC blobs on the GPU into the device region (one nvCOMP call
+    /// for every chunk), undo the Rgb8 filter of frames in place and point their crops there.
+    fn decode_gpu(&mut self, b: &Batch) -> Result<GpuOut> {
+        let mut out = GpuOut::default();
+        let Some(g) = self.gpu.as_mut() else {
+            return Ok(out);
+        };
+        let frames = b.gpu_frames.lock().unwrap().clone();
+        let extras = b.gpu_extras.lock().unwrap().clone();
+        if frames.iter().all(Option::is_none) && extras.iter().all(Option::is_none) {
+            return Ok(out);
+        }
+        let _s = crate::trace::span(c"image.gpu_decode").arg("step", b.step);
+        let align = |n: usize| n.div_ceil(REGION_PAD) * REGION_PAD;
+        // Region layout: [zero pad][extras: one row per clip][frames].
+        let mut at = REGION_PAD;
+        let mut blobs: Vec<(usize, &Staged)> = Vec::new();
+        if let Some(st) = extras.iter().flatten().next() {
+            let stride = align(st.header.total);
+            out.extras = Some((
+                at,
+                stride,
+                extras.iter().map(Option::is_some).collect(),
+                st.header.filter,
+            ));
+            for (c, e) in extras.iter().enumerate() {
+                if let Some(e) = e {
+                    blobs.push((at + c * stride, e));
+                }
+            }
+            at += stride * extras.len();
+        }
+        let mut images = Vec::new();
+        {
+            let mut descs = b.descs.lock().unwrap();
+            for (slot, f) in frames.iter().enumerate() {
+                if let Some(f) = f
+                    && let forebay_codec::Filter::Rgb8 { width, height } = f.header.filter
+                {
+                    blobs.push((at, f));
+                    images.push(forebay_cuda::kernels::Rgb8Image {
+                        offset: at as u64,
+                        width: width as i32,
+                        height: height as i32,
+                    });
+                    descs[slot].offset = at as u64;
+                    at += align(f.header.total);
+                }
+            }
+        }
+        out.frames = frames.iter().any(Option::is_some);
+        if g.region.len() < at {
+            g.region = self.stream.alloc_zeros::<u8>(at + at / 4)?;
+        }
+        let src = self.dstage.device_ptr(&self.stream).0;
+        let dst = g.region.device_ptr(&self.stream).0;
+        let mut table = Vec::new();
+        let mut max_chunk = 1;
+        for (ro, st) in &blobs {
+            max_chunk = max_chunk.max(st.header.chunk);
+            for (i, (off, len)) in st.chunks.iter().enumerate() {
+                table.push((
+                    src + *off as u64,
+                    *len as usize,
+                    dst + (*ro + i * st.header.chunk) as u64,
+                    st.header.chunk_len(i),
+                ));
+            }
+        }
+        if g.zstd.as_ref().is_none_or(|z| z.max_chunks() < table.len()) {
+            g.zstd = Some(
+                forebay_cuda::nvcomp::ZstdBatch::new(
+                    g.nvcomp.clone(),
+                    self.ctx.clone(),
+                    &self.stream,
+                    table.len() + table.len() / 4,
+                    max_chunk,
+                )
+                .map_err(Error::Other)?,
+            );
+        }
+        g.zstd
+            .as_mut()
+            .unwrap()
+            .decompress(&self.stream, &table)
+            .map_err(Error::Other)?;
+        if !images.is_empty() {
+            if g.images.len() < images.len() {
+                g.images = self
+                    .stream
+                    .alloc_zeros::<forebay_cuda::kernels::Rgb8Image>(images.len())?;
+            }
+            self.stream.memcpy_htod(&images, &mut g.images)?;
+            let maxw = images.iter().map(|m| m.width).max().unwrap_or(1) as u32;
+            let lc = LaunchConfig {
+                grid_dim: (maxw.div_ceil(128), images.len() as u32, 1),
+                block_dim: (128, 1, 1),
+                shared_mem_bytes: 0,
+            };
+            let mut lb = self.stream.launch_builder(&g.unfilter);
+            lb.arg(&dst).arg(&g.images);
+            // SAFETY: unfilter_rgb8(base, images): each descriptor's w x h x 3 bytes lie inside the
+            // region (laid out above); grid y = images.
+            unsafe { lb.launch(lc) }?;
+        }
+        Ok(out)
     }
 
     /// Printed once when next_batch has waited 30 s: where the pipeline stands.
@@ -1470,6 +1625,13 @@ impl ImageLane {
             return self.finish(b, out, h, w);
         }
         let used = b.used.load(Relaxed).min(b.staging.len());
+        // SAFETY: `used` bytes of the staging region are initialised (decoded crops, staged chunks,
+        // the zero pixel) and the region stays alive (Arc in `inflight`) until the event completes.
+        let host = unsafe { std::slice::from_raw_parts(b.staging.as_ptr(), used) };
+        self.stream
+            .memcpy_htod(host, &mut self.dstage.slice_mut(0..used))?;
+        // FBZC blobs staged compressed: decompress on the GPU (sets the frames' crop offsets).
+        let gpu_out = self.decode_gpu(&b)?;
         let mut descs = b.descs.lock().unwrap().clone();
         // Failed items (read or decode): reuse another item's decoded crop (next good slot).
         let failed: Vec<bool> = descs
@@ -1483,11 +1645,6 @@ impl ImageLane {
                 descs[s] = descs[src];
             }
         }
-        // SAFETY: `used` bytes of the staging region are initialised (decoded crops + zero pixel) and
-        // the region stays alive (Arc in `inflight`) until the event below completes.
-        let host = unsafe { std::slice::from_raw_parts(b.staging.as_ptr(), used) };
-        self.stream
-            .memcpy_htod(host, &mut self.dstage.slice_mut(0..used))?;
         self.stream.memcpy_htod(&descs, &mut self.ddescs)?;
         let lc = LaunchConfig {
             grid_dim: (
@@ -1498,8 +1655,13 @@ impl ImageLane {
             block_dim: (32, 8, 1),
             shared_mem_bytes: 0,
         };
+        // Frames decompressed on the GPU live in the device region, the rest in staging.
+        let src_base: u64 = match (&gpu_out.frames, &self.gpu) {
+            (true, Some(g)) => g.region.device_ptr(&self.stream).0,
+            _ => self.dstage.device_ptr(&self.stream).0,
+        };
         let mut lb = self.stream.launch_builder(&self.kernel);
-        lb.arg(&self.dstage)
+        lb.arg(&src_base)
             .arg(&self.ddescs)
             .arg(&mut out)
             .arg(&w)
@@ -1511,74 +1673,49 @@ impl ImageLane {
             &self.extra_pool,
             self.cfg.clips.as_ref().and_then(|c| c.extra.as_ref()),
         ) {
-            (Some(pool), Some(x)) if matches!(x.codec, ExtraCodec::ShuffleZstdChunked { .. }) => {
-                let ExtraCodec::ShuffleZstdChunked { elem } = x.codec else {
-                    unreachable!()
-                };
-                let mut dst = pool.get(&self.stream)?;
-                let g = self
-                    .gpu_extra
-                    .as_mut()
-                    .expect("chunked extras set up a GPU decoder");
-                let chunks = b.extra_chunks.lock().unwrap().clone();
-                let _s = crate::trace::span(c"image.extra.gpu").arg("step", b.step);
-                let (src, _g0) = cudarc::driver::DevicePtr::device_ptr(&self.dstage, &self.stream);
-                let (scr, _g1) = cudarc::driver::DevicePtr::device_ptr(&g.scratch, &self.stream);
-                let mut table = Vec::new();
-                let mut max_chunk = 0;
-                for (c, ch) in chunks.iter().enumerate() {
-                    if let Some((chunk, list)) = ch {
-                        max_chunk = max_chunk.max(*chunk);
-                        for (i, (off, len)) in list.iter().enumerate() {
-                            let o = (c * x.bytes + i * chunk) as u64;
-                            let cap = (*chunk).min(x.bytes - i * chunk);
-                            table.push((src + *off as u64, *len as usize, scr + o, cap));
+            (Some(pool), Some(x)) if gpu_out.extras.is_some() => {
+                let (base, stride, rows, filter) = gpu_out.extras.unwrap();
+                let dst = pool.get(&self.stream)?;
+                let g = self.gpu.as_ref().expect("GPU extras imply GPU decode");
+                let region = g.region.device_ptr(&self.stream).0 + base as u64;
+                let dptr = dst.device_ptr(&self.stream).0;
+                match filter {
+                    forebay_codec::Filter::Shuffle { elem } => {
+                        let n = (x.bytes / elem) as u64;
+                        let lc = LaunchConfig {
+                            grid_dim: ((n as u32).div_ceil(256), rows.len() as u32, 1),
+                            block_dim: (256, 1, 1),
+                            shared_mem_bytes: 0,
+                        };
+                        let (e, ist, ost) = (elem as i32, stride as u64, x.bytes as u64);
+                        let mut lb = self.stream.launch_builder(&g.unshuffle);
+                        lb.arg(&region)
+                            .arg(&dptr)
+                            .arg(&n)
+                            .arg(&e)
+                            .arg(&ist)
+                            .arg(&ost);
+                        // SAFETY: unshuffle(in, out, n, elem, in_stride, out_stride): rows x stride
+                        // bytes of decompressed region in, rows x bytes of the [B, bytes] buffer out.
+                        unsafe { lb.launch(lc) }?;
+                    }
+                    _ => {
+                        for c in 0..rows.len() {
+                            // SAFETY: row c of the region (x.bytes decompressed) -> row c of dst.
+                            unsafe {
+                                cudarc::driver::sys::cuMemcpyDtoDAsync_v2(
+                                    dptr + (c * x.bytes) as u64,
+                                    region + (c * stride) as u64,
+                                    x.bytes,
+                                    self.stream.cu_stream(),
+                                )
+                            };
                         }
                     }
                 }
-                if g.zstd.as_ref().is_none_or(|z| z.max_chunks() < table.len()) {
-                    let per = chunks
-                        .iter()
-                        .flatten()
-                        .map(|(_, l)| l.len())
-                        .max()
-                        .unwrap_or(1);
-                    g.zstd = Some(
-                        forebay_cuda::nvcomp::ZstdBatch::new(
-                            g.nvcomp.clone(),
-                            self.ctx.clone(),
-                            &self.stream,
-                            per * chunks.len(),
-                            max_chunk.max(1),
-                        )
-                        .map_err(Error::Other)?,
-                    );
-                }
-                g.zstd
-                    .as_mut()
-                    .unwrap()
-                    .decompress(&self.stream, &table)
-                    .map_err(Error::Other)?;
-                drop((_g0, _g1));
-                // Un-shuffle every row (rows whose extra failed are zeroed below).
-                let n = (x.bytes / elem) as u64;
-                let lc = LaunchConfig {
-                    grid_dim: ((n as u32).div_ceil(256), chunks.len() as u32, 1),
-                    block_dim: (256, 1, 1),
-                    shared_mem_bytes: 0,
-                };
-                let e = elem as i32;
-                let mut lb = self.stream.launch_builder(&g.unshuffle);
-                lb.arg(&g.scratch).arg(&mut dst).arg(&n).arg(&e);
-                // SAFETY: unshuffle(in, out, n, elem): both buffers hold rows x n x elem bytes.
-                unsafe { lb.launch(lc) }?;
-                let dptr = {
-                    let (p, _s) = cudarc::driver::DevicePtr::device_ptr(&dst, &self.stream);
-                    p
-                };
-                for (c, ch) in chunks.iter().enumerate() {
-                    if ch.is_none() {
-                        // SAFETY: row c of the [B, bytes] output, after the un-shuffle on the stream.
+                for (c, ok) in rows.iter().enumerate() {
+                    if !ok {
+                        // SAFETY: row c of the [B, bytes] output, after its writes on the stream.
                         unsafe {
                             cudarc::driver::sys::cuMemsetD8Async(
                                 dptr + (c * x.bytes) as u64,
@@ -1589,7 +1726,7 @@ impl ImageLane {
                         };
                     }
                 }
-                Some((dst, pool.clone(), chunks.len(), x.bytes))
+                Some((dst, pool.clone(), rows.len(), x.bytes))
             }
             (Some(pool), Some(x)) => {
                 let dst = pool.get(&self.stream)?;
@@ -1707,50 +1844,5 @@ mod extra_tests {
             assert_eq!(out, raw, "elem {elem}");
             assert!(decode_extra(ExtraCodec::ShuffleZstd { elem }, &z, &mut out[..elem]).is_none());
         }
-    }
-}
-
-#[cfg(test)]
-mod fbzc_tests {
-    use super::parse_fbzc;
-
-    fn fbzc(raw: &[u8], chunk: usize, elem: u8) -> Vec<u8> {
-        let frames: Vec<Vec<u8>> = raw
-            .chunks(chunk)
-            .map(|c| zstd::bulk::compress(c, 3).unwrap())
-            .collect();
-        let mut b = b"FBZC".to_vec();
-        b.extend_from_slice(&[1, elem, 0, 0]);
-        b.extend_from_slice(&(chunk as u32).to_le_bytes());
-        b.extend_from_slice(&(frames.len() as u32).to_le_bytes());
-        b.extend_from_slice(&(raw.len() as u64).to_le_bytes());
-        for f in &frames {
-            b.extend_from_slice(&(f.len() as u32).to_le_bytes());
-        }
-        for f in &frames {
-            b.extend_from_slice(f);
-        }
-        b
-    }
-
-    #[test]
-    fn parses_and_frames_decode_back() {
-        let raw: Vec<u8> = (0..100_003u32).map(|i| (i * 7 / 13) as u8).collect();
-        let b = fbzc(&raw, 32 << 10, 4);
-        let (elem, chunk, total, frames) = parse_fbzc(&b).unwrap();
-        assert_eq!(
-            (elem, chunk, total, frames.len()),
-            (4, 32 << 10, raw.len(), 4)
-        );
-        let back: Vec<u8> = frames
-            .iter()
-            .flat_map(|r| zstd::bulk::decompress(&b[r.clone()], chunk).unwrap())
-            .collect();
-        assert_eq!(back, raw);
-        assert!(parse_fbzc(&b[..b.len() - 1]).is_none(), "truncated");
-        let mut bad = b.clone();
-        bad[12] = 9; // chunk count disagrees with total / chunk
-        assert!(parse_fbzc(&bad).is_none());
-        assert!(parse_fbzc(b"FBZX").is_none());
     }
 }

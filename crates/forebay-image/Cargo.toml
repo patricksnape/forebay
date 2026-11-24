@@ -1,6 +1,6 @@
 [package]
 name = "forebay-image"
-description = "Crop-aware JPEG decoding (libjpeg-turbo) and lossless PNG / Zing frames for training loaders"
+description = "Crop-aware JPEG decoding (libjpeg-turbo) and lossless PNG / FBZC frames for training loaders"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,8 +12,7 @@ turbojpeg-sys = { version = "1", default-features = false, features = ["pkg-conf
 thiserror = "2"
 zune-png = "0.5"
 zune-core = "0.5"
-# Zing lossless frames (submodule third_party/zing, the fork with our pending upstream changes).
-zing-codec = { path = "../../third_party/zing/bindings/rust", features = ["x86-64-v3"] }
+forebay-codec = { path = "../forebay-codec" }
 
 [build-dependencies]
 cc = "1"

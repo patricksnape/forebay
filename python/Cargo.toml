@@ -23,9 +23,10 @@ forebay-cuda = { path = "../crates/forebay-cuda", optional = true }
 forebay-engine = { path = "../crates/forebay-engine", optional = true }
 forebay-plan = { path = "../crates/forebay-plan" }
 forebay-image = { path = "../crates/forebay-image", optional = true }
+forebay-codec = { path = "../crates/forebay-codec", optional = true }
 cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "dynamic-loading", "cuda-version-from-build-system"], optional = true }
 
 [features]
 default = []
 # NVDEC decode + DLPack export. Needs the CUDA toolkit at build time (cudarc version detection).
-cuda = ["dep:forebay-cuda", "dep:cudarc", "dep:forebay-engine", "dep:forebay-image"]
+cuda = ["dep:forebay-cuda", "dep:cudarc", "dep:forebay-engine", "dep:forebay-image", "dep:forebay-codec"]

@@ -150,7 +150,7 @@ impl ImageLane {
         scale=(0.08, 1.0), ratio=(0.75, 4.0 / 3.0), flip=true, dct_scaling=true, threads=6,
         lookahead=4, device=0, max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
         kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
-        clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", nvcomp_lib=None))]
+        clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -183,6 +183,7 @@ impl ImageLane {
         staging_mb: usize,
         clip_extra_rows: Option<Vec<u64>>,
         format: &str,
+        gpu_decompress: bool,
         nvcomp_lib: Option<std::path::PathBuf>,
     ) -> PyResult<Self> {
         let src = match (kind, source.strip_prefix("s3://")) {
@@ -217,10 +218,10 @@ impl ImageLane {
                 codec: match codec.as_str() {
                     "raw" => ExtraCodec::Raw,
                     "shuffle-zstd" => ExtraCodec::ShuffleZstd { elem: elem.max(1) },
-                    "shuffle-zstd-chunked" => ExtraCodec::ShuffleZstdChunked { elem: elem.max(1) },
+                    "fbzc" => ExtraCodec::Fbzc,
                     o => {
                         return Err(PyValueError::new_err(format!(
-                            "extra codec {o}: raw, shuffle-zstd or shuffle-zstd-chunked"
+                            "extra codec {o}: raw, shuffle-zstd or fbzc"
                         )));
                     }
                 },
@@ -235,6 +236,7 @@ impl ImageLane {
         });
         cfg.staging_bytes = staging_mb << 20;
         cfg.format = image_format(format)?;
+        cfg.gpu_decompress = gpu_decompress;
         cfg.nvcomp_lib = nvcomp_lib;
         cfg.rank = Rank {
             size: dp_size.max(1),
@@ -699,34 +701,63 @@ fn build_pack(py: Python<'_>, root: &str, out: &str, shuffle_seed: Option<u64>) 
 fn image_format(f: &str) -> PyResult<forebay_image::Format> {
     match f {
         "auto" => Ok(forebay_image::Format::Auto),
-        "zing" => Ok(forebay_image::Format::Zing),
+        "fbzc" => Ok(forebay_image::Format::Fbzc),
         _ => Err(PyValueError::new_err(
-            "format: 'auto' (JPEG / PNG) or 'zing'",
+            "format: 'auto' (JPEG / PNG) or 'fbzc'",
         )),
     }
 }
 
-/// Encode packed 8-bit RGB (`width * height * 3` bytes, row-major) as a `.zing` file (Zing's CLI
-/// layout header + payload): exact; decodes ~2x faster than PNG.
-#[pyfunction]
-#[pyo3(signature = (rgb, width, height, level=1))]
-fn encode_zing<'py>(
-    py: Python<'py>,
-    rgb: &[u8],
+fn blob_filter(
+    filter: &str,
+    elem: usize,
     width: u32,
     height: u32,
+) -> PyResult<forebay_codec::Filter> {
+    match filter {
+        "none" => Ok(forebay_codec::Filter::None),
+        "shuffle" if elem > 0 => Ok(forebay_codec::Filter::Shuffle { elem }),
+        "rgb8" if width > 0 && height > 0 => Ok(forebay_codec::Filter::Rgb8 { width, height }),
+        _ => Err(PyValueError::new_err(
+            "filter: 'none', 'shuffle' (elem > 0) or 'rgb8' (width, height > 0)",
+        )),
+    }
+}
+
+/// Encode bytes as an FBZC blob (forebay_codec): filter "none" | "shuffle" (elem bytes per
+/// element) | "rgb8" (packed 8-bit RGB, width x height), then independent zstd chunks of `chunk`
+/// bytes at `level`. Exact; decodes on the GPU (nvCOMP) or the CPU.
+#[pyfunction]
+#[pyo3(signature = (data, filter="none", elem=0, width=0, height=0, chunk=forebay_codec::DEFAULT_CHUNK, level=3))]
+#[allow(clippy::too_many_arguments)]
+fn encode_blob<'py>(
+    py: Python<'py>,
+    data: &[u8],
+    filter: &str,
+    elem: usize,
+    width: u32,
+    height: u32,
+    chunk: usize,
     level: i32,
 ) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+    let f = blob_filter(filter, elem, width, height)?;
     let v = py
-        .detach(|| forebay_image::zing_encode_rgb(rgb, width, height, level))
+        .detach(|| forebay_codec::encode(data, f, chunk, level))
         .map_err(err)?;
     Ok(pyo3::types::PyBytes::new(py, &v))
 }
 
-/// Re-encode a PNG (any colour type forebay reads) as a `.zing` file.
+/// Decode an FBZC blob on the CPU (for checks and tools).
 #[pyfunction]
-#[pyo3(signature = (png, level=1))]
-fn png_to_zing<'py>(
+fn decode_blob<'py>(py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+    let v = py.detach(|| forebay_codec::decode(data)).map_err(err)?;
+    Ok(pyo3::types::PyBytes::new(py, &v))
+}
+
+/// Re-encode a PNG (any colour type forebay reads) as an FBZC RGB image.
+#[pyfunction]
+#[pyo3(signature = (png, level=3))]
+fn png_to_fbzc<'py>(
     py: Python<'py>,
     png: &[u8],
     level: i32,
@@ -736,13 +767,13 @@ fn png_to_zing<'py>(
             let (w, h) = forebay_image::png_size(png)?;
             let mut rgb = vec![0; (w * h * 3) as usize];
             forebay_image::png_decode_rgb(png, &mut rgb, &mut Vec::new())?;
-            forebay_image::zing_encode_rgb(&rgb, w, h, level)
+            forebay_image::fbzc_encode_rgb(&rgb, w, h, level)
         })
         .map_err(err)?;
     Ok(pyo3::types::PyBytes::new(py, &v))
 }
 
-/// Decode a PNG (format "auto") or `.zing` file (format "zing") to (height, width, packed RGB bytes)
+/// Decode a PNG (format "auto") or FBZC image (format "fbzc") to (height, width, packed RGB bytes)
 /// on the CPU, for checks and tools.
 #[pyfunction]
 #[pyo3(signature = (data, format="auto"))]
@@ -786,8 +817,9 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(trace_dump, m)?)?;
     m.add_function(wrap_pyfunction!(trace_start, m)?)?;
     m.add_function(wrap_pyfunction!(trace_record, m)?)?;
-    m.add_function(wrap_pyfunction!(encode_zing, m)?)?;
-    m.add_function(wrap_pyfunction!(png_to_zing, m)?)?;
+    m.add_function(wrap_pyfunction!(encode_blob, m)?)?;
+    m.add_function(wrap_pyfunction!(decode_blob, m)?)?;
+    m.add_function(wrap_pyfunction!(png_to_fbzc, m)?)?;
     m.add_function(wrap_pyfunction!(decode_lossless, m)?)?;
     m.add_class::<GpuTensor>()?;
     m.add_class::<ImageLane>()?;

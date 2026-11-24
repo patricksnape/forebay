@@ -15,6 +15,7 @@ forebay-core = { path = "../forebay-core" }
 forebay-io = { path = "../forebay-io" }
 forebay-plan = { path = "../forebay-plan" }
 forebay-image = { path = "../forebay-image" }
+forebay-codec = { path = "../forebay-codec" }
 forebay-cuda = { path = "../forebay-cuda" }
 forebay-manifest = { path = "../forebay-manifest" }
 forebay-index = { path = "../forebay-index" }

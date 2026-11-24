@@ -1,0 +1,18 @@
+[package]
+name = "forebay-codec"
+description = "forebay's chunked blob codec (FBZC): filter + independent zstd chunks, GPU- or CPU-decodable"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+zstd = "0.13"
+thiserror = "2"
+
+[dev-dependencies]
+zstd = "0.13"

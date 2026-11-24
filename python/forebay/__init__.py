@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, replace
 from forebay import _forebay
 from forebay._forebay import __version__
 
-__all__ = ["__version__", "trace", "encode_zing", "Dataset", "Pack", "Plan", "Pipeline", "Segments", "UnitTable", "build_pack",
+__all__ = ["__version__", "trace", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Pipeline", "Segments", "UnitTable", "build_pack",
            "data_parallel"]
 
 
@@ -48,26 +48,35 @@ def _extra_spec(x):
     return (x["blob"], math.prod(x["shape"]) * el, x.get("codec", "raw"), el)
 
 
-def _nvcomp_lib(clips):
-    """libnvcomp from the nvidia-libnvcomp wheel when a clip extra is GPU-decompressed, else None."""
-    x = (clips or {}).get("extra") or {}
-    if x.get("codec") != "shuffle-zstd-chunked":
-        return None
+def _nvcomp_path():
+    """libnvcomp.so from the nvidia-libnvcomp wheel, or None if it is not installed."""
     import glob
     import importlib.util
     import os
 
     spec = importlib.util.find_spec("nvidia.libnvcomp")
     if spec is None or not spec.submodule_search_locations:
-        raise ImportError('codec "shuffle-zstd-chunked" decompresses on the GPU with nvCOMP: '
-                          "pip install nvidia-libnvcomp-cu13 (CUDA 13) or nvidia-libnvcomp-cu12")
+        return None
     root = list(spec.submodule_search_locations)[0]
     libs = sorted(glob.glob(os.path.join(root, "lib64", "libnvcomp.so.*")) +
                   glob.glob(os.path.join(root, "lib", "libnvcomp.so.*")))
     libs = [p for p in libs if "_cpu" not in os.path.basename(p)]
-    if not libs:
-        raise ImportError(f"no libnvcomp.so in {root}")
-    return libs[0]
+    return libs[0] if libs else None
+
+
+def _decompress_args(im):
+    """gpu_decompress / nvcomp_lib for an image lane, from .image(decompress=...)."""
+    x = (im.clips or {}).get("extra") or {}
+    uses = im.format == "fbzc" or x.get("codec") == "fbzc"
+    if not uses or im.decompress == "cpu":
+        return {"gpu_decompress": False, "nvcomp_lib": None}
+    lib = _nvcomp_path()
+    if lib is None:
+        if im.decompress == "gpu":
+            raise ImportError('decompress="gpu" needs nvCOMP: pip install nvidia-libnvcomp-cu13 (CUDA 13) '
+                              "or nvidia-libnvcomp-cu12")
+        return {"gpu_decompress": False, "nvcomp_lib": None}
+    return {"gpu_decompress": True, "nvcomp_lib": lib}
 
 
 def build_pack(root: str, out: str, shuffle_seed: int | None = 0) -> int:
@@ -169,6 +178,7 @@ class _Image:
     clips: object = None
     staging_mb: int = 0
     format: str = "auto"
+    decompress: str = "auto"
 
 
 @dataclass(frozen=True)
@@ -213,7 +223,7 @@ class Pipeline:
     def image(self, size: int | tuple[int, int] = 224, crop: str = "random_resized",
               scale=(0.08, 1.0), ratio=(3 / 4, 4 / 3), flip: bool = True, dct_scaling: bool = True,
               resize: str = "gpu", clips: dict | None = None, staging_mb: int = 0,
-              format: str = "auto") -> Pipeline:
+              format: str = "auto", decompress: str = "auto") -> Pipeline:
         """resize: "gpu" (decode threads only decode the crop; a kernel resizes on the lane stream) or
         "cpu" (decode threads also resize, flip and lay out; the GPU only receives a copy).
 
@@ -221,21 +231,26 @@ class Pipeline:
         (x0, y0, x1, y1)), ...], "jitter": (size, shift)}. The plan's items are then units; each
         becomes T consecutive rows at a random start, cropped around the unit's box (only the box is
         decoded). batch["image"] is uint8 [B, T, 3, H, W]; batch["row"], batch["crop"] are [B, T(, 4)].
-        A clips "extra" {"blob": column, "dtype", "shape", "codec": "raw" | "shuffle-zstd" |
-        "shuffle-zstd-chunked"} delivers
+        A clips "extra" {"blob": column, "dtype", "shape", "codec": "raw" | "shuffle-zstd" | "fbzc"}
+        delivers
         that column of each clip's first row as batch[blob] [B, *shape] (e.g. optical flow with
         frames=2). PNG rows decode whole (lossless sources); size staging_mb for full frames.
 
-        format: "auto" (each image is JPEG or PNG, detected per image) or "zing" (every image is a
-        `.zing` file, e.g. written with forebay.encode_zing: exact like PNG, ~2x faster to decode;
-        Zing files carry no magic number, so the dataset's format is stated here)."""
-        if format not in ("auto", "zing"):
-            raise ValueError("format: 'auto' (JPEG / PNG) or 'zing'")
+        format: "auto" (each image is JPEG or PNG, detected per image) or "fbzc" (every image is an
+        FBZC blob written with forebay.encode_blob: exact like PNG, smaller, and decodable on the GPU).
+
+        decompress: where FBZC images and "fbzc" clip extras decompress: "gpu" (nvCOMP; the decode
+        threads only copy compressed chunks, PCIe carries compressed bytes; needs pip install
+        nvidia-libnvcomp-cu13 or -cu12), "cpu", or "auto" (GPU when nvCOMP is installed)."""
+        if format not in ("auto", "fbzc"):
+            raise ValueError("format: 'auto' (JPEG / PNG) or 'fbzc'")
+        if decompress not in ("auto", "gpu", "cpu"):
+            raise ValueError("decompress: 'auto', 'gpu' or 'cpu'")
         if crop != "random_resized":
             raise ValueError("v0 supports crop='random_resized'")
         hw = (size, size) if isinstance(size, int) else tuple(size)
         return replace(self, _image=_Image(hw, tuple(scale), tuple(ratio), flip, dct_scaling, resize, clips,
-                                           staging_mb, format))
+                                           staging_mb, format, decompress))
 
     def video(self, frames: int = 16, stride: int | None = None, fps: float | None = None,
               size=224, align: str = "random", short: str = "pad", sessions: int = 3,
@@ -505,7 +520,7 @@ class Pipeline:
             clip_jitter=tuple(im.clips.get("jitter", (0.0, 0.0))) if im.clips else (0.0, 0.0),
             clip_extra=_extra_spec(im.clips.get("extra")) if im.clips else None, staging_mb=im.staging_mb,
             clip_extra_rows=[int(r) for r in im.clips["extra_rows"]] if im.clips and im.clips.get("extra_rows") else None,
-            format=im.format, nvcomp_lib=_nvcomp_lib(im.clips))
+            format=im.format, **_decompress_args(im))
         lanes.append(lane)
         dev = torch.device("cuda", self._device)
         while True:
@@ -577,18 +592,31 @@ def _nvtx_range(name):
     return contextlib.nullcontext()
 
 
-def encode_zing(rgb, width: int | None = None, height: int | None = None, level: int = 1) -> bytes:
-    """Encode an 8-bit RGB image as a `.zing` file (exact; read it with .image(format="zing")).
-    `rgb` is a uint8 array [H, W, 3] or packed bytes with width and height given. level is zstd's:
-    1 (default) encodes at ~265 MB/s per thread; 19 is ~10% smaller and ~70x slower to encode."""
+def encode_blob(data, filter: str | None = None, chunk: int = 32 << 10, level: int = 3) -> bytes:
+    """Encode an array as an FBZC blob: exact, chunked so it decompresses on the GPU (nvCOMP) or the
+    CPU. The filter follows the data unless given: uint8 [H, W, 3] images "rgb8" (read them with
+    .image(format="fbzc")); multi-byte dtypes "shuffle" by element size (e.g. float32 optical flow
+    as a clips extra with codec "fbzc"); anything else "none". level is zstd's: 3 (default) encodes
+    fast; 19 is ~10% smaller for images and much slower to encode."""
+    import numpy as np
+
     from forebay import _forebay
 
-    if width is None or height is None:
-        import numpy as np
+    a = np.ascontiguousarray(data)
+    if filter is None:
+        if a.dtype == np.uint8 and a.ndim == 3 and a.shape[2] == 3:
+            filter = "rgb8"
+        elif a.dtype.itemsize > 1:
+            filter = "shuffle"
+        else:
+            filter = "none"
+    h, w = (a.shape[0], a.shape[1]) if filter == "rgb8" else (0, 0)
+    return _forebay.encode_blob(a.tobytes(), filter, a.dtype.itemsize if filter == "shuffle" else 0,
+                                w, h, chunk, level)
 
-        a = np.ascontiguousarray(rgb, dtype=np.uint8)
-        if a.ndim != 3 or a.shape[2] != 3:
-            raise ValueError("rgb: uint8 array [H, W, 3]")
-        height, width = a.shape[:2]
-        rgb = a.tobytes()
-    return _forebay.encode_zing(bytes(rgb), int(width), int(height), level)
+
+def decode_blob(blob: bytes) -> bytes:
+    """Decode an FBZC blob on the CPU (the raw bytes; reshape with the dtype / shape you stored)."""
+    from forebay import _forebay
+
+    return _forebay.decode_blob(blob)
