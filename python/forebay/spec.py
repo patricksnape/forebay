@@ -145,7 +145,11 @@ def _groups(attrs, attr):
     if kind == "tags":
         return None, v, attrs.names.get(attr)
     if kind == "numeric":
-        raise ValueError(f"{attr!r} is numeric: group by a category (or bucket it with derive)")
+        a = np.asarray(v, float)
+        if np.isfinite(a).all() and (a == np.round(a)).all():
+            uniq, inv = np.unique(a, return_inverse=True)  # integer values group by value
+            return inv.astype(np.int64), None, [int(x) for x in uniq]
+        raise ValueError(f"{attr!r} is numeric with fractions: group by a category (or bucket it with derive)")
     return np.asarray(v), None, attrs.names.get(attr)
 
 

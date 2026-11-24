@@ -528,9 +528,12 @@ def builtin_attributes(ds) -> tuple[dict, dict, dict]:
             typ = col.type
             if pa.types.is_integer(typ) or pa.types.is_floating(typ):
                 a = col.to_numpy(zero_copy_only=False)
-                if c in ("label", "class", "category", "class_id") and pa.types.is_integer(typ):
-                    vals[c], kinds[c] = a.astype(np.int32), "category"
-                    names[c] = [int(x) for x in range(int(a.max()) + 1)] if len(a) else []
+                idlike = c in ("label", "class", "category", "speaker", "subject", "video", "episode", "task",
+                               "chapter", "source", "split", "fold") or c.endswith("_id")
+                if idlike and pa.types.is_integer(typ) and c != "id":
+                    uniq, inv = np.unique(a, return_inverse=True)
+                    vals[c], kinds[c] = inv.astype(np.int32), "category"
+                    names[c] = [int(x) for x in uniq]
                 elif c != "id":
                     vals[c], kinds[c] = a.astype(float), "numeric"
             elif pa.types.is_string(typ) or pa.types.is_large_string(typ):

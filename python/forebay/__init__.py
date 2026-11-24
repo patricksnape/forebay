@@ -708,6 +708,7 @@ class Pipeline:
             threads=self._threads, lookahead=self._lookahead, device=self._device,
             max_batches_out=self._max_batches_out, io_limit=self._io_limit, endpoint=p.source.endpoint,
             region=p.source.region)
+        kw.update(self._spec_kw())
         return (p.source.uri, p.local_batch), kw
 
     def _video_args(self):
@@ -752,16 +753,24 @@ class Pipeline:
             clip_extra=_extra_spec(im.clips.get("extra")) if im.clips else None, staging_mb=im.staging_mb,
             clip_extra_rows=[int(r) for r in im.clips["extra_rows"]] if im.clips and im.clips.get("extra_rows") else None,
             format=im.format, **(_decompress_args(im) if gpu else {}))
+        spec = self._spec_kw()
+        if spec.get("weights") is not None and im.clips:
+            raise ValueError("where= / weights over rows do not apply to clip units yet")
+        kw.update(spec)
+        return (p.source.uri, p.local_batch), kw
+
+    def _spec_kw(self) -> dict:
+        """Lane arguments for the plan's sampling spec (weights, window plan, rule)."""
+        p = self.plan
         weights, rule, policy, groups = self._spec()
+        kw = {}
         if weights is not None:
-            if im.clips:
-                raise ValueError("where= / weights over rows do not apply to clip units yet")
             kw["weights"] = weights
         if p.window is not None or rule != "none":
             w = p.window or Window()
             kw.update(window_reuse=w.reuse, window_pool_mb=w.pool_mb, window_block_mb=w.block_mb, rule=rule,
                       rule_policy=policy, groups=groups)
-        return (p.source.uri, p.local_batch), kw
+        return kw
 
     def plan_view(self, steps: int = 200, start: int | None = None, shuffle: str | None = None,
                   resolve: bool = False, media_sample: int = 32, columns: tuple = ()):

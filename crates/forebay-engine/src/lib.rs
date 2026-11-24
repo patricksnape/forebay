@@ -12,6 +12,7 @@ pub mod trace;
 pub mod video;
 mod video_cpu;
 mod video_source;
+pub mod window_io;
 
 pub use device::{DType, DeviceTensor};
 pub use forebay_plan::Align;

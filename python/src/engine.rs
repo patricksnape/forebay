@@ -136,6 +136,54 @@ type NextBatch = (
 type ClipUnits = Vec<(u64, u32, [f32; 4])>;
 
 /// Image training lane (RandomResizedCrop + flip -> uint8 [B, 3, H, W] on the GPU).
+/// A window-plan spec from the Python arguments (None: classic plan).
+fn window_spec(
+    window_reuse: u32,
+    window_pool_mb: u64,
+    window_block_mb: u64,
+    rule: &str,
+    rule_policy: &str,
+    groups: Option<Vec<u32>>,
+) -> PyResult<Option<forebay_engine::window_io::WindowSpec>> {
+    use forebay_engine::window_io::{RuleSpec, WindowSpec};
+    use forebay_plan::Policy;
+    if window_reuse == 0 && rule == "none" {
+        return Ok(None);
+    }
+    let policy = match rule_policy {
+        "carry" => Policy::Carry,
+        "relax" => Policy::Relax,
+        "strict" => Policy::Strict,
+        o => {
+            return Err(PyValueError::new_err(format!(
+                "rule_policy {o}: carry, relax or strict"
+            )));
+        }
+    };
+    let rule = match rule.split_once(':') {
+        None if rule == "none" => RuleSpec::None,
+        None if rule == "homogeneous" => RuleSpec::Homogeneous(policy),
+        None if rule == "distinct" => RuleSpec::Distinct(policy),
+        Some(("perbatch", k)) => RuleSpec::PerBatch(
+            k.parse()
+                .map_err(|_| PyValueError::new_err("rule='perbatch:K'"))?,
+            policy,
+        ),
+        _ => {
+            return Err(PyValueError::new_err(
+                "rule: 'none', 'homogeneous', 'distinct' or 'perbatch:K'",
+            ));
+        }
+    };
+    Ok(Some(WindowSpec {
+        reuse: window_reuse.max(1),
+        pool_bytes: window_pool_mb << 20,
+        block_bytes: window_block_mb << 20,
+        rule,
+        groups: groups.map(std::sync::Arc::new),
+    }))
+}
+
 /// The image lane's configuration from the Python arguments (ImageLane and ImagePlanner).
 #[allow(clippy::too_many_arguments)]
 fn image_cfg(
@@ -232,42 +280,14 @@ fn image_cfg(
     cfg.gpu_decompress = gpu_decompress;
     cfg.merge_batches = merge_batches;
     cfg.weights = weights;
-    if window_reuse > 0 || rule != "none" {
-        use forebay_engine::image::{RuleSpec, WindowSpec};
-        use forebay_plan::Policy;
-        let policy = match rule_policy {
-            "carry" => Policy::Carry,
-            "relax" => Policy::Relax,
-            "strict" => Policy::Strict,
-            o => {
-                return Err(PyValueError::new_err(format!(
-                    "rule_policy {o}: carry, relax or strict"
-                )));
-            }
-        };
-        let rule = match rule.split_once(':') {
-            None if rule == "none" => RuleSpec::None,
-            None if rule == "homogeneous" => RuleSpec::Homogeneous(policy),
-            None if rule == "distinct" => RuleSpec::Distinct(policy),
-            Some(("perbatch", k)) => RuleSpec::PerBatch(
-                k.parse()
-                    .map_err(|_| PyValueError::new_err("rule='perbatch:K'"))?,
-                policy,
-            ),
-            _ => {
-                return Err(PyValueError::new_err(
-                    "rule: 'none', 'homogeneous', 'distinct' or 'perbatch:K' (over labels)",
-                ));
-            }
-        };
-        cfg.window = Some(WindowSpec {
-            reuse: window_reuse.max(1),
-            pool_bytes: window_pool_mb << 20,
-            block_bytes: window_block_mb << 20,
-            rule,
-            groups: groups.map(std::sync::Arc::new),
-        });
-    }
+    cfg.window = window_spec(
+        window_reuse,
+        window_pool_mb,
+        window_block_mb,
+        rule,
+        rule_policy,
+        groups,
+    )?;
     cfg.nvcomp_lib = nvcomp_lib;
     cfg.rank = Rank {
         size: dp_size.max(1),
@@ -1462,6 +1482,13 @@ fn audio_cfg(
     io_limit: usize,
     endpoint: Option<String>,
     region: &str,
+    window_reuse: u32,
+    window_pool_mb: u64,
+    window_block_mb: u64,
+    rule: &str,
+    rule_policy: &str,
+    weights: Option<Vec<f64>>,
+    groups: Option<Vec<u32>>,
 ) -> PyResult<forebay_engine::audio::AudioConfig> {
     let mut cfg = forebay_engine::audio::AudioConfig::new(uri, batch);
     cfg.rate = rate;
@@ -1484,6 +1511,15 @@ fn audio_cfg(
     cfg.io_limit = io_limit;
     cfg.endpoint = endpoint;
     cfg.region = region.into();
+    cfg.weights = weights;
+    cfg.plan_window = window_spec(
+        window_reuse,
+        window_pool_mb,
+        window_block_mb,
+        rule,
+        rule_policy,
+        groups,
+    )?;
     Ok(cfg)
 }
 
@@ -1500,7 +1536,8 @@ impl AudioPlanner {
     #[new]
     #[pyo3(signature = (uri, batch, rate=16000, channels=1, max_seconds=30.0, window=None, bucket_edges=None,
         blob="audio", seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", threads=6, lookahead=4,
-        device=0, max_batches_out=4, io_limit=32, endpoint=None, region="us-east-1"))]
+        device=0, max_batches_out=4, io_limit=32, endpoint=None, region="us-east-1", window_reuse=0,
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, groups=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -1525,6 +1562,13 @@ impl AudioPlanner {
         io_limit: usize,
         endpoint: Option<String>,
         region: &str,
+        window_reuse: u32,
+        window_pool_mb: u64,
+        window_block_mb: u64,
+        rule: &str,
+        rule_policy: &str,
+        weights: Option<Vec<f64>>,
+        groups: Option<Vec<u32>>,
     ) -> PyResult<Self> {
         let cfg = audio_cfg(
             uri,
@@ -1547,6 +1591,13 @@ impl AudioPlanner {
             io_limit,
             endpoint,
             region,
+            window_reuse,
+            window_pool_mb,
+            window_block_mb,
+            rule,
+            rule_policy,
+            weights,
+            groups,
         )?;
         let planner = py
             .detach(|| forebay_engine::audio::AudioPlanner::new(cfg))
@@ -1608,7 +1659,8 @@ impl AudioLane {
     #[new]
     #[pyo3(signature = (uri, batch, rate=16000, channels=1, max_seconds=30.0, window=None, bucket_edges=None,
         blob="audio", seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", threads=6, lookahead=4,
-        device=0, max_batches_out=4, io_limit=32, endpoint=None, region="us-east-1"))]
+        device=0, max_batches_out=4, io_limit=32, endpoint=None, region="us-east-1", window_reuse=0,
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, groups=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1632,6 +1684,13 @@ impl AudioLane {
         io_limit: usize,
         endpoint: Option<String>,
         region: &str,
+        window_reuse: u32,
+        window_pool_mb: u64,
+        window_block_mb: u64,
+        rule: &str,
+        rule_policy: &str,
+        weights: Option<Vec<f64>>,
+        groups: Option<Vec<u32>>,
     ) -> PyResult<Self> {
         let cfg = audio_cfg(
             uri,
@@ -1654,6 +1713,13 @@ impl AudioLane {
             io_limit,
             endpoint,
             region,
+            window_reuse,
+            window_pool_mb,
+            window_block_mb,
+            rule,
+            rule_policy,
+            weights,
+            groups,
         )?;
         let lane = py
             .detach(|| forebay_engine::audio::AudioLane::new(cfg))

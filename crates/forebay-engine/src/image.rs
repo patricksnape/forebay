@@ -1171,107 +1171,34 @@ fn extra_locs(cfg: &ImageConfig, manifest_dir: Option<&std::path::Path>) -> Resu
     })
 }
 
-/// Window-plan settings for an image lane.
-#[derive(Debug, Clone)]
-pub struct WindowSpec {
-    /// Most uses of one image per read of its block.
-    pub reuse: u32,
-    /// Resident bytes per window (compressed, host).
-    pub pool_bytes: u64,
-    /// Target block size: runs of storage-adjacent rows up to this many bytes, read together.
-    pub block_bytes: u64,
-    /// Batch rule over `groups` (default: the rows' labels).
-    pub rule: RuleSpec,
-    /// Group of each row for the rule (an attribute's codes); None: the label column.
-    pub groups: Option<Arc<Vec<u32>>>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RuleSpec {
-    None,
-    Homogeneous(forebay_plan::Policy),
-    Distinct(forebay_plan::Policy),
-    PerBatch(u32, forebay_plan::Policy),
-}
+pub use crate::window_io::{RuleSpec, WindowSpec};
 
 /// The window plan of an image dataset: blocks are runs of storage-adjacent rows up to
-/// `block_bytes`; groups for the rule are the rows' labels.
+/// `block_bytes`; groups for the rule default to the rows' labels.
 fn window_plan(
     cfg: &ImageConfig,
     spec: &WindowSpec,
     idx: &[Item],
 ) -> Result<forebay_plan::WindowPlan> {
-    use forebay_plan::{Layout, Rule, WindowConfig, WindowPlan};
     let n = idx.len() as u64;
-    let mut starts = vec![0u64];
-    let mut bytes = vec![0u64];
-    for (u, e) in idx.iter().enumerate() {
-        let last = bytes.last_mut().unwrap();
-        if *last > 0 && *last + e.len as u64 > spec.block_bytes.max(1) {
-            starts.push(u as u64);
-            bytes.push(0);
-        }
-        *bytes.last_mut().unwrap() += e.len as u64;
-    }
-    let layout = Layout::new(starts, n, bytes);
-    let repeats = repeats_of(cfg, n)?;
-    if let Some(g) = &spec.groups
-        && g.len() as u64 != n
-    {
-        return Err(Error::Other(format!(
-            "groups: {} values for {n} rows",
-            g.len()
-        )));
-    }
-    let groups = || {
-        if let Some(g) = &spec.groups {
-            return g.clone();
-        }
-        let mut codes: std::collections::BTreeMap<i64, u32> = Default::default();
-        let g: Vec<u32> = idx
-            .iter()
-            .map(|e| {
-                let k = codes.len() as u32;
-                *codes.entry(e.label).or_insert(k)
-            })
-            .collect();
-        Arc::new(g)
-    };
-    let rule = match spec.rule {
-        RuleSpec::None => Rule::None,
-        RuleSpec::Homogeneous(policy) => Rule::Homogeneous {
-            groups: groups(),
-            policy,
+    crate::window_io::build_plan(
+        cfg.seed,
+        cfg.batch as u64 * cfg.rank.size,
+        spec,
+        &idx.iter().map(|e| e.len as u64).collect::<Vec<_>>(),
+        repeats_of(cfg, n)?,
+        || {
+            let mut codes: std::collections::BTreeMap<i64, u32> = Default::default();
+            Arc::new(
+                idx.iter()
+                    .map(|e| {
+                        let k = codes.len() as u32;
+                        *codes.entry(e.label).or_insert(k)
+                    })
+                    .collect(),
+            )
         },
-        RuleSpec::Distinct(policy) => Rule::Distinct {
-            groups: groups(),
-            policy,
-        },
-        RuleSpec::PerBatch(k, policy) => {
-            if k == 0 || !(cfg.batch as u64 * cfg.rank.size).is_multiple_of(k as u64) {
-                return Err(Error::Other(
-                    "PerBatch: k must divide the global batch".into(),
-                ));
-            }
-            Rule::PerBatch {
-                groups: groups(),
-                k,
-                policy,
-            }
-        }
-    };
-    Ok(WindowPlan::new(
-        WindowConfig {
-            seed: cfg.seed,
-            global_batch: cfg.batch as u64 * cfg.rank.size,
-            reuse: spec.reuse.max(1),
-            pool_bytes: spec.pool_bytes,
-            carry_windows: 1,
-            rule,
-        },
-        layout,
-        repeats,
-    ))
+    )
 }
 
 /// What an image lane will read, step by step, without reading or a GPU: the plan's samples
@@ -1770,7 +1697,7 @@ impl ImageLane {
         let arena_bytes = cfg
             .window
             .as_ref()
-            .map_or(ARENA, |w| ARENA.max(4 * w.pool_bytes as usize));
+            .map_or(ARENA, |w| crate::window_io::arena_bytes(w, ARENA));
         let sched = Scheduler::new(transport, Arena::heap(arena_bytes), io_cfg);
         // Read bytes in flight for clip batches: 3/4 of the arena, in BUDGET_UNIT permits.
         let budget_units = ((ARENA as u64 * 3 / 4) / BUDGET_UNIT).max(1) as u32;
@@ -1847,89 +1774,21 @@ impl ImageLane {
         let (dispatched_io, dispatched_io2) = (dispatched.clone(), dispatched.clone());
         let group = planner.model.group;
         let io = if let Some(wp) = planner.model.window.clone() {
-            let (sched2, idx2, objects2) = (sched.clone(), idx.clone(), objects.clone());
+            let (sched2, idx2) = (sched.clone(), idx.clone());
+            let (idx3, objects3) = (idx.clone(), objects.clone());
             rt.spawn(async move {
-                // A window's block reads: read index -> (its block's first unit, each unit's bytes).
-                type Win = Arc<std::collections::HashMap<u32, (u64, Vec<Option<Buf>>)>>;
-                let fetch = |e: u32, w: u32| {
-                    let (sched, wp, idx, objects) =
-                        (sched2.clone(), wp.clone(), idx2.clone(), objects2.clone());
-                    tokio::spawn(async move {
-                        let range = wp.window_read_range(e, w);
-                        let reads = wp.window_reads(e, w);
-                        let mut reqs = Vec::new();
-                        let mut spans = Vec::with_capacity(reads.len());
-                        for (i, &(b, _)) in reads.iter().enumerate() {
-                            let units = wp.layout().block_units(b as usize);
-                            spans.push((
-                                range.start + i as u32,
-                                units.start,
-                                reqs.len(),
-                                units.end - units.start,
-                            ));
-                            reqs.extend(units.map(|u| item_read(&idx, &objects, u)));
-                        }
-                        let bufs = sched.read_many(reqs).await;
-                        let map: std::collections::HashMap<u32, (u64, Vec<Option<Buf>>)> = spans
-                            .into_iter()
-                            .map(|(ri, first, at, n)| {
-                                let v = bufs[at..at + n as usize]
-                                    .iter()
-                                    .map(|b| b.as_ref().ok().cloned())
-                                    .collect();
-                                (ri, (first, v))
-                            })
-                            .collect();
-                        Arc::new(map) as Win
-                    })
-                };
-                let mut wins: BTreeMap<(u32, u32), Win> = BTreeMap::new();
-                let mut pending: BTreeMap<(u32, u32), tokio::task::JoinHandle<Win>> =
-                    BTreeMap::new();
+                let reads: crate::window_io::UnitReads =
+                    Arc::new(move |u| vec![item_read(&idx3, &objects3, u)]);
+                let mut reader =
+                    crate::window_io::WindowReader::new(sched2.clone(), wp.clone(), reads);
                 let g_global = batch as u64 * rank.size;
                 for s in start.. {
                     let b = wp.rank_batch(s, rank.size, rank.rank);
-                    let (e, w) = (b.epoch, b.window);
-                    // Windows this batch reads from (carried uses may come from earlier ones).
-                    let mut need: Vec<(u32, u32)> = b
-                        .uses
-                        .iter()
-                        .map(|x| (e, wp.window_of_read(e, x.read)))
-                        .collect();
-                    need.sort();
-                    need.dedup();
-                    for k in need {
-                        if let std::collections::btree_map::Entry::Vacant(slot) = wins.entry(k) {
-                            let h = pending.remove(&k).unwrap_or_else(|| fetch(k.0, k.1));
-                            match h.await {
-                                Ok(win) => {
-                                    slot.insert(win);
-                                }
-                                Err(_) => return,
-                            }
-                        }
-                    }
-                    // Prefetch the next window (or the next epoch's first).
-                    let next = if w + 1 < wp.windows(e) {
-                        (e, w + 1)
-                    } else {
-                        (e + 1, 0)
+                    let Some(parts) = reader.batch(&b).await else {
+                        return;
                     };
-                    if !wins.contains_key(&next) && !pending.contains_key(&next) {
-                        pending.insert(next, fetch(next.0, next.1));
-                    }
-                    // Keep the previous window (carried uses) and newer.
-                    let keep = if w > 0 { (e, w - 1) } else { (e, 0) };
-                    wins.retain(|k, _| *k >= keep);
-                    let bufs: Vec<Option<Buf>> = b
-                        .uses
-                        .iter()
-                        .map(|x| {
-                            let win = &wins[&(e, wp.window_of_read(e, x.read))];
-                            let (first, v) = &win[&x.read];
-                            v[(x.unit - first) as usize].clone()
-                        })
-                        .collect();
+                    let bufs: Vec<Option<Buf>> =
+                        parts.into_iter().map(|mut p| p.pop().flatten()).collect();
                     if !bufs.is_empty() && bufs.iter().all(|b| b.is_none()) {
                         *fatal_io.lock().unwrap() = Some(format!(
                             "every read of step {s} failed ({} reads)",
