@@ -198,20 +198,6 @@ pub fn refine_timeline(
     Ok(decoded)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn registry_covers_common_codecs() {
-        for c in ["aac", "mp3", "flac", "vorbis", "opus", "alac", "pcm_s16le"] {
-            assert!(supported(c), "{c}");
-        }
-        assert!(!supported("ac3"));
-        assert!(!supported("eac3"));
-    }
-}
-
 /// Decode a whole audio file held in memory (FLAC, MP3, Ogg Vorbis / Opus, AAC in MP4, ALAC, as
 /// enabled): its default audio track as interleaved f32. For datasets of short utterances (ASR),
 /// where each sample is one file and no media index is needed.
@@ -313,5 +299,19 @@ pub fn resample_into(a: &Audio, rate: u32, channels: u32, out: &mut [f32]) {
             }
             *o = acc as f32;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registry_covers_common_codecs() {
+        for c in ["aac", "mp3", "flac", "vorbis", "opus", "alac", "pcm_s16le"] {
+            assert!(supported(c), "{c}");
+        }
+        assert!(!supported("ac3"));
+        assert!(!supported("eac3"));
     }
 }
