@@ -1,0 +1,268 @@
+"""Index record files in place, zero copy: TFRecord (tf.Example) with a feature schema, and JSONL /
+text lines.
+
+    from forebay.tools.index_records import index_tfrecord, index_lines, Bytes, Int, Float, Str, FloatList
+    index_tfrecord("gs://bucket/ds", "gs://bucket/ds/train-*.tfrecord", features={
+        "image/encoded": Bytes("image"),             # a zero-copy blob inside the record
+        "image/class/label": Int("label"),            # scalar column (attributes, .fields())
+        "embedding": FloatList("emb", shape=(512,)),   # packed float32 -> a tensor blob (.tensor())
+        "caption": Str("caption")})
+    index_lines("s3://bucket/ds", "s3://bucket/ds/*.jsonl", fields=["caption", "url"])
+
+TFRecord framing is [u64 length][u32 crc][data][u32 crc]; each record's tf.Example is parsed once
+here (no TensorFlow or protobuf needed) to find where its features' bytes are, so the lanes read
+those byte ranges directly. features=None indexes whole records (a `record` blob of serialized
+Example bytes, for .python()). Compressed (GZIP / ZLIB) TFRecords cannot be ranged: refused.
+Lines: one row per line (a `line` blob), JSON fields optionally parsed into scalar columns.
+"""
+from __future__ import annotations
+
+import json
+import struct
+from dataclasses import dataclass
+
+from forebay.tools import _manifest as M
+
+
+@dataclass(frozen=True)
+class Bytes:
+    """The (first) bytes value -> blob column `name`."""
+
+    name: str
+
+
+@dataclass(frozen=True)
+class Str:
+    """The (first) bytes value decoded as UTF-8 -> string scalar column."""
+
+    name: str
+
+
+@dataclass(frozen=True)
+class Int:
+    """The (first) int64 value -> integer scalar column (missing: -1)."""
+
+    name: str
+
+
+@dataclass(frozen=True)
+class Float:
+    """The (first) float value -> float scalar column (missing: NaN)."""
+
+    name: str
+
+
+@dataclass(frozen=True)
+class FloatList:
+    """A packed float list -> blob of its float32 bytes (zero copy). With `shape`, every record
+    must hold exactly prod(shape) values (read with .tensor(name, "float32", shape)); without it the
+    list is ragged and `name`_len holds each record's count."""
+
+    name: str
+    shape: tuple | None = None
+
+
+def _varint(b, i):
+    r, s = 0, 0
+    while True:
+        c = b[i]
+        i += 1
+        r |= (c & 0x7F) << s
+        if c < 0x80:
+            return r, i
+        s += 7
+
+
+def _fields(b, i, end):
+    """(field number, wire type, payload start, payload end, varint value) of a message's fields."""
+    while i < end:
+        tag, i = _varint(b, i)
+        f, wt = tag >> 3, tag & 7
+        if wt == 0:
+            v, j = _varint(b, i)
+            yield f, wt, i, j, v
+            i = j
+        elif wt == 2:
+            n, i = _varint(b, i)
+            yield f, wt, i, i + n, None
+            i += n
+        elif wt == 5:
+            yield f, wt, i, i + 4, None
+            i += 4
+        elif wt == 1:
+            yield f, wt, i, i + 8, None
+            i += 8
+        else:
+            raise ValueError(f"unsupported protobuf wire type {wt}")
+
+
+def parse_example(b: bytes) -> dict:
+    """{feature key: (kind, [(start, end) of each value in b] | packed (start, end) | values)}:
+    kind "bytes" -> value ranges; "float" -> ("packed", start, end) or value list; "int64" -> values."""
+    out = {}
+    for f, wt, a, z, _ in _fields(b, 0, len(b)):
+        if f != 1 or wt != 2:  # Example.features
+            continue
+        for f2, wt2, a2, z2, _ in _fields(b, a, z):
+            if f2 != 1 or wt2 != 2:  # Features.feature map entry
+                continue
+            key, val = None, None
+            for f3, wt3, a3, z3, _ in _fields(b, a2, z2):
+                if f3 == 1:
+                    key = b[a3:z3].decode()
+                elif f3 == 2:
+                    val = (a3, z3)
+            if key is None or val is None:
+                continue
+            for kind, _, a4, z4, _ in _fields(b, *val):  # Feature oneof: 1 bytes, 2 float, 3 int64
+                if kind == 1:
+                    out[key] = ("bytes", [(a5, z5) for ff, _, a5, z5, _ in _fields(b, a4, z4) if ff == 1])
+                elif kind == 2:
+                    packed = [(a5, z5) for ff, w5, a5, z5, _ in _fields(b, a4, z4) if ff == 1 and w5 == 2]
+                    if packed:
+                        out[key] = ("float", ("packed",) + packed[0])
+                    else:
+                        out[key] = ("float", [struct.unpack("<f", b[a5:z5])[0] for ff, w5, a5, z5, _ in
+                                              _fields(b, a4, z4) if ff == 1 and w5 == 5])
+                elif kind == 3:
+                    vals = []
+                    for ff, w5, a5, z5, v in _fields(b, a4, z4):
+                        if ff != 1:
+                            continue
+                        if w5 == 0:
+                            vals.append(v - (1 << 64) if v >= 1 << 63 else v)
+                        else:
+                            j = a5
+                            while j < z5:
+                                v, j = _varint(b, j)
+                                vals.append(v - (1 << 64) if v >= 1 << 63 else v)
+                    out[key] = ("int64", vals)
+    return out
+
+
+def _records(f):
+    """(data offset, length) of every record of a TFRecord file object."""
+    pos = 0
+    while True:
+        h = f.read(12)
+        if not h:
+            return
+        if len(h) < 12:
+            raise ValueError("truncated TFRecord header")
+        (n,) = struct.unpack("<Q", h[:8])
+        yield pos + 12, n
+        pos += 12 + n + 4
+        f.seek(pos)
+
+
+def index_tfrecord(dataset_uri: str, files, features: dict | None = None, out: str | None = None,
+                   endpoint: str | None = None) -> str:
+    """Index TFRecord files (glob / list) under `dataset_uri`: one row per record; `features`
+    {feature key: Bytes / Str / Int / Float / FloatList} as above, None = whole records."""
+    from forebay.tools.index_files import _paths
+
+    uris = _paths(files, endpoint)
+    if not uris:
+        raise ValueError(f"no TFRecord files from {files!r}")
+    M.check_same_store(dataset_uri, uris)
+    blobs: dict = {}
+    scalars: dict = {"source": []}
+    specs = features or {}
+    for spec in specs.values():
+        if isinstance(spec, (Bytes, FloatList)):
+            blobs[spec.name] = ([], [], [])
+            if isinstance(spec, FloatList) and spec.shape is None:
+                scalars[spec.name + "_len"] = []
+        else:
+            scalars[spec.name] = []
+    if features is None:
+        blobs["record"] = ([], [], [])
+    for oi, u in enumerate(uris):
+        with M.open_ranged(u, endpoint) as f:
+            magic = f.read(2)
+            f.seek(0)
+            if magic == b"\x1f\x8b":
+                raise ValueError(f"{u}: GZIP-compressed TFRecords cannot be read by range; write them uncompressed")
+            for k, (off, n) in enumerate(_records(f)):
+                scalars["source"].append(f"{M.object_name(u)}#{k}")
+                if features is None:
+                    for x, v in zip(blobs["record"], (oi, off, n)):
+                        x.append(v)
+                    continue
+                f.seek(off)
+                rec = f.read(n)
+                f.seek(off + n + 4)
+                ex = parse_example(rec)
+                for key, spec in specs.items():
+                    kind, val = ex.get(key, (None, None))
+                    if isinstance(spec, Bytes):
+                        a, z = (val[0] if kind == "bytes" and val else (0, 0))
+                        loc = (oi, off + a, z - a) if z > a else (0, 0, 0)
+                        for x, v in zip(blobs[spec.name], loc):
+                            x.append(v)
+                    elif isinstance(spec, Str):
+                        scalars[spec.name].append(rec[val[0][0]:val[0][1]].decode() if kind == "bytes" and val else None)
+                    elif isinstance(spec, Int):
+                        scalars[spec.name].append(int(val[0]) if kind == "int64" and val else -1)
+                    elif isinstance(spec, Float):
+                        v = None
+                        if kind == "float":
+                            v = (struct.unpack("<f", rec[val[1]:val[1] + 4])[0] if isinstance(val, tuple)
+                                 else (val[0] if val else None))
+                        scalars[spec.name].append(float("nan") if v is None else v)
+                    elif isinstance(spec, FloatList):
+                        if kind == "float" and isinstance(val, tuple):
+                            a, z = val[1], val[2]
+                        elif kind == "float" and not val:
+                            a = z = 0
+                        elif kind is None:
+                            a = z = 0
+                        else:
+                            raise ValueError(f"{u} record {k}: {key} is not a packed float list")
+                        cnt = (z - a) // 4
+                        if spec.shape is not None:
+                            want = 1
+                            for d in spec.shape:
+                                want *= d
+                            if cnt != want:
+                                raise ValueError(f"{u} record {k}: {key} has {cnt} floats, shape {spec.shape} "
+                                                 f"wants {want} (use FloatList without shape for ragged)")
+                        else:
+                            scalars[spec.name + "_len"].append(cnt)
+                        for x, v in zip(blobs[spec.name], (oi, off + a, z - a) if z > a else (0, 0, 0)):
+                            x.append(v)
+    return M.write_manifest(dataset_uri, blobs, scalars, [M.object_name(u) for u in uris],
+                            "forebay.tools.index_records", out, endpoint)
+
+
+def index_lines(dataset_uri: str, files, fields=None, out: str | None = None, endpoint: str | None = None,
+                skip_header: bool = False) -> str:
+    """One row per line of text / JSONL files: a `line` blob (zero copy) and, for JSONL, `fields`
+    parsed into scalar columns (attributes)."""
+    from forebay.tools.index_files import _paths
+
+    uris = _paths(files, endpoint)
+    M.check_same_store(dataset_uri, uris)
+    blobs = {"line": ([], [], [])}
+    scalars = {"source": [], **{c: [] for c in (fields or [])}}
+    for oi, u in enumerate(uris):
+        with M.open_ranged(u, endpoint) as f:
+            pos, k = 0, 0
+            for raw in f:
+                ln = len(raw)
+                body = raw.rstrip(b"\r\n")
+                if (skip_header and k == 0) or not body.strip():
+                    pos += ln
+                    k += 1
+                    continue
+                for x, v in zip(blobs["line"], (oi, pos, len(body))):
+                    x.append(v)
+                scalars["source"].append(f"{M.object_name(u)}:{k}")
+                if fields:
+                    obj = json.loads(body)
+                    for c in fields:
+                        scalars[c].append(obj.get(c))
+                pos += ln
+                k += 1
+    return M.write_manifest(dataset_uri, blobs, scalars, [M.object_name(u) for u in uris],
+                            "forebay.tools.index_records", out, endpoint)
