@@ -171,6 +171,12 @@ fn image_cfg(
     gpu_decompress: bool,
     nvcomp_lib: Option<std::path::PathBuf>,
     merge_batches: usize,
+    window_reuse: u32,
+    window_pool_mb: u64,
+    window_block_mb: u64,
+    rule: &str,
+    rule_policy: &str,
+    weights: Option<Vec<f64>>,
 ) -> PyResult<ImageConfig> {
     let src = match (kind, source.strip_prefix("s3://")) {
         ("lance", _) => Source::Lance {
@@ -224,6 +230,42 @@ fn image_cfg(
     cfg.format = image_format(format)?;
     cfg.gpu_decompress = gpu_decompress;
     cfg.merge_batches = merge_batches;
+    if window_reuse > 0 || rule != "none" || weights.is_some() {
+        use forebay_engine::image::{RuleSpec, WindowSpec};
+        use forebay_plan::Policy;
+        let policy = match rule_policy {
+            "carry" => Policy::Carry,
+            "relax" => Policy::Relax,
+            "strict" => Policy::Strict,
+            o => {
+                return Err(PyValueError::new_err(format!(
+                    "rule_policy {o}: carry, relax or strict"
+                )));
+            }
+        };
+        let rule = match rule.split_once(':') {
+            None if rule == "none" => RuleSpec::None,
+            None if rule == "homogeneous" => RuleSpec::Homogeneous(policy),
+            None if rule == "distinct" => RuleSpec::Distinct(policy),
+            Some(("perbatch", k)) => RuleSpec::PerBatch(
+                k.parse()
+                    .map_err(|_| PyValueError::new_err("rule='perbatch:K'"))?,
+                policy,
+            ),
+            _ => {
+                return Err(PyValueError::new_err(
+                    "rule: 'none', 'homogeneous', 'distinct' or 'perbatch:K' (over labels)",
+                ));
+            }
+        };
+        cfg.window = Some(WindowSpec {
+            reuse: window_reuse.max(1),
+            pool_bytes: window_pool_mb << 20,
+            block_bytes: window_block_mb << 20,
+            rule,
+            weights,
+        });
+    }
     cfg.nvcomp_lib = nvcomp_lib;
     cfg.rank = Rank {
         size: dp_size.max(1),
@@ -280,7 +322,8 @@ impl ImageLane {
         scale=(0.08, 1.0), ratio=(0.75, 4.0 / 3.0), flip=true, dct_scaling=true, threads=6,
         lookahead=4, device=0, max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
         kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
-        clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0))]
+        clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -316,6 +359,12 @@ impl ImageLane {
         gpu_decompress: bool,
         nvcomp_lib: Option<std::path::PathBuf>,
         merge_batches: usize,
+        window_reuse: u32,
+        window_pool_mb: u64,
+        window_block_mb: u64,
+        rule: &str,
+        rule_policy: &str,
+        weights: Option<Vec<f64>>,
     ) -> PyResult<Self> {
         let cfg = image_cfg(
             source,
@@ -350,6 +399,12 @@ impl ImageLane {
             gpu_decompress,
             nvcomp_lib,
             merge_batches,
+            window_reuse,
+            window_pool_mb,
+            window_block_mb,
+            rule,
+            rule_policy,
+            weights,
         )?;
         let lane = py.detach(|| Lane::new(cfg)).map_err(err)?;
         let len = lane.len();
@@ -478,7 +533,8 @@ impl ImagePlanner {
         scale=(0.08, 1.0), ratio=(0.75, 4.0 / 3.0), flip=true, dct_scaling=true, threads=6,
         lookahead=4, device=0, max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
         kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
-        clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0))]
+        clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -515,6 +571,12 @@ impl ImagePlanner {
         gpu_decompress: bool,
         nvcomp_lib: Option<std::path::PathBuf>,
         merge_batches: usize,
+        window_reuse: u32,
+        window_pool_mb: u64,
+        window_block_mb: u64,
+        rule: &str,
+        rule_policy: &str,
+        weights: Option<Vec<f64>>,
     ) -> PyResult<Self> {
         let cfg = image_cfg(
             source,
@@ -549,6 +611,12 @@ impl ImagePlanner {
             gpu_decompress,
             nvcomp_lib,
             merge_batches,
+            window_reuse,
+            window_pool_mb,
+            window_block_mb,
+            rule,
+            rule_policy,
+            weights,
         )?;
         let planner = py
             .detach(|| forebay_engine::image::ImagePlanner::new(cfg))
@@ -586,9 +654,12 @@ impl ImagePlanner {
         a.set_item("rows", st.rows)?;
         a.set_item("label", st.label)?;
         a.set_item("bytes", st.bytes)?;
+        a.set_item("copy", st.copy)?;
         let b = pyo3::types::PyDict::new(py);
         b.set_item("step", tt.step)?;
         b.set_item("merge_group", tt.group)?;
+        b.set_item("window", tt.window)?;
+        b.set_item("well_formed", tt.well_formed)?;
         b.set_item("samples", tt.samples)?;
         b.set_item("reads", tt.reads)?;
         b.set_item("bytes", tt.bytes)?;

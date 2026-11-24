@@ -10,9 +10,10 @@
 
 Columns by pipeline (view.kind):
 - image. samples: step, slot, position, epoch, unit (planned unit), row (first dataset row read),
-  rows (rows read: clip frames), label, bytes. steps: step, merge_group (first step of the merge
-  group its reads go out with), samples, reads, bytes, gets, fetched (merged GETs split between the steps
-  they serve, by bytes).
+  rows (rows read: clip frames), label, bytes, copy (window plans: which use of the row this epoch).
+  steps: step, merge_group (first step of the merge group its reads go out with), samples, reads,
+  bytes, gets, fetched (merged GETs split between the steps they serve, by bytes; window plans: a
+  window's block reads at its first step), window, well_formed (the batch satisfies the rule).
 - audio. samples: step, slot, position, epoch, row, bucket, duration (manifest, s), seconds
   (delivered: cut to max_seconds or the window), bytes. steps: step, bucket, samples, reads, bytes,
   gets, fetched, batch_seconds (T of the [B, C, T] batch), audio_seconds, padded_seconds.

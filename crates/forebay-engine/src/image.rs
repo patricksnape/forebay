@@ -185,6 +185,9 @@ pub struct ImageConfig {
     pub io_limit: usize,
     /// Batches whose reads are merged together (0: automatic, see `merge_batches`).
     pub merge_batches: usize,
+    /// Window plans: block reads plus batches composed in memory with reuse and batch rules (item
+    /// mode). None: the classic plan.
+    pub window: Option<WindowSpec>,
     /// Merge reads of one batch whose gap is at most this: whole runs with block shuffle, whole
     /// clips for frame clips (Lance pads blobs to 64-byte alignment, so neighbouring rows are
     /// often a few bytes apart; with a gap of 0 a 32-frame clip was ~17 GETs instead of one).
@@ -219,6 +222,7 @@ impl ImageConfig {
             io_limit: 16,
             coalesce_gap: 64 << 10,
             merge_batches: 0,
+            window: None,
         }
     }
 }
@@ -1034,6 +1038,8 @@ pub struct ImageLane {
 }
 
 struct ReadModel {
+    /// Window plan (cfg.window, item mode).
+    window: Option<Arc<forebay_plan::WindowPlan>>,
     idx: Arc<Vec<Item>>,
     objects: Arc<Vec<Arc<str>>>,
     clips: Option<Arc<ImageClips>>,
@@ -1161,6 +1167,106 @@ fn extra_locs(cfg: &ImageConfig, manifest_dir: Option<&std::path::Path>) -> Resu
     })
 }
 
+/// Window-plan settings for an image lane.
+#[derive(Debug, Clone)]
+pub struct WindowSpec {
+    /// Most uses of one image per read of its block.
+    pub reuse: u32,
+    /// Resident bytes per window (compressed, host).
+    pub pool_bytes: u64,
+    /// Target block size: runs of storage-adjacent rows up to this many bytes, read together.
+    pub block_bytes: u64,
+    /// Batch rule over the rows' labels (until attributes: label is the only group).
+    pub rule: RuleSpec,
+    /// Per-row weights (expected uses per epoch); None: every row once.
+    pub weights: Option<Vec<f64>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleSpec {
+    None,
+    Homogeneous(forebay_plan::Policy),
+    Distinct(forebay_plan::Policy),
+    PerBatch(u32, forebay_plan::Policy),
+}
+
+/// The window plan of an image dataset: blocks are runs of storage-adjacent rows up to
+/// `block_bytes`; groups for the rule are the rows' labels.
+fn window_plan(
+    cfg: &ImageConfig,
+    spec: &WindowSpec,
+    idx: &[Item],
+) -> Result<forebay_plan::WindowPlan> {
+    use forebay_plan::{Layout, Rule, WindowConfig, WindowPlan};
+    let n = idx.len() as u64;
+    let mut starts = vec![0u64];
+    let mut bytes = vec![0u64];
+    for (u, e) in idx.iter().enumerate() {
+        let last = bytes.last_mut().unwrap();
+        if *last > 0 && *last + e.len as u64 > spec.block_bytes.max(1) {
+            starts.push(u as u64);
+            bytes.push(0);
+        }
+        *bytes.last_mut().unwrap() += e.len as u64;
+    }
+    let layout = Layout::new(starts, n, bytes);
+    let repeats = match &spec.weights {
+        Some(w) if w.len() as u64 == n => Repeats::weighted(w),
+        Some(w) => {
+            return Err(Error::Other(format!(
+                "weights: {} values for {n} rows",
+                w.len()
+            )));
+        }
+        None => Repeats::once(n),
+    };
+    let groups = || {
+        let mut codes: std::collections::BTreeMap<i64, u32> = Default::default();
+        let g: Vec<u32> = idx
+            .iter()
+            .map(|e| {
+                let k = codes.len() as u32;
+                *codes.entry(e.label).or_insert(k)
+            })
+            .collect();
+        Arc::new(g)
+    };
+    let rule = match spec.rule {
+        RuleSpec::None => Rule::None,
+        RuleSpec::Homogeneous(policy) => Rule::Homogeneous {
+            groups: groups(),
+            policy,
+        },
+        RuleSpec::Distinct(policy) => Rule::Distinct {
+            groups: groups(),
+            policy,
+        },
+        RuleSpec::PerBatch(k, policy) => {
+            if k == 0 || !(cfg.batch as u64 * cfg.rank.size).is_multiple_of(k as u64) {
+                return Err(Error::Other(
+                    "PerBatch: k must divide the global batch".into(),
+                ));
+            }
+            Rule::PerBatch {
+                groups: groups(),
+                k,
+                policy,
+            }
+        }
+    };
+    Ok(WindowPlan::new(
+        WindowConfig {
+            seed: cfg.seed,
+            global_batch: cfg.batch as u64 * cfg.rank.size,
+            reuse: spec.reuse.max(1),
+            pool_bytes: spec.pool_bytes,
+            rule,
+        },
+        layout,
+        repeats,
+    ))
+}
+
 /// What an image lane will read, step by step, without reading or a GPU: the plan's samples
 /// (rows, labels, bytes) and its requests (merged as the lane merges them), for any start and
 /// shuffle. Built from the same index, plan and row selection as the lane.
@@ -1185,6 +1291,8 @@ pub struct SampleTable {
     pub label: Vec<i64>,
     /// Blob bytes the sample reads (frames and extra).
     pub bytes: Vec<u64>,
+    /// Window plans: which of the unit's uses this epoch (0 otherwise).
+    pub copy: Vec<u32>,
 }
 
 /// Per step: its samples' reads and the GET requests they take (a merged read shared by several
@@ -1199,6 +1307,9 @@ pub struct StepTable {
     pub bytes: Vec<u64>,
     pub gets: Vec<f64>,
     pub fetched: Vec<f64>,
+    /// Window plans: the step's window and whether it satisfies the batch rule (else 0 / true).
+    pub window: Vec<u32>,
+    pub well_formed: Vec<bool>,
 }
 
 type StepReads = (Vec<forebay_plan::Item>, Vec<Read>, Vec<u64>);
@@ -1231,8 +1342,18 @@ impl ImagePlanner {
         }
         let n_items = clips.as_ref().map_or(n, |c| c.units.len() as u64);
         let group = merge_batches(&cfg, &idx, ARENA);
+        let window = match &cfg.window {
+            None => None,
+            Some(_) if clips.is_some() => {
+                return Err(Error::Other(
+                    "window plans cover item mode (not clips) for now".into(),
+                ));
+            }
+            Some(spec) => Some(Arc::new(window_plan(&cfg, spec, &idx)?)),
+        };
         Ok(ImagePlanner {
             model: ReadModel {
+                window,
                 idx,
                 objects,
                 clips,
@@ -1285,6 +1406,9 @@ impl ImagePlanner {
         steps: u64,
         shuffle: Option<Shuffle>,
     ) -> (SampleTable, StepTable) {
+        if let (Some(wp), None) = (&self.model.window, shuffle) {
+            return self.window_tables(wp, start, steps);
+        }
         let (m, cfg) = (&self.model, &self.cfg);
         let sh = shuffle.unwrap_or(cfg.shuffle);
         let plan = image_plan(cfg, m.n_items, sh);
@@ -1326,6 +1450,7 @@ impl ImagePlanner {
                         st.rows.push(per as u32);
                         st.label.push(m.idx[first[i] as usize].label);
                         st.bytes.push(b);
+                        st.copy.push(0);
                     }
                 }
                 spans.push((step, in_range, k, reqs.len()..reqs.len() + step_reqs.len()));
@@ -1361,6 +1486,8 @@ impl ImagePlanner {
                     tt.bytes.push(reqs[r].iter().map(|q| q.len() as u64).sum());
                     tt.gets.push(gets[si]);
                     tt.fetched.push(fetched[si]);
+                    tt.window.push(((g - cfg.start_step) / window) as u32);
+                    tt.well_formed.push(true);
                 }
             }
             g += window;
@@ -1378,6 +1505,65 @@ impl ImagePlanner {
         self.cfg.batch
     }
 
+    /// tables() for a window plan: the composed batches; a window's GETs (its blocks, merged as
+    /// read_many merges them) are counted at the first viewed step of that window.
+    fn window_tables(
+        &self,
+        wp: &forebay_plan::WindowPlan,
+        start: Option<u64>,
+        steps: u64,
+    ) -> (SampleTable, StepTable) {
+        let (m, cfg) = (&self.model, &self.cfg);
+        let s0 = start.unwrap_or(cfg.start_step);
+        let g = cfg.batch as u64 * cfg.rank.size;
+        let (mut st, mut tt) = (SampleTable::default(), StepTable::default());
+        let mut seen: std::collections::BTreeSet<(u32, u32)> = Default::default();
+        for s in s0..s0 + steps {
+            let b = wp.rank_batch(s, cfg.rank.size, cfg.rank.rank);
+            let pos0 = s * g + cfg.rank.rank * cfg.batch as u64;
+            let mut bytes = 0u64;
+            for (i, x) in b.uses.iter().enumerate() {
+                let e = m.idx[x.unit as usize];
+                st.step.push(s);
+                st.slot.push(i as u32);
+                st.position.push(pos0 + i as u64);
+                st.epoch.push(b.epoch);
+                st.unit.push(x.unit);
+                st.row.push(x.unit);
+                st.rows.push(1);
+                st.label.push(e.label);
+                st.bytes.push(e.len as u64);
+                st.copy.push(x.copy);
+                bytes += e.len as u64;
+            }
+            let (mut gets, mut fetched) = (0f64, 0f64);
+            if seen.insert((b.epoch, b.window)) {
+                let mut reqs = Vec::new();
+                for (blk, _) in wp.window_reads(b.epoch, b.window) {
+                    reqs.extend(
+                        wp.layout()
+                            .block_units(blk as usize)
+                            .map(|u| item_read(&m.idx, &m.objects, u)),
+                    );
+                }
+                for (gr, _) in forebay_io::coalesce(&reqs, cfg.coalesce_gap, m.max_coalesced) {
+                    gets += 1.0;
+                    fetched += (gr.range.end - gr.range.start) as f64;
+                }
+            }
+            tt.step.push(s);
+            tt.group.push(s);
+            tt.samples.push(b.uses.len() as u32);
+            tt.reads.push(b.uses.len() as u32);
+            tt.bytes.push(bytes);
+            tt.gets.push(gets);
+            tt.fetched.push(fetched);
+            tt.window.push(b.window);
+            tt.well_formed.push(b.well_formed);
+        }
+        (st, tt)
+    }
+
     /// Predict the reads of `steps` steps from the lane's start (no IO): with `shuffle` (default:
     /// the lane's), reads merged `gap` bytes apart (default: the lane's) within groups of `window`
     /// consecutive batches (0: as the lane would merge for that shuffle, see `merge_batches`).
@@ -1388,6 +1574,29 @@ impl ImagePlanner {
         gap: Option<u64>,
         window: usize,
     ) -> ReadPlan {
+        if let (Some(_), None, None, 0) = (&self.model.window, shuffle, gap, window) {
+            // Window plan: from its tables (the composed batches and their windows' reads).
+            let (st, tt) = self.tables(None, steps, None);
+            let bytes: u64 = st.bytes.iter().sum();
+            let baked: u64 = tt
+                .bytes
+                .iter()
+                .map(|&b| b.div_ceil(self.model.max_coalesced as u64).max(1))
+                .sum();
+            let (same, chance) = label_runs(&self.model.idx);
+            return ReadPlan {
+                steps,
+                samples: st.step.len() as u64,
+                reads: st.step.len() as u64,
+                bytes,
+                fetched: tt.fetched.iter().sum::<f64>() as u64,
+                gets: tt.gets.iter().sum::<f64>().round() as u64,
+                baked_gets: baked,
+                window: 1,
+                adjacent_same_label_ppm: same,
+                chance_same_label_ppm: chance,
+            };
+        }
         let m = &self.model;
         let cfg = &self.cfg;
         let plan = image_plan(cfg, m.n_items, shuffle.unwrap_or(cfg.shuffle));
@@ -1536,7 +1745,13 @@ impl ImageLane {
             max_coalesced: MAX_COALESCED,
             ..Default::default()
         };
-        let sched = Scheduler::new(transport, Arena::heap(ARENA), io_cfg);
+        // Window plans keep a few windows of compressed blocks resident (the current one, the one
+        // before it for carried uses, the next one prefetching).
+        let arena_bytes = cfg
+            .window
+            .as_ref()
+            .map_or(ARENA, |w| ARENA.max(4 * w.pool_bytes as usize));
+        let sched = Scheduler::new(transport, Arena::heap(arena_bytes), io_cfg);
         // Read bytes in flight for clip batches: 3/4 of the arena, in BUDGET_UNIT permits.
         let budget_units = ((ARENA as u64 * 3 / 4) / BUDGET_UNIT).max(1) as u32;
 
@@ -1611,7 +1826,143 @@ impl ImageLane {
         let fatal_io = fatal.clone();
         let (dispatched_io, dispatched_io2) = (dispatched.clone(), dispatched.clone());
         let group = planner.model.group;
-        let io = if let Some(cl) = clips {
+        let io = if let Some(wp) = planner.model.window.clone() {
+            let (sched2, idx2, objects2) = (sched.clone(), idx.clone(), objects.clone());
+            rt.spawn(async move {
+                // A window's block reads: read index -> (its block's first unit, each unit's bytes).
+                type Win = Arc<std::collections::HashMap<u32, (u64, Vec<Option<Buf>>)>>;
+                let fetch = |e: u32, w: u32| {
+                    let (sched, wp, idx, objects) =
+                        (sched2.clone(), wp.clone(), idx2.clone(), objects2.clone());
+                    tokio::spawn(async move {
+                        let range = wp.window_read_range(e, w);
+                        let reads = wp.window_reads(e, w);
+                        let mut reqs = Vec::new();
+                        let mut spans = Vec::with_capacity(reads.len());
+                        for (i, &(b, _)) in reads.iter().enumerate() {
+                            let units = wp.layout().block_units(b as usize);
+                            spans.push((
+                                range.start + i as u32,
+                                units.start,
+                                reqs.len(),
+                                units.end - units.start,
+                            ));
+                            reqs.extend(units.map(|u| item_read(&idx, &objects, u)));
+                        }
+                        let bufs = sched.read_many(reqs).await;
+                        let map: std::collections::HashMap<u32, (u64, Vec<Option<Buf>>)> = spans
+                            .into_iter()
+                            .map(|(ri, first, at, n)| {
+                                let v = bufs[at..at + n as usize]
+                                    .iter()
+                                    .map(|b| b.as_ref().ok().cloned())
+                                    .collect();
+                                (ri, (first, v))
+                            })
+                            .collect();
+                        Arc::new(map) as Win
+                    })
+                };
+                let mut wins: BTreeMap<(u32, u32), Win> = BTreeMap::new();
+                let mut pending: BTreeMap<(u32, u32), tokio::task::JoinHandle<Win>> =
+                    BTreeMap::new();
+                let g_global = batch as u64 * rank.size;
+                for s in start.. {
+                    let b = wp.rank_batch(s, rank.size, rank.rank);
+                    let (e, w) = (b.epoch, b.window);
+                    // Windows this batch reads from (carried uses may come from earlier ones).
+                    let mut need: Vec<(u32, u32)> = b
+                        .uses
+                        .iter()
+                        .map(|x| (e, wp.window_of_read(e, x.read)))
+                        .collect();
+                    need.sort();
+                    need.dedup();
+                    for k in need {
+                        if let std::collections::btree_map::Entry::Vacant(slot) = wins.entry(k) {
+                            let h = pending.remove(&k).unwrap_or_else(|| fetch(k.0, k.1));
+                            match h.await {
+                                Ok(win) => {
+                                    slot.insert(win);
+                                }
+                                Err(_) => return,
+                            }
+                        }
+                    }
+                    // Prefetch the next window (or the next epoch's first).
+                    let next = if w + 1 < wp.windows(e) {
+                        (e, w + 1)
+                    } else {
+                        (e + 1, 0)
+                    };
+                    if !wins.contains_key(&next) && !pending.contains_key(&next) {
+                        pending.insert(next, fetch(next.0, next.1));
+                    }
+                    // Keep the previous window (carried uses) and newer.
+                    let keep = if w > 0 { (e, w - 1) } else { (e, 0) };
+                    wins.retain(|k, _| *k >= keep);
+                    let bufs: Vec<Option<Buf>> = b
+                        .uses
+                        .iter()
+                        .map(|x| {
+                            let win = &wins[&(e, wp.window_of_read(e, x.read))];
+                            let (first, v) = &win[&x.read];
+                            v[(x.unit - first) as usize].clone()
+                        })
+                        .collect();
+                    if !bufs.is_empty() && bufs.iter().all(|b| b.is_none()) {
+                        *fatal_io.lock().unwrap() = Some(format!(
+                            "every read of step {s} failed ({} reads)",
+                            bufs.len()
+                        ));
+                        return;
+                    }
+                    let Ok(staging) = tokio::task::block_in_place(|| free_rx.recv()) else {
+                        return;
+                    };
+                    let k = b.uses.len();
+                    let pos0 = s * g_global + rank.rank * batch as u64;
+                    let staging_len = staging.len();
+                    let bt = Arc::new(Batch {
+                        crops: vec![[f32::NAN; 4]; k],
+                        extra_offs: Mutex::new(Vec::new()),
+                        gpu_frames: Mutex::new(vec![None; k]),
+                        gpu_extras: Mutex::new(Vec::new()),
+                        step: s,
+                        skipped: 0,
+                        end_position: pos0 + k as u64,
+                        staging,
+                        used: AtomicUsize::new(3),
+                        tail: AtomicUsize::new(desc_tail(k)),
+                        full: AtomicUsize::new(0),
+                        top: AtomicUsize::new(staging_len),
+                        data_end: AtomicUsize::new(3),
+                        descs: Mutex::new(vec![zero_desc(); k]),
+                        left: AtomicUsize::new(k),
+                        fails: AtomicUsize::new(0),
+                        labels: b.uses.iter().map(|x| idx2[x.unit as usize].label).collect(),
+                        positions: (pos0..pos0 + k as u64).collect(),
+                        rows: b.uses.iter().map(|x| x.unit).collect(),
+                        failed: Mutex::new(vec![false; k]),
+                        budget: Mutex::new(None),
+                    });
+                    for (slot, buf) in bufs.into_iter().enumerate() {
+                        let job = Job {
+                            batch: bt.clone(),
+                            slot,
+                            jpeg: buf.filter(|_| !injected_fail(bt.rows[slot])),
+                            position: pos0 + slot as u64,
+                            crop: None,
+                            extra: None,
+                        };
+                        if tokio::task::block_in_place(|| job_tx.send(job)).is_err() {
+                            return;
+                        }
+                    }
+                    dispatched_io2.store(s + 1, Relaxed);
+                }
+            })
+        } else if let Some(cl) = clips {
             let (sched2, plan2, idx2, objects2, size, seed) = (
                 sched.clone(),
                 plan.clone(),

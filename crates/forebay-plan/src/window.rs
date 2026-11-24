@@ -249,24 +249,30 @@ impl WindowPlan {
         self.repeats.copies(self.cfg.seed, e, u)
     }
 
-    /// Steps in epoch `e`.
+    /// Steps in epoch `e`: its composed batches (fills, drops and rules change the count, so it
+    /// comes from building the epoch; counts are cached).
     pub fn epoch_steps(&self, e: u32) -> u64 {
-        self.repeats
-            .epoch_len(self.cfg.seed, e)
-            .div_ceil(self.cfg.global_batch)
-            .max(1)
+        self.epoch(e).stats.steps
     }
 
-    /// (epoch, step within the epoch) of global step `s`.
+    /// (epoch, step within the epoch) of global step `s`. Locating a later epoch builds the
+    /// earlier ones once (planning only, no IO) to count their steps.
     pub fn locate(&self, s: u64) -> (u32, u64) {
-        let mut st = self.starts.lock().unwrap();
-        while *st.last().unwrap() <= s {
-            let k = (st.len() - 1) as u32;
-            let next = st[k as usize] + self.epoch_steps(k);
-            st.push(next);
+        loop {
+            let (last, k) = {
+                let st = self.starts.lock().unwrap();
+                if *st.last().unwrap() > s {
+                    let e = st.partition_point(|&x| x <= s) - 1;
+                    return (e as u32, s - st[e]);
+                }
+                (*st.last().unwrap(), (st.len() - 1) as u32)
+            };
+            let n = self.epoch_steps(k);
+            let mut st = self.starts.lock().unwrap();
+            if st.len() - 1 == k as usize {
+                st.push(last + n);
+            }
         }
-        let e = st.partition_point(|&x| x <= s) - 1;
-        (e as u32, s - st[e])
     }
 
     fn epoch(&self, e: u32) -> Arc<Epoch> {
@@ -316,6 +322,41 @@ impl WindowPlan {
             ep.window_starts[w as usize + 1],
         );
         ep.reads[a as usize..b as usize].to_vec()
+    }
+
+    /// Read indices of epoch `e`'s window `w` (index into the epoch's read schedule).
+    pub fn window_read_range(&self, e: u32, w: u32) -> std::ops::Range<u32> {
+        let ep = self.epoch(e);
+        ep.window_starts[w as usize]..ep.window_starts[w as usize + 1]
+    }
+
+    /// The window of epoch `e` that read `read` belongs to.
+    pub fn window_of_read(&self, e: u32, read: u32) -> u32 {
+        let ep = self.epoch(e);
+        (ep.window_starts.partition_point(|&a| a <= read) - 1) as u32
+    }
+
+    /// Windows in epoch `e`.
+    pub fn windows(&self, e: u32) -> u32 {
+        self.epoch(e).stats.windows
+    }
+
+    /// First global step of epoch `e`.
+    pub fn epoch_start(&self, e: u32) -> u64 {
+        loop {
+            let (len, last) = {
+                let st = self.starts.lock().unwrap();
+                if st.len() > e as usize {
+                    return st[e as usize];
+                }
+                (st.len(), *st.last().unwrap())
+            };
+            let n = self.epoch_steps((len - 1) as u32);
+            let mut st = self.starts.lock().unwrap();
+            if st.len() == len {
+                st.push(last + n);
+            }
+        }
     }
 
     pub fn epoch_stats(&self, e: u32) -> EpochStats {
@@ -829,6 +870,45 @@ mod tests {
         let (s, r) = (strict.epoch_stats(0), relax.epoch_stats(0));
         assert!(s.dropped > 0 && s.well_formed == s.steps, "{s:?}");
         assert!(r.dropped == 0 && r.well_formed < r.steps, "{r:?}");
+    }
+
+    #[test]
+    fn steps_cover_composed_batches_across_epochs() {
+        // PerBatch strict (drops) changes the step count from uses / G; global steps must still map
+        // one-to-one onto each epoch's composed batches, in order.
+        let groups: Arc<Vec<u32>> = Arc::new((0..900u32).map(|u| (u * 7919) % 37).collect());
+        let p = plan(
+            900,
+            10,
+            None,
+            1,
+            64,
+            Rule::PerBatch {
+                groups,
+                k: 4,
+                policy: Policy::Strict,
+            },
+        );
+        let q = plan(
+            900,
+            10,
+            None,
+            1,
+            64,
+            Rule::PerBatch {
+                groups: Arc::new((0..900u32).map(|u| (u * 7919) % 37).collect()),
+                k: 4,
+                policy: Policy::Strict,
+            },
+        );
+        let (n0, n1) = (p.epoch_steps(0), p.epoch_steps(1));
+        assert_ne!(n0, 900u64.div_ceil(16), "the rule changed the step count");
+        // Query epoch 1's first step cold (forces counting epoch 0) on q.
+        assert_eq!(q.batch(n0), p.batch(n0));
+        for s in 0..n0 + n1 {
+            let b = p.batch(s);
+            assert_eq!(b.epoch, u32::from(s >= n0), "step {s}");
+        }
     }
 
     #[test]

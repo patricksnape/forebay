@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, replace
 from forebay import _forebay
 from forebay._forebay import __version__
 
-__all__ = ["__version__", "trace", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Pipeline", "Segments", "UnitTable", "build_pack",
+__all__ = ["__version__", "trace", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline", "Segments", "UnitTable", "build_pack",
            "data_parallel"]
 
 
@@ -156,8 +156,17 @@ class Plan:
     #: What an epoch is made of (video): one unit per video (None), Segments(len) or a UnitTable.
     units: Segments | UnitTable | None = None
     #: Expected repeats per epoch of each video (fractional allowed: 0.5 = every other epoch on
-    #: average, 3 = three clips per epoch); every unit of a video gets the video's weight.
+    #: average, 3 = three clips per epoch); every unit of a video gets the video's weight. Images
+    #: (with `window`): expected uses per row.
     weights: tuple | None = None
+    #: Window plan (images): read blocks of storage-adjacent rows into a resident pool and compose
+    #: batches from it, reusing a read up to `reuse` times (see forebay_plan::window). None: the
+    #: classic plan.
+    window: "Window | None" = None
+    #: Batch rule over the rows' labels (window plans): "none", "homogeneous", "distinct",
+    #: "perbatch:K"; and what to do with uses a window cannot place: "carry", "relax", "strict".
+    rule: str = "none"
+    rule_policy: str = "carry"
 
     @property
     def local_batch(self) -> int:
@@ -165,6 +174,17 @@ class Plan:
         if self.batch % size:
             raise ValueError(f"global batch {self.batch} is not divisible by data-parallel size {size}")
         return self.batch // size
+
+
+@dataclass(frozen=True)
+class Window:
+    """Window plan settings: blocks of about `block_mb` of storage-adjacent rows are read whole
+    into a pool of `pool_mb` (compressed, host); each read can serve a row up to `reuse` times, so
+    oversampling costs reuse instead of reads. Deterministic: plan_view() shows every batch."""
+
+    reuse: int = 4
+    pool_mb: int = 256
+    block_mb: int = 16
 
 
 @dataclass(frozen=True)
@@ -665,6 +685,10 @@ class Pipeline:
             clip_extra=_extra_spec(im.clips.get("extra")) if im.clips else None, staging_mb=im.staging_mb,
             clip_extra_rows=[int(r) for r in im.clips["extra_rows"]] if im.clips and im.clips.get("extra_rows") else None,
             format=im.format, **(_decompress_args(im) if gpu else {}))
+        if p.window is not None or p.rule != "none" or (p.weights is not None and p.units is None):
+            w = p.window or Window()
+            kw.update(window_reuse=w.reuse, window_pool_mb=w.pool_mb, window_block_mb=w.block_mb, rule=p.rule,
+                      rule_policy=p.rule_policy, weights=None if p.weights is None else [float(x) for x in p.weights])
         return (p.source.uri, p.local_batch), kw
 
     def plan_view(self, steps: int = 200, start: int | None = None, shuffle: str | None = None,
