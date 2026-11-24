@@ -739,29 +739,7 @@ impl Scheduler {
     /// in request order; coalesced results share one allocation.
     pub async fn read_many(&self, reqs: Vec<Read>) -> Vec<Result<Buf, Error>> {
         let cfg = &self.0.cfg;
-        let mut order: Vec<usize> = (0..reqs.len()).collect();
-        order.sort_by(|&a, &b| {
-            (&reqs[a].object, reqs[a].range.start).cmp(&(&reqs[b].object, reqs[b].range.start))
-        });
-        // groups of request indices with their merged range
-        let mut groups: Vec<(Read, Vec<usize>)> = Vec::new();
-        for i in order {
-            let r = &reqs[i];
-            if let Some((g, members)) = groups.last_mut()
-                && g.object == r.object
-                && r.range.start <= g.range.end + cfg.coalesce_gap
-                && (r.range.end.max(g.range.end) - g.range.start) as usize <= cfg.max_coalesced
-            {
-                g.range.end = g.range.end.max(r.range.end);
-                g.deadline = match (g.deadline, r.deadline) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (a, b) => a.or(b),
-                };
-                members.push(i);
-                continue;
-            }
-            groups.push((r.clone(), vec![i]));
-        }
+        let groups = coalesce(&reqs, cfg.coalesce_gap, cfg.max_coalesced);
         let mut out: Vec<Option<Result<Buf, Error>>> = (0..reqs.len()).map(|_| None).collect();
         let futs = groups.into_iter().map(|(g, members)| {
             let s = self.clone();
@@ -982,6 +960,35 @@ impl Scheduler {
         }
         res
     }
+}
+
+/// How [`Scheduler::read_many`] merges `reqs`: ranges of one object at most `gap` bytes apart, up
+/// to `max` bytes per merged read. Returns each merged read with the request indices it serves
+/// (also used to predict a plan's GETs without reading).
+pub fn coalesce(reqs: &[Read], gap: u64, max: usize) -> Vec<(Read, Vec<usize>)> {
+    let mut order: Vec<usize> = (0..reqs.len()).collect();
+    order.sort_by(|&a, &b| {
+        (&reqs[a].object, reqs[a].range.start).cmp(&(&reqs[b].object, reqs[b].range.start))
+    });
+    let mut groups: Vec<(Read, Vec<usize>)> = Vec::new();
+    for i in order {
+        let r = &reqs[i];
+        if let Some((g, members)) = groups.last_mut()
+            && g.object == r.object
+            && r.range.start <= g.range.end + gap
+            && (r.range.end.max(g.range.end) - g.range.start) as usize <= max
+        {
+            g.range.end = g.range.end.max(r.range.end);
+            g.deadline = match (g.deadline, r.deadline) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            members.push(i);
+            continue;
+        }
+        groups.push((r.clone(), vec![i]));
+    }
+    groups
 }
 
 fn reqs_len(r: &Read) -> u64 {

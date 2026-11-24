@@ -339,4 +339,76 @@ def _explain_image(pipe, st) -> Report:
             f"Use more decode threads (threads={threads * 2})",
             f"the {threads} decode threads are {100 * min(busy, 1):.0f}% busy and the training loop waits",
             f".to_torch(..., threads={threads * 2})", gain=1.5))
+    _explain_reads(pipe, st, r, wall, unit, loader_bound)
     return r
+
+
+#: Steps the read-plan analysis looks at (pure CPU over the manifest: ~ms per step).
+READ_PLAN_STEPS = 200
+#: Below this mean GET size, request latency (not bandwidth) sets the read rate of object storage.
+SMALL_GET_MB = 1.0
+#: S3 standard GET price, $ per 1,000 requests (us-east-1, 2026), and the per-prefix request rate
+#: S3 sustains before throttling (503 SlowDown).
+S3_GET_PRICE = 0.0004
+S3_PREFIX_GETS = 5500
+
+
+def _explain_reads(pipe, st, r, wall, unit, loader_bound):
+    """What the plan's reads cost in requests (from the manifest and the plan, no IO), and plans that
+    issue fewer: shuffles that keep runs of adjacent rows, or a dataset baked in plan order."""
+    lanes = st["lanes"]
+    if not lanes or not hasattr(lanes[0], "read_plan"):
+        return
+    lane = lanes[0]
+    cur = lane.read_plan(READ_PLAN_STEPS)
+    if not cur["gets"] or not cur["samples"]:
+        return
+    per = cur["gets"] / cur["samples"]
+    mb = cur["fetched"] / cur["gets"] / 1e6
+    rate = st["samples"] / wall * per
+    remote = "://" in pipe.plan.source.uri
+    merged = f", merged over {cur['window']} batches" if cur["window"] > 1 else ""
+    baked = cur["baked_gets"] / cur["samples"]
+    r.summary.append(
+        f"reads: {per:.2f} GETs per {unit[:-1]} ({mb:.2f} MB each{merged}) = {rate:.0f} GETs/s at this rate; "
+        f"baked in plan order: {baked:.2f} per {unit[:-1]}")
+    if mb >= SMALL_GET_MB or per <= 1.5 * baked:
+        return
+    # Alternatives: shuffles keeping runs of adjacent rows (item datasets; clips are already whole
+    # runs), each read with the merge window the lane would use for it.
+    alts = []
+    if not pipe._image.clips:
+        b = pipe.plan.local_batch
+        for sh in (f"runs:{k}" for k in (16, 64) if k <= b) :
+            alts.append((sh, lane.read_plan(READ_PLAN_STEPS, shuffle=sh)))
+        alts.append(("block:64,16", lane.read_plan(READ_PLAN_STEPS, shuffle="block:64,16")))
+    alts = [(sh, a) for sh, a in alts if a["gets"] < 0.5 * cur["gets"]]
+    lines = [f"shuffle=\"{sh}\": {a['gets'] / a['samples']:.2f} GETs per {unit[:-1]} "
+             f"({a['fetched'] / a['gets'] / 1e6:.1f} MB each)" for sh, a in alts]
+    lines.append(f"bake (rows rewritten in this plan's order): {baked:.2f} per {unit[:-1]} "
+                 f"({cur['bytes'] / cur['baked_gets'] / 1e6:.1f} MB each), global-shuffle quality for the "
+                 "baked epochs")
+    best = min([a["gets"] for _, a in alts] + [cur["baked_gets"]])
+    cost = per * 1e6 * S3_GET_PRICE / 1000
+    why = (f"{per:.2f} GETs per {unit[:-1]} of {mb * 1e3:.0f} KB: on object storage each GET pays a round trip "
+           f"(~20-100 ms), so the read rate is set by requests, not bandwidth (ImageNet from S3 + 20 ms, "
+           f"batch 256: global shuffle 2,295 img/s; block:64,16 merged across batches 7,150 and runs:64 8,514, "
+           f"~32x fewer GETs). "
+           f"S3 GETs cost ${cost:.2f} per million {unit}")
+    if rate > 0.5 * S3_PREFIX_GETS:
+        why += f"; {rate:.0f} GETs/s nears S3's ~{S3_PREFIX_GETS} per prefix per second (503 SlowDown)"
+    same, chance = cur["adjacent_same_label_ppm"] / 1e4, cur["chance_same_label_ppm"] / 1e4
+    if alts and same > max(5 * chance, chance + 10):
+        mixing = (f". The rows are stored sorted by label ({same:.0f}% of neighbouring rows share one; random "
+                  f"order: {chance:.1f}%), so runs and blocks would be (nearly) single-class: bake, or rewrite "
+                  "the dataset in a random row order first")
+        lines = lines[-1:]
+    else:
+        mixing = (". Runs and blocks mix less: adjacent rows train together (labels look unsorted: "
+                  f"{same:.1f}% of neighbouring rows share one, {chance:.1f}% by chance)" if alts else "")
+    r.findings.append(Finding(
+        f"Issue fewer, larger reads ({per:.2f} -> {best / cur['samples']:.2f} GETs per {unit[:-1]})",
+        why,
+        "; ".join(lines) + mixing,
+        gain=min(cur["gets"] / best, 3.0) if (remote and loader_bound) else 1.0,
+        kind="speed" if remote else "cost"))

@@ -183,6 +183,8 @@ pub struct ImageConfig {
     pub max_batches_out: usize,
     /// Scheduler concurrency to start from (adaptive above it).
     pub io_limit: usize,
+    /// Batches whose reads are merged together (0: automatic, see `merge_batches`).
+    pub merge_batches: usize,
     /// Merge reads of one batch whose gap is at most this: whole runs with block shuffle, whole
     /// clips for frame clips (Lance pads blobs to 64-byte alignment, so neighbouring rows are
     /// often a few bytes apart; with a gap of 0 a 32-frame clip was ~17 GETs instead of one).
@@ -216,6 +218,7 @@ impl ImageConfig {
             max_batches_out: 4,
             io_limit: 16,
             coalesce_gap: 64 << 10,
+            merge_batches: 0,
         }
     }
 }
@@ -420,6 +423,12 @@ struct GpuDecode {
 
 const REGION_PAD: usize = 256;
 
+/// The image lane's read arena (bytes).
+const ARENA: usize = 256 << 20;
+
+/// Largest merged read (bytes).
+const MAX_COALESCED: usize = 8 << 20;
+
 /// Alignment of chunks copied into staging for nvCOMP (its input alignment is at most this).
 const CHUNK_ALIGN: usize = 16;
 
@@ -531,6 +540,89 @@ fn stage_frame(
 
 /// A clip's crop rectangle [x, y, w, h]: the box jittered (size x (1 +/- s), centre +/- t x size)
 /// and expanded around its centre to the output aspect (h, w).
+/// The rows a clip batch reads (each clip's `frames` consecutive rows from a random start, clamped
+/// to the unit), the clips' boxes and the items' positions, per frame slot.
+fn clip_rows(
+    cl: &ImageClips,
+    items: &[forebay_plan::Item],
+    seed: u64,
+    size: (u32, u32),
+) -> (Vec<u64>, Vec<[f32; 4]>, Vec<u64>) {
+    let t = cl.frames as u64;
+    let mut rows = Vec::with_capacity(items.len() * t as usize);
+    let mut crops = Vec::with_capacity(rows.capacity());
+    let mut pos = Vec::with_capacity(rows.capacity());
+    for it in items {
+        let (first, len, bx) = cl.units[it.unit as usize];
+        let mut rng = Rng::new(seed ^ 0xC11B_5EED, it.position);
+        let room = (len as u64).saturating_sub(t) + 1;
+        let s0 = first + ((rng.f() * room as f64) as u64).min(room - 1);
+        let r = clip_rect(bx, size, cl.jitter, &mut rng);
+        for j in 0..t {
+            rows.push((s0 + j).min(first + len as u64 - 1));
+            crops.push(r);
+            pos.push(it.position);
+        }
+    }
+    (rows, crops, pos)
+}
+
+/// A clip batch's reads: its frames (in slot order), then one extra per clip if there are extras.
+fn clip_reads(
+    cl: &ImageClips,
+    items: &[forebay_plan::Item],
+    rows: &[u64],
+    idx: &[Item],
+    objects: &[Arc<str>],
+    xlocs: Option<&Vec<(u32, u64, u32)>>,
+) -> Vec<Read> {
+    let t = cl.frames as usize;
+    let mut reqs: Vec<Read> = rows.iter().map(|&r| item_read(idx, objects, r)).collect();
+    if let Some(l) = xlocs {
+        reqs.extend((0..items.len()).map(|i| {
+            let xr = cl
+                .extra_rows
+                .get(items[i].unit as usize)
+                .copied()
+                .unwrap_or(rows[i * t]);
+            let (o, off, len) = l[xr as usize];
+            Read::new(objects[o as usize].clone(), off..off + len as u64)
+        }));
+    }
+    reqs
+}
+
+fn item_read(idx: &[Item], objects: &[Arc<str>], row: u64) -> Read {
+    let e = idx[row as usize];
+    Read::new(
+        objects[e.object as usize].clone(),
+        e.offset..e.offset + e.len as u64,
+    )
+}
+
+/// What a plan's reads cost, computed from the manifest and the plan without reading.
+#[derive(Debug, Clone, Default)]
+pub struct ReadPlan {
+    pub steps: u64,
+    /// Planned samples (images or clips) and their blob reads (frames, extras).
+    pub samples: u64,
+    pub reads: u64,
+    /// Bytes the samples need, and bytes fetched (merged reads also fetch the gaps between them).
+    pub bytes: u64,
+    pub fetched: u64,
+    /// GET requests: reads merged within each group of `window` consecutive batches.
+    pub gets: u64,
+    /// GET requests if the dataset were baked (rows rewritten in this plan's order, so each
+    /// batch is one contiguous range): about one per max-sized read.
+    pub baked_gets: u64,
+    /// Batches merged together.
+    pub window: u64,
+    /// Neighbouring rows with the same label, per million (storage sorted by class makes runs of
+    /// adjacent rows single-class), and the same for a random order (chance).
+    pub adjacent_same_label_ppm: u64,
+    pub chance_same_label_ppm: u64,
+}
+
 fn clip_rect(b: [f32; 4], (oh, ow): (u32, u32), (js, jt): (f32, f32), rng: &mut Rng) -> [f32; 4] {
     let mut u = || rng.f() as f32 * 2.0 - 1.0;
     let sc = 1.0 + js * u();
@@ -937,9 +1029,146 @@ pub struct ImageLane {
     /// Steps the IO stage has fully handed to the decode threads (for the long-wait diagnostic).
     dispatched: Arc<AtomicU64>,
     n: u64,
+    /// What the plan reads (for read_plan).
+    model: ReadModel,
+}
+
+struct ReadModel {
+    idx: Arc<Vec<Item>>,
+    objects: Arc<Vec<Arc<str>>>,
+    clips: Option<Arc<ImageClips>>,
+    xlocs: Option<Arc<Vec<(u32, u64, u32)>>>,
+    n_items: u64,
+    max_coalesced: usize,
+    /// Batches the lane merges reads over.
+    group: usize,
+}
+
+/// Batches whose reads are merged together (item mode). A block shuffle keeps blocks contiguous but
+/// mixes each window of blocks over the batches that consume it, so a batch alone holds fragments
+/// of many blocks: merging over the window's batches recovers the blocks (ImageNet batch 256,
+/// block:64,64: 228 -> 11 GETs per batch). Capped so a group's bytes stay within a quarter of
+/// the read arena. `cfg.merge_batches` > 0 overrides.
+fn merge_batches(cfg: &ImageConfig, idx: &[Item], arena: usize) -> usize {
+    if cfg.merge_batches > 0 {
+        return cfg.merge_batches;
+    }
+    if cfg.clips.is_some() || cfg.shuffle.block <= 1 {
+        return 1;
+    }
+    let span = cfg.shuffle.block.saturating_mul(cfg.shuffle.window);
+    let want = span.div_ceil(cfg.batch as u64).clamp(1, 64) as usize;
+    let mean = idx.iter().map(|e| e.len as u64).sum::<u64>() / idx.len().max(1) as u64;
+    let fits = (arena as u64 / 4 / (cfg.batch as u64 * mean.max(1))).max(1) as usize;
+    want.min(fits)
+}
+
+/// (neighbouring rows sharing a label, the chance of two random rows sharing one), per million.
+fn label_runs(idx: &[Item]) -> (u64, u64) {
+    if idx.len() < 2 {
+        return (0, 0);
+    }
+    let same = idx.windows(2).filter(|w| w[0].label == w[1].label).count() as u64;
+    let mut counts: std::collections::HashMap<i64, u64> = Default::default();
+    for e in idx {
+        *counts.entry(e.label).or_default() += 1;
+    }
+    let n = idx.len() as f64;
+    let chance: f64 = counts.values().map(|&c| (c as f64 / n).powi(2)).sum();
+    (
+        same * 1_000_000 / (idx.len() as u64 - 1),
+        (chance * 1e6) as u64,
+    )
+}
+
+fn image_plan(cfg: &ImageConfig, n_items: u64, shuffle: Shuffle) -> Plan<PerSample> {
+    Plan::new(
+        PerSample(n_items),
+        Repeats::once(n_items),
+        PlanConfig {
+            seed: cfg.seed,
+            global_batch: cfg.batch as u64 * cfg.rank.size,
+            shuffle,
+            sampler: Sampler::Whole,
+            aug_epoch_offset: 0,
+        },
+    )
 }
 
 impl ImageLane {
+    /// Batches the lane merges reads over (1: each batch alone).
+    pub fn merge_window(&self) -> usize {
+        self.model.group
+    }
+
+    /// Samples (images or clips) per batch.
+    pub fn batch(&self) -> usize {
+        self.cfg.batch
+    }
+
+    /// Predict the reads of `steps` steps from the lane's start (no IO): with `shuffle` (default:
+    /// the lane's), reads merged `gap` bytes apart (default: the lane's) within groups of `window`
+    /// consecutive batches (0: as the lane would merge for that shuffle, see `merge_batches`).
+    pub fn read_plan(
+        &self,
+        steps: u64,
+        shuffle: Option<Shuffle>,
+        gap: Option<u64>,
+        window: usize,
+    ) -> ReadPlan {
+        let m = &self.model;
+        let cfg = &self.cfg;
+        let plan = image_plan(cfg, m.n_items, shuffle.unwrap_or(cfg.shuffle));
+        let gap = gap.unwrap_or(cfg.coalesce_gap);
+        let window = match (window, shuffle) {
+            (0, None) => m.group,
+            (0, Some(sh)) => {
+                let mut c = cfg.clone();
+                c.shuffle = sh;
+                merge_batches(&c, &m.idx, ARENA)
+            }
+            (w, _) => w,
+        } as u64;
+        let (same, chance) = label_runs(&m.idx);
+        let mut r = ReadPlan {
+            steps,
+            window,
+            adjacent_same_label_ppm: same,
+            chance_same_label_ppm: chance,
+            ..Default::default()
+        };
+        let s0 = cfg.start_step;
+        let mut s = s0;
+        while s < s0 + steps {
+            let mut reqs = Vec::new();
+            for step in s..(s + window).min(s0 + steps) {
+                let items = plan.rank_batch(step, cfg.rank.size, cfg.rank.rank);
+                r.samples += items.len() as u64;
+                let step_reqs = match &m.clips {
+                    Some(cl) => {
+                        let (rows, _, _) = clip_rows(cl, &items, cfg.seed, cfg.size);
+                        clip_reads(cl, &items, &rows, &m.idx, &m.objects, m.xlocs.as_deref())
+                    }
+                    None => items
+                        .iter()
+                        .map(|it| item_read(&m.idx, &m.objects, it.unit))
+                        .collect(),
+                };
+                let b: u64 = step_reqs.iter().map(|q| q.len() as u64).sum();
+                r.baked_gets += b.div_ceil(m.max_coalesced as u64).max(1);
+                reqs.extend(step_reqs);
+            }
+            r.reads += reqs.len() as u64;
+            r.bytes += reqs.iter().map(|q| q.len() as u64).sum::<u64>();
+            for (g, _) in forebay_io::coalesce(&reqs, gap, m.max_coalesced) {
+                r.gets += 1;
+                r.fetched += g.range.end - g.range.start;
+            }
+            s += window;
+        }
+        r
+    }
+
     pub fn new(cfg: ImageConfig) -> Result<Self> {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -1063,26 +1292,24 @@ impl ImageLane {
         let n_items = clips.as_ref().map_or(n, |c| c.units.len() as u64);
         // Image slots per batch.
         let slots = cfg.batch * clips.as_ref().map_or(1, |c| c.frames as usize);
-        let plan = Arc::new(Plan::new(
-            PerSample(n_items),
-            Repeats::once(n_items),
-            PlanConfig {
-                seed: cfg.seed,
-                global_batch: cfg.batch as u64 * cfg.rank.size,
-                shuffle: cfg.shuffle,
-                sampler: Sampler::Whole,
-                aug_epoch_offset: 0,
-            },
-        ));
+        let plan = Arc::new(image_plan(&cfg, n_items, cfg.shuffle));
+        let model = ReadModel {
+            idx: idx.clone(),
+            objects: objects.clone(),
+            clips: clips.clone(),
+            xlocs: xlocs.clone(),
+            n_items,
+            max_coalesced: MAX_COALESCED,
+            group: 1,
+        };
         let io_cfg = IoConfig {
             hedge: None,
             initial_limit: cfg.io_limit,
             max_limit: 1024,
             coalesce_gap: cfg.coalesce_gap,
-            max_coalesced: 8 << 20,
+            max_coalesced: MAX_COALESCED,
             ..Default::default()
         };
-        const ARENA: usize = 256 << 20;
         let sched = Scheduler::new(transport, Arena::heap(ARENA), io_cfg);
         // Read bytes in flight for clip batches: 3/4 of the arena, in BUDGET_UNIT permits.
         let budget_units = ((ARENA as u64 * 3 / 4) / BUDGET_UNIT).max(1) as u32;
@@ -1157,6 +1384,9 @@ impl ImageLane {
             (sched.clone(), plan.clone(), idx.clone(), objects.clone());
         let fatal_io = fatal.clone();
         let (dispatched_io, dispatched_io2) = (dispatched.clone(), dispatched.clone());
+        let group = merge_batches(&cfg, &idx, ARENA);
+        let mut model = model;
+        model.group = group;
         let io = if let Some(cl) = clips {
             let (sched2, plan2, idx2, objects2, size, seed) = (
                 sched.clone(),
@@ -1194,47 +1424,13 @@ impl ImageLane {
                     );
                     async move {
                         let items = plan.rank_batch(s, rank.size, rank.rank);
-                        let mut rows = Vec::with_capacity(items.len() * t as usize);
-                        let mut crops = Vec::with_capacity(rows.capacity());
-                        let mut pos = Vec::with_capacity(rows.capacity());
-                        for it in &items {
-                            let (first, len, bx) = cl.units[it.unit as usize];
-                            let mut rng = Rng::new(seed ^ 0xC11B_5EED, it.position);
-                            let room = (len as u64).saturating_sub(t) + 1;
-                            let s0 = first + ((rng.f() * room as f64) as u64).min(room - 1);
-                            let r = clip_rect(bx, size, cl.jitter, &mut rng);
-                            for j in 0..t {
-                                rows.push((s0 + j).min(first + len as u64 - 1));
-                                crops.push(r);
-                                pos.push(it.position);
-                            }
-                        }
-                        let mut reqs: Vec<Read> = rows
-                            .iter()
-                            .map(|&r| {
-                                let e = idx[r as usize];
-                                Read::new(
-                                    objects[e.object as usize].clone(),
-                                    e.offset..e.offset + e.len as u64,
-                                )
-                            })
-                            .collect();
+                        let (rows, crops, pos) = clip_rows(&cl, &items, seed, size);
                         // The clips' extras go in the same read_many: a batch claims all its
                         // read memory at once, in step order. (Reading them after the frames let
                         // later batches fill the in-flight byte budget first, and this batch's
                         // extras then waited for memory only its own delivery would free.)
-                        let nframes = reqs.len();
-                        if let Some(l) = &xlocs {
-                            reqs.extend((0..items.len()).map(|i| {
-                                let xr = cl
-                                    .extra_rows
-                                    .get(items[i].unit as usize)
-                                    .copied()
-                                    .unwrap_or(rows[i * t as usize]);
-                                let (o, off, len) = l[xr as usize];
-                                Read::new(objects[o as usize].clone(), off..off + len as u64)
-                            }));
-                        }
+                        let reqs = clip_reads(&cl, &items, &rows, &idx, &objects, xlocs.as_deref());
+                        let nframes = rows.len();
                         let need: u64 = reqs.iter().map(|r| r.len() as u64).sum();
                         let units = (need.div_ceil(BUDGET_UNIT) as u32).clamp(1, budget_units);
                         let permit = budget.acquire_many_owned(units).await.ok();
@@ -1319,9 +1515,12 @@ impl ImageLane {
             })
         } else {
             rt.spawn(async move {
-                // Reads in blocks of `batch` consecutive stream positions (one read_many each, so runs of
-                // adjacent items coalesce); unreadable items are dropped and batches are filled from the
-                // following positions (skip + shift, deterministic for the same failures).
+                // Reads in groups of `group` batches of consecutive stream positions (one read_many
+                // each, so runs of adjacent items coalesce, across batches too: a block shuffle
+                // spreads each window's blocks over the batches that consume it); unreadable items
+                // are dropped and batches are filled from the following positions (skip + shift,
+                // deterministic for the same failures).
+                let span = (group * batch) as u64;
                 let reads = futures::stream::iter(0u64..)
                     .map(|k| {
                         let (sched, plan, idx, objects) = (
@@ -1331,25 +1530,19 @@ impl ImageLane {
                             objects2.clone(),
                         );
                         async move {
-                            let q0 = start_pos + k * batch as u64;
-                            let items: Vec<_> = (q0..q0 + batch as u64)
+                            let q0 = start_pos + k * span;
+                            let items: Vec<_> = (q0..q0 + span)
                                 .map(|q| plan.item(rank.position(batch as u64, q)))
                                 .collect();
                             let reqs = items
                                 .iter()
-                                .map(|it| {
-                                    let e = idx[it.unit as usize];
-                                    Read::new(
-                                        objects[e.object as usize].clone(),
-                                        e.offset..e.offset + e.len as u64,
-                                    )
-                                })
+                                .map(|it| item_read(&idx, &objects, it.unit))
                                 .collect();
                             let bufs = sched.read_many(reqs).await;
                             (q0, items, bufs)
                         }
                     })
-                    .buffered(lookahead);
+                    .buffered(lookahead.div_ceil(group).max(1) + usize::from(group > 1));
                 futures::pin_mut!(reads);
                 let mut good: std::collections::VecDeque<(u64, forebay_plan::Item, Buf)> =
                     Default::default();
@@ -1378,9 +1571,7 @@ impl ImageLane {
                             }
                         }
                     }
-                    if good.len() < batch {
-                        continue;
-                    }
+                    while good.len() >= batch {
                     let taken: Vec<_> = good.drain(..batch).collect();
                     let end_position = taken.last().unwrap().0 + 1;
                     let Ok(staging) = tokio::task::block_in_place(|| free_rx.recv()) else {
@@ -1431,6 +1622,7 @@ impl ImageLane {
                     }
                     s += 1;
                     dispatched_io2.store(s, Relaxed);
+                    }
                 }
             })
         };
@@ -1474,6 +1666,7 @@ impl ImageLane {
             pending_status: None,
             pending: BTreeMap::new(),
             n,
+            model,
         })
     }
 

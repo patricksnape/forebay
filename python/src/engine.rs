@@ -150,7 +150,7 @@ impl ImageLane {
         scale=(0.08, 1.0), ratio=(0.75, 4.0 / 3.0), flip=true, dct_scaling=true, threads=6,
         lookahead=4, device=0, max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
         kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
-        clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None))]
+        clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -185,6 +185,7 @@ impl ImageLane {
         format: &str,
         gpu_decompress: bool,
         nvcomp_lib: Option<std::path::PathBuf>,
+        merge_batches: usize,
     ) -> PyResult<Self> {
         let src = match (kind, source.strip_prefix("s3://")) {
             ("lance", _) => Source::Lance {
@@ -237,6 +238,7 @@ impl ImageLane {
         cfg.staging_bytes = staging_mb << 20;
         cfg.format = image_format(format)?;
         cfg.gpu_decompress = gpu_decompress;
+        cfg.merge_batches = merge_batches;
         cfg.nvcomp_lib = nvcomp_lib;
         cfg.rank = Rank {
             size: dp_size.max(1),
@@ -269,6 +271,38 @@ impl ImageLane {
     /// IO scheduler summary (requests, bytes, latency, limit, retries, hedges, coalescing).
     fn io_stats(&self) -> String {
         self.lane.lock().unwrap().scheduler().stats().to_string()
+    }
+
+    /// Predicted reads of `steps` steps (no IO): with `shuffle` ('global', 'runs:K', 'block:B[,W]';
+    /// default: the lane's), reads merged `gap` bytes apart (default: the lane's) within groups of
+    /// `window` consecutive batches (0: as the lane would for that shuffle). Returns steps,
+    /// samples, reads, bytes, fetched, gets, baked_gets, window.
+    #[pyo3(signature = (steps, shuffle=None, gap=None, window=0))]
+    fn read_plan(
+        &self,
+        py: Python<'_>,
+        steps: u64,
+        shuffle: Option<&str>,
+        gap: Option<u64>,
+        window: usize,
+    ) -> PyResult<std::collections::HashMap<&'static str, u64>> {
+        let batch = self.lane.lock().unwrap().batch();
+        let sh = shuffle.map(|s| parse_shuffle(s, batch)).transpose()?;
+        let r = py.detach(|| self.lane.lock().unwrap().read_plan(steps, sh, gap, window));
+        Ok([
+            ("steps", r.steps),
+            ("samples", r.samples),
+            ("reads", r.reads),
+            ("bytes", r.bytes),
+            ("fetched", r.fetched),
+            ("gets", r.gets),
+            ("baked_gets", r.baked_gets),
+            ("window", r.window),
+            ("adjacent_same_label_ppm", r.adjacent_same_label_ppm),
+            ("chance_same_label_ppm", r.chance_same_label_ppm),
+        ]
+        .into_iter()
+        .collect())
     }
 
     fn step(&self) -> u64 {

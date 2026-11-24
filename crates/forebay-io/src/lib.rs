@@ -5,7 +5,7 @@ pub mod sim;
 pub mod transport;
 
 pub use scheduler::{
-    Cache, Chunk, Config, HedgeConfig, Read, Scheduler, StatsSnapshot, StreamOpts,
+    Cache, Chunk, Config, HedgeConfig, Read, Scheduler, StatsSnapshot, StreamOpts, coalesce,
 };
 pub use transport::{
     ChunkSink, Error, ErrorKind, Failed, FileStats, FileTransport, Filled, GetResult, StreamDone,

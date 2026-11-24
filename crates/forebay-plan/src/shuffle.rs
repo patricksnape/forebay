@@ -57,9 +57,13 @@ impl EpochOrder {
         let nb = n.div_ceil(b);
         let w = s.window.clamp(1, nb);
         let k = order_bits(seed, [epoch, 0, 0], 0x626c_6b73);
-        let blocks = Feistel::new(nb, [k[0], k[1]]);
         let tail_len = n - (nb - 1) * b;
-        let tail_pos = blocks.invert(nb - 1);
+        // A short last block stays last: placed anywhere else it shifts every later window off the
+        // batch boundaries (runs:K batches then straddle two windows: ImageNet val, runs:64, 60
+        // GETs per batch instead of 8 from there to the epoch's end). Only full blocks permute.
+        let short = tail_len < b;
+        let blocks = Feistel::new(if short { nb - 1 } else { nb }, [k[0], k[1]]);
+        let tail_pos = if short { nb - 1 } else { blocks.invert(nb - 1) };
         EpochOrder {
             n,
             b,
@@ -155,13 +159,52 @@ impl EpochOrder {
         } else {
             (o / b, o % b)
         };
-        self.blocks.apply(first + j) * b + r
+        self.block(first + j) * b + r
+    }
+
+    /// The block at block position `p` (a short last block is never permuted).
+    fn block(&self, p: u64) -> u64 {
+        if self.tail_len < self.b && p == self.nb - 1 {
+            p
+        } else {
+            self.blocks.apply(p)
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// runs:K (block K, window batch / K): every batch but the epoch's last is batch / K runs of K
+    /// adjacent slots, also when K does not divide n (the short block must not shift the windows).
+    #[test]
+    fn runs_batches_stay_whole_runs() {
+        for (n, batch, k) in [
+            (50_000u64, 256u64, 64u64),
+            (150_137, 256, 16),
+            (1_000, 32, 8),
+            (999, 64, 64),
+        ] {
+            let mut o = EpochOrder::new(
+                n,
+                Shuffle {
+                    block: k,
+                    window: batch / k,
+                },
+                7,
+                1,
+            );
+            for step in 0..n / batch - 1 {
+                let mut slots: Vec<u64> = (step * batch..(step + 1) * batch)
+                    .map(|q| o.slot(q))
+                    .collect();
+                slots.sort();
+                let runs = 1 + slots.windows(2).filter(|w| w[1] != w[0] + 1).count() as u64;
+                assert!(runs <= batch / k, "n {n} runs:{k} step {step}: {runs} runs");
+            }
+        }
+    }
 
     fn check_bijection(n: u64, s: Shuffle) {
         let mut o = EpochOrder::new(n, s, 42, 3);
