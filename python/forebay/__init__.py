@@ -218,6 +218,8 @@ class Pipeline:
     _io_limit: int = 16
     _start_step: int = 0
     _devices: tuple = ()
+    _maps: tuple = ()
+    _map_overlap: bool = True
     _state: dict = field(default_factory=dict, compare=False)
 
     def image(self, size: int | tuple[int, int] = 224, crop: str = "random_resized",
@@ -326,6 +328,84 @@ class Pipeline:
         return replace(self, _device=d.index or 0, _threads=threads, _lookahead=lookahead,
                        _max_batches_out=max_batches_out, _io_limit=io_limit)
 
+    def map(self, fn, overlap: bool = True) -> Pipeline:
+        """Apply `fn(batch) -> batch` to every batch: GPU transforms such as augmentation or
+        normalisation. Several .map calls compose in order.
+
+        With overlap (default), batch k+1's transforms are launched on a side CUDA stream before
+        batch k is handed out, so their GPU work runs next to the training step instead of after it.
+        The consumer's stream waits for that work before the batch is used, inputs are kept alive
+        until then (so forebay does not recycle a buffer the transform still reads), and
+        state_dict() still resumes exactly. To overlap, fn should only queue GPU work (no .item(),
+        .cpu() or other host syncs). overlap=False runs fn inline on the current stream."""
+        return replace(self, _maps=self._maps + (fn,), _map_overlap=overlap)
+
+    def _mapped(self, gen):
+        """Apply self._maps to the batches of gen (see .map)."""
+        if not self._maps:
+            yield from gen
+            return
+        import torch
+
+        def count(b):
+            return len(b.get("row", b.get("position", []))) if isinstance(b, dict) else 0
+
+        if not self._map_overlap:
+            for step, b in gen:
+                self._state["_mapped_n"] = count(b)
+                for f in self._maps:
+                    b = f(b)
+                yield step, b
+            return
+        dev = torch.device("cuda", self._device)
+        side = torch.cuda.Stream(device=dev)
+
+        def launch(item):
+            step, b = item
+            snap = {k: self._state[k] for k in ("step", "position") if k in self._state}
+            side.wait_stream(torch.cuda.current_stream(dev))  # the batch is ready on the current stream
+            with torch.cuda.stream(side):
+                out = b
+                for f in self._maps:
+                    out = f(out)
+            ev = torch.cuda.Event()
+            ev.record(side)
+            return step, b, out, snap, ev
+
+        def tensors(x):
+            if isinstance(x, torch.Tensor):
+                yield x
+            elif isinstance(x, dict):
+                for v in x.values():
+                    yield from tensors(v)
+            elif isinstance(x, (list, tuple)):
+                for v in x:
+                    yield from tensors(v)
+
+        cur = launch(next(gen))
+        for nxt in gen:
+            ahead = launch(nxt)  # batch k+1's transforms queue before batch k is handed out
+            step, inp, out, snap, ev = cur
+            cs = torch.cuda.current_stream(dev)
+            cs.wait_event(ev)
+            for t in tensors(out):
+                if t.is_cuda:
+                    t.record_stream(cs)  # made on the side stream, used on the consumer's
+            after = {k: self._state[k] for k in ("step", "position") if k in self._state}
+            self._state.update(snap)
+            self._state["_mapped_n"] = count(inp)
+            del inp  # released after the consumer stream's wait: covers the side-stream reads
+            yield step, out
+            self._state.update(after)
+            cur = ahead
+        step, inp, out, snap, ev = cur
+        cs = torch.cuda.current_stream(dev)
+        cs.wait_event(ev)
+        self._state.update(snap)
+        self._state["_mapped_n"] = count(inp)
+        del inp
+        yield step, out
+
     def state_dict(self) -> dict:
         """Exact resume point: the next step and the position in this rank's item stream it starts
         at, which differs from step * batch once unreadable items have been skipped. Bucketed video
@@ -428,14 +508,16 @@ class Pipeline:
         lanes = []
         def n_of(item):
             b = item[1]
+            if self._maps:
+                return self._state.get("_mapped_n", 0)
             return len(b.get("row", b.get("position", [])))
         if self._tensors:
-            yield from self._timed(self._iter_tensors(lanes), lanes, n_of)
+            yield from self._timed(self._mapped(self._iter_tensors(lanes)), lanes, n_of)
             return
         if self._video is not None:
-            yield from self._timed(self._iter_video(lanes), lanes, n_of)
+            yield from self._timed(self._mapped(self._iter_video(lanes)), lanes, n_of)
             return
-        yield from self._timed(self._iter_image(lanes), lanes, n_of)
+        yield from self._timed(self._mapped(self._iter_image(lanes)), lanes, n_of)
 
     def _iter_tensors(self, lanes):
         import torch

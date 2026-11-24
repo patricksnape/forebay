@@ -154,20 +154,20 @@ fn calibrate(ctx: &Arc<CudaContext>, streams: usize) -> R<Vec<(usize, f64)>> {
         for _ in 0..5 {
             let t = Instant::now();
             let chunk = n / s;
-            for k in 0..s {
+            for (k, &st) in g.streams.iter().enumerate().take(s) {
                 // SAFETY: inside src; slots[0] is n bytes.
                 unsafe {
                     ck(sys::cuMemcpyHtoDAsync_v2(
                         g.slots[0] + (k * chunk) as u64,
                         src.as_ptr().add(k * chunk) as *const _,
                         chunk,
-                        g.streams[k],
+                        st,
                     ))?;
                 }
             }
-            for k in 0..s {
+            for &st in g.streams.iter().take(s) {
                 // SAFETY: valid stream.
-                ck(unsafe { sys::cuStreamSynchronize(g.streams[k]) })?;
+                ck(unsafe { sys::cuStreamSynchronize(st) })?;
             }
             best = best.max(n as f64 / t.elapsed().as_secs_f64() / 1e9);
         }

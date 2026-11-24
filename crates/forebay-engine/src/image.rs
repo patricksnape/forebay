@@ -368,12 +368,22 @@ struct Batch {
     budget: Mutex<Option<tokio::sync::OwnedSemaphorePermit>>,
 }
 
+/// An upload in flight: completion event, staging region, nvCOMP status (offset, count) in it.
+type Inflight = (CudaEvent, Arc<PinnedRegion>, Option<(usize, usize)>);
+
 /// What decode_gpu produced for a batch: whether frames are in the device region, and the extras'
 /// rows there (region offset, row stride, which clips decoded, their filter).
 #[derive(Default)]
 struct GpuOut {
     frames: bool,
     extras: Option<(usize, usize, Vec<bool>, forebay_codec::Filter)>,
+    /// Staging offsets of the nvCOMP tables, statuses and frame descriptors; counts.
+    tables: usize,
+    statuses: usize,
+    images: usize,
+    chunks: usize,
+    n_images: usize,
+    max_width: u32,
 }
 
 /// An FBZC blob staged for GPU decompression: its header and where each compressed chunk sits in
@@ -393,13 +403,32 @@ struct GpuDecode {
     unfilter: CudaFunction,
     /// Decompressed blobs; the first REGION_PAD bytes stay zero (failed frames sample them).
     region: CudaSlice<u8>,
-    images: CudaSlice<forebay_cuda::kernels::Rgb8Image>,
 }
 
 const REGION_PAD: usize = 256;
 
 /// Alignment of chunks copied into staging for nvCOMP (its input alignment is at most this).
 const CHUNK_ALIGN: usize = 16;
+
+/// Copy small host data (tables, descriptors) into the batch's staging, `align`-aligned, so it
+/// travels with the batch's single upload (no pageable copy, which would sync the stream).
+fn stage_bytes(b: &Batch, bytes: &[u8], align: usize) -> Option<usize> {
+    let start = b.used.fetch_add(bytes.len() + align, Relaxed);
+    if start + bytes.len() + align > b.staging.len() {
+        return None;
+    }
+    let at = start.div_ceil(align) * align;
+    // SAFETY: [start, start + len + align) was reserved for this data alone, inside the region.
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), b.staging.as_ptr().add(at), bytes.len())
+    };
+    Some(at)
+}
+
+fn as_bytes<T: Copy>(v: &[T]) -> &[u8] {
+    // SAFETY: plain-old-data viewed as its bytes (T: Copy, no padding read: repr(C) PODs used here).
+    unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) }
+}
 
 /// Copy an FBZC blob's compressed chunks into the batch's staging (each CHUNK_ALIGN-aligned).
 fn stage_blob(b: &Batch, blob: &[u8]) -> Option<Staged> {
@@ -859,10 +888,13 @@ pub struct ImageLane {
     kernel: CudaFunction,
     pool: BufferPool,
     dstage: CudaSlice<u8>,
-    ddescs: CudaSlice<CropDesc>,
     done_rx: Receiver<Arc<Batch>>,
     free_tx: SyncSender<Arc<PinnedRegion>>,
-    inflight: VecDeque<(CudaEvent, Arc<PinnedRegion>)>,
+    /// Uploads in flight: their completion event, staging region, and the (offset, count) of the
+    /// nvCOMP chunk statuses copied back into that staging (checked when the event completes).
+    inflight: VecDeque<Inflight>,
+    /// Status location of the batch being assembled (decode_gpu -> finish).
+    pending_status: Option<(usize, usize)>,
     pending: BTreeMap<u64, Arc<Batch>>,
     next: u64,
     /// Set by the IO stage when reading cannot succeed (every read of a batch failed, or a long run
@@ -1049,7 +1081,6 @@ impl ImageLane {
         let pool = BufferPool::new(ctx.clone(), out_bytes, cfg.max_batches_out);
         // SAFETY: written by H2D before every kernel read.
         let dstage = unsafe { stream.alloc::<u8>(staging_bytes) }?;
-        let ddescs = stream.alloc_zeros::<CropDesc>(slots)?;
 
         let (job_tx, job_rx) = sync_channel::<Job>(slots * 2);
         let fatal: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
@@ -1365,7 +1396,6 @@ impl ImageLane {
                 unshuffle: forebay_cuda::kernels::unshuffle(&ctx)?,
                 unfilter: forebay_cuda::kernels::unfilter_rgb8(&ctx)?,
                 region: stream.alloc_zeros::<u8>(REGION_PAD)?,
-                images: stream.alloc_zeros::<forebay_cuda::kernels::Rgb8Image>(1)?,
             })
         } else {
             None
@@ -1387,10 +1417,10 @@ impl ImageLane {
             kernel,
             pool,
             dstage,
-            ddescs,
             done_rx,
             free_tx,
             inflight: VecDeque::new(),
+            pending_status: None,
             pending: BTreeMap::new(),
             n,
         })
@@ -1428,9 +1458,10 @@ impl ImageLane {
         &self.sched
     }
 
-    /// Decompress the batch's staged FBZC blobs on the GPU into the device region (one nvCOMP call
-    /// for every chunk), undo the Rgb8 filter of frames in place and point their crops there.
-    fn decode_gpu(&mut self, b: &Batch) -> Result<GpuOut> {
+    /// Plan the GPU decompression of the batch's staged FBZC blobs (before its upload): lay them out
+    /// in the device region, point frame crops there, and stage the nvCOMP chunk tables, status
+    /// slots and frame descriptors into the batch's staging so they upload with it.
+    fn plan_gpu(&mut self, b: &Batch) -> Result<GpuOut> {
         let mut out = GpuOut::default();
         let Some(g) = self.gpu.as_mut() else {
             return Ok(out);
@@ -1440,7 +1471,6 @@ impl ImageLane {
         if frames.iter().all(Option::is_none) && extras.iter().all(Option::is_none) {
             return Ok(out);
         }
-        let _s = crate::trace::span(c"image.gpu_decode").arg("step", b.step);
         let align = |n: usize| n.div_ceil(REGION_PAD) * REGION_PAD;
         // Region layout: [zero pad][extras: one row per clip][frames].
         let mut at = REGION_PAD;
@@ -1484,12 +1514,12 @@ impl ImageLane {
         }
         let src = self.dstage.device_ptr(&self.stream).0;
         let dst = g.region.device_ptr(&self.stream).0;
-        let mut table = Vec::new();
+        let mut chunks = Vec::new();
         let mut max_chunk = 1;
         for (ro, st) in &blobs {
             max_chunk = max_chunk.max(st.header.chunk);
             for (i, (off, len)) in st.chunks.iter().enumerate() {
-                table.push((
+                chunks.push((
                     src + *off as u64,
                     *len as usize,
                     dst + (*ro + i * st.header.chunk) as u64,
@@ -1497,43 +1527,83 @@ impl ImageLane {
                 ));
             }
         }
-        if g.zstd.as_ref().is_none_or(|z| z.max_chunks() < table.len()) {
+        if g.zstd
+            .as_ref()
+            .is_none_or(|z| z.max_chunks() < chunks.len())
+        {
             g.zstd = Some(
                 forebay_cuda::nvcomp::ZstdBatch::new(
                     g.nvcomp.clone(),
-                    self.ctx.clone(),
                     &self.stream,
-                    table.len() + table.len() / 4,
+                    chunks.len() + chunks.len() / 4,
                     max_chunk,
                 )
                 .map_err(Error::Other)?,
             );
         }
+        let full = || Error::Other("staging full for GPU decode tables: raise staging_mb".into());
+        let words = forebay_cuda::nvcomp::table_words(&chunks);
+        out.tables = stage_bytes(b, as_bytes(&words), 8).ok_or_else(full)?;
+        out.statuses = stage_bytes(b, &vec![0u8; 4 * chunks.len()], 8).ok_or_else(full)?;
+        out.chunks = chunks.len();
+        if !images.is_empty() {
+            out.images = stage_bytes(b, as_bytes(&images), 16).ok_or_else(full)?;
+            out.n_images = images.len();
+            out.max_width = images.iter().map(|m| m.width).max().unwrap_or(1) as u32;
+        }
+        Ok(out)
+    }
+
+    /// Queue the planned GPU decompression (after the batch's upload): one nvCOMP call for every
+    /// chunk, the statuses back to staging (checked when the batch retires), the Rgb8 unfilter.
+    fn run_gpu(&mut self, b: &Batch, plan: &GpuOut) -> Result<()> {
+        let Some(g) = self.gpu.as_mut() else {
+            return Ok(());
+        };
+        if plan.chunks == 0 {
+            return Ok(());
+        }
+        let _s = crate::trace::span(c"image.gpu_decode").arg("step", b.step);
+        let base = self.dstage.device_ptr(&self.stream).0;
         g.zstd
             .as_mut()
             .unwrap()
-            .decompress(&self.stream, &table)
+            .decompress(
+                &self.stream,
+                plan.chunks,
+                base + plan.tables as u64,
+                base + plan.statuses as u64,
+            )
             .map_err(Error::Other)?;
-        if !images.is_empty() {
-            if g.images.len() < images.len() {
-                g.images = self
-                    .stream
-                    .alloc_zeros::<forebay_cuda::kernels::Rgb8Image>(images.len())?;
-            }
-            self.stream.memcpy_htod(&images, &mut g.images)?;
-            let maxw = images.iter().map(|m| m.width).max().unwrap_or(1) as u32;
+        // SAFETY: plan.chunks i32 statuses from the device copy of staging back to the same offset
+        // of the (pinned) host staging, on the stream after the decompression.
+        let r = unsafe {
+            cudarc::driver::sys::cuMemcpyDtoHAsync_v2(
+                b.staging.as_ptr().add(plan.statuses) as *mut std::ffi::c_void,
+                base + plan.statuses as u64,
+                4 * plan.chunks,
+                self.stream.cu_stream(),
+            )
+        };
+        if r != cudarc::driver::sys::CUresult::CUDA_SUCCESS {
+            return Err(Error::Other(format!("status copy: {r:?}")));
+        }
+        self.pending_status = Some((plan.statuses, plan.chunks));
+        if plan.n_images > 0 {
+            let dst = g.region.device_ptr(&self.stream).0;
+            let imgs = base + plan.images as u64;
             let lc = LaunchConfig {
-                grid_dim: (maxw.div_ceil(128), images.len() as u32, 1),
+                grid_dim: (plan.max_width.div_ceil(128), plan.n_images as u32, 1),
                 block_dim: (128, 1, 1),
                 shared_mem_bytes: 0,
             };
             let mut lb = self.stream.launch_builder(&g.unfilter);
-            lb.arg(&dst).arg(&g.images);
+            lb.arg(&dst).arg(&imgs);
             // SAFETY: unfilter_rgb8(base, images): each descriptor's w x h x 3 bytes lie inside the
-            // region (laid out above); grid y = images.
+            // region (laid out in plan_gpu); the descriptors were uploaded with the staging.
             unsafe { lb.launch(lc) }?;
         }
-        Ok(out)
+        Ok(())
     }
 
     /// Printed once when next_batch has waited 30 s: where the pipeline stands.
@@ -1556,11 +1626,22 @@ impl ImageLane {
 
     /// Staging buffers whose upload has completed go back to the decode side.
     fn retire(&mut self) {
-        while let Some((ev, _)) = self.inflight.front() {
+        while let Some((ev, _, _)) = self.inflight.front() {
             if !ev.is_complete() {
                 break;
             }
-            let (_, s) = self.inflight.pop_front().unwrap();
+            let (_, s, status) = self.inflight.pop_front().unwrap();
+            if let Some((off, n)) = status {
+                // SAFETY: the completed upload's stream copied n i32 statuses to [off, off + 4n) of
+                // this staging region, which nothing writes until it is handed back below.
+                let st =
+                    unsafe { std::slice::from_raw_parts(s.as_ptr().add(off) as *const i32, n) };
+                if let Some((i, v)) = st.iter().enumerate().find(|(_, v)| **v != 0) {
+                    self.fatal.lock().unwrap().get_or_insert(format!(
+                        "nvCOMP zstd: chunk {i} of {n} failed (status {v}): corrupt FBZC blob?"
+                    ));
+                }
+            }
             let _ = self.free_tx.send(s);
         }
     }
@@ -1624,14 +1705,9 @@ impl ImageLane {
             self.stream.memcpy_htod(host, &mut out.slice_mut(0..n))?;
             return self.finish(b, out, h, w);
         }
-        let used = b.used.load(Relaxed).min(b.staging.len());
-        // SAFETY: `used` bytes of the staging region are initialised (decoded crops, staged chunks,
-        // the zero pixel) and the region stays alive (Arc in `inflight`) until the event completes.
-        let host = unsafe { std::slice::from_raw_parts(b.staging.as_ptr(), used) };
-        self.stream
-            .memcpy_htod(host, &mut self.dstage.slice_mut(0..used))?;
-        // FBZC blobs staged compressed: decompress on the GPU (sets the frames' crop offsets).
-        let gpu_out = self.decode_gpu(&b)?;
+        // FBZC blobs staged compressed: plan their GPU decompression (sets the frames' crop offsets
+        // and stages the nvCOMP tables) before the batch's single upload.
+        let gpu_out = self.plan_gpu(&b)?;
         let mut descs = b.descs.lock().unwrap().clone();
         // Failed items (read or decode): reuse another item's decoded crop (next good slot).
         let failed: Vec<bool> = descs
@@ -1645,7 +1721,18 @@ impl ImageLane {
                 descs[s] = descs[src];
             }
         }
-        self.stream.memcpy_htod(&descs, &mut self.ddescs)?;
+        // The crop descriptors travel in the staging too: a pageable copy would sync the stream.
+        let descs_off = stage_bytes(&b, as_bytes(&descs), 16)
+            .ok_or_else(|| Error::Other("staging full for descriptors: raise staging_mb".into()))?;
+        let used = b.used.load(Relaxed).min(b.staging.len());
+        // SAFETY: `used` bytes of the staging region are initialised (decoded crops, staged chunks,
+        // tables, descriptors, the zero pixel) and the region stays alive (Arc in `inflight`) until
+        // the upload's event completes.
+        let host = unsafe { std::slice::from_raw_parts(b.staging.as_ptr(), used) };
+        self.stream
+            .memcpy_htod(host, &mut self.dstage.slice_mut(0..used))?;
+        self.run_gpu(&b, &gpu_out)?;
+        let descs_ptr = self.dstage.device_ptr(&self.stream).0 + descs_off as u64;
         let lc = LaunchConfig {
             grid_dim: (
                 (w as u32).div_ceil(32),
@@ -1662,7 +1749,7 @@ impl ImageLane {
         };
         let mut lb = self.stream.launch_builder(&self.kernel);
         lb.arg(&src_base)
-            .arg(&self.ddescs)
+            .arg(&descs_ptr)
             .arg(&mut out)
             .arg(&w)
             .arg(&h);
@@ -1782,7 +1869,8 @@ impl ImageLane {
         ready.record(&self.stream)?;
         let upload_done = self.ctx.new_event(None)?;
         upload_done.record(&self.stream)?;
-        self.inflight.push_back((upload_done, b.staging.clone()));
+        self.inflight
+            .push_back((upload_done, b.staging.clone(), self.pending_status.take()));
         self.next += 1;
         let images = DeviceTensor::new(
             out,

@@ -90,7 +90,9 @@ def _contrast_mean_kernel(X, P, O, Sum, HW, BLOCK: tl.constexpr):
     b = tl.load(base + 2 * HW + offs, mask=m, other=0).to(tl.float32) / 255.0
     r, g, b = _jitter(r, g, b, n, P, O, 0.0, 4, True)
     gr = tl.where(m, 0.299 * r + 0.587 * g + 0.114 * b, 0.0)
-    tl.atomic_add(Sum + n, tl.sum(gr, 0))
+    # Per-block partial sums (summed in a fixed order afterwards): float atomics would make the
+    # mean, and so ~2e-6 of output pixels, vary by 1 level between identical runs.
+    tl.store(Sum + n * tl.num_programs(1) + tl.program_id(1), tl.sum(gr, 0))
 
 
 @triton.jit
@@ -103,9 +105,10 @@ def _colour_mean_kernel(X, P, O, CM, Sum, HW, BLOCK: tl.constexpr):
     g = tl.load(base + HW + offs, mask=m, other=0).to(tl.float32) / 255.0
     b = tl.load(base + 2 * HW + offs, mask=m, other=0).to(tl.float32) / 255.0
     r, g, b = _jitter(r, g, b, n, P, O, tl.load(CM + n), 4, False)
-    tl.atomic_add(Sum + n * 3 + 0, tl.sum(tl.where(m, r, 0.0), 0) * 255.0)
-    tl.atomic_add(Sum + n * 3 + 1, tl.sum(tl.where(m, g, 0.0), 0) * 255.0)
-    tl.atomic_add(Sum + n * 3 + 2, tl.sum(tl.where(m, b, 0.0), 0) * 255.0)
+    base = (n * tl.num_programs(1) + tl.program_id(1)) * 3
+    tl.store(Sum + base + 0, tl.sum(tl.where(m, r, 0.0), 0) * 255.0)
+    tl.store(Sum + base + 1, tl.sum(tl.where(m, g, 0.0), 0) * 255.0)
+    tl.store(Sum + base + 2, tl.sum(tl.where(m, b, 0.0), 0) * 255.0)
 
 
 @triton.jit
@@ -270,16 +273,18 @@ def gpu_augment_triton(img1, img2, flow, g, crop=(368, 768), scale=(-0.2, 0.6), 
     Geo = T(geo, np.float32)
     HW = H * W
     BLOCK = 1024
-    csum = torch.zeros(2 * B, device=dev, dtype=torch.float32)
-    fill = torch.zeros(B * 3, device=dev, dtype=torch.float32)
+    nb = triton.cdiv(HW, BLOCK)
     if photo:
-        _contrast_mean_kernel[(2 * B, triton.cdiv(HW, BLOCK))](x, P, O, csum, HW, BLOCK=BLOCK)
-        cm = csum / HW
+        part = torch.empty(2 * B, nb, device=dev, dtype=torch.float32)
+        _contrast_mean_kernel[(2 * B, nb)](x, P, O, part, HW, BLOCK=BLOCK)
+        cm = (part.sum(1) / HW).contiguous()
         # Eraser fill: colour mean of each jittered img2.
-        _colour_mean_kernel[(B, triton.cdiv(HW, BLOCK))](x[B:], P[B:], O[B:], cm[B:], fill, HW, BLOCK=BLOCK)
-        fill = fill / HW
+        partc = torch.empty(B, nb, 3, device=dev, dtype=torch.float32)
+        _colour_mean_kernel[(B, nb)](x[B:], P[B:], O[B:], cm[B:], partc, HW, BLOCK=BLOCK)
+        fill = (partc.sum(1) / HW).reshape(-1).contiguous()
     else:
-        cm = csum
+        cm = torch.zeros(2 * B, device=dev, dtype=torch.float32)
+        fill = torch.zeros(B * 3, device=dev, dtype=torch.float32)
     ch, cw = crop
     a = torch.empty(B, 3, ch, cw, device=dev, dtype=torch.float32)
     b = torch.empty_like(a)

@@ -392,7 +392,8 @@ def forebay_raw(uri: str, batch: int = 6, shape=(436, 1024), crop=(368, 768), sc
 def forebay_png(uri: str, batch: int = 6, crop=(368, 768), scale=(-0.2, 0.6), augment: bool = True,
                 threads: int = 10, staging_mb: int = 96, format: str = "auto", aug: str = "triton",
                 endpoint: str | None = None, units: str | None = None, lookahead: int | None = None,
-                io_limit: int | None = None, flow_codec: str = "shuffle-zstd", decompress: str = "auto"):
+                io_limit: int | None = None, flow_codec: str = "shuffle-zstd", decompress: str = "auto",
+                use_map: bool = False):
     """Exact storage (convert_flow_png): every frame once as its original PNG, flow as byte-shuffled
     zstd (shared by Sintel's clean/final pairs); pairs are 2-frame clips through the image lane
     (PNG decode in the decode threads, flow decoded alongside), RAFT's augmentation on the GPU."""
@@ -411,6 +412,18 @@ def forebay_png(uri: str, batch: int = 6, crop=(368, 768), scale=(-0.2, 0.6), au
             .to_torch("cuda:0", threads=threads, **({"lookahead": lookahead} if lookahead else {}),
                       **({"io_limit": io_limit} if io_limit else {})))
     g = np.random.default_rng(0)
+    if use_map and augment and aug == "triton":
+        # The augmentation as a pipeline transform: batch k+1's runs on a side stream while the
+        # consumer handles batch k.
+        from .flow_triton import gpu_augment_triton
+
+        def f(b):
+            im = b["image"]
+            return {"out": gpu_augment_triton(im[:, 0], im[:, 1], b["flow"], g, tuple(crop), tuple(scale),
+                                              planar=True), "position": b["position"]}
+        for _, b in pipe.map(f):
+            yield b["out"]
+        return
     for _, b in pipe:
         im = b["image"]
         if not augment:

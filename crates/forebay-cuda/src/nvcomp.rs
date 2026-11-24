@@ -8,8 +8,7 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtr, DevicePtrMut};
-use forebay_core::arena::Region;
+use cudarc::driver::{CudaSlice, CudaStream, DevicePtrMut};
 
 type Status = i32;
 
@@ -104,27 +103,33 @@ impl Nvcomp {
     }
 }
 
-/// A reusable batched zstd decompressor on one stream: device arrays for the chunk tables, temp
-/// space, and per-chunk statuses checked one call later (copied to pinned memory with an event, so
-/// checking never stalls the stream).
+/// A reusable batched zstd decompressor: the temp space for up to `max_chunks` chunks. The chunk
+/// tables and statuses live in caller memory (typically the batch's own staging, uploaded with it),
+/// so a call queues work without any host synchronisation.
 pub struct ZstdBatch {
     nv: Arc<Nvcomp>,
-    ctx: Arc<CudaContext>,
     max_chunks: usize,
     temp: CudaSlice<u8>,
     temp_bytes: usize,
-    /// [in ptrs | in sizes | out caps | out sizes | out ptrs] as u64 words, max_chunks each.
-    tables: CudaSlice<u64>,
-    statuses: CudaSlice<i32>,
-    host_status: crate::pinned::PinnedRegion,
-    pending: Option<(CudaEvent, usize)>,
-    _stage: Vec<u64>,
+}
+
+/// u64 words of the chunk tables for `chunks` (compressed device pointer + length, output device
+/// pointer + capacity): [in ptrs | in sizes | out caps | out sizes (written) | out ptrs], n each.
+pub fn table_words(chunks: &[(u64, usize, u64, usize)]) -> Vec<u64> {
+    let n = chunks.len();
+    let mut t = vec![0u64; 5 * n];
+    for (i, &(ip, il, op, oc)) in chunks.iter().enumerate() {
+        t[i] = ip;
+        t[n + i] = il as u64;
+        t[2 * n + i] = oc as u64;
+        t[4 * n + i] = op;
+    }
+    t
 }
 
 impl ZstdBatch {
     pub fn new(
         nv: Arc<Nvcomp>,
-        ctx: Arc<CudaContext>,
         stream: &Arc<CudaStream>,
         max_chunks: usize,
         max_chunk_bytes: usize,
@@ -145,24 +150,14 @@ impl ZstdBatch {
         if s != 0 {
             return Err(format!("nvcompBatchedZstdDecompressGetTempSize: {s}"));
         }
-        let e = |e: cudarc::driver::DriverError| e.to_string();
         let temp = stream
             .alloc_zeros::<u8>(temp_bytes.max(1) + nv.alignments.2)
-            .map_err(e)?;
-        let tables = stream.alloc_zeros::<u64>(5 * max_chunks).map_err(e)?;
-        let statuses = stream.alloc_zeros::<i32>(max_chunks).map_err(e)?;
-        let host_status = crate::pinned::PinnedRegion::alloc(&ctx, 4 * max_chunks).map_err(e)?;
+            .map_err(|e| e.to_string())?;
         Ok(ZstdBatch {
             nv,
-            ctx,
             max_chunks,
             temp,
             temp_bytes,
-            tables,
-            statuses,
-            host_status,
-            pending: None,
-            _stage: Vec::new(),
         })
     }
 
@@ -170,32 +165,16 @@ impl ZstdBatch {
         self.max_chunks
     }
 
-    /// Result of the previous call's chunks, once its event completed (Ok if still running).
-    fn check_previous(&mut self) -> Result<(), String> {
-        if let Some((ev, n)) = &self.pending {
-            ev.synchronize().map_err(|e| e.to_string())?;
-            // SAFETY: the pinned region holds `n` statuses written by the completed copy.
-            let st =
-                unsafe { std::slice::from_raw_parts(self.host_status.as_ptr() as *const i32, *n) };
-            if let Some((i, s)) = st.iter().enumerate().find(|(_, s)| **s != 0) {
-                let n = *n;
-                self.pending = None;
-                return Err(format!("nvCOMP zstd: chunk {i} of {n} failed (status {s})"));
-            }
-            self.pending = None;
-        }
-        Ok(())
-    }
-
-    /// Decompress `chunks` (compressed device pointer + length, output device pointer + capacity)
-    /// on `stream`. Errors from the previous call (its per-chunk statuses) are reported here.
+    /// Queue the decompression of `n` chunks on `stream`. `tables` is the device address of
+    /// [`table_words`] for them (8-byte aligned), `statuses` of n i32 the per-chunk results (0 =
+    /// success), both written by nvCOMP / read once the stream passes this work.
     pub fn decompress(
         &mut self,
         stream: &Arc<CudaStream>,
-        chunks: &[(u64, usize, u64, usize)],
+        n: usize,
+        tables: u64,
+        statuses: u64,
     ) -> Result<(), String> {
-        self.check_previous()?;
-        let n = chunks.len();
         if n == 0 {
             return Ok(());
         }
@@ -205,59 +184,30 @@ impl ZstdBatch {
                 self.max_chunks
             ));
         }
-        let m = self.max_chunks;
-        let mut t = vec![0u64; 5 * m];
-        for (i, &(ip, il, op, oc)) in chunks.iter().enumerate() {
-            t[i] = ip;
-            t[m + i] = il as u64;
-            t[2 * m + i] = oc as u64;
-            t[4 * m + i] = op;
-        }
-        let e = |e: cudarc::driver::DriverError| e.to_string();
-        stream.memcpy_htod(&t, &mut self.tables).map_err(e)?;
-        let (base, _g) = self.tables.device_ptr(stream);
-        let w = 8u64;
-        let (tp, _g2) = self.temp.device_ptr_mut(stream);
+        let w = 8 * n as u64;
+        let (tp, _g) = self.temp.device_ptr_mut(stream);
         let al = self.nv.alignments.2 as u64;
         let temp_ptr = tp.div_ceil(al) * al;
-        let (sp, _g3) = self.statuses.device_ptr_mut(stream);
-        // SAFETY: the tables hold n valid entries (device pointers into live buffers the caller
-        // keeps until the stream passes this work); temp and statuses are sized for max_chunks.
+        // SAFETY: `tables` holds n valid entries (device pointers into buffers the caller keeps
+        // until the stream passes this work); temp is sized for max_chunks; statuses holds n i32.
         let s = unsafe {
             (self.nv.decompress)(
-                base as *const *const c_void,
-                (base + w * m as u64) as *const usize,
-                (base + 2 * w * m as u64) as *const usize,
-                (base + 3 * w * m as u64) as *mut usize,
+                tables as *const *const c_void,
+                (tables + w) as *const usize,
+                (tables + 2 * w) as *const usize,
+                (tables + 3 * w) as *mut usize,
                 n,
                 temp_ptr as *mut c_void,
                 self.temp_bytes,
-                (base + 4 * w * m as u64) as *const *mut c_void,
+                (tables + 4 * w) as *const *mut c_void,
                 DEFAULT_OPTS,
-                sp as *mut Status,
+                statuses as *mut Status,
                 stream.cu_stream() as *mut c_void,
             )
         };
         if s != 0 {
             return Err(format!("nvcompBatchedZstdDecompressAsync: {s}"));
         }
-        // Statuses to pinned memory, checked at the next call.
-        // SAFETY: n statuses from device to the pinned region (>= 4 * max_chunks bytes), on the
-        // stream after the decompression.
-        let r = unsafe {
-            cudarc::driver::sys::cuMemcpyDtoHAsync_v2(
-                self.host_status.as_ptr() as *mut c_void,
-                sp,
-                4 * n,
-                stream.cu_stream(),
-            )
-        };
-        if r != cudarc::driver::sys::CUresult::CUDA_SUCCESS {
-            return Err(format!("status copy: {r:?}"));
-        }
-        let ev = self.ctx.new_event(None).map_err(e)?;
-        ev.record(stream).map_err(e)?;
-        self.pending = Some((ev, n));
         let _ = &self.nv.get_alignments;
         Ok(())
     }
