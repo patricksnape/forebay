@@ -60,7 +60,16 @@ body { margin:0; background:var(--page); }
 .viz-root { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--text-primary);
   background:var(--page); padding:24px; max-width:1100px; margin:0 auto; }
 h1 { font-size:22px; font-weight:600; margin:0 0 4px; } h2 { font-size:16px; font-weight:600; margin:32px 0 4px; }
-p.sub, p.note { color:var(--text-secondary); font-size:13px; margin:2px 0 12px; line-height:1.45; max-width:860px; }
+p.sub, p.note { color:var(--text-secondary); font-size:15px; margin:4px 0 14px; line-height:1.6; max-width:760px; }
+p.lead { color:var(--text-primary); font-size:16px; line-height:1.6; margin:6px 0 4px; max-width:760px; }
+p.src { color:var(--muted); font-size:13px; margin:0 0 18px; overflow-wrap:anywhere; }
+.callout { background:var(--surface-1); border:1px solid var(--border); border-radius:8px; padding:14px 18px;
+  margin:16px 0 4px; max-width:760px; }
+.callout h3 { font-size:15px; font-weight:600; margin:0 0 6px; }
+.callout p { font-size:15px; line-height:1.6; color:var(--text-secondary); margin:0 0 6px; }
+dl.defs { font-size:14px; line-height:1.55; color:var(--text-secondary); max-width:760px; margin:12px 0 0; }
+dl.defs dt { font-weight:600; color:var(--text-primary); margin-top:10px; }
+dl.defs dd { margin:2px 0 0; }
 .card { background:var(--surface-1); border:1px solid var(--border); border-radius:8px; padding:16px; margin:8px 0; }
 .tiles { display:flex; gap:12px; flex-wrap:wrap; }
 .tile { background:var(--surface-1); border:1px solid var(--border); border-radius:8px; padding:12px 16px; min-width:140px; }
@@ -70,7 +79,7 @@ svg text { font-family: inherit; } .axis text, .tick { fill:var(--muted); font-s
 .grid line { stroke:var(--grid); stroke-width:1; } .baseline { stroke:var(--axis); stroke-width:1; }
 .ref { stroke:var(--muted); stroke-width:1; }
 [data-tip]:hover, [data-tip]:focus { opacity:0.8; outline:none; }
-.legend { display:flex; gap:16px; font-size:12px; color:var(--text-secondary); margin:4px 0 8px; align-items:center; }
+.legend { display:flex; gap:16px; flex-wrap:wrap; font-size:13px; color:var(--text-secondary); margin:4px 0 8px; align-items:center; }
 .sw { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; vertical-align:-1px; }
 .multiples { display:grid; grid-template-columns:repeat(auto-fill, minmax(330px, 1fr)); gap:12px; }
 .multiples .card { margin:0; } .panel-title { font-size:13px; font-weight:600; margin-bottom:4px; }
@@ -161,30 +170,31 @@ def _scatter(rows) -> str:
     out.append(f'<line class="baseline" x1="{L}" x2="{W - R}" y1="{H - B}" y2="{H - B}"/>')
     out.append(f'<line class="ref" x1="{L}" x2="{W - R}" y1="{Y(1):.1f}" y2="{Y(1):.1f}"/>')
     out.append(f'<text class="tick" x="{L + 6}" y="{Y(1) - 6:.1f}">true shuffle = 1.0</text>')
-    out.append(f'<text class="tick" x="{(L + W - R) / 2}" y="{H - 6}" text-anchor="middle">predicted samples/s (storage model)</text>')
-    out.append(f'<text class="tick" x="14" y="{(T + H - B) / 2}" transform="rotate(-90 14 {(T + H - B) / 2})" text-anchor="middle">diversity (distinct labels / i.i.d.)</text>')
+    out.append(f'<text class="tick" x="{(L + W - R) / 2}" y="{H - 6}" text-anchor="middle">estimated images per second</text>')
+    out.append(f'<text class="tick" x="14" y="{(T + H - B) / 2}" transform="rotate(-90 14 {(T + H - B) / 2})" text-anchor="middle">label diversity (1.0 = true shuffle)</text>')
     # Labels: place to the right; nudge to avoid overlaps.
     placed = []
     order = sorted(range(len(rows)), key=lambda i: Y(ys[i]))
     for i in order:
         x, y = X(xs[i]), Y(ys[i])
-        ly = y + 4
+        ly = y - 8  # above the dot, clear of the reference line through it
         for px, py in placed:
             if abs(ly - py) < 15 and abs(x - px) < 230:
                 ly = py + 15
         placed.append((x, ly))
         r = rows[i]
-        tipt = (f"{r['name']}\n{_fmt(r['sps'], 0)} samples/s predicted ({r['binding']}-bound)\n"
-                f"diversity {ys[i]:.3f}; largest class p95 {100 * r['div']['top_share_p95']:.1f}%\n"
-                f"{_fmt(r['gets_k'], 1)} GETs per 1,000 samples")
+        tipt = (f"{r['name']}\nabout {_fmt(r['sps'], 0)} images per second (limited by {r['binding']})\n"
+                f"label diversity {ys[i]:.2f}\n"
+                f"most common label: up to {100 * r['div']['top_share_p95']:.0f}% of a batch\n"
+                f"{_fmt(r['gets_k'], 1)} requests per 1,000 images")
         color = "var(--series-1)" if front[i] else "var(--deemph)"
         out.append(f'<g data-tip="{_e(tipt)}"><circle cx="{x:.1f}" cy="{y:.1f}" r="14" fill="transparent"/>'
                    f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5" fill="{color}" stroke="var(--ring)" stroke-width="2"/></g>')
         out.append(f'<text class="{"lbl-strong" if front[i] else "lbl"}" x="{x + 10:.1f}" y="{ly:.1f}">{_e(r["name"])}</text>')
     out.append("</svg>")
-    legend = ('<div class="legend"><span><span class="sw" style="background:var(--series-1)"></span>on the frontier '
-              '(nothing is both faster and more diverse)</span><span><span class="sw" style="background:var(--deemph)">'
-              '</span>dominated</span></div>')
+    legend = ('<div class="legend"><span><span class="sw" style="background:var(--series-1)"></span>best trade-off'
+              '</span><span><span class="sw" style="background:var(--deemph)"></span>another strategy is faster and '
+              'more varied</span></div>')
     return legend + "".join(out)
 
 
@@ -238,8 +248,8 @@ def _multiples(rows, epoch_steps) -> str:
                 parts.append(f'<text class="tick" x="{xe + 3:.1f}" y="{T + 10}">epoch {e + 1}</text>')
         parts.append(f'<line class="ref" x1="{L}" x2="{W - R}" y1="{Y(exp):.1f}" y2="{Y(exp):.1f}"/>')
         parts.append(f'<polyline points="{pts}" fill="none" stroke="var(--series-1)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>')
-        tipt = (f"{r['name']}\nmean {r['div']['distinct_mean']:.1f} distinct labels per batch of {r['div']['batch']}\n"
-                f"i.i.d. expectation {exp:.1f} (gray line)")
+        tipt = (f"{r['name']}\non average {r['div']['distinct_mean']:.0f} different labels per batch of {r['div']['batch']}\n"
+                f"a true shuffle gives {exp:.0f} (gray line)")
         parts.append(f'<rect x="{L}" y="{T}" width="{W - L - R}" height="{H - T - B}" fill="transparent" data-tip="{_e(tipt)}"/>')
         parts.append(f'<text class="tick" x="{(L + W - R) / 2}" y="{H - 6}" text-anchor="middle">step</text></svg>')
         cards.append(f'<div class="card"><div class="panel-title">{_e(r["name"])}</div>{"".join(parts)}</div>')
@@ -274,20 +284,20 @@ def _heatmaps(rows, names, label_bins=40, step_bins=120) -> str:
                 v = grid[i, j] / exp if exp else 0
                 k = sum(v >= c for c in cuts)
                 parts.append(f'<rect x="{L + j * cw:.2f}" y="{T + i * ch:.2f}" width="{cw + 0.05:.2f}" height="{ch + 0.05:.2f}" fill="{ramp[k]}"/>')
-        parts.append(f'<rect x="{L}" y="{T}" width="{W - L - 4}" height="{H - T - B}" fill="transparent" data-tip="{_e(r["name"] + chr(10) + "rows: label ranges (id order); columns: stretches of steps" + chr(10) + "darker = more samples of that label range than an even spread")}"/>')
+        parts.append(f'<rect x="{L}" y="{T}" width="{W - L - 4}" height="{H - T - B}" fill="transparent" data-tip="{_e(r["name"] + chr(10) + "rows: ranges of labels; columns: stretches of steps" + chr(10) + "darker: this label range is seen more often than usual here")}"/>')
         parts.append(f'<text class="tick" x="{L - 6}" y="{T + 8}" text-anchor="end">{lmin}</text>')
         parts.append(f'<text class="tick" x="{L - 6}" y="{H - B}" text-anchor="end">{lmax - 1}</text>')
         parts.append(f'<text class="tick" x="{(L + W) / 2}" y="{H - 6}" text-anchor="middle">step {s0}-{s1 - 1}</text></svg>')
         cards.append(f'<div class="card"><div class="panel-title">{_e(r["name"])}</div>{"".join(parts)}</div>')
-    leg = ('<div class="legend">samples vs an even spread:' + "".join(
+    leg = ('<div class="legend">how often, compared with an even spread:' + "".join(
         f'<span><span class="sw" style="border-radius:2px;background:var(--ramp-{k})"></span>{t}</span>'
         for k, t in enumerate(["< 0.5x", "0.5-0.8x", "0.8-1.25x", "1.25-2x", "2-4x", ">= 4x"])) + "</div>")
     return leg + f'<div class="multiples">{"".join(cards)}</div>'
 
 
 def _table(rows, base) -> str:
-    head = ["strategy", "predicted samples/s", "bound by", "GETs / 1,000 samples", "MB / GET", "diversity",
-            "largest class p95", "pair recurrence (x global)", "well-formed", "coverage"]
+    head = ["Strategy", "Images/s (est.)", "Limited by", "Requests per 1,000 images", "MB per request", "Diversity",
+            "Largest class p95", "Pair recurrence", "Well-formed", "Coverage"]
     out = ["<table><thead><tr>" + "".join(f"<th>{_e(h)}</th>" for h in head) + "</tr></thead><tbody>"]
     for r in rows:
         d = r["div"]
@@ -361,48 +371,72 @@ def compare(pipe, strategies: dict | None = None, *, epochs: int = 3, out: str =
     src = pipe.plan.source.uri
     best = max(rows, key=lambda r: r["sps"] if r["div"]["diversity"] >= 0.95 else -1)
     title = title or f"Sampling strategies for {src.rstrip('/').split('/')[-1]}"
-    tiles = [("rows", f"{n:,}"), ("labels", f"{len(np.unique(labels)) if labels is not None else 'n/a'}"),
-             ("batch", f"{batch}"), ("epochs viewed", f"{epochs} ({steps:,} steps)"),
-             ("fastest at >= 0.95 diversity", f"{best['name']}")]
-    order_note = ""
+    tiles = [("Images", f"{n:,}"), ("Labels", f"{len(np.unique(labels)) if labels is not None else 'n/a'}"),
+             ("Batch size", f"{batch}"), ("Epochs shown", f"{epochs} ({steps:,} steps)"),
+             ("Fastest with full diversity", f"{best['name']}")]
+    order_html = ""
     if same:
-        order_note = (f"Storage order: {same[0]:.1f}% of neighbouring rows share a label (random order: {same[1]:.1f}%)"
-                      + (" - the rows are sorted by label, so strategies that read runs of adjacent rows batch "
-                         "near-duplicates." if same[0] > max(5 * same[1], same[1] + 10) else
-                         " - the rows are stored in random order, so runs of adjacent rows still mix labels; their "
-                         "cost shows up as pattern reuse across epochs (pair recurrence)."))
-    model_note = (f"Storage model: {model['latency_ms']:g} ms per request, {model['bandwidth_gbps']:g} GB/s, "
-                  f"{model['concurrency']} concurrent requests" +
-                  (f"; decode {model['decode_ms_per_sample']} ms per sample on {model['decode_threads']} threads"
-                   if model.get("decode_ms_per_sample") else "; decode not modelled") +
-                  ". The loader is pipelined, so the slowest stage's total binds. Predictions, not measurements: "
-                  "check one with a short run and pipe.explain().")
+        if same[0] > max(5 * same[1], same[1] + 10):
+            order_html = (
+                "<h3>This dataset is stored sorted by label</h3>"
+                f"<p>{same[0]:.0f}% of neighbouring images share a label. In a random order it would be about "
+                f"{same[1]:.1f}%.</p>"
+                "<p>Strategies that read neighbouring images together will put many images of the same label "
+                "in one batch. The charts below show how much.</p>")
+        else:
+            order_html = (
+                "<h3>This dataset is stored in random order</h3>"
+                f"<p>Only {same[0]:.1f}% of neighbouring images share a label, about what chance gives "
+                f"({same[1]:.1f}%).</p>"
+                "<p>Reading neighbouring images together therefore still mixes labels well. The cost shows up "
+                "elsewhere: the same images end up in a batch together again in later epochs.</p>")
+    dec = (f"Decoding takes {model['decode_ms_per_sample']:g} ms per image, on {model['decode_threads']} threads. "
+           if model.get("decode_ms_per_sample") else "Decoding is not included. ")
+    model_html = (
+        "<p>How speed is estimated: each request to storage takes "
+        f"{model['latency_ms']:g} ms, storage delivers {model['bandwidth_gbps']:g} GB/s, and up to "
+        f"{model['concurrency']} requests run at once. {_e(dec)}</p>"
+        "<p>These are estimates, not measurements. To check one, run the pipeline for a few hundred steps "
+        "and call <code>pipe.explain()</code>.</p>")
     doc = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{_e(title)}</title><style>{CSS}</style></head><body><div class="viz-root">
 {'<button class="toggle" id="theme" type="button">Light / dark</button>' if theme_toggle else ''}
 <h1>{_e(title)}</h1>
-<p class="sub">{_e(src)} &middot; computed from forebay's deterministic plan (no data read): these are the batches training will see.</p>
+<p class="lead">This page compares ways of sampling the same dataset. For each one it shows how varied the batches are, and how fast the data can be read.</p>
+<p class="lead">Nothing was read to make it. Every number comes from forebay's plan, which fixes in advance exactly which images go into each batch.</p>
+<p class="src">Dataset: {_e(src)}</p>
 <div class="tiles">{"".join(f'<div class="tile"><div class="label">{_e(a)}</div><div class="value">{_e(b)}</div></div>' for a, b in tiles)}</div>
-<p class="note">{_e(order_note)}</p>
-<h2>Throughput against diversity</h2>
-<p class="sub">Each point is one strategy. Right is faster to read; up is more distinct labels per batch than a true shuffle would give (1.0). Hover a point for its numbers.</p>
+{f'<div class="callout">{order_html}</div>' if order_html else ''}
+<h2>Speed against label diversity</h2>
+<p class="sub">Each dot is one strategy. Further right is faster. Higher up means more different labels in each batch.</p>
+<p class="sub">A true shuffle scores 1.0. Blue dots are the best trade-offs: no other strategy is both faster and more varied. Hover a dot to see its numbers.</p>
 <div class="card">{_scatter(rows)}</div>
-<p class="note">{_e(model_note)}</p>
-<h2>Requests per 1,000 samples</h2>
-<p class="sub">Each GET pays a round trip on object storage: fewer, larger reads are what make remote training fast.</p>
-<div class="card">{_bars(rows, "gets_k", lambda v: _fmt(v, 1), "GETs per 1,000 samples", "GETs per 1,000 samples")}</div>
-<h2>Pattern reuse across epochs</h2>
-<p class="sub">Of the row pairs that share a batch in one epoch, how many share one again in the next, relative to the global shuffle. Cheap strategies reuse their patterns; whether that matters depends on the model (usually little).</p>
-<div class="card">{_bars(rows, "recur_x", lambda v: _fmt(v, 1) + "x", "times the global shuffle's pair recurrence", "pair recurrence")}</div>
-<h2>Distinct labels per batch over training</h2>
-<p class="sub">One panel per strategy, same scale; the gray line is the expectation for i.i.d. draws. Hairlines mark epoch boundaries.</p>
+<div class="callout">{model_html}</div>
+<h2>Requests to storage</h2>
+<p class="sub">Each request to object storage waits for a round trip. Fewer, larger requests make training from remote storage faster.</p>
+<p class="sub">The bars show requests per 1,000 images.</p>
+<div class="card">{_bars(rows, "gets_k", lambda v: _fmt(v, 1), "requests per 1,000 images", "requests per 1,000 images")}</div>
+<h2>Batches repeating across epochs</h2>
+<p class="sub">Some strategies put the same images together again in the next epoch. The bars show how often that happens, compared with a global shuffle (1.0x).</p>
+<p class="sub">For most models this matters little.</p>
+<div class="card">{_bars(rows, "recur_x", lambda v: _fmt(v, 1) + "x", "times as often as a global shuffle", "batches repeating across epochs")}</div>
+<h2>Different labels in each batch</h2>
+<p class="sub">Each panel follows one strategy through training. The blue line is the number of different labels in each batch. The gray line is what a true shuffle gives.</p>
+<p class="sub">Vertical lines mark the start of each epoch. All panels use the same scale.</p>
 {_multiples(rows, epoch_steps)}
-<h2>Where each label range lands in training</h2>
-<p class="sub">Label ranges (rows) against stretches of steps (columns). A true shuffle is an even wash; strategies that read clustered storage show blocks of a few labels at a time.</p>
+<h2>When each label is seen</h2>
+<p class="sub">Each row is a range of labels. Each column is a stretch of training steps.</p>
+<p class="sub">A true shuffle looks like an even wash. Darker patches mean a label range is seen much more often than usual during that stretch.</p>
 {_heatmaps(rows, heat)}
-<h2>All metrics</h2>
+<h2>All numbers</h2>
 <div class="card">{_table(rows, base)}</div>
-<p class="note">Diversity: mean distinct labels per batch / the i.i.d. expectation from the label frequencies. Largest class p95: the 95th percentile over batches of the most frequent label's share. Pair recurrence: sampled over 4,000 rows. Coverage: share of rows used at least once per complete epoch. Well-formed: share of batches satisfying the batch rule.</p>
+<dl class="defs">
+<dt>Diversity</dt><dd>The average number of different labels in a batch, divided by what a true shuffle gives. 1.0 matches a true shuffle.</dd>
+<dt>Largest class p95</dt><dd>How much of a batch its most common label takes up. This is the 95th percentile across batches.</dd>
+<dt>Pair recurrence</dt><dd>How often two images that share a batch in one epoch share one again in the next, compared with a global shuffle. Measured on a sample of 4,000 images.</dd>
+<dt>Well-formed</dt><dd>The share of batches that follow the batch rule, such as one image per label.</dd>
+<dt>Coverage</dt><dd>The share of images used at least once in each full epoch.</dd>
+</dl>
 <div id="tip" role="tooltip"></div></div><script>{JS}</script></body></html>"""
     with open(out, "w") as f:
         f.write(doc)
