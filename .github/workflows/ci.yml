@@ -50,6 +50,36 @@ jobs:
           aws --endpoint-url "$FOREBAY_S3_ENDPOINT" s3 mb "s3://$FOREBAY_S3_BUCKET"
       - run: cargo test -p forebay-io --features crt --test s3 -- --nocapture
 
+  # The CUDA engine, codecs and Python extension: compile, clippy and the tests that need no GPU
+  # (GPU tests skip without FOREBAY_GPU_TESTS=1; run ci/gpu-tests.sh on a GPU machine). CUDA is
+  # loaded at run time (cudarc dynamic loading), so the build needs only nvcc (version detection)
+  # and the NVTX headers.
+  engine:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Jimver/cuda-toolkit@v0.2.24
+        with:
+          cuda: "12.9.1"
+          method: network
+          sub-packages: '["nvcc", "nvtx", "nvrtc"]'
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libturbojpeg0-dev libavcodec-dev libavutil-dev pkg-config clang libclang-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy -p forebay-codec -p forebay-image -p forebay-cuda -p forebay-engine -p forebay-python --features forebay-python/cuda --all-targets -- -D warnings
+      - run: cargo test -p forebay-codec -p forebay-image -p forebay-cuda -p forebay-engine
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: CUDA wheel, Python tests (GPU tests skip)
+        run: |
+          pip install maturin pytest numpy
+          cd python && maturin build --release --features cuda -o ../wheels && cd ..
+          pip install wheels/*.whl
+          cd /tmp && python -m pytest -q $GITHUB_WORKSPACE/python/tests
+
   python:
     runs-on: ubuntu-latest
     steps:
