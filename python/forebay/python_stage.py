@@ -113,21 +113,33 @@ def iter_python(pipe, lanes):
     q: queue.Queue = queue.Queue(maxsize=max(1, spec.lookahead))
     start = pipe._start_step or 0
 
+    # Several steps' reads at once (read() releases the GIL), handed on in step order: one step at a
+    # time left the IO idle while each step's slowest read finished.
+    n_ahead = max(1, (pipe._tuning.steps_in_flight if pipe._tuning is not None else None) or 2)
+    rpool = ThreadPoolExecutor(max_workers=n_ahead, thread_name_prefix="forebay-python-io")
+
+    def read_step(s):
+        uses = src.steps(s, 1)[0]
+        t = time.perf_counter()
+        blobs = src.read([u[0] for u in uses], step=s, copy=copy)
+        timing["read_s"] += time.perf_counter() - t
+        return s, uses, blobs
+
     def reader():
         s = start
+        ahead: deque = deque()
         try:
             while not stop.is_set():
-                uses = src.steps(s, 1)[0]
-                t = time.perf_counter()
-                blobs = src.read([u[0] for u in uses], step=s, copy=copy)
-                timing["read_s"] += time.perf_counter() - t
+                while len(ahead) < n_ahead:
+                    ahead.append(rpool.submit(read_step, s))
+                    s += 1
+                item = ahead.popleft().result()
                 while not stop.is_set():
                     try:
-                        q.put((s, uses, blobs), timeout=0.1)
+                        q.put(item, timeout=0.1)
                         break
                     except queue.Full:
                         pass
-                s += 1
         except BaseException as e:  # surfaced to the consumer
             q.put(e)
 
@@ -199,6 +211,7 @@ def iter_python(pipe, lanes):
     finally:
         stop.set()
         pool.shutdown(wait=False, cancel_futures=True)
+        rpool.shutdown(wait=False, cancel_futures=True)
 
 
 def plan_view_python(pipe, steps, start):

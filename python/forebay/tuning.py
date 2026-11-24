@@ -13,7 +13,8 @@ Knobs: io_threads (IO runtime workers per lane: page-cache copies and transfers 
 part_mb (reads above this split into parallel parts), chunk_mb (tensor streaming chunk),
 local_staged_mb / remote_staged_mb (tensor lane bytes in flight: small for local files so staged
 chunks stay in L3, latency x bandwidth for remote stores), local_window / remote_window (chunks
-in flight per streamed read), inline_first (sequential readers), max_inflight_mb.
+in flight per streamed read), inline_first (sequential readers), max_inflight_mb,
+steps_in_flight (python stage: steps read at once).
 """
 from __future__ import annotations
 
@@ -38,6 +39,8 @@ class Tuning:
     remote_window: int | None = None
     inline_first: bool | None = None
     max_inflight_mb: float | None = None
+    #: Python stage: steps whose reads run at once (default 2; 1 = one step after another).
+    steps_in_flight: int | None = None
 
     def as_kw(self) -> dict:
         """The lanes' `tuning` argument (bytes; None keys omitted)."""
@@ -123,6 +126,8 @@ def default_grid(pipe) -> dict:
         else:
             g["local_staged_mb"] = [4, 8, 16, 32]
             g["local_window"] = [1, 2, 4]
+    if "python" in lanes:
+        g["steps_in_flight"] = [1, 2, 3, 4]
     g["io_threads"] = [1, 2, 4, 6, 8]
     g["part_mb"] = [1, 2, 8, 32]
     return g

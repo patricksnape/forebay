@@ -6,6 +6,12 @@
         python   DS    python stage blobs="view" over latents (host only) -> % of host memcpy
         patches  DS    patches lane (spleen-raw), delivered float32        -> % of pinned H2D (and source GB/s)
         sintel   DIR   img1 + img2 PNG + flow                             -> samples/s (CPU-bound)
+        roof     DIR   this machine's ceilings: pinned H2D (torch), page cache -> L3-sized buffer
+                       (what streaming lanes can reach) and -> cold memory (what lanes that hand whole
+                       blobs to Python can reach), over the files under DIR (warm), 1-8 threads
+
+The python stage's ceiling is page cache -> cold memory (DRAM-bound: ~3 passes per byte), not
+memcpy: on the dev box 8.4 GB/s cold vs 16.7 into an 8 MiB ring.
 
 Delivered bytes: the batch's tensors (python: the blobs' bytes). CPU: process user + sys per GB.
 Warm-up batches are excluded; the files are read once beforehand to put them in the page cache.
@@ -87,6 +93,55 @@ def sintel_view(train, scratch, flow_only):
     return root, paths
 
 
+def roof(data, threads=(1, 2, 4, 6, 8)):
+    import threading
+
+    import numpy as np
+
+    paths = files_of(data)
+    warm(paths)
+    fds = [os.open(p, os.O_RDONLY) for p in paths]
+    ch = 4 << 20
+    jobs = [(fd, off) for fd in fds for off in range(0, os.fstat(fd).st_size - ch, ch)]
+    if not jobs:
+        raise SystemExit("roof: no files of >= 4 MiB under " + data)
+    for region_mb, what in ((8, "L3-sized ring (streaming lanes)"), (512, "cold memory (whole blobs: python stage)")):
+        best = 0.0
+        for nt in threads:
+            buf = np.ones(region_mb << 20, np.uint8)
+            mv, slots, idx, lock = memoryview(buf), (region_mb << 20) // ch, [0], threading.Lock()
+
+            def w():
+                while True:
+                    with lock:
+                        k = idx[0]
+                        idx[0] += 1
+                    if k >= len(jobs):
+                        return
+                    fd, off = jobs[k]
+                    s = (k % slots) * ch
+                    os.preadv(fd, [mv[s:s + ch]], off)
+
+            t0 = time.perf_counter()
+            th = [threading.Thread(target=w) for _ in range(nt)]
+            [x.start() for x in th]
+            [x.join() for x in th]
+            g = len(jobs) * ch / (time.perf_counter() - t0) / 1e9
+            best = max(best, g)
+            print(f"page cache -> {what}: {nt} threads {g:.2f} GB/s")
+        print(f"  best {best:.2f} GB/s")
+    src = torch.empty(256 << 20, dtype=torch.uint8).pin_memory()
+    dst = torch.empty_like(src, device="cuda:0")
+    for _ in range(3):
+        dst.copy_(src, non_blocking=True)
+    torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    for _ in range(10):
+        dst.copy_(src, non_blocking=True)
+    torch.cuda.synchronize()
+    print(f"pinned H2D: {10 * src.numel() / (time.perf_counter() - t0) / 1e9:.2f} GB/s")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("workload")
@@ -102,10 +157,12 @@ def main():
     ap.add_argument("--lane", default="", help="extra tensor-lane kwargs: items_in_flight=8,window=8,arena_mb=512")
     ap.add_argument("--scratch", default=os.path.expanduser("~/.cache/claude-scratch"))
     ap.add_argument("--h2d", type=float, default=13.08)
-    ap.add_argument("--host", type=float, default=14.4)
+    ap.add_argument("--host", type=float, default=8.4, help="page cache -> cold memory GB/s (roof)")
     ap.add_argument("--shuffle", default="global")
     a = ap.parse_args()
-    roof, what = a.h2d, "pinned H2D"
+    if a.workload == "roof":
+        return roof(a.data)
+    roof_gbps, what = a.h2d, "pinned H2D"
     if a.lane:
         extra = {k: int(v) for k, v in (x.split("=") for x in a.lane.split(","))}
         orig = fb.Pipeline._tensor_args
@@ -136,7 +193,7 @@ def main():
         got, dt, dc = run(it, a.batches, a.warmup)
     elif a.workload == "python":
         warm(files_of(os.path.join(a.data, "data")))
-        roof, what = a.host, "host memcpy"
+        roof_gbps, what = a.host, "page cache -> cold memory"
         sizes = lambda b: sum(int(x) for x in b["n"])  # noqa: E731
         it = (fb.Pipeline(fb.Plan(fb.Dataset(a.data), batch=a.batch, shuffle=a.shuffle))
               .python(lambda s: {"n": len(memoryview(s["latent"])) + len(memoryview(s["text"]))},
@@ -159,7 +216,7 @@ def main():
         raise SystemExit(f"unknown workload {a.workload}")
     gbps = got / dt / 1e9
     print(f"{a.workload}: {a.batches} batches x {a.batch} in {dt:.2f} s = {a.batches * a.batch / dt:.1f} samples/s, "
-          f"{gbps:.2f} GB/s delivered = {100 * gbps / roof:.0f}% of {what} ({roof:g}); "
+          f"{gbps:.2f} GB/s delivered = {100 * gbps / roof_gbps:.0f}% of {what} ({roof_gbps:g}); "
           f"CPU {dc / dt:.2f} cores, {dc / max(got / 1e9, 1e-9):.2f} core-s/GB  [threads {a.threads}, lookahead "
           f"{a.lookahead}, io_limit {a.io_limit}, out {a.out}, lane {a.lane or '-'}, {tun}, shuffle {a.shuffle}]")
 

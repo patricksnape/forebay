@@ -124,7 +124,7 @@ fn repeats_of(cfg: &RowConfig, n: u64) -> Result<Repeats> {
 
 impl RowSource {
     pub fn new(cfg: RowConfig) -> Result<Self> {
-        let rt = cfg.tuning.runtime(2)?;
+        let rt = cfg.tuning.runtime(4)?;
         let (transport, dir) = open_store(
             &cfg.uri,
             cfg.endpoint.as_deref(),
