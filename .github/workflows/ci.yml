@@ -64,7 +64,13 @@ jobs:
           cuda: "13.3.1"
           method: network
           sub-packages: '["nvcc", "nvtx", "nvrtc"]'
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libturbojpeg0-dev libavcodec-dev libavutil-dev pkg-config clang libclang-dev
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libavcodec-dev libavutil-dev pkg-config clang libclang-dev cmake ninja-build nasm
+      - name: libjpeg-turbo 3 (turbojpeg-sys needs >= 3.0; Ubuntu 24.04 ships 2.1)
+        run: |
+          curl -sSfL https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.1/libjpeg-turbo-3.2.1.tar.gz | tar xz
+          cmake -S libjpeg-turbo-3.2.1 -B /tmp/ljt -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local -DENABLE_STATIC=OFF
+          cmake --build /tmp/ljt && sudo cmake --install /tmp/ljt && sudo ldconfig
+          rm -rf libjpeg-turbo-3.2.1
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
