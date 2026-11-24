@@ -106,6 +106,7 @@ def roof(data, threads=(1, 2, 4, 6, 8)):
     jobs = [(fd, off) for fd in fds for off in range(0, os.fstat(fd).st_size - ch, ch)]
     if not jobs:
         raise SystemExit("roof: no files of >= 4 MiB under " + data)
+    out = {}
     for region_mb, what in ((8, "L3-sized ring (streaming lanes)"), (512, "cold memory (whole blobs: python stage)")):
         best = 0.0
         for nt in threads:
@@ -131,6 +132,7 @@ def roof(data, threads=(1, 2, 4, 6, 8)):
             best = max(best, g)
             print(f"page cache -> {what}: {nt} threads {g:.2f} GB/s")
         print(f"  best {best:.2f} GB/s")
+        out["ring_gbps" if region_mb == 8 else "cold_gbps"] = best
     src = torch.empty(256 << 20, dtype=torch.uint8).pin_memory()
     dst = torch.empty_like(src, device="cuda:0")
     for _ in range(3):
@@ -140,7 +142,9 @@ def roof(data, threads=(1, 2, 4, 6, 8)):
     for _ in range(10):
         dst.copy_(src, non_blocking=True)
     torch.cuda.synchronize()
-    print(f"pinned H2D: {10 * src.numel() / (time.perf_counter() - t0) / 1e9:.2f} GB/s")
+    out["h2d_gbps"] = 10 * src.numel() / (time.perf_counter() - t0) / 1e9
+    print(f"pinned H2D: {out['h2d_gbps']:.2f} GB/s")
+    return out
 
 
 def main():
@@ -154,6 +158,7 @@ def main():
     ap.add_argument("--lookahead", type=int, default=4)
     ap.add_argument("--io-limit", type=int, default=16)
     ap.add_argument("--out", type=int, default=4, help="max_batches_out")
+    ap.add_argument("--json", action="store_true", help="also print one JSON record (RESULT {...})")
     ap.add_argument("--tuning", default="", help="fb.Tuning fields: io_threads=4,local_staged_mb=8 (or a JSON path)")
     ap.add_argument("--lane", default="", help="extra tensor-lane kwargs: items_in_flight=8,window=8,arena_mb=512")
     ap.add_argument("--scratch", default=os.path.expanduser("~/.cache/claude-scratch"))
@@ -164,7 +169,12 @@ def main():
     ap.add_argument("--chunk-kb", type=int, default=8, help="sintel-fbzc: FBZC frame size of the bake")
     a = ap.parse_args()
     if a.workload == "roof":
-        return roof(a.data)
+        r = roof(a.data)
+        if a.json:
+            import json
+
+            print("RESULT " + json.dumps(r))
+        return
     roof_gbps, what = a.h2d, "pinned H2D"
     if a.lane:
         extra = {k: int(v) for k, v in (x.split("=") for x in a.lane.split(","))}
@@ -234,6 +244,11 @@ def main():
           f"{gbps:.2f} GB/s delivered = {100 * gbps / roof_gbps:.0f}% of {what} ({roof_gbps:g}); "
           f"CPU {dc / dt:.2f} cores, {dc / max(got / 1e9, 1e-9):.2f} core-s/GB  [threads {a.threads}, lookahead "
           f"{a.lookahead}, io_limit {a.io_limit}, out {a.out}, lane {a.lane or '-'}, {tun}, shuffle {a.shuffle}]")
+    if a.json:
+        import json
+
+        print("RESULT " + json.dumps({"samples_s": a.batches * a.batch / dt, "gbps": gbps, "roof_pct": 100 * gbps / roof_gbps,
+                                      "cpu_cores": dc / dt, "core_s_per_gb": dc / max(got / 1e9, 1e-9)}))
 
 
 if __name__ == "__main__":
