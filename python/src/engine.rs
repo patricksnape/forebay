@@ -1108,6 +1108,159 @@ fn parse_dtype(s: &str) -> PyResult<DType> {
 type NextTensors = (u64, Vec<(String, GpuTensor)>, Vec<u64>, Vec<u64>, usize);
 
 /// Precomputed-tensor lane: Lance blob columns of raw tensors -> device batches, streamed in chunks.
+/// TensorLane's configuration from the Python arguments (also its planner's).
+#[allow(clippy::too_many_arguments)]
+fn tensor_cfg(
+    uri: &str,
+    batch: usize,
+    tensors: Vec<(String, String, Vec<i64>)>,
+    seed: u64,
+    start_step: u64,
+    dp_size: u64,
+    dp_rank: u64,
+    shuffle: &str,
+    items_in_flight: usize,
+    chunk_mb: usize,
+    window: usize,
+    arena_mb: usize,
+    device: usize,
+    max_batches_out: usize,
+    io_limit: usize,
+    endpoint: Option<String>,
+    region: &str,
+    manifest: Option<String>,
+) -> PyResult<forebay_engine::tensor::TensorConfig> {
+    let specs = tensors
+        .into_iter()
+        .map(|(name, dt, shape)| {
+            Ok(TensorSpec {
+                name,
+                dtype: parse_dtype(&dt)?,
+                shape,
+            })
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let mut cfg = TensorConfig::new(uri, batch, specs);
+    cfg.seed = seed;
+    cfg.start_step = start_step;
+    cfg.rank = Rank {
+        size: dp_size.max(1),
+        rank: dp_rank,
+    };
+    cfg.shuffle = parse_shuffle(shuffle, batch)?;
+    cfg.items_in_flight = items_in_flight;
+    cfg.chunk = chunk_mb << 20;
+    cfg.window = window;
+    cfg.arena_bytes = arena_mb << 20;
+    cfg.device = device;
+    cfg.max_batches_out = max_batches_out;
+    cfg.io_limit = io_limit;
+    cfg.endpoint = endpoint;
+    cfg.region = region.into();
+    cfg.manifest = manifest.map(Into::into);
+    Ok(cfg)
+}
+
+/// What a tensor lane will read, without reading or a GPU (same arguments as TensorLane).
+#[pyclass(module = "forebay._forebay")]
+pub struct TensorPlanner {
+    planner: forebay_engine::tensor::TensorPlanner,
+    #[pyo3(get)]
+    len: u64,
+}
+
+#[pymethods]
+impl TensorPlanner {
+    #[new]
+    #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", items_in_flight=4,
+        chunk_mb=1, window=4, arena_mb=256, device=0, max_batches_out=3, io_limit=32, endpoint=None,
+        region="us-east-1", manifest=None))]
+    #[allow(clippy::too_many_arguments)]
+    #[allow(unused_variables)]
+    fn new(
+        py: Python<'_>,
+        uri: &str,
+        batch: usize,
+        tensors: Vec<(String, String, Vec<i64>)>,
+        seed: u64,
+        start_step: u64,
+        dp_size: u64,
+        dp_rank: u64,
+        shuffle: &str,
+        items_in_flight: usize,
+        chunk_mb: usize,
+        window: usize,
+        arena_mb: usize,
+        device: usize,
+        max_batches_out: usize,
+        io_limit: usize,
+        endpoint: Option<String>,
+        region: &str,
+        manifest: Option<String>,
+    ) -> PyResult<Self> {
+        let cfg = tensor_cfg(
+            uri,
+            batch,
+            tensors,
+            seed,
+            start_step,
+            dp_size,
+            dp_rank,
+            shuffle,
+            items_in_flight,
+            chunk_mb,
+            window,
+            arena_mb,
+            device,
+            max_batches_out,
+            io_limit,
+            endpoint,
+            region,
+            manifest,
+        )?;
+        let planner = py
+            .detach(|| forebay_engine::tensor::TensorPlanner::new(cfg))
+            .map_err(err)?;
+        let len = planner.len();
+        Ok(TensorPlanner { planner, len })
+    }
+
+    /// (samples, steps) of steps [start, start + steps) as dicts of column lists.
+    #[pyo3(signature = (steps, start=None, shuffle=None))]
+    fn tables<'py>(
+        &self,
+        py: Python<'py>,
+        steps: u64,
+        start: Option<u64>,
+        shuffle: Option<&str>,
+    ) -> PyResult<(
+        Bound<'py, pyo3::types::PyDict>,
+        Bound<'py, pyo3::types::PyDict>,
+    )> {
+        let sh = shuffle
+            .map(|s| parse_shuffle(s, self.planner.batch()))
+            .transpose()?;
+        let (st, tt) = py.detach(|| self.planner.tables(start, steps, sh));
+        let a = pyo3::types::PyDict::new(py);
+        a.set_item("step", st.step)?;
+        a.set_item("slot", st.slot)?;
+        a.set_item("position", st.position)?;
+        a.set_item("epoch", st.epoch)?;
+        a.set_item("row", st.row)?;
+        a.set_item("label", st.label)?;
+        a.set_item("bytes", st.bytes)?;
+        a.set_item("ok", st.ok)?;
+        let b = pyo3::types::PyDict::new(py);
+        b.set_item("step", tt.step)?;
+        b.set_item("samples", tt.samples)?;
+        b.set_item("reads", tt.reads)?;
+        b.set_item("bytes", tt.bytes)?;
+        b.set_item("gets", tt.gets)?;
+        b.set_item("fetched", tt.fetched)?;
+        Ok((a, b))
+    }
+}
+
 #[pyclass(module = "forebay._forebay")]
 pub struct TensorLane {
     lane: Mutex<TLane>,
@@ -1143,34 +1296,26 @@ impl TensorLane {
         region: &str,
         manifest: Option<String>,
     ) -> PyResult<Self> {
-        let specs = tensors
-            .into_iter()
-            .map(|(name, dt, shape)| {
-                Ok(TensorSpec {
-                    name,
-                    dtype: parse_dtype(&dt)?,
-                    shape,
-                })
-            })
-            .collect::<PyResult<Vec<_>>>()?;
-        let mut cfg = TensorConfig::new(uri, batch, specs);
-        cfg.seed = seed;
-        cfg.start_step = start_step;
-        cfg.rank = Rank {
-            size: dp_size.max(1),
-            rank: dp_rank,
-        };
-        cfg.shuffle = parse_shuffle(shuffle, batch)?;
-        cfg.items_in_flight = items_in_flight;
-        cfg.chunk = chunk_mb << 20;
-        cfg.window = window;
-        cfg.arena_bytes = arena_mb << 20;
-        cfg.device = device;
-        cfg.max_batches_out = max_batches_out;
-        cfg.io_limit = io_limit;
-        cfg.endpoint = endpoint;
-        cfg.region = region.into();
-        cfg.manifest = manifest.map(Into::into);
+        let cfg = tensor_cfg(
+            uri,
+            batch,
+            tensors,
+            seed,
+            start_step,
+            dp_size,
+            dp_rank,
+            shuffle,
+            items_in_flight,
+            chunk_mb,
+            window,
+            arena_mb,
+            device,
+            max_batches_out,
+            io_limit,
+            endpoint,
+            region,
+            manifest,
+        )?;
         let lane = py.detach(|| TLane::new(cfg)).map_err(err)?;
         let len = lane.len();
         Ok(TensorLane {
@@ -1611,6 +1756,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ImagePlanner>()?;
     m.add_class::<AudioPlanner>()?;
     m.add_class::<VideoPlanner>()?;
+    m.add_class::<TensorPlanner>()?;
     m.add_class::<VideoLane>()?;
     m.add_class::<TensorLane>()?;
     m.add_class::<AudioLane>()?;

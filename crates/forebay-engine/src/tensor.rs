@@ -135,6 +135,189 @@ fn manifest_locs(
     Ok((objects, locs))
 }
 
+/// Open the tensor source: transport, object names, per-row tensor locations, and the rows'
+/// `label` column if the manifest has one.
+#[allow(clippy::type_complexity)]
+fn open_tensors(
+    cfg: &TensorConfig,
+    rt: &tokio::runtime::Runtime,
+) -> Result<(Arc<dyn Transport>, Vec<Arc<str>>, Locs, Option<Vec<i64>>)> {
+    let (transport, manifest): (Arc<dyn Transport>, PathBuf) = match cfg.uri.strip_prefix("s3://") {
+        Some(rest) => {
+            let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
+            let store = s3_store(cfg.endpoint.as_deref(), bucket, &cfg.region)
+                .map_err(|e| Error::Read(e.to_string()))?;
+            let dir = match &cfg.manifest {
+                Some(d) => d.clone(),
+                None => {
+                    crate::video::fetch_manifest(rt, &store, bucket, prefix.trim_end_matches('/'))?
+                }
+            };
+            (Arc::new(ObjectStoreTransport::new(store)), dir)
+        }
+        None => (
+            Arc::new(FileTransport::new("/")),
+            cfg.manifest
+                .clone()
+                .unwrap_or_else(|| PathBuf::from(&cfg.uri).join("_forebay")),
+        ),
+    };
+    let (objects, locs) = manifest_locs(&manifest, &cfg.tensors, &cfg.uri)?;
+    let labels = forebay_manifest::Manifest::open(&manifest)
+        .ok()
+        .and_then(|m| {
+            use arrow::array::AsArray;
+            (!m.is_empty() && m.value(0, "label").is_some()).then(|| {
+                (0..m.len())
+                    .map(|r| {
+                        let v = m.value(r, "label").unwrap();
+                        arrow::compute::cast(&v, &arrow::datatypes::DataType::Int64)
+                            .map(|a| a.as_primitive::<arrow::datatypes::Int64Type>().value(0))
+                            .unwrap_or(-1)
+                    })
+                    .collect()
+            })
+        });
+    Ok((transport, objects, locs, labels))
+}
+
+fn tensor_plan(cfg: &TensorConfig, shuffle: Shuffle, n: u64) -> Arc<Plan<PerSample>> {
+    Arc::new(Plan::new(
+        PerSample(n),
+        Repeats::once(n),
+        PlanConfig {
+            seed: cfg.seed,
+            global_batch: cfg.batch as u64 * cfg.rank.size,
+            shuffle,
+            sampler: Sampler::Whole,
+            aug_epoch_offset: 0,
+        },
+    ))
+}
+
+/// Per planned item, in step order.
+#[derive(Debug, Clone, Default)]
+pub struct TensorSampleTable {
+    pub step: Vec<u64>,
+    pub slot: Vec<u32>,
+    pub position: Vec<u64>,
+    pub epoch: Vec<u32>,
+    pub row: Vec<u64>,
+    /// The row's `label` column (-1 without one).
+    pub label: Vec<i64>,
+    /// Bytes of the item's tensors, and whether every tensor has the configured size (else the
+    /// lane fails the item).
+    pub bytes: Vec<u64>,
+    pub ok: Vec<bool>,
+}
+
+/// Per step: tensor reads and the GETs they take. The lane streams each tensor on its own, one
+/// request per `part_size` segment (no merging across items or tensors).
+#[derive(Debug, Clone, Default)]
+pub struct TensorStepTable {
+    pub step: Vec<u64>,
+    pub samples: Vec<u32>,
+    pub reads: Vec<u32>,
+    pub bytes: Vec<u64>,
+    pub gets: Vec<f64>,
+    pub fetched: Vec<f64>,
+}
+
+/// What a tensor lane will read, without reading or a GPU.
+pub struct TensorPlanner {
+    cfg: TensorConfig,
+    locs: Locs,
+    labels: Option<Vec<i64>>,
+    plan: Arc<Plan<PerSample>>,
+}
+
+impl TensorPlanner {
+    pub fn new(cfg: TensorConfig) -> Result<Self> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let (_, _, locs, labels) = open_tensors(&cfg, &rt)?;
+        if locs.is_empty() {
+            return Err(Error::Other("empty dataset".into()));
+        }
+        let plan = tensor_plan(&cfg, cfg.shuffle, locs.len() as u64);
+        Ok(TensorPlanner {
+            cfg,
+            locs,
+            labels,
+            plan,
+        })
+    }
+
+    pub fn len(&self) -> u64 {
+        self.locs.len() as u64
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.locs.is_empty()
+    }
+
+    pub fn batch(&self) -> usize {
+        self.cfg.batch
+    }
+
+    /// Steps [start, start + steps) (`start`: the configured start step if None), with `shuffle`
+    /// (default: the configured one).
+    pub fn tables(
+        &self,
+        start: Option<u64>,
+        steps: u64,
+        shuffle: Option<Shuffle>,
+    ) -> (TensorSampleTable, TensorStepTable) {
+        let cfg = &self.cfg;
+        let plan = match shuffle {
+            Some(sh) => tensor_plan(cfg, sh, self.len()),
+            None => self.plan.clone(),
+        };
+        let part = IoConfig::default().part_size as u64;
+        let b = cfg.batch as u64;
+        let s0 = start.unwrap_or(cfg.start_step);
+        let (mut st, mut tt) = (TensorSampleTable::default(), TensorStepTable::default());
+        for step in s0..s0 + steps {
+            let (mut reads, mut bytes, mut gets) = (0u32, 0u64, 0f64);
+            for slot in 0..b {
+                let it = plan.item(cfg.rank.position(b, step * b + slot));
+                let row = &self.locs[it.unit as usize];
+                let ok = cfg
+                    .tensors
+                    .iter()
+                    .zip(row)
+                    .all(|(s, l)| l.2 as usize == s.bytes());
+                let item_bytes: u64 = row.iter().map(|l| l.2 as u64).sum();
+                if ok {
+                    reads += row.len() as u32;
+                    bytes += item_bytes;
+                    gets += row
+                        .iter()
+                        .map(|l| (l.2 as u64).div_ceil(part).max(1))
+                        .sum::<u64>() as f64;
+                }
+                st.step.push(step);
+                st.slot.push(slot as u32);
+                st.position.push(it.position);
+                st.epoch.push(it.epoch);
+                st.row.push(it.unit);
+                st.label
+                    .push(self.labels.as_ref().map_or(-1, |l| l[it.unit as usize]));
+                st.bytes.push(item_bytes);
+                st.ok.push(ok);
+            }
+            tt.step.push(step);
+            tt.samples.push(b as u32);
+            tt.reads.push(reads);
+            tt.bytes.push(bytes);
+            tt.gets.push(gets);
+            tt.fetched.push(bytes as f64);
+        }
+        (st, tt)
+    }
+}
+
 /// A chunk for the copier: which step / slot / tensor, the byte offset inside that tensor.
 enum Msg {
     Chunk {
@@ -310,47 +493,13 @@ impl TensorLane {
             .build()?;
         let ctx = CudaContext::new(cfg.device)?;
         ctx.bind_to_thread()?;
-        let (transport, manifest): (Arc<dyn Transport>, PathBuf) =
-            match cfg.uri.strip_prefix("s3://") {
-                Some(rest) => {
-                    let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
-                    let store = s3_store(cfg.endpoint.as_deref(), bucket, &cfg.region)
-                        .map_err(|e| Error::Read(e.to_string()))?;
-                    let dir = match &cfg.manifest {
-                        Some(d) => d.clone(),
-                        None => crate::video::fetch_manifest(
-                            &rt,
-                            &store,
-                            bucket,
-                            prefix.trim_end_matches('/'),
-                        )?,
-                    };
-                    (Arc::new(ObjectStoreTransport::new(store)), dir)
-                }
-                None => (
-                    Arc::new(FileTransport::new("/")),
-                    cfg.manifest
-                        .clone()
-                        .unwrap_or_else(|| PathBuf::from(&cfg.uri).join("_forebay")),
-                ),
-            };
-        let (objects, locs) = manifest_locs(&manifest, &cfg.tensors, &cfg.uri)?;
+        let (transport, objects, locs, _) = open_tensors(&cfg, &rt)?;
         let n = locs.len() as u64;
         if n == 0 {
             return Err(Error::Other("empty dataset".into()));
         }
         let (objects, locs) = (Arc::new(objects), Arc::new(locs));
-        let plan = Arc::new(Plan::new(
-            PerSample(n),
-            Repeats::once(n),
-            PlanConfig {
-                seed: cfg.seed,
-                global_batch: cfg.batch as u64 * cfg.rank.size,
-                shuffle: cfg.shuffle,
-                sampler: Sampler::Whole,
-                aug_epoch_offset: 0,
-            },
-        ));
+        let plan = tensor_plan(&cfg, cfg.shuffle, n);
         let arena = forebay_cuda::pinned::local_pinned_arena(&ctx, cfg.arena_bytes)?;
         let io_cfg = IoConfig {
             hedge: None,
@@ -584,7 +733,29 @@ fn copier(
     if c.ctx.bind_to_thread().is_err() {
         return;
     }
-    while let Some(m) = rx.blocking_recv() {
+    loop {
+        // Chunks go back to the arena only when their copies are retired. With nothing to receive,
+        // retire before blocking: the reads that would send the next message may be waiting for
+        // exactly that memory (a full arena of copied-but-unretired chunks deadlocked: 8 items x 2
+        // tensors x window 8 x 4 MiB chunks in 256 MiB).
+        let m = match rx.try_recv() {
+            Ok(m) => m,
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => break,
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                c.retire(false);
+                if !c.inflight.is_empty() {
+                    // Wait for the oldest copy (an H2D chunk: microseconds), then look again.
+                    if let Some((ev, _)) = c.inflight.front() {
+                        let _ = ev.synchronize();
+                    }
+                    continue;
+                }
+                match rx.blocking_recv() {
+                    Some(m) => m,
+                    None => break,
+                }
+            }
+        };
         match c.handle(m) {
             Ok(Some((step, p))) => {
                 let Ok(ev) = c.ctx.new_event(None) else {

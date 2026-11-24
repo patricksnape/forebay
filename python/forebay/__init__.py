@@ -563,11 +563,8 @@ class Pipeline:
     def _iter_tensors(self, lanes):
         import torch
 
-        p = self.plan
-        lane = _forebay.TensorLane(
-            p.source.uri, p.local_batch, list(self._tensors), seed=p.seed, start_step=self._start_step,
-            dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle, device=self._device, max_batches_out=self._max_batches_out,
-            io_limit=max(self._io_limit, 32), endpoint=p.source.endpoint, region=p.source.region)
+        args, kw = self._tensor_args()
+        lane = _forebay.TensorLane(*args, **kw)
         lanes.append(lane)
         while True:
             step, tensors, rows, positions, failures = lane.next()
@@ -605,6 +602,14 @@ class Pipeline:
             self._state["step"] = step + 1
             self._state["position"] = end_position
             yield step, batch
+
+    def _tensor_args(self):
+        """TensorLane / TensorPlanner arguments of this pipeline."""
+        p = self.plan
+        kw = dict(seed=p.seed, start_step=self._start_step, dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle,
+                  device=self._device, max_batches_out=self._max_batches_out, io_limit=max(self._io_limit, 32),
+                  endpoint=p.source.endpoint, region=p.source.region)
+        return (p.source.uri, p.local_batch, list(self._tensors)), kw
 
     def _audio_args(self):
         """AudioLane / AudioPlanner arguments of this pipeline."""
@@ -668,6 +673,7 @@ class Pipeline:
         per-step columns, summary(), estimate() and SQL (see forebay.plan_view). `shuffle`
         overrides the plan's, to compare plans.
         - image: rows, labels, bytes, GET requests as the lane merges them (no IO).
+        - tensor: rows, labels (a `label` column, else -1), bytes, GETs (no IO).
         - audio: clips, durations, buckets, padding per batch, GETs (no IO).
         - video: clips (video, unit, bucket, clip draw, video duration and size; no IO). With
           resolve=True also each clip's start, span, frames decoded, GETs and bytes, from the
@@ -677,6 +683,12 @@ class Pipeline:
         from forebay.plan_view import PlanView
 
         common = dict(source=self.plan.source.uri, batch=self.plan.local_batch, ceiling=self._state.get("ceiling"))
+        if self._tensors:
+            args, kw = self._tensor_args()
+            planner = _forebay.TensorPlanner(*args, **kw)
+            samples, steps_t = planner.tables(steps, start=start, shuffle=shuffle)
+            return PlanView(samples, steps_t, kind="tensor", shuffle=shuffle or self.plan.shuffle,
+                            epoch_samples=planner.len, **common)
         if self._video is not None:
             args, kw = self._video_args()
             planner = _forebay.VideoPlanner(*args, **kw)
@@ -691,7 +703,7 @@ class Pipeline:
             return PlanView(samples, steps_t, kind="audio", shuffle=shuffle or self.plan.shuffle,
                             epoch_samples=planner.len, **common)
         if self._image is None:
-            raise ValueError("plan_view needs .image(...), .audio(...) or .video(...)")
+            raise ValueError("plan_view needs .image(...), .audio(...), .video(...) or .tensor(...)")
         args, kw = self._image_args(gpu=False)
         planner = _forebay.ImagePlanner(*args, **kw)
         samples, steps_t = planner.tables(steps, start=start, shuffle=shuffle)

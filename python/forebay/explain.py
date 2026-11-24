@@ -54,7 +54,11 @@ class Report:
     def text(self) -> str:
         out = ["forebay explain", "=" * 15, *self.summary, ""]
         if not self.findings:
-            out.append("Nothing to change: the loader is not the bottleneck and reads what it needs.")
+            if any(line.startswith("verdict: loader-bound") for line in self.summary):
+                out.append("No recommendation: the loader binds, but none of explain()'s checks found the cause "
+                           "(see the summary; pipe.ceiling(step) shows whether it matters for training).")
+            else:
+                out.append("Nothing to change: the loader is not the bottleneck and reads what it needs.")
         for i, f in enumerate(self.findings, 1):
             gain = f" (est. up to {f.gain:.1f}x loader throughput)" if f.kind == "speed" and f.gain > 1.05 else ""
             out += [f"{i}. {f.title}{gain}", f"   why: {f.why}", f"   do:  {f.do}", ""]
@@ -102,8 +106,10 @@ def explain(pipe, print_report: bool = True) -> dict:
         r = _explain_image(pipe, st)
     elif pipe._audio is not None:
         r = _explain_audio(pipe, st)
+    elif pipe._tensors:
+        r = _explain_tensor(pipe, st)
     else:
-        raise NotImplementedError("explain() covers video, image and audio pipelines")
+        raise NotImplementedError("explain() covers video, image, audio and tensor pipelines")
     _apply_ceiling(pipe, st, r)
     if print_report:
         print(r.text())
@@ -561,3 +567,57 @@ def _explain_view_reads(pipe, st, r, wall, unit, loader_bound):
                             "video datasets by video or class) would batch near-duplicates; bake instead, which "
                             "keeps the shuffle" if alts else ""),
         gain=min(per / best, 3.0) if loader_bound else 1.0, kind="speed" if loader_bound else "cost"))
+
+
+_DTYPE_BYTES = {"float32": 4, "float16": 2, "bfloat16": 2, "int64": 8, "int32": 4, "int16": 2, "uint8": 1,
+                "int8": 1, "float64": 8, "bool": 1}
+
+
+def _explain_tensor(pipe, st) -> Report:
+    import math
+
+    from forebay.plan_view import _h2d_gbps
+
+    wall = max(st["last"] - st["t0"], 1e-9)
+    waited = sum(st["waits"])
+    loader_bound = waited / wall > 0.10
+    per_item = sum(math.prod(shape) * _DTYPE_BYTES.get(dt, 4) for _, dt, shape in pipe._tensors)
+    rate = st["samples"] / wall
+    gbps = rate * per_item / 1e9
+    h2d = _h2d_gbps()
+    view = pipe.plan_view(steps=AUDIO_PLAN_STEPS)
+    s = view.summary()
+    remote = "://" in pipe.plan.source.uri
+    io = st["lanes"][0].io_stats() if st["lanes"] else ""
+    r = Report()
+    r.summary += [
+        f"delivered: {st['samples']} items in {wall:.1f} s = {rate:.0f}/s = {gbps:.2f} GB/s "
+        f"({per_item / 1e6:.2f} MB per item); the training loop waited {100 * waited / wall:.0f}% of the time",
+        f"host -> GPU: {100 * gbps / h2d:.0f}% of this machine's pinned bandwidth ({h2d:.1f} GB/s)",
+        f"reads: {s['gets_per_sample']:.2f} GETs per item ({s['mb_per_get']:.2f} MB each); IO: {io.split(', retries')[0]}",
+        "verdict: " + ("loader-bound" if loader_bound else "training-bound: the loader keeps up"),
+    ]
+    if loader_bound and gbps > 0.75 * h2d:
+        r.findings.append(Finding(
+            "The PCIe link binds",
+            f"{gbps:.1f} GB/s of tensors is {100 * gbps / h2d:.0f}% of the pinned host -> GPU bandwidth: reading faster "
+            "cannot help",
+            "store fewer bytes per item: a smaller dtype (bfloat16 / float8), fewer or lower-resolution tensors",
+            kind="cost"))
+    elif loader_bound and remote:
+        r.findings.append(Finding(
+            "Read more items at once",
+            f"the loader waits at {gbps:.2f} GB/s ({100 * gbps / h2d:.0f}% of PCIe) from object storage: each item's "
+            "tensors stream on their own, so throughput is items in flight x per-stream rate",
+            ".to_torch(..., io_limit=128) (more concurrent streams); for many small tensors, store several items "
+            "per row (the tensor lane does not merge reads across items)",
+            gain=min(2.0, 0.75 * h2d / max(gbps, 1e-9))))
+    if remote and s["mb_per_get"] < SMALL_GET_MB:
+        r.findings.append(Finding(
+            f"Tensors are small for object storage ({s['mb_per_get'] * 1e3:.0f} KB per GET)",
+            "each GET pays a round trip, and the tensor lane reads every item's tensors separately (runs, blocks "
+            "and baking do not merge them)",
+            "store several items per row (one blob holding K items' tensors), so one GET serves K items",
+            gain=1.0 if not loader_bound else min(3.0, SMALL_GET_MB / max(s["mb_per_get"], 1e-3)),
+            kind="speed" if loader_bound else "cost"))
+    return r

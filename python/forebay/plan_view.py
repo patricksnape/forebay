@@ -16,6 +16,10 @@ Columns by pipeline (view.kind):
 - audio. samples: step, slot, position, epoch, row, bucket, duration (manifest, s), seconds
   (delivered: cut to max_seconds or the window), bytes. steps: step, bucket, samples, reads, bytes,
   gets, fetched, batch_seconds (T of the [B, C, T] batch), audio_seconds, padded_seconds.
+- tensor. samples: step, slot, position, epoch, row, label (the dataset's `label` column, -1
+  without one), bytes, ok (every tensor has the configured size). steps: step, samples, reads,
+  bytes, gets (one per part_size segment of each tensor: the lane streams tensors one by one),
+  fetched.
 - video. samples: step, slot, position, epoch, unit, row (video), copy, bucket, lo / hi (the
   unit's span, s), draw (clip draw in [0, 1)), duration / width / height (the video's), and with
   resolve=True: ok (plannable), t0, span (s), frames (shown), decoded (frames the lane decodes:
@@ -112,7 +116,7 @@ class PlanView:
         }
         key = "unit" if "unit" in sm else "row"
         out["distinct_units"] = int(len(np.unique(sm[key]))) if n else 0
-        if "label" in sm and n:
+        if "label" in sm and n and (sm["label"] >= 0).any():
             labels = sm["label"]
             per_batch = [len(np.unique(labels[sm["step"] == s])) for s in st["step"][: min(steps, 200)]]
             counts = np.bincount(labels - labels.min())
@@ -153,7 +157,7 @@ class PlanView:
     def estimate(self, latency_ms: float | None = None, bandwidth_gbps: float | None = None,
                  concurrency: int | None = None, decode_ms_per_sample: float | None = None,
                  decode_threads: int = 1, step_ms: float | None = None,
-                 decode_ms_per_audio_second: float | None = None) -> dict:
+                 decode_ms_per_audio_second: float | None = None, h2d_gbps: float | None = None) -> dict:
         """A throughput model of the viewed steps (a pipelined loader runs at its slowest stage):
         - IO per step: its GETs over `concurrency` streams, each paying `latency_ms`, plus its fetched
           bytes at `bandwidth_gbps`. Defaults by source: object storage 25 ms, 1 GB/s, 64 streams;
@@ -163,6 +167,8 @@ class PlanView:
           (python -m forebay.tools.calibrate) or the RTX 2060 SUPER defaults. Audio: also
           `decode_ms_per_audio_second` (FLAC ~0.27 ms per audio second per thread, Ryzen 5 3600).
           None: not modelled; explain() reports the measured cost.
+        - host -> GPU per step (tensors: their bytes cross PCIe as read): bytes at `h2d_gbps`,
+          default this machine's calibrated pinned bandwidth (else 12 GB/s).
         - training per step: `step_ms`, default the measured Pipeline.ceiling().
         Returns per-step io_ms / decode_ms / bound_ms arrays, samples_per_s, the binding stage, and
         each stage's own samples/s (so an agent can plot where speedups stop paying)."""
@@ -183,19 +189,23 @@ class PlanView:
             dec = st["audio_seconds"] * decode_ms_per_audio_second / decode_threads
         else:
             dec = np.zeros_like(io)
+        if self.kind == "tensor":
+            h2d = st["bytes"] / ((h2d_gbps or _h2d_gbps()) * 1e9) * 1e3
+        else:
+            h2d = np.zeros_like(io)
         train = step_ms if step_ms is not None else (self.ceiling or {}).get("step_ms")
         tr = np.full_like(io, train if train is not None else 0.0)
-        bound = np.maximum(np.maximum(io, dec), tr)
+        bound = np.maximum(np.maximum(np.maximum(io, dec), tr), h2d)
         samples = float(st["samples"].sum())
 
         def rate(ms):
             t = float(np.sum(ms))
             return samples / (t / 1e3) if t > 0 else math.inf
 
-        stages = {"io": rate(io), "decode": rate(dec), "train": rate(tr)}
+        stages = {"io": rate(io), "decode": rate(dec), "train": rate(tr), "h2d": rate(h2d)}
         binding = min(stages, key=stages.get)
         return {
-            "io_ms": io, "decode_ms": dec, "bound_ms": bound,
+            "io_ms": io, "decode_ms": dec, "h2d_ms": h2d, "bound_ms": bound,
             "samples_per_s": rate(bound),
             "stage_samples_per_s": stages,
             "binding": binding,
@@ -243,3 +253,14 @@ def _json(o):
     if isinstance(o, float) and math.isinf(o):
         return None
     raise TypeError(type(o))
+
+
+def _h2d_gbps():
+    """Pinned host -> GPU GB/s: this machine's calibration, else 12 (PCIe 3 x16)."""
+    try:
+        from forebay.tools import calibrate
+
+        c = calibrate.load()
+    except Exception:
+        c = None
+    return (c or {}).get("h2d_gbps") or 12.0

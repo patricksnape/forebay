@@ -95,3 +95,16 @@ for i, (_, b) in enumerate(other):
         break
 assert rows == view.samples["row"].tolist(), "video shuffle override: rows differ"
 print(f"video plan_view(shuffle='block:8,4') matches a block:8,4 pipeline ({len(rows)} clips)")
+
+# Tensors: rows per step.
+T = f"{D}/latents/lance-small"
+pipe = (fb.Pipeline(fb.Plan(fb.Dataset(T), batch=8)).tensor("latent", "bfloat16", (16, 21, 60, 104))
+        .tensor("text", "bfloat16", (512, 4096)).to_torch("cuda:0"))
+view = pipe.plan_view(steps=30)
+rows = []
+for i, (_, b) in enumerate(pipe):
+    rows += list(b["row"])
+    if i == 29:
+        break
+assert rows == view.samples["row"].tolist(), "tensor rows differ"
+print(f"tensor: {len(rows)} items match; {view}")
