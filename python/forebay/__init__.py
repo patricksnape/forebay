@@ -19,8 +19,12 @@ from dataclasses import dataclass, field, replace
 
 from forebay import _forebay
 from forebay._forebay import __version__
+from forebay.annotations import Category, Numeric, Tags, annotate, attributes, list_annotations
+from forebay.spec import Balance, Distinct, Homogeneous, Mixture, PerBatch, RepeatFactor, Rule, Weight
 
-__all__ = ["__version__", "trace", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline", "Segments", "UnitTable", "build_pack",
+__all__ = ["__version__", "trace", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
+           "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
+           "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "build_pack",
            "data_parallel"]
 
 
@@ -34,6 +38,32 @@ def data_parallel(mesh, data: list[str]) -> tuple[int, int]:
             n = mesh.size(i)
             idx, size = idx * n + coord[i], size * n
     return size, idx
+
+
+def _resolve_fields(pipe):
+    """{name: (numpy per-row values, kind)} of the pipeline's requested fields."""
+    attrs = pipe.attributes()
+    out = {}
+    for n in pipe._fields:
+        if n not in attrs:
+            raise ValueError(f"fields: unknown attribute {n!r} (have {sorted(attrs.keys())})")
+        if attrs.kinds[n] == "tags":
+            raise ValueError(f"fields: {n!r} is a tags attribute (several values per row); not deliverable yet")
+        out[n] = (attrs[n], attrs.kinds[n])
+    return out
+
+
+def _field_tensors(fields, rows, dev):
+    import numpy as np
+    import torch
+
+    r = rows.numpy() if hasattr(rows, "numpy") else np.asarray(rows)
+    out = {}
+    for n, (v, kind) in fields.items():
+        a = v[r]
+        t = torch.from_numpy(a.astype(np.float32 if kind == "numeric" else np.int64))
+        out[n] = t.to(dev, non_blocking=True)
+    return out
 
 
 def _extra_spec(x):
@@ -165,8 +195,14 @@ class Plan:
     window: "Window | None" = None
     #: Batch rule over the rows' labels (window plans): "none", "homogeneous", "distinct",
     #: "perbatch:K"; and what to do with uses a window cannot place: "carry", "relax", "strict".
-    rule: str = "none"
+    rule: "str | Rule" = "none"
     rule_policy: str = "carry"
+    #: Sampling spec over attributes (annotations and the dataset's own columns; see forebay.spec):
+    #: rows to keep, e.g. "split == 'train' and quality > 0.3". `weights` may also be spec terms
+    #: (Balance, Mixture, RepeatFactor, Weight; multiply them) and `rule` a Distinct / Homogeneous /
+    #: PerBatch over any attribute. `epoch_size`: uses per epoch (default: the rows kept).
+    where: str | None = None
+    epoch_size: float | None = None
 
     @property
     def local_batch(self) -> int:
@@ -250,6 +286,7 @@ class Pipeline:
     _start_step: int = 0
     _devices: tuple = ()
     _maps: tuple = ()
+    _fields: tuple = ()
     _map_overlap: bool = True
     _state: dict = field(default_factory=dict, compare=False)
 
@@ -368,6 +405,36 @@ class Pipeline:
         d = torch.device(device)
         return replace(self, _device=d.index or 0, _threads=threads, _lookahead=lookahead,
                        _max_batches_out=max_batches_out, _io_limit=io_limit)
+
+    def fields(self, *names: str) -> Pipeline:
+        """Deliver these attributes with every batch (batch[name]: a tensor per sample; category
+        codes as int64, numbers as float32; names via fb.attributes(ds).names[name])."""
+        return replace(self, _fields=self._fields + tuple(names))
+
+    def attributes(self):
+        """The dataset's attributes (annotations + its own columns), see forebay.attributes."""
+        from forebay.annotations import attributes
+
+        return attributes(self.plan.source)
+
+    def _spec(self):
+        """(weights list or None, rule spec, rule policy, groups list or None) from the plan."""
+        import numpy as np
+
+        from forebay.spec import Rule, Term, compile_weights, rule_groups
+
+        p = self.plan
+        uses_attrs = p.where is not None or isinstance(p.weights, Term) or isinstance(p.rule, Rule)
+        if not uses_attrs:
+            w = None if p.weights is None else [float(x) for x in p.weights]
+            return w, p.rule, p.rule_policy, None
+        attrs = self.attributes()
+        w = compile_weights(attrs, p.where, p.weights if isinstance(p.weights, Term) else None, p.epoch_size)
+        if p.weights is not None and not isinstance(p.weights, Term):
+            w = w * np.asarray(p.weights, float)
+        if isinstance(p.rule, Rule):
+            return w.tolist(), p.rule.spec(), p.rule.policy, rule_groups(attrs, p.rule).tolist()
+        return w.tolist(), p.rule, p.rule_policy, None
 
     def map(self, fn, overlap: bool = True) -> Pipeline:
         """Apply `fn(batch) -> batch` to every batch: GPU transforms such as augmentation or
@@ -685,14 +752,42 @@ class Pipeline:
             clip_extra=_extra_spec(im.clips.get("extra")) if im.clips else None, staging_mb=im.staging_mb,
             clip_extra_rows=[int(r) for r in im.clips["extra_rows"]] if im.clips and im.clips.get("extra_rows") else None,
             format=im.format, **(_decompress_args(im) if gpu else {}))
-        if p.window is not None or p.rule != "none" or (p.weights is not None and p.units is None):
+        weights, rule, policy, groups = self._spec()
+        if weights is not None:
+            if im.clips:
+                raise ValueError("where= / weights over rows do not apply to clip units yet")
+            kw["weights"] = weights
+        if p.window is not None or rule != "none":
             w = p.window or Window()
-            kw.update(window_reuse=w.reuse, window_pool_mb=w.pool_mb, window_block_mb=w.block_mb, rule=p.rule,
-                      rule_policy=p.rule_policy, weights=None if p.weights is None else [float(x) for x in p.weights])
+            kw.update(window_reuse=w.reuse, window_pool_mb=w.pool_mb, window_block_mb=w.block_mb, rule=rule,
+                      rule_policy=policy, groups=groups)
         return (p.source.uri, p.local_batch), kw
 
     def plan_view(self, steps: int = 200, start: int | None = None, shuffle: str | None = None,
-                  resolve: bool = False, media_sample: int = 32):
+                  resolve: bool = False, media_sample: int = 32, columns: tuple = ()):
+        """What this pipeline will read (see _plan_view), plus `columns`: attributes joined into the samples table by row
+        (category codes; names in view.names)."""
+        import numpy as np
+
+        view = self._plan_view(steps, start, shuffle, resolve, media_sample)
+        if columns:
+            attrs = self.attributes()
+            rows = view.samples["row"]
+            names = {}
+            for c in columns:
+                if c not in attrs:
+                    raise ValueError(f"columns: unknown attribute {c!r} (have {sorted(attrs.keys())})")
+                if attrs.kinds[c] == "tags":
+                    view.samples[c] = np.asarray([",".join(map(str, attrs[c][r].tolist())) for r in rows])
+                else:
+                    view.samples[c] = attrs[c][rows]
+                if c in attrs.names:
+                    names[c] = attrs.names[c]
+            view.names = {**getattr(view, "names", {}), **names}
+        return view
+
+    def _plan_view(self, steps: int = 200, start: int | None = None, shuffle: str | None = None,
+                   resolve: bool = False, media_sample: int = 32):
         """What this pipeline will read, step by step, without a GPU: a PlanView of per-sample and
         per-step columns, summary(), estimate() and SQL (see forebay.plan_view). `shuffle`
         overrides the plan's, to compare plans.
@@ -791,6 +886,7 @@ class Pipeline:
         args, kw = self._image_args()
         lane = _forebay.ImageLane(*args, **kw)
         lanes.append(lane)
+        fields = _resolve_fields(self) if self._fields else None
         dev = torch.device("cuda", self._device)
         while True:
             step, images, labels, positions, (rows, failures, skipped, end_position, crops, extra) = lane.next()
@@ -813,6 +909,8 @@ class Pipeline:
                 "failures": failures,
                 "skipped": skipped,
             }
+            if fields:
+                batch.update(_field_tensors(fields, rows, dev))
             self._state["step"] = step + 1
             self._state["position"] = end_position
             yield step, batch

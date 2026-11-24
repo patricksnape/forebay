@@ -177,6 +177,7 @@ fn image_cfg(
     rule: &str,
     rule_policy: &str,
     weights: Option<Vec<f64>>,
+    groups: Option<Vec<u32>>,
 ) -> PyResult<ImageConfig> {
     let src = match (kind, source.strip_prefix("s3://")) {
         ("lance", _) => Source::Lance {
@@ -230,7 +231,8 @@ fn image_cfg(
     cfg.format = image_format(format)?;
     cfg.gpu_decompress = gpu_decompress;
     cfg.merge_batches = merge_batches;
-    if window_reuse > 0 || rule != "none" || weights.is_some() {
+    cfg.weights = weights;
+    if window_reuse > 0 || rule != "none" {
         use forebay_engine::image::{RuleSpec, WindowSpec};
         use forebay_plan::Policy;
         let policy = match rule_policy {
@@ -263,7 +265,7 @@ fn image_cfg(
             pool_bytes: window_pool_mb << 20,
             block_bytes: window_block_mb << 20,
             rule,
-            weights,
+            groups: groups.map(std::sync::Arc::new),
         });
     }
     cfg.nvcomp_lib = nvcomp_lib;
@@ -323,7 +325,8 @@ impl ImageLane {
         lookahead=4, device=0, max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
         kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
-        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None))]
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None,
+        groups=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -365,6 +368,7 @@ impl ImageLane {
         rule: &str,
         rule_policy: &str,
         weights: Option<Vec<f64>>,
+        groups: Option<Vec<u32>>,
     ) -> PyResult<Self> {
         let cfg = image_cfg(
             source,
@@ -405,6 +409,7 @@ impl ImageLane {
             rule,
             rule_policy,
             weights,
+            groups,
         )?;
         let lane = py.detach(|| Lane::new(cfg)).map_err(err)?;
         let len = lane.len();
@@ -534,7 +539,8 @@ impl ImagePlanner {
         lookahead=4, device=0, max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
         kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
-        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None))]
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None,
+        groups=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -577,6 +583,7 @@ impl ImagePlanner {
         rule: &str,
         rule_policy: &str,
         weights: Option<Vec<f64>>,
+        groups: Option<Vec<u32>>,
     ) -> PyResult<Self> {
         let cfg = image_cfg(
             source,
@@ -617,6 +624,7 @@ impl ImagePlanner {
             rule,
             rule_policy,
             weights,
+            groups,
         )?;
         let planner = py
             .detach(|| forebay_engine::image::ImagePlanner::new(cfg))

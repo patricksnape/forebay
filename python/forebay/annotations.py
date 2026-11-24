@@ -1,0 +1,512 @@
+"""Annotations: attributes you sample over, stored beside a dataset and bound to its version.
+
+    ann = fb.annotate(ds, "labels")                         # a new version of annotation set "labels"
+    ann.from_paths(r"/(?P<subject>\\d+)/(?P<take>\\w+)\\.mp4")  # columns parsed from the row key (a path)
+    ann.from_table("meta.csv", on="path", columns={"split": fb.Category(), "quality": fb.Numeric()})
+    ann.from_table("expr.csv", on="path", start="t0", end="t1", columns={"expression": fb.Category()})
+    ann.derive("superclass", lambda a: a["label"] // 50)    # computed from attributes already present
+    ann.commit()                                            # <dataset>/_forebay/annotations/labels/v1
+
+    attrs = fb.attributes(ds)          # every committed set (latest versions) as numpy arrays per row
+
+Each set is keyed on a stable row key (default: the `source` column, a path; else `id`), and records
+the dataset's Lance version and a fingerprint of the keys in row order. Loading checks both: a set
+built for another version of the dataset still loads when every key is found (it is re-joined by
+key), and fails loudly when keys are missing or ambiguous.
+
+Kinds: Category (values -> int codes, names kept), Numeric (float64), Tags (several categories per
+row, e.g. the classes in an image), Intervals (time ranges in seconds with their own attributes;
+stored separately, used by units=Intervals(...)). Requires pyarrow and pylance (forebay[annotate]).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+
+
+@dataclass(frozen=True)
+class Category:
+    """Discrete values (strings or ints); stored as int codes with their names."""
+
+
+@dataclass(frozen=True)
+class Numeric:
+    """Numbers (float64); NaN = missing."""
+
+
+@dataclass(frozen=True)
+class Tags:
+    """Several categories per row (a list or a separator-joined string)."""
+    sep: str = ","
+
+
+KINDS = {"category": Category, "numeric": Numeric, "tags": Tags}
+
+
+def _kind_name(k) -> str:
+    return {Category: "category", Numeric: "numeric", Tags: "tags"}[type(k)]
+
+
+def _ann_root(ds) -> str:
+    return ds.uri.rstrip("/") + "/_forebay/annotations"
+
+
+def _fs(ds):
+    """(pyarrow filesystem, path) for the dataset's location (local or s3://)."""
+    import pyarrow.fs as pafs
+
+    if ds.uri.startswith("s3://"):
+        kw = {}
+        if ds.endpoint:
+            kw["endpoint_override"] = ds.endpoint
+            kw["scheme"] = "http" if ds.endpoint.startswith("http://") else "https"
+        if getattr(ds, "region", None):
+            kw["region"] = ds.region
+        return pafs.S3FileSystem(**kw), ds.uri[len("s3://"):]
+    return pafs.LocalFileSystem(), ds.uri
+
+
+def _lance(ds):
+    import lance
+
+    opts = {}
+    if ds.uri.startswith("s3://"):
+        if ds.endpoint:
+            opts["aws_endpoint"] = ds.endpoint
+            opts["allow_http"] = "true" if ds.endpoint.startswith("http://") else "false"
+        for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION", "AWS_DEFAULT_REGION"):
+            if os.environ.get(k):
+                opts[k.lower()] = os.environ[k]
+    return lance.dataset(ds.uri, storage_options=opts or None)
+
+
+def row_keys(ds, key: str | None = None) -> tuple[str, list]:
+    """(key column, keys in row order) of a Lance dataset: `key`, else `source`, else `id`."""
+    d = _lance(ds)
+    names = d.schema.names
+    col = key or ("source" if "source" in names else "id" if "id" in names else None)
+    if col is None or col not in names:
+        raise ValueError(f"no row key column (tried {key or 'source, id'}); pass key=")
+    return col, d.to_table(columns=[col]).column(col).to_pylist()
+
+
+def _fingerprint(keys) -> str:
+    h = hashlib.sha256()
+    for k in keys:
+        h.update(str(k).encode())
+        h.update(b"\0")
+    return h.hexdigest()[:32]
+
+
+def _codes(values):
+    """(int32 codes, names) of categorical values; None/NaN -> -1."""
+    names: dict = {}
+    out = np.empty(len(values), np.int32)
+    for i, v in enumerate(values):
+        if v is None or (isinstance(v, float) and np.isnan(v)):
+            out[i] = -1
+            continue
+        out[i] = names.setdefault(v, len(names))
+    return out, [n for n, _ in sorted(names.items(), key=lambda kv: kv[1])]
+
+
+@dataclass
+class Annotator:
+    """Builds one new version of an annotation set (see module docs). Columns are aligned to the
+    dataset's rows as they are added; nothing is written until commit()."""
+
+    ds: object
+    name: str
+    key: str | None = None
+    columns: dict = field(default_factory=dict)  # name -> (kind name, per-row values list)
+    intervals: list = field(default_factory=list)  # (row, start, end, {attr: value})
+    interval_kinds: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        self.key, self.keys = row_keys(self.ds, self.key)
+        self.index = {k: i for i, k in enumerate(self.keys)}
+        if len(self.index) != len(self.keys):
+            raise ValueError(f"row key column {self.key!r} has duplicate values: pass a unique key=")
+        self.version = _lance(self.ds).version
+
+    def _rows_of(self, on_values, how="exact"):
+        rows = np.full(len(on_values), -1, np.int64)
+        miss = 0
+        for i, v in enumerate(on_values):
+            r = self.index.get(v)
+            if r is None and how == "basename":
+                r = self._basename().get(os.path.basename(str(v)))
+            if r is None:
+                miss += 1
+            else:
+                rows[i] = r
+        return rows, miss
+
+    def _basename(self):
+        if not hasattr(self, "_bn"):
+            bn: dict = {}
+            for i, k in enumerate(self.keys):
+                bn.setdefault(os.path.basename(str(k)), i)
+            self._bn = bn
+        return self._bn
+
+    def _set(self, name, kind, values):
+        if name in self.columns:
+            raise ValueError(f"column {name!r} given twice")
+        self.columns[name] = (_kind_name(kind), list(values))
+
+    def from_paths(self, pattern: str, kinds: dict | None = None):
+        """Named groups of `pattern` (a regex searched in each row key) become columns, Category by
+        default. Rows that do not match get None."""
+        rx = re.compile(pattern)
+        groups = list(rx.groupindex)
+        if not groups:
+            raise ValueError("from_paths needs named groups, e.g. r'/(?P<subject>\\d+)/'")
+        vals = {g: [] for g in groups}
+        for k in self.keys:
+            m = rx.search(str(k))
+            for g in groups:
+                vals[g].append(m.group(g) if m else None)
+        for g in groups:
+            kind = (kinds or {}).get(g, Category())
+            v = vals[g]
+            if isinstance(kind, Numeric):
+                v = [float(x) if x is not None else float("nan") for x in v]
+            self._set(g, kind, v)
+        return self
+
+    def from_table(self, table, on: str, columns: dict | None = None, start: str | None = None,
+                   end: str | None = None, match: str = "exact"):
+        """Columns of `table` (a path to .csv / .parquet / .arrow, a pyarrow Table, or a dict of
+        lists) joined to rows by `on` (values of the row key; match="basename" compares file
+        names). With `start` and `end` (seconds), rows are intervals: several per dataset row, each
+        with its own attributes. `columns`: name -> kind (default: every other column, Category for
+        strings, Numeric for numbers)."""
+        t = _read_table(table)
+        if on not in t:
+            raise ValueError(f"table has no column {on!r}")
+        rows, miss = self._rows_of(t[on], match)
+        if miss:
+            print(f"forebay.annotate: {miss} of {len(rows)} table rows match no dataset row (ignored)")
+        skip = {on, start, end}
+        cols = columns or {c: (Numeric() if _numeric(t[c]) else Category()) for c in t if c not in skip}
+        if start is not None or end is not None:
+            if start is None or end is None:
+                raise ValueError("intervals need both start= and end=")
+            for c, k in cols.items():
+                self.interval_kinds[c] = _kind_name(k)
+            for i, r in enumerate(rows):
+                if r < 0:
+                    continue
+                a, b = float(t[start][i]), float(t[end][i])
+                if not b > a:
+                    continue
+                self.intervals.append((int(r), a, b, {c: t[c][i] for c in cols}))
+            return self
+        n = len(self.keys)
+        for c, kind in cols.items():
+            if isinstance(kind, Numeric):
+                v = [float("nan")] * n
+            else:
+                v = [None] * n
+            for i, r in enumerate(rows):
+                if r >= 0:
+                    x = t[c][i]
+                    if isinstance(kind, Tags) and isinstance(x, str):
+                        x = [s.strip() for s in x.split(kind.sep) if s.strip()]
+                    v[r] = float(x) if isinstance(kind, Numeric) and x is not None else x
+            self._set(c, kind, v)
+        return self
+
+    def derive(self, name: str, fn, kind=None):
+        """A column computed from the attributes known so far (this set's columns plus the
+        dataset's committed sets): fn(attrs: dict of numpy arrays) -> per-row values."""
+        attrs = attributes(self.ds, include=False)
+        for c, (k, v) in self.columns.items():
+            attrs[c] = _as_array(k, v)[0]
+        v = np.asarray(fn(attrs))
+        if len(v) != len(self.keys):
+            raise ValueError(f"derive({name!r}): {len(v)} values for {len(self.keys)} rows")
+        kind = kind or (Numeric() if v.dtype.kind == "f" else Category())
+        self._set(name, kind, v.tolist())
+        return self
+
+    def commit(self) -> str:
+        """Write the set as the next version under <dataset>/_forebay/annotations/<name>/."""
+        import pyarrow as pa
+        import pyarrow.feather as feather
+
+        fs, root = _fs(self.ds)
+        base = f"{root.rstrip('/')}/_forebay/annotations/{self.name}"
+        version = _next_version(fs, base)
+        d = f"{base}/v{version}"
+        fs.create_dir(d, recursive=True)
+        arrays, kinds, names = {}, {}, {}
+        for c, (k, v) in self.columns.items():
+            a, nm = _as_array(k, v)
+            arrays[c] = a
+            kinds[c] = k
+            if nm is not None:
+                names[c] = nm
+        tbl = {self.key: self.keys}
+        for c, a in arrays.items():
+            if kinds[c] == "tags":
+                tbl[c] = [list(x) for x in a]
+            else:
+                tbl[c] = a
+        with fs.open_output_stream(f"{d}/rows.arrow") as f:
+            feather.write_feather(pa.table(tbl), f, compression="zstd")
+        if self.intervals:
+            it = {"row": [r for r, _, _, _ in self.intervals], "start": [a for _, a, _, _ in self.intervals],
+                  "end": [b for _, _, b, _ in self.intervals]}
+            inames = {}
+            for c, k in self.interval_kinds.items():
+                vals = [x[c] for _, _, _, x in self.intervals]
+                if k == "numeric":
+                    it[c] = np.asarray(vals, float)
+                else:
+                    codes, nm = _codes(vals)
+                    it[c] = codes
+                    inames[c] = nm
+            with fs.open_output_stream(f"{d}/intervals.arrow") as f:
+                feather.write_feather(pa.table(it), f, compression="zstd")
+        else:
+            inames = {}
+        meta = {
+            "format": 1, "name": self.name, "version": version, "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "dataset": self.ds.uri, "dataset_version": self.version, "key": self.key, "rows": len(self.keys),
+            "fingerprint": _fingerprint(self.keys), "columns": kinds, "names": names,
+            "interval_columns": self.interval_kinds, "interval_names": inames, "intervals": len(self.intervals),
+        }
+        with fs.open_output_stream(f"{d}/meta.json") as f:
+            f.write(json.dumps(meta, indent=1, default=str).encode())
+        return f"{self.ds.uri.rstrip('/')}/_forebay/annotations/{self.name}/v{version}"
+
+
+def _numeric(col) -> bool:
+    return all(isinstance(x, (int, float)) or x is None for x in col[:1000]) and \
+        any(isinstance(x, (int, float)) for x in col[:1000])
+
+
+def _as_array(kind, values):
+    """(numpy array, category names or None) of one column."""
+    if kind == "numeric":
+        return np.asarray(values, float), None
+    if kind == "tags":
+        flat = sorted({t for v in values if v for t in (v if isinstance(v, (list, tuple)) else [v])}, key=str)
+        idx = {t: i for i, t in enumerate(flat)}
+        arr = np.empty(len(values), object)
+        for i, v in enumerate(values):
+            arr[i] = np.asarray([idx[t] for t in (v if isinstance(v, (list, tuple)) else [v])] if v else [], np.int32)
+        return arr, [str(t) for t in flat]
+    codes, names = _codes(values)
+    return codes, [n if isinstance(n, (int, float, str)) else str(n) for n in names]
+
+
+def _read_table(t) -> dict:
+    """A dict of column lists from a path (csv, parquet, arrow/feather), a pyarrow Table, a pandas
+    DataFrame or a dict."""
+    if isinstance(t, dict):
+        return {k: list(v) for k, v in t.items()}
+    if isinstance(t, str):
+        import pyarrow as pa
+
+        if t.endswith(".csv"):
+            import pyarrow.csv as pcsv
+
+            tb = pcsv.read_csv(t)
+        elif t.endswith(".parquet"):
+            import pyarrow.parquet as pq
+
+            tb = pq.read_table(t)
+        else:
+            import pyarrow.feather as feather
+
+            tb = feather.read_table(t)
+        t = tb
+    if hasattr(t, "to_pydict"):
+        return t.to_pydict()
+    if hasattr(t, "to_dict"):
+        return {k: list(v) for k, v in t.to_dict(orient="list").items()}
+    raise TypeError("table: a path, a pyarrow Table, a pandas DataFrame or a dict of lists")
+
+
+def _next_version(fs, base) -> int:
+    import pyarrow.fs as pafs
+
+    try:
+        infos = fs.get_file_info(pafs.FileSelector(base, allow_not_found=True))
+    except Exception:
+        return 1
+    vs = [int(i.base_name[1:]) for i in infos if i.base_name.startswith("v") and i.base_name[1:].isdigit()]
+    return max(vs, default=0) + 1
+
+
+def annotate(ds, name: str, key: str | None = None) -> Annotator:
+    """Start a new version of annotation set `name` for dataset `ds` (see module docs)."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+        raise ValueError("annotation set names use letters, digits, _ . -")
+    return Annotator(ds, name, key)
+
+
+def list_annotations(ds) -> dict:
+    """{set name: [versions]} committed for `ds`."""
+    import pyarrow.fs as pafs
+
+    fs, root = _fs(ds)
+    base = f"{root.rstrip('/')}/_forebay/annotations"
+    out = {}
+    for i in fs.get_file_info(pafs.FileSelector(base, allow_not_found=True)):
+        if i.type == pafs.FileType.Directory:
+            vs = sorted(int(j.base_name[1:]) for j in fs.get_file_info(pafs.FileSelector(i.path))
+                        if j.base_name.startswith("v") and j.base_name[1:].isdigit())
+            if vs:
+                out[i.base_name] = vs
+    return out
+
+
+@dataclass
+class Attributes:
+    """Per-row attributes of a dataset (numpy arrays, row order), their kinds and category names,
+    plus interval tables. Mapping access: attrs["subject"]."""
+
+    values: dict
+    kinds: dict
+    names: dict
+    intervals: dict  # set name -> {"row", "start", "end", columns...}
+    rows: int
+
+    def __getitem__(self, k):
+        return self.values[k]
+
+    def __contains__(self, k):
+        return k in self.values
+
+    def keys(self):
+        return self.values.keys()
+
+    def label(self, attr: str, code: int):
+        """The name of category code `code` of `attr`."""
+        return self.names[attr][code]
+
+
+_CACHE: dict = {}
+
+
+def builtin_attributes(ds) -> tuple[dict, dict, dict]:
+    """The dataset's own scalar columns as attributes (values, kinds, names): integer `label` /
+    `class` columns and string columns with repeats are categories; other numbers numeric. Blob
+    columns and unique keys are skipped."""
+    import pyarrow as pa
+
+    ck = (ds.uri, "__builtin__")
+    if ck in _CACHE:
+        return _CACHE[ck]
+    d = _lance(ds)
+    vals, kinds, names = {}, {}, {}
+    scalar = [f.name for f in d.schema if not (f.metadata and b"lance-encoding:blob" in f.metadata)
+              and not pa.types.is_binary(f.type) and not pa.types.is_large_binary(f.type)]
+    if scalar:
+        t = d.to_table(columns=scalar)
+        for c in scalar:
+            col = t.column(c)
+            typ = col.type
+            if pa.types.is_integer(typ) or pa.types.is_floating(typ):
+                a = col.to_numpy(zero_copy_only=False)
+                if c in ("label", "class", "category", "class_id") and pa.types.is_integer(typ):
+                    vals[c], kinds[c] = a.astype(np.int32), "category"
+                    names[c] = [int(x) for x in range(int(a.max()) + 1)] if len(a) else []
+                elif c != "id":
+                    vals[c], kinds[c] = a.astype(float), "numeric"
+            elif pa.types.is_string(typ) or pa.types.is_large_string(typ):
+                v = col.to_pylist()
+                if len(set(v)) < 0.5 * len(v):
+                    codes, nm = _codes(v)
+                    vals[c], kinds[c], names[c] = codes, "category", nm
+    _CACHE[ck] = (vals, kinds, names)
+    return vals, kinds, names
+
+
+def attributes(ds, sets: dict | None = None, include: bool = True):
+    """Every committed annotation set of `ds` (latest version unless `sets` = {name: version}), as
+    an Attributes of numpy arrays aligned to the dataset's rows. include=False returns a plain dict
+    (used while building). Checks each set against the dataset (version, row-key fingerprint);
+    re-joins by key if the dataset changed, and raises if keys are missing."""
+    import pyarrow.feather as feather
+
+    avail = list_annotations(ds)
+    fs, root = _fs(ds)
+    bv, bk, bn = builtin_attributes(ds)
+    vals, kinds, names, ivals = dict(bv), dict(bk), dict(bn), {}
+    builtin = set(bv)
+    keys_cache = None
+    n_rows = None
+    for name, versions in sorted(avail.items()):
+        v = (sets or {}).get(name, versions[-1])
+        d = f"{root.rstrip('/')}/_forebay/annotations/{name}/v{v}"
+        ck = (ds.uri, name, v)
+        if ck in _CACHE:
+            part = _CACHE[ck]
+        else:
+            with fs.open_input_stream(f"{d}/meta.json") as f:
+                meta = json.loads(f.read())
+            with fs.open_input_file(f"{d}/rows.arrow") as f:
+                tbl = feather.read_table(f)
+            cols = tbl.to_pydict()
+            key = meta["key"]
+            stored = cols.pop(key)
+            if keys_cache is None:
+                keys_cache = row_keys(ds, key)[1]
+            if _fingerprint(keys_cache) == meta["fingerprint"]:
+                order = np.arange(len(stored))
+            else:
+                pos = {k: i for i, k in enumerate(stored)}
+                missing = [k for k in keys_cache if k not in pos]
+                if missing:
+                    raise ValueError(f"annotation set {name!r} v{v} was built for another version of {ds.uri}: "
+                                     f"{len(missing)} rows (e.g. {missing[0]!r}) have no annotation; re-annotate")
+                order = np.array([pos[k] for k in keys_cache])
+            part = {"meta": meta, "cols": cols, "order": order}
+            if os.path.exists(f"{d}/intervals.arrow") or not ds.uri.startswith("/"):
+                try:
+                    with fs.open_input_file(f"{d}/intervals.arrow") as f:
+                        part["intervals"] = feather.read_table(f).to_pydict()
+                except (FileNotFoundError, OSError):
+                    pass
+            _CACHE[ck] = part
+        meta, order = part["meta"], part["order"]
+        n_rows = len(order)
+        for c, k in meta["columns"].items():
+            if c in vals and c not in builtin:
+                raise ValueError(f"attribute {c!r} is defined by two annotation sets")
+            builtin.discard(c)  # an annotation overrides the dataset's own column
+            raw = part["cols"][c]
+            if k == "tags":
+                arr = np.empty(len(order), object)
+                for i, j in enumerate(order):
+                    arr[i] = np.asarray(raw[j] or [], np.int32)
+            elif k == "numeric":
+                arr = np.asarray(raw, float)[order]
+            else:
+                arr = np.asarray(raw, np.int32)[order]
+            vals[c], kinds[c] = arr, k
+            if c in meta.get("names", {}):
+                names[c] = meta["names"][c]
+        if "intervals" in part:
+            it = dict(part["intervals"])
+            if not np.array_equal(order, np.arange(len(order))):
+                inv = np.empty(len(order), np.int64)
+                inv[order] = np.arange(len(order))
+                it["row"] = inv[np.asarray(it["row"])].tolist()
+            ivals[name] = {k: np.asarray(v) for k, v in it.items()} | {
+                "kinds": meta.get("interval_columns", {}), "names": meta.get("interval_names", {})}
+    if not include:
+        return dict(vals)
+    n = n_rows or (len(next(iter(vals.values()))) if vals else 0)
+    return Attributes(vals, kinds, names, ivals, n)

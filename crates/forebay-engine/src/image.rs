@@ -188,6 +188,9 @@ pub struct ImageConfig {
     /// Window plans: block reads plus batches composed in memory with reuse and batch rules (item
     /// mode). None: the classic plan.
     pub window: Option<WindowSpec>,
+    /// Expected uses per epoch of each planned item (0 = excluded); None: every item once. Used by
+    /// the classic and window plans alike.
+    pub weights: Option<Vec<f64>>,
     /// Merge reads of one batch whose gap is at most this: whole runs with block shuffle, whole
     /// clips for frame clips (Lance pads blobs to 64-byte alignment, so neighbouring rows are
     /// often a few bytes apart; with a gap of 0 a 32-frame clip was ~17 GETs instead of one).
@@ -223,6 +226,7 @@ impl ImageConfig {
             coalesce_gap: 64 << 10,
             merge_batches: 0,
             window: None,
+            weights: None,
         }
     }
 }
@@ -1176,10 +1180,10 @@ pub struct WindowSpec {
     pub pool_bytes: u64,
     /// Target block size: runs of storage-adjacent rows up to this many bytes, read together.
     pub block_bytes: u64,
-    /// Batch rule over the rows' labels (until attributes: label is the only group).
+    /// Batch rule over `groups` (default: the rows' labels).
     pub rule: RuleSpec,
-    /// Per-row weights (expected uses per epoch); None: every row once.
-    pub weights: Option<Vec<f64>>,
+    /// Group of each row for the rule (an attribute's codes); None: the label column.
+    pub groups: Option<Arc<Vec<u32>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1210,17 +1214,19 @@ fn window_plan(
         *bytes.last_mut().unwrap() += e.len as u64;
     }
     let layout = Layout::new(starts, n, bytes);
-    let repeats = match &spec.weights {
-        Some(w) if w.len() as u64 == n => Repeats::weighted(w),
-        Some(w) => {
-            return Err(Error::Other(format!(
-                "weights: {} values for {n} rows",
-                w.len()
-            )));
-        }
-        None => Repeats::once(n),
-    };
+    let repeats = repeats_of(cfg, n)?;
+    if let Some(g) = &spec.groups
+        && g.len() as u64 != n
+    {
+        return Err(Error::Other(format!(
+            "groups: {} values for {n} rows",
+            g.len()
+        )));
+    }
     let groups = || {
+        if let Some(g) = &spec.groups {
+            return g.clone();
+        }
         let mut codes: std::collections::BTreeMap<i64, u32> = Default::default();
         let g: Vec<u32> = idx
             .iter()
@@ -1342,6 +1348,7 @@ impl ImagePlanner {
             return Err(Error::Other("image clip unit outside the dataset".into()));
         }
         let n_items = clips.as_ref().map_or(n, |c| c.units.len() as u64);
+        repeats_of(&cfg, n_items)?;
         let group = merge_batches(&cfg, &idx, ARENA);
         let window = match &cfg.window {
             None => None,
@@ -1689,10 +1696,22 @@ fn label_runs(idx: &[Item]) -> (u64, u64) {
     )
 }
 
+/// Repeats of the planned items: cfg.weights (expected uses per epoch) or once each.
+fn repeats_of(cfg: &ImageConfig, n: u64) -> Result<Repeats> {
+    match &cfg.weights {
+        Some(w) if w.len() as u64 == n => Ok(Repeats::weighted(w)),
+        Some(w) => Err(Error::Other(format!(
+            "weights: {} values for {n} items",
+            w.len()
+        ))),
+        None => Ok(Repeats::once(n)),
+    }
+}
+
 fn image_plan(cfg: &ImageConfig, n_items: u64, shuffle: Shuffle) -> Plan<PerSample> {
     Plan::new(
         PerSample(n_items),
-        Repeats::once(n_items),
+        repeats_of(cfg, n_items).expect("weights checked when the planner was built"),
         PlanConfig {
             seed: cfg.seed,
             global_batch: cfg.batch as u64 * cfg.rank.size,
