@@ -60,3 +60,43 @@ def test_rule_groups():
     assert r.spec() == "perbatch:4"
     g = rule_groups(a, r)
     assert g.dtype == np.uint32 and g.max() == 9
+
+
+def test_importers_parse(tmp_path, monkeypatch):
+    """COCO / Label Studio / CVAT parsers feed from_table with the right tables."""
+    import json
+
+    from forebay import annotations as A
+
+    got = []
+
+    class Fake(A.Annotator):
+        def __post_init__(self):
+            pass
+
+        def from_table(self, table, on, columns=None, start=None, end=None, match="exact"):
+            got.append((dict(table), columns, start, end, match))
+            return self
+
+    a = Fake(ds=None, name="x")
+    coco = {"images": [{"id": 1, "file_name": "a.jpg"}, {"id": 2, "file_name": "b.jpg"}],
+            "annotations": [{"image_id": 1, "category_id": 3}, {"image_id": 1, "category_id": 3},
+                            {"image_id": 1, "category_id": 5}],
+            "categories": [{"id": 3, "name": "cat"}, {"id": 5, "name": "dog"}]}
+    (tmp_path / "c.json").write_text(json.dumps(coco))
+    a.from_coco(str(tmp_path / "c.json"))
+    t = got[-1][0]
+    assert t["objects"] == [["cat", "dog"], []] and t["n_objects"] == [3.0, 0.0]
+    ls = [{"data": {"video": "/data/v1.mp4"}, "annotations": [{"result": [
+        {"type": "choices", "from_name": "scene", "value": {"choices": ["indoor"]}},
+        {"type": "labels", "from_name": "act", "value": {"start": 1.5, "end": 3.0, "labels": ["smile"]}}]}]}]
+    (tmp_path / "ls.json").write_text(json.dumps(ls))
+    a.from_label_studio(str(tmp_path / "ls.json"))
+    rows_t, ints_t = got[-2][0], got[-1][0]
+    assert rows_t["scene"] == ["indoor"] and ints_t["start"] == [1.5] and ints_t["label"] == ["smile"]
+    xml = ('<annotations><track id="0" label="smile"><box frame="10" outside="0"/><box frame="11" outside="0"/>'
+           '<box frame="12" outside="1"/><box frame="20" outside="0"/></track><tag frame="5" label="blur"/></annotations>')
+    (tmp_path / "v.xml").write_text(xml)
+    a.from_cvat_video(str(tmp_path / "v.xml"), file="v1.mp4", fps=10)
+    it = got[-1][0]
+    assert list(zip(it["label"], it["start"], it["end"])) == [("smile", 1.0, 1.2), ("smile", 2.0, 2.1), ("blur", 0.5, 0.6)]

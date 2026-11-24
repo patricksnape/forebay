@@ -224,6 +224,115 @@ class Annotator:
             self._set(c, kind, v)
         return self
 
+    def from_coco(self, path: str, prefix: str = ""):
+        """COCO instances JSON: per image, `objects` (Tags: the category names present) and
+        `n_objects` (Numeric). Images are matched to rows by file name (`prefix` + file_name, else
+        basename)."""
+        with open(path) as f:
+            coco = json.load(f)
+        cats = {c["id"]: c["name"] for c in coco.get("categories", [])}
+        per: dict = {}
+        for a in coco.get("annotations", []):
+            per.setdefault(a["image_id"], []).append(cats.get(a["category_id"], str(a["category_id"])))
+        files, objs, counts = [], [], []
+        for im in coco.get("images", []):
+            files.append(prefix + im["file_name"])
+            o = per.get(im["id"], [])
+            objs.append(sorted(set(o)))
+            counts.append(float(len(o)))
+        return self.from_table({"file": files, "objects": objs, "n_objects": counts}, on="file",
+                               columns={"objects": Tags(), "n_objects": Numeric()}, match="basename")
+
+    def from_label_studio(self, path: str, data_key: str | None = None):
+        """A Label Studio JSON export. Per task: `choices` results become a Category per control
+        (Tags when several are chosen), `rectanglelabels` / `polygonlabels` become Tags of the labels
+        drawn, and timeline `labels` with start / end (audio, video; seconds) become intervals.
+        Tasks are matched to rows by the media file name in task['data'][data_key] (default: the
+        first value)."""
+        with open(path) as f:
+            tasks = json.load(f)
+        cols: dict = {}
+        files = []
+        ints = {"file": [], "start": [], "end": [], "label": []}
+        for t in tasks:
+            data = t.get("data", {})
+            src = data.get(data_key) if data_key else next(iter(data.values()), None)
+            name = os.path.basename(str(src or "")).split("?")[0]
+            files.append(name)
+            row: dict = {}
+            anns = t.get("annotations") or t.get("completions") or []
+            for r in (anns[0].get("result", []) if anns else []):
+                v, ctl = r.get("value", {}), r.get("from_name", "label")
+                if r.get("type") == "choices":
+                    row.setdefault(ctl, []).extend(v.get("choices", []))
+                elif r.get("type") in ("rectanglelabels", "polygonlabels", "keypointlabels", "brushlabels"):
+                    key = next((k for k in v if k.endswith("labels")), None)
+                    row.setdefault(ctl, []).extend(v.get(key, []) if key else [])
+                elif r.get("type") == "labels" and "start" in v and "end" in v:
+                    for lab in v.get("labels", []):
+                        ints["file"].append(name)
+                        ints["start"].append(float(v["start"]))
+                        ints["end"].append(float(v["end"]))
+                        ints["label"].append(lab)
+            for ctl, vals in row.items():
+                cols.setdefault(ctl, {})[len(files) - 1] = vals
+        table = {"file": files}
+        kinds = {}
+        for ctl, m in cols.items():
+            multi = any(len(set(v)) > 1 for v in m.values())
+            table[ctl] = [sorted(set(m[i])) if multi else (m[i][0] if m.get(i) else None) if i in m else None
+                          for i in range(len(files))]
+            kinds[ctl] = Tags() if multi else Category()
+        if kinds:
+            self.from_table(table, on="file", columns=kinds, match="basename")
+        if ints["file"]:
+            self.from_table(ints, on="file", start="start", end="end", columns={"label": Category()},
+                            match="basename")
+        return self
+
+    def from_cvat_video(self, path: str, file: str, fps: float):
+        """A "CVAT for video 1.1" XML for one video (`file`, matched by basename): each track becomes
+        intervals of its label while visible (outside=0), and frame <tag>s become intervals over
+        runs of consecutive frames; frames are converted to seconds with `fps`."""
+        import xml.etree.ElementTree as ET
+
+        root = ET.parse(path).getroot()
+        ints = {"file": [], "start": [], "end": [], "label": []}
+
+        def add(label, f0, f1):
+            ints["file"].append(file)
+            ints["start"].append(f0 / fps)
+            ints["end"].append((f1 + 1) / fps)
+            ints["label"].append(label)
+
+        for tr in root.iter("track"):
+            label = tr.get("label")
+            frames = sorted(int(b.get("frame")) for b in tr if b.get("outside", "0") == "0")
+            if frames:
+                a = prev = frames[0]
+                for f in frames[1:]:
+                    if f != prev + 1:
+                        add(label, a, prev)
+                        a = f
+                    prev = f
+                add(label, a, prev)
+        tags: dict = {}
+        for tg in root.iter("tag"):
+            tags.setdefault(tg.get("label"), []).append(int(tg.get("frame")))
+        for label, frames in tags.items():
+            frames = sorted(frames)
+            a = prev = frames[0]
+            for f in frames[1:]:
+                if f != prev + 1:
+                    add(label, a, prev)
+                    a = f
+                prev = f
+            add(label, a, prev)
+        if ints["file"]:
+            self.from_table(ints, on="file", start="start", end="end", columns={"label": Category()},
+                            match="basename")
+        return self
+
     def derive(self, name: str, fn, kind=None):
         """A column computed from the attributes known so far (this set's columns plus the
         dataset's committed sets): fn(attrs: dict of numpy arrays) -> per-row values."""
