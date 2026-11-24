@@ -20,12 +20,13 @@ from dataclasses import dataclass, field, replace
 from forebay import _forebay
 from forebay._forebay import __version__
 from forebay.annotations import Category, Numeric, Tags, annotate, attributes, list_annotations
+from forebay.bake import bake
 from forebay.geometric import HFlip, RandomScaleCrop, VFlip
 from forebay.kinds import Kind, kinds, set_kinds
 from forebay.spec import (Balance, Distinct, Homogeneous, Intervals, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight,
                           Windows)
 
-__all__ = ["__version__", "trace", "debug", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
+__all__ = ["__version__", "trace", "debug", "bake", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
            "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
            "Windows", "build_pack",
