@@ -71,7 +71,7 @@ def frames(meta: str, batch: int = 8, frames: int = 8, size: int = 256, workers:
 
 
 def forebay(uri: str, meta: str, batch: int = 8, frames: int = 8, size: int = 256, jitter=(0.1, 0.05),
-            decode: str = "nvdec", cpu_threads: int | None = None):
+            decode: str = "nvdec", cpu_threads: int | None = None, endpoint: str | None = None):
     import torch
     import forebay as fb
 
@@ -80,7 +80,7 @@ def forebay(uri: str, meta: str, batch: int = 8, frames: int = 8, size: int = 25
     lm = dict(np.load(os.path.join(meta, "landmarks.npz")))
     table = fb.UnitTable(video=tuple(u[0] for u in units), start=tuple(u[1] for u in units),
                          end=tuple(u[2] for u in units), box=tuple(tuple(u[3]) for u in units))
-    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=batch, units=table))
+    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), batch=batch, units=table))
             .video(frames=frames, stride=1, size=size, crop="units", crop_jitter=tuple(jitter), decode=decode,
                    cpu_threads=cpu_threads).to_torch("cuda:0"))
     for _, b in pipe:
@@ -91,7 +91,7 @@ def forebay(uri: str, meta: str, batch: int = 8, frames: int = 8, size: int = 25
 
 
 def forebay_jpeg(uri: str, meta: str, batch: int = 8, frames: int = 8, size: int = 256, jitter=(0.1, 0.05),
-                 threads: int = 10, dct_scaling: bool = True):
+                 threads: int = 10, dct_scaling: bool = True, endpoint: str | None = None, lookahead: int = 4, io_limit: int = 16):
     """The JPEG frames themselves in Lance (ingest_images_lance --seed -1: rows in frame order),
     through the image lane's clip mode: only each face box is decoded (libjpeg-turbo region + DCT
     scaling), resized on the GPU."""
@@ -108,10 +108,10 @@ def forebay_jpeg(uri: str, meta: str, batch: int = 8, frames: int = 8, size: int
         f0, f1 = int(round(t0 * 25)), int(round(t1 * 25))
         clip_units.append((int(first[v] + f0), f1 - f0, box))
     row_video = np.repeat(np.arange(len(vids)), counts)
-    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=batch))
+    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), batch=batch))
             .image(size=size, clips={"frames": frames, "units": clip_units, "jitter": tuple(jitter)},
                    dct_scaling=dct_scaling)
-            .to_torch("cuda:0", threads=threads))
+            .to_torch("cuda:0", threads=threads, lookahead=lookahead, io_limit=io_limit))
     for _, b in pipe:
         rows, cr = b["row"].numpy(), b["crop"].numpy()
         v = row_video[rows]
@@ -122,7 +122,7 @@ def forebay_jpeg(uri: str, meta: str, batch: int = 8, frames: int = 8, size: int
 
 
 def forebay_precrop(uri: str, meta: str, batch: int = 8, frames: int = 8, size: int = 256, jitter=(0.1, 0.05),
-                    decode: str = "nvdec", cpu_threads: int | None = None):
+                    decode: str = "nvdec", cpu_threads: int | None = None, endpoint: str | None = None):
     """Each unit pre-cut as its own small video around its face (precrop_300vw: 1.2x the box at
     308^2); one unit per video, the box is the centred square, jittered and cropped on the GPU."""
     import json as _json
@@ -136,7 +136,7 @@ def forebay_precrop(uri: str, meta: str, batch: int = 8, frames: int = 8, size: 
     lm = dict(np.load(os.path.join(meta, "landmarks.npz")))
     b0 = side / 1.2
     box = ((side - b0) / 2, (side - b0) / 2, (side + b0) / 2, (side + b0) / 2)
-    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=batch))
+    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), batch=batch))
             .video(frames=frames, stride=1, size=size, crop=[box] * len(pu), crop_jitter=tuple(jitter),
                    decode=decode, cpu_threads=cpu_threads).to_torch("cuda:0"))
     for _, b in pipe:
