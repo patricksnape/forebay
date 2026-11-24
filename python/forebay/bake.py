@@ -46,6 +46,9 @@ class Image:
     max_side: int | None = None
     quality: int = 90
     workers: int = 8
+    #: FBZC: bytes per independent zstd frame (KiB). Smaller frames give a GPU decompressor (nvCOMP)
+    #: more parallel work per image; larger ones compress slightly better.
+    chunk_kb: int = 8
 
     def __post_init__(self):
         if self.codec not in ("jpeg", "png", "fbzc"):
@@ -56,7 +59,8 @@ class Image:
         return self.codec != "jpeg"
 
     def label(self) -> str:
-        s = self.codec + (f" q{self.quality}" if self.codec == "jpeg" else "")
+        s = self.codec + (f" q{self.quality}" if self.codec == "jpeg" else "") + (
+            f" {self.chunk_kb} KiB frames" if self.codec == "fbzc" and self.chunk_kb != 8 else "")
         return s + (f" short side <= {self.short_side}" if self.short_side else "") + (
             f" long side <= {self.max_side}" if self.max_side else "")
 
@@ -157,7 +161,7 @@ def _encode_image(img, spec, role) -> bytes:
     if spec.codec == "fbzc":
         if role == "mask" or img.ndim != 3:
             raise ValueError("fbzc transcode: RGB images only (masks: png)")
-        return encode_blob(np.ascontiguousarray(img), filter="rgb8")
+        return encode_blob(np.ascontiguousarray(img), filter="rgb8", chunk=spec.chunk_kb << 10)
     if role == "mask":
         if spec.codec != "png":
             raise ValueError("mask transcode: png only (lossless)")
