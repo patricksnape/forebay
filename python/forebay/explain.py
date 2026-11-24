@@ -16,6 +16,21 @@ from dataclasses import dataclass, field
 #: Fitted on an RTX 2060 SUPER (K400 at 684^2 vs 407^2 mean pixels: 1.84x per frame); a per-machine
 #: calibration replaces it later.
 PICTURE_PX = 0.19e6
+#: libavcodec H.264 decode cost on one CPU thread, ns per pixel per decoded frame (Ryzen 5 3600; K400
+#: 320p: 26.5 clips/s per thread at 34 fed frames of 166k px; colour conversion stays on the GPU).
+CPU_NS_PER_PX = 6.7
+
+
+def _constants():
+    """(picture_px, cpu_ns_per_px, note): this machine's calibration if there is one, else defaults."""
+    from forebay.tools import calibrate
+
+    c = calibrate.load()
+    if c is None:
+        return PICTURE_PX, CPU_NS_PER_PX, ("estimates use defaults fitted on an RTX 2060 SUPER + Ryzen 5 3600; "
+                                           "python -m forebay.tools.calibrate measures this machine (~1 min)")
+    pp = c.get("picture_px") or PICTURE_PX
+    return pp, c.get("cpu_decode_ns_per_px") or CPU_NS_PER_PX, f"estimates use this machine's calibration ({c['time']})"
 
 
 @dataclass
@@ -112,6 +127,8 @@ def _explain_video(pipe, st) -> Report:
         r.summary.append("verdict: loader-bound: the training loop is waiting for data")
 
     f = r.findings
+    picture_px, cpu_ns, note = _constants()
+    r.summary.append(note)
     out_px = vd.size[0] * vd.size[1]
     src_px = c["src_pixels"] / n
     long_gop = gop > max(1.0, 1.5 * clip)
@@ -132,7 +149,7 @@ def _explain_video(pipe, st) -> Report:
 
     cores = os.cpu_count() or 1
     if engine_bound and loader_bound and vd.decode == "nvdec":
-        per_clip_s = (c["packets_fed"] / n) * src_px * 6.7e-9
+        per_clip_s = (c["packets_fed"] / n) * src_px * cpu_ns * 1e-9
         threads = max(1, cores // 2)
         cpu_rate = threads / max(per_clip_s, 1e-6)
         gain = 1 + cpu_rate / max(rate, 1e-6)
@@ -214,10 +231,10 @@ def _explain_video(pipe, st) -> Report:
             f"Store a downscaled copy (sources are {src_px / out_px:.0f}x the output pixels)",
             f"NVDEC decodes every frame at full size (mean short side ~{short_src:.0f} px) before the resize; "
             f"decode time per frame ~ a fixed cost + pixels, so short side {side} decodes "
-            f"{(PICTURE_PX + src_px) / (PICTURE_PX + new_px):.1f}x faster (and reads fewer bytes)",
+            f"{(picture_px + src_px) / (picture_px + new_px):.1f}x faster (and reads fewer bytes)",
             f"downscale while ingesting: {ingest}" if facts["source"] == "folder" else
             f"re-ingest downscaled: python -m forebay.tools.ingest_lance NEW.lance <sources> --short-side {side}",
-            gain=(PICTURE_PX + src_px) / (PICTURE_PX + new_px) if loader_bound else 1.0))
+            gain=(picture_px + src_px) / (picture_px + new_px) if loader_bound else 1.0))
     # --- Small crops: every frame is decoded whole, so a small region costs a full-frame decode.
     # 300VW faces (~10-20% of a 720p frame), 32-frame clips: whole H.264 frames 2.7k frames/s (hybrid);
     # pre-cropped H.264 18-19k; crop regions as JPEG frames (region decode) 12.75k.
