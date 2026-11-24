@@ -4,8 +4,11 @@ use cudarc::driver::{CudaContext, DriverError, sys};
 use forebay_core::{Arena, HeapRegion, Region};
 use std::sync::Arc;
 
-/// `cuMemHostAlloc`'d memory (portable: usable from every context).
+/// `cuMemHostAlloc`'d memory (portable: usable from every context), GRANULE-aligned.
 pub struct PinnedRegion {
+    /// What cuMemHostAlloc returned (freed on drop).
+    base: *mut u8,
+    /// `base` rounded up to GRANULE.
     ptr: *mut u8,
     len: usize,
     ctx: Arc<CudaContext>,
@@ -18,15 +21,20 @@ unsafe impl Sync for PinnedRegion {}
 
 impl PinnedRegion {
     pub fn alloc(ctx: &Arc<CudaContext>, len: usize) -> Result<Self, DriverError> {
-        let len = len.div_ceil(forebay_core::GRANULE) * forebay_core::GRANULE;
+        let g = forebay_core::GRANULE;
+        let len = len.div_ceil(g) * g;
         ctx.bind_to_thread()?;
         let mut p = std::ptr::null_mut();
+        // cuMemHostAlloc is not always page-aligned (after other pinned regions were freed it
+        // returned base % 4096 == 512 here): allocate a granule more and align ourselves.
         // SAFETY: valid out-pointer; the context is current.
-        unsafe { sys::cuMemHostAlloc(&mut p, len, sys::CU_MEMHOSTALLOC_PORTABLE) }.result()?;
-        // cuMemHostAlloc returns page-aligned memory.
-        assert_eq!(p as usize % forebay_core::GRANULE, 0);
+        unsafe { sys::cuMemHostAlloc(&mut p, len + g, sys::CU_MEMHOSTALLOC_PORTABLE) }.result()?;
+        let base = p as *mut u8;
+        let off = (g - base as usize % g) % g;
         Ok(PinnedRegion {
-            ptr: p as *mut u8,
+            base,
+            // SAFETY: off < g and the allocation holds len + g bytes.
+            ptr: unsafe { base.add(off) },
             len,
             ctx: ctx.clone(),
         })
@@ -37,7 +45,7 @@ impl Drop for PinnedRegion {
     fn drop(&mut self) {
         let _ = self.ctx.bind_to_thread();
         // SAFETY: allocated by cuMemHostAlloc in `alloc`; no handles remain (the arena owns us).
-        let _ = unsafe { sys::cuMemFreeHost(self.ptr as *mut _) };
+        let _ = unsafe { sys::cuMemFreeHost(self.base as *mut _) };
     }
 }
 

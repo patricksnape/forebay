@@ -1322,6 +1322,8 @@ pub struct VideoLane {
     sched: Scheduler,
     /// Window plans: the scheduler of the window reads (a range cache under `sched`).
     window_sched: Option<Scheduler>,
+    /// Set by a decode thread that panicked (next_batch reports it).
+    panicked: Arc<Mutex<Option<String>>>,
     stream: Arc<CudaStream>,
     ctx: Arc<CudaContext>,
     pool: BufferPool,
@@ -2287,19 +2289,42 @@ impl VideoLane {
                 "no decoders: sessions and cpu_decoders are both 0".into(),
             ));
         }
+        // A decode thread that panics is reported by next_batch (else its queue would stall).
+        let panicked: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let guard =
+            |slot: Arc<Mutex<Option<String>>>, name: &'static str, f: Box<dyn FnOnce() + Send>| {
+                move || {
+                    if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+                        let msg = e
+                            .downcast_ref::<String>()
+                            .cloned()
+                            .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                            .unwrap_or_default();
+                        *slot.lock().unwrap() = Some(format!("{name} thread panicked: {msg}"));
+                    }
+                }
+            };
         for _ in 0..cfg.cpu_decoders {
             let (c, j, d, st) = (ctx.clone(), jobs.clone(), done_tx.clone(), stats.clone());
             let aout = cfg.audio.zip(audio_shape).map(|(a, (c, n))| (a.rate, c, n));
             std::thread::Builder::new()
                 .name("forebay-cpudec".into())
-                .spawn(move || cpu_thread(c, j, hybrid, d, aout, st))?;
+                .spawn(guard(
+                    panicked.clone(),
+                    "CPU decode",
+                    Box::new(move || cpu_thread(c, j, hybrid, d, aout, st)),
+                ))?;
         }
         for _ in 0..cfg.sessions {
             let (c, j, d, st) = (ctx.clone(), jobs.clone(), done_tx.clone(), stats.clone());
             let aout = cfg.audio.zip(audio_shape).map(|(a, (c, n))| (a.rate, c, n));
             std::thread::Builder::new()
                 .name("forebay-nvdec".into())
-                .spawn(move || session_thread(c, j, d, slot_bytes, aout, st))?;
+                .spawn(guard(
+                    panicked.clone(),
+                    "NVDEC",
+                    Box::new(move || session_thread(c, j, d, slot_bytes, aout, st)),
+                ))?;
         }
         drop(done_tx);
 
@@ -2617,6 +2642,7 @@ impl VideoLane {
             remote,
         };
         Ok(VideoLane {
+            panicked,
             window_sched,
             jobs,
             last_batch: None,
@@ -2689,7 +2715,11 @@ impl VideoLane {
                 Ok(b) => {
                     self.pending.insert(b.step, b);
                 }
-                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Some(m) = self.panicked.lock().unwrap().clone() {
+                        return Err(Error::Other(m));
+                    }
+                }
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(Error::Other("lane stopped".into()));
                 }
