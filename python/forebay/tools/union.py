@@ -1,0 +1,80 @@
+"""Union several forebay datasets into one (tf.data's sample_from_datasets / choose_from_datasets):
+
+    forebay.tools.union.union("s3://bucket/mix", ["s3://bucket/a", "s3://bucket/b"], names=["web", "books"])
+    plan = fb.Plan(fb.Dataset("s3://bucket/mix"), weights=fb.Mixture("dataset", proportion={"web": .7, "books": .3}))
+
+The union is a manifest only (nothing copied): rows of every dataset in order, object indices
+offset, each dataset's objects named as it is found now; blob columns and scalar columns are the
+union (missing values: empty blobs / nulls) plus a `dataset` category column. Mixtures, where=,
+rules, resume and plan_view then work across datasets like within one. All datasets live in one
+store (filesystem / bucket / host).
+"""
+from __future__ import annotations
+
+import json
+import os
+
+from forebay.tools import _manifest as M
+
+
+def _read_manifest(uri: str, endpoint=None):
+    """(rows table, objects, meta) of a dataset's manifest (local, s3, gs, http)."""
+    import pyarrow as pa
+    import pyarrow.ipc as ipc
+
+    def get(name):
+        with M.open_ranged(uri.rstrip("/") + "/_forebay/" + name, endpoint) as f:
+            return f.read()
+
+    rows = ipc.open_file(pa.BufferReader(get("rows.arrow"))).read_all()
+    objects = ipc.open_file(pa.BufferReader(get("objects.arrow"))).read_all().column("path").to_pylist()
+    meta = json.loads(get("meta.json"))
+    return rows, objects, meta
+
+
+def _objects_at(objects, built_from: str, now: str):
+    """forebay_manifest::Manifest::objects_at."""
+    old, new = M.store_root(built_from), M.store_root(now)
+    if old == new:
+        return list(objects)
+    out = []
+    for o in objects:
+        if o.startswith(old) and (not old or o[len(old):] == "" or o[len(old):].startswith("/")):
+            rest = o[len(old):] if old else "/" + o
+            out.append((new + rest).lstrip("/"))
+        else:
+            out.append(o)
+    return out
+
+
+def union(out: str, datasets: list, names: list | None = None, endpoint: str | None = None) -> str:
+    """Write the union manifest of `datasets` (URIs, or fb.Dataset) at `out`. Returns its location."""
+    uris = [d if isinstance(d, str) else d.uri for d in datasets]
+    names = names or [os.path.basename(u.rstrip("/")) or f"d{i}" for i, u in enumerate(uris)]
+    if len(set(names)) != len(names):
+        raise ValueError(f"dataset names must differ: {names}")
+    M.check_same_store(out, uris)
+    parts = [_read_manifest(u, endpoint) for u in uris]
+    blob_cols = sorted({c for _, _, m in parts for c in m["blob_columns"]})
+    scalar_cols = [c for c in dict.fromkeys(c for _, _, m in parts for c in m["scalar_columns"]) if c != "dataset"]
+    blobs = {c: ([], [], []) for c in blob_cols}
+    scalars = {c: [] for c in scalar_cols}
+    scalars["dataset"] = []
+    objects = []
+    for (rows, objs, meta), u, name in zip(parts, uris, names):
+        n = rows.num_rows
+        base = len(objects)
+        objects += _objects_at(objs, meta["dataset_uri"], u)
+        cols = set(rows.column_names)
+        for c in blob_cols:
+            if f"{c}.object" in cols:
+                blobs[c][0].extend(base + int(x) for x in rows.column(f"{c}.object").to_pylist())
+                blobs[c][1].extend(rows.column(f"{c}.offset").to_pylist())
+                blobs[c][2].extend(rows.column(f"{c}.len").to_pylist())
+            else:
+                for x in blobs[c]:
+                    x.extend([0] * n)
+        for c in scalar_cols:
+            scalars[c].extend(rows.column(c).to_pylist() if c in cols else [None] * n)
+        scalars["dataset"].extend([name] * n)
+    return M.write_manifest(out, blobs, scalars, objects, "forebay.tools.union", None, endpoint)
