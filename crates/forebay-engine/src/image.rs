@@ -1260,6 +1260,7 @@ fn window_plan(
             global_batch: cfg.batch as u64 * cfg.rank.size,
             reuse: spec.reuse.max(1),
             pool_bytes: spec.pool_bytes,
+            carry_windows: 1,
             rule,
         },
         layout,

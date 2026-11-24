@@ -141,6 +141,10 @@ pub struct WindowConfig {
     /// Resident bytes per window (the blocks of one window; the next prefetches alongside).
     pub pool_bytes: u64,
     pub rule: Rule,
+    /// Windows a use may be carried past the one that read it (the reader keeps that many earlier
+    /// windows resident). A use that still cannot be placed then goes into a relaxed batch, so the
+    /// plan never references bytes the reader has released (no hidden re-reads).
+    pub carry_windows: u32,
 }
 
 /// One use of a unit in a batch.
@@ -178,6 +182,9 @@ pub struct EpochStats {
     pub well_formed: u64,
     /// Uses that were carried to a later window.
     pub carried: u64,
+    /// Uses placed in relaxed batches because carrying them further would outlive their window's
+    /// residency (see WindowConfig::carry_windows).
+    pub forced: u64,
 }
 
 struct Epoch {
@@ -471,7 +478,53 @@ impl WindowPlan {
                 stats.well_formed += u64::from(ok);
                 batches.push((w, uses, ok));
             }
-            carry = rest;
+            // Uses whose window would leave residency before the next window: place them now, in
+            // relaxed batches (with the freshest leftovers completing the last one).
+            let window_of = |r: u32| (window_starts.partition_point(|&a| a <= r) - 1) as u32;
+            let (stale, mut fresh): (Vec<Use>, Vec<Use>) = rest
+                .into_iter()
+                .partition(|x| window_of(x.read) + cfg.carry_windows <= w);
+            let strict = matches!(
+                &cfg.rule,
+                Rule::Homogeneous {
+                    policy: Policy::Strict,
+                    ..
+                } | Rule::Distinct {
+                    policy: Policy::Strict,
+                    ..
+                } | Rule::PerBatch {
+                    policy: Policy::Strict,
+                    ..
+                }
+            );
+            if strict {
+                stats.dropped += stale.len() as u64;
+            } else if !stale.is_empty() {
+                // As at the epoch's end: top up groups' remainders (Homogeneous / PerBatch), relax
+                // the rest; a remainder shorter than a batch is completed by the freshest uses.
+                let n_stale = stale.len() as u64;
+                let (made, rest, filled) = self.compose(stale, g, true);
+                stats.filled += filled;
+                for (uses, ok) in made {
+                    stats.well_formed += u64::from(ok);
+                    batches.push((w, uses, ok));
+                }
+                let mut forced = rest;
+                let pad = (g - forced.len() % g) % g;
+                if !forced.is_empty() {
+                    let take = pad.min(fresh.len());
+                    forced.extend(fresh.drain(..take));
+                }
+                let mut it = forced.chunks_exact(g);
+                for c in it.by_ref() {
+                    let ok = self.well_formed(c);
+                    stats.well_formed += u64::from(ok);
+                    batches.push((w, c.to_vec(), ok));
+                }
+                stats.forced += n_stale;
+                fresh.splice(0..0, it.remainder().iter().cloned());
+            }
+            carry = fresh;
         }
         // Leftovers of the last window: a partial batch, completed from the epoch's first uses.
         let mut rest = carry;
@@ -704,6 +757,7 @@ mod tests {
                 reuse,
                 pool_bytes: pool << 20,
                 rule,
+                carry_windows: 1,
             },
             layout,
             repeats,
@@ -835,7 +889,9 @@ mod tests {
                 policy: Policy::Carry,
             },
         ] {
-            let p = plan(2000, 20, None, 1, 128, rule.clone());
+            // Groups aligned to blocks (as a bake lays them out) and a pool holding more groups than
+            // a batch needs (Distinct: 16, PerBatch: 4): rules hold within residency.
+            let p = plan(2000, 40, None, 1, 1024, rule.clone());
             let st = p.epoch_stats(0);
             let share = st.well_formed as f64 / st.steps as f64;
             assert!(share > 0.9, "{rule:?}: {share} ({st:?})");
@@ -908,6 +964,37 @@ mod tests {
         for s in 0..n0 + n1 {
             let b = p.batch(s);
             assert_eq!(b.epoch, u32::from(s >= n0), "step {s}");
+        }
+    }
+
+    #[test]
+    fn carried_uses_never_outlive_residency() {
+        // Groups clustered in storage (sorted): a window holds few groups, so Distinct must carry.
+        // No batch may reference a read older than carry_windows windows before its own.
+        let groups: Arc<Vec<u32>> = Arc::new((0..4000u32).map(|u| u / 100).collect());
+        let p = plan(
+            4000,
+            100,
+            None,
+            1,
+            8,
+            Rule::Distinct {
+                groups,
+                policy: Policy::Carry,
+            },
+        );
+        let st = p.epoch_stats(0);
+        assert!(st.forced > 0, "{st:?}");
+        for s in 0..p.epoch_steps(0) {
+            let b = p.batch(s);
+            for x in &b.uses {
+                let w = p.window_of_read(0, x.read);
+                assert!(
+                    w + 1 >= b.window,
+                    "step {s}: use from window {w} in window {}",
+                    b.window
+                );
+            }
         }
     }
 

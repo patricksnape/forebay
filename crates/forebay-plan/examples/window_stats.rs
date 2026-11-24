@@ -27,6 +27,7 @@ fn main() {
         global_batch: 64,
         reuse,
         pool_bytes: 2 << 30,
+        carry_windows: 1,
         rule,
     };
     // Groups: 500 subjects with Zipf-like sizes, stored in random order (unit u -> subject).

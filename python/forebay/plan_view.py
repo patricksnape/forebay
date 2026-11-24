@@ -159,7 +159,9 @@ class PlanView:
                  concurrency: int | None = None, decode_ms_per_sample: float | None = None,
                  decode_threads: int = 1, step_ms: float | None = None,
                  decode_ms_per_audio_second: float | None = None, h2d_gbps: float | None = None) -> dict:
-        """A throughput model of the viewed steps (a pipelined loader runs at its slowest stage):
+        """A throughput model of the viewed steps. The loader is pipelined (reads prefetch, decode and
+        upload overlap training), so over the viewed steps it runs at its slowest stage's total: the
+        stage whose summed time is largest binds. Per-step times are returned for plotting:
         - IO per step: its GETs over `concurrency` streams, each paying `latency_ms`, plus its fetched
           bytes at `bandwidth_gbps`. Defaults by source: object storage 25 ms, 1 GB/s, 64 streams;
           local files 0.1 ms, 3 GB/s, 16.
@@ -207,7 +209,7 @@ class PlanView:
         binding = min(stages, key=stages.get)
         return {
             "io_ms": io, "decode_ms": dec, "h2d_ms": h2d, "bound_ms": bound,
-            "samples_per_s": rate(bound),
+            "samples_per_s": stages[binding],
             "stage_samples_per_s": stages,
             "binding": binding,
             "model": {"nvdec": nvdec_src if self.kind == "video" and decode_ms_per_sample is None else None,
