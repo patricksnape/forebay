@@ -59,6 +59,10 @@ pub struct TensorConfig {
     pub device: usize,
     pub max_batches_out: usize,
     pub io_limit: usize,
+    /// Window plan (block reads + batches composed in memory with reuse and rules).
+    pub plan_window: Option<crate::window_io::WindowSpec>,
+    /// Expected uses per epoch of each row (0 = excluded); None: every row once.
+    pub weights: Option<Vec<f64>>,
 }
 
 impl TensorConfig {
@@ -81,6 +85,8 @@ impl TensorConfig {
             device: 0,
             max_batches_out: 3,
             io_limit: 32,
+            plan_window: None,
+            weights: None,
         }
     }
 }
@@ -181,10 +187,42 @@ fn open_tensors(
     Ok((transport, objects, locs, labels))
 }
 
+/// Repeats of the rows: cfg.weights (expected uses per epoch) or once each.
+fn repeats_of(cfg: &TensorConfig, n: u64) -> Result<Repeats> {
+    match &cfg.weights {
+        Some(w) if w.len() as u64 == n => Ok(Repeats::weighted(w)),
+        Some(w) => Err(Error::Other(format!(
+            "weights: {} values for {n} rows",
+            w.len()
+        ))),
+        None => Ok(Repeats::once(n)),
+    }
+}
+
+/// The window plan of a tensor dataset (blocks: runs of adjacent rows by their tensors' bytes).
+fn tensor_window(cfg: &TensorConfig, locs: &Locs) -> Result<Option<Arc<forebay_plan::WindowPlan>>> {
+    let Some(spec) = &cfg.plan_window else {
+        return Ok(None);
+    };
+    let n = locs.len() as u64;
+    let lens: Vec<u64> = locs
+        .iter()
+        .map(|r| r.iter().map(|l| l.2 as u64).sum())
+        .collect();
+    Ok(Some(Arc::new(crate::window_io::build_plan(
+        cfg.seed,
+        cfg.batch as u64 * cfg.rank.size,
+        spec,
+        &lens,
+        repeats_of(cfg, n)?,
+        || Arc::new(vec![0; n as usize]),
+    )?)))
+}
+
 fn tensor_plan(cfg: &TensorConfig, shuffle: Shuffle, n: u64) -> Arc<Plan<PerSample>> {
     Arc::new(Plan::new(
         PerSample(n),
-        Repeats::once(n),
+        repeats_of(cfg, n).expect("weights checked when the lane was built"),
         PlanConfig {
             seed: cfg.seed,
             global_batch: cfg.batch as u64 * cfg.rank.size,
@@ -225,6 +263,7 @@ pub struct TensorStepTable {
 
 /// What a tensor lane will read, without reading or a GPU.
 pub struct TensorPlanner {
+    window: Option<Arc<forebay_plan::WindowPlan>>,
     cfg: TensorConfig,
     locs: Locs,
     labels: Option<Vec<i64>>,
@@ -240,8 +279,11 @@ impl TensorPlanner {
         if locs.is_empty() {
             return Err(Error::Other("empty dataset".into()));
         }
+        repeats_of(&cfg, locs.len() as u64)?;
         let plan = tensor_plan(&cfg, cfg.shuffle, locs.len() as u64);
+        let window = tensor_window(&cfg, &locs)?;
         Ok(TensorPlanner {
+            window,
             cfg,
             locs,
             labels,
@@ -261,6 +303,69 @@ impl TensorPlanner {
         self.cfg.batch
     }
 
+    /// tables() for a window plan; a window's block reads count at its first viewed step.
+    fn window_tables(
+        &self,
+        wp: &forebay_plan::WindowPlan,
+        start: Option<u64>,
+        steps: u64,
+    ) -> (TensorSampleTable, TensorStepTable) {
+        let cfg = &self.cfg;
+        let io = IoConfig::default();
+        let s0 = start.unwrap_or(cfg.start_step);
+        let g = cfg.batch as u64 * cfg.rank.size;
+        let (mut st, mut tt) = (TensorSampleTable::default(), TensorStepTable::default());
+        let mut seen: std::collections::BTreeSet<(u32, u32)> = Default::default();
+        for s in s0..s0 + steps {
+            let b = wp.rank_batch(s, cfg.rank.size, cfg.rank.rank);
+            let pos0 = s * g + cfg.rank.rank * cfg.batch as u64;
+            let mut bytes = 0u64;
+            for (i, x) in b.uses.iter().enumerate() {
+                let row = &self.locs[x.unit as usize];
+                let item: u64 = row.iter().map(|l| l.2 as u64).sum();
+                let ok = cfg
+                    .tensors
+                    .iter()
+                    .zip(row)
+                    .all(|(sp, l)| l.2 as usize == sp.bytes());
+                st.step.push(s);
+                st.slot.push(i as u32);
+                st.position.push(pos0 + i as u64);
+                st.epoch.push(b.epoch);
+                st.row.push(x.unit);
+                st.label
+                    .push(self.labels.as_ref().map_or(-1, |l| l[x.unit as usize]));
+                st.bytes.push(item);
+                st.ok.push(ok);
+                bytes += item;
+            }
+            let (mut gets, mut fetched) = (0f64, 0f64);
+            if seen.insert((b.epoch, b.window)) {
+                // Each block's tensors, merged as read_many merges them (no objects kept here:
+                // offsets within one object merge, so count by object index).
+                let mut reqs = Vec::new();
+                for (blk, _) in wp.window_reads(b.epoch, b.window) {
+                    for u in wp.layout().block_units(blk as usize) {
+                        for &(o, off, len) in &self.locs[u as usize] {
+                            reqs.push(Read::new(format!("{o}"), off..off + len as u64));
+                        }
+                    }
+                }
+                for (gr, _) in forebay_io::coalesce(&reqs, io.coalesce_gap, io.max_coalesced) {
+                    gets += 1.0;
+                    fetched += (gr.range.end - gr.range.start) as f64;
+                }
+            }
+            tt.step.push(s);
+            tt.samples.push(b.uses.len() as u32);
+            tt.reads.push((b.uses.len() * cfg.tensors.len()) as u32);
+            tt.bytes.push(bytes);
+            tt.gets.push(gets);
+            tt.fetched.push(fetched);
+        }
+        (st, tt)
+    }
+
     /// Steps [start, start + steps) (`start`: the configured start step if None), with `shuffle`
     /// (default: the configured one).
     pub fn tables(
@@ -270,6 +375,9 @@ impl TensorPlanner {
         shuffle: Option<Shuffle>,
     ) -> (TensorSampleTable, TensorStepTable) {
         let cfg = &self.cfg;
+        if let (Some(wp), None) = (&self.window, shuffle) {
+            return self.window_tables(wp, start, steps);
+        }
         let plan = match shuffle {
             Some(sh) => tensor_plan(cfg, sh, self.len()),
             None => self.plan.clone(),
@@ -479,6 +587,8 @@ pub struct TensorLane {
     ctx: Arc<CudaContext>,
     pools: Vec<BufferPool>,
     plan: Arc<Plan<PerSample>>,
+    /// Window plan (cfg.plan_window): batches' rows come from it.
+    window: Option<Arc<forebay_plan::WindowPlan>>,
     done_rx: Receiver<(u64, Pending, CudaEvent)>,
     pending: BTreeMap<u64, (Pending, CudaEvent)>,
     next: u64,
@@ -499,8 +609,13 @@ impl TensorLane {
             return Err(Error::Other("empty dataset".into()));
         }
         let (objects, locs) = (Arc::new(objects), Arc::new(locs));
+        repeats_of(&cfg, n)?;
         let plan = tensor_plan(&cfg, cfg.shuffle, n);
-        let arena = forebay_cuda::pinned::local_pinned_arena(&ctx, cfg.arena_bytes)?;
+        let window = tensor_window(&cfg, &locs)?;
+        let arena_bytes = cfg.plan_window.as_ref().map_or(cfg.arena_bytes, |w| {
+            crate::window_io::arena_bytes(w, cfg.arena_bytes)
+        });
+        let arena = forebay_cuda::pinned::local_pinned_arena(&ctx, arena_bytes)?;
         let io_cfg = IoConfig {
             hedge: None,
             initial_limit: cfg.io_limit,
@@ -545,94 +660,162 @@ impl TensorLane {
             (pools.clone(), stream.clone(), ctx.clone(), chunk_tx.clone());
         let par = cfg.items_in_flight.max(1);
         let rank = cfg.rank;
-        let io = rt.spawn(async move {
-            let msgs = futures::stream::iter(start * b..)
-                .then(move |q| {
-                    // A step's buffers before its first item (in step order; waits for the consumer
-                    // to release one, which never needs the copier).
-                    let (pools, stream, ctx, tx) = (
-                        pools2.clone(),
-                        stream2.clone(),
-                        ctx2.clone(),
-                        chunk_tx2.clone(),
-                    );
-                    async move {
-                        if q % b == 0 {
-                            // On a blocking thread, awaited: the IO task keeps polling the
-                            // reads already in flight (older steps) while this waits.
-                            let outs = tokio::task::spawn_blocking(move || {
-                                let _ = ctx.bind_to_thread();
-                                pools
-                                    .iter()
-                                    .map(|p| p.get(&stream))
-                                    .collect::<Result<Vec<_>>>()
-                            })
-                            .await
-                            .map_err(|e| Error::Other(e.to_string()))
-                            .and_then(|r| r);
-                            match outs {
-                                Ok(outs) => {
-                                    let _ = tx.send(Msg::Begin { step: q / b, outs }).await;
-                                }
-                                Err(_) => return None,
+        let io = if let Some(wp) = window.clone() {
+            let (locs3, objects3, specs3) = (locs.clone(), objects.clone(), specs.clone());
+            let (pools3, stream3, ctx3, tx3, sched3) = (
+                pools.clone(),
+                stream.clone(),
+                ctx.clone(),
+                chunk_tx.clone(),
+                sched.clone(),
+            );
+            rt.spawn(async move {
+                let reads: crate::window_io::UnitReads = Arc::new(move |u| {
+                    locs3[u as usize]
+                        .iter()
+                        .map(|&(o, off, len)| {
+                            Read::new(objects3[o as usize].clone(), off..off + len as u64)
+                        })
+                        .collect()
+                });
+                let mut reader = crate::window_io::WindowReader::new(sched3, wp.clone(), reads);
+                for s in start.. {
+                    let bt = wp.rank_batch(s, rank.size, rank.rank);
+                    let Some(parts) = reader.batch(&bt).await else {
+                        return;
+                    };
+                    let (pools, stream, ctx) = (pools3.clone(), stream3.clone(), ctx3.clone());
+                    let outs = tokio::task::spawn_blocking(move || {
+                        let _ = ctx.bind_to_thread();
+                        pools
+                            .iter()
+                            .map(|p| p.get(&stream))
+                            .collect::<Result<Vec<_>>>()
+                    })
+                    .await;
+                    let Ok(Ok(outs)) = outs else {
+                        return;
+                    };
+                    if tx3.send(Msg::Begin { step: s, outs }).await.is_err() {
+                        return;
+                    }
+                    for (slot, p) in parts.into_iter().enumerate() {
+                        for (col, buf) in p.into_iter().enumerate() {
+                            let m = match buf.filter(|b| b.len() == specs3[col].bytes()) {
+                                Some(buf) => Msg::Chunk {
+                                    step: s,
+                                    slot,
+                                    col,
+                                    at: 0,
+                                    buf,
+                                },
+                                None => Msg::Fail { step: s, slot, col },
+                            };
+                            if tx3.send(m).await.is_err() {
+                                return;
                             }
                         }
-                        Some(q)
                     }
-                })
-                .take_while(|q| futures::future::ready(q.is_some()))
-                .map(move |q| {
-                    let q = q.unwrap();
-                    let p = rank.position(b, q);
-                    let (sched, plan, locs, objects, specs, opts) = (
-                        sched2.clone(),
-                        plan2.clone(),
-                        locs.clone(),
-                        objects.clone(),
-                        specs.clone(),
-                        opts.clone(),
-                    );
-                    let it = plan.item(p);
-                    let (step, slot) = (q / b, (q % b) as usize);
-                    let row = &locs[it.unit as usize];
-                    let streams: Vec<_> = specs
-                        .iter()
-                        .enumerate()
-                        .map(|(col, s)| {
-                            let (o, off, len) = row[col];
-                            if len as usize != s.bytes() {
-                                return futures::stream::iter(vec![Msg::Fail { step, slot, col }])
-                                    .boxed();
+                }
+            })
+        } else {
+            rt.spawn(async move {
+                let msgs = futures::stream::iter(start * b..)
+                    .then(move |q| {
+                        // A step's buffers before its first item (in step order; waits for the consumer
+                        // to release one, which never needs the copier).
+                        let (pools, stream, ctx, tx) = (
+                            pools2.clone(),
+                            stream2.clone(),
+                            ctx2.clone(),
+                            chunk_tx2.clone(),
+                        );
+                        async move {
+                            if q % b == 0 {
+                                // On a blocking thread, awaited: the IO task keeps polling the
+                                // reads already in flight (older steps) while this waits.
+                                let outs = tokio::task::spawn_blocking(move || {
+                                    let _ = ctx.bind_to_thread();
+                                    pools
+                                        .iter()
+                                        .map(|p| p.get(&stream))
+                                        .collect::<Result<Vec<_>>>()
+                                })
+                                .await
+                                .map_err(|e| Error::Other(e.to_string()))
+                                .and_then(|r| r);
+                                match outs {
+                                    Ok(outs) => {
+                                        let _ = tx.send(Msg::Begin { step: q / b, outs }).await;
+                                    }
+                                    Err(_) => return None,
+                                }
                             }
-                            sched
-                                .read_stream(
-                                    Read::new(objects[o as usize].clone(), off..off + len as u64),
-                                    opts.clone(),
-                                )
-                                .map(move |c| match c {
-                                    Ok(c) => Msg::Chunk {
+                            Some(q)
+                        }
+                    })
+                    .take_while(|q| futures::future::ready(q.is_some()))
+                    .map(move |q| {
+                        let q = q.unwrap();
+                        let p = rank.position(b, q);
+                        let (sched, plan, locs, objects, specs, opts) = (
+                            sched2.clone(),
+                            plan2.clone(),
+                            locs.clone(),
+                            objects.clone(),
+                            specs.clone(),
+                            opts.clone(),
+                        );
+                        let it = plan.item(p);
+                        let (step, slot) = (q / b, (q % b) as usize);
+                        let row = &locs[it.unit as usize];
+                        let streams: Vec<_> = specs
+                            .iter()
+                            .enumerate()
+                            .map(|(col, s)| {
+                                let (o, off, len) = row[col];
+                                if len as usize != s.bytes() {
+                                    return futures::stream::iter(vec![Msg::Fail {
                                         step,
                                         slot,
                                         col,
-                                        at: (c.offset - off) as usize,
-                                        buf: c.buf,
-                                    },
-                                    Err(_) => Msg::Fail { step, slot, col },
-                                })
-                                .boxed()
-                        })
-                        .collect();
-                    futures::stream::select_all(streams)
-                })
-                .flatten_unordered(par);
-            futures::pin_mut!(msgs);
-            while let Some(m) = msgs.next().await {
-                if chunk_tx.send(m).await.is_err() {
-                    return;
+                                    }])
+                                    .boxed();
+                                }
+                                sched
+                                    .read_stream(
+                                        Read::new(
+                                            objects[o as usize].clone(),
+                                            off..off + len as u64,
+                                        ),
+                                        opts.clone(),
+                                    )
+                                    .map(move |c| match c {
+                                        Ok(c) => Msg::Chunk {
+                                            step,
+                                            slot,
+                                            col,
+                                            at: (c.offset - off) as usize,
+                                            buf: c.buf,
+                                        },
+                                        Err(_) => Msg::Fail { step, slot, col },
+                                    })
+                                    .boxed()
+                            })
+                            .collect();
+                        futures::stream::select_all(streams)
+                    })
+                    .flatten_unordered(par);
+                futures::pin_mut!(msgs);
+                while let Some(m) = msgs.next().await {
+                    if chunk_tx.send(m).await.is_err() {
+                        return;
+                    }
                 }
-            }
-        });
+            })
+        };
         Ok(TensorLane {
+            window,
             next: cfg.start_step,
             cfg,
             rt,
@@ -708,18 +891,35 @@ impl TensorLane {
                 )
             })
             .collect();
-        let items: Vec<_> = (0..self.cfg.batch as u64)
-            .map(|i| {
-                let local = self.cfg.batch as u64;
-                self.plan
-                    .item(self.cfg.rank.position(local, step * local + i))
-            })
-            .collect();
+        let (rows, positions) = match &self.window {
+            Some(wp) => {
+                let b = wp.rank_batch(step, self.cfg.rank.size, self.cfg.rank.rank);
+                let g = self.cfg.batch as u64 * self.cfg.rank.size;
+                let pos0 = step * g + self.cfg.rank.rank * self.cfg.batch as u64;
+                (
+                    b.uses.iter().map(|x| x.unit).collect(),
+                    (pos0..pos0 + b.uses.len() as u64).collect(),
+                )
+            }
+            None => {
+                let items: Vec<_> = (0..self.cfg.batch as u64)
+                    .map(|i| {
+                        let local = self.cfg.batch as u64;
+                        self.plan
+                            .item(self.cfg.rank.position(local, step * local + i))
+                    })
+                    .collect();
+                (
+                    items.iter().map(|i| i.unit).collect(),
+                    items.iter().map(|i| i.position).collect(),
+                )
+            }
+        };
         Ok(TensorBatch {
             step,
             tensors,
-            rows: items.iter().map(|i| i.unit).collect(),
-            positions: items.iter().map(|i| i.position).collect(),
+            rows,
+            positions,
             failures: p.fails,
         })
     }

@@ -696,6 +696,7 @@ class Pipeline:
         kw = dict(seed=p.seed, start_step=self._start_step, dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle,
                   device=self._device, max_batches_out=self._max_batches_out, io_limit=max(self._io_limit, 32),
                   endpoint=p.source.endpoint, region=p.source.region)
+        kw.update(self._spec_kw())
         return (p.source.uri, p.local_batch, list(self._tensors)), kw
 
     def _audio_args(self):

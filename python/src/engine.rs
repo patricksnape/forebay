@@ -1228,6 +1228,13 @@ fn tensor_cfg(
     endpoint: Option<String>,
     region: &str,
     manifest: Option<String>,
+    window_reuse: u32,
+    window_pool_mb: u64,
+    window_block_mb: u64,
+    rule: &str,
+    rule_policy: &str,
+    weights: Option<Vec<f64>>,
+    groups: Option<Vec<u32>>,
 ) -> PyResult<forebay_engine::tensor::TensorConfig> {
     let specs = tensors
         .into_iter()
@@ -1257,6 +1264,15 @@ fn tensor_cfg(
     cfg.endpoint = endpoint;
     cfg.region = region.into();
     cfg.manifest = manifest.map(Into::into);
+    cfg.weights = weights;
+    cfg.plan_window = window_spec(
+        window_reuse,
+        window_pool_mb,
+        window_block_mb,
+        rule,
+        rule_policy,
+        groups,
+    )?;
     Ok(cfg)
 }
 
@@ -1273,7 +1289,8 @@ impl TensorPlanner {
     #[new]
     #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", items_in_flight=4,
         chunk_mb=1, window=4, arena_mb=256, device=0, max_batches_out=3, io_limit=32, endpoint=None,
-        region="us-east-1", manifest=None))]
+        region="us-east-1", manifest=None, window_reuse=0, window_pool_mb=256, window_block_mb=16, rule="none",
+        rule_policy="carry", weights=None, groups=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -1296,6 +1313,13 @@ impl TensorPlanner {
         endpoint: Option<String>,
         region: &str,
         manifest: Option<String>,
+        window_reuse: u32,
+        window_pool_mb: u64,
+        window_block_mb: u64,
+        rule: &str,
+        rule_policy: &str,
+        weights: Option<Vec<f64>>,
+        groups: Option<Vec<u32>>,
     ) -> PyResult<Self> {
         let cfg = tensor_cfg(
             uri,
@@ -1316,6 +1340,13 @@ impl TensorPlanner {
             endpoint,
             region,
             manifest,
+            window_reuse,
+            window_pool_mb,
+            window_block_mb,
+            rule,
+            rule_policy,
+            weights,
+            groups,
         )?;
         let planner = py
             .detach(|| forebay_engine::tensor::TensorPlanner::new(cfg))
@@ -1372,7 +1403,8 @@ impl TensorLane {
     #[new]
     #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", items_in_flight=4,
         chunk_mb=1, window=4, arena_mb=256, device=0, max_batches_out=3, io_limit=32, endpoint=None,
-        region="us-east-1", manifest=None))]
+        region="us-east-1", manifest=None, window_reuse=0, window_pool_mb=256, window_block_mb=16, rule="none",
+        rule_policy="carry", weights=None, groups=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1394,6 +1426,13 @@ impl TensorLane {
         endpoint: Option<String>,
         region: &str,
         manifest: Option<String>,
+        window_reuse: u32,
+        window_pool_mb: u64,
+        window_block_mb: u64,
+        rule: &str,
+        rule_policy: &str,
+        weights: Option<Vec<f64>>,
+        groups: Option<Vec<u32>>,
     ) -> PyResult<Self> {
         let cfg = tensor_cfg(
             uri,
@@ -1414,6 +1453,13 @@ impl TensorLane {
             endpoint,
             region,
             manifest,
+            window_reuse,
+            window_pool_mb,
+            window_block_mb,
+            rule,
+            rule_policy,
+            weights,
+            groups,
         )?;
         let lane = py.detach(|| TLane::new(cfg)).map_err(err)?;
         let len = lane.len();
