@@ -58,7 +58,7 @@ def _ann_root(ds) -> str:
 
 
 def _fs(ds):
-    """(pyarrow filesystem, path) for the dataset's location (local or s3://)."""
+    """(pyarrow filesystem, path) for the dataset's location (local, s3:// or gs://)."""
     import pyarrow.fs as pafs
 
     if ds.uri.startswith("s3://"):
@@ -69,6 +69,8 @@ def _fs(ds):
         if getattr(ds, "region", None):
             kw["region"] = ds.region
         return pafs.S3FileSystem(**kw), ds.uri[len("s3://"):]
+    if ds.uri.startswith("gs://"):
+        return pafs.GcsFileSystem(), ds.uri[len("gs://"):]
     return pafs.LocalFileSystem(), ds.uri
 
 

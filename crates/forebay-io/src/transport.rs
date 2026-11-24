@@ -477,7 +477,7 @@ mod object_store_impl {
     }
 
     /// The store of a remote dataset URI: `s3://bucket/prefix` (S3 or an S3-compatible
-    /// `endpoint`) or `http(s)://host/path` (plain HTTP ranged GETs, e.g. a static file server or
+    /// `endpoint`), `gs://bucket/prefix` (Google Cloud Storage) or `http(s)://host/path` (plain HTTP ranged GETs, e.g. a static file server or
     /// a CDN; read-only, no listing). None for local paths.
     pub fn remote_store(
         uri: &str,
@@ -490,6 +490,24 @@ mod object_store_impl {
             return Ok(Some(Remote {
                 store: s3_store(endpoint, bucket, region)?,
                 key: format!("{bucket}/{prefix}"),
+                prefix,
+            }));
+        }
+        if let Some(rest) = uri.strip_prefix("gs://") {
+            // Google Cloud Storage, credentials from the standard chain (GOOGLE_APPLICATION_CREDENTIALS,
+            // metadata server), as the AWS builder does for S3.
+            use object_store::gcp::GoogleCloudStorageBuilder;
+            let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
+            let prefix = prefix.trim_end_matches('/').to_string();
+            let store = GoogleCloudStorageBuilder::from_env()
+                .with_bucket_name(bucket)
+                .with_client_options(
+                    object_store::ClientOptions::new().with_pool_max_idle_per_host(1024),
+                )
+                .build()?;
+            return Ok(Some(Remote {
+                store: Arc::new(store),
+                key: format!("gs/{bucket}/{prefix}"),
                 prefix,
             }));
         }
@@ -521,6 +539,36 @@ mod object_store_impl {
 
 #[cfg(feature = "object-store")]
 pub use self::object_store_impl::{Remote, remote_store, s3_store};
+
+#[cfg(all(test, feature = "object-store"))]
+mod remote_tests {
+    use super::*;
+
+    #[test]
+    fn remote_store_parses_schemes() {
+        assert!(
+            remote_store("/local/path", None, "us-east-1")
+                .unwrap()
+                .is_none()
+        );
+        let r = remote_store("http://127.0.0.1:1/a/b/", None, "us-east-1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (r.key.as_str(), r.prefix.as_str()),
+            ("http/127.0.0.1:1/a/b", "a/b")
+        );
+        let r = remote_store("s3://bucket/x/y", Some("http://127.0.0.1:1"), "us-east-1")
+            .unwrap()
+            .unwrap();
+        assert_eq!((r.key.as_str(), r.prefix.as_str()), ("bucket/x/y", "x/y"));
+        // GCS: building needs no credentials (requests would).
+        let r = remote_store("gs://bucket/p", None, "us-east-1")
+            .unwrap()
+            .unwrap();
+        assert_eq!((r.key.as_str(), r.prefix.as_str()), ("gs/bucket/p", "p"));
+    }
+}
 
 /// Direct-IO alignment (logical block size of common devices; 4 KiB covers 512 B devices too).
 const DIRECT_ALIGN: usize = 4096;
