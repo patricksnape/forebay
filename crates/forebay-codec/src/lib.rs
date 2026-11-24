@@ -176,12 +176,34 @@ pub fn undo_filter(filter: Filter, filtered: &mut [u8], out: &mut [u8]) -> Resul
         Filter::None => out.copy_from_slice(filtered),
         Filter::Shuffle { elem } => {
             let n = filtered.len() / elem;
-            if elem == 4 {
+            // Zipped plane iterators (no per-byte bounds checks: the compiler vectorises these);
+            // int16 volumes (elem 2) went through the generic loop at ~14% of the patch lane's CPU.
+            if elem == 2 {
+                let (p0, p1) = filtered.split_at(n);
+                for ((o, a), b) in out.as_chunks_mut::<2>().0.iter_mut().zip(p0).zip(p1) {
+                    *o = [*a, *b];
+                }
+            } else if elem == 4 {
                 let (p0, r) = filtered.split_at(n);
                 let (p1, r) = r.split_at(n);
                 let (p2, p3) = r.split_at(n);
-                for (i, o) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                    *o = [p0[i], p1[i], p2[i], p3[i]];
+                for ((((o, a), b), c), d) in out
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(p0)
+                    .zip(p1)
+                    .zip(p2)
+                    .zip(p3)
+                {
+                    *o = [*a, *b, *c, *d];
+                }
+            } else if elem == 8 {
+                let p: [&[u8]; 8] = core::array::from_fn(|k| &filtered[k * n..(k + 1) * n]);
+                for (i, o) in out.as_chunks_mut::<8>().0.iter_mut().enumerate().take(n) {
+                    *o = [
+                        p[0][i], p[1][i], p[2][i], p[3][i], p[4][i], p[5][i], p[6][i], p[7][i],
+                    ];
                 }
             } else {
                 for (i, o) in out.chunks_exact_mut(elem).enumerate() {
@@ -283,4 +305,20 @@ pub fn decode(b: &[u8]) -> Result<Vec<u8>> {
     let mut out = vec![0u8; total];
     decode_into(b, &mut out, &mut Vec::new())?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shuffle_round_trip() {
+        for elem in [1usize, 2, 3, 4, 8, 12] {
+            let data: Vec<u8> = (0..elem * 1001).map(|i| (i * 31 + i / 7) as u8).collect();
+            let mut f = apply_filter(Filter::Shuffle { elem }, &data).unwrap();
+            let mut out = vec![0u8; data.len()];
+            undo_filter(Filter::Shuffle { elem }, &mut f, &mut out).unwrap();
+            assert_eq!(out, data, "elem {elem}");
+        }
+    }
 }
