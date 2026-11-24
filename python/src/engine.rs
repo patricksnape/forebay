@@ -1447,8 +1447,8 @@ impl TensorPlanner {
     }
 
     #[new]
-    #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", items_in_flight=4,
-        chunk_mb=1, window=4, arena_mb=256, device=0, max_batches_out=3, io_limit=32, endpoint=None,
+    #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", items_in_flight=0,
+        chunk_mb=1, window=0, arena_mb=256, device=0, max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, window_reuse=0, window_pool_mb=256, window_block_mb=16, rule="none",
         rule_policy="carry", weights=None, groups=None))]
     #[allow(clippy::too_many_arguments)]
@@ -1991,8 +1991,8 @@ pub struct TensorLane {
 #[pymethods]
 impl TensorLane {
     #[new]
-    #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", items_in_flight=4,
-        chunk_mb=1, window=4, arena_mb=256, device=0, max_batches_out=3, io_limit=32, endpoint=None,
+    #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", items_in_flight=0,
+        chunk_mb=1, window=0, arena_mb=256, device=0, max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, window_reuse=0, window_pool_mb=256, window_block_mb=16, rule="none",
         rule_policy="carry", weights=None, groups=None))]
     #[allow(clippy::too_many_arguments)]

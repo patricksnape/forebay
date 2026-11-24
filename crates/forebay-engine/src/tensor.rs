@@ -4,7 +4,8 @@
 //! every tensor in ~1 MiB chunks (`read_stream`) into a pinned arena, `items_in_flight` items at
 //! once; a copier thread copies each chunk straight into its place in the device batch tensor as it
 //! lands and releases the chunk when the copy completes, so a whole tensor is never staged in host
-//! memory and the staged bytes stay cache-resident (D1). Batches carry a ready event.
+//! memory and the staged bytes stay cache-resident (D1). Batches carry a ready event. How many
+//! bytes are in flight is the main knob: see [`inflight`].
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -65,10 +66,10 @@ pub struct TensorConfig {
     /// Data-parallel slice of every global step this lane reads.
     pub rank: crate::Rank,
     pub shuffle: Shuffle,
-    /// Items streaming at once.
+    /// Items streaming at once (0: by the transport, see [`inflight`]).
     pub items_in_flight: usize,
     pub chunk: usize,
-    /// Chunks in flight per tensor stream.
+    /// Chunks in flight per tensor stream (0: by the transport).
     pub window: usize,
     pub arena_bytes: usize,
     pub device: usize,
@@ -93,9 +94,9 @@ impl TensorConfig {
             start_step: 0,
             rank: crate::Rank::default(),
             shuffle: Shuffle::GLOBAL,
-            items_in_flight: 4,
+            items_in_flight: 0,
             chunk: 1 << 20,
-            window: 4,
+            window: 0,
             arena_bytes: 256 << 20,
             device: 0,
             max_batches_out: 3,
@@ -219,6 +220,36 @@ fn tensor_window(cfg: &TensorConfig, locs: &Locs) -> Result<Option<Arc<forebay_p
         repeats_of(cfg, n)?,
         || Arc::new(vec![0; n as usize]),
     )?)))
+}
+
+/// Bytes in flight are the main knob, and the two kinds of source want opposite amounts. Local
+/// files (page cache) want few: staged chunks then stay in L3 between the pread that fills them and
+/// the DMA that drains them, instead of costing three DRAM passes per byte (latents, 8.4 MB items:
+/// 32 MiB in flight 85% of pinned H2D, 64 MiB 60%, ~8 MiB 97%). Remote stores want latency x
+/// bandwidth (rustfs + 20 ms: 32 MiB 0.5-0.8 GB/s, 64 MiB 0.95, the store's ceiling). Returns (items
+/// in flight, chunks per tensor stream); a non-zero config value wins.
+pub fn inflight(cfg: &TensorConfig) -> (usize, usize) {
+    const LOCAL_STAGED: usize = 8 << 20;
+    const REMOTE_STAGED: usize = 64 << 20;
+    let local = !cfg.uri.contains("://") || cfg.uri.starts_with("file://");
+    let window = match cfg.window {
+        0 if local => 2,
+        0 => 8,
+        w => w,
+    };
+    let items = match cfg.items_in_flight {
+        0 => {
+            let per_item: usize = cfg
+                .tensors
+                .iter()
+                .map(|s| s.bytes().clamp(1, window * cfg.chunk))
+                .sum();
+            let budget = if local { LOCAL_STAGED } else { REMOTE_STAGED };
+            (budget / per_item.max(1)).clamp(if local { 2 } else { 4 }, 64)
+        }
+        n => n,
+    };
+    (items, window)
 }
 
 fn tensor_plan(cfg: &TensorConfig, shuffle: Shuffle, n: u64) -> Arc<Plan<PerSample>> {
@@ -633,7 +664,7 @@ pub struct TensorLane {
 impl TensorLane {
     pub fn new(cfg: TensorConfig) -> Result<Self> {
         let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(4)
             .enable_all()
             .build()?;
         let ctx = CudaContext::new(cfg.device)?;
@@ -685,15 +716,15 @@ impl TensorLane {
 
         let (b, start) = (cfg.batch as u64, cfg.start_step);
         let specs = Arc::new(cfg.tensors.clone());
+        let (par, window_chunks) = inflight(&cfg);
         let opts = StreamOpts {
             chunk: cfg.chunk,
-            window: cfg.window,
+            window: window_chunks,
             ordered: false,
         };
         let (sched2, plan2) = (sched.clone(), plan.clone());
         let (pools2, stream2, ctx2, chunk_tx2) =
             (pools.clone(), stream.clone(), ctx.clone(), chunk_tx.clone());
-        let par = cfg.items_in_flight.max(1);
         let rank = cfg.rank;
         let io = if let Some(wp) = window.clone() {
             let (locs3, objects3, specs3) = (locs.clone(), objects.clone(), specs.clone());
