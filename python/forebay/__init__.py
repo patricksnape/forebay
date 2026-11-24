@@ -279,6 +279,7 @@ class _Image:
     letterbox: bool = False
     buckets: tuple | None = None
     bucket_of: object = None
+    column: str = "image"
 
 
 @dataclass(frozen=True)
@@ -337,6 +338,8 @@ class Pipeline:
     _tensors: tuple = ()
     _patches: _Patches | None = None
     _python: object = None
+    #: Further image lanes (.image(column=...) on other blob columns), combined per step.
+    _more_images: tuple = ()
     _manifest: str | None = None
     _device: int = 0
     _threads: int = 6
@@ -356,7 +359,7 @@ class Pipeline:
               scale=(0.08, 1.0), ratio=(3 / 4, 4 / 3), flip: bool = True, dct_scaling: bool = True,
               resize: str = "gpu", clips: dict | None = None, staging_mb: int = 0,
               format: str = "auto", decompress: str = "auto", crop_resize=None,
-              letterbox: bool = False, buckets=None, bucket_of=None) -> Pipeline:
+              letterbox: bool = False, buckets=None, bucket_of=None, column: str = "image") -> Pipeline:
         """crop: "random_resized" (training: RandomResizedCrop(scale, ratio) + flip), "center"
         (evaluation: resize, then a centre crop of `size`; crop_resize = the short side, aspect kept,
         as torchvision Resize(n) + CenterCrop, default size * 8 / 7; or (h, w) to squash first, as
@@ -364,6 +367,10 @@ class Pipeline:
         squashing, aspect kept, with black bars (FFmpeg scale force_original_aspect_ratio=decrease +
         pad, which SPDL's load_image_batch uses: its ImageNet example is crop="center",
         crop_resize=(256, 256), letterbox=True).
+
+        column: the blob column holding the images (batch key = the column name). Calling .image()
+        again with another column adds a second image lane over the same plan (e.g. a frame pair):
+        each lane decodes its column, the batch holds both (see _iter_multi).
 
         buckets: variable-size batches, [(h, w), ...] output shapes; each image goes to the bucket
         nearest its aspect ratio (from the dataset's width / height attributes, or `bucket_of`: a
@@ -405,10 +412,15 @@ class Pipeline:
         hw = (size, size) if isinstance(size, int) else tuple(size)
         if clips and clips.get("windows"):
             clips = _clip_windows(clips)
-        return replace(self, _image=_Image(hw, tuple(scale), tuple(ratio), flip, dct_scaling, resize, clips,
-                                           staging_mb, format, decompress, crop, crop_resize, bool(letterbox),
-                                           None if buckets is None else tuple(tuple(int(v) for v in b) for b in buckets),
-                                           bucket_of))
+        spec = _Image(hw, tuple(scale), tuple(ratio), flip, dct_scaling, resize, clips,
+                      staging_mb, format, decompress, crop, crop_resize, bool(letterbox),
+                      None if buckets is None else tuple(tuple(int(v) for v in b) for b in buckets),
+                      bucket_of, column)
+        if self._image is not None and self._image.column != column:
+            if any(m.column == column for m in self._more_images):
+                return replace(self, _more_images=tuple(spec if m.column == column else m for m in self._more_images))
+            return replace(self, _more_images=self._more_images + (spec,))
+        return replace(self, _image=spec)
 
     def video(self, frames: int = 16, stride: int | None = None, fps: float | None = None,
               size=224, align: str = "random", short: str = "pad", sessions: int = 3,
@@ -875,6 +887,9 @@ class Pipeline:
             if isinstance(b, dict):
                 return len(b.get("row", b.get("position", [])))
             return self.plan.local_batch  # a custom collate's non-dict batch
+        if self._more_images or (self._tensors and self._image is not None):
+            yield from self._timed(self._mapped(self._iter_multi(lanes)), lanes, n_of)
+            return
         if self._tensors:
             yield from self._timed(self._mapped(self._iter_tensors(lanes)), lanes, n_of)
             return
@@ -893,6 +908,48 @@ class Pipeline:
             yield from self._timed(self._mapped(self._iter_audio(lanes)), lanes, n_of)
             return
         yield from self._timed(self._mapped(self._iter_image(lanes)), lanes, n_of)
+
+    def _iter_multi(self, lanes):
+        """Several lanes over one plan (image columns + tensors), advanced in lockstep: every lane
+        plans the same rows per step (checked), their batches merge (shared keys once; failures
+        summed; colliding keys prefixed with the lane's column), then .fields()."""
+        import torch
+
+        p = self.plan
+        if p.window is not None or p.rule != "none" or (self._image is not None and self._image.buckets):
+            raise ValueError("several lanes in one pipeline need a classic plan (no window / rule / buckets) "
+                             "yet: each lane would size window blocks by its own bytes")
+        specs = ([self._image] if self._image is not None else []) + list(self._more_images)
+        subs = [(m.column, replace(self, _image=m, _more_images=(), _tensors=(), _fields=(), _maps=(),
+                                   _state={"_checked": True})) for m in specs]
+        gens = [sub._iter_image(lanes) for _, sub in subs]
+        if self._tensors:
+            tsub = replace(self, _image=None, _more_images=(), _fields=(), _maps=(), _state={"_checked": True})
+            gens.append(tsub._iter_tensors(lanes))
+            subs.append(("tensors", tsub))
+        fields = _resolve_fields(self) if self._fields else None
+        dev = torch.device("cuda", self._device)
+        shared = {"row", "position", "label"}
+        while True:
+            outs = [next(g) for g in gens]
+            step = outs[0][0]
+            rows0 = [int(r) for r in outs[0][1]["row"]]
+            merged = {}
+            for (name, _), (s, b) in zip(subs, outs):
+                if s != step or [int(r) for r in b["row"]] != rows0:
+                    raise RuntimeError(f"forebay: lanes disagree at step {step} ({name}): an unreadable item was "
+                                       f"skipped in one lane; several lanes need every item readable")
+                for k, v in b.items():
+                    if k in ("failures", "skipped"):
+                        merged[k] = merged.get(k, 0) + (v or 0)
+                    elif k not in merged:
+                        merged[k] = v
+                    elif k not in shared:
+                        merged[f"{name}.{k}"] = v
+            if fields:
+                merged.update(_field_tensors(fields, outs[0][1]["row"], dev))
+            self._state["step"] = step + 1
+            yield step, merged
 
     def _iter_audio(self, lanes):
         import torch
@@ -1042,7 +1099,7 @@ class Pipeline:
             clip_jitter=tuple(im.clips.get("jitter", (0.0, 0.0))) if im.clips else (0.0, 0.0),
             clip_extra=_extra_spec(im.clips.get("extra")) if im.clips else None, staging_mb=im.staging_mb,
             clip_extra_rows=[int(r) for r in im.clips["extra_rows"]] if im.clips and im.clips.get("extra_rows") else None,
-            format=im.format, **(_decompress_args(im) if gpu else {}))
+            format=im.format, blob=im.column, **(_decompress_args(im) if gpu else {}))
         spec = self._spec_kw()
         if spec.get("weights") is not None and im.clips:
             raise ValueError("where= / weights over rows do not apply to clip units yet")
@@ -1303,7 +1360,7 @@ class Pipeline:
             batch = {
                 **({im.clips["extra"]["blob"]: xt} if extra is not None else {}),
                 "crop": crops,
-                "image": img,
+                im.column: img,
                 "label": torch.tensor(labels, dtype=torch.int64).to(dev, non_blocking=True),
                 "position": positions,
                 "row": rows,

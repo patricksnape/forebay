@@ -66,14 +66,19 @@ struct Item {
 const BUDGET_UNIT: u64 = 64 << 10;
 
 /// Rows of a manifest with an `image` blob and a `label` column.
-fn manifest_items(dir: &std::path::Path, uri: &str) -> Result<(Vec<Arc<str>>, Vec<Item>)> {
+fn manifest_items(
+    dir: &std::path::Path,
+    uri: &str,
+    blob: &str,
+) -> Result<(Vec<Arc<str>>, Vec<Item>)> {
     use arrow::array::{Array, AsArray};
     use arrow::datatypes::{DataType, Int32Type, Int64Type};
     let m = forebay_manifest::Manifest::open(dir)
         .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
+    let name = blob;
     let blob = m
-        .blob("image")
-        .ok_or_else(|| Error::Other("manifest has no `image` blob column".into()))?;
+        .blob(name)
+        .ok_or_else(|| Error::Other(format!("manifest has no `{name}` blob column")))?;
     let objects: Vec<Arc<str>> = m
         .objects_at(uri)
         .iter()
@@ -253,6 +258,8 @@ pub struct ImageConfig {
     pub gpu_pool_bytes: usize,
     /// Item mode: training random resized crops, or an evaluation crop.
     pub crop: CropMode,
+    /// Blob column of the manifest holding the images (default "image").
+    pub blob: String,
     /// Variable-size batches: output (height, width) per bucket; every batch is one bucket (window
     /// plans with a strict Homogeneous rule over `sample_buckets`). Empty: every batch `size`.
     pub buckets: Vec<(u32, u32)>,
@@ -294,6 +301,7 @@ impl ImageConfig {
             crop: CropMode::RandomResized,
             buckets: Vec::new(),
             sample_buckets: None,
+            blob: "image".into(),
         }
     }
 }
@@ -1212,7 +1220,7 @@ fn open_source(
                 // relative to the filesystem root.
                 let (t, dir) = crate::rows::open_store(uri, endpoint.as_deref(), region, None, rt)?;
                 manifest_dir = Some(dir.clone());
-                let (objects, items) = manifest_items(&dir, uri)?;
+                let (objects, items) = manifest_items(&dir, uri, &cfg.blob)?;
                 (t, objects, items)
             }
             Source::File(dir) => {

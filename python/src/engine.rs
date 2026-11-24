@@ -347,7 +347,7 @@ impl ImageLane {
         kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None,
-        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None))]
+        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -396,6 +396,7 @@ impl ImageLane {
         letterbox: bool,
         buckets: Option<Vec<(u32, u32)>>,
         sample_buckets: Option<Vec<u32>>,
+        blob: &str,
     ) -> PyResult<Self> {
         let mut cfg = image_cfg(
             source,
@@ -460,6 +461,7 @@ impl ImageLane {
                 ));
             }
         };
+        cfg.blob = blob.into();
         cfg.buckets = buckets.unwrap_or_default();
         cfg.sample_buckets = sample_buckets.map(std::sync::Arc::new);
         if cfg.crop != forebay_engine::CropMode::RandomResized && cfg.clips.is_some() {
@@ -607,7 +609,7 @@ impl ImagePlanner {
         kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None,
-        groups=None))]
+        groups=None, blob="image"))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -651,6 +653,7 @@ impl ImagePlanner {
         rule_policy: &str,
         weights: Option<Vec<f64>>,
         groups: Option<Vec<u32>>,
+        blob: &str,
     ) -> PyResult<Self> {
         let cfg = image_cfg(
             source,
@@ -693,6 +696,8 @@ impl ImagePlanner {
             weights,
             groups,
         )?;
+        let mut cfg = cfg;
+        cfg.blob = blob.into();
         let planner = py
             .detach(|| forebay_engine::image::ImagePlanner::new(cfg))
             .map_err(err)?;
