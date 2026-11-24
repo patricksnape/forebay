@@ -19,6 +19,7 @@ mod video_source;
 pub mod window_io;
 
 pub use device::{DType, DeviceTensor};
+pub use forebay_core::Buf;
 pub use forebay_plan::Align;
 pub use image::{
     CenterResize, CropMode, Extra, ExtraCodec, ImageBatch, ImageClips, ImageConfig, ImageLane,

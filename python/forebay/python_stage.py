@@ -11,7 +11,10 @@ A sample is a dict:
 - "row", "position", "epoch", "copy": where the plan put it;
 - "seed" and "rng" (numpy Generator seeded with it): deterministic per use, the same for any
   thread count, rank layout or resume; draw augmentations from it;
-- one key per read blob column with its bytes (None if unreadable);
+- one key per read blob column: a zero-copy read-only view of forebay's read buffer (blobs="view",
+  default: memoryview(x), np.frombuffer(x, np.uint8), cv2.imdecode(np.frombuffer(x, np.uint8), ..)
+  read it in place; bytes(x) copies; keep bytes(x), not x, beyond the sample) or bytes
+  (blobs="bytes"); None if unreadable;
 - the pipeline's .fields(...) attributes of the row;
 - "read": read(rows, columns=None) -> [{column: bytes}] for extra rows (mosaics, pairs, negatives).
 """
@@ -37,6 +40,7 @@ class _Python:
     device: object = None
     lookahead: int = 4
     on_error: str = "raise"
+    blobs: str = "view"
 
 
 def default_collate(items):
@@ -97,9 +101,10 @@ def iter_python(pipe, lanes):
 
         fields = _resolve_fields(pipe)
     cols = src.columns
+    copy = spec.blobs == "bytes"
 
     def read(rows, columns=None):
-        got = src.read([int(r) for r in rows], None if columns is None else list(columns))
+        got = src.read([int(r) for r in rows], None if columns is None else list(columns), copy=copy)
         names = cols if columns is None else list(columns)
         return [dict(zip(names, r)) for r in got]
 
@@ -114,7 +119,7 @@ def iter_python(pipe, lanes):
             while not stop.is_set():
                 uses = src.steps(s, 1)[0]
                 t = time.perf_counter()
-                blobs = src.read([u[0] for u in uses], step=s)
+                blobs = src.read([u[0] for u in uses], step=s, copy=copy)
                 timing["read_s"] += time.perf_counter() - t
                 while not stop.is_set():
                     try:

@@ -1775,6 +1775,57 @@ impl PatchLane {
 // ---------------------------------------------------------------------------------------------
 // Row source (Pipeline.python: per-sample user code).
 
+/// A read-only, zero-copy view of bytes forebay read (buffer protocol): memoryview(blob),
+/// np.frombuffer(blob, np.uint8), cv2.imdecode(np.frombuffer(blob, np.uint8), ...) use the read
+/// buffer in place; bytes(blob) copies. The buffer stays allocated while the Blob (or a view of
+/// it) is alive: keep bytes(blob), not the Blob, beyond the sample.
+#[pyclass(module = "forebay._forebay", frozen)]
+pub struct Blob {
+    buf: forebay_engine::Buf,
+}
+
+#[pymethods]
+impl Blob {
+    unsafe fn __getbuffer__(
+        slf: Bound<'_, Self>,
+        view: *mut pyo3::ffi::Py_buffer,
+        flags: std::os::raw::c_int,
+    ) -> PyResult<()> {
+        if flags & pyo3::ffi::PyBUF_WRITABLE != 0 {
+            return Err(pyo3::exceptions::PyBufferError::new_err(
+                "Blob is read-only",
+            ));
+        }
+        let b = &slf.get().buf;
+        // SAFETY: `view` is the caller's Py_buffer; the bytes stay alive while the exporter (slf,
+        // whose reference PyBuffer_FillInfo takes) lives, and are never written (readonly = 1).
+        let r = unsafe {
+            pyo3::ffi::PyBuffer_FillInfo(
+                view,
+                slf.as_ptr(),
+                b.as_ptr() as *mut std::ffi::c_void,
+                b.len() as pyo3::ffi::Py_ssize_t,
+                1,
+                flags,
+            )
+        };
+        if r == -1 {
+            return Err(PyErr::fetch(slf.py()));
+        }
+        Ok(())
+    }
+
+    unsafe fn __releasebuffer__(&self, _view: *mut pyo3::ffi::Py_buffer) {}
+
+    fn __len__(&self) -> usize {
+        self.buf.len()
+    }
+
+    fn __bytes__<'py>(&self, py: Python<'py>) -> Bound<'py, pyo3::types::PyBytes> {
+        pyo3::types::PyBytes::new(py, &self.buf)
+    }
+}
+
 /// (row, position, epoch, copy, seed) of one use.
 type RowUseT = (u64, u64, u32, u32, u64);
 
@@ -1849,16 +1900,18 @@ impl RowSource {
         })
     }
 
-    /// Bytes of `columns` (names; None: all) of `rows`: per row a list of bytes (None: unreadable).
-    /// With `step`, that step's window is made resident first (window plans).
-    #[pyo3(signature = (rows, columns=None, step=None))]
+    /// Bytes of `columns` (names; None: all) of `rows`: per row a list of Blobs (zero-copy views;
+    /// bytes with copy=True; None: unreadable). With `step`, that step's window is made resident
+    /// first (window plans).
+    #[pyo3(signature = (rows, columns=None, step=None, copy=false))]
     fn read<'py>(
         &self,
         py: Python<'py>,
         rows: Vec<u64>,
         columns: Option<Vec<String>>,
         step: Option<u64>,
-    ) -> PyResult<Vec<Vec<Option<Bound<'py, pyo3::types::PyBytes>>>>> {
+        copy: bool,
+    ) -> PyResult<Vec<Vec<Option<Bound<'py, PyAny>>>>> {
         let idx: Option<Vec<usize>> = columns
             .map(|cs| {
                 cs.iter()
@@ -1881,14 +1934,22 @@ impl RowSource {
         let got = py
             .detach(|| self.src.read(&rows, idx.as_deref(), win))
             .map_err(err)?;
-        Ok(got
-            .into_iter()
+        got.into_iter()
             .map(|r| {
                 r.into_iter()
-                    .map(|b| b.map(|b| pyo3::types::PyBytes::new(py, &b)))
+                    .map(|b| {
+                        b.map(|buf| {
+                            if copy {
+                                Ok(pyo3::types::PyBytes::new(py, &buf).into_any())
+                            } else {
+                                Ok(Bound::new(py, Blob { buf })?.into_any())
+                            }
+                        })
+                        .transpose()
+                    })
                     .collect()
             })
-            .collect())
+            .collect()
     }
 
     /// Bytes per row of the read columns.
@@ -2495,6 +2556,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(inject_failures, m)?)?;
     m.add_class::<PatchPlanner>()?;
     m.add_class::<RowSource>()?;
+    m.add_class::<Blob>()?;
     m.add_function(wrap_pyfunction!(build_pack, m)?)?;
     Ok(())
 }

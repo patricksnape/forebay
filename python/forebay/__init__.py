@@ -510,7 +510,7 @@ class Pipeline:
                                                float(pad_value), None if intensity is None else tuple(intensity)))
 
     def python(self, fn, columns=None, threads: int = 8, collate=None, device=None, lookahead: int = 4,
-               on_error: str = "raise") -> Pipeline:
+               on_error: str = "raise", blobs: str = "view") -> Pipeline:
         """Per-sample Python code on forebay's plan and IO (see forebay.python_stage): forebay plans
         every step (shuffle, where / weights / rules, window plans, ranks, resume, plan_view), reads
         each planned row's `columns` (blob columns; None: all) ahead, and calls fn(sample) in
@@ -518,13 +518,17 @@ class Pipeline:
         key) and moved to `device` (e.g. "cuda:0") when given. sample: row, position, epoch, copy,
         seed + rng (deterministic per use), the column bytes, .fields(...) attributes, and
         read(rows, columns) for extra rows. on_error="replace" fills a failing sample with another
-        of its batch (counted in batch["failures"], see to_torch(max_failures=)); default "raise"."""
+        of its batch (counted in batch["failures"], see to_torch(max_failures=)); default "raise".
+        blobs="view" (default) hands fn zero-copy read-only views of forebay's read buffers (buffer
+        protocol: np.frombuffer, memoryview, cv2.imdecode); "bytes" copies them into bytes."""
         from forebay.python_stage import _Python
 
         if on_error not in ("raise", "replace"):
             raise ValueError("on_error: 'raise' or 'replace'")
+        if blobs not in ("view", "bytes"):
+            raise ValueError("blobs: 'view' (zero copy) or 'bytes'")
         return replace(self, _python=_Python(fn, None if columns is None else tuple(columns), int(threads), collate,
-                                             device, int(lookahead), on_error))
+                                             device, int(lookahead), on_error, blobs))
 
     def _patch_args(self):
         """PatchLane / PatchPlanner arguments of this pipeline."""

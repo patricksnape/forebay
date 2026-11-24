@@ -40,7 +40,23 @@ def take(p, n, start=None):
     return out
 
 
+seen = {}
+
+
+def probe(sample):
+    seen["type"] = type(sample["image"]).__name__
+    arr = np.frombuffer(sample["image"], np.uint8)
+    seen["zero_copy"] = not arr.flags.owndata and memoryview(sample["image"]).readonly
+    return fn(sample)
+
+
+take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, seed=1, where="label < 50")).fields("label").python(probe), 1)
+assert seen == {"type": "Blob", "zero_copy": True}, seen
+cb = take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, seed=1, where="label < 50")).fields("label")
+          .python(fn, columns=["image"], blobs="bytes"), 4)
 a, b = take(pipe(1), 12), take(pipe(8), 12)
+assert all(np.array_equal(x["image"], y["image"]) for x, y in zip(cb, a)), "views != bytes"
+print("blobs are zero-copy views (Blob, buffer protocol); identical to blobs='bytes'")
 assert all(np.array_equal(x["image"], y["image"]) for x, y in zip(a, b)), "threads change the output"
 v = pipe().plan_view(steps=12)
 assert sum((x["row"] for x in a), []) == v.samples["row"].tolist(), "rows != plan_view"
