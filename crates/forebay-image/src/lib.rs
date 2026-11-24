@@ -500,6 +500,52 @@ pub fn is_lossless(b: &[u8], format: Format) -> bool {
     format == Format::Fbzc || is_png(b)
 }
 
+/// (width, height) of a baseline / progressive JPEG from its SOF marker (no decoder needed).
+pub fn jpeg_size(b: &[u8]) -> Result<(u32, u32)> {
+    if b.len() < 4 || b[0] != 0xFF || b[1] != 0xD8 {
+        return Err(Error::Unsupported("not a JPEG"));
+    }
+    let mut i = 2;
+    while i + 4 <= b.len() {
+        if b[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        let m = b[i + 1];
+        if m == 0xFF || m == 0x01 || (0xD0..=0xD7).contains(&m) {
+            i += if m == 0xFF { 1 } else { 2 };
+            continue;
+        }
+        let len = u16::from_be_bytes([b[i + 2], b[i + 3]]) as usize;
+        // SOF0..SOF15 except DHT (C4), JPG (C8), DAC (CC).
+        if (0xC0..=0xCF).contains(&m) && !matches!(m, 0xC4 | 0xC8 | 0xCC) {
+            if i + 9 > b.len() {
+                break;
+            }
+            let h = u16::from_be_bytes([b[i + 5], b[i + 6]]) as u32;
+            let w = u16::from_be_bytes([b[i + 7], b[i + 8]]) as u32;
+            if w == 0 || h == 0 {
+                return Err(Error::Unsupported("bad dimensions"));
+            }
+            return Ok((w, h));
+        }
+        if m == 0xDA {
+            break;
+        }
+        i += 2 + len;
+    }
+    Err(Error::Unsupported("JPEG without a frame header"))
+}
+
+/// (width, height) of any image the lanes decode (JPEG, PNG, or FBZC under [`Format::Fbzc`]).
+pub fn image_size(b: &[u8], format: Format) -> Result<(u32, u32)> {
+    if is_lossless(b, format) {
+        lossless_size(b, format)
+    } else {
+        jpeg_size(b)
+    }
+}
+
 /// Size of a lossless image (PNG, or FBZC under [`Format::Fbzc`]).
 pub fn lossless_size(b: &[u8], format: Format) -> Result<(u32, u32)> {
     match format {

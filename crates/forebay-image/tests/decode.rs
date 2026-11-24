@@ -33,3 +33,15 @@ fn full_crop_scaled_agree_on_size() {
         .unwrap();
     assert!(s.eighths < 8, "{s:?}");
 }
+
+#[test]
+fn jpeg_size_matches_header() {
+    let Some(j) = sample() else { return };
+    let hd = Decoder::new().unwrap().header(&j).unwrap();
+    assert_eq!(forebay_image::jpeg_size(&j).unwrap(), (hd.width, hd.height));
+    assert_eq!(
+        forebay_image::image_size(&j, forebay_image::Format::Auto).unwrap(),
+        (640, 480)
+    );
+    assert!(forebay_image::jpeg_size(b"not a jpeg").is_err());
+}

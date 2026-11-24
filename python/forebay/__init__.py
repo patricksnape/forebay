@@ -254,6 +254,11 @@ class Window:
     reuse: int = 4
     pool_mb: int = 256
     block_mb: int = 16
+    #: GPU decoded pool (images, item mode): device MB holding whole decoded images, so the further
+    #: uses of a read are cut from it (fresh crop / flip) without decoding again. Images then decode
+    #: whole at full resolution (no region decode or DCT scaling), hit or miss, so the output never
+    #: depends on the pool. 0: off.
+    gpu_pool_mb: int = 0
 
 
 @dataclass(frozen=True)
@@ -1090,6 +1095,8 @@ class Pipeline:
             raise ValueError("call .image(...) first")
         im = self._image
         args, kw = self._image_args()
+        if self.plan.window is not None and self.plan.window.gpu_pool_mb:
+            kw["gpu_pool_mb"] = int(self.plan.window.gpu_pool_mb)
         lane = _forebay.ImageLane(*args, **kw)
         lanes.append(lane)
         fields = _resolve_fields(self) if self._fields else None

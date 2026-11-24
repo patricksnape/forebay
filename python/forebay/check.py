@@ -137,6 +137,16 @@ def _spec_checks(pipe) -> list[Issue]:
                              f"pool {win.pool_mb} MB / block {win.block_mb} MB: a window mixes at most "
                              f"{max(1, win.pool_mb // max(win.block_mb, 1))} blocks (low diversity, rules fail)",
                              "Window(pool_mb >= 8 x block_mb)"))
+    if win is not None and getattr(win, "gpu_pool_mb", 0):
+        if win.gpu_pool_mb < 4 * win.pool_mb:
+            out.append(Issue("warning", "GPU decoded pool smaller than a window",
+                             f"gpu_pool_mb={win.gpu_pool_mb} for windows of {win.pool_mb} MB compressed: decoded "
+                             f"images are ~4-10x their JPEG bytes and a unit's uses spread over its window, so "
+                             f"most reuses miss", f"Window(gpu_pool_mb >= {8 * win.pool_mb}) or a smaller pool_mb"))
+        if win.reuse <= 1 and (w is None or float(np.max(w)) <= 1):
+            out.append(Issue("info", "GPU decoded pool without reuse",
+                             "every unit is used once per read: the pool only adds whole-image decodes",
+                             "Window(reuse > 1) with oversampling weights, or gpu_pool_mb=0"))
     if pipe._patches is not None and pipe._patches.samples > 1 and win is None:
         out.append(Issue("info", "patches re-read their volume",
                          f"{pipe._patches.samples} patches per volume, each reading its chunks",

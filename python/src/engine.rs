@@ -346,7 +346,7 @@ impl ImageLane {
         kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None,
-        groups=None))]
+        groups=None, gpu_pool_mb=0))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -389,8 +389,9 @@ impl ImageLane {
         rule_policy: &str,
         weights: Option<Vec<f64>>,
         groups: Option<Vec<u32>>,
+        gpu_pool_mb: usize,
     ) -> PyResult<Self> {
-        let cfg = image_cfg(
+        let mut cfg = image_cfg(
             source,
             batch,
             size,
@@ -431,6 +432,7 @@ impl ImageLane {
             weights,
             groups,
         )?;
+        cfg.gpu_pool_bytes = gpu_pool_mb << 20;
         let lane = py.detach(|| Lane::new(cfg)).map_err(err)?;
         let len = lane.len();
         Ok(ImageLane {
