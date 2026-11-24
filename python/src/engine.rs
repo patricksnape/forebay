@@ -848,18 +848,25 @@ impl VideoPlanner {
     }
 
     /// (samples, steps) of steps [start, start + steps) as dicts of column lists.
-    #[pyo3(signature = (steps, start=None, resolve=false))]
+    #[pyo3(signature = (steps, start=None, resolve=false, shuffle=None, media_sample=32))]
     fn tables<'py>(
         &self,
         py: Python<'py>,
         steps: u64,
         start: Option<u64>,
         resolve: bool,
+        shuffle: Option<&str>,
+        media_sample: usize,
     ) -> PyResult<(
         Bound<'py, pyo3::types::PyDict>,
         Bound<'py, pyo3::types::PyDict>,
     )> {
-        let (st, tt) = py.detach(|| self.planner.tables(start, steps, resolve));
+        let sh = shuffle
+            .map(|s| parse_shuffle(s, self.planner.batch()))
+            .transpose()?;
+        let (st, tt) = py
+            .detach(|| self.planner.tables(start, steps, resolve, sh, media_sample))
+            .map_err(err)?;
         let a = pyo3::types::PyDict::new(py);
         a.set_item("step", st.step)?;
         a.set_item("slot", st.slot)?;
@@ -880,6 +887,8 @@ impl VideoPlanner {
         a.set_item("span", st.span)?;
         a.set_item("frames", st.frames)?;
         a.set_item("decoded", st.decoded)?;
+        a.set_item("decoded_upper", st.decoded_upper)?;
+        a.set_item("decoded_exact", st.decoded_exact)?;
         a.set_item("gets", st.gets)?;
         a.set_item("bytes", st.bytes)?;
         a.set_item("aligned", st.aligned)?;
@@ -1323,17 +1332,21 @@ impl AudioPlanner {
     }
 
     /// (samples, steps) of steps [start, start + steps) as dicts of column lists.
-    #[pyo3(signature = (steps, start=None))]
+    #[pyo3(signature = (steps, start=None, shuffle=None))]
     fn tables<'py>(
         &self,
         py: Python<'py>,
         steps: u64,
         start: Option<u64>,
+        shuffle: Option<&str>,
     ) -> PyResult<(
         Bound<'py, pyo3::types::PyDict>,
         Bound<'py, pyo3::types::PyDict>,
     )> {
-        let (st, tt) = py.detach(|| self.planner.tables(start, steps));
+        let sh = shuffle
+            .map(|s| parse_shuffle(s, self.planner.batch()))
+            .transpose()?;
+        let (st, tt) = py.detach(|| self.planner.tables(start, steps, sh));
         let a = pyo3::types::PyDict::new(py);
         a.set_item("step", st.step)?;
         a.set_item("slot", st.slot)?;

@@ -18,8 +18,10 @@ Columns by pipeline (view.kind):
   gets, fetched, batch_seconds (T of the [B, C, T] batch), audio_seconds, padded_seconds.
 - video. samples: step, slot, position, epoch, unit, row (video), copy, bucket, lo / hi (the
   unit's span, s), draw (clip draw in [0, 1)), duration / width / height (the video's), and with
-  resolve=True: ok (plannable), t0, span (s), frames (shown), decoded (frames decoded), gets,
-  bytes, aligned (keyframe start), short. steps: step, bucket, samples, decoded, decoded_px, gets,
+  resolve=True: ok (plannable), t0, span (s), frames (shown), decoded (frames the lane decodes:
+  exact where decoded_exact, from the clip's media; else scaled by the sampled share),
+  decoded_upper (every packet of the clip's GOP groups), gets, bytes, aligned (keyframe start),
+  short. steps: step, bucket, samples, decoded, decoded_px, gets,
   bytes, fetched (resolved columns are 0 unless resolve=True).
 """
 from __future__ import annotations
@@ -175,8 +177,8 @@ class PlanView:
         if decode_ms_per_sample is not None:
             dec = st["samples"] * decode_ms_per_sample / decode_threads
         elif self.kind == "video":
-            pp, fps = _nvdec()
-            dec = (st["decoded"] * pp + st["decoded_px"]) / ((pp + 1280 * 720) * fps) * 1e3
+            pp, ref_px, fps, nvdec_src = _nvdec()
+            dec = (st["decoded"] * pp + st["decoded_px"]) / ((pp + ref_px) * fps) * 1e3
         elif self.kind == "audio" and decode_ms_per_audio_second is not None:
             dec = st["audio_seconds"] * decode_ms_per_audio_second / decode_threads
         else:
@@ -197,24 +199,31 @@ class PlanView:
             "samples_per_s": rate(bound),
             "stage_samples_per_s": stages,
             "binding": binding,
-            "model": {"latency_ms": lat, "bandwidth_gbps": bw / 1e9, "concurrency": conc,
+            "model": {"nvdec": nvdec_src if self.kind == "video" and decode_ms_per_sample is None else None,
+                      "latency_ms": lat, "bandwidth_gbps": bw / 1e9, "concurrency": conc,
                       "decode_ms_per_sample": decode_ms_per_sample, "decode_threads": decode_threads,
                       "step_ms": train},
         }
 
 
 def _nvdec():
-    """(fixed per-picture cost in pixels, H.264 frames/s at 720p): this machine's calibration if it
-    matches, else the defaults."""
+    """(fixed per-picture cost in pixels, reference pixels, reference frames/s, source): per-frame
+    NVDEC time at px is (fixed + px) / (fixed + ref_px) / ref_fps. The reference is your videos'
+    rate when calibrated with --video (bitrate matters, not only pixels), else the synthetic 720p
+    clips, else the RTX 2060 SUPER defaults."""
     try:
         from forebay.tools import calibrate
 
         c = calibrate.load()
     except Exception:
         c = None
-    if c and c.get("picture_px") and c.get("nvdec_fps_720p"):
-        return c["picture_px"], c["nvdec_fps_720p"]
-    return PICTURE_PX, NVDEC_FPS_720P
+    pp = (c or {}).get("picture_px") or PICTURE_PX
+    if c and c.get("nvdec_files"):
+        f = c["nvdec_files"]
+        return pp, f["px"], f["fps"], f"calibrated on {f['files']} of your videos"
+    if c and c.get("nvdec_fps_720p"):
+        return pp, 1280 * 720, c["nvdec_fps_720p"], "calibrated on synthetic 720p (calibrate --video for yours)"
+    return pp, 1280 * 720, NVDEC_FPS_720P, "defaults (RTX 2060 SUPER, synthetic 720p)"
 
 
 def _table(con, name, cols):

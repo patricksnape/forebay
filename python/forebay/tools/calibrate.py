@@ -10,6 +10,9 @@ machine's:
   pixels (PICTURE_PX) and frames/s.
 - CPU decode: libavcodec (FFmpeg, the library forebay's CPU path uses), one thread, ns per pixel per
   decoded frame, on `--video` files (your data: best) or else the synthetic clips.
+- NVDEC on `--video` files too (3 sessions): frames/s at their resolution and bitrate, the
+  reference plan_view().estimate() scales from (decode cost grows with bitrate, not only pixels: on
+  K400 320p the synthetic 12 Mbit/s reference predicted 1.8x too slow).
 The synthetic clips carry film-grain noise (~12 Mbit/s at 720p): a clean test pattern decodes ~3x
 cheaper than real footage (2.0 vs 6.2 ns/px on a Ryzen 5 3600; K400 clips 5.2).
 - Pinned host -> GPU bandwidth, and nvCOMP zstd decompression rate when nvidia-libnvcomp is installed.
@@ -107,6 +110,56 @@ def _cpu_ns_per_px(path, w, h, frames):
     return (time.perf_counter() - t) * 1e9 / (frames * w * h)
 
 
+def _nvdec_files(paths, sessions=3):
+    """NVDEC frames/s over the files' video streams (copied to Annex B with ffmpeg), mean pixels
+    and bytes per frame."""
+    import threading
+
+    import torch
+
+    from forebay import _forebay as fb
+
+    streams = []
+    with tempfile.TemporaryDirectory() as d:
+        for i, p in enumerate(paths):
+            codec = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                    "stream=codec_name,width,height", "-of", "csv=p=0", p],
+                                   capture_output=True, text=True, check=True).stdout.strip().split(",")
+            name, w, h = codec[0], int(codec[1]), int(codec[2])
+            if name not in ("h264", "hevc"):
+                continue
+            out = os.path.join(d, f"{i}.{name}")
+            subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", p, "-map", "0:v:0", "-c:v", "copy",
+                            "-bsf:v", f"{name}_mp4toannexb", "-f", name, out], check=True)
+            streams.append((name, open(out, "rb").read(), w * h))
+    if not streams:
+        return None
+
+    def work(chunk, frames):
+        n = 0
+        for name, data, _ in chunk:
+            dec = fb.VideoDecoder(name, output="rgb")
+            n += len(dec.feed(data) + dec.finish())
+        frames.append(n)
+
+    work(streams[:1], [])  # warm
+    torch.cuda.synchronize()
+    parts = [streams[i::sessions] for i in range(sessions)]
+    counts: list = []
+    ts = [threading.Thread(target=work, args=(c, counts)) for c in parts if c]
+    t = time.perf_counter()
+    for x in ts:
+        x.start()
+    for x in ts:
+        x.join()
+    torch.cuda.synchronize()
+    frames = sum(counts)
+    dt = time.perf_counter() - t
+    px = sum(p for _, _, p in streams) / len(streams)
+    return {"fps": frames / dt, "px": px, "bytes_per_frame": sum(len(b) for _, b, _ in streams) / max(frames, 1),
+            "files": len(streams)}
+
+
 def _cpu_ns_per_px_files(paths):
     """Mean one-thread libavcodec cost over real files (pixels x frames from ffprobe)."""
     px = 0
@@ -191,6 +244,7 @@ def calibrate(videos=()) -> dict:
         "picture_px": max(a / b, 0.0) if b > 0 else None,
         "cpu_decode_ns_per_px": cpu,
         "cpu_decode_source": f"{len(videos)} given videos" if videos else "synthetic (grain) 720p",
+        "nvdec_files": _nvdec_files(videos) if videos else None,
         "h2d_gbps": _h2d_gbps(),
         "nvcomp_zstd_gbps": _nvcomp_gbps(),
     }
@@ -214,6 +268,10 @@ def main():
           f"picture ~ {pp / 1e6:.2f} MP" if pp is not None else "NVDEC: could not fit the fixed cost")
     print(f"CPU (libavcodec, 1 thread): {c['cpu_decode_ns_per_px']:.1f} ns per pixel per frame "
           f"({c['cpu_decode_source']})")
+    f = c.get("nvdec_files")
+    if f:
+        print(f"NVDEC on your {f['files']} videos (3 sessions): {f['fps']:.0f} fps at {f['px'] / 1e3:.0f} kpx, "
+              f"{f['bytes_per_frame'] / 1e3:.1f} KB per frame (plan_view estimates scale from this)")
     nv = c["nvcomp_zstd_gbps"]
     print(f"pinned H2D {c['h2d_gbps']:.1f} GB/s; nvCOMP zstd " + (f"{nv:.1f} GB/s" if nv else "not installed"))
     print(f"-> {out} (forebay.explain uses it on this machine)")

@@ -43,3 +43,12 @@ def test_sqlite(tmp_path):
     assert con.execute("SELECT COUNT(*) FROM estimate").fetchone()[0] == 10
     meta = dict(con.execute("SELECT key, value FROM meta"))
     assert json.loads(meta["estimate"])["binding"] == "io" and json.loads(meta["kind"]) == "image"
+
+
+def test_duration_edges():
+    from forebay.explain import _duration_edges
+
+    d = np.linspace(1.0, 17.0, 1000)
+    e = _duration_edges(d, k=4)
+    assert e == (5.0, 9.0, 13.0)
+    assert _duration_edges(d[:5], k=4) is None

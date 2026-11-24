@@ -72,3 +72,26 @@ for align in ("random", "keyframe"):
     s = view.summary()
     print(f"video align={align}: {len(rows)} clips match (rows); |start - t0| = {err:.2g} s; decoded/shown "
           f"{s['decoded_per_shown']:.2f}, keyframe-aligned {100 * s['aligned_fraction']:.0f}%, {s['gets_per_sample']:.2f} GETs/clip")
+
+# shuffle= overrides: a view of another plan matches a pipeline built with that plan.
+base = fb.Pipeline(fb.Plan(fb.Dataset(L), batch=32)).audio(rate=16000).to_torch("cuda:0", threads=6)
+other = fb.Pipeline(fb.Plan(fb.Dataset(L), batch=32, shuffle="runs:16")).audio(rate=16000).to_torch("cuda:0", threads=6)
+view = base.plan_view(steps=10, shuffle="runs:16")
+rows = []
+for i, (_, b) in enumerate(other):
+    rows += list(b["row"])
+    if i == 9:
+        break
+assert rows == view.samples["row"].tolist(), "audio shuffle override: rows differ"
+print(f"audio plan_view(shuffle='runs:16') matches a runs:16 pipeline ({len(rows)} clips); {view}")
+base = (fb.Pipeline(fb.Plan(fb.Dataset(K), batch=8)).video(frames=16, stride=4, size=(224, 224)).to_torch("cuda:0", lookahead=4))
+other = (fb.Pipeline(fb.Plan(fb.Dataset(K), batch=8, shuffle="block:8,4")).video(frames=16, stride=4, size=(224, 224))
+         .to_torch("cuda:0", lookahead=4))
+view = base.plan_view(steps=8, shuffle="block:8,4")
+rows = []
+for i, (_, b) in enumerate(other):
+    rows += list(b["row"])
+    if i == 7:
+        break
+assert rows == view.samples["row"].tolist(), "video shuffle override: rows differ"
+print(f"video plan_view(shuffle='block:8,4') matches a block:8,4 pipeline ({len(rows)} clips)")

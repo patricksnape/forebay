@@ -9,6 +9,8 @@ behind it and the command or argument that applies it.
 
 from __future__ import annotations
 
+import os
+
 import math
 from dataclasses import dataclass, field
 
@@ -98,8 +100,10 @@ def explain(pipe, print_report: bool = True) -> dict:
         r = _explain_video(pipe, st)
     elif pipe._image is not None:
         r = _explain_image(pipe, st)
+    elif pipe._audio is not None:
+        r = _explain_audio(pipe, st)
     else:
-        raise NotImplementedError("explain() covers video and image pipelines")
+        raise NotImplementedError("explain() covers video, image and audio pipelines")
     _apply_ceiling(pipe, st, r)
     if print_report:
         print(r.text())
@@ -437,3 +441,123 @@ def _explain_reads(pipe, st, r, wall, unit, loader_bound):
         "; ".join(lines) + mixing,
         gain=min(cur["gets"] / best, 3.0) if loader_bound else 1.0,
         kind="speed" if loader_bound else "cost"))
+
+
+#: Padding above this share of the delivered audio is worth bucketing away.
+PAD_WORTH = 0.10
+#: Steps the audio plan analysis looks at.
+AUDIO_PLAN_STEPS = 300
+
+
+def _duration_edges(durations, k=8):
+    """Bucket edges at the duration quantiles: k buckets of about equal clip counts."""
+    import numpy as np
+
+    d = np.asarray(durations, float)
+    d = d[~np.isnan(d)]
+    if len(d) < 2 * k:
+        return None
+    edges = np.unique(np.round(np.quantile(d, np.arange(1, k) / k), 1))
+    return tuple(float(e) for e in edges if 0 < e < d.max())
+
+
+def _explain_audio(pipe, st) -> Report:
+    from dataclasses import replace
+
+    au = pipe._audio
+    c = {}
+    for lane in st["lanes"]:
+        for k, v in lane.counters().items():
+            c[k] = c.get(k, 0) + v
+    wall = max(st["last"] - st["t0"], 1e-9)
+    waited = sum(st["waits"])
+    clips = max(c.get("clips", 0), 1)
+    threads = pipe._threads * len(st["lanes"])
+    busy = c.get("decode_ns", 0) / 1e9 / (threads * wall)
+    audio_s = c.get("samples", 0) / au.rate
+    pad = c.get("padded", 0) / max(c.get("samples", 0) + c.get("padded", 0), 1)
+    loader_bound = waited / wall > 0.10
+    r = Report()
+    r.summary += [
+        f"delivered: {st['samples']} clips in {wall:.1f} s = {st['samples'] / wall:.0f}/s ({audio_s / wall:.0f} audio "
+        f"seconds/s); the training loop waited {100 * waited / wall:.0f}% of the time for batches",
+        f"decode: {c.get('clips', 0)} clips, {c.get('bytes', 0) / clips / 1e3:.0f} KB each, "
+        f"{c.get('decode_ns', 0) / 1e6 / clips:.2f} ms per clip ({c.get('decode_ns', 0) / 1e6 / max(audio_s, 1e-9):.2f} ms "
+        f"per audio second); {threads} decode threads {100 * busy:.0f}% busy; {c.get('failed', 0)} failed",
+        f"padding: {100 * pad:.1f}% of the delivered samples are zero padding"
+        + (f" (buckets {list(au.buckets)})" if au.buckets else " (no duration buckets)"),
+        "verdict: " + ("loader-bound" if loader_bound else "training-bound: the loader keeps up"),
+    ]
+    # Padding: predict the padding of quantile edges (or finer ones) from the plan itself.
+    if pad > PAD_WORTH and au.window is None:
+        view = pipe.plan_view(steps=AUDIO_PLAN_STEPS)
+        edges = _duration_edges(view.samples["duration"], k=8 if not au.buckets else 2 * (len(au.buckets) + 1))
+        if edges:
+            alt = replace(pipe, _audio=replace(au, buckets=edges)).plan_view(steps=AUDIO_PLAN_STEPS)
+            new_pad = alt.summary()["padded_fraction"]
+            if new_pad < 0.7 * pad:
+                r.findings.append(Finding(
+                    f"Bucket clips by duration ({100 * pad:.0f}% -> {100 * new_pad:.0f}% padding)",
+                    f"batches are padded to their longest clip, so {100 * pad:.0f}% of the audio the model processes "
+                    "is zeros: compute spent on nothing (the planner predicts the bucketed plan's padding from the "
+                    "manifest durations, exactly as the lane would batch them)",
+                    f".audio(..., buckets={edges})", kind="cost"))
+    if loader_bound and busy > 0.8:
+        cores = os.cpu_count() or threads
+        more = min(threads * 2, cores)
+        if more > threads:
+            r.findings.append(Finding(
+                f"Use more decode threads (threads={more})",
+                f"the {threads} decode threads are {100 * min(busy, 1):.0f}% busy and the training loop waits "
+                "(audio decodes on the CPU)",
+                f".to_torch(..., threads={more})", gain=min(1.5, more / threads)))
+        else:
+            r.findings.append(Finding(
+                "Audio decode is CPU-bound",
+                f"the {threads} decode threads ({cores} hardware threads here) are {100 * min(busy, 1):.0f}% busy at "
+                f"{c.get('decode_ns', 0) / 1e6 / max(audio_s, 1e-9):.2f} ms per audio second",
+                "a cheaper-to-decode storage format (PCM / WAV decodes ~10x faster than FLAC, at ~2x the bytes), "
+                "or more CPU per GPU", kind="cost"))
+    _explain_view_reads(pipe, st, r, wall, "clips", loader_bound)
+    return r
+
+
+def _explain_view_reads(pipe, st, r, wall, unit, loader_bound):
+    """Request cost of an audio / video plan from its plan view, and shuffles / a bake that issue
+    fewer GETs (as _explain_reads does for images)."""
+    import numpy as np
+
+    view = pipe.plan_view(steps=AUDIO_PLAN_STEPS, resolve=True) if pipe._video is not None else \
+        pipe.plan_view(steps=AUDIO_PLAN_STEPS)
+    s = view.summary()
+    if "gets_per_sample" not in s:
+        return
+    per, mb = s["gets_per_sample"], s["mb_per_get"]
+    rate = st["samples"] / wall * per
+    remote = "://" in pipe.plan.source.uri
+    bytes_step = np.asarray(view.steps["bytes"], float)
+    baked = float(np.maximum(1, np.ceil(bytes_step / (8 << 20))).sum()) / max(s["samples"], 1)
+    r.summary.append(f"reads: {per:.2f} GETs per {unit[:-1]} ({mb:.2f} MB each) = {rate:.0f} GETs/s at this rate; "
+                     f"baked in plan order: {baked:.2f} per {unit[:-1]}")
+    if not remote or mb >= SMALL_GET_MB or per <= 1.5 * baked:
+        return
+    alts = []
+    for sh in ("runs:16", "block:16,64"):
+        if pipe._video is None and pipe.plan.local_batch % 16 == 0:
+            a = pipe.plan_view(steps=AUDIO_PLAN_STEPS, shuffle=sh).summary()
+            if a["gets_per_sample"] < 0.5 * per:
+                alts.append((sh, a))
+    lines = [f"shuffle=\"{sh}\": {a['gets_per_sample']:.2f} GETs per {unit[:-1]} ({a['mb_per_get']:.1f} MB each)"
+             for sh, a in alts]
+    lines.append(f"bake (rows rewritten in this plan's order): {baked:.2f} per {unit[:-1]}")
+    best = min([a["gets_per_sample"] for _, a in alts] + [baked])
+    r.findings.append(Finding(
+        f"Issue fewer, larger reads ({per:.2f} -> {best:.2f} GETs per {unit[:-1]})",
+        f"{per:.2f} GETs per {unit[:-1]} of {mb * 1e3:.0f} KB: on object storage each GET pays a round trip, so "
+        f"requests, not bandwidth, set the read rate; S3 GETs cost ${per * 1e6 * S3_GET_PRICE / 1000:.2f} per "
+        f"million {unit}",
+        "; ".join(lines) + (". Runs and blocks train adjacent rows together: only if the rows are stored in a "
+                            "random order. Datasets ingested in source order (LibriSpeech by speaker and chapter, "
+                            "video datasets by video or class) would batch near-duplicates; bake instead, which "
+                            "keeps the shuffle" if alts else ""),
+        gain=min(per / best, 3.0) if loader_bound else 1.0, kind="speed" if loader_bound else "cost"))

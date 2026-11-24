@@ -68,6 +68,16 @@ batch_seconds (T of the [B, C, T] batch), audio_seconds and padded_seconds; vide
 frames decoded and decoded pixels, which `estimate()` turns into NVDEC time with this machine's
 calibration (`python -m forebay.tools.calibrate`) or the RTX 2060 SUPER defaults.
 
-Decode costs: video is modelled from the calibration; audio takes `decode_ms_per_audio_second`;
-images take `decode_ms_per_sample` (explain() reports the measured cost). `shuffle=` comparisons
-cover image pipelines.
+`plan_view(shuffle=...)` compares other plans for every pipeline (checked against pipelines
+built with that shuffle).
+
+Decode costs:
+- video: frames decoded x NVDEC time per frame. The lane skips non-reference pictures it does not
+  show, which only the media bytes tell, so `resolve=True` reads the media of `media_sample` clips
+  (default 32) for exact counts (`decoded_exact`) and scales the rest. The time per frame comes from
+  `python -m forebay.tools.calibrate --video <your files>`, which measures NVDEC on your videos;
+  without it, a synthetic 720p reference.
+  K400 320p, RTX 2060 SUPER: 101 clips/s predicted vs 111 measured with --video (random starts),
+  112 vs 125 keyframe-aligned; 84 vs 111 with only the synthetic reference.
+- audio: `decode_ms_per_audio_second` (explain() reports the measured value).
+- images: `decode_ms_per_sample` (explain() reports the measured value).

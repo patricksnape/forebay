@@ -304,22 +304,7 @@ fn open_audio(
             durs.push(d.as_primitive::<arrow::datatypes::Float64Type>().value(0));
         }
     }
-    let pcfg = PlanConfig {
-        seed: cfg.seed,
-        global_batch: cfg.batch as u64 * cfg.rank.size,
-        shuffle: cfg.shuffle,
-        sampler: Sampler::Whole,
-        aug_epoch_offset: 0,
-    };
-    let units: Box<dyn forebay_plan::Units> = if bucketed {
-        Box::new(BySample::new(
-            PerSample(n),
-            forebay_plan::buckets_by_edges(&durs, &cfg.bucket_edges),
-        ))
-    } else {
-        Box::new(PerSample(n))
-    };
-    let plan = Arc::new(Plan::new(units, Repeats::once(n), pcfg));
+    let plan = audio_plan(cfg, cfg.shuffle, n, &durs);
     if durs.is_empty() {
         durs = vec![f64::NAN; n as usize];
     }
@@ -334,6 +319,31 @@ fn open_audio(
             n,
         },
     ))
+}
+
+/// The audio plan over `n` clips with `shuffle` (bucketed by `durations` when the config has edges).
+fn audio_plan(
+    cfg: &AudioConfig,
+    shuffle: Shuffle,
+    n: u64,
+    durations: &[f64],
+) -> Arc<Plan<Box<dyn forebay_plan::Units>>> {
+    let pcfg = PlanConfig {
+        seed: cfg.seed,
+        global_batch: cfg.batch as u64 * cfg.rank.size,
+        shuffle,
+        sampler: Sampler::Whole,
+        aug_epoch_offset: 0,
+    };
+    let units: Box<dyn forebay_plan::Units> = if cfg.bucket_edges.is_empty() {
+        Box::new(PerSample(n))
+    } else {
+        Box::new(BySample::new(
+            PerSample(n),
+            forebay_plan::buckets_by_edges(durations, &cfg.bucket_edges),
+        ))
+    };
+    Arc::new(Plan::new(units, Repeats::once(n), pcfg))
 }
 
 /// The rank's steps from `start`: each step's (row, stream position, bucket) per item. Bucketed:
@@ -425,14 +435,23 @@ impl AudioPlanner {
         self.cfg.batch
     }
 
-    /// Steps [start, start + steps) (`start`: the configured start step if None).
-    pub fn tables(&self, start: Option<u64>, steps: u64) -> (AudioSampleTable, AudioStepTable) {
+    /// Steps [start, start + steps) (`start`: the configured start step if None), with `shuffle`
+    /// (default: the configured one) to compare plans.
+    pub fn tables(
+        &self,
+        start: Option<u64>,
+        steps: u64,
+        shuffle: Option<Shuffle>,
+    ) -> (AudioSampleTable, AudioStepTable) {
         let (m, cfg) = (&self.model, &self.cfg);
+        let plan = match shuffle {
+            Some(sh) => audio_plan(cfg, sh, m.n, &m.durations),
+            None => m.plan.clone(),
+        };
         let io = IoConfig::default();
         let s0 = start.unwrap_or(cfg.start_step);
         let (mut st, mut tt) = (AudioSampleTable::default(), AudioStepTable::default());
-        for (s, items) in step_items(m.plan.clone(), m.bucketed, cfg.rank, s0).take(steps as usize)
-        {
+        for (s, items) in step_items(plan.clone(), m.bucketed, cfg.rank, s0).take(steps as usize) {
             let reqs: Vec<Read> = items
                 .iter()
                 .map(|&(row, _, _)| {
@@ -451,7 +470,7 @@ impl AudioPlanner {
                 st.step.push(s);
                 st.slot.push(i as u32);
                 st.position.push(pos);
-                st.epoch.push(m.plan.item(pos).epoch);
+                st.epoch.push(plan.item(pos).epoch);
                 st.row.push(row);
                 st.bucket.push(bucket);
                 st.duration.push(d);

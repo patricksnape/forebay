@@ -663,33 +663,32 @@ class Pipeline:
         return (p.source.uri, p.local_batch), kw
 
     def plan_view(self, steps: int = 200, start: int | None = None, shuffle: str | None = None,
-                  resolve: bool = False):
+                  resolve: bool = False, media_sample: int = 32):
         """What this pipeline will read, step by step, without a GPU: a PlanView of per-sample and
-        per-step columns, summary() and estimate() (see forebay.plan_view).
-        - image: rows, labels, bytes, GET requests as the lane merges them (no IO). `shuffle`
-          overrides the plan's, to compare plans.
+        per-step columns, summary(), estimate() and SQL (see forebay.plan_view). `shuffle`
+        overrides the plan's, to compare plans.
+        - image: rows, labels, bytes, GET requests as the lane merges them (no IO).
         - audio: clips, durations, buckets, padding per batch, GETs (no IO).
         - video: clips (video, unit, bucket, clip draw, video duration and size; no IO). With
           resolve=True also each clip's start, span, frames decoded, GETs and bytes, from the
-          videos' media indexes (small reads; the lane reads the same ones)."""
+          videos' media indexes (small reads; the lane reads the same ones). Frames decoded are
+          exact for `media_sample` clips whose media is read (the lane skips non-reference
+          pictures it does not show, which only the bytes tell) and scaled from them for the rest."""
         from forebay.plan_view import PlanView
 
         common = dict(source=self.plan.source.uri, batch=self.plan.local_batch, ceiling=self._state.get("ceiling"))
         if self._video is not None:
-            if shuffle is not None:
-                raise ValueError("plan_view(shuffle=) covers image pipelines")
             args, kw = self._video_args()
             planner = _forebay.VideoPlanner(*args, **kw)
-            samples, steps_t = planner.tables(steps, start=start, resolve=resolve)
-            return PlanView(samples, steps_t, kind="video", shuffle=self.plan.shuffle,
+            samples, steps_t = planner.tables(steps, start=start, resolve=resolve, shuffle=shuffle,
+                                              media_sample=media_sample)
+            return PlanView(samples, steps_t, kind="video", shuffle=shuffle or self.plan.shuffle,
                             epoch_samples=planner.len, resolved=resolve, **common)
         if self._audio is not None:
-            if shuffle is not None:
-                raise ValueError("plan_view(shuffle=) covers image pipelines")
             args, kw = self._audio_args()
             planner = _forebay.AudioPlanner(*args, **kw)
-            samples, steps_t = planner.tables(steps, start=start)
-            return PlanView(samples, steps_t, kind="audio", shuffle=self.plan.shuffle,
+            samples, steps_t = planner.tables(steps, start=start, shuffle=shuffle)
+            return PlanView(samples, steps_t, kind="audio", shuffle=shuffle or self.plan.shuffle,
                             epoch_samples=planner.len, **common)
         if self._image is None:
             raise ValueError("plan_view needs .image(...), .audio(...) or .video(...)")

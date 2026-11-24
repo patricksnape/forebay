@@ -508,6 +508,41 @@ type Item = (Arc<MediaIndex>, Vec<FrameGroup>, Vec<BufMut>, Vec<i64>, f64);
 
 /// Whether an access unit is a picture no other picture references (H.264 nal_ref_idc 0; HEVC
 /// sub-layer non-reference in the top temporal layer `hevc_tid`, None = unknown: keep everything).
+/// Non-reference pictures that are not output are never needed: the lane skips them (a stride > 1
+/// clip drops most B-frames this way). `pkt` is the packet's bytes (Annex B when `nls` is 0).
+fn skippable(
+    g: &FrameGroup,
+    v: &VideoTrack,
+    pi: usize,
+    pkt: &[u8],
+    nls: u8,
+    hevc_tid: Option<u8>,
+) -> bool {
+    g.keep.binary_search(&v.packets.pts[pi]).is_err() && non_reference(v.codec, pkt, nls, hevc_tid)
+}
+
+/// Packets of a clip's groups the lane feeds the decoder (the rest are skippable), from the media
+/// bytes of each group (`bufs`, as read; converted to Annex B in place like the lane does).
+fn fed_packets(ix: &MediaIndex, groups: &[FrameGroup], bufs: &mut [BufMut]) -> Option<u32> {
+    let v = ix.video.as_ref()?;
+    let tid = forebay_index::annexb::hevc_max_temporal_id(&v.param_sets);
+    let mut fed = 0u32;
+    for (g, buf) in groups.iter().zip(bufs.iter_mut()) {
+        for &(pi, off) in &g.video {
+            let pkt = buf.get_mut(off as usize..off as usize + v.packets.size[pi] as usize)?;
+            let mut nls = v.nal_length_size;
+            if nls == 4 {
+                forebay_index::annexb::convert_in_place(pkt).ok()?;
+                nls = 0;
+            }
+            if !skippable(g, v, pi, pkt, nls, tid) {
+                fed += 1;
+            }
+        }
+    }
+    Some(fed)
+}
+
 fn non_reference(codec: VideoCodec, au: &[u8], nls: u8, hevc_tid: Option<u8>) -> bool {
     match codec {
         VideoCodec::H264 => forebay_index::annexb::h264_non_reference(au, nls),
@@ -765,11 +800,7 @@ impl Session {
                         forebay_index::annexb::convert_in_place(pkt).map_err(|e| e.to_string())?;
                         nls = 0;
                     }
-                    // Non-reference pictures that are not output are never needed: skip them (a
-                    // stride > 1 clip drops most B-frames this way).
-                    if g.keep.binary_search(&v.packets.pts[pi]).is_err()
-                        && non_reference(codec, pkt, nls, hevc_tid)
-                    {
+                    if skippable(g, v, pi, pkt, nls, hevc_tid) {
                         stats.packets_dropped.fetch_add(1, Relaxed);
                         continue;
                     }
@@ -1370,7 +1401,12 @@ pub struct VideoSampleTable {
     pub t0: Vec<f64>,
     pub span: Vec<f64>,
     pub frames: Vec<u32>,
+    /// Frames decoded: exact for the clips whose media was sampled (decoded_exact), else their
+    /// packets x the sampled share the lane feeds (it skips non-reference pictures it does not
+    /// show, which only the media bytes tell); decoded_upper: every packet of the clip's groups.
     pub decoded: Vec<u32>,
+    pub decoded_upper: Vec<u32>,
+    pub decoded_exact: Vec<bool>,
     pub gets: Vec<u32>,
     pub bytes: Vec<u64>,
     pub aligned: Vec<bool>,
@@ -1422,19 +1458,26 @@ impl VideoPlanner {
         self.cfg.batch
     }
 
-    /// Steps [start, start + steps) (`start`: the configured start step if None). Unplannable
-    /// clips are rows with ok = false (the lane skips them and fills the batch from the next).
+    /// Steps [start, start + steps) (`start`: the configured start step if None), with `shuffle`
+    /// (default: the configured one) to compare plans. Unplannable clips are rows with ok = false
+    /// (the lane skips them and fills the batch from the next).
     pub fn tables(
         &self,
         start: Option<u64>,
         steps: u64,
         resolve: bool,
-    ) -> (VideoSampleTable, VideoStepTable) {
+        shuffle: Option<Shuffle>,
+        media_sample: usize,
+    ) -> Result<(VideoSampleTable, VideoStepTable)> {
         let (m, cfg) = (&self.model, &self.cfg);
+        let plan = match shuffle {
+            Some(sh) => video_plan(cfg, sh, m.n, &m.meta, &m.shapes)?.0,
+            None => m.plan.clone(),
+        };
         let b = cfg.batch as u64;
         let s0 = start.unwrap_or(cfg.start_step);
         let items: Vec<(u64, PlanItem, u32)> =
-            video_feed(m.plan.clone(), m.bucketed, cfg.rank, s0, s0 * b, b)
+            video_feed(plan, m.bucketed, cfg.rank, s0, s0 * b, b)
                 .take((steps * b) as usize)
                 .collect();
         let audio_secs = match (cfg.audio, cfg.spacing) {
@@ -1476,6 +1519,60 @@ impl VideoPlanner {
             items.iter().map(|_| None).collect()
         };
         let io = IoConfig::default();
+        // Frames the lane feeds, from the media of up to `media_sample` clips spread over the view.
+        let upper: Vec<u32> = planned
+            .iter()
+            .map(|p| {
+                p.as_ref()
+                    .map_or(0, |p| p.groups.iter().map(|g| g.video.len() as u32).sum())
+            })
+            .collect();
+        let okk: Vec<usize> = (0..planned.len())
+            .filter(|&k| planned[k].is_some())
+            .collect();
+        let pick: Vec<usize> = if okk.is_empty() || media_sample == 0 {
+            Vec::new()
+        } else {
+            let n = media_sample.min(okk.len());
+            (0..n).map(|i| okk[i * okk.len() / n]).collect()
+        };
+        let fed: std::collections::HashMap<usize, u32> = self.rt.block_on(
+            futures::stream::iter(pick.iter().copied())
+                .map(|k| {
+                    let p = planned[k].as_ref().unwrap();
+                    let r = &m.rows[items[k].1.span.sample as usize];
+                    let obj = m.objects[r.media.0 as usize].clone();
+                    let reqs: Vec<Read> = p
+                        .groups
+                        .iter()
+                        .map(|g| {
+                            Read::new(
+                                obj.clone(),
+                                r.media.1 + g.range.start..r.media.1 + g.range.end,
+                            )
+                        })
+                        .collect();
+                    let sched = m.sched.clone();
+                    async move {
+                        let got = sched.read_many_mut(reqs).await;
+                        let mut bufs: Vec<BufMut> =
+                            got.into_iter().filter_map(|b| b.ok()).collect();
+                        (
+                            k,
+                            (bufs.len() == p.groups.len())
+                                .then(|| fed_packets(&p.ix, &p.groups, &mut bufs))
+                                .flatten(),
+                        )
+                    }
+                })
+                .buffered(16)
+                .filter_map(|(k, f)| async move { f.map(|f| (k, f)) })
+                .collect(),
+        );
+        let (fs, us): (u64, u64) = fed.iter().fold((0, 0), |(a, b), (&k, &f)| {
+            (a + f as u64, b + upper[k] as u64)
+        });
+        let share = if us > 0 { fs as f64 / us as f64 } else { 1.0 };
         let (mut st, mut tt) = (VideoSampleTable::default(), VideoStepTable::default());
         for (k, ((q, it, bucket), p)) in items.iter().zip(planned).enumerate() {
             let step = s0 + q.saturating_sub(s0 * b) / b;
@@ -1498,7 +1595,11 @@ impl VideoPlanner {
             st.duration.push(d);
             st.width.push(w);
             st.height.push(h);
-            let (mut bytes, mut gets, mut decoded) = (0u64, 0u32, 0u32);
+            let (mut bytes, mut gets) = (0u64, 0u32);
+            let decoded = fed
+                .get(&k)
+                .copied()
+                .unwrap_or_else(|| (upper[k] as f64 * share).round() as u32);
             let mut reqs = Vec::new();
             if let Some(p) = &p {
                 let r = &m.rows[row as usize];
@@ -1508,7 +1609,6 @@ impl VideoPlanner {
                         obj.clone(),
                         r.media.1 + g.range.start..r.media.1 + g.range.end,
                     ));
-                    decoded += g.video.len() as u32;
                 }
                 if let Some(a) = &p.aud {
                     reqs.push(Read::new(
@@ -1526,6 +1626,8 @@ impl VideoPlanner {
             st.frames
                 .push(p.as_ref().map_or(0, |p| p.shown.len() as u32));
             st.decoded.push(decoded);
+            st.decoded_upper.push(upper[k]);
+            st.decoded_exact.push(fed.contains_key(&k));
             st.gets.push(gets);
             st.bytes.push(bytes);
             st.aligned.push(p.as_ref().is_some_and(|p| p.aligned));
@@ -1551,8 +1653,98 @@ impl VideoPlanner {
                 tt.fetched[i] += (g.range.end - g.range.start) as f64;
             }
         }
-        (st, tt)
+        Ok((st, tt))
     }
+}
+
+/// The video plan: units (per video, segments or a table), aspect buckets, weights, with `shuffle`.
+/// Returns the plan, its units per epoch and the videos per bucket.
+#[allow(clippy::type_complexity)]
+fn video_plan(
+    cfg: &VideoConfig,
+    shuffle: Shuffle,
+    n: u64,
+    meta: &[(f64, u32, u32)],
+    shapes: &[(u32, u32, u32)],
+) -> Result<(Arc<Plan<Box<dyn Units>>>, u64, Vec<u64>)> {
+    let bucketed = shapes.len() > 1;
+    // Units, weights, buckets -> the plan.
+    let base: Box<dyn Units> = match &cfg.units {
+        VideoUnits::PerVideo => Box::new(PerSample(n)),
+        VideoUnits::Segments {
+            len,
+            stride,
+            min_tail,
+        } => Box::new(Segments::new(
+            meta.iter().map(|m| m.0).collect(),
+            *len,
+            *stride,
+            *min_tail,
+        )),
+        VideoUnits::Table { sample, start, end } => {
+            if sample.iter().any(|&s| s >= n) {
+                return Err(Error::Other("unit table names a video out of range".into()));
+            }
+            Box::new(Table {
+                sample: sample.clone(),
+                start: start.clone(),
+                end: end.clone(),
+                bucket: Vec::new(),
+            })
+        }
+    };
+    let sample_bucket: Option<Vec<u32>> = bucketed.then(|| {
+        cfg.sample_buckets.clone().unwrap_or_else(|| {
+            let sizes: Vec<(u32, u32)> = meta.iter().map(|m| (m.1, m.2)).collect();
+            aspect_buckets(&sizes, shapes)
+        })
+    });
+    let mut bucket_videos = vec![0u64; shapes.len()];
+    if let Some(sb) = &sample_bucket {
+        if sb.len() as u64 != n || sb.iter().any(|&b| b as usize >= shapes.len()) {
+            return Err(Error::Other(
+                "sample_buckets: one bucket per video, < buckets".into(),
+            ));
+        }
+        for &b in sb {
+            bucket_videos[b as usize] += 1;
+        }
+    } else {
+        bucket_videos[0] = n;
+    }
+    let units: Box<dyn Units> = match sample_bucket {
+        Some(sb) => Box::new(BySample::new(base, sb)),
+        None => base,
+    };
+    let nu = units.len();
+    let repeats = match &cfg.weights {
+        None => Repeats::once(nu),
+        Some(w) => {
+            if w.len() as u64 != n {
+                return Err(Error::Other(format!(
+                    "weights: {} values for {n} videos",
+                    w.len()
+                )));
+            }
+            let per_unit: Vec<f64> = (0..nu).map(|u| w[units.unit(u).sample as usize]).collect();
+            Repeats::weighted(&per_unit)
+        }
+    };
+    let plan = Arc::new(Plan::new(
+        units,
+        repeats,
+        PlanConfig {
+            seed: cfg.seed,
+            global_batch: cfg.batch as u64 * cfg.rank.size,
+            shuffle,
+            sampler: Sampler::Clip {
+                len: 1.0,
+                align: cfg.align,
+            },
+            aug_epoch_offset: 0,
+        },
+    ));
+    Ok((plan, nu, bucket_videos))
 }
 
 /// A video source opened for planning: objects, rows, the media-index cache and reader, batch
@@ -1699,82 +1891,7 @@ fn open_video(
             }
         }
     }
-    // Units, weights, buckets -> the plan.
-    let base: Box<dyn Units> = match &cfg.units {
-        VideoUnits::PerVideo => Box::new(PerSample(n)),
-        VideoUnits::Segments {
-            len,
-            stride,
-            min_tail,
-        } => Box::new(Segments::new(
-            meta.iter().map(|m| m.0).collect(),
-            *len,
-            *stride,
-            *min_tail,
-        )),
-        VideoUnits::Table { sample, start, end } => {
-            if sample.iter().any(|&s| s >= n) {
-                return Err(Error::Other("unit table names a video out of range".into()));
-            }
-            Box::new(Table {
-                sample: sample.clone(),
-                start: start.clone(),
-                end: end.clone(),
-                bucket: Vec::new(),
-            })
-        }
-    };
-    let sample_bucket: Option<Vec<u32>> = bucketed.then(|| {
-        cfg.sample_buckets.clone().unwrap_or_else(|| {
-            let sizes: Vec<(u32, u32)> = meta.iter().map(|m| (m.1, m.2)).collect();
-            aspect_buckets(&sizes, &shapes)
-        })
-    });
-    let mut bucket_videos = vec![0u64; shapes.len()];
-    if let Some(sb) = &sample_bucket {
-        if sb.len() as u64 != n || sb.iter().any(|&b| b as usize >= shapes.len()) {
-            return Err(Error::Other(
-                "sample_buckets: one bucket per video, < buckets".into(),
-            ));
-        }
-        for &b in sb {
-            bucket_videos[b as usize] += 1;
-        }
-    } else {
-        bucket_videos[0] = n;
-    }
-    let units: Box<dyn Units> = match sample_bucket {
-        Some(sb) => Box::new(BySample::new(base, sb)),
-        None => base,
-    };
-    let nu = units.len();
-    let repeats = match &cfg.weights {
-        None => Repeats::once(nu),
-        Some(w) => {
-            if w.len() as u64 != n {
-                return Err(Error::Other(format!(
-                    "weights: {} values for {n} videos",
-                    w.len()
-                )));
-            }
-            let per_unit: Vec<f64> = (0..nu).map(|u| w[units.unit(u).sample as usize]).collect();
-            Repeats::weighted(&per_unit)
-        }
-    };
-    let plan = Arc::new(Plan::new(
-        units,
-        repeats,
-        PlanConfig {
-            seed: cfg.seed,
-            global_batch: cfg.batch as u64 * cfg.rank.size,
-            shuffle: cfg.shuffle,
-            sampler: Sampler::Clip {
-                len: 1.0,
-                align: cfg.align,
-            },
-            aug_epoch_offset: 0,
-        },
-    ));
+    let (plan, nu, bucket_videos) = video_plan(cfg, cfg.shuffle, n, &meta, &shapes)?;
     Ok(VideoModel {
         remote: s3.is_some(),
         objects,
