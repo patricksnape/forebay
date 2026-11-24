@@ -690,6 +690,112 @@ impl TensorLane {
     }
 }
 
+/// (step, audio tensor [B, C, T], lengths, rows, positions, bucket, failures).
+type NextAudio = (u64, GpuTensor, Vec<u32>, Vec<u64>, Vec<u64>, u32, usize);
+
+/// Audio lane: Lance rows of audio files -> GPU waveform batches [B, C, T] (zero-padded) + lengths.
+#[pyclass(module = "forebay._forebay")]
+pub struct AudioLane {
+    lane: Mutex<forebay_engine::audio::AudioLane>,
+    #[pyo3(get)]
+    len: u64,
+}
+
+#[pymethods]
+impl AudioLane {
+    #[new]
+    #[pyo3(signature = (uri, batch, rate=16000, channels=1, max_seconds=30.0, window=None, bucket_edges=None,
+        blob="audio", seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", threads=6, lookahead=4,
+        device=0, max_batches_out=4, io_limit=32, endpoint=None, region="us-east-1"))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        py: Python<'_>,
+        uri: &str,
+        batch: usize,
+        rate: u32,
+        channels: u32,
+        max_seconds: f64,
+        window: Option<f64>,
+        bucket_edges: Option<Vec<f64>>,
+        blob: &str,
+        seed: u64,
+        start_step: u64,
+        dp_size: u64,
+        dp_rank: u64,
+        shuffle: &str,
+        threads: usize,
+        lookahead: usize,
+        device: usize,
+        max_batches_out: usize,
+        io_limit: usize,
+        endpoint: Option<String>,
+        region: &str,
+    ) -> PyResult<Self> {
+        let mut cfg = forebay_engine::audio::AudioConfig::new(uri, batch);
+        cfg.rate = rate;
+        cfg.channels = channels;
+        cfg.max_seconds = max_seconds;
+        cfg.window = window;
+        cfg.bucket_edges = bucket_edges.unwrap_or_default();
+        cfg.blob = blob.into();
+        cfg.seed = seed;
+        cfg.start_step = start_step;
+        cfg.rank = Rank {
+            size: dp_size.max(1),
+            rank: dp_rank,
+        };
+        cfg.shuffle = parse_shuffle(shuffle, batch)?;
+        cfg.threads = threads;
+        cfg.lookahead = lookahead;
+        cfg.device = device;
+        cfg.max_batches_out = max_batches_out;
+        cfg.io_limit = io_limit;
+        cfg.endpoint = endpoint;
+        cfg.region = region.into();
+        let lane = py
+            .detach(|| forebay_engine::audio::AudioLane::new(cfg))
+            .map_err(err)?;
+        let len = lane.len();
+        Ok(AudioLane {
+            lane: Mutex::new(lane),
+            len,
+        })
+    }
+
+    fn io_stats(&self) -> String {
+        self.lane.lock().unwrap().scheduler().stats().to_string()
+    }
+
+    fn step(&self) -> u64 {
+        self.lane.lock().unwrap().step()
+    }
+
+    /// Counters (monotonic): clips, bytes, decode_ns, samples, padded, failed.
+    fn counters(&self) -> std::collections::HashMap<&'static str, u64> {
+        self.lane.lock().unwrap().counters().into_iter().collect()
+    }
+
+    fn next(&self, py: Python<'_>) -> PyResult<NextAudio> {
+        let b = py
+            .detach(|| self.lane.lock().unwrap().next_batch())
+            .map_err(err)?;
+        let (shape, device) = (b.audio.shape.clone(), b.audio.device);
+        Ok((
+            b.step,
+            GpuTensor {
+                inner: Mutex::new(Some(b.audio)),
+                shape,
+                device,
+            },
+            b.lengths,
+            b.rows,
+            b.positions,
+            b.bucket,
+            b.failures,
+        ))
+    }
+}
+
 /// Pack an ImageFolder tree into `out` (images.pack + images.idx); returns the image count.
 #[pyfunction]
 #[pyo3(signature = (root, out, shuffle_seed=Some(0)))]
@@ -825,6 +931,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ImageLane>()?;
     m.add_class::<VideoLane>()?;
     m.add_class::<TensorLane>()?;
+    m.add_class::<AudioLane>()?;
     m.add_function(wrap_pyfunction!(build_pack, m)?)?;
     Ok(())
 }

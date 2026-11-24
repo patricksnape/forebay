@@ -211,3 +211,107 @@ mod tests {
         assert!(!supported("eac3"));
     }
 }
+
+/// Decode a whole audio file held in memory (FLAC, MP3, Ogg Vorbis / Opus, AAC in MP4, ALAC, as
+/// enabled): its default audio track as interleaved f32. For datasets of short utterances (ASR),
+/// where each sample is one file and no media index is needed.
+pub fn decode_file(bytes: &[u8]) -> Result<Audio, AudioError> {
+    use symphonia::core::formats::probe::Hint;
+    use symphonia::core::formats::{FormatOptions, TrackType};
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+    let mss = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default());
+    let mut reader = symphonia::default::get_probe().probe(
+        &Hint::new(),
+        mss,
+        FormatOptions::default(),
+        MetadataOptions::default(),
+    )?;
+    let track = reader
+        .default_track(TrackType::Audio)
+        .ok_or_else(|| AudioError::Unsupported("no audio track".into()))?;
+    let id = track.id;
+    let Some(symphonia::core::codecs::CodecParameters::Audio(params)) = track.codec_params.clone()
+    else {
+        return Err(AudioError::Unsupported("no audio codec parameters".into()));
+    };
+    let mut dec = registry().make_audio_decoder(&params, &AudioDecoderOptions::default())?;
+    let (mut rate, mut channels) = (
+        params.sample_rate.unwrap_or(0),
+        params.channels.as_ref().map_or(0, |c| c.count() as u32),
+    );
+    let mut samples = Vec::new();
+    let mut scratch = Vec::new();
+    while let Some(pkt) = reader.next_packet()? {
+        if pkt.track_id != id {
+            continue;
+        }
+        let buf = dec.decode(&pkt)?;
+        if rate == 0 || channels == 0 {
+            rate = buf.spec().rate();
+            channels = buf.spec().channels().count() as u32;
+        }
+        scratch.clear();
+        buf.copy_to_vec_interleaved(&mut scratch);
+        samples.extend_from_slice(&scratch);
+    }
+    Ok(Audio {
+        sample_rate: rate,
+        channels: channels.max(1),
+        samples,
+    })
+}
+
+/// Interleaved PCM -> `channels` planes of `n` samples at `rate`, written into `out` [C, n]. Mono =
+/// channel average, stereo = first two channels (mono duplicated). Band-limited windowed-sinc
+/// interpolation (Hann window, 16 zero crossings per side; cutoff at the lower Nyquist frequency of
+/// the two rates, so downsampling does not alias). Samples past the cut are zero.
+pub fn resample_into(a: &Audio, rate: u32, channels: u32, out: &mut [f32]) {
+    const ZEROS: f64 = 16.0;
+    let (ch_in, n) = (a.channels.max(1) as usize, out.len() / channels as usize);
+    let frames = a.frames();
+    let ratio = a.sample_rate as f64 / rate as f64; // input samples per output sample
+    let cutoff = (1.0 / ratio).min(1.0); // relative to the input Nyquist
+    let half = (ZEROS / cutoff).ceil() as isize; // kernel half-width in input samples
+    for c in 0..channels as usize {
+        // The source signal for this output channel.
+        let src: Vec<f32> = (0..frames)
+            .map(|f| {
+                let row = &a.samples[f * ch_in..(f + 1) * ch_in];
+                if channels == 1 {
+                    row.iter().sum::<f32>() / ch_in as f32
+                } else {
+                    row[c.min(ch_in - 1)]
+                }
+            })
+            .collect();
+        let plane = &mut out[c * n..(c + 1) * n];
+        if ratio == 1.0 {
+            for (i, o) in plane.iter_mut().enumerate() {
+                *o = src.get(i).copied().unwrap_or(0.0);
+            }
+            continue;
+        }
+        for (i, o) in plane.iter_mut().enumerate() {
+            let x = i as f64 * ratio;
+            let centre = x.floor() as isize;
+            let mut acc = 0.0f64;
+            for k in (centre - half + 1)..=(centre + half) {
+                if k < 0 || k as usize >= frames {
+                    continue;
+                }
+                let t = (x - k as f64) * cutoff; // in output-rate sample units
+                let sinc = if t.abs() < 1e-9 {
+                    1.0
+                } else {
+                    (std::f64::consts::PI * t).sin() / (std::f64::consts::PI * t)
+                };
+                let w = 0.5 + 0.5 * (std::f64::consts::PI * t / ZEROS).cos(); // Hann over |t| <= ZEROS
+                if t.abs() <= ZEROS {
+                    acc += src[k as usize] as f64 * sinc * w * cutoff;
+                }
+            }
+            *o = acc as f32;
+        }
+    }
+}

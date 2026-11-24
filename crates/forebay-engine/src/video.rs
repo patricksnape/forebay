@@ -503,60 +503,6 @@ struct AudioItem {
     buf: Option<BufMut>,
 }
 
-/// Interleaved PCM -> `channels` planes of `n` samples at `rate`, written into `out` [C, n]. Mono =
-/// channel average, stereo = first two channels (mono duplicated). Band-limited windowed-sinc
-/// interpolation (Hann window, 16 zero crossings per side; cutoff at the lower Nyquist frequency of
-/// the two rates, so downsampling does not alias). Samples past the cut are zero.
-fn resample_into(a: &forebay_audio::Audio, rate: u32, channels: u32, out: &mut [f32]) {
-    const ZEROS: f64 = 16.0;
-    let (ch_in, n) = (a.channels.max(1) as usize, out.len() / channels as usize);
-    let frames = a.frames();
-    let ratio = a.sample_rate as f64 / rate as f64; // input samples per output sample
-    let cutoff = (1.0 / ratio).min(1.0); // relative to the input Nyquist
-    let half = (ZEROS / cutoff).ceil() as isize; // kernel half-width in input samples
-    for c in 0..channels as usize {
-        // The source signal for this output channel.
-        let src: Vec<f32> = (0..frames)
-            .map(|f| {
-                let row = &a.samples[f * ch_in..(f + 1) * ch_in];
-                if channels == 1 {
-                    row.iter().sum::<f32>() / ch_in as f32
-                } else {
-                    row[c.min(ch_in - 1)]
-                }
-            })
-            .collect();
-        let plane = &mut out[c * n..(c + 1) * n];
-        if ratio == 1.0 {
-            for (i, o) in plane.iter_mut().enumerate() {
-                *o = src.get(i).copied().unwrap_or(0.0);
-            }
-            continue;
-        }
-        for (i, o) in plane.iter_mut().enumerate() {
-            let x = i as f64 * ratio;
-            let centre = x.floor() as isize;
-            let mut acc = 0.0f64;
-            for k in (centre - half + 1)..=(centre + half) {
-                if k < 0 || k as usize >= frames {
-                    continue;
-                }
-                let t = (x - k as f64) * cutoff; // in output-rate sample units
-                let sinc = if t.abs() < 1e-9 {
-                    1.0
-                } else {
-                    (std::f64::consts::PI * t).sin() / (std::f64::consts::PI * t)
-                };
-                let w = 0.5 + 0.5 * (std::f64::consts::PI * t / ZEROS).cos(); // Hann over |t| <= ZEROS
-                if t.abs() <= ZEROS {
-                    acc += src[k as usize] as f64 * sinc * w * cutoff;
-                }
-            }
-            *o = acc as f32;
-        }
-    }
-}
-
 /// A read item: its index, decode runs, their bytes, the pts each output frame shows, clip start.
 type Item = (Arc<MediaIndex>, Vec<FrameGroup>, Vec<BufMut>, Vec<i64>, f64);
 
@@ -1070,7 +1016,7 @@ fn complete(
             dec.decode_cut(track, &a.cut, a.buf.as_ref()?).ok()
         })();
         match decoded {
-            Some(pcm) if ok => resample_into(&pcm, rate, ch, out),
+            Some(pcm) if ok => forebay_audio::resample_into(&pcm, rate, ch, out),
             _ => out.fill(0.0),
         }
     }
@@ -2184,7 +2130,7 @@ impl Drop for VideoLane {
 
 #[cfg(test)]
 mod tests {
-    use super::resample_into;
+    use forebay_audio::resample_into;
 
     fn tone(rate: u32, hz: f64, secs: f64) -> forebay_audio::Audio {
         let n = (rate as f64 * secs) as usize;

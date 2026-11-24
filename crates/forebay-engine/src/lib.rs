@@ -3,6 +3,7 @@
 //! stream, and hands out finished device batches that carry a ready event (no host sync).
 //!
 //! v0 has the image lane ([`image::ImageLane`]); video and tensor lanes follow the same shape.
+pub mod audio;
 pub mod device;
 pub mod image;
 pub mod pack;

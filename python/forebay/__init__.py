@@ -182,6 +182,16 @@ class _Image:
 
 
 @dataclass(frozen=True)
+class _Audio:
+    rate: int = 16000
+    channels: int = 1
+    max_seconds: float = 30.0
+    window: float | None = None
+    buckets: tuple | None = None
+    blob: str = "audio"
+
+
+@dataclass(frozen=True)
 class _Video:
     frames: int = 16
     stride: int | None = None
@@ -209,6 +219,7 @@ class Pipeline:
     plan: Plan
     _image: _Image | None = None
     _video: _Video | None = None
+    _audio: _Audio | None = None
     _tensors: tuple = ()
     _manifest: str | None = None
     _device: int = 0
@@ -301,14 +312,24 @@ class Pipeline:
                                            buckets=shapes,
                                            sample_buckets=None if buckets is None else tuple(buckets)))
 
-    def audio(self, rate: int = 16000, mono: bool = True, seconds: float | None = None) -> Pipeline:
-        """Audio for each video clip: the clip's window from its start, decoded on the CPU,
-        sample-accurate, downmixed (mono) and resampled to `rate`: batch["audio"] float32 [B, C, S].
-        `seconds` defaults to frames / fps; needed when frames are spaced by stride."""
-        if self._video is None:
-            raise ValueError("call .video(...) before .audio(...)")
-        return replace(self, _video=replace(self._video, audio_rate=rate, audio_channels=1 if mono else 2,
-                                            audio_seconds=seconds))
+    def audio(self, rate: int = 16000, mono: bool = True, seconds: float | None = None,
+              max_seconds: float = 30.0, buckets=None, blob: str = "audio") -> Pipeline:
+        """After .video(...): audio for each video clip (the clip's window from its start,
+        sample-accurate): batch["audio"] float32 [B, C, S]; `seconds` defaults to frames / fps.
+
+        Without .video: an audio dataset (one audio file per row in blob column `blob`: FLAC, MP3,
+        Ogg, ...; ASR utterances, sound events). Each clip is decoded on the CPU, downmixed (mono)
+        and resampled to `rate`, then batch["audio"] float32 [B, T] (mono) or [B, 2, T] holds the
+        clips zero-padded to the batch's longest, batch["length"] int64 [B] their sample counts.
+        `seconds`: a random window of exactly that long per clip instead (shorter clips padded).
+        Longer clips are cut to `max_seconds`. `buckets`: duration edges in seconds (needs a
+        `duration` column), e.g. (4, 8, 12, 16): every batch holds clips of one duration range, which
+        cuts the padding; resume stays exact."""
+        if self._video is not None:
+            return replace(self, _video=replace(self._video, audio_rate=rate, audio_channels=1 if mono else 2,
+                                                audio_seconds=seconds))
+        return replace(self, _audio=_Audio(rate, 1 if mono else 2, max_seconds, seconds,
+                                           None if buckets is None else tuple(float(b) for b in buckets), blob))
 
     def tensor(self, name: str, dtype: str = "bfloat16", shape=()) -> Pipeline:
         """A precomputed tensor column (Lance blob of raw bytes; see forebay.tools.ingest_tensors_lance):
@@ -517,7 +538,32 @@ class Pipeline:
         if self._video is not None:
             yield from self._timed(self._mapped(self._iter_video(lanes)), lanes, n_of)
             return
+        if self._audio is not None:
+            yield from self._timed(self._mapped(self._iter_audio(lanes)), lanes, n_of)
+            return
         yield from self._timed(self._mapped(self._iter_image(lanes)), lanes, n_of)
+
+    def _iter_audio(self, lanes):
+        import torch
+
+        p, au = self.plan, self._audio
+        lane = _forebay.AudioLane(
+            p.source.uri, p.local_batch, rate=au.rate, channels=au.channels, max_seconds=au.max_seconds,
+            window=au.window, bucket_edges=None if au.buckets is None else list(au.buckets), blob=au.blob,
+            seed=p.seed, start_step=self._start_step, dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle,
+            threads=self._threads, lookahead=self._lookahead, device=self._device,
+            max_batches_out=self._max_batches_out, io_limit=self._io_limit, endpoint=p.source.endpoint,
+            region=p.source.region)
+        lanes.append(lane)
+        while True:
+            step, audio, lengths, rows, positions, bucket, failures = lane.next()
+            a = torch.from_dlpack(audio)
+            if au.channels == 1:
+                a = a[:, 0]
+            batch = {"audio": a, "length": torch.tensor(lengths, dtype=torch.int64), "row": rows,
+                     "position": positions, "bucket": bucket, "failures": failures}
+            self._state["step"] = step + 1
+            yield step, batch
 
     def _iter_tensors(self, lanes):
         import torch
