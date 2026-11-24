@@ -118,6 +118,10 @@ def run(case, which, data):
     import torch
 
     _, unit, n, warm = CASES[case]
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "roofline"))
+    from resources import Sampler
+
+    smp = Sampler().start()
     t0 = time.monotonic()
     it, count, close = loader(case, which, data)
     first = next(it)
@@ -135,8 +139,9 @@ def run(case, which, data):
             break
     torch.cuda.synchronize()
     rate = got / (time.monotonic() - t1)
+    usage = smp.stop(since=t1)
     del first
-    print("RESULT " + json.dumps({"rate": rate, "ttfb_s": ttfb, "unit": unit, "items": k}), flush=True)
+    print("RESULT " + json.dumps({"rate": rate, "ttfb_s": ttfb, "unit": unit, "items": k, **usage}), flush=True)
     try:
         close()
     finally:
@@ -217,8 +222,12 @@ def main():
             if w.startswith("forebay") and prev and rate < max(prev) * (1 - a.tol):
                 failed.append(name)
                 note = f"  REGRESSION vs best {max(prev):.0f}"
-            print(f"{case:6s} {w:15s} {rate:9.1f} {unit}  first batch {ttfb:6.2f} s  (runs "
-                  f"{', '.join(f'{r['rate']:.0f}' for r in runs)}){note}", flush=True)
+            md = lambda k: statistics.median(r.get(k, 0) for r in runs)  # noqa: E731
+            print(f"{case:6s} {w:15s} {rate:9.1f} {unit}  first {ttfb:5.2f} s  CPU {md('cpu_cores'):4.1f} cores  "
+                  f"RAM {md('rss_peak_gb'):5.2f} GB  VRAM {md('vram_peak_gb'):4.2f} GB  GPU {md('gpu_util'):3.0f}%  "
+                  f"NVDEC {md('dec_util'):3.0f}%  PCIe {md('pcie_rx_gbps'):5.2f} GB/s  disk {md('disk_read_gbps'):4.2f} GB/s"
+                  f"  load {md('load_avg_start'):4.1f}"
+                  f"  (runs {', '.join(f'{r['rate']:.0f}' for r in runs)}){note}", flush=True)
             recs = [{"metric": "rate", "median": rate}, {"metric": "ttfb_s", "median": ttfb, "lower_is_better": True}]
             for r in recs:
                 rec = {"date": time.strftime("%Y-%m-%d"), "commit": commit, "dirty": dirty, "machine": mach,
