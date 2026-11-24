@@ -30,6 +30,8 @@ class File:
     offset: int = 0
     length: int | None = None
     root: str | None = None
+    #: forebay.kinds.Kind of the column (default: inferred from the first file's extension).
+    kind: object = None
 
 
 def _resolve(v: str, root: str) -> str:
@@ -98,7 +100,14 @@ def index_table(dataset_uri: str, rows, files: dict, scalars=None, out: str | No
         if c != "source":
             sc[c] = cols[c]
     objects = [M.object_name(u) for u in uris]
-    return M.write_manifest(dataset_uri, blobs, sc, objects, "forebay.tools.index_files", out, endpoint)
+    from forebay.kinds import infer
+
+    kinds = {}
+    for c, spec in files.items():
+        first = next((r for r in refs[c] if r is not None), None)
+        kinds[c] = spec.kind if spec.kind is not None else (infer(first[0], first[1]) if first else None)
+    kinds = {c: k for c, k in kinds.items() if k is not None}
+    return M.write_manifest(dataset_uri, blobs, sc, objects, "forebay.tools.index_files", out, endpoint, kinds)
 
 
 def _paths(files, endpoint=None) -> list[str]:

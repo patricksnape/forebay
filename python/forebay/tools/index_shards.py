@@ -122,8 +122,11 @@ def index(root: str, pattern: str = "*.tar", image_ext=IMAGE_EXT, text_ext=TEXT_
             scalars["label"] = [int(v) if v not in (None, "") else -1 for v in vals]
         else:
             scalars[e] = vals
+    from forebay.kinds import infer
+
+    kinds = {n: infer(next(e for e in blob_ext if col[e] == n)) for n in blobs}
     return M.write_manifest(root if "://" in root else os.path.abspath(root), blobs, scalars,
-                            [M.object_name(u) for u in uris], "forebay.tools.index_shards", out, endpoint)
+                            [M.object_name(u) for u in uris], "forebay.tools.index_shards", out, endpoint, kinds)
 
 
 def main(argv=None):

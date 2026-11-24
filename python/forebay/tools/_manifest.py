@@ -170,7 +170,7 @@ def object_name(uri: str) -> str:
 
 
 def write_manifest(dataset_uri: str, blobs: dict, scalars: dict, objects: list[str], builder: str,
-                   out: str | None = None, endpoint: str | None = None) -> str:
+                   out: str | None = None, endpoint: str | None = None, kinds: dict | None = None) -> str:
     """Write a manifest. blobs: {column: (object index list, offset list, length list)}; scalars:
     {column: list} (ints, floats, strings); objects: store-relative names. Written to `out`, else
     <dataset>/_forebay (uploaded for s3; http datasets need `out`, then serve it there).
@@ -212,6 +212,8 @@ def write_manifest(dataset_uri: str, blobs: dict, scalars: dict, objects: list[s
     meta = {"format_version": 1, "dataset_uri": dataset_uri if scheme != "file" else split(dataset_uri)[2],
             "dataset_version": 0, "blob_columns": list(blobs), "scalar_columns": list(scalars), "rows": n,
             "builder": builder}
+    if kinds:
+        meta["kinds"] = {c: (k.as_dict() if hasattr(k, "as_dict") else k) for c, k in kinds.items()}
     with open(os.path.join(local, "meta.json"), "w") as f:
         json.dump(meta, f, indent=1)
     if out is None and scheme == "s3":

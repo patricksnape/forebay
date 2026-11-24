@@ -20,10 +20,12 @@ from dataclasses import dataclass, field, replace
 from forebay import _forebay
 from forebay._forebay import __version__
 from forebay.annotations import Category, Numeric, Tags, annotate, attributes, list_annotations
+from forebay.geometric import HFlip, RandomScaleCrop, VFlip
+from forebay.kinds import Kind, kinds, set_kinds
 from forebay.spec import (Balance, Distinct, Homogeneous, Intervals, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight,
                           Windows)
 
-__all__ = ["__version__", "trace", "debug", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
+__all__ = ["__version__", "trace", "debug", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
            "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
            "Windows", "build_pack",
@@ -662,6 +664,16 @@ class Pipeline:
         if groups is not None:
             return w.tolist(), p.rule.spec(), p.rule.policy, groups.tolist()
         return w.tolist(), p.rule, p.rule_policy, None
+
+    def geometric(self, *ops, targets: dict | None = None) -> Pipeline:
+        """Typed joint geometric transforms on the GPU (forebay.geometric): one draw per sample
+        (keyed by the plan seed and the sample's stream position: deterministic, resumable),
+        applied to every target column by its role. targets {column: role} (image / mask / depth /
+        vector_field / points / boxes); default: the dataset's kinds (fb.kinds / fb.set_kinds).
+        Runs as a .map stage (overlapped with training)."""
+        from forebay.geometric import Geometric
+
+        return replace(self, _maps=self._maps + (Geometric(ops, targets, self.plan.seed, self.plan.source),))
 
     def map(self, fn, overlap: bool = True) -> Pipeline:
         """Apply `fn(batch) -> batch` to every batch: GPU transforms such as augmentation or
