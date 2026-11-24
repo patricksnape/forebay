@@ -1,4 +1,6 @@
 """Index WebDataset-style tar shards (and STORED zip archives) as a forebay dataset, zero copy.
+Shards may be local, on s3:// / gs:// (listed by pattern) or http(s):// (pass the shard list);
+indexing reads only headers, with ranged reads.
 
     python -m forebay.tools.index_shards ROOT [--pattern '*.tar'] [--image-ext jpg,jpeg,png,webp]
     forebay.tools.index_shards.index(ROOT, pattern="*.tar")
@@ -17,12 +19,13 @@ Zip archives must store members uncompressed (ZIP_STORED): deflated members cann
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import struct
 import tarfile
 import zipfile
 from pathlib import Path
+
+from forebay.tools import _manifest as M
 
 IMAGE_EXT = ("jpg", "jpeg", "png", "webp")
 TEXT_EXT = ("cls", "txt", "json", "caption", "id")
@@ -36,118 +39,91 @@ def _split(name: str) -> tuple[str, str]:
     return (f"{d}/{base}" if d else base), ext.lower()
 
 
-def _tar_members(path: str):
-    """(member name, data offset, size) of a tar file's regular members."""
-    with tarfile.open(path, "r:") as t:
+def _tar_members(f):
+    """(member name, data offset, size) of a tar file's regular members (seekable file object)."""
+    with tarfile.open(fileobj=f, mode="r:") as t:
         for m in t:
             if m.isfile():
                 yield m.name, m.offset_data, m.size
 
 
-def _zip_members(path: str):
-    """(member name, data offset, size) of a zip's STORED members (raises on compressed ones)."""
-    with zipfile.ZipFile(path) as z, open(path, "rb") as f:
-        bad = [i.filename for i in z.infolist() if not i.is_dir() and i.compress_type != zipfile.ZIP_STORED]
-        if bad:
-            raise ValueError(f"{path}: {len(bad)} compressed members (e.g. {bad[0]!r}); forebay reads byte "
-                             f"ranges, so zip shards must store members uncompressed (zip -0)")
-        for i in z.infolist():
-            if i.is_dir():
-                continue
-            f.seek(i.header_offset)
-            h = f.read(30)
-            if h[:4] != b"PK\x03\x04":
-                raise ValueError(f"{path}: bad local header for {i.filename!r}")
-            n, x = struct.unpack("<HH", h[26:30])
-            yield i.filename, i.header_offset + 30 + n + x, i.file_size
+def _zip_members(f, name: str):
+    """(member name, data offset, size) of a zip's STORED members (raises on compressed ones); the
+    central directory comes from the end of the file, each member's data offset from its local
+    header (whose extra field may differ from the central one)."""
+    z = zipfile.ZipFile(f)
+    bad = [i.filename for i in z.infolist() if not i.is_dir() and i.compress_type != zipfile.ZIP_STORED]
+    if bad:
+        raise ValueError(f"{name}: {len(bad)} compressed members (e.g. {bad[0]!r}); forebay reads byte "
+                         f"ranges, so zip shards must store members uncompressed (zip -0)")
+    for i in sorted((i for i in z.infolist() if not i.is_dir()), key=lambda i: i.header_offset):
+        f.seek(i.header_offset)
+        h = f.read(30)
+        if h[:4] != b"PK\x03\x04":
+            raise ValueError(f"{name}: bad local header for {i.filename!r}")
+        n, x = struct.unpack("<HH", h[26:30])
+        yield i.filename, i.header_offset + 30 + n + x, i.file_size
 
 
-def _store_root(uri: str) -> str:
-    """forebay_manifest::store_root: the store-relative path objects are named under."""
-    if "://" in uri:
-        scheme, rest = uri.split("://", 1)
-        p = rest if scheme == "file" else (rest.split("/", 1)[1] if "/" in rest else "")
-    else:
-        p = uri
-    return p.strip("/")
+def _shards(root: str, pattern: str, shards, endpoint):
+    if shards is not None:
+        return [s if "://" in s or os.path.isabs(s) else root.rstrip("/") + "/" + s for s in shards]
+    scheme = M.split(root)[0]
+    if scheme == "file":
+        r = M.split(root)[2]
+        return sorted(str(p) for p in Path(r).rglob(pattern) if p.is_file() and "_forebay" not in p.parts)
+    if scheme in ("http", "https"):
+        raise ValueError("http(s) roots cannot be listed: pass shards=[...] (paths or URLs)")
+    return [u for u, _ in M.list_files(root.rstrip("/") + "/**/" + pattern, endpoint) if "/_forebay/" not in u]
 
 
-def index(root: str, pattern: str = "*.tar", image_ext=IMAGE_EXT, text_ext=TEXT_EXT, out: str | None = None) -> str:
-    """Scan ROOT's shards and write the manifest (default ROOT/_forebay). Returns its directory."""
-    import pyarrow as pa
-    import pyarrow.ipc as ipc
-
-    root = os.path.abspath(root)
-    shards = sorted(str(p) for p in Path(root).rglob(pattern) if p.is_file() and "_forebay" not in p.parts)
-    if not shards:
+def index(root: str, pattern: str = "*.tar", image_ext=IMAGE_EXT, text_ext=TEXT_EXT, out: str | None = None,
+          shards=None, endpoint: str | None = None) -> str:
+    """Scan ROOT's shards (local, s3://, gs://; http(s):// with an explicit `shards` list) with
+    ranged reads (headers only, read ahead) and write the manifest (ROOT/_forebay, or `out`).
+    Returns where it was written."""
+    uris = _shards(root, pattern, shards, endpoint)
+    if not uris:
         raise ValueError(f"no shards matching {pattern!r} under {root}")
-    base = _store_root(root)
-    objects = [f"{base}/{os.path.relpath(s, root)}".lstrip("/") for s in shards]
+    M.check_same_store(root, uris)
     samples: dict = {}  # key -> {ext: (object, offset, size)}
     order: list = []
     texts: dict = {}  # key -> {ext: str}
-    for oi, s in enumerate(shards):
-        members = _zip_members(s) if s.endswith(".zip") else _tar_members(s)
-        need_text = []
-        for name, off, size in members:
-            key, ext = _split(name)
-            if not ext:
-                continue
-            if key not in samples:
-                samples[key] = {}
-                order.append(key)
-            if ext in text_ext:
-                need_text.append((key, ext, off, size))
-            else:
-                samples[key][ext] = (oi, off, size)
-        if need_text:
-            with open(s, "rb") as f:
-                for key, ext, off, size in need_text:
-                    f.seek(off)
-                    texts.setdefault(key, {})[ext] = f.read(size).decode("utf-8", "replace").strip()
+    for oi, u in enumerate(uris):
+        with M.open_ranged(u, endpoint) as f:
+            members = list(_zip_members(f, u) if u.endswith(".zip") else _tar_members(f))
+            need_text = []
+            for name, off, size in members:
+                key, ext = _split(name)
+                if not ext:
+                    continue
+                if key not in samples:
+                    samples[key] = {}
+                    order.append(key)
+                if ext in text_ext:
+                    need_text.append((key, ext, off, size))
+                else:
+                    samples[key][ext] = (oi, off, size)
+            for key, ext, off, size in need_text:
+                f.seek(off)
+                texts.setdefault(key, {})[ext] = f.read(size).decode("utf-8", "replace").strip()
     blob_ext = sorted({e for k in order for e in samples[k]})
     col = {e: ("image" if e in image_ext else e) for e in blob_ext}
     # Several image extensions (jpg and png): the one `image` column takes whichever a sample has.
-    names = sorted(set(col.values()))
-    arrays, fields = [], []
-    for n in names:
+    blobs = {}
+    for n in sorted(set(col.values())):
         exts = [e for e in blob_ext if col[e] == n]
         loc = [next((samples[k][e] for e in exts if e in samples[k]), (0, 0, 0)) for k in order]
-        for suffix, typ, i in ((".object", pa.uint32(), 0), (".offset", pa.uint64(), 1), (".len", pa.uint32(), 2)):
-            fields.append(pa.field(n + suffix, typ, nullable=False))
-            arrays.append(pa.array([x[i] for x in loc], typ))
-    scalars = ["source"]
-    fields.append(pa.field("source", pa.string(), nullable=False))
-    arrays.append(pa.array(order, pa.string()))
-    text_cols = sorted({e for k in texts for e in texts[k]})
-    for e in text_cols:
+        blobs[n] = ([x[0] for x in loc], [x[1] for x in loc], [x[2] for x in loc])
+    scalars = {"source": order}
+    for e in sorted({e for k in texts for e in texts[k]}):
         vals = [texts.get(k, {}).get(e) for k in order]
         if e == "cls":
-            fields.append(pa.field("label", pa.int64()))
-            arrays.append(pa.array([int(v) if v not in (None, "") else -1 for v in vals], pa.int64()))
-            scalars.append("label")
+            scalars["label"] = [int(v) if v not in (None, "") else -1 for v in vals]
         else:
-            fields.append(pa.field(e, pa.string()))
-            arrays.append(pa.array(vals, pa.string()))
-            scalars.append(e)
-    out = out or os.path.join(root, "_forebay")
-    os.makedirs(out, exist_ok=True)
-    tbl = pa.Table.from_arrays(arrays, schema=pa.schema(fields))
-    with ipc.new_file(os.path.join(out, "rows.arrow"), tbl.schema) as w:
-        for b in tbl.to_batches(max_chunksize=65536):
-            w.write_batch(b)
-    osch = pa.schema([pa.field("path", pa.string(), False)])
-    with ipc.new_file(os.path.join(out, "objects.arrow"), osch) as w:
-        w.write_table(pa.table({"path": pa.array(objects, pa.string())}, schema=osch))
-    fs = pa.schema([pa.field(n, pa.uint64(), False) for n in ("fragment_id", "first_row", "rows")])
-    with ipc.new_file(os.path.join(out, "fragments.arrow"), fs) as w:
-        w.write_table(pa.table({"fragment_id": pa.array([0], pa.uint64()), "first_row": pa.array([0], pa.uint64()),
-                                "rows": pa.array([len(order)], pa.uint64())}, schema=fs))
-    meta = {"format_version": 1, "dataset_uri": root, "dataset_version": 0, "blob_columns": names,
-            "scalar_columns": scalars, "rows": len(order), "builder": "forebay.tools.index_shards"}
-    with open(os.path.join(out, "meta.json"), "w") as f:
-        json.dump(meta, f, indent=1)
-    return out
+            scalars[e] = vals
+    return M.write_manifest(root if "://" in root else os.path.abspath(root), blobs, scalars,
+                            [M.object_name(u) for u in uris], "forebay.tools.index_shards", out, endpoint)
 
 
 def main(argv=None):
@@ -156,8 +132,13 @@ def main(argv=None):
     ap.add_argument("--pattern", default="*.tar")
     ap.add_argument("--image-ext", default=",".join(IMAGE_EXT))
     ap.add_argument("--text-ext", default=",".join(TEXT_EXT))
+    ap.add_argument("--shards", default=None, help="text file of shard paths / URLs (http roots)")
+    ap.add_argument("--out", default=None)
+    ap.add_argument("--endpoint", default=None)
     a = ap.parse_args(argv)
-    out = index(a.root, a.pattern, tuple(a.image_ext.split(",")), tuple(a.text_ext.split(",")))
+    shards = [x.strip() for x in open(a.shards) if x.strip()] if a.shards else None
+    out = index(a.root, a.pattern, tuple(a.image_ext.split(",")), tuple(a.text_ext.split(",")), a.out, shards,
+                a.endpoint)
     print(f"manifest: {out}")
 
 

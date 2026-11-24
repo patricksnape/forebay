@@ -35,8 +35,8 @@ for k in range(4):
 print("manifest:", index(root))
 
 
-def batches(uri, n=8, **kw):
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, shuffle="none", seed=0))
+def batches(uri, n=8, endpoint=None, **kw):
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), batch=B, shuffle="none", seed=0))
          .image(128, crop="center", crop_resize=146).to_torch("cuda:0", **kw))
     out = []
     for i, (_, b) in enumerate(p):
@@ -89,8 +89,39 @@ try:
     raise AssertionError("deflated zip accepted")
 except ValueError as e:
     print("deflated zip refused:", str(e)[:70])
+# Remote shards: indexed with ranged header reads, read with ranged GETs.
+srv3, url3 = serve(root)
+os.makedirs(os.path.join(scratch, "httpman"), exist_ok=True)
+index(url3 + "/", shards=[f"{url3}/shard-{k:03d}.tar" for k in range(4)],
+      out=os.path.join(scratch, "httpman", "_forebay"))
+srv4, url4 = serve(os.path.join(scratch, "httpman"))  # the remote-built manifest, served apart
+import filecmp  # noqa: E402
+
+same = filecmp.cmp(os.path.join(scratch, "httpman", "_forebay", "rows.arrow"),
+                   os.path.join(root, "_forebay", "rows.arrow"), shallow=False)
+print(f"http shards indexed remotely: rows.arrow identical to the local index: {same}")
+assert same
+srv3.shutdown()
+srv4.shutdown()
+if os.environ.get("AWS_ACCESS_KEY_ID"):
+    import boto3
+
+    s3 = boto3.client("s3", endpoint_url="http://localhost:9000")
+    for k in range(4):
+        s3.upload_file(os.path.join(root, f"shard-{k:03d}.tar"), "bench", f"check-shards/tar/shard-{k:03d}.tar")
+    s3.upload_file(os.path.join(zroot, "a.zip"), "bench", "check-shards/zip/a.zip")
+    ep = "http://localhost:9000"
+    index("s3://bench/check-shards/tar", endpoint=ep)
+    index("s3://bench/check-shards/zip", "*.zip", endpoint=ep)
+    for sub in ("tar", "zip"):
+        rb = batches(f"s3://bench/check-shards/{sub}", endpoint=ep)
+        assert all(torch.equal(a[0], b[0]) for a, b in zip(ref, rb)), f"s3 {sub} != lance"
+    print("s3 tar and zip shards, indexed on S3: == Lance copy")
+    for o in s3.list_objects_v2(Bucket="bench", Prefix="check-shards/").get("Contents", []):
+        s3.delete_object(Bucket="bench", Key=o["Key"])
 srv.shutdown()
 srv2.shutdown()
 shutil.rmtree(root)
 shutil.rmtree(zroot)
+shutil.rmtree(os.path.join(scratch, "httpman"), ignore_errors=True)
 print("ok")

@@ -65,7 +65,8 @@ def list_files(pattern: str, endpoint: str | None = None) -> list[tuple[str, int
     for i in fs.get_file_info(pafs.FileSelector(f"{store}/{base}", recursive=True, allow_not_found=True)):
         if i.type == pafs.FileType.File:
             k = i.path[len(store) + 1:]
-            if fnmatch.fnmatch(k, key):
+            # `**/` also matches zero directories (as glob's recursive=True does locally).
+            if fnmatch.fnmatch(k, key) or fnmatch.fnmatch(k, key.replace("**/", "")):
                 out.append((f"{scheme}://{store}/{k}", i.size))
     return sorted(out)
 
@@ -145,7 +146,11 @@ def open_ranged(uri: str, endpoint: str | None = None, block: int = 1 << 20):
 
         return io.BufferedReader(_Ranged(read_at, size, block), buffer_size=64 << 10)
     f = _pa_fs(scheme, endpoint).open_input_file(f"{store}/{key}")
-    return io.BufferedReader(_Ranged(lambda off, n: f.read_at(n, off).to_pybytes(), f.size(), block),
+    def read_at(off, n):
+        b = f.read_at(n, off)
+        return b if isinstance(b, bytes) else b.to_pybytes()
+
+    return io.BufferedReader(_Ranged(read_at, f.size(), block),
                              buffer_size=64 << 10)
 
 
