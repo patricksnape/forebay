@@ -96,7 +96,8 @@ function hide() { tip.style.display = 'none'; }
 document.querySelectorAll('[data-tip]').forEach(el => { el.setAttribute('tabindex', '0');
   el.addEventListener('pointerenter', show); el.addEventListener('pointermove', move);
   el.addEventListener('pointerleave', hide); el.addEventListener('focus', show); el.addEventListener('blur', hide); });
-document.getElementById('theme').addEventListener('click', () => { const r = document.documentElement;
+const tb = document.getElementById('theme');
+if (tb) tb.addEventListener('click', () => { const r = document.documentElement;
   const dark = r.getAttribute('data-theme') === 'dark' ||
     (!r.getAttribute('data-theme') && window.matchMedia('(prefers-color-scheme: dark)').matches);
   r.setAttribute('data-theme', dark ? 'light' : 'dark'); });
@@ -312,7 +313,7 @@ def _apply(pipe, overrides):
 
 def compare(pipe, strategies: dict | None = None, *, epochs: int = 3, out: str = "plan_report.html",
             storage: dict | None = None, decode_ms_per_sample: float | None = None, decode_threads: int = 1,
-            heatmaps: tuple | None = None, title: str | None = None) -> dict:
+            heatmaps: tuple | None = None, title: str | None = None, theme_toggle: bool = True) -> dict:
     """Write an HTML report comparing `strategies` (name -> Plan overrides, e.g. {"shuffle": "runs:64"}
     or {"window_reuse": 4, "rule": "distinct"}) for an image pipeline over `epochs` epochs. `storage`:
     PlanView.estimate's latency_ms / bandwidth_gbps / concurrency (defaults by source). Returns the
@@ -378,7 +379,7 @@ def compare(pipe, strategies: dict | None = None, *, epochs: int = 3, out: str =
                   "check one with a short run and pipe.explain().")
     doc = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{_e(title)}</title><style>{CSS}</style></head><body><div class="viz-root">
-<button class="toggle" id="theme" type="button">Light / dark</button>
+{'<button class="toggle" id="theme" type="button">Light / dark</button>' if theme_toggle else ''}
 <h1>{_e(title)}</h1>
 <p class="sub">{_e(src)} &middot; computed from forebay's deterministic plan (no data read): these are the batches training will see.</p>
 <div class="tiles">{"".join(f'<div class="tile"><div class="label">{_e(a)}</div><div class="value">{_e(b)}</div></div>' for a, b in tiles)}</div>
