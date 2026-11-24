@@ -43,3 +43,14 @@ undocumented_unsafe_blocks = "warn"
 
 [profile.release]
 debug = 1
+
+# Dependencies (lance, arrow, datafusion...) without debug info: forebay's own code keeps it for
+# profiling, and target/ stays tens of GB smaller.
+[profile.release.package."*"]
+debug = false
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
