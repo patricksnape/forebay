@@ -292,6 +292,12 @@ def _explain_image(pipe, st) -> Report:
     threads = pipe._threads * len(st["lanes"])
     busy = c.get("decode_ns", 0) / 1e9 / (threads * wall)
     r = Report()
+    if c.get("staging_full", 0):
+        r.findings.append(Finding(
+            f"{c['staging_full']} items ({100 * c['staging_full'] / n:.2f}%) did not fit the batch's pinned staging",
+            "each was replaced by another item of its batch (a duplicate): decoded crops larger than the "
+            "staging sizing assumed (large boxes, high-resolution PNG / FBZC frames)",
+            "raise staging_mb in .image(...)", kind="quality"))
     unit = "clips" if im.clips else "images"
     r.summary += [
         f"delivered: {st['samples']} {unit} in {wall:.1f} s = {st['samples'] / wall:.1f}/s; the training loop "

@@ -242,7 +242,6 @@ impl ImageLane {
             size: dp_size.max(1),
             rank: dp_rank,
         };
-        cfg.coalesce_gap = if shuffle.block > 1 { 4096 } else { 0 };
         cfg.shuffle = shuffle;
         cfg.scale = scale;
         cfg.ratio = ratio;

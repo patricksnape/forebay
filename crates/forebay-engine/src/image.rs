@@ -183,7 +183,9 @@ pub struct ImageConfig {
     pub max_batches_out: usize,
     /// Scheduler concurrency to start from (adaptive above it).
     pub io_limit: usize,
-    /// Merge reads of one batch whose gap is at most this (with block shuffle: whole runs).
+    /// Merge reads of one batch whose gap is at most this: whole runs with block shuffle, whole
+    /// clips for frame clips (Lance pads blobs to 64-byte alignment, so neighbouring rows are
+    /// often a few bytes apart; with a gap of 0 a 32-frame clip was ~17 GETs instead of one).
     pub coalesce_gap: u64,
 }
 
@@ -213,7 +215,7 @@ impl ImageConfig {
             staging_bytes: 0,
             max_batches_out: 4,
             io_limit: 16,
-            coalesce_gap: 0,
+            coalesce_gap: 64 << 10,
         }
     }
 }
@@ -320,6 +322,8 @@ pub struct ImageStats {
     pub bytes: std::sync::atomic::AtomicU64,
     pub decode_ns: std::sync::atomic::AtomicU64,
     pub extra_bytes: std::sync::atomic::AtomicU64,
+    /// Items (frames, extras) dropped because the batch's staging was full (raise staging_mb).
+    pub staging_full: std::sync::atomic::AtomicU64,
 }
 
 /// One training batch on the GPU.
@@ -353,6 +357,15 @@ struct Batch {
     step: u64,
     staging: Arc<PinnedRegion>,
     used: AtomicUsize,
+    /// Bytes promised to the tables staged at upload time (crop descriptors, nvCOMP tables and
+    /// statuses, Rgb8 image descriptors): data reservations stop short of them (see `reserve`).
+    tail: AtomicUsize,
+    /// Items that did not fit (counted into ImageStats::staging_full at upload).
+    full: AtomicUsize,
+    /// Start of the tables staged at the region's end (see `stage_bytes`).
+    top: AtomicUsize,
+    /// End of the highest successful data reservation (`used` also counts failed ones).
+    data_end: AtomicUsize,
     descs: Mutex<Vec<CropDesc>>,
     left: AtomicUsize,
     fails: AtomicUsize,
@@ -410,15 +423,47 @@ const REGION_PAD: usize = 256;
 /// Alignment of chunks copied into staging for nvCOMP (its input alignment is at most this).
 const CHUNK_ALIGN: usize = 16;
 
-/// Copy small host data (tables, descriptors) into the batch's staging, `align`-aligned, so it
-/// travels with the batch's single upload (no pageable copy, which would sync the stream).
-fn stage_bytes(b: &Batch, bytes: &[u8], align: usize) -> Option<usize> {
-    let start = b.used.fetch_add(bytes.len() + align, Relaxed);
-    if start + bytes.len() + align > b.staging.len() {
+/// Slack kept below the promised tail: concurrent reservers may each check before another's tail
+/// promise lands (bounded by a few blobs' tables).
+const TAIL_SLACK: usize = 64 << 10;
+
+/// Tail bytes a batch's fixed tables need: its crop descriptors (+ alignment).
+fn desc_tail(slots: usize) -> usize {
+    slots * std::mem::size_of::<CropDesc>() + 16 + TAIL_SLACK
+}
+
+/// Tail bytes per FBZC blob for its GPU tables: nvCOMP words (5 u64 per chunk), a status (u32)
+/// per chunk, an Rgb8 image descriptor, alignment.
+fn blob_tail(chunks: usize) -> usize {
+    chunks * (5 * 8 + 4) + std::mem::size_of::<forebay_cuda::kernels::Rgb8Image>() + 3 * 16
+}
+
+/// Reserve `bytes` of decoded / staged data in the batch's staging (offset), leaving the promised
+/// tail free; None (counted) when it does not fit.
+fn reserve(b: &Batch, bytes: usize) -> Option<usize> {
+    let off = b.used.fetch_add(bytes, Relaxed);
+    if off + bytes + b.tail.load(Relaxed) > b.staging.len() {
+        b.full.fetch_add(1, Relaxed);
         return None;
     }
-    let at = start.div_ceil(align) * align;
-    // SAFETY: [start, start + len + align) was reserved for this data alone, inside the region.
+    b.data_end.fetch_max(off + bytes, Relaxed);
+    Some(off)
+}
+
+/// Copy small host data (tables, descriptors) into the batch's staging, `align`-aligned, so it
+/// travels with the batch's single upload (no pageable copy, which would sync the stream). Called
+/// once decodes are done, into the tail promised for it.
+fn stage_bytes(b: &Batch, bytes: &[u8], align: usize) -> Option<usize> {
+    // Tables fill the staging from its end downwards (data grows from 0; a failed data reservation
+    // still advances `used`, so appending after it would fail).
+    let top = b.top.load(Relaxed);
+    let at = top.checked_sub(bytes.len())? / align * align;
+    if at < b.data_end.load(Relaxed) {
+        return None;
+    }
+    b.top.store(at, Relaxed);
+    // SAFETY: [at, at + len) lies below every earlier table and above all data reservations, inside
+    // the region; tables are staged by the lane thread alone, after the batch's decodes.
     unsafe {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), b.staging.as_ptr().add(at), bytes.len())
     };
@@ -438,10 +483,12 @@ fn stage_blob(b: &Batch, blob: &[u8]) -> Option<Staged> {
         .iter()
         .map(|r| r.len().div_ceil(CHUNK_ALIGN) * CHUNK_ALIGN)
         .sum();
-    let start = b.used.fetch_add(need + CHUNK_ALIGN, Relaxed);
-    if start + need + CHUNK_ALIGN > b.staging.len() {
+    let tail = blob_tail(header.frames.len());
+    b.tail.fetch_add(tail, Relaxed);
+    let Some(start) = reserve(b, need + CHUNK_ALIGN) else {
+        b.tail.fetch_sub(tail, Relaxed);
         return None;
-    }
+    };
     let mut at = start.div_ceil(CHUNK_ALIGN) * CHUNK_ALIGN;
     let mut chunks = Vec::with_capacity(header.frames.len());
     for r in &header.frames {
@@ -586,10 +633,7 @@ fn decode_one(
         ),
     };
     let plan = CropPlan::for_output(hd, crop, (aug.out.1, aug.out.0), aug.dct);
-    let off = b.used.fetch_add(plan.bytes(), Relaxed);
-    if off + plan.bytes() > b.staging.len() {
-        return None;
-    }
+    let off = reserve(b, plan.bytes())?;
     // SAFETY: [off, off + bytes) was reserved for this item alone by the fetch_add above and lies
     // inside the staging region, which the batch keeps alive.
     let out = unsafe { std::slice::from_raw_parts_mut(b.staging.as_ptr().add(off), plan.bytes()) };
@@ -636,16 +680,7 @@ fn decode_png(
     }
     let (w, h) = forebay_image::lossless_size(png, aug.format).ok()?;
     let bytes = (w * h * 3) as usize;
-    let off = b.used.fetch_add(bytes, Relaxed);
-    if off + bytes > b.staging.len() {
-        if std::env::var_os("FOREBAY_DEBUG").is_some() {
-            eprintln!(
-                "forebay image: staging full ({} bytes): raise staging_mb",
-                b.staging.len()
-            );
-        }
-        return None;
-    }
+    let off = reserve(b, bytes)?;
     // SAFETY: [off, off + bytes) was reserved for this image alone and lies inside the staging region.
     let out = unsafe { std::slice::from_raw_parts_mut(b.staging.as_ptr().add(off), bytes) };
     SCRATCH
@@ -790,16 +825,15 @@ fn decode_worker(
             let _s = crate::trace::span(c"image.extra.stage").arg("bytes", buf.len() as u64);
             b.gpu_extras.lock().unwrap()[*clip] =
                 stage_blob(b, buf).filter(|st| st.header.total == x.bytes);
-        } else if let (Some((clip, buf)), Some(x)) = (&job.extra, &extra) {
-            let off = b.used.fetch_add(x.bytes, Relaxed);
-            if off + x.bytes <= b.staging.len() {
-                // SAFETY: [off, off + bytes) reserved for this clip's extra alone, inside the region.
-                let out =
-                    unsafe { std::slice::from_raw_parts_mut(b.staging.as_ptr().add(off), x.bytes) };
-                let _s = crate::trace::span(c"image.extra").arg("bytes", buf.len() as u64);
-                if decode_extra(x.codec, buf, out).is_some() {
-                    b.extra_offs.lock().unwrap()[*clip] = Some(off);
-                }
+        } else if let (Some((clip, buf)), Some(x)) = (&job.extra, &extra)
+            && let Some(off) = reserve(b, x.bytes)
+        {
+            // SAFETY: [off, off + bytes) reserved for this clip's extra alone, inside the region.
+            let out =
+                unsafe { std::slice::from_raw_parts_mut(b.staging.as_ptr().add(off), x.bytes) };
+            let _s = crate::trace::span(c"image.extra").arg("bytes", buf.len() as u64);
+            if decode_extra(x.codec, buf, out).is_some() {
+                b.extra_offs.lock().unwrap()[*clip] = Some(off);
             }
         }
         if aug.cpu_resize {
@@ -1067,7 +1101,14 @@ impl ImageLane {
             cfg.staging_bytes
         } else {
             let side = 2 * cfg.size.0.max(cfg.size.1) as usize + 64;
-            (slots * side * side * 3 / 2).max(16 << 20)
+            // Random crops average about half the bound; a clip's frames share one box, so its
+            // crops are large together: size clips for the bound (0.05% of W7 frames overflowed).
+            let per = if cfg.clips.is_some() {
+                side * side * 3
+            } else {
+                side * side * 3 / 2
+            };
+            (slots * per).max(16 << 20)
         };
         let (free_tx, free_rx) = sync_channel::<Arc<PinnedRegion>>(3);
         for _ in 0..3 {
@@ -1229,6 +1270,7 @@ impl ImageLane {
                         return;
                     };
                     let k = rows.len();
+                    let staging_len = staging.len();
                     let b = Arc::new(Batch {
                         crops: crops.clone(),
                         extra_offs: Mutex::new(vec![None; k / t as usize]),
@@ -1239,6 +1281,10 @@ impl ImageLane {
                         end_position: (s + 1) * batch as u64,
                         staging,
                         used: AtomicUsize::new(3),
+                        tail: AtomicUsize::new(desc_tail(k)),
+                        full: AtomicUsize::new(0),
+                        top: AtomicUsize::new(staging_len),
+                        data_end: AtomicUsize::new(3),
                         descs: Mutex::new(vec![zero_desc(); k]),
                         left: AtomicUsize::new(k),
                         fails: AtomicUsize::new(0),
@@ -1346,6 +1392,7 @@ impl ImageLane {
                         .unzip();
                     // Items read past this batch's end are counted with the next batch.
                     let skipped_here = std::mem::take(&mut skipped);
+                    let staging_len = staging.len();
                     let b = Arc::new(Batch {
                         crops: vec![[f32::NAN; 4]; batch],
                         extra_offs: Mutex::new(Vec::new()),
@@ -1356,6 +1403,10 @@ impl ImageLane {
                         end_position,
                         staging,
                         used: AtomicUsize::new(3), // [0, 3): the zero pixel for failed items
+                        tail: AtomicUsize::new(desc_tail(batch)),
+                        full: AtomicUsize::new(0),
+                        top: AtomicUsize::new(staging_len),
+                        data_end: AtomicUsize::new(3),
                         descs: Mutex::new(vec![zero_desc(); batch]),
                         left: AtomicUsize::new(batch),
                         fails: AtomicUsize::new(0),
@@ -1437,6 +1488,7 @@ impl ImageLane {
             ("bytes", s.bytes.load(Relaxed)),
             ("extra_bytes", s.extra_bytes.load(Relaxed)),
             ("decode_ns", s.decode_ns.load(Relaxed)),
+            ("staging_full", s.staging_full.load(Relaxed)),
         ]
     }
 
@@ -1707,6 +1759,9 @@ impl ImageLane {
         }
         // FBZC blobs staged compressed: plan their GPU decompression (sets the frames' crop offsets
         // and stages the nvCOMP tables) before the batch's single upload.
+        self.stats
+            .staging_full
+            .fetch_add(b.full.load(Relaxed) as u64, Relaxed);
         let gpu_out = self.plan_gpu(&b)?;
         let mut descs = b.descs.lock().unwrap().clone();
         // Failed items (read or decode): reuse another item's decoded crop (next good slot).
@@ -1724,13 +1779,22 @@ impl ImageLane {
         // The crop descriptors travel in the staging too: a pageable copy would sync the stream.
         let descs_off = stage_bytes(&b, as_bytes(&descs), 16)
             .ok_or_else(|| Error::Other("staging full for descriptors: raise staging_mb".into()))?;
-        let used = b.used.load(Relaxed).min(b.staging.len());
-        // SAFETY: `used` bytes of the staging region are initialised (decoded crops, staged chunks,
-        // tables, descriptors, the zero pixel) and the region stays alive (Arc in `inflight`) until
-        // the upload's event completes.
-        let host = unsafe { std::slice::from_raw_parts(b.staging.as_ptr(), used) };
+        let (len, top) = (b.staging.len(), b.top.load(Relaxed));
+        let used = b.data_end.load(Relaxed).min(top);
+        // SAFETY: [0, used) holds the data (decoded crops, staged chunks, the zero pixel) and
+        // [top, len) the tables; the region
+        // stays alive (Arc in `inflight`) until the upload's event completes. Both copies are
+        // pinned, so neither syncs the stream.
+        let data = unsafe { std::slice::from_raw_parts(b.staging.as_ptr(), used) };
         self.stream
-            .memcpy_htod(host, &mut self.dstage.slice_mut(0..used))?;
+            .memcpy_htod(data, &mut self.dstage.slice_mut(0..used))?;
+        if top < len {
+            // SAFETY: [top, len) holds the staged tables, inside the live region (as above).
+            let tables =
+                unsafe { std::slice::from_raw_parts(b.staging.as_ptr().add(top), len - top) };
+            self.stream
+                .memcpy_htod(tables, &mut self.dstage.slice_mut(top..len))?;
+        }
         self.run_gpu(&b, &gpu_out)?;
         let descs_ptr = self.dstage.device_ptr(&self.stream).0 + descs_off as u64;
         let lc = LaunchConfig {
