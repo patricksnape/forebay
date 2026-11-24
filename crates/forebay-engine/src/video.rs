@@ -94,7 +94,8 @@ pub struct VideoConfig {
     pub source: SourceKind,
     /// What an epoch is made of: one unit per video, fixed segments, or an explicit table.
     pub units: VideoUnits,
-    /// Per-video weights (expected repeats per epoch; fractional allowed).
+    /// Expected repeats per epoch (fractional allowed): per video, or per unit for a unit table
+    /// (one value per table entry; a table may still take one value per video).
     pub weights: Option<Vec<f64>>,
     /// Where clips start: anywhere (decode from the preceding keyframe) or on a keyframe.
     pub align: Align,
@@ -245,6 +246,8 @@ pub struct VideoBatch {
     pub frames: DeviceTensor,
     pub labels: Vec<i64>,
     pub rows: Vec<u64>,
+    /// Plan unit of each clip (index into the unit table / segments; the row for one unit per video).
+    pub units: Vec<u64>,
     pub positions: Vec<u64>,
     /// Clip start times (seconds; NaN for failed items).
     pub starts: Vec<f64>,
@@ -735,6 +738,7 @@ struct Batch {
     fails: AtomicUsize,
     labels: Mutex<Vec<i64>>,
     rows: Mutex<Vec<u64>>,
+    units: Mutex<Vec<u64>>,
     positions: Mutex<Vec<u64>>,
     starts: Mutex<Vec<f64>>,
     failed: Mutex<Vec<bool>>,
@@ -1800,14 +1804,24 @@ fn video_plan(
     let repeats = match &cfg.weights {
         None => Repeats::once(nu),
         Some(w) => {
-            if w.len() as u64 != n {
+            let table = matches!(cfg.units, VideoUnits::Table { .. });
+            if table && w.len() as u64 == nu {
+                Repeats::weighted(w)
+            } else if w.len() as u64 == n {
+                let per_unit: Vec<f64> =
+                    (0..nu).map(|u| w[units.unit(u).sample as usize]).collect();
+                Repeats::weighted(&per_unit)
+            } else {
                 return Err(Error::Other(format!(
-                    "weights: {} values for {n} videos",
-                    w.len()
+                    "weights: {} values for {n} videos{}",
+                    w.len(),
+                    if table {
+                        format!(" / {nu} units")
+                    } else {
+                        String::new()
+                    }
                 )));
             }
-            let per_unit: Vec<f64> = (0..nu).map(|u| w[units.unit(u).sample as usize]).collect();
-            Repeats::weighted(&per_unit)
         }
     };
     let plan = Arc::new(Plan::new(
@@ -2439,6 +2453,7 @@ impl VideoLane {
                         fails: AtomicUsize::new(0),
                         labels: Mutex::new(vec![-1; b as usize]),
                         rows: Mutex::new(vec![0; b as usize]),
+                        units: Mutex::new(vec![0; b as usize]),
                         positions: Mutex::new(vec![0; b as usize]),
                         starts: Mutex::new(vec![f64::NAN; b as usize]),
                         failed: Mutex::new(vec![false; b as usize]),
@@ -2451,6 +2466,7 @@ impl VideoLane {
                 let row = it.span.sample;
                 batch.labels.lock().unwrap()[slot] = rows2[row as usize].label;
                 batch.rows.lock().unwrap()[slot] = row;
+                batch.units.lock().unwrap()[slot] = it.unit;
                 batch.positions.lock().unwrap()[slot] = it.position;
                 if short {
                     batch.short.fetch_add(1, Relaxed);
@@ -2680,6 +2696,7 @@ impl VideoLane {
             frames,
             labels: b.labels.lock().unwrap().clone(),
             rows: b.rows.lock().unwrap().clone(),
+            units: b.units.lock().unwrap().clone(),
             positions: b.positions.lock().unwrap().clone(),
             starts: b.starts.lock().unwrap().clone(),
             skipped: b.skipped.load(Relaxed),

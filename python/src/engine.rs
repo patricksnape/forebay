@@ -528,7 +528,7 @@ type NextClips = (
 );
 
 /// (decode failures, items skipped, (slot, source slot) replacements, end position, bucket, short,
-/// frame index [B * T], crop rects).
+/// frame index [B * T], crop rects, plan unit per clip).
 type ClipMeta = (
     usize,
     usize,
@@ -538,6 +538,7 @@ type ClipMeta = (
     usize,
     Vec<i64>,
     Vec<[f32; 4]>,
+    Vec<u64>,
 );
 /// Explicit unit table: (video, start, end) columns.
 type UnitTable = (Vec<u64>, Vec<f64>, Vec<f64>);
@@ -1214,6 +1215,7 @@ impl VideoLane {
                 b.short,
                 b.frame_index,
                 b.crops,
+                b.units,
             ),
         ))
     }

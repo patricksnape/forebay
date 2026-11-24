@@ -100,3 +100,45 @@ def test_importers_parse(tmp_path, monkeypatch):
     a.from_cvat_video(str(tmp_path / "v.xml"), file="v1.mp4", fps=10)
     it = got[-1][0]
     assert list(zip(it["label"], it["start"], it["end"])) == [("smile", 1.0, 1.2), ("smile", 2.0, 2.1), ("blur", 0.5, 0.6)]
+
+
+def video_attrs():
+    """3 videos (10 s, 3 s, 7.5 s) with a category; 4 intervals with an action and a score."""
+    it = {"row": np.array([0, 0, 2, 1]), "start": np.array([1.0, 5.0, 0.0, 0.5]),
+          "end": np.array([4.0, 9.5, 7.5, 1.5]), "action": np.array([0, 1, 1, 0], np.int32),
+          "score": np.array([0.9, 0.2, 0.5, 0.7]), "kinds": {"action": "category", "score": "numeric"},
+          "names": {"action": ["run", "jump"]}}
+    return Attributes({"duration_s": np.array([10.0, 3.0, 7.5]), "src": np.array([0, 1, 0], np.int32)},
+                      {"duration_s": "numeric", "src": "category"}, {"src": ["a", "b"]}, {"ev": it}, 3)
+
+
+def test_unit_attributes():
+    from forebay.spec import Intervals, Windows, unit_attributes
+
+    a = video_attrs()
+    u = unit_attributes(a, Intervals("ev"))
+    assert u.rows == 4 and u.row.tolist() == [0, 0, 2, 1]
+    assert u["src"].tolist() == [0, 0, 0, 1] and u["action"].tolist() == [0, 1, 1, 0]
+    assert np.allclose(u["seconds"], [3.0, 4.5, 7.5, 1.0]) and u["row"].tolist() == [0, 0, 2, 1]
+    assert where_mask("action == 'jump' and src == 'a'", u).tolist() == [False, True, True, False]
+    w = compile_weights(u, None, Balance("action"))
+    assert np.isclose(w[u["action"] == 0].sum(), w[u["action"] == 1].sum())
+    assert rule_groups(u, PerBatch("row", k=2)).tolist() == [0, 0, 2, 1]
+
+    # Windows within intervals: 2 s every 1 s; a short interval is one unit; tails (>= 1 s) end at the span's end.
+    u = unit_attributes(a, Windows(2.0, stride=1.0, within="ev"))
+    spans = list(zip(u.row.tolist(), u.start.tolist(), u.end.tolist()))
+    assert spans[:2] == [(0, 1.0, 3.0), (0, 2.0, 4.0)]
+    # [1, 4]: 1-3, 2-4; [5, 9.5]: 5-7, 6-8, 7-9; [0, 7.5]: 0-2 .. 5-7 (0.5 s tails < 1 s: none); [0.5, 1.5]: one.
+    assert spans[2:5] == [(0, 5.0, 7.0), (0, 6.0, 8.0), (0, 7.0, 9.0)] and spans[10] == (2, 5.0, 7.0)
+    assert spans[-1] == (1, 0.5, 1.5) and len(spans) == 12
+    assert u["action"].tolist() == [0, 0] + [1] * 9 + [0]
+    u = unit_attributes(a, Windows(2.0, stride=1.0, within="ev", min_tail=0.5))
+    assert (0, 7.5, 9.5) in list(zip(u.row.tolist(), u.start.tolist(), u.end.tolist())) and u.rows == 14
+
+    # Whole videos follow the Segments rule (len 4, back to back, min tail 2).
+    u = unit_attributes(a, Windows(4.0))
+    assert list(zip(u.row.tolist(), u.start.tolist(), u.end.tolist())) == [
+        (0, 0.0, 4.0), (0, 4.0, 8.0), (0, 6.0, 10.0), (1, 0.0, 3.0), (2, 0.0, 4.0), (2, 3.5, 7.5)]
+    with pytest.raises(ValueError):
+        unit_attributes(a, Intervals("nope"))

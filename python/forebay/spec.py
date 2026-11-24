@@ -358,3 +358,131 @@ def rule_groups(attrs, rule: Rule) -> np.ndarray:
     g = np.asarray(g, np.int64)
     # Missing values form their own group.
     return np.where(g < 0, g.max() + 1 if len(g) else 0, g).astype(np.uint32)
+
+
+# ---------------------------------------------------------------------------------------------
+# units: what one sample is (video): an annotated interval, or fixed windows over videos or intervals
+
+
+@dataclass(frozen=True)
+class Intervals:
+    """One unit per interval of annotation set `set` (scenes, actions, captions...: see
+    Annotator.table(start=, end=)). A unit has its video's attributes plus the interval's own
+    columns, so where / weights / rules / fields can use both."""
+
+    set: str
+
+
+@dataclass(frozen=True)
+class Windows:
+    """Units of `seconds` every `stride` seconds (default: back to back) over each interval of
+    annotation set `within` (default: each whole video, from its `duration_s`). A remainder of at
+    least `min_tail` seconds (default seconds / 2) gets a last window ending at the span's end; a
+    span shorter than `seconds` is one unit. Units carry their span's attributes (as Intervals)."""
+
+    seconds: float
+    stride: float | None = None
+    within: str | None = None
+    min_tail: float | None = None
+
+
+@dataclass
+class UnitAttributes:
+    """Per-unit attributes (numpy arrays in unit order) with the unit table they describe:
+    row (video), start, end (seconds). Same interface as annotations.Attributes."""
+
+    values: dict
+    kinds: dict
+    names: dict
+    row: np.ndarray
+    start: np.ndarray
+    end: np.ndarray
+    intervals: dict = field(default_factory=dict)
+
+    @property
+    def rows(self) -> int:  # the planner's items are units
+        return len(self.row)
+
+    def __getitem__(self, k):
+        return self.values[k]
+
+    def __contains__(self, k):
+        return k in self.values
+
+    def keys(self):
+        return self.values.keys()
+
+    def label(self, attr: str, code: int):
+        return self.names[attr][code]
+
+
+def _windows(a: np.ndarray, b: np.ndarray, seconds: float, stride: float, min_tail: float):
+    """(span index, start, end) of the windows over spans [a, b) (forebay_plan Segments rule)."""
+    idx, st, en = [], [], []
+    for i, (s, e) in enumerate(zip(a.tolist(), b.tolist())):
+        d = e - s
+        if d <= seconds:
+            idx.append(i), st.append(s), en.append(e)
+            continue
+        full = int(np.floor((d - seconds) / stride)) + 1
+        for j in range(full):
+            idx.append(i), st.append(s + j * stride), en.append(s + j * stride + seconds)
+        covered = (full - 1) * stride + seconds
+        if d - covered >= min_tail and d > covered:
+            idx.append(i), st.append(e - seconds), en.append(e)
+    return np.asarray(idx, np.int64), np.asarray(st, float), np.asarray(en, float)
+
+
+def unit_attributes(attrs, units) -> UnitAttributes:
+    """The unit table of `units` (Intervals or Windows) over a dataset's attributes, each unit
+    with its row's attributes, its interval's columns (Intervals / Windows(within=)), `seconds`
+    (its length) and `row` (its video, a category)."""
+
+    def interval_set(name):
+        if name not in attrs.intervals:
+            raise ValueError(f"no interval annotation set {name!r} (have {sorted(attrs.intervals)})")
+        return attrs.intervals[name]
+
+    if isinstance(units, Intervals):
+        it = interval_set(units.set)
+        span = np.arange(len(it["row"]))
+        row, start, end = np.asarray(it["row"], np.int64), np.asarray(it["start"], float), np.asarray(it["end"], float)
+    elif isinstance(units, Windows):
+        if units.seconds <= 0 or (units.stride is not None and units.stride <= 0):
+            raise ValueError("Windows: seconds and stride must be > 0")
+        if units.within is not None:
+            it = interval_set(units.within)
+            srow, a, b = np.asarray(it["row"], np.int64), np.asarray(it["start"], float), np.asarray(it["end"], float)
+        else:
+            it = None
+            if "duration_s" not in attrs:
+                raise ValueError("Windows over whole videos need a duration_s attribute (or use Segments)")
+            d = np.asarray(attrs["duration_s"], float)
+            if np.isnan(d).any():
+                raise ValueError("Windows: some videos have no duration_s (use Segments, which probes them)")
+            srow, a, b = np.arange(len(d)), np.zeros(len(d)), d
+        stride = units.stride or units.seconds
+        tail = units.seconds / 2 if units.min_tail is None else units.min_tail
+        span, start, end = _windows(a, b, float(units.seconds), float(stride), float(tail))
+        row = srow[span]
+    else:
+        raise TypeError(f"units: Intervals or Windows, not {type(units).__name__}")
+    keep = end > start
+    if not keep.all():
+        span, row, start, end = span[keep], row[keep], start[keep], end[keep]
+    if not len(row):
+        raise ValueError(f"{units} gives no units")
+    vals = {k: attrs[k][row] for k in attrs.keys()}
+    kinds, names = dict(attrs.kinds), dict(attrs.names)
+    if it is not None:
+        for c, k in it["kinds"].items():
+            if c in vals:
+                raise ValueError(f"interval column {c!r} is also a row attribute; rename one")
+            vals[c], kinds[c] = np.asarray(it[c])[span], k
+            if c in it["names"]:
+                names[c] = it["names"][c]
+    if "seconds" not in vals:
+        vals["seconds"], kinds["seconds"] = end - start, "numeric"
+    if "row" not in vals:  # the unit's video, e.g. Distinct("row"): one unit per video in a batch
+        vals["row"], kinds["row"] = row.astype(np.int32), "category"
+    return UnitAttributes(vals, kinds, names, row, start, end)

@@ -20,11 +20,13 @@ from dataclasses import dataclass, field, replace
 from forebay import _forebay
 from forebay._forebay import __version__
 from forebay.annotations import Category, Numeric, Tags, annotate, attributes, list_annotations
-from forebay.spec import Balance, Distinct, Homogeneous, Mixture, PerBatch, RepeatFactor, Rule, Weight
+from forebay.spec import (Balance, Distinct, Homogeneous, Intervals, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight,
+                          Windows)
 
 __all__ = ["__version__", "trace", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
-           "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "build_pack",
+           "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
+           "Windows", "build_pack",
            "data_parallel"]
 
 
@@ -41,8 +43,8 @@ def data_parallel(mesh, data: list[str]) -> tuple[int, int]:
 
 
 def _resolve_fields(pipe):
-    """{name: (numpy per-row values, kind)} of the pipeline's requested fields."""
-    attrs = pipe.attributes()
+    """{name: (numpy per-row (per-unit: Intervals / Windows) values, kind)} of the pipeline's fields."""
+    attrs = pipe.unit_attributes() or pipe.attributes()
     out = {}
     for n in pipe._fields:
         if n not in attrs:
@@ -183,8 +185,11 @@ class Plan:
     #: (data-parallel size, this rank). `batch` is the global batch; each rank reads a contiguous
     #: batch // size slice of every step (the sequence of global batches does not depend on size).
     rank: tuple[int, int] = (1, 0)
-    #: What an epoch is made of (video): one unit per video (None), Segments(len) or a UnitTable.
-    units: Segments | UnitTable | None = None
+    #: What an epoch is made of (video): one unit per video (None), Segments(len), a UnitTable, or
+    #: units from annotations: Intervals(set) or Windows(seconds, stride, within=set). With the
+    #: latter, where / weights / rule / fields are over units (a unit has its video's attributes
+    #: plus its interval's columns and `seconds`).
+    units: "Segments | UnitTable | Intervals | Windows | None" = None
     #: Expected repeats per epoch of each video (fractional allowed: 0.5 = every other epoch on
     #: average, 3 = three clips per epoch); every unit of a video gets the video's weight. Images
     #: (with `window`): expected uses per row.
@@ -421,6 +426,18 @@ class Pipeline:
 
         return attributes(self.plan.source)
 
+    def unit_attributes(self):
+        """Per-unit attributes and unit table (row, start, end) when the plan's units come from
+        annotations (Intervals / Windows), else None. See forebay.spec.unit_attributes."""
+        from forebay.spec import unit_attributes
+
+        u = self.plan.units
+        if not isinstance(u, (Intervals, Windows)):
+            return None
+        if "_units" not in self._state:
+            self._state["_units"] = unit_attributes(self.attributes(), u)
+        return self._state["_units"]
+
     def _spec(self):
         """(weights list or None, rule spec, rule policy, groups list or None) from the plan."""
         import numpy as np
@@ -432,12 +449,20 @@ class Pipeline:
         if not uses_attrs:
             w = None if p.weights is None else [float(x) for x in p.weights]
             return w, p.rule, p.rule_policy, None
-        attrs = self.attributes()
+        units = self.unit_attributes()
+        attrs = units or self.attributes()
         w = compile_weights(attrs, p.where, p.weights if isinstance(p.weights, Term) else None, p.epoch_size)
         if p.weights is not None and not isinstance(p.weights, Term):
-            w = w * np.asarray(p.weights, float)
-        if isinstance(p.rule, Rule):
-            return w.tolist(), p.rule.spec(), p.rule.policy, rule_groups(attrs, p.rule).tolist()
+            pw = np.asarray(p.weights, float)
+            w = w * (pw[units.row] if units is not None and len(pw) != attrs.rows else pw)
+        groups = rule_groups(attrs, p.rule) if isinstance(p.rule, Rule) else None
+        if isinstance(p.units, UnitTable):
+            # Row-level spec over a unit table: one value per unit (the lane takes table weights per unit).
+            vid = np.asarray(p.units.video, np.int64)
+            w = w[vid]
+            groups = None if groups is None else groups[vid]
+        if groups is not None:
+            return w.tolist(), p.rule.spec(), p.rule.policy, groups.tolist()
         return w.tolist(), p.rule, p.rule_policy, None
 
     def map(self, fn, overlap: bool = True) -> Pipeline:
@@ -672,9 +697,11 @@ class Pipeline:
         lane = _forebay.VideoLane(*args, **kw)
         lanes.append(lane)
         dev = torch.device("cuda", self._device)
+        fields = _resolve_fields(self) if self._fields else None
+        per_unit = self.unit_attributes() is not None
         while True:
             step, frames, audio, labels, rows, positions, starts, meta = lane.next()
-            failures, skipped, replaced, end_position, bucket, short, frame_index, crops = meta
+            failures, skipped, replaced, end_position, bucket, short, frame_index, crops, units = meta
             batch = {
                 "video": torch.from_dlpack(frames),
                 **({"audio": torch.from_dlpack(audio)} if audio is not None else {}),
@@ -689,7 +716,10 @@ class Pipeline:
                 "short": short,
                 "frame": torch.tensor(frame_index, dtype=torch.int64).view(len(rows), -1),
                 "crop": torch.tensor(crops, dtype=torch.float32),
+                "unit": units,
             }
+            if fields:
+                batch.update(_field_tensors(fields, units if per_unit else rows, dev))
             self._state["step"] = step + 1
             self._state["position"] = end_position
             yield step, batch
@@ -732,13 +762,12 @@ class Pipeline:
             audio_channels=vd.audio_channels, audio_seconds=vd.audio_seconds,
             start_position=self._state.get("position"), source=p.source.kind, align=vd.align, short=vd.short,
             segments=p.units._args() if isinstance(p.units, Segments) else None,
-            table=(list(p.units.video), list(p.units.start), list(p.units.end))
-            if isinstance(p.units, UnitTable) else None,
-            weights=None if p.weights is None else [float(w) for w in p.weights],
+            table=self._unit_table(),
+            weights=None if p.weights is None or isinstance(p.weights, Term) else [float(w) for w in p.weights],
             buckets=None if vd.buckets is None else list(vd.buckets),
             sample_buckets=None if vd.sample_buckets is None else list(vd.sample_buckets),
             cpu_decoders=vd.cpu_threads,
-            crops=(list(map(tuple, p.units.box)) if vd.crop == "units" else
+            crops=(self._unit_boxes() if vd.crop == "units" else
                    None if vd.crop is None else [tuple(map(float, b)) for b in vd.crop]),
             crops_per_unit=vd.crop == "units", crop_jitter=vd.crop_jitter)
         spec = self._spec_kw()
@@ -746,6 +775,22 @@ class Pipeline:
             spec["weights"] = [float(x) for x in spec["weights"]]
         kw.update(spec)
         return (p.source.uri, p.local_batch, vd.frames), kw
+
+    def _unit_table(self):
+        """(video rows, starts, ends) of an explicit or annotation unit table, else None."""
+        u = self.plan.units
+        if isinstance(u, UnitTable):
+            return list(u.video), list(u.start), list(u.end)
+        ua = self.unit_attributes()
+        if ua is None:
+            return None
+        return ua.row.tolist(), ua.start.tolist(), ua.end.tolist()
+
+    def _unit_boxes(self):
+        u = self.plan.units
+        if not isinstance(u, UnitTable) or u.box is None:
+            raise ValueError('crop="units" needs a UnitTable with box=')
+        return list(map(tuple, u.box))
 
     def _image_args(self, gpu: bool = True):
         """ImageLane / ImagePlanner arguments of this pipeline."""
@@ -790,8 +835,9 @@ class Pipeline:
 
         view = self._plan_view(steps, start, shuffle, resolve, media_sample)
         if columns:
-            attrs = self.attributes()
-            rows = view.samples["row"]
+            units = self.unit_attributes()
+            attrs = units or self.attributes()
+            rows = view.samples["unit"] if units is not None else view.samples["row"]
             names = {}
             for c in columns:
                 if c not in attrs:
