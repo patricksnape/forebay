@@ -1461,6 +1461,237 @@ impl TensorPlanner {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Patch lane (3D volumes).
+
+/// `kw[name]` or `default`.
+fn kwarg<'py, T: FromPyObjectOwned<'py>>(
+    kw: Option<&Bound<'py, pyo3::types::PyDict>>,
+    name: &str,
+    default: T,
+) -> PyResult<T> {
+    match kw.map(|d| d.get_item(name)).transpose()?.flatten() {
+        Some(v) if !v.is_none() => v.extract::<T>().map_err(Into::into),
+        _ => Ok(default),
+    }
+}
+
+/// PatchLane / PatchPlanner configuration from (uri, batch, size, **kw).
+fn patch_cfg(
+    uri: &str,
+    batch: usize,
+    size: (u32, u32, u32),
+    kw: Option<&Bound<'_, pyo3::types::PyDict>>,
+) -> PyResult<forebay_engine::patch::PatchConfig> {
+    let mut c = forebay_engine::patch::PatchConfig::new(uri, batch, [size.0, size.1, size.2]);
+    c.samples = kwarg(kw, "samples", 1u32)?;
+    c.pos = kwarg(kw, "pos", 1.0)?;
+    c.neg = kwarg(kw, "neg", 1.0)?;
+    c.ratios = kwarg(kw, "ratios", None::<Vec<f64>>)?;
+    c.pad_value = kwarg(kw, "pad_value", 0.0)?;
+    c.seed = kwarg(kw, "seed", 0u64)?;
+    c.start_step = kwarg(kw, "start_step", 0u64)?;
+    c.rank = Rank {
+        size: kwarg(kw, "dp_size", 1u64)?.max(1),
+        rank: kwarg(kw, "dp_rank", 0u64)?,
+    };
+    c.shuffle = parse_shuffle(&kwarg(kw, "shuffle", "global".to_string())?, batch)?;
+    c.threads = kwarg(kw, "threads", 6usize)?;
+    c.lookahead = kwarg(kw, "lookahead", 4usize)?;
+    c.device = kwarg(kw, "device", 0usize)?;
+    c.max_batches_out = kwarg(kw, "max_batches_out", 4usize)?;
+    c.io_limit = kwarg(kw, "io_limit", 32usize)?;
+    c.arena_bytes = kwarg(kw, "arena_mb", 512usize)? << 20;
+    c.endpoint = kwarg(kw, "endpoint", None::<String>)?;
+    c.region = kwarg(kw, "region", "us-east-1".to_string())?;
+    c.manifest = kwarg(kw, "manifest", None::<String>)?.map(Into::into);
+    c.weights = kwarg(kw, "weights", None::<Vec<f64>>)?;
+    c.plan_window = window_spec(
+        kwarg(kw, "window_reuse", 0u32)?,
+        kwarg(kw, "window_pool_mb", 256u64)?,
+        kwarg(kw, "window_block_mb", 16u64)?,
+        &kwarg(kw, "rule", "none".to_string())?,
+        &kwarg(kw, "rule_policy", "carry".to_string())?,
+        kwarg(kw, "groups", None::<Vec<u32>>)?,
+    )?;
+    Ok(c)
+}
+
+/// (dtype, channels, (D, H, W), chunk, voxels per label value 1..K) of one volume.
+type VolumeInfo = (String, u32, (u32, u32, u32), (u32, u32, u32), Vec<u64>);
+
+/// What a patch lane will read, without reading volumes or a GPU (same arguments as PatchLane).
+#[pyclass(module = "forebay._forebay")]
+pub struct PatchPlanner {
+    planner: forebay_engine::patch::PatchPlanner,
+    #[pyo3(get)]
+    len: u64,
+    #[pyo3(get)]
+    epoch_patches: u64,
+}
+
+#[pymethods]
+impl PatchPlanner {
+    #[new]
+    #[pyo3(signature = (uri, batch, size, **kw))]
+    fn new(
+        py: Python<'_>,
+        uri: &str,
+        batch: usize,
+        size: (u32, u32, u32),
+        kw: Option<&Bound<'_, pyo3::types::PyDict>>,
+    ) -> PyResult<Self> {
+        let cfg = patch_cfg(uri, batch, size, kw)?;
+        let planner = py
+            .detach(|| forebay_engine::patch::PatchPlanner::new(cfg))
+            .map_err(err)?;
+        Ok(PatchPlanner {
+            len: planner.len(),
+            epoch_patches: planner.epoch_patches(),
+            planner,
+        })
+    }
+
+    /// (dtype, channels, (D, H, W), chunk, voxels per label value 1..K) of volume `row`.
+    fn volume(&self, row: usize) -> PyResult<VolumeInfo> {
+        let v = self
+            .planner
+            .volume(row)
+            .ok_or_else(|| PyValueError::new_err("no such volume"))?;
+        Ok((
+            match v.dtype {
+                DType::U8 => "uint8",
+                DType::I16 => "int16",
+                DType::U16 => "uint16",
+                DType::I32 => "int32",
+                DType::F16 => "float16",
+                DType::F32 => "float32",
+                DType::I64 => "int64",
+                DType::BF16 => "bfloat16",
+            }
+            .to_string(),
+            v.channels,
+            (v.dims[0], v.dims[1], v.dims[2]),
+            (v.chunk[0], v.chunk[1], v.chunk[2]),
+            v.classes.iter().map(|c| c.len() as u64).collect(),
+        ))
+    }
+
+    /// (samples, steps) of steps [start, start + steps) as dicts of column lists.
+    #[pyo3(signature = (steps, start=0))]
+    fn tables<'py>(
+        &self,
+        py: Python<'py>,
+        steps: u64,
+        start: u64,
+    ) -> PyResult<(
+        Bound<'py, pyo3::types::PyDict>,
+        Bound<'py, pyo3::types::PyDict>,
+    )> {
+        let (st, tt) = py.detach(|| self.planner.tables(start, steps));
+        let a = pyo3::types::PyDict::new(py);
+        a.set_item("step", st.step)?;
+        a.set_item("slot", st.slot)?;
+        a.set_item("position", st.position)?;
+        a.set_item("epoch", st.epoch)?;
+        a.set_item("row", st.row)?;
+        a.set_item("copy", st.copy)?;
+        a.set_item("class", st.class)?;
+        a.set_item("centre", st.centre)?;
+        a.set_item("start", st.start)?;
+        a.set_item("chunks", st.chunks)?;
+        a.set_item("bytes", st.bytes)?;
+        let b = pyo3::types::PyDict::new(py);
+        b.set_item("step", tt.step)?;
+        b.set_item("samples", tt.samples)?;
+        b.set_item("bytes", tt.bytes)?;
+        b.set_item("gets", tt.gets)?;
+        b.set_item("fetched", tt.fetched)?;
+        Ok((a, b))
+    }
+}
+
+/// (step, image, label, rows, positions, classes, centres, starts, failures).
+type NextPatches = (
+    u64,
+    GpuTensor,
+    GpuTensor,
+    Vec<u64>,
+    Vec<u64>,
+    Vec<i32>,
+    Vec<[u32; 3]>,
+    Vec<[i64; 3]>,
+    usize,
+);
+
+/// Patch lane: 3D patches (image + label) from chunked volumes -> device batches.
+#[pyclass(module = "forebay._forebay")]
+pub struct PatchLane {
+    lane: Mutex<forebay_engine::patch::PatchLane>,
+    #[pyo3(get)]
+    len: u64,
+}
+
+#[pymethods]
+impl PatchLane {
+    #[new]
+    #[pyo3(signature = (uri, batch, size, **kw))]
+    fn new(
+        py: Python<'_>,
+        uri: &str,
+        batch: usize,
+        size: (u32, u32, u32),
+        kw: Option<&Bound<'_, pyo3::types::PyDict>>,
+    ) -> PyResult<Self> {
+        let cfg = patch_cfg(uri, batch, size, kw)?;
+        let lane = py
+            .detach(|| forebay_engine::patch::PatchLane::new(cfg))
+            .map_err(err)?;
+        Ok(PatchLane {
+            len: lane.len(),
+            lane: Mutex::new(lane),
+        })
+    }
+
+    fn io_stats(&self) -> String {
+        let l = self.lane.lock().unwrap();
+        let s = l.scheduler().stats().to_string();
+        match l.window_scheduler() {
+            Some(w) => format!("{s}; window reads: {}", w.stats()),
+            None => s,
+        }
+    }
+
+    fn step(&self) -> u64 {
+        self.lane.lock().unwrap().step()
+    }
+
+    fn next(&self, py: Python<'_>) -> PyResult<NextPatches> {
+        let b = py
+            .detach(|| self.lane.lock().unwrap().next_batch())
+            .map_err(err)?;
+        let wrap = |t: DeviceTensor| {
+            let (shape, device) = (t.shape.clone(), t.device);
+            GpuTensor {
+                inner: Mutex::new(Some(t)),
+                shape,
+                device,
+            }
+        };
+        Ok((
+            b.step,
+            wrap(b.image),
+            wrap(b.label),
+            b.rows,
+            b.positions,
+            b.classes,
+            b.centres,
+            b.starts,
+            b.failures,
+        ))
+    }
+}
+
 #[pyclass(module = "forebay._forebay")]
 pub struct TensorLane {
     lane: Mutex<TLane>,
@@ -2021,6 +2252,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<VideoLane>()?;
     m.add_class::<TensorLane>()?;
     m.add_class::<AudioLane>()?;
+    m.add_class::<PatchLane>()?;
+    m.add_class::<PatchPlanner>()?;
     m.add_function(wrap_pyfunction!(build_pack, m)?)?;
     Ok(())
 }

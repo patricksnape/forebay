@@ -22,6 +22,10 @@ pub enum DType {
     I64,
     F32,
     BF16,
+    I16,
+    U16,
+    I32,
+    F16,
 }
 
 impl DType {
@@ -31,6 +35,10 @@ impl DType {
             DType::I64 => (0, 64),
             DType::F32 => (2, 32),
             DType::BF16 => (4, 16),
+            DType::I16 => (0, 16),
+            DType::U16 => (1, 16),
+            DType::I32 => (0, 32),
+            DType::F16 => (2, 16),
         };
         DLDataType {
             code,
@@ -44,7 +52,8 @@ impl DType {
             DType::U8 => 1,
             DType::I64 => 8,
             DType::F32 => 4,
-            DType::BF16 => 2,
+            DType::BF16 | DType::I16 | DType::U16 | DType::F16 => 2,
+            DType::I32 => 4,
         }
     }
 }

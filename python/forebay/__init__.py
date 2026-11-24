@@ -303,6 +303,17 @@ class _Video:
 
 
 @dataclass(frozen=True)
+class _Patches:
+    size: tuple = (96, 96, 96)
+    samples: int = 4
+    pos: float = 1.0
+    neg: float = 1.0
+    ratios: tuple | None = None
+    pad_value: float = 0.0
+    intensity: tuple | None = None
+
+
+@dataclass(frozen=True)
 class Pipeline:
     """How batches are produced. Build with .image(...) and .to_torch(...), then iterate."""
 
@@ -311,6 +322,7 @@ class Pipeline:
     _video: _Video | None = None
     _audio: _Audio | None = None
     _tensors: tuple = ()
+    _patches: _Patches | None = None
     _manifest: str | None = None
     _device: int = 0
     _threads: int = 6
@@ -431,6 +443,61 @@ class Pipeline:
                                                 audio_seconds=seconds))
         return replace(self, _audio=_Audio(rate, 1 if mono else 2, max_seconds, seconds,
                                            None if buckets is None else tuple(float(b) for b in buckets), blob))
+
+    def patches(self, size=(96, 96, 96), samples: int = 4, pos: float = 1.0, neg: float = 1.0, ratios=None,
+                pad_value: float = 0.0, intensity=None) -> Pipeline:
+        """3D patches from a volume dataset (forebay.tools.ingest_volumes), MONAI RandCropByPosNegLabel
+        style: each volume gives `samples` patches per epoch (weights scale that); a patch is centred
+        on a foreground voxel (any label > 0) with odds pos : neg, else on a background voxel, and
+        shifted to lie inside the volume (volumes smaller than `size` are padded with `pad_value`,
+        stored units). `ratios` (index 0 = background, then label values 1..K) picks the centre's
+        class instead (RandCropByLabelClasses). Centres are drawn when planning: plan_view() lists
+        every patch (row, class, centre, start) before a byte is read.
+
+        batch["image"]: [B, C, D, H, W] in the stored dtype, or float32 scaled by `intensity` =
+        (a_min, a_max, b_min, b_max[, clip=True]) as MONAI ScaleIntensityRange; batch["label"]:
+        [B, 1, D, H, W] uint8; batch["row"], ["class"], ["centre"], ["start"] per patch. With
+        Plan(window=Window(reuse=samples)) a volume is read whole once and serves all its patches."""
+        sz = (size,) * 3 if isinstance(size, int) else tuple(int(x) for x in size)
+        if len(sz) != 3:
+            raise ValueError("size: (D, H, W) or an int")
+        if intensity is not None and len(intensity) not in (4, 5):
+            raise ValueError("intensity: (a_min, a_max, b_min, b_max[, clip])")
+        return replace(self, _patches=_Patches(sz, int(samples), float(pos), float(neg),
+                                               None if ratios is None else tuple(float(r) for r in ratios),
+                                               float(pad_value), None if intensity is None else tuple(intensity)))
+
+    def _patch_args(self):
+        """PatchLane / PatchPlanner arguments of this pipeline."""
+        pa, p = self._patches, self.plan
+        kw = dict(samples=pa.samples, pos=pa.pos, neg=pa.neg, ratios=None if pa.ratios is None else list(pa.ratios),
+                  pad_value=pa.pad_value, seed=p.seed, start_step=self._start_step, dp_size=p.rank[0],
+                  dp_rank=p.rank[1], shuffle=p.shuffle, threads=self._threads, lookahead=self._lookahead,
+                  device=self._device, max_batches_out=self._max_batches_out, io_limit=max(self._io_limit, 32),
+                  endpoint=p.source.endpoint, region=p.source.region)
+        kw.update(self._spec_kw())
+        return (p.source.uri, p.local_batch, pa.size), kw
+
+    def _iter_patches(self, lanes):
+        import torch
+
+        pa = self._patches
+        args, kw = self._patch_args()
+        lane = _forebay.PatchLane(*args, **kw)
+        lanes.append(lane)
+        while True:
+            step, image, label, rows, positions, classes, centres, starts, failures = lane.next()
+            img = torch.from_dlpack(image)
+            if pa.intensity is not None:
+                a0, a1, b0, b1 = (float(x) for x in pa.intensity[:4])
+                img = (img.float() - a0) * ((b1 - b0) / (a1 - a0)) + b0
+                if len(pa.intensity) < 5 or pa.intensity[4]:
+                    img = img.clamp_(min(b0, b1), max(b0, b1))
+            batch = {"image": img, "label": torch.from_dlpack(label), "row": rows, "position": positions,
+                     "class": torch.tensor(classes, dtype=torch.int64), "centre": torch.tensor(centres),
+                     "start": torch.tensor(starts), "failures": failures}
+            self._state["step"] = step + 1
+            yield step, batch
 
     def tensor(self, name: str, dtype: str = "bfloat16", shape=()) -> Pipeline:
         """A precomputed tensor column (Lance blob of raw bytes; see forebay.tools.ingest_tensors_lance):
@@ -686,6 +753,9 @@ class Pipeline:
         if self._tensors:
             yield from self._timed(self._mapped(self._iter_tensors(lanes)), lanes, n_of)
             return
+        if self._patches is not None:
+            yield from self._timed(self._mapped(self._iter_patches(lanes)), lanes, n_of)
+            return
         if self._video is not None:
             yield from self._timed(self._mapped(self._iter_video(lanes)), lanes, n_of)
             return
@@ -899,9 +969,21 @@ class Pipeline:
           videos' media indexes (small reads; the lane reads the same ones). Frames decoded are
           exact for `media_sample` clips whose media is read (the lane skips non-reference
           pictures it does not show, which only the bytes tell) and scaled from them for the rest."""
+        import numpy as np
+
         from forebay.plan_view import PlanView
 
         common = dict(source=self.plan.source.uri, batch=self.plan.local_batch, ceiling=self._state.get("ceiling"))
+        if self._patches is not None:
+            args, kw = self._patch_args()
+            planner = _forebay.PatchPlanner(*args, **kw)
+            samples, steps_t = planner.tables(steps, start=start or 0)
+            for k in ("centre", "start"):
+                a = np.asarray(samples.pop(k), np.int64).reshape(-1, 3)
+                for i, ax in enumerate("dhw"):
+                    samples[f"{k}_{ax}"] = a[:, i]
+            return PlanView(samples, steps_t, kind="patch", shuffle=shuffle or self.plan.shuffle,
+                            epoch_samples=planner.epoch_patches, **common)
         if self._tensors:
             args, kw = self._tensor_args()
             planner = _forebay.TensorPlanner(*args, **kw)

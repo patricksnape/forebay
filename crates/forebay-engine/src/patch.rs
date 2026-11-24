@@ -1,0 +1,1400 @@
+//! Patch lane: 3D patches (image + label) cut from chunked volumes (forebay.tools.ingest_volumes),
+//! MONAI RandCropByPosNegLabel / RandCropByLabelClasses style.
+//!
+//! Every volume is a grid of independently compressed chunks (FBZC) plus an index (`patch_index`,
+//! "FBVI": shape, chunk offsets, the sorted voxel indices of every label value). A patch's centre is
+//! a pure function of (seed, epoch, volume, copy) and the index, so the whole sampling sequence is
+//! known before any read (PatchPlanner). The lane reads only the chunks a patch touches (merged
+//! into ranged reads), CPU workers decompress them and copy the patch's sub-boxes into pinned
+//! staging, and each batch goes to the GPU in one copy: image [B, C, D, H, W] in the stored dtype,
+//! label [B, 1, D, H, W] uint8. On a window plan a volume is read whole once and serves all its
+//! patches (a range cache under the patch reads).
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use cudarc::driver::{CudaContext, CudaEvent, CudaStream, DevicePtr, sys};
+use forebay_core::arena::Arena;
+use forebay_core::{Buf, Region};
+use forebay_cuda::pinned::PinnedRegion;
+use forebay_io::{
+    Config as IoConfig, FileTransport, ObjectStoreTransport, Read, Scheduler, Transport, s3_store,
+};
+use forebay_plan::{
+    Config as PlanConfig, ItemKeys, Op, PerSample, Plan, Repeats, Sampler, Shuffle,
+};
+use futures::StreamExt;
+
+use crate::device::{BufferPool, DType, DeviceTensor};
+use crate::{Error, Result};
+
+/// Draws of the patch sampler (class, voxel, background retries).
+const PATCH_OP: Op = Op::User(7);
+/// Background draws tried before giving up on finding a background voxel.
+const BG_TRIES: u32 = 256;
+
+#[derive(Debug, Clone)]
+pub struct PatchConfig {
+    /// Lance volume dataset (ingest_volumes) with its forebay manifest, local or s3://.
+    pub uri: String,
+    pub manifest: Option<PathBuf>,
+    pub endpoint: Option<String>,
+    pub region: String,
+    pub batch: usize,
+    /// Patch size (D, H, W) in voxels.
+    pub size: [u32; 3],
+    /// Patches per volume per epoch (MONAI num_samples); weights scale it per volume.
+    pub samples: u32,
+    /// Foreground / background centre odds (RandCropByPosNegLabel pos, neg).
+    pub pos: f64,
+    pub neg: f64,
+    /// Per-class centre ratios, index 0 = background (RandCropByLabelClasses); replaces pos / neg.
+    pub ratios: Option<Vec<f64>>,
+    /// Image value (stored units) outside the volume when a patch is larger than it.
+    pub pad_value: f64,
+    pub seed: u64,
+    pub start_step: u64,
+    pub rank: crate::Rank,
+    pub shuffle: Shuffle,
+    /// CPU workers (chunk decompression + patch assembly).
+    pub threads: usize,
+    /// Steps read ahead.
+    pub lookahead: usize,
+    pub device: usize,
+    pub max_batches_out: usize,
+    pub io_limit: usize,
+    /// Bytes of compressed chunks in flight (heap).
+    pub arena_bytes: usize,
+    pub plan_window: Option<crate::window_io::WindowSpec>,
+    /// Expected uses per epoch of each volume, as multiples of `samples`; None: 1 each.
+    pub weights: Option<Vec<f64>>,
+}
+
+impl PatchConfig {
+    pub fn new(uri: impl Into<String>, batch: usize, size: [u32; 3]) -> Self {
+        PatchConfig {
+            uri: uri.into(),
+            manifest: None,
+            endpoint: None,
+            region: "us-east-1".into(),
+            batch,
+            size,
+            samples: 1,
+            pos: 1.0,
+            neg: 1.0,
+            ratios: None,
+            pad_value: 0.0,
+            seed: 0,
+            start_step: 0,
+            rank: crate::Rank::default(),
+            shuffle: Shuffle::GLOBAL,
+            threads: 6,
+            lookahead: 4,
+            device: 0,
+            max_batches_out: 4,
+            io_limit: 32,
+            arena_bytes: 512 << 20,
+            plan_window: None,
+            weights: None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The volume index (FBVI).
+
+/// One volume's layout and label index.
+#[derive(Debug, Clone)]
+pub struct VolumeIndex {
+    pub dtype: DType,
+    pub channels: u32,
+    /// (D, H, W).
+    pub dims: [u32; 3],
+    pub chunk: [u32; 3],
+    pub grid: [u32; 3],
+    img_end: Vec<u64>,
+    lab_end: Vec<u64>,
+    /// Sorted linear voxel indices of label value k + 1.
+    pub classes: Vec<Vec<u32>>,
+}
+
+fn rd_u32(b: &[u8], at: &mut usize) -> Result<u32> {
+    let v = b
+        .get(*at..*at + 4)
+        .ok_or_else(|| Error::Other("patch_index: truncated".into()))?;
+    *at += 4;
+    Ok(u32::from_le_bytes(v.try_into().unwrap()))
+}
+
+fn rd_u64(b: &[u8], at: &mut usize) -> Result<u64> {
+    let v = b
+        .get(*at..*at + 8)
+        .ok_or_else(|| Error::Other("patch_index: truncated".into()))?;
+    *at += 8;
+    Ok(u64::from_le_bytes(v.try_into().unwrap()))
+}
+
+impl VolumeIndex {
+    pub fn parse(b: &[u8]) -> Result<Self> {
+        if b.get(..4) != Some(b"FBVI") {
+            return Err(Error::Other("patch_index: not an FBVI index".into()));
+        }
+        let mut at = 4;
+        let version = rd_u32(b, &mut at)?;
+        if version != 1 {
+            return Err(Error::Other(format!(
+                "patch_index: version {version} (this forebay reads 1)"
+            )));
+        }
+        let code = *b
+            .get(at)
+            .ok_or_else(|| Error::Other("patch_index: truncated".into()))?;
+        at += 4;
+        let dtype = match code {
+            0 => DType::U8,
+            1 => DType::I16,
+            2 => DType::U16,
+            3 => DType::F32,
+            4 => DType::I32,
+            5 => DType::F16,
+            c => return Err(Error::Other(format!("patch_index: dtype code {c}"))),
+        };
+        let channels = rd_u32(b, &mut at)?;
+        let dims = [
+            rd_u32(b, &mut at)?,
+            rd_u32(b, &mut at)?,
+            rd_u32(b, &mut at)?,
+        ];
+        let chunk = [
+            rd_u32(b, &mut at)?,
+            rd_u32(b, &mut at)?,
+            rd_u32(b, &mut at)?,
+        ];
+        if chunk.contains(&0) || dims.contains(&0) || channels == 0 {
+            return Err(Error::Other("patch_index: empty shape or chunk".into()));
+        }
+        let grid = [0, 1, 2].map(|k| dims[k].div_ceil(chunk[k]));
+        let n = rd_u32(b, &mut at)? as usize;
+        if n != grid.iter().map(|&g| g as usize).product::<usize>() {
+            return Err(Error::Other("patch_index: chunk count != grid".into()));
+        }
+        let img_end = (0..n).map(|_| rd_u64(b, &mut at)).collect::<Result<_>>()?;
+        let lab_end = (0..n).map(|_| rd_u64(b, &mut at)).collect::<Result<_>>()?;
+        let k = rd_u32(b, &mut at)? as usize;
+        let mut classes = Vec::with_capacity(k);
+        for _ in 0..k {
+            let count = rd_u64(b, &mut at)? as usize;
+            let len = rd_u64(b, &mut at)? as usize;
+            let enc = b
+                .get(at..at + len)
+                .ok_or_else(|| Error::Other("patch_index: truncated".into()))?;
+            at += len;
+            let mut v = Vec::with_capacity(count);
+            if count > 0 {
+                let raw = forebay_codec::decode(enc)
+                    .map_err(|e| Error::Other(format!("patch_index: {e}")))?;
+                if raw.len() != count * 4 {
+                    return Err(Error::Other("patch_index: class list size".into()));
+                }
+                let mut acc = 0u32;
+                for d in raw.as_chunks::<4>().0 {
+                    acc = acc.wrapping_add(u32::from_le_bytes(*d));
+                    v.push(acc);
+                }
+            }
+            classes.push(v);
+        }
+        Ok(VolumeIndex {
+            dtype,
+            channels,
+            dims,
+            chunk,
+            grid,
+            img_end,
+            lab_end,
+            classes,
+        })
+    }
+
+    pub fn voxels(&self) -> u64 {
+        self.dims.iter().map(|&d| d as u64).product()
+    }
+
+    fn chunk_id(&self, c: [u32; 3]) -> usize {
+        ((c[0] * self.grid[1] + c[1]) * self.grid[2] + c[2]) as usize
+    }
+
+    /// (origin, size) of chunk `id` in voxels.
+    fn chunk_box(&self, id: usize) -> ([u32; 3], [u32; 3]) {
+        let id = id as u32;
+        let c = [
+            id / (self.grid[1] * self.grid[2]),
+            (id / self.grid[2]) % self.grid[1],
+            id % self.grid[2],
+        ];
+        let o = [0, 1, 2].map(|k| c[k] * self.chunk[k]);
+        let s = [0, 1, 2].map(|k| self.chunk[k].min(self.dims[k] - o[k]));
+        (o, s)
+    }
+
+    fn img_range(&self, id: usize) -> Range<u64> {
+        (if id == 0 { 0 } else { self.img_end[id - 1] })..self.img_end[id]
+    }
+
+    fn lab_range(&self, id: usize) -> Range<u64> {
+        (if id == 0 { 0 } else { self.lab_end[id - 1] })..self.lab_end[id]
+    }
+
+    fn is_fg(&self, lin: u32) -> bool {
+        self.classes.iter().any(|c| c.binary_search(&lin).is_ok())
+    }
+
+    fn coords(&self, lin: u64) -> [u32; 3] {
+        let (h, w) = (self.dims[1] as u64, self.dims[2] as u64);
+        [
+            (lin / (h * w)) as u32,
+            ((lin / w) % h) as u32,
+            (lin % w) as u32,
+        ]
+    }
+
+    /// Chunks a box [start, start + size) touches (clipped to the volume), in storage order.
+    pub fn chunks_of(&self, start: [i64; 3], size: [u32; 3]) -> Vec<usize> {
+        let r = [0, 1, 2].map(|k| {
+            let lo = start[k].max(0) as u32;
+            let hi = ((start[k] + size[k] as i64).min(self.dims[k] as i64)) as u32;
+            (lo / self.chunk[k])..hi.div_ceil(self.chunk[k])
+        });
+        let mut v = Vec::new();
+        for z in r[0].clone() {
+            for y in r[1].clone() {
+                for x in r[2].clone() {
+                    v.push(self.chunk_id([z, y, x]));
+                }
+            }
+        }
+        v
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Patch draws.
+
+/// One planned patch: label value at its centre's class (0 = background), centre and box start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PatchDraw {
+    pub class: i32,
+    pub centre: [u32; 3],
+    pub start: [i64; 3],
+}
+
+/// The patch of an item: a class by the configured odds (only classes present in the volume), a
+/// uniform voxel of it (background: uniform voxels rejected while foreground), and the box around
+/// it shifted inside the volume.
+pub fn draw_patch(cfg: &PatchConfig, vi: &VolumeIndex, keys: &ItemKeys) -> PatchDraw {
+    let n = vi.voxels();
+    let fg: u64 = vi.classes.iter().map(|c| c.len() as u64).sum();
+    let bg = n - fg.min(n);
+    let k = vi.classes.len();
+    let mut w = vec![0.0f64; k + 1];
+    match &cfg.ratios {
+        Some(r) => {
+            for (i, wi) in w.iter_mut().enumerate() {
+                let present = if i == 0 {
+                    bg > 0
+                } else {
+                    !vi.classes[i - 1].is_empty()
+                };
+                if present {
+                    *wi = r.get(i).copied().unwrap_or(0.0).max(0.0);
+                }
+            }
+        }
+        None => {
+            if bg > 0 {
+                w[0] = cfg.neg.max(0.0);
+            }
+            if fg > 0 {
+                for (wi, c) in w[1..].iter_mut().zip(&vi.classes) {
+                    *wi = cfg.pos.max(0.0) * c.len() as f64 / fg as f64;
+                }
+            }
+        }
+    }
+    let total: f64 = w.iter().sum();
+    let u = keys.uniform(PATCH_OP, 0);
+    let class = if total > 0.0 {
+        let mut acc = 0.0;
+        let mut pick = k;
+        for (i, wi) in w.iter().enumerate() {
+            acc += wi / total;
+            if u < acc && *wi > 0.0 {
+                pick = i;
+                break;
+            }
+        }
+        while pick > 0 && w[pick] == 0.0 {
+            pick -= 1;
+        }
+        pick
+    } else {
+        0
+    };
+    let lin = if class > 0 {
+        let c = &vi.classes[class - 1];
+        let i = ((keys.uniform(PATCH_OP, 1) * c.len() as f64) as usize).min(c.len() - 1);
+        c[i] as u64
+    } else {
+        let mut lin = 0;
+        for t in 0..BG_TRIES {
+            lin = ((keys.uniform(PATCH_OP, 1 + t) * n as f64) as u64).min(n - 1);
+            if fg == 0 || !vi.is_fg(lin as u32) {
+                break;
+            }
+        }
+        lin
+    };
+    let centre = vi.coords(lin);
+    let start = [0, 1, 2].map(|a| {
+        let (c, p, d) = (centre[a] as i64, cfg.size[a] as i64, vi.dims[a] as i64);
+        (c - p / 2).clamp(0, (d - p).max(0))
+    });
+    PatchDraw {
+        class: class as i32,
+        centre,
+        start,
+    }
+}
+
+/// Copy the parts of decoded chunks inside the patch box into the patch buffers (image [C, pd, ph,
+/// pw] of `e`-byte elements, label [pd, ph, pw]); voxels outside the volume get `pad` / 0.
+#[allow(clippy::too_many_arguments)]
+fn assemble(
+    vi: &VolumeIndex,
+    draw: &PatchDraw,
+    size: [u32; 3],
+    chunks: &[usize],
+    img: &[Option<Buf>],
+    lab: &[Option<Buf>],
+    out_img: &mut [u8],
+    out_lab: &mut [u8],
+    pad: &[u8],
+    scratch: &mut (Vec<u8>, Vec<u8>, Vec<u8>),
+) -> Result<()> {
+    let e = vi.dtype.size();
+    let (s, p) = (draw.start, size.map(|x| x as i64));
+    let inside = (0..3).all(|k| s[k] + p[k] <= vi.dims[k] as i64);
+    if !inside {
+        for px in out_img.chunks_exact_mut(e) {
+            px.copy_from_slice(pad);
+        }
+        out_lab.fill(0);
+    }
+    let (pd, ph, pw) = (p[0] as usize, p[1] as usize, p[2] as usize);
+    let ch = vi.channels as usize;
+    for (j, &id) in chunks.iter().enumerate() {
+        let (o, cs) = vi.chunk_box(id);
+        let (cd, chh, cw) = (cs[0] as usize, cs[1] as usize, cs[2] as usize);
+        let lo = [0, 1, 2].map(|k| (o[k] as i64).max(s[k]));
+        let hi = [0, 1, 2].map(|k| (o[k] as i64 + cs[k] as i64).min(s[k] + p[k]));
+        if (0..3).any(|k| lo[k] >= hi[k]) {
+            continue;
+        }
+        let row = (hi[2] - lo[2]) as usize;
+        let (ib, lb, sc) = (&mut scratch.0, &mut scratch.1, &mut scratch.2);
+        ib.resize(ch * cd * chh * cw * e, 0);
+        lb.resize(cd * chh * cw, 0);
+        let (Some(a), Some(b)) = (&img[j], &lab[j]) else {
+            return Err(Error::Read(format!("chunk {id} not read")));
+        };
+        forebay_codec::decode_into(a, ib, sc)
+            .map_err(|e| Error::Other(format!("chunk {id}: {e}")))?;
+        forebay_codec::decode_into(b, lb, sc)
+            .map_err(|e| Error::Other(format!("chunk {id}: {e}")))?;
+        for z in lo[0]..hi[0] {
+            for y in lo[1]..hi[1] {
+                let (zc, yc, x0c) = (
+                    (z - o[0] as i64) as usize,
+                    (y - o[1] as i64) as usize,
+                    (lo[2] - o[2] as i64) as usize,
+                );
+                let (zp, yp, x0p) = (
+                    (z - s[0]) as usize,
+                    (y - s[1]) as usize,
+                    (lo[2] - s[2]) as usize,
+                );
+                for c in 0..ch {
+                    let src = (((c * cd + zc) * chh + yc) * cw + x0c) * e;
+                    let dst = (((c * pd + zp) * ph + yp) * pw + x0p) * e;
+                    out_img[dst..dst + row * e].copy_from_slice(&ib[src..src + row * e]);
+                }
+                let src = (zc * chh + yc) * cw + x0c;
+                let dst = (zp * ph + yp) * pw + x0p;
+                out_lab[dst..dst + row].copy_from_slice(&lb[src..src + row]);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `v` in the stored dtype's bytes (little endian).
+fn pad_bytes(dtype: DType, v: f64) -> Vec<u8> {
+    match dtype {
+        DType::U8 => vec![v.clamp(0.0, 255.0) as u8],
+        DType::I16 => (v as i16).to_le_bytes().to_vec(),
+        DType::U16 => (v as u16).to_le_bytes().to_vec(),
+        DType::I32 => (v as i32).to_le_bytes().to_vec(),
+        DType::F32 => (v as f32).to_le_bytes().to_vec(),
+        DType::F16 => half_bits(v as f32).to_le_bytes().to_vec(),
+        DType::I64 => (v as i64).to_le_bytes().to_vec(),
+        DType::BF16 => ((v as f32).to_bits() >> 16).to_le_bytes()[..2].to_vec(),
+    }
+}
+
+/// IEEE half bits of `f` (round toward zero; pad values are small integers in practice).
+fn half_bits(f: f32) -> u16 {
+    let b = f.to_bits();
+    let sign = ((b >> 16) & 0x8000) as u16;
+    let exp = ((b >> 23) & 0xff) as i32 - 127 + 15;
+    if f == 0.0 {
+        return sign;
+    }
+    if exp <= 0 {
+        return sign;
+    }
+    if exp >= 31 {
+        return sign | 0x7c00;
+    }
+    sign | ((exp as u16) << 10) | ((b >> 13) & 0x3ff) as u16
+}
+
+// ---------------------------------------------------------------------------------------------
+// The source: manifest locations, indexes, plans.
+
+/// (object, offset, len) of a row's image, label and patch_index blobs.
+type Loc = [(u32, u64, u32); 3];
+
+struct PatchModel {
+    transport: Arc<dyn Transport>,
+    objects: Arc<Vec<Arc<str>>>,
+    locs: Arc<Vec<Loc>>,
+    index: Arc<Vec<VolumeIndex>>,
+    plan: Arc<Plan<PerSample>>,
+    window: Option<Arc<forebay_plan::WindowPlan>>,
+    dtype: DType,
+    channels: u32,
+}
+
+fn repeats_of(cfg: &PatchConfig, n: u64) -> Result<Repeats> {
+    let s = cfg.samples.max(1) as f64;
+    match &cfg.weights {
+        Some(w) if w.len() as u64 == n => Ok(Repeats::weighted(
+            &w.iter().map(|x| x * s).collect::<Vec<_>>(),
+        )),
+        Some(w) => Err(Error::Other(format!(
+            "weights: {} values for {n} volumes",
+            w.len()
+        ))),
+        None if cfg.samples <= 1 => Ok(Repeats::once(n)),
+        None => Ok(Repeats::weighted(&vec![s; n as usize])),
+    }
+}
+
+fn open_patches(cfg: &PatchConfig, rt: &tokio::runtime::Runtime) -> Result<PatchModel> {
+    let (transport, dir): (Arc<dyn Transport>, PathBuf) = match cfg.uri.strip_prefix("s3://") {
+        Some(rest) => {
+            let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
+            let store = s3_store(cfg.endpoint.as_deref(), bucket, &cfg.region)
+                .map_err(|e| Error::Read(e.to_string()))?;
+            let dir = match &cfg.manifest {
+                Some(d) => d.clone(),
+                None => {
+                    crate::video::fetch_manifest(rt, &store, bucket, prefix.trim_end_matches('/'))?
+                }
+            };
+            (Arc::new(ObjectStoreTransport::new(store)), dir)
+        }
+        None => (
+            Arc::new(FileTransport::new("/")),
+            cfg.manifest
+                .clone()
+                .unwrap_or_else(|| PathBuf::from(&cfg.uri).join("_forebay")),
+        ),
+    };
+    let m = forebay_manifest::Manifest::open(&dir)
+        .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
+    let cols: Vec<usize> = ["image", "label", "patch_index"]
+        .iter()
+        .map(|c| {
+            m.blob(c).ok_or_else(|| {
+                Error::Other(format!(
+                    "manifest has no blob column `{c}` (a volume dataset: forebay.tools.ingest_volumes)"
+                ))
+            })
+        })
+        .collect::<Result<_>>()?;
+    let objects: Vec<Arc<str>> = m
+        .objects_at(&cfg.uri)
+        .iter()
+        .map(|o| Arc::from(o.as_str()))
+        .collect();
+    let pos: std::collections::HashMap<&str, u32> = m
+        .objects()
+        .iter()
+        .enumerate()
+        .map(|(i, o)| (o.as_str(), i as u32))
+        .collect();
+    let locs: Vec<Loc> = (0..m.len())
+        .map(|r| {
+            [0, 1, 2].map(|k| {
+                let l = m.location(r, cols[k]);
+                (pos[l.object], l.offset, l.len)
+            })
+        })
+        .collect();
+    let n = locs.len() as u64;
+    if n == 0 {
+        return Err(Error::Other(format!("no volumes in {}", cfg.uri)));
+    }
+    // Every volume's index (small reads; the planner needs them all).
+    let sched = Scheduler::new(
+        transport.clone(),
+        Arena::heap(256 << 20),
+        IoConfig {
+            hedge: None,
+            initial_limit: cfg.io_limit.max(32),
+            max_limit: 1024,
+            ..Default::default()
+        },
+    );
+    let objects = Arc::new(objects);
+    let got: Vec<(usize, Result<VolumeIndex>)> = rt.block_on(
+        futures::stream::iter(locs.iter().enumerate().map(|(r, l)| {
+            let (s, o) = (sched.clone(), objects[l[2].0 as usize].clone());
+            let range = l[2].1..l[2].1 + l[2].2 as u64;
+            async move {
+                let b = s.read(Read::new(o, range)).await;
+                (
+                    r,
+                    b.map_err(|e| Error::Read(e.to_string()))
+                        .and_then(|b| VolumeIndex::parse(&b)),
+                )
+            }
+        }))
+        .buffer_unordered(64)
+        .collect(),
+    );
+    let mut index: Vec<Option<VolumeIndex>> = (0..n).map(|_| None).collect();
+    for (r, v) in got {
+        index[r] = Some(v.map_err(|e| Error::Other(format!("volume {r}: {e}")))?);
+    }
+    let index: Vec<VolumeIndex> = index.into_iter().map(Option::unwrap).collect();
+    let (dtype, channels) = (index[0].dtype, index[0].channels);
+    if let Some(r) = index
+        .iter()
+        .position(|v| v.dtype != dtype || v.channels != channels)
+    {
+        return Err(Error::Other(format!(
+            "volume {r}: dtype / channels differ from volume 0 (one batch tensor needs one of each)"
+        )));
+    }
+    for (r, (v, l)) in index.iter().zip(&locs).enumerate() {
+        let (ie, le) = (*v.img_end.last().unwrap(), *v.lab_end.last().unwrap());
+        if ie != l[0].2 as u64 || le != l[1].2 as u64 {
+            return Err(Error::Other(format!(
+                "volume {r}: index chunk offsets do not match the blobs"
+            )));
+        }
+    }
+    let plan = Arc::new(Plan::new(
+        PerSample(n),
+        repeats_of(cfg, n)?,
+        PlanConfig {
+            seed: cfg.seed,
+            global_batch: cfg.batch as u64 * cfg.rank.size,
+            shuffle: cfg.shuffle,
+            sampler: Sampler::Whole,
+            aug_epoch_offset: 0,
+        },
+    ));
+    let window = match &cfg.plan_window {
+        None => None,
+        Some(spec) => {
+            let lens: Vec<u64> = locs.iter().map(|l| l[0].2 as u64 + l[1].2 as u64).collect();
+            Some(Arc::new(crate::window_io::build_plan(
+                cfg.seed,
+                cfg.batch as u64 * cfg.rank.size,
+                spec,
+                &lens,
+                repeats_of(cfg, n)?,
+                || Arc::new(vec![0; n as usize]),
+            )?))
+        }
+    };
+    Ok(PatchModel {
+        transport,
+        objects,
+        locs: Arc::new(locs),
+        index: Arc::new(index),
+        plan,
+        window,
+        dtype,
+        channels,
+    })
+}
+
+/// One slot of a step: (volume, keys, position).
+#[derive(Debug, Clone, Copy)]
+struct Slot {
+    unit: u64,
+    keys: ItemKeys,
+    position: u64,
+}
+
+/// A step's slots and, on a window plan, its window (epoch, window).
+fn step_slots(m: &PatchModel, cfg: &PatchConfig, step: u64) -> (Vec<Slot>, Option<(u32, u32)>) {
+    let local = cfg.batch as u64;
+    match &m.window {
+        Some(wp) => {
+            let bt = wp.rank_batch(step, cfg.rank.size, cfg.rank.rank);
+            let pos0 = step * local * cfg.rank.size + cfg.rank.rank * local;
+            let slots = bt
+                .uses
+                .iter()
+                .enumerate()
+                .map(|(i, u)| Slot {
+                    unit: u.unit,
+                    keys: ItemKeys {
+                        seed: cfg.seed,
+                        unit: u.unit,
+                        copy: u.copy,
+                        epoch: bt.epoch,
+                        aug_epoch: bt.epoch,
+                    },
+                    position: pos0 + i as u64,
+                })
+                .collect();
+            (slots, Some((bt.epoch, bt.window)))
+        }
+        None => (
+            (0..local)
+                .map(|i| {
+                    let it = m.plan.item(cfg.rank.position(local, step * local + i));
+                    Slot {
+                        unit: it.unit,
+                        keys: it.keys,
+                        position: it.position,
+                    }
+                })
+                .collect(),
+            None,
+        ),
+    }
+}
+
+/// A slot's patch and reads: its draw, chunks, and the chunks' image then label ranges.
+fn slot_reads(m: &PatchModel, cfg: &PatchConfig, s: &Slot) -> (PatchDraw, Vec<usize>, Vec<Read>) {
+    let vi = &m.index[s.unit as usize];
+    let d = draw_patch(cfg, vi, &s.keys);
+    let chunks = vi.chunks_of(d.start, cfg.size);
+    let l = &m.locs[s.unit as usize];
+    let (oi, ol) = (
+        m.objects[l[0].0 as usize].clone(),
+        m.objects[l[1].0 as usize].clone(),
+    );
+    let mut reads: Vec<Read> = chunks
+        .iter()
+        .map(|&c| {
+            let r = vi.img_range(c);
+            Read::new(oi.clone(), l[0].1 + r.start..l[0].1 + r.end)
+        })
+        .collect();
+    reads.extend(chunks.iter().map(|&c| {
+        let r = vi.lab_range(c);
+        Read::new(ol.clone(), l[1].1 + r.start..l[1].1 + r.end)
+    }));
+    (d, chunks, reads)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Planner: what the lane will read, without reading volumes or a GPU.
+
+#[derive(Debug, Clone, Default)]
+pub struct PatchSampleTable {
+    pub step: Vec<u64>,
+    pub slot: Vec<u32>,
+    pub position: Vec<u64>,
+    pub epoch: Vec<u32>,
+    pub row: Vec<u64>,
+    pub copy: Vec<u32>,
+    pub class: Vec<i32>,
+    pub centre: Vec<[u32; 3]>,
+    pub start: Vec<[i64; 3]>,
+    pub chunks: Vec<u32>,
+    pub bytes: Vec<u64>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PatchStepTable {
+    pub step: Vec<u64>,
+    pub samples: Vec<u32>,
+    pub bytes: Vec<u64>,
+    pub gets: Vec<f64>,
+    pub fetched: Vec<f64>,
+}
+
+pub struct PatchPlanner {
+    cfg: PatchConfig,
+    model: PatchModel,
+}
+
+impl PatchPlanner {
+    pub fn new(cfg: PatchConfig) -> Result<Self> {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()?;
+        let model = open_patches(&cfg, &rt)?;
+        Ok(PatchPlanner { cfg, model })
+    }
+
+    /// Volumes.
+    pub fn len(&self) -> u64 {
+        self.model.locs.len() as u64
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.model.locs.is_empty()
+    }
+
+    /// Patches per epoch (epoch 0).
+    pub fn epoch_patches(&self) -> u64 {
+        match &self.model.window {
+            Some(wp) => wp.epoch_steps(0) * self.cfg.batch as u64 * self.cfg.rank.size,
+            None => self.model.plan.epoch_len(0),
+        }
+    }
+
+    pub fn volume(&self, r: usize) -> Option<&VolumeIndex> {
+        self.model.index.get(r)
+    }
+
+    pub fn tables(&self, start: u64, steps: u64) -> (PatchSampleTable, PatchStepTable) {
+        let (cfg, m) = (&self.cfg, &self.model);
+        let io = IoConfig::default();
+        let (mut st, mut tt) = (PatchSampleTable::default(), PatchStepTable::default());
+        let mut seen = std::collections::HashSet::new();
+        for step in start..start + steps {
+            let (slots, win) = step_slots(m, cfg, step);
+            let mut all = Vec::new();
+            for (i, s) in slots.iter().enumerate() {
+                let (d, chunks, reads) = slot_reads(m, cfg, s);
+                st.step.push(step);
+                st.slot.push(i as u32);
+                st.position.push(s.position);
+                st.epoch.push(s.keys.epoch);
+                st.row.push(s.unit);
+                st.copy.push(s.keys.copy);
+                st.class.push(d.class);
+                st.centre.push(d.centre);
+                st.start.push(d.start);
+                st.chunks.push(chunks.len() as u32);
+                st.bytes
+                    .push(reads.iter().map(|r| r.range.end - r.range.start).sum());
+                all.extend(reads);
+            }
+            tt.step.push(step);
+            tt.samples.push(slots.len() as u32);
+            tt.bytes
+                .push(all.iter().map(|r| r.range.end - r.range.start).sum());
+            let (mut gets, mut fetched) = (0.0, 0.0);
+            match (win, &m.window) {
+                (Some((e, w)), Some(wp)) => {
+                    // A window's volumes are read whole once, when its first step comes.
+                    if seen.insert((e, w)) {
+                        let mut wr = Vec::new();
+                        for (blk, _) in wp.window_reads(e, w) {
+                            for u in wp.layout().block_units(blk as usize) {
+                                let l = &m.locs[u as usize];
+                                for x in &l[..2] {
+                                    wr.push(Read::new(
+                                        m.objects[x.0 as usize].clone(),
+                                        x.1..x.1 + x.2 as u64,
+                                    ));
+                                }
+                            }
+                        }
+                        for (g, _) in forebay_io::coalesce(&wr, io.coalesce_gap, io.max_coalesced) {
+                            gets += 1.0;
+                            fetched += (g.range.end - g.range.start) as f64;
+                        }
+                    }
+                }
+                _ => {
+                    for (g, _) in forebay_io::coalesce(&all, io.coalesce_gap, io.max_coalesced) {
+                        gets += 1.0;
+                        fetched += (g.range.end - g.range.start) as f64;
+                    }
+                }
+            }
+            tt.gets.push(gets);
+            tt.fetched.push(fetched);
+        }
+        (st, tt)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The lane.
+
+pub struct PatchBatch {
+    pub step: u64,
+    /// [B, C, D, H, W], stored dtype.
+    pub image: DeviceTensor,
+    /// [B, 1, D, H, W] uint8.
+    pub label: DeviceTensor,
+    pub rows: Vec<u64>,
+    pub positions: Vec<u64>,
+    pub classes: Vec<i32>,
+    pub centres: Vec<[u32; 3]>,
+    pub starts: Vec<[i64; 3]>,
+    /// Patches whose chunks could not be read or decoded (left as padding).
+    pub failures: usize,
+}
+
+/// A step being assembled in its pinned staging.
+struct Staged {
+    step: u64,
+    staging: Arc<PinnedRegion>,
+    left: AtomicUsize,
+    fails: AtomicUsize,
+    slots: Vec<Slot>,
+    draws: Vec<PatchDraw>,
+}
+
+struct Job {
+    batch: Arc<Staged>,
+    slot: usize,
+    chunks: Vec<usize>,
+    bufs: Vec<Option<Buf>>,
+}
+
+pub struct PatchLane {
+    cfg: PatchConfig,
+    /// Taken on drop (shut down without waiting for the IO task's blocking waits).
+    rt: Option<tokio::runtime::Runtime>,
+    /// Set on drop: the IO task's blocking waits (staging, worker queue) give up.
+    stop: Arc<AtomicBool>,
+    io: tokio::task::JoinHandle<()>,
+    sched: Scheduler,
+    window_sched: Option<Scheduler>,
+    stream: Arc<CudaStream>,
+    ctx: Arc<CudaContext>,
+    pools: (BufferPool, BufferPool),
+    done_rx: Receiver<Arc<Staged>>,
+    pending: BTreeMap<u64, Arc<Staged>>,
+    /// Staging whose upload is in flight, back to the IO task once its event completes.
+    uploading: Vec<(CudaEvent, Arc<PinnedRegion>)>,
+    free_tx: SyncSender<Arc<PinnedRegion>>,
+    fatal: Arc<Mutex<Option<String>>>,
+    next: u64,
+    n: u64,
+    dtype: DType,
+    channels: u32,
+}
+
+impl PatchLane {
+    pub fn new(cfg: PatchConfig) -> Result<Self> {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()?;
+        let ctx = CudaContext::new(cfg.device)?;
+        ctx.bind_to_thread()?;
+        let m = open_patches(&cfg, &rt)?;
+        let (dtype, channels, volumes) = (m.dtype, m.channels, m.locs.len() as u64);
+        let vox: usize = cfg.size.iter().map(|&x| x as usize).product();
+        let (img_slot, lab_slot) = (channels as usize * vox * dtype.size(), vox);
+        let b = cfg.batch;
+        let stride = img_slot + lab_slot;
+        let io_cfg = IoConfig {
+            hedge: None,
+            initial_limit: cfg.io_limit,
+            max_limit: 1024,
+            ..Default::default()
+        };
+        let sched = Scheduler::new(
+            m.transport.clone(),
+            Arena::heap(cfg.arena_bytes),
+            io_cfg.clone(),
+        );
+        let rc = match (&m.window, &cfg.plan_window) {
+            (Some(wp), Some(spec)) => {
+                let (locs, objects) = (m.locs.clone(), m.objects.clone());
+                let reads: crate::window_io::UnitReads = Arc::new(move |u| {
+                    let l = &locs[u as usize];
+                    (0..2)
+                        .map(|k| {
+                            Read::new(
+                                objects[l[k].0 as usize].clone(),
+                                l[k].1..l[k].1 + l[k].2 as u64,
+                            )
+                        })
+                        .collect()
+                });
+                let wsched = Scheduler::new(
+                    m.transport.clone(),
+                    Arena::heap(crate::window_io::arena_bytes(spec, 256 << 20)),
+                    io_cfg,
+                );
+                let rc = crate::window_io::RangeCache::new(wsched, wp.clone(), reads);
+                sched.set_cache(rc.clone());
+                Some(rc)
+            }
+            _ => None,
+        };
+        let window_sched = rc.as_ref().map(|r| r.scheduler().clone());
+        let stream = ctx.new_stream()?;
+        let pools = (
+            BufferPool::new(ctx.clone(), img_slot * b, cfg.max_batches_out),
+            BufferPool::new(ctx.clone(), lab_slot * b, cfg.max_batches_out),
+        );
+        let nstage = cfg.lookahead.max(1) + 2;
+        let (free_tx, free_rx) = sync_channel::<Arc<PinnedRegion>>(nstage);
+        for _ in 0..nstage {
+            free_tx
+                .send(Arc::new(PinnedRegion::alloc(&ctx, stride * b)?))
+                .map_err(|e| Error::Other(e.to_string()))?;
+        }
+        let fatal: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        // Workers: decode + assemble slots; the last slot of a step sends it on.
+        let (job_tx, job_rx) = sync_channel::<Job>(b * 4);
+        let job_rx = Arc::new(Mutex::new(job_rx));
+        let (done_tx, done_rx) = sync_channel::<Arc<Staged>>(nstage);
+        let pad = pad_bytes(dtype, cfg.pad_value);
+        for _ in 0..cfg.threads.max(1) {
+            let (rx, tx, index, pad) = (
+                job_rx.clone(),
+                done_tx.clone(),
+                m.index.clone(),
+                pad.clone(),
+            );
+            let size = cfg.size;
+            std::thread::Builder::new()
+                .name("forebay-patch".into())
+                .spawn(move || {
+                    let mut scratch = (Vec::new(), Vec::new(), Vec::new());
+                    loop {
+                        let Ok(job) = rx.lock().unwrap().recv() else {
+                            return;
+                        };
+                        let bt = &job.batch;
+                        let s = &bt.slots[job.slot];
+                        let vi = &index[s.unit as usize];
+                        let base = bt.staging.as_ptr();
+                        // SAFETY: slot `job.slot` owns bytes [slot * stride, (slot + 1) * stride)
+                        // of the staging region, which outlives the batch; no other job writes them.
+                        let (oi, ol) = unsafe {
+                            let p = base.add(job.slot * stride);
+                            (
+                                std::slice::from_raw_parts_mut(p, img_slot),
+                                std::slice::from_raw_parts_mut(p.add(img_slot), lab_slot),
+                            )
+                        };
+                        let k = job.chunks.len();
+                        let r = assemble(
+                            vi,
+                            &bt.draws[job.slot],
+                            size,
+                            &job.chunks,
+                            &job.bufs[..k],
+                            &job.bufs[k..],
+                            oi,
+                            ol,
+                            &pad,
+                            &mut scratch,
+                        );
+                        if r.is_err() {
+                            for px in oi.chunks_exact_mut(pad.len()) {
+                                px.copy_from_slice(&pad);
+                            }
+                            ol.fill(0);
+                            bt.fails.fetch_add(1, Relaxed);
+                        }
+                        let last = bt.left.fetch_sub(1, Relaxed) == 1;
+                        drop(job.bufs);
+                        if last && tx.send(job.batch.clone()).is_err() {
+                            return;
+                        }
+                    }
+                })?;
+        }
+        drop(done_tx);
+
+        // IO: steps in order, `lookahead` reading at once; each step's patches go to the workers.
+        let m = Arc::new(m);
+        let (sched2, cfg2, fatal2, stop2) =
+            (sched.clone(), cfg.clone(), fatal.clone(), stop.clone());
+        let free_rx = Arc::new(Mutex::new(free_rx));
+        let io = rt.spawn(async move {
+            let steps = futures::stream::iter(cfg2.start_step..).map(|step| {
+                let (m, cfg, sched, rc) = (m.clone(), cfg2.clone(), sched2.clone(), rc.clone());
+                async move {
+                    let (slots, win) = step_slots(&m, &cfg, step);
+                    if let (Some((e, w)), Some(rc)) = (win, &rc) {
+                        rc.wait(e, w).await;
+                    }
+                    let planned: Vec<_> = slots.iter().map(|s| slot_reads(&m, &cfg, s)).collect();
+                    let mut reqs = Vec::new();
+                    for p in &planned {
+                        reqs.extend(p.2.iter().cloned());
+                    }
+                    let got = sched.read_many(reqs).await;
+                    (step, slots, planned, got)
+                }
+            });
+            let mut steps = steps.buffered(cfg2.lookahead.max(1));
+            while let Some((step, slots, planned, got)) = steps.next().await {
+                let staging = {
+                    let (fr, stop) = (free_rx.clone(), stop2.clone());
+                    let got = tokio::task::block_in_place(move || {
+                        let fr = fr.lock().unwrap();
+                        loop {
+                            if stop.load(Relaxed) {
+                                return None;
+                            }
+                            match fr.recv_timeout(Duration::from_millis(20)) {
+                                Ok(s) => return Some(s),
+                                Err(RecvTimeoutError::Timeout) => {}
+                                Err(RecvTimeoutError::Disconnected) => return None,
+                            }
+                        }
+                    });
+                    match got {
+                        Some(s) => s,
+                        None => return,
+                    }
+                };
+                let mut got = got.into_iter();
+                let bt = Arc::new(Staged {
+                    step,
+                    staging,
+                    left: AtomicUsize::new(slots.len()),
+                    fails: AtomicUsize::new(0),
+                    draws: planned.iter().map(|p| p.0).collect(),
+                    slots,
+                });
+                if bt.slots.is_empty() {
+                    *fatal2.lock().unwrap() = Some(format!("step {step} has no patches"));
+                    return;
+                }
+                for (i, (_, chunks, reads)) in planned.into_iter().enumerate() {
+                    let bufs: Vec<Option<Buf>> =
+                        got.by_ref().take(reads.len()).map(|r| r.ok()).collect();
+                    let job = Job {
+                        batch: bt.clone(),
+                        slot: i,
+                        chunks,
+                        bufs,
+                    };
+                    let (tx, stop) = (job_tx.clone(), stop2.clone());
+                    let sent = tokio::task::block_in_place(move || {
+                        let mut job = job;
+                        loop {
+                            match tx.try_send(job) {
+                                Ok(()) => return true,
+                                Err(TrySendError::Full(j)) => {
+                                    if stop.load(Relaxed) {
+                                        return false;
+                                    }
+                                    job = j;
+                                    std::thread::sleep(Duration::from_millis(1));
+                                }
+                                Err(TrySendError::Disconnected(_)) => return false,
+                            }
+                        }
+                    });
+                    if !sent {
+                        return;
+                    }
+                }
+            }
+        });
+        Ok(PatchLane {
+            n: volumes,
+            cfg,
+            rt: Some(rt),
+            stop,
+            io,
+            sched,
+            window_sched,
+            stream,
+            ctx,
+            pools,
+            done_rx,
+            pending: BTreeMap::new(),
+            uploading: Vec::new(),
+            free_tx,
+            fatal,
+            next: 0,
+            dtype,
+            channels,
+        }
+        .started())
+    }
+
+    fn started(mut self) -> Self {
+        self.next = self.cfg.start_step;
+        self
+    }
+
+    pub fn step(&self) -> u64 {
+        self.next
+    }
+
+    pub fn scheduler(&self) -> &Scheduler {
+        &self.sched
+    }
+
+    pub fn window_scheduler(&self) -> Option<&Scheduler> {
+        self.window_sched.as_ref()
+    }
+
+    fn retire(&mut self) {
+        let mut i = 0;
+        while i < self.uploading.len() {
+            if self.uploading[i].0.is_complete() {
+                let (_, s) = self.uploading.swap_remove(i);
+                let _ = self.free_tx.try_send(s);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    pub fn next_batch(&mut self) -> Result<PatchBatch> {
+        self.ctx.bind_to_thread()?;
+        let wait = crate::trace::span(c"patch.wait");
+        let bt = loop {
+            self.retire();
+            if let Some(x) = self.pending.remove(&self.next) {
+                break x;
+            }
+            if let Some(f) = self.fatal.lock().unwrap().clone() {
+                return Err(Error::Other(f));
+            }
+            match self.done_rx.recv_timeout(Duration::from_millis(5)) {
+                Ok(b) => {
+                    self.pending.insert(b.step, b);
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    if self.io.is_finished() && self.pending.is_empty() {
+                        return Err(Error::Other(
+                            self.fatal
+                                .lock()
+                                .unwrap()
+                                .clone()
+                                .unwrap_or_else(|| "patch lane stopped".into()),
+                        ));
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(Error::Other("patch lane stopped".into()));
+                }
+            }
+        };
+        drop(wait);
+        let b = self.cfg.batch;
+        let vox: usize = self.cfg.size.iter().map(|&x| x as usize).product();
+        let (img_slot, lab_slot) = (self.channels as usize * vox * self.dtype.size(), vox);
+        let stride = img_slot + lab_slot;
+        let (img, lab) = (
+            self.pools.0.get(&self.stream)?,
+            self.pools.1.get(&self.stream)?,
+        );
+        let pi = img.device_ptr(&self.stream).0;
+        let pl = lab.device_ptr(&self.stream).0;
+        let base = bt.staging.as_ptr();
+        let k = bt.slots.len().min(b);
+        for i in 0..k {
+            // SAFETY: the staging region outlives the copies (kept in `uploading` until the event
+            // after them completes); destinations lie inside the pooled batch buffers.
+            unsafe {
+                let src = base.add(i * stride);
+                let r1 = sys::cuMemcpyHtoDAsync_v2(
+                    pi + (i * img_slot) as u64,
+                    src.cast(),
+                    img_slot,
+                    self.stream.cu_stream(),
+                );
+                let r2 = sys::cuMemcpyHtoDAsync_v2(
+                    pl + (i * lab_slot) as u64,
+                    src.add(img_slot).cast(),
+                    lab_slot,
+                    self.stream.cu_stream(),
+                );
+                if r1 != sys::CUresult::CUDA_SUCCESS || r2 != sys::CUresult::CUDA_SUCCESS {
+                    return Err(Error::Other(format!("H2D: {r1:?} {r2:?}")));
+                }
+            }
+        }
+        let ready = self.ctx.new_event(None)?;
+        ready.record(&self.stream)?;
+        let done = self.ctx.new_event(None)?;
+        done.record(&self.stream)?;
+        self.uploading.push((done, bt.staging.clone()));
+        let ready = Arc::new(ready);
+        let [d, h, w] = self.cfg.size.map(|x| x as i64);
+        let image = DeviceTensor::new(
+            img,
+            self.pools.0.clone(),
+            self.stream.clone(),
+            vec![b as i64, self.channels as i64, d, h, w],
+            self.dtype,
+            ready.clone(),
+            self.cfg.device as i32,
+        );
+        let label = DeviceTensor::new(
+            lab,
+            self.pools.1.clone(),
+            self.stream.clone(),
+            vec![b as i64, 1, d, h, w],
+            DType::U8,
+            ready,
+            self.cfg.device as i32,
+        );
+        let step = self.next;
+        self.next += 1;
+        Ok(PatchBatch {
+            step,
+            image,
+            label,
+            rows: bt.slots.iter().map(|s| s.unit).collect(),
+            positions: bt.slots.iter().map(|s| s.position).collect(),
+            classes: bt.draws.iter().map(|d| d.class).collect(),
+            centres: bt.draws.iter().map(|d| d.centre).collect(),
+            starts: bt.draws.iter().map(|d| d.start).collect(),
+            failures: bt.fails.load(Relaxed),
+        })
+    }
+
+    /// Volumes in the dataset.
+    pub fn len(&self) -> u64 {
+        self.n
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+}
+
+impl Drop for PatchLane {
+    fn drop(&mut self) {
+        self.stop.store(true, Relaxed);
+        self.io.abort();
+        let _ = self.stream.synchronize();
+        // The IO task may sit in a blocking wait (it gives up within ~20 ms of `stop`): do not
+        // block the consumer on it.
+        if let Some(rt) = self.rt.take() {
+            rt.shutdown_background();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An FBVI index (as ingest_volumes writes it) of a volume with the given fg voxels (class 1).
+    fn index(dims: [u32; 3], chunk: u32, fg: &[u32]) -> VolumeIndex {
+        let grid = dims.map(|d| d.div_ceil(chunk));
+        let n = (grid[0] * grid[1] * grid[2]) as usize;
+        let mut b = b"FBVI".to_vec();
+        b.extend(1u32.to_le_bytes());
+        b.extend([1u8, 0, 0, 0]);
+        for v in [1, dims[0], dims[1], dims[2], chunk, chunk, chunk, n as u32] {
+            b.extend(v.to_le_bytes());
+        }
+        for i in 0..2 * n {
+            b.extend(((i % n + 1) as u64 * 10).to_le_bytes());
+        }
+        b.extend(1u32.to_le_bytes());
+        let mut d = Vec::new();
+        let mut prev = 0u32;
+        for &v in fg {
+            d.extend((v - prev).to_le_bytes());
+            prev = v;
+        }
+        let enc = forebay_codec::encode(&d, forebay_codec::Filter::Shuffle { elem: 4 }, 1 << 16, 3)
+            .unwrap();
+        b.extend((fg.len() as u64).to_le_bytes());
+        b.extend((enc.len() as u64).to_le_bytes());
+        b.extend(enc);
+        VolumeIndex::parse(&b).unwrap()
+    }
+
+    fn keys(unit: u64, copy: u32) -> ItemKeys {
+        ItemKeys {
+            seed: 3,
+            unit,
+            copy,
+            epoch: 0,
+            aug_epoch: 0,
+        }
+    }
+
+    #[test]
+    fn parse_and_chunks() {
+        let vi = index([40, 70, 33], 32, &[5, 700, 9000]);
+        assert_eq!(vi.grid, [2, 3, 2]);
+        assert_eq!(vi.classes[0], vec![5, 700, 9000]);
+        assert_eq!(vi.chunk_box(11), ([32, 64, 32], [8, 6, 1]));
+        // A 16^3 box at the origin touches chunk 0 only; one straddling every boundary, all 12.
+        assert_eq!(vi.chunks_of([0, 0, 0], [16, 16, 16]), vec![0]);
+        assert_eq!(vi.chunks_of([20, 20, 20], [20, 50, 13]).len(), 12);
+    }
+
+    #[test]
+    fn draws_follow_odds_and_stay_inside() {
+        let fg: Vec<u32> = (0..64u32).map(|i| 30_000 + i).collect();
+        let vi = index([64, 64, 64], 32, &fg);
+        let mut cfg = PatchConfig::new("x", 4, [16, 16, 16]);
+        cfg.pos = 3.0;
+        cfg.neg = 1.0;
+        let draws: Vec<PatchDraw> = (0..4000)
+            .map(|i| draw_patch(&cfg, &vi, &keys(0, i)))
+            .collect();
+        let pos = draws.iter().filter(|d| d.class == 1).count() as f64 / 4000.0;
+        assert!((pos - 0.75).abs() < 0.03, "{pos}");
+        for d in &draws {
+            let lin = (d.centre[0] * 64 + d.centre[1]) * 64 + d.centre[2];
+            assert_eq!(d.class == 1, fg.binary_search(&lin).is_ok());
+            assert!((0..3).all(|k| d.start[k] >= 0 && d.start[k] + 16 <= 64));
+        }
+        // Deterministic.
+        assert_eq!(draw_patch(&cfg, &vi, &keys(0, 7)), draws[7]);
+        // Ratios: background only.
+        cfg.ratios = Some(vec![1.0, 0.0]);
+        assert!((0..100).all(|i| draw_patch(&cfg, &vi, &keys(0, i)).class == 0));
+    }
+
+    #[test]
+    fn small_volume_pads() {
+        let vi = index([8, 40, 40], 32, &[]);
+        let cfg = PatchConfig::new("x", 1, [16, 16, 16]);
+        let d = draw_patch(&cfg, &vi, &keys(1, 0));
+        assert_eq!(d.class, 0);
+        assert_eq!(d.start[0], 0);
+        assert_eq!(
+            pad_bytes(DType::I16, -1024.0),
+            (-1024i16).to_le_bytes().to_vec()
+        );
+        assert_eq!(half_bits(1.0), 0x3c00);
+    }
+}

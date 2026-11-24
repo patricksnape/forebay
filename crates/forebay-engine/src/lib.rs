@@ -7,6 +7,7 @@ pub mod audio;
 pub mod device;
 pub mod image;
 pub mod pack;
+pub mod patch;
 pub mod tensor;
 pub mod trace;
 pub mod video;
