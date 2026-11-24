@@ -18,6 +18,12 @@ pub struct Shuffle {
 }
 
 impl Shuffle {
+    /// No shuffle: every epoch in storage order (evaluation, inference, offline passes).
+    pub const NONE: Shuffle = Shuffle {
+        block: 0,
+        window: 0,
+    };
+
     /// Plain global shuffle.
     pub const GLOBAL: Shuffle = Shuffle {
         block: 1,
@@ -48,6 +54,8 @@ pub struct EpochOrder {
     epoch: u32,
     /// The last window's permutation (consecutive positions share a window).
     window_perm: Option<(u64, Feistel)>,
+    /// Shuffle::NONE: position q is slot q.
+    identity: bool,
 }
 
 impl EpochOrder {
@@ -75,6 +83,7 @@ impl EpochOrder {
             seed,
             epoch,
             window_perm: None,
+            identity: s == Shuffle::NONE,
         }
     }
 
@@ -103,6 +112,9 @@ impl EpochOrder {
     /// The slot at position `q` (< n) of this epoch's order.
     pub fn slot(&mut self, q: u64) -> u64 {
         assert!(q < self.n, "position {q} outside the epoch ({})", self.n);
+        if self.identity {
+            return q;
+        }
         let (b, w) = (self.b, self.w);
         if b == 1 && w == self.nb {
             // Plain global shuffle: the block permutation is the whole order.
@@ -175,6 +187,16 @@ impl EpochOrder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn none_is_storage_order() {
+        for n in [1u64, 7, 1000] {
+            for e in 0..3 {
+                let mut o = EpochOrder::new(n, Shuffle::NONE, 5, e);
+                assert!((0..n).all(|q| o.slot(q) == q));
+            }
+        }
+    }
 
     /// runs:K (block K, window batch / K): every batch but the epoch's last is batch / K runs of K
     /// adjacent slots, also when K does not divide n (the short block must not shift the windows).

@@ -90,6 +90,7 @@ unsafe extern "C" fn capsule_destructor(cap: *mut pyo3::ffi::PyObject) {
 fn parse_shuffle(s: &str, batch: usize) -> PyResult<Shuffle> {
     match s.split_once(':') {
         None if s == "global" => Ok(Shuffle::GLOBAL),
+        None if s == "none" => Ok(Shuffle::NONE),
         Some(("runs", k)) => {
             let k: u64 = k
                 .parse()
@@ -111,7 +112,7 @@ fn parse_shuffle(s: &str, batch: usize) -> PyResult<Shuffle> {
             })
         }
         _ => Err(PyValueError::new_err(
-            "shuffle: 'global', 'runs:K' or 'block:B[,W]'",
+            "shuffle: 'global', 'none', 'runs:K' or 'block:B[,W]'",
         )),
     }
 }
@@ -346,7 +347,7 @@ impl ImageLane {
         kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None,
-        groups=None, gpu_pool_mb=0))]
+        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -390,6 +391,9 @@ impl ImageLane {
         weights: Option<Vec<f64>>,
         groups: Option<Vec<u32>>,
         gpu_pool_mb: usize,
+        crop_mode: &str,
+        crop_resize: Option<Vec<u32>>,
+        letterbox: bool,
     ) -> PyResult<Self> {
         let mut cfg = image_cfg(
             source,
@@ -433,6 +437,32 @@ impl ImageLane {
             groups,
         )?;
         cfg.gpu_pool_bytes = gpu_pool_mb << 20;
+        use forebay_engine::{CenterResize as CR, CropMode as CM};
+        cfg.crop = match (crop_mode, crop_resize.as_deref()) {
+            ("random_resized", _) => CM::RandomResized,
+            ("none", _) if letterbox => CM::Letterbox,
+            ("none", _) => CM::Whole,
+            ("center", Some([h, w])) if letterbox => CM::Center(CR::Letterbox(*h, *w)),
+            ("center", Some([n])) => {
+                forebay_engine::CropMode::Center(forebay_engine::CenterResize::Short(*n))
+            }
+            ("center", Some([h, w])) => {
+                forebay_engine::CropMode::Center(forebay_engine::CenterResize::Squash(*h, *w))
+            }
+            ("center", None) => forebay_engine::CropMode::Center(
+                forebay_engine::CenterResize::Short(size.0.max(size.1) * 8 / 7),
+            ),
+            _ => {
+                return Err(PyValueError::new_err(
+                    "crop: 'random_resized', 'center' (crop_resize = short side or (h, w)) or 'none'",
+                ));
+            }
+        };
+        if cfg.crop != forebay_engine::CropMode::RandomResized && cfg.clips.is_some() {
+            return Err(PyValueError::new_err(
+                "crop modes apply to item mode, not clips",
+            ));
+        }
         let lane = py.detach(|| Lane::new(cfg)).map_err(err)?;
         let len = lane.len();
         Ok(ImageLane {
@@ -770,6 +800,8 @@ fn video_cfg(
     rule_policy: &str,
     groups: Option<Vec<u32>>,
     offsets: Option<Vec<f64>>,
+    spread: Option<f64>,
+    whole: bool,
 ) -> PyResult<forebay_engine::video::VideoConfig> {
     let mut cfg = VideoConfig::new(uri, batch, frames);
     cfg.cpu_decoders = cpu_decoders;
@@ -827,7 +859,21 @@ fn video_cfg(
         channels: audio_channels,
         seconds: audio_seconds,
     });
+    if let Some(sec) = spread
+        && (sec.is_nan() || sec <= 0.0 || stride.is_some() || fps.is_some() || offsets.is_some())
+    {
+        return Err(PyValueError::new_err(
+            "spread: seconds > 0, without stride / fps / offsets",
+        ));
+    }
+    if whole && (spread.is_some() || stride.is_some() || fps.is_some() || offsets.is_some()) {
+        return Err(PyValueError::new_err(
+            "whole: every frame of the unit; without stride / fps / offsets / spread",
+        ));
+    }
     cfg.spacing = match (stride, fps, offsets) {
+        _ if whole => Spacing::All,
+        _ if spread.is_some() => Spacing::Spread(spread.unwrap_or(0.0)),
         (_, _, Some(o)) => {
             if o.is_empty()
                 || o.windows(2).any(|w| w[1] < w[0])
@@ -892,7 +938,7 @@ impl VideoPlanner {
         source="lance", align="random", short="pad", segments=None, table=None, weights=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), window_reuse=0, window_pool_mb=256, window_block_mb=16,
-        rule="none", rule_policy="carry", groups=None, offsets=None))]
+        rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -942,6 +988,8 @@ impl VideoPlanner {
         rule_policy: &str,
         groups: Option<Vec<u32>>,
         offsets: Option<Vec<f64>>,
+        spread: Option<f64>,
+        whole: bool,
     ) -> PyResult<Self> {
         let cfg = video_cfg(
             uri,
@@ -989,6 +1037,8 @@ impl VideoPlanner {
             rule_policy,
             groups,
             offsets,
+            spread,
+            whole,
         )?;
         let planner = py
             .detach(|| forebay_engine::video::VideoPlanner::new(cfg))
@@ -1072,7 +1122,7 @@ impl VideoLane {
         source="lance", align="random", short="pad", segments=None, table=None, weights=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), window_reuse=0, window_pool_mb=256, window_block_mb=16,
-        rule="none", rule_policy="carry", groups=None, offsets=None))]
+        rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1121,6 +1171,8 @@ impl VideoLane {
         rule_policy: &str,
         groups: Option<Vec<u32>>,
         offsets: Option<Vec<f64>>,
+        spread: Option<f64>,
+        whole: bool,
     ) -> PyResult<Self> {
         let cfg = video_cfg(
             uri,
@@ -1168,6 +1220,8 @@ impl VideoLane {
             rule_policy,
             groups,
             offsets,
+            spread,
+            whole,
         )?;
         let lane = py.detach(|| VLane::new(cfg)).map_err(err)?;
         let len = lane.len();

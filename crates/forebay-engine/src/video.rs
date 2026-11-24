@@ -44,6 +44,38 @@ pub enum Spacing {
     /// the unit where it can; frames outside the video show its first / last frame and are
     /// reported as padded (frame index -1).
     Offsets(Arc<[f64]>),
+    /// The T frames spread over a window of this many seconds from the clip start, as
+    /// `torch.linspace(0, n - 1, T).long()` picks among the window's n source frames (frames past
+    /// the last repeat it when n < T): SPDL's video classification example.
+    Spread(f64),
+    /// Every frame of the unit from its start, in display order, up to `frames`; the rest of the
+    /// clip repeats the last frame and is reported padded (frame index -1): whole-video decode
+    /// (SPDL's video_dataloading example) with a fixed-shape batch.
+    All,
+}
+
+/// `torch.linspace(0, n - 1, t).long()`: float32, computed from both ends as torch does, truncated
+/// (checked against torch in bench/spdl/check_spread.py).
+pub fn linspace_indices(n: usize, t: usize) -> Vec<usize> {
+    if t == 0 || n == 0 {
+        return vec![0; t];
+    }
+    if t == 1 {
+        return vec![0];
+    }
+    let end = (n - 1) as f32;
+    let step = end / (t - 1) as f32;
+    let half = t / 2;
+    (0..t)
+        .map(|i| {
+            let v = if i < half {
+                step * i as f32
+            } else {
+                end - step * (t - 1 - i) as f32
+            };
+            (v as usize).min(n - 1)
+        })
+        .collect()
 }
 
 /// Audio for each clip: the clip's time window, decoded on the CPU, downmixed and resampled.
@@ -458,10 +490,18 @@ fn clip_times(v: &VideoTrack, frames: u32, spacing: Spacing, sel: &Selection) ->
             .collect(),
         Spacing::Fps(f) => (0..frames).map(|k| k as f64 / f).collect(),
         Spacing::Offsets(o) => o.iter().map(|x| x - o[0]).collect(),
+        // Known once the start is (the window's own frames).
+        Spacing::Spread(_) | Spacing::All => vec![0.0; frames as usize],
     };
     let span = rel.last().copied().unwrap_or(0.0);
     // The clip covers its last frame's display period; the video its last frame's.
-    let len = span + period;
+    let duration_all = last - first + period;
+    let len = match spacing {
+        Spacing::Spread(window) => window,
+        // The whole unit (its span within the video).
+        Spacing::All => (sel.hi.min(duration_all) - sel.lo).max(period),
+        _ => span + period,
+    };
     let duration = last - first + period;
     let mut keyframes: Vec<f64> = (0..v.packets.pts.len())
         .filter(|&i| v.packets.key[i])
@@ -492,13 +532,65 @@ fn clip_times(v: &VideoTrack, frames: u32, spacing: Spacing, sel: &Selection) ->
         Err(_) => (0.0, false, false),
     };
     let t0 = first + start;
+    let mut short = short;
+    // Spacing::All: frames of the unit actually shown (the rest are padding).
+    let mut all_valid = usize::MAX;
+    let rel = match spacing {
+        Spacing::Spread(window) => {
+            // The window's frames [t0, t0 + window) in display order, picked as linspace indices.
+            let eps = period * 1e-3;
+            let mut win: Vec<f64> = pts
+                .iter()
+                .map(|&p| sec(p))
+                .filter(|&t| t >= t0 - eps && t < t0 + window - eps)
+                .collect();
+            if win.is_empty() {
+                win.push(
+                    pts.iter()
+                        .map(|&p| sec(p))
+                        .find(|&t| t >= t0 - eps)
+                        .unwrap_or(last),
+                );
+            }
+            let (n, t) = (win.len(), frames as usize);
+            short |= n < t;
+            let idx: Vec<usize> = if n >= t {
+                linspace_indices(n, t)
+            } else {
+                (0..t).map(|i| i.min(n - 1)).collect()
+            };
+            idx.iter().map(|&i| win[i] - t0).collect()
+        }
+        Spacing::All => {
+            let eps = period * 1e-3;
+            let end = t0 + len;
+            let win: Vec<f64> = pts
+                .iter()
+                .map(|&p| sec(p))
+                .filter(|&t| t >= t0 - eps && t < end - eps)
+                .take(frames as usize)
+                .collect();
+            let n = win.len().max(1);
+            let lastf = win.last().copied().unwrap_or(t0);
+            all_valid = n.min(win.len());
+            (0..frames as usize)
+                .map(|i| win.get(i).copied().unwrap_or(lastf) - t0)
+                .collect()
+        }
+        _ => rel,
+    };
     // Half a frame period in: the frame shown at each time is the last one with pts <= t.
     let times: Vec<f64> = rel.iter().map(|r| t0 + r + period * 0.5).collect();
-    // Offsets past either end of the video are padded (shown_at clamps to the first / last frame).
+    // Offsets past either end of the video are padded (shown_at clamps to the first / last frame);
+    // Spacing::All pads past the unit's frames.
     let padded: Vec<bool> = rel
         .iter()
-        .map(|r| t0 + r < first - 1e-9 || t0 + r > last + period - 1e-9)
+        .enumerate()
+        .map(|(i, r)| i >= all_valid || t0 + r < first - 1e-9 || t0 + r > last + period - 1e-9)
         .collect();
+    if all_valid != usize::MAX && all_valid < frames as usize {
+        short = true;
+    }
     // Which pts each time shows (duplicates allowed: a short video or fps above the source); the
     // same rule plan_frames uses, so every one is in some group's `keep`.
     let order = forebay_index::display_order(v);
@@ -1543,6 +1635,7 @@ impl VideoPlanner {
         let audio_secs = match (cfg.audio, &cfg.spacing) {
             (Some(a), _) if a.seconds.is_some() => a.seconds,
             (Some(_), Spacing::Fps(f)) if !m.bucketed => Some(cfg.frames as f64 / *f),
+            (Some(_), Spacing::Spread(w)) => Some(*w),
             _ => None,
         };
         let stats = LaneStats::default();
@@ -2160,6 +2253,7 @@ impl VideoLane {
             (None, _) => None,
             (Some(a), _) if a.seconds.is_some() => a.seconds,
             (Some(_), Spacing::Fps(f)) if !bucketed => Some(cfg.frames as f64 / *f),
+            (Some(_), Spacing::Spread(w)) => Some(*w),
             (Some(_), _) => {
                 return Err(Error::Other(
                     "audio with stride spacing or buckets needs AudioOut::seconds".into(),

@@ -7,7 +7,7 @@ struct CropDesc {
     unsigned long long offset;  // byte offset of the image in the staging buffer
     int width, height;          // decoded image size (packed RGB, pitch = width * 3)
     float x, y, w, h;           // crop inside the decoded image, in pixels
-    int flip;                   // mirror horizontally
+    int flip;                   // bit 0: mirror horizontally; bit 1: black outside the image (letterbox)
 };
 
 __device__ __forceinline__ void bilinear(const unsigned char* p, int w, int h, float x, float y, float* rgb) {
@@ -34,12 +34,15 @@ extern "C" __global__ void crop_resize(const unsigned char* staging, const CropD
     const unsigned char* img = staging + d.offset;
     float sx = d.w / dw, sy = d.h / dh;
     int nx = min(4, max(1, (int)ceilf(sx))), ny = min(4, max(1, (int)ceilf(sy)));
-    int ox = d.flip ? dw - 1 - dx : dx;
+    int ox = (d.flip & 1) ? dw - 1 - dx : dx;
+    bool pad = (d.flip & 2) != 0;
     float rgb[3] = {0.f, 0.f, 0.f};
     for (int j = 0; j < ny; ++j)
         for (int i = 0; i < nx; ++i) {
             float x = d.x + (ox + (i + 0.5f) / nx) * sx - 0.5f;
             float y = d.y + (dy + (j + 0.5f) / ny) * sy - 0.5f;
+            // Letterbox: samples past the image are black (else the edge repeats).
+            if (pad && (x < -0.5f || y < -0.5f || x > d.width - 0.5f || y > d.height - 0.5f)) continue;
             bilinear(img, d.width, d.height, x, y, rgb);
         }
     float inv = 1.f / (nx * ny);

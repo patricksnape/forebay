@@ -133,6 +133,85 @@ fn manifest_items(dir: &std::path::Path, uri: &str) -> Result<(Vec<Arc<str>>, Ve
     Ok((objects, items))
 }
 
+/// Which part of each image becomes the output (item mode; clips crop their unit's box).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CropMode {
+    /// RandomResizedCrop(scale, ratio) and a random horizontal flip (training).
+    RandomResized,
+    /// Evaluation: resize, then a centre crop of the output size; no flip.
+    Center(CenterResize),
+    /// The whole image squashed to the output size; no flip.
+    Whole,
+    /// The whole image fitted inside the output size, aspect kept, black bars (FFmpeg scale with
+    /// force_original_aspect_ratio=decrease + pad, as SPDL's load_image_batch does); no flip.
+    Letterbox,
+}
+
+/// The resize before a centre crop.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CenterResize {
+    /// Short side to this many pixels, aspect kept (torchvision Resize(n) + CenterCrop).
+    Short(u32),
+    /// Squash to (height, width), aspect not kept (e.g. 256 x 256 then a 224 crop).
+    Squash(u32, u32),
+    /// Fit inside (height, width), aspect kept, black bars, then the centre crop (SPDL's ImageNet
+    /// example: 256 x 256 letterbox, 224 crop).
+    Letterbox(u32, u32),
+}
+
+/// The source rectangle and descriptor flags of an item's output: the crop mode's box, or the
+/// item's random resized crop and flip draws (in this order, from `rng`) for training. Flags: bit 0
+/// flip, bit 1 black outside the image (letterbox boxes reach past it).
+fn item_crop(aug: &Aug, w: u32, h: u32, rng: &mut Rng) -> (forebay_image::Rect, i32) {
+    let (oh, ow) = (aug.out.0 as f64, aug.out.1 as f64);
+    let (wf, hf) = (w as f64, h as f64);
+    let centred = |bw: f64, bh: f64| {
+        let (bw, bh) = (bw.min(wf), bh.min(hf));
+        forebay_image::Rect {
+            x: (wf - bw) / 2.0,
+            y: (hf - bh) / 2.0,
+            w: bw,
+            h: bh,
+        }
+    };
+    // Fit inside (rh, rw) keeping aspect, centred on a black canvas, then the centred (oh, ow)
+    // window of the canvas, in image pixels (may reach past the image: the black bars).
+    let letterbox = |rh: f64, rw: f64| {
+        let s = (rw / wf).min(rh / hf);
+        let (bw, bh) = (ow / s, oh / s);
+        forebay_image::Rect {
+            x: (wf - bw) / 2.0,
+            y: (hf - bh) / 2.0,
+            w: bw,
+            h: bh,
+        }
+    };
+    match aug.crop {
+        CropMode::RandomResized => {
+            let c = random_resized_crop(w, h, aug.scale, aug.ratio, || rng.f());
+            (c, (aug.flip && rng.f() < 0.5) as i32)
+        }
+        CropMode::Whole => (
+            forebay_image::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: wf,
+                h: hf,
+            },
+            0,
+        ),
+        CropMode::Letterbox => (letterbox(oh, ow), 2),
+        CropMode::Center(CenterResize::Short(n)) => {
+            let s = n as f64 / wf.min(hf);
+            (centred(ow / s, oh / s), 0)
+        }
+        CropMode::Center(CenterResize::Squash(rh, rw)) => {
+            (centred(ow * wf / rw as f64, oh * hf / rh as f64), 0)
+        }
+        CropMode::Center(CenterResize::Letterbox(rh, rw)) => (letterbox(rh as f64, rw as f64), 2),
+    }
+}
+
 /// Where the crop is resized to the output size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resize {
@@ -200,6 +279,8 @@ pub struct ImageConfig {
     /// Images then always decode whole at full resolution (no region decode / DCT scaling), so the
     /// output does not depend on which uses hit. 0: off.
     pub gpu_pool_bytes: usize,
+    /// Item mode: training random resized crops, or an evaluation crop.
+    pub crop: CropMode,
 }
 
 impl ImageConfig {
@@ -233,6 +314,7 @@ impl ImageConfig {
             window: None,
             weights: None,
             gpu_pool_bytes: 0,
+            crop: CropMode::RandomResized,
         }
     }
 }
@@ -697,6 +779,7 @@ struct Aug {
     gpu: bool,
     /// Decode whole images at full resolution (GPU decoded pool mode).
     full: bool,
+    crop: CropMode,
 }
 
 /// splitmix64 stream keyed by (seed, position): the item's augmentation draws.
@@ -727,6 +810,7 @@ fn decode_one(
         return decode_png(b, jpeg, position, fixed, aug);
     }
     let hd = dec.header(jpeg).ok()?;
+    let mut pending_flip = 0i32;
     if aug.full && fixed.is_none() {
         // Whole image, full resolution: the crop is cut by the kernel (as for lossless images), so a
         // use cut from the decoded pool gets exactly these pixels.
@@ -762,10 +846,11 @@ fn decode_one(
             };
             (c, Some(r))
         }
-        None => (
-            random_resized_crop(hd.width, hd.height, aug.scale, aug.ratio, || rng.f()),
-            None,
-        ),
+        None => {
+            let (c, flip) = item_crop(&aug, hd.width, hd.height, &mut rng);
+            pending_flip = flip;
+            (c, None)
+        }
     };
     let plan = CropPlan::for_output(hd, crop, (aug.out.1, aug.out.0), aug.dct);
     let off = reserve(b, plan.bytes())?;
@@ -787,7 +872,6 @@ fn decode_one(
             flip: 0,
         });
     }
-    let flip = aug.flip && rng.f() < 0.5;
     Some(CropDesc {
         offset: off as u64,
         width: d.width as i32,
@@ -796,7 +880,7 @@ fn decode_one(
         y: d.crop.y as f32,
         w: d.crop.w as f32,
         h: d.crop.h as f32,
-        flip: flip as i32,
+        flip: pending_flip,
     })
 }
 
@@ -835,14 +919,11 @@ fn lossless_desc(
     aug: Aug,
 ) -> CropDesc {
     let mut rng = Rng::new(aug.seed, position);
-    let (r, flip) = match fixed {
-        Some(r) => (r, false),
+    let (r, flags) = match fixed {
+        Some(r) => (r, 0),
         None => {
-            let c = random_resized_crop(w, h, aug.scale, aug.ratio, || rng.f());
-            (
-                [c.x as f32, c.y as f32, c.w as f32, c.h as f32],
-                aug.flip && rng.f() < 0.5,
-            )
+            let (c, flags) = item_crop(&aug, w, h, &mut rng);
+            ([c.x as f32, c.y as f32, c.w as f32, c.h as f32], flags)
         }
     };
     CropDesc {
@@ -853,7 +934,7 @@ fn lossless_desc(
         y: r[1],
         w: r[2],
         h: r[3],
-        flip: flip as i32,
+        flip: flags,
     }
 }
 
@@ -877,7 +958,8 @@ fn decode_one_cpu(
     use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions};
     let mut rng = Rng::new(aug.seed, position);
     let hd = dec.header(jpeg).ok()?;
-    let crop = random_resized_crop(hd.width, hd.height, aug.scale, aug.ratio, || rng.f());
+    let (crop, flags) = item_crop(&aug, hd.width, hd.height, &mut rng);
+    let flip = flags & 1 != 0;
     let plan = CropPlan::for_output(hd, crop, (aug.out.1, aug.out.0), aug.dct);
     cr.scratch.resize(plan.bytes(), 0);
     let d = dec.decode_into(jpeg, &plan, &mut cr.scratch).ok()?;
@@ -892,7 +974,6 @@ fn decode_one_cpu(
         .crop(d.crop.x, d.crop.y, d.crop.w, d.crop.h)
         .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear));
     cr.rs.resize(&src, &mut cr.dst, &opt).ok()?;
-    let flip = aug.flip && rng.f() < 0.5;
     let (h, w) = (aug.out.0 as usize, aug.out.1 as usize);
     let plane = h * w;
     // SAFETY: slot `slot` owns [3 + slot * 3 * plane, + 3 * plane) of the staging region (sized
@@ -1886,6 +1967,7 @@ impl ImageLane {
             format: cfg.format,
             gpu: cfg.gpu_decompress,
             full: cfg.gpu_pool_bytes > 0,
+            crop: cfg.crop,
         };
         let stats = Arc::new(ImageStats::default());
         for _ in 0..cfg.threads.max(1) {
@@ -1909,6 +1991,16 @@ impl ImageLane {
         let (dispatched_io, dispatched_io2) = (dispatched.clone(), dispatched.clone());
         let group = planner.model.group;
         // Clip mode on a window plan: a range cache under the clip reads.
+        if cpu
+            && matches!(
+                cfg.crop,
+                CropMode::Letterbox | CropMode::Center(CenterResize::Letterbox(..))
+            )
+        {
+            return Err(Error::Other(
+                "letterbox crops need resize=\"gpu\" (black bars are drawn by the kernel)".into(),
+            ));
+        }
         // GPU decoded pool (window plans, item mode, GPU resize, CPU-decoded images).
         let dpool: Option<CudaSlice<u8>> = if cfg.gpu_pool_bytes > 0 {
             if planner.model.window.is_none() || clips.is_some() {

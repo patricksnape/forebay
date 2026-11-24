@@ -19,7 +19,8 @@ pub mod window_io;
 pub use device::{DType, DeviceTensor};
 pub use forebay_plan::Align;
 pub use image::{
-    Extra, ExtraCodec, ImageBatch, ImageClips, ImageConfig, ImageLane, Resize, Source,
+    CenterResize, CropMode, Extra, ExtraCodec, ImageBatch, ImageClips, ImageConfig, ImageLane,
+    Resize, Source,
 };
 pub use tensor::{TensorBatch, TensorConfig, TensorLane, TensorSpec};
 pub use video::{

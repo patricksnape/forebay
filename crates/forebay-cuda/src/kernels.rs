@@ -53,7 +53,7 @@ pub struct CropDesc {
     pub y: f32,
     pub w: f32,
     pub h: f32,
-    /// Mirror horizontally (non-zero).
+    /// Bit 0: mirror horizontally; bit 1: samples outside the image are black (letterbox).
     pub flip: i32,
 }
 

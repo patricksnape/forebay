@@ -202,7 +202,8 @@ class UnitTable:
 class Plan:
     """What each step contains: `batch` items per step in a seeded order.
 
-    shuffle: "global" (every item anywhere), "runs:K" (each batch is batch/K runs of K adjacent items:
+    shuffle: "global" (every item anywhere), "none" (storage order every epoch: evaluation),
+    "runs:K" (each batch is batch/K runs of K adjacent items:
     one read per run, for object stores), or "block:B,W" (blocks of B items mixed in windows of W).
     """
 
@@ -273,6 +274,9 @@ class _Image:
     staging_mb: int = 0
     format: str = "auto"
     decompress: str = "auto"
+    crop: str = "random_resized"
+    crop_resize: tuple | None = None
+    letterbox: bool = False
 
 
 @dataclass(frozen=True)
@@ -305,6 +309,8 @@ class _Video:
     audio_channels: int = 1
     audio_seconds: float | None = None
     offsets: tuple | None = None
+    spread: float | None = None
+    whole: bool = False
 
 
 @dataclass(frozen=True)
@@ -344,8 +350,17 @@ class Pipeline:
     def image(self, size: int | tuple[int, int] = 224, crop: str = "random_resized",
               scale=(0.08, 1.0), ratio=(3 / 4, 4 / 3), flip: bool = True, dct_scaling: bool = True,
               resize: str = "gpu", clips: dict | None = None, staging_mb: int = 0,
-              format: str = "auto", decompress: str = "auto") -> Pipeline:
-        """resize: "gpu" (decode threads only decode the crop; a kernel resizes on the lane stream) or
+              format: str = "auto", decompress: str = "auto", crop_resize=None,
+              letterbox: bool = False) -> Pipeline:
+        """crop: "random_resized" (training: RandomResizedCrop(scale, ratio) + flip), "center"
+        (evaluation: resize, then a centre crop of `size`; crop_resize = the short side, aspect kept,
+        as torchvision Resize(n) + CenterCrop, default size * 8 / 7; or (h, w) to squash first, as
+        or "none" (the whole image squashed to `size`). letterbox=True fits inside instead of
+        squashing, aspect kept, with black bars (FFmpeg scale force_original_aspect_ratio=decrease +
+        pad, which SPDL's load_image_batch uses: its ImageNet example is crop="center",
+        crop_resize=(256, 256), letterbox=True).
+
+        resize: "gpu" (decode threads only decode the crop; a kernel resizes on the lane stream) or
         "cpu" (decode threads also resize, flip and lay out; the GPU only receives a copy).
 
         clips: video frames stored as JPEG rows in order: {"frames": T, "units": [(first row, n rows,
@@ -372,23 +387,31 @@ class Pipeline:
             raise ValueError("format: 'auto' (JPEG / PNG) or 'fbzc'")
         if decompress not in ("auto", "gpu", "cpu"):
             raise ValueError("decompress: 'auto', 'gpu' or 'cpu'")
-        if crop != "random_resized":
-            raise ValueError("v0 supports crop='random_resized'")
+        if crop not in ("random_resized", "center", "none"):
+            raise ValueError("crop: 'random_resized' (training), 'center' or 'none' (evaluation)")
+        if crop_resize is not None:
+            crop_resize = (int(crop_resize),) if isinstance(crop_resize, int) else tuple(int(x) for x in crop_resize)
         hw = (size, size) if isinstance(size, int) else tuple(size)
         if clips and clips.get("windows"):
             clips = _clip_windows(clips)
         return replace(self, _image=_Image(hw, tuple(scale), tuple(ratio), flip, dct_scaling, resize, clips,
-                                           staging_mb, format, decompress))
+                                           staging_mb, format, decompress, crop, crop_resize, bool(letterbox)))
 
     def video(self, frames: int = 16, stride: int | None = None, fps: float | None = None,
               size=224, align: str = "random", short: str = "pad", sessions: int = 3,
               buckets=None, manifest: str | None = None, decode: str = "nvdec",
-              cpu_threads: int | None = None, crop=None, crop_jitter=(0.0, 0.0), offsets=None) -> Pipeline:
+              cpu_threads: int | None = None, crop=None, crop_jitter=(0.0, 0.0), offsets=None,
+              spread: float | None = None, whole: bool = False) -> Pipeline:
         """Clips of `frames` frames: every `stride`th source frame (default 1), or at `fps` frames per
         second whatever the source rate (frames=4k+1 for Wan-style VAEs is just frames=81), or at
         `offsets` (seconds from an anchor time, LeRobot delta_timestamps style: frames = len(offsets);
-        frames past either end of the video repeat its first / last frame and have batch['frame'] -1). Decoded
-        with NVDEC (`sessions` decoder sessions), resized to `size` on the GPU.
+        frames past either end of the video repeat its first / last frame and have batch['frame'] -1), or
+        spread over `spread` seconds from the clip start (the window's n source frames picked as
+        torch.linspace(0, n - 1, frames).long(), the last repeated when n < frames: SPDL's video
+        classification sampling), or with `whole` every frame of the unit from its start, in display
+        order, up to `frames` (the rest repeat the last frame with batch['frame'] -1: whole-video
+        decode in a fixed-shape batch). Decoded with NVDEC (`sessions` decoder sessions), resized to `size`
+        on the GPU.
 
         align: "random" (start anywhere; decoding starts at the preceding keyframe) or "keyframe"
         (start on a keyframe, uniformly over keyframes that leave room: no wasted decode, starts on
@@ -427,6 +450,7 @@ class Pipeline:
                                            align=align, short=short, decode=decode, cpu_threads=cpu_threads,
                                            crop=crop, crop_jitter=tuple(crop_jitter),
                                            offsets=None if offsets is None else tuple(float(x) for x in offsets),
+                                           spread=None if spread is None else float(spread), whole=bool(whole),
                                            buckets=shapes,
                                            sample_buckets=None if buckets is None else tuple(buckets)))
 
@@ -885,7 +909,7 @@ class Pipeline:
         vd, p = self._video, self.plan
         kw = dict(
             stride=vd.stride, fps=vd.fps, size=vd.size, seed=p.seed,
-            offsets=None if vd.offsets is None else list(vd.offsets),
+            offsets=None if vd.offsets is None else list(vd.offsets), spread=vd.spread, whole=vd.whole,
             start_step=self._start_step, dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle, sessions=vd.sessions, device=self._device,
             max_batches_out=self._max_batches_out, io_limit=self._io_limit, endpoint=p.source.endpoint,
             # The video lane counts lookahead in items (clips in flight), the others in batches.
@@ -1097,6 +1121,9 @@ class Pipeline:
         args, kw = self._image_args()
         if self.plan.window is not None and self.plan.window.gpu_pool_mb:
             kw["gpu_pool_mb"] = int(self.plan.window.gpu_pool_mb)
+        if im.crop != "random_resized":
+            kw.update(crop_mode=im.crop, crop_resize=None if im.crop_resize is None else list(im.crop_resize),
+                      letterbox=im.letterbox)
         lane = _forebay.ImageLane(*args, **kw)
         lanes.append(lane)
         fields = _resolve_fields(self) if self._fields else None
