@@ -270,13 +270,17 @@ impl RangeCache {
                 reqs.extend(reads(u));
             }
         }
-        let objs: Vec<(Arc<str>, u64)> = reqs
-            .iter()
-            .map(|r| (r.object.clone(), r.range.start))
-            .collect();
-        let bufs = sched.read_many(reqs).await;
+        // Keep the merged runs (not per-request slices): a reader that merges adjacent ranges of
+        // its own (clip frames) then finds its merged range inside one run.
+        let cfg = sched.config().clone();
+        let groups = forebay_io::coalesce(&reqs, cfg.coalesce_gap, cfg.max_coalesced);
+        let got = futures::future::join_all(groups.into_iter().map(|(g, _)| {
+            let s = sched.clone();
+            async move { (g.object.clone(), g.range.start, s.read(g).await) }
+        }))
+        .await;
         let mut map: WinBytes = HashMap::new();
-        for ((o, start), b) in objs.into_iter().zip(bufs) {
+        for (o, start, b) in got {
             if let Ok(b) = b {
                 map.entry(o).or_default().push((start, b));
             }

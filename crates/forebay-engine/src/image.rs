@@ -1179,26 +1179,67 @@ fn window_plan(
     cfg: &ImageConfig,
     spec: &WindowSpec,
     idx: &[Item],
+    clips: Option<&ImageClips>,
 ) -> Result<forebay_plan::WindowPlan> {
-    let n = idx.len() as u64;
+    // Planned units: rows (item mode) or clip units (a unit's bytes: all of its rows).
+    let (lens, labels): (Vec<u64>, Vec<i64>) = match clips {
+        None => idx.iter().map(|e| (e.len as u64, e.label)).unzip(),
+        Some(cl) => cl
+            .units
+            .iter()
+            .map(|&(first, len, _)| {
+                let b: u64 = (first..first + len as u64)
+                    .map(|r| idx[r as usize].len as u64)
+                    .sum();
+                (b, idx[first as usize].label)
+            })
+            .unzip(),
+    };
+    let n = lens.len() as u64;
     crate::window_io::build_plan(
         cfg.seed,
         cfg.batch as u64 * cfg.rank.size,
         spec,
-        &idx.iter().map(|e| e.len as u64).collect::<Vec<_>>(),
+        &lens,
         repeats_of(cfg, n)?,
         || {
             let mut codes: std::collections::BTreeMap<i64, u32> = Default::default();
             Arc::new(
-                idx.iter()
-                    .map(|e| {
+                labels
+                    .iter()
+                    .map(|l| {
                         let k = codes.len() as u32;
-                        *codes.entry(e.label).or_insert(k)
+                        *codes.entry(*l).or_insert(k)
                     })
                     .collect(),
             )
         },
     )
+}
+
+/// A clip unit's reads: every row's frame, and the rows' extras (clips with an extra column).
+fn clip_unit_reads(
+    cl: &ImageClips,
+    unit: u64,
+    idx: &[Item],
+    objects: &[Arc<str>],
+    xlocs: Option<&Vec<(u32, u64, u32)>>,
+) -> Vec<Read> {
+    let (first, len, _) = cl.units[unit as usize];
+    let mut v: Vec<Read> = (first..first + len as u64)
+        .map(|r| item_read(idx, objects, r))
+        .collect();
+    if let Some(l) = xlocs {
+        let mut xr: Vec<u64> = (first..first + len as u64).collect();
+        if let Some(&r) = cl.extra_rows.get(unit as usize) {
+            xr = vec![r];
+        }
+        for r in xr {
+            let (o, off, n) = l[r as usize];
+            v.push(Read::new(objects[o as usize].clone(), off..off + n as u64));
+        }
+    }
+    v
 }
 
 /// What an image lane will read, step by step, without reading or a GPU: the plan's samples
@@ -1279,12 +1320,7 @@ impl ImagePlanner {
         let group = merge_batches(&cfg, &idx, ARENA);
         let window = match &cfg.window {
             None => None,
-            Some(_) if clips.is_some() => {
-                return Err(Error::Other(
-                    "window plans cover item mode (not clips) for now".into(),
-                ));
-            }
-            Some(spec) => Some(Arc::new(window_plan(&cfg, spec, &idx)?)),
+            Some(spec) => Some(Arc::new(window_plan(&cfg, spec, &idx, clips.as_deref())?)),
         };
         Ok(ImagePlanner {
             model: ReadModel {
@@ -1453,33 +1489,59 @@ impl ImagePlanner {
         let g = cfg.batch as u64 * cfg.rank.size;
         let (mut st, mut tt) = (SampleTable::default(), StepTable::default());
         let mut seen: std::collections::BTreeSet<(u32, u32)> = Default::default();
+        let plan = image_plan(cfg, m.n_items, cfg.shuffle);
         for s in s0..s0 + steps {
             let b = wp.rank_batch(s, cfg.rank.size, cfg.rank.rank);
             let pos0 = s * g + cfg.rank.rank * cfg.batch as u64;
             let mut bytes = 0u64;
+            // Clip mode: each use's clip rows (the lane's own draw).
+            let clip_first: Option<(Vec<u64>, u32)> = m.clips.as_ref().map(|cl| {
+                let items: Vec<forebay_plan::Item> = b
+                    .uses
+                    .iter()
+                    .enumerate()
+                    .map(|(i, x)| plan.item_of(x.unit, x.copy, b.epoch, pos0 + i as u64))
+                    .collect();
+                let (rows, _, _) = clip_rows(cl, &items, cfg.seed, cfg.size);
+                let t = cl.frames as usize;
+                ((0..items.len()).map(|i| rows[i * t]).collect(), cl.frames)
+            });
             for (i, x) in b.uses.iter().enumerate() {
-                let e = m.idx[x.unit as usize];
+                let (row, nrows) = match &clip_first {
+                    Some((first, t)) => (first[i], *t),
+                    None => (x.unit, 1),
+                };
+                let item_bytes: u64 = (row..row + nrows as u64)
+                    .map(|r| m.idx[r as usize].len as u64)
+                    .sum();
                 st.step.push(s);
                 st.slot.push(i as u32);
                 st.position.push(pos0 + i as u64);
                 st.epoch.push(b.epoch);
                 st.unit.push(x.unit);
-                st.row.push(x.unit);
-                st.rows.push(1);
-                st.label.push(e.label);
-                st.bytes.push(e.len as u64);
+                st.row.push(row);
+                st.rows.push(nrows);
+                st.label.push(m.idx[row as usize].label);
+                st.bytes.push(item_bytes);
                 st.copy.push(x.copy);
-                bytes += e.len as u64;
+                bytes += item_bytes;
             }
             let (mut gets, mut fetched) = (0f64, 0f64);
             if seen.insert((b.epoch, b.window)) {
                 let mut reqs = Vec::new();
                 for (blk, _) in wp.window_reads(b.epoch, b.window) {
-                    reqs.extend(
-                        wp.layout()
-                            .block_units(blk as usize)
-                            .map(|u| item_read(&m.idx, &m.objects, u)),
-                    );
+                    for u in wp.layout().block_units(blk as usize) {
+                        match &m.clips {
+                            Some(cl) => reqs.extend(clip_unit_reads(
+                                cl,
+                                u,
+                                &m.idx,
+                                &m.objects,
+                                m.xlocs.as_deref(),
+                            )),
+                            None => reqs.push(item_read(&m.idx, &m.objects, u)),
+                        }
+                    }
                 }
                 for (gr, _) in forebay_io::coalesce(&reqs, cfg.coalesce_gap, m.max_coalesced) {
                     gets += 1.0;
@@ -1698,6 +1760,7 @@ impl ImageLane {
             .window
             .as_ref()
             .map_or(ARENA, |w| crate::window_io::arena_bytes(w, ARENA));
+        let window_transport = transport.clone();
         let sched = Scheduler::new(transport, Arena::heap(arena_bytes), io_cfg);
         // Read bytes in flight for clip batches: 3/4 of the arena, in BUDGET_UNIT permits.
         let budget_units = ((ARENA as u64 * 3 / 4) / BUDGET_UNIT).max(1) as u32;
@@ -1773,7 +1836,31 @@ impl ImageLane {
         let fatal_io = fatal.clone();
         let (dispatched_io, dispatched_io2) = (dispatched.clone(), dispatched.clone());
         let group = planner.model.group;
-        let io = if let Some(wp) = planner.model.window.clone() {
+        // Clip mode on a window plan: a range cache under the clip reads.
+        let cwin = match (&clips, &planner.model.window, &cfg.window) {
+            (Some(cl), Some(wp), Some(spec)) => {
+                let (cl2, idx4, objects4, xlocs4) =
+                    (cl.clone(), idx.clone(), objects.clone(), xlocs.clone());
+                let reads: crate::window_io::UnitReads = Arc::new(move |u| {
+                    clip_unit_reads(&cl2, u, &idx4, &objects4, xlocs4.as_deref())
+                });
+                let wsched = Scheduler::new(
+                    window_transport.clone(),
+                    Arena::heap(crate::window_io::arena_bytes(spec, ARENA)),
+                    IoConfig {
+                        hedge: None,
+                        initial_limit: cfg.io_limit,
+                        max_limit: 1024,
+                        ..Default::default()
+                    },
+                );
+                let rc = crate::window_io::RangeCache::new(wsched, wp.clone(), reads);
+                sched.set_cache(rc.clone());
+                Some((wp.clone(), rc))
+            }
+            _ => None,
+        };
+        let io = if let (Some(wp), None) = (planner.model.window.clone(), &clips) {
             let (sched2, idx2) = (sched.clone(), idx.clone());
             let (idx3, objects3) = (idx.clone(), objects.clone());
             rt.spawn(async move {
@@ -1867,6 +1954,10 @@ impl ImageLane {
                     cl.clone(),
                     xlocs.clone(),
                 );
+                // Window plans: a window's clip units are read whole into a range cache on the
+                // scheduler; each step's clips are the composed uses, read (from the cache) once
+                // their window is resident.
+                let wcache = cwin.clone();
                 let planned = futures::stream::iter(start..).then(move |s| {
                     let (plan, idx, objects, cl, xlocs, budget) = (
                         plan3.clone(),
@@ -1876,8 +1967,24 @@ impl ImageLane {
                         xlocs3.clone(),
                         budget.clone(),
                     );
+                    let wcache = wcache.clone();
                     async move {
-                        let items = plan.rank_batch(s, rank.size, rank.rank);
+                        let items = match &wcache {
+                            Some((wp, rc)) => {
+                                let bt = wp.rank_batch(s, rank.size, rank.rank);
+                                rc.wait(bt.epoch, bt.window).await;
+                                let g = batch as u64 * rank.size;
+                                let pos0 = s * g + rank.rank * batch as u64;
+                                bt.uses
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, x)| {
+                                        plan.item_of(x.unit, x.copy, bt.epoch, pos0 + i as u64)
+                                    })
+                                    .collect()
+                            }
+                            None => plan.rank_batch(s, rank.size, rank.rank),
+                        };
                         let (rows, crops, pos) = clip_rows(&cl, &items, seed, size);
                         // The clips' extras go in the same read_many: a batch claims all its
                         // read memory at once, in step order. (Reading them after the frames let
