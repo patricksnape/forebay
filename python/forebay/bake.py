@@ -18,7 +18,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -36,6 +36,7 @@ class BakeReport:
     out_bytes: int = 0  # bytes written (after transcodes)
     transcoded: dict = field(default_factory=dict)
     out: str | None = None
+    gop: object = None  # forebay.gop.GopReport per video column ({column: report})
 
     def text(self) -> str:
         g = lambda b: f"{b / 2**30:.2f} GiB"  # noqa: E731
@@ -44,7 +45,10 @@ class BakeReport:
              f"{g(self.unique_bytes)}")
         if self.out_bytes:
             s += f", written {g(self.out_bytes)} ({self.out_bytes / max(self.unique_bytes, 1):.2f}x of unique)"
-        return s + (f"; transcoded {self.transcoded}" if self.transcoded else "")
+        s += f"; transcoded {self.transcoded}" if self.transcoded else ""
+        for c, g in (self.gop or {}).items():
+            s += f"\n{c}: " + g.text()
+        return s
 
 
 def _order(src_uri, rows_tbl, order, n):
@@ -90,8 +94,13 @@ def _transcode(data: bytes, how: str) -> bytes:
 
 
 def bake(src, out: str, order="storage", columns=None, transcode: dict | None = None, rows_per_file: int = 4096,
-         dry_run: bool = False, endpoint: str | None = None, manifest_bin: str | None = None) -> BakeReport:
-    """Bake `src` (a dataset URI or fb.Dataset) into OUT (a local directory). See the module doc."""
+         dry_run: bool = False, endpoint: str | None = None, manifest_bin: str | None = None, rows=None,
+         tmpdir: str | None = None) -> BakeReport:
+    """Bake `src` (a dataset URI or fb.Dataset) into OUT (a local directory). See the module doc.
+    rows: only these dataset rows (in `order`). transcode values: "fbzc" (images) or fb.Video(...)
+    (videos: re-encoded with a chosen GOP; the column's `<column>_index` media index is rebuilt and
+    the width / height / fps / duration_s scalars follow the new encode). tmpdir: scratch for
+    video encodes (default: the system temp directory)."""
     import lance
     import pyarrow as pa
     from lance.blob import blob_array, blob_field
@@ -107,26 +116,62 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
     cols = list(columns or meta["blob_columns"])
     transcode = dict(transcode or {})
     perm = _plan_order(order, n) if hasattr(order, "plan_view") else _order(src_uri, rows_tbl, order, n)
+    if rows is not None:
+        keep = set(int(r) for r in rows)
+        perm = np.asarray([r for r in perm if int(r) in keep], np.int64)
+    from forebay.gop import Video, choose_gop
+
+    videos = {c: v for c, v in transcode.items() if isinstance(v, Video)}
+    derived = {}  # index column -> its video column
+    for c in videos:
+        ic = f"{c}_index"
+        if ic not in meta["blob_columns"]:
+            raise ValueError(f"transcode {c}: a video column needs its media index column {ic}")
+        derived[ic] = c
+        if ic in cols:
+            cols.remove(ic)
+        cols.insert(cols.index(c) + 1, ic)
+    gop_reports = {}
+    for c, v in list(videos.items()):
+        if v.gop == "auto":
+            pipe = v.pipeline or (order if hasattr(order, "plan_view") else None)
+            if pipe is None:
+                raise ValueError(f"transcode {c}: fb.Video(gop='auto') needs pipeline= (or order=pipe)")
+            gop_reports[c] = choose_gop(pipe, v, src=src_uri, tmpdir=tmpdir, manifest_bin=manifest_bin,
+                                        endpoint=endpoint)
+            videos[c] = v = replace(v, gop=gop_reports[c].chosen)
+        transcode[c] = v
+    n = len(perm)
     loc = {c: (np.asarray(rows_tbl.column(f"{c}.object")), np.asarray(rows_tbl.column(f"{c}.offset")),
                np.asarray(rows_tbl.column(f"{c}.len"))) for c in cols}
     # Unique blobs in first-use order (rows in the new order, a row's columns together).
     uid: dict = {}
-    seq = []  # (column, object, offset, len) per unique blob, in write order
+    seq = []  # (column, object, offset, len, video uid for a derived index) per unique blob, in write order
     refs = {c: np.empty(n, np.int64) for c in cols}
     src_bytes = 0
     for new, r in enumerate(perm):
         for c in cols:
             o, off, ln = int(loc[c][0][r]), int(loc[c][1][r]), int(loc[c][2][r])
             src_bytes += ln
+            if c in derived:  # rebuilt from its video's new encode
+                vu = int(refs[derived[c]][new])
+                key = ("index of", vu)
+                if key not in uid:
+                    uid[key] = len(seq)
+                    seq.append((c, o, off, ln, vu))
+                refs[c][new] = uid[key]
+                continue
             # Keyed by the transcode (not the column): a frame used as img2 and as the next pair's
             # img1 is one blob; a raw and a transcoded copy of the same bytes are two.
-            key = (transcode.get(c), o, off, ln)
+            key = (repr(transcode.get(c)), o, off, ln)
             if key not in uid:
                 uid[key] = len(seq)
-                seq.append((c, o, off, ln))
+                seq.append((c, o, off, ln, None))
             refs[c][new] = uid[key]
     rep = BakeReport(rows=n, columns=cols, unique_blobs=len(seq), blob_refs=n * len(cols), source_bytes=src_bytes,
-                     unique_bytes=sum(s[3] for s in seq), transcoded=transcode, out=out)
+                     unique_bytes=sum(s[3] for s in seq), out=out, gop=gop_reports or None,
+                     transcoded={c: (v if isinstance(v, str) else f"h264 gop {v.gop:g} s"
+                                     + (f" short side {v.short_side}" if v.short_side else "")) for c, v in transcode.items()})
     if dry_run:
         return rep
     blobs_dir = os.path.join(out, "blobs.lance")
@@ -137,20 +182,59 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
                      blob_field("data", dedicated_size_threshold=1 << 40)])
     written = [0]
 
+    new_index: dict = {}  # video uid -> its rebuilt media index
+    stats: dict = {}  # video uid -> ingest stats of its new encode
+    import concurrent.futures as cf
+    import tempfile
+
+    work = tempfile.mkdtemp(prefix="forebay-bake-", dir=tmpdir) if videos else None
+    pool = cf.ThreadPoolExecutor(max(v.workers for v in videos.values())) if videos else None
+
+    def video(u, b, v):
+        from forebay.tools.ingest_lance import encode_video
+
+        import forebay._forebay as fbn
+
+        a, z = os.path.join(work, f"{u}.in"), os.path.join(work, f"{u}.mp4")
+        with open(a, "wb") as f:
+            f.write(b)
+        try:
+            encode_video(a, z, v.gop, v.short_side, v.crf, v.preset)
+            ix, st = fbn.ingest(z)
+            with open(z, "rb") as f:
+                return f.read(), ix, st
+        finally:
+            for p in (a, z):
+                if os.path.exists(p):
+                    os.unlink(p)
+
     def batches():
         files: dict = {}
         try:
             for s in range(0, len(seq), 256):
                 part = seq[s:s + 256]
-                data = []
-                for c, o, off, ln in part:
+                raw = []
+                for c, o, off, ln, vu in part:
+                    if vu is not None:
+                        raw.append(None)
+                        continue
                     f = files.get(o)
                     if f is None:
                         f = files[o] = M.open_ranged(uri_of[o], endpoint)
                     f.seek(off)
-                    b = f.read(ln)
-                    if c in transcode and ln:
-                        b = _transcode(b, transcode[c])
+                    raw.append(f.read(ln))
+                jobs = {j: pool.submit(video, s + j, raw[j], transcode[p[0]]) for j, p in enumerate(part)
+                        if p[0] in videos and p[3]}
+                data = []
+                for j, (c, o, off, ln, vu) in enumerate(part):
+                    if vu is not None:
+                        b = new_index.pop(vu, b"")
+                    elif j in jobs:
+                        b, new_index[s + j], stats[s + j] = jobs[j].result()
+                    else:
+                        b = raw[j]
+                        if c in transcode and ln:
+                            b = _transcode(b, transcode[c])
                     written[0] += len(b)
                     data.append(b)
                 yield pa.record_batch([pa.array(range(s, s + len(part)), pa.int64()),
@@ -159,8 +243,13 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
             for f in files.values():
                 f.close()
 
-    lance.write_dataset(pa.RecordBatchReader.from_batches(sch, batches()), blobs_dir, schema=sch,
-                        mode="overwrite", max_rows_per_file=rows_per_file)
+    try:
+        lance.write_dataset(pa.RecordBatchReader.from_batches(sch, batches()), blobs_dir, schema=sch,
+                            mode="overwrite", max_rows_per_file=rows_per_file)
+    finally:
+        if pool is not None:
+            pool.shutdown()
+            shutil.rmtree(work, ignore_errors=True)
     exe = manifest_bin or shutil.which("forebay-manifest")
     if exe is None:
         raise RuntimeError("bake needs forebay-manifest (pass manifest_bin= or put it on PATH)")
@@ -175,9 +264,16 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
     blobs = {c: (bo[pos[refs[c]]].tolist(), boff[pos[refs[c]]].tolist(), bln[pos[refs[c]]].tolist()) for c in cols}
     scal = [c for c in meta["scalar_columns"] if c in rows_tbl.column_names]
     scalars = {c: [rows_tbl.column(c)[int(r)].as_py() for r in perm] for c in scal}
+    for c in videos:  # the new encode's geometry / timing
+        for k in ("width", "height", "fps", "duration_s"):
+            if k in scalars:
+                scalars[k] = [stats.get(int(u), {}).get(k, x) for u, x in zip(refs[c], scalars[k])]
     ks = kinds_of(src_uri)
     out_kinds = {c: ks[c] for c in cols if c in ks}
     for c, how in transcode.items():
+        if isinstance(how, Video):
+            out_kinds[c] = Kind("h264", out_kinds.get(c, Kind()).role)
+            continue
         k = out_kinds.get(c, Kind(role="image"))
         out_kinds[c] = Kind("fbzc", k.role, k.dtype, k.shape) if how == "fbzc" else k
     M.write_manifest(os.path.abspath(out), blobs, scalars, bobjs, "forebay.bake", None, endpoint, out_kinds)

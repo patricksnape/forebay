@@ -258,7 +258,8 @@ def _explain_video(pipe, st) -> Report:
             "long GOPs cap random access: random starts decode up to a whole GOP of lead-in, keyframe-aligned "
             f"starts get few start points; a {gop_s} s GOP costs ~30% more bytes (K400 at 320p, CRF 20: +33%)",
             f"re-encode while ingesting: {ingest}" if facts["source"] == "folder" else
-            f"re-encode the sources and re-ingest: python -m forebay.tools.ingest_lance NEW.lance <sources> --gop {gop_s}",
+            f"bake a re-encoded copy, the GOP measured for this pipeline: fb.bake('{uri}', NEW, order=pipe, "
+            "transcode={'media': fb.Video(gop='auto', pipeline=pipe)}) (fb.choose_gop(pipe): the table only)",
             gain=1 / max(1 - lead_first * (1 - gop_s / gop), 0.2) if loader_bound and vd.align == "random" else 1.0,
             kind="speed" if loader_bound and vd.align == "random" else "quality"))
     # --- Source resolution. (Not with crops: shrinking whole frames shrinks the crops too, often

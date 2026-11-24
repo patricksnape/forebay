@@ -65,19 +65,24 @@ REENCODE = None  # (gop seconds | None, short side | None), set from --gop / --s
 MEDIA_EXT = (".mp4", ".m4v", ".mov", ".mkv", ".webm")
 
 
-def _reencode(path, gop, short_side):
-    """H.264 re-encode: a keyframe every `gop` seconds, short side scaled to `short_side`."""
-    tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
-    tmp.close()
+def encode_video(path, dst, gop=None, short_side=None, crf=20, preset="veryfast"):
+    """H.264 re-encode of `path` into `dst`: a keyframe every `gop` seconds (on a fixed time grid,
+    no scene-cut keyframes), short side scaled to `short_side`, audio copied."""
     vf = []
     if short_side:
         vf = ["-vf", f"scale='if(lt(iw,ih),{short_side},-2)':'if(lt(iw,ih),-2,{short_side})'"]
     kf = ["-force_key_frames", f"expr:gte(t,n_forced*{gop})", "-sc_threshold", "0"] if gop else []
-    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", path, "-map", "0:v:0", "-map", "0:a?",
-                    *vf, "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-                    "-pix_fmt", "yuv420p", *kf,
-                    "-c:a", "copy", "-movflags", "+faststart", tmp.name], check=True)
-    return tmp.name
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", path, "-map", "0:v:0",
+                    "-map", "0:a?", *vf, "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", preset,
+                    "-crf", str(crf), "-pix_fmt", "yuv420p", *kf, "-c:a", "copy", "-movflags", "+faststart", dst],
+                   check=True)
+    return dst
+
+
+def _reencode(path, gop, short_side):
+    tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
+    tmp.close()
+    return encode_video(path, tmp.name, gop, short_side)
 
 
 def collect(inputs):
@@ -211,7 +216,7 @@ def main(argv=None):
         build_manifest(a.out, so, a.manifest_bin)
 
 
-def build_manifest(uri, storage_options=None, manifest_bin=None):
+def build_manifest(uri, storage_options=None, manifest_bin=None, quiet=False):
     """Run forebay-manifest (`manifest_bin`, else forebay-manifest on PATH) for a video dataset."""
     exe = manifest_bin or shutil.which("forebay-manifest")
     cols = ["label", "duration_s", "width", "height", "fps"]
@@ -221,8 +226,9 @@ def build_manifest(uri, storage_options=None, manifest_bin=None):
     if exe is None:
         print("forebay-manifest not found; build the manifest with:\n  " + " ".join(cmd))
         return
-    subprocess.run(cmd, check=True)
-    print(f"manifest: {uri.rstrip('/')}/_forebay")
+    subprocess.run(cmd, check=True, capture_output=quiet)
+    if not quiet:
+        print(f"manifest: {uri.rstrip('/')}/_forebay")
 
 
 if __name__ == "__main__":
