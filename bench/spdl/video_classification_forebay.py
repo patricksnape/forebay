@@ -25,14 +25,14 @@ from examples.video_classification import video_classification as spdl_example  
 import forebay as fb  # noqa: E402
 
 
-def forebay_pipeline(args, rank, world_size):
+def forebay_pipeline(args, rank, world_size, decode="nvdec"):
     ds = fb.Dataset(args.dataset)
     n = fb._forebay.VideoPlanner(args.dataset, 1, args.num_frames).len
     sec = args.subclip_duration
     plan = fb.Plan(ds, batch=args.batch_size * world_size, rank=(world_size, rank), seed=0,
                    units=fb.UnitTable(video=tuple(range(n)), start=(0.0,) * n, end=(sec,) * n))
     pipe = (fb.Pipeline(plan)
-            .video(frames=args.num_frames, spread=sec, size=(args.frame_height, args.frame_width))
+            .video(frames=args.num_frames, spread=sec, size=(args.frame_height, args.frame_width), decode=decode)
             .to_torch(f"cuda:{int(os.environ.get('LOCAL_RANK', 0))}"))
 
     def batches():
