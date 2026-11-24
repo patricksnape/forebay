@@ -108,6 +108,8 @@ def explain(pipe, print_report: bool = True) -> dict:
         r = _explain_audio(pipe, st)
     elif pipe._tensors:
         r = _explain_tensor(pipe, st)
+    elif getattr(pipe, "_python", None) is not None:
+        r = _explain_python(pipe, st)
     else:
         raise NotImplementedError("explain() covers video, image, audio and tensor pipelines")
     _apply_ceiling(pipe, st, r)
@@ -620,4 +622,32 @@ def _explain_tensor(pipe, st) -> Report:
             "store several items per row (one blob holding K items' tensors), so one GET serves K items",
             gain=1.0 if not loader_bound else min(3.0, SMALL_GET_MB / max(s["mb_per_get"], 1e-3)),
             kind="speed" if loader_bound else "cost"))
+    return r
+
+
+def _explain_python(pipe, st) -> Report:
+    """Python stage: where the wall time went (reads, the user fn across threads, collate)."""
+    r = Report()
+    t = pipe._state.get("python_stage", {})
+    wall = max(st["last"] - st["t0"], 1e-9)
+    spec = pipe._python
+    n = st["samples"]
+    waits = sum(st["waits"])
+    fn_busy = t.get("fn_s", 0.0) / (wall * max(spec.threads, 1))
+    r.summary += [f"delivered: {n} samples in {wall:.1f} s = {n / wall:.1f}/s; the training loop waited "
+                  f"{waits / wall:.0%} of the time for batches",
+                  f"user fn: {1e3 * t.get('fn_s', 0.0) / max(n, 1):.2f} ms per sample, {spec.threads} threads "
+                  f"{fn_busy:.0%} busy; reads {t.get('read_s', 0.0):.1f} s (reader thread, overlaps); "
+                  f"collate {t.get('collate_s', 0.0):.1f} s (consumer thread)",
+                  f"verdict: {'loader-bound' if waits / wall > 0.2 else 'not loader-bound'}"]
+    if waits / wall > 0.2 and fn_busy > 0.8:
+        r.findings.append(Finding(
+            "More threads for the per-sample function",
+            f"its {spec.threads} threads are {fn_busy:.0%} busy and the loop waits {waits / wall:.0%} of the time "
+            "(helps when fn releases the GIL: OpenCV, PIL decode, numpy; else move work to a forebay lane or .map)",
+            f"pipe.python(fn, threads={spec.threads * 2})", gain=1.5))
+    if waits / wall > 0.2 and t.get("read_s", 0.0) > 0.8 * wall:
+        r.findings.append(Finding(
+            "Reads bind", f"the reader spent {t['read_s']:.1f} s of {wall:.1f} s reading",
+            "Plan(window=fb.Window(...)) or shuffle='runs:K' merges reads (pipe.tradeoffs())", gain=1.5))
     return r

@@ -1768,6 +1768,139 @@ impl PatchLane {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Row source (Pipeline.python: per-sample user code).
+
+/// (row, position, epoch, copy, seed) of one use.
+type RowUseT = (u64, u64, u32, u32, u64);
+
+/// The planner's rows per step and their blob bytes, for per-sample Python code (Pipeline.python).
+#[pyclass(module = "forebay._forebay")]
+pub struct RowSource {
+    src: forebay_engine::rows::RowSource,
+    #[pyo3(get)]
+    len: u64,
+    #[pyo3(get)]
+    columns: Vec<String>,
+}
+
+#[pymethods]
+impl RowSource {
+    #[new]
+    #[pyo3(signature = (uri, batch, columns=None, **kw))]
+    fn new(
+        py: Python<'_>,
+        uri: &str,
+        batch: usize,
+        columns: Option<Vec<String>>,
+        kw: Option<&Bound<'_, pyo3::types::PyDict>>,
+    ) -> PyResult<Self> {
+        let mut c = forebay_engine::rows::RowConfig::new(uri, batch, columns.unwrap_or_default());
+        c.seed = kwarg(kw, "seed", 0u64)?;
+        c.rank = Rank {
+            size: kwarg(kw, "dp_size", 1u64)?.max(1),
+            rank: kwarg(kw, "dp_rank", 0u64)?,
+        };
+        c.shuffle = parse_shuffle(&kwarg(kw, "shuffle", "global".to_string())?, batch)?;
+        c.io_limit = kwarg(kw, "io_limit", 32usize)?;
+        c.arena_bytes = kwarg(kw, "arena_mb", 512usize)? << 20;
+        c.endpoint = kwarg(kw, "endpoint", None::<String>)?;
+        c.region = kwarg(kw, "region", "us-east-1".to_string())?;
+        c.manifest = kwarg(kw, "manifest", None::<String>)?.map(Into::into);
+        c.weights = kwarg(kw, "weights", None::<Vec<f64>>)?;
+        c.plan_window = window_spec(
+            kwarg(kw, "window_reuse", 0u32)?,
+            kwarg(kw, "window_pool_mb", 256u64)?,
+            kwarg(kw, "window_block_mb", 16u64)?,
+            &kwarg(kw, "rule", "none".to_string())?,
+            &kwarg(kw, "rule_policy", "carry".to_string())?,
+            kwarg(kw, "groups", None::<Vec<u32>>)?,
+        )?;
+        let src = py
+            .detach(|| forebay_engine::rows::RowSource::new(c))
+            .map_err(err)?;
+        Ok(RowSource {
+            len: src.len(),
+            columns: src.columns().to_vec(),
+            src,
+        })
+    }
+
+    fn epoch_first_step(&self, py: Python<'_>, e: u32) -> u64 {
+        py.detach(|| self.src.epoch_first_step(e))
+    }
+
+    /// Uses of steps [start, start + count): per step a list of (row, position, epoch, copy, seed).
+    fn steps(&self, py: Python<'_>, start: u64, count: u64) -> Vec<Vec<RowUseT>> {
+        py.detach(|| {
+            (start..start + count)
+                .map(|s| {
+                    self.src
+                        .step(s)
+                        .into_iter()
+                        .map(|u| (u.row, u.position, u.epoch, u.copy, u.seed))
+                        .collect()
+                })
+                .collect()
+        })
+    }
+
+    /// Bytes of `columns` (names; None: all) of `rows`: per row a list of bytes (None: unreadable).
+    /// With `step`, that step's window is made resident first (window plans).
+    #[pyo3(signature = (rows, columns=None, step=None))]
+    fn read<'py>(
+        &self,
+        py: Python<'py>,
+        rows: Vec<u64>,
+        columns: Option<Vec<String>>,
+        step: Option<u64>,
+    ) -> PyResult<Vec<Vec<Option<Bound<'py, pyo3::types::PyBytes>>>>> {
+        let idx: Option<Vec<usize>> = columns
+            .map(|cs| {
+                cs.iter()
+                    .map(|c| {
+                        self.src
+                            .columns()
+                            .iter()
+                            .position(|x| x == c)
+                            .ok_or_else(|| {
+                                PyValueError::new_err(format!(
+                                    "column {c:?} not read (have {:?})",
+                                    self.src.columns()
+                                ))
+                            })
+                    })
+                    .collect::<PyResult<_>>()
+            })
+            .transpose()?;
+        let win = step.and_then(|s| self.src.step_window(s));
+        let got = py
+            .detach(|| self.src.read(&rows, idx.as_deref(), win))
+            .map_err(err)?;
+        Ok(got
+            .into_iter()
+            .map(|r| {
+                r.into_iter()
+                    .map(|b| b.map(|b| pyo3::types::PyBytes::new(py, &b)))
+                    .collect()
+            })
+            .collect())
+    }
+
+    /// Bytes per row of the read columns.
+    fn row_bytes(&self, rows: Vec<u64>) -> Vec<u64> {
+        rows.into_iter().map(|r| self.src.row_bytes(r)).collect()
+    }
+
+    fn io_stats(&self) -> String {
+        let s = self.src.scheduler().stats().to_string();
+        match self.src.window_scheduler() {
+            Some(w) => format!("{s}; window reads: {}", w.stats()),
+            None => s,
+        }
+    }
+}
+
 #[pyclass(module = "forebay._forebay")]
 pub struct TensorLane {
     lane: Mutex<TLane>,
@@ -2357,6 +2490,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(set_debug, m)?)?;
     m.add_function(wrap_pyfunction!(inject_failures, m)?)?;
     m.add_class::<PatchPlanner>()?;
+    m.add_class::<RowSource>()?;
     m.add_function(wrap_pyfunction!(build_pack, m)?)?;
     Ok(())
 }

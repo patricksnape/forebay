@@ -10,6 +10,7 @@ pub mod device;
 pub mod image;
 pub mod pack;
 pub mod patch;
+pub mod rows;
 pub mod tensor;
 pub mod trace;
 pub mod video;

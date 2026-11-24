@@ -1,0 +1,222 @@
+"""Pipeline.python(fn): per-sample Python code on forebay's plan and IO.
+
+forebay plans every step (shuffle, weights / where / rules, window plans, ranks, resume and
+plan_view all apply), reads each planned row's blob bytes ahead with its own IO (ranged, coalesced,
+local or object storage; a window plan's step comes from its resident window), and calls
+`fn(sample)` for every sample in a thread pool. Results are returned in plan order and collated
+into a batch. Libraries that release the GIL (OpenCV, PIL decoding, numpy, torchvision io) scale
+with `threads`.
+
+A sample is a dict:
+- "row", "position", "epoch", "copy": where the plan put it;
+- "seed" and "rng" (numpy Generator seeded with it): deterministic per use, the same for any
+  thread count, rank layout or resume; draw augmentations from it;
+- one key per read blob column with its bytes (None if unreadable);
+- the pipeline's .fields(...) attributes of the row;
+- "read": read(rows, columns=None) -> [{column: bytes}] for extra rows (mosaics, pairs, negatives).
+"""
+from __future__ import annotations
+
+import numbers
+import queue
+import threading
+import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+
+import numpy as np
+
+
+@dataclass(frozen=True)
+class _Python:
+    fn: object
+    columns: tuple | None = None
+    threads: int = 8
+    collate: object = None
+    device: object = None
+    lookahead: int = 4
+    on_error: str = "raise"
+
+
+def default_collate(items):
+    """Stack numpy arrays / torch tensors / numbers per key (dicts and tuples recurse); anything else
+    stays a list."""
+    x = items[0]
+    if isinstance(x, dict):
+        return {k: default_collate([it[k] for it in items]) for k in x}
+    if isinstance(x, tuple):
+        return tuple(default_collate(list(z)) for z in zip(*items))
+    if isinstance(x, np.ndarray):
+        return np.stack(items)
+    if isinstance(x, numbers.Number) and not isinstance(x, bool):
+        return np.asarray(items)
+    try:
+        import torch
+
+        if isinstance(x, torch.Tensor):
+            return torch.stack(items)
+    except ImportError:
+        pass
+    return list(items)
+
+
+def _to_device(obj, dev):
+    import torch
+
+    if isinstance(obj, dict):
+        return {k: _to_device(v, dev) for k, v in obj.items()}
+    if isinstance(obj, tuple):
+        return tuple(_to_device(v, dev) for v in obj)
+    if isinstance(obj, np.ndarray) and obj.dtype != object:
+        return torch.from_numpy(obj).pin_memory().to(dev, non_blocking=True)
+    if isinstance(obj, torch.Tensor):
+        return obj.pin_memory().to(dev, non_blocking=True) if obj.device.type == "cpu" else obj.to(dev)
+    return obj
+
+
+def row_source(pipe):
+    """The RowSource of a python-stage pipeline."""
+    from forebay import _forebay
+
+    p, spec = pipe.plan, pipe._python
+    kw = dict(seed=p.seed, dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle,
+              io_limit=max(pipe._io_limit, 32), endpoint=p.source.endpoint, region=p.source.region)
+    kw.update(pipe._spec_kw())
+    return _forebay.RowSource(p.source.uri, p.local_batch,
+                              None if spec.columns is None else list(spec.columns), **kw)
+
+
+def iter_python(pipe, lanes):
+    spec = pipe._python
+    src = row_source(pipe)
+    lanes.append(src)
+    fields = None
+    if pipe._fields:
+        from forebay import _resolve_fields
+
+        fields = _resolve_fields(pipe)
+    cols = src.columns
+
+    def read(rows, columns=None):
+        got = src.read([int(r) for r in rows], None if columns is None else list(columns))
+        names = cols if columns is None else list(columns)
+        return [dict(zip(names, r)) for r in got]
+
+    timing = pipe._state.setdefault("python_stage", {"read_s": 0.0, "fn_s": 0.0, "collate_s": 0.0})
+    stop = threading.Event()
+    q: queue.Queue = queue.Queue(maxsize=max(1, spec.lookahead))
+    start = pipe._start_step or 0
+
+    def reader():
+        s = start
+        try:
+            while not stop.is_set():
+                uses = src.steps(s, 1)[0]
+                t = time.perf_counter()
+                blobs = src.read([u[0] for u in uses], step=s)
+                timing["read_s"] += time.perf_counter() - t
+                while not stop.is_set():
+                    try:
+                        q.put((s, uses, blobs), timeout=0.1)
+                        break
+                    except queue.Full:
+                        pass
+                s += 1
+        except BaseException as e:  # surfaced to the consumer
+            q.put(e)
+
+    th = threading.Thread(target=reader, name="forebay-python-read", daemon=True)
+    th.start()
+
+    def call(sample):
+        t = time.perf_counter()
+        try:
+            return spec.fn(sample), None
+        except Exception as e:  # noqa: BLE001 (user code)
+            if spec.on_error == "raise":
+                raise
+            return None, e
+        finally:
+            timing["fn_s"] += time.perf_counter() - t
+
+    pool = ThreadPoolExecutor(max_workers=max(1, spec.threads), thread_name_prefix="forebay-python")
+    inflight: deque = deque()
+    dev = None
+    if spec.device is not None:
+        import torch
+
+        dev = torch.device(spec.device)
+
+    def submit():
+        item = q.get()
+        if isinstance(item, BaseException):
+            raise item
+        s, uses, blobs = item
+        futs = []
+        for (row, position, epoch, copy, seed), b in zip(uses, blobs):
+            smp = {"row": row, "position": position, "epoch": epoch, "copy": copy, "seed": seed,
+                   "rng": np.random.Generator(np.random.PCG64(seed)), "read": read}
+            smp.update(zip(cols, b))
+            if fields:
+                for k, (v, _) in fields.items():
+                    smp[k] = v[row]
+            futs.append(pool.submit(call, smp))
+        inflight.append((s, uses, futs))
+
+    try:
+        for _ in range(max(1, spec.lookahead)):
+            submit()
+        while True:
+            s, uses, futs = inflight.popleft()
+            results = [f.result() for f in futs]
+            submit()
+            fails = [i for i, (_, e) in enumerate(results) if e is not None]
+            outs = [r for r, _ in results]
+            if fails:
+                good = [i for i in range(len(outs)) if i not in set(fails)]
+                if not good:
+                    raise RuntimeError(f"forebay python stage: every sample of step {s} failed: "
+                                       f"{results[fails[0]][1]!r}") from results[fails[0]][1]
+                for k, i in enumerate(fails):  # replaced by another sample of the batch, counted
+                    outs[i] = outs[good[k % len(good)]]
+            t = time.perf_counter()
+            batch = (spec.collate or default_collate)(outs)
+            if dev is not None:
+                batch = _to_device(batch, dev)
+            timing["collate_s"] += time.perf_counter() - t
+            if isinstance(batch, dict):
+                for k, v in (("row", [u[0] for u in uses]), ("position", [u[1] for u in uses]),
+                             ("epoch", [u[2] for u in uses]), ("failures", len(fails))):
+                    batch.setdefault(k, v)
+            pipe._state["step"] = s + 1
+            yield s, batch
+    finally:
+        stop.set()
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def plan_view_python(pipe, steps, start):
+    """PlanView of a python-stage pipeline: each use's row, epoch, copy, seed and bytes."""
+    from forebay.plan_view import PlanView
+
+    src = row_source(pipe)
+    s0 = pipe._start_step if start is None else start
+    per = src.steps(s0, steps)
+    sm = {k: [] for k in ("step", "slot", "position", "epoch", "row", "copy", "seed", "bytes")}
+    st = {k: [] for k in ("step", "samples", "bytes", "gets", "fetched")}
+    for i, uses in enumerate(per):
+        rows = [u[0] for u in uses]
+        by = src.row_bytes(rows)
+        for j, (u, b) in enumerate(zip(uses, by)):
+            for k, v in zip(("step", "slot", "position", "epoch", "row", "copy", "seed", "bytes"),
+                            (s0 + i, j, u[1], u[2], u[0], u[3], u[4], b)):
+                sm[k].append(v)
+        st["step"].append(s0 + i)
+        st["samples"].append(len(uses))
+        st["bytes"].append(sum(by))
+        st["gets"].append(float(len(uses)))  # upper bound: reads before coalescing
+        st["fetched"].append(float(sum(by)))
+    sm["seed"] = np.asarray(sm["seed"], dtype=np.uint64)
+    return PlanView(sm, st, kind="rows", source=pipe.plan.source.uri, batch=pipe.plan.local_batch,
+                    shuffle=pipe.plan.shuffle, epoch_samples=src.len, ceiling=pipe._state.get("ceiling"))

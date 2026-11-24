@@ -1,0 +1,391 @@
+//! Row source for per-sample user code (Pipeline.python): the planner's rows per step (classic or
+//! window plans, weights, rules, ranks, resume) and the rows' blob bytes, read with forebay's IO
+//! (coalesced ranged reads; a window plan's step reads come from its resident window). Decoding and
+//! transforms are the caller's (Python threads); every use carries a deterministic seed.
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use forebay_core::Buf;
+use forebay_core::arena::Arena;
+use forebay_io::{
+    Config as IoConfig, FileTransport, ObjectStoreTransport, Read, Scheduler, Transport, s3_store,
+};
+use forebay_plan::{
+    Config as PlanConfig, ItemKeys, Op, PerSample, Plan, Repeats, Sampler, Shuffle, WindowPlan,
+};
+
+use crate::{Error, Result};
+
+#[derive(Debug, Clone)]
+pub struct RowConfig {
+    /// Dataset with a forebay manifest (local, s3://).
+    pub uri: String,
+    pub manifest: Option<PathBuf>,
+    pub endpoint: Option<String>,
+    pub region: String,
+    /// Blob columns read for each row.
+    pub columns: Vec<String>,
+    pub batch: usize,
+    pub seed: u64,
+    pub rank: crate::Rank,
+    pub shuffle: Shuffle,
+    pub weights: Option<Vec<f64>>,
+    pub plan_window: Option<crate::window_io::WindowSpec>,
+    pub io_limit: usize,
+    /// Heap bytes for reads in flight.
+    pub arena_bytes: usize,
+}
+
+impl RowConfig {
+    pub fn new(uri: impl Into<String>, batch: usize, columns: Vec<String>) -> Self {
+        RowConfig {
+            uri: uri.into(),
+            manifest: None,
+            endpoint: None,
+            region: "us-east-1".into(),
+            columns,
+            batch,
+            seed: 0,
+            rank: crate::Rank::default(),
+            shuffle: Shuffle::GLOBAL,
+            weights: None,
+            plan_window: None,
+            io_limit: 32,
+            arena_bytes: 512 << 20,
+        }
+    }
+}
+
+/// One use of a row in a step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowUse {
+    pub row: u64,
+    pub position: u64,
+    pub epoch: u32,
+    pub copy: u32,
+    /// Deterministic per-use seed (same for any thread count, rank layout or resume).
+    pub seed: u64,
+}
+
+/// (object, offset, len) per column, per row.
+type Locs = Vec<Vec<(u32, u64, u32)>>;
+
+pub struct RowSource {
+    cfg: RowConfig,
+    rt: tokio::runtime::Runtime,
+    sched: Scheduler,
+    objects: Arc<Vec<Arc<str>>>,
+    locs: Arc<Locs>,
+    names: Vec<String>,
+    plan: Arc<Plan<PerSample>>,
+    window: Option<(Arc<WindowPlan>, Arc<crate::window_io::RangeCache>)>,
+}
+
+/// The transport for a dataset URI and its local manifest directory (fetched for s3://).
+pub(crate) fn open_store(
+    uri: &str,
+    endpoint: Option<&str>,
+    region: &str,
+    manifest: Option<&PathBuf>,
+    rt: &tokio::runtime::Runtime,
+) -> Result<(Arc<dyn Transport>, PathBuf)> {
+    Ok(match uri.strip_prefix("s3://") {
+        Some(rest) => {
+            let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
+            let store =
+                s3_store(endpoint, bucket, region).map_err(|e| Error::Read(e.to_string()))?;
+            let dir = match manifest {
+                Some(d) => d.clone(),
+                None => {
+                    crate::video::fetch_manifest(rt, &store, bucket, prefix.trim_end_matches('/'))?
+                }
+            };
+            (Arc::new(ObjectStoreTransport::new(store)), dir)
+        }
+        None => (
+            Arc::new(FileTransport::new("/")),
+            manifest
+                .cloned()
+                .unwrap_or_else(|| PathBuf::from(uri).join("_forebay")),
+        ),
+    })
+}
+
+fn repeats_of(cfg: &RowConfig, n: u64) -> Result<Repeats> {
+    match &cfg.weights {
+        Some(w) if w.len() as u64 == n => Ok(Repeats::weighted(w)),
+        Some(w) => Err(Error::Other(format!(
+            "weights: {} values for {n} rows",
+            w.len()
+        ))),
+        None => Ok(Repeats::once(n)),
+    }
+}
+
+impl RowSource {
+    pub fn new(cfg: RowConfig) -> Result<Self> {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()?;
+        let (transport, dir) = open_store(
+            &cfg.uri,
+            cfg.endpoint.as_deref(),
+            &cfg.region,
+            cfg.manifest.as_ref(),
+            &rt,
+        )?;
+        let m = forebay_manifest::Manifest::open(&dir)
+            .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
+        let names: Vec<String> = if cfg.columns.is_empty() {
+            // Every blob column of the manifest.
+            m.batches()
+                .first()
+                .map(|b| {
+                    b.schema()
+                        .fields()
+                        .iter()
+                        .filter_map(|f| f.name().strip_suffix(".object").map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            cfg.columns.clone()
+        };
+        let cols: Vec<usize> = names
+            .iter()
+            .map(|c| {
+                m.blob(c)
+                    .ok_or_else(|| Error::Other(format!("manifest has no blob column `{c}`")))
+            })
+            .collect::<Result<_>>()?;
+        let objects: Vec<Arc<str>> = m
+            .objects_at(&cfg.uri)
+            .iter()
+            .map(|o| Arc::from(o.as_str()))
+            .collect();
+        let pos: std::collections::HashMap<&str, u32> = m
+            .objects()
+            .iter()
+            .enumerate()
+            .map(|(i, o)| (o.as_str(), i as u32))
+            .collect();
+        let locs: Locs = (0..m.len())
+            .map(|r| {
+                cols.iter()
+                    .map(|&c| {
+                        let l = m.location(r, c);
+                        (pos[l.object], l.offset, l.len)
+                    })
+                    .collect()
+            })
+            .collect();
+        let n = locs.len() as u64;
+        if n == 0 {
+            return Err(Error::Other(format!("no rows in {}", cfg.uri)));
+        }
+        let io_cfg = IoConfig {
+            hedge: None,
+            initial_limit: cfg.io_limit,
+            max_limit: 1024,
+            ..Default::default()
+        };
+        let sched = Scheduler::new(
+            transport.clone(),
+            Arena::heap(cfg.arena_bytes),
+            io_cfg.clone(),
+        );
+        let plan = Arc::new(Plan::new(
+            PerSample(n),
+            repeats_of(&cfg, n)?,
+            PlanConfig {
+                seed: cfg.seed,
+                global_batch: cfg.batch as u64 * cfg.rank.size,
+                shuffle: cfg.shuffle,
+                sampler: Sampler::Whole,
+                aug_epoch_offset: 0,
+            },
+        ));
+        let (objects, locs) = (Arc::new(objects), Arc::new(locs));
+        let window = match &cfg.plan_window {
+            None => None,
+            Some(spec) => {
+                let lens: Vec<u64> = locs
+                    .iter()
+                    .map(|r| r.iter().map(|l| l.2 as u64).sum())
+                    .collect();
+                let wp = Arc::new(crate::window_io::build_plan(
+                    cfg.seed,
+                    cfg.batch as u64 * cfg.rank.size,
+                    spec,
+                    &lens,
+                    repeats_of(&cfg, n)?,
+                    || Arc::new(vec![0; n as usize]),
+                )?);
+                let (l2, o2) = (locs.clone(), objects.clone());
+                let reads: crate::window_io::UnitReads = Arc::new(move |u| {
+                    l2[u as usize]
+                        .iter()
+                        .map(|&(o, off, len)| {
+                            Read::new(o2[o as usize].clone(), off..off + len as u64)
+                        })
+                        .collect()
+                });
+                let wsched = Scheduler::new(
+                    transport,
+                    Arena::heap(crate::window_io::arena_bytes(spec, 256 << 20)),
+                    io_cfg,
+                );
+                let rc = crate::window_io::RangeCache::new(wsched, wp.clone(), reads);
+                sched.set_cache(rc.clone());
+                Some((wp, rc))
+            }
+        };
+        Ok(RowSource {
+            cfg,
+            rt,
+            sched,
+            objects,
+            locs,
+            names,
+            plan,
+            window,
+        })
+    }
+
+    /// Rows in the dataset.
+    pub fn len(&self) -> u64 {
+        self.locs.len() as u64
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.locs.is_empty()
+    }
+
+    /// The blob columns read, in order.
+    pub fn columns(&self) -> &[String] {
+        &self.names
+    }
+
+    pub fn epoch_first_step(&self, e: u32) -> u64 {
+        crate::epoch_first_step(
+            self.window.as_ref().map(|(w, _)| &**w),
+            |e| self.plan.epoch_start(e),
+            self.cfg.batch as u64 * self.cfg.rank.size,
+            e,
+        )
+    }
+
+    /// This rank's uses of step `s`.
+    pub fn step(&self, s: u64) -> Vec<RowUse> {
+        let (cfg, local) = (&self.cfg, self.cfg.batch as u64);
+        let seed_of = |keys: &ItemKeys| keys.seed64(Op::User(9), 0);
+        match &self.window {
+            Some((wp, _)) => {
+                let bt = wp.rank_batch(s, cfg.rank.size, cfg.rank.rank);
+                let pos0 = s * local * cfg.rank.size + cfg.rank.rank * local;
+                bt.uses
+                    .iter()
+                    .enumerate()
+                    .map(|(i, u)| {
+                        let keys = ItemKeys {
+                            seed: cfg.seed,
+                            unit: u.unit,
+                            copy: u.copy,
+                            epoch: bt.epoch,
+                            aug_epoch: bt.epoch,
+                        };
+                        RowUse {
+                            row: u.unit,
+                            position: pos0 + i as u64,
+                            epoch: bt.epoch,
+                            copy: u.copy,
+                            seed: seed_of(&keys),
+                        }
+                    })
+                    .collect()
+            }
+            None => (0..local)
+                .map(|i| {
+                    let it = self.plan.item(cfg.rank.position(local, s * local + i));
+                    RowUse {
+                        row: it.unit,
+                        position: it.position,
+                        epoch: it.epoch,
+                        copy: it.copy,
+                        seed: seed_of(&it.keys),
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    /// Bytes of `columns` (indices into columns(); None: all) of `rows` (blocking; one coalesced
+    /// read_many). On a window plan, `window` = (epoch, window) is made resident first.
+    pub fn read(
+        &self,
+        rows: &[u64],
+        columns: Option<&[usize]>,
+        window: Option<(u32, u32)>,
+    ) -> Result<Vec<Vec<Option<Buf>>>> {
+        let all: Vec<usize> = (0..self.names.len()).collect();
+        let cols = columns.unwrap_or(&all);
+        let mut reqs = Vec::with_capacity(rows.len() * cols.len());
+        for &r in rows {
+            let l = self
+                .locs
+                .get(r as usize)
+                .ok_or_else(|| Error::Other(format!("row {r} out of range")))?;
+            for &c in cols {
+                let (o, off, len) = *l
+                    .get(c)
+                    .ok_or_else(|| Error::Other(format!("column {c} out of range")))?;
+                reqs.push(Read::new(
+                    self.objects[o as usize].clone(),
+                    off..off + len as u64,
+                ));
+            }
+        }
+        let (sched, rc) = (
+            self.sched.clone(),
+            self.window.as_ref().map(|w| w.1.clone()),
+        );
+        let got = self.rt.block_on(async move {
+            if let (Some(rc), Some((e, w))) = (rc, window) {
+                rc.wait(e, w).await;
+            }
+            sched.read_many(reqs).await
+        });
+        let mut it = got.into_iter();
+        Ok(rows
+            .iter()
+            .map(|_| {
+                it.by_ref()
+                    .take(cols.len())
+                    .map(|b| b.ok())
+                    .collect::<Vec<_>>()
+            })
+            .collect())
+    }
+
+    /// The step's window (window plans), for read().
+    pub fn step_window(&self, s: u64) -> Option<(u32, u32)> {
+        self.window.as_ref().map(|(wp, _)| {
+            let b = wp.rank_batch(s, self.cfg.rank.size, self.cfg.rank.rank);
+            (b.epoch, b.window)
+        })
+    }
+
+    /// Bytes per row of the read columns (for plan views).
+    pub fn row_bytes(&self, row: u64) -> u64 {
+        self.locs[row as usize].iter().map(|l| l.2 as u64).sum()
+    }
+
+    pub fn scheduler(&self) -> &Scheduler {
+        &self.sched
+    }
+
+    pub fn window_scheduler(&self) -> Option<&Scheduler> {
+        self.window.as_ref().map(|(_, rc)| rc.scheduler())
+    }
+}

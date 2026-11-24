@@ -334,6 +334,7 @@ class Pipeline:
     _audio: _Audio | None = None
     _tensors: tuple = ()
     _patches: _Patches | None = None
+    _python: object = None
     _manifest: str | None = None
     _device: int = 0
     _threads: int = 6
@@ -497,6 +498,23 @@ class Pipeline:
         return replace(self, _patches=_Patches(sz, int(samples), float(pos), float(neg),
                                                None if ratios is None else tuple(float(r) for r in ratios),
                                                float(pad_value), None if intensity is None else tuple(intensity)))
+
+    def python(self, fn, columns=None, threads: int = 8, collate=None, device=None, lookahead: int = 4,
+               on_error: str = "raise") -> Pipeline:
+        """Per-sample Python code on forebay's plan and IO (see forebay.python_stage): forebay plans
+        every step (shuffle, where / weights / rules, window plans, ranks, resume, plan_view), reads
+        each planned row's `columns` (blob columns; None: all) ahead, and calls fn(sample) in
+        `threads` threads; results are collated in plan order (`collate`, default: stack arrays per
+        key) and moved to `device` (e.g. "cuda:0") when given. sample: row, position, epoch, copy,
+        seed + rng (deterministic per use), the column bytes, .fields(...) attributes, and
+        read(rows, columns) for extra rows. on_error="replace" fills a failing sample with another
+        of its batch (counted in batch["failures"], see to_torch(max_failures=)); default "raise"."""
+        from forebay.python_stage import _Python
+
+        if on_error not in ("raise", "replace"):
+            raise ValueError("on_error: 'raise' or 'replace'")
+        return replace(self, _python=_Python(fn, None if columns is None else tuple(columns), int(threads), collate,
+                                             device, int(lookahead), on_error))
 
     def _patch_args(self):
         """PatchLane / PatchPlanner arguments of this pipeline."""
@@ -828,12 +846,19 @@ class Pipeline:
             b = item[1]
             if self._maps:
                 return self._state.get("_mapped_n", 0)
-            return len(b.get("row", b.get("position", [])))
+            if isinstance(b, dict):
+                return len(b.get("row", b.get("position", [])))
+            return self.plan.local_batch  # a custom collate's non-dict batch
         if self._tensors:
             yield from self._timed(self._mapped(self._iter_tensors(lanes)), lanes, n_of)
             return
         if self._patches is not None:
             yield from self._timed(self._mapped(self._iter_patches(lanes)), lanes, n_of)
+            return
+        if self._python is not None:
+            from forebay.python_stage import iter_python
+
+            yield from self._timed(self._mapped(iter_python(self, lanes)), lanes, n_of)
             return
         if self._video is not None:
             yield from self._timed(self._mapped(self._iter_video(lanes)), lanes, n_of)
@@ -1013,6 +1038,10 @@ class Pipeline:
 
     def _planner(self):
         """The lane planner of this pipeline (no IO beyond the manifest / indexes)."""
+        if self._python is not None:
+            from forebay.python_stage import row_source
+
+            return row_source(self)
         if self._patches is not None:
             args, kw = self._patch_args()
             return _forebay.PatchPlanner(*args, **kw)
@@ -1103,6 +1132,10 @@ class Pipeline:
         from forebay.plan_view import PlanView
 
         common = dict(source=self.plan.source.uri, batch=self.plan.local_batch, ceiling=self._state.get("ceiling"))
+        if self._python is not None:
+            from forebay.python_stage import plan_view_python
+
+            return plan_view_python(self, steps, start)
         if self._patches is not None:
             args, kw = self._patch_args()
             planner = _forebay.PatchPlanner(*args, **kw)
