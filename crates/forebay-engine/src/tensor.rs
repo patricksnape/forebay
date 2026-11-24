@@ -25,12 +25,30 @@ use crate::{Error, Result};
 pub struct TensorSpec {
     pub name: String,
     pub dtype: DType,
+    /// Per-item shape; ragged: (max_len, *row) with items of up to max_len rows.
     pub shape: Vec<i64>,
+    /// Items may hold fewer than shape[0] rows (whole rows): the rest of the slot is zero.
+    pub ragged: bool,
 }
 
 impl TensorSpec {
+    /// Bytes of a (full) item.
     pub fn bytes(&self) -> usize {
         self.shape.iter().product::<i64>() as usize * self.dtype.size()
+    }
+
+    /// Bytes of one row (ragged items hold whole rows).
+    pub fn row_bytes(&self) -> usize {
+        self.shape.iter().skip(1).product::<i64>() as usize * self.dtype.size()
+    }
+
+    /// Whether an item of `len` bytes fits this spec.
+    pub fn fits(&self, len: usize) -> bool {
+        if self.ragged {
+            len <= self.bytes() && len.is_multiple_of(self.row_bytes().max(1))
+        } else {
+            len == self.bytes()
+        }
     }
 }
 
@@ -321,7 +339,7 @@ impl TensorPlanner {
                     .tensors
                     .iter()
                     .zip(row)
-                    .all(|(sp, l)| l.2 as usize == sp.bytes());
+                    .all(|(sp, l)| sp.fits(l.2 as usize));
                 st.step.push(s);
                 st.slot.push(i as u32);
                 st.position.push(pos0 + i as u64);
@@ -389,7 +407,7 @@ impl TensorPlanner {
                     .tensors
                     .iter()
                     .zip(row)
-                    .all(|(s, l)| l.2 as usize == s.bytes());
+                    .all(|(s, l)| s.fits(l.2 as usize));
                 let item_bytes: u64 = row.iter().map(|l| l.2 as u64).sum();
                 if ok {
                     reads += row.len() as u32;
@@ -431,6 +449,13 @@ enum Msg {
     },
     /// The item's tensor `col` failed (or had the wrong size): zero its slot.
     Fail { step: u64, slot: usize, col: usize },
+    /// A ragged item of `len` bytes (< the slot): zero the slot's rest; its chunks follow.
+    Short {
+        step: u64,
+        slot: usize,
+        col: usize,
+        len: usize,
+    },
     /// Output buffers of `step` (one per tensor), sent before any of its chunks. Taken by the IO
     /// stage in step order, so the copier never blocks on the pool (a straggler item cannot leave
     /// the copier waiting for a buffer while older steps still need it).
@@ -541,6 +566,22 @@ impl Copier {
                 ev.record(&stream)?;
                 self.inflight.push_back((ev, buf));
                 (step, done)
+            }
+            Msg::Short {
+                step,
+                slot,
+                col,
+                len,
+            } => {
+                let (tb, ncol) = (self.specs[col].bytes(), self.specs.len());
+                let stream = self.stream.clone();
+                let p = self.pending(step)?;
+                let dst = p.ptrs[col] + (slot * tb + len) as u64;
+                // SAFETY: [len, tb) of the slot lies inside the batch tensor.
+                unsafe { sys::cuMemsetD8Async(dst, 0, tb - len, stream.cu_stream()) };
+                p.left -= tb - len;
+                p.got[slot * ncol + col] += tb - len;
+                (step, p.left == 0)
             }
             Msg::Fail { step, slot, col } => {
                 let tb = self.specs[col].bytes();
@@ -695,14 +736,34 @@ impl TensorLane {
                     }
                     for (slot, p) in parts.into_iter().enumerate() {
                         for (col, buf) in p.into_iter().enumerate() {
-                            let m = match buf.filter(|b| b.len() == specs3[col].bytes()) {
-                                Some(buf) => Msg::Chunk {
-                                    step: s,
-                                    slot,
-                                    col,
-                                    at: 0,
-                                    buf,
-                                },
+                            let sp = &specs3[col];
+                            let m = match buf.filter(|b| sp.fits(b.len())) {
+                                Some(buf) => {
+                                    if buf.len() < sp.bytes()
+                                        && tx3
+                                            .send(Msg::Short {
+                                                step: s,
+                                                slot,
+                                                col,
+                                                len: buf.len(),
+                                            })
+                                            .await
+                                            .is_err()
+                                    {
+                                        return;
+                                    }
+                                    if buf.is_empty() {
+                                        // All of it was the Short: no chunk (the step may be done).
+                                        continue;
+                                    }
+                                    Msg::Chunk {
+                                        step: s,
+                                        slot,
+                                        col,
+                                        at: 0,
+                                        buf,
+                                    }
+                                }
                                 None => Msg::Fail { step: s, slot, col },
                             };
                             if tx3.send(m).await.is_err() {
@@ -768,7 +829,7 @@ impl TensorLane {
                             .enumerate()
                             .map(|(col, s)| {
                                 let (o, off, len) = row[col];
-                                if len as usize != s.bytes() {
+                                if !s.fits(len as usize) {
                                     return futures::stream::iter(vec![Msg::Fail {
                                         step,
                                         slot,
@@ -776,7 +837,23 @@ impl TensorLane {
                                     }])
                                     .boxed();
                                 }
-                                sched
+                                // A short ragged item: zero the slot's rest first (empty: no reads).
+                                let short = (len as usize) < s.bytes();
+                                let head = futures::stream::iter(
+                                    short
+                                        .then_some(Msg::Short {
+                                            step,
+                                            slot,
+                                            col,
+                                            len: len as usize,
+                                        })
+                                        .into_iter()
+                                        .collect::<Vec<_>>(),
+                                );
+                                if len == 0 {
+                                    return head.boxed();
+                                }
+                                let body = sched
                                     .read_stream(
                                         Read::new(
                                             objects[o as usize].clone(),
@@ -793,8 +870,8 @@ impl TensorLane {
                                             buf: c.buf,
                                         },
                                         Err(_) => Msg::Fail { step, slot, col },
-                                    })
-                                    .boxed()
+                                    });
+                                head.chain(body).boxed()
                             })
                             .collect();
                         futures::stream::select_all(streams)

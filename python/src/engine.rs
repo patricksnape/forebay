@@ -1340,9 +1340,13 @@ fn parse_dtype(s: &str) -> PyResult<DType> {
         "int64" => DType::I64,
         "float32" => DType::F32,
         "bfloat16" => DType::BF16,
+        "int16" => DType::I16,
+        "uint16" => DType::U16,
+        "int32" => DType::I32,
+        "float16" => DType::F16,
         _ => {
             return Err(PyValueError::new_err(format!(
-                "dtype {s}: uint8, int64, float32 or bfloat16"
+                "dtype {s}: uint8, int16, uint16, int32, int64, float16, float32 or bfloat16"
             )));
         }
     })
@@ -1357,7 +1361,7 @@ type NextTensors = (u64, Vec<(String, GpuTensor)>, Vec<u64>, Vec<u64>, usize);
 fn tensor_cfg(
     uri: &str,
     batch: usize,
-    tensors: Vec<(String, String, Vec<i64>)>,
+    tensors: Vec<(String, String, Vec<i64>, bool)>,
     seed: u64,
     start_step: u64,
     dp_size: u64,
@@ -1383,11 +1387,17 @@ fn tensor_cfg(
 ) -> PyResult<forebay_engine::tensor::TensorConfig> {
     let specs = tensors
         .into_iter()
-        .map(|(name, dt, shape)| {
+        .map(|(name, dt, shape, ragged)| {
+            if ragged && shape.is_empty() {
+                return Err(PyValueError::new_err(format!(
+                    "{name}: a ragged tensor needs a shape (max_len, ...)"
+                )));
+            }
             Ok(TensorSpec {
                 name,
                 dtype: parse_dtype(&dt)?,
                 shape,
+                ragged,
             })
         })
         .collect::<PyResult<Vec<_>>>()?;
@@ -1447,7 +1457,7 @@ impl TensorPlanner {
         py: Python<'_>,
         uri: &str,
         batch: usize,
-        tensors: Vec<(String, String, Vec<i64>)>,
+        tensors: Vec<(String, String, Vec<i64>, bool)>,
         seed: u64,
         start_step: u64,
         dp_size: u64,
@@ -1990,7 +2000,7 @@ impl TensorLane {
         py: Python<'_>,
         uri: &str,
         batch: usize,
-        tensors: Vec<(String, String, Vec<i64>)>,
+        tensors: Vec<(String, String, Vec<i64>, bool)>,
         seed: u64,
         start_step: u64,
         dp_size: u64,

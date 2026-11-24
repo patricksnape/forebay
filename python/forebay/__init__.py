@@ -574,11 +574,14 @@ class Pipeline:
             self._state["step"] = step + 1
             yield step, batch
 
-    def tensor(self, name: str, dtype: str = "bfloat16", shape=()) -> Pipeline:
-        """A precomputed tensor column (Lance blob of raw bytes; see forebay.tools.ingest_tensors_lance):
-        batches get {name: [B, *shape] of dtype on the GPU}, streamed in ~1 MiB chunks straight into
-        the batch (never staged whole in host memory). Call once per column."""
-        return replace(self, _tensors=self._tensors + ((name, dtype, list(shape)),))
+    def tensor(self, name: str, dtype: str = "bfloat16", shape=(), ragged: bool = False) -> Pipeline:
+        """A precomputed tensor column (raw bytes: a Lance blob, a byte range in any file, a packed
+        TFRecord float list): batches get {name: [B, *shape] of dtype on the GPU}, streamed in
+        ~1 MiB chunks straight into the batch (never staged whole in host memory). Call once per
+        column. ragged=True: shape = (max_len, *row) and an item may hold up to max_len rows (whole
+        rows; e.g. boxes, tokens): the rest of its slot is zero and batch[name + "_len"] holds each
+        item's row count (tf.data padded_batch)."""
+        return replace(self, _tensors=self._tensors + ((name, dtype, list(shape), bool(ragged)),))
 
     def to_torch(self, device="cuda", threads: int = 6, lookahead: int = 4, max_batches_out: int = 4,
                  io_limit: int = 16, max_failures: int | None = None,
@@ -968,7 +971,20 @@ class Pipeline:
             self._state["step"] = step + 1
             yield step, batch
 
+    def _ragged_lens(self, name, dtype, shape):
+        """Rows per item of a ragged tensor column (from the manifest's byte lengths; cached)."""
+        import numpy as np
+
+        k = ("_ragged", name)
+        if k not in self._state:
+            src = _forebay.RowSource(self.plan.source.uri, 1, [name], endpoint=self.plan.source.endpoint,
+                                     region=self.plan.source.region)
+            row = int(np.prod(shape[1:], dtype=np.int64)) * np.dtype(dtype if dtype != "bfloat16" else "float16").itemsize
+            self._state[k] = np.asarray(src.row_bytes(list(range(src.len))), np.int64) // max(row, 1)
+        return self._state[k]
+
     def _iter_tensors(self, lanes):
+        import numpy as np
         import torch
 
         args, kw = self._tensor_args()
@@ -978,6 +994,10 @@ class Pipeline:
             step, tensors, rows, positions, failures = lane.next()
             batch = {name: torch.from_dlpack(t) for name, t in tensors}
             batch.update(row=rows, position=positions, failures=failures)
+            for name, dtype, shape, ragged in self._tensors:
+                if ragged:
+                    lens = self._ragged_lens(name, dtype, shape)
+                    batch[name + "_len"] = torch.from_numpy(lens[np.asarray(rows, np.int64)])
             self._state["step"] = step + 1
             yield step, batch
 

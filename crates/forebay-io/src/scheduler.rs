@@ -926,6 +926,15 @@ impl Scheduler {
     }
 
     async fn fetch(&self, r: &Read) -> Result<BufMut, Error> {
+        if r.is_empty() {
+            // Nothing to transfer (an empty blob, a ragged item with no rows): an empty buffer.
+            return self
+                .0
+                .arena
+                .alloc(0)
+                .await
+                .map_err(|e| Error::new(ErrorKind::Fatal, e.to_string()));
+        }
         let t0 = Instant::now();
         self.0.c.requests.fetch_add(1, Ordering::Relaxed);
         let len = r.len();
