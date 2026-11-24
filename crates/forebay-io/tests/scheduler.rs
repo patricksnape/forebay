@@ -617,3 +617,45 @@ async fn io_progresses_while_caller_is_busy() {
         s.stats()
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn read_many_mut_merges_disjoint_and_splits_writable() {
+    let (s, _store) = sched(fast_sim(), Config::default(), 64);
+    let reads = vec![
+        Read::new("v", 5000..9000),
+        Read::new("v", 0..4000),    // gap 1000 B -> merged with the next
+        Read::new("v", 9000..9500), // adjacent
+        Read::new("v", 8000..8800), // overlaps 5000..9000 -> its group is read range by range
+        Read::new("w", 0..10),
+    ];
+    let mut out = s.read_many_mut(reads.clone()).await;
+    for (r, b) in reads.iter().zip(&mut out) {
+        let b = b.as_mut().unwrap();
+        let len = (r.range.end - r.range.start) as usize;
+        assert_eq!(
+            &b[..],
+            &expected(&r.object, r.range.start, len)[..],
+            "{r:?}"
+        );
+        b[0] ^= 0xff; // writable
+    }
+    let st = s.stats();
+    // The overlapping group (v) falls back to 4 requests; w is one.
+    assert_eq!(st.requests, 5, "{st}");
+    drop(out);
+    assert_eq!(s.arena().stats().used, 0, "all buffers returned");
+    let reads = vec![
+        Read::new("v", 0..4000),
+        Read::new("v", 5000..9000),
+        Read::new("v", 9000..9500),
+    ];
+    let out = s.read_many_mut(reads.clone()).await;
+    for (r, b) in reads.iter().zip(&out) {
+        let len = (r.range.end - r.range.start) as usize;
+        assert_eq!(
+            &b.as_ref().unwrap()[..],
+            &expected(&r.object, r.range.start, len)[..]
+        );
+    }
+    assert_eq!(s.stats().requests, 6, "disjoint ranges: one merged request");
+}

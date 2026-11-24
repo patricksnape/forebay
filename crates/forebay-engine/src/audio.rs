@@ -237,6 +237,252 @@ pub struct AudioLane {
 
 const BUDGET_UNIT: u64 = 64 << 10;
 
+/// What an audio pipeline reads: per row, (object index, offset, length) of its audio blob; the
+/// manifest `duration` (seconds; NaN without the column, or when not loaded); the plan.
+struct AudioModel {
+    objects: Arc<Vec<Arc<str>>>,
+    locs: Arc<Vec<(u32, u64, u32)>>,
+    durations: Vec<f64>,
+    plan: Arc<Plan<Box<dyn forebay_plan::Units>>>,
+    bucketed: bool,
+    n: u64,
+}
+
+/// Open the audio source: its transport and model. `durations`: load the `duration` column (always
+/// for buckets).
+fn open_audio(
+    cfg: &AudioConfig,
+    rt: &tokio::runtime::Runtime,
+    durations: bool,
+) -> Result<(Arc<dyn Transport>, AudioModel)> {
+    let (transport, dir): (Arc<dyn Transport>, PathBuf) = match cfg.uri.strip_prefix("s3://") {
+        Some(rest) => {
+            let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
+            let store = s3_store(cfg.endpoint.as_deref(), bucket, &cfg.region)
+                .map_err(|e| Error::Read(e.to_string()))?;
+            let dir =
+                crate::video::fetch_manifest(rt, &store, bucket, prefix.trim_end_matches('/'))?;
+            (Arc::new(ObjectStoreTransport::new(store)), dir)
+        }
+        None => (
+            Arc::new(FileTransport::new("/")),
+            PathBuf::from(&cfg.uri).join("_forebay"),
+        ),
+    };
+    let m = forebay_manifest::Manifest::open(&dir)
+        .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
+    let bl = m
+        .blob(&cfg.blob)
+        .ok_or_else(|| Error::Other(format!("manifest has no `{}` blob column", cfg.blob)))?;
+    let objects: Vec<Arc<str>> = m
+        .objects_at(&cfg.uri)
+        .iter()
+        .map(|o| Arc::from(o.as_str()))
+        .collect();
+    let index: std::collections::HashMap<&str, u32> = m
+        .objects()
+        .iter()
+        .enumerate()
+        .map(|(i, o)| (o.as_str(), i as u32))
+        .collect();
+    let n = m.len();
+    let bucketed = !cfg.bucket_edges.is_empty();
+    let has_duration = n > 0 && m.value(0, "duration").is_some();
+    if bucketed && !has_duration {
+        return Err(Error::Other(
+            "duration buckets need a `duration` column".into(),
+        ));
+    }
+    let mut locs = Vec::with_capacity(n as usize);
+    let mut durs = Vec::new();
+    for row in 0..n {
+        let l = m.location(row, bl);
+        locs.push((index[l.object], l.offset, l.len));
+        if (durations || bucketed) && has_duration {
+            use arrow::array::AsArray;
+            let d = m.value(row, "duration").unwrap();
+            durs.push(d.as_primitive::<arrow::datatypes::Float64Type>().value(0));
+        }
+    }
+    let pcfg = PlanConfig {
+        seed: cfg.seed,
+        global_batch: cfg.batch as u64 * cfg.rank.size,
+        shuffle: cfg.shuffle,
+        sampler: Sampler::Whole,
+        aug_epoch_offset: 0,
+    };
+    let units: Box<dyn forebay_plan::Units> = if bucketed {
+        Box::new(BySample::new(
+            PerSample(n),
+            forebay_plan::buckets_by_edges(&durs, &cfg.bucket_edges),
+        ))
+    } else {
+        Box::new(PerSample(n))
+    };
+    let plan = Arc::new(Plan::new(units, Repeats::once(n), pcfg));
+    if durs.is_empty() {
+        durs = vec![f64::NAN; n as usize];
+    }
+    Ok((
+        transport,
+        AudioModel {
+            objects: Arc::new(objects),
+            locs: Arc::new(locs),
+            durations: durs,
+            plan,
+            bucketed,
+            n,
+        },
+    ))
+}
+
+/// The rank's steps from `start`: each step's (row, stream position, bucket) per item. Bucketed:
+/// every batch one duration bucket, scanned in stream order.
+fn step_items(
+    plan: Arc<Plan<Box<dyn forebay_plan::Units>>>,
+    bucketed: bool,
+    rank: crate::Rank,
+    start: u64,
+) -> impl Iterator<Item = (u64, Vec<(u64, u64, u32)>)> + Send + 'static {
+    let mut cursor = bucketed.then(|| plan.bucket_cursor_at(start, 4));
+    (start..).map(move |s| {
+        let items = match &mut cursor {
+            Some(cur) => {
+                let bb = plan.next_bucket_batch(cur);
+                let local = bb.positions.len() / rank.size as usize;
+                bb.positions[rank.rank as usize * local..(rank.rank as usize + 1) * local]
+                    .iter()
+                    .map(|&p| (plan.item(p).unit, p, bb.bucket))
+                    .collect()
+            }
+            None => plan
+                .rank_batch(s, rank.size, rank.rank)
+                .iter()
+                .map(|it| (it.unit, it.position, 0))
+                .collect(),
+        };
+        (s, items)
+    })
+}
+
+/// Per planned clip, in step order.
+#[derive(Debug, Clone, Default)]
+pub struct AudioSampleTable {
+    pub step: Vec<u64>,
+    pub slot: Vec<u32>,
+    pub position: Vec<u64>,
+    pub epoch: Vec<u32>,
+    pub row: Vec<u64>,
+    pub bucket: Vec<u32>,
+    /// Manifest duration (s; NaN without a `duration` column) and the seconds delivered (cut to
+    /// max_seconds, or the window).
+    pub duration: Vec<f64>,
+    pub seconds: Vec<f64>,
+    pub bytes: Vec<u64>,
+}
+
+/// Per step: reads, GETs (as the lane merges them) and padding: the batch is [B, C, T] with T its
+/// longest clip (or the window), so padded = B x T - the clips' seconds.
+#[derive(Debug, Clone, Default)]
+pub struct AudioStepTable {
+    pub step: Vec<u64>,
+    pub bucket: Vec<u32>,
+    pub samples: Vec<u32>,
+    pub reads: Vec<u32>,
+    pub bytes: Vec<u64>,
+    pub gets: Vec<f64>,
+    pub fetched: Vec<f64>,
+    pub batch_seconds: Vec<f64>,
+    pub audio_seconds: Vec<f64>,
+    pub padded_seconds: Vec<f64>,
+}
+
+/// What an audio lane will read, step by step, without reading or a GPU.
+pub struct AudioPlanner {
+    cfg: AudioConfig,
+    model: AudioModel,
+}
+
+impl AudioPlanner {
+    pub fn new(cfg: AudioConfig) -> Result<Self> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let (_, model) = open_audio(&cfg, &rt, true)?;
+        Ok(AudioPlanner { cfg, model })
+    }
+
+    /// Clips per epoch.
+    pub fn len(&self) -> u64 {
+        self.model.n
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.model.n == 0
+    }
+
+    pub fn batch(&self) -> usize {
+        self.cfg.batch
+    }
+
+    /// Steps [start, start + steps) (`start`: the configured start step if None).
+    pub fn tables(&self, start: Option<u64>, steps: u64) -> (AudioSampleTable, AudioStepTable) {
+        let (m, cfg) = (&self.model, &self.cfg);
+        let io = IoConfig::default();
+        let s0 = start.unwrap_or(cfg.start_step);
+        let (mut st, mut tt) = (AudioSampleTable::default(), AudioStepTable::default());
+        for (s, items) in step_items(m.plan.clone(), m.bucketed, cfg.rank, s0).take(steps as usize)
+        {
+            let reqs: Vec<Read> = items
+                .iter()
+                .map(|&(row, _, _)| {
+                    let (o, off, len) = m.locs[row as usize];
+                    Read::new(m.objects[o as usize].clone(), off..off + len as u64)
+                })
+                .collect();
+            let mut secs = Vec::with_capacity(items.len());
+            for (i, &(row, pos, bucket)) in items.iter().enumerate() {
+                let d = m.durations[row as usize];
+                let sec = match cfg.window {
+                    Some(w) => d.min(w),
+                    None => d.min(cfg.max_seconds),
+                };
+                secs.push(sec);
+                st.step.push(s);
+                st.slot.push(i as u32);
+                st.position.push(pos);
+                st.epoch.push(m.plan.item(pos).epoch);
+                st.row.push(row);
+                st.bucket.push(bucket);
+                st.duration.push(d);
+                st.seconds.push(sec);
+                st.bytes.push(reqs[i].len() as u64);
+            }
+            let t = cfg
+                .window
+                .unwrap_or_else(|| secs.iter().cloned().fold(0.0, f64::max));
+            let valid: f64 = secs.iter().sum();
+            let groups = forebay_io::coalesce(&reqs, io.coalesce_gap, io.max_coalesced);
+            tt.step.push(s);
+            tt.bucket.push(items.first().map_or(0, |i| i.2));
+            tt.samples.push(items.len() as u32);
+            tt.reads.push(reqs.len() as u32);
+            tt.bytes.push(reqs.iter().map(|q| q.len() as u64).sum());
+            tt.gets.push(groups.len() as f64);
+            tt.fetched.push(
+                groups
+                    .iter()
+                    .map(|(g, _)| (g.range.end - g.range.start) as f64)
+                    .sum(),
+            );
+            tt.batch_seconds.push(t);
+            tt.audio_seconds.push(valid);
+            tt.padded_seconds.push(items.len() as f64 * t - valid);
+        }
+        (st, tt)
+    }
+}
+
 impl AudioLane {
     pub fn new(cfg: AudioConfig) -> Result<Self> {
         if cfg.batch == 0 || cfg.rate == 0 || !(1..=2).contains(&cfg.channels) {
@@ -251,74 +497,15 @@ impl AudioLane {
         let ctx = CudaContext::new(cfg.device)?;
         ctx.bind_to_thread()?;
         let stream = ctx.new_stream()?;
-        // Manifest: blob locations and durations.
-        let (transport, dir): (Arc<dyn Transport>, PathBuf) = match cfg.uri.strip_prefix("s3://") {
-            Some(rest) => {
-                let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
-                let store = s3_store(cfg.endpoint.as_deref(), bucket, &cfg.region)
-                    .map_err(|e| Error::Read(e.to_string()))?;
-                let dir = crate::video::fetch_manifest(
-                    &rt,
-                    &store,
-                    bucket,
-                    prefix.trim_end_matches('/'),
-                )?;
-                (Arc::new(ObjectStoreTransport::new(store)), dir)
-            }
-            None => (
-                Arc::new(FileTransport::new("/")),
-                PathBuf::from(&cfg.uri).join("_forebay"),
-            ),
-        };
-        let m = forebay_manifest::Manifest::open(&dir)
-            .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
-        let bl = m
-            .blob(&cfg.blob)
-            .ok_or_else(|| Error::Other(format!("manifest has no `{}` blob column", cfg.blob)))?;
-        let objects: Vec<Arc<str>> = m
-            .objects_at(&cfg.uri)
-            .iter()
-            .map(|o| Arc::from(o.as_str()))
-            .collect();
-        let index: std::collections::HashMap<&str, u32> = m
-            .objects()
-            .iter()
-            .enumerate()
-            .map(|(i, o)| (o.as_str(), i as u32))
-            .collect();
-        let n = m.len();
-        let mut locs = Vec::with_capacity(n as usize);
-        let mut durations = Vec::new();
-        for row in 0..n {
-            let l = m.location(row, bl);
-            locs.push((index[l.object], l.offset, l.len));
-            if !cfg.bucket_edges.is_empty() {
-                use arrow::array::AsArray;
-                let d = m.value(row, "duration").ok_or_else(|| {
-                    Error::Other("duration buckets need a `duration` column".into())
-                })?;
-                durations.push(d.as_primitive::<arrow::datatypes::Float64Type>().value(0));
-            }
-        }
-        let locs = Arc::new(locs);
-        let objects = Arc::new(objects);
-        let pcfg = PlanConfig {
-            seed: cfg.seed,
-            global_batch: cfg.batch as u64 * cfg.rank.size,
-            shuffle: cfg.shuffle,
-            sampler: Sampler::Whole,
-            aug_epoch_offset: 0,
-        };
-        let bucketed = !cfg.bucket_edges.is_empty();
-        let units: Box<dyn forebay_plan::Units> = if bucketed {
-            Box::new(BySample::new(
-                PerSample(n),
-                forebay_plan::buckets_by_edges(&durations, &cfg.bucket_edges),
-            ))
-        } else {
-            Box::new(PerSample(n))
-        };
-        let plan = Arc::new(Plan::new(units, Repeats::once(n), pcfg));
+        let (transport, model) = open_audio(&cfg, &rt, !cfg.bucket_edges.is_empty())?;
+        let AudioModel {
+            objects,
+            locs,
+            plan,
+            bucketed,
+            n,
+            ..
+        } = model;
         let io_cfg = IoConfig {
             hedge: None,
             initial_limit: cfg.io_limit,
@@ -372,38 +559,24 @@ impl AudioLane {
             // Stage 1 (sequential): plan each step (bucketed: scan in stream order) and reserve its
             // read bytes in step order; stage 2: the reads, `lookahead` batches at once.
             let budget = Arc::new(tokio::sync::Semaphore::new(budget_units as usize));
-            let mut cursor = bucketed.then(|| plan.bucket_cursor_at(start, 4));
-            let planned = futures::stream::iter(start..).then(move |s| {
-                let items: Vec<(u64, u64, u32)> = match &mut cursor {
-                    Some(cur) => {
-                        let bb = plan.next_bucket_batch(cur);
-                        let local = bb.positions.len() / rank.size as usize;
-                        bb.positions[rank.rank as usize * local..(rank.rank as usize + 1) * local]
+            let planned = futures::stream::iter(step_items(plan, bucketed, rank, start)).then(
+                move |(s, items)| {
+                    let (locs, objects, budget) = (locs.clone(), objects.clone(), budget.clone());
+                    async move {
+                        let reqs: Vec<Read> = items
                             .iter()
-                            .map(|&p| (plan.item(p).unit, p, bb.bucket))
-                            .collect()
+                            .map(|&(row, _, _)| {
+                                let (o, off, len) = locs[row as usize];
+                                Read::new(objects[o as usize].clone(), off..off + len as u64)
+                            })
+                            .collect();
+                        let need: u64 = reqs.iter().map(|r| r.len() as u64).sum();
+                        let units = (need.div_ceil(BUDGET_UNIT) as u32).clamp(1, budget_units);
+                        let permit = budget.acquire_many_owned(units).await.ok();
+                        (s, items, reqs, permit)
                     }
-                    None => plan
-                        .rank_batch(s, rank.size, rank.rank)
-                        .iter()
-                        .map(|it| (it.unit, it.position, 0))
-                        .collect(),
-                };
-                let (locs, objects, budget) = (locs.clone(), objects.clone(), budget.clone());
-                async move {
-                    let reqs: Vec<Read> = items
-                        .iter()
-                        .map(|&(row, _, _)| {
-                            let (o, off, len) = locs[row as usize];
-                            Read::new(objects[o as usize].clone(), off..off + len as u64)
-                        })
-                        .collect();
-                    let need: u64 = reqs.iter().map(|r| r.len() as u64).sum();
-                    let units = (need.div_ceil(BUDGET_UNIT) as u32).clamp(1, budget_units);
-                    let permit = budget.acquire_many_owned(units).await.ok();
-                    (s, items, reqs, permit)
-                }
-            });
+                },
+            );
             let reads = planned
                 .map(|(s, items, reqs, permit)| {
                     let sched = sched2.clone();

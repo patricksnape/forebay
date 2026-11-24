@@ -735,6 +735,52 @@ impl Scheduler {
         Ok(b)
     }
 
+    /// Read many ranges into unique, writable buffers, merging nearby disjoint ranges of the same
+    /// object into one request (see [`coalesce_disjoint`]) whose buffer is split per range without
+    /// a copy. Results are in request order.
+    pub async fn read_many_mut(&self, reqs: Vec<Read>) -> Vec<Result<BufMut, Error>> {
+        let cfg = &self.0.cfg;
+        let groups = coalesce_disjoint(&reqs, cfg.coalesce_gap, cfg.max_coalesced);
+        let mut out: Vec<Option<Result<BufMut, Error>>> = (0..reqs.len()).map(|_| None).collect();
+        let futs = groups.into_iter().map(|(g, members)| {
+            let s = self.clone();
+            let useful: u64 = members.iter().map(|&i| reqs_len(&reqs[i])).sum();
+            async move {
+                if members.len() > 1 {
+                    s.0.c
+                        .coalesced_reads
+                        .fetch_add(members.len() as u64 - 1, Ordering::Relaxed);
+                    s.0.c.overread_bytes.fetch_add(
+                        (g.range.end - g.range.start).saturating_sub(useful),
+                        Ordering::Relaxed,
+                    );
+                }
+                let base = g.range.start;
+                (members, base, s.read_mut(g).await)
+            }
+        });
+        for (members, base, res) in futures::future::join_all(futs).await {
+            match res {
+                Err(e) => {
+                    for i in members {
+                        out[i] = Some(Err(e.clone()));
+                    }
+                }
+                Ok(mut buf) => {
+                    // Members are disjoint and ascending: peel each off the front (gaps dropped).
+                    let mut at = base;
+                    for i in members {
+                        let r = &reqs[i].range;
+                        drop(buf.split_to((r.start - at) as usize));
+                        out[i] = Some(Ok(buf.split_to((r.end - r.start) as usize)));
+                        at = r.end;
+                    }
+                }
+            }
+        }
+        out.into_iter().map(Option::unwrap).collect()
+    }
+
     /// Read many ranges, coalescing nearby ranges of the same object into single reads. Results are
     /// in request order; coalesced results share one allocation.
     pub async fn read_many(&self, reqs: Vec<Read>) -> Vec<Result<Buf, Error>> {
@@ -989,6 +1035,23 @@ pub fn coalesce(reqs: &[Read], gap: u64, max: usize) -> Vec<(Read, Vec<usize>)> 
         groups.push((r.clone(), vec![i]));
     }
     groups
+}
+
+/// [`coalesce`] for writable reads: a merged read is split into its members, so they must not
+/// overlap; groups with overlapping members are read member by member. Members ascend.
+pub fn coalesce_disjoint(reqs: &[Read], gap: u64, max: usize) -> Vec<(Read, Vec<usize>)> {
+    let mut out = Vec::new();
+    for (g, members) in coalesce(reqs, gap, max) {
+        let disjoint = members
+            .windows(2)
+            .all(|w| reqs[w[0]].range.end <= reqs[w[1]].range.start);
+        if disjoint {
+            out.push((g, members));
+        } else {
+            out.extend(members.into_iter().map(|i| (reqs[i].clone(), vec![i])));
+        }
+    }
+    out
 }
 
 fn reqs_len(r: &Read) -> u64 {

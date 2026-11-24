@@ -1216,9 +1216,583 @@ struct Planned {
     aud: Option<AudioItem>,
     crop: Option<[f32; 4]>,
     frame_index: Vec<i64>,
+    /// The clip starts on a keyframe; its span (s).
+    aligned: bool,
+    span: f64,
 }
 
 type Feed = Box<dyn Iterator<Item = (u64, PlanItem, u32)> + Send>;
+
+/// Plan one item's clip from its media index: the frames to show, the packet groups to read and
+/// decode, the crop and the audio cut (None: unplannable or skipped). Counts into `stats`.
+#[allow(clippy::too_many_arguments)]
+fn plan_clip(
+    ix: Option<Arc<MediaIndex>>,
+    it: &PlanItem,
+    frames: u32,
+    shape_hw: (u32, u32),
+    spacing: Spacing,
+    crops: Option<&Crops>,
+    crop_jitter: (f32, f32),
+    short_policy: Short,
+    audio_secs: Option<f64>,
+    stats: &LaneStats,
+) -> Option<Planned> {
+    let row = it.span.sample;
+    let ix = ix?;
+    let v = ix.video.as_ref()?;
+    if v.packets.pts.is_empty() {
+        return None;
+    }
+    if !matches!(v.codec, VideoCodec::H264 | VideoCodec::Hevc) {
+        stats.unsupported.fetch_add(1, Relaxed);
+        debug(format_args!(
+            "row {row}: {:?} video is not decodable",
+            v.codec
+        ));
+        return None;
+    }
+    let ct = clip_times(v, frames, spacing, &it.selection);
+    // Frame numbers (display order) of the shown pts.
+    let mut sorted = v.packets.pts.clone();
+    sorted.sort_unstable();
+    let frame_index: Vec<i64> = ct
+        .shown
+        .iter()
+        .map(|p| sorted.binary_search(p).map_or(-1, |i| i as i64))
+        .collect();
+    let crop = crops.and_then(|c| {
+        let bx = match c {
+            Crops::PerVideo(b) => *b.get(row as usize)?,
+            Crops::PerUnit(b) => *b.get(it.unit as usize)?,
+        };
+        crop_rect(bx, (shape_hw.0, shape_hw.1), crop_jitter, &it.keys)
+    });
+    if ct.short && short_policy == Short::Skip {
+        debug(format_args!("row {row}: shorter than the clip, skipped"));
+        return None;
+    }
+    let groups = plan_frames(&ix, &ct.times)
+        .map_err(|e| debug(format_args!("plan row {row}: {e}")))
+        .ok()?;
+    let distinct: u64 = groups.iter().map(|g| g.keep.len() as u64).sum();
+    stats.frames_distinct.fetch_add(distinct, Relaxed);
+    stats.frames_out.fetch_add(frames as u64, Relaxed);
+    stats.gop_us.fetch_add((ct.gop * 1e6) as u64, Relaxed);
+    stats.clip_us.fetch_add((ct.span * 1e6) as u64, Relaxed);
+    stats.keyframe_aligned.fetch_add(ct.aligned as u64, Relaxed);
+    stats.items.fetch_add(1, Relaxed);
+    stats
+        .src_pixels
+        .fetch_add(v.width as u64 * v.height as u64, Relaxed);
+    let aud = audio_secs.and_then(|secs| {
+        let cp = forebay_index::plan_clip(&ix, ct.t0, ct.t0 + secs).ok()?;
+        let cut = cp
+            .audio
+            .into_iter()
+            .find(|c| forebay_audio::supported(&ix.audio[c.track].codec))?;
+        Some(AudioItem {
+            track: cut.track,
+            cut,
+            range: cp.range,
+            buf: None,
+        })
+    });
+    Some(Planned {
+        ix: ix.clone(),
+        groups,
+        shown: ct.shown,
+        t0: ct.t0,
+        short: ct.short,
+        aud,
+        crop,
+        frame_index,
+        aligned: ct.aligned,
+        span: ct.span,
+    })
+}
+
+/// The rank's item stream from step `start` (`start_pos`: its stream index): (index in the stream,
+/// planner item, bucket). Bucketed: every batch one bucket, scanned in stream order.
+fn video_feed(
+    plan: Arc<Plan<Box<dyn Units>>>,
+    bucketed: bool,
+    rank: crate::Rank,
+    start: u64,
+    start_pos: u64,
+    b: u64,
+) -> Feed {
+    if bucketed {
+        let mut cur = plan.bucket_cursor_at(start, 4);
+        Box::new(
+            std::iter::from_fn(move || {
+                let bb = plan.next_bucket_batch(&mut cur);
+                let items = plan.rank_items(&bb, rank.size, rank.rank);
+                let (base, bucket) = (bb.step * b, bb.bucket);
+                Some(
+                    items
+                        .into_iter()
+                        .enumerate()
+                        .map(move |(i, it)| (base + i as u64, it, bucket)),
+                )
+            })
+            .flatten(),
+        )
+    } else {
+        Box::new((start_pos..).map(move |q| (q, plan.item(rank.position(b, q)), 0)))
+    }
+}
+
+/// Per planned clip, in step order. Plan columns need no IO; the `resolve` columns come from the
+/// videos' media indexes (read as the lane reads them; NaN / 0 when not resolved or unplannable).
+#[derive(Debug, Clone, Default)]
+pub struct VideoSampleTable {
+    pub step: Vec<u64>,
+    pub slot: Vec<u32>,
+    pub position: Vec<u64>,
+    pub epoch: Vec<u32>,
+    pub unit: Vec<u64>,
+    /// The video (dataset row), the repeat within the epoch, the batch-shape bucket.
+    pub row: Vec<u64>,
+    pub copy: Vec<u32>,
+    pub bucket: Vec<u32>,
+    /// The unit's span in the video (s; hi may be inf: to the end) and the clip draw in [0, 1).
+    pub lo: Vec<f64>,
+    pub hi: Vec<f64>,
+    pub draw: Vec<f64>,
+    /// The video: duration (s), width, height (manifest; NaN / 0 if unknown).
+    pub duration: Vec<f64>,
+    pub width: Vec<u32>,
+    pub height: Vec<u32>,
+    /// Resolved: plannable, clip start and span (s), frames shown / decoded, media GETs and bytes
+    /// (frame groups + audio), keyframe-aligned start, shorter than the clip.
+    pub ok: Vec<bool>,
+    pub t0: Vec<f64>,
+    pub span: Vec<f64>,
+    pub frames: Vec<u32>,
+    pub decoded: Vec<u32>,
+    pub gets: Vec<u32>,
+    pub bytes: Vec<u64>,
+    pub aligned: Vec<bool>,
+    pub short: Vec<bool>,
+}
+
+/// Per step (resolved columns 0 without resolve).
+#[derive(Debug, Clone, Default)]
+pub struct VideoStepTable {
+    pub step: Vec<u64>,
+    pub bucket: Vec<u32>,
+    pub samples: Vec<u32>,
+    /// Frames decoded and decoded pixels (decode cost ~ frames x (fixed + pixels)).
+    pub decoded: Vec<u64>,
+    pub decoded_px: Vec<u64>,
+    pub gets: Vec<f64>,
+    pub bytes: Vec<u64>,
+    pub fetched: Vec<f64>,
+}
+
+/// What a video lane will read and decode, step by step, without a GPU. Plan columns need no IO;
+/// `resolve` reads the media indexes (small; the lane reads the same ones and caches them).
+pub struct VideoPlanner {
+    cfg: VideoConfig,
+    model: VideoModel,
+    rt: tokio::runtime::Runtime,
+}
+
+impl VideoPlanner {
+    pub fn new(cfg: VideoConfig) -> Result<Self> {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()?;
+        let model = open_video(&cfg, &rt, forebay_core::arena::Arena::heap(64 << 20))?;
+        Ok(VideoPlanner { cfg, model, rt })
+    }
+
+    /// Units (clips) per epoch.
+    pub fn len(&self) -> u64 {
+        self.model.nu
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.model.nu == 0
+    }
+
+    pub fn batch(&self) -> usize {
+        self.cfg.batch
+    }
+
+    /// Steps [start, start + steps) (`start`: the configured start step if None). Unplannable
+    /// clips are rows with ok = false (the lane skips them and fills the batch from the next).
+    pub fn tables(
+        &self,
+        start: Option<u64>,
+        steps: u64,
+        resolve: bool,
+    ) -> (VideoSampleTable, VideoStepTable) {
+        let (m, cfg) = (&self.model, &self.cfg);
+        let b = cfg.batch as u64;
+        let s0 = start.unwrap_or(cfg.start_step);
+        let items: Vec<(u64, PlanItem, u32)> =
+            video_feed(m.plan.clone(), m.bucketed, cfg.rank, s0, s0 * b, b)
+                .take((steps * b) as usize)
+                .collect();
+        let audio_secs = match (cfg.audio, cfg.spacing) {
+            (Some(a), _) if a.seconds.is_some() => a.seconds,
+            (Some(_), Spacing::Fps(f)) if !m.bucketed => Some(cfg.frames as f64 / f),
+            _ => None,
+        };
+        let stats = LaneStats::default();
+        let planned: Vec<Option<Planned>> = if resolve {
+            let ixs: Vec<Option<Arc<MediaIndex>>> = self.rt.block_on(
+                futures::stream::iter(items.iter().map(|(_, it, _)| it.span.sample))
+                    .map(|r| {
+                        let ix = m.indexes.clone();
+                        async move { ix.get(r).await }
+                    })
+                    .buffered(64)
+                    .collect(),
+            );
+            items
+                .iter()
+                .zip(ixs)
+                .map(|((_, it, bucket), ix)| {
+                    let sh = m.shapes[*bucket as usize];
+                    plan_clip(
+                        ix,
+                        it,
+                        sh.0,
+                        (sh.1, sh.2),
+                        cfg.spacing,
+                        cfg.crops.as_ref(),
+                        cfg.crop_jitter,
+                        cfg.short,
+                        audio_secs,
+                        &stats,
+                    )
+                })
+                .collect()
+        } else {
+            items.iter().map(|_| None).collect()
+        };
+        let io = IoConfig::default();
+        let (mut st, mut tt) = (VideoSampleTable::default(), VideoStepTable::default());
+        for (k, ((q, it, bucket), p)) in items.iter().zip(planned).enumerate() {
+            let step = s0 + q.saturating_sub(s0 * b) / b;
+            let row = it.span.sample;
+            let (d, w, h) = m.meta[row as usize];
+            st.step.push(step);
+            st.slot.push((k as u64 % b) as u32);
+            st.position.push(it.position);
+            st.epoch.push(it.epoch);
+            st.unit.push(it.unit);
+            st.row.push(row);
+            st.copy.push(it.copy);
+            st.bucket.push(*bucket);
+            st.lo.push(it.selection.lo);
+            st.hi.push(it.selection.hi);
+            st.draw.push(match &it.selection.pick {
+                forebay_plan::Pick::Clip { u, .. } => *u,
+                _ => f64::NAN,
+            });
+            st.duration.push(d);
+            st.width.push(w);
+            st.height.push(h);
+            let (mut bytes, mut gets, mut decoded) = (0u64, 0u32, 0u32);
+            let mut reqs = Vec::new();
+            if let Some(p) = &p {
+                let r = &m.rows[row as usize];
+                let obj = m.objects[r.media.0 as usize].clone();
+                for g in &p.groups {
+                    reqs.push(Read::new(
+                        obj.clone(),
+                        r.media.1 + g.range.start..r.media.1 + g.range.end,
+                    ));
+                    decoded += g.video.len() as u32;
+                }
+                if let Some(a) = &p.aud {
+                    reqs.push(Read::new(
+                        obj.clone(),
+                        r.media.1 + a.range.start..r.media.1 + a.range.end,
+                    ));
+                }
+                bytes = reqs.iter().map(|q| q.len() as u64).sum();
+                gets = forebay_io::coalesce_disjoint(&reqs, io.coalesce_gap, io.max_coalesced).len()
+                    as u32;
+            }
+            st.ok.push(p.is_some());
+            st.t0.push(p.as_ref().map_or(f64::NAN, |p| p.t0));
+            st.span.push(p.as_ref().map_or(f64::NAN, |p| p.span));
+            st.frames
+                .push(p.as_ref().map_or(0, |p| p.shown.len() as u32));
+            st.decoded.push(decoded);
+            st.gets.push(gets);
+            st.bytes.push(bytes);
+            st.aligned.push(p.as_ref().is_some_and(|p| p.aligned));
+            st.short.push(p.as_ref().is_some_and(|p| p.short));
+            if tt.step.last() != Some(&step) {
+                tt.step.push(step);
+                tt.bucket.push(*bucket);
+                tt.samples.push(0);
+                tt.decoded.push(0);
+                tt.decoded_px.push(0);
+                tt.gets.push(0.0);
+                tt.bytes.push(0);
+                tt.fetched.push(0.0);
+            }
+            let i = tt.step.len() - 1;
+            tt.samples[i] += 1;
+            tt.decoded[i] += decoded as u64;
+            tt.decoded_px[i] += decoded as u64 * w as u64 * h as u64;
+            tt.bytes[i] += bytes;
+            // As the lane reads a clip: its ranges merged (read_many_mut), not across clips.
+            for (g, _) in forebay_io::coalesce_disjoint(&reqs, io.coalesce_gap, io.max_coalesced) {
+                tt.gets[i] += 1.0;
+                tt.fetched[i] += (g.range.end - g.range.start) as f64;
+            }
+        }
+        (st, tt)
+    }
+}
+
+/// A video source opened for planning: objects, rows, the media-index cache and reader, batch
+/// shapes, the plan. Shared by the lane and the planner (which reads with a heap arena).
+struct VideoModel {
+    remote: bool,
+    objects: Arc<Vec<Arc<str>>>,
+    rows: Arc<Vec<Row>>,
+    classes: Vec<String>,
+    n: u64,
+    nu: u64,
+    media_bytes: u64,
+    /// Per video: (duration s, width, height); NaN / 0 when unknown.
+    meta: Vec<(f64, u32, u32)>,
+    sched: Scheduler,
+    indexes: Arc<Indexes>,
+    index_stats: Arc<crate::video_source::IndexStats>,
+    shapes: Vec<(u32, u32, u32)>,
+    bucketed: bool,
+    plan: Arc<Plan<Box<dyn Units>>>,
+    bucket_videos: Vec<u64>,
+}
+
+fn open_video(
+    cfg: &VideoConfig,
+    rt: &tokio::runtime::Runtime,
+    arena: forebay_core::arena::Arena,
+) -> Result<VideoModel> {
+    let s3 = cfg.uri.strip_prefix("s3://").map(|rest| {
+        let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
+        (bucket.to_string(), prefix.trim_end_matches('/').to_string())
+    });
+    let store = match &s3 {
+        Some((bucket, _)) => Some(
+            s3_store(cfg.endpoint.as_deref(), bucket, &cfg.region)
+                .map_err(|e| Error::Read(e.to_string()))?,
+        ),
+        None => None,
+    };
+    let transport: Arc<dyn Transport> = match &store {
+        Some(st) => Arc::new(ObjectStoreTransport::new(st.clone())),
+        None => Arc::new(FileTransport::new("/")),
+    };
+    let (objects, rows, classes) = match (cfg.source, &s3, &store) {
+        (SourceKind::Manifest, Some((bucket, prefix)), Some(st)) => {
+            let dir = match &cfg.manifest {
+                Some(d) => d.clone(),
+                None => fetch_manifest(rt, st, bucket, prefix)?,
+            };
+            let (o, r) = manifest_rows(&dir, &cfg.uri)?;
+            (o, r, Vec::new())
+        }
+        (SourceKind::Manifest, _, _) => {
+            let dir = cfg
+                .manifest
+                .clone()
+                .unwrap_or_else(|| PathBuf::from(&cfg.uri).join("_forebay"));
+            let (o, r) = manifest_rows(&dir, &cfg.uri)?;
+            (o, r, Vec::new())
+        }
+        (SourceKind::Folder, Some((_, prefix)), Some(st)) => {
+            rt.block_on(s3_folder_rows(st, prefix))?
+        }
+        (SourceKind::Folder, _, _) => folder_rows(std::path::Path::new(&cfg.uri))?,
+    };
+    let n = rows.len() as u64;
+    if n == 0 {
+        return Err(Error::Other(format!("no videos in {}", cfg.uri)));
+    }
+    let media_bytes = rows.iter().map(|r| r.media.2).sum();
+    let mut meta: Vec<(f64, u32, u32)> = rows
+        .iter()
+        .map(|r| (r.duration, r.width, r.height))
+        .collect();
+    let (objects, rows) = (Arc::new(objects), Arc::new(rows));
+    let io_cfg = IoConfig {
+        hedge: None,
+        initial_limit: cfg.io_limit,
+        max_limit: 1024,
+        ..Default::default()
+    };
+    let folder_store = (cfg.source == SourceKind::Folder)
+        .then(|| store.clone())
+        .flatten();
+    // S3 folders download whole objects to index them: keep those for the media reads.
+    let whole = folder_store
+        .as_ref()
+        .map(|_| Arc::new(crate::video_source::WholeObjects::new(512 << 20)));
+    let mut sched = Scheduler::new(transport, arena, io_cfg);
+    if let Some(w) = &whole {
+        sched = sched.with_cache(w.clone());
+    }
+    let indexes = Arc::new(Indexes::new(
+        sched.clone(),
+        objects.clone(),
+        rows.clone(),
+        folder_store,
+        cfg.index_cache,
+        // 0 = automatic: ffprobe is CPU-bound, so half the cores (at least 4).
+        if cfg.index_builders == 0 {
+            (std::thread::available_parallelism().map_or(8, |n| n.get()) / 2).max(4)
+        } else {
+            cfg.index_builders
+        },
+        whole,
+    ));
+    let index_stats = indexes.stats.clone();
+
+    // Batch shapes; bucketing when there is more than one.
+    let shapes: Vec<(u32, u32, u32)> = if cfg.buckets.is_empty() {
+        vec![(cfg.frames, cfg.size.0, cfg.size.1)]
+    } else {
+        cfg.buckets.clone()
+    };
+    let bucketed = shapes.len() > 1;
+    // Up front: durations (segments) and frame sizes (aspect buckets) the manifest lacks come
+    // from the videos' indexes (a folder source builds them all now; they stay cached).
+    let need_dur = matches!(cfg.units, VideoUnits::Segments { .. });
+    let need_size = bucketed && cfg.sample_buckets.is_none();
+    let missing: Vec<u64> = (0..n)
+        .filter(|&r| {
+            let (d, w, _) = meta[r as usize];
+            (need_dur && d.is_nan()) || (need_size && w == 0)
+        })
+        .collect();
+    if !missing.is_empty() {
+        let ix2 = indexes.clone();
+        let got: Vec<(u64, Option<Arc<MediaIndex>>)> = rt.block_on(
+            futures::stream::iter(missing)
+                .map(|r| {
+                    let ix = ix2.clone();
+                    async move { (r, ix.get(r).await) }
+                })
+                .buffer_unordered(64)
+                .collect(),
+        );
+        for (r, ix) in got {
+            if let Some(ix) = ix {
+                let m = &mut meta[r as usize];
+                m.0 = ix.duration_s;
+                if let Some(v) = &ix.video {
+                    (m.1, m.2) = (v.width, v.height);
+                }
+            }
+        }
+    }
+    // Units, weights, buckets -> the plan.
+    let base: Box<dyn Units> = match &cfg.units {
+        VideoUnits::PerVideo => Box::new(PerSample(n)),
+        VideoUnits::Segments {
+            len,
+            stride,
+            min_tail,
+        } => Box::new(Segments::new(
+            meta.iter().map(|m| m.0).collect(),
+            *len,
+            *stride,
+            *min_tail,
+        )),
+        VideoUnits::Table { sample, start, end } => {
+            if sample.iter().any(|&s| s >= n) {
+                return Err(Error::Other("unit table names a video out of range".into()));
+            }
+            Box::new(Table {
+                sample: sample.clone(),
+                start: start.clone(),
+                end: end.clone(),
+                bucket: Vec::new(),
+            })
+        }
+    };
+    let sample_bucket: Option<Vec<u32>> = bucketed.then(|| {
+        cfg.sample_buckets.clone().unwrap_or_else(|| {
+            let sizes: Vec<(u32, u32)> = meta.iter().map(|m| (m.1, m.2)).collect();
+            aspect_buckets(&sizes, &shapes)
+        })
+    });
+    let mut bucket_videos = vec![0u64; shapes.len()];
+    if let Some(sb) = &sample_bucket {
+        if sb.len() as u64 != n || sb.iter().any(|&b| b as usize >= shapes.len()) {
+            return Err(Error::Other(
+                "sample_buckets: one bucket per video, < buckets".into(),
+            ));
+        }
+        for &b in sb {
+            bucket_videos[b as usize] += 1;
+        }
+    } else {
+        bucket_videos[0] = n;
+    }
+    let units: Box<dyn Units> = match sample_bucket {
+        Some(sb) => Box::new(BySample::new(base, sb)),
+        None => base,
+    };
+    let nu = units.len();
+    let repeats = match &cfg.weights {
+        None => Repeats::once(nu),
+        Some(w) => {
+            if w.len() as u64 != n {
+                return Err(Error::Other(format!(
+                    "weights: {} values for {n} videos",
+                    w.len()
+                )));
+            }
+            let per_unit: Vec<f64> = (0..nu).map(|u| w[units.unit(u).sample as usize]).collect();
+            Repeats::weighted(&per_unit)
+        }
+    };
+    let plan = Arc::new(Plan::new(
+        units,
+        repeats,
+        PlanConfig {
+            seed: cfg.seed,
+            global_batch: cfg.batch as u64 * cfg.rank.size,
+            shuffle: cfg.shuffle,
+            sampler: Sampler::Clip {
+                len: 1.0,
+                align: cfg.align,
+            },
+            aug_epoch_offset: 0,
+        },
+    ));
+    Ok(VideoModel {
+        remote: s3.is_some(),
+        objects,
+        rows,
+        classes,
+        n,
+        nu,
+        media_bytes,
+        meta,
+        sched,
+        indexes,
+        index_stats,
+        shapes,
+        bucketed,
+        plan,
+        bucket_videos,
+    })
+}
 
 /// Bucket of each video: the shape whose aspect ratio is nearest (log scale) its own.
 fn aspect_buckets(sizes: &[(u32, u32)], shapes: &[(u32, u32, u32)]) -> Vec<u32> {
@@ -1248,203 +1822,25 @@ impl VideoLane {
             .build()?;
         let ctx = CudaContext::new(cfg.device)?;
         ctx.bind_to_thread()?;
-        let s3 = cfg.uri.strip_prefix("s3://").map(|rest| {
-            let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
-            (bucket.to_string(), prefix.trim_end_matches('/').to_string())
-        });
-        let store = match &s3 {
-            Some((bucket, _)) => Some(
-                s3_store(cfg.endpoint.as_deref(), bucket, &cfg.region)
-                    .map_err(|e| Error::Read(e.to_string()))?,
-            ),
-            None => None,
-        };
-        let transport: Arc<dyn Transport> = match &store {
-            Some(st) => Arc::new(ObjectStoreTransport::new(st.clone())),
-            None => Arc::new(FileTransport::new("/")),
-        };
-        let (objects, rows, classes) = match (cfg.source, &s3, &store) {
-            (SourceKind::Manifest, Some((bucket, prefix)), Some(st)) => {
-                let dir = match &cfg.manifest {
-                    Some(d) => d.clone(),
-                    None => fetch_manifest(&rt, st, bucket, prefix)?,
-                };
-                let (o, r) = manifest_rows(&dir, &cfg.uri)?;
-                (o, r, Vec::new())
-            }
-            (SourceKind::Manifest, _, _) => {
-                let dir = cfg
-                    .manifest
-                    .clone()
-                    .unwrap_or_else(|| PathBuf::from(&cfg.uri).join("_forebay"));
-                let (o, r) = manifest_rows(&dir, &cfg.uri)?;
-                (o, r, Vec::new())
-            }
-            (SourceKind::Folder, Some((_, prefix)), Some(st)) => {
-                rt.block_on(s3_folder_rows(st, prefix))?
-            }
-            (SourceKind::Folder, _, _) => folder_rows(std::path::Path::new(&cfg.uri))?,
-        };
-        let n = rows.len() as u64;
-        if n == 0 {
-            return Err(Error::Other(format!("no videos in {}", cfg.uri)));
-        }
-        let media_bytes = rows.iter().map(|r| r.media.2).sum();
-        let mut meta: Vec<(f64, u32, u32)> = rows
-            .iter()
-            .map(|r| (r.duration, r.width, r.height))
-            .collect();
-        let (objects, rows) = (Arc::new(objects), Arc::new(rows));
         let arena = forebay_cuda::pinned::local_pinned_arena(&ctx, cfg.arena_bytes)?;
-        let io_cfg = IoConfig {
-            hedge: None,
-            initial_limit: cfg.io_limit,
-            max_limit: 1024,
-            ..Default::default()
-        };
-        let folder_store = (cfg.source == SourceKind::Folder)
-            .then(|| store.clone())
-            .flatten();
-        // S3 folders download whole objects to index them: keep those for the media reads.
-        let whole = folder_store
-            .as_ref()
-            .map(|_| Arc::new(crate::video_source::WholeObjects::new(512 << 20)));
-        let mut sched = Scheduler::new(transport, arena, io_cfg);
-        if let Some(w) = &whole {
-            sched = sched.with_cache(w.clone());
-        }
-        let indexes = Arc::new(Indexes::new(
-            sched.clone(),
-            objects.clone(),
-            rows.clone(),
-            folder_store,
-            cfg.index_cache,
-            // 0 = automatic: ffprobe is CPU-bound, so half the cores (at least 4).
-            if cfg.index_builders == 0 {
-                (std::thread::available_parallelism().map_or(8, |n| n.get()) / 2).max(4)
-            } else {
-                cfg.index_builders
-            },
-            whole,
-        ));
-        let index_stats = indexes.stats.clone();
-
-        // Batch shapes; bucketing when there is more than one.
-        let shapes: Vec<(u32, u32, u32)> = if cfg.buckets.is_empty() {
-            vec![(cfg.frames, cfg.size.0, cfg.size.1)]
-        } else {
-            cfg.buckets.clone()
-        };
-        let bucketed = shapes.len() > 1;
-        // Up front: durations (segments) and frame sizes (aspect buckets) the manifest lacks come
-        // from the videos' indexes (a folder source builds them all now; they stay cached).
-        let need_dur = matches!(cfg.units, VideoUnits::Segments { .. });
-        let need_size = bucketed && cfg.sample_buckets.is_none();
-        let missing: Vec<u64> = (0..n)
-            .filter(|&r| {
-                let (d, w, _) = meta[r as usize];
-                (need_dur && d.is_nan()) || (need_size && w == 0)
-            })
-            .collect();
-        if !missing.is_empty() {
-            let ix2 = indexes.clone();
-            let got: Vec<(u64, Option<Arc<MediaIndex>>)> = rt.block_on(
-                futures::stream::iter(missing)
-                    .map(|r| {
-                        let ix = ix2.clone();
-                        async move { (r, ix.get(r).await) }
-                    })
-                    .buffer_unordered(64)
-                    .collect(),
-            );
-            for (r, ix) in got {
-                if let Some(ix) = ix {
-                    let m = &mut meta[r as usize];
-                    m.0 = ix.duration_s;
-                    if let Some(v) = &ix.video {
-                        (m.1, m.2) = (v.width, v.height);
-                    }
-                }
-            }
-        }
+        let VideoModel {
+            remote,
+            objects,
+            rows,
+            classes,
+            n,
+            nu,
+            media_bytes,
+            meta: _,
+            sched,
+            indexes,
+            index_stats,
+            shapes,
+            bucketed,
+            plan,
+            bucket_videos,
+        } = open_video(&cfg, &rt, arena)?;
         let stats = Arc::new(LaneStats::default());
-        // Units, weights, buckets -> the plan.
-        let base: Box<dyn Units> = match &cfg.units {
-            VideoUnits::PerVideo => Box::new(PerSample(n)),
-            VideoUnits::Segments {
-                len,
-                stride,
-                min_tail,
-            } => Box::new(Segments::new(
-                meta.iter().map(|m| m.0).collect(),
-                *len,
-                *stride,
-                *min_tail,
-            )),
-            VideoUnits::Table { sample, start, end } => {
-                if sample.iter().any(|&s| s >= n) {
-                    return Err(Error::Other("unit table names a video out of range".into()));
-                }
-                Box::new(Table {
-                    sample: sample.clone(),
-                    start: start.clone(),
-                    end: end.clone(),
-                    bucket: Vec::new(),
-                })
-            }
-        };
-        let sample_bucket: Option<Vec<u32>> = bucketed.then(|| {
-            cfg.sample_buckets.clone().unwrap_or_else(|| {
-                let sizes: Vec<(u32, u32)> = meta.iter().map(|m| (m.1, m.2)).collect();
-                aspect_buckets(&sizes, &shapes)
-            })
-        });
-        let mut bucket_videos = vec![0u64; shapes.len()];
-        if let Some(sb) = &sample_bucket {
-            if sb.len() as u64 != n || sb.iter().any(|&b| b as usize >= shapes.len()) {
-                return Err(Error::Other(
-                    "sample_buckets: one bucket per video, < buckets".into(),
-                ));
-            }
-            for &b in sb {
-                bucket_videos[b as usize] += 1;
-            }
-        } else {
-            bucket_videos[0] = n;
-        }
-        let units: Box<dyn Units> = match sample_bucket {
-            Some(sb) => Box::new(BySample::new(base, sb)),
-            None => base,
-        };
-        let nu = units.len();
-        let repeats = match &cfg.weights {
-            None => Repeats::once(nu),
-            Some(w) => {
-                if w.len() as u64 != n {
-                    return Err(Error::Other(format!(
-                        "weights: {} values for {n} videos",
-                        w.len()
-                    )));
-                }
-                let per_unit: Vec<f64> =
-                    (0..nu).map(|u| w[units.unit(u).sample as usize]).collect();
-                Repeats::weighted(&per_unit)
-            }
-        };
-        let plan = Arc::new(Plan::new(
-            units,
-            repeats,
-            PlanConfig {
-                seed: cfg.seed,
-                global_batch: cfg.batch as u64 * cfg.rank.size,
-                shuffle: cfg.shuffle,
-                sampler: Sampler::Clip {
-                    len: 1.0,
-                    align: cfg.align,
-                },
-                aug_epoch_offset: 0,
-            },
-        ));
         stats
             .setup_ns
             .store(t_setup.elapsed().as_nanos() as u64, Relaxed);
@@ -1531,27 +1927,7 @@ impl VideoLane {
         let (b, start, spacing, short_policy) =
             (cfg.batch as u64, cfg.start_step, cfg.spacing, cfg.short);
         // The rank's item stream: (index in the stream, planner item, bucket).
-        let feed: Feed = if bucketed {
-            let plan = plan.clone();
-            let mut cur = plan.bucket_cursor_at(start, 4);
-            Box::new(
-                std::iter::from_fn(move || {
-                    let bb = plan.next_bucket_batch(&mut cur);
-                    let items = plan.rank_items(&bb, rank.size, rank.rank);
-                    let (base, bucket) = (bb.step * b, bb.bucket);
-                    Some(
-                        items
-                            .into_iter()
-                            .enumerate()
-                            .map(move |(i, it)| (base + i as u64, it, bucket)),
-                    )
-                })
-                .flatten(),
-            )
-        } else {
-            let plan = plan.clone();
-            Box::new((start_pos..).map(move |q| (q, plan.item(rank.position(b, q)), 0)))
-        };
+        let feed = video_feed(plan.clone(), bucketed, rank, start, start_pos, b);
         let (sched2, rows2, objects2, pool2, stream2, ctx2, stats2) = (
             sched.clone(),
             rows.clone(),
@@ -1586,76 +1962,18 @@ impl VideoLane {
                         let shape_hw = (shapes[bucket as usize].1, shapes[bucket as usize].2);
                         let ix = indexes.get(row).await;
                         let ix = ix.filter(|_| !injected("FOREBAY_FAIL_IO_ROWS", row));
-                        let planned = ix.and_then(|ix| {
-                            let v = ix.video.as_ref()?;
-                            if v.packets.pts.is_empty() {
-                                return None;
-                            }
-                            if !matches!(v.codec, VideoCodec::H264 | VideoCodec::Hevc) {
-                                stats.unsupported.fetch_add(1, Relaxed);
-                                debug(format_args!(
-                                    "row {row}: {:?} video is not decodable",
-                                    v.codec
-                                ));
-                                return None;
-                            }
-                            let ct = clip_times(v, frames, spacing, &it.selection);
-                            // Frame numbers (display order) of the shown pts.
-                            let mut sorted = v.packets.pts.clone();
-                            sorted.sort_unstable();
-                            let frame_index: Vec<i64> = ct
-                                .shown
-                                .iter()
-                                .map(|p| sorted.binary_search(p).map_or(-1, |i| i as i64))
-                                .collect();
-                            let crop = Option::as_ref(&*crops).and_then(|c| {
-                                let bx = match c {
-                                    Crops::PerVideo(b) => *b.get(row as usize)?,
-                                    Crops::PerUnit(b) => *b.get(it.unit as usize)?,
-                                };
-                                crop_rect(bx, (shape_hw.0, shape_hw.1), crop_jitter, &it.keys)
-                            });
-                            if ct.short && short_policy == Short::Skip {
-                                debug(format_args!("row {row}: shorter than the clip, skipped"));
-                                return None;
-                            }
-                            let groups = plan_frames(&ix, &ct.times)
-                                .map_err(|e| debug(format_args!("plan row {row}: {e}")))
-                                .ok()?;
-                            let distinct: u64 = groups.iter().map(|g| g.keep.len() as u64).sum();
-                            stats.frames_distinct.fetch_add(distinct, Relaxed);
-                            stats.frames_out.fetch_add(frames as u64, Relaxed);
-                            stats.gop_us.fetch_add((ct.gop * 1e6) as u64, Relaxed);
-                            stats.clip_us.fetch_add((ct.span * 1e6) as u64, Relaxed);
-                            stats.keyframe_aligned.fetch_add(ct.aligned as u64, Relaxed);
-                            stats.items.fetch_add(1, Relaxed);
-                            stats
-                                .src_pixels
-                                .fetch_add(v.width as u64 * v.height as u64, Relaxed);
-                            let aud = audio_secs.and_then(|secs| {
-                                let cp = forebay_index::plan_clip(&ix, ct.t0, ct.t0 + secs).ok()?;
-                                let cut = cp
-                                    .audio
-                                    .into_iter()
-                                    .find(|c| forebay_audio::supported(&ix.audio[c.track].codec))?;
-                                Some(AudioItem {
-                                    track: cut.track,
-                                    cut,
-                                    range: cp.range,
-                                    buf: None,
-                                })
-                            });
-                            Some(Planned {
-                                ix: ix.clone(),
-                                groups,
-                                shown: ct.shown,
-                                t0: ct.t0,
-                                short: ct.short,
-                                aud,
-                                crop,
-                                frame_index,
-                            })
-                        });
+                        let planned = plan_clip(
+                            ix,
+                            &it,
+                            frames,
+                            shape_hw,
+                            spacing,
+                            Option::as_ref(&*crops),
+                            crop_jitter,
+                            short_policy,
+                            audio_secs,
+                            &stats,
+                        );
                         (q, it, bucket, planned)
                     }
                 })
@@ -1706,32 +2024,37 @@ impl VideoLane {
                                 aud,
                                 ..
                             } = planned?;
-                            if let Some(mut a) = aud {
-                                let rd = Read::new(
-                                    objects[r.media.0 as usize].clone(),
+                            // One read_many_mut: a clip's frame groups (and audio) are
+                            // neighbouring ranges of one object, merged into few GETs.
+                            let obj = objects[r.media.0 as usize].clone();
+                            let mut reqs: Vec<Read> = groups
+                                .iter()
+                                .map(|g| {
+                                    stats.media_reads.fetch_add(1, Relaxed);
+                                    stats
+                                        .media_bytes
+                                        .fetch_add(g.range.end - g.range.start, Relaxed);
+                                    Read::new(
+                                        obj.clone(),
+                                        r.media.1 + g.range.start..r.media.1 + g.range.end,
+                                    )
+                                })
+                                .collect();
+                            if let Some(a) = &aud {
+                                reqs.push(Read::new(
+                                    obj.clone(),
                                     r.media.1 + a.range.start..r.media.1 + a.range.end,
-                                );
-                                a.buf = sched.read_mut(rd).await.ok();
+                                ));
+                            }
+                            let mut got = sched.read_many_mut(reqs).await;
+                            if let Some(mut a) = aud {
+                                a.buf = got.pop().and_then(|b| b.ok());
                                 audio = a.buf.is_some().then_some(a);
                             }
-                            let obj = objects[r.media.0 as usize].clone();
                             let mut bufs = Vec::with_capacity(groups.len());
-                            for g in &groups {
-                                let rd = Read::new(
-                                    obj.clone(),
-                                    r.media.1 + g.range.start..r.media.1 + g.range.end,
-                                );
-                                stats.media_reads.fetch_add(1, Relaxed);
-                                stats
-                                    .media_bytes
-                                    .fetch_add(g.range.end - g.range.start, Relaxed);
+                            for b in got {
                                 bufs.push(
-                                    sched
-                                        .read_mut(rd)
-                                        .await
-                                        .map_err(|e| {
-                                            debug(format_args!("media read row {row}: {e}"))
-                                        })
+                                    b.map_err(|e| debug(format_args!("media read row {row}: {e}")))
                                         .ok()?,
                                 );
                             }
@@ -1869,7 +2192,7 @@ impl VideoLane {
             classes,
             shapes,
             bucket_videos,
-            remote: s3.is_some(),
+            remote,
         };
         Ok(VideoLane {
             jobs,

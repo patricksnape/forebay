@@ -38,3 +38,37 @@ fresh = fb.Pipeline(pipe.plan)
 object.__setattr__(fresh, "_image", pipe._image)
 fresh = fresh.to_torch("cuda:0", threads=4)
 check("W7 JPEG clips", fresh, steps=10, frames=32)
+
+# Audio: rows and buckets per step; delivered lengths vs the manifest durations.
+L = f"{D}/librispeech/lance-train-clean-100"
+for buckets in (None, (4, 8, 11, 13, 14, 15, 16, 18)):
+    pipe = fb.Pipeline(fb.Plan(fb.Dataset(L), batch=32)).audio(rate=16000, buckets=buckets).to_torch("cuda:0", threads=6)
+    view = pipe.plan_view(steps=20)
+    rows, lens, bks = [], [], []
+    for i, (_, b) in enumerate(pipe):
+        rows += list(b["row"]); lens += b["length"].tolist(); bks += [b["bucket"]] * len(b["row"])
+        if i == 19:
+            break
+    assert rows == view.samples["row"].tolist(), f"audio {buckets}: rows differ"
+    assert bks == view.samples["bucket"].tolist(), f"audio {buckets}: buckets differ"
+    err = np.abs(np.asarray(lens) / 16000 - view.samples["seconds"]).max()
+    s = view.summary()
+    print(f"audio buckets={buckets}: {len(rows)} clips match (rows, buckets); |length - duration| <= {err * 1e3:.1f} ms; "
+          f"padding {100 * s['padded_fraction']:.1f}%")
+
+# Video: rows and buckets per step, resolved clip starts vs delivered ("start").
+K = f"{D}/k400/lance/val320g05"
+for align in ("random", "keyframe"):
+    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(K), batch=8)).video(frames=16, stride=4, size=(224, 224), align=align)
+            .to_torch("cuda:0", lookahead=4))
+    view = pipe.plan_view(steps=12, resolve=True)
+    rows, starts = [], []
+    for i, (_, b) in enumerate(pipe):
+        rows += list(b["row"]); starts += list(b["start"])
+        if i == 11:
+            break
+    assert rows == view.samples["row"].tolist(), f"video {align}: rows differ"
+    err = np.nanmax(np.abs(np.asarray(starts, float) - view.samples["t0"]))
+    s = view.summary()
+    print(f"video align={align}: {len(rows)} clips match (rows); |start - t0| = {err:.2g} s; decoded/shown "
+          f"{s['decoded_per_shown']:.2f}, keyframe-aligned {100 * s['aligned_fraction']:.0f}%, {s['gets_per_sample']:.2f} GETs/clip")

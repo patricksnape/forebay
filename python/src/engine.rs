@@ -559,7 +559,7 @@ impl ImagePlanner {
 
     /// Steps [start, start + steps) (start: the configured start step if None), with `shuffle`
     /// (default: the configured one): (samples, steps) as dicts of column lists. samples: step,
-    /// slot, position, epoch, unit, row, rows, label, bytes. steps: step, group (first step of
+    /// slot, position, epoch, unit, row, rows, label, bytes. steps: step, merge_group (first step of
     /// the merge group), samples, reads, bytes, gets, fetched (merged reads split by bytes).
     #[pyo3(signature = (steps, start=None, shuffle=None))]
     fn tables<'py>(
@@ -588,7 +588,7 @@ impl ImagePlanner {
         a.set_item("bytes", st.bytes)?;
         let b = pyo3::types::PyDict::new(py);
         b.set_item("step", tt.step)?;
-        b.set_item("group", tt.group)?;
+        b.set_item("merge_group", tt.group)?;
         b.set_item("samples", tt.samples)?;
         b.set_item("reads", tt.reads)?;
         b.set_item("bytes", tt.bytes)?;
@@ -612,6 +612,288 @@ impl ImagePlanner {
             .transpose()?;
         let r = py.detach(|| self.planner.read_plan(steps, sh, gap, window));
         Ok(read_plan_dict(&r))
+    }
+}
+
+/// VideoLane's configuration from the Python arguments (also its planner's).
+#[allow(clippy::too_many_arguments)]
+fn video_cfg(
+    uri: &str,
+    batch: usize,
+    frames: u32,
+    stride: Option<u32>,
+    fps: Option<f64>,
+    size: (u32, u32),
+    seed: u64,
+    start_step: u64,
+    dp_size: u64,
+    dp_rank: u64,
+    shuffle: &str,
+    sessions: usize,
+    lookahead: usize,
+    device: usize,
+    max_batches_out: usize,
+    io_limit: usize,
+    arena_mb: usize,
+    endpoint: Option<String>,
+    region: &str,
+    manifest: Option<String>,
+    audio_rate: Option<u32>,
+    audio_channels: u32,
+    audio_seconds: Option<f64>,
+    start_position: Option<u64>,
+    source: &str,
+    align: &str,
+    short: &str,
+    segments: Option<(f64, f64, f64)>,
+    table: Option<UnitTable>,
+    weights: Option<Vec<f64>>,
+    buckets: Option<Vec<(u32, u32, u32)>>,
+    sample_buckets: Option<Vec<u32>>,
+    index_cache: bool,
+    index_builders: usize,
+    cpu_decoders: usize,
+    crops: Option<Vec<[f32; 4]>>,
+    crops_per_unit: bool,
+    crop_jitter: (f32, f32),
+) -> PyResult<forebay_engine::video::VideoConfig> {
+    let mut cfg = VideoConfig::new(uri, batch, frames);
+    cfg.cpu_decoders = cpu_decoders;
+    cfg.crops = crops.map(|c| {
+        if crops_per_unit {
+            Crops::PerUnit(c)
+        } else {
+            Crops::PerVideo(c)
+        }
+    });
+    cfg.crop_jitter = crop_jitter;
+    cfg.source = match source {
+        "lance" => SourceKind::Manifest,
+        "folder" => SourceKind::Folder,
+        o => {
+            return Err(PyValueError::new_err(format!(
+                "source {o}: lance or folder"
+            )));
+        }
+    };
+    cfg.align = match align {
+        "random" => Align::Random,
+        "keyframe" => Align::Keyframe,
+        o => {
+            return Err(PyValueError::new_err(format!(
+                "align {o}: random or keyframe"
+            )));
+        }
+    };
+    cfg.short = match short {
+        "pad" => Short::Pad,
+        "skip" => Short::Skip,
+        o => return Err(PyValueError::new_err(format!("short {o}: pad or skip"))),
+    };
+    cfg.units = match (segments, table) {
+        (Some(_), Some(_)) => {
+            return Err(PyValueError::new_err("give segments or table, not both"));
+        }
+        (Some((len, stride, min_tail)), None) => VideoUnits::Segments {
+            len,
+            stride,
+            min_tail,
+        },
+        (None, Some((sample, start, end))) => VideoUnits::Table { sample, start, end },
+        (None, None) => VideoUnits::PerVideo,
+    };
+    cfg.weights = weights;
+    cfg.buckets = buckets.unwrap_or_default();
+    cfg.sample_buckets = sample_buckets;
+    cfg.index_cache = index_cache;
+    cfg.index_builders = index_builders;
+    cfg.start_position = start_position;
+    cfg.audio = audio_rate.map(|rate| AudioOut {
+        rate,
+        channels: audio_channels,
+        seconds: audio_seconds,
+    });
+    cfg.spacing = match (stride, fps) {
+        (Some(_), Some(_)) => {
+            return Err(PyValueError::new_err("give stride or fps, not both"));
+        }
+        (_, Some(f)) => Spacing::Fps(f),
+        (s, None) => Spacing::Stride(s.unwrap_or(1)),
+    };
+    cfg.size = size;
+    cfg.seed = seed;
+    cfg.start_step = start_step;
+    cfg.rank = Rank {
+        size: dp_size.max(1),
+        rank: dp_rank,
+    };
+    cfg.shuffle = parse_shuffle(shuffle, batch)?;
+    cfg.sessions = sessions;
+    cfg.lookahead = lookahead;
+    cfg.device = device;
+    cfg.max_batches_out = max_batches_out;
+    cfg.io_limit = io_limit;
+    cfg.arena_bytes = arena_mb << 20;
+    cfg.endpoint = endpoint;
+    cfg.region = region.into();
+    cfg.manifest = manifest.map(Into::into);
+    Ok(cfg)
+}
+
+/// What a video lane will read and decode, without a GPU (same arguments as VideoLane; resolve reads the media indexes).
+#[pyclass(module = "forebay._forebay")]
+pub struct VideoPlanner {
+    planner: forebay_engine::video::VideoPlanner,
+    #[pyo3(get)]
+    len: u64,
+}
+
+#[pymethods]
+impl VideoPlanner {
+    #[new]
+    #[pyo3(signature = (uri, batch, frames, stride=None, fps=None, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0,
+        shuffle="global", sessions=1, lookahead=32, device=0, max_batches_out=3, io_limit=16,
+        arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, start_position=None,
+        source="lance", align="random", short="pad", segments=None, table=None, weights=None, buckets=None,
+        sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
+        crops_per_unit=false, crop_jitter=(0.0, 0.0)))]
+    #[allow(clippy::too_many_arguments)]
+    #[allow(unused_variables)]
+    fn new(
+        py: Python<'_>,
+        uri: &str,
+        batch: usize,
+        frames: u32,
+        stride: Option<u32>,
+        fps: Option<f64>,
+        size: (u32, u32),
+        seed: u64,
+        start_step: u64,
+        dp_size: u64,
+        dp_rank: u64,
+        shuffle: &str,
+        sessions: usize,
+        lookahead: usize,
+        device: usize,
+        max_batches_out: usize,
+        io_limit: usize,
+        arena_mb: usize,
+        endpoint: Option<String>,
+        region: &str,
+        manifest: Option<String>,
+        audio_rate: Option<u32>,
+        audio_channels: u32,
+        audio_seconds: Option<f64>,
+        start_position: Option<u64>,
+        source: &str,
+        align: &str,
+        short: &str,
+        segments: Option<(f64, f64, f64)>,
+        table: Option<UnitTable>,
+        weights: Option<Vec<f64>>,
+        buckets: Option<Vec<(u32, u32, u32)>>,
+        sample_buckets: Option<Vec<u32>>,
+        index_cache: bool,
+        index_builders: usize,
+        cpu_decoders: usize,
+        crops: Option<Vec<[f32; 4]>>,
+        crops_per_unit: bool,
+        crop_jitter: (f32, f32),
+    ) -> PyResult<Self> {
+        let cfg = video_cfg(
+            uri,
+            batch,
+            frames,
+            stride,
+            fps,
+            size,
+            seed,
+            start_step,
+            dp_size,
+            dp_rank,
+            shuffle,
+            sessions,
+            lookahead,
+            device,
+            max_batches_out,
+            io_limit,
+            arena_mb,
+            endpoint,
+            region,
+            manifest,
+            audio_rate,
+            audio_channels,
+            audio_seconds,
+            start_position,
+            source,
+            align,
+            short,
+            segments,
+            table,
+            weights,
+            buckets,
+            sample_buckets,
+            index_cache,
+            index_builders,
+            cpu_decoders,
+            crops,
+            crops_per_unit,
+            crop_jitter,
+        )?;
+        let planner = py
+            .detach(|| forebay_engine::video::VideoPlanner::new(cfg))
+            .map_err(err)?;
+        let len = planner.len();
+        Ok(VideoPlanner { planner, len })
+    }
+
+    /// (samples, steps) of steps [start, start + steps) as dicts of column lists.
+    #[pyo3(signature = (steps, start=None, resolve=false))]
+    fn tables<'py>(
+        &self,
+        py: Python<'py>,
+        steps: u64,
+        start: Option<u64>,
+        resolve: bool,
+    ) -> PyResult<(
+        Bound<'py, pyo3::types::PyDict>,
+        Bound<'py, pyo3::types::PyDict>,
+    )> {
+        let (st, tt) = py.detach(|| self.planner.tables(start, steps, resolve));
+        let a = pyo3::types::PyDict::new(py);
+        a.set_item("step", st.step)?;
+        a.set_item("slot", st.slot)?;
+        a.set_item("position", st.position)?;
+        a.set_item("epoch", st.epoch)?;
+        a.set_item("unit", st.unit)?;
+        a.set_item("row", st.row)?;
+        a.set_item("copy", st.copy)?;
+        a.set_item("bucket", st.bucket)?;
+        a.set_item("lo", st.lo)?;
+        a.set_item("hi", st.hi)?;
+        a.set_item("draw", st.draw)?;
+        a.set_item("duration", st.duration)?;
+        a.set_item("width", st.width)?;
+        a.set_item("height", st.height)?;
+        a.set_item("ok", st.ok)?;
+        a.set_item("t0", st.t0)?;
+        a.set_item("span", st.span)?;
+        a.set_item("frames", st.frames)?;
+        a.set_item("decoded", st.decoded)?;
+        a.set_item("gets", st.gets)?;
+        a.set_item("bytes", st.bytes)?;
+        a.set_item("aligned", st.aligned)?;
+        a.set_item("short", st.short)?;
+        let b = pyo3::types::PyDict::new(py);
+        b.set_item("step", tt.step)?;
+        b.set_item("bucket", tt.bucket)?;
+        b.set_item("samples", tt.samples)?;
+        b.set_item("decoded", tt.decoded)?;
+        b.set_item("decoded_px", tt.decoded_px)?;
+        b.set_item("gets", tt.gets)?;
+        b.set_item("bytes", tt.bytes)?;
+        b.set_item("fetched", tt.fetched)?;
+        Ok((a, b))
     }
 }
 
@@ -673,86 +955,46 @@ impl VideoLane {
         crops_per_unit: bool,
         crop_jitter: (f32, f32),
     ) -> PyResult<Self> {
-        let mut cfg = VideoConfig::new(uri, batch, frames);
-        cfg.cpu_decoders = cpu_decoders;
-        cfg.crops = crops.map(|c| {
-            if crops_per_unit {
-                Crops::PerUnit(c)
-            } else {
-                Crops::PerVideo(c)
-            }
-        });
-        cfg.crop_jitter = crop_jitter;
-        cfg.source = match source {
-            "lance" => SourceKind::Manifest,
-            "folder" => SourceKind::Folder,
-            o => {
-                return Err(PyValueError::new_err(format!(
-                    "source {o}: lance or folder"
-                )));
-            }
-        };
-        cfg.align = match align {
-            "random" => Align::Random,
-            "keyframe" => Align::Keyframe,
-            o => {
-                return Err(PyValueError::new_err(format!(
-                    "align {o}: random or keyframe"
-                )));
-            }
-        };
-        cfg.short = match short {
-            "pad" => Short::Pad,
-            "skip" => Short::Skip,
-            o => return Err(PyValueError::new_err(format!("short {o}: pad or skip"))),
-        };
-        cfg.units = match (segments, table) {
-            (Some(_), Some(_)) => {
-                return Err(PyValueError::new_err("give segments or table, not both"));
-            }
-            (Some((len, stride, min_tail)), None) => VideoUnits::Segments {
-                len,
-                stride,
-                min_tail,
-            },
-            (None, Some((sample, start, end))) => VideoUnits::Table { sample, start, end },
-            (None, None) => VideoUnits::PerVideo,
-        };
-        cfg.weights = weights;
-        cfg.buckets = buckets.unwrap_or_default();
-        cfg.sample_buckets = sample_buckets;
-        cfg.index_cache = index_cache;
-        cfg.index_builders = index_builders;
-        cfg.start_position = start_position;
-        cfg.audio = audio_rate.map(|rate| AudioOut {
-            rate,
-            channels: audio_channels,
-            seconds: audio_seconds,
-        });
-        cfg.spacing = match (stride, fps) {
-            (Some(_), Some(_)) => {
-                return Err(PyValueError::new_err("give stride or fps, not both"));
-            }
-            (_, Some(f)) => Spacing::Fps(f),
-            (s, None) => Spacing::Stride(s.unwrap_or(1)),
-        };
-        cfg.size = size;
-        cfg.seed = seed;
-        cfg.start_step = start_step;
-        cfg.rank = Rank {
-            size: dp_size.max(1),
-            rank: dp_rank,
-        };
-        cfg.shuffle = parse_shuffle(shuffle, batch)?;
-        cfg.sessions = sessions;
-        cfg.lookahead = lookahead;
-        cfg.device = device;
-        cfg.max_batches_out = max_batches_out;
-        cfg.io_limit = io_limit;
-        cfg.arena_bytes = arena_mb << 20;
-        cfg.endpoint = endpoint;
-        cfg.region = region.into();
-        cfg.manifest = manifest.map(Into::into);
+        let cfg = video_cfg(
+            uri,
+            batch,
+            frames,
+            stride,
+            fps,
+            size,
+            seed,
+            start_step,
+            dp_size,
+            dp_rank,
+            shuffle,
+            sessions,
+            lookahead,
+            device,
+            max_batches_out,
+            io_limit,
+            arena_mb,
+            endpoint,
+            region,
+            manifest,
+            audio_rate,
+            audio_channels,
+            audio_seconds,
+            start_position,
+            source,
+            align,
+            short,
+            segments,
+            table,
+            weights,
+            buckets,
+            sample_buckets,
+            index_cache,
+            index_builders,
+            cpu_decoders,
+            crops,
+            crops_per_unit,
+            crop_jitter,
+        )?;
         let lane = py.detach(|| VLane::new(cfg)).map_err(err)?;
         let len = lane.len();
         Ok(VideoLane {
@@ -964,6 +1206,159 @@ impl TensorLane {
 type NextAudio = (u64, GpuTensor, Vec<u32>, Vec<u64>, Vec<u64>, u32, usize);
 
 /// Audio lane: Lance rows of audio files -> GPU waveform batches [B, C, T] (zero-padded) + lengths.
+/// AudioLane's configuration from the Python arguments (also its planner's).
+#[allow(clippy::too_many_arguments)]
+fn audio_cfg(
+    uri: &str,
+    batch: usize,
+    rate: u32,
+    channels: u32,
+    max_seconds: f64,
+    window: Option<f64>,
+    bucket_edges: Option<Vec<f64>>,
+    blob: &str,
+    seed: u64,
+    start_step: u64,
+    dp_size: u64,
+    dp_rank: u64,
+    shuffle: &str,
+    threads: usize,
+    lookahead: usize,
+    device: usize,
+    max_batches_out: usize,
+    io_limit: usize,
+    endpoint: Option<String>,
+    region: &str,
+) -> PyResult<forebay_engine::audio::AudioConfig> {
+    let mut cfg = forebay_engine::audio::AudioConfig::new(uri, batch);
+    cfg.rate = rate;
+    cfg.channels = channels;
+    cfg.max_seconds = max_seconds;
+    cfg.window = window;
+    cfg.bucket_edges = bucket_edges.unwrap_or_default();
+    cfg.blob = blob.into();
+    cfg.seed = seed;
+    cfg.start_step = start_step;
+    cfg.rank = Rank {
+        size: dp_size.max(1),
+        rank: dp_rank,
+    };
+    cfg.shuffle = parse_shuffle(shuffle, batch)?;
+    cfg.threads = threads;
+    cfg.lookahead = lookahead;
+    cfg.device = device;
+    cfg.max_batches_out = max_batches_out;
+    cfg.io_limit = io_limit;
+    cfg.endpoint = endpoint;
+    cfg.region = region.into();
+    Ok(cfg)
+}
+
+/// What an audio lane will read, without reading or a GPU (same arguments as AudioLane).
+#[pyclass(module = "forebay._forebay")]
+pub struct AudioPlanner {
+    planner: forebay_engine::audio::AudioPlanner,
+    #[pyo3(get)]
+    len: u64,
+}
+
+#[pymethods]
+impl AudioPlanner {
+    #[new]
+    #[pyo3(signature = (uri, batch, rate=16000, channels=1, max_seconds=30.0, window=None, bucket_edges=None,
+        blob="audio", seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", threads=6, lookahead=4,
+        device=0, max_batches_out=4, io_limit=32, endpoint=None, region="us-east-1"))]
+    #[allow(clippy::too_many_arguments)]
+    #[allow(unused_variables)]
+    fn new(
+        py: Python<'_>,
+        uri: &str,
+        batch: usize,
+        rate: u32,
+        channels: u32,
+        max_seconds: f64,
+        window: Option<f64>,
+        bucket_edges: Option<Vec<f64>>,
+        blob: &str,
+        seed: u64,
+        start_step: u64,
+        dp_size: u64,
+        dp_rank: u64,
+        shuffle: &str,
+        threads: usize,
+        lookahead: usize,
+        device: usize,
+        max_batches_out: usize,
+        io_limit: usize,
+        endpoint: Option<String>,
+        region: &str,
+    ) -> PyResult<Self> {
+        let cfg = audio_cfg(
+            uri,
+            batch,
+            rate,
+            channels,
+            max_seconds,
+            window,
+            bucket_edges,
+            blob,
+            seed,
+            start_step,
+            dp_size,
+            dp_rank,
+            shuffle,
+            threads,
+            lookahead,
+            device,
+            max_batches_out,
+            io_limit,
+            endpoint,
+            region,
+        )?;
+        let planner = py
+            .detach(|| forebay_engine::audio::AudioPlanner::new(cfg))
+            .map_err(err)?;
+        let len = planner.len();
+        Ok(AudioPlanner { planner, len })
+    }
+
+    /// (samples, steps) of steps [start, start + steps) as dicts of column lists.
+    #[pyo3(signature = (steps, start=None))]
+    fn tables<'py>(
+        &self,
+        py: Python<'py>,
+        steps: u64,
+        start: Option<u64>,
+    ) -> PyResult<(
+        Bound<'py, pyo3::types::PyDict>,
+        Bound<'py, pyo3::types::PyDict>,
+    )> {
+        let (st, tt) = py.detach(|| self.planner.tables(start, steps));
+        let a = pyo3::types::PyDict::new(py);
+        a.set_item("step", st.step)?;
+        a.set_item("slot", st.slot)?;
+        a.set_item("position", st.position)?;
+        a.set_item("epoch", st.epoch)?;
+        a.set_item("row", st.row)?;
+        a.set_item("bucket", st.bucket)?;
+        a.set_item("duration", st.duration)?;
+        a.set_item("seconds", st.seconds)?;
+        a.set_item("bytes", st.bytes)?;
+        let b = pyo3::types::PyDict::new(py);
+        b.set_item("step", tt.step)?;
+        b.set_item("bucket", tt.bucket)?;
+        b.set_item("samples", tt.samples)?;
+        b.set_item("reads", tt.reads)?;
+        b.set_item("bytes", tt.bytes)?;
+        b.set_item("gets", tt.gets)?;
+        b.set_item("fetched", tt.fetched)?;
+        b.set_item("batch_seconds", tt.batch_seconds)?;
+        b.set_item("audio_seconds", tt.audio_seconds)?;
+        b.set_item("padded_seconds", tt.padded_seconds)?;
+        Ok((a, b))
+    }
+}
+
 #[pyclass(module = "forebay._forebay")]
 pub struct AudioLane {
     lane: Mutex<forebay_engine::audio::AudioLane>,
@@ -1001,27 +1396,28 @@ impl AudioLane {
         endpoint: Option<String>,
         region: &str,
     ) -> PyResult<Self> {
-        let mut cfg = forebay_engine::audio::AudioConfig::new(uri, batch);
-        cfg.rate = rate;
-        cfg.channels = channels;
-        cfg.max_seconds = max_seconds;
-        cfg.window = window;
-        cfg.bucket_edges = bucket_edges.unwrap_or_default();
-        cfg.blob = blob.into();
-        cfg.seed = seed;
-        cfg.start_step = start_step;
-        cfg.rank = Rank {
-            size: dp_size.max(1),
-            rank: dp_rank,
-        };
-        cfg.shuffle = parse_shuffle(shuffle, batch)?;
-        cfg.threads = threads;
-        cfg.lookahead = lookahead;
-        cfg.device = device;
-        cfg.max_batches_out = max_batches_out;
-        cfg.io_limit = io_limit;
-        cfg.endpoint = endpoint;
-        cfg.region = region.into();
+        let cfg = audio_cfg(
+            uri,
+            batch,
+            rate,
+            channels,
+            max_seconds,
+            window,
+            bucket_edges,
+            blob,
+            seed,
+            start_step,
+            dp_size,
+            dp_rank,
+            shuffle,
+            threads,
+            lookahead,
+            device,
+            max_batches_out,
+            io_limit,
+            endpoint,
+            region,
+        )?;
         let lane = py
             .detach(|| forebay_engine::audio::AudioLane::new(cfg))
             .map_err(err)?;
@@ -1200,6 +1596,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<GpuTensor>()?;
     m.add_class::<ImageLane>()?;
     m.add_class::<ImagePlanner>()?;
+    m.add_class::<AudioPlanner>()?;
+    m.add_class::<VideoPlanner>()?;
     m.add_class::<VideoLane>()?;
     m.add_class::<TensorLane>()?;
     m.add_class::<AudioLane>()?;

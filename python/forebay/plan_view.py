@@ -1,37 +1,94 @@
 """What a pipeline will read, as columns: for plots, comparisons and throughput estimates.
 
     view = pipe.plan_view(steps=500)              # no IO, no GPU
+    view.sql("SELECT label, COUNT(*) n FROM samples GROUP BY label ORDER BY n DESC LIMIT 5")
+    view.save("plan.sqlite")                      # tables samples, steps, meta (+ estimate); sqlite3 CLI
     view.samples["label"], view.steps["gets"]     # numpy columns (pandas: view.to_pandas())
     view.summary()                                # distribution + request numbers
     view.estimate(latency_ms=25, bandwidth_gbps=1, concurrency=64, decode_ms_per_sample=0.5)
     pipe.plan_view(shuffle="runs:64").summary()   # compare another plan
 
-samples (one row per planned image / clip): step, slot, position, epoch, unit (planned unit), row
-(first dataset row read), rows (rows read: clip frames), label, bytes.
-steps (one row per step): step, group (first step of the merge group its reads go out with),
-samples, reads, bytes, gets and fetched (merged GETs split between the steps they serve, by bytes).
+Columns by pipeline (view.kind):
+- image. samples: step, slot, position, epoch, unit (planned unit), row (first dataset row read),
+  rows (rows read: clip frames), label, bytes. steps: step, merge_group (first step of the merge
+  group its reads go out with), samples, reads, bytes, gets, fetched (merged GETs split between the steps
+  they serve, by bytes).
+- audio. samples: step, slot, position, epoch, row, bucket, duration (manifest, s), seconds
+  (delivered: cut to max_seconds or the window), bytes. steps: step, bucket, samples, reads, bytes,
+  gets, fetched, batch_seconds (T of the [B, C, T] batch), audio_seconds, padded_seconds.
+- video. samples: step, slot, position, epoch, unit, row (video), copy, bucket, lo / hi (the
+  unit's span, s), draw (clip draw in [0, 1)), duration / width / height (the video's), and with
+  resolve=True: ok (plannable), t0, span (s), frames (shown), decoded (frames decoded), gets,
+  bytes, aligned (keyframe start), short. steps: step, bucket, samples, decoded, decoded_px, gets,
+  bytes, fetched (resolved columns are 0 unless resolve=True).
 """
 from __future__ import annotations
 
+import json
 import math
+import sqlite3
 
 import numpy as np
+
+#: NVDEC defaults (RTX 2060 SUPER, 3 sessions; python -m forebay.tools.calibrate measures yours):
+#: fixed per-picture cost in equivalent pixels, H.264 frames/s at 720p.
+PICTURE_PX = 0.19e6
+NVDEC_FPS_720P = 1227.0
 
 
 class PlanView:
     def __init__(self, samples: dict, steps: dict, *, source: str, batch: int, shuffle: str, epoch_samples: int,
-                 ceiling: dict | None = None):
+                 ceiling: dict | None = None, kind: str = "image", resolved: bool = True):
         self.samples = {k: np.asarray(v) for k, v in samples.items()}
         self.steps = {k: np.asarray(v) for k, v in steps.items()}
         self.source, self.batch, self.shuffle = source, batch, shuffle
+        #: "image", "audio" or "video"; video request / decode columns need resolve=True.
+        self.kind, self.resolved = kind, resolved
         self.epoch_samples = epoch_samples
         #: The IO-free limit measured by Pipeline.ceiling(), if it ran.
         self.ceiling = ceiling
 
     def __repr__(self):
         s = self.summary()
-        return (f"PlanView({self.source}, shuffle={self.shuffle!r}, {s['steps']} steps x {self.batch}: "
-                f"{s['gets_per_sample']:.2f} GETs / sample, {s['mb_per_get']:.2f} MB / GET)")
+        reads = (f"{s['gets_per_sample']:.2f} GETs / sample, {s['mb_per_get']:.2f} MB / GET" if "gets_per_sample" in s
+                 else "requests: resolve=True")
+        return f"PlanView({self.kind}: {self.source}, shuffle={self.shuffle!r}, {s['steps']} steps x {self.batch}: {reads})"
+
+    def to_sqlite(self, path: str = ":memory:", estimate: dict | None = None) -> sqlite3.Connection:
+        """The view as a SQLite database (a connection; `path` a file to keep it): tables `samples`
+        and `steps` (the columns), `meta` (key, value: kind, source, batch, shuffle, resolved,
+        epoch_samples, ceiling, summary as JSON) and, given an estimate() result, `estimate` (step,
+        io_ms, decode_ms, bound_ms) with its model parameters in meta."""
+        con = sqlite3.connect(path)
+        con.executescript("DROP TABLE IF EXISTS samples; DROP TABLE IF EXISTS steps; "
+                          "DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS estimate;")
+        for name, cols in (("samples", self.samples), ("steps", self.steps)):
+            _table(con, name, cols)
+            con.execute(f"CREATE INDEX {name}_step ON {name}(step)")
+        meta = {"kind": self.kind, "source": self.source, "batch": self.batch, "shuffle": self.shuffle,
+                "resolved": self.resolved, "epoch_samples": self.epoch_samples, "ceiling": self.ceiling,
+                "summary": self.summary()}
+        if estimate is not None:
+            _table(con, "estimate", {"step": self.steps["step"], **{k: estimate[k] for k in ("io_ms", "decode_ms", "bound_ms")}})
+            meta["estimate"] = {k: estimate[k] for k in ("samples_per_s", "stage_samples_per_s", "binding", "model")}
+        con.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+        con.executemany("INSERT INTO meta VALUES (?, ?)", [(k, json.dumps(v, default=_json)) for k, v in meta.items()])
+        con.commit()
+        return con
+
+    def sql(self, query: str, *params) -> list[dict]:
+        """Run a SQL query on the view (tables samples, steps, meta; estimate after
+        save(estimate=...) / to_sqlite(estimate=...)) and return the rows as dicts."""
+        if getattr(self, "_db", None) is None:
+            self._db = self.to_sqlite()
+        cur = self._db.execute(query, params)
+        names = [d[0] for d in cur.description or ()]
+        return [dict(zip(names, row)) for row in cur.fetchall()]
+
+    def save(self, path: str, estimate: dict | None = None) -> str:
+        """Write the view to a SQLite file (see to_sqlite); returns the path."""
+        self.to_sqlite(path, estimate=estimate).close()
+        return path
 
     def to_pandas(self):
         """(samples, steps) as pandas DataFrames."""
@@ -40,40 +97,70 @@ class PlanView:
         return pd.DataFrame(self.samples), pd.DataFrame(self.steps)
 
     def summary(self) -> dict:
-        """The sample distribution and the request numbers of the viewed steps."""
+        """The sample distribution and the request numbers of the viewed steps (keys depend on the
+        pipeline: labels for images, durations / buckets / padding for audio, clip draws and decode
+        work for video)."""
         sm, st = self.samples, self.steps
         n, steps = len(sm["step"]), len(st["step"])
-        labels = sm["label"]
-        per_batch = [len(np.unique(labels[sm["step"] == s])) for s in st["step"][: min(steps, 200)]]
-        counts = np.bincount(labels - labels.min()) if n else np.zeros(1)
-        counts = counts[counts > 0]
-        p = counts / max(counts.sum(), 1)
-        gets, fetched = float(st["gets"].sum()), float(st["fetched"].sum())
-        return {
+        out = {
             "steps": steps,
             "samples": n,
             "epochs": sorted(set(int(e) for e in np.unique(sm["epoch"]))) if n else [],
             "epoch_fraction": n / max(self.epoch_samples, 1),
-            "distinct_units": int(len(np.unique(sm["unit"]))) if n else 0,
-            "labels": int(len(counts)),
-            "label_entropy_bits": float(-(p * np.log2(p)).sum()) if len(p) else 0.0,
-            "labels_per_batch_mean": float(np.mean(per_batch)) if per_batch else 0.0,
-            "bytes_per_sample": {q: float(np.percentile(sm["bytes"], q)) for q in (5, 50, 95)} if n else {},
-            "gets_per_step": gets / max(steps, 1),
-            "gets_per_sample": gets / max(n, 1),
-            "mb_per_get": fetched / max(gets, 1) / 1e6,
-            "over_read": fetched / max(float(st["bytes"].sum()), 1) - 1,
         }
+        key = "unit" if "unit" in sm else "row"
+        out["distinct_units"] = int(len(np.unique(sm[key]))) if n else 0
+        if "label" in sm and n:
+            labels = sm["label"]
+            per_batch = [len(np.unique(labels[sm["step"] == s])) for s in st["step"][: min(steps, 200)]]
+            counts = np.bincount(labels - labels.min())
+            counts = counts[counts > 0]
+            p = counts / counts.sum()
+            out.update(labels=int(len(counts)), label_entropy_bits=float(-(p * np.log2(p)).sum()),
+                       labels_per_batch_mean=float(np.mean(per_batch)))
+        if "bucket" in st and n:
+            b, c = np.unique(st["bucket"], return_counts=True)
+            out["batches_per_bucket"] = {int(k): int(v) for k, v in zip(b, c)}
+        if self.kind == "audio" and n:
+            d = sm["duration"][~np.isnan(sm["duration"])]
+            if len(d):
+                out["duration_s"] = {q: float(np.percentile(d, q)) for q in (5, 50, 95)}
+            total = float(st["samples"] @ st["batch_seconds"])
+            out.update(audio_seconds=float(st["audio_seconds"].sum()),
+                       padded_fraction=float(st["padded_seconds"].sum()) / max(total, 1e-9))
+        if self.kind == "video" and n:
+            d = sm["duration"][~np.isnan(sm["duration"])]
+            if len(d):
+                out["video_duration_s"] = {q: float(np.percentile(d, q)) for q in (5, 50, 95)}
+            out["repeats_per_video_mean"] = n / max(len(np.unique(sm["row"])), 1)
+            if self.resolved:
+                ok = sm["ok"]
+                out.update(unplannable=int((~ok).sum()), aligned_fraction=float(sm["aligned"][ok].mean()) if ok.any() else 0.0,
+                           short_fraction=float(sm["short"][ok].mean()) if ok.any() else 0.0,
+                           decoded_per_shown=float(sm["decoded"][ok].sum() / max(sm["frames"][ok].sum(), 1)),
+                           decoded_px_per_step=float(st["decoded_px"].mean()))
+        if "bytes" in sm and n and (self.kind != "video" or self.resolved):
+            out["bytes_per_sample"] = {q: float(np.percentile(sm["bytes"], q)) for q in (5, 50, 95)}
+        if "gets" in st and (self.kind != "video" or self.resolved):
+            gets, fetched = float(st["gets"].sum()), float(st["fetched"].sum())
+            out.update(gets_per_step=gets / max(steps, 1), gets_per_sample=gets / max(n, 1),
+                       mb_per_get=fetched / max(gets, 1) / 1e6,
+                       over_read=fetched / max(float(st["bytes"].sum()), 1) - 1)
+        return out
 
     def estimate(self, latency_ms: float | None = None, bandwidth_gbps: float | None = None,
                  concurrency: int | None = None, decode_ms_per_sample: float | None = None,
-                 decode_threads: int = 1, step_ms: float | None = None) -> dict:
+                 decode_threads: int = 1, step_ms: float | None = None,
+                 decode_ms_per_audio_second: float | None = None) -> dict:
         """A throughput model of the viewed steps (a pipelined loader runs at its slowest stage):
         - IO per step: its GETs over `concurrency` streams, each paying `latency_ms`, plus its fetched
           bytes at `bandwidth_gbps`. Defaults by source: object storage 25 ms, 1 GB/s, 64 streams;
           local files 0.1 ms, 3 GB/s, 16.
-        - decode per step: samples x `decode_ms_per_sample` / `decode_threads` (None: not modelled;
-          explain() reports the measured cost as decode_ms_per_sample).
+        - decode per step: samples x `decode_ms_per_sample` / `decode_threads`. Video (resolved),
+          when not given: NVDEC frames x (fixed + pixels) from this machine's calibration
+          (python -m forebay.tools.calibrate) or the RTX 2060 SUPER defaults. Audio: also
+          `decode_ms_per_audio_second` (FLAC ~0.27 ms per audio second per thread, Ryzen 5 3600).
+          None: not modelled; explain() reports the measured cost.
         - training per step: `step_ms`, default the measured Pipeline.ceiling().
         Returns per-step io_ms / decode_ms / bound_ms arrays, samples_per_s, the binding stage, and
         each stage's own samples/s (so an agent can plot where speedups stop paying)."""
@@ -83,8 +170,17 @@ class PlanView:
         conc = concurrency or (64 if remote else 16)
         st = self.steps
         io = st["gets"] / conc * lat + st["fetched"] / bw * 1e3
-        dec = (st["samples"] * decode_ms_per_sample / decode_threads if decode_ms_per_sample is not None
-               else np.zeros_like(io))
+        if self.kind == "video" and not self.resolved and decode_ms_per_sample is None:
+            raise ValueError("video estimates need plan_view(resolve=True) (requests and decode work)")
+        if decode_ms_per_sample is not None:
+            dec = st["samples"] * decode_ms_per_sample / decode_threads
+        elif self.kind == "video":
+            pp, fps = _nvdec()
+            dec = (st["decoded"] * pp + st["decoded_px"]) / ((pp + 1280 * 720) * fps) * 1e3
+        elif self.kind == "audio" and decode_ms_per_audio_second is not None:
+            dec = st["audio_seconds"] * decode_ms_per_audio_second / decode_threads
+        else:
+            dec = np.zeros_like(io)
         train = step_ms if step_ms is not None else (self.ceiling or {}).get("step_ms")
         tr = np.full_like(io, train if train is not None else 0.0)
         bound = np.maximum(np.maximum(io, dec), tr)
@@ -105,3 +201,36 @@ class PlanView:
                       "decode_ms_per_sample": decode_ms_per_sample, "decode_threads": decode_threads,
                       "step_ms": train},
         }
+
+
+def _nvdec():
+    """(fixed per-picture cost in pixels, H.264 frames/s at 720p): this machine's calibration if it
+    matches, else the defaults."""
+    try:
+        from forebay.tools import calibrate
+
+        c = calibrate.load()
+    except Exception:
+        c = None
+    if c and c.get("picture_px") and c.get("nvdec_fps_720p"):
+        return c["picture_px"], c["nvdec_fps_720p"]
+    return PICTURE_PX, NVDEC_FPS_720P
+
+
+def _table(con, name, cols):
+    names = list(cols)
+    types = {k: "INTEGER" if np.asarray(v).dtype.kind in "biu" else "REAL" if np.asarray(v).dtype.kind == "f"
+             else "TEXT" for k, v in cols.items()}
+    con.execute(f"CREATE TABLE {name} ({', '.join(f'\"{k}\" {types[k]}' for k in names)})")
+    rows = zip(*(np.asarray(cols[k]).tolist() for k in names))
+    con.executemany(f"INSERT INTO {name} VALUES ({', '.join('?' * len(names))})", rows)
+
+
+def _json(o):
+    if isinstance(o, np.generic):
+        return o.item()
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    if isinstance(o, float) and math.isinf(o):
+        return None
+    raise TypeError(type(o))

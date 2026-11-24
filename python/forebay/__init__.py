@@ -546,14 +546,9 @@ class Pipeline:
     def _iter_audio(self, lanes):
         import torch
 
-        p, au = self.plan, self._audio
-        lane = _forebay.AudioLane(
-            p.source.uri, p.local_batch, rate=au.rate, channels=au.channels, max_seconds=au.max_seconds,
-            window=au.window, bucket_edges=None if au.buckets is None else list(au.buckets), blob=au.blob,
-            seed=p.seed, start_step=self._start_step, dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle,
-            threads=self._threads, lookahead=self._lookahead, device=self._device,
-            max_batches_out=self._max_batches_out, io_limit=self._io_limit, endpoint=p.source.endpoint,
-            region=p.source.region)
+        au = self._audio
+        args, kw = self._audio_args()
+        lane = _forebay.AudioLane(*args, **kw)
         lanes.append(lane)
         while True:
             step, audio, lengths, rows, positions, bucket, failures = lane.next()
@@ -585,27 +580,8 @@ class Pipeline:
         import torch
 
         vd, p = self._video, self.plan
-        lane = _forebay.VideoLane(
-            p.source.uri, p.local_batch, vd.frames, stride=vd.stride, fps=vd.fps, size=vd.size, seed=p.seed,
-            start_step=self._start_step, dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle, sessions=vd.sessions, device=self._device,
-            max_batches_out=self._max_batches_out, io_limit=self._io_limit, endpoint=p.source.endpoint,
-            # The video lane counts lookahead in items (clips in flight), the others in batches.
-            # Hybrid: CPU workers only take clips whose batch is far enough ahead (their decode is
-            # slower), so keep >= 16 batches in flight.
-            lookahead=max(32, (max(self._lookahead, 16) if vd.decode == "hybrid" else self._lookahead) * p.local_batch),
-            region=p.source.region, manifest=vd.manifest, audio_rate=vd.audio_rate,
-            audio_channels=vd.audio_channels, audio_seconds=vd.audio_seconds,
-            start_position=self._state.get("position"), source=p.source.kind, align=vd.align, short=vd.short,
-            segments=p.units._args() if isinstance(p.units, Segments) else None,
-            table=(list(p.units.video), list(p.units.start), list(p.units.end))
-            if isinstance(p.units, UnitTable) else None,
-            weights=None if p.weights is None else [float(w) for w in p.weights],
-            buckets=None if vd.buckets is None else list(vd.buckets),
-            sample_buckets=None if vd.sample_buckets is None else list(vd.sample_buckets),
-            cpu_decoders=vd.cpu_threads,
-            crops=(list(map(tuple, p.units.box)) if vd.crop == "units" else
-                   None if vd.crop is None else [tuple(map(float, b)) for b in vd.crop]),
-            crops_per_unit=vd.crop == "units", crop_jitter=vd.crop_jitter)
+        args, kw = self._video_args()
+        lane = _forebay.VideoLane(*args, **kw)
         lanes.append(lane)
         dev = torch.device("cuda", self._device)
         while True:
@@ -630,6 +606,44 @@ class Pipeline:
             self._state["position"] = end_position
             yield step, batch
 
+    def _audio_args(self):
+        """AudioLane / AudioPlanner arguments of this pipeline."""
+        p, au = self.plan, self._audio
+        kw = dict(
+            rate=au.rate, channels=au.channels, max_seconds=au.max_seconds,
+            window=au.window, bucket_edges=None if au.buckets is None else list(au.buckets), blob=au.blob,
+            seed=p.seed, start_step=self._start_step, dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle,
+            threads=self._threads, lookahead=self._lookahead, device=self._device,
+            max_batches_out=self._max_batches_out, io_limit=self._io_limit, endpoint=p.source.endpoint,
+            region=p.source.region)
+        return (p.source.uri, p.local_batch), kw
+
+    def _video_args(self):
+        """VideoLane / VideoPlanner arguments of this pipeline."""
+        vd, p = self._video, self.plan
+        kw = dict(
+            stride=vd.stride, fps=vd.fps, size=vd.size, seed=p.seed,
+            start_step=self._start_step, dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle, sessions=vd.sessions, device=self._device,
+            max_batches_out=self._max_batches_out, io_limit=self._io_limit, endpoint=p.source.endpoint,
+            # The video lane counts lookahead in items (clips in flight), the others in batches.
+            # Hybrid: CPU workers only take clips whose batch is far enough ahead (their decode is
+            # slower), so keep >= 16 batches in flight.
+            lookahead=max(32, (max(self._lookahead, 16) if vd.decode == "hybrid" else self._lookahead) * p.local_batch),
+            region=p.source.region, manifest=vd.manifest, audio_rate=vd.audio_rate,
+            audio_channels=vd.audio_channels, audio_seconds=vd.audio_seconds,
+            start_position=self._state.get("position"), source=p.source.kind, align=vd.align, short=vd.short,
+            segments=p.units._args() if isinstance(p.units, Segments) else None,
+            table=(list(p.units.video), list(p.units.start), list(p.units.end))
+            if isinstance(p.units, UnitTable) else None,
+            weights=None if p.weights is None else [float(w) for w in p.weights],
+            buckets=None if vd.buckets is None else list(vd.buckets),
+            sample_buckets=None if vd.sample_buckets is None else list(vd.sample_buckets),
+            cpu_decoders=vd.cpu_threads,
+            crops=(list(map(tuple, p.units.box)) if vd.crop == "units" else
+                   None if vd.crop is None else [tuple(map(float, b)) for b in vd.crop]),
+            crops_per_unit=vd.crop == "units", crop_jitter=vd.crop_jitter)
+        return (p.source.uri, p.local_batch, vd.frames), kw
+
     def _image_args(self, gpu: bool = True):
         """ImageLane / ImagePlanner arguments of this pipeline."""
         im, p = self._image, self.plan
@@ -648,21 +662,42 @@ class Pipeline:
             format=im.format, **(_decompress_args(im) if gpu else {}))
         return (p.source.uri, p.local_batch), kw
 
-    def plan_view(self, steps: int = 200, start: int | None = None, shuffle: str | None = None):
-        """What this pipeline will read, step by step, without reading or a GPU: a PlanView of
-        per-sample and per-step columns (rows, labels, bytes, GET requests as the lane merges them)
-        with estimate() for a throughput model. `shuffle` overrides the plan's, to compare plans.
-        Image pipelines (.image)."""
+    def plan_view(self, steps: int = 200, start: int | None = None, shuffle: str | None = None,
+                  resolve: bool = False):
+        """What this pipeline will read, step by step, without a GPU: a PlanView of per-sample and
+        per-step columns, summary() and estimate() (see forebay.plan_view).
+        - image: rows, labels, bytes, GET requests as the lane merges them (no IO). `shuffle`
+          overrides the plan's, to compare plans.
+        - audio: clips, durations, buckets, padding per batch, GETs (no IO).
+        - video: clips (video, unit, bucket, clip draw, video duration and size; no IO). With
+          resolve=True also each clip's start, span, frames decoded, GETs and bytes, from the
+          videos' media indexes (small reads; the lane reads the same ones)."""
         from forebay.plan_view import PlanView
 
+        common = dict(source=self.plan.source.uri, batch=self.plan.local_batch, ceiling=self._state.get("ceiling"))
+        if self._video is not None:
+            if shuffle is not None:
+                raise ValueError("plan_view(shuffle=) covers image pipelines")
+            args, kw = self._video_args()
+            planner = _forebay.VideoPlanner(*args, **kw)
+            samples, steps_t = planner.tables(steps, start=start, resolve=resolve)
+            return PlanView(samples, steps_t, kind="video", shuffle=self.plan.shuffle,
+                            epoch_samples=planner.len, resolved=resolve, **common)
+        if self._audio is not None:
+            if shuffle is not None:
+                raise ValueError("plan_view(shuffle=) covers image pipelines")
+            args, kw = self._audio_args()
+            planner = _forebay.AudioPlanner(*args, **kw)
+            samples, steps_t = planner.tables(steps, start=start)
+            return PlanView(samples, steps_t, kind="audio", shuffle=self.plan.shuffle,
+                            epoch_samples=planner.len, **common)
         if self._image is None:
-            raise ValueError("plan_view needs .image(...) (audio / video: not yet)")
+            raise ValueError("plan_view needs .image(...), .audio(...) or .video(...)")
         args, kw = self._image_args(gpu=False)
         planner = _forebay.ImagePlanner(*args, **kw)
         samples, steps_t = planner.tables(steps, start=start, shuffle=shuffle)
-        return PlanView(samples, steps_t, source=self.plan.source.uri, batch=self.plan.local_batch,
-                        shuffle=shuffle or self.plan.shuffle, epoch_samples=planner.len,
-                        ceiling=self._state.get("ceiling"))
+        return PlanView(samples, steps_t, kind="image", shuffle=shuffle or self.plan.shuffle,
+                        epoch_samples=planner.len, **common)
 
     def ceiling(self, step=None, steps: int = 50, warmup: int = 5, batches: int = 1) -> dict:
         """The IO-free limit: read `batches` real batches once, then run `step(batch)` (your

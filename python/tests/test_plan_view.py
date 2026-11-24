@@ -30,3 +30,16 @@ def test_estimate_binding_stage():
     # Fewer GETs: training binds, and the rate is the ceiling's.
     e = view(0.1, step_ms=5).estimate(latency_ms=10, concurrency=2, bandwidth_gbps=1000)
     assert e["binding"] == "train" and abs(e["samples_per_s"] - 4 / 0.005) < 1
+
+
+def test_sqlite(tmp_path):
+    v = view(4, step_ms=5)
+    rows = v.sql("SELECT label, COUNT(*) AS n FROM samples GROUP BY label ORDER BY label")
+    assert rows == [{"label": 0, "n": 14}, {"label": 1, "n": 13}, {"label": 2, "n": 13}]
+    assert v.sql("SELECT SUM(gets) AS g FROM steps")[0]["g"] == 40.0
+    path = v.save(str(tmp_path / "plan.sqlite"), estimate=v.estimate(latency_ms=10, concurrency=2, bandwidth_gbps=1000))
+    import json, sqlite3
+    con = sqlite3.connect(path)
+    assert con.execute("SELECT COUNT(*) FROM estimate").fetchone()[0] == 10
+    meta = dict(con.execute("SELECT key, value FROM meta"))
+    assert json.loads(meta["estimate"])["binding"] == "io" and json.loads(meta["kind"]) == "image"

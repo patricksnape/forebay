@@ -1,8 +1,26 @@
 # Querying the plan, and the IO-free ceiling
 
 Ask forebay what a pipeline will read, and how fast it can go, before or during training. The
-plan view needs no IO and no GPU; it is the same plan, index and row selection the image lane runs
-(bench/plan/check_plan_view.py checks that every step's rows and labels match what is delivered).
+plan view needs no GPU; it uses the same plan, index and selection code as the lanes, and
+bench/plan/check_plan_view.py checks it against delivered batches:
+- image: rows and labels of every step (no IO);
+- audio: rows, buckets and clip lengths, padding per batch (no IO);
+- video: videos, units, buckets and clip draws (no IO); with `resolve=True` each clip's start,
+  span, frames decoded, GETs and bytes, from the videos' media indexes (small reads the lane does
+  anyway). Clip starts match the delivered `start` exactly.
+
+Query it with SQL (SQLite, standard library), or as numpy / pandas columns:
+
+```python
+view = pipe.plan_view(steps=500)
+view.sql("SELECT label, COUNT(*) AS n FROM samples GROUP BY label ORDER BY n DESC LIMIT 10")
+view.sql("SELECT step, gets, fetched / 1e6 AS mb FROM steps ORDER BY gets DESC LIMIT 5")
+view.save("plan.sqlite", estimate=view.estimate())   # tables samples, steps, meta, estimate
+#   sqlite3 plan.sqlite "SELECT json_extract(value, '$.binding') FROM meta WHERE key = 'estimate'"
+```
+
+`meta` holds key / JSON value pairs: kind, source, batch, shuffle, resolved, epoch_samples,
+ceiling, summary and (with an estimate) its model and per-stage rates.
 
 ```python
 pipe = (fb.Pipeline(fb.Plan(fb.Dataset("s3://bucket/imagenet"), batch=128, shuffle="global"))
@@ -10,7 +28,7 @@ pipe = (fb.Pipeline(fb.Plan(fb.Dataset("s3://bucket/imagenet"), batch=128, shuff
 
 view = pipe.plan_view(steps=500)          # PlanView: numpy columns
 view.samples                              # per image / clip: step, slot, position, epoch, unit, row, rows, label, bytes
-view.steps                                # per step: step, group, samples, reads, bytes, gets, fetched
+view.steps                                # per step: step, merge_group, samples, reads, bytes, gets, fetched
 view.summary()                            # labels per batch, label entropy, bytes quantiles, GETs/sample, MB/GET
 samples, steps = view.to_pandas()         # for plotting
 
@@ -45,5 +63,11 @@ GETs: a merged read can serve several steps of a merge group (block shuffles mer
 batches). Each step carries its share, split by the bytes the read serves it, so the per-step `gets`
 values are fractional and sum to the real request count.
 
-Not yet covered: audio and video pipelines (plan_view raises), and the decode-cost model has no
-default (pass `decode_ms_per_sample`; explain() reports the measured cost per image).
+Columns per pipeline are listed in `forebay/plan_view.py`'s docstring. Audio steps carry
+batch_seconds (T of the [B, C, T] batch), audio_seconds and padded_seconds; video steps carry
+frames decoded and decoded pixels, which `estimate()` turns into NVDEC time with this machine's
+calibration (`python -m forebay.tools.calibrate`) or the RTX 2060 SUPER defaults.
+
+Decode costs: video is modelled from the calibration; audio takes `decode_ms_per_audio_second`;
+images take `decode_ms_per_sample` (explain() reports the measured cost). `shuffle=` comparisons
+cover image pipelines.
