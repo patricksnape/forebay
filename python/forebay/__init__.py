@@ -266,6 +266,7 @@ class _Video:
     audio_rate: int | None = None
     audio_channels: int = 1
     audio_seconds: float | None = None
+    offsets: tuple | None = None
 
 
 @dataclass(frozen=True)
@@ -325,9 +326,11 @@ class Pipeline:
     def video(self, frames: int = 16, stride: int | None = None, fps: float | None = None,
               size=224, align: str = "random", short: str = "pad", sessions: int = 3,
               buckets=None, manifest: str | None = None, decode: str = "nvdec",
-              cpu_threads: int | None = None, crop=None, crop_jitter=(0.0, 0.0)) -> Pipeline:
+              cpu_threads: int | None = None, crop=None, crop_jitter=(0.0, 0.0), offsets=None) -> Pipeline:
         """Clips of `frames` frames: every `stride`th source frame (default 1), or at `fps` frames per
-        second whatever the source rate (frames=4k+1 for Wan-style VAEs is just frames=81). Decoded
+        second whatever the source rate (frames=4k+1 for Wan-style VAEs is just frames=81), or at
+        `offsets` (seconds from an anchor time, LeRobot delta_timestamps style: frames = len(offsets);
+        frames past either end of the video repeat its first / last frame and have batch['frame'] -1). Decoded
         with NVDEC (`sessions` decoder sessions), resized to `size` on the GPU.
 
         align: "random" (start anywhere; decoding starts at the preceding keyframe) or "keyframe"
@@ -366,6 +369,7 @@ class Pipeline:
         return replace(self, _video=_Video(frames, stride, fps, hw, 0 if decode == "cpu" else sessions, manifest,
                                            align=align, short=short, decode=decode, cpu_threads=cpu_threads,
                                            crop=crop, crop_jitter=tuple(crop_jitter),
+                                           offsets=None if offsets is None else tuple(float(x) for x in offsets),
                                            buckets=shapes,
                                            sample_buckets=None if buckets is None else tuple(buckets)))
 
@@ -717,6 +721,7 @@ class Pipeline:
         vd, p = self._video, self.plan
         kw = dict(
             stride=vd.stride, fps=vd.fps, size=vd.size, seed=p.seed,
+            offsets=None if vd.offsets is None else list(vd.offsets),
             start_step=self._start_step, dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle, sessions=vd.sessions, device=self._device,
             max_batches_out=self._max_batches_out, io_limit=self._io_limit, endpoint=p.source.endpoint,
             # The video lane counts lookahead in items (clips in flight), the others in batches.

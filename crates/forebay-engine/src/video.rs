@@ -33,12 +33,17 @@ use crate::video_source::{IndexStats, Indexes, Row, folder_rows, s3_folder_rows}
 use crate::{Error, Result};
 
 /// How the T frames of a clip are spaced.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Spacing {
     /// Every `n`th source frame (clip length depends on the video's frame rate).
     Stride(u32),
     /// At this many frames per second, whatever the source rate (fixed clip duration).
     Fps(f64),
+    /// Frames at these offsets (seconds, ascending) from an anchor time (LeRobot-style
+    /// delta_timestamps, e.g. [-0.1, 0.0, 0.033]). The anchor is drawn so the whole span fits
+    /// the unit where it can; frames outside the video show its first / last frame and are
+    /// reported as padded (frame index -1).
+    Offsets(Arc<[f64]>),
 }
 
 /// Audio for each clip: the clip's time window, decoded on the CPU, downmixed and resampled.
@@ -424,6 +429,8 @@ struct ClipTimes {
     /// Sample time of each output frame, and the pts it shows.
     times: Vec<f64>,
     shown: Vec<i64>,
+    /// Output frames outside the video (Spacing::Offsets): reported with frame index -1.
+    padded: Vec<bool>,
     /// Clip start (seconds, stream time).
     t0: f64,
     /// The unit was shorter than the clip (frames past its end repeat the last one).
@@ -441,11 +448,15 @@ fn clip_times(v: &VideoTrack, frames: u32, spacing: Spacing, sel: &Selection) ->
     let sec = |t: i64| v.time_base.seconds(t);
     let first = sec(pts[0]);
     let last = sec(*pts.last().unwrap());
-    let step = match spacing {
-        Spacing::Stride(n) => period * n.max(1) as f64,
-        Spacing::Fps(f) => 1.0 / f,
+    // Frame k's time from the clip start.
+    let rel: Vec<f64> = match &spacing {
+        Spacing::Stride(n) => (0..frames)
+            .map(|k| k as f64 * period * (*n).max(1) as f64)
+            .collect(),
+        Spacing::Fps(f) => (0..frames).map(|k| k as f64 / f).collect(),
+        Spacing::Offsets(o) => o.iter().map(|x| x - o[0]).collect(),
     };
-    let span = step * (frames.saturating_sub(1)) as f64;
+    let span = rel.last().copied().unwrap_or(0.0);
     // The clip covers its last frame's display period; the video its last frame's.
     let len = span + period;
     let duration = last - first + period;
@@ -479,8 +490,11 @@ fn clip_times(v: &VideoTrack, frames: u32, spacing: Spacing, sel: &Selection) ->
     };
     let t0 = first + start;
     // Half a frame period in: the frame shown at each time is the last one with pts <= t.
-    let times: Vec<f64> = (0..frames)
-        .map(|k| t0 + k as f64 * step + period * 0.5)
+    let times: Vec<f64> = rel.iter().map(|r| t0 + r + period * 0.5).collect();
+    // Offsets past either end of the video are padded (shown_at clamps to the first / last frame).
+    let padded: Vec<bool> = rel
+        .iter()
+        .map(|r| t0 + r < first - 1e-9 || t0 + r > last + period - 1e-9)
         .collect();
     // Which pts each time shows (duplicates allowed: a short video or fps above the source); the
     // same rule plan_frames uses, so every one is in some group's `keep`.
@@ -492,6 +506,7 @@ fn clip_times(v: &VideoTrack, frames: u32, spacing: Spacing, sel: &Selection) ->
     ClipTimes {
         times,
         shown,
+        padded,
         t0,
         short,
         aligned,
@@ -1295,7 +1310,14 @@ fn plan_clip(
     let frame_index: Vec<i64> = ct
         .shown
         .iter()
-        .map(|p| sorted.binary_search(p).map_or(-1, |i| i as i64))
+        .zip(&ct.padded)
+        .map(|(p, &pad)| {
+            if pad {
+                -1
+            } else {
+                sorted.binary_search(p).map_or(-1, |i| i as i64)
+            }
+        })
         .collect();
     let crop = crops.and_then(|c| {
         let bx = match c {
@@ -1512,9 +1534,9 @@ impl VideoPlanner {
                 .collect(),
         };
         let mut seen_windows: std::collections::BTreeSet<(u32, u32)> = Default::default();
-        let audio_secs = match (cfg.audio, cfg.spacing) {
+        let audio_secs = match (cfg.audio, &cfg.spacing) {
             (Some(a), _) if a.seconds.is_some() => a.seconds,
-            (Some(_), Spacing::Fps(f)) if !m.bucketed => Some(cfg.frames as f64 / f),
+            (Some(_), Spacing::Fps(f)) if !m.bucketed => Some(cfg.frames as f64 / *f),
             _ => None,
         };
         let stats = LaneStats::default();
@@ -1538,7 +1560,7 @@ impl VideoPlanner {
                         it,
                         sh.0,
                         (sh.1, sh.2),
-                        cfg.spacing,
+                        cfg.spacing.clone(),
                         cfg.crops.as_ref(),
                         cfg.crop_jitter,
                         cfg.short,
@@ -2118,10 +2140,10 @@ impl VideoLane {
         let hybrid = cfg.sessions > 0 && cfg.cpu_decoders > 0;
         let (done_tx, done_rx) = sync_channel::<Arc<Batch>>(cfg.max_batches_out.max(1));
         // Audio: window length, pinned [B, C, S] host buffers (3), device pool.
-        let audio_secs = match (cfg.audio, cfg.spacing) {
+        let audio_secs = match (cfg.audio, &cfg.spacing) {
             (None, _) => None,
             (Some(a), _) if a.seconds.is_some() => a.seconds,
-            (Some(_), Spacing::Fps(f)) if !bucketed => Some(cfg.frames as f64 / f),
+            (Some(_), Spacing::Fps(f)) if !bucketed => Some(cfg.frames as f64 / *f),
             (Some(_), _) => {
                 return Err(Error::Other(
                     "audio with stride spacing or buckets needs AudioOut::seconds".into(),
@@ -2176,8 +2198,12 @@ impl VideoLane {
         let start_pos = cfg
             .start_position
             .unwrap_or(cfg.start_step * cfg.batch as u64);
-        let (b, start, spacing, short_policy) =
-            (cfg.batch as u64, cfg.start_step, cfg.spacing, cfg.short);
+        let (b, start, spacing, short_policy) = (
+            cfg.batch as u64,
+            cfg.start_step,
+            cfg.spacing.clone(),
+            cfg.short,
+        );
         // The rank's item stream: (index in the stream, planner item, bucket).
         // Window plans: the uses of each composed batch, as planner items (their clip draws), with
         // stream index q = step * b + slot.
@@ -2231,6 +2257,7 @@ impl VideoLane {
                         stats2.clone(),
                         crops.clone(),
                     );
+                    let spacing = spacing.clone();
                     async move {
                         let row = it.span.sample;
                         let frames = shapes[bucket as usize].0;

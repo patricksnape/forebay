@@ -761,6 +761,7 @@ fn video_cfg(
     rule: &str,
     rule_policy: &str,
     groups: Option<Vec<u32>>,
+    offsets: Option<Vec<f64>>,
 ) -> PyResult<forebay_engine::video::VideoConfig> {
     let mut cfg = VideoConfig::new(uri, batch, frames);
     cfg.cpu_decoders = cpu_decoders;
@@ -818,12 +819,25 @@ fn video_cfg(
         channels: audio_channels,
         seconds: audio_seconds,
     });
-    cfg.spacing = match (stride, fps) {
-        (Some(_), Some(_)) => {
+    cfg.spacing = match (stride, fps, offsets) {
+        (_, _, Some(o)) => {
+            if o.is_empty()
+                || o.windows(2).any(|w| w[1] < w[0])
+                || stride.is_some()
+                || fps.is_some()
+            {
+                return Err(PyValueError::new_err(
+                    "offsets: ascending seconds, without stride / fps",
+                ));
+            }
+            cfg.frames = o.len() as u32;
+            Spacing::Offsets(o.into())
+        }
+        (Some(_), Some(_), None) => {
             return Err(PyValueError::new_err("give stride or fps, not both"));
         }
-        (_, Some(f)) => Spacing::Fps(f),
-        (s, None) => Spacing::Stride(s.unwrap_or(1)),
+        (_, Some(f), None) => Spacing::Fps(f),
+        (s, None, None) => Spacing::Stride(s.unwrap_or(1)),
     };
     cfg.size = size;
     cfg.seed = seed;
@@ -870,7 +884,7 @@ impl VideoPlanner {
         source="lance", align="random", short="pad", segments=None, table=None, weights=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), window_reuse=0, window_pool_mb=256, window_block_mb=16,
-        rule="none", rule_policy="carry", groups=None))]
+        rule="none", rule_policy="carry", groups=None, offsets=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -919,6 +933,7 @@ impl VideoPlanner {
         rule: &str,
         rule_policy: &str,
         groups: Option<Vec<u32>>,
+        offsets: Option<Vec<f64>>,
     ) -> PyResult<Self> {
         let cfg = video_cfg(
             uri,
@@ -965,6 +980,7 @@ impl VideoPlanner {
             rule,
             rule_policy,
             groups,
+            offsets,
         )?;
         let planner = py
             .detach(|| forebay_engine::video::VideoPlanner::new(cfg))
@@ -1048,7 +1064,7 @@ impl VideoLane {
         source="lance", align="random", short="pad", segments=None, table=None, weights=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), window_reuse=0, window_pool_mb=256, window_block_mb=16,
-        rule="none", rule_policy="carry", groups=None))]
+        rule="none", rule_policy="carry", groups=None, offsets=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1096,6 +1112,7 @@ impl VideoLane {
         rule: &str,
         rule_policy: &str,
         groups: Option<Vec<u32>>,
+        offsets: Option<Vec<f64>>,
     ) -> PyResult<Self> {
         let cfg = video_cfg(
             uri,
@@ -1142,6 +1159,7 @@ impl VideoLane {
             rule,
             rule_policy,
             groups,
+            offsets,
         )?;
         let lane = py.detach(|| VLane::new(cfg)).map_err(err)?;
         let len = lane.len();
