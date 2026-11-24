@@ -104,7 +104,7 @@ def msd_cases(task_dir: str, split: str = "training"):
 
 
 def ingest(out: str, cases, chunk: int = 32, preprocess=None, level: int = 3, storage_options=None,
-           manifest: bool = True, rows_per_batch: int = 4) -> str:
+           manifest: bool = True, rows_per_batch: int = 4, manifest_bin: str | None = None) -> str:
     """Write `cases` ((image, label[, name]) of paths or arrays) to `out` and build its manifest."""
     import lance
     import pyarrow as pa
@@ -139,16 +139,16 @@ def ingest(out: str, cases, chunk: int = 32, preprocess=None, level: int = 3, st
     lance.write_dataset(pa.RecordBatchReader.from_batches(sch, batches()), out, schema=sch, mode="overwrite",
                         storage_options=storage_options or None)
     if manifest:
-        build_manifest(out, storage_options)
+        build_manifest(out, storage_options, manifest_bin)
     return out
 
 
-def build_manifest(uri, storage_options=None):
-    """Run forebay-manifest for a volume dataset (FOREBAY_MANIFEST_BIN or forebay-manifest on PATH)."""
+def build_manifest(uri, storage_options=None, manifest_bin=None):
+    """Run forebay-manifest (`manifest_bin`, else forebay-manifest on PATH) for a volume dataset."""
     import shutil
     import subprocess
 
-    exe = os.environ.get("FOREBAY_MANIFEST_BIN") or shutil.which("forebay-manifest")
+    exe = manifest_bin or shutil.which("forebay-manifest")
     cmd = [exe or "forebay-manifest", uri, "--out", f"{uri.rstrip('/')}/_forebay", "--blob", "image",
            "--blob", "label", "--blob", "patch_index", "--column", "label_max",
            *[x for k, v in (storage_options or {}).items() for x in ("--storage-option", f"{k}={v}")]]
@@ -166,12 +166,13 @@ def main(argv=None):
     ap.add_argument("--level", type=int, default=3)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--storage-option", action="append", default=[], metavar="K=V")
+    ap.add_argument("--manifest-bin", default=None, help="forebay-manifest executable (default: on PATH)")
     a = ap.parse_args(argv)
     cases = list(msd_cases(a.msd))
     if a.limit:
         cases = cases[:a.limit]
     so = dict(kv.split("=", 1) for kv in a.storage_option)
-    ingest(a.out, cases, chunk=a.chunk, level=a.level, storage_options=so)
+    ingest(a.out, cases, chunk=a.chunk, level=a.level, storage_options=so, manifest_bin=a.manifest_bin)
     print(f"{len(cases)} cases -> {a.out}")
 
 

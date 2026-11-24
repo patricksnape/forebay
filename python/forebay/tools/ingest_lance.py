@@ -8,7 +8,7 @@ compact binary media index (blob) and planner metadata columns (duration, size, 
 Directories are walked recursively; a file's first sub-directory is its class (`label`: index in the
 sorted class names, `class`: the name), as for a folder source. Rows are written in a seeded random
 order (--seed -1 keeps input order) so runs of adjacent rows mix classes. The forebay manifest
-(`OUT_URI/_forebay`) is built at the end when `forebay-manifest` is on PATH (or FOREBAY_MANIFEST_BIN).
+(`OUT_URI/_forebay`) is built at the end when `forebay-manifest` is on PATH (or --manifest-bin).
 
 --gop S / --short-side N re-encode the video on the way in (H.264, a keyframe every S seconds, short
 side scaled to N; audio copied): what `Pipeline.explain()` suggests for long-GOP or oversized sources.
@@ -178,6 +178,7 @@ def main(argv=None):
     ap.add_argument("--gop", type=float, default=None, help="re-encode: a keyframe every GOP seconds")
     ap.add_argument("--short-side", type=int, default=None, help="re-encode: scale the short side to N pixels")
     ap.add_argument("--no-manifest", action="store_true", help="skip building OUT/_forebay")
+    ap.add_argument("--manifest-bin", default=None, help="forebay-manifest executable (default: on PATH)")
     ap.add_argument("--storage-option", action="append", default=[], metavar="K=V")
     ap.add_argument("--rows-per-file", type=int, default=None, help="rows per Lance fragment")
     ap.add_argument("--transcode-audio", choices=["flac", "aac"], default=None,
@@ -207,12 +208,12 @@ def main(argv=None):
     ds = lance.dataset(a.out, storage_options=so or None)
     print(f"wrote {ds.count_rows()} rows, {len(ds.get_fragments())} fragments to {a.out}")
     if not a.no_manifest:
-        build_manifest(a.out, so)
+        build_manifest(a.out, so, a.manifest_bin)
 
 
-def build_manifest(uri, storage_options=None):
-    """Run forebay-manifest for a video dataset (FOREBAY_MANIFEST_BIN or forebay-manifest on PATH)."""
-    exe = os.environ.get("FOREBAY_MANIFEST_BIN") or shutil.which("forebay-manifest")
+def build_manifest(uri, storage_options=None, manifest_bin=None):
+    """Run forebay-manifest (`manifest_bin`, else forebay-manifest on PATH) for a video dataset."""
+    exe = manifest_bin or shutil.which("forebay-manifest")
     cols = ["label", "duration_s", "width", "height", "fps"]
     cmd = [exe or "forebay-manifest", uri, "--out", f"{uri.rstrip('/')}/_forebay", "--blob", "media",
            "--blob", "media_index", *[x for c in cols for x in ("--column", c)],

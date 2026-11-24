@@ -753,6 +753,16 @@ pub struct PatchPlanner {
 }
 
 impl PatchPlanner {
+    /// First global step of epoch `e` (see crate::epoch_first_step).
+    pub fn epoch_first_step(&self, e: u32) -> u64 {
+        crate::epoch_first_step(
+            self.model.window.as_deref(),
+            |e| self.model.plan.epoch_start(e),
+            self.cfg.batch as u64 * self.cfg.rank.size,
+            e,
+        )
+    }
+
     pub fn new(cfg: PatchConfig) -> Result<Self> {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -818,7 +828,7 @@ impl PatchPlanner {
                     if seen.insert((e, w)) {
                         let mut wr = Vec::new();
                         for (blk, _) in wp.window_reads(e, w) {
-                            for u in wp.layout().block_units(blk as usize) {
+                            for u in wp.read_units(blk as usize) {
                                 let l = &m.locs[u as usize];
                                 for x in &l[..2] {
                                     wr.push(Read::new(

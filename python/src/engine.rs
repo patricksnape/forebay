@@ -591,6 +591,11 @@ pub struct ImagePlanner {
 
 #[pymethods]
 impl ImagePlanner {
+    /// First global step of epoch `e` (a step belongs to the epoch of its first item).
+    fn epoch_first_step(&self, py: Python<'_>, e: u32) -> u64 {
+        py.detach(|| self.planner.epoch_first_step(e))
+    }
+
     #[new]
     #[pyo3(signature = (source, batch, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global",
         scale=(0.08, 1.0), ratio=(0.75, 4.0 / 3.0), flip=true, dct_scaling=true, threads=6,
@@ -931,6 +936,11 @@ pub struct VideoPlanner {
 
 #[pymethods]
 impl VideoPlanner {
+    /// First global step of epoch `e` (a step belongs to the epoch of its first item).
+    fn epoch_first_step(&self, py: Python<'_>, e: u32) -> u64 {
+        py.detach(|| self.planner.epoch_first_step(e))
+    }
+
     #[new]
     #[pyo3(signature = (uri, batch, frames, stride=None, fps=None, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0,
         shuffle="global", sessions=1, lookahead=32, device=0, max_batches_out=3, io_limit=16,
@@ -1412,6 +1422,11 @@ pub struct TensorPlanner {
 
 #[pymethods]
 impl TensorPlanner {
+    /// First global step of epoch `e` (a step belongs to the epoch of its first item).
+    fn epoch_first_step(&self, py: Python<'_>, e: u32) -> u64 {
+        py.detach(|| self.planner.epoch_first_step(e))
+    }
+
     #[new]
     #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", items_in_flight=4,
         chunk_mb=1, window=4, arena_mb=256, device=0, max_batches_out=3, io_limit=32, endpoint=None,
@@ -1588,6 +1603,11 @@ pub struct PatchPlanner {
 
 #[pymethods]
 impl PatchPlanner {
+    /// First global step of epoch `e` (a step belongs to the epoch of its first item).
+    fn epoch_first_step(&self, py: Python<'_>, e: u32) -> u64 {
+        py.detach(|| self.planner.epoch_first_step(e))
+    }
+
     #[new]
     #[pyo3(signature = (uri, batch, size, **kw))]
     fn new(
@@ -1936,6 +1956,11 @@ pub struct AudioPlanner {
 
 #[pymethods]
 impl AudioPlanner {
+    /// First global step of epoch `e` (a step belongs to the epoch of its first item).
+    fn epoch_first_step(&self, py: Python<'_>, e: u32) -> u64 {
+        py.detach(|| self.planner.epoch_first_step(e))
+    }
+
     #[new]
     #[pyo3(signature = (uri, batch, rate=16000, channels=1, max_seconds=30.0, window=None, bucket_edges=None,
         blob="audio", seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", threads=6, lookahead=4,
@@ -2232,6 +2257,26 @@ fn decode_blob<'py>(py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, pyo3::t
     Ok(pyo3::types::PyBytes::new(py, &v))
 }
 
+/// Debug switches (forebay.debug): log each skipped / failed item; verify video frames against a
+/// separate decode. None leaves a switch as it is.
+#[pyfunction]
+#[pyo3(signature = (log=None, verify=None))]
+fn set_debug(log: Option<bool>, verify: Option<bool>) {
+    if let Some(l) = log {
+        forebay_engine::debug::set_log(l);
+    }
+    if let Some(v) = verify {
+        forebay_engine::debug::set_verify(v);
+    }
+}
+
+/// Test hook: rows whose reads (`io_rows`) or decodes (`decode_rows`) fail from now on.
+#[pyfunction]
+#[pyo3(signature = (io_rows=Vec::new(), decode_rows=Vec::new()))]
+fn inject_failures(io_rows: Vec<u64>, decode_rows: Vec<u64>) {
+    forebay_engine::debug::inject_failures(&io_rows, &decode_rows);
+}
+
 /// Re-encode a PNG (any colour type forebay reads) as an FBZC RGB image.
 #[pyfunction]
 #[pyo3(signature = (png, level=3))]
@@ -2309,6 +2354,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<TensorLane>()?;
     m.add_class::<AudioLane>()?;
     m.add_class::<PatchLane>()?;
+    m.add_function(wrap_pyfunction!(set_debug, m)?)?;
+    m.add_function(wrap_pyfunction!(inject_failures, m)?)?;
     m.add_class::<PatchPlanner>()?;
     m.add_function(wrap_pyfunction!(build_pack, m)?)?;
     Ok(())

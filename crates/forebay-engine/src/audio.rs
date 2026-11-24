@@ -462,6 +462,16 @@ pub struct AudioPlanner {
 }
 
 impl AudioPlanner {
+    /// First global step of epoch `e` (see crate::epoch_first_step).
+    pub fn epoch_first_step(&self, e: u32) -> u64 {
+        crate::epoch_first_step(
+            self.model.window.as_deref(),
+            |e| self.model.plan.epoch_start(e),
+            self.cfg.batch as u64 * self.cfg.rank.size,
+            e,
+        )
+    }
+
     pub fn new(cfg: AudioConfig) -> Result<Self> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -528,7 +538,7 @@ impl AudioPlanner {
             if seen.insert((b.epoch, b.window)) {
                 let mut reqs = Vec::new();
                 for (blk, _) in wp.window_reads(b.epoch, b.window) {
-                    reqs.extend(wp.layout().block_units(blk as usize).map(read));
+                    reqs.extend(wp.read_units(blk as usize).map(read));
                 }
                 for (gr, _) in forebay_io::coalesce(&reqs, io.coalesce_gap, io.max_coalesced) {
                     gets += 1.0;

@@ -63,7 +63,7 @@ def test_encode_case_roundtrip():
 
 def _manifest_bin():
     here = os.path.dirname(os.path.abspath(__file__))
-    for p in (os.environ.get("FOREBAY_MANIFEST_BIN"), shutil.which("forebay-manifest"),
+    for p in (shutil.which("forebay-manifest"),
               os.path.join(here, "..", "..", "target", "release", "forebay-manifest")):
         if p and os.path.exists(p):
             return p
@@ -72,18 +72,17 @@ def _manifest_bin():
 
 @needs_codec
 @pytest.mark.skipif(not hasattr(_forebay, "PatchPlanner"), reason="built without the engine")
-def test_patch_planner(tmp_path, monkeypatch):
+def test_patch_planner(tmp_path):
     pytest.importorskip("lance")
     exe = _manifest_bin()
     if exe is None:
         pytest.skip("forebay-manifest not built")
-    monkeypatch.setenv("FOREBAY_MANIFEST_BIN", exe)
     from forebay.tools.ingest_volumes import ingest
 
     vols = [synth(seed=i) for i in range(3)]
     vols.append((vols[0][0][:, :, :20], np.zeros((40, 50, 20), np.uint8)))  # no foreground, thin
     uri = str(tmp_path / "vols")
-    ingest(uri, [(im, lb, f"case{i}") for i, (im, lb) in enumerate(vols)], chunk=16)
+    ingest(uri, [(im, lb, f"case{i}") for i, (im, lb) in enumerate(vols)], chunk=16, manifest_bin=exe)
     size = (24, 24, 24)
     p = _forebay.PatchPlanner(uri, 4, size, samples=3, pos=2.0, neg=1.0, seed=5)
     assert p.len == 4 and p.epoch_patches == 12

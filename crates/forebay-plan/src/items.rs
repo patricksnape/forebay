@@ -243,6 +243,17 @@ impl Repeats {
         self.units
     }
 
+    /// Unit `u` has weight 0 (never used, e.g. filtered out by `where`).
+    pub fn excluded(&self, u: u64) -> bool {
+        match &self.cum {
+            None => false,
+            Some(c) => {
+                let i = u as usize;
+                c[i] == if i == 0 { 0 } else { c[i - 1] }
+            }
+        }
+    }
+
     fn phi(seed: u64, epoch: u32) -> u64 {
         order_bits(seed, [epoch, 0, 0], 0x7265_7074)[0] as u64 & (SCALE - 1)
     }

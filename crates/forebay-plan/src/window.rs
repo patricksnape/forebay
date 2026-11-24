@@ -256,6 +256,18 @@ impl WindowPlan {
         self.repeats.copies(self.cfg.seed, e, u)
     }
 
+    /// Unit `u` is never used (weight 0): block reads skip it.
+    pub fn excluded(&self, u: u64) -> bool {
+        self.repeats.excluded(u)
+    }
+
+    /// The units a read of block `b` fetches (its units but the excluded ones).
+    pub fn read_units(&self, b: usize) -> impl Iterator<Item = u64> + '_ {
+        self.layout
+            .block_units(b)
+            .filter(move |&u| !self.excluded(u))
+    }
+
     /// Steps in epoch `e`: its composed batches (fills, drops and rules change the count, so it
     /// comes from building the epoch; counts are cached).
     pub fn epoch_steps(&self, e: u32) -> u64 {
@@ -390,17 +402,39 @@ impl WindowPlan {
             reads: reads.len() as u64,
             ..Default::default()
         };
-        // Windows by pool bytes.
+        // Windows by pool bytes, each holding at least a global batch of uses: with sparse weights
+        // (most units excluded) a pool-sized window can hold fewer uses than one batch, and its
+        // leftovers would be carried window after window, past residency.
+        let uses_of = |b: u32, j: u32| -> u64 {
+            let units = lay.block_units(b as usize);
+            let m = units
+                .clone()
+                .map(|u| self.copies(e, u))
+                .max()
+                .unwrap_or(0)
+                .div_ceil(r)
+                .max(1);
+            units
+                .map(|u| {
+                    let c = self.copies(e, u);
+                    let off = bits(seed, e, u as u32, (u >> 32) as u32, 0x6f66_6673)[0] as u64 % m;
+                    let jj = (j as u64 + off) % m;
+                    c / m + u64::from(jj < c % m)
+                })
+                .sum()
+        };
         let mut window_starts = vec![0u32];
-        let mut acc = 0u64;
-        for (i, &(b, _)) in reads.iter().enumerate() {
+        let (mut acc, mut acc_uses) = (0u64, 0u64);
+        for (i, &(b, j)) in reads.iter().enumerate() {
             let sz = lay.block_bytes(b as usize);
             stats.read_bytes += sz;
-            if acc > 0 && acc + sz > cfg.pool_bytes {
+            if acc > 0 && acc + sz > cfg.pool_bytes && acc_uses >= g as u64 {
                 window_starts.push(i as u32);
                 acc = 0;
+                acc_uses = 0;
             }
             acc += sz;
+            acc_uses += uses_of(b, j);
         }
         window_starts.push(reads.len() as u32);
         stats.windows = (window_starts.len() - 1) as u32;
@@ -526,7 +560,10 @@ impl WindowPlan {
             }
             carry = fresh;
         }
-        // Leftovers of the last window: a partial batch, completed from the epoch's first uses.
+        // Leftovers of the last window: a partial batch, completed from the most recent full batch
+        // (its reads are still resident; the epoch's first uses were read windows ago), or from the
+        // leftovers themselves when the epoch made no batch.
+        let recent: Vec<Use> = batches.last().map(|b| b.1.clone()).unwrap_or_default();
         let mut rest = carry;
         match &cfg.rule {
             Rule::None => {}
@@ -546,7 +583,12 @@ impl WindowPlan {
             let need = g - b.len();
             if need > 0 {
                 stats.filled += need as u64;
-                b.extend(first.iter().cycle().take(need));
+                let src = if recent.is_empty() {
+                    b.clone()
+                } else {
+                    recent.clone()
+                };
+                b.extend(src.iter().cycle().take(need));
             }
             let ok = self.well_formed(&b);
             stats.well_formed += u64::from(ok);
@@ -769,6 +811,35 @@ mod tests {
         (start..start + p.epoch_steps(e))
             .flat_map(|s| p.batch(s).uses)
             .collect()
+    }
+
+    /// Every use of a batch was read in its window or the one before (the reader keeps two).
+    #[test]
+    fn uses_stay_within_carry_with_sparse_weights() {
+        // 50k units, 1 in 50 kept (where=), blocks of 36 units, windows of 16 blocks, reuse 2.
+        let n = 50_000u64;
+        let w: Vec<f64> = (0..n)
+            .map(|u| if (u * 7919) % 50 == 0 { 1.0 } else { 0.0 })
+            .collect();
+        for reuse in [1u32, 2] {
+            let p = plan(n, 36, Some(w.clone()), reuse, 16 * 36, Rule::None);
+            for e in 0..3 {
+                let start = p.epoch_start(e);
+                for s in start..start + p.epoch_steps(e) {
+                    let b = p.batch(s);
+                    for x in &b.uses {
+                        let rw = p.window_of_read(b.epoch, x.read);
+                        assert!(
+                            rw + 1 >= b.window && rw <= b.window,
+                            "reuse {reuse} epoch {e} step {s}: use of unit {} read {} in window {rw}, batch window {}",
+                            x.unit,
+                            x.read,
+                            b.window
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

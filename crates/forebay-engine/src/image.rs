@@ -748,10 +748,9 @@ fn clip_rect(b: [f32; 4], (oh, ow): (u32, u32), (js, jt): (f32, f32), rng: &mut 
     [cx - rw / 2.0, cy - rh / 2.0, rw, rh]
 }
 
-/// Test hook: rows listed in FOREBAY_FAIL_IO_ROWS (comma-separated) read as failed.
+/// Test hook (forebay._forebay.inject_failures): rows whose reads fail.
 fn injected_fail(row: u64) -> bool {
-    std::env::var("FOREBAY_FAIL_IO_ROWS")
-        .is_ok_and(|v| v.split(',').any(|x| x.trim().parse() == Ok(row)))
+    crate::debug::injected(crate::debug::Fault::Io, row)
 }
 
 struct Job {
@@ -1626,6 +1625,16 @@ impl ImagePlanner {
         self.cfg.batch
     }
 
+    /// First global step of epoch `e` (see crate::epoch_first_step).
+    pub fn epoch_first_step(&self, e: u32) -> u64 {
+        crate::epoch_first_step(
+            self.model.window.as_deref(),
+            |e| image_plan(&self.cfg, self.model.n_items, self.cfg.shuffle).epoch_start(e),
+            self.cfg.batch as u64 * self.cfg.rank.size,
+            e,
+        )
+    }
+
     /// tables() for a window plan: the composed batches; a window's GETs (its blocks, merged as
     /// read_many merges them) are counted at the first viewed step of that window.
     fn window_tables(
@@ -1680,7 +1689,7 @@ impl ImagePlanner {
             if seen.insert((b.epoch, b.window)) {
                 let mut reqs = Vec::new();
                 for (blk, _) in wp.window_reads(b.epoch, b.window) {
-                    for u in wp.layout().block_units(blk as usize) {
+                    for u in wp.read_units(blk as usize) {
                         match &m.clips {
                             Some(cl) => reqs.extend(clip_unit_reads(
                                 cl,

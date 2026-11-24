@@ -4,6 +4,7 @@
 //!
 //! v0 has the image lane ([`image::ImageLane`]); video and tensor lanes follow the same shape.
 pub mod audio;
+pub mod debug;
 pub mod decoded_pool;
 pub mod device;
 pub mod image;
@@ -39,6 +40,21 @@ pub struct Rank {
 impl Default for Rank {
     fn default() -> Self {
         Rank { size: 1, rank: 0 }
+    }
+}
+
+/// First global step of epoch `e`: a window plan's own epoch start, else (classic plans: one
+/// continuous stream, a step may straddle an epoch boundary) the first step whose first item is in
+/// epoch `e`, i.e. ceil(first position of the epoch / global batch).
+pub fn epoch_first_step(
+    window: Option<&forebay_plan::WindowPlan>,
+    classic_epoch_start: impl FnOnce(u32) -> u64,
+    global_batch: u64,
+    e: u32,
+) -> u64 {
+    match window {
+        Some(wp) => wp.epoch_start(e),
+        None => classic_epoch_start(e).div_ceil(global_batch.max(1)),
     }
 }
 

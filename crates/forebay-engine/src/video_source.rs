@@ -377,7 +377,5 @@ impl Indexes {
 }
 
 fn debug(m: std::fmt::Arguments) {
-    if std::env::var_os("FOREBAY_DEBUG").is_some() {
-        eprintln!("forebay video: {m}");
-    }
+    crate::debug::log("video", m);
 }

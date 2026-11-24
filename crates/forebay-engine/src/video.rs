@@ -434,14 +434,12 @@ pub(crate) fn fetch_manifest(
 const BUDGET_UNIT: u64 = 64 << 10;
 
 /// Test hook: rows listed in env var `name` (comma-separated) fail on purpose.
-fn injected(name: &str, row: u64) -> bool {
-    std::env::var(name).is_ok_and(|v| v.split(',').any(|x| x.trim().parse() == Ok(row)))
+fn injected(fault: crate::debug::Fault, row: u64) -> bool {
+    crate::debug::injected(fault, row)
 }
 
 fn debug(m: std::fmt::Arguments) {
-    if std::env::var_os("FOREBAY_DEBUG").is_some() {
-        eprintln!("forebay video: {m}");
-    }
+    crate::debug::log("video", m);
 }
 
 /// Display-order pts, and the frame period in seconds (median gap).
@@ -879,7 +877,7 @@ impl Session {
         let t_start = std::time::Instant::now();
         let row = b.rows.lock().unwrap()[f.slot];
         let ok = (|| -> std::result::Result<(), String> {
-            if injected("FOREBAY_FAIL_DECODE_ROWS", row) {
+            if injected(crate::debug::Fault::Decode, row) {
                 return Err(format!("injected decode failure (row {row})"));
             }
             let (ix, groups, bufs, shown, _) = f.item.as_mut().ok_or("no item")?;
@@ -966,7 +964,7 @@ impl Session {
                     return Err(format!("copy: {r:?}"));
                 }
             }
-            if f.slot == 0 && std::env::var_os("FOREBAY_VERIFY").is_some() {
+            if f.slot == 0 && crate::debug::verify_enabled() {
                 verify(&ctx, size, v, ix, groups, bufs, shown, &got, &stream)?;
             }
             for (_, fr) in got.drain() {
@@ -985,7 +983,7 @@ impl Session {
             Ok(())
         })();
         if let Err(e) = &ok
-            && std::env::var_os("FOREBAY_DEBUG").is_some()
+            && crate::debug::log_enabled()
         {
             eprintln!("forebay video item failed: {e}");
         }
@@ -1020,7 +1018,7 @@ impl Session {
     }
 }
 
-/// Debug check (FOREBAY_VERIFY): every output frame equals that frame decoded on its own with a
+/// Debug check (forebay.debug(verify=True)): every output frame equals that frame decoded on its own with a
 /// fresh decoder from a single-frame plan. Validates grouping, keep lists and frame selection.
 #[allow(clippy::too_many_arguments)]
 fn verify(
@@ -1224,7 +1222,7 @@ fn cpu_run(w: &mut crate::video_cpu::CpuWorker, f: &mut Fetched, stats: &LaneSta
     let slot_off = f.slot * frames as usize * frame_bytes;
     let row = b.rows.lock().unwrap()[f.slot];
     let r = (|| -> std::result::Result<(), String> {
-        if injected("FOREBAY_FAIL_DECODE_ROWS", row) {
+        if injected(crate::debug::Fault::Decode, row) {
             return Err(format!("injected decode failure (row {row})"));
         }
         let (ix, groups, bufs, shown, _) = f.item.as_mut().ok_or("no item")?;
@@ -1563,6 +1561,16 @@ pub struct VideoPlanner {
 }
 
 impl VideoPlanner {
+    /// First global step of epoch `e` (see crate::epoch_first_step).
+    pub fn epoch_first_step(&self, e: u32) -> u64 {
+        crate::epoch_first_step(
+            self.model.window.as_ref().map(|(w, _)| &**w),
+            |e| self.model.plan.epoch_start(e),
+            self.cfg.batch as u64 * self.cfg.rank.size,
+            e,
+        )
+    }
+
     pub fn new(cfg: VideoConfig) -> Result<Self> {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -1811,7 +1819,7 @@ impl VideoPlanner {
                 if seen_windows.insert((bt.epoch, bt.window)) {
                     let mut wr = Vec::new();
                     for (blk, _) in wp.window_reads(bt.epoch, bt.window) {
-                        for u in wp.layout().block_units(blk as usize) {
+                        for u in wp.read_units(blk as usize) {
                             let r = &m.rows[m.plan.units().unit(u).sample as usize];
                             wr.push(Read::new(
                                 m.objects[r.media.0 as usize].clone(),
@@ -2399,7 +2407,7 @@ impl VideoLane {
                         let frames = shapes[bucket as usize].0;
                         let shape_hw = (shapes[bucket as usize].1, shapes[bucket as usize].2);
                         let ix = indexes.get(row).await;
-                        let ix = ix.filter(|_| !injected("FOREBAY_FAIL_IO_ROWS", row));
+                        let ix = ix.filter(|_| !injected(crate::debug::Fault::Io, row));
                         let planned = plan_clip(
                             ix,
                             &it,

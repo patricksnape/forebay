@@ -23,7 +23,7 @@ from forebay.annotations import Category, Numeric, Tags, annotate, attributes, l
 from forebay.spec import (Balance, Distinct, Homogeneous, Intervals, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight,
                           Windows)
 
-__all__ = ["__version__", "trace", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
+__all__ = ["__version__", "trace", "debug", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
            "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
            "Windows", "build_pack",
@@ -345,6 +345,8 @@ class Pipeline:
     _maps: tuple = ()
     _fields: tuple = ()
     _map_overlap: bool = True
+    _max_failures: int | None = None
+    _max_failure_rate: float | None = None
     _state: dict = field(default_factory=dict, compare=False)
 
     def image(self, size: int | tuple[int, int] = 224, crop: str = "random_resized",
@@ -535,16 +537,22 @@ class Pipeline:
         return replace(self, _tensors=self._tensors + ((name, dtype, list(shape)),))
 
     def to_torch(self, device="cuda", threads: int = 6, lookahead: int = 4, max_batches_out: int = 4,
-                 io_limit: int = 16) -> Pipeline:
+                 io_limit: int = 16, max_failures: int | None = None,
+                 max_failure_rate: float | None = None) -> Pipeline:
+        """Where batches go and how hard the loader works. Unreadable / undecodable samples are
+        replaced or skipped (batch["failures"], batch["skipped"]); `max_failures` (total) or
+        `max_failure_rate` (share of delivered samples, checked once 1,000 are delivered) raise
+        once exceeded."""
         import torch
 
+        fail = dict(_max_failures=max_failures, _max_failure_rate=max_failure_rate)
         if isinstance(device, (list, tuple)):
             devs = tuple(torch.device(x).index or 0 for x in device)
             return replace(self, _devices=devs, _device=devs[0], _threads=threads, _lookahead=lookahead,
-                           _max_batches_out=max_batches_out, _io_limit=io_limit)
+                           _max_batches_out=max_batches_out, _io_limit=io_limit, **fail)
         d = torch.device(device)
         return replace(self, _device=d.index or 0, _threads=threads, _lookahead=lookahead,
-                       _max_batches_out=max_batches_out, _io_limit=io_limit)
+                       _max_batches_out=max_batches_out, _io_limit=io_limit, **fail)
 
     def fields(self, *names: str) -> Pipeline:
         """Deliver these attributes with every batch (batch[name]: a tensor per sample; category
@@ -749,7 +757,25 @@ class Pipeline:
             st["steps"] += 1
             st["samples"] += n_of(item)
             st["last"] = now
+            if self._max_failures is not None or self._max_failure_rate is not None:
+                self._check_failures(st, item)
             yield item
+
+    def _check_failures(self, st, item):
+        """Raise once the failure budget (to_torch max_failures / max_failure_rate) is exceeded."""
+        bs = item[1] if isinstance(item[1], list) else [item[1]]
+        # Failed samples: decode / read failures replaced in the batch, and unreadable items skipped
+        # (the batch filled from the following ones).
+        st["failures"] = st.get("failures", 0) + sum(
+            int(b.get("failures", 0) or 0) + int(b.get("skipped", 0) or 0) for b in bs if isinstance(b, dict))
+        f, n = st["failures"], st["samples"]
+        if self._max_failures is not None and f > self._max_failures:
+            raise RuntimeError(f"forebay: {f} failed samples in {n} delivered exceeds max_failures="
+                               f"{self._max_failures} (failed slots were filled with other samples; "
+                               f"pipe.stats() / pipe.explain() show the lanes' counters)")
+        if self._max_failure_rate is not None and n >= 1000 and f / n > self._max_failure_rate:
+            raise RuntimeError(f"forebay: failure rate {f / n:.2%} ({f} of {n}) exceeds max_failure_rate="
+                               f"{self._max_failure_rate:.2%}")
 
     def check(self, plan: bool = True, steps: int = 300, print_report: bool = True):
         """Problems with this pipeline's spec and plan, before reading a byte (see forebay.check):
@@ -985,6 +1011,56 @@ class Pipeline:
                       rule_policy=policy, groups=groups)
         return kw
 
+    def _planner(self):
+        """The lane planner of this pipeline (no IO beyond the manifest / indexes)."""
+        if self._patches is not None:
+            args, kw = self._patch_args()
+            return _forebay.PatchPlanner(*args, **kw)
+        if self._tensors:
+            args, kw = self._tensor_args()
+            return _forebay.TensorPlanner(*args, **kw)
+        if self._video is not None:
+            args, kw = self._video_args()
+            return _forebay.VideoPlanner(*args, **kw)
+        if self._audio is not None:
+            args, kw = self._audio_args()
+            return _forebay.AudioPlanner(*args, **kw)
+        if self._image is None:
+            raise ValueError("needs .image(...), .audio(...), .video(...), .tensor(...) or .patches(...)")
+        args, kw = self._image_args(gpu=False)
+        return _forebay.ImagePlanner(*args, **kw)
+
+    def epoch_bounds(self, epoch: int = 0) -> tuple[int, int]:
+        """[first, end) global steps of `epoch`. The stream never drops samples: on a classic plan
+        whose epoch is not a multiple of the global batch, the step at the boundary carries the next
+        epoch's first samples (it belongs to the epoch of its first sample)."""
+        if "_planner" not in self._state:
+            self._state["_planner"] = self._planner()
+        pl = self._state["_planner"]
+        return pl.epoch_first_step(epoch), pl.epoch_first_step(epoch + 1)
+
+    def steps_per_epoch(self, epoch: int = 0) -> int:
+        """Steps of `epoch` (window plans and weights can make epochs differ)."""
+        a, b = self.epoch_bounds(epoch)
+        return b - a
+
+    def __len__(self) -> int:
+        """Steps of epoch 0 (len(pipe), as for a torch DataLoader)."""
+        return self.steps_per_epoch(0)
+
+    def epoch(self, epoch: int):
+        """Iterate exactly the steps of `epoch` (then stop): the same batches the continuous stream
+        delivers at those steps, so `for e in range(E): for step, batch in pipe.epoch(e)` and resume
+        agree. The pipeline itself is not changed (each call starts its own lanes)."""
+        a, b = self.epoch_bounds(epoch)
+        sub = replace(self, _state={"_planner": self._state.get("_planner")})
+        it = sub.iter(start_step=a)
+        try:
+            for _ in range(b - a):
+                yield next(it)
+        finally:
+            it.close()
+
     def plan_view(self, steps: int = 200, start: int | None = None, shuffle: str | None = None,
                   resolve: bool = False, media_sample: int = 32, columns: tuple = ()):
         """What this pipeline will read (see _plan_view), plus `columns`: attributes joined into the samples table by row
@@ -1158,6 +1234,12 @@ class Pipeline:
 
 
 _TRACING = [False]
+
+
+def debug(log: bool | None = None, verify: bool | None = None) -> None:
+    """Debug switches (process-wide): log=True prints why each item was skipped or failed;
+    verify=True checks every video clip's frames against a separate decode (slow; tests)."""
+    _forebay.set_debug(log, verify)
 
 
 @contextlib.contextmanager

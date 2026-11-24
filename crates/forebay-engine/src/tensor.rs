@@ -271,6 +271,16 @@ pub struct TensorPlanner {
 }
 
 impl TensorPlanner {
+    /// First global step of epoch `e` (see crate::epoch_first_step).
+    pub fn epoch_first_step(&self, e: u32) -> u64 {
+        crate::epoch_first_step(
+            self.window.as_deref(),
+            |e| self.plan.epoch_start(e),
+            self.cfg.batch as u64 * self.cfg.rank.size,
+            e,
+        )
+    }
+
     pub fn new(cfg: TensorConfig) -> Result<Self> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -345,7 +355,7 @@ impl TensorPlanner {
                 // offsets within one object merge, so count by object index).
                 let mut reqs = Vec::new();
                 for (blk, _) in wp.window_reads(b.epoch, b.window) {
-                    for u in wp.layout().block_units(blk as usize) {
+                    for u in wp.read_units(blk as usize) {
                         for &(o, off, len) in &self.locs[u as usize] {
                             reqs.push(Read::new(format!("{o}"), off..off + len as u64));
                         }

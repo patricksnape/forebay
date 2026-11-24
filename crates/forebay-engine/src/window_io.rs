@@ -57,11 +57,21 @@ pub fn build_plan(
     if n == 0 {
         return Err(Error::Other("window plan over no units".into()));
     }
+    // Units never used (weight 0, e.g. filtered by `where`) are not read: they take no block bytes.
+    let lens: Vec<u64> = (0..n)
+        .map(|u| {
+            if repeats.excluded(u) {
+                0
+            } else {
+                lens[u as usize]
+            }
+        })
+        .collect();
     let mut starts = vec![0u64];
     let mut bytes = vec![0u64];
     for (u, &len) in lens.iter().enumerate() {
         let last = bytes.last_mut().unwrap();
-        if *last > 0 && *last + len > spec.block_bytes.max(1) {
+        if *last > 0 && len > 0 && *last + len > spec.block_bytes.max(1) {
             starts.push(u as u64);
             bytes.push(0);
         }
@@ -151,7 +161,11 @@ impl WindowReader {
                 let at = reqs.len();
                 let mut parts = Vec::new();
                 for u in units.clone() {
-                    let r = reads(u);
+                    let r = if plan.excluded(u) {
+                        Vec::new()
+                    } else {
+                        reads(u)
+                    };
                     parts.push(r.len());
                     reqs.extend(r);
                 }
@@ -271,7 +285,7 @@ impl RangeCache {
     ) -> Arc<WinBytes> {
         let mut reqs = Vec::new();
         for (b, _) in plan.window_reads(e, w) {
-            for u in plan.layout().block_units(b as usize) {
+            for u in plan.read_units(b as usize) {
                 reqs.extend(reads(u));
             }
         }
