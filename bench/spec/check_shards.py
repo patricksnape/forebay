@@ -3,14 +3,13 @@
 over the shards == over the Lance copy (same bytes, same plan); the shards and a Lance dataset served
 by a Range-capable HTTP server == local; the python stage reads shards; deflated zips are refused.
 python bench/spec/check_shards.py LANCE_SORTED_URI SCRATCH_DIR"""
-import http.server
 import io
 import os
-import re
 import shutil
 import sys
 import tarfile
-import threading
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import zipfile
 
 import lance
@@ -53,42 +52,7 @@ assert all(torch.equal(a[0], b[0]) and torch.equal(a[1], b[1]) for a, b in zip(r
 print(f"tar shards: {len(sh) * B} images == Lance copy (pixels, labels)")
 
 
-class Range(http.server.SimpleHTTPRequestHandler):
-    """Static files with byte ranges (http.server ignores Range)."""
-
-    def log_message(self, *a):
-        pass
-
-    def handle(self):
-        try:
-            super().handle()
-        except (BrokenPipeError, ConnectionResetError):  # the client stopped reading early
-            pass
-
-    def do_GET(self):
-        m = re.match(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
-        path = self.translate_path(self.path)
-        if not m or not os.path.isfile(path):
-            return super().do_GET()
-        size = os.path.getsize(path)
-        a = int(m.group(1))
-        b = int(m.group(2)) if m.group(2) else size - 1
-        b = min(b, size - 1)
-        with open(path, "rb") as f:
-            f.seek(a)
-            data = f.read(b - a + 1)
-        self.send_response(206)
-        self.send_header("Content-Range", f"bytes {a}-{b}/{size}")
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Accept-Ranges", "bytes")
-        self.end_headers()
-        self.wfile.write(data)
-
-
-def serve(directory):
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), lambda *a: Range(*a, directory=directory))
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+from _httpserve import serve  # noqa: E402
 
 
 srv, url = serve(root)

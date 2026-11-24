@@ -1,0 +1,153 @@
+"""Index files as a forebay dataset, zero copy: a glob, a list of paths, or a table whose columns
+are files / byte ranges.
+
+    python -m forebay.tools.index_files DATASET 'images/**/*.jpg' [--label parent]
+    python -m forebay.tools.index_files DATASET paths.txt            # one path / URL per line
+    forebay.tools.index_files.index_files("s3://bucket/ds", "s3://bucket/ds/train/**/*.jpg", label="parent")
+    forebay.tools.index_files.index_table("sintel/", rows, files={"img1": File(), "img2": File(),
+                                          "flow": File(offset=12)})
+
+The manifest (DATASET/_forebay; uploaded for s3:// / gs://, written to out= for http(s)://) points
+at the files themselves: every lane reads them with ranged reads, nothing is copied. Files live in
+the dataset's store (one filesystem / bucket / host). Rows of a table may share files or ranges
+(Sintel's clean / final pairs share one flow file, neighbouring pairs share frames).
+"""
+from __future__ import annotations
+
+import argparse
+import os
+from dataclasses import dataclass
+
+from forebay.tools import _manifest as M
+
+
+@dataclass(frozen=True)
+class File:
+    """A file column of index_table: each row's value is a path / URI (relative ones resolve against
+    `root`, default the dataset), or a (path, offset, length) tuple. `offset` skips a header (e.g.
+    12 for a .flo payload); `length` None = to the end of the file."""
+
+    offset: int = 0
+    length: int | None = None
+    root: str | None = None
+
+
+def _resolve(v: str, root: str) -> str:
+    if "://" in v or os.path.isabs(v):
+        return v
+    return root.rstrip("/") + "/" + v
+
+
+def index_table(dataset_uri: str, rows, files: dict, scalars=None, out: str | None = None,
+                endpoint: str | None = None, key: str | None = None) -> str:
+    """Index `rows` (a list of dicts, a dict of lists, or a .csv / .parquet / .jsonl path) whose
+    `files` columns ({column: File()}) are files or byte ranges; `scalars` (default: every other
+    column) become scalar columns (attributes: where / weights / rules / .fields()). `key` names the
+    row-key column (default: the first file column's paths, as `source`)."""
+    from forebay.annotations import _read_table
+
+    if isinstance(rows, str) and rows.endswith(".jsonl"):
+        import json
+
+        rows = [json.loads(line) for line in open(rows) if line.strip()]
+    if isinstance(rows, list):
+        cols = {k: [r.get(k) for r in rows] for k in dict.fromkeys(k for r in rows for k in r)}
+    else:
+        cols = _read_table(rows)
+    n = len(next(iter(cols.values())))
+    for c in files:
+        if c not in cols:
+            raise ValueError(f"files: no column {c!r} (have {sorted(cols)})")
+    # Resolve every file value to (uri, offset, length or None).
+    refs = {}
+    for c, spec in files.items():
+        root = spec.root or dataset_uri
+        out_c = []
+        for v in cols[c]:
+            if v is None:
+                out_c.append(None)
+            elif isinstance(v, (tuple, list)):
+                out_c.append((_resolve(str(v[0]), root), int(v[1]), None if v[2] is None else int(v[2])))
+            else:
+                out_c.append((_resolve(str(v), root), spec.offset, spec.length))
+        refs[c] = out_c
+    uris = sorted({r[0] for c in refs for r in refs[c] if r is not None})
+    M.check_same_store(dataset_uri, uris)
+    need = sorted({r[0] for c in refs for r in refs[c] if r is not None and r[2] is None})
+    size = dict(zip(need, M.sizes(need, endpoint)))
+    obj = {u: i for i, u in enumerate(uris)}
+    blobs = {}
+    for c, rs in refs.items():
+        o, off, ln = [], [], []
+        for r in rs:
+            if r is None:
+                o.append(0), off.append(0), ln.append(0)
+                continue
+            u, a, length = r
+            if length is None:
+                length = size[u] - a
+            if length < 0:
+                raise ValueError(f"{u}: offset {a} past the end ({size[u]} bytes)")
+            o.append(obj[u]), off.append(a), ln.append(length)
+        blobs[c] = (o, off, ln)
+    sc = {}
+    keep = [c for c in cols if c not in files] if scalars is None else list(scalars)
+    first = next(iter(files))
+    sc["source"] = [r[0] if r else None for r in refs[first]] if key is None else [str(x) for x in cols[key]]
+    for c in keep:
+        if c != "source":
+            sc[c] = cols[c]
+    objects = [M.object_name(u) for u in uris]
+    return M.write_manifest(dataset_uri, blobs, sc, objects, "forebay.tools.index_files", out, endpoint)
+
+
+def _paths(files, endpoint=None) -> list[str]:
+    if isinstance(files, (list, tuple)):
+        return [str(f) for f in files]
+    if any(ch in files for ch in "*?["):
+        return [u for u, _ in M.list_files(files, endpoint)]
+    if files.endswith((".txt", ".lst", ".list")):
+        return [line.strip() for line in M.open_ranged(files, endpoint).read().decode().splitlines()
+                if line.strip() and not line.startswith("#")]
+    raise ValueError("files: a glob, a .txt / .lst list of paths, or a Python list")
+
+
+def index_files(dataset_uri: str, files, column: str = "image", label: str | None = None,
+                out: str | None = None, endpoint: str | None = None) -> str:
+    """Index files (glob / path list / list; relative paths resolve against the dataset) as rows
+    with one blob column `column`; label="parent"
+    adds `label` (codes of the sorted parent directory names) and `class` (the names)."""
+    paths = _paths(files, endpoint)
+    if not paths:
+        raise ValueError(f"no files from {files!r}")
+    rows = {column: paths}
+    if label == "parent":
+        parents = [p.rstrip("/").rsplit("/", 2)[-2] for p in paths]
+        names = sorted(set(parents))
+        code = {c: i for i, c in enumerate(names)}
+        rows["label"] = [code[c] for c in parents]
+        rows["class"] = parents
+    elif label is not None:
+        raise ValueError("label: 'parent' or None (use index_table with a CSV for other labels)")
+    return index_table(dataset_uri, rows, files={column: File()}, out=out, endpoint=endpoint)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("dataset")
+    ap.add_argument("files", help="glob, .txt list of paths / URLs, or a .csv / .parquet / .jsonl table with --file-col")
+    ap.add_argument("--column", default="image")
+    ap.add_argument("--label", default=None, choices=[None, "parent"])
+    ap.add_argument("--file-col", action="append", default=[], help="table mode: columns holding paths")
+    ap.add_argument("--out", default=None)
+    ap.add_argument("--endpoint", default=None)
+    a = ap.parse_args(argv)
+    if a.file_col:
+        out = index_table(a.dataset, a.files, {c: File() for c in a.file_col}, out=a.out, endpoint=a.endpoint)
+    else:
+        out = index_files(a.dataset, a.files, a.column, a.label, a.out, a.endpoint)
+    print(f"manifest: {out}")
+
+
+if __name__ == "__main__":
+    main()
