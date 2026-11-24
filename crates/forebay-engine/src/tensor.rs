@@ -79,6 +79,8 @@ pub struct TensorConfig {
     pub plan_window: Option<crate::window_io::WindowSpec>,
     /// Expected uses per epoch of each row (0 = excluded); None: every row once.
     pub weights: Option<Vec<f64>>,
+    /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
+    pub tuning: crate::Tuning,
 }
 
 impl TensorConfig {
@@ -103,6 +105,7 @@ impl TensorConfig {
             io_limit: 32,
             plan_window: None,
             weights: None,
+            tuning: Default::default(),
         }
     }
 }
@@ -229,22 +232,27 @@ fn tensor_window(cfg: &TensorConfig, locs: &Locs) -> Result<Option<Arc<forebay_p
 /// bandwidth (rustfs + 20 ms: 32 MiB 0.5-0.8 GB/s, 64 MiB 0.95, the store's ceiling). Returns (items
 /// in flight, chunks per tensor stream); a non-zero config value wins.
 pub fn inflight(cfg: &TensorConfig) -> (usize, usize) {
-    const LOCAL_STAGED: usize = 8 << 20;
-    const REMOTE_STAGED: usize = 64 << 20;
+    let t = &cfg.tuning;
     let local = !cfg.uri.contains("://") || cfg.uri.starts_with("file://");
+    let chunk = t.chunk.unwrap_or(cfg.chunk);
     let window = match cfg.window {
-        0 if local => 2,
-        0 => 8,
+        0 if local => t.local_window.unwrap_or(2),
+        0 => t.remote_window.unwrap_or(8),
         w => w,
-    };
+    }
+    .max(1);
     let items = match cfg.items_in_flight {
         0 => {
             let per_item: usize = cfg
                 .tensors
                 .iter()
-                .map(|s| s.bytes().clamp(1, window * cfg.chunk))
+                .map(|s| s.bytes().clamp(1, window * chunk))
                 .sum();
-            let budget = if local { LOCAL_STAGED } else { REMOTE_STAGED };
+            let budget = if local {
+                t.local_staged.unwrap_or(8 << 20)
+            } else {
+                t.remote_staged.unwrap_or(64 << 20)
+            };
             (budget / per_item.max(1)).clamp(if local { 2 } else { 4 }, 64)
         }
         n => n,
@@ -425,7 +433,7 @@ impl TensorPlanner {
             Some(sh) => tensor_plan(cfg, sh, self.len()),
             None => self.plan.clone(),
         };
-        let part = IoConfig::default().part_size as u64;
+        let part = cfg.tuning.io(IoConfig::default()).part_size as u64;
         let b = cfg.batch as u64;
         let s0 = start.unwrap_or(cfg.start_step);
         let (mut st, mut tt) = (TensorSampleTable::default(), TensorStepTable::default());
@@ -663,10 +671,7 @@ pub struct TensorLane {
 
 impl TensorLane {
     pub fn new(cfg: TensorConfig) -> Result<Self> {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(4)
-            .enable_all()
-            .build()?;
+        let rt = cfg.tuning.runtime(4)?;
         let ctx = CudaContext::new(cfg.device)?;
         ctx.bind_to_thread()?;
         let (transport, objects, locs, _) = open_tensors(&cfg, &rt)?;
@@ -682,12 +687,12 @@ impl TensorLane {
             crate::window_io::arena_bytes(w, cfg.arena_bytes)
         });
         let arena = forebay_cuda::pinned::local_pinned_arena(&ctx, arena_bytes)?;
-        let io_cfg = IoConfig {
+        let io_cfg = cfg.tuning.io(IoConfig {
             hedge: None,
             initial_limit: cfg.io_limit,
             max_limit: 1024,
             ..Default::default()
-        };
+        });
         let sched = Scheduler::new(transport, arena, io_cfg);
         let stream = ctx.new_stream()?;
         let pools: Vec<BufferPool> = cfg
@@ -718,7 +723,7 @@ impl TensorLane {
         let specs = Arc::new(cfg.tensors.clone());
         let (par, window_chunks) = inflight(&cfg);
         let opts = StreamOpts {
-            chunk: cfg.chunk,
+            chunk: cfg.tuning.chunk.unwrap_or(cfg.chunk),
             window: window_chunks,
             ordered: false,
         };

@@ -265,6 +265,8 @@ pub struct ImageConfig {
     pub buckets: Vec<(u32, u32)>,
     /// Bucket of each row (index into `buckets`).
     pub sample_buckets: Option<Arc<Vec<u32>>>,
+    /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
+    pub tuning: crate::Tuning,
 }
 
 impl ImageConfig {
@@ -302,6 +304,7 @@ impl ImageConfig {
             buckets: Vec::new(),
             sample_buckets: None,
             blob: "image".into(),
+            tuning: Default::default(),
         }
     }
 }
@@ -1858,10 +1861,7 @@ impl ImageLane {
     }
 
     pub fn new(cfg: ImageConfig) -> Result<Self> {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()?;
+        let rt = cfg.tuning.runtime(2)?;
         let (transport, objects, idx, manifest_dir) = open_source(&cfg, &rt)?;
         let xlocs = extra_locs(&cfg, manifest_dir.as_deref())?;
         let idx: Arc<Vec<Item>> = Arc::new(idx);
@@ -1886,14 +1886,14 @@ impl ImageLane {
         let plan = Arc::new(image_plan(&cfg, n_items, cfg.shuffle));
         let planner =
             ImagePlanner::from_parts(cfg.clone(), idx.clone(), objects.clone(), xlocs.clone())?;
-        let io_cfg = IoConfig {
+        let io_cfg = cfg.tuning.io(IoConfig {
             hedge: None,
             initial_limit: cfg.io_limit,
             max_limit: 1024,
             coalesce_gap: cfg.coalesce_gap,
             max_coalesced: MAX_COALESCED,
             ..Default::default()
-        };
+        });
         // Window plans keep a few windows of compressed blocks resident (the current one, the one
         // before it for carried uses, the next one prefetching).
         let arena_bytes = cfg
@@ -2043,12 +2043,12 @@ impl ImageLane {
                 let wsched = Scheduler::new(
                     window_transport.clone(),
                     Arena::heap(crate::window_io::arena_bytes(spec, ARENA)),
-                    IoConfig {
+                    cfg.tuning.io(IoConfig {
                         hedge: None,
                         initial_limit: cfg.io_limit,
                         max_limit: 1024,
                         ..Default::default()
-                    },
+                    }),
                 );
                 let rc = crate::window_io::RangeCache::new(wsched, wp.clone(), reads);
                 sched.set_cache(rc.clone());

@@ -13,6 +13,7 @@ pub mod patch;
 pub mod rows;
 pub mod tensor;
 pub mod trace;
+pub mod tuning;
 pub mod video;
 mod video_cpu;
 mod video_source;
@@ -26,6 +27,7 @@ pub use image::{
     Resize, Source,
 };
 pub use tensor::{TensorBatch, TensorConfig, TensorLane, TensorSpec};
+pub use tuning::Tuning;
 pub use video::{
     AudioOut, Crops, Facts, Short, SourceKind, Spacing, VideoBatch, VideoConfig, VideoLane,
     VideoUnits,

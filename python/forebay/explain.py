@@ -113,9 +113,27 @@ def explain(pipe, print_report: bool = True) -> dict:
     else:
         raise NotImplementedError("explain() covers video, image, audio and tensor pipelines")
     _apply_ceiling(pipe, st, r)
+    _tuning_note(pipe, st, r)
     if print_report:
         print(r.text())
     return r.as_dict()
+
+
+def _tuning_note(pipe, st, r) -> None:
+    """The IO tuning in effect, and a pointer to measuring this machine's when loader-bound."""
+    from forebay.tuning import Tuning
+
+    t = pipe._tuning or Tuning()
+    r.summary.append(f"tuning: {t}" + ("" if t.set() else " (lane defaults)"))
+    wall = max(st["last"] - st["t0"], 1e-9)
+    if sum(st["waits"]) / wall > 0.10 and not t.set():
+        r.findings.append(Finding(
+            "Measure this machine's IO knobs (fb.tune)",
+            "the loop waits for data and the IO knobs are at their defaults; their best values depend on the "
+            "machine (cores, L3, DRAM / PCIe bandwidth, store latency): on the dev box the tensor lane went from "
+            "84% to 98% of PCIe by staging less",
+            "rep = fb.tune(pipe); rep.tuning.save(PATH); then .to_torch(..., tuning=fb.Tuning.load(PATH))",
+            gain=1.0, kind="speed"))
 
 
 def _explain_video(pipe, st) -> Report:

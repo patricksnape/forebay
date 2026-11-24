@@ -21,13 +21,14 @@ from forebay import _forebay
 from forebay._forebay import __version__
 from forebay.annotations import Category, Numeric, Tags, annotate, attributes, list_annotations
 from forebay.bake import Image, bake
+from forebay.tuning import Tuning, tune
 from forebay.gop import Video, choose_gop
 from forebay.geometric import HFlip, RandomScaleCrop, VFlip
 from forebay.kinds import Kind, kinds, set_kinds
 from forebay.spec import (Balance, Distinct, Homogeneous, Intervals, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight,
                           Windows)
 
-__all__ = ["__version__", "trace", "debug", "bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
+__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
            "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
            "Windows", "build_pack",
@@ -350,6 +351,7 @@ class Pipeline:
     _lookahead: int = 4
     _max_batches_out: int = 4
     _io_limit: int = 16
+    _tuning: object = None
     _start_step: int = 0
     _devices: tuple = ()
     _maps: tuple = ()
@@ -589,14 +591,15 @@ class Pipeline:
 
     def to_torch(self, device="cuda", threads: int = 6, lookahead: int = 4, max_batches_out: int = 4,
                  io_limit: int = 16, max_failures: int | None = None,
-                 max_failure_rate: float | None = None) -> Pipeline:
+                 max_failure_rate: float | None = None, tuning=None) -> Pipeline:
         """Where batches go and how hard the loader works. Unreadable / undecodable samples are
         replaced or skipped (batch["failures"], batch["skipped"]); `max_failures` (total) or
         `max_failure_rate` (share of delivered samples, checked once 1,000 are delivered) raise
-        once exceeded."""
+        once exceeded. tuning: fb.Tuning (IO knobs for this machine: fb.tune(pipe) measures them,
+        fb.Tuning.load(path) reads a saved one); None keeps the defaults."""
         import torch
 
-        fail = dict(_max_failures=max_failures, _max_failure_rate=max_failure_rate)
+        fail = dict(_max_failures=max_failures, _max_failure_rate=max_failure_rate, _tuning=tuning)
         if isinstance(device, (list, tuple)):
             devs = tuple(torch.device(x).index or 0 for x in device)
             return replace(self, _devices=devs, _device=devs[0], _threads=threads, _lookahead=lookahead,
@@ -604,6 +607,11 @@ class Pipeline:
         d = torch.device(device)
         return replace(self, _device=d.index or 0, _threads=threads, _lookahead=lookahead,
                        _max_batches_out=max_batches_out, _io_limit=io_limit, **fail)
+
+    def tuned(self, tuning) -> Pipeline:
+        """This pipeline with IO knobs `tuning` (fb.Tuning; see to_torch); for pipelines that do not
+        call to_torch (.python() stages)."""
+        return replace(self, _tuning=tuning)
 
     def fields(self, *names: str) -> Pipeline:
         """Deliver these attributes with every batch (batch[name]: a tensor per sample; category
@@ -1169,6 +1177,8 @@ class Pipeline:
         p = self.plan
         weights, rule, policy, groups = self._spec()
         kw = {}
+        if self._tuning is not None:
+            kw["tuning"] = self._tuning.as_kw()
         if weights is not None:
             kw["weights"] = weights
         if p.window is not None or rule != "none":

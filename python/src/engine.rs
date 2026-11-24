@@ -347,7 +347,7 @@ impl ImageLane {
         kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None,
-        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image"))]
+        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -397,6 +397,7 @@ impl ImageLane {
         buckets: Option<Vec<(u32, u32)>>,
         sample_buckets: Option<Vec<u32>>,
         blob: &str,
+        tuning: Option<Bound<'_, pyo3::types::PyDict>>,
     ) -> PyResult<Self> {
         let mut cfg = image_cfg(
             source,
@@ -439,6 +440,7 @@ impl ImageLane {
             weights,
             groups,
         )?;
+        cfg.tuning = tuning_of(tuning.as_ref())?;
         cfg.gpu_pool_bytes = gpu_pool_mb << 20;
         use forebay_engine::{CenterResize as CR, CropMode as CM};
         cfg.crop = match (crop_mode, crop_resize.as_deref()) {
@@ -609,7 +611,7 @@ impl ImagePlanner {
         kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None,
-        groups=None, blob="image"))]
+        groups=None, blob="image", tuning=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -654,8 +656,9 @@ impl ImagePlanner {
         weights: Option<Vec<f64>>,
         groups: Option<Vec<u32>>,
         blob: &str,
+        tuning: Option<Bound<'_, pyo3::types::PyDict>>,
     ) -> PyResult<Self> {
-        let cfg = image_cfg(
+        let mut cfg = image_cfg(
             source,
             batch,
             size,
@@ -696,7 +699,7 @@ impl ImagePlanner {
             weights,
             groups,
         )?;
-        let mut cfg = cfg;
+        cfg.tuning = tuning_of(tuning.as_ref())?;
         cfg.blob = blob.into();
         let planner = py
             .detach(|| forebay_engine::image::ImagePlanner::new(cfg))
@@ -957,7 +960,7 @@ impl VideoPlanner {
         source="lance", align="random", short="pad", segments=None, table=None, weights=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), window_reuse=0, window_pool_mb=256, window_block_mb=16,
-        rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false))]
+        rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -1009,8 +1012,9 @@ impl VideoPlanner {
         offsets: Option<Vec<f64>>,
         spread: Option<f64>,
         whole: bool,
+        tuning: Option<Bound<'_, pyo3::types::PyDict>>,
     ) -> PyResult<Self> {
-        let cfg = video_cfg(
+        let mut cfg = video_cfg(
             uri,
             batch,
             frames,
@@ -1059,6 +1063,7 @@ impl VideoPlanner {
             spread,
             whole,
         )?;
+        cfg.tuning = tuning_of(tuning.as_ref())?;
         let planner = py
             .detach(|| forebay_engine::video::VideoPlanner::new(cfg))
             .map_err(err)?;
@@ -1141,7 +1146,7 @@ impl VideoLane {
         source="lance", align="random", short="pad", segments=None, table=None, weights=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), window_reuse=0, window_pool_mb=256, window_block_mb=16,
-        rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false))]
+        rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1192,8 +1197,9 @@ impl VideoLane {
         offsets: Option<Vec<f64>>,
         spread: Option<f64>,
         whole: bool,
+        tuning: Option<Bound<'_, pyo3::types::PyDict>>,
     ) -> PyResult<Self> {
-        let cfg = video_cfg(
+        let mut cfg = video_cfg(
             uri,
             batch,
             frames,
@@ -1242,6 +1248,7 @@ impl VideoLane {
             spread,
             whole,
         )?;
+        cfg.tuning = tuning_of(tuning.as_ref())?;
         let lane = py.detach(|| VLane::new(cfg)).map_err(err)?;
         let len = lane.len();
         Ok(VideoLane {
@@ -1450,7 +1457,7 @@ impl TensorPlanner {
     #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", items_in_flight=0,
         chunk_mb=1, window=0, arena_mb=256, device=0, max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, window_reuse=0, window_pool_mb=256, window_block_mb=16, rule="none",
-        rule_policy="carry", weights=None, groups=None))]
+        rule_policy="carry", weights=None, groups=None, tuning=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -1480,8 +1487,9 @@ impl TensorPlanner {
         rule_policy: &str,
         weights: Option<Vec<f64>>,
         groups: Option<Vec<u32>>,
+        tuning: Option<Bound<'_, pyo3::types::PyDict>>,
     ) -> PyResult<Self> {
-        let cfg = tensor_cfg(
+        let mut cfg = tensor_cfg(
             uri,
             batch,
             tensors,
@@ -1508,6 +1516,7 @@ impl TensorPlanner {
             weights,
             groups,
         )?;
+        cfg.tuning = tuning_of(tuning.as_ref())?;
         let planner = py
             .detach(|| forebay_engine::tensor::TensorPlanner::new(cfg))
             .map_err(err)?;
@@ -1566,6 +1575,34 @@ fn kwarg<'py, T: FromPyObjectOwned<'py>>(
     }
 }
 
+/// forebay_engine::Tuning from forebay.Tuning.as_kw() (a dict; missing / None keys: defaults).
+fn tuning_of(d: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<forebay_engine::Tuning> {
+    Ok(forebay_engine::Tuning {
+        io_threads: kwarg(d, "io_threads", None)?,
+        part_size: kwarg(d, "part_size", None)?,
+        chunk: kwarg(d, "chunk", None)?,
+        local_staged: kwarg(d, "local_staged", None)?,
+        remote_staged: kwarg(d, "remote_staged", None)?,
+        local_window: kwarg(d, "local_window", None)?,
+        remote_window: kwarg(d, "remote_window", None)?,
+        inline_first: kwarg(d, "inline_first", None)?,
+        max_inflight_bytes: kwarg(d, "max_inflight_bytes", None)?,
+    })
+}
+
+/// The `tuning` dict of a **kw lane's arguments.
+fn tuning_kw(kw: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<forebay_engine::Tuning> {
+    let d: Option<Bound<'_, pyo3::types::PyDict>> =
+        match kw.map(|k| k.get_item("tuning")).transpose()?.flatten() {
+            Some(v) if !v.is_none() => Some(
+                v.cast_into::<pyo3::types::PyDict>()
+                    .map_err(|e| PyValueError::new_err(e.to_string()))?,
+            ),
+            _ => None,
+        };
+    tuning_of(d.as_ref())
+}
+
 /// PatchLane / PatchPlanner configuration from (uri, batch, size, **kw).
 fn patch_cfg(
     uri: &str,
@@ -1574,6 +1611,7 @@ fn patch_cfg(
     kw: Option<&Bound<'_, pyo3::types::PyDict>>,
 ) -> PyResult<forebay_engine::patch::PatchConfig> {
     let mut c = forebay_engine::patch::PatchConfig::new(uri, batch, [size.0, size.1, size.2]);
+    c.tuning = tuning_kw(kw)?;
     c.samples = kwarg(kw, "samples", 1u32)?;
     c.pos = kwarg(kw, "pos", 1.0)?;
     c.neg = kwarg(kw, "neg", 1.0)?;
@@ -1866,6 +1904,7 @@ impl RowSource {
         kw: Option<&Bound<'_, pyo3::types::PyDict>>,
     ) -> PyResult<Self> {
         let mut c = forebay_engine::rows::RowConfig::new(uri, batch, columns.unwrap_or_default());
+        c.tuning = tuning_kw(kw)?;
         c.seed = kwarg(kw, "seed", 0u64)?;
         c.rank = Rank {
             size: kwarg(kw, "dp_size", 1u64)?.max(1),
@@ -1994,7 +2033,7 @@ impl TensorLane {
     #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", items_in_flight=0,
         chunk_mb=1, window=0, arena_mb=256, device=0, max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, window_reuse=0, window_pool_mb=256, window_block_mb=16, rule="none",
-        rule_policy="carry", weights=None, groups=None))]
+        rule_policy="carry", weights=None, groups=None, tuning=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -2023,8 +2062,9 @@ impl TensorLane {
         rule_policy: &str,
         weights: Option<Vec<f64>>,
         groups: Option<Vec<u32>>,
+        tuning: Option<Bound<'_, pyo3::types::PyDict>>,
     ) -> PyResult<Self> {
-        let cfg = tensor_cfg(
+        let mut cfg = tensor_cfg(
             uri,
             batch,
             tensors,
@@ -2051,6 +2091,7 @@ impl TensorLane {
             weights,
             groups,
         )?;
+        cfg.tuning = tuning_of(tuning.as_ref())?;
         let lane = py.detach(|| TLane::new(cfg)).map_err(err)?;
         let len = lane.len();
         Ok(TensorLane {
@@ -2178,7 +2219,7 @@ impl AudioPlanner {
     #[pyo3(signature = (uri, batch, rate=16000, channels=1, max_seconds=30.0, window=None, bucket_edges=None,
         blob="audio", seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", threads=6, lookahead=4,
         device=0, max_batches_out=4, io_limit=32, endpoint=None, region="us-east-1", window_reuse=0,
-        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, groups=None))]
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, groups=None, tuning=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -2210,8 +2251,9 @@ impl AudioPlanner {
         rule_policy: &str,
         weights: Option<Vec<f64>>,
         groups: Option<Vec<u32>>,
+        tuning: Option<Bound<'_, pyo3::types::PyDict>>,
     ) -> PyResult<Self> {
-        let cfg = audio_cfg(
+        let mut cfg = audio_cfg(
             uri,
             batch,
             rate,
@@ -2240,6 +2282,7 @@ impl AudioPlanner {
             weights,
             groups,
         )?;
+        cfg.tuning = tuning_of(tuning.as_ref())?;
         let planner = py
             .detach(|| forebay_engine::audio::AudioPlanner::new(cfg))
             .map_err(err)?;
@@ -2301,7 +2344,7 @@ impl AudioLane {
     #[pyo3(signature = (uri, batch, rate=16000, channels=1, max_seconds=30.0, window=None, bucket_edges=None,
         blob="audio", seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", threads=6, lookahead=4,
         device=0, max_batches_out=4, io_limit=32, endpoint=None, region="us-east-1", window_reuse=0,
-        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, groups=None))]
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, groups=None, tuning=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -2332,8 +2375,9 @@ impl AudioLane {
         rule_policy: &str,
         weights: Option<Vec<f64>>,
         groups: Option<Vec<u32>>,
+        tuning: Option<Bound<'_, pyo3::types::PyDict>>,
     ) -> PyResult<Self> {
-        let cfg = audio_cfg(
+        let mut cfg = audio_cfg(
             uri,
             batch,
             rate,
@@ -2362,6 +2406,7 @@ impl AudioLane {
             weights,
             groups,
         )?;
+        cfg.tuning = tuning_of(tuning.as_ref())?;
         let lane = py
             .detach(|| forebay_engine::audio::AudioLane::new(cfg))
             .map_err(err)?;

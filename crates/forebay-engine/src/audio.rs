@@ -60,6 +60,8 @@ pub struct AudioConfig {
     pub plan_window: Option<crate::window_io::WindowSpec>,
     /// Expected uses per epoch of each row (0 = excluded); None: every row once.
     pub weights: Option<Vec<f64>>,
+    /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
+    pub tuning: crate::Tuning,
 }
 
 impl AudioConfig {
@@ -86,6 +88,7 @@ impl AudioConfig {
             io_limit: 32,
             plan_window: None,
             weights: None,
+            tuning: Default::default(),
         }
     }
 }
@@ -627,10 +630,7 @@ impl AudioLane {
                 "audio: batch > 0, rate > 0, channels 1 or 2".into(),
             ));
         }
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()?;
+        let rt = cfg.tuning.runtime(2)?;
         let ctx = CudaContext::new(cfg.device)?;
         ctx.bind_to_thread()?;
         let stream = ctx.new_stream()?;
@@ -645,12 +645,12 @@ impl AudioLane {
             buckets,
             ..
         } = model;
-        let io_cfg = IoConfig {
+        let io_cfg = cfg.tuning.io(IoConfig {
             hedge: None,
             initial_limit: cfg.io_limit,
             max_limit: 1024,
             ..Default::default()
-        };
+        });
         const ARENA: usize = 256 << 20;
         let arena = cfg
             .plan_window

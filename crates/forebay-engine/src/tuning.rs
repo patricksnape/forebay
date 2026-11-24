@@ -1,0 +1,50 @@
+//! Runtime IO tuning shared by every lane. The right values depend on the machine (cores, L3 size,
+//! DRAM and PCIe bandwidth, NIC, store latency), so they are settings, never compiled in: `None`
+//! keeps the lane's default; `forebay.tune(pipe)` measures a machine's best on a real pipeline and
+//! `Pipeline.explain()` shows what is in effect.
+
+/// IO knobs (None: the lane's default).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Tuning {
+    /// Worker threads of the lane's IO runtime (page-cache copies and transfers run on them).
+    pub io_threads: Option<usize>,
+    /// Reads larger than this are split into parallel parts.
+    pub part_size: Option<usize>,
+    /// Streaming chunk size (tensor lane).
+    pub chunk: Option<usize>,
+    /// Bytes staged in flight for local files (small: staged chunks stay in L3) and remote stores
+    /// (latency x bandwidth); tensor lane.
+    pub local_staged: Option<usize>,
+    pub remote_staged: Option<usize>,
+    /// Chunks in flight per streamed read, local / remote (tensor lane).
+    pub local_window: Option<usize>,
+    pub remote_window: Option<usize>,
+    /// Poll single-part reads once on the caller's task first (sequential readers).
+    pub inline_first: Option<bool>,
+    /// Cap on bytes requested but not yet received.
+    pub max_inflight_bytes: Option<usize>,
+}
+
+impl Tuning {
+    /// The lane's IO runtime: `io_threads` workers, else `default_threads`.
+    pub fn runtime(&self, default_threads: usize) -> std::io::Result<tokio::runtime::Runtime> {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(self.io_threads.unwrap_or(default_threads).max(1))
+            .enable_all()
+            .build()
+    }
+
+    /// `c` with the scheduler knobs set here applied.
+    pub fn io(&self, mut c: forebay_io::Config) -> forebay_io::Config {
+        if let Some(v) = self.part_size {
+            c.part_size = v.max(forebay_core::GRANULE);
+        }
+        if let Some(v) = self.inline_first {
+            c.inline_first = v;
+        }
+        if let Some(v) = self.max_inflight_bytes {
+            c.max_inflight_bytes = v;
+        }
+        c
+    }
+}

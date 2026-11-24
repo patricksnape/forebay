@@ -98,6 +98,7 @@ def main():
     ap.add_argument("--lookahead", type=int, default=4)
     ap.add_argument("--io-limit", type=int, default=16)
     ap.add_argument("--out", type=int, default=4, help="max_batches_out")
+    ap.add_argument("--tuning", default="", help="fb.Tuning fields: io_threads=4,local_staged_mb=8 (or a JSON path)")
     ap.add_argument("--lane", default="", help="extra tensor-lane kwargs: items_in_flight=8,window=8,arena_mb=512")
     ap.add_argument("--scratch", default=os.path.expanduser("~/.cache/claude-scratch"))
     ap.add_argument("--h2d", type=float, default=13.08)
@@ -115,7 +116,12 @@ def main():
             return args, kw
 
         fb.Pipeline._tensor_args = patched
-    tt = dict(threads=a.threads, lookahead=a.lookahead, io_limit=a.io_limit, max_batches_out=a.out)
+    if a.tuning.endswith(".json"):
+        tun = fb.Tuning.load(a.tuning)
+    else:
+        conv = lambda v: (v == "true") if v in ("true", "false") else (float(v) if "." in v else int(v))  # noqa: E731
+        tun = fb.Tuning(**{k: conv(v) for k, v in (x.split("=") for x in a.tuning.split(",") if x)})
+    tt = dict(threads=a.threads, lookahead=a.lookahead, io_limit=a.io_limit, max_batches_out=a.out, tuning=tun)
     if a.workload == "tensor":
         warm(files_of(os.path.join(a.data, "data")))
         it = (fb.Pipeline(fb.Plan(fb.Dataset(a.data), batch=a.batch, shuffle=a.shuffle))
@@ -134,7 +140,8 @@ def main():
         sizes = lambda b: sum(int(x) for x in b["n"])  # noqa: E731
         it = (fb.Pipeline(fb.Plan(fb.Dataset(a.data), batch=a.batch, shuffle=a.shuffle))
               .python(lambda s: {"n": len(memoryview(s["latent"])) + len(memoryview(s["text"]))},
-                      columns=["latent", "text"], threads=a.threads, collate=lambda xs: {"n": [x["n"] for x in xs]}))
+                      columns=["latent", "text"], threads=a.threads, collate=lambda xs: {"n": [x["n"] for x in xs]})
+              .tuned(tun))
         got, dt, dc = run(it, a.batches, a.warmup, size_of=sizes, sync=False)
     elif a.workload == "patches":
         warm(files_of(os.path.join(a.data, "data")))
@@ -154,7 +161,7 @@ def main():
     print(f"{a.workload}: {a.batches} batches x {a.batch} in {dt:.2f} s = {a.batches * a.batch / dt:.1f} samples/s, "
           f"{gbps:.2f} GB/s delivered = {100 * gbps / roof:.0f}% of {what} ({roof:g}); "
           f"CPU {dc / dt:.2f} cores, {dc / max(got / 1e9, 1e-9):.2f} core-s/GB  [threads {a.threads}, lookahead "
-          f"{a.lookahead}, io_limit {a.io_limit}, out {a.out}, lane {a.lane or '-'}, shuffle {a.shuffle}]")
+          f"{a.lookahead}, io_limit {a.io_limit}, out {a.out}, lane {a.lane or '-'}, {tun}, shuffle {a.shuffle}]")
 
 
 if __name__ == "__main__":

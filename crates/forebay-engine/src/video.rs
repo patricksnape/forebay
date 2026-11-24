@@ -157,6 +157,8 @@ pub struct VideoConfig {
     /// pool and clips are composed from it (several clips of a video per read). With aspect
     /// buckets and no rule, batches are Homogeneous over the buckets.
     pub plan_window: Option<crate::window_io::WindowSpec>,
+    /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
+    pub tuning: crate::Tuning,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,6 +269,7 @@ impl VideoConfig {
             crops: None,
             crop_jitter: (0.0, 0.0),
             plan_window: None,
+            tuning: Default::default(),
         }
     }
 }
@@ -1572,10 +1575,7 @@ impl VideoPlanner {
     }
 
     pub fn new(cfg: VideoConfig) -> Result<Self> {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()?;
+        let rt = cfg.tuning.runtime(2)?;
         let model = open_video(&cfg, &rt, forebay_core::arena::Arena::heap(64 << 20))?;
         Ok(VideoPlanner { cfg, model, rt })
     }
@@ -2018,12 +2018,12 @@ fn open_video(
         .map(|r| (r.duration, r.width, r.height))
         .collect();
     let (objects, rows) = (Arc::new(objects), Arc::new(rows));
-    let io_cfg = IoConfig {
+    let io_cfg = cfg.tuning.io(IoConfig {
         hedge: None,
         initial_limit: cfg.io_limit,
         max_limit: 1024,
         ..Default::default()
-    };
+    });
     let folder_store = (cfg.source == SourceKind::Folder)
         .then(|| store.clone())
         .flatten();
@@ -2148,12 +2148,12 @@ fn open_video(
             let wsched = Scheduler::new(
                 transport.clone(),
                 forebay_core::arena::Arena::heap(crate::window_io::arena_bytes(&spec, 256 << 20)),
-                IoConfig {
+                cfg.tuning.io(IoConfig {
                     hedge: None,
                     initial_limit: cfg.io_limit,
                     max_limit: 1024,
                     ..Default::default()
-                },
+                }),
             );
             let rc = crate::window_io::RangeCache::new(wsched, wp.clone(), reads);
             sched.set_cache(rc.clone());
@@ -2202,10 +2202,7 @@ fn aspect_buckets(sizes: &[(u32, u32)], shapes: &[(u32, u32, u32)]) -> Vec<u32> 
 impl VideoLane {
     pub fn new(cfg: VideoConfig) -> Result<Self> {
         let t_setup = std::time::Instant::now();
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()?;
+        let rt = cfg.tuning.runtime(2)?;
         let ctx = CudaContext::new(cfg.device)?;
         ctx.bind_to_thread()?;
         let arena = forebay_cuda::pinned::local_pinned_arena(&ctx, cfg.arena_bytes)?;

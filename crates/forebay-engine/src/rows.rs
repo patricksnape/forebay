@@ -34,6 +34,8 @@ pub struct RowConfig {
     pub io_limit: usize,
     /// Heap bytes for reads in flight.
     pub arena_bytes: usize,
+    /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
+    pub tuning: crate::Tuning,
 }
 
 impl RowConfig {
@@ -52,6 +54,7 @@ impl RowConfig {
             plan_window: None,
             io_limit: 32,
             arena_bytes: 512 << 20,
+            tuning: Default::default(),
         }
     }
 }
@@ -121,10 +124,7 @@ fn repeats_of(cfg: &RowConfig, n: u64) -> Result<Repeats> {
 
 impl RowSource {
     pub fn new(cfg: RowConfig) -> Result<Self> {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()?;
+        let rt = cfg.tuning.runtime(2)?;
         let (transport, dir) = open_store(
             &cfg.uri,
             cfg.endpoint.as_deref(),
@@ -181,12 +181,12 @@ impl RowSource {
         if n == 0 {
             return Err(Error::Other(format!("no rows in {}", cfg.uri)));
         }
-        let io_cfg = IoConfig {
+        let io_cfg = cfg.tuning.io(IoConfig {
             hedge: None,
             initial_limit: cfg.io_limit,
             max_limit: 1024,
             ..Default::default()
-        };
+        });
         let sched = Scheduler::new(
             transport.clone(),
             Arena::heap(cfg.arena_bytes),
