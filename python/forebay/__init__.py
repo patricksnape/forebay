@@ -277,6 +277,8 @@ class _Image:
     crop: str = "random_resized"
     crop_resize: tuple | None = None
     letterbox: bool = False
+    buckets: tuple | None = None
+    bucket_of: object = None
 
 
 @dataclass(frozen=True)
@@ -354,7 +356,7 @@ class Pipeline:
               scale=(0.08, 1.0), ratio=(3 / 4, 4 / 3), flip: bool = True, dct_scaling: bool = True,
               resize: str = "gpu", clips: dict | None = None, staging_mb: int = 0,
               format: str = "auto", decompress: str = "auto", crop_resize=None,
-              letterbox: bool = False) -> Pipeline:
+              letterbox: bool = False, buckets=None, bucket_of=None) -> Pipeline:
         """crop: "random_resized" (training: RandomResizedCrop(scale, ratio) + flip), "center"
         (evaluation: resize, then a centre crop of `size`; crop_resize = the short side, aspect kept,
         as torchvision Resize(n) + CenterCrop, default size * 8 / 7; or (h, w) to squash first, as
@@ -362,6 +364,12 @@ class Pipeline:
         squashing, aspect kept, with black bars (FFmpeg scale force_original_aspect_ratio=decrease +
         pad, which SPDL's load_image_batch uses: its ImageNet example is crop="center",
         crop_resize=(256, 256), letterbox=True).
+
+        buckets: variable-size batches, [(h, w), ...] output shapes; each image goes to the bucket
+        nearest its aspect ratio (from the dataset's width / height attributes, or `bucket_of`: a
+        bucket index per row, or an attribute name) and every batch is one bucket (a window plan
+        with a strict Homogeneous rule; batch["image"] is [B, 3, h, w] of that bucket). The crop
+        applies per bucket: letterbox=True gives aspect-preserving padded inputs (detection).
 
         resize: "gpu" (decode threads only decode the crop; a kernel resizes on the lane stream) or
         "cpu" (decode threads also resize, flip and lay out; the GPU only receives a copy).
@@ -398,7 +406,9 @@ class Pipeline:
         if clips and clips.get("windows"):
             clips = _clip_windows(clips)
         return replace(self, _image=_Image(hw, tuple(scale), tuple(ratio), flip, dct_scaling, resize, clips,
-                                           staging_mb, format, decompress, crop, crop_resize, bool(letterbox)))
+                                           staging_mb, format, decompress, crop, crop_resize, bool(letterbox),
+                                           None if buckets is None else tuple(tuple(int(v) for v in b) for b in buckets),
+                                           bucket_of))
 
     def video(self, frames: int = 16, stride: int | None = None, fps: float | None = None,
               size=224, align: str = "random", short: str = "pad", sessions: int = 3,
@@ -602,6 +612,18 @@ class Pipeline:
         from forebay.spec import Rule, Term, compile_weights, rule_groups
 
         p = self.plan
+        if self._image is not None and self._image.buckets:
+            # Variable-size batches: every batch one bucket (strict: never mixed shapes).
+            if isinstance(p.rule, Rule) or p.rule != "none":
+                raise ValueError("image buckets set the batch rule (one bucket per batch): drop rule=")
+            groups = self._image_buckets().tolist()
+            if p.where is not None or isinstance(p.weights, Term):
+                attrs = self.attributes()
+                w = compile_weights(attrs, p.where, p.weights if isinstance(p.weights, Term) else None,
+                                    p.epoch_size).tolist()
+            else:
+                w = None if p.weights is None else [float(x) for x in p.weights]
+            return w, "homogeneous", "strict", groups
         uses_attrs = p.where is not None or isinstance(p.weights, Term) or isinstance(p.rule, Rule)
         if not uses_attrs:
             w = None if p.weights is None else [float(x) for x in p.weights]
@@ -1023,6 +1045,30 @@ class Pipeline:
         kw.update(spec)
         return (p.source.uri, p.local_batch), kw
 
+    def _image_buckets(self):
+        """Bucket index of every row (variable-size image batches): bucket_of, else the bucket
+        whose aspect ratio is nearest the image's (log scale), from width / height attributes."""
+        import numpy as np
+
+        im = self._image
+        if "_buckets" in self._state:
+            return self._state["_buckets"]
+        if im.bucket_of is not None and not isinstance(im.bucket_of, str):
+            b = np.asarray(im.bucket_of, np.int64)
+        elif isinstance(im.bucket_of, str):
+            b = np.asarray(self.attributes()[im.bucket_of], np.int64)
+        else:
+            attrs = self.attributes()
+            if "width" not in attrs or "height" not in attrs:
+                raise ValueError("image buckets: the dataset has no width / height attributes; pass bucket_of=")
+            ar = np.log(np.maximum(np.asarray(attrs["width"], float), 1) / np.maximum(np.asarray(attrs["height"], float), 1))
+            target = np.log(np.asarray([w / h for h, w in im.buckets]))
+            b = np.abs(ar[:, None] - target[None, :]).argmin(1)
+        if (b < 0).any() or (b >= len(im.buckets)).any():
+            raise ValueError("image buckets: bucket_of has indices outside buckets")
+        self._state["_buckets"] = b
+        return b
+
     def _spec_kw(self) -> dict:
         """Lane arguments for the plan's sampling spec (weights, window plan, rule)."""
         p = self.plan
@@ -1233,6 +1279,8 @@ class Pipeline:
         if im.crop != "random_resized":
             kw.update(crop_mode=im.crop, crop_resize=None if im.crop_resize is None else list(im.crop_resize),
                       letterbox=im.letterbox)
+        if im.buckets:
+            kw.update(buckets=list(im.buckets), sample_buckets=self._image_buckets().tolist())
         lane = _forebay.ImageLane(*args, **kw)
         lanes.append(lane)
         fields = _resolve_fields(self) if self._fields else None
@@ -1260,6 +1308,8 @@ class Pipeline:
             }
             if fields:
                 batch.update(_field_tensors(fields, rows, dev))
+            if im.buckets:
+                batch["bucket"] = int(self._image_buckets()[int(rows[0])])
             self._state["step"] = step + 1
             self._state["position"] = end_position
             yield step, batch

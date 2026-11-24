@@ -253,6 +253,11 @@ pub struct ImageConfig {
     pub gpu_pool_bytes: usize,
     /// Item mode: training random resized crops, or an evaluation crop.
     pub crop: CropMode,
+    /// Variable-size batches: output (height, width) per bucket; every batch is one bucket (window
+    /// plans with a strict Homogeneous rule over `sample_buckets`). Empty: every batch `size`.
+    pub buckets: Vec<(u32, u32)>,
+    /// Bucket of each row (index into `buckets`).
+    pub sample_buckets: Option<Arc<Vec<u32>>>,
 }
 
 impl ImageConfig {
@@ -287,6 +292,8 @@ impl ImageConfig {
             weights: None,
             gpu_pool_bytes: 0,
             crop: CropMode::RandomResized,
+            buckets: Vec::new(),
+            sample_buckets: None,
         }
     }
 }
@@ -458,6 +465,8 @@ struct Batch {
     pool_roles: Vec<Option<crate::decoded_pool::Role>>,
     /// Decoded images to copy into the pool after the upload: (staging offset, pool offset, bytes).
     pool_copies: Mutex<Vec<(usize, u64, usize)>>,
+    /// Output (height, width) of this batch (its bucket's, else the configured size).
+    out: (u32, u32),
 }
 
 /// An upload in flight: completion event, staging region, nvCOMP status (offset, count) in it.
@@ -989,6 +998,8 @@ fn decode_worker(
             Err(_) => return,
         };
         let b = &job.batch;
+        // This batch's output shape (variable-size batches).
+        let aug = Aug { out: b.out, ..aug };
         let t0 = std::time::Instant::now();
         let _item = crate::trace::span(c"image.item").arg("step", b.step);
         if let Some(j) = &job.jpeg {
@@ -1893,13 +1904,24 @@ impl ImageLane {
         // Staging: a scaled crop decode is <= ~(2 x out + iMCU) per side (~0.7 MB at 224); one
         // reserved zero pixel at offset 0 for failed items.
         let cpu = cfg.resize == Resize::Cpu;
-        let out_bytes = slots * 3 * (cfg.size.0 * cfg.size.1) as usize;
+        let max_px = cfg
+            .buckets
+            .iter()
+            .map(|&(h, w)| (h * w) as usize)
+            .max()
+            .unwrap_or(0)
+            .max((cfg.size.0 * cfg.size.1) as usize);
+        let out_bytes = slots * 3 * max_px;
         let staging_bytes = if cpu {
             3 + out_bytes // zero pixel + finished planar batch
         } else if cfg.staging_bytes > 0 {
             cfg.staging_bytes
         } else {
-            let side = 2 * cfg.size.0.max(cfg.size.1) as usize + 64;
+            let big = cfg
+                .buckets
+                .iter()
+                .fold(cfg.size, |a, &b| (a.0.max(b.0), a.1.max(b.1)));
+            let side = 2 * big.0.max(big.1) as usize + 64;
             // Random crops average about half the bound; a clip's frames share one box, so its
             // crops are large together: size clips for the bound (0.05% of W7 frames overflowed).
             let per = if cfg.clips.is_some() {
@@ -1954,6 +1976,7 @@ impl ImageLane {
         drop(done_tx);
 
         let (batch, lookahead, start) = (cfg.batch, cfg.lookahead.max(1), cfg.start_step);
+        let out_size = cfg.size;
         let start_pos = cfg.start_position.unwrap_or(start * batch as u64);
         let rank = cfg.rank;
         let (sched2, plan2, idx2, objects2) =
@@ -1971,6 +1994,16 @@ impl ImageLane {
             return Err(Error::Other(
                 "letterbox crops need resize=\"gpu\" (black bars are drawn by the kernel)".into(),
             ));
+        }
+        if !cfg.buckets.is_empty() {
+            let ok_len = cfg.sample_buckets.as_ref().is_some_and(|b| {
+                b.len() as u64 == n && b.iter().all(|&x| (x as usize) < cfg.buckets.len())
+            });
+            if planner.model.window.is_none() || clips.is_some() || cpu || !ok_len {
+                return Err(Error::Other(
+                    "image buckets: need a window plan, item mode, resize=\"gpu\" and one bucket per row".into(),
+                ));
+            }
         }
         // GPU decoded pool (window plans, item mode, GPU resize, CPU-decoded images).
         let dpool: Option<CudaSlice<u8>> = if cfg.gpu_pool_bytes > 0 {
@@ -2023,6 +2056,8 @@ impl ImageLane {
                 .as_ref()
                 .map(|_| crate::decoded_pool::Placement::new(cfg.gpu_pool_bytes as u64));
             let (stats_io, done_io, ctx_io) = (stats.clone(), done_io.clone(), ctx.clone());
+            let (sample_buckets_io, buckets_io) = (cfg.sample_buckets.clone(), cfg.buckets.clone());
+            let size = cfg.size;
             rt.spawn(async move {
                 let reads: crate::window_io::UnitReads =
                     Arc::new(move |u| vec![item_read(&idx3, &objects3, u)]);
@@ -2051,6 +2086,13 @@ impl ImageLane {
                     // GPU decoded pool: each use's role, placed in step order (deterministic); a hit
                     // is cut from the pooled image with the use's own crop draws, here.
                     use crate::decoded_pool::Role;
+                    // Variable-size batches: the bucket of the step's first use (the plan's strict
+                    // Homogeneous rule makes them all one bucket).
+                    let bout = match (&sample_buckets_io, b.uses.first()) {
+                        (Some(sb), Some(u)) => buckets_io[sb[u.unit as usize] as usize],
+                        _ => size,
+                    };
+                    let aug = Aug { out: bout, ..aug };
                     let (roles, descs0): (Vec<Option<Role>>, Vec<CropDesc>) = match &mut placement {
                         Some(pl) => {
                             pl.enter(b.epoch, b.window);
@@ -2137,6 +2179,7 @@ impl ImageLane {
                         budget: Mutex::new(None),
                         pool_roles: roles,
                         pool_copies: Mutex::new(Vec::new()),
+                        out: bout,
                     });
                     for (slot, buf) in bufs.into_iter().enumerate() {
                         match bt.pool_roles.get(slot) {
@@ -2294,6 +2337,7 @@ impl ImageLane {
                         budget: Mutex::new(permit),
                         pool_roles: Vec::new(),
                         pool_copies: Mutex::new(Vec::new()),
+                        out: size,
                     });
                     for (slot, buf) in bufs.into_iter().enumerate() {
                         let job = Job {
@@ -2413,6 +2457,7 @@ impl ImageLane {
                         budget: Mutex::new(None),
                         pool_roles: Vec::new(),
                         pool_copies: Mutex::new(Vec::new()),
+                        out: out_size,
                     });
                     for (slot, (it, buf)) in items.iter().zip(bufs).enumerate() {
                         let job = Job {
@@ -2739,7 +2784,7 @@ impl ImageLane {
         };
         drop(wait);
         let _up = crate::trace::span(c"image.upload").arg("step", b.step);
-        let (h, w) = (self.cfg.size.0 as i32, self.cfg.size.1 as i32);
+        let (h, w) = (b.out.0 as i32, b.out.1 as i32);
         let mut out = self.pool.get(&self.stream)?;
         if self.cfg.resize == Resize::Cpu {
             // The decode threads wrote the finished batch: one H2D straight into the output.
