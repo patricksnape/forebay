@@ -193,21 +193,31 @@ class Product(Term):
 
 @dataclass
 class Balance(Term):
+    """Weights n_g^(alpha - 1) by group size (alpha 0: every group equally often). Tags (several
+    groups per sample): multi="rarest" uses the sample's rarest tag; multi="sum" sums over its tags
+    (mmdet3d CBGSDataset: every class gets an equal share of draws spread over the samples that
+    contain it, so a sample counts once per class it holds; samples without tags get 0)."""
     attr: str
     alpha: float = 0.0
+    multi: str = "rarest"
 
     def factors(self, attrs, mask):
         g, tags, _ = _groups(attrs, self.attr)
         if g is not None:
             n = np.bincount(g[mask & (g >= 0)], minlength=max(int(g.max()) + 1, 1)).astype(float)
             ng = np.where(g >= 0, n[np.clip(g, 0, None)], 1.0)
-        else:
-            cnt: dict = {}
-            for x, m in zip(tags, mask):
-                if m:
-                    for t in x.tolist():
-                        cnt[t] = cnt.get(t, 0) + 1
-            ng = np.array([min((cnt.get(t, 1) for t in x.tolist()), default=1) for x in tags], float)
+            return np.power(np.maximum(ng, 1.0), self.alpha - 1.0)
+        cnt: dict = {}
+        for x, m in zip(tags, mask):
+            if m:
+                for t in set(x.tolist()):
+                    cnt[t] = cnt.get(t, 0) + 1
+        if self.multi == "sum":
+            return np.array([sum(float(max(cnt.get(t, 1), 1)) ** (self.alpha - 1.0) for t in set(x.tolist()))
+                             for x in tags], float)
+        if self.multi != "rarest":
+            raise ValueError("Balance.multi: 'rarest' or 'sum'")
+        ng = np.array([min((cnt.get(t, 1) for t in x.tolist()), default=1) for x in tags], float)
         return np.power(np.maximum(ng, 1.0), self.alpha - 1.0)
 
 
