@@ -86,6 +86,7 @@ class BakeReport:
     out: str | None = None
     gop: object = None  # {video column: forebay.gop.GopReport}
     pipeline: object = None  # bake_for: the pipeline reading the bake
+    resumed_from: int = 0  # unique blobs already written by an interrupted bake this one continued
     notes: list = field(default_factory=list)
     verify: dict | None = None  # {column: {"rows", "mode", "ok", ...}}
 
@@ -249,7 +250,8 @@ def _storage_options(uri: str, endpoint: str | None) -> dict:
 
 def bake(src, out: str, order="storage", columns=None, transcode: dict | None = None, rows_per_file: int = 4096,
          dry_run: bool = False, endpoint: str | None = None, manifest_bin: str | None = None, rows=None,
-         tmpdir: str | None = None, verify: int = 0, workers: int | None = None) -> BakeReport:
+         tmpdir: str | None = None, verify: int = 0, workers: int | None = None, resume: bool = True,
+         commit_blobs: int = 4096, _fail_after_commits: int | None = None) -> BakeReport:
     """Bake `src` (a dataset URI or fb.Dataset) into OUT (a directory or s3:// prefix in the same
     endpoint). See the module doc. rows: only these dataset rows (in `order`). tmpdir: scratch for
     video encodes and manifests (default: the system temp directory). workers: the transcode pool
@@ -353,15 +355,30 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
         raise ValueError("bake: OUT is a local directory or s3:// prefix")
     blobs_uri = out.rstrip("/") + "/blobs.lance"
     so = _storage_options(out, endpoint)
+    # Resumable: blobs are appended in commits of `commit_blobs`; after each, OUT/_forebay_bake/
+    # progress.json records how far it got (and the stats the final scalars need). A rerun with the
+    # same inputs continues after the last commit; other inputs start over.
+    import hashlib
+    import json
+
+    fp = hashlib.sha1(json.dumps([src_uri, cols, labels, rows_per_file, len(seq),
+                                  hashlib.sha1(repr(seq).encode()).hexdigest()]).encode()).hexdigest()
+    prog = _Progress(out, endpoint)
+    state = prog.load() if resume else None
+    if not (state and state.get("fingerprint") == fp and state.get("done", 0) > 0):
+        state = None
+        if not remote:
+            shutil.rmtree(blobs_uri, ignore_errors=True)
     if not remote:
-        shutil.rmtree(blobs_uri, ignore_errors=True)
         os.makedirs(out, exist_ok=True)
     uri_of = [_obj_uri(src_uri, o) for o in objs]
     sch = pa.schema([pa.field("id", pa.int64()), pa.field("column", pa.string()),
                      blob_field("data", dedicated_size_threshold=1 << 40)])
-    written = [0]
+    written = [state["written"] if state else 0]
     new_index: dict = {}  # video uid -> its rebuilt media index
-    stats: dict = {}  # transcoded uid -> {width, height (, fps, duration_s)} of the new encode
+    # transcoded uid -> {width, height (, fps, duration_s)} of the new encode
+    stats: dict = {int(k): v for k, v in state["stats"].items()} if state else {}
+    done0 = state["done"] if state else 0
     work = tempfile.mkdtemp(prefix="forebay-bake-", dir=tmpdir)
     nw = workers or max([v.workers for v in transcode.values()] or [1])
     pool = cf.ThreadPoolExecutor(nw) if transcode else None
@@ -392,11 +409,11 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
                 if os.path.exists(p):
                     os.unlink(p)
 
-    def batches():
+    def batches(lo, hi):
         files: dict = {}
         try:
-            for s in range(0, len(seq), 256):
-                part = seq[s:s + 256]
+            for s in range(lo, hi, 256):
+                part = seq[s:min(s + 256, hi)]
                 raw = []
                 for c, o, off, ln, vu in part:
                     if vu is not None:
@@ -419,10 +436,12 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
                         b = new_index.pop(vu, b"")
                     elif j in jobs:
                         res = jobs[j].result()
+                        keep = ("width", "height", "fps", "duration_s")
                         if c in videos:
-                            b, new_index[s + j], stats[s + j] = res
+                            b, new_index[s + j], st = res
                         else:
-                            b, stats[s + j] = res
+                            b, st = res
+                        stats[s + j] = {k: st[k] for k in keep if k in st}
                     else:
                         b = raw[j]
                     written[0] += len(b)
@@ -434,8 +453,19 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
                 f.close()
 
     try:
-        lance.write_dataset(pa.RecordBatchReader.from_batches(sch, batches()), blobs_uri, schema=sch,
-                            mode="overwrite", max_rows_per_file=rows_per_file, storage_options=so or None)
+        s0, commits = done0, 0
+        while s0 < len(seq):
+            s1 = min(len(seq), s0 + max(1, commit_blobs))
+            while s1 < len(seq) and seq[s1][4] is not None:  # a video and its rebuilt index together
+                s1 += 1
+            lance.write_dataset(pa.RecordBatchReader.from_batches(sch, batches(s0, s1)), blobs_uri, schema=sch,
+                                mode="overwrite" if s0 == 0 else "append", max_rows_per_file=rows_per_file,
+                                storage_options=so or None)
+            s0 = s1
+            prog.save({"fingerprint": fp, "done": s0, "written": written[0], "stats": stats})
+            commits += 1
+            if _fail_after_commits is not None and commits >= _fail_after_commits and s0 < len(seq):
+                raise RuntimeError(f"bake stopped after {commits} commits (test hook)")
         exe = manifest_bin or shutil.which("forebay-manifest")
         if exe is None:
             raise RuntimeError("bake needs forebay-manifest (pass manifest_bin= or put it on PATH)")
@@ -477,6 +507,8 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
     out_uri = out if remote else os.path.abspath(out)
     M.write_manifest(out_uri, blobs, scalars, bobjs, "forebay.bake", None, endpoint, out_kinds)
     rep.out_bytes = written[0]
+    prog.clear()
+    rep.resumed_from = done0
     if verify:
         rep.verify = _verify(rows_tbl, uri_of, perm, out_uri, cols, transcode, derived, role, verify, endpoint)
     return rep
@@ -568,6 +600,58 @@ def _verify(rows_tbl, uri_of, perm, out_uri, cols, transcode, derived, role, k, 
             v["ok"] = bool(ok and v["psnr_min"] > 30.0)
         res[c] = v
     return res
+
+
+class _Progress:
+    """OUT/_forebay_bake/progress.json (local or s3://): an interrupted bake's state."""
+
+    def __init__(self, out: str, endpoint: str | None):
+        self.out, self.endpoint = out.rstrip("/"), endpoint
+        self.path = self.out + "/_forebay_bake/progress.json"
+
+    def _fs(self):
+        scheme, store, key = M.split(self.path)
+        if scheme == "file":
+            return None, key
+        return M._pa_fs(scheme, self.endpoint), f"{store}/{key}"
+
+    def load(self):
+        import json
+
+        fs, path = self._fs()
+        try:
+            if fs is None:
+                with open(path) as f:
+                    return json.load(f)
+            with fs.open_input_stream(path) as f:
+                return json.loads(f.read())
+        except (OSError, ValueError):
+            return None
+
+    def save(self, state: dict) -> None:
+        import json
+
+        data = json.dumps(state).encode()
+        fs, path = self._fs()
+        if fs is None:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            tmp = path + ".tmp"
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, path)  # atomic: a crash leaves the previous state
+        else:
+            with fs.open_output_stream(path) as f:
+                f.write(data)
+
+    def clear(self) -> None:
+        fs, path = self._fs()
+        try:
+            if fs is None:
+                shutil.rmtree(os.path.dirname(path), ignore_errors=True)
+            else:
+                fs.delete_dir(os.path.dirname(path))
+        except OSError:
+            pass
 
 
 def _obj_uri(src_uri: str, obj: str) -> str:
