@@ -35,7 +35,11 @@ class RandomScaleCrop:
 
 @dataclass(frozen=True)
 class HFlip:
+    """Horizontal flip with probability p. `pairs`: (i, j) index pairs of point targets swapped
+    when flipped (left / right landmarks keep their meaning: 300W's 68-point mirror map, COCO
+    keypoints' left / right joints)."""
     p: float = 0.5
+    pairs: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -49,13 +53,18 @@ class RandomAffine:
     degrees) (counter-clockwise), translation round(U(-t, t) x size) pixels per axis, scale U(lo,
     hi), shear U(-s, s) degrees along x (a 4-tuple: x and y ranges); applied with probability p.
     Pixels from outside the pre-affine image take `fill` (0-255 per channel; timm RandAugment
-    uses the ImageNet mean (124, 116, 104))."""
+    uses the ImageNet mean (124, 116, 104)).
+
+    dist="normal" (face / pose alignment recipes, e.g. STAR): angle N(0, degrees), translation
+    N(0, t) x size per axis (not rounded), scale N(1, scale) (`scale` a number: the sigma), no
+    shear."""
     degrees: object = 0.0
     translate: tuple | None = None
-    scale: tuple | None = None
+    scale: object = None
     shear: object = None
     p: float = 1.0
     fill: tuple = (0, 0, 0)
+    dist: str = "uniform"
 
 
 def _range(v, name):
@@ -153,13 +162,24 @@ def params(ops, seed: int, positions, H: int, W: int) -> dict:
     ainv = np.tile(np.eye(3), (n, 1, 1))
     fill = (0.0, 0.0, 0.0)
     if aff is not None:
-        dg, sc, sh_ = _range(aff.degrees, "degrees"), aff.scale or (1.0, 1.0), aff.shear
         on = u(5, 0) < aff.p
-        angle = dg[0] + (dg[1] - dg[0]) * u(5, 1)
         tr = aff.translate or (0.0, 0.0)
-        tx = np.round((2 * u(5, 2) - 1) * tr[0] * cw)
-        ty = np.round((2 * u(5, 3) - 1) * tr[1] * ch)
-        scale = sc[0] + (sc[1] - sc[0]) * u(5, 4)
+        if aff.dist == "normal":
+            def z(k):  # Box-Muller of two keyed uniforms
+                return np.sqrt(-2 * np.log(np.maximum(u(5, k), 1e-300))) * np.cos(2 * np.pi * u(5, k + 1))
+
+            angle = float(aff.degrees) * z(10)
+            tx, ty = tr[0] * cw * z(12), tr[1] * ch * z(14)
+            scale = 1.0 + float(aff.scale or 0.0) * z(16)
+            sh_ = None
+        elif aff.dist == "uniform":
+            dg, sc, sh_ = _range(aff.degrees, "degrees"), aff.scale or (1.0, 1.0), aff.shear
+            angle = dg[0] + (dg[1] - dg[0]) * u(5, 1)
+            tx = np.round((2 * u(5, 2) - 1) * tr[0] * cw)
+            ty = np.round((2 * u(5, 3) - 1) * tr[1] * ch)
+            scale = sc[0] + (sc[1] - sc[0]) * u(5, 4)
+        else:
+            raise ValueError("RandomAffine.dist: 'uniform' or 'normal'")
         if sh_ is None:
             shx_r, shy_r = (0.0, 0.0), (0.0, 0.0)
         elif isinstance(sh_, (int, float)):
@@ -219,31 +239,41 @@ def _nchw(x, role):
 
 
 def _spatial(x, role):
+    if x.ndim == 5:  # video [B, T, C, H, W]
+        return x.shape[3], x.shape[4]
     t, _ = _nchw(x, role)
     return t.shape[2], t.shape[3]
 
 
-def apply(batch: dict, ops, targets: dict, seed: int, positions=None) -> dict:
-    """The transformed batch: every target column by its role, one draw per sample."""
+def apply(batch: dict, ops, targets: dict, seed: int, positions=None, size=None) -> dict:
+    """The transformed batch: every target column by its role, one draw per sample. size: the
+    input (H, W) when no image-like target gives it (points / boxes only)."""
     import torch
     import torch.nn.functional as F
 
     pos = np.asarray(batch["position"] if positions is None else positions, np.int64)
     spatial = [c for c, r in targets.items() if r in ("image", "mask", "depth", "vector_field") and c in batch]
-    if not spatial:
+    if not spatial and size is None:
         raise ValueError(f"geometric: no image / mask / depth / vector_field target among {sorted(targets)}")
-    H, W = _spatial(batch[spatial[0]], targets[spatial[0]])
+    H, W = size if size is not None else _spatial(batch[spatial[0]], targets[spatial[0]])
     for c in spatial[1:]:
         if _spatial(batch[c], targets[c]) != (H, W):
             raise ValueError(f"geometric: {c} is {_spatial(batch[c], targets[c])}, {spatial[0]} is {(H, W)}")
     pr = params(ops, seed, pos, H, W)
-    dev = batch[spatial[0]].device
-    grid, inside = _grid(pr, dev, H, W, with_mask=True)
+    dev = batch[spatial[0]].device if spatial else next(batch[c] for c in targets if c in batch).device
+    grid, inside = _grid(pr, dev, H, W, with_mask=True) if spatial else (None, None)
     out = dict(batch)
     for c, role in targets.items():
         if c not in batch or role == "none":
             continue
         x = batch[c]
+        if role in ("image", "mask", "depth", "vector_field") and x.ndim == 5:
+            # Video clips: one draw per clip, every frame through the same grid.
+            B, T = x.shape[:2]
+            g = apply({"position": pos, c: x.reshape(B * T, *x.shape[2:])}, ops, {c: role}, seed,
+                      np.repeat(pos, T))
+            out[c] = g[c].reshape(B, T, *g[c].shape[1:])
+            continue
         if role in ("image", "mask", "depth", "vector_field"):
             t, back = _nchw(x, role)
             mode = "nearest" if role == "mask" else "bilinear"
@@ -280,6 +310,14 @@ def apply(batch: dict, ops, targets: dict, seed: int, positions=None) -> dict:
             p = x.float().clone()
             if role == "points":
                 p[..., 0], p[..., 1] = m(p[..., 0], p[..., 1])
+                pairs = [q for o in ops if isinstance(o, HFlip) for q in o.pairs]
+                flipped = torch.as_tensor(pr["fx"] < 0, device=x.device)
+                if pairs and bool(flipped.any()):
+                    perm = torch.arange(p.shape[-2], device=x.device)
+                    for i, j in pairs:
+                        perm[i], perm[j] = j, i
+                    fl = flipped.view((-1,) + (1,) * (p.ndim - 1))
+                    p = torch.where(fl, p[..., perm, :], p)
             else:  # the box's four corners, then their enclosing box
                 xs = [m(p[..., 0], p[..., 1]), m(p[..., 2], p[..., 1]), m(p[..., 0], p[..., 3]),
                       m(p[..., 2], p[..., 3])]

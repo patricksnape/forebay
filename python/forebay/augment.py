@@ -734,9 +734,10 @@ class Augment:
         if others:
             from forebay.geometric import apply
 
+            from forebay.geometric import _spatial
+
             tg = dict(others)
-            if not any(r in ("image", "mask", "depth", "vector_field") for r in tg.values()):
-                tg[cols[0]] = "image"  # points / boxes only: the image gives the size (result dropped)
-            g = apply(dict(batch), self._geo, tg, self.seed, pos)
+            size = _spatial(batch[cols[0]], "image")  # the augmented column's input size
+            g = apply(dict(batch), self._geo, tg, self.seed, pos, size=size)
             out.update({k: g[k] for k in others})
         return out

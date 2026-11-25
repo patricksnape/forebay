@@ -221,3 +221,32 @@ def test_random_erasing_modes(mode):
         assert all((z == z[:, :1]).all() for z in vals)
     else:
         assert all((z == 0.7).all() for z in vals)
+
+
+def test_flip_pairs_normal_affine_and_video_points():
+    # Two points mirrored across the vertical axis: after a flip with pairs, index 0 is still the
+    # image-left one.
+    ops = [fb.HFlip(1.0, pairs=((0, 1),))]
+    pts = torch.tensor([[[10.5, 20.0], [50.5, 20.0]]] * 3, device="cuda")
+    img = torch.zeros(3, 3, 40, 61, dtype=torch.uint8, device="cuda")
+    out = fb.geometric.apply({"image": img, "pts": pts, "position": np.arange(3)}, ops,
+                             {"image": "image", "pts": "points"}, 0)
+    assert (out["pts"][:, 0, 0] < out["pts"][:, 1, 0]).all()
+    # Normal draws: angle std = degrees, scale std = scale.
+    op = fb.RandomAffine(degrees=18, scale=0.1, translate=(0.05, 0.05), dist="normal")
+    g = fb.geometric.params([op], 1, np.arange(20000), 64, 64)
+    lin = np.linalg.inv(g["affine_inv"])[:, :2, :2]
+    sc = np.sqrt(np.abs(np.linalg.det(lin)))
+    ang = np.degrees(np.arctan2(lin[:, 1, 0], lin[:, 0, 0]))
+    assert abs(sc.mean() - 1) < 0.005 and abs(sc.std() - 0.1) < 0.005
+    assert abs(ang.std() - 18) < 0.5
+    # Video clips [B, T, 3, H, W] with points [B, T, N, 2] through augment: one draw per clip.
+    v = torch.randint(0, 255, (2, 4, 3, 32, 48), dtype=torch.uint8, device="cuda")
+    p = torch.rand(2, 4, 5, 2, device="cuda") * 30
+    st = A.Augment([fb.HFlip(1.0), fb.RandomAffine(degrees=10)], ("video",), 0, None, targets={"pts": "points"})
+    b = st({"video": v, "pts": p, "position": np.arange(2)})
+    assert b["video"].shape == (2, 4, 3, 32, 48) and b["pts"].shape == (2, 4, 5, 2)
+    f = fb.geometric.params([fb.HFlip(1.0), fb.RandomAffine(degrees=10)], 0, np.arange(2), 32, 48)["fwd"]
+    q = torch.einsum("bij,btnj->btni", torch.as_tensor(f[:, :2, :2], device="cuda", dtype=torch.float32), p) \
+        + torch.as_tensor(f[:, :2, 2], device="cuda", dtype=torch.float32)[:, None, None]
+    assert torch.allclose(b["pts"], q, atol=1e-3)
