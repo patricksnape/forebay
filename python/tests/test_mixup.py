@@ -1,0 +1,51 @@
+import numpy as np
+import pytest
+
+torch = pytest.importorskip("torch")
+
+import forebay as fb  # noqa: E402
+from forebay import mixup as M  # noqa: E402
+
+
+def test_mixup_matches_timm_given_the_same_draws():
+    timm_mixup = pytest.importorskip("timm.data.mixup")
+    mx = fb.Mixup(num_classes=10)
+    x = torch.rand(8, 3, 32, 48)
+    y = torch.arange(8) % 10
+    for start in range(0, 400, 8):  # many steps: mixup and cutmix both occur
+        pos = np.arange(start, start + 8)
+        pr = M.params(mx, 3, pos, 32, 48)
+        out, t = M.apply(x, y, mx, 3, pos)
+        lam = float(pr["lam"][0])
+        ref = x.clone()
+        if pr["cutmix"][0]:
+            yl, yh, xl, xh = pr["box"][0]
+            ref[:, :, yl:yh, xl:xh] = x.flip(0)[:, :, yl:yh, xl:xh]
+        elif lam != 1.0:
+            ref = x * lam + x.flip(0) * (1 - lam)
+        assert torch.allclose(out, ref, atol=1e-6)
+        assert torch.allclose(t, timm_mixup.mixup_target(y, 10, lam, 0.1), atol=1e-6)
+        assert torch.allclose(t.sum(1), torch.ones(8))
+
+
+def test_mixup_statistics():
+    mx = fb.Mixup(num_classes=10)
+    cut, lams_mix = [], []
+    for start in range(0, 40000, 8):
+        pr = M.params(mx, 1, np.arange(start, start + 8), 224, 224)
+        cut.append(pr["cutmix"][0])
+        if not pr["cutmix"][0]:
+            lams_mix.append(pr["lam"][0])
+    assert abs(np.mean(cut) - 0.5) < 0.03  # switch_prob
+    lm = np.asarray(lams_mix)  # Beta(0.8, 0.8): mean 0.5, var 1 / (4 (2a + 1)) = 0.0962
+    assert abs(lm.mean() - 0.5) < 0.02 and abs(lm.var() - 0.25 / 2.6) < 0.01
+
+
+def test_mixup_elem_and_pair():
+    for mode in ("elem", "pair"):
+        mx = fb.Mixup(num_classes=5, mode=mode)
+        pr = M.params(mx, 2, np.arange(16), 20, 20)
+        if mode == "pair":
+            assert (pr["lam"] == pr["lam"][::-1]).all()
+        out, t = M.apply(torch.rand(16, 3, 20, 20), torch.arange(16) % 5, mx, 2, np.arange(16))
+        assert torch.allclose(t.sum(1), torch.ones(16), atol=1e-6)

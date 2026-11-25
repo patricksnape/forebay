@@ -26,12 +26,13 @@ from forebay.gop import Video, choose_gop
 from forebay.geometric import HFlip, RandomAffine, RandomScaleCrop, VFlip
 from forebay.augment import ColorJitter, GaussianBlur, Normalize, Occlude, RandomErasing, RandomGamma, RandomGrayscale
 from forebay.randaugment import RandAugment
+from forebay.mixup import Mixup
 from forebay.text import CaptionDropout, Choice, TagDropout, TagShuffle
 from forebay.kinds import Kind, kinds, set_kinds
 from forebay.spec import (Balance, Distinct, Homogeneous, Intervals, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight,
                           Windows)
 
-__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "TagShuffle", "TagDropout", "CaptionDropout", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "Normalize", "RandomErasing", "Occlude", "RandAugment", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
+__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "TagShuffle", "TagDropout", "CaptionDropout", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
            "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
            "Windows", "build_pack",
@@ -857,6 +858,14 @@ class Pipeline:
         cols = tuple(columns) if columns is not None else ("video",) if self._video is not None else ("image",)
         return replace(self, _maps=self._maps + (Augment(ops, cols, self.plan.seed, self.plan.source, targets,
                                                          dtype),))
+
+    def mixup(self, mx) -> Pipeline:
+        """timm Mixup / CutMix (forebay.mixup.Mixup) on batch[mx.column] after .augment: mixed
+        images and batch[mx.out] soft targets [B, num_classes]; draws keyed by the plan seed and
+        the local batch's first position (deterministic, resumable). Runs as a .map stage."""
+        from forebay.mixup import MixupStage
+
+        return replace(self, _maps=self._maps + (MixupStage(mx, self.plan.seed),))
 
     def text(self, column: str, *ops, tokenizer=None, out: str | None = None) -> Pipeline:
         """Deliver string column `column` with every batch (batch[column]: list of str) after the
