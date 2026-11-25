@@ -1,0 +1,95 @@
+"""forebay.augment: the fused Triton kernels against torchvision op by op (reference) with the
+same keyed draws, per op and fused together; determinism; video (one draw per clip)."""
+import numpy as np
+import pytest
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("triton")
+pytest.importorskip("torchvision")
+if not torch.cuda.is_available():
+    pytest.skip("needs CUDA", allow_module_level=True)
+
+import forebay as fb  # noqa: E402
+from forebay import augment as A  # noqa: E402
+
+DEV = "cuda:0"
+
+
+def images(n=12, h=67, w=91, seed=0):
+    g = torch.Generator().manual_seed(seed)
+    x = torch.randint(0, 256, (n, 3, h, w), generator=g, dtype=torch.uint8)
+    x[: n // 3] = x[: n // 3] // 4 * 4  # flat-ish regions: equal channels (hue's maxc == minc branch)
+    x[0, :, :10] = 128
+    return x.to(DEV)
+
+
+CASES = {
+    "brightness": [fb.ColorJitter(brightness=0.6)],
+    "contrast": [fb.ColorJitter(contrast=0.6)],
+    "saturation": [fb.ColorJitter(saturation=0.8)],
+    "hue": [fb.ColorJitter(hue=0.5)],
+    "jitter_random_order": [fb.ColorJitter(0.4, 0.4, 0.4, 0.1, p=0.8)],
+    "jitter_fixed_order": [fb.ColorJitter(0.4, 0.4, 0.4, 0.1, random_order=False)],
+    "grayscale": [fb.RandomGrayscale(0.5)],
+    "gamma": [fb.RandomGamma((0.5, 2.0), p=0.7)],
+    "blur": [fb.GaussianBlur(9, (0.1, 2.0), p=0.6)],
+    "normalize": [fb.Normalize()],
+    "erasing": [fb.RandomErasing(0.9, value=(0.1, 0.2, 0.3))],
+    "geometric": [fb.RandomScaleCrop((48, 64), scale=(-0.2, 0.4)), fb.HFlip(0.5), fb.VFlip(0.3)],
+    "simclr": [fb.RandomScaleCrop((48, 64), scale=(0.0, 0.5)), fb.HFlip(0.5), fb.ColorJitter(0.8, 0.8, 0.8, 0.2, p=0.8),
+               fb.RandomGrayscale(0.2), fb.GaussianBlur(7, (0.1, 2.0), p=0.5), fb.Normalize(), fb.RandomErasing(0.5)],
+    "all_no_blur": [fb.RandomScaleCrop((48, 64)), fb.HFlip(0.5), fb.ColorJitter(0.4, 0.4, 0.4, 0.1),
+                    fb.RandomGrayscale(0.2), fb.RandomGamma(), fb.Normalize(), fb.RandomErasing(0.5)],
+}
+
+
+@pytest.mark.parametrize("name", list(CASES))
+def test_fused_matches_torchvision(name):
+    ops = CASES[name]
+    x = images()
+    pos = np.arange(100, 100 + len(x))
+    ref = A.reference(x, ops, 7, pos)
+    out = A.fused(x, ops, 7, pos)
+    assert out.shape == ref.shape and out.dtype == torch.float32
+    err = (out - ref).abs().max().item()
+    # Float rounding only (measured: 0 .. 1e-6 per op, 1e-5 for the resample, 7e-5 for whole chains).
+    tol = 2e-4 if name in ("simclr", "all_no_blur") else 5e-5 if name == "geometric" else 5e-6
+    assert err < tol, f"{name}: max |fused - torchvision| = {err}"
+
+
+def test_draws_vary_and_are_keyed():
+    ops = [fb.ColorJitter(0.4, 0.4, 0.4, 0.1, p=0.8), fb.RandomGrayscale(0.3), fb.RandomErasing(0.5)]
+    p1 = A.params(ops, 3, np.arange(64), 32, 32)
+    p2 = A.params(ops, 3, np.arange(32, 96), 32, 32)
+    assert np.array_equal(p1["cj_factors"][32:], p2["cj_factors"][:32])  # keyed by position
+    assert np.array_equal(p1["erase"][32:], p2["erase"][:32])
+    assert len({tuple(o) for o in p1["cj_order"]}) > 5  # random orders
+    assert 0 < p1["gray"].mean() < 1 and 0 < (p1["erase"][:, 2] > 0).mean() < 1
+
+
+def test_deterministic_and_dtype():
+    ops = CASES["simclr"]
+    x = images(16, 80, 100, seed=1)
+    pos = np.arange(16)
+    a, b = A.fused(x, ops, 1, pos), A.fused(x, ops, 1, pos)
+    assert torch.equal(a, b)
+    h = A.fused(x, ops, 1, pos, dtype=torch.bfloat16)
+    assert h.dtype == torch.bfloat16 and (h.float() - a).abs().max().item() < 0.05
+
+
+def test_video_one_draw_per_clip():
+    ops = [fb.RandomScaleCrop((40, 56)), fb.HFlip(0.5), fb.ColorJitter(0.5, 0.5, 0.5, 0.2), fb.Normalize()]
+    B, T = 4, 3
+    x = images(B * T, 60, 80, seed=2)
+    pos = np.arange(B) * 11
+    out = A.fused(x, ops, 5, pos, frames=T)
+    ref = A.reference(x, ops, 5, pos, frames=T)
+    assert (out - ref).abs().max().item() < 2e-4  # (normalised: rounding / std)
+    stage = A.Augment(ops, ("video",), 5, None)
+    got = stage({"video": x.reshape(B, T, 3, 60, 80), "position": pos})["video"]
+    assert torch.equal(got.reshape(B * T, *got.shape[2:]), out)
+
+
+def test_order_checked():
+    with pytest.raises(ValueError):
+        A.params([fb.Normalize(), fb.ColorJitter(0.1)], 0, np.arange(2), 8, 8)

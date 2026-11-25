@@ -1,0 +1,583 @@
+"""Photometric augmentation on the GPU, fused with the geometric resample in Triton kernels.
+
+    pipe = (fb.Pipeline(plan).image(size=(256, 256))
+            .augment(fb.RandomScaleCrop((224, 224), scale=(0.0, 0.5)), fb.HFlip(0.5),
+                     fb.ColorJitter(0.4, 0.4, 0.4, 0.1, p=0.8), fb.RandomGrayscale(0.2),
+                     fb.GaussianBlur(23, (0.1, 2.0), p=0.5),
+                     fb.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
+                     fb.RandomErasing(0.25)))
+
+One pass over uint8 [B, 3, H, W] (images) or [B, T, 3, H, W] (video: one draw per clip) writes the
+float output: the geometric resample (forebay.geometric's RandomScaleCrop / HFlip / VFlip, bilinear
+as grid_sample, no uint8 rounding in between), ColorJitter (brightness, contrast, saturation, hue in
+a per-sample random order, as torchvision), RandomGrayscale, RandomGamma, Normalize and
+RandomErasing, all per pixel in registers. Contrast blends with each image's mean grey after the
+ops before it, so a first launch computes per-block partial sums (no atomics: the result is
+bitwise reproducible). GaussianBlur is a neighbourhood op: with it the pass stops before Normalize,
+two separable Triton passes blur (reflect padding, torchvision's kernel), and a last pass
+normalises / erases.
+
+Semantics are torchvision.transforms.v2.functional's on float images (adjust_brightness,
+adjust_contrast, adjust_saturation, adjust_hue, rgb_to_grayscale, adjust_gamma, gaussian_blur,
+normalize, erase; RandomErasing's 10-attempt box draw), with forebay's draws: every random number
+is a pure function of (plan seed, the sample's stream position, op), like forebay.geometric, so
+batches are the same for any rank layout, thread count or resume. `reference()` runs the same
+draws through torchvision op by op (the correctness oracle: allclose to the fused path).
+
+Ops apply in this order (pass them in it): geometric ops, ColorJitter, RandomGrayscale,
+RandomGamma, GaussianBlur, Normalize, RandomErasing. Other spatial targets of the batch (masks,
+depth, flow, points, boxes by forebay.kinds) get the geometric ops through forebay.geometric with
+the same draws; photometric ops touch only the augmented columns.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+from forebay.geometric import HFlip, RandomScaleCrop, VFlip, uniform
+from forebay.geometric import params as geometric_params
+
+_GEOMETRIC = (RandomScaleCrop, HFlip, VFlip)
+
+
+@dataclass(frozen=True)
+class ColorJitter:
+    """torchvision ColorJitter: factors U[max(0, 1 - x), 1 + x] (hue U[-h, h]); 0 skips an op;
+    applied with probability p (RandomApply); random_order: the four ops in a per-sample random
+    order (torchvision), else brightness, contrast, saturation, hue."""
+    brightness: float = 0.0
+    contrast: float = 0.0
+    saturation: float = 0.0
+    hue: float = 0.0
+    p: float = 1.0
+    random_order: bool = True
+
+
+@dataclass(frozen=True)
+class RandomGrayscale:
+    p: float = 0.1
+
+
+@dataclass(frozen=True)
+class RandomGamma:
+    """x ** gamma, gamma ~ U[lo, hi], with probability p."""
+    gamma: tuple = (0.8, 1.25)
+    p: float = 1.0
+
+
+@dataclass(frozen=True)
+class GaussianBlur:
+    """torchvision GaussianBlur (odd kernel_size, sigma ~ U[lo, hi]) with probability p."""
+    kernel_size: int = 23
+    sigma: tuple = (0.1, 2.0)
+    p: float = 0.5
+
+
+@dataclass(frozen=True)
+class Normalize:
+    mean: tuple = (0.485, 0.456, 0.406)
+    std: tuple = (0.229, 0.224, 0.225)
+
+
+@dataclass(frozen=True)
+class RandomErasing:
+    """torchvision RandomErasing (on the normalised image when after Normalize): with probability
+    p a box of area U[scale] x the image and aspect exp(U[log ratio]) (10 attempts) is set to
+    `value` (a number or one per channel)."""
+    p: float = 0.5
+    scale: tuple = (0.02, 0.33)
+    ratio: tuple = (0.3, 3.3)
+    value: object = 0.0
+
+
+_ORDER = (_GEOMETRIC, (ColorJitter,), (RandomGrayscale,), (RandomGamma,), (GaussianBlur,), (Normalize,),
+          (RandomErasing,))
+# Draw op ids (forebay.geometric uses 1-4).
+_OP_CJ, _OP_GRAY, _OP_GAMMA, _OP_BLUR, _OP_ERASE = 16, 17, 18, 19, 20
+#: ColorJitter op codes in the order table (4: not applied).
+_B, _C, _S, _H, _NONE = 0, 1, 2, 3, 4
+
+
+def _check(ops):
+    rank = []
+    for o in ops:
+        r = next((i for i, ts in enumerate(_ORDER) if isinstance(o, ts)), None)
+        if r is None:
+            raise TypeError(f"augment: unknown op {o!r}")
+        rank.append(r)
+    if rank != sorted(rank):
+        raise ValueError("augment: ops apply in the order geometric, ColorJitter, RandomGrayscale, RandomGamma, "
+                         "GaussianBlur, Normalize, RandomErasing; pass them in that order")
+    for ts in _ORDER[1:]:
+        if sum(isinstance(o, ts) for o in ops) > 1:
+            raise ValueError(f"augment: at most one {ts[0].__name__}")
+    for o in ops:
+        if isinstance(o, GaussianBlur) and o.kernel_size % 2 == 0:
+            raise ValueError("GaussianBlur: kernel_size must be odd")
+        if isinstance(o, ColorJitter) and not 0 <= o.hue <= 0.5:
+            raise ValueError("ColorJitter: hue in [0, 0.5]")
+
+
+def _one(ops, t):
+    return next((o for o in ops if isinstance(o, t)), None)
+
+
+def params(ops, seed: int, positions, H: int, W: int) -> dict:
+    """Every draw, per sample (numpy): geometric (forebay.geometric.params, or None), ColorJitter
+    factors [n, 4] and order codes [n, 4], grayscale [n], gamma [n], blur on / sigma [n], erase box
+    [n, 4] (i, j, h, w; h = 0: none), output size (ch, cw)."""
+    _check(ops)
+    pos = np.asarray(positions, np.int64)
+    n = len(pos)
+    u = lambda op, k: uniform(seed, pos, op, k)  # noqa: E731
+    geo = [o for o in ops if isinstance(o, _GEOMETRIC)]
+    g = geometric_params(geo, seed, pos, H, W) if geo else None
+    ch, cw = (g["ch"], g["cw"]) if g is not None else (H, W)
+    out = dict(geometric=g, ch=int(ch), cw=int(cw))
+    cj = _one(ops, ColorJitter)
+    fac = np.ones((n, 4))
+    order = np.full((n, 4), _NONE, np.int32)
+    if cj is not None:
+        on = u(_OP_CJ, 0) < cj.p
+        for k, x in enumerate((cj.brightness, cj.contrast, cj.saturation)):
+            lo, hi = max(0.0, 1 - x), 1 + x
+            fac[:, k] = lo + (hi - lo) * u(_OP_CJ, 1 + k)
+        fac[:, 3] = -cj.hue + 2 * cj.hue * u(_OP_CJ, 4)
+        if cj.random_order:
+            perm = np.argsort(np.stack([u(_OP_CJ, 5 + k) for k in range(4)], 1), axis=1, kind="stable")
+        else:
+            perm = np.tile(np.arange(4), (n, 1))
+        active = np.array([cj.brightness > 0, cj.contrast > 0, cj.saturation > 0, cj.hue > 0])
+        order = np.where(active[perm] & on[:, None], perm, _NONE).astype(np.int32)
+    out.update(cj_factors=fac, cj_order=order)
+    gr = _one(ops, RandomGrayscale)
+    out["gray"] = (u(_OP_GRAY, 0) < gr.p) if gr is not None else np.zeros(n, bool)
+    gm = _one(ops, RandomGamma)
+    out["gamma"] = (np.where(u(_OP_GAMMA, 0) < gm.p, gm.gamma[0] + (gm.gamma[1] - gm.gamma[0]) * u(_OP_GAMMA, 1), 1.0)
+                    if gm is not None else np.ones(n))
+    bl = _one(ops, GaussianBlur)
+    out["blur_on"] = (u(_OP_BLUR, 0) < bl.p) if bl is not None else np.zeros(n, bool)
+    out["sigma"] = (bl.sigma[0] + (bl.sigma[1] - bl.sigma[0]) * u(_OP_BLUR, 1)) if bl is not None else np.ones(n)
+    er = _one(ops, RandomErasing)
+    box = np.zeros((n, 4), np.int64)
+    if er is not None:
+        area = ch * cw
+        lr = (math.log(er.ratio[0]), math.log(er.ratio[1]))
+        done = ~(u(_OP_ERASE, 0) < er.p)  # not applied: nothing to find
+        for t in range(10):
+            ea = area * (er.scale[0] + (er.scale[1] - er.scale[0]) * u(_OP_ERASE, 1 + 4 * t))
+            ar = np.exp(lr[0] + (lr[1] - lr[0]) * u(_OP_ERASE, 2 + 4 * t))
+            h = np.rint(np.sqrt(ea * ar)).astype(np.int64)
+            w = np.rint(np.sqrt(ea / ar)).astype(np.int64)
+            ok = ~done & (h < ch) & (w < cw)
+            i = np.floor(u(_OP_ERASE, 3 + 4 * t) * (ch - h + 1)).astype(np.int64)
+            j = np.floor(u(_OP_ERASE, 4 + 4 * t) * (cw - w + 1)).astype(np.int64)
+            box[ok] = np.stack([i, j, h, w], 1)[ok]
+            done |= ok
+    out["erase"] = box
+    return out
+
+
+def _value3(er) -> list:
+    v = er.value
+    return [float(v)] * 3 if np.isscalar(v) else [float(x) for x in v]
+
+
+# ---------------------------------------------------------------------------------------------
+# Reference: torchvision op by op (the oracle).
+
+def _resample_float(x, g, T, dev):
+    """x uint8 [N, 3, H, W] -> float [N, 3, ch, cw] in [0, 1] (bilinear, as forebay.geometric,
+    without its uint8 rounding)."""
+    import torch
+    import torch.nn.functional as F
+
+    from forebay.geometric import _grid
+
+    xf = x.float() / 255
+    if g is None:
+        return xf
+    grid = _grid(g, dev).repeat_interleave(T, 0)
+    return F.grid_sample(xf, grid, mode="bilinear", align_corners=False)
+
+
+def reference(x, ops, seed: int, positions, frames: int = 1):
+    """The augmented float32 batch by torchvision.transforms.v2.functional, per sample, with the
+    same draws (x uint8 [N, 3, H, W], N = len(positions) x frames)."""
+    import torch
+    import torchvision.transforms.v2.functional as TF
+
+    N, _, H, W = x.shape
+    pr = params(ops, seed, positions, H, W)
+    y = _resample_float(x, pr["geometric"], frames, x.device)
+    nm, er, bl = _one(ops, Normalize), _one(ops, RandomErasing), _one(ops, GaussianBlur)
+    out = torch.empty_like(y)
+    for k in range(N):
+        s = k // frames
+        img = y[k]
+        f = pr["cj_factors"][s]
+        for code in pr["cj_order"][s]:
+            if code == _B:
+                img = TF.adjust_brightness(img, float(f[0]))
+            elif code == _C:
+                img = TF.adjust_contrast(img, float(f[1]))
+            elif code == _S:
+                img = TF.adjust_saturation(img, float(f[2]))
+            elif code == _H:
+                img = TF.adjust_hue(img, float(f[3]))
+        if pr["gray"][s]:
+            img = TF.rgb_to_grayscale(img, num_output_channels=3)
+        if pr["gamma"][s] != 1.0:
+            img = TF.adjust_gamma(img, float(pr["gamma"][s]))
+        if bl is not None and pr["blur_on"][s]:
+            sg = float(pr["sigma"][s])
+            img = TF.gaussian_blur(img, [bl.kernel_size, bl.kernel_size], [sg, sg])
+        if nm is not None:
+            img = TF.normalize(img, list(nm.mean), list(nm.std))
+        if er is not None and pr["erase"][s][2] > 0:
+            i, j, h, w = (int(v) for v in pr["erase"][s])
+            v = torch.tensor(_value3(er), device=img.device, dtype=img.dtype)[:, None, None]
+            img = TF.erase(img, i, j, h, w, v)
+        out[k] = img
+    return out
+
+
+# ---------------------------------------------------------------------------------------------
+# Fused Triton path.
+
+_KERNELS = None
+
+
+def _kernels():
+    global _KERNELS
+    if _KERNELS is not None:
+        return _KERNELS
+    import triton
+    import triton.language as tl
+
+    @triton.jit
+    def _clamp01(v):
+        return tl.minimum(tl.maximum(v, 0.0), 1.0)
+
+    @triton.jit
+    def _hue(r, g, b, hf):
+        # torchvision _rgb_to_hsv / _hsv_to_rgb.
+        maxc = tl.maximum(tl.maximum(r, g), b)
+        minc = tl.minimum(tl.minimum(r, g), b)
+        eqc = maxc == minc
+        cr = maxc - minc
+        s = cr / tl.where(eqc, 1.0, maxc)
+        div = tl.where(eqc, 1.0, cr)
+        rc = (maxc - r) / div
+        gc = (maxc - g) / div
+        bc = (maxc - b) / div
+        neq_r = maxc != r
+        eq_g = maxc == g
+        hg = tl.where(eq_g & neq_r, rc + 2.0 - bc, 0.0)
+        hr = tl.where(neq_r, 0.0, bc - gc)
+        hb = tl.where(neq_r & (maxc != g), gc + 4.0 - rc, 0.0)
+        h = (hr + hg + hb) * (1.0 / 6.0) + 1.0
+        h = h - tl.floor(h)  # fmod(h, 1) of a positive h
+        h = h + hf
+        h = h - tl.floor(h)  # remainder(h, 1)
+        v = maxc
+        h6 = h * 6.0
+        i = tl.floor(h6)
+        f = h6 - i
+        ii = i.to(tl.int32) % 6
+        ii = tl.where(ii < 0, ii + 6, ii)
+        sxf = s * f
+        q = _clamp01((1.0 - sxf) * v)
+        t = _clamp01((sxf + (1.0 - s)) * v)
+        p = _clamp01((1.0 - s) * v)
+        ro = tl.where(ii == 0, v, tl.where(ii == 1, q, tl.where(ii == 2, p, tl.where(ii == 3, p,
+                      tl.where(ii == 4, t, v)))))
+        go = tl.where(ii == 0, t, tl.where(ii == 1, v, tl.where(ii == 2, v, tl.where(ii == 3, q,
+                      tl.where(ii == 4, p, p)))))
+        bo = tl.where(ii == 0, p, tl.where(ii == 1, p, tl.where(ii == 2, t, tl.where(ii == 3, v,
+                      tl.where(ii == 4, v, q)))))
+        return ro, go, bo
+
+    @triton.jit
+    def _tap(base, plane, H, W, xi, yi, m):
+        ok = m & (xi >= 0) & (xi < W) & (yi >= 0) & (yi < H)
+        v = tl.load(base + plane + yi.to(tl.int64) * W + xi, mask=ok, other=0)
+        return v.to(tl.float32) / 255.0
+
+    @triton.jit
+    def _main(x_ptr, out_ptr, part_ptr, mean_ptr, geo_ptr, fac_ptr, ord_ptr, gray_ptr, gam_ptr, box_ptr,
+              norm_ptr, H, W, CH, CW, T, NB,
+              GEOM: tl.constexpr, MODE: tl.constexpr, CJ: tl.constexpr, GRAY: tl.constexpr,
+              GAMMA: tl.constexpr, NORM: tl.constexpr, ERASE: tl.constexpr, BLOCK: tl.constexpr):
+        img = tl.program_id(0).to(tl.int64)
+        blk = tl.program_id(1)
+        s = img // T
+        offs = blk * BLOCK + tl.arange(0, BLOCK)
+        m = offs < CH * CW
+        oy = offs // CW
+        ox = offs % CW
+        base = x_ptr + img * 3 * H * W
+        HW = H * W
+        if GEOM:
+            sw = tl.load(geo_ptr + s * 6 + 0)
+            sh = tl.load(geo_ptr + s * 6 + 1)
+            x0 = tl.load(geo_ptr + s * 6 + 2)
+            y0 = tl.load(geo_ptr + s * 6 + 3)
+            fx = tl.load(geo_ptr + s * 6 + 4)
+            fy = tl.load(geo_ptr + s * 6 + 5)
+            px = x0 + ox.to(tl.float32) + 0.5
+            py = y0 + oy.to(tl.float32) + 0.5
+            px = tl.where(fx < 0, sw - px, px)
+            py = tl.where(fy < 0, sh - py, py)
+            gx = px / sw * 2.0 - 1.0
+            gy = py / sh * 2.0 - 1.0
+            ix = ((gx + 1.0) * W - 1.0) * 0.5
+            iy = ((gy + 1.0) * H - 1.0) * 0.5
+            ix0f = tl.floor(ix)
+            iy0f = tl.floor(iy)
+            ix0 = ix0f.to(tl.int32)
+            iy0 = iy0f.to(tl.int32)
+            ix1 = ix0 + 1
+            iy1 = iy0 + 1
+            wnw = (ix1.to(tl.float32) - ix) * (iy1.to(tl.float32) - iy)
+            wne = (ix - ix0f) * (iy1.to(tl.float32) - iy)
+            wsw = (ix1.to(tl.float32) - ix) * (iy - iy0f)
+            wse = (ix - ix0f) * (iy - iy0f)
+            r = (_tap(base, 0, H, W, ix0, iy0, m) * wnw + _tap(base, 0, H, W, ix1, iy0, m) * wne
+                 + _tap(base, 0, H, W, ix0, iy1, m) * wsw + _tap(base, 0, H, W, ix1, iy1, m) * wse)
+            g = (_tap(base, HW, H, W, ix0, iy0, m) * wnw + _tap(base, HW, H, W, ix1, iy0, m) * wne
+                 + _tap(base, HW, H, W, ix0, iy1, m) * wsw + _tap(base, HW, H, W, ix1, iy1, m) * wse)
+            b = (_tap(base, 2 * HW, H, W, ix0, iy0, m) * wnw + _tap(base, 2 * HW, H, W, ix1, iy0, m) * wne
+                 + _tap(base, 2 * HW, H, W, ix0, iy1, m) * wsw + _tap(base, 2 * HW, H, W, ix1, iy1, m) * wse)
+        else:
+            r = tl.load(base + offs, mask=m, other=0).to(tl.float32) / 255.0
+            g = tl.load(base + HW + offs, mask=m, other=0).to(tl.float32) / 255.0
+            b = tl.load(base + 2 * HW + offs, mask=m, other=0).to(tl.float32) / 255.0
+        if CJ:
+            bf = tl.load(fac_ptr + s * 4 + 0)
+            cf = tl.load(fac_ptr + s * 4 + 1)
+            sf = tl.load(fac_ptr + s * 4 + 2)
+            hf = tl.load(fac_ptr + s * 4 + 3)
+            for k in tl.static_range(4):
+                code = tl.load(ord_ptr + s * 4 + k)
+                if code == 0:
+                    r = _clamp01(r * bf)
+                    g = _clamp01(g * bf)
+                    b = _clamp01(b * bf)
+                if code == 1:
+                    gl = r * 0.2989 + g * 0.587 + b * 0.114
+                    if MODE == 0:
+                        tl.store(part_ptr + img * NB + blk, tl.sum(tl.where(m, gl, 0.0), axis=0))
+                    else:
+                        mu = tl.load(mean_ptr + img)
+                        r = _clamp01(r * cf + mu * (1.0 - cf))
+                        g = _clamp01(g * cf + mu * (1.0 - cf))
+                        b = _clamp01(b * cf + mu * (1.0 - cf))
+                if code == 2:
+                    gl = r * 0.2989 + g * 0.587 + b * 0.114
+                    r = _clamp01(r * sf + gl * (1.0 - sf))
+                    g = _clamp01(g * sf + gl * (1.0 - sf))
+                    b = _clamp01(b * sf + gl * (1.0 - sf))
+                if code == 3:
+                    r, g, b = _hue(r, g, b, hf)
+        if MODE == 1:
+            if GRAY:
+                if tl.load(gray_ptr + s) != 0:
+                    gl = r * 0.2989 + g * 0.587 + b * 0.114
+                    r = gl
+                    g = gl
+                    b = gl
+            if GAMMA:
+                gm = tl.load(gam_ptr + s)
+                if gm != 1.0:
+                    r = tl.exp2(gm * tl.log2(r))
+                    g = tl.exp2(gm * tl.log2(g))
+                    b = tl.exp2(gm * tl.log2(b))
+            if NORM:
+                r = (r - tl.load(norm_ptr + 0)) / tl.load(norm_ptr + 3)
+                g = (g - tl.load(norm_ptr + 1)) / tl.load(norm_ptr + 4)
+                b = (b - tl.load(norm_ptr + 2)) / tl.load(norm_ptr + 5)
+            if ERASE:
+                bi = tl.load(box_ptr + s * 4 + 0)
+                bj = tl.load(box_ptr + s * 4 + 1)
+                bh = tl.load(box_ptr + s * 4 + 2)
+                bw = tl.load(box_ptr + s * 4 + 3)
+                inside = (oy >= bi) & (oy < bi + bh) & (ox >= bj) & (ox < bj + bw)
+                r = tl.where(inside, tl.load(norm_ptr + 6), r)
+                g = tl.where(inside, tl.load(norm_ptr + 7), g)
+                b = tl.where(inside, tl.load(norm_ptr + 8), b)
+            ob = out_ptr + img * 3 * CH * CW
+            tl.store(ob + offs, r, mask=m)
+            tl.store(ob + CH * CW + offs, g, mask=m)
+            tl.store(ob + 2 * CH * CW + offs, b, mask=m)
+
+    @triton.jit
+    def _blur(x_ptr, y_ptr, on_ptr, sig_ptr, H, W, T, AXIS: tl.constexpr, K: tl.constexpr, BLOCK: tl.constexpr):
+        plane = tl.program_id(0).to(tl.int64)  # (image, channel)
+        blk = tl.program_id(1)
+        s = (plane // 3) // T
+        offs = blk * BLOCK + tl.arange(0, BLOCK)
+        m = offs < H * W
+        yy = offs // W
+        xx = offs % W
+        src = x_ptr + plane * H * W
+        if tl.load(on_ptr + s) != 0:
+            sigma = tl.load(sig_ptr + s)
+            acc = tl.zeros((BLOCK,), tl.float32)
+            wsum = 0.0
+            for k in tl.static_range(K):
+                d = (k - (K - 1) // 2) * 1.0
+                wk = tl.exp(-0.5 * (d / sigma) * (d / sigma))
+                wsum += wk
+                if AXIS == 0:
+                    t = xx + (k - (K - 1) // 2)
+                    t = tl.where(t < 0, -t, t)
+                    t = tl.where(t >= W, 2 * W - 2 - t, t)
+                    v = tl.load(src + yy * W + t, mask=m, other=0.0)
+                else:
+                    t = yy + (k - (K - 1) // 2)
+                    t = tl.where(t < 0, -t, t)
+                    t = tl.where(t >= H, 2 * H - 2 - t, t)
+                    v = tl.load(src + t * W + xx, mask=m, other=0.0)
+                acc += wk * v
+            out = acc / wsum
+        else:
+            out = tl.load(src + offs, mask=m, other=0.0)
+        tl.store(y_ptr + plane * H * W + offs, out, mask=m)
+
+    @triton.jit
+    def _post(x_ptr, out_ptr, box_ptr, norm_ptr, CH, CW, T, NORM: tl.constexpr, ERASE: tl.constexpr,
+              BLOCK: tl.constexpr):
+        img = tl.program_id(0).to(tl.int64)
+        blk = tl.program_id(1)
+        s = img // T
+        offs = blk * BLOCK + tl.arange(0, BLOCK)
+        m = offs < CH * CW
+        oy = offs // CW
+        ox = offs % CW
+        ib = x_ptr + img * 3 * CH * CW
+        r = tl.load(ib + offs, mask=m, other=0.0)
+        g = tl.load(ib + CH * CW + offs, mask=m, other=0.0)
+        b = tl.load(ib + 2 * CH * CW + offs, mask=m, other=0.0)
+        if NORM:
+            r = (r - tl.load(norm_ptr + 0)) / tl.load(norm_ptr + 3)
+            g = (g - tl.load(norm_ptr + 1)) / tl.load(norm_ptr + 4)
+            b = (b - tl.load(norm_ptr + 2)) / tl.load(norm_ptr + 5)
+        if ERASE:
+            bi = tl.load(box_ptr + s * 4 + 0)
+            bj = tl.load(box_ptr + s * 4 + 1)
+            bh = tl.load(box_ptr + s * 4 + 2)
+            bw = tl.load(box_ptr + s * 4 + 3)
+            inside = (oy >= bi) & (oy < bi + bh) & (ox >= bj) & (ox < bj + bw)
+            r = tl.where(inside, tl.load(norm_ptr + 6), r)
+            g = tl.where(inside, tl.load(norm_ptr + 7), g)
+            b = tl.where(inside, tl.load(norm_ptr + 8), b)
+        ob = out_ptr + img * 3 * CH * CW
+        tl.store(ob + offs, r, mask=m)
+        tl.store(ob + CH * CW + offs, g, mask=m)
+        tl.store(ob + 2 * CH * CW + offs, b, mask=m)
+
+    _KERNELS = dict(main=_main, blur=_blur, post=_post)
+    return _KERNELS
+
+
+BLOCK = 1024
+
+
+def fused(x, ops, seed: int, positions, frames: int = 1, dtype=None, pr: dict | None = None):
+    """The augmented batch by the fused Triton kernels (x uint8 [N, 3, H, W] contiguous on a CUDA
+    device, N = len(positions) x frames); float32, or `dtype` (torch.bfloat16 / float16)."""
+    import torch
+    import triton
+
+    k = _kernels()
+    N, C, H, W = x.shape
+    if C != 3 or x.dtype != torch.uint8:
+        raise ValueError(f"augment: uint8 [N, 3, H, W] images, got {x.dtype} {tuple(x.shape)}")
+    x = x.contiguous()
+    pr = pr or params(ops, seed, positions, H, W)
+    dev = x.device
+    ch, cw = pr["ch"], pr["cw"]
+    n = len(positions)
+    D = lambda a, t: torch.as_tensor(np.ascontiguousarray(a), device=dev, dtype=t)  # noqa: E731
+    g = pr["geometric"]
+    geo = D(np.stack([g["sw"], g["sh"], g["x0"], g["y0"], g["fx"], g["fy"]], 1) if g is not None
+            else np.zeros((n, 6)), torch.float32)
+    fac, order = D(pr["cj_factors"], torch.float32), D(pr["cj_order"], torch.int32)
+    gray, gam = D(pr["gray"], torch.int32), D(pr["gamma"], torch.float32)
+    box = D(pr["erase"], torch.int32)
+    nm, er, bl = _one(ops, Normalize), _one(ops, RandomErasing), _one(ops, GaussianBlur)
+    norm = D(list(nm.mean if nm else (0, 0, 0)) + list(nm.std if nm else (1, 1, 1))
+             + (_value3(er) if er else [0.0] * 3), torch.float32)
+    nb = triton.cdiv(ch * cw, BLOCK)
+    flags = dict(GEOM=g is not None, CJ=_one(ops, ColorJitter) is not None, GRAY=bool(pr["gray"].any()),
+                 GAMMA=bool((pr["gamma"] != 1.0).any()), BLOCK=BLOCK)
+    blur = bl is not None and bool(pr["blur_on"].any())
+    mean = torch.zeros(N, device=dev, dtype=torch.float32)
+    if flags["CJ"] and (pr["cj_order"] == _C).any():
+        part = torch.zeros((N, nb), device=dev, dtype=torch.float32)
+        k["main"][(N, nb)](x, x, part, mean, geo, fac, order, gray, gam, box, norm, H, W, ch, cw, frames, nb,
+                           MODE=0, NORM=False, ERASE=False, **flags)
+        mean = part.sum(1) / (ch * cw)  # fixed-order reduction: reproducible
+    final = dtype or torch.float32
+    out = torch.empty((N, 3, ch, cw), device=dev, dtype=torch.float32 if blur else final)
+    k["main"][(N, nb)](x, out, mean, mean, geo, fac, order, gray, gam, box, norm, H, W, ch, cw, frames, nb,
+                       MODE=1, NORM=nm is not None and not blur, ERASE=er is not None and not blur, **flags)
+    if not blur:
+        return out
+    on, sig = D(pr["blur_on"], torch.int32), D(pr["sigma"], torch.float32)
+    tmp = torch.empty_like(out)
+    grid = (N * 3, nb)
+    k["blur"][grid](out, tmp, on, sig, ch, cw, frames, AXIS=0, K=bl.kernel_size, BLOCK=BLOCK)
+    k["blur"][grid](tmp, out, on, sig, ch, cw, frames, AXIS=1, K=bl.kernel_size, BLOCK=BLOCK)
+    res = torch.empty((N, 3, ch, cw), device=dev, dtype=final)
+    k["post"][(N, nb)](out, res, box, norm, ch, cw, frames, NORM=nm is not None, ERASE=er is not None, BLOCK=BLOCK)
+    return res
+
+
+class Augment:
+    """A pipeline map stage (Pipeline.augment): `columns` (uint8 [B, 3, H, W] images or
+    [B, T, 3, H, W] video) through the fused kernels; the batch's other spatial targets through
+    forebay.geometric with the same geometric draws."""
+
+    def __init__(self, ops, columns, seed, source, targets=None, dtype=None):
+        _check(ops)
+        self.ops, self.columns, self.seed, self.source, self.dtype = tuple(ops), tuple(columns), seed, source, dtype
+        self.targets = targets
+        self._geo = tuple(o for o in self.ops if isinstance(o, _GEOMETRIC))
+
+    def _others(self, batch):
+        from forebay.geometric import Geometric
+
+        if self.targets is None and self.source is None:
+            return {}
+        t = Geometric(self._geo, self.targets, self.seed, self.source)._targets(batch)
+        keep = ("image", "mask", "depth", "vector_field", "points", "boxes")
+        return {c: r for c, r in t.items() if c not in self.columns and r in keep and c in batch}
+
+    def __call__(self, batch):
+        pos = np.asarray(batch["position"], np.int64)
+        out = dict(batch)
+        cols = [c for c in self.columns if c in batch]
+        if not cols:
+            raise ValueError(f"augment: none of {self.columns} in the batch ({sorted(batch)})")
+        for c in cols:
+            x = batch[c]
+            if x.ndim == 5:  # video [B, T, 3, H, W]: one draw per clip
+                B, T = x.shape[:2]
+                y = fused(x.reshape(B * T, *x.shape[2:]), self.ops, self.seed, pos, T, self.dtype)
+                out[c] = y.reshape(B, T, *y.shape[1:])
+            else:
+                out[c] = fused(x, self.ops, self.seed, pos, 1, self.dtype)
+        others = self._others(batch) if self._geo else {}
+        if others:
+            from forebay.geometric import apply
+
+            tg = dict(others)
+            if not any(r in ("image", "mask", "depth", "vector_field") for r in tg.values()):
+                tg[cols[0]] = "image"  # points / boxes only: the image gives the size (result dropped)
+            g = apply(dict(batch), self._geo, tg, self.seed, pos)
+            out.update({k: g[k] for k in others})
+        return out

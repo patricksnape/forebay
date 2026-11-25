@@ -24,11 +24,12 @@ from forebay.bake import Image, bake, bake_for, plan_bake
 from forebay.tuning import Tuning, tune
 from forebay.gop import Video, choose_gop
 from forebay.geometric import HFlip, RandomScaleCrop, VFlip
+from forebay.augment import ColorJitter, GaussianBlur, Normalize, RandomErasing, RandomGamma, RandomGrayscale
 from forebay.kinds import Kind, kinds, set_kinds
 from forebay.spec import (Balance, Distinct, Homogeneous, Intervals, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight,
                           Windows)
 
-__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
+__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "Normalize", "RandomErasing", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
            "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
            "Windows", "build_pack",
@@ -755,6 +756,21 @@ class Pipeline:
         from forebay.geometric import Geometric
 
         return replace(self, _maps=self._maps + (Geometric(ops, targets, self.plan.seed, self.plan.source),))
+
+    def augment(self, *ops, columns=None, targets: dict | None = None, dtype=None) -> Pipeline:
+        """Fused GPU augmentation (forebay.augment): geometric ops (RandomScaleCrop, HFlip,
+        VFlip), ColorJitter, RandomGrayscale, RandomGamma, GaussianBlur, Normalize, RandomErasing in
+        that order, in Triton kernels over the uint8 `columns` (default "image", or "video": one
+        draw per clip), writing float32 (or `dtype`, e.g. torch.bfloat16). Draws are keyed by the
+        plan seed and the sample's stream position (deterministic, resumable); torchvision
+        semantics (forebay.augment.reference is the per-op oracle). The batch's other spatial
+        targets (`targets` {column: role}, default the dataset's kinds) get the geometric ops with
+        the same draws. Runs as a .map stage (overlapped with training)."""
+        from forebay.augment import Augment
+
+        cols = tuple(columns) if columns is not None else ("video",) if self._video is not None else ("image",)
+        return replace(self, _maps=self._maps + (Augment(ops, cols, self.plan.seed, self.plan.source, targets,
+                                                         dtype),))
 
     def map(self, fn, overlap: bool = True) -> Pipeline:
         """Apply `fn(batch) -> batch` to every batch: GPU transforms such as augmentation or
