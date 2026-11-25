@@ -384,6 +384,9 @@ class Pipeline:
     _max_batches_out: int = 4
     _io_limit: int = 16
     _tuning: object = None
+    #: Multi-lane pipelines on window plans: every lane cuts window blocks by these per-row bytes
+    #: (the rows' total over all the lanes' columns), so all plan the same windows.
+    _window_lens: tuple | None = None
     _start_step: int = 0
     _devices: tuple = ()
     _maps: tuple = ()
@@ -1012,6 +1015,19 @@ class Pipeline:
             return
         yield from self._timed(self._mapped(self._iter_image(lanes)), lanes, n_of)
 
+    def _multi_window_lens(self, specs) -> tuple:
+        """Each row's bytes over every lane's columns (image columns + tensors), from the manifest."""
+        import numpy as np
+
+        from forebay.tools.union import _read_manifest
+
+        rows, _, _ = _read_manifest(self.plan.source.uri, getattr(self.plan.source, "endpoint", None))
+        cols = [m.column for m in specs] + [t[0] for t in self._tensors]
+        total = np.zeros(rows.num_rows, np.int64)
+        for c in cols:
+            total += np.asarray(rows.column(f"{c}.len"), np.int64)
+        return tuple(int(x) for x in total)
+
     def _iter_multi(self, lanes):
         """Several lanes over one plan (image columns + tensors), advanced in lockstep: every lane
         plans the same rows per step (checked), their batches merge (shared keys once; failures
@@ -1019,15 +1035,17 @@ class Pipeline:
         import torch
 
         p = self.plan
-        if p.window is not None or p.rule != "none" or (self._image is not None and self._image.buckets):
-            raise ValueError("several lanes in one pipeline need a classic plan (no window / rule / buckets) "
-                             "yet: each lane would size window blocks by its own bytes")
+        if any(m.buckets for m in ([self._image] if self._image is not None else []) + list(self._more_images)):
+            raise ValueError("several lanes in one pipeline cannot use image buckets (each lane would batch "
+                             "its own shapes)")
         specs = ([self._image] if self._image is not None else []) + list(self._more_images)
+        wl = self._multi_window_lens(specs) if (p.window is not None or p.rule != "none") else None
         subs = [(m.column, replace(self, _image=m, _more_images=(), _tensors=(), _fields=(), _maps=(),
-                                   _state={"_checked": True})) for m in specs]
+                                   _window_lens=wl, _state={"_checked": True})) for m in specs]
         gens = [sub._iter_image(lanes) for _, sub in subs]
         if self._tensors:
-            tsub = replace(self, _image=None, _more_images=(), _fields=(), _maps=(), _state={"_checked": True})
+            tsub = replace(self, _image=None, _more_images=(), _fields=(), _maps=(), _window_lens=wl,
+                           _state={"_checked": True})
             gens.append(tsub._iter_tensors(lanes))
             subs.append(("tensors", tsub))
         fields = _resolve_fields(self) if self._fields else None
@@ -1262,6 +1280,8 @@ class Pipeline:
         kw = {}
         if self._tuning is not None:
             kw["tuning"] = self._tuning.as_kw()
+        if self._window_lens is not None and (p.window is not None or rule != "none"):
+            kw["window_lens"] = list(self._window_lens)
         if weights is not None:
             kw["weights"] = weights
         if p.window is not None or rule != "none":

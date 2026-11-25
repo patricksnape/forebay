@@ -25,6 +25,9 @@ pub struct WindowSpec {
     pub rule: RuleSpec,
     /// Group of each unit for the rule (an attribute's codes); None: the lane's default.
     pub groups: Option<Arc<Vec<u32>>>,
+    /// Bytes of each unit to cut blocks by, instead of the lane's own: lanes of one multi-lane
+    /// pipeline pass the rows' total over every lane's columns, so they all plan the same windows.
+    pub unit_bytes: Option<Arc<Vec<u64>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +56,17 @@ pub fn build_plan(
     repeats: Repeats,
     default_groups: impl FnOnce() -> Arc<Vec<u32>>,
 ) -> Result<WindowPlan> {
+    let lens: &[u64] = match &spec.unit_bytes {
+        Some(u) if u.len() != lens.len() => {
+            return Err(Error::Other(format!(
+                "window unit_bytes: {} values for {} units",
+                u.len(),
+                lens.len()
+            )));
+        }
+        Some(u) => u,
+        None => lens,
+    };
     let n = lens.len() as u64;
     if n == 0 {
         return Err(Error::Other("window plan over no units".into()));
