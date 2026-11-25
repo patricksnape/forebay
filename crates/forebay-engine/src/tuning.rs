@@ -25,6 +25,10 @@ pub struct Tuning {
     pub max_inflight_bytes: Option<usize>,
     /// Image lane: pinned staging regions (batches between IO and upload at once; default 6).
     pub staging_buffers: Option<usize>,
+    /// Video lane (hybrid): nice value of the CPU decode workers relative to the NVDEC sessions
+    /// (default 5): sessions need a little CPU (parsing, feeding) to keep the decoder busy, and
+    /// lose it to a full set of CPU decoders otherwise. 0 = same priority.
+    pub cpu_decode_nice: Option<i32>,
 }
 
 impl Tuning {

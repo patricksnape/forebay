@@ -1588,6 +1588,7 @@ fn tuning_of(d: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<forebay_eng
         inline_first: kwarg(d, "inline_first", None)?,
         max_inflight_bytes: kwarg(d, "max_inflight_bytes", None)?,
         staging_buffers: kwarg(d, "staging_buffers", None)?,
+        cpu_decode_nice: kwarg(d, "cpu_decode_nice", None)?,
     })
 }
 

@@ -181,6 +181,9 @@ struct Inner {
     /// Mapped output surfaces whose conversion is in flight: unmapped once their event completes
     /// (no stream synchronisation per frame; at most OUTPUT_SURFACES - 1 stay mapped).
     mapped: VecDeque<(sys::CUdeviceptr, cudarc::driver::CudaEvent)>,
+    /// Spent events, re-recorded instead of created: two fresh events per output frame cost a
+    /// create + destroy each, and cuEventDestroy contends with the context lock.
+    events: Vec<cudarc::driver::CudaEvent>,
     error: Option<String>,
     stats: DecoderStats,
 }
@@ -245,6 +248,7 @@ impl Decoder {
             out: VecDeque::new(),
             pool: Vec::new(),
             mapped: VecDeque::new(),
+            events: Vec::new(),
             error: None,
             stats: DecoderStats::default(),
         });
@@ -325,6 +329,11 @@ impl Decoder {
 
     /// Return a frame's buffer to the pool for reuse.
     pub fn recycle(&mut self, frame: Frame) {
+        // The frame's ready event is spent once its consumer has ordered after it (recycle comes
+        // after the copy out of the frame was queued on this decoder's stream).
+        if self.inner.events.len() < 64 {
+            self.inner.events.push(frame.ready);
+        }
         if frame.width == self.inner.out_w && frame.height == self.inner.out_h {
             self.inner.pool.push(frame.data);
         }
@@ -570,6 +579,17 @@ impl Inner {
 
     /// Unmap the oldest mapped surfaces (after their conversion finished) until at most `keep` stay
     /// mapped.
+    /// An event recorded on the stream now (a spent one when available).
+    fn record(&mut self) -> Result<cudarc::driver::CudaEvent, String> {
+        match self.events.pop() {
+            Some(ev) => {
+                ev.record(&self.stream).map_err(|e| e.to_string())?;
+                Ok(ev)
+            }
+            None => self.stream.record_event(None).map_err(|e| e.to_string()),
+        }
+    }
+
     fn unmap_until(&mut self, keep: usize) -> Result<(), String> {
         while self.mapped.len() > keep {
             let (src, ev) = self.mapped.pop_front().unwrap();
@@ -577,6 +597,7 @@ impl Inner {
             // SAFETY: `src` was mapped from this decoder and the work reading it has completed.
             let r = unsafe { (self.api.unmap_video_frame)(self.decoder, src) };
             sync?;
+            self.events.push(ev);
             if r != sys::CUresult::CUDA_SUCCESS {
                 return Err(format!("cuvidUnmapVideoFrame failed: {}", r.0));
             }
@@ -748,7 +769,7 @@ impl Inner {
         };
         // The mapped surface must not be unmapped until the conversion has read it: unmap once this
         // event completes (when another surface is needed, or at end of stream).
-        let done = self.stream.record_event(None).map_err(|e| e.to_string());
+        let done = self.record();
         match done {
             Ok(ev) => self.mapped.push_back((src, ev)),
             Err(e) => {
@@ -762,7 +783,7 @@ impl Inner {
         copy_result?;
         unmapped?;
         self.stats.frames_output += 1;
-        let ready = self.stream.record_event(None).map_err(|e| e.to_string())?;
+        let ready = self.record()?;
         self.out.push_back(Frame {
             data: dst,
             format,

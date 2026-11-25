@@ -189,7 +189,10 @@ impl CpuWorker {
             self.ring.push((p, d, None));
             return Ok(self.ring.len() - 1);
         }
-        if let Some(ev) = self.ring[i].2.take() {
+        // The slot's event is created once and re-recorded per use: a fresh event per frame cost a
+        // create + destroy each (cuEventDestroy waits on the context lock NVDEC holds: 7.5 s of a
+        // 10 s hybrid run on 112p clips).
+        if let Some(ev) = &self.ring[i].2 {
             ev.synchronize().map_err(|e| e.to_string())?;
         }
         if self.ring[i].0.len() < bytes || self.ring[i].1.len() < bytes {
@@ -310,7 +313,10 @@ impl CpuWorker {
             // frame (3 x oh x ow) inside the batch buffer.
             unsafe { b.launch(cfg) }.map_err(|e| e.to_string())?;
         }
-        *ev = Some(self.stream.record_event(None).map_err(|e| e.to_string())?);
+        match ev {
+            Some(e) => e.record(&self.stream).map_err(|e| e.to_string())?,
+            None => *ev = Some(self.stream.record_event(None).map_err(|e| e.to_string())?),
+        }
         *done += t.dst.len();
         Ok(())
     }
@@ -420,7 +426,10 @@ impl CpuWorker {
             // a 3 x oh x ow output frame inside the batch buffer.
             unsafe { b.launch(cfg) }.map_err(|e| e.to_string())?;
         }
-        *ev = Some(self.stream.record_event(None).map_err(|e| e.to_string())?);
+        match ev {
+            Some(e) => e.record(&self.stream).map_err(|e| e.to_string())?,
+            None => *ev = Some(self.stream.record_event(None).map_err(|e| e.to_string())?),
+        }
         *done += t.dst.len();
         Ok(())
     }

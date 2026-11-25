@@ -1108,7 +1108,8 @@ class Pipeline:
             weights=None if p.weights is None or isinstance(p.weights, Term) else [float(w) for w in p.weights],
             buckets=None if vd.buckets is None else list(vd.buckets),
             sample_buckets=None if vd.sample_buckets is None else list(vd.sample_buckets),
-            cpu_decoders=vd.cpu_threads,
+            cpu_decoders=(vd.cpu_threads if vd.decode == "nvdec" or self._tuning is None
+                          or self._tuning.cpu_decoders is None else self._tuning.cpu_decoders),
             crops=(self._unit_boxes() if vd.crop == "units" else
                    None if vd.crop is None else [tuple(map(float, b)) for b in vd.crop]),
             crops_per_unit=vd.crop == "units", crop_jitter=vd.crop_jitter)

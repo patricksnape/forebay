@@ -669,12 +669,15 @@ fn non_reference(codec: VideoCodec, au: &[u8], nls: u8, hevc_tid: Option<u8>) ->
     }
 }
 
-/// Decode work between the IO stage and the decoders, at most `cap` items. NVDEC sessions take the
-/// oldest item (its batch is needed soonest). With NVDEC sessions present, CPU workers take the
-/// oldest item whose batch is far enough ahead that a CPU decode (measured) finishes before the
-/// consumer reaches it (earliest feasible deadline): a slow CPU item never holds up the in-order
-/// batch the consumer waits for. A CPU faster than NVDEC (small clips) therefore works at the
-/// front, a slower one (large / 4:4:4 frames) further back. CPU-only lanes take the oldest.
+/// Decode work between the IO stage and the decoders, at most `cap` items. Hybrid lanes measure
+/// each decoder kind's time per item (EWMA): the faster kind takes the oldest item (its batch is
+/// needed soonest); the slower kind takes the oldest item whose batch is far enough ahead that its
+/// decode finishes before the consumer reaches it (earliest feasible deadline), so a slow item
+/// never holds up the in-order batch the consumer waits for. Large frames: NVDEC is faster and works
+/// at the front, CPU further back; tiny clips (112p: CPU 2.4 ms vs NVDEC 5.4 ms per clip) the
+/// reverse - with NVDEC always at the front, hybrid was slower than CPU alone. Until both times are
+/// measured NVDEC takes the oldest and CPU tests slack optimistically. Single-kind lanes take the
+/// oldest.
 struct JobQueue {
     q: Mutex<(VecDeque<Fetched>, bool)>,
     cv: Condvar,
@@ -685,6 +688,16 @@ struct JobQueue {
     batch_ns: AtomicU64,
     /// EWMA of one CPU item's decode time, ns (0 = not yet known).
     cpu_ns: AtomicU64,
+    /// EWMA of one NVDEC item's decode time (per session), ns (0 = not yet known).
+    nvdec_ns: AtomicU64,
+    /// Items taken by NVDEC sessions under the slack rule (CPU the faster kind).
+    nvdec_deferred: AtomicU64,
+    /// When each kind last recorded a time (ns since `t0`): an estimate older than STALE_NS counts
+    /// as unknown, so a kind priced out by one slow sample (a decoder being created) gets an item to
+    /// measure again instead of idling for the rest of the run.
+    t0: std::time::Instant,
+    cpu_seen: AtomicU64,
+    nvdec_seen: AtomicU64,
     /// Sum of the queue depth seen at each pop, and pops (mean depth = depth_sum / pops).
     depth_sum: AtomicU64,
     pops: AtomicU64,
@@ -701,6 +714,11 @@ impl JobQueue {
             next: AtomicU64::new(0),
             batch_ns: AtomicU64::new(0),
             cpu_ns: AtomicU64::new(0),
+            nvdec_ns: AtomicU64::new(0),
+            nvdec_deferred: AtomicU64::new(0),
+            t0: std::time::Instant::now(),
+            cpu_seen: AtomicU64::new(0),
+            nvdec_seen: AtomicU64::new(0),
             depth_sum: AtomicU64::new(0),
             pops: AtomicU64::new(0),
             cpu_taken: AtomicU64::new(0),
@@ -744,8 +762,71 @@ impl JobQueue {
         }
     }
 
-    /// For a CPU worker next to NVDEC sessions: the oldest item whose batch has enough slack.
+    fn now_ns(&self) -> u64 {
+        self.t0.elapsed().as_nanos() as u64
+    }
+
+    /// A kind's per-item estimate, or 0 (unknown) when it is older than STALE_NS.
+    fn fresh(&self, ewma: &AtomicU64, seen: &AtomicU64) -> u64 {
+        const STALE_NS: u64 = 100_000_000;
+        if self.now_ns().saturating_sub(seen.load(Relaxed)) > STALE_NS {
+            0
+        } else {
+            ewma.load(Relaxed)
+        }
+    }
+
+    /// Record a kind's item time.
+    fn note_kind(&self, nvdec: bool, ns: u64) {
+        let (e, s) = if nvdec {
+            (&self.nvdec_ns, &self.nvdec_seen)
+        } else {
+            (&self.cpu_ns, &self.cpu_seen)
+        };
+        Self::note(e, ns);
+        s.store(self.now_ns(), Relaxed);
+    }
+
+    /// Whether CPU workers are measurably faster per item than NVDEC sessions.
+    fn cpu_faster(&self) -> bool {
+        let (c, n) = (
+            self.fresh(&self.cpu_ns, &self.cpu_seen),
+            self.fresh(&self.nvdec_ns, &self.nvdec_seen),
+        );
+        c > 0 && n > 0 && c < n
+    }
+
+    /// For a CPU worker next to NVDEC sessions.
     fn pop_for_cpu(&self) -> Option<Fetched> {
+        if self.cpu_faster() {
+            return self.pop_oldest();
+        }
+        let r = self.pop_slack(false);
+        if r.is_some() {
+            self.cpu_taken.fetch_add(1, Relaxed);
+        }
+        r
+    }
+
+    /// For an NVDEC session next to CPU workers.
+    fn pop_for_nvdec(&self) -> Option<Fetched> {
+        if !self.cpu_faster() {
+            return self.pop_oldest();
+        }
+        let r = self.pop_slack(true);
+        if r.is_some() {
+            self.nvdec_deferred.fetch_add(1, Relaxed);
+        }
+        r
+    }
+
+    /// The oldest item whose batch has enough slack for a decode by this kind (its fresh estimate).
+    fn pop_slack(&self, nvdec: bool) -> Option<Fetched> {
+        let (own, seen) = if nvdec {
+            (&self.nvdec_ns, &self.nvdec_seen)
+        } else {
+            (&self.cpu_ns, &self.cpu_seen)
+        };
         let mut g = self.q.lock().unwrap();
         loop {
             // Steps only grow along the queue, so the first feasible step is the earliest one.
@@ -754,7 +835,7 @@ impl JobQueue {
             while i < g.0.len() {
                 let step = g.0[i].batch.step;
                 if last != Some(step) {
-                    if self.cpu_may_take(step) {
+                    if self.may_take(step, self.fresh(own, seen)) {
                         break;
                     }
                     last = Some(step);
@@ -762,7 +843,6 @@ impl JobQueue {
                 i += 1;
             }
             if i < g.0.len() {
-                self.cpu_taken.fetch_add(1, Relaxed);
                 let f = g.0.remove(i);
                 self.cv.notify_all();
                 return f;
@@ -775,15 +855,15 @@ impl JobQueue {
         }
     }
 
-    /// Whether a CPU decode of an item of `step` would finish (with a 1.5x margin) before the
-    /// consumer needs that batch. Optimistic until both times are measured.
-    fn cpu_may_take(&self, step: u64) -> bool {
-        let (cpu, batch) = (self.cpu_ns.load(Relaxed), self.batch_ns.load(Relaxed));
-        if cpu == 0 || batch == 0 {
+    /// Whether a decode of `own` ns of an item of `step` would finish (with a 1.5x margin) before
+    /// the consumer needs that batch. Optimistic until both times are measured.
+    fn may_take(&self, step: u64, own: u64) -> bool {
+        let batch = self.batch_ns.load(Relaxed);
+        if own == 0 || batch == 0 {
             return true;
         }
         let lead = step.saturating_sub(self.next.load(Relaxed)) as f64;
-        lead * batch as f64 > 1.5 * cpu as f64
+        lead * batch as f64 > 1.5 * own as f64
     }
 
     fn note(ewma: &AtomicU64, ns: u64) {
@@ -1106,6 +1186,7 @@ fn verify(
 fn session_thread(
     ctx: Arc<CudaContext>,
     jobs: Arc<JobQueue>,
+    hybrid: bool,
     done: SyncSender<Arc<Batch>>,
     slot_bytes: usize,
     audio: Option<(u32, u32, usize)>,
@@ -1124,13 +1205,22 @@ fn session_thread(
         stats,
     };
     loop {
-        let Some(mut f) = jobs.pop_oldest() else {
+        let job = if hybrid {
+            jobs.pop_for_nvdec()
+        } else {
+            jobs.pop_oldest()
+        };
+        let Some(mut f) = job else {
             return;
         };
+        let t0 = std::time::Instant::now();
         let ok = f.item.is_some() && {
             let _s = crate::trace::span(c"video.nvdec.clip").arg("step", f.batch.step);
             s.run(&mut f)
         };
+        if ok && hybrid {
+            jobs.note_kind(true, t0.elapsed().as_nanos() as u64);
+        }
         if !complete(f, ok, audio, &s.stats, &done) {
             return;
         }
@@ -1185,12 +1275,22 @@ fn cpu_thread(
     ctx: Arc<CudaContext>,
     jobs: Arc<JobQueue>,
     hybrid: bool,
+    nice: i32,
     done: SyncSender<Arc<Batch>>,
     audio: Option<(u32, u32, usize)>,
     stats: Arc<LaneStats>,
 ) {
     if ctx.bind_to_thread().is_err() {
         return;
+    }
+    if hybrid && nice != 0 {
+        // Lower this thread only (Linux: setpriority on a thread id applies to that thread).
+        // SAFETY: plain syscalls on the calling thread.
+        unsafe {
+            let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
+            let cur = libc::getpriority(libc::PRIO_PROCESS, tid);
+            libc::setpriority(libc::PRIO_PROCESS, tid, (cur + nice).clamp(-20, 19));
+        }
     }
     let Ok(mut w) = crate::video_cpu::CpuWorker::new(ctx) else {
         return;
@@ -1207,7 +1307,7 @@ fn cpu_thread(
         let t0 = std::time::Instant::now();
         let ok = f.item.is_some() && cpu_run(&mut w, &mut f, &stats);
         if ok {
-            JobQueue::note(&jobs.cpu_ns, t0.elapsed().as_nanos() as u64);
+            jobs.note_kind(false, t0.elapsed().as_nanos() as u64);
         }
         if !complete(f, ok, audio, &stats, &done) {
             return;
@@ -2303,6 +2403,7 @@ impl VideoLane {
                     }
                 }
             };
+        let nice = cfg.tuning.cpu_decode_nice.unwrap_or(5);
         for _ in 0..cfg.cpu_decoders {
             let (c, j, d, st) = (ctx.clone(), jobs.clone(), done_tx.clone(), stats.clone());
             let aout = cfg.audio.zip(audio_shape).map(|(a, (c, n))| (a.rate, c, n));
@@ -2311,7 +2412,7 @@ impl VideoLane {
                 .spawn(guard(
                     panicked.clone(),
                     "CPU decode",
-                    Box::new(move || cpu_thread(c, j, hybrid, d, aout, st)),
+                    Box::new(move || cpu_thread(c, j, hybrid, nice, d, aout, st)),
                 ))?;
         }
         for _ in 0..cfg.sessions {
@@ -2322,7 +2423,7 @@ impl VideoLane {
                 .spawn(guard(
                     panicked.clone(),
                     "NVDEC",
-                    Box::new(move || session_thread(c, j, d, slot_bytes, aout, st)),
+                    Box::new(move || session_thread(c, j, hybrid, d, slot_bytes, aout, st)),
                 ))?;
         }
         drop(done_tx);
@@ -2858,6 +2959,7 @@ impl VideoLane {
             ("cpu_items", self.jobs.cpu_taken.load(Relaxed)),
             ("queue_depth_sum", self.jobs.depth_sum.load(Relaxed)),
             ("queue_pops", self.jobs.pops.load(Relaxed)),
+            ("nvdec_deferred", self.jobs.nvdec_deferred.load(Relaxed)),
             ("batch_interval_ns", self.jobs.batch_ns.load(Relaxed)),
             ("skipped", s.skipped.load(Relaxed)),
             ("decode_failed", s.decode_failed.load(Relaxed)),
