@@ -122,6 +122,73 @@ pub enum CropMode {
     /// The whole image fitted inside the output size, aspect kept, black bars (FFmpeg scale with
     /// force_original_aspect_ratio=decrease + pad, as SPDL's load_image_batch does); no flip.
     Letterbox,
+    /// Detection (detectron2 ResizeShortestEdge + ImageList padding): the short side resized to a
+    /// length drawn per image from `choices`, the long side capped at `max_size`, placed top-left
+    /// on a batch canvas of the largest such size in the batch rounded up to `divisibility`, zeros
+    /// elsewhere; flipped with the lane's `flip` (the image stays top-left). Window plans only.
+    ShortEdge(ShortEdge),
+}
+
+/// ResizeShortestEdge settings (sample_style "choice").
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShortEdge {
+    pub choices: [u32; 16],
+    pub n: usize,
+    pub max_size: u32,
+    pub divisibility: u32,
+}
+
+impl ShortEdge {
+    pub fn new(choices: &[u32], max_size: u32, divisibility: u32) -> Self {
+        let mut c = [0u32; 16];
+        let n = choices.len().clamp(1, 16);
+        c[..n].copy_from_slice(&choices[..n]);
+        ShortEdge {
+            choices: c,
+            n,
+            max_size,
+            divisibility: divisibility.max(1),
+        }
+    }
+
+    /// The short side for a draw u in [0, 1).
+    fn short(&self, u: f64) -> u32 {
+        self.choices[((u * self.n as f64) as usize).min(self.n - 1)]
+    }
+
+    /// detectron2 ResizeShortestEdge.get_output_shape: (new width, new height).
+    pub fn output(&self, w: u32, h: u32, short: u32) -> (u32, u32) {
+        let (wf, hf, size) = (w as f64, h as f64, short as f64);
+        let scale = size / wf.min(hf);
+        let (mut nh, mut nw) = if hf < wf {
+            (size, scale * wf)
+        } else {
+            (scale * hf, size)
+        };
+        let mx = nh.max(nw);
+        if mx > self.max_size as f64 {
+            let s = self.max_size as f64 / mx;
+            nh *= s;
+            nw *= s;
+        }
+        ((nw + 0.5) as u32, (nh + 0.5) as u32)
+    }
+
+    /// An item's resized (width, height): its first draw (the lane's Rng for its position).
+    pub fn item_size(&self, seed: u64, position: u64, w: u32, h: u32) -> (u32, u32) {
+        self.output(w, h, self.short(Rng::new(seed, position).f()))
+    }
+
+    /// The batch canvas (height, width) for the items' resized sizes.
+    pub fn canvas(&self, sizes: impl Iterator<Item = (u32, u32)>) -> (u32, u32) {
+        let (mut w, mut h) = (1u32, 1u32);
+        for (iw, ih) in sizes {
+            w = w.max(iw);
+            h = h.max(ih);
+        }
+        let d = self.divisibility;
+        (h.div_ceil(d) * d, w.div_ceil(d) * d)
+    }
 }
 
 /// The resize before a centre crop.
@@ -190,11 +257,29 @@ fn item_crop(aug: &Aug, w: u32, h: u32, rng: &mut Rng) -> (forebay_image::Rect, 
             (centred(ow * wf / rw as f64, oh * hf / rh as f64), 0)
         }
         CropMode::Center(CenterResize::Letterbox(rh, rw)) => (letterbox(rh as f64, rw as f64), 2),
+        CropMode::ShortEdge(se) => {
+            // Output pixels map back by the per-axis factor of the rounded new size; past the image
+            // (the canvas padding) is black (flag 2). Flipped: the box ends at the image's right
+            // edge, so the mirrored image stays top-left.
+            let (nw, nh) = se.output(w, h, se.short(rng.f()));
+            let (bw, bh) = (ow * wf / nw as f64, oh * hf / nh as f64);
+            let flip = aug.flip && rng.f() < 0.5;
+            let r = forebay_image::Rect {
+                x: if flip { wf - bw } else { 0.0 },
+                y: 0.0,
+                w: bw,
+                h: bh,
+            };
+            (r, 2 | flip as i32)
+        }
         CropMode::Center(CenterResize::Cover) => {
             // kohya's grid: the resized size rounded to whole pixels (int(x + 0.5)), a whole-pixel
             // centre trim ((resized - out) // 2), mapped back to source pixels.
             let s = if wf / hf > ow / oh { oh / hf } else { ow / wf };
-            let (rw, rh) = ((wf * s + 0.5).floor().max(ow), (hf * s + 0.5).floor().max(oh));
+            let (rw, rh) = (
+                (wf * s + 0.5).floor().max(ow),
+                (hf * s + 0.5).floor().max(oh),
+            );
             let (kx, ky) = (wf / rw, hf / rh);
             let r = forebay_image::Rect {
                 x: ((rw - ow) / 2.0).floor() * kx,
@@ -286,6 +371,9 @@ pub struct ImageConfig {
     /// tables model the GPU decoded pool's hits (the lane places uses by the sizes it reads from
     /// the images' headers; with the true sizes the model is exact).
     pub pool_sizes: Option<Arc<Vec<(u32, u32)>>>,
+    /// Each row's (width, height) (manifest attributes): ShortEdge batch canvases are computed from
+    /// them before reading.
+    pub item_sizes: Option<Arc<Vec<(u32, u32)>>>,
     /// Item mode: training random resized crops, or an evaluation crop.
     pub crop: CropMode,
     /// Blob column of the manifest holding the images (default "image").
@@ -333,6 +421,7 @@ impl ImageConfig {
             weights: None,
             gpu_pool_bytes: 0,
             pool_sizes: None,
+            item_sizes: None,
             crop: CropMode::RandomResized,
             buckets: Vec::new(),
             sample_buckets: None,
@@ -2311,6 +2400,7 @@ impl ImageLane {
                 .map(|_| crate::decoded_pool::Placement::new(cfg.gpu_pool_bytes as u64));
             let (stats_io, done_io, ctx_io) = (stats.clone(), done_io.clone(), ctx.clone());
             let (sample_buckets_io, buckets_io) = (cfg.sample_buckets.clone(), cfg.buckets.clone());
+            let item_sizes_io = cfg.item_sizes.clone();
             let size = cfg.size;
             rt.spawn(async move {
                 let reads: crate::window_io::UnitReads =
@@ -2342,8 +2432,19 @@ impl ImageLane {
                     use crate::decoded_pool::Role;
                     // Variable-size batches: the bucket of the step's first use (the plan's strict
                     // Homogeneous rule makes them all one bucket).
-                    let bout = match (&sample_buckets_io, b.uses.first()) {
-                        (Some(sb), Some(u)) => buckets_io[sb[u.unit as usize] as usize],
+                    let bout = match (
+                        &aug.crop,
+                        &item_sizes_io,
+                        &sample_buckets_io,
+                        b.uses.first(),
+                    ) {
+                        (CropMode::ShortEdge(se), Some(sz), _, _) => {
+                            se.canvas(b.uses.iter().enumerate().map(|(i, x)| {
+                                let (w, h) = sz[x.unit as usize];
+                                se.item_size(aug.seed, pos0 + i as u64, w, h)
+                            }))
+                        }
+                        (_, _, Some(sb), Some(u)) => buckets_io[sb[u.unit as usize] as usize],
                         _ => size,
                     };
                     let aug = Aug { out: bout, ..aug };

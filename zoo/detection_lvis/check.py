@@ -11,7 +11,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _harness import Report, tv  # noqa: E402
+from _harness import Report, expected_tv, frequencies, tv  # noqa: E402
 
 import forebay as fb  # noqa: E402
 from forebay.spec import RepeatFactor  # noqa: E402
@@ -72,7 +72,63 @@ for i, (_, b) in enumerate(it):
         break
 it.close()
 r.check("lane rows == plan_view rows", got == rows[: 4 * B].reshape(4, B).tolist())
-r.gap("ResizeShortestEdge(short side from (640..800), max_size 1333) + pad to the batch's max size "
-      "(size_divisibility 32): forebay outputs one fixed size per lane (letterbox / fit pad only)")
+# detectron2's train input: ResizeShortestEdge((640..800 step 32), max_size 1333, "choice") + flip, the
+# batch padded to its largest image rounded up to 32 (ImageList.from_tensors(size_divisibility=32)).
+SHORT = tuple(range(640, 801, 32))
+
+
+def d2_shape(h, w, short, max_size=1333):  # detectron2 ResizeShortestEdge.get_output_shape
+    scale = short / min(h, w)
+    nh, nw = (short, scale * w) if h < w else (scale * h, short)
+    if max(nh, nw) > max_size:
+        k = max_size / max(nh, nw)
+        nh, nw = nh * k, nw * k
+    return int(nh + 0.5), int(nw + 0.5)
+
+
+tp = forebay_loader.train_pipeline(uri, B)
+sizes, canv_ok, pad_ok, flips, pix = [], True, True, [], []
+attrs = tp.attributes()
+from PIL import Image  # noqa: E402
+
+import pyarrow.ipc as ipc  # noqa: E402
+from forebay.tools._manifest import read_rows  # noqa: E402
+
+mrows = read_rows(os.path.join(uri, "_forebay"), None)
+objs = ipc.open_file(os.path.join(uri, "_forebay", "objects.arrow")).read_all()
+opaths = objs.column(objs.column_names[0]).to_pylist()
+src_obj = mrows.column("image.object").to_numpy()
+it = iter(tp.to_torch("cuda:0"))
+for k, (_, b) in enumerate(it):
+    x, sz = b["image"], b["image_size"].numpy()
+    canv_ok &= x.shape[2] == -(-sz[:, 0].max() // 32) * 32 and x.shape[3] == -(-sz[:, 1].max() // 32) * 32
+    for i, row in enumerate(np.asarray(b["row"])):
+        h, w = int(sz[i, 0]), int(sz[i, 1])
+        pad_ok &= bool((x[i, :, h:] == 0).all()) and bool((x[i, :, :, w:] == 0).all())
+        sizes.append((h, w, int(attrs["height"][row]), int(attrs["width"][row])))
+        if k < 3:
+            path = opaths[int(src_obj[row])]
+            path = path if os.path.isabs(path) else ("/" + path if not os.path.exists(os.path.join(uri, path)) else os.path.join(uri, path))
+            im = Image.open(path).convert("RGB").resize((w, h), Image.BILINEAR)  # detectron2 ResizeTransform
+            ref = np.asarray(im).astype(np.float32)
+            got = x[i, :, :h, :w].permute(1, 2, 0).cpu().numpy().astype(np.float32)
+            d0, d1 = np.abs(got - ref).mean(), np.abs(got - ref[:, ::-1]).mean()
+            flips.append(d1 < d0)
+            pix.append(min(d0, d1))
+    if k == 40:
+        break
+it.close()
+ok_shape = all((h, w) in {d2_shape(H, W, s) for s in SHORT} for h, w, H, W in sizes)
+r.check("each image's size is detectron2's for one of the short sides (max_size 1333)", ok_shape, images=len(sizes))
+short_drawn = [min(h, w) if max(h, w) < 1333 else None for h, w, _, _ in sizes]
+sd = [s_ for s_ in short_drawn if s_ is not None]
+r.check("short side ~ uniform over (640..800 step 32)", tv(frequencies([SHORT.index(min(SHORT, key=lambda c: abs(c - s_)))
+                                                                         for s_ in sd], len(SHORT)),
+                                                            np.ones(len(SHORT)) / len(SHORT)) < expected_tv(len(sd), len(SHORT)) * 3,
+        images=len(sd))
+r.check("batch canvas == largest image rounded up to 32 (size_divisibility)", bool(canv_ok))
+r.check("padding is zero; images top-left", bool(pad_ok))
+r.check("pixels vs PIL bilinear resize of the (flipped) image (mean abs, uint8)", np.mean(pix) < 4, mean=float(np.mean(pix)),
+        flipped_share=float(np.mean(flips)))
 r.gap("instance masks (LVIS polygons -> bitmasks) through the geometric transform")
 r.done()

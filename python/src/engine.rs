@@ -348,7 +348,7 @@ impl ImageLane {
         kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None,
-        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_lens=None, gpu_jpeg=false, nvjpeg_lib=None))]
+        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_lens=None, gpu_jpeg=false, nvjpeg_lib=None, short_edge=None, item_sizes=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -402,6 +402,8 @@ impl ImageLane {
         window_lens: Option<Vec<u64>>,
         gpu_jpeg: bool,
         nvjpeg_lib: Option<std::path::PathBuf>,
+        short_edge: Option<(Vec<u32>, u32, u32)>,
+        item_sizes: Option<Vec<(u32, u32)>>,
     ) -> PyResult<Self> {
         let mut cfg = image_cfg(
             source,
@@ -467,12 +469,28 @@ impl ImageLane {
                 forebay_engine::CenterResize::Short(size.0.max(size.1) * 8 / 7),
             ),
             ("cover", _) => CM::Center(CR::Cover),
+            ("short_edge", _) => {
+                let Some((choices, max_size, div)) = &short_edge else {
+                    return Err(PyValueError::new_err(
+                        "crop='short_edge' needs short_edge=(choices, max_size, divisibility)",
+                    ));
+                };
+                if item_sizes.is_none() {
+                    return Err(PyValueError::new_err(
+                        "crop='short_edge' needs item_sizes (the rows' width, height)",
+                    ));
+                }
+                CM::ShortEdge(forebay_engine::image::ShortEdge::new(
+                    choices, *max_size, *div,
+                ))
+            }
             _ => {
                 return Err(PyValueError::new_err(
                     "crop: 'random_resized', 'center' (crop_resize = short side or (h, w)), 'cover' or 'none'",
                 ));
             }
         };
+        cfg.item_sizes = item_sizes.map(std::sync::Arc::new);
         cfg.blob = blob.into();
         cfg.buckets = buckets.unwrap_or_default();
         cfg.sample_buckets = sample_buckets.map(std::sync::Arc::new);

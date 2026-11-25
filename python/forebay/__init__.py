@@ -32,7 +32,7 @@ from forebay.kinds import Kind, kinds, set_kinds
 from forebay.spec import (Balance, Distinct, Homogeneous, Intervals, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight,
                           Windows)
 
-__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "TagShuffle", "TagDropout", "CaptionDropout", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Budget", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
+__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "TagShuffle", "TagDropout", "CaptionDropout", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Budget", "short_edge_sizes", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
            "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
            "Windows", "build_pack",
@@ -497,8 +497,13 @@ class Pipeline:
               resize: str = "gpu", clips: dict | None = None, staging_mb: int = 0,
               format: str = "auto", decompress: str = "auto", crop_resize=None,
               letterbox: bool = False, buckets=None, bucket_of=None, column: str = "image",
-              jpeg: str = "cpu") -> Pipeline:
-        """crop: "cover" (scaled to cover the output, centre crop, flip with `flip`: kohya
+              jpeg: str = "cpu", short_edge=None, max_size: int = 1333, size_divisibility: int = 32) -> Pipeline:
+        """crop: "short_edge" (detection, detectron2 ResizeShortestEdge(short_edge, max_size, "choice")
+        + ImageList padding: the short side resized to one of `short_edge` (drawn per image), the
+        long side capped at max_size, placed top-left on a batch canvas of the batch's largest
+        resized size rounded up to size_divisibility (window plans; other plans use the largest
+        possible canvas), zeros elsewhere, flip with `flip`; batch["image_size"] [B, 2] (h, w) of
+        each image; needs width / height attributes), "cover" (scaled to cover the output, centre crop, flip with `flip`: kohya
         sd-scripts' aspect-bucket resize + trim, per bucket), "random_resized" (training:
         RandomResizedCrop(scale, ratio) + flip), "center"
         (evaluation: resize, then a centre crop of `size`; crop_resize = the short side, aspect kept,
@@ -556,8 +561,15 @@ class Pipeline:
             raise ValueError("jpeg: 'cpu' or 'gpu'")
         if jpeg == "gpu" and resize != "gpu":
             raise ValueError('jpeg="gpu" needs resize="gpu"')
-        if crop not in ("random_resized", "center", "cover", "none"):
-            raise ValueError("crop: 'random_resized' (training), 'center', 'cover' or 'none'")
+        if crop not in ("random_resized", "center", "cover", "none", "short_edge"):
+            raise ValueError("crop: 'random_resized' (training), 'center', 'cover', 'short_edge' or 'none'")
+        if crop == "short_edge":
+            se = (short_edge,) if isinstance(short_edge, int) else tuple(short_edge or ())
+            if not se or len(se) > 16:
+                raise ValueError("short_edge: 1-16 short side lengths")
+            m = -(-int(max_size) // int(size_divisibility)) * int(size_divisibility)
+            size = (m, m)  # the largest canvas (buffers); each batch's canvas is computed per step
+            crop_resize = tuple(int(x) for x in se) + (int(max_size), int(size_divisibility))
         if crop_resize is not None:
             crop_resize = (int(crop_resize),) if isinstance(crop_resize, int) else tuple(int(x) for x in crop_resize)
         hw = (size, size) if isinstance(size, int) else tuple(size)
@@ -1679,7 +1691,11 @@ class Pipeline:
         im = self._image
         args, kw = self._image_args()
         kw.update(self._image_pool_kw())
-        if im.crop != "random_resized":
+        if im.crop == "short_edge":
+            a = self.attributes()
+            kw.update(crop_mode="short_edge", short_edge=(list(im.crop_resize[:-2]), im.crop_resize[-2], im.crop_resize[-1]),
+                      item_sizes=[(int(x), int(y)) for x, y in zip(a["width"], a["height"])])
+        elif im.crop != "random_resized":
             kw.update(crop_mode=im.crop, crop_resize=None if im.crop_resize is None else list(im.crop_resize),
                       letterbox=im.letterbox)
         if im.buckets:
@@ -1713,6 +1729,14 @@ class Pipeline:
                 batch.update(_field_tensors(fields, rows, dev))
             if im.buckets:
                 batch["bucket"] = int(self._image_buckets()[int(rows[0])])
+            if im.crop == "short_edge":
+                import numpy as np
+
+                a = self.attributes()
+                r = np.asarray(rows, np.int64)
+                batch["image_size"] = torch.as_tensor(short_edge_sizes(
+                    self.plan.seed, positions, a["width"][r], a["height"][r], im.crop_resize[:-2], im.crop_resize[-2]),
+                    dtype=torch.int64)
             self._state["step"] = step + 1
             self._state["position"] = end_position
             yield step, batch
@@ -1720,6 +1744,31 @@ class Pipeline:
 
 
 _TRACING = [False]
+
+
+def short_edge_sizes(seed: int, positions, widths, heights, choices, max_size: int):
+    """(h, w) per item of crop="short_edge": the lane's first draw for the item (splitmix64 keyed
+    by seed and position) picks the short side, then detectron2's get_output_shape."""
+    import numpy as np
+
+    M = 0xFFFFFFFFFFFFFFFF
+    out = []
+    for p, w, h in zip(np.asarray(positions, np.uint64).tolist(), widths, heights):
+        st = (int(seed) ^ (int(p) * 0xD1B54A32D192ED03)) & M
+        st = (st + 0x9E3779B97F4A7C15) & M
+        z = st
+        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & M
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & M
+        u = ((z ^ (z >> 31)) >> 11) / float(1 << 53)
+        size = float(choices[min(int(u * len(choices)), len(choices) - 1)])
+        w, h = float(w), float(h)
+        scale = size / min(w, h)
+        nh, nw = (size, scale * w) if h < w else (scale * h, size)
+        if max(nh, nw) > max_size:
+            k = max_size / max(nh, nw)
+            nh, nw = nh * k, nw * k
+        out.append((int(nh + 0.5), int(nw + 0.5)))
+    return np.asarray(out, np.int64).reshape(-1, 2)
 
 
 def debug(log: bool | None = None, verify: bool | None = None, no_skip: bool | None = None) -> None:

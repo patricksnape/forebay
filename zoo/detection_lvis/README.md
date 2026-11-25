@@ -22,12 +22,20 @@ Check (`python zoo/detection_lvis/check.py OUT`, 4 epochs, batch 16):
 | samples with a rare / common / only-frequent category | 3.3 / 18.8 / 77.9% | 3.3 / 18.7 / 78.0% |
 | category distribution (TV) | | 0.011 |
 | one orientation per batch | 100% | 99.9% |
+| image sizes == ResizeShortestEdge(640..800, 1333) output shapes | | 656 / 656 |
+| short side uniform over the 6 choices | | yes |
+| batch canvas == largest image rounded up to 32; zero padding, images top-left | | yes |
+| pixels vs PIL bilinear (detectron2 ResizeTransform) of the (flipped) image | | 0.16 levels mean; flipped 48% |
 
 Gaps found:
 - FIXED: RepeatFactor redistributed uses over an epoch of N (rare images traded against common
   ones); it is now absolute like Mixture(repeat=): an epoch holds sum(r), as in detectron2.
 - FIXED: PlanView.epoch_samples reported the row count for weighted / window plans (also used by
   tradeoffs' $/epoch); now the epoch's steps x batch.
-- OPEN (gap G): ResizeShortestEdge with a random short side and max size, then padding each batch to
-  its largest image (size divisibility 32). forebay emits one fixed output size per lane.
+- FIXED (gap G): `.image(crop="short_edge", short_edge=(640, ..., 800), max_size=1333,
+  size_divisibility=32)`: per image a drawn short side (detectron2 get_output_shape rounding),
+  placed top-left on a per-batch canvas (the batch's largest, rounded up to 32; computed from the
+  manifest sizes before reading, so the lane allocates the batch exactly), zeros elsewhere, flip
+  keeps the image top-left; batch["image_size"] each (h, w). Window plans compute the canvas per
+  batch; other plans use the largest canvas.
 - OPEN: instance masks (polygons -> bitmasks) through the geometric transform.
