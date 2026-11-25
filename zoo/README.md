@@ -15,3 +15,13 @@ Each entry `<domain>/`:
 
 Run an entry: `python zoo/<domain>/check.py <dataset> [...]` (each README gives the data).
 Plan and gap matrix: claude-notes zoo-plan-2026-11-25.md.
+
+## Throughput (bench.py per entry)
+Every entry also measures three loaders delivering the same batch to the GPU (zoo/_bench.py):
+1. the canonical loader (its framework's own pipeline, torch DataLoader at its best num_workers);
+2. forebay on the data as-is ("don't change your data, just load it": indexed in place, defaults);
+3. forebay baked for the pipeline (bake_for) and tuned for the machine (fb.tune).
+
+| entry | canonical | forebay as-is | baked + tuned |
+|---|---|---|---|
+| clip_wds (COCO wds, B 256, 12 cores, 8 GB GPU) | 871/s (open_clip wds, 8 workers) | 3,686/s (x4.2) | 5,026/s (x5.8) |
