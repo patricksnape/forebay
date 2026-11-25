@@ -111,6 +111,9 @@ pub struct DecoderConfig {
     pub matrix: Option<Matrix>,
     /// Override the stream's range flag (default: from the bitstream).
     pub full_range: Option<bool>,
+    /// With a crop rectangle: samples outside the frame get this colour (padding, e.g. letterbox
+    /// bars) instead of the nearest edge pixel.
+    pub pad: Option<[u8; 3]>,
 }
 
 impl Default for DecoderConfig {
@@ -122,6 +125,7 @@ impl Default for DecoderConfig {
             output: Output::Nv12,
             matrix: None,
             full_range: None,
+            pad: None,
         }
     }
 }
@@ -235,7 +239,7 @@ impl Decoder {
             out_w: 0,
             out_h: 0,
             keep: None,
-            color: ColorParams::new(Matrix::Bt601, false),
+            color: ColorParams::new(Matrix::Bt601, false).with_pad(cfg.pad),
             kernel: match cfg.output {
                 Output::Nv12 => None,
                 Output::Rgb { .. } => Some(crate::kernels::nv12_to_rgb(&ctx)?),
@@ -627,7 +631,7 @@ impl Inner {
             .cfg
             .full_range
             .unwrap_or(vsd.video_full_range_flag() != 0);
-        self.color = ColorParams::new(matrix, full);
+        self.color = ColorParams::new(matrix, full).with_pad(self.cfg.pad);
     }
 
     /// Map a displayed picture, copy it into a packed NV12 buffer, unmap.

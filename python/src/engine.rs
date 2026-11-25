@@ -810,6 +810,8 @@ fn video_cfg(
     crops: Option<Vec<[f32; 4]>>,
     crops_per_unit: bool,
     crop_jitter: (f32, f32),
+    fit: &str,
+    pad: Option<(u8, u8, u8)>,
     window_reuse: u32,
     window_pool_mb: u64,
     window_block_mb: u64,
@@ -830,6 +832,16 @@ fn video_cfg(
         }
     });
     cfg.crop_jitter = crop_jitter;
+    cfg.fit = match fit {
+        "squash" => forebay_engine::video::Fit::Squash,
+        "contain" => forebay_engine::video::Fit::Contain,
+        f => {
+            return Err(PyValueError::new_err(format!(
+                "fit {f:?}: 'squash' or 'contain'"
+            )));
+        }
+    };
+    cfg.pad = pad.map(|(r, g, b)| [r, g, b]);
     cfg.source = match source {
         "lance" => SourceKind::Manifest,
         "folder" => SourceKind::Folder,
@@ -959,7 +971,7 @@ impl VideoPlanner {
         arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, start_position=None,
         source="lance", align="random", short="pad", segments=None, table=None, weights=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
-        crops_per_unit=false, crop_jitter=(0.0, 0.0), window_reuse=0, window_pool_mb=256, window_block_mb=16,
+        crops_per_unit=false, crop_jitter=(0.0, 0.0), fit="squash", pad=None, window_reuse=0, window_pool_mb=256, window_block_mb=16,
         rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
@@ -1003,6 +1015,8 @@ impl VideoPlanner {
         crops: Option<Vec<[f32; 4]>>,
         crops_per_unit: bool,
         crop_jitter: (f32, f32),
+        fit: &str,
+        pad: Option<(u8, u8, u8)>,
         window_reuse: u32,
         window_pool_mb: u64,
         window_block_mb: u64,
@@ -1053,6 +1067,8 @@ impl VideoPlanner {
             crops,
             crops_per_unit,
             crop_jitter,
+            fit,
+            pad,
             window_reuse,
             window_pool_mb,
             window_block_mb,
@@ -1145,7 +1161,7 @@ impl VideoLane {
         arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, start_position=None,
         source="lance", align="random", short="pad", segments=None, table=None, weights=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
-        crops_per_unit=false, crop_jitter=(0.0, 0.0), window_reuse=0, window_pool_mb=256, window_block_mb=16,
+        crops_per_unit=false, crop_jitter=(0.0, 0.0), fit="squash", pad=None, window_reuse=0, window_pool_mb=256, window_block_mb=16,
         rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -1188,6 +1204,8 @@ impl VideoLane {
         crops: Option<Vec<[f32; 4]>>,
         crops_per_unit: bool,
         crop_jitter: (f32, f32),
+        fit: &str,
+        pad: Option<(u8, u8, u8)>,
         window_reuse: u32,
         window_pool_mb: u64,
         window_block_mb: u64,
@@ -1238,6 +1256,8 @@ impl VideoLane {
             crops,
             crops_per_unit,
             crop_jitter,
+            fit,
+            pad,
             window_reuse,
             window_pool_mb,
             window_block_mb,

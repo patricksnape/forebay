@@ -45,6 +45,8 @@ pub struct ColorParams {
     pub b_cb: f32,
     /// 1: planes are G, B, R (identity matrix, full range); the other fields are ignored.
     pub gbr: i32,
+    /// Crops: -1 = edge pixels outside the frame (clamp), else 0xRRGGBB there (padding).
+    pub pad: i32,
 }
 
 // SAFETY: plain `repr(C)` struct of f32s, passed to the kernel by value.
@@ -68,7 +70,16 @@ impl ColorParams {
             g_cr: -2.0 * kr * (1.0 - kr) / kg,
             b_cb: 2.0 * (1.0 - kb),
             gbr: (matrix == Matrix::Identity) as i32,
+            pad: -1,
         }
+    }
+
+    /// With padding colour `pad` (None: clamp to edge pixels).
+    pub fn with_pad(mut self, pad: Option<[u8; 3]>) -> Self {
+        self.pad = pad.map_or(-1, |[r, g, b]| {
+            (r as i32) << 16 | (g as i32) << 8 | b as i32
+        });
+        self
     }
 }
 

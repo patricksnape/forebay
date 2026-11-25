@@ -342,6 +342,8 @@ class _Video:
     cpu_threads: int = 0
     crop: object = None
     crop_jitter: tuple = (0.0, 0.0)
+    fit: str = "squash"
+    pad: tuple | None = None
     audio_rate: int | None = None
     audio_channels: int = 1
     audio_seconds: float | None = None
@@ -462,7 +464,7 @@ class Pipeline:
               size=224, align: str = "random", short: str = "pad", sessions: int = 3,
               buckets=None, manifest: str | None = None, decode: str = "nvdec",
               cpu_threads: int | None = None, crop=None, crop_jitter=(0.0, 0.0), offsets=None,
-              spread: float | None = None, whole: bool = False) -> Pipeline:
+              spread: float | None = None, whole: bool = False, fit: str = "squash", pad=None) -> Pipeline:
         """Clips of `frames` frames: every `stride`th source frame (default 1), or at `fps` frames per
         second whatever the source rate (frames=4k+1 for Wan-style VAEs is just frames=81), or at
         `offsets` (seconds from an anchor time, LeRobot delta_timestamps style: frames = len(offsets);
@@ -492,7 +494,20 @@ class Pipeline:
         UnitTable's boxes): that region, expanded to the output aspect ratio and jittered by
         crop_jitter = (relative size, relative shift) from the planner's keys, is cropped and resized
         in the colour-conversion pass. batch["crop"] [B, 4] (x, y, w, h) and batch["frame"] [B, T]
-        (each output frame's frame number) map per-frame labels into the output."""
+        (each output frame's frame number) map per-frame labels into the output.
+
+        fit: how a whole frame maps to `size`: "squash" (stretched) or "contain" (aspect kept, centred,
+        the rest padding: letterbox / pillarbox; SPDL's CPU path). pad: what samples outside the frame
+        become - None: the nearest edge pixel; a grey value or (r, g, b) - for "contain" (default
+        black) and for crop boxes reaching past the frame."""
+        if fit not in ("squash", "contain"):
+            raise ValueError("fit: 'squash' or 'contain'")
+        if pad is None and fit == "contain":
+            pad = 0
+        if pad is not None:
+            pad = (int(pad),) * 3 if isinstance(pad, (int, float)) else tuple(int(x) for x in pad)
+            if len(pad) != 3 or not all(0 <= x <= 255 for x in pad):
+                raise ValueError("pad: a value 0-255 or (r, g, b)")
         if decode not in ("nvdec", "cpu", "hybrid"):
             raise ValueError("decode: 'nvdec', 'cpu' or 'hybrid'")
         if cpu_threads is None:
@@ -509,7 +524,7 @@ class Pipeline:
             hw = (size, size) if isinstance(size, int) else tuple(size)
         return replace(self, _video=_Video(frames, stride, fps, hw, 0 if decode == "cpu" else sessions, manifest,
                                            align=align, short=short, decode=decode, cpu_threads=cpu_threads,
-                                           crop=crop, crop_jitter=tuple(crop_jitter),
+                                           crop=crop, crop_jitter=tuple(crop_jitter), fit=fit, pad=pad,
                                            offsets=None if offsets is None else tuple(float(x) for x in offsets),
                                            spread=None if spread is None else float(spread), whole=bool(whole),
                                            buckets=shapes,
@@ -1171,7 +1186,7 @@ class Pipeline:
                           or self._tuning.cpu_decoders is None else self._tuning.cpu_decoders),
             crops=(self._unit_boxes() if vd.crop == "units" else
                    None if vd.crop is None else [tuple(map(float, b)) for b in vd.crop]),
-            crops_per_unit=vd.crop == "units", crop_jitter=vd.crop_jitter)
+            crops_per_unit=vd.crop == "units", crop_jitter=vd.crop_jitter, fit=vd.fit, pad=vd.pad)
         spec = self._spec_kw()
         if "weights" in spec:
             spec["weights"] = [float(x) for x in spec["weights"]]

@@ -151,10 +151,12 @@ pub(crate) struct CpuWorker {
     decoders: HashMap<VideoCodec, CpuDecoder>,
     ring: Vec<(PinnedRegion, CudaSlice<u8>, Option<CudaEvent>)>,
     slot: usize,
+    /// Crops: samples outside the frame get this colour (padding) instead of edge pixels.
+    pad: Option<[u8; 3]>,
 }
 
 impl CpuWorker {
-    pub fn new(ctx: Arc<CudaContext>) -> Result<Self, String> {
+    pub fn new(ctx: Arc<CudaContext>, pad: Option<[u8; 3]>) -> Result<Self, String> {
         let stream = ctx.new_stream().map_err(|e| e.to_string())?;
         let kernel = forebay_cuda::kernels::nv12_to_rgb(&ctx).map_err(|e| e.to_string())?;
         let kernel_crop =
@@ -170,6 +172,7 @@ impl CpuWorker {
             decoders: HashMap::new(),
             ring: Vec::new(),
             slot: 0,
+            pad,
         })
     }
 
@@ -287,7 +290,7 @@ impl CpuWorker {
         } else {
             Matrix::from_h273(f.colorspace as u8)
         };
-        let color = ColorParams::new(matrix, full || gbr);
+        let color = ColorParams::new(matrix, full || gbr).with_pad(self.pad);
         let (py, _g) = cudarc::driver::DevicePtr::device_ptr(&*dev, &self.stream);
         let (pu, pv) = (py + (w * h) as u64, py + (2 * w * h) as u64);
         let (pitch, sw, sh, dw, dh, planar) =
@@ -392,7 +395,7 @@ impl CpuWorker {
             .memcpy_htod(host, &mut dev.slice_mut(0..bytes))
             .map_err(|e| e.to_string())?;
         let matrix = Matrix::from_h273(f.colorspace as u8);
-        let color = ColorParams::new(matrix, full);
+        let color = ColorParams::new(matrix, full).with_pad(self.pad);
         let (src, _g) = cudarc::driver::DevicePtr::device_ptr(&*dev, &self.stream);
         let chroma = src + (pw * he) as u64;
         let (pitch, sw, sh, dw, dh, planar) =

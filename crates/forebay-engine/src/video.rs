@@ -145,6 +145,11 @@ pub struct VideoConfig {
     /// Box jitter: (relative size, relative shift) ranges, drawn per item from the planner's keys
     /// (size x U(1 - s, 1 + s), centre + U(-t, t) x size).
     pub crop_jitter: (f32, f32),
+    /// How a whole frame (no crop box) maps to the output size.
+    pub fit: Fit,
+    /// Crops and fit="contain": samples outside the frame get this colour instead of the nearest
+    /// edge pixel.
+    pub pad: Option<[u8; 3]>,
     /// CPU (libavcodec) decode workers next to the NVDEC sessions; with `sessions = 0`, CPU only.
     /// Both pull from one queue (hybrid: whichever is free takes the next clip; outputs are
     /// byte-identical either way).
@@ -268,6 +273,8 @@ impl VideoConfig {
             cpu_decoders: 0,
             crops: None,
             crop_jitter: (0.0, 0.0),
+            fit: Fit::Squash,
+            pad: None,
             plan_window: None,
             tuning: Default::default(),
         }
@@ -935,6 +942,8 @@ struct Batch {
 
 struct Session {
     ctx: Arc<CudaContext>,
+    /// Padding colour outside the frame (crops / contain).
+    pad: Option<[u8; 3]>,
     /// Decoders by (codec, output height, width): reused across clips.
     decoders: HashMap<(VideoCodec, (u32, u32)), Decoder>,
     zero: CudaSlice<u8>,
@@ -954,6 +963,7 @@ impl Session {
                     size: Some((size.1, size.0)),
                     planar: true,
                 },
+                pad: self.pad,
                 ..Default::default()
             };
             let d = Decoder::new(self.ctx.clone(), c, cfg).ok()?;
@@ -1246,6 +1256,7 @@ fn session_thread(
     ctx: Arc<CudaContext>,
     jobs: Arc<JobQueue>,
     hybrid: bool,
+    pad: Option<[u8; 3]>,
     done: SyncSender<Arc<Batch>>,
     slot_bytes: usize,
     audio: Option<(u32, u32, usize)>,
@@ -1259,6 +1270,7 @@ fn session_thread(
     };
     let mut s = Session {
         ctx,
+        pad,
         decoders: HashMap::new(),
         zero,
         stats,
@@ -1340,6 +1352,7 @@ fn cpu_thread(
     jobs: Arc<JobQueue>,
     hybrid: bool,
     nice: i32,
+    pad: Option<[u8; 3]>,
     done: SyncSender<Arc<Batch>>,
     audio: Option<(u32, u32, usize)>,
     stats: Arc<LaneStats>,
@@ -1356,7 +1369,7 @@ fn cpu_thread(
             libc::setpriority(libc::PRIO_PROCESS, tid, (cur + nice).clamp(-20, 19));
         }
     }
-    let Ok(mut w) = crate::video_cpu::CpuWorker::new(ctx) else {
+    let Ok(mut w) = crate::video_cpu::CpuWorker::new(ctx, pad) else {
         return;
     };
     loop {
@@ -1550,6 +1563,7 @@ fn plan_clip(
     spacing: Spacing,
     crops: Option<&Crops>,
     crop_jitter: (f32, f32),
+    fit: Fit,
     short_policy: Short,
     audio_secs: Option<f64>,
     stats: &LaneStats,
@@ -1584,13 +1598,28 @@ fn plan_clip(
             }
         })
         .collect();
-    let crop = crops.and_then(|c| {
-        let bx = match c {
-            Crops::PerVideo(b) => *b.get(row as usize)?,
-            Crops::PerUnit(b) => *b.get(it.unit as usize)?,
-        };
-        crop_rect(bx, (shape_hw.0, shape_hw.1), crop_jitter, &it.keys)
-    });
+    let crop = crops
+        .and_then(|c| {
+            let bx = match c {
+                Crops::PerVideo(b) => *b.get(row as usize)?,
+                Crops::PerUnit(b) => *b.get(it.unit as usize)?,
+            };
+            crop_rect(bx, (shape_hw.0, shape_hw.1), crop_jitter, &it.keys)
+        })
+        .or_else(|| {
+            // fit="contain" without boxes: the whole frame, expanded to the output aspect (the
+            // padding colour around it: letterbox / pillarbox bars).
+            (fit == Fit::Contain)
+                .then(|| {
+                    crop_rect(
+                        [0.0, 0.0, v.width as f32, v.height as f32],
+                        (shape_hw.0, shape_hw.1),
+                        (0.0, 0.0),
+                        &it.keys,
+                    )
+                })
+                .flatten()
+        });
     if ct.short && short_policy == Short::Skip {
         debug(format_args!("row {row}: shorter than the clip, skipped"));
         return None;
@@ -1664,6 +1693,15 @@ fn video_feed(
     } else {
         Box::new((start_pos..).map(move |q| (q, plan.item(rank.position(b, q)), 0)))
     }
+}
+
+/// How a whole frame maps to a clip's output size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    /// Stretched to the output size (aspect not kept).
+    Squash,
+    /// Scaled to fit inside, aspect kept, centred; the rest is padding (letterbox / pillarbox).
+    Contain,
 }
 
 /// Per planned clip, in step order. Plan columns need no IO; the `resolve` columns come from the
@@ -1836,6 +1874,7 @@ impl VideoPlanner {
                         cfg.spacing.clone(),
                         cfg.crops.as_ref(),
                         cfg.crop_jitter,
+                        cfg.fit,
                         cfg.short,
                         audio_secs,
                         &stats,
@@ -2472,6 +2511,7 @@ impl VideoLane {
                 }
             };
         let nice = cfg.tuning.cpu_decode_nice.unwrap_or(5);
+        let pad = cfg.pad;
         for _ in 0..cfg.cpu_decoders {
             let (c, j, d, st) = (ctx.clone(), jobs.clone(), done_tx.clone(), stats.clone());
             let aout = cfg.audio.zip(audio_shape).map(|(a, (c, n))| (a.rate, c, n));
@@ -2480,7 +2520,7 @@ impl VideoLane {
                 .spawn(guard(
                     panicked.clone(),
                     "CPU decode",
-                    Box::new(move || cpu_thread(c, j, hybrid, nice, d, aout, st)),
+                    Box::new(move || cpu_thread(c, j, hybrid, nice, pad, d, aout, st)),
                 ))?;
         }
         for _ in 0..cfg.sessions {
@@ -2491,7 +2531,7 @@ impl VideoLane {
                 .spawn(guard(
                     panicked.clone(),
                     "NVDEC",
-                    Box::new(move || session_thread(c, j, hybrid, d, slot_bytes, aout, st)),
+                    Box::new(move || session_thread(c, j, hybrid, pad, d, slot_bytes, aout, st)),
                 ))?;
         }
         drop(done_tx);
@@ -2545,6 +2585,7 @@ impl VideoLane {
         let shapes2 = shapes.clone();
         let crops = Arc::new(cfg.crops.clone());
         let crop_jitter = cfg.crop_jitter;
+        let fit = cfg.fit;
         let lookahead = cfg.lookahead.max(1);
         // Media bytes in flight (read, not yet decoded): 3/4 of the arena, in BUDGET_UNIT permits.
         let budget_units = ((cfg.arena_bytes as u64 * 3 / 4) / BUDGET_UNIT).max(1) as u32;
@@ -2576,6 +2617,7 @@ impl VideoLane {
                             spacing,
                             Option::as_ref(&*crops),
                             crop_jitter,
+                            fit,
                             short_policy,
                             audio_secs,
                             &stats,

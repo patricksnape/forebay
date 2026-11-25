@@ -7,7 +7,23 @@ struct ColorParams {
     float c_scale;             // C' = (C - 128) * c_scale
     float r_cr, g_cb, g_cr, b_cb;
     int gbr;                   // identity matrix: Y = G, Cb = B, Cr = R (full range)
+    int pad;                   // crops: -1 = edge pixels outside the frame, else 0xRRGGBB there
 };
+
+__device__ __forceinline__ bool outside(float sx, float sy, int sw, int sh) {
+    return sx < -0.5f || sy < -0.5f || sx > sw - 0.5f || sy > sh - 0.5f;
+}
+
+__device__ __forceinline__ void store_bytes(unsigned char* out, int dw, int dh, int dx, int dy, int planar,
+                                            unsigned char r, unsigned char g, unsigned char b) {
+    size_t i = (size_t)dy * dw + dx;
+    if (planar) {
+        size_t plane = (size_t)dw * dh;
+        out[i] = r; out[plane + i] = g; out[2 * plane + i] = b;
+    } else {
+        out[3 * i] = r; out[3 * i + 1] = g; out[3 * i + 2] = b;
+    }
+}
 
 __device__ __forceinline__ float sample(const unsigned char* p, int pitch, int w, int h, int stride, int comp,
                                         float x, float y) {
@@ -62,6 +78,10 @@ extern "C" __global__ void nv12_to_rgb_crop(const unsigned char* luma, const uns
     if (dx >= dw || dy >= dh) return;
     float sx = rx + (dx + 0.5f) * rw / (float)dw - 0.5f;
     float sy = ry + (dy + 0.5f) * rh / (float)dh - 0.5f;
+    if (cp.pad >= 0 && outside(sx, sy, sw, sh)) {
+        store_bytes(out, dw, dh, dx, dy, planar, (cp.pad >> 16) & 255, (cp.pad >> 8) & 255, cp.pad & 255);
+        return;
+    }
     float Y = sample(luma, pitch, sw, sh, 1, 0, sx, sy);
     int cw = (sw + 1) / 2, ch = (sh + 1) / 2;
     float cx = (sx + 0.5f) * 0.5f - 0.5f, cy = (sy + 0.5f) * 0.5f - 0.5f;
@@ -114,6 +134,10 @@ extern "C" __global__ void yuv444_to_rgb_crop(const unsigned char* py, const uns
     if (dx >= dw || dy >= dh) return;
     float sx = rx + (dx + 0.5f) * rw / (float)dw - 0.5f;
     float sy = ry + (dy + 0.5f) * rh / (float)dh - 0.5f;
+    if (cp.pad >= 0 && outside(sx, sy, sw, sh)) {
+        store_bytes(out, dw, dh, dx, dy, planar, (cp.pad >> 16) & 255, (cp.pad >> 8) & 255, cp.pad & 255);
+        return;
+    }
     float Y = sample(py, pitch, sw, sh, 1, 0, sx, sy);
     float U = sample(pu, pitch, sw, sh, 1, 0, sx, sy);
     float V = sample(pv, pitch, sw, sh, 1, 0, sx, sy);
