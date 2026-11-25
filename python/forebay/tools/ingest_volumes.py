@@ -50,10 +50,14 @@ def _image_dtype(a: np.ndarray) -> np.ndarray:
     return a.astype(np.float32)
 
 
-def encode_case(image: np.ndarray, label: np.ndarray, chunk: int = 32, level: int = 3, frame_kb: int = 64):
+def encode_case(image: np.ndarray, label: np.ndarray, chunk: int = 32, level: int = 3, frame_kb: int = 64,
+                image_threshold: float | None = None):
     """(image blob, label blob, index blob) of one case. frame_kb: FBZC frame size of each chunk's
     blobs (independent zstd frames: smaller ones give GPU decompression (nvCOMP) more parallel work,
-    see patches(decompress="gpu"); larger compress slightly better)."""
+    see patches(decompress="gpu"); larger compress slightly better). image_threshold: background
+    centres are then only voxels with label 0 and any channel > threshold (MONAI
+    RandCropByPosNegLabel's image_key / image_threshold: e.g. no crops centred in air), stored as runs
+    of the linear voxel index (a few hundred KB, not a voxel list)."""
     from forebay import encode_blob
 
     img = _image_dtype(np.asarray(image))
@@ -94,6 +98,14 @@ def encode_case(image: np.ndarray, label: np.ndarray, chunk: int = 32, level: in
         d = np.diff(idx, prepend=np.uint32(0)).astype("<u4")
         enc = encode_blob(d, filter="shuffle", level=level) if len(idx) else b""
         parts += [struct.pack("<QQ", len(idx), len(enc)), enc]
+    if image_threshold is not None:
+        # Optional section "BGRN": runs (start, length) of valid background voxels.
+        ok = (flat == 0) & np.any(img.reshape(C, -1) > image_threshold, axis=0)
+        e = np.diff(np.concatenate([[0], ok.astype(np.int8), [0]]))
+        starts, ends = np.flatnonzero(e == 1), np.flatnonzero(e == -1)
+        runs = np.stack([starts, ends - starts], 1).astype("<u4").reshape(-1)
+        enc = encode_blob(runs, filter="shuffle", level=level) if len(starts) else b""
+        parts += [b"BGRN", struct.pack("<QQ", len(starts), len(enc)), enc]
     return b"".join(ib), b"".join(lb), b"".join(parts)
 
 
@@ -107,7 +119,7 @@ def msd_cases(task_dir: str, split: str = "training"):
 
 def ingest(out: str, cases, chunk: int = 32, preprocess=None, level: int = 3, storage_options=None,
            manifest: bool = True, rows_per_batch: int = 4, manifest_bin: str | None = None,
-           frame_kb: int = 16) -> str:
+           frame_kb: int = 16, image_threshold: float | None = None) -> str:
     """Write `cases` ((image, label[, name]) of paths or arrays) to `out` and build its manifest."""
     import lance
     import pyarrow as pa
@@ -129,7 +141,7 @@ def ingest(out: str, cases, chunk: int = 32, preprocess=None, level: int = 3, st
                 if preprocess is not None:
                     img, lab = preprocess(img, lab)
                 name = c[2] if len(c) > 2 else (c[0] if isinstance(c[0], str) else f"case{s + i}")
-                a, b, x = encode_case(img, lab, chunk, level, frame_kb)
+                a, b, x = encode_case(img, lab, chunk, level, frame_kb, image_threshold)
                 shp = (1, *np.shape(img)) if np.ndim(img) == 3 else tuple(np.shape(img))
                 rows.append((s + i, str(name), list(map(int, shp)), int(np.max(lab)), a, b, x))
                 print(f"  {name}: {shp} -> {len(a) / 2**20:.1f} MB image, {len(x) / 2**10:.0f} KB index", flush=True)

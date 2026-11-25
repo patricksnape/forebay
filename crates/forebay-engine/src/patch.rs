@@ -134,6 +134,10 @@ pub struct VolumeIndex {
     lab_end: Vec<u64>,
     /// Sorted linear voxel indices of label value k + 1.
     pub classes: Vec<Vec<u32>>,
+    /// Valid background voxels as runs (start, cumulative length through this run) of the linear
+    /// index, when ingested with image_threshold (MONAI: label 0 and image > threshold); empty:
+    /// every label-0 voxel is background.
+    pub bg_runs: Vec<(u32, u64)>,
 }
 
 fn rd_u32(b: &[u8], at: &mut usize) -> Result<u32> {
@@ -222,6 +226,30 @@ impl VolumeIndex {
             }
             classes.push(v);
         }
+        // Optional: runs of valid background voxels (ingest image_threshold).
+        let mut bg_runs = Vec::new();
+        if b.get(at..at + 4) == Some(b"BGRN") {
+            at += 4;
+            let count = rd_u64(b, &mut at)? as usize;
+            let len = rd_u64(b, &mut at)? as usize;
+            let enc = b
+                .get(at..at + len)
+                .ok_or_else(|| Error::Other("patch_index: truncated".into()))?;
+            if count > 0 {
+                let raw = forebay_codec::decode(enc)
+                    .map_err(|e| Error::Other(format!("patch_index: {e}")))?;
+                if raw.len() != count * 8 {
+                    return Err(Error::Other("patch_index: background runs size".into()));
+                }
+                let mut acc = 0u64;
+                for p in raw.as_chunks::<8>().0 {
+                    let start = u32::from_le_bytes(p[..4].try_into().unwrap());
+                    let n = u32::from_le_bytes(p[4..].try_into().unwrap());
+                    acc += n as u64;
+                    bg_runs.push((start, acc));
+                }
+            }
+        }
         Ok(VolumeIndex {
             dtype,
             channels,
@@ -231,6 +259,7 @@ impl VolumeIndex {
             img_end,
             lab_end,
             classes,
+            bg_runs,
         })
     }
 
@@ -312,7 +341,7 @@ pub struct PatchDraw {
 pub fn draw_patch(cfg: &PatchConfig, vi: &VolumeIndex, keys: &ItemKeys) -> PatchDraw {
     let n = vi.voxels();
     let fg: u64 = vi.classes.iter().map(|c| c.len() as u64).sum();
-    let bg = n - fg.min(n);
+    let bg = vi.bg_runs.last().map_or(n - fg.min(n), |r| r.1);
     let k = vi.classes.len();
     let mut w = vec![0.0f64; k + 1];
     match &cfg.ratios {
@@ -362,6 +391,13 @@ pub fn draw_patch(cfg: &PatchConfig, vi: &VolumeIndex, keys: &ItemKeys) -> Patch
         let c = &vi.classes[class - 1];
         let i = ((keys.uniform(PATCH_OP, 1) * c.len() as f64) as usize).min(c.len() - 1);
         c[i] as u64
+    } else if let Some(&(_, total)) = vi.bg_runs.last() {
+        // Uniform over the valid background voxels (the runs' cumulative lengths).
+        let t = ((keys.uniform(PATCH_OP, 1) * total as f64) as u64).min(total - 1);
+        let r = vi.bg_runs.partition_point(|&(_, cum)| cum <= t);
+        let (start, cum) = vi.bg_runs[r];
+        let run_len = cum - if r == 0 { 0 } else { vi.bg_runs[r - 1].1 };
+        start as u64 + (t - (cum - run_len))
     } else {
         let mut lin = 0;
         for t in 0..BG_TRIES {
