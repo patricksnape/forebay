@@ -14,7 +14,22 @@ Each entry `<domain>/`:
   tests (per-class rates, bucket histograms, crop statistics) at stated tolerances.
 
 Run an entry: `python zoo/<domain>/check.py <dataset> [...]` (each README gives the data).
-Plan and gap matrix: claude-notes zoo-plan-2026-11-25.md.
+
+## Entries
+| entry | canonical | forebay gaps found (fixed unless noted) |
+|---|---|---|
+| metric_learning | pytorch-metric-learning MPerClassSampler | PerBatch repeats / top-ups; window residency |
+| detection_lvis | detectron2 RepeatFactor + aspect grouping + ResizeShortestEdge / pad | RepeatFactor absolute; crop="short_edge" (per-batch canvas); masks open |
+| clip_wds | open_clip webdataset | text column + ops, compressed manifests |
+| medical_monai | MONAI RandCropByPosNegLabeld | background image_threshold |
+| flow_raft | RAFT FlowAugmentor | asymmetric jitter, Occlude |
+| video_multiview | mmaction2 5 clips x 3 crops | UnitTable.multiview |
+| image_cls_timm | timm RandAugment + RandomErasing + Mixup | RandomAffine, RandAugment (PIL-exact, Triton), erasing modes, Mixup |
+| sd_kohya | kohya sd-scripts buckets / repeats / captions | crop="cover"; partial batches (budget flush) |
+| faces_star | STAR on 300VW | HFlip pairs, normal affine, video points; texture ops open |
+| asr_lhotse | Lhotse DynamicBucketingSampler | budget batching (variable B) |
+| lerobot_pusht | LeRobot v3 delta_timestamps | AV1, videos in place, offsets, unit clamp; multi-camera video open |
+| av2_cbgs | mmdet3d CBGS | Balance(multi="sum"); sweep point clouds open |
 
 ## Throughput (bench.py per entry)
 Every entry also measures three loaders delivering the same batch to the GPU (zoo/_bench.py):
