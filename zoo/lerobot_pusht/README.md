@@ -18,6 +18,7 @@ Check (`python zoo/lerobot_pusht/check.py PUSHT INDEX_DIR`, 25,650 frames):
 | *_is_pad == LeRobot's | yes |
 | image deltas padded at episode starts as LeRobot | yes (13 samples in 31 batches) |
 | video frames vs LeRobot's frames (PyAV decode of the mp4) | 0.36 uint8 levels mean |
+| two cameras (video columns) in one pipeline, synchronised | yes |
 
 Gaps found:
 - FIXED: AV1 video (LeRobot v3's default codec): CPU decode via libdav1d (av1C extradata), NVDEC
@@ -26,5 +27,7 @@ Gaps found:
 - FIXED (gap B): row-offset gathers for non-video keys (`Pipeline.offsets`, clamped to contiguous
   groups, *_is_pad); offset video frames clamped to a per-unit span (`UnitTable(clamp=)`: episodes
   inside one video).
-- OPEN (gap C): several video columns per pipeline (multi-camera LeRobot datasets).
+- FIXED (gap C): several video columns per pipeline (`.video(column="cam_a")...video(column="cam_b")`,
+  one plan: same units / starts / draws per camera; batch[camera], batch[camera + ".frame"]);
+  index_table indexes every video file column in place (`<column>_index` sidecars).
 - GPU AV1 decode needs NVDEC AV1 (Ampere+); this Turing GPU decodes AV1 on the CPU.

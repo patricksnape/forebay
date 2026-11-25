@@ -94,6 +94,9 @@ pub struct AudioOut {
 pub struct VideoConfig {
     /// Lance dataset with `media` and `media_index` blob columns (forebay ingest), local or s3://.
     pub uri: String,
+    /// The video blob column (its index: `<blob>_index`); several video lanes over one plan read
+    /// one camera each.
+    pub blob: String,
     /// Manifest directory (default `<uri>/_forebay`; for s3:// datasets fetched to a local cache).
     pub manifest: Option<PathBuf>,
     pub endpoint: Option<String>,
@@ -282,6 +285,7 @@ impl VideoConfig {
             cpu_decoders: 0,
             crops: None,
             unit_clamp: None,
+            blob: "media".into(),
             crop_jitter: (0.0, 0.0),
             fit: Fit::Squash,
             pad: None,
@@ -369,17 +373,22 @@ pub struct LaneStats {
     pub setup_ns: AtomicU64,
 }
 
-fn manifest_rows(dir: &std::path::Path, uri: &str) -> Result<(Vec<Arc<str>>, Vec<Row>)> {
+fn manifest_rows(
+    dir: &std::path::Path,
+    uri: &str,
+    blob: &str,
+) -> Result<(Vec<Arc<str>>, Vec<Row>)> {
     use arrow::array::{Array, AsArray};
     use arrow::datatypes::{DataType, Int32Type, Int64Type};
     let m = forebay_manifest::Manifest::open(dir)
         .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
+    let index_col = format!("{blob}_index");
     let mb = m
-        .blob("media")
-        .ok_or_else(|| Error::Other("manifest has no `media` blob".into()))?;
+        .blob(blob)
+        .ok_or_else(|| Error::Other(format!("manifest has no `{blob}` blob")))?;
     let ib = m
-        .blob("media_index")
-        .ok_or_else(|| Error::Other("manifest has no `media_index` blob".into()))?;
+        .blob(&index_col)
+        .ok_or_else(|| Error::Other(format!("manifest has no `{index_col}` blob")))?;
     let objects: Vec<Arc<str>> = m
         .objects_at(uri)
         .iter()
@@ -2388,7 +2397,7 @@ fn open_video(
                 Some(d) => d.clone(),
                 None => fetch_manifest(rt, st, bucket, prefix)?,
             };
-            let (o, r) = manifest_rows(&dir, &cfg.uri)?;
+            let (o, r) = manifest_rows(&dir, &cfg.uri, &cfg.blob)?;
             (o, r, Vec::new())
         }
         (SourceKind::Manifest, _, _) => {
@@ -2396,7 +2405,7 @@ fn open_video(
                 .manifest
                 .clone()
                 .unwrap_or_else(|| PathBuf::from(&cfg.uri).join("_forebay"));
-            let (o, r) = manifest_rows(&dir, &cfg.uri)?;
+            let (o, r) = manifest_rows(&dir, &cfg.uri, &cfg.blob)?;
             (o, r, Vec::new())
         }
         (SourceKind::Folder, Some((_, prefix)), Some(st)) => {

@@ -442,6 +442,7 @@ class _Video:
     offsets: tuple | None = None
     spread: float | None = None
     whole: bool = False
+    column: str = "media"
 
 
 @dataclass(frozen=True)
@@ -463,6 +464,8 @@ class Pipeline:
     plan: Plan
     _image: _Image | None = None
     _video: _Video | None = None
+    #: Further video columns (cameras) over the same plan: .video(column=...) again.
+    _more_videos: tuple = ()
     _audio: _Audio | None = None
     _tensors: tuple = ()
     _patches: _Patches | None = None
@@ -593,7 +596,8 @@ class Pipeline:
               size=224, align: str = "random", short: str = "pad", sessions: int = 3,
               buckets=None, manifest: str | None = None, decode: str = "nvdec",
               cpu_threads: int | None = None, crop=None, crop_jitter=(0.0, 0.0), offsets=None,
-              spread: float | None = None, whole: bool = False, fit: str = "squash", pad=None) -> Pipeline:
+              spread: float | None = None, whole: bool = False, fit: str = "squash", pad=None,
+              column: str = "media") -> Pipeline:
         """Clips of `frames` frames: every `stride`th source frame (default 1), or at `fps` frames per
         second whatever the source rate (frames=4k+1 for Wan-style VAEs is just frames=81), or at
         `offsets` (seconds from an anchor time, LeRobot delta_timestamps style: frames = len(offsets);
@@ -651,13 +655,20 @@ class Pipeline:
             hw = shapes[0][1:]
         else:
             hw = (size, size) if isinstance(size, int) else tuple(size)
-        return replace(self, _video=_Video(frames, stride, fps, hw, 0 if decode == "cpu" else sessions, manifest,
-                                           align=align, short=short, decode=decode, cpu_threads=cpu_threads,
-                                           crop=crop, crop_jitter=tuple(crop_jitter), fit=fit, pad=pad,
-                                           offsets=None if offsets is None else tuple(float(x) for x in offsets),
-                                           spread=None if spread is None else float(spread), whole=bool(whole),
-                                           buckets=shapes,
-                                           sample_buckets=None if buckets is None else tuple(buckets)))
+        spec = _Video(frames, stride, fps, hw, 0 if decode == "cpu" else sessions, manifest,
+                      align=align, short=short, decode=decode, cpu_threads=cpu_threads,
+                      crop=crop, crop_jitter=tuple(crop_jitter), fit=fit, pad=pad,
+                      offsets=None if offsets is None else tuple(float(x) for x in offsets),
+                      spread=None if spread is None else float(spread), whole=bool(whole),
+                      buckets=shapes,
+                      sample_buckets=None if buckets is None else tuple(buckets), column=column)
+        if self._video is not None and self._video.column != column:
+            # Another camera: its own video lane over the same plan (same units, starts and draws).
+            if spec.buckets or self._video.buckets:
+                raise ValueError("several video columns cannot use buckets")
+            others = tuple(m for m in self._more_videos if m.column != column)
+            return replace(self, _more_videos=others + (spec,))
+        return replace(self, _video=spec)
 
     def audio(self, rate: int = 16000, mono: bool = True, seconds: float | None = None,
               max_seconds: float = 30.0, buckets=None, blob: str = "audio", budget: "Budget | None" = None) -> Pipeline:
@@ -1182,6 +1193,9 @@ class Pipeline:
 
             yield from self._timed(self._mapped(iter_python(self, lanes)), lanes, n_of)
             return
+        if self._video is not None and self._more_videos:
+            yield from self._timed(self._mapped(self._iter_multi_video(lanes)), lanes, n_of)
+            return
         if self._video is not None:
             yield from self._timed(self._mapped(self._iter_video(lanes)), lanes, n_of)
             return
@@ -1297,6 +1311,42 @@ class Pipeline:
             self._state["step"] = step + 1
             yield step, batch
 
+    def _iter_multi_video(self, lanes):
+        """Several video columns (cameras) over one plan, advanced in lockstep: every lane plans the
+        same units, starts and draws (one plan), so the clips are synchronised. Per camera
+        batch[column], batch[column + ".frame"] / [".crop"]; shared keys once."""
+        specs = [self._video, *self._more_videos]
+        subs = [(m.column, _checked(replace(self, _video=m, _more_videos=(), _fields=(), _maps=()))) for m in specs]
+        gens = [sub._iter_video(lanes) for _, sub in subs]
+        own = ("video", "frame", "crop", "audio", "short")
+        while True:
+            outs = [next(g) for g in gens]
+            step = outs[0][0]
+            units0 = list(outs[0][1]["unit"])
+            merged = {}
+            for (name, _), (s_, b) in zip(subs, outs):
+                if s_ != step or list(b["unit"]) != units0:
+                    raise RuntimeError(f"forebay: video lanes disagree at step {step} ({name}): an item was skipped "
+                                       f"in one camera; several cameras need every clip readable")
+                for k, v in b.items():
+                    if k == "video":
+                        merged[name] = v
+                    elif k in own:
+                        merged[f"{name}.{k}"] = v
+                    elif k in ("failures", "skipped"):
+                        merged[k] = merged.get(k, 0) + (v or 0)
+                    elif k not in merged:
+                        merged[k] = v
+            if self._fields:
+                fields = _resolve_fields(self)
+                import torch
+
+                per_unit = self.unit_attributes() is not None
+                merged.update(_field_tensors(fields, merged["unit"] if per_unit else merged["row"],
+                                             torch.device("cuda", self._device)))
+            self._state["step"] = step + 1
+            yield step, merged
+
     def _iter_video(self, lanes):
         import torch
 
@@ -1385,7 +1435,7 @@ class Pipeline:
                           or self._tuning.cpu_decoders is None else self._tuning.cpu_decoders),
             crops=(self._unit_boxes() if vd.crop == "units" else
                    None if vd.crop is None else [tuple(map(float, b)) for b in vd.crop]),
-            crops_per_unit=vd.crop == "units", crop_jitter=vd.crop_jitter, fit=vd.fit, pad=vd.pad,
+            crops_per_unit=vd.crop == "units", crop_jitter=vd.crop_jitter, fit=vd.fit, pad=vd.pad, blob=vd.column,
             unit_clamp=(list(map(tuple, p.units.clamp)) if isinstance(p.units, UnitTable) and p.units.clamp is not None
                         else None))
         spec = self._spec_kw()

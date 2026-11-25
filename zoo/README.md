@@ -28,7 +28,7 @@ Run an entry: `python zoo/<domain>/check.py <dataset> [...]` (each README gives 
 | sd_kohya | kohya sd-scripts buckets / repeats / captions | crop="cover"; partial batches (budget flush) |
 | faces_star | STAR on 300VW | HFlip pairs, normal affine, video points; texture ops open |
 | asr_lhotse | Lhotse DynamicBucketingSampler | budget batching (variable B) |
-| lerobot_pusht | LeRobot v3 delta_timestamps | AV1, videos in place, offsets, unit clamp; multi-camera video open |
+| lerobot_pusht | LeRobot v3 delta_timestamps | AV1, videos in place, offsets, unit clamp, several video columns (cameras) |
 | av2_cbgs | mmdet3d CBGS | Balance(multi="sum"); sweep point clouds open |
 
 ## Throughput (bench.py per entry)

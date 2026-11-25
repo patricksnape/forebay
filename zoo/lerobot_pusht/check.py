@@ -63,6 +63,25 @@ r.check("image deltas padded at episode starts exactly where LeRobot pads (frame
         samples_with_padding=edge)
 r.check("video frames == LeRobot's frames at its timestamps (PyAV decode), mean abs uint8", np.mean(pix) < 2.0,
         mean=float(np.mean(pix)), worst=float(max(pix)))
+# Multi-camera (LeRobot datasets with several camera keys): two video columns over one plan. The
+# same mp4 as both cameras: their clips must be identical (one plan: same units, starts, draws).
+import torch  # noqa: E402
+
+from forebay.tools.index_files import File, index_table  # noqa: E402
+
+two = index_uri.rstrip("/") + "-twocam"
+if not os.path.exists(os.path.join(two, "_forebay")):
+    mp4 = os.path.join(root, "videos/observation.image/chunk-000/file-000.mp4")
+    index_table(two, [{"cam_a": mp4, "cam_b": mp4}], files={"cam_a": File(), "cam_b": File()})
+p2 = L.pipeline(index_uri, d, batch=16)
+p2 = __import__("dataclasses").replace(p2, plan=__import__("dataclasses").replace(p2.plan, source=__import__("forebay").Dataset(two)),
+                                       _video=__import__("dataclasses").replace(p2._video, column="cam_a"))
+p2 = p2.video(frames=2, offsets=R.DELTAS["observation.image"], size=96, decode="cpu", cpu_threads=8, column="cam_b")
+it = iter(p2.to_torch("cuda:0"))
+_, b2 = next(it)
+it.close()
+r.check("two cameras (video columns) in one pipeline: synchronised clips",
+        bool(torch.equal(b2["cam_a.frame"], b2["cam_b.frame"])) and bool(torch.equal(b2["cam_a"], b2["cam_b"])),
+        keys=",".join(k for k in sorted(b2) if k.startswith("cam_")))
 r.gap("AV1 on the GPU needs NVDEC AV1 (Ampere+); Turing / older decode AV1 on the CPU (libdav1d)")
-r.gap("LeRobot's multi-camera datasets: one video lane per camera key (several video columns per pipeline: gap C)")
 r.done()

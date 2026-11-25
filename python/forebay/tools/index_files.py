@@ -60,6 +60,22 @@ def index_table(dataset_uri: str, rows, files: dict, scalars=None, out: str | No
     for c in files:
         if c not in cols:
             raise ValueError(f"files: no column {c!r} (have {sorted(cols)})")
+    # Video file columns (local): forebay's media index per file as a sidecar `<column>_index`
+    # (under the dataset directory), the first video column's planner columns (duration, fps, ...).
+    files = dict(files)
+    if "://" not in dataset_uri:
+        first_video = True
+        for c in list(files):
+            vals = [v for v in cols[c] if isinstance(v, str)]
+            if vals and all(v.lower().endswith(VIDEO_EXT) for v in vals) and f"{c}_index" not in cols:
+                root = files[c].root or dataset_uri
+                idx = _media_indexes(dataset_uri, [_resolve(v, root) for v in cols[c]], c)
+                cols[f"{c}_index"] = idx.pop("media_index")
+                files[f"{c}_index"] = File()
+                if first_video:
+                    for k, vv in idx.items():
+                        cols.setdefault(k, vv)
+                    first_video = False
     # Resolve every file value to (uri, offset, length or None).
     refs = {}
     for c, spec in files.items():
@@ -130,12 +146,7 @@ def index_files(dataset_uri: str, files, column: str = "image", label: str | Non
     if not paths:
         raise ValueError(f"no files from {files!r}")
     rows = {column: paths}
-    if all(p.lower().endswith(VIDEO_EXT) for p in paths) and "://" not in dataset_uri:
-        # Videos in place: forebay's media index per file goes into the dataset's own directory
-        # (DATASET/_forebay_media/; the media files are not touched), with the planner columns.
-        rows.update(_media_indexes(dataset_uri, paths))
-        if column != "media":
-            raise ValueError('index_files: video files go in column "media" (the video lane reads it)')
+    # (Video files: index_table writes their media indexes, under DATASET/_forebay_media/.)
     if label == "parent":
         parents = [p.rstrip("/").rsplit("/", 2)[-2] for p in paths]
         names = sorted(set(parents))
@@ -144,16 +155,13 @@ def index_files(dataset_uri: str, files, column: str = "image", label: str | Non
         rows["class"] = parents
     elif label is not None:
         raise ValueError("label: 'parent' or None (use index_table with a CSV for other labels)")
-    fl = {column: File()}
-    if "media_index" in rows:
-        fl["media_index"] = File()
-    return index_table(dataset_uri, rows, files=fl, out=out, endpoint=endpoint)
+    return index_table(dataset_uri, rows, files={column: File()}, out=out, endpoint=endpoint)
 
 
 VIDEO_EXT = (".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v")
 
 
-def _media_indexes(dataset_uri: str, paths) -> dict:
+def _media_indexes(dataset_uri: str, paths, column: str = "media") -> dict:
     """Columns media_index (sidecar index files under DATASET/_forebay_media), duration, fps,
     frames, width, height, video_codec of local video files."""
     import forebay._forebay as fb
@@ -163,7 +171,7 @@ def _media_indexes(dataset_uri: str, paths) -> dict:
     cols = {"media_index": [], "duration": [], "fps": [], "frames": [], "width": [], "height": [], "video_codec": []}
     for i, p in enumerate(paths):
         index, s = fb.ingest(p)
-        f = os.path.join(d, f"{i:08d}.fbix")
+        f = os.path.join(d, f"{column}-{i:08d}.fbix")
         with open(f, "wb") as fh:
             fh.write(index)
         cols["media_index"].append(f)
