@@ -2100,10 +2100,11 @@ impl VideoPlanner {
                     .unwrap_or_else(|| (upper[k] as f64 * share).round() as u32)
             };
             let mut reqs = Vec::new();
-            if let (Some(p), false) = (&p, hit) {
+            if let Some(p) = &p {
                 let r = &m.rows[row as usize];
                 let obj = m.objects[r.media.0 as usize].clone();
-                for g in &p.groups {
+                // A pool hit reads only its audio.
+                for g in p.groups.iter().filter(|_| !hit) {
                     reqs.push(Read::new(
                         obj.clone(),
                         r.media.1 + g.range.start..r.media.1 + g.range.end,
@@ -2634,11 +2635,6 @@ impl VideoLane {
                 "no decoders: sessions and cpu_decoders are both 0".into(),
             ));
         }
-        if cfg.gpu_pool_bytes > 0 && cfg.audio.is_some() {
-            return Err(Error::Other(
-                "video decoded pool: not with audio (clips' audio is decoded per use)".into(),
-            ));
-        }
         let pool_kernels = if cfg.gpu_pool_bytes > 0 {
             Some(crate::video_pool::Kernels::new(&ctx).map_err(Error::Other)?)
         } else {
@@ -2684,8 +2680,9 @@ impl VideoLane {
                     Box::new(move || session_thread(c, j, hybrid, pad, d, slot_bytes, aout, st)),
                 ))?;
         }
-        // The IO task completes pool hits itself (they never reach a decoder).
+        // The IO task completes pool hits itself (they never reach a decoder), audio included.
         let done_io = done_tx.clone();
+        let aout_io = cfg.audio.zip(audio_shape).map(|(a, (c, n))| (a.rate, c, n));
         drop(done_tx);
 
         // IO: item by item, in planner order, `lookahead` items in flight.
@@ -2801,7 +2798,11 @@ impl VideoLane {
                 let hit = pool.is_hit();
                 async move {
                     let need: u64 = if hit {
-                        0
+                        // A hit reads only its audio (the frames come from the pool).
+                        planned
+                            .as_ref()
+                            .and_then(|p| p.aud.as_ref())
+                            .map_or(0, |a| a.range.end - a.range.start)
                     } else {
                         planned.as_ref().map_or(0, |p| {
                             p.groups
@@ -2852,13 +2853,11 @@ impl VideoLane {
                                 aud,
                                 ..
                             } = planned?;
-                            if hit {
-                                // Served from the pool: nothing to read.
-                                return Some((ix, Vec::new(), Vec::new(), shown, t0));
-                            }
                             // One read_many_mut: a clip's frame groups (and audio) are
-                            // neighbouring ranges of one object, merged into few GETs.
+                            // neighbouring ranges of one object, merged into few GETs. A pool hit
+                            // reads only its audio (its frames come from the pool).
                             let obj = objects[r.media.0 as usize].clone();
+                            let groups = if hit { Vec::new() } else { groups };
                             let mut reqs: Vec<Read> = groups
                                 .iter()
                                 .map(|g| {
@@ -3014,7 +3013,9 @@ impl VideoLane {
                     // earlier position, is done by then); the slot is complete now.
                     f.batch.hits.lock().unwrap().push((slot, c.clone(), crop));
                     let ok = item_ok(&f);
-                    if !tokio::task::block_in_place(|| complete(f, ok, None, &stats2, &done_io)) {
+                    // (Its audio, read above, is decoded here as a decoded item's would be.)
+                    if !tokio::task::block_in_place(|| complete(f, ok, aout_io, &stats2, &done_io))
+                    {
                         return;
                     }
                 } else if !tokio::task::block_in_place(|| jobs_io.0.push(f)) {

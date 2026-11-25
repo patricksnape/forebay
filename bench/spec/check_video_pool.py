@@ -16,15 +16,17 @@ N, MB = 60, 1024
 n = int(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=8)).video(frames=16).plan_view(steps=1).epoch_samples)
 
 
-def pipe(decode, pool, fit="squash"):
+def pipe(decode, pool, fit="squash", audio=False):
     p = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=8, seed=1, window=fb.Window(reuse=4), weights=(4.0,) * n))
          .video(frames=16, stride=2, size=112, align="keyframe", decode=decode, fit=fit,
                 pad=(30, 60, 90) if fit == "contain" else None))
+    if audio:
+        p = p.audio(rate=16000, seconds=1.0)
     return p.to_torch("cuda:0", tuning=fb.Tuning(gpu_pool_mb=pool) if pool else None)
 
 
-def run(decode, pool, fit="squash"):
-    p = pipe(decode, pool, fit)
+def run(decode, pool, fit="squash", audio=False):
+    p = pipe(decode, pool, fit, audio)
     it, out = iter(p), []
     for i, (_, b) in enumerate(it):
         out.append({k: (v.clone() if torch.is_tensor(v) else v) for k, v in b.items()})
@@ -56,4 +58,13 @@ for decode, fit in (("nvdec", "squash"), ("cpu", "squash"), ("hybrid", "squash")
     lo, hi = cum[N - 1], cum[min(N + 40, len(cum)) - 1]
     print(f"{decode}, {fit}: pooled == unpooled on {N} batches; lane hits {hits} (plan {lo}..{hi})")
     assert lo <= hits <= hi
+# With audio: hits read only their audio range; video and audio both equal the unpooled run.
+ra, _ = run("nvdec", 0, audio=True)
+pa, hits = run("hybrid", MB, audio=True)
+for x, y in zip(ra, pa):
+    assert torch.equal(x["video"], y["video"]) and torch.equal(x["audio"], y["audio"]), "audio run differs"
+assert hits > 0 and ra[0]["audio"].abs().sum() > 0
+va = pipe("nvdec", MB, audio=True).plan_view(steps=N, resolve=True)
+assert va.steps["pool_hits"].sum() == view.steps["pool_hits"][:N].sum()
+print(f"with audio (hybrid): pooled == unpooled, video and audio, on {N} batches; lane hits {hits}")
 print("ok")
