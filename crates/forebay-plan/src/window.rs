@@ -441,6 +441,7 @@ impl WindowPlan {
         // Reads of each block in read order: a block's j-th read (by read index) gets its share.
         let mut batches: Vec<(u32, Vec<Use>, bool)> = Vec::new();
         let mut carry: Vec<Use> = Vec::new();
+        let mut prev_placed: BTreeMap<u32, Vec<Use>> = BTreeMap::new();
         let mut first: Vec<Use> = Vec::new();
         let mut copy_next: BTreeMap<u64, u32> = BTreeMap::new();
         for w in 0..stats.windows {
@@ -503,8 +504,23 @@ impl WindowPlan {
             stats.carried += order.len() as u64;
             order.extend(keyed.into_iter().map(|(_, x)| x));
             let last = w + 1 == stats.windows;
-            let (made, rest, filled) = self.compose(order, g, last);
+            // Top-up donors: uses placed in the previous window (still resident: carried uses
+            // outlive their window by one) and, for stale remainders, this window's too.
+            let (made, rest, filled) = self.compose(order, g, last, &prev_placed);
             stats.filled += filled;
+            let mut donors: BTreeMap<u32, Vec<Use>> = prev_placed.clone();
+            let mut cur_placed: BTreeMap<u32, Vec<Use>> = BTreeMap::new();
+            if let Some(groups) = self.rule_groups() {
+                for (uses, _) in &made {
+                    for x in uses {
+                        donors.entry(groups[x.unit as usize]).or_default().push(*x);
+                        cur_placed
+                            .entry(groups[x.unit as usize])
+                            .or_default()
+                            .push(*x);
+                    }
+                }
+            }
             for (uses, ok) in made {
                 if first.len() < g {
                     first.extend(uses.iter().take(g - first.len()));
@@ -536,8 +552,12 @@ impl WindowPlan {
             } else if !stale.is_empty() {
                 // As at the epoch's end: top up groups' remainders (Homogeneous / PerBatch), relax
                 // the rest; a remainder shorter than a batch is completed by the freshest uses.
+                // Groups are first completed from fresh uses of the same group (still resident:
+                // other rows), so repeats of the stale uses themselves are the last resort.
                 let n_stale = stale.len() as u64;
-                let (made, rest, filled) = self.compose(stale, g, true);
+                let mut stale = stale;
+                self.borrow_fresh(&mut stale, &mut fresh, g);
+                let (made, rest, filled) = self.compose(stale, g, true, &donors);
                 stats.filled += filled;
                 for (uses, ok) in made {
                     stats.well_formed += u64::from(ok);
@@ -559,6 +579,7 @@ impl WindowPlan {
                 fresh.splice(0..0, it.remainder().iter().cloned());
             }
             carry = fresh;
+            prev_placed = cur_placed;
         }
         // Leftovers of the last window: a partial batch, completed from the most recent full batch
         // (its reads are still resident; the epoch's first uses were read windows ago), or from the
@@ -608,6 +629,44 @@ impl WindowPlan {
         }
     }
 
+    /// Move into `stale` the fresh uses that complete its groups (Homogeneous: to a multiple of
+    /// the batch, PerBatch: of k), preferring rows the group's stale uses do not have.
+    fn borrow_fresh(&self, stale: &mut Vec<Use>, fresh: &mut Vec<Use>, g: usize) {
+        let (groups, unit) = match &self.cfg.rule {
+            Rule::Homogeneous { groups, .. } => (groups, g),
+            Rule::PerBatch { groups, k, .. } => (groups, *k as usize),
+            _ => return,
+        };
+        let mut need: BTreeMap<u32, usize> = BTreeMap::new();
+        let mut have: BTreeMap<u32, std::collections::BTreeSet<u64>> = BTreeMap::new();
+        for x in stale.iter() {
+            let gr = groups[x.unit as usize];
+            *need.entry(gr).or_insert(0) += 1;
+            have.entry(gr).or_default().insert(x.unit);
+        }
+        for n in need.values_mut() {
+            *n = (unit - *n % unit) % unit;
+        }
+        // Two passes: rows the group lacks first, then any (a repeat of a fresh use is still a
+        // different use).
+        for pass in 0..2 {
+            let mut keep = Vec::with_capacity(fresh.len());
+            for x in fresh.drain(..) {
+                let gr = groups[x.unit as usize];
+                let new_row = have.get(&gr).is_none_or(|h| !h.contains(&x.unit));
+                match need.get_mut(&gr) {
+                    Some(n) if *n > 0 && (pass == 1 || new_row) => {
+                        *n -= 1;
+                        have.entry(gr).or_default().insert(x.unit);
+                        stale.push(x);
+                    }
+                    _ => keep.push(x),
+                }
+            }
+            *fresh = keep;
+        }
+    }
+
     /// Does `b` satisfy the rule?
     fn well_formed(&self, b: &[Use]) -> bool {
         match &self.cfg.rule {
@@ -632,8 +691,51 @@ impl WindowPlan {
     /// Batches from `order` under the rule; returns (batches, leftovers). The last window of an epoch
     /// relaxes Carry (nothing to carry into); Relax places leftovers in rule-breaking batches; Strict
     /// returns them as leftovers (dropped by the caller at the epoch's end, carried before it).
-    fn compose(&self, order: Vec<Use>, g: usize, last: bool) -> Composed {
+    /// Groups of the rule's attribute (Homogeneous / PerBatch), else None.
+    fn rule_groups(&self) -> Option<&Arc<Vec<u32>>> {
+        match &self.cfg.rule {
+            Rule::Homogeneous { groups, .. } | Rule::PerBatch { groups, .. } => Some(groups),
+            _ => None,
+        }
+    }
+
+    /// `need` uses to top up `part` (a group's remainder): uses of other rows of the group placed
+    /// this window (`placed`, then `donors`), each row once; repeats of `part` only if those run out.
+    fn top_up(
+        part: &[Use],
+        need: usize,
+        placed: Option<&Vec<Use>>,
+        donors: Option<&Vec<Use>>,
+    ) -> Vec<Use> {
+        let mut have: std::collections::BTreeSet<u64> = part.iter().map(|x| x.unit).collect();
+        let mut top = Vec::with_capacity(need);
+        for x in placed
+            .into_iter()
+            .chain(donors)
+            .flat_map(|v| v.iter().rev())
+        {
+            if top.len() == need {
+                break;
+            }
+            if have.insert(x.unit) {
+                top.push(*x);
+            }
+        }
+        let short = need - top.len();
+        top.extend(part.iter().cycle().take(short).cloned());
+        top
+    }
+
+    fn compose(
+        &self,
+        order: Vec<Use>,
+        g: usize,
+        last: bool,
+        donors: &BTreeMap<u32, Vec<Use>>,
+    ) -> Composed {
         let mut out: Vec<(Vec<Use>, bool)> = Vec::new();
+        // Uses placed by this call, by group (top-up donors).
+        let mut placed: BTreeMap<u32, Vec<Use>> = BTreeMap::new();
         match &self.cfg.rule {
             Rule::None => {
                 let mut it = order.chunks_exact(g);
@@ -648,16 +750,31 @@ impl WindowPlan {
                 for x in order {
                     let v = q.entry(groups[x.unit as usize]).or_default();
                     v.push(x);
-                    if v.len() == g {
-                        out.push((std::mem::take(v), true));
+                    if v.len() >= g {
+                        // g different rows when the group has them (else the oldest g).
+                        let mut d: VecDeque<Use> = std::mem::take(v).into();
+                        let b = if distinct_units(&d) >= g {
+                            take_distinct(&mut d, g)
+                        } else {
+                            d.drain(..g).collect()
+                        };
+                        *v = d.into();
+                        placed
+                            .entry(groups[b[0].unit as usize])
+                            .or_default()
+                            .extend(b.iter().copied());
+                        out.push((b, true));
                     }
                 }
                 let mut filled = 0u64;
                 if last && *policy == Policy::Carry {
                     // Top each group's remainder up to a batch from its own uses.
-                    for v in q.values_mut().filter(|v| !v.is_empty() && 2 * v.len() >= g) {
+                    for (gr, v) in q
+                        .iter_mut()
+                        .filter(|(_, v)| !v.is_empty() && 2 * v.len() >= g)
+                    {
                         let need = g - v.len();
-                        let top: Vec<Use> = v.iter().cycle().take(need).cloned().collect();
+                        let top = Self::top_up(v, need, placed.get(gr), donors.get(gr));
                         filled += need as u64;
                         v.extend(top);
                         out.push((std::mem::take(v), true));
@@ -704,10 +821,10 @@ impl WindowPlan {
                     q.entry(gr).or_default().push_back(x);
                 }
                 loop {
-                    // The p ready groups whose oldest pending use came first.
+                    // The p ready groups (k distinct rows pending) whose oldest use came first.
                     let mut ready: Vec<(usize, u32)> = q
                         .iter()
-                        .filter(|(_, v)| v.len() >= k)
+                        .filter(|(_, v)| distinct_units(v) >= k)
                         .map(|(&gr, _)| (first_seen[&gr], gr))
                         .collect();
                     if ready.len() < p {
@@ -717,7 +834,10 @@ impl WindowPlan {
                     let mut b = Vec::with_capacity(g);
                     for &(_, gr) in ready.iter().take(p) {
                         let v = q.get_mut(&gr).unwrap();
-                        b.extend(v.drain(..k));
+                        // k different rows (a read's several uses would otherwise sit together).
+                        let part = take_distinct(v, k);
+                        placed.entry(gr).or_default().extend(part.iter().copied());
+                        b.extend(part);
                         // Re-age the group: its next uses wait behind other groups.
                         first_seen.insert(gr, usize::MAX / 2 + out.len());
                     }
@@ -725,26 +845,88 @@ impl WindowPlan {
                 }
                 let mut filled = 0u64;
                 if last && *policy == Policy::Carry {
-                    // Top up groups short of k from their own uses, then batch p groups at a time.
-                    let mut ready: Vec<(usize, u32)> = q
-                        .iter()
-                        .filter(|(_, v)| !v.is_empty() && 2 * v.len() >= k)
-                        .map(|(&gr, _)| (first_seen[&gr], gr))
-                        .collect();
-                    ready.sort();
-                    for chunk in ready.chunks(p).filter(|c| c.len() == p) {
-                        let mut b = Vec::with_capacity(g);
-                        for &(_, gr) in chunk {
-                            let v = q.get_mut(&gr).unwrap();
-                            let take = v.len().min(k);
-                            let mut part: Vec<Use> = v.drain(..take).collect();
-                            let need = k - part.len();
-                            let top: Vec<Use> = part.iter().cycle().take(need).cloned().collect();
-                            filled += need as u64;
-                            part.extend(top);
-                            b.extend(part);
+                    // Top up groups short of k, then batch p groups at a time: a remainder of at
+                    // least half of k, or any remainder whose group has enough other resident rows
+                    // placed (the top-up is then other rows, not repeats).
+                    let others = |gr: &u32, v: &VecDeque<Use>| {
+                        let have: std::collections::BTreeSet<u64> =
+                            v.iter().map(|x| x.unit).collect();
+                        let mut s = std::collections::BTreeSet::new();
+                        placed
+                            .get(gr)
+                            .into_iter()
+                            .chain(donors.get(gr))
+                            .flatten()
+                            .filter(|x| !have.contains(&x.unit) && s.insert(x.unit))
+                            .count()
+                    };
+                    // Rounds: a group's second copy of a row cannot join the batch its first
+                    // copy went to; it waits for the next round's batch.
+                    loop {
+                        let mut progressed = false;
+                        let mut ready: Vec<(usize, u32)> = q
+                            .iter()
+                            .filter(|(gr, v)| {
+                                !v.is_empty()
+                                    && (2 * distinct_units(v) >= k
+                                        || others(gr, v) >= k - distinct_units(v).min(k))
+                            })
+                            .map(|(&gr, _)| (first_seen[&gr], gr))
+                            .collect();
+                        ready.sort();
+                        // A last chunk of fewer than p groups is completed with whole groups of other
+                        // resident rows (k each, counted as filled), so it is well-formed too.
+                        let short = ready.len() % p;
+                        let mut extra: Vec<u32> = Vec::new();
+                        if short > 0 {
+                            let in_chunk: std::collections::BTreeSet<u32> =
+                                ready[ready.len() - short..].iter().map(|x| x.1).collect();
+                            let mut cands: Vec<u32> =
+                                placed.keys().chain(donors.keys()).copied().collect();
+                            cands.sort_unstable();
+                            cands.dedup();
+                            for gr in cands {
+                                if extra.len() + short == p {
+                                    break;
+                                }
+                                if in_chunk.contains(&gr) {
+                                    continue;
+                                }
+                                let rows = Self::top_up(&[], k, placed.get(&gr), donors.get(&gr));
+                                let distinct: std::collections::BTreeSet<u64> =
+                                    rows.iter().map(|x| x.unit).collect();
+                                if rows.len() == k && distinct.len() == k {
+                                    extra.push(gr);
+                                }
+                            }
                         }
-                        out.push((b, true));
+                        let complete = extra.len() + short == p;
+                        for chunk in ready.chunks(p).filter(|c| c.len() == p || complete) {
+                            let mut b = Vec::with_capacity(g);
+                            for &(_, gr) in chunk {
+                                let v = q.get_mut(&gr).unwrap();
+                                // Its distinct rows (a second copy of a row waits), then the top-up.
+                                let take = distinct_units(v).min(k);
+                                let mut part: Vec<Use> = take_distinct(v, take);
+                                let need = k - part.len();
+                                let top =
+                                    Self::top_up(&part, need, placed.get(&gr), donors.get(&gr));
+                                filled += need as u64;
+                                part.extend(top);
+                                b.extend(part);
+                            }
+                            if chunk.len() < p {
+                                for gr in &extra {
+                                    b.extend(Self::top_up(&[], k, placed.get(gr), donors.get(gr)));
+                                    filled += k as u64;
+                                }
+                            }
+                            out.push((b, true));
+                            progressed = true;
+                        }
+                        if !progressed {
+                            break;
+                        }
                     }
                 }
                 let rest: Vec<Use> = q.into_values().flatten().collect();
@@ -773,6 +955,28 @@ impl WindowPlan {
         }
         (out, it.remainder().to_vec())
     }
+}
+
+/// Distinct units among pending uses.
+fn distinct_units(v: &VecDeque<Use>) -> usize {
+    let mut s = std::collections::BTreeSet::new();
+    v.iter().filter(|x| s.insert(x.unit)).count()
+}
+
+/// The first `k` uses of distinct units, removed from `v` (the others keep their order); the
+/// caller made sure `v` has `k` distinct units.
+fn take_distinct(v: &mut VecDeque<Use>, k: usize) -> Vec<Use> {
+    let mut seen = std::collections::BTreeSet::new();
+    let (mut take, mut keep) = (Vec::with_capacity(k), VecDeque::with_capacity(v.len()));
+    for x in v.drain(..) {
+        if take.len() < k && seen.insert(x.unit) {
+            take.push(x);
+        } else {
+            keep.push_back(x);
+        }
+    }
+    *v = keep;
+    take
 }
 
 #[cfg(test)]
@@ -940,6 +1144,49 @@ mod tests {
         assert_eq!(steps.len(), 8, "{steps:?}");
         let gaps: Vec<u64> = steps.windows(2).map(|w| w[1] - w[0]).collect();
         assert!(gaps.iter().all(|&g| g >= 1), "{gaps:?}");
+    }
+
+    #[test]
+    fn perbatch_batches_hold_distinct_rows() {
+        // 1000 groups x 50 units, interleaved; 4% oversampled (two uses of a unit sit together in
+        // its window); P x K = 16 x 4. A batch takes k different rows per group, and remainders are
+        // topped up from other resident rows of the group, not repeats of the remainder.
+        let n = 50_000u64;
+        let groups: Arc<Vec<u32>> = Arc::new((0..n as u32).map(|u| (u * 7919) % 1000).collect());
+        let w: Vec<f64> = (0..n)
+            .map(|u| if u % 25 == 0 { 2.0 } else { 1.0 })
+            .collect();
+        let layout = Layout::runs(n, 16, &vec![50_000u64; n as usize]);
+        let p = WindowPlan::new(
+            WindowConfig {
+                seed: 7,
+                global_batch: 64,
+                reuse: 8,
+                pool_bytes: 256 << 20,
+                rule: Rule::PerBatch {
+                    groups,
+                    k: 4,
+                    policy: Policy::Carry,
+                },
+                carry_windows: 1,
+            },
+            layout,
+            Repeats::weighted(&w),
+        );
+        let st = p.epoch_stats(0);
+        let mut dups = 0;
+        for s in 0..p.epoch_steps(0) {
+            let b = p.batch(s);
+            let mut seen = std::collections::BTreeSet::new();
+            dups += b.uses.iter().filter(|x| !seen.insert(x.unit)).count();
+        }
+        // (Was 1,897 repeated rows from 1,888 top-ups, 98% well-formed; what remains comes from
+        // forced uses at window boundaries and the epoch's end.)
+        assert!(
+            dups * 1000 < st.uses as usize,
+            "{dups} repeated rows ({st:?})"
+        );
+        assert!(st.well_formed * 100 >= st.steps * 99, "{st:?}");
     }
 
     #[test]
