@@ -50,8 +50,10 @@ def _image_dtype(a: np.ndarray) -> np.ndarray:
     return a.astype(np.float32)
 
 
-def encode_case(image: np.ndarray, label: np.ndarray, chunk: int = 32, level: int = 3):
-    """(image blob, label blob, index blob) of one case."""
+def encode_case(image: np.ndarray, label: np.ndarray, chunk: int = 32, level: int = 3, frame_kb: int = 64):
+    """(image blob, label blob, index blob) of one case. frame_kb: FBZC frame size of each chunk's
+    blobs (independent zstd frames: smaller ones give GPU decompression (nvCOMP) more parallel work,
+    see patches(decompress="gpu"); larger compress slightly better)."""
     from forebay import encode_blob
 
     img = _image_dtype(np.asarray(image))
@@ -76,8 +78,8 @@ def encode_case(image: np.ndarray, label: np.ndarray, chunk: int = 32, level: in
             for x in range(gw):
                 sl = (slice(z * chunk, (z + 1) * chunk), slice(y * chunk, (y + 1) * chunk),
                       slice(x * chunk, (x + 1) * chunk))
-                a = encode_blob(np.ascontiguousarray(img[(slice(None),) + sl]), chunk=64 << 10, level=level)
-                b = encode_blob(np.ascontiguousarray(lab[sl]), filter="none", chunk=64 << 10, level=level)
+                a = encode_blob(np.ascontiguousarray(img[(slice(None),) + sl]), chunk=frame_kb << 10, level=level)
+                b = encode_blob(np.ascontiguousarray(lab[sl]), filter="none", chunk=frame_kb << 10, level=level)
                 ib.append(a), lb.append(b)
                 io += len(a)
                 lo += len(b)
@@ -104,7 +106,8 @@ def msd_cases(task_dir: str, split: str = "training"):
 
 
 def ingest(out: str, cases, chunk: int = 32, preprocess=None, level: int = 3, storage_options=None,
-           manifest: bool = True, rows_per_batch: int = 4, manifest_bin: str | None = None) -> str:
+           manifest: bool = True, rows_per_batch: int = 4, manifest_bin: str | None = None,
+           frame_kb: int = 16) -> str:
     """Write `cases` ((image, label[, name]) of paths or arrays) to `out` and build its manifest."""
     import lance
     import pyarrow as pa
@@ -126,7 +129,7 @@ def ingest(out: str, cases, chunk: int = 32, preprocess=None, level: int = 3, st
                 if preprocess is not None:
                     img, lab = preprocess(img, lab)
                 name = c[2] if len(c) > 2 else (c[0] if isinstance(c[0], str) else f"case{s + i}")
-                a, b, x = encode_case(img, lab, chunk, level)
+                a, b, x = encode_case(img, lab, chunk, level, frame_kb)
                 shp = (1, *np.shape(img)) if np.ndim(img) == 3 else tuple(np.shape(img))
                 rows.append((s + i, str(name), list(map(int, shp)), int(np.max(lab)), a, b, x))
                 print(f"  {name}: {shp} -> {len(a) / 2**20:.1f} MB image, {len(x) / 2**10:.0f} KB index", flush=True)
@@ -140,7 +143,26 @@ def ingest(out: str, cases, chunk: int = 32, preprocess=None, level: int = 3, st
                         storage_options=storage_options or None)
     if manifest:
         build_manifest(out, storage_options, manifest_bin)
+    _write_codec(out, {"chunk": chunk, "frame_kb": frame_kb, "level": level}, storage_options)
     return out
+
+
+def _write_codec(out: str, info: dict, storage_options=None) -> None:
+    """<out>/_forebay/volumes.json: how the chunks were encoded (patches(decompress="auto") reads
+    frame_kb: GPU decompression needs small frames to pay)."""
+    import json
+
+    data = json.dumps(info).encode()
+    if "://" not in out:
+        os.makedirs(os.path.join(out, "_forebay"), exist_ok=True)
+        with open(os.path.join(out, "_forebay", "volumes.json"), "wb") as f:
+            f.write(data)
+        return
+    import pyarrow.fs as pafs
+
+    fs, path = pafs.FileSystem.from_uri(out)
+    with fs.open_output_stream(path.rstrip("/") + "/_forebay/volumes.json") as f:
+        f.write(data)
 
 
 def build_manifest(uri, storage_options=None, manifest_bin=None):
@@ -164,6 +186,7 @@ def main(argv=None):
     ap.add_argument("--msd", required=True, help="Medical Segmentation Decathlon task folder (dataset.json)")
     ap.add_argument("--chunk", type=int, default=32)
     ap.add_argument("--level", type=int, default=3)
+    ap.add_argument("--frame-kb", type=int, default=16, help="FBZC frame size (KiB) of chunk blobs")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--storage-option", action="append", default=[], metavar="K=V")
     ap.add_argument("--manifest-bin", default=None, help="forebay-manifest executable (default: on PATH)")
@@ -172,7 +195,8 @@ def main(argv=None):
     if a.limit:
         cases = cases[:a.limit]
     so = dict(kv.split("=", 1) for kv in a.storage_option)
-    ingest(a.out, cases, chunk=a.chunk, level=a.level, storage_options=so, manifest_bin=a.manifest_bin)
+    ingest(a.out, cases, chunk=a.chunk, level=a.level, storage_options=so, manifest_bin=a.manifest_bin,
+           frame_kb=a.frame_kb)
     print(f"{len(cases)} cases -> {a.out}")
 
 

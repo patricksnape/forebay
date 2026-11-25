@@ -149,6 +149,15 @@ def _nvcomp_path():
     return libs[0] if libs else None
 
 
+def _volume_frame_kb(source) -> int:
+    """FBZC frame size of a volume dataset's chunks (ingest_volumes' volumes.json; 64 if absent:
+    datasets ingested before it was recorded used 64 KiB frames)."""
+    from forebay.kinds import _read_json
+
+    d = _read_json(source.uri, "volumes.json", getattr(source, "endpoint", None)) or {}
+    return int(d.get("frame_kb", 64))
+
+
 def _decompress_args(im):
     """gpu_decompress / nvcomp_lib for an image lane, from .image(decompress=...)."""
     x = (im.clips or {}).get("extra") or {}
@@ -350,7 +359,7 @@ class _Patches:
     ratios: tuple | None = None
     pad_value: float = 0.0
     intensity: tuple | None = None
-    decompress: str = "cpu"
+    decompress: str = "auto"
 
 
 @dataclass(frozen=True)
@@ -526,7 +535,7 @@ class Pipeline:
                                            None if buckets is None else tuple(float(b) for b in buckets), blob))
 
     def patches(self, size=(96, 96, 96), samples: int = 4, pos: float = 1.0, neg: float = 1.0, ratios=None,
-                pad_value: float = 0.0, intensity=None, decompress: str = "cpu") -> Pipeline:
+                pad_value: float = 0.0, intensity=None, decompress: str = "auto") -> Pipeline:
         """3D patches from a volume dataset (forebay.tools.ingest_volumes), MONAI RandCropByPosNegLabel
         style: each volume gives `samples` patches per epoch (weights scale that); a patch is centred
         on a foreground voxel (any label > 0) with odds pos : neg, else on a background voxel, and
@@ -539,9 +548,12 @@ class Pipeline:
         (a_min, a_max, b_min, b_max[, clip=True]) as MONAI ScaleIntensityRange; batch["label"]:
         [B, 1, D, H, W] uint8; batch["row"], ["class"], ["centre"], ["start"] per patch. With
         Plan(window=Window(reuse=samples)) a volume is read whole once and serves all its patches.
-        decompress: "cpu" (workers decompress chunks and assemble patches) or "gpu" (nvCOMP
+        decompress: "cpu" (workers decompress chunks and assemble patches), "gpu" (nvCOMP
         decompresses every chunk of a batch in one call and a gather kernel assembles the patches;
-        the workers only copy compressed chunks; needs nvidia-libnvcomp) or "auto"."""
+        the workers only copy compressed chunks; needs nvidia-libnvcomp) or "auto": GPU when nvCOMP
+        is installed and the volumes were ingested with frames <= 16 KiB (ingest_volumes frame_kb,
+        recorded in _forebay/volumes.json; spleen, 2060S: 8 KiB frames GPU 1,106-1,721 vs CPU
+        ~550 patches/s at a third of the CPU; 64 KiB frames GPU slower at batch 2)."""
         if decompress not in ("cpu", "gpu", "auto"):
             raise ValueError("decompress: 'cpu', 'gpu' or 'auto'")
         sz = (size,) * 3 if isinstance(size, int) else tuple(int(x) for x in size)
@@ -583,7 +595,9 @@ class Pipeline:
                   dp_rank=p.rank[1], shuffle=p.shuffle, threads=self._threads, lookahead=self._lookahead,
                   device=self._device, max_batches_out=self._max_batches_out, io_limit=max(self._io_limit, 32),
                   endpoint=p.source.endpoint, region=p.source.region)
-        if pa.decompress != "cpu":
+        if pa.decompress == "auto" and _volume_frame_kb(p.source) > 16:
+            pass  # large frames (or unknown: datasets ingested before frame_kb was recorded): CPU
+        elif pa.decompress != "cpu":
             lib = _nvcomp_path()
             if lib is None and pa.decompress == "gpu":
                 raise ImportError('patches(decompress="gpu") needs nvCOMP: pip install nvidia-libnvcomp-cu13 or -cu12')

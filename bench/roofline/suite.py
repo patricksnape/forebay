@@ -31,6 +31,8 @@ WORKLOADS = {
     "flow": (["flow", "{d}/flow/sintel/training", "--batches", "600"], "gbps"),
     "python": (["python", "{d}/latents/lance-small", "--batches", "200"], "gbps"),
     "patches": (["patches", "{d}/medical/spleen-raw", "--batch", "2", "--batches", "1500"], "samples_s"),
+    # 16 KiB frames (ingest_volumes default since 3493e65+): decompress="auto" -> nvCOMP on the GPU.
+    "patches-gpu": (["patches", "{d}/medical/spleen-f16", "--batch", "2", "--batches", "1500"], "samples_s"),
     "sintel": (["sintel", "{d}/flow/sintel/training", "--batch", "4", "--batches", "400"], "samples_s"),
     "sintel-fbzc": (["sintel-fbzc", "{d}/flow/sintel/training", "--batch", "4", "--batches", "400",
                      "--decompress", "gpu"], "samples_s"),
@@ -39,7 +41,7 @@ WORKLOADS = {
 
 # Wider tolerances where run-to-run spread is wide (dev box, 2026-11-25: sintel-fbzc 958-1154,
 # patches 645-706 pairs / patches per s within one suite run).
-TOL = {"sintel-fbzc": 0.15, "patches": 0.08, "sintel": 0.08}
+TOL = {"sintel-fbzc": 0.15, "patches": 0.08, "patches-gpu": 0.1, "sintel": 0.08}
 
 
 def machine() -> str:
