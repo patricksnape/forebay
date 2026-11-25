@@ -245,7 +245,7 @@ mod tests {
                 assert!(b.positions.iter().all(|&q| p.locate(q).0 == 0));
             }
         }
-        assert!(partial >= 1 && partial <= 7);
+        assert!((1..=7).contains(&partial));
     }
 
     #[test]

@@ -2298,6 +2298,9 @@ fn audio_cfg(
     Ok(cfg)
 }
 
+/// Python audio budget: (seconds, bucket seconds, quadratic, flush_epochs, padded).
+type BudgetArgs = (f64, Vec<f64>, Option<f64>, bool, bool);
+
 /// What an audio lane will read, without reading or a GPU (same arguments as AudioLane).
 #[pyclass(module = "forebay._forebay")]
 pub struct AudioPlanner {
@@ -2351,7 +2354,7 @@ impl AudioPlanner {
         groups: Option<Vec<u32>>,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
         decoded_pool_mb: usize,
-        budget: Option<(f64, Vec<f64>, Option<f64>, bool, bool)>,
+        budget: Option<BudgetArgs>,
     ) -> PyResult<Self> {
         let mut cfg = audio_cfg(
             uri,
@@ -2492,7 +2495,7 @@ impl AudioLane {
         groups: Option<Vec<u32>>,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
         decoded_pool_mb: usize,
-        budget: Option<(f64, Vec<f64>, Option<f64>, bool, bool)>,
+        budget: Option<BudgetArgs>,
     ) -> PyResult<Self> {
         let mut cfg = audio_cfg(
             uri,

@@ -233,6 +233,7 @@ impl CpuWorker {
     /// Decode `runs` (each: Annex-B parameter sets, then (access unit, pts) in decode order) and
     /// convert every decoded frame whose pts is in `targets` into its output slots ((h, w) RGB);
     /// `keep`: also keep each target frame's raw planes on the device (take_kept), for the pool.
+    #[allow(clippy::too_many_arguments)]
     pub fn decode(
         &mut self,
         codec: VideoCodec,
