@@ -267,6 +267,38 @@ class UnitTable:
     #: the unit's span; used by .video(crop="units").
     box: tuple | None = None
 
+    @classmethod
+    def multiview(cls, ds, clips: int = 5, crops: int = 3, frames: int = 16, stride: int = 1, short: int = 224):
+        """Test-time multi-view units (mmaction2 SampleFrames(test_mode) x ThreeCrop / CenterCrop):
+        per video, `clips` clips at the centres of equal parts of the frames that leave room for a
+        clip of `frames` x `stride` frames, each with `crops` square boxes of the short side (3:
+        first, last, centre along the long side, as ThreeCrop after Resize(-1, short); 1: centre).
+        Units run in video order, view = clip * crops + crop, so Plan(shuffle="none",
+        batch=k * clips * crops, units=...) with .video(frames, stride, crop="units") puts each
+        video's views in one batch (batch["row"] groups them). Clips past a video's end repeat its
+        last frame (mmaction loops)."""
+        if crops not in (1, 3):
+            raise ValueError("multiview: crops 1 (centre) or 3 (ThreeCrop)")
+        a = Pipeline(Plan(ds, batch=1)).video().attributes().values
+        vid, st, en, box = [], [], [], []
+        ori = frames * stride
+        for v, (n, fps, w, h) in enumerate(zip(a["frames"], a["fps"], a["width"], a["height"])):
+            n, w, h = int(n), int(w), int(h)
+            avg = (n - ori + 1) / clips
+            offs = [int(i * avg + avg / 2) if n > ori - 1 else 0 for i in range(clips)]
+            sc = short / min(w, h)
+            rw, rh = int(w * sc + 0.5), int(h * sc + 0.5)
+            step = ((rw if rh == short else rh) - short) // 2
+            along = [0, 2 * step, step] if crops == 3 else [step]
+            for o in offs:
+                for d in along:
+                    x, y = (d, 0) if rh == short else (0, d)
+                    vid.append(v)
+                    st.append(o / fps)
+                    en.append((o + (frames - 1) * stride + 1) / fps)  # exactly the clip: no slack to draw a start in
+                    box.append((x / sc, y / sc, (x + short) / sc, (y + short) / sc))
+        return cls(tuple(vid), tuple(st), tuple(en), tuple(box))
+
 
 @dataclass(frozen=True)
 class Plan:
