@@ -97,6 +97,22 @@ pub fn crop_resize(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> 
     cached(ctx, CROP_RESIZE_SRC, "crop_resize", &ptx)
 }
 
+const JPEG_YCC_SRC: &str = include_str!("kernels/jpeg_ycc.cu");
+
+/// Load the JPEG planes -> interleaved RGB kernel (libjpeg-turbo's fancy upsampling and colour
+/// conversion, bit-exact): `jpeg_ycc_to_rgbi(py, y_pitch, pcb, pcr, c_pitch, cw, ch, hs, vs, gray,
+/// out, w, h)`, grid (ceil(w / 32), ceil(h / 8)), block (32, 8).
+pub fn jpeg_ycc_to_rgbi(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> {
+    static PTX: OnceLock<Result<Ptx, String>> = OnceLock::new();
+    let ptx = match PTX
+        .get_or_init(|| cudarc::nvrtc::compile_ptx(JPEG_YCC_SRC).map_err(|e| format!("{e:?}")))
+    {
+        Ok(p) => p.clone(),
+        Err(e) => panic!("NVRTC failed to compile jpeg_ycc.cu (a bug in forebay): {e}"),
+    };
+    cached(ctx, JPEG_YCC_SRC, "jpeg_ycc_to_rgbi", &ptx)
+}
+
 const UNSHUFFLE_SRC: &str = include_str!("kernels/unshuffle.cu");
 
 fn blob_filters(ctx: &Arc<CudaContext>, name: &'static str) -> Result<CudaFunction, DriverError> {

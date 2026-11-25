@@ -348,7 +348,7 @@ impl ImageLane {
         kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None,
-        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_lens=None))]
+        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_lens=None, gpu_jpeg=false, nvjpeg_lib=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -400,6 +400,8 @@ impl ImageLane {
         blob: &str,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
         window_lens: Option<Vec<u64>>,
+        gpu_jpeg: bool,
+        nvjpeg_lib: Option<std::path::PathBuf>,
     ) -> PyResult<Self> {
         let mut cfg = image_cfg(
             source,
@@ -446,6 +448,8 @@ impl ImageLane {
         if let (Some(w), Some(l)) = (cfg.window.as_mut(), window_lens) {
             w.unit_bytes = Some(std::sync::Arc::new(l));
         }
+        cfg.gpu_jpeg = gpu_jpeg;
+        cfg.nvjpeg_lib = nvjpeg_lib;
         cfg.gpu_pool_bytes = gpu_pool_mb << 20;
         use forebay_engine::{CenterResize as CR, CropMode as CM};
         cfg.crop = match (crop_mode, crop_resize.as_deref()) {

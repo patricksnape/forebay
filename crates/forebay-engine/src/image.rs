@@ -220,6 +220,14 @@ pub struct ImageConfig {
     pub gpu_decompress: bool,
     /// libnvcomp to load for GPU decompression (None: the loader's search path).
     pub nvcomp_lib: Option<PathBuf>,
+    /// Decode JPEGs on the GPU with nvJPEG (forebay_cuda::nvjpeg; whole image at full resolution,
+    /// libjpeg-turbo's upsampling / colour conversion, the crop cut by the kernel as for PNG)
+    /// instead of the CPU decoder (region + DCT-scaled decode); pixels within IDCT rounding (<= 3
+    /// levels) of the CPU decoder's. The Huffman decode stays on the decode threads; an image nvJPEG cannot decode is
+    /// decoded on the CPU. Needs resize="gpu"; not with the decoded pool.
+    pub gpu_jpeg: bool,
+    /// libnvjpeg to load (None: libnvjpeg.so.13 / .12 from the loader's path).
+    pub nvjpeg_lib: Option<PathBuf>,
     /// Data-parallel slice of every global step this lane reads.
     pub rank: crate::Rank,
     pub shuffle: Shuffle,
@@ -282,6 +290,8 @@ impl ImageConfig {
             format: forebay_image::Format::Auto,
             gpu_decompress: false,
             nvcomp_lib: None,
+            gpu_jpeg: false,
+            nvjpeg_lib: None,
             rank: crate::Rank::default(),
             shuffle: Shuffle::GLOBAL,
             scale: (0.08, 1.0),
@@ -415,6 +425,8 @@ pub struct ImageStats {
     pub staging_full: std::sync::atomic::AtomicU64,
     /// GPU decoded pool: uses cut from a pooled image, images decoded into it, uses not pooled.
     pub pool_hits: std::sync::atomic::AtomicU64,
+    /// JPEGs decoded on the GPU (nvJPEG).
+    pub gpu_jpeg: std::sync::atomic::AtomicU64,
     pub pool_fills: std::sync::atomic::AtomicU64,
     pub pool_misses: std::sync::atomic::AtomicU64,
 }
@@ -478,6 +490,11 @@ struct Batch {
     pool_copies: Mutex<Vec<(usize, u64, usize)>>,
     /// Output (height, width) of this batch (its bucket's, else the configured size).
     out: (u32, u32),
+    /// GPU JPEG: slots decoded by nvJPEG (their descriptors hold device addresses), the device
+    /// buffers they were decoded into, and the decode streams' events the kernel waits on.
+    jpeg_slots: Mutex<Vec<bool>>,
+    jpeg_bufs: Mutex<Vec<CudaSlice<u8>>>,
+    jpeg_events: Mutex<Vec<CudaEvent>>,
 }
 
 /// An upload in flight: completion event, staging region, nvCOMP status (offset, count) in it.
@@ -875,6 +892,119 @@ fn decode_one(
     })
 }
 
+/// A decode thread's nvJPEG decoder, its stream and the planes -> RGB kernel (created on the first
+/// GPU JPEG).
+struct GpuJpeg {
+    ctx: Arc<CudaContext>,
+    lib: Arc<forebay_cuda::nvjpeg::Nvjpeg>,
+    dec: Option<(
+        Arc<CudaStream>,
+        forebay_cuda::nvjpeg::JpegDecoder,
+        CudaFunction,
+    )>,
+}
+
+/// A JPEG decoded whole on the GPU into its own device buffer as interleaved RGB: nvJPEG's planes,
+/// then libjpeg-turbo's upsampling and colour conversion (kernels::jpeg_ycc_to_rgbi), so it differs
+/// from the CPU decoder only by nvJPEG's IDCT (<= 3 levels on a few % of pixels); the descriptor holds the buffer's device address and the crop (a
+/// given box or a random resized crop + flip from the item's draws, as for PNG); the kernel cuts
+/// it. None: not decodable here (CMYK, unknown sampling, nvJPEG failure): the caller decodes on
+/// the CPU.
+fn decode_gpu_jpeg(
+    g: &mut GpuJpeg,
+    b: &Batch,
+    slot: usize,
+    jpeg: &[u8],
+    position: u64,
+    fixed: Option<[f32; 4]>,
+    aug: Aug,
+) -> Option<CropDesc> {
+    if g.dec.is_none() {
+        g.ctx.bind_to_thread().ok()?;
+        let st = g.ctx.new_stream().ok()?;
+        let d = forebay_cuda::nvjpeg::JpegDecoder::new(g.lib.clone()).ok()?;
+        let k = forebay_cuda::kernels::jpeg_ycc_to_rgbi(&g.ctx).ok()?;
+        g.dec = Some((st, d, k));
+    }
+    let (stream, dec, kernel) = g.dec.as_mut().unwrap();
+    let info = dec.info(jpeg).ok()?;
+    let gray = info.subsampling == 6;
+    if !(gray && info.components == 1 || info.components == 3) {
+        return None;
+    }
+    let (hs, vs) = info.chroma_factors()?;
+    let (w, h) = (info.width, info.height);
+    let (cw, ch) = if gray { (1, 1) } else { info.planes[1] };
+    if !gray && (cw == 0 || ch == 0 || cw != w.div_ceil(hs) || ch != h.div_ceil(vs)) {
+        return None; // a sampling layout the kernel's factors do not describe
+    }
+    let (ybytes, cbytes) = ((w * h) as usize, (cw * ch) as usize);
+    // SAFETY: the planes are written by nvJPEG and the RGB buffer by the kernel below, before
+    // anything reads them (same stream; the lane stream waits on this stream's event); the planes
+    // are freed in stream order after the kernel, the RGB buffer after the crop kernel (next_batch).
+    let planes = unsafe { stream.alloc::<u8>(ybytes + 2 * cbytes) }.ok()?;
+    // SAFETY: as above: fully written by the planes -> RGB kernel before the crop kernel reads it.
+    let buf = unsafe { stream.alloc::<u8>(ybytes * 3) }.ok()?;
+    let pbase = planes.device_ptr(stream).0;
+    let (py, pcb, pcr) = (
+        pbase,
+        pbase + ybytes as u64,
+        pbase + (ybytes + cbytes) as u64,
+    );
+    dec.decode_planes(
+        jpeg,
+        [(py, w as usize), (pcb, cw as usize), (pcr, cw as usize)],
+        stream,
+    )
+    .ok()?;
+    let ptr = buf.device_ptr(stream).0;
+    let (yp, cp, cwi, chi, hsi, vsi, gi, wi, hi) = (
+        w as i32,
+        cw as i32,
+        cw as i32,
+        ch as i32,
+        hs as i32,
+        vs as i32,
+        gray as i32,
+        w as i32,
+        h as i32,
+    );
+    let lc = LaunchConfig {
+        grid_dim: (w.div_ceil(32), h.div_ceil(8), 1),
+        block_dim: (32, 8, 1),
+        shared_mem_bytes: 0,
+    };
+    let mut lb = stream.launch_builder(kernel);
+    lb.arg(&py)
+        .arg(&yp)
+        .arg(&pcb)
+        .arg(&pcr)
+        .arg(&cp)
+        .arg(&cwi)
+        .arg(&chi)
+        .arg(&hsi)
+        .arg(&vsi)
+        .arg(&gi)
+        .arg(&ptr)
+        .arg(&wi)
+        .arg(&hi);
+    // SAFETY: matches jpeg_ycc_to_rgbi; the planes hold w x h and 2 x cw x ch bytes at pitches w /
+    // cw; `buf` holds w x h x 3.
+    unsafe { lb.launch(lc) }.ok()?;
+    drop(planes); // freed in stream order, after the kernel
+    let ev = stream.record_event(None).ok()?;
+    b.jpeg_bufs.lock().unwrap().push(buf);
+    b.jpeg_events.lock().unwrap().push(ev);
+    {
+        let mut js = b.jpeg_slots.lock().unwrap();
+        if js.len() <= slot {
+            js.resize(slot + 1, false);
+        }
+        js[slot] = true;
+    }
+    Some(lossless_desc(w, h, ptr, position, fixed, aug))
+}
+
 /// PNG or FBZC (lossless sources such as optical-flow frames): decoded whole into the staging region; the
 /// crop (a given box or a random resized crop) is applied by the GPU kernel (which samples the edge
 /// for boxes past the image). No region decode or DCT scaling exists for PNG.
@@ -992,7 +1122,13 @@ fn decode_worker(
     aug: Aug,
     extra: Option<Extra>,
     stats: Arc<ImageStats>,
+    gpu_jpeg: Option<(Arc<CudaContext>, Arc<forebay_cuda::nvjpeg::Nvjpeg>)>,
 ) {
+    let mut gj = gpu_jpeg.map(|(ctx, lib)| GpuJpeg {
+        ctx,
+        lib,
+        dec: None,
+    });
     let Ok(mut dec) = Decoder::new() else { return };
     let mut cr = CpuResize {
         scratch: Vec::new(),
@@ -1075,6 +1211,16 @@ fn decode_worker(
                 let _s = crate::trace::span(name).arg("bytes", j.len() as u64);
                 if aug.gpu && aug.format == forebay_image::Format::Fbzc {
                     return stage_frame(b, job.slot, j, job.position, job.crop, aug);
+                }
+                if let Some(g) = gj.as_mut()
+                    && !forebay_image::is_lossless(j, aug.format)
+                {
+                    let _g = crate::trace::span(c"image.decode.nvjpeg");
+                    if let Some(d) = decode_gpu_jpeg(g, b, job.slot, j, job.position, job.crop, aug)
+                    {
+                        stats.gpu_jpeg.fetch_add(1, Relaxed);
+                        return Some(d);
+                    }
                 }
                 decode_one(&mut dec, b, j, job.position, job.crop, aug)
             });
@@ -1972,13 +2118,30 @@ impl ImageLane {
             crop: cfg.crop,
         };
         let stats = Arc::new(ImageStats::default());
+        let nvjpeg = if cfg.gpu_jpeg {
+            if cpu {
+                return Err(Error::Other("gpu_jpeg: needs resize=\"gpu\"".into()));
+            }
+            if cfg.gpu_pool_bytes > 0 {
+                return Err(Error::Other(
+                    "gpu_jpeg: not with the decoded pool yet".into(),
+                ));
+            }
+            Some(
+                forebay_cuda::nvjpeg::Nvjpeg::load(cfg.nvjpeg_lib.as_deref())
+                    .map_err(Error::Other)?,
+            )
+        } else {
+            None
+        };
         for _ in 0..cfg.threads.max(1) {
             let (j, d) = (job_rx.clone(), done_tx.clone());
             let xc = cfg.clips.as_ref().and_then(|c| c.extra.clone());
             let st = stats.clone();
+            let gj = nvjpeg.as_ref().map(|l| (ctx.clone(), l.clone()));
             std::thread::Builder::new()
                 .name("forebay-decode".into())
-                .spawn(move || decode_worker(j, d, aug, xc, st))?;
+                .spawn(move || decode_worker(j, d, aug, xc, st, gj))?;
         }
         // The IO stage hands on batches every slot of which is cut from the decoded pool.
         let done_io = done_tx.clone();
@@ -2188,6 +2351,9 @@ impl ImageLane {
                         budget: Mutex::new(None),
                         pool_roles: roles,
                         pool_copies: Mutex::new(Vec::new()),
+                        jpeg_slots: Mutex::new(Vec::new()),
+                        jpeg_bufs: Mutex::new(Vec::new()),
+                        jpeg_events: Mutex::new(Vec::new()),
                         out: bout,
                     });
                     for (slot, buf) in bufs.into_iter().enumerate() {
@@ -2346,6 +2512,9 @@ impl ImageLane {
                         budget: Mutex::new(permit),
                         pool_roles: Vec::new(),
                         pool_copies: Mutex::new(Vec::new()),
+                        jpeg_slots: Mutex::new(Vec::new()),
+                        jpeg_bufs: Mutex::new(Vec::new()),
+                        jpeg_events: Mutex::new(Vec::new()),
                         out: size,
                     });
                     for (slot, buf) in bufs.into_iter().enumerate() {
@@ -2466,6 +2635,9 @@ impl ImageLane {
                         budget: Mutex::new(None),
                         pool_roles: Vec::new(),
                         pool_copies: Mutex::new(Vec::new()),
+                        jpeg_slots: Mutex::new(Vec::new()),
+                        jpeg_bufs: Mutex::new(Vec::new()),
+                        jpeg_events: Mutex::new(Vec::new()),
                         out: out_size,
                     });
                     for (slot, (it, buf)) in items.iter().zip(bufs).enumerate() {
@@ -2546,6 +2718,7 @@ impl ImageLane {
             ("decode_ns", s.decode_ns.load(Relaxed)),
             ("staging_full", s.staging_full.load(Relaxed)),
             ("pool_hits", s.pool_hits.load(Relaxed)),
+            ("gpu_jpeg", s.gpu_jpeg.load(Relaxed)),
             ("pool_fills", s.pool_fills.load(Relaxed)),
             ("pool_misses", s.pool_misses.load(Relaxed)),
         ]
@@ -2859,6 +3032,22 @@ impl ImageLane {
                 }
             }
         }
+        // GPU JPEG: those slots' descriptors already hold device addresses; the rest become
+        // absolute (staging base + offset) and the kernel's base is 0 (as for the pool). The kernel
+        // waits for the decode streams.
+        let gpu_jpeg = b.jpeg_slots.lock().unwrap().iter().any(|&x| x);
+        if gpu_jpeg && !pooled {
+            let js = b.jpeg_slots.lock().unwrap().clone();
+            let base = self.dstage.device_ptr(&self.stream).0;
+            for (i, d) in descs.iter_mut().enumerate() {
+                if !js.get(i).copied().unwrap_or(false) {
+                    d.offset += base;
+                }
+            }
+            for ev in b.jpeg_events.lock().unwrap().drain(..) {
+                self.stream.wait(&ev)?;
+            }
+        }
         if failed.iter().any(|&f| f) && failed.iter().any(|&f| !f) {
             let n = failed.len();
             for s in (0..n).filter(|&s| failed[s]) {
@@ -2921,7 +3110,7 @@ impl ImageLane {
         };
         // Frames decompressed on the GPU live in the device region, the rest in staging.
         let src_base: u64 = match (&gpu_out.frames, &self.gpu) {
-            _ if pooled => 0,
+            _ if pooled || gpu_jpeg => 0,
             (true, Some(g)) => g.region.device_ptr(&self.stream).0,
             _ => self.dstage.device_ptr(&self.stream).0,
         };
@@ -2934,6 +3123,15 @@ impl ImageLane {
         // SAFETY: arguments match crop_resize(staging, descs, out, dw, dh); every desc lies inside
         // the uploaded staging bytes; `out` holds batch * 3 * h * w bytes; grid z = batch.
         unsafe { lb.launch(lc) }?;
+        // GPU JPEG buffers: freed (stream-ordered on their decode streams) after the kernel read them.
+        let bufs = std::mem::take(&mut *b.jpeg_bufs.lock().unwrap());
+        if !bufs.is_empty() {
+            let read = self.stream.record_event(None)?;
+            for buf in bufs {
+                buf.stream().wait(&read)?;
+                drop(buf);
+            }
+        }
         let extra = match (
             &self.extra_pool,
             self.cfg.clips.as_ref().and_then(|c| c.extra.as_ref()),

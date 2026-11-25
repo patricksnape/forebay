@@ -150,6 +150,20 @@ def _nvcomp_path():
     return libs[0] if libs else None
 
 
+def _nvjpeg_path():
+    """libnvjpeg.so from the nvidia-nvjpeg wheel, or None (the loader's path: the CUDA toolkit)."""
+    import glob
+    import importlib.util
+    import os
+
+    spec = importlib.util.find_spec("nvidia.nvjpeg")
+    if spec is None or not spec.submodule_search_locations:
+        return None
+    root = list(spec.submodule_search_locations)[0]
+    libs = sorted(glob.glob(os.path.join(root, "lib", "libnvjpeg.so.*")))
+    return libs[0] if libs else None
+
+
 def _volume_frame_kb(source) -> int:
     """FBZC frame size of a volume dataset's chunks (ingest_volumes' volumes.json; 64 if absent:
     datasets ingested before it was recorded used 64 KiB frames)."""
@@ -315,6 +329,7 @@ class _Image:
     buckets: tuple | None = None
     bucket_of: object = None
     column: str = "image"
+    jpeg: str = "cpu"
 
 
 @dataclass(frozen=True)
@@ -401,7 +416,8 @@ class Pipeline:
               scale=(0.08, 1.0), ratio=(3 / 4, 4 / 3), flip: bool = True, dct_scaling: bool = True,
               resize: str = "gpu", clips: dict | None = None, staging_mb: int = 0,
               format: str = "auto", decompress: str = "auto", crop_resize=None,
-              letterbox: bool = False, buckets=None, bucket_of=None, column: str = "image") -> Pipeline:
+              letterbox: bool = False, buckets=None, bucket_of=None, column: str = "image",
+              jpeg: str = "cpu") -> Pipeline:
         """crop: "random_resized" (training: RandomResizedCrop(scale, ratio) + flip), "center"
         (evaluation: resize, then a centre crop of `size`; crop_resize = the short side, aspect kept,
         as torchvision Resize(n) + CenterCrop, default size * 8 / 7; or (h, w) to squash first, as
@@ -442,11 +458,22 @@ class Pipeline:
 
         decompress: where FBZC images and "fbzc" clip extras decompress: "gpu" (nvCOMP; the decode
         threads only copy compressed chunks, PCIe carries compressed bytes; needs pip install
-        nvidia-libnvcomp-cu13 or -cu12), "cpu", or "auto" (GPU when nvCOMP is installed)."""
+        nvidia-libnvcomp-cu13 or -cu12), "cpu", or "auto" (GPU when nvCOMP is installed).
+
+        jpeg: "cpu" (the decode threads decode only the crop's region, DCT-scaled toward the
+        output size) or "gpu" (nvJPEG: the decode threads run the Huffman decode, the GPU the
+        IDCT of the whole image and libjpeg-turbo's chroma upsampling / colour conversion, and the
+        kernel cuts the crop as for PNG; pixels within the IDCT's rounding of the CPU decoder's, <= 3
+        levels; CMYK and images nvJPEG cannot decode fall back to the CPU; needs libnvjpeg from the
+        CUDA toolkit or pip install nvidia-nvjpeg-cu13; resize="gpu")."""
         if format not in ("auto", "fbzc"):
             raise ValueError("format: 'auto' (JPEG / PNG) or 'fbzc'")
         if decompress not in ("auto", "gpu", "cpu"):
             raise ValueError("decompress: 'auto', 'gpu' or 'cpu'")
+        if jpeg not in ("cpu", "gpu"):
+            raise ValueError("jpeg: 'cpu' or 'gpu'")
+        if jpeg == "gpu" and resize != "gpu":
+            raise ValueError('jpeg="gpu" needs resize="gpu"')
         if crop not in ("random_resized", "center", "none"):
             raise ValueError("crop: 'random_resized' (training), 'center' or 'none' (evaluation)")
         if crop_resize is not None:
@@ -457,7 +484,7 @@ class Pipeline:
         spec = _Image(hw, tuple(scale), tuple(ratio), flip, dct_scaling, resize, clips,
                       staging_mb, format, decompress, crop, crop_resize, bool(letterbox),
                       None if buckets is None else tuple(tuple(int(v) for v in b) for b in buckets),
-                      bucket_of, column)
+                      bucket_of, column, jpeg)
         if self._image is not None and self._image.column != column:
             if any(m.column == column for m in self._more_images):
                 return replace(self, _more_images=tuple(spec if m.column == column else m for m in self._more_images))
@@ -1264,7 +1291,8 @@ class Pipeline:
             clip_jitter=tuple(im.clips.get("jitter", (0.0, 0.0))) if im.clips else (0.0, 0.0),
             clip_extra=_extra_spec(im.clips.get("extra")) if im.clips else None, staging_mb=im.staging_mb,
             clip_extra_rows=[int(r) for r in im.clips["extra_rows"]] if im.clips and im.clips.get("extra_rows") else None,
-            format=im.format, blob=im.column, **(_decompress_args(im) if gpu else {}))
+            format=im.format, blob=im.column, **(_decompress_args(im) if gpu else {}),
+            **({"gpu_jpeg": True, "nvjpeg_lib": _nvjpeg_path()} if gpu and im.jpeg == "gpu" else {}))
         spec = self._spec_kw()
         if spec.get("weights") is not None and im.clips:
             raise ValueError("where= / weights over rows do not apply to clip units yet")
