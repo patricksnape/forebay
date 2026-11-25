@@ -1252,6 +1252,7 @@ fn verify(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn session_thread(
     ctx: Arc<CudaContext>,
     jobs: Arc<JobQueue>,
@@ -1347,6 +1348,7 @@ fn complete(
 }
 
 /// CPU decode worker thread (libavcodec; see video_cpu).
+#[allow(clippy::too_many_arguments)]
 fn cpu_thread(
     ctx: Arc<CudaContext>,
     jobs: Arc<JobQueue>,
