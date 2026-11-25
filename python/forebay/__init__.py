@@ -150,6 +150,20 @@ def _nvcomp_path():
     return libs[0] if libs else None
 
 
+def _device_index(device) -> int:
+    """The CUDA ordinal of `device` ("cuda:1", "cuda", 1, a torch.device; "cpu" -> 0), without
+    importing torch (configuring a pipeline does not need it; iterating does)."""
+    if isinstance(device, int):
+        return device
+    if isinstance(device, str):
+        if device in ("cuda", "cpu"):
+            return 0
+        if device.startswith("cuda:") and device[5:].isdigit():
+            return int(device[5:])
+        raise ValueError(f"device: 'cuda', 'cuda:N', an index or a torch.device, got {device!r}")
+    return getattr(device, "index", None) or 0  # torch.device
+
+
 def _nvjpeg_path():
     """libnvjpeg.so from the nvidia-nvjpeg wheel, or None (the loader's path: the CUDA toolkit)."""
     import glob
@@ -692,19 +706,16 @@ class Pipeline:
         `max_failure_rate` (share of delivered samples, checked once 1,000 are delivered) raise
         once exceeded. tuning: fb.Tuning (IO knobs for this machine: fb.tune(pipe) measures them,
         fb.Tuning.load(path) reads a saved one); None keeps the defaults."""
-        import torch
-
         fail = dict(_max_failures=max_failures, _max_failure_rate=max_failure_rate, _tuning=tuning)
         if tuning is not None:  # a Tuning's loader knobs win over the arguments
             o = tuning.pipeline_overrides()
             threads, lookahead = o.get("_threads", threads), o.get("_lookahead", lookahead)
             max_batches_out, io_limit = o.get("_max_batches_out", max_batches_out), o.get("_io_limit", io_limit)
         if isinstance(device, (list, tuple)):
-            devs = tuple(torch.device(x).index or 0 for x in device)
+            devs = tuple(_device_index(x) for x in device)
             return replace(self, _devices=devs, _device=devs[0], _threads=threads, _lookahead=lookahead,
                            _max_batches_out=max_batches_out, _io_limit=io_limit, **fail)
-        d = torch.device(device)
-        return replace(self, _device=d.index or 0, _threads=threads, _lookahead=lookahead,
+        return replace(self, _device=_device_index(device), _threads=threads, _lookahead=lookahead,
                        _max_batches_out=max_batches_out, _io_limit=io_limit, **fail)
 
     def tuned(self, tuning) -> Pipeline:
