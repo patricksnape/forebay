@@ -1672,6 +1672,7 @@ fn patch_cfg(
     c.weights = kwarg(kw, "weights", None::<Vec<f64>>)?;
     c.gpu_decompress = kwarg(kw, "gpu_decompress", false)?;
     c.nvcomp_lib = kwarg(kw, "nvcomp_lib", None::<String>)?.map(Into::into);
+    c.decoded_pool_bytes = kwarg(kw, "decoded_pool_mb", 0usize)? << 20;
     c.plan_window = window_spec(
         kwarg(kw, "window_reuse", 0u32)?,
         kwarg(kw, "window_pool_mb", 256u64)?,
@@ -1778,6 +1779,8 @@ impl PatchPlanner {
         b.set_item("bytes", tt.bytes)?;
         b.set_item("gets", tt.gets)?;
         b.set_item("fetched", tt.fetched)?;
+        b.set_item("chunks", tt.chunks)?;
+        b.set_item("pool_hits", tt.pool_hits)?;
         Ok((a, b))
     }
 }
@@ -1835,6 +1838,10 @@ impl PatchLane {
 
     fn step(&self) -> u64 {
         self.lane.lock().unwrap().step()
+    }
+
+    fn counters(&self) -> std::collections::HashMap<&'static str, u64> {
+        [("pool_hits", self.lane.lock().unwrap().pool_hits())].into()
     }
 
     fn next(&self, py: Python<'_>) -> PyResult<NextPatches> {
@@ -2261,7 +2268,7 @@ impl AudioPlanner {
     #[pyo3(signature = (uri, batch, rate=16000, channels=1, max_seconds=30.0, window=None, bucket_edges=None,
         blob="audio", seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", threads=6, lookahead=4,
         device=0, max_batches_out=4, io_limit=32, endpoint=None, region="us-east-1", window_reuse=0,
-        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, groups=None, tuning=None))]
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, groups=None, tuning=None, decoded_pool_mb=0))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -2294,6 +2301,7 @@ impl AudioPlanner {
         weights: Option<Vec<f64>>,
         groups: Option<Vec<u32>>,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
+        decoded_pool_mb: usize,
     ) -> PyResult<Self> {
         let mut cfg = audio_cfg(
             uri,
@@ -2325,6 +2333,7 @@ impl AudioPlanner {
             groups,
         )?;
         cfg.tuning = tuning_of(tuning.as_ref())?;
+        cfg.decoded_pool_bytes = decoded_pool_mb << 20;
         let planner = py
             .detach(|| forebay_engine::audio::AudioPlanner::new(cfg))
             .map_err(err)?;
@@ -2358,6 +2367,7 @@ impl AudioPlanner {
         a.set_item("duration", st.duration)?;
         a.set_item("seconds", st.seconds)?;
         a.set_item("bytes", st.bytes)?;
+        a.set_item("pool_hit", st.pool_hit)?;
         let b = pyo3::types::PyDict::new(py);
         b.set_item("step", tt.step)?;
         b.set_item("bucket", tt.bucket)?;
@@ -2369,6 +2379,8 @@ impl AudioPlanner {
         b.set_item("batch_seconds", tt.batch_seconds)?;
         b.set_item("audio_seconds", tt.audio_seconds)?;
         b.set_item("padded_seconds", tt.padded_seconds)?;
+        b.set_item("pool_hits", tt.pool_hits)?;
+        b.set_item("decoded_seconds", tt.decoded_seconds)?;
         Ok((a, b))
     }
 }
@@ -2386,7 +2398,7 @@ impl AudioLane {
     #[pyo3(signature = (uri, batch, rate=16000, channels=1, max_seconds=30.0, window=None, bucket_edges=None,
         blob="audio", seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", threads=6, lookahead=4,
         device=0, max_batches_out=4, io_limit=32, endpoint=None, region="us-east-1", window_reuse=0,
-        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, groups=None, tuning=None))]
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, groups=None, tuning=None, decoded_pool_mb=0))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -2418,6 +2430,7 @@ impl AudioLane {
         weights: Option<Vec<f64>>,
         groups: Option<Vec<u32>>,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
+        decoded_pool_mb: usize,
     ) -> PyResult<Self> {
         let mut cfg = audio_cfg(
             uri,
@@ -2449,6 +2462,7 @@ impl AudioLane {
             groups,
         )?;
         cfg.tuning = tuning_of(tuning.as_ref())?;
+        cfg.decoded_pool_bytes = decoded_pool_mb << 20;
         let lane = py
             .detach(|| forebay_engine::audio::AudioLane::new(cfg))
             .map_err(err)?;

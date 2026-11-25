@@ -206,3 +206,156 @@ mod tests {
         assert!(matches!(p.place((0, 5, 1), Some((100, 100))), Role::Miss));
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Host decoded pools (audio: a row's resampled planes; patches: decompressed chunks).
+//
+// The IO task places every use in step order (FIFO by bytes): the first use of a key that fits
+// fills it, later uses while it is resident hit it and wait for the fill; jobs reach the workers
+// in that order, so a fill is always taken before the hits that wait on it (no deadlock), and the
+// hits are a pure function of (plan, sizes, pool size): the planners run the same placement
+// (`HostPlacement<_, ()>`) for plan_view / estimate. Outputs never depend on the pool (the pooled
+// value is exactly what a miss computes).
+
+/// A pooled value, set once by its fill (None: the fill failed or was dropped).
+pub struct HostCell<T> {
+    v: std::sync::Mutex<Option<Option<Arc<T>>>>,
+    cv: std::sync::Condvar,
+}
+
+impl<T> HostCell<T> {
+    fn new() -> Arc<Self> {
+        Arc::new(HostCell {
+            v: std::sync::Mutex::new(None),
+            cv: std::sync::Condvar::new(),
+        })
+    }
+
+    fn put(&self, v: Option<Arc<T>>) {
+        let mut g = self.v.lock().unwrap();
+        if g.is_none() {
+            *g = Some(v);
+            self.cv.notify_all();
+        }
+    }
+
+    /// The fill's value (blocks until it is set).
+    pub fn wait(&self) -> Option<Arc<T>> {
+        let mut g = self.v.lock().unwrap();
+        while g.is_none() {
+            g = self.cv.wait(g).unwrap();
+        }
+        g.as_ref().unwrap().clone()
+    }
+}
+
+/// A fill's handle: `put` the value; dropped unset (a failed decode, a stopped lane) it fails the
+/// cell, so its hits never wait forever.
+pub struct Filler<T>(Arc<HostCell<T>>);
+
+impl<T> Filler<T> {
+    pub fn put(self, v: Arc<T>) {
+        self.0.put(Some(v));
+    }
+}
+
+impl<T> Drop for Filler<T> {
+    fn drop(&mut self) {
+        self.0.put(None);
+    }
+}
+
+/// What a use does with a host pool.
+pub enum HostUse<T> {
+    /// Compute it (not pooled: pool off, or too large).
+    Miss,
+    /// Compute it and put it in the pool.
+    Fill(Filler<T>),
+    /// Take the pooled value (wait for its fill).
+    Hit(Arc<HostCell<T>>),
+}
+
+impl<T> HostUse<T> {
+    pub fn is_hit(&self) -> bool {
+        matches!(self, HostUse::Hit(_))
+    }
+}
+
+/// FIFO-by-bytes placement of a host pool of `cap` bytes (0: off).
+pub struct HostPlacement<K, T> {
+    cap: u64,
+    used: u64,
+    map: HashMap<K, (Arc<HostCell<T>>, u64)>,
+    order: VecDeque<K>,
+}
+
+impl<K: std::hash::Hash + Eq + Clone, T> HostPlacement<K, T> {
+    pub fn new(cap: u64) -> Self {
+        HostPlacement {
+            cap,
+            used: 0,
+            map: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    /// Place one use of `key` whose value takes `bytes`.
+    pub fn place(&mut self, key: K, bytes: u64) -> HostUse<T> {
+        if let Some((c, _)) = self.map.get(&key) {
+            return HostUse::Hit(c.clone());
+        }
+        if self.cap == 0 || bytes > self.cap {
+            return HostUse::Miss;
+        }
+        while self.used + bytes > self.cap {
+            let k = self.order.pop_front().expect("used > 0 means entries");
+            self.used -= self.map.remove(&k).expect("ordered keys are mapped").1;
+        }
+        let c = HostCell::new();
+        self.map.insert(key.clone(), (c.clone(), bytes));
+        self.order.push_back(key);
+        self.used += bytes;
+        HostUse::Fill(Filler(c))
+    }
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+
+    #[test]
+    fn fifo_by_bytes() {
+        let mut p: HostPlacement<u32, u32> = HostPlacement::new(10);
+        assert!(matches!(p.place(1, 4), HostUse::Fill(_)));
+        assert!(p.place(1, 4).is_hit());
+        assert!(matches!(p.place(2, 6), HostUse::Fill(_)));
+        assert!(matches!(p.place(3, 11), HostUse::Miss));
+        assert!(matches!(p.place(3, 3), HostUse::Fill(_))); // evicts 1
+        assert!(!p.place(1, 4).is_hit()); // refilled: evicts 2
+        assert!(p.place(3, 3).is_hit());
+        assert!(!p.place(2, 6).is_hit());
+    }
+
+    #[test]
+    fn hits_wait_for_fills_and_dropped_fills_fail() {
+        let mut p: HostPlacement<u32, u32> = HostPlacement::new(10);
+        let HostUse::Fill(f) = p.place(1, 1) else {
+            panic!()
+        };
+        let HostUse::Hit(h) = p.place(1, 1) else {
+            panic!()
+        };
+        let t = std::thread::spawn(move || h.wait().map(|v| *v));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        f.put(Arc::new(7));
+        assert_eq!(t.join().unwrap(), Some(7));
+        let HostUse::Fill(f) = p.place(2, 1) else {
+            panic!()
+        };
+        let HostUse::Hit(h) = p.place(2, 1) else {
+            panic!()
+        };
+        drop(f);
+        assert_eq!(h.wait().map(|v| *v), None);
+    }
+}

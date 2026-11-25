@@ -622,6 +622,8 @@ class Pipeline:
             if lib is not None:
                 kw.update(gpu_decompress=True, nvcomp_lib=lib)
         kw.update(self._spec_kw())
+        if self._tuning is not None:
+            kw.update(self._tuning.lane_kw("patches"))
         return (p.source.uri, p.local_batch, pa.size), kw
 
     def _iter_patches(self, lanes):
@@ -1178,6 +1180,8 @@ class Pipeline:
             max_batches_out=self._max_batches_out, io_limit=self._io_limit, endpoint=p.source.endpoint,
             region=p.source.region)
         kw.update(self._spec_kw())
+        if self._tuning is not None:
+            kw.update(self._tuning.lane_kw("audio"))
         return (p.source.uri, p.local_batch), kw
 
     def _video_args(self):

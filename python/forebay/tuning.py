@@ -14,8 +14,9 @@ part_mb (reads above this split into parallel parts), chunk_mb (tensor streaming
 local_staged_mb / remote_staged_mb (tensor lane bytes in flight: small for local files so staged
 chunks stay in L3, latency x bandwidth for remote stores), local_window / remote_window (chunks
 in flight per streamed read), inline_first (sequential readers), max_inflight_mb,
-steps_in_flight (python stage: steps read at once), threads / lookahead / max_batches_out /
-io_limit (to_torch's knobs; override the pipeline's when set).
+steps_in_flight (python stage: steps read at once), decoded_pool_mb (audio / patches: host decoded
+pool), threads / lookahead / max_batches_out / io_limit (to_torch's knobs; override the pipeline's
+when set).
 """
 from __future__ import annotations
 
@@ -51,6 +52,10 @@ class Tuning:
     cpu_decoders: int | None = None
     #: Video lane (hybrid): VRAM (MiB) for output batches CPU workers decode ahead into (default 1024).
     hybrid_extra_mb: int | None = None
+    #: Audio / patches lanes: host decoded pool (MiB; default 0, off): a row's decoded samples
+    #: (audio) or a volume's decompressed chunks (patches, CPU decompression) kept so later uses
+    #: skip the decode. Outputs never depend on it; plan_view() models its hits (pool_hit).
+    decoded_pool_mb: int | None = None
     #: The loader's own knobs (to_torch's): decode / worker threads, batches read ahead, finished
     #: batches held, IO concurrency. Set here they override the pipeline's values, so one saved
     #: Tuning is a whole machine profile.
@@ -64,6 +69,12 @@ class Tuning:
         m = {"threads": "_threads", "lookahead": "_lookahead", "max_batches_out": "_max_batches_out",
              "io_limit": "_io_limit"}
         return {m[k]: v for k, v in self.set().items() if k in m}
+
+    def lane_kw(self, lane: str) -> dict:
+        """Lane arguments outside the IO tuning dict (decoded_pool_mb: audio / patches)."""
+        if lane in ("audio", "patches") and self.decoded_pool_mb is not None:
+            return {"decoded_pool_mb": int(self.decoded_pool_mb)}
+        return {}
 
     def as_kw(self) -> dict:
         """The lanes' `tuning` argument (bytes; None keys omitted)."""

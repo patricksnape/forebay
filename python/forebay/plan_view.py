@@ -16,7 +16,9 @@ Columns by pipeline (view.kind):
   window's block reads at its first step), window, well_formed (the batch satisfies the rule).
 - audio. samples: step, slot, position, epoch, row, bucket, duration (manifest, s), seconds
   (delivered: cut to max_seconds or the window), bytes. steps: step, bucket, samples, reads, bytes,
-  gets, fetched, batch_seconds (T of the [B, C, T] batch), audio_seconds, padded_seconds.
+  gets, fetched, batch_seconds (T of the [B, C, T] batch), audio_seconds, padded_seconds, pool_hits
+  and decoded_seconds (Tuning(decoded_pool_mb): uses served from the host decoded pool; samples
+  pool_hit).
 - tensor. samples: step, slot, position, epoch, row, label (the dataset's `label` column, -1
   without one), bytes, ok (every tensor has the configured size). steps: step, samples, reads,
   bytes, gets (one per part_size segment of each tensor: the lane streams tensors one by one),
@@ -168,7 +170,10 @@ class PlanView:
         - decode per step: samples x `decode_ms_per_sample` / `decode_threads`. Video (resolved),
           when not given: NVDEC frames x (fixed + pixels) from this machine's calibration
           (python -m forebay.tools.calibrate) or the RTX 2060 SUPER defaults. Audio: also
-          `decode_ms_per_audio_second` (FLAC ~0.27 ms per audio second per thread, Ryzen 5 3600).
+          `decode_ms_per_audio_second` (FLAC ~0.27 ms per audio second per thread, Ryzen 5 3600)
+          over the seconds it decodes (decoded_seconds: whole files, decoded-pool hits free).
+          Patches: samples x `decode_ms_per_sample` x the share of a patch's chunks decompressed
+          (pool hits free).
           None: not modelled; explain() reports the measured cost.
         - host -> GPU per step (tensors: their bytes cross PCIe as read): bytes at `h2d_gbps`,
           default this machine's calibrated pinned bandwidth (else 12 GB/s).
@@ -185,11 +190,15 @@ class PlanView:
             raise ValueError("video estimates need plan_view(resolve=True) (requests and decode work)")
         if decode_ms_per_sample is not None:
             dec = st["samples"] * decode_ms_per_sample / decode_threads
+            if "chunks" in st and "pool_hits" in st:  # patches: decompression scales with chunks
+                dec = dec * (st["chunks"] - st["pool_hits"]) / np.maximum(st["chunks"], 1)
         elif self.kind == "video":
             pp, ref_px, fps, nvdec_src = _nvdec()
             dec = (st["decoded"] * pp + st["decoded_px"]) / ((pp + ref_px) * fps) * 1e3
         elif self.kind == "audio" and decode_ms_per_audio_second is not None:
-            dec = st["audio_seconds"] * decode_ms_per_audio_second / decode_threads
+            # Whole files of the decoded-pool misses (the lane decodes a file whole, then cuts).
+            secs = st["decoded_seconds"] if "decoded_seconds" in st else st["audio_seconds"]
+            dec = secs * decode_ms_per_audio_second / decode_threads
         else:
             dec = np.zeros_like(io)
         if self.kind == "tensor":

@@ -77,6 +77,11 @@ pub struct PatchConfig {
     pub gpu_decompress: bool,
     /// libnvcomp to load for GPU decompression (None: the loader's search path).
     pub nvcomp_lib: Option<PathBuf>,
+    /// Host decoded pool (bytes; 0: off; CPU decompression only): decompressed chunks kept so the
+    /// patches that overlap them (a volume's `samples` patches, later epochs) skip their
+    /// decompression. FIFO by bytes in step order (crate::decoded_pool): hits are a pure function of
+    /// the plan, and patches never depend on them.
+    pub decoded_pool_bytes: usize,
 }
 
 impl PatchConfig {
@@ -108,6 +113,7 @@ impl PatchConfig {
             tuning: Default::default(),
             gpu_decompress: false,
             nvcomp_lib: None,
+            decoded_pool_bytes: 0,
         }
     }
 }
@@ -381,6 +387,24 @@ pub fn draw_patch(cfg: &PatchConfig, vi: &VolumeIndex, keys: &ItemKeys) -> Patch
 /// Copy the parts of decoded chunks inside the patch box into the patch buffers (image [C, pd, ph,
 /// pw] of `e`-byte elements, label [pd, ph, pw]); voxels outside the volume get `pad` / 0.
 #[allow(clippy::too_many_arguments)]
+/// A decompressed chunk: image bytes [C, d, h, w] and label bytes [d, h, w].
+type DChunk = (Vec<u8>, Vec<u8>);
+
+impl VolumeIndex {
+    /// Decompressed bytes of chunk `id` (image + label): its decoded-pool size.
+    fn chunk_bytes(&self, id: usize) -> u64 {
+        let (_, cs) = self.chunk_box(id);
+        let v = cs.iter().map(|&x| x as u64).product::<u64>();
+        v * (self.channels as u64 * self.dtype.size() as u64 + 1)
+    }
+}
+
+/// Whether a lane / planner with this config pools decompressed chunks.
+fn pools_chunks(cfg: &PatchConfig) -> bool {
+    cfg.decoded_pool_bytes > 0 && !cfg.gpu_decompress
+}
+
+#[allow(clippy::too_many_arguments)]
 fn assemble(
     vi: &VolumeIndex,
     draw: &PatchDraw,
@@ -392,7 +416,11 @@ fn assemble(
     out_lab: &mut [u8],
     pad: &[u8],
     scratch: &mut (Vec<u8>, Vec<u8>, Vec<u8>),
+    pool: Vec<crate::decoded_pool::HostUse<DChunk>>,
+    hits: &AtomicUsize,
 ) -> Result<()> {
+    use crate::decoded_pool::HostUse;
+    let mut pool = pool.into_iter();
     let e = vi.dtype.size();
     let (s, p) = (draw.start, size.map(|x| x as i64));
     let inside = (0..3).all(|k| s[k] + p[k] <= vi.dims[k] as i64);
@@ -409,20 +437,56 @@ fn assemble(
         let (cd, chh, cw) = (cs[0] as usize, cs[1] as usize, cs[2] as usize);
         let lo = [0, 1, 2].map(|k| (o[k] as i64).max(s[k]));
         let hi = [0, 1, 2].map(|k| (o[k] as i64 + cs[k] as i64).min(s[k] + p[k]));
+        let (n_img, n_lab) = (ch * cd * chh * cw * e, cd * chh * cw);
+        let decode = |ib: &mut Vec<u8>, lb: &mut Vec<u8>, sc: &mut Vec<u8>| -> Result<()> {
+            ib.resize(n_img, 0);
+            lb.resize(n_lab, 0);
+            let (Some(a), Some(b)) = (&img[j], &lab[j]) else {
+                return Err(Error::Read(format!("chunk {id} not read")));
+            };
+            forebay_codec::decode_into(a, ib, sc)
+                .map_err(|e| Error::Other(format!("chunk {id}: {e}")))?;
+            forebay_codec::decode_into(b, lb, sc)
+                .map_err(|e| Error::Other(format!("chunk {id}: {e}")))?;
+            Ok(())
+        };
+        // The chunk's bytes: pooled (wait for its fill; decode our own copy if that failed),
+        // decoded into a new pool entry, or decoded into scratch.
+        let hold: Option<Arc<DChunk>>;
+        let (ib, lb): (&[u8], &[u8]) = match pool.next().unwrap_or(HostUse::Miss) {
+            HostUse::Hit(c) => match c.wait() {
+                Some(v) => {
+                    hits.fetch_add(1, Relaxed);
+                    hold = Some(v);
+                    let h = hold.as_ref().unwrap();
+                    (&h.0[..], &h.1[..])
+                }
+                None => {
+                    hold = None;
+                    decode(&mut scratch.0, &mut scratch.1, &mut scratch.2)?;
+                    (&scratch.0[..], &scratch.1[..])
+                }
+            },
+            HostUse::Fill(f) => {
+                let (mut a, mut b) = (Vec::new(), Vec::new());
+                decode(&mut a, &mut b, &mut scratch.2)?;
+                let v = Arc::new((a, b));
+                f.put(v.clone());
+                hold = Some(v);
+                let h = hold.as_ref().unwrap();
+                (&h.0[..], &h.1[..])
+            }
+            HostUse::Miss => {
+                hold = None;
+                decode(&mut scratch.0, &mut scratch.1, &mut scratch.2)?;
+                (&scratch.0[..], &scratch.1[..])
+            }
+        };
+        let _ = &hold;
         if (0..3).any(|k| lo[k] >= hi[k]) {
             continue;
         }
         let row = (hi[2] - lo[2]) as usize;
-        let (ib, lb, sc) = (&mut scratch.0, &mut scratch.1, &mut scratch.2);
-        ib.resize(ch * cd * chh * cw * e, 0);
-        lb.resize(cd * chh * cw, 0);
-        let (Some(a), Some(b)) = (&img[j], &lab[j]) else {
-            return Err(Error::Read(format!("chunk {id} not read")));
-        };
-        forebay_codec::decode_into(a, ib, sc)
-            .map_err(|e| Error::Other(format!("chunk {id}: {e}")))?;
-        forebay_codec::decode_into(b, lb, sc)
-            .map_err(|e| Error::Other(format!("chunk {id}: {e}")))?;
         for z in lo[0]..hi[0] {
             for y in lo[1]..hi[1] {
                 let (zc, yc, x0c) = (
@@ -740,6 +804,9 @@ pub struct PatchStepTable {
     pub bytes: Vec<u64>,
     pub gets: Vec<f64>,
     pub fetched: Vec<f64>,
+    /// Chunks the step's patches touch, and how many come from the decoded pool (no decompression).
+    pub chunks: Vec<u32>,
+    pub pool_hits: Vec<u32>,
 }
 
 pub struct PatchPlanner {
@@ -790,11 +857,23 @@ impl PatchPlanner {
         let io = IoConfig::default();
         let (mut st, mut tt) = (PatchSampleTable::default(), PatchStepTable::default());
         let mut seen = std::collections::HashSet::new();
+        let mut pl =
+            crate::decoded_pool::HostPlacement::<(u64, usize), ()>::new(if pools_chunks(cfg) {
+                cfg.decoded_pool_bytes as u64
+            } else {
+                0
+            });
         for step in start..start + steps {
             let (slots, win) = step_slots(m, cfg, step);
             let mut all = Vec::new();
+            let (mut n_chunks, mut n_hits) = (0u32, 0u32);
             for (i, s) in slots.iter().enumerate() {
                 let (d, chunks, reads) = slot_reads(m, cfg, s);
+                for &c in &chunks {
+                    let vi = &m.index[s.unit as usize];
+                    n_hits += pl.place((s.unit, c), vi.chunk_bytes(c)).is_hit() as u32;
+                }
+                n_chunks += chunks.len() as u32;
                 st.step.push(step);
                 st.slot.push(i as u32);
                 st.position.push(s.position);
@@ -845,6 +924,8 @@ impl PatchPlanner {
             }
             tt.gets.push(gets);
             tt.fetched.push(fetched);
+            tt.chunks.push(n_chunks);
+            tt.pool_hits.push(n_hits);
         }
         (st, tt)
     }
@@ -996,6 +1077,8 @@ struct Job {
     slot: usize,
     chunks: Vec<usize>,
     bufs: Vec<Option<Buf>>,
+    /// Decoded pool use of each chunk (empty: not pooled).
+    pool: Vec<crate::decoded_pool::HostUse<DChunk>>,
 }
 
 pub struct PatchLane {
@@ -1025,9 +1108,16 @@ pub struct PatchLane {
     /// its staging retires (same order as `uploading`).
     statuses: Vec<Option<(usize, usize)>>,
     pad: Vec<u8>,
+    /// Chunks served from the decoded pool.
+    pool_hits: Arc<AtomicUsize>,
 }
 
 impl PatchLane {
+    /// Chunks served from the decoded pool so far (no decompression).
+    pub fn pool_hits(&self) -> u64 {
+        self.pool_hits.load(Relaxed) as u64
+    }
+
     pub fn new(cfg: PatchConfig) -> Result<Self> {
         let rt = cfg.tuning.runtime(2)?;
         let ctx = CudaContext::new(cfg.device)?;
@@ -1131,12 +1221,14 @@ impl PatchLane {
         let (done_tx, done_rx) = sync_channel::<Arc<Staged>>(nstage);
         let pad = pad_bytes(dtype, cfg.pad_value);
         let cfg_pad = cfg.pad_value;
+        let pool_hits = Arc::new(AtomicUsize::new(0));
         for _ in 0..cfg.threads.max(1) {
-            let (rx, tx, index, pad) = (
+            let (rx, tx, index, pad, hits) = (
                 job_rx.clone(),
                 done_tx.clone(),
                 m.index.clone(),
                 pad.clone(),
+                pool_hits.clone(),
             );
             let size = cfg.size;
             let gpu_mode = cfg.gpu_decompress;
@@ -1145,7 +1237,7 @@ impl PatchLane {
                 .spawn(move || {
                     let mut scratch = (Vec::new(), Vec::new(), Vec::new());
                     loop {
-                        let Ok(job) = rx.lock().unwrap().recv() else {
+                        let Ok(mut job) = rx.lock().unwrap().recv() else {
                             return;
                         };
                         let bt = &job.batch;
@@ -1185,6 +1277,7 @@ impl PatchLane {
                             )
                         };
                         let k = job.chunks.len();
+                        let pool = std::mem::take(&mut job.pool);
                         let r = assemble(
                             vi,
                             &bt.draws[job.slot],
@@ -1196,6 +1289,8 @@ impl PatchLane {
                             ol,
                             &pad,
                             &mut scratch,
+                            pool,
+                            &hits,
                         );
                         if r.is_err() {
                             for px in oi.chunks_exact_mut(pad.len()) {
@@ -1218,6 +1313,11 @@ impl PatchLane {
         let m = Arc::new(m);
         let (sched2, cfg2, fatal2, stop2) =
             (sched.clone(), cfg.clone(), fatal.clone(), stop.clone());
+        let mut placement = pools_chunks(&cfg).then(|| {
+            crate::decoded_pool::HostPlacement::<(u64, usize), DChunk>::new(
+                cfg.decoded_pool_bytes as u64,
+            )
+        });
         let free_rx = Arc::new(Mutex::new(free_rx));
         let io = rt.spawn(async move {
             let steps = futures::stream::iter(cfg2.start_step..).map(|step| {
@@ -1285,11 +1385,20 @@ impl PatchLane {
                 for (i, (_, chunks, reads)) in planned.into_iter().enumerate() {
                     let bufs: Vec<Option<Buf>> =
                         got.by_ref().take(reads.len()).map(|r| r.ok()).collect();
+                    let unit = bt.slots[i].unit;
+                    let pool = match &mut placement {
+                        Some(pl) => chunks
+                            .iter()
+                            .map(|&c| pl.place((unit, c), m.index[unit as usize].chunk_bytes(c)))
+                            .collect(),
+                        None => Vec::new(),
+                    };
                     let job = Job {
                         batch: bt.clone(),
                         slot: i,
                         chunks,
                         bufs,
+                        pool,
                     };
                     let (tx, stop) = (job_tx.clone(), stop2.clone());
                     let sent = tokio::task::block_in_place(move || {
@@ -1336,6 +1445,7 @@ impl PatchLane {
             gpu,
             statuses: Vec::new(),
             pad: pad_bytes(dtype, cfg_pad),
+            pool_hits,
         }
         .started())
     }

@@ -62,6 +62,25 @@ pub struct AudioConfig {
     pub weights: Option<Vec<f64>>,
     /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
     pub tuning: crate::Tuning,
+    /// Host decoded pool (bytes; 0: off): a row's decoded, resampled samples kept so its further
+    /// uses (window-plan reuse, oversampling, epochs that fit) skip the decode; the window is still
+    /// drawn per use. Placement is FIFO by bytes in step order (crate::decoded_pool), sized from the
+    /// manifest `duration` (max_seconds without it), so hits are a pure function of the plan.
+    pub decoded_pool_bytes: usize,
+}
+
+/// A pooled row: its resampled planes [C, total] and total samples per channel.
+type Planes = (Vec<f32>, usize);
+
+/// Host pool bytes a row's planes take (from the manifest duration; max_seconds when unknown).
+fn pooled_bytes(cfg: &AudioConfig, duration: f64) -> u64 {
+    let max = (cfg.max_seconds * cfg.rate as f64).ceil() as u64;
+    let n = if duration.is_finite() && duration > 0.0 {
+        ((duration * cfg.rate as f64).round() as u64).min(max)
+    } else {
+        max
+    };
+    n.max(1) * cfg.channels as u64 * 4
 }
 
 impl AudioConfig {
@@ -89,6 +108,7 @@ impl AudioConfig {
             plan_window: None,
             weights: None,
             tuning: Default::default(),
+            decoded_pool_bytes: 0,
         }
     }
 }
@@ -114,6 +134,8 @@ pub struct AudioStats {
     pub samples: std::sync::atomic::AtomicU64,
     pub padded: std::sync::atomic::AtomicU64,
     pub failed: std::sync::atomic::AtomicU64,
+    /// Clips served from the decoded pool (no decode).
+    pub pool_hits: std::sync::atomic::AtomicU64,
 }
 
 struct Batch {
@@ -135,6 +157,17 @@ struct Job {
     slot: usize,
     file: Option<Buf>,
     position: u64,
+    pool: crate::decoded_pool::HostUse<Planes>,
+}
+
+/// Decode, downmix and resample a file into `planes` ([C, total]); total samples per channel.
+fn decode_planes(file: &[u8], shape: Shape, planes: &mut Vec<f32>) -> Option<usize> {
+    let a = forebay_audio::decode_file(file).ok()?;
+    let frames = a.frames() as f64 * shape.rate as f64 / a.sample_rate.max(1) as f64;
+    let total = (frames.round() as usize).min(shape.max_samples);
+    planes.resize(shape.channels as usize * total, 0.0f32);
+    forebay_audio::resample_into(&a, shape.rate, shape.channels, planes);
+    Some(total)
 }
 
 /// splitmix64 keyed by (seed, position): the clip's window draw.
@@ -164,22 +197,43 @@ fn decode_worker(
 ) {
     let mut planes = Vec::new();
     loop {
-        let job = match jobs.lock().unwrap().recv() {
+        let mut job = match jobs.lock().unwrap().recv() {
             Ok(j) => j,
             Err(_) => return,
         };
+        let pool = std::mem::replace(&mut job.pool, crate::decoded_pool::HostUse::Miss);
         let b = &job.batch;
         let t0 = std::time::Instant::now();
         let _s = crate::trace::span(c"audio.decode");
         let n = (|| {
-            let file = job.file.as_ref()?;
-            stats.bytes.fetch_add(file.len() as u64, Relaxed);
-            let a = forebay_audio::decode_file(file).ok()?;
-            let frames = a.frames() as f64 * shape.rate as f64 / a.sample_rate.max(1) as f64;
-            let total = (frames.round() as usize).min(shape.max_samples);
+            use crate::decoded_pool::HostUse;
+            let hold: Option<Arc<Planes>>;
+            let (src, total): (&[f32], usize) = match pool {
+                HostUse::Hit(c) => {
+                    hold = c.wait();
+                    stats.pool_hits.fetch_add(1, Relaxed);
+                    let p = hold.as_ref()?;
+                    (&p.0[..], p.1)
+                }
+                HostUse::Fill(f) => {
+                    let file = job.file.as_ref()?;
+                    stats.bytes.fetch_add(file.len() as u64, Relaxed);
+                    let mut v = Vec::new();
+                    let t = decode_planes(file, shape, &mut v)?;
+                    let p = Arc::new((v, t));
+                    f.put(p.clone());
+                    hold = Some(p);
+                    let p = hold.as_ref().unwrap();
+                    (&p.0[..], p.1)
+                }
+                HostUse::Miss => {
+                    let file = job.file.as_ref()?;
+                    stats.bytes.fetch_add(file.len() as u64, Relaxed);
+                    let t = decode_planes(file, shape, &mut planes)?;
+                    (&planes[..], t)
+                }
+            };
             let ch = shape.channels as usize;
-            planes.resize(ch * total, 0.0f32);
-            forebay_audio::resample_into(&a, shape.rate, shape.channels, &mut planes);
             // The clip's samples: a random window, or its start (cut to the slot).
             let (start, len) = match shape.window {
                 Some(w) if total > w => {
@@ -197,7 +251,7 @@ fn decode_worker(
                         len,
                     )
                 };
-                dst.copy_from_slice(&planes[c * total + start..c * total + start + len]);
+                dst.copy_from_slice(&src[c * total + start..c * total + start + len]);
             }
             Some(len)
         })();
@@ -426,6 +480,8 @@ pub struct AudioSampleTable {
     pub duration: Vec<f64>,
     pub seconds: Vec<f64>,
     pub bytes: Vec<u64>,
+    /// Served from the decoded pool (cfg.decoded_pool_bytes): no decode.
+    pub pool_hit: Vec<bool>,
 }
 
 /// Per step: reads, GETs (as the lane merges them) and padding: the batch is [B, C, T] with T its
@@ -442,6 +498,10 @@ pub struct AudioStepTable {
     pub batch_seconds: Vec<f64>,
     pub audio_seconds: Vec<f64>,
     pub padded_seconds: Vec<f64>,
+    /// Decoded-pool hits, and the seconds of audio the step decodes (whole files of the misses:
+    /// the lane decodes a file whole before cutting its window).
+    pub pool_hits: Vec<u32>,
+    pub decoded_seconds: Vec<f64>,
 }
 
 /// What an audio lane will read, step by step, without reading or a GPU.
@@ -495,6 +555,8 @@ impl AudioPlanner {
         let g = cfg.batch as u64 * cfg.rank.size;
         let (mut st, mut tt) = (AudioSampleTable::default(), AudioStepTable::default());
         let mut seen: std::collections::BTreeSet<(u32, u32)> = Default::default();
+        let mut pl =
+            crate::decoded_pool::HostPlacement::<u64, ()>::new(cfg.decoded_pool_bytes as u64);
         let read = |u: u64| {
             let (o, off, len) = m.locs[u as usize];
             Read::new(m.objects[o as usize].clone(), off..off + len as u64)
@@ -504,8 +566,19 @@ impl AudioPlanner {
             let pos0 = s * g + cfg.rank.rank * cfg.batch as u64;
             let mut secs = Vec::with_capacity(b.uses.len());
             let mut bytes = 0u64;
+            let (mut hits, mut dsec) = (0u32, 0f64);
             for (i, x) in b.uses.iter().enumerate() {
                 let d = m.durations[x.unit as usize];
+                let hit = pl.place(x.unit, pooled_bytes(cfg, d)).is_hit();
+                st.pool_hit.push(hit);
+                hits += hit as u32;
+                if !hit {
+                    dsec += if d.is_finite() {
+                        d.min(cfg.max_seconds)
+                    } else {
+                        0.0
+                    };
+                }
                 let sec = match cfg.window {
                     Some(w) => d.min(w),
                     None => d.min(cfg.max_seconds),
@@ -549,6 +622,8 @@ impl AudioPlanner {
             tt.batch_seconds.push(t);
             tt.audio_seconds.push(valid);
             tt.padded_seconds.push(b.uses.len() as f64 * t - valid);
+            tt.pool_hits.push(hits);
+            tt.decoded_seconds.push(dsec);
         }
         (st, tt)
     }
@@ -572,6 +647,8 @@ impl AudioPlanner {
         let io = IoConfig::default();
         let s0 = start.unwrap_or(cfg.start_step);
         let (mut st, mut tt) = (AudioSampleTable::default(), AudioStepTable::default());
+        let mut pl =
+            crate::decoded_pool::HostPlacement::<u64, ()>::new(cfg.decoded_pool_bytes as u64);
         for (s, items) in step_items(plan.clone(), m.bucketed, cfg.rank, s0).take(steps as usize) {
             let reqs: Vec<Read> = items
                 .iter()
@@ -581,8 +658,19 @@ impl AudioPlanner {
                 })
                 .collect();
             let mut secs = Vec::with_capacity(items.len());
+            let (mut hits, mut dsec) = (0u32, 0f64);
             for (i, &(row, pos, bucket)) in items.iter().enumerate() {
                 let d = m.durations[row as usize];
+                let hit = pl.place(row, pooled_bytes(cfg, d)).is_hit();
+                st.pool_hit.push(hit);
+                hits += hit as u32;
+                if !hit {
+                    dsec += if d.is_finite() {
+                        d.min(cfg.max_seconds)
+                    } else {
+                        0.0
+                    };
+                }
                 let sec = match cfg.window {
                     Some(w) => d.min(w),
                     None => d.min(cfg.max_seconds),
@@ -618,6 +706,8 @@ impl AudioPlanner {
             tt.batch_seconds.push(t);
             tt.audio_seconds.push(valid);
             tt.padded_seconds.push(items.len() as f64 * t - valid);
+            tt.pool_hits.push(hits);
+            tt.decoded_seconds.push(dsec);
         }
         (st, tt)
     }
@@ -634,7 +724,11 @@ impl AudioLane {
         let ctx = CudaContext::new(cfg.device)?;
         ctx.bind_to_thread()?;
         let stream = ctx.new_stream()?;
-        let (transport, model) = open_audio(&cfg, &rt, !cfg.bucket_edges.is_empty())?;
+        let (transport, model) = open_audio(
+            &cfg,
+            &rt,
+            !cfg.bucket_edges.is_empty() || cfg.decoded_pool_bytes > 0,
+        )?;
         let AudioModel {
             objects,
             locs,
@@ -643,8 +737,14 @@ impl AudioLane {
             n,
             window,
             buckets,
+            durations,
             ..
         } = model;
+        let pool_sizes: Vec<u64> = (0..n as usize)
+            .map(|r| pooled_bytes(&cfg, durations.get(r).copied().unwrap_or(f64::NAN)))
+            .collect();
+        let mut placement =
+            crate::decoded_pool::HostPlacement::<u64, Planes>::new(cfg.decoded_pool_bytes as u64);
         let io_cfg = cfg.tuning.io(IoConfig {
             hedge: None,
             initial_limit: cfg.io_limit,
@@ -807,11 +907,13 @@ impl AudioLane {
                     budget: Mutex::new(permit),
                 });
                 for (slot, buf) in bufs.into_iter().enumerate() {
+                    let row = b.rows[slot];
                     let job = Job {
                         batch: b.clone(),
                         slot,
                         file: buf,
                         position: b.positions[slot],
+                        pool: placement.place(row, pool_sizes[row as usize]),
                     };
                     if tokio::task::block_in_place(|| job_tx.send(job)).is_err() {
                         return;
@@ -863,6 +965,7 @@ impl AudioLane {
             ("clips", s.clips.load(Relaxed)),
             ("bytes", s.bytes.load(Relaxed)),
             ("decode_ns", s.decode_ns.load(Relaxed)),
+            ("pool_hits", s.pool_hits.load(Relaxed)),
             ("samples", s.samples.load(Relaxed)),
             ("padded", s.padded.load(Relaxed)),
             ("failed", s.failed.load(Relaxed)),

@@ -9,6 +9,10 @@ estimated with PlanView.estimate (the pipelined throughput model), giving per ca
 - diversity: distinct labels per batch vs i.i.d. sampling (1 = as random as i.i.d.), when the
   samples have labels,
 - well_formed: the share of batches that meet the plan's rule, when it has one.
+- pool_hits: the share of decode work the decoded pool serves (audio: clips; patches: chunks), when a
+  candidate's (or the pipeline's) Tuning sets decoded_pool_mb.
+A candidate may carry `tuning` (a Tuning) besides Plan overrides, e.g. to compare pool sizes:
+{"window": Window(reuse=4), "tuning": Tuning(decoded_pool_mb=2048)}.
 Candidates no other candidate beats on samples/s, GETs and diversity at once are marked `pareto`.
 Every number is a pure function of the spec (deterministic), so the curve can be computed before
 training and re-checked any time.
@@ -46,7 +50,10 @@ def _label(c: dict) -> str:
         parts.append(f"window(reuse={w.reuse}, pool={w.pool_mb}MB, block={w.block_mb}MB)")
     elif "window" in c:
         parts.append("no window")
-    parts += [f"{k}={v}" for k, v in c.items() if k not in ("shuffle", "window")]
+    t = c.get("tuning")
+    if t is not None and t.decoded_pool_mb:
+        parts.append(f"pool={t.decoded_pool_mb}MB")
+    parts += [f"{k}={v}" for k, v in c.items() if k not in ("shuffle", "window", "tuning")]
     return ", ".join(parts)
 
 
@@ -67,14 +74,17 @@ class Tradeoffs(list):
 
     def text(self) -> str:
         head = f"{'plan':<58} {'samples/s':>10} {'bound':>7} {'GET/smp':>8} {'MB/smp':>7} {'read/use':>8} " \
-               f"{'$/epoch':>8} {'divers.':>7} {'rule ok':>7}"
+               f"{'$/epoch':>8} {'divers.':>7} {'rule ok':>7} {'pool':>6}"
         lines = [head]
         for r in self:
-            f = lambda v, fmt: "-" if v is None or (isinstance(v, float) and math.isnan(v)) else format(v, fmt)
+            def f(v, fmt):
+                if v is None or (isinstance(v, float) and math.isnan(v)):
+                    return "-".rjust(int("".join(ch for ch in fmt.split(".")[0] if ch.isdigit()) or 0))
+                return format(v, fmt)
             lines.append(f"{('* ' if r['pareto'] else '  ') + r['plan']:<58} {f(r['samples_per_s'], '10.0f')} "
                          f"{r['binding']:>7} {f(r['gets_per_sample'], '8.3f')} {f(r['mb_per_sample'], '7.3f')} "
                          f"{f(r['read_per_use'], '8.2f')} {f(r['usd_per_epoch'], '8.4f')} {f(r['diversity'], '7.2f')} "
-                         f"{f(r['well_formed'], '7.1%')}")
+                         f"{f(r['well_formed'], '7.1%')} {f(r.get('pool_hits'), '6.0%')}")
         lines.append("* = Pareto (no other plan is faster, uses fewer GETs and mixes as well at once)")
         return "\n".join(lines)
 
@@ -91,8 +101,9 @@ def tradeoffs(pipe, candidates: list[dict] | None = None, steps: int = 300, prin
 
     rows = Tradeoffs()
     for c in candidates or default_candidates(pipe):
-        plan = replace(pipe.plan, **c)
-        p = replace(pipe, plan=plan, _state={})
+        over = {k: v for k, v in c.items() if k != "tuning"}
+        plan = replace(pipe.plan, **over)
+        p = replace(pipe, plan=plan, _state={}, _tuning=c.get("tuning", pipe._tuning))
         view = p.plan_view(steps=steps, **({"resolve": True} if p._video is not None else {}))
         est = view.estimate(**estimate_kw)
         s = view.summary()
@@ -107,7 +118,11 @@ def tradeoffs(pipe, candidates: list[dict] | None = None, steps: int = 300, prin
             div = diversity(view).get("diversity")
         _, rule, groups = _units_and_groups(p)
         wf = _rule_share(rule, groups, sm, "unit" if "unit" in sm else "row")
+        pool = None
+        if "pool_hits" in st and st["pool_hits"].sum() > 0:
+            pool = float(st["pool_hits"].sum() / max(st["chunks"].sum() if "chunks" in st else st["samples"].sum(), 1))
         rows.append({
+            "pool_hits": pool,
             "plan": _label(c), "overrides": c, "samples_per_s": float(est["samples_per_s"]),
             "binding": est["binding"], "gets_per_sample": gets / n, "mb_per_sample": fetched / n / 1e6,
             "read_per_use": fetched / used if used else math.nan,
