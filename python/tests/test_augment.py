@@ -198,3 +198,26 @@ def test_randaugment_fused_equals_reference_and_pil():
     ops = [ra, fb.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25))]
     out, ref = A.fused(x, ops, 5, pos), A.reference(x, ops, 5, pos)
     assert ((out - ref).abs() > 1 / 255 / 0.25 + 1e-4).float().mean().item() < 1e-4
+
+
+@pytest.mark.parametrize("mode", ["pixel", "rand", "const"])
+def test_random_erasing_modes(mode):
+    ops = [fb.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25)),
+           fb.RandomErasing(p=1.0, scale=(0.1, 1 / 3), ratio=(0.3, 1 / 0.3), mode=mode, value=0.7)]
+    x = images(16, 64, 80)
+    pos = np.arange(16)
+    out, ref = A.fused(x, ops, 3, pos), A.reference(x, ops, 3, pos)
+    assert (out - ref).abs().max().item() < 1e-4
+    pr = A.params(ops, 3, pos, 64, 80)
+    vals = []
+    for s in range(16):
+        i, j, h, w = (int(v) for v in pr["erase"][s])
+        assert h > 0
+        vals.append(out[s, :, i:i + h, j:j + w].reshape(3, -1))
+    if mode == "pixel":
+        v = torch.cat([z.reshape(-1) for z in vals])
+        assert abs(v.mean().item()) < 0.02 and abs(v.std().item() - 1) < 0.02
+    elif mode == "rand":  # one colour per box and channel
+        assert all((z == z[:, :1]).all() for z in vals)
+    else:
+        assert all((z == 0.7).all() for z in vals)

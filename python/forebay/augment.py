@@ -86,13 +86,17 @@ class Normalize:
 
 @dataclass(frozen=True)
 class RandomErasing:
-    """torchvision RandomErasing (on the normalised image when after Normalize): with probability
-    p a box of area U[scale] x the image and aspect exp(U[log ratio]) (10 attempts) is set to
-    `value` (a number or one per channel)."""
+    """torchvision / timm RandomErasing (on the normalised image when after Normalize): with
+    probability p a box of area U[scale] x the image and aspect exp(U[log ratio]) (10 attempts)
+    is filled: mode "const" with `value` (a number or one per channel), "rand" with one N(0, 1)
+    colour per box (timm 'rand'), "pixel" with N(0, 1) noise per pixel and channel (timm
+    'pixel', create_transform's default: RandomErasing(0.25, (0.02, 1/3), (0.3, 1/0.3),
+    mode="pixel")). Noise is keyed by (seed, position): deterministic."""
     p: float = 0.5
     scale: tuple = (0.02, 0.33)
     ratio: tuple = (0.3, 3.3)
     value: object = 0.0
+    mode: str = "const"
 
 
 @dataclass(frozen=True)
@@ -206,6 +210,20 @@ def params(ops, seed: int, positions, H: int, W: int, column: int = 0) -> dict:
             box[ok] = np.stack([i, j, h, w], 1)[ok]
             done |= ok
     out["erase"] = box
+    # Fill: a colour per sample (const / rand) or per-pixel noise from a key (pixel).
+    ev = np.zeros((n, 3))
+    key = np.zeros(n, np.int64)
+    if er is not None:
+        if er.mode not in ("const", "rand", "pixel"):
+            raise ValueError("RandomErasing.mode: 'const', 'rand' or 'pixel'")
+        if er.mode == "const":
+            ev[:] = _value3(er)
+        elif er.mode == "rand":
+            for c in range(3):
+                u1, u2 = np.maximum(u(_OP_ERASE, 60 + 2 * c), 1e-300), u(_OP_ERASE, 61 + 2 * c)
+                ev[:, c] = np.sqrt(-2 * np.log(u1)) * np.cos(2 * np.pi * u2)
+        key = np.floor(u(_OP_ERASE, 59) * 2.0**32).astype(np.int64)
+    out["erase_value"], out["erase_key"] = ev, key
     oc = _one(ops, Occlude)
     boxes = np.zeros((n, max(oc.count) if oc is not None else 0, 4), np.int64)  # y0, x0, h, w (h 0: none)
     if oc is not None:
@@ -235,6 +253,28 @@ def _occlude(y, boxes, frames: int = 1):
             if h > 0:
                 y[i, :, y0:min(y0 + h, H), x0:min(x0 + w, W)] = mean[i].to(y.dtype)[:, None, None]
     return y
+
+
+def _h32_ref(x):
+    """lowbias32 on int64 tensors holding uint32 values (the kernel's _h32)."""
+    M = 0xFFFFFFFF
+    x = x ^ (x >> 16)
+    x = (x * 0x7FEB352D) & M
+    x = x ^ (x >> 15)
+    x = (x * 0x846CA68B) & M
+    return x ^ (x >> 16)
+
+
+def _noise_ref(key: int, idx):
+    """N(0, 1) per index (Box-Muller of two hashed uniforms), as the kernel's _normal."""
+    import torch
+
+    i = idx.to(torch.int64) * 2
+    a = _h32_ref(key ^ _h32_ref(i))
+    b = _h32_ref(key ^ _h32_ref(i + 1))
+    u1 = ((a >> 8).to(torch.float32) + 0.5) * (1.0 / 16777216.0)
+    u2 = (b >> 8).to(torch.float32) * (1.0 / 16777216.0)
+    return torch.sqrt(-2.0 * torch.log(u1)) * torch.cos(6.283185307179586 * u2)
 
 
 def _value3(er) -> list:
@@ -305,7 +345,15 @@ def reference(x, ops, seed: int, positions, frames: int = 1, column: int = 0, oc
             img = TF.normalize(img, list(nm.mean), list(nm.std))
         if er is not None and pr["erase"][s][2] > 0:
             i, j, h, w = (int(v) for v in pr["erase"][s])
-            v = torch.tensor(_value3(er), device=img.device, dtype=img.dtype)[:, None, None]
+            if er.mode == "pixel":
+                fr = k % frames
+                yy, xx = torch.meshgrid(torch.arange(i, i + h, device=img.device), torch.arange(j, j + w, device=img.device),
+                                        indexing="ij")
+                pix = yy * img.shape[2] + xx
+                v = torch.stack([_noise_ref(int(pr["erase_key"][s]), (fr * 3 + c) * img.shape[1] * img.shape[2] + pix)
+                                 for c in range(3)]).to(img.dtype)
+            else:
+                v = torch.tensor(pr["erase_value"][s], device=img.device, dtype=img.dtype)[:, None, None]
             img = TF.erase(img, i, j, h, w, v)
         out[k] = img
     if occlude:
@@ -370,6 +418,43 @@ def _kernels():
         return ro, go, bo
 
     @triton.jit
+    def _h32(x):  # uint32 values held in uint64
+        x = x ^ (x >> 16)
+        x = (x * 0x7FEB352D) & 0xFFFFFFFF
+        x = x ^ (x >> 15)
+        x = (x * 0x846CA68B) & 0xFFFFFFFF
+        return x ^ (x >> 16)
+
+    @triton.jit
+    def _normal(key, idx):
+        i = idx.to(tl.uint64) * 2
+        a = _h32(key ^ _h32(i))
+        b = _h32(key ^ _h32(i + 1))
+        u1 = ((a >> 8).to(tl.float32) + 0.5) * (1.0 / 16777216.0)
+        u2 = (b >> 8).to(tl.float32) * (1.0 / 16777216.0)
+        return tl.sqrt(-2.0 * tl.log(u1)) * tl.cos(6.283185307179586 * u2)
+
+    @triton.jit
+    def _erase(r, g, b, s, img, T, oy, ox, offs, CH, CW, box_ptr, ev_ptr, key_ptr, EPIX: tl.constexpr):
+        bi = tl.load(box_ptr + s * 4 + 0)
+        bj = tl.load(box_ptr + s * 4 + 1)
+        bh = tl.load(box_ptr + s * 4 + 2)
+        bw = tl.load(box_ptr + s * 4 + 3)
+        inside = (oy >= bi) & (oy < bi + bh) & (ox >= bj) & (ox < bj + bw)
+        if EPIX:
+            key = tl.load(key_ptr + s).to(tl.uint64)
+            fr = (img % T) * 3
+            P = CH * CW
+            r = tl.where(inside, _normal(key, fr * P + offs), r)
+            g = tl.where(inside, _normal(key, (fr + 1) * P + offs), g)
+            b = tl.where(inside, _normal(key, (fr + 2) * P + offs), b)
+        else:
+            r = tl.where(inside, tl.load(ev_ptr + s * 3 + 0), r)
+            g = tl.where(inside, tl.load(ev_ptr + s * 3 + 1), g)
+            b = tl.where(inside, tl.load(ev_ptr + s * 3 + 2), b)
+        return r, g, b
+
+    @triton.jit
     def _tap(base, plane, H, W, xi, yi, m):
         ok = m & (xi >= 0) & (xi < W) & (yi >= 0) & (yi < H)
         v = tl.load(base + plane + yi.to(tl.int64) * W + xi, mask=ok, other=0)
@@ -377,9 +462,10 @@ def _kernels():
 
     @triton.jit
     def _main(x_ptr, out_ptr, part_ptr, mean_ptr, geo_ptr, fac_ptr, ord_ptr, gray_ptr, gam_ptr, box_ptr,
-              norm_ptr, H, W, CH, CW, T, NB,
+              norm_ptr, ev_ptr, key_ptr, H, W, CH, CW, T, NB,
               GEOM: tl.constexpr, AFFINE: tl.constexpr, MODE: tl.constexpr, CJ: tl.constexpr, GRAY: tl.constexpr,
-              GAMMA: tl.constexpr, NORM: tl.constexpr, ERASE: tl.constexpr, BLOCK: tl.constexpr):
+              GAMMA: tl.constexpr, NORM: tl.constexpr, ERASE: tl.constexpr, EPIX: tl.constexpr,
+              BLOCK: tl.constexpr):
         img = tl.program_id(0).to(tl.int64)
         blk = tl.program_id(1)
         s = img // T
@@ -471,14 +557,7 @@ def _kernels():
                 g = (g - tl.load(norm_ptr + 1)) / tl.load(norm_ptr + 4)
                 b = (b - tl.load(norm_ptr + 2)) / tl.load(norm_ptr + 5)
             if ERASE:
-                bi = tl.load(box_ptr + s * 4 + 0)
-                bj = tl.load(box_ptr + s * 4 + 1)
-                bh = tl.load(box_ptr + s * 4 + 2)
-                bw = tl.load(box_ptr + s * 4 + 3)
-                inside = (oy >= bi) & (oy < bi + bh) & (ox >= bj) & (ox < bj + bw)
-                r = tl.where(inside, tl.load(norm_ptr + 6), r)
-                g = tl.where(inside, tl.load(norm_ptr + 7), g)
-                b = tl.where(inside, tl.load(norm_ptr + 8), b)
+                r, g, b = _erase(r, g, b, s, img, T, oy, ox, offs, CH, CW, box_ptr, ev_ptr, key_ptr, EPIX)
             ob = out_ptr + img * 3 * CH * CW
             tl.store(ob + offs, r, mask=m)
             tl.store(ob + CH * CW + offs, g, mask=m)
@@ -519,8 +598,8 @@ def _kernels():
         tl.store(y_ptr + plane * H * W + offs, out, mask=m)
 
     @triton.jit
-    def _post(x_ptr, out_ptr, box_ptr, norm_ptr, CH, CW, T, NORM: tl.constexpr, ERASE: tl.constexpr,
-              BLOCK: tl.constexpr):
+    def _post(x_ptr, out_ptr, box_ptr, norm_ptr, ev_ptr, key_ptr, CH, CW, T, NORM: tl.constexpr,
+              ERASE: tl.constexpr, EPIX: tl.constexpr, BLOCK: tl.constexpr):
         img = tl.program_id(0).to(tl.int64)
         blk = tl.program_id(1)
         s = img // T
@@ -537,14 +616,7 @@ def _kernels():
             g = (g - tl.load(norm_ptr + 1)) / tl.load(norm_ptr + 4)
             b = (b - tl.load(norm_ptr + 2)) / tl.load(norm_ptr + 5)
         if ERASE:
-            bi = tl.load(box_ptr + s * 4 + 0)
-            bj = tl.load(box_ptr + s * 4 + 1)
-            bh = tl.load(box_ptr + s * 4 + 2)
-            bw = tl.load(box_ptr + s * 4 + 3)
-            inside = (oy >= bi) & (oy < bi + bh) & (ox >= bj) & (ox < bj + bw)
-            r = tl.where(inside, tl.load(norm_ptr + 6), r)
-            g = tl.where(inside, tl.load(norm_ptr + 7), g)
-            b = tl.where(inside, tl.load(norm_ptr + 8), b)
+            r, g, b = _erase(r, g, b, s, img, T, oy, ox, offs, CH, CW, box_ptr, ev_ptr, key_ptr, EPIX)
         ob = out_ptr + img * 3 * CH * CW
         tl.store(ob + offs, r, mask=m)
         tl.store(ob + CH * CW + offs, g, mask=m)
@@ -589,23 +661,25 @@ def fused(x, ops, seed: int, positions, frames: int = 1, dtype=None, pr: dict | 
     fac, order = D(pr["cj_factors"], torch.float32), D(pr["cj_order"], torch.int32)
     gray, gam = D(pr["gray"], torch.int32), D(pr["gamma"], torch.float32)
     box = D(pr["erase"], torch.int32)
+    ev, key = D(pr["erase_value"], torch.float32), D(pr["erase_key"], torch.int64)
     nm, er, bl = _one(ops, Normalize), _one(ops, RandomErasing), _one(ops, GaussianBlur)
     norm = D(list(nm.mean if nm else (0, 0, 0)) + list(nm.std if nm else (1, 1, 1))
              + (_value3(er) if er else [0.0] * 3), torch.float32)
     nb = triton.cdiv(ch * cw, BLOCK)
+    epix = er is not None and er.mode == "pixel"
     flags = dict(GEOM=g is not None, AFFINE=g is not None and bool(g["affine"]), CJ=_one(ops, ColorJitter) is not None, GRAY=bool(pr["gray"].any()),
                  GAMMA=bool((pr["gamma"] != 1.0).any()), BLOCK=BLOCK)
     blur = bl is not None and bool(pr["blur_on"].any())
     mean = torch.zeros(N, device=dev, dtype=torch.float32)
     if flags["CJ"] and (pr["cj_order"] == _C).any():
         part = torch.zeros((N, nb), device=dev, dtype=torch.float32)
-        k["main"][(N, nb)](x, x, part, mean, geo, fac, order, gray, gam, box, norm, H, W, ch, cw, frames, nb,
-                           MODE=0, NORM=False, ERASE=False, **flags)
+        k["main"][(N, nb)](x, x, part, mean, geo, fac, order, gray, gam, box, norm, ev, key, H, W, ch, cw, frames, nb,
+                           MODE=0, NORM=False, ERASE=False, EPIX=False, **flags)
         mean = part.sum(1) / (ch * cw)  # fixed-order reduction: reproducible
     final = dtype or torch.float32
     out = torch.empty((N, 3, ch, cw), device=dev, dtype=torch.float32 if blur else final)
-    k["main"][(N, nb)](x, out, mean, mean, geo, fac, order, gray, gam, box, norm, H, W, ch, cw, frames, nb,
-                       MODE=1, NORM=nm is not None and not blur, ERASE=er is not None and not blur, **flags)
+    k["main"][(N, nb)](x, out, mean, mean, geo, fac, order, gray, gam, box, norm, ev, key, H, W, ch, cw, frames, nb,
+                       MODE=1, NORM=nm is not None and not blur, ERASE=er is not None and not blur, EPIX=epix, **flags)
     if not blur:
         return _occlude(out, pr["occlude"], frames) if occlude else out
     on, sig = D(pr["blur_on"], torch.int32), D(pr["sigma"], torch.float32)
@@ -614,7 +688,8 @@ def fused(x, ops, seed: int, positions, frames: int = 1, dtype=None, pr: dict | 
     k["blur"][grid](out, tmp, on, sig, ch, cw, frames, AXIS=0, K=bl.kernel_size, BLOCK=BLOCK)
     k["blur"][grid](tmp, out, on, sig, ch, cw, frames, AXIS=1, K=bl.kernel_size, BLOCK=BLOCK)
     res = torch.empty((N, 3, ch, cw), device=dev, dtype=final)
-    k["post"][(N, nb)](out, res, box, norm, ch, cw, frames, NORM=nm is not None, ERASE=er is not None, BLOCK=BLOCK)
+    k["post"][(N, nb)](out, res, box, norm, ev, key, ch, cw, frames, NORM=nm is not None, ERASE=er is not None,
+                       EPIX=epix, BLOCK=BLOCK)
     return _occlude(res, pr["occlude"], frames) if occlude else res
 
 
