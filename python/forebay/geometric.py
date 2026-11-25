@@ -43,6 +43,49 @@ class VFlip:
     p: float = 0.1
 
 
+@dataclass(frozen=True)
+class RandomAffine:
+    """torchvision RandomAffine on the (cropped) output, about its centre: angle U(-degrees,
+    degrees) (counter-clockwise), translation round(U(-t, t) x size) pixels per axis, scale U(lo,
+    hi), shear U(-s, s) degrees along x (a 4-tuple: x and y ranges); applied with probability p.
+    Pixels from outside the pre-affine image take `fill` (0-255 per channel; timm RandAugment
+    uses the ImageNet mean (124, 116, 104))."""
+    degrees: object = 0.0
+    translate: tuple | None = None
+    scale: tuple | None = None
+    shear: object = None
+    p: float = 1.0
+    fill: tuple = (0, 0, 0)
+
+
+def _range(v, name):
+    if v is None:
+        return (0.0, 0.0)
+    if isinstance(v, (int, float)):
+        if v < 0:
+            raise ValueError(f"{name}: a non-negative number or a range")
+        return (-float(v), float(v))
+    return tuple(float(x) for x in v)
+
+
+def _affine_inverse(angle, tx, ty, scale, shx, shy):
+    """torchvision _get_inverse_affine_matrix (centre 0) per sample: [n, 3, 3] mapping output
+    coordinates relative to the centre to input coordinates relative to the centre."""
+    rot = np.radians(angle)
+    sx, sy = np.radians(shx), np.radians(shy)
+    a = np.cos(rot - sy) / np.cos(sy)
+    b = -np.cos(rot - sy) * np.tan(sx) / np.cos(sy) - np.sin(rot)
+    c = np.sin(rot - sy) / np.cos(sy)
+    d = -np.sin(rot - sy) * np.tan(sx) / np.cos(sy) + np.cos(rot)
+    m = np.zeros((len(angle), 3, 3))
+    m[:, 0, 0], m[:, 0, 1] = d / scale, -b / scale
+    m[:, 1, 0], m[:, 1, 1] = -c / scale, a / scale
+    m[:, 0, 2] = m[:, 0, 0] * -tx + m[:, 0, 1] * -ty
+    m[:, 1, 2] = m[:, 1, 0] * -tx + m[:, 1, 1] * -ty
+    m[:, 2, 2] = 1.0
+    return m
+
+
 _M = np.uint64(0xFFFFFFFFFFFFFFFF)
 
 
@@ -63,7 +106,10 @@ def uniform(seed: int, positions, op: int, k: int) -> np.ndarray:
 
 def params(ops, seed: int, positions, H: int, W: int) -> dict:
     """Per-sample sx, sy (resize factors), fx, fy (+-1 flips), scaled size sh, sw, crop origin
-    y0, x0 and output size (ch, cw)."""
+    y0, x0 and output size (ch, cw); and the maps in continuous pixel coordinates (pixel i spans
+    [i, i + 1)): crop [n, 3, 3] (source <- pre-affine output), affine_inv [n, 3, 3] (pre-affine
+    output <- output; identity without RandomAffine), inv = crop @ affine_inv (source <- output),
+    fwd (output <- source), fill (r, g, b) and `affine` (any RandomAffine)."""
     n = len(positions)
     u = lambda op, k: uniform(seed, positions, op, k)  # noqa: E731
     sx = np.ones(n)
@@ -71,6 +117,7 @@ def params(ops, seed: int, positions, H: int, W: int) -> dict:
     fx = np.ones(n)
     fy = np.ones(n)
     ch, cw = H, W
+    aff = None
     for o in ops:
         if isinstance(o, RandomScaleCrop):
             ch, cw = o.size
@@ -86,6 +133,8 @@ def params(ops, seed: int, positions, H: int, W: int) -> dict:
             fx = np.where(u(2, 0) < o.p, -1.0, 1.0)
         elif isinstance(o, VFlip):
             fy = np.where(u(3, 0) < o.p, -1.0, 1.0)
+        elif isinstance(o, RandomAffine):
+            aff = o
         else:
             raise TypeError(f"unknown geometric op {o!r}")
     sh, sw = np.round(H * sy), np.round(W * sx)
@@ -93,23 +142,65 @@ def params(ops, seed: int, positions, H: int, W: int) -> dict:
         raise ValueError(f"crop {(ch, cw)} larger than the (scaled) input {(H, W)}")
     y0 = np.floor(u(4, 0) * (sh - ch)).astype(np.int64)  # RAFT: randint(0, scaled - crop)
     x0 = np.floor(u(4, 1) * (sw - cw)).astype(np.int64)
-    return dict(sx=sx, sy=sy, fx=fx, fy=fy, sh=sh, sw=sw, y0=y0, x0=x0, ch=ch, cw=cw)
+    # Crop map: source x = (W / sw) * (x0 + o) (flipped: sw - x0 - o), per axis.
+    crop = np.zeros((n, 3, 3))
+    kx, ky = W / sw, H / sh
+    crop[:, 0, 0] = fx * kx
+    crop[:, 0, 2] = kx * np.where(fx < 0, sw - x0, x0)
+    crop[:, 1, 1] = fy * ky
+    crop[:, 1, 2] = ky * np.where(fy < 0, sh - y0, y0)
+    crop[:, 2, 2] = 1.0
+    ainv = np.tile(np.eye(3), (n, 1, 1))
+    fill = (0.0, 0.0, 0.0)
+    if aff is not None:
+        dg, sc, sh_ = _range(aff.degrees, "degrees"), aff.scale or (1.0, 1.0), aff.shear
+        on = u(5, 0) < aff.p
+        angle = dg[0] + (dg[1] - dg[0]) * u(5, 1)
+        tr = aff.translate or (0.0, 0.0)
+        tx = np.round((2 * u(5, 2) - 1) * tr[0] * cw)
+        ty = np.round((2 * u(5, 3) - 1) * tr[1] * ch)
+        scale = sc[0] + (sc[1] - sc[0]) * u(5, 4)
+        if sh_ is None:
+            shx_r, shy_r = (0.0, 0.0), (0.0, 0.0)
+        elif isinstance(sh_, (int, float)):
+            shx_r, shy_r = _range(sh_, "shear"), (0.0, 0.0)
+        elif len(sh_) == 2:
+            shx_r, shy_r = (float(sh_[0]), float(sh_[1])), (0.0, 0.0)
+        else:
+            shx_r, shy_r = (float(sh_[0]), float(sh_[1])), (float(sh_[2]), float(sh_[3]))
+        shx = shx_r[0] + (shx_r[1] - shx_r[0]) * u(5, 5)
+        shy = shy_r[0] + (shy_r[1] - shy_r[0]) * u(5, 6)
+        m = _affine_inverse(np.where(on, angle, 0.0), np.where(on, tx, 0.0), np.where(on, ty, 0.0),
+                            np.where(on, scale, 1.0), np.where(on, shx, 0.0), np.where(on, shy, 0.0))
+        # About the output centre: q = C m C^-1 o.
+        c = np.array([[1.0, 0, cw / 2], [0, 1.0, ch / 2], [0, 0, 1.0]])
+        ci = np.array([[1.0, 0, -cw / 2], [0, 1.0, -ch / 2], [0, 0, 1.0]])
+        ainv = c @ m @ ci
+        fill = tuple(float(v) for v in aff.fill)
+    inv = crop @ ainv
+    return dict(sx=sx, sy=sy, fx=fx, fy=fy, sh=sh, sw=sw, y0=y0, x0=x0, ch=ch, cw=cw, crop=crop,
+                affine_inv=ainv, inv=inv, fwd=np.linalg.inv(inv), fill=fill, affine=aff is not None)
 
 
-def _grid(pr, dev):
+def _grid(pr, dev, H: int, W: int, with_mask: bool = False):
+    """grid_sample grid [B, ch, cw, 2] (align_corners False) of the maps in `pr`; with_mask also
+    [B, ch, cw] bool: the output pixel comes from inside the pre-affine image."""
     import torch
 
-    T = lambda z: torch.as_tensor(np.asarray(z, np.float32), device=dev)  # noqa: E731
-    u = torch.arange(pr["cw"], device=dev, dtype=torch.float32)
-    v = torch.arange(pr["ch"], device=dev, dtype=torch.float32)
-    px = T(pr["x0"])[:, None] + u[None] + 0.5  # position in the scaled, flipped image
-    py = T(pr["y0"])[:, None] + v[None] + 0.5
-    px = torch.where(T(pr["fx"])[:, None] < 0, T(pr["sw"])[:, None] - px, px)
-    py = torch.where(T(pr["fy"])[:, None] < 0, T(pr["sh"])[:, None] - py, py)
-    gx = px / T(pr["sw"])[:, None] * 2 - 1
-    gy = py / T(pr["sh"])[:, None] * 2 - 1
-    B = gx.shape[0]
-    return torch.stack([gx[:, None, :].expand(B, pr["ch"], pr["cw"]), gy[:, :, None].expand(B, pr["ch"], pr["cw"])], -1)
+    T = lambda z: torch.as_tensor(np.asarray(z, np.float64), device=dev)  # noqa: E731
+    ch, cw = pr["ch"], pr["cw"]
+    oy, ox = torch.meshgrid(torch.arange(ch, device=dev, dtype=torch.float64) + 0.5,
+                            torch.arange(cw, device=dev, dtype=torch.float64) + 0.5, indexing="ij")
+    inv = T(pr["inv"])
+    sx = inv[:, 0, 0, None, None] * ox + inv[:, 0, 1, None, None] * oy + inv[:, 0, 2, None, None]
+    sy = inv[:, 1, 0, None, None] * ox + inv[:, 1, 1, None, None] * oy + inv[:, 1, 2, None, None]
+    grid = torch.stack([sx / W * 2 - 1, sy / H * 2 - 1], -1).float()
+    if not with_mask:
+        return grid
+    a = T(pr["affine_inv"])
+    qx = a[:, 0, 0, None, None] * ox + a[:, 0, 1, None, None] * oy + a[:, 0, 2, None, None]
+    qy = a[:, 1, 0, None, None] * ox + a[:, 1, 1, None, None] * oy + a[:, 1, 2, None, None]
+    return grid, (qx >= 0) & (qx < cw) & (qy >= 0) & (qy < ch)
 
 
 def _nchw(x, role):
@@ -147,7 +238,7 @@ def apply(batch: dict, ops, targets: dict, seed: int, positions=None) -> dict:
             raise ValueError(f"geometric: {c} is {_spatial(batch[c], targets[c])}, {spatial[0]} is {(H, W)}")
     pr = params(ops, seed, pos, H, W)
     dev = batch[spatial[0]].device
-    grid = _grid(pr, dev)
+    grid, inside = _grid(pr, dev, H, W, with_mask=True)
     out = dict(batch)
     for c, role in targets.items():
         if c not in batch or role == "none":
@@ -158,41 +249,44 @@ def apply(batch: dict, ops, targets: dict, seed: int, positions=None) -> dict:
             mode = "nearest" if role == "mask" else "bilinear"
             y = F.grid_sample(t.float(), grid, mode=mode, align_corners=False)
             if role == "vector_field":
-                k = torch.as_tensor(np.stack([pr["sx"] * pr["fx"], pr["sy"] * pr["fy"]], 1), device=dev,
-                                    dtype=torch.float32)
-                y[:, 0] *= k[:, 0, None, None]
-                y[:, 1] *= k[:, 1, None, None]
+                # Vectors through the forward linear map: the drawn scale and flips (RAFT scales
+                # flow by the draw, not the rounded size), then the affine's rotation / shear / scale.
+                sf = np.zeros((len(pos), 2, 2))
+                sf[:, 0, 0], sf[:, 1, 1] = pr["sx"] * pr["fx"], pr["sy"] * pr["fy"]
+                L = torch.as_tensor(np.linalg.inv(pr["affine_inv"])[:, :2, :2] @ sf, device=dev, dtype=torch.float32)
+                u0, u1 = y[:, 0].clone(), y[:, 1]
+                y[:, 0] = L[:, 0, 0, None, None] * u0 + L[:, 0, 1, None, None] * u1
+                y[:, 1] = L[:, 1, 0, None, None] * u0 + L[:, 1, 1, None, None] * u1
+            if pr["affine"]:
+                fill = torch.zeros(y.shape[1], device=dev)
+                if role == "image" and y.shape[1] == 3:
+                    fill = torch.as_tensor(pr["fill"], device=dev, dtype=torch.float32)
+                    if t.dtype != torch.uint8:
+                        fill = fill / 255
+                y = torch.where(inside[:, None], y, fill[None, :, None, None])
             if t.dtype == torch.uint8:
                 y = y.round_().clamp_(0, 255).to(torch.uint8)
             elif t.dtype != torch.float32:
                 y = y.to(t.dtype)
             out[c] = back(y)
         elif role in ("points", "boxes"):
-            kx = torch.as_tensor(pr["sw"] / W, device=x.device, dtype=torch.float32)[:, None]
-            ky = torch.as_tensor(pr["sh"] / H, device=x.device, dtype=torch.float32)[:, None]
-            fxs = torch.as_tensor(pr["fx"] < 0, device=x.device)[:, None]
-            fys = torch.as_tensor(pr["fy"] < 0, device=x.device)[:, None]
-            sw = torch.as_tensor(pr["sw"], device=x.device, dtype=torch.float32)[:, None]
-            sh = torch.as_tensor(pr["sh"], device=x.device, dtype=torch.float32)[:, None]
-            x0 = torch.as_tensor(pr["x0"], device=x.device, dtype=torch.float32)[:, None]
-            y0 = torch.as_tensor(pr["y0"], device=x.device, dtype=torch.float32)[:, None]
+            f = torch.as_tensor(pr["fwd"], device=x.device, dtype=torch.float32)  # output <- source
+
+            def m(px, py):
+                ex = (None,) * (px.ndim - 1)
+                k = lambda i, j: f[(slice(None), i, j) + ex]  # noqa: E731
+                return k(0, 0) * px + k(0, 1) * py + k(0, 2), k(1, 0) * px + k(1, 1) * py + k(1, 2)
+
             p = x.float().clone()
-
-            def mx(v):
-                v = v * kx
-                return torch.where(fxs, sw - v, v) - x0
-
-            def my(v):
-                v = v * ky
-                return torch.where(fys, sh - v, v) - y0
-
             if role == "points":
-                p[..., 0], p[..., 1] = mx(p[..., 0]), my(p[..., 1])
-            else:
-                a, b = mx(p[..., 0]), mx(p[..., 2])
-                c_, d = my(p[..., 1]), my(p[..., 3])
-                p[..., 0], p[..., 2] = torch.minimum(a, b), torch.maximum(a, b)
-                p[..., 1], p[..., 3] = torch.minimum(c_, d), torch.maximum(c_, d)
+                p[..., 0], p[..., 1] = m(p[..., 0], p[..., 1])
+            else:  # the box's four corners, then their enclosing box
+                xs = [m(p[..., 0], p[..., 1]), m(p[..., 2], p[..., 1]), m(p[..., 0], p[..., 3]),
+                      m(p[..., 2], p[..., 3])]
+                X = torch.stack([q[0] for q in xs], -1)
+                Y = torch.stack([q[1] for q in xs], -1)
+                p[..., 0], p[..., 2] = X.min(-1).values, X.max(-1).values
+                p[..., 1], p[..., 3] = Y.min(-1).values, Y.max(-1).values
             out[c] = p
         else:
             raise ValueError(f"geometric: role {role!r} of {c}")

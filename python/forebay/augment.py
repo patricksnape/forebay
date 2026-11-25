@@ -36,10 +36,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from forebay.geometric import HFlip, RandomScaleCrop, VFlip, uniform
+from forebay.geometric import HFlip, RandomAffine, RandomScaleCrop, VFlip, uniform
 from forebay.geometric import params as geometric_params
 
-_GEOMETRIC = (RandomScaleCrop, HFlip, VFlip)
+_GEOMETRIC = (RandomScaleCrop, HFlip, VFlip, RandomAffine)
 
 
 @dataclass(frozen=True)
@@ -251,8 +251,12 @@ def _resample_float(x, g, T, dev):
     xf = x.float() / 255
     if g is None:
         return xf
-    grid = _grid(g, dev).repeat_interleave(T, 0)
-    return F.grid_sample(xf, grid, mode="bilinear", align_corners=False)
+    grid, inside = _grid(g, dev, x.shape[2], x.shape[3], with_mask=True)
+    y = F.grid_sample(xf, grid.repeat_interleave(T, 0), mode="bilinear", align_corners=False)
+    if g["affine"]:
+        fill = torch.as_tensor(g["fill"], device=dev, dtype=torch.float32) / 255
+        y = torch.where(inside.repeat_interleave(T, 0)[:, None], y, fill[None, :, None, None])
+    return y
 
 
 def reference(x, ops, seed: int, positions, frames: int = 1, column: int = 0, occlude: bool = True):
@@ -364,7 +368,7 @@ def _kernels():
     @triton.jit
     def _main(x_ptr, out_ptr, part_ptr, mean_ptr, geo_ptr, fac_ptr, ord_ptr, gray_ptr, gam_ptr, box_ptr,
               norm_ptr, H, W, CH, CW, T, NB,
-              GEOM: tl.constexpr, MODE: tl.constexpr, CJ: tl.constexpr, GRAY: tl.constexpr,
+              GEOM: tl.constexpr, AFFINE: tl.constexpr, MODE: tl.constexpr, CJ: tl.constexpr, GRAY: tl.constexpr,
               GAMMA: tl.constexpr, NORM: tl.constexpr, ERASE: tl.constexpr, BLOCK: tl.constexpr):
         img = tl.program_id(0).to(tl.int64)
         blk = tl.program_id(1)
@@ -376,20 +380,14 @@ def _kernels():
         base = x_ptr + img * 3 * H * W
         HW = H * W
         if GEOM:
-            sw = tl.load(geo_ptr + s * 6 + 0)
-            sh = tl.load(geo_ptr + s * 6 + 1)
-            x0 = tl.load(geo_ptr + s * 6 + 2)
-            y0 = tl.load(geo_ptr + s * 6 + 3)
-            fx = tl.load(geo_ptr + s * 6 + 4)
-            fy = tl.load(geo_ptr + s * 6 + 5)
-            px = x0 + ox.to(tl.float32) + 0.5
-            py = y0 + oy.to(tl.float32) + 0.5
-            px = tl.where(fx < 0, sw - px, px)
-            py = tl.where(fy < 0, sh - py, py)
-            gx = px / sw * 2.0 - 1.0
-            gy = py / sh * 2.0 - 1.0
-            ix = ((gx + 1.0) * W - 1.0) * 0.5
-            iy = ((gy + 1.0) * H - 1.0) * 0.5
+            # Source position of the output pixel centre: inv (source <- output), 2 x 3.
+            g0 = geo_ptr + s * 15
+            qx = ox.to(tl.float32) + 0.5
+            qy = oy.to(tl.float32) + 0.5
+            sxp = tl.load(g0 + 0) * qx + tl.load(g0 + 1) * qy + tl.load(g0 + 2)
+            syp = tl.load(g0 + 3) * qx + tl.load(g0 + 4) * qy + tl.load(g0 + 5)
+            ix = sxp - 0.5
+            iy = syp - 0.5
             ix0f = tl.floor(ix)
             iy0f = tl.floor(iy)
             ix0 = ix0f.to(tl.int32)
@@ -406,6 +404,14 @@ def _kernels():
                  + _tap(base, HW, H, W, ix0, iy1, m) * wsw + _tap(base, HW, H, W, ix1, iy1, m) * wse)
             b = (_tap(base, 2 * HW, H, W, ix0, iy0, m) * wnw + _tap(base, 2 * HW, H, W, ix1, iy0, m) * wne
                  + _tap(base, 2 * HW, H, W, ix0, iy1, m) * wsw + _tap(base, 2 * HW, H, W, ix1, iy1, m) * wse)
+            if AFFINE:
+                # Outside the pre-affine image (affine_inv, 2 x 3): the fill colour.
+                ax = tl.load(g0 + 6) * qx + tl.load(g0 + 7) * qy + tl.load(g0 + 8)
+                ay = tl.load(g0 + 9) * qx + tl.load(g0 + 10) * qy + tl.load(g0 + 11)
+                inside = (ax >= 0.0) & (ax < CW.to(tl.float32)) & (ay >= 0.0) & (ay < CH.to(tl.float32))
+                r = tl.where(inside, r, tl.load(g0 + 12))
+                g = tl.where(inside, g, tl.load(g0 + 13))
+                b = tl.where(inside, b, tl.load(g0 + 14))
         else:
             r = tl.load(base + offs, mask=m, other=0).to(tl.float32) / 255.0
             g = tl.load(base + HW + offs, mask=m, other=0).to(tl.float32) / 255.0
@@ -559,8 +565,12 @@ def fused(x, ops, seed: int, positions, frames: int = 1, dtype=None, pr: dict | 
     n = len(positions)
     D = lambda a, t: torch.as_tensor(np.ascontiguousarray(a), device=dev, dtype=t)  # noqa: E731
     g = pr["geometric"]
-    geo = D(np.stack([g["sw"], g["sh"], g["x0"], g["y0"], g["fx"], g["fy"]], 1) if g is not None
-            else np.zeros((n, 6)), torch.float32)
+    if g is not None:
+        geo = np.concatenate([g["inv"][:, :2].reshape(n, 6), g["affine_inv"][:, :2].reshape(n, 6),
+                              np.tile(np.asarray(g["fill"]) / 255, (n, 1))], 1)
+    else:
+        geo = np.zeros((n, 15))
+    geo = D(geo, torch.float32)
     fac, order = D(pr["cj_factors"], torch.float32), D(pr["cj_order"], torch.int32)
     gray, gam = D(pr["gray"], torch.int32), D(pr["gamma"], torch.float32)
     box = D(pr["erase"], torch.int32)
@@ -568,7 +578,7 @@ def fused(x, ops, seed: int, positions, frames: int = 1, dtype=None, pr: dict | 
     norm = D(list(nm.mean if nm else (0, 0, 0)) + list(nm.std if nm else (1, 1, 1))
              + (_value3(er) if er else [0.0] * 3), torch.float32)
     nb = triton.cdiv(ch * cw, BLOCK)
-    flags = dict(GEOM=g is not None, CJ=_one(ops, ColorJitter) is not None, GRAY=bool(pr["gray"].any()),
+    flags = dict(GEOM=g is not None, AFFINE=g is not None and bool(g["affine"]), CJ=_one(ops, ColorJitter) is not None, GRAY=bool(pr["gray"].any()),
                  GAMMA=bool((pr["gamma"] != 1.0).any()), BLOCK=BLOCK)
     blur = bl is not None and bool(pr["blur_on"].any())
     mean = torch.zeros(N, device=dev, dtype=torch.float32)

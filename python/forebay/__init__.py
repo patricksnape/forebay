@@ -23,14 +23,14 @@ from forebay.annotations import Category, Numeric, Tags, annotate, attributes, l
 from forebay.bake import Image, bake, bake_for, plan_bake
 from forebay.tuning import Tuning, tune
 from forebay.gop import Video, choose_gop
-from forebay.geometric import HFlip, RandomScaleCrop, VFlip
+from forebay.geometric import HFlip, RandomAffine, RandomScaleCrop, VFlip
 from forebay.augment import ColorJitter, GaussianBlur, Normalize, Occlude, RandomErasing, RandomGamma, RandomGrayscale
 from forebay.text import CaptionDropout, Choice, TagDropout, TagShuffle
 from forebay.kinds import Kind, kinds, set_kinds
 from forebay.spec import (Balance, Distinct, Homogeneous, Intervals, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight,
                           Windows)
 
-__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "Choice", "TagShuffle", "TagDropout", "CaptionDropout", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "Normalize", "RandomErasing", "Occlude", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
+__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "TagShuffle", "TagDropout", "CaptionDropout", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "Normalize", "RandomErasing", "Occlude", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
            "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
            "Windows", "build_pack",

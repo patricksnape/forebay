@@ -111,3 +111,59 @@ def test_asymmetric_jitter_and_occlude():
     y0, x0, h, w = (int(v) for v in b)
     reg = out[0, :, y0:y0 + h, x0:x0 + w]
     assert (reg == reg[:, :1, :1]).all()
+
+
+def test_affine_fused_equals_reference():
+    ops = [fb.RandomScaleCrop((48, 64), scale=(0.0, 0.3)), fb.HFlip(0.5),
+           fb.RandomAffine(degrees=30, translate=(0.1, 0.1), scale=(0.8, 1.2), shear=10, fill=(124, 116, 104)),
+           fb.ColorJitter(0.3, 0.3, 0.3, 0.05)]
+    x = images(8, 67, 91)
+    pos = np.arange(8)
+    out = A.fused(x, ops, 4, pos)
+    ref = A.reference(x, ops, 4, pos)
+    assert out.shape == (8, 3, 48, 64)
+    # (bilinear weights in float32 vs float64 grids: a pixel at an exact fill boundary may differ)
+    d = (out - ref).abs()
+    assert (d > 1e-3).float().mean().item() < 2e-3 and d.mean().item() < 1e-4
+
+
+def test_affine_alone_equals_torchvision():
+    import torchvision.transforms.v2.functional as TF
+
+    op = fb.RandomAffine(degrees=25, translate=(0.1, 0.05), scale=(0.9, 1.1), shear=(-8, 8, -4, 4), fill=(0, 0, 0))
+    x = images(6, 64, 80)
+    pos = np.arange(6)
+    g = fb.geometric.params([op], 9, pos, 64, 80)
+    out = A.reference(x, [op], 9, pos)
+    m = g["affine_inv"]
+    for i in range(6):
+        # Recover torchvision's parameters from the same draws.
+        u = lambda k: fb.geometric.uniform(9, pos, 5, k)[i]  # noqa: E731
+        angle = -25 + 50 * u(1)
+        tx, ty = round((2 * u(2) - 1) * 0.1 * 80), round((2 * u(3) - 1) * 0.05 * 64)
+        sc = 0.9 + 0.2 * u(4)
+        shx, shy = -8 + 16 * u(5), -4 + 8 * u(6)
+        tv = TF.affine(x[i:i + 1].float() / 255, angle=angle, translate=[tx, ty], scale=sc, shear=[shx, shy],
+                       interpolation=TF.InterpolationMode.BILINEAR, fill=0.0)
+        # Away from the fill boundary (torchvision blends it bilinearly, forebay switches).
+        oy, ox = np.meshgrid(np.arange(64) + 0.5, np.arange(80) + 0.5, indexing="ij")
+        qx = m[i, 0, 0] * ox + m[i, 0, 1] * oy + m[i, 0, 2]
+        qy = m[i, 1, 0] * ox + m[i, 1, 1] * oy + m[i, 1, 2]
+        inner = torch.as_tensor((qx > 1.5) & (qx < 78.5) & (qy > 1.5) & (qy < 62.5), device=x.device)
+        assert (out[i][:, inner] - tv[0][:, inner]).abs().max().item() < 1e-4
+
+
+def test_affine_points_follow_the_image():
+    op = [fb.RandomScaleCrop((60, 70), scale=(0.1, 0.3)), fb.HFlip(1.0), fb.RandomAffine(degrees=40, scale=(0.9, 1.1))]
+    H, W = 80, 100
+    img = torch.zeros(4, 3, H, W, dtype=torch.uint8, device="cuda")
+    pts = torch.tensor([[[30.5, 40.5]]] * 4, device="cuda")
+    img[:, :, 38:43, 28:33] = 255  # a 5x5 dot centred on the point
+    b = fb.geometric.apply({"image": img, "pts": pts, "position": np.arange(4)}, op,
+                           {"image": "image", "pts": "points"}, 2)
+    for i in range(4):
+        w = b["image"][i, 0].float()
+        yy, xx = torch.meshgrid(torch.arange(60, device="cuda") + 0.5, torch.arange(70, device="cuda") + 0.5,
+                                indexing="ij")
+        c = torch.stack([(w * xx).sum() / w.sum(), (w * yy).sum() / w.sum()])
+        assert (c - b["pts"][i, 0]).abs().max().item() < 0.6
