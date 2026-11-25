@@ -1426,6 +1426,17 @@ class Pipeline:
         pl = self._state["_planner"]
         return pl.epoch_first_step(epoch), pl.epoch_first_step(epoch + 1)
 
+    def _epoch_uses(self, planner) -> int:
+        """Uses in epoch 0: the rows for a plain plan; steps x global batch once weights / window
+        plans set the epoch's size (absolute repeats such as RepeatFactor make it larger)."""
+        p = self.plan
+        if p.window is None and p.weights is None and p.where is None and p.epoch_size is None:
+            return int(planner.len)
+        try:
+            return int((planner.epoch_first_step(1) - planner.epoch_first_step(0)) * p.batch)
+        except Exception:  # noqa: BLE001 (planners without epoch steps)
+            return int(planner.len)
+
     def steps_per_epoch(self, epoch: int = 0) -> int:
         """Steps of `epoch` (window plans and weights can make epochs differ)."""
         a, b = self.epoch_bounds(epoch)
@@ -1511,27 +1522,27 @@ class Pipeline:
             planner = _forebay.TensorPlanner(*args, **kw)
             samples, steps_t = planner.tables(steps, start=start, shuffle=shuffle)
             return PlanView(samples, steps_t, kind="tensor", shuffle=shuffle or self.plan.shuffle,
-                            epoch_samples=planner.len, **common)
+                            epoch_samples=self._epoch_uses(planner), **common)
         if self._video is not None:
             args, kw = self._video_args()
             planner = _forebay.VideoPlanner(*args, **kw)
             samples, steps_t = planner.tables(steps, start=start, resolve=resolve, shuffle=shuffle,
                                               media_sample=media_sample)
             return PlanView(samples, steps_t, kind="video", shuffle=shuffle or self.plan.shuffle,
-                            epoch_samples=planner.len, resolved=resolve, **common)
+                            epoch_samples=self._epoch_uses(planner), resolved=resolve, **common)
         if self._audio is not None:
             args, kw = self._audio_args()
             planner = _forebay.AudioPlanner(*args, **kw)
             samples, steps_t = planner.tables(steps, start=start, shuffle=shuffle)
             return PlanView(samples, steps_t, kind="audio", shuffle=shuffle or self.plan.shuffle,
-                            epoch_samples=planner.len, **common)
+                            epoch_samples=self._epoch_uses(planner), **common)
         if self._image is None:
             raise ValueError("plan_view needs .image(...), .audio(...), .video(...) or .tensor(...)")
         args, kw = self._image_args(gpu=False)
         planner = _forebay.ImagePlanner(*args, **kw, **self._image_pool_kw(planner=True))
         samples, steps_t = planner.tables(steps, start=start, shuffle=shuffle)
         return PlanView(samples, steps_t, kind="image", shuffle=shuffle or self.plan.shuffle,
-                        epoch_samples=planner.len, **common)
+                        epoch_samples=self._epoch_uses(planner), **common)
 
     def ceiling(self, step=None, steps: int = 50, warmup: int = 5, batches: int = 1) -> dict:
         """The IO-free limit: read `batches` real batches once, then run `step(batch)` (your

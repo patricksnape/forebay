@@ -261,8 +261,13 @@ class Mixture(Term):
 
 @dataclass
 class RepeatFactor(Term):
+    """LVIS repeat-factor sampling (Gupta et al.; detectron2 RepeatFactorTrainingSampler): a row is
+    repeated r = max over its categories of max(1, sqrt(thresh / f(c))) times per epoch, f(c) the
+    share of rows with category c. Absolute: rare rows are added, not traded against others, so
+    an epoch holds sum(r) uses (as detectron2's)."""
     attr: str
     thresh: float = 0.001
+    absolute = True
 
     def factors(self, attrs, mask):
         g, tags, _ = _groups(attrs, self.attr)
