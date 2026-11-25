@@ -35,10 +35,62 @@ DATA = os.path.expanduser("~/.cache/claude-scratch/datasets")
 
 # case -> loaders, unit, items measured, warm-up items
 CASES = {
-    "image": (["spdl", "forebay"], "images/s", 1200, 20),
-    "video": (["spdl-cpu8", "spdl-nvdec", "forebay-nvdec", "forebay-hybrid"], "frames/s", 200, 10),
-    "vcls": (["spdl", "forebay", "forebay-hybrid"], "clips/s", 160, 10),
+    "image": (["spdl", "forebay", "forebay-baked"], "images/s", 1200, 20),
+    "video": (["spdl-cpu8", "spdl-nvdec", "forebay-nvdec", "forebay-hybrid", "forebay-baked"], "frames/s", 200, 10),
+    "vcls": (["spdl", "forebay", "forebay-hybrid", "forebay-baked"], "clips/s", 160, 10),
 }
+BAKED = os.path.expanduser("~/.cache/claude-scratch/baked")  # forebay-baked: fb.bake_for + fb.tune, cached
+MANIFEST_BIN = os.path.expanduser("~/git/forebay/target/release/forebay-manifest")
+
+
+def source_pipe(case, data, decode="hybrid"):
+    """The case's forebay pipeline on the original data (what a user starts from)."""
+    import forebay as fb
+
+    if case == "image":
+        return (fb.Pipeline(fb.Plan(fb.Dataset(f"{data}/in500/val/lance-sorted"), batch=32, shuffle="none"))
+                .image(224, crop="none", letterbox=True, resize="gpu").to_torch("cuda:0", threads=16))
+    if case == "video":
+        import numpy as np
+
+        ds = fb.Dataset(f"{data}/k400/lance/val320g05")
+        mf = int(np.nanmax(fb.attributes(ds)["frames"])) + 2
+        return (fb.Pipeline(fb.Plan(ds, batch=1, shuffle="none"))
+                .video(frames=mf, whole=True, size=(222, 222), decode=decode).to_torch("cuda:0"))
+    sys.path.insert(0, HERE)
+    from video_classification_forebay import forebay_pipeline
+
+    ns = argparse.Namespace(dataset=f"{data}/k400/lance/val320g05", num_frames=16, frame_width=112,
+                            frame_height=112, batch_size=16, subclip_duration=0.5)
+    return forebay_pipeline(ns, 0, 1, decode=decode, raw=True)
+
+
+def prepare(case, data):
+    """What a downstream user does: bake_for the pipeline, tune the baked pipeline, save both."""
+    import forebay as fb
+
+    out = os.path.join(BAKED, case)
+    if os.path.exists(os.path.join(out, "tuning.json")):
+        return
+    pipe = source_pipe(case, data)
+    if os.path.exists(os.path.join(out, "_forebay", "rows.arrow")):  # baked before: tune only
+        from forebay.bake import baked_pipeline
+
+        tr = fb.tune(baked_pipeline(pipe, out), batches=60 if case != "image" else 150, repeats=2, min_gain=0.05)
+        print(tr.text(), flush=True)
+        tr.tuning.save(os.path.join(out, "tuning.json"), note="fb.tune on the bake_for pipeline")
+        return
+    os.environ["PATH"] = os.path.dirname(MANIFEST_BIN) + os.pathsep + os.environ["PATH"]  # choose_gop
+    rows = range(200) if case == "video" else None
+    t = time.monotonic()
+    rep = fb.bake_for(pipe, out, rows=rows, manifest_bin=MANIFEST_BIN, tmpdir=BAKED, verify=8)
+    bake_s = time.monotonic() - t
+    print(rep.text(), flush=True)
+    tr = fb.tune(rep.pipeline, batches=60 if case != "image" else 150, repeats=2, min_gain=0.05)
+    print(tr.text(), flush=True)
+    tr.tuning.save(os.path.join(out, "tuning.json"), note=f"fb.tune on the bake_for pipeline; bake {bake_s:.0f} s")
+    with open(os.path.join(out, "bake.txt"), "w") as f:
+        f.write(rep.text() + "\n" + tr.text() + f"\nbake time {bake_s:.0f} s\n")
 
 
 def _spdl_example(name):
@@ -61,8 +113,9 @@ def loader(case, which, data):
             ctx = p.auto_stop()
             ctx.__enter__()
             return iter(p.get_iterator()), lambda x: x.shape[0], lambda: ctx.__exit__(None, None, None)
-        pipe = (fb.Pipeline(fb.Plan(fb.Dataset(f"{data}/in500/val/lance-sorted"), batch=32, shuffle="none"))
-                .image(224, crop="none", letterbox=True, resize="gpu").to_torch("cuda:0", threads=16))
+        pipe = source_pipe(case, data)
+        if which == "forebay-baked":
+            pipe = baked(case, data)
         return iter(pipe), lambda b: b[1]["image"].shape[0], lambda: None
     if case == "video":
         if which.startswith("spdl"):
@@ -73,12 +126,7 @@ def loader(case, which, data):
             ctx = p.auto_stop()
             ctx.__enter__()
             return iter(p.get_iterator()), lambda x: x.shape[0], lambda: ctx.__exit__(None, None, None)
-        ds = fb.Dataset(f"{data}/k400/lance/val320g05")
-        import numpy as np
-
-        mf = int(np.nanmax(fb.attributes(ds)["frames"])) + 2
-        pipe = (fb.Pipeline(fb.Plan(ds, batch=1, shuffle="none"))
-                .video(frames=mf, whole=True, size=(222, 222), decode=which.split("-")[1]).to_torch("cuda:0"))
+        pipe = baked(case, data) if which == "forebay-baked" else source_pipe(case, data, which.split("-")[1])
         return iter(pipe), lambda b: int((b[1]["frame"][0] >= 0).sum()), lambda: None
     if case == "vcls":
         sys.path.insert(0, SPDL)
@@ -94,6 +142,10 @@ def loader(case, which, data):
             ns = argparse.Namespace(dataset=a.dataset, num_frames=16, frame_width=112, frame_height=112,
                                     batch_size=16, subclip_duration=0.5)
             it = iter(forebay_pipeline(ns, 0, 1, decode="hybrid"))
+        elif which == "forebay-baked":
+            from video_classification_forebay import as_spdl_batches
+
+            it = iter(as_spdl_batches(baked(case, data)))
         else:
             it = iter(V.spdl_loader(a) if which == "spdl" else V.forebay_loader(a))
         return it, lambda b: b["video"].shape[0], lambda: None
@@ -112,6 +164,15 @@ def warm(case, data):
                 with open(os.path.join(root, f), "rb") as fh:
                     while fh.read(16 << 20):
                         pass
+
+
+def baked(case, data):
+    """The case's pipeline on its bake_for bake, with the saved fb.tune result."""
+    import forebay as fb
+    from forebay.bake import baked_pipeline
+
+    out = os.path.join(BAKED, case)
+    return baked_pipeline(source_pipe(case, data), out).tuned(fb.Tuning.load(os.path.join(out, "tuning.json")))
 
 
 def run(case, which, data):
@@ -181,6 +242,8 @@ def measure(case, which, data):
 
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "prepare":
+        return prepare(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else DATA)
     if len(sys.argv) > 1 and sys.argv[1] == "run":
         ap = argparse.ArgumentParser()
         ap.add_argument("cmd")
@@ -210,7 +273,15 @@ def main():
         if a.only and case not in a.only.split(","):
             continue
         res = {}
+        if "forebay-baked" in loaders:
+            subprocess.run([sys.executable, "-u", os.path.abspath(__file__), "prepare", case, a.data], check=True)
         warm(case, a.data)
+        if os.path.isdir(os.path.join(BAKED, case)):
+            for root, _, files in os.walk(os.path.join(BAKED, case)):
+                for f in files:
+                    with open(os.path.join(root, f), "rb") as fh:
+                        while fh.read(16 << 20):
+                            pass
         for w in loaders:
             runs = [measure(case, w, a.data) for _ in range(a.repeats)]
             rate = statistics.median(r["rate"] for r in runs)
@@ -237,6 +308,7 @@ def main():
                 if not a.no_save:
                     with open(path, "a") as f:
                         f.write(json.dumps(rec) + "\n")
+        fb_raw = max(v[0] for k, v in res.items() if k.startswith("forebay") and k != "forebay-baked")
         fb_best = max(v[0] for k, v in res.items() if k.startswith("forebay"))
         sp_best = max(v[0] for k, v in res.items() if k.startswith("spdl"))
         fb_t = min(v[1] for k, v in res.items() if k.startswith("forebay"))
@@ -244,8 +316,9 @@ def main():
         ahead = fb_best > sp_best
         if not ahead:
             failed.append(f"spdl/{case} (forebay behind)")
-        print(f"{case:6s} best forebay / best SPDL: {fb_best / sp_best:.2f}x throughput, first batch "
-              f"{fb_t:.2f} s vs {sp_t:.2f} s" + ("" if ahead else "  FOREBAY BEHIND"), flush=True)
+        print(f"{case:6s} best forebay / best SPDL: same data {fb_raw / sp_best:.2f}x"
+              + (f", forebay-baked (bake_for + tune) {res['forebay-baked'][0] / sp_best:.2f}x" if "forebay-baked" in res else "")
+              + f"; first batch {fb_t:.2f} s vs {sp_t:.2f} s" + ("" if ahead else "  FOREBAY BEHIND"), flush=True)
     print(f"machine {mach}, commit {commit}{' (dirty)' if dirty else ''}; "
           + (f"FAILED: {', '.join(failed)}" if failed else "forebay ahead everywhere, no regressions"))
     sys.exit(1 if failed else 0)

@@ -49,6 +49,11 @@ class Image:
     #: FBZC: bytes per independent zstd frame (KiB). Smaller frames give a GPU decompressor (nvCOMP)
     #: more parallel work per image; larger ones compress slightly better.
     chunk_kb: int = 8
+    #: A deterministic image lane's resize, done here instead (fb.bake_for sets it): ("fit", rh, rw,
+    #: oh, ow) letterbox, ("short", n, oh, ow) short side n, ("squash", rh, rw, oh, ow), ("whole", oh,
+    #: ow). Each image is stored at the size the lane would resize it to, with dimensions of the output's
+    #: parity so the lane's centring offsets are whole pixels: the lane then copies pixels 1:1.
+    geometry: tuple | None = None
 
     def __post_init__(self):
         if self.codec not in ("jpeg", "png", "fbzc"):
@@ -60,6 +65,7 @@ class Image:
 
     def label(self) -> str:
         s = self.codec + (f" q{self.quality}" if self.codec == "jpeg" else "") + (
+            f" as the lane resizes ({self.geometry[0]})" if self.geometry else "") + (
             f" {self.chunk_kb} KiB frames" if self.codec == "fbzc" and self.chunk_kb != 8 else "")
         return s + (f" short side <= {self.short_side}" if self.short_side else "") + (
             f" long side <= {self.max_side}" if self.max_side else "")
@@ -77,6 +83,8 @@ class BakeReport:
     transcoded: dict = field(default_factory=dict)
     out: str | None = None
     gop: object = None  # {video column: forebay.gop.GopReport}
+    pipeline: object = None  # bake_for: the pipeline reading the bake
+    notes: list = field(default_factory=list)
     verify: dict | None = None  # {column: {"rows", "mode", "ok", ...}}
 
     def text(self) -> str:
@@ -143,10 +151,40 @@ def _decode_image(data: bytes, role: str):
     return img if role == "mask" else np.ascontiguousarray(img[..., ::-1])
 
 
+def _parity(x: float, like: int) -> int:
+    """round(x) with the parity of `like` (centring offsets (n - like) / 2 stay whole)."""
+    n = int(round(x))
+    if (n - like) % 2:
+        n += 1 if x > n else -1
+    return max(n, 1)
+
+
+def _geometry_size(h, w, g):
+    kind = g[0]
+    if kind == "fit":
+        rh, rw, oh, ow = g[1:]
+        sc = min(rw / w, rh / h)
+        return (rh if rh / h <= rw / w else _parity(h * sc, oh)), (rw if rw / w <= rh / h else _parity(w * sc, ow))
+    if kind == "short":
+        n, oh, ow = g[1:]
+        sc = n / min(h, w)
+        return (n if h <= w else _parity(h * sc, oh)), (n if w < h else _parity(w * sc, ow))
+    if kind == "squash":
+        return g[1], g[2]
+    if kind == "whole":
+        return g[1], g[2]
+    raise ValueError(f"geometry {g!r}")
+
+
 def _resized(img, spec, role):
     import cv2
 
     h, w = img.shape[:2]
+    if getattr(spec, "geometry", None):
+        nh, nw = _geometry_size(h, w, spec.geometry)
+        if (nh, nw) == (h, w):
+            return img
+        return cv2.resize(img, (nw, nh), interpolation=cv2.INTER_NEAREST if role == "mask" else cv2.INTER_AREA)
     nh, nw = _scale(h, w, spec)
     if (nh, nw) == (h, w):
         return img
@@ -278,7 +316,8 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
                 seq.append((c, o, off, ln, vu))
             refs[c][new] = uid[key]
     def vlabel(v):
-        g = (f"per-video GOP ({len(set(v.gop.values()))} values)" if isinstance(v.gop, dict) else f"gop {v.gop:g} s")
+        g = (f"per-video GOP ({len(set(v.gop.values()))} values)" if isinstance(v.gop, dict)
+             else "encoder GOP" if v.gop is None else f"gop {v.gop:g} s")
         return f"h264 {g} ({v.encoder})" + (f" short side {v.short_side}" if v.short_side else "")
 
     labels = {c: (v.label() if isinstance(v, Image) else vlabel(v)) for c, v in transcode.items()}
@@ -508,3 +547,70 @@ def _obj_uri(src_uri: str, obj: str) -> str:
     if scheme == "file":
         return "/" + obj
     return f"{scheme}://{store}/{obj}"
+
+
+def plan_bake(pipe, codec: str | None = None) -> tuple[dict, dict, list]:
+    """What fb.bake_for would do for `pipe`: ({column: transcode spec}, {lane: changed settings for
+    the baked pipeline}, notes). Deterministic image resizes (letterbox, squash, centre crops) are
+    done by the bake, at exactly the lane's sizes; random crops keep 1.43x headroom (short side 320
+    for 224 outputs); FBZC (GPU-decodable with nvCOMP, exact) when nvCOMP is installed, else JPEG
+    q95. Videos: the short side to the output (x1.43 with crop jitter), GOP measured for the clips
+    (none forced for whole-video decode)."""
+    from forebay import _nvcomp_path
+    from forebay.gop import Video
+
+    codec = codec or ("fbzc" if _nvcomp_path() is not None else "jpeg")
+    specs, lane, notes = {}, {}, []
+    for im in [x for x in (pipe._image, *pipe._more_images) if x is not None]:
+        oh, ow = im.size
+        if im.crop == "none" and im.letterbox:
+            g = ("fit", oh, ow, oh, ow)
+        elif im.crop == "none":
+            g = ("whole", oh, ow)
+        elif im.crop == "center" and isinstance(im.crop_resize, int):
+            g = ("short", im.crop_resize, oh, ow)
+        elif im.crop == "center" and im.crop_resize is not None and im.letterbox:
+            g = ("fit", *im.crop_resize, oh, ow)
+        elif im.crop == "center" and im.crop_resize is not None:
+            g = ("squash", *im.crop_resize, oh, ow)
+        else:
+            g = None
+        side = max(256, 32 * round(1.43 * min(oh, ow) / 32))
+        specs[im.column] = (Image(codec, geometry=g, quality=95) if g else Image(codec, short_side=side, quality=95))
+        lane[im.column] = {"format": "fbzc"} if codec == "fbzc" else {}
+        notes.append(f"{im.column}: {specs[im.column].label()}" + ("" if g else f" (random crops: short side {side})"))
+    vd = pipe._video
+    if vd is not None:
+        h, w = vd.size if not isinstance(vd.size, list) else vd.size[0]
+        jitter = vd.crop is not None or any(vd.crop_jitter)
+        side = int(max(h, w) * (1.43 if jitter else 1.0))
+        side += side % 2
+        whole = vd.whole
+        specs["media"] = Video(gop=None if whole else "auto", short_side=side, pipeline=pipe)
+        notes.append(f"media: H.264, short side {side}" + (", encoder GOP (whole videos)" if whole else ", GOP measured"))
+    return specs, lane, notes
+
+
+def bake_for(pipe, out: str, codec: str | None = None, verify: int = 16, **kw) -> BakeReport:
+    """Bake `pipe`'s dataset for `pipe` (plan_bake's transcodes, rows in the pipeline's read order)
+    into OUT; report.pipeline is `pipe` reading the bake (images decoded as FBZC on the GPU when
+    baked so). kw: fb.bake's (rows=, tmpdir=, manifest_bin=, endpoint=, workers=)."""
+    import forebay as fb
+
+    specs, lane, notes = plan_bake(pipe, codec)
+    rep = bake(pipe.plan.source, out, order=pipe, transcode=specs, verify=verify, **kw)
+    rep.pipeline = baked_pipeline(pipe, out, codec, endpoint=kw.get("endpoint"))
+    rep.notes = notes
+    return rep
+
+
+def baked_pipeline(pipe, out: str, codec: str | None = None, endpoint: str | None = None):
+    """`pipe` reading a bake_for(pipe, out) bake (lanes switched as plan_bake says)."""
+    import forebay as fb
+
+    _, lane, _ = plan_bake(pipe, codec)
+    src = fb.Dataset(out, endpoint=endpoint) if endpoint else fb.Dataset(out)
+    p2 = replace(pipe, plan=replace(pipe.plan, source=src), _state={})
+    if p2._image is not None and p2._image.column in lane:
+        p2 = replace(p2, _image=replace(p2._image, **lane[p2._image.column]))
+    return replace(p2, _more_images=tuple(replace(m, **lane.get(m.column, {})) for m in p2._more_images))

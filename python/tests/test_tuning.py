@@ -29,3 +29,14 @@ def test_forwarded_to_lane_args(tmp_path):
     assert "local_staged_mb" in default_grid(pipe)
     remote = fb.Pipeline(fb.Plan(fb.Dataset("s3://b/x"), batch=2)).tensor("x", "float32", (4,))
     assert "remote_staged_mb" in default_grid(remote)
+
+
+def test_loader_knobs_override():
+    import forebay as fb
+
+    pipe = fb.Pipeline(fb.Plan(fb.Dataset("/nonexistent"), batch=2)).tensor("x", "float32", (4,))
+    t = fb.Tuning(threads=11, lookahead=3)
+    assert t.as_kw() == {}
+    p = pipe.to_torch("cpu", threads=6, tuning=t)
+    assert (p._threads, p._lookahead) == (11, 3)
+    assert pipe.tuned(t)._threads == 11

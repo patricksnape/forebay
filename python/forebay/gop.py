@@ -67,12 +67,21 @@ class GopReport:
         return "\n".join(lines + [f"  note: {n}" for n in self.notes])
 
 
-def _sample_pipe(pipe, uri):
-    """`pipe`'s clip sampling over another dataset (the sample): per-dataset parts dropped."""
+def _sample_pipe(pipe, uri, rows=None):
+    """`pipe`'s clip sampling over another dataset (the sample; its row i is source row rows[i]):
+    Segments kept, a UnitTable's units of the sampled videos remapped, other per-dataset parts dropped."""
     import forebay as fb
 
     plan = pipe.plan
     units = plan.units if isinstance(plan.units, fb.Segments) else None
+    if isinstance(plan.units, fb.UnitTable) and rows is not None:
+        at = {int(r): i for i, r in enumerate(rows)}
+        ut = plan.units
+        keep = [k for k, v in enumerate(ut.video) if int(v) in at]
+        if keep:
+            units = fb.UnitTable(video=tuple(at[int(ut.video[k])] for k in keep), start=tuple(ut.start[k] for k in keep),
+                                 end=tuple(ut.end[k] for k in keep),
+                                 box=None if ut.box is None else tuple(ut.box[k] for k in keep))
     p2 = fb.Plan(fb.Dataset(uri), batch=plan.batch, seed=plan.seed, units=units)
     vd = replace(pipe._video, manifest=None, sample_buckets=None, buckets=None,
                  crop=None if not isinstance(pipe._video.crop, tuple) else pipe._video.crop)
@@ -188,7 +197,7 @@ def choose_gop(pipe, spec: Video | None = None, src=None, tmpdir: str | None = N
             if exe is None:
                 raise RuntimeError("choose_gop needs forebay-manifest (manifest_bin= or on PATH)")
             IL.build_manifest(ds, manifest_bin=exe, quiet=True)
-            v = _sample_pipe(pipe, ds).plan_view(steps=spec.steps, resolve=True, media_sample=1 << 20)
+            v = _sample_pipe(pipe, ds, rows).plan_view(steps=spec.steps, resolve=True, media_sample=1 << 20)
             s = v.samples
             ok = s["ok"]
             clips = int(ok.sum())
@@ -244,9 +253,9 @@ def _uses(pipe, rows, epochs=4):
     return {int(x): float(c[x]) for x in rows}
 
 
-def _probe(pipe, ds, n, clips_per_video, unit, picture_px):
+def _probe(pipe, ds, n, clips_per_video, unit, picture_px, rows=None):
     """Per probe-dataset row: mean NVDEC ms per clip of `pipe`'s clips over it (exact counts)."""
-    p2 = _sample_pipe(pipe, ds)
+    p2 = _sample_pipe(pipe, ds, rows)
     steps = max(1, -(-n * clips_per_video // p2.plan.batch))
     s = p2.plan_view(steps=steps, resolve=True, media_sample=1 << 30).samples
     ok = s["ok"]
@@ -294,7 +303,7 @@ def choose_per_video(pipe, spec: Video, src_uri, rows, work, manifest_bin=None, 
         ds = os.path.join(d, "ds.lance")
         sizes, _ = _write_sample(ds, paths, spec.workers, per_row=True)
         IL.build_manifest(ds, manifest_bin=exe, quiet=True)
-        cost, cnt = _probe(pipe, ds, len(rows), clips_per_video, unit, PICTURE_PX)
+        cost, cnt = _probe(pipe, ds, len(rows), clips_per_video, unit, PICTURE_PX, rows)
         meas[g] = (np.asarray(sizes, float), cost, cnt)
         probes.update({(g, r): p for r, p in zip(rows, paths)})
         shutil.rmtree(ds, ignore_errors=True)

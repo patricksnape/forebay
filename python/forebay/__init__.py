@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, replace
 from forebay import _forebay
 from forebay._forebay import __version__
 from forebay.annotations import Category, Numeric, Tags, annotate, attributes, list_annotations
-from forebay.bake import Image, bake
+from forebay.bake import Image, bake, bake_for, plan_bake
 from forebay.tuning import Tuning, tune
 from forebay.gop import Video, choose_gop
 from forebay.geometric import HFlip, RandomScaleCrop, VFlip
@@ -28,7 +28,7 @@ from forebay.kinds import Kind, kinds, set_kinds
 from forebay.spec import (Balance, Distinct, Homogeneous, Intervals, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight,
                           Windows)
 
-__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
+__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
            "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
            "Windows", "build_pack",
@@ -600,6 +600,10 @@ class Pipeline:
         import torch
 
         fail = dict(_max_failures=max_failures, _max_failure_rate=max_failure_rate, _tuning=tuning)
+        if tuning is not None:  # a Tuning's loader knobs win over the arguments
+            o = tuning.pipeline_overrides()
+            threads, lookahead = o.get("_threads", threads), o.get("_lookahead", lookahead)
+            max_batches_out, io_limit = o.get("_max_batches_out", max_batches_out), o.get("_io_limit", io_limit)
         if isinstance(device, (list, tuple)):
             devs = tuple(torch.device(x).index or 0 for x in device)
             return replace(self, _devices=devs, _device=devs[0], _threads=threads, _lookahead=lookahead,
@@ -611,7 +615,7 @@ class Pipeline:
     def tuned(self, tuning) -> Pipeline:
         """This pipeline with IO knobs `tuning` (fb.Tuning; see to_torch); for pipelines that do not
         call to_torch (.python() stages)."""
-        return replace(self, _tuning=tuning)
+        return replace(self, _tuning=tuning, **(tuning.pipeline_overrides() if tuning is not None else {}))
 
     def fields(self, *names: str) -> Pipeline:
         """Deliver these attributes with every batch (batch[name]: a tensor per sample; category

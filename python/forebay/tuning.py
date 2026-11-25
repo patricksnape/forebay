@@ -14,7 +14,8 @@ part_mb (reads above this split into parallel parts), chunk_mb (tensor streaming
 local_staged_mb / remote_staged_mb (tensor lane bytes in flight: small for local files so staged
 chunks stay in L3, latency x bandwidth for remote stores), local_window / remote_window (chunks
 in flight per streamed read), inline_first (sequential readers), max_inflight_mb,
-steps_in_flight (python stage: steps read at once).
+steps_in_flight (python stage: steps read at once), threads / lookahead / max_batches_out /
+io_limit (to_torch's knobs; override the pipeline's when set).
 """
 from __future__ import annotations
 
@@ -41,6 +42,19 @@ class Tuning:
     max_inflight_mb: float | None = None
     #: Python stage: steps whose reads run at once (default 2; 1 = one step after another).
     steps_in_flight: int | None = None
+    #: The loader's own knobs (to_torch's): decode / worker threads, batches read ahead, finished
+    #: batches held, IO concurrency. Set here they override the pipeline's values, so one saved
+    #: Tuning is a whole machine profile.
+    threads: int | None = None
+    lookahead: int | None = None
+    max_batches_out: int | None = None
+    io_limit: int | None = None
+
+    def pipeline_overrides(self) -> dict:
+        """The Pipeline fields this tuning sets (to_torch's knobs)."""
+        m = {"threads": "_threads", "lookahead": "_lookahead", "max_batches_out": "_max_batches_out",
+             "io_limit": "_io_limit"}
+        return {m[k]: v for k, v in self.set().items() if k in m}
 
     def as_kw(self) -> dict:
         """The lanes' `tuning` argument (bytes; None keys omitted)."""
@@ -128,6 +142,9 @@ def default_grid(pipe) -> dict:
             g["local_window"] = [1, 2, 4]
     if "python" in lanes:
         g["steps_in_flight"] = [1, 2, 3, 4]
+    if lanes & {"image", "python", "patches"}:
+        g["threads"] = [4, 6, 8, 12, 16]
+    g["lookahead"] = [2, 4, 8]
     g["io_threads"] = [1, 2, 4, 6, 8]
     g["part_mb"] = [1, 2, 8, 32]
     return g
@@ -149,10 +166,11 @@ def measure(pipe, tuning: Tuning | None, batches: int = 100, warmup: int = 10) -
     """(samples/s, delivered GB/s) of `pipe` with `tuning`, after `warmup` batches."""
     import torch
 
-    p = replace(pipe, _tuning=tuning, _state={})
+    p = replace(pipe, _tuning=tuning, _state={}, **(tuning.pipeline_overrides() if tuning else {}))
     t0, n, nb = None, 0, 0
+    it = iter(p)
     try:
-        for i, (_, b) in enumerate(p):
+        for i, (_, b) in enumerate(it):
             if i == warmup:
                 if torch.cuda.is_available():
                     torch.cuda.synchronize()
@@ -165,7 +183,11 @@ def measure(pipe, tuning: Tuning | None, batches: int = 100, warmup: int = 10) -
             torch.cuda.synchronize()
         dt = time.perf_counter() - t0
     finally:
-        del p
+        # Close the iterator before collecting: an open generator keeps the trial's lanes (decoder
+        # sessions, pinned and device memory) alive into the next trial.
+        it.close()
+        del it, p
+        b = None
         gc.collect()
     return n / dt, nb / dt / 1e9
 

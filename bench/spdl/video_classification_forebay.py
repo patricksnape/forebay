@@ -25,7 +25,8 @@ from examples.video_classification import video_classification as spdl_example  
 import forebay as fb  # noqa: E402
 
 
-def forebay_pipeline(args, rank, world_size, decode="nvdec"):
+def forebay_pipeline(args, rank, world_size, decode="nvdec", raw=False):
+    """The loader (raw=True: the fb.Pipeline itself, e.g. to bake it; else SPDL-style batches)."""
     ds = fb.Dataset(args.dataset)
     n = fb._forebay.VideoPlanner(args.dataset, 1, args.num_frames).len
     sec = args.subclip_duration
@@ -34,14 +35,13 @@ def forebay_pipeline(args, rank, world_size, decode="nvdec"):
     pipe = (fb.Pipeline(plan)
             .video(frames=args.num_frames, spread=sec, size=(args.frame_height, args.frame_width), decode=decode)
             .to_torch(f"cuda:{int(os.environ.get('LOCAL_RANK', 0))}"))
+    return pipe if raw else as_spdl_batches(pipe)
 
-    def batches():
-        for _, b in pipe:
-            # [B, T, C, H, W] uint8 -> [B, C, T, H, W] / 255, as SPDL's NvdecDecode + collate.
-            yield {"video": b["video"].permute(0, 2, 1, 3, 4).float() / 255.0,
-                   "label": b["label"].clamp(min=0)}
 
-    return batches()
+def as_spdl_batches(pipe):
+    """[B, T, C, H, W] uint8 -> [B, C, T, H, W] / 255 and labels, as SPDL's NvdecDecode + collate."""
+    for _, b in pipe:
+        yield {"video": b["video"].permute(0, 2, 1, 3, 4).float() / 255.0, "label": b["label"].clamp(min=0)}
 
 
 def main():
