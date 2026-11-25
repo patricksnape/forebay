@@ -327,6 +327,10 @@ def main():
             if 0 <= res_share < 0.98:
                 print(f"{case} {w}: only {100 * res_share:.0f}% of its data is resident after warming", flush=True)
             runs = [dict(measure(case, w, a.data), resident=res_share) for _ in range(a.repeats)]
+            # A run during which another process held GPU memory (a job started mid-run) is noisy.
+            run_noisy = any((r.get("vram_other_gb") or 0) > 0.5 for r in runs)
+            if run_noisy:
+                print(f"{case} {w}: another process used the GPU during these runs: noisy", flush=True)
             rate = statistics.median(r["rate"] for r in runs)
             ttfb = statistics.median(r["ttfb_s"] for r in runs)
             res[w] = (rate, ttfb)
@@ -335,7 +339,7 @@ def main():
             note = ""
             prev = [p["median"] for p in past if p["workload"] == name and p.get("metric") == "rate"
                     and not p.get("noisy")]
-            if quiet["quiet"] and w.startswith("forebay") and prev and rate < max(prev) * (1 - a.tol):
+            if quiet["quiet"] and not run_noisy and w.startswith("forebay") and prev and rate < max(prev) * (1 - a.tol):
                 failed.append(name)
                 note = f"  REGRESSION vs best {max(prev):.0f}"
             md = lambda k: statistics.median(r.get(k, 0) for r in runs)  # noqa: E731
@@ -348,7 +352,7 @@ def main():
             for r in recs:
                 rec = {"date": time.strftime("%Y-%m-%d"), "commit": commit, "dirty": dirty, "machine": mach,
                        "workload": name, "unit": unit if r["metric"] == "rate" else "s", "note": a.note,
-                       "noisy": not quiet["quiet"], "background": quiet, "runs": runs, **r}
+                       "noisy": not quiet["quiet"] or run_noisy, "background": quiet, "runs": runs, **r}
                 past.append(rec)
                 if not a.no_save:
                     with open(path, "a") as f:
@@ -359,7 +363,7 @@ def main():
         fb_t = min(v[1] for k, v in res.items() if k.startswith("forebay"))
         sp_t = min(v[1] for k, v in res.items() if k.startswith("spdl"))
         ahead = fb_best > sp_best
-        if not ahead:
+        if not ahead and quiet["quiet"]:
             failed.append(f"spdl/{case} (forebay behind)")
         print(f"{case:6s} best forebay / best SPDL: same data {fb_raw / sp_best:.2f}x"
               + (f", forebay-baked (bake_for + tune) {res['forebay-baked'][0] / sp_best:.2f}x" if "forebay-baked" in res else "")
