@@ -42,12 +42,15 @@ def _split(name: str) -> tuple[str, str]:
     return (f"{d}/{base}" if d else base), ext.lower()
 
 
-def _tar_members(f):
-    """(member name, data offset, size) of a tar file's regular members (seekable file object)."""
+def _tar_members(f, keep=None):
+    """(member name, data offset, size, payload) of a tar file's regular members (seekable file
+    object); payload: the bytes of members `keep(name)` selects (read while scanning, where they
+    sit right after their header: no second pass over the shard), else None."""
     with tarfile.open(fileobj=f, mode="r:") as t:
         for m in t:
             if m.isfile():
-                yield m.name, m.offset_data, m.size
+                data = t.extractfile(m).read() if keep is not None and keep(m.name) else None
+                yield m.name, m.offset_data, m.size, data
 
 
 def _zip_members(f, name: str):
@@ -98,17 +101,22 @@ def index(root: str, pattern: str = "*.tar", image_ext=IMAGE_EXT, text_ext=TEXT_
     objects = [M.object_name(u) for u in uris]
     for oi, u in enumerate(uris):
         with M.open_ranged(u, endpoint) as f:
-            members = list(_zip_members(f, u) if u.endswith(".zip") else
-                           ((n, o, s, None) for n, o, s in _tar_members(f)))
+            if u.endswith(".zip"):
+                members = [(n, o, s, p, None) for n, o, s, p in _zip_members(f, u)]
+            else:
+                members = [(n, o, s, None, d) for n, o, s, d in
+                           _tar_members(f, lambda n: _split(n)[1] in text_ext)]
             need_text = []
-            for name, off, size, packed in members:
+            for name, off, size, packed, payload in members:
                 key, ext = _split(name)
                 if not ext:
                     continue
                 if key not in samples:
                     samples[key] = {}
                     order.append(key)
-                if ext in text_ext:
+                if ext in text_ext and payload is not None:
+                    texts.setdefault(key, {})[ext] = payload.decode("utf-8", "replace").strip()
+                elif ext in text_ext:
                     need_text.append((key, ext, off, size, packed))
                 elif packed is None:
                     samples[key][ext] = (oi, off, size)

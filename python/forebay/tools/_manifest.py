@@ -92,12 +92,18 @@ def sizes(uris: list[str], endpoint: str | None = None, threads: int = 32) -> li
     return [i.size for i in infos]
 
 
+#: Ranged requests and bytes fetched by open_ranged readers in this process (tests / reports).
+RANGED_STATS = {"requests": 0, "bytes": 0}
+
+
 class _Ranged(io.RawIOBase):
     """A seekable read-only file over `read_at(offset, n) -> bytes` with a read-ahead block, so
-    header scans (tar, zip, TFRecord) cost one ranged request per `block` bytes, not per header."""
+    header scans (tar, zip, TFRecord) cost one ranged request per `block` bytes, not per header.
+    A read that jumps well past the buffer (a scan skipping a member's data) fetches only
+    `small` bytes ahead: headers between large members cost a small request each, not a block."""
 
-    def __init__(self, read_at, size: int, block: int = 1 << 20):
-        self.read_at, self.size, self.block = read_at, size, block
+    def __init__(self, read_at, size: int, block: int = 1 << 20, small: int = 16 << 10):
+        self.read_at, self.size, self.block, self.small = read_at, size, block, small
         self.pos, self.buf_at, self.buf = 0, 0, b""
 
     def readable(self):
@@ -118,8 +124,12 @@ class _Ranged(io.RawIOBase):
         if n <= 0:
             return 0
         if not (self.buf_at <= self.pos and self.pos + n <= self.buf_at + len(self.buf)):
-            want = min(max(n, self.block), self.size - self.pos)
+            jumped = self.pos > self.buf_at + len(self.buf) + self.small
+            ahead = self.small if jumped else self.block
+            want = min(max(n, ahead), self.size - self.pos)
             self.buf, self.buf_at = self.read_at(self.pos, want), self.pos
+            RANGED_STATS["requests"] += 1
+            RANGED_STATS["bytes"] += len(self.buf)
         k = self.pos - self.buf_at
         data = self.buf[k:k + n]
         b[:len(data)] = data
@@ -160,14 +170,14 @@ def open_ranged(uri: str, endpoint: str | None = None, block: int = 1 << 20):
             with urllib.request.urlopen(req) as r:
                 return r.read()
 
-        return io.BufferedReader(_Ranged(read_at, size, block), buffer_size=64 << 10)
+        return io.BufferedReader(_Ranged(read_at, size, block), buffer_size=8 << 10)
     f = _pa_fs(scheme, endpoint).open_input_file(f"{store}/{key}")
     def read_at(off, n):
         b = f.read_at(n, off)
         return b if isinstance(b, bytes) else b.to_pybytes()
 
     return io.BufferedReader(_Ranged(read_at, f.size(), block),
-                             buffer_size=64 << 10)
+                             buffer_size=8 << 10)
 
 
 def check_same_store(dataset_uri: str, uris) -> None:
