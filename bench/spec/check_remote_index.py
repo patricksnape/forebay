@@ -4,6 +4,7 @@ served over HTTP (Range) is indexed by index_shards from its URL with a few smal
 members is read in 1 MiB blocks (not one request per member).
 python bench/spec/check_remote_index.py SCRATCH"""
 import io
+from forebay.tools._manifest import read_rows as _read_rows
 import os
 import shutil
 import sys
@@ -39,7 +40,7 @@ for name, n, size in (("big", 20, 3 << 20), ("small", 2000, 3000)):
     index(url, shards=[f"{url}/a.tar"], out=out)
     req, got = M.RANGED_STATS["requests"], M.RANGED_STATS["bytes"]
     srv.shutdown()
-    rows = ipc.open_file(os.path.join(out, "rows.arrow")).read_all().to_pydict()
+    rows = _read_rows(out).to_pydict()
     with open(os.path.join(d, "a.tar"), "rb") as f:
         for k, off, ln in zip(rows["source"], rows["image.offset"], rows["image.len"]):
             f.seek(off)

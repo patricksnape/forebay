@@ -5,6 +5,7 @@ sample predicted (decoded / clip, bytes / s); the GPU lane decodes the baked cli
 match the source video's frames at the same frame numbers (same timing, PSNR).
 python bench/spec/check_bake_video.py K400_LANCE SCRATCH MANIFEST_BIN [N] [x264|nvenc]"""
 import os
+from forebay.tools._manifest import read_rows as _read_rows
 import shutil
 import sys
 
@@ -37,7 +38,7 @@ g = rep.gop["media"]
 chosen = next(r for r in g.rows if r["gop"] == g.chosen)
 
 # Keyframes on the chosen grid (rebuilt indexes: read the media back and re-probe a few).
-rows = ipc.open_file(os.path.join(out, "_forebay", "rows.arrow")).read_all()
+rows = _read_rows(os.path.join(out, "_forebay"))
 objs = ipc.open_file(os.path.join(out, "_forebay", "objects.arrow")).read_all().column(0).to_pylist()
 for r in (0, N // 2, N - 1):
     o, off, ln = (rows.column(f"media.{k}")[r].as_py() for k in ("object", "offset", "len"))
@@ -55,7 +56,7 @@ print(f"keyframes every <= {g.chosen:g} s (+1 frame) in the baked media")
 v = pipe_on(out).plan_view(steps=100, resolve=True, media_sample=1 << 20).samples
 ok = v["ok"]
 dec = v["decoded"][ok].mean()
-srows = ipc.open_file(os.path.join(src, "_forebay", "rows.arrow")).read_all()
+srows = _read_rows(os.path.join(src, "_forebay"))
 sobjs = ipc.open_file(os.path.join(src, "_forebay", "objects.arrow")).read_all().column(0).to_pylist()
 # Bytes: growth over the source on the same rows vs the growth the sample measured (the sample
 # spans the whole dataset; absolute rates differ between subsets).

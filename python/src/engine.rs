@@ -2523,6 +2523,21 @@ impl AudioLane {
     }
 }
 
+/// Open the forebay manifest in `dir` (decompressing into `cache_dir`, default the node cache);
+/// returns its row count. For tests and timing (lanes open their manifests themselves).
+#[pyfunction]
+#[pyo3(signature = (dir, cache_dir=None))]
+fn manifest_open(py: Python<'_>, dir: &str, cache_dir: Option<&str>) -> PyResult<u64> {
+    py.detach(|| {
+        let m = match cache_dir {
+            Some(c) => forebay_manifest::Manifest::open_with_cache(dir, c.as_ref()),
+            None => forebay_manifest::Manifest::open(dir),
+        };
+        m.map(|m| m.len())
+            .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
+    })
+}
+
 /// Pack an ImageFolder tree into `out` (images.pack + images.idx); returns the image count.
 #[pyfunction]
 #[pyo3(signature = (root, out, shuffle_seed=Some(0)))]
@@ -2674,6 +2689,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(trace_start, m)?)?;
     m.add_function(wrap_pyfunction!(trace_record, m)?)?;
     m.add_function(wrap_pyfunction!(encode_blob, m)?)?;
+    m.add_function(wrap_pyfunction!(manifest_open, m)?)?;
     m.add_function(wrap_pyfunction!(decode_blob, m)?)?;
     m.add_function(wrap_pyfunction!(png_to_fbzc, m)?)?;
     m.add_function(wrap_pyfunction!(decode_lossless, m)?)?;

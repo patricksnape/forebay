@@ -82,13 +82,17 @@ index(zroot, "*.zip")
 zb = batches(zroot)
 assert all(torch.equal(a[0], b[0]) for a, b in zip(ref, zb)), "zip shards != lance"
 print("stored zip: == Lance copy")
-with zipfile.ZipFile(os.path.join(zroot, "b.zip"), "w", zipfile.ZIP_DEFLATED) as z:
-    z.writestr("x.jpg", b"0" * 100)
-try:
-    index(zroot, "b.zip")
-    raise AssertionError("deflated zip accepted")
-except ValueError as e:
-    print("deflated zip refused:", str(e)[:70])
+droot = os.path.join(scratch, "zip-deflated")
+shutil.rmtree(droot, ignore_errors=True)
+os.makedirs(droot)
+with zipfile.ZipFile(os.path.join(droot, "b.zip"), "w", zipfile.ZIP_DEFLATED) as z:
+    for i in range(N):
+        z.writestr(f"s{i:06d}.jpg", open(t["source"][i], "rb").read())
+        z.writestr(f"s{i:06d}.cls", str(t["label"][i]))
+index(droot, "*.zip")  # deflated members: virtual objects, inflated on read
+db = batches(droot)
+assert all(torch.equal(a[0], b[0]) for a, b in zip(ref, db)), "deflated zip shards != lance"
+print("deflated zip: == Lance copy (members inflated on read)")
 # Remote shards: indexed with ranged header reads, read with ranged GETs.
 srv3, url3 = serve(root)
 os.makedirs(os.path.join(scratch, "httpman"), exist_ok=True)
@@ -97,8 +101,9 @@ index(url3 + "/", shards=[f"{url3}/shard-{k:03d}.tar" for k in range(4)],
 srv4, url4 = serve(os.path.join(scratch, "httpman"))  # the remote-built manifest, served apart
 import filecmp  # noqa: E402
 
-same = filecmp.cmp(os.path.join(scratch, "httpman", "_forebay", "rows.arrow"),
-                   os.path.join(root, "_forebay", "rows.arrow"), shallow=False)
+from forebay.tools._manifest import read_rows  # noqa: E402
+
+same = read_rows(os.path.join(scratch, "httpman", "_forebay")).equals(read_rows(os.path.join(root, "_forebay")))
 print(f"http shards indexed remotely: rows.arrow identical to the local index: {same}")
 assert same
 srv3.shutdown()

@@ -26,7 +26,7 @@ def _read_manifest(uri: str, endpoint=None):
         with M.open_ranged(uri.rstrip("/") + "/_forebay/" + name, endpoint) as f:
             return f.read()
 
-    rows = ipc.open_file(pa.BufferReader(get("rows.arrow"))).read_all()
+    rows = M.read_rows(uri.rstrip("/") + "/_forebay", endpoint)
     objects = ipc.open_file(pa.BufferReader(get("objects.arrow"))).read_all().column("path").to_pylist()
     meta = json.loads(get("meta.json"))
     return rows, objects, meta

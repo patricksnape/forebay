@@ -7,6 +7,7 @@ python bench/spec/check_bake_pergop.py K400_LANCE SCRATCH MANIFEST_BIN [N] [nven
 With SECOND_LANCE (e.g. OpenVid: other resolutions / rates / lengths): the union of both, N / 2 videos
 of each, uniform weights; per-dataset mean GOPs instead of the hot / cold check."""
 import os
+from forebay.tools._manifest import read_rows as _read_rows
 import shutil
 import sys
 
@@ -21,7 +22,7 @@ N = int(sys.argv[4]) if len(sys.argv) > 4 else 120
 ENC = sys.argv[5] if len(sys.argv) > 5 else "nvenc"
 second = sys.argv[6] if len(sys.argv) > 6 else None
 os.makedirs(scratch, exist_ok=True)
-n_of = lambda u: ipc.open_file(os.path.join(u, "_forebay", "rows.arrow")).read_all().num_rows  # noqa: E731
+n_of = lambda u: _read_rows(os.path.join(u, "_forebay")).num_rows  # noqa: E731
 if second:
     from forebay.tools.union import union
 
@@ -59,7 +60,7 @@ unit = (1280 * 720 + PICTURE_PX) * NVDEC_FPS_720P
 
 
 def measure(uri, epochs=6):
-    rows = ipc.open_file(os.path.join(uri, "_forebay", "rows.arrow")).read_all()
+    rows = _read_rows(os.path.join(uri, "_forebay"))
     pp = pipe_on(uri, WB)
     a, b = pp.epoch_bounds(0)
     s = pp.plan_view(steps=(b - a) * epochs, start=a, resolve=True, media_sample=1 << 30).samples

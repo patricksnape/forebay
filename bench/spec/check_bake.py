@@ -3,6 +3,7 @@ final) into Lance with every unique blob once; batches of the baked dataset == t
 (storage order); grouped by scene with PNG -> FBZC: the same pixels (lossless) read as FBZC.
 python bench/spec/check_bake.py SINTEL_TRAINING SCRATCH MANIFEST_BIN"""
 import glob
+from forebay.tools._manifest import read_rows as _read_rows
 import os
 import shutil
 import sys
@@ -59,8 +60,8 @@ assert sc == sorted(sc), "not grouped by scene"
 # Same rows: look the view's rows up by key (`source` = img1 path) in the baked order.
 import pyarrow.ipc as ipc  # noqa: E402
 
-key_b = ipc.open_file(os.path.join(out2, "_forebay", "rows.arrow")).read_all().column("source").to_pylist()
-key_s = ipc.open_file(os.path.join(src, "_forebay", "rows.arrow")).read_all().column("source").to_pylist()
+key_b = _read_rows(os.path.join(out2, "_forebay")).column("source").to_pylist()
+key_s = _read_rows(os.path.join(src, "_forebay")).column("source").to_pylist()
 where = {k: i for i, k in enumerate(key_b)}
 fz = take(out2, fmt="fbzc", n=4, shuffle="none")
 va = take(src, n=60, shuffle="none")
@@ -82,7 +83,7 @@ first = []
 for r in pp.plan_view(steps=10).samples["row"].tolist():
     if r not in first:
         first.append(r)
-key_p = ipc.open_file(os.path.join(out3, "_forebay", "rows.arrow")).read_all().column("source").to_pylist()
+key_p = _read_rows(os.path.join(out3, "_forebay")).column("source").to_pylist()
 assert key_p[:len(first)] == [key_s[r] for r in first], "plan-order bake order"
 print("plan-order bake: rows in the plan's first-use order")
 for d in (src, out1, out2, out3):

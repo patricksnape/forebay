@@ -86,11 +86,14 @@ def _lance(ds):
     return lance.dataset(ds.uri, storage_options=opts or None)
 
 
-def _manifest_scalars(ds):
+def _manifest_scalars(ds, text: bool = True):
     """The scalar columns of a dataset's forebay manifest (datasets that are not Lance, e.g. tar
-    shards indexed by forebay.tools.index_shards), as a pyarrow Table in row order."""
+    shards indexed by forebay.tools.index_shards), as a pyarrow Table in row order; text=False
+    leaves out the high-cardinality strings kept in text.arrow (captions, paths)."""
     import pyarrow as pa
     import pyarrow.ipc as ipc
+
+    from forebay.tools import _manifest as M
 
     path = ds.uri.rstrip("/") + "/_forebay/rows.arrow"
     if ds.uri.startswith(("http://", "https://")):
@@ -103,7 +106,13 @@ def _manifest_scalars(ds):
         with fs.open_input_file(root.rstrip("/") + "/_forebay/rows.arrow") as f:
             tbl = ipc.open_file(f).read_all()
     keep = [c for c in tbl.column_names if not c.endswith((".object", ".offset", ".len"))]
-    return tbl.select(keep)
+    tbl = tbl.select(keep)
+    if text:
+        t = M.read_text_table(ds.uri.rstrip("/") + "/_forebay", getattr(ds, "endpoint", None))
+        if t is not None:
+            for c in t.column_names:
+                tbl = tbl.append_column(c, t.column(c))
+    return tbl
 
 
 def _manifest_version(ds) -> int:
@@ -578,7 +587,7 @@ def builtin_attributes(ds) -> tuple[dict, dict, dict]:
                   and not pa.types.is_binary(f.type) and not pa.types.is_large_binary(f.type)]
         load = lambda: d.to_table(columns=scalar)  # noqa: E731
     else:
-        mt = _manifest_scalars(ds)
+        mt = _manifest_scalars(ds, text=False)  # (text columns are never attributes)
         scalar = [c for c in mt.column_names if c != "source"]
         load = lambda: mt.select(scalar)  # noqa: E731
     if scalar:

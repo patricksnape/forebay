@@ -18,6 +18,7 @@ workspace = true
 [dependencies]
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py312"] }
 forebay-index = { path = "../crates/forebay-index" }
+forebay-manifest = { path = "../crates/forebay-manifest" }
 forebay-audio = { path = "../crates/forebay-audio" }
 forebay-cuda = { path = "../crates/forebay-cuda", optional = true }
 forebay-engine = { path = "../crates/forebay-engine", optional = true }

@@ -137,6 +137,44 @@ class _Ranged(io.RawIOBase):
         return len(data)
 
 
+def read_rows(manifest_dir: str, endpoint: str | None = None):
+    """A manifest's rows as one pyarrow Table: rows.arrow (locations, numeric / category columns)
+    with text.arrow's columns appended (high-cardinality strings). The way to read a manifest's
+    table: the files' split is a storage detail."""
+    import pyarrow as pa
+    import pyarrow.ipc as ipc
+
+    with open_ranged(manifest_dir.rstrip("/") + "/rows.arrow", endpoint) as f:
+        rows = ipc.open_file(pa.BufferReader(f.read())).read_all()
+    t = read_text_table(manifest_dir, endpoint)
+    if t is not None:
+        for c in t.column_names:
+            rows = rows.append_column(c, t.column(c))
+    return rows
+
+
+def read_text_table(manifest_dir: str, endpoint: str | None = None, columns=None):
+    """The manifest's text.arrow (a pyarrow Table; None if the manifest has none), decompressed."""
+    import pyarrow as pa
+    import pyarrow.ipc as ipc
+
+    uri = manifest_dir.rstrip("/") + "/" + TEXT_FILE
+    scheme, _, key = split(uri)
+    if scheme == "file":
+        if not os.path.exists(key):
+            return None
+        t = ipc.open_file(pa.memory_map(key)).read_all()
+    else:
+        try:
+            with open_ranged(uri, endpoint, block=8 << 20) as f:
+                t = ipc.open_file(pa.BufferReader(f.read())).read_all()
+        except (OSError, FileNotFoundError) as e:
+            if "404" in str(e) or "not found" in str(e).lower() or isinstance(e, FileNotFoundError):
+                return None
+            raise
+    return t.select(columns) if columns is not None else t
+
+
 def deflated_name(zip_object: str, offset: int, length: int) -> str:
     """Virtual object name of a deflate-compressed zip member (its compressed bytes at
     [offset, offset + length) of the zip): readers inflate it (forebay_io::InflateTransport)."""
@@ -195,6 +233,24 @@ def object_name(uri: str) -> str:
     return key.lstrip("/")
 
 
+#: High-cardinality string columns (captions, prompts, transcripts, paths) live here, zstd-compressed
+#: (~3x smaller at rest and on the wire); rows.arrow keeps the location / numeric / category columns
+#: uncompressed so readers can memory-map it zero-copy. Readers merge the two (old manifests have no
+#: text.arrow: everything is in rows.arrow).
+TEXT_FILE = "text.arrow"
+TEXT_BATCH = 65536
+
+
+def is_text_column(a) -> bool:
+    """A string column of mostly distinct values (not a category): stored in text.arrow."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    if not (pa.types.is_string(a.type) or pa.types.is_large_string(a.type)) or len(a) == 0:
+        return False
+    return pc.count_distinct(a).as_py() > 0.5 * len(a)
+
+
 def write_manifest(dataset_uri: str, blobs: dict, scalars: dict, objects: list[str], builder: str,
                    out: str | None = None, endpoint: str | None = None, kinds: dict | None = None) -> str:
     """Write a manifest. blobs: {column: (object index list, offset list, length list)}; scalars:
@@ -212,10 +268,17 @@ def write_manifest(dataset_uri: str, blobs: dict, scalars: dict, objects: list[s
         for suffix, typ, v in ((".object", pa.uint32(), o), (".offset", pa.uint64(), off), (".len", pa.uint32(), ln)):
             fields.append(pa.field(name + suffix, typ, nullable=False))
             arrays.append(pa.array(v, typ))
+    tfields, tarrays = [], []
     for name, v in scalars.items():
-        a = pa.array(v)
+        a = v if isinstance(v, (pa.Array, pa.ChunkedArray)) else pa.array(v)
+        if isinstance(a, pa.ChunkedArray):
+            a = a.combine_chunks()
         if pa.types.is_null(a.type):
             a = pa.array(v, pa.string())
+        if is_text_column(a):
+            tfields.append(pa.field(name, a.type))
+            tarrays.append(a)
+            continue
         fields.append(pa.field(name, a.type))
         arrays.append(a)
     scheme = split(dataset_uri)[0]
@@ -224,20 +287,31 @@ def write_manifest(dataset_uri: str, blobs: dict, scalars: dict, objects: list[s
     local = out or (os.path.join(split(dataset_uri)[2], "_forebay") if scheme == "file"
                     else tempfile.mkdtemp(prefix="forebay-manifest-"))
     os.makedirs(local, exist_ok=True)
+    if not fields and tarrays:  # nothing else to carry the row count: keep the text inline
+        fields, arrays, tfields, tarrays = tfields, tarrays, [], []
     tbl = pa.Table.from_arrays(arrays, schema=pa.schema(fields))
-    with ipc.new_file(os.path.join(local, "rows.arrow"), tbl.schema) as w:
+    zstd = ipc.IpcWriteOptions(compression="zstd")  # small to store and move; readers decompress
+    with ipc.new_file(os.path.join(local, "rows.arrow"), tbl.schema, options=zstd) as w:
         for b in tbl.to_batches(max_chunksize=65536):
             w.write_batch(b)
+    text_path = os.path.join(local, TEXT_FILE)
+    if tarrays:
+        tt = pa.Table.from_arrays(tarrays, schema=pa.schema(tfields))
+        with ipc.new_file(text_path, tt.schema, options=zstd) as w:
+            for b in tt.to_batches(max_chunksize=TEXT_BATCH):
+                w.write_batch(b)
+    elif os.path.exists(text_path):
+        os.unlink(text_path)
     osch = pa.schema([pa.field("path", pa.string(), False)])
-    with ipc.new_file(os.path.join(local, "objects.arrow"), osch) as w:
+    with ipc.new_file(os.path.join(local, "objects.arrow"), osch, options=zstd) as w:
         w.write_table(pa.table({"path": pa.array(objects, pa.string())}, schema=osch))
     fs = pa.schema([pa.field(c, pa.uint64(), False) for c in ("fragment_id", "first_row", "rows")])
-    with ipc.new_file(os.path.join(local, "fragments.arrow"), fs) as w:
+    with ipc.new_file(os.path.join(local, "fragments.arrow"), fs, options=zstd) as w:
         w.write_table(pa.table({"fragment_id": pa.array([0], pa.uint64()), "first_row": pa.array([0], pa.uint64()),
                                 "rows": pa.array([n], pa.uint64())}, schema=fs))
     meta = {"format_version": 1, "dataset_uri": dataset_uri if scheme != "file" else split(dataset_uri)[2],
             "dataset_version": 0, "blob_columns": list(blobs), "scalar_columns": list(scalars), "rows": n,
-            "builder": builder}
+            "text_columns": [f.name for f in tfields], "builder": builder}
     if kinds:
         meta["kinds"] = {c: (k.as_dict() if hasattr(k, "as_dict") else k) for c, k in kinds.items()}
     with open(os.path.join(local, "meta.json"), "w") as f:
@@ -245,7 +319,7 @@ def write_manifest(dataset_uri: str, blobs: dict, scalars: dict, objects: list[s
     if out is None and scheme == "s3":
         fsys = _pa_fs(scheme, endpoint)
         _, store, key = split(dataset_uri)
-        for fn in ("rows.arrow", "objects.arrow", "fragments.arrow", "meta.json"):
+        for fn in ("rows.arrow", "objects.arrow", "fragments.arrow", "meta.json") + ((TEXT_FILE,) if tarrays else ()):
             with open(os.path.join(local, fn), "rb") as src, \
                     fsys.open_output_stream(f"{store}/{key.rstrip('/')}/_forebay/{fn}") as dst:
                 dst.write(src.read())

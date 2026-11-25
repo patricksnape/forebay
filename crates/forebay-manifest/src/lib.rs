@@ -9,15 +9,19 @@
 //!   without storing them per row.
 //! - `meta.json`: [`Meta`].
 //!
-//! [`Manifest::open`] memory-maps `rows.arrow` and decodes it zero-copy, so every rank on a node
-//! shares one copy through the page cache.
+//! The files are written zstd-compressed (2.4-8.7x smaller to store and move: a manifest is what
+//! every rank fetches first). [`Manifest::open`] decompresses `rows.arrow` once per node into an
+//! uncompressed copy in a local cache directory (atomic rename; keyed by path, size and mtime), then
+//! memory-maps that copy and decodes it zero-copy, so every rank on a node shares one copy through
+//! the page cache. Uncompressed manifests (older ones) are mapped directly.
 use arrow::array::{Array, ArrayRef, AsArray, RecordBatch, StringArray, UInt32Array, UInt64Array};
 use arrow::buffer::Buffer;
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef, UInt32Type, UInt64Type};
+use arrow::ipc::CompressionType;
 use arrow::ipc::convert::fb_to_schema;
 use arrow::ipc::reader::{FileDecoder, read_footer_length};
 use arrow::ipc::root_as_footer;
-use arrow::ipc::writer::FileWriter;
+use arrow::ipc::writer::{FileWriter, IpcWriteOptions};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -28,6 +32,76 @@ pub const ROWS: &str = "rows.arrow";
 pub const OBJECTS: &str = "objects.arrow";
 pub const FRAGMENTS: &str = "fragments.arrow";
 pub const META: &str = "meta.json";
+
+/// A zstd-compressing IPC writer (the manifest's on-disk format).
+fn compressed_writer(path: &Path, schema: &Schema) -> Result<FileWriter<File>, ManifestError> {
+    let opts = IpcWriteOptions::default().try_with_compression(Some(CompressionType::ZSTD))?;
+    Ok(FileWriter::try_new_with_options(
+        File::create(path)?,
+        schema,
+        opts,
+    )?)
+}
+
+/// The default node-local cache for decompressed manifests: ~/.cache/forebay/manifests (the
+/// system temp directory without a home directory).
+pub fn default_cache_dir() -> PathBuf {
+    std::env::home_dir()
+        .map(|h| h.join(".cache").join("forebay").join("manifests"))
+        .unwrap_or_else(|| std::env::temp_dir().join("forebay-manifests"))
+}
+
+/// Is the IPC file in `buf` compressed (its first record batch carries a compression codec)?
+fn ipc_compressed(buf: &[u8]) -> Result<bool, ManifestError> {
+    let trailer: [u8; 10] = buf[buf.len() - 10..].try_into().unwrap();
+    let footer_len = read_footer_length(trailer)?;
+    let footer = root_as_footer(&buf[buf.len() - 10 - footer_len..buf.len() - 10])
+        .map_err(|e| ManifestError::Invalid(format!("bad IPC footer: {e}")))?;
+    let Some(blk) = footer.recordBatches().and_then(|b| b.iter().next()) else {
+        return Ok(false);
+    };
+    // Message: 4-byte continuation (0xFFFFFFFF), 4-byte length, flatbuffer.
+    let start = blk.offset() as usize + 8;
+    let end = blk.offset() as usize + blk.metaDataLength() as usize;
+    let msg = arrow::ipc::root_as_message(&buf[start..end])
+        .map_err(|e| ManifestError::Invalid(format!("bad IPC message: {e}")))?;
+    Ok(msg
+        .header_as_record_batch()
+        .is_some_and(|rb| rb.compression().is_some()))
+}
+
+/// The uncompressed copy of compressed IPC file `path` in `cache_dir` (written once, atomically).
+fn uncompressed_copy(path: &Path, cache_dir: &Path) -> Result<PathBuf, ManifestError> {
+    let md = std::fs::metadata(path)?;
+    let mtime = md
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // FNV-1a of (path, size, mtime): a stable name without a hashing dependency.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in format!("{}|{}|{}", canon.display(), md.len(), mtime).bytes() {
+        h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+    }
+    let out = cache_dir.join(format!("{h:016x}.arrow"));
+    if out.exists() {
+        return Ok(out);
+    }
+    std::fs::create_dir_all(cache_dir)?;
+    let tmp = cache_dir.join(format!("{h:016x}.{}.tmp", std::process::id()));
+    {
+        let r = arrow::ipc::reader::FileReader::try_new(File::open(path)?, None)?;
+        let schema = r.schema();
+        let mut w = FileWriter::try_new(File::create(&tmp)?, &schema)?;
+        for b in r {
+            w.write(&b?)?;
+        }
+        w.finish()?;
+    }
+    std::fs::rename(&tmp, &out)?;
+    Ok(out)
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ManifestError {
@@ -85,7 +159,7 @@ impl ManifestWriter {
     pub fn create(dir: impl AsRef<Path>, schema: SchemaRef) -> Result<Self, ManifestError> {
         let dir = dir.as_ref().to_path_buf();
         std::fs::create_dir_all(&dir)?;
-        let rows = FileWriter::try_new(File::create(dir.join(ROWS))?, &schema)?;
+        let rows = compressed_writer(&dir.join(ROWS), &schema)?;
         Ok(Self { dir, rows, n: 0 })
     }
 
@@ -111,7 +185,7 @@ impl ManifestWriter {
             os.clone(),
             vec![Arc::new(StringArray::from_iter_values(objects.iter()))],
         )?;
-        let mut w = FileWriter::try_new(File::create(self.dir.join(OBJECTS))?, &os)?;
+        let mut w = compressed_writer(&self.dir.join(OBJECTS), &os)?;
         w.write(&ob)?;
         w.finish()?;
         let fs = Arc::new(Schema::new(vec![
@@ -125,7 +199,7 @@ impl ManifestWriter {
             )) as ArrayRef
         };
         let fb = RecordBatch::try_new(fs.clone(), vec![col(0), col(1), col(2)])?;
-        let mut w = FileWriter::try_new(File::create(self.dir.join(FRAGMENTS))?, &fs)?;
+        let mut w = compressed_writer(&self.dir.join(FRAGMENTS), &fs)?;
         w.write(&fb)?;
         w.finish()?;
         meta.rows = self.n;
@@ -201,15 +275,28 @@ fn decode_ipc(buf: Buffer) -> Result<Vec<RecordBatch>, ManifestError> {
 }
 
 impl Manifest {
+    /// Open the manifest in `dir`, decompressing into [`default_cache_dir`] (see the module docs).
     pub fn open(dir: impl AsRef<Path>) -> Result<Self, ManifestError> {
+        Self::open_with_cache(dir, &default_cache_dir())
+    }
+
+    /// [`Manifest::open`] with an explicit node-local cache for the decompressed rows.
+    pub fn open_with_cache(dir: impl AsRef<Path>, cache_dir: &Path) -> Result<Self, ManifestError> {
         let dir = dir.as_ref();
         let meta: Meta = serde_json::from_slice(&std::fs::read(dir.join(META))?)?;
         if meta.format_version != FORMAT_VERSION {
             return Err(ManifestError::Version(meta.format_version));
         }
-        let f = File::open(dir.join(ROWS))?;
+        let rows = dir.join(ROWS);
+        let mut f = File::open(&rows)?;
         // SAFETY: the manifest is immutable once written; we never write through the mapping.
-        let mmap = Arc::new(unsafe { memmap2::Mmap::map(&f)? });
+        let mut mmap = Arc::new(unsafe { memmap2::Mmap::map(&f)? });
+        if mmap.len() >= 10 && ipc_compressed(&mmap)? {
+            // Compressed at rest: map the node's decompressed copy instead (shared page cache).
+            f = File::open(uncompressed_copy(&rows, cache_dir)?)?;
+            // SAFETY: as above (cache copies are written once, then only read).
+            mmap = Arc::new(unsafe { memmap2::Mmap::map(&f)? });
+        }
         let ptr = std::ptr::NonNull::new(mmap.as_ptr() as *mut u8)
             .ok_or_else(|| ManifestError::Invalid("empty rows file".into()))?;
         // SAFETY: `ptr`/`len` describe the live mapping, which the Buffer keeps alive via the Arc.
