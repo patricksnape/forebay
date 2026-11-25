@@ -1306,6 +1306,30 @@ class Pipeline:
             raise ValueError('crop="units" needs a UnitTable with box=')
         return list(map(tuple, u.box))
 
+    def _image_pool_kw(self, planner: bool = False) -> dict:
+        """The image lane's GPU decoded pool size (Window(gpu_pool_mb), overridden by
+        Tuning(gpu_pool_mb); window plans only); for a planner also each row's (width, height) from
+        the dataset's attributes, so plan_view models the pool's hits (none without them)."""
+        if self.plan.window is None:
+            return {}
+        mb = self.plan.window.gpu_pool_mb or 0
+        if self._tuning is not None and self._tuning.gpu_pool_mb is not None:
+            mb = int(self._tuning.gpu_pool_mb)
+        if not mb:
+            return {}
+        kw = {"gpu_pool_mb": int(mb)}
+        if planner and not self._image.clips:
+            if "_pool_sizes" not in self._state:
+                try:
+                    a = self.attributes()
+                    w, h = a["width"], a["height"]
+                    self._state["_pool_sizes"] = [(int(x), int(y)) for x, y in zip(w, h)]
+                except (KeyError, ValueError):
+                    self._state["_pool_sizes"] = None
+            if self._state["_pool_sizes"] is not None:
+                kw["pool_sizes"] = self._state["_pool_sizes"]
+        return kw
+
     def _image_args(self, gpu: bool = True):
         """ImageLane / ImagePlanner arguments of this pipeline."""
         im, p = self._image, self.plan
@@ -1391,7 +1415,7 @@ class Pipeline:
         if self._image is None:
             raise ValueError("needs .image(...), .audio(...), .video(...), .tensor(...) or .patches(...)")
         args, kw = self._image_args(gpu=False)
-        return _forebay.ImagePlanner(*args, **kw)
+        return _forebay.ImagePlanner(*args, **kw, **self._image_pool_kw(planner=True))
 
     def epoch_bounds(self, epoch: int = 0) -> tuple[int, int]:
         """[first, end) global steps of `epoch`. The stream never drops samples: on a classic plan
@@ -1504,7 +1528,7 @@ class Pipeline:
         if self._image is None:
             raise ValueError("plan_view needs .image(...), .audio(...), .video(...) or .tensor(...)")
         args, kw = self._image_args(gpu=False)
-        planner = _forebay.ImagePlanner(*args, **kw)
+        planner = _forebay.ImagePlanner(*args, **kw, **self._image_pool_kw(planner=True))
         samples, steps_t = planner.tables(steps, start=start, shuffle=shuffle)
         return PlanView(samples, steps_t, kind="image", shuffle=shuffle or self.plan.shuffle,
                         epoch_samples=planner.len, **common)
@@ -1564,10 +1588,7 @@ class Pipeline:
             raise ValueError("call .image(...) first")
         im = self._image
         args, kw = self._image_args()
-        if self.plan.window is not None and self.plan.window.gpu_pool_mb:
-            kw["gpu_pool_mb"] = int(self.plan.window.gpu_pool_mb)
-        if self.plan.window is not None and self._tuning is not None:
-            kw.update(self._tuning.lane_kw("image"))
+        kw.update(self._image_pool_kw())
         if im.crop != "random_resized":
             kw.update(crop_mode=im.crop, crop_resize=None if im.crop_resize is None else list(im.crop_resize),
                       letterbox=im.letterbox)

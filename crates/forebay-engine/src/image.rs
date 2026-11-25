@@ -264,6 +264,10 @@ pub struct ImageConfig {
     /// Images then always decode whole at full resolution (no region decode / DCT scaling), so the
     /// output does not depend on which uses hit. 0: off.
     pub gpu_pool_bytes: usize,
+    /// Planner only: each row's decoded (width, height), e.g. the manifest's attributes, so plan
+    /// tables model the GPU decoded pool's hits (the lane places uses by the sizes it reads from
+    /// the images' headers; with the true sizes the model is exact).
+    pub pool_sizes: Option<Arc<Vec<(u32, u32)>>>,
     /// Item mode: training random resized crops, or an evaluation crop.
     pub crop: CropMode,
     /// Blob column of the manifest holding the images (default "image").
@@ -310,6 +314,7 @@ impl ImageConfig {
             window: None,
             weights: None,
             gpu_pool_bytes: 0,
+            pool_sizes: None,
             crop: CropMode::RandomResized,
             buckets: Vec::new(),
             sample_buckets: None,
@@ -487,7 +492,7 @@ struct Batch {
     /// GPU decoded pool: each slot's role (empty without a pool).
     pool_roles: Vec<Option<crate::decoded_pool::Role>>,
     /// Decoded images to copy into the pool after the upload: (staging offset, pool offset, bytes).
-    pool_copies: Mutex<Vec<(usize, u64, usize)>>,
+    pool_copies: Mutex<Vec<PoolCopy>>,
     /// Output (height, width) of this batch (its bucket's, else the configured size).
     out: (u32, u32),
     /// GPU JPEG: slots decoded by nvJPEG (their descriptors hold device addresses), the device
@@ -495,6 +500,21 @@ struct Batch {
     jpeg_slots: Mutex<Vec<bool>>,
     jpeg_bufs: Mutex<Vec<CudaSlice<u8>>>,
     jpeg_events: Mutex<Vec<CudaEvent>>,
+}
+
+/// A decoded-pool fill: (slot, source, where the source is, pool offset, bytes).
+type PoolCopy = (usize, u64, PoolSrc, u64, usize);
+
+/// Where a decoded-pool fill's image is when the batch is uploaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PoolSrc {
+    /// At this offset of the uploaded staging (CPU-decoded).
+    Staging,
+    /// At this device address (decoded by nvJPEG into its own buffer).
+    Device,
+    /// In the GPU decompression region at the slot's descriptor offset (FBZC on the GPU; placed
+    /// by plan_gpu at upload).
+    Region,
 }
 
 /// An upload in flight: completion event, staging region, nvCOMP status (offset, count) in it.
@@ -819,9 +839,9 @@ fn decode_one(
     }
     let hd = dec.header(jpeg).ok()?;
     let mut pending_flip = 0i32;
-    if aug.full && fixed.is_none() {
-        // Whole image, full resolution: the crop is cut by the kernel (as for lossless images), so a
-        // use cut from the decoded pool gets exactly these pixels.
+    if aug.full {
+        // Whole image, full resolution: the crop (random, or a clip's box) is cut by the kernel (as
+        // for lossless images), so a use cut from the decoded pool gets exactly these pixels.
         let whole = forebay_image::Rect {
             x: 0.0,
             y: 0.0,
@@ -835,7 +855,7 @@ fn decode_one(
             unsafe { std::slice::from_raw_parts_mut(b.staging.as_ptr().add(off), plan.bytes()) };
         let d = dec.decode_into(jpeg, &plan, out).ok()?;
         return Some(lossless_desc(
-            d.width, d.height, off as u64, position, None, aug,
+            d.width, d.height, off as u64, position, fixed, aug,
         ));
     }
     // A given box may reach past the image: decode its part inside, sample the rest from the edge
@@ -1235,10 +1255,26 @@ fn decode_worker(
                     if let Some((off, bytes, e)) = fill {
                         // Its later uses are cut from the pool: copy it there after the upload.
                         if (d.width * d.height * 3) as usize == bytes {
+                            let on_gpu = |v: &Mutex<Vec<bool>>| {
+                                v.lock().unwrap().get(job.slot).copied().unwrap_or(false)
+                            };
+                            let staged = b
+                                .gpu_frames
+                                .lock()
+                                .unwrap()
+                                .get(job.slot)
+                                .is_some_and(Option::is_some);
+                            let src = if on_gpu(&b.jpeg_slots) {
+                                PoolSrc::Device
+                            } else if staged {
+                                PoolSrc::Region
+                            } else {
+                                PoolSrc::Staging
+                            };
                             b.pool_copies
                                 .lock()
                                 .unwrap()
-                                .push((d.offset as usize, off, bytes));
+                                .push((job.slot, d.offset, src, off, bytes));
                         } else {
                             e.failed.store(true, Relaxed);
                         }
@@ -1547,6 +1583,8 @@ pub struct SampleTable {
     pub bytes: Vec<u64>,
     /// Window plans: which of the unit's uses this epoch (0 otherwise).
     pub copy: Vec<u32>,
+    /// GPU decoded pool (with `pool_sizes`): the use is cut from a pooled image (no decode).
+    pub pool_hit: Vec<bool>,
 }
 
 /// Per step: its samples' reads and the GET requests they take (a merged read shared by several
@@ -1564,6 +1602,8 @@ pub struct StepTable {
     /// Window plans: the step's window and whether it satisfies the batch rule (else 0 / true).
     pub window: Vec<u32>,
     pub well_formed: Vec<bool>,
+    /// GPU decoded pool hits (with `pool_sizes`; 0 otherwise).
+    pub pool_hits: Vec<u32>,
 }
 
 type StepReads = (Vec<forebay_plan::Item>, Vec<Read>, Vec<u64>);
@@ -1701,6 +1741,7 @@ impl ImagePlanner {
                         st.label.push(m.idx[first[i] as usize].label);
                         st.bytes.push(b);
                         st.copy.push(0);
+                        st.pool_hit.push(false);
                     }
                 }
                 spans.push((step, in_range, k, reqs.len()..reqs.len() + step_reqs.len()));
@@ -1738,6 +1779,7 @@ impl ImagePlanner {
                     tt.fetched.push(fetched[si]);
                     tt.window.push(((g - cfg.start_step) / window) as u32);
                     tt.well_formed.push(true);
+                    tt.pool_hits.push(0);
                 }
             }
             g += window;
@@ -1779,10 +1821,22 @@ impl ImagePlanner {
         let (mut st, mut tt) = (SampleTable::default(), StepTable::default());
         let mut seen: std::collections::BTreeSet<(u32, u32)> = Default::default();
         let plan = image_plan(cfg, m.n_items, cfg.shuffle);
+        // The lane's pool placement over the same uses (item mode), with the given sizes.
+        let mut pool = match (&cfg.pool_sizes, &m.clips) {
+            (Some(sz), None) if cfg.gpu_pool_bytes > 0 => Some((
+                crate::decoded_pool::Placement::new(cfg.gpu_pool_bytes as u64),
+                sz.clone(),
+            )),
+            _ => None,
+        };
         for s in s0..s0 + steps {
             let b = wp.rank_batch(s, cfg.rank.size, cfg.rank.rank);
             let pos0 = s * g + cfg.rank.rank * cfg.batch as u64;
             let mut bytes = 0u64;
+            let mut hits = 0u32;
+            if let Some((pl, _)) = pool.as_mut() {
+                pl.enter(b.epoch, b.window);
+            }
             // Clip mode: each use's clip rows (the lane's own draw).
             let clip_first: Option<(Vec<u64>, u32)> = m.clips.as_ref().map(|cl| {
                 let items: Vec<forebay_plan::Item> = b
@@ -1813,6 +1867,18 @@ impl ImagePlanner {
                 st.label.push(m.idx[row as usize].label);
                 st.bytes.push(item_bytes);
                 st.copy.push(x.copy);
+                let hit = pool.as_mut().is_some_and(|(pl, sz)| {
+                    let size = sz
+                        .get(x.unit as usize)
+                        .copied()
+                        .filter(|&(w, h)| w > 0 && h > 0);
+                    matches!(
+                        pl.place((b.epoch, x.read, x.unit), size),
+                        crate::decoded_pool::Role::Hit(..)
+                    )
+                });
+                st.pool_hit.push(hit);
+                hits += hit as u32;
                 bytes += item_bytes;
             }
             let (mut gets, mut fetched) = (0f64, 0f64);
@@ -1846,6 +1912,7 @@ impl ImagePlanner {
             tt.fetched.push(fetched);
             tt.window.push(b.window);
             tt.well_formed.push(b.well_formed);
+            tt.pool_hits.push(hits);
         }
         (st, tt)
     }
@@ -2122,11 +2189,6 @@ impl ImageLane {
             if cpu {
                 return Err(Error::Other("gpu_jpeg: needs resize=\"gpu\"".into()));
             }
-            if cfg.gpu_pool_bytes > 0 {
-                return Err(Error::Other(
-                    "gpu_jpeg: not with the decoded pool yet".into(),
-                ));
-            }
             Some(
                 forebay_cuda::nvjpeg::Nvjpeg::load(cfg.nvjpeg_lib.as_deref())
                     .map_err(Error::Other)?,
@@ -2179,18 +2241,11 @@ impl ImageLane {
         }
         // GPU decoded pool (window plans, item mode, GPU resize, CPU-decoded images).
         let dpool: Option<CudaSlice<u8>> = if cfg.gpu_pool_bytes > 0 {
-            if planner.model.window.is_none() || clips.is_some() {
-                return Err(Error::Other(
-                    "gpu_pool: needs a window plan in item mode (not clips)".into(),
-                ));
+            if planner.model.window.is_none() {
+                return Err(Error::Other("gpu_pool: needs a window plan".into()));
             }
             if cpu {
                 return Err(Error::Other("gpu_pool: needs resize=\"gpu\"".into()));
-            }
-            if cfg.gpu_decompress && cfg.format == forebay_image::Format::Fbzc {
-                return Err(Error::Other(
-                    "gpu_pool: FBZC images decompressed on the GPU are not pooled yet".into(),
-                ));
             }
             Some(stream.alloc_zeros::<u8>(cfg.gpu_pool_bytes)?)
         } else {
@@ -2397,6 +2452,12 @@ impl ImageLane {
                 cfg.size,
                 cfg.seed,
             );
+            // GPU decoded pool (window plans): frames keyed by (epoch, row), placed in step order.
+            let mut placement = dpool
+                .as_ref()
+                .map(|_| crate::decoded_pool::Placement::new(cfg.gpu_pool_bytes as u64));
+            let (stats_clip, done_clip, ctx_clip) = (stats.clone(), done_io.clone(), ctx.clone());
+            let has_extra = cl.extra.is_some();
             rt.spawn(async move {
                 let t = cl.frames as u64;
                 // Step by step (clips are planned whole; an unreadable frame is a failed slot that
@@ -2429,10 +2490,12 @@ impl ImageLane {
                     );
                     let wcache = wcache.clone();
                     async move {
+                        let mut win: Option<(u32, u32)> = None;
                         let items = match &wcache {
                             Some((wp, rc)) => {
                                 let bt = wp.rank_batch(s, rank.size, rank.rank);
                                 rc.wait(bt.epoch, bt.window).await;
+                                win = Some((bt.epoch, bt.window));
                                 let g = batch as u64 * rank.size;
                                 let pos0 = s * g + rank.rank * batch as u64;
                                 bt.uses
@@ -2455,11 +2518,11 @@ impl ImageLane {
                         let need: u64 = reqs.iter().map(|r| r.len() as u64).sum();
                         let units = (need.div_ceil(BUDGET_UNIT) as u32).clamp(1, budget_units);
                         let permit = budget.acquire_many_owned(units).await.ok();
-                        (s, rows, crops, pos, reqs, nframes, permit)
+                        (s, rows, crops, pos, reqs, nframes, permit, win)
                     }
                 });
                 let reads = planned
-                    .map(|(s, rows, crops, pos, reqs, nframes, permit)| {
+                    .map(|(s, rows, crops, pos, reqs, nframes, permit, win)| {
                         let sched = sched2.clone();
                         async move {
                             let mut bufs = sched.read_many(reqs).await;
@@ -2468,12 +2531,13 @@ impl ImageLane {
                                 .into_iter()
                                 .map(|r| r.ok())
                                 .collect();
-                            (s, rows, crops, pos, bufs, extras, permit)
+                            (s, rows, crops, pos, bufs, extras, permit, win)
                         }
                     })
                     .buffered(lookahead);
                 futures::pin_mut!(reads);
-                while let Some((s, rows, crops, pos, bufs, mut extras, permit)) = reads.next().await
+                while let Some((s, rows, crops, pos, bufs, mut extras, permit, win)) =
+                    reads.next().await
                 {
                     if !bufs.is_empty() && bufs.iter().all(|b| b.is_err()) {
                         let e = bufs.iter().find_map(|b| b.as_ref().err()).unwrap();
@@ -2483,10 +2547,82 @@ impl ImageLane {
                         ));
                         return;
                     }
-                    let Ok(staging) = tokio::task::block_in_place(|| free_rx.recv()) else {
+                    let Ok(mut staging) = tokio::task::block_in_place(|| free_rx.recv()) else {
                         return;
                     };
                     let k = rows.len();
+                    // GPU decoded pool: each frame's role (a frame carrying its clip's extra is
+                    // decoded, not cut from the pool, so the extra still has its job).
+                    use crate::decoded_pool::Role;
+                    let (roles, descs0): (Vec<Option<Role>>, Vec<CropDesc>) =
+                        match (&mut placement, win) {
+                            (Some(pl), Some((e, w))) => {
+                                pl.enter(e, w);
+                                let sizes: Vec<Option<(u32, u32)>> = bufs
+                                    .iter()
+                                    .map(|b| {
+                                        b.as_ref().ok().and_then(|x| {
+                                            forebay_image::image_size(x, aug.format).ok()
+                                        })
+                                    })
+                                    .collect();
+                                let roles: Vec<Option<Role>> = (0..k)
+                                    .map(|i| {
+                                        let r = pl.place((e, 0, rows[i]), sizes[i]);
+                                        match r {
+                                            Role::Hit(..) if has_extra && i % t as usize == 0 => {
+                                                Some(Role::Miss)
+                                            }
+                                            r => Some(r),
+                                        }
+                                    })
+                                    .collect();
+                                let need = 3
+                                    + desc_tail(k)
+                                    + roles
+                                        .iter()
+                                        .zip(&sizes)
+                                        .filter(|(r, _)| !matches!(r, Some(Role::Hit(..))))
+                                        .map(|(_, z)| {
+                                            z.map_or(0, |(w, h)| w as usize * h as usize * 3)
+                                        })
+                                        .sum::<usize>();
+                                if staging.len() < need {
+                                    match PinnedRegion::alloc(&ctx_clip, need + need / 4) {
+                                        Ok(r) => {
+                                            // SAFETY: the new region holds >= 3 bytes, ours alone.
+                                            unsafe { std::ptr::write_bytes(r.as_ptr(), 0, 3) };
+                                            staging = Arc::new(r);
+                                        }
+                                        Err(e) => {
+                                            *fatal_io.lock().unwrap() =
+                                                Some(format!("pinned staging for step {s}: {e}"));
+                                            return;
+                                        }
+                                    }
+                                }
+                                let aug_out = Aug { out: size, ..aug };
+                                let descs = roles
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, r)| match r {
+                                        Some(Role::Hit(off, w, h, _)) => lossless_desc(
+                                            *w,
+                                            *h,
+                                            pool_base + off,
+                                            pos[i],
+                                            Some(crops[i]),
+                                            aug_out,
+                                        ),
+                                        _ => zero_desc(),
+                                    })
+                                    .collect();
+                                (roles, descs)
+                            }
+                            _ => (Vec::new(), vec![zero_desc(); k]),
+                        };
+                    let is_hit = |i: usize| matches!(roles.get(i), Some(Some(Role::Hit(..))));
+                    let jobs = (0..k).filter(|&i| !is_hit(i)).count();
                     let staging_len = staging.len();
                     let b = Arc::new(Batch {
                         crops: crops.clone(),
@@ -2502,15 +2638,15 @@ impl ImageLane {
                         full: AtomicUsize::new(0),
                         top: AtomicUsize::new(staging_len),
                         data_end: AtomicUsize::new(3),
-                        descs: Mutex::new(vec![zero_desc(); k]),
-                        left: AtomicUsize::new(k),
+                        descs: Mutex::new(descs0),
+                        left: AtomicUsize::new(jobs),
                         fails: AtomicUsize::new(0),
                         labels: rows.iter().map(|&r| idx2[r as usize].label).collect(),
                         positions: pos.clone(),
                         rows: rows.clone(),
                         failed: Mutex::new(vec![false; k]),
                         budget: Mutex::new(permit),
-                        pool_roles: Vec::new(),
+                        pool_roles: roles,
                         pool_copies: Mutex::new(Vec::new()),
                         jpeg_slots: Mutex::new(Vec::new()),
                         jpeg_bufs: Mutex::new(Vec::new()),
@@ -2518,6 +2654,19 @@ impl ImageLane {
                         out: size,
                     });
                     for (slot, buf) in bufs.into_iter().enumerate() {
+                        match b.pool_roles.get(slot) {
+                            Some(Some(Role::Hit(..))) => {
+                                stats_clip.pool_hits.fetch_add(1, Relaxed);
+                                continue;
+                            }
+                            Some(Some(Role::Fill(..))) => {
+                                stats_clip.pool_fills.fetch_add(1, Relaxed);
+                            }
+                            Some(Some(Role::Miss)) => {
+                                stats_clip.pool_misses.fetch_add(1, Relaxed);
+                            }
+                            _ => {}
+                        }
                         let job = Job {
                             batch: b.clone(),
                             slot,
@@ -2536,6 +2685,9 @@ impl ImageLane {
                         if tokio::task::block_in_place(|| job_tx.send(job)).is_err() {
                             return;
                         }
+                    }
+                    if jobs == 0 && tokio::task::block_in_place(|| done_clip.send(b)).is_err() {
+                        return;
                     }
                     dispatched_io.store(s + 1, Relaxed);
                 }
@@ -3016,6 +3168,20 @@ impl ImageLane {
         // offset; hits already point into the pool), and the kernel's base is 0. A hit whose
         // pooled image failed to decode is a failed slot.
         let pooled = self.dpool.is_some();
+        let js = b.jpeg_slots.lock().unwrap().clone();
+        let on_gpu = |i: usize| js.get(i).copied().unwrap_or(false);
+        // FBZC frames decompressed on the GPU: their offsets are in the decompression region.
+        let staged: Vec<bool> = b
+            .gpu_frames
+            .lock()
+            .unwrap()
+            .iter()
+            .map(Option::is_some)
+            .collect();
+        let region_base = match (&self.gpu, gpu_out.frames) {
+            (Some(g), true) => Some(g.region.device_ptr(&self.stream).0),
+            _ => None,
+        };
         if pooled {
             let base = self.dstage.device_ptr(&self.stream).0;
             for (i, d) in descs.iter_mut().enumerate() {
@@ -3028,6 +3194,10 @@ impl ImageLane {
                             d.offset = base;
                         }
                     }
+                    _ if on_gpu(i) => {} // decoded by nvJPEG: already a device address
+                    _ if staged.get(i).copied().unwrap_or(false) && region_base.is_some() => {
+                        d.offset += region_base.unwrap()
+                    }
                     _ => d.offset += base,
                 }
             }
@@ -3035,18 +3205,18 @@ impl ImageLane {
         // GPU JPEG: those slots' descriptors already hold device addresses; the rest become
         // absolute (staging base + offset) and the kernel's base is 0 (as for the pool). The kernel
         // waits for the decode streams.
-        let gpu_jpeg = b.jpeg_slots.lock().unwrap().iter().any(|&x| x);
+        let gpu_jpeg = js.iter().any(|&x| x);
         if gpu_jpeg && !pooled {
-            let js = b.jpeg_slots.lock().unwrap().clone();
             let base = self.dstage.device_ptr(&self.stream).0;
             for (i, d) in descs.iter_mut().enumerate() {
-                if !js.get(i).copied().unwrap_or(false) {
+                if !on_gpu(i) {
                     d.offset += base;
                 }
             }
-            for ev in b.jpeg_events.lock().unwrap().drain(..) {
-                self.stream.wait(&ev)?;
-            }
+        }
+        // The kernel (and pool fills from GPU-decoded images) wait for the decode streams.
+        for ev in b.jpeg_events.lock().unwrap().drain(..) {
+            self.stream.wait(&ev)?;
         }
         if failed.iter().any(|&f| f) && failed.iter().any(|&f| !f) {
             let n = failed.len();
@@ -3081,14 +3251,29 @@ impl ImageLane {
                 dp.device_ptr(&self.stream).0,
                 self.dstage.device_ptr(&self.stream).0,
             );
-            for &(soff, poff, bytes) in b.pool_copies.lock().unwrap().iter() {
+            let region = self
+                .gpu
+                .as_ref()
+                .map(|g| g.region.device_ptr(&self.stream).0);
+            let slot_off = b.descs.lock().unwrap().clone();
+            for &(slot, src, kind, poff, bytes) in b.pool_copies.lock().unwrap().iter() {
+                let from = match kind {
+                    PoolSrc::Staging => sbase + src,
+                    PoolSrc::Device => src,
+                    // plan_gpu set the slot's descriptor offset into the region.
+                    PoolSrc::Region => match region {
+                        Some(r) => r + slot_off[slot].offset,
+                        None => continue,
+                    },
+                };
                 // SAFETY: the source lies in the uploaded staging bytes [0, used) (a decoded image
-                // reserved there), the destination in the pool range placed for it; both device
-                // buffers outlive the stream's work (lane fields).
+                // reserved there) or is a GPU-decoded image's buffer (alive until after the crop
+                // kernel; its decode stream was waited on above); the destination is the pool range
+                // placed for it; the device buffers outlive the stream's work.
                 let r = unsafe {
                     cudarc::driver::sys::cuMemcpyDtoDAsync_v2(
                         pbase + poff,
-                        sbase + soff as u64,
+                        from,
                         bytes,
                         self.stream.cu_stream(),
                     )

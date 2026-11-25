@@ -1,0 +1,43 @@
+"""GPU decoded pool with FBZC images decompressed on the GPU (nvCOMP): fills are copied from the
+decompression region after the batch's decompression; batches are identical whatever the pool size
+and equal to CPU decompression; the pool hits. python bench/spec/check_gpu_pool_fbzc.py SINTEL_FBZC"""
+import sys
+
+import torch
+import forebay as fb
+
+uri = sys.argv[1]
+N = 24
+
+
+def run(pool_mb, decompress):
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=8, seed=2,
+                             window=fb.Window(reuse=4, pool_mb=64, block_mb=16, gpu_pool_mb=pool_mb),
+                             weights=W))
+         .image(column="img1", size=(218, 512), format="fbzc", decompress=decompress)
+         .to_torch("cuda:0", threads=6))
+    it, out = iter(p), []
+    for i, (_, b) in enumerate(it):
+        out.append((list(b["row"]), b["img1"].clone()))
+        if i == N - 1:
+            break
+    it.close()
+    c = {}
+    for lane in p._state["stats"]["lanes"]:
+        c.update(lane.counters())
+    return out, c
+
+
+rows = fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=8)).image(column="img1", format="fbzc").plan_view(steps=1).epoch_samples
+W = (4.0,) * int(rows)
+big, cb = run(1024, "gpu")
+small, cs = run(1, "gpu")
+cpu, _ = run(1024, "cpu")
+for (ra, a), (rb, b), (rc, c) in zip(big, small, cpu):
+    assert ra == rb == rc, "rows differ"
+    assert torch.equal(a, b), "GPU-decompressed FBZC: pixels depend on the pool"
+    assert torch.equal(a, c), "GPU decompression differs from CPU"
+print(f"FBZC on the GPU: pool 1024 MB {cb.get('pool_hits')} hits / {cb.get('pool_fills')} fills, pool 1 MB "
+      f"{cs.get('pool_hits')} hits; {N} batches identical, == CPU decompression")
+assert cb["pool_hits"] > 0
+print("ok")

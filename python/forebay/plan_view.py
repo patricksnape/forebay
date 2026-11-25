@@ -192,6 +192,8 @@ class PlanView:
             dec = st["samples"] * decode_ms_per_sample / decode_threads
             if "chunks" in st and "pool_hits" in st:  # patches: decompression scales with chunks
                 dec = dec * (st["chunks"] - st["pool_hits"]) / np.maximum(st["chunks"], 1)
+            elif "pool_hits" in st and self.kind == "image":  # images: hits are not decoded
+                dec = dec * (st["samples"] - st["pool_hits"]) / np.maximum(st["samples"], 1)
         elif self.kind == "video":
             pp, ref_px, fps, nvdec_src = _nvdec()
             dec = (st["decoded"] * pp + st["decoded_px"]) / ((pp + ref_px) * fps) * 1e3

@@ -620,7 +620,7 @@ impl ImagePlanner {
         kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None,
-        groups=None, blob="image", tuning=None, window_lens=None))]
+        groups=None, blob="image", tuning=None, window_lens=None, gpu_pool_mb=0, pool_sizes=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -667,6 +667,8 @@ impl ImagePlanner {
         blob: &str,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
         window_lens: Option<Vec<u64>>,
+        gpu_pool_mb: usize,
+        pool_sizes: Option<Vec<(u32, u32)>>,
     ) -> PyResult<Self> {
         let mut cfg = image_cfg(
             source,
@@ -714,6 +716,8 @@ impl ImagePlanner {
             w.unit_bytes = Some(std::sync::Arc::new(l));
         }
         cfg.blob = blob.into();
+        cfg.gpu_pool_bytes = gpu_pool_mb << 20;
+        cfg.pool_sizes = pool_sizes.map(std::sync::Arc::new);
         let planner = py
             .detach(|| forebay_engine::image::ImagePlanner::new(cfg))
             .map_err(err)?;
@@ -751,11 +755,13 @@ impl ImagePlanner {
         a.set_item("label", st.label)?;
         a.set_item("bytes", st.bytes)?;
         a.set_item("copy", st.copy)?;
+        a.set_item("pool_hit", st.pool_hit)?;
         let b = pyo3::types::PyDict::new(py);
         b.set_item("step", tt.step)?;
         b.set_item("merge_group", tt.group)?;
         b.set_item("window", tt.window)?;
         b.set_item("well_formed", tt.well_formed)?;
+        b.set_item("pool_hits", tt.pool_hits)?;
         b.set_item("samples", tt.samples)?;
         b.set_item("reads", tt.reads)?;
         b.set_item("bytes", tt.bytes)?;
