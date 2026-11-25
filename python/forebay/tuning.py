@@ -207,7 +207,7 @@ def measure(pipe, tuning: Tuning | None, batches: int = 100, warmup: int = 10, m
     same setting measured 966 and 2,036 /s)."""
     import torch
 
-    p = replace(pipe, _tuning=tuning, _state={}, **(tuning.pipeline_overrides() if tuning else {}))
+    p = replace(pipe, _tuning=tuning, **(tuning.pipeline_overrides() if tuning else {}))
     t0, n, nb = None, 0, 0
     it = iter(p)
     try:

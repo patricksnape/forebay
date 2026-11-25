@@ -103,7 +103,7 @@ def tradeoffs(pipe, candidates: list[dict] | None = None, steps: int = 300, prin
     for c in candidates or default_candidates(pipe):
         over = {k: v for k, v in c.items() if k != "tuning"}
         plan = replace(pipe.plan, **over)
-        p = replace(pipe, plan=plan, _state={}, _tuning=c.get("tuning", pipe._tuning))
+        p = replace(pipe, plan=plan, _tuning=c.get("tuning", pipe._tuning))
         view = p.plan_view(steps=steps, **({"resolve": True} if p._video is not None else {}))
         est = view.estimate(**estimate_kw)
         s = view.summary()

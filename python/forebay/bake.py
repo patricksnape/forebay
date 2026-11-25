@@ -779,7 +779,7 @@ def baked_pipeline(pipe, out: str, codec: str | None = None, endpoint: str | Non
         store = "output" if any(k.codec == "raw" and k.role == "image" for k in ks.values()) else "compact"
     _, lane, _ = plan_bake(pipe, codec, store)
     src = fb.Dataset(out, endpoint=endpoint) if endpoint else fb.Dataset(out)
-    p2 = replace(pipe, plan=replace(pipe.plan, source=src), _state={})
+    p2 = replace(pipe, plan=replace(pipe.plan, source=src))
     if store == "output":
         ims = [x for x in (p2._image, *p2._more_images) if x is not None]
         tensors = tuple((m.column, "uint8", list(lane[m.column]["tensor"]), False) for m in ims)

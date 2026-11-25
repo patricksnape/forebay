@@ -150,6 +150,12 @@ def _nvcomp_path():
     return libs[0] if libs else None
 
 
+def _checked(p):
+    """`p` with its start-time checks marked done (sub-pipelines of an already checked one)."""
+    p._state["_checked"] = True
+    return p
+
+
 def _device_index(device) -> int:
     """The CUDA ordinal of `device` ("cuda:1", "cuda", 1, a torch.device; "cpu" -> 0), without
     importing torch (configuring a pipeline does not need it; iterating does)."""
@@ -417,14 +423,22 @@ class Pipeline:
     #: Multi-lane pipelines on window plans: every lane cuts window blocks by these per-row bytes
     #: (the rows' total over all the lanes' columns), so all plan the same windows.
     _window_lens: tuple | None = None
+    #: Resume point (configuration: set by load_state_dict / iter(start_step), kept by derived
+    #: pipelines): the first step, and the position in this rank's item stream it starts at (None:
+    #: step x batch; differs once unreadable items were skipped).
     _start_step: int = 0
+    _start_position: int | None = None
     _devices: tuple = ()
     _maps: tuple = ()
     _fields: tuple = ()
     _map_overlap: bool = True
     _max_failures: int | None = None
     _max_failure_rate: float | None = None
-    _state: dict = field(default_factory=dict, compare=False)
+    #: Run-time state: iteration progress (step, position, stats) and caches derived from this
+    #: configuration (planner, buckets, units). Not an init field, so every pipeline a builder method
+    #: derives (dataclasses.replace) starts with its own: it neither resumes at the parent's progress
+    #: nor reuses caches of another configuration.
+    _state: dict = field(default_factory=dict, init=False, compare=False, repr=False)
 
     def image(self, size: int | tuple[int, int] = 224, crop: str = "random_resized",
               scale=(0.08, 1.0), ratio=(3 / 4, 4 / 3), flip: bool = True, dct_scaling: bool = True,
@@ -898,15 +912,21 @@ class Pipeline:
         return d
 
     def load_state_dict(self, state: dict) -> None:
+        """Resume at `state` (from state_dict()): the next iteration of this pipeline, and of
+        pipelines derived from it afterwards, starts there."""
         object.__setattr__(self, "_start_step", int(state["step"]))
+        object.__setattr__(self, "_start_position", int(state["position"]) if "position" in state else None)
+        self._state.pop("position", None)
         self._state["step"] = int(state["step"])
         if "position" in state:
             self._state["position"] = int(state["position"])
 
     def iter(self, start_step: int | None = None):
+        """Iterate from `start_step` (default: the resume point; every iteration starts there, not
+        where a previous iteration of this object stopped: use state_dict / load_state_dict)."""
         if start_step is not None:
             object.__setattr__(self, "_start_step", start_step)
-            self._state["step"] = start_step
+            object.__setattr__(self, "_start_position", None)
         return iter(self)
 
     def stats(self) -> dict:
@@ -1023,8 +1043,8 @@ class Pipeline:
         if self._devices and len(self._devices) > 1:
             # One lane per device in this process: device i is data-parallel rank r * n + i.
             n, (size, r) = len(self._devices), self.plan.rank
-            subs = [replace(self, plan=replace(self.plan, rank=(size * n, r * n + i)), _devices=(), _device=d,
-                            _state={"_checked": True}) for i, d in enumerate(self._devices)]
+            subs = [_checked(replace(self, plan=replace(self.plan, rank=(size * n, r * n + i)), _devices=(),
+                                     _device=d)) for i, d in enumerate(self._devices)]
             its = [iter(sp) for sp in subs]
             lanes = []
 
@@ -1096,12 +1116,11 @@ class Pipeline:
                              "its own shapes)")
         specs = ([self._image] if self._image is not None else []) + list(self._more_images)
         wl = self._multi_window_lens(specs) if (p.window is not None or p.rule != "none") else None
-        subs = [(m.column, replace(self, _image=m, _more_images=(), _tensors=(), _fields=(), _maps=(),
-                                   _window_lens=wl, _state={"_checked": True})) for m in specs]
+        subs = [(m.column, _checked(replace(self, _image=m, _more_images=(), _tensors=(), _fields=(), _maps=(),
+                                            _window_lens=wl))) for m in specs]
         gens = [sub._iter_image(lanes) for _, sub in subs]
         if self._tensors:
-            tsub = replace(self, _image=None, _more_images=(), _fields=(), _maps=(), _window_lens=wl,
-                           _state={"_checked": True})
+            tsub = _checked(replace(self, _image=None, _more_images=(), _fields=(), _maps=(), _window_lens=wl))
             gens.append(tsub._iter_tensors(lanes))
             subs.append(("tensors", tsub))
         fields = _resolve_fields(self) if self._fields else None
@@ -1252,7 +1271,7 @@ class Pipeline:
             lookahead=max(32, (max(self._lookahead, 16) if vd.decode == "hybrid" else self._lookahead) * p.local_batch),
             region=p.source.region, manifest=vd.manifest, audio_rate=vd.audio_rate,
             audio_channels=vd.audio_channels, audio_seconds=vd.audio_seconds,
-            start_position=self._state.get("position"), source=p.source.kind, align=vd.align, short=vd.short,
+            start_position=self._start_position, source=p.source.kind, align=vd.align, short=vd.short,
             segments=p.units._args() if isinstance(p.units, Segments) else None,
             table=self._unit_table(),
             weights=None if p.weights is None or isinstance(p.weights, Term) else [float(w) for w in p.weights],
@@ -1296,7 +1315,7 @@ class Pipeline:
             scale=im.scale, ratio=im.ratio, flip=im.flip, dct_scaling=im.dct_scaling, threads=self._threads,
             lookahead=self._lookahead, device=self._device, max_batches_out=self._max_batches_out,
             io_limit=self._io_limit, endpoint=p.source.endpoint, region=p.source.region, kind=p.source.kind, resize=im.resize,
-            start_position=self._state.get("position"),
+            start_position=self._start_position,
             clip_frames=im.clips["frames"] if im.clips else 0,
             clip_units=[(int(a), int(n), tuple(map(float, bx))) for a, n, bx in im.clips["units"]] if im.clips else None,
             clip_jitter=tuple(im.clips.get("jitter", (0.0, 0.0))) if im.clips else (0.0, 0.0),
@@ -1397,7 +1416,9 @@ class Pipeline:
         delivers at those steps, so `for e in range(E): for step, batch in pipe.epoch(e)` and resume
         agree. The pipeline itself is not changed (each call starts its own lanes)."""
         a, b = self.epoch_bounds(epoch)
-        sub = replace(self, _state={"_planner": self._state.get("_planner")})
+        sub = replace(self)
+        if "_planner" in self._state:
+            sub._state["_planner"] = self._state["_planner"]
         it = sub.iter(start_step=a)
         try:
             for _ in range(b - a):
