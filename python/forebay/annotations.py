@@ -689,5 +689,19 @@ def attributes(ds, sets: dict | None = None, include: bool = True):
                 "kinds": meta.get("interval_columns", {}), "names": meta.get("interval_names", {})}
     if not include:
         return dict(vals)
-    n = n_rows or (len(next(iter(vals.values()))) if vals else 0)
+    n = n_rows or (len(next(iter(vals.values()))) if vals else dataset_rows(ds))
     return Attributes(vals, kinds, names, ivals, n)
+
+
+def dataset_rows(ds) -> int:
+    """The dataset's row count (Lance: its rows; manifest datasets: meta.json, else rows.arrow).
+    Attributes take it from their columns; a dataset with none (only blobs and a source column:
+    Sintel pairs) still has rows."""
+    if _is_lance(ds):
+        return int(_lance(ds).count_rows())
+    fs, root = _fs(ds)
+    try:
+        with fs.open_input_stream(f"{root.rstrip('/')}/_forebay/meta.json") as f:
+            return int(json.loads(f.read())["rows"])
+    except (OSError, KeyError, ValueError):
+        return int(_manifest_scalars(ds, text=False).num_rows)

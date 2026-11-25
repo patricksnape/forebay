@@ -747,17 +747,7 @@ def choose_frames(pipe, specs: dict, candidates=(2, 4, 8, 16), sample: int = 160
 
 
 def _dataset_rows(pipe) -> int:
-    """The source dataset's row count: its manifest's meta.json (attributes() of a multi-lane
-    pipeline reports 0 rows), else the pipeline's attributes."""
-    import json
-
-    src = pipe.plan.source
-    uri = getattr(src, "uri", src)
-    if isinstance(uri, str) and "://" not in uri:
-        try:
-            return int(json.load(open(os.path.join(uri, "_forebay", "meta.json")))["rows"])
-        except (OSError, KeyError, ValueError):
-            pass
+    """The source dataset's row count (epoch_samples counts uses)."""
     return int(pipe.attributes().rows)
 
 
