@@ -36,23 +36,38 @@ pub(crate) struct CpuDecoder {
 unsafe impl Send for CpuDecoder {}
 
 impl CpuDecoder {
-    pub fn new(codec: VideoCodec) -> Result<Self, String> {
-        let id = match codec {
-            VideoCodec::H264 => ff::AVCodecID::AV_CODEC_ID_H264,
-            VideoCodec::Hevc => ff::AVCodecID::AV_CODEC_ID_HEVC,
-            c => return Err(format!("no CPU decoder for {c:?}")),
-        };
+    /// A decoder for `codec`; `extradata`: the stream's codec configuration (AV1: the av1C box
+    /// with its sequence header; H.264 / HEVC parameter sets ride in the packets instead).
+    pub fn new(codec: VideoCodec, extradata: &[u8]) -> Result<Self, String> {
         // SAFETY: plain libavcodec allocation calls; results are checked.
         unsafe {
-            let dec = ff::avcodec_find_decoder(id);
+            let dec = match codec {
+                VideoCodec::H264 => ff::avcodec_find_decoder(ff::AVCodecID::AV_CODEC_ID_H264),
+                VideoCodec::Hevc => ff::avcodec_find_decoder(ff::AVCodecID::AV_CODEC_ID_HEVC),
+                // libdav1d (software): libavcodec's native AV1 decoder needs a hardware accelerator.
+                VideoCodec::Av1 => ff::avcodec_find_decoder_by_name(c"libdav1d".as_ptr()),
+                c => return Err(format!("no CPU decoder for {c:?}")),
+            };
             if dec.is_null() {
-                return Err("libavcodec has no decoder for the codec".into());
+                return Err(format!(
+                    "libavcodec has no decoder for {codec:?} (AV1 needs libdav1d)"
+                ));
             }
             let ctx = ff::avcodec_alloc_context3(dec);
             if ctx.is_null() {
                 return Err("avcodec_alloc_context3".into());
             }
             (*ctx).thread_count = 1;
+            if codec == VideoCodec::Av1 && !extradata.is_empty() {
+                let pad = ff::AV_INPUT_BUFFER_PADDING_SIZE as usize;
+                let buf = ff::av_mallocz(extradata.len() + pad) as *mut u8;
+                if buf.is_null() {
+                    return Err("av_mallocz".into());
+                }
+                ptr::copy_nonoverlapping(extradata.as_ptr(), buf, extradata.len());
+                (*ctx).extradata = buf;
+                (*ctx).extradata_size = extradata.len() as i32;
+            }
             let r = ff::avcodec_open2(ctx, dec, ptr::null_mut());
             if r < 0 {
                 let mut c = ctx;
@@ -221,6 +236,7 @@ impl CpuWorker {
     pub fn decode(
         &mut self,
         codec: VideoCodec,
+        extradata: &[u8],
         runs: Runs<'_>,
         targets: &HashMap<i64, Target>,
         size: (u32, u32),
@@ -230,7 +246,7 @@ impl CpuWorker {
         self.keep = keep.then(HashMap::new);
         let mut dec = match self.decoders.remove(&codec) {
             Some(d) => d,
-            None => CpuDecoder::new(codec)?,
+            None => CpuDecoder::new(codec, extradata)?,
         };
         let mut done = 0usize;
         let mut res = Ok(());

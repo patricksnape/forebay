@@ -1,0 +1,68 @@
+"""Robotics (LeRobot v3.0 pusht, diffusion-policy deltas): forebay on the dataset as-is (AV1 mp4 in
+place, parquet table) vs LeRobot's delta_timestamps semantics (ported). Per sample: state / action
+rows and *_is_pad == LeRobot's, values equal; video frames == the frames at LeRobot's timestamps
+(PyAV / libdav1d decode of the same mp4), padded image deltas at episode starts; every frame an
+anchor once per epoch.
+python zoo/lerobot_pusht/check.py PUSHT_ROOT INDEX_DIR"""
+import os
+import sys
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, ".."))
+sys.path.insert(0, HERE)
+from _harness import Report  # noqa: E402
+
+import forebay_loader as L  # noqa: E402
+import reference as R  # noqa: E402
+
+root, index_uri = sys.argv[1:3]
+r = Report("lerobot_pusht")
+if not os.path.exists(os.path.join(index_uri, "_forebay")):
+    from forebay.tools.index_files import index_files
+
+    index_files(index_uri, [os.path.join(root, "videos/observation.image/chunk-000/file-000.mp4")], column="media")
+d = R.load(root)
+n = len(d["episode"])
+pipe = L.pipeline(index_uri, d, batch=64)
+v = pipe.plan_view(steps=-(-n // 64))
+units = v.samples["unit"]
+r.check("every frame an anchor once per epoch", len(np.unique(units[v.samples["epoch"] == 0])) == n, frames=n)
+
+# Reference frames: every frame of the mp4 (PyAV), by presentation time.
+import av  # noqa: E402
+
+frames = {}
+with av.open(os.path.join(root, "videos/observation.image/chunk-000/file-000.mp4")) as c:
+    st = c.streams.video[0]
+    for f in c.decode(st):
+        frames[round(float(f.pts * st.time_base) * R.FPS)] = f.to_ndarray(format="rgb24")
+it = iter(pipe.to_torch("cuda:0"))
+tab_ok, pad_ok, pix, frame_ok, edge = True, True, [], True, 0
+for k, (_, b) in enumerate(it):
+    for i, u in enumerate(np.asarray(b["unit"])):
+        ref = R.item(d, int(u))
+        for key in ("observation.state", "action"):
+            tab_ok &= np.array_equal(b[key][i].cpu().numpy(), d[key.split(".")[-1]][ref[key]])
+            pad_ok &= np.array_equal(b[f"{key}_is_pad"][i].cpu().numpy(), ref[f"{key}_is_pad"])
+        want = [round(t * R.FPS) for t in ref["video_timestamps"]]
+        img_pad = ref["observation.image_is_pad"]
+        fr = b["frame"][i].cpu().numpy()
+        frame_ok &= bool(((fr < 0) == img_pad).all())
+        edge += int(img_pad.any())
+        for t, w in enumerate(want):
+            got = b["video"][i, t].permute(1, 2, 0).cpu().numpy().astype(np.float32)
+            pix.append(np.abs(got - frames[w].astype(np.float32)).mean())
+    if k == 30:
+        break
+it.close()
+r.check("state / action rows and values == LeRobot's (clamped to the episode)", bool(tab_ok))
+r.check("*_is_pad == LeRobot's", bool(pad_ok))
+r.check("image deltas padded at episode starts exactly where LeRobot pads (frame -1)", bool(frame_ok),
+        samples_with_padding=edge)
+r.check("video frames == LeRobot's frames at its timestamps (PyAV decode), mean abs uint8", np.mean(pix) < 2.0,
+        mean=float(np.mean(pix)), worst=float(max(pix)))
+r.gap("AV1 on the GPU needs NVDEC AV1 (Ampere+); Turing / older decode AV1 on the CPU (libdav1d)")
+r.gap("LeRobot's multi-camera datasets: one video lane per camera key (several video columns per pipeline: gap C)")
+r.done()

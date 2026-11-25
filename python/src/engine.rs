@@ -861,8 +861,10 @@ fn video_cfg(
     offsets: Option<Vec<f64>>,
     spread: Option<f64>,
     whole: bool,
+    unit_clamp: Option<Vec<(f64, f64)>>,
 ) -> PyResult<forebay_engine::video::VideoConfig> {
     let mut cfg = VideoConfig::new(uri, batch, frames);
+    cfg.unit_clamp = unit_clamp.map(std::sync::Arc::new);
     cfg.cpu_decoders = cpu_decoders;
     cfg.crops = crops.map(|c| {
         if crops_per_unit {
@@ -1012,7 +1014,7 @@ impl VideoPlanner {
         source="lance", align="random", short="pad", segments=None, table=None, weights=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), fit="squash", pad=None, window_reuse=0, window_pool_mb=256, window_block_mb=16,
-        rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None, gpu_pool_mb=0))]
+        rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None, gpu_pool_mb=0, unit_clamp=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -1068,6 +1070,7 @@ impl VideoPlanner {
         whole: bool,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
         gpu_pool_mb: usize,
+        unit_clamp: Option<Vec<(f64, f64)>>,
     ) -> PyResult<Self> {
         let mut cfg = video_cfg(
             uri,
@@ -1119,6 +1122,7 @@ impl VideoPlanner {
             offsets,
             spread,
             whole,
+            unit_clamp,
         )?;
         cfg.tuning = tuning_of(tuning.as_ref())?;
         cfg.gpu_pool_bytes = gpu_pool_mb << 20;
@@ -1206,7 +1210,7 @@ impl VideoLane {
         source="lance", align="random", short="pad", segments=None, table=None, weights=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), fit="squash", pad=None, window_reuse=0, window_pool_mb=256, window_block_mb=16,
-        rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None, gpu_pool_mb=0))]
+        rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None, gpu_pool_mb=0, unit_clamp=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1261,6 +1265,7 @@ impl VideoLane {
         whole: bool,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
         gpu_pool_mb: usize,
+        unit_clamp: Option<Vec<(f64, f64)>>,
     ) -> PyResult<Self> {
         let mut cfg = video_cfg(
             uri,
@@ -1312,6 +1317,7 @@ impl VideoLane {
             offsets,
             spread,
             whole,
+            unit_clamp,
         )?;
         cfg.tuning = tuning_of(tuning.as_ref())?;
         cfg.gpu_pool_bytes = gpu_pool_mb << 20;

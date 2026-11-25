@@ -268,6 +268,10 @@ class UnitTable:
     #: Optional crop box per unit (x0, y0, x1, y1 in source pixels), e.g. a face track's box over
     #: the unit's span; used by .video(crop="units").
     box: tuple | None = None
+    #: Optional span (lo, hi) per unit, seconds from the video's start: .video(offsets=) frames
+    #: outside it repeat its first / last frame and are padded (batch["frame"] -1), e.g. a
+    #: LeRobot episode inside a video holding several episodes.
+    clamp: tuple | None = None
 
     @classmethod
     def multiview(cls, ds, clips: int = 5, crops: int = 3, frames: int = 16, stride: int = 1, short: int = 224):
@@ -891,6 +895,15 @@ class Pipeline:
         return replace(self, _maps=self._maps + (Augment(ops, cols, self.plan.seed, self.plan.source, targets,
                                                          dtype),))
 
+    def offsets(self, values, deltas, groups=None, key: str = "unit", out: str = "offsets") -> Pipeline:
+        """Row-offset gathers (forebay.offsets): batch[out] = values at anchor + delta for each
+        delta, clamped to the anchor's group (contiguous rows: an episode), batch[out + "_is_pad"]
+        the clamped ones (LeRobot delta_timestamps for states / action chunks). `values` [N, ...]
+        aligned with batch[key] ("unit" for video units, "row" otherwise). Runs as a .map stage."""
+        from forebay.offsets import Offsets
+
+        return replace(self, _maps=self._maps + (Offsets(values, deltas, groups, key, out),))
+
     def mixup(self, mx) -> Pipeline:
         """timm Mixup / CutMix (forebay.mixup.Mixup) on batch[mx.column] after .augment: mixed
         images and batch[mx.out] soft targets [B, num_classes]; draws keyed by the plan seed and
@@ -1372,7 +1385,9 @@ class Pipeline:
                           or self._tuning.cpu_decoders is None else self._tuning.cpu_decoders),
             crops=(self._unit_boxes() if vd.crop == "units" else
                    None if vd.crop is None else [tuple(map(float, b)) for b in vd.crop]),
-            crops_per_unit=vd.crop == "units", crop_jitter=vd.crop_jitter, fit=vd.fit, pad=vd.pad)
+            crops_per_unit=vd.crop == "units", crop_jitter=vd.crop_jitter, fit=vd.fit, pad=vd.pad,
+            unit_clamp=(list(map(tuple, p.units.clamp)) if isinstance(p.units, UnitTable) and p.units.clamp is not None
+                        else None))
         spec = self._spec_kw()
         if "weights" in spec:
             spec["weights"] = [float(x) for x in spec["weights"]]

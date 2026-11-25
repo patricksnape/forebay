@@ -130,6 +130,12 @@ def index_files(dataset_uri: str, files, column: str = "image", label: str | Non
     if not paths:
         raise ValueError(f"no files from {files!r}")
     rows = {column: paths}
+    if all(p.lower().endswith(VIDEO_EXT) for p in paths) and "://" not in dataset_uri:
+        # Videos in place: forebay's media index per file goes into the dataset's own directory
+        # (DATASET/_forebay_media/; the media files are not touched), with the planner columns.
+        rows.update(_media_indexes(dataset_uri, paths))
+        if column != "media":
+            raise ValueError('index_files: video files go in column "media" (the video lane reads it)')
     if label == "parent":
         parents = [p.rstrip("/").rsplit("/", 2)[-2] for p in paths]
         names = sorted(set(parents))
@@ -138,7 +144,34 @@ def index_files(dataset_uri: str, files, column: str = "image", label: str | Non
         rows["class"] = parents
     elif label is not None:
         raise ValueError("label: 'parent' or None (use index_table with a CSV for other labels)")
-    return index_table(dataset_uri, rows, files={column: File()}, out=out, endpoint=endpoint)
+    fl = {column: File()}
+    if "media_index" in rows:
+        fl["media_index"] = File()
+    return index_table(dataset_uri, rows, files=fl, out=out, endpoint=endpoint)
+
+
+VIDEO_EXT = (".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v")
+
+
+def _media_indexes(dataset_uri: str, paths) -> dict:
+    """Columns media_index (sidecar index files under DATASET/_forebay_media), duration, fps,
+    frames, width, height, video_codec of local video files."""
+    import forebay._forebay as fb
+
+    d = os.path.join(dataset_uri, "_forebay_media")
+    os.makedirs(d, exist_ok=True)
+    cols = {"media_index": [], "duration": [], "fps": [], "frames": [], "width": [], "height": [], "video_codec": []}
+    for i, p in enumerate(paths):
+        index, s = fb.ingest(p)
+        f = os.path.join(d, f"{i:08d}.fbix")
+        with open(f, "wb") as fh:
+            fh.write(index)
+        cols["media_index"].append(f)
+        cols["duration"].append(float(s.get("duration_s", 0.0)))
+        for k in ("fps", "frames", "width", "height"):
+            cols[k].append(s.get(k, 0))
+        cols["video_codec"].append(s.get("video_codec", ""))
+    return cols
 
 
 def main(argv=None):

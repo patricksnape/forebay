@@ -142,6 +142,10 @@ pub struct VideoConfig {
     /// Crop boxes [x0, y0, x1, y1] (source pixels): output that region of each frame (expanded to
     /// the output's aspect ratio) instead of the whole frame. Per video, or per unit (unit tables).
     pub crops: Option<Crops>,
+    /// Per unit, a span [lo, hi) in seconds (from the video's start) that offset frames are
+    /// clamped to: frames outside it repeat its first / last frame and are padded (frame -1).
+    /// LeRobot's delta_timestamps over episodes concatenated in one video.
+    pub unit_clamp: Option<Arc<Vec<(f64, f64)>>>,
     /// Box jitter: (relative size, relative shift) ranges, drawn per item from the planner's keys
     /// (size x U(1 - s, 1 + s), centre + U(-t, t) x size).
     pub crop_jitter: (f32, f32),
@@ -277,6 +281,7 @@ impl VideoConfig {
             index_builders: 4,
             cpu_decoders: 0,
             crops: None,
+            unit_clamp: None,
             crop_jitter: (0.0, 0.0),
             fit: Fit::Squash,
             pad: None,
@@ -494,7 +499,13 @@ struct ClipTimes {
 
 /// `frames` frames `spacing` apart, starting where the planner's clip draw (`sel`: the unit's span
 /// and a uniform draw) resolves against this video's duration and keyframes (`align`).
-fn clip_times(v: &VideoTrack, frames: u32, spacing: Spacing, sel: &Selection) -> ClipTimes {
+fn clip_times(
+    v: &VideoTrack,
+    frames: u32,
+    spacing: Spacing,
+    sel: &Selection,
+    clamp: Option<(f64, f64)>,
+) -> ClipTimes {
     let (pts, period) = timeline(v);
     let sec = |t: i64| v.time_base.seconds(t);
     let first = sec(pts[0]);
@@ -595,6 +606,30 @@ fn clip_times(v: &VideoTrack, frames: u32, spacing: Spacing, sel: &Selection) ->
         }
         _ => rel,
     };
+    // Offsets clamped to the unit's span (an episode inside a longer video): outside, the span's
+    // first / last frame, padded.
+    let mut clamped = vec![false; rel.len()];
+    let rel: Vec<f64> = match (clamp, &spacing) {
+        (Some((lo, hi)), Spacing::Offsets(_)) => {
+            let eps = period * 1e-3;
+            rel.iter()
+                .enumerate()
+                .map(|(i, &r)| {
+                    let t = start + r;
+                    if t < lo - eps {
+                        clamped[i] = true;
+                        lo - start
+                    } else if t > hi - period + eps {
+                        clamped[i] = true;
+                        (hi - period).max(lo) - start
+                    } else {
+                        r
+                    }
+                })
+                .collect()
+        }
+        _ => rel,
+    };
     // Half a frame period in: the frame shown at each time is the last one with pts <= t.
     let times: Vec<f64> = rel.iter().map(|r| t0 + r + period * 0.5).collect();
     // Offsets past either end of the video are padded (shown_at clamps to the first / last frame);
@@ -602,7 +637,9 @@ fn clip_times(v: &VideoTrack, frames: u32, spacing: Spacing, sel: &Selection) ->
     let padded: Vec<bool> = rel
         .iter()
         .enumerate()
-        .map(|(i, r)| i >= all_valid || t0 + r < first - 1e-9 || t0 + r > last + period - 1e-9)
+        .map(|(i, r)| {
+            clamped[i] || i >= all_valid || t0 + r < first - 1e-9 || t0 + r > last + period - 1e-9
+        })
         .collect();
     if all_valid != usize::MAX && all_valid < frames as usize {
         short = true;
@@ -978,6 +1015,7 @@ impl Session {
         let c = match codec {
             VideoCodec::H264 => Codec::H264,
             VideoCodec::Hevc => Codec::Hevc,
+            VideoCodec::Av1 => Codec::Av1,
             _ => return None,
         };
         if !self.decoders.contains_key(&(codec, size)) {
@@ -1220,10 +1258,10 @@ fn verify(
     stream: &Arc<CudaStream>,
 ) -> std::result::Result<(), String> {
     stream.synchronize().map_err(|e| e.to_string())?;
-    let codec = if v.codec == VideoCodec::H264 {
-        Codec::H264
-    } else {
-        Codec::Hevc
+    let codec = match v.codec {
+        VideoCodec::H264 => Codec::H264,
+        VideoCodec::Av1 => Codec::Av1,
+        _ => Codec::Hevc,
     };
     let cfg = DecoderConfig {
         output: Output::Rgb {
@@ -1551,7 +1589,15 @@ fn cpu_run(w: &mut crate::video_cpu::CpuWorker, f: &mut Fetched, stats: &LaneSta
         };
         let n = {
             let _s = crate::trace::span(c"video.cpu.clip").arg("frames", frames as u64);
-            w.decode(v.codec, runs, &targets, (h, wd), f.crop, filler.is_some())?
+            w.decode(
+                v.codec,
+                &v.extradata,
+                runs,
+                &targets,
+                (h, wd),
+                f.crop,
+                filler.is_some(),
+            )?
         };
         if n != frames as usize {
             return Err(format!("CPU decode produced {n} of {frames} frames"));
@@ -1675,6 +1721,7 @@ fn plan_clip(
     shape_hw: (u32, u32),
     spacing: Spacing,
     crops: Option<&Crops>,
+    unit_clamp: Option<&Vec<(f64, f64)>>,
     crop_jitter: (f32, f32),
     fit: Fit,
     short_policy: Short,
@@ -1687,7 +1734,11 @@ fn plan_clip(
     if v.packets.pts.is_empty() {
         return None;
     }
-    if !matches!(v.codec, VideoCodec::H264 | VideoCodec::Hevc) {
+    // AV1: NVDEC on Ampere and newer; libdav1d on the CPU path (decode="cpu" elsewhere).
+    if !matches!(
+        v.codec,
+        VideoCodec::H264 | VideoCodec::Hevc | VideoCodec::Av1
+    ) {
         stats.unsupported.fetch_add(1, Relaxed);
         debug(format_args!(
             "row {row}: {:?} video is not decodable",
@@ -1695,7 +1746,8 @@ fn plan_clip(
         ));
         return None;
     }
-    let ct = clip_times(v, frames, spacing, &it.selection);
+    let clamp = unit_clamp.and_then(|c| c.get(it.unit as usize).copied());
+    let ct = clip_times(v, frames, spacing, &it.selection, clamp);
     // Frame numbers (display order) of the shown pts.
     let mut sorted = v.packets.pts.clone();
     sorted.sort_unstable();
@@ -1989,6 +2041,7 @@ impl VideoPlanner {
                         (sh.1, sh.2),
                         cfg.spacing.clone(),
                         cfg.crops.as_ref(),
+                        cfg.unit_clamp.as_deref(),
                         cfg.crop_jitter,
                         cfg.fit,
                         cfg.short,
@@ -2733,6 +2786,7 @@ impl VideoLane {
         );
         let shapes2 = shapes.clone();
         let crops = Arc::new(cfg.crops.clone());
+        let unit_clamp_io = cfg.unit_clamp.clone();
         let crop_jitter = cfg.crop_jitter;
         let fit = cfg.fit;
         let lookahead = cfg.lookahead.max(1);
@@ -2752,6 +2806,7 @@ impl VideoLane {
                         crops.clone(),
                     );
                     let spacing = spacing.clone();
+                    let unit_clamp = unit_clamp_io.clone();
                     async move {
                         let row = it.span.sample;
                         let frames = shapes[bucket as usize].0;
@@ -2765,6 +2820,7 @@ impl VideoLane {
                             shape_hw,
                             spacing,
                             Option::as_ref(&*crops),
+                            unit_clamp.as_deref(),
                             crop_jitter,
                             fit,
                             short_policy,
