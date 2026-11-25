@@ -60,6 +60,26 @@ def _resolve_fields(pipe):
     return out
 
 
+class _LaneSnapshot:
+    """A finished lane's counters, facts and IO summary (what stats() / explain() read)."""
+
+    def __init__(self, lane):
+        if isinstance(lane, _LaneSnapshot):
+            self._c, self._f, self._io = lane._c, lane._f, lane._io
+            return
+        get = lambda name, default: getattr(lane, name)() if hasattr(lane, name) else default  # noqa: E731
+        self._c, self._f, self._io = get("counters", {}), get("facts", {}), get("io_stats", "")
+
+    def counters(self):
+        return dict(self._c)
+
+    def facts(self):
+        return dict(self._f)
+
+    def io_stats(self):
+        return self._io
+
+
 def _field_tensors(fields, rows, dev):
     import numpy as np
     import torch
@@ -824,6 +844,18 @@ class Pipeline:
 
         nsys = bool(os.environ.get("NVTX_INJECTION64_PATH"))  # set by Nsight Systems itself
         rec = _forebay.trace_record
+        try:
+            yield from self._timed_loop(gen, st, nsys, rec, n_of)
+        finally:
+            # Iteration ended (exhausted, closed, or the loop broke out): keep what stats() and
+            # explain() read and let the lanes go. Holding the lanes kept their decoders, threads and
+            # device memory (~2 GB for a hybrid video lane) alive until the Pipeline was freed.
+            st["lanes"] = [_LaneSnapshot(lane) for lane in st["lanes"]]
+            gen.close()
+
+    def _timed_loop(self, gen, st, nsys, rec, n_of):
+        import time
+
         while True:
             t = time.perf_counter()
             if _TRACING[0] or nsys:

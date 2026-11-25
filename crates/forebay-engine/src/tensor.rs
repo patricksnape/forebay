@@ -1081,6 +1081,9 @@ fn copier(
 
 impl Drop for TensorLane {
     fn drop(&mut self) {
+        for p in &self.pools {
+            p.close();
+        }
         self.io.abort();
         let _ = self.stream.synchronize();
         let rt = std::mem::replace(

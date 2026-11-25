@@ -3076,6 +3076,7 @@ impl ImageLane {
 
 impl Drop for ImageLane {
     fn drop(&mut self) {
+        self.pool.close();
         self.io.abort();
         let _ = self.stream.synchronize();
         // The runtime's worker threads may be blocked in block_in_place; don't wait for them.

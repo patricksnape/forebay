@@ -972,6 +972,7 @@ impl AudioLane {
 
 impl Drop for AudioLane {
     fn drop(&mut self) {
+        self.pool.close();
         self.io.abort();
         let _ = self.stream.synchronize();
         let rt = std::mem::replace(

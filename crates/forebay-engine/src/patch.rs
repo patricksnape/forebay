@@ -1289,6 +1289,8 @@ impl PatchLane {
 impl Drop for PatchLane {
     fn drop(&mut self) {
         self.stop.store(true, Relaxed);
+        self.pools.0.close();
+        self.pools.1.close();
         self.io.abort();
         let _ = self.stream.synchronize();
         // The IO task may sit in a blocking wait (it gives up within ~20 ms of `stop`): do not

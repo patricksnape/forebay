@@ -847,8 +847,13 @@ impl JobQueue {
                 self.cv.notify_all();
                 return f;
             }
-            if g.0.is_empty() && g.1 {
-                return None;
+            if g.1 {
+                // Closed (the lane is going away, or IO ended): no deadlines left to protect; drain
+                // oldest-first. Waiting for a feasible item here never returned once the consumer
+                // stopped, keeping the lane's decoder threads (decoders, rings, VRAM) alive.
+                let f = g.0.pop_front();
+                self.cv.notify_all();
+                return f;
             }
             // Slack grows as the consumer advances; re-check on any change or after a moment.
             g = self.cv.wait_timeout(g, Duration::from_millis(2)).unwrap().0;
@@ -2999,6 +3004,10 @@ impl VideoLane {
 
 impl Drop for VideoLane {
     fn drop(&mut self) {
+        // Stop the decoders (they drain and exit) and any IO waiting for an output buffer, so the
+        // lane's threads, decoders and device memory go with it.
+        self.jobs.close();
+        self.pool.close();
         self.io.abort();
         let _ = self.stream.synchronize();
         let rt = std::mem::replace(

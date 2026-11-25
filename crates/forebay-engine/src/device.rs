@@ -72,6 +72,8 @@ struct PoolInner {
     cv: Condvar,
     /// Buffers handed out as DeviceTensors and not yet dropped (held by the consumer).
     out: std::sync::atomic::AtomicUsize,
+    /// Set when the lane is dropped: waiting gets fail, returned buffers are freed.
+    closed: std::sync::atomic::AtomicBool,
 }
 
 /// Fixed-size device buffers, at most `cap` alive (the consumer holding `cap` batches stalls the lane).
@@ -87,7 +89,20 @@ impl BufferPool {
             state: Mutex::new((Vec::new(), 0)),
             cv: Condvar::new(),
             out: std::sync::atomic::AtomicUsize::new(0),
+            closed: std::sync::atomic::AtomicBool::new(false),
         }))
+    }
+
+    /// The lane is gone: wake and fail any waiting `get` (a blocked IO task otherwise kept the
+    /// pool, and its device memory, alive after the lane was dropped), free the idle buffers now
+    /// and the consumer's when it drops them.
+    pub fn close(&self) {
+        self.0
+            .closed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut g = self.0.state.lock().unwrap();
+        g.0.clear();
+        self.0.cv.notify_all();
     }
 
     /// A buffer ready to be written on `stream` (which is made to wait for the consumer's last use).
@@ -113,6 +128,9 @@ impl BufferPool {
                 );
                 warned = true;
             }
+            if p.closed.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(Error::Other("lane closed".into()));
+            }
             if let Some(f) = g.0.pop() {
                 drop(g);
                 if let Some(ev) = &f.released {
@@ -131,6 +149,10 @@ impl BufferPool {
     }
 
     fn put(&self, buf: CudaSlice<u8>, released: Option<CudaEvent>) {
+        if self.0.closed.load(std::sync::atomic::Ordering::Relaxed) {
+            drop(buf); // freed once its last use completes (cudarc orders the free on the stream)
+            return;
+        }
         let mut g = self.0.state.lock().unwrap();
         g.0.push(Free { buf, released });
         self.0.cv.notify_one();
