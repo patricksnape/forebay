@@ -250,3 +250,25 @@ def test_flip_pairs_normal_affine_and_video_points():
     q = torch.einsum("bij,btnj->btni", torch.as_tensor(f[:, :2, :2], device="cuda", dtype=torch.float32), p) \
         + torch.as_tensor(f[:, :2, 2], device="cuda", dtype=torch.float32)[:, None, None]
     assert torch.allclose(b["pts"], q, atol=1e-3)
+
+
+def test_intrinsics_follow_the_image():
+    # 3D points projected with K land where the transformed image puts them, for K' after the
+    # geometric ops and after a lane-style crop + resize.
+    K = torch.tensor([[[300.0, 0, 40.0], [0, 300.0, 30.0], [0, 0, 1]]] * 3, device="cuda")
+    X = torch.tensor([[0.1, -0.05, 2.0], [-0.2, 0.1, 3.0], [0.0, 0.0, 1.5]], device="cuda")
+
+    def proj(Km):
+        u = torch.einsum("bij,nj->bni", Km, X)
+        return u[..., :2] / u[..., 2:]
+
+    pts_cv = proj(K)  # OpenCV pixel coordinates
+    ops = [fb.RandomScaleCrop((48, 64), scale=(0.0, 0.3)), fb.HFlip(0.5), fb.RandomAffine(degrees=20, scale=(0.9, 1.1))]
+    img = torch.zeros(3, 3, 60, 80, dtype=torch.uint8, device="cuda")
+    b = fb.geometric.apply({"image": img, "K": K, "pts": pts_cv + 0.5, "position": np.arange(3)}, ops,
+                           {"image": "image", "K": "intrinsics", "pts": "points"}, 1)
+    assert torch.allclose(proj(b["K"]) + 0.5, b["pts"], atol=1e-3)  # points in continuous coords
+    crop = torch.tensor([[10.0, 5.0, 40.0, 30.0]] * 3)
+    K2 = fb.geometric.crop_intrinsics(K.cpu(), crop, (60, 80))
+    expect = (pts_cv.cpu() + 0.5 - crop[:, None, :2]) * torch.tensor([80 / 40.0, 60 / 30.0]) - 0.5
+    assert torch.allclose(proj(K2.cuda().float()).cpu(), expect.float(), atol=1e-3)

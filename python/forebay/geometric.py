@@ -326,9 +326,35 @@ def apply(batch: dict, ops, targets: dict, seed: int, positions=None, size=None)
                 p[..., 0], p[..., 2] = X.min(-1).values, X.max(-1).values
                 p[..., 1], p[..., 3] = Y.min(-1).values, Y.max(-1).values
             out[c] = p
+        elif role == "intrinsics":
+            # Camera matrices [B, 3, 3] (OpenCV: pixel centres at integer coordinates) follow the
+            # image: K' = T(-1/2) F T(1/2) K, F the forward map in forebay's continuous coordinates.
+            f = torch.as_tensor(pr["fwd"], device=x.device, dtype=torch.float64)
+            t = torch.eye(3, dtype=torch.float64, device=x.device)
+            tp, tm = t.clone(), t.clone()
+            tp[0, 2] = tp[1, 2] = 0.5
+            tm[0, 2] = tm[1, 2] = -0.5
+            out[c] = (tm @ f @ tp @ x.to(torch.float64)).to(x.dtype)
         else:
             raise ValueError(f"geometric: role {role!r} of {c}")
     return out
+
+
+def crop_intrinsics(K, crop, size):
+    """Camera matrices after a lane's crop + resize: K [B, 3, 3] (OpenCV convention), crop [B, 4]
+    (x, y, w, h: the source box, batch["crop"]), size (h, w) of the output. Flips are not in a
+    lane's crop box (use .geometric / .augment flips, which map intrinsics themselves)."""
+    import torch
+
+    K = torch.as_tensor(K, dtype=torch.float64)
+    cr = torch.as_tensor(crop, dtype=torch.float64, device=K.device)
+    sx, sy = size[1] / cr[:, 2], size[0] / cr[:, 3]
+    A = torch.zeros(len(cr), 3, 3, dtype=torch.float64, device=K.device)
+    A[:, 0, 0], A[:, 1, 1], A[:, 2, 2] = sx, sy, 1.0
+    # x_cv' = (x_cv + 1/2 - x0) sx - 1/2
+    A[:, 0, 2] = (0.5 - cr[:, 0]) * sx - 0.5
+    A[:, 1, 2] = (0.5 - cr[:, 1]) * sy - 0.5
+    return A @ K
 
 
 class Geometric:

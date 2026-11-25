@@ -710,7 +710,7 @@ class Augment:
         if self.targets is None and self.source is None:
             return {}
         t = Geometric(self._geo, self.targets, self.seed, self.source)._targets(batch)
-        keep = ("image", "mask", "depth", "vector_field", "points", "boxes")
+        keep = ("image", "mask", "depth", "vector_field", "points", "boxes", "intrinsics")
         return {c: r for c, r in t.items() if c not in self.columns and r in keep and c in batch}
 
     def __call__(self, batch):
