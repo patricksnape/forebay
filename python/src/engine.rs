@@ -466,9 +466,10 @@ impl ImageLane {
             ("center", None) => forebay_engine::CropMode::Center(
                 forebay_engine::CenterResize::Short(size.0.max(size.1) * 8 / 7),
             ),
+            ("cover", _) => CM::Center(CR::Cover),
             _ => {
                 return Err(PyValueError::new_err(
-                    "crop: 'random_resized', 'center' (crop_resize = short side or (h, w)) or 'none'",
+                    "crop: 'random_resized', 'center' (crop_resize = short side or (h, w)), 'cover' or 'none'",
                 ));
             }
         };

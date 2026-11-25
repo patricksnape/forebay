@@ -481,7 +481,9 @@ class Pipeline:
               format: str = "auto", decompress: str = "auto", crop_resize=None,
               letterbox: bool = False, buckets=None, bucket_of=None, column: str = "image",
               jpeg: str = "cpu") -> Pipeline:
-        """crop: "random_resized" (training: RandomResizedCrop(scale, ratio) + flip), "center"
+        """crop: "cover" (scaled to cover the output, centre crop, flip with `flip`: kohya
+        sd-scripts' aspect-bucket resize + trim, per bucket), "random_resized" (training:
+        RandomResizedCrop(scale, ratio) + flip), "center"
         (evaluation: resize, then a centre crop of `size`; crop_resize = the short side, aspect kept,
         as torchvision Resize(n) + CenterCrop, default size * 8 / 7; or (h, w) to squash first, as
         or "none" (the whole image squashed to `size`). letterbox=True fits inside instead of
@@ -537,8 +539,8 @@ class Pipeline:
             raise ValueError("jpeg: 'cpu' or 'gpu'")
         if jpeg == "gpu" and resize != "gpu":
             raise ValueError('jpeg="gpu" needs resize="gpu"')
-        if crop not in ("random_resized", "center", "none"):
-            raise ValueError("crop: 'random_resized' (training), 'center' or 'none' (evaluation)")
+        if crop not in ("random_resized", "center", "cover", "none"):
+            raise ValueError("crop: 'random_resized' (training), 'center', 'cover' or 'none'")
         if crop_resize is not None:
             crop_resize = (int(crop_resize),) if isinstance(crop_resize, int) else tuple(int(x) for x in crop_resize)
         hw = (size, size) if isinstance(size, int) else tuple(size)

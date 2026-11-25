@@ -134,6 +134,10 @@ pub enum CenterResize {
     /// Fit inside (height, width), aspect kept, black bars, then the centre crop (SPDL's ImageNet
     /// example: 256 x 256 letterbox, 224 crop).
     Letterbox(u32, u32),
+    /// Scaled to cover the output (the larger of the two axis ratios), then the centre crop of the
+    /// output size: per bucket with aspect buckets (kohya sd-scripts' resize + trim). Flips with
+    /// the lane's `flip` (kohya flip_aug: p 0.5).
+    Cover,
 }
 
 /// The source rectangle and descriptor flags of an item's output: the crop mode's box, or the
@@ -186,6 +190,20 @@ fn item_crop(aug: &Aug, w: u32, h: u32, rng: &mut Rng) -> (forebay_image::Rect, 
             (centred(ow * wf / rw as f64, oh * hf / rh as f64), 0)
         }
         CropMode::Center(CenterResize::Letterbox(rh, rw)) => (letterbox(rh as f64, rw as f64), 2),
+        CropMode::Center(CenterResize::Cover) => {
+            // kohya's grid: the resized size rounded to whole pixels (int(x + 0.5)), a whole-pixel
+            // centre trim ((resized - out) // 2), mapped back to source pixels.
+            let s = if wf / hf > ow / oh { oh / hf } else { ow / wf };
+            let (rw, rh) = ((wf * s + 0.5).floor().max(ow), (hf * s + 0.5).floor().max(oh));
+            let (kx, ky) = (wf / rw, hf / rh);
+            let r = forebay_image::Rect {
+                x: ((rw - ow) / 2.0).floor() * kx,
+                y: ((rh - oh) / 2.0).floor() * ky,
+                w: ow * kx,
+                h: oh * ky,
+            };
+            (r, (aug.flip && rng.f() < 0.5) as i32)
+        }
     }
 }
 
