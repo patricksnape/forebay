@@ -40,49 +40,56 @@ class RandAugment:
     translate_pct: float = 0.45
 
 
-def draws(ra: RandAugment, seed: int, positions):
-    """Per sample and layer: op index into ra.ops (-1: skipped) and its argument (timm level_fn
-    of the drawn magnitude, signs included). Returns (ops [n, L] int, args [n, L] float)."""
+def decisions(ra: RandAugment, seed: int, positions):
+    """Per sample and layer: the chosen op index (chosen even when not applied), applied (bool),
+    the magnitude after the N(m, mstd) draw and clipping, and the sign (-1 / +1) for signed ops."""
     pos = np.asarray(positions, np.int64)
     u = lambda k: uniform(seed, pos, _OP, k)  # noqa: E731
-    L = ra.n
-    ops = np.zeros((len(pos), L), np.int64)
-    args = np.zeros((len(pos), L))
+    L, n = ra.n, len(pos)
+    chosen = np.zeros((n, L), np.int64)
+    applied = np.zeros((n, L), bool)
+    mags = np.zeros((n, L))
+    sign = np.ones((n, L))
     for j in range(L):
         k = 8 * j
-        idx = np.minimum((u(k) * len(ra.ops)).astype(np.int64), len(ra.ops) - 1)
-        apply = u(k + 1) <= ra.p
-        mag = np.full(len(pos), float(ra.m))
+        chosen[:, j] = np.minimum((u(k) * len(ra.ops)).astype(np.int64), len(ra.ops) - 1)
+        applied[:, j] = u(k + 1) <= ra.p
+        mag = np.full(n, float(ra.m))
         if ra.mstd == float("inf"):
             mag = u(k + 2) * ra.m
         elif ra.mstd > 0:  # Box-Muller
             z = np.sqrt(-2 * np.log(np.maximum(u(k + 2), 1e-300))) * np.cos(2 * np.pi * u(k + 3))
             mag = ra.m + ra.mstd * z
-        mag = np.clip(mag, 0.0, ra.mmax)
-        neg = u(k + 4) > 0.5
-        lev = mag / 10.0
-        a = np.zeros(len(pos))
-        for i, oi in enumerate(idx):
-            name = ra.ops[oi]
-            s = -1.0 if neg[i] else 1.0
-            lv = lev[i]
-            if name == "Rotate":
-                a[i] = s * lv * 30.0
-            elif name == "PosterizeIncreasing":
-                a[i] = 4 - int(lv * 4)
-            elif name == "SolarizeIncreasing":
-                a[i] = 256 - min(256, int(lv * 256))
-            elif name == "SolarizeAdd":
-                a[i] = min(128, int(lv * 110))
-            elif name.endswith("Increasing") and name[:-10] in ("Color", "Contrast", "Brightness", "Sharpness"):
-                a[i] = max(0.1, 1.0 + s * lv * 0.9)
-            elif name in ("ShearX", "ShearY"):
-                a[i] = s * lv * 0.3
-            elif name in ("TranslateXRel", "TranslateYRel"):
-                a[i] = s * lv * ra.translate_pct
-        ops[:, j] = np.where(apply, idx, -1)
-        args[:, j] = a
-    return ops, args
+        mags[:, j] = np.clip(mag, 0.0, ra.mmax)
+        sign[:, j] = np.where(u(k + 4) > 0.5, -1.0, 1.0)
+    return chosen, applied, mags, sign
+
+
+def draws(ra: RandAugment, seed: int, positions):
+    """Per sample and layer: op index into ra.ops (-1: skipped) and its argument (timm level_fn
+    of the drawn magnitude, signs included). Returns (ops [n, L] int, args [n, L] float)."""
+    chosen, applied, mags, sign = decisions(ra, seed, positions)
+    args = np.zeros(chosen.shape)
+    for (i, j), oi in np.ndenumerate(chosen):
+        name, s, lv = ra.ops[oi], sign[i, j], mags[i, j] / 10.0
+        if name == "Rotate":
+            a = s * lv * 30.0
+        elif name == "PosterizeIncreasing":
+            a = 4 - int(lv * 4)
+        elif name == "SolarizeIncreasing":
+            a = 256 - min(256, int(lv * 256))
+        elif name == "SolarizeAdd":
+            a = min(128, int(lv * 110))
+        elif name.endswith("Increasing") and name[:-10] in ("Color", "Contrast", "Brightness", "Sharpness"):
+            a = max(0.1, 1.0 + s * lv * 0.9)
+        elif name in ("ShearX", "ShearY"):
+            a = s * lv * 0.3
+        elif name in ("TranslateXRel", "TranslateYRel"):
+            a = s * lv * ra.translate_pct
+        else:
+            a = 0.0
+        args[i, j] = a
+    return np.where(applied, chosen, -1), args
 
 
 # ---------------------------------------------------------------------------------------------

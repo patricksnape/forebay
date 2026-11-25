@@ -1,0 +1,71 @@
+"""timm's ImageNet training input (timm.data.create_transform(224, is_training=True,
+auto_augment='rand-m9-mstd0.5-inc1', re_prob=0.25, re_mode='pixel') + timm.data.Mixup(0.8, 1.0,
+label_smoothing=0.1)), with timm's own classes, instrumented to record its random decisions:
+which RandAugment ops ran with which magnitudes, which images were erased and how much, and the
+Mixup lambdas. https://github.com/huggingface/pytorch-image-models/tree/main/timm/data"""
+import random
+
+import numpy as np
+import timm.data.auto_augment as AA
+from timm.data import Mixup, create_transform
+from timm.data.random_erasing import RandomErasing
+
+
+def transform():
+    return create_transform(224, is_training=True, auto_augment="rand-m9-mstd0.5-inc1", re_prob=0.25,
+                            re_mode="pixel", interpolation="bicubic")
+
+
+def record_randaugment(images, seed=0):
+    """Run timm's RandAugment (from the transform) on PIL images; returns [(op, applied, magnitude)]
+    per call, in order."""
+    tf = transform()
+    ra = next(t for t in tf.transforms if isinstance(t, AA.RandAugment))
+    log = []
+    orig = AA.AugmentOp.__call__
+
+    def rec(self, img):
+        r = random.random()
+        if self.prob < 1.0 and r > self.prob:
+            log.append((self.name, False, None))
+            return img
+        mag = self.magnitude
+        if self.magnitude_std > 0:
+            mag = random.gauss(mag, self.magnitude_std)
+        mag = max(0.0, min(mag, self.magnitude_max or 10.0))
+        log.append((self.name, True, mag))
+        args = self.level_fn(mag, self.hparams) if self.level_fn is not None else tuple()
+        if self.name == "PosterizeIncreasing" and args[0] == 0:
+            return img  # (Pillow >= 10 rejects 0 bits; the decision is what is recorded)
+        return self.aug_fn(img, *args, **self.kwargs)
+
+    random.seed(seed)
+    np.random.seed(seed)
+    AA.AugmentOp.__call__ = rec
+    try:
+        for im in images:
+            ra(im)
+    finally:
+        AA.AugmentOp.__call__ = orig
+    return log
+
+
+def record_erasing(n, h=224, w=224, seed=0):
+    """timm RandomErasing(0.25, mode pixel) on n zero images: per image the erased area share."""
+    import torch
+
+    random.seed(seed)
+    re = RandomErasing(0.25, mode="pixel", device="cpu")
+    out = []
+    for _ in range(n):
+        x = torch.zeros(3, h, w)
+        re(x)
+        out.append(float((x != 0).any(0).float().mean()))
+    return np.asarray(out)
+
+
+def record_mixup(steps, seed=0):
+    """timm Mixup(0.8, 1.0) batch-mode draws: (lam, use_cutmix) per step."""
+    np.random.seed(seed)
+    m = Mixup(mixup_alpha=0.8, cutmix_alpha=1.0, label_smoothing=0.1, num_classes=1000)
+    return [m._params_per_batch() for _ in range(steps)]
