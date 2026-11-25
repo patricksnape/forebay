@@ -127,9 +127,25 @@ class _Ranged(io.RawIOBase):
         return len(data)
 
 
+def deflated_name(zip_object: str, offset: int, length: int) -> str:
+    """Virtual object name of a deflate-compressed zip member (its compressed bytes at
+    [offset, offset + length) of the zip): readers inflate it (forebay_io::InflateTransport)."""
+    return f"{zip_object}#deflate@{offset}+{length}"
+
+
 def open_ranged(uri: str, endpoint: str | None = None, block: int = 1 << 20):
     """A seekable binary file over `uri` (local, s3, http) reading with ranged requests of at
-    least `block` bytes."""
+    least `block` bytes. A deflated zip member's virtual name (deflated_name) opens its inflated
+    bytes."""
+    if "#deflate@" in uri:
+        import zlib
+
+        base, rest = uri.rsplit("#deflate@", 1)
+        off, n = (int(x) for x in rest.split("+"))
+        with open_ranged(base, endpoint) as f:
+            f.seek(off)
+            data = f.read(n)
+        return io.BytesIO(zlib.decompress(data, -15))
     scheme, store, key = split(uri)
     if scheme == "file":
         return open(key, "rb")

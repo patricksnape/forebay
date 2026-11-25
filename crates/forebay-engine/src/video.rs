@@ -2188,8 +2188,12 @@ fn open_video(
     let s3 = remote.as_ref().map(|r| (r.key.clone(), r.prefix.clone()));
     let store = remote.map(|r| r.store);
     let transport: Arc<dyn Transport> = match &store {
-        Some(st) => Arc::new(ObjectStoreTransport::new(st.clone())),
-        None => Arc::new(FileTransport::new("/")),
+        Some(st) => Arc::new(forebay_io::InflateTransport::new(Arc::new(
+            ObjectStoreTransport::new(st.clone()),
+        ))),
+        None => Arc::new(forebay_io::InflateTransport::new(Arc::new(
+            FileTransport::new("/"),
+        ))),
     };
     let (objects, rows, classes) = match (cfg.source, &s3, &store) {
         (SourceKind::Manifest, Some((bucket, prefix)), Some(st)) => {

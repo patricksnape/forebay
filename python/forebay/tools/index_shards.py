@@ -14,7 +14,10 @@ uploaded or served as is; the object paths are rebased onto the dataset URI):
   a blob column per extension (e.g. `npy`, `seg.png`), readable by .python(columns=...) / tensors;
 - `.cls` -> integer scalar column `label`; `.txt`, `.json` and other small text members
   (--text-ext) -> string scalar columns named by extension; `source` = the sample key.
-Zip archives must store members uncompressed (ZIP_STORED): deflated members cannot be ranged reads.
+Zip members stored uncompressed are byte ranges (zero copy). Deflated members (zip's default) get a
+virtual object (`<zip>#deflate@<offset>+<length>`): lanes inflate them on read (forebay_io
+InflateTransport), so they cost one inflate per read instead of none; `zip -0` avoids it. Other
+compression methods (bzip2, lzma) are refused.
 """
 from __future__ import annotations
 
@@ -48,21 +51,24 @@ def _tar_members(f):
 
 
 def _zip_members(f, name: str):
-    """(member name, data offset, size) of a zip's STORED members (raises on compressed ones); the
-    central directory comes from the end of the file, each member's data offset from its local
-    header (whose extra field may differ from the central one)."""
+    """(member name, data offset, size, compressed size or None) of a zip's members: stored ones
+    (None) are plain byte ranges, deflated ones the compressed range (inflated on read); other
+    methods raise. The central directory comes from the end of the file, each member's data offset
+    from its local header (whose extra field may differ from the central one)."""
     z = zipfile.ZipFile(f)
-    bad = [i.filename for i in z.infolist() if not i.is_dir() and i.compress_type != zipfile.ZIP_STORED]
+    bad = [i.filename for i in z.infolist()
+           if not i.is_dir() and i.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)]
     if bad:
-        raise ValueError(f"{name}: {len(bad)} compressed members (e.g. {bad[0]!r}); forebay reads byte "
-                         f"ranges, so zip shards must store members uncompressed (zip -0)")
+        raise ValueError(f"{name}: {len(bad)} members compressed with another method than deflate "
+                         f"(e.g. {bad[0]!r}); store them (zip -0) or deflate them")
     for i in sorted((i for i in z.infolist() if not i.is_dir()), key=lambda i: i.header_offset):
         f.seek(i.header_offset)
         h = f.read(30)
         if h[:4] != b"PK\x03\x04":
             raise ValueError(f"{name}: bad local header for {i.filename!r}")
         n, x = struct.unpack("<HH", h[26:30])
-        yield i.filename, i.header_offset + 30 + n + x, i.file_size
+        packed = i.compress_size if i.compress_type == zipfile.ZIP_DEFLATED else None
+        yield i.filename, i.header_offset + 30 + n + x, i.file_size, packed
 
 
 def _shards(root: str, pattern: str, shards, endpoint):
@@ -89,11 +95,13 @@ def index(root: str, pattern: str = "*.tar", image_ext=IMAGE_EXT, text_ext=TEXT_
     samples: dict = {}  # key -> {ext: (object, offset, size)}
     order: list = []
     texts: dict = {}  # key -> {ext: str}
+    objects = [M.object_name(u) for u in uris]
     for oi, u in enumerate(uris):
         with M.open_ranged(u, endpoint) as f:
-            members = list(_zip_members(f, u) if u.endswith(".zip") else _tar_members(f))
+            members = list(_zip_members(f, u) if u.endswith(".zip") else
+                           ((n, o, s, None) for n, o, s in _tar_members(f)))
             need_text = []
-            for name, off, size in members:
+            for name, off, size, packed in members:
                 key, ext = _split(name)
                 if not ext:
                     continue
@@ -101,12 +109,20 @@ def index(root: str, pattern: str = "*.tar", image_ext=IMAGE_EXT, text_ext=TEXT_
                     samples[key] = {}
                     order.append(key)
                 if ext in text_ext:
-                    need_text.append((key, ext, off, size))
-                else:
+                    need_text.append((key, ext, off, size, packed))
+                elif packed is None:
                     samples[key][ext] = (oi, off, size)
-            for key, ext, off, size in need_text:
+                else:  # deflated: a virtual object of its own, read from 0 (inflated)
+                    objects.append(M.deflated_name(objects[oi], off, packed))
+                    samples[key][ext] = (len(objects) - 1, 0, size)
+            for key, ext, off, size, packed in need_text:
                 f.seek(off)
-                texts.setdefault(key, {})[ext] = f.read(size).decode("utf-8", "replace").strip()
+                raw = f.read(size if packed is None else packed)
+                if packed is not None:
+                    import zlib
+
+                    raw = zlib.decompress(raw, -15)
+                texts.setdefault(key, {})[ext] = raw.decode("utf-8", "replace").strip()
     blob_ext = sorted({e for k in order for e in samples[k]})
     col = {e: ("image" if e in image_ext else e) for e in blob_ext}
     # Several image extensions (jpg and png): the one `image` column takes whichever a sample has.
@@ -126,7 +142,7 @@ def index(root: str, pattern: str = "*.tar", image_ext=IMAGE_EXT, text_ext=TEXT_
 
     kinds = {n: infer(next(e for e in blob_ext if col[e] == n)) for n in blobs}
     return M.write_manifest(root if "://" in root else os.path.abspath(root), blobs, scalars,
-                            [M.object_name(u) for u in uris], "forebay.tools.index_shards", out, endpoint, kinds)
+                            objects, "forebay.tools.index_shards", out, endpoint, kinds)
 
 
 def main(argv=None):

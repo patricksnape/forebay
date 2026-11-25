@@ -17,6 +17,7 @@ object-store = ["dep:object_store"]
 crt = ["dep:mountpoint-s3-client"]
 
 [dependencies]
+miniz_oxide = "0.8"
 forebay-core = { path = "../forebay-core" }
 futures = "0.3"
 libc = "0.2"

@@ -100,10 +100,17 @@ pub(crate) fn open_store(
                 Some(d) => d.clone(),
                 None => crate::video::fetch_manifest(rt, &r.store, &r.key, &r.prefix)?,
             };
-            (Arc::new(ObjectStoreTransport::new(r.store)), dir)
+            (
+                Arc::new(forebay_io::InflateTransport::new(Arc::new(
+                    ObjectStoreTransport::new(r.store),
+                ))) as Arc<dyn Transport>,
+                dir,
+            )
         }
         None => (
-            Arc::new(FileTransport::new("/")),
+            Arc::new(forebay_io::InflateTransport::new(Arc::new(
+                FileTransport::new("/"),
+            ))),
             manifest
                 .cloned()
                 .unwrap_or_else(|| PathBuf::from(uri).join("_forebay")),
