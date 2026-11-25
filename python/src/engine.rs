@@ -756,6 +756,8 @@ impl ImagePlanner {
         a.set_item("bytes", st.bytes)?;
         a.set_item("copy", st.copy)?;
         a.set_item("pool_hit", st.pool_hit)?;
+        a.set_item("window", st.window)?;
+        a.set_item("read_window", st.read_window)?;
         let b = pyo3::types::PyDict::new(py);
         b.set_item("step", tt.step)?;
         b.set_item("merge_group", tt.group)?;

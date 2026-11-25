@@ -82,7 +82,10 @@ def baked(pipe, out: str, tune: bool = True, **kw):
     if os.path.exists(os.path.join(out, "_forebay")):
         p = baked_pipeline(pipe, out)
     else:
-        p = bake_for(pipe, out, **kw).pipeline
+        rep = bake_for(pipe, out, **kw)
+        for note in rep.notes:
+            print(f"  bake: {note}")
+        p = rep.pipeline
     if tune:
         rep = fb.tune(p)
         print(f"  tuned: {rep.tuning}")

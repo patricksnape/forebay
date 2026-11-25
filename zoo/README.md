@@ -25,3 +25,4 @@ Every entry also measures three loaders delivering the same batch to the GPU (zo
 | entry | canonical | forebay as-is | baked + tuned |
 |---|---|---|---|
 | clip_wds (COCO wds, B 256, 12 cores, 8 GB GPU) | 871/s (open_clip wds, 8 workers) | 3,686/s (x4.2) | 5,026/s (x5.8) |
+| metric_learning (ImageNet-500 train, 64 x 4, B 256) | 1,523/s (PML + ImageFolder, 12 workers) | 11,405/s (x7.5) | 12,566/s (x8.3; JPEG chosen by measurement) |

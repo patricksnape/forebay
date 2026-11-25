@@ -723,7 +723,7 @@ def choose_frames(pipe, column: str, spec: Image, candidates=(2, 4, 8, 16), samp
 
     from forebay.tuning import measure
 
-    n = pipe.plan_view(steps=1).epoch_samples
+    n = pipe.attributes().rows  # dataset rows (epoch_samples counts uses)
     rows = sorted(set(np.linspace(0, n - 1, min(sample, n)).round().astype(int).tolist()))
     work = tempfile.mkdtemp(prefix="forebay-frames-", dir=tmpdir)
     table = []
@@ -743,16 +743,70 @@ def choose_frames(pipe, column: str, spec: Image, candidates=(2, 4, 8, 16), samp
     return max(ok, key=lambda t: t[1])[0], table
 
 
+def _page_cache_bytes() -> int | None:
+    try:
+        for line in open("/proc/meminfo"):
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    except OSError:
+        return None
+    return None
+
+
+def choose_codec(pipe, candidates=("jpeg", "fbzc"), sample: int = 4096, batches: int = 30,
+                 tmpdir: str | None = None, manifest_bin: str | None = None) -> tuple:
+    """Image codec for bake_for, measured on this machine: `sample` rows baked in each candidate
+    and `pipe` run on each (GPU FBZC decompression vs CPU / GPU JPEG decode: which is faster
+    depends on the GPU, the cores and the image sizes; on an 8 GB RTX 2060 SUPER with 12 cores,
+    ImageNet random crops ran 11.9k/s from JPEG and 6.3k/s from FBZC). Returns (codec,
+    [(codec, images/s, bytes per row)]); the fastest, the smaller one within 3%."""
+    import tempfile
+
+    from forebay.tuning import measure
+
+    n = pipe.attributes().rows  # dataset rows (epoch_samples counts uses)
+    rows = sorted(set(np.linspace(0, n - 1, min(sample, n)).round().astype(int).tolist()))
+    work = tempfile.mkdtemp(prefix="forebay-codec-", dir=tmpdir)
+    table = []
+    try:
+        for codec in candidates:
+            specs, _, _ = plan_bake(pipe, codec)
+            out = os.path.join(work, codec)
+            r = bake(pipe.plan.source, out, rows=rows, transcode=specs, columns=list(specs),
+                     manifest_bin=manifest_bin, tmpdir=tmpdir)
+            p = baked_pipeline(pipe, out, codec)
+            rate = max(measure(p, None, batches=batches, warmup=5, min_seconds=2.0)[0] for _ in range(2))
+            table.append((codec, rate, r.out_bytes / len(rows)))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    best = max(t[1] for t in table)
+    ok = [t for t in table if t[1] >= best / 1.03]
+    return min(ok, key=lambda t: t[2])[0], table
+
+
 def bake_for(pipe, out: str, codec: str | None = None, verify: int = 16, frames: str | int = "auto",
              store: str = "compact", **kw) -> BakeReport:
     """Bake `pipe`'s dataset for `pipe` (plan_bake's transcodes, rows in the pipeline's read order)
     into OUT; report.pipeline is `pipe` reading the bake (images decoded as FBZC on the GPU when
     baked so). frames: FBZC frame size (KiB) or "auto" (choose_frames: measured on this GPU).
     store: "compact" (FBZC / JPEG at the lane's sizes) or "output" (plan_bake).
+    codec: image codec; None: measured (choose_codec) when both are possible here.
     kw: fb.bake's (rows=, tmpdir=, manifest_bin=, endpoint=, workers=)."""
     import forebay as fb
+    from forebay import _nvcomp_path
 
+    pre = []
+    has_images = any(x is not None for x in (pipe._image, *pipe._more_images))
+    if codec is None and store == "compact" and has_images and _nvcomp_path() is not None:
+        codec, table = choose_codec(pipe, tmpdir=kw.get("tmpdir"), manifest_bin=kw.get("manifest_bin"))
+        n = pipe.attributes().rows  # dataset rows (epoch_samples counts uses)
+        cache = _page_cache_bytes()
+        pre.append("image codec measured: " + ", ".join(
+            f"{c} {r:.0f}/s {b / 1e3:.0f} KB/row (~{b * n / 1e9:.1f} GB"
+            + (f", {'fits' if b * n < 0.8 * cache else 'exceeds'} page cache {cache / 1e9:.0f} GB" if cache else "")
+            + ")" for c, r, b in table) + f" -> {codec}")
     specs, lane, notes = plan_bake(pipe, codec, store)
+    notes = pre + notes
     for c, sp in list(specs.items()):
         if isinstance(sp, Image) and sp.codec == "fbzc":
             if frames == "auto":

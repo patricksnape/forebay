@@ -230,7 +230,15 @@ def measure(pipe, tuning: Tuning | None, batches: int = 100, warmup: int = 10, m
         del it, p
         b = None
         gc.collect()
+        if torch.cuda.is_available():
+            # The trial's batches sit in torch's caching allocator; the next trial's lanes allocate
+            # through the driver and cannot reuse that cache (8 GB GPUs ran out of memory).
+            torch.cuda.empty_cache()
     return n / dt, nb / dt / 1e9
+
+
+def _out_of_memory(e: BaseException) -> bool:
+    return "OUT_OF_MEMORY" in str(e) or "out of memory" in str(e)
 
 
 def tune(pipe, grid: dict | None = None, start: Tuning | None = None, batches: int = 100, warmup: int = 10,
@@ -253,7 +261,14 @@ def tune(pipe, grid: dict | None = None, start: Tuning | None = None, batches: i
             if getattr(cur, knob) == v:
                 continue
             t = replace(cur, **{knob: v})
-            m, runs, gb = med(t)
+            try:
+                m, runs, gb = med(t)
+            except RuntimeError as e:  # a value this GPU cannot hold is not a candidate
+                if not _out_of_memory(e):
+                    raise
+                gc.collect()
+                rep.trials.append((knob, v, 0.0, [], False))
+                continue
             rep.gbps[str(t)] = gb
             kept = m > best * (1 + min_gain)
             rep.trials.append((knob, v, m, runs, kept))

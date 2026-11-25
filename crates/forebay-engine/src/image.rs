@@ -1585,6 +1585,10 @@ pub struct SampleTable {
     pub copy: Vec<u32>,
     /// GPU decoded pool (with `pool_sizes`): the use is cut from a pooled image (no decode).
     pub pool_hit: Vec<bool>,
+    /// Window plans: the window the sample's batch belongs to, and the window its read is in
+    /// (resident reads: the same or the one before; -1 otherwise).
+    pub window: Vec<i64>,
+    pub read_window: Vec<i64>,
 }
 
 /// Per step: its samples' reads and the GET requests they take (a merged read shared by several
@@ -1742,6 +1746,8 @@ impl ImagePlanner {
                         st.bytes.push(b);
                         st.copy.push(0);
                         st.pool_hit.push(false);
+                        st.window.push(-1);
+                        st.read_window.push(-1);
                     }
                 }
                 spans.push((step, in_range, k, reqs.len()..reqs.len() + step_reqs.len()));
@@ -1878,6 +1884,9 @@ impl ImagePlanner {
                     )
                 });
                 st.pool_hit.push(hit);
+                st.window.push(b.window as i64);
+                st.read_window
+                    .push(wp.window_of_read(b.epoch, x.read) as i64);
                 hits += hit as u32;
                 bytes += item_bytes;
             }

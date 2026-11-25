@@ -504,8 +504,14 @@ impl WindowPlan {
             stats.carried += order.len() as u64;
             order.extend(keyed.into_iter().map(|(_, x)| x));
             let last = w + 1 == stats.windows;
-            // Top-up donors: uses placed in the previous window (still resident: carried uses
-            // outlive their window by one) and, for stale remainders, this window's too.
+            let window_of = |r: u32| (window_starts.partition_point(|&a| a <= r) - 1) as u32;
+            // Top-up donors: uses placed in the previous window whose reads are still resident
+            // (that window's own reads; not the uses carried into it from the window before, which
+            // the IO has evicted by now) and, for stale remainders, this window's too.
+            for v in prev_placed.values_mut() {
+                v.retain(|x| window_of(x.read) + cfg.carry_windows >= w);
+            }
+            prev_placed.retain(|_, v| !v.is_empty());
             let (made, rest, filled) = self.compose(order, g, last, &prev_placed);
             stats.filled += filled;
             let mut donors: BTreeMap<u32, Vec<Use>> = prev_placed.clone();
@@ -530,7 +536,6 @@ impl WindowPlan {
             }
             // Uses whose window would leave residency before the next window: place them now, in
             // relaxed batches (with the freshest leftovers completing the last one).
-            let window_of = |r: u32| (window_starts.partition_point(|&a| a <= r) - 1) as u32;
             let (stale, mut fresh): (Vec<Use>, Vec<Use>) = rest
                 .into_iter()
                 .partition(|x| window_of(x.read) + cfg.carry_windows <= w);
@@ -1146,6 +1151,48 @@ mod tests {
         assert!(gaps.iter().all(|&g| g >= 1), "{gaps:?}");
     }
 
+    /// Every use of every batch reads a resident window: the batch's own or the one before.
+    fn assert_resident(p: &WindowPlan) {
+        for s in 0..p.epoch_steps(0) {
+            let b = p.batch(s);
+            for x in &b.uses {
+                let rw = p.window_of_read(0, x.read);
+                assert!(
+                    rw <= b.window && rw + 1 >= b.window,
+                    "step {s}: a read of window {rw} in a batch of window {}",
+                    b.window
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn perbatch_uses_stay_resident_with_clustered_groups_and_heavy_reuse() {
+        // The metric-learning bench's shape: 1000 classes stored contiguously (class folders),
+        // ~150 rows each, Balance x large epoch (~13 uses per row, reuse 8), P x K = 64 x 4.
+        let n = 150_000u64;
+        let groups: Arc<Vec<u32>> = Arc::new((0..n).map(|u| (u / 150) as u32).collect());
+        let w: Vec<f64> = (0..n).map(|u| 13.0 + (u % 7) as f64 / 7.0).collect();
+        let layout = Layout::runs(n, 90, &vec![180_000u64; n as usize]);
+        let p = WindowPlan::new(
+            WindowConfig {
+                seed: 0,
+                global_batch: 256,
+                reuse: 8,
+                pool_bytes: 256 << 20,
+                rule: Rule::PerBatch {
+                    groups,
+                    k: 4,
+                    policy: Policy::Carry,
+                },
+                carry_windows: 1,
+            },
+            layout,
+            Repeats::weighted(&w),
+        );
+        assert_resident(&p);
+    }
+
     #[test]
     fn perbatch_batches_hold_distinct_rows() {
         // 1000 groups x 50 units, interleaved; 4% oversampled (two uses of a unit sit together in
@@ -1179,6 +1226,16 @@ mod tests {
             let b = p.batch(s);
             let mut seen = std::collections::BTreeSet::new();
             dups += b.uses.iter().filter(|x| !seen.insert(x.unit)).count();
+            // Every use's read is resident: the batch's window or the one before (the IO keeps
+            // two; a top-up donor carried from older windows panicked the window IO).
+            for x in &b.uses {
+                let rw = p.window_of_read(0, x.read);
+                assert!(
+                    rw <= b.window && rw + 1 >= b.window,
+                    "step {s}: read of window {rw} in window {}",
+                    b.window
+                );
+            }
         }
         // (Was 1,897 repeated rows from 1,888 top-ups, 98% well-formed; what remains comes from
         // forced uses at window boundaries and the epoch's end.)

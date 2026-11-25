@@ -220,7 +220,7 @@ impl WindowReader {
             .collect();
         need.sort();
         need.dedup();
-        for k in need {
+        for &k in &need {
             if !self.wins.contains_key(&k) {
                 let h = match self.pending.remove(&k) {
                     Some(h) => h,
@@ -239,8 +239,11 @@ impl WindowReader {
             let h = self.fetch(next.0, next.1);
             self.pending.insert(next, h);
         }
+        // Release windows older than the previous one, never one this batch uses (a plan's use
+        // of an older window costs a re-read here, not a missing window below).
         let keep = (e, w.saturating_sub(1));
-        self.wins.retain(|k, _| *k >= keep);
+        self.wins
+            .retain(|k, _| *k >= keep || need.binary_search(k).is_ok());
         Some(
             b.uses
                 .iter()
