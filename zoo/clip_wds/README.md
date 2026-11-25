@@ -25,3 +25,13 @@ Gaps found:
   tokenizer=)` with deterministic per-use ops (forebay.text: Choice, TagShuffle, TagDropout,
   CaptionDropout, kohya semantics) and a batch tokenizer.
 - OPEN: bicubic + antialias resize (torchvision / OpenCLIP default); forebay resizes bilinear.
+
+## Text in a column instead of tar members
+- Files + a table (csv / parquet / jsonl of path, caption): `index_table(root, "meta.parquet",
+  files={"image": File()})`, then `.text("caption")`.
+- Lance with an image blob column and a caption column: `.text("caption")` reads the column from
+  the Lance table.
+- Parquet with embedded image bytes (Hugging Face datasets, LAION / DataComp-style tables): not
+  readable as byte ranges, so ingest once: `python -m forebay.tools.ingest_parquet OUT
+  'train-*.parquet' --blob image` (bytes verbatim into a Lance blob column, other columns kept;
+  test: tests/test_ingest_parquet.py). All three checked on COCO captions: captions match per row.
