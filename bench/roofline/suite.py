@@ -19,6 +19,8 @@ import statistics
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 
@@ -91,22 +93,30 @@ def main():
             past = [json.loads(x) for x in f if x.strip()]
     commit, dirty = git("rev-parse", "--short", "HEAD"), bool(git("status", "--porcelain", "--untracked-files=no", "--", ".", ":!bench/roofline/results"))
     failed = []
+    from resources import machine_quiet
+
+    quiet = machine_quiet()
+    if not quiet["quiet"]:
+        print(f"machine busy (GPU {quiet['gpu_util']:.0f}%, load {quiet['load']:.1f}): records marked noisy, "
+              "no regression verdicts", flush=True)
     for n in names:
         args, metric = WORKLOADS[n]
         args = [x.format(d=a.data) for x in args]
         runs = [run_once(args, sys.executable) for _ in range(1 if metric is None else a.repeats)]
         rec = {"date": datetime.date.today().isoformat(), "commit": commit, "dirty": dirty, "machine": mach,
-               "workload": n, "metric": metric, "note": a.note, "runs": runs}
+               "workload": n, "metric": metric, "note": a.note, "noisy": not quiet["quiet"], "background": quiet,
+               "runs": runs}
         if metric is None:
             rec["median"] = runs[0]
             print(f"{n}: " + ", ".join(f"{k} {v:.2f}" for k, v in runs[0].items()))
         else:
             med = statistics.median(r[metric] for r in runs)
             rec["median"] = med
-            prev = [p["median"] for p in past if p["workload"] == n and p.get("metric") == metric]
+            prev = [p["median"] for p in past if p["workload"] == n and p.get("metric") == metric
+                    and not p.get("noisy")]
             best = max(prev) if prev else None
             verdict = "first record" if best is None else f"{100 * (med / best - 1):+.1f}% vs best {best:.2f}"
-            bad = best is not None and med < best * (1 - TOL.get(n, a.tol))
+            bad = quiet["quiet"] and best is not None and med < best * (1 - TOL.get(n, a.tol))
             if bad:
                 failed.append(n)
             print(f"{n}: {metric} {med:.2f} (runs {', '.join(f'{r[metric]:.2f}' for r in runs)}); {verdict}"

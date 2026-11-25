@@ -123,3 +123,20 @@ class Sampler:
             u.update(gpu_util=mean("gpu"), dec_util=mean("dec"), mem_util=mean("mem"), pcie_rx_gbps=mean("rx"),
                      vram_peak_gb=peak("vram"), vram_other_gb=peak("vram_other"))
         return {k: round(v, 3) if isinstance(v, float) else v for k, v in u.items()}
+
+
+def machine_quiet(seconds: float = 3.0) -> dict:
+    """Background load before measuring: GPU utilisation (NVML, sampled), other processes on the GPU,
+    1-minute load average. Quiet: GPU <= 10%, load <= 2.5."""
+    import pynvml
+
+    pynvml.nvmlInit()
+    h = pynvml.nvmlDeviceGetHandleByIndex(0)
+    util = []
+    t = time.monotonic()
+    while time.monotonic() - t < seconds:
+        util.append(pynvml.nvmlDeviceGetUtilizationRates(h).gpu)
+        time.sleep(0.2)
+    others = [p.pid for p in pynvml.nvmlDeviceGetComputeRunningProcesses(h) if (p.usedGpuMemory or 0) > 256 << 20]
+    g, load = sum(util) / len(util), os.getloadavg()[0]
+    return {"quiet": g <= 10 and load <= 2.5, "gpu_util": g, "load": load, "others": len(others)}

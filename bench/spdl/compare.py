@@ -308,6 +308,12 @@ def main():
     commit = suite.git("rev-parse", "--short", "HEAD")
     dirty = bool(suite.git("status", "--porcelain", "--untracked-files=no", "--", ".", ":!bench/roofline/results"))
     failed = []
+    from resources import machine_quiet
+
+    quiet = machine_quiet()
+    if not quiet["quiet"]:
+        print(f"machine busy (GPU {quiet['gpu_util']:.0f}%, load {quiet['load']:.1f}, other GPU processes "
+              f"{quiet['others']}): records marked noisy, no regression verdicts", flush=True)
     for case, (loaders, unit, _, _) in CASES.items():
         if a.only and case not in a.only.split(","):
             continue
@@ -327,7 +333,9 @@ def main():
             name = f"spdl/{case}/{w}"
             prev = [p["median"] for p in past if p["workload"] == name and p.get("metric") == "rate"]
             note = ""
-            if w.startswith("forebay") and prev and rate < max(prev) * (1 - a.tol):
+            prev = [p["median"] for p in past if p["workload"] == name and p.get("metric") == "rate"
+                    and not p.get("noisy")]
+            if quiet["quiet"] and w.startswith("forebay") and prev and rate < max(prev) * (1 - a.tol):
                 failed.append(name)
                 note = f"  REGRESSION vs best {max(prev):.0f}"
             md = lambda k: statistics.median(r.get(k, 0) for r in runs)  # noqa: E731
@@ -340,7 +348,7 @@ def main():
             for r in recs:
                 rec = {"date": time.strftime("%Y-%m-%d"), "commit": commit, "dirty": dirty, "machine": mach,
                        "workload": name, "unit": unit if r["metric"] == "rate" else "s", "note": a.note,
-                       "runs": runs, **r}
+                       "noisy": not quiet["quiet"], "background": quiet, "runs": runs, **r}
                 past.append(rec)
                 if not a.no_save:
                     with open(path, "a") as f:
