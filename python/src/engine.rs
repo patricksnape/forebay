@@ -2523,8 +2523,11 @@ fn decode_blob<'py>(py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, pyo3::t
 /// Debug switches (forebay.debug): log each skipped / failed item; verify video frames against a
 /// separate decode. None leaves a switch as it is.
 #[pyfunction]
-#[pyo3(signature = (log=None, verify=None))]
-fn set_debug(log: Option<bool>, verify: Option<bool>) {
+#[pyo3(signature = (log=None, verify=None, no_skip=None))]
+fn set_debug(log: Option<bool>, verify: Option<bool>, no_skip: Option<bool>) {
+    if let Some(n) = no_skip {
+        forebay_engine::debug::set_no_skip(n);
+    }
     if let Some(l) = log {
         forebay_engine::debug::set_log(l);
     }

@@ -6,6 +6,16 @@ use std::sync::{Mutex, OnceLock};
 
 static LOG: AtomicBool = AtomicBool::new(false);
 static VERIFY: AtomicBool = AtomicBool::new(false);
+static NO_SKIP: AtomicBool = AtomicBool::new(false);
+
+/// Feed every packet (no non-reference skipping): to tell a skipping bug from a decode one.
+pub fn set_no_skip(on: bool) {
+    NO_SKIP.store(on, Relaxed);
+}
+
+pub fn no_skip() -> bool {
+    NO_SKIP.load(Relaxed)
+}
 
 /// Print each skipped / failed item's reason to stderr.
 pub fn set_log(on: bool) {

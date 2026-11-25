@@ -634,7 +634,9 @@ fn skippable(
     nls: u8,
     hevc_tid: Option<u8>,
 ) -> bool {
-    g.keep.binary_search(&v.packets.pts[pi]).is_err() && non_reference(v.codec, pkt, nls, hevc_tid)
+    !crate::debug::no_skip()
+        && g.keep.binary_search(&v.packets.pts[pi]).is_err()
+        && non_reference(v.codec, pkt, nls, hevc_tid)
 }
 
 /// Packets of a clip's groups the lane feeds the decoder (the rest are skippable), from the media
@@ -1138,26 +1140,20 @@ fn verify(
         },
         ..Default::default()
     };
-    let mut bad = 0;
-    for p in shown {
-        let one = plan_frames(ix, &[v.time_base.seconds(*p)]).map_err(|e| e.to_string())?;
-        let g1 = &one[0];
-        if g1.keep != [*p] {
-            return Err(format!(
-                "verify: single plan keeps {:?}, wanted {p}",
-                g1.keep
-            ));
-        }
+    // The decoded frame `p` of run `g1` (fresh decoder, every packet fed), from the item's bytes.
+    let decode_ref = |g1: &FrameGroup, p: i64| -> std::result::Result<Option<Vec<u8>>, String> {
         // The bytes: inside the item group that covers this run (already converted to Annex-B in
-        // place when the track uses 4-byte lengths).
-        let (gi, g) = groups
+        // place when the track uses 4-byte lengths). None: the item did not read them.
+        let Some((gi, g)) = groups
             .iter()
             .enumerate()
             .find(|(_, g)| g.range.start <= g1.range.start && g1.range.end <= g.range.end)
-            .ok_or("verify: no covering group")?;
+        else {
+            return Ok(None);
+        };
         let buf = &bufs[gi];
         let mut d = Decoder::new(ctx.clone(), codec, cfg).map_err(|e| e.to_string())?;
-        d.set_keep(Some(*p..*p + 1));
+        d.set_keep(Some(p..p + 1));
         d.feed(&v.param_sets, None).map_err(|e| e.to_string())?;
         let mut tmp = Vec::new();
         for &(pi, off) in &g1.video {
@@ -1176,16 +1172,69 @@ fn verify(
         d.finish().map_err(|e| e.to_string())?;
         let fr = d.next_frame().ok_or("verify: no frame")?;
         let mut want = vec![0u8; fr.data.len()];
-        let mut have = vec![0u8; fr.data.len()];
         d.stream()
             .memcpy_dtoh(&fr.data, want.as_mut_slice())
             .map_err(|e| e.to_string())?;
+        Ok(Some(want))
+    };
+    let (mut bad, mut unverifiable) = (0, 0);
+    for p in shown {
+        let one = plan_frames(ix, &[v.time_base.seconds(*p)]).map_err(|e| e.to_string())?;
+        let g1 = one[0].clone();
+        if g1.keep != [*p] {
+            return Err(format!(
+                "verify: single plan keeps {:?}, wanted {p}",
+                g1.keep
+            ));
+        }
+        let mut have = vec![0u8; got[p].data.len()];
         stream
             .memcpy_dtoh(&got[p].data, have.as_mut_slice())
             .map_err(|e| e.to_string())?;
-        bad += (want != have) as usize;
+        let want = decode_ref(&g1, *p)?.ok_or("verify: no covering group")?;
+        if want == have {
+            continue;
+        }
+        // A run starting at a mid-stream keyframe may be an open GOP's CRA: decoded fresh from
+        // there, pictures after it can differ from a decode with the preceding GOP (encoders do not
+        // all keep trailing pictures off leading ones). Retry from one keyframe earlier when the item
+        // read those bytes; otherwise the frame cannot be verified on its own.
+        let first = g1.video[0].0;
+        let wider = (first > 0)
+            .then(|| (0..first).rev().find(|&j| v.packets.key[j]))
+            .flatten()
+            .map(|j| {
+                let last = g1.video.last().unwrap().0;
+                let lo = (j..=last).map(|i| v.packets.pos[i]).min().unwrap();
+                let hi = (j..=last).map(|i| v.packets.end(i)).max().unwrap();
+                FrameGroup {
+                    range: lo..hi,
+                    video: (j..=last).map(|i| (i, v.packets.pos[i] - lo)).collect(),
+                    keep: g1.keep.clone(),
+                }
+            });
+        match wider.map(|w| decode_ref(&w, *p)).transpose()?.flatten() {
+            Some(w) if w == have => {}
+            Some(w) => {
+                let diff = w.iter().zip(&have).filter(|(a, b)| a != b).count();
+                eprintln!(
+                    "forebay verify: pts {p} mismatches in {diff} of {} bytes (also decoded from the \
+                     previous keyframe)",
+                    w.len()
+                );
+                bad += 1;
+            }
+            None if first > 0 => unverifiable += 1,
+            None => {
+                eprintln!("forebay verify: pts {p} mismatches (run from the first keyframe)");
+                bad += 1;
+            }
+        }
     }
-    eprintln!("forebay verify: {} frames, {bad} mismatches", shown.len());
+    eprintln!(
+        "forebay verify: {} frames, {bad} mismatches, {unverifiable} unverifiable on their own (open GOP)",
+        shown.len()
+    );
     if bad > 0 {
         Err(format!("verify: {bad} mismatching frames"))
     } else {

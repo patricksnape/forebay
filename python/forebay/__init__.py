@@ -1492,10 +1492,11 @@ class Pipeline:
 _TRACING = [False]
 
 
-def debug(log: bool | None = None, verify: bool | None = None) -> None:
+def debug(log: bool | None = None, verify: bool | None = None, no_skip: bool | None = None) -> None:
     """Debug switches (process-wide): log=True prints why each item was skipped or failed;
-    verify=True checks every video clip's frames against a separate decode (slow; tests)."""
-    _forebay.set_debug(log, verify)
+    verify=True checks every video clip's frames against a separate decode (slow; tests);
+    no_skip=True feeds every packet (no non-reference picture skipping)."""
+    _forebay.set_debug(log, verify, no_skip)
 
 
 @contextlib.contextmanager
