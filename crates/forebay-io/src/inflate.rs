@@ -106,6 +106,19 @@ impl Transport for InflateTransport {
         })
     }
 
+    fn get_cancellable(
+        &self,
+        object: Arc<str>,
+        offset: u64,
+        dst: BufMut,
+        cancel: crate::transport::Cancel,
+    ) -> BoxFuture<'static, GetResult> {
+        if parse(&object).is_none() {
+            return self.inner.get_cancellable(object, offset, dst, cancel);
+        }
+        self.get(object, offset, dst)
+    }
+
     fn name(&self) -> &str {
         self.inner.name()
     }

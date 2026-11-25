@@ -3,8 +3,8 @@
 //! concurrency cap that answers 503 SlowDown, and optional stragglers. Object contents are a
 //! deterministic function of (object name, byte position), so any range can be verified.
 use crate::transport::{
-    ChunkSink, Error, ErrorKind, Failed, Filled, GetResult, StreamDone, StreamFailed, StreamResult,
-    Transport,
+    Cancel, ChunkSink, Error, ErrorKind, Failed, Filled, GetResult, StreamDone, StreamFailed,
+    StreamResult, Transport, cancelled_error,
 };
 use forebay_core::BufMut;
 use futures::future::BoxFuture;
@@ -65,6 +65,8 @@ pub struct SimCounters {
     pub stragglers: AtomicU64,
     pub bytes: AtomicU64,
     pub peak_active: AtomicUsize,
+    /// Requests that stopped early because the caller cancelled them.
+    pub cancelled: AtomicU64,
 }
 
 pub struct SimStore {
@@ -135,7 +137,16 @@ impl SimStore {
 }
 
 impl Transport for SimStore {
-    fn get(&self, object: Arc<str>, offset: u64, mut dst: BufMut) -> BoxFuture<'static, GetResult> {
+    fn get(&self, object: Arc<str>, offset: u64, dst: BufMut) -> BoxFuture<'static, GetResult> {
+        self.get_cancellable(object, offset, dst, Cancel::new())
+    }
+    fn get_cancellable(
+        &self,
+        object: Arc<str>,
+        offset: u64,
+        mut dst: BufMut,
+        cancel: Cancel,
+    ) -> BoxFuture<'static, GetResult> {
         let cfg = self.cfg.clone();
         let c = self.counters.clone();
         c.requests.fetch_add(1, Ordering::Relaxed);
@@ -167,11 +178,23 @@ impl Transport for SimStore {
                 c.stragglers.fetch_add(1, Ordering::Relaxed);
                 ttfb += cfg.straggler_delay;
             }
-            tokio::time::sleep(ttfb).await;
+            tokio::select! {
+                _ = tokio::time::sleep(ttfb) => {}
+                _ = cancel.cancelled() => {
+                    c.cancelled.fetch_add(1, Ordering::Relaxed);
+                    return Err(Failed::new(cancelled_error(), Some(dst)));
+                }
+            }
             let ttfb = t0.elapsed();
             let share = cfg.server_bw / active.load(Ordering::Relaxed).max(1) as f64;
             let bw = cfg.conn_bw.min(share);
-            tokio::time::sleep(Duration::from_secs_f64(dst.len() as f64 / bw)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs_f64(dst.len() as f64 / bw)) => {}
+                _ = cancel.cancelled() => {
+                    c.cancelled.fetch_add(1, Ordering::Relaxed);
+                    return Err(Failed::new(cancelled_error(), Some(dst)));
+                }
+            }
             fill_expected(&object, offset, &mut dst);
             c.bytes.fetch_add(dst.len() as u64, Ordering::Relaxed);
             Ok(Filled { buf: dst, ttfb })

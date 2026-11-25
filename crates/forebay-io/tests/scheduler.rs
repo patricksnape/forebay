@@ -659,3 +659,92 @@ async fn read_many_mut_merges_disjoint_and_splits_writable() {
     }
     assert_eq!(s.stats().requests, 6, "disjoint ranges: one merged request");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hedging_covers_parts_of_multipart_reads() {
+    // 8-part reads; a straggling part gets a hedge into scratch; when it wins, the primary is
+    // cancelled, returns its piece, and the hedge's bytes are copied in: every byte still correct.
+    let sim = SimConfig {
+        rtt: Duration::from_millis(3),
+        straggler_p: 0.03,
+        straggler_delay: Duration::from_millis(400),
+        ..fast_sim()
+    };
+    let cfg = Config {
+        part_size: 64 << 10,
+        hedge: Some(HedgeConfig {
+            max_fraction: 0.1,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let (s, store) = sched(sim, cfg, 128);
+    // Warm up: no hedge before there is a latency history for the part size.
+    run_many(&s, random_reads(40, 512 << 10, 4, 43), 8).await;
+    s.reset_histograms();
+    let (h0, w0) = (s.stats().hedges, s.stats().hedge_wins);
+    let slow = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let reads = random_reads(250, 512 << 10, 4, 41);
+    let t = Instant::now();
+    futures::stream::iter(reads)
+        .map(|r| {
+            let (s, slow) = (s.clone(), slow.clone());
+            async move {
+                let r = r.deadline(Instant::now() + Duration::from_millis(40));
+                let t = Instant::now();
+                let b = s.read(r.clone()).await.unwrap();
+                if t.elapsed() > Duration::from_millis(300) {
+                    slow.fetch_add(1, Ordering::Relaxed);
+                }
+                assert_eq!(&b[..], &expected(&r.object, r.range.start, r.len())[..]);
+            }
+        })
+        .buffer_unordered(8)
+        .collect::<Vec<_>>()
+        .await;
+    let st = s.stats();
+    let (slow, wins) = (slow.load(Ordering::Relaxed), st.hedge_wins - w0);
+    let cancelled = store.counters.cancelled.load(Ordering::Relaxed);
+    assert!(
+        store.counters.stragglers.load(Ordering::Relaxed) > 20,
+        "{st}"
+    );
+    assert!(st.hedges - h0 > 30 && wins > 30, "{st}");
+    assert!(cancelled >= wins, "primaries cancelled: {cancelled}, {st}");
+    // Unhedged, ~22% of 8-part reads would straggle (1 - 0.97^8); hedged, only reads whose hedge
+    // straggled too (~3% of hedges).
+    assert!(
+        slow <= 10,
+        "{slow} of 250 reads > 300 ms; {st}; {:?}",
+        t.elapsed()
+    );
+    assert_eq!(s.arena().stats().used, 0, "scratch and pieces freed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn latency_excludes_consumer_stalls() {
+    // The caller polls a read once (the transfer starts in its own task), then is busy for 200 ms:
+    // the recorded latency is the transfer's, not the caller's.
+    let (s, _) = sched(fast_sim(), Config::default(), 64);
+    for i in 0..5u64 {
+        let r = Read::new("obj/0", i << 20..(i << 20) + (64 << 10));
+        let mut f = std::pin::pin!(s.read(r));
+        assert!(futures::poll!(f.as_mut()).is_pending());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        f.await.unwrap();
+    }
+    let st = s.stats();
+    assert!(st.latency_p99 < Duration::from_millis(50), "{st}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn new_workload_restarts_the_limit_search() {
+    // Small reads, then 16x larger ones: the limiter starts a fresh slow-start search for them
+    // instead of creeping up from the old workload's limit.
+    let (s, _) = sched(fast_sim(), Config::default(), 256);
+    run_many(&s, random_reads(400, 32 << 10, 4, 51), 4).await;
+    let before = s.stats().limit_restarts;
+    run_many(&s, random_reads(200, 512 << 10, 4, 53), 32).await;
+    let st = s.stats();
+    assert!(st.limit_restarts > before, "{st}");
+}

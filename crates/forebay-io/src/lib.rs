@@ -11,8 +11,8 @@ pub use scheduler::{
     coalesce_disjoint,
 };
 pub use transport::{
-    ChunkSink, Error, ErrorKind, Failed, FileStats, FileTransport, Filled, GetResult, StreamDone,
-    StreamFailed, StreamResult, Transport,
+    Cancel, ChunkSink, Error, ErrorKind, Failed, FileStats, FileTransport, Filled, GetResult,
+    StreamDone, StreamFailed, StreamResult, Transport, cancelled_error,
 };
 #[cfg(feature = "crt")]
 pub use transport::{CrtStats, CrtTransport};

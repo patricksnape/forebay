@@ -24,6 +24,8 @@ pub enum ErrorKind {
     NotFound,
     /// Anything else (auth, bad request): do not retry.
     Fatal,
+    /// The caller cancelled the request ([`Transport::get_cancellable`]); the buffer comes back.
+    Cancelled,
 }
 
 #[derive(Debug, Clone)]
@@ -79,6 +81,21 @@ pub type GetResult = Result<Filled, Failed>;
 /// transport has let go of it).
 pub trait Transport: Send + Sync + 'static {
     fn get(&self, object: Arc<str>, offset: u64, dst: BufMut) -> BoxFuture<'static, GetResult>;
+    /// [`Transport::get`] that `cancel` may end early: a transport that supports it stops and
+    /// returns `Err(Failed { err: Cancelled, buf: Some(dst) })`, so the caller gets its destination
+    /// back intact (a piece of a multi-part read whose hedge won). Dropping a `get` instead would
+    /// lose the buffer, and some transports (blocking file reads, CRT's loaned buffers) may still
+    /// be writing into it. Default: ignores `cancel` (completes normally).
+    fn get_cancellable(
+        &self,
+        object: Arc<str>,
+        offset: u64,
+        dst: BufMut,
+        cancel: Cancel,
+    ) -> BoxFuture<'static, GetResult> {
+        let _ = cancel;
+        self.get(object, offset, dst)
+    }
     fn name(&self) -> &str;
     /// True when [`Transport::get_stream`] is implemented: one request whose body is cut into
     /// chunks as it arrives (remote stores). Otherwise streamed reads issue one `get` per chunk,
@@ -98,6 +115,51 @@ pub trait Transport: Send + Sync + 'static {
             ))
         })
     }
+}
+
+/// A cancellation request for [`Transport::get_cancellable`] (cheap to clone; idempotent).
+#[derive(Clone, Default)]
+pub struct Cancel(Arc<CancelInner>);
+
+#[derive(Default)]
+struct CancelInner {
+    flag: std::sync::atomic::AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+impl Cancel {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.0
+            .flag
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.0.notify.notify_waiters();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.flag.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Completes once cancelled.
+    pub async fn cancelled(&self) {
+        loop {
+            let n = self.0.notify.notified();
+            let mut n = std::pin::pin!(n);
+            n.as_mut().enable(); // registered before the check: a cancel in between still wakes it
+            if self.is_cancelled() {
+                return;
+            }
+            n.await;
+        }
+    }
+}
+
+/// The error a cancellable transport returns when cancelled.
+pub fn cancelled_error() -> Error {
+    Error::new(ErrorKind::Cancelled, "cancelled")
 }
 
 /// One delivered piece of a streamed read.
@@ -354,11 +416,15 @@ mod object_store_impl {
     }
 
     impl Transport for ObjectStoreTransport {
-        fn get(
+        fn get(&self, object: Arc<str>, offset: u64, dst: BufMut) -> BoxFuture<'static, GetResult> {
+            self.get_cancellable(object, offset, dst, Cancel::new())
+        }
+        fn get_cancellable(
             &self,
             object: Arc<str>,
             offset: u64,
             mut dst: BufMut,
+            cancel: Cancel,
         ) -> BoxFuture<'static, GetResult> {
             let store = self.store.clone();
             Box::pin(async move {
@@ -368,7 +434,12 @@ mod object_store_impl {
                     range: Some(GetRange::Bounded(offset..end)),
                     ..Default::default()
                 };
-                let r = match store.get_opts(&Path::from(&*object), opts).await {
+                let path = Path::from(&*object);
+                let got = tokio::select! {
+                    r = store.get_opts(&path, opts) => r,
+                    _ = cancel.cancelled() => return Err(Failed::new(cancelled_error(), Some(dst))),
+                };
+                let r = match got {
                     Ok(r) => r,
                     Err(e) => {
                         return Err(Failed::new(
@@ -380,7 +451,14 @@ mod object_store_impl {
                 let ttfb = t0.elapsed();
                 let mut body = r.into_stream();
                 let mut at = 0usize;
-                while let Some(chunk) = body.next().await {
+                loop {
+                    let chunk = tokio::select! {
+                        c = body.next() => c,
+                        _ = cancel.cancelled() => {
+                            return Err(Failed::new(cancelled_error(), Some(dst)));
+                        }
+                    };
+                    let Some(chunk) = chunk else { break };
                     let res = match chunk {
                         Ok(c) => copy_chunk(&mut dst, &mut at, &c),
                         Err(e) => Err(Error::new(classify(&e), e.to_string())),

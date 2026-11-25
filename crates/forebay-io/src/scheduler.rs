@@ -20,12 +20,16 @@
 //!   too (the bandwidth-delay product).
 //! * **Retries** with jittered exponential backoff; throttles are never fatal (bounded by
 //!   `request_timeout`).
-//! * **Hedging.** A single-part read that runs much longer than recent reads of its size, and whose
-//!   deadline would be missed, gets a duplicate request into a second buffer; the first to finish
-//!   wins (no copy) and the other is cancelled. Budgeted to a small fraction of requests.
+//! * **Hedging.** A read (or a part of a multi-part read) that runs much longer than recent reads of
+//!   its size, and whose deadline would be missed, gets a duplicate request into a second buffer;
+//!   the first to finish wins and the other is cancelled. A single-part read keeps the winner's
+//!   buffer (no copy); a part must land in its piece of the shared destination, so when its hedge
+//!   wins the primary is cancelled cooperatively ([`Transport::get_cancellable`]), hands its piece
+//!   back and the hedge's bytes are copied in (transports that cannot cancel finish the primary:
+//!   correct, no gain). Budgeted to a small fraction of requests.
 //! * **Cache hook** consulted before the transport (implementations come in v1).
 pub use crate::transport::Chunk;
-use crate::transport::{ChunkSink, Error, ErrorKind, Transport};
+use crate::transport::{Cancel, ChunkSink, Error, ErrorKind, Transport, cancelled_error};
 use forebay_core::stats::Histogram;
 use forebay_core::{Arena, Buf, BufMut};
 use std::collections::BTreeMap;
@@ -198,6 +202,10 @@ struct LimState {
     base: f64,
     base_cur: f64,
     base_prev: f64,
+    /// Long-term baseline: each finished window's minimum, but rising at most BASE_DRIFT per
+    /// window, so a long saturated stretch (every TTFB inflated by our own queueing) cannot pass
+    /// itself off as the new normal, while a real change of path latency is followed in ~1 min.
+    base_long: f64,
     window_start: Instant,
     epoch_start: Instant,
     epoch_sum: f64,
@@ -213,6 +221,29 @@ struct LimState {
     hold: u32,
     slow_start: bool,
     last_cut: Instant,
+    /// Mean part size of recent epochs (EWMA): a workload change (4x either way) restarts the
+    /// search from slow start, as does a restart after the limiter sat idle (`idle_since`).
+    ref_size: f64,
+    idle_since: Option<Instant>,
+    /// Times the search restarted (workload change or idle).
+    restarts: u64,
+}
+
+impl LimState {
+    /// Search again from the current limit in slow start (a new workload: the limit learnt for the
+    /// last one is a starting point, not an answer).
+    fn restart(&mut self, now: Instant) {
+        self.slow_start = true;
+        self.probing = false;
+        self.hold = 0;
+        self.prev_goodput = 0.0;
+        self.prev_limit = self.limit;
+        self.epoch_start = now;
+        self.epoch_sum = 0.0;
+        self.epoch_n = 0;
+        self.epoch_bytes = 0;
+        self.restarts += 1;
+    }
 }
 
 struct Limiter {
@@ -222,6 +253,10 @@ struct Limiter {
 }
 
 const BASE_WINDOW: Duration = Duration::from_secs(10);
+/// Most the long-term TTFB baseline may rise per BASE_WINDOW.
+const BASE_DRIFT: f64 = 1.1;
+/// No reads in flight or queued for this long: the next reads start a new search.
+const IDLE_RESTART: Duration = Duration::from_secs(1);
 
 impl Limiter {
     fn new(cfg: Config) -> Self {
@@ -236,6 +271,7 @@ impl Limiter {
                 base: f64::INFINITY,
                 base_cur: f64::INFINITY,
                 base_prev: f64::INFINITY,
+                base_long: f64::INFINITY,
                 window_start: now,
                 epoch_start: now,
                 epoch_sum: 0.0,
@@ -249,6 +285,9 @@ impl Limiter {
                 hold: 0,
                 slow_start: true,
                 last_cut: now,
+                ref_size: 0.0,
+                idle_since: None,
+                restarts: 0,
             }),
             cfg,
             epoch0: now,
@@ -269,6 +308,15 @@ impl Limiter {
 
     /// Admit waiters from the head of the queue while capacity allows.
     fn pump(&self, s: &mut LimState) {
+        if let Some(t) = s.idle_since
+            && s.queue.values().any(|w| !w.admitted)
+        {
+            s.idle_since = None;
+            let now = Instant::now();
+            if now.duration_since(t) > IDLE_RESTART {
+                s.restart(now);
+            }
+        }
         let keys: Vec<(u64, u64)> = s
             .queue
             .iter()
@@ -297,6 +345,9 @@ impl Limiter {
         s.inflight -= 1;
         s.inflight_bytes -= size;
         self.pump(&mut s);
+        if s.inflight == 0 && s.queue.is_empty() && s.idle_since.is_none() {
+            s.idle_since = Some(Instant::now());
+        }
     }
 
     /// Outside the queue (hedges): admitted immediately, counted in flight.
@@ -315,12 +366,24 @@ impl Limiter {
         let now = Instant::now();
         let mut s = self.st.lock().unwrap();
         if now.duration_since(s.window_start) > BASE_WINDOW {
+            if s.base_cur.is_finite() {
+                s.base_long = if s.base_long.is_finite() {
+                    s.base_cur.min(s.base_long * BASE_DRIFT)
+                } else {
+                    s.base_cur
+                };
+            }
             s.base_prev = s.base_cur;
             s.base_cur = f64::INFINITY;
             s.window_start = now;
         }
         s.base_cur = s.base_cur.min(t);
-        s.base = s.base_cur.min(s.base_prev);
+        s.base = if s.base_long.is_finite() {
+            // Never above the long-term baseline (which rises at most BASE_DRIFT per window).
+            s.base_cur.min(s.base_prev).min(s.base_long)
+        } else {
+            s.base_cur.min(s.base_prev)
+        };
         s.epoch_sum += t;
         s.epoch_n += 1;
         s.epoch_bytes += bytes as u64;
@@ -330,6 +393,21 @@ impl Limiter {
         }
         let goodput = s.epoch_bytes as f64 / elapsed.max(1e-6);
         let avg = s.epoch_sum / s.epoch_n as f64;
+        let mean_size = s.epoch_bytes as f64 / s.epoch_n as f64;
+        let changed =
+            s.ref_size > 0.0 && (mean_size > 4.0 * s.ref_size || 4.0 * mean_size < s.ref_size);
+        s.ref_size = if s.ref_size == 0.0 || changed {
+            mean_size
+        } else {
+            0.8 * s.ref_size + 0.2 * mean_size
+        };
+        if changed {
+            s.restart(now);
+            s.epoch_peak = s.inflight;
+            s.epoch_demand = s.queue.values().any(|w| !w.admitted);
+            self.pump(&mut s);
+            return;
+        }
         let (lo, hi) = (self.cfg.min_limit as f64, self.cfg.max_limit as f64);
         if avg > self.cfg.latency_ceiling * s.base + self.cfg.latency_slack.as_secs_f64() {
             s.limit = (s.limit * 0.8).max(lo);
@@ -532,13 +610,15 @@ pub struct StatsSnapshot {
     pub latency_p99: Duration,
     pub ttfb_p50: Duration,
     pub ttfb_p99: Duration,
+    /// Times the limit search restarted from slow start (workload change, after idling).
+    pub limit_restarts: u64,
 }
 
 impl std::fmt::Display for StatsSnapshot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} reads ({} parts, {:.1} MB), limit {:.0} (in flight {}, queued {}), latency p50 {:.1} / p99 {:.1} ms, ttfb p50 {:.1} / p99 {:.1} ms (base {:.1}), retries {} (throttles {}, transient {}), failures {}, hedges {} (won {}), coalesced {} (+{:.1} MB over-read), cache hits {}",
+            "{} reads ({} parts, {:.1} MB), limit {:.0} (in flight {}, queued {}), latency p50 {:.1} / p99 {:.1} ms, ttfb p50 {:.1} / p99 {:.1} ms (base {:.1}), retries {} (throttles {}, transient {}), failures {}, hedges {} (won {}), coalesced {} (+{:.1} MB over-read), cache hits {}, limit restarts {}",
             self.requests,
             self.parts,
             self.bytes as f64 / 1e6,
@@ -559,6 +639,7 @@ impl std::fmt::Display for StatsSnapshot {
             self.coalesced_reads,
             self.overread_bytes as f64 / 1e6,
             self.cache_hits,
+            self.limit_restarts,
         )
     }
 }
@@ -699,6 +780,7 @@ impl Scheduler {
             latency_p99: us(c.latency_us.quantile(0.99)),
             ttfb_p50: us(c.ttfb_us.quantile(0.5)),
             ttfb_p99: us(c.ttfb_us.quantile(0.99)),
+            limit_restarts: l.restarts,
         }
     }
 
@@ -951,11 +1033,20 @@ impl Scheduler {
                 Poll::Pending
             };
             match first {
-                Poll::Ready(r) => r,
-                Poll::Pending => match AbortOnDrop(tokio::spawn(f)).await {
-                    Ok(r) => r,
-                    Err(e) => Err(Error::new(ErrorKind::Fatal, format!("read task: {e}"))),
-                },
+                Poll::Ready(r) => (r, Instant::now()),
+                Poll::Pending => {
+                    let timed = async move {
+                        let r = f.await;
+                        (r, Instant::now())
+                    };
+                    match AbortOnDrop(tokio::spawn(timed)).await {
+                        Ok(r) => r,
+                        Err(e) => (
+                            Err(Error::new(ErrorKind::Fatal, format!("read task: {e}"))),
+                            Instant::now(),
+                        ),
+                    }
+                }
             }
         } else {
             // Split into parts; each part runs as its own task so body copies spread over workers.
@@ -976,15 +1067,20 @@ impl Scheduler {
                     let start = r.range.start + off as u64;
                     let deadline = r.deadline;
                     AbortOnDrop(tokio::spawn(async move {
-                        run_part(inner, obj, start, Dst::Buf(p), deadline).await
+                        let r = fetch_part(inner, obj, start, p, deadline).await;
+                        (r, Instant::now())
                     }))
                 })
                 .collect();
             let mut whole: Option<BufMut> = None;
             let mut err = None;
+            let mut done = t0;
             for h in handles {
                 let r = match h.await {
-                    Ok(r) => r,
+                    Ok((r, at)) => {
+                        done = done.max(at);
+                        r
+                    }
                     Err(e) => Err(Error::new(ErrorKind::Fatal, format!("part task: {e}"))),
                 };
                 match r {
@@ -1005,14 +1101,20 @@ impl Scheduler {
                 }
             }
             match err {
-                Some(e) => Err(e),
-                None => Ok(whole.expect("at least one part")),
+                Some(e) => (Err(e), done),
+                None => (Ok(whole.expect("at least one part")), done),
             }
         };
+        // Latency to when the transfer completed (inside the read's tasks), not to when this
+        // caller got round to polling: a busy consumer no longer inflates it.
+        let (res, done) = res;
         match &res {
             Ok(_) => {
                 self.0.c.bytes.fetch_add(len as u64, Ordering::Relaxed);
-                self.0.c.latency_us.record(t0.elapsed().as_micros() as u64);
+                self.0
+                    .c
+                    .latency_us
+                    .record(done.saturating_duration_since(t0).as_micros() as u64);
             }
             Err(_) => {
                 self.0.c.failures.fetch_add(1, Ordering::Relaxed);
@@ -1248,12 +1350,30 @@ async fn attempt(
     offset: u64,
     dst: Dst,
     deadline: Option<Instant>,
+    cancel: Option<&Cancel>,
 ) -> Result<BufMut, (Error, Option<BufMut>)> {
     let size = dst.len();
-    let (permit, buf) = admit(inner, dst, deadline).await.map_err(|e| (e, None))?;
+    let (permit, buf) = match (cancel, dst) {
+        // A cancellable piece may be cancelled while it still waits for admission.
+        (Some(c), Dst::Buf(b)) => {
+            tokio::select! {
+                p = inner.lim.acquire(size, deadline) => (p, b),
+                _ = c.cancelled() => return Err((cancelled_error(), Some(b))),
+            }
+        }
+        (_, dst) => admit(inner, dst, deadline).await.map_err(|e| (e, None))?,
+    };
     let t0 = Instant::now();
     inner.c.parts.fetch_add(1, Ordering::Relaxed);
-    let r = inner.transport.get(object.clone(), offset, buf).await;
+    let r = match cancel {
+        Some(c) => {
+            inner
+                .transport
+                .get_cancellable(object.clone(), offset, buf, c.clone())
+                .await
+        }
+        None => inner.transport.get(object.clone(), offset, buf).await,
+    };
     drop(permit);
     match r {
         Ok(f) => {
@@ -1274,17 +1394,35 @@ async fn run_part(
     inner: Arc<Inner>,
     object: Arc<str>,
     offset: u64,
-    mut dst: Dst,
+    dst: Dst,
     deadline: Option<Instant>,
 ) -> Result<BufMut, Error> {
+    run_part_c(inner, object, offset, dst, deadline, None)
+        .await
+        .map_err(|(e, _)| e)
+}
+
+/// [`run_part`] that `cancel` may stop: once cancelled it does not retry, and returns the error
+/// with its destination (when the transport gave it back).
+async fn run_part_c(
+    inner: Arc<Inner>,
+    object: Arc<str>,
+    offset: u64,
+    mut dst: Dst,
+    deadline: Option<Instant>,
+    cancel: Option<Cancel>,
+) -> Result<BufMut, (Error, Option<BufMut>)> {
     let t_start = Instant::now();
     let mut transient = 0u32;
     let mut throttled = 0u32;
     loop {
         let had_buf = matches!(dst, Dst::Buf(_));
         let len = dst.len();
-        match attempt(&inner, &object, offset, dst, deadline).await {
+        match attempt(&inner, &object, offset, dst, deadline, cancel.as_ref()).await {
             Ok(b) => return Ok(b),
+            Err((e, b)) if cancel.as_ref().is_some_and(|c| c.is_cancelled()) => {
+                return Err((e, b));
+            }
             Err((e, b)) => {
                 dst = match b {
                     Some(b) => Dst::Buf(b),
@@ -1292,9 +1430,9 @@ async fn run_part(
                     // a single-part read retries into a fresh allocation. Allocation errors (and
                     // other fatal errors) are final.
                     None if had_buf => {
-                        return Err(Error::new(e.kind, format!("{} (buffer lost)", e.msg)));
+                        return Err((Error::new(e.kind, format!("{} (buffer lost)", e.msg)), None));
                     }
-                    None if e.kind == ErrorKind::Fatal => return Err(e),
+                    None if e.kind == ErrorKind::Fatal => return Err((e, None)),
                     None => Dst::Alloc(len),
                 };
                 let n = match e.kind {
@@ -1308,16 +1446,19 @@ async fn run_part(
                         inner.c.transient_errors.fetch_add(1, Ordering::Relaxed);
                         transient += 1;
                         if transient >= inner.cfg.max_transient_attempts {
-                            return Err(e);
+                            return Err((e, None));
                         }
                         transient
                     }
-                    _ => return Err(e),
+                    _ => return Err((e, None)),
                 };
                 if t_start.elapsed() > inner.cfg.request_timeout {
-                    return Err(Error::new(
-                        e.kind,
-                        format!("gave up after {:?}: {}", inner.cfg.request_timeout, e.msg),
+                    return Err((
+                        Error::new(
+                            e.kind,
+                            format!("gave up after {:?}: {}", inner.cfg.request_timeout, e.msg),
+                        ),
+                        None,
                     ));
                 }
                 inner.c.retries.fetch_add(1, Ordering::Relaxed);
@@ -1345,30 +1486,17 @@ async fn fetch_single(
         Dst::Alloc(len),
         deadline,
     );
-    let Some(h) = hedge_cfg else {
-        return primary.await;
-    };
-    if h.deadline_aware && deadline.is_none() {
-        // Never hedged (see below): skip the p95 estimate, which clones and sorts recent samples.
+    if hedge_cfg.is_none()
+        || hedge_cfg
+            .as_ref()
+            .is_some_and(|h| h.deadline_aware && deadline.is_none())
+    {
+        // Never hedged (see hedge_time): skip the p95 estimate, which clones and sorts samples.
         return primary.await;
     }
     let mut primary = std::pin::pin!(primary);
     // Wait for the primary, or until it has run long enough to look like a straggler.
-    let threshold = inner.recent.lock().unwrap().p95(len);
-    // When to hedge: once the read looks like a straggler (multiplier x recent p95 of its size), and
-    // -- deadline-aware -- not before the point where waiting any longer would miss the deadline
-    // (deadline - expected time of a fresh request). Reads without a deadline are not hedged: a hedge
-    // cancels the loser mid-body, which costs its connection, so hedging without need is not free.
-    let hedge_at = threshold.and_then(|p| {
-        let straggler = t0 + Duration::from_secs_f64(p * h.multiplier).max(h.min_delay);
-        match (h.deadline_aware, deadline) {
-            (false, _) => Some(straggler),
-            (true, None) => None,
-            (true, Some(d)) => {
-                Some(straggler.max(d.checked_sub(Duration::from_secs_f64(p)).unwrap_or(d)))
-            }
-        }
-    });
+    let hedge_at = hedge_time(&inner, len, deadline, t0);
     let res = tokio::select! {
         r = &mut primary => Some(r),
         _ = sleep_until_maybe(hedge_at) => None,
@@ -1421,6 +1549,124 @@ async fn fetch_single(
     res
 }
 
+/// When to hedge a read of `len` bytes started at `t0`: once it looks like a straggler (multiplier x
+/// recent p95 of its size), and -- deadline-aware -- not before the point where waiting any longer
+/// would miss the deadline (deadline - expected time of a fresh request). Reads without a deadline
+/// are not hedged when deadline-aware: a hedge cancels the loser mid-body, which costs its
+/// connection, so hedging without need is not free. None: do not hedge (or no history yet).
+fn hedge_time(
+    inner: &Inner,
+    len: usize,
+    deadline: Option<Instant>,
+    t0: Instant,
+) -> Option<Instant> {
+    let h = inner.cfg.hedge.as_ref()?;
+    if h.deadline_aware && deadline.is_none() {
+        return None;
+    }
+    let p = inner.recent.lock().unwrap().p95(len)?;
+    let straggler = t0 + Duration::from_secs_f64(p * h.multiplier).max(h.min_delay);
+    match (h.deadline_aware, deadline) {
+        (false, _) => Some(straggler),
+        (true, None) => None,
+        (true, Some(d)) => {
+            Some(straggler.max(d.checked_sub(Duration::from_secs_f64(p)).unwrap_or(d)))
+        }
+    }
+}
+
+/// A part of a multi-part read, into its piece of the shared destination: retries, plus a hedged
+/// duplicate (into scratch) when it straggles. If the hedge wins, the primary is cancelled, hands
+/// its piece back, and the hedge's bytes are copied into it.
+async fn fetch_part(
+    inner: Arc<Inner>,
+    object: Arc<str>,
+    offset: u64,
+    piece: BufMut,
+    deadline: Option<Instant>,
+) -> Result<BufMut, Error> {
+    let t0 = Instant::now();
+    let len = piece.len();
+    let record = |inner: &Inner, ok: bool| {
+        if ok {
+            inner
+                .recent
+                .lock()
+                .unwrap()
+                .record(len, t0.elapsed().as_secs_f64());
+        }
+    };
+    let Some(hedge_at) = hedge_time(&inner, len, deadline, t0) else {
+        if inner.cfg.hedge.is_some() {
+            inner.earn_hedge_token();
+        }
+        let r = run_part(inner.clone(), object, offset, Dst::Buf(piece), deadline).await;
+        record(&inner, r.is_ok());
+        return r;
+    };
+    inner.earn_hedge_token();
+    let cancel = Cancel::new();
+    let primary = run_part_c(
+        inner.clone(),
+        object.clone(),
+        offset,
+        Dst::Buf(piece),
+        deadline,
+        Some(cancel.clone()),
+    );
+    let mut primary = std::pin::pin!(primary);
+    let early = tokio::select! {
+        r = &mut primary => Some(r),
+        _ = tokio::time::sleep_until(hedge_at.into()) => None,
+    };
+    let res = match early {
+        Some(r) => r.map_err(|(e, _)| e),
+        None => {
+            let scratch = if inner.take_hedge_token() {
+                inner.arena.try_alloc(len).ok().flatten()
+            } else {
+                None
+            };
+            match scratch {
+                None => primary.await.map_err(|(e, _)| e),
+                Some(scratch) => {
+                    inner.c.hedges.fetch_add(1, Ordering::Relaxed);
+                    let hedge = async {
+                        inner.lim.force(len);
+                        let permit = Permit {
+                            lim: inner.lim.clone(),
+                            size: len,
+                        };
+                        let r = inner.transport.get(object.clone(), offset, scratch).await;
+                        drop(permit);
+                        r
+                    };
+                    tokio::select! {
+                        r = &mut primary => r.map_err(|(e, _)| e),
+                        h = hedge => match h {
+                            Ok(f) => {
+                                cancel.cancel();
+                                match primary.await {
+                                    Ok(b) => Ok(b), // finished before it saw the cancel
+                                    Err((_, Some(mut b))) => {
+                                        b.copy_from_slice(&f.buf);
+                                        inner.c.hedge_wins.fetch_add(1, Ordering::Relaxed);
+                                        Ok(b)
+                                    }
+                                    Err((e, None)) => Err(e),
+                                }
+                            }
+                            Err(_) => primary.await.map_err(|(e, _)| e),
+                        },
+                    }
+                }
+            }
+        }
+    };
+    record(&inner, res.is_ok());
+    res
+}
+
 async fn sleep_until_maybe(at: Option<Instant>) {
     match at {
         Some(at) => tokio::time::sleep_until(at.into()).await,
@@ -1439,6 +1685,73 @@ mod tests {
     }
 
     #[test]
+    fn workload_change_restarts_the_search() {
+        let lim = Limiter::new(Config {
+            initial_limit: 4,
+            ..Default::default()
+        });
+        {
+            let mut s = lim.st.lock().unwrap();
+            s.slow_start = false;
+        }
+        epoch(&lim, 1000);
+        epoch(&lim, 1200);
+        assert_eq!(lim.st.lock().unwrap().restarts, 0);
+        epoch(&lim, 64_000); // 50x larger reads: a new workload
+        let s = lim.st.lock().unwrap();
+        assert_eq!(s.restarts, 1);
+        assert!(s.slow_start && !s.probing && s.hold == 0);
+    }
+
+    #[test]
+    fn idle_restarts_the_search() {
+        let lim = Arc::new(Limiter::new(Config {
+            initial_limit: 4,
+            ..Default::default()
+        }));
+        lim.st.lock().unwrap().slow_start = false;
+        lim.force(10);
+        lim.release(10); // nothing in flight or queued: idle from now
+        lim.st.lock().unwrap().idle_since = Some(Instant::now() - Duration::from_secs(5));
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut a = Box::pin(lim.acquire(10, None));
+        assert!(a.as_mut().poll(&mut cx).is_ready());
+        let s = lim.st.lock().unwrap();
+        assert_eq!(s.restarts, 1);
+        assert!(s.slow_start);
+    }
+
+    #[test]
+    fn baseline_rises_slowly_under_saturation() {
+        // 10 ms baseline, then every TTFB 100 ms (our own queueing): the baseline may rise 10% per
+        // window, not jump to 100 ms after two windows (which hid the congestion before).
+        let lim = Limiter::new(Config::default());
+        let ms = Duration::from_millis;
+        let rotate = |lim: &Limiter| {
+            lim.st.lock().unwrap().window_start = Instant::now() - BASE_WINDOW - ms(1);
+        };
+        lim.on_success(ms(10), 1000);
+        rotate(&lim);
+        lim.on_success(ms(10), 1000);
+        for _ in 0..5 {
+            rotate(&lim);
+            lim.on_success(ms(100), 1000);
+        }
+        let b = lim.st.lock().unwrap().base;
+        assert!(
+            b > 0.0105 && b < 0.010 * BASE_DRIFT.powi(5) + 1e-6,
+            "base {b}"
+        );
+        for _ in 0..40 {
+            rotate(&lim);
+            lim.on_success(ms(100), 1000);
+        }
+        // A lasting change is followed eventually.
+        let b = lim.st.lock().unwrap().base;
+        assert!((b - 0.1).abs() < 1e-6, "base {b}");
+    }
+
+    #[test]
     fn unused_probe_is_reverted() {
         let lim = Limiter::new(Config {
             initial_limit: 4,
@@ -1449,8 +1762,9 @@ mod tests {
         let l1 = lim.st.lock().unwrap().limit;
         assert!(l1 > 4.0, "demand => probe up ({l1})");
         // Goodput jumps (noise), but nothing ever used the extra slots: the probe must not stick.
+        // (3x, not more: a 4x change of read size is a new workload, which restarts the search.)
         lim.st.lock().unwrap().epoch_demand = true;
-        epoch(&lim, 100_000);
+        epoch(&lim, 3000);
         let s = lim.st.lock().unwrap();
         assert_eq!(s.limit, 4.0);
         assert!(!s.probing);
