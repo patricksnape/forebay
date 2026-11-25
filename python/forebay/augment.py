@@ -107,7 +107,9 @@ class Occlude:
     columns: tuple | None = None
 
 
-_ORDER = (_GEOMETRIC, (ColorJitter,), (RandomGrayscale,), (RandomGamma,), (GaussianBlur,), (Normalize,),
+from forebay.randaugment import RandAugment  # noqa: E402
+
+_ORDER = (_GEOMETRIC, (RandAugment,), (ColorJitter,), (RandomGrayscale,), (RandomGamma,), (GaussianBlur,), (Normalize,),
           (RandomErasing,), (Occlude,))
 # Draw op ids (forebay.geometric uses 1-4).
 _OP_CJ, _OP_GRAY, _OP_GAMMA, _OP_BLUR, _OP_ERASE, _OP_OCCLUDE = 16, 17, 18, 19, 20, 21
@@ -125,11 +127,14 @@ def _check(ops):
             raise TypeError(f"augment: unknown op {o!r}")
         rank.append(r)
     if rank != sorted(rank):
-        raise ValueError("augment: ops apply in the order geometric, ColorJitter, RandomGrayscale, RandomGamma, "
+        raise ValueError("augment: ops apply in the order geometric, RandAugment, ColorJitter, RandomGrayscale, RandomGamma, "
                          "GaussianBlur, Normalize, RandomErasing, Occlude; pass them in that order")
     for ts in _ORDER[1:]:
         if sum(isinstance(o, ts) for o in ops) > 1:
             raise ValueError(f"augment: at most one {ts[0].__name__}")
+    if any(isinstance(o, RandAugment) for o in ops) and any(isinstance(o, _GEOMETRIC) for o in ops):
+        raise ValueError("augment: RandAugment works on the lane's uint8 output; do the crop / flip in the "
+                         "image lane (timm: RandomResizedCrop + flip, then RandAugment), not augment's geometric ops")
     for o in ops:
         if isinstance(o, GaussianBlur) and o.kernel_size % 2 == 0:
             raise ValueError("GaussianBlur: kernel_size must be odd")
@@ -267,6 +272,11 @@ def reference(x, ops, seed: int, positions, frames: int = 1, column: int = 0, oc
     import torchvision.transforms.v2.functional as TF
 
     N, _, H, W = x.shape
+    ra = _one(ops, RandAugment)
+    if ra is not None:  # uint8, op by op (PIL semantics), before the float photometric ops
+        from forebay.randaugment import apply as ra_apply
+
+        x = ra_apply(x, ra, seed, positions, frames)
     pr = params(ops, seed, positions, H, W, column)
     y = _resample_float(x, pr["geometric"], frames, x.device)
     nm, er, bl = _one(ops, Normalize), _one(ops, RandomErasing), _one(ops, GaussianBlur)
@@ -559,6 +569,11 @@ def fused(x, ops, seed: int, positions, frames: int = 1, dtype=None, pr: dict | 
     if C != 3 or x.dtype != torch.uint8:
         raise ValueError(f"augment: uint8 [N, 3, H, W] images, got {x.dtype} {tuple(x.shape)}")
     x = x.contiguous()
+    ra = _one(ops, RandAugment)
+    if ra is not None:
+        from forebay.randaugment import apply_fused as ra_fused
+
+        x = ra_fused(x, ra, seed, positions, frames)
     pr = pr or params(ops, seed, positions, H, W, column)
     dev = x.device
     ch, cw = pr["ch"], pr["cw"]

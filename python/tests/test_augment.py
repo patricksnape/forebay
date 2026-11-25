@@ -167,3 +167,34 @@ def test_affine_points_follow_the_image():
                                 indexing="ij")
         c = torch.stack([(w * xx).sum() / w.sum(), (w * yy).sum() / w.sum()])
         assert (c - b["pts"][i, 0]).abs().max().item() < 0.6
+
+
+def test_randaugment_fused_equals_reference_and_pil():
+    pytest.importorskip("PIL")
+    from PIL import Image
+
+    from forebay import randaugment as R
+
+    x = images(32, 64, 80)
+    x0 = x.clone()
+    ra = fb.RandAugment(m=9, mstd=0.5, p=0.8, n=3)
+    pos = np.arange(32)
+    a, b = R.apply(x, ra, 5, pos), R.apply_fused(x, ra, 5, pos)
+    assert (x == x0).all()  # the input is never written
+    assert ((a.int() - b.int()).abs() > 1).float().mean().item() < 1e-4
+    # Each op against PIL itself (timm's op functions are thin wrappers over these).
+    img = x[0].permute(1, 2, 0).cpu().numpy()
+    pil = Image.fromarray(img)
+    from PIL import ImageEnhance, ImageOps
+    refs = {"Equalize": ImageOps.equalize(pil), "AutoContrast": ImageOps.autocontrast(pil),
+            "SolarizeIncreasing": ImageOps.solarize(pil, 100), "ContrastIncreasing": ImageEnhance.Contrast(pil).enhance(1.6),
+            "SharpnessIncreasing": ImageEnhance.Sharpness(pil).enhance(0.3), "ColorIncreasing": ImageEnhance.Color(pil).enhance(1.7),
+            "Rotate": pil.rotate(17.0, resample=Image.BILINEAR, fillcolor=ra.fill)}
+    args = {"SolarizeIncreasing": 100, "ContrastIncreasing": 1.6, "SharpnessIncreasing": 0.3, "ColorIncreasing": 1.7, "Rotate": 17.0}
+    for name, ref in refs.items():
+        got = R.pil_op(x[0], name, args.get(name, 0.0), ra.fill).permute(1, 2, 0).cpu().numpy().astype(int)
+        assert np.abs(got - np.asarray(ref).astype(int)).max() <= 1, name
+    # In the augment stage: RandAugment, then the float ops; fused == reference.
+    ops = [ra, fb.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25))]
+    out, ref = A.fused(x, ops, 5, pos), A.reference(x, ops, 5, pos)
+    assert ((out - ref).abs() > 1 / 255 / 0.25 + 1e-4).float().mean().item() < 1e-4
