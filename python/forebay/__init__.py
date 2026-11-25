@@ -1213,6 +1213,8 @@ class Pipeline:
         if "weights" in spec:
             spec["weights"] = [float(x) for x in spec["weights"]]
         kw.update(spec)
+        if self._tuning is not None:
+            kw.update(self._tuning.lane_kw("video"))
         return (p.source.uri, p.local_batch, vd.frames), kw
 
     def _unit_table(self):
@@ -1488,6 +1490,8 @@ class Pipeline:
         args, kw = self._image_args()
         if self.plan.window is not None and self.plan.window.gpu_pool_mb:
             kw["gpu_pool_mb"] = int(self.plan.window.gpu_pool_mb)
+        if self.plan.window is not None and self._tuning is not None:
+            kw.update(self._tuning.lane_kw("image"))
         if im.crop != "random_resized":
             kw.update(crop_mode=im.crop, crop_resize=None if im.crop_resize is None else list(im.crop_resize),
                       letterbox=im.letterbox)

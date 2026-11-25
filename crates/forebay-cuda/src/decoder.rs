@@ -65,12 +65,34 @@ pub enum FrameFormat {
     RgbInterleaved,
     /// RGB uint8, planar (CHW).
     RgbPlanar,
+    /// NV12 at pitch `width` rounded up to even: `height` luma rows (allocated rounded up to even),
+    /// then ceil(height / 2) interleaved UV rows, at byte pitch * even height.
+    Nv12Even,
+    /// 8-bit 4:4:4: Y, Cb, Cr planes of `height` rows at pitch `width`.
+    Yuv444,
+}
+
+impl FrameFormat {
+    /// (pitch, chroma offset) of a raw frame of `w` x `h` (Nv12Even, Yuv444; pitch `w` otherwise).
+    pub fn raw_layout(self, w: u32, h: u32) -> (u32, u64) {
+        match self {
+            FrameFormat::Nv12Even => {
+                let (pw, he) = (w.next_multiple_of(2), h.next_multiple_of(2));
+                (pw, pw as u64 * he as u64)
+            }
+            _ => (w, w as u64 * h as u64),
+        }
+    }
 }
 
 /// Requested decoder output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Output {
     Nv12,
+    /// The decoded surface, compact, for kernels that convert it later (decoded pools): 4:2:0 as
+    /// NV12 at an even pitch (FrameFormat::Nv12Even), 4:4:4 as three planes (FrameFormat::Yuv444),
+    /// the layouts the CPU decoder uploads, so either decoder's frames convert identically.
+    Raw,
     /// RGB uint8, optionally resized to `size` (width, height), interleaved or planar.
     Rgb {
         size: Option<(u32, u32)>,
@@ -233,7 +255,7 @@ impl Decoder {
             codec: -1,
             c444: false,
             kernel_444: match cfg.output {
-                Output::Nv12 => None,
+                Output::Nv12 | Output::Raw => None,
                 Output::Rgb { .. } => Some(crate::kernels::yuv444_to_rgb_crop(&ctx)?),
             },
             out_w: 0,
@@ -241,11 +263,11 @@ impl Decoder {
             keep: None,
             color: ColorParams::new(Matrix::Bt601, false).with_pad(cfg.pad),
             kernel: match cfg.output {
-                Output::Nv12 => None,
+                Output::Nv12 | Output::Raw => None,
                 Output::Rgb { .. } => Some(crate::kernels::nv12_to_rgb(&ctx)?),
             },
             kernel_crop: match cfg.output {
-                Output::Nv12 => None,
+                Output::Nv12 | Output::Raw => None,
                 Output::Rgb { .. } => Some(crate::kernels::nv12_to_rgb_crop(&ctx)?),
             },
             crop: None,
@@ -345,6 +367,12 @@ impl Decoder {
 
     pub fn stream(&self) -> &Arc<CudaStream> {
         &self.inner.stream
+    }
+
+    /// The colour conversion of the current sequence (matrix, range, pad): what a later conversion
+    /// of a raw frame must use.
+    pub fn color(&self) -> ColorParams {
+        self.inner.color
     }
 
     pub fn stats(&self) -> DecoderStats {
@@ -448,8 +476,8 @@ impl Inner {
                 fmt.chroma_format.0
             ));
         }
-        if c444 && !matches!(self.cfg.output, Output::Rgb { .. }) {
-            return Err("4:4:4 decodes to RGB output only (no NV12 for 4:4:4)".into());
+        if c444 && matches!(self.cfg.output, Output::Nv12) {
+            return Err("4:4:4 decodes to RGB or raw output only (no NV12 for 4:4:4)".into());
         }
         let da = fmt.display_area;
         let (w, h) = ((da.right - da.left) as u32, (da.bottom - da.top) as u32);
@@ -666,6 +694,11 @@ impl Inner {
         let (ow, oh) = (self.out_w as usize, self.out_h as usize);
         let (len, format) = match self.cfg.output {
             Output::Nv12 => (w * h * 3 / 2, FrameFormat::Nv12),
+            Output::Raw if self.c444 => (3 * w * h, FrameFormat::Yuv444),
+            Output::Raw => {
+                let (pw, he) = (w.next_multiple_of(2), h.next_multiple_of(2));
+                (pw * he + pw * he / 2, FrameFormat::Nv12Even)
+            }
             Output::Rgb { planar, .. } => (
                 ow * oh * 3,
                 if planar {
@@ -676,9 +709,10 @@ impl Inner {
             ),
         };
         let mut dst = match self.pool.pop() {
-            Some(b) => b,
+            // (A pooled buffer from an earlier sequence of another format may be smaller.)
+            Some(b) if b.len() >= len => b,
             // SAFETY: every byte is written by the copies / kernel below before the frame is handed out.
-            None => unsafe { self.stream.alloc::<u8>(len) }.map_err(|e| e.to_string())?,
+            _ => unsafe { self.stream.alloc::<u8>(len) }.map_err(|e| e.to_string())?,
         };
         let chroma_src = src + pitch as u64 * self.surface_height.next_multiple_of(2) as u64;
         let copy_result = if let (true, Some(k444)) = (self.c444, &self.kernel_444) {
@@ -739,9 +773,30 @@ impl Inner {
                 .map_err(|e| e.to_string())
         } else {
             let (dptr, _guard) = dst.device_ptr_mut(&self.stream);
-            let planes = [(src, dptr, h), (chroma_src, dptr + (w * h) as u64, h / 2)];
+            // (source, destination, rows, row bytes, destination pitch) per plane.
+            let planes: Vec<(u64, u64, usize, usize, usize)> = match format {
+                FrameFormat::Yuv444 => {
+                    let sp = pitch as u64 * self.surface_height as u64;
+                    let dp = (w * h) as u64;
+                    (0..3)
+                        .map(|k| (src + k * sp, dptr + k * dp, h, w, w))
+                        .collect()
+                }
+                FrameFormat::Nv12Even => {
+                    let pw = w.next_multiple_of(2);
+                    let co = (pw * h.next_multiple_of(2)) as u64;
+                    vec![
+                        (src, dptr, h, w, pw),
+                        (chroma_src, dptr + co, h.div_ceil(2), pw, pw),
+                    ]
+                }
+                _ => vec![
+                    (src, dptr, h, w, w),
+                    (chroma_src, dptr + (w * h) as u64, h / 2, w, w),
+                ],
+            };
             let mut res = Ok(());
-            for (s, d, rows) in planes {
+            for (s, d, rows, row_bytes, dpitch) in planes {
                 // Built field by field: cudarc's CUmemorytype is a Rust enum with no zero variant.
                 let c = cudarc::driver::sys::CUDA_MEMCPY2D {
                     srcXInBytes: 0,
@@ -757,8 +812,8 @@ impl Inner {
                     dstHost: std::ptr::null_mut(),
                     dstDevice: d,
                     dstArray: std::ptr::null_mut(),
-                    dstPitch: w,
-                    WidthInBytes: w,
+                    dstPitch: dpitch,
+                    WidthInBytes: row_bytes,
                     Height: rows,
                 };
                 // SAFETY: source is the mapped surface (pitch x rows), destination our w x rows buffer.

@@ -16,6 +16,7 @@ pub mod trace;
 pub mod tuning;
 pub mod video;
 mod video_cpu;
+pub(crate) mod video_pool;
 mod video_source;
 pub mod window_io;
 

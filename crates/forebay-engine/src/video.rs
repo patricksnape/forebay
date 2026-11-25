@@ -164,6 +164,11 @@ pub struct VideoConfig {
     pub plan_window: Option<crate::window_io::WindowSpec>,
     /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
     pub tuning: crate::Tuning,
+    /// GPU decoded pool (bytes; 0: off; see crate::video_pool): a clip's shown frames, decoded
+    /// once at full resolution, serve every later use of the same frames of the same video (its own
+    /// crop / flip), skipping reads and decode. Keyframe-aligned clips of oversampled videos repeat
+    /// often; random starts almost never. Not with audio.
+    pub gpu_pool_bytes: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -276,6 +281,7 @@ impl VideoConfig {
             fit: Fit::Squash,
             pad: None,
             plan_window: None,
+            gpu_pool_bytes: 0,
             tuning: Default::default(),
         }
     }
@@ -319,6 +325,8 @@ pub struct VideoBatch {
 #[derive(Default)]
 pub struct LaneStats {
     pub items: AtomicU64,
+    /// Clips served from the decoded pool (no read, no decode).
+    pub pool_hits: AtomicU64,
     pub skipped: AtomicU64,
     pub decode_failed: AtomicU64,
     pub short: AtomicU64,
@@ -908,7 +916,17 @@ struct Fetched {
     audio: Option<AudioItem>,
     /// Source rectangle [x, y, w, h] to output (crop + resize) instead of the whole frame.
     crop: Option<[f32; 4]>,
+    /// Decoded pool: Fill (decode raw, convert from it, pool it) or Miss (hits never reach the
+    /// decoders: the IO task completes them, next_batch serves them).
+    pool: crate::decoded_pool::HostUse<crate::video_pool::PooledClip>,
 }
+
+/// A pooled clip a batch slot is served from (slot, the clip's cell, the use's crop).
+type PoolHit = (
+    usize,
+    Arc<crate::decoded_pool::HostCell<crate::video_pool::PooledClip>>,
+    Option<[f32; 4]>,
+);
 
 struct Batch {
     step: u64,
@@ -938,6 +956,8 @@ struct Batch {
     end_position: std::sync::atomic::AtomicU64,
     /// Pinned float32 [B, C, S] audio for the batch (when configured).
     audio: Option<Arc<forebay_cuda::pinned::PinnedRegion>>,
+    /// Slots served from the decoded pool (by next_batch, on the lane stream).
+    hits: Mutex<Vec<PoolHit>>,
 }
 
 struct Session {
@@ -948,9 +968,12 @@ struct Session {
     decoders: HashMap<(VideoCodec, (u32, u32)), Decoder>,
     zero: CudaSlice<u8>,
     stats: Arc<LaneStats>,
+    /// Decoded pool fills: the conversion kernels (created on first use).
+    kernels: Option<Arc<crate::video_pool::Kernels>>,
 }
 
 impl Session {
+    /// The decoder for `codec` at output `size`; size (0, 0): raw output (decoded pool fills).
     fn decoder(&mut self, codec: VideoCodec, size: (u32, u32)) -> Option<&mut Decoder> {
         let c = match codec {
             VideoCodec::H264 => Codec::H264,
@@ -958,11 +981,16 @@ impl Session {
             _ => return None,
         };
         if !self.decoders.contains_key(&(codec, size)) {
-            let cfg = DecoderConfig {
-                output: Output::Rgb {
+            let output = if size == (0, 0) {
+                Output::Raw
+            } else {
+                Output::Rgb {
                     size: Some((size.1, size.0)),
                     planar: true,
-                },
+                }
+            };
+            let cfg = DecoderConfig {
+                output,
                 pad: self.pad,
                 ..Default::default()
             };
@@ -981,6 +1009,23 @@ impl Session {
         let slot_off = f.slot * frames as usize * frame_bytes;
         let t_start = std::time::Instant::now();
         let row = b.rows.lock().unwrap()[f.slot];
+        let pool = std::mem::replace(&mut f.pool, crate::decoded_pool::HostUse::Miss);
+        let filler = match pool {
+            crate::decoded_pool::HostUse::Fill(x) => Some(x),
+            _ => None,
+        };
+        let kernels = match (&filler, &self.kernels) {
+            (Some(_), None) => match crate::video_pool::Kernels::new(&self.ctx) {
+                Ok(k) => {
+                    self.kernels = Some(Arc::new(k));
+                    self.kernels.clone()
+                }
+                Err(_) => None,
+            },
+            (Some(_), Some(k)) => Some(k.clone()),
+            _ => None,
+        };
+        let mut filler = filler;
         let ok = (|| -> std::result::Result<(), String> {
             if injected(crate::debug::Fault::Decode, row) {
                 return Err(format!("injected decode failure (row {row})"));
@@ -991,10 +1036,14 @@ impl Session {
             let hevc_tid = forebay_index::annexb::hevc_max_temporal_id(&v.param_sets);
             let ctx = self.ctx.clone();
             let stats = self.stats.clone();
+            let filling = filler.is_some();
+            if filling && kernels.is_none() {
+                return Err("decoded pool: conversion kernels unavailable".into());
+            }
             let dec = self
-                .decoder(codec, size)
+                .decoder(codec, if filling { (0, 0) } else { size })
                 .ok_or_else(|| format!("no decoder for {codec:?}"))?;
-            dec.set_crop(f.crop);
+            dec.set_crop(if filling { None } else { f.crop });
             let stream = dec.stream().clone();
             let st0 = dec.stats();
             stream.wait(&b.writable).map_err(|e| e.to_string())?;
@@ -1050,7 +1099,40 @@ impl Session {
                     }
                 }
             }
+            if let (Some(fl), Some(kn)) = (filler.take(), &kernels) {
+                // Pool fill: the raw frames become the clip; the slot is converted from them with
+                // this use's crop (the kernel the unpooled path runs, on the same samples).
+                let color = dec.color();
+                let mut raw: HashMap<i64, Arc<crate::video_pool::PooledFrame>> = HashMap::new();
+                let mut frames = Vec::with_capacity(shown.len());
+                for (k, p) in shown.iter().enumerate() {
+                    if !raw.contains_key(p) {
+                        let fr = got.remove(p).ok_or_else(|| {
+                            format!("frame pts {p} not decoded (got {} frames)", got.len())
+                        })?;
+                        raw.insert(
+                            *p,
+                            Arc::new(crate::video_pool::PooledFrame {
+                                data: fr.data,
+                                width: fr.width,
+                                height: fr.height,
+                                format: fr.format,
+                                color,
+                            }),
+                        );
+                    }
+                    let pf = raw[p].clone();
+                    let dst = b.out_ptr + (slot_off + k * frame_bytes) as u64;
+                    kn.convert(&stream, &pf, f.crop, dst, (h, w))?;
+                    frames.push(pf);
+                }
+                let ready = stream.record_event(None).map_err(|e| e.to_string())?;
+                fl.put(Arc::new(crate::video_pool::PooledClip::new(frames, ready)));
+            }
             for (k, p) in shown.iter().enumerate() {
+                if filling {
+                    break;
+                }
                 let fr = got.get(p).ok_or_else(|| {
                     format!(
                         "frame pts {p} not decoded (got {} frames, groups {})",
@@ -1069,7 +1151,7 @@ impl Session {
                     return Err(format!("copy: {r:?}"));
                 }
             }
-            if f.slot == 0 && crate::debug::verify_enabled() {
+            if f.slot == 0 && !filling && crate::debug::verify_enabled() {
                 verify(&ctx, size, v, ix, groups, bufs, shown, &got, &stream)?;
             }
             for (_, fr) in got.drain() {
@@ -1275,6 +1357,7 @@ fn session_thread(
         decoders: HashMap::new(),
         zero,
         stats,
+        kernels: None,
     };
     loop {
         let tw = std::time::Instant::now();
@@ -1302,6 +1385,11 @@ fn session_thread(
             return;
         }
     }
+}
+
+/// A pool hit's item: planned (its start time is reported); a failed plan fails the slot.
+fn item_ok(f: &Fetched) -> bool {
+    f.item.is_some()
 }
 
 /// After an item was decoded (or failed): its audio, start time / failure flags, and the batch
@@ -1457,12 +1545,33 @@ fn cpu_run(w: &mut crate::video_cpu::CpuWorker, f: &mut Fetched, stats: &LaneSta
         }
         stats.packets_fed.fetch_add(fed, Relaxed);
         stats.packets_dropped.fetch_add(dropped, Relaxed);
+        let filler = match std::mem::replace(&mut f.pool, crate::decoded_pool::HostUse::Miss) {
+            crate::decoded_pool::HostUse::Fill(x) => Some(x),
+            _ => None,
+        };
         let n = {
             let _s = crate::trace::span(c"video.cpu.clip").arg("frames", frames as u64);
-            w.decode(v.codec, runs, &targets, (h, wd), f.crop)?
+            w.decode(v.codec, runs, &targets, (h, wd), f.crop, filler.is_some())?
         };
         if n != frames as usize {
             return Err(format!("CPU decode produced {n} of {frames} frames"));
+        }
+        if let Some(fl) = filler {
+            // Pool fill: the uploaded raw frames (the layout NVDEC fills use) become the clip.
+            let mut kept = w.take_kept();
+            let mut raw: HashMap<i64, Arc<crate::video_pool::PooledFrame>> = HashMap::new();
+            let mut clip = Vec::with_capacity(shown.len());
+            for p in shown.iter() {
+                if !raw.contains_key(p) {
+                    let pf = kept
+                        .remove(p)
+                        .ok_or_else(|| format!("frame pts {p} not kept"))?;
+                    raw.insert(*p, Arc::new(pf));
+                }
+                clip.push(raw[p].clone());
+            }
+            let ready = w.stream().record_event(None).map_err(|e| e.to_string())?;
+            fl.put(Arc::new(crate::video_pool::PooledClip::new(clip, ready)));
         }
         let ev = w.stream().record_event(None).map_err(|e| e.to_string())?;
         b.copies.lock().unwrap().push(ev);
@@ -1520,6 +1629,8 @@ pub struct VideoLane {
     stats: Arc<LaneStats>,
     index_stats: Arc<IndexStats>,
     facts: Facts,
+    /// Decoded pool: the kernels hits are converted with (on the lane stream).
+    pool_kernels: Option<crate::video_pool::Kernels>,
 }
 
 /// What the lane is reading (for `explain`).
@@ -1743,6 +1854,8 @@ pub struct VideoSampleTable {
     pub bytes: Vec<u64>,
     pub aligned: Vec<bool>,
     pub short: Vec<bool>,
+    /// Resolved: served from the GPU decoded pool (cfg.gpu_pool_bytes): no read, no decode.
+    pub pool_hit: Vec<bool>,
 }
 
 /// Per step (resolved columns 0 without resolve).
@@ -1757,6 +1870,7 @@ pub struct VideoStepTable {
     pub gets: Vec<f64>,
     pub bytes: Vec<u64>,
     pub fetched: Vec<f64>,
+    pub pool_hits: Vec<u32>,
 }
 
 /// What a video lane will read and decode, step by step, without a GPU. Plan columns need no IO;
@@ -1942,6 +2056,10 @@ impl VideoPlanner {
         });
         let share = if us > 0 { fs as f64 / us as f64 } else { 1.0 };
         let (mut st, mut tt) = (VideoSampleTable::default(), VideoStepTable::default());
+        // The lane's pool placement, over the same items in the same order.
+        let mut pl = crate::decoded_pool::HostPlacement::<(u64, Vec<i64>), ()>::new(
+            cfg.gpu_pool_bytes as u64,
+        );
         for (k, ((q, it, bucket), p)) in items.iter().zip(planned).enumerate() {
             let step = s0 + q.saturating_sub(s0 * b) / b;
             let row = it.span.sample;
@@ -1964,12 +2082,25 @@ impl VideoPlanner {
             st.width.push(w);
             st.height.push(h);
             let (mut bytes, mut gets) = (0u64, 0u32);
-            let decoded = fed
-                .get(&k)
-                .copied()
-                .unwrap_or_else(|| (upper[k] as f64 * share).round() as u32);
+            let hit = match p.as_ref().and_then(|p| Some((p, p.ix.video.as_ref()?))) {
+                Some((p, v)) => pl
+                    .place(
+                        (row, p.shown.clone()),
+                        crate::video_pool::clip_bytes(p.shown.len(), v.width, v.height),
+                    )
+                    .is_hit(),
+                None => false,
+            };
+            st.pool_hit.push(hit);
+            let decoded = if hit {
+                0
+            } else {
+                fed.get(&k)
+                    .copied()
+                    .unwrap_or_else(|| (upper[k] as f64 * share).round() as u32)
+            };
             let mut reqs = Vec::new();
-            if let Some(p) = &p {
+            if let (Some(p), false) = (&p, hit) {
                 let r = &m.rows[row as usize];
                 let obj = m.objects[r.media.0 as usize].clone();
                 for g in &p.groups {
@@ -2013,9 +2144,11 @@ impl VideoPlanner {
                 tt.gets.push(0.0);
                 tt.bytes.push(0);
                 tt.fetched.push(0.0);
+                tt.pool_hits.push(0);
             }
             let i = tt.step.len() - 1;
             tt.samples[i] += 1;
+            tt.pool_hits[i] += hit as u32;
             tt.decoded[i] += decoded as u64;
             tt.decoded_px[i] += decoded as u64 * w as u64 * h as u64;
             tt.bytes[i] += bytes;
@@ -2501,6 +2634,17 @@ impl VideoLane {
                 "no decoders: sessions and cpu_decoders are both 0".into(),
             ));
         }
+        if cfg.gpu_pool_bytes > 0 && cfg.audio.is_some() {
+            return Err(Error::Other(
+                "video decoded pool: not with audio (clips' audio is decoded per use)".into(),
+            ));
+        }
+        let pool_kernels = if cfg.gpu_pool_bytes > 0 {
+            Some(crate::video_pool::Kernels::new(&ctx).map_err(Error::Other)?)
+        } else {
+            None
+        };
+        let pool_cap = cfg.gpu_pool_bytes as u64;
         // A decode thread that panics is reported by next_batch (else its queue would stall).
         let panicked: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let guard =
@@ -2540,6 +2684,8 @@ impl VideoLane {
                     Box::new(move || session_thread(c, j, hybrid, pad, d, slot_bytes, aout, st)),
                 ))?;
         }
+        // The IO task completes pool hits itself (they never reach a decoder).
+        let done_io = done_tx.clone();
         drop(done_tx);
 
         // IO: item by item, in planner order, `lookahead` items in flight.
@@ -2635,24 +2781,44 @@ impl VideoLane {
             // Stage 2 (sequential): reserve the item's media bytes in position order, so items further
             // back can never hold the arena while the head item waits (bytes return after decode).
             let budget2 = budget.clone();
+            // Decoded pool placement, in position order (the planner runs the same).
+            let mut placement = crate::decoded_pool::HostPlacement::<
+                (u64, Vec<i64>),
+                crate::video_pool::PooledClip,
+            >::new(pool_cap);
             let reserved = planned.then(move |(q, it, bucket, planned)| {
                 let budget = budget2.clone();
+                let pool = match planned
+                    .as_ref()
+                    .and_then(|p| Some((p, p.ix.video.as_ref()?)))
+                {
+                    Some((p, v)) if pool_cap > 0 => placement.place(
+                        (it.span.sample, p.shown.clone()),
+                        crate::video_pool::clip_bytes(p.shown.len(), v.width, v.height),
+                    ),
+                    _ => crate::decoded_pool::HostUse::Miss,
+                };
+                let hit = pool.is_hit();
                 async move {
-                    let need: u64 = planned.as_ref().map_or(0, |p| {
-                        p.groups
-                            .iter()
-                            .map(|g| g.range.end - g.range.start)
-                            .sum::<u64>()
-                            + p.aud.as_ref().map_or(0, |a| a.range.end - a.range.start)
-                    });
+                    let need: u64 = if hit {
+                        0
+                    } else {
+                        planned.as_ref().map_or(0, |p| {
+                            p.groups
+                                .iter()
+                                .map(|g| g.range.end - g.range.start)
+                                .sum::<u64>()
+                                + p.aud.as_ref().map_or(0, |a| a.range.end - a.range.start)
+                        })
+                    };
                     let permits = (need.div_ceil(BUDGET_UNIT) as u32).clamp(1, budget_units);
                     let permit = budget.acquire_many_owned(permits).await.ok();
-                    (q, it, bucket, planned, permit)
+                    (q, it, bucket, planned, permit, pool)
                 }
             });
             // Stage 3 (concurrent, in order): the media reads.
             let items = reserved
-                .map(|(q, it, bucket, planned, permit)| {
+                .map(|(q, it, bucket, planned, permit, pool)| {
                     let (sched, rows, objects, stats) = (
                         sched2.clone(),
                         rows2.clone(),
@@ -2676,6 +2842,7 @@ impl VideoLane {
                             .as_ref()
                             .map(|p| p.frame_index.clone())
                             .unwrap_or_default();
+                        let hit = pool.is_hit();
                         let item = async {
                             let Planned {
                                 ix,
@@ -2685,6 +2852,10 @@ impl VideoLane {
                                 aud,
                                 ..
                             } = planned?;
+                            if hit {
+                                // Served from the pool: nothing to read.
+                                return Some((ix, Vec::new(), Vec::new(), shown, t0));
+                            }
                             // One read_many_mut: a clip's frame groups (and audio) are
                             // neighbouring ranges of one object, merged into few GETs.
                             let obj = objects[r.media.0 as usize].clone();
@@ -2729,7 +2900,7 @@ impl VideoLane {
                             item,
                             audio,
                             permit,
-                            (short, crop, frame_index),
+                            (short, crop, frame_index, pool),
                         )
                     }
                 })
@@ -2740,7 +2911,7 @@ impl VideoLane {
             // batches). Decode failures are handled at the batch (a copy of another item); so are
             // read failures when bucketing (every batch is one bucket's planned items).
             let (mut step, mut slot, mut skipped) = (start, 0usize, 0usize);
-            while let Some((q, it, bucket, item, audio, permit, (short, crop, frame_index))) =
+            while let Some((q, it, bucket, item, audio, permit, (short, crop, frame_index, pool))) =
                 items.next().await
             {
                 if item.is_none() && !no_skip {
@@ -2798,6 +2969,7 @@ impl VideoLane {
                         skipped: AtomicUsize::new(std::mem::take(&mut skipped)),
                         end_position: AtomicU64::new(0),
                         audio: audio_buf,
+                        hits: Mutex::new(Vec::new()),
                     }));
                 }
                 let batch = current.clone().unwrap();
@@ -2835,8 +3007,17 @@ impl VideoLane {
                     item,
                     audio,
                     _permit: permit,
+                    pool,
                 };
-                if !tokio::task::block_in_place(|| jobs_io.0.push(f)) {
+                if let crate::decoded_pool::HostUse::Hit(c) = &f.pool {
+                    // Pool hit: next_batch converts it from the pooled clip (whose fill, at an
+                    // earlier position, is done by then); the slot is complete now.
+                    f.batch.hits.lock().unwrap().push((slot, c.clone(), crop));
+                    let ok = item_ok(&f);
+                    if !tokio::task::block_in_place(|| complete(f, ok, None, &stats2, &done_io)) {
+                        return;
+                    }
+                } else if !tokio::task::block_in_place(|| jobs_io.0.push(f)) {
                     return;
                 }
                 slot += 1;
@@ -2880,6 +3061,7 @@ impl VideoLane {
             stats,
             index_stats,
             facts,
+            pool_kernels,
         })
     }
 
@@ -2958,6 +3140,33 @@ impl VideoLane {
         }
         self.next += 1;
         let (frames, h, w) = b.shape;
+        let hits = std::mem::take(&mut *b.hits.lock().unwrap());
+        if let (false, Some(k)) = (hits.is_empty(), &self.pool_kernels) {
+            let slot_bytes = frames as u64 * 3 * (h * w) as u64;
+            for (slot, cell, crop) in hits {
+                let served = match cell.wait() {
+                    Some(clip) if clip.frames.len() == frames as usize => k
+                        .serve(
+                            &self.stream,
+                            &clip,
+                            crop,
+                            b.out_ptr + slot as u64 * slot_bytes,
+                            (h, w),
+                        )
+                        .is_ok(),
+                    _ => false,
+                };
+                if served {
+                    self.stats.pool_hits.fetch_add(1, Relaxed);
+                } else {
+                    // Its fill failed (or was skipped): the slot fails like a decode failure.
+                    self.stats.decode_failed.fetch_add(1, Relaxed);
+                    b.fails.fetch_add(1, Relaxed);
+                    b.failed.lock().unwrap()[slot] = true;
+                    b.starts.lock().unwrap()[slot] = f64::NAN;
+                }
+            }
+        }
         // Decode failures: fill the slot with a copy of the next decoded item (cyclically), frames on
         // the lane stream and audio in the pinned buffer before its upload.
         let failed = b.failed.lock().unwrap().clone();
@@ -3071,6 +3280,7 @@ impl VideoLane {
         let (s, x) = (&self.stats, &self.index_stats);
         vec![
             ("items", s.items.load(Relaxed)),
+            ("pool_hits", s.pool_hits.load(Relaxed)),
             ("cpu_item_ns", self.jobs.cpu_ns.load(Relaxed)),
             ("cpu_items", self.jobs.cpu_taken.load(Relaxed)),
             ("queue_depth_sum", self.jobs.depth_sum.load(Relaxed)),

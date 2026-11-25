@@ -153,6 +153,8 @@ pub(crate) struct CpuWorker {
     slot: usize,
     /// Crops: samples outside the frame get this colour (padding) instead of edge pixels.
     pad: Option<[u8; 3]>,
+    /// Decoded pool fill in progress: each target frame's uploaded raw planes, by pts.
+    keep: Option<HashMap<i64, crate::video_pool::PooledFrame>>,
 }
 
 impl CpuWorker {
@@ -173,6 +175,7 @@ impl CpuWorker {
             ring: Vec::new(),
             slot: 0,
             pad,
+            keep: None,
         })
     }
 
@@ -207,8 +210,14 @@ impl CpuWorker {
         Ok(i)
     }
 
+    /// The raw frames kept by the last decode(keep = true), by pts.
+    pub fn take_kept(&mut self) -> HashMap<i64, crate::video_pool::PooledFrame> {
+        self.keep.take().unwrap_or_default()
+    }
+
     /// Decode `runs` (each: Annex-B parameter sets, then (access unit, pts) in decode order) and
-    /// convert every decoded frame whose pts is in `targets` into its output slots ((h, w) RGB).
+    /// convert every decoded frame whose pts is in `targets` into its output slots ((h, w) RGB);
+    /// `keep`: also keep each target frame's raw planes on the device (take_kept), for the pool.
     pub fn decode(
         &mut self,
         codec: VideoCodec,
@@ -216,7 +225,9 @@ impl CpuWorker {
         targets: &HashMap<i64, Target>,
         size: (u32, u32),
         crop: Option<[f32; 4]>,
+        keep: bool,
     ) -> Result<usize, String> {
+        self.keep = keep.then(HashMap::new);
         let mut dec = match self.decoders.remove(&codec) {
             Some(d) => d,
             None => CpuDecoder::new(codec)?,
@@ -255,6 +266,7 @@ impl CpuWorker {
     fn convert_444(
         &mut self,
         f: &ff::AVFrame,
+        pts: i64,
         t: &Target,
         (oh, ow): (u32, u32),
         crop: Option<[f32; 4]>,
@@ -291,6 +303,23 @@ impl CpuWorker {
             Matrix::from_h273(f.colorspace as u8)
         };
         let color = ColorParams::new(matrix, full || gbr).with_pad(self.pad);
+        if let Some(k) = &mut self.keep {
+            // SAFETY: fully written by the copy below.
+            let mut d = unsafe { self.stream.alloc::<u8>(bytes) }.map_err(|e| e.to_string())?;
+            self.stream
+                .memcpy_dtod(&dev.slice(0..bytes), &mut d)
+                .map_err(|e| e.to_string())?;
+            k.insert(
+                pts,
+                crate::video_pool::PooledFrame {
+                    data: d,
+                    width: w as u32,
+                    height: h as u32,
+                    format: forebay_cuda::FrameFormat::Yuv444,
+                    color,
+                },
+            );
+        }
         let (py, _g) = cudarc::driver::DevicePtr::device_ptr(&*dev, &self.stream);
         let (pu, pv) = (py + (w * h) as u64, py + (2 * w * h) as u64);
         let (pitch, sw, sh, dw, dh, planar) =
@@ -351,7 +380,7 @@ impl CpuWorker {
         ];
         if p444.iter().any(|&p| fmt == p as i32) {
             let gbr = fmt == Px::AV_PIX_FMT_GBRP as i32;
-            return self.convert_444(f, t, (oh, ow), crop, done, gbr, full);
+            return self.convert_444(f, pts, t, (oh, ow), crop, done, gbr, full);
         }
         if fmt != ff::AVPixelFormat::AV_PIX_FMT_YUV420P as i32
             && fmt != ff::AVPixelFormat::AV_PIX_FMT_YUVJ420P as i32
@@ -396,6 +425,23 @@ impl CpuWorker {
             .map_err(|e| e.to_string())?;
         let matrix = Matrix::from_h273(f.colorspace as u8);
         let color = ColorParams::new(matrix, full).with_pad(self.pad);
+        if let Some(k) = &mut self.keep {
+            // SAFETY: fully written by the copy below.
+            let mut d = unsafe { self.stream.alloc::<u8>(bytes) }.map_err(|e| e.to_string())?;
+            self.stream
+                .memcpy_dtod(&dev.slice(0..bytes), &mut d)
+                .map_err(|e| e.to_string())?;
+            k.insert(
+                pts,
+                crate::video_pool::PooledFrame {
+                    data: d,
+                    width: w as u32,
+                    height: h as u32,
+                    format: forebay_cuda::FrameFormat::Nv12Even,
+                    color,
+                },
+            );
+        }
         let (src, _g) = cudarc::driver::DevicePtr::device_ptr(&*dev, &self.stream);
         let chroma = src + (pw * he) as u64;
         let (pitch, sw, sh, dw, dh, planar) =

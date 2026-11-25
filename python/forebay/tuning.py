@@ -15,7 +15,7 @@ local_staged_mb / remote_staged_mb (tensor lane bytes in flight: small for local
 chunks stay in L3, latency x bandwidth for remote stores), local_window / remote_window (chunks
 in flight per streamed read), inline_first (sequential readers), max_inflight_mb,
 steps_in_flight (python stage: steps read at once), decoded_pool_mb (audio / patches: host decoded
-pool), threads / lookahead / max_batches_out / io_limit (to_torch's knobs; override the pipeline's
+pool), gpu_pool_mb (video / images: GPU decoded pool), threads / lookahead / max_batches_out / io_limit (to_torch's knobs; override the pipeline's
 when set).
 """
 from __future__ import annotations
@@ -56,6 +56,11 @@ class Tuning:
     #: (audio) or a volume's decompressed chunks (patches, CPU decompression) kept so later uses
     #: skip the decode. Outputs never depend on it; plan_view() models its hits (pool_hit).
     decoded_pool_mb: int | None = None
+    #: Video (and images with a window plan) lanes: GPU decoded pool (MiB of VRAM; default 0, off).
+    #: Video: a clip's shown frames at full resolution serve later uses of the same frames of the
+    #: same video (keyframe-aligned clips of oversampled videos repeat; random starts do not);
+    #: images: Window(gpu_pool_mb), which this overrides. plan_view(resolve=True) models its hits.
+    gpu_pool_mb: int | None = None
     #: The loader's own knobs (to_torch's): decode / worker threads, batches read ahead, finished
     #: batches held, IO concurrency. Set here they override the pipeline's values, so one saved
     #: Tuning is a whole machine profile.
@@ -71,9 +76,12 @@ class Tuning:
         return {m[k]: v for k, v in self.set().items() if k in m}
 
     def lane_kw(self, lane: str) -> dict:
-        """Lane arguments outside the IO tuning dict (decoded_pool_mb: audio / patches)."""
+        """Lane arguments outside the IO tuning dict (decoded_pool_mb: audio / patches;
+        gpu_pool_mb: video / images)."""
         if lane in ("audio", "patches") and self.decoded_pool_mb is not None:
             return {"decoded_pool_mb": int(self.decoded_pool_mb)}
+        if lane in ("video", "image") and self.gpu_pool_mb is not None:
+            return {"gpu_pool_mb": int(self.gpu_pool_mb)}
         return {}
 
     def as_kw(self) -> dict:

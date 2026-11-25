@@ -54,6 +54,7 @@ pub fn frame_shape(f: &Frame) -> Vec<i64> {
         FrameFormat::RgbInterleaved => vec![h, w, 3],
         FrameFormat::RgbPlanar => vec![3, h, w],
         FrameFormat::Nv12 => vec![h * 3 / 2, w],
+        FrameFormat::Nv12Even | FrameFormat::Yuv444 => vec![f.data.len() as i64],
     }
 }
 

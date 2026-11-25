@@ -981,7 +981,7 @@ impl VideoPlanner {
         source="lance", align="random", short="pad", segments=None, table=None, weights=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), fit="squash", pad=None, window_reuse=0, window_pool_mb=256, window_block_mb=16,
-        rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None))]
+        rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None, gpu_pool_mb=0))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -1036,6 +1036,7 @@ impl VideoPlanner {
         spread: Option<f64>,
         whole: bool,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
+        gpu_pool_mb: usize,
     ) -> PyResult<Self> {
         let mut cfg = video_cfg(
             uri,
@@ -1089,6 +1090,7 @@ impl VideoPlanner {
             whole,
         )?;
         cfg.tuning = tuning_of(tuning.as_ref())?;
+        cfg.gpu_pool_bytes = gpu_pool_mb << 20;
         let planner = py
             .detach(|| forebay_engine::video::VideoPlanner::new(cfg))
             .map_err(err)?;
@@ -1142,6 +1144,7 @@ impl VideoPlanner {
         a.set_item("bytes", st.bytes)?;
         a.set_item("aligned", st.aligned)?;
         a.set_item("short", st.short)?;
+        a.set_item("pool_hit", st.pool_hit)?;
         let b = pyo3::types::PyDict::new(py);
         b.set_item("step", tt.step)?;
         b.set_item("bucket", tt.bucket)?;
@@ -1151,6 +1154,7 @@ impl VideoPlanner {
         b.set_item("gets", tt.gets)?;
         b.set_item("bytes", tt.bytes)?;
         b.set_item("fetched", tt.fetched)?;
+        b.set_item("pool_hits", tt.pool_hits)?;
         Ok((a, b))
     }
 }
@@ -1171,7 +1175,7 @@ impl VideoLane {
         source="lance", align="random", short="pad", segments=None, table=None, weights=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), fit="squash", pad=None, window_reuse=0, window_pool_mb=256, window_block_mb=16,
-        rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None))]
+        rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None, gpu_pool_mb=0))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1225,6 +1229,7 @@ impl VideoLane {
         spread: Option<f64>,
         whole: bool,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
+        gpu_pool_mb: usize,
     ) -> PyResult<Self> {
         let mut cfg = video_cfg(
             uri,
@@ -1278,6 +1283,7 @@ impl VideoLane {
             whole,
         )?;
         cfg.tuning = tuning_of(tuning.as_ref())?;
+        cfg.gpu_pool_bytes = gpu_pool_mb << 20;
         let lane = py.detach(|| VLane::new(cfg)).map_err(err)?;
         let len = lane.len();
         Ok(VideoLane {
