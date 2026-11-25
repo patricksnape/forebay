@@ -1637,6 +1637,8 @@ fn patch_cfg(
     c.region = kwarg(kw, "region", "us-east-1".to_string())?;
     c.manifest = kwarg(kw, "manifest", None::<String>)?.map(Into::into);
     c.weights = kwarg(kw, "weights", None::<Vec<f64>>)?;
+    c.gpu_decompress = kwarg(kw, "gpu_decompress", false)?;
+    c.nvcomp_lib = kwarg(kw, "nvcomp_lib", None::<String>)?.map(Into::into);
     c.plan_window = window_spec(
         kwarg(kw, "window_reuse", 0u32)?,
         kwarg(kw, "window_pool_mb", 256u64)?,

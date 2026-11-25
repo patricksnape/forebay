@@ -134,3 +134,52 @@ pub struct Rgb8Image {
 unsafe impl cudarc::driver::DeviceRepr for Rgb8Image {}
 // SAFETY: integers only: all-zero bits are valid.
 unsafe impl cudarc::driver::ValidAsZeroBits for Rgb8Image {}
+
+const PATCH_GATHER_SRC: &str = include_str!("kernels/patch_gather.cu");
+
+/// A patch slot for [`patch_gather`] (layout matches `SlotDesc` in kernels/patch_gather.cu).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PatchSlotDesc {
+    pub start: [i64; 3],
+    pub dims: [i32; 3],
+    pub chunk: [i32; 3],
+    pub c0: [i32; 3],
+    pub tn: [i32; 3],
+    pub table: i32,
+    pub valid: i32,
+}
+
+/// A decompressed chunk for [`patch_gather`] (layout matches `ChunkDesc`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PatchChunkDesc {
+    pub img: u64,
+    pub lab: u64,
+    pub img_elem: i32,
+    pub lab_elem: i32,
+    pub cs: [i32; 3],
+    pub ok: i32,
+}
+
+// SAFETY: plain-old-data with the kernel's SlotDesc layout (repr(C)); any bit pattern is valid.
+unsafe impl cudarc::driver::DeviceRepr for PatchSlotDesc {}
+// SAFETY: integers only: all-zero bits are a valid value.
+unsafe impl cudarc::driver::ValidAsZeroBits for PatchSlotDesc {}
+// SAFETY: plain-old-data with the kernel's ChunkDesc layout (repr(C)); any bit pattern is valid.
+unsafe impl cudarc::driver::DeviceRepr for PatchChunkDesc {}
+// SAFETY: integers only: all-zero bits are a valid value.
+unsafe impl cudarc::driver::ValidAsZeroBits for PatchChunkDesc {}
+
+/// Load the patch gather kernel: `patch_gather(dec, slots, chunks, out_img, out_lab, pd, ph, pw,
+/// channels, esize, pad)`, grid (ceil(pw / 64), ph, pd * B), block 64.
+pub fn patch_gather(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> {
+    static PTX: OnceLock<Result<Ptx, String>> = OnceLock::new();
+    let ptx = match PTX
+        .get_or_init(|| cudarc::nvrtc::compile_ptx(PATCH_GATHER_SRC).map_err(|e| format!("{e:?}")))
+    {
+        Ok(p) => p.clone(),
+        Err(e) => panic!("NVRTC failed to compile patch_gather.cu (a bug in forebay): {e}"),
+    };
+    cached(ctx, PATCH_GATHER_SRC, "patch_gather", &ptx)
+}

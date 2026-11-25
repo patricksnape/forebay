@@ -350,6 +350,7 @@ class _Patches:
     ratios: tuple | None = None
     pad_value: float = 0.0
     intensity: tuple | None = None
+    decompress: str = "cpu"
 
 
 @dataclass(frozen=True)
@@ -525,7 +526,7 @@ class Pipeline:
                                            None if buckets is None else tuple(float(b) for b in buckets), blob))
 
     def patches(self, size=(96, 96, 96), samples: int = 4, pos: float = 1.0, neg: float = 1.0, ratios=None,
-                pad_value: float = 0.0, intensity=None) -> Pipeline:
+                pad_value: float = 0.0, intensity=None, decompress: str = "cpu") -> Pipeline:
         """3D patches from a volume dataset (forebay.tools.ingest_volumes), MONAI RandCropByPosNegLabel
         style: each volume gives `samples` patches per epoch (weights scale that); a patch is centred
         on a foreground voxel (any label > 0) with odds pos : neg, else on a background voxel, and
@@ -537,7 +538,12 @@ class Pipeline:
         batch["image"]: [B, C, D, H, W] in the stored dtype, or float32 scaled by `intensity` =
         (a_min, a_max, b_min, b_max[, clip=True]) as MONAI ScaleIntensityRange; batch["label"]:
         [B, 1, D, H, W] uint8; batch["row"], ["class"], ["centre"], ["start"] per patch. With
-        Plan(window=Window(reuse=samples)) a volume is read whole once and serves all its patches."""
+        Plan(window=Window(reuse=samples)) a volume is read whole once and serves all its patches.
+        decompress: "cpu" (workers decompress chunks and assemble patches) or "gpu" (nvCOMP
+        decompresses every chunk of a batch in one call and a gather kernel assembles the patches;
+        the workers only copy compressed chunks; needs nvidia-libnvcomp) or "auto"."""
+        if decompress not in ("cpu", "gpu", "auto"):
+            raise ValueError("decompress: 'cpu', 'gpu' or 'auto'")
         sz = (size,) * 3 if isinstance(size, int) else tuple(int(x) for x in size)
         if len(sz) != 3:
             raise ValueError("size: (D, H, W) or an int")
@@ -545,7 +551,8 @@ class Pipeline:
             raise ValueError("intensity: (a_min, a_max, b_min, b_max[, clip])")
         return replace(self, _patches=_Patches(sz, int(samples), float(pos), float(neg),
                                                None if ratios is None else tuple(float(r) for r in ratios),
-                                               float(pad_value), None if intensity is None else tuple(intensity)))
+                                               float(pad_value), None if intensity is None else tuple(intensity),
+                                               decompress))
 
     def python(self, fn, columns=None, threads: int = 8, collate=None, device=None, lookahead: int = 4,
                on_error: str = "raise", blobs: str = "view") -> Pipeline:
@@ -576,6 +583,12 @@ class Pipeline:
                   dp_rank=p.rank[1], shuffle=p.shuffle, threads=self._threads, lookahead=self._lookahead,
                   device=self._device, max_batches_out=self._max_batches_out, io_limit=max(self._io_limit, 32),
                   endpoint=p.source.endpoint, region=p.source.region)
+        if pa.decompress != "cpu":
+            lib = _nvcomp_path()
+            if lib is None and pa.decompress == "gpu":
+                raise ImportError('patches(decompress="gpu") needs nvCOMP: pip install nvidia-libnvcomp-cu13 or -cu12')
+            if lib is not None:
+                kw.update(gpu_decompress=True, nvcomp_lib=lib)
         kw.update(self._spec_kw())
         return (p.source.uri, p.local_batch, pa.size), kw
 

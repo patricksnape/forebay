@@ -1,0 +1,31 @@
+"""patches(decompress="gpu") == patches(decompress="cpu"), bit for bit: nvCOMP decompression of the
+volume chunks + the gather kernel against the CPU workers' decode + assemble, on 96^3 patches
+(150 batches), 160^3 patches larger than the volumes (pad value -1000) and an odd 40 x 200 x 72
+shape (both padded in every batch). python bench/patch/check_patches_gpu.py VOLUME_LANCE"""
+import sys
+
+import torch
+import forebay as fb
+
+uri = sys.argv[1]
+
+
+def pipe(dec, size, pad, seed):
+    return (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=2, seed=seed))
+            .patches(size=size, pad_value=pad, decompress=dec).to_torch("cuda:0"))
+
+
+for size, pad, n, seed in (((96, 96, 96), 0.0, 150, 11), ((160, 160, 160), -1000.0, 40, 5), ((40, 200, 72), 0.0, 40, 5)):
+    # Both pipelines in lockstep, compared batch by batch (nothing kept).
+    ia, ib = iter(pipe("cpu", size, pad, seed)), iter(pipe("gpu", size, pad, seed))
+    padded = 0
+    for i, ((_, x), (_, y)) in enumerate(zip(ia, ib)):
+        assert list(x["row"]) == list(y["row"]), "rows differ"
+        assert torch.equal(x["image"], y["image"]) and torch.equal(x["label"], y["label"]), f"{size}: GPU != CPU"
+        padded += int((x["image"] == pad).any())
+        if i == n - 1:
+            break
+    ia.close()
+    ib.close()
+    print(f"{size}, pad {pad}: GPU == CPU on {n} batches ({padded} with pad voxels)")
+print("ok")

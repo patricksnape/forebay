@@ -72,6 +72,11 @@ pub struct PatchConfig {
     pub weights: Option<Vec<f64>>,
     /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
     pub tuning: crate::Tuning,
+    /// Decompress volume chunks on the GPU (nvCOMP zstd) and assemble patches there (a gather
+    /// kernel); the CPU workers only copy compressed chunks into staging.
+    pub gpu_decompress: bool,
+    /// libnvcomp to load for GPU decompression (None: the loader's search path).
+    pub nvcomp_lib: Option<PathBuf>,
 }
 
 impl PatchConfig {
@@ -101,6 +106,8 @@ impl PatchConfig {
             plan_window: None,
             weights: None,
             tuning: Default::default(),
+            gpu_decompress: false,
+            nvcomp_lib: None,
         }
     }
 }
@@ -869,6 +876,119 @@ struct Staged {
     fails: AtomicUsize,
     slots: Vec<Slot>,
     draws: Vec<PatchDraw>,
+    /// GPU mode: bytes of staging taken by compressed chunks (bump-allocated by the workers) and each
+    /// slot's staged chunks (None: failed).
+    gpu_used: AtomicUsize,
+    gpu_slots: Mutex<Vec<Option<SlotGpu>>>,
+    /// Each slot's volume (dims, chunk size), for the gather.
+    vols: Vec<([u32; 3], [u32; 3])>,
+}
+
+/// One compressed FBZC blob in staging: its header and its frames' (staging offset, length).
+struct StagedBlob {
+    header: forebay_codec::Header,
+    frames: Vec<(usize, u32)>,
+}
+
+/// A chunk of a GPU-mode slot (None blobs: missing / failed chunk, gathered as pad).
+struct GpuChunk {
+    img: Option<StagedBlob>,
+    lab: Option<StagedBlob>,
+    size: [u32; 3],
+}
+
+/// A GPU-mode slot: its chunks in table order (chunks_of order: z, y, x over the box) and the
+/// table's first chunk coordinate and extent.
+struct SlotGpu {
+    chunks: Vec<GpuChunk>,
+    c0: [i32; 3],
+    tn: [i32; 3],
+}
+
+/// nvCOMP input alignment for staged frames.
+const GPU_ALIGN: usize = 16;
+
+/// Copy an FBZC blob's frames into `staging` (bump allocator `used`, at most `cap` bytes).
+fn stage_fbzc(
+    blob: &[u8],
+    staging: &PinnedRegion,
+    used: &AtomicUsize,
+    cap: usize,
+) -> Option<StagedBlob> {
+    let header = forebay_codec::parse(blob).ok()?;
+    let need: usize = header
+        .frames
+        .iter()
+        .map(|r| r.len().next_multiple_of(GPU_ALIGN))
+        .sum();
+    let start = used.fetch_add(need + GPU_ALIGN, Relaxed);
+    if start + need + GPU_ALIGN > cap {
+        return None;
+    }
+    let mut at = start.next_multiple_of(GPU_ALIGN);
+    let mut frames = Vec::with_capacity(header.frames.len());
+    for r in &header.frames {
+        // SAFETY: [start, start + need + GPU_ALIGN) was reserved for this blob alone inside the
+        // staging region (cap <= its length); `at` stays inside it.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                blob[r.clone()].as_ptr(),
+                staging.as_ptr().add(at),
+                r.len(),
+            )
+        };
+        frames.push((at, r.len() as u32));
+        at += r.len().next_multiple_of(GPU_ALIGN);
+    }
+    Some(StagedBlob { header, frames })
+}
+
+/// GPU mode: stage a slot's compressed chunks (image blobs `img`, label blobs `lab`, in `chunks`
+/// order) for decompression and gather on the device.
+#[allow(clippy::too_many_arguments)]
+fn stage_slot(
+    vi: &VolumeIndex,
+    draw: &PatchDraw,
+    size: [u32; 3],
+    chunks: &[usize],
+    img: &[Option<Buf>],
+    lab: &[Option<Buf>],
+    staging: &PinnedRegion,
+    used: &AtomicUsize,
+    cap: usize,
+) -> SlotGpu {
+    let s = draw.start;
+    let r = [0, 1, 2].map(|k| {
+        let lo = s[k].max(0) as u32;
+        let hi = (s[k] + size[k] as i64).min(vi.dims[k] as i64).max(0) as u32;
+        (lo / vi.chunk[k], hi.div_ceil(vi.chunk[k]))
+    });
+    let c0 = r.map(|(a, _)| a as i32);
+    let tn = r.map(|(a, b)| b.saturating_sub(a) as i32);
+    let chunks = chunks
+        .iter()
+        .enumerate()
+        .map(|(j, &id)| {
+            let (_, cs) = vi.chunk_box(id);
+            let st = |b: &Option<Buf>| b.as_ref().and_then(|b| stage_fbzc(b, staging, used, cap));
+            GpuChunk {
+                img: st(&img[j]),
+                lab: st(&lab[j]),
+                size: cs,
+            }
+        })
+        .collect();
+    SlotGpu { chunks, c0, tn }
+}
+
+/// GPU-mode device state: nvCOMP, its batch decompressor, the gather kernel, the device copy of
+/// staging and the decompressed-chunk region.
+struct PatchGpu {
+    nvcomp: Arc<forebay_cuda::nvcomp::Nvcomp>,
+    zstd: Option<forebay_cuda::nvcomp::ZstdBatch>,
+    gather: cudarc::driver::CudaFunction,
+    dstage: cudarc::driver::CudaSlice<u8>,
+    dec: Option<cudarc::driver::CudaSlice<u8>>,
 }
 
 struct Job {
@@ -900,6 +1020,11 @@ pub struct PatchLane {
     n: u64,
     dtype: DType,
     channels: u32,
+    gpu: Option<PatchGpu>,
+    /// GPU mode: nvCOMP statuses (staging offset, frames) of each upload in flight, checked when
+    /// its staging retires (same order as `uploading`).
+    statuses: Vec<Option<(usize, usize)>>,
+    pad: Vec<u8>,
 }
 
 impl PatchLane {
@@ -956,12 +1081,47 @@ impl PatchLane {
             BufferPool::new(ctx.clone(), lab_slot * b, cfg.max_batches_out),
         );
         let nstage = cfg.lookahead.max(1) + 2;
+        // GPU mode stages compressed chunks plus their tables: bound by the chunks a patch can touch
+        // (a box spans size / chunk + 2 chunks per axis), each at most its raw size (+ zstd framing).
+        let gpu_cap = if cfg.gpu_decompress {
+            let mut cap = 0usize;
+            for vi in m.index.iter() {
+                let raw = vi.chunk.iter().map(|&c| c as usize).product::<usize>()
+                    * (vi.channels as usize * vi.dtype.size() + 1);
+                let per: usize = (0..3)
+                    .map(|k| cfg.size[k] as usize / vi.chunk[k] as usize + 2)
+                    .product();
+                cap = cap.max(b * per * (raw + raw / 16 + 4 * GPU_ALIGN + 4096));
+            }
+            cap
+        } else {
+            0
+        };
+        let gpu_tail = if cfg.gpu_decompress {
+            gpu_cap / 64 + (1 << 20)
+        } else {
+            0
+        };
+        let stage_bytes = (stride * b).max(gpu_cap + gpu_tail);
         let (free_tx, free_rx) = sync_channel::<Arc<PinnedRegion>>(nstage);
         for _ in 0..nstage {
             free_tx
-                .send(Arc::new(PinnedRegion::alloc(&ctx, stride * b)?))
+                .send(Arc::new(PinnedRegion::alloc(&ctx, stage_bytes)?))
                 .map_err(|e| Error::Other(e.to_string()))?;
         }
+        let gpu = if cfg.gpu_decompress {
+            Some(PatchGpu {
+                nvcomp: forebay_cuda::nvcomp::Nvcomp::load(cfg.nvcomp_lib.as_deref())
+                    .map_err(Error::Other)?,
+                zstd: None,
+                gather: forebay_cuda::kernels::patch_gather(&ctx)?,
+                // SAFETY: written by the H2D of each step before any kernel reads it.
+                dstage: unsafe { stream.alloc::<u8>(stage_bytes) }?,
+                dec: None,
+            })
+        } else {
+            None
+        };
         let fatal: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let stop = Arc::new(AtomicBool::new(false));
 
@@ -970,6 +1130,7 @@ impl PatchLane {
         let job_rx = Arc::new(Mutex::new(job_rx));
         let (done_tx, done_rx) = sync_channel::<Arc<Staged>>(nstage);
         let pad = pad_bytes(dtype, cfg.pad_value);
+        let cfg_pad = cfg.pad_value;
         for _ in 0..cfg.threads.max(1) {
             let (rx, tx, index, pad) = (
                 job_rx.clone(),
@@ -978,6 +1139,7 @@ impl PatchLane {
                 pad.clone(),
             );
             let size = cfg.size;
+            let gpu_mode = cfg.gpu_decompress;
             std::thread::Builder::new()
                 .name("forebay-patch".into())
                 .spawn(move || {
@@ -989,6 +1151,29 @@ impl PatchLane {
                         let bt = &job.batch;
                         let s = &bt.slots[job.slot];
                         let vi = &index[s.unit as usize];
+                        if gpu_mode {
+                            // Copy the compressed chunks into staging; nvCOMP and the gather kernel do
+                            // the rest on the device.
+                            let k = job.chunks.len();
+                            let sg = stage_slot(
+                                vi,
+                                &bt.draws[job.slot],
+                                size,
+                                &job.chunks,
+                                &job.bufs[..k],
+                                &job.bufs[k..],
+                                &bt.staging,
+                                &bt.gpu_used,
+                                gpu_cap,
+                            );
+                            bt.gpu_slots.lock().unwrap()[job.slot] = Some(sg);
+                            let last = bt.left.fetch_sub(1, Relaxed) == 1;
+                            drop(job.bufs);
+                            if last && tx.send(job.batch.clone()).is_err() {
+                                return;
+                            }
+                            continue;
+                        }
                         let base = bt.staging.as_ptr();
                         // SAFETY: slot `job.slot` owns bytes [slot * stride, (slot + 1) * stride)
                         // of the staging region, which outlives the batch; no other job writes them.
@@ -1074,13 +1259,24 @@ impl PatchLane {
                     }
                 };
                 let mut got = got.into_iter();
+                let n_slots = slots.len();
+                let vols: Vec<([u32; 3], [u32; 3])> = slots
+                    .iter()
+                    .map(|s| {
+                        let vi = &m.index[s.unit as usize];
+                        (vi.dims, vi.chunk)
+                    })
+                    .collect();
                 let bt = Arc::new(Staged {
                     step,
                     staging,
-                    left: AtomicUsize::new(slots.len()),
+                    left: AtomicUsize::new(n_slots),
                     fails: AtomicUsize::new(0),
                     draws: planned.iter().map(|p| p.0).collect(),
                     slots,
+                    gpu_used: AtomicUsize::new(0),
+                    gpu_slots: Mutex::new((0..n_slots).map(|_| None).collect()),
+                    vols,
                 });
                 if bt.slots.is_empty() {
                     *fatal2.lock().unwrap() = Some(format!("step {step} has no patches"));
@@ -1137,6 +1333,9 @@ impl PatchLane {
             next: 0,
             dtype,
             channels,
+            gpu,
+            statuses: Vec::new(),
+            pad: pad_bytes(dtype, cfg_pad),
         }
         .started())
     }
@@ -1163,6 +1362,18 @@ impl PatchLane {
         while i < self.uploading.len() {
             if self.uploading[i].0.is_complete() {
                 let (_, s) = self.uploading.swap_remove(i);
+                let st = self.statuses.swap_remove(i);
+                if let Some((off, n)) = st {
+                    // SAFETY: the completed work copied n i32 statuses to [off, off + 4n) of this
+                    // staging region, which nothing writes until it is handed back below.
+                    let v =
+                        unsafe { std::slice::from_raw_parts(s.as_ptr().add(off) as *const i32, n) };
+                    if let Some((k, x)) = v.iter().enumerate().find(|(_, x)| **x != 0) {
+                        self.fatal.lock().unwrap().get_or_insert(format!(
+                            "nvCOMP zstd: frame {k} of {n} failed (status {x}): corrupt volume chunk?"
+                        ));
+                    }
+                }
                 let _ = self.free_tx.try_send(s);
             } else {
                 i += 1;
@@ -1214,7 +1425,12 @@ impl PatchLane {
         let pl = lab.device_ptr(&self.stream).0;
         let base = bt.staging.as_ptr();
         let k = bt.slots.len().min(b);
-        for i in 0..k {
+        let gpu_status = if self.gpu.is_some() {
+            Some(self.gpu_batch(&bt, pi, pl)?)
+        } else {
+            None
+        };
+        for i in 0..if gpu_status.is_some() { 0 } else { k } {
             // SAFETY: the staging region outlives the copies (kept in `uploading` until the event
             // after them completes); destinations lie inside the pooled batch buffers.
             unsafe {
@@ -1241,6 +1457,7 @@ impl PatchLane {
         let done = self.ctx.new_event(None)?;
         done.record(&self.stream)?;
         self.uploading.push((done, bt.staging.clone()));
+        self.statuses.push(gpu_status);
         let ready = Arc::new(ready);
         let [d, h, w] = self.cfg.size.map(|x| x as i64);
         let image = DeviceTensor::new(
@@ -1274,6 +1491,231 @@ impl PatchLane {
             starts: bt.draws.iter().map(|d| d.start).collect(),
             failures: bt.fails.load(Relaxed),
         })
+    }
+
+    /// GPU mode: upload the step's compressed chunks and tables, decompress every frame with one
+    /// nvCOMP call, gather the patches into the batch buffers. Returns the statuses' (staging offset,
+    /// frames), checked when the staging retires.
+    fn gpu_batch(&mut self, bt: &Staged, pi: u64, pl: u64) -> Result<(usize, usize)> {
+        use cudarc::driver::{LaunchConfig, PushKernelArg};
+        use forebay_cuda::kernels::{PatchChunkDesc, PatchSlotDesc};
+
+        let _s = crate::trace::span(c"patch.gpu").arg("step", bt.step);
+        let g = self.gpu.as_mut().unwrap();
+        let slots = bt.gpu_slots.lock().unwrap();
+        let elem = |h: &forebay_codec::Header| match h.filter {
+            forebay_codec::Filter::None => Some(0),
+            forebay_codec::Filter::Shuffle { elem } => Some(elem as i32),
+            forebay_codec::Filter::Rgb8 { .. } => None,
+        };
+        // Decompressed layout: each blob at a 256-aligned offset, its frames at i x frame size.
+        let mut cur = 0usize;
+        let mut offs = Vec::new(); // per slot, per chunk: (img offset, lab offset)
+        for sg in slots.iter() {
+            let mut v = Vec::new();
+            for c in sg.as_ref().map_or(&[][..], |s| &s.chunks[..]) {
+                let mut place = |b: &Option<StagedBlob>| {
+                    b.as_ref().map(|b| {
+                        let o = cur;
+                        cur += b.header.total.next_multiple_of(256);
+                        o
+                    })
+                };
+                let (a, l) = (place(&c.img), place(&c.lab));
+                v.push((a, l));
+            }
+            offs.push(v);
+        }
+        if g.dec.as_ref().is_none_or(|d| d.len() < cur.max(1)) {
+            // SAFETY: every byte the gather reads is written by the decompression first.
+            g.dec = Some(unsafe { self.stream.alloc::<u8>(cur.max(1) + cur / 4) }?);
+        }
+        let dbase = g.dstage.device_ptr(&self.stream).0;
+        let decp = g.dec.as_ref().unwrap().device_ptr(&self.stream).0;
+        let mut frames = Vec::new();
+        let mut max_frame = 1usize;
+        let mut sdesc = Vec::with_capacity(slots.len());
+        let mut cdesc: Vec<PatchChunkDesc> = Vec::new();
+        let mut fails = 0usize;
+        for (i, sg) in slots.iter().enumerate() {
+            let Some(sg) = sg else {
+                sdesc.push(PatchSlotDesc::default());
+                fails += 1;
+                continue;
+            };
+            let table = cdesc.len() as i32;
+            let mut slot_ok = true;
+            for (c, (oi, ol)) in sg.chunks.iter().zip(&offs[i]) {
+                let mut d = PatchChunkDesc {
+                    cs: c.size.map(|x| x as i32),
+                    ..Default::default()
+                };
+                if let (Some(bi), Some(bl), Some(o1), Some(o2)) = (&c.img, &c.lab, oi, ol)
+                    && let (Some(e1), Some(e2)) = (elem(&bi.header), elem(&bl.header))
+                {
+                    for (b, base) in [(bi, *o1), (bl, *o2)] {
+                        max_frame = max_frame.max(b.header.chunk);
+                        for (j, &(so, len)) in b.frames.iter().enumerate() {
+                            frames.push((
+                                dbase + so as u64,
+                                len as usize,
+                                decp + (base + j * b.header.chunk) as u64,
+                                b.header.chunk_len(j),
+                            ));
+                        }
+                    }
+                    d.img = *o1 as u64;
+                    d.lab = *o2 as u64;
+                    d.img_elem = e1;
+                    d.lab_elem = e2;
+                    d.ok = 1;
+                } else {
+                    slot_ok = false;
+                }
+                cdesc.push(d);
+            }
+            if !slot_ok {
+                fails += 1;
+            }
+            sdesc.push(PatchSlotDesc {
+                start: bt.draws[i].start,
+                dims: [0; 3],
+                chunk: [0; 3],
+                c0: sg.c0,
+                tn: sg.tn,
+                table,
+                valid: 1,
+            });
+        }
+        // Volume geometry per slot (dims, chunk grid) from the slots' volumes.
+        for (i, d) in sdesc.iter_mut().enumerate() {
+            if d.valid == 1 {
+                let vi = &bt.vols[i];
+                d.dims = vi.0.map(|x| x as i32);
+                d.chunk = vi.1.map(|x| x as i32);
+            }
+        }
+        drop(slots);
+        bt.fails.fetch_add(fails, Relaxed);
+        // Tables, statuses and descriptors after the staged chunks, uploaded with them.
+        let words = forebay_cuda::nvcomp::table_words(&frames);
+        let mut at = bt.gpu_used.load(Relaxed).next_multiple_of(64);
+        let mut put = |bytes: &[u8], align: usize| -> Result<usize> {
+            let o = at.next_multiple_of(align);
+            if o + bytes.len() > bt.staging.len() {
+                return Err(Error::Other(
+                    "patch lane: GPU staging full (a bug: the bound is too small)".into(),
+                ));
+            }
+            // SAFETY: [o, o + len) lies inside this step's staging, past every staged chunk.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    bytes.as_ptr(),
+                    bt.staging.as_ptr().add(o),
+                    bytes.len(),
+                )
+            };
+            at = o + bytes.len();
+            Ok(o)
+        };
+        fn raw<T>(v: &[T]) -> &[u8] {
+            // SAFETY: plain-old-data descriptors / words viewed as bytes.
+            unsafe { std::slice::from_raw_parts(v.as_ptr().cast(), std::mem::size_of_val(v)) }
+        }
+        let t_off = put(raw(&words), 8)?;
+        let st_off = put(&vec![0u8; 4 * frames.len()], 8)?;
+        let s_off = put(raw(&sdesc), 16)?;
+        let c_off = put(
+            raw(&cdesc
+                .iter()
+                .copied()
+                .chain(std::iter::once(PatchChunkDesc::default()))
+                .collect::<Vec<_>>()),
+            16,
+        )?;
+        // SAFETY: staging [0, at) is initialised (chunks, then the tail just written); the staging
+        // outlives the copy (kept in `uploading`); dstage holds at least the staging's bytes.
+        let r = unsafe {
+            sys::cuMemcpyHtoDAsync_v2(
+                dbase,
+                bt.staging.as_ptr().cast(),
+                at,
+                self.stream.cu_stream(),
+            )
+        };
+        if r != sys::CUresult::CUDA_SUCCESS {
+            return Err(Error::Other(format!("H2D: {r:?}")));
+        }
+        if g.zstd
+            .as_ref()
+            .is_none_or(|z| z.max_chunks() < frames.len())
+        {
+            g.zstd = Some(
+                forebay_cuda::nvcomp::ZstdBatch::new(
+                    g.nvcomp.clone(),
+                    &self.stream,
+                    frames.len() + frames.len() / 4 + 16,
+                    max_frame,
+                )
+                .map_err(Error::Other)?,
+            );
+        }
+        g.zstd
+            .as_mut()
+            .unwrap()
+            .decompress(
+                &self.stream,
+                frames.len(),
+                dbase + t_off as u64,
+                dbase + st_off as u64,
+            )
+            .map_err(Error::Other)?;
+        // SAFETY: statuses back to the same offset of the (pinned) staging, on the stream after the
+        // decompression; checked once this step's upload event completes.
+        let r = unsafe {
+            sys::cuMemcpyDtoHAsync_v2(
+                bt.staging.as_ptr().add(st_off).cast(),
+                dbase + st_off as u64,
+                4 * frames.len(),
+                self.stream.cu_stream(),
+            )
+        };
+        if r != sys::CUresult::CUDA_SUCCESS {
+            return Err(Error::Other(format!("status copy: {r:?}")));
+        }
+        let [pd, ph, pw] = self.cfg.size.map(|x| x as i32);
+        let (ch, es) = (self.channels as i32, self.dtype.size() as i32);
+        let mut padv = 0u64;
+        for (k, b) in self.pad.iter().enumerate().take(8) {
+            padv |= (*b as u64) << (8 * k);
+        }
+        let (sp, cp) = (dbase + s_off as u64, dbase + c_off as u64);
+        let lc = LaunchConfig {
+            grid_dim: (
+                (pw as u32).div_ceil(64),
+                ph as u32,
+                (pd as u32) * sdesc.len() as u32,
+            ),
+            block_dim: (64, 1, 1),
+            shared_mem_bytes: 0,
+        };
+        let mut lb = self.stream.launch_builder(&g.gather);
+        lb.arg(&decp)
+            .arg(&sp)
+            .arg(&cp)
+            .arg(&pi)
+            .arg(&pl)
+            .arg(&pd)
+            .arg(&ph)
+            .arg(&pw)
+            .arg(&ch)
+            .arg(&es)
+            .arg(&padv);
+        // SAFETY: matches patch_gather; descriptors and decompressed chunks were laid out above and
+        // uploaded / decompressed on this stream; outputs are the batch buffers ([B, C, D, H, W]
+        // of es bytes, [B, 1, D, H, W] u8) for sdesc.len() <= B slots.
+        unsafe { lb.launch(lc) }?;
+        Ok((st_off, frames.len()))
     }
 
     /// Volumes in the dataset.
