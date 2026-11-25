@@ -1,7 +1,29 @@
 //! CUDA kernels, compiled at runtime with NVRTC (no nvcc needed to build forebay).
 use cudarc::driver::{CudaContext, CudaFunction, DriverError};
 use cudarc::nvrtc::Ptx;
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// Functions already loaded, per (device, source, function): loading a module JIT-compiles its PTX
+/// for the device (~4 ms each; every lane and CPU decode worker loads its kernels: 45 ms of a video
+/// lane's start-up). forebay uses each device's primary context, so the ordinal identifies it.
+fn cached(
+    ctx: &Arc<CudaContext>,
+    src: &'static str,
+    name: &'static str,
+    ptx: &Ptx,
+) -> Result<CudaFunction, DriverError> {
+    type Key = (usize, usize, &'static str);
+    static LOADED: OnceLock<Mutex<HashMap<Key, CudaFunction>>> = OnceLock::new();
+    let key = (ctx.ordinal(), src.as_ptr() as usize, name);
+    let map = LOADED.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(f) = map.lock().unwrap().get(&key) {
+        return Ok(f.clone());
+    }
+    let f = ctx.load_module(ptx.clone())?.load_function(name)?;
+    map.lock().unwrap().insert(key, f.clone());
+    Ok(f)
+}
 
 const NV12_TO_RGB_SRC: &str = include_str!("kernels/nv12_to_rgb.cu");
 
@@ -16,7 +38,7 @@ pub fn nv12_to_rgb(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> 
         Ok(p) => p.clone(),
         Err(e) => panic!("NVRTC failed to compile nv12_to_rgb.cu (a bug in forebay): {e}"),
     };
-    ctx.load_module(ptx)?.load_function("nv12_to_rgb")
+    cached(ctx, NV12_TO_RGB_SRC, "nv12_to_rgb", &ptx)
 }
 
 /// Load the planar YUV 4:4:4 -> RGB crop + resize kernel (`py, pu, pv, pitch, sw, sh, out, dw, dh,
@@ -26,7 +48,7 @@ pub fn yuv444_to_rgb_crop(ctx: &Arc<CudaContext>) -> Result<CudaFunction, Driver
         Ok(p) => p.clone(),
         Err(e) => panic!("NVRTC failed to compile nv12_to_rgb.cu (a bug in forebay): {e}"),
     };
-    ctx.load_module(ptx)?.load_function("yuv444_to_rgb_crop")
+    cached(ctx, NV12_TO_RGB_SRC, "yuv444_to_rgb_crop", &ptx)
 }
 
 /// Load the NV12 -> RGB crop + resize kernel (`nv12_to_rgb` args + source rect rx, ry, rw, rh).
@@ -35,7 +57,7 @@ pub fn nv12_to_rgb_crop(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverEr
         Ok(p) => p.clone(),
         Err(e) => panic!("NVRTC failed to compile nv12_to_rgb.cu (a bug in forebay): {e}"),
     };
-    ctx.load_module(ptx)?.load_function("nv12_to_rgb_crop")
+    cached(ctx, NV12_TO_RGB_SRC, "nv12_to_rgb_crop", &ptx)
 }
 
 const CROP_RESIZE_SRC: &str = include_str!("kernels/crop_resize.cu");
@@ -72,12 +94,12 @@ pub fn crop_resize(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> 
         Ok(p) => p.clone(),
         Err(e) => panic!("NVRTC failed to compile crop_resize.cu (a bug in forebay): {e}"),
     };
-    ctx.load_module(ptx)?.load_function("crop_resize")
+    cached(ctx, CROP_RESIZE_SRC, "crop_resize", &ptx)
 }
 
 const UNSHUFFLE_SRC: &str = include_str!("kernels/unshuffle.cu");
 
-fn blob_filters(ctx: &Arc<CudaContext>, name: &str) -> Result<CudaFunction, DriverError> {
+fn blob_filters(ctx: &Arc<CudaContext>, name: &'static str) -> Result<CudaFunction, DriverError> {
     static PTX: OnceLock<Result<Ptx, String>> = OnceLock::new();
     let ptx = match PTX
         .get_or_init(|| cudarc::nvrtc::compile_ptx(UNSHUFFLE_SRC).map_err(|e| format!("{e:?}")))
@@ -85,7 +107,7 @@ fn blob_filters(ctx: &Arc<CudaContext>, name: &str) -> Result<CudaFunction, Driv
         Ok(p) => p.clone(),
         Err(e) => panic!("NVRTC failed to compile unshuffle.cu (a bug in forebay): {e}"),
     };
-    ctx.load_module(ptx)?.load_function(name)
+    cached(ctx, UNSHUFFLE_SRC, name, &ptx)
 }
 
 /// Byte un-shuffle: `unshuffle(in, out, n, elem, in_stride, out_stride)`, grid (ceil(n/256), rows),

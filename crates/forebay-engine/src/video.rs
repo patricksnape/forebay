@@ -2310,7 +2310,10 @@ impl VideoLane {
         let rt = cfg.tuning.runtime(2)?;
         let ctx = CudaContext::new(cfg.device)?;
         ctx.bind_to_thread()?;
-        let arena = forebay_cuda::pinned::local_pinned_arena(&ctx, cfg.arena_bytes)?;
+        // Heap, not pinned: nothing is DMA'd from it (NVDEC takes the bitstream from host memory, the
+        // CPU decoders read it; GPU copies come from their own pinned rings), and pinning 256 MiB
+        // took 145 ms of the lane's start-up.
+        let arena = forebay_core::arena::Arena::heap(cfg.arena_bytes);
         let VideoModel {
             remote,
             objects,
@@ -2345,7 +2348,8 @@ impl VideoLane {
         // batches in flight. Hybrid needs CPU items' batches far enough ahead to have slack: add the
         // lookahead's batches (at most 1 GiB more), else CPU workers find no item they can take.
         let hybrid_extra = if cfg.sessions > 0 && cfg.cpu_decoders > 0 {
-            (cfg.lookahead.div_ceil(cfg.batch.max(1))).min((1usize << 30) / out_bytes.max(1))
+            let cap = cfg.tuning.hybrid_extra_mb.unwrap_or(1024) << 20;
+            (cfg.lookahead.div_ceil(cfg.batch.max(1))).min(cap / out_bytes.max(1))
         } else {
             0
         };
@@ -3008,6 +3012,9 @@ impl Drop for VideoLane {
         // lane's threads, decoders and device memory go with it.
         self.jobs.close();
         self.pool.close();
+        if let Some(p) = &self.audio_pool {
+            p.close();
+        }
         self.io.abort();
         let _ = self.stream.synchronize();
         let rt = std::mem::replace(

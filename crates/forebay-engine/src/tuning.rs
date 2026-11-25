@@ -29,6 +29,9 @@ pub struct Tuning {
     /// (default 5): sessions need a little CPU (parsing, feeding) to keep the decoder busy, and
     /// lose it to a full set of CPU decoders otherwise. 0 = same priority.
     pub cpu_decode_nice: Option<i32>,
+    /// Video lane (hybrid): device memory (MiB) for the extra output batches CPU workers decode
+    /// ahead into (default 1024; whole-video 222^2 batches: ~1.2 GB of a hybrid lane's ~2 GB).
+    pub hybrid_extra_mb: Option<usize>,
 }
 
 impl Tuning {

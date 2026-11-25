@@ -49,6 +49,8 @@ class Tuning:
     cpu_decode_nice: int | None = None
     #: Video lane (decode "cpu" / "hybrid"): CPU decode workers (overrides .video(cpu_threads=)).
     cpu_decoders: int | None = None
+    #: Video lane (hybrid): VRAM (MiB) for output batches CPU workers decode ahead into (default 1024).
+    hybrid_extra_mb: int | None = None
     #: The loader's own knobs (to_torch's): decode / worker threads, batches read ahead, finished
     #: batches held, IO concurrency. Set here they override the pipeline's values, so one saved
     #: Tuning is a whole machine profile.
@@ -70,7 +72,7 @@ class Tuning:
                   local_staged=b(self.local_staged_mb), remote_staged=b(self.remote_staged_mb),
                   local_window=self.local_window, remote_window=self.remote_window, inline_first=self.inline_first,
                   max_inflight_bytes=b(self.max_inflight_mb), staging_buffers=self.staging_buffers,
-                  cpu_decode_nice=self.cpu_decode_nice)
+                  cpu_decode_nice=self.cpu_decode_nice, hybrid_extra_mb=self.hybrid_extra_mb)
         return {k: v for k, v in kw.items() if v is not None}
 
     def set(self) -> dict:
