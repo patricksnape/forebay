@@ -41,6 +41,10 @@ class Video:
     budget: float = 1.3
     sample: int = 24
     steps: int = 100
+    #: align="keyframe" pipelines: clips start only on keyframes, so a GOP also bounds start-point
+    #: variety. Candidates must give at least this many keyframes per second (measured on the
+    #: encoded sample); None: 1.0 for keyframe-aligned pipelines, no constraint otherwise.
+    min_starts_per_s: float | None = None
     pipeline: object = None
     workers: int = 4
 
@@ -57,12 +61,12 @@ class GopReport:
     def text(self) -> str:
         lines = [f"GOP selection: {self.sampled_videos} videos re-encoded per candidate, {self.clips} planned clips each"]
         best = min(r["bytes_per_s"] for r in self.rows if r["gop"] is not None)
-        lines.append("  gop      bytes/s   x smallest  decoded/clip  decoded/shown  NVDEC ms/clip")
+        lines.append("  gop      bytes/s   x smallest  decoded/clip  decoded/shown  NVDEC ms/clip  starts/s")
         for r in self.rows:
             g = "source" if r["gop"] is None else f"{r['gop']:g} s"
             mark = "  <- chosen" if r["gop"] == self.chosen else ""
             lines.append(f"  {g:<7} {r['bytes_per_s'] / 1e3:8.0f} kB {r['bytes_per_s'] / best:8.2f}x {r['decoded']:12.1f} "
-                         f"{r['decoded'] / max(r['frames'], 1):13.2f} {r['cost_ms']:13.2f}{mark}")
+                         f"{r['decoded'] / max(r['frames'], 1):13.2f} {r['cost_ms']:13.2f} {r.get('starts_per_s', 0):9.2f}{mark}")
         lines.append(f"  chosen: the cheapest decode within {self.budget:g}x the smallest re-encode's bytes")
         return "\n".join(lines + [f"  note: {n}" for n in self.notes])
 
@@ -129,7 +133,7 @@ def _write_sample(out, paths, workers, per_row=False):
     from forebay.tools import ingest_lance as IL
 
     sch = IL.schema()
-    sizes, secs = [], []
+    sizes, secs, keys = [], [], []
 
     def one(ip):
         i, p = ip
@@ -145,9 +149,11 @@ def _write_sample(out, paths, workers, per_row=False):
                 rows = list(ex.map(one, [(i, paths[i]) for i in range(c, min(c + 32, len(paths)))]))
                 sizes.extend(len(r[2]) for r in rows)
                 secs.extend(r[4].get("duration_s") or 0.0 for r in rows)
+                keys.extend(len(r[4].get("keyframe_times") or []) for r in rows)
                 yield IL._batch(rows, sch, blob_array)
 
     lance.write_dataset(pa.RecordBatchReader.from_batches(sch, batches()), out, schema=sch, mode="overwrite")
+    _write_sample.keyframes = sum(keys)  # (last call's keyframe count: the start-point check)
     return (sizes, secs) if per_row else (sum(sizes), sum(secs))
 
 
@@ -204,18 +210,27 @@ def choose_gop(pipe, spec: Video | None = None, src=None, tmpdir: str | None = N
             dec = s["decoded"][ok].astype(float)
             px = (s["width"][ok].astype(float) * s["height"][ok].astype(float))
             out.append(dict(gop=g, bytes_per_s=nbytes / max(secs, 1e-9), decoded=dec.mean(),
+                            starts_per_s=_write_sample.keyframes / max(secs, 1e-9),
                             frames=s["frames"][ok].mean(), io_bytes=s["bytes"][ok].mean(),
                             cost_ms=float(((dec * (px + PICTURE_PX)).mean()) / unit * 1e3)))
             for p in ([] if g is None else paths):
                 os.unlink(p)
         enc = [r for r in out if r["gop"] is not None]
+        min_starts = spec.min_starts_per_s
+        if min_starts is None and pipe._video.align == "keyframe":
+            min_starts = 1.0
+        if min_starts is not None:
+            # (10% slack: keyframe counts over clip durations land just under 1 / GOP, e.g. 10 in 10.03 s.)
+            varied = [r for r in enc if r["starts_per_s"] >= 0.9 * min_starts]
+            enc = varied or [max(enc, key=lambda r: r["starts_per_s"])]
         best = min(r["bytes_per_s"] for r in enc)
         ok_rows = [r for r in enc if r["bytes_per_s"] <= spec.budget * best] or [min(enc, key=lambda r: r["bytes_per_s"])]
         chosen = min(ok_rows, key=lambda r: (round(r["cost_ms"], 3), -r["gop"]))["gop"]
         notes = []
-        if pipe._video.align == "keyframe":
-            notes.append("align='keyframe': clips start on keyframes, so a longer GOP also means fewer distinct starts "
-                         f"(~{10 / chosen:.0f} per 10 s at {chosen:g} s)")
+        if min_starts is not None:
+            got = next(r["starts_per_s"] for r in out if r["gop"] == chosen)
+            notes.append(f"start-point variety: candidates with >= {min_starts:g} keyframes per second (clips start "
+                         f"on keyframes); chosen {got:.2f} /s")
         return GopReport(out, chosen, spec.budget, len(rows), clips, notes)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -289,6 +304,11 @@ def choose_per_video(pipe, spec: Video, src_uri, rows, work, manifest_bin=None, 
     objs = _objects_at(objs, meta["dataset_uri"], src_uri)
     col = "media" if "media" in meta["blob_columns"] else meta["blob_columns"][0]
     cands = sorted(spec.candidates)
+    min_starts = spec.min_starts_per_s
+    if min_starts is None and pipe._video.align == "keyframe":
+        min_starts = 1.0
+    if min_starts is not None:  # forced keyframes every g s: 1 / g starts per second
+        cands = [g for g in cands if 1.0 / g >= min_starts] or [cands[0]]
     lo, hi = cands[0], cands[-1]
     srcs = _extract(src_uri, objs, rows_tbl, col, rows, endpoint, work)
     unit = (1280 * 720 + PICTURE_PX) * NVDEC_FPS_720P
@@ -320,7 +340,7 @@ def choose_per_video(pipe, spec: Video, src_uri, rows, work, manifest_bin=None, 
     w = np.asarray([uses[r] for r in rows])
     G = np.asarray(cands)
     B = a[:, None] + k[:, None] / G[None]  # [video, candidate]
-    D = w[:, None] * (d_lo[:, None] + (d_hi - d_lo)[:, None] * (G[None] - lo) / (hi - lo))
+    D = w[:, None] * (d_lo[:, None] + (d_hi - d_lo)[:, None] * (G[None] - lo) / max(hi - lo, 1e-9))
     cap = spec.budget * B[:, -1].sum()
 
     def pick(lam):
