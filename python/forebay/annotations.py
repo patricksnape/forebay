@@ -106,6 +106,17 @@ def _manifest_scalars(ds):
     return tbl.select(keep)
 
 
+def _manifest_version(ds) -> int:
+    import json
+
+    fs, root = _fs(ds)
+    try:
+        with fs.open_input_file(root.rstrip("/") + "/_forebay/meta.json") as f:
+            return int(json.loads(f.read()).get("dataset_version", 0))
+    except (OSError, ValueError):
+        return 0
+
+
 def _is_lance(ds) -> bool:
     if ds.uri.startswith(("http://", "https://")):
         return False
@@ -166,11 +177,15 @@ class Annotator:
     interval_kinds: dict = field(default_factory=dict)
 
     def __post_init__(self):
+        if self.ds.uri.startswith(("http://", "https://")):
+            raise ValueError(f"{self.ds.uri}: read-only (http): annotate a local or s3:// copy of the manifest")
         self.key, self.keys = row_keys(self.ds, self.key)
         self.index = {k: i for i, k in enumerate(self.keys)}
         if len(self.index) != len(self.keys):
             raise ValueError(f"row key column {self.key!r} has duplicate values: pass a unique key=")
-        self.version = _lance(self.ds).version
+        # Lance datasets: their version; other manifests (index_files / shards / records / unions):
+        # the manifest's. Sets are matched by row-key fingerprint either way.
+        self.version = _lance(self.ds).version if _is_lance(self.ds) else _manifest_version(self.ds)
 
     def _rows_of(self, on_values, how="exact"):
         rows = np.full(len(on_values), -1, np.int64)

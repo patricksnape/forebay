@@ -1,0 +1,70 @@
+"""Annotations on datasets that are not Lance (index_files / index_shards manifests): annotate,
+commit, attributes, a plan filtered by them; http datasets refuse to annotate."""
+import io
+import os
+import tarfile
+
+import numpy as np
+import pytest
+
+pytest.importorskip("pyarrow")
+import forebay as fb  # noqa: E402
+
+
+def _files_dataset(tmp_path):
+    from forebay.tools.index_files import index_files
+
+    img = tmp_path / "img"
+    for c in ("cat", "dog"):
+        (img / c).mkdir(parents=True)
+        for i in range(6):
+            (img / c / f"{c}{i}.jpg").write_bytes(b"\xff\xd8" + os.urandom(64) + b"\xff\xd9")
+    root = str(tmp_path / "ds")
+    os.makedirs(root)
+    index_files(root, str(img / "**" / "*.jpg"), label="parent")
+    return fb.Dataset(root)
+
+
+def _shards_dataset(tmp_path):
+    from forebay.tools.index_shards import index
+
+    d = tmp_path / "shards"
+    d.mkdir()
+    with tarfile.open(d / "a.tar", "w") as tf:
+        for i in range(8):
+            for ext, b in (("jpg", os.urandom(50)), ("cls", str(i % 2).encode())):
+                ti = tarfile.TarInfo(f"s/k{i}.{ext}")
+                ti.size = len(b)
+                tf.addfile(ti, io.BytesIO(b))
+    index(str(d))
+    return fb.Dataset(str(d))
+
+
+@pytest.mark.parametrize("make", [_files_dataset, _shards_dataset])
+def test_annotate_manifest_dataset(tmp_path, make):
+    ds = make(tmp_path)
+    key, keys = fb.annotations.row_keys(ds)
+    ann = fb.annotate(ds, "meta")
+    ann.from_table({key: keys, "quality": [float(i) / len(keys) for i in range(len(keys))],
+                    "split": ["train" if i % 3 else "held" for i in range(len(keys))]},
+                   on=key, columns={"quality": fb.Numeric(), "split": fb.Category()})
+    out = ann.commit()
+    assert out.endswith("/_forebay/annotations/meta/v1")
+    a = fb.attributes(ds)
+    assert "quality" in a and "split" in a
+    assert np.allclose(a["quality"], [i / len(keys) for i in range(len(keys))])
+    plan = fb.Plan(ds, batch=2, where="split == 'train' and quality > 0.2")
+    view = fb.Pipeline(plan).image(size=32).plan_view(steps=4, columns=("split", "quality"))
+    train = a.names["split"].index("train")
+    assert (view.samples["split"] == train).all() and (view.samples["quality"] > 0.2).all()
+    # A second version.
+    ann2 = fb.annotate(ds, "meta")
+    ann2.from_table({key: keys, "quality": [0.5] * len(keys)}, on=key, columns={"quality": fb.Numeric()})
+    ann2.commit()
+    assert fb.list_annotations(ds)["meta"] == [1, 2]
+    assert np.allclose(fb.attributes(ds)["quality"], 0.5)
+
+
+def test_http_refuses():
+    with pytest.raises(ValueError, match="read-only"):
+        fb.annotate(fb.Dataset("http://127.0.0.1:1/x"), "meta")
