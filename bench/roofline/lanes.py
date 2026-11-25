@@ -20,6 +20,7 @@ Warm-up batches are excluded; the files are read once beforehand to put them in 
 import argparse
 import glob
 import os
+import sys
 import resource
 import time
 
@@ -27,16 +28,21 @@ import forebay as fb
 import torch
 
 
+# Every dataset this harness (and the SPDL comparison) reads: the ones not being measured are
+# dropped from the page cache before a run, so the measured one stays resident.
+HARNESS_DATA = [os.path.expanduser("~/.cache/claude-scratch/" + d) for d in (
+    "datasets/latents", "datasets/flow/sintel", "datasets/medical", "datasets/in500", "datasets/k400",
+    "baked", "roofline-sintel-fbzc")]
+RESIDENT = [None]
+
+
 def warm(paths):
-    n = 0
-    for p in paths:
-        with open(p, "rb") as f:
-            while True:
-                b = f.read(16 << 20)
-                if not b:
-                    break
-                n += len(b)
-    return n
+    """Make exactly `paths` resident (resources.make_resident); the share goes into the record."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from resources import make_resident
+
+    RESIDENT[0] = make_resident(list(paths), HARNESS_DATA)
+    return RESIDENT[0]
 
 
 def files_of(d):
@@ -248,7 +254,8 @@ def main():
         import json
 
         print("RESULT " + json.dumps({"samples_s": a.batches * a.batch / dt, "gbps": gbps, "roof_pct": 100 * gbps / roof_gbps,
-                                      "cpu_cores": dc / dt, "core_s_per_gb": dc / max(got / 1e9, 1e-9)}))
+                                      "cpu_cores": dc / dt, "core_s_per_gb": dc / max(got / 1e9, 1e-9),
+                                      "resident": RESIDENT[0]}))
 
 
 if __name__ == "__main__":

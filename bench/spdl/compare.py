@@ -312,7 +312,7 @@ def main():
 
     quiet = machine_quiet()
     if not quiet["quiet"]:
-        print(f"machine busy (GPU {quiet['gpu_util']:.0f}%, load {quiet['load']:.1f}, other GPU processes "
+        print(f"machine busy (GPU {quiet['gpu_util']:.0f}%, {quiet['cpu_busy']:.1f} cores busy, other GPU processes "
               f"{quiet['others']}): records marked noisy, no regression verdicts", flush=True)
     for case, (loaders, unit, _, _) in CASES.items():
         if a.only and case not in a.only.split(","):

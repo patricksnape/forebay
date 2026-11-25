@@ -99,7 +99,7 @@ def main():
 
     quiet = machine_quiet()
     if not quiet["quiet"]:
-        print(f"machine busy (GPU {quiet['gpu_util']:.0f}%, load {quiet['load']:.1f}): records marked noisy, "
+        print(f"machine busy (GPU {quiet['gpu_util']:.0f}%, {quiet['cpu_busy']:.1f} cores busy): records marked noisy, "
               "no regression verdicts", flush=True)
     for n in names:
         args, metric = WORKLOADS[n]

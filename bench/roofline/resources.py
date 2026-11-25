@@ -126,17 +126,67 @@ class Sampler:
 
 
 def machine_quiet(seconds: float = 3.0) -> dict:
-    """Background load before measuring: GPU utilisation (NVML, sampled), other processes on the GPU,
-    1-minute load average. Quiet: GPU <= 10%, load <= 2.5."""
+    """Background load before measuring, while this harness is idle: GPU utilisation (NVML,
+    sampled), other processes holding > 256 MiB on the GPU, and CPU cores busy system-wide over the
+    window (not the load average: it decays over minutes and counts the previous benchmark).
+    Quiet: GPU <= 10% and <= 1.5 cores busy."""
     import pynvml
 
     pynvml.nvmlInit()
     h = pynvml.nvmlDeviceGetHandleByIndex(0)
+    psutil.cpu_percent(None)
     util = []
     t = time.monotonic()
     while time.monotonic() - t < seconds:
         util.append(pynvml.nvmlDeviceGetUtilizationRates(h).gpu)
         time.sleep(0.2)
+    busy = psutil.cpu_percent(None) / 100 * (os.cpu_count() or 1)
     others = [p.pid for p in pynvml.nvmlDeviceGetComputeRunningProcesses(h) if (p.usedGpuMemory or 0) > 256 << 20]
-    g, load = sum(util) / len(util), os.getloadavg()[0]
-    return {"quiet": g <= 10 and load <= 2.5, "gpu_util": g, "load": load, "others": len(others)}
+    g = sum(util) / len(util)
+    return {"quiet": g <= 10 and busy <= 1.5, "gpu_util": g, "cpu_busy": busy, "load": os.getloadavg()[0],
+            "others": len(others)}
+
+
+def _files(d):
+    for root, _, files in os.walk(d, followlinks=True):
+        for f in files:
+            yield os.path.join(root, f)
+
+
+def make_resident(paths, others=()) -> float:
+    """Page-cache only `paths` (files or directories) of this harness's data: drop the cache of
+    `others` (posix_fadvise DONTNEED on our own files), read `paths` twice (one pass of a set near the
+    cache's size lands on the inactive list and evicts itself), return the share resident (fincore;
+    -1 if unavailable)."""
+    import subprocess
+
+    def expand(xs):
+        for x in xs:
+            if os.path.isdir(x):
+                yield from _files(x)
+            elif os.path.isfile(x):
+                yield x
+
+    keep = set(expand(paths))
+    for f in expand(others):
+        if f in keep:
+            continue
+        try:
+            fd = os.open(f, os.O_RDONLY)
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+            os.close(fd)
+        except OSError:
+            pass
+    for _ in range(2):
+        for f in keep:
+            with open(f, "rb") as fh:
+                while fh.read(16 << 20):
+                    pass
+    res = tot = 0
+    for f in keep:
+        try:
+            out = subprocess.run(["fincore", "-b", "-n", "-o", "RES,SIZE", f], capture_output=True, text=True).stdout.split()
+            res, tot = res + int(out[0]), tot + int(out[1])
+        except (OSError, ValueError, IndexError):
+            return -1.0
+    return res / max(tot, 1)
