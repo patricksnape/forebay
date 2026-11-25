@@ -692,6 +692,9 @@ struct JobQueue {
     nvdec_ns: AtomicU64,
     /// Items taken by NVDEC sessions under the slack rule (CPU the faster kind).
     nvdec_deferred: AtomicU64,
+    /// NVDEC sessions' time waiting for an item / decoding items (sum over sessions, ns).
+    nvdec_wait_ns: AtomicU64,
+    nvdec_run_ns: AtomicU64,
     /// When each kind last recorded a time (ns since `t0`): an estimate older than STALE_NS counts
     /// as unknown, so a kind priced out by one slow sample (a decoder being created) gets an item to
     /// measure again instead of idling for the rest of the run.
@@ -716,6 +719,8 @@ impl JobQueue {
             cpu_ns: AtomicU64::new(0),
             nvdec_ns: AtomicU64::new(0),
             nvdec_deferred: AtomicU64::new(0),
+            nvdec_wait_ns: AtomicU64::new(0),
+            nvdec_run_ns: AtomicU64::new(0),
             t0: std::time::Instant::now(),
             cpu_seen: AtomicU64::new(0),
             nvdec_seen: AtomicU64::new(0),
@@ -1210,11 +1215,14 @@ fn session_thread(
         stats,
     };
     loop {
+        let tw = std::time::Instant::now();
         let job = if hybrid {
             jobs.pop_for_nvdec()
         } else {
             jobs.pop_oldest()
         };
+        jobs.nvdec_wait_ns
+            .fetch_add(tw.elapsed().as_nanos() as u64, Relaxed);
         let Some(mut f) = job else {
             return;
         };
@@ -1223,8 +1231,10 @@ fn session_thread(
             let _s = crate::trace::span(c"video.nvdec.clip").arg("step", f.batch.step);
             s.run(&mut f)
         };
+        let run = t0.elapsed().as_nanos() as u64;
+        jobs.nvdec_run_ns.fetch_add(run, Relaxed);
         if ok && hybrid {
-            jobs.note_kind(true, t0.elapsed().as_nanos() as u64);
+            jobs.note_kind(true, run);
         }
         if !complete(f, ok, audio, &s.stats, &done) {
             return;
@@ -2969,6 +2979,9 @@ impl VideoLane {
             ("queue_depth_sum", self.jobs.depth_sum.load(Relaxed)),
             ("queue_pops", self.jobs.pops.load(Relaxed)),
             ("nvdec_deferred", self.jobs.nvdec_deferred.load(Relaxed)),
+            ("nvdec_wait_ns", self.jobs.nvdec_wait_ns.load(Relaxed)),
+            ("nvdec_run_ns", self.jobs.nvdec_run_ns.load(Relaxed)),
+            ("nvdec_item_ns", self.jobs.nvdec_ns.load(Relaxed)),
             ("batch_interval_ns", self.jobs.batch_ns.load(Relaxed)),
             ("skipped", s.skipped.load(Relaxed)),
             ("decode_failed", s.decode_failed.load(Relaxed)),

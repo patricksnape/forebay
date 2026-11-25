@@ -159,7 +159,12 @@ def default_grid(pipe) -> dict:
     if "video" in lanes and pipe._video.decode != "nvdec":
         n = os.cpu_count() or 8
         g["cpu_decoders"] = sorted({max(1, n // 4), max(1, n // 2), max(1, 2 * n // 3), max(1, 5 * n // 6)})
-    g["lookahead"] = [2, 4, 8]
+        # Hybrid: CPU workers decode further ahead with more look-ahead and output batches (baked
+        # whole videos: look-ahead 64 +7%, plus a 2 GiB budget +15% for 1 GB more VRAM).
+        # (Video look-ahead counts batches, at least 16 and 32 items in hybrid.)
+        g["lookahead"] = [16, 32, 64, 128]
+        g["hybrid_extra_mb"] = [512, 1024, 2048]
+    g.setdefault("lookahead", [2, 4, 8])
     g["io_threads"] = [1, 2, 4, 6, 8]
     g["part_mb"] = [1, 2, 8, 32]
     return g
@@ -177,8 +182,10 @@ def _nbytes(b) -> int:
     return 0
 
 
-def measure(pipe, tuning: Tuning | None, batches: int = 100, warmup: int = 10) -> tuple:
-    """(samples/s, delivered GB/s) of `pipe` with `tuning`, after `warmup` batches."""
+def measure(pipe, tuning: Tuning | None, batches: int = 100, warmup: int = 10, min_seconds: float = 3.0) -> tuple:
+    """(samples/s, delivered GB/s) of `pipe` with `tuning`, after `warmup` batches, over at least
+    `batches` batches and `min_seconds` (short windows are noise: 60 whole videos took < 1 s and the
+    same setting measured 966 and 2,036 /s)."""
     import torch
 
     p = replace(pipe, _tuning=tuning, _state={}, **(tuning.pipeline_overrides() if tuning else {}))
@@ -192,7 +199,7 @@ def measure(pipe, tuning: Tuning | None, batches: int = 100, warmup: int = 10) -
                 t0, n, nb = time.perf_counter(), 0, 0
             n += pipe.plan.local_batch
             nb += _nbytes(b)
-            if i == warmup + batches - 1:
+            if i >= warmup + batches - 1 and time.perf_counter() - t0 >= min_seconds:
                 break
         if torch.cuda.is_available():
             torch.cuda.synchronize()
@@ -208,7 +215,7 @@ def measure(pipe, tuning: Tuning | None, batches: int = 100, warmup: int = 10) -
 
 
 def tune(pipe, grid: dict | None = None, start: Tuning | None = None, batches: int = 100, warmup: int = 10,
-         repeats: int = 2, min_gain: float = 0.03) -> TuneReport:
+         repeats: int = 2, min_gain: float = 0.03, min_seconds: float = 3.0) -> TuneReport:
     """Measure this machine's best IO knobs on `pipe` (one knob at a time, `repeats` runs per value,
     median; a value replaces the current one only if it is `min_gain` faster). Data that the real
     run reads warm (page cache) should be warm here too. Returns a TuneReport (.tuning to save)."""
@@ -216,7 +223,7 @@ def tune(pipe, grid: dict | None = None, start: Tuning | None = None, batches: i
     cur = start or (pipe._tuning if pipe._tuning is not None else Tuning())
 
     def med(t):
-        runs = [measure(pipe, t, batches, warmup) for _ in range(repeats)]
+        runs = [measure(pipe, t, batches, warmup, min_seconds) for _ in range(repeats)]
         return statistics.median(r[0] for r in runs), [r[0] for r in runs], statistics.median(r[1] for r in runs)
 
     base, _, gb = med(cur)
