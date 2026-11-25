@@ -713,9 +713,10 @@ def plan_bake(pipe, codec: str | None = None, store: str = "compact") -> tuple[d
     return specs, lane, notes
 
 
-def choose_frames(pipe, column: str, spec: Image, candidates=(2, 4, 8, 16), sample: int = 1600,
+def choose_frames(pipe, specs: dict, candidates=(2, 4, 8, 16), sample: int = 1600,
                   budget: float = 1.03, tmpdir: str | None = None, manifest_bin: str | None = None) -> tuple:
-    """FBZC frame size for a GPU-decoded image column, measured: `sample` rows baked at each
+    """FBZC frame size for the GPU-decoded image columns of `specs` (plan_bake's transcodes; every
+    column the pipeline reads is baked, FBZC ones at each candidate), measured: `sample` rows baked at each
     candidate (KiB) and `pipe` run on each (nvCOMP parallelises over frames: too large starves the
     GPU, too small adds per-frame cost; the best depends on the GPU and the image size). The fastest
     within `budget` x the smallest bytes. Returns (KiB, [(KiB, images/s, bytes)])."""
@@ -723,15 +724,17 @@ def choose_frames(pipe, column: str, spec: Image, candidates=(2, 4, 8, 16), samp
 
     from forebay.tuning import measure
 
-    n = pipe.attributes().rows  # dataset rows (epoch_samples counts uses)
+    n = _dataset_rows(pipe)  # dataset rows (epoch_samples counts uses)
     rows = sorted(set(np.linspace(0, n - 1, min(sample, n)).round().astype(int).tolist()))
     work = tempfile.mkdtemp(prefix="forebay-frames-", dir=tmpdir)
     table = []
     try:
         for kb in candidates:
             out = os.path.join(work, f"f{kb}")
-            r = bake(pipe.plan.source, out, rows=rows, transcode={column: replace(spec, chunk_kb=kb)},
-                     columns=[column], manifest_bin=manifest_bin, tmpdir=tmpdir)
+            # Every column the pipeline reads (pairs, stereo, multi-camera: all FBZC columns at kb).
+            tr = {c: (replace(sp, chunk_kb=kb) if isinstance(sp, Image) and sp.codec == "fbzc" else sp)
+                  for c, sp in specs.items()}
+            r = bake(pipe.plan.source, out, rows=rows, transcode=tr, manifest_bin=manifest_bin, tmpdir=tmpdir)
             p = baked_pipeline(pipe, out, "fbzc")
             steps = max(4, len(rows) // pipe.plan.local_batch)
             rate = max(measure(p, None, batches=max(2, steps - 4), warmup=min(4, steps // 2))[0] for _ in range(2))
@@ -741,6 +744,21 @@ def choose_frames(pipe, column: str, spec: Image, candidates=(2, 4, 8, 16), samp
     small = min(t[2] for t in table)
     ok = [t for t in table if t[2] <= budget * small] or table
     return max(ok, key=lambda t: t[1])[0], table
+
+
+def _dataset_rows(pipe) -> int:
+    """The source dataset's row count: its manifest's meta.json (attributes() of a multi-lane
+    pipeline reports 0 rows), else the pipeline's attributes."""
+    import json
+
+    src = pipe.plan.source
+    uri = getattr(src, "uri", src)
+    if isinstance(uri, str) and "://" not in uri:
+        try:
+            return int(json.load(open(os.path.join(uri, "_forebay", "meta.json")))["rows"])
+        except (OSError, KeyError, ValueError):
+            pass
+    return int(pipe.attributes().rows)
 
 
 def _page_cache_bytes() -> int | None:
@@ -764,7 +782,7 @@ def choose_codec(pipe, candidates=("jpeg", "fbzc"), sample: int = 4096, batches:
 
     from forebay.tuning import measure
 
-    n = pipe.attributes().rows  # dataset rows (epoch_samples counts uses)
+    n = _dataset_rows(pipe)  # dataset rows (epoch_samples counts uses)
     rows = sorted(set(np.linspace(0, n - 1, min(sample, n)).round().astype(int).tolist()))
     work = tempfile.mkdtemp(prefix="forebay-codec-", dir=tmpdir)
     table = []
@@ -772,8 +790,7 @@ def choose_codec(pipe, candidates=("jpeg", "fbzc"), sample: int = 4096, batches:
         for codec in candidates:
             specs, _, _ = plan_bake(pipe, codec)
             out = os.path.join(work, codec)
-            r = bake(pipe.plan.source, out, rows=rows, transcode=specs, columns=list(specs),
-                     manifest_bin=manifest_bin, tmpdir=tmpdir)
+            r = bake(pipe.plan.source, out, rows=rows, transcode=specs, manifest_bin=manifest_bin, tmpdir=tmpdir)
             p = baked_pipeline(pipe, out, codec)
             rate = max(measure(p, None, batches=batches, warmup=5, min_seconds=2.0)[0] for _ in range(2))
             table.append((codec, rate, r.out_bytes / len(rows)))
@@ -791,15 +808,33 @@ def bake_for(pipe, out: str, codec: str | None = None, verify: int = 16, frames:
     baked so). frames: FBZC frame size (KiB) or "auto" (choose_frames: measured on this GPU).
     store: "compact" (FBZC / JPEG at the lane's sizes) or "output" (plan_bake).
     codec: image codec; None: measured (choose_codec) when both are possible here.
-    kw: fb.bake's (rows=, tmpdir=, manifest_bin=, endpoint=, workers=)."""
+    kw: fb.bake's (rows=, tmpdir=, manifest_bin=, endpoint=, workers=); tmpdir defaults to
+    .forebay-tmp beside a local OUT."""
     import forebay as fb
     from forebay import _nvcomp_path
 
+    if kw.get("tmpdir") is None and "://" not in out:
+        # Sample bakes and manifests next to the output, not the system temp (often RAM: tmpfs).
+        kw["tmpdir"] = os.path.join(os.path.dirname(os.path.abspath(out)), ".forebay-tmp")
+        os.makedirs(kw["tmpdir"], exist_ok=True)
     pre = []
     has_images = any(x is not None for x in (pipe._image, *pipe._more_images))
+    # JPEG is a candidate only when every image column already is JPEG (a lossless source - PNG
+    # flow / depth frames - must stay exact: FBZC).
+    lossy_ok = False
+    if has_images:
+        from forebay.kinds import kinds
+
+        src = pipe.plan.source
+        ks = kinds(getattr(src, "uri", src))
+        cols = [x.column for x in (pipe._image, *pipe._more_images) if x is not None]
+        lossy_ok = all(c in ks and ks[c].codec == "jpeg" for c in cols)
+    if codec is None and store == "compact" and has_images and _nvcomp_path() is not None and not lossy_ok:
+        codec = "fbzc"
+        pre.append("image codec: FBZC (the source is lossless; JPEG would change pixels)")
     if codec is None and store == "compact" and has_images and _nvcomp_path() is not None:
         codec, table = choose_codec(pipe, tmpdir=kw.get("tmpdir"), manifest_bin=kw.get("manifest_bin"))
-        n = pipe.attributes().rows  # dataset rows (epoch_samples counts uses)
+        n = _dataset_rows(pipe)  # dataset rows (epoch_samples counts uses)
         cache = _page_cache_bytes()
         pre.append("image codec measured: " + ", ".join(
             f"{c} {r:.0f}/s {b / 1e3:.0f} KB/row (~{b * n / 1e9:.1f} GB"
@@ -807,15 +842,16 @@ def bake_for(pipe, out: str, codec: str | None = None, verify: int = 16, frames:
             + ")" for c, r, b in table) + f" -> {codec}")
     specs, lane, notes = plan_bake(pipe, codec, store)
     notes = pre + notes
-    for c, sp in list(specs.items()):
-        if isinstance(sp, Image) and sp.codec == "fbzc":
-            if frames == "auto":
-                kb, table = choose_frames(pipe, c, sp, tmpdir=kw.get("tmpdir"), manifest_bin=kw.get("manifest_bin"))
-                notes.append(f"{c}: FBZC frames {kb} KiB, measured: " + ", ".join(
-                    f"{k} KiB {r:.0f}/s {b / 1e6:.0f} MB" for k, r, b in table))
-            else:
-                kb = int(frames)
-            specs[c] = replace(sp, chunk_kb=kb)
+    fz = [c for c, sp in specs.items() if isinstance(sp, Image) and sp.codec == "fbzc"]
+    if fz:
+        if frames == "auto":
+            kb, table = choose_frames(pipe, specs, tmpdir=kw.get("tmpdir"), manifest_bin=kw.get("manifest_bin"))
+            notes.append(f"{', '.join(fz)}: FBZC frames {kb} KiB, measured: " + ", ".join(
+                f"{k} KiB {r:.0f}/s {b / 1e6:.0f} MB" for k, r, b in table))
+        else:
+            kb = int(frames)
+        for c in fz:
+            specs[c] = replace(specs[c], chunk_kb=kb)
     rep = bake(pipe.plan.source, out, order=pipe, transcode=specs, verify=verify, **kw)
     rep.pipeline = baked_pipeline(pipe, out, codec, endpoint=kw.get("endpoint"), store=store)
     rep.notes = notes
