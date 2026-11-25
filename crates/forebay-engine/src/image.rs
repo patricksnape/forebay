@@ -1939,8 +1939,9 @@ impl ImageLane {
             };
             (slots * per).max(16 << 20)
         };
-        let (free_tx, free_rx) = sync_channel::<Arc<PinnedRegion>>(3);
-        for _ in 0..3 {
+        let n_staging = cfg.tuning.staging_buffers.unwrap_or(6).max(2);
+        let (free_tx, free_rx) = sync_channel::<Arc<PinnedRegion>>(n_staging);
+        for _ in 0..n_staging {
             let r = PinnedRegion::alloc(&ctx, staging_bytes)?;
             // SAFETY: the region holds staging_bytes >= 3 bytes; we own it exclusively here.
             unsafe { std::ptr::write_bytes(r.as_ptr(), 0, 3) };

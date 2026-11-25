@@ -1016,10 +1016,14 @@ class Pipeline:
         args, kw = self._tensor_args()
         lane = _forebay.TensorLane(*args, **kw)
         lanes.append(lane)
+        fields = _resolve_fields(self) if self._fields else None
+        dev = torch.device("cuda", self._device)
         while True:
             step, tensors, rows, positions, failures = lane.next()
             batch = {name: torch.from_dlpack(t) for name, t in tensors}
             batch.update(row=rows, position=positions, failures=failures)
+            if fields:
+                batch.update(_field_tensors(fields, rows, dev))
             for name, dtype, shape, ragged in self._tensors:
                 if ragged:
                     lens = self._ragged_lens(name, dtype, shape)

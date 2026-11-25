@@ -35,7 +35,7 @@ DATA = os.path.expanduser("~/.cache/claude-scratch/datasets")
 
 # case -> loaders, unit, items measured, warm-up items
 CASES = {
-    "image": (["spdl", "forebay", "forebay-baked"], "images/s", 1200, 20),
+    "image": (["spdl", "forebay", "forebay-baked", "forebay-baked-output"], "images/s", 1200, 20),
     "video": (["spdl-cpu8", "spdl-nvdec", "forebay-nvdec", "forebay-hybrid", "forebay-baked"], "frames/s", 200, 10),
     "vcls": (["spdl", "forebay", "forebay-hybrid", "forebay-baked"], "clips/s", 160, 10),
 }
@@ -65,11 +65,11 @@ def source_pipe(case, data, decode="hybrid"):
     return forebay_pipeline(ns, 0, 1, decode=decode, raw=True)
 
 
-def prepare(case, data):
+def prepare(case, data, store="compact"):
     """What a downstream user does: bake_for the pipeline, tune the baked pipeline, save both."""
     import forebay as fb
 
-    out = os.path.join(BAKED, case)
+    out = os.path.join(BAKED, case + ("-output" if store == "output" else ""))
     if os.path.exists(os.path.join(out, "tuning.json")):
         return
     pipe = source_pipe(case, data)
@@ -83,7 +83,7 @@ def prepare(case, data):
     os.environ["PATH"] = os.path.dirname(MANIFEST_BIN) + os.pathsep + os.environ["PATH"]  # choose_gop
     rows = range(200) if case == "video" else None
     t = time.monotonic()
-    rep = fb.bake_for(pipe, out, rows=rows, manifest_bin=MANIFEST_BIN, tmpdir=BAKED, verify=8)
+    rep = fb.bake_for(pipe, out, rows=rows, manifest_bin=MANIFEST_BIN, tmpdir=BAKED, verify=8, store=store)
     bake_s = time.monotonic() - t
     print(rep.text(), flush=True)
     tr = fb.tune(rep.pipeline, batches=60 if case != "image" else 150, repeats=2, min_gain=0.05)
@@ -114,8 +114,8 @@ def loader(case, which, data):
             ctx.__enter__()
             return iter(p.get_iterator()), lambda x: x.shape[0], lambda: ctx.__exit__(None, None, None)
         pipe = source_pipe(case, data)
-        if which == "forebay-baked":
-            pipe = baked(case, data)
+        if which.startswith("forebay-baked"):
+            pipe = baked(case, data, "output" if which.endswith("-output") else "compact")
         return iter(pipe), lambda b: b[1]["image"].shape[0], lambda: None
     if case == "video":
         if which.startswith("spdl"):
@@ -152,26 +152,64 @@ def loader(case, which, data):
     raise SystemExit(f"unknown case {case}")
 
 
-# Files each case reads (both loaders' copies), read once before a measurement: page cache warm.
-WARM = {"image": ["in500/val/lance-sorted", "in500/val/folder"], "video": ["k400/lance/val320g05", "k400/val320g05"],
-        "vcls": ["k400/lance/val320g05", "k400/val320g05"]}
+# Files each loader reads, read once right before its measurements (page cache warm; one
+# loader's data at a time: the image case's four copies together exceed the page cache).
+WARM = {("image", "spdl"): "in500/val/folder", ("image", "forebay"): "in500/val/lance-sorted",
+        ("video", "spdl"): "k400/val320g05", ("video", "forebay"): "k400/lance/val320g05",
+        ("vcls", "spdl"): "k400/val320g05", ("vcls", "forebay"): "k400/lance/val320g05"}
 
 
-def warm(case, data):
-    for d in WARM[case]:
-        for root, _, files in os.walk(os.path.join(data, d), followlinks=True):
-            for f in files:
-                with open(os.path.join(root, f), "rb") as fh:
-                    while fh.read(16 << 20):
-                        pass
+def _files(d):
+    for root, _, files in os.walk(d, followlinks=True):
+        for f in files:
+            yield os.path.join(root, f)
 
 
-def baked(case, data):
+def warm(case, which, data):
+    """Make exactly this loader's data resident: drop the page cache of the other copies this
+    harness reads (posix_fadvise DONTNEED; our own files), then read the loader's twice (one pass
+    lands on the inactive list and evicts itself). Returns the share of its bytes resident."""
+    if which.startswith("forebay-baked"):
+        d = os.path.join(BAKED, case + ("-output" if which.endswith("-output") else ""))
+    else:
+        d = os.path.join(data, WARM[(case, "spdl" if which.startswith("spdl") else "forebay")])
+    others = {os.path.join(data, x) for x in WARM.values()} | {
+        os.path.join(BAKED, x) for x in (os.listdir(BAKED) if os.path.isdir(BAKED) else [])}
+    others |= {os.path.join(data, x) for x in ("flow/sintel", "latents", "medical")}
+    for o in others - {d}:
+        for f in _files(o):
+            try:
+                fd = os.open(f, os.O_RDONLY)
+                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+                os.close(fd)
+            except OSError:
+                pass
+    for _ in range(2):
+        for f in _files(d):
+            with open(f, "rb") as fh:
+                while fh.read(16 << 20):
+                    pass
+    return resident(d)
+
+
+def resident(d) -> float:
+    """Share of the bytes under `d` in the page cache (fincore), or -1 if unavailable."""
+    tot = res = 0
+    for f in _files(d):
+        try:
+            out = subprocess.run(["fincore", "-b", "-n", "-o", "RES,SIZE", f], capture_output=True, text=True).stdout.split()
+            res, tot = res + int(out[0]), tot + int(out[1])
+        except (OSError, ValueError, IndexError):
+            return -1.0
+    return res / max(tot, 1)
+
+
+def baked(case, data, store="compact"):
     """The case's pipeline on its bake_for bake, with the saved fb.tune result."""
     import forebay as fb
     from forebay.bake import baked_pipeline
 
-    out = os.path.join(BAKED, case)
+    out = os.path.join(BAKED, case + ("-output" if store == "output" else ""))
     return baked_pipeline(source_pipe(case, data), out).tuned(fb.Tuning.load(os.path.join(out, "tuning.json")))
 
 
@@ -243,7 +281,8 @@ def measure(case, which, data):
 
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "prepare":
-        return prepare(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else DATA)
+        return prepare(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else DATA,
+                       sys.argv[4] if len(sys.argv) > 4 else "compact")
     if len(sys.argv) > 1 and sys.argv[1] == "run":
         ap = argparse.ArgumentParser()
         ap.add_argument("cmd")
@@ -267,23 +306,21 @@ def main():
     path = os.path.join(os.path.dirname(HERE), "roofline", "results", f"{mach}.jsonl")
     past = [json.loads(x) for x in open(path)] if os.path.exists(path) else []
     commit = suite.git("rev-parse", "--short", "HEAD")
-    dirty = bool(suite.git("status", "--porcelain", "--untracked-files=no"))
+    dirty = bool(suite.git("status", "--porcelain", "--untracked-files=no", "--", ".", ":!bench/roofline/results"))
     failed = []
     for case, (loaders, unit, _, _) in CASES.items():
         if a.only and case not in a.only.split(","):
             continue
         res = {}
-        if "forebay-baked" in loaders:
-            subprocess.run([sys.executable, "-u", os.path.abspath(__file__), "prepare", case, a.data], check=True)
-        warm(case, a.data)
-        if os.path.isdir(os.path.join(BAKED, case)):
-            for root, _, files in os.walk(os.path.join(BAKED, case)):
-                for f in files:
-                    with open(os.path.join(root, f), "rb") as fh:
-                        while fh.read(16 << 20):
-                            pass
         for w in loaders:
-            runs = [measure(case, w, a.data) for _ in range(a.repeats)]
+            if w.startswith("forebay-baked"):
+                subprocess.run([sys.executable, "-u", os.path.abspath(__file__), "prepare", case, a.data,
+                                "output" if w.endswith("-output") else "compact"], check=True)
+        for w in loaders:
+            res_share = warm(case, w, a.data)
+            if 0 <= res_share < 0.98:
+                print(f"{case} {w}: only {100 * res_share:.0f}% of its data is resident after warming", flush=True)
+            runs = [dict(measure(case, w, a.data), resident=res_share) for _ in range(a.repeats)]
             rate = statistics.median(r["rate"] for r in runs)
             ttfb = statistics.median(r["ttfb_s"] for r in runs)
             res[w] = (rate, ttfb)
@@ -308,7 +345,7 @@ def main():
                 if not a.no_save:
                     with open(path, "a") as f:
                         f.write(json.dumps(rec) + "\n")
-        fb_raw = max(v[0] for k, v in res.items() if k.startswith("forebay") and k != "forebay-baked")
+        fb_raw = max(v[0] for k, v in res.items() if k.startswith("forebay") and not k.startswith("forebay-baked"))
         fb_best = max(v[0] for k, v in res.items() if k.startswith("forebay"))
         sp_best = max(v[0] for k, v in res.items() if k.startswith("spdl"))
         fb_t = min(v[1] for k, v in res.items() if k.startswith("forebay"))
@@ -318,6 +355,7 @@ def main():
             failed.append(f"spdl/{case} (forebay behind)")
         print(f"{case:6s} best forebay / best SPDL: same data {fb_raw / sp_best:.2f}x"
               + (f", forebay-baked (bake_for + tune) {res['forebay-baked'][0] / sp_best:.2f}x" if "forebay-baked" in res else "")
+              + (f", output bake {res['forebay-baked-output'][0] / sp_best:.2f}x" if "forebay-baked-output" in res else "")
               + f"; first batch {fb_t:.2f} s vs {sp_t:.2f} s" + ("" if ahead else "  FOREBAY BEHIND"), flush=True)
     print(f"machine {mach}, commit {commit}{' (dirty)' if dirty else ''}; "
           + (f"FAILED: {', '.join(failed)}" if failed else "forebay ahead everywhere, no regressions"))

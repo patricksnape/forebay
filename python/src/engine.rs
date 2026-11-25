@@ -1587,6 +1587,7 @@ fn tuning_of(d: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<forebay_eng
         remote_window: kwarg(d, "remote_window", None)?,
         inline_first: kwarg(d, "inline_first", None)?,
         max_inflight_bytes: kwarg(d, "max_inflight_bytes", None)?,
+        staging_buffers: kwarg(d, "staging_buffers", None)?,
     })
 }
 

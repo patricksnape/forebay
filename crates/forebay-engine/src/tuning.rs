@@ -23,6 +23,8 @@ pub struct Tuning {
     pub inline_first: Option<bool>,
     /// Cap on bytes requested but not yet received.
     pub max_inflight_bytes: Option<usize>,
+    /// Image lane: pinned staging regions (batches between IO and upload at once; default 6).
+    pub staging_buffers: Option<usize>,
 }
 
 impl Tuning {

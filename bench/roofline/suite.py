@@ -89,7 +89,7 @@ def main():
     if os.path.exists(path):
         with open(path) as f:
             past = [json.loads(x) for x in f if x.strip()]
-    commit, dirty = git("rev-parse", "--short", "HEAD"), bool(git("status", "--porcelain", "--untracked-files=no"))
+    commit, dirty = git("rev-parse", "--short", "HEAD"), bool(git("status", "--porcelain", "--untracked-files=no", "--", ".", ":!bench/roofline/results"))
     failed = []
     for n in names:
         args, metric = WORKLOADS[n]

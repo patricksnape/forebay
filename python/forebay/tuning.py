@@ -42,6 +42,9 @@ class Tuning:
     max_inflight_mb: float | None = None
     #: Python stage: steps whose reads run at once (default 2; 1 = one step after another).
     steps_in_flight: int | None = None
+    #: Image lane: pinned staging regions, i.e. batches between IO and upload at once (default 6;
+    #: 3 left the baked-ImageNet lane at 15k img/s, 8 reached 22k).
+    staging_buffers: int | None = None
     #: The loader's own knobs (to_torch's): decode / worker threads, batches read ahead, finished
     #: batches held, IO concurrency. Set here they override the pipeline's values, so one saved
     #: Tuning is a whole machine profile.
@@ -62,7 +65,7 @@ class Tuning:
         kw = dict(io_threads=self.io_threads, part_size=b(self.part_mb), chunk=b(self.chunk_mb),
                   local_staged=b(self.local_staged_mb), remote_staged=b(self.remote_staged_mb),
                   local_window=self.local_window, remote_window=self.remote_window, inline_first=self.inline_first,
-                  max_inflight_bytes=b(self.max_inflight_mb))
+                  max_inflight_bytes=b(self.max_inflight_mb), staging_buffers=self.staging_buffers)
         return {k: v for k, v in kw.items() if v is not None}
 
     def set(self) -> dict:
@@ -144,6 +147,8 @@ def default_grid(pipe) -> dict:
         g["steps_in_flight"] = [1, 2, 3, 4]
     if lanes & {"image", "python", "patches"}:
         g["threads"] = [4, 6, 8, 12, 16]
+    if "image" in lanes:
+        g["staging_buffers"] = [2, 3, 4, 6, 8]
     g["lookahead"] = [2, 4, 8]
     g["io_threads"] = [1, 2, 4, 6, 8]
     g["part_mb"] = [1, 2, 8, 32]
