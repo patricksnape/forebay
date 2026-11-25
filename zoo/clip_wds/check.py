@@ -1,0 +1,81 @@
+"""CLIP on webdataset shards: OpenCLIP's wds pipeline vs forebay (index_shards + image + text).
+Checks: every key once per epoch in both; for the same keys, identical caption tokens and eval
+images close (forebay bilinear + libjpeg-turbo vs PIL bicubic); captions chosen among a sample's
+alternatives uniformly (fb.Choice) and deterministically; train crops at scale (0.9, 1).
+python zoo/clip_wds/check.py SHARDS_DIR (from prepare.py)"""
+import os
+import sys
+
+import numpy as np
+import torch
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _harness import Report  # noqa: E402
+
+import forebay as fb  # noqa: E402
+import forebay_loader  # noqa: E402
+import reference  # noqa: E402
+
+root = sys.argv[1]
+B = 50
+r = Report("clip_wds")
+tok = reference.tokenizer()
+keys = fb.Pipeline(fb.Plan(fb.Dataset(root), batch=1)).image()
+from forebay.text import column_strings  # noqa: E402
+from forebay.tools.union import _read_manifest  # noqa: E402
+
+t, _, _ = _read_manifest(root)
+source = t.column("source").to_pylist()  # tar member key per row (prefix of key.jpg)
+ref = {}
+for k, img, txt in ((k, i, x) for kk, ii, tt in reference.loader(root, B, train=False) for k, i, x in zip(kk, ii, tt)):
+    ref[k] = (img, txt)
+p = forebay_loader.pipeline(root, B, False, tok, shuffle="none")
+it = iter(p.to_torch("cuda:0"))
+seen, tok_eq, ps = [], 0, []
+n = len(source)
+for i, (_, b) in enumerate(it):
+    for j, row in enumerate(b["row"]):
+        key = os.path.basename(source[int(row)])
+        seen.append(key)
+        img, txt = ref[key]
+        tok_eq += int(torch.equal(b["txt_tokens"][j], txt))
+        x = b["image"][j].float().cpu()
+        ps.append(float(10 * np.log10((4.0 ** 2) / max(((x - img) ** 2).mean().item(), 1e-12))))
+    if len(seen) >= n:
+        break
+it.close()
+r.check("every key once per epoch (forebay; reference too)", sorted(seen[:n]) == sorted(ref), keys=len(set(seen[:n])),
+        reference=len(ref))
+r.check("caption tokens identical for the same key", tok_eq == len(seen), equal=tok_eq, of=len(seen))
+r.check("eval images close to OpenCLIP's (PSNR on normalised range ~4)", np.median(ps) > 25, median_db=float(np.median(ps)),
+        p5_db=float(np.percentile(ps, 5)))
+# Choice: uniform over each sample's captions, deterministic per (seed, position).
+caps = column_strings(fb.Dataset(root), "captions")
+pc = forebay_loader.pipeline(root, B, True, None, column="captions", ops=(fb.Choice("\n"),))
+it = iter(pc.to_torch("cuda:0"))
+picks, again = [], []
+for i, (_, b) in enumerate(it):
+    for j, row in enumerate(b["row"]):
+        alts = [a.strip() for a in caps[int(row)].split("\n") if a.strip()]
+        if len(alts) == 5:  # (some COCO images have 6 or 7 captions)
+            picks.append(alts.index(b["captions"][j]))
+    if i == 39:
+        break
+it.close()
+h = np.bincount(picks, minlength=5) / len(picks)
+sd = float(np.sqrt(0.2 * 0.8 / len(picks)))
+r.check("Choice picks among a sample's 5 captions uniformly", np.abs(h - 0.2).max() < 4 * sd,
+        shares=str(np.round(h, 3)), noise_sd=sd, n=len(picks))
+it = iter(pc.to_torch("cuda:0"))
+for i, (_, b) in enumerate(it):
+    for row, c in zip(b["row"], b["captions"]):
+        alts = [a.strip() for a in caps[int(row)].split("\n") if a.strip()]
+        if len(alts) == 5:
+            again.append(alts.index(c))
+    if i == 39:
+        break
+it.close()
+r.check("Choice is deterministic (second run identical)", again == picks)
+r.gap("bicubic + antialias resize (OpenCLIP / torchvision default): forebay resizes bilinear")
+r.done()

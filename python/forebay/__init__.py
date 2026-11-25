@@ -25,11 +25,12 @@ from forebay.tuning import Tuning, tune
 from forebay.gop import Video, choose_gop
 from forebay.geometric import HFlip, RandomScaleCrop, VFlip
 from forebay.augment import ColorJitter, GaussianBlur, Normalize, RandomErasing, RandomGamma, RandomGrayscale
+from forebay.text import CaptionDropout, Choice, TagDropout, TagShuffle
 from forebay.kinds import Kind, kinds, set_kinds
 from forebay.spec import (Balance, Distinct, Homogeneous, Intervals, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight,
                           Windows)
 
-__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "Normalize", "RandomErasing", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
+__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "Choice", "TagShuffle", "TagDropout", "CaptionDropout", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "Normalize", "RandomErasing", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
            "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
            "Windows", "build_pack",
@@ -823,6 +824,17 @@ class Pipeline:
         cols = tuple(columns) if columns is not None else ("video",) if self._video is not None else ("image",)
         return replace(self, _maps=self._maps + (Augment(ops, cols, self.plan.seed, self.plan.source, targets,
                                                          dtype),))
+
+    def text(self, column: str, *ops, tokenizer=None, out: str | None = None) -> Pipeline:
+        """Deliver string column `column` with every batch (batch[column]: list of str) after the
+        text ops (forebay.text: Choice, TagShuffle, TagDropout, CaptionDropout; draws keyed by
+        the plan seed and the sample's stream position: deterministic, resumable). With a
+        `tokenizer` (texts -> tensor, e.g. open_clip.get_tokenizer(...)), batch[out] (default
+        f"{column}_tokens") holds its output. Runs as a .map stage."""
+        from forebay.text import Text
+
+        return replace(self, _maps=self._maps + (Text(column, ops, self.plan.seed, self.plan.source, tokenizer,
+                                                      out),))
 
     def map(self, fn, overlap: bool = True) -> Pipeline:
         """Apply `fn(batch) -> batch` to every batch: GPU transforms such as augmentation or
