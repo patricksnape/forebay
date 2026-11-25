@@ -41,6 +41,35 @@ pub struct BucketCursor {
 const MAGIC: &[u8; 8] = b"FBBCUR01";
 
 impl BucketCursor {
+    /// The bucket whose waiting queue started earliest in the stream.
+    pub(crate) fn oldest_pending(&self) -> Option<u32> {
+        self.pending
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .min_by_key(|(_, v)| v[0])
+            .map(|(b, _)| *b)
+    }
+
+    pub(crate) fn take_pending(&mut self, bucket: u32) -> Vec<u64> {
+        self.pending.remove(&bucket).unwrap_or_default()
+    }
+
+    pub(crate) fn push_pending(&mut self, bucket: u32, p: u64) {
+        self.pending.entry(bucket).or_default().push(p);
+    }
+
+    /// (summed cost, largest cost, items) of a bucket's waiting queue.
+    pub(crate) fn pending_cost(&self, bucket: u32, cost: impl Fn(u64) -> f64) -> (f64, f64, usize) {
+        self.pending.get(&bucket).map_or((0.0, 0.0, 0), |v| {
+            let c: Vec<f64> = v.iter().map(|&q| cost(q)).collect();
+            (
+                c.iter().sum(),
+                c.iter().copied().fold(0.0, f64::max),
+                v.len(),
+            )
+        })
+    }
+
     /// Items scanned but not yet in an emitted batch.
     pub fn pending(&self) -> impl Iterator<Item = (u32, &[u64])> {
         self.pending.iter().map(|(b, v)| (*b, v.as_slice()))

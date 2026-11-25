@@ -3,6 +3,7 @@
 //! of (per sample, segments, weighted, tables), `shuffle` for the block + buffer shuffle, `sampler`
 //! for clips and frames, `keys` for the Philox draws behind every random choice.
 pub mod bucket;
+pub mod budget;
 pub mod feistel;
 pub mod items;
 pub mod keys;
@@ -16,6 +17,7 @@ pub mod trace;
 pub mod window;
 
 pub use bucket::{BucketBatch, BucketCursor};
+pub use budget::{BatchBudget, BudgetBatch};
 pub use items::{BySample, PerSample, Repeats, Segments, Table, Unit, Units, buckets_by_edges};
 pub use keys::{ItemKeys, Op};
 pub use mesh::Mesh;

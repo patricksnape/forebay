@@ -32,7 +32,7 @@ from forebay.kinds import Kind, kinds, set_kinds
 from forebay.spec import (Balance, Distinct, Homogeneous, Intervals, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight,
                           Windows)
 
-__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "TagShuffle", "TagDropout", "CaptionDropout", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
+__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "TagShuffle", "TagDropout", "CaptionDropout", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Budget", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
            "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
            "Windows", "build_pack",
@@ -388,6 +388,22 @@ class _Image:
 
 
 @dataclass(frozen=True)
+class Budget:
+    """Budget batching (Lhotse DynamicBucketingSampler / NeMo): each batch holds as many clips of
+    one duration bucket as fit in `seconds`: padded (default, Lhotse's TimeConstraint) clips x the
+    longest clip's seconds, else the summed seconds; with `quadratic` q a clip of d seconds counts
+    d + d^2 / q. At most Plan.batch clips per rank. `bucket_seconds`: one budget
+    per bucket instead. flush_epochs: an epoch's leftover queues become partial batches (kohya
+    sd-scripts) instead of waiting for their bucket to fill. Batch sizes vary per step and rank
+    (each rank takes its own batch of a step); deterministic and resumable like every plan."""
+    seconds: float
+    quadratic: float | None = None
+    bucket_seconds: tuple | None = None
+    flush_epochs: bool = False
+    padded: bool = True
+
+
+@dataclass(frozen=True)
 class _Audio:
     rate: int = 16000
     channels: int = 1
@@ -395,6 +411,7 @@ class _Audio:
     window: float | None = None
     buckets: tuple | None = None
     blob: str = "audio"
+    budget: Budget | None = None
 
 
 @dataclass(frozen=True)
@@ -627,7 +644,7 @@ class Pipeline:
                                            sample_buckets=None if buckets is None else tuple(buckets)))
 
     def audio(self, rate: int = 16000, mono: bool = True, seconds: float | None = None,
-              max_seconds: float = 30.0, buckets=None, blob: str = "audio") -> Pipeline:
+              max_seconds: float = 30.0, buckets=None, blob: str = "audio", budget: "Budget | None" = None) -> Pipeline:
         """After .video(...): audio for each video clip (the clip's window from its start,
         sample-accurate): batch["audio"] float32 [B, C, S]; `seconds` defaults to frames / fps.
 
@@ -643,7 +660,8 @@ class Pipeline:
             return replace(self, _video=replace(self._video, audio_rate=rate, audio_channels=1 if mono else 2,
                                                 audio_seconds=seconds))
         return replace(self, _audio=_Audio(rate, 1 if mono else 2, max_seconds, seconds,
-                                           None if buckets is None else tuple(float(b) for b in buckets), blob))
+                                           None if buckets is None else tuple(float(b) for b in buckets), blob,
+                                           budget))
 
     def patches(self, size=(96, 96, 96), samples: int = 4, pos: float = 1.0, neg: float = 1.0, ratios=None,
                 pad_value: float = 0.0, intensity=None, decompress: str = "auto") -> Pipeline:
@@ -1308,6 +1326,11 @@ class Pipeline:
             threads=self._threads, lookahead=self._lookahead, device=self._device,
             max_batches_out=self._max_batches_out, io_limit=self._io_limit, endpoint=p.source.endpoint,
             region=p.source.region)
+        if au.budget is not None:
+            b = au.budget
+            kw["budget"] = (float(b.seconds), [float(x) for x in (b.bucket_seconds or ())],
+                            None if b.quadratic is None else float(b.quadratic), bool(b.flush_epochs),
+                            bool(b.padded))
         kw.update(self._spec_kw())
         if self._tuning is not None:
             kw.update(self._tuning.lane_kw("audio"))
