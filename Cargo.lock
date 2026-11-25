@@ -2724,6 +2724,7 @@ dependencies = [
  "forebay-engine",
  "forebay-image",
  "forebay-index",
+ "forebay-manifest",
  "forebay-plan",
  "pyo3",
 ]
