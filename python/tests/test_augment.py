@@ -93,3 +93,21 @@ def test_video_one_draw_per_clip():
 def test_order_checked():
     with pytest.raises(ValueError):
         A.params([fb.Normalize(), fb.ColorJitter(0.1)], 0, np.arange(2), 8, 8)
+
+
+def test_asymmetric_jitter_and_occlude():
+    ops = [fb.ColorJitter(0.4, 0.4, 0.4, 0.1, asymmetric=0.3), fb.Occlude(p=1.0, count=(1, 2), size=(10, 20))]
+    pos = np.arange(4000)
+    p0, p1 = A.params(ops, 2, pos, 64, 96, 0), A.params(ops, 2, pos, 64, 96, 1)
+    differ = (p0["cj_factors"] != p1["cj_factors"]).any(1)
+    assert abs(differ.mean() - 0.3) < 0.03
+    assert (p0["occlude"] == p1["occlude"]).all()  # boxes are per sample, columns choose to use them
+    x = images(8, 64, 96)
+    pos = np.arange(8)
+    out = A.fused(x, ops, 2, pos, column=1)
+    ref = A.reference(x, ops, 2, pos, column=1)
+    assert (out - ref).abs().max().item() < 1e-5
+    b = p1["occlude"][0][0]
+    y0, x0, h, w = (int(v) for v in b)
+    reg = out[0, :, y0:y0 + h, x0:x0 + w]
+    assert (reg == reg[:, :1, :1]).all()

@@ -53,6 +53,9 @@ class ColorJitter:
     hue: float = 0.0
     p: float = 1.0
     random_order: bool = True
+    #: Probability that the columns get independent draws (RAFT: 0.2, "asymmetric colour
+    #: augmentation"); otherwise every column of a sample gets the same jitter.
+    asymmetric: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -92,10 +95,24 @@ class RandomErasing:
     value: object = 0.0
 
 
+@dataclass(frozen=True)
+class Occlude:
+    """RAFT's eraser: with probability p, `count` (uniform in [lo, hi]) boxes of side sizes uniform
+    in [size[0], size[1]) at uniform top-left corners (clipped at the edges), filled with the
+    image's mean colour, only in `columns` (default: all augmented columns; RAFT: the second
+    frame)."""
+    p: float = 0.5
+    count: tuple = (1, 2)
+    size: tuple = (50, 100)
+    columns: tuple | None = None
+
+
 _ORDER = (_GEOMETRIC, (ColorJitter,), (RandomGrayscale,), (RandomGamma,), (GaussianBlur,), (Normalize,),
-          (RandomErasing,))
+          (RandomErasing,), (Occlude,))
 # Draw op ids (forebay.geometric uses 1-4).
-_OP_CJ, _OP_GRAY, _OP_GAMMA, _OP_BLUR, _OP_ERASE = 16, 17, 18, 19, 20
+_OP_CJ, _OP_GRAY, _OP_GAMMA, _OP_BLUR, _OP_ERASE, _OP_OCCLUDE = 16, 17, 18, 19, 20, 21
+#: Draw-op offset of column k's own ColorJitter draws (asymmetric).
+_COLUMN_SALT = 1000
 #: ColorJitter op codes in the order table (4: not applied).
 _B, _C, _S, _H, _NONE = 0, 1, 2, 3, 4
 
@@ -109,7 +126,7 @@ def _check(ops):
         rank.append(r)
     if rank != sorted(rank):
         raise ValueError("augment: ops apply in the order geometric, ColorJitter, RandomGrayscale, RandomGamma, "
-                         "GaussianBlur, Normalize, RandomErasing; pass them in that order")
+                         "GaussianBlur, Normalize, RandomErasing, Occlude; pass them in that order")
     for ts in _ORDER[1:]:
         if sum(isinstance(o, ts) for o in ops) > 1:
             raise ValueError(f"augment: at most one {ts[0].__name__}")
@@ -124,10 +141,11 @@ def _one(ops, t):
     return next((o for o in ops if isinstance(o, t)), None)
 
 
-def params(ops, seed: int, positions, H: int, W: int) -> dict:
+def params(ops, seed: int, positions, H: int, W: int, column: int = 0) -> dict:
     """Every draw, per sample (numpy): geometric (forebay.geometric.params, or None), ColorJitter
     factors [n, 4] and order codes [n, 4], grayscale [n], gamma [n], blur on / sigma [n], erase box
-    [n, 4] (i, j, h, w; h = 0: none), output size (ch, cw)."""
+    [n, 4] (i, j, h, w; h = 0: none), occlusion boxes, output size (ch, cw). `column`: which
+    augmented column (ColorJitter(asymmetric=) gives columns > 0 their own jitter draws)."""
     _check(ops)
     pos = np.asarray(positions, np.int64)
     n = len(pos)
@@ -140,13 +158,19 @@ def params(ops, seed: int, positions, H: int, W: int) -> dict:
     fac = np.ones((n, 4))
     order = np.full((n, 4), _NONE, np.int32)
     if cj is not None:
-        on = u(_OP_CJ, 0) < cj.p
+        # Asymmetric samples: column k draws from its own op ids (the decision is shared).
+        own = (u(_OP_CJ, 15) < cj.asymmetric) if column > 0 and cj.asymmetric > 0 else np.zeros(n, bool)
+
+        def ucj(k):
+            return np.where(own, uniform(seed, pos, _OP_CJ + _COLUMN_SALT * column, k), u(_OP_CJ, k))
+
+        on = ucj(0) < cj.p
         for k, x in enumerate((cj.brightness, cj.contrast, cj.saturation)):
             lo, hi = max(0.0, 1 - x), 1 + x
-            fac[:, k] = lo + (hi - lo) * u(_OP_CJ, 1 + k)
-        fac[:, 3] = -cj.hue + 2 * cj.hue * u(_OP_CJ, 4)
+            fac[:, k] = lo + (hi - lo) * ucj(1 + k)
+        fac[:, 3] = -cj.hue + 2 * cj.hue * ucj(4)
         if cj.random_order:
-            perm = np.argsort(np.stack([u(_OP_CJ, 5 + k) for k in range(4)], 1), axis=1, kind="stable")
+            perm = np.argsort(np.stack([ucj(5 + k) for k in range(4)], 1), axis=1, kind="stable")
         else:
             perm = np.tile(np.arange(4), (n, 1))
         active = np.array([cj.brightness > 0, cj.contrast > 0, cj.saturation > 0, cj.hue > 0])
@@ -177,7 +201,35 @@ def params(ops, seed: int, positions, H: int, W: int) -> dict:
             box[ok] = np.stack([i, j, h, w], 1)[ok]
             done |= ok
     out["erase"] = box
+    oc = _one(ops, Occlude)
+    boxes = np.zeros((n, max(oc.count) if oc is not None else 0, 4), np.int64)  # y0, x0, h, w (h 0: none)
+    if oc is not None:
+        on = u(_OP_OCCLUDE, 0) < oc.p
+        cnt = oc.count[0] + np.floor(u(_OP_OCCLUDE, 1) * (oc.count[1] - oc.count[0] + 1)).astype(np.int64)
+        for t in range(boxes.shape[1]):
+            use = on & (t < cnt)
+            x0 = np.floor(u(_OP_OCCLUDE, 2 + 4 * t) * cw).astype(np.int64)
+            y0 = np.floor(u(_OP_OCCLUDE, 3 + 4 * t) * ch).astype(np.int64)
+            dx = oc.size[0] + np.floor(u(_OP_OCCLUDE, 4 + 4 * t) * (oc.size[1] - oc.size[0])).astype(np.int64)
+            dy = oc.size[0] + np.floor(u(_OP_OCCLUDE, 5 + 4 * t) * (oc.size[1] - oc.size[0])).astype(np.int64)
+            boxes[:, t] = np.where(use[:, None], np.stack([y0, x0, dy, dx], 1), 0)
+    out["occlude"] = boxes
     return out
+
+
+def _occlude(y, boxes, frames: int = 1):
+    """Fill each image's boxes ([n, k, 4] y0, x0, h, w) with its mean colour (per channel), in place."""
+    import torch
+
+    if boxes.size == 0 or not (boxes[..., 2] > 0).any():
+        return y
+    mean = y.float().mean(dim=(2, 3))  # [N, C], before any box is filled (RAFT)
+    H, W = y.shape[2], y.shape[3]
+    for i in range(y.shape[0]):
+        for y0, x0, h, w in boxes[i // frames]:
+            if h > 0:
+                y[i, :, y0:min(y0 + h, H), x0:min(x0 + w, W)] = mean[i].to(y.dtype)[:, None, None]
+    return y
 
 
 def _value3(er) -> list:
@@ -203,14 +255,15 @@ def _resample_float(x, g, T, dev):
     return F.grid_sample(xf, grid, mode="bilinear", align_corners=False)
 
 
-def reference(x, ops, seed: int, positions, frames: int = 1):
+def reference(x, ops, seed: int, positions, frames: int = 1, column: int = 0, occlude: bool = True):
     """The augmented float32 batch by torchvision.transforms.v2.functional, per sample, with the
-    same draws (x uint8 [N, 3, H, W], N = len(positions) x frames)."""
+    same draws (x uint8 [N, 3, H, W], N = len(positions) x frames; `column`: as in params;
+    `occlude`: apply Occlude, if any)."""
     import torch
     import torchvision.transforms.v2.functional as TF
 
     N, _, H, W = x.shape
-    pr = params(ops, seed, positions, H, W)
+    pr = params(ops, seed, positions, H, W, column)
     y = _resample_float(x, pr["geometric"], frames, x.device)
     nm, er, bl = _one(ops, Normalize), _one(ops, RandomErasing), _one(ops, GaussianBlur)
     out = torch.empty_like(y)
@@ -241,6 +294,8 @@ def reference(x, ops, seed: int, positions, frames: int = 1):
             v = torch.tensor(_value3(er), device=img.device, dtype=img.dtype)[:, None, None]
             img = TF.erase(img, i, j, h, w, v)
         out[k] = img
+    if occlude:
+        _occlude(out, pr["occlude"], frames)
     return out
 
 
@@ -486,7 +541,8 @@ def _kernels():
 BLOCK = 1024
 
 
-def fused(x, ops, seed: int, positions, frames: int = 1, dtype=None, pr: dict | None = None):
+def fused(x, ops, seed: int, positions, frames: int = 1, dtype=None, pr: dict | None = None, column: int = 0,
+          occlude: bool = True):
     """The augmented batch by the fused Triton kernels (x uint8 [N, 3, H, W] contiguous on a CUDA
     device, N = len(positions) x frames); float32, or `dtype` (torch.bfloat16 / float16)."""
     import torch
@@ -497,7 +553,7 @@ def fused(x, ops, seed: int, positions, frames: int = 1, dtype=None, pr: dict | 
     if C != 3 or x.dtype != torch.uint8:
         raise ValueError(f"augment: uint8 [N, 3, H, W] images, got {x.dtype} {tuple(x.shape)}")
     x = x.contiguous()
-    pr = pr or params(ops, seed, positions, H, W)
+    pr = pr or params(ops, seed, positions, H, W, column)
     dev = x.device
     ch, cw = pr["ch"], pr["cw"]
     n = len(positions)
@@ -526,7 +582,7 @@ def fused(x, ops, seed: int, positions, frames: int = 1, dtype=None, pr: dict | 
     k["main"][(N, nb)](x, out, mean, mean, geo, fac, order, gray, gam, box, norm, H, W, ch, cw, frames, nb,
                        MODE=1, NORM=nm is not None and not blur, ERASE=er is not None and not blur, **flags)
     if not blur:
-        return out
+        return _occlude(out, pr["occlude"], frames) if occlude else out
     on, sig = D(pr["blur_on"], torch.int32), D(pr["sigma"], torch.float32)
     tmp = torch.empty_like(out)
     grid = (N * 3, nb)
@@ -534,7 +590,7 @@ def fused(x, ops, seed: int, positions, frames: int = 1, dtype=None, pr: dict | 
     k["blur"][grid](tmp, out, on, sig, ch, cw, frames, AXIS=1, K=bl.kernel_size, BLOCK=BLOCK)
     res = torch.empty((N, 3, ch, cw), device=dev, dtype=final)
     k["post"][(N, nb)](out, res, box, norm, ch, cw, frames, NORM=nm is not None, ERASE=er is not None, BLOCK=BLOCK)
-    return res
+    return _occlude(res, pr["occlude"], frames) if occlude else res
 
 
 class Augment:
@@ -563,14 +619,17 @@ class Augment:
         cols = [c for c in self.columns if c in batch]
         if not cols:
             raise ValueError(f"augment: none of {self.columns} in the batch ({sorted(batch)})")
-        for c in cols:
+        oc = _one(self.ops, Occlude)
+        for k, c in enumerate(cols):
             x = batch[c]
+            occ = oc is not None and (oc.columns is None or c in oc.columns)
             if x.ndim == 5:  # video [B, T, 3, H, W]: one draw per clip
                 B, T = x.shape[:2]
-                y = fused(x.reshape(B * T, *x.shape[2:]), self.ops, self.seed, pos, T, self.dtype)
+                y = fused(x.reshape(B * T, *x.shape[2:]), self.ops, self.seed, pos, T, self.dtype, column=k,
+                          occlude=occ)
                 out[c] = y.reshape(B, T, *y.shape[1:])
             else:
-                out[c] = fused(x, self.ops, self.seed, pos, 1, self.dtype)
+                out[c] = fused(x, self.ops, self.seed, pos, 1, self.dtype, column=k, occlude=occ)
         others = self._others(batch) if self._geo else {}
         if others:
             from forebay.geometric import apply
