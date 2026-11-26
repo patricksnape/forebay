@@ -10,8 +10,6 @@
 use std::sync::Arc;
 
 use cudarc::driver::{CudaContext, sys};
-use forebay_core::Region;
-use forebay_cuda::pinned::PinnedRegion;
 use forebay_cuda::triton::{self, Arg, Kernel};
 use forebay_plan::augment::{
     AugFlag, AugSpec, GeoOp, RaKind, RaSpec, augment_params, geometric_params, ra_geo_matrix,
@@ -19,10 +17,10 @@ use forebay_plan::augment::{
 };
 
 use crate::device::DType;
+use crate::exec_buf::{DevBuf, Pack, StreamFence, Uploader, ck};
 use crate::{Error, Result};
 
 const BLOCK: u32 = 1024;
-const RING: usize = 4;
 
 /// The augment kernels' variant suffix for an output dtype (float32 / bfloat16 / float16).
 fn dtype_suffix(d: DType) -> Result<&'static str> {
@@ -50,59 +48,9 @@ pub struct AugmentSpec {
     pub ra: Option<RaSpec>,
 }
 
-/// A device allocation grown on demand (freed after the stream that used it drained).
-struct DevBuf {
-    ptr: u64,
-    cap: usize,
-}
-
-impl DevBuf {
-    fn ensure(&mut self, bytes: usize, stream: sys::CUstream) -> Result<u64> {
-        if bytes <= self.cap {
-            return Ok(self.ptr);
-        }
-        // SAFETY: plain driver allocation calls; the old block is freed only after the stream that
-        // last used it has finished.
-        unsafe {
-            if self.ptr != 0 {
-                ck(sys::cuStreamSynchronize(stream))?;
-                ck(sys::cuMemFree_v2(self.ptr))?;
-            }
-            let mut p = 0u64;
-            ck(sys::cuMemAlloc_v2(&mut p, bytes.max(256)))?;
-            self.ptr = p;
-        }
-        self.cap = bytes.max(256);
-        Ok(self.ptr)
-    }
-}
-
-impl Drop for DevBuf {
-    fn drop(&mut self) {
-        if self.ptr != 0 {
-            // SAFETY: the executor's work is synchronised before it drops (AugmentExec::drop).
-            unsafe {
-                sys::cuMemFree_v2(self.ptr);
-            }
-        }
-    }
-}
-
-fn ck(r: sys::CUresult) -> Result<()> {
-    if r == sys::CUresult::CUDA_SUCCESS {
-        Ok(())
-    } else {
-        Err(Error::Other(format!("augment: CUDA {r:?}")))
-    }
-}
-
-/// One pinned staging slot: the packed parameters of a batch, reusable once its copy completed.
-struct Slot {
-    host: PinnedRegion,
-    copied: Option<sys::CUevent>,
-}
-
 pub struct AugmentExec {
+    /// (First: dropped first, waiting for the last batch before the buffers go.)
+    fence: StreamFence,
     ctx: Arc<CudaContext>,
     spec: AugmentSpec,
     main_part: Kernel,
@@ -114,9 +62,7 @@ pub struct AugmentExec {
     channel_mean: Kernel,
     occlude: Kernel,
     ra: Option<[Kernel; 4]>,
-    ring: Vec<Slot>,
-    next: usize,
-    params: DevBuf,
+    upload: Uploader,
     part: DevBuf,
     means: DevBuf,
     channel_means: DevBuf,
@@ -126,44 +72,20 @@ pub struct AugmentExec {
     ra_hist: DevBuf,
     ra_lut: DevBuf,
     ra_mean: DevBuf,
-    last_stream: sys::CUstream,
 }
 
 // SAFETY: the raw stream / event handles are only used under &mut self.
 unsafe impl Send for AugmentExec {}
 
 /// Packs host arrays at 8-byte aligned offsets (the layout forebay.geometric.to_device_many uses).
-#[derive(Default)]
-struct Pack {
-    bytes: Vec<u8>,
-}
-
-impl Pack {
-    fn put<T: Copy>(&mut self, v: &[T]) -> usize {
-        let off = self.bytes.len().div_ceil(8) * 8;
-        self.bytes.resize(off, 0);
-        // SAFETY: T is a plain number type; its bytes are copied as is.
-        let b = unsafe {
-            std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v))
-        };
-        self.bytes.extend_from_slice(b);
-        off
-    }
-}
-
 impl AugmentExec {
     pub fn new(ctx: Arc<CudaContext>, spec: AugmentSpec) -> Result<Self> {
         ctx.bind_to_thread()?;
         let out = dtype_suffix(spec.out)?;
         let load = |n: &str| triton::load(&ctx, n);
-        let mut ring = Vec::with_capacity(RING);
-        for _ in 0..RING {
-            ring.push(Slot {
-                host: PinnedRegion::alloc(&ctx, 1 << 16)?,
-                copied: None,
-            });
-        }
+        let upload = Uploader::new(&ctx)?;
         Ok(AugmentExec {
+            fence: StreamFence::default(),
             main_part: load("augment_main_part")?,
             main_out: load(&format!("augment_main_{out}"))?,
             main_f32: load("augment_main_f32")?,
@@ -183,19 +105,16 @@ impl AugmentExec {
             },
             ctx,
             spec,
-            ring,
-            next: 0,
-            params: DevBuf { ptr: 0, cap: 0 },
-            part: DevBuf { ptr: 0, cap: 0 },
-            means: DevBuf { ptr: 0, cap: 0 },
-            channel_means: DevBuf { ptr: 0, cap: 0 },
-            tmp_a: DevBuf { ptr: 0, cap: 0 },
-            tmp_b: DevBuf { ptr: 0, cap: 0 },
-            ra_bufs: [DevBuf { ptr: 0, cap: 0 }, DevBuf { ptr: 0, cap: 0 }],
-            ra_hist: DevBuf { ptr: 0, cap: 0 },
-            ra_lut: DevBuf { ptr: 0, cap: 0 },
-            ra_mean: DevBuf { ptr: 0, cap: 0 },
-            last_stream: std::ptr::null_mut(),
+            upload,
+            part: DevBuf::default(),
+            means: DevBuf::default(),
+            channel_means: DevBuf::default(),
+            tmp_a: DevBuf::default(),
+            tmp_b: DevBuf::default(),
+            ra_bufs: [DevBuf::default(), DevBuf::default()],
+            ra_hist: DevBuf::default(),
+            ra_lut: DevBuf::default(),
+            ra_mean: DevBuf::default(),
         })
     }
 
@@ -233,8 +152,28 @@ impl AugmentExec {
         occlude: bool,
         stream: sys::CUstream,
     ) -> Result<()> {
+        self.fence.enter(stream)?;
+        // SAFETY: the caller's guarantees, passed on.
+        let r = unsafe { self.run_batch(x, frames, h, w, positions, column, out, occlude, stream) };
+        self.fence.leave()?;
+        r
+    }
+
+    /// [`Self::run`]'s work, between the fence's enter and leave.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn run_batch(
+        &mut self,
+        x: u64,
+        frames: u32,
+        h: u32,
+        w: u32,
+        positions: &[u64],
+        column: u32,
+        out: u64,
+        occlude: bool,
+        stream: sys::CUstream,
+    ) -> Result<()> {
         self.ctx.bind_to_thread()?;
-        self.last_stream = stream;
         let n = positions.len();
         let n_img = (n as u32) * frames.max(1);
         let sp = &self.spec;
@@ -401,38 +340,7 @@ impl AugmentExec {
                 .collect();
             pk.put(&bx)
         });
-        // Upload through the next pinned slot (reused only once its last copy completed).
-        let slot = &mut self.ring[self.next];
-        self.next = (self.next + 1) % RING;
-        // SAFETY: driver calls on handles this executor owns; the slot's host bytes are written only
-        // after its previous copy finished (event synchronised).
-        unsafe {
-            if let Some(ev) = slot.copied.take() {
-                ck(sys::cuEventSynchronize(ev))?;
-                ck(sys::cuEventDestroy_v2(ev))?;
-            }
-            if slot.host.len() < pk.bytes.len() {
-                slot.host = PinnedRegion::alloc(&self.ctx, pk.bytes.len().next_power_of_two())?;
-            }
-            std::ptr::copy_nonoverlapping(pk.bytes.as_ptr(), slot.host.as_ptr(), pk.bytes.len());
-        }
-        let dp = self.params.ensure(pk.bytes.len(), stream)?;
-        // SAFETY: as above; the device buffer is used in stream order only.
-        unsafe {
-            ck(sys::cuMemcpyHtoDAsync_v2(
-                dp,
-                slot.host.as_ptr() as *const std::ffi::c_void,
-                pk.bytes.len(),
-                stream,
-            ))?;
-            let mut ev = std::ptr::null_mut();
-            ck(sys::cuEventCreate(
-                &mut ev,
-                sys::CUevent_flags::CU_EVENT_DISABLE_TIMING as u32,
-            ))?;
-            ck(sys::cuEventRecord(ev, stream))?;
-            slot.copied = Some(ev);
-        }
+        let dp = self.upload.upload(&pk, stream)?;
         let p = |k: usize| Arg::Ptr(dp + o[k] as u64);
         // RandAugment, layer by layer (ping-pong; the input is never written).
         let mut x = x;
@@ -666,21 +574,5 @@ impl AugmentExec {
             }
         }
         Ok(())
-    }
-}
-
-impl Drop for AugmentExec {
-    fn drop(&mut self) {
-        // SAFETY: drain the last stream before the buffers (DevBuf) and pinned slots are freed.
-        unsafe {
-            if !self.last_stream.is_null() {
-                sys::cuStreamSynchronize(self.last_stream);
-            }
-            for s in &mut self.ring {
-                if let Some(ev) = s.copied.take() {
-                    sys::cuEventDestroy_v2(ev);
-                }
-            }
-        }
     }
 }

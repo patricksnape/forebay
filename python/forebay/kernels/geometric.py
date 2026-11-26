@@ -8,13 +8,24 @@ import triton
 import triton.language as tl
 from triton.language.extra import libdevice
 
+# The switches are defined once, in Rust (forebay_plan::augment::WarpFlag).
+from forebay._forebay import WarpFlag
+
+F_NEAREST = tl.constexpr(int(WarpFlag.Nearest))
+F_VECTOR = tl.constexpr(int(WarpFlag.Vector))
+F_AFFINE = tl.constexpr(int(WarpFlag.Affine))
+
 
 @triton.jit
-def geometric_warp(src, dst, prm, n_c, H, W, ch, cw,
-                s_b, s_c, s_h, s_w, d_b, d_c, d_h, d_w,
-                NEAREST: tl.constexpr, VECTOR: tl.constexpr, AFFINE: tl.constexpr, OUT_U8: tl.constexpr,
-                BLOCK: tl.constexpr):
-    b = tl.program_id(0)
+def geometric_warp(src, dst, prm, n_c, H, W, ch, cw, s_b, s_c, s_h, s_w, d_b, d_c, d_h, d_w, FLAGS,
+                   BLOCK: tl.constexpr):
+    """dst [B, C, ch, cw] <- src [B, C, H, W] (element strides; src and dst of one dtype, the
+    variant) through each image's 19 float64 parameters at prm + 19 b."""
+    NEAREST = (FLAGS & F_NEAREST) != 0
+    VECTOR = (FLAGS & F_VECTOR) != 0
+    AFFINE = (FLAGS & F_AFFINE) != 0
+    OUT_U8: tl.constexpr = dst.dtype.element_ty == tl.uint8
+    b = tl.program_id(0).to(tl.int64)
     offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
     live = offs < ch * cw
     oy = (offs // cw).to(tl.float64) + 0.5
@@ -35,27 +46,26 @@ def geometric_warp(src, dst, prm, n_c, H, W, ch, cw,
     oyi = offs // cw
     oxi = offs % cw
     base = src + b * s_b
-    if NEAREST:
-        nx = libdevice.rint(ix).to(tl.int32)
-        ny = libdevice.rint(iy).to(tl.int32)
-        ok = live & (nx >= 0) & (nx < W) & (ny >= 0) & (ny < H)
-    else:
-        x0f = tl.floor(ix)
-        y0f = tl.floor(iy)
-        x0 = x0f.to(tl.int32)
-        y0 = y0f.to(tl.int32)
-        x1 = x0 + 1
-        y1 = y0 + 1
-        x1f = x0f + 1.0
-        y1f = y0f + 1.0
-        w_nw = (x1f - ix) * (y1f - iy)
-        w_ne = (ix - x0f) * (y1f - iy)
-        w_sw = (x1f - ix) * (iy - y0f)
-        w_se = (ix - x0f) * (iy - y0f)
-        in_x0 = (x0 >= 0) & (x0 < W)
-        in_x1 = (x1 >= 0) & (x1 < W)
-        in_y0 = (y0 >= 0) & (y0 < H)
-        in_y1 = (y1 >= 0) & (y1 < H)
+    # (Both samplers' indices: the switch is a runtime flag.)
+    nx = libdevice.rint(ix).to(tl.int32)
+    ny = libdevice.rint(iy).to(tl.int32)
+    ok = live & (nx >= 0) & (nx < W) & (ny >= 0) & (ny < H)
+    x0f = tl.floor(ix)
+    y0f = tl.floor(iy)
+    x0 = x0f.to(tl.int32)
+    y0 = y0f.to(tl.int32)
+    x1 = x0 + 1
+    y1 = y0 + 1
+    x1f = x0f + 1.0
+    y1f = y0f + 1.0
+    w_nw = (x1f - ix) * (y1f - iy)
+    w_ne = (ix - x0f) * (y1f - iy)
+    w_sw = (x1f - ix) * (iy - y0f)
+    w_se = (ix - x0f) * (iy - y0f)
+    in_x0 = (x0 >= 0) & (x0 < W)
+    in_x1 = (x1 >= 0) & (x1 < W)
+    in_y0 = (y0 >= 0) & (y0 < H)
+    in_y1 = (y1 >= 0) & (y1 < H)
     v0 = tl.zeros([BLOCK], tl.float32)
     v1 = tl.zeros([BLOCK], tl.float32)
     for c in range(0, n_c):
@@ -98,3 +108,75 @@ def geometric_warp(src, dst, prm, n_c, H, W, ch, cw,
         out = dst + b * d_b + oyi * d_h + oxi * d_w
         tl.store(out, r0.to(dst.dtype.element_ty), mask=live)
         tl.store(out + d_c, r1.to(dst.dtype.element_ty), mask=live)
+
+
+@triton.jit
+def _fwd_rows(f, px, py):
+    """The forward maps f (float32 [3, 3] per lane) of points, in torch's float32 operation order."""
+    ox = libdevice.add_rn(libdevice.add_rn(libdevice.mul_rn(tl.load(f + 0), px), libdevice.mul_rn(tl.load(f + 1), py)),
+                          tl.load(f + 2))
+    oy = libdevice.add_rn(libdevice.add_rn(libdevice.mul_rn(tl.load(f + 3), px), libdevice.mul_rn(tl.load(f + 4), py)),
+                          tl.load(f + 5))
+    return ox, oy
+
+
+@triton.jit
+def geometric_points(src, dst, fwd, flip, perm, per_sample, K, D, n_rows, BLOCK: tl.constexpr):
+    """Point targets: rows [n_rows, D] float32 (x, y, then copied extras), per_sample rows a sample,
+    K points per row group; a flipped sample's point k is its point perm[k] (HFlip's pairs)."""
+    r = (tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)).to(tl.int64)
+    live = r < n_rows
+    b = r // per_sample
+    k = r % K
+    fl = tl.load(flip + b, mask=live, other=0)
+    sr = r - k + tl.where(fl != 0, tl.load(perm + k, mask=live, other=0).to(tl.int64), k)
+    px = tl.load(src + sr * D, mask=live, other=0.0)
+    py = tl.load(src + sr * D + 1, mask=live, other=0.0)
+    ox, oy = _fwd_rows(fwd + b * 9, px, py)
+    tl.store(dst + r * D, ox, mask=live)
+    tl.store(dst + r * D + 1, oy, mask=live)
+    for c in range(2, D):
+        tl.store(dst + r * D + c, tl.load(src + sr * D + c, mask=live, other=0.0), mask=live)
+
+
+@triton.jit
+def geometric_boxes(src, dst, fwd, per_sample, D, n_rows, BLOCK: tl.constexpr):
+    """Box targets: rows [n_rows, D] float32 (x0, y0, x1, y1, then copied extras) -> the box enclosing
+    the four mapped corners."""
+    r = (tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)).to(tl.int64)
+    live = r < n_rows
+    f = fwd + (r // per_sample) * 9
+    q = src + r * D
+    x0 = tl.load(q, mask=live, other=0.0)
+    y0 = tl.load(q + 1, mask=live, other=0.0)
+    x1 = tl.load(q + 2, mask=live, other=0.0)
+    y1 = tl.load(q + 3, mask=live, other=0.0)
+    ax, ay = _fwd_rows(f, x0, y0)
+    bx, by = _fwd_rows(f, x1, y0)
+    cx, cy = _fwd_rows(f, x0, y1)
+    dx, dy = _fwd_rows(f, x1, y1)
+    o = dst + r * D
+    tl.store(o, tl.minimum(tl.minimum(ax, bx), tl.minimum(cx, dx)), mask=live)
+    tl.store(o + 1, tl.minimum(tl.minimum(ay, by), tl.minimum(cy, dy)), mask=live)
+    tl.store(o + 2, tl.maximum(tl.maximum(ax, bx), tl.maximum(cx, dx)), mask=live)
+    tl.store(o + 3, tl.maximum(tl.maximum(ay, by), tl.maximum(cy, dy)), mask=live)
+    for c in range(4, D):
+        tl.store(o + c, tl.load(q + c, mask=live, other=0.0), mask=live)
+
+
+@triton.jit
+def geometric_intrinsics(src, dst, m, B, BLOCK: tl.constexpr):
+    """Camera matrices [B, 3, 3] (the variant's dtype): K' = M K in float64, M (float64 [B, 3, 3]) the
+    forward map between OpenCV's pixel-centre convention and forebay's (built by the executor)."""
+    i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    live = i < B * 9
+    b = (i // 9).to(tl.int64)
+    e = i % 9
+    row = e // 3
+    col = e % 3
+    acc = tl.zeros([BLOCK], tl.float64)
+    for j in range(0, 3):
+        mv = tl.load(m + b * 9 + row * 3 + j, mask=live, other=0.0)
+        kv = tl.load(src + b * 9 + j * 3 + col, mask=live, other=0.0).to(tl.float64)
+        acc += mv * kv
+    tl.store(dst + b * 9 + e, acc.to(dst.dtype.element_ty), mask=live)

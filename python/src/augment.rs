@@ -148,6 +148,8 @@ fn randaugment_draws<'py>(
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<GeoOp>()?;
+    m.add_class::<plan::WarpFlag>()?;
+    m.add_class::<plan::Role>()?;
     m.add_class::<Jitter>()?;
     m.add_class::<Gamma>()?;
     m.add_class::<Blur>()?;

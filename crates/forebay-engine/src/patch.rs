@@ -559,6 +559,7 @@ fn pad_bytes(dtype: DType, v: f64) -> Vec<u8> {
         DType::F32 => (v as f32).to_le_bytes().to_vec(),
         DType::F16 => half_bits(v as f32).to_le_bytes().to_vec(),
         DType::I64 => (v as i64).to_le_bytes().to_vec(),
+        DType::F64 => v.to_le_bytes().to_vec(),
         DType::BF16 => ((v as f32).to_bits() >> 16).to_le_bytes()[..2].to_vec(),
     }
 }

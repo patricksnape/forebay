@@ -8,6 +8,8 @@ pub mod augment_exec;
 pub mod debug;
 pub mod decoded_pool;
 pub mod device;
+mod exec_buf;
+pub mod geometric_exec;
 pub mod image;
 pub mod pack;
 pub mod patch;

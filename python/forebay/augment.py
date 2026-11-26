@@ -637,6 +637,6 @@ class Augment:
 
             tg = dict(others)
             size = _spatial(batch[cols[0]], "image")  # the augmented column's input size
-            g = apply(dict(batch), self._geo, tg, self.seed, pos, size=size, pr=geo_for(*size) if size else None)
+            g = apply(dict(batch), self._geo, tg, self.seed, pos, size=size)
             out.update({k: g[k] for k in others})
         return out

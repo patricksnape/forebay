@@ -99,6 +99,40 @@ pub enum AugFlag {
     Epix = 128,
 }
 
+/// geometric_warp's switches (Python: forebay._forebay.WarpFlag, read by forebay.kernels.geometric).
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "python",
+    pyo3::pyclass(eq, eq_int, frozen, from_py_object, module = "forebay._forebay")
+)]
+pub enum WarpFlag {
+    /// Nearest sampling (masks); bilinear otherwise.
+    Nearest = 1,
+    /// Channels 0-1 are a vector field: through the forward linear map.
+    Vector = 2,
+    /// Pixels from outside the pre-affine image take the fill.
+    Affine = 4,
+}
+
+/// How a column follows the geometric ops (forebay.kinds roles; Python names are snake_case:
+/// "vector_field" -> Role.VectorField).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "python",
+    pyo3::pyclass(eq, eq_int, frozen, from_py_object, module = "forebay._forebay")
+)]
+pub enum Role {
+    Image,
+    Mask,
+    Depth,
+    VectorField,
+    Points,
+    Boxes,
+    Intrinsics,
+}
+
 /// RandAugment's per-image op kind in a layer (forebay.randaugment's apply kernel).
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -307,8 +341,10 @@ pub enum GeoOp {
         p: f64,
         margin: f64,
     },
+    /// `pairs`: (i, j) point indices swapped when flipped (left / right landmarks).
     HFlip {
         p: f64,
+        pairs: Vec<(u32, u32)>,
     },
     VFlip {
         p: f64,
@@ -351,7 +387,7 @@ pub struct GeoParams {
 
 const I3: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
-fn matmul(a: &M3, b: &M3) -> M3 {
+pub fn matmul(a: &M3, b: &M3) -> M3 {
     let mut c = [[0.0; 3]; 3];
     for (i, row) in c.iter_mut().enumerate() {
         for (j, v) in row.iter_mut().enumerate() {
@@ -361,7 +397,7 @@ fn matmul(a: &M3, b: &M3) -> M3 {
     c
 }
 
-fn inv3(m: &M3) -> M3 {
+pub fn inv3(m: &M3) -> M3 {
     let [[a, b, c], [d, e, f], [g, h, i]] = *m;
     let (ca, cb, cc) = (e * i - f * h, f * g - d * i, d * h - e * g);
     let det = a * ca + b * cb + c * cc;
@@ -443,7 +479,7 @@ pub fn geometric_params(
                     g.sy[i] = if on { ay.max(min_s) } else { 1.0 };
                 }
             }
-            GeoOp::HFlip { p } => {
+            GeoOp::HFlip { p, .. } => {
                 for i in 0..n {
                     g.fx[i] = if u(i, 2, 0) < *p { -1.0 } else { 1.0 };
                 }

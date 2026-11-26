@@ -28,10 +28,28 @@ def _augment_post(out: str) -> dict:
 _AUG = "forebay.kernels.augment"
 _RA = "forebay.kernels.randaugment"
 _DT = {"f32": "*fp32", "bf16": "*bf16", "f16": "*fp16"}
+#: geometric_warp's variants: every dtype a dense target arrives in.
+_WARP_DT = {"u8": "*u8", "u16": "*u16", "i16": "*i16", "i32": "*i32", "i64": "*i64", "f16": "*fp16", "bf16": "*bf16", "f32": "*fp32"}
 
 #: kernel (variant) name -> (module, function, Triton signature, constexprs, num_warps). The augment
 #: kernels' variants: MODE 0 (the contrast partial sums) and MODE 1 per output dtype.
 KERNELS = {
+    **{f"geometric_warp_{d}": ("forebay.kernels.geometric", "geometric_warp",
+                               {"src": t, "dst": t, "prm": "*fp64", "n_c": "i32", "H": "i32", "W": "i32", "ch": "i32",
+                                "cw": "i32", **{k: "i64" for k in ("s_b", "s_c", "s_h", "s_w", "d_b", "d_c", "d_h",
+                                                                    "d_w")},
+                                "FLAGS": "i32", "BLOCK": "constexpr"}, {"BLOCK": 512}, 4)
+       for d, t in _WARP_DT.items()},
+    "geometric_points": ("forebay.kernels.geometric", "geometric_points",
+                         {"src": "*fp32", "dst": "*fp32", "fwd": "*fp32", "flip": "*i32", "perm": "*i32",
+                          "per_sample": "i64", "K": "i64", "D": "i32", "n_rows": "i64", "BLOCK": "constexpr"},
+                         {"BLOCK": 256}, 4),
+    "geometric_boxes": ("forebay.kernels.geometric", "geometric_boxes",
+                        {"src": "*fp32", "dst": "*fp32", "fwd": "*fp32", "per_sample": "i64", "D": "i32",
+                         "n_rows": "i64", "BLOCK": "constexpr"}, {"BLOCK": 256}, 4),
+    **{f"geometric_intrinsics_{d}": ("forebay.kernels.geometric", "geometric_intrinsics",
+                                     {"src": t, "dst": t, "m": "*fp64", "B": "i32", "BLOCK": "constexpr"},
+                                     {"BLOCK": 128}, 4) for d, t in (("f32", "*fp32"), ("f64", "*fp64"))},
     "image_crop_resize": ("forebay.kernels.image", "image_crop_resize",
                     {"staging": "*u8", "d64": "*i64", "d32": "*i32", "df": "*fp32", "out": "*u8", "dw": "i32",
                      "dh": "i32", "BLOCK": "constexpr"}, {"BLOCK": 256}, 4),

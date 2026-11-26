@@ -1420,21 +1420,7 @@ impl VideoLane {
 }
 
 fn parse_dtype(s: &str) -> PyResult<DType> {
-    Ok(match s {
-        "uint8" => DType::U8,
-        "int64" => DType::I64,
-        "float32" => DType::F32,
-        "bfloat16" => DType::BF16,
-        "int16" => DType::I16,
-        "uint16" => DType::U16,
-        "int32" => DType::I32,
-        "float16" => DType::F16,
-        _ => {
-            return Err(PyValueError::new_err(format!(
-                "dtype {s}: uint8, int16, uint16, int32, int64, float16, float32 or bfloat16"
-            )));
-        }
-    })
+    DType::parse(s).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
 /// (step, [(name, tensor)], rows, positions, failures).
@@ -1780,17 +1766,7 @@ impl PatchPlanner {
             .volume(row)
             .ok_or_else(|| PyValueError::new_err("no such volume"))?;
         Ok((
-            match v.dtype {
-                DType::U8 => "uint8",
-                DType::I16 => "int16",
-                DType::U16 => "uint16",
-                DType::I32 => "int32",
-                DType::F16 => "float16",
-                DType::F32 => "float32",
-                DType::I64 => "int64",
-                DType::BF16 => "bfloat16",
-            }
-            .to_string(),
+            v.dtype.name().to_string(),
             v.channels,
             (v.dims[0], v.dims[1], v.dims[2]),
             (v.chunk[0], v.chunk[1], v.chunk[2]),
@@ -2774,6 +2750,9 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<AudioLane>()?;
     m.add_class::<PatchLane>()?;
     m.add_class::<AugmentExec>()?;
+    m.add_class::<DeviceView>()?;
+    m.add_class::<GeometricTarget>()?;
+    m.add_class::<GeometricExec>()?;
     m.add_function(wrap_pyfunction!(set_debug, m)?)?;
     m.add_function(wrap_pyfunction!(inject_failures, m)?)?;
     m.add_class::<PatchPlanner>()?;
@@ -2787,7 +2766,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 // The fused augment stage run from Rust (forebay_engine::augment_exec).
 
 /// forebay.augment.fused's work in one call per batch: draws, one parameter upload and the Triton
-/// kernels on the caller's (PyTorch's current) stream, the GIL released.
+/// kernels on the caller's stream (the array library's current stream), the GIL released.
 #[pyclass(module = "forebay._forebay")]
 pub struct AugmentExec {
     inner: Mutex<forebay_engine::augment_exec::AugmentExec>,
@@ -2863,6 +2842,140 @@ impl AugmentExec {
                     column,
                     out,
                     occlude,
+                    stream as cudarc::driver::sys::CUstream,
+                )
+            }
+        })
+        .map_err(err)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The geometric targets run from Rust (forebay_engine::geometric_exec).
+
+/// Device memory as the executors read it, from any array library: pointer, dtype name
+/// ("uint8", "float32", ...), shape and strides in elements.
+#[pyclass(frozen, get_all, from_py_object, module = "forebay._forebay")]
+#[derive(Clone)]
+pub struct DeviceView {
+    ptr: u64,
+    dtype: String,
+    shape: Vec<i64>,
+    strides: Vec<i64>,
+}
+
+#[pymethods]
+impl DeviceView {
+    #[new]
+    #[pyo3(signature = (*, ptr, dtype, shape, strides))]
+    fn new(ptr: u64, dtype: String, shape: Vec<i64>, strides: Vec<i64>) -> Self {
+        DeviceView {
+            ptr,
+            dtype,
+            shape,
+            strides,
+        }
+    }
+}
+
+impl DeviceView {
+    fn view(&self) -> PyResult<forebay_engine::geometric_exec::View> {
+        Ok(forebay_engine::geometric_exec::View {
+            ptr: self.ptr,
+            dtype: parse_dtype(&self.dtype)?,
+            shape: self.shape.clone(),
+            strides: self.strides.clone(),
+        })
+    }
+}
+
+/// A target column of the geometric executor: its role, input and output views.
+#[pyclass(frozen, get_all, from_py_object, module = "forebay._forebay")]
+#[derive(Clone)]
+pub struct GeometricTarget {
+    role: forebay_plan::augment::Role,
+    src: DeviceView,
+    dst: DeviceView,
+}
+
+#[pymethods]
+impl GeometricTarget {
+    #[new]
+    #[pyo3(signature = (*, role, src, dst))]
+    fn new(role: forebay_plan::augment::Role, src: DeviceView, dst: DeviceView) -> Self {
+        GeometricTarget { role, src, dst }
+    }
+}
+
+/// forebay.geometric.apply's work in one call per batch: the draws, one parameter upload and one
+/// Triton kernel per target on the caller's stream, the GIL released.
+#[pyclass(module = "forebay._forebay")]
+pub struct GeometricExec {
+    inner: Mutex<forebay_engine::geometric_exec::GeometricExec>,
+}
+
+#[pymethods]
+impl GeometricExec {
+    #[new]
+    #[pyo3(signature = (geo, seed, *, device=0))]
+    fn new(
+        py: Python<'_>,
+        geo: Vec<forebay_plan::augment::GeoOp>,
+        seed: u64,
+        device: usize,
+    ) -> PyResult<Self> {
+        let ex = py
+            .detach(|| {
+                let ctx = cudarc::driver::CudaContext::new(device)
+                    .map_err(forebay_engine::Error::from)?;
+                forebay_engine::geometric_exec::GeometricExec::new(ctx, geo, seed)
+            })
+            .map_err(err)?;
+        Ok(GeometricExec {
+            inner: Mutex::new(ex),
+        })
+    }
+
+    /// (ch, cw) of the outputs for an (h, w) input.
+    fn out_size(&self, h: u32, w: u32) -> PyResult<(u32, u32)> {
+        self.inner.lock().unwrap().out_size(h, w).map_err(err)
+    }
+
+    /// Transform `targets` of a batch of `positions` (inputs h x w; dense targets hold positions x
+    /// `frames` images) on CUDA stream `stream` (the array library's current stream).
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        &self,
+        py: Python<'_>,
+        targets: Vec<GeometricTarget>,
+        positions: Vec<i64>,
+        frames: u32,
+        h: u32,
+        w: u32,
+        stream: u64,
+    ) -> PyResult<()> {
+        let tg = targets
+            .iter()
+            .map(|t| {
+                Ok(forebay_engine::geometric_exec::Target {
+                    role: t.role,
+                    src: t.src.view()?,
+                    dst: t.dst.view()?,
+                })
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
+        py.detach(|| {
+            let mut ex = self.inner.lock().unwrap();
+            // SAFETY: the Python side passes views of live arrays on this device and the array
+            // library's stream; the caller holds them until the stream ran.
+            unsafe {
+                ex.run(
+                    &tg,
+                    &pos,
+                    frames,
+                    h,
+                    w,
                     stream as cudarc::driver::sys::CUstream,
                 )
             }

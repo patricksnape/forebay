@@ -182,7 +182,7 @@ def _native_geo(ops) -> list:
                                         stretch=float(o.stretch), stretch_p=float(o.stretch_p), p=float(o.p),
                                         margin=float(o.margin)))
         elif isinstance(o, HFlip):
-            spec.append(GeoOp.HFlip(p=float(o.p)))
+            spec.append(GeoOp.HFlip(p=float(o.p), pairs=[(int(i), int(j)) for i, j in o.pairs]))
         elif isinstance(o, VFlip):
             spec.append(GeoOp.VFlip(p=float(o.p)))
         elif isinstance(o, RandomAffine):
@@ -370,28 +370,116 @@ def _spatial(x, role):
     return t.shape[2], t.shape[3]
 
 
-def apply(batch: dict, ops, targets: dict, seed: int, positions=None, size=None, pr: dict | None = None,
-          native: bool = True) -> dict:
-    """The transformed batch: every target column by its role, one draw per sample. size: the
-    input (H, W) when no image-like target gives it (points / boxes only). pr: params(ops, seed,
-    positions, H, W) when the caller has them (forebay.augment draws them once per batch). native:
-    dense targets on CUDA through forebay.warp's fused kernel (one launch each); False: the
-    grid_sample reference."""
-    import torch
-    import torch.nn.functional as F
+_DENSE = ("image", "mask", "depth", "vector_field")
+_ROLES = _DENSE + ("points", "boxes", "intrinsics")
 
-    pos = np.asarray(batch["position"] if positions is None else positions, np.int64)
-    spatial = [c for c, r in targets.items() if r in ("image", "mask", "depth", "vector_field") and c in batch]
+
+def _input_size(batch: dict, targets: dict, size):
+    """The input (H, W) every dense target shares (or `size`)."""
+    spatial = [c for c, r in targets.items() if r in _DENSE and c in batch]
     if not spatial and size is None:
         raise ValueError(f"geometric: no image / mask / depth / vector_field target among {sorted(targets)}")
     H, W = size if size is not None else _spatial(batch[spatial[0]], targets[spatial[0]])
     for c in spatial[1:]:
         if _spatial(batch[c], targets[c]) != (H, W):
             raise ValueError(f"geometric: {c} is {_spatial(batch[c], targets[c])}, {spatial[0]} is {(H, W)}")
-    pr = params(ops, seed, pos, H, W) if pr is None else pr
+    for c, r in targets.items():
+        if r not in _ROLES + ("none",):
+            raise ValueError(f"geometric: role {r!r} of {c}")
+    return H, W
+
+
+_EXECS: dict = {}
+
+
+def _exec(ops, seed: int, device: int):
+    """The Rust executor of `ops` (cached per ops, seed and device), or None without CUDA."""
+    from forebay import _forebay
+
+    if not hasattr(_forebay, "GeometricExec"):
+        return None
+    key = (tuple(ops), int(seed), int(device))
+    if key not in _EXECS:
+        from forebay.kernels import ensure_compiled
+
+        ensure_compiled(device)
+        _EXECS[key] = _forebay.GeometricExec(_native_geo(ops), int(seed) & 0xFFFFFFFFFFFFFFFF, device=int(device))
+    return _EXECS[key]
+
+
+def _view(t):
+    """A torch tensor as the executors' framework-neutral DeviceView (bool as uint8)."""
+    import torch
+
+    from forebay._forebay import DeviceView
+
+    if t.dtype == torch.bool:
+        t = t.view(torch.uint8)
+    return DeviceView(ptr=t.data_ptr(), dtype=str(t.dtype).removeprefix("torch."), shape=list(t.shape),
+                      strides=list(t.stride()))
+
+
+def _role(name: str):
+    """forebay.kinds' role name as the Rust Role ("vector_field" -> Role.VectorField)."""
+    from forebay._forebay import Role
+
+    return getattr(Role, "".join(w.capitalize() for w in name.split("_")))
+
+
+def apply(batch: dict, ops, targets: dict, seed: int, positions=None, size=None) -> dict:
+    """The transformed batch: every target column by its role, one draw per sample (the draws the
+    augment stage makes for the same ops, seed and positions). size: the input (H, W) when no
+    image-like target gives it (points / boxes only). On CUDA it runs in Rust
+    (forebay._forebay.GeometricExec: draws, one upload, one kernel per target); apply_reference is
+    the torch implementation (CPU, and the tests' oracle)."""
+    pos = np.asarray(batch["position"] if positions is None else positions, np.int64)
+    H, W = _input_size(batch, targets, size)
+    live = [c for c, r in targets.items() if c in batch and r != "none"]
+    dev = batch[live[0]].device if live else None
+    ex = _exec(ops, seed, dev.index or 0) if dev is not None and dev.type == "cuda" else None
+    if ex is None:
+        return apply_reference(batch, ops, targets, seed, pos, size)
+    import torch
+
+    from forebay._forebay import GeometricTarget
+
+    ch, cw = ex.out_size(H, W)
+    out = dict(batch)
+    by_frames: dict = {}
+    hold = []  # (the inputs made here, e.g. float32 copies, alive until the kernels are enqueued)
+    for c in live:
+        role, x = targets[c], batch[c]
+        if role in _DENSE:
+            T = x.shape[1] if x.ndim == 5 else 1
+            xi = x.reshape(x.shape[0] * T, *x.shape[2:]) if x.ndim == 5 else x
+            o_full = torch.empty(_out_shape(xi, role, ch, cw), device=x.device, dtype=x.dtype)
+            src, dst = _nchw(xi, role)[0], _nchw(o_full, role)[0]
+            out[c] = o_full.reshape(x.shape[0], T, *o_full.shape[1:]) if x.ndim == 5 else o_full
+        else:
+            T = 1
+            src = x.float().contiguous() if role != "intrinsics" else x.contiguous()
+            dst = torch.empty_like(src)
+            out[c] = dst
+        hold.append(src)
+        by_frames.setdefault(T, []).append(GeometricTarget(role=_role(role), src=_view(src), dst=_view(dst)))
+    stream = torch.cuda.current_stream(dev).cuda_stream
+    for T, ts in by_frames.items():
+        ex.run(ts, pos.tolist(), T, H, W, stream)
+    return out
+
+
+def apply_reference(batch: dict, ops, targets: dict, seed: int, positions=None, size=None) -> dict:
+    """apply in torch: grid_sample for dense targets, the forward matrices for points, boxes and
+    intrinsics (CPU, and the native path's oracle)."""
+    import torch
+    import torch.nn.functional as F
+
+    pos = np.asarray(batch["position"] if positions is None else positions, np.int64)
+    H, W = _input_size(batch, targets, size)
+    spatial = [c for c, r in targets.items() if r in _DENSE and c in batch]
+    pr = params(ops, seed, pos, H, W)
     dev = batch[spatial[0]].device if spatial else next(batch[c] for c in targets if c in batch).device
-    fused = native and dev.type == "cuda"
-    grid, inside = _grid(pr, dev, H, W, with_mask=True) if spatial and not fused else (None, None)
+    grid, inside = _grid(pr, dev, H, W, with_mask=True) if spatial else (None, None)
     out = dict(batch)
     for c, role in targets.items():
         if c not in batch or role == "none":
@@ -400,30 +488,11 @@ def apply(batch: dict, ops, targets: dict, seed: int, positions=None, size=None,
         if role in ("image", "mask", "depth", "vector_field") and x.ndim == 5:
             # Video clips: one draw per clip, every frame through the same grid.
             B, T = x.shape[:2]
-            g = apply({"position": pos, c: x.reshape(B * T, *x.shape[2:])}, ops, {c: role}, seed,
-                      np.repeat(pos, T))
+            g = apply_reference({"position": pos, c: x.reshape(B * T, *x.shape[2:])}, ops, {c: role}, seed,
+                                np.repeat(pos, T))
             out[c] = g[c].reshape(B, T, *g[c].shape[1:])
             continue
-        if role in ("image", "mask", "depth", "vector_field") and fused:
-            from forebay.warp import params_buffer, warp
-
-            t, _ = _nchw(x, role)
-            L = None
-            if role == "vector_field":
-                sf = np.zeros((len(pos), 2, 2))
-                sf[:, 0, 0], sf[:, 1, 1] = pr["sx"] * pr["fx"], pr["sy"] * pr["fy"]
-                L = np.linalg.inv(pr["affine_inv"])[:, :2, :2] @ sf
-            buf = params_buffer(pr, len(pos), L)
-            if not (role == "image" and t.shape[1] == 3):
-                buf[:, 16:19] = 0.0
-            elif t.dtype != torch.uint8:
-                buf[:, 16:19] /= 255
-            prm = to_device(buf, dev)
-            o_full = torch.empty(_out_shape(x, role, pr["ch"], pr["cw"]), device=dev, dtype=x.dtype)
-            o, _ = _nchw(o_full, role)
-            warp(t, role, prm, pr["ch"], pr["cw"], o, pr["affine"])
-            out[c] = o_full
-        elif role in ("image", "mask", "depth", "vector_field"):
+        if role in _DENSE:
             t, back = _nchw(x, role)
             mode = "nearest" if role == "mask" else "bilinear"
             y = F.grid_sample(t.float(), grid, mode=mode, align_corners=False)
