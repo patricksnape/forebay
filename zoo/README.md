@@ -41,16 +41,48 @@ Every entry also measures three loaders delivering the same batch to the GPU (zo
 
 | entry | canonical | forebay as-is | baked + tuned |
 |---|---|---|---|
-| clip_wds (COCO wds, B 256) | 931/s (open_clip wds, 8 workers) | 3,290/s (x3.5; CPU JPEG decode bound) | 12,938/s (x13.9) |
-| metric_learning (ImageNet-500, 64 x 4, B 256) | 1,964/s (PML + ImageFolder, 8 workers) | 12,797/s (x6.5) | 20,037/s (x10.2) |
-| image_cls_timm (ImageNet-500, RandAugment + erasing + mixup) | 1,364/s (timm, 12 workers) | 11,455/s (x8.4) | 15,105/s (x11.1) |
-| flow_raft (Sintel pairs + flow, B 6) | 59/s (RAFT FlowDataset, 12 workers) | 516/s (x8.8) | 797/s (x13.5) |
-| ava256 (8 cameras of one capture, B 16) | 17/s (official loader, 4 workers) | 346/s (x21; AVIF in zips) | 1,037/s (x62; runs 1,007-1,316) |
-| medical_monai (MSD spleen, 96^3 x 4 per volume, B 8) | 37/s (CacheDataset, 4 workers) | 1,380/s (x37; ingested volumes) | 1,224/s (window plan) |
-| faces_star (300VW, 8 x 256^2 clips, B 8) | 124/s (STAR clip loader on frame JPEGs, 12 workers) | 145/s NVDEC (x1.2) | 337/s hybrid NVDEC + CPU (x2.7) |
-| video_multiview (K400 val, 5 clips x 3 crops) | 307 views/s (decord, 12 workers) | 112/s; + decoded pool 302/s | ingested + pool 334/s; + hybrid 806/s (x2.6) |
-| sd_kohya (COCO + LVIS tags, 13 buckets, B 8) | 328/s (kohya dataset, 12 workers) | 2,954/s (x9.0) | |
-| detection_lvis (RFS + aspect grouping, B 16) | 323/s (detectron2 mapper, 12 workers) | 2,907/s (x9.0) | |
+| clip_wds (COCO wds, B 256) | 893/s (open_clip wds, 8 workers) | 3,322/s (x3.7; CPU JPEG decode bound) | 13,183/s (x14.8) |
+| metric_learning (ImageNet-500, 64 x 4, B 256) | 1,618/s (PML + ImageFolder, 8 workers) | 12,351/s (x7.6) | 19,952/s (x12.1) |
+| image_cls_timm (ImageNet-500, RandAugment + erasing + mixup) | 1,351/s (timm, 8 workers) | 12,249/s (x9.1) | 19,045/s (x14.1) |
+| flow_raft (Sintel pairs + flow, B 6) | 57/s (RAFT FlowDataset, 12 workers) | 626/s (x11.0) | 1,133/s (x19.9) |
+| ava256 (8 cameras of one capture, B 16) | 16/s (official loader, 4 workers) | 299/s (x19; AVIF in zips) | 1,162/s (x73) |
+| medical_monai (MSD spleen, 96^3 x 4 per volume, B 8) | 36/s (CacheDataset, 4 workers) | 1,213/s (x34; ingested volumes) | 1,139/s (window plan) |
+| faces_star (300VW, 8 x 256^2 clips, B 8) | 117/s (STAR clip loader on frame JPEGs, 12 workers) | 145/s NVDEC (x1.2) | 330/s hybrid NVDEC + CPU (x2.8) |
+| video_multiview (K400 val, 5 clips x 3 crops) | 264 views/s (decord, 12 workers) | 112/s; + decoded pool 311/s | ingested + pool 337/s; + hybrid 768/s (x2.9) |
+| sd_kohya (COCO + LVIS tags, 13 buckets, B 8) | 342/s (kohya dataset, 8 workers) | 3,000/s (x8.8) | |
+| detection_lvis (RFS + aspect grouping, B 16) | 330/s (detectron2 mapper, 12 workers) | 2,892/s (x8.8) | |
 
-12 cores, 8 GB GPU, data page-cached where it fits (_bench.warm); each loader's median of 3 runs.
+### Memory and time to the first batch
+
+RAM: peak PSS over the loader's process tree (DataLoader workers and their shared memory counted
+once, pinned host memory included, the page cache - the dataset - excluded), as added over the
+moment the loader started (the interpreter, libraries and CUDA context are there for everyone).
+VRAM: peak NVML per-process GPU memory over the same tree, also as added. First batch: seconds
+from building the loader to its first batch, warm (median; the first run in a process, with worker
+start-up and kernel compiles, is in the bench output as "cold").
+
+| entry | canonical: RAM / VRAM / first batch | forebay as-is | forebay baked + tuned |
+|---|---|---|---|
+| clip_wds | +5.1 GB / +0.3 GB / 2.8 s | +1.4 / +0.7 / 0.9 s | +5.1 / +1.0 / 2.4 s (4 tokenizer processes) |
+| metric_learning | +1.9 / +0.3 / 1.9 s | +1.7 / +0.7 / 1.5 s | +1.7 / +0.3 / 1.2 s |
+| image_cls_timm | +2.6 / +0.4 / 2.8 s | +0.9 / +0.9 / 0.7 s | +0.6 / +0.4 / 0.4 s |
+| flow_raft | +1.3 / +0.1 / 2.0 s | +1.2 / +0.4 / 0.6 s | +1.2 / +0.3 / 0.5 s |
+| ava256 | +8.6 / +0.8 / 19.7 s | +2.0 / +2.4 / 1.4 s | +2.0 / +2.0 / 1.4 s |
+| medical_monai | +2.6 / +0.1 / 13.9 s | +1.5 / +0.6 / 0.7 s | +5.6 / +0.6 / 2.2 s (window arena) |
+| faces_star | +2.0 / +0.0 / 1.4 s | +0.3 / +0.5 / 0.2 s | +0.1 / +0.6 / 0.2 s |
+| video_multiview | +2.2 / +0.0 / 1.9 s | +0.3 / +0.6 / 0.5 s | +0.3 / +1.5 / 0.25 s (hybrid) |
+| sd_kohya | +0.9 / +0.0 / 0.6 s | +1.3 / +0.2 / 0.4 s | |
+| detection_lvis | +0.9 / +0.2 / 0.9 s | +1.6 / +0.3 / 0.8 s | |
+
+forebay adds less RAM than the canonical loader where the canonical loader's workers carry
+heavy state (AVA 4x, CLIP as-is and image_cls 3-4x, faces / multiview 7-20x), about the same
+for metric_learning / RAFT, and more for the light detection / kohya loaders (fixed pinned
+staging and read arenas: to be sized to the workload); it trades some VRAM (decode buffers,
+output pools: +0.3 to +2.4 GB) and reaches its first batch sooner everywhere warm.
+Open: CLIP baked's tokenizer processes (forebay.Tokenizer in Rust removes them), medical's
+window arena on page-cached data.
+
+12 cores, 8 GB GPU, data page-cached where it fits (_bench.warm); each loader's median of 3 runs
+(2026-11-26; ava256's official loader 16/s from earlier runs: this one hit members missing from
+the local capture copy and ran 10/s).
 Profiles (forebay.trace + explain) per run: zoo/_bench.profile.
