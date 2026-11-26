@@ -27,6 +27,7 @@ forebay-image = { path = "../crates/forebay-image", optional = true }
 forebay-codec = { path = "../crates/forebay-codec", optional = true }
 # HuggingFace tokenizers (tokenizer.json) for the text stage; fancy-regex: no C dependency.
 tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
+rayon = "1"
 cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "dynamic-loading", "cuda-version-from-build-system"], optional = true }
 
 [features]

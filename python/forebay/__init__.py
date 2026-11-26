@@ -832,7 +832,7 @@ class Pipeline:
         defaults). Loader knobs left None keep this pipeline's values (defaults: threads 6,
         lookahead 4, max_batches_out 4, io_limit 16); a tuning's knobs win over them. prefetch:
         batches gathered and mapped ahead on helper threads when there are map stages (default
-        None: 1 when a stage does GIL-free host work - .text with forebay.Tokenizer -, else 0: inline
+        None: 2 when a stage does GIL-free host work - .text with forebay.Tokenizer -, else 0: inline
         on the consumer's thread, whose map launches already run asynchronously on a side stream;
         GIL-bound Python stages gained 0-3% on RAFT). Each prefetched batch holds two more lane
         output buffers."""
@@ -1018,13 +1018,14 @@ class Pipeline:
         return replace(self, _maps=self._maps + (fn,), _map_overlap=overlap)
 
     def _prefetch_depth(self) -> int:
-        """Batches mapped ahead on helper threads: to_torch(prefetch=) when set, else 1 when a map
-        stage does GIL-free host work (e.g. .text with forebay.Tokenizer: tokenizing a batch of 256
-        takes ~2 ms in Rust, which then overlaps the consumer instead of adding to its step), else
-        0 (Python stages hold the GIL: a helper thread gained 0-3%)."""
+        """Batches mapped ahead on helper threads: to_torch(prefetch=) when set, else 2 when a map
+        stage does GIL-free host work (e.g. .text with forebay.Tokenizer: ~8 ms per batch of 256 in
+        Rust, then off the consumer's path; CLIP baked: inline 11.7k/s, 1 ahead 12.5k, 2 ahead
+        12.9k = open_clip's tokenizer in 4 processes, 3 ahead 12.6k), else 0 (Python stages hold the
+        GIL: a helper thread gained 0-3%)."""
         if self._prefetch is not None:
             return int(self._prefetch)
-        return 1 if any(getattr(f, "host_work", False) for f in self._maps) else 0
+        return 2 if any(getattr(f, "host_work", False) for f in self._maps) else 0
 
     def _pipelined(self, make_src):
         """The batches of make_src(pipeline) after the map stages, produced ahead on two helper

@@ -208,39 +208,41 @@ def _tokenizer_json(source) -> str:
 
 class Tokenizer:
     """A Hugging Face tokenizer (any tokenizer.json) run in Rust for the text stage: whole batches
-    encoded in parallel with the GIL released, int64 [len(texts), max_length], truncated keeping the
-    special tokens and padded with pad_id. `source`: a transformers fast tokenizer, a
+    encoded with the GIL released (on the calling thread: a pipeline maps the text stage a batch
+    ahead on a helper thread; `threads` > 1: a pool of its own for standalone batches), int64
+    [len(texts), max_length], truncated keeping the special tokens and padded with pad_id. `source`: a transformers fast tokenizer, a
     tokenizers.Tokenizer, a tokenizer.json path / directory or a hub id.
 
         .text("txt", tokenizer=fb.Tokenizer.clip())  # open_clip's ViT tokenization, 77 tokens
     """
 
-    def __init__(self, source, max_length: int, pad_id: int = 0):
+    def __init__(self, source, max_length: int, pad_id: int = 0, threads: int = 1):
         from forebay import _forebay
 
         self._json, self.max_length, self.pad_id = _tokenizer_json(source), int(max_length), int(pad_id)
-        self._t = _forebay.Tokenizer(self._json, max_length=self.max_length, pad_id=self.pad_id)
+        self.threads = int(threads)
+        self._t = _forebay.Tokenizer(self._json, max_length=self.max_length, pad_id=self.pad_id, threads=self.threads)
 
     @classmethod
-    def clip(cls, context_length: int = 77) -> Tokenizer:
+    def clip(cls, context_length: int = 77, threads: int = 1) -> Tokenizer:
         """OpenAI CLIP's BPE (open_clip's tokenizer for the OpenAI-style models): start / end tokens,
         zero padding to context_length."""
-        return cls("openai/clip-vit-base-patch32", context_length, pad_id=0)
+        return cls("openai/clip-vit-base-patch32", context_length, pad_id=0, threads=threads)
 
     def __call__(self, texts) -> np.ndarray:
         b, dt, shape = self._t.encode([str(t) for t in texts])
         return np.frombuffer(b, dt).reshape(shape)
 
     def __reduce__(self):  # (rebuilt from its tokenizer.json: e.g. for worker processes)
-        return (_from_json, (self._json, self.max_length, self.pad_id))
+        return (_from_json, (self._json, self.max_length, self.pad_id, self.threads))
 
 
-def _from_json(json: str, max_length: int, pad_id: int) -> Tokenizer:
+def _from_json(json: str, max_length: int, pad_id: int, threads: int = 1) -> Tokenizer:
     t = Tokenizer.__new__(Tokenizer)
     from forebay import _forebay
 
-    t._json, t.max_length, t.pad_id = json, max_length, pad_id
-    t._t = _forebay.Tokenizer(json, max_length=max_length, pad_id=pad_id)
+    t._json, t.max_length, t.pad_id, t.threads = json, max_length, pad_id, threads
+    t._t = _forebay.Tokenizer(json, max_length=max_length, pad_id=pad_id, threads=threads)
     return t
 
 

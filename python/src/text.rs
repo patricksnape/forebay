@@ -12,13 +12,18 @@ use tokenizers::{PaddingParams, PaddingStrategy, TruncationParams};
 pub struct Tokenizer {
     inner: tokenizers::Tokenizer,
     max_length: usize,
+    pad_id: u32,
+    /// Encoding threads: None encodes on the calling thread (a pipeline maps the text stage a batch
+    /// ahead on its helper thread: rayon's whole pool spinning per batch took CPU from the decode
+    /// threads, -3% on CLIP); Some(pool) for standalone batches.
+    pool: Option<rayon::ThreadPool>,
 }
 
 #[pymethods]
 impl Tokenizer {
     #[new]
-    #[pyo3(signature = (json, *, max_length, pad_id=0))]
-    fn new(json: &str, max_length: usize, pad_id: u32) -> PyResult<Self> {
+    #[pyo3(signature = (json, *, max_length, pad_id=0, threads=1))]
+    fn new(json: &str, max_length: usize, pad_id: u32, threads: usize) -> PyResult<Self> {
         let mut t: tokenizers::Tokenizer = json
             .parse()
             .map_err(|e| PyValueError::new_err(format!("tokenizer.json: {e}")))?;
@@ -32,9 +37,22 @@ impl Tokenizer {
             pad_id,
             ..Default::default()
         }));
+        let pool = if threads > 1 {
+            Some(
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .thread_name(|i| format!("forebay-tokenize-{i}"))
+                    .build()
+                    .map_err(|e| PyValueError::new_err(format!("tokenizer threads: {e}")))?,
+            )
+        } else {
+            None
+        };
         Ok(Tokenizer {
             inner: t,
             max_length,
+            pad_id,
+            pool,
         })
     }
 
@@ -46,13 +64,20 @@ impl Tokenizer {
     ) -> PyResult<(Bound<'py, PyBytes>, &'static str, Vec<usize>)> {
         let n = texts.len();
         let enc = py
-            .detach(|| self.inner.encode_batch(texts, true))
+            .detach(|| match &self.pool {
+                Some(pool) => pool.install(|| self.inner.encode_batch(texts, true)),
+                None => texts
+                    .iter()
+                    .map(|t| self.inner.encode(t.as_str(), true))
+                    .collect::<tokenizers::Result<Vec<_>>>(),
+            })
             .map_err(|e| PyValueError::new_err(format!("tokenize: {e}")))?;
         let mut out = Vec::with_capacity(n * self.max_length * 8);
         for e in &enc {
             let ids = e.get_ids();
             for k in 0..self.max_length {
-                out.extend_from_slice(&(ids.get(k).copied().unwrap_or(0) as i64).to_le_bytes());
+                let id = ids.get(k).copied().unwrap_or(self.pad_id);
+                out.extend_from_slice(&(id as i64).to_le_bytes());
             }
         }
         Ok((PyBytes::new(py, &out), "<i8", vec![n, self.max_length]))

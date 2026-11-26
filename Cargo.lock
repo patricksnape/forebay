@@ -2866,6 +2866,7 @@ dependencies = [
  "forebay-manifest",
  "forebay-plan",
  "pyo3",
+ "rayon",
  "tokenizers",
 ]
 
