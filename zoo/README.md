@@ -63,26 +63,23 @@ start-up and kernel compiles, is in the bench output as "cold").
 
 | entry | canonical: RAM / VRAM / first batch | forebay as-is | forebay baked + tuned |
 |---|---|---|---|
-| clip_wds | +5.1 GB / +0.3 GB / 2.8 s | +1.4 / +0.7 / 0.9 s (13.6 s cold: open_clip's tokenizer processes start) | +5.1 / +1.0 / 2.4 s (the block plan's window arena: Window(pool_mb=1024), 2.3x item reads here) |
-| metric_learning | +1.9 / +0.3 / 1.9 s | +1.7 / +0.7 / 1.5 s | +1.7 / +0.3 / 1.2 s |
-| image_cls_timm | +2.6 / +0.4 / 2.8 s | +0.9 / +0.9 / 0.7 s | +0.6 / +0.4 / 0.4 s |
-| flow_raft | +1.3 / +0.1 / 2.0 s | +1.2 / +0.4 / 0.6 s | +1.2 / +0.3 / 0.5 s |
+| clip_wds | +4.8 GB / +0.3 GB / 2.4 s | +1.1 / +0.8 / 0.5 s (13.4 s cold: open_clip's tokenizer processes start) | +0.8 / +1.2 / 0.5 s (forebay.Tokenizer, block plan Window(pool_mb=128)) |
+| metric_learning | +1.6 / +0.3 / 1.9 s | +1.5 / +0.8 / 1.2 s | +1.3 / +0.4 / 0.9 s |
+| image_cls_timm | +2.6 / +0.4 / 3.0 s | +0.6 / +1.6 / 0.4 s | +0.7 / +0.4 / 0.45 s |
+| flow_raft | +1.4 / +0.1 / 1.8 s | +0.5 / +0.3 / 0.3 s | +0.5 / +0.3 / 0.3 s |
 | ava256 | +8.6 / +0.8 / 19.7 s | +2.0 / +2.4 / 1.4 s | +2.0 / +2.0 / 1.4 s |
 | medical_monai | +2.6 / +0.1 / 13.9 s | +1.5 / +0.6 / 0.7 s | +5.6 / +0.6 / 2.2 s (window arena) |
 | faces_star | +2.0 / +0.0 / 1.4 s | +0.3 / +0.5 / 0.2 s | +0.1 / +0.6 / 0.2 s |
 | video_multiview | +2.2 / +0.0 / 1.9 s | +0.3 / +0.6 / 0.5 s | +0.3 / +1.5 / 0.25 s (hybrid) |
-| sd_kohya | +0.9 / +0.0 / 0.6 s | +1.3 / +0.2 / 0.4 s | |
-| detection_lvis | +0.9 / +0.2 / 0.9 s | +1.6 / +0.3 / 0.8 s | |
+| sd_kohya | +0.9 to +1.4 (8 / 12 workers) / +0.0 / 0.7 s | +1.1 / +0.2 / 0.5 s | |
+| detection_lvis | +1.0 / +0.2 / 1.2 s | +1.0 / +0.3 / 0.5 s | |
 
-forebay adds less RAM than the canonical loader where the canonical loader's workers carry
-heavy state (AVA 4x, CLIP as-is and image_cls 3-4x, faces / multiview 7-20x), about the same
-for metric_learning / RAFT, and more for the light detection / kohya loaders (fixed pinned
-staging and read arenas: to be sized to the workload); it trades some VRAM (decode buffers,
-output pools: +0.3 to +2.4 GB) and reaches its first batch sooner everywhere warm.
-Open: the bakes' block-plan / window arenas cost GBs of RAM on page-cached local data (CLIP
-baked, medical window): size them by where the data lives. forebay.Tokenizer (Rust, tokens equal
-to open_clip's on all 25,014 COCO captions) removes CLIP's tokenizer processes and their 13 s cold
-start, but runs on the consumer thread (2.3 ms per batch of 256): -6% here.
+forebay adds less RAM than the canonical loader where its workers carry heavy state (CLIP 6x,
+AVA 4x, image_cls 4x, RAFT 3x, faces / multiview 7-20x), about the same for the light loaders
+(metric, LVIS, kohya: forebay's staging starts at the batch's output size and grows to the
+high-water need; the local read arena is sized to the batches in flight); it trades some VRAM
+(decode buffers, output pools, a prefetched batch: +0.2 to +2.4 GB) and reaches its first batch
+sooner everywhere warm. Open: medical's window arena on page-cached data; image_cls as-is VRAM.
 
 12 cores, 8 GB GPU, data page-cached where it fits (_bench.warm); each loader's median of 3 runs
 (2026-11-26; ava256's official loader 16/s from earlier runs: this one hit members missing from
