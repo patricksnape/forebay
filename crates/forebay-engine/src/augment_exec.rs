@@ -74,9 +74,6 @@ pub struct AugmentExec {
     ra_mean: DevBuf,
 }
 
-// SAFETY: the raw stream / event handles are only used under &mut self.
-unsafe impl Send for AugmentExec {}
-
 /// Packs host arrays at 8-byte aligned offsets (the layout forebay.geometric.to_device_many uses).
 impl AugmentExec {
     /// The executor's CUDA stream (imports are ordered before it: DLPack's stream argument).

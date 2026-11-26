@@ -2741,6 +2741,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PatchLane>()?;
     m.add_class::<AugmentExec>()?;
     m.add_class::<GeometricExec>()?;
+    m.add_class::<MixupExec>()?;
     m.add_function(wrap_pyfunction!(set_debug, m)?)?;
     m.add_function(wrap_pyfunction!(inject_failures, m)?)?;
     m.add_class::<PatchPlanner>()?;
@@ -2877,5 +2878,56 @@ impl GeometricExec {
             .detach(|| self.inner.lock().unwrap().run(tg, &pos, size))
             .map_err(err)?;
         Ok(outs.into_iter().map(GpuTensor::from).collect())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Mixup / CutMix run from Rust (forebay_engine::mixup_exec).
+
+/// forebay.mixup.apply's work in one call per batch: the draws, one upload, the mix and the soft
+/// targets on the executor's stream, the GIL released.
+#[pyclass(module = "forebay._forebay")]
+pub struct MixupExec {
+    inner: Mutex<forebay_engine::mixup_exec::MixupExec>,
+}
+
+#[pymethods]
+impl MixupExec {
+    #[new]
+    #[pyo3(signature = (spec, seed, *, device=0))]
+    fn new(
+        py: Python<'_>,
+        spec: forebay_plan::augment::MixupSpec,
+        seed: u64,
+        device: usize,
+    ) -> PyResult<Self> {
+        let ex = py
+            .detach(|| {
+                let ctx = cudarc::driver::CudaContext::new(device)
+                    .map_err(forebay_engine::Error::from)?;
+                forebay_engine::mixup_exec::MixupExec::new(ctx, spec, seed)
+            })
+            .map_err(err)?;
+        Ok(MixupExec {
+            inner: Mutex::new(ex),
+        })
+    }
+
+    /// Mix `x` (any DLPack float array [B, (T,) C, H, W] on this executor's GPU) and turn `labels`
+    /// ([B] integers, GPU or host) into soft targets: (mixed, targets) forebay tensors.
+    fn run(
+        &self,
+        py: Python<'_>,
+        x: &Bound<'_, PyAny>,
+        labels: &Bound<'_, PyAny>,
+        positions: Vec<i64>,
+    ) -> PyResult<(GpuTensor, GpuTensor)> {
+        let stream = self.inner.lock().unwrap().stream();
+        let (x, labels) = (import_array(x, stream)?, import_array(labels, stream)?);
+        let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
+        let (a, t) = py
+            .detach(|| self.inner.lock().unwrap().run(x, labels, &pos))
+            .map_err(err)?;
+        Ok((a.into(), t.into()))
     }
 }

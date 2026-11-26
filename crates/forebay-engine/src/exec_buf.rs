@@ -96,6 +96,9 @@ pub(crate) struct Uploader {
     dev: DevBuf,
 }
 
+// SAFETY: the slots' raw event handles are only used by the owning executor, under &mut self.
+unsafe impl Send for Uploader {}
+
 impl Uploader {
     pub(crate) fn new(ctx: &Arc<CudaContext>) -> Result<Self> {
         let mut ring = Vec::with_capacity(RING);

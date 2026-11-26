@@ -69,8 +69,9 @@ def test_fill_boxes_equals_slices():
 @pytest.mark.parametrize("mode", ["batch", "pair", "elem"])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("clip", [False, True])
-def test_mix_equals_reference(mode, dtype, clip):
-    from forebay.mixup import Mixup, apply, apply_py
+def test_rust_mixup_equals_reference(mode, dtype, clip):
+    """forebay._forebay.MixupExec (draws, mix and targets from Rust) == apply_reference (torch)."""
+    from forebay.mixup import Mixup, apply, apply_reference
 
     g = torch.Generator(device="cuda").manual_seed(2)
     shape = (8, 4, 3, 64, 80) if clip else (8, 3, 64, 80)
@@ -78,7 +79,7 @@ def test_mix_equals_reference(mode, dtype, clip):
     labels = np.arange(8) % 5
     for seed in range(6):  # (draws cover mixup, cutmix and no-op samples)
         mx = Mixup(mode=mode, num_classes=5, switch_prob=0.5)
-        a, ta = apply_py(x, labels, mx, seed, np.arange(8) + 100 * seed)
+        a, ta = apply_reference(x, labels, mx, seed, np.arange(8) + 100 * seed)
         b, tb = apply(x, labels, mx, seed, np.arange(8) + 100 * seed)
         tol = 1e-6 if dtype == torch.float32 else 1e-2
         assert a.shape == b.shape and a.dtype == b.dtype

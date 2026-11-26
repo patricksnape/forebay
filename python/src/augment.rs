@@ -146,7 +146,34 @@ fn randaugment_draws<'py>(
     )
 }
 
+/// The Mixup draws (forebay.mixup.params in Rust): lam float64 [B], cutmix bool [B], box int64
+/// [B, 4], as (bytes, dtype, shape).
+#[pyfunction]
+fn mixup_draws<'py>(
+    py: Python<'py>,
+    spec: plan::MixupSpec,
+    seed: u64,
+    positions: Vec<i64>,
+    h: u32,
+    w: u32,
+) -> PyResult<Bound<'py, PyDict>> {
+    let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
+    let p = plan::mixup_params(&spec, seed, &pos, h, w).map_err(PyValueError::new_err)?;
+    let n = pos.len();
+    let out = PyDict::new(py);
+    out.set_item("lam", f64s(py, p.lam.iter().copied(), vec![n]))?;
+    out.set_item("cutmix", bools(py, &p.cutmix))?;
+    out.set_item(
+        "box",
+        i64s(py, p.boxes.iter().flatten().copied(), vec![n, 4]),
+    )?;
+    Ok(out)
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<plan::MixupMode>()?;
+    m.add_class::<plan::MixupSpec>()?;
+    m.add_function(wrap_pyfunction!(mixup_draws, m)?)?;
     m.add_class::<GeoOp>()?;
     m.add_class::<plan::WarpFlag>()?;
     m.add_class::<plan::Role>()?;

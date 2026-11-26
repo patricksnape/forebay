@@ -137,9 +137,6 @@ pub struct GeometricExec {
     upload: Uploader,
 }
 
-// SAFETY: the executor's raw handles are used only under its owner's lock (one batch at a time).
-unsafe impl Send for GeometricExec {}
-
 fn warp_suffix(d: DType) -> Result<&'static str> {
     Ok(match d {
         DType::U8 | DType::Bool => "u8",

@@ -6,6 +6,9 @@ timm's per-process random state gives each rank its own), so resume and plan vie
         .mixup(fb.Mixup(mixup_alpha=0.8, cutmix_alpha=1.0, label_smoothing=0.1, num_classes=1000))
     # batch["image"] mixed in place of the augmented images, batch["target"] float [B, C]
 
+Draws: forebay's keyed uniforms (seed, position, op, k), as every built-in op; Beta(a, a) from two
+Marsaglia-Tsang gammas.
+
 Semantics of timm.data.mixup.Mixup: modes "batch" (one lambda, the batch mixed with its flip),
 "pair", "elem" (per pair / element, partner B - 1 - i); mixup with probability 1 - switch_prob,
 lambda ~ Beta(mixup_alpha), else CutMix lambda ~ Beta(cutmix_alpha) with rand_bbox (corrected to
@@ -14,6 +17,7 @@ smoothed (label_smoothing / C off, 1 - s + s / C on) and mixed by lambda.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -35,98 +39,163 @@ class Mixup:
     out: str = "target"
 
 
-def _rng(seed: int, key: int):
-    return np.random.default_rng([seed & 0xFFFFFFFF, seed >> 32, key & 0xFFFFFFFF, key >> 32, 0x6D697875])
+_OP = 48  # (forebay_plan::augment's OP_MIXUP; Beta's Y gamma under _OP + 1)
+_GAMMA_TRIES = 64
 
 
-def _rand_bbox(rng, h, w, lam, minmax):
-    if minmax is not None:
-        ch = int(rng.integers(int(h * minmax[0]), int(h * minmax[1])))
-        cw = int(rng.integers(int(w * minmax[0]), int(w * minmax[1])))
-        yl, xl = int(rng.integers(0, h - ch + 1)), int(rng.integers(0, w - cw + 1))
-        return yl, yl + ch, xl, xl + cw
-    r = np.sqrt(1 - lam)
-    ch, cw = int(h * r), int(w * r)
-    cy, cx = int(rng.integers(0, h)), int(rng.integers(0, w))
-    return (int(np.clip(cy - ch // 2, 0, h)), int(np.clip(cy + (ch + 1) // 2, 0, h)),
-            int(np.clip(cx - cw // 2, 0, w)), int(np.clip(cx + (cw + 1) // 2, 0, w)))
+def _u(seed: int, pos: int, op: int, k: int) -> float:
+    from forebay.geometric import uniform
+
+    return float(uniform(seed, int(pos), op, k))
 
 
-def _draw(mx: Mixup, rng):
+def _gamma(seed: int, pos: int, a: float, op: int) -> float:
+    """Gamma(a, 1) keyed at uniforms 10..203 of `op` (Marsaglia and Tsang; a < 1 boosted)."""
+    boost = a < 1.0
+    d = (a + 1.0 if boost else a) - 1.0 / 3.0
+    c = 1.0 / math.sqrt(9.0 * d)
+    g = d
+    for t in range(_GAMMA_TRIES):
+        k = 10 + 3 * t
+        u1 = max(_u(seed, pos, op, k), 1e-300)
+        x = math.sqrt(-2.0 * math.log(u1)) * math.cos(2.0 * math.pi * _u(seed, pos, op, k + 1))
+        v = (1.0 + c * x) ** 3
+        if v <= 0.0:
+            continue
+        if math.log(max(_u(seed, pos, op, k + 2), 1e-300)) < 0.5 * x * x + d - d * v + d * math.log(v):
+            g = d * v
+            break
+    if boost:
+        g *= max(_u(seed, pos, op, 10 + 3 * _GAMMA_TRIES), 1e-300) ** (1.0 / a)
+    return g
+
+
+def _beta(seed: int, pos: int, a: float) -> float:
+    x, y = _gamma(seed, pos, a, _OP), _gamma(seed, pos, a, _OP + 1)
+    return x / (x + y) if x + y > 0 else 0.5
+
+
+def _draw(mx: Mixup, seed: int, pos: int):
     """(lam, use_cutmix) as timm's _params_per_batch / one element of _params_per_elem."""
-    if rng.random() >= mx.prob:
+    if _u(seed, pos, _OP, 0) >= mx.prob:
         return 1.0, False
     if mx.mixup_alpha > 0 and (mx.cutmix_alpha > 0 or mx.cutmix_minmax is not None):
-        cut = rng.random() < mx.switch_prob
+        cut = _u(seed, pos, _OP, 1) < mx.switch_prob
     else:
         cut = mx.mixup_alpha <= 0
     a = (mx.cutmix_alpha or 1.0) if cut else mx.mixup_alpha
-    return float(rng.beta(a, a)), bool(cut)
+    return _beta(seed, pos, a), bool(cut)
+
+
+def _box(mx: Mixup, seed: int, pos: int, h: int, w: int, lam: float):
+    """timm's rand_bbox (or the cutmix_minmax box)."""
+    def int_in(lo, hi, k):
+        return lo + math.floor(_u(seed, pos, _OP, k) * (hi - lo))
+    mm = mx.cutmix_minmax
+    if mm is not None:
+        ch, cw = int_in(int(h * mm[0]), int(h * mm[1]), 210), int_in(int(w * mm[0]), int(w * mm[1]), 211)
+        yl, xl = int_in(0, h - ch + 1, 212), int_in(0, w - cw + 1, 213)
+        return yl, yl + ch, xl, xl + cw
+    r = math.sqrt(1 - lam)
+    ch, cw = int(h * r), int(w * r)
+    cy, cx = int_in(0, h, 210), int_in(0, w, 211)
+    return (min(max(cy - ch // 2, 0), h), min(max(cy + (ch + 1) // 2, 0), h),
+            min(max(cx - cw // 2, 0), w), min(max(cx + (cw + 1) // 2, 0), w))
+
+
+def _native(mx: Mixup):
+    """`mx` as forebay_plan::augment's spec (forebay._forebay.MixupSpec, defined in Rust)."""
+    from forebay import _forebay as F
+
+    if mx.mode not in ("batch", "pair", "elem"):
+        raise ValueError("Mixup.mode: 'batch', 'pair' or 'elem'")
+    mm = None if mx.cutmix_minmax is None else (float(mx.cutmix_minmax[0]), float(mx.cutmix_minmax[1]))
+    return F.MixupSpec(mixup_alpha=float(mx.mixup_alpha), cutmix_alpha=float(mx.cutmix_alpha), cutmix_minmax=mm,
+                       prob=float(mx.prob), switch_prob=float(mx.switch_prob),
+                       mode=getattr(F.MixupMode, mx.mode.capitalize()), correct_lam=bool(mx.correct_lam),
+                       label_smoothing=float(mx.label_smoothing), num_classes=int(mx.num_classes))
 
 
 def params(mx: Mixup, seed: int, positions, h: int, w: int) -> dict:
     """Per element: lam [B] (after the CutMix area correction), cutmix [B] bool, box [B, 4]
-    (yl, yh, xl, xh) and partner [B] (B - 1 - i)."""
+    (yl, yh, xl, xh) and partner [B] (B - 1 - i). Made in Rust (forebay_plan::augment::mixup_params);
+    params_reference is the same draws in Python."""
+    from forebay import _forebay
+    from forebay.geometric import _from_native
+
+    pos = np.asarray(positions, np.int64).reshape(-1)
+    d = _from_native(_forebay.mixup_draws(_native(mx), int(seed) & 0xFFFFFFFFFFFFFFFF, pos.tolist(), int(h), int(w)))
+    d["partner"] = np.arange(len(pos))[::-1].copy()
+    return d
+
+
+def params_reference(mx: Mixup, seed: int, positions, h: int, w: int) -> dict:
+    """params in Python: timm's decisions on the keyed draws (one per batch, keyed by its first
+    position; per pair; per element)."""
     pos = np.asarray(positions, np.int64)
     B = len(pos)
     if B % 2:
         raise ValueError("Mixup: the (local) batch size must be even")
-    lam = np.ones(B)
-    cut = np.zeros(B, bool)
-    box = np.zeros((B, 4), np.int64)
-    if mx.mode == "batch":
-        rng = _rng(seed, int(pos[0]))
-        l0, c0 = _draw(mx, rng)
-        b0 = (0, 0, 0, 0)
-        if l0 != 1.0 and c0:
-            b0 = _rand_bbox(rng, h, w, l0, mx.cutmix_minmax)
-            if mx.correct_lam or mx.cutmix_minmax is not None:
-                l0 = 1.0 - (b0[1] - b0[0]) * (b0[3] - b0[2]) / float(h * w)
-        lam[:], cut[:], box[:] = l0, c0 and l0 != 1.0, b0
-    elif mx.mode in ("elem", "pair"):
-        n = B if mx.mode == "elem" else B // 2
-        for i in range(n):
-            rng = _rng(seed, int(pos[i]))
-            li, ci = _draw(mx, rng)
-            if li != 1.0 and ci:
-                b = _rand_bbox(rng, h, w, li, mx.cutmix_minmax)
-                if mx.correct_lam or mx.cutmix_minmax is not None:
-                    li = 1.0 - (b[1] - b[0]) * (b[3] - b[2]) / float(h * w)
-                box[i] = b
-            lam[i], cut[i] = li, ci and li != 1.0
-        if mx.mode == "pair":
-            lam[n:], cut[n:], box[n:] = lam[:n][::-1], cut[:n][::-1], box[:n][::-1]
-    else:
+    if mx.mode not in ("batch", "pair", "elem"):
         raise ValueError("Mixup.mode: 'batch', 'pair' or 'elem'")
+    seed = int(seed) & 0xFFFFFFFFFFFFFFFF
+    lam, cut, box = np.ones(B), np.zeros(B, bool), np.zeros((B, 4), np.int64)
+
+    def one(p):
+        li, ci = _draw(mx, seed, p)
+        b = (0, 0, 0, 0)
+        if li != 1.0 and ci:
+            b = _box(mx, seed, p, h, w, li)
+            if mx.correct_lam or mx.cutmix_minmax is not None:
+                li = 1.0 - (b[1] - b[0]) * (b[3] - b[2]) / float(h * w)
+        return li, ci and li != 1.0, b
+    n = {"batch": min(B, 1), "pair": B // 2, "elem": B}[mx.mode]
+    for i in range(n):
+        li, ci, b = one(int(pos[i]))
+        for j in {"batch": range(B), "pair": (i, B - 1 - i), "elem": (i,)}[mx.mode]:
+            lam[j], cut[j], box[j] = li, ci, b
     return dict(lam=lam, cutmix=cut, box=box, partner=np.arange(B)[::-1].copy())
 
 
+_EXECS: dict = {}
+
+
+def _exec(mx: Mixup, seed: int, device: int):
+    """The Rust executor of `mx` (cached per spec, seed and device), or None without CUDA."""
+    from forebay import _forebay
+
+    if not hasattr(_forebay, "MixupExec"):
+        return None
+    key = (mx, int(seed), int(device))
+    if key not in _EXECS:
+        from forebay.kernels import ensure_compiled
+
+        ensure_compiled(device)
+        _EXECS[key] = _forebay.MixupExec(_native(mx), int(seed) & 0xFFFFFFFFFFFFFFFF, device=int(device))
+    return _EXECS[key]
+
+
 def apply(x, labels, mx: Mixup, seed: int, positions):
-    """(mixed images, soft targets [B, num_classes] float32): x float [B, C, H, W] (or [B, T, C, H, W]).
-    On CUDA the mix is one fused launch (forebay.warp.mix); apply_py is the reference."""
+    """(mixed images, soft targets [B, num_classes] float32): x float [B, C, H, W] (or [B, T, C, H,
+    W]), labels [B] integers. On CUDA it runs in Rust (forebay._forebay.MixupExec: draws, one
+    upload, the mix and the targets); apply_reference is the torch implementation."""
+    from forebay.arrays import cuda_device, wrap_like
+
+    dev = cuda_device(x)
+    ex = _exec(mx, seed, dev) if dev is not None else None
+    if ex is None:
+        return apply_reference(x, labels, mx, seed, positions)
+    if not hasattr(labels, "__dlpack__"):
+        labels = np.ascontiguousarray(np.asarray(labels, np.int64))
+    out, t = ex.run(x, labels, np.asarray(positions, np.int64).reshape(-1).tolist())
+    return wrap_like(out, x), wrap_like(t, x)
+
+
+def apply_reference(x, labels, mx: Mixup, seed: int, positions):
+    """apply in torch (one slice per CutMix sample), on params_reference's draws."""
     import torch
 
-    if not x.is_cuda:
-        return apply_py(x, labels, mx, seed, positions)
-    from forebay.geometric import to_device
-    from forebay.warp import mix
-
-    pr = params(mx, seed, positions, x.shape[-2], x.shape[-1])
-    B = x.shape[0]
-    out = mix(x, pr["lam"], pr["cutmix"], pr["box"])
-    lam = to_device(np.asarray(pr["lam"], np.float32), x.device)
-    s, C = mx.label_smoothing, mx.num_classes
-    y = (labels if isinstance(labels, torch.Tensor) else to_device(np.asarray(labels, np.int64), x.device))
-    y = y.to(x.device, non_blocking=True).long().view(-1)
-    y1 = torch.full((B, C), s / C, device=x.device).scatter_(1, y[:, None], 1.0 - s + s / C)
-    return out, y1 * lam[:, None] + y1.flip(0) * (1 - lam[:, None])
-
-
-def apply_py(x, labels, mx: Mixup, seed: int, positions):
-    """The reference (torch ops; one slice per CutMix sample)."""
-    import torch
-
-    pr = params(mx, seed, positions, x.shape[-2], x.shape[-1])
+    pr = params_reference(mx, seed, positions, x.shape[-2], x.shape[-1])
     B = x.shape[0]
     src = x.flip(0)  # partner B - 1 - i
     lam = torch.as_tensor(pr["lam"], device=x.device, dtype=torch.float32)

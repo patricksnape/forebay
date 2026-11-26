@@ -49,3 +49,15 @@ def test_mixup_elem_and_pair():
             assert (pr["lam"] == pr["lam"][::-1]).all()
         out, t = M.apply(torch.rand(16, 3, 20, 20), torch.arange(16) % 5, mx, 2, np.arange(16))
         assert torch.allclose(t.sum(1), torch.ones(16), atol=1e-6)
+
+
+@pytest.mark.parametrize("mode", ["batch", "pair", "elem"])
+def test_rust_mixup_draws_equal_reference(mode):
+    """forebay_plan::augment::mixup_params == params_reference (the same keyed draws)."""
+    for mx in (fb.Mixup(mode=mode, num_classes=7), fb.Mixup(mode=mode, mixup_alpha=0.2, cutmix_alpha=0.0),
+               fb.Mixup(mode=mode, mixup_alpha=0.0, cutmix_minmax=(0.2, 0.8)), fb.Mixup(mode=mode, prob=0.5)):
+        for start in range(0, 2000, 16):
+            pos = np.arange(start, start + 16)
+            a, b = M.params(mx, 5, pos, 224, 192), M.params_reference(mx, 5, pos, 224, 192)
+            assert np.array_equal(a["cutmix"], b["cutmix"]) and np.array_equal(a["box"], b["box"]), (mx, start)
+            assert np.allclose(a["lam"], b["lam"], rtol=1e-12, atol=1e-12), (mx, start)

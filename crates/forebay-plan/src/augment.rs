@@ -23,7 +23,7 @@ pub fn uniform(seed: u64, pos: u64, op: u32, k: u32) -> f64 {
 }
 
 /// Box-Muller of keyed uniforms (k, k + 1) of `op`.
-fn normal(seed: u64, pos: u64, op: u32, k: u32) -> f64 {
+pub fn normal(seed: u64, pos: u64, op: u32, k: u32) -> f64 {
     let u1 = uniform(seed, pos, op, k).max(1e-300);
     (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * uniform(seed, pos, op, k + 1)).cos()
 }
@@ -845,6 +845,185 @@ pub fn augment_params(
         }
     }
     a
+}
+
+// ---------------------------------------------------------------------------------------------
+// Mixup / CutMix (forebay.mixup): timm's decisions on keyed draws.
+
+/// timm Mixup's modes (Python: forebay._forebay.MixupMode; Mixup.mode names them).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "python",
+    pyo3::pyclass(eq, eq_int, frozen, from_py_object, module = "forebay._forebay")
+)]
+pub enum MixupMode {
+    /// One lambda per batch, the batch mixed with its flip.
+    Batch,
+    /// One draw per pair (i, B - 1 - i).
+    Pair,
+    /// One draw per element.
+    Elem,
+}
+
+spec! {
+    /// timm Mixup / CutMix (forebay.mixup.Mixup).
+    MixupSpec {
+        mixup_alpha: f64,
+        cutmix_alpha: f64,
+        cutmix_minmax: Option<(f64, f64)>,
+        prob: f64,
+        switch_prob: f64,
+        mode: MixupMode,
+        correct_lam: bool,
+        label_smoothing: f64,
+        num_classes: u32,
+    }
+}
+
+/// Per element: lambda (after CutMix's area correction), CutMix or blend, the box (yl, yh, xl, xh).
+#[derive(Clone, Debug, Default)]
+pub struct MixupParams {
+    pub lam: Vec<f64>,
+    pub cutmix: Vec<bool>,
+    pub boxes: Vec<[i64; 4]>,
+}
+
+/// Mixup's keyed draws: the decision, switch, box and Beta's X gamma under OP_MIXUP, Y under
+/// OP_MIXUP + 1 (every k below 256: the key packs op << 8 | k).
+const OP_MIXUP: u32 = 48;
+/// Gamma's rejection attempts (each 3 keyed uniforms; failing all of them has probability < 1e-30).
+const GAMMA_TRIES: u32 = 64;
+
+/// Gamma(a, 1) keyed at uniforms 10..203 of `op` (Marsaglia and Tsang; a < 1 through
+/// Gamma(a + 1) U^(1 / a)).
+fn gamma(seed: u64, pos: u64, a: f64, op: u32) -> f64 {
+    const K0: u32 = 10;
+    let u = |k: u32| uniform(seed, pos, op, k);
+    let boost = a < 1.0;
+    let d = if boost { a + 1.0 } else { a } - 1.0 / 3.0;
+    let c = 1.0 / (9.0 * d).sqrt();
+    let mut g = d;
+    for t in 0..GAMMA_TRIES {
+        let k = K0 + 3 * t;
+        let x = normal(seed, pos, op, k);
+        let v = (1.0 + c * x).powi(3);
+        if v <= 0.0 {
+            continue;
+        }
+        if u(k + 2).max(1e-300).ln() < 0.5 * x * x + d - d * v + d * v.ln() {
+            g = d * v;
+            break;
+        }
+    }
+    if boost {
+        g * u(K0 + 3 * GAMMA_TRIES).max(1e-300).powf(1.0 / a)
+    } else {
+        g
+    }
+}
+
+/// Beta(a, a) keyed at position `pos`.
+fn beta(seed: u64, pos: u64, a: f64) -> f64 {
+    let x = gamma(seed, pos, a, OP_MIXUP);
+    let y = gamma(seed, pos, a, OP_MIXUP + 1);
+    if x + y > 0.0 { x / (x + y) } else { 0.5 }
+}
+
+/// timm's (lambda, use CutMix) for one draw at `pos`.
+fn mixup_draw(sp: &MixupSpec, seed: u64, pos: u64) -> (f64, bool) {
+    let u = |k: u32| uniform(seed, pos, OP_MIXUP, k);
+    if u(0) >= sp.prob {
+        return (1.0, false);
+    }
+    let cut = if sp.mixup_alpha > 0.0 && (sp.cutmix_alpha > 0.0 || sp.cutmix_minmax.is_some()) {
+        u(1) < sp.switch_prob
+    } else {
+        sp.mixup_alpha <= 0.0
+    };
+    let a = if cut {
+        if sp.cutmix_alpha != 0.0 {
+            sp.cutmix_alpha
+        } else {
+            1.0
+        }
+    } else {
+        sp.mixup_alpha
+    };
+    (beta(seed, pos, a), cut)
+}
+
+/// timm's rand_bbox (or the cutmix_minmax box) for lambda `lam`.
+fn mixup_box(sp: &MixupSpec, seed: u64, pos: u64, h: i64, w: i64, lam: f64) -> [i64; 4] {
+    let u = |k: u32| uniform(seed, pos, OP_MIXUP, k);
+    let int_in = |lo: i64, hi: i64, k: u32| lo + (u(k) * (hi - lo) as f64).floor() as i64;
+    if let Some((m0, m1)) = sp.cutmix_minmax {
+        let ch = int_in((h as f64 * m0) as i64, (h as f64 * m1) as i64, 210);
+        let cw = int_in((w as f64 * m0) as i64, (w as f64 * m1) as i64, 211);
+        let yl = int_in(0, h - ch + 1, 212);
+        let xl = int_in(0, w - cw + 1, 213);
+        return [yl, yl + ch, xl, xl + cw];
+    }
+    let r = (1.0 - lam).sqrt();
+    let (ch, cw) = ((h as f64 * r) as i64, (w as f64 * r) as i64);
+    let (cy, cx) = (int_in(0, h, 210), int_in(0, w, 211));
+    [
+        (cy - ch / 2).clamp(0, h),
+        (cy + (ch + 1) / 2).clamp(0, h),
+        (cx - cw / 2).clamp(0, w),
+        (cx + (cw + 1) / 2).clamp(0, w),
+    ]
+}
+
+/// The Mixup draws of a batch at `positions` (images h x w): one draw per batch (keyed by its
+/// first position), pair or element.
+pub fn mixup_params(
+    sp: &MixupSpec,
+    seed: u64,
+    positions: &[u64],
+    h: u32,
+    w: u32,
+) -> Result<MixupParams, String> {
+    let b = positions.len();
+    if !b.is_multiple_of(2) {
+        return Err("Mixup: the (local) batch size must be even".into());
+    }
+    let (h, w) = (h as i64, w as i64);
+    let one = |pos: u64| {
+        let (mut lam, cut) = mixup_draw(sp, seed, pos);
+        let mut bx = [0i64; 4];
+        if lam != 1.0 && cut {
+            bx = mixup_box(sp, seed, pos, h, w, lam);
+            if sp.correct_lam || sp.cutmix_minmax.is_some() {
+                lam = 1.0 - ((bx[1] - bx[0]) * (bx[3] - bx[2])) as f64 / (h * w) as f64;
+            }
+        }
+        (lam, cut && lam != 1.0, bx)
+    };
+    let mut p = MixupParams {
+        lam: vec![1.0; b],
+        cutmix: vec![false; b],
+        boxes: vec![[0; 4]; b],
+    };
+    let draws = match sp.mode {
+        MixupMode::Batch => b.min(1),
+        MixupMode::Pair => b / 2,
+        MixupMode::Elem => b,
+    };
+    for i in 0..draws {
+        let (lam, cut, bx) = one(positions[i]);
+        let targets: Vec<usize> = match sp.mode {
+            MixupMode::Batch => (0..b).collect(),
+            MixupMode::Pair => vec![i, b - 1 - i],
+            MixupMode::Elem => vec![i],
+        };
+        for j in targets {
+            p.lam[j] = lam;
+            p.cutmix[j] = cut;
+            p.boxes[j] = bx;
+        }
+    }
+    Ok(p)
 }
 
 #[cfg(test)]
