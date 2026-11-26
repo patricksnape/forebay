@@ -97,6 +97,10 @@ def baked(pipe, out: str, tune: bool = True, **kw):
         for note in rep.notes:
             print(f"  bake: {note}")
         p = rep.pipeline
+    if p._bake_plan is not None:
+        from forebay.bake import describe_bake_plan
+
+        print("  bake " + describe_bake_plan(p._bake_plan))
     if tune:
         rep = fb.tune(p)
         print(f"  tuned: {rep.tuning}")

@@ -230,14 +230,21 @@ impl WindowReader {
                 self.wins.insert(k, win);
             }
         }
-        let next = if w + 1 < self.plan.windows(e) {
-            (e, w + 1)
-        } else {
-            (e + 1, 0)
-        };
-        if !self.wins.contains_key(&next) && !self.pending.contains_key(&next) {
-            let h = self.fetch(next.0, next.1);
-            self.pending.insert(next, h);
+        // Prefetch the next two windows: one window of lead stalled every window change when
+        // reading a window took about as long as consuming it (CLIP's bake from the page cache:
+        // ~100 ms per change at 1 GB windows). The arena holds the previous window (carried uses),
+        // this one and two ahead (window_io::arena_bytes: 4 pools).
+        let mut next = (e, w);
+        for _ in 0..2 {
+            next = if next.1 + 1 < self.plan.windows(next.0) {
+                (next.0, next.1 + 1)
+            } else {
+                (next.0 + 1, 0)
+            };
+            if !self.wins.contains_key(&next) && !self.pending.contains_key(&next) {
+                let h = self.fetch(next.0, next.1);
+                self.pending.insert(next, h);
+            }
         }
         // Release windows older than the previous one, never one this batch uses (a plan's use
         // of an older window costs a re-read here, not a missing window below).

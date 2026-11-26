@@ -844,13 +844,71 @@ def bake_for(pipe, out: str, codec: str | None = None, verify: int = 16, frames:
             specs[c] = replace(specs[c], chunk_kb=kb)
     rep = bake(pipe.plan.source, out, order=pipe, transcode=specs, verify=verify, **kw)
     rep.pipeline = baked_pipeline(pipe, out, codec, endpoint=kw.get("endpoint"), store=store)
+    if rep.pipeline._bake_plan is not None:
+        notes.append(describe_bake_plan(rep.pipeline._bake_plan))
     rep.notes = notes
     return rep
 
 
-def baked_pipeline(pipe, out: str, codec: str | None = None, endpoint: str | None = None, store: str | None = None):
+#: Label diversity (distinct labels per batch vs i.i.d. sampling) a block plan for a bake must keep.
+MIN_DIVERSITY = 0.97
+
+
+def block_plan(pipe, min_diversity: float = MIN_DIVERSITY):
+    """A window plan reading `pipe`'s (baked) dataset in whole blocks, or None to keep its plan.
+
+    A bake is laid out for the pipeline, so reading it item by item wastes it: one request per item
+    (0.95-1.0 GETs per image measured on the zoo's bakes) where whole blocks need 0.01-0.17. reuse=1
+    keeps every sample exactly once per epoch; what changes is the order (blocks in a fresh random
+    order each epoch, items shuffled within a resident pool), so batches mix fewer distant rows. The
+    candidates are compared with Pipeline.tradeoffs (no IO): the fewest GETs per sample whose label
+    diversity stays >= min_diversity of i.i.d.; datasets without labels get the largest pool (the
+    most mixing). Returns (Window, the chosen row of the comparison) or None (the pipeline already
+    has a window plan or a rule, or is video / patches / audio / python)."""
+    import forebay as fb
+    from forebay.tradeoffs import tradeoffs
+
+    if pipe.plan.window is not None or pipe.plan.rule != "none":
+        return None
+    if any(getattr(pipe, a, None) is not None for a in ("_video", "_patches", "_audio", "_python")):
+        return None
+    cands = [{"window": fb.Window(reuse=1, pool_mb=pool, block_mb=block)}
+             for pool in (512, 1024) for block in (2, 8, 16)]
+    rows = tradeoffs(pipe, cands, steps=200, print_report=False)
+    ok = [r for r in rows if r["diversity"] is None or r["diversity"] >= min_diversity]
+    if not ok:
+        return None
+    if all(r["diversity"] is None for r in ok):  # no labels to judge mixing: the largest pool, then fewest GETs
+        best = min(ok, key=lambda r: (-r["overrides"]["window"].pool_mb, r["gets_per_sample"]))
+    else:
+        best = min(ok, key=lambda r: (r["gets_per_sample"], -(r["diversity"] or 0)))
+    return best["overrides"]["window"], best
+
+
+def describe_bake_plan(bp) -> str:
+    """One line on baked_pipeline's read-plan choice (bake_for notes, zoo reports)."""
+    w, row, rates = bp
+    div = "n/a (no labels)" if row["diversity"] is None else f"{row['diversity']:.3f} of i.i.d."
+    meas = (" measured here: items " + f"{rates['items']:.0f}/s, blocks {rates['blocks']:.0f}/s;") if rates else ""
+    if w is None:
+        return (f"reads: item by item (~1 GET per sample) kept:{meas} blocks would need "
+                f"{row['gets_per_sample']:.3f} GETs per sample (label diversity {div}): use block_reads=True "
+                "on object storage")
+    return (f"reads: block plan Window(reuse=1, pool_mb={w.pool_mb}, block_mb={w.block_mb}):{meas} "
+            f"{row['gets_per_sample']:.3f} GETs per sample, label diversity {div} (the order changes; each "
+            "sample still once per epoch)")
+
+
+def baked_pipeline(pipe, out: str, codec: str | None = None, endpoint: str | None = None, store: str | None = None,
+                   block_reads="auto"):
     """`pipe` reading a bake_for(pipe, out) bake (lanes switched as plan_bake says; store None: from
-    the bake's kinds - raw image columns are output bakes)."""
+    the bake's kinds - raw image columns are output bakes). block_reads: read the bake in whole
+    blocks (block_plan: a window plan, reuse 1) when `pipe` has no window plan of its own: True,
+    False, or "auto" (object storage: blocks, where requests dominate; local: whichever of the two
+    measures faster here, ~2 x 40 batches: from the page cache item reads cost little and the
+    window path's overhead can lose - CLIP's bake read 13.0k/s per item, 11.3k in blocks). The
+    choice is the returned pipeline's ._bake_plan: (Window or None, its tradeoffs row, {plan:
+    samples/s} when measured)."""
     import forebay as fb
     from forebay.kinds import kinds
 
@@ -874,7 +932,22 @@ def baked_pipeline(pipe, out: str, codec: str | None = None, endpoint: str | Non
         return replace(p2, _image=None, _more_images=(), _tensors=p2._tensors + tensors, _fields=fields)
     if p2._image is not None and p2._image.column in lane:
         p2 = replace(p2, _image=replace(p2._image, **lane[p2._image.column]))
-    return replace(p2, _more_images=tuple(replace(m, **lane.get(m.column, {})) for m in p2._more_images))
+    p2 = replace(p2, _more_images=tuple(replace(m, **lane.get(m.column, {})) for m in p2._more_images))
+    if block_reads:
+        bp = block_plan(p2)
+        if bp is not None:
+            blocked = replace(p2, plan=replace(p2.plan, window=bp[0]))
+            remote = "://" in out and not out.startswith("file://")
+            if block_reads == "auto" and not remote:
+                from forebay.tuning import measure
+
+                rates = {"items": measure(p2, p2._tuning, 40, 8, 2.0)[0],
+                         "blocks": measure(blocked, blocked._tuning, 40, 8, 2.0)[0]}
+                if rates["items"] >= rates["blocks"]:
+                    return replace(p2, _bake_plan=(None, bp[1], rates))
+                return replace(blocked, _bake_plan=(bp[0], bp[1], rates))
+            p2 = replace(blocked, _bake_plan=(bp[0], bp[1], {}))
+    return p2
 
 
 def _has_label(ds) -> bool:

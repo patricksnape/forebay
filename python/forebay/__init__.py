@@ -483,6 +483,8 @@ class Pipeline:
     #: Multi-lane pipelines on window plans: every lane cuts window blocks by these per-row bytes
     #: (the rows' total over all the lanes' columns), so all plan the same windows.
     _window_lens: tuple | None = None
+    #: bake.block_plan's choice for a baked pipeline: (Window, its tradeoffs row), or None.
+    _bake_plan: tuple | None = None
     #: Resume point (configuration: set by load_state_dict / iter(start_step), kept by derived
     #: pipelines): the first step, and the position in this rank's item stream it starts at (None:
     #: step x batch; differs once unreadable items were skipped).
