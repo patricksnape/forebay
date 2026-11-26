@@ -192,8 +192,26 @@ struct Epoch {
     reads: Vec<(u32, u32)>,
     /// Window w = reads[window_starts[w]..window_starts[w + 1]].
     window_starts: Vec<u32>,
+    /// The batches composed so far, window by window: a step needs only the windows up to its own
+    /// (a 10^7-sample epoch was composed whole before its first batch); counting the epoch's steps
+    /// or its statistics composes the rest (WindowPlan::epoch_steps / epoch_stats).
+    progress: Mutex<Progress>,
+}
+
+/// An epoch's composition state between windows.
+#[derive(Default)]
+struct Progress {
     batches: Vec<(u32, Vec<Use>, bool)>,
     stats: EpochStats,
+    /// Uses carried into the next window.
+    carry: Vec<Use>,
+    /// Uses the previous window placed, by group (top-up donors).
+    prev_placed: BTreeMap<u32, Vec<Use>>,
+    /// The epoch's first uses (a batch for a strict epoch that dropped everything).
+    first: Vec<Use>,
+    copy_next: FastMap<u64, u32>,
+    next_window: u32,
+    done: bool,
 }
 
 /// Composed batches (with their well-formed flag), the uses left over, and the uses added as fill.
@@ -271,7 +289,33 @@ impl WindowPlan {
     /// Steps in epoch `e`: its composed batches (fills, drops and rules change the count, so it
     /// comes from building the epoch; counts are cached).
     pub fn epoch_steps(&self, e: u32) -> u64 {
-        self.epoch(e).stats.steps
+        let ep = self.epoch(e);
+        let mut p = ep.progress.lock().unwrap();
+        self.complete(e, &ep, &mut p);
+        p.stats.steps
+    }
+
+    /// Compose epoch `e` until it has batch `k` (true) or is complete without one (false).
+    fn ensure(&self, e: u32, ep: &Epoch, p: &mut Progress, k: usize) -> bool {
+        while p.batches.len() <= k && !p.done {
+            self.advance(e, ep, p);
+        }
+        p.batches.len() > k
+    }
+
+    /// Compose the rest of epoch `e` (every window and the leftovers).
+    fn complete(&self, e: u32, ep: &Epoch, p: &mut Progress) {
+        while !p.done {
+            self.advance(e, ep, p);
+        }
+    }
+
+    fn advance(&self, e: u32, ep: &Epoch, p: &mut Progress) {
+        if p.next_window < p.stats.windows {
+            self.compose_window(e, ep, p);
+        } else {
+            self.finish(p);
+        }
     }
 
     /// (epoch, step within the epoch) of global step `s`. Locating a later epoch builds the
@@ -286,7 +330,15 @@ impl WindowPlan {
                 }
                 (*st.last().unwrap(), (st.len() - 1) as u32)
             };
-            let n = self.epoch_steps(k);
+            // Step s is in epoch k if k has more than s - last batches: compose only that far.
+            let ep = self.epoch(k);
+            let n = {
+                let mut p = ep.progress.lock().unwrap();
+                if self.ensure(k, &ep, &mut p, (s - last) as usize) {
+                    return (k, s - last);
+                }
+                p.stats.steps
+            };
             let mut st = self.starts.lock().unwrap();
             if st.len() - 1 == k as usize {
                 st.push(last + n);
@@ -301,7 +353,7 @@ impl WindowPlan {
         {
             return ep.clone();
         }
-        let ep = Arc::new(self.build(e));
+        let ep = Arc::new(self.prologue(e));
         *c = Some((e, ep.clone()));
         ep
     }
@@ -310,7 +362,14 @@ impl WindowPlan {
     pub fn batch(&self, s: u64) -> WindowBatch {
         let (e, k) = self.locate(s);
         let ep = self.epoch(e);
-        let (window, uses, well_formed) = ep.batches[k as usize].clone();
+        let (window, uses, well_formed) = {
+            let mut p = ep.progress.lock().unwrap();
+            assert!(
+                self.ensure(e, &ep, &mut p, k as usize),
+                "step {s} located in epoch {e}"
+            );
+            p.batches[k as usize].clone()
+        };
         WindowBatch {
             step: s,
             epoch: e,
@@ -357,7 +416,7 @@ impl WindowPlan {
 
     /// Windows in epoch `e`.
     pub fn windows(&self, e: u32) -> u32 {
-        self.epoch(e).stats.windows
+        (self.epoch(e).window_starts.len() - 1) as u32
     }
 
     /// First global step of epoch `e`.
@@ -378,11 +437,17 @@ impl WindowPlan {
         }
     }
 
+    /// Epoch `e`'s statistics: composes the whole epoch (iteration composes only what it reads).
     pub fn epoch_stats(&self, e: u32) -> EpochStats {
-        self.epoch(e).stats.clone()
+        let ep = self.epoch(e);
+        let mut p = ep.progress.lock().unwrap();
+        self.complete(e, &ep, &mut p);
+        p.stats.clone()
     }
 
-    fn build(&self, e: u32) -> Epoch {
+    /// Epoch `e`'s read schedule and windows (cheap: a pass over the blocks); its batches are
+    /// composed on demand, window by window (Epoch::progress).
+    fn prologue(&self, e: u32) -> Epoch {
         let (cfg, lay) = (&self.cfg, &self.layout);
         let (seed, g) = (cfg.seed, cfg.global_batch as usize);
         let r = cfg.reuse.max(1) as u64;
@@ -438,159 +503,190 @@ impl WindowPlan {
         }
         window_starts.push(reads.len() as u32);
         stats.windows = (window_starts.len() - 1) as u32;
-        // Reads of each block in read order: a block's j-th read (by read index) gets its share.
-        let mut batches: Vec<(u32, Vec<Use>, bool)> = Vec::new();
-        let mut carry: Vec<Use> = Vec::new();
-        let mut prev_placed: BTreeMap<u32, Vec<Use>> = BTreeMap::new();
-        let mut first: Vec<Use> = Vec::new();
-        let mut copy_next: FastMap<u64, u32> = FastMap::default();
-        for w in 0..stats.windows {
-            let (a, z) = (window_starts[w as usize], window_starts[w as usize + 1]);
-            // The window's uses.
-            let mut uses: Vec<Use> = Vec::new();
-            for ri in a..z {
-                let (b, j) = reads[ri as usize];
-                let units = lay.block_units(b as usize);
-                let m = units
-                    .clone()
-                    .map(|u| self.copies(e, u))
-                    .max()
-                    .unwrap_or(0)
-                    .div_ceil(r);
-                for u in units {
-                    let c = self.copies(e, u);
-                    // c uses over m reads: read j gets floor or ceil, remainders at keyed offsets.
-                    let off = bits(seed, e, u as u32, (u >> 32) as u32, 0x6f66_6673)[0] as u64 % m;
-                    let jj = (j as u64 + off) % m;
-                    let n = c / m + u64::from(jj < c % m);
-                    for _ in 0..n {
-                        let cp = copy_next.entry(u).or_insert(0);
-                        uses.push(Use {
-                            unit: u,
-                            copy: *cp,
-                            read: ri,
-                        });
-                        *cp += 1;
-                    }
+        Epoch {
+            reads,
+            window_starts,
+            progress: Mutex::new(Progress {
+                stats,
+                ..Default::default()
+            }),
+        }
+    }
+
+    /// Compose epoch `e`'s next window into `p` (its batches appended; uses carried on).
+    fn compose_window(&self, e: u32, ep: &Epoch, p: &mut Progress) {
+        let (cfg, lay) = (&self.cfg, &self.layout);
+        let (seed, g) = (cfg.seed, cfg.global_batch as usize);
+        let r = cfg.reuse.max(1) as u64;
+        let (reads, window_starts) = (&ep.reads, &ep.window_starts);
+        let w = p.next_window;
+        p.next_window += 1;
+        let Progress {
+            batches,
+            stats,
+            carry,
+            prev_placed,
+            first,
+            copy_next,
+            ..
+        } = p;
+        let (a, z) = (window_starts[w as usize], window_starts[w as usize + 1]);
+        // The window's uses.
+        let mut uses: Vec<Use> = Vec::new();
+        for ri in a..z {
+            let (b, j) = reads[ri as usize];
+            let units = lay.block_units(b as usize);
+            let m = units
+                .clone()
+                .map(|u| self.copies(e, u))
+                .max()
+                .unwrap_or(0)
+                .div_ceil(r);
+            for u in units {
+                let c = self.copies(e, u);
+                // c uses over m reads: read j gets floor or ceil, remainders at keyed offsets.
+                let off = bits(seed, e, u as u32, (u >> 32) as u32, 0x6f66_6673)[0] as u64 % m;
+                let jj = (j as u64 + off) % m;
+                let n = c / m + u64::from(jj < c % m);
+                for _ in 0..n {
+                    let cp = copy_next.entry(u).or_insert(0);
+                    uses.push(Use {
+                        unit: u,
+                        copy: *cp,
+                        read: ri,
+                    });
+                    *cp += 1;
                 }
             }
-            stats.uses += uses.len() as u64;
-            // Phase keys: a unit's uses spread evenly over the window.
-            let mut count: FastMap<u64, u32> = FastMap::default();
-            for x in &uses {
-                *count.entry(x.unit).or_insert(0) += 1;
+        }
+        stats.uses += uses.len() as u64;
+        // Phase keys: a unit's uses spread evenly over the window.
+        let mut count: FastMap<u64, u32> = FastMap::default();
+        for x in &uses {
+            *count.entry(x.unit).or_insert(0) += 1;
+        }
+        let mut seen: FastMap<u64, u32> = FastMap::default();
+        let mut keyed: Vec<(f64, Use)> = uses
+            .into_iter()
+            .map(|x| {
+                let k = count[&x.unit] as f64;
+                let i = seen.entry(x.unit).or_insert(0);
+                let bb = bits(
+                    seed,
+                    e,
+                    x.unit as u32,
+                    x.copy,
+                    0x7068_6173 ^ (x.unit >> 32) as u32,
+                );
+                let key = (*i as f64 + unit_f64(bb[0], bb[1])) / k;
+                *i += 1;
+                (key, x)
+            })
+            .collect();
+        keyed.sort_by(|p, q| p.0.total_cmp(&q.0));
+        // Carried uses first.
+        let mut order: Vec<Use> = std::mem::take(carry);
+        stats.carried += order.len() as u64;
+        order.extend(keyed.into_iter().map(|(_, x)| x));
+        let last = w + 1 == stats.windows;
+        let window_of = |r: u32| (window_starts.partition_point(|&a| a <= r) - 1) as u32;
+        // Top-up donors: uses placed in the previous window whose reads are still resident
+        // (that window's own reads; not the uses carried into it from the window before, which
+        // the IO has evicted by now) and, for stale remainders, this window's too.
+        for v in prev_placed.values_mut() {
+            v.retain(|x| window_of(x.read) + cfg.carry_windows >= w);
+        }
+        prev_placed.retain(|_, v| !v.is_empty());
+        let (made, rest, filled) = self.compose(order, g, last, prev_placed);
+        stats.filled += filled;
+        let mut donors: BTreeMap<u32, Vec<Use>> = prev_placed.clone();
+        let mut cur_placed: BTreeMap<u32, Vec<Use>> = BTreeMap::new();
+        if let Some(groups) = self.rule_groups() {
+            for (uses, _) in &made {
+                for x in uses {
+                    donors.entry(groups[x.unit as usize]).or_default().push(*x);
+                    cur_placed
+                        .entry(groups[x.unit as usize])
+                        .or_default()
+                        .push(*x);
+                }
             }
-            let mut seen: FastMap<u64, u32> = FastMap::default();
-            let mut keyed: Vec<(f64, Use)> = uses
-                .into_iter()
-                .map(|x| {
-                    let k = count[&x.unit] as f64;
-                    let i = seen.entry(x.unit).or_insert(0);
-                    let bb = bits(
-                        seed,
-                        e,
-                        x.unit as u32,
-                        x.copy,
-                        0x7068_6173 ^ (x.unit >> 32) as u32,
-                    );
-                    let key = (*i as f64 + unit_f64(bb[0], bb[1])) / k;
-                    *i += 1;
-                    (key, x)
-                })
-                .collect();
-            keyed.sort_by(|p, q| p.0.total_cmp(&q.0));
-            // Carried uses first.
-            let mut order: Vec<Use> = std::mem::take(&mut carry);
-            stats.carried += order.len() as u64;
-            order.extend(keyed.into_iter().map(|(_, x)| x));
-            let last = w + 1 == stats.windows;
-            let window_of = |r: u32| (window_starts.partition_point(|&a| a <= r) - 1) as u32;
-            // Top-up donors: uses placed in the previous window whose reads are still resident
-            // (that window's own reads; not the uses carried into it from the window before, which
-            // the IO has evicted by now) and, for stale remainders, this window's too.
-            for v in prev_placed.values_mut() {
-                v.retain(|x| window_of(x.read) + cfg.carry_windows >= w);
+        }
+        for (uses, ok) in made {
+            if first.len() < g {
+                first.extend(uses.iter().take(g - first.len()));
             }
-            prev_placed.retain(|_, v| !v.is_empty());
-            let (made, rest, filled) = self.compose(order, g, last, &prev_placed);
+            stats.well_formed += u64::from(ok);
+            batches.push((w, uses, ok));
+        }
+        // Uses whose window would leave residency before the next window: place them now, in
+        // relaxed batches (with the freshest leftovers completing the last one).
+        let (stale, mut fresh): (Vec<Use>, Vec<Use>) = rest
+            .into_iter()
+            .partition(|x| window_of(x.read) + cfg.carry_windows <= w);
+        let strict = matches!(
+            &cfg.rule,
+            Rule::Homogeneous {
+                policy: Policy::Strict,
+                ..
+            } | Rule::Distinct {
+                policy: Policy::Strict,
+                ..
+            } | Rule::PerBatch {
+                policy: Policy::Strict,
+                ..
+            }
+        );
+        if strict {
+            stats.dropped += stale.len() as u64;
+        } else if !stale.is_empty() {
+            // As at the epoch's end: top up groups' remainders (Homogeneous / PerBatch), relax
+            // the rest; a remainder shorter than a batch is completed by the freshest uses.
+            // Groups are first completed from fresh uses of the same group (still resident:
+            // other rows), so repeats of the stale uses themselves are the last resort.
+            let n_stale = stale.len() as u64;
+            let mut stale = stale;
+            self.borrow_fresh(&mut stale, &mut fresh, g);
+            let (made, rest, filled) = self.compose(stale, g, true, &donors);
             stats.filled += filled;
-            let mut donors: BTreeMap<u32, Vec<Use>> = prev_placed.clone();
-            let mut cur_placed: BTreeMap<u32, Vec<Use>> = BTreeMap::new();
-            if let Some(groups) = self.rule_groups() {
-                for (uses, _) in &made {
-                    for x in uses {
-                        donors.entry(groups[x.unit as usize]).or_default().push(*x);
-                        cur_placed
-                            .entry(groups[x.unit as usize])
-                            .or_default()
-                            .push(*x);
-                    }
-                }
-            }
             for (uses, ok) in made {
-                if first.len() < g {
-                    first.extend(uses.iter().take(g - first.len()));
-                }
                 stats.well_formed += u64::from(ok);
                 batches.push((w, uses, ok));
             }
-            // Uses whose window would leave residency before the next window: place them now, in
-            // relaxed batches (with the freshest leftovers completing the last one).
-            let (stale, mut fresh): (Vec<Use>, Vec<Use>) = rest
-                .into_iter()
-                .partition(|x| window_of(x.read) + cfg.carry_windows <= w);
-            let strict = matches!(
-                &cfg.rule,
-                Rule::Homogeneous {
-                    policy: Policy::Strict,
-                    ..
-                } | Rule::Distinct {
-                    policy: Policy::Strict,
-                    ..
-                } | Rule::PerBatch {
-                    policy: Policy::Strict,
-                    ..
-                }
-            );
-            if strict {
-                stats.dropped += stale.len() as u64;
-            } else if !stale.is_empty() {
-                // As at the epoch's end: top up groups' remainders (Homogeneous / PerBatch), relax
-                // the rest; a remainder shorter than a batch is completed by the freshest uses.
-                // Groups are first completed from fresh uses of the same group (still resident:
-                // other rows), so repeats of the stale uses themselves are the last resort.
-                let n_stale = stale.len() as u64;
-                let mut stale = stale;
-                self.borrow_fresh(&mut stale, &mut fresh, g);
-                let (made, rest, filled) = self.compose(stale, g, true, &donors);
-                stats.filled += filled;
-                for (uses, ok) in made {
-                    stats.well_formed += u64::from(ok);
-                    batches.push((w, uses, ok));
-                }
-                let mut forced = rest;
-                let pad = (g - forced.len() % g) % g;
-                if !forced.is_empty() {
-                    let take = pad.min(fresh.len());
-                    forced.extend(fresh.drain(..take));
-                }
-                let mut it = forced.chunks_exact(g);
-                for c in it.by_ref() {
-                    let ok = self.well_formed(c);
-                    stats.well_formed += u64::from(ok);
-                    batches.push((w, c.to_vec(), ok));
-                }
-                stats.forced += n_stale;
-                fresh.splice(0..0, it.remainder().iter().cloned());
+            let mut forced = rest;
+            let pad = (g - forced.len() % g) % g;
+            if !forced.is_empty() {
+                let take = pad.min(fresh.len());
+                forced.extend(fresh.drain(..take));
             }
-            carry = fresh;
-            prev_placed = cur_placed;
+            let mut it = forced.chunks_exact(g);
+            for c in it.by_ref() {
+                let ok = self.well_formed(c);
+                stats.well_formed += u64::from(ok);
+                batches.push((w, c.to_vec(), ok));
+            }
+            stats.forced += n_stale;
+            fresh.splice(0..0, it.remainder().iter().cloned());
         }
+        *carry = fresh;
+        *prev_placed = cur_placed;
+    }
+
+    /// Epoch `e`'s end (after its last window): the leftovers' batches; the epoch is complete.
+    fn finish(&self, p: &mut Progress) {
+        let (cfg, g) = (&self.cfg, self.cfg.global_batch as usize);
+        let Progress {
+            batches,
+            stats,
+            carry,
+            first,
+            ..
+        } = &mut *p;
         // Leftovers of the last window: a partial batch, completed from the most recent full batch
         // (its reads are still resident; the epoch's first uses were read windows ago), or from the
         // leftovers themselves when the epoch made no batch.
         let recent: Vec<Use> = batches.last().map(|b| b.1.clone()).unwrap_or_default();
-        let mut rest = carry;
+        let mut rest = std::mem::take(carry);
         match &cfg.rule {
             Rule::None => {}
             Rule::Homogeneous { policy, .. }
@@ -626,12 +722,7 @@ impl WindowPlan {
             batches.push((0, b, false));
         }
         stats.steps = batches.len() as u64;
-        Epoch {
-            reads,
-            window_starts,
-            batches,
-            stats,
-        }
+        p.done = true;
     }
 
     /// Move into `stale` the fresh uses that complete its groups (Homogeneous: to a multiple of
@@ -1081,6 +1172,57 @@ mod tests {
         (start..start + p.epoch_steps(e))
             .flat_map(|s| p.batch(s).uses)
             .collect()
+    }
+
+    /// Composing windows on demand (iteration) gives the batches a fully composed epoch has, also
+    /// across epochs and when statistics are asked for midway.
+    #[test]
+    fn lazy_composition_equals_complete() {
+        let groups = Arc::new((0..3000u32).map(|u| u / 37 % 25).collect::<Vec<_>>());
+        for rule in [
+            Rule::None,
+            Rule::PerBatch {
+                groups: groups.clone(),
+                k: 4,
+                policy: Policy::Carry,
+            },
+            Rule::Homogeneous {
+                groups: groups.clone(),
+                policy: Policy::Carry,
+            },
+        ] {
+            let mk = || plan(3000, 40, None, 2, 64, rule.clone());
+            let full = mk();
+            let n = full.epoch_steps(0) + full.epoch_steps(1);
+            let want: Vec<_> = (0..n).map(|s| full.batch(s)).collect();
+            // Lazy: steps in order, nothing counted first.
+            let lazy = mk();
+            for (s, w) in want.iter().enumerate() {
+                let b = lazy.batch(s as u64);
+                assert_eq!(
+                    (b.epoch, b.window, &b.uses, b.well_formed),
+                    (w.epoch, w.window, &w.uses, w.well_formed)
+                );
+            }
+            // Midway statistics, then the rest.
+            let mid = mk();
+            for (s, w) in want.iter().enumerate().take(want.len() / 3) {
+                assert_eq!(mid.batch(s as u64).uses, w.uses);
+            }
+            assert_eq!(mid.epoch_stats(0).steps, full.epoch_stats(0).steps);
+            for (s, w) in want.iter().enumerate().skip(want.len() / 3) {
+                assert_eq!(mid.batch(s as u64).uses, w.uses);
+            }
+            // A step's batch needs only its windows: step 0 composes less than the whole epoch.
+            let first = mk();
+            first.batch(0);
+            let ep = first.epoch(0);
+            let p = ep.progress.lock().unwrap();
+            assert!(
+                !p.done && p.next_window < p.stats.windows,
+                "step 0 composed the whole epoch"
+            );
+        }
     }
 
     /// Every use of a batch was read in its window or the one before (the reader keeps two).
