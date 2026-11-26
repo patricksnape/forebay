@@ -40,3 +40,18 @@ def test_loader_knobs_override():
     p = pipe.to_torch("cpu", threads=6, tuning=t)
     assert (p._threads, p._lookahead) == (11, 3)
     assert pipe.tuned(t)._threads == 11
+
+
+def test_to_torch_keeps_tuned_knobs():
+    """.tuned(t).to_torch(device) keeps t (it used to reset the tuning and threads to defaults)."""
+    import forebay as fb
+
+    from forebay.tuning import Tuning
+
+    p = fb.Pipeline(fb.Plan(fb.Dataset("file:///nonexistent"), batch=4))
+    t = Tuning(threads=12, lookahead=8)
+    q = p.tuned(t).to_torch("cpu")
+    assert q._tuning == t and q._threads == 12 and q._lookahead == 8
+    assert p.to_torch("cpu", threads=3)._threads == 3  # explicit arguments still apply
+    assert p.to_torch("cpu")._threads == 6  # defaults unchanged
+    assert p.tuned(t).to_torch("cpu", threads=3)._threads == 12  # a tuning's knobs win

@@ -795,25 +795,30 @@ class Pipeline:
         item's row count (tf.data padded_batch)."""
         return replace(self, _tensors=self._tensors + ((name, dtype, list(shape), bool(ragged)),))
 
-    def to_torch(self, device="cuda", threads: int = 6, lookahead: int = 4, max_batches_out: int = 4,
-                 io_limit: int = 16, max_failures: int | None = None,
-                 max_failure_rate: float | None = None, tuning=None) -> Pipeline:
+    def to_torch(self, device="cuda", threads: int | None = None, lookahead: int | None = None,
+                 max_batches_out: int | None = None, io_limit: int | None = None,
+                 max_failures: int | None = None, max_failure_rate: float | None = None,
+                 tuning=None) -> Pipeline:
         """Where batches go and how hard the loader works. Unreadable / undecodable samples are
         replaced or skipped (batch["failures"], batch["skipped"]); `max_failures` (total) or
         `max_failure_rate` (share of delivered samples, checked once 1,000 are delivered) raise
         once exceeded. tuning: fb.Tuning (IO knobs for this machine: fb.tune(pipe) measures them,
-        fb.Tuning.load(path) reads a saved one); None keeps the defaults."""
-        fail = dict(_max_failures=max_failures, _max_failure_rate=max_failure_rate, _tuning=tuning)
+        fb.Tuning.load(path) reads a saved one); None keeps this pipeline's (from .tuned(), or the
+        defaults). Loader knobs left None keep this pipeline's values (defaults: threads 6,
+        lookahead 4, max_batches_out 4, io_limit 16); a tuning's knobs win over them."""
+        tuning = self._tuning if tuning is None else tuning
+        knobs = {"_threads": threads, "_lookahead": lookahead, "_max_batches_out": max_batches_out,
+                 "_io_limit": io_limit}
+        knobs = {k: getattr(self, k) if v is None else v for k, v in knobs.items()}
         if tuning is not None:  # a Tuning's loader knobs win over the arguments
-            o = tuning.pipeline_overrides()
-            threads, lookahead = o.get("_threads", threads), o.get("_lookahead", lookahead)
-            max_batches_out, io_limit = o.get("_max_batches_out", max_batches_out), o.get("_io_limit", io_limit)
+            knobs.update(tuning.pipeline_overrides())
+        fail = dict(_max_failures=self._max_failures if max_failures is None else max_failures,
+                    _max_failure_rate=self._max_failure_rate if max_failure_rate is None else max_failure_rate,
+                    _tuning=tuning)
         if isinstance(device, (list, tuple)):
             devs = tuple(_device_index(x) for x in device)
-            return replace(self, _devices=devs, _device=devs[0], _threads=threads, _lookahead=lookahead,
-                           _max_batches_out=max_batches_out, _io_limit=io_limit, **fail)
-        return replace(self, _device=_device_index(device), _threads=threads, _lookahead=lookahead,
-                       _max_batches_out=max_batches_out, _io_limit=io_limit, **fail)
+            return replace(self, _devices=devs, _device=devs[0], **knobs, **fail)
+        return replace(self, _device=_device_index(device), **knobs, **fail)
 
     def tuned(self, tuning) -> Pipeline:
         """This pipeline with IO knobs `tuning` (fb.Tuning; see to_torch); for pipelines that do not
