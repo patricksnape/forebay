@@ -553,6 +553,7 @@ fn assemble(
 fn pad_bytes(dtype: DType, v: f64) -> Vec<u8> {
     match dtype {
         DType::U8 => vec![v.clamp(0.0, 255.0) as u8],
+        DType::Bool => vec![(v != 0.0) as u8],
         DType::I16 => (v as i16).to_le_bytes().to_vec(),
         DType::U16 => (v as u16).to_le_bytes().to_vec(),
         DType::I32 => (v as i32).to_le_bytes().to_vec(),

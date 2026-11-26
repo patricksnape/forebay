@@ -457,9 +457,9 @@ def _exec(ops, seed: int, dtype, device: int):
 
     if not hasattr(_forebay, "AugmentExec"):
         return None
-    import torch
+    from forebay.arrays import dtype_name
 
-    dt = str(dtype or torch.float32).removeprefix("torch.")
+    dt = dtype_name(dtype)
     key = (tuple(ops), int(seed), dt, int(device))
     ex = _EXECS.get(key)
     if ex is None:
@@ -483,19 +483,14 @@ def fused(x, ops, seed: int, positions, frames: int = 1, dtype=None, pr: dict | 
     frames); float32, or `dtype` (torch.bfloat16 / float16). Runs in Rust (forebay._forebay.AugmentExec:
     draws, one upload and the Triton kernels on the current stream, one call); _fused_py is the
     reference (the same kernels launched from Python)."""
-    import torch
+    from forebay.arrays import cuda_device, wrap_like
 
-    ex = _exec(ops, seed, dtype, x.device.index or 0) if x.is_cuda else None
+    dev = cuda_device(x)
+    ex = _exec(ops, seed, dtype, dev) if dev is not None else None
     if ex is None or pr is not None:
         return _fused_py(x, ops, seed, positions, frames, dtype, pr, column, occlude, geo)
-    x = x.contiguous()  # (RandAugment runs inside the executor)
-    N, _, H, W = x.shape
-    ch, cw = ex.out_size(H, W)
-    out = torch.empty((N, 3, ch, cw), device=x.device, dtype=dtype or torch.float32)
     pos = np.asarray(positions, np.int64).reshape(-1)
-    ex.run(x.data_ptr(), int(frames), H, W, pos.tolist(), int(column), out.data_ptr(), bool(occlude),
-           torch.cuda.current_stream(x.device).cuda_stream)
-    return out
+    return wrap_like(ex.run(x, int(frames), pos.tolist(), int(column), bool(occlude)), x)
 
 
 def _fused_py(x, ops, seed: int, positions, frames: int = 1, dtype=None, pr: dict | None = None, column: int = 0,

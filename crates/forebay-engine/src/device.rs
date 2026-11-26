@@ -5,6 +5,10 @@
 //! (no host sync). When the consumer frees the tensor, the buffer goes back to the pool together
 //! with an event recorded on the consumer's stream at that moment; the lane stream waits on it
 //! before writing the buffer again, so work the consumer queued on the tensor finishes first.
+//!
+//! Stage executors (augment, geometric, mixup) produce owned tensors the same way: a buffer they
+//! allocate on their stream ([`DeviceTensor::owned`]), freed in stream order after the consumer's
+//! release. Their inputs come in through DLPack from any array library ([`Imported`]).
 use std::ffi::c_void;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -27,11 +31,13 @@ pub enum DType {
     I32,
     F16,
     F64,
+    /// One byte, 0 / 1 (kernels treat it as uint8).
+    Bool,
 }
 
 impl DType {
     /// Every dtype, in DType order.
-    pub const ALL: [DType; 9] = [
+    pub const ALL: [DType; 10] = [
         DType::U8,
         DType::I64,
         DType::F32,
@@ -41,6 +47,7 @@ impl DType {
         DType::I32,
         DType::F16,
         DType::F64,
+        DType::Bool,
     ];
 
     /// The NumPy / PyTorch / JAX name ("uint8", "bfloat16", ...).
@@ -55,6 +62,7 @@ impl DType {
             DType::I32 => "int32",
             DType::F16 => "float16",
             DType::F64 => "float64",
+            DType::Bool => "bool",
         }
     }
 
@@ -82,6 +90,7 @@ impl DType {
             DType::I32 => (0, 32),
             DType::F16 => (2, 16),
             DType::F64 => (2, 64),
+            DType::Bool => (6, 8),
         };
         DLDataType {
             code,
@@ -92,7 +101,7 @@ impl DType {
 
     pub fn size(self) -> usize {
         match self {
-            DType::U8 => 1,
+            DType::U8 | DType::Bool => 1,
             DType::I64 | DType::F64 => 8,
             DType::F32 => 4,
             DType::BF16 | DType::I16 | DType::U16 | DType::F16 => 2,
@@ -217,7 +226,11 @@ fn free_after(buf: CudaSlice<u8>, released: Option<CudaEvent>) {
 /// A device tensor backed by a pooled buffer, valid once `ready` has completed on the lane stream.
 pub struct DeviceTensor {
     buf: Option<CudaSlice<u8>>,
-    pool: BufferPool,
+    /// None: an owned buffer (freed, not pooled, after the consumer's release).
+    pool: Option<BufferPool>,
+    ctx: Arc<CudaContext>,
+    /// Element strides (None: contiguous).
+    pub strides: Option<Vec<i64>>,
     stream: Arc<CudaStream>,
     pub shape: Vec<i64>,
     pub dtype: DType,
@@ -245,12 +258,40 @@ impl DeviceTensor {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         DeviceTensor {
             buf: Some(buf),
-            pool,
+            ctx: pool.0.ctx.clone(),
+            pool: Some(pool),
+            strides: None,
             stream,
             shape,
             dtype,
             ready,
             device,
+            consumer: None,
+        }
+    }
+
+    /// A tensor in a buffer the caller allocated on `stream` (`strides` in elements; None:
+    /// contiguous), ready once `ready` completes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn owned(
+        ctx: Arc<CudaContext>,
+        buf: CudaSlice<u8>,
+        stream: Arc<CudaStream>,
+        shape: Vec<i64>,
+        strides: Option<Vec<i64>>,
+        dtype: DType,
+        ready: Arc<CudaEvent>,
+    ) -> Self {
+        DeviceTensor {
+            buf: Some(buf),
+            pool: None,
+            device: ctx.ordinal() as i32,
+            ctx,
+            strides,
+            stream,
+            shape,
+            dtype,
+            ready,
             consumer: None,
         }
     }
@@ -280,6 +321,10 @@ impl DeviceTensor {
         let (ndim, dtype, device) = (self.shape.len() as i32, self.dtype.dl(), self.device);
         let mut owner = Box::new(self);
         let shape = owner.shape.as_mut_ptr();
+        let strides = owner
+            .strides
+            .as_mut()
+            .map_or(std::ptr::null_mut(), |s| s.as_mut_ptr());
         let mt = Box::new(DLManagedTensor {
             dl_tensor: DLTensor {
                 data: ptr as *mut c_void,
@@ -290,7 +335,7 @@ impl DeviceTensor {
                 ndim,
                 dtype,
                 shape,
-                strides: std::ptr::null_mut(),
+                strides,
                 byte_offset: 0,
             },
             manager_ctx: Box::into_raw(owner).cast(),
@@ -303,11 +348,10 @@ impl DeviceTensor {
 impl Drop for DeviceTensor {
     fn drop(&mut self) {
         let Some(buf) = self.buf.take() else { return };
-        self.pool
-            .0
-            .out
-            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-        let ctx = self.pool.0.ctx.clone();
+        if let Some(p) = &self.pool {
+            p.0.out.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        let ctx = self.ctx.clone();
         let released = self.consumer.and_then(|s| {
             ctx.bind_to_thread().ok()?;
             let ev = ctx.new_event(None).ok()?;
@@ -316,7 +360,10 @@ impl Drop for DeviceTensor {
             let r = unsafe { sys::cuEventRecord(ev.cu_event(), s) };
             (r == sys::CUresult::CUDA_SUCCESS).then_some(ev)
         });
-        self.pool.put(buf, released);
+        match &self.pool {
+            Some(p) => p.put(buf, released),
+            None => free_after(buf, released),
+        }
     }
 }
 
@@ -329,5 +376,135 @@ unsafe extern "C" fn delete(mt: *mut DLManagedTensor) {
     unsafe {
         let mt = Box::from_raw(mt);
         drop(Box::from_raw(mt.manager_ctx.cast::<DeviceTensor>()));
+    }
+}
+
+/// Where a [`View`]'s memory lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Memory {
+    Cuda(i32),
+    Host,
+}
+
+/// Memory as the stage executors read it: address, dtype, shape and element strides.
+#[derive(Clone, Debug)]
+pub struct View {
+    pub ptr: u64,
+    pub memory: Memory,
+    pub dtype: DType,
+    pub shape: Vec<i64>,
+    pub strides: Vec<i64>,
+}
+
+impl View {
+    /// Contiguous (row-major) strides of `shape`.
+    pub fn contiguous_strides(shape: &[i64]) -> Vec<i64> {
+        let mut st = vec![1i64; shape.len()];
+        for i in (0..shape.len().saturating_sub(1)).rev() {
+            st[i] = st[i + 1] * shape[i + 1].max(1);
+        }
+        st
+    }
+
+    pub fn is_contiguous(&self) -> bool {
+        self.strides == View::contiguous_strides(&self.shape)
+    }
+
+    pub fn numel(&self) -> i64 {
+        self.shape.iter().product()
+    }
+}
+
+impl DType {
+    /// From a DLPack dtype.
+    fn from_dl(t: DLDataType) -> Result<DType> {
+        Ok(match (t.code, t.bits, t.lanes) {
+            (1, 8, 1) => DType::U8,
+            (6, 8, 1) => DType::Bool,
+            (1, 16, 1) => DType::U16,
+            (0, 16, 1) => DType::I16,
+            (0, 32, 1) => DType::I32,
+            (0, 64, 1) => DType::I64,
+            (2, 16, 1) => DType::F16,
+            (2, 32, 1) => DType::F32,
+            (2, 64, 1) => DType::F64,
+            (4, 16, 1) => DType::BF16,
+            _ => {
+                return Err(Error::Other(format!(
+                    "DLPack dtype (code {}, {} bits, {} lanes) is not supported",
+                    t.code, t.bits, t.lanes
+                )));
+            }
+        })
+    }
+}
+
+/// An array imported through DLPack from any library (PyTorch, JAX, CuPy, NumPy). The producer's
+/// deleter runs when this drops: the executors keep imports until their stream finished with them
+/// (exec_buf's retire queue), since the producer may reuse the memory at once.
+pub struct Imported {
+    mt: *mut DLManagedTensor,
+    pub view: View,
+}
+
+// SAFETY: the managed tensor is only read here and released once (its deleter, on drop).
+unsafe impl Send for Imported {}
+
+impl Imported {
+    /// Take ownership of `mt` (a consumed "dltensor" capsule's pointer).
+    ///
+    /// # Safety
+    /// `mt` must be a valid DLManagedTensor whose ownership passes to the returned value.
+    pub unsafe fn from_raw(mt: *mut DLManagedTensor) -> Result<Imported> {
+        // (Owned from here: an error drops it, which calls the producer's deleter.)
+        let mut imp = Imported {
+            mt,
+            view: View {
+                ptr: 0,
+                memory: Memory::Host,
+                dtype: DType::U8,
+                shape: vec![],
+                strides: vec![],
+            },
+        };
+        // SAFETY: valid per the caller.
+        let t = unsafe { &(*mt).dl_tensor };
+        let memory = match t.device.device_type {
+            1 | 3 => Memory::Host, // (kDLCPU, kDLCUDAHost)
+            2 => Memory::Cuda(t.device.device_id),
+            d => {
+                return Err(Error::Other(format!(
+                    "DLPack device type {d}: CUDA or host memory"
+                )));
+            }
+        };
+        let n = t.ndim.max(0) as usize;
+        // SAFETY: DLPack guarantees `shape` (and `strides` when non-null) hold ndim values.
+        let shape: Vec<i64> = unsafe { std::slice::from_raw_parts(t.shape, n) }.to_vec();
+        let strides = if t.strides.is_null() {
+            View::contiguous_strides(&shape)
+        } else {
+            // SAFETY: as above.
+            unsafe { std::slice::from_raw_parts(t.strides, n) }.to_vec()
+        };
+        imp.view = View {
+            ptr: t.data as u64 + t.byte_offset,
+            memory,
+            dtype: DType::from_dl(t.dtype)?,
+            shape,
+            strides,
+        };
+        Ok(imp)
+    }
+}
+
+impl Drop for Imported {
+    fn drop(&mut self) {
+        // SAFETY: `mt` is owned by this value; its deleter (if any) is called exactly once.
+        unsafe {
+            if let Some(d) = (*self.mt).deleter {
+                d(self.mt);
+            }
+        }
     }
 }

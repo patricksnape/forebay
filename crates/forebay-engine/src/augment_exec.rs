@@ -9,15 +9,15 @@
 //! float32 buffer when blurring, then two blur passes and augment_post).
 use std::sync::Arc;
 
-use cudarc::driver::{CudaContext, sys};
+use cudarc::driver::{CudaContext, DevicePtr, sys};
 use forebay_cuda::triton::{self, Arg, Kernel};
 use forebay_plan::augment::{
     AugFlag, AugSpec, GeoOp, RaKind, RaSpec, augment_params, geometric_params, ra_geo_matrix,
     randaugment_draws,
 };
 
-use crate::device::DType;
-use crate::exec_buf::{DevBuf, Pack, StreamFence, Uploader, ck};
+use crate::device::{DType, DeviceTensor, Imported, Memory};
+use crate::exec_buf::{DevBuf, ExecStream, Pack, Uploader, ck};
 use crate::{Error, Result};
 
 const BLOCK: u32 = 1024;
@@ -49,8 +49,8 @@ pub struct AugmentSpec {
 }
 
 pub struct AugmentExec {
-    /// (First: dropped first, waiting for the last batch before the buffers go.)
-    fence: StreamFence,
+    /// (First: dropped first, draining the stream before the buffers go.)
+    es: ExecStream,
     ctx: Arc<CudaContext>,
     spec: AugmentSpec,
     main_part: Kernel,
@@ -79,13 +79,18 @@ unsafe impl Send for AugmentExec {}
 
 /// Packs host arrays at 8-byte aligned offsets (the layout forebay.geometric.to_device_many uses).
 impl AugmentExec {
+    /// The executor's CUDA stream (imports are ordered before it: DLPack's stream argument).
+    pub fn stream(&self) -> u64 {
+        self.es.raw() as u64
+    }
+
     pub fn new(ctx: Arc<CudaContext>, spec: AugmentSpec) -> Result<Self> {
         ctx.bind_to_thread()?;
         let out = dtype_suffix(spec.out)?;
         let load = |n: &str| triton::load(&ctx, n);
         let upload = Uploader::new(&ctx)?;
         Ok(AugmentExec {
-            fence: StreamFence::default(),
+            es: ExecStream::new(&ctx)?,
             main_part: load("augment_main_part")?,
             main_out: load(&format!("augment_main_{out}"))?,
             main_f32: load("augment_main_f32")?,
@@ -131,35 +136,57 @@ impl AugmentExec {
             .unwrap_or((h, w))
     }
 
-    /// Augment `n_img` = positions x `frames` uint8 images [n_img, 3, h, w] (contiguous, at `x`)
-    /// into `out` [n_img, 3, ch, cw] (the stage's dtype), column `column`, on `stream`; with
-    /// `occlude`, Occlude's boxes are filled last (a clip's frames share its boxes).
-    ///
-    /// # Safety
-    /// `x` must hold n_img x 3 x h x w bytes and `out` n_img x 3 x ch x cw elements of the stage's
-    /// dtype, both device memory of this executor's context, valid until `stream` has run the work;
-    /// `stream` belongs to that context.
-    #[allow(clippy::too_many_arguments)]
-    pub unsafe fn run(
+    /// Augment `x` (uint8 [positions x `frames`, 3, h, w], any strides, on this executor's GPU),
+    /// column `column`; with `occlude`, Occlude's boxes are filled last (a clip's frames share its
+    /// boxes). Returns the output [images, 3, ch, cw] of the stage's dtype, ready on this
+    /// executor's stream (consumers wait at export); `x` is released once the work read it.
+    pub fn run(
         &mut self,
-        x: u64,
+        x: Imported,
         frames: u32,
-        h: u32,
-        w: u32,
         positions: &[u64],
         column: u32,
-        out: u64,
         occlude: bool,
-        stream: sys::CUstream,
-    ) -> Result<()> {
-        self.fence.enter(stream)?;
-        // SAFETY: the caller's guarantees, passed on.
-        let r = unsafe { self.run_batch(x, frames, h, w, positions, column, out, occlude, stream) };
-        self.fence.leave()?;
-        r
+    ) -> Result<DeviceTensor> {
+        self.ctx.bind_to_thread()?;
+        let n_img = positions.len() as i64 * frames.max(1) as i64;
+        let v = &x.view;
+        if v.memory != Memory::Cuda(self.ctx.ordinal() as i32)
+            || v.dtype != DType::U8
+            || v.shape.len() != 4
+            || v.shape[0] != n_img
+            || v.shape[1] != 3
+        {
+            return Err(Error::Other(format!(
+                "augment: uint8 [{n_img}, 3, H, W] on GPU {} expected, got {} {:?} on {:?}",
+                self.ctx.ordinal(),
+                v.dtype.name(),
+                v.shape,
+                v.memory
+            )));
+        }
+        let copy = self.es.contiguous(v)?;
+        let src = copy.as_ref().map_or(v.ptr, |(_, cv)| cv.ptr);
+        let (h, w) = (v.shape[2] as u32, v.shape[3] as u32);
+        let (ch, cw) = self.out_size(h, w);
+        let shape = vec![n_img, 3, ch as i64, cw as i64];
+        let out = self
+            .es
+            .alloc(shape.iter().product::<i64>() as usize * self.spec.out.size())?;
+        let st = self.es.stream.clone();
+        let op = out.device_ptr(&st).0;
+        let stream = self.es.raw();
+        // SAFETY: `x` was checked to hold the stated contiguous images on this GPU and stays alive
+        // (retired) until the stream ran the work; `out` is allocated above for the output shape.
+        let r =
+            unsafe { self.run_batch(src, frames, h, w, positions, column, op, occlude, stream) };
+        drop(copy); // (freed in stream order, after the kernels)
+        let ready = self.es.finish(vec![x])?;
+        r?;
+        Ok(self.es.tensor(out, shape, self.spec.out, ready))
     }
 
-    /// [`Self::run`]'s work, between the fence's enter and leave.
+    /// [`Self::run`]'s kernels for raw device pointers.
     #[allow(clippy::too_many_arguments)]
     unsafe fn run_batch(
         &mut self,

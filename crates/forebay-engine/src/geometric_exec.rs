@@ -10,37 +10,125 @@
 //! boxes enclose their mapped corners); Intrinsics follow the image (K' = T(-1/2) F T(1/2) K).
 use std::sync::Arc;
 
-use cudarc::driver::{CudaContext, sys};
+use cudarc::driver::{CudaContext, DevicePtr, sys};
 use forebay_cuda::triton::{self, Arg};
 use forebay_plan::augment::{GeoOp, M3, Role, WarpFlag, geometric_params, inv3, matmul};
 
 use crate::device::DType;
-use crate::exec_buf::{Pack, StreamFence, Uploader};
+use crate::device::{DeviceTensor, Imported, Memory, View};
+use crate::exec_buf::{ExecStream, Pack, Uploader};
 use crate::{Error, Result};
 
-/// A target's device memory: `shape` / `strides` (in elements) as the role reads it: dense roles
-/// [images, C, H, W] (any strides), Points / Boxes float32 contiguous [samples, ..., D],
-/// Intrinsics contiguous [samples, 3, 3].
+/// One target of a batch for the kernels: role, input and output as [images, C, H, W] views
+/// (dense roles) or as stored (points, boxes, intrinsics).
 #[derive(Clone, Debug)]
-pub struct View {
-    pub ptr: u64,
-    pub dtype: DType,
-    pub shape: Vec<i64>,
-    pub strides: Vec<i64>,
+struct Target {
+    role: Role,
+    src: View,
+    dst: View,
 }
 
-/// One target column: its role, input and output (the output has the input's dtype; dense
-/// outputs are [images, C, ch, cw]).
+/// How a dense target's dims read as [images, C, H, W] (forebay.kinds' layouts).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Layout {
+    /// [N, H, W] (one channel).
+    Nhw,
+    Nchw,
+    Nhwc,
+}
+
+/// A dense input read as [images, C, H, W]: clips ([B, T, ...]) merge B and T.
 #[derive(Clone, Debug)]
-pub struct Target {
-    pub role: Role,
-    pub src: View,
-    pub dst: View,
+struct Dense {
+    layout: Layout,
+    /// Frames per sample (1 without a T dim).
+    frames: i64,
+    video: bool,
+    /// (images, C, H, W) and their element strides.
+    dims: [i64; 4],
+    strides: [i64; 4],
+}
+
+fn dense(v: &View, role: Role, samples: i64) -> Result<Dense> {
+    let (sh, st) = (&v.shape, &v.strides);
+    let video = sh.len() == 5;
+    let (frames, n, n_stride, rest, rest_st) = if video {
+        check(st[0] == sh[1] * st[1] || sh[1] == 1, || {
+            format!("{role:?}: clip dims B, T of {sh:?} (strides {st:?}) do not merge")
+        })?;
+        (sh[1], sh[0] * sh[1], st[1], &sh[2..], &st[2..])
+    } else {
+        (1, sh[0], st[0], &sh[1..], &st[1..])
+    };
+    check(sh.first() == Some(&samples), || {
+        format!("{role:?}: {samples} samples expected, got shape {sh:?}")
+    })?;
+    let chan = |c: i64| matches!(c, 1 | 3 | 4);
+    let (layout, dims, strides) = match rest.len() {
+        2 => (
+            Layout::Nhw,
+            [n, 1, rest[0], rest[1]],
+            [n_stride, 0, rest_st[0], rest_st[1]],
+        ),
+        3 => {
+            let (a, b, c) = (rest[0], rest[1], rest[2]);
+            let nhwc = if role == Role::VectorField {
+                matches!(c, 2 | 3)
+            } else {
+                !(chan(a) && !chan(c)) && chan(c)
+            };
+            if nhwc {
+                (
+                    Layout::Nhwc,
+                    [n, c, a, b],
+                    [n_stride, rest_st[2], rest_st[0], rest_st[1]],
+                )
+            } else {
+                (
+                    Layout::Nchw,
+                    [n, a, b, c],
+                    [n_stride, rest_st[0], rest_st[1], rest_st[2]],
+                )
+            }
+        }
+        _ => {
+            return Err(Error::Other(format!(
+                "geometric: {role:?} targets are [B, (T,) C, H, W], [B, (T,) H, W, C] or [B, (T,) H, W]; got {sh:?}"
+            )));
+        }
+    };
+    Ok(Dense {
+        layout,
+        frames,
+        video,
+        dims,
+        strides,
+    })
+}
+
+impl Dense {
+    /// The output for (ch, cw): contiguous in the input's layout; (stored shape, [N, C, ch, cw]
+    /// strides).
+    fn output(&self, ch: i64, cw: i64) -> (Vec<i64>, [i64; 4]) {
+        let [n, c, _, _] = self.dims;
+        let (inner, st): (Vec<i64>, [i64; 4]) = match self.layout {
+            Layout::Nhw => (vec![ch, cw], [ch * cw, 0, cw, 1]),
+            Layout::Nchw => (vec![c, ch, cw], [c * ch * cw, ch * cw, cw, 1]),
+            Layout::Nhwc => (vec![ch, cw, c], [ch * cw * c, 1, cw * c, c]),
+        };
+        let mut shape = if self.video {
+            vec![n / self.frames, self.frames]
+        } else {
+            vec![n]
+        };
+        shape.extend(inner);
+        (shape, st)
+    }
 }
 
 pub struct GeometricExec {
-    /// (First: dropped first, waiting for the last batch before the buffers go.)
-    fence: StreamFence,
+    /// (First: dropped first, draining the stream before the buffers go.)
+    es: ExecStream,
     ctx: Arc<CudaContext>,
     ops: Vec<GeoOp>,
     seed: u64,
@@ -54,7 +142,7 @@ unsafe impl Send for GeometricExec {}
 
 fn warp_suffix(d: DType) -> Result<&'static str> {
     Ok(match d {
-        DType::U8 => "u8",
+        DType::U8 | DType::Bool => "u8",
         DType::U16 => "u16",
         DType::I16 => "i16",
         DType::I32 => "i32",
@@ -80,6 +168,11 @@ fn check(cond: bool, what: impl FnOnce() -> String) -> Result<()> {
 }
 
 impl GeometricExec {
+    /// The executor's CUDA stream (imports are ordered before it: DLPack's stream argument).
+    pub fn stream(&self) -> u64 {
+        self.es.raw() as u64
+    }
+
     pub fn new(ctx: Arc<CudaContext>, ops: Vec<GeoOp>, seed: u64) -> Result<Self> {
         ctx.bind_to_thread()?;
         let pairs = ops
@@ -90,7 +183,7 @@ impl GeometricExec {
             })
             .collect();
         Ok(GeometricExec {
-            fence: StreamFence::default(),
+            es: ExecStream::new(&ctx)?,
             upload: Uploader::new(&ctx)?,
             ctx,
             ops,
@@ -99,30 +192,131 @@ impl GeometricExec {
         })
     }
 
-    /// Transform `targets` of a batch of `positions` (inputs h x w; dense targets hold
-    /// positions x `frames` images, a clip's frames sharing its draw) on `stream`.
-    ///
-    /// # Safety
-    /// Every view must be device memory of this executor's context matching its shape, strides and
-    /// dtype (outputs sized as [`Target`] says), valid until `stream` has run the work; `stream`
-    /// belongs to that context.
-    pub unsafe fn run(
+    /// Transform `targets` (role, imported array, on this executor's GPU) of a batch of
+    /// `positions`, one draw per sample; `size`: the input (H, W) when no dense target gives it.
+    /// Returns one output per target, in order, ready on this executor's stream: dense targets in
+    /// their input's layout with H, W replaced (clips [B, T, ...] share their sample's draw),
+    /// points / boxes float32, intrinsics in their dtype. Inputs are released once the work read
+    /// them.
+    pub fn run(
         &mut self,
-        targets: &[Target],
+        targets: Vec<(Role, Imported)>,
         positions: &[u64],
-        frames: u32,
-        h: u32,
-        w: u32,
-        stream: sys::CUstream,
-    ) -> Result<()> {
-        self.fence.enter(stream)?;
-        // SAFETY: the caller's guarantees, passed on.
-        let r = unsafe { self.run_batch(targets, positions, frames, h, w, stream) };
-        self.fence.leave()?;
-        r
+        size: Option<(u32, u32)>,
+    ) -> Result<Vec<DeviceTensor>> {
+        self.ctx.bind_to_thread()?;
+        let n = positions.len() as i64;
+        let gpu = Memory::Cuda(self.ctx.ordinal() as i32);
+        let is_dense = |r: Role| {
+            matches!(
+                r,
+                Role::Image | Role::Mask | Role::Depth | Role::VectorField
+            )
+        };
+        let mut layouts = Vec::with_capacity(targets.len());
+        let mut hw: Option<(i64, i64)> = size.map(|(h, w)| (h as i64, w as i64));
+        for (role, imp) in &targets {
+            let v = &imp.view;
+            check(v.memory == gpu, || {
+                format!("{role:?}: on {:?}, the executor runs on {gpu:?}", v.memory)
+            })?;
+            if is_dense(*role) {
+                let d = dense(v, *role, n)?;
+                let (h, w) = (d.dims[2], d.dims[3]);
+                match hw {
+                    Some(s) if s != (h, w) => {
+                        return Err(Error::Other(format!(
+                            "geometric: {role:?} is {h} x {w}, other targets {} x {}",
+                            s.0, s.1
+                        )));
+                    }
+                    _ => hw = Some((h, w)),
+                }
+                layouts.push(Some(d));
+            } else {
+                layouts.push(None);
+            }
+        }
+        let (h, w) = hw.ok_or_else(|| {
+            Error::Other(
+                "geometric: no image / mask / depth / vector_field target and no size".into(),
+            )
+        })?;
+        let (ch, cw) = self.out_size(h as u32, w as u32)?;
+        let (ch, cw) = (ch as i64, cw as i64);
+        // Outputs, and the kernels' views of them, grouped by frames per sample.
+        let mut outs = Vec::with_capacity(targets.len());
+        let mut copies = Vec::new(); // (strided points / boxes / intrinsics made contiguous)
+        let mut groups: std::collections::BTreeMap<i64, Vec<Target>> = Default::default();
+        let st = self.es.stream.clone();
+        for ((role, imp), lay) in targets.iter().zip(&layouts) {
+            let v = &imp.view;
+            let (shape, dtype, src, dst_view, frames) = match lay {
+                Some(d) => {
+                    let (shape, ost) = d.output(ch, cw);
+                    let src = View {
+                        shape: d.dims.to_vec(),
+                        strides: d.strides.to_vec(),
+                        ..v.clone()
+                    };
+                    let dst = View {
+                        ptr: 0,
+                        memory: gpu,
+                        dtype: v.dtype,
+                        shape: vec![d.dims[0], d.dims[1], ch, cw],
+                        strides: ost.to_vec(),
+                    };
+                    (shape, v.dtype, src, dst, d.frames)
+                }
+                None => {
+                    let src = match self.es.contiguous(v)? {
+                        Some((buf, cv)) => {
+                            copies.push(buf);
+                            cv
+                        }
+                        None => v.clone(),
+                    };
+                    let dst = View {
+                        ptr: 0,
+                        ..src.clone()
+                    };
+                    (v.shape.clone(), v.dtype, src, dst, 1)
+                }
+            };
+            let buf = self
+                .es
+                .alloc(shape.iter().product::<i64>() as usize * dtype.size())?;
+            let ptr = buf.device_ptr(&st).0;
+            groups.entry(frames).or_default().push(Target {
+                role: *role,
+                src,
+                dst: View { ptr, ..dst_view },
+            });
+            outs.push((buf, shape, dtype));
+        }
+        let stream = self.es.raw();
+        let mut r = Ok(());
+        for (frames, ts) in &groups {
+            // SAFETY: every view was built from a checked import (alive until retired) or an output
+            // allocated above for its shape.
+            r = unsafe {
+                self.run_batch(ts, positions, *frames as u32, h as u32, w as u32, stream)
+            };
+            if r.is_err() {
+                break;
+            }
+        }
+        drop(copies); // (freed in stream order, after the kernels)
+        let imports = targets.into_iter().map(|(_, i)| i).collect();
+        let ready = self.es.finish(imports)?;
+        r?;
+        Ok(outs
+            .into_iter()
+            .map(|(buf, shape, dtype)| self.es.tensor(buf, shape, dtype, ready.clone()))
+            .collect())
     }
 
-    /// [`Self::run`]'s work, between the fence's enter and leave.
+    /// [`Self::run`]'s kernels for one frames-per-sample group of targets.
     #[allow(clippy::too_many_arguments)]
     unsafe fn run_batch(
         &mut self,

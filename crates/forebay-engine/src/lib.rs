@@ -24,7 +24,7 @@ pub(crate) mod video_pool;
 mod video_source;
 pub mod window_io;
 
-pub use device::{DType, DeviceTensor};
+pub use device::{DType, DeviceTensor, Imported, Memory, View};
 pub use forebay_core::Buf;
 pub use forebay_plan::Align;
 pub use image::{

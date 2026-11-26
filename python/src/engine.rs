@@ -24,6 +24,44 @@ pub struct GpuTensor {
     device: i32,
 }
 
+impl From<DeviceTensor> for GpuTensor {
+    fn from(t: DeviceTensor) -> Self {
+        GpuTensor {
+            shape: t.shape.clone(),
+            device: t.device,
+            inner: Mutex::new(Some(t)),
+        }
+    }
+}
+
+/// Import `obj` (any DLPack producer: PyTorch, JAX, CuPy, NumPy) for work on CUDA stream `stream`:
+/// the producer orders its pending writes before that stream (DLPack's stream argument; host
+/// arrays take none). The returned value owns the producer's tensor until it drops.
+pub(crate) fn import_array(
+    obj: &Bound<'_, PyAny>,
+    stream: u64,
+) -> PyResult<forebay_engine::Imported> {
+    let (dev, _id): (i32, i32) = obj.call_method0("__dlpack_device__")?.extract()?;
+    let kw = pyo3::types::PyDict::new(obj.py());
+    if dev == 2 {
+        kw.set_item("stream", stream as isize)?;
+    }
+    let cap = obj.call_method("__dlpack__", (), Some(&kw))?;
+    let name = c"dltensor";
+    // SAFETY: plain capsule API calls on a live object; renaming it marks it consumed (DLPack's
+    // consumer protocol), so its destructor no longer calls the deleter: Imported owns it.
+    unsafe {
+        let p = pyo3::ffi::PyCapsule_GetPointer(cap.as_ptr(), name.as_ptr());
+        if p.is_null() {
+            return Err(PyErr::fetch(obj.py()));
+        }
+        if pyo3::ffi::PyCapsule_SetName(cap.as_ptr(), c"used_dltensor".as_ptr()) != 0 {
+            return Err(PyErr::fetch(obj.py()));
+        }
+        forebay_engine::Imported::from_raw(p.cast()).map_err(err)
+    }
+}
+
 #[pymethods]
 impl GpuTensor {
     fn __dlpack_device__(&self) -> (i32, i32) {
@@ -558,15 +596,9 @@ impl ImageLane {
         let b = py
             .detach(|| self.lane.lock().unwrap().next_batch())
             .map_err(err)?;
-        let shape = b.images.shape.clone();
-        let device = b.images.device;
         Ok((
             b.step,
-            GpuTensor {
-                inner: Mutex::new(Some(b.images)),
-                shape,
-                device,
-            },
+            GpuTensor::from(b.images),
             b.labels,
             b.positions,
             (
@@ -575,14 +607,7 @@ impl ImageLane {
                 b.skipped,
                 b.end_position,
                 b.crops,
-                b.extra.map(|t| {
-                    let shape = t.shape.clone();
-                    GpuTensor {
-                        inner: Mutex::new(Some(t)),
-                        shape,
-                        device,
-                    }
-                }),
+                b.extra.map(GpuTensor::from),
             ),
         ))
     }
@@ -1354,23 +1379,10 @@ impl VideoLane {
         let b = py
             .detach(|| self.lane.lock().unwrap().next_batch())
             .map_err(err)?;
-        let shape = b.frames.shape.clone();
-        let device = b.frames.device;
-        let audio = b.audio.map(|a| {
-            let shape = a.shape.clone();
-            GpuTensor {
-                inner: Mutex::new(Some(a)),
-                shape,
-                device,
-            }
-        });
+        let audio = b.audio.map(GpuTensor::from);
         Ok((
             b.step,
-            GpuTensor {
-                inner: Mutex::new(Some(b.frames)),
-                shape,
-                device,
-            },
+            GpuTensor::from(b.frames),
             audio,
             b.labels,
             b.rows,
@@ -1883,14 +1895,7 @@ impl PatchLane {
         let b = py
             .detach(|| self.lane.lock().unwrap().next_batch())
             .map_err(err)?;
-        let wrap = |t: DeviceTensor| {
-            let (shape, device) = (t.shape.clone(), t.device);
-            GpuTensor {
-                inner: Mutex::new(Some(t)),
-                shape,
-                device,
-            }
-        };
+        let wrap = GpuTensor::from;
         Ok((
             b.step,
             wrap(b.image),
@@ -2200,17 +2205,7 @@ impl TensorLane {
         let ts = b
             .tensors
             .into_iter()
-            .map(|(n, t)| {
-                let (shape, device) = (t.shape.clone(), t.device);
-                (
-                    n,
-                    GpuTensor {
-                        inner: Mutex::new(Some(t)),
-                        shape,
-                        device,
-                    },
-                )
-            })
+            .map(|(n, t)| (n, GpuTensor::from(t)))
             .collect();
         Ok((b.step, ts, b.rows, b.positions, b.failures))
     }
@@ -2552,14 +2547,9 @@ impl AudioLane {
         let b = py
             .detach(|| self.lane.lock().unwrap().next_batch())
             .map_err(err)?;
-        let (shape, device) = (b.audio.shape.clone(), b.audio.device);
         Ok((
             b.step,
-            GpuTensor {
-                inner: Mutex::new(Some(b.audio)),
-                shape,
-                device,
-            },
+            GpuTensor::from(b.audio),
             b.lengths,
             b.rows,
             b.positions,
@@ -2750,8 +2740,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<AudioLane>()?;
     m.add_class::<PatchLane>()?;
     m.add_class::<AugmentExec>()?;
-    m.add_class::<DeviceView>()?;
-    m.add_class::<GeometricTarget>()?;
     m.add_class::<GeometricExec>()?;
     m.add_function(wrap_pyfunction!(set_debug, m)?)?;
     m.add_function(wrap_pyfunction!(inject_failures, m)?)?;
@@ -2809,106 +2797,38 @@ impl AugmentExec {
         self.inner.lock().unwrap().out_size(h, w)
     }
 
-    /// Augment x (uint8 [n x frames, 3, h, w] contiguous, at device pointer `x`) into `out` (the
-    /// output dtype, [n x frames, 3, ch, cw]) on CUDA stream `stream` (PyTorch's
-    /// torch.cuda.current_stream().cuda_stream); `occlude`: fill Occlude's boxes (when the stage
-    /// has one) last.
-    #[allow(clippy::too_many_arguments)]
+    /// Augment `x` (any DLPack array: uint8 [positions x frames, 3, H, W], contiguous, on this
+    /// executor's GPU) for column `column`; `occlude`: fill Occlude's boxes (when the stage has
+    /// one) last. Returns the output (a forebay tensor: wrap it with the array library's
+    /// from_dlpack, zero-copy; it waits for the work on the consumer's stream).
     fn run(
         &self,
         py: Python<'_>,
-        x: u64,
+        x: &Bound<'_, PyAny>,
         frames: u32,
-        h: u32,
-        w: u32,
         positions: Vec<i64>,
         column: u32,
-        out: u64,
         occlude: bool,
-        stream: u64,
-    ) -> PyResult<()> {
+    ) -> PyResult<GpuTensor> {
+        let x = import_array(x, self.inner.lock().unwrap().stream())?;
         let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
-        py.detach(|| {
-            let mut ex = self.inner.lock().unwrap();
-            // SAFETY: the Python side passes tensors of the documented sizes on this device and
-            // PyTorch's stream; they stay alive until the stream ran (the caller holds them).
-            unsafe {
-                ex.run(
-                    x,
-                    frames,
-                    h,
-                    w,
-                    &pos,
-                    column,
-                    out,
-                    occlude,
-                    stream as cudarc::driver::sys::CUstream,
-                )
-            }
-        })
-        .map_err(err)
+        let t = py
+            .detach(|| {
+                self.inner
+                    .lock()
+                    .unwrap()
+                    .run(x, frames, &pos, column, occlude)
+            })
+            .map_err(err)?;
+        Ok(t.into())
     }
 }
 
 // ---------------------------------------------------------------------------------------------
 // The geometric targets run from Rust (forebay_engine::geometric_exec).
 
-/// Device memory as the executors read it, from any array library: pointer, dtype name
-/// ("uint8", "float32", ...), shape and strides in elements.
-#[pyclass(frozen, get_all, from_py_object, module = "forebay._forebay")]
-#[derive(Clone)]
-pub struct DeviceView {
-    ptr: u64,
-    dtype: String,
-    shape: Vec<i64>,
-    strides: Vec<i64>,
-}
-
-#[pymethods]
-impl DeviceView {
-    #[new]
-    #[pyo3(signature = (*, ptr, dtype, shape, strides))]
-    fn new(ptr: u64, dtype: String, shape: Vec<i64>, strides: Vec<i64>) -> Self {
-        DeviceView {
-            ptr,
-            dtype,
-            shape,
-            strides,
-        }
-    }
-}
-
-impl DeviceView {
-    fn view(&self) -> PyResult<forebay_engine::geometric_exec::View> {
-        Ok(forebay_engine::geometric_exec::View {
-            ptr: self.ptr,
-            dtype: parse_dtype(&self.dtype)?,
-            shape: self.shape.clone(),
-            strides: self.strides.clone(),
-        })
-    }
-}
-
-/// A target column of the geometric executor: its role, input and output views.
-#[pyclass(frozen, get_all, from_py_object, module = "forebay._forebay")]
-#[derive(Clone)]
-pub struct GeometricTarget {
-    role: forebay_plan::augment::Role,
-    src: DeviceView,
-    dst: DeviceView,
-}
-
-#[pymethods]
-impl GeometricTarget {
-    #[new]
-    #[pyo3(signature = (*, role, src, dst))]
-    fn new(role: forebay_plan::augment::Role, src: DeviceView, dst: DeviceView) -> Self {
-        GeometricTarget { role, src, dst }
-    }
-}
-
 /// forebay.geometric.apply's work in one call per batch: the draws, one parameter upload and one
-/// Triton kernel per target on the caller's stream, the GIL released.
+/// Triton kernel per target on the executor's stream, the GIL released.
 #[pyclass(module = "forebay._forebay")]
 pub struct GeometricExec {
     inner: Mutex<forebay_engine::geometric_exec::GeometricExec>,
@@ -2936,50 +2856,26 @@ impl GeometricExec {
         })
     }
 
-    /// (ch, cw) of the outputs for an (h, w) input.
-    fn out_size(&self, h: u32, w: u32) -> PyResult<(u32, u32)> {
-        self.inner.lock().unwrap().out_size(h, w).map_err(err)
-    }
-
-    /// Transform `targets` of a batch of `positions` (inputs h x w; dense targets hold positions x
-    /// `frames` images) on CUDA stream `stream` (the array library's current stream).
-    #[allow(clippy::too_many_arguments)]
+    /// Transform `targets` ([(Role, array)]: any DLPack arrays on this executor's GPU) of a batch
+    /// of `positions`; `size`: the input (H, W) when no image-like target gives it. Returns one
+    /// forebay tensor per target, in order.
+    #[pyo3(signature = (targets, positions, size=None))]
     fn run(
         &self,
         py: Python<'_>,
-        targets: Vec<GeometricTarget>,
+        targets: Vec<(forebay_plan::augment::Role, Bound<'_, PyAny>)>,
         positions: Vec<i64>,
-        frames: u32,
-        h: u32,
-        w: u32,
-        stream: u64,
-    ) -> PyResult<()> {
+        size: Option<(u32, u32)>,
+    ) -> PyResult<Vec<GpuTensor>> {
+        let stream = self.inner.lock().unwrap().stream();
         let tg = targets
             .iter()
-            .map(|t| {
-                Ok(forebay_engine::geometric_exec::Target {
-                    role: t.role,
-                    src: t.src.view()?,
-                    dst: t.dst.view()?,
-                })
-            })
+            .map(|(r, a)| Ok((*r, import_array(a, stream)?)))
             .collect::<PyResult<Vec<_>>>()?;
         let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
-        py.detach(|| {
-            let mut ex = self.inner.lock().unwrap();
-            // SAFETY: the Python side passes views of live arrays on this device and the array
-            // library's stream; the caller holds them until the stream ran.
-            unsafe {
-                ex.run(
-                    &tg,
-                    &pos,
-                    frames,
-                    h,
-                    w,
-                    stream as cudarc::driver::sys::CUstream,
-                )
-            }
-        })
-        .map_err(err)
+        let outs = py
+            .detach(|| self.inner.lock().unwrap().run(tg, &pos, size))
+            .map_err(err)?;
+        Ok(outs.into_iter().map(GpuTensor::from).collect())
     }
 }

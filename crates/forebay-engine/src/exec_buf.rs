@@ -1,12 +1,16 @@
-//! Shared machinery of the Rust stage executors (augment_exec, geometric_exec): device buffers
-//! grown on demand, the per-batch parameter pack and its upload through a ring of pinned slots,
-//! all on the caller's stream.
+//! Shared machinery of the Rust stage executors (augment_exec, geometric_exec, mixup_exec): the
+//! executor's own stream (outputs, ready events, retiring imported inputs), device buffers grown
+//! on demand, and the per-batch parameter pack uploaded through a ring of pinned slots.
 use std::sync::Arc;
 
-use cudarc::driver::{CudaContext, sys};
+use std::collections::VecDeque;
+
+use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtr, sys};
 use forebay_core::Region;
 use forebay_cuda::pinned::PinnedRegion;
+use forebay_cuda::triton::{self, Arg};
 
+use crate::device::{DType, DeviceTensor, Imported, View};
 use crate::{Error, Result};
 
 /// Pinned slots in flight: a slot is rewritten only once its previous copy completed.
@@ -161,68 +165,119 @@ impl Drop for Uploader {
     }
 }
 
-/// Orders an executor's batches across the callers' streams: its buffers are reused batch to
-/// batch, so work on a new stream first waits for the last batch (an event this fence owns, so a
-/// caller's stream may be gone by then); dropping waits for it too.
-pub(crate) struct StreamFence {
-    stream: sys::CUstream,
-    done: Option<sys::CUevent>,
+/// An executor's own stream: its outputs are allocated on it and handed out with a ready event
+/// (consumers wait on it at export, as for lane batches); its imported inputs are released only
+/// after the work that read them completed (the producer may reuse the memory at once).
+pub(crate) struct ExecStream {
+    ctx: Arc<CudaContext>,
+    pub(crate) stream: Arc<CudaStream>,
+    retire: VecDeque<(Arc<CudaEvent>, Vec<Imported>)>,
 }
 
-impl Default for StreamFence {
-    fn default() -> Self {
-        StreamFence {
-            stream: std::ptr::null_mut(),
-            done: None,
-        }
-    }
-}
-
-// SAFETY: the raw handles are used only by the owning executor, under its owner's lock.
-unsafe impl Send for StreamFence {}
-
-impl StreamFence {
-    /// Before a batch on `stream`.
-    pub(crate) fn enter(&mut self, stream: sys::CUstream) -> Result<()> {
-        if stream != self.stream {
-            if let Some(ev) = self.done {
-                // SAFETY: an event this fence created and recorded.
-                ck(unsafe { sys::cuEventSynchronize(ev) })?;
-            }
-            self.stream = stream;
-        }
-        Ok(())
+impl ExecStream {
+    pub(crate) fn new(ctx: &Arc<CudaContext>) -> Result<Self> {
+        Ok(ExecStream {
+            ctx: ctx.clone(),
+            stream: ctx.new_stream()?,
+            retire: VecDeque::new(),
+        })
     }
 
-    /// After a batch's work was enqueued on the entered stream.
-    pub(crate) fn leave(&mut self) -> Result<()> {
-        // SAFETY: plain event calls on the caller's live stream.
+    pub(crate) fn raw(&self) -> sys::CUstream {
+        self.stream.cu_stream()
+    }
+
+    /// An output buffer of `bytes`, allocated in stream order.
+    pub(crate) fn alloc(&self, bytes: usize) -> Result<CudaSlice<u8>> {
+        // SAFETY: every byte of an output is written by the executor's kernels before its ready
+        // event.
+        Ok(unsafe { self.stream.alloc::<u8>(bytes.max(1)) }?)
+    }
+
+    /// `v` made contiguous on this stream (array_copy), when it is not: the copy's buffer (freed
+    /// in stream order when dropped, so drop it after the work that reads it is enqueued) and its
+    /// view.
+    pub(crate) fn contiguous(&self, v: &View) -> Result<Option<(CudaSlice<u8>, View)>> {
+        if v.is_contiguous() {
+            return Ok(None);
+        }
+        if v.shape.len() > 6 {
+            return Err(Error::Other(format!(
+                "executor: strided arrays of up to 6 dims, got {:?}",
+                v.shape
+            )));
+        }
+        let pad = 6 - v.shape.len();
+        let dims: Vec<i64> = std::iter::repeat_n(1, pad)
+            .chain(v.shape.iter().copied())
+            .collect();
+        let st: Vec<i64> = std::iter::repeat_n(0, pad)
+            .chain(v.strides.iter().copied())
+            .collect();
+        let n = v.numel();
+        let buf = self.alloc(n as usize * v.dtype.size())?;
+        let k = triton::load(&self.ctx, "array_copy")?;
+        let dst = buf.device_ptr(&self.stream).0;
+        let mut args = vec![Arg::Ptr(v.ptr), Arg::Ptr(dst), Arg::I64(n)];
+        args.extend(dims[1..].iter().map(|&d| Arg::I64(d)));
+        args.extend(st.iter().map(|&s| Arg::I64(s)));
+        args.push(Arg::I32(v.dtype.size() as i32));
+        // SAFETY: `v` describes live device memory (an import the caller keeps until retired);
+        // `buf` holds its numel x esize bytes.
         unsafe {
-            let ev = match self.done {
-                Some(ev) => ev,
-                None => {
-                    let mut ev = std::ptr::null_mut();
-                    ck(sys::cuEventCreate(
-                        &mut ev,
-                        sys::CUevent_flags::CU_EVENT_DISABLE_TIMING as u32,
-                    ))?;
-                    self.done = Some(ev);
-                    ev
-                }
-            };
-            ck(sys::cuEventRecord(ev, self.stream))
+            k.launch_raw(
+                self.raw(),
+                ((n as u64).div_ceil(k.meta.block.max(1) as u64) as u32, 1, 1),
+                &args,
+            )
         }
+        .map_err(Error::Other)?;
+        let view = View {
+            ptr: dst,
+            strides: View::contiguous_strides(&v.shape),
+            ..v.clone()
+        };
+        Ok(Some((buf, view)))
+    }
+
+    /// After a batch's work was enqueued: its ready event; `imports` are released once it
+    /// completed (checked here on later batches, and on drop).
+    pub(crate) fn finish(&mut self, imports: Vec<Imported>) -> Result<Arc<CudaEvent>> {
+        let ev = Arc::new(self.stream.record_event(None)?);
+        while let Some((e, _)) = self.retire.front() {
+            if !e.is_complete() {
+                break;
+            }
+            self.retire.pop_front();
+        }
+        self.retire.push_back((ev.clone(), imports));
+        Ok(ev)
+    }
+
+    /// A tensor of `buf` (contiguous `shape` of `dtype`), ready at `ready`.
+    pub(crate) fn tensor(
+        &self,
+        buf: CudaSlice<u8>,
+        shape: Vec<i64>,
+        dtype: DType,
+        ready: Arc<CudaEvent>,
+    ) -> DeviceTensor {
+        DeviceTensor::owned(
+            self.ctx.clone(),
+            buf,
+            self.stream.clone(),
+            shape,
+            None,
+            dtype,
+            ready,
+        )
     }
 }
 
-impl Drop for StreamFence {
+impl Drop for ExecStream {
     fn drop(&mut self) {
-        if let Some(ev) = self.done.take() {
-            // SAFETY: an event this fence created; waited for before the executor's buffers go.
-            unsafe {
-                sys::cuEventSynchronize(ev);
-                sys::cuEventDestroy_v2(ev);
-            }
-        }
+        // The imports go once their work is done; the executor's buffers drop after this field.
+        let _ = self.stream.synchronize();
+        self.retire.clear();
     }
 }

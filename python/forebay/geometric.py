@@ -337,17 +337,6 @@ def _grid(pr, dev, H: int, W: int, with_mask: bool = False):
     return grid, (qx >= 0) & (qx < cw) & (qy >= 0) & (qy < ch)
 
 
-def _out_shape(x, role, ch: int, cw: int) -> tuple:
-    """x's shape with its spatial dims replaced by (ch, cw), in x's own layout (as _nchw reads it)."""
-    s = list(x.shape)
-    if x.ndim == 3:
-        return (s[0], ch, cw)
-    t, _ = _nchw(x, role)
-    if t.data_ptr() == x.data_ptr() and t.shape == x.shape:  # NCHW
-        return (s[0], s[1], ch, cw)
-    return (s[0], ch, cw, s[3])  # NHWC
-
-
 def _nchw(x, role):
     """(tensor as [B, C, H, W], restore function)."""
     if x.ndim == 3:  # [B, H, W]
@@ -407,18 +396,6 @@ def _exec(ops, seed: int, device: int):
     return _EXECS[key]
 
 
-def _view(t):
-    """A torch tensor as the executors' framework-neutral DeviceView (bool as uint8)."""
-    import torch
-
-    from forebay._forebay import DeviceView
-
-    if t.dtype == torch.bool:
-        t = t.view(torch.uint8)
-    return DeviceView(ptr=t.data_ptr(), dtype=str(t.dtype).removeprefix("torch."), shape=list(t.shape),
-                      strides=list(t.stride()))
-
-
 def _role(name: str):
     """forebay.kinds' role name as the Rust Role ("vector_field" -> Role.VectorField)."""
     from forebay._forebay import Role
@@ -432,39 +409,19 @@ def apply(batch: dict, ops, targets: dict, seed: int, positions=None, size=None)
     image-like target gives it (points / boxes only). On CUDA it runs in Rust
     (forebay._forebay.GeometricExec: draws, one upload, one kernel per target); apply_reference is
     the torch implementation (CPU, and the tests' oracle)."""
+    from forebay.arrays import cuda_device, wrap_like
+
     pos = np.asarray(batch["position"] if positions is None else positions, np.int64)
-    H, W = _input_size(batch, targets, size)
+    _input_size(batch, targets, size)
     live = [c for c, r in targets.items() if c in batch and r != "none"]
-    dev = batch[live[0]].device if live else None
-    ex = _exec(ops, seed, dev.index or 0) if dev is not None and dev.type == "cuda" else None
+    dev = cuda_device(batch[live[0]]) if live else None
+    ex = _exec(ops, seed, dev) if dev is not None else None
     if ex is None:
         return apply_reference(batch, ops, targets, seed, pos, size)
-    import torch
-
-    from forebay._forebay import GeometricTarget
-
-    ch, cw = ex.out_size(H, W)
+    outs = ex.run([(_role(targets[c]), batch[c]) for c in live], pos.tolist(),
+                  None if size is None else (int(size[0]), int(size[1])))
     out = dict(batch)
-    by_frames: dict = {}
-    hold = []  # (the inputs made here, e.g. float32 copies, alive until the kernels are enqueued)
-    for c in live:
-        role, x = targets[c], batch[c]
-        if role in _DENSE:
-            T = x.shape[1] if x.ndim == 5 else 1
-            xi = x.reshape(x.shape[0] * T, *x.shape[2:]) if x.ndim == 5 else x
-            o_full = torch.empty(_out_shape(xi, role, ch, cw), device=x.device, dtype=x.dtype)
-            src, dst = _nchw(xi, role)[0], _nchw(o_full, role)[0]
-            out[c] = o_full.reshape(x.shape[0], T, *o_full.shape[1:]) if x.ndim == 5 else o_full
-        else:
-            T = 1
-            src = x.float().contiguous() if role != "intrinsics" else x.contiguous()
-            dst = torch.empty_like(src)
-            out[c] = dst
-        hold.append(src)
-        by_frames.setdefault(T, []).append(GeometricTarget(role=_role(role), src=_view(src), dst=_view(dst)))
-    stream = torch.cuda.current_stream(dev).cuda_stream
-    for T, ts in by_frames.items():
-        ex.run(ts, pos.tolist(), T, H, W, stream)
+    out.update({c: wrap_like(t, batch[c]) for c, t in zip(live, outs)})
     return out
 
 
