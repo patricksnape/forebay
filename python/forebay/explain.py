@@ -96,10 +96,25 @@ def _apply_ceiling(pipe, st, r):
     r.findings.sort(key=lambda f: -f.gain)
 
 
+def _steady(st) -> dict:
+    """The stats from the first batch on: start-up (planning a window plan's epoch, opening lanes)
+    otherwise dilutes every rate and busy fraction (the zoo metric profile read 2.3k/s, 19% busy
+    for a loader running at 12.5k/s after a 5 s plan)."""
+    if st["steps"] < 2 or "first" not in st:
+        return st
+    s = dict(st)
+    s["startup"] = st["first"] - st["t0"]
+    s["t0"], s["samples"], s["steps"] = st["first"], st["samples"] - st["first_samples"], st["steps"] - 1
+    if len(st["waits"]) == st["steps"]:  # (the first wait is still in the window)
+        s["waits"] = st["waits"][1:]
+    return s
+
+
 def explain(pipe, print_report: bool = True) -> dict:
     st = pipe._state.get("stats")
     if not st or not st["lanes"]:
         raise RuntimeError("iterate the pipeline for a while (a few hundred clips) before explain()")
+    st = _steady(st)
     if pipe._video is not None:
         r = _explain_video(pipe, st)
     elif pipe._image is not None:
@@ -114,6 +129,8 @@ def explain(pipe, print_report: bool = True) -> dict:
         raise NotImplementedError("explain() covers video, image, audio and tensor pipelines")
     _apply_ceiling(pipe, st, r)
     _tuning_note(pipe, st, r)
+    if "startup" in st:
+        r.summary.append(f"first batch after {st['startup']:.1f} s (planning, lane start-up; excluded above)")
     if print_report:
         print(r.text())
     return r.as_dict()

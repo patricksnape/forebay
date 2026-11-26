@@ -1129,6 +1129,8 @@ class Pipeline:
             st["steps"] += 1
             st["samples"] += n_of(item)
             st["last"] = now
+            if st["steps"] == 1:  # time to the first batch (planning, lane start-up)
+                st["first"], st["first_samples"] = now, st["samples"]
             if self._max_failures is not None or self._max_failure_rate is not None:
                 self._check_failures(st, item)
             yield item
