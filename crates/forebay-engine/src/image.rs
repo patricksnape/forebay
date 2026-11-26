@@ -594,8 +594,9 @@ struct Batch {
     /// FBZC blobs staged for GPU decompression: frames per slot, extras per clip.
     gpu_frames: Mutex<Vec<Option<Staged>>>,
     gpu_extras: Mutex<Vec<Option<Staged>>>,
-    /// The batch's share of the read byte budget (clips), returned when its last decode finishes.
-    budget: Mutex<Option<tokio::sync::OwnedSemaphorePermit>>,
+    /// The batch's share of the read byte budget (clips: one permit; images: one per item),
+    /// returned when its last decode finishes.
+    budget: Mutex<Vec<tokio::sync::OwnedSemaphorePermit>>,
     /// GPU decoded pool: each slot's role (empty without a pool).
     pool_roles: Vec<Option<crate::decoded_pool::Role>>,
     /// Decoded images to copy into the pool after the upload: (staging offset, pool offset, bytes).
@@ -1418,7 +1419,7 @@ fn decode_worker(
             .fetch_add(t0.elapsed().as_nanos() as u64, Relaxed);
         if b.left.fetch_sub(1, Relaxed) == 1 {
             // Every read buffer of the batch has been decoded and dropped: return its bytes.
-            b.budget.lock().unwrap().take();
+            b.budget.lock().unwrap().clear();
             if done.send(job.batch.clone()).is_err() {
                 return;
             }
@@ -2553,7 +2554,7 @@ impl ImageLane {
                         positions: (pos0..pos0 + k as u64).collect(),
                         rows: b.uses.iter().map(|x| x.unit).collect(),
                         failed: Mutex::new(vec![false; k]),
-                        budget: Mutex::new(None),
+                        budget: Mutex::new(Vec::new()),
                         pool_roles: roles,
                         pool_copies: Mutex::new(Vec::new()),
                         jpeg_slots: Mutex::new(Vec::new()),
@@ -2795,7 +2796,7 @@ impl ImageLane {
                         positions: pos.clone(),
                         rows: rows.clone(),
                         failed: Mutex::new(vec![false; k]),
-                        budget: Mutex::new(permit),
+                        budget: Mutex::new(permit.into_iter().collect()),
                         pool_roles: roles,
                         pool_copies: Mutex::new(Vec::new()),
                         jpeg_slots: Mutex::new(Vec::new()),
@@ -2850,42 +2851,65 @@ impl ImageLane {
                 // are dropped and batches are filled from the following positions (skip + shift,
                 // deterministic for the same failures).
                 let span = (group * batch) as u64;
-                let reads = futures::stream::iter(0u64..)
-                    .map(|k| {
-                        let (sched, plan, idx, objects) = (
-                            sched2.clone(),
-                            plan2.clone(),
-                            idx2.clone(),
-                            objects2.clone(),
-                        );
+                // Stage 1 (sequential): plan each group and reserve its read bytes in order, one
+                // permit per item (returned when that item's batch has decoded). Concurrent
+                // read_many calls otherwise interleave their arena allocations: groups further
+                // ahead filled the arena, their finished reads waited in order behind the head
+                // group, and the head group waited for arena space only they held (the CLIP bench
+                // hung in fb.tune with no read in flight). Stage 2 (concurrent, in order): reads.
+                let budget = Arc::new(tokio::sync::Semaphore::new(budget_units as usize));
+                let planned = futures::stream::iter(0u64..).then(move |k| {
+                    let (plan, idx, objects, budget) =
+                        (plan2.clone(), idx2.clone(), objects2.clone(), budget.clone());
+                    async move {
+                        let q0 = start_pos + k * span;
+                        let items: Vec<_> = (q0..q0 + span)
+                            .map(|q| plan.item(rank.position(batch as u64, q)))
+                            .collect();
+                        let reqs: Vec<_> = items
+                            .iter()
+                            .map(|it| item_read(&idx, &objects, it.unit))
+                            .collect();
+                        let units: Vec<u32> = reqs
+                            .iter()
+                            .map(|r| (r.len() as u64).div_ceil(BUDGET_UNIT).max(1) as u32)
+                            .collect();
+                        // At most half the budget per group: items left over from the group
+                        // before (fewer than a batch, waiting for this one's) hold at most that,
+                        // so this group can always be admitted. A larger group's last items
+                        // carry no permit.
+                        let total = units.iter().sum::<u32>().clamp(1, (budget_units / 2).max(1));
+                        let mut all = budget.acquire_many_owned(total).await.ok();
+                        let permits: Vec<_> = units
+                            .iter()
+                            .map(|&u| all.as_mut().and_then(|p| p.split(u as usize)))
+                            .collect();
+                        (q0, items, reqs, permits)
+                    }
+                });
+                let reads = planned
+                    .map(|(q0, items, reqs, permits)| {
+                        let sched = sched2.clone();
                         async move {
-                            let q0 = start_pos + k * span;
-                            let items: Vec<_> = (q0..q0 + span)
-                                .map(|q| plan.item(rank.position(batch as u64, q)))
-                                .collect();
-                            let reqs = items
-                                .iter()
-                                .map(|it| item_read(&idx, &objects, it.unit))
-                                .collect();
                             let bufs = sched.read_many(reqs).await;
-                            (q0, items, bufs)
+                            (q0, items, bufs, permits)
                         }
                     })
                     .buffered(lookahead.div_ceil(group).max(1) + usize::from(group > 1));
                 futures::pin_mut!(reads);
-                let mut good: std::collections::VecDeque<(u64, forebay_plan::Item, Buf)> =
-                    Default::default();
+                type Good = (u64, forebay_plan::Item, Buf, Option<tokio::sync::OwnedSemaphorePermit>);
+                let mut good: std::collections::VecDeque<Good> = Default::default();
                 let (mut s, mut skipped) = (start, 0usize);
                 // Consecutive failed reads: skip + shift would otherwise read an unreadable dataset
                 // forever. A run this long with no success means reading cannot succeed.
                 let (mut run, give_up) = (0usize, (64 * batch).max(1024));
-                while let Some((q0, items, bufs)) = reads.next().await {
-                    for (i, (it, buf)) in items.into_iter().zip(bufs).enumerate() {
+                while let Some((q0, items, bufs, permits)) = reads.next().await {
+                    for (i, ((it, buf), permit)) in items.into_iter().zip(bufs).zip(permits).enumerate() {
                         let q = q0 + i as u64;
                         match buf {
                             Ok(b) if !injected_fail(it.unit) => {
                                 run = 0;
-                                good.push_back((q, it, b))
+                                good.push_back((q, it, b, permit))
                             }
                             Ok(_) => skipped += 1,
                             Err(e) => {
@@ -2906,9 +2930,13 @@ impl ImageLane {
                     let Ok(staging) = tokio::task::block_in_place(|| free_rx.recv()) else {
                         return;
                     };
+                    let mut permits = Vec::with_capacity(batch);
                     let (items, bufs): (Vec<_>, Vec<_>) = taken
                         .into_iter()
-                        .map(|(_, it, b)| (it, Ok::<Buf, ()>(b)))
+                        .map(|(_, it, b, p)| {
+                            permits.extend(p);
+                            (it, Ok::<Buf, ()>(b))
+                        })
                         .unzip();
                     // Items read past this batch's end are counted with the next batch.
                     let skipped_here = std::mem::take(&mut skipped);
@@ -2934,7 +2962,7 @@ impl ImageLane {
                         positions: items.iter().map(|it| it.position).collect(),
                         rows: items.iter().map(|it| it.unit).collect(),
                         failed: Mutex::new(vec![false; batch]),
-                        budget: Mutex::new(None),
+                        budget: Mutex::new(permits),
                         pool_roles: Vec::new(),
                         pool_copies: Mutex::new(Vec::new()),
                         jpeg_slots: Mutex::new(Vec::new()),
