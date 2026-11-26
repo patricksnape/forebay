@@ -42,6 +42,7 @@ def forebay(pipe):
         it = iter(pipe.to_torch("cuda:0"))
         try:
             for _, b in it:
+                _bench._check(b)
                 yield b["image"], b["target"]
         finally:
             it.close()
@@ -58,3 +59,5 @@ baked = _bench.baked(asis, bake_dir)
 _bench.compare("image_cls_timm", {f"timm DataLoader (workers {w})": lambda: canonical(w),
                                   "forebay as-is (JPEG folder)": forebay(asis),
                                   "forebay baked + tuned": forebay(baked)})
+_bench.profile("image_cls_timm", "forebay as-is", asis)
+_bench.profile("image_cls_timm", "forebay baked", baked)

@@ -693,6 +693,16 @@ fn reserve(b: &Batch, bytes: usize) -> Option<usize> {
     let off = b.used.fetch_add(bytes, Relaxed);
     if off + bytes + b.tail.load(Relaxed) > b.staging.len() {
         b.full.fetch_add(1, Relaxed);
+        crate::debug::log(
+            "image",
+            format_args!(
+                "step {}: staging full ({} of {} bytes used, item of {bytes}): the item fails; raise \
+             staging_mb (.image(staging_mb=...))",
+                b.step,
+                off,
+                b.staging.len()
+            ),
+        );
         return None;
     }
     b.data_end.fetch_max(off + bytes, Relaxed);
@@ -1150,9 +1160,13 @@ fn decode_png(
     let off = reserve(b, bytes)?;
     // SAFETY: [off, off + bytes) was reserved for this image alone and lies inside the staging region.
     let out = unsafe { std::slice::from_raw_parts_mut(b.staging.as_ptr().add(off), bytes) };
-    SCRATCH
-        .with(|s| forebay_image::lossless_decode_rgb(png, aug.format, out, &mut s.borrow_mut()))
-        .ok()?;
+    if aug.format == forebay_image::Format::Auto && forebay_image::avif::is_avif(png) {
+        crate::video_cpu::decode_avif_rgb(png, out).ok()?;
+    } else {
+        SCRATCH
+            .with(|s| forebay_image::lossless_decode_rgb(png, aug.format, out, &mut s.borrow_mut()))
+            .ok()?;
+    }
     Some(lossless_desc(w, h, off as u64, position, fixed, aug))
 }
 
@@ -1332,6 +1346,8 @@ fn decode_worker(
                     c"image.decode.fbzc"
                 } else if forebay_image::is_png(j) {
                     c"image.decode.png"
+                } else if forebay_image::avif::is_avif(j) {
+                    c"image.decode.avif"
                 } else {
                     c"image.decode.jpeg"
                 };
@@ -2259,12 +2275,18 @@ impl ImageLane {
                 .iter()
                 .fold(cfg.size, |a, &b| (a.0.max(b.0), a.1.max(b.1)));
             let side = 2 * big.0.max(big.1) as usize + 64;
-            // Random crops average about half the bound; a clip's frames share one box, so its
-            // crops are large together: size clips for the bound (0.05% of W7 frames overflowed).
+            // Random crops average about half the bound when small crops are allowed (scale from
+            // 0.08); with large crops only (OpenCLIP's scale (0.9, 1)) nearly every crop is at the
+            // bound: size by the smallest crop scale (that config overflowed 12% of items, silently
+            // failing them). A clip's frames share one box, so its crops are large together: size
+            // clips for the bound (0.05% of W7 frames overflowed).
             let per = if cfg.clips.is_some() {
                 side * side * 3
+            } else if cfg.crop == CropMode::RandomResized {
+                let f = (0.5 + cfg.scale.0).clamp(0.5, 1.0);
+                ((side * side * 3) as f64 * f) as usize
             } else {
-                side * side * 3 / 2
+                side * side * 3 / 2 // (fixed geometry: decoded near the output size)
             };
             (slots * per).max(16 << 20)
         };

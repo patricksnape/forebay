@@ -11,7 +11,28 @@ from timm.data import Mixup, create_transform
 from timm.data.random_erasing import RandomErasing
 
 
+def _pillow_safe_posterize():
+    """timm's PosterizeIncreasing reaches 0 bits at magnitude 10 (rand-m9-mstd0.5 clips N(9, 0.5)
+    there ~2% of the time); Pillow >= 10 raises for 0 bits, killing the DataLoader. Older Pillow
+    returned black: restore that (the canonical pipeline as it behaved when it was written)."""
+    from PIL import Image
+
+    orig = AA.posterize
+
+    def posterize(img, bits_to_keep, **kw):
+        if bits_to_keep < 1:
+            return Image.new(img.mode, img.size)
+        return orig(img, bits_to_keep, **kw)
+
+    if getattr(AA.posterize, "__name__", "") != "posterize_safe":
+        posterize.__name__ = "posterize_safe"
+        AA.posterize = posterize
+        for k in ("Posterize", "PosterizeIncreasing", "PosterizeOriginal"):
+            AA.NAME_TO_OP[k] = posterize
+
+
 def transform():
+    _pillow_safe_posterize()
     return create_transform(224, is_training=True, auto_augment="rand-m9-mstd0.5-inc1", re_prob=0.25,
                             re_mode="pixel", interpolation="bicubic")
 

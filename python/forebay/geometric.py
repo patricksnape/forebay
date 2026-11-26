@@ -23,6 +23,21 @@ from dataclasses import dataclass
 import numpy as np
 
 
+def to_device(a, dev, dtype=None):
+    """numpy / Python values -> a tensor on `dev` without blocking the host: a pinned staging copy
+    and a non-blocking copy (a plain torch.as_tensor(..., device=cuda) from pageable memory waits for
+    the stream's queued work, which serialised the augment stages against the GPU)."""
+    import torch
+
+    t = torch.as_tensor(np.ascontiguousarray(a))
+    if dtype is not None:
+        t = t.to(dtype)
+    dev = torch.device(dev)
+    if dev.type != "cuda":
+        return t.to(dev)
+    return t.pin_memory().to(dev, non_blocking=True)
+
+
 @dataclass(frozen=True)
 class RandomScaleCrop:
     size: tuple
@@ -207,7 +222,7 @@ def _grid(pr, dev, H: int, W: int, with_mask: bool = False):
     [B, ch, cw] bool: the output pixel comes from inside the pre-affine image."""
     import torch
 
-    T = lambda z: torch.as_tensor(np.asarray(z, np.float64), device=dev)  # noqa: E731
+    T = lambda z: to_device(np.asarray(z, np.float64), dev)  # noqa: E731
     ch, cw = pr["ch"], pr["cw"]
     oy, ox = torch.meshgrid(torch.arange(ch, device=dev, dtype=torch.float64) + 0.5,
                             torch.arange(cw, device=dev, dtype=torch.float64) + 0.5, indexing="ij")
@@ -283,14 +298,14 @@ def apply(batch: dict, ops, targets: dict, seed: int, positions=None, size=None)
                 # flow by the draw, not the rounded size), then the affine's rotation / shear / scale.
                 sf = np.zeros((len(pos), 2, 2))
                 sf[:, 0, 0], sf[:, 1, 1] = pr["sx"] * pr["fx"], pr["sy"] * pr["fy"]
-                L = torch.as_tensor(np.linalg.inv(pr["affine_inv"])[:, :2, :2] @ sf, device=dev, dtype=torch.float32)
+                L = to_device(np.linalg.inv(pr["affine_inv"])[:, :2, :2] @ sf, dev, torch.float32)
                 u0, u1 = y[:, 0].clone(), y[:, 1]
                 y[:, 0] = L[:, 0, 0, None, None] * u0 + L[:, 0, 1, None, None] * u1
                 y[:, 1] = L[:, 1, 0, None, None] * u0 + L[:, 1, 1, None, None] * u1
             if pr["affine"]:
                 fill = torch.zeros(y.shape[1], device=dev)
                 if role == "image" and y.shape[1] == 3:
-                    fill = torch.as_tensor(pr["fill"], device=dev, dtype=torch.float32)
+                    fill = to_device(np.asarray(pr["fill"], np.float32), dev)
                     if t.dtype != torch.uint8:
                         fill = fill / 255
                 y = torch.where(inside[:, None], y, fill[None, :, None, None])
@@ -300,7 +315,7 @@ def apply(batch: dict, ops, targets: dict, seed: int, positions=None, size=None)
                 y = y.to(t.dtype)
             out[c] = back(y)
         elif role in ("points", "boxes"):
-            f = torch.as_tensor(pr["fwd"], device=x.device, dtype=torch.float32)  # output <- source
+            f = to_device(pr["fwd"], x.device, torch.float32)  # output <- source
 
             def m(px, py):
                 ex = (None,) * (px.ndim - 1)
@@ -311,11 +326,12 @@ def apply(batch: dict, ops, targets: dict, seed: int, positions=None, size=None)
             if role == "points":
                 p[..., 0], p[..., 1] = m(p[..., 0], p[..., 1])
                 pairs = [q for o in ops if isinstance(o, HFlip) for q in o.pairs]
-                flipped = torch.as_tensor(pr["fx"] < 0, device=x.device)
-                if pairs and bool(flipped.any()):
-                    perm = torch.arange(p.shape[-2], device=x.device)
+                if pairs and bool((pr["fx"] < 0).any()):  # (host draws: no device sync)
+                    flipped = to_device(pr["fx"] < 0, x.device)
+                    pn = np.arange(p.shape[-2])
                     for i, j in pairs:
-                        perm[i], perm[j] = j, i
+                        pn[i], pn[j] = j, i
+                    perm = to_device(pn, x.device)
                     fl = flipped.view((-1,) + (1,) * (p.ndim - 1))
                     p = torch.where(fl, p[..., perm, :], p)
             else:  # the box's four corners, then their enclosing box
@@ -329,7 +345,7 @@ def apply(batch: dict, ops, targets: dict, seed: int, positions=None, size=None)
         elif role == "intrinsics":
             # Camera matrices [B, 3, 3] (OpenCV: pixel centres at integer coordinates) follow the
             # image: K' = T(-1/2) F T(1/2) K, F the forward map in forebay's continuous coordinates.
-            f = torch.as_tensor(pr["fwd"], device=x.device, dtype=torch.float64)
+            f = to_device(pr["fwd"], x.device, torch.float64)
             t = torch.eye(3, dtype=torch.float64, device=x.device)
             tp, tm = t.clone(), t.clone()
             tp[0, 2] = tp[1, 2] = 0.5

@@ -299,7 +299,9 @@ def _resample_float(x, g, T, dev):
     grid, inside = _grid(g, dev, x.shape[2], x.shape[3], with_mask=True)
     y = F.grid_sample(xf, grid.repeat_interleave(T, 0), mode="bilinear", align_corners=False)
     if g["affine"]:
-        fill = torch.as_tensor(g["fill"], device=dev, dtype=torch.float32) / 255
+        from forebay.geometric import to_device
+
+        fill = to_device(np.asarray(g["fill"], np.float32), dev) / 255
         y = torch.where(inside.repeat_interleave(T, 0)[:, None], y, fill[None, :, None, None])
     return y
 
@@ -650,7 +652,9 @@ def fused(x, ops, seed: int, positions, frames: int = 1, dtype=None, pr: dict | 
     dev = x.device
     ch, cw = pr["ch"], pr["cw"]
     n = len(positions)
-    D = lambda a, t: torch.as_tensor(np.ascontiguousarray(a), device=dev, dtype=t)  # noqa: E731
+    from forebay.geometric import to_device
+
+    D = lambda a, t: to_device(a, dev, t)  # noqa: E731 (pinned, non-blocking: no host stall)
     g = pr["geometric"]
     if g is not None:
         geo = np.concatenate([g["inv"][:, :2].reshape(n, 6), g["affine_inv"][:, :2].reshape(n, 6),

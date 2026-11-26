@@ -48,6 +48,7 @@ def forebay(pipe):
         it = iter(pipe.to_torch("cuda:0"))
         try:
             for _, b in it:
+                _bench._check(b)
                 yield b["image"], b["label"]
         finally:
             it.close()
@@ -64,3 +65,5 @@ baked = _bench.baked(asis, bake_dir)
 _bench.compare("metric_learning", {f"PML + ImageFolder (workers {w})": lambda: canonical(w),
                                    "forebay as-is (JPEG folder)": forebay(asis),
                                    "forebay baked + tuned": forebay(baked)})
+_bench.profile("metric_learning", "forebay as-is", asis)
+_bench.profile("metric_learning", "forebay baked", baked)

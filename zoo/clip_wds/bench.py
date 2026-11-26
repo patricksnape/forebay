@@ -43,6 +43,7 @@ def forebay(pipe):
         it = iter(pipe.to_torch("cuda:0"))
         try:
             for _, b in it:
+                _bench._check(b)
                 yield b["image"], b["txt_tokens"].cuda(non_blocking=True)
         finally:
             it.close()
@@ -55,3 +56,5 @@ baked = _bench.baked(asis, bake_dir)
 _bench.compare("clip_wds", {f"open_clip wds (workers {w})": lambda: canonical(w),
                             "forebay as-is (tars)": forebay(asis),
                             "forebay baked + tuned": forebay(baked)})
+_bench.profile("clip_wds", "forebay as-is", asis)
+_bench.profile("clip_wds", "forebay baked", baked)

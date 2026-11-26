@@ -5,6 +5,7 @@ training step would consume); rates are samples/s in steady state (after `warm` 
 alternating runs (drift hits all alike), data warm in the page cache."""
 from __future__ import annotations
 
+import gc
 import json
 import os
 import resource
@@ -27,6 +28,7 @@ def rate(make, batches: int = 100, warm: int = 10) -> float:
         if i == warm + batches:
             break
         n += _count(b)
+        _check(b)
     torch.cuda.synchronize()
     dt = time.perf_counter() - t0
     if hasattr(it, "close"):
@@ -37,6 +39,15 @@ def rate(make, batches: int = 100, warm: int = 10) -> float:
     gc.collect()  # free the loader's device buffers before the next one starts (8 GB GPUs)
     torch.cuda.empty_cache()
     return n / dt
+
+
+def _check(b):
+    """A loader that fails items must not post a rate (forebay substitutes failed items)."""
+    if isinstance(b, tuple) and len(b) == 2 and isinstance(b[0], int):
+        b = b[1]
+    f = b.get("failures", 0) if isinstance(b, dict) else 0
+    if f:
+        raise RuntimeError(f"bench: {f} failed items in a batch: the loader is broken, no rate")
 
 
 def _count(b) -> int:
@@ -91,3 +102,64 @@ def baked(pipe, out: str, tune: bool = True, **kw):
         print(f"  tuned: {rep.tuning}")
         p = p.tuned(rep.tuning)
     return p
+
+
+def profile(entry: str, name: str, pipe, batches: int = 60, warm: int = 8, out_dir: str | None = None):
+    """Run `pipe` for `batches` under forebay.trace and report where the time goes: the consumer's
+    wait on the loader, the top spans by total time (per thread kind), and explain()'s findings.
+    The trace (Chrome JSON, ui.perfetto.dev) is kept in out_dir."""
+    import collections
+
+    import torch
+
+    import forebay as fb
+
+    out_dir = out_dir or os.path.join(os.path.expanduser("~"), ".cache", "claude-scratch", "traces")
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, f"{entry}-{name.split()[0]}-{name.split()[1] if len(name.split()) > 1 else ''}.json")
+    p = pipe.to_torch(f"cuda:{pipe._device}") if hasattr(pipe, "to_torch") else pipe
+    it = iter(p)
+    for i, _ in enumerate(it):
+        if i == warm:
+            break
+    torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    with fb.trace(path):
+        n = 0
+        for i, (_, b) in enumerate(it):
+            n += _count(b)
+            if i + 1 == batches:
+                break
+        torch.cuda.synchronize()
+    dt = time.perf_counter() - t0
+    try:
+        findings = p.explain(print_report=False)
+    except Exception as e:  # (the trace summary is still useful)
+        findings = [f"explain failed: {type(e).__name__}: {e}"]
+    it.close()
+    ev = json.load(open(path))
+    ev = ev["traceEvents"] if isinstance(ev, dict) else ev
+    tot = collections.Counter()
+    cnt = collections.Counter()
+    for e in ev:
+        if e.get("ph") == "X":
+            tot[e["name"]] += e.get("dur", 0) / 1e6
+            cnt[e["name"]] += 1
+    wait = tot.get("python.wait", 0.0)
+    print(f"  profile {name}: {n / dt:.0f} samples/s traced; consumer waited {100 * wait / dt:.0f}% of {dt:.1f} s")
+    for k, v in tot.most_common(8):
+        print(f"    {k:28s} {v:8.2f} s total  {cnt[k]:7d} spans  {1e3 * v / max(cnt[k], 1):7.2f} ms each")
+    if isinstance(findings, dict):
+        for line in (findings.get("summary") or [])[:6] if isinstance(findings.get("summary"), list) else \
+                [findings.get("summary")] if findings.get("summary") else []:
+            print(f"    explain summary: {line}")
+        for f in findings.get("findings", [])[:5]:
+            print(f"    explain: [{f.get('kind', '')}] {f.get('title', '')} -- {f.get('why', '')} => {f.get('do', '')}"
+                  f" (gain {f.get('gain', 0):.2f})")
+    else:
+        for f in (findings or [])[:4]:
+            print(f"    explain: {f}")
+    print(f"    trace: {path}")
+    gc.collect()
+    torch.cuda.empty_cache()
+    return tot, findings

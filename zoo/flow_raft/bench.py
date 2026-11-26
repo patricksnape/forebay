@@ -32,6 +32,7 @@ def forebay(pipe):
         it = iter(pipe.to_torch("cuda:0"))
         try:
             for _, b in it:
+                _bench._check(b)
                 yield b["img1"], b["img2"], b["flow"]
         finally:
             it.close()
@@ -44,3 +45,5 @@ baked = _bench.baked(asis, bake_dir)
 _bench.compare("flow_raft", {f"RAFT FlowDataset (workers {w})": lambda: canonical(w),
                              "forebay as-is (PNG + .flo)": forebay(asis),
                              "forebay baked + tuned": forebay(baked)}, batches=200, warm=20)
+_bench.profile("flow_raft", "forebay as-is", asis)
+_bench.profile("flow_raft", "forebay baked", baked)

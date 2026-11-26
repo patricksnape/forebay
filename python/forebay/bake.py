@@ -809,8 +809,8 @@ def bake_for(pipe, out: str, codec: str | None = None, verify: int = 16, frames:
         os.makedirs(kw["tmpdir"], exist_ok=True)
     pre = []
     has_images = any(x is not None for x in (pipe._image, *pipe._more_images))
-    # JPEG is a candidate only when every image column already is JPEG (a lossless source - PNG
-    # flow / depth frames - must stay exact: FBZC).
+    # JPEG is a candidate only when every image column already is lossy (JPEG / AVIF / WebP); a
+    # lossless source (PNG flow / depth frames) must stay exact: FBZC.
     lossy_ok = False
     if has_images:
         from forebay.kinds import kinds
@@ -818,7 +818,7 @@ def bake_for(pipe, out: str, codec: str | None = None, verify: int = 16, frames:
         src = pipe.plan.source
         ks = kinds(getattr(src, "uri", src))
         cols = [x.column for x in (pipe._image, *pipe._more_images) if x is not None]
-        lossy_ok = all(c in ks and ks[c].codec == "jpeg" for c in cols)
+        lossy_ok = all(c in ks and ks[c].codec in ("jpeg", "avif", "webp") for c in cols)  # lossy sources
     if codec is None and store == "compact" and has_images and _nvcomp_path() is not None and not lossy_ok:
         codec = "fbzc"
         pre.append("image codec: FBZC (the source is lossless; JPEG would change pixels)")
@@ -854,9 +854,16 @@ def baked_pipeline(pipe, out: str, codec: str | None = None, endpoint: str | Non
     import forebay as fb
     from forebay.kinds import kinds
 
+    ks = kinds(out)
     if store is None:
-        ks = kinds(out)
         store = "output" if any(k.codec == "raw" and k.role == "image" for k in ks.values()) else "compact"
+    if codec is None:
+        # The bake's own image codec (bake_for measures it: JPEG or FBZC), not plan_bake's default:
+        # opening a JPEG bake as FBZC failed every item.
+        cols = [x.column for x in (pipe._image, *pipe._more_images) if x is not None]
+        got = {ks[c].codec for c in cols if c in ks and ks[c].codec in ("jpeg", "fbzc")}
+        if len(got) == 1:
+            codec = got.pop()
     _, lane, _ = plan_bake(pipe, codec, store)
     src = fb.Dataset(out, endpoint=endpoint) if endpoint else fb.Dataset(out)
     p2 = replace(pipe, plan=replace(pipe.plan, source=src))

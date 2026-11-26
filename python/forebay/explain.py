@@ -339,13 +339,14 @@ def _explain_video(pipe, st) -> Report:
 def _explain_image(pipe, st) -> Report:
     im = pipe._image
     c = {}
-    for lane in st["lanes"]:
+    image_lanes = [lane for lane in st["lanes"] if hasattr(lane, "counters")]  # (tensor lanes have none)
+    for lane in image_lanes:
         for k, v in lane.counters().items():
             c[k] = c.get(k, 0) + v
     wall = max(st["last"] - st["t0"], 1e-9)
     waited = sum(st["waits"])
     n = max(c.get("images", 0), 1)
-    threads = pipe._threads * len(st["lanes"])
+    threads = pipe._threads * max(len(image_lanes), 1)
     busy = c.get("decode_ns", 0) / 1e9 / (threads * wall)
     r = Report()
     if c.get("staging_full", 0):
