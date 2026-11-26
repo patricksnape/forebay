@@ -65,22 +65,6 @@ pub fn crop_resize(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> 
     cached(ctx, CROP_RESIZE_SRC, "crop_resize", &ptx)
 }
 
-const JPEG_YCC_SRC: &str = include_str!("kernels/jpeg_ycc.cu");
-
-/// Load the JPEG planes -> interleaved RGB kernel (libjpeg-turbo's fancy upsampling and colour
-/// conversion, bit-exact): `jpeg_ycc_to_rgbi(py, y_pitch, pcb, pcr, c_pitch, cw, ch, hs, vs, gray,
-/// out, w, h)`, grid (ceil(w / 32), ceil(h / 8)), block (32, 8).
-pub fn jpeg_ycc_to_rgbi(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> {
-    static PTX: OnceLock<Result<Ptx, String>> = OnceLock::new();
-    let ptx = match PTX
-        .get_or_init(|| cudarc::nvrtc::compile_ptx(JPEG_YCC_SRC).map_err(|e| format!("{e:?}")))
-    {
-        Ok(p) => p.clone(),
-        Err(e) => panic!("NVRTC failed to compile jpeg_ycc.cu (a bug in forebay): {e}"),
-    };
-    cached(ctx, JPEG_YCC_SRC, "jpeg_ycc_to_rgbi", &ptx)
-}
-
 /// One image for [`unfilter_rgb8`] (layout matches the kernel's struct).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -94,9 +78,7 @@ unsafe impl cudarc::driver::DeviceRepr for Rgb8Image {}
 // SAFETY: integers only: all-zero bits are valid.
 unsafe impl cudarc::driver::ValidAsZeroBits for Rgb8Image {}
 
-const PATCH_GATHER_SRC: &str = include_str!("kernels/patch_gather.cu");
-
-/// A patch slot for [`patch_gather`] (layout matches `SlotDesc` in kernels/patch_gather.cu).
+/// A patch slot for forebay.kernels.patch.patch_gather (read by forebay.kernels.patch.patch_gather as int64 / int32 views).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PatchSlotDesc {
@@ -109,7 +91,7 @@ pub struct PatchSlotDesc {
     pub valid: i32,
 }
 
-/// A decompressed chunk for [`patch_gather`] (layout matches `ChunkDesc`).
+/// A decompressed chunk for forebay.kernels.patch.patch_gather (int64 / int32 views).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PatchChunkDesc {
@@ -129,16 +111,3 @@ unsafe impl cudarc::driver::ValidAsZeroBits for PatchSlotDesc {}
 unsafe impl cudarc::driver::DeviceRepr for PatchChunkDesc {}
 // SAFETY: integers only: all-zero bits are a valid value.
 unsafe impl cudarc::driver::ValidAsZeroBits for PatchChunkDesc {}
-
-/// Load the patch gather kernel: `patch_gather(dec, slots, chunks, out_img, out_lab, pd, ph, pw,
-/// channels, esize, pad)`, grid (ceil(pw / 64), ph, pd * B), block 64.
-pub fn patch_gather(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> {
-    static PTX: OnceLock<Result<Ptx, String>> = OnceLock::new();
-    let ptx = match PTX
-        .get_or_init(|| cudarc::nvrtc::compile_ptx(PATCH_GATHER_SRC).map_err(|e| format!("{e:?}")))
-    {
-        Ok(p) => p.clone(),
-        Err(e) => panic!("NVRTC failed to compile patch_gather.cu (a bug in forebay): {e}"),
-    };
-    cached(ctx, PATCH_GATHER_SRC, "patch_gather", &ptx)
-}

@@ -14,9 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cudarc::driver::DevicePtr;
-use cudarc::driver::{
-    CudaContext, CudaEvent, CudaFunction, CudaSlice, CudaStream, LaunchConfig, PushKernelArg,
-};
+use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, PushKernelArg};
 use forebay_core::arena::Region;
 use forebay_core::{Arena, Buf};
 use forebay_cuda::kernels::CropDesc;
@@ -1039,7 +1037,7 @@ struct GpuJpeg {
     dec: Option<(
         Arc<CudaStream>,
         forebay_cuda::nvjpeg::JpegDecoder,
-        CudaFunction,
+        forebay_cuda::triton::Kernel,
     )>,
 }
 
@@ -1062,7 +1060,7 @@ fn decode_gpu_jpeg(
         g.ctx.bind_to_thread().ok()?;
         let st = g.ctx.new_stream().ok()?;
         let d = forebay_cuda::nvjpeg::JpegDecoder::new(g.lib.clone()).ok()?;
-        let k = forebay_cuda::kernels::jpeg_ycc_to_rgbi(&g.ctx).ok()?;
+        let k = forebay_cuda::triton::load(&g.ctx, "jpeg_ycc_to_rgbi").ok()?;
         g.dec = Some((st, d, k));
     }
     let (stream, dec, kernel) = g.dec.as_mut().unwrap();
@@ -1108,12 +1106,8 @@ fn decode_gpu_jpeg(
         w as i32,
         h as i32,
     );
-    let lc = LaunchConfig {
-        grid_dim: (w.div_ceil(32), h.div_ceil(8), 1),
-        block_dim: (32, 8, 1),
-        shared_mem_bytes: 0,
-    };
-    let mut lb = stream.launch_builder(kernel);
+    let lc = kernel.config(((w * h).div_ceil(kernel.meta.block.max(1)), 1, 1));
+    let mut lb = stream.launch_builder(&kernel.function);
     lb.arg(&py)
         .arg(&yp)
         .arg(&pcb)
@@ -1127,8 +1121,9 @@ fn decode_gpu_jpeg(
         .arg(&ptr)
         .arg(&wi)
         .arg(&hi);
-    // SAFETY: matches jpeg_ycc_to_rgbi; the planes hold w x h and 2 x cw x ch bytes at pitches w /
-    // cw; `buf` holds w x h x 3.
+    kernel.finish_args(&mut lb, 13).ok()?;
+    // SAFETY: matches forebay.kernels.jpeg.jpeg_ycc_to_rgbi; the planes hold w x h and 2 x cw x ch
+    // bytes at pitches w / cw; `buf` holds w x h x 3.
     unsafe { lb.launch(lc) }.ok()?;
     drop(planes); // freed in stream order, after the kernel
     let ev = stream.record_event(None).ok()?;

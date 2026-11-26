@@ -1103,7 +1103,7 @@ fn stage_slot(
 struct PatchGpu {
     nvcomp: Arc<forebay_cuda::nvcomp::Nvcomp>,
     zstd: Option<forebay_cuda::nvcomp::ZstdBatch>,
-    gather: cudarc::driver::CudaFunction,
+    gather: forebay_cuda::triton::Kernel,
     dstage: cudarc::driver::CudaSlice<u8>,
     dec: Option<cudarc::driver::CudaSlice<u8>>,
 }
@@ -1263,7 +1263,7 @@ impl PatchLane {
                 nvcomp: forebay_cuda::nvcomp::Nvcomp::load(cfg.nvcomp_lib.as_deref())
                     .map_err(Error::Other)?,
                 zstd: None,
-                gather: forebay_cuda::kernels::patch_gather(&ctx)?,
+                gather: forebay_cuda::triton::load(&ctx, "patch_gather")?,
                 // SAFETY: written by the H2D of each step before any kernel reads it.
                 dstage: unsafe { stream.alloc::<u8>(stage_bytes) }?,
                 dec: None,
@@ -1680,7 +1680,7 @@ impl PatchLane {
     /// nvCOMP call, gather the patches into the batch buffers. Returns the statuses' (staging offset,
     /// frames), checked when the staging retires.
     fn gpu_batch(&mut self, bt: &Staged, pi: u64, pl: u64) -> Result<(usize, usize)> {
-        use cudarc::driver::{LaunchConfig, PushKernelArg};
+        use cudarc::driver::PushKernelArg;
         use forebay_cuda::kernels::{PatchChunkDesc, PatchSlotDesc};
 
         let _s = crate::trace::span(c"patch.gpu").arg("step", bt.step);
@@ -1873,18 +1873,17 @@ impl PatchLane {
             padv |= (*b as u64) << (8 * k);
         }
         let (sp, cp) = (dbase + s_off as u64, dbase + c_off as u64);
-        let lc = LaunchConfig {
-            grid_dim: (
-                (pw as u32).div_ceil(64),
-                ph as u32,
-                (pd as u32) * sdesc.len() as u32,
-            ),
-            block_dim: (64, 1, 1),
-            shared_mem_bytes: 0,
-        };
-        let mut lb = self.stream.launch_builder(&g.gather);
+        let lc = g.gather.config((
+            (pw as u32).div_ceil(g.gather.meta.block.max(1)),
+            ph as u32,
+            (pd as u32) * sdesc.len() as u32,
+        ));
+        let mut lb = self.stream.launch_builder(&g.gather.function);
+        // (Each descriptor array twice: read as int64 / int32 views.)
         lb.arg(&decp)
             .arg(&sp)
+            .arg(&sp)
+            .arg(&cp)
             .arg(&cp)
             .arg(&pi)
             .arg(&pl)
@@ -1894,7 +1893,8 @@ impl PatchLane {
             .arg(&ch)
             .arg(&es)
             .arg(&padv);
-        // SAFETY: matches patch_gather; descriptors and decompressed chunks were laid out above and
+        g.gather.finish_args(&mut lb, 13).map_err(Error::Other)?;
+        // SAFETY: matches forebay.kernels.patch.patch_gather; descriptors and decompressed chunks were laid out above and
         // uploaded / decompressed on this stream; outputs are the batch buffers ([B, C, D, H, W]
         // of es bytes, [B, 1, D, H, W] u8) for sdesc.len() <= B slots.
         unsafe { lb.launch(lc) }?;
