@@ -170,9 +170,49 @@ fn mixup_draws<'py>(
     Ok(out)
 }
 
+/// The Mosaic draws (forebay.mosaic.params in Rust): on, partners [B, 3], yc, xc, M [B, 3, 3],
+/// scale, gains [B, 3], flip, as (bytes, dtype, shape).
+#[pyfunction]
+fn mosaic_draws<'py>(
+    py: Python<'py>,
+    spec: plan::MosaicSpec,
+    seed: u64,
+    positions: Vec<i64>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
+    let p = plan::mosaic_params(&spec, seed, &pos);
+    let n = pos.len();
+    let out = PyDict::new(py);
+    out.set_item("on", bools(py, &p.on))?;
+    out.set_item(
+        "partners",
+        i64s(
+            py,
+            p.partners.iter().flatten().map(|&v| v as i64),
+            vec![n, 3],
+        ),
+    )?;
+    out.set_item("yc", i64s(py, p.yc.iter().copied(), vec![n]))?;
+    out.set_item("xc", i64s(py, p.xc.iter().copied(), vec![n]))?;
+    out.set_item(
+        "M",
+        f64s(py, p.m.iter().flatten().flatten().copied(), vec![n, 3, 3]),
+    )?;
+    out.set_item("scale", f64s(py, p.scale.iter().copied(), vec![n]))?;
+    out.set_item(
+        "gains",
+        f64s(py, p.gains.iter().flatten().copied(), vec![n, 3]),
+    )?;
+    out.set_item("flip", bools(py, &p.flip))?;
+    Ok(out)
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(mosaic_draws, m)?)?;
+    m.add_class::<plan::DrawOp>()?;
     m.add_class::<plan::MixupMode>()?;
     m.add_class::<plan::MixupSpec>()?;
+    m.add_class::<plan::MosaicSpec>()?;
     m.add_function(wrap_pyfunction!(mixup_draws, m)?)?;
     m.add_class::<GeoOp>()?;
     m.add_class::<plan::WarpFlag>()?;

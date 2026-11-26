@@ -15,6 +15,35 @@ pub fn mix(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
+/// The keyed draws' op ids: every built-in op draws uniform(seed, position, op, k) with its own id
+/// and k < 256 (the key packs op << 8 | k). One table for Rust and the Python references
+/// (forebay._forebay.DrawOp). ColorJitter's own-column draws use ColorJitter + 1000 x column.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "python",
+    pyo3::pyclass(eq, eq_int, frozen, from_py_object, module = "forebay._forebay")
+)]
+pub enum DrawOp {
+    ScaleCrop = 1,
+    HFlip = 2,
+    VFlip = 3,
+    Crop = 4,
+    Affine = 5,
+    ColorJitter = 16,
+    Grayscale = 17,
+    Gamma = 18,
+    Blur = 19,
+    Erase = 20,
+    Occlude = 21,
+    RandAugment = 32,
+    /// Mixup's decision, switch, box and Beta's X gamma.
+    Mixup = 48,
+    /// Beta's Y gamma.
+    MixupBeta = 49,
+    Mosaic = 56,
+}
+
 /// U[0, 1) keyed by (seed, position, op, k): forebay.geometric.uniform.
 pub fn uniform(seed: u64, pos: u64, op: u32, k: u32) -> f64 {
     let key = (((op as u64) << 8) | k as u64).wrapping_mul(0x632B_E59B_D9B4_E019);
@@ -244,7 +273,7 @@ spec! {
     }
 }
 
-const OP_RA: u32 = 32;
+const OP_RA: u32 = DrawOp::RandAugment as u32;
 
 /// Per sample and layer: the op (None: not applied) and its argument (timm's level functions;
 /// forebay.randaugment.draws).
@@ -428,6 +457,12 @@ fn affine_inverse(angle: f64, tx: f64, ty: f64, scale: f64, shx: f64, shy: f64) 
     ]
 }
 
+const OP_SCALECROP: u32 = DrawOp::ScaleCrop as u32;
+const OP_HFLIP: u32 = DrawOp::HFlip as u32;
+const OP_VFLIP: u32 = DrawOp::VFlip as u32;
+const OP_CROP: u32 = DrawOp::Crop as u32;
+const OP_AFFINE: u32 = DrawOp::Affine as u32;
+
 /// The geometric draws of `ops` for samples at `positions` of an (h, w) input.
 pub fn geometric_params(
     ops: &[GeoOp],
@@ -462,31 +497,31 @@ pub fn geometric_params(
                 (g.ch, g.cw) = *size;
                 let min_s = ((g.ch as f64 + margin) / hf).max((g.cw as f64 + margin) / wf);
                 for i in 0..n {
-                    let s = 2f64.powf(scale.0 + (scale.1 - scale.0) * u(i, 1, 0));
-                    let st = u(i, 1, 1) < *stretch_p;
+                    let s = 2f64.powf(scale.0 + (scale.1 - scale.0) * u(i, OP_SCALECROP, 0));
+                    let st = u(i, OP_SCALECROP, 1) < *stretch_p;
                     let ax = if st {
-                        s * 2f64.powf(-stretch + 2.0 * stretch * u(i, 1, 2))
+                        s * 2f64.powf(-stretch + 2.0 * stretch * u(i, OP_SCALECROP, 2))
                     } else {
                         s
                     };
                     let ay = if st {
-                        s * 2f64.powf(-stretch + 2.0 * stretch * u(i, 1, 3))
+                        s * 2f64.powf(-stretch + 2.0 * stretch * u(i, OP_SCALECROP, 3))
                     } else {
                         s
                     };
-                    let on = u(i, 1, 4) < *p;
+                    let on = u(i, OP_SCALECROP, 4) < *p;
                     g.sx[i] = if on { ax.max(min_s) } else { 1.0 };
                     g.sy[i] = if on { ay.max(min_s) } else { 1.0 };
                 }
             }
             GeoOp::HFlip { p, .. } => {
                 for i in 0..n {
-                    g.fx[i] = if u(i, 2, 0) < *p { -1.0 } else { 1.0 };
+                    g.fx[i] = if u(i, OP_HFLIP, 0) < *p { -1.0 } else { 1.0 };
                 }
             }
             GeoOp::VFlip { p } => {
                 for i in 0..n {
-                    g.fy[i] = if u(i, 3, 0) < *p { -1.0 } else { 1.0 };
+                    g.fy[i] = if u(i, OP_VFLIP, 0) < *p { -1.0 } else { 1.0 };
                 }
             }
             a @ GeoOp::Affine { .. } => aff = Some(a.clone()),
@@ -506,8 +541,8 @@ pub fn geometric_params(
         }
         g.sh.push(sh);
         g.sw.push(sw);
-        let y0 = (u(i, 4, 0) * (sh - ch)).floor();
-        let x0 = (u(i, 4, 1) * (sw - cw)).floor();
+        let y0 = (u(i, OP_CROP, 0) * (sh - ch)).floor();
+        let x0 = (u(i, OP_CROP, 1) * (sw - cw)).floor();
         g.y0.push(y0 as i64);
         g.x0.push(x0 as i64);
         let (kx, ky) = (wf / sw, hf / sh);
@@ -539,25 +574,25 @@ pub fn geometric_params(
             [0.0, 0.0, 1.0],
         ];
         for i in 0..n {
-            let on = u(i, 5, 0) < p;
+            let on = u(i, OP_AFFINE, 0) < p;
             let pos = positions[i];
             let (angle, tx, ty, sc) = if nrm {
                 (
-                    degrees.0 * normal(seed, pos, 5, 10),
-                    translate.0 * cw * normal(seed, pos, 5, 12),
-                    translate.1 * ch * normal(seed, pos, 5, 14),
-                    1.0 + scale.0 * normal(seed, pos, 5, 16),
+                    degrees.0 * normal(seed, pos, OP_AFFINE, 10),
+                    translate.0 * cw * normal(seed, pos, OP_AFFINE, 12),
+                    translate.1 * ch * normal(seed, pos, OP_AFFINE, 14),
+                    1.0 + scale.0 * normal(seed, pos, OP_AFFINE, 16),
                 )
             } else {
                 (
-                    degrees.0 + (degrees.1 - degrees.0) * u(i, 5, 1),
-                    ((2.0 * u(i, 5, 2) - 1.0) * translate.0 * cw).round_ties_even(),
-                    ((2.0 * u(i, 5, 3) - 1.0) * translate.1 * ch).round_ties_even(),
-                    scale.0 + (scale.1 - scale.0) * u(i, 5, 4),
+                    degrees.0 + (degrees.1 - degrees.0) * u(i, OP_AFFINE, 1),
+                    ((2.0 * u(i, OP_AFFINE, 2) - 1.0) * translate.0 * cw).round_ties_even(),
+                    ((2.0 * u(i, OP_AFFINE, 3) - 1.0) * translate.1 * ch).round_ties_even(),
+                    scale.0 + (scale.1 - scale.0) * u(i, OP_AFFINE, 4),
                 )
             };
-            let shx = shear_x.0 + (shear_x.1 - shear_x.0) * u(i, 5, 5);
-            let shy = shear_y.0 + (shear_y.1 - shear_y.0) * u(i, 5, 6);
+            let shx = shear_x.0 + (shear_x.1 - shear_x.0) * u(i, OP_AFFINE, 5);
+            let shy = shear_y.0 + (shear_y.1 - shear_y.0) * u(i, OP_AFFINE, 6);
             let m = if on {
                 affine_inverse(angle, tx, ty, sc, shx, shy)
             } else {
@@ -679,12 +714,12 @@ impl AugSpec {
     }
 }
 
-const OP_CJ: u32 = 16;
-const OP_GRAY: u32 = 17;
-const OP_GAMMA: u32 = 18;
-const OP_BLUR: u32 = 19;
-const OP_ERASE: u32 = 20;
-const OP_OCCLUDE: u32 = 21;
+const OP_CJ: u32 = DrawOp::ColorJitter as u32;
+const OP_GRAY: u32 = DrawOp::Grayscale as u32;
+const OP_GAMMA: u32 = DrawOp::Gamma as u32;
+const OP_BLUR: u32 = DrawOp::Blur as u32;
+const OP_ERASE: u32 = DrawOp::Erase as u32;
+const OP_OCCLUDE: u32 = DrawOp::Occlude as u32;
 const COLUMN_SALT: u32 = 1000;
 const CJ_NONE: i32 = 4;
 
@@ -889,9 +924,7 @@ pub struct MixupParams {
     pub boxes: Vec<[i64; 4]>,
 }
 
-/// Mixup's keyed draws: the decision, switch, box and Beta's X gamma under OP_MIXUP, Y under
-/// OP_MIXUP + 1 (every k below 256: the key packs op << 8 | k).
-const OP_MIXUP: u32 = 48;
+const OP_MIXUP: u32 = DrawOp::Mixup as u32;
 /// Gamma's rejection attempts (each 3 keyed uniforms; failing all of them has probability < 1e-30).
 const GAMMA_TRIES: u32 = 64;
 
@@ -926,7 +959,7 @@ fn gamma(seed: u64, pos: u64, a: f64, op: u32) -> f64 {
 /// Beta(a, a) keyed at position `pos`.
 fn beta(seed: u64, pos: u64, a: f64) -> f64 {
     let x = gamma(seed, pos, a, OP_MIXUP);
-    let y = gamma(seed, pos, a, OP_MIXUP + 1);
+    let y = gamma(seed, pos, a, DrawOp::MixupBeta as u32);
     if x + y > 0.0 { x / (x + y) } else { 0.5 }
 }
 
@@ -1024,6 +1057,209 @@ pub fn mixup_params(
         }
     }
     Ok(p)
+}
+
+// ---------------------------------------------------------------------------------------------
+// YOLO Mosaic + RandomPerspective + RandomHSV + RandomFlip (forebay.mosaic).
+
+spec! {
+    /// ultralytics Mosaic (4 images on a 2s x 2s canvas), RandomPerspective (degrees / translate /
+    /// scale / shear), RandomHSV gains (None: off) and horizontal flip (forebay.mosaic.Mosaic).
+    MosaicSpec {
+        imgsz: u32,
+        p: f64,
+        degrees: f64,
+        translate: f64,
+        scale: f64,
+        shear: f64,
+        fill: i32,
+        hsv: Option<(f64, f64, f64)>,
+        fliplr: f64,
+    }
+}
+
+/// Per output image: mosaic on, its 3 partners, centre (yc, xc), the canvas -> output matrix M
+/// (cv2 convention), the drawn scale, RandomHSV's r x gains, flip.
+#[derive(Clone, Debug, Default)]
+pub struct MosaicParams {
+    pub on: Vec<bool>,
+    pub partners: Vec<[usize; 3]>,
+    pub yc: Vec<i64>,
+    pub xc: Vec<i64>,
+    pub m: Vec<M3>,
+    pub scale: Vec<f64>,
+    pub gains: Vec<[f64; 3]>,
+    pub flip: Vec<bool>,
+}
+
+const OP_MOSAIC: u32 = DrawOp::Mosaic as u32;
+
+/// The Mosaic draws of a batch at `positions` (forebay.mosaic.params).
+pub fn mosaic_params(sp: &MosaicSpec, seed: u64, positions: &[u64]) -> MosaicParams {
+    let b = positions.len();
+    let s = sp.imgsz as f64;
+    let mut p = MosaicParams::default();
+    for (i, &pos) in positions.iter().enumerate() {
+        let u = |k: u32| uniform(seed, pos, OP_MOSAIC, k);
+        let on = u(0) <= sp.p;
+        let mut partners = [0usize; 3];
+        for (j, q) in partners.iter_mut().enumerate() {
+            let k = ((u(1 + j as u32) * (b as f64 - 1.0)) as i64)
+                .min(b as i64 - 2)
+                .max(0) as usize;
+            *q = k + (k >= i) as usize; // (skip itself)
+        }
+        let size = if on { 2.0 * s } else { s };
+        let mut c = eye();
+        c[0][2] = -size / 2.0;
+        c[1][2] = -size / 2.0;
+        let a = -sp.degrees + 2.0 * sp.degrees * u(6);
+        let sc = (1.0 - sp.scale) + 2.0 * sp.scale * u(7);
+        let (ca, sa) = (a.to_radians().cos() * sc, a.to_radians().sin() * sc);
+        let mut r = eye();
+        r[0][0] = ca;
+        r[0][1] = sa;
+        r[1][0] = -sa;
+        r[1][1] = ca;
+        let mut sh = eye();
+        sh[0][1] = (-sp.shear + 2.0 * sp.shear * u(8)).to_radians().tan();
+        sh[1][0] = (-sp.shear + 2.0 * sp.shear * u(9)).to_radians().tan();
+        let mut t = eye();
+        t[0][2] = ((0.5 - sp.translate) + 2.0 * sp.translate * u(10)) * s;
+        t[1][2] = ((0.5 - sp.translate) + 2.0 * sp.translate * u(11)) * s;
+        // (numpy's T @ S @ R @ C: left to right)
+        p.m.push(matmul(&matmul(&matmul(&t, &sh), &r), &c));
+        p.on.push(on);
+        p.partners.push(partners);
+        p.yc.push((s / 2.0 + u(4) * s) as i64);
+        p.xc.push((s / 2.0 + u(5) * s) as i64);
+        p.scale.push(sc);
+        let g = sp.hsv.unwrap_or((0.0, 0.0, 0.0));
+        p.gains.push([
+            (2.0 * u(12) - 1.0) * g.0,
+            (2.0 * u(13) - 1.0) * g.1,
+            (2.0 * u(14) - 1.0) * g.2,
+        ]);
+        p.flip.push(u(15) < sp.fliplr);
+    }
+    p
+}
+
+fn eye() -> M3 {
+    [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+}
+
+/// ultralytics Mosaic._mosaic4 for patch sizes (h, w) x 4 on a 2s canvas centred at (xc, yc): per
+/// patch (x1a, y1a, x2a, y2a, x1b, y1b, x2b, y2b, padw, padh) (forebay.mosaic.layout).
+pub fn mosaic_layout(s: i64, xc: i64, yc: i64, sizes: [(i64, i64); 4]) -> [[i64; 10]; 4] {
+    let mut out = [[0i64; 10]; 4];
+    for (i, &(h, w)) in sizes.iter().enumerate() {
+        let (x1a, y1a, x2a, y2a, x1b, y1b, x2b, y2b);
+        match i {
+            0 => {
+                (x1a, y1a, x2a, y2a) = ((xc - w).max(0), (yc - h).max(0), xc, yc);
+                (x1b, y1b, x2b, y2b) = (w - (x2a - x1a), h - (y2a - y1a), w, h);
+            }
+            1 => {
+                (x1a, y1a, x2a, y2a) = (xc, (yc - h).max(0), (xc + w).min(s * 2), yc);
+                (x1b, y1b, x2b, y2b) = (0, h - (y2a - y1a), w.min(x2a - x1a), h);
+            }
+            2 => {
+                (x1a, y1a, x2a, y2a) = ((xc - w).max(0), yc, xc, (s * 2).min(yc + h));
+                (x1b, y1b, x2b, y2b) = (w - (x2a - x1a), 0, w, (y2a - y1a).min(h));
+            }
+            _ => {
+                (x1a, y1a, x2a, y2a) = (xc, yc, (xc + w).min(s * 2), (s * 2).min(yc + h));
+                (x1b, y1b, x2b, y2b) = (0, 0, w.min(x2a - x1a), (y2a - y1a).min(h));
+            }
+        }
+        out[i] = [x1a, y1a, x2a, y2a, x1b, y1b, x2b, y2b, x1a - x1b, y1a - y1b];
+    }
+    out
+}
+
+/// One output's boxes (xyxy) and classes (forebay.mosaic.apply's box path): the patches' boxes
+/// offset onto the canvas (mosaic: clipped to it, zero-area dropped), the corners through M,
+/// clipped to the output, kept by ultralytics' box_candidates against the scaled box. `boxes[j]` /
+/// `cls[j]`: image j's (n x 4 values, n).
+pub fn mosaic_boxes(
+    sp: &MosaicSpec,
+    p: &MosaicParams,
+    i: usize,
+    sizes: &[(i64, i64)],
+    boxes: &[Vec<f64>],
+    cls: &[Vec<i64>],
+) -> (Vec<[f64; 4]>, Vec<i64>) {
+    let s = sp.imgsz as i64;
+    let (mut bx, mut cl): (Vec<[f64; 4]>, Vec<i64>) = (vec![], vec![]);
+    let push = |j: usize, pw: f64, ph: f64, bx: &mut Vec<[f64; 4]>, cl: &mut Vec<i64>| {
+        for (q, b) in boxes[j].as_chunks::<4>().0.iter().enumerate() {
+            bx.push([b[0] + pw, b[1] + ph, b[2] + pw, b[3] + ph]);
+            cl.push(cls[j][q]);
+        }
+    };
+    if !p.on[i] {
+        push(i, 0.0, 0.0, &mut bx, &mut cl);
+    } else {
+        let idx = [i, p.partners[i][0], p.partners[i][1], p.partners[i][2]];
+        let lay = mosaic_layout(s, p.xc[i], p.yc[i], idx.map(|j| sizes[j]));
+        for (j, l) in idx.iter().zip(lay) {
+            push(*j, l[8] as f64, l[9] as f64, &mut bx, &mut cl);
+        }
+        // ultralytics _cat_labels: clip to the mosaic, drop zero-area boxes.
+        let lim = (2 * s) as f64;
+        let (mut kb, mut kc) = (vec![], vec![]);
+        for (b, c) in bx.iter().zip(&cl) {
+            let b = b.map(|v| v.clamp(0.0, lim));
+            if b[2] - b[0] > 0.0 && b[3] - b[1] > 0.0 {
+                kb.push(b);
+                kc.push(*c);
+            }
+        }
+        (bx, cl) = (kb, kc);
+    }
+    let m = &p.m[i];
+    let (mut ob, mut oc) = (vec![], vec![]);
+    for (b, c) in bx.iter().zip(&cl) {
+        let corners = [(b[0], b[1]), (b[2], b[3]), (b[0], b[3]), (b[2], b[1])];
+        let mapped = corners.map(|(x, y)| {
+            (
+                x * m[0][0] + y * m[0][1] + m[0][2],
+                x * m[1][0] + y * m[1][1] + m[1][2],
+            )
+        });
+        let xs = mapped.map(|q| q.0);
+        let ys = mapped.map(|q| q.1);
+        let f = |v: [f64; 4], min: bool| {
+            v.into_iter()
+                .reduce(|a, b| if min { a.min(b) } else { a.max(b) })
+                .unwrap()
+        };
+        let sf = s as f64;
+        let nb = [
+            f(xs, true).clamp(0.0, sf),
+            f(ys, true).clamp(0.0, sf),
+            f(xs, false).clamp(0.0, sf),
+            f(ys, false).clamp(0.0, sf),
+        ];
+        // box_candidates(b x scale, nb): w, h > 2 px, area > 10%, aspect < 100.
+        let sc = p.scale[i];
+        let (w1, h1) = ((b[2] - b[0]) * sc, (b[3] - b[1]) * sc);
+        let (w2, h2) = (nb[2] - nb[0], nb[3] - nb[1]);
+        let eps = 1e-16;
+        let ar = (w2 / (h2 + eps)).max(h2 / (w2 + eps));
+        if w2 > 2.0 && h2 > 2.0 && w2 * h2 / (w1 * h1 + eps) > 0.1 && ar < 100.0 {
+            ob.push(nb);
+            oc.push(*c);
+        }
+    }
+    if p.flip[i] {
+        let sf = s as f64;
+        for b in &mut ob {
+            *b = [sf - b[2], b[1], sf - b[0], b[3]];
+        }
+    }
+    (ob, oc)
 }
 
 #[cfg(test)]

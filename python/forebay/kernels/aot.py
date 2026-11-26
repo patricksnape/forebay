@@ -62,6 +62,10 @@ KERNELS = {
                               {"labels": t, "lam": "*fp32", "out": "*fp32", "B": "i32", "C": "i32", "OFF": "fp32",
                                "ON": "fp32", "BLOCK": "constexpr"}, {"BLOCK": 256}, 4)
        for d, t in (("i64", "*i64"), ("i32", "*i32"))},
+    "mosaic_compose": ("forebay.kernels.mosaic", "mosaic_compose",
+                       {"img": "*u8", "out": "*u8", "prm": "*fp64", "rect": "*i32", "lut": "*u8", "tabs": "*i32",
+                        "flip": "*i32", "S": "i32", "CW": "i32", "fill": "fp32", "HSV": "i32", "BLOCK": "constexpr"},
+                       {"BLOCK": 256}, 4),
     "image_crop_resize": ("forebay.kernels.image", "image_crop_resize",
                     {"staging": "*u8", "d64": "*i64", "d32": "*i32", "df": "*fp32", "out": "*u8", "dw": "i32",
                      "dh": "i32", "BLOCK": "constexpr"}, {"BLOCK": 256}, 4),

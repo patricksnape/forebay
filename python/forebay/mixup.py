@@ -39,7 +39,9 @@ class Mixup:
     out: str = "target"
 
 
-_OP = 48  # (forebay_plan::augment's OP_MIXUP; Beta's Y gamma under _OP + 1)
+from forebay._forebay import DrawOp as _D  # noqa: E402
+
+_OP, _OP_BETA = int(_D.Mixup), int(_D.MixupBeta)  # (the draw op ids are defined in Rust)
 _GAMMA_TRIES = 64
 
 
@@ -71,7 +73,7 @@ def _gamma(seed: int, pos: int, a: float, op: int) -> float:
 
 
 def _beta(seed: int, pos: int, a: float) -> float:
-    x, y = _gamma(seed, pos, a, _OP), _gamma(seed, pos, a, _OP + 1)
+    x, y = _gamma(seed, pos, a, _OP), _gamma(seed, pos, a, _OP_BETA)
     return x / (x + y) if x + y > 0 else 0.5
 
 

@@ -12,6 +12,7 @@ mod exec_buf;
 pub mod geometric_exec;
 pub mod image;
 pub mod mixup_exec;
+pub mod mosaic_exec;
 pub mod pack;
 pub mod patch;
 pub mod rows;

@@ -117,7 +117,10 @@ from forebay.randaugment import RandAugment  # noqa: E402
 _ORDER = (_GEOMETRIC, (RandAugment,), (ColorJitter,), (RandomGrayscale,), (RandomGamma,), (GaussianBlur,), (Normalize,),
           (RandomErasing,), (Occlude,))
 # Draw op ids (forebay.geometric uses 1-4).
-_OP_CJ, _OP_GRAY, _OP_GAMMA, _OP_BLUR, _OP_ERASE, _OP_OCCLUDE = 16, 17, 18, 19, 20, 21
+from forebay._forebay import DrawOp as _D  # noqa: E402 (the draw op ids, defined in Rust)
+
+_OP_CJ, _OP_GRAY, _OP_GAMMA, _OP_BLUR, _OP_ERASE, _OP_OCCLUDE = (int(_D.ColorJitter), int(_D.Grayscale), int(_D.Gamma),
+                                                                 int(_D.Blur), int(_D.Erase), int(_D.Occlude))
 #: Draw-op offset of column k's own ColorJitter draws (asymmetric).
 _COLUMN_SALT = 1000
 #: ColorJitter op codes in the order table (4: not applied).

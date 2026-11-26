@@ -23,7 +23,9 @@ import numpy as np
 
 from forebay.geometric import uniform
 
-_OP = 48
+from forebay._forebay import DrawOp as _D  # noqa: E402
+
+_OP = int(_D.Mosaic)  # (the draw op ids are defined in Rust)
 
 
 @dataclass(frozen=True)
@@ -43,9 +45,29 @@ class Mosaic:
     cls: str = "cls"
 
 
+def _native(m: Mosaic):
+    """`m` as forebay_plan::augment's spec (forebay._forebay.MosaicSpec, defined in Rust)."""
+    from forebay import _forebay as F
+
+    return F.MosaicSpec(imgsz=int(m.imgsz), p=float(m.p), degrees=float(m.degrees), translate=float(m.translate),
+                        scale=float(m.scale), shear=float(m.shear), fill=int(m.fill),
+                        hsv=None if not m.hsv else tuple(float(v) for v in m.hsv), fliplr=float(m.fliplr))
+
+
 def params(m: Mosaic, seed: int, positions) -> dict:
     """Per output: applied, the 3 partner slots (0..B-1, not itself), centre (yc, xc), the 3 x 3
-    matrix M (canvas -> output pixels, cv2 convention) and the drawn scale."""
+    matrix M (canvas -> output pixels, cv2 convention), the drawn scale, RandomHSV gains, flip.
+    Made in Rust (forebay_plan::augment::mosaic_params); params_reference is the same draws in
+    Python."""
+    from forebay import _forebay
+    from forebay.geometric import _from_native
+
+    pos = np.asarray(positions, np.int64).reshape(-1)
+    return _from_native(_forebay.mosaic_draws(_native(m), int(seed) & 0xFFFFFFFFFFFFFFFF, pos.tolist()))
+
+
+def params_reference(m: Mosaic, seed: int, positions) -> dict:
+    """params in Python."""
     pos = np.asarray(positions, np.int64)
     B = len(pos)
     u = lambda k: uniform(seed, pos, _OP, k)  # noqa: E731
@@ -189,11 +211,49 @@ def box_candidates(b1, b2, wh_thr=2, ar_thr=100, area_thr=0.1, eps=1e-16):
     return (w2 > wh_thr) & (h2 > wh_thr) & (w2 * h2 / (w1 * h1 + eps) > area_thr) & (ar < ar_thr)
 
 
+_EXECS: dict = {}
+
+
+def _exec(m: Mosaic, seed: int, device: int):
+    """The Rust executor of `m` (cached per spec, seed and device), or None without CUDA."""
+    from forebay import _forebay
+
+    if not hasattr(_forebay, "MosaicExec"):
+        return None
+    key = (m, int(seed), int(device))
+    if key not in _EXECS:
+        from forebay.kernels import ensure_compiled
+
+        ensure_compiled(device)
+        _EXECS[key] = _forebay.MosaicExec(_native(m), int(seed) & 0xFFFFFFFFFFFFFFFF, device=int(device))
+    return _EXECS[key]
+
+
 def apply(images, sizes, boxes, cls, m: Mosaic, seed: int, positions):
-    """(images uint8 [B, 3, s, s], boxes [list of [n, 4] float32], cls [list of [n]])."""
+    """(images uint8 [B, 3, s, s], boxes [list of [n, 4] float32], cls [list of [n] int64]). On CUDA
+    it runs in Rust (forebay._forebay.MosaicExec: the boxes on the host, the images in one kernel);
+    apply_reference is the torch implementation. Boxes and classes come back as host arrays of the
+    images' library."""
+    from forebay.arrays import cuda_device, wrap_like
+
+    dev = cuda_device(images)
+    ex = _exec(m, seed, dev) if dev is not None else None
+    if ex is None:
+        return apply_reference(images, sizes, boxes, cls, m, seed, positions)
+    host = lambda a, dt: np.ascontiguousarray(np.asarray(a.cpu() if hasattr(a, "cpu") else a, dt))  # noqa: E731
+    bx = [host(b, np.float64).reshape(-1, 4) for b in boxes]
+    cl = [host(c, np.int64).reshape(-1) for c in cls]
+    sz = [(int(h), int(w)) for h, w in np.asarray(sizes, np.int64)]
+    out, ob, oc = ex.run(images, sz, bx, cl, np.asarray(positions, np.int64).reshape(-1).tolist())
+    return (wrap_like(out, images), [wrap_like(np.frombuffer(b, np.float32).reshape(-1, 4).copy(), images) for b in ob],
+            [wrap_like(np.frombuffer(c, np.int64).copy(), images) for c in oc])
+
+
+def apply_reference(images, sizes, boxes, cls, m: Mosaic, seed: int, positions):
+    """apply in torch (canvases, grid_sample, the HSV tables), on params_reference's draws."""
     import torch
 
-    pr = params(m, seed, positions)
+    pr = params_reference(m, seed, positions)
     B = images.shape[0]
     s = m.imgsz
     dev = images.device

@@ -25,7 +25,9 @@ NAMES = ("AutoContrast", "Equalize", "Invert", "Rotate", "PosterizeIncreasing", 
          "SolarizeAdd", "ColorIncreasing", "ContrastIncreasing", "BrightnessIncreasing", "SharpnessIncreasing",
          "ShearX", "ShearY", "TranslateXRel", "TranslateYRel")
 GEOMETRIC = {"Rotate", "ShearX", "ShearY", "TranslateXRel", "TranslateYRel"}
-_OP = 32  # draw op ids 32.. (augment uses 16-21, geometric 1-5)
+from forebay._forebay import DrawOp as _D  # noqa: E402
+
+_OP = int(_D.RandAugment)  # (the draw op ids are defined in Rust)
 
 
 @dataclass(frozen=True)

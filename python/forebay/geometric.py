@@ -22,6 +22,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from forebay._forebay import DrawOp as _D  # (the draw op ids, defined in Rust)
+
 
 def to_device(a, dev, dtype=None):
     """numpy / Python values -> a tensor on `dev` without blocking the host: a pinned staging copy
@@ -234,7 +236,7 @@ def params_reference(ops, seed: int, positions, H: int, W: int) -> dict:
     output <- output; identity without RandomAffine), inv = crop @ affine_inv (source <- output),
     fwd (output <- source), fill (r, g, b) and `affine` (any RandomAffine)."""
     n = len(positions)
-    u = lambda op, k: uniform(seed, positions, op, k)  # noqa: E731
+    u = lambda op, k: uniform(seed, positions, int(op), k)  # noqa: E731 (op: a DrawOp)
     sx = np.ones(n)
     sy = np.ones(n)
     fx = np.ones(n)
@@ -245,17 +247,17 @@ def params_reference(ops, seed: int, positions, H: int, W: int) -> dict:
         if isinstance(o, RandomScaleCrop):
             ch, cw = o.size
             min_s = max((ch + o.margin) / H, (cw + o.margin) / W)
-            s = 2 ** (o.scale[0] + (o.scale[1] - o.scale[0]) * u(1, 0))
-            st = u(1, 1) < o.stretch_p
-            ax = np.where(st, s * 2 ** (-o.stretch + 2 * o.stretch * u(1, 2)), s)
-            ay = np.where(st, s * 2 ** (-o.stretch + 2 * o.stretch * u(1, 3)), s)
+            s = 2 ** (o.scale[0] + (o.scale[1] - o.scale[0]) * u(_D.ScaleCrop, 0))
+            st = u(_D.ScaleCrop, 1) < o.stretch_p
+            ax = np.where(st, s * 2 ** (-o.stretch + 2 * o.stretch * u(_D.ScaleCrop, 2)), s)
+            ay = np.where(st, s * 2 ** (-o.stretch + 2 * o.stretch * u(_D.ScaleCrop, 3)), s)
             ax, ay = np.maximum(ax, min_s), np.maximum(ay, min_s)
-            on = u(1, 4) < o.p
+            on = u(_D.ScaleCrop, 4) < o.p
             sx, sy = np.where(on, ax, 1.0), np.where(on, ay, 1.0)
         elif isinstance(o, HFlip):
-            fx = np.where(u(2, 0) < o.p, -1.0, 1.0)
+            fx = np.where(u(_D.HFlip, 0) < o.p, -1.0, 1.0)
         elif isinstance(o, VFlip):
-            fy = np.where(u(3, 0) < o.p, -1.0, 1.0)
+            fy = np.where(u(_D.VFlip, 0) < o.p, -1.0, 1.0)
         elif isinstance(o, RandomAffine):
             aff = o
         else:
@@ -263,8 +265,8 @@ def params_reference(ops, seed: int, positions, H: int, W: int) -> dict:
     sh, sw = np.round(H * sy), np.round(W * sx)
     if (sh < ch).any() or (sw < cw).any():
         raise ValueError(f"crop {(ch, cw)} larger than the (scaled) input {(H, W)}")
-    y0 = np.floor(u(4, 0) * (sh - ch)).astype(np.int64)  # RAFT: randint(0, scaled - crop)
-    x0 = np.floor(u(4, 1) * (sw - cw)).astype(np.int64)
+    y0 = np.floor(u(_D.Crop, 0) * (sh - ch)).astype(np.int64)  # RAFT: randint(0, scaled - crop)
+    x0 = np.floor(u(_D.Crop, 1) * (sw - cw)).astype(np.int64)
     # Crop map: source x = (W / sw) * (x0 + o) (flipped: sw - x0 - o), per axis.
     crop = np.zeros((n, 3, 3))
     kx, ky = W / sw, H / sh
@@ -276,11 +278,11 @@ def params_reference(ops, seed: int, positions, H: int, W: int) -> dict:
     ainv = np.tile(np.eye(3), (n, 1, 1))
     fill = (0.0, 0.0, 0.0)
     if aff is not None:
-        on = u(5, 0) < aff.p
+        on = u(_D.Affine, 0) < aff.p
         tr = aff.translate or (0.0, 0.0)
         if aff.dist == "normal":
             def z(k):  # Box-Muller of two keyed uniforms
-                return np.sqrt(-2 * np.log(np.maximum(u(5, k), 1e-300))) * np.cos(2 * np.pi * u(5, k + 1))
+                return np.sqrt(-2 * np.log(np.maximum(u(_D.Affine, k), 1e-300))) * np.cos(2 * np.pi * u(_D.Affine, k + 1))
 
             angle = float(aff.degrees) * z(10)
             tx, ty = tr[0] * cw * z(12), tr[1] * ch * z(14)
@@ -288,10 +290,10 @@ def params_reference(ops, seed: int, positions, H: int, W: int) -> dict:
             sh_ = None
         elif aff.dist == "uniform":
             dg, sc, sh_ = _range(aff.degrees, "degrees"), aff.scale or (1.0, 1.0), aff.shear
-            angle = dg[0] + (dg[1] - dg[0]) * u(5, 1)
-            tx = np.round((2 * u(5, 2) - 1) * tr[0] * cw)
-            ty = np.round((2 * u(5, 3) - 1) * tr[1] * ch)
-            scale = sc[0] + (sc[1] - sc[0]) * u(5, 4)
+            angle = dg[0] + (dg[1] - dg[0]) * u(_D.Affine, 1)
+            tx = np.round((2 * u(_D.Affine, 2) - 1) * tr[0] * cw)
+            ty = np.round((2 * u(_D.Affine, 3) - 1) * tr[1] * ch)
+            scale = sc[0] + (sc[1] - sc[0]) * u(_D.Affine, 4)
         else:
             raise ValueError("RandomAffine.dist: 'uniform' or 'normal'")
         if sh_ is None:
@@ -302,8 +304,8 @@ def params_reference(ops, seed: int, positions, H: int, W: int) -> dict:
             shx_r, shy_r = (float(sh_[0]), float(sh_[1])), (0.0, 0.0)
         else:
             shx_r, shy_r = (float(sh_[0]), float(sh_[1])), (float(sh_[2]), float(sh_[3]))
-        shx = shx_r[0] + (shx_r[1] - shx_r[0]) * u(5, 5)
-        shy = shy_r[0] + (shy_r[1] - shy_r[0]) * u(5, 6)
+        shx = shx_r[0] + (shx_r[1] - shx_r[0]) * u(_D.Affine, 5)
+        shy = shy_r[0] + (shy_r[1] - shy_r[0]) * u(_D.Affine, 6)
         m = _affine_inverse(np.where(on, angle, 0.0), np.where(on, tx, 0.0), np.where(on, ty, 0.0),
                             np.where(on, scale, 1.0), np.where(on, shx, 0.0), np.where(on, shy, 0.0))
         # About the output centre: q = C m C^-1 o.
