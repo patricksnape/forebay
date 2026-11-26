@@ -41,7 +41,7 @@ Every entry also measures three loaders delivering the same batch to the GPU (zo
 
 | entry | canonical | forebay as-is | baked + tuned |
 |---|---|---|---|
-| clip_wds (COCO wds, B 256) | 893/s (open_clip wds, 8 workers) | 3,322/s (x3.7; CPU JPEG decode bound) | 13,183/s (x14.8) |
+| clip_wds (COCO wds, B 256) | 893/s (open_clip wds, 8 workers) | 3,322/s (x3.7; CPU JPEG decode bound) | 13,183/s (x14.8; 12,362/s with forebay.Tokenizer instead of open_clip's in 4 processes) |
 | metric_learning (ImageNet-500, 64 x 4, B 256) | 1,618/s (PML + ImageFolder, 8 workers) | 12,351/s (x7.6) | 19,952/s (x12.1) |
 | image_cls_timm (ImageNet-500, RandAugment + erasing + mixup) | 1,351/s (timm, 8 workers) | 12,249/s (x9.1) | 19,045/s (x14.1) |
 | flow_raft (Sintel pairs + flow, B 6) | 57/s (RAFT FlowDataset, 12 workers) | 626/s (x11.0) | 1,133/s (x19.9) |
@@ -63,7 +63,7 @@ start-up and kernel compiles, is in the bench output as "cold").
 
 | entry | canonical: RAM / VRAM / first batch | forebay as-is | forebay baked + tuned |
 |---|---|---|---|
-| clip_wds | +5.1 GB / +0.3 GB / 2.8 s | +1.4 / +0.7 / 0.9 s | +5.1 / +1.0 / 2.4 s (4 tokenizer processes) |
+| clip_wds | +5.1 GB / +0.3 GB / 2.8 s | +1.4 / +0.7 / 0.9 s (13.6 s cold: open_clip's tokenizer processes start) | +5.1 / +1.0 / 2.4 s (the block plan's window arena: Window(pool_mb=1024), 2.3x item reads here) |
 | metric_learning | +1.9 / +0.3 / 1.9 s | +1.7 / +0.7 / 1.5 s | +1.7 / +0.3 / 1.2 s |
 | image_cls_timm | +2.6 / +0.4 / 2.8 s | +0.9 / +0.9 / 0.7 s | +0.6 / +0.4 / 0.4 s |
 | flow_raft | +1.3 / +0.1 / 2.0 s | +1.2 / +0.4 / 0.6 s | +1.2 / +0.3 / 0.5 s |
@@ -79,8 +79,10 @@ heavy state (AVA 4x, CLIP as-is and image_cls 3-4x, faces / multiview 7-20x), ab
 for metric_learning / RAFT, and more for the light detection / kohya loaders (fixed pinned
 staging and read arenas: to be sized to the workload); it trades some VRAM (decode buffers,
 output pools: +0.3 to +2.4 GB) and reaches its first batch sooner everywhere warm.
-Open: CLIP baked's tokenizer processes (forebay.Tokenizer in Rust removes them), medical's
-window arena on page-cached data.
+Open: the bakes' block-plan / window arenas cost GBs of RAM on page-cached local data (CLIP
+baked, medical window): size them by where the data lives. forebay.Tokenizer (Rust, tokens equal
+to open_clip's on all 25,014 COCO captions) removes CLIP's tokenizer processes and their 13 s cold
+start, but runs on the consumer thread (2.3 ms per batch of 256): -6% here.
 
 12 cores, 8 GB GPU, data page-cached where it fits (_bench.warm); each loader's median of 3 runs
 (2026-11-26; ava256's official loader 16/s from earlier runs: this one hit members missing from

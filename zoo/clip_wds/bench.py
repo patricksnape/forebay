@@ -10,7 +10,8 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import _bench  # noqa: E402
+import _bench
+import forebay as fb  # noqa: E402
 import forebay_loader as L  # noqa: E402
 import open_clip  # noqa: E402
 import webdataset as wds  # noqa: E402
@@ -51,7 +52,8 @@ def forebay(pipe):
 
 asis = L.pipeline(root, B, train=True, tokenizer=tok)
 w, _ = _bench.best_workers(canonical)
-baked = _bench.baked(asis, bake_dir)
+# Baked + tuned: also forebay's Rust tokenizer (the same tokens: check.py), no tokenizer processes.
+baked = _bench.baked(L.pipeline(root, B, train=True, tokenizer=fb.Tokenizer.clip(), tokenize_workers=0), bake_dir)
 _bench.warm(root, bake_dir)
 _bench.compare("clip_wds", {f"open_clip wds (workers {w})": lambda: canonical(w),
                             "forebay as-is (tars)": forebay(asis),
