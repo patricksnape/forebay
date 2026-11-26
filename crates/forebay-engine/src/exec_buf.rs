@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use std::collections::VecDeque;
+use std::sync::{Condvar, Mutex};
 
 use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtr, sys};
 use forebay_core::Region;
@@ -119,6 +120,7 @@ impl Uploader {
     /// Copy `pk` to the device in stream order; returns its device address (valid for this batch's
     /// kernels: the next upload may reuse the buffer, in stream order).
     pub(crate) fn upload(&mut self, pk: &Pack, stream: sys::CUstream) -> Result<u64> {
+        let _span = crate::trace::span(c"exec.upload");
         let slot = &mut self.ring[self.next];
         self.next = (self.next + 1) % RING;
         // SAFETY: driver calls on handles this uploader owns; the slot's host bytes are written only
@@ -174,15 +176,67 @@ impl Drop for Uploader {
 pub(crate) struct ExecStream {
     ctx: Arc<CudaContext>,
     pub(crate) stream: Arc<CudaStream>,
-    retire: VecDeque<(Arc<CudaEvent>, Vec<Imported>)>,
+    retire: Arc<Retire>,
+}
+
+/// Imports waiting for the work that read them: a thread releases each batch's as soon as its
+/// event completes (holding them until the next batch kept lane buffers out of the pool: with
+/// map overlap and the consumer's batch, that exhausted max_batches_out and deadlocked the lane).
+/// A batch's ready event and the imports its work read.
+type Retiring = (Arc<CudaEvent>, Vec<Imported>);
+
+#[derive(Default)]
+struct Retire {
+    /// (pending batches, stopped)
+    queue: Mutex<(VecDeque<Retiring>, bool)>,
+    more: Condvar,
+}
+
+// SAFETY: the events are only synchronised and the imports only dropped (their producers'
+// deleters are thread-safe: PyTorch / JAX free in C++, NumPy / CuPy take the GIL themselves).
+unsafe impl Send for Retire {}
+// SAFETY: as above; the queue is behind a mutex.
+unsafe impl Sync for Retire {}
+
+impl Retire {
+    fn run(&self) {
+        loop {
+            let (ev, imports) = {
+                let mut q = self.queue.lock().unwrap();
+                loop {
+                    if let Some(item) = q.0.pop_front() {
+                        break item;
+                    }
+                    if q.1 {
+                        return;
+                    }
+                    q = self.more.wait(q).unwrap();
+                }
+            };
+            {
+                let _span = crate::trace::span(c"exec.retire");
+                let _ = ev.synchronize();
+            }
+            drop(imports);
+        }
+    }
 }
 
 impl ExecStream {
     pub(crate) fn new(ctx: &Arc<CudaContext>) -> Result<Self> {
+        let retire = Arc::new(Retire::default());
+        let r = retire.clone();
+        let ctx2 = ctx.clone();
+        std::thread::Builder::new()
+            .name("forebay-retire".into())
+            .spawn(move || {
+                let _ = ctx2.bind_to_thread();
+                r.run()
+            })?;
         Ok(ExecStream {
             ctx: ctx.clone(),
             stream: ctx.new_stream()?,
-            retire: VecDeque::new(),
+            retire,
         })
     }
 
@@ -201,6 +255,7 @@ impl ExecStream {
     /// in stream order when dropped, so drop it after the work that reads it is enqueued) and its
     /// view.
     pub(crate) fn contiguous(&self, v: &View) -> Result<Option<(CudaSlice<u8>, View)>> {
+        let _span = crate::trace::span(c"exec.copy");
         if v.is_contiguous() {
             return Ok(None);
         }
@@ -243,17 +298,17 @@ impl ExecStream {
         Ok(Some((buf, view)))
     }
 
-    /// After a batch's work was enqueued: its ready event; `imports` are released once it
-    /// completed (checked here on later batches, and on drop).
+    /// After a batch's work was enqueued: its ready event; `imports` are released (by the retire
+    /// thread) as soon as it completed.
     pub(crate) fn finish(&mut self, imports: Vec<Imported>) -> Result<Arc<CudaEvent>> {
         let ev = Arc::new(self.stream.record_event(None)?);
-        while let Some((e, _)) = self.retire.front() {
-            if !e.is_complete() {
-                break;
-            }
-            self.retire.pop_front();
-        }
-        self.retire.push_back((ev.clone(), imports));
+        self.retire
+            .queue
+            .lock()
+            .unwrap()
+            .0
+            .push_back((ev.clone(), imports));
+        self.retire.more.notify_one();
         Ok(ev)
     }
 
@@ -279,8 +334,16 @@ impl ExecStream {
 
 impl Drop for ExecStream {
     fn drop(&mut self) {
-        // The imports go once their work is done; the executor's buffers drop after this field.
+        // The work done, the imports still queued go here (not joined: a deleter taking the GIL on
+        // the retire thread must not wait on a dropping thread that holds it); the executor's
+        // buffers drop after this field.
         let _ = self.stream.synchronize();
-        self.retire.clear();
+        let rest = {
+            let mut q = self.retire.queue.lock().unwrap();
+            q.1 = true;
+            std::mem::take(&mut q.0)
+        };
+        self.retire.more.notify_one();
+        drop(rest);
     }
 }

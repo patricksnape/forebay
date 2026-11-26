@@ -83,6 +83,7 @@ impl Kernels {
         dst: u64,
         (oh, ow): (u32, u32),
     ) -> Result<(), String> {
+        let _span = crate::trace::span(c"video.pool.convert");
         let (src, _g) = f.data.device_ptr(stream);
         let (pitch, co) = f.format.raw_layout(f.width, f.height);
         let planes = match f.format {
@@ -129,6 +130,7 @@ impl Kernels {
         dst: u64,
         out: (u32, u32),
     ) -> Result<(), String> {
+        let _span = crate::trace::span(c"video.pool.serve");
         stream.wait(&clip.ready).map_err(|e| e.to_string())?;
         let frame_bytes = 3 * out.0 as u64 * out.1 as u64;
         for (k, f) in clip.frames.iter().enumerate() {

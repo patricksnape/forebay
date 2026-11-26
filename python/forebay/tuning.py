@@ -189,15 +189,14 @@ def default_grid(pipe) -> dict:
     return g
 
 
-def _nbytes(b) -> int:
-    import torch
-
-    if torch.is_tensor(b):
-        return b.numel() * b.element_size() if b.is_cuda else 0
+def _nbytes(b, lib) -> int:
+    """Device bytes of the arrays in batch `b` (lib: the pipeline's forebay.arrays.Library)."""
+    if lib.is_array(b):
+        return lib.device_nbytes(b)
     if isinstance(b, dict):
-        return sum(_nbytes(v) for v in b.values())
+        return sum(_nbytes(v, lib) for v in b.values())
     if isinstance(b, (list, tuple)):
-        return sum(_nbytes(v) for v in b)
+        return sum(_nbytes(v, lib) for v in b)
     return 0
 
 
@@ -205,23 +204,20 @@ def measure(pipe, tuning: Tuning | None, batches: int = 100, warmup: int = 10, m
     """(samples/s, delivered GB/s) of `pipe` with `tuning`, after `warmup` batches, over at least
     `batches` batches and `min_seconds` (short windows are noise: 60 whole videos took < 1 s and the
     same setting measured 966 and 2,036 /s)."""
-    import torch
-
     p = replace(pipe, _tuning=tuning, **(tuning.pipeline_overrides() if tuning else {}))
+    lib = p._lib
     t0, n, nb = None, 0, 0
     it = iter(p)
     try:
         for i, (_, b) in enumerate(it):
             if i == warmup:
-                if torch.cuda.is_available():
-                    torch.cuda.synchronize()
+                lib.synchronize()
                 t0, n, nb = time.perf_counter(), 0, 0
             n += pipe.plan.local_batch
-            nb += _nbytes(b)
+            nb += _nbytes(b, lib)
             if i >= warmup + batches - 1 and time.perf_counter() - t0 >= min_seconds:
                 break
-        if torch.cuda.is_available():
-            torch.cuda.synchronize()
+        lib.synchronize()
         dt = time.perf_counter() - t0
     finally:
         # Close the iterator before collecting: an open generator keeps the trial's lanes (decoder
@@ -230,10 +226,7 @@ def measure(pipe, tuning: Tuning | None, batches: int = 100, warmup: int = 10, m
         del it, p
         b = None
         gc.collect()
-        if torch.cuda.is_available():
-            # The trial's batches sit in torch's caching allocator; the next trial's lanes allocate
-            # through the driver and cannot reuse that cache (8 GB GPUs ran out of memory).
-            torch.cuda.empty_cache()
+        lib.release_cache()
     return n / dt, nb / dt / 1e9
 
 

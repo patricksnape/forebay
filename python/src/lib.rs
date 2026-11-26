@@ -7,6 +7,7 @@ mod cuda;
 #[cfg(feature = "cuda")]
 mod engine;
 mod index;
+mod text;
 
 /// Native extension module, imported as `forebay._forebay`.
 #[pymodule(gil_used = false)]
@@ -15,6 +16,7 @@ fn _forebay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("HAS_CUDA", cfg!(feature = "cuda"))?;
     index::register(m)?;
     augment::register(m)?;
+    text::register(m)?;
     #[cfg(feature = "cuda")]
     cuda::register(m)?;
     #[cfg(feature = "cuda")]

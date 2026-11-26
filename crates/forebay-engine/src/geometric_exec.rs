@@ -201,6 +201,7 @@ impl GeometricExec {
         positions: &[u64],
         size: Option<(u32, u32)>,
     ) -> Result<Vec<DeviceTensor>> {
+        let _span = crate::trace::span(c"geometric.run");
         self.ctx.bind_to_thread()?;
         let n = positions.len() as i64;
         let gpu = Memory::Cuda(self.ctx.ordinal() as i32);

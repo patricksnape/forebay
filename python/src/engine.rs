@@ -2733,7 +2733,29 @@ fn trace_record(name: &str, t0_ns: u64, t1_ns: u64) {
     forebay_engine::trace::record(name, t0_ns, t1_ns)
 }
 
+/// Whether Nsight Systems' NVTX injection is attached (forebay's ranges are then recorded).
+#[pyfunction]
+fn nvtx_enabled() -> bool {
+    forebay_cuda::nvtx::enabled()
+}
+
+/// Open an NVTX range (domain "forebay") on the calling thread; nvtx_pop closes it.
+#[pyfunction]
+fn nvtx_push(name: &str) -> PyResult<()> {
+    let c = std::ffi::CString::new(name).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    forebay_cuda::nvtx::push(&c);
+    Ok(())
+}
+
+#[pyfunction]
+fn nvtx_pop() {
+    forebay_cuda::nvtx::pop()
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(nvtx_enabled, m)?)?;
+    m.add_function(wrap_pyfunction!(nvtx_push, m)?)?;
+    m.add_function(wrap_pyfunction!(nvtx_pop, m)?)?;
     m.add_function(wrap_pyfunction!(trace_dump, m)?)?;
     m.add_function(wrap_pyfunction!(trace_start, m)?)?;
     m.add_function(wrap_pyfunction!(trace_record, m)?)?;

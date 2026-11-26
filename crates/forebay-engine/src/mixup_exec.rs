@@ -52,6 +52,7 @@ impl MixupExec {
         labels: Imported,
         positions: &[u64],
     ) -> Result<(DeviceTensor, DeviceTensor)> {
+        let _span = crate::trace::span(c"mixup.run");
         self.ctx.bind_to_thread()?;
         let gpu = Memory::Cuda(self.ctx.ordinal() as i32);
         let b = positions.len() as i64;

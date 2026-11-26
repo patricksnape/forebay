@@ -47,3 +47,167 @@ def wrap_like(t, like):
 
         return cupy.from_dlpack(t)
     raise TypeError(f"forebay: arrays of {type(like).__module__}.{type(like).__name__} are not supported")
+
+
+class Library:
+    """How a pipeline hands batches to an array library (Pipeline.to_torch / to_jax): forebay
+    tensors wrapped zero-copy, small per-batch metadata as host or device arrays. `overlap`: the
+    library exposes CUDA streams, so map stages can run ahead on a side stream."""
+
+    name = ""
+    overlap = False
+
+    def __init__(self, device: int):
+        self.index = int(device)
+
+    def wrap(self, t):
+        """A forebay tensor as this library's device array (zero-copy, ordered after its ready event)."""
+        raise NotImplementedError
+
+    def host(self, a, dtype: str | None = None):
+        """A small host array (per-sample metadata)."""
+        raise NotImplementedError
+
+    def device(self, a, dtype: str | None = None):
+        """A small host array copied to the pipeline's GPU."""
+        raise NotImplementedError
+
+    def bytes_as(self, x, dtype: str, shape):
+        """uint8 device bytes reinterpreted as `dtype` [-1, *shape]."""
+        raise NotImplementedError
+
+    def to_float(self, x):
+        raise NotImplementedError
+
+    def clip(self, x, lo: float, hi: float):
+        raise NotImplementedError
+
+    def is_array(self, x) -> bool:
+        raise NotImplementedError
+
+    def copy(self, x):
+        """An own copy of a (possibly pooled, forebay-owned) array."""
+        raise NotImplementedError
+
+    def synchronize(self):
+        """Wait for the GPU work queued so far."""
+        raise NotImplementedError
+
+    def device_nbytes(self, x) -> int:
+        """Bytes of `x` on the GPU (0 for host arrays)."""
+        raise NotImplementedError
+
+    def release_cache(self):
+        """Return the library's cached device memory to the driver (between tuning trials)."""
+
+
+class TorchLibrary(Library):
+    name = "torch"
+    overlap = True
+
+    def __init__(self, device: int):
+        super().__init__(device)
+        import torch
+
+        self.torch = torch
+        self.dev = torch.device("cuda", self.index)
+
+    def wrap(self, t):
+        return self.torch.from_dlpack(t)
+
+    def host(self, a, dtype=None):
+        import numpy as np
+
+        return self.torch.as_tensor(np.asarray(a, dtype))
+
+    def device(self, a, dtype=None):
+        return self.host(a, dtype).to(self.dev, non_blocking=True)
+
+    def bytes_as(self, x, dtype, shape):
+        return x.view(getattr(self.torch, dtype)).view(-1, *shape)
+
+    def to_float(self, x):
+        return x.float()
+
+    def clip(self, x, lo, hi):
+        return x.clamp_(lo, hi)
+
+    def is_array(self, x):
+        return isinstance(x, self.torch.Tensor)
+
+    def copy(self, x):
+        return x.clone()
+
+    def synchronize(self):
+        self.torch.cuda.synchronize(self.index)
+
+    def device_nbytes(self, x):
+        return x.numel() * x.element_size() if x.is_cuda else 0
+
+    def release_cache(self):
+        # (the batches sit in torch's caching allocator; the next lanes allocate through the driver)
+        self.torch.cuda.empty_cache()
+
+
+class JaxLibrary(Library):
+    """JAX: arrays on jax.devices("gpu")[device]; JAX orders its own work (no user streams), so map
+    stages run inline. Per-sample host metadata stays NumPy."""
+
+    name = "jax"
+
+    def __init__(self, device: int):
+        super().__init__(device)
+        import jax
+        import jax.numpy as jnp
+
+        self.jax, self.jnp = jax, jnp
+        self.dev = jax.devices("gpu")[self.index]
+
+    def wrap(self, t):
+        return self.jax.dlpack.from_dlpack(t)
+
+    def host(self, a, dtype=None):
+        import numpy as np
+
+        return np.asarray(a, dtype)
+
+    def device(self, a, dtype=None):
+        import numpy as np
+
+        return self.jax.device_put(np.asarray(a, dtype), self.dev)
+
+    def bytes_as(self, x, dtype, shape):
+        import numpy as np
+
+        dt = self.jnp.bfloat16 if dtype == "bfloat16" else np.dtype(dtype)
+        k = self.jnp.dtype(dt).itemsize
+        y = x.reshape(-1, k) if k > 1 else x.reshape(-1)
+        return self.jax.lax.bitcast_convert_type(y, dt).reshape(-1, *shape)
+
+    def to_float(self, x):
+        return x.astype(self.jnp.float32)
+
+    def clip(self, x, lo, hi):
+        return self.jnp.clip(x, lo, hi)
+
+    def is_array(self, x):
+        return isinstance(x, self.jax.Array)
+
+    def copy(self, x):
+        return self.jnp.array(x, copy=True)
+
+    def synchronize(self):
+        (self.jax.device_put(0, self.dev) + 0).block_until_ready()  # (JAX's queue is in order per device)
+
+    def device_nbytes(self, x):
+        return x.nbytes if any(d.platform == "gpu" for d in x.devices()) else 0
+
+
+_LIBRARIES = {"torch": TorchLibrary, "jax": JaxLibrary}
+
+
+def adapter(name: str, device: int) -> Library:
+    """The Library adapter for array library `name` ("torch", "jax") on CUDA device `device`."""
+    if name not in _LIBRARIES:
+        raise ValueError(f"forebay: array library {name!r}: one of {sorted(_LIBRARIES)}")
+    return _LIBRARIES[name](device)

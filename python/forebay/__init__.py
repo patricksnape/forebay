@@ -39,12 +39,12 @@ from forebay.augment import ColorJitter, GaussianBlur, Normalize, Occlude, Rando
 from forebay.randaugment import RandAugment
 from forebay.mixup import Mixup
 from forebay.mosaic import Mosaic
-from forebay.text import CaptionDropout, Choice, TagDropout, TagShuffle
+from forebay.text import CaptionDropout, Choice, TagDropout, TagShuffle, Tokenizer
 from forebay.kinds import Kind, kinds, set_kinds
 from forebay.spec import (Balance, Distinct, Homogeneous, Intervals, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight,
                           Windows)
 
-__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "TagShuffle", "TagDropout", "CaptionDropout", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "short_edge_sizes", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
+__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "TagShuffle", "TagDropout", "CaptionDropout", "Tokenizer", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "short_edge_sizes", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
            "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
            "Windows", "build_pack",
@@ -96,17 +96,12 @@ class _LaneSnapshot:
         return self._io
 
 
-def _field_tensors(fields, rows, dev):
+def _field_tensors(fields, rows, lib):
+    """The requested attributes of `rows` as device arrays of the pipeline's library."""
     import numpy as np
-    import torch
 
-    r = rows.numpy() if hasattr(rows, "numpy") else np.asarray(rows)
-    out = {}
-    for n, (v, kind) in fields.items():
-        a = v[r]
-        t = torch.from_numpy(a.astype(np.float32 if kind == "numeric" else np.int64))
-        out[n] = t.to(dev, non_blocking=True)
-    return out
+    r = np.asarray(rows.cpu() if hasattr(rows, "cpu") else rows)
+    return {n: lib.device(v[r], "float32" if kind == "numeric" else "int64") for n, (v, kind) in fields.items()}
 
 
 def _clip_windows(clips: dict) -> dict:
@@ -171,20 +166,18 @@ def _checked(p):
     return p
 
 
-def _batch_tensors(x):
-    """The tensors in a batch (dicts, lists, tuples). Lists are descended only when they hold
-    tensors: a batch's per-sample lists (rows, positions, captions) were walked element by element
-    on every batch (2.8 ms per batch of 256 on image_cls)."""
-    import torch
-
-    if isinstance(x, torch.Tensor):
+def _batch_tensors(x, is_array):
+    """The arrays in a batch (dicts, lists, tuples; `is_array`: the library's test). Lists are
+    descended only when they hold arrays: a batch's per-sample lists (rows, positions, captions)
+    were walked element by element on every batch (2.8 ms per batch of 256 on image_cls)."""
+    if is_array(x):
         yield x
     elif isinstance(x, dict):
         for v in x.values():
-            yield from _batch_tensors(v)
-    elif isinstance(x, (list, tuple)) and x and isinstance(x[0], (torch.Tensor, dict, list, tuple)):
+            yield from _batch_tensors(v, is_array)
+    elif isinstance(x, (list, tuple)) and x and (is_array(x[0]) or isinstance(x[0], (dict, list, tuple))):
         for v in x:
-            yield from _batch_tensors(v)
+            yield from _batch_tensors(v, is_array)
 
 
 def _device_index(device) -> int:
@@ -502,6 +495,8 @@ class Pipeline:
     _more_images: tuple = ()
     _manifest: str | None = None
     _device: int = 0
+    #: The array library batches are handed to: "torch" (to_torch) or "jax" (to_jax).
+    _library: str = "torch"
     _threads: int = 6
     _lookahead: int = 4
     _max_batches_out: int = 4
@@ -797,23 +792,22 @@ class Pipeline:
         return (p.source.uri, p.local_batch, pa.size), kw
 
     def _iter_patches(self, lanes):
-        import torch
-
+        lib = self._lib
         pa = self._patches
         args, kw = self._patch_args()
         lane = _forebay.PatchLane(*args, **kw)
         lanes.append(lane)
         while True:
             step, image, label, rows, positions, classes, centres, starts, failures = lane.next()
-            img = torch.from_dlpack(image)
+            img = lib.wrap(image)
             if pa.intensity is not None:
                 a0, a1, b0, b1 = (float(x) for x in pa.intensity[:4])
-                img = (img.float() - a0) * ((b1 - b0) / (a1 - a0)) + b0
+                img = (lib.to_float(img) - a0) * ((b1 - b0) / (a1 - a0)) + b0
                 if len(pa.intensity) < 5 or pa.intensity[4]:
-                    img = img.clamp_(min(b0, b1), max(b0, b1))
-            batch = {"image": img, "label": torch.from_dlpack(label), "row": rows, "position": positions,
-                     "class": torch.tensor(classes, dtype=torch.int64), "centre": torch.tensor(centres),
-                     "start": torch.tensor(starts), "failures": failures}
+                    img = lib.clip(img, min(b0, b1), max(b0, b1))
+            batch = {"image": img, "label": lib.wrap(label), "row": rows, "position": positions,
+                     "class": lib.host(classes, "int64"), "centre": lib.host(centres), "start": lib.host(starts),
+                     "failures": failures}
             self._state["step"] = step + 1
             yield step, batch
 
@@ -855,8 +849,30 @@ class Pipeline:
                     _tuning=tuning)
         if isinstance(device, (list, tuple)):
             devs = tuple(_device_index(x) for x in device)
-            return replace(self, _devices=devs, _device=devs[0], **knobs, **fail)
-        return replace(self, _device=_device_index(device), **knobs, **fail)
+            return replace(self, _devices=devs, _device=devs[0], _library="torch", **knobs, **fail)
+        return replace(self, _device=_device_index(device), _library="torch", **knobs, **fail)
+
+    def to_jax(self, device: int = 0, threads: int | None = None, lookahead: int | None = None,
+               max_batches_out: int | None = None, io_limit: int | None = None,
+               max_failures: int | None = None, max_failure_rate: float | None = None,
+               tuning=None) -> Pipeline:
+        """to_torch for JAX: batches as jax.Array on jax.devices("gpu")[device] (zero-copy through
+        DLPack), per-sample host metadata as NumPy arrays; no PyTorch needed. Map stages run
+        inline (JAX orders its own work: no side-stream overlap)."""
+        p = self.to_torch(device, threads=threads, lookahead=lookahead, max_batches_out=max_batches_out,
+                          io_limit=io_limit, max_failures=max_failures, max_failure_rate=max_failure_rate,
+                          tuning=tuning)
+        return replace(p, _library="jax")
+
+    @property
+    def _lib(self):
+        """This pipeline's array library adapter (forebay.arrays.Library), made once per pipeline."""
+        lib = self._state.get("_lib")
+        if lib is None or lib.index != self._device or lib.name != self._library:
+            from forebay.arrays import adapter
+
+            lib = self._state["_lib"] = adapter(self._library, self._device)
+        return lib
 
     def tuned(self, tuning) -> Pipeline:
         """This pipeline with IO knobs `tuning` (fb.Tuning; see to_torch); for pipelines that do not
@@ -1016,7 +1032,8 @@ class Pipeline:
         import queue
         import threading
 
-        import torch
+        lib = self._lib
+        torch = getattr(lib, "torch", None)  # (stream events: libraries with CUDA streams)
 
         def clone():
             p = copy.copy(self)
@@ -1033,7 +1050,7 @@ class Pipeline:
         # device finishes its queued work, then the gather thread closes the lanes.
         stop_m, stop_g, end = threading.Event(), threading.Event(), object()
         q1, q2 = queue.Queue(self._prefetch), queue.Queue(self._prefetch)
-        cuda = torch.cuda.is_available() and self._device is not None and self._device >= 0
+        cuda = lib.overlap and torch.cuda.is_available() and self._device is not None and self._device >= 0
 
         def put(q, x, stop):
             while not stop.is_set():
@@ -1112,7 +1129,7 @@ class Pipeline:
                     cs = torch.cuda.current_stream(self._device)
                     cs.wait_event(ev)
                     if cs != torch.cuda.default_stream(self._device):
-                        for t in tensors(x):
+                        for t in tensors(x, lib.is_array):
                             if t.is_cuda:
                                 t.record_stream(cs)  # (made on the map thread's stream)
                 yield x
@@ -1123,8 +1140,7 @@ class Pipeline:
             # finish, before the lanes close.
             while not q2.empty():
                 q2.get_nowait()
-            if cuda:
-                torch.cuda.synchronize(self._device)
+            lib.synchronize()
             stop_g.set()
             threads[0].join(timeout=30)
 
@@ -1133,7 +1149,7 @@ class Pipeline:
         if not self._maps:
             yield from gen
             return
-        import torch
+        lib = self._lib
 
         def count(b):
             return len(b.get("row", b.get("position", []))) if isinstance(b, dict) else 0
@@ -1144,7 +1160,8 @@ class Pipeline:
             # Host time of each stage (its launches are asynchronous, so this is what it costs the
             # consumer's thread): summed per stage for explain(), and a trace span map.<Stage>.
             t0 = _time.monotonic_ns()  # (the clock of the python.wait / python.step spans)
-            out = f(b)
+            with _nvtx_range(f"map.{type(f).__name__}"):
+                out = f(b)
             t1 = _time.monotonic_ns()
             st = self._state.get("stats")
             if st is not None and st["steps"] >= 2:  # (the first batches compile kernels)
@@ -1155,13 +1172,14 @@ class Pipeline:
                 _forebay.trace_record(f"map.{type(f).__name__}", t0, t1)
             return out
 
-        if not self._map_overlap:
+        if not (self._map_overlap and lib.overlap):  # (inline: no overlap asked, or no CUDA streams)
             for step, b in gen:
                 self._state["_mapped_n"] = count(b)
                 for f in self._maps:
                     b = run(f, b)
                 yield step, b
             return
+        torch = lib.torch
         dev = torch.device("cuda", self._device)
         side = torch.cuda.Stream(device=dev)
 
@@ -1190,7 +1208,7 @@ class Pipeline:
                 step, inp, out, snap, ev = launched.pop(0)
                 cs = torch.cuda.current_stream(dev)
                 cs.wait_event(ev)
-                for t in tensors(out):
+                for t in tensors(out, lib.is_array):
                     if t.is_cuda:
                         t.record_stream(cs)  # made on the side stream, used on the consumer's
                 after = {k: self._state[k] for k in ("step", "position") if k in self._state}
@@ -1430,8 +1448,6 @@ class Pipeline:
         """Several lanes over one plan (image columns + tensors), advanced in lockstep: every lane
         plans the same rows per step (checked), their batches merge (shared keys once; failures
         summed; colliding keys prefixed with the lane's column), then .fields()."""
-        import torch
-
         p = self.plan
         if any(m.buckets for m in ([self._image] if self._image is not None else []) + list(self._more_images)):
             raise ValueError("several lanes in one pipeline cannot use image buckets (each lane would batch "
@@ -1446,7 +1462,6 @@ class Pipeline:
             gens.append(tsub._iter_tensors(lanes))
             subs.append(("tensors", tsub))
         fields = _resolve_fields(self) if self._fields else None
-        dev = torch.device("cuda", self._device)
         shared = {"row", "position", "label"}
         while True:
             outs = [next(g) for g in gens]
@@ -1465,23 +1480,22 @@ class Pipeline:
                     elif k not in shared:
                         merged[f"{name}.{k}"] = v
             if fields:
-                merged.update(_field_tensors(fields, outs[0][1]["row"], dev))
+                merged.update(_field_tensors(fields, outs[0][1]["row"], self._lib))
             self._state["step"] = step + 1
             yield step, merged
 
     def _iter_audio(self, lanes):
-        import torch
-
+        lib = self._lib
         au = self._audio
         args, kw = self._audio_args()
         lane = _forebay.AudioLane(*args, **kw)
         lanes.append(lane)
         while True:
             step, audio, lengths, rows, positions, bucket, failures = lane.next()
-            a = torch.from_dlpack(audio)
+            a = lib.wrap(audio)
             if au.channels == 1:
                 a = a[:, 0]
-            batch = {"audio": a, "length": torch.tensor(lengths, dtype=torch.int64), "row": rows,
+            batch = {"audio": a, "length": lib.host(lengths, "int64"), "row": rows,
                      "position": positions, "bucket": bucket, "failures": failures}
             self._state["step"] = step + 1
             yield step, batch
@@ -1500,23 +1514,22 @@ class Pipeline:
 
     def _iter_tensors(self, lanes):
         import numpy as np
-        import torch
 
+        lib = self._lib
         args, kw = self._tensor_args()
         lane = _forebay.TensorLane(*args, **kw)
         lanes.append(lane)
         fields = _resolve_fields(self) if self._fields else None
-        dev = torch.device("cuda", self._device)
         while True:
             step, tensors, rows, positions, failures = lane.next()
-            batch = {name: torch.from_dlpack(t) for name, t in tensors}
+            batch = {name: lib.wrap(t) for name, t in tensors}
             batch.update(row=rows, position=positions, failures=failures)
             if fields:
-                batch.update(_field_tensors(fields, rows, dev))
+                batch.update(_field_tensors(fields, rows, lib))
             for name, dtype, shape, ragged in self._tensors:
                 if ragged:
                     lens = self._ragged_lens(name, dtype, shape)
-                    batch[name + "_len"] = torch.from_numpy(lens[np.asarray(rows, np.int64)])
+                    batch[name + "_len"] = lib.host(lens[np.asarray(rows, np.int64)])
             self._state["step"] = step + 1
             yield step, batch
 
@@ -1548,31 +1561,26 @@ class Pipeline:
                         merged[k] = v
             if self._fields:
                 fields = _resolve_fields(self)
-                import torch
-
                 per_unit = self.unit_attributes() is not None
-                merged.update(_field_tensors(fields, merged["unit"] if per_unit else merged["row"],
-                                             torch.device("cuda", self._device)))
+                merged.update(_field_tensors(fields, merged["unit"] if per_unit else merged["row"], self._lib))
             self._state["step"] = step + 1
             yield step, merged
 
     def _iter_video(self, lanes):
-        import torch
-
+        lib = self._lib
         vd, p = self._video, self.plan
         args, kw = self._video_args()
         lane = _forebay.VideoLane(*args, **kw)
         lanes.append(lane)
-        dev = torch.device("cuda", self._device)
         fields = _resolve_fields(self) if self._fields else None
         per_unit = self.unit_attributes() is not None
         while True:
             step, frames, audio, labels, rows, positions, starts, meta = lane.next()
             failures, skipped, replaced, end_position, bucket, short, frame_index, crops, units = meta
             batch = {
-                "video": torch.from_dlpack(frames),
-                **({"audio": torch.from_dlpack(audio)} if audio is not None else {}),
-                "label": torch.tensor(labels, dtype=torch.int64).to(dev, non_blocking=True),
+                "video": lib.wrap(frames),
+                **({"audio": lib.wrap(audio)} if audio is not None else {}),
+                "label": lib.device(labels, "int64"),
                 "row": rows,
                 "position": positions,
                 "start": starts,
@@ -1581,12 +1589,12 @@ class Pipeline:
                 "replaced": replaced,
                 "bucket": bucket,
                 "short": short,
-                "frame": torch.tensor(frame_index, dtype=torch.int64).view(len(rows), -1),
-                "crop": torch.tensor(crops, dtype=torch.float32),
+                "frame": lib.host(frame_index, "int64").reshape(len(rows), -1),
+                "crop": lib.host(crops, "float32"),
                 "unit": units,
             }
             if fields:
-                batch.update(_field_tensors(fields, units if per_unit else rows, dev))
+                batch.update(_field_tensors(fields, units if per_unit else rows, lib))
             self._state["step"] = step + 1
             self._state["position"] = end_position
             yield step, batch
@@ -1917,7 +1925,7 @@ class Pipeline:
         from it (speeding the loader past it gains nothing). The pipeline's position is unchanged."""
         import time
 
-        import torch
+        lib = self._lib
 
         saved = dict(step=self._state.get("step"), position=self._state.get("position"))
         maps = self._maps
@@ -1925,7 +1933,7 @@ class Pipeline:
         try:
             gen = iter(self)
             # Own copies: the lane's pooled buffers go when the reader stops.
-            raw = [{k: v.clone() if torch.is_tensor(v) else v for k, v in next(gen)[1].items()}
+            raw = [{k: lib.copy(v) if lib.is_array(v) else v for k, v in next(gen)[1].items()}
                    for _ in range(batches)]
             gen.close()
         finally:
@@ -1946,11 +1954,11 @@ class Pipeline:
 
         for i in range(warmup):
             one(i)
-        torch.cuda.synchronize()
+        lib.synchronize()
         t = time.perf_counter()
         for i in range(steps):
             one(i)
-        torch.cuda.synchronize()
+        lib.synchronize()
         dt = (time.perf_counter() - t) / steps
         res = {"step_ms": 1e3 * dt, "samples_per_s": n / dt, "batch": n, "with_step": step is not None,
                "maps": len(maps)}
@@ -1958,8 +1966,7 @@ class Pipeline:
         return res
 
     def _iter_image(self, lanes):
-        import torch
-
+        lib = self._lib
         if self._image is None:
             raise ValueError("call .image(...) first")
         im = self._image
@@ -1977,30 +1984,29 @@ class Pipeline:
         lane = _forebay.ImageLane(*args, **kw)
         lanes.append(lane)
         fields = _resolve_fields(self) if self._fields else None
-        dev = torch.device("cuda", self._device)
         while True:
             step, images, labels, positions, (rows, failures, skipped, end_position, crops, extra) = lane.next()
-            img = torch.from_dlpack(images)
+            img = lib.wrap(images)
             if im.clips:
                 t = im.clips["frames"]
-                img = img.view(-1, t, *img.shape[1:])
-                rows = torch.tensor(rows).view(-1, t)
-                crops = torch.tensor(crops).view(-1, t, 4)
+                img = img.reshape(-1, t, *img.shape[1:])
+                rows = lib.host(rows).reshape(-1, t)
+                crops = lib.host(crops).reshape(-1, t, 4)
             if extra is not None:
                 x = im.clips["extra"]
-                xt = torch.from_dlpack(extra).view(getattr(torch, x["dtype"])).view(-1, *x["shape"])
+                xt = lib.bytes_as(lib.wrap(extra), x["dtype"], x["shape"])
             batch = {
                 **({im.clips["extra"]["blob"]: xt} if extra is not None else {}),
                 "crop": crops,
                 im.column: img,
-                "label": torch.tensor(labels, dtype=torch.int64).to(dev, non_blocking=True),
+                "label": lib.device(labels, "int64"),
                 "position": positions,
                 "row": rows,
                 "failures": failures,
                 "skipped": skipped,
             }
             if fields:
-                batch.update(_field_tensors(fields, rows, dev))
+                batch.update(_field_tensors(fields, rows, lib))
             if im.buckets:
                 batch["bucket"] = int(self._image_buckets()[int(rows[0])])
             if im.crop == "short_edge":
@@ -2008,9 +2014,9 @@ class Pipeline:
 
                 a = self.attributes()
                 r = np.asarray(rows, np.int64)
-                batch["image_size"] = torch.as_tensor(short_edge_sizes(
+                batch["image_size"] = lib.host(short_edge_sizes(
                     self.plan.seed, positions, a["width"][r], a["height"][r], im.crop_resize[:-2], im.crop_resize[-2]),
-                    dtype=torch.int64)
+                    "int64")
             self._state["step"] = step + 1
             self._state["position"] = end_position
             yield step, batch
@@ -2077,18 +2083,24 @@ def trace(path, max_events: int = 2_000_000):
                           stacklevel=3)
 
 
+_NVTX: list = []
+
+
+@contextlib.contextmanager
+def _nvtx_active(name):
+    _forebay.nvtx_push(name)
+    try:
+        yield
+    finally:
+        _forebay.nvtx_pop()
+
+
 def _nvtx_range(name):
-    """An NVTX range under nsys (via torch, when installed), else a no-op context."""
-    import os
-
-    if os.environ.get("NVTX_INJECTION64_PATH"):
-        try:
-            import torch
-
-            return torch.cuda.nvtx.range(name)
-        except ImportError:
-            pass
-    return contextlib.nullcontext()
+    """An NVTX range (domain "forebay", beside the engine's) under Nsight Systems, else a no-op
+    context; no array library needed."""
+    if not _NVTX:
+        _NVTX.append(bool(getattr(_forebay, "nvtx_enabled", lambda: False)()))
+    return _nvtx_active(name) if _NVTX[0] else contextlib.nullcontext()
 
 
 def encode_blob(data, filter: str | None = None, chunk: int = 32 << 10, level: int = 3) -> bytes:

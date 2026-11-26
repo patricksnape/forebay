@@ -183,6 +183,67 @@ class StringColumn:
 _WORKER_TOKENIZER = [None]
 
 
+def _tokenizer_json(source) -> str:
+    """tokenizer.json text of `source`: a transformers fast tokenizer (its backend_tokenizer), a
+    tokenizers.Tokenizer, a path (a tokenizer.json, or a directory holding one) or a Hugging Face
+    hub id (downloaded through huggingface_hub)."""
+    backend = getattr(source, "backend_tokenizer", None)
+    if backend is not None:
+        return backend.to_str()
+    if hasattr(source, "to_str"):
+        return source.to_str()
+    path = os.fspath(source)
+    if os.path.isdir(path):
+        path = os.path.join(path, "tokenizer.json")
+    if not os.path.exists(path):
+        try:
+            from huggingface_hub import hf_hub_download
+        except ImportError as e:
+            raise ValueError(f"forebay.Tokenizer: {source!r} is no local file; install huggingface_hub to fetch it "
+                             "from the Hub, or pass a tokenizer.json path") from e
+        path = hf_hub_download(str(source), "tokenizer.json")
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+class Tokenizer:
+    """A Hugging Face tokenizer (any tokenizer.json) run in Rust for the text stage: whole batches
+    encoded in parallel with the GIL released, int64 [len(texts), max_length], truncated keeping the
+    special tokens and padded with pad_id. `source`: a transformers fast tokenizer, a
+    tokenizers.Tokenizer, a tokenizer.json path / directory or a hub id.
+
+        .text("txt", tokenizer=fb.Tokenizer.clip())  # open_clip's ViT tokenization, 77 tokens
+    """
+
+    def __init__(self, source, max_length: int, pad_id: int = 0):
+        from forebay import _forebay
+
+        self._json, self.max_length, self.pad_id = _tokenizer_json(source), int(max_length), int(pad_id)
+        self._t = _forebay.Tokenizer(self._json, max_length=self.max_length, pad_id=self.pad_id)
+
+    @classmethod
+    def clip(cls, context_length: int = 77) -> Tokenizer:
+        """OpenAI CLIP's BPE (open_clip's tokenizer for the OpenAI-style models): start / end tokens,
+        zero padding to context_length."""
+        return cls("openai/clip-vit-base-patch32", context_length, pad_id=0)
+
+    def __call__(self, texts) -> np.ndarray:
+        b, dt, shape = self._t.encode([str(t) for t in texts])
+        return np.frombuffer(b, dt).reshape(shape)
+
+    def __reduce__(self):  # (rebuilt from its tokenizer.json: e.g. for worker processes)
+        return (_from_json, (self._json, self.max_length, self.pad_id))
+
+
+def _from_json(json: str, max_length: int, pad_id: int) -> Tokenizer:
+    t = Tokenizer.__new__(Tokenizer)
+    from forebay import _forebay
+
+    t._json, t.max_length, t.pad_id = json, max_length, pad_id
+    t._t = _forebay.Tokenizer(json, max_length=max_length, pad_id=pad_id)
+    return t
+
+
 def _worker_init(tokenizer):
     _WORKER_TOKENIZER[0] = tokenizer
 
@@ -266,5 +327,11 @@ class Text:
         out = dict(batch)
         out[self.column] = texts
         if self.tokenizer is not None:
-            out[self.out] = self._tokenize(texts)
+            toks = self._tokenize(texts)
+            like = next((v for v in batch.values() if hasattr(v, "__dlpack__") and not isinstance(v, np.ndarray)), None)
+            if isinstance(toks, np.ndarray) and like is not None:  # (as an array of the batch's library)
+                from forebay.arrays import wrap_like
+
+                toks = wrap_like(np.ascontiguousarray(toks), like)
+            out[self.out] = toks
         return out

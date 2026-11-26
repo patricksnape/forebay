@@ -146,6 +146,7 @@ impl AugmentExec {
         column: u32,
         occlude: bool,
     ) -> Result<DeviceTensor> {
+        let _span = crate::trace::span(c"augment.run");
         self.ctx.bind_to_thread()?;
         let xv = &x.view;
         // Clips [B, T, 3, H, W]: one draw per clip, the images read as [B x T, 3, H, W].

@@ -568,6 +568,7 @@ impl Copier {
 
     /// Returns the step if it is complete.
     fn handle(&mut self, m: Msg) -> Result<Option<(u64, Pending)>> {
+        let _span = crate::trace::span(c"tensor.h2d");
         let (step, done) = match m {
             Msg::Begin { step, outs } => {
                 self.begin(step, outs);

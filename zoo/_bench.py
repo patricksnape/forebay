@@ -8,20 +8,105 @@ from __future__ import annotations
 import gc
 import json
 import os
-import resource
 import time
+
+import threading
 
 import numpy as np
 
 
-def rate(make, batches: int = 100, warm: int = 10) -> float:
+def _tree(pid: int) -> list:
+    """pid and all its descendants (DataLoader workers, decoder processes)."""
+    out, todo = [], [pid]
+    while todo:
+        p = todo.pop()
+        out.append(p)
+        try:
+            with open(f"/proc/{p}/task/{p}/children") as f:
+                todo.extend(int(c) for c in f.read().split())
+        except OSError:
+            pass
+    return out
+
+
+def _pss_bytes(pids) -> int:
+    """Proportional set size of the processes: shared pages (workers' shared memory, libraries)
+    counted once over the tree; pinned host memory included; the page cache (the dataset) not."""
+    total = 0
+    for p in pids:
+        try:
+            with open(f"/proc/{p}/smaps_rollup") as f:
+                for line in f:
+                    if line.startswith("Pss:"):
+                        total += int(line.split()[1]) * 1024
+                        break
+        except OSError:
+            pass
+    return total
+
+
+def _gpu_bytes(pids) -> int:
+    """GPU memory of the processes (NVML, every GPU): CUDA contexts, the loaders' buffers and
+    PyTorch's caching allocator."""
+    try:
+        import pynvml
+
+        pynvml.nvmlInit()
+        want, total = set(pids), 0
+        for i in range(pynvml.nvmlDeviceGetCount()):
+            h = pynvml.nvmlDeviceGetHandleByIndex(i)
+            for pr in pynvml.nvmlDeviceGetComputeRunningProcesses(h):
+                if pr.pid in want and pr.usedGpuMemory:
+                    total += pr.usedGpuMemory
+        return total
+    except Exception:  # noqa: BLE001 (no NVML: report nothing rather than fail the bench)
+        return 0
+
+
+class Memory:
+    """Peak host RAM (PSS over this process tree) and GPU memory while a loader runs, sampled every
+    `period` s, also as the increase over the moment it started (the interpreter, libraries and
+    CUDA context are there for every loader)."""
+
+    def __init__(self, period: float = 0.2):
+        self.period, self.ram, self.vram, self.ram0, self.vram0 = period, 0, 0, 0, 0
+        self._stop = threading.Event()
+
+    def __enter__(self):
+        pids = _tree(os.getpid())
+        self.ram0, self.vram0 = _pss_bytes(pids), _gpu_bytes(pids)
+        self.ram, self.vram = self.ram0, self.vram0
+        self._t = threading.Thread(target=self._run, daemon=True)
+        self._t.start()
+        return self
+
+    def _run(self):
+        while not self._stop.wait(self.period):
+            pids = _tree(os.getpid())
+            self.ram = max(self.ram, _pss_bytes(pids))
+            self.vram = max(self.vram, _gpu_bytes(pids))
+
+    def __exit__(self, *exc):
+        self._stop.set()
+        self._t.join()
+
+
+def rate(make, batches: int = 100, warm: int = 10, mem: Memory | None = None, stats: dict | None = None) -> float:
     """samples/s of the iterator `make()` yields: batches of anything with a sample count
-    (`len(first tensor)`); the iterator is closed after."""
+    (`len(first tensor)`); the iterator is closed after. `mem`: a Memory sampling while it runs;
+    `stats["ttfb_s"]`: seconds from make() to the first batch (worker start-up, index loading,
+    kernel compiles: what a training job waits before its first step)."""
     import torch
 
+    if mem is not None:
+        with mem:
+            return rate(make, batches, warm, stats=stats)
+    t_start = time.perf_counter()
     it = iter(make())
     n, t0 = 0, None
     for i, b in enumerate(it):
+        if i == 0 and stats is not None:
+            stats["ttfb_s"] = time.perf_counter() - t_start
         if i == warm:
             torch.cuda.synchronize()
             t0, n = time.perf_counter(), 0
@@ -69,18 +154,38 @@ def best_workers(make_for, options=(4, 8, 12), batches: int = 40, warm: int = 8)
 
 def compare(entry: str, loaders: dict, repeats: int = 3, batches: int = 100, warm: int = 10):
     """loaders: name -> make(); prints and returns {name: median samples/s} (+ JSON line ZOOBENCH)."""
-    for make in loaders.values():  # warm caches / compile once
-        rate(make, max(10, batches // 5), warm)
+    cold = {}
+    for k, make in loaders.items():  # warm caches / compile once (its first batch: the cold start)
+        st = {}
+        rate(make, max(10, batches // 5), warm, stats=st)
+        cold[k] = st.get("ttfb_s", float("nan"))
     runs = {k: [] for k in loaders}
+    mems = {k: [] for k in loaders}
+    ttfb = {k: [] for k in loaders}
     for _ in range(repeats):
         for k, make in loaders.items():
-            runs[k].append(rate(make, batches, warm))
+            m, st = Memory(), {}
+            runs[k].append(rate(make, batches, warm, mem=m, stats=st))
+            mems[k].append(m)
+            ttfb[k].append(st.get("ttfb_s", float("nan")))
     med = {k: float(np.median(v)) for k, v in runs.items()}
+    gb = lambda x: x / 2**30  # noqa: E731
+    # Per loader: the peak over its runs, and the peak increase over the moment each run started.
+    mem = {k: dict(ram_gb=gb(max(m.ram for m in ms)), ram_added_gb=gb(max(m.ram - m.ram0 for m in ms)),
+                   vram_gb=gb(max(m.vram for m in ms)), vram_added_gb=gb(max(m.vram - m.vram0 for m in ms)))
+           for k, ms in mems.items()}
     base = med[next(iter(med))]
     for k, v in med.items():
         print(f"  {k:28s} {v:9.0f} samples/s  x{v / base:5.2f}  runs {np.round(runs[k]).astype(int).tolist()}")
-    print(f"  peak RSS {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20:.1f} GB (this process)")
-    print("ZOOBENCH " + json.dumps({"entry": entry, "samples_per_s": med, "runs": runs, "cpus": os.cpu_count()}))
+    for k, m in mem.items():
+        print(f"  {k:28s} RAM peak {m['ram_gb']:5.1f} GB (+{m['ram_added_gb']:4.1f} by the loader), "
+              f"VRAM peak {m['vram_gb']:4.1f} GB (+{m['vram_added_gb']:4.1f})")
+    first = {k: dict(cold_s=cold[k], warm_s=float(np.median(v))) for k, v in ttfb.items()}
+    for k, f in first.items():
+        print(f"  {k:28s} first batch {f['cold_s']:6.2f} s cold (first run in the process), "
+              f"{f['warm_s']:6.2f} s warm (median)")
+    print("ZOOBENCH " + json.dumps({"entry": entry, "samples_per_s": med, "runs": runs, "memory": mem,
+                                    "first_batch": first, "cpus": os.cpu_count()}))
     return med
 
 

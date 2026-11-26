@@ -332,6 +332,7 @@ impl RowSource {
         columns: Option<&[usize]>,
         window: Option<(u32, u32)>,
     ) -> Result<Vec<Vec<Option<Buf>>>> {
+        let _span = crate::trace::span(c"rows.read");
         let all: Vec<usize> = (0..self.names.len()).collect();
         let cols = columns.unwrap_or(&all);
         let mut reqs = Vec::with_capacity(rows.len() * cols.len());

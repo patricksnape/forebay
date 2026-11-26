@@ -165,6 +165,7 @@ impl BufferPool {
         let mut g = p.state.lock().unwrap();
         let t0 = std::time::Instant::now();
         let mut warned = false;
+        let mut waiting = None;
         loop {
             // Only when the consumer holds every buffer (not when they are in batches still being
             // decoded: that is ordinary backpressure from a slow source).
@@ -197,6 +198,10 @@ impl BufferPool {
                 drop(g);
                 // SAFETY: the lane writes every byte of a batch it hands out before the ready event.
                 return Ok(unsafe { stream.alloc::<u8>(p.bytes) }?);
+            }
+            // (Every buffer out: the consumer holds them, or they are in batches being made.)
+            if waiting.is_none() {
+                waiting = Some(crate::trace::span(c"pool.wait"));
             }
             g = p.cv.wait_timeout(g, Duration::from_millis(100)).unwrap().0;
         }

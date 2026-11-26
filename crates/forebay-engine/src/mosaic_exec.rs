@@ -98,6 +98,7 @@ impl MosaicExec {
         cls: Vec<Imported>,
         positions: &[u64],
     ) -> Result<(DeviceTensor, Vec<Vec<f32>>, Vec<Vec<i64>>)> {
+        let _span = crate::trace::span(c"mosaic.run");
         self.ctx.bind_to_thread()?;
         let b = positions.len();
         let s = self.spec.imgsz as i64;
