@@ -1,0 +1,10 @@
+{
+ "name": "crop_resize",
+ "arch": 75,
+ "num_warps": 4,
+ "shared": 0,
+ "params": 9,
+ "user_params": 7,
+ "block": 256,
+ "source_sha256": "0c67f372e921b81d930fcf9ce5f4ea6d038ced232abc9215432fdabede72719c"
+}

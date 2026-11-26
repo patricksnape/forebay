@@ -19,7 +19,7 @@ use cudarc::driver::{
 };
 use forebay_core::arena::Region;
 use forebay_core::{Arena, Buf};
-use forebay_cuda::kernels::{CropDesc, crop_resize};
+use forebay_cuda::kernels::CropDesc;
 use forebay_cuda::pinned::PinnedRegion;
 use forebay_image::{CropPlan, Decoder, random_resized_crop};
 use forebay_io::{
@@ -1458,7 +1458,7 @@ pub struct ImageLane {
     window_sched: Option<Scheduler>,
     stream: Arc<CudaStream>,
     ctx: Arc<CudaContext>,
-    kernel: CudaFunction,
+    kernel: forebay_cuda::triton::Kernel,
     pool: BufferPool,
     dstage: CudaSlice<u8>,
     /// GPU decoded pool (cfg.gpu_pool_bytes): whole decoded images, cut by the kernel.
@@ -2254,7 +2254,8 @@ impl ImageLane {
         let ctx = CudaContext::new(cfg.device)?;
         ctx.bind_to_thread()?;
         let stream = ctx.new_stream()?;
-        let kernel = crop_resize(&ctx)?;
+        // (Triton: compiled for this GPU when the pipeline was built, else the embedded baseline.)
+        let kernel = forebay_cuda::triton::load(&ctx, "crop_resize")?;
         // Staging: a scaled crop decode is <= ~(2 x out + iMCU) per side (~0.7 MB at 224); one
         // reserved zero pixel at offset 0 for failed items.
         let cpu = cfg.resize == Resize::Cpu;
@@ -3462,29 +3463,30 @@ impl ImageLane {
             }
         }
         let descs_ptr = self.dstage.device_ptr(&self.stream).0 + descs_off as u64;
-        let lc = LaunchConfig {
-            grid_dim: (
-                (w as u32).div_ceil(32),
-                (h as u32).div_ceil(8),
-                self.slots as u32,
-            ),
-            block_dim: (32, 8, 1),
-            shared_mem_bytes: 0,
-        };
+        let lc = self.kernel.config((
+            self.slots as u32,
+            ((w * h) as u32).div_ceil(self.kernel.meta.block.max(1)),
+            1,
+        ));
         // Frames decompressed on the GPU live in the device region, the rest in staging.
         let src_base: u64 = match (&gpu_out.frames, &self.gpu) {
             _ if pooled || gpu_jpeg => 0,
             (true, Some(g)) => g.region.device_ptr(&self.stream).0,
             _ => self.dstage.device_ptr(&self.stream).0,
         };
-        let mut lb = self.stream.launch_builder(&self.kernel);
+        let mut lb = self.stream.launch_builder(&self.kernel.function);
+        // (The descriptors three times: the Triton kernel reads them as int64 / int32 / float32.)
         lb.arg(&src_base)
+            .arg(&descs_ptr)
+            .arg(&descs_ptr)
             .arg(&descs_ptr)
             .arg(&mut out)
             .arg(&w)
             .arg(&h);
-        // SAFETY: arguments match crop_resize(staging, descs, out, dw, dh); every desc lies inside
-        // the uploaded staging bytes; `out` holds batch * 3 * h * w bytes; grid z = batch.
+        self.kernel.finish_args(&mut lb, 7).map_err(Error::Other)?;
+        // SAFETY: arguments match forebay.kernels.crop_resize(staging, d64, d32, df, out, dw, dh) +
+        // Triton's scratch pointers; every desc lies inside the uploaded staging bytes; `out` holds
+        // batch * 3 * h * w bytes; grid x = batch.
         unsafe { lb.launch(lc) }?;
         // GPU JPEG buffers: freed (stream-ordered on their decode streams) after the kernel read them.
         let bufs = std::mem::take(&mut *b.jpeg_bufs.lock().unwrap());

@@ -1332,6 +1332,13 @@ class Pipeline:
 
             self._state["_checked"] = True
             warn_on_start(self)
+        if getattr(_forebay, "HAS_CUDA", False):
+            # The built-in Triton kernels compiled for this GPU before any lane loads them (once per
+            # process; on failure they run from the embedded baseline PTX, with a warning).
+            from forebay.kernels import ensure_compiled
+
+            for d in (self._devices or (self._device,)):
+                ensure_compiled(d)
         if self._devices and len(self._devices) > 1:
             # One lane per device in this process: device i is data-parallel rank r * n + i.
             n, (size, r) = len(self._devices), self.plan.rank

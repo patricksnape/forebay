@@ -84,7 +84,10 @@ unsafe impl cudarc::driver::DeviceRepr for CropDesc {}
 // SAFETY: all fields are integers / floats, for which all-zero bits are valid.
 unsafe impl cudarc::driver::ValidAsZeroBits for CropDesc {}
 
-/// Load the batched crop + resize kernel (packed RGB staging -> planar uint8 [B, 3, h, w]):
+/// The CUDA C reference of the crop + resize kernel, kept for examples/triton_vs_cuda (re-measuring
+/// Triton against CUDA C on new GPUs): the image lane runs the Triton port (forebay.kernels.crop_resize
+/// through [`crate::triton`]). Load the batched crop + resize kernel (packed RGB staging -> planar
+/// uint8 [B, 3, h, w]):
 /// `crop_resize(staging, descs, out, dw, dh)`, grid (ceil(dw/32), ceil(dh/8), B), block (32, 8).
 pub fn crop_resize(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> {
     static PTX: OnceLock<Result<Ptx, String>> = OnceLock::new();

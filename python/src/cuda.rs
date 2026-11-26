@@ -179,8 +179,34 @@ unsafe extern "C" fn capsule_destructor(cap: *mut pyo3::ffi::PyObject) {
     }
 }
 
+/// Hand Rust's kernel launcher a cubin Triton compiled for this GPU (forebay.kernels.ensure_compiled):
+/// `meta` is forebay.kernels.aot's JSON.
+#[pyfunction]
+fn register_triton_kernel(name: &str, cubin: Vec<u8>, meta: &str) -> PyResult<()> {
+    let m =
+        forebay_cuda::triton::Meta::parse(meta).map_err(pyo3::exceptions::PyValueError::new_err)?;
+    forebay_cuda::triton::register(name, cubin, m);
+    Ok(())
+}
+
+/// Where Rust's launcher loads kernel `name` from on device 0 now: "runtime" (a cubin for this GPU)
+/// or "baseline" (the embedded PTX).
+#[pyfunction]
+fn triton_kernel_source(name: &str) -> PyResult<&'static str> {
+    let ctx = cudarc::driver::CudaContext::new(0)
+        .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("{e:?}")))?;
+    let k = forebay_cuda::triton::load(&ctx, name)
+        .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("{e:?}")))?;
+    Ok(match k.source {
+        forebay_cuda::triton::Source::Runtime => "runtime",
+        forebay_cuda::triton::Source::Baseline => "baseline",
+    })
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<VideoDecoder>()?;
     m.add_class::<Frame>()?;
+    m.add_function(wrap_pyfunction!(register_triton_kernel, m)?)?;
+    m.add_function(wrap_pyfunction!(triton_kernel_source, m)?)?;
     Ok(())
 }
