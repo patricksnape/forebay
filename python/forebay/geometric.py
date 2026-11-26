@@ -333,6 +333,17 @@ def _grid(pr, dev, H: int, W: int, with_mask: bool = False):
     return grid, (qx >= 0) & (qx < cw) & (qy >= 0) & (qy < ch)
 
 
+def _out_shape(x, role, ch: int, cw: int) -> tuple:
+    """x's shape with its spatial dims replaced by (ch, cw), in x's own layout (as _nchw reads it)."""
+    s = list(x.shape)
+    if x.ndim == 3:
+        return (s[0], ch, cw)
+    t, _ = _nchw(x, role)
+    if t.data_ptr() == x.data_ptr() and t.shape == x.shape:  # NCHW
+        return (s[0], s[1], ch, cw)
+    return (s[0], ch, cw, s[3])  # NHWC
+
+
 def _nchw(x, role):
     """(tensor as [B, C, H, W], restore function)."""
     if x.ndim == 3:  # [B, H, W]
@@ -355,10 +366,13 @@ def _spatial(x, role):
     return t.shape[2], t.shape[3]
 
 
-def apply(batch: dict, ops, targets: dict, seed: int, positions=None, size=None, pr: dict | None = None) -> dict:
+def apply(batch: dict, ops, targets: dict, seed: int, positions=None, size=None, pr: dict | None = None,
+          native: bool = True) -> dict:
     """The transformed batch: every target column by its role, one draw per sample. size: the
     input (H, W) when no image-like target gives it (points / boxes only). pr: params(ops, seed,
-    positions, H, W) when the caller has them (forebay.augment draws them once per batch)."""
+    positions, H, W) when the caller has them (forebay.augment draws them once per batch). native:
+    dense targets on CUDA through forebay.warp's fused kernel (one launch each); False: the
+    grid_sample reference."""
     import torch
     import torch.nn.functional as F
 
@@ -372,7 +386,8 @@ def apply(batch: dict, ops, targets: dict, seed: int, positions=None, size=None,
             raise ValueError(f"geometric: {c} is {_spatial(batch[c], targets[c])}, {spatial[0]} is {(H, W)}")
     pr = params(ops, seed, pos, H, W) if pr is None else pr
     dev = batch[spatial[0]].device if spatial else next(batch[c] for c in targets if c in batch).device
-    grid, inside = _grid(pr, dev, H, W, with_mask=True) if spatial else (None, None)
+    fused = native and dev.type == "cuda"
+    grid, inside = _grid(pr, dev, H, W, with_mask=True) if spatial and not fused else (None, None)
     out = dict(batch)
     for c, role in targets.items():
         if c not in batch or role == "none":
@@ -385,7 +400,26 @@ def apply(batch: dict, ops, targets: dict, seed: int, positions=None, size=None,
                       np.repeat(pos, T))
             out[c] = g[c].reshape(B, T, *g[c].shape[1:])
             continue
-        if role in ("image", "mask", "depth", "vector_field"):
+        if role in ("image", "mask", "depth", "vector_field") and fused:
+            from forebay.warp import params_buffer, warp
+
+            t, _ = _nchw(x, role)
+            L = None
+            if role == "vector_field":
+                sf = np.zeros((len(pos), 2, 2))
+                sf[:, 0, 0], sf[:, 1, 1] = pr["sx"] * pr["fx"], pr["sy"] * pr["fy"]
+                L = np.linalg.inv(pr["affine_inv"])[:, :2, :2] @ sf
+            buf = params_buffer(pr, len(pos), L)
+            if not (role == "image" and t.shape[1] == 3):
+                buf[:, 16:19] = 0.0
+            elif t.dtype != torch.uint8:
+                buf[:, 16:19] /= 255
+            prm = to_device(buf, dev)
+            o_full = torch.empty(_out_shape(x, role, pr["ch"], pr["cw"]), device=dev, dtype=x.dtype)
+            o, _ = _nchw(o_full, role)
+            warp(t, role, prm, pr["ch"], pr["cw"], o, pr["affine"])
+            out[c] = o_full
+        elif role in ("image", "mask", "depth", "vector_field"):
             t, back = _nchw(x, role)
             mode = "nearest" if role == "mask" else "bilinear"
             y = F.grid_sample(t.float(), grid, mode=mode, align_corners=False)

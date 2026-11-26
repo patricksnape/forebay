@@ -854,6 +854,13 @@ def bake_for(pipe, out: str, codec: str | None = None, verify: int = 16, frames:
 MIN_DIVERSITY = 0.97
 
 
+def _mem_available_mb() -> int:
+    try:
+        return int(next(x for x in open("/proc/meminfo") if x.startswith("MemAvailable")).split()[1]) // 1024
+    except (OSError, StopIteration):
+        return 8192
+
+
 def block_plan(pipe, min_diversity: float = MIN_DIVERSITY):
     """A window plan reading `pipe`'s (baked) dataset in whole blocks, or None to keep its plan.
 
@@ -863,7 +870,8 @@ def block_plan(pipe, min_diversity: float = MIN_DIVERSITY):
     order each epoch, items shuffled within a resident pool), so batches mix fewer distant rows. The
     candidates are compared with Pipeline.tradeoffs (no IO): the fewest GETs per sample whose label
     diversity stays >= min_diversity of i.i.d.; datasets without labels get the largest pool (the
-    most mixing). Returns (Window, the chosen row of the comparison) or None (the pipeline already
+    most mixing). Pools are sized to the available memory (the arena holds four), and blocks must
+    at least halve the requests. Returns (Window, the chosen row of the comparison) or None (the pipeline already
     has a window plan or a rule, or is video / patches / audio / python)."""
     import forebay as fb
     from forebay.tradeoffs import tradeoffs
@@ -872,10 +880,16 @@ def block_plan(pipe, min_diversity: float = MIN_DIVERSITY):
         return None
     if any(getattr(pipe, a, None) is not None for a in ("_video", "_patches", "_audio", "_python")):
         return None
-    cands = [{"window": fb.Window(reuse=1, pool_mb=pool, block_mb=block)}
-             for pool in (512, 1024) for block in (2, 8, 16)]
+    # The window arena holds four pools (the previous window, this one, two prefetched): pools whose
+    # arena would take more than a quarter of the available memory are not candidates (RAFT's bake
+    # with a 1 GB pool held ~4 GB of host memory and, with its page cache, hit a 12 GB limit).
+    avail_mb = _mem_available_mb()
+    pools = [pool for pool in (256, 512, 1024) if 4 * pool <= max(avail_mb // 4, 256)]
+    cands = [{"window": fb.Window(reuse=1, pool_mb=pool, block_mb=block)} for pool in pools for block in (2, 8, 16)]
     rows = tradeoffs(pipe, cands, steps=200, print_report=False)
-    ok = [r for r in rows if r["diversity"] is None or r["diversity"] >= min_diversity]
+    # Blocks must at least halve the requests (items read one GET each): samples of several MB
+    # (RAFT: 0.89 GETs per sample in 8 MB blocks) gain nothing for the arena's memory.
+    ok = [r for r in rows if (r["diversity"] is None or r["diversity"] >= min_diversity) and r["gets_per_sample"] <= 0.5]
     if not ok:
         return None
     if all(r["diversity"] is None for r in ok):  # no labels to judge mixing: the largest pool, then fewest GETs

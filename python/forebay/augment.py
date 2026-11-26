@@ -299,6 +299,16 @@ def _params_py(ops, seed: int, positions, H: int, W: int, column: int = 0, geo: 
 
 
 def _occlude(y, boxes, frames: int = 1):
+    """Fill each image's boxes ([n, k, 4] y0, x0, h, w) with its mean colour (per channel), in place:
+    one fused kernel on CUDA (forebay.warp.fill_boxes), else _occlude_py (the reference)."""
+    if y.is_cuda:
+        from forebay.warp import fill_boxes
+
+        return fill_boxes(y, boxes, frames)
+    return _occlude_py(y, boxes, frames)
+
+
+def _occlude_py(y, boxes, frames: int = 1):
     """Fill each image's boxes ([n, k, 4] y0, x0, h, w) with its mean colour (per channel), in place."""
 
     if boxes.size == 0 or not (boxes[..., 2] > 0).any():
