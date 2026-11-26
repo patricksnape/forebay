@@ -42,6 +42,13 @@ KERNELS = {
                                             "H": "i32", "W": "i32", "T": "i32", "AXIS": "i32", "K": "i32",
                                             "BLOCK": "constexpr"}, {"BLOCK": 1024}, 4),
     **{f"augment_post_{d}": (_AUG, "augment_post", _augment_post(t), {"BLOCK": 1024}, 4) for d, t in _DT.items()},
+    **{f"augment_channel_mean_{d}": (_AUG, "augment_channel_mean", {"x_ptr": t, "mean_ptr": "*fp32", "HW": "i32",
+                                                                    "BLOCK": "constexpr"}, {"BLOCK": 1024}, 4)
+       for d, t in _DT.items()},
+    **{f"augment_occlude_{d}": (_AUG, "augment_occlude",
+                                {"img": t, "mean": "*fp32", "boxes": "*i64", "m_boxes": "i32", "C": "i32", "H": "i32",
+                                 "W": "i32", "s_b": "i64", "s_c": "i64", "s_h": "i64", "s_w": "i64",
+                                 "BLOCK": "constexpr"}, {"BLOCK": 1024}, 4) for d, t in _DT.items()},
     "augment_mean": (_AUG, "augment_mean", {"part_ptr": "*fp32", "mean_ptr": "*fp32", "NB": "i32", "INV": "fp32"},
                      {}, 1),
     "randaugment_hist": (_RA, "randaugment_hist", {"x_ptr": "*u8", "h_ptr": "*i32", "need_ptr": "*i32", "HW": "i32", "BLOCK": "constexpr"},

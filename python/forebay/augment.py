@@ -493,12 +493,8 @@ def fused(x, ops, seed: int, positions, frames: int = 1, dtype=None, pr: dict | 
     ch, cw = ex.out_size(H, W)
     out = torch.empty((N, 3, ch, cw), device=x.device, dtype=dtype or torch.float32)
     pos = np.asarray(positions, np.int64).reshape(-1)
-    boxes, m = ex.run(x.data_ptr(), int(frames), H, W, pos.tolist(), int(column), out.data_ptr(),
-                      torch.cuda.current_stream(x.device).cuda_stream)
-    if occlude and m:
-        from forebay.warp import fill_boxes
-
-        fill_boxes(out, np.frombuffer(boxes, np.int64).reshape(len(pos), m, 4), frames)
+    ex.run(x.data_ptr(), int(frames), H, W, pos.tolist(), int(column), out.data_ptr(), bool(occlude),
+           torch.cuda.current_stream(x.device).cuda_stream)
     return out
 
 

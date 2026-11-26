@@ -111,12 +111,15 @@ pub struct AugmentExec {
     mean: Kernel,
     blur: Kernel,
     post: Kernel,
+    channel_mean: Kernel,
+    occlude: Kernel,
     ra: Option<[Kernel; 4]>,
     ring: Vec<Slot>,
     next: usize,
     params: DevBuf,
     part: DevBuf,
     means: DevBuf,
+    channel_means: DevBuf,
     tmp_a: DevBuf,
     tmp_b: DevBuf,
     ra_bufs: [DevBuf; 2],
@@ -167,6 +170,8 @@ impl AugmentExec {
             mean: load("augment_mean")?,
             blur: load("augment_blur")?,
             post: load(&format!("augment_post_{out}"))?,
+            channel_mean: load(&format!("augment_channel_mean_{out}"))?,
+            occlude: load(&format!("augment_occlude_{out}"))?,
             ra: match spec.ra {
                 Some(_) => Some([
                     load("randaugment_hist")?,
@@ -183,6 +188,7 @@ impl AugmentExec {
             params: DevBuf { ptr: 0, cap: 0 },
             part: DevBuf { ptr: 0, cap: 0 },
             means: DevBuf { ptr: 0, cap: 0 },
+            channel_means: DevBuf { ptr: 0, cap: 0 },
             tmp_a: DevBuf { ptr: 0, cap: 0 },
             tmp_b: DevBuf { ptr: 0, cap: 0 },
             ra_bufs: [DevBuf { ptr: 0, cap: 0 }, DevBuf { ptr: 0, cap: 0 }],
@@ -207,8 +213,8 @@ impl AugmentExec {
     }
 
     /// Augment `n_img` = positions x `frames` uint8 images [n_img, 3, h, w] (contiguous, at `x`)
-    /// into `out` [n_img, 3, ch, cw] (the stage's dtype), column `column`, on `stream`. Returns the
-    /// occlusion boxes drawn ([samples][max count][4], for the caller's occlusion pass).
+    /// into `out` [n_img, 3, ch, cw] (the stage's dtype), column `column`, on `stream`; with
+    /// `occlude`, Occlude's boxes are filled last (a clip's frames share its boxes).
     ///
     /// # Safety
     /// `x` must hold n_img x 3 x h x w bytes and `out` n_img x 3 x ch x cw elements of the stage's
@@ -224,8 +230,9 @@ impl AugmentExec {
         positions: &[u64],
         column: u32,
         out: u64,
+        occlude: bool,
         stream: sys::CUstream,
-    ) -> Result<Vec<Vec<[i64; 4]>>> {
+    ) -> Result<()> {
         self.ctx.bind_to_thread()?;
         self.last_stream = stream;
         let n = positions.len();
@@ -384,6 +391,16 @@ impl AugmentExec {
             pk.put(&on),
             pk.put(&sig),
         ];
+        // Occlude's boxes per image (a clip's frames repeat its sample's boxes).
+        let m_boxes = a.occlude.first().map_or(0, |v| v.len());
+        let occluded = occlude && a.occlude.iter().flatten().any(|b| b[2] > 0);
+        let boxes_off = occluded.then(|| {
+            let t = frames.max(1) as usize;
+            let bx: Vec<i64> = (0..n * t)
+                .flat_map(|i| a.occlude[i / t].iter().flatten().copied())
+                .collect();
+            pk.put(&bx)
+        });
         // Upload through the next pinned slot (reused only once its last copy completed).
         let slot = &mut self.ring[self.next];
         self.next = (self.next + 1) % RING;
@@ -614,7 +631,41 @@ impl AugmentExec {
                     .map_err(Error::Other)?;
             }
         }
-        Ok(a.occlude)
+        if let Some(off) = boxes_off {
+            let cm = self.channel_means.ensure(n_img as usize * 3 * 4, stream)?;
+            let plane = (ch * cw) as i64;
+            // SAFETY: `out` is the contiguous [n_img, 3, ch, cw] output; the boxes were uploaded with
+            // the parameters (n_img x m_boxes x 4 int64).
+            unsafe {
+                self.channel_mean
+                    .launch_raw(
+                        stream,
+                        (n_img * 3, 1, 1),
+                        &[Arg::Ptr(out), Arg::Ptr(cm), Arg::I32(plane as i32)],
+                    )
+                    .map_err(Error::Other)?;
+                self.occlude
+                    .launch_raw(
+                        stream,
+                        (n_img, (ch * cw).div_ceil(BLOCK), 1),
+                        &[
+                            Arg::Ptr(out),
+                            Arg::Ptr(cm),
+                            Arg::Ptr(dp + off as u64),
+                            Arg::I32(m_boxes as i32),
+                            Arg::I32(3),
+                            Arg::I32(ch as i32),
+                            Arg::I32(cw as i32),
+                            Arg::I64(3 * plane),
+                            Arg::I64(plane),
+                            Arg::I64(cw as i64),
+                            Arg::I64(1),
+                        ],
+                    )
+                    .map_err(Error::Other)?;
+            }
+        }
+        Ok(())
     }
 }
 

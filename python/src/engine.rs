@@ -2832,12 +2832,12 @@ impl AugmentExec {
 
     /// Augment x (uint8 [n x frames, 3, h, w] contiguous, at device pointer `x`) into `out` (the
     /// output dtype, [n x frames, 3, ch, cw]) on CUDA stream `stream` (PyTorch's
-    /// torch.cuda.current_stream().cuda_stream). Returns the occlusion boxes (int64 [n, m, 4]
-    /// bytes, m 0 without Occlude).
+    /// torch.cuda.current_stream().cuda_stream); `occlude`: fill Occlude's boxes (when the stage
+    /// has one) last.
     #[allow(clippy::too_many_arguments)]
-    fn run<'py>(
+    fn run(
         &self,
-        py: Python<'py>,
+        py: Python<'_>,
         x: u64,
         frames: u32,
         h: u32,
@@ -2845,35 +2845,28 @@ impl AugmentExec {
         positions: Vec<i64>,
         column: u32,
         out: u64,
+        occlude: bool,
         stream: u64,
-    ) -> PyResult<(Bound<'py, pyo3::types::PyBytes>, usize)> {
+    ) -> PyResult<()> {
         let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
-        let boxes = py
-            .detach(|| {
-                let mut ex = self.inner.lock().unwrap();
-                // SAFETY: the Python side passes tensors of the documented sizes on this device and
-                // PyTorch's stream; they stay alive until the stream ran (the caller holds them).
-                unsafe {
-                    ex.run(
-                        x,
-                        frames,
-                        h,
-                        w,
-                        &pos,
-                        column,
-                        out,
-                        stream as cudarc::driver::sys::CUstream,
-                    )
-                }
-            })
-            .map_err(err)?;
-        let m = boxes.first().map_or(0, |v| v.len());
-        let b: Vec<u8> = boxes
-            .iter()
-            .flatten()
-            .flatten()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
-        Ok((pyo3::types::PyBytes::new(py, &b), m))
+        py.detach(|| {
+            let mut ex = self.inner.lock().unwrap();
+            // SAFETY: the Python side passes tensors of the documented sizes on this device and
+            // PyTorch's stream; they stay alive until the stream ran (the caller holds them).
+            unsafe {
+                ex.run(
+                    x,
+                    frames,
+                    h,
+                    w,
+                    &pos,
+                    column,
+                    out,
+                    occlude,
+                    stream as cudarc::driver::sys::CUstream,
+                )
+            }
+        })
+        .map_err(err)
     }
 }

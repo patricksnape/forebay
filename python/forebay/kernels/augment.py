@@ -289,9 +289,22 @@ def augment_mean(part_ptr, mean_ptr, NB, INV):
 
 
 @triton.jit
+def augment_channel_mean(x_ptr, mean_ptr, HW, BLOCK: tl.constexpr):
+    """Per image and channel (program id = image x 3 + channel) of a contiguous [N, 3, H, W] batch:
+    the plane's mean in float32 (Occlude's fill, measured before any box is filled)."""
+    plane = tl.program_id(0).to(tl.int64)
+    acc = tl.zeros([BLOCK], tl.float32)
+    for i in range(0, HW, BLOCK):
+        offs = i + tl.arange(0, BLOCK)
+        acc += tl.load(x_ptr + plane * HW + offs, mask=offs < HW, other=0.0).to(tl.float32)
+    tl.store(mean_ptr + plane, tl.sum(acc, 0) / HW)
+
+
+@triton.jit
 def augment_occlude(img, mean, boxes, m_boxes, C, H, W, s_b, s_c, s_h, s_w, BLOCK: tl.constexpr):
-    """Occlusion (RAFT's eraser): fill each image's boxes ([B, m, 4] y0, x0, h, w; h 0: none) with its mean colour."""
-    b = tl.program_id(0)
+    """Occlusion (RAFT's eraser): fill each image's boxes ([B, m, 4] int64 y0, x0, h, w; h 0: none)
+    with its per-channel mean (float32 [B, C])."""
+    b = tl.program_id(0).to(tl.int64)
     offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
     live = offs < H * W
     y = offs // W

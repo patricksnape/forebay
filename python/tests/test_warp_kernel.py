@@ -111,6 +111,8 @@ _EXEC_OPS = [
      A.RandomGrayscale(0.3), A.RandomGamma(), A.RandomErasing(0.5, mode="pixel")),
     (A.ColorJitter(0.2, 0.5, 0.0, 0.0), A.GaussianBlur(9, (0.5, 2.0), 0.6), A.Normalize(), A.RandomErasing(0.6, mode="rand")),
     (G.HFlip(0.5), A.RandomErasing(0.7, mode="const", value=(0.1, 0.2, 0.3))),
+    (G.RandomScaleCrop((200, 300), scale=(-0.2, 0.3)), A.ColorJitter(0.4, 0.4, 0.4, 0.1),
+     A.Occlude(p=0.8, count=(1, 3), size=(20, 60))),
 ]
 
 
