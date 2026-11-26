@@ -150,17 +150,20 @@ def _one(ops, t):
     return next((o for o in ops if isinstance(o, t)), None)
 
 
-def params(ops, seed: int, positions, H: int, W: int, column: int = 0) -> dict:
+def params(ops, seed: int, positions, H: int, W: int, column: int = 0, geo: dict | None = None) -> dict:
     """Every draw, per sample (numpy): geometric (forebay.geometric.params, or None), ColorJitter
     factors [n, 4] and order codes [n, 4], grayscale [n], gamma [n], blur on / sigma [n], erase box
     [n, 4] (i, j, h, w; h = 0: none), occlusion boxes, output size (ch, cw). `column`: which
-    augmented column (ColorJitter(asymmetric=) gives columns > 0 their own jitter draws)."""
+    augmented column (ColorJitter(asymmetric=) gives columns > 0 their own jitter draws). geo: the
+    geometric draws (forebay.geometric.params of the geometric ops) when already made: they are
+    the same for every column of a batch."""
     _check(ops)
     pos = np.asarray(positions, np.int64)
     n = len(pos)
     u = lambda op, k: uniform(seed, pos, op, k)  # noqa: E731
+    geo_pr = geo
     geo = [o for o in ops if isinstance(o, _GEOMETRIC)]
-    g = geometric_params(geo, seed, pos, H, W) if geo else None
+    g = geo_pr if geo_pr is not None else (geometric_params(geo, seed, pos, H, W) if geo else None)
     ch, cw = (g["ch"], g["cw"]) if g is not None else (H, W)
     out = dict(geometric=g, ch=int(ch), cw=int(cw))
     cj = _one(ops, ColorJitter)
@@ -242,7 +245,6 @@ def params(ops, seed: int, positions, H: int, W: int, column: int = 0) -> dict:
 
 def _occlude(y, boxes, frames: int = 1):
     """Fill each image's boxes ([n, k, 4] y0, x0, h, w) with its mean colour (per channel), in place."""
-    import torch
 
     if boxes.size == 0 or not (boxes[..., 2] > 0).any():
         return y
@@ -632,7 +634,7 @@ BLOCK = 1024
 
 
 def fused(x, ops, seed: int, positions, frames: int = 1, dtype=None, pr: dict | None = None, column: int = 0,
-          occlude: bool = True):
+          occlude: bool = True, geo: dict | None = None):
     """The augmented batch by the fused Triton kernels (x uint8 [N, 3, H, W] contiguous on a CUDA
     device, N = len(positions) x frames); float32, or `dtype` (torch.bfloat16 / float16)."""
     import torch
@@ -648,27 +650,27 @@ def fused(x, ops, seed: int, positions, frames: int = 1, dtype=None, pr: dict | 
         from forebay.randaugment import apply_fused as ra_fused
 
         x = ra_fused(x, ra, seed, positions, frames)
-    pr = pr or params(ops, seed, positions, H, W, column)
+    pr = pr or params(ops, seed, positions, H, W, column, geo=geo)
     dev = x.device
     ch, cw = pr["ch"], pr["cw"]
     n = len(positions)
-    from forebay.geometric import to_device
-
-    D = lambda a, t: to_device(a, dev, t)  # noqa: E731 (pinned, non-blocking: no host stall)
     g = pr["geometric"]
     if g is not None:
         geo = np.concatenate([g["inv"][:, :2].reshape(n, 6), g["affine_inv"][:, :2].reshape(n, 6),
                               np.tile(np.asarray(g["fill"]) / 255, (n, 1))], 1)
     else:
         geo = np.zeros((n, 15))
-    geo = D(geo, torch.float32)
-    fac, order = D(pr["cj_factors"], torch.float32), D(pr["cj_order"], torch.int32)
-    gray, gam = D(pr["gray"], torch.int32), D(pr["gamma"], torch.float32)
-    box = D(pr["erase"], torch.int32)
-    ev, key = D(pr["erase_value"], torch.float32), D(pr["erase_key"], torch.int64)
     nm, er, bl = _one(ops, Normalize), _one(ops, RandomErasing), _one(ops, GaussianBlur)
-    norm = D(list(nm.mean if nm else (0, 0, 0)) + list(nm.std if nm else (1, 1, 1))
-             + (_value3(er) if er else [0.0] * 3), torch.float32)
+    from forebay.geometric import to_device_many
+
+    # One pinned upload for every per-sample parameter (they were 9 separate uploads per call).
+    geo, fac, order, gray, gam, box, ev, key, norm, on, sig = to_device_many([
+        (geo, torch.float32), (pr["cj_factors"], torch.float32), (pr["cj_order"], torch.int32),
+        (pr["gray"], torch.int32), (pr["gamma"], torch.float32), (pr["erase"], torch.int32),
+        (pr["erase_value"], torch.float32), (pr["erase_key"], torch.int64),
+        (list(nm.mean if nm else (0, 0, 0)) + list(nm.std if nm else (1, 1, 1))
+         + (_value3(er) if er else [0.0] * 3), torch.float32),
+        (pr["blur_on"], torch.int32), (pr["sigma"], torch.float32)], dev)
     nb = triton.cdiv(ch * cw, BLOCK)
     epix = er is not None and er.mode == "pixel"
     flags = dict(GEOM=g is not None, AFFINE=g is not None and bool(g["affine"]), CJ=_one(ops, ColorJitter) is not None, GRAY=bool(pr["gray"].any()),
@@ -686,7 +688,6 @@ def fused(x, ops, seed: int, positions, frames: int = 1, dtype=None, pr: dict | 
                        MODE=1, NORM=nm is not None and not blur, ERASE=er is not None and not blur, EPIX=epix, **flags)
     if not blur:
         return _occlude(out, pr["occlude"], frames) if occlude else out
-    on, sig = D(pr["blur_on"], torch.int32), D(pr["sigma"], torch.float32)
     tmp = torch.empty_like(out)
     grid = (N * 3, nb)
     k["blur"][grid](out, tmp, on, sig, ch, cw, frames, AXIS=0, K=bl.kernel_size, BLOCK=BLOCK)
@@ -724,16 +725,27 @@ class Augment:
         if not cols:
             raise ValueError(f"augment: none of {self.columns} in the batch ({sorted(batch)})")
         oc = _one(self.ops, Occlude)
+        # The geometric draws are the same for every column and target of the batch: made once
+        # (they were redrawn per column and again for the targets: a third of the stage's host time).
+        geo = {}
+
+        def geo_for(H, W):
+            if not self._geo:
+                return None
+            if (H, W) not in geo:
+                geo[(H, W)] = geometric_params(list(self._geo), self.seed, pos, H, W)
+            return geo[(H, W)]
         for k, c in enumerate(cols):
             x = batch[c]
             occ = oc is not None and (oc.columns is None or c in oc.columns)
             if x.ndim == 5:  # video [B, T, 3, H, W]: one draw per clip
                 B, T = x.shape[:2]
                 y = fused(x.reshape(B * T, *x.shape[2:]), self.ops, self.seed, pos, T, self.dtype, column=k,
-                          occlude=occ)
+                          occlude=occ, geo=geo_for(*x.shape[-2:]))
                 out[c] = y.reshape(B, T, *y.shape[1:])
             else:
-                out[c] = fused(x, self.ops, self.seed, pos, 1, self.dtype, column=k, occlude=occ)
+                out[c] = fused(x, self.ops, self.seed, pos, 1, self.dtype, column=k, occlude=occ,
+                               geo=geo_for(*x.shape[-2:]))
         others = self._others(batch) if self._geo else {}
         if others:
             from forebay.geometric import apply
@@ -742,6 +754,6 @@ class Augment:
 
             tg = dict(others)
             size = _spatial(batch[cols[0]], "image")  # the augmented column's input size
-            g = apply(dict(batch), self._geo, tg, self.seed, pos, size=size)
+            g = apply(dict(batch), self._geo, tg, self.seed, pos, size=size, pr=geo_for(*size) if size else None)
             out.update({k: g[k] for k in others})
         return out

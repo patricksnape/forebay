@@ -38,6 +38,30 @@ def to_device(a, dev, dtype=None):
     return t.pin_memory().to(dev, non_blocking=True)
 
 
+_NP = {"float32": np.float32, "float64": np.float64, "int32": np.int32, "int64": np.int64, "uint8": np.uint8,
+       "bool": np.bool_, "int16": np.int16, "float16": np.float16}
+
+
+def to_device_many(items, dev):
+    """[(array, torch dtype)] -> tensors on `dev` from ONE pinned upload: each array cast and placed
+    at an 8-byte aligned offset of a byte buffer, uploaded non-blocking, and viewed back typed
+    (the augment stage made ~20 small uploads per batch, ~0.9 ms of host time)."""
+    import torch
+
+    dev = torch.device(dev)
+    arrs = [np.ascontiguousarray(np.asarray(a), _NP[str(t).replace("torch.", "")]) for a, t in items]
+    offs, n = [], 0
+    for a in arrs:
+        offs.append(n)
+        n += -(-a.nbytes // 8) * 8
+    host = np.zeros(max(n, 8), np.uint8)
+    for a, o in zip(arrs, offs):
+        host[o:o + a.nbytes] = a.reshape(-1).view(np.uint8)
+    buf = torch.from_numpy(host)
+    buf = buf.to(dev) if dev.type != "cuda" else buf.pin_memory().to(dev, non_blocking=True)
+    return [buf[o:o + a.nbytes].view(t).reshape(a.shape) for a, o, (_, t) in zip(arrs, offs, items)]
+
+
 @dataclass(frozen=True)
 class RandomScaleCrop:
     size: tuple
@@ -111,21 +135,40 @@ def _affine_inverse(angle, tx, ty, scale, shx, shy):
 
 
 _M = np.uint64(0xFFFFFFFFFFFFFFFF)
+_G, _C1, _C2 = np.uint64(0x9E3779B97F4A7C15), np.uint64(0xBF58476D1CE4E5B9), np.uint64(0x94D049BB133111EB)
+_S30, _S27, _S31, _S11 = np.uint64(30), np.uint64(27), np.uint64(31), np.uint64(11)
 
 
 def _mix(x):
-    x = (x + np.uint64(0x9E3779B97F4A7C15)) & _M
-    x = ((x ^ (x >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)) & _M
-    x = ((x ^ (x >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)) & _M
-    return x ^ (x >> np.uint64(31))
+    """splitmix64's finaliser on a uint64 array (array arithmetic wraps mod 2^64 silently)."""
+    x = x + _G
+    x = (x ^ (x >> _S30)) * _C1
+    x = (x ^ (x >> _S27)) * _C2
+    return x ^ (x >> _S31)
+
+
+def _mix_int(x: int) -> int:
+    """_mix on a Python int (mod 2^64)."""
+    x = (x + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    return x ^ (x >> 31)
 
 
 def uniform(seed: int, positions, op: int, k: int) -> np.ndarray:
-    """U[0, 1) per position, keyed by (seed, position, op, k) (splitmix64)."""
-    with np.errstate(over="ignore"):
-        p = np.asarray(positions, np.uint64)
-        x = _mix(np.uint64(seed) ^ _mix(p ^ np.uint64((op << 8 | k) * 0x632BE59BD9B4E019 & 0xFFFFFFFFFFFFFFFF)))
-    return (x >> np.uint64(11)).astype(np.float64) / float(1 << 53)
+    """U[0, 1) per position, keyed by (seed, position, op, k) (splitmix64). (Called ~80 times per
+    batch by the augment stages: constants are prebuilt and no errstate context is entered, which
+    took it from 59 to a few us per call.)"""
+    key = (op << 8 | k) * 0x632BE59BD9B4E019 & 0xFFFFFFFFFFFFFFFF
+    sd = seed & 0xFFFFFFFFFFFFFFFF
+    if not np.ndim(positions):
+        return ((_mix_int(sd ^ _mix_int(int(positions) ^ key)) >> 11) / float(1 << 53))
+    if len(positions) <= 16:  # (a batch: Python ints beat numpy's per-ufunc cost on a few values)
+        return np.array([(_mix_int(sd ^ _mix_int(int(q) ^ key)) >> 11) / float(1 << 53) for q in positions],
+                        np.float64)
+    p = np.asarray(positions, np.uint64).reshape(-1)
+    x = _mix(np.uint64(sd) ^ _mix(p ^ np.uint64(key)))
+    return (x >> _S11).astype(np.float64) / float(1 << 53)
 
 
 def params(ops, seed: int, positions, H: int, W: int) -> dict:
@@ -260,9 +303,10 @@ def _spatial(x, role):
     return t.shape[2], t.shape[3]
 
 
-def apply(batch: dict, ops, targets: dict, seed: int, positions=None, size=None) -> dict:
+def apply(batch: dict, ops, targets: dict, seed: int, positions=None, size=None, pr: dict | None = None) -> dict:
     """The transformed batch: every target column by its role, one draw per sample. size: the
-    input (H, W) when no image-like target gives it (points / boxes only)."""
+    input (H, W) when no image-like target gives it (points / boxes only). pr: params(ops, seed,
+    positions, H, W) when the caller has them (forebay.augment draws them once per batch)."""
     import torch
     import torch.nn.functional as F
 
@@ -274,7 +318,7 @@ def apply(batch: dict, ops, targets: dict, seed: int, positions=None, size=None)
     for c in spatial[1:]:
         if _spatial(batch[c], targets[c]) != (H, W):
             raise ValueError(f"geometric: {c} is {_spatial(batch[c], targets[c])}, {spatial[0]} is {(H, W)}")
-    pr = params(ops, seed, pos, H, W)
+    pr = params(ops, seed, pos, H, W) if pr is None else pr
     dev = batch[spatial[0]].device if spatial else next(batch[c] for c in targets if c in batch).device
     grid, inside = _grid(pr, dev, H, W, with_mask=True) if spatial else (None, None)
     out = dict(batch)
