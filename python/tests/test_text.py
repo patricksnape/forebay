@@ -48,3 +48,22 @@ def test_tokenize_workers_equal_serial():
     finally:
         if t._pool is not None:
             t._pool.shutdown()
+
+
+def test_tokenize_workers_do_not_rerun_unguarded_main(tmp_path):
+    """Spawned tokenizer workers must not re-run a script without `if __name__ == "__main__"`."""
+    import subprocess
+    import sys
+
+    script = tmp_path / "unguarded.py"
+    script.write_text(
+        "import functools, numpy as np\n"
+        "from forebay.text import Text\n"
+        "print('body', flush=True)\n"
+        "t = Text('txt', (), 0, None, functools.partial(np.char.str_len), None, workers=3)\n"
+        "texts = [f't{i}' * (i % 5 + 1) for i in range(60)]\n"
+        "assert np.array_equal(t._tokenize(texts), np.char.str_len(texts))\n"
+        "t._pool.shutdown()\n")
+    out = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.count("body") == 1

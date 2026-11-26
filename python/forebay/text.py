@@ -187,6 +187,12 @@ def _worker_init(tokenizer):
     _WORKER_TOKENIZER[0] = tokenizer
 
 
+def _ping():
+    import time
+
+    time.sleep(0.2)  # (busy, so each concurrent ping starts its own worker)
+
+
 def _worker_tokenize(texts):
     out = _WORKER_TOKENIZER[0](texts)
     if hasattr(out, "numpy"):  # a torch tensor: sent back as an array (no shared-memory handles)
@@ -220,10 +226,24 @@ class Text:
         if self._pool is None:
             import concurrent.futures as cf
             import multiprocessing as mp
+            import sys
+            import types
 
-            # spawn: the parent holds a CUDA context, which a forked child must not inherit.
+            # spawn: the parent holds a CUDA context, which a forked child must not inherit. A
+            # spawned child re-runs the parent's main script unless it is guarded by
+            # `if __name__ == "__main__"` (an unguarded training script would start again in
+            # every worker): the workers start while __main__ is a stub, so they import only
+            # forebay and the tokenizer's own module. (spawn pools start a worker per submit while
+            # none is idle: one busy ping per worker starts them all now.)
             self._pool = cf.ProcessPoolExecutor(self.workers, mp_context=mp.get_context("spawn"),
                                                 initializer=_worker_init, initargs=(self.tokenizer,))
+            main = sys.modules["__main__"]
+            sys.modules["__main__"] = types.ModuleType("__main__")
+            try:
+                for fut in [self._pool.submit(_ping) for _ in range(self.workers)]:
+                    fut.result()
+            finally:
+                sys.modules["__main__"] = main
         k = -(-len(texts) // self.workers)
         parts = list(self._pool.map(_worker_tokenize, [texts[i:i + k] for i in range(0, len(texts), k)]))
         arr = np.concatenate([a for _, a in parts])
