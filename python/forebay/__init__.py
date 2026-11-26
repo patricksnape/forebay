@@ -485,6 +485,8 @@ class Pipeline:
     _window_lens: tuple | None = None
     #: bake.block_plan's choice for a baked pipeline: (Window, its tradeoffs row), or None.
     _bake_plan: tuple | None = None
+    #: Batches gathered and mapped ahead on helper threads (0: inline, on the consumer's thread).
+    _prefetch: int = 0
     #: Resume point (configuration: set by load_state_dict / iter(start_step), kept by derived
     #: pipelines): the first step, and the position in this rank's item stream it starts at (None:
     #: step x batch; differs once unreadable items were skipped).
@@ -800,20 +802,27 @@ class Pipeline:
     def to_torch(self, device="cuda", threads: int | None = None, lookahead: int | None = None,
                  max_batches_out: int | None = None, io_limit: int | None = None,
                  max_failures: int | None = None, max_failure_rate: float | None = None,
-                 tuning=None) -> Pipeline:
+                 tuning=None, prefetch: int | None = None) -> Pipeline:
         """Where batches go and how hard the loader works. Unreadable / undecodable samples are
         replaced or skipped (batch["failures"], batch["skipped"]); `max_failures` (total) or
         `max_failure_rate` (share of delivered samples, checked once 1,000 are delivered) raise
         once exceeded. tuning: fb.Tuning (IO knobs for this machine: fb.tune(pipe) measures them,
         fb.Tuning.load(path) reads a saved one); None keeps this pipeline's (from .tuned(), or the
         defaults). Loader knobs left None keep this pipeline's values (defaults: threads 6,
-        lookahead 4, max_batches_out 4, io_limit 16); a tuning's knobs win over them."""
+        lookahead 4, max_batches_out 4, io_limit 16); a tuning's knobs win over them. prefetch:
+        batches gathered and mapped ahead on helper threads when there are map stages (default 0:
+        inline on the consumer's thread, whose map launches already run asynchronously on a side
+        stream). Measured on RAFT baked: no gain without a training step (the map stages' host work
+        is GIL-bound Python), 2-3% with a GPU step of 27-68 ms; each prefetched batch holds two more
+        lane output buffers."""
         tuning = self._tuning if tuning is None else tuning
         knobs = {"_threads": threads, "_lookahead": lookahead, "_max_batches_out": max_batches_out,
                  "_io_limit": io_limit}
         knobs = {k: getattr(self, k) if v is None else v for k, v in knobs.items()}
         if tuning is not None:  # a Tuning's loader knobs win over the arguments
             knobs.update(tuning.pipeline_overrides())
+        if prefetch is not None:
+            knobs["_prefetch"] = int(prefetch)
         fail = dict(_max_failures=self._max_failures if max_failures is None else max_failures,
                     _max_failure_rate=self._max_failure_rate if max_failure_rate is None else max_failure_rate,
                     _tuning=tuning)
@@ -964,6 +973,141 @@ class Pipeline:
         state_dict() still resumes exactly. To overlap, fn should only queue GPU work (no .item(),
         .cpu() or other host syncs). overlap=False runs fn inline on the current stream."""
         return replace(self, _maps=self._maps + (fn,), _map_overlap=overlap)
+
+    def _pipelined(self, make_src):
+        """The batches of make_src(pipeline) after the map stages, produced ahead on two helper
+        threads when there are map stages and _prefetch > 0: one gathers the lanes' batches, one
+        runs the maps, so the consumer's step overlaps both and each batch costs the slowest stage
+        rather than their sum (RAFT baked: the lane gathers, Augment and uploads ran one after the
+        other on the training thread). Each thread works on its own copy of the pipeline's state;
+        every batch carries its step / position, restored when the consumer takes it, so
+        state_dict() stays exact. The consumer's stream waits for the map thread's work."""
+        if self._prefetch <= 0 or not self._maps:
+            yield from self._mapped(make_src(self))
+            return
+        import copy
+        import queue
+        import threading
+
+        import torch
+
+        def clone():
+            p = copy.copy(self)
+            object.__setattr__(p, "_state", dict(self._state))  # (shares "stats": map timings)
+            return p
+
+        pg, pm = clone(), clone()
+        # The lanes' output buffers must cover what is held ahead: both queues, the map thread's
+        # batch and its one-ahead launch, and the consumer's (else the gather thread waits for a
+        # buffer only the consumer can free while the consumer waits for the queue).
+        object.__setattr__(pg, "_max_batches_out", self._max_batches_out + 2 * self._prefetch + 2)
+        keys = ("step", "position", "_mapped_n")
+        # Shutdown order: the map thread stops first (its kernels read the lanes' buffers), the
+        # device finishes its queued work, then the gather thread closes the lanes.
+        stop_m, stop_g, end = threading.Event(), threading.Event(), object()
+        q1, q2 = queue.Queue(self._prefetch), queue.Queue(self._prefetch)
+        cuda = torch.cuda.is_available() and self._device is not None and self._device >= 0
+
+        def put(q, x, stop):
+            while not stop.is_set():
+                try:
+                    q.put(x, timeout=0.1)
+                    return True
+                except queue.Full:
+                    pass
+            return False
+
+        def gather():
+            src = make_src(pg)
+            try:
+                for item in src:
+                    if not put(q1, (item, {k: pg._state[k] for k in keys if k in pg._state}), stop_g):
+                        return
+                put(q1, (end, None), stop_g)
+            except BaseException as e:  # noqa: BLE001 (re-raised on the consumer's thread)
+                put(q1, (e, "error"), stop_g)
+            finally:
+                src.close()
+
+        def gathered():
+            while True:
+                try:
+                    x, snap = q1.get(timeout=0.1)
+                except queue.Empty:
+                    if stop_m.is_set():
+                        return
+                    continue
+                if x is end:
+                    return
+                if snap == "error":
+                    raise x
+                pm._state.update(snap)
+                yield x
+
+        def mapper():
+            if cuda:
+                torch.cuda.set_device(self._device)
+            g = pm._mapped(gathered())
+            try:
+                for item in g:
+                    ev = None
+                    if cuda:
+                        ev = torch.cuda.Event()
+                        ev.record()  # (this thread's stream: the maps' work is queued before it)
+                    if not put(q2, (item, {k: pm._state[k] for k in keys if k in pm._state}, ev), stop_m):
+                        return
+                put(q2, (end, None, None), stop_m)
+            except BaseException as e:  # noqa: BLE001
+                put(q2, (e, "error", None), stop_m)
+            finally:
+                g.close()
+
+        def tensors(x):
+            if isinstance(x, torch.Tensor):
+                yield x
+            elif isinstance(x, dict):
+                for v in x.values():
+                    yield from tensors(v)
+            elif isinstance(x, (list, tuple)):
+                for v in x:
+                    yield from tensors(v)
+
+        threads = [threading.Thread(target=gather, name="forebay-gather", daemon=True),
+                   threading.Thread(target=mapper, name="forebay-map", daemon=True)]
+        for t in threads:
+            t.start()
+        try:
+            while True:
+                try:
+                    x, snap, ev = q2.get(timeout=0.5)
+                except queue.Empty:
+                    if not threads[1].is_alive():
+                        raise RuntimeError("forebay: the map thread stopped without a batch or an error")
+                    continue
+                if x is end:
+                    return
+                if snap == "error":
+                    raise x
+                self._state.update(snap)
+                if ev is not None:
+                    cs = torch.cuda.current_stream(self._device)
+                    cs.wait_event(ev)
+                    if cs != torch.cuda.default_stream(self._device):
+                        for t in tensors(x):
+                            if t.is_cuda:
+                                t.record_stream(cs)  # (made on the map thread's stream)
+                yield x
+        finally:
+            stop_m.set()
+            threads[1].join(timeout=30)
+            # Batches still queued hold lane buffers: drop them, and let the maps' queued GPU work
+            # finish, before the lanes close.
+            while not q2.empty():
+                q2.get_nowait()
+            if cuda:
+                torch.cuda.synchronize(self._device)
+            stop_g.set()
+            threads[0].join(timeout=30)
 
     def _mapped(self, gen):
         """Apply self._maps to the batches of gen (see .map)."""
@@ -1218,29 +1362,29 @@ class Pipeline:
                 return len(b.get("row", b.get("position", [])))
             return self.plan.local_batch  # a custom collate's non-dict batch
         if self._more_images or (self._tensors and self._image is not None):
-            yield from self._timed(self._mapped(self._iter_multi(lanes)), lanes, n_of)
+            yield from self._timed(self._pipelined(lambda p: p._iter_multi(lanes)), lanes, n_of)
             return
         if self._tensors:
-            yield from self._timed(self._mapped(self._iter_tensors(lanes)), lanes, n_of)
+            yield from self._timed(self._pipelined(lambda p: p._iter_tensors(lanes)), lanes, n_of)
             return
         if self._patches is not None:
-            yield from self._timed(self._mapped(self._iter_patches(lanes)), lanes, n_of)
+            yield from self._timed(self._pipelined(lambda p: p._iter_patches(lanes)), lanes, n_of)
             return
         if self._python is not None:
             from forebay.python_stage import iter_python
 
-            yield from self._timed(self._mapped(iter_python(self, lanes)), lanes, n_of)
+            yield from self._timed(self._pipelined(lambda p: iter_python(p, lanes)), lanes, n_of)
             return
         if self._video is not None and self._more_videos:
-            yield from self._timed(self._mapped(self._iter_multi_video(lanes)), lanes, n_of)
+            yield from self._timed(self._pipelined(lambda p: p._iter_multi_video(lanes)), lanes, n_of)
             return
         if self._video is not None:
-            yield from self._timed(self._mapped(self._iter_video(lanes)), lanes, n_of)
+            yield from self._timed(self._pipelined(lambda p: p._iter_video(lanes)), lanes, n_of)
             return
         if self._audio is not None:
-            yield from self._timed(self._mapped(self._iter_audio(lanes)), lanes, n_of)
+            yield from self._timed(self._pipelined(lambda p: p._iter_audio(lanes)), lanes, n_of)
             return
-        yield from self._timed(self._mapped(self._iter_image(lanes)), lanes, n_of)
+        yield from self._timed(self._pipelined(lambda p: p._iter_image(lanes)), lanes, n_of)
 
     def _multi_window_lens(self, specs) -> tuple:
         """Each row's bytes over every lane's columns (image columns + tensors), from the manifest."""

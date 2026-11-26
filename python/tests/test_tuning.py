@@ -55,3 +55,12 @@ def test_to_torch_keeps_tuned_knobs():
     assert p.to_torch("cpu", threads=3)._threads == 3  # explicit arguments still apply
     assert p.to_torch("cpu")._threads == 6  # defaults unchanged
     assert p.tuned(t).to_torch("cpu", threads=3)._threads == 12  # a tuning's knobs win
+
+
+def test_to_torch_prefetch_knob():
+    import forebay as fb
+
+    p = fb.Pipeline(fb.Plan(fb.Dataset("file:///nonexistent"), batch=4))
+    assert p.to_torch("cpu")._prefetch == 0
+    assert p.to_torch("cpu", prefetch=2)._prefetch == 2
+    assert p.to_torch("cpu", prefetch=2).to_torch("cpu")._prefetch == 2  # kept unless given
