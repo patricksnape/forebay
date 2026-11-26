@@ -22,7 +22,7 @@ forebay-manifest = { path = "../crates/forebay-manifest" }
 forebay-audio = { path = "../crates/forebay-audio" }
 forebay-cuda = { path = "../crates/forebay-cuda", optional = true }
 forebay-engine = { path = "../crates/forebay-engine", optional = true }
-forebay-plan = { path = "../crates/forebay-plan" }
+forebay-plan = { path = "../crates/forebay-plan", features = ["python"] }
 forebay-image = { path = "../crates/forebay-image", optional = true }
 forebay-codec = { path = "../crates/forebay-codec", optional = true }
 cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "dynamic-loading", "cuda-version-from-build-system"], optional = true }

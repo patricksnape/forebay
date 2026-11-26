@@ -1,0 +1,277 @@
+"""The fused augment kernels (forebay.augment.fused): photometric ops + geometric resampling in one
+pass (augment_main; MODE 0: the contrast means' partial sums, MODE 1: the output), Gaussian blur
+(augment_blur, separable, one axis per launch) and post-blur Normalize / RandomErasing
+(augment_post). The op switches are runtime FLAGS (bits: 1 geometric, 2 affine, 4 ColorJitter,
+8 grayscale, 16 gamma, 32 Normalize, 64 RandomErasing, 128 pixel-noise erasing), so each kernel
+compiles to a few variants (MODE, output dtype) that can be prebuilt and launched from Rust."""
+import triton
+import triton.language as tl
+
+# The op switches are defined once, in Rust (forebay_plan::augment::AugFlag); Triton reads globals
+# only as constexprs.
+from forebay._forebay import AugFlag
+
+F_GEOM = tl.constexpr(int(AugFlag.Geom))
+F_AFFINE = tl.constexpr(int(AugFlag.Affine))
+F_CJ = tl.constexpr(int(AugFlag.Cj))
+F_GRAY = tl.constexpr(int(AugFlag.Gray))
+F_GAMMA = tl.constexpr(int(AugFlag.Gamma))
+F_NORM = tl.constexpr(int(AugFlag.Norm))
+F_ERASE = tl.constexpr(int(AugFlag.Erase))
+F_EPIX = tl.constexpr(int(AugFlag.Epix))
+
+
+@triton.jit
+def _clamp01(v):
+    return tl.minimum(tl.maximum(v, 0.0), 1.0)
+
+@triton.jit
+def _hue(r, g, b, hf):
+    # torchvision _rgb_to_hsv / _hsv_to_rgb.
+    maxc = tl.maximum(tl.maximum(r, g), b)
+    minc = tl.minimum(tl.minimum(r, g), b)
+    eqc = maxc == minc
+    cr = maxc - minc
+    s = cr / tl.where(eqc, 1.0, maxc)
+    div = tl.where(eqc, 1.0, cr)
+    rc = (maxc - r) / div
+    gc = (maxc - g) / div
+    bc = (maxc - b) / div
+    neq_r = maxc != r
+    eq_g = maxc == g
+    hg = tl.where(eq_g & neq_r, rc + 2.0 - bc, 0.0)
+    hr = tl.where(neq_r, 0.0, bc - gc)
+    hb = tl.where(neq_r & (maxc != g), gc + 4.0 - rc, 0.0)
+    h = (hr + hg + hb) * (1.0 / 6.0) + 1.0
+    h = h - tl.floor(h)  # fmod(h, 1) of a positive h
+    h = h + hf
+    h = h - tl.floor(h)  # remainder(h, 1)
+    v = maxc
+    h6 = h * 6.0
+    i = tl.floor(h6)
+    f = h6 - i
+    ii = i.to(tl.int32) % 6
+    ii = tl.where(ii < 0, ii + 6, ii)
+    sxf = s * f
+    q = _clamp01((1.0 - sxf) * v)
+    t = _clamp01((sxf + (1.0 - s)) * v)
+    p = _clamp01((1.0 - s) * v)
+    ro = tl.where(ii == 0, v, tl.where(ii == 1, q, tl.where(ii == 2, p, tl.where(ii == 3, p,
+                  tl.where(ii == 4, t, v)))))
+    go = tl.where(ii == 0, t, tl.where(ii == 1, v, tl.where(ii == 2, v, tl.where(ii == 3, q,
+                  tl.where(ii == 4, p, p)))))
+    bo = tl.where(ii == 0, p, tl.where(ii == 1, p, tl.where(ii == 2, t, tl.where(ii == 3, v,
+                  tl.where(ii == 4, v, q)))))
+    return ro, go, bo
+
+@triton.jit
+def _h32(x):  # uint32 values held in uint64
+    x = x ^ (x >> 16)
+    x = (x * 0x7FEB352D) & 0xFFFFFFFF
+    x = x ^ (x >> 15)
+    x = (x * 0x846CA68B) & 0xFFFFFFFF
+    return x ^ (x >> 16)
+
+@triton.jit
+def _normal(key, idx):
+    i = idx.to(tl.uint64) * 2
+    a = _h32(key ^ _h32(i))
+    b = _h32(key ^ _h32(i + 1))
+    u1 = ((a >> 8).to(tl.float32) + 0.5) * (1.0 / 16777216.0)
+    u2 = (b >> 8).to(tl.float32) * (1.0 / 16777216.0)
+    return tl.sqrt(-2.0 * tl.log(u1)) * tl.cos(6.283185307179586 * u2)
+
+@triton.jit
+def _erase(r, g, b, s, img, T, oy, ox, offs, CH, CW, box_ptr, ev_ptr, key_ptr, EPIX):
+    bi = tl.load(box_ptr + s * 4 + 0)
+    bj = tl.load(box_ptr + s * 4 + 1)
+    bh = tl.load(box_ptr + s * 4 + 2)
+    bw = tl.load(box_ptr + s * 4 + 3)
+    inside = (oy >= bi) & (oy < bi + bh) & (ox >= bj) & (ox < bj + bw)
+    if EPIX:
+        key = tl.load(key_ptr + s).to(tl.uint64)
+        fr = (img % T) * 3
+        P = CH * CW
+        r = tl.where(inside, _normal(key, fr * P + offs), r)
+        g = tl.where(inside, _normal(key, (fr + 1) * P + offs), g)
+        b = tl.where(inside, _normal(key, (fr + 2) * P + offs), b)
+    else:
+        r = tl.where(inside, tl.load(ev_ptr + s * 3 + 0), r)
+        g = tl.where(inside, tl.load(ev_ptr + s * 3 + 1), g)
+        b = tl.where(inside, tl.load(ev_ptr + s * 3 + 2), b)
+    return r, g, b
+
+@triton.jit
+def _tap(base, plane, H, W, xi, yi, m):
+    ok = m & (xi >= 0) & (xi < W) & (yi >= 0) & (yi < H)
+    v = tl.load(base + plane + yi.to(tl.int64) * W + xi, mask=ok, other=0)
+    return v.to(tl.float32) / 255.0
+
+@triton.jit
+def augment_main(x_ptr, out_ptr, part_ptr, mean_ptr, geo_ptr, fac_ptr, ord_ptr, gray_ptr, gam_ptr, box_ptr,
+                 norm_ptr, ev_ptr, key_ptr, H, W, CH, CW, T, NB, FLAGS, MODE: tl.constexpr, BLOCK: tl.constexpr):
+    GEOM = (FLAGS & F_GEOM) != 0
+    AFFINE = (FLAGS & F_AFFINE) != 0
+    CJ = (FLAGS & F_CJ) != 0
+    GRAY = (FLAGS & F_GRAY) != 0
+    GAMMA = (FLAGS & F_GAMMA) != 0
+    NORM = (FLAGS & F_NORM) != 0
+    ERASE = (FLAGS & F_ERASE) != 0
+    EPIX = (FLAGS & F_EPIX) != 0
+    img = tl.program_id(0).to(tl.int64)
+    blk = tl.program_id(1)
+    s = img // T
+    offs = blk * BLOCK + tl.arange(0, BLOCK)
+    m = offs < CH * CW
+    oy = offs // CW
+    ox = offs % CW
+    base = x_ptr + img * 3 * H * W
+    HW = H * W
+    if GEOM:
+        # Source position of the output pixel centre: inv (source <- output), 2 x 3.
+        g0 = geo_ptr + s * 15
+        qx = ox.to(tl.float32) + 0.5
+        qy = oy.to(tl.float32) + 0.5
+        sxp = tl.load(g0 + 0) * qx + tl.load(g0 + 1) * qy + tl.load(g0 + 2)
+        syp = tl.load(g0 + 3) * qx + tl.load(g0 + 4) * qy + tl.load(g0 + 5)
+        ix = sxp - 0.5
+        iy = syp - 0.5
+        ix0f = tl.floor(ix)
+        iy0f = tl.floor(iy)
+        ix0 = ix0f.to(tl.int32)
+        iy0 = iy0f.to(tl.int32)
+        ix1 = ix0 + 1
+        iy1 = iy0 + 1
+        wnw = (ix1.to(tl.float32) - ix) * (iy1.to(tl.float32) - iy)
+        wne = (ix - ix0f) * (iy1.to(tl.float32) - iy)
+        wsw = (ix1.to(tl.float32) - ix) * (iy - iy0f)
+        wse = (ix - ix0f) * (iy - iy0f)
+        r = (_tap(base, 0, H, W, ix0, iy0, m) * wnw + _tap(base, 0, H, W, ix1, iy0, m) * wne
+             + _tap(base, 0, H, W, ix0, iy1, m) * wsw + _tap(base, 0, H, W, ix1, iy1, m) * wse)
+        g = (_tap(base, HW, H, W, ix0, iy0, m) * wnw + _tap(base, HW, H, W, ix1, iy0, m) * wne
+             + _tap(base, HW, H, W, ix0, iy1, m) * wsw + _tap(base, HW, H, W, ix1, iy1, m) * wse)
+        b = (_tap(base, 2 * HW, H, W, ix0, iy0, m) * wnw + _tap(base, 2 * HW, H, W, ix1, iy0, m) * wne
+             + _tap(base, 2 * HW, H, W, ix0, iy1, m) * wsw + _tap(base, 2 * HW, H, W, ix1, iy1, m) * wse)
+        if AFFINE:
+            # Outside the pre-affine image (affine_inv, 2 x 3): the fill colour.
+            ax = tl.load(g0 + 6) * qx + tl.load(g0 + 7) * qy + tl.load(g0 + 8)
+            ay = tl.load(g0 + 9) * qx + tl.load(g0 + 10) * qy + tl.load(g0 + 11)
+            inside = (ax >= 0.0) & (ax < CW.to(tl.float32)) & (ay >= 0.0) & (ay < CH.to(tl.float32))
+            r = tl.where(inside, r, tl.load(g0 + 12))
+            g = tl.where(inside, g, tl.load(g0 + 13))
+            b = tl.where(inside, b, tl.load(g0 + 14))
+    else:
+        r = tl.load(base + offs, mask=m, other=0).to(tl.float32) / 255.0
+        g = tl.load(base + HW + offs, mask=m, other=0).to(tl.float32) / 255.0
+        b = tl.load(base + 2 * HW + offs, mask=m, other=0).to(tl.float32) / 255.0
+    if CJ:
+        bf = tl.load(fac_ptr + s * 4 + 0)
+        cf = tl.load(fac_ptr + s * 4 + 1)
+        sf = tl.load(fac_ptr + s * 4 + 2)
+        hf = tl.load(fac_ptr + s * 4 + 3)
+        for k in tl.static_range(4):
+            code = tl.load(ord_ptr + s * 4 + k)
+            if code == 0:
+                r = _clamp01(r * bf)
+                g = _clamp01(g * bf)
+                b = _clamp01(b * bf)
+            if code == 1:
+                gl = r * 0.2989 + g * 0.587 + b * 0.114
+                if MODE == 0:
+                    tl.store(part_ptr + img * NB + blk, tl.sum(tl.where(m, gl, 0.0), axis=0))
+                else:
+                    mu = tl.load(mean_ptr + img)
+                    r = _clamp01(r * cf + mu * (1.0 - cf))
+                    g = _clamp01(g * cf + mu * (1.0 - cf))
+                    b = _clamp01(b * cf + mu * (1.0 - cf))
+            if code == 2:
+                gl = r * 0.2989 + g * 0.587 + b * 0.114
+                r = _clamp01(r * sf + gl * (1.0 - sf))
+                g = _clamp01(g * sf + gl * (1.0 - sf))
+                b = _clamp01(b * sf + gl * (1.0 - sf))
+            if code == 3:
+                r, g, b = _hue(r, g, b, hf)
+    if MODE == 1:
+        if GRAY:
+            if tl.load(gray_ptr + s) != 0:
+                gl = r * 0.2989 + g * 0.587 + b * 0.114
+                r = gl
+                g = gl
+                b = gl
+        if GAMMA:
+            gm = tl.load(gam_ptr + s)
+            if gm != 1.0:
+                r = tl.exp2(gm * tl.log2(r))
+                g = tl.exp2(gm * tl.log2(g))
+                b = tl.exp2(gm * tl.log2(b))
+        if NORM:
+            r = (r - tl.load(norm_ptr + 0)) / tl.load(norm_ptr + 3)
+            g = (g - tl.load(norm_ptr + 1)) / tl.load(norm_ptr + 4)
+            b = (b - tl.load(norm_ptr + 2)) / tl.load(norm_ptr + 5)
+        if ERASE:
+            r, g, b = _erase(r, g, b, s, img, T, oy, ox, offs, CH, CW, box_ptr, ev_ptr, key_ptr, EPIX)
+        ob = out_ptr + img * 3 * CH * CW
+        tl.store(ob + offs, r, mask=m)
+        tl.store(ob + CH * CW + offs, g, mask=m)
+        tl.store(ob + 2 * CH * CW + offs, b, mask=m)
+
+@triton.jit
+def augment_blur(x_ptr, y_ptr, on_ptr, sig_ptr, H, W, T, AXIS, K, BLOCK: tl.constexpr):
+    plane = tl.program_id(0).to(tl.int64)  # (image, channel)
+    blk = tl.program_id(1)
+    s = (plane // 3) // T
+    offs = blk * BLOCK + tl.arange(0, BLOCK)
+    m = offs < H * W
+    yy = offs // W
+    xx = offs % W
+    src = x_ptr + plane * H * W
+    if tl.load(on_ptr + s) != 0:
+        sigma = tl.load(sig_ptr + s)
+        acc = tl.zeros((BLOCK,), tl.float32)
+        wsum = 0.0
+        for k in range(0, K):
+            d = (k - (K - 1) // 2) * 1.0
+            wk = tl.exp(-0.5 * (d / sigma) * (d / sigma))
+            wsum += wk
+            if AXIS == 0:
+                t = xx + (k - (K - 1) // 2)
+                t = tl.where(t < 0, -t, t)
+                t = tl.where(t >= W, 2 * W - 2 - t, t)
+                v = tl.load(src + yy * W + t, mask=m, other=0.0)
+            else:
+                t = yy + (k - (K - 1) // 2)
+                t = tl.where(t < 0, -t, t)
+                t = tl.where(t >= H, 2 * H - 2 - t, t)
+                v = tl.load(src + t * W + xx, mask=m, other=0.0)
+            acc += wk * v
+        out = acc / wsum
+    else:
+        out = tl.load(src + offs, mask=m, other=0.0)
+    tl.store(y_ptr + plane * H * W + offs, out, mask=m)
+
+@triton.jit
+def augment_post(x_ptr, out_ptr, box_ptr, norm_ptr, ev_ptr, key_ptr, CH, CW, T, FLAGS, BLOCK: tl.constexpr):
+    NORM = (FLAGS & F_NORM) != 0
+    ERASE = (FLAGS & F_ERASE) != 0
+    EPIX = (FLAGS & F_EPIX) != 0
+    img = tl.program_id(0).to(tl.int64)
+    blk = tl.program_id(1)
+    s = img // T
+    offs = blk * BLOCK + tl.arange(0, BLOCK)
+    m = offs < CH * CW
+    oy = offs // CW
+    ox = offs % CW
+    ib = x_ptr + img * 3 * CH * CW
+    r = tl.load(ib + offs, mask=m, other=0.0)
+    g = tl.load(ib + CH * CW + offs, mask=m, other=0.0)
+    b = tl.load(ib + 2 * CH * CW + offs, mask=m, other=0.0)
+    if NORM:
+        r = (r - tl.load(norm_ptr + 0)) / tl.load(norm_ptr + 3)
+        g = (g - tl.load(norm_ptr + 1)) / tl.load(norm_ptr + 4)
+        b = (b - tl.load(norm_ptr + 2)) / tl.load(norm_ptr + 5)
+    if ERASE:
+        r, g, b = _erase(r, g, b, s, img, T, oy, ox, offs, CH, CW, box_ptr, ev_ptr, key_ptr, EPIX)
+    ob = out_ptr + img * 3 * CH * CW
+    tl.store(ob + offs, r, mask=m)
+    tl.store(ob + CH * CW + offs, g, mask=m)
+    tl.store(ob + 2 * CH * CW + offs, b, mask=m)

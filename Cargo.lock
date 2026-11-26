@@ -2711,6 +2711,7 @@ version = "0.0.1"
 dependencies = [
  "arrow",
  "proptest",
+ "pyo3",
 ]
 
 [[package]]

@@ -381,8 +381,27 @@ def apply(x, ra: RandAugment, seed: int, positions, frames: int = 1):
 # Fused (Triton): per layer one histogram pass (when needed) and one apply pass, op per image.
 
 _LUT_OPS = ("AutoContrast", "Equalize", "Invert", "PosterizeIncreasing", "SolarizeIncreasing", "SolarizeAdd")
-_BLEND = {"BrightnessIncreasing": 1, "ColorIncreasing": 2, "ContrastIncreasing": 3, "SharpnessIncreasing": 4}
-_KIND_LUT, _KIND_GEO = 5, 6
+# Op kinds / LUT ops are defined once, in Rust (forebay_plan::augment::{RaKind, LutOp}); timm's op
+# names map to them. The kernels read their values as constexprs.
+from forebay._forebay import LutOp, RaKind  # noqa: E402
+
+_BLEND = {"BrightnessIncreasing": RaKind.Brightness, "ColorIncreasing": RaKind.Color,
+          "ContrastIncreasing": RaKind.Contrast, "SharpnessIncreasing": RaKind.Sharpness}
+_KIND_LUT, _KIND_GEO = int(RaKind.Lut), int(RaKind.Geo)
+
+
+def _consts():
+    """The enums' values as Triton constexprs (kernels read module globals only as constexprs)."""
+    import triton.language as tl
+
+    g = globals()
+    for name, v in (("K_NONE", RaKind.Skip),
+                    ("K_BRIGHTNESS", RaKind.Brightness), ("K_COLOR", RaKind.Color), ("K_CONTRAST", RaKind.Contrast),
+                    ("K_SHARPNESS", RaKind.Sharpness), ("K_LUT", RaKind.Lut), ("K_GEO", RaKind.Geo),
+                    ("L_INVERT", LutOp.Invert), ("L_POSTERIZE", LutOp.Posterize), ("L_SOLARIZE", LutOp.Solarize),
+                    ("L_SOLARIZE_ADD", LutOp.SolarizeAdd), ("L_AUTOCONTRAST", LutOp.AutoContrast),
+                    ("L_EQUALIZE", LutOp.Equalize)):
+        g[name] = tl.constexpr(int(v))
 _K = None
 
 
@@ -390,6 +409,7 @@ def _kernels():
     global _K
     if _K is not None:
         return _K
+    _consts()
     import triton
     import triton.language as tl
 
@@ -434,15 +454,15 @@ def _kernels():
         base = x_ptr + img * 3 * HW
         ob = out_ptr + img * 3 * HW
         kind = tl.load(kind_ptr + img)
-        if kind == 0:
+        if kind == K_NONE:
             for c in tl.static_range(3):
                 tl.store(ob + c * HW + offs, tl.load(base + c * HW + offs, mask=m, other=0), mask=m)
-        elif kind == 5:  # LUT
+        elif kind == K_LUT:  # LUT
             lb = lut_ptr + img * 3 * 256
             for c in tl.static_range(3):
                 vi = tl.load(base + c * HW + offs, mask=m, other=0).to(tl.int32)
                 tl.store(ob + c * HW + offs, tl.load(lb + c * 256 + vi, mask=m, other=0), mask=m)
-        elif kind == 6:  # PIL affine, bilinear, edge-clamped taps, fill outside, truncated
+        elif kind == K_GEO:  # PIL affine, bilinear, edge-clamped taps, fill outside, truncated
             mb = mat_ptr + img * 6
             xx = ox.to(tl.float64) + 0.5
             yy = oy.to(tl.float64) + 0.5
@@ -477,11 +497,11 @@ def _kernels():
             for c in tl.static_range(3):
                 p = c * HW
                 v = tl.load(base + p + offs, mask=m, other=0).to(tl.float32)
-                if kind == 1:
+                if kind == K_BRIGHTNESS:
                     d = tl.zeros_like(v)
-                elif kind == 2:
+                elif kind == K_COLOR:
                     d = gray
-                elif kind == 3:
+                elif kind == K_CONTRAST:
                     d = tl.zeros_like(v) + mean
                 else:  # SMOOTH 3x3 [1 1 1; 1 5 1; 1 1 1] / 13, edges unchanged
                     xl = tl.maximum(ox - 1, 0)
@@ -515,8 +535,8 @@ def _up(a, dev, dtype=None):
     return t.pin_memory().to(dev, non_blocking=True) if dev.type == "cuda" else t.to(dev)
 
 
-_LUT_CODE = {"Invert": 1, "PosterizeIncreasing": 2, "SolarizeIncreasing": 3, "SolarizeAdd": 4, "AutoContrast": 5,
-             "Equalize": 6}
+_LUT_CODE = {"Invert": LutOp.Invert, "PosterizeIncreasing": LutOp.Posterize, "SolarizeIncreasing": LutOp.Solarize,
+             "SolarizeAdd": LutOp.SolarizeAdd, "AutoContrast": LutOp.AutoContrast, "Equalize": LutOp.Equalize}
 _LUTK = None
 
 
@@ -526,6 +546,7 @@ def _lut_kernel():
     global _LUTK
     if _LUTK is not None:
         return _LUTK
+    _consts()
     import triton
     import triton.language as tl
     from triton.language.extra import libdevice
@@ -538,19 +559,19 @@ def _lut_kernel():
         k = tl.load(code + i)
         a = tl.load(arg + i).to(tl.int64)  # (the args as .long(): truncation)
         t = v.to(tl.int64)
-        if k == 1:
+        if k == L_INVERT:
             t = 255 - t
-        elif k == 2:
+        elif k == L_POSTERIZE:
             bits = tl.minimum(a, 8)
             t = t & (~((1 << (8 - bits)) - 1) & 0xFF)
-        elif k == 3:
+        elif k == L_SOLARIZE:
             t = tl.where(t >= a, 255 - t, t)
-        elif k == 4:
+        elif k == L_SOLARIZE_ADD:
             t = tl.where(t < 128, tl.minimum(t + a, 255), t)
-        elif k >= 5:
+        elif k >= L_AUTOCONTRAST:
             hc = tl.load(hist + (i * 4 + c) * 256 + v).to(tl.int64)
             nz = hc > 0
-            if k == 5:
+            if k == L_AUTOCONTRAST:
                 lo = tl.min(tl.where(nz, v, 256), 0)
                 hi = tl.max(tl.where(nz, v, -1), 0)
                 scale = 255.0 / tl.maximum(hi - lo, 1).to(tl.float64)
@@ -582,7 +603,7 @@ def _luts_fused(h, names, args):
     from forebay.geometric import to_device_many
 
     n = h.shape[0]
-    codes = np.asarray([_LUT_CODE.get(nm, 0) for nm in names], np.int32)
+    codes = np.asarray([int(_LUT_CODE.get(nm, LutOp.Identity)) for nm in names], np.int32)
     (cd,) = to_device_many([(codes, torch.int32)], h.device)
     out = torch.empty((n, 3, 256), dtype=torch.uint8, device=h.device)
     _lut_kernel()[(n, 3)](h.contiguous(), cd, args.contiguous(), out)
@@ -661,7 +682,7 @@ def apply_fused(x, ra: RandAugment, seed: int, positions, frames: int = 1):
             if nm in _LUT_OPS:
                 kind[i] = _KIND_LUT
             elif nm in _BLEND:
-                kind[i] = _BLEND[nm]
+                kind[i] = int(_BLEND[nm])
             elif nm in GEOMETRIC:
                 kind[i] = _KIND_GEO
                 mats[i] = _geo_matrix(nm, float(args[i, j]), W, H)

@@ -1,6 +1,8 @@
 //! forebay_plan::augment for Python: the augment stages' per-sample draws in one call per batch
 //! (GIL released), arrays returned as (bytes, dtype, shape) for numpy.frombuffer.
-use forebay_plan::augment::{AugSpec, GeoOp, augment_params, geometric_params};
+use forebay_plan::augment::{
+    AugFlag, AugSpec, EraseMode, GeoKind, GeoOp, LutOp, RaKind, augment_params, geometric_params,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
@@ -27,19 +29,19 @@ fn bools<'py>(py: Python<'py>, v: &[bool]) -> Arr<'py> {
     (PyBytes::new(py, &b), "|b1", vec![v.len()])
 }
 
-fn geo_op(kind: &str, a: &[f64]) -> PyResult<GeoOp> {
+fn geo_op(kind: GeoKind, a: &[f64]) -> PyResult<GeoOp> {
     let need = |k: usize| {
         if a.len() == k {
             Ok(())
         } else {
             Err(PyValueError::new_err(format!(
-                "augment_draws: {kind} takes {k} numbers, got {}",
+                "augment_draws: {kind:?} takes {k} numbers, got {}",
                 a.len()
             )))
         }
     };
     Ok(match kind {
-        "scale_crop" => {
+        GeoKind::ScaleCrop => {
             need(8)?;
             GeoOp::ScaleCrop {
                 size: (a[0] as u32, a[1] as u32),
@@ -50,15 +52,15 @@ fn geo_op(kind: &str, a: &[f64]) -> PyResult<GeoOp> {
                 margin: a[7],
             }
         }
-        "hflip" => {
+        GeoKind::HFlip => {
             need(1)?;
             GeoOp::HFlip { p: a[0] }
         }
-        "vflip" => {
+        GeoKind::VFlip => {
             need(1)?;
             GeoOp::VFlip { p: a[0] }
         }
-        "affine" => {
+        GeoKind::Affine => {
             need(15)?;
             GeoOp::Affine {
                 normal: a[0] != 0.0,
@@ -70,11 +72,6 @@ fn geo_op(kind: &str, a: &[f64]) -> PyResult<GeoOp> {
                 fill: [a[11], a[12], a[13]],
                 p: a[14],
             }
-        }
-        _ => {
-            return Err(PyValueError::new_err(format!(
-                "augment_draws: unknown geometric op {kind}"
-            )));
         }
     })
 }
@@ -100,7 +97,7 @@ fn tup<const N: usize>(d: &Bound<'_, PyDict>, k: &str) -> PyResult<Option<[f64; 
 #[allow(clippy::too_many_arguments)]
 fn augment_draws<'py>(
     py: Python<'py>,
-    geo: Vec<(String, Vec<f64>)>,
+    geo: Vec<(GeoKind, Vec<f64>)>,
     aug: Option<Bound<'py, PyDict>>,
     seed: u64,
     positions: Vec<i64>,
@@ -110,7 +107,7 @@ fn augment_draws<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let ops = geo
         .iter()
-        .map(|(k, a)| geo_op(k, a))
+        .map(|(k, a)| geo_op(*k, a))
         .collect::<PyResult<Vec<_>>>()?;
     let spec = match &aug {
         None => None,
@@ -120,8 +117,18 @@ fn augment_draws<'py>(
             gray_p: tup::<1>(d, "gray")?.map(|v| v[0]),
             gamma: tup::<3>(d, "gamma")?.map(|v| (v[0], v[1], v[2])),
             blur: tup::<3>(d, "blur")?.map(|v| (v[0], v[1], v[2])),
-            erase: tup::<9>(d, "erase")?
-                .map(|v| (v[0], v[1], v[2], v[3], v[4], v[5] as u8, [v[6], v[7], v[8]])),
+            erase: match tup::<8>(d, "erase")? {
+                None => None,
+                Some(v) => {
+                    let mode: EraseMode = d
+                        .get_item("erase_mode")?
+                        .ok_or_else(|| {
+                            PyValueError::new_err("augment_draws: erase needs erase_mode")
+                        })?
+                        .extract()?;
+                    Some((v[0], v[1], v[2], v[3], v[4], mode, [v[5], v[6], v[7]]))
+                }
+            },
             occlude: tup::<5>(d, "occlude")?
                 .map(|v| (v[0], v[1] as i64, v[2] as i64, v[3] as i64, v[4] as i64)),
         }),
@@ -204,5 +211,10 @@ fn augment_draws<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<GeoKind>()?;
+    m.add_class::<EraseMode>()?;
+    m.add_class::<AugFlag>()?;
+    m.add_class::<RaKind>()?;
+    m.add_class::<LutOp>()?;
     m.add_function(wrap_pyfunction!(augment_draws, m)?)
 }

@@ -28,6 +28,111 @@ fn normal(seed: u64, pos: u64, op: u32, k: u32) -> f64 {
     (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * uniform(seed, pos, op, k + 1)).cos()
 }
 
+/// Geometric op kinds of the draws' spec (Python: forebay._forebay.GeoKind, this enum).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "python",
+    pyo3::pyclass(eq, eq_int, frozen, from_py_object, module = "forebay._forebay")
+)]
+pub enum GeoKind {
+    ScaleCrop = 0,
+    HFlip = 1,
+    VFlip = 2,
+    Affine = 3,
+}
+
+impl TryFrom<u8> for GeoKind {
+    type Error = String;
+    fn try_from(v: u8) -> Result<Self, String> {
+        Ok(match v {
+            0 => GeoKind::ScaleCrop,
+            1 => GeoKind::HFlip,
+            2 => GeoKind::VFlip,
+            3 => GeoKind::Affine,
+            _ => return Err(format!("unknown geometric op kind {v}")),
+        })
+    }
+}
+
+/// RandomErasing fills (Python: forebay._forebay.EraseMode; RandomErasing.mode names them).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "python",
+    pyo3::pyclass(eq, eq_int, frozen, from_py_object, module = "forebay._forebay")
+)]
+pub enum EraseMode {
+    Const = 0,
+    Rand = 1,
+    Pixel = 2,
+}
+
+impl TryFrom<u8> for EraseMode {
+    type Error = String;
+    fn try_from(v: u8) -> Result<Self, String> {
+        Ok(match v {
+            0 => EraseMode::Const,
+            1 => EraseMode::Rand,
+            2 => EraseMode::Pixel,
+            _ => return Err(format!("unknown erasing mode {v}")),
+        })
+    }
+}
+
+/// The fused augment kernels' runtime op switches (bits of their FLAGS argument; Python:
+/// forebay._forebay.AugFlag, read by forebay.kernels.augment).
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "python",
+    pyo3::pyclass(eq, eq_int, frozen, from_py_object, module = "forebay._forebay")
+)]
+pub enum AugFlag {
+    Geom = 1,
+    Affine = 2,
+    Cj = 4,
+    Gray = 8,
+    Gamma = 16,
+    Norm = 32,
+    Erase = 64,
+    Epix = 128,
+}
+
+/// RandAugment's per-image op kind in a layer (forebay.randaugment's apply kernel).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "python",
+    pyo3::pyclass(eq, eq_int, frozen, from_py_object, module = "forebay._forebay")
+)]
+pub enum RaKind {
+    Skip = 0,
+    Brightness = 1,
+    Color = 2,
+    Contrast = 3,
+    Sharpness = 4,
+    Lut = 5,
+    Geo = 6,
+}
+
+/// RandAugment's LUT ops (forebay.randaugment's LUT kernel).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "python",
+    pyo3::pyclass(eq, eq_int, frozen, from_py_object, module = "forebay._forebay")
+)]
+pub enum LutOp {
+    Identity = 0,
+    Invert = 1,
+    Posterize = 2,
+    Solarize = 3,
+    SolarizeAdd = 4,
+    AutoContrast = 5,
+    Equalize = 6,
+}
+
 /// The geometric ops (forebay.geometric), with their ranges normalised by the Python side.
 #[derive(Clone, Debug)]
 pub enum GeoOp {
@@ -274,8 +379,8 @@ pub fn geometric_params(
 
 /// ColorJitter: (brightness, contrast, saturation, hue, p, random_order, asymmetric).
 pub type Jitter = (f64, f64, f64, f64, f64, bool, f64);
-/// RandomErasing: (p, scale lo, hi, ratio lo, hi, mode 0 const / 1 rand / 2 pixel, value).
-pub type Erase = (f64, f64, f64, f64, f64, u8, [f64; 3]);
+/// RandomErasing: (p, scale lo, hi, ratio lo, hi, mode, value).
+pub type Erase = (f64, f64, f64, f64, f64, EraseMode, [f64; 3]);
 
 /// The photometric / erasing ops (forebay.augment), normalised by the Python side.
 #[derive(Clone, Debug, Default)]
@@ -400,13 +505,13 @@ pub fn augment_params(
                 done |= ok;
             }
             a.erase_value[i] = match mode {
-                0 => value,
-                1 => std::array::from_fn(|c| {
+                EraseMode::Const => value,
+                EraseMode::Rand => std::array::from_fn(|c| {
                     let u1 = u(i, OP_ERASE, 60 + 2 * c as u32).max(1e-300);
                     let u2 = u(i, OP_ERASE, 61 + 2 * c as u32);
                     (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
                 }),
-                _ => [0.0; 3],
+                EraseMode::Pixel => [0.0; 3],
             };
             a.erase_key[i] = (u(i, OP_ERASE, 59) * 2f64.powi(32)).floor() as i64;
         }

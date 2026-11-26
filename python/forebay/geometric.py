@@ -172,16 +172,18 @@ def uniform(seed: int, positions, op: int, k: int) -> np.ndarray:
 
 
 def _native_geo(ops) -> list:
-    """The geometric ops as forebay_plan::augment's (kind, numbers) spec."""
+    """The geometric ops as forebay_plan::augment's (GeoKind, numbers) spec (GeoKind: the Rust enum)."""
+    from forebay._forebay import GeoKind
+
     spec = []
     for o in ops:
         if isinstance(o, RandomScaleCrop):
-            spec.append(("scale_crop", [o.size[0], o.size[1], o.scale[0], o.scale[1], o.stretch, o.stretch_p, o.p,
+            spec.append((GeoKind.ScaleCrop, [o.size[0], o.size[1], o.scale[0], o.scale[1], o.stretch, o.stretch_p, o.p,
                                         o.margin]))
         elif isinstance(o, HFlip):
-            spec.append(("hflip", [o.p]))
+            spec.append((GeoKind.HFlip, [o.p]))
         elif isinstance(o, VFlip):
-            spec.append(("vflip", [o.p]))
+            spec.append((GeoKind.VFlip, [o.p]))
         elif isinstance(o, RandomAffine):
             tr = o.translate or (0.0, 0.0)
             if o.dist == "normal":
@@ -198,7 +200,7 @@ def _native_geo(ops) -> list:
                     shx, shy = (float(sh[0]), float(sh[1])), (float(sh[2]), float(sh[3]))
             else:
                 raise ValueError("RandomAffine.dist: 'uniform' or 'normal'")
-            spec.append(("affine", [float(o.dist == "normal"), dg[0], dg[1], tr[0], tr[1], sc[0], sc[1], shx[0], shx[1],
+            spec.append((GeoKind.Affine, [float(o.dist == "normal"), dg[0], dg[1], tr[0], tr[1], sc[0], sc[1], shx[0], shx[1],
                                     shy[0], shy[1], *[float(v) for v in o.fill], o.p]))
         else:
             raise TypeError(f"unknown geometric op {o!r}")
