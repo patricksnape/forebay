@@ -1,0 +1,10 @@
+{
+ "name": "ra_apply",
+ "arch": 75,
+ "num_warps": 4,
+ "shared": 0,
+ "params": 12,
+ "user_params": 10,
+ "block": 1024,
+ "source_sha256": "7d66bb7a62ef398ae9b46875c483a023b4c64a945c9a63284e64ec2bb97a7283"
+}

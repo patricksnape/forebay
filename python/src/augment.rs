@@ -1,7 +1,8 @@
 //! forebay_plan::augment for Python: the augment stages' per-sample draws in one call per batch
 //! (GIL released), arrays returned as (bytes, dtype, shape) for numpy.frombuffer.
 use forebay_plan::augment::{
-    AugFlag, AugSpec, EraseMode, GeoKind, GeoOp, LutOp, RaKind, augment_params, geometric_params,
+    AugFlag, AugSpec, EraseMode, GeoKind, GeoOp, LutOp, RaKind, RaOp, RaSpec, augment_params,
+    geometric_params, randaugment_draws,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -214,11 +215,68 @@ fn augment_draws<'py>(
     Ok(out)
 }
 
+/// RandAugment's spec from forebay.randaugment.RandAugment's fields.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ra_spec(
+    ops: Vec<RaOp>,
+    n: u32,
+    m: f64,
+    mstd: f64,
+    p: f64,
+    mmax: f64,
+    fill: [i32; 3],
+    translate_pct: f64,
+) -> RaSpec {
+    RaSpec {
+        ops,
+        n,
+        m,
+        mstd,
+        p,
+        mmax,
+        fill,
+        translate_pct,
+    }
+}
+
+/// forebay.randaugment.draws in Rust: (op index into `ops` per sample and layer, -1 when not
+/// applied; argument), as int64 / float64 [n, layers] bytes.
+#[pyfunction]
+#[pyo3(signature = (ops, n, m, mstd, p, mmax, translate_pct, seed, positions))]
+#[allow(clippy::too_many_arguments)]
+fn randaugment_draws_native<'py>(
+    py: Python<'py>,
+    ops: Vec<RaOp>,
+    n: u32,
+    m: f64,
+    mstd: f64,
+    p: f64,
+    mmax: f64,
+    translate_pct: f64,
+    seed: u64,
+    positions: Vec<i64>,
+) -> (Arr<'py>, Arr<'py>) {
+    let spec = ra_spec(ops.clone(), n, m, mstd, p, mmax, [0; 3], translate_pct);
+    let pos: Vec<u64> = positions.iter().map(|&q| q as u64).collect();
+    let d = randaugment_draws(&spec, seed, &pos);
+    let idx = d
+        .iter()
+        .flatten()
+        .map(|(o, _)| o.map_or(-1, |o| ops.iter().position(|&x| x == o).unwrap() as i64));
+    let args = d.iter().flatten().map(|(_, a)| *a);
+    (
+        i64s(py, idx, vec![pos.len(), n as usize]),
+        f64s(py, args, vec![pos.len(), n as usize]),
+    )
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<GeoKind>()?;
     m.add_class::<EraseMode>()?;
     m.add_class::<AugFlag>()?;
     m.add_class::<RaKind>()?;
     m.add_class::<LutOp>()?;
+    m.add_class::<RaOp>()?;
+    m.add_function(wrap_pyfunction!(randaugment_draws_native, m)?)?;
     m.add_function(wrap_pyfunction!(augment_draws, m)?)
 }

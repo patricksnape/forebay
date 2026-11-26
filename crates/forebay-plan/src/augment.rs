@@ -133,6 +133,163 @@ pub enum LutOp {
     Equalize = 6,
 }
 
+/// RandAugment's ops (timm's names: forebay.randaugment.NAMES maps each to its variant).
+#[allow(clippy::enum_variant_names)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "python",
+    pyo3::pyclass(eq, eq_int, frozen, from_py_object, module = "forebay._forebay")
+)]
+pub enum RaOp {
+    AutoContrast,
+    Equalize,
+    Invert,
+    Rotate,
+    PosterizeIncreasing,
+    SolarizeIncreasing,
+    SolarizeAdd,
+    ColorIncreasing,
+    ContrastIncreasing,
+    BrightnessIncreasing,
+    SharpnessIncreasing,
+    ShearX,
+    ShearY,
+    TranslateXRel,
+    TranslateYRel,
+}
+
+impl RaOp {
+    /// The kernel kind of a layer that chose this op.
+    pub fn kind(self) -> RaKind {
+        use RaOp::*;
+        match self {
+            AutoContrast | Equalize | Invert | PosterizeIncreasing | SolarizeIncreasing
+            | SolarizeAdd => RaKind::Lut,
+            BrightnessIncreasing => RaKind::Brightness,
+            ColorIncreasing => RaKind::Color,
+            ContrastIncreasing => RaKind::Contrast,
+            SharpnessIncreasing => RaKind::Sharpness,
+            Rotate | ShearX | ShearY | TranslateXRel | TranslateYRel => RaKind::Geo,
+        }
+    }
+
+    /// The LUT op (LUT kinds), else Identity.
+    pub fn lut(self) -> LutOp {
+        use RaOp::*;
+        match self {
+            AutoContrast => LutOp::AutoContrast,
+            Equalize => LutOp::Equalize,
+            Invert => LutOp::Invert,
+            PosterizeIncreasing => LutOp::Posterize,
+            SolarizeIncreasing => LutOp::Solarize,
+            SolarizeAdd => LutOp::SolarizeAdd,
+            _ => LutOp::Identity,
+        }
+    }
+
+    /// Whether the op needs the image's histograms (AutoContrast, Equalize, the contrast mean).
+    pub fn needs_hist(self) -> bool {
+        matches!(
+            self,
+            RaOp::AutoContrast | RaOp::Equalize | RaOp::ContrastIncreasing
+        )
+    }
+}
+
+/// timm RandAugment (forebay.randaugment.RandAugment).
+#[derive(Clone, Debug)]
+pub struct RaSpec {
+    pub ops: Vec<RaOp>,
+    pub n: u32,
+    pub m: f64,
+    pub mstd: f64,
+    pub p: f64,
+    pub mmax: f64,
+    pub fill: [i32; 3],
+    pub translate_pct: f64,
+}
+
+const OP_RA: u32 = 32;
+
+/// Per sample and layer: the op (None: not applied) and its argument (timm's level functions;
+/// forebay.randaugment.draws).
+pub fn randaugment_draws(
+    ra: &RaSpec,
+    seed: u64,
+    positions: &[u64],
+) -> Vec<Vec<(Option<RaOp>, f64)>> {
+    let nops = ra.ops.len() as u64;
+    positions
+        .iter()
+        .map(|&pos| {
+            let u = |k: u32| uniform(seed, pos, OP_RA, k);
+            (0..ra.n)
+                .map(|j| {
+                    let k = 8 * j;
+                    let chosen = ((u(k) * nops as f64) as u64).min(nops - 1) as usize;
+                    let applied = u(k + 1) <= ra.p;
+                    let mag = if ra.mstd == f64::INFINITY {
+                        u(k + 2) * ra.m
+                    } else if ra.mstd > 0.0 {
+                        ra.m + ra.mstd * normal(seed, pos, OP_RA, k + 2)
+                    } else {
+                        ra.m
+                    };
+                    let mag = mag.clamp(0.0, ra.mmax);
+                    let s = if u(k + 4) > 0.5 { -1.0 } else { 1.0 };
+                    let op = ra.ops[chosen];
+                    let lv = mag / 10.0;
+                    use RaOp::*;
+                    let a = match op {
+                        Rotate => s * lv * 30.0,
+                        PosterizeIncreasing => (4 - (lv * 4.0) as i64) as f64,
+                        SolarizeIncreasing => (256 - ((lv * 256.0) as i64).min(256)) as f64,
+                        SolarizeAdd => ((lv * 110.0) as i64).min(128) as f64,
+                        ColorIncreasing | ContrastIncreasing | BrightnessIncreasing
+                        | SharpnessIncreasing => (1.0 + s * lv * 0.9).max(0.1),
+                        ShearX | ShearY => s * lv * 0.3,
+                        TranslateXRel | TranslateYRel => s * lv * ra.translate_pct,
+                        AutoContrast | Equalize | Invert => 0.0,
+                    };
+                    (applied.then_some(op), a)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Python's round(x, 15) (correctly rounded decimal; Rust's formatting is exact).
+fn round15(x: f64) -> f64 {
+    format!("{x:.15}").parse().unwrap()
+}
+
+/// PIL's affine (a, b, c, d, e, f) of a geometric RandAugment op on a (w, h) image: output (x, y)
+/// -> input (a x + b y + c, d x + e y + f) (forebay.randaugment._geo_matrix).
+pub fn ra_geo_matrix(op: RaOp, arg: f64, w: f64, h: f64) -> [f64; 6] {
+    match op {
+        RaOp::ShearX => [1.0, arg, 0.0, 0.0, 1.0, 0.0],
+        RaOp::ShearY => [1.0, 0.0, 0.0, arg, 1.0, 0.0],
+        RaOp::TranslateXRel => [1.0, 0.0, arg * w, 0.0, 1.0, 0.0],
+        RaOp::TranslateYRel => [1.0, 0.0, 0.0, 0.0, 1.0, arg * h],
+        _ => {
+            // Rotate (PIL Image.rotate, about the centre, counter-clockwise degrees).
+            let ang = -arg.to_radians();
+            let mut m = [
+                round15(ang.cos()),
+                round15(ang.sin()),
+                0.0,
+                round15(-ang.sin()),
+                round15(ang.cos()),
+                0.0,
+            ];
+            let (cx, cy) = (w / 2.0, h / 2.0);
+            m[2] = m[0] * -cx + m[1] * -cy + cx;
+            m[5] = m[3] * -cx + m[4] * -cy + cy;
+            m
+        }
+    }
+}
+
 /// The geometric ops (forebay.geometric), with their ranges normalised by the Python side.
 #[derive(Clone, Debug)]
 pub enum GeoOp {

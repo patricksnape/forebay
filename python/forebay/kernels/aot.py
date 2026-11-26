@@ -26,6 +26,7 @@ def _augment_post(out: str) -> dict:
 
 
 _AUG = "forebay.kernels.augment"
+_RA = "forebay.kernels.randaugment"
 _DT = {"f32": "*fp32", "bf16": "*bf16", "f16": "*fp16"}
 
 #: kernel (variant) name -> (module, function, Triton signature, constexprs, num_warps). The augment
@@ -43,6 +44,13 @@ KERNELS = {
     **{f"augment_post_{d}": (_AUG, "augment_post", _augment_post(t), {"BLOCK": 1024}, 4) for d, t in _DT.items()},
     "augment_mean": (_AUG, "augment_mean", {"part_ptr": "*fp32", "mean_ptr": "*fp32", "NB": "i32", "INV": "fp32"},
                      {}, 1),
+    "ra_hist": (_RA, "ra_hist", {"x_ptr": "*u8", "h_ptr": "*i32", "need_ptr": "*i32", "HW": "i32", "BLOCK": "constexpr"},
+                {"BLOCK": 1024}, 4),
+    "ra_apply": (_RA, "ra_apply", {"x_ptr": "*u8", "out_ptr": "*u8", "kind_ptr": "*i32", "f_ptr": "*fp32",
+                                   "mean_ptr": "*i32", "lut_ptr": "*u8", "mat_ptr": "*fp64", "fill_ptr": "*i32",
+                                   "H": "i32", "W": "i32", "BLOCK": "constexpr"}, {"BLOCK": 1024}, 4),
+    "ra_lut": (_RA, "ra_lut", {"hist": "*i32", "code": "*i32", "arg": "*fp64", "out": "*u8"}, {}, 4),
+    "ra_mean": (_RA, "ra_mean", {"h_ptr": "*i32", "mean_ptr": "*i32", "HW": "i32"}, {}, 1),
 }
 
 

@@ -475,10 +475,15 @@ def _exec(ops, seed: int, dtype, device: int):
         ensure_compiled(device)  # (the kernels for this GPU before the executor loads them)
         nm, er, bl = _one(ops, Normalize), _one(ops, RandomErasing), _one(ops, GaussianBlur)
         gops = [o for o in ops if isinstance(o, _GEOMETRIC)]
+        ra = _one(ops, RandAugment)
+        ra_args = None
+        if ra is not None:
+            ra_args = ([getattr(_forebay.RaOp, nm) for nm in ra.ops], int(ra.n), float(ra.m), float(ra.mstd),
+                       float(ra.p), float(ra.mmax), tuple(int(v) for v in ra.fill), float(ra.translate_pct))
         ex = _forebay.AugmentExec(_native_geo(gops), _native_aug(ops), int(seed) & 0xFFFFFFFFFFFFFFFF, device=int(device),
                                   norm=(tuple(nm.mean), tuple(nm.std)) if nm else None,
                                   erase_value=tuple(_value3(er)) if er else None,
-                                  blur_k=bl.kernel_size if bl else None, out_dtype=dt)
+                                  blur_k=bl.kernel_size if bl else None, out_dtype=dt, ra=ra_args)
         _EXECS[key] = ex
     return ex
 
@@ -494,12 +499,7 @@ def fused(x, ops, seed: int, positions, frames: int = 1, dtype=None, pr: dict | 
     ex = _exec(ops, seed, dtype, x.device.index or 0) if x.is_cuda else None
     if ex is None or pr is not None:
         return _fused_py(x, ops, seed, positions, frames, dtype, pr, column, occlude, geo)
-    ra = _one(ops, RandAugment)
-    x = x.contiguous()
-    if ra is not None:
-        from forebay.randaugment import apply_fused as ra_fused
-
-        x = ra_fused(x, ra, seed, positions, frames)
+    x = x.contiguous()  # (RandAugment runs inside the executor)
     N, _, H, W = x.shape
     ch, cw = ex.out_size(H, W)
     out = torch.empty((N, 3, ch, cw), device=x.device, dtype=dtype or torch.float32)

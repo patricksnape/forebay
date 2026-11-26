@@ -132,3 +132,33 @@ def test_rust_executor_equals_python_launch(ops, dtype, frames):
         assert a.shape == b.shape and a.dtype == b.dtype
         d = (a.float() - b.float()).abs().max().item()
         assert d <= (1e-4 if dtype == torch.float32 else 2 ** -5), (column, d)
+
+
+def test_randaugment_draws_native_equal_python():
+    from forebay import _forebay
+    from forebay.randaugment import NAMES, RandAugment, draws
+
+    for ra in (RandAugment(), RandAugment(m=7, n=3, mstd=float("inf"), p=0.8), RandAugment(m=10, mstd=0.0, p=1.0)):
+        pos = np.arange(500) * 7 + 3
+        oi, a = draws(ra, 21, pos)
+        bi, ba = _forebay.randaugment_draws_native([getattr(_forebay.RaOp, nm) for nm in ra.ops], ra.n, ra.m, ra.mstd,
+                                                    ra.p, ra.mmax, ra.translate_pct, 21, pos.tolist())
+        assert np.array_equal(oi, np.frombuffer(bi[0], bi[1]).reshape(bi[2]))
+        assert np.array_equal(a, np.frombuffer(ba[0], ba[1]).reshape(ba[2]))
+    assert len(NAMES) == 15
+
+
+@pytest.mark.parametrize("frames", [1, 2])
+def test_rust_randaugment_equals_python_launch(frames):
+    """RandAugment (+ the fused ops after it) in the Rust executor == the Python launch."""
+    from forebay.randaugment import RandAugment
+
+    g = torch.Generator(device="cuda").manual_seed(6)
+    n = 16
+    x = torch.randint(0, 256, (n * frames, 3, 96, 128), device="cuda", dtype=torch.uint8, generator=g)
+    ops = (RandAugment(m=9, n=2, mstd=0.5, p=0.9), A.Normalize())
+    for seed in range(4):
+        pos = np.arange(n) * 5 + 100 * seed
+        a = A._fused_py(x, ops, seed, pos, frames)
+        b = A.fused(x, ops, seed, pos, frames)
+        assert (a - b).abs().max().item() <= 1e-4, seed

@@ -13,7 +13,10 @@ use cudarc::driver::{CudaContext, sys};
 use forebay_core::Region;
 use forebay_cuda::pinned::PinnedRegion;
 use forebay_cuda::triton::{self, Arg, Kernel};
-use forebay_plan::augment::{AugFlag, AugSpec, GeoOp, augment_params, geometric_params};
+use forebay_plan::augment::{
+    AugFlag, AugSpec, GeoOp, RaKind, RaSpec, augment_params, geometric_params, ra_geo_matrix,
+    randaugment_draws,
+};
 
 use crate::{Error, Result};
 
@@ -51,6 +54,8 @@ pub struct AugmentSpec {
     pub blur_k: Option<i32>,
     pub seed: u64,
     pub out: OutDType,
+    /// RandAugment, run first on the uint8 input (forebay.randaugment.apply_fused).
+    pub ra: Option<RaSpec>,
 }
 
 /// A device allocation grown on demand (freed after the stream that used it drained).
@@ -114,6 +119,7 @@ pub struct AugmentExec {
     mean: Kernel,
     blur: Kernel,
     post: Kernel,
+    ra: Option<[Kernel; 4]>,
     ring: Vec<Slot>,
     next: usize,
     params: DevBuf,
@@ -121,6 +127,10 @@ pub struct AugmentExec {
     means: DevBuf,
     tmp_a: DevBuf,
     tmp_b: DevBuf,
+    ra_bufs: [DevBuf; 2],
+    ra_hist: DevBuf,
+    ra_lut: DevBuf,
+    ra_mean: DevBuf,
     last_stream: sys::CUstream,
 }
 
@@ -165,6 +175,15 @@ impl AugmentExec {
             mean: load("augment_mean")?,
             blur: load("augment_blur")?,
             post: load(&format!("augment_post_{out}"))?,
+            ra: match spec.ra {
+                Some(_) => Some([
+                    load("ra_hist")?,
+                    load("ra_lut")?,
+                    load("ra_mean")?,
+                    load("ra_apply")?,
+                ]),
+                None => None,
+            },
             ctx,
             spec,
             ring,
@@ -174,6 +193,10 @@ impl AugmentExec {
             means: DevBuf { ptr: 0, cap: 0 },
             tmp_a: DevBuf { ptr: 0, cap: 0 },
             tmp_b: DevBuf { ptr: 0, cap: 0 },
+            ra_bufs: [DevBuf { ptr: 0, cap: 0 }, DevBuf { ptr: 0, cap: 0 }],
+            ra_hist: DevBuf { ptr: 0, cap: 0 },
+            ra_lut: DevBuf { ptr: 0, cap: 0 },
+            ra_mean: DevBuf { ptr: 0, cap: 0 },
             last_stream: std::ptr::null_mut(),
         })
     }
@@ -288,6 +311,64 @@ impl AugmentExec {
         let on: Vec<i32> = a.blur_on.iter().map(|&v| v as i32).collect();
         let sig: Vec<f32> = a.sigma.iter().map(|&v| v as f32).collect();
         let mut pk = Pack::default();
+        // RandAugment layers (per image: a clip's frames share their sample's draws).
+        struct Layer {
+            need: usize,
+            args: usize,
+            kind: usize,
+            mats: usize,
+            args32: usize,
+            codes: usize,
+            any_need: bool,
+            any_lut: bool,
+        }
+        let mut layers: Vec<Layer> = Vec::new();
+        let mut fill_off = 0;
+        if let Some(ra) = &sp.ra {
+            let d = randaugment_draws(ra, sp.seed, positions);
+            let t = frames.max(1) as usize;
+            fill_off = pk.put(&ra.fill);
+            #[allow(clippy::needless_range_loop)] // (layer j of every sample's draws)
+            for j in 0..ra.n as usize {
+                let per = |i: usize| d[i / t][j];
+                let imgs = n * t;
+                if (0..imgs).all(|i| per(i).0.is_none()) {
+                    continue; // (no image applies an op in this layer)
+                }
+                let ops: Vec<_> = (0..imgs).map(|i| per(i).0).collect();
+                let args: Vec<f64> = (0..imgs).map(|i| per(i).1).collect();
+                let kind: Vec<i32> = ops
+                    .iter()
+                    .map(|o| o.map_or(RaKind::Skip, |o| o.kind()) as i32)
+                    .collect();
+                let mut mats = vec![0f64; imgs * 6];
+                for (i, o) in ops.iter().enumerate() {
+                    if let Some(o) = o.filter(|o| o.kind() == RaKind::Geo) {
+                        mats[i * 6..i * 6 + 6]
+                            .copy_from_slice(&ra_geo_matrix(o, args[i], w as f64, h as f64));
+                    }
+                }
+                let need: Vec<i32> = ops
+                    .iter()
+                    .map(|o| o.is_some_and(|o| o.needs_hist()) as i32)
+                    .collect();
+                let codes: Vec<i32> = ops
+                    .iter()
+                    .map(|o| o.map_or(0, |o| o.lut() as i32))
+                    .collect();
+                let args32: Vec<f32> = args.iter().map(|&a| a as f32).collect();
+                layers.push(Layer {
+                    any_need: need.iter().any(|&v| v != 0),
+                    any_lut: kind.contains(&(RaKind::Lut as i32)),
+                    need: pk.put(&need),
+                    args: pk.put(&args),
+                    kind: pk.put(&kind),
+                    mats: pk.put(&mats),
+                    args32: pk.put(&args32),
+                    codes: pk.put(&codes),
+                });
+            }
+        }
         let o = [
             pk.put(&geo),
             pk.put(&fac),
@@ -334,6 +415,81 @@ impl AugmentExec {
             slot.copied = Some(ev);
         }
         let p = |k: usize| Arg::Ptr(dp + o[k] as u64);
+        // RandAugment, layer by layer (ping-pong; the input is never written).
+        let mut x = x;
+        if let Some(rk) = &self.ra {
+            let bytes = n_img as usize * 3 * (h * w) as usize;
+            let bufs = [
+                self.ra_bufs[0].ensure(bytes, stream)?,
+                self.ra_bufs[1].ensure(bytes, stream)?,
+            ];
+            let hist = self.ra_hist.ensure(n_img as usize * 4 * 256 * 4, stream)?;
+            let lut = self.ra_lut.ensure(n_img as usize * 3 * 256, stream)?;
+            let rmean = self.ra_mean.ensure(n_img as usize * 4, stream)?;
+            let nb_in = (h * w).div_ceil(BLOCK);
+            let q = |off: usize| Arg::Ptr(dp + off as u64);
+            for (li, l) in layers.iter().enumerate() {
+                // SAFETY: buffers sized above; arguments follow forebay.kernels.randaugment's signatures.
+                unsafe {
+                    ck(sys::cuMemsetD8Async(
+                        hist,
+                        0,
+                        n_img as usize * 4 * 256 * 4,
+                        stream,
+                    ))?;
+                    if l.any_need {
+                        rk[0]
+                            .launch_raw(
+                                stream,
+                                (n_img, nb_in, 1),
+                                &[
+                                    Arg::Ptr(x),
+                                    Arg::Ptr(hist),
+                                    q(l.need),
+                                    Arg::I32((h * w) as i32),
+                                ],
+                            )
+                            .map_err(Error::Other)?;
+                    }
+                    if l.any_lut {
+                        rk[1]
+                            .launch_raw(
+                                stream,
+                                (n_img, 3, 1),
+                                &[Arg::Ptr(hist), q(l.codes), q(l.args), Arg::Ptr(lut)],
+                            )
+                            .map_err(Error::Other)?;
+                    }
+                    rk[2]
+                        .launch_raw(
+                            stream,
+                            (n_img, 1, 1),
+                            &[Arg::Ptr(hist), Arg::Ptr(rmean), Arg::I32((h * w) as i32)],
+                        )
+                        .map_err(Error::Other)?;
+                    let dst = bufs[li % 2];
+                    rk[3]
+                        .launch_raw(
+                            stream,
+                            (n_img, nb_in, 1),
+                            &[
+                                Arg::Ptr(x),
+                                Arg::Ptr(dst),
+                                q(l.kind),
+                                q(l.args32),
+                                Arg::Ptr(rmean),
+                                Arg::Ptr(lut),
+                                q(l.mats),
+                                q(fill_off),
+                                Arg::I32(h as i32),
+                                Arg::I32(w as i32),
+                            ],
+                        )
+                        .map_err(Error::Other)?;
+                    x = dst;
+                }
+            }
+        }
         let nb = (ch * cw).div_ceil(BLOCK);
         let means = self.means.ensure(n_img as usize * 4, stream)?;
         // SAFETY: zeroing the means (no contrast drawn: the kernels read zeros).

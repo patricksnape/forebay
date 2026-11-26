@@ -2786,6 +2786,18 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 // ---------------------------------------------------------------------------------------------
 // The fused augment stage run from Rust (forebay_engine::augment_exec).
 
+/// RandAugment's fields: (ops, n, m, mstd, p, mmax, fill, translate_pct).
+type RaArgs = (
+    Vec<forebay_plan::augment::RaOp>,
+    u32,
+    f64,
+    f64,
+    f64,
+    f64,
+    [i32; 3],
+    f64,
+);
+
 /// forebay.augment.fused's work in one call per batch: draws, one parameter upload and the Triton
 /// kernels on the caller's (PyTorch's current) stream, the GIL released.
 #[pyclass(module = "forebay._forebay")]
@@ -2796,7 +2808,7 @@ pub struct AugmentExec {
 #[pymethods]
 impl AugmentExec {
     #[new]
-    #[pyo3(signature = (geo, aug, seed, device=0, norm=None, erase_value=None, blur_k=None, out_dtype="float32"))]
+    #[pyo3(signature = (geo, aug, seed, device=0, norm=None, erase_value=None, blur_k=None, out_dtype="float32", ra=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -2808,6 +2820,7 @@ impl AugmentExec {
         erase_value: Option<[f32; 3]>,
         blur_k: Option<i32>,
         out_dtype: &str,
+        ra: Option<RaArgs>,
     ) -> PyResult<Self> {
         use forebay_engine::augment_exec::{AugmentSpec, OutDType};
         let out = match out_dtype {
@@ -2828,6 +2841,9 @@ impl AugmentExec {
             blur_k,
             seed,
             out,
+            ra: ra.map(|(ops, n, m, mstd, p, mmax, fill, tp)| {
+                crate::augment::ra_spec(ops, n, m, mstd, p, mmax, fill, tp)
+            }),
         };
         let ex = py
             .detach(|| {

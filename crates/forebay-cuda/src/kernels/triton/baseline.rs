@@ -50,4 +50,24 @@ pub(crate) const BASELINE: &[(&str, &str, &str)] = &[
         include_str!("augment_mean.ptx"),
         include_str!("augment_mean.json"),
     ),
+    (
+        "ra_hist",
+        include_str!("ra_hist.ptx"),
+        include_str!("ra_hist.json"),
+    ),
+    (
+        "ra_apply",
+        include_str!("ra_apply.ptx"),
+        include_str!("ra_apply.json"),
+    ),
+    (
+        "ra_lut",
+        include_str!("ra_lut.ptx"),
+        include_str!("ra_lut.json"),
+    ),
+    (
+        "ra_mean",
+        include_str!("ra_mean.ptx"),
+        include_str!("ra_mean.json"),
+    ),
 ];
