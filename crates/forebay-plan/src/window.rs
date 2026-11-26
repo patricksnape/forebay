@@ -443,7 +443,7 @@ impl WindowPlan {
         let mut carry: Vec<Use> = Vec::new();
         let mut prev_placed: BTreeMap<u32, Vec<Use>> = BTreeMap::new();
         let mut first: Vec<Use> = Vec::new();
-        let mut copy_next: BTreeMap<u64, u32> = BTreeMap::new();
+        let mut copy_next: FastMap<u64, u32> = FastMap::default();
         for w in 0..stats.windows {
             let (a, z) = (window_starts[w as usize], window_starts[w as usize + 1]);
             // The window's uses.
@@ -476,11 +476,11 @@ impl WindowPlan {
             }
             stats.uses += uses.len() as u64;
             // Phase keys: a unit's uses spread evenly over the window.
-            let mut count: BTreeMap<u64, u32> = BTreeMap::new();
+            let mut count: FastMap<u64, u32> = FastMap::default();
             for x in &uses {
                 *count.entry(x.unit).or_insert(0) += 1;
             }
-            let mut seen: BTreeMap<u64, u32> = BTreeMap::new();
+            let mut seen: FastMap<u64, u32> = FastMap::default();
             let mut keyed: Vec<(f64, Use)> = uses
                 .into_iter()
                 .map(|x| {
@@ -825,11 +825,23 @@ impl WindowPlan {
                     first_seen.entry(gr).or_insert(i);
                     q.entry(gr).or_default().push_back(x);
                 }
+                // Each group's distinct pending rows, kept current from per-unit counts as uses
+                // are taken (recounting every group per batch made composing a 10^7-sample epoch
+                // of 500 labels take 53 s before the first batch).
+                let mut counts: BTreeMap<u32, FastMap<u64, u32>> = BTreeMap::new();
+                for (&gr, v) in &q {
+                    let c = counts.entry(gr).or_default();
+                    for x in v {
+                        *c.entry(x.unit).or_insert(0) += 1;
+                    }
+                }
+                let mut distinct: BTreeMap<u32, usize> =
+                    counts.iter().map(|(&gr, c)| (gr, c.len())).collect();
                 loop {
                     // The p ready groups (k distinct rows pending) whose oldest use came first.
-                    let mut ready: Vec<(usize, u32)> = q
+                    let mut ready: Vec<(usize, u32)> = distinct
                         .iter()
-                        .filter(|(_, v)| distinct_units(v) >= k)
+                        .filter(|&(_, &d)| d >= k)
                         .map(|(&gr, _)| (first_seen[&gr], gr))
                         .collect();
                     if ready.len() < p {
@@ -841,6 +853,15 @@ impl WindowPlan {
                         let v = q.get_mut(&gr).unwrap();
                         // k different rows (a read's several uses would otherwise sit together).
                         let part = take_distinct(v, k);
+                        let c = counts.get_mut(&gr).unwrap();
+                        for x in &part {
+                            let n = c.get_mut(&x.unit).unwrap();
+                            *n -= 1;
+                            if *n == 0 {
+                                c.remove(&x.unit);
+                            }
+                        }
+                        distinct.insert(gr, c.len());
                         placed.entry(gr).or_default().extend(part.iter().copied());
                         b.extend(part);
                         // Re-age the group: its next uses wait behind other groups.
@@ -962,25 +983,65 @@ impl WindowPlan {
     }
 }
 
+/// A multiplicative hash (rustc's Fx) for the composer's lookup-only maps and sets: unit ids are
+/// well-spread integers, and SipHash / B-tree lookups dominated composing a window (a 10^7-sample
+/// epoch took 49 s to plan). Never iterated, so plans stay deterministic.
+#[derive(Default, Clone, Copy)]
+struct FxHasher(u64);
+
+impl std::hash::Hasher for FxHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(b as u64);
+        }
+    }
+    fn write_u64(&mut self, x: u64) {
+        self.0 = (self.0.rotate_left(5) ^ x).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    fn write_u32(&mut self, x: u32) {
+        self.write_u64(x as u64);
+    }
+}
+
+type FastBuild = std::hash::BuildHasherDefault<FxHasher>;
+type FastMap<K, V> = std::collections::HashMap<K, V, FastBuild>;
+type FastSet<K> = std::collections::HashSet<K, FastBuild>;
+
 /// Distinct units among pending uses.
 fn distinct_units(v: &VecDeque<Use>) -> usize {
-    let mut s = std::collections::BTreeSet::new();
+    let mut s = FastSet::with_capacity_and_hasher(v.len(), FastBuild::default());
     v.iter().filter(|x| s.insert(x.unit)).count()
 }
 
 /// The first `k` uses of distinct units, removed from `v` (the others keep their order); the
 /// caller made sure `v` has `k` distinct units.
 fn take_distinct(v: &mut VecDeque<Use>, k: usize) -> Vec<Use> {
-    let mut seen = std::collections::BTreeSet::new();
-    let (mut take, mut keep) = (Vec::with_capacity(k), VecDeque::with_capacity(v.len()));
-    for x in v.drain(..) {
-        if take.len() < k && seen.insert(x.unit) {
-            take.push(x);
+    // Scan only until k distinct units are found (usually near the front), then remove those
+    // positions in place: rebuilding the whole queue per batch dominated window composition.
+    // (Small k: a scan of the taken uses beats hashing.)
+    let mut seen =
+        FastSet::with_capacity_and_hasher(if k > 16 { k } else { 0 }, FastBuild::default());
+    let mut at: Vec<usize> = Vec::with_capacity(k);
+    for (i, x) in v.iter().enumerate() {
+        if at.len() == k {
+            break;
+        }
+        let new = if k > 16 {
+            seen.insert(x.unit)
         } else {
-            keep.push_back(x);
+            !at.iter().any(|&j| v[j].unit == x.unit)
+        };
+        if new {
+            at.push(i);
         }
     }
-    *v = keep;
+    let take: Vec<Use> = at.iter().map(|&i| v[i]).collect();
+    for &i in at.iter().rev() {
+        v.remove(i);
+    }
     take
 }
 
