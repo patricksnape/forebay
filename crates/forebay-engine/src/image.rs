@@ -656,8 +656,9 @@ struct Staged {
 struct GpuDecode {
     nvcomp: Arc<forebay_cuda::nvcomp::Nvcomp>,
     zstd: Option<forebay_cuda::nvcomp::ZstdBatch>,
-    unshuffle: CudaFunction,
-    unfilter: CudaFunction,
+    /// (Triton kernels: forebay.kernels.blob through forebay_cuda::triton.)
+    unshuffle: forebay_cuda::triton::Kernel,
+    unfilter: forebay_cuda::triton::Kernel,
     /// Decompressed blobs; the first REGION_PAD bytes stay zero (failed frames sample them).
     region: CudaSlice<u8>,
 }
@@ -3000,8 +3001,8 @@ impl ImageLane {
                 nvcomp: forebay_cuda::nvcomp::Nvcomp::load(cfg.nvcomp_lib.as_deref())
                     .map_err(Error::Other)?,
                 zstd: None,
-                unshuffle: forebay_cuda::kernels::unshuffle(&ctx)?,
-                unfilter: forebay_cuda::kernels::unfilter_rgb8(&ctx)?,
+                unshuffle: forebay_cuda::triton::load(&ctx, "blob_unshuffle")?,
+                unfilter: forebay_cuda::triton::load(&ctx, "blob_unfilter_rgb8")?,
                 region: stream.alloc_zeros::<u8>(REGION_PAD)?,
             })
         } else {
@@ -3212,15 +3213,17 @@ impl ImageLane {
         if plan.n_images > 0 {
             let dst = g.region.device_ptr(&self.stream).0;
             let imgs = base + plan.images as u64;
-            let lc = LaunchConfig {
-                grid_dim: (plan.max_width.div_ceil(128), plan.n_images as u32, 1),
-                block_dim: (128, 1, 1),
-                shared_mem_bytes: 0,
-            };
-            let mut lb = self.stream.launch_builder(&g.unfilter);
-            lb.arg(&dst).arg(&imgs);
-            // SAFETY: unfilter_rgb8(base, images): each descriptor's w x h x 3 bytes lie inside the
-            // region (laid out in plan_gpu); the descriptors were uploaded with the staging.
+            let lc = g.unfilter.config((
+                plan.max_width.div_ceil(g.unfilter.meta.block.max(1)),
+                plan.n_images as u32,
+                1,
+            ));
+            let mut lb = self.stream.launch_builder(&g.unfilter.function);
+            // (The descriptors twice: read as int64 / int32 views.)
+            lb.arg(&dst).arg(&imgs).arg(&imgs);
+            g.unfilter.finish_args(&mut lb, 3).map_err(Error::Other)?;
+            // SAFETY: blob_unfilter_rgb8(base, d64, d32): each descriptor's w x h x 3 bytes lie inside
+            // the region (laid out in plan_gpu); the descriptors were uploaded with the staging.
             unsafe { lb.launch(lc) }?;
         }
         Ok(())
@@ -3510,21 +3513,22 @@ impl ImageLane {
                 match filter {
                     forebay_codec::Filter::Shuffle { elem } => {
                         let n = (x.bytes / elem) as u64;
-                        let lc = LaunchConfig {
-                            grid_dim: ((n as u32).div_ceil(256), rows.len() as u32, 1),
-                            block_dim: (256, 1, 1),
-                            shared_mem_bytes: 0,
-                        };
+                        let lc = g.unshuffle.config((
+                            (n as u32).div_ceil(g.unshuffle.meta.block.max(1)),
+                            rows.len() as u32,
+                            1,
+                        ));
                         let (e, ist, ost) = (elem as i32, stride as u64, x.bytes as u64);
-                        let mut lb = self.stream.launch_builder(&g.unshuffle);
+                        let mut lb = self.stream.launch_builder(&g.unshuffle.function);
                         lb.arg(&region)
                             .arg(&dptr)
                             .arg(&n)
                             .arg(&e)
                             .arg(&ist)
                             .arg(&ost);
-                        // SAFETY: unshuffle(in, out, n, elem, in_stride, out_stride): rows x stride
-                        // bytes of decompressed region in, rows x bytes of the [B, bytes] buffer out.
+                        g.unshuffle.finish_args(&mut lb, 6).map_err(Error::Other)?;
+                        // SAFETY: blob_unshuffle(in, out, n, elem, in_stride, out_stride): rows x
+                        // stride bytes of decompressed region in, rows x bytes of the [B, bytes] out.
                         unsafe { lb.launch(lc) }?;
                     }
                     _ => {
