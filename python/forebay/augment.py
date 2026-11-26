@@ -453,10 +453,69 @@ def _kernels():
 BLOCK = 1024
 
 
+_EXECS: dict = {}
+
+
+def _exec(ops, seed: int, dtype, device: int):
+    """The Rust executor of `ops` (cached per ops, seed, output dtype and device), or None when the
+    extension has no CUDA."""
+    from forebay import _forebay
+
+    if not hasattr(_forebay, "AugmentExec"):
+        return None
+    import torch
+
+    dt = {torch.float32: "float32", torch.bfloat16: "bfloat16", torch.float16: "float16"}[dtype or torch.float32]
+    key = (tuple(ops), int(seed), dt, int(device))
+    ex = _EXECS.get(key)
+    if ex is None:
+        from forebay.geometric import _native_geo
+        from forebay.kernels import ensure_compiled
+
+        ensure_compiled(device)  # (the kernels for this GPU before the executor loads them)
+        nm, er, bl = _one(ops, Normalize), _one(ops, RandomErasing), _one(ops, GaussianBlur)
+        gops = [o for o in ops if isinstance(o, _GEOMETRIC)]
+        ex = _forebay.AugmentExec(_native_geo(gops), _native_aug(ops), int(seed) & 0xFFFFFFFFFFFFFFFF, device=int(device),
+                                  norm=(tuple(nm.mean), tuple(nm.std)) if nm else None,
+                                  erase_value=tuple(_value3(er)) if er else None,
+                                  blur_k=bl.kernel_size if bl else None, out_dtype=dt)
+        _EXECS[key] = ex
+    return ex
+
+
 def fused(x, ops, seed: int, positions, frames: int = 1, dtype=None, pr: dict | None = None, column: int = 0,
           occlude: bool = True, geo: dict | None = None):
-    """The augmented batch by the fused Triton kernels (x uint8 [N, 3, H, W] contiguous on a CUDA
-    device, N = len(positions) x frames); float32, or `dtype` (torch.bfloat16 / float16)."""
+    """The augmented batch (x uint8 [N, 3, H, W] contiguous on a CUDA device, N = len(positions) x
+    frames); float32, or `dtype` (torch.bfloat16 / float16). Runs in Rust (forebay._forebay.AugmentExec:
+    draws, one upload and the Triton kernels on the current stream, one call); _fused_py is the
+    reference (the same kernels launched from Python)."""
+    import torch
+
+    ex = _exec(ops, seed, dtype, x.device.index or 0) if x.is_cuda else None
+    if ex is None or pr is not None:
+        return _fused_py(x, ops, seed, positions, frames, dtype, pr, column, occlude, geo)
+    ra = _one(ops, RandAugment)
+    x = x.contiguous()
+    if ra is not None:
+        from forebay.randaugment import apply_fused as ra_fused
+
+        x = ra_fused(x, ra, seed, positions, frames)
+    N, _, H, W = x.shape
+    ch, cw = ex.out_size(H, W)
+    out = torch.empty((N, 3, ch, cw), device=x.device, dtype=dtype or torch.float32)
+    pos = np.asarray(positions, np.int64).reshape(-1)
+    boxes, m = ex.run(x.data_ptr(), int(frames), H, W, pos.tolist(), int(column), out.data_ptr(),
+                      torch.cuda.current_stream(x.device).cuda_stream)
+    if occlude and m:
+        from forebay.warp import fill_boxes
+
+        fill_boxes(out, np.frombuffer(boxes, np.int64).reshape(len(pos), m, 4), frames)
+    return out
+
+
+def _fused_py(x, ops, seed: int, positions, frames: int = 1, dtype=None, pr: dict | None = None, column: int = 0,
+              occlude: bool = True, geo: dict | None = None):
+    """fused's reference: the same Triton kernels launched from Python."""
     import torch
     import triton
 
@@ -510,7 +569,9 @@ def fused(x, ops, seed: int, positions, frames: int = 1, dtype=None, pr: dict | 
         part = torch.zeros((N, nb), device=dev, dtype=torch.float32)
         k["main"][(N, nb)](x, x, part, mean, geo, fac, order, gray, gam, box, norm, ev, key, H, W, ch, cw, frames, nb,
                            flags, MODE=0, BLOCK=BLOCK)
-        mean = part.sum(1) / (ch * cw)  # fixed-order reduction: reproducible
+        from forebay.kernels.augment import augment_mean
+
+        augment_mean[(N,)](part, mean, nb, 1.0 / (ch * cw), num_warps=1)  # (fixed order, shared with Rust)
     final = dtype or torch.float32
     out = torch.empty((N, 3, ch, cw), device=dev, dtype=torch.float32 if blur else final)
     f1 = flags

@@ -2773,6 +2773,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<TensorLane>()?;
     m.add_class::<AudioLane>()?;
     m.add_class::<PatchLane>()?;
+    m.add_class::<AugmentExec>()?;
     m.add_function(wrap_pyfunction!(set_debug, m)?)?;
     m.add_function(wrap_pyfunction!(inject_failures, m)?)?;
     m.add_class::<PatchPlanner>()?;
@@ -2780,4 +2781,115 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Blob>()?;
     m.add_function(wrap_pyfunction!(build_pack, m)?)?;
     Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// The fused augment stage run from Rust (forebay_engine::augment_exec).
+
+/// forebay.augment.fused's work in one call per batch: draws, one parameter upload and the Triton
+/// kernels on the caller's (PyTorch's current) stream, the GIL released.
+#[pyclass(module = "forebay._forebay")]
+pub struct AugmentExec {
+    inner: Mutex<forebay_engine::augment_exec::AugmentExec>,
+}
+
+#[pymethods]
+impl AugmentExec {
+    #[new]
+    #[pyo3(signature = (geo, aug, seed, device=0, norm=None, erase_value=None, blur_k=None, out_dtype="float32"))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        py: Python<'_>,
+        geo: Vec<(forebay_plan::augment::GeoKind, Vec<f64>)>,
+        aug: Bound<'_, pyo3::types::PyDict>,
+        seed: u64,
+        device: usize,
+        norm: Option<([f32; 3], [f32; 3])>,
+        erase_value: Option<[f32; 3]>,
+        blur_k: Option<i32>,
+        out_dtype: &str,
+    ) -> PyResult<Self> {
+        use forebay_engine::augment_exec::{AugmentSpec, OutDType};
+        let out = match out_dtype {
+            "float32" => OutDType::F32,
+            "bfloat16" => OutDType::Bf16,
+            "float16" => OutDType::F16,
+            other => {
+                return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "AugmentExec: output dtype float32 / bfloat16 / float16, got {other}"
+                )));
+            }
+        };
+        let spec = AugmentSpec {
+            geo: crate::augment::geo_spec(&geo)?,
+            aug: crate::augment::aug_spec(&aug)?,
+            norm,
+            erase_value: erase_value.unwrap_or([0.0; 3]),
+            blur_k,
+            seed,
+            out,
+        };
+        let ex = py
+            .detach(|| {
+                let ctx = cudarc::driver::CudaContext::new(device)
+                    .map_err(forebay_engine::Error::from)?;
+                forebay_engine::augment_exec::AugmentExec::new(ctx, spec)
+            })
+            .map_err(err)?;
+        Ok(AugmentExec {
+            inner: Mutex::new(ex),
+        })
+    }
+
+    /// (ch, cw) of the output for an (h, w) input.
+    fn out_size(&self, h: u32, w: u32) -> (u32, u32) {
+        self.inner.lock().unwrap().out_size(h, w)
+    }
+
+    /// Augment x (uint8 [n x frames, 3, h, w] contiguous, at device pointer `x`) into `out` (the
+    /// output dtype, [n x frames, 3, ch, cw]) on CUDA stream `stream` (PyTorch's
+    /// torch.cuda.current_stream().cuda_stream). Returns the occlusion boxes (int64 [n, m, 4]
+    /// bytes, m 0 without Occlude).
+    #[allow(clippy::too_many_arguments)]
+    fn run<'py>(
+        &self,
+        py: Python<'py>,
+        x: u64,
+        frames: u32,
+        h: u32,
+        w: u32,
+        positions: Vec<i64>,
+        column: u32,
+        out: u64,
+        stream: u64,
+    ) -> PyResult<(Bound<'py, pyo3::types::PyBytes>, usize)> {
+        let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
+        let boxes = py
+            .detach(|| {
+                let mut ex = self.inner.lock().unwrap();
+                // SAFETY: the Python side passes tensors of the documented sizes on this device and
+                // PyTorch's stream; they stay alive until the stream ran (the caller holds them).
+                unsafe {
+                    ex.run(
+                        x,
+                        frames,
+                        h,
+                        w,
+                        &pos,
+                        column,
+                        out,
+                        stream as cudarc::driver::sys::CUstream,
+                    )
+                }
+            })
+            .map_err(err)?;
+        let m = boxes.first().map_or(0, |v| v.len());
+        let b: Vec<u8> = boxes
+            .iter()
+            .flatten()
+            .flatten()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        Ok((pyo3::types::PyBytes::new(py, &b), m))
+    }
 }

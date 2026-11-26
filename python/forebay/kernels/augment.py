@@ -275,3 +275,14 @@ def augment_post(x_ptr, out_ptr, box_ptr, norm_ptr, ev_ptr, key_ptr, CH, CW, T, 
     tl.store(ob + offs, r, mask=m)
     tl.store(ob + CH * CW + offs, g, mask=m)
     tl.store(ob + 2 * CH * CW + offs, b, mask=m)
+
+
+@triton.jit
+def augment_mean(part_ptr, mean_ptr, NB, INV):
+    """Per image: the contrast mean from augment_main's MODE 0 partial sums, summed in a fixed order
+    (reproducible; the Python and Rust paths share it)."""
+    img = tl.program_id(0).to(tl.int64)
+    acc = 0.0
+    for i in range(0, NB):
+        acc += tl.load(part_ptr + img * NB + i)
+    tl.store(mean_ptr + img, acc * INV)

@@ -103,3 +103,32 @@ def test_randaugment_lut_kernel_equals_torch():
     got = _luts_fused(h, names, a)
     bad = (want != got).any(-1).any(-1).nonzero().flatten().tolist()
     assert not bad, [(names[i], args[i]) for i in bad[:5]]
+
+
+_EXEC_OPS = [
+    (G.RandomScaleCrop((200, 300), scale=(-0.2, 0.3)), G.HFlip(0.5), A.ColorJitter(0.4, 0.4, 0.4, 0.1), A.Normalize()),
+    (G.RandomAffine(degrees=15, translate=(0.1, 0.1), scale=(0.9, 1.1), p=0.8, fill=(124, 116, 104)),
+     A.RandomGrayscale(0.3), A.RandomGamma(), A.RandomErasing(0.5, mode="pixel")),
+    (A.ColorJitter(0.2, 0.5, 0.0, 0.0), A.GaussianBlur(9, (0.5, 2.0), 0.6), A.Normalize(), A.RandomErasing(0.6, mode="rand")),
+    (G.HFlip(0.5), A.RandomErasing(0.7, mode="const", value=(0.1, 0.2, 0.3))),
+]
+
+
+@pytest.mark.parametrize("ops", _EXEC_OPS)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("frames", [1, 2])
+def test_rust_executor_equals_python_launch(ops, dtype, frames):
+    """forebay._forebay.AugmentExec (draws + kernels launched from Rust) == the same Triton kernels
+    launched from Python, to float rounding: the JIT build specialises on argument values (sizes
+    divisible by 16) and the prebuilt one is generic, so contractions can differ (measured: <= 4e-5
+    on float32 values in [0, 1]; one bf16 step)."""
+    g = torch.Generator(device="cuda").manual_seed(4)
+    n = 6
+    x = torch.randint(0, 256, (n * frames, 3, 240, 320), device="cuda", dtype=torch.uint8, generator=g)
+    pos = np.arange(n) * 3 + 11
+    for column in (0, 1):
+        a = A._fused_py(x, ops, 9, pos, frames, dtype, column=column)
+        b = A.fused(x, ops, 9, pos, frames, dtype, column=column)
+        assert a.shape == b.shape and a.dtype == b.dtype
+        d = (a.float() - b.float()).abs().max().item()
+        assert d <= (1e-4 if dtype == torch.float32 else 2 ** -5), (column, d)

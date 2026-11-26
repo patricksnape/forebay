@@ -69,12 +69,10 @@ impl Meta {
     }
 }
 
-/// The embedded baseline of each kernel: (name, PTX, metadata JSON).
-const BASELINE: &[(&str, &str, &str)] = &[(
-    "crop_resize",
-    include_str!("kernels/triton/crop_resize.ptx"),
-    include_str!("kernels/triton/crop_resize.json"),
-)];
+// The embedded baseline of each kernel: (name, PTX, metadata JSON), generated with the files.
+#[path = "kernels/triton/baseline.rs"]
+mod baseline;
+use baseline::BASELINE;
 
 /// The embedded baseline metadata of `name` (tests: staleness against the Triton source).
 pub fn baseline_meta(name: &str) -> Option<Meta> {
@@ -106,6 +104,27 @@ pub fn register(name: &str, cubin: Vec<u8>, meta: Meta) {
         .insert(name.to_string(), (cubin, meta));
 }
 
+/// A kernel argument for [`Kernel::launch_raw`].
+#[derive(Clone, Copy, Debug)]
+pub enum Arg {
+    /// A device pointer.
+    Ptr(u64),
+    I32(i32),
+    I64(i64),
+    F32(f32),
+}
+
+impl Arg {
+    fn bits(&self) -> u64 {
+        match *self {
+            Arg::Ptr(p) => p,
+            Arg::I32(v) => v as u32 as u64,
+            Arg::I64(v) => v as u64,
+            Arg::F32(v) => v.to_bits() as u64,
+        }
+    }
+}
+
 /// Where a loaded kernel came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -131,6 +150,62 @@ impl Kernel {
             block_dim: (self.meta.num_warps * 32, 1, 1),
             shared_mem_bytes: self.meta.shared,
         }
+    }
+
+    /// Launch on a raw stream (e.g. PyTorch's current stream) with the kernel's own arguments;
+    /// Triton's scratch pointers are appended.
+    ///
+    /// # Safety
+    /// `args` must match the kernel's signature (types and order) and every pointer must be valid
+    /// for what the kernel reads / writes with this grid; `stream` belongs to this kernel's context.
+    pub unsafe fn launch_raw(
+        &self,
+        stream: cudarc::driver::sys::CUstream,
+        grid: (u32, u32, u32),
+        args: &[Arg],
+    ) -> Result<(), String> {
+        use cudarc::driver::sys;
+        if args.len() as u32 != self.meta.user_params {
+            return Err(format!(
+                "triton kernel {}: {} arguments passed, {} expected",
+                self.meta.name,
+                args.len(),
+                self.meta.user_params
+            ));
+        }
+        let mut vals: Vec<u64> = args.iter().map(Arg::bits).collect();
+        vals.extend(std::iter::repeat_n(
+            0u64,
+            (self.meta.params - self.meta.user_params) as usize,
+        ));
+        let mut ptrs: Vec<*mut std::ffi::c_void> = vals
+            .iter_mut()
+            .map(|v| v as *mut u64 as *mut std::ffi::c_void)
+            .collect();
+        // SAFETY: the caller guarantees the arguments; each value is read from its 8-byte slot
+        // (little-endian: 4-byte values are in the low bytes).
+        let r = unsafe {
+            sys::cuLaunchKernel(
+                self.function.cu_function(),
+                grid.0,
+                grid.1,
+                grid.2,
+                self.meta.num_warps * 32,
+                1,
+                1,
+                self.meta.shared,
+                stream,
+                ptrs.as_mut_ptr(),
+                std::ptr::null_mut(),
+            )
+        };
+        if r != sys::CUresult::CUDA_SUCCESS {
+            return Err(format!(
+                "triton kernel {}: launch failed ({r:?})",
+                self.meta.name
+            ));
+        }
+        Ok(())
     }
 
     /// Append Triton's scratch pointers (unused: zero-sized) after the kernel's own `n` arguments.
@@ -216,7 +291,7 @@ mod tests {
     fn embedded_metadata_parses() {
         for name in kernels() {
             let m = baseline_meta(name).unwrap();
-            assert_eq!(m.name, name);
+            assert!(name.starts_with(&m.name), "{name}: entry point {}", m.name); // (variants: NAME_dtype)
             assert_eq!(
                 m.params,
                 m.user_params + 2,

@@ -89,6 +89,33 @@ fn tup<const N: usize>(d: &Bound<'_, PyDict>, k: &str) -> PyResult<Option<[f64; 
     }
 }
 
+/// The photometric ops' spec from forebay.augment._native_aug's dict.
+pub(crate) fn aug_spec(d: &Bound<'_, PyDict>) -> PyResult<AugSpec> {
+    Ok(AugSpec {
+        jitter: tup::<7>(d, "jitter")?.map(|v| (v[0], v[1], v[2], v[3], v[4], v[5] != 0.0, v[6])),
+        gray_p: tup::<1>(d, "gray")?.map(|v| v[0]),
+        gamma: tup::<3>(d, "gamma")?.map(|v| (v[0], v[1], v[2])),
+        blur: tup::<3>(d, "blur")?.map(|v| (v[0], v[1], v[2])),
+        erase: match tup::<8>(d, "erase")? {
+            None => None,
+            Some(v) => {
+                let mode: EraseMode = d
+                    .get_item("erase_mode")?
+                    .ok_or_else(|| PyValueError::new_err("augment_draws: erase needs erase_mode"))?
+                    .extract()?;
+                Some((v[0], v[1], v[2], v[3], v[4], mode, [v[5], v[6], v[7]]))
+            }
+        },
+        occlude: tup::<5>(d, "occlude")?
+            .map(|v| (v[0], v[1] as i64, v[2] as i64, v[3] as i64, v[4] as i64)),
+    })
+}
+
+/// The geometric ops' spec from forebay.geometric._native_geo's list.
+pub(crate) fn geo_spec(geo: &[(GeoKind, Vec<f64>)]) -> PyResult<Vec<GeoOp>> {
+    geo.iter().map(|(k, a)| geo_op(*k, a)).collect()
+}
+
 /// The geometric draws (geo: [(kind, numbers)]) and, with `aug` (a dict of the photometric ops'
 /// numbers), the photometric draws of column `column`: {name: (bytes, dtype, shape)} plus ch, cw,
 /// fill, affine.
@@ -105,33 +132,10 @@ fn augment_draws<'py>(
     w: u32,
     column: u32,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let ops = geo
-        .iter()
-        .map(|(k, a)| geo_op(*k, a))
-        .collect::<PyResult<Vec<_>>>()?;
+    let ops = geo_spec(&geo)?;
     let spec = match &aug {
         None => None,
-        Some(d) => Some(AugSpec {
-            jitter: tup::<7>(d, "jitter")?
-                .map(|v| (v[0], v[1], v[2], v[3], v[4], v[5] != 0.0, v[6])),
-            gray_p: tup::<1>(d, "gray")?.map(|v| v[0]),
-            gamma: tup::<3>(d, "gamma")?.map(|v| (v[0], v[1], v[2])),
-            blur: tup::<3>(d, "blur")?.map(|v| (v[0], v[1], v[2])),
-            erase: match tup::<8>(d, "erase")? {
-                None => None,
-                Some(v) => {
-                    let mode: EraseMode = d
-                        .get_item("erase_mode")?
-                        .ok_or_else(|| {
-                            PyValueError::new_err("augment_draws: erase needs erase_mode")
-                        })?
-                        .extract()?;
-                    Some((v[0], v[1], v[2], v[3], v[4], mode, [v[5], v[6], v[7]]))
-                }
-            },
-            occlude: tup::<5>(d, "occlude")?
-                .map(|v| (v[0], v[1] as i64, v[2] as i64, v[3] as i64, v[4] as i64)),
-        }),
+        Some(d) => Some(aug_spec(d)?),
     };
     let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
     let (g, a) = py
