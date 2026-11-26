@@ -8,12 +8,15 @@
 //!
 //! [`Decoder::decode_crop`] returns the decoded pixels plus the crop's exact position inside them,
 //! so the caller (CPU resizer or a GPU kernel) finishes the crop and resize.
+pub mod avif;
 use std::ffi::CStr;
 
 use turbojpeg_sys as tj;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("avif: {0}")]
+    Avif(String),
     #[error("libjpeg-turbo: {0}")]
     Tj(String),
     #[error("unsupported JPEG: {0}")]
@@ -495,9 +498,9 @@ pub fn fbzc_decode_rgb(b: &[u8], out: &mut [u8], scratch: &mut Vec<u8>) -> Resul
     Ok((w, h))
 }
 
-/// Whether `b` is a lossless image forebay decodes whole (PNG, or any blob under Fbzc).
+/// Whether `b` is an image forebay decodes whole (PNG, AVIF, or any blob under Fbzc).
 pub fn is_lossless(b: &[u8], format: Format) -> bool {
-    format == Format::Fbzc || is_png(b)
+    format == Format::Fbzc || is_png(b) || avif::is_avif(b)
 }
 
 /// (width, height) of a baseline / progressive JPEG from its SOF marker (no decoder needed).
@@ -546,10 +549,11 @@ pub fn image_size(b: &[u8], format: Format) -> Result<(u32, u32)> {
     }
 }
 
-/// Size of a lossless image (PNG, or FBZC under [`Format::Fbzc`]).
+/// Size of a whole-decoded image (PNG, AVIF, or FBZC under [`Format::Fbzc`]).
 pub fn lossless_size(b: &[u8], format: Format) -> Result<(u32, u32)> {
     match format {
         Format::Fbzc => fbzc_size(b),
+        Format::Auto if avif::is_avif(b) => avif::size(b),
         Format::Auto => png_size(b),
     }
 }

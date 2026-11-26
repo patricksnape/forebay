@@ -1,7 +1,7 @@
 """Column kinds: what a blob column holds, as three independent parts, so new data types compose
 instead of being enumerated:
 
-- codec: how the bytes decode: jpeg / png / webp / fbzc / raw (dtype, shape) / npy / h264 / hevc /
+- codec: how the bytes decode: jpeg / png / webp / avif / fbzc / raw (dtype, shape) / npy / h264 / hevc /
   flac / wav / aac / utf8 / opaque;
 - role: how the column behaves under joint geometric transforms (forebay.geometric): image
   (resampled), mask (nearest), vector_field (resampled; values scale with the resize, negate on a
@@ -21,7 +21,7 @@ import json
 from dataclasses import asdict, dataclass
 
 ROLES = ("image", "mask", "vector_field", "depth", "points", "boxes", "none")
-IMAGE_CODECS = ("jpeg", "png", "webp", "fbzc")
+IMAGE_CODECS = ("jpeg", "png", "webp", "fbzc", "avif")
 
 
 @dataclass(frozen=True)
@@ -49,6 +49,7 @@ class Kind:
 
 _BY_EXT = {
     "jpg": Kind("jpeg", "image"), "jpeg": Kind("jpeg", "image"), "png": Kind("png", "image"),
+    "avif": Kind("avif", "image"),
     "webp": Kind("webp", "image"), "fbzc": Kind("fbzc", "image"),
     "flo": Kind("raw", "vector_field", "float32"), "npy": Kind("npy"), "mp4": Kind("h264"),
     "mkv": Kind("h264"), "flac": Kind("flac"), "wav": Kind("wav"), "m4a": Kind("aac"),

@@ -500,3 +500,85 @@ impl CpuWorker {
         Ok(())
     }
 }
+
+/// Decode an AVIF still image (its AV1 item, libdav1d) to packed 8-bit RGB `out` (w x h x 3).
+/// Returns (width, height).
+pub fn decode_avif_rgb(b: &[u8], out: &mut [u8]) -> Result<(u32, u32), String> {
+    thread_local! {
+        static DEC: std::cell::RefCell<Option<CpuDecoder>> = const { std::cell::RefCell::new(None) };
+    }
+    let a = forebay_image::avif::parse(b).map_err(|e| e.to_string())?;
+    let need = a.width as usize * a.height as usize * 3;
+    if out.len() < need {
+        return Err(format!("avif: output {} < {need} bytes", out.len()));
+    }
+    let mut data = a.config_obus.clone();
+    data.extend_from_slice(&a.data);
+    DEC.with(|d| {
+        let mut d = d.borrow_mut();
+        if d.is_none() {
+            *d = Some(CpuDecoder::new(VideoCodec::Av1, &[])?);
+        }
+        let dec = d.as_mut().unwrap();
+        let mut got = None;
+        let mut on_frame = |f: &ff::AVFrame| -> Result<(), String> {
+            // SAFETY: a decoded frame's planes / strides are valid for its size and format.
+            unsafe {
+                let (w, h) = (f.width as usize, f.height as usize);
+                let fmt = f.format;
+                let (ssx, ssy) = if fmt == ff::AVPixelFormat::AV_PIX_FMT_YUV420P as i32
+                    || fmt == ff::AVPixelFormat::AV_PIX_FMT_YUVJ420P as i32
+                {
+                    (true, true)
+                } else if fmt == ff::AVPixelFormat::AV_PIX_FMT_YUV422P as i32 {
+                    (true, false)
+                } else if fmt == ff::AVPixelFormat::AV_PIX_FMT_YUV444P as i32 {
+                    (false, false)
+                } else {
+                    return Err(format!(
+                        "avif: pixel format {fmt} (8-bit 4:2:0 / 4:2:2 / 4:4:4 only)"
+                    ));
+                };
+                if w != a.width as usize || h != a.height as usize {
+                    return Err(format!(
+                        "avif: decoded {w} x {h}, ispe {} x {}",
+                        a.width, a.height
+                    ));
+                }
+                let (ys, cs) = (f.linesize[0] as usize, f.linesize[1] as usize);
+                let ch = if ssy { h.div_ceil(2) } else { h };
+                let y = std::slice::from_raw_parts(f.data[0], ys * h);
+                let u = std::slice::from_raw_parts(f.data[1], cs * ch);
+                let v = std::slice::from_raw_parts(f.data[2], cs * ch);
+                forebay_image::avif::yuv_to_rgb(
+                    y,
+                    ys,
+                    u,
+                    v,
+                    cs,
+                    (w, h),
+                    (ssx, ssy),
+                    a.matrix,
+                    a.full_range,
+                    out,
+                );
+                got = Some((w as u32, h as u32));
+            }
+            Ok(())
+        };
+        dec.send(&data, 0, &mut on_frame)?;
+        dec.finish(&mut on_frame)?;
+        got.ok_or_else(|| "avif: no picture decoded".to_string())
+    })
+}
+
+/// Decode an AVIF's AV1 item without the RGB conversion (timing: examples/avif_bench).
+pub fn decode_avif_planes_only(b: &[u8]) -> Result<(), String> {
+    let a = forebay_image::avif::parse(b).map_err(|e| e.to_string())?;
+    let mut dec = CpuDecoder::new(VideoCodec::Av1, &[])?;
+    let mut data = a.config_obus.clone();
+    data.extend_from_slice(&a.data);
+    let mut f = |_: &ff::AVFrame| -> Result<(), String> { Ok(()) };
+    dec.send(&data, 0, &mut f)?;
+    dec.finish(&mut f)
+}
