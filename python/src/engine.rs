@@ -2781,7 +2781,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<GeometricExec>()?;
     m.add_class::<KernelExec>()?;
     m.add_function(wrap_pyfunction!(quiesce, m)?)?;
-    m.add_class::<MosaicExec>()?;
     m.add_function(wrap_pyfunction!(set_debug, m)?)?;
     m.add_function(wrap_pyfunction!(inject_failures, m)?)?;
     m.add_class::<PatchPlanner>()?;
@@ -2918,84 +2917,6 @@ impl GeometricExec {
             .detach(|| self.inner.lock().unwrap().run(tg, &pos, size))
             .map_err(err)?;
         Ok(outs.into_iter().map(GpuTensor::from).collect())
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// YOLO Mosaic run from Rust (forebay_engine::mosaic_exec).
-
-/// (images, per image boxes float32 [m, 4] bytes, per image classes int64 [m] bytes).
-type MosaicOut<'py> = (
-    GpuTensor,
-    Vec<Bound<'py, pyo3::types::PyBytes>>,
-    Vec<Bound<'py, pyo3::types::PyBytes>>,
-);
-
-/// forebay.mosaic.apply's work in one call per batch: draws and boxes on the host, the images in
-/// one kernel on the executor's stream, the GIL released.
-#[pyclass(module = "forebay._forebay")]
-pub struct MosaicExec {
-    inner: Mutex<forebay_engine::mosaic_exec::MosaicExec>,
-}
-
-#[pymethods]
-impl MosaicExec {
-    #[new]
-    #[pyo3(signature = (spec, seed, *, device=0))]
-    fn new(
-        py: Python<'_>,
-        spec: forebay_plan::augment::MosaicSpec,
-        seed: u64,
-        device: usize,
-    ) -> PyResult<Self> {
-        let ex = py
-            .detach(|| {
-                let ctx = cudarc::driver::CudaContext::new(device)
-                    .map_err(forebay_engine::Error::from)?;
-                forebay_engine::mosaic_exec::MosaicExec::new(ctx, spec, seed)
-            })
-            .map_err(err)?;
-        Ok(MosaicExec {
-            inner: Mutex::new(ex),
-        })
-    }
-
-    /// Mosaic `images` (any DLPack uint8 [B, 3, s, s] on this executor's GPU; `sizes` [(h, w)])
-    /// with per image `boxes` ([n, 4]) and `cls` ([n]) host arrays (DLPack, e.g. NumPy):
-    /// (images forebay tensor, per image boxes float32 [m, 4] bytes, classes int64 [m] bytes).
-    fn run<'py>(
-        &self,
-        py: Python<'py>,
-        images: &Bound<'py, PyAny>,
-        sizes: Vec<(i64, i64)>,
-        boxes: Vec<Bound<'py, PyAny>>,
-        cls: Vec<Bound<'py, PyAny>>,
-        positions: Vec<i64>,
-    ) -> PyResult<MosaicOut<'py>> {
-        let stream = self.inner.lock().unwrap().stream();
-        let im = import_array(images, stream)?;
-        let bx = boxes
-            .iter()
-            .map(|b| import_array(b, stream))
-            .collect::<PyResult<Vec<_>>>()?;
-        let cl = cls
-            .iter()
-            .map(|c| import_array(c, stream))
-            .collect::<PyResult<Vec<_>>>()?;
-        let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
-        let (t, ob, oc) = py
-            .detach(|| self.inner.lock().unwrap().run(im, &sizes, bx, cl, &pos))
-            .map_err(err)?;
-        let bytes = |v: &[u8]| pyo3::types::PyBytes::new(py, v);
-        Ok((
-            t.into(),
-            ob.iter()
-                .map(|b| bytes(&b.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()))
-                .collect(),
-            oc.iter()
-                .map(|c| bytes(&c.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()))
-                .collect(),
-        ))
     }
 }
 

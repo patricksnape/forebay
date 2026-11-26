@@ -176,6 +176,60 @@ fn mixup_draws<'py>(
     Ok(out)
 }
 
+/// (tables, per image boxes bytes, per image classes bytes).
+type MosaicTables<'py> = (
+    Bound<'py, PyDict>,
+    Vec<Bound<'py, PyBytes>>,
+    Vec<Bound<'py, PyBytes>>,
+);
+
+/// One batch's Mosaic kernel tables and output boxes (forebay_plan::augment::mosaic_tables):
+/// {prm f64 [B, 6], rect i32 [B, 28], lut u8 [B, 768], flip i32 [B], tabs i32 [512]} as (bytes,
+/// dtype, shape), plus the per image boxes (float32 [m x 4] bytes) and classes (int64 [m] bytes).
+#[pyfunction]
+fn mosaic_tables<'py>(
+    py: Python<'py>,
+    spec: plan::MosaicSpec,
+    seed: u64,
+    positions: Vec<i64>,
+    sizes: Vec<(i64, i64)>,
+    boxes: Vec<Vec<f64>>,
+    cls: Vec<Vec<i64>>,
+) -> PyResult<MosaicTables<'py>> {
+    let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
+    let t = py
+        .detach(|| plan::mosaic_tables(&spec, seed, &pos, &sizes, &boxes, &cls))
+        .map_err(PyValueError::new_err)?;
+    let n = pos.len();
+    let out = PyDict::new(py);
+    out.set_item("prm", f64s(py, t.prm.iter().copied(), vec![n, 6]))?;
+    out.set_item("rect", i32s(py, t.rect.iter().copied(), vec![n, 28]))?;
+    out.set_item("lut", (PyBytes::new(py, &t.lut), "|u1", vec![n, 768]))?;
+    out.set_item("flip", i32s(py, t.flip.iter().copied(), vec![n]))?;
+    out.set_item("tabs", i32s(py, plan::mosaic_hsv_tables(), vec![512]))?;
+    let ob = t
+        .boxes
+        .iter()
+        .map(|b| {
+            PyBytes::new(
+                py,
+                &b.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>(),
+            )
+        })
+        .collect();
+    let oc = t
+        .cls
+        .iter()
+        .map(|c| {
+            PyBytes::new(
+                py,
+                &c.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>(),
+            )
+        })
+        .collect();
+    Ok((out, ob, oc))
+}
+
 /// The Mosaic draws (forebay.mosaic.params in Rust): on, partners [B, 3], yc, xc, M [B, 3, 3],
 /// scale, gains [B, 3], flip, as (bytes, dtype, shape).
 #[pyfunction]
@@ -215,6 +269,7 @@ fn mosaic_draws<'py>(
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mosaic_draws, m)?)?;
+    m.add_function(wrap_pyfunction!(mosaic_tables, m)?)?;
     m.add_class::<plan::DrawOp>()?;
     m.add_class::<plan::MixupMode>()?;
     m.add_class::<plan::MixupSpec>()?;

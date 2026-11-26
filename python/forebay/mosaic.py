@@ -211,40 +211,62 @@ def box_candidates(b1, b2, wh_thr=2, ar_thr=100, area_thr=0.1, eps=1e-16):
     return (w2 > wh_thr) & (h2 > wh_thr) & (w2 * h2 / (w1 * h1 + eps) > area_thr) & (ar < ar_thr)
 
 
-_EXECS: dict = {}
+BLOCK = 256
 
 
-def _exec(m: Mosaic, seed: int, device: int):
-    """The Rust executor of `m` (cached per spec, seed and device), or None without CUDA."""
-    from forebay import _forebay
+def kernels(m: Mosaic, x: str = "x", out: str = "image"):
+    """The Mosaic composition as a forebay.Kernel declaration (the user kernel interface; prebuilt
+    into the wheel): uint8 [B, 3, s, s] column `x` into `out`, from the per-batch tables _prm,
+    _rect, _lut, _tabs, _flip that forebay_plan::augment::mosaic_tables makes."""
+    from forebay import kernel as K
 
-    if not hasattr(_forebay, "MosaicExec"):
-        return None
-    key = (m, int(seed), int(device))
-    if key not in _EXECS:
-        from forebay.kernels import ensure_compiled
+    B, S = K.dim(x, 0), K.dim(x, -1)
+    return [K.Kernel(
+        "forebay.kernels.mosaic:mosaic_compose",
+        args={"img": K.In(x, "uint8"), "out": K.Out(out, "uint8", K.like(x)), "prm": K.In("_prm", "float64"),
+              "rect": K.In("_rect", "int32"), "lut": K.In("_lut", "uint8"), "tabs": K.In("_tabs", "int32"),
+              "flip": K.In("_flip", "int32"), "S": S, "CW": 2 * S, "fill": float(m.fill),
+              "HSV": int(m.hsv is not None)},
+        grid=(B, K.cdiv(S * S, BLOCK)), constexprs={"BLOCK": BLOCK}, name="mosaic_compose", variants=({x: "uint8"},))]
 
-        ensure_compiled(device)
-        _EXECS[key] = _forebay.MosaicExec(_native(m), int(seed) & 0xFFFFFFFFFFFFFFFF, device=int(device))
-    return _EXECS[key]
+
+def declarations():
+    """The built-in kernel declarations of this module (forebay.kernels.aot prebuilds them)."""
+    return kernels(Mosaic())
+
+
+_STAGES: dict = {}
 
 
 def apply(images, sizes, boxes, cls, m: Mosaic, seed: int, positions):
     """(images uint8 [B, 3, s, s], boxes [list of [n, 4] float32], cls [list of [n] int64]). On CUDA
-    it runs in Rust (forebay._forebay.MosaicExec: the boxes on the host, the images in one kernel);
+    the draws and boxes are made on the host in Rust (forebay_plan::augment::mosaic_tables) and the
+    images composed by one kernel launched from Rust (forebay.kernel, the user kernel interface);
     apply_reference is the torch implementation. Boxes and classes come back as host arrays of the
     images' library."""
-    from forebay.arrays import cuda_device, wrap_like
+    from forebay import _forebay
+    from forebay.arrays import cuda_device, dtype_name, wrap_like
 
-    dev = cuda_device(images)
-    ex = _exec(m, seed, dev) if dev is not None else None
-    if ex is None:
+    if cuda_device(images) is None:
         return apply_reference(images, sizes, boxes, cls, m, seed, positions)
-    host = lambda a, dt: np.ascontiguousarray(np.asarray(a.cpu() if hasattr(a, "cpu") else a, dt))  # noqa: E731
-    bx = [host(b, np.float64).reshape(-1, 4) for b in boxes]
-    cl = [host(c, np.int64).reshape(-1) for c in cls]
-    sz = [(int(h), int(w)) for h, w in np.asarray(sizes, np.int64)]
-    out, ob, oc = ex.run(images, sz, bx, cl, np.asarray(positions, np.int64).reshape(-1).tolist())
+    s = int(m.imgsz)
+    if dtype_name(images.dtype) != "uint8" or tuple(images.shape[1:]) != (3, s, s):
+        raise ValueError(f"mosaic: uint8 images [B, 3, {s}, {s}] on the GPU expected, got {dtype_name(images.dtype)} "
+                         f"{list(images.shape)}")
+    host = lambda a, dt: np.asarray(a.cpu() if hasattr(a, "cpu") else a, dt).reshape(-1).tolist()  # noqa: E731
+    pos = np.asarray(positions, np.int64).reshape(-1).tolist()
+    t, ob, oc = _forebay.mosaic_tables(_native(m), int(seed) & 0xFFFFFFFFFFFFFFFF, pos,
+                                       [(int(h), int(w)) for h, w in np.asarray(sizes, np.int64)],
+                                       [host(b, np.float64) for b in boxes], [host(c, np.int64) for c in cls])
+    from forebay.geometric import _from_native
+
+    t = _from_native(t)
+    st = _STAGES.get(m)
+    if st is None:
+        from forebay.kernel import KernelStage
+
+        st = _STAGES[m] = KernelStage(kernels(m))
+    out = st({"x": images, **{"_" + k: np.ascontiguousarray(v) for k, v in t.items()}})["image"]
     return (wrap_like(out, images), [wrap_like(np.frombuffer(b, np.float32).reshape(-1, 4).copy(), images) for b in ob],
             [wrap_like(np.frombuffer(c, np.int64).copy(), images) for c in oc])
 

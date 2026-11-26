@@ -1410,3 +1410,107 @@ mod tests {
         }
     }
 }
+
+/// OpenCV's 8-bit RGB -> HSV division tables (hsv_shift 12): sdiv[256], hdiv[256].
+pub fn mosaic_hsv_tables() -> Vec<i32> {
+    let div = |num: f64| -> Vec<i32> {
+        std::iter::once(0)
+            .chain((1..256).map(|i| (num / i as f64).round_ties_even() as i32))
+            .collect()
+    };
+    let mut t = div((255i64 << 12) as f64);
+    t.extend(div((180i64 << 12) as f64 / 6.0));
+    t
+}
+
+/// One batch's Mosaic kernel tables and output boxes (forebay.kernels.mosaic.mosaic_compose's
+/// inputs): per image the inverse matrix rows (prm [6] f64), the 4 tiles (rect [28] i32: x1a, y1a,
+/// x2a, y2a, source, x1b - x1a, y1b - y1a), RandomHSV's LUTs (lut [768] u8) and flip; the boxes
+/// [m x 4] and classes [m] after the transform.
+#[derive(Clone, Debug, Default)]
+pub struct MosaicTables {
+    pub prm: Vec<f64>,
+    pub rect: Vec<i32>,
+    pub lut: Vec<u8>,
+    pub flip: Vec<i32>,
+    pub boxes: Vec<Vec<f32>>,
+    pub cls: Vec<Vec<i64>>,
+}
+
+/// [`MosaicTables`] of a batch: images of `sizes` (h, w) letterboxed into s x s, per image boxes
+/// (flat xyxy) and classes.
+pub fn mosaic_tables(
+    spec: &MosaicSpec,
+    seed: u64,
+    positions: &[u64],
+    sizes: &[(i64, i64)],
+    boxes: &[Vec<f64>],
+    cls: &[Vec<i64>],
+) -> Result<MosaicTables, String> {
+    let b = positions.len();
+    let s = spec.imgsz as i64;
+    if sizes.len() != b || boxes.len() != b || cls.len() != b {
+        return Err(format!("mosaic: {b} sizes / boxes / classes expected"));
+    }
+    if b < 4 {
+        return Err(format!(
+            "mosaic: a batch of at least 4 images (partners from the batch), got {b}"
+        ));
+    }
+    for j in 0..b {
+        if boxes[j].len() != 4 * cls[j].len() {
+            return Err(format!(
+                "mosaic: image {j}: {} box values for {} classes",
+                boxes[j].len(),
+                cls[j].len()
+            ));
+        }
+    }
+    let p = mosaic_params(spec, seed, positions);
+    let mut t = MosaicTables {
+        prm: Vec::with_capacity(b * 6),
+        rect: Vec::with_capacity(b * 28),
+        lut: Vec::with_capacity(b * 768),
+        ..Default::default()
+    };
+    for i in 0..b {
+        let mi = inv3(&p.m[i]);
+        t.prm.extend_from_slice(&mi[0]);
+        t.prm.extend_from_slice(&mi[1]);
+        if p.on[i] {
+            let idx = [i, p.partners[i][0], p.partners[i][1], p.partners[i][2]];
+            let lay = mosaic_layout(s, p.xc[i], p.yc[i], idx.map(|j| sizes[j]));
+            for (j, l) in idx.iter().zip(lay) {
+                t.rect.extend(
+                    [l[0], l[1], l[2], l[3], *j as i64, l[4] - l[0], l[5] - l[1]].map(|x| x as i32),
+                );
+            }
+        } else {
+            // Without the mosaic: the s x s image itself at the canvas origin.
+            t.rect.extend([0, 0, s as i32, s as i32, i as i32, 0, 0]);
+            t.rect.extend([0i32; 21]);
+        }
+        // ultralytics RandomHSV's LUTs (numpy: float64, astype(uint8) truncates).
+        let g = p.gains[i];
+        for x in 0..256 {
+            t.lut
+                .push(((x as f64 + g[0] * 180.0).rem_euclid(180.0)) as u8);
+        }
+        for (c, gain) in g.iter().enumerate().skip(1) {
+            for x in 0..256 {
+                // (saturation's 0 stays 0)
+                t.lut.push(if c == 1 && x == 0 {
+                    0
+                } else {
+                    (x as f64 * (gain + 1.0)).clamp(0.0, 255.0) as u8
+                });
+            }
+        }
+        let (ob, oc) = mosaic_boxes(spec, &p, i, sizes, boxes, cls);
+        t.boxes
+            .push(ob.iter().flatten().map(|&x| x as f32).collect());
+        t.cls.push(oc);
+    }
+    t.flip = p.flip.iter().map(|&f| f as i32).collect();
+    Ok(t)
+}
