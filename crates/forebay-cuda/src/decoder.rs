@@ -112,6 +112,17 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// The frame as an array: (H, W, 3), (3, H, W), (H x 3 / 2, W) for NV12, or flat bytes.
+    pub fn shape(&self) -> Vec<i64> {
+        let (w, h) = (self.width as i64, self.height as i64);
+        match self.format {
+            FrameFormat::RgbInterleaved => vec![h, w, 3],
+            FrameFormat::RgbPlanar => vec![3, h, w],
+            FrameFormat::Nv12 => vec![h * 3 / 2, w],
+            FrameFormat::Nv12Even | FrameFormat::Yuv444 => vec![self.data.len() as i64],
+        }
+    }
+
     /// Raw device pointer of the frame data (valid while the frame is alive).
     pub fn device_ptr(&self, stream: &CudaStream) -> u64 {
         use cudarc::driver::DevicePtr;

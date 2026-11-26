@@ -5,10 +5,11 @@ import subprocess
 
 import pytest
 
-import forebay._forebay as fb
+import forebay as fb
+from forebay import _forebay
 
 pytestmark = pytest.mark.skipif(
-    os.environ.get("FOREBAY_GPU_TESTS") != "1" or not fb.HAS_CUDA or shutil.which("ffmpeg") is None,
+    os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA or shutil.which("ffmpeg") is None,
     reason="needs FOREBAY_GPU_TESTS=1, a CUDA build of forebay, and ffmpeg",
 )
 

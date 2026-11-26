@@ -19,6 +19,17 @@ from dataclasses import dataclass, field, replace
 
 from forebay import _forebay
 from forebay._forebay import __version__
+
+
+def VideoDecoder(codec: str = "h264", output: str = "rgb", size=None, device: int = 0):
+    """NVDEC decoding of an elementary stream: feed(bytes) / finish() -> frames, each consumed once
+    zero-copy with the array library's from_dlpack. `output`: "rgb" (H, W, 3), "rgb_planar"
+    (3, H, W) or "nv12"; `size`: (width, height) resize. The GPU kernels are compiled for this
+    GPU first, as when a pipeline is built."""
+    from forebay.kernels import ensure_compiled
+
+    ensure_compiled(device)
+    return _forebay.VideoDecoder(codec, output, size, device)
 from forebay.annotations import Category, Numeric, Tags, annotate, attributes, list_annotations
 from forebay.bake import Image, bake, bake_for, plan_bake
 from forebay.tuning import Tuning, tune

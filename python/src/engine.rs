@@ -65,9 +65,11 @@ pub(crate) fn import_array(
 #[pymethods]
 impl GpuTensor {
     fn __dlpack_device__(&self) -> (i32, i32) {
-        (2, self.device)
+        (forebay_cuda::dlpack::KDL_CUDA, self.device)
     }
 
+    /// DLPack export (once). `stream` is the consumer's CUDA stream (an int); it is made to wait on
+    /// the tensor's ready event, so no host synchronisation is needed.
     #[pyo3(signature = (stream=None, max_version=None, dl_device=None, copy=None))]
     fn __dlpack__<'py>(
         &self,
@@ -78,37 +80,48 @@ impl GpuTensor {
         copy: Option<bool>,
     ) -> PyResult<Bound<'py, PyCapsule>> {
         let _ = (max_version, dl_device);
-        if copy == Some(true) {
-            return Err(PyValueError::new_err(
-                "forebay tensors are exported without copying",
-            ));
-        }
-        let t = self
-            .inner
-            .lock()
-            .unwrap()
-            .take()
-            .ok_or_else(|| PyRuntimeError::new_err("tensor already exported"))?;
-        // 1 = legacy default stream, 2 = per-thread default stream (CUDA array interface rules).
-        let consumer = stream.filter(|&s| s != -1).map(|s| match s {
-            1 => std::ptr::null_mut(),
-            2 => 0x2 as cudarc::driver::sys::CUstream,
-            p => p as cudarc::driver::sys::CUstream,
-        });
-        let mt = t.into_dlpack(consumer).map_err(err)?;
-        // SAFETY: `mt` is a valid DLManagedTensor; the capsule destructor calls its deleter only if
-        // the consumer never took ownership (it renames the capsule to "used_dltensor" when it does).
-        unsafe {
-            let cap =
-                pyo3::ffi::PyCapsule_New(mt.cast(), c"dltensor".as_ptr(), Some(capsule_destructor));
-            if cap.is_null() {
-                if let Some(d) = (*mt).deleter {
-                    d(mt);
-                }
-                return Err(PyErr::fetch(py));
+        export_dlpack(py, &self.inner, stream, copy)
+    }
+}
+
+/// The one DLPack export of forebay's device tensors (lane batches, executor outputs, decoded
+/// frames): takes the tensor out of `slot` (exported once), makes the consumer's `stream` wait on
+/// its ready event (1: the legacy default stream, 2: per-thread default, -1 / None: the consumer
+/// synchronises) and wraps it in a "dltensor" capsule.
+pub(crate) fn export_dlpack<'py>(
+    py: Python<'py>,
+    slot: &Mutex<Option<DeviceTensor>>,
+    stream: Option<isize>,
+    copy: Option<bool>,
+) -> PyResult<Bound<'py, PyCapsule>> {
+    if copy == Some(true) {
+        return Err(PyValueError::new_err(
+            "forebay tensors are exported without copying",
+        ));
+    }
+    let t = slot
+        .lock()
+        .unwrap()
+        .take()
+        .ok_or_else(|| PyRuntimeError::new_err("tensor already exported"))?;
+    let consumer = stream.filter(|&s| s != -1).map(|s| match s {
+        1 => std::ptr::null_mut(),
+        2 => 0x2 as cudarc::driver::sys::CUstream,
+        p => p as cudarc::driver::sys::CUstream,
+    });
+    let mt = t.into_dlpack(consumer).map_err(err)?;
+    // SAFETY: `mt` is a valid DLManagedTensor; the capsule destructor calls its deleter only if the
+    // consumer never took ownership (it renames the capsule to "used_dltensor" when it does).
+    unsafe {
+        let cap =
+            pyo3::ffi::PyCapsule_New(mt.cast(), c"dltensor".as_ptr(), Some(capsule_destructor));
+        if cap.is_null() {
+            if let Some(d) = (*mt).deleter {
+                d(mt);
             }
-            Ok(Bound::from_owned_ptr(py, cap).cast_into_unchecked())
+            return Err(PyErr::fetch(py));
         }
+        Ok(Bound::from_owned_ptr(py, cap).cast_into_unchecked())
     }
 }
 
