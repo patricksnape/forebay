@@ -37,6 +37,7 @@ from forebay.gop import Video, choose_gop
 from forebay.geometric import HFlip, RandomAffine, RandomScaleCrop, VFlip
 from forebay.augment import ColorJitter, GaussianBlur, Normalize, Occlude, RandomErasing, RandomGamma, RandomGrayscale
 from forebay.randaugment import RandAugment
+from forebay.heatmap import Heatmaps
 from forebay.mixup import Mixup
 from forebay.mosaic import Mosaic
 from forebay.text import CaptionDropout, Choice, TagDropout, TagShuffle, Tokenizer
@@ -983,6 +984,15 @@ class Pipeline:
         from forebay.mosaic import MosaicStage
 
         return replace(self, _maps=self._maps + (MosaicStage(m, self.plan.seed),))
+
+    def heatmaps(self, hm) -> Pipeline:
+        """Gaussian landmark heatmaps (forebay.heatmap.Heatmaps) of batch[hm.column] (points [B, (T,)
+        K, 2], after .augment) for batch[hm.image]'s size: batch[hm.out] float32 [B, (T,) K, H /
+        stride, W / stride], optionally stretched along contours. One GPU kernel; runs as a .map
+        stage."""
+        from forebay.heatmap import HeatmapStage
+
+        return replace(self, _maps=self._maps + (HeatmapStage(hm),))
 
     def mixup(self, mx) -> Pipeline:
         """timm Mixup / CutMix (forebay.mixup.Mixup) on batch[mx.column] after .augment: mixed

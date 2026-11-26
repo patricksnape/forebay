@@ -212,6 +212,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<plan::DrawOp>()?;
     m.add_class::<plan::MixupMode>()?;
     m.add_class::<plan::MixupSpec>()?;
+    m.add_class::<plan::HeatmapSpec>()?;
     m.add_class::<plan::MosaicSpec>()?;
     m.add_function(wrap_pyfunction!(mixup_draws, m)?)?;
     m.add_class::<GeoOp>()?;

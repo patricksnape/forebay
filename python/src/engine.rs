@@ -2778,6 +2778,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<AugmentExec>()?;
     m.add_class::<GeometricExec>()?;
     m.add_class::<MixupExec>()?;
+    m.add_class::<HeatmapExec>()?;
     m.add_class::<MosaicExec>()?;
     m.add_function(wrap_pyfunction!(set_debug, m)?)?;
     m.add_function(wrap_pyfunction!(inject_failures, m)?)?;
@@ -3044,5 +3045,56 @@ impl MosaicExec {
                 .map(|c| bytes(&c.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()))
                 .collect(),
         ))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Landmark heatmaps run from Rust (forebay_engine::heatmap_exec).
+
+/// forebay.heatmap.apply's work in one call per batch: one kernel on the executor's stream, the
+/// GIL released.
+#[pyclass(module = "forebay._forebay")]
+pub struct HeatmapExec {
+    inner: Mutex<forebay_engine::heatmap_exec::HeatmapExec>,
+}
+
+#[pymethods]
+impl HeatmapExec {
+    #[new]
+    #[pyo3(signature = (spec, *, device=0))]
+    fn new(
+        py: Python<'_>,
+        spec: forebay_plan::augment::HeatmapSpec,
+        device: usize,
+    ) -> PyResult<Self> {
+        let ex = py
+            .detach(|| {
+                let ctx = cudarc::driver::CudaContext::new(device)
+                    .map_err(forebay_engine::Error::from)?;
+                forebay_engine::heatmap_exec::HeatmapExec::new(ctx, spec)
+            })
+            .map_err(err)?;
+        Ok(HeatmapExec {
+            inner: Mutex::new(ex),
+        })
+    }
+
+    /// Heatmaps of `points` (any DLPack float32 array [..., K, 2] on this executor's GPU) for an
+    /// image of (h, w); `role` Points or PointsIndex: a forebay tensor [..., K, h / stride, w /
+    /// stride].
+    fn run(
+        &self,
+        py: Python<'_>,
+        points: &Bound<'_, PyAny>,
+        h: u32,
+        w: u32,
+        role: forebay_plan::augment::Role,
+    ) -> PyResult<GpuTensor> {
+        let stream = self.inner.lock().unwrap().stream();
+        let points = import_array(points, stream)?;
+        let t = py
+            .detach(|| self.inner.lock().unwrap().run(points, h, w, role))
+            .map_err(err)?;
+        Ok(t.into())
     }
 }

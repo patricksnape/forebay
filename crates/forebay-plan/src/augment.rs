@@ -1286,3 +1286,59 @@ mod tests {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Landmark heatmaps (forebay.heatmap).
+
+spec! {
+    /// Gaussian landmark heatmaps (forebay.heatmap.Heatmaps): sigma (pixels of the input image),
+    /// the window at `radius` sigmas, outputs downsampled by `stride` (bilinear); points on a
+    /// contour ((closed, point indices) lists) stretched along it to max(sigma, along x the
+    /// neighbour spacing) (along 0: isotropic); snap: STAR / RwSa's integer-snapped windows for
+    /// isotropic points.
+    HeatmapSpec {
+        sigma: f64,
+        radius: f64,
+        stride: u32,
+        along: f64,
+        snap: bool,
+        contours: Vec<(bool, Vec<u32>)>,
+    }
+}
+
+impl HeatmapSpec {
+    /// Per point (previous, next) contour neighbour, -1 none: the kernel's neighbour table for
+    /// `k` points.
+    pub fn neighbours(&self, k: usize) -> Result<Vec<i32>, String> {
+        let mut t = vec![-1i32; 2 * k];
+        for (closed, idx) in &self.contours {
+            let n = idx.len();
+            for (j, &i) in idx.iter().enumerate() {
+                let i = i as usize;
+                if i >= k {
+                    return Err(format!(
+                        "heatmap contour index {i} out of range for {k} points"
+                    ));
+                }
+                if t[2 * i] != -1 || t[2 * i + 1] != -1 {
+                    return Err(format!("heatmap point {i} is on two contours"));
+                }
+                let at = |j: usize| idx[j] as i32;
+                if n > 1 && (j > 0 || *closed) {
+                    t[2 * i] = at((j + n - 1) % n);
+                }
+                if n > 1 && (j + 1 < n || *closed) {
+                    t[2 * i + 1] = at((j + 1) % n);
+                }
+            }
+        }
+        Ok(t)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !(self.sigma > 0.0 && self.radius > 0.0 && self.stride >= 1 && self.along >= 0.0) {
+            return Err("heatmaps: sigma > 0, radius > 0, stride >= 1, along >= 0".into());
+        }
+        Ok(())
+    }
+}
