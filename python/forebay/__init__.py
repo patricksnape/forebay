@@ -976,13 +976,18 @@ class Pipeline:
         import time as _time
 
         def run(f, b):
-            # Host time of each stage as a trace span (map.<Stage>): its launches are asynchronous,
-            # so this is what it costs the consumer's thread.
-            if not _TRACING[0]:
-                return f(b)
+            # Host time of each stage (its launches are asynchronous, so this is what it costs the
+            # consumer's thread): summed per stage for explain(), and a trace span map.<Stage>.
             t0 = _time.monotonic_ns()  # (the clock of the python.wait / python.step spans)
             out = f(b)
-            _forebay.trace_record(f"map.{type(f).__name__}", t0, _time.monotonic_ns())
+            t1 = _time.monotonic_ns()
+            st = self._state.get("stats")
+            if st is not None and st["steps"] >= 2:  # (the first batches compile kernels)
+                m = st.setdefault("map_ns", {})
+                ns, calls = m.get(type(f).__name__, (0, 0))
+                m[type(f).__name__] = (ns + (t1 - t0), calls + 1)
+            if _TRACING[0]:
+                _forebay.trace_record(f"map.{type(f).__name__}", t0, t1)
             return out
 
         if not self._map_overlap:

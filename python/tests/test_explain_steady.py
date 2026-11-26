@@ -15,3 +15,22 @@ def test_steady_single_batch_unchanged():
     st = {"steps": 1, "samples": 256, "t0": 0.0, "first": 5.0, "first_samples": 256, "last": 5.0,
           "waits": [5.0], "lanes": []}
     assert _steady(st) is st
+
+
+def test_map_note_reports_stage_share():
+    from forebay.explain import Report, _map_note
+
+    st = {"steps": 50, "samples": 300, "t0": 0.0, "last": 1.0, "waits": [0.007] * 50,
+          "map_ns": {"Augment": (40 * 4_000_000, 40)}, "lanes": []}
+    r = Report()
+    _map_note(st, r)
+    assert any("Augment 4.00 ms" in s for s in r.summary)
+    assert r.findings and "57%" in r.findings[0].title  # 4 of a 7 ms wait
+
+
+def test_map_note_silent_without_stages():
+    from forebay.explain import Report, _map_note
+
+    r = Report()
+    _map_note({"steps": 5, "waits": [0.01], "t0": 0, "last": 1}, r)
+    assert not r.summary and not r.findings

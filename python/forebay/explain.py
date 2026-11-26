@@ -121,12 +121,15 @@ def explain(pipe, print_report: bool = True) -> dict:
         r = _explain_image(pipe, st)
     elif pipe._audio is not None:
         r = _explain_audio(pipe, st)
+    elif getattr(pipe, "_patches", None) is not None:
+        r = _explain_patches(pipe, st)
     elif pipe._tensors:
         r = _explain_tensor(pipe, st)
     elif getattr(pipe, "_python", None) is not None:
         r = _explain_python(pipe, st)
     else:
-        raise NotImplementedError("explain() covers video, image, audio and tensor pipelines")
+        raise NotImplementedError("explain() covers video, image, audio, patch and tensor pipelines")
+    _map_note(st, r)
     _apply_ceiling(pipe, st, r)
     _tuning_note(pipe, st, r)
     if "startup" in st:
@@ -134,6 +137,28 @@ def explain(pipe, print_report: bool = True) -> dict:
     if print_report:
         print(r.text())
     return r.as_dict()
+
+
+def _map_note(st, r) -> None:
+    """The map stages' host time: they run on the consumer's thread, between the lanes' batches
+    (RAFT baked: Augment was 3.7 of the 7.4 ms the loop waited per batch)."""
+    m = st.get("map_ns") or {}
+    if not m:
+        return
+    per = {k: ns / 1e6 / max(calls, 1) for k, (ns, calls) in m.items()}  # (from the third batch on)
+    total = sum(per.values())
+    wait = 1e3 * sum(st["waits"]) / max(len(st["waits"]), 1)
+    r.summary.append("map stages on the consumer's thread: " + ", ".join(
+        f"{k} {v:.2f} ms" for k, v in sorted(per.items(), key=lambda kv: -kv[1])) + f" per batch "
+        f"(of a {wait:.1f} ms wait per batch)")
+    if wait > 0 and total > 0.3 * wait and sum(st["waits"]) / max(st["last"] - st["t0"], 1e-9) > 0.10:
+        r.findings.append(Finding(
+            f"Map stages take {100 * total / wait:.0f}% of the loop's wait",
+            "the .map / .augment / .text stages run on the training loop's thread after the lanes deliver, so "
+            "their host time (draws, launches, uploads) adds to every step even when the GPU is idle",
+            "move per-sample Python work out of the stages (or into forebay ops), use fewer, larger stages; "
+            ".text(workers=) for tokenizers",
+            gain=wait / max(wait - total, 1e-3), kind="speed"))
 
 
 def _tuning_note(pipe, st, r) -> None:
@@ -628,6 +653,73 @@ def _explain_view_reads(pipe, st, r, wall, unit, loader_bound):
 
 _DTYPE_BYTES = {"float32": 4, "float16": 2, "bfloat16": 2, "int64": 8, "int32": 4, "int16": 2, "uint8": 1,
                 "int8": 1, "float64": 8, "bool": 1}
+
+
+def _explain_patches(pipe, st) -> Report:
+    """3D patches (Pipeline.patches): CPU workers decompress volume chunks and assemble patches (or
+    stage them for nvCOMP + a GPU gather); the IO task reads the chunks a patch touches."""
+    import math
+
+    from forebay.plan_view import _h2d_gbps
+
+    pa, plan = pipe._patches, pipe.plan
+    c = {}
+    for lane in st["lanes"]:
+        for k, v in lane.counters().items():
+            c[k] = c.get(k, 0) + v
+    wall = max(st["last"] - st["t0"], 1e-9)
+    waited = sum(st["waits"])
+    loader_bound = waited / wall > 0.10
+    rate = st["samples"] / wall
+    _, kw = pipe._patch_args()
+    gpu = bool(kw.get("gpu_decompress"))
+    workers = max(c.get("workers", 1), 1)
+    busy = c.get("worker_ns", 0) / 1e9 / (workers * wall)
+    patches = max(c.get("patches", 0), 1)
+    per_chunks = c.get("chunks", 0) / patches
+    hits = c.get("pool_hits", 0)
+    vox = math.prod(pa.size)
+    # image (float32 with intensity scaling, else the stored dtype: ~2 bytes for CT) + uint8 label
+    out_bytes = vox * (4 if pa.intensity is not None else 2) + vox
+    gbps = rate * out_bytes / 1e9
+    h2d = _h2d_gbps()
+    window = plan.window is not None
+    io = st["lanes"][0].io_stats() if st["lanes"] else ""
+    r = Report()
+    r.summary += [
+        f"delivered: {st['samples']} patches {tuple(pa.size)} in {wall:.1f} s = {rate:.0f}/s; the training loop "
+        f"waited {100 * waited / wall:.0f}% of the time for batches",
+        f"assembly: {workers} CPU workers {100 * min(busy, 1):.0f}% busy ({'nvCOMP on the GPU decompresses' if gpu else 'decompressing on the CPU'}); "
+        f"{per_chunks:.1f} chunks read per patch; decoded pool hits {hits}",
+        f"host -> GPU: {gbps:.2f} GB/s of patches ({100 * gbps / h2d:.0f}% of {h2d:.1f} GB/s pinned)",
+        f"plan: {'window plan (a volume read once for its patches)' if window else 'per-patch reads'}; IO: "
+        f"{io.split(', retries')[0]}",
+        "verdict: " + ("loader-bound" if loader_bound else "training-bound: the loader keeps up"),
+    ]
+    f = r.findings
+    if loader_bound and busy > 0.8 and not gpu:
+        f.append(Finding(
+            "Decompress on the GPU (or add workers)",
+            f"the {workers} CPU workers are {100 * min(busy, 1):.0f}% busy decompressing chunks and assembling patches",
+            '.patches(..., decompress="gpu") (nvCOMP zstd + a GPU gather; pip install nvidia-libnvcomp-cu13), or '
+            f".to_torch(..., threads={2 * workers})",
+            gain=min(2.0, 1 / max(1 - busy, 0.5)), kind="speed"))
+    elif loader_bound and busy < 0.5 and not gpu:  # (GPU mode: idle workers say nothing about reads)
+        f.append(Finding(
+            "Reading binds (workers idle)" + ("" if window else ": read each volume once for its patches"),
+            f"the workers are {100 * busy:.0f}% busy while the loop waits: the chunk reads are the limit "
+            f"({per_chunks:.1f} chunks per patch)",
+            ("Plan(window=fb.Window(reuse=samples, pool_mb=..., block_mb=...)) so a volume is read whole once and "
+             "serves all its patches" if not window else ".to_torch(..., io_limit=128) / fb.tune(pipe)"),
+            gain=1.5, kind="speed"))
+    if loader_bound and gbps > 0.75 * h2d:
+        f.append(Finding(
+            "The PCIe link binds",
+            f"{gbps:.1f} GB/s of patches is {100 * gbps / h2d:.0f}% of the pinned host -> GPU bandwidth",
+            "deliver the stored dtype (no intensity= scaling on the host side) or smaller patches",
+            kind="cost"))
+    r.findings.sort(key=lambda x: -x.gain)
+    return r
 
 
 def _explain_tensor(pipe, st) -> Report:

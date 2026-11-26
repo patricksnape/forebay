@@ -1890,7 +1890,17 @@ impl PatchLane {
     }
 
     fn counters(&self) -> std::collections::HashMap<&'static str, u64> {
-        [("pool_hits", self.lane.lock().unwrap().pool_hits())].into()
+        let l = self.lane.lock().unwrap();
+        let [patches, chunks, worker_ns, wait_ns, workers] = l.counters();
+        [
+            ("pool_hits", l.pool_hits()),
+            ("patches", patches),
+            ("chunks", chunks),
+            ("worker_ns", worker_ns),
+            ("wait_ns", wait_ns),
+            ("workers", workers),
+        ]
+        .into()
     }
 
     fn next(&self, py: Python<'_>) -> PyResult<NextPatches> {

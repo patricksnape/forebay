@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1117,8 +1117,19 @@ struct Job {
     pool: Vec<crate::decoded_pool::HostUse<DChunk>>,
 }
 
+/// What a patch lane did (explain()): patches assembled (or staged for the GPU), chunks they read,
+/// the CPU workers' busy time, and the consumer's wait in next_batch.
+#[derive(Default)]
+pub struct PatchCounters {
+    pub patches: AtomicU64,
+    pub chunks: AtomicU64,
+    pub worker_ns: AtomicU64,
+    pub wait_ns: AtomicU64,
+}
+
 pub struct PatchLane {
     cfg: PatchConfig,
+    counters: Arc<PatchCounters>,
     /// Taken on drop (shut down without waiting for the IO task's blocking waits).
     rt: Option<tokio::runtime::Runtime>,
     /// Set on drop: the IO task's blocking waits (staging, worker queue) give up.
@@ -1152,6 +1163,18 @@ impl PatchLane {
     /// Chunks served from the decoded pool so far (no decompression).
     pub fn pool_hits(&self) -> u64 {
         self.pool_hits.load(Relaxed) as u64
+    }
+
+    /// (patches, chunks, worker_ns, wait_ns, workers) so far.
+    pub fn counters(&self) -> [u64; 5] {
+        let c = &self.counters;
+        [
+            c.patches.load(Relaxed),
+            c.chunks.load(Relaxed),
+            c.worker_ns.load(Relaxed),
+            c.wait_ns.load(Relaxed),
+            self.cfg.threads.max(1) as u64,
+        ]
     }
 
     pub fn new(cfg: PatchConfig) -> Result<Self> {
@@ -1258,13 +1281,15 @@ impl PatchLane {
         let pad = pad_bytes(dtype, cfg.pad_value);
         let cfg_pad = cfg.pad_value;
         let pool_hits = Arc::new(AtomicUsize::new(0));
+        let counters = Arc::new(PatchCounters::default());
         for _ in 0..cfg.threads.max(1) {
-            let (rx, tx, index, pad, hits) = (
+            let (rx, tx, index, pad, hits, ctr) = (
                 job_rx.clone(),
                 done_tx.clone(),
                 m.index.clone(),
                 pad.clone(),
                 pool_hits.clone(),
+                counters.clone(),
             );
             let size = cfg.size;
             let gpu_mode = cfg.gpu_decompress;
@@ -1276,6 +1301,9 @@ impl PatchLane {
                         let Ok(mut job) = rx.lock().unwrap().recv() else {
                             return;
                         };
+                        let t0 = std::time::Instant::now();
+                        ctr.patches.fetch_add(1, Relaxed);
+                        ctr.chunks.fetch_add(job.chunks.len() as u64, Relaxed);
                         let bt = &job.batch;
                         let s = &bt.slots[job.slot];
                         let vi = &index[s.unit as usize];
@@ -1295,6 +1323,8 @@ impl PatchLane {
                                 gpu_cap,
                             );
                             bt.gpu_slots.lock().unwrap()[job.slot] = Some(sg);
+                            ctr.worker_ns
+                                .fetch_add(t0.elapsed().as_nanos() as u64, Relaxed);
                             let last = bt.left.fetch_sub(1, Relaxed) == 1;
                             drop(job.bufs);
                             if last && tx.send(job.batch.clone()).is_err() {
@@ -1335,6 +1365,8 @@ impl PatchLane {
                             ol.fill(0);
                             bt.fails.fetch_add(1, Relaxed);
                         }
+                        ctr.worker_ns
+                            .fetch_add(t0.elapsed().as_nanos() as u64, Relaxed);
                         let last = bt.left.fetch_sub(1, Relaxed) == 1;
                         drop(job.bufs);
                         if last && tx.send(job.batch.clone()).is_err() {
@@ -1482,6 +1514,7 @@ impl PatchLane {
             statuses: Vec::new(),
             pad: pad_bytes(dtype, cfg_pad),
             pool_hits,
+            counters,
         }
         .started())
     }
@@ -1530,6 +1563,7 @@ impl PatchLane {
     pub fn next_batch(&mut self) -> Result<PatchBatch> {
         self.ctx.bind_to_thread()?;
         let wait = crate::trace::span(c"patch.wait");
+        let t_wait = std::time::Instant::now();
         let bt = loop {
             self.retire();
             if let Some(x) = self.pending.remove(&self.next) {
@@ -1559,6 +1593,9 @@ impl PatchLane {
             }
         };
         drop(wait);
+        self.counters
+            .wait_ns
+            .fetch_add(t_wait.elapsed().as_nanos() as u64, Relaxed);
         let b = self.cfg.batch;
         let vox: usize = self.cfg.size.iter().map(|&x| x as usize).product();
         let (img_slot, lab_slot) = (self.channels as usize * vox * self.dtype.size(), vox);
