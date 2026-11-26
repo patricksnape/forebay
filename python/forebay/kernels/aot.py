@@ -5,7 +5,7 @@ including Triton's scratch pointers, the source's sha256).
     python -m forebay.kernels.aot OUT_DIR [ARCH]   # NAME.cubin / .ptx / .json for this GPU (or ARCH)
     python -m forebay.kernels.aot --baseline DIR   # the sm_75 PTX + metadata release builds embed
                                                    # (FOREBAY_TRITON_BASELINE=DIR; tools/build_wheel.sh)
-    python -m forebay.kernels.aot bundle DIR --arch 80 --arch 90 [--kernels pkg.mod:KERNELS]
+    python -m forebay.kernels.aot bundle DIR [--ptx | --arch 80 --arch 90] --kernels pkg.mod:KERNELS [--builtins]
                                                    # a kernel cache to ship (forebay.kernels.cache(
                                                    # DIR, compile=False))
 """
@@ -164,55 +164,88 @@ def _compatible(arch: int):
     return range(arch, arch // 10 * 10 - 1, -1)
 
 
+#: The oldest architecture forebay's kernels target (PTX of it runs on every newer GPU).
+OLDEST_ARCH = 75
+
+
 def _load(key: str):
+    """A cache entry: its metadata with "cubin" (bytes, or None in a PTX-only entry) and "ptx"."""
     from forebay.kernels import search_dirs
 
     for d in search_dirs():
         base = os.path.join(d, key)
         if os.path.exists(base + ".json"):
             meta = json.load(open(base + ".json"))
-            meta["cubin"] = open(base + ".cubin", "rb").read()
+            meta["cubin"] = open(base + ".cubin", "rb").read() if os.path.exists(base + ".cubin") else None
             meta["ptx"] = open(base + ".ptx").read() if os.path.exists(base + ".ptx") else ""
             return meta
     return None
 
 
-def _store(d: str, key: str, meta: dict, cubin: bytes, ptx: str) -> None:
+def _store(d: str, key: str, meta: dict, cubin: bytes | None, ptx: str) -> None:
+    """Write an entry (cubin None: PTX only)."""
     os.makedirs(d, exist_ok=True)
     base = os.path.join(d, key)
-    open(base + ".cubin.tmp", "wb").write(cubin)
+    exts = (".ptx", ".json") if cubin is None else (".cubin", ".ptx", ".json")
+    if cubin is not None:
+        open(base + ".cubin.tmp", "wb").write(cubin)
     open(base + ".ptx.tmp", "w").write(ptx)
     json.dump(meta, open(base + ".json.tmp", "w"))
-    for ext in (".cubin", ".ptx", ".json"):  # (the json last: it marks the entry complete)
+    for ext in exts:  # (the json last: it marks the entry complete)
         os.replace(base + ext + ".tmp", base + ext)
 
 
+def _triton_available() -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec("triton") is not None
+
+
+_PTX_WARNED: set = set()
+
+
 def compile_fn(get_fn, fn_name: str, sig: dict, consts: dict, warps: int, arch: int, sha: str, label: str,
-               into: str | None = None) -> dict:
-    """The kernel for `arch`: from the cache (forebay.kernels.search_dirs; a compatible lower minor
-    of the same major too) or compiled by Triton (get_fn() gives the @triton.jit function; only
-    then is Triton needed) and stored in the cache dir (or `into`). Returns the launch metadata
-    Rust's launcher reads (name, arch, num_warps, shared, params incl. Triton's scratch pointers,
-    user_params, block, source_sha256) + cubin + ptx + source ("cached" / "compiled")."""
+               into: str | None = None, ptx_only: bool = False) -> dict:
+    """The kernel for `arch`, in this order: a cached cubin (forebay.kernels.search_dirs; a lower
+    minor of the same major serves too); compiled by Triton when compiling is on and Triton is
+    installed (get_fn() gives the @triton.jit function; only then is Triton needed), stored in the
+    cache dir; else the cached PTX of an older architecture, compiled by the driver (slower code; a
+    warning). Returns the launch metadata Rust's launcher reads (name, arch, num_warps, shared,
+    params incl. Triton's scratch pointers, user_params, block, source_sha256) + "cubin" (the
+    image to load: a cubin, or NUL-terminated PTX) + "ptx" + "source" ("cached" / "compiled" /
+    "ptx"). With `into` (bundling), the entry for `arch` is written there (PTX only with
+    ptx_only), copied from a cache when one holds it."""
+    import warnings
+
     from forebay.kernels import KernelNotCached, cache_dir, compiling, search_dirs
 
     if into is None:
         for a in _compatible(arch):
             hit = _load(kernel_key(fn_name, sig, consts, warps, a, sha))
-            if hit is not None:
+            if hit is not None and hit["cubin"] is not None:
                 return dict(hit, source="cached")
-        if not compiling():
-            raise KernelNotCached(
-                f"forebay: GPU kernel {label} for sm_{arch} is not in the kernel cache ({search_dirs() or 'none'}; key "
-                f"{kernel_key(fn_name, sig, consts, warps, arch, sha)}) and compiling is off. Build the cache for this "
-                f"GPU with forebay.kernels.bundle(DIR, [your kernels], archs=({arch},)) (python -m "
-                f"forebay.kernels.bundle) and pass it to forebay.kernels.cache(DIR, compile=False).")
+        if not (compiling() and _triton_available()):
+            for a in range(arch, OLDEST_ARCH - 1, -1):  # (PTX of any older architecture)
+                hit = _load(kernel_key(fn_name, sig, consts, warps, a, sha))
+                if hit is not None and hit["ptx"]:
+                    if (label, arch) not in _PTX_WARNED:
+                        _PTX_WARNED.add((label, arch))
+                        warnings.warn(f"forebay: GPU kernel {label} runs from cached PTX for sm_{a}, compiled by the "
+                                      f"driver for sm_{arch} (may be slower than a cubin for this GPU)", RuntimeWarning,
+                                      stacklevel=3)
+                    return dict(hit, cubin=hit["ptx"].encode() + b"\0", source="ptx")
+            if not compiling():
+                raise KernelNotCached(
+                    f"forebay: GPU kernel {label} for sm_{arch} is not in the kernel cache ({search_dirs() or 'none'}; "
+                    f"key {kernel_key(fn_name, sig, consts, warps, arch, sha)}) and compiling is off. Build it with "
+                    f"forebay.kernels.bundle(DIR, [your kernels], archs=({arch},)) (or ptx=True for one portable "
+                    f"bundle) and pass DIR to forebay.kernels.cache(DIR, compile=False).")
     else:  # (bundling: a kernel already in a cache is copied, not recompiled)
         key = kernel_key(fn_name, sig, consts, warps, arch, sha)
         hit = _load(key)
-        if hit is not None:
+        if hit is not None and (hit["cubin"] is not None or ptx_only):
             cubin, ptx = hit.pop("cubin"), hit.pop("ptx")
-            _store(into, key, hit, cubin, ptx)
+            _store(into, key, hit, None if ptx_only else cubin, ptx)
             return dict(hit, cubin=cubin, ptx=ptx, source="cached")
     import triton
     from triton.backends.compiler import GPUTarget
@@ -232,7 +265,8 @@ def compile_fn(get_fn, fn_name: str, sig: dict, consts: dict, warps: int, arch: 
     d = into or cache_dir()
     if d:
         try:
-            _store(d, kernel_key(fn_name, sig, consts, warps, arch, sha), meta, k.asm["cubin"], k.asm["ptx"])
+            _store(d, kernel_key(fn_name, sig, consts, warps, arch, sha), meta,
+                   None if (into and ptx_only) else k.asm["cubin"], k.asm["ptx"])
         except OSError:
             if into:
                 raise
@@ -240,7 +274,7 @@ def compile_fn(get_fn, fn_name: str, sig: dict, consts: dict, warps: int, arch: 
     return dict(meta, cubin=k.asm["cubin"], ptx=k.asm["ptx"], source="compiled")
 
 
-def compile_kernel(name: str, arch: int | None = None, into: str | None = None) -> dict:
+def compile_kernel(name: str, arch: int | None = None, into: str | None = None, ptx_only: bool = False) -> dict:
     """Built-in kernel `name` for `arch` (default: this GPU), cached or compiled."""
     import importlib
 
@@ -250,20 +284,23 @@ def compile_kernel(name: str, arch: int | None = None, into: str | None = None) 
 
         arch = triton.runtime.driver.active.get_current_target().arch
     return compile_fn(lambda: getattr(importlib.import_module(mod), fn), fn, sig, consts, warps, int(arch),
-                      source_sha256(name), name, into)
+                      source_sha256(name), name, into, ptx_only)
 
 
-def bundle(out: str, kernels=(), archs=None, builtins: bool = True) -> list:
-    """Build a kernel directory offline for forebay.kernels.cache(out, compile=False): forebay's
-    built-in kernels (builtins=True) and `kernels` (forebay.Kernel declarations with `variants`)
-    for each of `archs` (10 x compute capability, e.g. (80, 90); default: this GPU). Needs Triton,
-    not a GPU of those architectures. Returns [(name, arch)]; writes out/bundle.json listing them."""
+def bundle(out: str, kernels=(), archs=None, builtins: bool = False, ptx: bool = False) -> list:
+    """Build a kernel directory offline for forebay.kernels.cache(out, compile=False): `kernels`
+    (forebay.Kernel declarations with `variants`) and, with builtins=True, forebay's own (they
+    also ship as PTX in the wheel), for each of `archs` (10 x compute capability). ptx=True: PTX
+    only, by default for the oldest architecture (sm_75): one portable bundle the driver compiles
+    for any newer GPU (slower code than native cubins); else cubins for `archs` (default: this
+    GPU), a cubin for sm_80 also serving sm_86 / sm_89. Needs Triton, not a GPU of those
+    architectures. Returns [(name, arch)]; writes out/bundle.json listing them."""
     import triton
 
     from forebay.kernel import Kernel
 
     if archs is None:
-        archs = (triton.runtime.driver.active.get_current_target().arch,)
+        archs = (OLDEST_ARCH,) if ptx else (triton.runtime.driver.active.get_current_target().arch,)
     ks = [kernels] if isinstance(kernels, Kernel) else list(kernels)
     for k in ks:
         if not k.variants:
@@ -273,13 +310,14 @@ def bundle(out: str, kernels=(), archs=None, builtins: bool = True) -> list:
     for a in archs:
         if builtins:
             for name in KERNELS:
-                compile_kernel(name, int(a), into=out)
+                compile_kernel(name, int(a), into=out, ptx_only=ptx)
                 done.append((name, int(a)))
         for k in ks:
             for d in k.variants:
-                k.compile(d, int(a), into=out)
+                k.compile(d, int(a), into=out, ptx_only=ptx)
                 done.append((k.variant(d), int(a)))
-    json.dump({"triton": triton.__version__, "kernels": [{"name": n, "arch": a} for n, a in done]},
+    json.dump({"triton": triton.__version__, "format": "ptx" if ptx else "cubin",
+               "kernels": [{"name": n, "arch": a} for n, a in done]},
               open(os.path.join(out, "bundle.json"), "w"), indent=1)
     return done
 
@@ -293,14 +331,15 @@ def _bundle_cli(argv):
     ap.add_argument("--arch", type=int, action="append", help="10 x compute capability (repeatable); default: this GPU")
     ap.add_argument("--kernels", action="append", default=[], metavar="MODULE:ATTR",
                     help="a forebay.Kernel or a list of them (repeatable)")
-    ap.add_argument("--no-builtins", action="store_true")
+    ap.add_argument("--builtins", action="store_true", help="forebay's own kernels too (they ship as PTX in the wheel)")
+    ap.add_argument("--ptx", action="store_true", help="portable PTX only (default arch: sm_75)")
     a = ap.parse_args(argv)
     ks = []
     for ref in a.kernels:
         mod, attr = ref.split(":")
         v = getattr(importlib.import_module(mod), attr)
         ks.extend(v if isinstance(v, (list, tuple)) else [v])
-    done = bundle(a.out, ks, a.arch, builtins=not a.no_builtins)
+    done = bundle(a.out, ks, a.arch, builtins=a.builtins, ptx=a.ptx)
     print(f"{len(done)} kernels -> {a.out}")
 
 

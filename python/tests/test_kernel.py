@@ -85,28 +85,38 @@ def test_bindings_are_checked():
 
 
 def test_disk_cache_bundle_and_load_only(tmp_path):
-    old = (kernels.cache_dir(), kernels.compiling())
+    old = (kernels.cache_dir(), kernels.compiling(), kernels._CACHE["fallback"])
     arch = K._arch(0)
-    cache, ship = tmp_path / "cache", tmp_path / "ship"
+    cache, ship, portable = tmp_path / "cache", tmp_path / "ship", tmp_path / "portable"
+    x = torch.rand(6, 10, device="cuda")
     try:
         kernels.cache(cache)
         k = rows(block=64, variants=({"x": "float32"},))
-        a = k.compile({"x": "float32"}, arch)
-        assert a["source"] == "compiled" and len(list(cache.glob("*.json"))) == 1
+        assert k.compile({"x": "float32"}, arch)["source"] == "compiled" and len(list(cache.glob("*.json"))) == 1
         assert k.compile({"x": "float32"}, arch)["source"] == "cached"
-        # Offline: built-ins + this kernel into a directory to ship (copied from the cache when there).
-        done = kernels.bundle(ship, [k], archs=(arch,))
+        # Native cubins (built-ins too) to ship; copied from the cache where it holds them.
+        done = kernels.bundle(ship, [k], archs=(arch,), builtins=True)
         assert (k.variant({"x": "float32"}), arch) in done and (ship / "bundle.json").exists()
-        # Load only: everything comes from the shipped directory; nothing compiles.
-        kernels.cache(ship, compile=False)
-        st = kernels.ensure_compiled(0)
-        assert set(st.values()) == {"cached"}
-        x = torch.rand(6, 10, device="cuda")
+        kernels.cache(ship, compile=False, fallback=False)
+        assert set(kernels.ensure_compiled(0).values()) == {"cached"}
         assert torch.allclose(K.run(k, {"x": x})["s"], x.sum(1), rtol=1e-5)
         with pytest.raises(kernels.KernelNotCached, match="bundle"):
             K.run(rows(block=32), {"x": x})  # (not in the bundle: a loud error, no compile)
+        # One portable PTX bundle (sm_75, the oldest target): the driver compiles it for this GPU.
+        kernels.cache(cache)
+        kernels.bundle(portable, [k], ptx=True)
+        assert not list(portable.glob("*.cubin")) and list(portable.glob("*.ptx"))
+        kernels.cache(portable, compile=False)
+        with pytest.warns(RuntimeWarning, match="PTX"):
+            c = k.compile({"x": "float32"}, arch)
+        assert c["source"] == "ptx"
+        with pytest.warns(RuntimeWarning, match="baseline PTX"):
+            kernels.ensure_compiled(0)  # (built-ins absent: the wheel's PTX serves, fallback=True)
+        with pytest.raises(kernels.KernelNotCached, match="fallback=False"):
+            kernels.cache(portable, compile=False, fallback=False)
+            kernels.ensure_compiled(0)
     finally:
-        kernels.cache(old[0], compile=old[1])
+        kernels.cache(old[0], compile=old[1], fallback=old[2])
 
 
 def test_heatmaps_run_through_the_kernel_interface():

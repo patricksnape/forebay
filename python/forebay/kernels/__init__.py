@@ -10,7 +10,8 @@ import os
 _DONE: dict = {}
 
 
-_CACHE = {"dir": os.path.join(os.path.expanduser("~"), ".cache", "forebay", "kernels"), "compile": True}
+_CACHE = {"dir": os.path.join(os.path.expanduser("~"), ".cache", "forebay", "kernels"), "compile": True,
+          "fallback": True}
 #: Kernels prebuilt into the wheel (forebay.kernels.bundle at build time): a read-only cache layer.
 PREBUILT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prebuilt")
 
@@ -20,17 +21,20 @@ class KernelNotCached(RuntimeError):
     (forebay.kernels.cache(path, compile=False))."""
 
 
-def cache(path, *, compile: bool = True) -> None:
+def cache(path, *, compile: bool = True, fallback: bool = True) -> None:
     """Where compiled Triton kernels (built-in and yours) are cached and loaded from (default
     ~/.cache/forebay/kernels; None: no disk cache).
 
-    compile=False: load only. Every kernel must be in `path` (or prebuilt into the wheel) for this
-    GPU's architecture (a cubin for sm_80 also serves sm_86 / sm_89): build such a directory
-    offline with forebay.kernels.bundle (python -m forebay.kernels.bundle) and ship it with the job.
-    A missing kernel raises KernelNotCached; nothing is compiled at run time and the prebuilt-PTX
-    fallback is not used."""
+    compile=False: load only, nothing is compiled by Triton at run time. Your kernels must be in
+    `path`: a cubin for this GPU (sm_80's also serves sm_86 / sm_89) or PTX of an older
+    architecture (the driver compiles it; slower code, a warning). Build such a directory offline
+    with forebay.kernels.bundle (python -m forebay.kernels.aot bundle; ptx=True: one portable
+    bundle) and ship it with the job; a missing kernel raises KernelNotCached. forebay's built-ins
+    load from `path` too when there, else from the PTX the wheel embeds (with a warning);
+    fallback=False makes that a KernelNotCached as well (native code guaranteed)."""
     _CACHE["dir"] = None if path is None else os.fspath(path)
     _CACHE["compile"] = bool(compile)
+    _CACHE["fallback"] = bool(fallback)
     _DONE.clear()
 
 
@@ -44,12 +48,13 @@ def compiling() -> bool:
     return _CACHE["compile"]
 
 
-def bundle(out, kernels=(), archs=None, builtins: bool = True) -> list:
-    """Build a kernel directory offline to ship to machines without a compiler (see
-    forebay.kernels.aot.bundle; CLI: python -m forebay.kernels.aot bundle)."""
+def bundle(out, kernels=(), archs=None, builtins: bool = False, ptx: bool = False) -> list:
+    """Build a kernel directory offline to ship to machines without a compiler: cubins for `archs`,
+    or (ptx=True) one portable sm_75 PTX bundle (see forebay.kernels.aot.bundle; CLI: python -m
+    forebay.kernels.aot bundle)."""
     from forebay.kernels.aot import bundle as b
 
-    return b(os.fspath(out), kernels, archs, builtins)
+    return b(os.fspath(out), kernels, archs, builtins, ptx)
 
 
 def search_dirs() -> list:
@@ -59,12 +64,12 @@ def search_dirs() -> list:
 
 
 def ensure_compiled(device: int = 0) -> dict:
-    """Load or compile every built-in Triton kernel for the GPU `device` and hand the cubins to the
-    Rust launcher (once per process and GPU architecture). Called when a pipeline is built. Cached
-    kernels (forebay.kernels.cache, the wheel's prebuilt ones) load without Triton; the others are
-    compiled. If that fails (no Triton), they run from the embedded baseline PTX and this warns
-    loudly; with compile=False a missing kernel raises KernelNotCached instead. Returns {name:
-    "cached" / "compiled" or the error}."""
+    """Load or compile every built-in Triton kernel for the GPU `device` and hand them to the Rust
+    launcher (once per process and GPU architecture). Called when a pipeline is built. Cached
+    kernels (forebay.kernels.cache) load without Triton; the others are compiled. Kernels neither
+    cached nor compiled (no Triton, or compile=False) run from the wheel's embedded sm_75 PTX and
+    this warns loudly; with cache(..., fallback=False) that raises KernelNotCached instead. Returns
+    {name: "cached" / "compiled" / "ptx" or why not}."""
     import json
     import warnings
 
@@ -85,8 +90,13 @@ def ensure_compiled(device: int = 0) -> dict:
     for name in KERNELS:
         try:
             k = compile_kernel(name, arch)
-        except KernelNotCached:
-            raise
+        except KernelNotCached as e:
+            if not _CACHE["fallback"]:
+                raise KernelNotCached(f"{e} (forebay.kernels.cache(..., fallback=False): the wheel's embedded PTX is "
+                                      f"not used)") from None
+            out[name] = f"KernelNotCached: {name}"
+            failed.append(name)
+            continue
         except Exception as e:  # noqa: BLE001 (any failure: the baseline PTX serves)
             out[name] = f"{type(e).__name__}: {e}"
             failed.append(name)

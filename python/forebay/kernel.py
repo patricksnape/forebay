@@ -280,7 +280,7 @@ class Kernel:
     def fn_name(self) -> str:
         return self.fn.split(":")[1] if isinstance(self.fn, str) else getattr(self.fn, "__name__", "kernel")
 
-    def compile(self, dtypes: dict, arch: int, into: str | None = None) -> dict:
+    def compile(self, dtypes: dict, arch: int, into: str | None = None, ptx_only: bool = False) -> dict:
         """The variant for these column dtypes on `arch` (10 x compute capability): from the kernel
         cache, else compiled by Triton (forebay.kernels.aot.compile_fn; into: a bundle dir)."""
         from forebay.kernels.aot import compile_fn
@@ -295,7 +295,7 @@ class Kernel:
                     raise ValueError(f"kernel {self.fn_name()}: bind every parameter by name "
                                      f"(missing {missing}, unknown {extra})")
         return compile_fn(self.function, self.fn_name(), sig, dict(self.constexprs), self.num_warps, int(arch),
-                          self.source_sha256(), self.variant(dtypes), into)
+                          self.source_sha256(), self.variant(dtypes), into, ptx_only)
 
 
 def _dtype_name(x) -> str:
