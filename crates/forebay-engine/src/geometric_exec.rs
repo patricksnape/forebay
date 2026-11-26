@@ -380,14 +380,14 @@ impl GeometricExec {
                     }
                     offs.push(pk.put(&prm));
                 }
-                Role::Points | Role::Boxes => {
+                Role::Points | Role::PointsIndex | Role::Boxes => {
                     let d = *src.shape.last().unwrap_or(&0);
                     let rows: i64 = src.shape.iter().product::<i64>() / d.max(1);
                     check(
                         src.dtype == DType::F32
                             && src.shape.first() == Some(&(n as i64))
                             && src.shape.len() >= 2
-                            && d >= if tg.role == Role::Points { 2 } else { 4 }
+                            && d >= if tg.role == Role::Boxes { 4 } else { 2 }
                             && dst.shape == src.shape,
                         || {
                             format!(
@@ -396,15 +396,21 @@ impl GeometricExec {
                             )
                         },
                     )?;
+                    // Pixel-index points: the forward map conjugated by the half-pixel shift,
+                    // T(-1/2) F T(+1/2) (an integer coordinate is a pixel centre).
+                    let half = |d: f64| -> M3 { [[1.0, 0.0, d], [0.0, 1.0, d], [0.0, 0.0, 1.0]] };
                     let fwd: Vec<f32> = g
                         .fwd
                         .iter()
-                        .flatten()
-                        .flatten()
-                        .map(|&v| v as f32)
+                        .map(|f| match tg.role {
+                            Role::PointsIndex => matmul(&matmul(&half(-0.5), f), &half(0.5)),
+                            _ => *f,
+                        })
+                        .flat_map(|f| f.into_iter().flatten())
+                        .map(|v| v as f32)
                         .collect();
                     let mut o = vec![pk.put(&fwd)];
-                    if tg.role == Role::Points {
+                    if tg.role != Role::Boxes {
                         let k = src.shape[src.shape.len() - 2];
                         let mut perm: Vec<i32> = (0..k as i32).collect();
                         for &(a, b) in &self.pairs {
@@ -503,7 +509,7 @@ impl GeometricExec {
                     }
                     .map_err(Error::Other)?;
                 }
-                Role::Points => {
+                Role::Points | Role::PointsIndex => {
                     let k = triton::load(&self.ctx, "geometric_points")?;
                     let (fwd, flip, perm, kp, rows) = (
                         o.next().unwrap(),

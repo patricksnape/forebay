@@ -362,7 +362,7 @@ def _spatial(x, role):
 
 
 _DENSE = ("image", "mask", "depth", "vector_field")
-_ROLES = _DENSE + ("points", "boxes", "intrinsics")
+_ROLES = _DENSE + ("points", "points_index", "boxes", "intrinsics")
 
 
 def _input_size(batch: dict, targets: dict, size):
@@ -476,7 +476,7 @@ def apply_reference(batch: dict, ops, targets: dict, seed: int, positions=None, 
             elif t.dtype != torch.float32:
                 y = y.to(t.dtype)
             out[c] = back(y)
-        elif role in ("points", "boxes"):
+        elif role in ("points", "points_index", "boxes"):
             f = to_device(pr["fwd"], x.device, torch.float32)  # output <- source
 
             def m(px, py):
@@ -485,8 +485,11 @@ def apply_reference(batch: dict, ops, targets: dict, seed: int, positions=None, 
                 return k(0, 0) * px + k(0, 1) * py + k(0, 2), k(1, 0) * px + k(1, 1) * py + k(1, 2)
 
             p = x.float().clone()
-            if role == "points":
-                p[..., 0], p[..., 1] = m(p[..., 0], p[..., 1])
+            if role in ("points", "points_index"):
+                h = 0.5 if role == "points_index" else 0.0  # (pixel-index coordinates: centres at integers)
+                p[..., 0], p[..., 1] = m(p[..., 0] + h, p[..., 1] + h)
+                p[..., 0] -= h
+                p[..., 1] -= h
                 pairs = [q for o in ops if isinstance(o, HFlip) for q in o.pairs]
                 if pairs and bool((pr["fx"] < 0).any()):  # (host draws: no device sync)
                     flipped = to_device(pr["fx"] < 0, x.device)
@@ -516,6 +519,21 @@ def apply_reference(batch: dict, ops, targets: dict, seed: int, positions=None, 
         else:
             raise ValueError(f"geometric: role {role!r} of {c}")
     return out
+
+
+def crop_points(points, crop, size, coords: str = "index"):
+    """Points of a source image placed into a lane's crop: `crop` (..., 3) the crop square (x0, y0,
+    side) in source pixels as lanes report it (batch["crop"]: continuous coordinates), `size` the
+    output side. coords "index": pixel-index points (an integer is a pixel centre: 300W, WFLW,
+    STAR), in and out; "continuous": pixel centres at +0.5."""
+    import numpy as np
+
+    c = np.asarray(crop, np.float64)
+    h = 0.5 if coords == "index" else 0.0
+    if coords not in ("index", "continuous"):
+        raise ValueError("crop_points: coords 'index' or 'continuous'")
+    k = size / c[..., 2:3]
+    return (np.asarray(points, np.float64) + h - c[..., None, :2]) * k[..., None, :] - h
 
 
 def crop_intrinsics(K, crop, size):

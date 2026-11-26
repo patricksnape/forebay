@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass
 
-ROLES = ("image", "mask", "vector_field", "depth", "points", "boxes", "none")
+ROLES = ("image", "mask", "vector_field", "depth", "points", "points_index", "boxes", "none")
 IMAGE_CODECS = ("jpeg", "png", "webp", "fbzc", "avif")
 
 

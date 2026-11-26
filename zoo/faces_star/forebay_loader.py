@@ -1,5 +1,6 @@
 """forebay: 300VW face clips (video units with face boxes, crop="units" with box jitter), each
-frame's 68 landmarks gathered into output pixels by a .map stage, then .augment with STAR's
+frame's 68 landmarks (pixel-index coordinates, as 300VW stores them) gathered into output pixels
+by a .map stage, then .augment with STAR's
 geometry: HFlip(0.5, pairs = 300W's mirror map) and RandomAffine(dist="normal": rotation sigma 18
 degrees, scale sigma 0.1, shift sigma 0.05), landmarks as a points target (one draw per clip)."""
 import json
@@ -26,7 +27,7 @@ class Landmarks:
         fr, cr = b["frame"].cpu().numpy(), b["crop"].cpu().numpy()
         pts = np.stack([self.lm[self.vids[r]][np.clip(fr[i], 0, len(self.lm[self.vids[r]]) - 1)]
                         for i, r in enumerate(b["row"])])
-        pts = (pts - cr[:, None, None, :2]) * (self.size / cr[:, None, None, 2:3])
+        pts = fb.geometric.crop_points(pts, cr[:, None], self.size, coords="index")  # (300VW: pixel-index points)
         out = dict(b)
         out["lmk"] = torch.as_tensor(pts.astype(np.float32), device=b["video"].device)
         return out
@@ -40,7 +41,7 @@ def pipeline(uri, meta, batch=8, frames=8, size=256, jitter=(0.1, 0.05), seed=0,
          .video(frames=frames, stride=1, size=size, crop="units", crop_jitter=tuple(jitter), decode=decode)
          .map(Landmarks(meta, size)))
     if augment:
-        p = p.augment(*GEO, columns=("video",), targets={"lmk": "points"})
+        p = p.augment(*GEO, columns=("video",), targets={"lmk": "points_index"})
     return p
 
 
@@ -60,8 +61,10 @@ class PrecropLandmarks:
         pts = []
         for i, r in enumerate(b["row"]):
             v, f0, n, (x0, y0, s) = self.units[int(r)]
-            pts.append((self.lm[self.vids[v]][f0 + np.clip(fr[i], 0, n - 1)] - [x0, y0]) * (self.side / s))
-        pts = (np.stack(pts) - cr[:, None, None, :2]) * (self.size / cr[:, None, None, 2:3])
+            # source pixels -> the pre-cut video's (its square [x0, y0, s] scaled to side)
+            src = self.lm[self.vids[v]][f0 + np.clip(fr[i], 0, n - 1)][None]
+            pts.append(fb.geometric.crop_points(src, np.array([[x0, y0, s]]), self.side, coords="index")[0])
+        pts = fb.geometric.crop_points(np.stack(pts), cr[:, None], self.size, coords="index")
         out = dict(b)
         out["lmk"] = torch.as_tensor(pts.astype(np.float32), device=b["video"].device)
         return out
@@ -80,7 +83,7 @@ def pipeline_precrop(uri, meta, batch=8, frames=8, size=256, jitter=(0.1, 0.05),
          .video(frames=frames, stride=1, size=size, crop=[box] * n, crop_jitter=tuple(jitter), decode=decode)
          .map(PrecropLandmarks(meta, size)))
     if augment:
-        p = p.augment(*GEO, columns=("video",), targets={"lmk": "points"})
+        p = p.augment(*GEO, columns=("video",), targets={"lmk": "points_index"})
     return p
 
 
@@ -100,7 +103,7 @@ class FrameLandmarks:
         v = self.row_video[rows]
         f = rows - self.first[v]
         pts = np.stack([[self.lm[self.vids[v[i, j]]][f[i, j]] for j in range(rows.shape[1])] for i in range(rows.shape[0])])
-        pts = (pts - cr[..., None, :2]) * (self.size / cr[..., None, 2:3])
+        pts = fb.geometric.crop_points(pts, cr, self.size, coords="index")
         out = dict(b)
         out["lmk"] = torch.as_tensor(pts.astype(np.float32), device=b["image"].device)
         return out
@@ -122,5 +125,5 @@ def pipeline_frames(uri, meta, batch=8, frames=8, size=256, jitter=(0.1, 0.05), 
          .image(size=size, clips={"frames": frames, "units": frame_units(meta), "jitter": tuple(jitter)})
          .map(FrameLandmarks(meta, size)))
     if augment:
-        p = p.augment(*GEO, columns=("image",), targets={"lmk": "points"})
+        p = p.augment(*GEO, columns=("image",), targets={"lmk": "points_index"})
     return p

@@ -157,7 +157,10 @@ pub enum Role {
     Mask,
     Depth,
     VectorField,
+    /// Points in continuous coordinates (pixel centres at +0.5).
     Points,
+    /// Points in pixel-index coordinates (an integer is a pixel centre: 300W, WFLW, STAR).
+    PointsIndex,
     Boxes,
     Intrinsics,
 }
