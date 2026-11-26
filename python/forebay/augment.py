@@ -66,9 +66,16 @@ class RandomGrayscale:
 
 @dataclass(frozen=True)
 class RandomGamma:
-    """x ** gamma, gamma ~ U[lo, hi], with probability p."""
+    """x ** gamma with probability p: gamma ~ U[lo, hi], or with a tuple of ranges ((lo, hi), ...)
+    from one of them picked uniformly (STAR / RwSa: ((0.25, 1.0), (1.0, 4.0)), darker or brighter
+    equally often)."""
     gamma: tuple = (0.8, 1.25)
     p: float = 1.0
+
+    @property
+    def ranges(self) -> list:
+        g = self.gamma
+        return [(float(g[0]), float(g[1]))] if np.isscalar(g[0]) else [(float(a), float(b)) for a, b in g]
 
 
 @dataclass(frozen=True)
@@ -80,9 +87,31 @@ class GaussianBlur:
 
 
 @dataclass(frozen=True)
+class BoxBlur:
+    """A k x k mean filter (cv2.blur: reflect-101 borders), k = floor(U[size]) pixels, k < 2 none,
+    with probability p (STAR / RwSa: size (0, 0.05 x the image side))."""
+    size: tuple = (0.0, 12.8)
+    p: float = 0.3
+
+
+@dataclass(frozen=True)
+class RandomNoise:
+    """Per-pixel noise with probability p, alpha ~ U[alpha]: dist "uniform" blends with uniform
+    noise of 256 levels ((1 - alpha) x + alpha n; STAR / RwSa's 'noise fusion': alpha (0, 0.5)),
+    "normal" adds alpha x N(0, 1); clamped to [0, 1]. Applied after a blur, before Normalize; noise
+    keyed by (seed, position): deterministic."""
+    alpha: tuple = (0.0, 0.5)
+    p: float = 0.2
+    dist: str = "uniform"
+
+
+@dataclass(frozen=True)
 class Normalize:
+    """(x - mean) / std per RGB channel; bgr=True writes the channels in BGR order (models trained
+    on OpenCV-loaded images)."""
     mean: tuple = (0.485, 0.456, 0.406)
     std: tuple = (0.229, 0.224, 0.225)
+    bgr: bool = False
 
 
 @dataclass(frozen=True)
@@ -102,25 +131,41 @@ class RandomErasing:
 
 @dataclass(frozen=True)
 class Occlude:
-    """RAFT's eraser: with probability p, `count` (uniform in [lo, hi]) boxes of side sizes uniform
-    in [size[0], size[1]) at uniform top-left corners (clipped at the edges), filled with the
-    image's mean colour, only in `columns` (default: all augmented columns; RAFT: the second
-    frame)."""
+    """Occluding boxes, filled last: with probability p, `count` (uniform in [lo, hi]) boxes.
+    Height uniform in [size[0], size[1]) pixels (relative=True: fractions of the image's height);
+    width drawn the same way independently, or with aspect_jitter j the height's value + U[-j, j]
+    (same units: near-square boxes). Placed by a uniform top-left corner, or (centred=True) a
+    uniform centre; clipped at the edges. Filled with the image's mean colour, or `fill` (0..255
+    input units, through Normalize when there is one: fill=0 is black). Only in `columns` (default:
+    all augmented columns).
+
+    RAFT's eraser: Occlude(0.5, (1, 2), (50, 100), columns=("img2",)). STAR / RwSa's occlusion:
+    Occlude(0.4, (1, 1), (0.1, 0.4), relative=True, aspect_jitter=0.1, centred=True, fill=0)."""
     p: float = 0.5
     count: tuple = (1, 2)
     size: tuple = (50, 100)
     columns: tuple | None = None
+    relative: bool = False
+    aspect_jitter: float | None = None
+    centred: bool = False
+    fill: object = None
+
+    @property
+    def fill3(self):
+        f = self.fill
+        return None if f is None else [float(f)] * 3 if np.isscalar(f) else [float(v) for v in f]
 
 
 from forebay.randaugment import RandAugment  # noqa: E402
 
-_ORDER = (_GEOMETRIC, (RandAugment,), (ColorJitter,), (RandomGrayscale,), (RandomGamma,), (GaussianBlur,), (Normalize,),
-          (RandomErasing,), (Occlude,))
+_ORDER = (_GEOMETRIC, (RandAugment,), (ColorJitter,), (RandomGrayscale,), (RandomGamma,), (GaussianBlur, BoxBlur),
+          (RandomNoise,), (Normalize,), (RandomErasing,), (Occlude,))
 # Draw op ids (forebay.geometric uses 1-4).
 from forebay._forebay import DrawOp as _D  # noqa: E402 (the draw op ids, defined in Rust)
 
 _OP_CJ, _OP_GRAY, _OP_GAMMA, _OP_BLUR, _OP_ERASE, _OP_OCCLUDE = (int(_D.ColorJitter), int(_D.Grayscale), int(_D.Gamma),
                                                                  int(_D.Blur), int(_D.Erase), int(_D.Occlude))
+_OP_BOX, _OP_NOISE = int(_D.BoxBlur), int(_D.Noise)
 #: Draw-op offset of column k's own ColorJitter draws (asymmetric).
 _COLUMN_SALT = 1000
 #: ColorJitter op codes in the order table (4: not applied).
@@ -136,10 +181,15 @@ def _check(ops):
         rank.append(r)
     if rank != sorted(rank):
         raise ValueError("augment: ops apply in the order geometric, RandAugment, ColorJitter, RandomGrayscale, RandomGamma, "
-                         "GaussianBlur, Normalize, RandomErasing, Occlude; pass them in that order")
+                         "GaussianBlur / BoxBlur, RandomNoise, Normalize, RandomErasing, Occlude; pass them in that order")
     for ts in _ORDER[1:]:
         if sum(isinstance(o, ts) for o in ops) > 1:
-            raise ValueError(f"augment: at most one {ts[0].__name__}")
+            raise ValueError(f"augment: at most one {' / '.join(t.__name__ for t in ts)}")
+    for o in ops:
+        if isinstance(o, RandomNoise) and o.dist not in ("uniform", "normal"):
+            raise ValueError("RandomNoise.dist: 'uniform' or 'normal'")
+        if isinstance(o, RandomGamma) and not o.ranges:
+            raise ValueError("RandomGamma: at least one (lo, hi) range")
     if any(isinstance(o, RandAugment) for o in ops) and any(isinstance(o, _GEOMETRIC) for o in ops):
         raise ValueError("augment: RandAugment works on the lane's uint8 output; do the crop / flip in the "
                          "image lane (timm: RandomResizedCrop + flip, then RandAugment), not augment's geometric ops")
@@ -161,6 +211,7 @@ def _native_aug(ops):
     f2 = lambda v: (float(v[0]), float(v[1]))  # noqa: E731
     cj, gr, gm = _one(ops, ColorJitter), _one(ops, RandomGrayscale), _one(ops, RandomGamma)
     bl, er, oc, nm = _one(ops, GaussianBlur), _one(ops, RandomErasing), _one(ops, Occlude), _one(ops, Normalize)
+    bb, nz = _one(ops, BoxBlur), _one(ops, RandomNoise)
     if er is not None and er.mode not in ("const", "rand", "pixel"):
         raise ValueError("RandomErasing.mode: 'const', 'rand' or 'pixel'")
     return F.AugSpec(
@@ -168,13 +219,19 @@ def _native_aug(ops):
                                                 saturation=float(cj.saturation), hue=float(cj.hue), p=float(cj.p),
                                                 random_order=bool(cj.random_order), asymmetric=float(cj.asymmetric)),
         gray_p=None if gr is None else float(gr.p),
-        gamma=None if gm is None else F.Gamma(gamma=f2(gm.gamma), p=float(gm.p)),
+        gamma=None if gm is None else F.Gamma(gamma=gm.ranges, p=float(gm.p)),
         blur=None if bl is None else F.Blur(sigma=f2(bl.sigma), p=float(bl.p), kernel_size=int(bl.kernel_size)),
+        box_blur=None if bb is None else F.BoxBlur(size=f2(bb.size), p=float(bb.p)),
+        noise=None if nz is None else F.Noise(alpha=f2(nz.alpha), p=float(nz.p),
+                                              dist=getattr(F.NoiseDist, nz.dist.capitalize())),
         erase=None if er is None else F.Erase(p=float(er.p), scale=f2(er.scale), ratio=f2(er.ratio),
                                               mode=getattr(F.EraseMode, er.mode.capitalize()), value=_value3(er)),
-        occlude=None if oc is None else F.Occlude(p=float(oc.p), count=(int(oc.count[0]), int(oc.count[1])),
-                                                  size=(int(oc.size[0]), int(oc.size[1]))),
-        normalize=None if nm is None else F.Normalize(mean=[float(v) for v in nm.mean], std=[float(v) for v in nm.std]))
+        occlude=None if oc is None else F.Occlude(
+            p=float(oc.p), count=(int(oc.count[0]), int(oc.count[1])), size=f2(oc.size), relative=bool(oc.relative),
+            aspect_jitter=None if oc.aspect_jitter is None else float(oc.aspect_jitter), centred=bool(oc.centred),
+            fill=oc.fill3),
+        normalize=None if nm is None else F.Normalize(mean=[float(v) for v in nm.mean], std=[float(v) for v in nm.std],
+                                                      bgr=bool(nm.bgr)))
 
 
 def params(ops, seed: int, positions, H: int, W: int, column: int = 0) -> dict:
@@ -237,11 +294,29 @@ def params_reference(ops, seed: int, positions, H: int, W: int, column: int = 0)
     gr = _one(ops, RandomGrayscale)
     out["gray"] = (u(_OP_GRAY, 0) < gr.p) if gr is not None else np.zeros(n, bool)
     gm = _one(ops, RandomGamma)
-    out["gamma"] = (np.where(u(_OP_GAMMA, 0) < gm.p, gm.gamma[0] + (gm.gamma[1] - gm.gamma[0]) * u(_OP_GAMMA, 1), 1.0)
-                    if gm is not None else np.ones(n))
-    bl = _one(ops, GaussianBlur)
-    out["blur_on"] = (u(_OP_BLUR, 0) < bl.p) if bl is not None else np.zeros(n, bool)
-    out["sigma"] = (bl.sigma[0] + (bl.sigma[1] - bl.sigma[0]) * u(_OP_BLUR, 1)) if bl is not None else np.ones(n)
+    if gm is not None:
+        rs = np.asarray(gm.ranges)
+        pick = np.minimum((u(_OP_GAMMA, 2) * len(rs)).astype(np.int64), len(rs) - 1) if len(rs) > 1 else np.zeros(n, int)
+        lo, hi = rs[pick, 0], rs[pick, 1]
+        out["gamma"] = np.where(u(_OP_GAMMA, 0) < gm.p, lo + (hi - lo) * u(_OP_GAMMA, 1), 1.0)
+    else:
+        out["gamma"] = np.ones(n)
+    bl, bb = _one(ops, GaussianBlur), _one(ops, BoxBlur)
+    out["blur_on"], out["sigma"], out["ksize"] = np.zeros(n, bool), np.ones(n), np.ones(n, np.int32)
+    if bl is not None:
+        out["blur_on"] = u(_OP_BLUR, 0) < bl.p
+        out["sigma"] = bl.sigma[0] + (bl.sigma[1] - bl.sigma[0]) * u(_OP_BLUR, 1)
+        out["ksize"][:] = bl.kernel_size
+    elif bb is not None:
+        k = np.floor(bb.size[0] + (bb.size[1] - bb.size[0]) * u(_OP_BOX, 1)).astype(np.int32)
+        out["blur_on"] = (u(_OP_BOX, 0) < bb.p) & (k > 1)
+        out["ksize"] = np.where(out["blur_on"], k, 1).astype(np.int32)
+    nz = _one(ops, RandomNoise)
+    out["noise_alpha"], out["noise_key"] = np.zeros(n), np.zeros(n, np.int64)
+    if nz is not None:
+        out["noise_alpha"] = np.where(u(_OP_NOISE, 0) < nz.p, nz.alpha[0] + (nz.alpha[1] - nz.alpha[0]) * u(_OP_NOISE, 1),
+                                      0.0)
+        out["noise_key"] = np.floor(u(_OP_NOISE, 2) * 2.0**32).astype(np.int64)
     er = _one(ops, RandomErasing)
     box = np.zeros((n, 4), np.int64)
     if er is not None:
@@ -278,30 +353,77 @@ def params_reference(ops, seed: int, positions, H: int, W: int, column: int = 0)
     if oc is not None:
         on = u(_OP_OCCLUDE, 0) < oc.p
         cnt = oc.count[0] + np.floor(u(_OP_OCCLUDE, 1) * (oc.count[1] - oc.count[0] + 1)).astype(np.int64)
+        s0, s1 = float(oc.size[0]), float(oc.size[1])
         for t in range(boxes.shape[1]):
-            use = on & (t < cnt)
-            x0 = np.floor(u(_OP_OCCLUDE, 2 + 4 * t) * cw).astype(np.int64)
-            y0 = np.floor(u(_OP_OCCLUDE, 3 + 4 * t) * ch).astype(np.int64)
-            dx = oc.size[0] + np.floor(u(_OP_OCCLUDE, 4 + 4 * t) * (oc.size[1] - oc.size[0])).astype(np.int64)
-            dy = oc.size[0] + np.floor(u(_OP_OCCLUDE, 5 + 4 * t) * (oc.size[1] - oc.size[0])).astype(np.int64)
+            px = np.floor(u(_OP_OCCLUDE, 2 + 4 * t) * cw).astype(np.int64)
+            py = np.floor(u(_OP_OCCLUDE, 3 + 4 * t) * ch).astype(np.int64)
+            ux, uy = u(_OP_OCCLUDE, 4 + 4 * t), u(_OP_OCCLUDE, 5 + 4 * t)
+            j = oc.aspect_jitter
+            if oc.relative:
+                fy = s0 + (s1 - s0) * uy
+                fx = fy - j + 2 * j * ux if j is not None else s0 + (s1 - s0) * ux
+                dy, dx = np.floor(fy * ch).astype(np.int64), np.floor(np.maximum(fx, 0) * cw).astype(np.int64)
+            else:
+                dy = int(s0) + np.floor(uy * (s1 - s0)).astype(np.int64)
+                dx = (np.maximum(np.floor(dy - j + 2 * j * ux), 0).astype(np.int64) if j is not None
+                      else int(s0) + np.floor(ux * (s1 - s0)).astype(np.int64))
+            y0, x0 = (py - dy // 2, px - dx // 2) if oc.centred else (py, px)
+            use = on & (t < cnt) & (dy > 0) & (dx > 0)
             boxes[:, t] = np.where(use[:, None], np.stack([y0, x0, dy, dx], 1), 0)
     out["occlude"] = boxes
     return out
 
 
-def _occlude_reference(y, boxes, frames: int = 1):
-    """Fill each image's boxes ([n, k, 4] y0, x0, h, w) with its mean colour (per channel), in place
-    (a clip's frames share its sample's boxes)."""
+def _occlude_fill(ops):
+    """Occlude's constant fill in output units and order (None: the mean colour)."""
+    oc, nm = _one(ops, Occlude), _one(ops, Normalize)
+    if oc is None or oc.fill3 is None:
+        return None
+    v = np.asarray(oc.fill3) / 255.0
+    if nm is not None:
+        v = (v - np.asarray(nm.mean)) / np.asarray(nm.std)
+        if nm.bgr:
+            v = v[::-1]
+    return v
+
+
+def _occlude_reference(y, boxes, frames: int = 1, fill=None):
+    """Fill each image's boxes ([n, k, 4] y0, x0, h, w; clipped) with its mean colour (per
+    channel) or `fill` (output units), in place (a clip's frames share its sample's boxes)."""
+    import torch
 
     if boxes.size == 0 or not (boxes[..., 2] > 0).any():
         return y
     mean = y.float().mean(dim=(2, 3))  # [N, C], before any box is filled (RAFT)
+    if fill is not None:
+        mean = torch.as_tensor(np.asarray(fill, np.float32), device=y.device).expand_as(mean)
     H, W = y.shape[2], y.shape[3]
     for i in range(y.shape[0]):
         for y0, x0, h, w in boxes[i // frames]:
             if h > 0:
-                y[i, :, y0:min(y0 + h, H), x0:min(x0 + w, W)] = mean[i].to(y.dtype)[:, None, None]
+                y[i, :, max(y0, 0):min(y0 + h, H), max(x0, 0):min(x0 + w, W)] = mean[i].to(y.dtype)[:, None, None]
     return y
+
+
+def _box_blur_reference(img, k: int):
+    """cv2.blur(k x k) on [C, H, W] float: reflect-101 borders, tap j at offset j - k // 2."""
+    import torch
+    import torch.nn.functional as F
+
+    lo, hi = k // 2, k - 1 - k // 2
+    x = F.pad(img[None], (lo, hi, lo, hi), mode="reflect")
+    w = torch.ones(img.shape[0], 1, 1, k, device=img.device, dtype=img.dtype) / k
+    x = F.conv2d(x, w, groups=img.shape[0])
+    x = F.conv2d(x, w.transpose(2, 3), groups=img.shape[0])
+    return x[0]
+
+
+def _uniform_noise_ref(key: int, idx):
+    """The kernel's uniform noise: 256 levels in [0, 1]."""
+    import torch
+
+    u = (_h32_ref(key ^ _h32_ref(idx.to(torch.int64))) >> 8).to(torch.float32) * (1.0 / 16777216.0)
+    return torch.floor(u * 256.0) * (1.0 / 255.0)
 
 
 def _h32_ref(x):
@@ -371,6 +493,7 @@ def reference(x, ops, seed: int, positions, frames: int = 1, column: int = 0, oc
     pr = params(ops, seed, positions, H, W, column)
     y = _resample_float(x, pr["geometric"], frames, x.device)
     nm, er, bl = _one(ops, Normalize), _one(ops, RandomErasing), _one(ops, GaussianBlur)
+    bb, nz = _one(ops, BoxBlur), _one(ops, RandomNoise)
     out = torch.empty_like(y)
     for k in range(N):
         s = k // frames
@@ -392,8 +515,23 @@ def reference(x, ops, seed: int, positions, frames: int = 1, column: int = 0, oc
         if bl is not None and pr["blur_on"][s]:
             sg = float(pr["sigma"][s])
             img = TF.gaussian_blur(img, [bl.kernel_size, bl.kernel_size], [sg, sg])
+        if bb is not None and pr["blur_on"][s]:
+            img = _box_blur_reference(img, int(pr["ksize"][s]))
+        if nz is not None and pr["noise_alpha"][s] > 0:
+            a, key, P = float(pr["noise_alpha"][s]), int(pr["noise_key"][s]), img.shape[1] * img.shape[2]
+            pix = torch.arange(P, device=img.device)
+            fr = k % frames
+            for c in range(3):
+                idx = (fr * 3 + c) * P + pix
+                if nz.dist == "uniform":
+                    v = (1 - a) * img[c] + a * _uniform_noise_ref(key, idx).view(img.shape[1:])
+                else:
+                    v = img[c] + a * _noise_ref(key, idx).view(img.shape[1:])
+                img[c] = v.clamp(0, 1)
         if nm is not None:
             img = TF.normalize(img, list(nm.mean), list(nm.std))
+            if nm.bgr:
+                img = img.flip(0)
         if er is not None and pr["erase"][s][2] > 0:
             i, j, h, w = (int(v) for v in pr["erase"][s])
             if er.mode == "pixel":
@@ -408,7 +546,7 @@ def reference(x, ops, seed: int, positions, frames: int = 1, column: int = 0, oc
             img = TF.erase(img, i, j, h, w, v)
         out[k] = img
     if occlude:
-        _occlude_reference(out, pr["occlude"], frames)
+        _occlude_reference(out, pr["occlude"], frames, _occlude_fill(ops))
     return out
 
 

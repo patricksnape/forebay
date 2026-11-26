@@ -257,7 +257,24 @@ impl AugmentExec {
         if a.gamma.iter().any(|&v| v != 1.0) {
             flags |= bit(AugFlag::Gamma);
         }
-        let blur = sp.aug.blur.is_some() && a.blur_on.iter().any(|&v| v);
+        let blur = a.blur_on.iter().any(|&v| v);
+        let noise = a.noise_alpha.iter().any(|&v| v > 0.0);
+        let bgr = sp.aug.normalize.as_ref().is_some_and(|n| n.bgr);
+        let ndist = sp.aug.noise.as_ref().map_or(0, |n| n.dist as i32);
+        // The ops after the blur: in the main pass without one, in augment_post with one.
+        let mut late = 0i32;
+        if noise {
+            late |= bit(AugFlag::Noise);
+        }
+        if sp.aug.normalize.is_some() {
+            late |= bit(AugFlag::Norm);
+        }
+        if bgr {
+            late |= bit(AugFlag::Bgr);
+        }
+        if sp.aug.erase.is_some() {
+            late |= bit(AugFlag::Erase);
+        }
         let epix = sp
             .aug
             .erase
@@ -313,6 +330,8 @@ impl AugmentExec {
             .collect();
         let on: Vec<i32> = a.blur_on.iter().map(|&v| v as i32).collect();
         let sig: Vec<f32> = a.sigma.iter().map(|&v| v as f32).collect();
+        let na: Vec<f32> = a.noise_alpha.iter().map(|&v| v as f32).collect();
+        let ks: Vec<i32> = a.ksize.clone();
         let mut pk = Pack::default();
         // RandAugment layers (per image: a clip's frames share their sample's draws).
         struct Layer {
@@ -384,6 +403,9 @@ impl AugmentExec {
             pk.put(&norm),
             pk.put(&on),
             pk.put(&sig),
+            pk.put(&na),
+            pk.put(&a.noise_key),
+            pk.put(&ks),
         ];
         // Occlude's boxes per image (a clip's frames repeat its sample's boxes).
         let m_boxes = a.occlude.first().map_or(0, |v| v.len());
@@ -394,6 +416,13 @@ impl AugmentExec {
                 .flat_map(|i| a.occlude[i / t].iter().flatten().copied())
                 .collect();
             pk.put(&bx)
+        });
+        // Occlude's constant fill per image (output units), else the measured mean colour.
+        let fill_const = sp.aug.occlude_fill().filter(|_| occluded).map(|f| {
+            let v: Vec<f32> = (0..n_img as usize)
+                .flat_map(|_| f.map(|x| x as f32))
+                .collect();
+            pk.put(&v)
         });
         let dp = self.upload.upload(&pk, stream)?;
         let p = |k: usize| Arg::Ptr(dp + o[k] as u64);
@@ -491,6 +520,8 @@ impl AugmentExec {
                 p(8),
                 p(6),
                 p(7),
+                p(11),
+                p(12),
                 Arg::I32(h as i32),
                 Arg::I32(w as i32),
                 Arg::I32(ch as i32),
@@ -498,6 +529,7 @@ impl AugmentExec {
                 Arg::I32(frames.max(1) as i32),
                 Arg::I32(nb as i32),
                 Arg::I32(f),
+                Arg::I32(ndist),
             ]
         };
         let contrast = sp.aug.jitter.is_some() && a.cj_order.iter().flatten().any(|&c| c == 1);
@@ -523,12 +555,7 @@ impl AugmentExec {
             }
             let mut f1 = flags;
             if !blur {
-                if sp.aug.normalize.is_some() {
-                    f1 |= bit(AugFlag::Norm);
-                }
-                if sp.aug.erase.is_some() {
-                    f1 |= bit(AugFlag::Erase);
-                }
+                f1 |= late;
             }
             if epix {
                 f1 |= bit(AugFlag::Epix);
@@ -544,7 +571,8 @@ impl AugmentExec {
                 self.main_f32
                     .launch_raw(stream, (n_img, nb, 1), &base(x, ta, means, f1))
                     .map_err(Error::Other)?;
-                let k = sp.aug.blur.as_ref().map_or(1, |b| b.kernel_size);
+                let k = a.ksize.iter().copied().max().unwrap_or(1);
+                let boxed = sp.aug.box_blur.is_some() as i32;
                 for (src, dst, axis) in [(ta, tb, 0), (tb, ta, 1)] {
                     self.blur
                         .launch_raw(
@@ -555,22 +583,18 @@ impl AugmentExec {
                                 Arg::Ptr(dst),
                                 p(9),
                                 p(10),
+                                p(13),
                                 Arg::I32(ch as i32),
                                 Arg::I32(cw as i32),
                                 Arg::I32(frames.max(1) as i32),
                                 Arg::I32(axis),
                                 Arg::I32(k),
+                                Arg::I32(boxed),
                             ],
                         )
                         .map_err(Error::Other)?;
                 }
-                let mut pf = 0;
-                if sp.aug.normalize.is_some() {
-                    pf |= bit(AugFlag::Norm);
-                }
-                if sp.aug.erase.is_some() {
-                    pf |= bit(AugFlag::Erase);
-                }
+                let mut pf = late;
                 if epix {
                     pf |= bit(AugFlag::Epix);
                 }
@@ -585,28 +609,37 @@ impl AugmentExec {
                             p(8),
                             p(6),
                             p(7),
+                            p(11),
+                            p(12),
                             Arg::I32(ch as i32),
                             Arg::I32(cw as i32),
                             Arg::I32(frames.max(1) as i32),
                             Arg::I32(pf),
+                            Arg::I32(ndist),
                         ],
                     )
                     .map_err(Error::Other)?;
             }
         }
         if let Some(off) = boxes_off {
-            let cm = self.channel_means.ensure(n_img as usize * 3 * 4, stream)?;
             let plane = (ch * cw) as i64;
-            // SAFETY: `out` is the contiguous [n_img, 3, ch, cw] output; the boxes were uploaded with
-            // the parameters (n_img x m_boxes x 4 int64).
+            // SAFETY: `out` is the contiguous [n_img, 3, ch, cw] output; the boxes (n_img x m_boxes x
+            // 4 int64) and a constant fill (n_img x 3 float32) were uploaded with the parameters.
             unsafe {
-                self.channel_mean
-                    .launch_raw(
-                        stream,
-                        (n_img * 3, 1, 1),
-                        &[Arg::Ptr(out), Arg::Ptr(cm), Arg::I32(plane as i32)],
-                    )
-                    .map_err(Error::Other)?;
+                let cm = match fill_const {
+                    Some(fo) => dp + fo as u64,
+                    None => {
+                        let cm = self.channel_means.ensure(n_img as usize * 3 * 4, stream)?;
+                        self.channel_mean
+                            .launch_raw(
+                                stream,
+                                (n_img * 3, 1, 1),
+                                &[Arg::Ptr(out), Arg::Ptr(cm), Arg::I32(plane as i32)],
+                            )
+                            .map_err(Error::Other)?;
+                        cm
+                    }
+                };
                 self.occlude
                     .launch_raw(
                         stream,

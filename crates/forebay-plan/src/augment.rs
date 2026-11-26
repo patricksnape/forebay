@@ -36,6 +36,8 @@ pub enum DrawOp {
     Blur = 19,
     Erase = 20,
     Occlude = 21,
+    BoxBlur = 22,
+    Noise = 23,
     RandAugment = 32,
     /// Mixup's decision, switch, box and Beta's X gamma.
     Mixup = 48,
@@ -126,6 +128,10 @@ pub enum AugFlag {
     Norm = 32,
     Erase = 64,
     Epix = 128,
+    /// RandomNoise (after the blur, before Normalize).
+    Noise = 256,
+    /// Normalize's RGB -> BGR output order.
+    Bgr = 512,
 }
 
 /// geometric_warp's switches (Python: forebay._forebay.WarpFlag, read by forebay.kernels.geometric).
@@ -629,10 +635,44 @@ spec! {
 }
 
 spec! {
-    /// RandomGamma: gamma ~ U(gamma) with probability p.
+    /// RandomGamma: with probability p, gamma ~ U(range) of one of `gamma`'s ranges (picked
+    /// uniformly: e.g. [(0.25, 1), (1, 4)] darkens or brightens equally often).
     Gamma {
-        gamma: (f64, f64),
+        gamma: Vec<(f64, f64)>,
         p: f64,
+    }
+}
+
+spec! {
+    /// BoxBlur: a k x k mean filter, k = floor(U[size)) pixels (k < 2: none), with probability p
+    /// (cv2.blur: reflect-101 borders, even k anchored at k / 2).
+    BoxBlur {
+        size: (f64, f64),
+        p: f64,
+    }
+}
+
+/// RandomNoise's distributions (Python: forebay._forebay.NoiseDist; RandomNoise.dist names them).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "python",
+    pyo3::pyclass(eq, eq_int, frozen, from_py_object, module = "forebay._forebay")
+)]
+pub enum NoiseDist {
+    /// Blend with uniform noise of 256 levels: (1 - alpha) x + alpha n.
+    Uniform = 0,
+    /// Additive Gaussian: x + alpha N(0, 1).
+    Normal = 1,
+}
+
+spec! {
+    /// RandomNoise: alpha ~ U(alpha) with probability p, per pixel and channel noise keyed by the
+    /// sample (deterministic); the result clamped to [0, 1].
+    Noise {
+        alpha: (f64, f64),
+        p: f64,
+        dist: NoiseDist,
     }
 }
 
@@ -658,19 +698,37 @@ spec! {
 }
 
 spec! {
-    /// Occlude (RAFT's eraser): count ~ U{count}, side ~ U[size) boxes with probability p.
+    /// Occlude: with probability p, count ~ U{count} boxes. Height ~ U[size) pixels (relative: x
+    /// the image's height, as a fraction); width likewise, drawn independently (RAFT's eraser), or
+    /// with aspect_jitter j the height's value + U[-j, j] (in the same units). Placed by a uniform
+    /// top-left corner, or (centred) a uniform centre; clipped at the edges. Filled with the
+    /// image's mean colour, or `fill` (0..255 input units, put through Normalize when there is one).
     Occlude {
         p: f64,
         count: (i64, i64),
-        size: (i64, i64),
+        size: (f64, f64),
+        relative: bool,
+        aspect_jitter: Option<f64>,
+        centred: bool,
+        fill: Option<[f64; 3]>,
     }
 }
 
 spec! {
-    /// Normalize: (x - mean) / std per channel.
+    /// Normalize: (x - mean) / std per (RGB) channel; bgr: the output in BGR order.
     Normalize {
         mean: [f32; 3],
         std: [f32; 3],
+        bgr: bool,
+    }
+}
+
+impl Normalize {
+    /// An input-range value (0..1 RGB) in output units and order.
+    pub fn apply(&self, v: [f64; 3]) -> [f64; 3] {
+        let n: [f64; 3] =
+            std::array::from_fn(|c| (v[c] - self.mean[c] as f64) / self.std[c] as f64);
+        if self.bgr { [n[2], n[1], n[0]] } else { n }
     }
 }
 
@@ -686,21 +744,35 @@ pub struct AugSpec {
     pub gray_p: Option<f64>,
     pub gamma: Option<Gamma>,
     pub blur: Option<Blur>,
+    pub box_blur: Option<BoxBlur>,
+    pub noise: Option<Noise>,
     pub erase: Option<Erase>,
     pub occlude: Option<Occlude>,
     pub normalize: Option<Normalize>,
+}
+
+impl AugSpec {
+    /// Occlude's constant fill in output units and order (None: the image's mean colour).
+    pub fn occlude_fill(&self) -> Option<[f64; 3]> {
+        let f = self.occlude.as_ref()?.fill?;
+        let v = f.map(|x| x / 255.0);
+        Some(self.normalize.as_ref().map_or(v, |n| n.apply(v)))
+    }
 }
 
 #[cfg(feature = "python")]
 #[pyo3::pymethods]
 impl AugSpec {
     #[new]
-    #[pyo3(signature = (*, jitter=None, gray_p=None, gamma=None, blur=None, erase=None, occlude=None, normalize=None))]
+    #[pyo3(signature = (*, jitter=None, gray_p=None, gamma=None, blur=None, box_blur=None, noise=None, erase=None, occlude=None, normalize=None))]
+    #[allow(clippy::too_many_arguments)]
     fn py_new(
         jitter: Option<Jitter>,
         gray_p: Option<f64>,
         gamma: Option<Gamma>,
         blur: Option<Blur>,
+        box_blur: Option<BoxBlur>,
+        noise: Option<Noise>,
         erase: Option<Erase>,
         occlude: Option<Occlude>,
         normalize: Option<Normalize>,
@@ -710,6 +782,8 @@ impl AugSpec {
             gray_p,
             gamma,
             blur,
+            box_blur,
+            noise,
             erase,
             occlude,
             normalize,
@@ -723,6 +797,8 @@ const OP_GAMMA: u32 = DrawOp::Gamma as u32;
 const OP_BLUR: u32 = DrawOp::Blur as u32;
 const OP_ERASE: u32 = DrawOp::Erase as u32;
 const OP_OCCLUDE: u32 = DrawOp::Occlude as u32;
+const OP_BOX: u32 = DrawOp::BoxBlur as u32;
+const OP_NOISE: u32 = DrawOp::Noise as u32;
 const COLUMN_SALT: u32 = 1000;
 const CJ_NONE: i32 = 4;
 
@@ -735,6 +811,11 @@ pub struct AugParams {
     pub gamma: Vec<f64>,
     pub blur_on: Vec<bool>,
     pub sigma: Vec<f64>,
+    /// The blur's kernel size per sample (GaussianBlur: its kernel_size; BoxBlur: the drawn k).
+    pub ksize: Vec<i32>,
+    /// RandomNoise's alpha (0: none) and noise key per sample.
+    pub noise_alpha: Vec<f64>,
+    pub noise_key: Vec<i64>,
     pub erase: Vec<[i64; 4]>,
     pub erase_value: Vec<[f64; 3]>,
     pub erase_key: Vec<i64>,
@@ -799,23 +880,43 @@ pub fn augment_params(
         .map(|i| spec.gray_p.is_some_and(|p| u(i, OP_GRAY, 0) < p))
         .collect();
     a.gamma = (0..n)
-        .map(|i| match spec.gamma {
-            Some(Gamma { gamma: (lo, hi), p }) if u(i, OP_GAMMA, 0) < p => {
+        .map(|i| match &spec.gamma {
+            Some(Gamma { gamma, p }) if !gamma.is_empty() && u(i, OP_GAMMA, 0) < *p => {
+                let r = if gamma.len() > 1 {
+                    ((u(i, OP_GAMMA, 2) * gamma.len() as f64) as usize).min(gamma.len() - 1)
+                } else {
+                    0
+                };
+                let (lo, hi) = gamma[r];
                 lo + (hi - lo) * u(i, OP_GAMMA, 1)
             }
             _ => 1.0,
         })
         .collect();
-    a.blur_on = (0..n)
-        .map(|i| spec.blur.as_ref().is_some_and(|b| u(i, OP_BLUR, 0) < b.p))
-        .collect();
-    a.sigma = (0..n)
-        .map(|i| {
-            spec.blur.as_ref().map_or(1.0, |b| {
-                b.sigma.0 + (b.sigma.1 - b.sigma.0) * u(i, OP_BLUR, 1)
-            })
-        })
-        .collect();
+    a.blur_on = vec![false; n];
+    a.sigma = vec![1.0; n];
+    a.ksize = vec![1; n];
+    for i in 0..n {
+        if let Some(b) = &spec.blur {
+            a.blur_on[i] = u(i, OP_BLUR, 0) < b.p;
+            a.sigma[i] = b.sigma.0 + (b.sigma.1 - b.sigma.0) * u(i, OP_BLUR, 1);
+            a.ksize[i] = b.kernel_size;
+        } else if let Some(b) = &spec.box_blur {
+            let k = (b.size.0 + (b.size.1 - b.size.0) * u(i, OP_BOX, 1)).floor() as i32;
+            a.blur_on[i] = u(i, OP_BOX, 0) < b.p && k > 1;
+            a.ksize[i] = if a.blur_on[i] { k } else { 1 };
+        }
+    }
+    a.noise_alpha = vec![0.0; n];
+    a.noise_key = vec![0; n];
+    if let Some(nz) = &spec.noise {
+        for i in 0..n {
+            if u(i, OP_NOISE, 0) < nz.p {
+                a.noise_alpha[i] = nz.alpha.0 + (nz.alpha.1 - nz.alpha.0) * u(i, OP_NOISE, 1);
+            }
+            a.noise_key[i] = (u(i, OP_NOISE, 2) * 2f64.powi(32)).floor() as i64;
+        }
+    }
     a.erase = vec![[0; 4]; n];
     a.erase_value = vec![[0.0; 3]; n];
     a.erase_key = vec![0; n];
@@ -861,22 +962,43 @@ pub fn augment_params(
         .as_ref()
         .map_or(0, |o| o.count.1.max(0) as usize);
     a.occlude = vec![vec![[0; 4]; m]; n];
-    if let Some(Occlude {
-        p,
-        count: (c0, c1),
-        size: (s0, s1),
-    }) = spec.occlude
-    {
+    if let Some(oc) = &spec.occlude {
+        let (c0, c1) = oc.count;
+        let (s0, s1) = oc.size;
         for i in 0..n {
-            let on = u(i, OP_OCCLUDE, 0) < p;
+            let on = u(i, OP_OCCLUDE, 0) < oc.p;
             let cnt = c0 + (u(i, OP_OCCLUDE, 1) * (c1 - c0 + 1) as f64).floor() as i64;
             for t in 0..m {
                 let tt = t as u32;
-                let x0 = (u(i, OP_OCCLUDE, 2 + 4 * tt) * cw as f64).floor() as i64;
-                let y0 = (u(i, OP_OCCLUDE, 3 + 4 * tt) * ch as f64).floor() as i64;
-                let dx = s0 + (u(i, OP_OCCLUDE, 4 + 4 * tt) * (s1 - s0) as f64).floor() as i64;
-                let dy = s0 + (u(i, OP_OCCLUDE, 5 + 4 * tt) * (s1 - s0) as f64).floor() as i64;
-                if on && (t as i64) < cnt {
+                let px = (u(i, OP_OCCLUDE, 2 + 4 * tt) * cw as f64).floor() as i64;
+                let py = (u(i, OP_OCCLUDE, 3 + 4 * tt) * ch as f64).floor() as i64;
+                let uy = u(i, OP_OCCLUDE, 5 + 4 * tt);
+                let ux = u(i, OP_OCCLUDE, 4 + 4 * tt);
+                let (dy, dx) = if oc.relative {
+                    let fy = s0 + (s1 - s0) * uy;
+                    let fx = match oc.aspect_jitter {
+                        Some(j) => fy - j + 2.0 * j * ux,
+                        None => s0 + (s1 - s0) * ux,
+                    };
+                    (
+                        (fy * ch as f64).floor() as i64,
+                        (fx.max(0.0) * cw as f64).floor() as i64,
+                    )
+                } else {
+                    // (pixels: integer sides, RAFT's U{s0..s1 - 1})
+                    let dy = s0 as i64 + (uy * (s1 - s0)).floor() as i64;
+                    let dx = match oc.aspect_jitter {
+                        Some(j) => (dy as f64 - j + 2.0 * j * ux).floor().max(0.0) as i64,
+                        None => s0 as i64 + (ux * (s1 - s0)).floor() as i64,
+                    };
+                    (dy, dx)
+                };
+                let (y0, x0) = if oc.centred {
+                    (py - dy / 2, px - dx / 2)
+                } else {
+                    (py, px)
+                };
+                if on && (t as i64) < cnt && dy > 0 && dx > 0 {
                     a.occlude[i][t] = [y0, x0, dy, dx];
                 }
             }

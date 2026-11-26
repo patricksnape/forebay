@@ -16,13 +16,15 @@ import sys
 def _augment_main(out: str) -> dict:
     return {"x_ptr": "*u8", "out_ptr": out, "part_ptr": "*fp32", "mean_ptr": "*fp32", "geo_ptr": "*fp32",
             "fac_ptr": "*fp32", "ord_ptr": "*i32", "gray_ptr": "*i32", "gam_ptr": "*fp32", "box_ptr": "*i32",
-            "norm_ptr": "*fp32", "ev_ptr": "*fp32", "key_ptr": "*i64", "H": "i32", "W": "i32", "CH": "i32",
-            "CW": "i32", "T": "i32", "NB": "i32", "FLAGS": "i32", "MODE": "constexpr", "BLOCK": "constexpr"}
+            "norm_ptr": "*fp32", "ev_ptr": "*fp32", "key_ptr": "*i64", "na_ptr": "*fp32", "nk_ptr": "*i64",
+            "H": "i32", "W": "i32", "CH": "i32", "CW": "i32", "T": "i32", "NB": "i32", "FLAGS": "i32", "NDIST": "i32",
+            "MODE": "constexpr", "BLOCK": "constexpr"}
 
 
 def _augment_post(out: str) -> dict:
     return {"x_ptr": "*fp32", "out_ptr": out, "box_ptr": "*i32", "norm_ptr": "*fp32", "ev_ptr": "*fp32",
-            "key_ptr": "*i64", "CH": "i32", "CW": "i32", "T": "i32", "FLAGS": "i32", "BLOCK": "constexpr"}
+            "key_ptr": "*i64", "na_ptr": "*fp32", "nk_ptr": "*i64", "CH": "i32", "CW": "i32", "T": "i32",
+            "FLAGS": "i32", "NDIST": "i32", "BLOCK": "constexpr"}
 
 
 _AUG = "forebay.kernels.augment"
@@ -77,8 +79,8 @@ KERNELS = {
     **{f"augment_main_{d}": (_AUG, "augment_main", _augment_main(t), {"MODE": 1, "BLOCK": 1024}, 4)
        for d, t in _DT.items()},
     "augment_blur": (_AUG, "augment_blur", {"x_ptr": "*fp32", "y_ptr": "*fp32", "on_ptr": "*i32", "sig_ptr": "*fp32",
-                                            "H": "i32", "W": "i32", "T": "i32", "AXIS": "i32", "K": "i32",
-                                            "BLOCK": "constexpr"}, {"BLOCK": 1024}, 4),
+                                            "ks_ptr": "*i32", "H": "i32", "W": "i32", "T": "i32", "AXIS": "i32",
+                                            "K": "i32", "BOX": "i32", "BLOCK": "constexpr"}, {"BLOCK": 1024}, 4),
     **{f"augment_post_{d}": (_AUG, "augment_post", _augment_post(t), {"BLOCK": 1024}, 4) for d, t in _DT.items()},
     **{f"augment_channel_mean_{d}": (_AUG, "augment_channel_mean", {"x_ptr": t, "mean_ptr": "*fp32", "HW": "i32",
                                                                     "BLOCK": "constexpr"}, {"BLOCK": 1024}, 4)
