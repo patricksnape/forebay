@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import numpy as np
+
 
 @dataclass(frozen=True)
 class Heatmaps:
@@ -39,49 +41,71 @@ class Heatmaps:
         object.__setattr__(self, "contours", tuple((bool(c), tuple(int(i) for i in ix)) for c, ix in self.contours))
 
 
-def _native(hm: Heatmaps):
-    """`hm` as forebay_plan::augment's spec (forebay._forebay.HeatmapSpec, defined in Rust)."""
-    from forebay import _forebay as F
+def _neighbours(hm: Heatmaps, k: int):
+    """Per point (previous, next) contour neighbour, -1 none: int32 [k, 2]."""
+    t = np.full((k, 2), -1, np.int32)
+    for closed, ix in hm.contours:
+        n = len(ix)
+        for j, i in enumerate(ix):
+            if i >= k:
+                raise ValueError(f"Heatmaps: contour index {i} out of range for {k} points")
+            if (t[i] != -1).any():
+                raise ValueError(f"Heatmaps: point {i} is on two contours")
+            if n > 1 and (j > 0 or closed):
+                t[i, 0] = ix[(j - 1) % n]
+            if n > 1 and (j + 1 < n or closed):
+                t[i, 1] = ix[(j + 1) % n]
+    return t
 
-    return F.HeatmapSpec(sigma=float(hm.sigma), radius=float(hm.radius), stride=int(hm.stride),
-                         along=float(hm.along), snap=bool(hm.snap),
-                         contours=[(c, list(ix)) for c, ix in hm.contours])
+
+BLOCK = 256
 
 
-def _role(hm: Heatmaps):
-    from forebay.geometric import _role
+def kernel(hm: Heatmaps, k: int, h: int, w: int, column: str = "pts", out: str = "heatmap"):
+    """The heatmaps of `column` (float32 [..., k, 2] points) for an image of (h, w) as a
+    forebay.Kernel declaration (the same interface as user kernels; prebuilt into the wheel)."""
+    from forebay import kernel as K
 
-    return _role("points_index" if hm.coords == "index" else "points")
+    s = int(hm.stride)
+    oh, ow = h // s, w // s
+    return K.Kernel(
+        "forebay.kernels.heatmap:heatmap_gaussian",
+        args={"pts": K.In(column), "nbr": _neighbours(hm, k),
+              "out": K.Out(out, "float32", (K.dims(column, 0, -1), oh, ow)),
+              "K": k, "H": h, "W": w, "OH": oh, "OW": ow, "sigma": float(hm.sigma), "radius": float(hm.radius),
+              "along": float(hm.along), "snap": int(bool(hm.snap)), "shift": 0.0 if hm.coords == "index" else 0.5},
+        grid=(K.numel(column) // 2, -(-(oh * ow) // BLOCK)), constexprs={"BLOCK": BLOCK}, num_warps=4,
+        name="heatmap_gaussian", variants=({column: "float32"},))
 
 
-_EXECS: dict = {}
+def declarations():
+    """The built-in kernel declarations of this module (forebay.kernels.aot prebuilds them)."""
+    return [kernel(Heatmaps(), 1, 4, 4)]
 
 
-def _exec(hm: Heatmaps, device: int):
-    """The Rust executor of `hm` (cached per spec and device), or None without CUDA."""
-    from forebay import _forebay
-
-    if not hasattr(_forebay, "HeatmapExec"):
-        return None
-    key = (hm, int(device))
-    if key not in _EXECS:
-        from forebay.kernels import ensure_compiled
-
-        ensure_compiled(device)
-        _EXECS[key] = _forebay.HeatmapExec(_native(hm), device=int(device))
-    return _EXECS[key]
+_STAGES: dict = {}
 
 
 def apply(points, hm: Heatmaps, h: int, w: int):
     """float32 [..., K, h / stride, w / stride] heatmaps of `points` float32 [..., K, 2]. On CUDA it
-    runs in Rust (forebay._forebay.HeatmapExec: one kernel); apply_reference is the torch one."""
-    from forebay.arrays import cuda_device, wrap_like
+    runs from Rust (forebay.kernel: one Triton kernel); apply_reference is the torch one."""
+    from forebay.arrays import cuda_device, dtype_name
 
-    dev = cuda_device(points)
-    ex = _exec(hm, dev) if dev is not None else None
-    if ex is None:
+    if cuda_device(points) is None:
         return apply_reference(points, hm, h, w)
-    return wrap_like(ex.run(points, int(h), int(w), _role(hm)), points)
+    shape = tuple(points.shape)
+    if len(shape) < 2 or shape[-1] != 2 or dtype_name(points.dtype) != "float32":
+        raise ValueError(f"Heatmaps: points float32 [..., K, 2], got {dtype_name(points.dtype)} {list(shape)}")
+    s = int(hm.stride)
+    if h <= 0 or w <= 0 or h % s or w % s:
+        raise ValueError(f"Heatmaps: image {h} x {w} is not a multiple of stride {s}")
+    key = (hm, shape[-2], int(h), int(w))
+    st = _STAGES.get(key)
+    if st is None:
+        from forebay.kernel import KernelStage
+
+        st = _STAGES[key] = KernelStage([kernel(hm, shape[-2], int(h), int(w))])
+    return st({"pts": points})["heatmap"]
 
 
 def apply_reference(points, hm: Heatmaps, h: int, w: int):
@@ -97,15 +121,7 @@ def apply_reference(points, hm: Heatmaps, h: int, w: int):
     p = p.reshape(-1, K, 2)
     if hm.coords == "continuous":
         p = p - 0.5
-    nb = torch.full((K, 2), -1, dtype=torch.long)
-    for closed, ix in hm.contours:
-        n = len(ix)
-        for j, i in enumerate(ix):
-            if n > 1 and (j > 0 or closed):
-                nb[i, 0] = ix[(j - 1) % n]
-            if n > 1 and (j + 1 < n or closed):
-                nb[i, 1] = ix[(j + 1) % n]
-    nb = nb.to(p.device)
+    nb = torch.as_tensor(_neighbours(hm, K), dtype=torch.long, device=p.device)
     c = torch.stack([p[..., 0].clamp(0, w - 1), p[..., 1].clamp(0, h - 1)], -1)
     ar = torch.arange(K, device=p.device)
     pi, ni = torch.where(nb[:, 0] >= 0, nb[:, 0], ar), torch.where(nb[:, 1] >= 0, nb[:, 1], ar)

@@ -1,4 +1,4 @@
-"""Landmark heatmaps (launched from Rust by forebay_engine::heatmap_exec): per point a Gaussian
+"""Landmark heatmaps (declared in forebay.heatmap as a forebay.Kernel, launched from Rust): per point a Gaussian
 exp(-q / 2), q = d^T S^-1 d, drawn on the full-resolution grid inside the point's window, then
 bilinearly downsampled by the output size (PyTorch's F.interpolate, align_corners False).
 

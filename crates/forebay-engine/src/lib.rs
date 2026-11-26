@@ -10,8 +10,8 @@ pub mod decoded_pool;
 pub mod device;
 mod exec_buf;
 pub mod geometric_exec;
-pub mod heatmap_exec;
 pub mod image;
+pub mod kernel_exec;
 pub mod mixup_exec;
 pub mod mosaic_exec;
 pub mod pack;
@@ -28,6 +28,7 @@ mod video_source;
 pub mod window_io;
 
 pub use device::{DType, DeviceTensor, Imported, Memory, View};
+pub use exec_buf::quiesce;
 pub use forebay_core::Buf;
 pub use forebay_plan::Align;
 pub use image::{

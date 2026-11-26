@@ -20,7 +20,7 @@ def test_pipeline_loads_runtime_cubin():
     from forebay.kernels import ensure_compiled
 
     got = ensure_compiled(0)
-    assert got and all(v == "runtime" for v in got.values()), got
+    assert got and all(v in ("cached", "compiled") for v in got.values()), got  # (a cubin for this GPU each)
     assert _forebay.triton_kernel_source("image_crop_resize") == "runtime"
 
 

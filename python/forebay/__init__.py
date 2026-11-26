@@ -39,6 +39,13 @@ from forebay.augment import (BoxBlur, ColorJitter, GaussianBlur, Normalize, Occl
                              RandomGrayscale, RandomNoise)
 from forebay.randaugment import RandAugment
 from forebay.heatmap import Heatmaps
+
+if hasattr(_forebay, "quiesce"):
+    import atexit as _atexit
+
+    # (executors release their last inputs while Python can still run deleters: see quiesce)
+    _atexit.register(_forebay.quiesce)
+from forebay.kernel import In, Kernel, Out
 from forebay.mixup import Mixup
 from forebay.mosaic import Mosaic
 from forebay.text import CaptionDropout, Choice, TagDropout, TagShuffle, Tokenizer
@@ -985,6 +992,14 @@ class Pipeline:
         from forebay.mosaic import MosaicStage
 
         return replace(self, _maps=self._maps + (MosaicStage(m, self.plan.seed),))
+
+    def kernel(self, *kernels) -> Pipeline:
+        """Your own Triton kernels (forebay.kernel.Kernel declarations) as a stage: compiled for
+        this GPU once (cached on disk), launched from Rust per batch on the batch's columns, their
+        outputs added to the batch; seed and positions from the plan. Runs as a .map stage."""
+        from forebay.kernel import KernelStage
+
+        return replace(self, _maps=self._maps + (KernelStage(kernels, self.plan.seed),))
 
     def heatmaps(self, hm) -> Pipeline:
         """Gaussian landmark heatmaps (forebay.heatmap.Heatmaps) of batch[hm.column] (points [B, (T,)

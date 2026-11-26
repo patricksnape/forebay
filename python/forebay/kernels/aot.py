@@ -5,6 +5,9 @@ including Triton's scratch pointers, the source's sha256).
     python -m forebay.kernels.aot OUT_DIR [ARCH]   # NAME.cubin / .ptx / .json for this GPU (or ARCH)
     python -m forebay.kernels.aot --baseline DIR   # the sm_75 PTX + metadata release builds embed
                                                    # (FOREBAY_TRITON_BASELINE=DIR; tools/build_wheel.sh)
+    python -m forebay.kernels.aot bundle DIR --arch 80 --arch 90 [--kernels pkg.mod:KERNELS]
+                                                   # a kernel cache to ship (forebay.kernels.cache(
+                                                   # DIR, compile=False))
 """
 from __future__ import annotations
 
@@ -68,10 +71,6 @@ KERNELS = {
                        {"img": "*u8", "out": "*u8", "prm": "*fp64", "rect": "*i32", "lut": "*u8", "tabs": "*i32",
                         "flip": "*i32", "S": "i32", "CW": "i32", "fill": "fp32", "HSV": "i32", "BLOCK": "constexpr"},
                        {"BLOCK": 256}, 4),
-    "heatmap_gaussian": ("forebay.kernels.heatmap", "heatmap_gaussian",
-                         {"pts": "*fp32", "nbr": "*i32", "out": "*fp32", "K": "i32", "H": "i32", "W": "i32",
-                          "OH": "i32", "OW": "i32", "sigma": "fp32", "radius": "fp32", "along": "fp32", "snap": "i32",
-                          "shift": "fp32", "BLOCK": "constexpr"}, {"BLOCK": 256}, 4),
     "image_crop_resize": ("forebay.kernels.image", "image_crop_resize",
                     {"staging": "*u8", "d64": "*i64", "d32": "*i32", "df": "*fp32", "out": "*u8", "dw": "i32",
                      "dh": "i32", "BLOCK": "constexpr"}, {"BLOCK": 256}, 4),
@@ -124,6 +123,24 @@ KERNELS = {
 #: it for newer GPUs.
 BASELINE_ARCH = 75
 
+def _declared() -> dict:
+    """Built-in kernels declared as forebay.Kernel (dogfooding the user interface): {variant name:
+    (Kernel, dtypes)}."""
+    from forebay.heatmap import declarations as heatmap
+
+    out = {}
+    for k in heatmap():
+        for d in k.variants or ({},):
+            out[k.variant(d)] = (k, d)
+    return out
+
+
+DECLARED = _declared()
+for _name, (_k, _d) in DECLARED.items():
+    _mod, _fn = _k.fn.split(":")
+    KERNELS[_name] = (_mod, _fn, _k.signature(_d), dict(_k.constexprs), _k.num_warps)
+
+
 def source_sha256(name: str) -> str:
     """sha256 of the kernel's source file (found without importing it: no Triton needed)."""
     import hashlib
@@ -133,24 +150,158 @@ def source_sha256(name: str) -> str:
     return hashlib.sha256(open(origin, "rb").read()).hexdigest()
 
 
-def compile_kernel(name: str, arch: int | None = None) -> dict:
-    import importlib
+def kernel_key(fn_name: str, sig: dict, consts: dict, warps: int, arch: int, sha: str) -> str:
+    """The cache key of a compiled kernel: everything that determines the binary, computable
+    without Triton (so a cluster node finds its kernels without a compiler)."""
+    import hashlib
 
+    return hashlib.sha256(json.dumps([fn_name, list(sig.items()), sorted(consts.items()), warps, arch, sha])
+                          .encode()).hexdigest()[:32]
+
+
+def _compatible(arch: int):
+    """Architectures whose cubins run on `arch`: itself, then lower minors of its major."""
+    return range(arch, arch // 10 * 10 - 1, -1)
+
+
+def _load(key: str):
+    from forebay.kernels import search_dirs
+
+    for d in search_dirs():
+        base = os.path.join(d, key)
+        if os.path.exists(base + ".json"):
+            meta = json.load(open(base + ".json"))
+            meta["cubin"] = open(base + ".cubin", "rb").read()
+            meta["ptx"] = open(base + ".ptx").read() if os.path.exists(base + ".ptx") else ""
+            return meta
+    return None
+
+
+def _store(d: str, key: str, meta: dict, cubin: bytes, ptx: str) -> None:
+    os.makedirs(d, exist_ok=True)
+    base = os.path.join(d, key)
+    open(base + ".cubin.tmp", "wb").write(cubin)
+    open(base + ".ptx.tmp", "w").write(ptx)
+    json.dump(meta, open(base + ".json.tmp", "w"))
+    for ext in (".cubin", ".ptx", ".json"):  # (the json last: it marks the entry complete)
+        os.replace(base + ext + ".tmp", base + ext)
+
+
+def compile_fn(get_fn, fn_name: str, sig: dict, consts: dict, warps: int, arch: int, sha: str, label: str,
+               into: str | None = None) -> dict:
+    """The kernel for `arch`: from the cache (forebay.kernels.search_dirs; a compatible lower minor
+    of the same major too) or compiled by Triton (get_fn() gives the @triton.jit function; only
+    then is Triton needed) and stored in the cache dir (or `into`). Returns the launch metadata
+    Rust's launcher reads (name, arch, num_warps, shared, params incl. Triton's scratch pointers,
+    user_params, block, source_sha256) + cubin + ptx + source ("cached" / "compiled")."""
+    from forebay.kernels import KernelNotCached, cache_dir, compiling, search_dirs
+
+    if into is None:
+        for a in _compatible(arch):
+            hit = _load(kernel_key(fn_name, sig, consts, warps, a, sha))
+            if hit is not None:
+                return dict(hit, source="cached")
+        if not compiling():
+            raise KernelNotCached(
+                f"forebay: GPU kernel {label} for sm_{arch} is not in the kernel cache ({search_dirs() or 'none'}; key "
+                f"{kernel_key(fn_name, sig, consts, warps, arch, sha)}) and compiling is off. Build the cache for this "
+                f"GPU with forebay.kernels.bundle(DIR, [your kernels], archs=({arch},)) (python -m "
+                f"forebay.kernels.bundle) and pass it to forebay.kernels.cache(DIR, compile=False).")
+    else:  # (bundling: a kernel already in a cache is copied, not recompiled)
+        key = kernel_key(fn_name, sig, consts, warps, arch, sha)
+        hit = _load(key)
+        if hit is not None:
+            cubin, ptx = hit.pop("cubin"), hit.pop("ptx")
+            _store(into, key, hit, cubin, ptx)
+            return dict(hit, cubin=cubin, ptx=ptx, source="cached")
     import triton
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
 
-    mod, fn, sig, consts, warps = KERNELS[name]
-    f = getattr(importlib.import_module(mod), fn)
-    target = triton.runtime.driver.active.get_current_target() if arch is None else GPUTarget("cuda", arch, 32)
-    k = triton.compile(ASTSource(fn=f, signature=sig, constexprs=consts), target=target, options={"num_warps": warps})
+    f = get_fn()
+    order = getattr(f, "arg_names", None)
+    csig = {p: sig[p] for p in order} if order is not None and set(order) == set(sig) else sig
+    k = triton.compile(ASTSource(fn=f, signature=csig, constexprs=consts), target=GPUTarget("cuda", arch, 32),
+                       options={"num_warps": warps})
     md = k.metadata
     entry = re.search(r"\.entry\s+\w+\((.*?)\)", k.asm["ptx"], re.S).group(1)
     # ("block": the kernel's BLOCK constexpr; launchers derive grids from it.)
-    return {"name": md.name, "arch": target.arch, "num_warps": md.num_warps, "shared": md.shared,
+    meta = {"name": md.name, "arch": arch, "num_warps": md.num_warps, "shared": md.shared,
             "params": len(entry.split(",")), "user_params": sum(1 for t in sig.values() if t != "constexpr"),
-            "block": consts.get("BLOCK"), "source_sha256": source_sha256(name), "cubin": k.asm["cubin"],
-            "ptx": k.asm["ptx"]}
+            "block": consts.get("BLOCK"), "source_sha256": sha, "label": label, "triton": triton.__version__}
+    d = into or cache_dir()
+    if d:
+        try:
+            _store(d, kernel_key(fn_name, sig, consts, warps, arch, sha), meta, k.asm["cubin"], k.asm["ptx"])
+        except OSError:
+            if into:
+                raise
+            # (an unwritable cache only costs the compile next time)
+    return dict(meta, cubin=k.asm["cubin"], ptx=k.asm["ptx"], source="compiled")
+
+
+def compile_kernel(name: str, arch: int | None = None, into: str | None = None) -> dict:
+    """Built-in kernel `name` for `arch` (default: this GPU), cached or compiled."""
+    import importlib
+
+    mod, fn, sig, consts, warps = KERNELS[name]
+    if arch is None:
+        import triton
+
+        arch = triton.runtime.driver.active.get_current_target().arch
+    return compile_fn(lambda: getattr(importlib.import_module(mod), fn), fn, sig, consts, warps, int(arch),
+                      source_sha256(name), name, into)
+
+
+def bundle(out: str, kernels=(), archs=None, builtins: bool = True) -> list:
+    """Build a kernel directory offline for forebay.kernels.cache(out, compile=False): forebay's
+    built-in kernels (builtins=True) and `kernels` (forebay.Kernel declarations with `variants`)
+    for each of `archs` (10 x compute capability, e.g. (80, 90); default: this GPU). Needs Triton,
+    not a GPU of those architectures. Returns [(name, arch)]; writes out/bundle.json listing them."""
+    import triton
+
+    from forebay.kernel import Kernel
+
+    if archs is None:
+        archs = (triton.runtime.driver.active.get_current_target().arch,)
+    ks = [kernels] if isinstance(kernels, Kernel) else list(kernels)
+    for k in ks:
+        if not k.variants:
+            raise ValueError(f"bundle: kernel {k.fn_name()} declares no variants (Kernel(..., variants=({{column: dtype}}, "
+                             f"...)): the dtypes to prebuild)")
+    done = []
+    for a in archs:
+        if builtins:
+            for name in KERNELS:
+                compile_kernel(name, int(a), into=out)
+                done.append((name, int(a)))
+        for k in ks:
+            for d in k.variants:
+                k.compile(d, int(a), into=out)
+                done.append((k.variant(d), int(a)))
+    json.dump({"triton": triton.__version__, "kernels": [{"name": n, "arch": a} for n, a in done]},
+              open(os.path.join(out, "bundle.json"), "w"), indent=1)
+    return done
+
+
+def _bundle_cli(argv):
+    import argparse
+    import importlib
+
+    ap = argparse.ArgumentParser(prog="python -m forebay.kernels.aot bundle", description=bundle.__doc__)
+    ap.add_argument("out")
+    ap.add_argument("--arch", type=int, action="append", help="10 x compute capability (repeatable); default: this GPU")
+    ap.add_argument("--kernels", action="append", default=[], metavar="MODULE:ATTR",
+                    help="a forebay.Kernel or a list of them (repeatable)")
+    ap.add_argument("--no-builtins", action="store_true")
+    a = ap.parse_args(argv)
+    ks = []
+    for ref in a.kernels:
+        mod, attr = ref.split(":")
+        v = getattr(importlib.import_module(mod), attr)
+        ks.extend(v if isinstance(v, (list, tuple)) else [v])
+    done = bundle(a.out, ks, a.arch, builtins=not a.no_builtins)
+    print(f"{len(done)} kernels -> {a.out}")
 
 
 def main(out: str, arch: int | None = None, baseline: bool = False):
@@ -158,6 +309,8 @@ def main(out: str, arch: int | None = None, baseline: bool = False):
     for name in KERNELS:
         k = compile_kernel(name, arch)
         cubin, ptx = k.pop("cubin"), k.pop("ptx")
+        for x in ("source", "label", "triton"):
+            k.pop(x, None)
         if not baseline:
             open(os.path.join(out, f"{name}.cubin"), "wb").write(cubin)
         open(os.path.join(out, f"{name}.ptx"), "w").write(ptx)
@@ -167,7 +320,9 @@ def main(out: str, arch: int | None = None, baseline: bool = False):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--baseline"]:
+    if sys.argv[1:2] == ["bundle"]:
+        _bundle_cli(sys.argv[2:])
+    elif sys.argv[1:2] == ["--baseline"]:
         main(os.path.normpath(sys.argv[2]), BASELINE_ARCH, baseline=True)
     else:
         main(sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else None)

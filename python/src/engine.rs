@@ -2780,7 +2780,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<AugmentExec>()?;
     m.add_class::<GeometricExec>()?;
     m.add_class::<MixupExec>()?;
-    m.add_class::<HeatmapExec>()?;
+    m.add_class::<KernelExec>()?;
+    m.add_function(wrap_pyfunction!(quiesce, m)?)?;
     m.add_class::<MosaicExec>()?;
     m.add_function(wrap_pyfunction!(set_debug, m)?)?;
     m.add_function(wrap_pyfunction!(inject_failures, m)?)?;
@@ -3051,52 +3052,66 @@ impl MosaicExec {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Landmark heatmaps run from Rust (forebay_engine::heatmap_exec).
+// Declarative Triton launches run from Rust (forebay_engine::kernel_exec; forebay.Kernel).
 
-/// forebay.heatmap.apply's work in one call per batch: one kernel on the executor's stream, the
-/// GIL released.
+/// A KernelSpec's launches in one call per batch, the GIL released.
 #[pyclass(module = "forebay._forebay")]
-pub struct HeatmapExec {
-    inner: Mutex<forebay_engine::heatmap_exec::HeatmapExec>,
+pub struct KernelExec {
+    inner: Mutex<forebay_engine::kernel_exec::KernelExec>,
 }
 
 #[pymethods]
-impl HeatmapExec {
+impl KernelExec {
     #[new]
-    #[pyo3(signature = (spec, *, device=0))]
+    #[pyo3(signature = (spec, seed=0, *, device=0))]
     fn new(
         py: Python<'_>,
-        spec: forebay_plan::augment::HeatmapSpec,
+        spec: forebay_plan::kernel::KernelSpec,
+        seed: u64,
         device: usize,
     ) -> PyResult<Self> {
         let ex = py
             .detach(|| {
                 let ctx = cudarc::driver::CudaContext::new(device)
                     .map_err(forebay_engine::Error::from)?;
-                forebay_engine::heatmap_exec::HeatmapExec::new(ctx, spec)
+                forebay_engine::kernel_exec::KernelExec::new(ctx, spec, seed)
             })
             .map_err(err)?;
-        Ok(HeatmapExec {
+        Ok(KernelExec {
             inner: Mutex::new(ex),
         })
     }
 
-    /// Heatmaps of `points` (any DLPack float32 array [..., K, 2] on this executor's GPU) for an
-    /// image of (h, w); `role` Points or PointsIndex: a forebay tensor [..., K, h / stride, w /
-    /// stride].
+    /// The executor's CUDA stream.
+    fn stream(&self) -> u64 {
+        self.inner.lock().unwrap().stream()
+    }
+
+    /// Run the launches on `inputs` (DLPack arrays: on this executor's GPU, or host arrays) for the
+    /// batch's `positions`: the returned outputs as forebay tensors.
     fn run(
         &self,
         py: Python<'_>,
-        points: &Bound<'_, PyAny>,
-        h: u32,
-        w: u32,
-        role: forebay_plan::augment::Role,
-    ) -> PyResult<GpuTensor> {
+        inputs: Vec<Bound<'_, PyAny>>,
+        positions: Vec<i64>,
+    ) -> PyResult<Vec<GpuTensor>> {
         let stream = self.inner.lock().unwrap().stream();
-        let points = import_array(points, stream)?;
-        let t = py
-            .detach(|| self.inner.lock().unwrap().run(points, h, w, role))
+        let imports = inputs
+            .iter()
+            .map(|x| import_array(x, stream))
+            .collect::<PyResult<Vec<_>>>()?;
+        let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
+        let out = py
+            .detach(|| self.inner.lock().unwrap().run(imports, &[], &pos))
             .map_err(err)?;
-        Ok(t.into())
+        Ok(out.into_iter().map(GpuTensor::from).collect())
     }
+}
+
+/// Release every import the executors still hold for in-flight work and leak any later ones:
+/// forebay registers it with atexit (a deleter taking the GIL while Python finalises would abort
+/// the process). The GIL is released while it waits.
+#[pyfunction]
+fn quiesce(py: Python<'_>) {
+    py.detach(forebay_engine::quiesce);
 }

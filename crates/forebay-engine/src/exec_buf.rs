@@ -187,9 +187,45 @@ type Retiring = (Arc<CudaEvent>, Vec<Imported>);
 
 #[derive(Default)]
 struct Retire {
-    /// (pending batches, stopped)
-    queue: Mutex<(VecDeque<Retiring>, bool)>,
+    /// (pending batches, stopped, a batch being retired)
+    queue: Mutex<(VecDeque<Retiring>, bool, bool)>,
     more: Condvar,
+    /// Signalled when the queue is empty and nothing is being retired.
+    idle: Condvar,
+}
+
+/// Every live executor's retire queue (for [`quiesce`]).
+static RETIRES: Mutex<Vec<std::sync::Weak<Retire>>> = Mutex::new(Vec::new());
+/// Set by [`quiesce`] at interpreter exit: imports are leaked from then on, never released.
+static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Release every import still waiting in an executor's retire queue and stop releasing any later
+/// (they are leaked). Call at interpreter exit (forebay registers it with atexit) without holding
+/// the GIL: an import's deleter may take the GIL (PyTorch's does), and a thread taking it while
+/// Python finalises is ended by pthread_exit, whose unwinding through Rust aborts the process.
+pub fn quiesce() {
+    let live: Vec<Arc<Retire>> = RETIRES
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.upgrade())
+        .collect();
+    for r in live {
+        let mut q = r.queue.lock().unwrap();
+        while !q.0.is_empty() || q.2 {
+            q = r.idle.wait(q).unwrap();
+        }
+    }
+    EXITING.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Drop `imports`, or leak them once the interpreter is exiting ([`quiesce`]).
+fn release(imports: Vec<Imported>) {
+    if EXITING.load(std::sync::atomic::Ordering::SeqCst) {
+        std::mem::forget(imports);
+    } else {
+        drop(imports);
+    }
 }
 
 // SAFETY: the events are only synchronised and the imports only dropped (their producers'
@@ -205,8 +241,11 @@ impl Retire {
                 let mut q = self.queue.lock().unwrap();
                 loop {
                     if let Some(item) = q.0.pop_front() {
+                        q.2 = true;
                         break item;
                     }
+                    q.2 = false;
+                    self.idle.notify_all();
                     if q.1 {
                         return;
                     }
@@ -217,7 +256,7 @@ impl Retire {
                 let _span = crate::trace::span(c"exec.retire");
                 let _ = ev.synchronize();
             }
-            drop(imports);
+            release(imports);
         }
     }
 }
@@ -225,6 +264,11 @@ impl Retire {
 impl ExecStream {
     pub(crate) fn new(ctx: &Arc<CudaContext>) -> Result<Self> {
         let retire = Arc::new(Retire::default());
+        {
+            let mut all = RETIRES.lock().unwrap();
+            all.retain(|w| w.strong_count() > 0);
+            all.push(Arc::downgrade(&retire));
+        }
         let r = retire.clone();
         let ctx2 = ctx.clone();
         std::thread::Builder::new()
@@ -344,6 +388,8 @@ impl Drop for ExecStream {
             std::mem::take(&mut q.0)
         };
         self.retire.more.notify_one();
-        drop(rest);
+        for (_, imports) in rest {
+            release(imports);
+        }
     }
 }

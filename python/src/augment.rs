@@ -218,7 +218,17 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<plan::DrawOp>()?;
     m.add_class::<plan::MixupMode>()?;
     m.add_class::<plan::MixupSpec>()?;
-    m.add_class::<plan::HeatmapSpec>()?;
+    {
+        use forebay_plan::kernel as k;
+        m.add_class::<k::ExprKind>()?;
+        m.add_class::<k::ExprOp>()?;
+        m.add_class::<k::ShapeItem>()?;
+        m.add_class::<k::BindKind>()?;
+        m.add_class::<k::Binding>()?;
+        m.add_class::<k::OutputSpec>()?;
+        m.add_class::<k::Launch>()?;
+        m.add_class::<k::KernelSpec>()?;
+    }
     m.add_class::<plan::BoxBlur>()?;
     m.add_class::<plan::Noise>()?;
     m.add_class::<plan::NoiseDist>()?;

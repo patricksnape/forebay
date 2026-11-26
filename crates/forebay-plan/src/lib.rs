@@ -7,6 +7,7 @@ pub mod bucket;
 pub mod budget;
 pub mod feistel;
 pub mod items;
+pub mod kernel;
 pub mod keys;
 pub mod mesh;
 pub mod philox;

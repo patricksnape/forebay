@@ -66,6 +66,21 @@ impl DType {
         }
     }
 
+    /// The short form kernel variants are named by ("u8", "bf16", "f32", ...; bool as "u8").
+    pub fn short(self) -> &'static str {
+        match self {
+            DType::U8 | DType::Bool => "u8",
+            DType::I64 => "i64",
+            DType::F32 => "f32",
+            DType::BF16 => "bf16",
+            DType::I16 => "i16",
+            DType::U16 => "u16",
+            DType::I32 => "i32",
+            DType::F16 => "f16",
+            DType::F64 => "f64",
+        }
+    }
+
     /// From [`DType::name`].
     pub fn parse(name: &str) -> Result<DType> {
         DType::ALL
