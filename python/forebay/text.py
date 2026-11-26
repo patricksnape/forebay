@@ -266,6 +266,8 @@ class Text:
                 raise TypeError(f"text: unknown op {o!r}")
         self.column, self.ops, self.seed, self.source = column, tuple(ops), seed, source
         self.tokenizer, self.out = tokenizer, out or f"{column}_tokens"
+        #: GIL-free host work (forebay.Tokenizer runs in Rust): the pipeline maps it a batch ahead.
+        self.host_work = isinstance(tokenizer, Tokenizer)
         self.workers = int(workers)
         self._strings = None
         self._pool = None

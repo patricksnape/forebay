@@ -25,6 +25,9 @@ pub struct Tuning {
     pub max_inflight_bytes: Option<usize>,
     /// Image lane: pinned staging regions (batches between IO and upload at once; default 6).
     pub staging_buffers: Option<usize>,
+    /// Image lane: read arena (bytes; default: local item reads 2 x the bytes of the batches in
+    /// flight, 32 MiB to 256 MiB; remote reads, clips and window plans 256 MiB).
+    pub read_arena: Option<usize>,
     /// Video lane (hybrid): nice value of the CPU decode workers relative to the NVDEC sessions
     /// (default 5): sessions need a little CPU (parsing, feeding) to keep the decoder busy, and
     /// lose it to a full set of CPU decoders otherwise. 0 = same priority.

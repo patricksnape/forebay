@@ -869,9 +869,10 @@ def block_plan(pipe, min_diversity: float = MIN_DIVERSITY):
     keeps every sample exactly once per epoch; what changes is the order (blocks in a fresh random
     order each epoch, items shuffled within a resident pool), so batches mix fewer distant rows. The
     candidates are compared with Pipeline.tradeoffs (no IO): the fewest GETs per sample whose label
-    diversity stays >= min_diversity of i.i.d.; datasets without labels get the largest pool (the
-    most mixing). Pools are sized to the available memory (the arena holds four), and blocks must
-    at least halve the requests. Returns (Window, the chosen row of the comparison) or None (the pipeline already
+    diversity stays >= min_diversity of i.i.d.; datasets without labels get the smallest pool that
+    holds at least 8 blocks (no labels to judge mixing by, and the arena - four pools - is resident:
+    CLIP's 1 GB pool held ~5 GB; bakes are laid out shuffled, so small pools still mix). Pools are
+    sized to the available memory, and blocks must at least halve the requests. Returns (Window, the chosen row of the comparison) or None (the pipeline already
     has a window plan or a rule, or is video / patches / audio / python)."""
     import forebay as fb
     from forebay.tradeoffs import tradeoffs
@@ -884,7 +885,7 @@ def block_plan(pipe, min_diversity: float = MIN_DIVERSITY):
     # arena would take more than a quarter of the available memory are not candidates (RAFT's bake
     # with a 1 GB pool held ~4 GB of host memory and, with its page cache, hit a 12 GB limit).
     avail_mb = _mem_available_mb()
-    pools = [pool for pool in (256, 512, 1024) if 4 * pool <= max(avail_mb // 4, 256)]
+    pools = [pool for pool in (128, 256, 512, 1024) if 4 * pool <= max(avail_mb // 4, 256)]
     cands = [{"window": fb.Window(reuse=1, pool_mb=pool, block_mb=block)} for pool in pools for block in (2, 8, 16)]
     rows = tradeoffs(pipe, cands, steps=200, print_report=False)
     # Blocks must at least halve the requests (items read one GET each): samples of several MB
@@ -892,8 +893,9 @@ def block_plan(pipe, min_diversity: float = MIN_DIVERSITY):
     ok = [r for r in rows if (r["diversity"] is None or r["diversity"] >= min_diversity) and r["gets_per_sample"] <= 0.5]
     if not ok:
         return None
-    if all(r["diversity"] is None for r in ok):  # no labels to judge mixing: the largest pool, then fewest GETs
-        best = min(ok, key=lambda r: (-r["overrides"]["window"].pool_mb, r["gets_per_sample"]))
+    if all(r["diversity"] is None for r in ok):  # no labels to judge mixing: the least memory, then fewest GETs
+        w8 = [r for r in ok if r["overrides"]["window"].pool_mb >= 8 * r["overrides"]["window"].block_mb] or ok
+        best = min(w8, key=lambda r: (r["overrides"]["window"].pool_mb, r["gets_per_sample"]))
     else:
         best = min(ok, key=lambda r: (r["gets_per_sample"], -(r["diversity"] or 0)))
     return best["overrides"]["window"], best

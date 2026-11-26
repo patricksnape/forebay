@@ -61,6 +61,8 @@ def test_to_torch_prefetch_knob():
     import forebay as fb
 
     p = fb.Pipeline(fb.Plan(fb.Dataset("file:///nonexistent"), batch=4))
-    assert p.to_torch("cpu")._prefetch == 0
+    assert p.to_torch("cpu")._prefetch is None and p.to_torch("cpu")._prefetch_depth() == 0  # (auto: no host stage)
+    txt = p.text("txt", tokenizer=lambda texts: texts)  # (a Python tokenizer holds the GIL: inline)
+    assert txt._prefetch_depth() == 0
     assert p.to_torch("cpu", prefetch=2)._prefetch == 2
     assert p.to_torch("cpu", prefetch=2).to_torch("cpu")._prefetch == 2  # kept unless given

@@ -531,8 +531,13 @@ pub struct ImageStats {
     pub bytes: std::sync::atomic::AtomicU64,
     pub decode_ns: std::sync::atomic::AtomicU64,
     pub extra_bytes: std::sync::atomic::AtomicU64,
-    /// Items (frames, extras) dropped because the batch's staging was full (raise staging_mb).
+    /// Items (frames, extras) that did not fit their batch's staging region and were spilled (a
+    /// pageable copy at upload); regions then grow to the high-water need, so this stops rising.
     pub staging_full: std::sync::atomic::AtomicU64,
+    /// Largest staging a batch needed (data + spills + tables, bytes): recycled regions grow to it.
+    pub staging_high: std::sync::atomic::AtomicU64,
+    /// Bytes of the lane's pinned staging regions now (they start at the output size and grow).
+    pub staging_bytes: std::sync::atomic::AtomicU64,
     /// GPU decoded pool: uses cut from a pooled image, images decoded into it, uses not pooled.
     pub pool_hits: std::sync::atomic::AtomicU64,
     /// JPEGs decoded on the GPU (nvJPEG).
@@ -575,8 +580,13 @@ struct Batch {
     /// Bytes promised to the tables staged at upload time (crop descriptors, nvCOMP tables and
     /// statuses, Rgb8 image descriptors): data reservations stop short of them (see `reserve`).
     tail: AtomicUsize,
-    /// Items that did not fit (counted into ImageStats::staging_full at upload).
+    /// Items that did not fit the region and were spilled (counted into ImageStats::staging_full
+    /// at upload).
     full: AtomicUsize,
+    /// Spilled reservations: past the region's end (offset len + spill offset), kept on the heap
+    /// and copied to the device staging after the region at upload (see `reserve`).
+    spill: Mutex<Vec<(usize, Box<[u8]>)>>,
+    spill_used: AtomicUsize,
     /// Start of the tables staged at the region's end (see `stage_bytes`).
     top: AtomicUsize,
     /// End of the highest successful data reservation (`used` also counts failed ones).
@@ -687,26 +697,63 @@ fn blob_tail(chunks: usize) -> usize {
     chunks * (5 * 8 + 4) + std::mem::size_of::<forebay_cuda::kernels::Rgb8Image>() + 3 * 16
 }
 
-/// Reserve `bytes` of decoded / staged data in the batch's staging (offset), leaving the promised
-/// tail free; None (counted) when it does not fit.
-fn reserve(b: &Batch, bytes: usize) -> Option<usize> {
+/// A reservation of a batch's staging: `off` is its staging offset (device staging too). Inside
+/// the pinned region, or spilled: past its end, in a heap buffer copied to the device staging at
+/// upload, so offsets stay staging-relative for kernels, nvCOMP tables and pool copies.
+struct Res {
+    off: usize,
+    spill: Option<Box<[u8]>>,
+}
+
+impl Res {
+    /// The reservation's bytes (`len`: its size).
+    fn buf<'a>(&'a mut self, b: &'a Batch, len: usize) -> &'a mut [u8] {
+        match &mut self.spill {
+            Some(v) => &mut v[..],
+            // SAFETY: [off, off + len) was reserved for this item alone inside the staging region,
+            // which the batch keeps alive.
+            None => unsafe {
+                std::slice::from_raw_parts_mut(b.staging.as_ptr().add(self.off), len)
+            },
+        }
+    }
+
+    /// Done writing: a spill is handed to the batch for upload. Returns the staging offset.
+    fn done(self, b: &Batch) -> usize {
+        if let Some(v) = self.spill {
+            b.spill.lock().unwrap().push((self.off, v));
+        }
+        self.off
+    }
+}
+
+/// Reserve `bytes` of decoded / staged data in the batch's staging, leaving the promised tail
+/// free; past the region it spills (counted; the lane's regions grow to the high-water need).
+fn reserve(b: &Batch, bytes: usize) -> Option<Res> {
     let off = b.used.fetch_add(bytes, Relaxed);
-    if off + bytes + b.tail.load(Relaxed) > b.staging.len() {
+    // Headroom for the tables staged at the region's end after the decodes (crop descriptors,
+    // nvCOMP tables): a blob's are only promised when it is staged, so the region keeps at least
+    // 1/16 free (>= 1 MiB of the 16 MiB minimum; CLIP's 256 FBZC images need ~60 KB).
+    let headroom = b.tail.load(Relaxed).max(b.staging.len() / 16);
+    if off + bytes + headroom > b.staging.len() {
         b.full.fetch_add(1, Relaxed);
+        let so = b.spill_used.fetch_add(bytes, Relaxed);
         crate::debug::log(
             "image",
             format_args!(
-                "step {}: staging full ({} of {} bytes used, item of {bytes}): the item fails; raise \
-             staging_mb (.image(staging_mb=...))",
+                "step {}: staging region full ({} of {} bytes): an item of {bytes} spills",
                 b.step,
                 off,
                 b.staging.len()
             ),
         );
-        return None;
+        return Some(Res {
+            off: b.staging.len() + so,
+            spill: Some(vec![0u8; bytes].into_boxed_slice()),
+        });
     }
     b.data_end.fetch_max(off + bytes, Relaxed);
-    Some(off)
+    Some(Res { off, spill: None })
 }
 
 /// Copy small host data (tables, descriptors) into the batch's staging, `align`-aligned, so it
@@ -744,25 +791,24 @@ fn stage_blob(b: &Batch, blob: &[u8]) -> Option<Staged> {
         .sum();
     let tail = blob_tail(header.frames.len());
     b.tail.fetch_add(tail, Relaxed);
-    let Some(start) = reserve(b, need + CHUNK_ALIGN) else {
+    let Some(mut res) = reserve(b, need + CHUNK_ALIGN) else {
         b.tail.fetch_sub(tail, Relaxed);
         return None;
     };
+    let start = res.off;
     let mut at = start.div_ceil(CHUNK_ALIGN) * CHUNK_ALIGN;
     let mut chunks = Vec::with_capacity(header.frames.len());
-    for r in &header.frames {
-        // SAFETY: [start, start + need + CHUNK_ALIGN) was reserved for this blob alone and lies
-        // inside the staging region; `at` stays inside it (aligned up from start, sizes rounded up).
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                blob[r.clone()].as_ptr(),
-                b.staging.as_ptr().add(at),
-                r.len(),
-            )
-        };
-        chunks.push((at, r.len() as u32));
-        at += r.len().div_ceil(CHUNK_ALIGN) * CHUNK_ALIGN;
+    {
+        let buf = res.buf(b, need + CHUNK_ALIGN);
+        for r in &header.frames {
+            // ([start, start + need + CHUNK_ALIGN) is this blob's; `at` stays inside it: aligned up
+            // from start, sizes rounded up.)
+            buf[at - start..at - start + r.len()].copy_from_slice(&blob[r.clone()]);
+            chunks.push((at, r.len() as u32));
+            at += r.len().div_ceil(CHUNK_ALIGN) * CHUNK_ALIGN;
+        }
     }
+    res.done(b);
     Some(Staged { header, chunks })
 }
 
@@ -966,11 +1012,11 @@ fn decode_one(
             h: hd.height as f64,
         };
         let plan = CropPlan::for_output(hd, whole, (aug.out.1, aug.out.0), false);
-        let off = reserve(b, plan.bytes())?;
-        // SAFETY: [off, off + bytes) was reserved for this item alone inside the staging region.
-        let out =
-            unsafe { std::slice::from_raw_parts_mut(b.staging.as_ptr().add(off), plan.bytes()) };
-        let d = dec.decode_into(jpeg, &plan, out).ok()?;
+        let mut res = reserve(b, plan.bytes())?;
+        let d = dec
+            .decode_into(jpeg, &plan, res.buf(b, plan.bytes()))
+            .ok()?;
+        let off = res.done(b);
         return Some(lossless_desc(
             d.width, d.height, off as u64, position, fixed, aug,
         ));
@@ -998,11 +1044,11 @@ fn decode_one(
         }
     };
     let plan = CropPlan::for_output(hd, crop, (aug.out.1, aug.out.0), aug.dct);
-    let off = reserve(b, plan.bytes())?;
-    // SAFETY: [off, off + bytes) was reserved for this item alone by the fetch_add above and lies
-    // inside the staging region, which the batch keeps alive.
-    let out = unsafe { std::slice::from_raw_parts_mut(b.staging.as_ptr().add(off), plan.bytes()) };
-    let d = dec.decode_into(jpeg, &plan, out).ok()?;
+    let mut res = reserve(b, plan.bytes())?;
+    let d = dec
+        .decode_into(jpeg, &plan, res.buf(b, plan.bytes()))
+        .ok()?;
+    let off = res.done(b);
     if let Some(r) = want {
         // The full box in decoded-region pixels.
         let (sx, sy) = (d.crop.w / crop.w, d.crop.h / crop.h);
@@ -1163,9 +1209,8 @@ fn decode_png(
     }
     let (w, h) = forebay_image::lossless_size(png, aug.format).ok()?;
     let bytes = (w * h * 3) as usize;
-    let off = reserve(b, bytes)?;
-    // SAFETY: [off, off + bytes) was reserved for this image alone and lies inside the staging region.
-    let out = unsafe { std::slice::from_raw_parts_mut(b.staging.as_ptr().add(off), bytes) };
+    let mut res = reserve(b, bytes)?;
+    let out = res.buf(b, bytes);
     if aug.format == forebay_image::Format::Auto && forebay_image::avif::is_avif(png) {
         crate::video_cpu::decode_avif_rgb(png, out).ok()?;
     } else {
@@ -1173,6 +1218,7 @@ fn decode_png(
             .with(|s| forebay_image::lossless_decode_rgb(png, aug.format, out, &mut s.borrow_mut()))
             .ok()?;
     }
+    let off = res.done(b);
     Some(lossless_desc(w, h, off as u64, position, fixed, aug))
 }
 
@@ -1318,13 +1364,11 @@ fn decode_worker(
             b.gpu_extras.lock().unwrap()[*clip] =
                 stage_blob(b, buf).filter(|st| st.header.total == x.bytes);
         } else if let (Some((clip, buf)), Some(x)) = (&job.extra, &extra)
-            && let Some(off) = reserve(b, x.bytes)
+            && let Some(mut res) = reserve(b, x.bytes)
         {
-            // SAFETY: [off, off + bytes) reserved for this clip's extra alone, inside the region.
-            let out =
-                unsafe { std::slice::from_raw_parts_mut(b.staging.as_ptr().add(off), x.bytes) };
             let _s = crate::trace::span(c"image.extra").arg("bytes", buf.len() as u64);
-            if decode_extra(x.codec, buf, out).is_some() {
+            if decode_extra(x.codec, buf, res.buf(b, x.bytes)).is_some() {
+                let off = res.done(b);
                 b.extra_offs.lock().unwrap()[*clip] = Some(off);
             }
         }
@@ -2247,10 +2291,24 @@ impl ImageLane {
         });
         // Window plans keep a few windows of compressed blocks resident (the current one, the one
         // before it for carried uses, the next one prefetching).
-        let arena_bytes = cfg
-            .window
-            .as_ref()
-            .map_or(ARENA, |w| crate::window_io::arena_bytes(w, ARENA));
+        let local = match &cfg.source {
+            Source::Lance { uri, .. } => !uri.contains("://") || uri.starts_with("file://"),
+            Source::File(_) => true,
+            Source::S3 { .. } => false,
+        };
+        let arena_bytes = match (&cfg.window, cfg.tuning.read_arena) {
+            (_, Some(b)) => b,
+            (Some(w), None) => crate::window_io::arena_bytes(w, ARENA),
+            // Local item reads: the bytes of the batches in flight, twice (the arena is resident:
+            // its pages are faulted in up front). Remote stores want latency x bandwidth in flight.
+            (None, None) if local && clips.is_none() => {
+                let mean =
+                    idx.iter().map(|i| i.len as u64).sum::<u64>() / (idx.len() as u64).max(1);
+                let in_flight = (cfg.batch * (cfg.lookahead + 2)) as u64;
+                ((2 * in_flight * mean) as usize).clamp(32 << 20, ARENA)
+            }
+            (None, None) => ARENA,
+        };
         let window_transport = transport.clone();
         let sched = Scheduler::new(transport, Arena::heap(arena_bytes), io_cfg);
         // Read bytes in flight for clip batches: 3/4 of the arena, in BUDGET_UNIT permits.
@@ -2277,28 +2335,15 @@ impl ImageLane {
         } else if cfg.staging_bytes > 0 {
             cfg.staging_bytes
         } else {
-            let big = cfg
-                .buckets
-                .iter()
-                .fold(cfg.size, |a, &b| (a.0.max(b.0), a.1.max(b.1)));
-            let side = 2 * big.0.max(big.1) as usize + 64;
-            // Random crops average about half the bound when small crops are allowed (scale from
-            // 0.08); with large crops only (OpenCLIP's scale (0.9, 1)) nearly every crop is at the
-            // bound: size by the smallest crop scale (that config overflowed 12% of items, silently
-            // failing them). A clip's frames share one box, so its crops are large together: size
-            // clips for the bound (0.05% of W7 frames overflowed).
-            let per = if cfg.clips.is_some() {
-                side * side * 3
-            } else if cfg.crop == CropMode::RandomResized {
-                let f = (0.5 + cfg.scale.0).clamp(0.5, 1.0);
-                ((side * side * 3) as f64 * f) as usize
-            } else {
-                side * side * 3 / 2 // (fixed geometry: decoded near the output size)
-            };
-            (slots * per).max(16 << 20)
+            // The batch's output bytes to start with: decodes that need more spill (a pageable copy)
+            // and recycled regions grow to the high-water need (fit_staging). Sizing for the worst
+            // case (twice the output side, per slot) held ~1 GB of pinned memory for detection
+            // canvases where batches need tens of MB.
+            out_bytes.max(16 << 20)
         };
         let n_staging = cfg.tuning.staging_buffers.unwrap_or(6).max(2);
         let (free_tx, free_rx) = sync_channel::<Arc<PinnedRegion>>(n_staging);
+        let stats_init = (n_staging * staging_bytes) as u64;
         for _ in 0..n_staging {
             let r = PinnedRegion::alloc(&ctx, staging_bytes)?;
             // SAFETY: the region holds staging_bytes >= 3 bytes; we own it exclusively here.
@@ -2330,6 +2375,7 @@ impl ImageLane {
             crop: cfg.crop,
         };
         let stats = Arc::new(ImageStats::default());
+        stats.staging_bytes.store(stats_init, Relaxed);
         let nvjpeg = if cfg.gpu_jpeg {
             if cpu {
                 return Err(Error::Other("gpu_jpeg: needs resize=\"gpu\"".into()));
@@ -2551,6 +2597,8 @@ impl ImageLane {
                         used: AtomicUsize::new(3),
                         tail: AtomicUsize::new(desc_tail(k)),
                         full: AtomicUsize::new(0),
+                        spill: Mutex::new(Vec::new()),
+                        spill_used: AtomicUsize::new(0),
                         top: AtomicUsize::new(staging_len),
                         data_end: AtomicUsize::new(3),
                         descs: Mutex::new(descs0),
@@ -2793,6 +2841,8 @@ impl ImageLane {
                         used: AtomicUsize::new(3),
                         tail: AtomicUsize::new(desc_tail(k)),
                         full: AtomicUsize::new(0),
+                        spill: Mutex::new(Vec::new()),
+                        spill_used: AtomicUsize::new(0),
                         top: AtomicUsize::new(staging_len),
                         data_end: AtomicUsize::new(3),
                         descs: Mutex::new(descs0),
@@ -2959,6 +3009,8 @@ impl ImageLane {
                         used: AtomicUsize::new(3), // [0, 3): the zero pixel for failed items
                         tail: AtomicUsize::new(desc_tail(batch)),
                         full: AtomicUsize::new(0),
+                        spill: Mutex::new(Vec::new()),
+                        spill_used: AtomicUsize::new(0),
                         top: AtomicUsize::new(staging_len),
                         data_end: AtomicUsize::new(3),
                         descs: Mutex::new(vec![zero_desc(); batch]),
@@ -3053,6 +3105,8 @@ impl ImageLane {
             ("extra_bytes", s.extra_bytes.load(Relaxed)),
             ("decode_ns", s.decode_ns.load(Relaxed)),
             ("staging_full", s.staging_full.load(Relaxed)),
+            ("staging_high", s.staging_high.load(Relaxed)),
+            ("staging_bytes", s.staging_bytes.load(Relaxed)),
             ("pool_hits", s.pool_hits.load(Relaxed)),
             ("gpu_jpeg", s.gpu_jpeg.load(Relaxed)),
             ("pool_fills", s.pool_fills.load(Relaxed)),
@@ -3274,7 +3328,28 @@ impl ImageLane {
                     ));
                 }
             }
-            let _ = self.free_tx.send(s);
+            let _ = self.free_tx.send(self.fit_staging(s));
+        }
+    }
+
+    /// A recycled staging region, replaced by a larger one when batches have needed more (1.25 x
+    /// the high-water need, so spills stop); the old one is free (its upload completed).
+    fn fit_staging(&self, s: Arc<PinnedRegion>) -> Arc<PinnedRegion> {
+        let need = self.stats.staging_high.load(Relaxed) as usize;
+        if s.len() >= need {
+            return s;
+        }
+        let want = (need + need / 4).next_multiple_of(1 << 20);
+        match PinnedRegion::alloc(&self.ctx, want) {
+            Ok(r) => {
+                // SAFETY: the new region holds >= 3 bytes and is ours alone.
+                unsafe { std::ptr::write_bytes(r.as_ptr(), 0, 3) };
+                self.stats
+                    .staging_bytes
+                    .fetch_add((want - s.len()) as u64, Relaxed);
+                Arc::new(r)
+            }
+            Err(_) => s, // (no pinned memory to spare: keep spilling)
         }
     }
 
@@ -3342,11 +3417,12 @@ impl ImageLane {
         self.stats
             .staging_full
             .fetch_add(b.full.load(Relaxed) as u64, Relaxed);
-        if self.dstage.len() < b.staging.len() {
-            // A larger staging region (decoded pool mode): grow the device copy (the old one is
+        let spill_bytes = b.spill_used.load(Relaxed);
+        if self.dstage.len() < b.staging.len() + spill_bytes {
+            // A larger staging region (or spills past it): grow the device copy (the old one is
             // freed in stream order, after the kernels that read it).
             // SAFETY: written by the H2D below before any kernel reads it.
-            self.dstage = unsafe { self.stream.alloc::<u8>(b.staging.len()) }?;
+            self.dstage = unsafe { self.stream.alloc::<u8>(b.staging.len() + spill_bytes) }?;
         }
         let gpu_out = self.plan_gpu(&b)?;
         let mut descs = b.descs.lock().unwrap().clone();
@@ -3435,6 +3511,15 @@ impl ImageLane {
             self.stream
                 .memcpy_htod(tables, &mut self.dstage.slice_mut(top..len))?;
         }
+        // Spills, after the region (pageable copies, which synchronise: rare once the regions have
+        // grown to the high-water need).
+        for (off, data) in b.spill.lock().unwrap().drain(..) {
+            self.stream
+                .memcpy_htod(&data[..], &mut self.dstage.slice_mut(off..off + data.len()))?;
+        }
+        self.stats
+            .staging_high
+            .fetch_max((used + spill_bytes + (len - top)) as u64, Relaxed);
         self.run_gpu(&b, &gpu_out)?;
         if let Some(dp) = &self.dpool {
             // Fill the pool from this upload before any kernel cuts from it (same stream).

@@ -43,7 +43,11 @@ pub enum RuleSpec {
 /// so at least four pools plus two blocks of headroom (and never less than `min`). A smaller
 /// arena deadlocks: the prefetch waits for memory only its own consumption would free.
 pub fn arena_bytes(spec: &WindowSpec, min: usize) -> usize {
-    min.max((4 * spec.pool_bytes + 2 * spec.block_bytes) as usize)
+    // Four windows resident (the previous, this one, two prefetching), each up to a pool plus the
+    // block straddling its end; plus two blocks of slack. With one block less per window, two
+    // windows fetching at once could each hold part of a full arena and wait for the rest forever
+    // (CLIP's bake with 128 MiB pools stalled at step 26).
+    min.max((4 * (spec.pool_bytes + spec.block_bytes) + 2 * spec.block_bytes) as usize)
 }
 
 /// A window plan over units stored in order with these byte lengths: blocks are runs of adjacent

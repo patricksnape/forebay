@@ -508,7 +508,7 @@ class Pipeline:
     #: bake.block_plan's choice for a baked pipeline: (Window, its tradeoffs row), or None.
     _bake_plan: tuple | None = None
     #: Batches gathered and mapped ahead on helper threads (0: inline, on the consumer's thread).
-    _prefetch: int = 0
+    _prefetch: int | None = None
     #: Resume point (configuration: set by load_state_dict / iter(start_step), kept by derived
     #: pipelines): the first step, and the position in this rank's item stream it starts at (None:
     #: step x batch; differs once unreadable items were skipped).
@@ -831,11 +831,11 @@ class Pipeline:
         fb.Tuning.load(path) reads a saved one); None keeps this pipeline's (from .tuned(), or the
         defaults). Loader knobs left None keep this pipeline's values (defaults: threads 6,
         lookahead 4, max_batches_out 4, io_limit 16); a tuning's knobs win over them. prefetch:
-        batches gathered and mapped ahead on helper threads when there are map stages (default 0:
-        inline on the consumer's thread, whose map launches already run asynchronously on a side
-        stream). Measured on RAFT baked: no gain without a training step (the map stages' host work
-        is GIL-bound Python), 2-3% with a GPU step of 27-68 ms; each prefetched batch holds two more
-        lane output buffers."""
+        batches gathered and mapped ahead on helper threads when there are map stages (default
+        None: 1 when a stage does GIL-free host work - .text with forebay.Tokenizer -, else 0: inline
+        on the consumer's thread, whose map launches already run asynchronously on a side stream;
+        GIL-bound Python stages gained 0-3% on RAFT). Each prefetched batch holds two more lane
+        output buffers."""
         tuning = self._tuning if tuning is None else tuning
         knobs = {"_threads": threads, "_lookahead": lookahead, "_max_batches_out": max_batches_out,
                  "_io_limit": io_limit}
@@ -1017,6 +1017,15 @@ class Pipeline:
         .cpu() or other host syncs). overlap=False runs fn inline on the current stream."""
         return replace(self, _maps=self._maps + (fn,), _map_overlap=overlap)
 
+    def _prefetch_depth(self) -> int:
+        """Batches mapped ahead on helper threads: to_torch(prefetch=) when set, else 1 when a map
+        stage does GIL-free host work (e.g. .text with forebay.Tokenizer: tokenizing a batch of 256
+        takes ~2 ms in Rust, which then overlaps the consumer instead of adding to its step), else
+        0 (Python stages hold the GIL: a helper thread gained 0-3%)."""
+        if self._prefetch is not None:
+            return int(self._prefetch)
+        return 1 if any(getattr(f, "host_work", False) for f in self._maps) else 0
+
     def _pipelined(self, make_src):
         """The batches of make_src(pipeline) after the map stages, produced ahead on two helper
         threads when there are map stages and _prefetch > 0: one gathers the lanes' batches, one
@@ -1025,7 +1034,8 @@ class Pipeline:
         other on the training thread). Each thread works on its own copy of the pipeline's state;
         every batch carries its step / position, restored when the consumer takes it, so
         state_dict() stays exact. The consumer's stream waits for the map thread's work."""
-        if self._prefetch <= 0 or not self._maps:
+        prefetch = self._prefetch_depth()
+        if prefetch <= 0 or not self._maps:
             yield from self._mapped(make_src(self))
             return
         import copy
@@ -1044,12 +1054,12 @@ class Pipeline:
         # The lanes' output buffers must cover what is held ahead: both queues, the map thread's
         # batch and its one-ahead launch, and the consumer's (else the gather thread waits for a
         # buffer only the consumer can free while the consumer waits for the queue).
-        object.__setattr__(pg, "_max_batches_out", self._max_batches_out + 2 * self._prefetch + 2)
+        object.__setattr__(pg, "_max_batches_out", self._max_batches_out + 2 * prefetch + 2)
         keys = ("step", "position", "_mapped_n")
         # Shutdown order: the map thread stops first (its kernels read the lanes' buffers), the
         # device finishes its queued work, then the gather thread closes the lanes.
         stop_m, stop_g, end = threading.Event(), threading.Event(), object()
-        q1, q2 = queue.Queue(self._prefetch), queue.Queue(self._prefetch)
+        q1, q2 = queue.Queue(prefetch), queue.Queue(prefetch)
         cuda = lib.overlap and torch.cuda.is_available() and self._device is not None and self._device >= 0
 
         def put(q, x, stop):

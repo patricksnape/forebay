@@ -46,6 +46,9 @@ class Tuning:
     #: Image lane: pinned staging regions, i.e. batches between IO and upload at once (default 6;
     #: 3 left the baked-ImageNet lane at 15k img/s, 8 reached 22k).
     staging_buffers: int | None = None
+    #: Image lane: read arena (MiB; default: local item reads 2 x the bytes of the batches in
+    #: flight, 32 to 256 MiB; remote reads, clips and window plans 256 MiB).
+    read_arena_mb: float | None = None
     #: Video lane (hybrid): nice of the CPU decode workers vs the NVDEC sessions (default 5).
     cpu_decode_nice: int | None = None
     #: Video lane (decode "cpu" / "hybrid"): CPU decode workers (overrides .video(cpu_threads=)).
@@ -91,6 +94,7 @@ class Tuning:
                   local_staged=b(self.local_staged_mb), remote_staged=b(self.remote_staged_mb),
                   local_window=self.local_window, remote_window=self.remote_window, inline_first=self.inline_first,
                   max_inflight_bytes=b(self.max_inflight_mb), staging_buffers=self.staging_buffers,
+                  read_arena=b(self.read_arena_mb),
                   cpu_decode_nice=self.cpu_decode_nice, hybrid_extra_mb=self.hybrid_extra_mb)
         return {k: v for k, v in kw.items() if v is not None}
 
