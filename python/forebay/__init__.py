@@ -1167,30 +1167,39 @@ class Pipeline:
             return step, b, out, snap, ev
 
         tensors = _batch_tensors
-
-        cur = launch(next(gen))
-        for nxt in gen:
-            ahead = launch(nxt)  # batch k+1's transforms queue before batch k is handed out
-            step, inp, out, snap, ev = cur
+        # Items launched on the side stream whose inputs are still held: an input (the lanes'
+        # buffers) is released only after the consumer stream waited for its transforms, also
+        # when the consumer stops early (close() would otherwise free the batch launched ahead
+        # while its transforms still read it).
+        launched: list = []
+        try:
+            launched.append(launch(next(gen)))
+            for nxt in gen:
+                launched.append(launch(nxt))  # batch k+1's transforms queue before batch k is handed out
+                step, inp, out, snap, ev = launched.pop(0)
+                cs = torch.cuda.current_stream(dev)
+                cs.wait_event(ev)
+                for t in tensors(out):
+                    if t.is_cuda:
+                        t.record_stream(cs)  # made on the side stream, used on the consumer's
+                after = {k: self._state[k] for k in ("step", "position") if k in self._state}
+                self._state.update(snap)
+                self._state["_mapped_n"] = count(inp)
+                del inp  # released after the consumer stream's wait: covers the side-stream reads
+                yield step, out
+                self._state.update(after)
+            step, inp, out, snap, ev = launched.pop(0)
             cs = torch.cuda.current_stream(dev)
             cs.wait_event(ev)
-            for t in tensors(out):
-                if t.is_cuda:
-                    t.record_stream(cs)  # made on the side stream, used on the consumer's
-            after = {k: self._state[k] for k in ("step", "position") if k in self._state}
             self._state.update(snap)
             self._state["_mapped_n"] = count(inp)
-            del inp  # released after the consumer stream's wait: covers the side-stream reads
+            del inp
             yield step, out
-            self._state.update(after)
-            cur = ahead
-        step, inp, out, snap, ev = cur
-        cs = torch.cuda.current_stream(dev)
-        cs.wait_event(ev)
-        self._state.update(snap)
-        self._state["_mapped_n"] = count(inp)
-        del inp
-        yield step, out
+        finally:
+            cs = torch.cuda.current_stream(dev)
+            for item in launched:
+                cs.wait_event(item[4])
+            launched.clear()
 
     def state_dict(self) -> dict:
         """Exact resume point: the next step and the position in this rank's item stream it starts

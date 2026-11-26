@@ -664,6 +664,8 @@ pub struct TensorLane {
     /// Window plan (cfg.plan_window): batches' rows come from it.
     window: Option<Arc<forebay_plan::WindowPlan>>,
     done_rx: Receiver<(u64, Pending, CudaEvent)>,
+    /// The H2D copier thread (joined on drop: it owns copies in flight from the pinned arena).
+    copier: Option<std::thread::JoinHandle<()>>,
     pending: BTreeMap<u64, (Pending, CudaEvent)>,
     next: u64,
     n: u64,
@@ -705,6 +707,7 @@ impl TensorLane {
         let (chunk_tx, chunk_rx) = tokio::sync::mpsc::channel::<Msg>(256);
         let (done_tx, done_rx) =
             sync_channel::<(u64, Pending, CudaEvent)>(cfg.max_batches_out.max(1));
+        let copier_thread;
         {
             let mut c = Copier {
                 ctx: ctx.clone(),
@@ -714,9 +717,11 @@ impl TensorLane {
                 inflight: VecDeque::new(),
                 steps: BTreeMap::new(),
             };
-            std::thread::Builder::new()
-                .name("forebay-h2d".into())
-                .spawn(move || copier(&mut c, chunk_rx, done_tx))?;
+            copier_thread = Some(
+                std::thread::Builder::new()
+                    .name("forebay-h2d".into())
+                    .spawn(move || copier(&mut c, chunk_rx, done_tx))?,
+            );
         }
 
         let (b, start) = (cfg.batch as u64, cfg.start_step);
@@ -933,6 +938,7 @@ impl TensorLane {
             pools,
             plan,
             done_rx,
+            copier: copier_thread,
             pending: BTreeMap::new(),
             n,
         })
@@ -1040,6 +1046,8 @@ fn copier(
     if c.ctx.bind_to_thread().is_err() {
         return;
     }
+    // (Every exit goes through the retire below: chunks return to the arena only after their
+    // copies completed, or a dropped lane could free arena memory a copy still reads.)
     loop {
         // Chunks go back to the arena only when their copies are retired. With nothing to receive,
         // retire before blocking: the reads that would send the next message may be waiting for
@@ -1066,14 +1074,14 @@ fn copier(
         match c.handle(m) {
             Ok(Some((step, p))) => {
                 let Ok(ev) = c.ctx.new_event(None) else {
-                    return;
+                    break;
                 };
                 if ev.record(&c.stream).is_err() || done.send((step, p, ev)).is_err() {
-                    return;
+                    break;
                 }
             }
             Ok(None) => {}
-            Err(_) => return,
+            Err(_) => break,
         }
     }
     c.retire(true);
@@ -1085,13 +1093,20 @@ impl Drop for TensorLane {
             p.close();
         }
         self.io.abort();
-        let _ = self.stream.synchronize();
         let rt = std::mem::replace(
             &mut self.rt,
             tokio::runtime::Builder::new_current_thread()
                 .build()
                 .unwrap(),
         );
+        // Teardown order: stop the IO tasks (their chunk senders go with them), drop the results
+        // channel (the copier stops handing out batches), join the copier (it retires every copy
+        // in flight), then drain the stream; only then do the arena and buffers go.
         rt.shutdown_background();
+        drop(std::mem::replace(&mut self.done_rx, sync_channel(1).1));
+        if let Some(t) = self.copier.take() {
+            let _ = t.join();
+        }
+        let _ = self.stream.synchronize();
     }
 }

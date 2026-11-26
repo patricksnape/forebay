@@ -26,9 +26,51 @@ pub enum DType {
     U16,
     I32,
     F16,
+    F64,
 }
 
 impl DType {
+    /// Every dtype, in DType order.
+    pub const ALL: [DType; 9] = [
+        DType::U8,
+        DType::I64,
+        DType::F32,
+        DType::BF16,
+        DType::I16,
+        DType::U16,
+        DType::I32,
+        DType::F16,
+        DType::F64,
+    ];
+
+    /// The NumPy / PyTorch / JAX name ("uint8", "bfloat16", ...).
+    pub fn name(self) -> &'static str {
+        match self {
+            DType::U8 => "uint8",
+            DType::I64 => "int64",
+            DType::F32 => "float32",
+            DType::BF16 => "bfloat16",
+            DType::I16 => "int16",
+            DType::U16 => "uint16",
+            DType::I32 => "int32",
+            DType::F16 => "float16",
+            DType::F64 => "float64",
+        }
+    }
+
+    /// From [`DType::name`].
+    pub fn parse(name: &str) -> Result<DType> {
+        DType::ALL
+            .into_iter()
+            .find(|d| d.name() == name)
+            .ok_or_else(|| {
+                Error::Other(format!(
+                    "dtype {name}: one of {}",
+                    DType::ALL.map(DType::name).join(", ")
+                ))
+            })
+    }
+
     fn dl(self) -> DLDataType {
         let (code, bits) = match self {
             DType::U8 => (1, 8),
@@ -39,6 +81,7 @@ impl DType {
             DType::U16 => (1, 16),
             DType::I32 => (0, 32),
             DType::F16 => (2, 16),
+            DType::F64 => (2, 64),
         };
         DLDataType {
             code,
@@ -50,7 +93,7 @@ impl DType {
     pub fn size(self) -> usize {
         match self {
             DType::U8 => 1,
-            DType::I64 => 8,
+            DType::I64 | DType::F64 => 8,
             DType::F32 => 4,
             DType::BF16 | DType::I16 | DType::U16 | DType::F16 => 2,
             DType::I32 => 4,
@@ -101,7 +144,9 @@ impl BufferPool {
             .closed
             .store(true, std::sync::atomic::Ordering::Relaxed);
         let mut g = self.0.state.lock().unwrap();
-        g.0.clear();
+        for f in g.0.drain(..) {
+            free_after(f.buf, f.released);
+        }
         self.0.cv.notify_all();
     }
 
@@ -150,13 +195,23 @@ impl BufferPool {
 
     fn put(&self, buf: CudaSlice<u8>, released: Option<CudaEvent>) {
         if self.0.closed.load(std::sync::atomic::Ordering::Relaxed) {
-            drop(buf); // freed once its last use completes (cudarc orders the free on the stream)
+            free_after(buf, released);
             return;
         }
         let mut g = self.0.state.lock().unwrap();
         g.0.push(Free { buf, released });
         self.0.cv.notify_one();
     }
+}
+
+/// Free `buf` once the consumer's work on it (up to `released`) is done: cudarc orders the free on
+/// the buffer's own (lane) stream, so that stream waits for the consumer's event first.
+fn free_after(buf: CudaSlice<u8>, released: Option<CudaEvent>) {
+    if let Some(ev) = &released {
+        // (Best effort: a failed wait means the context is already broken.)
+        let _ = buf.stream().wait(ev);
+    }
+    drop(buf);
 }
 
 /// A device tensor backed by a pooled buffer, valid once `ready` has completed on the lane stream.
