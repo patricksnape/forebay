@@ -330,6 +330,24 @@ def _explain_video(pipe, st) -> Report:
                 "ffmpeg -i in.mp4 -vf crop=W:H:X:Y (even integer X, Y, W, H) -c:v libx264 -crf 18 out.mp4 per "
                 "box with margin, then shift the boxes by (X, Y)",
                 gain=gain))
+    # --- Units sharing clips (multi-view crops of one clip, several boxes per clip): without the
+    # decoded pool each unit decodes the clip again (K400 5 clips x 3 crops: 3 decodes per clip).
+    units = getattr(plan, "units", None)
+    vids, starts, ends = (getattr(units, k, None) for k in ("video", "start", "end")) if units is not None \
+        else (None, None, None)
+    pool_on = bool(pipe._tuning is not None and pipe._tuning.gpu_pool_mb)
+    if vids and starts and ends and not pool_on:
+        total = len(vids)
+        distinct = len(set(zip(vids, starts, ends)))
+        if distinct < 0.9 * total:
+            f.append(Finding(
+                f"Turn on the decoded pool ({total / distinct:.1f} units per distinct clip)",
+                "units repeat the same clip (same video and frames; e.g. several crops of one clip) and "
+                "each decodes it again; the pool keeps a clip's decoded frames on the GPU and serves the "
+                "other units with their own crop / flip, skipping their reads and decode",
+                ".tuned(fb.Tuning(gpu_pool_mb=256)) (or to_torch(..., tuning=...)); size it for a batch's "
+                "distinct clips at source resolution",
+                gain=total / distinct if loader_bound else 1.0))
     # --- Data issues.
     if c["unsupported"]:
         f.append(Finding(
