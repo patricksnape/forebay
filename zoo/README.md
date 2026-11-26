@@ -41,5 +41,16 @@ Every entry also measures three loaders delivering the same batch to the GPU (zo
 
 | entry | canonical | forebay as-is | baked + tuned |
 |---|---|---|---|
-| clip_wds (COCO wds, B 256, 12 cores, 8 GB GPU) | 871/s (open_clip wds, 8 workers) | 3,686/s (x4.2) | 5,026/s (x5.8) |
-| metric_learning (ImageNet-500 train, 64 x 4, B 256) | 1,523/s (PML + ImageFolder, 12 workers) | 11,405/s (x7.5) | 12,566/s (x8.3; JPEG chosen by measurement) |
+| clip_wds (COCO wds, B 256) | 931/s (open_clip wds, 8 workers) | 3,290/s (x3.5; CPU JPEG decode bound) | 12,938/s (x13.9) |
+| metric_learning (ImageNet-500, 64 x 4, B 256) | 1,964/s (PML + ImageFolder, 8 workers) | 12,797/s (x6.5) | 20,037/s (x10.2) |
+| image_cls_timm (ImageNet-500, RandAugment + erasing + mixup) | 1,364/s (timm, 12 workers) | 11,455/s (x8.4) | 15,105/s (x11.1) |
+| flow_raft (Sintel pairs + flow, B 6) | 59/s (RAFT FlowDataset, 12 workers) | 516/s (x8.8) | 797/s (x13.5) |
+| ava256 (8 cameras of one capture, B 16) | 17/s (official loader, 4 workers) | 346/s (x21; AVIF in zips) | 1,037/s (x62; runs 1,007-1,316) |
+| medical_monai (MSD spleen, 96^3 x 4 per volume, B 8) | 37/s (CacheDataset, 4 workers) | 1,380/s (x37; ingested volumes) | 1,224/s (window plan) |
+| faces_star (300VW, 8 x 256^2 clips, B 8) | 124/s (STAR clip loader on frame JPEGs, 12 workers) | 145/s NVDEC (x1.2) | 337/s hybrid NVDEC + CPU (x2.7) |
+| video_multiview (K400 val, 5 clips x 3 crops) | 307 views/s (decord, 12 workers) | 112/s; + decoded pool 302/s | ingested + pool 334/s; + hybrid 806/s (x2.6) |
+| sd_kohya (COCO + LVIS tags, 13 buckets, B 8) | 328/s (kohya dataset, 12 workers) | 2,954/s (x9.0) | |
+| detection_lvis (RFS + aspect grouping, B 16) | 323/s (detectron2 mapper, 12 workers) | 2,907/s (x9.0) | |
+
+12 cores, 8 GB GPU, data page-cached where it fits (_bench.warm); each loader's median of 3 runs.
+Profiles (forebay.trace + explain) per run: zoo/_bench.profile.
