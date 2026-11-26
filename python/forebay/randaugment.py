@@ -75,8 +75,18 @@ def _native_ra(ra: RandAugment):
 
 
 def draws(ra: RandAugment, seed: int, positions):
-    """Per sample and layer: op index into ra.ops (-1: skipped) and its argument (timm level_fn
-    of the drawn magnitude, signs included). Returns (ops [n, L] int, args [n, L] float)."""
+    """Per sample and layer: op index into ra.ops (-1: skipped) and its argument (timm level_fn of
+    the drawn magnitude, signs included), made in Rust (forebay_plan::augment::randaugment_draws);
+    draws_reference is the same draws in Python. Returns (ops [n, L] int64, args [n, L] float64)."""
+    from forebay import _forebay
+
+    pos = np.asarray(positions, np.int64).reshape(-1)
+    (bi, ba) = _forebay.randaugment_draws(_native_ra(ra), int(seed) & 0xFFFFFFFFFFFFFFFF, pos.tolist())
+    return (np.frombuffer(bi[0], bi[1]).reshape(bi[2]).copy(), np.frombuffer(ba[0], ba[1]).reshape(ba[2]).copy())
+
+
+def draws_reference(ra: RandAugment, seed: int, positions):
+    """draws in Python."""
     chosen, applied, mags, sign = decisions(ra, seed, positions)
     args = np.zeros(chosen.shape)
     for (i, j), oi in np.ndenumerate(chosen):
@@ -366,12 +376,13 @@ def _op_b(x, name, a, fill):
     raise ValueError(f"RandAugment: unknown op {name!r}")
 
 
-def apply(x, ra: RandAugment, seed: int, positions, frames: int = 1):
-    """x uint8 [N, 3, H, W] (N = len(positions) x frames; a clip's frames share its draws) ->
-    the augmented uint8 batch."""
+def apply_reference(x, ra: RandAugment, seed: int, positions, frames: int = 1):
+    """RandAugment in torch, PIL's arithmetic op by op: x uint8 [N, 3, H, W] (N = len(positions) x
+    frames; a clip's frames share its draws) -> the augmented uint8 batch. (The augment stage runs
+    it in Rust, inside forebay._forebay.AugmentExec.)"""
     import torch
 
-    ops, args = draws(ra, seed, positions)
+    ops, args = draws_reference(ra, seed, positions)
     if frames > 1:
         ops, args = np.repeat(ops, frames, 0), np.repeat(args, frames, 0)
     y = x.contiguous().clone()
@@ -384,152 +395,3 @@ def apply(x, ra: RandAugment, seed: int, positions, frames: int = 1):
             a = torch.as_tensor(args[idx, j], device=x.device, dtype=torch.float64)
             y[it] = _op_b(y[it], ra.ops[oi], a, ra.fill)
     return y
-
-
-# ---------------------------------------------------------------------------------------------
-# Fused (Triton): per layer one histogram pass (when needed) and one apply pass, op per image.
-
-_LUT_OPS = ("AutoContrast", "Equalize", "Invert", "PosterizeIncreasing", "SolarizeIncreasing", "SolarizeAdd")
-# Op kinds / LUT ops are defined once, in Rust (forebay_plan::augment::{RaKind, LutOp}); timm's op
-# names map to them. The kernels read their values as constexprs.
-from forebay._forebay import LutOp, RaKind  # noqa: E402
-
-_BLEND = {"BrightnessIncreasing": RaKind.Brightness, "ColorIncreasing": RaKind.Color,
-          "ContrastIncreasing": RaKind.Contrast, "SharpnessIncreasing": RaKind.Sharpness}
-_KIND_LUT, _KIND_GEO = int(RaKind.Lut), int(RaKind.Geo)
-
-
-
-
-def _kernels():
-    """RandAugment's kernels (forebay.kernels.randaugment: one source, also launched from Rust)."""
-    from forebay.kernels import randaugment as K
-
-    return dict(hist=K.randaugment_hist, apply=K.randaugment_apply, lut=K.randaugment_lut, mean=K.randaugment_mean)
-
-
-def _up(a, dev, dtype=None):
-    """Host array -> device without stalling on the GPU queue (pinned, non-blocking)."""
-    import torch
-
-    t = torch.from_numpy(np.ascontiguousarray(a))
-    if dtype is not None:
-        t = t.to(dtype)
-    return t.pin_memory().to(dev, non_blocking=True) if dev.type == "cuda" else t.to(dev)
-
-
-_LUT_CODE = {"Invert": LutOp.Invert, "PosterizeIncreasing": LutOp.Posterize, "SolarizeIncreasing": LutOp.Solarize,
-             "SolarizeAdd": LutOp.SolarizeAdd, "AutoContrast": LutOp.AutoContrast, "Equalize": LutOp.Equalize}
-
-
-def _lut_kernel():
-    return _kernels()["lut"]
-
-
-def _luts_fused(h, names, args):
-    """_luts in one launch: [n, 3, 256] uint8."""
-    import torch
-
-    from forebay.geometric import to_device_many
-
-    n = h.shape[0]
-    codes = np.asarray([int(_LUT_CODE.get(nm, LutOp.Identity)) for nm in names], np.int32)
-    (cd,) = to_device_many([(codes, torch.int32)], h.device)
-    out = torch.empty((n, 3, 256), dtype=torch.uint8, device=h.device)
-    _lut_kernel()[(n, 3)](h.contiguous(), cd, args.contiguous(), out)
-    return out
-
-
-def _luts(h, names, args):
-    """Per image [n, 3, 256] LUTs for the LUT ops (h: [n, 4, 256] histograms); each op's tables
-    are built only for the images that chose it."""
-    import torch
-
-    n = h.shape[0]
-    dev = h.device
-    v = torch.arange(256, device=dev)
-    lut = v[None, None].expand(n, 3, 256).clone()
-    for name in set(names) & set(_LUT_OPS):
-        idx = _up(np.asarray([i for i, nm in enumerate(names) if nm == name], np.int64), dev)
-        k = len(idx)
-        a = args[idx]
-        V = v[None, None].expand(k, 3, 256)
-        if name == "Invert":
-            t = 255 - V
-        elif name == "PosterizeIncreasing":
-            bits = a.long().clamp(max=8)
-            t = V & (~((1 << (8 - bits)) - 1) & 0xFF)[:, None, None]
-        elif name == "SolarizeIncreasing":
-            t = torch.where(V >= a.long()[:, None, None], 255 - V, V)
-        elif name == "SolarizeAdd":
-            t = torch.where(V < 128, (V + a.long()[:, None, None]).clamp(max=255), V)
-        elif name == "AutoContrast":
-            hc = h[idx, :3].long()
-            nz = hc > 0
-            lo = torch.where(nz, V, 256).min(2).values
-            hi = torch.where(nz, V, -1).max(2).values
-            scale = 255.0 / (hi - lo).clamp(min=1).double()
-            offset = -lo.double() * scale
-            t = (V.double() * scale[..., None] + offset[..., None]).trunc().clamp(0, 255).long()
-            t = torch.where((hi > lo)[..., None], t, V)
-        else:  # Equalize
-            hc = h[idx, :3].long()
-            last = torch.where(hc > 0, V, -1).max(2).values
-            step = (hc.sum(2) - torch.gather(hc, 2, last.clamp(min=0)[..., None])[..., 0]) // 255
-            cum = torch.cumsum(hc, 2) - hc
-            t = ((step[..., None] // 2 + cum) // step.clamp(min=1)[..., None]).clamp(max=255)
-            ok = (step > 0) & ((hc > 0).sum(2) > 1)
-            t = torch.where(ok[..., None], t, V)
-        lut[idx] = t
-    return lut
-
-
-def apply_fused(x, ra: RandAugment, seed: int, positions, frames: int = 1):
-    """`apply` by the Triton kernels: bit-identical (tested), ~2 launches per layer."""
-    import torch
-    import triton
-
-    k = _kernels()
-    ops, args = draws(ra, seed, positions)
-    if frames > 1:
-        ops, args = np.repeat(ops, frames, 0), np.repeat(args, frames, 0)
-    N, _, H, W = x.shape
-    dev = x.device
-    # Two private buffers: the input is never written (ping-pong from x would overwrite it).
-    cur = x.contiguous()
-    bufs = [torch.empty_like(cur), torch.empty_like(cur)]
-    w = 0
-    BLOCK = 1024
-    nb = triton.cdiv(H * W, BLOCK)
-    fill = _up(np.asarray(ra.fill, np.int32), dev)
-    for j in range(ops.shape[1]):
-        names = [ra.ops[o] if o >= 0 else "" for o in ops[:, j]]
-        if not any(names):
-            continue
-        kind = np.zeros(N, np.int32)
-        mats = np.zeros((N, 6))
-        for i, nm in enumerate(names):
-            if nm in _LUT_OPS:
-                kind[i] = _KIND_LUT
-            elif nm in _BLEND:
-                kind[i] = int(_BLEND[nm])
-            elif nm in GEOMETRIC:
-                kind[i] = _KIND_GEO
-                mats[i] = _geo_matrix(nm, float(args[i, j]), W, H)
-        need = np.isin(names, ("AutoContrast", "Equalize", "ContrastIncreasing")).astype(np.int32)
-        # One packed upload per layer (need, args, kind, matrices; were five).
-        from forebay.geometric import to_device_many
-
-        need_d, a, kind_d, mats_d = to_device_many([(need, torch.int32), (args[:, j].astype(np.float64), torch.float64),
-                                                    (kind, torch.int32), (mats, torch.float64)], dev)
-        h = torch.zeros(N, 4, 256, dtype=torch.int32, device=dev)
-        if need.any():
-            k["hist"][(N, nb)](cur, h, need_d, H * W, BLOCK=BLOCK)
-        lut = _luts_fused(h, names, a) if (kind == _KIND_LUT).any() else torch.zeros(N, 3, 256, dtype=torch.uint8,
-                                                                                       device=dev)
-        mean = torch.empty(N, dtype=torch.int32, device=dev)
-        k["mean"][(N,)](h, mean, H * W, num_warps=1)
-        nxt = bufs[w]
-        k["apply"][(N, nb)](cur, nxt, kind_d, a.float(), mean, lut, mats_d, fill, H, W, BLOCK=BLOCK)
-        cur, w = nxt, 1 - w
-    return cur if cur.data_ptr() != x.data_ptr() else cur.clone()

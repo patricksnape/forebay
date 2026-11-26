@@ -216,8 +216,8 @@ def _from_native(d: dict) -> dict:
 
 
 def params(ops, seed: int, positions, H: int, W: int) -> dict:
-    """The geometric draws (see _params_py, the reference), made in Rust (forebay_plan::augment):
-    one call per batch with the GIL released."""
+    """The geometric draws, made in Rust (forebay_plan::augment): one call per batch with the GIL
+    released; params_reference is the same draws in Python."""
     from forebay import _forebay
 
     pos = np.asarray(positions, np.int64).reshape(-1)
@@ -227,7 +227,7 @@ def params(ops, seed: int, positions, H: int, W: int) -> dict:
     return d
 
 
-def _params_py(ops, seed: int, positions, H: int, W: int) -> dict:
+def params_reference(ops, seed: int, positions, H: int, W: int) -> dict:
     """Per-sample sx, sy (resize factors), fx, fy (+-1 flips), scaled size sh, sw, crop origin
     y0, x0 and output size (ch, cw); and the maps in continuous pixel coordinates (pixel i spans
     [i, i + 1)): crop [n, 3, 3] (source <- pre-affine output), affine_inv [n, 3, 3] (pre-affine

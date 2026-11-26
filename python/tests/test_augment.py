@@ -179,7 +179,8 @@ def test_randaugment_fused_equals_reference_and_pil():
     x0 = x.clone()
     ra = fb.RandAugment(m=9, mstd=0.5, p=0.8, n=3)
     pos = np.arange(32)
-    a, b = R.apply(x, ra, 5, pos), R.apply_fused(x, ra, 5, pos)
+    a = R.apply_reference(x, ra, 5, pos)
+    b = (A.fused(x, (ra,), 5, pos) * 255).round()
     assert (x == x0).all()  # the input is never written
     assert ((a.int() - b.int()).abs() > 1).float().mean().item() < 1e-4
     # Each op against PIL itself (timm's op functions are thin wrappers over these).

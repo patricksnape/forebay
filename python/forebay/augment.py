@@ -38,8 +38,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from forebay.geometric import HFlip, RandomAffine, RandomScaleCrop, VFlip, uniform
-from forebay.geometric import _params_py as _geometric_params_py
-from forebay.geometric import params as geometric_params
+from forebay.geometric import params_reference as _geometric_params_reference
 
 _GEOMETRIC = (RandomScaleCrop, HFlip, VFlip, RandomAffine)
 
@@ -175,25 +174,20 @@ def _native_aug(ops):
         normalize=None if nm is None else F.Normalize(mean=[float(v) for v in nm.mean], std=[float(v) for v in nm.std]))
 
 
-def params(ops, seed: int, positions, H: int, W: int, column: int = 0, geo: dict | None = None) -> dict:
-    """Every draw, per sample (see _params_py, the reference), made in Rust (forebay_plan::augment):
-    one call per batch with the GIL released (~80 numpy calls per batch before: 1-2 ms of
-    GIL-holding host time). geo: the geometric draws when already made (shared by the columns)."""
+def params(ops, seed: int, positions, H: int, W: int, column: int = 0) -> dict:
+    """Every draw, per sample, made in Rust (forebay_plan::augment): one call per batch with the GIL
+    released; params_reference is the same draws in Python."""
     from forebay import _forebay
     from forebay.geometric import _from_native, _native_geo
 
     _check(ops)
     pos = np.asarray(positions, np.int64).reshape(-1)
     gops = [o for o in ops if isinstance(o, _GEOMETRIC)]
-    d = _from_native(_forebay.augment_draws([] if (geo is not None or not gops) else _native_geo(gops),
-                                           _native_aug(ops), int(seed) & 0xFFFFFFFFFFFFFFFF, pos.tolist(),
-                                           int(H) if geo is None else int(geo["ch"]),
-                                           int(W) if geo is None else int(geo["cw"]), int(column)))
+    d = _from_native(_forebay.augment_draws(_native_geo(gops) if gops else [], _native_aug(ops),
+                                           int(seed) & 0xFFFFFFFFFFFFFFFF, pos.tolist(), int(H), int(W), int(column)))
     keys = ("sx", "sy", "fx", "fy", "sh", "sw", "y0", "x0", "ch", "cw", "crop", "affine_inv", "inv", "fwd", "fill",
             "affine")
-    if geo is not None:
-        g = geo
-    elif gops:
+    if gops:
         g = {k: d.pop(k) for k in keys}
         g["ch"], g["cw"] = int(g["ch"]), int(g["cw"])
     else:
@@ -202,20 +196,17 @@ def params(ops, seed: int, positions, H: int, W: int, column: int = 0, geo: dict
     return dict(geometric=g, ch=int(ch), cw=int(cw), **d)
 
 
-def _params_py(ops, seed: int, positions, H: int, W: int, column: int = 0, geo: dict | None = None) -> dict:
-    """Every draw, per sample (numpy): geometric (forebay.geometric.params, or None), ColorJitter
+def params_reference(ops, seed: int, positions, H: int, W: int, column: int = 0) -> dict:
+    """params in Python (numpy): geometric (forebay.geometric.params_reference, or None), ColorJitter
     factors [n, 4] and order codes [n, 4], grayscale [n], gamma [n], blur on / sigma [n], erase box
     [n, 4] (i, j, h, w; h = 0: none), occlusion boxes, output size (ch, cw). `column`: which
-    augmented column (ColorJitter(asymmetric=) gives columns > 0 their own jitter draws). geo: the
-    geometric draws (forebay.geometric.params of the geometric ops) when already made: they are
-    the same for every column of a batch."""
+    augmented column (ColorJitter(asymmetric=) gives columns > 0 their own jitter draws)."""
     _check(ops)
     pos = np.asarray(positions, np.int64)
     n = len(pos)
     u = lambda op, k: uniform(seed, pos, op, k)  # noqa: E731
-    geo_pr = geo
     geo = [o for o in ops if isinstance(o, _GEOMETRIC)]
-    g = geo_pr if geo_pr is not None else (_geometric_params_py(geo, seed, pos, H, W) if geo else None)
+    g = _geometric_params_reference(geo, seed, pos, H, W) if geo else None
     ch, cw = (g["ch"], g["cw"]) if g is not None else (H, W)
     out = dict(geometric=g, ch=int(ch), cw=int(cw))
     cj = _one(ops, ColorJitter)
@@ -295,18 +286,9 @@ def _params_py(ops, seed: int, positions, H: int, W: int, column: int = 0, geo: 
     return out
 
 
-def _occlude(y, boxes, frames: int = 1):
-    """Fill each image's boxes ([n, k, 4] y0, x0, h, w) with its mean colour (per channel), in place:
-    one fused kernel on CUDA (forebay.warp.fill_boxes), else _occlude_py (the reference)."""
-    if y.is_cuda:
-        from forebay.warp import fill_boxes
-
-        return fill_boxes(y, boxes, frames)
-    return _occlude_py(y, boxes, frames)
-
-
-def _occlude_py(y, boxes, frames: int = 1):
-    """Fill each image's boxes ([n, k, 4] y0, x0, h, w) with its mean colour (per channel), in place."""
+def _occlude_reference(y, boxes, frames: int = 1):
+    """Fill each image's boxes ([n, k, 4] y0, x0, h, w) with its mean colour (per channel), in place
+    (a clip's frames share its sample's boxes)."""
 
     if boxes.size == 0 or not (boxes[..., 2] > 0).any():
         return y
@@ -380,7 +362,7 @@ def reference(x, ops, seed: int, positions, frames: int = 1, column: int = 0, oc
     N, _, H, W = x.shape
     ra = _one(ops, RandAugment)
     if ra is not None:  # uint8, op by op (PIL semantics), before the float photometric ops
-        from forebay.randaugment import apply as ra_apply
+        from forebay.randaugment import apply_reference as ra_apply
 
         x = ra_apply(x, ra, seed, positions, frames)
     pr = params(ops, seed, positions, H, W, column)
@@ -423,29 +405,12 @@ def reference(x, ops, seed: int, positions, frames: int = 1, column: int = 0, oc
             img = TF.erase(img, i, j, h, w, v)
         out[k] = img
     if occlude:
-        _occlude(out, pr["occlude"], frames)
+        _occlude_reference(out, pr["occlude"], frames)
     return out
 
 
 # ---------------------------------------------------------------------------------------------
-# Fused Triton path.
-
-_KERNELS = None
-
-
-def _kernels():
-    """The fused augment kernels (forebay.kernels.augment: one Triton source, also launched from
-    Rust)."""
-    global _KERNELS
-    if _KERNELS is None:
-        from forebay.kernels import augment as K
-
-        _KERNELS = dict(main=K.augment_main, blur=K.augment_blur, post=K.augment_post)
-    return _KERNELS
-
-
-BLOCK = 1024
-
+# The Rust executor.
 
 _EXECS: dict = {}
 
@@ -477,103 +442,26 @@ def _exec(ops, seed: int, dtype, device: int):
     return ex
 
 
-def fused(x, ops, seed: int, positions, frames: int = 1, dtype=None, pr: dict | None = None, column: int = 0,
-          occlude: bool = True, geo: dict | None = None):
-    """The augmented batch (x uint8 [N, 3, H, W] contiguous on a CUDA device, N = len(positions) x
-    frames); float32, or `dtype` (torch.bfloat16 / float16). Runs in Rust (forebay._forebay.AugmentExec:
-    draws, one upload and the Triton kernels on the current stream, one call); _fused_py is the
-    reference (the same kernels launched from Python)."""
+def fused(x, ops, seed: int, positions, frames: int = 1, dtype=None, column: int = 0, occlude: bool = True):
+    """The augmented batch (x uint8 [N, 3, H, W], N = len(positions) x frames, or clips [B, T, 3,
+    H, W]; any DLPack array);
+    float32, or `dtype` (bfloat16 / float16). On CUDA it runs in Rust (forebay._forebay.AugmentExec:
+    draws, one upload and the Triton kernels, one call); elsewhere `reference` (torchvision op by
+    op, the oracle) computes it."""
     from forebay.arrays import cuda_device, wrap_like
 
     dev = cuda_device(x)
     ex = _exec(ops, seed, dtype, dev) if dev is not None else None
-    if ex is None or pr is not None:
-        return _fused_py(x, ops, seed, positions, frames, dtype, pr, column, occlude, geo)
+    if ex is None:
+        if x.ndim == 5:  # clips: one draw per clip
+            B, T = x.shape[:2]
+            y = reference(x.reshape(B * T, *x.shape[2:]), ops, seed, positions, T, column, occlude)
+            out = y.reshape(B, T, *y.shape[1:])
+        else:
+            out = reference(x, ops, seed, positions, frames, column, occlude)
+        return out if dtype is None else out.to(dtype)
     pos = np.asarray(positions, np.int64).reshape(-1)
     return wrap_like(ex.run(x, int(frames), pos.tolist(), int(column), bool(occlude)), x)
-
-
-def _fused_py(x, ops, seed: int, positions, frames: int = 1, dtype=None, pr: dict | None = None, column: int = 0,
-              occlude: bool = True, geo: dict | None = None):
-    """fused's reference: the same Triton kernels launched from Python."""
-    import torch
-    import triton
-
-    k = _kernels()
-    N, C, H, W = x.shape
-    if C != 3 or x.dtype != torch.uint8:
-        raise ValueError(f"augment: uint8 [N, 3, H, W] images, got {x.dtype} {tuple(x.shape)}")
-    x = x.contiguous()
-    ra = _one(ops, RandAugment)
-    if ra is not None:
-        from forebay.randaugment import apply_fused as ra_fused
-
-        x = ra_fused(x, ra, seed, positions, frames)
-    pr = pr or params(ops, seed, positions, H, W, column, geo=geo)
-    dev = x.device
-    ch, cw = pr["ch"], pr["cw"]
-    n = len(positions)
-    g = pr["geometric"]
-    if g is not None:
-        geo = np.concatenate([g["inv"][:, :2].reshape(n, 6), g["affine_inv"][:, :2].reshape(n, 6),
-                              np.tile(np.asarray(g["fill"]) / 255, (n, 1))], 1)
-    else:
-        geo = np.zeros((n, 15))
-    nm, er, bl = _one(ops, Normalize), _one(ops, RandomErasing), _one(ops, GaussianBlur)
-    from forebay.geometric import to_device_many
-
-    # One pinned upload for every per-sample parameter (they were 9 separate uploads per call).
-    geo, fac, order, gray, gam, box, ev, key, norm, on, sig = to_device_many([
-        (geo, torch.float32), (pr["cj_factors"], torch.float32), (pr["cj_order"], torch.int32),
-        (pr["gray"], torch.int32), (pr["gamma"], torch.float32), (pr["erase"], torch.int32),
-        (pr["erase_value"], torch.float32), (pr["erase_key"], torch.int64),
-        (list(nm.mean if nm else (0, 0, 0)) + list(nm.std if nm else (1, 1, 1))
-         + (_value3(er) if er else [0.0] * 3), torch.float32),
-        (pr["blur_on"], torch.int32), (pr["sigma"], torch.float32)], dev)
-    nb = triton.cdiv(ch * cw, BLOCK)
-    epix = er is not None and er.mode == "pixel"
-    from forebay._forebay import AugFlag as Flag
-
-    flags = 0
-    if g is not None:
-        flags |= int(Flag.Geom) | (int(Flag.Affine) if g["affine"] else 0)
-    if _one(ops, ColorJitter) is not None:
-        flags |= int(Flag.Cj)
-    if pr["gray"].any():
-        flags |= int(Flag.Gray)
-    if (pr["gamma"] != 1.0).any():
-        flags |= int(Flag.Gamma)
-    blur = bl is not None and bool(pr["blur_on"].any())
-    mean = torch.zeros(N, device=dev, dtype=torch.float32)
-    if flags & int(Flag.Cj) and (pr["cj_order"] == _C).any():
-        part = torch.zeros((N, nb), device=dev, dtype=torch.float32)
-        k["main"][(N, nb)](x, x, part, mean, geo, fac, order, gray, gam, box, norm, ev, key, H, W, ch, cw, frames, nb,
-                           flags, MODE=0, BLOCK=BLOCK)
-        from forebay.kernels.augment import augment_mean
-
-        augment_mean[(N,)](part, mean, nb, 1.0 / (ch * cw), num_warps=1)  # (fixed order, shared with Rust)
-    final = dtype or torch.float32
-    out = torch.empty((N, 3, ch, cw), device=dev, dtype=torch.float32 if blur else final)
-    f1 = flags
-    if nm is not None and not blur:
-        f1 |= int(Flag.Norm)
-    if er is not None and not blur:
-        f1 |= int(Flag.Erase)
-    if epix:
-        f1 |= int(Flag.Epix)
-    k["main"][(N, nb)](x, out, mean, mean, geo, fac, order, gray, gam, box, norm, ev, key, H, W, ch, cw, frames, nb,
-                       f1, MODE=1, BLOCK=BLOCK)
-    if not blur:
-        return _occlude(out, pr["occlude"], frames) if occlude else out
-    tmp = torch.empty_like(out)
-    grid = (N * 3, nb)
-    k["blur"][grid](out, tmp, on, sig, ch, cw, frames, 0, bl.kernel_size, BLOCK=BLOCK)
-    k["blur"][grid](tmp, out, on, sig, ch, cw, frames, 1, bl.kernel_size, BLOCK=BLOCK)
-    res = torch.empty((N, 3, ch, cw), device=dev, dtype=final)
-    pf = ((int(Flag.Norm) if nm is not None else 0) | (int(Flag.Erase) if er is not None else 0)
-          | (int(Flag.Epix) if epix else 0))
-    k["post"][(N, nb)](out, res, box, norm, ev, key, ch, cw, frames, pf, BLOCK=BLOCK)
-    return _occlude(res, pr["occlude"], frames) if occlude else res
 
 
 class Augment:
@@ -603,27 +491,10 @@ class Augment:
         if not cols:
             raise ValueError(f"augment: none of {self.columns} in the batch ({sorted(batch)})")
         oc = _one(self.ops, Occlude)
-        # The geometric draws are the same for every column and target of the batch: made once
-        # (they were redrawn per column and again for the targets: a third of the stage's host time).
-        geo = {}
-
-        def geo_for(H, W):
-            if not self._geo:
-                return None
-            if (H, W) not in geo:
-                geo[(H, W)] = geometric_params(list(self._geo), self.seed, pos, H, W)
-            return geo[(H, W)]
         for k, c in enumerate(cols):
-            x = batch[c]
-            occ = oc is not None and (oc.columns is None or c in oc.columns)
-            if x.ndim == 5:  # video [B, T, 3, H, W]: one draw per clip
-                B, T = x.shape[:2]
-                y = fused(x.reshape(B * T, *x.shape[2:]), self.ops, self.seed, pos, T, self.dtype, column=k,
-                          occlude=occ, geo=geo_for(*x.shape[-2:]))
-                out[c] = y.reshape(B, T, *y.shape[1:])
-            else:
-                out[c] = fused(x, self.ops, self.seed, pos, 1, self.dtype, column=k, occlude=occ,
-                               geo=geo_for(*x.shape[-2:]))
+            # (clips [B, T, 3, H, W]: one draw per clip)
+            out[c] = fused(batch[c], self.ops, self.seed, pos, 1, self.dtype, column=k,
+                           occlude=oc is not None and (oc.columns is None or c in oc.columns))
         others = self._others(batch) if self._geo else {}
         if others:
             from forebay.geometric import apply

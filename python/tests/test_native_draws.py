@@ -1,5 +1,5 @@
 """The augment stages' draws in Rust (forebay_plan::augment) equal the Python reference
-(_params_py): integers / booleans exactly, floats to ~1e-12 relative (transcendental functions
+(params_reference): integers / booleans exactly, floats to ~1e-12 relative (transcendental functions
 can differ from numpy's by an ulp)."""
 import numpy as np
 import pytest
@@ -52,7 +52,7 @@ def test_native_equals_python(case):
     if not ops:
         return
     for column in (0, 1):
-        want = A._params_py(ops, seed, pos, H, W, column)
+        want = A.params_reference(ops, seed, pos, H, W, column)
         got = A.params(ops, seed, pos, H, W, column)
         assert want.keys() == got.keys()
         for k in want:

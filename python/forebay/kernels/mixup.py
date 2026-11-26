@@ -1,4 +1,4 @@
-"""Mixup / CutMix (forebay.mixup on CUDA)."""
+"""Mixup / CutMix (launched from Rust by forebay_engine::mixup_exec)."""
 import triton
 import triton.language as tl
 from triton.language.extra import libdevice

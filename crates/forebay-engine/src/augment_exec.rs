@@ -16,7 +16,7 @@ use forebay_plan::augment::{
     randaugment_draws,
 };
 
-use crate::device::{DType, DeviceTensor, Imported, Memory};
+use crate::device::{DType, DeviceTensor, Imported, Memory, View};
 use crate::exec_buf::{DevBuf, ExecStream, Pack, Uploader, ck};
 use crate::{Error, Result};
 
@@ -133,7 +133,8 @@ impl AugmentExec {
             .unwrap_or((h, w))
     }
 
-    /// Augment `x` (uint8 [positions x `frames`, 3, h, w], any strides, on this executor's GPU),
+    /// Augment `x` (uint8 [positions x `frames`, 3, h, w] or clips [positions, T, 3, h, w], any
+    /// strides, on this executor's GPU),
     /// column `column`; with `occlude`, Occlude's boxes are filled last (a clip's frames share its
     /// boxes). Returns the output [images, 3, ch, cw] of the stage's dtype, ready on this
     /// executor's stream (consumers wait at export); `x` is released once the work read it.
@@ -146,8 +147,29 @@ impl AugmentExec {
         occlude: bool,
     ) -> Result<DeviceTensor> {
         self.ctx.bind_to_thread()?;
-        let n_img = positions.len() as i64 * frames.max(1) as i64;
-        let v = &x.view;
+        let xv = &x.view;
+        // Clips [B, T, 3, H, W]: one draw per clip, the images read as [B x T, 3, H, W].
+        let video = xv.shape.len() == 5;
+        let frames = if video {
+            xv.shape[1] as u32
+        } else {
+            frames.max(1)
+        };
+        let n_img = positions.len() as i64 * frames as i64;
+        let v = if video {
+            View {
+                shape: [vec![xv.shape[0] * xv.shape[1]], xv.shape[2..].to_vec()].concat(),
+                strides: if xv.strides[0] == xv.shape[1] * xv.strides[1] {
+                    xv.strides[1..].to_vec()
+                } else {
+                    // (B, T not mergeable: contiguous() below copies)
+                    vec![0; 4]
+                },
+                ..xv.clone()
+            }
+        } else {
+            xv.clone()
+        };
         if v.memory != Memory::Cuda(self.ctx.ordinal() as i32)
             || v.dtype != DType::U8
             || v.shape.len() != 4
@@ -155,18 +177,26 @@ impl AugmentExec {
             || v.shape[1] != 3
         {
             return Err(Error::Other(format!(
-                "augment: uint8 [{n_img}, 3, H, W] on GPU {} expected, got {} {:?} on {:?}",
+                "augment: uint8 [{n_img}, 3, H, W] (or clips [B, T, 3, H, W]) on GPU {} expected, got {} {:?} on {:?}",
                 self.ctx.ordinal(),
-                v.dtype.name(),
-                v.shape,
-                v.memory
+                xv.dtype.name(),
+                xv.shape,
+                xv.memory
             )));
         }
-        let copy = self.es.contiguous(v)?;
+        let copy = if video && v.strides == [0; 4] {
+            self.es.contiguous(xv)?
+        } else {
+            self.es.contiguous(&v)?
+        };
         let src = copy.as_ref().map_or(v.ptr, |(_, cv)| cv.ptr);
         let (h, w) = (v.shape[2] as u32, v.shape[3] as u32);
         let (ch, cw) = self.out_size(h, w);
-        let shape = vec![n_img, 3, ch as i64, cw as i64];
+        let shape = if video {
+            vec![xv.shape[0], xv.shape[1], 3, ch as i64, cw as i64]
+        } else {
+            vec![n_img, 3, ch as i64, cw as i64]
+        };
         let out = self
             .es
             .alloc(shape.iter().product::<i64>() as usize * self.spec.out.size())?;

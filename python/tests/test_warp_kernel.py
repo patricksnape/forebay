@@ -53,19 +53,6 @@ def test_geometric_exec_equals_reference(ops, layout):
             assert d.max() < 2e-3 * max(1.0, a.float().abs().max().item()), (c, d.max().item())
 
 
-def test_fill_boxes_equals_slices():
-    g = torch.Generator(device="cuda").manual_seed(1)
-    y = torch.rand((4, 3, 100, 120), device="cuda", generator=g)
-    boxes = np.array([[[10, 20, 30, 40], [0, 0, 0, 0]], [[50, 90, 70, 60], [5, 5, 10, 10]],
-                      [[0, 0, 0, 0], [0, 0, 0, 0]], [[95, 115, 20, 20], [0, 0, 0, 0]]], np.int64)
-    a = A._occlude_py(y.clone(), boxes)
-    b = A._occlude(y.clone(), boxes)
-    assert torch.equal(a, b)
-    # Clips: frames share their clip's boxes.
-    y2 = torch.rand((8, 3, 100, 120), device="cuda", generator=g)
-    assert torch.equal(A._occlude_py(y2.clone(), boxes, 2), A._occlude(y2.clone(), boxes, 2))
-
-
 @pytest.mark.parametrize("mode", ["batch", "pair", "elem"])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("clip", [False, True])
@@ -87,32 +74,26 @@ def test_rust_mixup_equals_reference(mode, dtype, clip):
         assert torch.allclose(ta, tb)
 
 
-def test_randaugment_lut_kernel_equals_torch():
-    from forebay.randaugment import _LUT_OPS, _luts, _luts_fused
+_LUT_OPS = ("AutoContrast", "Equalize", "Invert", "PosterizeIncreasing", "SolarizeIncreasing", "SolarizeAdd")
 
-    rng = np.random.default_rng(3)
-    names, args, hists = [], [], []
-    for nm in list(_LUT_OPS) + ["", "BrightnessIncreasing"]:
-        for _ in range(12):
-            names.append(nm)
-            args.append(float(rng.integers(0, 256)) if nm != "PosterizeIncreasing" else float(rng.integers(0, 9)))
-            kind = rng.integers(0, 4)
-            h = np.zeros((4, 256), np.int32)
-            if kind == 0:
-                h[:] = rng.integers(0, 50, (4, 256))
-            elif kind == 1:  # one bin per channel (AutoContrast / Equalize: identity)
-                h[np.arange(4), rng.integers(0, 256, 4)] = 1000
-            elif kind == 2:  # sparse
-                idx = rng.integers(0, 256, (4, 5))
-                for c in range(4):
-                    h[c, idx[c]] = rng.integers(1, 9000, 5)
-            hists.append(h)
-    h = torch.as_tensor(np.stack(hists), device="cuda")
-    a = torch.as_tensor(np.asarray(args, np.float64), device="cuda")
-    want = _luts(h, names, a).to(torch.uint8)
-    got = _luts_fused(h, names, a)
-    bad = (want != got).any(-1).any(-1).nonzero().flatten().tolist()
-    assert not bad, [(names[i], args[i]) for i in bad[:5]]
+
+@pytest.mark.parametrize("name", _LUT_OPS + ("BrightnessIncreasing",))
+def test_rust_randaugment_lut_ops_equal_reference(name):
+    """Each RandAugment LUT op from the executor == PIL's arithmetic in torch (apply_reference), on
+    random, flat (one histogram bin) and few-valued (sparse histogram) images, magnitudes 0 .. 10."""
+    from forebay.randaugment import RandAugment, apply_reference
+
+    g = torch.Generator(device="cuda").manual_seed(3)
+    n = 24
+    x = torch.randint(0, 256, (n, 3, 40, 52), device="cuda", dtype=torch.uint8, generator=g)
+    x[8:12] = x[8:12, :, :1, :1]  # flat
+    x[12:16] = x[12:16] // 64 * 64  # four values per channel
+    ra = RandAugment(ops=(name,), n=1, m=10.0, mstd=float("inf"), p=1.0)
+    pos = np.arange(n) * 11 + 7
+    want = apply_reference(x, ra, 4, pos).int()
+    got = (A.fused(x, (ra,), 4, pos) * 255).round().int()
+    d = (want - got).abs()
+    assert d.max().item() <= (0 if name in _LUT_OPS else 1), (name, d.max().item())
 
 
 _EXEC_OPS = [
@@ -129,39 +110,55 @@ _EXEC_OPS = [
 @pytest.mark.parametrize("ops", _EXEC_OPS)
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("frames", [1, 2])
-def test_rust_executor_equals_python_launch(ops, dtype, frames):
-    """forebay._forebay.AugmentExec (draws + kernels launched from Rust) == the same Triton kernels
-    launched from Python, to float rounding: the JIT build specialises on argument values (sizes
-    divisible by 16) and the prebuilt one is generic, so contractions can differ (measured: <= 4e-5
-    on float32 values in [0, 1]; one bf16 step)."""
+def test_rust_executor_equals_reference(ops, dtype, frames):
+    """forebay._forebay.AugmentExec == torchvision op by op (augment.reference), per column, for
+    clips and bfloat16 outputs: float rounding, plus a resampled uint8 level where an FMA tips its
+    rounding (affine)."""
     g = torch.Generator(device="cuda").manual_seed(4)
     n = 6
     x = torch.randint(0, 256, (n * frames, 3, 240, 320), device="cuda", dtype=torch.uint8, generator=g)
     pos = np.arange(n) * 3 + 11
     for column in (0, 1):
-        a = A._fused_py(x, ops, 9, pos, frames, dtype, column=column)
+        a = A.reference(x, ops, 9, pos, frames, column=column)
         b = A.fused(x, ops, 9, pos, frames, dtype, column=column)
-        assert a.shape == b.shape and a.dtype == b.dtype
-        d = (a.float() - b.float()).abs().max().item()
-        assert d <= (1e-4 if dtype == torch.float32 else 2 ** -5), (column, d)
+        assert a.shape == b.shape and b.dtype == dtype
+        d = (a - b.float()).abs()
+        tol = 2e-4 if dtype == torch.float32 else 2 ** -7 * max(1.0, a.abs().max().item())
+        assert (d > tol).float().mean().item() < 2e-4, (column, d.max().item())
+
+
+def test_rust_executor_strided_and_clip_inputs():
+    """Strided images (made contiguous on the executor's stream) and clips [B, T, 3, H, W] (one draw
+    per clip) give what their contiguous [B x T, 3, H, W] form does."""
+    ops = _EXEC_OPS[0]
+    g = torch.Generator(device="cuda").manual_seed(5)
+    x = torch.randint(0, 256, (4, 2, 240, 320, 3), device="cuda", dtype=torch.uint8, generator=g)
+    clip = x.permute(0, 1, 4, 2, 3)  # [B, T, 3, H, W], strided
+    flat = clip.reshape(8, 3, 240, 320).contiguous()
+    pos = np.arange(4) * 5
+    want = A.fused(flat, ops, 2, pos, 2)
+    got = A.fused(clip, ops, 2, pos)
+    assert got.shape == (4, 2, *want.shape[1:])
+    assert torch.equal(got.reshape(want.shape), want)
+    assert torch.equal(A.fused(flat.permute(0, 2, 3, 1).contiguous().permute(0, 3, 1, 2), ops, 2, pos, 2), want)
 
 
 def test_rust_randaugment_draws_equal_python():
     from forebay import _forebay
-    from forebay.randaugment import NAMES, RandAugment, _native_ra, draws
+    from forebay.randaugment import NAMES, RandAugment, draws, draws_reference
 
     for ra in (RandAugment(), RandAugment(m=7, n=3, mstd=float("inf"), p=0.8), RandAugment(m=10, mstd=0.0, p=1.0)):
         pos = np.arange(500) * 7 + 3
-        oi, a = draws(ra, 21, pos)
-        bi, ba = _forebay.randaugment_draws(_native_ra(ra), 21, pos.tolist())
-        assert np.array_equal(oi, np.frombuffer(bi[0], bi[1]).reshape(bi[2]))
-        assert np.array_equal(a, np.frombuffer(ba[0], ba[1]).reshape(ba[2]))
+        oi, a = draws_reference(ra, 21, pos)
+        bi, ba = draws(ra, 21, pos)
+        assert np.array_equal(oi, bi) and np.array_equal(a, ba)
     assert len(NAMES) == 15
 
 
 @pytest.mark.parametrize("frames", [1, 2])
-def test_rust_randaugment_equals_python_launch(frames):
-    """RandAugment (+ the fused ops after it) in the Rust executor == the Python launch."""
+def test_rust_randaugment_equals_reference(frames):
+    """RandAugment (+ the fused ops after it) in the Rust executor == PIL's arithmetic in torch and
+    torchvision after it (augment.reference): at most one uint8 level, rarely."""
     from forebay.randaugment import RandAugment
 
     g = torch.Generator(device="cuda").manual_seed(6)
@@ -170,6 +167,7 @@ def test_rust_randaugment_equals_python_launch(frames):
     ops = (RandAugment(m=9, n=2, mstd=0.5, p=0.9), A.Normalize())
     for seed in range(4):
         pos = np.arange(n) * 5 + 100 * seed
-        a = A._fused_py(x, ops, seed, pos, frames)
+        a = A.reference(x, ops, seed, pos, frames)
         b = A.fused(x, ops, seed, pos, frames)
-        assert (a - b).abs().max().item() <= 1e-4, seed
+        d = (a - b).abs()
+        assert (d > 1 / 255 / 0.224 + 1e-4).float().mean().item() < 1e-4, seed  # (one level, Normalize's std)
