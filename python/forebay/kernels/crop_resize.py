@@ -1,0 +1,76 @@
+"""Batched crop + resize (the Triton port of forebay-cuda's crop_resize.cu): packed RGB images of
+different sizes in one staging buffer -> planar uint8 [B, 3, dh, dw]. Downscaling averages n x n
+bilinear samples over the output pixel's footprint (n = ceil(scale), capped at 4).
+
+descs: the CropDesc array (40 bytes each: u64 offset; i32 width, height; f32 x, y, w, h; i32 flip),
+passed three times as int64 / int32 / float32 views."""
+import triton
+import triton.language as tl
+from triton.language.extra import libdevice
+
+
+@triton.jit
+def crop_resize(staging, d64, d32, df, out, dw, dh, BLOCK: tl.constexpr):
+    b = tl.program_id(0)
+    offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+    live = offs < dw * dh
+    dy = offs // dw
+    dx = offs % dw
+    base = tl.load(d64 + b * 5)
+    w = tl.load(d32 + b * 10 + 2)
+    h = tl.load(d32 + b * 10 + 3)
+    cx = tl.load(df + b * 10 + 4)
+    cy = tl.load(df + b * 10 + 5)
+    cw = tl.load(df + b * 10 + 6)
+    chh = tl.load(df + b * 10 + 7)
+    flip = tl.load(d32 + b * 10 + 8)
+    sx = cw / dw.to(tl.float32)
+    sy = chh / dh.to(tl.float32)
+    nx = tl.minimum(4, tl.maximum(1, tl.ceil(sx).to(tl.int32)))
+    ny = tl.minimum(4, tl.maximum(1, tl.ceil(sy).to(tl.int32)))
+    ox = tl.where((flip & 1) != 0, dw - 1 - dx, dx)
+    pad = (flip & 2) != 0
+    img = staging + base
+    r = tl.zeros([BLOCK], tl.float32)
+    g = tl.zeros([BLOCK], tl.float32)
+    bl = tl.zeros([BLOCK], tl.float32)
+    wf = w.to(tl.float32)
+    hf = h.to(tl.float32)
+    for j in range(0, ny):
+        for i in range(0, nx):
+            x = cx + (ox.to(tl.float32) + (i + 0.5) / nx) * sx - 0.5
+            y = cy + (dy.to(tl.float32) + (j + 0.5) / ny) * sy - 0.5
+            take = live
+            if pad:
+                take = live & ~((x < -0.5) | (y < -0.5) | (x > wf - 0.5) | (y > hf - 0.5))
+            xc = tl.minimum(tl.maximum(x, 0.0), wf - 1)
+            yc = tl.minimum(tl.maximum(y, 0.0), hf - 1)
+            x0 = xc.to(tl.int32)
+            y0 = yc.to(tl.int32)
+            x1 = tl.minimum(x0 + 1, w - 1)
+            y1 = tl.minimum(y0 + 1, h - 1)
+            fx = xc - x0.to(tl.float32)
+            fy = yc - y0.to(tl.float32)
+            pa = img + (y0 * w + x0).to(tl.int64) * 3
+            pb = img + (y0 * w + x1).to(tl.int64) * 3
+            pc = img + (y1 * w + x0).to(tl.int64) * 3
+            pd = img + (y1 * w + x1).to(tl.int64) * 3
+            for k in tl.static_range(3):
+                a = tl.load(pa + k, mask=take, other=0).to(tl.float32)
+                bb = tl.load(pb + k, mask=take, other=0).to(tl.float32)
+                c = tl.load(pc + k, mask=take, other=0).to(tl.float32)
+                d = tl.load(pd + k, mask=take, other=0).to(tl.float32)
+                v = (a * (1.0 - fx) + bb * fx) * (1.0 - fy) + (c * (1.0 - fx) + d * fx) * fy
+                v = tl.where(take, v, 0.0)
+                if k == 0:
+                    r += v
+                elif k == 1:
+                    g += v
+                else:
+                    bl += v
+    inv = 1.0 / (nx * ny).to(tl.float32)
+    plane = (dw * dh).to(tl.int64)
+    o = out + b.to(tl.int64) * 3 * plane + offs
+    tl.store(o, tl.minimum(tl.maximum(libdevice.rint(r * inv), 0.0), 255.0).to(tl.uint8), mask=live)
+    tl.store(o + plane, tl.minimum(tl.maximum(libdevice.rint(g * inv), 0.0), 255.0).to(tl.uint8), mask=live)
+    tl.store(o + 2 * plane, tl.minimum(tl.maximum(libdevice.rint(bl * inv), 0.0), 255.0).to(tl.uint8), mask=live)
