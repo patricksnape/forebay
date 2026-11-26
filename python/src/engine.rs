@@ -2927,6 +2927,7 @@ impl GeometricExec {
 #[pyclass(module = "forebay._forebay")]
 pub struct KernelExec {
     inner: Mutex<forebay_engine::kernel_exec::KernelExec>,
+    spec: forebay_plan::kernel::KernelSpec,
 }
 
 #[pymethods]
@@ -2943,11 +2944,12 @@ impl KernelExec {
             .detach(|| {
                 let ctx = cudarc::driver::CudaContext::new(device)
                     .map_err(forebay_engine::Error::from)?;
-                forebay_engine::kernel_exec::KernelExec::new(ctx, spec, seed)
+                forebay_engine::kernel_exec::KernelExec::new(ctx, seed)
             })
             .map_err(err)?;
         Ok(KernelExec {
             inner: Mutex::new(ex),
+            spec,
         })
     }
 
@@ -2971,7 +2973,12 @@ impl KernelExec {
             .collect::<PyResult<Vec<_>>>()?;
         let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
         let out = py
-            .detach(|| self.inner.lock().unwrap().run(imports, &[], &pos))
+            .detach(|| {
+                self.inner
+                    .lock()
+                    .unwrap()
+                    .run(&self.spec, imports, &[], &pos)
+            })
             .map_err(err)?;
         Ok(out.into_iter().map(GpuTensor::from).collect())
     }

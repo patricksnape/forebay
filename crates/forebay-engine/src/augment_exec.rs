@@ -9,16 +9,25 @@
 //! float32 buffer when blurring, then two blur passes and augment_post).
 use std::sync::Arc;
 
-use cudarc::driver::{CudaContext, DevicePtr, sys};
-use forebay_cuda::triton::{self, Arg, Kernel};
+use cudarc::driver::CudaContext;
+use forebay_cuda::triton;
 use forebay_plan::augment::{
     AugFlag, AugSpec, GeoOp, RaKind, RaSpec, augment_params, geometric_params, ra_geo_matrix,
     randaugment_draws,
 };
+use forebay_plan::kernel::{Binding, KernelSpec, Launch, OutputSpec, Tables};
 
-use crate::device::{DType, DeviceTensor, Imported, Memory, View};
-use crate::exec_buf::{DevBuf, ExecStream, Pack, Uploader, ck};
+use crate::device::{DType, DeviceTensor, Imported, Memory};
+use crate::kernel_exec::KernelExec;
 use crate::{Error, Result};
+
+/// RandAugment's kernels (forebay.kernels.randaugment): histograms, LUTs, means, apply.
+const RA: [&str; 4] = [
+    "randaugment_hist",
+    "randaugment_lut",
+    "randaugment_mean",
+    "randaugment_apply",
+];
 
 const BLOCK: u32 = 1024;
 
@@ -49,74 +58,51 @@ pub struct AugmentSpec {
 }
 
 pub struct AugmentExec {
-    /// (First: dropped first, draining the stream before the buffers go.)
-    es: ExecStream,
+    /// The shared executor: each batch's launches are a KernelSpec built from its draws.
+    kx: KernelExec,
     ctx: Arc<CudaContext>,
     spec: AugmentSpec,
-    main_part: Kernel,
-    main_out: Kernel,
-    main_f32: Kernel,
-    mean: Kernel,
-    blur: Kernel,
-    post: Kernel,
-    channel_mean: Kernel,
-    occlude: Kernel,
-    ra: Option<[Kernel; 4]>,
-    upload: Uploader,
-    part: DevBuf,
-    means: DevBuf,
-    channel_means: DevBuf,
-    tmp_a: DevBuf,
-    tmp_b: DevBuf,
-    ra_bufs: [DevBuf; 2],
-    ra_hist: DevBuf,
-    ra_lut: DevBuf,
-    ra_mean: DevBuf,
+    /// The output dtype's kernel variant suffix.
+    out: &'static str,
 }
 
-/// Packs host arrays at 8-byte aligned offsets (the layout forebay.geometric.to_device_many uses).
 impl AugmentExec {
     /// The executor's CUDA stream (imports are ordered before it: DLPack's stream argument).
     pub fn stream(&self) -> u64 {
-        self.es.raw() as u64
+        self.kx.stream()
     }
 
     pub fn new(ctx: Arc<CudaContext>, spec: AugmentSpec) -> Result<Self> {
         ctx.bind_to_thread()?;
         let out = dtype_suffix(spec.out)?;
-        let load = |n: &str| triton::load(&ctx, n);
-        let upload = Uploader::new(&ctx)?;
+        // (load every kernel the stage may launch now: a missing one fails here, not mid-epoch)
+        let mut names: Vec<String> = [
+            "augment_main_part",
+            "augment_main_f32",
+            "augment_mean",
+            "augment_blur",
+        ]
+        .map(String::from)
+        .into();
+        for k in [
+            "augment_main",
+            "augment_post",
+            "augment_channel_mean",
+            "augment_occlude",
+        ] {
+            names.push(format!("{k}_{out}"));
+        }
+        if spec.ra.is_some() {
+            names.extend(RA.map(String::from));
+        }
+        for n in &names {
+            triton::load(&ctx, n)?;
+        }
         Ok(AugmentExec {
-            es: ExecStream::new(&ctx)?,
-            main_part: load("augment_main_part")?,
-            main_out: load(&format!("augment_main_{out}"))?,
-            main_f32: load("augment_main_f32")?,
-            mean: load("augment_mean")?,
-            blur: load("augment_blur")?,
-            post: load(&format!("augment_post_{out}"))?,
-            channel_mean: load(&format!("augment_channel_mean_{out}"))?,
-            occlude: load(&format!("augment_occlude_{out}"))?,
-            ra: match spec.ra {
-                Some(_) => Some([
-                    load("randaugment_hist")?,
-                    load("randaugment_lut")?,
-                    load("randaugment_mean")?,
-                    load("randaugment_apply")?,
-                ]),
-                None => None,
-            },
+            kx: KernelExec::new(ctx.clone(), spec.seed)?,
             ctx,
             spec,
-            upload,
-            part: DevBuf::default(),
-            means: DevBuf::default(),
-            channel_means: DevBuf::default(),
-            tmp_a: DevBuf::default(),
-            tmp_b: DevBuf::default(),
-            ra_bufs: [DevBuf::default(), DevBuf::default()],
-            ra_hist: DevBuf::default(),
-            ra_lut: DevBuf::default(),
-            ra_mean: DevBuf::default(),
+            out,
         })
     }
 
@@ -134,10 +120,10 @@ impl AugmentExec {
     }
 
     /// Augment `x` (uint8 [positions x `frames`, 3, h, w] or clips [positions, T, 3, h, w], any
-    /// strides, on this executor's GPU),
-    /// column `column`; with `occlude`, Occlude's boxes are filled last (a clip's frames share its
-    /// boxes). Returns the output [images, 3, ch, cw] of the stage's dtype, ready on this
-    /// executor's stream (consumers wait at export); `x` is released once the work read it.
+    /// strides, on this executor's GPU), column `column`; with `occlude`, Occlude's boxes are filled
+    /// last (a clip's frames share its boxes). Returns the output [images, 3, ch, cw] (clips: [B, T,
+    /// 3, ch, cw]) of the stage's dtype, ready on this executor's stream (consumers wait at export);
+    /// `x` is released once the work read it.
     pub fn run(
         &mut self,
         x: Imported,
@@ -157,26 +143,14 @@ impl AugmentExec {
             frames.max(1)
         };
         let n_img = positions.len() as i64 * frames as i64;
-        let v = if video {
-            View {
-                shape: [vec![xv.shape[0] * xv.shape[1]], xv.shape[2..].to_vec()].concat(),
-                strides: if xv.strides[0] == xv.shape[1] * xv.strides[1] {
-                    xv.strides[1..].to_vec()
-                } else {
-                    // (B, T not mergeable: contiguous() below copies)
-                    vec![0; 4]
-                },
-                ..xv.clone()
-            }
-        } else {
-            xv.clone()
-        };
-        if v.memory != Memory::Cuda(self.ctx.ordinal() as i32)
-            || v.dtype != DType::U8
-            || v.shape.len() != 4
-            || v.shape[0] != n_img
-            || v.shape[1] != 3
-        {
+        let ok = xv.memory == Memory::Cuda(self.ctx.ordinal() as i32)
+            && xv.dtype == DType::U8
+            && if video {
+                xv.shape[0] * xv.shape[1] == n_img && xv.shape[2] == 3
+            } else {
+                xv.shape.len() == 4 && xv.shape[0] == n_img && xv.shape[1] == 3
+            };
+        if !ok {
             return Err(Error::Other(format!(
                 "augment: uint8 [{n_img}, 3, H, W] (or clips [B, T, 3, H, W]) on GPU {} expected, got {} {:?} on {:?}",
                 self.ctx.ordinal(),
@@ -185,50 +159,32 @@ impl AugmentExec {
                 xv.memory
             )));
         }
-        let copy = if video && v.strides == [0; 4] {
-            self.es.contiguous(xv)?
-        } else {
-            self.es.contiguous(&v)?
-        };
-        let src = copy.as_ref().map_or(v.ptr, |(_, cv)| cv.ptr);
-        let (h, w) = (v.shape[2] as u32, v.shape[3] as u32);
+        let nd = xv.shape.len();
+        let (h, w) = (xv.shape[nd - 2] as u32, xv.shape[nd - 1] as u32);
         let (ch, cw) = self.out_size(h, w);
         let shape = if video {
             vec![xv.shape[0], xv.shape[1], 3, ch as i64, cw as i64]
         } else {
             vec![n_img, 3, ch as i64, cw as i64]
         };
-        let out = self
-            .es
-            .alloc(shape.iter().product::<i64>() as usize * self.spec.out.size())?;
-        let st = self.es.stream.clone();
-        let op = out.device_ptr(&st).0;
-        let stream = self.es.raw();
-        // SAFETY: `x` was checked to hold the stated contiguous images on this GPU and stays alive
-        // (retired) until the stream ran the work; `out` is allocated above for the output shape.
-        let r =
-            unsafe { self.run_batch(src, frames, h, w, positions, column, op, occlude, stream) };
-        drop(copy); // (freed in stream order, after the kernels)
-        let ready = self.es.finish(vec![x])?;
-        r?;
-        Ok(self.es.tensor(out, shape, self.spec.out, ready))
+        let (spec, tables) = self.batch_spec(frames, h, w, positions, column, occlude, &shape)?;
+        let mut out = self.kx.run(&spec, vec![x], &tables.slices(), positions)?;
+        Ok(out.remove(0))
     }
 
-    /// [`Self::run`]'s kernels for raw device pointers.
+    /// One batch's launches (forebay.augment.fused's sequence): its draws as tables, the output
+    /// (index 0) and the scratch buffers as outputs, the kernels in order.
     #[allow(clippy::too_many_arguments)]
-    unsafe fn run_batch(
-        &mut self,
-        x: u64,
+    fn batch_spec(
+        &self,
         frames: u32,
         h: u32,
         w: u32,
         positions: &[u64],
         column: u32,
-        out: u64,
         occlude: bool,
-        stream: sys::CUstream,
-    ) -> Result<()> {
-        self.ctx.bind_to_thread()?;
+        shape: &[i64],
+    ) -> Result<(KernelSpec, Tables)> {
         let n = positions.len();
         let n_img = (n as u32) * frames.max(1);
         let sp = &self.spec;
@@ -260,7 +216,7 @@ impl AugmentExec {
         let blur = a.blur_on.iter().any(|&v| v);
         let noise = a.noise_alpha.iter().any(|&v| v > 0.0);
         let bgr = sp.aug.normalize.as_ref().is_some_and(|n| n.bgr);
-        let ndist = sp.aug.noise.as_ref().map_or(0, |n| n.dist as i32);
+        let ndist = sp.aug.noise.as_ref().map_or(0, |n| n.dist as i64);
         // The ops after the blur: in the main pass without one, in augment_post with one.
         let mut late = 0i32;
         if noise {
@@ -275,43 +231,33 @@ impl AugmentExec {
         if sp.aug.erase.is_some() {
             late |= bit(AugFlag::Erase);
         }
-        let epix = sp
+        if sp
             .aug
             .erase
             .as_ref()
-            .is_some_and(|e| e.mode == forebay_plan::augment::EraseMode::Pixel);
-        // Parameters, packed as fused() uploads them.
+            .is_some_and(|e| e.mode == forebay_plan::augment::EraseMode::Pixel)
+        {
+            late |= bit(AugFlag::Epix);
+        }
+        // The draws as tables.
         let mut geo = vec![0f32; n * 15];
         if let Some(g) = &g {
             for i in 0..n {
                 let (inv, ai) = (&g.inv[i], &g.affine_inv[i]);
                 let row = &mut geo[i * 15..i * 15 + 15];
-                for (k, v) in [
+                let m = [
                     inv[0][0], inv[0][1], inv[0][2], inv[1][0], inv[1][1], inv[1][2],
-                ]
-                .iter()
-                .enumerate()
-                {
-                    row[k] = *v as f32;
-                }
-                for (k, v) in [ai[0][0], ai[0][1], ai[0][2], ai[1][0], ai[1][1], ai[1][2]]
-                    .iter()
-                    .enumerate()
-                {
-                    row[6 + k] = *v as f32;
+                ];
+                let am = [ai[0][0], ai[0][1], ai[0][2], ai[1][0], ai[1][1], ai[1][2]];
+                for k in 0..6 {
+                    row[k] = m[k] as f32;
+                    row[6 + k] = am[k] as f32;
                 }
                 for c in 0..3 {
                     row[12 + c] = (g.fill[c] / 255.0) as f32;
                 }
             }
         }
-        let fac: Vec<f32> = a.cj_factors.iter().flatten().map(|&v| v as f32).collect();
-        let ord: Vec<i32> = a.cj_order.iter().flatten().copied().collect();
-        let gray: Vec<i32> = a.gray.iter().map(|&v| v as i32).collect();
-        let gam: Vec<f32> = a.gamma.iter().map(|&v| v as f32).collect();
-        let boxv: Vec<i32> = a.erase.iter().flatten().map(|&v| v as i32).collect();
-        let ev: Vec<f32> = a.erase_value.iter().flatten().map(|&v| v as f32).collect();
-        let key: Vec<i64> = a.erase_key.clone();
         let (mean, std) = sp
             .aug
             .normalize
@@ -322,34 +268,71 @@ impl AugmentExec {
             .erase
             .as_ref()
             .map_or([0.0; 3], |e| e.value.map(|v| v as f32));
-        let norm: Vec<f32> = mean
-            .iter()
-            .chain(&std)
-            .chain(&erase_value)
-            .copied()
-            .collect();
-        let on: Vec<i32> = a.blur_on.iter().map(|&v| v as i32).collect();
-        let sig: Vec<f32> = a.sigma.iter().map(|&v| v as f32).collect();
-        let na: Vec<f32> = a.noise_alpha.iter().map(|&v| v as f32).collect();
-        let ks: Vec<i32> = a.ksize.clone();
-        let mut pk = Pack::default();
-        // RandAugment layers (per image: a clip's frames share their sample's draws).
-        struct Layer {
-            need: usize,
-            args: usize,
-            kind: usize,
-            mats: usize,
-            args32: usize,
-            codes: usize,
-            any_need: bool,
-            any_lut: bool,
-        }
-        let mut layers: Vec<Layer> = Vec::new();
-        let mut fill_off = 0;
+        let mut tb = Tables::default();
+        let t_geo = tb.put(&geo);
+        let t_fac = tb.put(
+            &a.cj_factors
+                .iter()
+                .flatten()
+                .map(|&v| v as f32)
+                .collect::<Vec<_>>(),
+        );
+        let t_ord = tb.put(&a.cj_order.iter().flatten().copied().collect::<Vec<i32>>());
+        let t_gray = tb.put(&a.gray.iter().map(|&v| v as i32).collect::<Vec<_>>());
+        let t_gam = tb.put(&a.gamma.iter().map(|&v| v as f32).collect::<Vec<_>>());
+        let t_box = tb.put(
+            &a.erase
+                .iter()
+                .flatten()
+                .map(|&v| v as i32)
+                .collect::<Vec<_>>(),
+        );
+        let t_ev = tb.put(
+            &a.erase_value
+                .iter()
+                .flatten()
+                .map(|&v| v as f32)
+                .collect::<Vec<_>>(),
+        );
+        let t_key = tb.put(&a.erase_key);
+        let t_norm = tb.put(
+            &mean
+                .iter()
+                .chain(&std)
+                .chain(&erase_value)
+                .copied()
+                .collect::<Vec<f32>>(),
+        );
+        let t_on = tb.put(&a.blur_on.iter().map(|&v| v as i32).collect::<Vec<_>>());
+        let t_sig = tb.put(&a.sigma.iter().map(|&v| v as f32).collect::<Vec<_>>());
+        let t_na = tb.put(&a.noise_alpha.iter().map(|&v| v as f32).collect::<Vec<_>>());
+        let t_nk = tb.put(&a.noise_key);
+        let t_ks = tb.put(&a.ksize);
+        let mut ks = KernelSpec::default();
+        let out = ks.output(OutputSpec::new(self.spec.out.name(), shape, false, true));
+        let (t_img, nb_out) = (frames.max(1) as i64, (ch * cw).div_ceil(BLOCK));
+        let (b_in, b_out) = (Binding::input, Binding::output);
+        let (i32c, f32c, tab) = (Binding::int32, Binding::float32, Binding::table);
+        // RandAugment, layer by layer (ping-pong in scratch; the input is never written).
+        let mut src = b_in(0);
         if let Some(ra) = &sp.ra {
             let d = randaugment_draws(ra, sp.seed, positions);
             let t = frames.max(1) as usize;
-            fill_off = pk.put(&ra.fill);
+            let t_fill = tb.put(&ra.fill);
+            let bytes = n_img as i64 * 3 * (h * w) as i64;
+            let bufs = [
+                ks.output(OutputSpec::new("uint8", &[bytes], false, false)),
+                ks.output(OutputSpec::new("uint8", &[bytes], false, false)),
+            ];
+            let lut = ks.output(OutputSpec::new(
+                "uint8",
+                &[n_img as i64 * 3 * 256],
+                false,
+                false,
+            ));
+            let rmean = ks.output(OutputSpec::new("int32", &[n_img as i64], false, false));
+            let nb_in = (h * w).div_ceil(BLOCK);
+            let mut li = 0usize;
             #[allow(clippy::needless_range_loop)] // (layer j of every sample's draws)
             for j in 0..ra.n as usize {
                 let per = |i: usize| d[i / t][j];
@@ -379,288 +362,221 @@ impl AugmentExec {
                     .map(|o| o.map_or(0, |o| o.lut() as i32))
                     .collect();
                 let args32: Vec<f32> = args.iter().map(|&a| a as f32).collect();
-                layers.push(Layer {
-                    any_need: need.iter().any(|&v| v != 0),
-                    any_lut: kind.contains(&(RaKind::Lut as i32)),
-                    need: pk.put(&need),
-                    args: pk.put(&args),
-                    kind: pk.put(&kind),
-                    mats: pk.put(&mats),
-                    args32: pk.put(&args32),
-                    codes: pk.put(&codes),
-                });
+                // (a zeroed histogram per layer)
+                let hist = ks.output(OutputSpec::new(
+                    "int32",
+                    &[n_img as i64 * 4 * 256],
+                    true,
+                    false,
+                ));
+                if need.iter().any(|&v| v != 0) {
+                    ks.launches.push(Launch::new(
+                        RA[0],
+                        vec![
+                            src.clone(),
+                            b_out(hist),
+                            tab(tb.put(&need)),
+                            i32c((h * w) as i64),
+                        ],
+                        [n_img, nb_in, 1],
+                    ));
+                }
+                if kind.contains(&(RaKind::Lut as i32)) {
+                    ks.launches.push(Launch::new(
+                        RA[1],
+                        vec![
+                            b_out(hist),
+                            tab(tb.put(&codes)),
+                            tab(tb.put(&args)),
+                            b_out(lut),
+                        ],
+                        [n_img, 3, 1],
+                    ));
+                }
+                ks.launches.push(Launch::new(
+                    RA[2],
+                    vec![b_out(hist), b_out(rmean), i32c((h * w) as i64)],
+                    [n_img, 1, 1],
+                ));
+                let dst = bufs[li % 2];
+                ks.launches.push(Launch::new(
+                    RA[3],
+                    vec![
+                        src.clone(),
+                        b_out(dst),
+                        tab(tb.put(&kind)),
+                        tab(tb.put(&args32)),
+                        b_out(rmean),
+                        b_out(lut),
+                        tab(tb.put(&mats)),
+                        tab(t_fill),
+                        i32c(h as i64),
+                        i32c(w as i64),
+                    ],
+                    [n_img, nb_in, 1],
+                ));
+                src = b_out(dst);
+                li += 1;
             }
         }
-        let o = [
-            pk.put(&geo),
-            pk.put(&fac),
-            pk.put(&ord),
-            pk.put(&gray),
-            pk.put(&gam),
-            pk.put(&boxv),
-            pk.put(&ev),
-            pk.put(&key),
-            pk.put(&norm),
-            pk.put(&on),
-            pk.put(&sig),
-            pk.put(&na),
-            pk.put(&a.noise_key),
-            pk.put(&ks),
-        ];
-        // Occlude's boxes per image (a clip's frames repeat its sample's boxes).
+        let means = ks.output(OutputSpec::new("float32", &[n_img as i64], true, false));
+        let main = |src: Binding, dst: Binding, part: Binding, f: i32| {
+            vec![
+                src,
+                dst,
+                part,
+                b_out(means),
+                tab(t_geo),
+                tab(t_fac),
+                tab(t_ord),
+                tab(t_gray),
+                tab(t_gam),
+                tab(t_box),
+                tab(t_norm),
+                tab(t_ev),
+                tab(t_key),
+                tab(t_na),
+                tab(t_nk),
+                i32c(h as i64),
+                i32c(w as i64),
+                i32c(ch as i64),
+                i32c(cw as i64),
+                i32c(t_img),
+                i32c(nb_out as i64),
+                i32c(f as i64),
+                i32c(ndist),
+            ]
+        };
+        if sp.aug.jitter.is_some() && a.cj_order.iter().flatten().any(|&c| c == 1) {
+            // The contrast means: per-block partial sums, then summed in a fixed order.
+            let part = ks.output(OutputSpec::new(
+                "float32",
+                &[n_img as i64 * nb_out as i64],
+                false,
+                false,
+            ));
+            ks.launches.push(Launch::new(
+                "augment_main_part",
+                main(src.clone(), src.clone(), b_out(part), flags),
+                [n_img, nb_out, 1],
+            ));
+            ks.launches.push(Launch::new(
+                "augment_mean",
+                vec![
+                    b_out(part),
+                    b_out(means),
+                    i32c(nb_out as i64),
+                    f32c(1.0 / (ch * cw) as f64),
+                ],
+                [n_img, 1, 1],
+            ));
+        }
+        let main_out = format!("augment_main_{}", self.out);
+        if !blur {
+            ks.launches.push(Launch::new(
+                &main_out,
+                main(src, b_out(out), b_out(means), flags | late),
+                [n_img, nb_out, 1],
+            ));
+        } else {
+            let plane = n_img as i64 * 3 * (ch * cw) as i64;
+            let ta = ks.output(OutputSpec::new("float32", &[plane], false, false));
+            let tbuf = ks.output(OutputSpec::new("float32", &[plane], false, false));
+            let epix = late & bit(AugFlag::Epix);
+            ks.launches.push(Launch::new(
+                "augment_main_f32",
+                main(src, b_out(ta), b_out(means), flags | epix),
+                [n_img, nb_out, 1],
+            ));
+            let k = a.ksize.iter().copied().max().unwrap_or(1) as i64;
+            let boxed = sp.aug.box_blur.is_some() as i64;
+            for (s, d, axis) in [(ta, tbuf, 0), (tbuf, ta, 1)] {
+                ks.launches.push(Launch::new(
+                    "augment_blur",
+                    vec![
+                        b_out(s),
+                        b_out(d),
+                        tab(t_on),
+                        tab(t_sig),
+                        tab(t_ks),
+                        i32c(ch as i64),
+                        i32c(cw as i64),
+                        i32c(t_img),
+                        i32c(axis),
+                        i32c(k),
+                        i32c(boxed),
+                    ],
+                    [n_img * 3, nb_out, 1],
+                ));
+            }
+            ks.launches.push(Launch::new(
+                &format!("augment_post_{}", self.out),
+                vec![
+                    b_out(ta),
+                    b_out(out),
+                    tab(t_box),
+                    tab(t_norm),
+                    tab(t_ev),
+                    tab(t_key),
+                    tab(t_na),
+                    tab(t_nk),
+                    i32c(ch as i64),
+                    i32c(cw as i64),
+                    i32c(t_img),
+                    i32c(late as i64),
+                    i32c(ndist),
+                ],
+                [n_img, nb_out, 1],
+            ));
+        }
+        // Occlude last: its boxes per image (a clip's frames repeat its sample's), filled with the
+        // mean colour (measured on the output) or a constant.
         let m_boxes = a.occlude.first().map_or(0, |v| v.len());
-        let occluded = occlude && a.occlude.iter().flatten().any(|b| b[2] > 0);
-        let boxes_off = occluded.then(|| {
+        if occlude && a.occlude.iter().flatten().any(|b| b[2] > 0) {
             let t = frames.max(1) as usize;
             let bx: Vec<i64> = (0..n * t)
                 .flat_map(|i| a.occlude[i / t].iter().flatten().copied())
                 .collect();
-            pk.put(&bx)
-        });
-        // Occlude's constant fill per image (output units), else the measured mean colour.
-        let fill_const = sp.aug.occlude_fill().filter(|_| occluded).map(|f| {
-            let v: Vec<f32> = (0..n_img as usize)
-                .flat_map(|_| f.map(|x| x as f32))
-                .collect();
-            pk.put(&v)
-        });
-        let dp = self.upload.upload(&pk, stream)?;
-        let p = |k: usize| Arg::Ptr(dp + o[k] as u64);
-        // RandAugment, layer by layer (ping-pong; the input is never written).
-        let mut x = x;
-        if let Some(rk) = &self.ra {
-            let bytes = n_img as usize * 3 * (h * w) as usize;
-            let bufs = [
-                self.ra_bufs[0].ensure(bytes, stream)?,
-                self.ra_bufs[1].ensure(bytes, stream)?,
-            ];
-            let hist = self.ra_hist.ensure(n_img as usize * 4 * 256 * 4, stream)?;
-            let lut = self.ra_lut.ensure(n_img as usize * 3 * 256, stream)?;
-            let rmean = self.ra_mean.ensure(n_img as usize * 4, stream)?;
-            let nb_in = (h * w).div_ceil(BLOCK);
-            let q = |off: usize| Arg::Ptr(dp + off as u64);
-            for (li, l) in layers.iter().enumerate() {
-                // SAFETY: buffers sized above; arguments follow forebay.kernels.randaugment's signatures.
-                unsafe {
-                    ck(sys::cuMemsetD8Async(
-                        hist,
-                        0,
-                        n_img as usize * 4 * 256 * 4,
-                        stream,
-                    ))?;
-                    if l.any_need {
-                        rk[0]
-                            .launch_raw(
-                                stream,
-                                (n_img, nb_in, 1),
-                                &[
-                                    Arg::Ptr(x),
-                                    Arg::Ptr(hist),
-                                    q(l.need),
-                                    Arg::I32((h * w) as i32),
-                                ],
-                            )
-                            .map_err(Error::Other)?;
-                    }
-                    if l.any_lut {
-                        rk[1]
-                            .launch_raw(
-                                stream,
-                                (n_img, 3, 1),
-                                &[Arg::Ptr(hist), q(l.codes), q(l.args), Arg::Ptr(lut)],
-                            )
-                            .map_err(Error::Other)?;
-                    }
-                    rk[2]
-                        .launch_raw(
-                            stream,
-                            (n_img, 1, 1),
-                            &[Arg::Ptr(hist), Arg::Ptr(rmean), Arg::I32((h * w) as i32)],
-                        )
-                        .map_err(Error::Other)?;
-                    let dst = bufs[li % 2];
-                    rk[3]
-                        .launch_raw(
-                            stream,
-                            (n_img, nb_in, 1),
-                            &[
-                                Arg::Ptr(x),
-                                Arg::Ptr(dst),
-                                q(l.kind),
-                                q(l.args32),
-                                Arg::Ptr(rmean),
-                                Arg::Ptr(lut),
-                                q(l.mats),
-                                q(fill_off),
-                                Arg::I32(h as i32),
-                                Arg::I32(w as i32),
-                            ],
-                        )
-                        .map_err(Error::Other)?;
-                    x = dst;
-                }
-            }
-        }
-        let nb = (ch * cw).div_ceil(BLOCK);
-        let means = self.means.ensure(n_img as usize * 4, stream)?;
-        // SAFETY: zeroing the means (no contrast drawn: the kernels read zeros).
-        unsafe { ck(sys::cuMemsetD8Async(means, 0, n_img as usize * 4, stream))? };
-        let base = |xp: u64, outp: u64, part: u64, f: i32| {
-            vec![
-                Arg::Ptr(xp),
-                Arg::Ptr(outp),
-                Arg::Ptr(part),
-                Arg::Ptr(means),
-                p(0),
-                p(1),
-                p(2),
-                p(3),
-                p(4),
-                p(5),
-                p(8),
-                p(6),
-                p(7),
-                p(11),
-                p(12),
-                Arg::I32(h as i32),
-                Arg::I32(w as i32),
-                Arg::I32(ch as i32),
-                Arg::I32(cw as i32),
-                Arg::I32(frames.max(1) as i32),
-                Arg::I32(nb as i32),
-                Arg::I32(f),
-                Arg::I32(ndist),
-            ]
-        };
-        let contrast = sp.aug.jitter.is_some() && a.cj_order.iter().flatten().any(|&c| c == 1);
-        // SAFETY: arguments follow each kernel's signature; buffers hold what the grids touch.
-        unsafe {
-            if contrast {
-                let part = self.part.ensure(n_img as usize * nb as usize * 4, stream)?;
-                self.main_part
-                    .launch_raw(stream, (n_img, nb, 1), &base(x, x, part, flags))
-                    .map_err(Error::Other)?;
-                self.mean
-                    .launch_raw(
-                        stream,
-                        (n_img, 1, 1),
-                        &[
-                            Arg::Ptr(part),
-                            Arg::Ptr(means),
-                            Arg::I32(nb as i32),
-                            Arg::F32(1.0 / (ch * cw) as f32),
-                        ],
-                    )
-                    .map_err(Error::Other)?;
-            }
-            let mut f1 = flags;
-            if !blur {
-                f1 |= late;
-            }
-            if epix {
-                f1 |= bit(AugFlag::Epix);
-            }
-            let plane = n_img as usize * 3 * (ch * cw) as usize * 4;
-            if !blur {
-                self.main_out
-                    .launch_raw(stream, (n_img, nb, 1), &base(x, out, means, f1))
-                    .map_err(Error::Other)?;
-            } else {
-                let ta = self.tmp_a.ensure(plane, stream)?;
-                let tb = self.tmp_b.ensure(plane, stream)?;
-                self.main_f32
-                    .launch_raw(stream, (n_img, nb, 1), &base(x, ta, means, f1))
-                    .map_err(Error::Other)?;
-                let k = a.ksize.iter().copied().max().unwrap_or(1);
-                let boxed = sp.aug.box_blur.is_some() as i32;
-                for (src, dst, axis) in [(ta, tb, 0), (tb, ta, 1)] {
-                    self.blur
-                        .launch_raw(
-                            stream,
-                            (n_img * 3, nb, 1),
-                            &[
-                                Arg::Ptr(src),
-                                Arg::Ptr(dst),
-                                p(9),
-                                p(10),
-                                p(13),
-                                Arg::I32(ch as i32),
-                                Arg::I32(cw as i32),
-                                Arg::I32(frames.max(1) as i32),
-                                Arg::I32(axis),
-                                Arg::I32(k),
-                                Arg::I32(boxed),
-                            ],
-                        )
-                        .map_err(Error::Other)?;
-                }
-                let mut pf = late;
-                if epix {
-                    pf |= bit(AugFlag::Epix);
-                }
-                self.post
-                    .launch_raw(
-                        stream,
-                        (n_img, nb, 1),
-                        &[
-                            Arg::Ptr(ta),
-                            Arg::Ptr(out),
-                            p(5),
-                            p(8),
-                            p(6),
-                            p(7),
-                            p(11),
-                            p(12),
-                            Arg::I32(ch as i32),
-                            Arg::I32(cw as i32),
-                            Arg::I32(frames.max(1) as i32),
-                            Arg::I32(pf),
-                            Arg::I32(ndist),
-                        ],
-                    )
-                    .map_err(Error::Other)?;
-            }
-        }
-        if let Some(off) = boxes_off {
             let plane = (ch * cw) as i64;
-            // SAFETY: `out` is the contiguous [n_img, 3, ch, cw] output; the boxes (n_img x m_boxes x
-            // 4 int64) and a constant fill (n_img x 3 float32) were uploaded with the parameters.
-            unsafe {
-                let cm = match fill_const {
-                    Some(fo) => dp + fo as u64,
-                    None => {
-                        let cm = self.channel_means.ensure(n_img as usize * 3 * 4, stream)?;
-                        self.channel_mean
-                            .launch_raw(
-                                stream,
-                                (n_img * 3, 1, 1),
-                                &[Arg::Ptr(out), Arg::Ptr(cm), Arg::I32(plane as i32)],
-                            )
-                            .map_err(Error::Other)?;
-                        cm
-                    }
-                };
-                self.occlude
-                    .launch_raw(
-                        stream,
-                        (n_img, (ch * cw).div_ceil(BLOCK), 1),
-                        &[
-                            Arg::Ptr(out),
-                            Arg::Ptr(cm),
-                            Arg::Ptr(dp + off as u64),
-                            Arg::I32(m_boxes as i32),
-                            Arg::I32(3),
-                            Arg::I32(ch as i32),
-                            Arg::I32(cw as i32),
-                            Arg::I64(3 * plane),
-                            Arg::I64(plane),
-                            Arg::I64(cw as i64),
-                            Arg::I64(1),
-                        ],
-                    )
-                    .map_err(Error::Other)?;
-            }
+            let fill = match sp.aug.occlude_fill() {
+                Some(f) => tab(tb.put(
+                    &(0..n_img)
+                        .flat_map(|_| f.map(|x| x as f32))
+                        .collect::<Vec<_>>(),
+                )),
+                None => {
+                    let cm = ks.output(OutputSpec::new(
+                        "float32",
+                        &[n_img as i64 * 3],
+                        false,
+                        false,
+                    ));
+                    ks.launches.push(Launch::new(
+                        &format!("augment_channel_mean_{}", self.out),
+                        vec![b_out(out), b_out(cm), i32c(plane)],
+                        [n_img * 3, 1, 1],
+                    ));
+                    b_out(cm)
+                }
+            };
+            ks.launches.push(Launch::new(
+                &format!("augment_occlude_{}", self.out),
+                vec![
+                    b_out(out),
+                    fill,
+                    tab(tb.put(&bx)),
+                    i32c(m_boxes as i64),
+                    i32c(3),
+                    i32c(ch as i64),
+                    i32c(cw as i64),
+                    Binding::int64(3 * plane),
+                    Binding::int64(plane),
+                    Binding::int64(cw as i64),
+                    Binding::int64(1),
+                ],
+                [n_img, nb_out, 1],
+            ));
         }
-        Ok(())
+        Ok((ks, tb))
     }
 }

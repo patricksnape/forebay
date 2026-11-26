@@ -194,6 +194,7 @@ spec! {
 
 spec! {
     /// A stage of launches over shared inputs and outputs, in order on one stream.
+    #[derive(Default)]
     KernelSpec {
         outputs: Vec<OutputSpec>,
         launches: Vec<Launch>,
@@ -273,5 +274,106 @@ mod tests {
         assert_eq!(shape(&tail, &shapes, 32), Ok(vec![256, 256]));
         assert!(eval(&[op(ExprKind::Dim, 0, 5, 0)], &shapes, 1).is_err());
         assert!(eval(&[op(ExprKind::Add, 0, 0, 0)], &shapes, 1).is_err());
+    }
+}
+
+// Builders for specs made in Rust (built-in executors build one per batch from their draws).
+
+impl ExprOp {
+    pub fn constant(v: i64) -> ExprOp {
+        ExprOp {
+            kind: ExprKind::Const,
+            input: 0,
+            axis: 0,
+            value: v,
+        }
+    }
+}
+
+impl Binding {
+    fn of(kind: BindKind, index: u32, expr: Vec<ExprOp>, value: f64) -> Binding {
+        Binding {
+            kind,
+            index,
+            expr,
+            value,
+        }
+    }
+    pub fn input(i: u32) -> Binding {
+        Binding::of(BindKind::Input, i, vec![], 0.0)
+    }
+    pub fn output(i: u32) -> Binding {
+        Binding::of(BindKind::Output, i, vec![], 0.0)
+    }
+    pub fn table(i: u32) -> Binding {
+        Binding::of(BindKind::Table, i, vec![], 0.0)
+    }
+    pub fn int32(v: i64) -> Binding {
+        Binding::of(BindKind::Int32, 0, vec![ExprOp::constant(v)], 0.0)
+    }
+    pub fn int64(v: i64) -> Binding {
+        Binding::of(BindKind::Int64, 0, vec![ExprOp::constant(v)], 0.0)
+    }
+    pub fn float32(v: f64) -> Binding {
+        Binding::of(BindKind::Float32, 0, vec![], v)
+    }
+}
+
+impl OutputSpec {
+    /// An output of constant `shape`; `returned` false: scratch for later launches.
+    pub fn new(dtype: &str, shape: &[i64], zero: bool, returned: bool) -> OutputSpec {
+        OutputSpec {
+            dtype: dtype.to_string(),
+            shape: shape
+                .iter()
+                .map(|&d| ShapeItem {
+                    expr: vec![ExprOp::constant(d)],
+                    splat: None,
+                })
+                .collect(),
+            zero,
+            returned,
+        }
+    }
+}
+
+impl Launch {
+    pub fn new(kernel: &str, args: Vec<Binding>, grid: [u32; 3]) -> Launch {
+        Launch {
+            kernel: kernel.to_string(),
+            args,
+            grid: grid
+                .iter()
+                .map(|&g| vec![ExprOp::constant(g as i64)])
+                .collect(),
+        }
+    }
+}
+
+impl KernelSpec {
+    /// Add an output; its index for [`Binding::output`].
+    pub fn output(&mut self, o: OutputSpec) -> u32 {
+        self.outputs.push(o);
+        self.outputs.len() as u32 - 1
+    }
+}
+
+/// Host tables for a spec made in Rust: each array's bytes, bound by [`Binding::table`].
+#[derive(Default)]
+pub struct Tables(pub Vec<Vec<u8>>);
+
+impl Tables {
+    /// Add `v`; its index.
+    pub fn put<T: Copy>(&mut self, v: &[T]) -> u32 {
+        // SAFETY: T is a plain number type; its bytes are copied as is.
+        let b = unsafe {
+            std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v))
+        };
+        self.0.push(b.to_vec());
+        self.0.len() as u32 - 1
+    }
+
+    pub fn slices(&self) -> Vec<&[u8]> {
+        self.0.iter().map(|v| v.as_slice()).collect()
     }
 }

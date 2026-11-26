@@ -11,17 +11,18 @@ use forebay_cuda::triton::{self, Arg};
 use forebay_plan::kernel::{BindKind, KernelSpec, eval, shape};
 
 use crate::device::{DType, DeviceTensor, Imported, Memory, View};
-use crate::exec_buf::{ExecStream, Pack, Uploader, ck};
+use crate::exec_buf::{DevBuf, ExecStream, Pack, Uploader, ck};
 use crate::{Error, Result};
 
 pub struct KernelExec {
     /// (First: dropped first, draining the stream before the buffers go.)
     es: ExecStream,
     ctx: Arc<CudaContext>,
-    spec: KernelSpec,
     seed: u64,
-    dtypes: Vec<DType>,
     upload: Uploader,
+    /// Scratch outputs (not returned), by output index: grown on demand, reused across batches
+    /// (stream order keeps a batch's reuse after the previous batch's work).
+    scratch: Vec<DevBuf>,
 }
 
 fn bad(what: String) -> Error {
@@ -52,20 +53,14 @@ fn variant(name: &str, inputs: &[&View]) -> Result<String> {
 }
 
 impl KernelExec {
-    pub fn new(ctx: Arc<CudaContext>, spec: KernelSpec, seed: u64) -> Result<Self> {
+    pub fn new(ctx: Arc<CudaContext>, seed: u64) -> Result<Self> {
         ctx.bind_to_thread()?;
-        let dtypes = spec
-            .outputs
-            .iter()
-            .map(|o| DType::parse(&o.dtype))
-            .collect::<Result<_>>()?;
         Ok(KernelExec {
             es: ExecStream::new(&ctx)?,
             upload: Uploader::new(&ctx)?,
             ctx,
-            spec,
             seed,
-            dtypes,
+            scratch: Vec::new(),
         })
     }
 
@@ -74,19 +69,26 @@ impl KernelExec {
         self.es.raw() as u64
     }
 
-    /// Run the spec's launches on `inputs` (GPU arrays on this executor's device or host arrays),
+    /// Run `spec`'s launches on `inputs` (GPU arrays on this executor's device or host arrays),
     /// with host `tables` and the batch's `positions`; returns the returned outputs, ready on this
-    /// executor's stream.
+    /// executor's stream. Built-in executors build a spec per batch (their launches depend on the
+    /// draws); declared kernels pass the same one every batch.
     pub fn run(
         &mut self,
+        spec: &KernelSpec,
         inputs: Vec<Imported>,
         tables: &[&[u8]],
         positions: &[u64],
     ) -> Result<Vec<DeviceTensor>> {
         let _span = crate::trace::span(c"kernel.run");
         self.ctx.bind_to_thread()?;
-        let sp = &self.spec;
+        let sp = spec;
         sp.validate(inputs.len(), tables.len()).map_err(bad)?;
+        let dtypes: Vec<DType> = sp
+            .outputs
+            .iter()
+            .map(|o| DType::parse(&o.dtype))
+            .collect::<Result<_>>()?;
         let gpu = Memory::Cuda(self.ctx.ordinal() as i32);
         let views: Vec<&View> = inputs.iter().map(|i| &i.view).collect();
         for (i, v) in views.iter().enumerate() {
@@ -147,30 +149,33 @@ impl KernelExec {
             };
             copies.push(c);
         }
-        // Outputs.
+        // Outputs: returned ones freshly allocated (the consumer owns them), scratch reused.
         let st = self.es.stream.clone();
-        let mut outs = Vec::with_capacity(sp.outputs.len());
-        for (o, &dt) in sp.outputs.iter().zip(&self.dtypes) {
+        if self.scratch.len() < sp.outputs.len() {
+            self.scratch.resize_with(sp.outputs.len(), DevBuf::default);
+        }
+        let mut outs: Vec<(Option<CudaSlice<u8>>, Vec<i64>)> = Vec::with_capacity(sp.outputs.len());
+        let mut optr = Vec::with_capacity(sp.outputs.len());
+        for (i, (o, &dt)) in sp.outputs.iter().zip(&dtypes).enumerate() {
             let shp = shape(&o.shape, &shapes, samples).map_err(bad)?;
             if shp.iter().any(|&d| d < 0) {
                 return Err(bad(format!("output shape {shp:?}")));
             }
             let bytes = shp.iter().product::<i64>() as usize * dt.size();
-            let buf = self.es.alloc(bytes)?;
+            let (buf, ptr) = if o.returned {
+                let b = self.es.alloc(bytes)?;
+                let p = b.device_ptr(&st).0;
+                (Some(b), p)
+            } else {
+                (None, self.scratch[i].ensure(bytes.max(1), stream)?)
+            };
             if o.zero {
-                // SAFETY: `buf` holds `bytes` (at least 1) on this stream.
-                unsafe {
-                    ck(sys::cuMemsetD8Async(
-                        buf.device_ptr(&st).0,
-                        0,
-                        bytes.max(1),
-                        stream,
-                    ))?
-                };
+                // SAFETY: the buffer holds `bytes` (at least 1) on this stream.
+                unsafe { ck(sys::cuMemsetD8Async(ptr, 0, bytes.max(1), stream))? };
             }
+            optr.push(ptr);
             outs.push((buf, shp));
         }
-        let optr: Vec<u64> = outs.iter().map(|(b, _)| b.device_ptr(&st).0).collect();
         let mut r = Ok(());
         for l in &sp.launches {
             let name = variant(&l.kernel, &views)?;
@@ -214,10 +219,8 @@ impl KernelExec {
         r.map_err(Error::Other)?;
         Ok(outs
             .into_iter()
-            .zip(&sp.outputs)
-            .zip(&self.dtypes)
-            .filter(|((_, o), _)| o.returned)
-            .map(|(((buf, shp), _), &dt)| self.es.tensor(buf, shp, dt, ready.clone()))
+            .zip(&dtypes)
+            .filter_map(|((buf, shp), &dt)| buf.map(|b| self.es.tensor(b, shp, dt, ready.clone())))
             .collect())
     }
 }
