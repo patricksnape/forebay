@@ -1,0 +1,183 @@
+"""YOLO (ultralytics) Mosaic + RandomPerspective as a batch stage on the GPU (Pipeline.mosaic).
+
+Each output image is a mosaic of its own image and 3 partners from the batch on a 2s x 2s canvas
+(fill 114), the four pinned at a centre (xc, yc) ~ U[s/2, 3s/2) (ultralytics Mosaic._mosaic4
+quadrant arithmetic), then warped back to s x s by RandomPerspective's matrix M = T S R C (centre to
+the origin, rotation U(-degrees, degrees) with scale U(1 - scale, 1 + scale), shear, translation to
+s x U(0.5 - t, 0.5 + t)) with cv2.warpAffine semantics (bilinear, border 114). Boxes follow (their
+corners through M, clipped to the image) and are kept by ultralytics' box_candidates (w, h > 2 px,
+area > 10% of the scaled original, aspect < 100). Partners come from the batch (ultralytics: a
+buffer of recently loaded images); draws keyed by (seed, position): deterministic, resumable.
+
+Input: the lane's images resized with the long side s, top-left on the canvas
+(.image(crop="short_edge", short_edge=s, max_size=s, size_divisibility=s): batch["image_size"] each
+(h, w)), batch[boxes]: per image a float tensor [n, 4] (x1, y1, x2, y2) in those pixels and
+batch[cls] [n].
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+from forebay.geometric import uniform
+
+_OP = 48
+
+
+@dataclass(frozen=True)
+class Mosaic:
+    imgsz: int = 640
+    p: float = 1.0
+    degrees: float = 0.0
+    translate: float = 0.1
+    scale: float = 0.5
+    shear: float = 0.0
+    fill: int = 114
+    boxes: str = "boxes"
+    cls: str = "cls"
+
+
+def params(m: Mosaic, seed: int, positions) -> dict:
+    """Per output: applied, the 3 partner slots (0..B-1, not itself), centre (yc, xc), the 3 x 3
+    matrix M (canvas -> output pixels, cv2 convention) and the drawn scale."""
+    pos = np.asarray(positions, np.int64)
+    B = len(pos)
+    u = lambda k: uniform(seed, pos, _OP, k)  # noqa: E731
+    s = m.imgsz
+    on = u(0) <= m.p
+    partners = np.stack([np.minimum((u(1 + j) * (B - 1)).astype(np.int64), B - 2) for j in range(3)], 1)
+    partners = partners + (partners >= np.arange(B)[:, None])  # skip itself
+    yc = (s / 2 + u(4) * s).astype(np.int64)  # int(random.uniform(s / 2, 3 s / 2))
+    xc = (s / 2 + u(5) * s).astype(np.int64)
+    M = np.zeros((B, 3, 3))
+    scale = np.ones(B)
+    for i in range(B):
+        size = 2 * s if on[i] else s  # (without the mosaic: the s x s letterboxed image itself)
+        C = np.eye(3)
+        C[0, 2] = C[1, 2] = -size / 2
+        a = -m.degrees + 2 * m.degrees * u(6)[i]
+        sc = (1 - m.scale) + 2 * m.scale * u(7)[i]
+        R = np.eye(3)
+        ca, sa = math.cos(math.radians(a)) * sc, math.sin(math.radians(a)) * sc
+        R[:2, :2] = [[ca, sa], [-sa, ca]]  # cv2.getRotationMatrix2D(angle=a, center=(0, 0), scale=sc)
+        S = np.eye(3)
+        S[0, 1] = math.tan(math.radians(-m.shear + 2 * m.shear * u(8)[i]))
+        S[1, 0] = math.tan(math.radians(-m.shear + 2 * m.shear * u(9)[i]))
+        T = np.eye(3)
+        T[0, 2] = ((0.5 - m.translate) + 2 * m.translate * u(10)[i]) * s
+        T[1, 2] = ((0.5 - m.translate) + 2 * m.translate * u(11)[i]) * s
+        M[i] = T @ S @ R @ C
+        scale[i] = sc
+    return dict(on=on, partners=partners, yc=yc, xc=xc, M=M, scale=scale)
+
+
+def layout(s, xc, yc, sizes):
+    """ultralytics Mosaic._mosaic4 for patch sizes [(h, w)] x 4: per patch (x1a, y1a, x2a, y2a,
+    x1b, y1b, x2b, y2b), and padw / padh (box offsets)."""
+    out = []
+    for i, (h, w) in enumerate(sizes):
+        if i == 0:
+            x1a, y1a, x2a, y2a = max(xc - w, 0), max(yc - h, 0), xc, yc
+            x1b, y1b, x2b, y2b = w - (x2a - x1a), h - (y2a - y1a), w, h
+        elif i == 1:
+            x1a, y1a, x2a, y2a = xc, max(yc - h, 0), min(xc + w, s * 2), yc
+            x1b, y1b, x2b, y2b = 0, h - (y2a - y1a), min(w, x2a - x1a), h
+        elif i == 2:
+            x1a, y1a, x2a, y2a = max(xc - w, 0), yc, xc, min(s * 2, yc + h)
+            x1b, y1b, x2b, y2b = w - (x2a - x1a), 0, w, min(y2a - y1a, h)
+        else:
+            x1a, y1a, x2a, y2a = xc, yc, min(xc + w, s * 2), min(s * 2, yc + h)
+            x1b, y1b, x2b, y2b = 0, 0, min(w, x2a - x1a), min(y2a - y1a, h)
+        out.append((x1a, y1a, x2a, y2a, x1b, y1b, x2b, y2b, x1a - x1b, y1a - y1b))
+    return out
+
+
+def warp(canvas, M, s, fill):
+    """cv2.warpAffine(canvas, M[:2], (s, s), INTER_LINEAR, borderValue=fill) for [B, 3, H, W] float."""
+    import torch
+
+    B, _, H, W = canvas.shape
+    dev = canvas.device
+    Minv = torch.as_tensor(np.linalg.inv(M), dtype=torch.float64, device=dev)
+    yy, xx = torch.meshgrid(torch.arange(s, device=dev, dtype=torch.float64),
+                            torch.arange(s, device=dev, dtype=torch.float64), indexing="ij")
+    sx = Minv[:, 0, 0, None, None] * xx + Minv[:, 0, 1, None, None] * yy + Minv[:, 0, 2, None, None]
+    sy = Minv[:, 1, 0, None, None] * xx + Minv[:, 1, 1, None, None] * yy + Minv[:, 1, 2, None, None]
+    grid = torch.stack([(2 * sx + 1) / W - 1, (2 * sy + 1) / H - 1], -1).float()
+    out = torch.nn.functional.grid_sample(canvas - fill, grid, mode="bilinear", padding_mode="zeros",
+                                          align_corners=False)
+    return out + fill
+
+
+def box_candidates(b1, b2, wh_thr=2, ar_thr=100, area_thr=0.1, eps=1e-16):
+    w1, h1 = b1[:, 2] - b1[:, 0], b1[:, 3] - b1[:, 1]
+    w2, h2 = b2[:, 2] - b2[:, 0], b2[:, 3] - b2[:, 1]
+    ar = np.maximum(w2 / (h2 + eps), h2 / (w2 + eps))
+    return (w2 > wh_thr) & (h2 > wh_thr) & (w2 * h2 / (w1 * h1 + eps) > area_thr) & (ar < ar_thr)
+
+
+def apply(images, sizes, boxes, cls, m: Mosaic, seed: int, positions):
+    """(images uint8 [B, 3, s, s], boxes [list of [n, 4] float32], cls [list of [n]])."""
+    import torch
+
+    pr = params(m, seed, positions)
+    B = images.shape[0]
+    s = m.imgsz
+    dev = images.device
+    sizes = np.asarray(sizes, np.int64)
+    canvases = torch.full((B, 3, 2 * s, 2 * s), float(m.fill), device=dev)
+    out_boxes, out_cls = [], []
+    for i in range(B):
+        if not pr["on"][i]:
+            canvases[i, :, :s, :s] = images[i].float()  # (warped as an s x s image)
+            bx = [np.asarray(boxes[i], np.float64).reshape(-1, 4)]
+            cl = [np.asarray(cls[i]).reshape(-1)]
+        else:
+            idx = [i, *pr["partners"][i].tolist()]
+            lay = layout(s, int(pr["xc"][i]), int(pr["yc"][i]), [tuple(sizes[j]) for j in idx])
+            bx, cl = [], []
+            for j, (x1a, y1a, x2a, y2a, x1b, y1b, x2b, y2b, pw, ph) in zip(idx, lay):
+                if x2a > x1a and y2a > y1a:
+                    canvases[i, :, y1a:y2a, x1a:x2a] = images[j, :, y1b:y2b, x1b:x2b].float()
+                b = np.asarray(boxes[j], np.float64).reshape(-1, 4) + [pw, ph, pw, ph]
+                bx.append(b)
+                cl.append(np.asarray(cls[j]).reshape(-1))
+        b = np.concatenate(bx) if bx else np.zeros((0, 4))
+        c = np.concatenate(cl) if cl else np.zeros(0, np.int64)
+        if pr["on"][i]:  # ultralytics _cat_labels: clip to the mosaic, drop zero-area boxes
+            b = np.clip(b, 0, 2 * s)
+            keep = ((b[:, 2] - b[:, 0]) > 0) & ((b[:, 3] - b[:, 1]) > 0)
+            b, c = b[keep], c[keep]
+        # RandomPerspective boxes: the corners through M, clipped; box_candidates vs the scaled box.
+        M = pr["M"][i]
+        n = len(b)
+        if n:
+            xy = np.ones((n * 4, 3))
+            xy[:, :2] = b[:, [0, 1, 2, 3, 0, 3, 2, 1]].reshape(n * 4, 2)
+            xy = (xy @ M.T)[:, :2].reshape(n, 8)
+            x, y = xy[:, [0, 2, 4, 6]], xy[:, [1, 3, 5, 7]]
+            nb = np.stack([x.min(1), y.min(1), x.max(1), y.max(1)], 1)
+            nb[:, [0, 2]] = nb[:, [0, 2]].clip(0, s)
+            nb[:, [1, 3]] = nb[:, [1, 3]].clip(0, s)
+            keep = box_candidates(b * pr["scale"][i], nb)
+            nb, c = nb[keep], c[keep]
+        else:
+            nb = np.zeros((0, 4))
+        out_boxes.append(torch.as_tensor(nb, dtype=torch.float32))
+        out_cls.append(torch.as_tensor(c, dtype=torch.int64))
+    out = warp(canvases, pr["M"], s, float(m.fill))
+    return out.round().clamp(0, 255).to(torch.uint8), out_boxes, out_cls
+
+
+class MosaicStage:
+    def __init__(self, m: Mosaic, seed: int):
+        self.m, self.seed = m, seed
+
+    def __call__(self, batch):
+        out = dict(batch)
+        img, bx, cl = apply(batch["image"], np.asarray(batch["image_size"]), batch[self.m.boxes],
+                            batch[self.m.cls], self.m, self.seed, batch["position"])
+        out["image"], out[self.m.boxes], out[self.m.cls] = img, bx, cl
+        return out

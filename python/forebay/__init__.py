@@ -27,12 +27,13 @@ from forebay.geometric import HFlip, RandomAffine, RandomScaleCrop, VFlip
 from forebay.augment import ColorJitter, GaussianBlur, Normalize, Occlude, RandomErasing, RandomGamma, RandomGrayscale
 from forebay.randaugment import RandAugment
 from forebay.mixup import Mixup
+from forebay.mosaic import Mosaic
 from forebay.text import CaptionDropout, Choice, TagDropout, TagShuffle
 from forebay.kinds import Kind, kinds, set_kinds
 from forebay.spec import (Balance, Distinct, Homogeneous, Intervals, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight,
                           Windows)
 
-__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "TagShuffle", "TagDropout", "CaptionDropout", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Budget", "short_edge_sizes", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
+__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "TagShuffle", "TagDropout", "CaptionDropout", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "short_edge_sizes", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
            "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
            "Windows", "build_pack",
@@ -915,6 +916,15 @@ class Pipeline:
 
         return replace(self, _maps=self._maps + (Offsets(values, deltas, groups, key, out),))
 
+    def mosaic(self, m) -> Pipeline:
+        """YOLO Mosaic + RandomPerspective (forebay.mosaic.Mosaic) on batch["image"] (resized with the
+        long side m.imgsz, top-left: .image(crop="short_edge", short_edge=s, max_size=s,
+        size_divisibility=s)) with per-image boxes / classes; partners from the batch, draws keyed by
+        the plan seed and position. Runs as a .map stage."""
+        from forebay.mosaic import MosaicStage
+
+        return replace(self, _maps=self._maps + (MosaicStage(m, self.plan.seed),))
+
     def mixup(self, mx) -> Pipeline:
         """timm Mixup / CutMix (forebay.mixup.Mixup) on batch[mx.column] after .augment: mixed
         images and batch[mx.out] soft targets [B, num_classes]; draws keyed by the plan seed and
@@ -956,11 +966,23 @@ class Pipeline:
         def count(b):
             return len(b.get("row", b.get("position", []))) if isinstance(b, dict) else 0
 
+        import time as _time
+
+        def run(f, b):
+            # Host time of each stage as a trace span (map.<Stage>): its launches are asynchronous,
+            # so this is what it costs the consumer's thread.
+            if not _TRACING[0]:
+                return f(b)
+            t0 = _time.monotonic_ns()  # (the clock of the python.wait / python.step spans)
+            out = f(b)
+            _forebay.trace_record(f"map.{type(f).__name__}", t0, _time.monotonic_ns())
+            return out
+
         if not self._map_overlap:
             for step, b in gen:
                 self._state["_mapped_n"] = count(b)
                 for f in self._maps:
-                    b = f(b)
+                    b = run(f, b)
                 yield step, b
             return
         dev = torch.device("cuda", self._device)
@@ -973,7 +995,7 @@ class Pipeline:
             with torch.cuda.stream(side):
                 out = b
                 for f in self._maps:
-                    out = f(out)
+                    out = run(f, out)
             ev = torch.cuda.Event()
             ev.record(side)
             return step, b, out, snap, ev
