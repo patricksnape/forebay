@@ -515,6 +515,80 @@ def _up(a, dev, dtype=None):
     return t.pin_memory().to(dev, non_blocking=True) if dev.type == "cuda" else t.to(dev)
 
 
+_LUT_CODE = {"Invert": 1, "PosterizeIncreasing": 2, "SolarizeIncreasing": 3, "SolarizeAdd": 4, "AutoContrast": 5,
+             "Equalize": 6}
+_LUTK = None
+
+
+def _lut_kernel():
+    """One launch for every image's LUT (code per image, 0: identity), equal to _luts (the torch
+    reference): one program per (image, channel) row of 256."""
+    global _LUTK
+    if _LUTK is not None:
+        return _LUTK
+    import triton
+    import triton.language as tl
+    from triton.language.extra import libdevice
+
+    @triton.jit
+    def lut_kernel(hist, code, arg, out):
+        i = tl.program_id(0)
+        c = tl.program_id(1)
+        v = tl.arange(0, 256)
+        k = tl.load(code + i)
+        a = tl.load(arg + i).to(tl.int64)  # (the args as .long(): truncation)
+        t = v.to(tl.int64)
+        if k == 1:
+            t = 255 - t
+        elif k == 2:
+            bits = tl.minimum(a, 8)
+            t = t & (~((1 << (8 - bits)) - 1) & 0xFF)
+        elif k == 3:
+            t = tl.where(t >= a, 255 - t, t)
+        elif k == 4:
+            t = tl.where(t < 128, tl.minimum(t + a, 255), t)
+        elif k >= 5:
+            hc = tl.load(hist + (i * 4 + c) * 256 + v).to(tl.int64)
+            nz = hc > 0
+            if k == 5:
+                lo = tl.min(tl.where(nz, v, 256), 0)
+                hi = tl.max(tl.where(nz, v, -1), 0)
+                scale = 255.0 / tl.maximum(hi - lo, 1).to(tl.float64)
+                offset = -lo.to(tl.float64) * scale
+                # (two roundings, as torch: a fused multiply-add truncated to the other integer)
+                r = libdevice.add_rn(libdevice.mul_rn(v.to(tl.float64), scale), offset)
+                r = tl.where(r < 0, -tl.floor(-r), tl.floor(r))  # (trunc)
+                r = tl.minimum(tl.maximum(r, 0.0), 255.0).to(tl.int64)
+                t = tl.where(hi > lo, r, t)
+            else:
+                last = tl.max(tl.where(nz, v, -1), 0)
+                total = tl.sum(hc, 0)
+                at_last = tl.sum(tl.where(v == last, hc, 0), 0)
+                step = (total - at_last) // 255
+                cum = tl.cumsum(hc, 0) - hc
+                r = tl.minimum((step // 2 + cum) // tl.maximum(step, 1), 255)
+                ok = (step > 0) & (tl.sum(nz.to(tl.int32), 0) > 1)
+                t = tl.where(ok, r, t)
+        tl.store(out + (i * 3 + c) * 256 + v, t.to(tl.uint8))
+
+    _LUTK = lut_kernel
+    return _LUTK
+
+
+def _luts_fused(h, names, args):
+    """_luts in one launch: [n, 3, 256] uint8."""
+    import torch
+
+    from forebay.geometric import to_device_many
+
+    n = h.shape[0]
+    codes = np.asarray([_LUT_CODE.get(nm, 0) for nm in names], np.int32)
+    (cd,) = to_device_many([(codes, torch.int32)], h.device)
+    out = torch.empty((n, 3, 256), dtype=torch.uint8, device=h.device)
+    _lut_kernel()[(n, 3)](h.contiguous(), cd, args.contiguous(), out)
+    return out
+
+
 def _luts(h, names, args):
     """Per image [n, 3, 256] LUTs for the LUT ops (h: [n, 4, 256] histograms); each op's tables
     are built only for the images that chose it."""
@@ -592,15 +666,19 @@ def apply_fused(x, ra: RandAugment, seed: int, positions, frames: int = 1):
                 kind[i] = _KIND_GEO
                 mats[i] = _geo_matrix(nm, float(args[i, j]), W, H)
         need = np.isin(names, ("AutoContrast", "Equalize", "ContrastIncreasing")).astype(np.int32)
+        # One packed upload per layer (need, args, kind, matrices; were five).
+        from forebay.geometric import to_device_many
+
+        need_d, a, kind_d, mats_d = to_device_many([(need, torch.int32), (args[:, j].astype(np.float64), torch.float64),
+                                                    (kind, torch.int32), (mats, torch.float64)], dev)
         h = torch.zeros(N, 4, 256, dtype=torch.int32, device=dev)
         if need.any():
-            k["hist"][(N, nb)](cur, h, _up(need, dev), H * W, BLOCK=BLOCK)
-        a = _up(args[:, j].astype(np.float64), dev)
-        lut = (_luts(h, names, a) if (kind == _KIND_LUT).any() else torch.zeros(N, 3, 256, device=dev)).to(torch.uint8)
+            k["hist"][(N, nb)](cur, h, need_d, H * W, BLOCK=BLOCK)
+        lut = _luts_fused(h, names, a) if (kind == _KIND_LUT).any() else torch.zeros(N, 3, 256, dtype=torch.uint8,
+                                                                                       device=dev)
         hg = h[:, 3].double()
         mean = ((hg * torch.arange(256, device=dev)).sum(1) / (H * W) + 0.5).floor().to(torch.int32)
         nxt = bufs[w]
-        k["apply"][(N, nb)](cur, nxt, _up(kind, dev), a.float(), mean, lut.contiguous(),
-                            _up(mats.astype(np.float64), dev), fill, H, W, BLOCK=BLOCK)
+        k["apply"][(N, nb)](cur, nxt, kind_d, a.float(), mean, lut, mats_d, fill, H, W, BLOCK=BLOCK)
         cur, w = nxt, 1 - w
     return cur if cur.data_ptr() != x.data_ptr() else cur.clone()

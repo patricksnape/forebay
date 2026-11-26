@@ -102,7 +102,28 @@ def params(mx: Mixup, seed: int, positions, h: int, w: int) -> dict:
 
 
 def apply(x, labels, mx: Mixup, seed: int, positions):
-    """(mixed images, soft targets [B, num_classes] float32): x float [B, C, H, W] (or [B, T, C, H, W])."""
+    """(mixed images, soft targets [B, num_classes] float32): x float [B, C, H, W] (or [B, T, C, H, W]).
+    On CUDA the mix is one fused launch (forebay.warp.mix); apply_py is the reference."""
+    import torch
+
+    if not x.is_cuda:
+        return apply_py(x, labels, mx, seed, positions)
+    from forebay.geometric import to_device
+    from forebay.warp import mix
+
+    pr = params(mx, seed, positions, x.shape[-2], x.shape[-1])
+    B = x.shape[0]
+    out = mix(x, pr["lam"], pr["cutmix"], pr["box"])
+    lam = to_device(np.asarray(pr["lam"], np.float32), x.device)
+    s, C = mx.label_smoothing, mx.num_classes
+    y = (labels if isinstance(labels, torch.Tensor) else to_device(np.asarray(labels, np.int64), x.device))
+    y = y.to(x.device, non_blocking=True).long().view(-1)
+    y1 = torch.full((B, C), s / C, device=x.device).scatter_(1, y[:, None], 1.0 - s + s / C)
+    return out, y1 * lam[:, None] + y1.flip(0) * (1 - lam[:, None])
+
+
+def apply_py(x, labels, mx: Mixup, seed: int, positions):
+    """The reference (torch ops; one slice per CutMix sample)."""
     import torch
 
     pr = params(mx, seed, positions, x.shape[-2], x.shape[-1])

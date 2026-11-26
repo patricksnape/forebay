@@ -135,7 +135,31 @@ def _kernels():
             mc = tl.load(mean + b * C + c)
             tl.store(img + b * s_b + c * s_c + y * s_h + x * s_w, mc.to(img.dtype.element_ty), mask=m)
 
-    _K = {"warp": warp_kernel, "boxes": boxes_kernel}
+    @triton.jit
+    def mix_kernel(x, out, lam, cut, box, B, CT, H, W, s_b, s_c, s_h, s_w, o_b, o_c, o_h, o_w,
+                   BLOCK: tl.constexpr):
+        """timm Mixup / CutMix with partner B - 1 - i: mixed samples x lam + partner (1 - lam);
+        CutMix samples take the partner inside their box (yl, yh, xl, xh). CT: channels x frames."""
+        b = tl.program_id(0)
+        offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+        live = offs < H * W
+        yy = offs // W
+        xx = offs % W
+        lb = tl.load(lam + b)
+        cb = tl.load(cut + b) != 0
+        yl = tl.load(box + b * 4)
+        yh = tl.load(box + b * 4 + 1)
+        xl = tl.load(box + b * 4 + 2)
+        xh = tl.load(box + b * 4 + 3)
+        inbox = cb & (yy >= yl) & (yy < yh) & (xx >= xl) & (xx < xh)
+        pb = B - 1 - b
+        for c in range(0, CT):
+            v = tl.load(x + b * s_b + c * s_c + yy * s_h + xx * s_w, mask=live, other=0.0).to(tl.float32)
+            sv = tl.load(x + pb * s_b + c * s_c + yy * s_h + xx * s_w, mask=live, other=0.0).to(tl.float32)
+            r = tl.where(inbox, sv, tl.where(cb, v, v * lb + sv * (1.0 - lb)))
+            tl.store(out + b * o_b + c * o_c + yy * o_h + xx * o_w, r.to(out.dtype.element_ty), mask=live)
+
+    _K = {"warp": warp_kernel, "boxes": boxes_kernel, "mix": mix_kernel}
     return _K
 
 
@@ -184,3 +208,21 @@ def fill_boxes(y, boxes, frames: int = 1):
     bx = to_device(np.ascontiguousarray(np.repeat(boxes, frames, 0), np.int64), y.device)
     _kernels()["boxes"][(N, triton.cdiv(H * W, BLOCK))](y, mean, bx, boxes.shape[1], C, H, W, *y.stride(), BLOCK=BLOCK)
     return y
+
+
+def mix(x, lam, cut, box):
+    """timm Mixup / CutMix of x [B, C, H, W] (or clips [B, T, C, H, W], one box per clip) with
+    partner B - 1 - i, in one launch: lam [B], cut [B] bool, box [B, 4] (yl, yh, xl, xh), host
+    arrays (one packed upload)."""
+    import torch
+    import triton
+
+    from forebay.geometric import to_device_many
+
+    B, H, W = x.shape[0], x.shape[-2], x.shape[-1]
+    xf = x if x.ndim == 4 else x.reshape(B, -1, H, W)
+    lam_d, cut_d, box_d = to_device_many([(lam, torch.float32), (cut, torch.int32), (box, torch.int64)], x.device)
+    out = torch.empty_like(xf)
+    _kernels()["mix"][(B, triton.cdiv(H * W, BLOCK))](xf, out, lam_d, cut_d, box_d, B, xf.shape[1], H, W,
+                                                      *xf.stride(), *out.stride(), BLOCK=BLOCK)
+    return out.view(x.shape)

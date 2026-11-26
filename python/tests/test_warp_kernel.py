@@ -55,3 +55,51 @@ def test_fill_boxes_equals_slices():
     # Clips: frames share their clip's boxes.
     y2 = torch.rand((8, 3, 100, 120), device="cuda", generator=g)
     assert torch.equal(A._occlude_py(y2.clone(), boxes, 2), A._occlude(y2.clone(), boxes, 2))
+
+
+@pytest.mark.parametrize("mode", ["batch", "pair", "elem"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("clip", [False, True])
+def test_mix_equals_reference(mode, dtype, clip):
+    from forebay.mixup import Mixup, apply, apply_py
+
+    g = torch.Generator(device="cuda").manual_seed(2)
+    shape = (8, 4, 3, 64, 80) if clip else (8, 3, 64, 80)
+    x = torch.rand(shape, device="cuda", generator=g).to(dtype)
+    labels = np.arange(8) % 5
+    for seed in range(6):  # (draws cover mixup, cutmix and no-op samples)
+        mx = Mixup(mode=mode, num_classes=5, switch_prob=0.5)
+        a, ta = apply_py(x, labels, mx, seed, np.arange(8) + 100 * seed)
+        b, tb = apply(x, labels, mx, seed, np.arange(8) + 100 * seed)
+        tol = 1e-6 if dtype == torch.float32 else 1e-2
+        assert a.shape == b.shape and a.dtype == b.dtype
+        assert (a.float() - b.float()).abs().max() <= tol, (mode, seed, (a.float() - b.float()).abs().max().item())
+        assert torch.allclose(ta, tb)
+
+
+def test_randaugment_lut_kernel_equals_torch():
+    from forebay.randaugment import _LUT_OPS, _luts, _luts_fused
+
+    rng = np.random.default_rng(3)
+    names, args, hists = [], [], []
+    for nm in list(_LUT_OPS) + ["", "BrightnessIncreasing"]:
+        for _ in range(12):
+            names.append(nm)
+            args.append(float(rng.integers(0, 256)) if nm != "PosterizeIncreasing" else float(rng.integers(0, 9)))
+            kind = rng.integers(0, 4)
+            h = np.zeros((4, 256), np.int32)
+            if kind == 0:
+                h[:] = rng.integers(0, 50, (4, 256))
+            elif kind == 1:  # one bin per channel (AutoContrast / Equalize: identity)
+                h[np.arange(4), rng.integers(0, 256, 4)] = 1000
+            elif kind == 2:  # sparse
+                idx = rng.integers(0, 256, (4, 5))
+                for c in range(4):
+                    h[c, idx[c]] = rng.integers(1, 9000, 5)
+            hists.append(h)
+    h = torch.as_tensor(np.stack(hists), device="cuda")
+    a = torch.as_tensor(np.asarray(args, np.float64), device="cuda")
+    want = _luts(h, names, a).to(torch.uint8)
+    got = _luts_fused(h, names, a)
+    bad = (want != got).any(-1).any(-1).nonzero().flatten().tolist()
+    assert not bad, [(names[i], args[i]) for i in bad[:5]]
