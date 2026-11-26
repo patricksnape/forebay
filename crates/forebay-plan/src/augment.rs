@@ -1,0 +1,457 @@
+//! Augmentation draws (forebay.geometric.params / forebay.augment.params) in Rust: every per-sample
+//! random parameter of the built-in augment ops, keyed by (seed, stream position, op, k), so the
+//! Python stage makes one call per batch instead of ~80 small numpy calls (3.7-10 ms of
+//! GIL-holding host time per batch). Same draws as the Python reference: splitmix64 keyed
+//! uniforms (bit-identical), numpy's rounding (half to even) and stable argsort; transcendental
+//! functions can differ from numpy's by an ulp.
+// (Per-sample loops index several parallel per-sample arrays.)
+#![allow(clippy::needless_range_loop)]
+
+/// splitmix64's finaliser.
+pub fn mix(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
+
+/// U[0, 1) keyed by (seed, position, op, k): forebay.geometric.uniform.
+pub fn uniform(seed: u64, pos: u64, op: u32, k: u32) -> f64 {
+    let key = (((op as u64) << 8) | k as u64).wrapping_mul(0x632B_E59B_D9B4_E019);
+    let x = mix(seed ^ mix(pos ^ key));
+    (x >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// Box-Muller of keyed uniforms (k, k + 1) of `op`.
+fn normal(seed: u64, pos: u64, op: u32, k: u32) -> f64 {
+    let u1 = uniform(seed, pos, op, k).max(1e-300);
+    (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * uniform(seed, pos, op, k + 1)).cos()
+}
+
+/// The geometric ops (forebay.geometric), with their ranges normalised by the Python side.
+#[derive(Clone, Debug)]
+pub enum GeoOp {
+    ScaleCrop {
+        size: (u32, u32),
+        scale: (f64, f64),
+        stretch: f64,
+        stretch_p: f64,
+        p: f64,
+        margin: f64,
+    },
+    HFlip {
+        p: f64,
+    },
+    VFlip {
+        p: f64,
+    },
+    /// RandomAffine: uniform (degrees / scale ranges) or normal (degrees / scale sigmas, in .0).
+    Affine {
+        normal: bool,
+        degrees: (f64, f64),
+        translate: (f64, f64),
+        scale: (f64, f64),
+        shear_x: (f64, f64),
+        shear_y: (f64, f64),
+        fill: [f64; 3],
+        p: f64,
+    },
+}
+
+pub type M3 = [[f64; 3]; 3];
+
+/// Per-sample geometric draws (forebay.geometric.params).
+#[derive(Clone, Debug, Default)]
+pub struct GeoParams {
+    pub sx: Vec<f64>,
+    pub sy: Vec<f64>,
+    pub fx: Vec<f64>,
+    pub fy: Vec<f64>,
+    pub sh: Vec<f64>,
+    pub sw: Vec<f64>,
+    pub y0: Vec<i64>,
+    pub x0: Vec<i64>,
+    pub ch: u32,
+    pub cw: u32,
+    pub crop: Vec<M3>,
+    pub affine_inv: Vec<M3>,
+    pub inv: Vec<M3>,
+    pub fwd: Vec<M3>,
+    pub fill: [f64; 3],
+    pub affine: bool,
+}
+
+const I3: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+fn matmul(a: &M3, b: &M3) -> M3 {
+    let mut c = [[0.0; 3]; 3];
+    for (i, row) in c.iter_mut().enumerate() {
+        for (j, v) in row.iter_mut().enumerate() {
+            *v = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
+        }
+    }
+    c
+}
+
+fn inv3(m: &M3) -> M3 {
+    let [[a, b, c], [d, e, f], [g, h, i]] = *m;
+    let (ca, cb, cc) = (e * i - f * h, f * g - d * i, d * h - e * g);
+    let det = a * ca + b * cb + c * cc;
+    let r = 1.0 / det;
+    [
+        [ca * r, (c * h - b * i) * r, (b * f - c * e) * r],
+        [cb * r, (a * i - c * g) * r, (c * d - a * f) * r],
+        [cc * r, (b * g - a * h) * r, (a * e - b * d) * r],
+    ]
+}
+
+/// torchvision _get_inverse_affine_matrix (centre 0): output -> input, relative to the centre.
+fn affine_inverse(angle: f64, tx: f64, ty: f64, scale: f64, shx: f64, shy: f64) -> M3 {
+    let rot = angle * (std::f64::consts::PI / 180.0);
+    let (sx, sy) = (
+        shx * (std::f64::consts::PI / 180.0),
+        shy * (std::f64::consts::PI / 180.0),
+    );
+    let a = (rot - sy).cos() / sy.cos();
+    let b = -(rot - sy).cos() * sx.tan() / sy.cos() - rot.sin();
+    let c = (rot - sy).sin() / sy.cos();
+    let d = -(rot - sy).sin() * sx.tan() / sy.cos() + rot.cos();
+    let (m00, m01, m10, m11) = (d / scale, -b / scale, -c / scale, a / scale);
+    [
+        [m00, m01, m00 * -tx + m01 * -ty],
+        [m10, m11, m10 * -tx + m11 * -ty],
+        [0.0, 0.0, 1.0],
+    ]
+}
+
+/// The geometric draws of `ops` for samples at `positions` of an (h, w) input.
+pub fn geometric_params(
+    ops: &[GeoOp],
+    seed: u64,
+    positions: &[u64],
+    h: u32,
+    w: u32,
+) -> Result<GeoParams, String> {
+    let n = positions.len();
+    let u = |i: usize, op: u32, k: u32| uniform(seed, positions[i], op, k);
+    let (hf, wf) = (h as f64, w as f64);
+    let mut g = GeoParams {
+        sx: vec![1.0; n],
+        sy: vec![1.0; n],
+        fx: vec![1.0; n],
+        fy: vec![1.0; n],
+        ch: h,
+        cw: w,
+        ..Default::default()
+    };
+    let mut aff = None;
+    for o in ops {
+        match o {
+            GeoOp::ScaleCrop {
+                size,
+                scale,
+                stretch,
+                stretch_p,
+                p,
+                margin,
+            } => {
+                (g.ch, g.cw) = *size;
+                let min_s = ((g.ch as f64 + margin) / hf).max((g.cw as f64 + margin) / wf);
+                for i in 0..n {
+                    let s = 2f64.powf(scale.0 + (scale.1 - scale.0) * u(i, 1, 0));
+                    let st = u(i, 1, 1) < *stretch_p;
+                    let ax = if st {
+                        s * 2f64.powf(-stretch + 2.0 * stretch * u(i, 1, 2))
+                    } else {
+                        s
+                    };
+                    let ay = if st {
+                        s * 2f64.powf(-stretch + 2.0 * stretch * u(i, 1, 3))
+                    } else {
+                        s
+                    };
+                    let on = u(i, 1, 4) < *p;
+                    g.sx[i] = if on { ax.max(min_s) } else { 1.0 };
+                    g.sy[i] = if on { ay.max(min_s) } else { 1.0 };
+                }
+            }
+            GeoOp::HFlip { p } => {
+                for i in 0..n {
+                    g.fx[i] = if u(i, 2, 0) < *p { -1.0 } else { 1.0 };
+                }
+            }
+            GeoOp::VFlip { p } => {
+                for i in 0..n {
+                    g.fy[i] = if u(i, 3, 0) < *p { -1.0 } else { 1.0 };
+                }
+            }
+            a @ GeoOp::Affine { .. } => aff = Some(a.clone()),
+        }
+    }
+    let (ch, cw) = (g.ch as f64, g.cw as f64);
+    for i in 0..n {
+        let (sh, sw) = (
+            (hf * g.sy[i]).round_ties_even(),
+            (wf * g.sx[i]).round_ties_even(),
+        );
+        if sh < ch || sw < cw {
+            return Err(format!(
+                "crop ({}, {}) larger than the (scaled) input ({h}, {w})",
+                g.ch, g.cw
+            ));
+        }
+        g.sh.push(sh);
+        g.sw.push(sw);
+        let y0 = (u(i, 4, 0) * (sh - ch)).floor();
+        let x0 = (u(i, 4, 1) * (sw - cw)).floor();
+        g.y0.push(y0 as i64);
+        g.x0.push(x0 as i64);
+        let (kx, ky) = (wf / sw, hf / sh);
+        let (fx, fy) = (g.fx[i], g.fy[i]);
+        g.crop.push([
+            [fx * kx, 0.0, kx * if fx < 0.0 { sw - x0 } else { x0 }],
+            [0.0, fy * ky, ky * if fy < 0.0 { sh - y0 } else { y0 }],
+            [0.0, 0.0, 1.0],
+        ]);
+    }
+    g.affine_inv = vec![I3; n];
+    if let Some(GeoOp::Affine {
+        normal: nrm,
+        degrees,
+        translate,
+        scale,
+        shear_x,
+        shear_y,
+        fill,
+        p,
+    }) = aff
+    {
+        g.affine = true;
+        g.fill = fill;
+        let c: M3 = [[1.0, 0.0, cw / 2.0], [0.0, 1.0, ch / 2.0], [0.0, 0.0, 1.0]];
+        let ci: M3 = [
+            [1.0, 0.0, -cw / 2.0],
+            [0.0, 1.0, -ch / 2.0],
+            [0.0, 0.0, 1.0],
+        ];
+        for i in 0..n {
+            let on = u(i, 5, 0) < p;
+            let pos = positions[i];
+            let (angle, tx, ty, sc) = if nrm {
+                (
+                    degrees.0 * normal(seed, pos, 5, 10),
+                    translate.0 * cw * normal(seed, pos, 5, 12),
+                    translate.1 * ch * normal(seed, pos, 5, 14),
+                    1.0 + scale.0 * normal(seed, pos, 5, 16),
+                )
+            } else {
+                (
+                    degrees.0 + (degrees.1 - degrees.0) * u(i, 5, 1),
+                    ((2.0 * u(i, 5, 2) - 1.0) * translate.0 * cw).round_ties_even(),
+                    ((2.0 * u(i, 5, 3) - 1.0) * translate.1 * ch).round_ties_even(),
+                    scale.0 + (scale.1 - scale.0) * u(i, 5, 4),
+                )
+            };
+            let shx = shear_x.0 + (shear_x.1 - shear_x.0) * u(i, 5, 5);
+            let shy = shear_y.0 + (shear_y.1 - shear_y.0) * u(i, 5, 6);
+            let m = if on {
+                affine_inverse(angle, tx, ty, sc, shx, shy)
+            } else {
+                affine_inverse(0.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+            };
+            g.affine_inv[i] = matmul(&matmul(&c, &m), &ci);
+        }
+    }
+    g.inv = g
+        .crop
+        .iter()
+        .zip(&g.affine_inv)
+        .map(|(a, b)| matmul(a, b))
+        .collect();
+    g.fwd = g.inv.iter().map(inv3).collect();
+    Ok(g)
+}
+
+/// ColorJitter: (brightness, contrast, saturation, hue, p, random_order, asymmetric).
+pub type Jitter = (f64, f64, f64, f64, f64, bool, f64);
+/// RandomErasing: (p, scale lo, hi, ratio lo, hi, mode 0 const / 1 rand / 2 pixel, value).
+pub type Erase = (f64, f64, f64, f64, f64, u8, [f64; 3]);
+
+/// The photometric / erasing ops (forebay.augment), normalised by the Python side.
+#[derive(Clone, Debug, Default)]
+pub struct AugSpec {
+    pub jitter: Option<Jitter>,
+    pub gray_p: Option<f64>,
+    /// RandomGamma: (lo, hi, p).
+    pub gamma: Option<(f64, f64, f64)>,
+    /// GaussianBlur: (sigma lo, hi, p).
+    pub blur: Option<(f64, f64, f64)>,
+    pub erase: Option<Erase>,
+    /// Occlude: (p, count lo, hi, size lo, hi).
+    pub occlude: Option<(f64, i64, i64, i64, i64)>,
+}
+
+const OP_CJ: u32 = 16;
+const OP_GRAY: u32 = 17;
+const OP_GAMMA: u32 = 18;
+const OP_BLUR: u32 = 19;
+const OP_ERASE: u32 = 20;
+const OP_OCCLUDE: u32 = 21;
+const COLUMN_SALT: u32 = 1000;
+const CJ_NONE: i32 = 4;
+
+/// Per-sample photometric draws (forebay.augment.params, without the geometric part).
+#[derive(Clone, Debug, Default)]
+pub struct AugParams {
+    pub cj_factors: Vec<[f64; 4]>,
+    pub cj_order: Vec<[i32; 4]>,
+    pub gray: Vec<bool>,
+    pub gamma: Vec<f64>,
+    pub blur_on: Vec<bool>,
+    pub sigma: Vec<f64>,
+    pub erase: Vec<[i64; 4]>,
+    pub erase_value: Vec<[f64; 3]>,
+    pub erase_key: Vec<i64>,
+    /// [n][count hi][4] (y0, x0, h, w; h 0: none).
+    pub occlude: Vec<Vec<[i64; 4]>>,
+}
+
+/// The photometric draws of `spec` for column `column` of samples at `positions`, output (ch, cw).
+pub fn augment_params(
+    spec: &AugSpec,
+    seed: u64,
+    positions: &[u64],
+    ch: u32,
+    cw: u32,
+    column: u32,
+) -> AugParams {
+    let n = positions.len();
+    let u = |i: usize, op: u32, k: u32| uniform(seed, positions[i], op, k);
+    let mut a = AugParams {
+        cj_factors: vec![[1.0; 4]; n],
+        cj_order: vec![[CJ_NONE; 4]; n],
+        ..Default::default()
+    };
+    if let Some((b, c, s, hue, p, random_order, asym)) = spec.jitter {
+        for i in 0..n {
+            let own = column > 0 && asym > 0.0 && u(i, OP_CJ, 15) < asym;
+            let ucj = |k: u32| {
+                if own {
+                    uniform(seed, positions[i], OP_CJ + COLUMN_SALT * column, k)
+                } else {
+                    u(i, OP_CJ, k)
+                }
+            };
+            let on = ucj(0) < p;
+            let f = &mut a.cj_factors[i];
+            for (k, x) in [b, c, s].into_iter().enumerate() {
+                let (lo, hi) = ((1.0 - x).max(0.0), 1.0 + x);
+                f[k] = lo + (hi - lo) * ucj(1 + k as u32);
+            }
+            f[3] = -hue + 2.0 * hue * ucj(4);
+            let mut perm = [0usize, 1, 2, 3];
+            if random_order {
+                let keys = [ucj(5), ucj(6), ucj(7), ucj(8)];
+                perm.sort_by(|&x, &y| keys[x].total_cmp(&keys[y])); // (stable, as numpy's kind="stable")
+            }
+            let active = [b > 0.0, c > 0.0, s > 0.0, hue > 0.0];
+            for (j, &q) in perm.iter().enumerate() {
+                a.cj_order[i][j] = if active[q] && on { q as i32 } else { CJ_NONE };
+            }
+        }
+    }
+    a.gray = (0..n)
+        .map(|i| spec.gray_p.is_some_and(|p| u(i, OP_GRAY, 0) < p))
+        .collect();
+    a.gamma = (0..n)
+        .map(|i| match spec.gamma {
+            Some((lo, hi, p)) if u(i, OP_GAMMA, 0) < p => lo + (hi - lo) * u(i, OP_GAMMA, 1),
+            _ => 1.0,
+        })
+        .collect();
+    a.blur_on = (0..n)
+        .map(|i| spec.blur.is_some_and(|(_, _, p)| u(i, OP_BLUR, 0) < p))
+        .collect();
+    a.sigma = (0..n)
+        .map(|i| {
+            spec.blur
+                .map_or(1.0, |(lo, hi, _)| lo + (hi - lo) * u(i, OP_BLUR, 1))
+        })
+        .collect();
+    a.erase = vec![[0; 4]; n];
+    a.erase_value = vec![[0.0; 3]; n];
+    a.erase_key = vec![0; n];
+    if let Some((p, s0, s1, r0, r1, mode, value)) = spec.erase {
+        let area = ch as f64 * cw as f64;
+        let (l0, l1) = (r0.ln(), r1.ln());
+        for i in 0..n {
+            let mut done = u(i, OP_ERASE, 0) >= p;
+            for t in 0..10u32 {
+                let ea = area * (s0 + (s1 - s0) * u(i, OP_ERASE, 1 + 4 * t));
+                let ar = (l0 + (l1 - l0) * u(i, OP_ERASE, 2 + 4 * t)).exp();
+                let h = (ea * ar).sqrt().round_ties_even() as i64;
+                let w = (ea / ar).sqrt().round_ties_even() as i64;
+                let ok = !done && h < ch as i64 && w < cw as i64;
+                let y = (u(i, OP_ERASE, 3 + 4 * t) * (ch as i64 - h + 1) as f64).floor() as i64;
+                let x = (u(i, OP_ERASE, 4 + 4 * t) * (cw as i64 - w + 1) as f64).floor() as i64;
+                if ok {
+                    a.erase[i] = [y, x, h, w];
+                }
+                done |= ok;
+            }
+            a.erase_value[i] = match mode {
+                0 => value,
+                1 => std::array::from_fn(|c| {
+                    let u1 = u(i, OP_ERASE, 60 + 2 * c as u32).max(1e-300);
+                    let u2 = u(i, OP_ERASE, 61 + 2 * c as u32);
+                    (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
+                }),
+                _ => [0.0; 3],
+            };
+            a.erase_key[i] = (u(i, OP_ERASE, 59) * 2f64.powi(32)).floor() as i64;
+        }
+    }
+    let m = spec
+        .occlude
+        .map_or(0, |(_, _, hi, _, _)| hi.max(0) as usize);
+    a.occlude = vec![vec![[0; 4]; m]; n];
+    if let Some((p, c0, c1, s0, s1)) = spec.occlude {
+        for i in 0..n {
+            let on = u(i, OP_OCCLUDE, 0) < p;
+            let cnt = c0 + (u(i, OP_OCCLUDE, 1) * (c1 - c0 + 1) as f64).floor() as i64;
+            for t in 0..m {
+                let tt = t as u32;
+                let x0 = (u(i, OP_OCCLUDE, 2 + 4 * tt) * cw as f64).floor() as i64;
+                let y0 = (u(i, OP_OCCLUDE, 3 + 4 * tt) * ch as f64).floor() as i64;
+                let dx = s0 + (u(i, OP_OCCLUDE, 4 + 4 * tt) * (s1 - s0) as f64).floor() as i64;
+                let dy = s0 + (u(i, OP_OCCLUDE, 5 + 4 * tt) * (s1 - s0) as f64).floor() as i64;
+                if on && (t as i64) < cnt {
+                    a.occlude[i][t] = [y0, x0, dy, dx];
+                }
+            }
+        }
+    }
+    a
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Values from forebay.geometric.uniform (Python): uniform(5, 7, 3, 1) and friends.
+    #[test]
+    fn uniform_matches_python() {
+        assert_eq!(uniform(5, 7, 3, 1), 0.030479903063019176);
+    }
+
+    #[test]
+    fn inverse_is_inverse() {
+        let m = affine_inverse(17.0, 3.0, -2.0, 1.2, 5.0, -3.0);
+        let p = matmul(&m, &inv3(&m));
+        for (i, row) in p.iter().enumerate() {
+            for (j, v) in row.iter().enumerate() {
+                assert!((v - if i == j { 1.0 } else { 0.0 }).abs() < 1e-12);
+            }
+        }
+    }
+}

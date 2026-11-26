@@ -2,6 +2,7 @@
 //! (config, step, rank). See `plan` for the stream/sharding model, `items` for what an epoch is made
 //! of (per sample, segments, weighted, tables), `shuffle` for the block + buffer shuffle, `sampler`
 //! for clips and frames, `keys` for the Philox draws behind every random choice.
+pub mod augment;
 pub mod bucket;
 pub mod budget;
 pub mod feistel;

@@ -171,7 +171,59 @@ def uniform(seed: int, positions, op: int, k: int) -> np.ndarray:
     return (x >> _S11).astype(np.float64) / float(1 << 53)
 
 
+def _native_geo(ops) -> list:
+    """The geometric ops as forebay_plan::augment's (kind, numbers) spec."""
+    spec = []
+    for o in ops:
+        if isinstance(o, RandomScaleCrop):
+            spec.append(("scale_crop", [o.size[0], o.size[1], o.scale[0], o.scale[1], o.stretch, o.stretch_p, o.p,
+                                        o.margin]))
+        elif isinstance(o, HFlip):
+            spec.append(("hflip", [o.p]))
+        elif isinstance(o, VFlip):
+            spec.append(("vflip", [o.p]))
+        elif isinstance(o, RandomAffine):
+            tr = o.translate or (0.0, 0.0)
+            if o.dist == "normal":
+                dg, sc, shx, shy = (float(o.degrees), 0.0), (float(o.scale or 0.0), 0.0), (0.0, 0.0), (0.0, 0.0)
+            elif o.dist == "uniform":
+                dg, sc, sh = _range(o.degrees, "degrees"), o.scale or (1.0, 1.0), o.shear
+                if sh is None:
+                    shx, shy = (0.0, 0.0), (0.0, 0.0)
+                elif isinstance(sh, (int, float)):
+                    shx, shy = _range(sh, "shear"), (0.0, 0.0)
+                elif len(sh) == 2:
+                    shx, shy = (float(sh[0]), float(sh[1])), (0.0, 0.0)
+                else:
+                    shx, shy = (float(sh[0]), float(sh[1])), (float(sh[2]), float(sh[3]))
+            else:
+                raise ValueError("RandomAffine.dist: 'uniform' or 'normal'")
+            spec.append(("affine", [float(o.dist == "normal"), dg[0], dg[1], tr[0], tr[1], sc[0], sc[1], shx[0], shx[1],
+                                    shy[0], shy[1], *[float(v) for v in o.fill], o.p]))
+        else:
+            raise TypeError(f"unknown geometric op {o!r}")
+    return spec
+
+
+def _from_native(d: dict) -> dict:
+    """forebay_plan::augment's (bytes, dtype, shape) arrays as numpy arrays (other values as is)."""
+    return {k: (np.frombuffer(v[0], v[1]).reshape(v[2]).copy() if isinstance(v, tuple) and len(v) == 3
+                and isinstance(v[0], bytes) else v) for k, v in d.items()}
+
+
 def params(ops, seed: int, positions, H: int, W: int) -> dict:
+    """The geometric draws (see _params_py, the reference), made in Rust (forebay_plan::augment):
+    one call per batch with the GIL released."""
+    from forebay import _forebay
+
+    pos = np.asarray(positions, np.int64).reshape(-1)
+    d = _from_native(_forebay.augment_draws(_native_geo(ops), None, int(seed) & 0xFFFFFFFFFFFFFFFF,
+                                           pos.tolist(), int(H), int(W)))
+    d["ch"], d["cw"] = int(d["ch"]), int(d["cw"])
+    return d
+
+
+def _params_py(ops, seed: int, positions, H: int, W: int) -> dict:
     """Per-sample sx, sy (resize factors), fx, fy (+-1 flips), scaled size sh, sw, crop origin
     y0, x0 and output size (ch, cw); and the maps in continuous pixel coordinates (pixel i spans
     [i, i + 1)): crop [n, 3, 3] (source <- pre-affine output), affine_inv [n, 3, 3] (pre-affine

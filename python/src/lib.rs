@@ -1,6 +1,7 @@
 //! Python bindings for forebay. The Python package lives in `python/forebay`.
 use pyo3::prelude::*;
 
+mod augment;
 #[cfg(feature = "cuda")]
 mod cuda;
 #[cfg(feature = "cuda")]
@@ -13,6 +14,7 @@ fn _forebay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add("HAS_CUDA", cfg!(feature = "cuda"))?;
     index::register(m)?;
+    augment::register(m)?;
     #[cfg(feature = "cuda")]
     cuda::register(m)?;
     #[cfg(feature = "cuda")]

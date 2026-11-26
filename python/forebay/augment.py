@@ -37,6 +37,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from forebay.geometric import HFlip, RandomAffine, RandomScaleCrop, VFlip, uniform
+from forebay.geometric import _params_py as _geometric_params_py
 from forebay.geometric import params as geometric_params
 
 _GEOMETRIC = (RandomScaleCrop, HFlip, VFlip, RandomAffine)
@@ -150,7 +151,61 @@ def _one(ops, t):
     return next((o for o in ops if isinstance(o, t)), None)
 
 
+def _native_aug(ops) -> dict:
+    """The photometric ops as forebay_plan::augment's spec (numbers per op)."""
+    d = {}
+    cj = _one(ops, ColorJitter)
+    if cj is not None:
+        d["jitter"] = [cj.brightness, cj.contrast, cj.saturation, cj.hue, cj.p, float(cj.random_order), cj.asymmetric]
+    gr = _one(ops, RandomGrayscale)
+    if gr is not None:
+        d["gray"] = [gr.p]
+    gm = _one(ops, RandomGamma)
+    if gm is not None:
+        d["gamma"] = [gm.gamma[0], gm.gamma[1], gm.p]
+    bl = _one(ops, GaussianBlur)
+    if bl is not None:
+        d["blur"] = [bl.sigma[0], bl.sigma[1], bl.p]
+    er = _one(ops, RandomErasing)
+    if er is not None:
+        if er.mode not in ("const", "rand", "pixel"):
+            raise ValueError("RandomErasing.mode: 'const', 'rand' or 'pixel'")
+        d["erase"] = [er.p, er.scale[0], er.scale[1], er.ratio[0], er.ratio[1],
+                      {"const": 0, "rand": 1, "pixel": 2}[er.mode], *_value3(er)]
+    oc = _one(ops, Occlude)
+    if oc is not None:
+        d["occlude"] = [oc.p, oc.count[0], oc.count[1], oc.size[0], oc.size[1]]
+    return d
+
+
 def params(ops, seed: int, positions, H: int, W: int, column: int = 0, geo: dict | None = None) -> dict:
+    """Every draw, per sample (see _params_py, the reference), made in Rust (forebay_plan::augment):
+    one call per batch with the GIL released (~80 numpy calls per batch before: 1-2 ms of
+    GIL-holding host time). geo: the geometric draws when already made (shared by the columns)."""
+    from forebay import _forebay
+    from forebay.geometric import _from_native, _native_geo
+
+    _check(ops)
+    pos = np.asarray(positions, np.int64).reshape(-1)
+    gops = [o for o in ops if isinstance(o, _GEOMETRIC)]
+    d = _from_native(_forebay.augment_draws([] if (geo is not None or not gops) else _native_geo(gops),
+                                           _native_aug(ops), int(seed) & 0xFFFFFFFFFFFFFFFF, pos.tolist(),
+                                           int(H) if geo is None else int(geo["ch"]),
+                                           int(W) if geo is None else int(geo["cw"]), int(column)))
+    keys = ("sx", "sy", "fx", "fy", "sh", "sw", "y0", "x0", "ch", "cw", "crop", "affine_inv", "inv", "fwd", "fill",
+            "affine")
+    if geo is not None:
+        g = geo
+    elif gops:
+        g = {k: d.pop(k) for k in keys}
+        g["ch"], g["cw"] = int(g["ch"]), int(g["cw"])
+    else:
+        g = None
+    ch, cw = (g["ch"], g["cw"]) if g is not None else (H, W)
+    return dict(geometric=g, ch=int(ch), cw=int(cw), **d)
+
+
+def _params_py(ops, seed: int, positions, H: int, W: int, column: int = 0, geo: dict | None = None) -> dict:
     """Every draw, per sample (numpy): geometric (forebay.geometric.params, or None), ColorJitter
     factors [n, 4] and order codes [n, 4], grayscale [n], gamma [n], blur on / sigma [n], erase box
     [n, 4] (i, j, h, w; h = 0: none), occlusion boxes, output size (ch, cw). `column`: which
@@ -163,7 +218,7 @@ def params(ops, seed: int, positions, H: int, W: int, column: int = 0, geo: dict
     u = lambda op, k: uniform(seed, pos, op, k)  # noqa: E731
     geo_pr = geo
     geo = [o for o in ops if isinstance(o, _GEOMETRIC)]
-    g = geo_pr if geo_pr is not None else (geometric_params(geo, seed, pos, H, W) if geo else None)
+    g = geo_pr if geo_pr is not None else (_geometric_params_py(geo, seed, pos, H, W) if geo else None)
     ch, cw = (g["ch"], g["cw"]) if g is not None else (H, W)
     out = dict(geometric=g, ch=int(ch), cw=int(cw))
     cj = _one(ops, ColorJitter)
