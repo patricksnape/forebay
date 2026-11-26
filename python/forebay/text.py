@@ -187,12 +187,6 @@ def _worker_init(tokenizer):
     _WORKER_TOKENIZER[0] = tokenizer
 
 
-def _ping():
-    import time
-
-    time.sleep(0.2)  # (busy, so each concurrent ping starts its own worker)
-
-
 def _worker_tokenize(texts):
     out = _WORKER_TOKENIZER[0](texts)
     if hasattr(out, "numpy"):  # a torch tensor: sent back as an array (no shared-memory handles)
@@ -220,11 +214,22 @@ class Text:
         d["_pool"] = None  # (a process pool does not pickle; a copy starts its own)
         return d
 
+    def close(self):
+        """Stop the tokenizer workers (also when the stage is garbage-collected)."""
+        if self._pool is not None:
+            self._pool.terminate()
+            self._pool = None
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:  # (interpreter shutdown)
+            pass
+
     def _tokenize(self, texts):
         if self.workers <= 0 or len(texts) < 2 * self.workers:
             return self.tokenizer(texts)
         if self._pool is None:
-            import concurrent.futures as cf
             import multiprocessing as mp
             import sys
             import types
@@ -233,19 +238,17 @@ class Text:
             # spawned child re-runs the parent's main script unless it is guarded by
             # `if __name__ == "__main__"` (an unguarded training script would start again in
             # every worker): the workers start while __main__ is a stub, so they import only
-            # forebay and the tokenizer's own module. (spawn pools start a worker per submit while
-            # none is idle: one busy ping per worker starts them all now.)
-            self._pool = cf.ProcessPoolExecutor(self.workers, mp_context=mp.get_context("spawn"),
-                                                initializer=_worker_init, initargs=(self.tokenizer,))
+            # forebay and the tokenizer's own module. multiprocessing.Pool starts every worker in
+            # its constructor (concurrent.futures spawns on demand, some after the stub is gone).
             main = sys.modules["__main__"]
             sys.modules["__main__"] = types.ModuleType("__main__")
             try:
-                for fut in [self._pool.submit(_ping) for _ in range(self.workers)]:
-                    fut.result()
+                self._pool = mp.get_context("spawn").Pool(self.workers, initializer=_worker_init,
+                                                          initargs=(self.tokenizer,))
             finally:
                 sys.modules["__main__"] = main
         k = -(-len(texts) // self.workers)
-        parts = list(self._pool.map(_worker_tokenize, [texts[i:i + k] for i in range(0, len(texts), k)]))
+        parts = self._pool.map(_worker_tokenize, [texts[i:i + k] for i in range(0, len(texts), k)])
         arr = np.concatenate([a for _, a in parts])
         if parts[0][0] == "torch":
             import torch

@@ -46,24 +46,36 @@ def test_tokenize_workers_equal_serial():
         assert np.array_equal(t._tokenize(texts), _toy_tokenizer(texts))
         assert pickle.loads(pickle.dumps(t))._pool is None  # (a copy starts its own pool)
     finally:
-        if t._pool is not None:
-            t._pool.shutdown()
+        t.close()
 
 
 def test_tokenize_workers_do_not_rerun_unguarded_main(tmp_path):
-    """Spawned tokenizer workers must not re-run a script without `if __name__ == "__main__"`."""
+    """Spawned tokenizer workers must not re-run a script without `if __name__ == "__main__"`,
+    also when they start slowly (open_clip's tokenizer: concurrent.futures then spawned a worker
+    on demand after the stub was gone, and that worker re-ran the script)."""
+    import os
     import subprocess
     import sys
 
+    (tmp_path / "slowtok.py").write_text(
+        "import time, numpy as np\n"
+        "class SlowTok:\n"
+        "    def __setstate__(self, s):\n"
+        "        time.sleep(1.0)  # (slow worker start-up)\n"
+        "    def __call__(self, texts):\n"
+        "        return np.char.str_len(texts)\n")
     script = tmp_path / "unguarded.py"
     script.write_text(
-        "import functools, numpy as np\n"
+        "import numpy as np\n"
         "from forebay.text import Text\n"
+        "from slowtok import SlowTok\n"
         "print('body', flush=True)\n"
-        "t = Text('txt', (), 0, None, functools.partial(np.char.str_len), None, workers=3)\n"
-        "texts = [f't{i}' * (i % 5 + 1) for i in range(60)]\n"
-        "assert np.array_equal(t._tokenize(texts), np.char.str_len(texts))\n"
-        "t._pool.shutdown()\n")
-    out = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=120)
+        "t = Text('txt', (), 0, None, SlowTok(), None, workers=4)\n"
+        "texts = [f't{i}' * (i % 5 + 1) for i in range(64)]\n"
+        "for _ in range(3):\n"
+        "    assert np.array_equal(t._tokenize(texts), np.char.str_len(texts))\n"
+        "t.close()\n")
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(tmp_path), os.environ.get("PYTHONPATH", "")]))
+    out = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=120, env=env)
     assert out.returncode == 0, out.stderr[-2000:]
     assert out.stdout.count("body") == 1
