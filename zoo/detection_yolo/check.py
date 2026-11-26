@@ -48,7 +48,7 @@ class FakeDS:
 
 def label(j):
     h, w = sizes[j]
-    im = b["image"][j, :, :h, :w].permute(1, 2, 0).cpu().numpy().copy()
+    im = b["image"][j, :, :h, :w].permute(1, 2, 0).cpu().numpy()[..., ::-1].copy()  # (ultralytics: BGR)
     return {"img": im, "resized_shape": (int(h), int(w)), "ori_shape": (int(h), int(w)), "im_file": str(j),
             "cls": np.asarray(b["cls"][j]).reshape(-1, 1).astype(np.float32),
             "instances": Instances(np.asarray(b["boxes"][j], np.float32).reshape(-1, 4), np.zeros((0, 1000, 2), np.float32),
@@ -71,7 +71,23 @@ for i in range(len(pos)):
     rp = UA.RandomPerspective(degrees=0.0, translate=0.1, scale=0.5, size=(L.S, L.S))
     rp._compute_affine_matrix = lambda img, size, i=i: (pr["M"][i].astype(np.float32), float(pr["scale"][i]))
     lab = rp(lab)
-    ref = lab["img"].astype(np.float32)
+    # RandomHSV (np.random.uniform gains) and RandomFlip (random.random() < p), replayed.
+    hsv = UA.RandomHSV(hgain=0.015, sgain=0.7, vgain=0.4)
+    orig_np_uniform = np.random.uniform
+    np.random.uniform = lambda a, c, n: pr["gains"][i] / np.array([0.015, 0.7, 0.4])
+    try:
+        lab = hsv(lab)
+    finally:
+        np.random.uniform = orig_np_uniform
+    flip = UA.RandomFlip(p=0.5, direction="horizontal")
+    orig_random = random.random
+    random.random = lambda: 0.0 if pr["flip"][i] else 1.0
+    try:
+        lab = flip(lab)
+    finally:
+        random.random = orig_random
+    lab["instances"].convert_bbox(format="xyxy")
+    ref = lab["img"][..., ::-1].astype(np.float32)
     got = img[i].permute(1, 2, 0).cpu().numpy().astype(np.float32)
     pix.append(np.abs(got - ref).mean())
     rb = lab["instances"].bboxes
@@ -79,7 +95,7 @@ for i in range(len(pos)):
     if len(rb) == len(boxes[i]) and len(rb):
         box_ok &= np.allclose(rb, boxes[i].numpy(), atol=0.05)
         box_ok &= np.array_equal(lab["cls"].reshape(-1).astype(np.int64), cls[i].numpy())
-r.check("mosaic + perspective image vs ultralytics (same draws), mean abs uint8", np.mean(pix) < 1.0,
+r.check("mosaic + perspective + HSV + flip vs ultralytics (same draws), mean abs uint8", np.mean(pix) < 0.05,
         mean=float(np.mean(pix)), worst=float(max(pix)))
 r.check("kept boxes: same count per image as ultralytics", bool(n_ok))
 r.check("boxes and classes == ultralytics (same draws)", bool(box_ok))
@@ -92,5 +108,6 @@ tx = P["M"][:, 0, 2] + P["scale"] * L.S  # (M = T R C: tx = T - s x size / 2, si
 r.check("translation ~ s x U(0.4, 0.6)", abs(tx.mean() / L.S - 0.5) < 0.005 and tx.min() / L.S >= 0.4 - 1e-9
         and tx.max() / L.S <= 0.6 + 1e-9)
 r.gap("partners come from the batch; ultralytics draws them from a buffer of recently loaded images")
-r.gap("RandomHSV (ultralytics' HSV gains), CopyPaste, MixUp after the mosaic: not forebay ops yet")
+r.gap("CopyPaste and MixUp after the mosaic (ultralytics defaults 0): not forebay ops yet")
+r.gap("RandomHSV's HSV -> RGB is OpenCV's float path in float32 on the GPU: 1 level on ~0.02% of pixels")
 r.done()

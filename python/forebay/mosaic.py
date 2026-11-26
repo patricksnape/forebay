@@ -35,6 +35,10 @@ class Mosaic:
     scale: float = 0.5
     shear: float = 0.0
     fill: int = 114
+    #: ultralytics RandomHSV gains (h, s, v) after the warp (None: off): OpenCV's 8-bit HSV
+    #: conversion (fixed-point tables), per-image LUTs; then RandomFlip (horizontal, p fliplr).
+    hsv: tuple | None = (0.015, 0.7, 0.4)
+    fliplr: float = 0.5
     boxes: str = "boxes"
     cls: str = "cls"
 
@@ -70,7 +74,74 @@ def params(m: Mosaic, seed: int, positions) -> dict:
         T[1, 2] = ((0.5 - m.translate) + 2 * m.translate * u(11)[i]) * s
         M[i] = T @ S @ R @ C
         scale[i] = sc
-    return dict(on=on, partners=partners, yc=yc, xc=xc, M=M, scale=scale)
+    gains = np.stack([2 * u(12 + k) - 1 for k in range(3)], 1) * (np.asarray(m.hsv) if m.hsv else 0.0)
+    flip = u(15) < m.fliplr
+    return dict(on=on, partners=partners, yc=yc, xc=xc, M=M, scale=scale, gains=gains, flip=flip)
+
+
+_SH = 12
+_SDIV = np.array([0] + [int(round((255 << _SH) / i)) for i in range(1, 256)], np.int64)
+_HDIV = np.array([0] + [int(round((180 << _SH) / (6.0 * i))) for i in range(1, 256)], np.int64)
+# OpenCV's sector_data ((b, g, r) entries of {v, p, q, t}) reordered to (r, g, b).
+_SECT = np.array([[0, 3, 1], [2, 0, 1], [1, 0, 3], [1, 2, 0], [3, 1, 0], [0, 1, 2]])
+
+
+def _rgb2hsv(x):
+    """OpenCV's 8-bit RGB -> HSV (H 0..179; hsv_shift 12 tables): x uint8 [B, 3, H, W] -> int64."""
+    import torch
+
+    dev = x.device
+    sdiv, hdiv = torch.as_tensor(_SDIV, device=dev), torch.as_tensor(_HDIV, device=dev)
+    r, g, b = (x[:, k].long() for k in range(3))
+    v = torch.maximum(torch.maximum(r, g), b)
+    diff = v - torch.minimum(torch.minimum(r, g), b)
+    vr = torch.where(v == r, -1, 0)
+    vg = torch.where(v == g, -1, 0)
+    sat = (diff * sdiv[v] + (1 << (_SH - 1))) >> _SH
+    h = (vr & (g - b)) + (~vr & ((vg & (b - r + 2 * diff)) + ((~vg) & (r - g + 4 * diff))))
+    h = (h * hdiv[diff] + (1 << (_SH - 1))) >> _SH
+    h = h + torch.where(h < 0, 180, 0)
+    return h, sat, v
+
+
+def _hsv2rgb(h, sat, v):
+    """OpenCV's 8-bit HSV -> RGB (float32: h x 6/180 as a float32 constant, truncation): within one
+    level of cv2 on 0.02% of pixels (float evaluation order)."""
+    import torch
+
+    f32 = torch.float32
+    hh = h.to(f32) * np.float32(6.0 / 180)
+    ss = sat.to(f32) * np.float32(1.0 / 255)
+    vv = v.to(f32) * np.float32(1.0 / 255)
+    hh = torch.where(hh >= 6, hh - 6, hh)
+    sector = torch.floor(hh).long()
+    f = hh - sector.to(f32)
+    sector = torch.where(sector >= 6, 0, sector)
+    tab = torch.stack([vv, vv * (1 - ss), vv * (1 - ss * f), vv * (1 - ss * (1 - f))], -1)
+    idx = torch.as_tensor(_SECT, device=h.device)[sector]  # [..., 3] (r, g, b) table entries
+    out = torch.gather(tab, -1, idx)
+    out = torch.where((sat == 0)[..., None], vv[..., None], out)
+    return torch.trunc(out * 255).clamp(0, 255).to(torch.uint8).permute(0, 3, 1, 2)
+
+
+def hsv_jitter(x, gains):
+    """ultralytics RandomHSV with per-image gains [B, 3] (r in U(-1, 1) x (hgain, sgain, vgain))."""
+    import torch
+
+    from forebay.geometric import to_device
+
+    xs = np.arange(256, dtype=np.float64)
+    luts = np.zeros((len(gains), 3, 256), np.int64)
+    for i, r in enumerate(gains):
+        luts[i, 0] = ((xs + r[0] * 180) % 180).astype(np.uint8)
+        luts[i, 1] = np.clip(xs * (r[1] + 1), 0, 255).astype(np.uint8)
+        luts[i, 2] = np.clip(xs * (r[2] + 1), 0, 255).astype(np.uint8)
+        luts[i, 1, 0] = 0
+    lut = to_device(luts, x.device)
+    h, sat, v = _rgb2hsv(x)
+    B = x.shape[0]
+    g = lambda c, t: torch.gather(lut[:, c], 1, t.reshape(B, -1)).reshape(t.shape)  # noqa: E731
+    return _hsv2rgb(g(0, h), g(1, sat), g(2, v))
 
 
 def layout(s, xc, yc, sizes):
@@ -167,8 +238,14 @@ def apply(images, sizes, boxes, cls, m: Mosaic, seed: int, positions):
             nb = np.zeros((0, 4))
         out_boxes.append(torch.as_tensor(nb, dtype=torch.float32))
         out_cls.append(torch.as_tensor(c, dtype=torch.int64))
-    out = warp(canvases, pr["M"], s, float(m.fill))
-    return out.round().clamp(0, 255).to(torch.uint8), out_boxes, out_cls
+    out = warp(canvases, pr["M"], s, float(m.fill)).round().clamp(0, 255).to(torch.uint8)
+    if m.hsv:
+        out = hsv_jitter(out, pr["gains"])
+    for i in np.flatnonzero(pr["flip"]):  # RandomFlip (horizontal): image and boxes
+        out[i] = out[i].flip(-1)
+        b = out_boxes[i].clone()
+        out_boxes[i][:, 0], out_boxes[i][:, 2] = s - b[:, 2], s - b[:, 0]
+    return out, out_boxes, out_cls
 
 
 class MosaicStage:
