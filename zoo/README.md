@@ -47,7 +47,7 @@ Every entry also measures three loaders delivering the same batch to the GPU (zo
 | flow_raft (Sintel pairs + flow, B 6) | 57/s (RAFT FlowDataset, 12 workers) | 626/s (x11.0) | 1,133/s (x19.9) |
 | ava256 (8 cameras of one capture, B 16) | 16/s (official loader, 4 workers) | 299/s (x19; AVIF in zips) | 1,162/s (x73) |
 | medical_monai (MSD spleen, 96^3 x 4 per volume, B 8) | 36/s (CacheDataset, 4 workers) | 1,213/s (x34; ingested volumes) | 1,139/s (window plan) |
-| faces_star (300VW, 8 x 256^2 clips, B 8) | 117/s (STAR clip loader on frame JPEGs, 12 workers) | 145/s NVDEC (x1.2) | 330/s hybrid NVDEC + CPU (x2.8) |
+| faces_star (300VW, 8 x 256^2 clips, B 8) | 95/s (STAR clip loader on frame JPEGs, 8 workers) | 148/s NVDEC (x1.6); 343/s hybrid NVDEC + CPU (x3.6) | 1,544/s per-track cropped videos (x16); 1,380/s on STAR's own JPEG frames (x15) |
 | video_multiview (K400 val, 5 clips x 3 crops) | 264 views/s (decord, 12 workers) | 112/s; + decoded pool 311/s | ingested + pool 337/s; + hybrid 768/s (x2.9) |
 | sd_kohya (COCO + LVIS tags, 13 buckets, B 8) | 342/s (kohya dataset, 8 workers) | 3,000/s (x8.8) | |
 | detection_lvis (RFS + aspect grouping, B 16) | 330/s (detectron2 mapper, 12 workers) | 2,892/s (x8.8) | |
@@ -69,7 +69,7 @@ start-up and kernel compiles, is in the bench output as "cold").
 | flow_raft | +1.4 / +0.1 / 1.8 s | +0.5 / +0.3 / 0.3 s | +0.5 / +0.3 / 0.3 s |
 | ava256 | +8.6 / +0.8 / 19.7 s | +2.0 / +2.4 / 1.4 s | +2.0 / +2.0 / 1.4 s |
 | medical_monai | +2.6 / +0.1 / 13.9 s | +1.5 / +0.6 / 0.7 s | +5.6 / +0.6 / 2.2 s (window arena) |
-| faces_star | +2.0 / +0.0 / 1.4 s | +0.3 / +0.5 / 0.2 s | +0.1 / +0.6 / 0.2 s |
+| faces_star | +1.4 / +0.0 / 0.8 s | +0.4 / +0.7 / 0.25 s (hybrid) | +0.2 / +0.4 / 0.13 s (cropped videos); +0.2 / +0.2 / 0.12 s (JPEG frames) |
 | video_multiview | +2.2 / +0.0 / 1.9 s | +0.3 / +0.6 / 0.5 s | +0.3 / +1.5 / 0.25 s (hybrid) |
 | sd_kohya | +0.9 to +1.4 (8 / 12 workers) / +0.0 / 0.7 s | +1.1 / +0.2 / 0.5 s | |
 | detection_lvis | +1.0 / +0.2 / 1.2 s | +1.0 / +0.3 / 0.5 s | |

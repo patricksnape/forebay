@@ -89,13 +89,13 @@ def canonical(workers):
     return gen()
 
 
-def forebay(pipe):
+def forebay(pipe, column="video"):
     def gen():
         it = iter(pipe.to_torch("cuda:0"))
         try:
             for _, b in it:
                 _bench._check(b)
-                yield b["video"], b["lmk"]
+                yield b[column], b["lmk"]
         finally:
             it.close()
     return gen
@@ -105,8 +105,15 @@ if __name__ == "__main__":
     w, _ = _bench.best_workers(canonical, options=(4, 8, 12), batches=20, warm=4)
     fbp = L.pipeline(uri, meta, batch=B, frames=T, size=S)
     hyb = L.pipeline(uri, meta, batch=B, frames=T, size=S, decode="hybrid")
+    pre = L.pipeline_precrop(os.path.join(meta, "lance-precrop"), meta, batch=B, frames=T, size=S)
+    jpg = L.pipeline_frames(os.path.join(meta, "lance-jpeg"), meta, batch=B, frames=T, size=S)
     _bench.compare("faces_star", {f"STAR clip loader (workers {w})": lambda: canonical(w),
                                   "forebay (videos, NVDEC)": forebay(fbp),
-                                  "forebay (videos, hybrid NVDEC + CPU)": forebay(hyb)}, batches=40, warm=6)
+                                  "forebay (videos, hybrid NVDEC + CPU)": forebay(hyb),
+                                  "forebay baked: per-track cropped videos (hybrid)": forebay(pre),
+                                  "forebay on STAR's JPEG frames (image clips)": forebay(jpg, "image")},
+                   batches=40, warm=6)
     _bench.profile("faces_star", "forebay videos", fbp)
     _bench.profile("faces_star", "forebay hybrid", hyb)
+    _bench.profile("faces_star", "forebay precrop", pre)
+    _bench.profile("faces_star", "forebay frames", jpg)

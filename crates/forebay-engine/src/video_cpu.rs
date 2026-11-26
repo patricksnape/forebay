@@ -169,6 +169,13 @@ pub(crate) struct CpuWorker {
     keep: Option<HashMap<i64, crate::video_pool::PooledFrame>>,
 }
 
+/// Frames converted by one decode call: output slots written and the timestamps already done.
+#[derive(Default)]
+struct Done {
+    n: usize,
+    seen: std::collections::HashSet<i64>,
+}
+
 impl CpuWorker {
     pub fn new(ctx: Arc<CudaContext>, pad: Option<[u8; 3]>) -> Result<Self, String> {
         let stream = ctx.new_stream().map_err(|e| e.to_string())?;
@@ -240,7 +247,7 @@ impl CpuWorker {
             Some(d) => d,
             None => CpuDecoder::new(codec, extradata)?,
         };
-        let mut done = 0usize;
+        let mut done = Done::default();
         let mut res = Ok(());
         for (param_sets, aus) in runs {
             let mut out = |f: &ff::AVFrame| self.convert(f, targets, size, crop, &mut done);
@@ -265,7 +272,7 @@ impl CpuWorker {
             }
         }
         self.decoders.insert(codec, dec);
-        res.map(|_| done)
+        res.map(|_| done.n)
     }
 
     /// Planar 8-bit 4:4:4 (yuv444p, or gbrp: G, B, R planes with the identity matrix): the three
@@ -278,7 +285,7 @@ impl CpuWorker {
         t: &Target,
         (oh, ow): (u32, u32),
         crop: Option<[f32; 4]>,
-        done: &mut usize,
+        done: &mut Done,
         gbr: bool,
         full: bool,
     ) -> Result<(), String> {
@@ -358,7 +365,7 @@ impl CpuWorker {
             Some(e) => e.record(&self.stream).map_err(|e| e.to_string())?,
             None => *ev = Some(self.stream.record_event(None).map_err(|e| e.to_string())?),
         }
-        *done += t.dst.len();
+        done.n += t.dst.len();
         Ok(())
     }
 
@@ -368,7 +375,7 @@ impl CpuWorker {
         targets: &HashMap<i64, Target>,
         (oh, ow): (u32, u32),
         crop: Option<[f32; 4]>,
-        done: &mut usize,
+        done: &mut Done,
     ) -> Result<(), String> {
         let pts = if f.pts != ff::AV_NOPTS_VALUE {
             f.pts
@@ -378,6 +385,11 @@ impl CpuWorker {
         let Some(t) = targets.get(&pts) else {
             return Ok(());
         };
+        // Once per timestamp: re-encoded streams can repeat a PTS (the CPU decoder then emitted a
+        // target twice: "produced 10 of 8 frames" on the face tracks' pre-cut videos).
+        if !done.seen.insert(pts) {
+            return Ok(());
+        }
         let fmt = f.format;
         let full = fmt == ff::AVPixelFormat::AV_PIX_FMT_YUVJ420P as i32
             || f.color_range == ff::AVColorRange::AVCOL_RANGE_JPEG;
@@ -477,7 +489,7 @@ impl CpuWorker {
             Some(e) => e.record(&self.stream).map_err(|e| e.to_string())?,
             None => *ev = Some(self.stream.record_event(None).map_err(|e| e.to_string())?),
         }
-        *done += t.dst.len();
+        done.n += t.dst.len();
         Ok(())
     }
 }

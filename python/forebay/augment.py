@@ -488,9 +488,12 @@ class Augment:
         return {c: r for c, r in t.items() if c not in self.columns and r in keep and c in batch}
 
     def __call__(self, batch):
-        pos = np.asarray(batch["position"], np.int64)
         out = dict(batch)
         cols = [c for c in self.columns if c in batch]
+        pos = np.asarray(batch["position"], np.int64)
+        lead = cols and batch[cols[0]].ndim == 5 and pos.size == batch[cols[0]].shape[0] * batch[cols[0]].shape[1]
+        if lead:  # (image clips carry a position per frame: a clip draws by its first frame's)
+            pos = pos.reshape(batch[cols[0]].shape[:2])[:, 0]
         if not cols:
             raise ValueError(f"augment: none of {self.columns} in the batch ({sorted(batch)})")
         oc = _one(self.ops, Occlude)

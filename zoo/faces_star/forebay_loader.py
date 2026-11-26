@@ -42,3 +42,85 @@ def pipeline(uri, meta, batch=8, frames=8, size=256, jitter=(0.1, 0.05), seed=0,
     if augment:
         p = p.augment(*GEO, columns=("video",), targets={"lmk": "points"})
     return p
+
+
+class PrecropLandmarks:
+    """Map stage for pipeline_precrop: each unit's landmarks into its pre-cut video's pixels
+    (precrop.json: the source square [X0, Y0, S] scaled to side), then into output pixels."""
+
+    def __init__(self, meta, size):
+        pc = json.load(open(os.path.join(meta, "precrop.json")))
+        self.side, self.units = pc["side"], pc["units"]
+        self.lm = dict(np.load(os.path.join(meta, "landmarks.npz")))
+        self.vids = [os.path.basename(os.path.dirname(p)) for p in open(os.path.join(meta, "videos.txt")).read().split()]
+        self.size = size
+
+    def __call__(self, b):
+        fr, cr = b["frame"].cpu().numpy(), b["crop"].cpu().numpy()
+        pts = []
+        for i, r in enumerate(b["row"]):
+            v, f0, n, (x0, y0, s) = self.units[int(r)]
+            pts.append((self.lm[self.vids[v]][f0 + np.clip(fr[i], 0, n - 1)] - [x0, y0]) * (self.side / s))
+        pts = (np.stack(pts) - cr[:, None, None, :2]) * (self.size / cr[:, None, None, 2:3])
+        out = dict(b)
+        out["lmk"] = torch.as_tensor(pts.astype(np.float32), device=b["video"].device)
+        return out
+
+
+def pipeline_precrop(uri, meta, batch=8, frames=8, size=256, jitter=(0.1, 0.05), seed=0, augment=True,
+                     decode="hybrid"):
+    """Baked: each unit pre-cut as its own small video around its face (bench/loadbench precrop_300vw:
+    the box x 1.2 at 308^2, H.264, keyframe every 0.5 s), so decoding reads ~13% of the source
+    frames' pixels; the box is the centred square, jittered and cropped as in `pipeline`."""
+    side = json.load(open(os.path.join(meta, "precrop.json")))["side"]
+    b0 = side / 1.2
+    box = ((side - b0) / 2, (side - b0) / 2, (side + b0) / 2, (side + b0) / 2)
+    n = len(json.load(open(os.path.join(meta, "precrop.json")))["units"])
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=batch, seed=seed))
+         .video(frames=frames, stride=1, size=size, crop=[box] * n, crop_jitter=tuple(jitter), decode=decode)
+         .map(PrecropLandmarks(meta, size)))
+    if augment:
+        p = p.augment(*GEO, columns=("video",), targets={"lmk": "points"})
+    return p
+
+
+class FrameLandmarks:
+    """Map stage for pipeline_frames: rows are global frame indices (frame-order ingest)."""
+
+    def __init__(self, meta, size):
+        self.lm = dict(np.load(os.path.join(meta, "landmarks.npz")))
+        self.vids = [os.path.basename(os.path.dirname(p)) for p in open(os.path.join(meta, "videos.txt")).read().split()]
+        counts = [len(os.listdir(os.path.join(meta, "frames", v))) for v in self.vids]
+        self.first = np.concatenate([[0], np.cumsum(counts)[:-1]])
+        self.row_video = np.repeat(np.arange(len(self.vids)), counts)
+        self.size = size
+
+    def __call__(self, b):
+        rows, cr = np.asarray(b["row"].cpu() if hasattr(b["row"], "cpu") else b["row"]), np.asarray(b["crop"])
+        v = self.row_video[rows]
+        f = rows - self.first[v]
+        pts = np.stack([[self.lm[self.vids[v[i, j]]][f[i, j]] for j in range(rows.shape[1])] for i in range(rows.shape[0])])
+        pts = (pts - cr[..., None, :2]) * (self.size / cr[..., None, 2:3])
+        out = dict(b)
+        out["lmk"] = torch.as_tensor(pts.astype(np.float32), device=b["image"].device)
+        return out
+
+
+def frame_units(meta):
+    """The tracking units as clip units over the frame-order JPEG ingest: (first row, frames, box)."""
+    units = json.load(open(os.path.join(meta, "units.json")))
+    vids = [os.path.basename(os.path.dirname(p)) for p in open(os.path.join(meta, "videos.txt")).read().split()]
+    counts = [len(os.listdir(os.path.join(meta, "frames", v))) for v in vids]
+    first = np.concatenate([[0], np.cumsum(counts)[:-1]])
+    return [(int(first[v] + round(t0 * 25)), int(round(t1 * 25)) - int(round(t0 * 25)), box) for v, t0, t1, box in units]
+
+
+def pipeline_frames(uri, meta, batch=8, frames=8, size=256, jitter=(0.1, 0.05), seed=0, augment=True):
+    """The canonical's own data: the pre-extracted JPEG frames (ingested in frame order) through the
+    image lane's clip mode: only each face box is decoded (libjpeg-turbo region + DCT scaling)."""
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=batch, seed=seed))
+         .image(size=size, clips={"frames": frames, "units": frame_units(meta), "jitter": tuple(jitter)})
+         .map(FrameLandmarks(meta, size)))
+    if augment:
+        p = p.augment(*GEO, columns=("image",), targets={"lmk": "points"})
+    return p
