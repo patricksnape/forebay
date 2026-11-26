@@ -1,4 +1,4 @@
-//! Shared machinery of the Rust stage executors (augment_exec, geometric_exec, mixup_exec): the
+//! Shared machinery of the Rust stage executors (augment_exec, geometric_exec, kernel_exec, ...): the
 //! executor's own stream (outputs, ready events, retiring imported inputs), device buffers grown
 //! on demand, and the per-batch parameter pack uploaded through a ring of pinned slots.
 use std::sync::Arc;

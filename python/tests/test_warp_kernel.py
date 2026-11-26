@@ -57,7 +57,7 @@ def test_geometric_exec_equals_reference(ops, layout):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("clip", [False, True])
 def test_rust_mixup_equals_reference(mode, dtype, clip):
-    """forebay._forebay.MixupExec (draws, mix and targets from Rust) == apply_reference (torch)."""
+    """forebay.mixup.apply (draws in Rust, the mix and targets kernels through forebay.Kernel) == apply_reference (torch)."""
     from forebay.mixup import Mixup, apply, apply_reference
 
     g = torch.Generator(device="cuda").manual_seed(2)

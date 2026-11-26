@@ -159,38 +159,75 @@ def params_reference(mx: Mixup, seed: int, positions, h: int, w: int) -> dict:
     return dict(lam=lam, cutmix=cut, box=box, partner=np.arange(B)[::-1].copy())
 
 
-_EXECS: dict = {}
+MIX_BLOCK, TARGET_BLOCK = 512, 256
 
 
-def _exec(mx: Mixup, seed: int, device: int):
-    """The Rust executor of `mx` (cached per spec, seed and device), or None without CUDA."""
-    from forebay import _forebay
+def kernels(mx: Mixup, x: str = "x", labels: str = "labels"):
+    """Mixup / CutMix as forebay.Kernel declarations (the user kernel interface; prebuilt into the
+    wheel): the mix of column `x` (float [B, (T,) C, H, W], one draw per sample) into mx.column and
+    the soft targets of int `labels` [B] into mx.out, from the per-batch draw tables _lam (float32
+    [B]), _cut (int32 [B]) and _box (int64 [B, 4]) that forebay_plan::augment::mixup_params makes."""
+    from forebay import kernel as K
 
-    if not hasattr(_forebay, "MixupExec"):
-        return None
-    key = (mx, int(seed), int(device))
-    if key not in _EXECS:
-        from forebay.kernels import ensure_compiled
+    B, H, W = K.dim(x, 0), K.dim(x, -2), K.dim(x, -1)
+    ct = K.numel(x) // (B * H * W)  # (channels x frames)
+    hw = H * W
+    s, c = mx.label_smoothing, float(mx.num_classes)
+    mix = K.Kernel(
+        "forebay.kernels.mixup:mixup_mix",
+        args={"x": K.In(x), "out": K.Out(mx.column, "{" + x + "}", K.like(x)), "lam": K.In("_lam", "float32"),
+              "cut": K.In("_cut", "int32"), "box": K.In("_box", "int64"), "B": B, "CT": ct, "H": H, "W": W,
+              "s_b": K.i64(ct * hw), "s_c": K.i64(hw), "s_h": K.i64(W), "s_w": K.i64(1),
+              "o_b": K.i64(ct * hw), "o_c": K.i64(hw), "o_h": K.i64(W), "o_w": K.i64(1)},
+        grid=(B, K.cdiv(hw, MIX_BLOCK)), constexprs={"BLOCK": MIX_BLOCK}, name=f"mixup_mix_{{{x}}}",
+        variants=tuple({x: d} for d in ("float32", "bfloat16", "float16")))
+    targets = K.Kernel(
+        "forebay.kernels.mixup:mixup_targets",
+        args={"labels": K.In(labels), "lam": K.In("_lam", "float32"), "out": K.Out(mx.out, "float32", (B, int(mx.num_classes))),
+              "B": B, "C": int(mx.num_classes), "OFF": float(s / c), "ON": float(1.0 - s + s / c)},
+        grid=(B, -(-int(mx.num_classes) // TARGET_BLOCK)), constexprs={"BLOCK": TARGET_BLOCK},
+        name=f"mixup_targets_{{{labels}}}", variants=tuple({labels: d} for d in ("int64", "int32")))
+    return [mix, targets]
 
-        ensure_compiled(device)
-        _EXECS[key] = _forebay.MixupExec(_native(mx), int(seed) & 0xFFFFFFFFFFFFFFFF, device=int(device))
-    return _EXECS[key]
+
+def declarations():
+    """The built-in kernel declarations of this module (forebay.kernels.aot prebuilds them)."""
+    return kernels(Mixup(num_classes=2))
+
+
+_STAGES: dict = {}
 
 
 def apply(x, labels, mx: Mixup, seed: int, positions):
     """(mixed images, soft targets [B, num_classes] float32): x float [B, C, H, W] (or [B, T, C, H,
-    W]), labels [B] integers. On CUDA it runs in Rust (forebay._forebay.MixupExec: draws, one
-    upload, the mix and the targets); apply_reference is the torch implementation."""
-    from forebay.arrays import cuda_device, wrap_like
+    W]), labels [B] integers. On CUDA the draws are made in Rust (forebay_plan::augment) and the
+    two kernels launched from Rust (forebay.kernel, the user kernel interface); apply_reference is
+    the torch implementation."""
+    from forebay.arrays import cuda_device, dtype_name
 
-    dev = cuda_device(x)
-    ex = _exec(mx, seed, dev) if dev is not None else None
-    if ex is None:
+    if cuda_device(x) is None:
         return apply_reference(x, labels, mx, seed, positions)
-    if not hasattr(labels, "__dlpack__"):
-        labels = np.ascontiguousarray(np.asarray(labels, np.int64))
-    out, t = ex.run(x, labels, np.asarray(positions, np.int64).reshape(-1).tolist())
-    return wrap_like(out, x), wrap_like(t, x)
+    if dtype_name(x.dtype) not in ("float32", "bfloat16", "float16") or x.ndim not in (4, 5):
+        raise ValueError(f"mixup: float32 / bfloat16 / float16 images [B, (T,) C, H, W], got {dtype_name(x.dtype)} "
+                         f"{list(x.shape)}")
+    pos = np.asarray(positions, np.int64).reshape(-1)
+    if len(pos) != x.shape[0]:
+        raise ValueError(f"mixup: {x.shape[0]} images for {len(pos)} positions")
+    if cuda_device(labels) is None:
+        labels = np.ascontiguousarray(np.asarray(labels).astype(np.int64).reshape(-1))
+    elif dtype_name(labels.dtype) not in ("int64", "int32"):
+        raise ValueError(f"mixup: device labels are int64 / int32, got {dtype_name(labels.dtype)}")
+    if int(np.prod(labels.shape)) != len(pos):
+        raise ValueError(f"mixup: labels: {len(pos)} integers, got shape {list(labels.shape)}")
+    d = params(mx, seed, pos, x.shape[-2], x.shape[-1])
+    st = _STAGES.get(mx)
+    if st is None:
+        from forebay.kernel import KernelStage
+
+        st = _STAGES[mx] = KernelStage(kernels(mx))
+    out = st({"x": x, "labels": labels, "_lam": d["lam"].astype(np.float32), "_cut": d["cutmix"].astype(np.int32),
+              "_box": np.ascontiguousarray(d["box"], np.int64)})
+    return out[mx.column], out[mx.out]
 
 
 def apply_reference(x, labels, mx: Mixup, seed: int, positions):

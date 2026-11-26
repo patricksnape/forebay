@@ -58,15 +58,6 @@ KERNELS = {
     "array_copy": ("forebay.kernels.arrays", "array_copy",
                    {"src": "*u8", "dst": "*u8", "n": "i64", **{f"d{k}": "i64" for k in range(1, 6)},
                     **{f"s{k}": "i64" for k in range(6)}, "ESIZE": "i32", "BLOCK": "constexpr"}, {"BLOCK": 512}, 4),
-    **{f"mixup_mix_{d}": ("forebay.kernels.mixup", "mixup_mix",
-                          {"x": t, "out": t, "lam": "*fp32", "cut": "*i32", "box": "*i64", "B": "i32", "CT": "i32",
-                           "H": "i32", "W": "i32", **{k: "i64" for k in ("s_b", "s_c", "s_h", "s_w", "o_b", "o_c", "o_h",
-                                                                          "o_w")},
-                           "BLOCK": "constexpr"}, {"BLOCK": 512}, 4) for d, t in _DT.items()},
-    **{f"mixup_targets_{d}": ("forebay.kernels.mixup", "mixup_targets",
-                              {"labels": t, "lam": "*fp32", "out": "*fp32", "B": "i32", "C": "i32", "OFF": "fp32",
-                               "ON": "fp32", "BLOCK": "constexpr"}, {"BLOCK": 256}, 4)
-       for d, t in (("i64", "*i64"), ("i32", "*i32"))},
     "mosaic_compose": ("forebay.kernels.mosaic", "mosaic_compose",
                        {"img": "*u8", "out": "*u8", "prm": "*fp64", "rect": "*i32", "lut": "*u8", "tabs": "*i32",
                         "flip": "*i32", "S": "i32", "CW": "i32", "fill": "fp32", "HSV": "i32", "BLOCK": "constexpr"},
@@ -127,9 +118,10 @@ def _declared() -> dict:
     """Built-in kernels declared as forebay.Kernel (dogfooding the user interface): {variant name:
     (Kernel, dtypes)}."""
     from forebay.heatmap import declarations as heatmap
+    from forebay.mixup import declarations as mixup
 
     out = {}
-    for k in heatmap():
+    for k in heatmap() + mixup():
         for d in k.variants or ({},):
             out[k.variant(d)] = (k, d)
     return out

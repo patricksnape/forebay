@@ -158,14 +158,18 @@ def like(column: str) -> tuple:
 
 @dataclass(frozen=True)
 class In:
-    """A batch column (or an earlier launch's output) as the kernel's pointer argument."""
+    """A batch column (or an earlier launch's output) as the kernel's pointer argument; `dtype`:
+    the one dtype it takes (checked per batch; prebuilt variants need not list it), else the
+    column's dtype picks the variant."""
     column: str
+    dtype: str | None = None
 
 
 @dataclass(frozen=True)
 class Out:
-    """An output column to allocate: dtype name, shape (ints, expressions, fb.kernel.dims), zeroed
-    first or not; keep=False: scratch for later launches of the stage, not delivered."""
+    """An output column to allocate: dtype name (or "{column}": that input column's dtype), shape
+    (ints, expressions, fb.kernel.dims), zeroed first or not; keep=False: scratch for later
+    launches of the stage, not delivered."""
     column: str
     dtype: str
     shape: tuple
@@ -254,9 +258,9 @@ class Kernel:
         sig = {}
         for p, b in self.args.items():
             if isinstance(b, In):
-                sig[p] = "*" + _TT[dtypes[b.column]]
+                sig[p] = "*" + _TT[b.dtype or dtypes[b.column]]
             elif isinstance(b, Out):
-                sig[p] = "*" + _TT[b.dtype]
+                sig[p] = "*" + _TT[_out_dtype(b, dtypes)]
             elif isinstance(b, np.ndarray):
                 sig[p] = "*" + _TT[_dtype_name(b)]
             elif b is SEED:
@@ -296,6 +300,13 @@ class Kernel:
                                      f"(missing {missing}, unknown {extra})")
         return compile_fn(self.function, self.fn_name(), sig, dict(self.constexprs), self.num_warps, int(arch),
                           self.source_sha256(), self.variant(dtypes), into, ptx_only)
+
+
+def _out_dtype(o: Out, dtypes: dict) -> str:
+    """An output's dtype: its name, or "{column}" resolved to that column's."""
+    if o.dtype.startswith("{") and o.dtype.endswith("}"):
+        return dtypes[o.dtype[1:-1]]
+    return o.dtype
 
 
 def _dtype_name(x) -> str:
@@ -339,7 +350,8 @@ class KernelStage:
                 for c in self._columns_of(s):
                     self._column(c)
         self._specs = {}
-        self._execs = {}
+        self._ready = {}  # (input dtypes, device) -> executor
+        self._kept = [o for o in self.outputs if o.keep]
 
     def _columns_of(self, b):
         if isinstance(b, In):
@@ -409,7 +421,7 @@ class KernelStage:
                     args.append(F.Binding(kind=F.BindKind.Int32, index=0, expr=self._lower(int(b) if isinstance(b, bool) else b),
                                           value=0.0))
             launches.append(F.Launch(kernel=k.variant(dtypes), args=args, grid=[self._lower(g) for g in k.grid]))
-        outs = [F.OutputSpec(dtype=o.dtype, shape=[self._shape_item(s) for s in o.shape], zero=bool(o.zero),
+        outs = [F.OutputSpec(dtype=_out_dtype(o, dtypes), shape=[self._shape_item(s) for s in o.shape], zero=bool(o.zero),
                              returned=bool(o.keep)) for o in self.outputs]
         spec = F.KernelSpec(outputs=outs, launches=launches)
         self._specs[key] = spec
@@ -435,7 +447,6 @@ class KernelStage:
             _REGISTERED.add((name, arch))
 
     def __call__(self, batch):
-        from forebay import _forebay
         from forebay.arrays import cuda_device, wrap_like
 
         xs, dev, like_ = [], None, None
@@ -453,25 +464,36 @@ class KernelStage:
             dev = None if like_ is None else cuda_device(like_)
         if dev is None:
             raise ValueError("kernel stage: no GPU array in the batch to run on")
-        dtypes = {v: _dtype_name(x) for (kind, v), x in zip(self.inputs, xs) if kind == "column"}
+        names = tuple(_dtype_name(x) for (kind, _), x in zip(self.inputs, xs) if kind == "column")
+        ex = self._ready.get((names, dev))
+        if ex is None:
+            ex = self._ready[(names, dev)] = self._prepare(names, dev)
+        pos = np.asarray(batch.get("position", np.zeros(0)), np.int64).reshape(-1).tolist()
+        outs = ex.run(xs, pos)
+        out = dict(batch)
+        for o, t in zip(self._kept, outs):
+            out[o.column] = wrap_like(t, like_)
+        return out
+
+    def _prepare(self, names: tuple, dev: int):
+        """The executor for these input dtypes on `dev` (checked, compiled, registered: once)."""
+        from forebay import _forebay
+
+        cols = [v for kind, v in self.inputs if kind == "column"]
+        dtypes = dict(zip(cols, names))
         for o in self.outputs:
-            dtypes[o.column] = o.dtype
+            dtypes[o.column] = _out_dtype(o, dtypes)
+        for k in self.kernels:
+            for b in k.args.values():
+                if isinstance(b, In) and b.dtype is not None and dtypes.get(b.column) != b.dtype:
+                    raise TypeError(f"kernel {k.fn_name()}: column {b.column!r} must be {b.dtype}, got "
+                                    f"{dtypes.get(b.column)}")
         # (inputs whose dtype only names a variant must exist in the Rust DType set)
         for c, d in dtypes.items():
             if d not in _TT:
                 raise TypeError(f"kernel stage: column {c!r} has dtype {d}, not one forebay kernels take")
         self._ensure(dtypes, dev)
-        spec = self._spec(dtypes)
-        ex = self._execs.get((id(spec), dev))
-        if ex is None:
-            ex = _forebay.KernelExec(spec, self.seed & 0xFFFFFFFFFFFFFFFF, device=dev)
-            self._execs[(id(spec), dev)] = ex
-        pos = np.asarray(batch.get("position", np.zeros(0)), np.int64).reshape(-1).tolist()
-        outs = ex.run(xs, pos)
-        out = dict(batch)
-        for o, t in zip([o for o in self.outputs if o.keep], outs):
-            out[o.column] = wrap_like(t, like_)
-        return out
+        return _forebay.KernelExec(self._spec(dtypes), self.seed & 0xFFFFFFFFFFFFFFFF, device=dev)
 
 
 #: A splat stop past any rank ("to the end": Rust clamps it to the rank).
