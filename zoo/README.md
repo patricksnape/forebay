@@ -30,6 +30,8 @@ Run an entry: `python zoo/<domain>/check.py <dataset> [...]` (each README gives 
 | asr_lhotse | Lhotse DynamicBucketingSampler | budget batching (variable B) |
 | lerobot_pusht | LeRobot v3 delta_timestamps | AV1, videos in place, offsets, unit clamp, several video columns (cameras) |
 | av2_cbgs | mmdet3d CBGS | Balance(multi="sum"); sweep point clouds open |
+| ava256 | AVA-256 SingleCaptureDataset (official) | AVIF decode (libdav1d + libavif YUV -> RGB), zip members in place |
+| detection_yolo | ultralytics Mosaic + RandomPerspective + RandomHSV + RandomFlip | Pipeline.mosaic (cross-sample composition, OpenCV HSV port); CopyPaste / MixUp open |
 
 ## Throughput (bench.py per entry)
 Every entry also measures three loaders delivering the same batch to the GPU (zoo/_bench.py):

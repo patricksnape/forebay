@@ -29,3 +29,22 @@ def test_tag_dropout_rate_and_keep():
 def test_caption_dropout():
     d = np.mean([apply("x", [CaptionDropout(0.1, "<empty>")], 0, p) == "<empty>" for p in range(20000)])
     assert abs(d - 0.1) < 0.01
+
+
+def _toy_tokenizer(texts):  # (module level: pickles into the spawned workers)
+    return np.asarray([[len(t), sum(map(ord, t)) % 997] for t in texts], np.int64)
+
+
+def test_tokenize_workers_equal_serial():
+    import pickle
+
+    from forebay.text import Text
+
+    texts = [f"caption {i} " * (i % 7) for i in range(64)]
+    t = Text("txt", (), 0, None, _toy_tokenizer, None, workers=2)
+    try:
+        assert np.array_equal(t._tokenize(texts), _toy_tokenizer(texts))
+        assert pickle.loads(pickle.dumps(t))._pool is None  # (a copy starts its own pool)
+    finally:
+        if t._pool is not None:
+            t._pool.shutdown()

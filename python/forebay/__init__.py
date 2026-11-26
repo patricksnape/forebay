@@ -933,16 +933,18 @@ class Pipeline:
 
         return replace(self, _maps=self._maps + (MixupStage(mx, self.plan.seed),))
 
-    def text(self, column: str, *ops, tokenizer=None, out: str | None = None) -> Pipeline:
+    def text(self, column: str, *ops, tokenizer=None, out: str | None = None, workers: int = 0) -> Pipeline:
         """Deliver string column `column` with every batch (batch[column]: list of str) after the
         text ops (forebay.text: Choice, TagShuffle, TagDropout, CaptionDropout; draws keyed by
         the plan seed and the sample's stream position: deterministic, resumable). With a
         `tokenizer` (texts -> tensor, e.g. open_clip.get_tokenizer(...)), batch[out] (default
-        f"{column}_tokens") holds its output. Runs as a .map stage."""
+        f"{column}_tokens") holds its output. Runs as a .map stage, on the consumer's thread; a
+        Python tokenizer (open_clip's: 20 ms per 256 captions) can then cap the loader: `workers`
+        > 0 tokenizes each batch in that many processes."""
         from forebay.text import Text
 
         return replace(self, _maps=self._maps + (Text(column, ops, self.plan.seed, self.plan.source, tokenizer,
-                                                      out),))
+                                                      out, workers),))
 
     def map(self, fn, overlap: bool = True) -> Pipeline:
         """Apply `fn(batch) -> batch` to every batch: GPU transforms such as augmentation or

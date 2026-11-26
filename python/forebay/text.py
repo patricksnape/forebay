@@ -180,17 +180,58 @@ class StringColumn:
         return out
 
 
+_WORKER_TOKENIZER = [None]
+
+
+def _worker_init(tokenizer):
+    _WORKER_TOKENIZER[0] = tokenizer
+
+
+def _worker_tokenize(texts):
+    out = _WORKER_TOKENIZER[0](texts)
+    if hasattr(out, "numpy"):  # a torch tensor: sent back as an array (no shared-memory handles)
+        return "torch", out.numpy()
+    return "array", np.asarray(out)
+
+
 class Text:
     """A pipeline map stage (Pipeline.text): batch[column] = the rows' texts after `ops`; with a
-    tokenizer, batch[out] = tokenizer(texts)."""
+    tokenizer, batch[out] = tokenizer(texts), in `workers` processes when > 0 (the batch split
+    into chunks; the tokenizer must pickle and return a tensor or array per text)."""
 
-    def __init__(self, column, ops, seed, source, tokenizer=None, out=None):
+    def __init__(self, column, ops, seed, source, tokenizer=None, out=None, workers=0):
         for o in ops:
             if not isinstance(o, _OPS):
                 raise TypeError(f"text: unknown op {o!r}")
         self.column, self.ops, self.seed, self.source = column, tuple(ops), seed, source
         self.tokenizer, self.out = tokenizer, out or f"{column}_tokens"
+        self.workers = int(workers)
         self._strings = None
+        self._pool = None
+
+    def __getstate__(self):
+        d = dict(self.__dict__)
+        d["_pool"] = None  # (a process pool does not pickle; a copy starts its own)
+        return d
+
+    def _tokenize(self, texts):
+        if self.workers <= 0 or len(texts) < 2 * self.workers:
+            return self.tokenizer(texts)
+        if self._pool is None:
+            import concurrent.futures as cf
+            import multiprocessing as mp
+
+            # spawn: the parent holds a CUDA context, which a forked child must not inherit.
+            self._pool = cf.ProcessPoolExecutor(self.workers, mp_context=mp.get_context("spawn"),
+                                                initializer=_worker_init, initargs=(self.tokenizer,))
+        k = -(-len(texts) // self.workers)
+        parts = list(self._pool.map(_worker_tokenize, [texts[i:i + k] for i in range(0, len(texts), k)]))
+        arr = np.concatenate([a for _, a in parts])
+        if parts[0][0] == "torch":
+            import torch
+
+            return torch.from_numpy(arr)
+        return arr
 
     def __call__(self, batch):
         if self._strings is None:
@@ -202,5 +243,5 @@ class Text:
         out = dict(batch)
         out[self.column] = texts
         if self.tokenizer is not None:
-            out[self.out] = self.tokenizer(texts)
+            out[self.out] = self._tokenize(texts)
         return out
