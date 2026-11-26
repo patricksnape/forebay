@@ -1,4 +1,5 @@
-//! crop_resize: the CUDA C kernel (NVRTC) vs its Triton port (compiled ahead of time by
+//! Crop + resize: the CUDA C kernel (crop_resize.cu, NVRTC) vs its Triton port (image_crop_resize,
+//! compiled ahead of time by
 //! `python -m forebay.kernels.aot DIR`), both launched from Rust on the same synthetic batch:
 //! outputs compared, throughput timed with CUDA events.
 //!
@@ -15,7 +16,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("usage: triton_vs_cuda DIR [batch] [iters]")?;
     let batch: usize = args.get(2).map_or(Ok(256), |s| s.parse())?;
     let iters: usize = args.get(3).map_or(Ok(200), |s| s.parse())?;
-    let meta: serde_like::Meta = serde_like::read(&format!("{dir}/crop_resize.json"))?;
+    let meta = forebay_cuda::triton::Meta::parse(&std::fs::read_to_string(format!(
+        "{dir}/image_crop_resize.json"
+    ))?)?;
 
     let ctx: Arc<CudaContext> = CudaContext::new(0)?;
     let stream = ctx.default_stream();
@@ -56,7 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let k_c = crop_resize(&ctx)?;
     let module = ctx.load_module(cudarc::nvrtc::Ptx::from_file(format!(
-        "{dir}/crop_resize.cubin"
+        "{dir}/image_crop_resize.cubin"
     )))?;
     let k_t = module.load_function(&meta.name)?;
     let cfg_c = LaunchConfig {
@@ -98,7 +101,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .arg(&dh)
             .arg(&null)
             .arg(&null);
-        // SAFETY: the compiled crop_resize(staging, d64, d32, df, out, dw, dh, scratch, scratch).
+        // SAFETY: the compiled image_crop_resize(staging, d64, d32, df, out, dw, dh, scratch, scratch).
         unsafe { lb.launch(cfg_t) }?;
         Ok(())
     };
@@ -140,38 +143,4 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     Ok(())
-}
-
-/// The few fields of the AOT metadata JSON this example needs (no serde dependency).
-mod serde_like {
-    pub struct Meta {
-        pub name: String,
-        pub num_warps: u32,
-        pub shared: u32,
-        pub params: u32,
-        pub user_params: u32,
-        pub block: u32,
-    }
-
-    fn field<'a>(s: &'a str, k: &str) -> Result<&'a str, String> {
-        let i = s.find(&format!("\"{k}\"")).ok_or(format!("{k} missing"))?;
-        let rest = s[i + k.len() + 2..]
-            .trim_start()
-            .trim_start_matches(':')
-            .trim_start();
-        let end = rest.find([',', '\n', '}']).unwrap_or(rest.len());
-        Ok(rest[..end].trim().trim_matches('"'))
-    }
-
-    pub fn read(path: &str) -> Result<Meta, Box<dyn std::error::Error>> {
-        let s = std::fs::read_to_string(path)?;
-        Ok(Meta {
-            name: field(&s, "name")?.to_string(),
-            num_warps: field(&s, "num_warps")?.parse()?,
-            shared: field(&s, "shared")?.parse()?,
-            params: field(&s, "params")?.parse()?,
-            user_params: field(&s, "user_params")?.parse()?,
-            block: field(&s, "block")?.parse()?,
-        })
-    }
 }

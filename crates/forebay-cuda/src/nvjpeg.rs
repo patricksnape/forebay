@@ -5,7 +5,7 @@
 //! handle) is shared; every decoding thread owns a [`JpegDecoder`] (decoder, two states with their
 //! pinned / device buffers, parsed streams, decode params): `nvjpegDecodeJpeg` runs the Huffman
 //! decode on the calling thread and queues the IDCT on the given stream, so many CPU threads feed
-//! the GPU at once. Output is the planes (NVJPEG_OUTPUT_YUV): kernels::jpeg_ycc_to_rgbi then
+//! the GPU at once. Output is the planes (NVJPEG_OUTPUT_YUV): forebay.kernels.jpeg.jpeg_ycc_to_rgb then
 //! upsamples and converts them with libjpeg-turbo's arithmetic (nvJPEG's own RGB output replicates
 //! chroma: ~8 levels mean error at sharp colour edges of 4:2:0 images); what remains is nvJPEG's
 //! IDCT, which is not libjpeg's islow (<= 3 levels on a few % of pixels). A state is reused only after its previous image's device

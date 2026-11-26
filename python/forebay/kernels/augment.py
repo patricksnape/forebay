@@ -286,3 +286,25 @@ def augment_mean(part_ptr, mean_ptr, NB, INV):
     for i in range(0, NB):
         acc += tl.load(part_ptr + img * NB + i)
     tl.store(mean_ptr + img, acc * INV)
+
+
+@triton.jit
+def augment_occlude(img, mean, boxes, m_boxes, C, H, W, s_b, s_c, s_h, s_w, BLOCK: tl.constexpr):
+    """Occlusion (RAFT's eraser): fill each image's boxes ([B, m, 4] y0, x0, h, w; h 0: none) with its mean colour."""
+    b = tl.program_id(0)
+    offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+    live = offs < H * W
+    y = offs // W
+    x = offs % W
+    hit = tl.zeros([BLOCK], tl.int1)
+    for t in range(0, m_boxes):
+        q = boxes + (b * m_boxes + t) * 4
+        y0 = tl.load(q)
+        x0 = tl.load(q + 1)
+        h = tl.load(q + 2)
+        w = tl.load(q + 3)
+        hit = hit | ((h > 0) & (y >= y0) & (y < y0 + h) & (x >= x0) & (x < x0 + w))
+    m = live & hit
+    for c in range(0, C):
+        mc = tl.load(mean + b * C + c)
+        tl.store(img + b * s_b + c * s_c + y * s_h + x * s_w, mc.to(img.dtype.element_ty), mask=m)

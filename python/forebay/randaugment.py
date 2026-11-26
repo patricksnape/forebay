@@ -396,7 +396,7 @@ def _kernels():
     """RandAugment's kernels (forebay.kernels.randaugment: one source, also launched from Rust)."""
     from forebay.kernels import randaugment as K
 
-    return dict(hist=K.ra_hist, apply=K.ra_apply, lut=K.ra_lut, mean=K.ra_mean)
+    return dict(hist=K.randaugment_hist, apply=K.randaugment_apply, lut=K.randaugment_lut, mean=K.randaugment_mean)
 
 
 def _up(a, dev, dtype=None):

@@ -46,7 +46,7 @@ def _chroma(p, cp, cw, ch, hs, vs, x, y, m):
 
 
 @triton.jit
-def jpeg_ycc_to_rgbi(py, yp, pcb, pcr, cp, cw, ch, hs, vs, gray, out, w, h, BLOCK: tl.constexpr):
+def jpeg_ycc_to_rgb(py, yp, pcb, pcr, cp, cw, ch, hs, vs, gray, out, w, h, BLOCK: tl.constexpr):
     offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     m = offs < w * h
     y = offs // w

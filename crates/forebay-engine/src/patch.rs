@@ -1680,7 +1680,6 @@ impl PatchLane {
     /// nvCOMP call, gather the patches into the batch buffers. Returns the statuses' (staging offset,
     /// frames), checked when the staging retires.
     fn gpu_batch(&mut self, bt: &Staged, pi: u64, pl: u64) -> Result<(usize, usize)> {
-        use cudarc::driver::PushKernelArg;
         use forebay_cuda::kernels::{PatchChunkDesc, PatchSlotDesc};
 
         let _s = crate::trace::span(c"patch.gpu").arg("step", bt.step);
@@ -1873,31 +1872,38 @@ impl PatchLane {
             padv |= (*b as u64) << (8 * k);
         }
         let (sp, cp) = (dbase + s_off as u64, dbase + c_off as u64);
-        let lc = g.gather.config((
+        use forebay_cuda::triton::Arg::{I32, I64, Ptr};
+        let grid = (
             (pw as u32).div_ceil(g.gather.meta.block.max(1)),
             ph as u32,
             (pd as u32) * sdesc.len() as u32,
-        ));
-        let mut lb = self.stream.launch_builder(&g.gather.function);
+        );
         // (Each descriptor array twice: read as int64 / int32 views.)
-        lb.arg(&decp)
-            .arg(&sp)
-            .arg(&sp)
-            .arg(&cp)
-            .arg(&cp)
-            .arg(&pi)
-            .arg(&pl)
-            .arg(&pd)
-            .arg(&ph)
-            .arg(&pw)
-            .arg(&ch)
-            .arg(&es)
-            .arg(&padv);
-        g.gather.finish_args(&mut lb, 13).map_err(Error::Other)?;
-        // SAFETY: matches forebay.kernels.patch.patch_gather; descriptors and decompressed chunks were laid out above and
-        // uploaded / decompressed on this stream; outputs are the batch buffers ([B, C, D, H, W]
-        // of es bytes, [B, 1, D, H, W] u8) for sdesc.len() <= B slots.
-        unsafe { lb.launch(lc) }?;
+        // SAFETY: forebay.kernels.patch.patch_gather; descriptors and decompressed chunks were laid out
+        // above and uploaded / decompressed on this stream; outputs are the batch buffers ([B, C, D, H,
+        // W] of es bytes, [B, 1, D, H, W] u8) for sdesc.len() <= B slots.
+        unsafe {
+            g.gather.launch_raw(
+                self.stream.cu_stream(),
+                grid,
+                &[
+                    Ptr(decp),
+                    Ptr(sp),
+                    Ptr(sp),
+                    Ptr(cp),
+                    Ptr(cp),
+                    Ptr(pi),
+                    Ptr(pl),
+                    I32(pd),
+                    I32(ph),
+                    I32(pw),
+                    I32(ch),
+                    I32(es),
+                    I64(padv as i64),
+                ],
+            )
+        }
+        .map_err(Error::Other)?;
         Ok((st_off, frames.len()))
     }
 

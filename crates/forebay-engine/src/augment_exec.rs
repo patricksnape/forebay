@@ -177,10 +177,10 @@ impl AugmentExec {
             post: load(&format!("augment_post_{out}"))?,
             ra: match spec.ra {
                 Some(_) => Some([
-                    load("ra_hist")?,
-                    load("ra_lut")?,
-                    load("ra_mean")?,
-                    load("ra_apply")?,
+                    load("randaugment_hist")?,
+                    load("randaugment_lut")?,
+                    load("randaugment_mean")?,
+                    load("randaugment_apply")?,
                 ]),
                 None => None,
             },

@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cudarc::driver::DevicePtr;
-use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, PushKernelArg};
+use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtrMut};
 use forebay_core::arena::Region;
 use forebay_core::{Arena, Buf};
 use forebay_cuda::kernels::CropDesc;
@@ -1042,7 +1042,7 @@ struct GpuJpeg {
 }
 
 /// A JPEG decoded whole on the GPU into its own device buffer as interleaved RGB: nvJPEG's planes,
-/// then libjpeg-turbo's upsampling and colour conversion (kernels::jpeg_ycc_to_rgbi), so it differs
+/// then libjpeg-turbo's upsampling and colour conversion (forebay.kernels.jpeg.jpeg_ycc_to_rgb), so it differs
 /// from the CPU decoder only by nvJPEG's IDCT (<= 3 levels on a few % of pixels); the descriptor holds the buffer's device address and the crop (a
 /// given box or a random resized crop + flip from the item's draws, as for PNG); the kernel cuts
 /// it. None: not decodable here (CMYK, unknown sampling, nvJPEG failure): the caller decodes on
@@ -1060,7 +1060,7 @@ fn decode_gpu_jpeg(
         g.ctx.bind_to_thread().ok()?;
         let st = g.ctx.new_stream().ok()?;
         let d = forebay_cuda::nvjpeg::JpegDecoder::new(g.lib.clone()).ok()?;
-        let k = forebay_cuda::triton::load(&g.ctx, "jpeg_ycc_to_rgbi").ok()?;
+        let k = forebay_cuda::triton::load(&g.ctx, "jpeg_ycc_to_rgb").ok()?;
         g.dec = Some((st, d, k));
     }
     let (stream, dec, kernel) = g.dec.as_mut().unwrap();
@@ -1106,25 +1106,34 @@ fn decode_gpu_jpeg(
         w as i32,
         h as i32,
     );
-    let lc = kernel.config(((w * h).div_ceil(kernel.meta.block.max(1)), 1, 1));
-    let mut lb = stream.launch_builder(&kernel.function);
-    lb.arg(&py)
-        .arg(&yp)
-        .arg(&pcb)
-        .arg(&pcr)
-        .arg(&cp)
-        .arg(&cwi)
-        .arg(&chi)
-        .arg(&hsi)
-        .arg(&vsi)
-        .arg(&gi)
-        .arg(&ptr)
-        .arg(&wi)
-        .arg(&hi);
-    kernel.finish_args(&mut lb, 13).ok()?;
-    // SAFETY: matches forebay.kernels.jpeg.jpeg_ycc_to_rgbi; the planes hold w x h and 2 x cw x ch
-    // bytes at pitches w / cw; `buf` holds w x h x 3.
-    unsafe { lb.launch(lc) }.ok()?;
+    {
+        use forebay_cuda::triton::Arg::{I32, Ptr};
+        let grid = ((w * h).div_ceil(kernel.meta.block.max(1)), 1, 1);
+        // SAFETY: forebay.kernels.jpeg.jpeg_ycc_to_rgb; the planes hold w x h and 2 x cw x ch bytes at
+        // pitches w / cw; `buf` holds w x h x 3.
+        unsafe {
+            kernel.launch_raw(
+                stream.cu_stream(),
+                grid,
+                &[
+                    Ptr(py),
+                    I32(yp),
+                    Ptr(pcb),
+                    Ptr(pcr),
+                    I32(cp),
+                    I32(cwi),
+                    I32(chi),
+                    I32(hsi),
+                    I32(vsi),
+                    I32(gi),
+                    Ptr(ptr),
+                    I32(wi),
+                    I32(hi),
+                ],
+            )
+        }
+        .ok()?;
+    }
     drop(planes); // freed in stream order, after the kernel
     let ev = stream.record_event(None).ok()?;
     b.jpeg_bufs.lock().unwrap().push(buf);
@@ -2251,7 +2260,7 @@ impl ImageLane {
         ctx.bind_to_thread()?;
         let stream = ctx.new_stream()?;
         // (Triton: compiled for this GPU when the pipeline was built, else the embedded baseline.)
-        let kernel = forebay_cuda::triton::load(&ctx, "crop_resize")?;
+        let kernel = forebay_cuda::triton::load(&ctx, "image_crop_resize")?;
         // Staging: a scaled crop decode is <= ~(2 x out + iMCU) per side (~0.7 MB at 224); one
         // reserved zero pixel at offset 0 for failed items.
         let cpu = cfg.resize == Resize::Cpu;
@@ -3208,18 +3217,23 @@ impl ImageLane {
         if plan.n_images > 0 {
             let dst = g.region.device_ptr(&self.stream).0;
             let imgs = base + plan.images as u64;
-            let lc = g.unfilter.config((
+            use forebay_cuda::triton::Arg::Ptr;
+            let grid = (
                 plan.max_width.div_ceil(g.unfilter.meta.block.max(1)),
                 plan.n_images as u32,
                 1,
-            ));
-            let mut lb = self.stream.launch_builder(&g.unfilter.function);
+            );
             // (The descriptors twice: read as int64 / int32 views.)
-            lb.arg(&dst).arg(&imgs).arg(&imgs);
-            g.unfilter.finish_args(&mut lb, 3).map_err(Error::Other)?;
             // SAFETY: blob_unfilter_rgb8(base, d64, d32): each descriptor's w x h x 3 bytes lie inside
             // the region (laid out in plan_gpu); the descriptors were uploaded with the staging.
-            unsafe { lb.launch(lc) }?;
+            unsafe {
+                g.unfilter.launch_raw(
+                    self.stream.cu_stream(),
+                    grid,
+                    &[Ptr(dst), Ptr(imgs), Ptr(imgs)],
+                )
+            }
+            .map_err(Error::Other)?;
         }
         Ok(())
     }
@@ -3461,31 +3475,40 @@ impl ImageLane {
             }
         }
         let descs_ptr = self.dstage.device_ptr(&self.stream).0 + descs_off as u64;
-        let lc = self.kernel.config((
+        let grid = (
             self.slots as u32,
             ((w * h) as u32).div_ceil(self.kernel.meta.block.max(1)),
             1,
-        ));
+        );
         // Frames decompressed on the GPU live in the device region, the rest in staging.
         let src_base: u64 = match (&gpu_out.frames, &self.gpu) {
             _ if pooled || gpu_jpeg => 0,
             (true, Some(g)) => g.region.device_ptr(&self.stream).0,
             _ => self.dstage.device_ptr(&self.stream).0,
         };
-        let mut lb = self.stream.launch_builder(&self.kernel.function);
-        // (The descriptors three times: the Triton kernel reads them as int64 / int32 / float32.)
-        lb.arg(&src_base)
-            .arg(&descs_ptr)
-            .arg(&descs_ptr)
-            .arg(&descs_ptr)
-            .arg(&mut out)
-            .arg(&w)
-            .arg(&h);
-        self.kernel.finish_args(&mut lb, 7).map_err(Error::Other)?;
-        // SAFETY: arguments match forebay.kernels.crop_resize(staging, d64, d32, df, out, dw, dh) +
-        // Triton's scratch pointers; every desc lies inside the uploaded staging bytes; `out` holds
-        // batch * 3 * h * w bytes; grid x = batch.
-        unsafe { lb.launch(lc) }?;
+        {
+            use forebay_cuda::triton::Arg::{I32, Ptr};
+            let (op, _w) = out.device_ptr_mut(&self.stream);
+            // (The descriptors three times: the kernel reads them as int64 / int32 / float32.)
+            // SAFETY: forebay.kernels.image.image_crop_resize(staging, d64, d32, df, out, dw, dh);
+            // every desc lies inside the uploaded staging bytes; `out` holds batch * 3 * h * w bytes.
+            unsafe {
+                self.kernel.launch_raw(
+                    self.stream.cu_stream(),
+                    grid,
+                    &[
+                        Ptr(src_base),
+                        Ptr(descs_ptr),
+                        Ptr(descs_ptr),
+                        Ptr(descs_ptr),
+                        Ptr(op),
+                        I32(w),
+                        I32(h),
+                    ],
+                )
+            }
+            .map_err(Error::Other)?;
+        }
         // GPU JPEG buffers: freed (stream-ordered on their decode streams) after the kernel read them.
         let bufs = std::mem::take(&mut *b.jpeg_bufs.lock().unwrap());
         if !bufs.is_empty() {
@@ -3508,23 +3531,29 @@ impl ImageLane {
                 match filter {
                     forebay_codec::Filter::Shuffle { elem } => {
                         let n = (x.bytes / elem) as u64;
-                        let lc = g.unshuffle.config((
+                        use forebay_cuda::triton::Arg::{I32, I64, Ptr};
+                        let grid = (
                             (n as u32).div_ceil(g.unshuffle.meta.block.max(1)),
                             rows.len() as u32,
                             1,
-                        ));
-                        let (e, ist, ost) = (elem as i32, stride as u64, x.bytes as u64);
-                        let mut lb = self.stream.launch_builder(&g.unshuffle.function);
-                        lb.arg(&region)
-                            .arg(&dptr)
-                            .arg(&n)
-                            .arg(&e)
-                            .arg(&ist)
-                            .arg(&ost);
-                        g.unshuffle.finish_args(&mut lb, 6).map_err(Error::Other)?;
+                        );
                         // SAFETY: blob_unshuffle(in, out, n, elem, in_stride, out_stride): rows x
                         // stride bytes of decompressed region in, rows x bytes of the [B, bytes] out.
-                        unsafe { lb.launch(lc) }?;
+                        unsafe {
+                            g.unshuffle.launch_raw(
+                                self.stream.cu_stream(),
+                                grid,
+                                &[
+                                    Ptr(region),
+                                    Ptr(dptr),
+                                    I64(n as i64),
+                                    I32(elem as i32),
+                                    I64(stride as i64),
+                                    I64(x.bytes as i64),
+                                ],
+                            )
+                        }
+                        .map_err(Error::Other)?;
                     }
                     _ => {
                         for c in 0..rows.len() {

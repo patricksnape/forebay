@@ -1,4 +1,4 @@
-"""Batched crop + resize (the Triton port of forebay-cuda's crop_resize.cu): packed RGB images of
+"""The image lane's kernels. image_crop_resize: batched crop + resize (the Triton port of forebay-cuda's crop_resize.cu): packed RGB images of
 different sizes in one staging buffer -> planar uint8 [B, 3, dh, dw]. Downscaling averages n x n
 bilinear samples over the output pixel's footprint (n = ceil(scale), capped at 4).
 
@@ -10,7 +10,7 @@ from triton.language.extra import libdevice
 
 
 @triton.jit
-def crop_resize(staging, d64, d32, df, out, dw, dh, BLOCK: tl.constexpr):
+def image_crop_resize(staging, d64, d32, df, out, dw, dh, BLOCK: tl.constexpr):
     b = tl.program_id(0)
     offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
     live = offs < dw * dh

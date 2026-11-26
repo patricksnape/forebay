@@ -1,6 +1,6 @@
-"""RandAugment's kernels (forebay.randaugment.apply_fused; also launched from Rust): ra_hist (per image
-R / G / B / gray histograms, only for images whose op needs them), ra_lut (every LUT op's tables in
-one launch), ra_mean (the gray mean PIL's contrast blends with), ra_apply (one layer's op per
+"""RandAugment's kernels (forebay.randaugment.apply_fused; also launched from Rust): randaugment_hist (per image
+R / G / B / gray histograms, only for images whose op needs them), randaugment_lut (every LUT op's tables in
+one launch), randaugment_mean (the gray mean PIL's contrast blends with), randaugment_apply (one layer's op per
 image: LUT, PIL affine, or a blend with a degenerate image). Op kinds / LUT ops are Rust enums
 (forebay_plan::augment::{RaKind, LutOp}), read as constexprs."""
 import triton
@@ -25,7 +25,7 @@ L_EQUALIZE = tl.constexpr(int(LutOp.Equalize))
 
 
 @triton.jit
-def ra_hist(x_ptr, h_ptr, need_ptr, HW, BLOCK: tl.constexpr):
+def randaugment_hist(x_ptr, h_ptr, need_ptr, HW, BLOCK: tl.constexpr):
     img = tl.program_id(0).to(tl.int64)
     if tl.load(need_ptr + img) == 0:
         return
@@ -54,7 +54,7 @@ def _px(base, plane, W, xi, yi, m):
     return tl.load(base + plane + yi.to(tl.int64) * W + xi, mask=m, other=0).to(tl.float64)
 
 @triton.jit
-def ra_apply(x_ptr, out_ptr, kind_ptr, f_ptr, mean_ptr, lut_ptr, mat_ptr, fill_ptr, H, W,
+def randaugment_apply(x_ptr, out_ptr, kind_ptr, f_ptr, mean_ptr, lut_ptr, mat_ptr, fill_ptr, H, W,
              BLOCK: tl.constexpr):
     img = tl.program_id(0).to(tl.int64)
     offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
@@ -134,7 +134,7 @@ def ra_apply(x_ptr, out_ptr, kind_ptr, f_ptr, mean_ptr, lut_ptr, mat_ptr, fill_p
 
 
 @triton.jit
-def ra_lut(hist, code, arg, out):
+def randaugment_lut(hist, code, arg, out):
     i = tl.program_id(0)
     c = tl.program_id(1)
     v = tl.arange(0, 256)
@@ -176,7 +176,7 @@ def ra_lut(hist, code, arg, out):
 
 
 @triton.jit
-def ra_mean(h_ptr, mean_ptr, HW):
+def randaugment_mean(h_ptr, mean_ptr, HW):
     """Per image: floor(sum(v x gray histogram[v]) / HW + 0.5), the mean PIL's contrast blends
     with (an exact integer sum: equal to the float64 formula)."""
     img = tl.program_id(0).to(tl.int64)

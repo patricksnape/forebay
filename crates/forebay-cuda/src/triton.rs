@@ -9,14 +9,13 @@
 //!
 //! [`load`] prefers the registered cubin and falls back to the embedded PTX; the fallback is
 //! reported loudly once per kernel, since it means the build-time compile failed or was skipped.
-//! Triton's ABI: the kernel's non-constexpr arguments in order, then (Triton 3.x) two scratch
-//! pointers (global, profile), checked against the metadata's parameter count.
+//! Every launch goes through [`Kernel::launch_raw`] (typed [`Arg`]s on a raw stream): Triton's ABI is
+//! the kernel's non-constexpr arguments in order, then (Triton 3.x) two scratch pointers (global,
+//! profile), appended and checked against the metadata's parameter count.
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use cudarc::driver::{
-    CudaContext, CudaFunction, DriverError, LaunchArgs, LaunchConfig, PushKernelArg,
-};
+use cudarc::driver::{CudaContext, CudaFunction, DriverError};
 use cudarc::nvrtc::Ptx;
 
 /// Launch metadata of a compiled Triton kernel (the JSON forebay.kernels.aot writes).
@@ -146,15 +145,6 @@ pub struct Kernel {
 }
 
 impl Kernel {
-    /// Launch configuration for `programs` (grid x, y, z) of this kernel.
-    pub fn config(&self, grid: (u32, u32, u32)) -> LaunchConfig {
-        LaunchConfig {
-            grid_dim: grid,
-            block_dim: (self.meta.num_warps * 32, 1, 1),
-            shared_mem_bytes: self.meta.shared,
-        }
-    }
-
     /// Launch on a raw stream (e.g. PyTorch's current stream) with the kernel's own arguments;
     /// Triton's scratch pointers are appended.
     ///
@@ -207,21 +197,6 @@ impl Kernel {
                 "triton kernel {}: launch failed ({r:?})",
                 self.meta.name
             ));
-        }
-        Ok(())
-    }
-
-    /// Append Triton's scratch pointers (unused: zero-sized) after the kernel's own `n` arguments.
-    pub fn finish_args<'a>(&self, lb: &mut LaunchArgs<'a>, n: u32) -> Result<(), String> {
-        static NULL: u64 = 0;
-        if n != self.meta.user_params || self.meta.params < n {
-            return Err(format!(
-                "triton kernel {}: {n} arguments passed, {} expected",
-                self.meta.name, self.meta.user_params
-            ));
-        }
-        for _ in n..self.meta.params {
-            lb.arg(&NULL);
         }
         Ok(())
     }

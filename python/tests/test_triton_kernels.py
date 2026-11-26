@@ -21,17 +21,17 @@ def test_pipeline_loads_runtime_cubin():
 
     got = ensure_compiled(0)
     assert got and all(v == "runtime" for v in got.values()), got
-    assert _forebay.triton_kernel_source("crop_resize") == "runtime"
+    assert _forebay.triton_kernel_source("image_crop_resize") == "runtime"
 
 
 def test_without_runtime_cubin_baseline_or_clear_error():
     """No registered cubin (the build-time compile failed or was skipped): the embedded baseline PTX
     with a warning, or (builds without a baseline) a clear error."""
     _cuda()
-    code = "from forebay import _forebay; print(_forebay.triton_kernel_source('crop_resize'))"
+    code = "from forebay import _forebay; print(_forebay.triton_kernel_source('image_crop_resize'))"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
     if out.returncode == 0:
         assert out.stdout.strip() == "baseline"
-        assert "forebay WARNING: GPU kernel crop_resize runs from the prebuilt baseline PTX" in out.stderr
+        assert "forebay WARNING: GPU kernel image_crop_resize runs from the prebuilt baseline PTX" in out.stderr
     else:
-        assert "forebay ERROR: GPU kernel crop_resize is unavailable" in out.stderr, out.stderr[-2000:]
+        assert "forebay ERROR: GPU kernel image_crop_resize is unavailable" in out.stderr, out.stderr[-2000:]
