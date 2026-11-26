@@ -8,9 +8,7 @@
 use crate::color::{ColorParams, Matrix};
 use crate::nvcuvid::{self, Api};
 use crate::sys;
-use cudarc::driver::{
-    CudaContext, CudaFunction, CudaSlice, CudaStream, DevicePtrMut, LaunchConfig, PushKernelArg,
-};
+use cudarc::driver::{CudaContext, CudaSlice, CudaStream, DevicePtrMut};
 use std::collections::VecDeque;
 use std::ffi::{c_int, c_void};
 use std::sync::Arc;
@@ -192,15 +190,14 @@ struct Inner {
     codec: i32,
     /// The live decoder outputs planar YUV444 surfaces (else NV12).
     c444: bool,
-    kernel_444: Option<CudaFunction>,
     out_w: u32,
     out_h: u32,
     /// Only frames with pts in this window are mapped and output (pre-roll is decoded, not copied).
     keep: Option<std::ops::Range<i64>>,
     color: ColorParams,
-    kernel: Option<CudaFunction>,
-    /// Crop + resize variant, and the source rectangle (display pixels) to output when set.
-    kernel_crop: Option<CudaFunction>,
+    /// RGB outputs: the conversion kernel (forebay.kernels.color through crate::triton).
+    convert: Option<crate::color::ColorConvert>,
+    /// The source rectangle (display pixels) to output, when set.
     crop: Option<[f32; 4]>,
     out: VecDeque<Frame>,
     pool: Vec<CudaSlice<u8>>,
@@ -254,21 +251,13 @@ impl Decoder {
             created_target: (0, 0),
             codec: -1,
             c444: false,
-            kernel_444: match cfg.output {
-                Output::Nv12 | Output::Raw => None,
-                Output::Rgb { .. } => Some(crate::kernels::yuv444_to_rgb_crop(&ctx)?),
-            },
             out_w: 0,
             out_h: 0,
             keep: None,
             color: ColorParams::new(Matrix::Bt601, false).with_pad(cfg.pad),
-            kernel: match cfg.output {
+            convert: match cfg.output {
                 Output::Nv12 | Output::Raw => None,
-                Output::Rgb { .. } => Some(crate::kernels::nv12_to_rgb(&ctx)?),
-            },
-            kernel_crop: match cfg.output {
-                Output::Nv12 | Output::Raw => None,
-                Output::Rgb { .. } => Some(crate::kernels::nv12_to_rgb_crop(&ctx)?),
+                Output::Rgb { .. } => Some(crate::color::ColorConvert::load(&ctx)?),
             },
             crop: None,
             out: VecDeque::new(),
@@ -715,62 +704,40 @@ impl Inner {
             _ => unsafe { self.stream.alloc::<u8>(len) }.map_err(|e| e.to_string())?,
         };
         let chroma_src = src + pitch as u64 * self.surface_height.next_multiple_of(2) as u64;
-        let copy_result = if let (true, Some(k444)) = (self.c444, &self.kernel_444) {
-            // Planar 4:4:4 surface: Y, then Cb, then Cr planes of `surface_height` rows.
-            let planar = matches!(self.cfg.output, Output::Rgb { planar: true, .. }) as i32;
-            let plane = pitch as u64 * self.surface_height as u64;
-            let (pu, pv) = (src + plane, src + 2 * plane);
-            let (pitch, sw, sh, dw, dh) = (pitch as i32, w as i32, h as i32, ow as i32, oh as i32);
-            let r = self.crop.unwrap_or([0.0, 0.0, w as f32, h as f32]);
-            let cfg = LaunchConfig {
-                grid_dim: ((ow as u32).div_ceil(32), (oh as u32).div_ceil(8), 1),
-                block_dim: (32, 8, 1),
-                shared_mem_bytes: 0,
+        let copy_result = if let Some(conv) = &self.convert {
+            let planar = matches!(self.cfg.output, Output::Rgb { planar: true, .. });
+            let planes = if self.c444 {
+                // Planar 4:4:4 surface: Y, then Cb, then Cr planes of `surface_height` rows.
+                let plane = pitch as u64 * self.surface_height as u64;
+                crate::color::Planes::Yuv444 {
+                    y: src,
+                    u: src + plane,
+                    v: src + 2 * plane,
+                }
+            } else {
+                crate::color::Planes::Nv12 {
+                    luma: src,
+                    chroma: chroma_src,
+                }
             };
-            let mut b = self.stream.launch_builder(k444);
-            b.arg(&src)
-                .arg(&pu)
-                .arg(&pv)
-                .arg(&pitch)
-                .arg(&sw)
-                .arg(&sh)
-                .arg(&mut dst);
-            b.arg(&dw).arg(&dh).arg(&planar).arg(&self.color);
-            b.arg(&r[0]).arg(&r[1]).arg(&r[2]).arg(&r[3]);
-            // SAFETY: matches yuv444_to_rgb_crop; the three planes lie in the mapped surface
-            // (pitch x surface height each), dst holds ow * oh * 3 bytes.
-            unsafe { b.launch(cfg) }
-                .map(|_| ())
-                .map_err(|e| e.to_string())
-        } else if let Some(kernel) = &self.kernel {
-            let planar = matches!(self.cfg.output, Output::Rgb { planar: true, .. }) as i32;
-            let (pitch, sw, sh, dw, dh) = (pitch as i32, w as i32, h as i32, ow as i32, oh as i32);
-            let cfg = LaunchConfig {
-                grid_dim: ((ow as u32).div_ceil(32), (oh as u32).div_ceil(8), 1),
-                block_dim: (32, 8, 1),
-                shared_mem_bytes: 0,
-            };
-            let crop = self.crop.zip(self.kernel_crop.as_ref());
-            let mut b = match crop {
-                Some((_, k)) => self.stream.launch_builder(k),
-                None => self.stream.launch_builder(kernel),
-            };
-            b.arg(&src)
-                .arg(&chroma_src)
-                .arg(&pitch)
-                .arg(&sw)
-                .arg(&sh)
-                .arg(&mut dst);
-            b.arg(&dw).arg(&dh).arg(&planar).arg(&self.color);
-            let rect = crop.map(|(r, _)| r).unwrap_or_default();
-            if crop.is_some() {
-                b.arg(&rect[0]).arg(&rect[1]).arg(&rect[2]).arg(&rect[3]);
+            let (dptr, _guard) = dst.device_ptr_mut(&self.stream);
+            // SAFETY: the planes lie in the mapped surface (pitch x surface height, x 1.5 for NV12,
+            // x 3 for 4:4:4); dst holds ow * oh * 3 bytes; both on this decoder's stream.
+            unsafe {
+                conv.launch(
+                    self.stream.cu_stream(),
+                    planes,
+                    pitch as i32,
+                    w as i32,
+                    h as i32,
+                    dptr,
+                    ow as i32,
+                    oh as i32,
+                    planar,
+                    &self.color,
+                    self.crop,
+                )
             }
-            // SAFETY: argument list matches the kernel signature; src/chroma point into the mapped
-            // surface (pitch x surface height x 1.5), dst holds ow * oh * 3 bytes.
-            unsafe { b.launch(cfg) }
-                .map(|_| ())
-                .map_err(|e| e.to_string())
         } else {
             let (dptr, _guard) = dst.device_ptr_mut(&self.stream);
             // (source, destination, rows, row bytes, destination pitch) per plane.

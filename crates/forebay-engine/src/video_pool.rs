@@ -15,10 +15,7 @@
 //! stream-ordered free comes after every read.
 use std::sync::{Arc, Mutex};
 
-use cudarc::driver::{
-    CudaContext, CudaEvent, CudaFunction, CudaSlice, CudaStream, DevicePtr, LaunchConfig,
-    PushKernelArg,
-};
+use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtr};
 use forebay_cuda::{ColorParams, FrameFormat};
 
 /// A raw decoded frame (FrameFormat::Nv12Even or Yuv444) and the conversion it needs.
@@ -64,25 +61,20 @@ pub(crate) fn clip_bytes(frames: usize, w: u32, h: u32) -> u64 {
     frames as u64 * (pw * he + pw * he / 2)
 }
 
-/// The NV12 / 4:4:4 -> RGB kernels (the decoders' own).
+/// The NV12 / 4:4:4 -> RGB conversion (the decoders' own: forebay.kernels.color).
 pub(crate) struct Kernels {
-    nv12: CudaFunction,
-    nv12_crop: CudaFunction,
-    yuv444_crop: CudaFunction,
+    convert: forebay_cuda::color::ColorConvert,
 }
 
 impl Kernels {
     pub fn new(ctx: &Arc<CudaContext>) -> Result<Self, String> {
-        let e = |e: cudarc::driver::DriverError| e.to_string();
         Ok(Kernels {
-            nv12: forebay_cuda::kernels::nv12_to_rgb(ctx).map_err(e)?,
-            nv12_crop: forebay_cuda::kernels::nv12_to_rgb_crop(ctx).map_err(e)?,
-            yuv444_crop: forebay_cuda::kernels::yuv444_to_rgb_crop(ctx).map_err(e)?,
+            convert: forebay_cuda::color::ColorConvert::load(ctx).map_err(|e| e.to_string())?,
         })
     }
 
     /// Convert `f` into planar RGB (oh x ow) at device address `dst` on `stream`, with the crop
-    /// rectangle `crop` (None: the whole frame), choosing the kernel the decoders choose.
+    /// rectangle `crop` (None: the whole frame).
     pub fn convert(
         &self,
         stream: &Arc<CudaStream>,
@@ -93,65 +85,38 @@ impl Kernels {
     ) -> Result<(), String> {
         let (src, _g) = f.data.device_ptr(stream);
         let (pitch, co) = f.format.raw_layout(f.width, f.height);
-        let (pitch, sw, sh, dw, dh, planar) = (
-            pitch as i32,
-            f.width as i32,
-            f.height as i32,
-            ow as i32,
-            oh as i32,
-            1i32,
-        );
-        let cfg = LaunchConfig {
-            grid_dim: (ow.div_ceil(32), oh.div_ceil(8), 1),
-            block_dim: (32, 8, 1),
-            shared_mem_bytes: 0,
-        };
-        match f.format {
+        let planes = match f.format {
             FrameFormat::Yuv444 => {
                 let plane = (f.width * f.height) as u64;
-                let (pu, pv) = (src + plane, src + 2 * plane);
-                let r = crop.unwrap_or([0.0, 0.0, f.width as f32, f.height as f32]);
-                let mut b = stream.launch_builder(&self.yuv444_crop);
-                b.arg(&src)
-                    .arg(&pu)
-                    .arg(&pv)
-                    .arg(&pitch)
-                    .arg(&sw)
-                    .arg(&sh)
-                    .arg(&dst);
-                b.arg(&dw).arg(&dh).arg(&planar).arg(&f.color);
-                b.arg(&r[0]).arg(&r[1]).arg(&r[2]).arg(&r[3]);
-                // SAFETY: matches yuv444_to_rgb_crop; the planes are w x h at pitch w in `data`;
-                // dst is a 3 x oh x ow output frame.
-                unsafe { b.launch(cfg) }.map_err(|e| e.to_string())?;
-            }
-            FrameFormat::Nv12Even => {
-                let chroma = src + co;
-                let mut b = match crop {
-                    Some(_) => stream.launch_builder(&self.nv12_crop),
-                    None => stream.launch_builder(&self.nv12),
-                };
-                b.arg(&src)
-                    .arg(&chroma)
-                    .arg(&pitch)
-                    .arg(&sw)
-                    .arg(&sh)
-                    .arg(&dst)
-                    .arg(&dw)
-                    .arg(&dh)
-                    .arg(&planar)
-                    .arg(&f.color);
-                let r = crop.unwrap_or_default();
-                if crop.is_some() {
-                    b.arg(&r[0]).arg(&r[1]).arg(&r[2]).arg(&r[3]);
+                forebay_cuda::color::Planes::Yuv444 {
+                    y: src,
+                    u: src + plane,
+                    v: src + 2 * plane,
                 }
-                // SAFETY: matches nv12_to_rgb(_crop); `data` holds the even-pitch NV12 frame; dst
-                // is a 3 x oh x ow output frame.
-                unsafe { b.launch(cfg) }.map_err(|e| e.to_string())?;
             }
+            FrameFormat::Nv12Even => forebay_cuda::color::Planes::Nv12 {
+                luma: src,
+                chroma: src + co,
+            },
             other => return Err(format!("pooled frame format {other:?}")),
+        };
+        // SAFETY: `data` holds the frame in its raw layout (the planes above, at `pitch`); dst is a
+        // 3 x oh x ow output frame; both on `stream`.
+        unsafe {
+            self.convert.launch(
+                stream.cu_stream(),
+                planes,
+                pitch as i32,
+                f.width as i32,
+                f.height as i32,
+                dst,
+                ow as i32,
+                oh as i32,
+                true,
+                &f.color,
+                crop,
+            )
         }
-        Ok(())
     }
 
     /// Serve a hit: convert the clip's frames into consecutive output frames from `dst` (each

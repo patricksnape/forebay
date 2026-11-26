@@ -9,9 +9,7 @@ use std::collections::HashMap;
 use std::ptr;
 use std::sync::Arc;
 
-use cudarc::driver::{
-    CudaContext, CudaEvent, CudaFunction, CudaSlice, CudaStream, LaunchConfig, PushKernelArg,
-};
+use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream};
 use ffmpeg_sys_next as ff;
 use forebay_core::arena::Region;
 use forebay_cuda::pinned::PinnedRegion;
@@ -160,9 +158,8 @@ pub(crate) struct Target {
 pub(crate) struct CpuWorker {
     ctx: Arc<CudaContext>,
     stream: Arc<CudaStream>,
-    kernel: CudaFunction,
-    kernel_crop: CudaFunction,
-    kernel_444: CudaFunction,
+    /// NV12 / 4:4:4 -> RGB (forebay.kernels.color: the decoders' conversion).
+    convert: forebay_cuda::color::ColorConvert,
     decoders: HashMap<VideoCodec, CpuDecoder>,
     ring: Vec<(PinnedRegion, CudaSlice<u8>, Option<CudaEvent>)>,
     slot: usize,
@@ -175,17 +172,11 @@ pub(crate) struct CpuWorker {
 impl CpuWorker {
     pub fn new(ctx: Arc<CudaContext>, pad: Option<[u8; 3]>) -> Result<Self, String> {
         let stream = ctx.new_stream().map_err(|e| e.to_string())?;
-        let kernel = forebay_cuda::kernels::nv12_to_rgb(&ctx).map_err(|e| e.to_string())?;
-        let kernel_crop =
-            forebay_cuda::kernels::nv12_to_rgb_crop(&ctx).map_err(|e| e.to_string())?;
-        let kernel_444 =
-            forebay_cuda::kernels::yuv444_to_rgb_crop(&ctx).map_err(|e| e.to_string())?;
+        let convert = forebay_cuda::color::ColorConvert::load(&ctx).map_err(|e| e.to_string())?;
         Ok(CpuWorker {
             ctx,
             stream,
-            kernel,
-            kernel_crop,
-            kernel_444,
+            convert,
             decoders: HashMap::new(),
             ring: Vec::new(),
             slot: 0,
@@ -339,28 +330,29 @@ impl CpuWorker {
         }
         let (py, _g) = cudarc::driver::DevicePtr::device_ptr(&*dev, &self.stream);
         let (pu, pv) = (py + (w * h) as u64, py + (2 * w * h) as u64);
-        let (pitch, sw, sh, dw, dh, planar) =
-            (w as i32, w as i32, h as i32, ow as i32, oh as i32, 1i32);
-        let r = crop.unwrap_or([0.0, 0.0, w as f32, h as f32]);
+        let planes = forebay_cuda::color::Planes::Yuv444 {
+            y: py,
+            u: pu,
+            v: pv,
+        };
         for &dst in &t.dst {
-            let cfg = LaunchConfig {
-                grid_dim: (ow.div_ceil(32), oh.div_ceil(8), 1),
-                block_dim: (32, 8, 1),
-                shared_mem_bytes: 0,
-            };
-            let mut b = self.stream.launch_builder(&self.kernel_444);
-            b.arg(&py)
-                .arg(&pu)
-                .arg(&pv)
-                .arg(&pitch)
-                .arg(&sw)
-                .arg(&sh)
-                .arg(&dst);
-            b.arg(&dw).arg(&dh).arg(&planar).arg(&color);
-            b.arg(&r[0]).arg(&r[1]).arg(&r[2]).arg(&r[3]);
-            // SAFETY: matches yuv444_to_rgb_crop; planes are w x h each in `dev`; dst is an output
-            // frame (3 x oh x ow) inside the batch buffer.
-            unsafe { b.launch(cfg) }.map_err(|e| e.to_string())?;
+            // SAFETY: planes are w x h each in `dev` (pitch w); dst is an output frame (3 x oh x ow)
+            // inside the batch buffer; both on this worker's stream.
+            unsafe {
+                self.convert.launch(
+                    self.stream.cu_stream(),
+                    planes,
+                    w as i32,
+                    w as i32,
+                    h as i32,
+                    dst,
+                    ow as i32,
+                    oh as i32,
+                    true,
+                    &color,
+                    crop,
+                )
+            }?;
         }
         match ev {
             Some(e) => e.record(&self.stream).map_err(|e| e.to_string())?,
@@ -461,36 +453,25 @@ impl CpuWorker {
         }
         let (src, _g) = cudarc::driver::DevicePtr::device_ptr(&*dev, &self.stream);
         let chroma = src + (pw * he) as u64;
-        let (pitch, sw, sh, dw, dh, planar) =
-            (pw as i32, w as i32, h as i32, ow as i32, oh as i32, 1i32);
+        let planes = forebay_cuda::color::Planes::Nv12 { luma: src, chroma };
         for &dst in &t.dst {
-            let cfg = LaunchConfig {
-                grid_dim: (ow.div_ceil(32), oh.div_ceil(8), 1),
-                block_dim: (32, 8, 1),
-                shared_mem_bytes: 0,
-            };
-            let mut b = match crop {
-                Some(_) => self.stream.launch_builder(&self.kernel_crop),
-                None => self.stream.launch_builder(&self.kernel),
-            };
-            b.arg(&src)
-                .arg(&chroma)
-                .arg(&pitch)
-                .arg(&sw)
-                .arg(&sh)
-                .arg(&dst)
-                .arg(&dw)
-                .arg(&dh)
-                .arg(&planar)
-                .arg(&color);
-            let r = crop.unwrap_or_default();
-            if crop.is_some() {
-                b.arg(&r[0]).arg(&r[1]).arg(&r[2]).arg(&r[3]);
-            }
-            // SAFETY: arguments match nv12_to_rgb(src, chroma, pitch, sw, sh, dst, dw, dh, planar,
-            // color); src/chroma hold the NV12 frame (pitch pw, he rows + he/2 chroma rows); dst is
-            // a 3 x oh x ow output frame inside the batch buffer.
-            unsafe { b.launch(cfg) }.map_err(|e| e.to_string())?;
+            // SAFETY: src / chroma hold the NV12 frame (pitch pw, he rows + he / 2 chroma rows); dst
+            // is a 3 x oh x ow output frame inside the batch buffer; both on this worker's stream.
+            unsafe {
+                self.convert.launch(
+                    self.stream.cu_stream(),
+                    planes,
+                    pw as i32,
+                    w as i32,
+                    h as i32,
+                    dst,
+                    ow as i32,
+                    oh as i32,
+                    true,
+                    &color,
+                    crop,
+                )
+            }?;
         }
         match ev {
             Some(e) => e.record(&self.stream).map_err(|e| e.to_string())?,

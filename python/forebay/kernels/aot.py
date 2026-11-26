@@ -54,6 +54,12 @@ KERNELS = {
     "blob_unshuffle": ("forebay.kernels.blob", "blob_unshuffle",
                        {"inp": "*u8", "out": "*u8", "n": "i64", "elem": "i32", "in_stride": "i64",
                         "out_stride": "i64", "BLOCK": "constexpr"}, {"BLOCK": 256}, 4),
+    "color_convert": ("forebay.kernels.color", "color_convert",
+                      {"luma": "*u8", "chroma": "*u8", "pv": "*u8", "pitch": "i32", "sw": "i32", "sh": "i32",
+                       "out": "*u8", "dw": "i32", "dh": "i32", "planar": "i32", "y_off": "fp32", "y_scale": "fp32",
+                       "c_scale": "fp32", "r_cr": "fp32", "g_cb": "fp32", "g_cr": "fp32", "b_cb": "fp32",
+                       "gbr": "i32", "pad": "i32", "rx": "fp32", "ry": "fp32", "rw": "fp32", "rh": "fp32",
+                       "MODE": "i32", "BLOCK": "constexpr"}, {"BLOCK": 256}, 4),
     "blob_unfilter_rgb8": ("forebay.kernels.blob", "blob_unfilter_rgb8",
                            {"base": "*u8", "d64": "*i64", "d32": "*i32", "BLOCK": "constexpr"}, {"BLOCK": 128}, 4),
 }

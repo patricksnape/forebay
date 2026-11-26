@@ -25,41 +25,6 @@ fn cached(
     Ok(f)
 }
 
-const NV12_TO_RGB_SRC: &str = include_str!("kernels/nv12_to_rgb.cu");
-
-fn nv12_to_rgb_ptx() -> &'static Result<Ptx, String> {
-    static PTX: OnceLock<Result<Ptx, String>> = OnceLock::new();
-    PTX.get_or_init(|| cudarc::nvrtc::compile_ptx(NV12_TO_RGB_SRC).map_err(|e| format!("{e:?}")))
-}
-
-/// Load the NV12 -> RGB kernel into `ctx`.
-pub fn nv12_to_rgb(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> {
-    let ptx = match nv12_to_rgb_ptx() {
-        Ok(p) => p.clone(),
-        Err(e) => panic!("NVRTC failed to compile nv12_to_rgb.cu (a bug in forebay): {e}"),
-    };
-    cached(ctx, NV12_TO_RGB_SRC, "nv12_to_rgb", &ptx)
-}
-
-/// Load the planar YUV 4:4:4 -> RGB crop + resize kernel (`py, pu, pv, pitch, sw, sh, out, dw, dh,
-/// planar, color, rx, ry, rw, rh`).
-pub fn yuv444_to_rgb_crop(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> {
-    let ptx = match nv12_to_rgb_ptx() {
-        Ok(p) => p.clone(),
-        Err(e) => panic!("NVRTC failed to compile nv12_to_rgb.cu (a bug in forebay): {e}"),
-    };
-    cached(ctx, NV12_TO_RGB_SRC, "yuv444_to_rgb_crop", &ptx)
-}
-
-/// Load the NV12 -> RGB crop + resize kernel (`nv12_to_rgb` args + source rect rx, ry, rw, rh).
-pub fn nv12_to_rgb_crop(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> {
-    let ptx = match nv12_to_rgb_ptx() {
-        Ok(p) => p.clone(),
-        Err(e) => panic!("NVRTC failed to compile nv12_to_rgb.cu (a bug in forebay): {e}"),
-    };
-    cached(ctx, NV12_TO_RGB_SRC, "nv12_to_rgb_crop", &ptx)
-}
-
 const CROP_RESIZE_SRC: &str = include_str!("kernels/crop_resize.cu");
 
 /// Per-image crop + resize descriptor for [`crop_resize`] (layout matches `CropDesc` in the kernel).
@@ -114,31 +79,6 @@ pub fn jpeg_ycc_to_rgbi(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverEr
         Err(e) => panic!("NVRTC failed to compile jpeg_ycc.cu (a bug in forebay): {e}"),
     };
     cached(ctx, JPEG_YCC_SRC, "jpeg_ycc_to_rgbi", &ptx)
-}
-
-const UNSHUFFLE_SRC: &str = include_str!("kernels/unshuffle.cu");
-
-fn blob_filters(ctx: &Arc<CudaContext>, name: &'static str) -> Result<CudaFunction, DriverError> {
-    static PTX: OnceLock<Result<Ptx, String>> = OnceLock::new();
-    let ptx = match PTX
-        .get_or_init(|| cudarc::nvrtc::compile_ptx(UNSHUFFLE_SRC).map_err(|e| format!("{e:?}")))
-    {
-        Ok(p) => p.clone(),
-        Err(e) => panic!("NVRTC failed to compile unshuffle.cu (a bug in forebay): {e}"),
-    };
-    cached(ctx, UNSHUFFLE_SRC, name, &ptx)
-}
-
-/// Byte un-shuffle: `unshuffle(in, out, n, elem, in_stride, out_stride)`, grid (ceil(n/256), rows),
-/// block 256 (see kernels/unshuffle.cu).
-pub fn unshuffle(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> {
-    blob_filters(ctx, "unshuffle")
-}
-
-/// Undo the Rgb8 filter in place: `unfilter_rgb8(base, images)` with [`Rgb8Image`] descriptors,
-/// grid (ceil(max_width / 128), images), block 128.
-pub fn unfilter_rgb8(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> {
-    blob_filters(ctx, "unfilter_rgb8")
 }
 
 /// One image for [`unfilter_rgb8`] (layout matches the kernel's struct).

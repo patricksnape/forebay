@@ -32,7 +32,7 @@ impl Matrix {
     }
 }
 
-/// Kernel parameters; layout must match `ColorParams` in kernels/nv12_to_rgb.cu.
+/// Colour conversion parameters (passed as scalars to forebay.kernels.color.color_convert).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ColorParams {
@@ -175,6 +175,95 @@ mod tests {
             for c in 0..3 {
                 assert_eq!(hwc[3 * i + c], chw[c * 15 + i]);
             }
+        }
+    }
+}
+
+/// A decoded frame's planes (device pointers) for [`ColorConvert`].
+#[derive(Clone, Copy, Debug)]
+pub enum Planes {
+    /// NV12: pitched luma, interleaved Cb / Cr at half resolution.
+    Nv12 { luma: u64, chroma: u64 },
+    /// Planar 8-bit 4:4:4 (NVDEC's YUV444 surfaces, libavcodec's yuv444p / gbrp).
+    Yuv444 { y: u64, u: u64, v: u64 },
+}
+
+/// Decoded frame -> RGB uint8 (forebay.kernels.color.color_convert through crate::triton).
+#[derive(Clone)]
+pub struct ColorConvert {
+    kernel: crate::triton::Kernel,
+}
+
+impl ColorConvert {
+    pub fn load(
+        ctx: &std::sync::Arc<cudarc::driver::CudaContext>,
+    ) -> Result<Self, cudarc::driver::DriverError> {
+        Ok(ColorConvert {
+            kernel: crate::triton::load(ctx, "color_convert")?,
+        })
+    }
+
+    /// Convert the `rect` (rx, ry, rw, rh) of an sw x sh frame (None: the whole frame) into a
+    /// dw x dh RGB frame at `out` (planar [3, dh, dw] or packed [dh, dw, 3]) on `stream`.
+    ///
+    /// # Safety
+    /// The planes hold the frame at `pitch` (luma sh rows, NV12 chroma (sh + 1) / 2 rows; 4:4:4
+    /// planes sh rows each), `out` dw x dh x 3 bytes, all device memory of `stream`'s context,
+    /// valid until the stream has run the launch.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn launch(
+        &self,
+        stream: cudarc::driver::sys::CUstream,
+        planes: Planes,
+        pitch: i32,
+        sw: i32,
+        sh: i32,
+        out: u64,
+        dw: i32,
+        dh: i32,
+        planar: bool,
+        cp: &ColorParams,
+        rect: Option<[f32; 4]>,
+    ) -> Result<(), String> {
+        use crate::triton::Arg::{F32, I32, Ptr};
+        let r = rect.unwrap_or([0.0, 0.0, sw as f32, sh as f32]);
+        let (a, b, c, mode) = match planes {
+            Planes::Nv12 { luma, chroma } => (luma, chroma, chroma, 0),
+            Planes::Yuv444 { y, u, v } => (y, u, v, 1),
+        };
+        let grid = ((dw * dh) as u32).div_ceil(self.kernel.meta.block.max(1));
+        // SAFETY: the caller guarantees the planes and output; the arguments follow color_convert.
+        unsafe {
+            self.kernel.launch_raw(
+                stream,
+                (grid, 1, 1),
+                &[
+                    Ptr(a),
+                    Ptr(b),
+                    Ptr(c),
+                    I32(pitch),
+                    I32(sw),
+                    I32(sh),
+                    Ptr(out),
+                    I32(dw),
+                    I32(dh),
+                    I32(planar as i32),
+                    F32(cp.y_off),
+                    F32(cp.y_scale),
+                    F32(cp.c_scale),
+                    F32(cp.r_cr),
+                    F32(cp.g_cb),
+                    F32(cp.g_cr),
+                    F32(cp.b_cb),
+                    I32(cp.gbr),
+                    I32(cp.pad),
+                    F32(r[0]),
+                    F32(r[1]),
+                    F32(r[2]),
+                    F32(r[3]),
+                    I32(mode),
+                ],
+            )
         }
     }
 }
