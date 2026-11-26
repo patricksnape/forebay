@@ -42,6 +42,7 @@ def forebay(pipe):
 asis = L.pipeline(index, batch=B)
 w, _ = _bench.best_workers(canonical, batches=60)
 baked = _bench.baked(asis, bake_dir)
+_bench.warm(os.path.join(root, "training"), bake_dir)  # (as-is reads 3.6 MB of .flo per sample)
 _bench.compare("flow_raft", {f"RAFT FlowDataset (workers {w})": lambda: canonical(w),
                              "forebay as-is (PNG + .flo)": forebay(asis),
                              "forebay baked + tuned": forebay(baked)}, batches=200, warm=20)

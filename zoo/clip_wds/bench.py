@@ -7,7 +7,6 @@ import glob
 import os
 import sys
 
-import torch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -53,6 +52,7 @@ def forebay(pipe):
 asis = L.pipeline(root, B, train=True, tokenizer=tok)
 w, _ = _bench.best_workers(canonical)
 baked = _bench.baked(asis, bake_dir)
+_bench.warm(root, bake_dir)
 _bench.compare("clip_wds", {f"open_clip wds (workers {w})": lambda: canonical(w),
                             "forebay as-is (tars)": forebay(asis),
                             "forebay baked + tuned": forebay(baked)})

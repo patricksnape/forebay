@@ -163,3 +163,40 @@ def profile(entry: str, name: str, pipe, batches: int = 60, warm: int = 8, out_d
     gc.collect()
     torch.cuda.empty_cache()
     return tot, findings
+
+
+def source_paths(uri, column="image"):
+    """Each row's source file of an index_table dataset (manifest object keys: relative to the
+    dataset, or to the root), for canonical loaders that read the same files."""
+    import pyarrow.ipc as ipc
+
+    from forebay.tools._manifest import read_rows
+
+    rows = read_rows(os.path.join(uri, "_forebay"), None)
+    objs = ipc.open_file(os.path.join(uri, "_forebay", "objects.arrow")).read_all()
+    keys = objs.column(objs.column_names[0]).to_pylist()
+    out = []
+    for o in rows.column(f"{column}.object").to_numpy():
+        p = keys[int(o)]
+        if not os.path.isabs(p):
+            p = os.path.join(uri, p) if os.path.exists(os.path.join(uri, p)) else "/" + p
+        out.append(p)
+    return out
+
+
+def warm(*dirs, max_share: float = 0.4):
+    """Read `dirs` into the page cache so every loader in compare() starts equally warm (whatever
+    ran before evicted them: RAFT's as-is rate read 179 vs 547 /s with its flow files 59% vs fully
+    cached). Skipped (and said so) when the data would not fit in `max_share` of available RAM."""
+    import subprocess
+
+    size = sum(os.path.getsize(os.path.join(r, f)) for d in dirs for r, _, fs in os.walk(d) for f in fs)
+    avail = int(next(l for l in open("/proc/meminfo") if l.startswith("MemAvailable")).split()[1]) * 1024
+    if size > max_share * avail:
+        print(f"  warm: {size / 1e9:.1f} GB does not fit in {max_share:.0%} of {avail / 1e9:.1f} GB available: "
+              "loaders read partly from disk")
+        return False
+    for d in dirs:
+        subprocess.run(f"find {d!r} -type f -print0 | xargs -0 -P 8 -n 64 cat > /dev/null", shell=True, check=True)
+    print(f"  warm: {size / 1e9:.1f} GB in the page cache")
+    return True

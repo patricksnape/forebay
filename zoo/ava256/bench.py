@@ -55,9 +55,10 @@ def forebay(pipe):
 if __name__ == "__main__":  # (the official module sets multiprocessing to spawn: workers import this file)
     asis = L.pipeline(index_dir, cap, cams, batch=B)
     # (each sample is ~30 MB of float32 arrays: 16 x prefetch 2 x workers in shared memory; 12 workers
-    # needed > 11 GB, so the sweep stops at 6)
-    w, _ = _bench.best_workers(canonical, options=(2, 4, 6), batches=20, warm=4)
+    # needed > 11 GB, and 6 plus forebay pushed the session into systemd-oomd: the sweep stops at 4)
+    w, _ = _bench.best_workers(canonical, options=(2, 4), batches=20, warm=4)
     baked = _bench.baked(asis, bake_dir)
+    _bench.warm(cap, bake_dir)
     _bench.compare("ava256", {f"official loader (workers {w})": lambda: canonical(w),
                               "forebay as-is (AVIF in zips)": forebay(asis),
                               "forebay baked + tuned": forebay(baked)}, batches=60, warm=8)

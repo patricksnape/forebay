@@ -32,12 +32,12 @@ class Landmarks:
         return out
 
 
-def pipeline(uri, meta, batch=8, frames=8, size=256, jitter=(0.1, 0.05), seed=0, augment=True):
+def pipeline(uri, meta, batch=8, frames=8, size=256, jitter=(0.1, 0.05), seed=0, augment=True, decode="nvdec"):
     units = json.load(open(os.path.join(meta, "units.json")))
     table = fb.UnitTable(video=tuple(u[0] for u in units), start=tuple(u[1] for u in units),
                          end=tuple(u[2] for u in units), box=tuple(tuple(u[3]) for u in units))
     p = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=batch, seed=seed, units=table))
-         .video(frames=frames, stride=1, size=size, crop="units", crop_jitter=tuple(jitter))
+         .video(frames=frames, stride=1, size=size, crop="units", crop_jitter=tuple(jitter), decode=decode)
          .map(Landmarks(meta, size)))
     if augment:
         p = p.augment(*GEO, columns=("video",), targets={"lmk": "points"})
