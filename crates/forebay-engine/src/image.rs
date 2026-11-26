@@ -557,6 +557,8 @@ pub struct ImageBatch {
     pub rows: Vec<u64>,
     /// Clips: the source rectangle [x, y, w, h] of every image (NaN otherwise).
     pub crops: Vec<[f32; 4]>,
+    /// The plan unit of every image (clips: its clip's unit; otherwise its row).
+    pub units: Vec<u64>,
     /// Clips with an extra column: uint8 [B, bytes] (zeros where it failed).
     pub extra: Option<DeviceTensor>,
     /// Items that failed to decode (their slot repeats another item of the batch).
@@ -570,6 +572,8 @@ pub struct ImageBatch {
 
 struct Batch {
     crops: Vec<[f32; 4]>,
+    /// Clips: each slot's unit (empty otherwise: the rows).
+    units: Vec<u64>,
     /// Staging offset of each clip's decoded extra (None: failed / none).
     extra_offs: Mutex<Vec<Option<usize>>>,
     skipped: usize,
@@ -837,17 +841,19 @@ fn stage_frame(
 /// A clip's crop rectangle [x, y, w, h]: the box jittered (size x (1 +/- s), centre +/- t x size)
 /// and expanded around its centre to the output aspect (h, w).
 /// The rows a clip batch reads (each clip's `frames` consecutive rows from a random start, clamped
-/// to the unit), the clips' boxes and the items' positions, per frame slot.
+/// to the unit), the clips' boxes, the items' positions and units, per frame slot.
+#[allow(clippy::type_complexity)]
 fn clip_rows(
     cl: &ImageClips,
     items: &[forebay_plan::Item],
     seed: u64,
     size: (u32, u32),
-) -> (Vec<u64>, Vec<[f32; 4]>, Vec<u64>) {
+) -> (Vec<u64>, Vec<[f32; 4]>, Vec<u64>, Vec<u64>) {
     let t = cl.frames as u64;
     let mut rows = Vec::with_capacity(items.len() * t as usize);
     let mut crops = Vec::with_capacity(rows.capacity());
     let mut pos = Vec::with_capacity(rows.capacity());
+    let mut units = Vec::with_capacity(rows.capacity());
     for it in items {
         let (first, len, bx) = cl.units[it.unit as usize];
         let mut rng = Rng::new(seed ^ 0xC11B_5EED, it.position);
@@ -858,9 +864,10 @@ fn clip_rows(
             rows.push((s0 + j).min(first + len as u64 - 1));
             crops.push(r);
             pos.push(it.position);
+            units.push(it.unit);
         }
     }
-    (rows, crops, pos)
+    (rows, crops, pos, units)
 }
 
 /// A clip batch's reads: its frames (in slot order), then one extra per clip if there are extras.
@@ -1848,7 +1855,7 @@ impl ImagePlanner {
         let items = plan.rank_batch(step, cfg.rank.size, cfg.rank.rank);
         match &m.clips {
             Some(cl) => {
-                let (rows, _, _) = clip_rows(cl, &items, cfg.seed, cfg.size);
+                let (rows, ..) = clip_rows(cl, &items, cfg.seed, cfg.size);
                 let reqs = clip_reads(cl, &items, &rows, &m.idx, &m.objects, m.xlocs.as_deref());
                 let t = cl.frames as usize;
                 let first = (0..items.len()).map(|i| rows[i * t]).collect();
@@ -2024,7 +2031,7 @@ impl ImagePlanner {
                     .enumerate()
                     .map(|(i, x)| plan.item_of(x.unit, x.copy, b.epoch, pos0 + i as u64))
                     .collect();
-                let (rows, _, _) = clip_rows(cl, &items, cfg.seed, cfg.size);
+                let (rows, ..) = clip_rows(cl, &items, cfg.seed, cfg.size);
                 let t = cl.frames as usize;
                 ((0..items.len()).map(|i| rows[i * t]).collect(), cl.frames)
             });
@@ -2162,7 +2169,7 @@ impl ImagePlanner {
                 r.samples += items.len() as u64;
                 let step_reqs = match &m.clips {
                     Some(cl) => {
-                        let (rows, _, _) = clip_rows(cl, &items, cfg.seed, cfg.size);
+                        let (rows, ..) = clip_rows(cl, &items, cfg.seed, cfg.size);
                         clip_reads(cl, &items, &rows, &m.idx, &m.objects, m.xlocs.as_deref())
                     }
                     None => items
@@ -2587,6 +2594,7 @@ impl ImageLane {
                     let jobs = (0..k).filter(|&i| !is_hit(i)).count();
                     let bt = Arc::new(Batch {
                         crops: vec![[f32::NAN; 4]; k],
+                        units: Vec::new(),
                         extra_offs: Mutex::new(Vec::new()),
                         gpu_frames: Mutex::new(vec![None; k]),
                         gpu_extras: Mutex::new(Vec::new()),
@@ -2713,7 +2721,7 @@ impl ImageLane {
                             }
                             None => plan.rank_batch(s, rank.size, rank.rank),
                         };
-                        let (rows, crops, pos) = clip_rows(&cl, &items, seed, size);
+                        let (rows, crops, pos, cunits) = clip_rows(&cl, &items, seed, size);
                         // The clips' extras go in the same read_many: a batch claims all its
                         // read memory at once, in step order. (Reading them after the frames let
                         // later batches fill the in-flight byte budget first, and this batch's
@@ -2723,7 +2731,7 @@ impl ImageLane {
                         let need: u64 = reqs.iter().map(|r| r.len() as u64).sum();
                         let units = (need.div_ceil(BUDGET_UNIT) as u32).clamp(1, budget_units);
                         let permit = budget.acquire_many_owned(units).await.ok();
-                        (s, rows, crops, pos, reqs, nframes, permit, win)
+                        (s, rows, (crops, cunits), pos, reqs, nframes, permit, win)
                     }
                 });
                 let reads = planned
@@ -2741,7 +2749,7 @@ impl ImageLane {
                     })
                     .buffered(lookahead);
                 futures::pin_mut!(reads);
-                while let Some((s, rows, crops, pos, bufs, mut extras, permit, win)) =
+                while let Some((s, rows, (crops, cunits), pos, bufs, mut extras, permit, win)) =
                     reads.next().await
                 {
                     if !bufs.is_empty() && bufs.iter().all(|b| b.is_err()) {
@@ -2831,6 +2839,7 @@ impl ImageLane {
                     let staging_len = staging.len();
                     let b = Arc::new(Batch {
                         crops: crops.clone(),
+                        units: cunits.clone(),
                         extra_offs: Mutex::new(vec![None; k / t as usize]),
                         gpu_frames: Mutex::new(vec![None; k]),
                         gpu_extras: Mutex::new(vec![None; k / t as usize]),
@@ -2999,6 +3008,7 @@ impl ImageLane {
                     let staging_len = staging.len();
                     let b = Arc::new(Batch {
                         crops: vec![[f32::NAN; 4]; batch],
+                        units: Vec::new(),
                         extra_offs: Mutex::new(Vec::new()),
                         gpu_frames: Mutex::new(vec![None; batch]),
                         gpu_extras: Mutex::new(Vec::new()),
@@ -3742,6 +3752,11 @@ impl ImageLane {
             positions: b.positions.clone(),
             rows: b.rows.clone(),
             crops: b.crops.clone(),
+            units: if b.units.is_empty() {
+                b.rows.clone()
+            } else {
+                b.units.clone()
+            },
             extra: None,
             failures: b.fails.load(Relaxed),
             skipped: b.skipped,

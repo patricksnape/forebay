@@ -182,6 +182,7 @@ type NextBatch = (
         u64,
         Vec<[f32; 4]>,
         Option<GpuTensor>,
+        Vec<u64>,
     ),
 );
 /// Image clip units: (first row, frames, box [x0, y0, x1, y1]).
@@ -621,6 +622,7 @@ impl ImageLane {
                 b.end_position,
                 b.crops,
                 b.extra.map(GpuTensor::from),
+                b.units,
             ),
         ))
     }

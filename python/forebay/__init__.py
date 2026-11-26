@@ -2007,13 +2007,14 @@ class Pipeline:
         lanes.append(lane)
         fields = _resolve_fields(self) if self._fields else None
         while True:
-            step, images, labels, positions, (rows, failures, skipped, end_position, crops, extra) = lane.next()
+            step, images, labels, positions, (rows, failures, skipped, end_position, crops, extra, units) = lane.next()
             img = lib.wrap(images)
             if im.clips:
                 t = im.clips["frames"]
                 img = img.reshape(-1, t, *img.shape[1:])
                 rows = lib.host(rows).reshape(-1, t)
                 crops = lib.host(crops).reshape(-1, t, 4)
+                units = lib.host(units).reshape(-1, t)[:, 0]  # (one unit per clip)
             if extra is not None:
                 x = im.clips["extra"]
                 xt = lib.bytes_as(lib.wrap(extra), x["dtype"], x["shape"])
@@ -2024,6 +2025,7 @@ class Pipeline:
                 "label": lib.device(labels, "int64"),
                 "position": positions,
                 "row": rows,
+                **({"unit": units} if im.clips else {}),
                 "failures": failures,
                 "skipped": skipped,
             }
