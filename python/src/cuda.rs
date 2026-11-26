@@ -179,6 +179,23 @@ unsafe extern "C" fn capsule_destructor(cap: *mut pyo3::ffi::PyObject) {
     }
 }
 
+/// The compute capability (major, minor) of CUDA device `device`, from the driver (no framework
+/// needed: forebay.kernels.ensure_compiled compiles for it).
+#[pyfunction]
+fn cuda_compute_capability(device: usize) -> PyResult<(i32, i32)> {
+    use cudarc::driver::sys::CUdevice_attribute as A;
+    let ctx = cudarc::driver::CudaContext::new(device)
+        .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("{e:?}")))?;
+    let attr = |a| {
+        ctx.attribute(a)
+            .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("{e:?}")))
+    };
+    Ok((
+        attr(A::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR)?,
+        attr(A::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR)?,
+    ))
+}
+
 /// Hand Rust's kernel launcher a cubin Triton compiled for this GPU (forebay.kernels.ensure_compiled):
 /// `meta` is forebay.kernels.aot's JSON.
 #[pyfunction]
@@ -206,6 +223,7 @@ fn triton_kernel_source(name: &str) -> PyResult<&'static str> {
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<VideoDecoder>()?;
     m.add_class::<Frame>()?;
+    m.add_function(wrap_pyfunction!(cuda_compute_capability, m)?)?;
     m.add_function(wrap_pyfunction!(register_triton_kernel, m)?)?;
     m.add_function(wrap_pyfunction!(triton_kernel_source, m)?)?;
     Ok(())

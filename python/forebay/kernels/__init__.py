@@ -1,6 +1,8 @@
 """forebay's custom GPU kernels, single source in Triton: compiled ahead of time (a baseline PTX
 embedded in the wheel) or for the actual GPU when a pipeline is built, and launched from Rust
-(forebay-cuda's Triton launcher), never from Python per batch."""
+(forebay-cuda's Triton launcher), never from Python per batch. Neither path needs PyTorch or JAX:
+Triton compiles for the GPU the driver reports, and without Triton (or when it fails) the
+embedded baseline runs, with a warning."""
 
 
 _DONE: dict = {}
@@ -19,18 +21,23 @@ def ensure_compiled(device: int = 0) -> dict:
     if not getattr(_forebay, "HAS_CUDA", False):
         return {}
     try:
-        import torch
-
-        arch = None
-        if torch.cuda.is_available():
-            major, minor = torch.cuda.get_device_capability(device)
-            arch = 10 * major + minor
-    except Exception:  # noqa: BLE001
-        arch = None
+        major, minor = _forebay.cuda_compute_capability(int(device))
+        arch = 10 * major + minor
+    except RuntimeError:  # (no usable GPU: nothing to compile for)
+        return {}
     if arch in _DONE:
         return _DONE[arch]
     from forebay.kernels.aot import KERNELS, compile_kernel
 
+    try:
+        import triton  # noqa: F401
+    except ImportError as e:
+        out = {name: f"ImportError: {e}" for name in KERNELS}
+        warnings.warn("forebay: Triton is not installed, so the GPU kernels run from the prebuilt baseline PTX "
+                      "(compiled by the driver; may be slower than a build for this GPU). pip install triton to "
+                      "compile them for this GPU.", RuntimeWarning, stacklevel=2)
+        _DONE[arch] = out
+        return out
     out = {}
     for name in KERNELS:
         try:
