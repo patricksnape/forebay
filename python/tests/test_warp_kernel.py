@@ -134,15 +134,14 @@ def test_rust_executor_equals_python_launch(ops, dtype, frames):
         assert d <= (1e-4 if dtype == torch.float32 else 2 ** -5), (column, d)
 
 
-def test_randaugment_draws_native_equal_python():
+def test_rust_randaugment_draws_equal_python():
     from forebay import _forebay
-    from forebay.randaugment import NAMES, RandAugment, draws
+    from forebay.randaugment import NAMES, RandAugment, _native_ra, draws
 
     for ra in (RandAugment(), RandAugment(m=7, n=3, mstd=float("inf"), p=0.8), RandAugment(m=10, mstd=0.0, p=1.0)):
         pos = np.arange(500) * 7 + 3
         oi, a = draws(ra, 21, pos)
-        bi, ba = _forebay.randaugment_draws_native([getattr(_forebay.RaOp, nm) for nm in ra.ops], ra.n, ra.m, ra.mstd,
-                                                    ra.p, ra.mmax, ra.translate_pct, 21, pos.tolist())
+        bi, ba = _forebay.randaugment_draws(_native_ra(ra), 21, pos.tolist())
         assert np.array_equal(oi, np.frombuffer(bi[0], bi[1]).reshape(bi[2]))
         assert np.array_equal(a, np.frombuffer(ba[0], ba[1]).reshape(ba[2]))
     assert len(NAMES) == 15

@@ -65,6 +65,15 @@ def decisions(ra: RandAugment, seed: int, positions):
     return chosen, applied, mags, sign
 
 
+def _native_ra(ra: RandAugment):
+    """`ra` as forebay_plan::augment's spec (forebay._forebay.RaSpec, defined in Rust)."""
+    from forebay import _forebay as F
+
+    return F.RaSpec(ops=[getattr(F.RaOp, nm) for nm in ra.ops], n=int(ra.n), m=float(ra.m), mstd=float(ra.mstd),
+                    p=float(ra.p), mmax=float(ra.mmax), fill=[int(v) for v in ra.fill],
+                    translate_pct=float(ra.translate_pct))
+
+
 def draws(ra: RandAugment, seed: int, positions):
     """Per sample and layer: op index into ra.ops (-1: skipped) and its argument (timm level_fn
     of the drawn magnitude, signs included). Returns (ops [n, L] int, args [n, L] float)."""

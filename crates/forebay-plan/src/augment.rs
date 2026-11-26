@@ -28,31 +28,31 @@ fn normal(seed: u64, pos: u64, op: u32, k: u32) -> f64 {
     (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * uniform(seed, pos, op, k + 1)).cos()
 }
 
-/// Geometric op kinds of the draws' spec (Python: forebay._forebay.GeoKind, this enum).
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "python",
-    pyo3::pyclass(eq, eq_int, frozen, from_py_object, module = "forebay._forebay")
-)]
-pub enum GeoKind {
-    ScaleCrop = 0,
-    HFlip = 1,
-    VFlip = 2,
-    Affine = 3,
-}
+/// A spec struct, defined once here and exposed to Python (forebay._forebay.<Name>, keyword-only
+/// constructor) so both sides share one definition.
+macro_rules! spec {
+    ($(#[$m:meta])* $name:ident { $($(#[$fm:meta])* $f:ident: $t:ty),* $(,)? }) => {
+        $(#[$m])*
+        #[derive(Clone, Debug, PartialEq)]
+        #[cfg_attr(
+            feature = "python",
+            pyo3::pyclass(frozen, get_all, from_py_object, module = "forebay._forebay")
+        )]
+        pub struct $name {
+            $($(#[$fm])* pub $f: $t),*
+        }
 
-impl TryFrom<u8> for GeoKind {
-    type Error = String;
-    fn try_from(v: u8) -> Result<Self, String> {
-        Ok(match v {
-            0 => GeoKind::ScaleCrop,
-            1 => GeoKind::HFlip,
-            2 => GeoKind::VFlip,
-            3 => GeoKind::Affine,
-            _ => return Err(format!("unknown geometric op kind {v}")),
-        })
-    }
+        #[cfg(feature = "python")]
+        #[pyo3::pymethods]
+        impl $name {
+            #[new]
+            #[pyo3(signature = (*, $($f),*))]
+            #[allow(clippy::too_many_arguments)]
+            fn py_new($($f: $t),*) -> Self {
+                $name { $($f),* }
+            }
+        }
+    };
 }
 
 /// RandomErasing fills (Python: forebay._forebay.EraseMode; RandomErasing.mode names them).
@@ -196,17 +196,18 @@ impl RaOp {
     }
 }
 
-/// timm RandAugment (forebay.randaugment.RandAugment).
-#[derive(Clone, Debug)]
-pub struct RaSpec {
-    pub ops: Vec<RaOp>,
-    pub n: u32,
-    pub m: f64,
-    pub mstd: f64,
-    pub p: f64,
-    pub mmax: f64,
-    pub fill: [i32; 3],
-    pub translate_pct: f64,
+spec! {
+    /// timm RandAugment (forebay.randaugment.RandAugment).
+    RaSpec {
+        ops: Vec<RaOp>,
+        n: u32,
+        m: f64,
+        mstd: f64,
+        p: f64,
+        mmax: f64,
+        fill: [i32; 3],
+        translate_pct: f64,
+    }
 }
 
 const OP_RA: u32 = 32;
@@ -290,8 +291,13 @@ pub fn ra_geo_matrix(op: RaOp, arg: f64, w: f64, h: f64) -> [f64; 6] {
     }
 }
 
-/// The geometric ops (forebay.geometric), with their ranges normalised by the Python side.
-#[derive(Clone, Debug)]
+/// The geometric ops (forebay.geometric), with their ranges normalised by the Python side (Python:
+/// forebay._forebay.GeoOp.ScaleCrop(size=..., ...) etc.).
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "python",
+    pyo3::pyclass(frozen, from_py_object, module = "forebay._forebay")
+)]
 pub enum GeoOp {
     ScaleCrop {
         size: (u32, u32),
@@ -534,23 +540,107 @@ pub fn geometric_params(
     Ok(g)
 }
 
-/// ColorJitter: (brightness, contrast, saturation, hue, p, random_order, asymmetric).
-pub type Jitter = (f64, f64, f64, f64, f64, bool, f64);
-/// RandomErasing: (p, scale lo, hi, ratio lo, hi, mode, value).
-pub type Erase = (f64, f64, f64, f64, f64, EraseMode, [f64; 3]);
+spec! {
+    /// ColorJitter (forebay.augment.ColorJitter).
+    Jitter {
+        brightness: f64,
+        contrast: f64,
+        saturation: f64,
+        hue: f64,
+        p: f64,
+        random_order: bool,
+        /// Stereo pairs: the probability that column > 0 draws its own jitter.
+        asymmetric: f64,
+    }
+}
 
-/// The photometric / erasing ops (forebay.augment), normalised by the Python side.
-#[derive(Clone, Debug, Default)]
+spec! {
+    /// RandomGamma: gamma ~ U(gamma) with probability p.
+    Gamma {
+        gamma: (f64, f64),
+        p: f64,
+    }
+}
+
+spec! {
+    /// GaussianBlur: sigma ~ U(sigma) with probability p, a kernel_size x kernel_size kernel.
+    Blur {
+        sigma: (f64, f64),
+        p: f64,
+        kernel_size: i32,
+    }
+}
+
+spec! {
+    /// RandomErasing (timm): area share ~ U(scale), log aspect ~ U(log ratio).
+    Erase {
+        p: f64,
+        scale: (f64, f64),
+        ratio: (f64, f64),
+        mode: EraseMode,
+        /// The Const fill (normalised units).
+        value: [f64; 3],
+    }
+}
+
+spec! {
+    /// Occlude (RAFT's eraser): count ~ U{count}, side ~ U[size) boxes with probability p.
+    Occlude {
+        p: f64,
+        count: (i64, i64),
+        size: (i64, i64),
+    }
+}
+
+spec! {
+    /// Normalize: (x - mean) / std per channel.
+    Normalize {
+        mean: [f32; 3],
+        std: [f32; 3],
+    }
+}
+
+/// The photometric / erasing ops of a stage (forebay.augment), normalised by the Python side.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(
+    feature = "python",
+    pyo3::pyclass(frozen, get_all, from_py_object, module = "forebay._forebay")
+)]
 pub struct AugSpec {
     pub jitter: Option<Jitter>,
+    /// RandomGrayscale's probability.
     pub gray_p: Option<f64>,
-    /// RandomGamma: (lo, hi, p).
-    pub gamma: Option<(f64, f64, f64)>,
-    /// GaussianBlur: (sigma lo, hi, p).
-    pub blur: Option<(f64, f64, f64)>,
+    pub gamma: Option<Gamma>,
+    pub blur: Option<Blur>,
     pub erase: Option<Erase>,
-    /// Occlude: (p, count lo, hi, size lo, hi).
-    pub occlude: Option<(f64, i64, i64, i64, i64)>,
+    pub occlude: Option<Occlude>,
+    pub normalize: Option<Normalize>,
+}
+
+#[cfg(feature = "python")]
+#[pyo3::pymethods]
+impl AugSpec {
+    #[new]
+    #[pyo3(signature = (*, jitter=None, gray_p=None, gamma=None, blur=None, erase=None, occlude=None, normalize=None))]
+    fn py_new(
+        jitter: Option<Jitter>,
+        gray_p: Option<f64>,
+        gamma: Option<Gamma>,
+        blur: Option<Blur>,
+        erase: Option<Erase>,
+        occlude: Option<Occlude>,
+        normalize: Option<Normalize>,
+    ) -> Self {
+        AugSpec {
+            jitter,
+            gray_p,
+            gamma,
+            blur,
+            erase,
+            occlude,
+            normalize,
+        }
+    }
 }
 
 const OP_CJ: u32 = 16;
@@ -594,7 +684,16 @@ pub fn augment_params(
         cj_order: vec![[CJ_NONE; 4]; n],
         ..Default::default()
     };
-    if let Some((b, c, s, hue, p, random_order, asym)) = spec.jitter {
+    if let Some(Jitter {
+        brightness: b,
+        contrast: c,
+        saturation: s,
+        hue,
+        p,
+        random_order,
+        asymmetric: asym,
+    }) = spec.jitter
+    {
         for i in 0..n {
             let own = column > 0 && asym > 0.0 && u(i, OP_CJ, 15) < asym;
             let ucj = |k: u32| {
@@ -627,23 +726,33 @@ pub fn augment_params(
         .collect();
     a.gamma = (0..n)
         .map(|i| match spec.gamma {
-            Some((lo, hi, p)) if u(i, OP_GAMMA, 0) < p => lo + (hi - lo) * u(i, OP_GAMMA, 1),
+            Some(Gamma { gamma: (lo, hi), p }) if u(i, OP_GAMMA, 0) < p => {
+                lo + (hi - lo) * u(i, OP_GAMMA, 1)
+            }
             _ => 1.0,
         })
         .collect();
     a.blur_on = (0..n)
-        .map(|i| spec.blur.is_some_and(|(_, _, p)| u(i, OP_BLUR, 0) < p))
+        .map(|i| spec.blur.as_ref().is_some_and(|b| u(i, OP_BLUR, 0) < b.p))
         .collect();
     a.sigma = (0..n)
         .map(|i| {
-            spec.blur
-                .map_or(1.0, |(lo, hi, _)| lo + (hi - lo) * u(i, OP_BLUR, 1))
+            spec.blur.as_ref().map_or(1.0, |b| {
+                b.sigma.0 + (b.sigma.1 - b.sigma.0) * u(i, OP_BLUR, 1)
+            })
         })
         .collect();
     a.erase = vec![[0; 4]; n];
     a.erase_value = vec![[0.0; 3]; n];
     a.erase_key = vec![0; n];
-    if let Some((p, s0, s1, r0, r1, mode, value)) = spec.erase {
+    if let Some(Erase {
+        p,
+        scale: (s0, s1),
+        ratio: (r0, r1),
+        mode,
+        value,
+    }) = spec.erase
+    {
         let area = ch as f64 * cw as f64;
         let (l0, l1) = (r0.ln(), r1.ln());
         for i in 0..n {
@@ -675,9 +784,15 @@ pub fn augment_params(
     }
     let m = spec
         .occlude
-        .map_or(0, |(_, _, hi, _, _)| hi.max(0) as usize);
+        .as_ref()
+        .map_or(0, |o| o.count.1.max(0) as usize);
     a.occlude = vec![vec![[0; 4]; m]; n];
-    if let Some((p, c0, c1, s0, s1)) = spec.occlude {
+    if let Some(Occlude {
+        p,
+        count: (c0, c1),
+        size: (s0, s1),
+    }) = spec.occlude
+    {
         for i in 0..n {
             let on = u(i, OP_OCCLUDE, 0) < p;
             let cnt = c0 + (u(i, OP_OCCLUDE, 1) * (c1 - c0 + 1) as f64).floor() as i64;

@@ -2786,18 +2786,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 // ---------------------------------------------------------------------------------------------
 // The fused augment stage run from Rust (forebay_engine::augment_exec).
 
-/// RandAugment's fields: (ops, n, m, mstd, p, mmax, fill, translate_pct).
-type RaArgs = (
-    Vec<forebay_plan::augment::RaOp>,
-    u32,
-    f64,
-    f64,
-    f64,
-    f64,
-    [i32; 3],
-    f64,
-);
-
 /// forebay.augment.fused's work in one call per batch: draws, one parameter upload and the Triton
 /// kernels on the caller's (PyTorch's current) stream, the GIL released.
 #[pyclass(module = "forebay._forebay")]
@@ -2808,42 +2796,22 @@ pub struct AugmentExec {
 #[pymethods]
 impl AugmentExec {
     #[new]
-    #[pyo3(signature = (geo, aug, seed, device=0, norm=None, erase_value=None, blur_k=None, out_dtype="float32", ra=None))]
-    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (geo, aug, seed, *, device=0, out_dtype="float32", ra=None))]
     fn new(
         py: Python<'_>,
-        geo: Vec<(forebay_plan::augment::GeoKind, Vec<f64>)>,
-        aug: Bound<'_, pyo3::types::PyDict>,
+        geo: Vec<forebay_plan::augment::GeoOp>,
+        aug: forebay_plan::augment::AugSpec,
         seed: u64,
         device: usize,
-        norm: Option<([f32; 3], [f32; 3])>,
-        erase_value: Option<[f32; 3]>,
-        blur_k: Option<i32>,
         out_dtype: &str,
-        ra: Option<RaArgs>,
+        ra: Option<forebay_plan::augment::RaSpec>,
     ) -> PyResult<Self> {
-        use forebay_engine::augment_exec::{AugmentSpec, OutDType};
-        let out = match out_dtype {
-            "float32" => OutDType::F32,
-            "bfloat16" => OutDType::Bf16,
-            "float16" => OutDType::F16,
-            other => {
-                return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                    "AugmentExec: output dtype float32 / bfloat16 / float16, got {other}"
-                )));
-            }
-        };
-        let spec = AugmentSpec {
-            geo: crate::augment::geo_spec(&geo)?,
-            aug: crate::augment::aug_spec(&aug)?,
-            norm,
-            erase_value: erase_value.unwrap_or([0.0; 3]),
-            blur_k,
+        let spec = forebay_engine::augment_exec::AugmentSpec {
+            geo,
+            aug,
             seed,
-            out,
-            ra: ra.map(|(ops, n, m, mstd, p, mmax, fill, tp)| {
-                crate::augment::ra_spec(ops, n, m, mstd, p, mmax, fill, tp)
-            }),
+            out: parse_dtype(out_dtype)?,
+            ra,
         };
         let ex = py
             .detach(|| {

@@ -172,18 +172,19 @@ def uniform(seed: int, positions, op: int, k: int) -> np.ndarray:
 
 
 def _native_geo(ops) -> list:
-    """The geometric ops as forebay_plan::augment's (GeoKind, numbers) spec (GeoKind: the Rust enum)."""
-    from forebay._forebay import GeoKind
+    """The geometric ops as forebay_plan::augment's spec ([forebay._forebay.GeoOp], defined in Rust)."""
+    from forebay._forebay import GeoOp
 
     spec = []
     for o in ops:
         if isinstance(o, RandomScaleCrop):
-            spec.append((GeoKind.ScaleCrop, [o.size[0], o.size[1], o.scale[0], o.scale[1], o.stretch, o.stretch_p, o.p,
-                                        o.margin]))
+            spec.append(GeoOp.ScaleCrop(size=(int(o.size[0]), int(o.size[1])), scale=(float(o.scale[0]), float(o.scale[1])),
+                                        stretch=float(o.stretch), stretch_p=float(o.stretch_p), p=float(o.p),
+                                        margin=float(o.margin)))
         elif isinstance(o, HFlip):
-            spec.append((GeoKind.HFlip, [o.p]))
+            spec.append(GeoOp.HFlip(p=float(o.p)))
         elif isinstance(o, VFlip):
-            spec.append((GeoKind.VFlip, [o.p]))
+            spec.append(GeoOp.VFlip(p=float(o.p)))
         elif isinstance(o, RandomAffine):
             tr = o.translate or (0.0, 0.0)
             if o.dist == "normal":
@@ -200,8 +201,9 @@ def _native_geo(ops) -> list:
                     shx, shy = (float(sh[0]), float(sh[1])), (float(sh[2]), float(sh[3]))
             else:
                 raise ValueError("RandomAffine.dist: 'uniform' or 'normal'")
-            spec.append((GeoKind.Affine, [float(o.dist == "normal"), dg[0], dg[1], tr[0], tr[1], sc[0], sc[1], shx[0], shx[1],
-                                    shy[0], shy[1], *[float(v) for v in o.fill], o.p]))
+            f2 = lambda v: (float(v[0]), float(v[1]))  # noqa: E731
+            spec.append(GeoOp.Affine(normal=o.dist == "normal", degrees=f2(dg), translate=f2(tr), scale=f2(sc),
+                                     shear_x=f2(shx), shear_y=f2(shy), fill=[float(v) for v in o.fill], p=float(o.p)))
         else:
             raise TypeError(f"unknown geometric op {o!r}")
     return spec

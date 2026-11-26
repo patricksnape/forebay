@@ -18,27 +18,24 @@ use forebay_plan::augment::{
     randaugment_draws,
 };
 
+use crate::device::DType;
 use crate::{Error, Result};
 
 const BLOCK: u32 = 1024;
 const RING: usize = 4;
 
-/// Output element type of the augment stage.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OutDType {
-    F32,
-    Bf16,
-    F16,
-}
-
-impl OutDType {
-    fn suffix(self) -> &'static str {
-        match self {
-            OutDType::F32 => "f32",
-            OutDType::Bf16 => "bf16",
-            OutDType::F16 => "f16",
+/// The augment kernels' variant suffix for an output dtype (float32 / bfloat16 / float16).
+fn dtype_suffix(d: DType) -> Result<&'static str> {
+    Ok(match d {
+        DType::F32 => "f32",
+        DType::BF16 => "bf16",
+        DType::F16 => "f16",
+        other => {
+            return Err(Error::Other(format!(
+                "augment output dtype: float32, bfloat16 or float16, got {other:?}"
+            )));
         }
-    }
+    })
 }
 
 /// The augment ops of a stage (normalised by the Python side).
@@ -46,14 +43,9 @@ impl OutDType {
 pub struct AugmentSpec {
     pub geo: Vec<GeoOp>,
     pub aug: AugSpec,
-    /// Normalize (mean, std), when present.
-    pub norm: Option<([f32; 3], [f32; 3])>,
-    /// RandomErasing's constant fill (Const mode; zeros otherwise).
-    pub erase_value: [f32; 3],
-    /// GaussianBlur kernel size, when present.
-    pub blur_k: Option<i32>,
     pub seed: u64,
-    pub out: OutDType,
+    /// Output element type: float32, bfloat16 or float16.
+    pub out: DType,
     /// RandAugment, run first on the uint8 input (forebay.randaugment.apply_fused).
     pub ra: Option<RaSpec>,
 }
@@ -159,7 +151,7 @@ impl Pack {
 impl AugmentExec {
     pub fn new(ctx: Arc<CudaContext>, spec: AugmentSpec) -> Result<Self> {
         ctx.bind_to_thread()?;
-        let out = spec.out.suffix();
+        let out = dtype_suffix(spec.out)?;
         let load = |n: &str| triton::load(&ctx, n);
         let mut ring = Vec::with_capacity(RING);
         for _ in 0..RING {
@@ -264,11 +256,12 @@ impl AugmentExec {
         if a.gamma.iter().any(|&v| v != 1.0) {
             flags |= bit(AugFlag::Gamma);
         }
-        let blur = sp.blur_k.is_some() && a.blur_on.iter().any(|&v| v);
-        let epix = matches!(
-            sp.aug.erase,
-            Some((_, _, _, _, _, forebay_plan::augment::EraseMode::Pixel, _))
-        );
+        let blur = sp.aug.blur.is_some() && a.blur_on.iter().any(|&v| v);
+        let epix = sp
+            .aug
+            .erase
+            .as_ref()
+            .is_some_and(|e| e.mode == forebay_plan::augment::EraseMode::Pixel);
         // Parameters, packed as fused() uploads them.
         let mut geo = vec![0f32; n * 15];
         if let Some(g) = &g {
@@ -301,11 +294,20 @@ impl AugmentExec {
         let boxv: Vec<i32> = a.erase.iter().flatten().map(|&v| v as i32).collect();
         let ev: Vec<f32> = a.erase_value.iter().flatten().map(|&v| v as f32).collect();
         let key: Vec<i64> = a.erase_key.clone();
-        let (mean, std) = sp.norm.unwrap_or(([0.0; 3], [1.0; 3]));
+        let (mean, std) = sp
+            .aug
+            .normalize
+            .as_ref()
+            .map_or(([0.0; 3], [1.0; 3]), |n| (n.mean, n.std));
+        let erase_value = sp
+            .aug
+            .erase
+            .as_ref()
+            .map_or([0.0; 3], |e| e.value.map(|v| v as f32));
         let norm: Vec<f32> = mean
             .iter()
             .chain(&std)
-            .chain(&sp.erase_value)
+            .chain(&erase_value)
             .copied()
             .collect();
         let on: Vec<i32> = a.blur_on.iter().map(|&v| v as i32).collect();
@@ -541,7 +543,7 @@ impl AugmentExec {
             }
             let mut f1 = flags;
             if !blur {
-                if sp.norm.is_some() {
+                if sp.aug.normalize.is_some() {
                     f1 |= bit(AugFlag::Norm);
                 }
                 if sp.aug.erase.is_some() {
@@ -562,7 +564,7 @@ impl AugmentExec {
                 self.main_f32
                     .launch_raw(stream, (n_img, nb, 1), &base(x, ta, means, f1))
                     .map_err(Error::Other)?;
-                let k = sp.blur_k.unwrap_or(1);
+                let k = sp.aug.blur.as_ref().map_or(1, |b| b.kernel_size);
                 for (src, dst, axis) in [(ta, tb, 0), (tb, ta, 1)] {
                     self.blur
                         .launch_raw(
@@ -583,7 +585,7 @@ impl AugmentExec {
                         .map_err(Error::Other)?;
                 }
                 let mut pf = 0;
-                if sp.norm.is_some() {
+                if sp.aug.normalize.is_some() {
                     pf |= bit(AugFlag::Norm);
                 }
                 if sp.aug.erase.is_some() {

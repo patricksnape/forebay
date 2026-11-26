@@ -152,33 +152,27 @@ def _one(ops, t):
     return next((o for o in ops if isinstance(o, t)), None)
 
 
-def _native_aug(ops) -> dict:
-    """The photometric ops as forebay_plan::augment's spec (numbers per op)."""
-    d = {}
-    cj = _one(ops, ColorJitter)
-    if cj is not None:
-        d["jitter"] = [cj.brightness, cj.contrast, cj.saturation, cj.hue, cj.p, float(cj.random_order), cj.asymmetric]
-    gr = _one(ops, RandomGrayscale)
-    if gr is not None:
-        d["gray"] = [gr.p]
-    gm = _one(ops, RandomGamma)
-    if gm is not None:
-        d["gamma"] = [gm.gamma[0], gm.gamma[1], gm.p]
-    bl = _one(ops, GaussianBlur)
-    if bl is not None:
-        d["blur"] = [bl.sigma[0], bl.sigma[1], bl.p]
-    er = _one(ops, RandomErasing)
-    if er is not None:
-        if er.mode not in ("const", "rand", "pixel"):
-            raise ValueError("RandomErasing.mode: 'const', 'rand' or 'pixel'")
-        from forebay._forebay import EraseMode
+def _native_aug(ops):
+    """The photometric ops as forebay_plan::augment's spec (forebay._forebay.AugSpec, defined in Rust)."""
+    from forebay import _forebay as F
 
-        d["erase"] = [er.p, er.scale[0], er.scale[1], er.ratio[0], er.ratio[1], *_value3(er)]
-        d["erase_mode"] = getattr(EraseMode, er.mode.capitalize())
-    oc = _one(ops, Occlude)
-    if oc is not None:
-        d["occlude"] = [oc.p, oc.count[0], oc.count[1], oc.size[0], oc.size[1]]
-    return d
+    f2 = lambda v: (float(v[0]), float(v[1]))  # noqa: E731
+    cj, gr, gm = _one(ops, ColorJitter), _one(ops, RandomGrayscale), _one(ops, RandomGamma)
+    bl, er, oc, nm = _one(ops, GaussianBlur), _one(ops, RandomErasing), _one(ops, Occlude), _one(ops, Normalize)
+    if er is not None and er.mode not in ("const", "rand", "pixel"):
+        raise ValueError("RandomErasing.mode: 'const', 'rand' or 'pixel'")
+    return F.AugSpec(
+        jitter=None if cj is None else F.Jitter(brightness=float(cj.brightness), contrast=float(cj.contrast),
+                                                saturation=float(cj.saturation), hue=float(cj.hue), p=float(cj.p),
+                                                random_order=bool(cj.random_order), asymmetric=float(cj.asymmetric)),
+        gray_p=None if gr is None else float(gr.p),
+        gamma=None if gm is None else F.Gamma(gamma=f2(gm.gamma), p=float(gm.p)),
+        blur=None if bl is None else F.Blur(sigma=f2(bl.sigma), p=float(bl.p), kernel_size=int(bl.kernel_size)),
+        erase=None if er is None else F.Erase(p=float(er.p), scale=f2(er.scale), ratio=f2(er.ratio),
+                                              mode=getattr(F.EraseMode, er.mode.capitalize()), value=_value3(er)),
+        occlude=None if oc is None else F.Occlude(p=float(oc.p), count=(int(oc.count[0]), int(oc.count[1])),
+                                                  size=(int(oc.size[0]), int(oc.size[1]))),
+        normalize=None if nm is None else F.Normalize(mean=[float(v) for v in nm.mean], std=[float(v) for v in nm.std]))
 
 
 def params(ops, seed: int, positions, H: int, W: int, column: int = 0, geo: dict | None = None) -> dict:
@@ -465,7 +459,7 @@ def _exec(ops, seed: int, dtype, device: int):
         return None
     import torch
 
-    dt = {torch.float32: "float32", torch.bfloat16: "bfloat16", torch.float16: "float16"}[dtype or torch.float32]
+    dt = str(dtype or torch.float32).removeprefix("torch.")
     key = (tuple(ops), int(seed), dt, int(device))
     ex = _EXECS.get(key)
     if ex is None:
@@ -473,17 +467,12 @@ def _exec(ops, seed: int, dtype, device: int):
         from forebay.kernels import ensure_compiled
 
         ensure_compiled(device)  # (the kernels for this GPU before the executor loads them)
-        nm, er, bl = _one(ops, Normalize), _one(ops, RandomErasing), _one(ops, GaussianBlur)
+        from forebay.randaugment import _native_ra
+
         gops = [o for o in ops if isinstance(o, _GEOMETRIC)]
         ra = _one(ops, RandAugment)
-        ra_args = None
-        if ra is not None:
-            ra_args = ([getattr(_forebay.RaOp, nm) for nm in ra.ops], int(ra.n), float(ra.m), float(ra.mstd),
-                       float(ra.p), float(ra.mmax), tuple(int(v) for v in ra.fill), float(ra.translate_pct))
         ex = _forebay.AugmentExec(_native_geo(gops), _native_aug(ops), int(seed) & 0xFFFFFFFFFFFFFFFF, device=int(device),
-                                  norm=(tuple(nm.mean), tuple(nm.std)) if nm else None,
-                                  erase_value=tuple(_value3(er)) if er else None,
-                                  blur_k=bl.kernel_size if bl else None, out_dtype=dt, ra=ra_args)
+                                  out_dtype=dt, ra=None if ra is None else _native_ra(ra))
         _EXECS[key] = ex
     return ex
 
