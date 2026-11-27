@@ -198,7 +198,8 @@ def default_grid(pipe) -> dict:
     if "python" in lanes:
         g["steps_in_flight"] = [1, 2, 3, 4]
     if lanes & {"image", "python", "patches", "audio"}:
-        g["threads"] = [4, 6, 8, 12, 16]
+        c = cores()                 # (A100 box: as-is peaked at 3/4 of the cores, a bake at all of them)
+        g["threads"] = sorted({max(2, c // 2), max(2, 3 * c // 4), c, 3 * c // 2})
     if "image" in lanes:
         g["staging_buffers"] = [2, 3, 4, 6, 8]
     if "video" in lanes and pipe._video.decode != "nvdec":

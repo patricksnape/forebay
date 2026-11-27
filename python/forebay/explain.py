@@ -579,7 +579,7 @@ def _explain_audio(pipe, st) -> Report:
     wall = max(st["last"] - st["t0"], 1e-9)
     waited = sum(st["waits"])
     clips = max(c.get("clips", 0), 1)
-    threads = pipe._threads * len(st["lanes"])
+    threads = pipe._worker_threads() * len(st["lanes"])
     busy = c.get("decode_ns", 0) / 1e9 / (threads * wall)
     audio_s = c.get("samples", 0) / au.rate
     pad = c.get("padded", 0) / max(c.get("samples", 0) + c.get("padded", 0), 1)

@@ -515,7 +515,8 @@ class Pipeline:
     _device: int = 0
     #: The array library batches are handed to: "torch" (to_torch) or "jax" (to_jax).
     _library: str = "torch"
-    _threads: int = 6
+    #: Decode / worker threads per lane; None: this machine's cores (forebay.host.cores()) - see _worker_threads.
+    _threads: int | None = None
     _lookahead: int = 4
     _max_batches_out: int = 4
     _io_limit: int = 16
@@ -797,7 +798,7 @@ class Pipeline:
         pa, p = self._patches, self.plan
         kw = dict(samples=pa.samples, pos=pa.pos, neg=pa.neg, ratios=None if pa.ratios is None else list(pa.ratios),
                   pad_value=pa.pad_value, seed=p.seed, start_step=self._start_step, dp_size=p.rank[0],
-                  dp_rank=p.rank[1], shuffle=p.shuffle, threads=self._threads, lookahead=self._lookahead,
+                  dp_rank=p.rank[1], shuffle=p.shuffle, threads=self._worker_threads(), lookahead=self._lookahead,
                   device=self._device, max_batches_out=self._max_batches_out, io_limit=max(self._io_limit, 32),
                   endpoint=p.source.endpoint, region=p.source.region)
         if pa.decompress == "auto" and _volume_frame_kb(p.source) > 16:
@@ -851,8 +852,8 @@ class Pipeline:
         `max_failure_rate` (share of delivered samples, checked once 1,000 are delivered) raise
         once exceeded. tuning: fb.Tuning (IO knobs for this machine: fb.tune(pipe) measures them,
         fb.Tuning.load(path) reads a saved one); None keeps this pipeline's (from .tuned(), or the
-        defaults). Loader knobs left None keep this pipeline's values (defaults: threads 6,
-        lookahead 4, max_batches_out 4, io_limit 16); a tuning's knobs win over them. prefetch:
+        defaults). Loader knobs left None keep this pipeline's values (defaults: threads = this
+        machine's cores (forebay.host.cores(); 6 fixed threads left half a 16-core A100 box idle), lookahead 4, max_batches_out 4, io_limit 16); a tuning's knobs win over them. prefetch:
         batches gathered and mapped ahead on helper threads when there are map stages (default
         None: 2 when a stage does GIL-free host work - .text with forebay.Tokenizer -, else 0: inline
         on the consumer's thread, whose map launches already run asynchronously on a side stream;
@@ -1666,7 +1667,7 @@ class Pipeline:
             rate=au.rate, channels=au.channels, max_seconds=au.max_seconds,
             window=au.window, bucket_edges=None if au.buckets is None else list(au.buckets), blob=au.blob,
             seed=p.seed, start_step=self._start_step, dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle,
-            threads=self._threads, lookahead=self._lookahead, device=self._device,
+            threads=self._worker_threads(), lookahead=self._lookahead, device=self._device,
             max_batches_out=self._max_batches_out, io_limit=self._io_limit, endpoint=p.source.endpoint,
             region=p.source.region)
         if au.budget is not None:
@@ -1774,6 +1775,14 @@ class Pipeline:
         flip = np.frombuffer(fl, np.uint8).astype(bool)  # (a copy)
         return lib.host(crop), lib.host(flip)
 
+    def _worker_threads(self) -> int:
+        """The decode / worker threads of one lane: the set threads (to_torch(threads=), a Tuning), else this
+        machine's cores. (A100 box, 16 cores, rn18 input: threads 6 / 12 / 16 = 11.1k / 22.2k / 25.2k img/s
+        from a bake, 10.7k / 18.6k / 17.6k as-is.)"""
+        from forebay.host import cores
+
+        return cores() if self._threads is None else self._threads
+
     def _lane_threads(self, lanes: int) -> int:
         """Decode threads per image lane when `lanes` run at once: the pipeline's threads, at most
         the cores shared among the lanes, at least 2 (7 AV2 cameras x 6 threads = 42 on 12 cores
@@ -1781,9 +1790,9 @@ class Pipeline:
         from forebay.host import cores
 
         if lanes <= 1:
-            return self._threads
+            return self._worker_threads()
 
-        return max(2, min(self._threads, cores() // lanes))
+        return max(2, min(self._worker_threads(), cores() // lanes))
 
     def _image_args(self, gpu: bool = True):
         """ImageLane / ImagePlanner arguments of this pipeline."""
@@ -1791,7 +1800,7 @@ class Pipeline:
         kw = dict(
             size=im.size, seed=p.seed, start_step=self._start_step,
             dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle,
-            scale=im.scale, ratio=im.ratio, flip=im.flip, dct_scaling=im.dct_scaling, threads=self._threads,
+            scale=im.scale, ratio=im.ratio, flip=im.flip, dct_scaling=im.dct_scaling, threads=self._worker_threads(),
             lookahead=self._lookahead, device=self._device, max_batches_out=self._max_batches_out,
             io_limit=self._io_limit, endpoint=p.source.endpoint, region=p.source.region, kind=p.source.kind, resize=im.resize,
             start_position=self._start_position,

@@ -54,7 +54,10 @@ def test_to_torch_keeps_tuned_knobs():
     q = p.tuned(t).to_torch("cpu")
     assert q._tuning == t and q._threads == 12 and q._lookahead == 8
     assert p.to_torch("cpu", threads=3)._threads == 3  # explicit arguments still apply
-    assert p.to_torch("cpu")._threads == 6  # defaults unchanged
+    assert p.to_torch("cpu")._threads is None  # default: this machine's cores
+    from forebay.host import cores
+
+    assert p.to_torch("cpu")._worker_threads() == cores()
     assert p.tuned(t).to_torch("cpu", threads=3)._threads == 12  # a tuning's knobs win
 
 
