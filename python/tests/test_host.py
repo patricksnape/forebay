@@ -64,3 +64,13 @@ def test_tune_budget_follows_limits(monkeypatch):
     fake_fs(monkeypatch, {}, 300 << 30)
     host.limits(ram_gb=8)
     assert tuning.available_ram_bytes() <= 8e9
+
+
+def test_plan_rejects_bad_shuffle(tmp_path):
+    import forebay as fb
+
+    for bad in (True, "random", "runs:", "block:", "runs:x"):
+        with pytest.raises(ValueError, match="shuffle"):
+            fb.Plan(None, shuffle=bad)
+    for ok in ("global", "none", "runs:64", "block:8", "block:8,64"):
+        assert fb.Plan(None, shuffle=ok).shuffle == ok

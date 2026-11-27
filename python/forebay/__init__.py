@@ -376,6 +376,13 @@ class Plan:
     where: str | None = None
     epoch_size: float | None = None
 
+    def __post_init__(self):
+        import re
+
+        sh = self.shuffle
+        if not isinstance(sh, str) or not re.fullmatch(r"global|none|runs:\d+|block:\d+(,\d+)?", sh):
+            raise ValueError(f"Plan(shuffle={sh!r}): one of \"global\", \"none\", \"runs:K\", \"block:B[,W]\"")
+
     @property
     def local_batch(self) -> int:
         size = self.rank[0]
