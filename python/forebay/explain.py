@@ -737,6 +737,29 @@ def _explain_patches(pipe, st) -> Report:
     return r
 
 
+def io_queue(io: str) -> dict:
+    """The scheduler's concurrency picture from a lane's io_stats() line: limit, requests in flight
+    and queued, latency p50 and the unloaded base (ms; None when the line lacks them)."""
+    import re
+
+    def num(pat):
+        m = re.search(pat, io)
+        return float(m.group(1)) if m else None
+
+    q = {"limit": num(r"limit (\d+)"), "in_flight": num(r"in flight (\d+)"), "queued": num(r"queued (\d+)"),
+         "p50": num(r"latency p50 ([\d.]+)"), "base": num(r"\(base ([\d.]+)\)")}
+    q["queued"] = q["queued"] or 0
+    return q
+
+
+def tensor_item_bytes(tensors) -> int:
+    """Bytes per sample of a pipeline's tensor columns (Pipeline._tensors: (name, dtype, shape,
+    ragged) entries)."""
+    import math
+
+    return sum(math.prod(t[2]) * _DTYPE_BYTES.get(t[1], 4) for t in tensors)
+
+
 def _explain_tensor(pipe, st) -> Report:
     import math
 
@@ -745,7 +768,7 @@ def _explain_tensor(pipe, st) -> Report:
     wall = max(st["last"] - st["t0"], 1e-9)
     waited = sum(st["waits"])
     loader_bound = waited / wall > 0.10
-    per_item = sum(math.prod(shape) * _DTYPE_BYTES.get(dt, 4) for _, dt, shape in pipe._tensors)
+    per_item = tensor_item_bytes(pipe._tensors)
     rate = st["samples"] / wall
     gbps = rate * per_item / 1e9
     h2d = _h2d_gbps()
@@ -769,13 +792,31 @@ def _explain_tensor(pipe, st) -> Report:
             "store fewer bytes per item: a smaller dtype (bfloat16 / float8), fewer or lower-resolution tensors",
             kind="cost"))
     elif loader_bound and remote:
-        r.findings.append(Finding(
-            "Read more items at once",
-            f"the loader waits at {gbps:.2f} GB/s ({100 * gbps / h2d:.0f}% of PCIe) from object storage: each item's "
-            "tensors stream on their own, so throughput is items in flight x per-stream rate",
-            ".to_torch(..., io_limit=128) (more concurrent streams); for many small tensors, store several items "
-            "per row (the tensor lane does not merge reads across items)",
-            gain=min(2.0, 0.75 * h2d / max(gbps, 1e-9))))
+        q = io_queue(io)
+        if q["queued"] > 0 or q["limit"] is None:
+            r.findings.append(Finding(
+                "Read more items at once",
+                f"the loader waits at {gbps:.2f} GB/s ({100 * gbps / h2d:.0f}% of PCIe) from object storage with reads "
+                "queued behind the concurrency limit: each item's tensors stream on their own, so throughput is "
+                "items in flight x per-stream rate",
+                ".to_torch(..., io_limit=128) (more concurrent streams); for many small tensors, store several items "
+                "per row (the tensor lane does not merge reads across items)",
+                gain=min(2.0, 0.75 * h2d / max(gbps, 1e-9))))
+        elif q["p50"] is not None and q["base"] and q["p50"] > 2 * q["base"]:
+            r.findings.append(Finding(
+                "The store's throughput binds",
+                f"no read waits for the concurrency limit ({q['limit']}), yet requests take {q['p50']:.0f} ms (p50) "
+                f"against {q['base']:.0f} ms unloaded: the store slows as load rises, so more requests in flight "
+                f"(io_limit) cannot help at {gbps:.2f} GB/s",
+                "fewer bytes per item (smaller dtype), a store / endpoint nearer the GPUs, or a copy in local NVMe",
+                kind="cost"))
+        else:
+            r.findings.append(Finding(
+                "Latency binds the reads",
+                f"no read waits for the concurrency limit ({q['limit']}) and requests run near the store's unloaded "
+                f"latency: the pipeline does not ask for enough at once (look-ahead / chunks in flight)",
+                "fb.tune(pipe) sweeps lookahead, remote_window and remote_staged_mb on this store",
+                gain=1.3))
     if remote and s["mb_per_get"] < SMALL_GET_MB:
         r.findings.append(Finding(
             f"Tensors are small for object storage ({s['mb_per_get'] * 1e3:.0f} KB per GET)",

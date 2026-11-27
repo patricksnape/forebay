@@ -24,6 +24,7 @@ import gc
 import json
 import os
 import statistics
+import threading
 import time
 from dataclasses import asdict, dataclass, field, fields, replace
 
@@ -125,21 +126,40 @@ class Tuning:
         return "Tuning(" + ", ".join(f"{k}={v}" for k, v in s.items()) + ")" if s else "Tuning(defaults)"
 
 
+@dataclass(frozen=True)
+class Trial:
+    """One knob value fb.tune measured: its median rate, the runs, whether it was kept, the host RAM
+    it added at peak (GB, over the moment the trial started) and why it was not a candidate
+    ("over the RAM budget", "out of GPU memory"; None when measured)."""
+    knob: str
+    value: object
+    rate: float
+    runs: tuple
+    kept: bool
+    ram_gb: float
+    rejected: str | None = None
+
+
 @dataclass
 class TuneReport:
     tuning: Tuning
     baseline: float  # samples/s with the starting tuning
     best: float
     unit: str
-    trials: list = field(default_factory=list)  # (knob, value, samples/s median, runs, kept)
+    trials: list = field(default_factory=list)  # Trial per knob value measured
     gbps: dict = field(default_factory=dict)  # tuning str -> delivered GB/s (device tensors)
+    ram_budget_gb: float = 0.0  # host RAM a trial may add (fb.tune(ram_budget_gb=))
 
     def text(self) -> str:
         lines = [f"tune: {self.baseline:.1f} -> {self.best:.1f} {self.unit} "
-                 f"({100 * (self.best / max(self.baseline, 1e-9) - 1):+.0f}%), {self.tuning}"]
-        for knob, v, med, runs, kept in self.trials:
-            lines.append(f"  {knob}={v}: {med:.1f} {self.unit} ({', '.join(f'{r:.0f}' for r in runs)})"
-                         + ("  <- kept" if kept else ""))
+                 f"({100 * (self.best / max(self.baseline, 1e-9) - 1):+.0f}%), {self.tuning} "
+                 f"(RAM budget {self.ram_budget_gb:.1f} GB per trial)"]
+        for t in self.trials:
+            if t.rejected:
+                lines.append(f"  {t.knob}={t.value}: {t.rejected}")
+                continue
+            lines.append(f"  {t.knob}={t.value}: {t.rate:.1f} {self.unit} ({', '.join(f'{r:.0f}' for r in t.runs)}), "
+                         f"+{t.ram_gb:.2f} GB RAM" + ("  <- kept" if t.kept else ""))
         return "\n".join(lines)
 
 
@@ -187,7 +207,12 @@ def default_grid(pipe) -> dict:
         # (Video look-ahead counts batches, at least 16 and 32 items in hybrid.)
         g["lookahead"] = [16, 32, 64, 128]
         g["hybrid_extra_mb"] = [512, 1024, 2048]
-    g.setdefault("lookahead", [2, 4, 8])
+    # Remote stores are latency-bound: requests in flight (io_limit, the scheduler's starting
+    # concurrency) and batches read ahead are the levers (S3 + 20 ms: images at 1 GET each kept
+    # 6 decode threads 26% busy at the local grid's values).
+    g.setdefault("lookahead", [4, 8, 16, 32] if remote else [2, 4, 8])
+    if remote:
+        g["io_limit"] = [16, 32, 64, 128]
     g["io_threads"] = [1, 2, 4, 6, 8]
     g["part_mb"] = [1, 2, 8, 32]
     return g
@@ -204,16 +229,79 @@ def _nbytes(b, lib) -> int:
     return 0
 
 
-def measure(pipe, tuning: Tuning | None, batches: int = 100, warmup: int = 10, min_seconds: float = 3.0) -> tuple:
+def _rss_bytes() -> int:
+    with open("/proc/self/statm") as f:
+        return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+
+
+def available_ram_bytes() -> int:
+    """Host RAM this process can still use: MemAvailable, and under a cgroup v2 memory limit
+    (systemd units, containers) the limit minus what the group uses, whichever is smaller."""
+    with open("/proc/meminfo") as f:
+        avail = next(int(line.split()[1]) * 1024 for line in f if line.startswith("MemAvailable"))
+    try:
+        with open("/proc/self/cgroup") as f:
+            rel = next(line.strip().split("::", 1)[1] for line in f if line.startswith("0::"))
+        d = "/sys/fs/cgroup" + rel
+        while d.startswith("/sys/fs/cgroup"):
+            lim = open(os.path.join(d, "memory.max")).read().strip() if os.path.exists(os.path.join(d, "memory.max")) \
+                else "max"
+            if lim != "max":
+                used = int(open(os.path.join(d, "memory.current")).read())
+                avail = min(avail, int(lim) - used)
+            if d == "/sys/fs/cgroup":
+                break
+            d = os.path.dirname(d)
+    except (OSError, StopIteration, ValueError):
+        pass
+    return max(avail, 0)
+
+
+class OverBudget(RuntimeError):
+    """A tune trial added more host RAM than fb.tune's ram_budget_gb (stopped early)."""
+
+
+class _RamWatch:
+    """Peak host RAM a trial adds (process RSS over its start, sampled every 10 ms); sets `over`
+    once it passes `limit` bytes, so the trial stops before the machine (or its cgroup) runs out."""
+
+    def __init__(self, limit: int | None):
+        self.limit, self.base, self.peak = limit, _rss_bytes(), 0
+        self.over = threading.Event()
+        self._stop = threading.Event()
+        self._t = threading.Thread(target=self._run, daemon=True)
+        self._t.start()
+
+    def sample(self):
+        self.peak = max(self.peak, _rss_bytes() - self.base)
+        if self.limit is not None and self.peak > self.limit:
+            self.over.set()
+
+    def _run(self):
+        while not self._stop.wait(0.01):
+            self.sample()
+
+    def stop(self) -> float:
+        self._stop.set()
+        self._t.join()
+        return self.peak / 1e9
+
+
+def measure(pipe, tuning: Tuning | None, batches: int = 100, warmup: int = 10, min_seconds: float = 3.0,
+            ram_limit: int | None = None, usage: dict | None = None) -> tuple:
     """(samples/s, delivered GB/s) of `pipe` with `tuning`, after `warmup` batches, over at least
     `batches` batches and `min_seconds` (short windows are noise: 60 whole videos took < 1 s and the
-    same setting measured 966 and 2,036 /s)."""
+    same setting measured 966 and 2,036 /s). `ram_limit`: host RAM (bytes) the run may add, else it
+    stops with OverBudget; `usage["ram_gb"]`: the RAM it added at peak."""
     p = replace(pipe, _tuning=tuning, **(tuning.pipeline_overrides() if tuning else {}))
     lib = p._lib
     t0, n, nb = None, 0, 0
+    watch = _RamWatch(ram_limit)
     it = iter(p)
     try:
         for i, (_, b) in enumerate(it):
+            if watch.over.is_set():
+                raise OverBudget(f"added more than {ram_limit / 1e9:.1f} GB of host RAM")
             if i == warmup:
                 lib.synchronize()
                 t0, n, nb = time.perf_counter(), 0, 0
@@ -225,12 +313,19 @@ def measure(pipe, tuning: Tuning | None, batches: int = 100, warmup: int = 10, m
         dt = time.perf_counter() - t0
     finally:
         # Close the iterator before collecting: an open generator keeps the trial's lanes (decoder
-        # sessions, pinned and device memory) alive into the next trial.
+        # sessions, pinned and device memory) alive into the next trial. (Sampled first: closing
+        # frees what the trial held, possibly between the watcher's samples.)
+        watch.sample()
         it.close()
         del it, p
         b = None
         gc.collect()
         lib.release_cache()
+        ram = watch.stop()
+        if usage is not None:
+            usage["ram_gb"] = ram
+    if ram_limit is not None and ram * 1e9 > ram_limit:  # (a short run can finish between samples)
+        raise OverBudget(f"added {ram:.2f} GB of host RAM (budget {ram_limit / 1e9:.1f} GB)")
     return n / dt, nb / dt / 1e9
 
 
@@ -239,19 +334,30 @@ def _out_of_memory(e: BaseException) -> bool:
 
 
 def tune(pipe, grid: dict | None = None, start: Tuning | None = None, batches: int = 100, warmup: int = 10,
-         repeats: int = 2, min_gain: float = 0.03, min_seconds: float = 3.0) -> TuneReport:
+         repeats: int = 2, min_gain: float = 0.03, min_seconds: float = 3.0,
+         ram_budget_gb: float | None = None) -> TuneReport:
     """Measure this machine's best IO knobs on `pipe` (one knob at a time, `repeats` runs per value,
     median; a value replaces the current one only if it is `min_gain` faster). Data that the real
-    run reads warm (page cache) should be warm here too. Returns a TuneReport (.tuning to save)."""
+    run reads warm (page cache) should be warm here too. Returns a TuneReport (.tuning to save).
+
+    ram_budget_gb: host RAM a trial may add (default: a quarter of the RAM available when tuning
+    starts, cgroup limits included). A trial past it stops early and is not a candidate, nor are the
+    knob's larger values (grids ascend: deeper look-ahead, bigger windows only hold more); every
+    trial reports the RAM it added (TuneReport.trials)."""
     grid = grid or default_grid(pipe)
     cur = start or (pipe._tuning if pipe._tuning is not None else Tuning())
+    budget = int((ram_budget_gb * 1e9) if ram_budget_gb is not None else available_ram_bytes() / 4)
 
     def med(t):
-        runs = [measure(pipe, t, batches, warmup, min_seconds) for _ in range(repeats)]
-        return statistics.median(r[0] for r in runs), [r[0] for r in runs], statistics.median(r[1] for r in runs)
+        runs, ram = [], 0.0
+        for _ in range(repeats):
+            u = {}
+            runs.append(measure(pipe, t, batches, warmup, min_seconds, ram_limit=budget, usage=u))
+            ram = max(ram, u["ram_gb"])
+        return statistics.median(r[0] for r in runs), [r[0] for r in runs], statistics.median(r[1] for r in runs), ram
 
-    base, _, gb = med(cur)
-    rep = TuneReport(cur, base, base, "samples/s", gbps={str(cur): gb})
+    base, _, gb, _ = med(cur)
+    rep = TuneReport(cur, base, base, "samples/s", gbps={str(cur): gb}, ram_budget_gb=budget / 1e9)
     best = base
     for knob, values in grid.items():
         for v in values:
@@ -259,16 +365,20 @@ def tune(pipe, grid: dict | None = None, start: Tuning | None = None, batches: i
                 continue
             t = replace(cur, **{knob: v})
             try:
-                m, runs, gb = med(t)
+                m, runs, gb, ram = med(t)
+            except OverBudget as e:
+                gc.collect()
+                rep.trials.append(Trial(knob, v, 0.0, (), False, budget / 1e9, f"stopped: {e}"))
+                break  # (larger values of this knob hold more)
             except RuntimeError as e:  # a value this GPU cannot hold is not a candidate
                 if not _out_of_memory(e):
                     raise
                 gc.collect()
-                rep.trials.append((knob, v, 0.0, [], False))
+                rep.trials.append(Trial(knob, v, 0.0, (), False, 0.0, "out of GPU memory"))
                 continue
             rep.gbps[str(t)] = gb
             kept = m > best * (1 + min_gain)
-            rep.trials.append((knob, v, m, runs, kept))
+            rep.trials.append(Trial(knob, v, m, tuple(runs), kept, ram))
             if kept:
                 cur, best = t, m
     rep.tuning, rep.best = cur, best

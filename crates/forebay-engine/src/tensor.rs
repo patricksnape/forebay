@@ -602,7 +602,11 @@ impl Copier {
                 }
                 p.left -= n;
                 let done = p.left == 0;
-                let ev = self.ctx.new_event(None)?;
+                // Blocking sync: the copier waits on these; a default (spinning) event kept a core
+                // busy polling (half the lane's CPU at 12 GB/s).
+                let ev = self.ctx.new_event(Some(
+                    cudarc::driver::sys::CUevent_flags::CU_EVENT_BLOCKING_SYNC,
+                ))?;
                 ev.record(&stream)?;
                 self.inflight.push_back((ev, buf));
                 (step, done)

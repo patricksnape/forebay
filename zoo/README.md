@@ -135,3 +135,15 @@ kohya, RWSA, LVIS, AV2, AVA, CLIP / YOLO as-is) is where the lever is: batched n
 (today's per-image nvJPEG is slower than the CPU here) and the core count per GPU. The GPU / PCIe
 group (CLIP, RAFT and YOLO baked, medical) will move to their next limit, named in the table. The
 video group needs the session count raised to the engine count.
+
+### PCIe and object storage (2026-11-27)
+- PCIe: the tensor lane (latents, page-cached) delivers 12.3 GB/s = 94% of pinned H2D (13.1) at
+  4.5 cores; 89% of that CPU is the kernel's page cache -> pinned copy (~3.2 GB/s per core, this
+  box's measured page-cache ceiling: 19.4 GB/s). Filling PCIe 4 (~25 GB/s) this way takes ~8 cores:
+  on the A100 box check cores per GPU and DRAM bandwidth, or skip the copy (GPUDirect Storage).
+- S3 (local rustfs + 20 ms netem; no TLS): every lane runs at the store's limit (raw boto3 GETs
+  peak at ~300/s for 230 KB ranges, forebay's audio reads 322/s); fb.tune finds +3 to +23%
+  (tensors 102 -> 124/s: remote_window, part size, one IO thread), video is NVDEC-bound (114/s
+  S3 = local). The lever is fewer, larger reads, as explain says: images global shuffle 2,387/s,
+  shuffle="runs:64" 7,828/s (local defaults 7.4-9.4k); bake in plan order (0.02-0.04 GETs per
+  sample). Real S3 (TLS CPU per GB, per-prefix request limits) is still a check for the A100 box.

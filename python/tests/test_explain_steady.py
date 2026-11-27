@@ -34,3 +34,23 @@ def test_map_note_silent_without_stages():
     r = Report()
     _map_note({"steps": 5, "waits": [0.01], "t0": 0, "last": 1}, r)
     assert not r.summary and not r.findings
+
+
+def test_tensor_item_bytes_reads_pipeline_tensors():
+    """explain's tensor report sizes a sample from Pipeline._tensors as .tensor() records it (it
+    unpacked 3 fields after a 4th, ragged, was added and failed on every tensor pipeline)."""
+    import forebay as fb
+    from forebay.explain import tensor_item_bytes
+
+    p = (fb.Pipeline(fb.Plan(fb.Dataset("/nonexistent"), batch=2)).tensor("a", "bfloat16", (2, 3))
+         .tensor("b", "float32", (4,)))
+    assert tensor_item_bytes(p._tensors) == 2 * 3 * 2 + 4 * 4
+
+
+def test_io_queue_parses_scheduler_line():
+    from forebay.explain import io_queue
+
+    q = io_queue("704 reads (704 parts, 2944.0 MB), limit 32 (in flight 2, queued 0), latency p50 63.5 / p99 237.6 ms, "
+                 "ttfb p50 51.2 / p99 77.8 ms (base 25.2)")
+    assert (q["limit"], q["in_flight"], q["queued"], q["p50"], q["base"]) == (32, 2, 0, 63.5, 25.2)
+    assert io_queue("")["limit"] is None and io_queue("")["queued"] == 0

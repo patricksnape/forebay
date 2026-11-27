@@ -29,6 +29,7 @@ def test_forwarded_to_lane_args(tmp_path):
     assert "local_staged_mb" in default_grid(pipe)
     remote = fb.Pipeline(fb.Plan(fb.Dataset("s3://b/x"), batch=2)).tensor("x", "float32", (4,))
     assert "remote_staged_mb" in default_grid(remote)
+    assert default_grid(remote)["io_limit"] == [16, 32, 64, 128] and "io_limit" not in default_grid(pipe)
 
 
 def test_loader_knobs_override():
@@ -66,3 +67,52 @@ def test_to_torch_prefetch_knob():
     assert txt._prefetch_depth() == 0
     assert p.to_torch("cpu", prefetch=2)._prefetch == 2
     assert p.to_torch("cpu", prefetch=2).to_torch("cpu")._prefetch == 2  # kept unless given
+
+
+def test_tune_ram_budget_stops_trials():
+    """A trial past fb.tune's host-RAM budget stops early, is not a candidate and skips the knob's
+    larger values; every measured trial reports the RAM it added."""
+    from dataclasses import dataclass, field
+
+    from forebay.tuning import Trial, available_ram_bytes, tune
+
+    assert available_ram_bytes() > 0
+
+    class Lib:
+        def synchronize(self):
+            pass
+
+        def release_cache(self):
+            pass
+
+        def is_array(self, b):
+            return False
+
+    @dataclass
+    class Plan:
+        local_batch: int = 1
+
+    @dataclass
+    class FakePipe:
+        _tuning: object = None
+        _lookahead: int = 4
+        plan: Plan = field(default_factory=Plan)
+        _lib: Lib = field(default_factory=Lib)
+
+        def __iter__(self):
+            hold = []
+            mb = 40 if (self._tuning and self._tuning.lookahead and self._tuning.lookahead >= 64) else 0
+            for i in range(10_000):
+                if mb:
+                    hold.append(bytearray(mb << 20))  # (touched: counts in RSS)
+                    for a in hold[-1:]:
+                        a[::4096] = b"\1" * len(a[::4096])
+                yield i, {}
+
+    rep = tune(FakePipe(), grid={"lookahead": [8, 64, 128]}, batches=5, warmup=1, repeats=1,
+               min_seconds=0.05, ram_budget_gb=0.2)
+    assert [t.value for t in rep.trials] == [8, 64]  # (128 skipped after 64 went over)
+    assert all(isinstance(t, Trial) for t in rep.trials)
+    assert rep.trials[0].rejected is None and rep.trials[0].ram_gb < 0.2
+    assert rep.trials[1].rejected.startswith("stopped") and not rep.trials[1].kept
+    assert "RAM budget 0.2 GB" in rep.text() and "stopped" in rep.text()
