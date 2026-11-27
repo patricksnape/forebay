@@ -15,8 +15,9 @@ def main(root, out, title="Modal measurements: every recorded value"):
         lines += [f"## {run.name}", ""]
         zoo = [r for r in recs if r.get("profiles") is not None]
         train = [r for r in recs if r.get("results") is not None]
+        sweeps = [r for r in recs if r.get("runs") is not None]
         for r in recs:
-            if r.get("profiles") is None and r.get("results") is None and r["step"] != "step_done":
+            if r.get("profiles") is None and r.get("results") is None and r.get("runs") is None and r["step"] != "step_done":
                 kv = {k: v for k, v in r.items() if k not in ("step", "t", "py", "lines")}
                 lines.append(f"- `{r['step']}` {r['t']}: {json.dumps(kv, default=str)[:900]}")
         done = [f"{r['name']} {r['s']}s" for r in recs if r["step"] == "step_done"]
@@ -43,6 +44,15 @@ def main(root, out, title="Modal measurements: every recorded value"):
                     lines.append(f"| {cfg} | {x['loader']} | {x['trainer_img_s']:.0f} | {x['trainer_gpu_ms']:.1f} | "
                                  f"{x['loader_img_s']:.0f} | {x['joint_img_s']:.0f} | {x['contention']:+.1%} | "
                                  f"{x['step_slowdown']:+.1%} | {x['joint_wait_ms']:.1f} | {x['joint_resources']} |")
+        for r in sweeps:
+            lines += ["", "| rep | data | jpeg | threads | img/s | cores | machine cores | SM % | PCIe GB/s |",
+                      "|---|---|---|---|---|---|---|---|---|"]
+            for x in r["runs"]:
+                if "img_s" not in x:
+                    lines.append(f"| {x['rep']} | {x['data']} | {x['jpeg']} | {x['threads']} | {x.get('error', '')} | | | | |")
+                    continue
+                lines.append(f"| {x['rep']} | {x['data']} | {x['jpeg']} | {x['threads']} | {x['img_s']:.0f} | {x['cores']:.1f} | "
+                             f"{x['machine_cores']:.1f} | {x['sm']:.0f} | {x['pcie_rx_gbs']:.2f} |")
         lines.append("")
     led = root / "ledger.jsonl"
     if led.exists():

@@ -430,16 +430,32 @@ def step_kernels_ptx(box_s):
     step_zoo({e: ZOO_ALL[e] for e in PTX_ENTRIES}, box_s, tag="ptx", extra_env={"BENCH_KERNELS": "ptx"})
 
 
+LSWEEP_ROOTS = ["datasets/in500/train/folder", "datasets/zoo/in500-index", "datasets/zoo/in500-cls-baked"]
+LSWEEP_STEPS = "preflight,hostcheck,stage_lsweep,kernels_cached,loader_sweep"
+
+
+def step_loader_sweep(box_s=600):
+    """bench/train/loader_sweep.py: forebay as-is / baked loader alone over threads and jpeg backend, 2 reps."""
+    link()
+    rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/loader_sweep.py",
+                       "--index", f"{S}/datasets/zoo/in500-index", "--baked", f"{S}/datasets/zoo/in500-cls-baked",
+                       "--threads", "6,8,12,16,24,32", "--gpu-jpeg-threads", "6,16", "--reps", "2"],
+                      "loader_sweep", box_s, env={"TRITON_CACHE_DIR": ROOT + "/vol/triton-cache"})
+    log = (OUT / "loader_sweep.log").read_text(errors="replace")
+    recs = [json.loads(l[len("LOADERSWEEP "):]) for l in log.splitlines() if l.startswith("LOADERSWEEP ")]
+    record("loader_sweep", rc=rc, s=round(dt, 1), runs=recs, lines=[] if recs else tail[-1500:])
+
+
 STEP = {"preflight": step_preflight, "copy": step_copy, "micro": step_micro,
         "kernels": lambda: kernels("kernels", False), "kernels_cached": lambda: kernels("kernels_cached", True),
         "nvdec": step_nvdec, "gds": step_gds, "hostcheck": step_hostcheck,
         "stage_probe": step_stage_probe, "stage_all": lambda: stage(PACKED + PLAIN),
         "zoo_all": lambda: step_zoo(ZOO_ALL, ZOO_BOX), "zoo_remote": lambda: step_zoo(ZOO_REMOTE, ZOO_BOX, tag="remote"),
-        "train": step_train, "kernels_ptx": lambda: step_kernels_ptx(ZOO_BOX), "stage_train": lambda: stage(TRAIN_ROOTS),
+        "train": step_train, "stage_lsweep": lambda: stage(LSWEEP_ROOTS), "loader_sweep": step_loader_sweep, "kernels_ptx": lambda: step_kernels_ptx(ZOO_BOX), "stage_train": lambda: stage(TRAIN_ROOTS),
         "stage_sweep": lambda: stage(SWEEP_ROOTS), "zoo_sweep": lambda: step_zoo_sweep(ZOO_BOX), "zoo_small": lambda: step_zoo(ZOO_SMALL, 480)}
 
 if __name__ == "__main__":
-    names = {"smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS, "a100": A100}.get(STEPS, STEPS).split(",")
+    names = {"smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS, "a100": A100, "lsweep": LSWEEP_STEPS}.get(STEPS, STEPS).split(",")
     t_all = time.time()
     if DONE_STEPS:
         record("resume", done=sorted(DONE_STEPS), zoo_rows=len(DONE_ZOO), train_configs=len(DONE_TRAIN))
