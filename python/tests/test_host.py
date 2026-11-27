@@ -1,0 +1,66 @@
+"""forebay.host: cores and RAM from affinity, cgroup v2 / v1 and limits() (sandboxes that hide theirs)."""
+import os
+
+import pytest
+
+from forebay import host
+
+
+@pytest.fixture(autouse=True)
+def _reset():
+    yield
+    host.limits()
+
+
+def fake_fs(monkeypatch, files: dict, meminfo_avail: int):
+    monkeypatch.setattr(host, "_cgroup_dirs", lambda: ["/cg/a", "/cg"])
+    monkeypatch.setattr(host, "_read", lambda p: files.get(p))
+    monkeypatch.setattr(host, "_meminfo", lambda k: meminfo_avail)
+
+
+def test_cgroup_v2_limits(monkeypatch):
+    fake_fs(monkeypatch, {"/cg/a/cpu.max": "400000 100000", "/cg/a/memory.max": str(8 << 30),
+                          "/cg/a/memory.current": str(2 << 30)}, 200 << 30)
+    assert host.cores() == min(4, len(os.sched_getaffinity(0)))
+    assert host.available_ram_bytes() == 6 << 30
+
+
+def test_cgroup_v1_limits(monkeypatch):
+    fake_fs(monkeypatch, {"/cg/cpu.cfs_quota_us": "200000", "/cg/cpu.cfs_period_us": "100000",
+                          "/cg/memory.limit_in_bytes": str(16 << 30), "/cg/memory.usage_in_bytes": str(4 << 30)},
+            200 << 30)
+    assert host.cores() == min(2, len(os.sched_getaffinity(0)))
+    assert host.available_ram_bytes() == 12 << 30
+
+
+def test_v1_unlimited_and_no_quota_ignored(monkeypatch):
+    fake_fs(monkeypatch, {"/cg/cpu.cfs_quota_us": "-1", "/cg/cpu.cfs_period_us": "100000",
+                          "/cg/memory.limit_in_bytes": str(2 ** 63 - 4096)}, 50 << 30)
+    assert host.cores() == len(os.sched_getaffinity(0))
+    assert host.available_ram_bytes() == 50 << 30
+
+
+def test_limits_cap_hidden_sandbox(monkeypatch):
+    # gVisor-style: host-sized meminfo, no cgroup files -> limits() states the real ones
+    fake_fs(monkeypatch, {}, 300 << 30)
+    host.limits(cores=1, ram_gb=32)
+    assert host.cores() == 1
+    ram = host.available_ram_bytes()
+    assert 0 < ram <= 32e9 - host.rss_bytes() + 1
+    host.limits()
+    assert host.available_ram_bytes() == 300 << 30
+
+
+def test_limits_validates():
+    with pytest.raises(ValueError):
+        host.limits(cores=0)
+    with pytest.raises(ValueError):
+        host.limits(ram_gb=-1)
+
+
+def test_tune_budget_follows_limits(monkeypatch):
+    from forebay import tuning
+
+    fake_fs(monkeypatch, {}, 300 << 30)
+    host.limits(ram_gb=8)
+    assert tuning.available_ram_bytes() <= 8e9

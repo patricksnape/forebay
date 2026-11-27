@@ -30,6 +30,7 @@ import tempfile
 import pyarrow as pa
 
 import forebay._forebay as fb
+from forebay.host import cores
 
 PACK_ALL = 1 << 40  # dedicated_size_threshold: keep every payload in packed .blob files
 
@@ -144,7 +145,7 @@ def batches(paths, rows_per_batch=32, workers=None, labels=None):
 
     sch = schema()
     labels = labels or {}
-    with cf.ThreadPoolExecutor(workers or min(8, os.cpu_count() or 1)) as ex:
+    with cf.ThreadPoolExecutor(workers or min(8, cores())) as ex:
         buf = []
         for row in ex.map(_row, enumerate(paths)):
             buf.append(row + labels.get(row[1], (-1, None)))

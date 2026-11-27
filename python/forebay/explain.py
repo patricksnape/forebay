@@ -244,7 +244,9 @@ def _explain_video(pipe, st) -> Report:
     # frames of 166k px, i.e. ~6.7 ns per pixel per frame; colour conversion stays on the GPU).
     import os
 
-    cores = os.cpu_count() or 1
+    from forebay.host import cores as _cores
+
+    cores = _cores()
     if engine_bound and loader_bound and vd.decode == "nvdec":
         per_clip_s = (c["packets_fed"] / n) * src_px * cpu_ns * 1e-9
         threads = max(1, cores // 2)
@@ -453,7 +455,9 @@ def _explain_image(pipe, st) -> Report:
             "pip install nvidia-libnvcomp-cu13, then .image(..., format=\"fbzc\")",
             gain=1.3))
     if loader_bound and busy > 0.8:
-        cores = os.cpu_count() or threads
+        from forebay.host import cores as _cores
+
+        cores = _cores()
         more = min(threads * 2, cores)
         if more > threads:
             r.findings.append(Finding(
@@ -606,7 +610,9 @@ def _explain_audio(pipe, st) -> Report:
                     "manifest durations, exactly as the lane would batch them)",
                     f".audio(..., buckets={edges})", kind="cost"))
     if loader_bound and busy > 0.8:
-        cores = os.cpu_count() or threads
+        from forebay.host import cores as _cores
+
+        cores = _cores()
         more = min(threads * 2, cores)
         if more > threads:
             r.findings.append(Finding(

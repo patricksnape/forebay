@@ -28,6 +28,8 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field, fields, replace
 
+from forebay.host import available_ram_bytes, cores, rss_bytes as _rss_bytes  # noqa: F401 (re-exported)
+
 _MB = 1 << 20
 
 
@@ -200,7 +202,7 @@ def default_grid(pipe) -> dict:
     if "image" in lanes:
         g["staging_buffers"] = [2, 3, 4, 6, 8]
     if "video" in lanes and pipe._video.decode != "nvdec":
-        n = os.cpu_count() or 8
+        n = cores()
         g["cpu_decoders"] = sorted({max(1, n // 4), max(1, n // 2), max(1, 2 * n // 3), max(1, 5 * n // 6)})
         # Hybrid: CPU workers decode further ahead with more look-ahead and output batches (baked
         # whole videos: look-ahead 64 +7%, plus a 2 GiB budget +15% for 1 GB more VRAM).
@@ -227,34 +229,6 @@ def _nbytes(b, lib) -> int:
     if isinstance(b, (list, tuple)):
         return sum(_nbytes(v, lib) for v in b)
     return 0
-
-
-def _rss_bytes() -> int:
-    with open("/proc/self/statm") as f:
-        return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
-
-
-def available_ram_bytes() -> int:
-    """Host RAM this process can still use: MemAvailable, and under a cgroup v2 memory limit
-    (systemd units, containers) the limit minus what the group uses, whichever is smaller."""
-    with open("/proc/meminfo") as f:
-        avail = next(int(line.split()[1]) * 1024 for line in f if line.startswith("MemAvailable"))
-    try:
-        with open("/proc/self/cgroup") as f:
-            rel = next(line.strip().split("::", 1)[1] for line in f if line.startswith("0::"))
-        d = "/sys/fs/cgroup" + rel
-        while d.startswith("/sys/fs/cgroup"):
-            lim = open(os.path.join(d, "memory.max")).read().strip() if os.path.exists(os.path.join(d, "memory.max")) \
-                else "max"
-            if lim != "max":
-                used = int(open(os.path.join(d, "memory.current")).read())
-                avail = min(avail, int(lim) - used)
-            if d == "/sys/fs/cgroup":
-                break
-            d = os.path.dirname(d)
-    except (OSError, StopIteration, ValueError):
-        pass
-    return max(avail, 0)
 
 
 class OverBudget(RuntimeError):

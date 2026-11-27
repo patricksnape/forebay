@@ -1,0 +1,113 @@
+"""What this process may use of the host: CPU cores and RAM, read from the CPU affinity mask, cgroup v2
+or v1 limits and /proc/meminfo, whichever is smallest.
+
+Some sandboxes hide their limits (gVisor-based containers such as Modal's report the host's RAM and
+cores, with no cgroup files). There, state them once per process with forebay.host.limits(cores=,
+ram_gb=); everything in forebay that sizes itself to the machine (default thread counts, fb.tune's
+RAM budget and grids, explain's advice, bake's memory checks) reads them from here."""
+from __future__ import annotations
+
+import os
+
+_LIMITS: dict = {"cores": None, "ram_bytes": None}
+
+
+def limits(cores: int | None = None, ram_gb: float | None = None) -> None:
+    """State this process's CPU cores and RAM when the host cannot tell (None: detect). The stated
+    values cap what is detected, never raise it."""
+    if cores is not None and int(cores) < 1:
+        raise ValueError("cores: at least 1")
+    if ram_gb is not None and ram_gb <= 0:
+        raise ValueError("ram_gb: positive")
+    _LIMITS["cores"] = None if cores is None else int(cores)
+    _LIMITS["ram_bytes"] = None if ram_gb is None else int(ram_gb * 1e9)
+
+
+def _cgroup_dirs() -> list:
+    """This process's cgroup directories, innermost first (v2 unified path, then v1 per-controller
+    mounts under /sys/fs/cgroup/<controller>)."""
+    out = []
+    try:
+        with open("/proc/self/cgroup") as f:
+            lines = [line.strip().split(":", 2) for line in f if line.strip()]
+    except OSError:
+        return out
+    for _, ctrl, rel in lines:
+        bases = ["/sys/fs/cgroup"] if ctrl == "" else [f"/sys/fs/cgroup/{c}" for c in ctrl.split(",")]
+        for base in bases:
+            d = base + rel
+            while True:
+                out.append(d)
+                if d == base or len(d) <= len(base):
+                    break
+                d = os.path.dirname(d)
+    return out
+
+
+def _read(path: str) -> str | None:
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def _cgroup_cpu_limit() -> float | None:
+    best = None
+    for d in _cgroup_dirs():
+        v2 = _read(os.path.join(d, "cpu.max"))
+        if v2:
+            q, _, p = v2.partition(" ")
+            if q != "max" and p:
+                best = min(best or 1e9, int(q) / int(p))
+        q1, p1 = _read(os.path.join(d, "cpu.cfs_quota_us")), _read(os.path.join(d, "cpu.cfs_period_us"))
+        if q1 and p1 and int(q1) > 0 and int(p1) > 0:
+            best = min(best or 1e9, int(q1) / int(p1))
+    return best
+
+
+def cores() -> int:
+    """CPU cores this process may use: the affinity mask, capped by a cgroup CPU quota and by
+    limits(cores=)."""
+    try:
+        n = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        n = os.cpu_count() or 1
+    q = _cgroup_cpu_limit()
+    if q is not None:
+        n = min(n, max(1, int(q)))
+    if _LIMITS["cores"] is not None:
+        n = min(n, _LIMITS["cores"])
+    return max(1, n)
+
+
+def _meminfo(key: str) -> int | None:
+    try:
+        with open("/proc/meminfo") as f:
+            return next(int(line.split()[1]) * 1024 for line in f if line.startswith(key + ":"))
+    except (OSError, StopIteration, ValueError):
+        return None
+
+
+def available_ram_bytes() -> int:
+    """Host RAM this process can still use: MemAvailable, under a cgroup v2 / v1 memory limit the limit
+    minus what the group uses, and under limits(ram_gb=) that minus this process's resident set,
+    whichever is smallest."""
+    avail = _meminfo("MemAvailable") or 0
+    for d in _cgroup_dirs():
+        for lim_f, use_f in (("memory.max", "memory.current"), ("memory.limit_in_bytes", "memory.usage_in_bytes")):
+            lim = _read(os.path.join(d, lim_f))
+            if lim and lim != "max" and lim.isdigit() and int(lim) < (1 << 60):   # (v1 "unlimited" is ~2^63)
+                used = _read(os.path.join(d, use_f))
+                avail = min(avail, int(lim) - int(used or 0))
+    if _LIMITS["ram_bytes"] is not None:
+        avail = min(avail, _LIMITS["ram_bytes"] - rss_bytes())
+    return max(avail, 0)
+
+
+def rss_bytes() -> int:
+    """This process's resident set size."""
+    v = _read("/proc/self/statm")
+    if v:
+        return int(v.split()[1]) * os.sysconf("SC_PAGE_SIZE")
+    return 0

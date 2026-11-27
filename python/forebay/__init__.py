@@ -686,9 +686,9 @@ class Pipeline:
         if decode not in ("nvdec", "cpu", "hybrid"):
             raise ValueError("decode: 'nvdec', 'cpu' or 'hybrid'")
         if cpu_threads is None:
-            import os
+            from forebay.host import cores
 
-            cpu_threads = 0 if decode == "nvdec" else max(1, (os.cpu_count() or 2) // 2)
+            cpu_threads = 0 if decode == "nvdec" else max(1, cores() // 2)
         if stride is not None and fps is not None:
             raise ValueError("give stride or fps, not both")
         shapes = None
@@ -1771,11 +1771,12 @@ class Pipeline:
         """Decode threads per image lane when `lanes` run at once: the pipeline's threads, at most
         the cores shared among the lanes, at least 2 (7 AV2 cameras x 6 threads = 42 on 12 cores
         ran no faster than 2 each)."""
-        import os
+        from forebay.host import cores
 
         if lanes <= 1:
             return self._threads
-        return max(2, min(self._threads, (os.cpu_count() or 8) // lanes))
+
+        return max(2, min(self._threads, cores() // lanes))
 
     def _image_args(self, gpu: bool = True):
         """ImageLane / ImagePlanner arguments of this pipeline."""

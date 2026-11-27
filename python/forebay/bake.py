@@ -808,13 +808,9 @@ def _dataset_rows(pipe) -> int:
 
 
 def _page_cache_bytes() -> int | None:
-    try:
-        for line in open("/proc/meminfo"):
-            if line.startswith("MemAvailable:"):
-                return int(line.split()[1]) * 1024
-    except OSError:
-        return None
-    return None
+    from forebay.host import available_ram_bytes
+
+    return available_ram_bytes() or None
 
 
 def choose_codec(pipe, candidates=("jpeg", "fbzc"), sample: int = 4096, batches: int = 30,
@@ -911,10 +907,9 @@ MIN_DIVERSITY = 0.97
 
 
 def _mem_available_mb() -> int:
-    try:
-        return int(next(x for x in open("/proc/meminfo") if x.startswith("MemAvailable")).split()[1]) // 1024
-    except (OSError, StopIteration):
-        return 8192
+    from forebay.host import available_ram_bytes
+
+    return available_ram_bytes() // (1 << 20) or 8192
 
 
 def block_plan(pipe, min_diversity: float = MIN_DIVERSITY):

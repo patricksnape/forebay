@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from forebay.host import cores
 
 DEFAULT_PATH = os.path.expanduser("~/.cache/forebay/calibration.json")
 
@@ -49,7 +50,7 @@ def machine() -> dict:
         gpu = torch.cuda.get_device_name(0)
     except Exception:
         pass
-    return {"gpu": gpu, "cpu": cpu, "cores": os.cpu_count() or 1}
+    return {"gpu": gpu, "cpu": cpu, "cores": cores()}
 
 
 def load(path: str = DEFAULT_PATH) -> dict | None:
