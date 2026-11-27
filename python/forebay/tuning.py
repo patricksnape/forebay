@@ -49,6 +49,13 @@ class Tuning:
     #: Image lane: pinned staging regions, i.e. batches between IO and upload at once (default 6;
     #: 3 left the baked-ImageNet lane at 15k img/s, 8 reached 22k).
     staging_buffers: int | None = None
+    #: Image lane: decode jobs a decode thread takes per pull from the shared queue (default 1): one
+    #: lock per chunk instead of per image (contention at high thread counts).
+    decode_chunk: int | None = None
+    #: Image lane, .image(jpeg="hardware"): images per batched nvJPEG call (default 32) and batched
+    #: workers (default 2).
+    hw_jpeg_batch: int | None = None
+    hw_jpeg_workers: int | None = None
     #: Image lane: read arena (MiB; default: local item reads 2 x the bytes of the batches in
     #: flight, 32 to 256 MiB; remote reads, clips and window plans 256 MiB).
     read_arena_mb: float | None = None
@@ -97,6 +104,8 @@ class Tuning:
                   local_staged=b(self.local_staged_mb), remote_staged=b(self.remote_staged_mb),
                   local_window=self.local_window, remote_window=self.remote_window, inline_first=self.inline_first,
                   max_inflight_bytes=b(self.max_inflight_mb), staging_buffers=self.staging_buffers,
+                  decode_chunk=self.decode_chunk, hw_jpeg_batch=self.hw_jpeg_batch,
+                  hw_jpeg_workers=self.hw_jpeg_workers,
                   read_arena=b(self.read_arena_mb),
                   cpu_decode_nice=self.cpu_decode_nice, hybrid_extra_mb=self.hybrid_extra_mb)
         return {k: v for k, v in kw.items() if v is not None}
@@ -202,6 +211,10 @@ def default_grid(pipe) -> dict:
         g["threads"] = sorted({max(2, c // 2), max(2, 3 * c // 4), c, 3 * c // 2})
     if "image" in lanes:
         g["staging_buffers"] = [2, 3, 4, 6, 8]
+        g["decode_chunk"] = [1, 4, 8, 16]
+        if pipe._image.jpeg == "hardware":
+            g["hw_jpeg_batch"] = [16, 32, 64, 128]
+            g["hw_jpeg_workers"] = [1, 2, 3, 4]
     if "video" in lanes and pipe._video.decode != "nvdec":
         n = cores()
         g["cpu_decoders"] = sorted({max(1, n // 4), max(1, n // 2), max(1, 2 * n // 3), max(1, 5 * n // 6)})

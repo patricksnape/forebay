@@ -1,4 +1,7 @@
-//! GPU JPEG decoding with NVIDIA nvJPEG (decoupled API, hybrid backend), loaded at run time.
+//! GPU JPEG decoding with NVIDIA nvJPEG, loaded at run time: per image on many threads (decoupled API,
+//! hybrid backend: [`JpegDecoder`]) or in batches ([`BatchDecoder`]: the hardware JPEG engine of
+//! A100 / A30 / H100 / L4-class GPUs when [`Nvjpeg::load_backend`] got the hardware backend, else nvJPEG's
+//! GPU-assisted batched decode).
 //!
 //! nvJPEG is not linked: it comes from the CUDA toolkit (`libnvjpeg.so.13` / `.12` on the loader's
 //! path) or the `nvidia-nvjpeg-cu13` wheel, whose path the caller passes. One [`Nvjpeg`] (library +
@@ -26,7 +29,20 @@ struct Image {
 
 const BACKEND_DEFAULT: i32 = 0;
 const BACKEND_HYBRID: i32 = 1;
+const BACKEND_GPU_HYBRID: i32 = 2;
+const BACKEND_HARDWARE: i32 = 3;
 const OUTPUT_YUV: i32 = 1;
+
+/// The backend a [`Nvjpeg`] handle was created with (batched decoding).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backend {
+    /// nvJPEG's default (per-image decoding through [`JpegDecoder`]).
+    Default,
+    /// The GPU's hardware JPEG engine (baseline single-scan JPEGs).
+    Hardware,
+    /// GPU-assisted Huffman + IDCT (no JPEG engine on this GPU).
+    GpuHybrid,
+}
 
 /// A JPEG's header: size, components and chroma subsampling (nvjpegChromaSubsampling_t), and each
 /// component's (width, height).
@@ -67,6 +83,18 @@ type StreamParse = unsafe extern "C" fn(Handle, *const u8, usize, i32, i32, Hand
 type SetOutput = unsafe extern "C" fn(Handle, i32) -> Status;
 type DecodeJpeg =
     unsafe extern "C" fn(Handle, Handle, Handle, Handle, *mut Image, Handle, *mut c_void) -> Status;
+type JpegStateCreate = unsafe extern "C" fn(Handle, *mut Handle) -> Status;
+type BatchedInit = unsafe extern "C" fn(Handle, Handle, i32, i32, i32) -> Status;
+type Batched = unsafe extern "C" fn(
+    Handle,
+    Handle,
+    *const *const u8,
+    *const usize,
+    *mut Image,
+    *mut c_void,
+) -> Status;
+type BatchedSupported = unsafe extern "C" fn(Handle, Handle, *mut i32) -> Status;
+type HwInfo = unsafe extern "C" fn(Handle, *mut u32, *mut u32) -> Status;
 type ImageInfo = unsafe extern "C" fn(
     Handle,
     *const u8,
@@ -81,6 +109,9 @@ type ImageInfo = unsafe extern "C" fn(
 pub struct Nvjpeg {
     _lib: libloading::Library,
     handle: Handle,
+    backend: Backend,
+    /// The batched API (optional symbols: older libraries load without it).
+    batched: Option<BatchedApi>,
     destroy: Destroy,
     decoder_create: DecoderCreate,
     decoder_destroy: Destroy,
@@ -102,6 +133,15 @@ pub struct Nvjpeg {
     info: ImageInfo,
 }
 
+#[derive(Clone, Copy)]
+struct BatchedApi {
+    state_create: JpegStateCreate,
+    init: BatchedInit,
+    decode: Batched,
+    supported: BatchedSupported,
+    hw_info: Option<HwInfo>,
+}
+
 // SAFETY: the nvJPEG handle may be used from several threads (each with its own decoder state,
 // streams and buffers: JpegDecoder); the function pointers are plain C symbols.
 unsafe impl Send for Nvjpeg {}
@@ -120,6 +160,33 @@ fn ok(s: Status, what: &str) -> Result<(), String> {
 impl Nvjpeg {
     /// Load libnvjpeg (`path`, else libnvjpeg.so.13 / .12 / .so from the loader's path).
     pub fn load(path: Option<&std::path::Path>) -> Result<Arc<Self>, String> {
+        Self::open(path, Backend::Default)
+    }
+
+    /// Load libnvjpeg for batched decoding: the hardware backend when this GPU has a JPEG engine,
+    /// else the GPU-hybrid backend ([`Nvjpeg::backend`] says which).
+    pub fn load_backend(path: Option<&std::path::Path>) -> Result<Arc<Self>, String> {
+        Self::open(path, Backend::Hardware).or_else(|_| Self::open(path, Backend::GpuHybrid))
+    }
+
+    /// The backend this handle was created with.
+    pub fn backend(&self) -> Backend {
+        self.backend
+    }
+
+    /// (engines, cores per engine) of the hardware JPEG decoder (hardware backend only).
+    pub fn hardware_engines(&self) -> Option<(u32, u32)> {
+        let f = self.batched?.hw_info?;
+        if self.backend != Backend::Hardware {
+            return None;
+        }
+        let (mut e, mut c) = (0u32, 0u32);
+        // SAFETY: valid handle; out-pointers are valid.
+        let s = unsafe { f(self.handle, &mut e, &mut c) };
+        (s == 0).then_some((e, c))
+    }
+
+    fn open(path: Option<&std::path::Path>, backend: Backend) -> Result<Arc<Self>, String> {
         let names: Vec<std::ffi::OsString> = match path {
             Some(p) => vec![p.as_os_str().to_owned()],
             None => ["libnvjpeg.so.13", "libnvjpeg.so.12", "libnvjpeg.so"]
@@ -149,9 +216,31 @@ impl Nvjpeg {
             }
             let create: CreateEx = sym!(CreateEx, "nvjpegCreateEx");
             let mut handle: Handle = std::ptr::null_mut();
+            let code = match backend {
+                Backend::Default => BACKEND_DEFAULT,
+                Backend::Hardware => BACKEND_HARDWARE,
+                Backend::GpuHybrid => BACKEND_GPU_HYBRID,
+            };
+            macro_rules! opt {
+                ($t:ty, $n:literal) => {
+                    lib.get::<$t>(concat!($n, "\0").as_bytes()).ok().map(|f| *f)
+                };
+            }
+            let batched = (|| {
+                Some(BatchedApi {
+                    state_create: opt!(JpegStateCreate, "nvjpegJpegStateCreate")?,
+                    init: opt!(BatchedInit, "nvjpegDecodeBatchedInitialize")?,
+                    decode: opt!(Batched, "nvjpegDecodeBatched")?,
+                    supported: opt!(BatchedSupported, "nvjpegDecodeBatchedSupported")?,
+                    hw_info: opt!(HwInfo, "nvjpegGetHardwareDecoderInfo"),
+                })
+            })();
+            if backend != Backend::Default && batched.is_none() {
+                return Err("nvJPEG: this library has no batched decoding".into());
+            }
             ok(
                 create(
-                    BACKEND_DEFAULT,
+                    code,
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
                     0,
@@ -161,6 +250,8 @@ impl Nvjpeg {
             )?;
             Ok(Arc::new(Nvjpeg {
                 handle,
+                backend,
+                batched,
                 destroy: sym!(Destroy, "nvjpegDestroy"),
                 decoder_create: sym!(DecoderCreate, "nvjpegDecoderCreate"),
                 decoder_destroy: sym!(Destroy, "nvjpegDecoderDestroy"),
@@ -382,6 +473,145 @@ impl Drop for JpegDecoder {
         unsafe {
             (l.params_destroy)(self.params);
             (l.decoder_destroy)(self.decoder);
+        }
+    }
+}
+
+/// Batched decoding (one JPEG state, its parsed stream for support checks, the batch size it was
+/// initialised for, and the event after its last device work). One per thread.
+pub struct BatchDecoder {
+    lib: Arc<Nvjpeg>,
+    api: BatchedApi,
+    state: Handle,
+    stream: Handle,
+    size: usize,
+    done: Option<CudaEvent>,
+}
+
+// SAFETY: a BatchDecoder is used by one thread at a time (moved, not shared).
+unsafe impl Send for BatchDecoder {}
+
+impl BatchDecoder {
+    /// A batched decoder on `lib` (loaded with [`Nvjpeg::load_backend`]).
+    pub fn new(lib: Arc<Nvjpeg>) -> Result<Self, String> {
+        let api = lib
+            .batched
+            .ok_or("nvJPEG: this library has no batched decoding")?;
+        let (mut state, mut stream) = (std::ptr::null_mut(), std::ptr::null_mut());
+        // SAFETY: out-pointers are valid; both objects are destroyed in Drop.
+        unsafe {
+            ok(
+                (api.state_create)(lib.handle, &mut state),
+                "nvjpegJpegStateCreate",
+            )?;
+            ok(
+                (lib.stream_create)(lib.handle, &mut stream),
+                "nvjpegJpegStreamCreate",
+            )?;
+        }
+        Ok(BatchDecoder {
+            lib,
+            api,
+            state,
+            stream,
+            size: 0,
+            done: None,
+        })
+    }
+
+    /// Whether the batched backend decodes `jpeg` (the hardware engine: baseline single-scan JPEGs,
+    /// no 4:1:0 / 4:1:1); the others go to the CPU decoder.
+    pub fn supported(&mut self, jpeg: &[u8]) -> bool {
+        let mut s = 1i32;
+        // SAFETY: valid handle and stream object; `jpeg` is valid for the parse (not kept).
+        unsafe {
+            (self.lib.stream_parse)(
+                self.lib.handle,
+                jpeg.as_ptr(),
+                jpeg.len(),
+                0,
+                0,
+                self.stream,
+            ) == 0
+                && (self.api.supported)(self.lib.handle, self.stream, &mut s) == 0
+                && s == 0
+        }
+    }
+
+    /// Decode `jpegs` (each [`BatchDecoder::supported`]) into their planes [(address, pitch)] (Y,
+    /// Cb, Cr at the sampled sizes, as JpegInfo::planes), the device work queued on `stream`; the
+    /// planes must stay alive until it completes. Waits for this decoder's previous batch first
+    /// (its internal buffers are reused).
+    pub fn decode(
+        &mut self,
+        jpegs: &[&[u8]],
+        planes: &[[(u64, usize); 3]],
+        stream: &Arc<CudaStream>,
+    ) -> Result<(), String> {
+        assert_eq!(jpegs.len(), planes.len(), "one planes entry per jpeg");
+        if jpegs.is_empty() {
+            return Ok(());
+        }
+        if let Some(ev) = &self.done {
+            ev.synchronize().map_err(|e| e.to_string())?;
+        }
+        let h = self.lib.handle;
+        if self.size != jpegs.len() {
+            // SAFETY: valid handle and state.
+            let s = unsafe { (self.api.init)(h, self.state, jpegs.len() as i32, 1, OUTPUT_YUV) };
+            ok(s, "nvjpegDecodeBatchedInitialize")?;
+            self.size = jpegs.len();
+        }
+        let data: Vec<*const u8> = jpegs.iter().map(|j| j.as_ptr()).collect();
+        let lens: Vec<usize> = jpegs.iter().map(|j| j.len()).collect();
+        let mut imgs: Vec<Image> = planes
+            .iter()
+            .map(|p| Image {
+                channel: [
+                    p[0].0 as *mut u8,
+                    p[1].0 as *mut u8,
+                    p[2].0 as *mut u8,
+                    std::ptr::null_mut(),
+                ],
+                pitch: [p[0].1, p[1].1, p[2].1, 0],
+            })
+            .collect();
+        // SAFETY: arrays of batch-size entries; the bitstreams are valid for the call (nvJPEG copies
+        // what it needs into its pinned buffers before returning); destinations are the caller's.
+        let s = unsafe {
+            (self.api.decode)(
+                h,
+                self.state,
+                data.as_ptr(),
+                lens.as_ptr(),
+                imgs.as_mut_ptr(),
+                stream.cu_stream() as *mut c_void,
+            )
+        };
+        ok(s, "nvjpegDecodeBatched")?;
+        let ev = stream
+            .record_event(Some(
+                cudarc::driver::sys::CUevent_flags::CU_EVENT_BLOCKING_SYNC,
+            ))
+            .map_err(|e| e.to_string())?;
+        self.done = Some(ev);
+        Ok(())
+    }
+
+    pub fn info(&self, jpeg: &[u8]) -> Result<JpegInfo, String> {
+        self.lib.info(jpeg)
+    }
+}
+
+impl Drop for BatchDecoder {
+    fn drop(&mut self) {
+        if let Some(ev) = &self.done {
+            let _ = ev.synchronize();
+        }
+        // SAFETY: created in new(); no device work uses them after the wait above.
+        unsafe {
+            (self.lib.stream_destroy)(self.stream);
+            (self.lib.state_destroy)(self.state);
         }
     }
 }

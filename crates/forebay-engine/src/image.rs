@@ -311,6 +311,24 @@ pub enum Resize {
     Cpu,
 }
 
+/// How an image lane decodes JPEGs. The GPU paths decode whole images at full resolution (nvJPEG's
+/// planes, then libjpeg-turbo's upsampling / colour conversion on the GPU; the crop is cut by the kernel
+/// as for PNG): pixels within IDCT rounding (<= 3 levels) of the CPU decoder's. Both need resize="gpu",
+/// not the decoded pool; an image the GPU path cannot decode is decoded on the CPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum JpegDecode {
+    /// libjpeg-turbo on the decode threads (region + DCT-scaled decode).
+    #[default]
+    Cpu,
+    /// nvJPEG per image on the decode threads (Huffman decode on the thread, IDCT on the GPU).
+    Gpu,
+    /// nvJPEG batched on dedicated workers (tuning.hw_jpeg_workers, chunks of tuning.hw_jpeg_batch):
+    /// the GPU's hardware JPEG engine, or nvJPEG's GPU-hybrid batched decode where there is none. They
+    /// pull from the decode queue the CPU threads share, so the engine takes what it keeps up with and
+    /// the threads decode the rest (and what the engine cannot: progressive, 4:1:0 / 4:1:1).
+    Hardware,
+}
+
 #[derive(Debug, Clone)]
 pub struct ImageConfig {
     pub source: Source,
@@ -331,12 +349,8 @@ pub struct ImageConfig {
     pub gpu_decompress: bool,
     /// libnvcomp to load for GPU decompression (None: the loader's search path).
     pub nvcomp_lib: Option<PathBuf>,
-    /// Decode JPEGs on the GPU with nvJPEG (forebay_cuda::nvjpeg; whole image at full resolution,
-    /// libjpeg-turbo's upsampling / colour conversion, the crop cut by the kernel as for PNG)
-    /// instead of the CPU decoder (region + DCT-scaled decode); pixels within IDCT rounding (<= 3
-    /// levels) of the CPU decoder's. The Huffman decode stays on the decode threads; an image nvJPEG cannot decode is
-    /// decoded on the CPU. Needs resize="gpu"; not with the decoded pool.
-    pub gpu_jpeg: bool,
+    /// How JPEGs are decoded ([`JpegDecode`]).
+    pub jpeg: JpegDecode,
     /// libnvjpeg to load (None: libnvjpeg.so.13 / .12 from the loader's path).
     pub nvjpeg_lib: Option<PathBuf>,
     /// Data-parallel slice of every global step this lane reads.
@@ -410,7 +424,7 @@ impl ImageConfig {
             format: forebay_image::Format::Auto,
             gpu_decompress: false,
             nvcomp_lib: None,
-            gpu_jpeg: false,
+            jpeg: JpegDecode::Cpu,
             nvjpeg_lib: None,
             rank: crate::Rank::default(),
             shuffle: Shuffle::GLOBAL,
@@ -553,8 +567,13 @@ pub struct ImageStats {
     pub staging_bytes: std::sync::atomic::AtomicU64,
     /// GPU decoded pool: uses cut from a pooled image, images decoded into it, uses not pooled.
     pub pool_hits: std::sync::atomic::AtomicU64,
-    /// JPEGs decoded on the GPU (nvJPEG).
+    /// JPEGs decoded on the GPU (nvJPEG per image).
     pub gpu_jpeg: std::sync::atomic::AtomicU64,
+    /// JPEGs decoded by the batched workers (JpegDecode::Hardware), and those workers' busy time (ns).
+    pub hw_jpeg: std::sync::atomic::AtomicU64,
+    pub hw_ns: std::sync::atomic::AtomicU64,
+    /// The batched workers' backend: 0 none, 1 the hardware JPEG engine, 2 GPU-hybrid (no engine).
+    pub hw_backend: std::sync::atomic::AtomicU64,
     pub pool_fills: std::sync::atomic::AtomicU64,
     pub pool_misses: std::sync::atomic::AtomicU64,
 }
@@ -1121,71 +1140,82 @@ struct GpuJpeg {
     )>,
 }
 
-/// A JPEG decoded whole on the GPU into its own device buffer as interleaved RGB: nvJPEG's planes,
-/// then libjpeg-turbo's upsampling and colour conversion (forebay.kernels.jpeg.jpeg_ycc_to_rgb), so it differs
-/// from the CPU decoder only by nvJPEG's IDCT (<= 3 levels on a few % of pixels); the descriptor holds the buffer's device address and the crop (a
-/// given box or a random resized crop + flip from the item's draws, as for PNG); the kernel cuts
-/// it. None: not decodable here (CMYK, unknown sampling, nvJPEG failure): the caller decodes on
-/// the CPU.
-fn decode_gpu_jpeg(
-    g: &mut GpuJpeg,
+/// Device (address, pitch) of a JPEG's Y, Cb and Cr planes.
+type PlaneAddrs = [(u64, usize); 3];
+
+/// A JPEG's plane layout as the planes -> RGB kernel takes it; None for layouts it does not describe
+/// (CMYK, unknown sampling).
+#[derive(Clone, Copy)]
+struct Planes {
+    w: u32,
+    h: u32,
+    cw: u32,
+    ch: u32,
+    hs: u32,
+    vs: u32,
+    gray: bool,
+}
+
+impl Planes {
+    fn of(info: &forebay_cuda::nvjpeg::JpegInfo) -> Option<Planes> {
+        let gray = info.subsampling == 6;
+        if !(gray && info.components == 1 || info.components == 3) {
+            return None;
+        }
+        let (hs, vs) = info.chroma_factors()?;
+        let (w, h) = (info.width, info.height);
+        let (cw, ch) = if gray { (1, 1) } else { info.planes[1] };
+        if !gray && (cw == 0 || ch == 0 || cw != w.div_ceil(hs) || ch != h.div_ceil(vs)) {
+            return None; // a sampling layout the kernel's factors do not describe
+        }
+        Some(Planes {
+            w,
+            h,
+            cw,
+            ch,
+            hs,
+            vs,
+            gray,
+        })
+    }
+
+    /// Device planes (Y w x h, Cb / Cr cw x ch) and their (address, pitch) for nvJPEG.
+    fn alloc(&self, stream: &Arc<CudaStream>) -> Option<(CudaSlice<u8>, PlaneAddrs)> {
+        let (yb, cb) = ((self.w * self.h) as usize, (self.cw * self.ch) as usize);
+        // SAFETY: written by nvJPEG and read by the planes -> RGB kernel after it, on `stream`; freed
+        // in stream order after that kernel (planes_to_rgb).
+        let planes = unsafe { stream.alloc::<u8>(yb + 2 * cb) }.ok()?;
+        let base = planes.device_ptr(stream).0;
+        let at = [
+            (base, self.w as usize),
+            (base + yb as u64, self.cw as usize),
+            (base + (yb + cb) as u64, self.cw as usize),
+        ];
+        Some((planes, at))
+    }
+}
+
+/// libjpeg-turbo's upsampling and colour conversion of decoded planes (forebay.kernels.jpeg.jpeg_ycc_to_rgb)
+/// into a new w x h x 3 device buffer, attached to the batch with an event after the kernel (the lane
+/// stream waits on it): the item's descriptor holds the buffer's device address and the crop (a given
+/// box or a random resized crop + flip from the item's draws, as for PNG); the crop kernel cuts it.
+#[allow(clippy::too_many_arguments)]
+fn planes_to_rgb(
+    kernel: &forebay_cuda::triton::Kernel,
+    stream: &Arc<CudaStream>,
+    planes: CudaSlice<u8>,
+    at: PlaneAddrs,
+    p: &Planes,
     b: &Batch,
     slot: usize,
-    jpeg: &[u8],
     position: u64,
     fixed: Option<[f32; 4]>,
     aug: Aug,
 ) -> Option<CropDesc> {
-    if g.dec.is_none() {
-        g.ctx.bind_to_thread().ok()?;
-        let st = g.ctx.new_stream().ok()?;
-        let d = forebay_cuda::nvjpeg::JpegDecoder::new(g.lib.clone()).ok()?;
-        let k = forebay_cuda::triton::load(&g.ctx, "jpeg_ycc_to_rgb").ok()?;
-        g.dec = Some((st, d, k));
-    }
-    let (stream, dec, kernel) = g.dec.as_mut().unwrap();
-    let info = dec.info(jpeg).ok()?;
-    let gray = info.subsampling == 6;
-    if !(gray && info.components == 1 || info.components == 3) {
-        return None;
-    }
-    let (hs, vs) = info.chroma_factors()?;
-    let (w, h) = (info.width, info.height);
-    let (cw, ch) = if gray { (1, 1) } else { info.planes[1] };
-    if !gray && (cw == 0 || ch == 0 || cw != w.div_ceil(hs) || ch != h.div_ceil(vs)) {
-        return None; // a sampling layout the kernel's factors do not describe
-    }
-    let (ybytes, cbytes) = ((w * h) as usize, (cw * ch) as usize);
-    // SAFETY: the planes are written by nvJPEG and the RGB buffer by the kernel below, before
-    // anything reads them (same stream; the lane stream waits on this stream's event); the planes
-    // are freed in stream order after the kernel, the RGB buffer after the crop kernel (next_batch).
-    let planes = unsafe { stream.alloc::<u8>(ybytes + 2 * cbytes) }.ok()?;
-    // SAFETY: as above: fully written by the planes -> RGB kernel before the crop kernel reads it.
-    let buf = unsafe { stream.alloc::<u8>(ybytes * 3) }.ok()?;
-    let pbase = planes.device_ptr(stream).0;
-    let (py, pcb, pcr) = (
-        pbase,
-        pbase + ybytes as u64,
-        pbase + (ybytes + cbytes) as u64,
-    );
-    dec.decode_planes(
-        jpeg,
-        [(py, w as usize), (pcb, cw as usize), (pcr, cw as usize)],
-        stream,
-    )
-    .ok()?;
+    let (w, h) = (p.w, p.h);
+    // SAFETY: fully written by the planes -> RGB kernel before the crop kernel reads it.
+    let buf = unsafe { stream.alloc::<u8>((w * h * 3) as usize) }.ok()?;
     let ptr = buf.device_ptr(stream).0;
-    let (yp, cp, cwi, chi, hsi, vsi, gi, wi, hi) = (
-        w as i32,
-        cw as i32,
-        cw as i32,
-        ch as i32,
-        hs as i32,
-        vs as i32,
-        gray as i32,
-        w as i32,
-        h as i32,
-    );
     {
         use forebay_cuda::triton::Arg::{I32, Ptr};
         let grid = ((w * h).div_ceil(kernel.meta.block.max(1)), 1, 1);
@@ -1196,19 +1226,19 @@ fn decode_gpu_jpeg(
                 stream.cu_stream(),
                 grid,
                 &[
-                    Ptr(py),
-                    I32(yp),
-                    Ptr(pcb),
-                    Ptr(pcr),
-                    I32(cp),
-                    I32(cwi),
-                    I32(chi),
-                    I32(hsi),
-                    I32(vsi),
-                    I32(gi),
+                    Ptr(at[0].0),
+                    I32(w as i32),
+                    Ptr(at[1].0),
+                    Ptr(at[2].0),
+                    I32(p.cw as i32),
+                    I32(p.cw as i32),
+                    I32(p.ch as i32),
+                    I32(p.hs as i32),
+                    I32(p.vs as i32),
+                    I32(p.gray as i32),
                     Ptr(ptr),
-                    I32(wi),
-                    I32(hi),
+                    I32(w as i32),
+                    I32(h as i32),
                 ],
             )
         }
@@ -1226,6 +1256,34 @@ fn decode_gpu_jpeg(
         js[slot] = true;
     }
     Some(lossless_desc(w, h, ptr, position, fixed, aug))
+}
+
+/// A JPEG decoded whole on the GPU (nvJPEG's planes, then planes_to_rgb), so it differs from the CPU
+/// decoder only by nvJPEG's IDCT (<= 3 levels on a few % of pixels). None: not decodable here (CMYK,
+/// unknown sampling, nvJPEG failure): the caller decodes on the CPU.
+fn decode_gpu_jpeg(
+    g: &mut GpuJpeg,
+    b: &Batch,
+    slot: usize,
+    jpeg: &[u8],
+    position: u64,
+    fixed: Option<[f32; 4]>,
+    aug: Aug,
+) -> Option<CropDesc> {
+    if g.dec.is_none() {
+        g.ctx.bind_to_thread().ok()?;
+        let st = g.ctx.new_stream().ok()?;
+        let d = forebay_cuda::nvjpeg::JpegDecoder::new(g.lib.clone()).ok()?;
+        let k = forebay_cuda::triton::load(&g.ctx, "jpeg_ycc_to_rgb").ok()?;
+        g.dec = Some((st, d, k));
+    }
+    let (stream, dec, kernel) = g.dec.as_mut().unwrap();
+    let p = Planes::of(&dec.info(jpeg).ok()?)?;
+    let (planes, at) = p.alloc(stream)?;
+    dec.decode_planes(jpeg, at, stream).ok()?;
+    planes_to_rgb(
+        kernel, stream, planes, at, &p, b, slot, position, fixed, aug,
+    )
 }
 
 /// PNG or FBZC (lossless sources such as optical-flow frames): decoded whole into the staging region; the
@@ -1370,6 +1428,7 @@ fn decode_worker(
     extra: Option<Extra>,
     stats: Arc<ImageStats>,
     gpu_jpeg: Option<(Arc<CudaContext>, Arc<forebay_cuda::nvjpeg::Nvjpeg>)>,
+    chunk: usize,
 ) {
     let mut gj = gpu_jpeg.map(|(ctx, lib)| GpuJpeg {
         ctx,
@@ -1387,46 +1446,30 @@ fn decode_worker(
             fast_image_resize::PixelType::U8x3,
         ),
     };
+    // Jobs pulled but not yet decoded: one lock per pull of up to `chunk` jobs (tuning.decode_chunk).
+    let mut pulled: std::collections::VecDeque<Job> =
+        std::collections::VecDeque::with_capacity(chunk);
     loop {
-        let job = match jobs.lock().unwrap().recv() {
-            Ok(j) => j,
-            Err(_) => return,
-        };
+        if pulled.is_empty() {
+            let rx = jobs.lock().unwrap();
+            match rx.recv() {
+                Ok(j) => pulled.push_back(j),
+                Err(_) => return,
+            }
+            while pulled.len() < chunk {
+                match rx.try_recv() {
+                    Ok(j) => pulled.push_back(j),
+                    Err(_) => break,
+                }
+            }
+        }
+        let job = pulled.pop_front().expect("pulled holds a job");
         let b = &job.batch;
         // This batch's output shape (variable-size batches).
         let aug = Aug { out: b.out, ..aug };
         let t0 = std::time::Instant::now();
         let _item = crate::trace::span(c"image.item").arg("step", b.step);
-        if let Some(j) = &job.jpeg {
-            stats.images.fetch_add(1, Relaxed);
-            stats.bytes.fetch_add(j.len() as u64, Relaxed);
-            if aug.format == forebay_image::Format::Fbzc {
-                stats.fbzc.fetch_add(1, Relaxed);
-            } else if forebay_image::is_png(j) {
-                stats.png.fetch_add(1, Relaxed);
-            } else {
-                stats.jpeg.fetch_add(1, Relaxed);
-            }
-        }
-        if let Some((_, buf)) = &job.extra {
-            stats.extra_bytes.fetch_add(buf.len() as u64, Relaxed);
-        }
-        if let (Some((clip, buf)), Some(x)) = (&job.extra, &extra)
-            && x.codec == ExtraCodec::Fbzc
-            && aug.gpu
-        {
-            let _s = crate::trace::span(c"image.extra.stage").arg("bytes", buf.len() as u64);
-            b.gpu_extras.lock().unwrap()[*clip] =
-                stage_blob(b, buf).filter(|st| st.header.total == x.bytes);
-        } else if let (Some((clip, buf)), Some(x)) = (&job.extra, &extra)
-            && let Some(mut res) = reserve(b, x.bytes)
-        {
-            let _s = crate::trace::span(c"image.extra").arg("bytes", buf.len() as u64);
-            if decode_extra(x.codec, buf, res.buf(b, x.bytes)).is_some() {
-                let off = res.done(b);
-                b.extra_offs.lock().unwrap()[*clip] = Some(off);
-            }
-        }
+        begin_item(&job, aug, &extra, &stats);
         if aug.cpu_resize {
             let ok = job
                 .jpeg
@@ -1472,63 +1515,248 @@ fn decode_worker(
                 }
                 decode_one(&mut dec, b, j, job.position, job.crop, aug)
             });
-            let fill = match b.pool_roles.get(job.slot) {
-                Some(Some(crate::decoded_pool::Role::Fill(off, bytes, e))) => {
-                    Some((*off, *bytes, e))
-                }
-                _ => None,
-            };
-            match d {
-                Some(d) => {
-                    if let Some((off, bytes, e)) = fill {
-                        // Its later uses are cut from the pool: copy it there after the upload.
-                        if (d.width * d.height * 3) as usize == bytes {
-                            let on_gpu = |v: &Mutex<Vec<bool>>| {
-                                v.lock().unwrap().get(job.slot).copied().unwrap_or(false)
-                            };
-                            let staged = b
-                                .gpu_frames
-                                .lock()
-                                .unwrap()
-                                .get(job.slot)
-                                .is_some_and(Option::is_some);
-                            let src = if on_gpu(&b.jpeg_slots) {
-                                PoolSrc::Device
-                            } else if staged {
-                                PoolSrc::Region
-                            } else {
-                                PoolSrc::Staging
-                            };
-                            b.pool_copies
-                                .lock()
-                                .unwrap()
-                                .push((job.slot, d.offset, src, off, bytes));
-                        } else {
-                            e.failed.store(true, Relaxed);
-                        }
-                    }
-                    b.descs.lock().unwrap()[job.slot] = d
-                }
-                None => {
-                    if let Some((_, _, e)) = fill {
-                        e.failed.store(true, Relaxed);
-                    }
-                    b.fails.fetch_add(1, Relaxed);
+            record_desc(&job, d);
+        }
+        if !end_item(job, t0, &stats, &done) {
+            return;
+        }
+    }
+}
+
+/// Batched nvJPEG decoding (JpegDecode::Hardware): chunks of up to `batch` jobs pulled from the decode
+/// queue the CPU threads share, so the hardware JPEG engine takes what it keeps up with and the threads
+/// the rest. What the backend cannot decode (progressive, 4:1:0 / 4:1:1, lossless, a failed batch) is
+/// decoded on this worker's CPU decoder.
+#[allow(clippy::too_many_arguments)]
+fn hw_decode_worker(
+    jobs: Arc<Mutex<Receiver<Job>>>,
+    done: SyncSender<Arc<Batch>>,
+    aug: Aug,
+    extra: Option<Extra>,
+    stats: Arc<ImageStats>,
+    ctx: Arc<CudaContext>,
+    lib: Arc<forebay_cuda::nvjpeg::Nvjpeg>,
+    batch: usize,
+) {
+    if ctx.bind_to_thread().is_err() {
+        return;
+    }
+    let (Ok(stream), Ok(mut bd), Ok(kernel), Ok(mut dec)) = (
+        ctx.new_stream(),
+        forebay_cuda::nvjpeg::BatchDecoder::new(lib),
+        forebay_cuda::triton::load(&ctx, "jpeg_ycc_to_rgb"),
+        Decoder::new(),
+    ) else {
+        return;
+    };
+    let mut chunk: Vec<Job> = Vec::with_capacity(batch);
+    loop {
+        {
+            let rx = jobs.lock().unwrap();
+            match rx.recv() {
+                Ok(j) => chunk.push(j),
+                Err(_) => return,
+            }
+            while chunk.len() < batch {
+                match rx.try_recv() {
+                    Ok(j) => chunk.push(j),
+                    Err(_) => break,
                 }
             }
         }
-        drop(job.jpeg);
-        stats
-            .decode_ns
-            .fetch_add(t0.elapsed().as_nanos() as u64, Relaxed);
-        if b.left.fetch_sub(1, Relaxed) == 1 {
-            // Every read buffer of the batch has been decoded and dropped: return its bytes.
-            b.budget.lock().unwrap().clear();
-            if done.send(job.batch.clone()).is_err() {
+        let t0 = std::time::Instant::now();
+        let _c = crate::trace::span(c"image.hw.chunk").arg("items", chunk.len() as u64);
+        // Which items the batched backend takes (the rest decode on the CPU below).
+        let mut hw: Vec<(usize, Planes, CudaSlice<u8>, PlaneAddrs)> = Vec::new();
+        for (i, job) in chunk.iter().enumerate() {
+            begin_item(
+                job,
+                Aug {
+                    out: job.batch.out,
+                    ..aug
+                },
+                &extra,
+                &stats,
+            );
+            let Some(j) = job.jpeg.as_ref() else { continue };
+            if aug.format == forebay_image::Format::Fbzc
+                || forebay_image::is_lossless(j, aug.format)
+                || forebay_image::avif::is_avif(j)
+            {
+                continue;
+            }
+            if let Some(p) = bd.info(j).ok().as_ref().and_then(Planes::of)
+                && bd.supported(j)
+                && let Some((planes, at)) = p.alloc(&stream)
+            {
+                hw.push((i, p, planes, at));
+            }
+        }
+        let mut descs: Vec<Option<CropDesc>> = vec![None; chunk.len()];
+        if !hw.is_empty() {
+            let jp: Vec<&[u8]> = hw
+                .iter()
+                .map(|h| &chunk[h.0].jpeg.as_ref().unwrap()[..])
+                .collect();
+            let at: Vec<PlaneAddrs> = hw.iter().map(|h| h.3).collect();
+            let ok = {
+                let _d = crate::trace::span(c"image.decode.hw").arg("items", jp.len() as u64);
+                bd.decode(&jp, &at, &stream).is_ok()
+            };
+            if ok {
+                for (i, p, planes, at) in hw {
+                    let job = &chunk[i];
+                    let a = Aug {
+                        out: job.batch.out,
+                        ..aug
+                    };
+                    descs[i] = planes_to_rgb(
+                        &kernel,
+                        &stream,
+                        planes,
+                        at,
+                        &p,
+                        &job.batch,
+                        job.slot,
+                        job.position,
+                        job.crop,
+                        a,
+                    );
+                    if descs[i].is_some() {
+                        stats.hw_jpeg.fetch_add(1, Relaxed);
+                    }
+                }
+            }
+        }
+        for (i, job) in chunk.drain(..).enumerate() {
+            let d = descs[i].take().or_else(|| {
+                let j = job.jpeg.as_ref()?;
+                let a = Aug {
+                    out: job.batch.out,
+                    ..aug
+                };
+                let _s = crate::trace::span(c"image.decode.jpeg").arg("bytes", j.len() as u64);
+                if aug.gpu && aug.format == forebay_image::Format::Fbzc {
+                    return stage_frame(&job.batch, job.slot, j, job.position, job.crop, a);
+                }
+                decode_one(&mut dec, &job.batch, j, job.position, job.crop, a)
+            });
+            record_desc(&job, d);
+            // (the chunk's time is counted once, as hw_ns)
+            if !end_item(job, std::time::Instant::now(), &stats, &done) {
                 return;
             }
         }
+        stats
+            .hw_ns
+            .fetch_add(t0.elapsed().as_nanos() as u64, Relaxed);
     }
+}
+
+/// An item's counters and its clip extra (decoded or staged): what every decode worker does first.
+fn begin_item(job: &Job, aug: Aug, extra: &Option<Extra>, stats: &ImageStats) {
+    let b = &job.batch;
+    if let Some(j) = &job.jpeg {
+        stats.images.fetch_add(1, Relaxed);
+        stats.bytes.fetch_add(j.len() as u64, Relaxed);
+        if aug.format == forebay_image::Format::Fbzc {
+            stats.fbzc.fetch_add(1, Relaxed);
+        } else if forebay_image::is_png(j) {
+            stats.png.fetch_add(1, Relaxed);
+        } else {
+            stats.jpeg.fetch_add(1, Relaxed);
+        }
+    }
+    if let Some((_, buf)) = &job.extra {
+        stats.extra_bytes.fetch_add(buf.len() as u64, Relaxed);
+    }
+    if let (Some((clip, buf)), Some(x)) = (&job.extra, &extra)
+        && x.codec == ExtraCodec::Fbzc
+        && aug.gpu
+    {
+        let _s = crate::trace::span(c"image.extra.stage").arg("bytes", buf.len() as u64);
+        b.gpu_extras.lock().unwrap()[*clip] =
+            stage_blob(b, buf).filter(|st| st.header.total == x.bytes);
+    } else if let (Some((clip, buf)), Some(x)) = (&job.extra, &extra)
+        && let Some(mut res) = reserve(b, x.bytes)
+    {
+        let _s = crate::trace::span(c"image.extra").arg("bytes", buf.len() as u64);
+        if decode_extra(x.codec, buf, res.buf(b, x.bytes)).is_some() {
+            let off = res.done(b);
+            b.extra_offs.lock().unwrap()[*clip] = Some(off);
+        }
+    }
+}
+
+/// An item's decode result on the GPU-resize path: its descriptor (and the decoded-pool copy it fills),
+/// or a failure (zero image).
+fn record_desc(job: &Job, d: Option<CropDesc>) {
+    let b = &job.batch;
+    let fill = match b.pool_roles.get(job.slot) {
+        Some(Some(crate::decoded_pool::Role::Fill(off, bytes, e))) => Some((*off, *bytes, e)),
+        _ => None,
+    };
+    match d {
+        Some(d) => {
+            if let Some((off, bytes, e)) = fill {
+                // Its later uses are cut from the pool: copy it there after the upload.
+                if (d.width * d.height * 3) as usize == bytes {
+                    let on_gpu = |v: &Mutex<Vec<bool>>| {
+                        v.lock().unwrap().get(job.slot).copied().unwrap_or(false)
+                    };
+                    let staged = b
+                        .gpu_frames
+                        .lock()
+                        .unwrap()
+                        .get(job.slot)
+                        .is_some_and(Option::is_some);
+                    let src = if on_gpu(&b.jpeg_slots) {
+                        PoolSrc::Device
+                    } else if staged {
+                        PoolSrc::Region
+                    } else {
+                        PoolSrc::Staging
+                    };
+                    b.pool_copies
+                        .lock()
+                        .unwrap()
+                        .push((job.slot, d.offset, src, off, bytes));
+                } else {
+                    e.failed.store(true, Relaxed);
+                }
+            }
+            b.descs.lock().unwrap()[job.slot] = d
+        }
+        None => {
+            if let Some((_, _, e)) = fill {
+                e.failed.store(true, Relaxed);
+            }
+            b.fails.fetch_add(1, Relaxed);
+        }
+    }
+}
+
+/// An item is done: its read buffer dropped, its time counted, and the batch handed on when it was
+/// the last. false: the lane is closing.
+fn end_item(
+    job: Job,
+    t0: std::time::Instant,
+    stats: &ImageStats,
+    done: &SyncSender<Arc<Batch>>,
+) -> bool {
+    let b = &job.batch;
+    drop(job.jpeg);
+    stats
+        .decode_ns
+        .fetch_add(t0.elapsed().as_nanos() as u64, Relaxed);
+    if b.left.fetch_sub(1, Relaxed) == 1 {
+        // Every read buffer of the batch has been decoded and dropped: return its bytes.
+        b.budget.lock().unwrap().clear();
+        if done.send(job.batch.clone()).is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 /// A zero image: a 1x1 crop of the staging buffer's first byte would leak another item's pixels, so
@@ -2428,16 +2656,19 @@ impl ImageLane {
             cpu_resize: cpu,
             format: cfg.format,
             gpu: cfg.gpu_decompress,
-            full: cfg.gpu_pool_bytes > 0,
+            // Whole-image decodes: the decoded pool cuts uses from them, and with JpegDecode::Hardware the
+            // CPU threads decode like the batched workers (whole image, the kernel cuts the crop), so an
+            // image's pixels do not depend on which of them took it (within IDCT rounding).
+            full: cfg.gpu_pool_bytes > 0 || cfg.jpeg == JpegDecode::Hardware,
             crop: cfg.crop,
             interp: cfg.interpolation,
         };
         let stats = Arc::new(ImageStats::default());
         stats.staging_bytes.store(stats_init, Relaxed);
-        let nvjpeg = if cfg.gpu_jpeg {
-            if cpu {
-                return Err(Error::Other("gpu_jpeg: needs resize=\"gpu\"".into()));
-            }
+        if cfg.jpeg != JpegDecode::Cpu && cpu {
+            return Err(Error::Other("GPU JPEG decode: needs resize=\"gpu\"".into()));
+        }
+        let nvjpeg = if cfg.jpeg == JpegDecode::Gpu {
             Some(
                 forebay_cuda::nvjpeg::Nvjpeg::load(cfg.nvjpeg_lib.as_deref())
                     .map_err(Error::Other)?,
@@ -2450,9 +2681,30 @@ impl ImageLane {
             let xc = cfg.clips.as_ref().and_then(|c| c.extra.clone());
             let st = stats.clone();
             let gj = nvjpeg.as_ref().map(|l| (ctx.clone(), l.clone()));
+            let chunk = cfg.tuning.decode_chunk.unwrap_or(1).max(1);
             std::thread::Builder::new()
                 .name("forebay-decode".into())
-                .spawn(move || decode_worker(j, d, aug, xc, st, gj))?;
+                .spawn(move || decode_worker(j, d, aug, xc, st, gj, chunk))?;
+        }
+        if cfg.jpeg == JpegDecode::Hardware {
+            let lib = forebay_cuda::nvjpeg::Nvjpeg::load_backend(cfg.nvjpeg_lib.as_deref())
+                .map_err(Error::Other)?;
+            stats.hw_backend.store(
+                match lib.backend() {
+                    forebay_cuda::nvjpeg::Backend::Hardware => 1,
+                    _ => 2,
+                },
+                Relaxed,
+            );
+            let batch = cfg.tuning.hw_jpeg_batch.unwrap_or(32).max(1);
+            for _ in 0..cfg.tuning.hw_jpeg_workers.unwrap_or(2).max(1) {
+                let (j, d) = (job_rx.clone(), done_tx.clone());
+                let xc = cfg.clips.as_ref().and_then(|c| c.extra.clone());
+                let (st, c, l) = (stats.clone(), ctx.clone(), lib.clone());
+                std::thread::Builder::new()
+                    .name("forebay-hwjpeg".into())
+                    .spawn(move || hw_decode_worker(j, d, aug, xc, st, c, l, batch))?;
+            }
         }
         // The IO stage hands on batches every slot of which is cut from the decoded pool.
         let done_io = done_tx.clone();
@@ -3171,6 +3423,9 @@ impl ImageLane {
             ("staging_bytes", s.staging_bytes.load(Relaxed)),
             ("pool_hits", s.pool_hits.load(Relaxed)),
             ("gpu_jpeg", s.gpu_jpeg.load(Relaxed)),
+            ("hw_jpeg", s.hw_jpeg.load(Relaxed)),
+            ("hw_ns", s.hw_ns.load(Relaxed)),
+            ("hw_backend", s.hw_backend.load(Relaxed)),
             ("pool_fills", s.pool_fills.load(Relaxed)),
             ("pool_misses", s.pool_misses.load(Relaxed)),
         ]

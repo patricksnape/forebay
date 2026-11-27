@@ -609,15 +609,21 @@ class Pipeline:
         IDCT of the whole image and libjpeg-turbo's chroma upsampling / colour conversion, and the
         kernel cuts the crop as for PNG; pixels within the IDCT's rounding of the CPU decoder's, <= 3
         levels; CMYK and images nvJPEG cannot decode fall back to the CPU; needs libnvjpeg from the
-        CUDA toolkit or pip install nvidia-nvjpeg-cu13; resize="gpu")."""
+        CUDA toolkit or pip install nvidia-nvjpeg-cu13; resize="gpu"), or "hardware" (batched nvJPEG on
+        dedicated workers - the GPU's hardware JPEG engine on A100 / A30 / H100 / L4-class GPUs, nvJPEG's
+        GPU-hybrid batched decode on others (explain says which) - pulling chunks from the decode queue
+        the CPU threads share, so engine and threads split the batch by what each keeps up with;
+        progressive and 4:1:0 / 4:1:1 JPEGs go to the threads; same pixels as "gpu"; knobs
+        Tuning(hw_jpeg_batch, hw_jpeg_workers))."""
         if format not in ("auto", "fbzc"):
             raise ValueError("format: 'auto' (JPEG / PNG) or 'fbzc'")
         if decompress not in ("auto", "gpu", "cpu"):
             raise ValueError("decompress: 'auto', 'gpu' or 'cpu'")
-        if jpeg not in ("cpu", "gpu"):
-            raise ValueError("jpeg: 'cpu' or 'gpu'")
-        if jpeg == "gpu" and resize != "gpu":
-            raise ValueError('jpeg="gpu" needs resize="gpu"')
+        if jpeg not in ("cpu", "gpu", "hardware"):
+            raise ValueError("jpeg: 'cpu', 'gpu' (nvJPEG per image) or 'hardware' (batched nvJPEG: the GPU's JPEG "
+                             "engine, with the CPU threads decoding the rest)")
+        if jpeg in ("gpu", "hardware") and resize != "gpu":
+            raise ValueError(f'jpeg="{jpeg}" needs resize="gpu"')
         if crop not in ("random_resized", "center", "cover", "none", "short_edge"):
             raise ValueError("crop: 'random_resized' (training), 'center', 'cover', 'short_edge' or 'none'")
         if crop == "short_edge":
@@ -1810,7 +1816,7 @@ class Pipeline:
             clip_extra=_extra_spec(im.clips.get("extra")) if im.clips else None, staging_mb=im.staging_mb,
             clip_extra_rows=[int(r) for r in im.clips["extra_rows"]] if im.clips and im.clips.get("extra_rows") else None,
             format=im.format, blob=im.column, **(_decompress_args(im) if gpu else {}),
-            **({"gpu_jpeg": True, "nvjpeg_lib": _nvjpeg_path()} if gpu and im.jpeg == "gpu" else {}))
+            **({"jpeg_decode": im.jpeg, "nvjpeg_lib": _nvjpeg_path()} if gpu and im.jpeg != "cpu" else {}))
         spec = self._spec_kw()
         if spec.get("weights") is not None and im.clips:
             raise ValueError("where= / weights over rows do not apply to clip units yet")

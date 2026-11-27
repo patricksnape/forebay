@@ -25,6 +25,14 @@ pub struct Tuning {
     pub max_inflight_bytes: Option<usize>,
     /// Image lane: pinned staging regions (batches between IO and upload at once; default 6).
     pub staging_buffers: Option<usize>,
+    /// Image lane: decode jobs a decode thread takes per pull from the shared queue (default 1). Each
+    /// pull takes the queue's lock once; larger chunks cut that contention at high thread counts at
+    /// the cost of a few items of tail per batch.
+    pub decode_chunk: Option<usize>,
+    /// Image lane, JpegDecode::Hardware: images per batched nvJPEG call (default 32) and batched
+    /// workers (default 2: one parses and submits while the other's batch runs).
+    pub hw_jpeg_batch: Option<usize>,
+    pub hw_jpeg_workers: Option<usize>,
     /// Image lane: read arena (bytes; default: local item reads 2 x the bytes of the batches in
     /// flight, 32 MiB to 256 MiB; remote reads, clips and window plans 256 MiB).
     pub read_arena: Option<usize>,
