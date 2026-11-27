@@ -165,6 +165,9 @@ pub(crate) async fn s3_folder_rows(
     Ok((objects, rows, classes))
 }
 
+/// A row's media bytes (object, offset, length): rows of one video share its index.
+type MediaKey = (u32, u64, u64);
+
 /// Fetches (manifest) or builds (folder) media indexes, with an in-memory and an on-disk cache.
 pub(crate) struct Indexes {
     sched: Scheduler,
@@ -172,7 +175,13 @@ pub(crate) struct Indexes {
     rows: Arc<Vec<Row>>,
     /// Set for S3 folders: objects are downloaded whole to build their index.
     store: Option<Arc<dyn object_store::ObjectStore>>,
-    memory: Mutex<HashMap<u64, Arc<MediaIndex>>>,
+    /// Parsed indexes by media (object, offset, length): rows of one video share it (LeRobot: one
+    /// row per anchor frame, 25,650 rows of one video, parsed once instead of per row).
+    /// One load in flight per media: the clips planned at once all ask for the same index at the
+    /// start (lookahead 16 started ~2,000 parses of pusht's one 225 KB index, ~1 MB each, at once).
+    memory: Mutex<HashMap<MediaKey, Arc<tokio::sync::OnceCell<Arc<MediaIndex>>>>>,
+    /// Each cached index's video timeline (display order, frame period, keyframes), derived once.
+    timelines: Mutex<HashMap<MediaKey, Arc<forebay_index::Timeline>>>,
     disk: Option<PathBuf>,
     /// ffprobe processes at once.
     builders: tokio::sync::Semaphore,
@@ -247,6 +256,7 @@ impl Indexes {
             rows,
             store,
             memory: Mutex::new(HashMap::new()),
+            timelines: Mutex::new(HashMap::new()),
             disk: disk_cache.then(cache_root),
             builders: tokio::sync::Semaphore::new(builders.max(1)),
             downloads: tokio::sync::Semaphore::new(16),
@@ -255,12 +265,33 @@ impl Indexes {
         }
     }
 
-    /// The index of `row` (None when it cannot be read, built or parsed).
+    /// The index of `row` (None when it cannot be read, built or parsed; a failure is not kept,
+    /// the next use tries again).
     pub async fn get(&self, row: u64) -> Option<Arc<MediaIndex>> {
-        if let Some(ix) = self.memory.lock().unwrap().get(&row).cloned() {
+        let media = self.rows[row as usize].media;
+        let cell = {
+            let mut m = self.memory.lock().unwrap();
+            if m.len() > 1 << 16 {
+                m.clear();
+            }
+            m.entry(media).or_default().clone()
+        };
+        let mut loaded = false;
+        let ix = cell
+            .get_or_try_init(|| {
+                loaded = true;
+                async { self.load(row).await.map(Arc::new).ok_or(()) }
+            })
+            .await
+            .ok()
+            .cloned();
+        if !loaded && ix.is_some() {
             self.stats.memory_hits.fetch_add(1, Relaxed);
-            return Some(ix);
         }
+        ix
+    }
+
+    async fn load(&self, row: u64) -> Option<MediaIndex> {
         let r = &self.rows[row as usize];
         let ix = match r.index {
             Some((o, off, len)) => {
@@ -279,17 +310,28 @@ impl Indexes {
             }
             None => self.build(row).await,
         };
-        let Some(ix) = ix else {
+        if ix.is_none() {
             self.stats.failed.fetch_add(1, Relaxed);
-            return None;
-        };
-        let ix = Arc::new(ix);
-        let mut m = self.memory.lock().unwrap();
+        }
+        ix
+    }
+
+    /// The video timeline of `row`'s index `ix` (None: no video track), derived on first use and
+    /// kept with the index.
+    pub fn timeline(&self, row: u64, ix: &MediaIndex) -> Option<Arc<forebay_index::Timeline>> {
+        let v = ix.video.as_ref()?;
+        let media = self.rows[row as usize].media;
+        // Built under the lock (one sort of the packets, ~ms once per video): the clips planned at
+        // once would otherwise each build and hold their own.
+        let mut m = self.timelines.lock().unwrap();
         if m.len() > 1 << 16 {
             m.clear();
         }
-        m.insert(row, ix.clone());
-        Some(ix)
+        Some(
+            m.entry(media)
+                .or_insert_with(|| Arc::new(forebay_index::Timeline::new(v)))
+                .clone(),
+        )
     }
 
     fn disk_key(&self, object: &str, len: u64) -> Option<PathBuf> {

@@ -277,6 +277,49 @@ pub fn display_order(v: &VideoTrack) -> Vec<usize> {
     by_pts
 }
 
+/// A video track's frame timeline, derived once per index: what every clip plan reads. (Deriving it
+/// per clip re-sorted all of a video's packets six times for each clip: a 2-frame clip of LeRobot
+/// pusht's 25,650-frame video allocated ~1 MB, and the clips in flight held GBs of malloc arenas.)
+#[derive(Clone, Debug, PartialEq)]
+pub struct Timeline {
+    /// [`display_order`].
+    pub order: Vec<usize>,
+    /// Every packet's pts, ascending (a frame's display number is its index here).
+    pub pts: Vec<i64>,
+    /// The frame period: the median positive pts gap (seconds).
+    pub period: f64,
+    /// Keyframe times (seconds from the first pts), ascending.
+    pub keyframes: Vec<f64>,
+}
+
+impl Timeline {
+    pub fn new(v: &VideoTrack) -> Self {
+        let mut pts = v.packets.pts.clone();
+        pts.sort_unstable();
+        let mut gaps: Vec<i64> = pts
+            .windows(2)
+            .map(|w| w[1] - w[0])
+            .filter(|&g| g > 0)
+            .collect();
+        gaps.sort_unstable();
+        let g = gaps.get(gaps.len() / 2).copied().unwrap_or(1);
+        let period = v.time_base.seconds(g) - v.time_base.seconds(0);
+        let first = pts.first().map_or(0.0, |&p| v.time_base.seconds(p));
+        let p = &v.packets;
+        let mut keyframes: Vec<f64> = (0..p.pts.len())
+            .filter(|&i| p.key[i])
+            .map(|i| v.time_base.seconds(p.pts[i]) - first)
+            .collect();
+        keyframes.sort_by(f64::total_cmp);
+        Timeline {
+            order: display_order(v),
+            pts,
+            period,
+            keyframes,
+        }
+    }
+}
+
 /// The packet index of the frame shown at time `t` (seconds): the last frame with pts <= t, the
 /// first frame for earlier times. Rounds down with a tolerance so a time exactly on a frame (0.1 s
 /// at 1/90000) does not slip to the previous frame through float error. `order` is
@@ -295,15 +338,24 @@ pub fn shown_at(v: &VideoTrack, order: &[usize], t: f64) -> usize {
 /// through the next one's keyframe — share one run, so sparse frames in one GOP are decoded once.
 pub fn plan_frames(ix: &MediaIndex, times: &[f64]) -> Result<Vec<FrameGroup>, PlanError> {
     let v = ix.video.as_ref().ok_or(PlanError::NoVideo)?;
+    plan_frames_ordered(ix, &display_order(v), times)
+}
+
+/// [`plan_frames`] with the track's [`display_order`] given (e.g. a cached [`Timeline`]'s).
+pub fn plan_frames_ordered(
+    ix: &MediaIndex,
+    by_pts: &[usize],
+    times: &[f64],
+) -> Result<Vec<FrameGroup>, PlanError> {
+    let v = ix.video.as_ref().ok_or(PlanError::NoVideo)?;
     let p = &v.packets;
     if p.is_empty() {
         return Err(PlanError::Empty(0.0, 0.0));
     }
-    let by_pts = display_order(v);
     // Target packets (decode indices) and their decode-run starts.
     let mut runs: Vec<(usize, usize, i64)> = Vec::with_capacity(times.len()); // (start, last, pts)
     for &t in times {
-        let i = shown_at(v, &by_pts, t);
+        let i = shown_at(v, by_pts, t);
         let start = (0..=i)
             .rev()
             .find(|&j| p.key[j] && p.pts[j] <= p.pts[i])

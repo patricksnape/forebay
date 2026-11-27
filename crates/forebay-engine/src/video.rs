@@ -475,19 +475,6 @@ fn debug(m: std::fmt::Arguments) {
 }
 
 /// Display-order pts, and the frame period in seconds (median gap).
-fn timeline(v: &VideoTrack) -> (Vec<i64>, f64) {
-    let mut pts = v.packets.pts.clone();
-    pts.sort_unstable();
-    let mut gaps: Vec<i64> = pts
-        .windows(2)
-        .map(|w| w[1] - w[0])
-        .filter(|&g| g > 0)
-        .collect();
-    gaps.sort_unstable();
-    let g = gaps.get(gaps.len() / 2).copied().unwrap_or(1);
-    (pts, v.time_base.seconds(g) - v.time_base.seconds(0))
-}
-
 /// The item's T frame times: a random start (keyed by seed + position) leaving room for the clip.
 /// One clip's frames, resolved from the planner's draws.
 struct ClipTimes {
@@ -510,12 +497,13 @@ struct ClipTimes {
 /// and a uniform draw) resolves against this video's duration and keyframes (`align`).
 fn clip_times(
     v: &VideoTrack,
+    tl: &forebay_index::Timeline,
     frames: u32,
     spacing: Spacing,
     sel: &Selection,
     clamp: Option<(f64, f64)>,
 ) -> ClipTimes {
-    let (pts, period) = timeline(v);
+    let (pts, period) = (&tl.pts, tl.period);
     let sec = |t: i64| v.time_base.seconds(t);
     let first = sec(pts[0]);
     let last = sec(*pts.last().unwrap());
@@ -539,11 +527,7 @@ fn clip_times(
         _ => span + period,
     };
     let duration = last - first + period;
-    let mut keyframes: Vec<f64> = (0..v.packets.pts.len())
-        .filter(|&i| v.packets.key[i])
-        .map(|i| sec(v.packets.pts[i]) - first)
-        .collect();
-    keyframes.sort_by(f64::total_cmp);
+    let keyframes = &tl.keyframes;
     let pick = match &sel.pick {
         Pick::Clip { align, u, .. } => Pick::Clip {
             len,
@@ -557,7 +541,7 @@ fn clip_times(
         hi: sel.hi,
         pick,
     };
-    let (start, short, aligned) = match sel.resolve(duration, Some(&keyframes)) {
+    let (start, short, aligned) = match sel.resolve(duration, Some(keyframes)) {
         Ok(Resolved::Span {
             start,
             short,
@@ -655,10 +639,9 @@ fn clip_times(
     }
     // Which pts each time shows (duplicates allowed: a short video or fps above the source); the
     // same rule plan_frames uses, so every one is in some group's `keep`.
-    let order = forebay_index::display_order(v);
     let shown = times
         .iter()
-        .map(|&t| v.packets.pts[forebay_index::shown_at(v, &order, t)])
+        .map(|&t| v.packets.pts[forebay_index::shown_at(v, &tl.order, t)])
         .collect();
     ClipTimes {
         times,
@@ -1725,6 +1708,7 @@ type Feed = Box<dyn Iterator<Item = (u64, PlanItem, u32)> + Send>;
 #[allow(clippy::too_many_arguments)]
 fn plan_clip(
     ix: Option<Arc<MediaIndex>>,
+    tl: Option<Arc<forebay_index::Timeline>>,
     it: &PlanItem,
     frames: u32,
     shape_hw: (u32, u32),
@@ -1743,6 +1727,7 @@ fn plan_clip(
     if v.packets.pts.is_empty() {
         return None;
     }
+    let tl = tl?;
     // AV1: NVDEC on Ampere and newer; libdav1d on the CPU path (decode="cpu" elsewhere).
     if !matches!(
         v.codec,
@@ -1756,10 +1741,9 @@ fn plan_clip(
         return None;
     }
     let clamp = unit_clamp.and_then(|c| c.get(it.unit as usize).copied());
-    let ct = clip_times(v, frames, spacing, &it.selection, clamp);
+    let ct = clip_times(v, &tl, frames, spacing, &it.selection, clamp);
     // Frame numbers (display order) of the shown pts.
-    let mut sorted = v.packets.pts.clone();
-    sorted.sort_unstable();
+    let sorted = &tl.pts;
     let frame_index: Vec<i64> = ct
         .shown
         .iter()
@@ -1798,7 +1782,7 @@ fn plan_clip(
         debug(format_args!("row {row}: shorter than the clip, skipped"));
         return None;
     }
-    let groups = plan_frames(&ix, &ct.times)
+    let groups = forebay_index::plan_frames_ordered(&ix, &tl.order, &ct.times)
         .map_err(|e| debug(format_args!("plan row {row}: {e}")))
         .ok()?;
     let distinct: u64 = groups.iter().map(|g| g.keep.len() as u64).sum();
@@ -2043,8 +2027,12 @@ impl VideoPlanner {
                 .zip(ixs)
                 .map(|((_, it, bucket), ix)| {
                     let sh = m.shapes[*bucket as usize];
+                    let tl = ix
+                        .as_ref()
+                        .and_then(|x| m.indexes.timeline(it.span.sample, x));
                     plan_clip(
                         ix,
+                        tl,
                         it,
                         sh.0,
                         (sh.1, sh.2),
@@ -2835,8 +2823,10 @@ impl VideoLane {
                         let shape_hw = (shapes[bucket as usize].1, shapes[bucket as usize].2);
                         let ix = indexes.get(row).await;
                         let ix = ix.filter(|_| !injected(crate::debug::Fault::Io, row));
+                        let tl = ix.as_ref().and_then(|x| indexes.timeline(row, x));
                         let planned = plan_clip(
                             ix,
+                            tl,
                             &it,
                             frames,
                             shape_hw,

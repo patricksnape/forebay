@@ -31,8 +31,8 @@ Gaps found:
   one plan: same units / starts / draws per camera; batch[camera], batch[camera + ".frame"]);
   index_table indexes every video file column in place (`<column>_index` sidecars).
 - GPU AV1 decode needs NVDEC AV1 (Ampere+); this Turing GPU decodes AV1 on the CPU.
-- OPEN (memory): the video lane's read arena is resident at 256 MiB (+0.7 GB vs LeRobot's +0.4).
-  Sizing it to the bytes in flight deadlocked 3 runs in 6 and was reverted. Unverified suspicion:
-  clips are delivered in order under a 3/4-of-arena byte budget, so with a small best-fit arena the
-  head clip can wait for contiguous memory that later, already-read clips hold (the window reader
-  had a deadlock of this shape: fixed by reading windows in order, 2026-11-27).
+- Memory (fixed 2026-11-27): the lane added +0.7 GB (+3.9 GB at lookahead 32), which was not the
+  read arena: the clips planned at once each parsed their own copy of the video's media index (one
+  pusht row, ~1 MB parsed, ~2,000 in flight at lookahead 16), and each clip re-sorted the video's
+  25,650-frame timeline six times (also the throughput limit: 2.7k clips/s). Indexes now load once
+  per media (single flight) with a cached per-video timeline: +0.0 GB, 29k clips/s.
