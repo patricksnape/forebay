@@ -17,7 +17,7 @@ import contention as C  # noqa: E402
 import _bench  # noqa: E402 (via contention's sys.path)
 
 
-def make(index, baked, batch, res, threads, jpeg, num_classes=1000):
+def make(index, baked, batch, res, threads, jpeg, num_classes=1000, block_reads=False, info=None):
     import forebay as fb
     import torch
 
@@ -25,7 +25,11 @@ def make(index, baked, batch, res, threads, jpeg, num_classes=1000):
     if baked:
         from forebay.bake import baked_pipeline
 
-        p = baked_pipeline(p, baked, block_reads=False)   # (item reads from the page cache; no per-config measuring)
+        p = baked_pipeline(p, baked, block_reads=block_reads)   # False: item reads; True: the block plan; "auto"
+        if info is not None and p._bake_plan is not None:
+            from forebay.bake import describe_bake_plan
+
+            info["plan"] = describe_bake_plan(p._bake_plan)
     mean = torch.tensor(C.MEAN, device="cuda").view(1, 3, 1, 1).half() * 255
     std = torch.tensor(C.STD, device="cuda").view(1, 3, 1, 1).half() * 255
     tp = p.to_torch("cuda:0", threads=threads)
@@ -51,20 +55,26 @@ def main():
     ap.add_argument("--steps", type=int, default=40)
     ap.add_argument("--warmup", type=int, default=10)
     ap.add_argument("--reps", type=int, default=2)
+    ap.add_argument("--skip-asis", action="store_true", help="no as-is (source JPEG) configs")
+    ap.add_argument("--block-reads", default="False", help="baked read modes, comma list of False / True / auto")
     ap.add_argument("--trace", help="directory: record a forebay trace (Chrome JSON) of each config's timed batches")
     a = ap.parse_args()
     import torch
 
-    configs = [("as-is", None, t, "cpu") for t in map(int, a.threads.split(","))]
+    configs = [] if a.skip_asis else [("as-is", None, t, "cpu") for t in map(int, a.threads.split(","))]
+    modes = {"False": False, "True": True, "auto": "auto"}
     if a.baked:
-        configs += [("baked", a.baked, t, "cpu") for t in map(int, a.threads.split(","))]
+        configs += [(f"baked-{m}" if a.block_reads != "False" else "baked", a.baked, t, "cpu", modes[m])
+                    for m in a.block_reads.split(",") for t in map(int, a.threads.split(","))]
     configs += [("as-is", None, t, "gpu") for t in map(int, a.gpu_jpeg_threads.split(",")) if t]
+    configs = [c if len(c) == 5 else (*c, False) for c in configs]
     for rep in range(a.reps):
-        for name, baked, threads, jpeg in configs:
+        for name, baked, threads, jpeg, block_reads in configs:
             u = _bench.Usage()
             t0 = time.perf_counter()
             try:
-                g = make(a.index, baked, a.batch, a.res, threads, jpeg)
+                info = {}
+                g = make(a.index, baked, a.batch, a.res, threads, jpeg, block_reads=block_reads, info=info)
                 for _ in range(a.warmup):
                     next(g)
                 tr = contextlib.nullcontext()
@@ -79,7 +89,7 @@ def main():
                 rec = dict(rep=rep, data=name, threads=threads, jpeg=jpeg, res=a.res, batch=a.batch,
                            img_s=r["img_s"], cores=u.cores, machine_cores=u.machine_cores,
                            sm=u.mean("sm"), pcie_rx_gbs=u.mean("pcie_rx") / 1e3, s=time.perf_counter() - t0,
-                           gpu=torch.cuda.get_device_name(0))
+                           gpu=torch.cuda.get_device_name(0), block_reads=str(block_reads), **info)
             except Exception as e:  # noqa: BLE001 (one failing config must not stop the sweep)
                 rec = dict(rep=rep, data=name, threads=threads, jpeg=jpeg, error=repr(e)[:300])
             print(f"  rep {rep} {name:6s} jpeg={jpeg} threads={threads:2d}: "
