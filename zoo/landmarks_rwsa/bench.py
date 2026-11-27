@@ -51,10 +51,17 @@ if __name__ == "__main__":
     w, _ = _bench.best_workers(canonical, options=(4, 8, 12), batches=30, warm=6)
     fbp = L.pipeline(uri, meta, batch=B)
     fbc = L.pipeline(uri, meta, batch=B, contours=True)
+    # Tuned (no bake: the face boxes are in source pixels, which a downscaling bake would move).
+    import forebay as fb
+
+    rep = fb.tune(fbp)
+    print(f"  tuned: {rep.tuning}")
+    fbt = fbp.tuned(rep.tuning)
     _bench.compare("landmarks_rwsa", {
         f"RwSa AlignmentDataset, heatmaps + edge maps (workers {w})": lambda: canonical(w),
         f"RwSa AlignmentDataset, heatmaps only (workers {w})": lambda: canonical(w, edge_maps=False),
         "forebay (face box decode, fused augment, GPU heatmaps)": forebay(fbp),
         "forebay + contour heatmaps": forebay(fbc, ("contour",)),
+        "forebay tuned": forebay(fbt),
     }, batches=60, warm=6)
     _bench.profile("landmarks_rwsa", "forebay", fbp)

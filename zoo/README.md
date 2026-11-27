@@ -27,7 +27,7 @@ Run an entry: `python zoo/<domain>/check.py <dataset> [...]` (each README gives 
 | image_cls_timm | timm RandAugment + RandomErasing + Mixup | RandomAffine, RandAugment (PIL-exact, Triton), erasing modes, Mixup |
 | sd_kohya | +0.9 / +0.0 / 0.72 s | +1.2 / +0.1 / 0.57 s (bucket plan: a 256 MiB window, 4 pools resident) | +1.1 / +0.0 / 0.56 s |
 | faces_star | STAR on 300VW | HFlip pairs, normal affine, video points, pixel-index points |
-| landmarks_rwsa | STAR / RwSa AlignmentDataset on WFLW | heatmaps (+ contour heatmaps), BoxBlur, RandomNoise, gamma ranges, Occlude boxes / fill, BGR, clip units; edge maps not done |
+| landmarks_rwsa | +1.8 / +0.1 / 1.2 s | +0.3 / +0.3 / 0.11 s | +0.3 / +0.0 / 0.11 s |
 | asr_lhotse | Lhotse DynamicBucketingSampler | budget batching (variable B) |
 | lerobot_pusht | LeRobot v3 delta_timestamps | AV1, videos in place, offsets, unit clamp, several video columns (cameras) |
 | av2_cbgs | mmdet3d CBGS | Balance(multi="sum"); sweep point clouds open |
@@ -49,7 +49,7 @@ Every entry also measures three loaders delivering the same batch to the GPU (zo
 | ava256 (8 cameras of one capture, B 16) | 16/s (official loader, 4 workers) | 299/s (x19; AVIF in zips) | 1,162/s (x73) |
 | medical_monai (MSD spleen, 96^3 x 4 per volume, B 8) | 36/s (CacheDataset, 4 workers) | 1,213/s (x34; ingested volumes) | 1,139/s (window plan) |
 | faces_star (300VW, 8 x 256^2 clips, B 8) | 95/s (STAR clip loader on frame JPEGs, 8 workers) | 148/s NVDEC (x1.6); 343/s hybrid NVDEC + CPU (x3.6) | 1,544/s per-track cropped videos (x16); 1,380/s on STAR's own JPEG frames (x15) |
-| landmarks_rwsa (WFLW faces, 256^2 + 98 heatmaps, B 32) | 375/s (RwSa AlignmentDataset, 12 workers; 398/s without edge maps) | 9,791/s (x26; 9,231/s with contour heatmaps) | |
+| landmarks_rwsa (WFLW faces, 256^2 + 98 heatmaps, B 32) | 360/s (RwSa AlignmentDataset, 8 workers; 368/s without edge maps) | 10,121/s (x28; 9,940/s with contour heatmaps) | 13,711/s tuned (x38, 12 threads; no bake: boxes in source pixels) |
 | video_multiview (K400 val, 5 clips x 3 crops) | 264 views/s (decord, 12 workers) | 112/s; + decoded pool 311/s | ingested + pool 337/s; + hybrid 768/s (x2.9) |
 | detection_yolo (LVIS val2017, imgsz 640, Mosaic + perspective + HSV + flip, B 16) | 477/s (ultralytics YOLODataset, 8 workers) | 2,763/s (x5.8; CPU JPEG decode bound) | 4,173/s (x8.8; FBZC at 640, GPU decode) |
 | asr_lhotse (LibriSpeech 100 h, 16 kHz, 200 s budget batches) | 1,021/s (Lhotse DynamicBucketingSampler + collate_audio, 12 workers) | 2,393/s (x2.3; FLAC decode, 6 threads) | 2,483/s tuned (x2.4; data 13 GB > page cache) |
