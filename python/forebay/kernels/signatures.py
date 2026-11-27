@@ -123,6 +123,8 @@ def declarations() -> list:
            {"py": In("py", "uint8"), "yp": 0, **_ptrs("pcb", "pcr", dtype="uint8"),
             **_ints("cp", "cw", "ch", "hs", "vs", "gray"), "out": In("out", "uint8"), **_ints("w", "h")},
            {"BLOCK": 256}, name="jpeg_ycc_to_rgb"),
+        _k("forebay.kernels.jpeg:jpeg_ycc_to_rgb_batch", {"t64": In("t64", "int64"), "t32": In("t32", "int32")},
+           {"BLOCK": 256}, name="jpeg_ycc_to_rgb_batch"),
         _k("forebay.kernels.color:color_convert",
            {**_ptrs("luma", "chroma", "pv", dtype="uint8"), **_ints("pitch", "sw", "sh"), "out": In("out", "uint8"),
             **_ints("dw", "dh", "planar"), **_floats("y_off", "y_scale", "c_scale", "r_cr", "g_cb", "g_cr", "b_cb"),

@@ -46,9 +46,8 @@ def _chroma(p, cp, cw, ch, hs, vs, x, y, m):
 
 
 @triton.jit
-def jpeg_ycc_to_rgb(py, yp, pcb, pcr, cp, cw, ch, hs, vs, gray, out, w, h, BLOCK: tl.constexpr):
-    offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
-    m = offs < w * h
+def _ycc_store(py, yp, pcb, pcr, cp, cw, ch, hs, vs, gray, out, w, offs, m):
+    """Pixels `offs` (masked by m) of a w-wide image: its planes -> interleaved RGB at out."""
     y = offs // w
     x = offs % w
     Y = tl.load(py + y.to(tl.int64) * yp + x, mask=m, other=0).to(tl.int32)
@@ -68,3 +67,30 @@ def jpeg_ycc_to_rgb(py, yp, pcb, pcr, cp, cw, ch, hs, vs, gray, out, w, h, BLOCK
         tl.store(o, tl.minimum(tl.maximum(r, 0), 255).to(tl.uint8), mask=m)
         tl.store(o + 1, tl.minimum(tl.maximum(g, 0), 255).to(tl.uint8), mask=m)
         tl.store(o + 2, tl.minimum(tl.maximum(b, 0), 255).to(tl.uint8), mask=m)
+
+
+@triton.jit
+def jpeg_ycc_to_rgb(py, yp, pcb, pcr, cp, cw, ch, hs, vs, gray, out, w, h, BLOCK: tl.constexpr):
+    offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    _ycc_store(py, yp, pcb, pcr, cp, cw, ch, hs, vs, gray, out, w, offs, offs < w * h)
+
+
+@triton.jit
+def jpeg_ycc_to_rgb_batch(t64, t32, BLOCK: tl.constexpr):
+    """jpeg_ycc_to_rgb for many images in one launch (the batched JPEG workers' chunks): grid (images,
+    ceil(largest image's pixels / BLOCK)). Table row i: t64[4i:4i+4] = Y, Cb, Cr, output addresses; t32[8i:8i+7]
+    = w, h, cw, ch, hs, vs, grey (Y pitch w, chroma pitch cw)."""
+    i = tl.program_id(0)
+    py = tl.load(t64 + i * 4).to(tl.pointer_type(tl.uint8))
+    pcb = tl.load(t64 + i * 4 + 1).to(tl.pointer_type(tl.uint8))
+    pcr = tl.load(t64 + i * 4 + 2).to(tl.pointer_type(tl.uint8))
+    out = tl.load(t64 + i * 4 + 3).to(tl.pointer_type(tl.uint8))
+    w = tl.load(t32 + i * 8)
+    h = tl.load(t32 + i * 8 + 1)
+    cw = tl.load(t32 + i * 8 + 2)
+    ch = tl.load(t32 + i * 8 + 3)
+    hs = tl.load(t32 + i * 8 + 4)
+    vs = tl.load(t32 + i * 8 + 5)
+    gray = tl.load(t32 + i * 8 + 6)
+    offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+    _ycc_store(py, w, pcb, pcr, cw, cw, ch, hs, vs, gray, out, w, offs, offs < w * h)

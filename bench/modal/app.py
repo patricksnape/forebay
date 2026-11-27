@@ -26,7 +26,7 @@ image = (
     # the wheel's bundled ffmpeg needs glibc 2.44 (built on Arch; a manylinux build is a follow-up). Python is a
     # standalone 3.12 from uv (Modal's add_python copy fails on the Arch layout).
     modal.Image.from_registry("archlinux:latest", setup_dockerfile_commands=[
-        "RUN pacman -Syu --noconfirm --needed curl libx11 libxext libxrender glib2 expat libffi libxcb mesa libsndfile "
+        "RUN pacman -Syu --noconfirm --needed gcc curl libx11 libxext libxrender glib2 expat libffi libxcb mesa libsndfile "
         "fio pciutils procps-ng rsync && pacman -Scc --noconfirm",
         "RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh && "
         "export UV_PYTHON_INSTALL_DIR=/opt/py && uv python install 3.12 && "

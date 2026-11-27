@@ -437,6 +437,17 @@ BLOCKS_STEPS = "preflight,hostcheck,stage_lsweep,kernels_cached,block_sweep"
 HW_STEPS = "preflight,hostcheck,stage_lsweep,kernels_cached,hw_sweep"
 ENGINE_STEPS = "preflight,hostcheck,stage_engine,engine_bench"
 GPUALONE_STEPS = "preflight,hostcheck,stage_lsweep,kernels_cached,gpu_alone"
+YCC_STEPS = "preflight,ycc_bench"
+
+
+def step_ycc_bench():
+    """JPEG planes -> RGB three ways (per-image launches / one batched launch / sampled by the crop kernel)."""
+    runs = []
+    for b in (256, 1024):
+        rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/ycc_kernels_bench.py", str(b)], "ycc_bench", 300)
+        line = next((l for l in tail.splitlines() if l.startswith("YCCBENCH ")), None)
+        runs.append(json.loads(line[len("YCCBENCH "):]) if line else dict(batch=b, rc=rc, error=tail[-600:]))
+    record("ycc_bench", out=runs)
 
 
 def _span_summary(path):
@@ -619,12 +630,12 @@ STEP = {"preflight": step_preflight, "copy": step_copy, "micro": step_micro,
         "stage_probe": step_stage_probe, "stage_all": lambda: stage(PACKED + PLAIN),
         "zoo_all": lambda: step_zoo(ZOO_ALL, ZOO_BOX), "zoo_remote": lambda: step_zoo(ZOO_REMOTE, ZOO_BOX, tag="remote"),
         "train": step_train, "stage_lsweep": lambda: stage(LSWEEP_ROOTS), "loader_sweep": step_loader_sweep,
-        "file_reads": step_file_reads, "loader_trace": step_loader_trace, "block_sweep": step_block_sweep, "hw_sweep": step_hw_sweep, "engine_bench": step_engine_bench, "gpu_alone": step_gpu_alone,
+        "file_reads": step_file_reads, "loader_trace": step_loader_trace, "block_sweep": step_block_sweep, "hw_sweep": step_hw_sweep, "engine_bench": step_engine_bench, "gpu_alone": step_gpu_alone, "ycc_bench": step_ycc_bench,
         "stage_engine": lambda: stage(["datasets/in500/train/folder"]), "kernels_ptx": lambda: step_kernels_ptx(ZOO_BOX), "stage_train": lambda: stage(TRAIN_ROOTS),
         "stage_sweep": lambda: stage(SWEEP_ROOTS), "zoo_sweep": lambda: step_zoo_sweep(ZOO_BOX), "zoo_small": lambda: step_zoo(ZOO_SMALL, 480)}
 
 if __name__ == "__main__":
-    names = {"smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS, "a100": A100, "lsweep": LSWEEP_STEPS, "files": FILES_STEPS, "blocks": BLOCKS_STEPS, "hw": HW_STEPS, "engine": ENGINE_STEPS, "gpualone": GPUALONE_STEPS}.get(STEPS, STEPS).split(",")
+    names = {"smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS, "a100": A100, "lsweep": LSWEEP_STEPS, "files": FILES_STEPS, "blocks": BLOCKS_STEPS, "hw": HW_STEPS, "engine": ENGINE_STEPS, "gpualone": GPUALONE_STEPS, "ycc": YCC_STEPS}.get(STEPS, STEPS).split(",")
     t_all = time.time()
     if DONE_STEPS:
         record("resume", done=sorted(DONE_STEPS), zoo_rows=len(DONE_ZOO), train_configs=len(DONE_TRAIN))

@@ -1595,11 +1595,26 @@ fn hw_decode_worker(
     let (Ok(stream), Ok(mut bd), Ok(kernel), Ok(mut dec)) = (
         ctx.new_stream(),
         forebay_cuda::nvjpeg::BatchDecoder::new(lib),
-        forebay_cuda::triton::load(&ctx, "jpeg_ycc_to_rgb"),
+        forebay_cuda::triton::load(&ctx, "jpeg_ycc_to_rgb_batch"),
         Decoder::new(),
     ) else {
         return;
     };
+    // The batched conversion's table (per image: Y, Cb, Cr, out addresses as u64, then w, h, cw, ch, hs, vs, grey as
+    // i32): written to pinned memory and copied asynchronously, in two halves so a chunk never overwrites the table
+    // the previous chunk's kernel may still read (each half's event is waited on before reuse).
+    const ROW: usize = 64;
+    let half = batch * ROW;
+    let (Ok(table_h), Ok(table_d)) = (
+        forebay_cuda::pinned::PinnedRegion::alloc(&ctx, 2 * half),
+        // SAFETY: written by the async copies below before the kernel reads it.
+        unsafe { stream.alloc::<u8>(2 * half) },
+    ) else {
+        return;
+    };
+    let table_d0 = table_d.device_ptr(&stream).0;
+    let mut table_ev: [Option<CudaEvent>; 2] = [None, None];
+    let mut tick = 0usize;
     let mut chunk: Vec<Job> = Vec::with_capacity(batch);
     loop {
         {
@@ -1720,44 +1735,123 @@ fn hw_decode_worker(
                         None => groups.push((key, vec![h_i])),
                     }
                 }
-                for (_, members) in groups {
+                // RGB buffers (one per batch) and the conversion table for the whole chunk, then one launch.
+                let hh = tick % 2;
+                tick += 1;
+                if let Some(ev) = &table_ev[hh] {
+                    let _ = ev.synchronize();
+                }
+                let (t64, t32) = (
+                    table_h.as_ptr().wrapping_add(hh * half),
+                    table_h.as_ptr().wrapping_add(hh * half + batch * 32),
+                );
+                let mut rows = 0usize;
+                let mut max_px = 0u32;
+                let mut bufs: Vec<(Arc<Batch>, CudaSlice<u8>)> = Vec::new();
+                for (_, members) in &groups {
                     let bytes: Vec<usize> = members
                         .iter()
                         .map(|&m| ((hw[m].1.w * hw[m].1.h * 3) as usize).next_multiple_of(256))
                         .collect();
-                    // SAFETY: fully written by the planes -> RGB kernels below before the crop kernel reads it.
+                    // SAFETY: fully written by the conversion kernel below before the crop kernel reads it.
                     let Some(buf) = unsafe { stream.alloc::<u8>(bytes.iter().sum()) }.ok() else {
                         continue;
                     };
                     let base_rgb = buf.device_ptr(&stream).0;
                     let mut off_rgb = 0u64;
                     for (&m, &nb) in members.iter().zip(&bytes) {
-                        let (i, p) = (&hw[m].0, &hw[m].1);
-                        let job = &chunk[*i];
+                        let (i, p) = (hw[m].0, &hw[m].1);
+                        let job = &chunk[i];
                         let out = base_rgb + off_rgb;
                         off_rgb += nb as u64;
-                        if ycc_launch(&kernel, &stream, at[m], p, out).is_some() {
-                            let au = Aug {
-                                out: job.batch.out,
-                                ..aug
-                            };
-                            mark_gpu_slot(&job.batch, job.slot);
-                            descs[*i] =
-                                Some(lossless_desc(p.w, p.h, out, job.position, job.crop, au));
-                            stats.hw_jpeg.fetch_add(1, Relaxed);
+                        let a64 = [at[m][0].0, at[m][1].0, at[m][2].0, out];
+                        let a32 = [
+                            p.w as i32,
+                            p.h as i32,
+                            p.cw as i32,
+                            p.ch as i32,
+                            p.hs as i32,
+                            p.vs as i32,
+                            p.gray as i32,
+                            0,
+                        ];
+                        // SAFETY: row `rows` < batch lies inside this half of the pinned table (u64 / i32 aligned:
+                        // the region and the halves are 64-byte multiples); no copy reads this half (event waited above).
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(
+                                a64.as_ptr().cast::<u8>(),
+                                t64.add(rows * 32),
+                                32,
+                            );
+                            std::ptr::copy_nonoverlapping(
+                                a32.as_ptr().cast::<u8>(),
+                                t32.add(rows * 32),
+                                32,
+                            );
                         }
+                        rows += 1;
+                        max_px = max_px.max(p.w * p.h);
+                        let au = Aug {
+                            out: job.batch.out,
+                            ..aug
+                        };
+                        mark_gpu_slot(&job.batch, job.slot);
+                        descs[i] = Some(lossless_desc(p.w, p.h, out, job.position, job.crop, au));
                     }
-                    let b0 = &chunk[hw[members[0]].0].batch;
-                    match stream.record_event(None) {
-                        Ok(ev) => {
-                            b0.jpeg_bufs.lock().unwrap().push(buf);
-                            b0.jpeg_events.lock().unwrap().push(ev);
+                    bufs.push((chunk[hw[members[0]].0].batch.clone(), buf));
+                }
+                let dev = table_d0 + (hh * half) as u64;
+                let launched = rows > 0 && {
+                    use forebay_cuda::triton::Arg::Ptr;
+                    // SAFETY: both halves of the table (t64 rows, then t32 rows at batch * 32) are copied in one
+                    // stream-ordered transfer from pinned memory before the kernel; the kernel reads `rows` rows.
+                    let copied = unsafe {
+                        cudarc::driver::sys::cuMemcpyHtoDAsync_v2(
+                            dev,
+                            table_h.as_ptr().wrapping_add(hh * half).cast(),
+                            half,
+                            stream.cu_stream(),
+                        )
+                    } == cudarc::driver::sys::CUresult::CUDA_SUCCESS;
+                    let grid = (rows as u32, max_px.div_ceil(kernel.meta.block.max(1)), 1);
+                    // SAFETY: forebay.kernels.jpeg.jpeg_ycc_to_rgb_batch(t64, t32): `rows` rows, each image's planes
+                    // and its w x h x 3 output inside the buffers above.
+                    copied
+                        && unsafe {
+                            kernel.launch_raw(
+                                stream.cu_stream(),
+                                grid,
+                                &[Ptr(dev), Ptr(dev + (batch * 32) as u64)],
+                            )
                         }
-                        Err(_) => {
-                            for &m in &members {
-                                descs[hw[m].0] = None; // (decoded on the CPU below)
+                        .is_ok()
+                };
+                table_ev[hh] = ctx
+                    .new_event(Some(
+                        cudarc::driver::sys::CUevent_flags::CU_EVENT_BLOCKING_SYNC,
+                    ))
+                    .ok()
+                    .and_then(|ev| ev.record(&stream).ok().map(|_| ev));
+                if launched {
+                    stats.hw_jpeg.fetch_add(rows as u64, Relaxed);
+                    for (b0, buf) in bufs {
+                        match stream.record_event(None) {
+                            Ok(ev) => {
+                                b0.jpeg_bufs.lock().unwrap().push(buf);
+                                b0.jpeg_events.lock().unwrap().push(ev);
+                            }
+                            Err(_) => {
+                                for (i, _) in &hw {
+                                    if Arc::ptr_eq(&chunk[*i].batch, &b0) {
+                                        descs[*i] = None; // (decoded on the CPU below)
+                                    }
+                                }
                             }
                         }
+                    }
+                } else {
+                    for (i, _) in &hw {
+                        descs[*i] = None;
                     }
                 }
             }

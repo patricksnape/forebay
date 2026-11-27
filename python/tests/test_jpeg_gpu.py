@@ -120,3 +120,35 @@ def test_nvjpeg_path_finds_cuda13_wheel_layout(tmp_path, monkeypatch):
         return real(name, *a)
     monkeypatch.setattr(importlib.util, "find_spec", find)
     assert fb._nvjpeg_path() == str(lib / "libnvjpeg.so.13")
+
+
+@gpu
+def test_batched_ycc_matches_per_image():
+    """jpeg_ycc_to_rgb_batch (one launch, a table of images of mixed sizes and layouts) == jpeg_ycc_to_rgb per image."""
+    torch = pytest.importorskip("torch")
+    triton = pytest.importorskip("triton")
+    from forebay.kernels.jpeg import jpeg_ycc_to_rgb, jpeg_ycc_to_rgb_batch
+
+    g = torch.Generator(device="cuda").manual_seed(1)
+    items = [(203, 151, 2, 2, 0), (96, 140, 2, 1, 0), (333, 77, 1, 1, 0), (64, 64, 1, 1, 1), (17, 9, 2, 2, 0)]
+    t64, t32, ref, got = [], [], [], []
+    keep = []
+    for w, h, hs, vs, gray in items:
+        cw, ch = (w + hs - 1) // hs, (h + vs - 1) // vs
+        y = torch.randint(0, 256, (w * h,), dtype=torch.uint8, device="cuda", generator=g)
+        cb = torch.randint(0, 256, (cw * ch,), dtype=torch.uint8, device="cuda", generator=g)
+        cr = torch.randint(0, 256, (cw * ch,), dtype=torch.uint8, device="cuda", generator=g)
+        a = torch.empty(w * h * 3, dtype=torch.uint8, device="cuda")
+        b = torch.empty(w * h * 3, dtype=torch.uint8, device="cuda")
+        jpeg_ycc_to_rgb[(triton.cdiv(w * h, 256),)](y, w, cb, cr, cw, cw, ch, hs, vs, gray, a, w, h, BLOCK=256)
+        t64 += [y.data_ptr(), cb.data_ptr(), cr.data_ptr(), b.data_ptr()]
+        t32 += [w, h, cw, ch, hs, vs, gray, 0]
+        ref.append(a)
+        got.append(b)
+        keep += [y, cb, cr]
+    T64 = torch.tensor(t64, dtype=torch.int64, device="cuda")
+    T32 = torch.tensor(t32, dtype=torch.int32, device="cuda")
+    big = max(w * h for w, h, *_ in items)
+    jpeg_ycc_to_rgb_batch[(len(items), triton.cdiv(big, 256))](T64, T32, BLOCK=256)
+    for a, b in zip(ref, got):
+        assert torch.equal(a, b)
