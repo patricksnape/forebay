@@ -404,7 +404,7 @@ impl RangeCache {
         let keep = (e, w.saturating_sub(1));
         self.state.lock().unwrap().wins.retain(|k, _| *k >= keep);
         let cell = self.start((e, w));
-        let _ = self.start(next); // driven by its own task
+        drop(self.start(next)); // (driven by its own task)
         cell.await;
     }
 }

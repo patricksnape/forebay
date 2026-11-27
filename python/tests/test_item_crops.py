@@ -45,20 +45,23 @@ def landed(img):
     return float((m * xx).sum() / m.sum()) + 0.5, float((m * yy).sum() / m.sum()) + 0.5
 
 
-@pytest.mark.parametrize("mode", ["random_resized", "short_edge", "center"])
-def test_square_lands_where_crop_points_says(ds, mode):
+@pytest.mark.parametrize("mode,resize", [("random_resized", "gpu"), ("short_edge", "gpu"), ("center", "gpu"),
+                                         ("random_resized", "cpu"), ("center", "cpu")])
+def test_square_lands_where_crop_points_says(ds, mode, resize):
+    """(PNG items: resize="cpu" decodes lossless images whole on the decode threads, as the GPU path.)"""
     uri, centres = ds
     p = fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=8, seed=5))
     if mode == "random_resized":
-        p = p.image(size=96, scale=(0.5, 1.0), flip=True)
+        p = p.image(size=96, scale=(0.5, 1.0), flip=True, resize=resize)
     elif mode == "short_edge":
         p = p.image(crop="short_edge", short_edge=(120, 140), max_size=200, size_divisibility=32, flip=True)
     else:
-        p = p.image(size=96, crop="center", crop_resize=112)
+        p = p.image(size=96, crop="center", crop_resize=112, resize=resize)
     it = iter(p.to_torch("cuda:0"))
     errs, flips = [], 0
     for k, (_, b) in enumerate(it):
         assert "crop" in b and "flip" in b
+        assert b["failures"] == 0
         rows = np.asarray(b["row"])
         oh, ow = b["image"].shape[-2:]
         pts = fb.geometric.crop_points(centres[rows][:, None], np.asarray(b["crop"]), (oh, ow), "continuous",
@@ -89,7 +92,7 @@ def test_bicubic_matches_pil(tmp_path, resize):
         h, w = int(rng.integers(300, 420)), int(rng.integers(300, 480))
         yy, xx = np.mgrid[0:h, 0:w]
         im = np.stack([(np.sin(xx / 7.0) * 100 + 128), (np.cos(yy / 5.0) * 100 + 128), ((xx + yy) % 256)], -1)
-        p = tmp_path / f"{i:03d}.jpg"  # (JPEG: resize="cpu" resizes on the decode threads, JPEG only)
+        p = tmp_path / f"{i:03d}.jpg"
         PIL.fromarray(im.astype(np.uint8)).save(p, quality=100)
         rows.append({"image": str(p), "label": 0, "width": w, "height": h})
     index_table(str(tmp_path), rows, files={"image": File()})

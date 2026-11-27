@@ -1289,6 +1289,8 @@ fn lossless_desc(
 /// CPU resize: decoded crop -> resized, flipped, planar uint8 [3, H, W] at the item's slot.
 struct CpuResize {
     scratch: Vec<u8>,
+    /// Lossless decoders' own scratch (PNG rows, FBZC chunks).
+    lossless: Vec<u8>,
     rs: fast_image_resize::Resizer,
     dst: fast_image_resize::images::Image<'static>,
 }
@@ -1305,21 +1307,31 @@ fn decode_one_cpu(
     use fast_image_resize::images::ImageRef;
     use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions};
     let mut rng = Rng::new(aug.seed, position);
-    let hd = dec.header(jpeg).ok()?;
-    let (crop, flags) = item_crop(&aug, hd.width, hd.height, &mut rng);
-    let flip = flags & 1 != 0;
-    let plan = CropPlan::for_output(hd, crop, (aug.out.1, aug.out.0), aug.dct);
-    cr.scratch.resize(plan.bytes(), 0);
-    let d = dec.decode_into(jpeg, &plan, &mut cr.scratch).ok()?;
-    let src = ImageRef::new(
-        d.width,
-        d.height,
-        &cr.scratch[..plan.bytes()],
-        PixelType::U8x3,
-    )
-    .ok()?;
+    // (decoded width, height, bytes, the crop inside them, flip): lossless images (PNG, AVIF,
+    // FBZC) whole, as the GPU path decodes them (decode_png); JPEG cropped and DCT-scaled.
+    let (dw, dh, n, crop, flip) = if forebay_image::is_lossless(jpeg, aug.format) {
+        let (w, h) = forebay_image::lossless_size(jpeg, aug.format).ok()?;
+        let (crop, flags) = item_crop(&aug, w, h, &mut rng);
+        let n = (w * h * 3) as usize;
+        cr.scratch.resize(n, 0);
+        if aug.format == forebay_image::Format::Auto && forebay_image::avif::is_avif(jpeg) {
+            crate::video_cpu::decode_avif_rgb(jpeg, &mut cr.scratch[..n]).ok()?;
+        } else {
+            forebay_image::lossless_decode_rgb(jpeg, aug.format, &mut cr.scratch[..n], &mut cr.lossless)
+                .ok()?;
+        }
+        (w, h, n, crop, flags & 1 != 0)
+    } else {
+        let hd = dec.header(jpeg).ok()?;
+        let (crop, flags) = item_crop(&aug, hd.width, hd.height, &mut rng);
+        let plan = CropPlan::for_output(hd, crop, (aug.out.1, aug.out.0), aug.dct);
+        cr.scratch.resize(plan.bytes(), 0);
+        let d = dec.decode_into(jpeg, &plan, &mut cr.scratch).ok()?;
+        (d.width, d.height, plan.bytes(), d.crop, flags & 1 != 0)
+    };
+    let src = ImageRef::new(dw, dh, &cr.scratch[..n], PixelType::U8x3).ok()?;
     let opt = ResizeOptions::new()
-        .crop(d.crop.x, d.crop.y, d.crop.w, d.crop.h)
+        .crop(crop.x, crop.y, crop.w, crop.h)
         .resize_alg(ResizeAlg::Convolution(match aug.interp {
             Interp::Bilinear => FilterType::Bilinear,
             Interp::Bicubic => FilterType::CatmullRom, // (Keys a = -0.5: PIL's bicubic)
@@ -1362,6 +1374,7 @@ fn decode_worker(
     let Ok(mut dec) = Decoder::new() else { return };
     let mut cr = CpuResize {
         scratch: Vec::new(),
+        lossless: Vec::new(),
         rs: fast_image_resize::Resizer::new(),
         dst: fast_image_resize::images::Image::new(
             aug.out.1,

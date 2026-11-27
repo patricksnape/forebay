@@ -53,8 +53,10 @@ def image_crop_resize(staging, d64, d32, df, out, dw, dh, MODE, BLOCK: tl.conste
         # tap counts are this program's scalars).
         fsx = tl.maximum(sx, 1.0)
         fsy = tl.maximum(sy, 1.0)
-        ntx = tl.minimum(tl.ceil(4.0 * fsx).to(tl.int32) + 2, 24)
-        nty = tl.minimum(tl.ceil(4.0 * fsy).to(tl.int32) + 2, 24)
+        # (taps [floor(c - 2f + 0.5), floor(c + 2f + 0.5)): never more than ceil(4f) of them;
+        # the + 2 this had read 49 taps a pixel for CLIP's ~1.1x downscale, where 25 cover it)
+        ntx = tl.minimum(tl.ceil(4.0 * fsx).to(tl.int32), 24)
+        nty = tl.minimum(tl.ceil(4.0 * fsy).to(tl.int32), 24)
         ccx = cx + (ox.to(tl.float32) + 0.5) * sx
         ccy = cy + (dy.to(tl.float32) + 0.5) * sy
         bx0 = tl.maximum(libdevice.floor(ccx - 2.0 * fsx + 0.5), 0.0)

@@ -42,21 +42,21 @@ Every entry also measures three loaders delivering the same batch to the GPU (zo
 
 | entry | canonical | forebay as-is | baked + tuned |
 |---|---|---|---|
-| clip_wds (COCO wds, B 256) | 893/s (open_clip wds, 8 workers) | 3,322/s (x3.7; CPU JPEG decode bound) | 13,183/s (x14.8; 12,362/s with forebay.Tokenizer instead of open_clip's in 4 processes) |
-| metric_learning (ImageNet-500, 64 x 4, B 256) | 1,618/s (PML + ImageFolder, 8 workers) | 12,351/s (x7.6) | 19,952/s (x12.1) |
-| image_cls_timm (ImageNet-500, RandAugment + erasing + mixup) | 1,351/s (timm, 8 workers) | 12,249/s (x9.1) | 19,045/s (x14.1) |
-| flow_raft (Sintel pairs + flow, B 6) | 57/s (RAFT FlowDataset, 12 workers) | 626/s (x11.0) | 1,133/s (x19.9) |
+| clip_wds (COCO wds, B 256) | 889/s (open_clip wds, 8 workers) | 3,315/s (x3.7; CPU JPEG decode bound) | 11,392/s (x12.8; antialiased bicubic as open_clip, forebay.Tokenizer; bilinear was 13,183/s) |
+| metric_learning (ImageNet-500, 64 x 4, B 256) | 1,567/s (PML + ImageFolder, 12 workers) | 12,635/s (x8.1) | 19,623/s (x12.5) |
+| image_cls_timm (ImageNet-500, RandAugment + erasing + mixup) | 1,358/s (timm, 12 workers) | 11,228/s (x8.3) | 17,772/s (x13.1) |
+| flow_raft (Sintel pairs + flow, B 6) | 58/s (RAFT FlowDataset, 12 workers) | 640/s (x11.1) | 1,110/s (x19.2) |
 | ava256 (8 cameras of one capture, B 16) | 16/s (official loader, 4 workers) | 299/s (x19; AVIF in zips) | 1,162/s (x73) |
-| medical_monai (MSD spleen, 96^3 x 4 per volume, B 8) | 28/s (CacheDataset, 4 workers) | 1,224/s (x44; ingested volumes) | 1,221/s (window plan) |
-| faces_star (300VW, 8 x 256^2 clips, B 8) | 95/s (STAR clip loader on frame JPEGs, 8 workers) | 148/s NVDEC (x1.6); 343/s hybrid NVDEC + CPU (x3.6) | 1,544/s per-track cropped videos (x16); 1,380/s on STAR's own JPEG frames (x15) |
-| landmarks_rwsa (WFLW faces, 256^2 + 98 heatmaps, B 32) | 360/s (RwSa AlignmentDataset, 8 workers; 368/s without edge maps) | 10,121/s (x28; 9,940/s with contour heatmaps) | 13,711/s tuned (x38, 12 threads; no bake: boxes in source pixels) |
-| video_multiview (K400 val, 5 clips x 3 crops) | 264 views/s (decord, 12 workers) | 112/s; + decoded pool 311/s | ingested + pool 337/s; + hybrid 768/s (x2.9) |
-| detection_yolo (LVIS val2017, imgsz 640, Mosaic + perspective + HSV + flip, B 16) | 477/s (ultralytics YOLODataset, 8 workers) | 2,763/s (x5.8; CPU JPEG decode bound) | 4,173/s (x8.8; FBZC at 640, GPU decode) |
-| asr_lhotse (LibriSpeech 100 h, 16 kHz, 200 s budget batches) | 1,021/s (Lhotse DynamicBucketingSampler + collate_audio, 12 workers) | 2,393/s (x2.3; FLAC decode, 6 threads) | 2,483/s tuned (x2.4; data 13 GB > page cache) |
-| lerobot_pusht (pusht, 2 x 96^2 frames + state + 16-step actions, B 64) | 937/s (LeRobot __getitem__ path ported: PyAV seek + decode per sample, 8 workers) | 2,837/s (x3.0; AV1 in place, CPU decode) | |
-| av2_cbgs (AV2 val, 7 ring cameras at 256 x 512, CBGS, B 4) | 39/s (mmdet3d path ported: CBGS + cv2 multi-view load, 12 workers) | 236/s (x6.0; 7 image lanes, 2 decode threads each) | |
-| sd_kohya (COCO + LVIS tags, 13 buckets, B 8) | 291/s (kohya dataset, 12 workers) | 3,022/s (x10.4) | 5,220/s (x17.9; JPEG at 736, 12 threads) |
-| detection_lvis (RFS + aspect grouping, B 16) | 317/s (detectron2 mapper, 8 workers) | 3,129/s (x9.9) | 3,729/s (x11.8; JPEG at 800 / 1333) |
+| medical_monai (MSD spleen, 96^3 x 4 per volume, B 8) | 33/s (CacheDataset, 4 workers) | 1,227/s (x37; ingested volumes) | 1,174/s (window plan) |
+| faces_star (300VW, 8 x 256^2 clips, B 8) | 116/s (STAR clip loader on frame JPEGs, 12 workers) | 146/s NVDEC (x1.3); 334/s hybrid NVDEC + CPU (x2.9) | 1,674/s per-track cropped videos (x14); 1,256/s on STAR's own JPEG frames (x11) |
+| landmarks_rwsa (WFLW faces, 256^2 + 98 heatmaps, B 32) | 309/s (RwSa AlignmentDataset, 12 workers; 330/s without edge maps) | 10,362/s (x34; 9,736/s with contour heatmaps) | 13,962/s tuned (x45; no bake: boxes in source pixels) |
+| video_multiview (K400 val, 5 clips x 3 crops) | 298 views/s (decord, 12 workers) | 112/s; + decoded pool 307/s | ingested + pool 337/s; + hybrid 788/s (x2.6) |
+| detection_yolo (LVIS val2017, imgsz 640, Mosaic + perspective + HSV + flip, B 16) | 416/s (ultralytics YOLODataset, 4 workers) | 2,890/s (x6.9; CPU JPEG decode bound) | 4,179/s (x10.1; FBZC at 640, GPU decode) |
+| asr_lhotse (LibriSpeech 100 h, 16 kHz, 200 s budget batches) | 1,030/s (Lhotse DynamicBucketingSampler + collate_audio, 12 workers) | 2,477/s (x2.4; FLAC decode) | 2,613/s tuned (x2.5; data 13 GB > page cache) |
+| lerobot_pusht (pusht, 2 x 96^2 frames + state + 16-step actions, B 64) | 924/s (LeRobot __getitem__ path ported: PyAV seek + decode per sample, 8 workers) | 2,741/s (x3.0; AV1 in place, CPU decode) | |
+| av2_cbgs (AV2 val, 7 ring cameras at 256 x 512, CBGS, B 4) | 38/s (mmdet3d path ported: CBGS + cv2 multi-view load, 12 workers) | 241/s (x6.4; 7 image lanes, 2 decode threads each) | |
+| sd_kohya (COCO + LVIS tags, 13 buckets, B 8) | 346/s (kohya dataset, 8 workers) | 2,582/s (x7.5) | 5,334/s (x15.4; JPEG at 736) |
+| detection_lvis (RFS + aspect grouping, B 16) | 331/s (detectron2 mapper, 12 workers) | 2,791/s (x8.4) | 3,862/s (x11.7; JPEG at 800 / 1333) |
 
 ### Memory and time to the first batch
 
@@ -69,30 +69,32 @@ start-up and kernel compiles, is in the bench output as "cold").
 
 | entry | canonical: RAM / VRAM / first batch | forebay as-is | forebay baked + tuned |
 |---|---|---|---|
-| clip_wds | +4.8 GB / +0.3 GB / 2.4 s | +1.1 / +0.8 / 0.5 s (13.4 s cold: open_clip's tokenizer processes start) | +0.8 / +1.2 / 0.5 s (forebay.Tokenizer, block plan Window(pool_mb=128)) |
-| metric_learning | +1.6 / +0.3 / 1.9 s | +1.5 / +0.8 / 1.2 s | +1.3 / +0.4 / 0.9 s |
-| image_cls_timm | +2.6 / +0.4 / 3.0 s | +0.6 / +0.7 / 0.4 s (+0.2 VRAM with a bfloat16 augment output) | +0.7 / +0.4 / 0.45 s |
-| flow_raft | +1.4 / +0.1 / 1.8 s | +0.5 / +0.3 / 0.3 s | +0.5 / +0.3 / 0.3 s |
+| clip_wds | +4.8 GB / +0.3 GB / 2.4 s | +1.2 / +0.8 / 0.45 s (13.7 s cold: open_clip's tokenizer processes start) | +0.7 / +1.3 / 0.42 s (forebay.Tokenizer) |
+| metric_learning | +2.1 / +0.3 / 2.4 s | +1.6 / +0.7 / 1.2 s | +1.4 / +0.4 / 0.95 s |
+| image_cls_timm | +2.1 / +0.4 / 2.8 s | +0.6 / +1.1 / 0.41 s (+0.7 VRAM the run before: open) | +0.3 / +0.4 / 0.26 s |
+| flow_raft | +1.4 / +0.1 / 1.7 s | +0.5 / +0.3 / 0.31 s | +0.5 / +0.3 / 0.28 s |
 | ava256 | +8.6 / +0.8 / 19.7 s | +2.0 / +2.4 / 1.4 s | +2.0 / +2.0 / 1.4 s |
-| medical_monai | +2.6 / +0.1 / 13.4 s | +1.5 / +0.6 / 0.75 s | +2.8 / +0.6 / 1.31 s (window plan; was +5.6: the pool now stops at the data size) |
-| faces_star | +1.4 / +0.0 / 0.8 s | +0.4 / +0.7 / 0.25 s (hybrid) | +0.2 / +0.4 / 0.13 s (cropped videos); +0.2 / +0.2 / 0.12 s (JPEG frames) |
-| landmarks_rwsa | +1.8 / +0.1 / 1.2 s | +0.3 / +0.3 / 0.11 s | +0.3 / +0.0 / 0.11 s |
-| video_multiview | +2.2 / +0.0 / 1.9 s | +0.3 / +0.6 / 0.5 s | +0.3 / +1.5 / 0.25 s (hybrid) |
-| detection_yolo | +1.5 / +0.0 / 0.64 s | +0.1 / +0.1 / 0.10 s | +0.2 / +0.2 / 0.09 s |
-| asr_lhotse | +0.4 / +0.0 / 0.44 s | +0.4 / +0.0 / 0.17 s (was +3.0 / +0.9 / 1.66 s) | +0.4 / +0.0 / 0.17 s |
-| lerobot_pusht | +0.4 / +0.0 / 0.79 s | +0.7 / +0.0 / 0.67 s (256 MiB resident read arena; open) | |
-| av2_cbgs | +0.8 / +0.0 / 1.62 s | +0.9 / +0.2 / 0.63 s | |
-| sd_kohya | +0.9 / +0.0 / 0.72 s | +1.2 / +0.1 / 0.57 s (bucket plan: a 256 MiB window, 4 pools resident) | +1.1 / +0.0 / 0.56 s |
-| detection_lvis | +0.7 / +0.1 / 0.77 s | +1.0 / +0.3 / 0.55 s (window plan: 4 x 128 MiB pools) | +1.0 / +0.2 / 0.54 s |
+| medical_monai | +2.6 / +0.1 / 14.3 s | +1.5 / +0.6 / 0.74 s | +2.7 / +0.6 / 0.93 s (window plan; was +5.6: the pool now stops at the data size) |
+| faces_star | +1.9 / +0.1 / 1.4 s | +0.4 / +0.6 / 0.29 s (hybrid) | +0.3 / +0.5 / 0.12 s (cropped videos); +0.2 / +0.2 / 0.12 s (JPEG frames) |
+| landmarks_rwsa | +2.3 / +0.2 / 2.25 s | +0.3 / +0.3 / 0.11 s | +0.3 / +0.0 / 0.11 s |
+| video_multiview | +2.0 / +0.0 / 2.0 s | +0.3 / +0.6 / 0.5 s | +0.3 / +1.2 / 0.24 s (hybrid) |
+| detection_yolo | +0.8 / +0.0 / 0.40 s | +0.1 / +0.1 / 0.10 s | +0.4 / +0.2 / 0.11 s |
+| asr_lhotse | +0.4 / +0.0 / 0.38 s | +0.2 / +0.0 / 0.07 s (was +3.0 / +0.9 / 1.66 s) | +0.2 / +0.0 / 0.07 s |
+| lerobot_pusht | +0.4 / +0.0 / 0.88 s | +0.7 / +0.0 / 0.80 s (256 MiB resident read arena; open) | |
+| av2_cbgs | +0.8 / +0.0 / 1.63 s | +0.9 / +0.2 / 0.61 s | |
+| sd_kohya | +1.0 / +0.0 / 0.60 s | +1.2 / +0.2 / 0.28 s (bucket plan: a 256 MiB window, 4 pools resident) | +0.3 / +0.1 / 0.13 s |
+| detection_lvis | +0.8 / +0.1 / 0.97 s | +1.0 / +0.3 / 0.45 s (window plan: 4 x 128 MiB pools) | +1.0 / +0.3 / 0.43 s |
 
 forebay adds less RAM than the canonical loader where its workers carry heavy state (CLIP 6x,
 AVA 4x, image_cls 4x, RAFT 3x, faces / multiview 7-20x), about the same for the light loaders
 (metric, LVIS, kohya: forebay's staging starts at the batch's output size and grows to the
 high-water need; the local read arena is sized to the batches in flight); it trades some VRAM
 (decode buffers, output pools, a prefetched batch: +0.2 to +2.4 GB) and reaches its first batch
-sooner everywhere warm. Open: medical's window arena on page-cached data; image_cls as-is VRAM.
+sooner everywhere warm. Open: LeRobot's video read arena (+0.7 GB; shrinking it deadlocked: lerobot_pusht/README.md);
+kohya's bucket-plan window (as-is +1.2 GB); image_cls as-is VRAM (+0.7 to +1.1 GB between runs).
 
 12 cores, 8 GB GPU, data page-cached where it fits (_bench.warm); each loader's median of 3 runs
-(2026-11-26; ava256's official loader 16/s from earlier runs: this one hit members missing from
-the local capture copy and ran 10/s).
+(2026-11-27; ava256 from 2026-11-26: its official loader at 4 workers (+8.6 GB) plus the warmed
+capture exceeded the bench's memory cap this time. Its 16/s is from earlier runs; cameras lack 0-7
+of 5,022 frames upstream, which that loader reports as failed members: ava256/README.md).
 Profiles (forebay.trace + explain) per run: zoo/_bench.profile.
