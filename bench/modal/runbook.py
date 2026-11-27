@@ -23,8 +23,14 @@ PY = sys.executable
 
 SMOKE = "preflight,hostcheck,copy,micro,gds,kernels,kernels_cached,nvdec,zoo_small"
 PROBE = "preflight,hostcheck,gds,stage_probe"
-FULL = "preflight,hostcheck,stage_all,micro,gds,kernels,kernels_cached,nvdec,zoo_all,zoo_remote,cores_sweep"
-ZOO_BOX = int(os.environ.get("RUNBOOK_ZOO_BOX", "420"))   # seconds per zoo entry
+FULL = "preflight,hostcheck,stage_all,micro,gds,kernels,kernels_cached,nvdec,zoo_all,zoo_remote"
+ZOO_BOX = int(os.environ.get("RUNBOOK_ZOO_BOX", "420"))   # seconds per zoo entry (and repeat)
+REPEATS = int(os.environ.get("RUNBOOK_REPEATS", "1"))      # each zoo entry runs this many times (noise)
+SWEEP_ROOTS = ["datasets/in500/train/folder", "datasets/zoo/in500-index", "datasets/zoo/in500-cls-baked",
+               "datasets/zoo/lerobot", "datasets/zoo/pusht-index", "datasets/zoo/coco-wds", "datasets/zoo/coco-wds-baked"]
+SWEEP_STEPS = "preflight,hostcheck,stage_sweep,kernels_cached,zoo_sweep"
+TRAIN_ROOTS = ["datasets/in500/train/folder", "datasets/zoo/in500-index"]
+TRAIN_STEPS = "preflight,hostcheck,stage_train,kernels_cached,train"
 SUBSET = ["datasets/zoo/lerobot", "datasets/zoo/pusht-index", "datasets/wflw", "rwsa-local/repo", "wflw-meta",
           "datasets/zoo/coco-wds", "datasets/zoo/coco-wds-baked", "datasets/k400/val320g05",
           "datasets/zoo/k400-g05-index", "datasets/k400/lance/val320g05"]
@@ -343,26 +349,41 @@ def step_nvdec():
     record("nvdec", rc=rc, s=round(dt, 1), out=[l for l in tail.splitlines() if l.startswith("NVDEC")] or tail[-1500:])
 
 
-def step_zoo(entries, box_s, tag="zoo", cores=None):
+def step_zoo(entries, box_s, tag="zoo"):
     link()
     env = {"ZOO_PROFILE_ONLY": "1", "TRITON_CACHE_DIR": ROOT + "/vol/triton-cache"}
-    pre = []
-    if cores:
-        env["BENCH_CORES"] = str(cores)
-        pre = ["taskset", "-c", f"0-{cores - 1}"]
-    for name, args in entries.items():
-        rc, dt, tail = sh([*pre, PY, "-u", f"{ZOO}/{name}/bench.py", *args], tag, box_s, env=env,
-                          log_name=f"{tag}-{name}")
-        log = (OUT / f"{tag}-{name}.log").read_text(errors="replace")
-        prof = [json.loads(l[len("ZOOPROFILE "):]) for l in log.splitlines() if l.startswith("ZOOPROFILE ")]
-        keep = [l[:300] for l in tail.splitlines() if l.lstrip().startswith(("profile", "resources", "explain"))][-10:]
-        record(tag, entry=name, cores=cores, rc=rc, s=round(dt, 1), profiles=prof, lines=keep if prof else tail[-1500:])
+    for rep in range(REPEATS):
+        for name, args in entries.items():
+            log_name = f"{tag}-{name}" + (f"-r{rep}" if REPEATS > 1 else "")
+            rc, dt, tail = sh([PY, "-u", f"{ZOO}/{name}/bench.py", *args], tag, box_s, env=env, log_name=log_name)
+            log = (OUT / f"{log_name}.log").read_text(errors="replace")
+            prof = [json.loads(l[len("ZOOPROFILE "):]) for l in log.splitlines() if l.startswith("ZOOPROFILE ")]
+            keep = [l[:300] for l in tail.splitlines() if l.lstrip().startswith(("profile", "resources", "explain"))][-10:]
+            record(tag, entry=name, rep=rep, cores=os.environ.get("BENCH_CORES"), rc=rc, s=round(dt, 1),
+                   profiles=prof, lines=keep if prof else tail[-1500:])
 
 
-def step_cores_sweep(box_s):
-    n = len(os.sched_getaffinity(0))
-    for k in sorted({max(1, n // 4), max(1, n // 2), n}):
-        step_zoo({e: ZOO_ALL[e] for e in SWEEP}, box_s, tag=f"cores{k}", cores=k)
+def step_zoo_sweep(box_s):
+    """This container's core level (the app launches one container per level with cpu=(k, k))."""
+    step_zoo({e: ZOO_ALL[e] for e in SWEEP}, box_s, tag=f"cores{os.environ.get('BENCH_CORES', '')}")
+
+
+TRAIN = [("resnet18", 160, 1024), ("resnet18", 192, 1024), ("resnet50", 160, 512)]   # (arch, res, batch)
+
+
+def step_train(box_s=900, configs=TRAIN, steps=100):
+    """bench/train/contention.py per config: trainer alone, loader alone, joint, for forebay and torch."""
+    link()
+    for arch, res, batch in configs:
+        tag = f"train-{arch}-{res}"
+        rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/contention.py",
+                           "--index", f"{S}/datasets/zoo/in500-index", "--folder", f"{S}/datasets/in500/train/folder",
+                           "--arch", arch, "--res", str(res), "--batch", str(batch), "--steps", str(steps)],
+                          "train", box_s, env={"TRITON_CACHE_DIR": ROOT + "/vol/triton-cache"}, log_name=tag)
+        log = (OUT / f"{tag}.log").read_text(errors="replace")
+        recs = [json.loads(l[len("TRAINBENCH "):]) for l in log.splitlines() if l.startswith("TRAINBENCH ")]
+        record("train", arch=arch, res=res, batch=batch, rc=rc, s=round(dt, 1), results=recs,
+               lines=[l for l in tail.splitlines() if "img/s" in l][-6:] if recs else tail[-1500:])
 
 
 STEP = {"preflight": step_preflight, "copy": step_copy, "micro": step_micro,
@@ -370,10 +391,11 @@ STEP = {"preflight": step_preflight, "copy": step_copy, "micro": step_micro,
         "nvdec": step_nvdec, "gds": step_gds, "hostcheck": step_hostcheck,
         "stage_probe": step_stage_probe, "stage_all": lambda: stage(PACKED + PLAIN),
         "zoo_all": lambda: step_zoo(ZOO_ALL, ZOO_BOX), "zoo_remote": lambda: step_zoo(ZOO_REMOTE, ZOO_BOX, tag="remote"),
-        "cores_sweep": lambda: step_cores_sweep(ZOO_BOX), "zoo_small": lambda: step_zoo(ZOO_SMALL, 480)}
+        "train": step_train, "stage_train": lambda: stage(TRAIN_ROOTS),
+        "stage_sweep": lambda: stage(SWEEP_ROOTS), "zoo_sweep": lambda: step_zoo_sweep(ZOO_BOX), "zoo_small": lambda: step_zoo(ZOO_SMALL, 480)}
 
 if __name__ == "__main__":
-    names = {"smoke": SMOKE, "probe": PROBE, "full": FULL}.get(STEPS, STEPS).split(",")
+    names = {"smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS}.get(STEPS, STEPS).split(",")
     t_all = time.time()
     for n in names:
         t0 = time.time()

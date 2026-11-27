@@ -45,13 +45,14 @@ image = (
     .add_local_dir(str(REPO / "zoo"), "/home/psnape/git/forebay/zoo", ignore=["**/__pycache__"])
     .add_local_dir(str(REPO / "bench" / "loadbench"), "/home/psnape/git/forebay/bench/loadbench",   # (flow_raft)
                    ignore=["**/__pycache__"])
+    .add_local_dir(str(REPO / "bench" / "train"), "/home/psnape/git/forebay/bench/train", ignore=["**/__pycache__"])
     .add_local_file(str(HERE / "runbook.py"), "/bench/runbook.py")
     .add_local_file(str(HERE / "sitecustomize.py"), "/bench/site/sitecustomize.py")
 )
 
 
 @app.function(image=image, volumes={"/vol": vol}, gpu="T4", cpu=8.0, memory=32768, timeout=30 * 60)
-def run(run_id: str, steps: str, cores: int, ram_gb: float):
+def run(run_id: str, steps: str, cores: int, ram_gb: float, repeats: int = 1):
     import sys
     import threading
     t0 = time.time()
@@ -65,7 +66,8 @@ def run(run_id: str, steps: str, cores: int, ram_gb: float):
                 print("commit failed:", e, flush=True)
 
     threading.Thread(target=sync, daemon=True).start()
-    env = dict(os.environ, BENCH_CORES=str(cores), BENCH_RAM_GB=str(ram_gb), PYTHONPATH="/bench/site")
+    env = dict(os.environ, BENCH_CORES=str(cores), BENCH_RAM_GB=str(ram_gb), PYTHONPATH="/bench/site",
+               RUNBOOK_REPEATS=str(repeats))
     p = subprocess.run([sys.executable, "/bench/runbook.py", run_id, steps], text=True, env=env)
     done.set()
     vol.commit()
@@ -95,34 +97,44 @@ def month_metered():
 
 @app.local_entrypoint()
 def main(steps: str = "smoke", gpu: str = "T4", cpu: float = 8.0, mem_gib: int = 32, timeout_min: int = 30,
-         cap: float = 25.0):
-    r_h = rate_h(gpu, cpu, mem_gib)
-    worst = r_h * (timeout_min + 10) / 60        # + image build / container start
+         cap: float = 25.0, repeats: int = 1, sweep_cores: str = ""):
+    """One container (steps), or with --sweep-cores "4,8,16" one container per core level (cpu=(k, k): the only
+    CPU limit gVisor enforces; taskset inside does nothing) running the 'sweep' steps."""
+    levels = [int(x) for x in sweep_cores.split(",") if x] or [int(cpu)]
+    if sweep_cores:
+        steps = "sweep"
+    r_hs = [rate_h(gpu, k, mem_gib) for k in levels]
+    worst = sum(r_hs) * (timeout_min + 10) / 60     # + image build / container start, per container
     spent = month_metered()
-    print(f"spend guard: metered ${spent:.2f} this month, worst case ${worst:.2f} (${r_h:.2f}/h), cap ${cap:.2f}")
+    print(f"spend guard: metered ${spent:.2f} this month, worst case ${worst:.2f} ({len(levels)} container(s)), "
+          f"cap ${cap:.2f}")
     if spent + worst > cap:
         raise SystemExit(f"REFUSED: ${spent:.2f} + ${worst:.2f} > ${cap:.2f}")
-    run_id = time.strftime("%Y%m%d-%H%M%S") + f"-{gpu}-{steps.replace(',', '+')}"
-    t0 = time.time()
-    res, err = None, None
-    try:
-        # request = limit: cores-per-GPU numbers mean what they say, and nothing bursts onto the bill
-        res = run.with_options(gpu=gpu, cpu=(cpu, cpu), memory=(mem_gib * 1024, mem_gib * 1024),
-                               timeout=timeout_min * 60).remote(run_id, steps, int(cpu), mem_gib * 1.073741824)
-    except Exception as e:                       # the spend is logged either way
-        err = repr(e)[:500]
-    cs = time.time() - t0
-    LEDGER.parent.mkdir(parents=True, exist_ok=True)
-    with open(LEDGER, "a") as fh:
-        fh.write(json.dumps(dict(run=run_id, gpu=gpu, cpu=cpu, mem_gib=mem_gib, rc=res and res["rc"], err=err,
-                                 wall_s=res and res["wall_s"], client_s=cs, cost_est=r_h * cs / 3600,
-                                 t=time.strftime("%Y-%m-%d %H:%M:%S"))) + "\n")
-    print(f"client {cs:.0f} s, est ${r_h * cs / 3600:.2f}")
-    if res:
-        d = HERE / "results" / run_id
-        d.mkdir(parents=True, exist_ok=True)
-        for name, text in res["files"].items():
-            (d / name).write_text(text)
-        print("rc", res["rc"], "->", d)
-    if err:
-        raise SystemExit("remote failed: " + err)
+    failed = []
+    for k, r_h in zip(levels, r_hs):
+        run_id = time.strftime("%Y%m%d-%H%M%S") + f"-{gpu}-{steps.replace(',', '+')}" + (f"-c{k}" if sweep_cores else "")
+        t0 = time.time()
+        res, err = None, None
+        try:
+            # request = limit: cores-per-GPU numbers mean what they say, and nothing bursts onto the bill
+            res = run.with_options(gpu=gpu, cpu=(k, k), memory=(mem_gib * 1024, mem_gib * 1024),
+                                   timeout=timeout_min * 60).remote(run_id, steps, k, mem_gib * 1.073741824, repeats)
+        except Exception as e:                   # the spend is logged either way
+            err = repr(e)[:500]
+        cs = time.time() - t0
+        LEDGER.parent.mkdir(parents=True, exist_ok=True)
+        with open(LEDGER, "a") as fh:
+            fh.write(json.dumps(dict(run=run_id, gpu=gpu, cpu=k, mem_gib=mem_gib, rc=res and res["rc"], err=err,
+                                     wall_s=res and res["wall_s"], client_s=cs, cost_est=r_h * cs / 3600,
+                                     t=time.strftime("%Y-%m-%d %H:%M:%S"))) + "\n")
+        print(f"client {cs:.0f} s, est ${r_h * cs / 3600:.2f}")
+        if res:
+            d = HERE / "results" / run_id
+            d.mkdir(parents=True, exist_ok=True)
+            for name, text in res["files"].items():
+                (d / name).write_text(text)
+            print("rc", res["rc"], "->", d)
+        if err:
+            failed.append(err)
+    if failed:
+        raise SystemExit("remote failed: " + " | ".join(failed))

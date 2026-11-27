@@ -1,0 +1,248 @@
+"""Loader vs trainer contention: ffcv-imagenet's ResNet training step (github.com/libffcv/ffcv-imagenet,
+Apache-2.0: BlurPool on strided convs, channels_last, fp16 autocast + GradScaler, SGD momentum 0.9 with no weight
+decay on BN, label smoothing 0.1, per-iteration LR from the cyclic schedule; reimplemented here, see
+bench/train/README.md) fed by forebay or by a torch DataLoader, against the same step on GPU-resident batches.
+
+  python bench/train/contention.py --index IN500_INDEX --folder IN500_FOLDER --arch resnet18 --res 160 --batch 1024
+
+For each loader it measures, in one process, one GPU:
+  trainer   the step alone on a fixed batch already on the GPU (no loader running) -> img/s, GPU ms per step
+  loader    the loader alone (batches materialised on the GPU, no training) -> img/s
+  joint     training fed by the loader -> img/s, GPU ms per step (CUDA events around the step), host ms waiting for
+            the next batch, and the machine's resources (CPU cores, SM %, PCIe) while it runs
+contention = 1 - joint / min(trainer, loader): the part of the slower side lost to running both; the step slowdown
+(joint GPU ms / alone GPU ms - 1) is the trainer's share (loader kernels, memory bandwidth, launch gaps).
+One JSON line per loader: TRAINBENCH {...}."""
+import argparse
+import json
+import os
+import statistics
+import sys
+import time
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+import torchvision
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "zoo"))
+import _bench  # noqa: E402 (Usage: CPU cores, SM %, PCIe while a block runs)
+
+MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
+
+
+class BlurPoolConv2d(torch.nn.Module):
+    """ffcv-imagenet's BlurPool: a fixed 3x3 binomial blur before every strided conv (in_channels >= 16)."""
+
+    def __init__(self, conv):
+        super().__init__()
+        f = torch.tensor([[[[1, 2, 1], [2, 4, 2], [1, 2, 1]]]]) / 16.0
+        self.conv = conv
+        self.register_buffer("blur_filter", f.repeat(conv.in_channels, 1, 1, 1))
+
+    def forward(self, x):
+        x = F.conv2d(x, self.blur_filter, stride=1, padding=(1, 1), groups=self.conv.in_channels)
+        return self.conv(x)
+
+
+def blurpool(mod):
+    for name, child in mod.named_children():
+        if isinstance(child, torch.nn.Conv2d) and max(child.stride) > 1 and child.in_channels >= 16:
+            setattr(mod, name, BlurPoolConv2d(child))
+        else:
+            blurpool(child)
+
+
+class Trainer:
+    """ffcv-imagenet's train_loop body (rn18/rn50 configs) for a fixed step count."""
+
+    def __init__(self, arch, num_classes, batch, lr_per_1024, epochs=16, peak_epoch=2, steps_per_epoch=1000):
+        torch.backends.cudnn.benchmark = True
+        m = getattr(torchvision.models, arch)(num_classes=num_classes)
+        blurpool(m)
+        self.model = m.to(memory_format=torch.channels_last).cuda()
+        bn = [v for k, v in self.model.named_parameters() if "bn" in k]
+        other = [v for k, v in self.model.named_parameters() if "bn" not in k]
+        lr = lr_per_1024 * batch / 1024                       # (the configs' lr is for batch 1024)
+        self.opt = torch.optim.SGD([{"params": bn, "weight_decay": 0.0}, {"params": other, "weight_decay": 5e-5}],
+                                   lr=lr, momentum=0.9)
+        self.scaler = torch.amp.GradScaler()
+        self.loss = torch.nn.CrossEntropyLoss(label_smoothing=0.1)
+        self.lr, self.epochs, self.peak, self.spe, self.it = lr, epochs, peak_epoch, steps_per_epoch, 0
+
+    def step(self, images, target):
+        ep = self.it / self.spe                                # cyclic: 1e-4 lr -> lr at peak -> 0 at the end
+        lr = float(np.interp([ep], [0, self.peak, self.epochs], [1e-4 * self.lr, self.lr, 0])[0])
+        for g in self.opt.param_groups:
+            g["lr"] = lr
+        self.opt.zero_grad(set_to_none=True)
+        with torch.autocast("cuda", dtype=torch.float16):
+            loss = self.loss(self.model(images), target)
+        self.scaler.scale(loss).backward()
+        self.scaler.step(self.opt)
+        self.scaler.update()
+        self.it += 1
+        return loss
+
+
+def to_model_input(img_u8_nhwc_or_nchw, mean, std):
+    """uint8 images (NHWC or NCHW) -> fp16 normalised NCHW channels_last, on the GPU (FFCV's ToTorchImage +
+    NormalizeImage(float16))."""
+    x = img_u8_nhwc_or_nchw
+    if x.shape[-1] == 3:
+        x = x.permute(0, 3, 1, 2)
+    x = x.contiguous(memory_format=torch.channels_last).half()
+    return ((x - mean) / std).contiguous(memory_format=torch.channels_last)
+
+
+# --- loaders: each yields (images fp16 NCHW channels_last on the GPU, labels int64 on the GPU)
+
+def forebay_loader(index, batch, res, threads, num_classes):
+    import forebay as fb
+
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(index), batch=batch, seed=0))
+         .image(size=res, scale=(0.08, 1.0)))                 # RandomResizedCrop + flip on decode (FFCV's decoder)
+    mean = torch.tensor(MEAN, device="cuda").view(1, 3, 1, 1).half() * 255
+    std = torch.tensor(STD, device="cuda").view(1, 3, 1, 1).half() * 255
+    tp = p.to_torch("cuda:0", threads=threads) if threads else p.to_torch("cuda:0")
+
+    def gen():
+        it = iter(tp)
+        try:
+            for _, b in it:
+                yield to_model_input(b["image"], mean, std), b["label"].long() % num_classes
+        finally:
+            it.close()
+    return gen()
+
+
+def torch_loader(folder, batch, res, workers, num_classes):
+    from torchvision import datasets, transforms
+
+    tf = transforms.Compose([transforms.RandomResizedCrop(res, antialias=True), transforms.RandomHorizontalFlip(),
+                             transforms.PILToTensor()])
+    ds = datasets.ImageFolder(folder, transform=tf)
+    dl = torch.utils.data.DataLoader(ds, batch_size=batch, shuffle=True, num_workers=workers, pin_memory=True,
+                                     drop_last=True, persistent_workers=True, prefetch_factor=4)
+    mean = torch.tensor(MEAN, device="cuda").view(1, 3, 1, 1).half() * 255
+    std = torch.tensor(STD, device="cuda").view(1, 3, 1, 1).half() * 255
+
+    def gen():
+        while True:
+            for x, y in dl:
+                yield (to_model_input(x.cuda(non_blocking=True), mean, std),
+                       y.cuda(non_blocking=True) % num_classes)
+    return gen()
+
+
+def synthetic(batch, res, num_classes):
+    """A fixed uint8 batch on the GPU, normalised every step like the loaders' batches (so the baseline pays the same
+    per-batch conversion and contention counts only the loader)."""
+    x = torch.randint(0, 256, (batch, res, res, 3), dtype=torch.uint8, device="cuda")
+    y = torch.randint(0, num_classes, (batch,), device="cuda")
+    mean = torch.tensor(MEAN, device="cuda").view(1, 3, 1, 1).half() * 255
+    std = torch.tensor(STD, device="cuda").view(1, 3, 1, 1).half() * 255
+    while True:
+        yield to_model_input(x, mean, std), y
+
+
+# --- measurements
+
+def time_train(trainer, batches, steps, warmup):
+    """Run warmup + steps training steps; returns img/s, GPU ms per step (CUDA events), host ms waiting for data."""
+    ev = [(torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)) for _ in range(steps)]
+    wait = []
+    for _ in range(warmup):
+        x, y = next(batches)
+        trainer.step(x, y)
+    torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    n = 0
+    for i in range(steps):
+        tw = time.perf_counter()
+        x, y = next(batches)
+        wait.append(time.perf_counter() - tw)
+        ev[i][0].record()
+        trainer.step(x, y)
+        ev[i][1].record()
+        n += x.shape[0]
+    torch.cuda.synchronize()
+    dt = time.perf_counter() - t0
+    gpu = [a.elapsed_time(b) for a, b in ev]
+    return dict(img_s=n / dt, gpu_ms_p50=statistics.median(gpu), gpu_ms_mean=statistics.fmean(gpu),
+                wait_ms_p50=1e3 * statistics.median(wait), wait_ms_mean=1e3 * statistics.fmean(wait), wall_s=dt)
+
+
+def time_loader(batches, steps, warmup):
+    for _ in range(warmup):
+        next(batches)
+    torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    n = 0
+    for _ in range(steps):
+        x, _ = next(batches)
+        n += x.shape[0]
+    torch.cuda.synchronize()
+    return dict(img_s=n / (time.perf_counter() - t0))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--index", help="forebay dataset (index of the ImageFolder, or a baked set)")
+    ap.add_argument("--folder", help="ImageFolder root (torch DataLoader)")
+    ap.add_argument("--loaders", default="forebay,torch")
+    ap.add_argument("--arch", default="resnet18")
+    ap.add_argument("--res", type=int, default=160)
+    ap.add_argument("--batch", type=int, default=1024)
+    ap.add_argument("--lr", type=float, default=0.5, help="lr for batch 1024 (rn18 configs 0.5, rn50 1.7)")
+    ap.add_argument("--classes", type=int, default=1000)
+    ap.add_argument("--steps", type=int, default=100)
+    ap.add_argument("--warmup", type=int, default=20)
+    ap.add_argument("--workers", type=int, default=0, help="torch DataLoader workers (0: cores)")
+    ap.add_argument("--threads", type=int, default=0, help="forebay threads (0: default)")
+    ap.add_argument("--tag", default="")
+    a = ap.parse_args()
+    from forebay.host import cores
+
+    workers = a.workers or cores()
+    base = dict(arch=a.arch, res=a.res, batch=a.batch, steps=a.steps, gpu=torch.cuda.get_device_name(0),
+                cores=cores(), tag=a.tag)
+
+    trainer = Trainer(a.arch, a.classes, a.batch, a.lr)
+    alone = time_train(trainer, synthetic(a.batch, a.res, a.classes), a.steps, a.warmup)
+    print(f"trainer alone ({a.arch} @ {a.res}, batch {a.batch}): {alone['img_s']:.0f} img/s, "
+          f"GPU {alone['gpu_ms_p50']:.1f} ms/step", flush=True)
+    for name in a.loaders.split(","):
+        if name == "forebay":
+            make = lambda: forebay_loader(a.index, a.batch, a.res, a.threads, a.classes)  # noqa: E731
+            knob = dict(threads=a.threads or None)
+        elif name == "torch":
+            make = lambda: torch_loader(a.folder, a.batch, a.res, workers, a.classes)  # noqa: E731
+            knob = dict(workers=workers)
+        else:
+            raise SystemExit(f"unknown loader {name}")
+        u = _bench.Usage()
+        with u:
+            ld = time_loader(make(), a.steps, a.warmup)
+        load_res = u.line()
+        u = _bench.Usage()
+        with u:
+            joint = time_train(trainer, make(), a.steps, a.warmup)
+        joint_res = u.line()
+        bound = min(alone["img_s"], ld["img_s"])
+        rec = dict(base, loader=name, **knob, trainer_img_s=alone["img_s"], trainer_gpu_ms=alone["gpu_ms_p50"],
+                   loader_img_s=ld["img_s"], loader_resources=load_res, joint_img_s=joint["img_s"],
+                   joint_gpu_ms=joint["gpu_ms_p50"], joint_wait_ms=joint["wait_ms_p50"],
+                   joint_wait_ms_mean=joint["wait_ms_mean"], joint_resources=joint_res,
+                   contention=1 - joint["img_s"] / bound,
+                   step_slowdown=joint["gpu_ms_p50"] / alone["gpu_ms_p50"] - 1,
+                   bound_by="loader" if ld["img_s"] < alone["img_s"] else "trainer")
+        print(f"  {name:8s} loader alone {ld['img_s']:7.0f} img/s | joint {joint['img_s']:7.0f} img/s "
+              f"(contention {rec['contention']:+.1%}, step GPU {joint['gpu_ms_p50']:.1f} ms = "
+              f"{rec['step_slowdown']:+.1%}, wait {joint['wait_ms_p50']:.1f} ms) | {joint_res}", flush=True)
+        print("TRAINBENCH " + json.dumps(rec), flush=True)
+
+
+if __name__ == "__main__":
+    main()
