@@ -109,6 +109,12 @@ impl KernelExec {
             for a in &l.args {
                 match a.kind {
                     BindKind::Input => as_ptr[a.index as usize] = true,
+                    BindKind::InputRaw if views[a.index as usize].memory != gpu => {
+                        return Err(bad(format!(
+                            "{}: input {} is bound by its own pointer and strides, so it must be on {gpu:?}",
+                            l.kernel, a.index
+                        )));
+                    }
                     BindKind::Positions => want_pos = true,
                     _ => {}
                 }
@@ -184,6 +190,7 @@ impl KernelExec {
             for a in &l.args {
                 args.push(match a.kind {
                     BindKind::Input => Arg::Ptr(ptrs[a.index as usize]),
+                    BindKind::InputRaw => Arg::Ptr(views[a.index as usize].ptr),
                     BindKind::Output => Arg::Ptr(optr[a.index as usize]),
                     BindKind::Table => Arg::Ptr(dp + table_off[a.index as usize] as u64),
                     BindKind::Positions => Arg::Ptr(dp + pos_off.unwrap_or(0) as u64),

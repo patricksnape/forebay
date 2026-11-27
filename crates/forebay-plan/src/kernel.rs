@@ -145,6 +145,8 @@ pub fn shape(items: &[ShapeItem], shapes: &[Vec<i64>], samples: i64) -> Result<V
 pub enum BindKind {
     /// Input `index`'s data pointer (GPU: made contiguous if it is not; host: uploaded).
     Input,
+    /// Input `index`'s own data pointer, never copied: the kernel takes its strides (GPU only).
+    InputRaw,
     /// Output `index`'s data pointer.
     Output,
     /// Host table `index` given by the caller (Rust executors' per-batch draws), uploaded.
@@ -209,7 +211,7 @@ impl KernelSpec {
             }
             for a in &l.args {
                 let (n, what) = match a.kind {
-                    BindKind::Input => (n_inputs, "input"),
+                    BindKind::Input | BindKind::InputRaw => (n_inputs, "input"),
                     BindKind::Output => (self.outputs.len(), "output"),
                     BindKind::Table => (n_tables, "table"),
                     _ => continue,
@@ -301,6 +303,9 @@ impl Binding {
     }
     pub fn input(i: u32) -> Binding {
         Binding::of(BindKind::Input, i, vec![], 0.0)
+    }
+    pub fn input_raw(i: u32) -> Binding {
+        Binding::of(BindKind::InputRaw, i, vec![], 0.0)
     }
     pub fn output(i: u32) -> Binding {
         Binding::of(BindKind::Output, i, vec![], 0.0)

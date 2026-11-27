@@ -1,6 +1,6 @@
 //! The geometric targets run from Rust: per batch, the geometric draws (forebay_plan::augment, the
-//! same ones the augment stage makes for its columns), one packed parameter upload and one Triton
-//! kernel per target (forebay.kernels.geometric), on the caller's stream. Framework-neutral: the
+//! same ones the augment stage makes for its columns) and one Triton kernel per target
+//! (forebay.kernels.geometric), as a KernelSpec run on the shared executor (kernel_exec). Framework-neutral: the
 //! targets are raw device views (pointer, dtype, shape, element strides), whichever array library
 //! owns them.
 //!
@@ -10,23 +10,15 @@
 //! boxes enclose their mapped corners); Intrinsics follow the image (K' = T(-1/2) F T(1/2) K).
 use std::sync::Arc;
 
-use cudarc::driver::{CudaContext, DevicePtr, sys};
-use forebay_cuda::triton::{self, Arg};
+use cudarc::driver::CudaContext;
+use forebay_cuda::triton;
 use forebay_plan::augment::{GeoOp, M3, Role, WarpFlag, geometric_params, inv3, matmul};
+use forebay_plan::kernel::{Binding, KernelSpec, Launch, OutputSpec, Tables};
 
 use crate::device::DType;
 use crate::device::{DeviceTensor, Imported, Memory, View};
-use crate::exec_buf::{ExecStream, Pack, Uploader};
+use crate::kernel_exec::KernelExec;
 use crate::{Error, Result};
-
-/// One target of a batch for the kernels: role, input and output as [images, C, H, W] views
-/// (dense roles) or as stored (points, boxes, intrinsics).
-#[derive(Clone, Debug)]
-struct Target {
-    role: Role,
-    src: View,
-    dst: View,
-}
 
 /// How a dense target's dims read as [images, C, H, W] (forebay.kinds' layouts).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,14 +119,13 @@ impl Dense {
 }
 
 pub struct GeometricExec {
-    /// (First: dropped first, draining the stream before the buffers go.)
-    es: ExecStream,
+    /// The shared executor: each batch's launches are a KernelSpec built from its draws.
+    kx: KernelExec,
     ctx: Arc<CudaContext>,
     ops: Vec<GeoOp>,
     seed: u64,
     /// HFlip's point pairs (empty: no swaps).
     pairs: Vec<(u32, u32)>,
-    upload: Uploader,
 }
 
 fn warp_suffix(d: DType) -> Result<&'static str> {
@@ -167,7 +158,7 @@ fn check(cond: bool, what: impl FnOnce() -> String) -> Result<()> {
 impl GeometricExec {
     /// The executor's CUDA stream (imports are ordered before it: DLPack's stream argument).
     pub fn stream(&self) -> u64 {
-        self.es.raw() as u64
+        self.kx.stream()
     }
 
     pub fn new(ctx: Arc<CudaContext>, ops: Vec<GeoOp>, seed: u64) -> Result<Self> {
@@ -180,8 +171,7 @@ impl GeometricExec {
             })
             .collect();
         Ok(GeometricExec {
-            es: ExecStream::new(&ctx)?,
-            upload: Uploader::new(&ctx)?,
+            kx: KernelExec::new(ctx.clone(), seed)?,
             ctx,
             ops,
             seed,
@@ -203,6 +193,19 @@ impl GeometricExec {
     ) -> Result<Vec<DeviceTensor>> {
         let _span = crate::trace::span(c"geometric.run");
         self.ctx.bind_to_thread()?;
+        let (spec, tables) = self.batch_spec(&targets, positions, size)?;
+        let imports = targets.into_iter().map(|(_, i)| i).collect();
+        self.kx.run(&spec, imports, &tables.slices(), positions)
+    }
+
+    /// One batch's launches: one kernel per target over the batch's draws (as tables), dense
+    /// targets read through their own strides, the others made contiguous.
+    fn batch_spec(
+        &self,
+        targets: &[(Role, Imported)],
+        positions: &[u64],
+        size: Option<(u32, u32)>,
+    ) -> Result<(KernelSpec, Tables)> {
         let n = positions.len() as i64;
         let gpu = Memory::Cuda(self.ctx.ordinal() as i32);
         let is_dense = |r: Role| {
@@ -213,7 +216,7 @@ impl GeometricExec {
         };
         let mut layouts = Vec::with_capacity(targets.len());
         let mut hw: Option<(i64, i64)> = size.map(|(h, w)| (h as i64, w as i64));
-        for (role, imp) in &targets {
+        for (role, imp) in targets {
             let v = &imp.view;
             check(v.memory == gpu, || {
                 format!("{role:?}: on {:?}, the executor runs on {gpu:?}", v.memory)
@@ -240,118 +243,31 @@ impl GeometricExec {
                 "geometric: no image / mask / depth / vector_field target and no size".into(),
             )
         })?;
-        let (ch, cw) = self.out_size(h as u32, w as u32)?;
-        let (ch, cw) = (ch as i64, cw as i64);
-        // Outputs, and the kernels' views of them, grouped by frames per sample.
-        let mut outs = Vec::with_capacity(targets.len());
-        let mut copies = Vec::new(); // (strided points / boxes / intrinsics made contiguous)
-        let mut groups: std::collections::BTreeMap<i64, Vec<Target>> = Default::default();
-        let st = self.es.stream.clone();
-        for ((role, imp), lay) in targets.iter().zip(&layouts) {
-            let v = &imp.view;
-            let (shape, dtype, src, dst_view, frames) = match lay {
-                Some(d) => {
-                    let (shape, ost) = d.output(ch, cw);
-                    let src = View {
-                        shape: d.dims.to_vec(),
-                        strides: d.strides.to_vec(),
-                        ..v.clone()
-                    };
-                    let dst = View {
-                        ptr: 0,
-                        memory: gpu,
-                        dtype: v.dtype,
-                        shape: vec![d.dims[0], d.dims[1], ch, cw],
-                        strides: ost.to_vec(),
-                    };
-                    (shape, v.dtype, src, dst, d.frames)
-                }
-                None => {
-                    let src = match self.es.contiguous(v)? {
-                        Some((buf, cv)) => {
-                            copies.push(buf);
-                            cv
-                        }
-                        None => v.clone(),
-                    };
-                    let dst = View {
-                        ptr: 0,
-                        ..src.clone()
-                    };
-                    (v.shape.clone(), v.dtype, src, dst, 1)
-                }
-            };
-            let buf = self
-                .es
-                .alloc(shape.iter().product::<i64>() as usize * dtype.size())?;
-            let ptr = buf.device_ptr(&st).0;
-            groups.entry(frames).or_default().push(Target {
-                role: *role,
-                src,
-                dst: View { ptr, ..dst_view },
-            });
-            outs.push((buf, shape, dtype));
-        }
-        let stream = self.es.raw();
-        let mut r = Ok(());
-        for (frames, ts) in &groups {
-            // SAFETY: every view was built from a checked import (alive until retired) or an output
-            // allocated above for its shape.
-            r = unsafe {
-                self.run_batch(ts, positions, *frames as u32, h as u32, w as u32, stream)
-            };
-            if r.is_err() {
-                break;
-            }
-        }
-        drop(copies); // (freed in stream order, after the kernels)
-        let imports = targets.into_iter().map(|(_, i)| i).collect();
-        let ready = self.es.finish(imports)?;
-        r?;
-        Ok(outs
-            .into_iter()
-            .map(|(buf, shape, dtype)| self.es.tensor(buf, shape, dtype, ready.clone()))
-            .collect())
-    }
-
-    /// [`Self::run`]'s kernels for one frames-per-sample group of targets.
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn run_batch(
-        &mut self,
-        targets: &[Target],
-        positions: &[u64],
-        frames: u32,
-        h: u32,
-        w: u32,
-        stream: sys::CUstream,
-    ) -> Result<()> {
-        self.ctx.bind_to_thread()?;
-        let n = positions.len();
-        let t = frames.max(1) as usize;
-        let g = geometric_params(&self.ops, self.seed, positions, h, w).map_err(Error::Other)?;
+        let g = geometric_params(&self.ops, self.seed, positions, h as u32, w as u32)
+            .map_err(Error::Other)?;
         let (ch, cw) = (g.ch as i64, g.cw as i64);
-        let mut pk = Pack::default();
-        let mut offs = Vec::with_capacity(targets.len());
-        for tg in targets {
-            let (src, dst) = (&tg.src, &tg.dst);
-            check(src.dtype == dst.dtype, || {
-                format!("{:?}: output dtype differs from the input's", tg.role)
-            })?;
-            match tg.role {
-                Role::Image | Role::Mask | Role::Depth | Role::VectorField => {
-                    check(
-                        src.shape.len() == 4
-                            && src.strides.len() == 4
-                            && dst.strides.len() == 4
-                            && src.shape[0] == (n * t) as i64
-                            && src.shape[2] == h as i64
-                            && src.shape[3] == w as i64
-                            && dst.shape == [src.shape[0], src.shape[1], ch, cw],
-                        || format!("{:?}: views {:?} -> {:?}", tg.role, src.shape, dst.shape),
-                    )?;
-                    let c = src.shape[1];
-                    let mut prm = vec![0f64; n * t * 19];
-                    for i in 0..n * t {
+        let nu = n as usize;
+        let block =
+            |name: &str| -> Result<u32> { Ok(triton::load(&self.ctx, name)?.meta.block.max(1)) };
+        let (b_out, tab, i32c, i64c) = (
+            Binding::output,
+            Binding::table,
+            Binding::int32,
+            Binding::int64,
+        );
+        let mut ks = KernelSpec::default();
+        let mut tb = Tables::default();
+        for (ti, ((role, imp), lay)) in targets.iter().zip(&layouts).enumerate() {
+            let src = &imp.view;
+            let ti = ti as u32;
+            match (role, lay) {
+                (Role::Image | Role::Mask | Role::Depth | Role::VectorField, Some(d)) => {
+                    let t = d.frames as usize;
+                    let (shape, ost) = d.output(ch, cw);
+                    let out = ks.output(OutputSpec::new(src.dtype.name(), &shape, false, true));
+                    let c = d.dims[1];
+                    let mut prm = vec![0f64; nu * t * 19];
+                    for i in 0..nu * t {
                         let s = i / t;
                         let p = &mut prm[i * 19..i * 19 + 19];
                         let (inv, ai) = (&g.inv[s], &g.affine_inv[s]);
@@ -359,7 +275,7 @@ impl GeometricExec {
                         p[3..6].copy_from_slice(&inv[1]);
                         p[6..9].copy_from_slice(&ai[0]);
                         p[9..12].copy_from_slice(&ai[1]);
-                        if tg.role == Role::VectorField {
+                        if *role == Role::VectorField {
                             // The forward linear map: the affine's, then the drawn scale and flips
                             // (RAFT scales flow by the draw, not the rounded size); float32 values.
                             let a = inv3(ai);
@@ -371,46 +287,87 @@ impl GeometricExec {
                                 p[12 + k] = v as f32 as f64;
                             }
                         }
-                        if tg.role == Role::Image && c == 3 {
+                        if *role == Role::Image && c == 3 {
                             let scale = if src.dtype == DType::U8 { 1.0 } else { 255.0 };
                             for k in 0..3 {
                                 p[16 + k] = g.fill[k] / scale;
                             }
                         }
                     }
-                    offs.push(pk.put(&prm));
+                    let mut flags = 0;
+                    if *role == Role::Mask {
+                        flags |= WarpFlag::Nearest as i64;
+                    }
+                    if *role == Role::VectorField {
+                        flags |= WarpFlag::Vector as i64;
+                    }
+                    if g.affine {
+                        flags |= WarpFlag::Affine as i64;
+                    }
+                    let name = format!("geometric_warp_{}", warp_suffix(src.dtype)?);
+                    let (ss, ds) = (d.strides, ost);
+                    let mut args = vec![
+                        Binding::input_raw(ti),
+                        b_out(out),
+                        tab(tb.put(&prm)),
+                        i32c(c),
+                    ];
+                    args.extend([h, w, ch, cw].map(i32c));
+                    args.extend(ss.into_iter().chain(ds).map(i64c));
+                    args.push(i32c(flags));
+                    let grid = [
+                        d.dims[0] as u32,
+                        ((ch * cw) as u32).div_ceil(block(&name)?),
+                        1,
+                    ];
+                    ks.launches.push(Launch::new(&name, args, grid));
                 }
-                Role::Points | Role::PointsIndex | Role::Boxes => {
-                    let d = *src.shape.last().unwrap_or(&0);
-                    let rows: i64 = src.shape.iter().product::<i64>() / d.max(1);
+                (Role::Points | Role::PointsIndex | Role::Boxes, _) => {
+                    let dd = *src.shape.last().unwrap_or(&0);
+                    let rows: i64 = src.shape.iter().product::<i64>() / dd.max(1);
                     check(
                         src.dtype == DType::F32
-                            && src.shape.first() == Some(&(n as i64))
+                            && src.shape.first() == Some(&n)
                             && src.shape.len() >= 2
-                            && d >= if tg.role == Role::Boxes { 4 } else { 2 }
-                            && dst.shape == src.shape,
+                            && dd >= if *role == Role::Boxes { 4 } else { 2 },
                         || {
                             format!(
-                                "{:?}: float32 [samples, ..., D] views, got {:?} {:?}",
-                                tg.role, src.dtype, src.shape
+                                "{role:?}: float32 [samples, ..., D] views, got {:?} {:?}",
+                                src.dtype, src.shape
                             )
                         },
                     )?;
+                    let out = ks.output(OutputSpec::new("float32", &src.shape, false, true));
                     // Pixel-index points: the forward map conjugated by the half-pixel shift,
                     // T(-1/2) F T(+1/2) (an integer coordinate is a pixel centre).
                     let half = |d: f64| -> M3 { [[1.0, 0.0, d], [0.0, 1.0, d], [0.0, 0.0, 1.0]] };
                     let fwd: Vec<f32> = g
                         .fwd
                         .iter()
-                        .map(|f| match tg.role {
+                        .map(|f| match role {
                             Role::PointsIndex => matmul(&matmul(&half(-0.5), f), &half(0.5)),
                             _ => *f,
                         })
                         .flat_map(|f| f.into_iter().flatten())
                         .map(|v| v as f32)
                         .collect();
-                    let mut o = vec![pk.put(&fwd)];
-                    if tg.role != Role::Boxes {
+                    let t_fwd = tb.put(&fwd);
+                    if *role == Role::Boxes {
+                        let name = "geometric_boxes";
+                        let grid = [(rows as u32).div_ceil(block(name)?), 1, 1];
+                        ks.launches.push(Launch::new(
+                            name,
+                            vec![
+                                Binding::input(ti),
+                                b_out(out),
+                                tab(t_fwd),
+                                i64c(rows / n),
+                                i32c(dd),
+                                i64c(rows),
+                            ],
+                            grid,
+                        ));
+                    } else {
                         let k = src.shape[src.shape.len() - 2];
                         let mut perm: Vec<i32> = (0..k as i32).collect();
                         for &(a, b) in &self.pairs {
@@ -423,18 +380,28 @@ impl GeometricExec {
                             g.fx.iter()
                                 .map(|&f| (f < 0.0 && !self.pairs.is_empty()) as i32)
                                 .collect();
-                        o.push(pk.put(&flip));
-                        o.push(pk.put(&perm));
-                        o.push(k as usize);
+                        let name = "geometric_points";
+                        let grid = [(rows as u32).div_ceil(block(name)?), 1, 1];
+                        ks.launches.push(Launch::new(
+                            name,
+                            vec![
+                                Binding::input(ti),
+                                b_out(out),
+                                tab(t_fwd),
+                                tab(tb.put(&flip)),
+                                tab(tb.put(&perm)),
+                                i64c(rows / n),
+                                i64c(k),
+                                i32c(dd),
+                                i64c(rows),
+                            ],
+                            grid,
+                        ));
                     }
-                    o.push(rows as usize);
-                    offs.extend(o);
                 }
-                Role::Intrinsics => {
+                (Role::Intrinsics, _) => {
                     check(
-                        matches!(src.dtype, DType::F32 | DType::F64)
-                            && src.shape == [n as i64, 3, 3]
-                            && dst.shape == src.shape,
+                        matches!(src.dtype, DType::F32 | DType::F64) && src.shape == [n, 3, 3],
                         || {
                             format!(
                                 "Intrinsics: float32 / float64 [samples, 3, 3], got {:?} {:?}",
@@ -442,6 +409,7 @@ impl GeometricExec {
                             )
                         },
                     )?;
+                    let out = ks.output(OutputSpec::new(src.dtype.name(), &src.shape, false, true));
                     // OpenCV pixel centres sit at integer coordinates, forebay's at + 0.5.
                     let shift = |d: f64| -> M3 { [[1.0, 0.0, d], [0.0, 1.0, d], [0.0, 0.0, 1.0]] };
                     let m: Vec<f64> = g
@@ -450,144 +418,29 @@ impl GeometricExec {
                         .flat_map(|f| matmul(&matmul(&shift(-0.5), f), &shift(0.5)))
                         .flatten()
                         .collect();
-                    offs.push(pk.put(&m));
+                    let name = format!(
+                        "geometric_intrinsics_{}",
+                        if src.dtype == DType::F64 {
+                            "f64"
+                        } else {
+                            "f32"
+                        }
+                    );
+                    let grid = [((nu * 9) as u32).div_ceil(block(&name)?), 1, 1];
+                    ks.launches.push(Launch::new(
+                        &name,
+                        vec![Binding::input(ti), b_out(out), tab(tb.put(&m)), i32c(n)],
+                        grid,
+                    ));
+                }
+                (r, None) => {
+                    return Err(Error::Other(format!(
+                        "geometric: role {r:?} is not a target role"
+                    )));
                 }
             }
         }
-        let dp = self.upload.upload(&pk, stream)?;
-        let at = |off: usize| Arg::Ptr(dp + off as u64);
-        let mut o = offs.into_iter();
-        for tg in targets {
-            let (src, dst) = (&tg.src, &tg.dst);
-            match tg.role {
-                Role::Image | Role::Mask | Role::Depth | Role::VectorField => {
-                    let k = triton::load(
-                        &self.ctx,
-                        &format!("geometric_warp_{}", warp_suffix(src.dtype)?),
-                    )?;
-                    let mut flags = 0;
-                    if tg.role == Role::Mask {
-                        flags |= WarpFlag::Nearest as i32;
-                    }
-                    if tg.role == Role::VectorField {
-                        flags |= WarpFlag::Vector as i32;
-                    }
-                    if g.affine {
-                        flags |= WarpFlag::Affine as i32;
-                    }
-                    let (ss, ds) = (&src.strides, &dst.strides);
-                    let grid = (
-                        src.shape[0] as u32,
-                        ((ch * cw) as u32).div_ceil(k.meta.block.max(1)),
-                        1,
-                    );
-                    // SAFETY: the caller guarantees the views; the parameters were uploaded above.
-                    unsafe {
-                        k.launch_raw(
-                            stream,
-                            grid,
-                            &[
-                                Arg::Ptr(src.ptr),
-                                Arg::Ptr(dst.ptr),
-                                at(o.next().unwrap()),
-                                Arg::I32(src.shape[1] as i32),
-                                Arg::I32(h as i32),
-                                Arg::I32(w as i32),
-                                Arg::I32(ch as i32),
-                                Arg::I32(cw as i32),
-                                Arg::I64(ss[0]),
-                                Arg::I64(ss[1]),
-                                Arg::I64(ss[2]),
-                                Arg::I64(ss[3]),
-                                Arg::I64(ds[0]),
-                                Arg::I64(ds[1]),
-                                Arg::I64(ds[2]),
-                                Arg::I64(ds[3]),
-                                Arg::I32(flags),
-                            ],
-                        )
-                    }
-                    .map_err(Error::Other)?;
-                }
-                Role::Points | Role::PointsIndex => {
-                    let k = triton::load(&self.ctx, "geometric_points")?;
-                    let (fwd, flip, perm, kp, rows) = (
-                        o.next().unwrap(),
-                        o.next().unwrap(),
-                        o.next().unwrap(),
-                        o.next().unwrap(),
-                        o.next().unwrap(),
-                    );
-                    let d = *src.shape.last().unwrap();
-                    let grid = ((rows as u32).div_ceil(k.meta.block.max(1)), 1, 1);
-                    // SAFETY: as above (float32 contiguous rows x d in and out).
-                    unsafe {
-                        k.launch_raw(
-                            stream,
-                            grid,
-                            &[
-                                Arg::Ptr(src.ptr),
-                                Arg::Ptr(dst.ptr),
-                                at(fwd),
-                                at(flip),
-                                at(perm),
-                                Arg::I64((rows / n) as i64),
-                                Arg::I64(kp as i64),
-                                Arg::I32(d as i32),
-                                Arg::I64(rows as i64),
-                            ],
-                        )
-                    }
-                    .map_err(Error::Other)?;
-                }
-                Role::Boxes => {
-                    let k = triton::load(&self.ctx, "geometric_boxes")?;
-                    let (fwd, rows) = (o.next().unwrap(), o.next().unwrap());
-                    let d = *src.shape.last().unwrap();
-                    let grid = ((rows as u32).div_ceil(k.meta.block.max(1)), 1, 1);
-                    // SAFETY: as above.
-                    unsafe {
-                        k.launch_raw(
-                            stream,
-                            grid,
-                            &[
-                                Arg::Ptr(src.ptr),
-                                Arg::Ptr(dst.ptr),
-                                at(fwd),
-                                Arg::I64((rows / n) as i64),
-                                Arg::I32(d as i32),
-                                Arg::I64(rows as i64),
-                            ],
-                        )
-                    }
-                    .map_err(Error::Other)?;
-                }
-                Role::Intrinsics => {
-                    let v = if src.dtype == DType::F64 {
-                        "f64"
-                    } else {
-                        "f32"
-                    };
-                    let k = triton::load(&self.ctx, &format!("geometric_intrinsics_{v}"))?;
-                    let grid = (((n * 9) as u32).div_ceil(k.meta.block.max(1)), 1, 1);
-                    // SAFETY: as above ([n, 3, 3] contiguous in and out).
-                    unsafe {
-                        k.launch_raw(
-                            stream,
-                            grid,
-                            &[
-                                Arg::Ptr(src.ptr),
-                                Arg::Ptr(dst.ptr),
-                                at(o.next().unwrap()),
-                                Arg::I32(n as i32),
-                            ],
-                        )
-                    }
-                    .map_err(Error::Other)?;
-                }
-            }
-        }
-        Ok(())
+        Ok((ks, tb))
     }
 
     /// The output size (ch, cw) for an h x w input.
