@@ -38,4 +38,7 @@ Gaps found:
   manifest sizes before reading, so the lane allocates the batch exactly), zeros elsewhere, flip
   keeps the image top-left; batch["image_size"] each (h, w). Window plans compute the canvas per
   batch; other plans use the largest canvas.
-- OPEN: instance masks (polygons -> bitmasks) through the geometric transform.
+- FIXED: instance masks: image batches report each item's source rectangle and flip (batch["crop"],
+  batch["flip"]); `Instances` moves boxes and polygon masks with the image (crop_boxes / crop_points):
+  == detectron2's resize / flip arithmetic to 6e-5 px (1,353 polygons). Polygons as detectron2's
+  PolygonMasks; rasterising them is the model's.

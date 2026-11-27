@@ -1,0 +1,79 @@
+"""Image batches report each item's source rectangle and flip (batch["crop"], batch["flip"]) as
+its decode drew them: a bright square at a known source position, carried by
+forebay.geometric.crop_points, lands where the square lands in the output, through random resized
+crops with flips, short-edge resizes (detectron2) with flips, and centre crops."""
+import numpy as np
+import pytest
+
+torch = pytest.importorskip("torch")
+PIL = pytest.importorskip("PIL.Image")
+if not torch.cuda.is_available():
+    pytest.skip("needs CUDA", allow_module_level=True)
+
+import forebay as fb  # noqa: E402
+from forebay.tools.index_files import File, index_table  # noqa: E402
+
+N = 40
+
+
+@pytest.fixture(scope="module")
+def ds(tmp_path_factory):
+    d = tmp_path_factory.mktemp("crops")
+    rng = np.random.default_rng(0)
+    rows, centres = [], []
+    for i in range(N):
+        h, w = int(rng.integers(160, 260)), int(rng.integers(160, 300))
+        im = np.full((h, w, 3), 40, np.uint8)
+        cx, cy = int(rng.integers(30, w - 30)), int(rng.integers(30, h - 30))
+        im[cy - 5:cy + 6, cx - 5:cx + 6] = 250
+        p = d / f"{i:03d}.png"
+        PIL.fromarray(im).save(p)  # (lossless: the square stays sharp)
+        rows.append({"image": str(p), "label": 0, "width": w, "height": h})
+        centres.append((cx + 0.5, cy + 0.5))  # (continuous coordinates: the square's centre)
+    index_table(str(d), rows, files={"image": File()})
+    return str(d), np.asarray(centres)
+
+
+def landed(img):
+    """The bright square's centroid in an output image [3, H, W] (continuous coordinates)."""
+    g = img.float().mean(0)
+    m = (g > 145).float()
+    if m.sum() < 4:
+        return None
+    yy, xx = torch.meshgrid(torch.arange(g.shape[0], device=g.device), torch.arange(g.shape[1], device=g.device),
+                            indexing="ij")
+    return float((m * xx).sum() / m.sum()) + 0.5, float((m * yy).sum() / m.sum()) + 0.5
+
+
+@pytest.mark.parametrize("mode", ["random_resized", "short_edge", "center"])
+def test_square_lands_where_crop_points_says(ds, mode):
+    uri, centres = ds
+    p = fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=8, seed=5))
+    if mode == "random_resized":
+        p = p.image(size=96, scale=(0.5, 1.0), flip=True)
+    elif mode == "short_edge":
+        p = p.image(crop="short_edge", short_edge=(120, 140), max_size=200, size_divisibility=32, flip=True)
+    else:
+        p = p.image(size=96, crop="center", crop_resize=112)
+    it = iter(p.to_torch("cuda:0"))
+    errs, flips = [], 0
+    for k, (_, b) in enumerate(it):
+        assert "crop" in b and "flip" in b
+        rows = np.asarray(b["row"])
+        oh, ow = b["image"].shape[-2:]
+        pts = fb.geometric.crop_points(centres[rows][:, None], np.asarray(b["crop"]), (oh, ow), "continuous",
+                                       np.asarray(b["flip"]))[:, 0]
+        flips += int(np.asarray(b["flip"]).sum())
+        for j in range(len(rows)):
+            x, y = pts[j]
+            if not (12 < x < ow - 12 and 12 < y < oh - 12):
+                continue  # (cut by the crop's edge: no clean centroid)
+            got = landed(b["image"][j])
+            assert got is not None, (mode, j, (x, y))
+            errs.append(max(abs(got[0] - x), abs(got[1] - y)))
+        if k == 5:
+            break
+    it.close()
+    assert len(errs) >= 10 and max(errs) < 1.0, (mode, max(errs) if errs else None, len(errs))
+    if mode != "center":
+        assert flips > 0  # (the flipped items were checked too)

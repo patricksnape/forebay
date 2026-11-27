@@ -521,19 +521,41 @@ def apply_reference(batch: dict, ops, targets: dict, seed: int, positions=None, 
     return out
 
 
-def crop_points(points, crop, size, coords: str = "index"):
-    """Points of a source image placed into a lane's crop: `crop` (..., 3) the crop square (x0, y0,
-    side) in source pixels as lanes report it (batch["crop"]: continuous coordinates), `size` the
-    output side. coords "index": pixel-index points (an integer is a pixel centre: 300W, WFLW,
-    STAR), in and out; "continuous": pixel centres at +0.5."""
+def crop_points(points, crop, size, coords: str = "index", flip=None):
+    """Points of a source image placed into a lane's output: `crop` (..., 4) the source rectangle
+    (x, y, w, h) the output covers, as lanes report it (batch["crop"], continuous coordinates; a
+    3-wide (x, y, side) square also works), `size` the output side or (h, w), `flip` (...) bool:
+    the item was mirrored (batch["flip"]). coords "index": pixel-index points (an integer is a pixel
+    centre: 300W, WFLW, STAR, COCO keypoints), in and out; "continuous": pixel centres at +0.5
+    (boxes, polygons)."""
     import numpy as np
 
-    c = np.asarray(crop, np.float64)
-    h = 0.5 if coords == "index" else 0.0
     if coords not in ("index", "continuous"):
         raise ValueError("crop_points: coords 'index' or 'continuous'")
-    k = size / c[..., 2:3]
-    return (np.asarray(points, np.float64) + h - c[..., None, :2]) * k[..., None, :] - h
+    c = np.asarray(crop, np.float64)
+    h = 0.5 if coords == "index" else 0.0
+    oh, ow = (size, size) if np.isscalar(size) else size
+    cw = c[..., 2]
+    ch = c[..., 3] if c.shape[-1] > 3 else c[..., 2]
+    p = np.asarray(points, np.float64) + h
+    x = (p[..., 0] - c[..., None, 0]) * (ow / cw)[..., None]
+    y = (p[..., 1] - c[..., None, 1]) * (oh / ch)[..., None]
+    if flip is not None:
+        f = np.asarray(flip, bool)[..., None]
+        x = np.where(f, ow - x, x)
+    return np.stack([x, y], -1) - h
+
+
+def crop_boxes(boxes, crop, size, flip=None):
+    """xyxy boxes (..., n, 4) of a source image into a lane's output (see crop_points; continuous
+    coordinates): a flipped box's x0 / x1 swap."""
+    import numpy as np
+
+    b = np.asarray(boxes, np.float64)
+    p = crop_points(b.reshape(*b.shape[:-1], 2, 2).reshape(*b.shape[:-2], -1, 2), crop, size, "continuous", flip)
+    p = p.reshape(*b.shape[:-1], 2, 2)
+    lo, hi = np.minimum(p[..., 0, :], p[..., 1, :]), np.maximum(p[..., 0, :], p[..., 1, :])
+    return np.concatenate([lo, hi], -1)
 
 
 def crop_intrinsics(K, crop, size):

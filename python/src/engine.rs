@@ -604,6 +604,20 @@ impl ImageLane {
         self.lane.lock().unwrap().counters().into_iter().collect()
     }
 
+    /// Each item's source rectangle (x, y, w, h) and flip as its decode drew them, for an (oh, ow)
+    /// batch: see forebay_engine::ImageLane::item_crops.
+    fn item_crops(
+        &self,
+        out: (u32, u32),
+        sizes: Vec<(u32, u32)>,
+        positions: Vec<u64>,
+    ) -> Vec<([f32; 4], bool)> {
+        self.lane
+            .lock()
+            .unwrap()
+            .item_crops(out, &sizes, &positions)
+    }
+
     /// Next batch: (step, images GpuTensor, labels list, positions list, failures). The GIL is
     /// released while waiting.
     fn next(&self, py: Python<'_>) -> PyResult<NextBatch> {

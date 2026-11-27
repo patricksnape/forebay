@@ -2,7 +2,7 @@
 forebay RepeatFactor("cats") + Homogeneous("orient"). Compares repeat factors (exact), expected
 uses per image (forebay's plan vs r), the share of samples by LVIS frequency class (rare / common /
 frequent) and per category, orientation homogeneity, and lane == plan_view.
-python zoo/detection_lvis/check.py DATASET (from prepare.py)"""
+python zoo/detection_lvis/check.py LVIS_INDEX [LVIS_V1_VAL_JSON] DATASET (from prepare.py)"""
 import json
 import os
 import sys
@@ -130,5 +130,41 @@ r.check("batch canvas == largest image rounded up to 32 (size_divisibility)", bo
 r.check("padding is zero; images top-left", bool(pad_ok))
 r.check("pixels vs PIL bilinear resize of the (flipped) image (mean abs, uint8)", np.mean(pix) < 4, mean=float(np.mean(pix)),
         flipped_share=float(np.mean(flips)))
-r.gap("instance masks (LVIS polygons -> bitmasks) through the geometric transform")
+# Instances (boxes, polygon masks) moved with the image, vs detectron2's transform_instance_annotations
+# arithmetic (ResizeTransform x * new_w / w; HFlipTransform x -> new_w - x) on each image's own size.
+lvis_json = sys.argv[2] if len(sys.argv) > 2 else None
+if lvis_json:
+    import json as _json
+
+    d = _json.load(open(lvis_json))
+    size = {im["id"]: (im["width"], im["height"]) for im in d["images"]}
+    meta = _json.load(open(os.path.join(uri, "lvis_meta.json")))
+    ip = forebay_loader.instances_pipeline(uri, lvis_json, B)
+    ins = next(m for m in ip._maps if isinstance(m, forebay_loader.Instances))
+    it = iter(ip.to_torch("cuda:0"))
+    err, n_poly, n_flip = 0.0, 0, 0
+    for k, (_, b) in enumerate(it):
+        for j, r_ in enumerate(np.asarray(b["row"])):
+            W, H = size[meta["image_id"][int(r_)]]
+            nh, nw = (int(x) for x in np.asarray(b["image_size"])[j])
+            f = bool(np.asarray(b["flip"])[j])
+            n_flip += f
+            boxes, _, polys = ins.items[int(r_)]
+            for inst, got in zip(polys, b["polygons"][j]):
+                for pg, g in zip(inst, got):
+                    e = np.stack([pg[:, 0] * nw / W, pg[:, 1] * nh / H], -1)
+                    if f:
+                        e[:, 0] = nw - e[:, 0]
+                    err = max(err, float(np.abs(e - g).max()))
+                    n_poly += 1
+            eb = boxes * np.array([nw / W, nh / H, nw / W, nh / H])
+            if f:
+                eb = np.stack([nw - eb[:, 2], eb[:, 1], nw - eb[:, 0], eb[:, 3]], -1)
+            err = max(err, float(np.abs(eb - b["boxes"][j]).max()) if len(eb) else 0.0)
+        if k == 4:
+            break
+    it.close()
+    r.check("instances (polygon masks, boxes) == detectron2's resize / flip of the annotations", err < 1e-3,
+            max_px=err, polygons=n_poly, flipped_images=int(n_flip))
+r.gap("instance masks are polygons in output pixels (detectron2 PolygonMasks); rasterising to bitmasks is the model's")
 r.done()

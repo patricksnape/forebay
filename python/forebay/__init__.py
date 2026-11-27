@@ -1741,6 +1741,27 @@ class Pipeline:
                 kw["pool_sizes"] = self._state["_pool_sizes"]
         return kw
 
+    def _item_crops(self, lane, img, rows, positions, lib):
+        """(crop [B, 4] source x, y, w, h; flip [B]) of an image batch's items as their decodes drew
+        them (ImageLane.item_crops), for map stages moving annotations with the image
+        (forebay.geometric.crop_points); (NaN crops, None) without width / height attributes."""
+        import numpy as np
+
+        if "_wh" not in self._state:
+            a = self.attributes()
+            self._state["_wh"] = ((np.asarray(a["width"], np.int64), np.asarray(a["height"], np.int64))
+                                  if "width" in a and "height" in a else None)
+        wh = self._state["_wh"]
+        r = np.asarray(rows, np.int64)
+        if wh is None:
+            return lib.host(np.full((len(r), 4), np.nan, np.float32)), None
+        sizes = list(zip(wh[0][r].tolist(), wh[1][r].tolist()))
+        got = lane.item_crops((int(img.shape[-2]), int(img.shape[-1])), sizes,
+                              np.asarray(positions, np.int64).tolist())
+        crop = np.asarray([c for c, _ in got], np.float32).reshape(-1, 4)
+        flip = np.asarray([f for _, f in got], bool)
+        return lib.host(crop), lib.host(flip)
+
     def _lane_threads(self, lanes: int) -> int:
         """Decode threads per image lane when `lanes` run at once: the pipeline's threads, at most
         the cores shared among the lanes, at least 2 (7 AV2 cameras x 6 threads = 42 on 12 cores
@@ -2068,12 +2089,15 @@ class Pipeline:
         while True:
             step, images, labels, positions, (rows, failures, skipped, end_position, crops, extra, units) = lane.next()
             img = lib.wrap(images)
+            flips = None
             if im.clips:
                 t = im.clips["frames"]
                 img = img.reshape(-1, t, *img.shape[1:])
                 rows = lib.host(rows).reshape(-1, t)
                 crops = lib.host(crops).reshape(-1, t, 4)
                 units = lib.host(units).reshape(-1, t)[:, 0]  # (one unit per clip)
+            else:
+                crops, flips = self._item_crops(lane, img, rows, positions, lib)
             if extra is not None:
                 x = im.clips["extra"]
                 xt = lib.bytes_as(lib.wrap(extra), x["dtype"], x["shape"])
@@ -2085,6 +2109,7 @@ class Pipeline:
                 "position": positions,
                 "row": rows,
                 **({"unit": units} if im.clips else {}),
+                **({"flip": flips} if flips is not None else {}),
                 "failures": failures,
                 "skipped": skipped,
             }

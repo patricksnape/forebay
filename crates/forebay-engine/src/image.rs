@@ -1500,6 +1500,8 @@ fn zero_desc() -> CropDesc {
 
 pub struct ImageLane {
     cfg: ImageConfig,
+    /// The items' crop / flip draws (item_crops replays them).
+    aug: Aug,
     /// Image slots per batch (batch, or batch x frames for clips).
     slots: usize,
     /// Device buffers for clip extras ([B, bytes]).
@@ -3075,6 +3077,7 @@ impl ImageLane {
             None
         };
         Ok(ImageLane {
+            aug,
             window_sched: cwin_sched,
             dpool,
             gpu,
@@ -3365,6 +3368,32 @@ impl ImageLane {
 
     /// The next batch, in step order. Blocks until its items are decoded; GPU work is queued, not
     /// waited for (consumers wait on the tensor's ready event).
+    /// Each item's source rectangle [x, y, w, h] (image pixels) and flip, as its decode drew them:
+    /// output (canvas) pixel u of an (oh, ow) batch reads source x = r.x + u r.w / ow (flipped:
+    /// r.x + r.w - u r.w / ow), likewise y. `sizes`: the items' (width, height); `positions`: their
+    /// stream positions. For map stages that move annotations (boxes, polygons, keypoints) with
+    /// the image. Not for clips (their batch reports crops).
+    pub fn item_crops(
+        &self,
+        out: (u32, u32),
+        sizes: &[(u32, u32)],
+        positions: &[u64],
+    ) -> Vec<([f32; 4], bool)> {
+        let aug = Aug { out, ..self.aug };
+        sizes
+            .iter()
+            .zip(positions)
+            .map(|(&(w, h), &p)| {
+                let mut rng = Rng::new(aug.seed, p);
+                let (c, flags) = item_crop(&aug, w, h, &mut rng);
+                (
+                    [c.x as f32, c.y as f32, c.w as f32, c.h as f32],
+                    flags & 1 != 0,
+                )
+            })
+            .collect()
+    }
+
     pub fn next_batch(&mut self) -> Result<ImageBatch> {
         self.ctx.bind_to_thread()?;
         let wait = crate::trace::span(c"image.wait");
