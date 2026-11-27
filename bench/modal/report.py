@@ -15,7 +15,8 @@ def main(root, out, title="Modal measurements: every recorded value"):
         lines += [f"## {run.name}", ""]
         zoo = [r for r in recs if r.get("profiles") is not None]
         train = [r for r in recs if r.get("results") is not None]
-        sweeps = [r for r in recs if r.get("runs") is not None]
+        sweeps = [r for r in recs if r.get("runs") is not None and r["step"] != "engine_bench"]
+        engines = [r for r in recs if r["step"] == "engine_bench"]
         for r in recs:
             if r.get("profiles") is None and r.get("results") is None and r.get("runs") is None and r["step"] != "step_done":
                 kv = {k: v for k, v in r.items() if k not in ("step", "t", "py", "lines")}
@@ -53,6 +54,15 @@ def main(root, out, title="Modal measurements: every recorded value"):
                     continue
                 lines.append(f"| {x['rep']} | {x['data']} | {x['jpeg']} | {x['threads']} | {x['img_s']:.0f} | {x['cores']:.1f} | "
                              f"{x['machine_cores']:.1f} | {x['sm']:.0f} | {x['pcie_rx_gbs']:.2f} |")
+        for r in engines:
+            lines += ["", "| cells per JPEG | tile px | batch | workers | tiles/s | cells/s | Mpix/s | KB/JPEG | backend |",
+                      "|---|---|---|---|---|---|---|---|---|"]
+            for x in r["runs"]:
+                if "tiles_s" not in x:
+                    lines.append(f"| {x.get('k')}x{x.get('k')} | | {x.get('batch')} | {x.get('workers')} | {x.get('error', '')[:80]} | | | | |")
+                    continue
+                lines.append(f"| {x['cells']} | {x['tile_px'][0]} | {x['batch']} | {x['workers']} | {x['tiles_s']:.0f} | "
+                             f"{x['cells_s']:.0f} | {x['mpix_s']:.0f} | {x['mean_kb']:.0f} | {x['backend']} {x['engines']} |")
         lines.append("")
     led = root / "ledger.jsonl"
     if led.exists():

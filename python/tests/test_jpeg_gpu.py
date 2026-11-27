@@ -100,3 +100,23 @@ def test_share_one_matches_gpu_decode(tmp_path):
     done, total = (int(v) for v in _hw_line(r).split(":")[1].split(" JPEGs")[0].split(" of "))
     # (lookahead decodes past the 3 batches read) every 8th image is progressive: the engine's CPU fallback
     assert total > 0 and 0 < done <= total * 7 / 8 + 1
+
+
+def test_nvjpeg_path_finds_cuda13_wheel_layout(tmp_path, monkeypatch):
+    """CUDA 13 wheels share nvidia/cu13/lib (nvidia-nvjpeg 13.x installs there)."""
+    import importlib.util
+    import types
+
+    lib = tmp_path / "cu13" / "lib"
+    lib.mkdir(parents=True)
+    (lib / "libnvjpeg.so.13").write_bytes(b"")
+    real = importlib.util.find_spec
+
+    def find(name, *a):
+        if name == "nvidia.nvjpeg":
+            return None
+        if name == "nvidia.cu13":
+            return types.SimpleNamespace(submodule_search_locations=[str(tmp_path / "cu13")])
+        return real(name, *a)
+    monkeypatch.setattr(importlib.util, "find_spec", find)
+    assert fb._nvjpeg_path() == str(lib / "libnvjpeg.so.13")

@@ -47,6 +47,7 @@ image = (
                    ignore=["**/__pycache__"])
     .add_local_dir(str(REPO / "bench" / "train"), "/home/psnape/git/forebay/bench/train", ignore=["**/__pycache__"])
     .add_local_file(str(HERE / "runbook.py"), "/bench/runbook.py")
+    .add_local_file(str(REPO / "target" / "release" / "examples" / "nvjpeg_batch_bench"), "/bench/nvjpeg_batch_bench")
     .add_local_file(str(HERE / "sitecustomize.py"), "/bench/site/sitecustomize.py")
 )
 

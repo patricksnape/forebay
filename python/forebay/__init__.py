@@ -204,17 +204,24 @@ def _device_index(device) -> int:
 
 
 def _nvjpeg_path():
-    """libnvjpeg.so from the nvidia-nvjpeg wheel, or None (the loader's path: the CUDA toolkit)."""
+    """libnvjpeg from NVIDIA's wheel (nvidia-nvjpeg: nvidia/nvjpeg/lib for CUDA 12, nvidia/cu13/lib for CUDA
+    13), or None (the loader's path: the CUDA toolkit)."""
     import glob
     import importlib.util
     import os
 
-    spec = importlib.util.find_spec("nvidia.nvjpeg")
-    if spec is None or not spec.submodule_search_locations:
-        return None
-    root = list(spec.submodule_search_locations)[0]
-    libs = sorted(glob.glob(os.path.join(root, "lib", "libnvjpeg.so.*")))
-    return libs[0] if libs else None
+    for mod in ("nvidia.nvjpeg", "nvidia.cu13"):
+        try:
+            spec = importlib.util.find_spec(mod)
+        except (ImportError, ValueError):
+            spec = None
+        if spec is None or not spec.submodule_search_locations:
+            continue
+        for root in spec.submodule_search_locations:
+            libs = sorted(glob.glob(os.path.join(root, "lib", "libnvjpeg.so.*")))
+            if libs:
+                return libs[0]
+    return None
 
 
 def _volume_frame_kb(source) -> int:

@@ -175,3 +175,4 @@ kvikio-cu13==26.10.0
 libkvikio-cu13==26.10.0
 cupy-cuda13x==14.2.0
 rapids-logger==0.3.0
+nvidia-nvjpeg==13.3.2.43
