@@ -19,15 +19,15 @@ Run an entry: `python zoo/<domain>/check.py <dataset> [...]` (each README gives 
 | entry | canonical | forebay gaps found (fixed unless noted) |
 |---|---|---|
 | metric_learning | pytorch-metric-learning MPerClassSampler | PerBatch repeats / top-ups; window residency |
-| detection_lvis | +0.7 / +0.1 / 0.77 s | +1.0 / +0.3 / 0.55 s (window plan: 4 x 128 MiB pools) | +1.0 / +0.2 / 0.54 s |
+| detection_lvis | detectron2 RepeatFactor + aspect grouping + ResizeShortestEdge / pad | RepeatFactor absolute; crop="short_edge" (per-batch canvas); instance masks (batch crop / flip, crop_points) |
 | clip_wds | open_clip webdataset | text column + ops, compressed manifests |
-| medical_monai | +2.6 / +0.1 / 13.4 s | +1.5 / +0.6 / 0.75 s | +2.8 / +0.6 / 1.31 s (window plan; was +5.6: the pool now stops at the data size) |
+| medical_monai | MONAI RandCropByPosNegLabeld | background image_threshold |
 | flow_raft | RAFT FlowAugmentor | asymmetric jitter, Occlude |
 | video_multiview | mmaction2 5 clips x 3 crops | UnitTable.multiview |
-| image_cls_timm | +2.6 / +0.4 / 3.0 s | +0.6 / +0.7 / 0.4 s (+0.2 VRAM with a bfloat16 augment output) | +0.7 / +0.4 / 0.45 s |
-| sd_kohya | +0.9 / +0.0 / 0.72 s | +1.2 / +0.1 / 0.57 s (bucket plan: a 256 MiB window, 4 pools resident) | +1.1 / +0.0 / 0.56 s |
+| image_cls_timm | timm RandAugment + RandomErasing + Mixup | RandomAffine, RandAugment (PIL-exact, Triton), erasing modes, Mixup |
+| sd_kohya | kohya sd-scripts buckets / repeats / captions | crop="cover"; partial batches (budget flush) |
 | faces_star | STAR on 300VW | HFlip pairs, normal affine, video points, pixel-index points |
-| landmarks_rwsa | +1.8 / +0.1 / 1.2 s | +0.3 / +0.3 / 0.11 s | +0.3 / +0.0 / 0.11 s |
+| landmarks_rwsa | STAR / RwSa AlignmentDataset on WFLW | heatmaps (+ contour heatmaps), BoxBlur, RandomNoise, gamma ranges, Occlude boxes / fill, BGR, clip units; edge maps not done |
 | asr_lhotse | Lhotse DynamicBucketingSampler | budget batching (variable B) |
 | lerobot_pusht | LeRobot v3 delta_timestamps | AV1, videos in place, offsets, unit clamp, several video columns (cameras) |
 | av2_cbgs | mmdet3d CBGS | Balance(multi="sum"); sweep point clouds open |
@@ -71,19 +71,19 @@ start-up and kernel compiles, is in the bench output as "cold").
 |---|---|---|---|
 | clip_wds | +4.8 GB / +0.3 GB / 2.4 s | +1.1 / +0.8 / 0.5 s (13.4 s cold: open_clip's tokenizer processes start) | +0.8 / +1.2 / 0.5 s (forebay.Tokenizer, block plan Window(pool_mb=128)) |
 | metric_learning | +1.6 / +0.3 / 1.9 s | +1.5 / +0.8 / 1.2 s | +1.3 / +0.4 / 0.9 s |
-| image_cls_timm | +2.6 / +0.4 / 3.0 s | +0.6 / +1.6 / 0.4 s | +0.7 / +0.4 / 0.45 s |
+| image_cls_timm | +2.6 / +0.4 / 3.0 s | +0.6 / +0.7 / 0.4 s (+0.2 VRAM with a bfloat16 augment output) | +0.7 / +0.4 / 0.45 s |
 | flow_raft | +1.4 / +0.1 / 1.8 s | +0.5 / +0.3 / 0.3 s | +0.5 / +0.3 / 0.3 s |
 | ava256 | +8.6 / +0.8 / 19.7 s | +2.0 / +2.4 / 1.4 s | +2.0 / +2.0 / 1.4 s |
-| medical_monai | +2.6 / +0.1 / 13.9 s | +1.5 / +0.6 / 0.7 s | +5.6 / +0.6 / 2.2 s (window arena) |
+| medical_monai | +2.6 / +0.1 / 13.4 s | +1.5 / +0.6 / 0.75 s | +2.8 / +0.6 / 1.31 s (window plan; was +5.6: the pool now stops at the data size) |
 | faces_star | +1.4 / +0.0 / 0.8 s | +0.4 / +0.7 / 0.25 s (hybrid) | +0.2 / +0.4 / 0.13 s (cropped videos); +0.2 / +0.2 / 0.12 s (JPEG frames) |
-| landmarks_rwsa | +2.6 / +0.1 / 1.7 s | +0.3 / +0.3 / 0.11 s | |
+| landmarks_rwsa | +1.8 / +0.1 / 1.2 s | +0.3 / +0.3 / 0.11 s | +0.3 / +0.0 / 0.11 s |
 | video_multiview | +2.2 / +0.0 / 1.9 s | +0.3 / +0.6 / 0.5 s | +0.3 / +1.5 / 0.25 s (hybrid) |
 | detection_yolo | +1.5 / +0.0 / 0.64 s | +0.1 / +0.1 / 0.10 s | +0.2 / +0.2 / 0.09 s |
 | asr_lhotse | +0.4 / +0.0 / 0.44 s | +0.4 / +0.0 / 0.17 s (was +3.0 / +0.9 / 1.66 s) | +0.4 / +0.0 / 0.17 s |
 | lerobot_pusht | +0.4 / +0.0 / 0.79 s | +0.7 / +0.0 / 0.67 s (256 MiB resident read arena; open) | |
 | av2_cbgs | +0.8 / +0.0 / 1.62 s | +0.9 / +0.2 / 0.63 s | |
-| sd_kohya | +0.9 to +1.4 (8 / 12 workers) / +0.0 / 0.7 s | +1.1 / +0.2 / 0.5 s | |
-| detection_lvis | +1.0 / +0.2 / 1.2 s | +1.0 / +0.3 / 0.5 s | |
+| sd_kohya | +0.9 / +0.0 / 0.72 s | +1.2 / +0.1 / 0.57 s (bucket plan: a 256 MiB window, 4 pools resident) | +1.1 / +0.0 / 0.56 s |
+| detection_lvis | +0.7 / +0.1 / 0.77 s | +1.0 / +0.3 / 0.55 s (window plan: 4 x 128 MiB pools) | +1.0 / +0.2 / 0.54 s |
 
 forebay adds less RAM than the canonical loader where its workers carry heavy state (CLIP 6x,
 AVA 4x, image_cls 4x, RAFT 3x, faces / multiview 7-20x), about the same for the light loaders
