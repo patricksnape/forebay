@@ -98,11 +98,15 @@ def to_model_input(img_u8_nhwc_or_nchw, mean, std):
 
 # --- loaders: each yields (images fp16 NCHW channels_last on the GPU, labels int64 on the GPU)
 
-def forebay_loader(index, batch, res, threads, num_classes):
+def forebay_loader(index, batch, res, threads, num_classes, baked=None):
     import forebay as fb
 
     p = (fb.Pipeline(fb.Plan(fb.Dataset(index), batch=batch, seed=0))
          .image(size=res, scale=(0.08, 1.0)))                 # RandomResizedCrop + flip on decode (FFCV's decoder)
+    if baked:                                                 # the same pipeline reading a bake (forebay.bake)
+        from forebay.bake import baked_pipeline
+
+        p = baked_pipeline(p, baked)
     mean = torch.tensor(MEAN, device="cuda").view(1, 3, 1, 1).half() * 255
     std = torch.tensor(STD, device="cuda").view(1, 3, 1, 1).half() * 255
     tp = p.to_torch("cuda:0", threads=threads) if threads else p.to_torch("cuda:0")
@@ -133,6 +137,32 @@ def torch_loader(folder, batch, res, workers, num_classes):
             for x, y in dl:
                 yield (to_model_input(x.cuda(non_blocking=True), mean, std),
                        y.cuda(non_blocking=True) % num_classes)
+    return gen()
+
+
+def ffcv_loader(beton, batch, res, workers, num_classes):
+    """ffcv-imagenet's train loader (RandomResizedCropRGBImageDecoder + flip, os_cache, RANDOM order on one GPU as
+    its in_memory=1 configs), then the same fp16 normalise as the other loaders (FFCV's NormalizeImage step)."""
+    import itertools
+
+    from ffcv.fields.basics import IntDecoder
+    from ffcv.fields.rgb_image import RandomResizedCropRGBImageDecoder
+    from ffcv.loader import Loader, OrderOption
+    from ffcv.transforms import RandomHorizontalFlip, Squeeze, ToDevice, ToTensor, ToTorchImage
+
+    dev = torch.device("cuda:0")
+    loader = Loader(beton, batch_size=batch, num_workers=workers, order=OrderOption.RANDOM, os_cache=True,
+                    drop_last=True,
+                    pipelines={"image": [RandomResizedCropRGBImageDecoder((res, res)), RandomHorizontalFlip(),
+                                         ToTensor(), ToDevice(dev, non_blocking=True), ToTorchImage()],
+                               "label": [IntDecoder(), ToTensor(), Squeeze(), ToDevice(dev, non_blocking=True)]})
+    mean = torch.tensor(MEAN, device="cuda").view(1, 3, 1, 1).half() * 255
+    std = torch.tensor(STD, device="cuda").view(1, 3, 1, 1).half() * 255
+
+    def gen():
+        for _ in itertools.count():
+            for x, y in loader:
+                yield to_model_input(x, mean, std), y.long() % num_classes
     return gen()
 
 
@@ -191,7 +221,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--index", help="forebay dataset (index of the ImageFolder, or a baked set)")
     ap.add_argument("--folder", help="ImageFolder root (torch DataLoader)")
-    ap.add_argument("--loaders", default="forebay,torch")
+    ap.add_argument("--baked", help="forebay bake of --index (loader forebay_baked)")
+    ap.add_argument("--beton", help="FFCV .beton (loader ffcv)")
+    ap.add_argument("--loaders", default="forebay,torch", help="forebay, forebay_baked, torch, ffcv (comma list)")
     ap.add_argument("--arch", default="resnet18")
     ap.add_argument("--res", type=int, default=160)
     ap.add_argument("--batch", type=int, default=1024)
@@ -203,7 +235,11 @@ def main():
     ap.add_argument("--threads", type=int, default=0, help="forebay threads (0: default)")
     ap.add_argument("--tag", default="")
     a = ap.parse_args()
-    from forebay.host import cores
+    try:
+        from forebay.host import cores
+    except ImportError:                                       # (FFCV's environment has no forebay)
+        def cores():
+            return len(os.sched_getaffinity(0))
 
     workers = a.workers or cores()
     base = dict(arch=a.arch, res=a.res, batch=a.batch, steps=a.steps, gpu=torch.cuda.get_device_name(0),
@@ -217,6 +253,12 @@ def main():
         if name == "forebay":
             make = lambda: forebay_loader(a.index, a.batch, a.res, a.threads, a.classes)  # noqa: E731
             knob = dict(threads=a.threads or None)
+        elif name == "forebay_baked":
+            make = lambda: forebay_loader(a.index, a.batch, a.res, a.threads, a.classes, a.baked)  # noqa: E731
+            knob = dict(threads=a.threads or None, baked=a.baked)
+        elif name == "ffcv":
+            make = lambda: ffcv_loader(a.beton, a.batch, a.res, workers, a.classes)  # noqa: E731
+            knob = dict(workers=workers, beton=os.path.basename(a.beton))
         elif name == "torch":
             make = lambda: torch_loader(a.folder, a.batch, a.res, workers, a.classes)  # noqa: E731
             knob = dict(workers=workers)

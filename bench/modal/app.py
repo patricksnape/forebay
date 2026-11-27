@@ -79,8 +79,50 @@ def run(run_id: str, steps: str, cores: int, ram_gb: float, repeats: int = 1):
     return dict(rc=p.returncode, wall_s=time.time() - t0, files=files)
 
 
+
+# FFCV in its own image: FFCV 1.0.x needs numpy 1.x, numba and pkg-config'd OpenCV + libjpeg-turbo (conda-forge),
+# which clash with forebay's environment. Same trainer code (bench/train/contention.py), same torch build.
+ffcv_image = (
+    modal.Image.debian_slim(python_version="3.11")
+    .apt_install("build-essential", "pkg-config", "libopencv-dev", "libturbojpeg0-dev")
+    .env({"PYTHONUNBUFFERED": "1", "PYTHONPATH": "/home/psnape/git/forebay/bench/loadbench"})
+    .pip_install("numpy<2", "numba", "torch==2.14.1", "torchvision==0.29.1",
+                 extra_index_url="https://download.pytorch.org/whl/cu130")
+    .run_commands("pkg-config --modversion opencv4 libturbojpeg && python -m pip install ffcv==1.0.2 nvidia-ml-py "
+                  "&& python -c 'import ffcv; print(ffcv.__version__)'")
+    .add_local_dir(str(REPO / "zoo"), "/home/psnape/git/forebay/zoo", ignore=["**/__pycache__"])
+    .add_local_dir(str(REPO / "bench" / "loadbench"), "/home/psnape/git/forebay/bench/loadbench",
+                   ignore=["**/__pycache__"])
+    .add_local_dir(str(REPO / "bench" / "train"), "/home/psnape/git/forebay/bench/train", ignore=["**/__pycache__"])
+    .add_local_file(str(HERE / "ffcv_job.py"), "/bench/ffcv_job.py")
+)
+
+
+@app.function(image=ffcv_image, volumes={"/vol": vol}, cpu=8.0, memory=32768, timeout=30 * 60)   # (gpu per call)
+def run_ffcv(run_id: str, mode: str):
+    import sys
+    import threading
+    t0 = time.time()
+    done = threading.Event()
+
+    def sync():                                  # as run(): results reach the Volume every 60 s (preemption)
+        while not done.wait(60):
+            try:
+                vol.commit()
+            except Exception as e:  # noqa: BLE001
+                print("commit failed:", e, flush=True)
+
+    threading.Thread(target=sync, daemon=True).start()
+    p = subprocess.run([sys.executable, "/bench/ffcv_job.py", run_id, mode], text=True)
+    done.set()
+    vol.commit()
+    out = pathlib.Path("/vol/results") / run_id
+    files = {f.name: f.read_text(errors="replace") for f in out.glob("*") if f.is_file() and f.stat().st_size < 4_000_000}
+    return dict(rc=p.returncode, wall_s=time.time() - t0, files=files)
+
+
 # --- spend guard
-GPU_H = {"T4": 0.59, "L4": 0.80, "A10G": 1.10, "L40S": 1.95, "A100-40GB": 2.10, "A100-80GB": 2.50, "H100": 3.95}
+GPU_H = {None: 0.0, "T4": 0.59, "L4": 0.80, "A10G": 1.10, "L40S": 1.95, "A100-40GB": 2.10, "A100-80GB": 2.50, "H100": 3.95}
 CPU_H, MEM_H = 0.0473, 0.008                     # per core-hour, per GiB-hour (modal billing rates, 2026-11-27)
 LEDGER = HERE / "results" / "ledger.jsonl"
 
@@ -97,12 +139,16 @@ def month_metered():
 
 @app.local_entrypoint()
 def main(steps: str = "smoke", gpu: str = "T4", cpu: float = 8.0, mem_gib: int = 32, timeout_min: int = 30,
-         cap: float = 25.0, repeats: int = 1, sweep_cores: str = ""):
+         cap: float = 25.0, repeats: int = 1, sweep_cores: str = "", ffcv: str = ""):
     """One container (steps), or with --sweep-cores "4,8,16" one container per core level (cpu=(k, k): the only
     CPU limit gVisor enforces; taskset inside does nothing) running the 'sweep' steps."""
     levels = [int(x) for x in sweep_cores.split(",") if x] or [int(cpu)]
     if sweep_cores:
         steps = "sweep"
+    if ffcv:                                     # FFCV image: "beton" (CPU only) or "train" (GPU)
+        steps = f"ffcv-{ffcv}"
+        if ffcv == "beton":
+            gpu = None
     r_hs = [rate_h(gpu, k, mem_gib) for k in levels]
     worst = sum(r_hs) * (timeout_min + 10) / 60     # + image build / container start, per container
     spent = month_metered()
@@ -112,13 +158,16 @@ def main(steps: str = "smoke", gpu: str = "T4", cpu: float = 8.0, mem_gib: int =
         raise SystemExit(f"REFUSED: ${spent:.2f} + ${worst:.2f} > ${cap:.2f}")
     failed = []
     for k, r_h in zip(levels, r_hs):
-        run_id = time.strftime("%Y%m%d-%H%M%S") + f"-{gpu}-{steps.replace(',', '+')}" + (f"-c{k}" if sweep_cores else "")
+        run_id = time.strftime("%Y%m%d-%H%M%S") + f"-{gpu or 'cpu'}-{steps.replace(',', '+')}" + (f"-c{k}" if sweep_cores else "")
         t0 = time.time()
         res, err = None, None
         try:
             # request = limit: cores-per-GPU numbers mean what they say, and nothing bursts onto the bill
-            res = run.with_options(gpu=gpu, cpu=(k, k), memory=(mem_gib * 1024, mem_gib * 1024),
-                                   timeout=timeout_min * 60).remote(run_id, steps, k, mem_gib * 1.073741824, repeats)
+            opts = dict(gpu=gpu, cpu=(k, k), memory=(mem_gib * 1024, mem_gib * 1024), timeout=timeout_min * 60)
+            if ffcv:
+                res = run_ffcv.with_options(**opts).remote(run_id, ffcv)
+            else:
+                res = run.with_options(**opts).remote(run_id, steps, k, mem_gib * 1.073741824, repeats)
         except Exception as e:                   # the spend is logged either way
             err = repr(e)[:500]
         cs = time.time() - t0

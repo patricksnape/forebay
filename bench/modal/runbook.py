@@ -29,7 +29,7 @@ REPEATS = int(os.environ.get("RUNBOOK_REPEATS", "1"))      # each zoo entry runs
 SWEEP_ROOTS = ["datasets/in500/train/folder", "datasets/zoo/in500-index", "datasets/zoo/in500-cls-baked",
                "datasets/zoo/lerobot", "datasets/zoo/pusht-index", "datasets/zoo/coco-wds", "datasets/zoo/coco-wds-baked"]
 SWEEP_STEPS = "preflight,hostcheck,stage_sweep,kernels_cached,zoo_sweep"
-TRAIN_ROOTS = ["datasets/in500/train/folder", "datasets/zoo/in500-index"]
+TRAIN_ROOTS = ["datasets/in500/train/folder", "datasets/zoo/in500-index", "datasets/zoo/in500-cls-baked"]
 TRAIN_STEPS = "preflight,hostcheck,stage_train,kernels_cached,train"
 SUBSET = ["datasets/zoo/lerobot", "datasets/zoo/pusht-index", "datasets/wflw", "rwsa-local/repo", "wflw-meta",
           "datasets/zoo/coco-wds", "datasets/zoo/coco-wds-baked", "datasets/k400/val320g05",
@@ -70,6 +70,29 @@ ZOO_REMOTE = {   # read straight from the Volume (no local copy)
     "lerobot_pusht": [f"{V}/datasets/zoo/lerobot/pusht", f"{V}/datasets/zoo/pusht-index"],
 }
 SWEEP = ["image_cls_timm", "lerobot_pusht", "clip_wds"]   # CPU-bound entries: rate vs cores
+
+
+def _done():
+    """What this run already recorded (Modal restarts a preempted container with the same input = the same run id):
+    finished steps, (tag, entry, rep) zoo rows and train configs. Staging steps always re-run (local disk is new)."""
+    steps, zoo, train = set(), set(), set()
+    f = OUT / "results.jsonl"
+    if f.exists():
+        for line in f.read_text().splitlines():
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if r["step"] == "step_done":
+                steps.add(r["name"])
+            elif r.get("profiles") is not None and r.get("rc") == 0:
+                zoo.add((r["step"], r["entry"], r.get("rep", 0)))
+            elif r.get("results") is not None and r.get("rc") == 0:
+                train.add((r["arch"], r["res"], r["batch"]))
+    return steps, zoo, train
+
+
+DONE_STEPS, DONE_ZOO, DONE_TRAIN = _done()
 
 
 def record(step, **kw):
@@ -354,6 +377,8 @@ def step_zoo(entries, box_s, tag="zoo"):
     env = {"ZOO_PROFILE_ONLY": "1", "TRITON_CACHE_DIR": ROOT + "/vol/triton-cache"}
     for rep in range(REPEATS):
         for name, args in entries.items():
+            if (tag, name, rep) in DONE_ZOO:
+                continue
             log_name = f"{tag}-{name}" + (f"-r{rep}" if REPEATS > 1 else "")
             rc, dt, tail = sh([PY, "-u", f"{ZOO}/{name}/bench.py", *args], tag, box_s, env=env, log_name=log_name)
             log = (OUT / f"{log_name}.log").read_text(errors="replace")
@@ -375,9 +400,12 @@ def step_train(box_s=900, configs=TRAIN, steps=100):
     """bench/train/contention.py per config: trainer alone, loader alone, joint, for forebay and torch."""
     link()
     for arch, res, batch in configs:
+        if (arch, res, batch) in DONE_TRAIN:
+            continue
         tag = f"train-{arch}-{res}"
         rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/contention.py",
                            "--index", f"{S}/datasets/zoo/in500-index", "--folder", f"{S}/datasets/in500/train/folder",
+                           "--baked", f"{S}/datasets/zoo/in500-cls-baked", "--loaders", "forebay,forebay_baked,torch",
                            "--arch", arch, "--res", str(res), "--batch", str(batch), "--steps", str(steps)],
                           "train", box_s, env={"TRITON_CACHE_DIR": ROOT + "/vol/triton-cache"}, log_name=tag)
         log = (OUT / f"{tag}.log").read_text(errors="replace")
@@ -397,7 +425,11 @@ STEP = {"preflight": step_preflight, "copy": step_copy, "micro": step_micro,
 if __name__ == "__main__":
     names = {"smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS}.get(STEPS, STEPS).split(",")
     t_all = time.time()
+    if DONE_STEPS:
+        record("resume", done=sorted(DONE_STEPS), zoo_rows=len(DONE_ZOO), train_configs=len(DONE_TRAIN))
     for n in names:
+        if n in DONE_STEPS and not n.startswith(("stage", "copy")):
+            continue
         t0 = time.time()
         try:
             STEP[n]()

@@ -78,6 +78,17 @@ def _cpu_seconds(pids) -> float:
     return total
 
 
+def _machine_busy_seconds() -> float:
+    """CPU seconds the whole machine (or sandbox) has spent busy: /proc/stat's first line minus idle and iowait.
+    On a dedicated box this cross-checks the process-tree figure (sandboxes differ in per-process accounting)."""
+    try:
+        with open("/proc/stat") as f:
+            v = [int(x) for x in f.readline().split()[1:]]
+    except (OSError, ValueError):
+        return float("nan")
+    return (sum(v[:8]) - v[3] - v[4]) / os.sysconf("SC_CLK_TCK")
+
+
 class Usage:
     """What a loader used while it ran: CPU cores (process tree CPU time / wall time, out of
     os.cpu_count()), and from NVML the GPU's SM busy %, NVDEC / NVJPG busy % and host -> GPU PCIe
@@ -97,6 +108,7 @@ class Usage:
         except Exception:  # noqa: BLE001 (no NVML: CPU only)
             self._nv = None
         self._cpu0, self._t0 = _cpu_seconds(_tree(os.getpid())), time.perf_counter()
+        self._sys0 = _machine_busy_seconds()
         self._t = threading.Thread(target=self._run, daemon=True)
         self._t.start()
         return self
@@ -122,13 +134,14 @@ class Usage:
         self._t.join()
         self.wall = time.perf_counter() - self._t0
         self.cores = (_cpu_seconds(_tree(os.getpid())) - self._cpu0) / max(self.wall, 1e-9)
+        self.machine_cores = (_machine_busy_seconds() - self._sys0) / max(self.wall, 1e-9)
 
     def mean(self, k):
         v = [r[k] for r in self.samples if k in r]
         return sum(v) / len(v) if v else float("nan")
 
     def line(self) -> str:
-        s = f"CPU {self.cores:4.1f} of {os.cpu_count()} cores"
+        s = f"CPU {self.cores:4.1f} of {os.cpu_count()} cores (machine {self.machine_cores:4.1f})"
         if self.samples:
             s += (f", GPU SM {self.mean('sm'):3.0f}%, NVDEC {self.mean('nvdec'):3.0f}%, "
                   f"NVJPG {self.mean('nvjpg'):3.0f}%, PCIe H2D {self.mean('pcie_rx'):4.1f} GB/s")
