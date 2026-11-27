@@ -64,13 +64,15 @@ def _gpu_bytes(pids) -> int:
 
 
 def _cpu_seconds(pids) -> float:
-    """utime + stime of the processes (all their threads), seconds."""
+    """utime + stime of the processes (all their threads) plus cutime + cstime (the children they have reaped),
+    seconds: a DataLoader worker that exits inside a measured block moves its CPU time to its parent's cutime,
+    so a block whose workers shut down before it ends still counts them."""
     tick, total = os.sysconf("SC_CLK_TCK"), 0.0
     for p in pids:
         try:
             with open(f"/proc/{p}/stat") as f:
                 fields = f.read().rsplit(")", 1)[1].split()
-            total += (int(fields[11]) + int(fields[12])) / tick
+            total += sum(int(fields[i]) for i in (11, 12, 13, 14)) / tick
         except OSError:
             pass
     return total

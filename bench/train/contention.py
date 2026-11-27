@@ -223,13 +223,17 @@ def main():
         else:
             raise SystemExit(f"unknown loader {name}")
         u = _bench.Usage()
-        with u:
-            ld = time_loader(make(), a.steps, a.warmup)
+        with u:                                       # (the generator lives through the block: workers counted alive)
+            g = make()
+            ld = time_loader(g, a.steps, a.warmup)
         load_res = u.line()
+        g.close()
         u = _bench.Usage()
         with u:
-            joint = time_train(trainer, make(), a.steps, a.warmup)
+            g = make()
+            joint = time_train(trainer, g, a.steps, a.warmup)
         joint_res = u.line()
+        g.close()
         bound = min(alone["img_s"], ld["img_s"])
         rec = dict(base, loader=name, **knob, trainer_img_s=alone["img_s"], trainer_gpu_ms=alone["gpu_ms_p50"],
                    loader_img_s=ld["img_s"], loader_resources=load_res, joint_img_s=joint["img_s"],
