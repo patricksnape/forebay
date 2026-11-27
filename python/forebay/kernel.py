@@ -192,7 +192,8 @@ SEED, POSITIONS = _Special("SEED"), _Special("POSITIONS")
 @dataclass(frozen=True, eq=False)
 class Kernel:
     """A Triton kernel launch: `fn` (@triton.jit, or "module:name"), `args` {parameter: binding}
-    for its non-constexpr parameters, `grid` (1 to 3 ints / expressions), `constexprs`,
+    for its non-constexpr parameters, `grid` (1 to 3 ints / expressions; () for a kernel a Rust
+    executor launches: the declaration then states its signature only), `constexprs`,
     `num_warps`. `name`: the registered name (built-ins; "{column}" placeholders take that
     column's dtype); `variants`: the dtypes {column: dtype} to prebuild (forebay.kernels.bundle)."""
     fn: object

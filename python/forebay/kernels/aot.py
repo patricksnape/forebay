@@ -16,94 +16,10 @@ import os
 import re
 import sys
 
-def _augment_main(out: str) -> dict:
-    return {"x_ptr": "*u8", "out_ptr": out, "part_ptr": "*fp32", "mean_ptr": "*fp32", "geo_ptr": "*fp32",
-            "fac_ptr": "*fp32", "ord_ptr": "*i32", "gray_ptr": "*i32", "gam_ptr": "*fp32", "box_ptr": "*i32",
-            "norm_ptr": "*fp32", "ev_ptr": "*fp32", "key_ptr": "*i64", "na_ptr": "*fp32", "nk_ptr": "*i64",
-            "H": "i32", "W": "i32", "CH": "i32", "CW": "i32", "T": "i32", "NB": "i32", "FLAGS": "i32", "NDIST": "i32",
-            "MODE": "constexpr", "BLOCK": "constexpr"}
-
-
-def _augment_post(out: str) -> dict:
-    return {"x_ptr": "*fp32", "out_ptr": out, "box_ptr": "*i32", "norm_ptr": "*fp32", "ev_ptr": "*fp32",
-            "key_ptr": "*i64", "na_ptr": "*fp32", "nk_ptr": "*i64", "CH": "i32", "CW": "i32", "T": "i32",
-            "FLAGS": "i32", "NDIST": "i32", "BLOCK": "constexpr"}
-
-
-_AUG = "forebay.kernels.augment"
-_RA = "forebay.kernels.randaugment"
-_DT = {"f32": "*fp32", "bf16": "*bf16", "f16": "*fp16"}
-#: geometric_warp's variants: every dtype a dense target arrives in.
-_WARP_DT = {"u8": "*u8", "u16": "*u16", "i16": "*i16", "i32": "*i32", "i64": "*i64", "f16": "*fp16", "bf16": "*bf16", "f32": "*fp32"}
-
-#: kernel (variant) name -> (module, function, Triton signature, constexprs, num_warps). The augment
-#: kernels' variants: MODE 0 (the contrast partial sums) and MODE 1 per output dtype.
-KERNELS = {
-    **{f"geometric_warp_{d}": ("forebay.kernels.geometric", "geometric_warp",
-                               {"src": t, "dst": t, "prm": "*fp64", "n_c": "i32", "H": "i32", "W": "i32", "ch": "i32",
-                                "cw": "i32", **{k: "i64" for k in ("s_b", "s_c", "s_h", "s_w", "d_b", "d_c", "d_h",
-                                                                    "d_w")},
-                                "FLAGS": "i32", "BLOCK": "constexpr"}, {"BLOCK": 512}, 4)
-       for d, t in _WARP_DT.items()},
-    "geometric_points": ("forebay.kernels.geometric", "geometric_points",
-                         {"src": "*fp32", "dst": "*fp32", "fwd": "*fp32", "flip": "*i32", "perm": "*i32",
-                          "per_sample": "i64", "K": "i64", "D": "i32", "n_rows": "i64", "BLOCK": "constexpr"},
-                         {"BLOCK": 256}, 4),
-    "geometric_boxes": ("forebay.kernels.geometric", "geometric_boxes",
-                        {"src": "*fp32", "dst": "*fp32", "fwd": "*fp32", "per_sample": "i64", "D": "i32",
-                         "n_rows": "i64", "BLOCK": "constexpr"}, {"BLOCK": 256}, 4),
-    **{f"geometric_intrinsics_{d}": ("forebay.kernels.geometric", "geometric_intrinsics",
-                                     {"src": t, "dst": t, "m": "*fp64", "B": "i32", "BLOCK": "constexpr"},
-                                     {"BLOCK": 128}, 4) for d, t in (("f32", "*fp32"), ("f64", "*fp64"))},
-    "array_copy": ("forebay.kernels.arrays", "array_copy",
-                   {"src": "*u8", "dst": "*u8", "n": "i64", **{f"d{k}": "i64" for k in range(1, 6)},
-                    **{f"s{k}": "i64" for k in range(6)}, "ESIZE": "i32", "BLOCK": "constexpr"}, {"BLOCK": 512}, 4),
-    "image_crop_resize": ("forebay.kernels.image", "image_crop_resize",
-                    {"staging": "*u8", "d64": "*i64", "d32": "*i32", "df": "*fp32", "out": "*u8", "dw": "i32",
-                     "dh": "i32", "BLOCK": "constexpr"}, {"BLOCK": 256}, 4),
-    "augment_main_part": (_AUG, "augment_main", _augment_main("*fp32"), {"MODE": 0, "BLOCK": 1024}, 4),
-    **{f"augment_main_{d}": (_AUG, "augment_main", _augment_main(t), {"MODE": 1, "BLOCK": 1024}, 4)
-       for d, t in _DT.items()},
-    "augment_blur": (_AUG, "augment_blur", {"x_ptr": "*fp32", "y_ptr": "*fp32", "on_ptr": "*i32", "sig_ptr": "*fp32",
-                                            "ks_ptr": "*i32", "H": "i32", "W": "i32", "T": "i32", "AXIS": "i32",
-                                            "K": "i32", "BOX": "i32", "BLOCK": "constexpr"}, {"BLOCK": 1024}, 4),
-    **{f"augment_post_{d}": (_AUG, "augment_post", _augment_post(t), {"BLOCK": 1024}, 4) for d, t in _DT.items()},
-    **{f"augment_channel_mean_{d}": (_AUG, "augment_channel_mean", {"x_ptr": t, "mean_ptr": "*fp32", "HW": "i32",
-                                                                    "BLOCK": "constexpr"}, {"BLOCK": 1024}, 4)
-       for d, t in _DT.items()},
-    **{f"augment_occlude_{d}": (_AUG, "augment_occlude",
-                                {"img": t, "mean": "*fp32", "boxes": "*i64", "m_boxes": "i32", "C": "i32", "H": "i32",
-                                 "W": "i32", "s_b": "i64", "s_c": "i64", "s_h": "i64", "s_w": "i64",
-                                 "BLOCK": "constexpr"}, {"BLOCK": 1024}, 4) for d, t in _DT.items()},
-    "augment_mean": (_AUG, "augment_mean", {"part_ptr": "*fp32", "mean_ptr": "*fp32", "NB": "i32", "INV": "fp32"},
-                     {}, 1),
-    "randaugment_hist": (_RA, "randaugment_hist", {"x_ptr": "*u8", "h_ptr": "*i32", "need_ptr": "*i32", "HW": "i32", "BLOCK": "constexpr"},
-                {"BLOCK": 1024}, 4),
-    "randaugment_apply": (_RA, "randaugment_apply", {"x_ptr": "*u8", "out_ptr": "*u8", "kind_ptr": "*i32", "f_ptr": "*fp32",
-                                   "mean_ptr": "*i32", "lut_ptr": "*u8", "mat_ptr": "*fp64", "fill_ptr": "*i32",
-                                   "H": "i32", "W": "i32", "BLOCK": "constexpr"}, {"BLOCK": 1024}, 4),
-    "randaugment_lut": (_RA, "randaugment_lut", {"hist": "*i32", "code": "*i32", "arg": "*fp64", "out": "*u8"}, {}, 4),
-    "randaugment_mean": (_RA, "randaugment_mean", {"h_ptr": "*i32", "mean_ptr": "*i32", "HW": "i32"}, {}, 1),
-    "blob_unshuffle": ("forebay.kernels.blob", "blob_unshuffle",
-                       {"inp": "*u8", "out": "*u8", "n": "i64", "elem": "i32", "in_stride": "i64",
-                        "out_stride": "i64", "BLOCK": "constexpr"}, {"BLOCK": 256}, 4),
-    "patch_gather": ("forebay.kernels.patch", "patch_gather",
-                     {"dec": "*u8", "s64": "*i64", "s32": "*i32", "c64": "*i64", "c32": "*i32", "out_img": "*u8",
-                      "out_lab": "*u8", "pd": "i32", "ph": "i32", "pw": "i32", "channels": "i32", "esize": "i32",
-                      "padv": "i64", "BLOCK": "constexpr"}, {"BLOCK": 64}, 2),
-    "jpeg_ycc_to_rgb": ("forebay.kernels.jpeg", "jpeg_ycc_to_rgb",
-                         {"py": "*u8", "yp": "i32", "pcb": "*u8", "pcr": "*u8", "cp": "i32", "cw": "i32", "ch": "i32",
-                          "hs": "i32", "vs": "i32", "gray": "i32", "out": "*u8", "w": "i32", "h": "i32",
-                          "BLOCK": "constexpr"}, {"BLOCK": 256}, 4),
-    "color_convert": ("forebay.kernels.color", "color_convert",
-                      {"luma": "*u8", "chroma": "*u8", "pv": "*u8", "pitch": "i32", "sw": "i32", "sh": "i32",
-                       "out": "*u8", "dw": "i32", "dh": "i32", "planar": "i32", "y_off": "fp32", "y_scale": "fp32",
-                       "c_scale": "fp32", "r_cr": "fp32", "g_cb": "fp32", "g_cr": "fp32", "b_cb": "fp32",
-                       "gbr": "i32", "pad": "i32", "rx": "fp32", "ry": "fp32", "rw": "fp32", "rh": "fp32",
-                       "MODE": "i32", "BLOCK": "constexpr"}, {"BLOCK": 256}, 4),
-    "blob_unfilter_rgb8": ("forebay.kernels.blob", "blob_unfilter_rgb8",
-                           {"base": "*u8", "d64": "*i64", "d32": "*i32", "BLOCK": "constexpr"}, {"BLOCK": 128}, 4),
-}
+#: kernel (variant) name -> (module, function, Triton signature, constexprs, num_warps), built from
+#: the kernels' forebay.Kernel declarations (forebay.kernels.signatures for the Rust-launched ones,
+#: the stage modules for the declared stages): no hand-written signatures.
+KERNELS: dict = {}
 
 
 #: The prebuilt PTX target: the oldest GPU generation forebay supports (Turing); the driver compiles
@@ -111,14 +27,15 @@ KERNELS = {
 BASELINE_ARCH = 75
 
 def _declared() -> dict:
-    """Built-in kernels declared as forebay.Kernel (dogfooding the user interface): {variant name:
+    """Every built-in kernel, declared as forebay.Kernel (the user kernel interface): {variant name:
     (Kernel, dtypes)}."""
     from forebay.heatmap import declarations as heatmap
+    from forebay.kernels.signatures import declarations as rust
     from forebay.mixup import declarations as mixup
     from forebay.mosaic import declarations as mosaic
 
     out = {}
-    for k in heatmap() + mixup() + mosaic():
+    for k in rust() + heatmap() + mixup() + mosaic():
         for d in k.variants or ({},):
             out[k.variant(d)] = (k, d)
     return out
