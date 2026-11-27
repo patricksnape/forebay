@@ -48,11 +48,16 @@ def test_rust_mosaic_equals_reference(m):
     for seed in range(3):
         images, sizes, boxes, cls = batch(seed=seed)
         pos = np.arange(8) + 8 * seed
-        ri, rb, rc = MO.apply_reference(images, sizes, boxes, cls, m, seed, pos)
+        # (the composition on the same draws; Rust's and Python's draws: the test above)
+        ri, rb, rc = MO.apply_reference(images, sizes, boxes, cls, m, seed, pos, draws=MO.params(m, seed, pos))
         gi, gb, gc = MO.apply(images, sizes, boxes, cls, m, seed, pos)
         assert gi.shape == ri.shape and gi.dtype == torch.uint8
         d = (gi.int() - ri.int()).abs()
-        assert d.max().item() <= 1 and (d > 0).float().mean().item() < 1e-3, (seed, d.max().item())
+        # Float32 coordinates: rare values on a rounding boundary differ by 1 before HSV (measured
+        # 2e-4 of values), which the HSV round trip can widen to a few levels on the same values.
+        rare = (d > 0).float().mean().item()
+        assert rare < 1e-3 and d.float().mean().item() < 0.01, (seed, rare)
+        assert d.max().item() <= (1 if m.hsv is None else 8), (seed, d.max().item())
         for x, y, p, q in zip(rb, gb, rc, gc):
             assert torch.equal(p, q)
             assert torch.allclose(x, y, atol=1e-3), (x, y)

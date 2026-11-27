@@ -11,7 +11,8 @@ used by two pairs or one flow field used by the clean and final passes, is store
 the order rows are read (`order`: "storage", an attribute to group by (e.g. "scene"), row indices,
 or a Pipeline: its epoch-0 first-use order), a row's columns next to each other, so one range read
 brings a whole sample. OUT/_forebay is the logical manifest: the dataset's rows (in the new order)
-pointing at those blobs, their scalar columns and kinds. OUT may be local or s3:// (endpoint=).
+pointing at those blobs, their scalar columns and kinds, and `source_row` (each row's row in the
+original dataset: forebay.source_rows maps batch["row"] back for side tables keyed by it). OUT may be local or s3:// (endpoint=).
 
 Transcodes per column, run on a worker pool: fb.Image(codec, short_side / max_side, quality) (JPEG /
 PNG / FBZC, downscaled to training resolution: masks nearest and lossless only), "fbzc" (=
@@ -488,6 +489,10 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
     blobs = {c: (bo[pos[refs[c]]].tolist(), boff[pos[refs[c]]].tolist(), bln[pos[refs[c]]].tolist()) for c in cols}
     scal = [c for c in meta["scalar_columns"] if c in rows_tbl.column_names]
     scalars = {c: [rows_tbl.column(c)[int(r)].as_py() for r in perm] for c in scal}
+    # Provenance: each baked row's row in the source (composed through a bake of a bake: the
+    # source's own source_row is carried above), for side tables keyed by the original rows
+    # (forebay.source_rows).
+    scalars.setdefault("source_row", [int(r) for r in perm])
     geo = [c for c in transcode if c in cols]
     if len(geo) == 1 or videos:  # width / height (/ fps / duration) describe the one transcoded column
         c = next(iter(videos), geo[0] if geo else None)
@@ -691,6 +696,11 @@ def plan_bake(pipe, codec: str | None = None, store: str = "compact") -> tuple[d
         else:
             g = None
         side = max(256, 32 * round(1.43 * min(oh, ow) / 32))
+        short_edge = None
+        if im.crop == "short_edge" and im.crop_resize is not None:
+            # (detectron2 / YOLO resizes: the short side to one of the choices, the long side capped:
+            # stored at the largest the lane can ask for, never more)
+            short_edge = (int(max(im.crop_resize[:-2])), int(im.crop_resize[-2]))
         if store == "output":
             if g is None:
                 raise ValueError(f"store='output': {im.column} has random crops (only deterministic lanes)")
@@ -698,9 +708,16 @@ def plan_bake(pipe, codec: str | None = None, store: str = "compact") -> tuple[d
             lane[im.column] = {"tensor": (3, oh, ow)}
             notes.append(f"{im.column}: the lane's output, raw uint8 [3, {oh}, {ow}] (tensor lane)")
             continue
-        specs[im.column] = (Image(codec, geometry=g, quality=95) if g else Image(codec, short_side=side, quality=95))
+        if short_edge is not None:
+            specs[im.column] = Image(codec, short_side=short_edge[0], max_side=short_edge[1], quality=95)
+            why = " (short-edge resize: the largest short side and the long-side cap)"
+        elif g:
+            specs[im.column], why = Image(codec, geometry=g, quality=95), ""
+        else:
+            specs[im.column] = Image(codec, short_side=side, quality=95)
+            why = f" (random crops: short side {side})"
         lane[im.column] = {"format": "fbzc"} if codec == "fbzc" else {}
-        notes.append(f"{im.column}: {specs[im.column].label()}" + ("" if g else f" (random crops: short side {side})"))
+        notes.append(f"{im.column}: {specs[im.column].label()}{why}")
     vd = pipe._video
     if vd is not None:
         h, w = vd.size if not isinstance(vd.size, list) else vd.size[0]

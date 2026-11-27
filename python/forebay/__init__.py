@@ -53,7 +53,7 @@ from forebay.kinds import Kind, kinds, set_kinds
 from forebay.spec import (Balance, Distinct, Homogeneous, Intervals, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight,
                           Windows)
 
-__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "TagShuffle", "TagDropout", "CaptionDropout", "Tokenizer", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "short_edge_sizes", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline",
+__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "TagShuffle", "TagDropout", "CaptionDropout", "Tokenizer", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "short_edge_sizes", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline", "source_rows",
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
            "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
            "Windows", "build_pack",
@@ -2063,6 +2063,22 @@ class Pipeline:
 
 
 _TRACING = [False]
+
+
+def source_rows(x):
+    """int64 [rows]: each row's row in the original dataset, for side tables (boxes, landmarks,
+    units) keyed by it: the identity for a dataset as ingested, the bake's permutation for a bake
+    (forebay.bake records source_row). `x`: a Pipeline, Dataset or Pack. In a map stage:
+    table[source_rows(pipe)[batch["row"]]]."""
+    import numpy as np
+
+    from forebay.annotations import attributes
+
+    src = x.plan.source if isinstance(x, Pipeline) else x
+    a = attributes(src)
+    if "source_row" in a:
+        return np.asarray(a["source_row"]).astype(np.int64)
+    return np.arange(a.rows, dtype=np.int64)
 
 
 def short_edge_sizes(seed: int, positions, widths, heights, choices, max_size: int):

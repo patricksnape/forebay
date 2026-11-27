@@ -187,18 +187,33 @@ def layout(s, xc, yc, sizes):
     return out
 
 
+def inv3(m):
+    """[..., 3, 3] inverses by forebay_plan::augment::inv3's closed form (the same float64 steps:
+    the kernel's float32 coordinates then match bit for bit, where np.linalg.inv's last bits differ)."""
+    m = np.asarray(m, np.float64)
+    a, b, c = m[..., 0, 0], m[..., 0, 1], m[..., 0, 2]
+    d, e, f = m[..., 1, 0], m[..., 1, 1], m[..., 1, 2]
+    g, h, i = m[..., 2, 0], m[..., 2, 1], m[..., 2, 2]
+    ca, cb, cc = e * i - f * h, f * g - d * i, d * h - e * g
+    r = 1.0 / (a * ca + b * cb + c * cc)
+    return np.stack([np.stack([ca * r, (c * h - b * i) * r, (b * f - c * e) * r], -1),
+                     np.stack([cb * r, (a * i - c * g) * r, (c * d - a * f) * r], -1),
+                     np.stack([cc * r, (b * g - a * h) * r, (a * e - b * d) * r], -1)], -2)
+
+
 def warp(canvas, M, s, fill):
     """cv2.warpAffine(canvas, M[:2], (s, s), INTER_LINEAR, borderValue=fill) for [B, 3, H, W] float."""
     import torch
 
     B, _, H, W = canvas.shape
     dev = canvas.device
-    Minv = torch.as_tensor(np.linalg.inv(M), dtype=torch.float64, device=dev)
-    yy, xx = torch.meshgrid(torch.arange(s, device=dev, dtype=torch.float64),
-                            torch.arange(s, device=dev, dtype=torch.float64), indexing="ij")
+    # (float32 coordinates, as the kernel: the inverse matrix rounded to float32, then x, y)
+    Minv = torch.as_tensor(inv3(M), dtype=torch.float32, device=dev)
+    yy, xx = torch.meshgrid(torch.arange(s, device=dev, dtype=torch.float32),
+                            torch.arange(s, device=dev, dtype=torch.float32), indexing="ij")
     sx = Minv[:, 0, 0, None, None] * xx + Minv[:, 0, 1, None, None] * yy + Minv[:, 0, 2, None, None]
     sy = Minv[:, 1, 0, None, None] * xx + Minv[:, 1, 1, None, None] * yy + Minv[:, 1, 2, None, None]
-    grid = torch.stack([(2 * sx + 1) / W - 1, (2 * sy + 1) / H - 1], -1).float()
+    grid = torch.stack([(2 * sx + 1) / W - 1, (2 * sy + 1) / H - 1], -1)
     out = torch.nn.functional.grid_sample(canvas - fill, grid, mode="bilinear", padding_mode="zeros",
                                           align_corners=False)
     return out + fill
@@ -271,11 +286,13 @@ def apply(images, sizes, boxes, cls, m: Mosaic, seed: int, positions):
             [wrap_like(np.frombuffer(c, np.int64).copy(), images) for c in oc])
 
 
-def apply_reference(images, sizes, boxes, cls, m: Mosaic, seed: int, positions):
-    """apply in torch (canvases, grid_sample, the HSV tables), on params_reference's draws."""
+def apply_reference(images, sizes, boxes, cls, m: Mosaic, seed: int, positions, draws: dict | None = None):
+    """apply in torch (canvases, grid_sample, the HSV tables), on params_reference's draws (or
+    `draws`: e.g. params()'s, to test the composition alone: the two agree to 1e-12, and float32
+    coordinates can turn that into a rounding flip the HSV step amplifies)."""
     import torch
 
-    pr = params_reference(m, seed, positions)
+    pr = params_reference(m, seed, positions) if draws is None else draws
     B = images.shape[0]
     s = m.imgsz
     dev = images.device

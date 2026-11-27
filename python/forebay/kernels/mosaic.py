@@ -1,6 +1,6 @@
 """YOLO Mosaic + RandomPerspective + RandomHSV + RandomFlip in one pass (declared in forebay.mosaic as a
 forebay.Kernel, launched from Rust). Per output pixel: the flipped column's source point on the 2s x 2s
-canvas through M^-1 (cv2.warpAffine's inverse map), grid_sample's bilinear in PyTorch's corner
+canvas through M^-1 (cv2.warpAffine's inverse map; float32), grid_sample's bilinear in PyTorch's corner
 order over the canvas (each texel read from whichever of the 4 patches covers it, else the fill;
 zero padding of canvas - fill), rounded half to even; then OpenCV's 8-bit RGB -> HSV (fixed-point
 tables), the image's LUTs and OpenCV's float32 HSV -> RGB (truncation), as forebay.mosaic's
@@ -14,10 +14,13 @@ _SECT = ((0, 3, 1), (2, 0, 1), (1, 0, 3), (1, 2, 0), (3, 1, 0), (0, 1, 2))
 
 
 @triton.jit
-def _canvas(img, rect, b, xi, yi, c, S, CW, fill, live):
-    """Canvas texel (xi, yi) of channel c minus the fill (0 outside the canvas: zero padding)."""
+def _texel(rect, b, xi, yi, S, CW, live):
+    """Where canvas texel (xi, yi) comes from: (inside the canvas, covered by a patch, the covering
+    patch's offset of channel 0 in `img`). The 4 patches do not overlap: the last hit wins, as the
+    reference composes them."""
     inside = live & (xi >= 0) & (xi < CW) & (yi >= 0) & (yi < CW)
-    v = tl.zeros(xi.shape, tl.float32) + fill
+    hit = tl.zeros(xi.shape, tl.int1)
+    off = tl.zeros(xi.shape, tl.int64)
     for k in range(0, 4):
         r = rect + (b * 4 + k) * 7
         x1 = tl.load(r)
@@ -25,9 +28,18 @@ def _canvas(img, rect, b, xi, yi, c, S, CW, fill, live):
         x2 = tl.load(r + 2)
         y2 = tl.load(r + 3)
         src = tl.load(r + 4).to(tl.int64)
-        hit = inside & (xi >= x1) & (xi < x2) & (yi >= y1) & (yi < y2)
-        off = ((src * 3 + c) * S + (yi + tl.load(r + 6))) * S + (xi + tl.load(r + 5))
-        v = tl.where(hit, tl.load(img + off, mask=hit, other=0).to(tl.float32), v)
+        h = inside & (xi >= x1) & (xi < x2) & (yi >= y1) & (yi < y2)
+        o = (src * 3 * S + (yi + tl.load(r + 6))) * S + (xi + tl.load(r + 5))
+        off = tl.where(h, o, off)
+        hit = hit | h
+    return inside, hit, off
+
+
+@triton.jit
+def _sample(img, inside, hit, off, c, S, fill):
+    """Channel c of a texel located by _texel, minus the fill (0 outside the canvas: zero padding)."""
+    v = tl.load(img + off + c * S * S, mask=hit, other=0).to(tl.float32)
+    v = tl.where(hit, v, fill)
     return tl.where(inside, v - fill, 0.0)
 
 
@@ -45,15 +57,21 @@ def mosaic_compose(img, out, prm, rect, lut, tabs, flip, S, CW, fill, HSV, BLOCK
     xo = offs % S
     xs = tl.where(tl.load(flip + b) != 0, S - 1 - xo, xo)
     p = prm + b * 6
-    xf = xs.to(tl.float64)
-    yf = yo.to(tl.float64)
-    sx = libdevice.add_rn(libdevice.add_rn(libdevice.mul_rn(tl.load(p), xf), libdevice.mul_rn(tl.load(p + 1), yf)),
-                          tl.load(p + 2))
-    sy = libdevice.add_rn(libdevice.add_rn(libdevice.mul_rn(tl.load(p + 3), xf), libdevice.mul_rn(tl.load(p + 4), yf)),
-                          tl.load(p + 5))
-    cwf = CW.to(tl.float64)
-    gx = ((2.0 * sx + 1.0) / cwf - 1.0).to(tl.float32)
-    gy = ((2.0 * sy + 1.0) / cwf - 1.0).to(tl.float32)
+    # The source point and grid_sample's normalised grid in float32 (IEEE-rounded steps, the
+    # reference's operation order; float64 here ran at 1/32 rate on consumer GPUs for ~0.003 levels).
+    xf = xs.to(tl.float32)
+    yf = yo.to(tl.float32)
+    a0 = tl.load(p).to(tl.float32)
+    a1 = tl.load(p + 1).to(tl.float32)
+    a2 = tl.load(p + 2).to(tl.float32)
+    a3 = tl.load(p + 3).to(tl.float32)
+    a4 = tl.load(p + 4).to(tl.float32)
+    a5 = tl.load(p + 5).to(tl.float32)
+    sx = libdevice.add_rn(libdevice.add_rn(libdevice.mul_rn(a0, xf), libdevice.mul_rn(a1, yf)), a2)
+    sy = libdevice.add_rn(libdevice.add_rn(libdevice.mul_rn(a3, xf), libdevice.mul_rn(a4, yf)), a5)
+    cwf = CW.to(tl.float32)
+    gx = libdevice.sub_rn(libdevice.div_rn(libdevice.add_rn(2.0 * sx, 1.0), cwf), 1.0)
+    gy = libdevice.sub_rn(libdevice.div_rn(libdevice.add_rn(2.0 * sy, 1.0), cwf), 1.0)
     W = CW.to(tl.float32)
     ix = ((gx + 1.0) * W - 1.0) / 2.0
     iy = ((gy + 1.0) * W - 1.0) / 2.0
@@ -68,11 +86,16 @@ def mosaic_compose(img, out, prm, rect, lut, tabs, flip, S, CW, fill, HSV, BLOCK
     rgb0 = tl.zeros([BLOCK], tl.int32)
     rgb1 = tl.zeros([BLOCK], tl.int32)
     rgb2 = tl.zeros([BLOCK], tl.int32)
+    # The 4 taps' sources, located once for all channels.
+    i00, h00, o00 = _texel(rect, b, x0, y0, S, CW, live)
+    i10, h10, o10 = _texel(rect, b, x0 + 1, y0, S, CW, live)
+    i01, h01, o01 = _texel(rect, b, x0, y0 + 1, S, CW, live)
+    i11, h11, o11 = _texel(rect, b, x0 + 1, y0 + 1, S, CW, live)
     for c in range(0, 3):
-        v = _canvas(img, rect, b, x0, y0, c, S, CW, fill, live) * w_nw
-        v += _canvas(img, rect, b, x0 + 1, y0, c, S, CW, fill, live) * w_ne
-        v += _canvas(img, rect, b, x0, y0 + 1, c, S, CW, fill, live) * w_sw
-        v += _canvas(img, rect, b, x0 + 1, y0 + 1, c, S, CW, fill, live) * w_se
+        v = _sample(img, i00, h00, o00, c, S, fill) * w_nw
+        v += _sample(img, i10, h10, o10, c, S, fill) * w_ne
+        v += _sample(img, i01, h01, o01, c, S, fill) * w_sw
+        v += _sample(img, i11, h11, o11, c, S, fill) * w_se
         q = tl.minimum(tl.maximum(libdevice.rint(v + fill), 0.0), 255.0).to(tl.int32)
         if c == 0:
             rgb0 = q

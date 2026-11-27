@@ -51,6 +51,7 @@ Every entry also measures three loaders delivering the same batch to the GPU (zo
 | faces_star (300VW, 8 x 256^2 clips, B 8) | 95/s (STAR clip loader on frame JPEGs, 8 workers) | 148/s NVDEC (x1.6); 343/s hybrid NVDEC + CPU (x3.6) | 1,544/s per-track cropped videos (x16); 1,380/s on STAR's own JPEG frames (x15) |
 | landmarks_rwsa (WFLW faces, 256^2 + 98 heatmaps, B 32) | 375/s (RwSa AlignmentDataset, 12 workers; 398/s without edge maps) | 9,791/s (x26; 9,231/s with contour heatmaps) | |
 | video_multiview (K400 val, 5 clips x 3 crops) | 264 views/s (decord, 12 workers) | 112/s; + decoded pool 311/s | ingested + pool 337/s; + hybrid 768/s (x2.9) |
+| detection_yolo (LVIS val2017, imgsz 640, Mosaic + perspective + HSV + flip, B 16) | 477/s (ultralytics YOLODataset, 8 workers) | 2,763/s (x5.8; CPU JPEG decode bound) | 4,173/s (x8.8; FBZC at 640, GPU decode) |
 | sd_kohya (COCO + LVIS tags, 13 buckets, B 8) | 342/s (kohya dataset, 8 workers) | 3,000/s (x8.8) | |
 | detection_lvis (RFS + aspect grouping, B 16) | 330/s (detectron2 mapper, 12 workers) | 2,892/s (x8.8) | |
 
@@ -74,6 +75,7 @@ start-up and kernel compiles, is in the bench output as "cold").
 | faces_star | +1.4 / +0.0 / 0.8 s | +0.4 / +0.7 / 0.25 s (hybrid) | +0.2 / +0.4 / 0.13 s (cropped videos); +0.2 / +0.2 / 0.12 s (JPEG frames) |
 | landmarks_rwsa | +2.6 / +0.1 / 1.7 s | +0.3 / +0.3 / 0.11 s | |
 | video_multiview | +2.2 / +0.0 / 1.9 s | +0.3 / +0.6 / 0.5 s | +0.3 / +1.5 / 0.25 s (hybrid) |
+| detection_yolo | +1.5 / +0.0 / 0.64 s | +0.1 / +0.1 / 0.10 s | +0.2 / +0.2 / 0.09 s |
 | sd_kohya | +0.9 to +1.4 (8 / 12 workers) / +0.0 / 0.7 s | +1.1 / +0.2 / 0.5 s | |
 | detection_lvis | +1.0 / +0.2 / 1.2 s | +1.0 / +0.3 / 0.5 s | |
 
