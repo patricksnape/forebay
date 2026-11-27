@@ -93,6 +93,13 @@ if __name__ == "__main__":
     _bench.warm(root, index)
     w, _ = _bench.best_workers(lambda w: canonical(w, d), options=(4, 8, 12), batches=10, warm=3)
     fbp = L.pipeline(index, d, batch=B)
+    import forebay as fb
+
+    rep = fb.tune(fbp)
+    print(f"  tuned: {rep.tuning}")
+    tuned = fbp.tuned(rep.tuning)
     _bench.compare("lerobot_pusht", {f"LeRobot __getitem__ path, ported (workers {w})": lambda: canonical(w, d),
-                                     "forebay (AV1 in place, CPU decode, offsets)": forebay(fbp)}, batches=30, warm=4)
+                                     "forebay (AV1 in place, CPU decode, offsets)": forebay(fbp),
+                                     "forebay tuned": forebay(tuned)}, batches=30, warm=4)
     _bench.profile("lerobot_pusht", "forebay", fbp)
+    _bench.profile("lerobot_pusht", "forebay tuned", tuned)

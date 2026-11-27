@@ -411,10 +411,11 @@ def _explain_image(pipe, st) -> Report:
     r = Report()
     if c.get("staging_full", 0):
         r.findings.append(Finding(
-            f"{c['staging_full']} items ({100 * c['staging_full'] / n:.2f}%) did not fit the batch's pinned staging",
-            "each was replaced by another item of its batch (a duplicate): decoded crops larger than the "
-            "staging sizing assumed (large boxes, high-resolution PNG / FBZC frames)",
-            "raise staging_mb in .image(...)", kind="quality"))
+            f"{c['staging_full']} items ({100 * c['staging_full'] / n:.2f}%) spilled past the batch's pinned staging",
+            "decoded crops larger than the staging sizing assumed (large boxes, high-resolution PNG / FBZC "
+            "frames) went to a heap buffer uploaded with a pageable copy (batches are unchanged); the lane's "
+            "regions grow to the high-water need, so spills stop after the first batches",
+            "raise staging_mb in .image(...) to skip the early spills", gain=1.0))
     unit = "clips" if im.clips else "images"
     r.summary += [
         f"delivered: {st['samples']} {unit} in {wall:.1f} s = {st['samples'] / wall:.1f}/s; the training loop "
@@ -452,10 +453,24 @@ def _explain_image(pipe, st) -> Report:
             "pip install nvidia-libnvcomp-cu13, then .image(..., format=\"fbzc\")",
             gain=1.3))
     if loader_bound and busy > 0.8:
-        r.findings.append(Finding(
-            f"Use more decode threads (threads={threads * 2})",
-            f"the {threads} decode threads are {100 * min(busy, 1):.0f}% busy and the training loop waits",
-            f".to_torch(..., threads={threads * 2})", gain=1.5))
+        cores = os.cpu_count() or threads
+        more = min(threads * 2, cores)
+        if more > threads:
+            r.findings.append(Finding(
+                f"Use more decode threads (threads={more})",
+                f"the {threads} decode threads are {100 * min(busy, 1):.0f}% busy and the training loop waits",
+                f".to_torch(..., threads={more})", gain=min(1.5, more / threads)))
+        else:
+            # (More threads than hardware threads only time-slice the same cores.)
+            jpeg = c.get("jpeg", 0) > 0.5 * n
+            r.findings.append(Finding(
+                "Image decode is CPU-bound",
+                f"the {threads} decode threads ({cores} hardware threads here) are {100 * min(busy, 1):.0f}% busy at "
+                f"{c.get('decode_ns', 0) / 1e6 / n:.2f} ms per image",
+                ("bake at the training size (forebay.bake.bake_for: fewer pixels to decode), "
+                 'jpeg="gpu" (nvJPEG; the hardware JPEG engine on A100 / H100 frees the CPU), '
+                 "or more CPU per GPU") if jpeg else
+                "bake at the training size (forebay.bake.bake_for), or more CPU per GPU", kind="cost"))
     _explain_reads(pipe, st, r, wall, unit, loader_bound)
     return r
 

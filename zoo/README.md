@@ -53,7 +53,7 @@ Every entry also measures three loaders delivering the same batch to the GPU (zo
 | video_multiview (K400 val, 5 clips x 3 crops) | 298 views/s (decord, 12 workers) | 112/s; + decoded pool 307/s | ingested + pool 337/s; + hybrid 788/s (x2.6) |
 | detection_yolo (LVIS val2017, imgsz 640, Mosaic + perspective + HSV + flip, B 16) | 416/s (ultralytics YOLODataset, 4 workers) | 2,890/s (x6.9; CPU JPEG decode bound) | 4,179/s (x10.1; FBZC at 640, GPU decode) |
 | asr_lhotse (LibriSpeech 100 h, 16 kHz, 200 s budget batches) | 1,030/s (Lhotse DynamicBucketingSampler + collate_audio, 12 workers) | 2,477/s (x2.4; FLAC decode) | 2,613/s tuned (x2.5; data 13 GB > page cache) |
-| lerobot_pusht (pusht, 2 x 96^2 frames + state + 16-step actions, B 64) | 924/s (LeRobot __getitem__ path ported: PyAV seek + decode per sample, 8 workers) | 2,741/s (x3.0; AV1 in place, CPU decode) | |
+| lerobot_pusht (pusht, 2 x 96^2 frames + state + 16-step actions, B 64) | 950/s (LeRobot __getitem__ path ported: PyAV seek + decode per sample, 8 workers) | 29,092/s (x30.6; AV1 in place, CPU decode; was 2,741 before the per-video timeline, 2026-11-27) | 29,021/s tuned (fb.tune keeps the defaults) |
 | av2_cbgs (AV2 val, 7 ring cameras at 256 x 512, CBGS, B 4) | 38/s (mmdet3d path ported: CBGS + cv2 multi-view load, 12 workers) | 241/s (x6.4; 7 image lanes, 2 decode threads each) | |
 | sd_kohya (COCO + LVIS tags, 13 buckets, B 8) | 346/s (kohya dataset, 8 workers) | 2,582/s (x7.5) | 5,334/s (x15.4; JPEG at 736) |
 | detection_lvis (RFS + aspect grouping, B 16) | 331/s (detectron2 mapper, 12 workers) | 2,791/s (x8.4) | 3,862/s (x11.7; JPEG at 800 / 1333) |
@@ -80,7 +80,7 @@ start-up and kernel compiles, is in the bench output as "cold").
 | video_multiview | +2.0 / +0.0 / 2.0 s | +0.3 / +0.6 / 0.5 s | +0.3 / +1.2 / 0.24 s (hybrid) |
 | detection_yolo | +0.8 / +0.0 / 0.40 s | +0.1 / +0.1 / 0.10 s | +0.4 / +0.2 / 0.11 s |
 | asr_lhotse | +0.4 / +0.0 / 0.38 s | +0.2 / +0.0 / 0.07 s (was +3.0 / +0.9 / 1.66 s) | +0.2 / +0.0 / 0.07 s |
-| lerobot_pusht | +0.4 / +0.0 / 0.88 s | +0.7 / +0.0 / 0.80 s (256 MiB resident read arena; open) | |
+| lerobot_pusht | +0.4 / +0.0 / 0.77 s | +0.0 / +0.0 / 0.05 s (was +0.7: every clip in flight parsed its own copy of the video's index) | +0.0 / +0.0 / 0.05 s |
 | av2_cbgs | +0.8 / +0.0 / 1.63 s | +0.9 / +0.2 / 0.61 s | |
 | sd_kohya | +1.0 / +0.0 / 0.60 s | +1.2 / +0.2 / 0.28 s (bucket plan: a 256 MiB window, 4 pools resident) | +0.3 / +0.1 / 0.13 s |
 | detection_lvis | +0.8 / +0.1 / 0.97 s | +1.0 / +0.3 / 0.45 s (window plan: 4 x 128 MiB pools) | +1.0 / +0.3 / 0.43 s |
@@ -90,11 +90,47 @@ AVA 4x, image_cls 4x, RAFT 3x, faces / multiview 7-20x), about the same for the 
 (metric, LVIS, kohya: forebay's staging starts at the batch's output size and grows to the
 high-water need; the local read arena is sized to the batches in flight); it trades some VRAM
 (decode buffers, output pools, a prefetched batch: +0.2 to +2.4 GB) and reaches its first batch
-sooner everywhere warm. Open: LeRobot's video read arena (+0.7 GB; shrinking it deadlocked: lerobot_pusht/README.md);
-kohya's bucket-plan window (as-is +1.2 GB); image_cls as-is VRAM (+0.7 to +1.1 GB between runs).
+sooner everywhere warm. Open: kohya's bucket-plan window (as-is +1.2 GB); image_cls as-is VRAM (+0.7 to +1.1 GB between runs).
 
 12 cores, 8 GB GPU, data page-cached where it fits (_bench.warm); each loader's median of 3 runs
 (2026-11-27; ava256 from 2026-11-26: its official loader at 4 workers (+8.6 GB) plus the warmed
 capture exceeded the bench's memory cap this time. Its 16/s is from earlier runs; cameras lack 0-7
 of 5,022 frames upstream, which that loader reports as failed members: ava256/README.md).
 Profiles (forebay.trace + explain) per run: zoo/_bench.profile.
+
+## Bottlenecks (what limits each path, and what to check on another machine)
+Measured 2026-11-27 on this box: Ryzen 5 3600 (6 cores / 12 threads), RTX 2060 SUPER (8 GB,
+1 NVDEC, no NVJPG), PCIe 3 x16 (~12 GB/s pinned). Per path: CPU cores used (process tree CPU time /
+wall), GPU SM busy and host -> GPU PCIe rate (NVML), and per-thread busy share from the trace
+(`ZOO_PROFILE_ONLY=1 python zoo/<entry>/bench.py ...` prints a `resources:` line per profile;
+thread shares: forebay.trace JSON, a thread kind near 100% binds; `exec.retire` busy = the
+executor's GPU work is outstanding). "Threads-bound": the as-is default of 6 decode threads is busy
+while cores are left; "CPU-bound": the cores are saturated.
+
+| entry / path | limit | evidence | levers |
+|---|---|---|---|
+| clip_wds as-is | decode threads (CPU JPEG) | 6.9 of 12 cores, 6 threads 100%, GPU 22% | threads (tuned), bake |
+| clip_wds baked | GPU + PCIe, then the map thread | SM 80%, H2D 7.9 GB/s, executor work outstanding 97%; map thread 96% (Rust tokenizer 15 ms + augment 6 ms per batch of 256) | a faster GPU / PCIe 4; then forebay.Tokenizer(threads=2) |
+| metric_learning as-is / baked | threads / CPU-bound (JPEG) | 6.6 / 11.5 of 12 cores, GPU 23 / 31% | nvJPEG on a hardware JPEG engine (A100, H100), more cores |
+| image_cls_timm as-is / baked | threads / CPU-bound (JPEG) | 7.5 / 11.3 cores, GPU 35 / 60% | as metric |
+| sd_kohya as-is / baked | threads / CPU-bound (JPEG) | 6.8 / 10.9 cores, GPU 28 / 42% | as metric |
+| landmarks_rwsa as-is / tuned | threads / CPU-bound (JPEG) | 7.4 / 11.0 cores, GPU 60% | as metric |
+| detection_lvis as-is / baked | CPU-bound at the physical cores (JPEG at 800 x 1333) | 6 threads 92-94%, 6.7 cores; 9 or 12 threads no faster (SMT adds nothing at this size), fb.tune keeps 6 | as metric |
+| av2_cbgs | CPU-bound (7 large camera JPEGs per sample, 7.4 ms each) | 11.0 of 12 cores, GPU 9% | as metric; bake at the training size |
+| ava256 as-is / baked | CPU-bound (AVIF / JPEG decode) | 10.7 / 10.2 cores, 12 threads 87-97% | more cores; baked JPEG -> nvJPEG engine |
+| asr_lhotse | CPU-bound (FLAC decode) | 6.3 cores at 6 threads, 11.4 tuned, GPU 17% | more cores; PCM storage decodes ~10x cheaper at ~2x bytes |
+| flow_raft as-is | CPU PNG decode | 12 threads 100% | FBZC (explain suggests it): the baked path |
+| flow_raft baked | GPU (augment, warp kernels) + PCIe | SM 71%, executor work outstanding 74%, H2D 7.6 GB/s; decoders 14%, consumer 30% | a faster GPU / PCIe 4 |
+| detection_yolo as-is | threads (CPU JPEG) | 7.2 cores, 6 threads 100% | threads, bake |
+| detection_yolo baked | GPU (mosaic + resize), then the consumer thread | SM 75%, executor work outstanding 99%; consumer thread 78%; decoders 35% | a faster GPU; then the mosaic stage's host work |
+| medical_monai | GPU (nvCOMP decompress + patch gather) | SM 60-69%, 2-4 cores, 42.8 chunks read per patch (the patch workers are not in the trace yet) | a faster GPU; larger chunks |
+| faces_star NVDEC | the NVDEC engine | 3 sessions 100%; 3, 5 or 8 sessions all 145/s (NVML's decoder % reads ~30% at saturation here: not a saturation signal) | more engines (A100: 5 NVDEC; raise sessions); hybrid |
+| faces_star hybrid / cropped videos | NVDEC + CPU decoders both saturated | 3 sessions and 6 CPU workers ~100% | as above; more cores |
+| video_multiview | the NVDEC engine (+ CPU in hybrid) | 3 sessions 100%, 0.4 cores; hybrid 6.6 cores | as faces |
+| lerobot_pusht | CPU-bound (AV1 decode, libdav1d; Turing NVDEC has no AV1) | 8.1 of 12 cores, GPU 21-25%. Was per-clip planning: every clip re-sorted the 25,650-frame video's timeline 6 times and the clips started at once each parsed the index (2.7k/s, +0.7 GB); now one timeline and one parse per video | NVDEC AV1 (Ampere+: A100), more cores |
+
+On a machine with a hardware JPEG engine and more GPU, the CPU-bound group (metric, image_cls,
+kohya, RWSA, LVIS, AV2, AVA, CLIP / YOLO as-is) is where the lever is: batched nvJPEG on the engine
+(today's per-image nvJPEG is slower than the CPU here) and the core count per GPU. The GPU / PCIe
+group (CLIP, RAFT and YOLO baked, medical) will move to their next limit, named in the table. The
+video group needs the session count raised to the engine count.

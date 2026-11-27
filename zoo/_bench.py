@@ -63,6 +63,79 @@ def _gpu_bytes(pids) -> int:
         return 0
 
 
+def _cpu_seconds(pids) -> float:
+    """utime + stime of the processes (all their threads), seconds."""
+    tick, total = os.sysconf("SC_CLK_TCK"), 0.0
+    for p in pids:
+        try:
+            with open(f"/proc/{p}/stat") as f:
+                fields = f.read().rsplit(")", 1)[1].split()
+            total += (int(fields[11]) + int(fields[12])) / tick
+        except OSError:
+            pass
+    return total
+
+
+class Usage:
+    """What a loader used while it ran: CPU cores (process tree CPU time / wall time, out of
+    os.cpu_count()), and from NVML the GPU's SM busy %, NVDEC / NVJPG busy % and host -> GPU PCIe
+    rate, sampled every `period` s (means over the run)."""
+
+    def __init__(self, period: float = 0.1):
+        self.period, self.samples = period, []
+        self._stop = threading.Event()
+
+    def __enter__(self):
+        try:
+            import pynvml
+
+            pynvml.nvmlInit()
+            self._h = pynvml.nvmlDeviceGetHandleByIndex(0)
+            self._nv = pynvml
+        except Exception:  # noqa: BLE001 (no NVML: CPU only)
+            self._nv = None
+        self._cpu0, self._t0 = _cpu_seconds(_tree(os.getpid())), time.perf_counter()
+        self._t = threading.Thread(target=self._run, daemon=True)
+        self._t.start()
+        return self
+
+    def _run(self):
+        nv = self._nv
+        while not self._stop.wait(self.period):
+            if nv is None:
+                continue
+            row = {}
+            for k, f in (("sm", lambda: nv.nvmlDeviceGetUtilizationRates(self._h).gpu),
+                         ("nvdec", lambda: nv.nvmlDeviceGetDecoderUtilization(self._h)[0]),
+                         ("nvjpg", lambda: nv.nvmlDeviceGetJpgUtilization(self._h)[0]),
+                         ("pcie_rx", lambda: nv.nvmlDeviceGetPcieThroughput(self._h, nv.NVML_PCIE_UTIL_RX_BYTES) / 1e6)):
+                try:
+                    row[k] = float(f())
+                except Exception:  # noqa: BLE001 (not on this GPU / driver)
+                    pass
+            self.samples.append(row)
+
+    def __exit__(self, *exc):
+        self._stop.set()
+        self._t.join()
+        self.wall = time.perf_counter() - self._t0
+        self.cores = (_cpu_seconds(_tree(os.getpid())) - self._cpu0) / max(self.wall, 1e-9)
+
+    def mean(self, k):
+        v = [r[k] for r in self.samples if k in r]
+        return sum(v) / len(v) if v else float("nan")
+
+    def line(self) -> str:
+        s = f"CPU {self.cores:4.1f} of {os.cpu_count()} cores"
+        if self.samples:
+            s += (f", GPU SM {self.mean('sm'):3.0f}%, NVDEC {self.mean('nvdec'):3.0f}%, "
+                  f"NVJPG {self.mean('nvjpg'):3.0f}%, PCIe H2D {self.mean('pcie_rx'):4.1f} GB/s")
+        return s
+
+
+PROFILE_ONLY = os.environ.get("ZOO_PROFILE_ONLY") == "1"  # (scripts only: skip compare + canonical sweeps)
+
+
 class Memory:
     """Peak host RAM (PSS over this process tree) and GPU memory while a loader runs, sampled every
     `period` s, also as the increase over the moment it started (the interpreter, libraries and
@@ -146,6 +219,8 @@ def _count(b) -> int:
 
 def best_workers(make_for, options=(4, 8, 12), batches: int = 40, warm: int = 8):
     """The canonical loader's best num_workers (one short run each): (workers, samples/s)."""
+    if PROFILE_ONLY:
+        return options[0], float("nan")
     rs = {w: rate(lambda: make_for(w), batches, warm) for w in options}
     w = max(rs, key=rs.get)
     print("  canonical num_workers sweep: " + ", ".join(f"{k}: {v:.0f}/s" for k, v in rs.items()))
@@ -154,6 +229,8 @@ def best_workers(make_for, options=(4, 8, 12), batches: int = 40, warm: int = 8)
 
 def compare(entry: str, loaders: dict, repeats: int = 3, batches: int = 100, warm: int = 10):
     """loaders: name -> make(); prints and returns {name: median samples/s} (+ JSON line ZOOBENCH)."""
+    if PROFILE_ONLY:
+        return {}
     cold = {}
     for k, make in loaders.items():  # warm caches / compile once (its first batch: the cold start)
         st = {}
@@ -213,7 +290,8 @@ def baked(pipe, out: str, tune: bool = True, **kw):
     return p
 
 
-def profile(entry: str, name: str, pipe, batches: int = 60, warm: int = 8, out_dir: str | None = None):
+def profile(entry: str, name: str, pipe, batches: int = 60, warm: int = 8, out_dir: str | None = None,
+            min_s: float = 3.0):
     """Run `pipe` for `batches` under forebay.trace and report where the time goes: the consumer's
     wait on the loader, the top spans by total time (per thread kind), and explain()'s findings.
     The trace (Chrome JSON, ui.perfetto.dev) is kept in out_dir."""
@@ -233,11 +311,12 @@ def profile(entry: str, name: str, pipe, batches: int = 60, warm: int = 8, out_d
             break
     torch.cuda.synchronize()
     t0 = time.perf_counter()
-    with fb.trace(path):
+    use = Usage()
+    with use, fb.trace(path):
         n = 0
         for i, (_, b) in enumerate(it):
             n += _count(b)
-            if i + 1 == batches:
+            if i + 1 >= batches and time.perf_counter() - t0 >= min_s:
                 break
         torch.cuda.synchronize()
     dt = time.perf_counter() - t0
@@ -256,6 +335,10 @@ def profile(entry: str, name: str, pipe, batches: int = 60, warm: int = 8, out_d
             cnt[e["name"]] += 1
     wait = tot.get("python.wait", 0.0)
     print(f"  profile {name}: {n / dt:.0f} samples/s traced; consumer waited {100 * wait / dt:.0f}% of {dt:.1f} s")
+    print(f"    resources: {use.line()}")
+    print("ZOOPROFILE " + json.dumps({"entry": entry, "name": name, "rate": n / dt, "wait": wait / dt,
+                                     "cores": use.cores, "sm": use.mean("sm"), "nvdec": use.mean("nvdec"),
+                                     "nvjpg": use.mean("nvjpg"), "pcie_rx_gbs": use.mean("pcie_rx")}))
     for k, v in tot.most_common(8):
         print(f"    {k:28s} {v:8.2f} s total  {cnt[k]:7d} spans  {1e3 * v / max(cnt[k], 1):7.2f} ms each")
     if isinstance(findings, dict):

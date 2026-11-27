@@ -65,3 +65,4 @@ if __name__ == "__main__":
         "forebay tuned": forebay(fbt),
     }, batches=60, warm=6)
     _bench.profile("landmarks_rwsa", "forebay", fbp)
+    _bench.profile("landmarks_rwsa", "forebay tuned", fbt)

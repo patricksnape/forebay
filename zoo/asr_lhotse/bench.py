@@ -84,3 +84,4 @@ if __name__ == "__main__":
                                   "forebay (audio lane, budget batches)": forebay(fbp),
                                   "forebay tuned": forebay(tuned)}, batches=100, warm=10)
     _bench.profile("asr_lhotse", "forebay", fbp)
+    _bench.profile("asr_lhotse", "forebay tuned", tuned)
