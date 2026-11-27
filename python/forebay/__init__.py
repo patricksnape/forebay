@@ -1761,11 +1761,10 @@ class Pipeline:
         r = np.asarray(rows, np.int64)
         if wh is None:
             return lib.host(np.full((len(r), 4), np.nan, np.float32)), None
-        sizes = list(zip(wh[0][r].tolist(), wh[1][r].tolist()))
-        got = lane.item_crops((int(img.shape[-2]), int(img.shape[-1])), sizes,
-                              np.asarray(positions, np.int64).tolist())
-        crop = np.asarray([c for c, _ in got], np.float32).reshape(-1, 4)
-        flip = np.asarray([f for _, f in got], bool)
+        cb, fl = lane.item_crops((int(img.shape[-2]), int(img.shape[-1])), wh[0][r].tolist(), wh[1][r].tolist(),
+                                 np.asarray(positions, np.int64).tolist())
+        crop = np.frombuffer(cb, np.float32).reshape(-1, 4).copy()  # (writable for the array library)
+        flip = np.frombuffer(fl, np.uint8).astype(bool)  # (a copy)
         return lib.host(crop), lib.host(flip)
 
     def _lane_threads(self, lanes: int) -> int:

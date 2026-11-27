@@ -616,16 +616,33 @@ impl ImageLane {
 
     /// Each item's source rectangle (x, y, w, h) and flip as its decode drew them, for an (oh, ow)
     /// batch: see forebay_engine::ImageLane::item_crops.
-    fn item_crops(
+    /// (float32 [n x 4] bytes, uint8 [n] bytes): flat arguments and results (the hot path).
+    fn item_crops<'py>(
         &self,
+        py: Python<'py>,
         out: (u32, u32),
-        sizes: Vec<(u32, u32)>,
+        widths: Vec<u32>,
+        heights: Vec<u32>,
         positions: Vec<u64>,
-    ) -> Vec<([f32; 4], bool)> {
-        self.lane
+    ) -> (
+        Bound<'py, pyo3::types::PyBytes>,
+        Bound<'py, pyo3::types::PyBytes>,
+    ) {
+        let sizes: Vec<(u32, u32)> = widths.into_iter().zip(heights).collect();
+        let got = self
+            .lane
             .lock()
             .unwrap()
-            .item_crops(out, &sizes, &positions)
+            .item_crops(out, &sizes, &positions);
+        let crops: Vec<u8> = got
+            .iter()
+            .flat_map(|(c, _)| c.iter().flat_map(|v| v.to_le_bytes()))
+            .collect();
+        let flips: Vec<u8> = got.iter().map(|(_, f)| *f as u8).collect();
+        (
+            pyo3::types::PyBytes::new(py, &crops),
+            pyo3::types::PyBytes::new(py, &flips),
+        )
     }
 
     /// Next batch: (step, images GpuTensor, labels list, positions list, failures). The GIL is
