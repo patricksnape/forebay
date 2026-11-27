@@ -443,7 +443,7 @@ def step_hw_sweep(box_s=420):
     rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/loader_sweep.py",
                        "--index", f"{S}/datasets/zoo/in500-index", "--baked", f"{S}/datasets/zoo/in500-cls-baked",
                        "--block-reads", "auto", "--threads", "16,24", "--gpu-jpeg-threads", "0",
-                       "--hw-threads", "8,16,24", "--chunks", "1,4,16", "--chunk-threads", "24,32",
+                       "--hw-threads", "16,24", "--hw-shares", "0.25,0.4", "--chunks", "",
                        "--reps", "2", "--steps", "30", "--warmup", "8"], "hw_sweep", box_s,
                       env={"TRITON_CACHE_DIR": ROOT + "/vol/triton-cache"})
     log = (OUT / "hw_sweep.log").read_text(errors="replace")
