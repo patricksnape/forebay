@@ -1317,8 +1317,13 @@ fn decode_one_cpu(
         if aug.format == forebay_image::Format::Auto && forebay_image::avif::is_avif(jpeg) {
             crate::video_cpu::decode_avif_rgb(jpeg, &mut cr.scratch[..n]).ok()?;
         } else {
-            forebay_image::lossless_decode_rgb(jpeg, aug.format, &mut cr.scratch[..n], &mut cr.lossless)
-                .ok()?;
+            forebay_image::lossless_decode_rgb(
+                jpeg,
+                aug.format,
+                &mut cr.scratch[..n],
+                &mut cr.lossless,
+            )
+            .ok()?;
         }
         (w, h, n, crop, flags & 1 != 0)
     } else {

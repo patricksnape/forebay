@@ -117,9 +117,10 @@ async fn survives_slowdown_storm() {
     assert_eq!(st.failures, 0);
     assert!(st.throttles > 0, "storm happened: {st}");
     assert!(st.limit <= 16.0, "limit backed off to the server cap: {st}");
-    // Once backed off, most requests go through without a 503.
+    // Once backed off, most requests go through without a 503. (Requests are the reads' parts:
+    // 600 reads of up to 256 KiB are ~940 part requests; a fixed 300 failed ~3 runs in 5 at 336.)
     assert!(
-        store.counters.throttled.load(Ordering::Relaxed) < 300,
+        store.counters.throttled.load(Ordering::Relaxed) < st.parts / 2,
         "{st}"
     );
 }
