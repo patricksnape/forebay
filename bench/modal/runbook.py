@@ -31,6 +31,7 @@ SWEEP_ROOTS = ["datasets/in500/train/folder", "datasets/zoo/in500-index", "datas
 SWEEP_STEPS = "preflight,hostcheck,stage_sweep,kernels_cached,zoo_sweep"
 TRAIN_ROOTS = ["datasets/in500/train/folder", "datasets/zoo/in500-index", "datasets/zoo/in500-cls-baked"]
 TRAIN_STEPS = "preflight,hostcheck,stage_train,kernels_cached,train"
+A100 = ("preflight,hostcheck,stage_all,micro,gds,kernels,kernels_cached,nvdec,zoo_all,kernels_ptx,zoo_remote,train")
 SUBSET = ["datasets/zoo/lerobot", "datasets/zoo/pusht-index", "datasets/wflw", "rwsa-local/repo", "wflw-meta",
           "datasets/zoo/coco-wds", "datasets/zoo/coco-wds-baked", "datasets/k400/val320g05",
           "datasets/zoo/k400-g05-index", "datasets/k400/lance/val320g05"]
@@ -70,6 +71,8 @@ ZOO_REMOTE = {   # read straight from the Volume (no local copy)
     "lerobot_pusht": [f"{V}/datasets/zoo/lerobot/pusht", f"{V}/datasets/zoo/pusht-index"],
 }
 SWEEP = ["image_cls_timm", "lerobot_pusht", "clip_wds"]   # CPU-bound entries: rate vs cores
+# GPU-kernel-heavy entries: shipped baseline PTX (driver JIT) vs native cubins (the zoo_all rows of the same container)
+PTX_ENTRIES = ["clip_wds", "image_cls_timm", "detection_yolo", "medical_monai", "landmarks_rwsa", "flow_raft", "ava256"]
 
 
 def _done():
@@ -362,7 +365,7 @@ def step_nvdec():
                                    capture_output=True, text=True).stdout.strip()
                 util.append(r); time.sleep(0.5)
         th = threading.Thread(target=smi, daemon=True); th.start()
-        for sessions in (1, 2, 3):
+        for sessions in (1, 2, 3, 5, 8):
             p = fb.Pipeline(fb.Plan(ds, batch=8)).video(frames=16, stride=4, size=(224, 224))
             p = dataclasses.replace(p, _video=dataclasses.replace(p._video, sessions=sessions)).to_torch("cuda:0")
             r = measure(p, None, batches=30, warmup=5)[0]
@@ -372,9 +375,9 @@ def step_nvdec():
     record("nvdec", rc=rc, s=round(dt, 1), out=[l for l in tail.splitlines() if l.startswith("NVDEC")] or tail[-1500:])
 
 
-def step_zoo(entries, box_s, tag="zoo"):
+def step_zoo(entries, box_s, tag="zoo", extra_env=None):
     link()
-    env = {"ZOO_PROFILE_ONLY": "1", "TRITON_CACHE_DIR": ROOT + "/vol/triton-cache"}
+    env = {"ZOO_PROFILE_ONLY": "1", "TRITON_CACHE_DIR": ROOT + "/vol/triton-cache", **(extra_env or {})}
     for rep in range(REPEATS):
         for name, args in entries.items():
             if (tag, name, rep) in DONE_ZOO:
@@ -414,16 +417,29 @@ def step_train(box_s=900, configs=TRAIN, steps=100):
                lines=[l for l in tail.splitlines() if "img/s" in l][-6:] if recs else tail[-1500:])
 
 
+def step_kernels_ptx(box_s):
+    """Check the PTX mode really runs the embedded PTX (every built-in kernel KernelNotCached -> baseline), then the
+    PTX_ENTRIES with BENCH_KERNELS=ptx (sitecustomize: forebay.kernels.cache(empty, compile=False))."""
+    rc, dt, tail = py("""
+        import json, collections
+        import forebay.kernels as K
+        r = K.ensure_compiled(0)
+        print("PTXCHECK", json.dumps(dict(n=len(r), kinds=collections.Counter(v.split(":")[0] for v in r.values()))))
+        """, "kernels_ptx", 300, env={"BENCH_KERNELS": "ptx"})
+    record("kernels_ptx_check", rc=rc, out=[l for l in tail.splitlines() if l.startswith("PTXCHECK")] or tail[-800:])
+    step_zoo({e: ZOO_ALL[e] for e in PTX_ENTRIES}, box_s, tag="ptx", extra_env={"BENCH_KERNELS": "ptx"})
+
+
 STEP = {"preflight": step_preflight, "copy": step_copy, "micro": step_micro,
         "kernels": lambda: kernels("kernels", False), "kernels_cached": lambda: kernels("kernels_cached", True),
         "nvdec": step_nvdec, "gds": step_gds, "hostcheck": step_hostcheck,
         "stage_probe": step_stage_probe, "stage_all": lambda: stage(PACKED + PLAIN),
         "zoo_all": lambda: step_zoo(ZOO_ALL, ZOO_BOX), "zoo_remote": lambda: step_zoo(ZOO_REMOTE, ZOO_BOX, tag="remote"),
-        "train": step_train, "stage_train": lambda: stage(TRAIN_ROOTS),
+        "train": step_train, "kernels_ptx": lambda: step_kernels_ptx(ZOO_BOX), "stage_train": lambda: stage(TRAIN_ROOTS),
         "stage_sweep": lambda: stage(SWEEP_ROOTS), "zoo_sweep": lambda: step_zoo_sweep(ZOO_BOX), "zoo_small": lambda: step_zoo(ZOO_SMALL, 480)}
 
 if __name__ == "__main__":
-    names = {"smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS}.get(STEPS, STEPS).split(",")
+    names = {"smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS, "a100": A100}.get(STEPS, STEPS).split(",")
     t_all = time.time()
     if DONE_STEPS:
         record("resume", done=sorted(DONE_STEPS), zoo_rows=len(DONE_ZOO), train_configs=len(DONE_TRAIN))
