@@ -123,7 +123,8 @@ while cores are left; "CPU-bound": the cores are saturated.
 | flow_raft baked | GPU (augment, warp kernels) + PCIe | SM 71%, executor work outstanding 74%, H2D 7.6 GB/s; decoders 14%, consumer 30% | a faster GPU / PCIe 4 |
 | detection_yolo as-is | threads (CPU JPEG) | 7.2 cores, 6 threads 100% | threads, bake |
 | detection_yolo baked | GPU (mosaic + resize), then the consumer thread | SM 75%, executor work outstanding 99%; consumer thread 78%; decoders 35% | a faster GPU; then the mosaic stage's host work |
-| medical_monai | GPU (nvCOMP decompress + patch gather) | SM 60-69%, 2-4 cores, 42.8 chunks read per patch (the patch workers are not in the trace yet) | a faster GPU; larger chunks |
+| medical_monai plain | GPU (nvCOMP decompress + patch gather) | SM 69%; the IO loop waits 67% of the time for a staging region (they return when their GPU work retires); patch workers 24% busy, reads 9 ms per step with 4 in flight; 42.8 chunks per patch | a faster GPU; larger chunks (fewer, bigger decompress frames) |
+| medical_monai window plan | window reads (a volume read whole per window) | each step waits 26 ms for its window (several in flight); staging never waits; SM 61% | larger / earlier window prefetch; plain per-patch reads are faster here (page-cached volumes) |
 | faces_star NVDEC | the NVDEC engine | 3 sessions 100%; 3, 5 or 8 sessions all 145/s (NVML's decoder % reads ~30% at saturation here: not a saturation signal) | more engines (A100: 5 NVDEC; raise sessions); hybrid |
 | faces_star hybrid / cropped videos | NVDEC + CPU decoders both saturated | 3 sessions and 6 CPU workers ~100% | as above; more cores |
 | video_multiview | the NVDEC engine (+ CPU in hybrid) | 3 sessions 100%, 0.4 cores; hybrid 6.6 cores | as faces |

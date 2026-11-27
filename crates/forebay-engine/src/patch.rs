@@ -1304,6 +1304,13 @@ impl PatchLane {
                             return;
                         };
                         let t0 = std::time::Instant::now();
+                        // (Both CPU work on this worker: the trace shows how busy the workers are.)
+                        let _span = crate::trace::span(if gpu_mode {
+                            c"patch.stage"
+                        } else {
+                            c"patch.assemble"
+                        })
+                        .arg("chunks", job.chunks.len() as u64);
                         ctr.patches.fetch_add(1, Relaxed);
                         ctr.chunks.fetch_add(job.chunks.len() as u64, Relaxed);
                         let bt = &job.batch;
@@ -1395,14 +1402,19 @@ impl PatchLane {
                 async move {
                     let (slots, win) = step_slots(&m, &cfg, step);
                     if let (Some((e, w)), Some(rc)) = (win, &rc) {
+                        let t = crate::trace::now_ns();
                         rc.wait(e, w).await;
+                        crate::trace::record("patch.window.wait", t, crate::trace::now_ns());
                     }
                     let planned: Vec<_> = slots.iter().map(|s| slot_reads(&m, &cfg, s)).collect();
                     let mut reqs = Vec::new();
                     for p in &planned {
                         reqs.extend(p.2.iter().cloned());
                     }
+                    // (IO latency, recorded on whichever runtime thread completes it.)
+                    let t = crate::trace::now_ns();
                     let got = sched.read_many(reqs).await;
+                    crate::trace::record("patch.read.wait", t, crate::trace::now_ns());
                     (step, slots, planned, got)
                 }
             });
@@ -1410,6 +1422,9 @@ impl PatchLane {
             while let Some((step, slots, planned, got)) = steps.next().await {
                 let staging = {
                     let (fr, stop) = (free_rx.clone(), stop2.clone());
+                    // (Regions come back when their upload + GPU work retires: a long wait here
+                    // means the GPU side, not IO or the workers, holds the pipeline.)
+                    let _span = crate::trace::span(c"patch.staging.wait");
                     let got = tokio::task::block_in_place(move || {
                         let fr = fr.lock().unwrap();
                         loop {
