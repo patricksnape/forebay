@@ -29,8 +29,8 @@ pub struct Tuning {
     /// pull takes the queue's lock once; larger chunks cut that contention at high thread counts at
     /// the cost of a few items of tail per batch.
     pub decode_chunk: Option<usize>,
-    /// Image lane, JpegDecode::Hardware: images per batched nvJPEG call (default 32) and batched
-    /// workers (default 2: one parses and submits while the other's batch runs).
+    /// Image lane, JpegDecode::Hardware: images per batched nvJPEG call (default 64; short chunks are
+    /// padded to it) and batched workers (default 4).
     pub hw_jpeg_batch: Option<usize>,
     pub hw_jpeg_workers: Option<usize>,
     /// Image lane: read arena (bytes; default: local item reads 2 x the bytes of the batches in

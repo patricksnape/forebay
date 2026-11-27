@@ -574,6 +574,9 @@ pub struct ImageStats {
     /// JPEGs decoded by the batched workers (JpegDecode::Hardware), and those workers' busy time (ns).
     pub hw_jpeg: std::sync::atomic::AtomicU64,
     pub hw_ns: std::sync::atomic::AtomicU64,
+    /// Batched decode calls, and the padding slots they carried (short chunks padded to the batch size).
+    pub hw_calls: std::sync::atomic::AtomicU64,
+    pub hw_padded: std::sync::atomic::AtomicU64,
     /// The batched workers' backend: 0 none, 1 the hardware JPEG engine, 2 GPU-hybrid (no engine).
     pub hw_backend: std::sync::atomic::AtomicU64,
     pub pool_fills: std::sync::atomic::AtomicU64,
@@ -1555,6 +1558,9 @@ fn decode_worker(
     }
 }
 
+/// How long a batched worker waits for more jobs before decoding a short chunk.
+const HW_GAP: std::time::Duration = std::time::Duration::from_millis(1);
+
 /// Batched nvJPEG decoding (JpegDecode::Hardware): chunks of up to `batch` jobs from the batched workers'
 /// queue (the share of items JobRouter sends there). What the backend cannot decode (progressive, 4:1:0 /
 /// 4:1:1, 12-bit, lossless, a failed batch) is decoded on this worker's CPU decoder (region + DCT-scaled,
@@ -1589,8 +1595,10 @@ fn hw_decode_worker(
                 Ok(j) => chunk.push(j),
                 Err(_) => return,
             }
+            // A full batch for the engine (small batches cost it most: per-call overhead, and a new batch size
+            // would re-initialise the decoder), unless the queue stays quiet for HW_GAP (a step's last items).
             while chunk.len() < batch {
-                match rx.try_recv() {
+                match rx.recv_timeout(HW_GAP) {
                     Ok(j) => chunk.push(j),
                     Err(_) => break,
                 }
@@ -1598,6 +1606,7 @@ fn hw_decode_worker(
         }
         let t0 = std::time::Instant::now();
         let _c = crate::trace::span(c"image.hw.chunk").arg("items", chunk.len() as u64);
+        let prep = crate::trace::span(c"image.hw.prep");
         // Which items the engine takes (header + marker check, no nvJPEG parse); the rest decode on the CPU below.
         let mut hw: Vec<(usize, Planes)> = Vec::new();
         for (i, job) in chunk.iter().enumerate() {
@@ -1630,7 +1639,15 @@ fn hw_decode_worker(
             .map(|(_, p)| ((p.w * p.h) as usize, (p.cw * p.ch) as usize))
             .collect();
         let al = |n: usize| n.next_multiple_of(256);
-        let total: usize = sizes.iter().map(|&(y, c)| al(y) + 2 * al(c)).sum();
+        // Calls always carry `batch` images (a different count re-initialises the decoder): a short chunk is
+        // padded with its first image, decoded into scratch planes at the arena's end.
+        let pad = if hw.is_empty() {
+            0
+        } else {
+            batch.saturating_sub(hw.len())
+        };
+        let one = sizes.first().map_or(0, |&(y, c)| al(y) + 2 * al(c));
+        let total: usize = sizes.iter().map(|&(y, c)| al(y) + 2 * al(c)).sum::<usize>() + pad * one;
         let arena = if hw.is_empty() {
             None
         } else {
@@ -1654,15 +1671,31 @@ fn hw_decode_worker(
                     a
                 })
                 .collect();
-            let jp: Vec<&[u8]> = hw
+            let mut jp: Vec<&[u8]> = hw
                 .iter()
                 .map(|h| &chunk[h.0].jpeg.as_ref().unwrap()[..])
                 .collect();
+            let mut at_all = at.clone();
+            for _ in 0..pad {
+                let p0 = &hw[0].1;
+                let (y, c) = sizes[0];
+                at_all.push([
+                    (base + off, p0.w as usize),
+                    (base + off + al(y) as u64, p0.cw as usize),
+                    (base + off + (al(y) + al(c)) as u64, p0.cw as usize),
+                ]);
+                off += one as u64;
+                jp.push(jp[0]);
+            }
+            stats.hw_calls.fetch_add(1, Relaxed);
+            stats.hw_padded.fetch_add(pad as u64, Relaxed);
+            drop(prep);
             let ok = {
                 let _d = crate::trace::span(c"image.decode.hw").arg("items", jp.len() as u64);
-                bd.decode(&jp, &at, &stream).is_ok()
+                bd.decode(&jp, &at_all, &stream).is_ok()
             };
             if ok {
+                let _cv = crate::trace::span(c"image.hw.convert").arg("items", hw.len() as u64);
                 for ((i, p), a) in hw.iter().zip(&at) {
                     let job = &chunk[*i];
                     let au = Aug {
@@ -1687,6 +1720,7 @@ fn hw_decode_worker(
             }
             drop(arena); // freed in stream order, after the kernels
         }
+        let _fin = crate::trace::span(c"image.hw.finish");
         for (i, job) in chunk.drain(..).enumerate() {
             let d = descs[i].take().or_else(|| {
                 let j = job.jpeg.as_ref()?;
@@ -2764,8 +2798,9 @@ impl ImageLane {
                 },
                 Relaxed,
             );
-            let batch = cfg.tuning.hw_jpeg_batch.unwrap_or(32).max(1);
-            for _ in 0..cfg.tuning.hw_jpeg_workers.unwrap_or(2).max(1) {
+            // (A100 engine bench: batch 128 > 32 by 15-35%; 2-4 workers saturate it.)
+            let batch = cfg.tuning.hw_jpeg_batch.unwrap_or(64).max(1);
+            for _ in 0..cfg.tuning.hw_jpeg_workers.unwrap_or(4).max(1) {
                 let (j, d) = (hw_rx.clone(), done_tx.clone());
                 let xc = cfg.clips.as_ref().and_then(|c| c.extra.clone());
                 let (st, c, l) = (stats.clone(), ctx.clone(), lib.clone());
@@ -3493,6 +3528,8 @@ impl ImageLane {
             ("gpu_jpeg", s.gpu_jpeg.load(Relaxed)),
             ("hw_jpeg", s.hw_jpeg.load(Relaxed)),
             ("hw_ns", s.hw_ns.load(Relaxed)),
+            ("hw_calls", s.hw_calls.load(Relaxed)),
+            ("hw_padded", s.hw_padded.load(Relaxed)),
             ("hw_backend", s.hw_backend.load(Relaxed)),
             ("pool_fills", s.pool_fills.load(Relaxed)),
             ("pool_misses", s.pool_misses.load(Relaxed)),

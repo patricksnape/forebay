@@ -429,11 +429,13 @@ def _explain_image(pipe, st) -> Report:
     if c.get("hw_backend"):
         who = "the GPU's hardware JPEG engine" if c["hw_backend"] == 1 else \
             "nvJPEG's GPU-hybrid batched decode (this GPU has no JPEG engine)"
+        hw_batch = (pipe._tuning.hw_jpeg_batch if pipe._tuning and pipe._tuning.hw_jpeg_batch else 64)
         hw_busy = c.get("hw_ns", 0) / 1e9 / max(wall * max(pipe._tuning.hw_jpeg_workers if pipe._tuning and
-                                                            pipe._tuning.hw_jpeg_workers else 2, 1), 1e-9)
+                                                            pipe._tuning.hw_jpeg_workers else 4, 1), 1e-9)
         r.summary.append(f"batched JPEG decode: {c.get('hw_jpeg', 0)} of {c.get('jpeg', 0)} JPEGs ("
                          f"{100 * c.get('hw_jpeg', 0) / max(c.get('jpeg', 0), 1):.0f}%) by {who}; the decode threads took "
-                         f"the rest; batched workers {100 * min(hw_busy, 1):.0f}% busy")
+                         f"the rest; batched workers {100 * min(hw_busy, 1):.0f}% busy; {c.get('hw_calls', 0)} calls, "
+                         f"{100 * c.get('hw_padded', 0) / max(c.get('hw_calls', 0) * hw_batch, 1):.0f}% padding")
     if c.get("extra_bytes"):
         r.summary.append(f"extras: {c['extra_bytes'] / 1e6:.0f} MB read with the clips")
     loader_bound = waited / wall > 0.10
