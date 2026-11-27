@@ -21,10 +21,10 @@ Run an entry: `python zoo/<domain>/check.py <dataset> [...]` (each README gives 
 | metric_learning | pytorch-metric-learning MPerClassSampler | PerBatch repeats / top-ups; window residency |
 | detection_lvis | +0.7 / +0.1 / 0.77 s | +1.0 / +0.3 / 0.55 s (window plan: 4 x 128 MiB pools) | +1.0 / +0.2 / 0.54 s |
 | clip_wds | open_clip webdataset | text column + ops, compressed manifests |
-| medical_monai | MONAI RandCropByPosNegLabeld | background image_threshold |
+| medical_monai | +2.6 / +0.1 / 13.4 s | +1.5 / +0.6 / 0.75 s | +2.8 / +0.6 / 1.31 s (window plan; was +5.6: the pool now stops at the data size) |
 | flow_raft | RAFT FlowAugmentor | asymmetric jitter, Occlude |
 | video_multiview | mmaction2 5 clips x 3 crops | UnitTable.multiview |
-| image_cls_timm | timm RandAugment + RandomErasing + Mixup | RandomAffine, RandAugment (PIL-exact, Triton), erasing modes, Mixup |
+| image_cls_timm | +2.6 / +0.4 / 3.0 s | +0.6 / +0.7 / 0.4 s (+0.2 VRAM with a bfloat16 augment output) | +0.7 / +0.4 / 0.45 s |
 | sd_kohya | +0.9 / +0.0 / 0.72 s | +1.2 / +0.1 / 0.57 s (bucket plan: a 256 MiB window, 4 pools resident) | +1.1 / +0.0 / 0.56 s |
 | faces_star | STAR on 300VW | HFlip pairs, normal affine, video points, pixel-index points |
 | landmarks_rwsa | +1.8 / +0.1 / 1.2 s | +0.3 / +0.3 / 0.11 s | +0.3 / +0.0 / 0.11 s |
@@ -47,7 +47,7 @@ Every entry also measures three loaders delivering the same batch to the GPU (zo
 | image_cls_timm (ImageNet-500, RandAugment + erasing + mixup) | 1,351/s (timm, 8 workers) | 12,249/s (x9.1) | 19,045/s (x14.1) |
 | flow_raft (Sintel pairs + flow, B 6) | 57/s (RAFT FlowDataset, 12 workers) | 626/s (x11.0) | 1,133/s (x19.9) |
 | ava256 (8 cameras of one capture, B 16) | 16/s (official loader, 4 workers) | 299/s (x19; AVIF in zips) | 1,162/s (x73) |
-| medical_monai (MSD spleen, 96^3 x 4 per volume, B 8) | 36/s (CacheDataset, 4 workers) | 1,213/s (x34; ingested volumes) | 1,139/s (window plan) |
+| medical_monai (MSD spleen, 96^3 x 4 per volume, B 8) | 28/s (CacheDataset, 4 workers) | 1,224/s (x44; ingested volumes) | 1,221/s (window plan) |
 | faces_star (300VW, 8 x 256^2 clips, B 8) | 95/s (STAR clip loader on frame JPEGs, 8 workers) | 148/s NVDEC (x1.6); 343/s hybrid NVDEC + CPU (x3.6) | 1,544/s per-track cropped videos (x16); 1,380/s on STAR's own JPEG frames (x15) |
 | landmarks_rwsa (WFLW faces, 256^2 + 98 heatmaps, B 32) | 360/s (RwSa AlignmentDataset, 8 workers; 368/s without edge maps) | 10,121/s (x28; 9,940/s with contour heatmaps) | 13,711/s tuned (x38, 12 threads; no bake: boxes in source pixels) |
 | video_multiview (K400 val, 5 clips x 3 crops) | 264 views/s (decord, 12 workers) | 112/s; + decoded pool 311/s | ingested + pool 337/s; + hybrid 768/s (x2.9) |

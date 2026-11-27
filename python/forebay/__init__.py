@@ -1814,9 +1814,39 @@ class Pipeline:
             # pools resident - 1.1 GiB for kohya's buckets - but smaller pools carried more leftovers
             # than kohya (64 MiB: 78 vs 46, 128 MiB: 54); a stream bucket plan would need none.)
             w = p.window or Window()
-            kw.update(window_reuse=w.reuse, window_pool_mb=w.pool_mb, window_block_mb=w.block_mb, rule=rule,
+            # A pool larger than the data holds nothing more (the arena keeps four resident: a
+            # 1 GiB pool over MSD spleen's 150 MB held 4.5 GiB): at most the data plus a block.
+            total = self._data_bytes()
+            pool_mb = w.pool_mb if total is None else max(1, min(w.pool_mb, -(-total // (1 << 20)) + w.block_mb))
+            kw.update(window_reuse=w.reuse, window_pool_mb=pool_mb, window_block_mb=w.block_mb, rule=rule,
                       rule_policy=policy, groups=groups)
         return kw
+
+    def _data_bytes(self):
+        """The dataset's stored bytes (its manifest's blob lengths; None when not local / unknown),
+        cached per source."""
+        import os
+
+        uri = getattr(self.plan.source, "uri", None)
+        if not uri or "://" in uri and not uri.startswith("file://"):
+            return None
+        k = ("_data_bytes", uri)
+        if k not in _DATA_BYTES:
+            man = os.path.join(uri.removeprefix("file://"), "_forebay")
+            total = None
+            if os.path.isdir(man):
+                try:
+                    import numpy as np
+
+                    from forebay.tools._manifest import read_rows
+
+                    t = read_rows(man, None)
+                    total = int(sum(np.asarray(t.column(c), np.int64).sum() for c in t.column_names
+                                    if c.endswith(".len")))
+                except Exception:  # noqa: BLE001 (a manifest without blob lengths: no clamp)
+                    total = None
+            _DATA_BYTES[k] = total
+        return _DATA_BYTES[k]
 
     def _planner(self):
         """The lane planner of this pipeline (no IO beyond the manifest / indexes)."""
@@ -2077,6 +2107,7 @@ class Pipeline:
 
 
 _TRACING = [False]
+_DATA_BYTES: dict = {}
 
 
 def source_rows(x):
