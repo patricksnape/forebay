@@ -438,6 +438,21 @@ HW_STEPS = "preflight,hostcheck,stage_lsweep,kernels_cached,hw_sweep"
 ENGINE_STEPS = "preflight,hostcheck,stage_engine,engine_bench"
 GPUALONE_STEPS = "preflight,hostcheck,stage_lsweep,kernels_cached,gpu_alone"
 YCC_STEPS = "preflight,ycc_bench"
+SPLIT_STEPS = "preflight,hostcheck,stage_lsweep,kernels_cached,split_sweep"
+
+
+def step_split_sweep(box_s=480):
+    """CPU decode + the JPEG engine together: jpeg_share 0.30 / 0.35 / 0.40 at 12 and 16 CPU threads vs CPU alone."""
+    link()
+    rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/loader_sweep.py",
+                       "--index", f"{S}/datasets/zoo/in500-index", "--baked", f"{S}/datasets/zoo/in500-cls-baked",
+                       "--block-reads", "auto", "--threads", "16", "--gpu-jpeg-threads", "0",
+                       "--hw-threads", "12,16", "--hw-shares", "0.3,0.35,0.4", "--chunks", "",
+                       "--reps", "2", "--steps", "30", "--warmup", "8"], "split_sweep", box_s,
+                      env={"TRITON_CACHE_DIR": ROOT + "/vol/triton-cache"})
+    log = (OUT / "split_sweep.log").read_text(errors="replace")
+    recs = [json.loads(l[len("LOADERSWEEP "):]) for l in log.splitlines() if l.startswith("LOADERSWEEP ")]
+    record("split_sweep", rc=rc, s=round(dt, 1), runs=recs, lines=[] if recs else tail[-1500:])
 
 
 def step_ycc_bench():
@@ -630,12 +645,12 @@ STEP = {"preflight": step_preflight, "copy": step_copy, "micro": step_micro,
         "stage_probe": step_stage_probe, "stage_all": lambda: stage(PACKED + PLAIN),
         "zoo_all": lambda: step_zoo(ZOO_ALL, ZOO_BOX), "zoo_remote": lambda: step_zoo(ZOO_REMOTE, ZOO_BOX, tag="remote"),
         "train": step_train, "stage_lsweep": lambda: stage(LSWEEP_ROOTS), "loader_sweep": step_loader_sweep,
-        "file_reads": step_file_reads, "loader_trace": step_loader_trace, "block_sweep": step_block_sweep, "hw_sweep": step_hw_sweep, "engine_bench": step_engine_bench, "gpu_alone": step_gpu_alone, "ycc_bench": step_ycc_bench,
+        "file_reads": step_file_reads, "loader_trace": step_loader_trace, "block_sweep": step_block_sweep, "hw_sweep": step_hw_sweep, "engine_bench": step_engine_bench, "gpu_alone": step_gpu_alone, "ycc_bench": step_ycc_bench, "split_sweep": step_split_sweep,
         "stage_engine": lambda: stage(["datasets/in500/train/folder"]), "kernels_ptx": lambda: step_kernels_ptx(ZOO_BOX), "stage_train": lambda: stage(TRAIN_ROOTS),
         "stage_sweep": lambda: stage(SWEEP_ROOTS), "zoo_sweep": lambda: step_zoo_sweep(ZOO_BOX), "zoo_small": lambda: step_zoo(ZOO_SMALL, 480)}
 
 if __name__ == "__main__":
-    names = {"smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS, "a100": A100, "lsweep": LSWEEP_STEPS, "files": FILES_STEPS, "blocks": BLOCKS_STEPS, "hw": HW_STEPS, "engine": ENGINE_STEPS, "gpualone": GPUALONE_STEPS, "ycc": YCC_STEPS}.get(STEPS, STEPS).split(",")
+    names = {"smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS, "a100": A100, "lsweep": LSWEEP_STEPS, "files": FILES_STEPS, "blocks": BLOCKS_STEPS, "hw": HW_STEPS, "engine": ENGINE_STEPS, "gpualone": GPUALONE_STEPS, "ycc": YCC_STEPS, "split": SPLIT_STEPS}.get(STEPS, STEPS).split(",")
     t_all = time.time()
     if DONE_STEPS:
         record("resume", done=sorted(DONE_STEPS), zoo_rows=len(DONE_ZOO), train_configs=len(DONE_TRAIN))
