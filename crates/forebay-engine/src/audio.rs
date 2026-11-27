@@ -833,12 +833,29 @@ impl AudioLane {
             ..Default::default()
         });
         const ARENA: usize = 256 << 20;
-        let arena = cfg
-            .plan_window
-            .as_ref()
-            .map_or(ARENA, |w| crate::window_io::arena_bytes(w, ARENA));
+        // The read arena (resident: its pages are faulted in up front): twice the bytes of the
+        // batches in flight (a budget batch holds budget / mean duration clips), 32 to 256 MiB.
+        let arena = match &cfg.plan_window {
+            Some(w) => crate::window_io::arena_bytes(w, ARENA),
+            None => {
+                let mean_bytes =
+                    locs.iter().map(|l| l.2 as f64).sum::<f64>() / (locs.len().max(1) as f64);
+                let known: Vec<f64> = durations
+                    .iter()
+                    .copied()
+                    .filter(|d| d.is_finite() && *d > 0.0)
+                    .collect();
+                let mean_s = known.iter().sum::<f64>() / (known.len().max(1) as f64);
+                let clips = match &cfg.budget {
+                    Some(b) if mean_s > 0.0 => (b.seconds / mean_s).ceil().min(cfg.batch as f64),
+                    _ => cfg.batch as f64,
+                };
+                let in_flight = (cfg.lookahead + 2) as f64 * clips * mean_bytes;
+                ((2.0 * in_flight) as usize).clamp(32 << 20, ARENA)
+            }
+        };
         let sched = Scheduler::new(transport, forebay_core::arena::Arena::heap(arena), io_cfg);
-        let budget_units = ((ARENA as u64 * 3 / 4) / BUDGET_UNIT).max(1) as u32;
+        let budget_units = ((arena as u64 * 3 / 4) / BUDGET_UNIT).max(1) as u32;
 
         // Staging per batch: each clip's C planes packed at its planned length (a slot cap: the
         // window, or the manifest duration + 2% + 0.1 s, at most max_seconds). A budget bounds a

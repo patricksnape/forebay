@@ -1955,7 +1955,7 @@ impl VideoPlanner {
 
     pub fn new(cfg: VideoConfig) -> Result<Self> {
         let rt = cfg.tuning.runtime(2)?;
-        let model = open_video(&cfg, &rt, forebay_core::arena::Arena::heap(64 << 20))?;
+        let model = open_video(&cfg, &rt, &|_, _| 64 << 20)?;
         Ok(VideoPlanner { cfg, model, rt })
     }
 
@@ -2365,6 +2365,8 @@ struct VideoModel {
     /// Per video: (duration s, width, height); NaN / 0 when unknown.
     meta: Vec<(f64, u32, u32)>,
     sched: Scheduler,
+    /// The read arena's bytes (sched's).
+    arena_bytes: usize,
     indexes: Arc<Indexes>,
     index_stats: Arc<crate::video_source::IndexStats>,
     shapes: Vec<(u32, u32, u32)>,
@@ -2376,7 +2378,7 @@ struct VideoModel {
 fn open_video(
     cfg: &VideoConfig,
     rt: &tokio::runtime::Runtime,
-    arena: forebay_core::arena::Arena,
+    arena_bytes: &dyn Fn(u64, bool) -> usize,
 ) -> Result<VideoModel> {
     let remote = forebay_io::remote_store(&cfg.uri, cfg.endpoint.as_deref(), &cfg.region)
         .map_err(|e| Error::Read(e.to_string()))?;
@@ -2436,7 +2438,13 @@ fn open_video(
     let whole = folder_store
         .as_ref()
         .map(|_| Arc::new(crate::video_source::WholeObjects::new(512 << 20)));
-    let mut sched = Scheduler::new(transport.clone(), arena, io_cfg);
+    // The read arena from the source's size (its pages are faulted in up front: resident).
+    let arena_cap = arena_bytes(media_bytes, s3.is_some());
+    let mut sched = Scheduler::new(
+        transport.clone(),
+        forebay_core::arena::Arena::heap(arena_cap),
+        io_cfg,
+    );
     if let Some(w) = &whole {
         sched = sched.with_cache(w.clone());
     }
@@ -2576,6 +2584,7 @@ fn open_video(
         media_bytes,
         meta,
         sched,
+        arena_bytes: arena_cap,
         indexes,
         index_stats,
         shapes,
@@ -2612,8 +2621,11 @@ impl VideoLane {
         ctx.bind_to_thread()?;
         // Heap, not pinned: nothing is DMA'd from it (NVDEC takes the bitstream from host memory, the
         // CPU decoders read it; GPU copies come from their own pinned rings), and pinning 256 MiB
-        // took 145 ms of the lane's start-up.
-        let arena = forebay_core::arena::Arena::heap(cfg.arena_bytes);
+        // took 145 ms of the lane's start-up. (Sizing it to the source - a 6.9 MB dataset holds
+        // 256 MiB resident - deadlocked 3 runs in 6 at 32 MiB: some reads take arena space outside
+        // the byte budget. Kept at the configured size until that is found.)
+        let cap = cfg.arena_bytes;
+        let arena_for = move |_media: u64, _remote: bool| -> usize { cap };
         let VideoModel {
             remote,
             objects,
@@ -2631,7 +2643,8 @@ impl VideoLane {
             plan,
             bucket_videos,
             window,
-        } = open_video(&cfg, &rt, arena)?;
+            arena_bytes,
+        } = open_video(&cfg, &rt, &arena_for)?;
         let stats = Arc::new(LaneStats::default());
         stats
             .setup_ns
@@ -2800,7 +2813,7 @@ impl VideoLane {
         let fit = cfg.fit;
         let lookahead = cfg.lookahead.max(1);
         // Media bytes in flight (read, not yet decoded): 3/4 of the arena, in BUDGET_UNIT permits.
-        let budget_units = ((cfg.arena_bytes as u64 * 3 / 4) / BUDGET_UNIT).max(1) as u32;
+        let budget_units = ((arena_bytes as u64 * 3 / 4) / BUDGET_UNIT).max(1) as u32;
         let budget = Arc::new(tokio::sync::Semaphore::new(budget_units as usize));
         let jobs_io = CloseOnDrop(jobs.clone());
         let io = rt.spawn(async move {

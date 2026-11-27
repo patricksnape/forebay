@@ -53,6 +53,7 @@ Every entry also measures three loaders delivering the same batch to the GPU (zo
 | video_multiview (K400 val, 5 clips x 3 crops) | 264 views/s (decord, 12 workers) | 112/s; + decoded pool 311/s | ingested + pool 337/s; + hybrid 768/s (x2.9) |
 | detection_yolo (LVIS val2017, imgsz 640, Mosaic + perspective + HSV + flip, B 16) | 477/s (ultralytics YOLODataset, 8 workers) | 2,763/s (x5.8; CPU JPEG decode bound) | 4,173/s (x8.8; FBZC at 640, GPU decode) |
 | asr_lhotse (LibriSpeech 100 h, 16 kHz, 200 s budget batches) | 1,021/s (Lhotse DynamicBucketingSampler + collate_audio, 12 workers) | 2,393/s (x2.3; FLAC decode, 6 threads) | 2,483/s tuned (x2.4; data 13 GB > page cache) |
+| lerobot_pusht (pusht, 2 x 96^2 frames + state + 16-step actions, B 64) | 937/s (LeRobot __getitem__ path ported: PyAV seek + decode per sample, 8 workers) | 2,837/s (x3.0; AV1 in place, CPU decode) | |
 | sd_kohya (COCO + LVIS tags, 13 buckets, B 8) | 342/s (kohya dataset, 8 workers) | 3,000/s (x8.8) | |
 | detection_lvis (RFS + aspect grouping, B 16) | 330/s (detectron2 mapper, 12 workers) | 2,892/s (x8.8) | |
 
@@ -78,6 +79,7 @@ start-up and kernel compiles, is in the bench output as "cold").
 | video_multiview | +2.2 / +0.0 / 1.9 s | +0.3 / +0.6 / 0.5 s | +0.3 / +1.5 / 0.25 s (hybrid) |
 | detection_yolo | +1.5 / +0.0 / 0.64 s | +0.1 / +0.1 / 0.10 s | +0.2 / +0.2 / 0.09 s |
 | asr_lhotse | +0.4 / +0.0 / 0.44 s | +0.4 / +0.0 / 0.17 s (was +3.0 / +0.9 / 1.66 s) | +0.4 / +0.0 / 0.17 s |
+| lerobot_pusht | +0.4 / +0.0 / 0.79 s | +0.7 / +0.0 / 0.67 s (256 MiB resident read arena; open) | |
 | sd_kohya | +0.9 to +1.4 (8 / 12 workers) / +0.0 / 0.7 s | +1.1 / +0.2 / 0.5 s | |
 | detection_lvis | +1.0 / +0.2 / 1.2 s | +1.0 / +0.3 / 0.5 s | |
 
