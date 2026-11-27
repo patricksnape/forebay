@@ -400,7 +400,7 @@ impl ImageLane {
         kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None,
-        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_lens=None, jpeg_decode="cpu", nvjpeg_lib=None, short_edge=None, item_sizes=None, interpolation="bilinear"))]
+        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_lens=None, jpeg_decode="cpu", jpeg_share=0.25, nvjpeg_lib=None, short_edge=None, item_sizes=None, interpolation="bilinear"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -453,6 +453,7 @@ impl ImageLane {
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
         window_lens: Option<Vec<u64>>,
         jpeg_decode: &str,
+        jpeg_share: f32,
         nvjpeg_lib: Option<std::path::PathBuf>,
         short_edge: Option<(Vec<u32>, u32, u32)>,
         item_sizes: Option<Vec<(u32, u32)>>,
@@ -506,7 +507,12 @@ impl ImageLane {
         cfg.jpeg = match jpeg_decode {
             "cpu" => forebay_engine::JpegDecode::Cpu,
             "gpu" => forebay_engine::JpegDecode::Gpu,
-            "hardware" => forebay_engine::JpegDecode::Hardware,
+            "hardware" => {
+                if !(0.0..=1.0).contains(&jpeg_share) {
+                    return Err(PyValueError::new_err("jpeg_share: a fraction in [0, 1]"));
+                }
+                forebay_engine::JpegDecode::Hardware { share: jpeg_share }
+            }
             o => {
                 return Err(PyValueError::new_err(format!(
                     "jpeg: 'cpu', 'gpu' or 'hardware', not {o:?}"

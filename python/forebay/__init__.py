@@ -428,6 +428,8 @@ class _Image:
     jpeg: str = "cpu"
     #: "bilinear" (footprint-averaged bilinear) or "bicubic" (PIL / torchvision antialiased).
     interpolation: str = "bilinear"
+    #: jpeg="hardware": the share of items the JPEG engine decodes (by stream position; part of the spec).
+    jpeg_share: float = 0.25
 
 
 @dataclass(frozen=True)
@@ -550,7 +552,7 @@ class Pipeline:
               resize: str = "gpu", clips: dict | None = None, staging_mb: int = 0,
               format: str = "auto", decompress: str = "auto", crop_resize=None,
               letterbox: bool = False, buckets=None, bucket_of=None, column: str = "image",
-              jpeg: str = "cpu", short_edge=None, max_size: int = 1333, size_divisibility: int = 32,
+              jpeg: str = "cpu", jpeg_share: float = 0.25, short_edge=None, max_size: int = 1333, size_divisibility: int = 32,
               interpolation: str = "bilinear") -> Pipeline:
         """crop: "short_edge" (detection, detectron2 ResizeShortestEdge(short_edge, max_size, "choice")
         + ImageList padding: the short side resized to one of `short_edge` (drawn per image), the
@@ -609,12 +611,15 @@ class Pipeline:
         IDCT of the whole image and libjpeg-turbo's chroma upsampling / colour conversion, and the
         kernel cuts the crop as for PNG; pixels within the IDCT's rounding of the CPU decoder's, <= 3
         levels; CMYK and images nvJPEG cannot decode fall back to the CPU; needs libnvjpeg from the
-        CUDA toolkit or pip install nvidia-nvjpeg-cu13; resize="gpu"), or "hardware" (batched nvJPEG on
-        dedicated workers - the GPU's hardware JPEG engine on A100 / A30 / H100 / L4-class GPUs, nvJPEG's
-        GPU-hybrid batched decode on others (explain says which) - pulling chunks from the decode queue
-        the CPU threads share, so engine and threads split the batch by what each keeps up with;
-        progressive and 4:1:0 / 4:1:1 JPEGs go to the threads; same pixels as "gpu"; knobs
-        Tuning(hw_jpeg_batch, hw_jpeg_workers))."""
+        CUDA toolkit or pip install nvidia-nvjpeg-cu13; resize="gpu"), or "hardware": a fixed `jpeg_share`
+        of the items (chosen by a hash of their stream position, so every image always takes the same
+        path and batches are exactly reproducible) is decoded by batched nvJPEG workers - the GPU's
+        hardware JPEG engine on A100 / A30 / H100 / L4-class GPUs, nvJPEG's GPU-hybrid batched decode on
+        others (explain says which) - as "gpu" decodes (whole image, the kernel cuts the crop); the rest
+        by the CPU threads as "cpu". jpeg_share is part of the spec (it decides which decoder an image
+        gets, so it changes pixels within IDCT rounding / resampling): fixed, not tuned; explain reports
+        how busy each side is. Progressive, 4:1:0 / 4:1:1 and 12-bit JPEGs routed to the engine are
+        decoded on the CPU. Speed knobs (fb.tune sweeps them): Tuning(hw_jpeg_batch, hw_jpeg_workers)."""
         if format not in ("auto", "fbzc"):
             raise ValueError("format: 'auto' (JPEG / PNG) or 'fbzc'")
         if decompress not in ("auto", "gpu", "cpu"):
@@ -622,6 +627,8 @@ class Pipeline:
         if jpeg not in ("cpu", "gpu", "hardware"):
             raise ValueError("jpeg: 'cpu', 'gpu' (nvJPEG per image) or 'hardware' (batched nvJPEG: the GPU's JPEG "
                              "engine, with the CPU threads decoding the rest)")
+        if not 0.0 <= jpeg_share <= 1.0:
+            raise ValueError("jpeg_share: a fraction in [0, 1]")
         if jpeg in ("gpu", "hardware") and resize != "gpu":
             raise ValueError(f'jpeg="{jpeg}" needs resize="gpu"')
         if crop not in ("random_resized", "center", "cover", "none", "short_edge"):
@@ -641,7 +648,7 @@ class Pipeline:
         spec = _Image(hw, tuple(scale), tuple(ratio), flip, dct_scaling, resize, clips,
                       staging_mb, format, decompress, crop, crop_resize, bool(letterbox),
                       None if buckets is None else tuple(tuple(int(v) for v in b) for b in buckets),
-                      bucket_of, column, jpeg, interpolation)
+                      bucket_of, column, jpeg, interpolation, float(jpeg_share))
         if self._image is not None and self._image.column != column:
             if any(m.column == column for m in self._more_images):
                 return replace(self, _more_images=tuple(spec if m.column == column else m for m in self._more_images))
@@ -1816,7 +1823,8 @@ class Pipeline:
             clip_extra=_extra_spec(im.clips.get("extra")) if im.clips else None, staging_mb=im.staging_mb,
             clip_extra_rows=[int(r) for r in im.clips["extra_rows"]] if im.clips and im.clips.get("extra_rows") else None,
             format=im.format, blob=im.column, **(_decompress_args(im) if gpu else {}),
-            **({"jpeg_decode": im.jpeg, "nvjpeg_lib": _nvjpeg_path()} if gpu and im.jpeg != "cpu" else {}))
+            **({"jpeg_decode": im.jpeg, "jpeg_share": im.jpeg_share, "nvjpeg_lib": _nvjpeg_path()}
+               if gpu and im.jpeg != "cpu" else {}))
         spec = self._spec_kw()
         if spec.get("weights") is not None and im.clips:
             raise ValueError("where= / weights over rows do not apply to clip units yet")

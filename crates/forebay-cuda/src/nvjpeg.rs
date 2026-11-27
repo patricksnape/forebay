@@ -477,6 +477,33 @@ impl Drop for JpegDecoder {
     }
 }
 
+/// Whether the hardware JPEG engine decodes this JPEG, from its markers and header alone (no nvJPEG
+/// parse): baseline / extended sequential Huffman (SOF0 / SOF1), 8-bit, 1 or 3 components, a subsampling
+/// the engine supports (not 4:1:0 / 4:1:1). A batch that still fails falls back to the CPU.
+pub fn hw_decodable(jpeg: &[u8], info: &JpegInfo) -> bool {
+    if !(info.components == 1 || info.components == 3)
+        || !matches!(info.subsampling, 0 | 1 | 2 | 3 | 6)
+    {
+        return false;
+    }
+    let mut i = 2;
+    while i + 4 < jpeg.len() {
+        if jpeg[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        let m = jpeg[i + 1];
+        match m {
+            0xFF => i += 1,                                    // fill byte
+            0x01 | 0xD0..=0xD8 => i += 2,                      // no length
+            0xC0 | 0xC1 => return jpeg.get(i + 4) == Some(&8), // sequential Huffman: 8-bit precision
+            0xC2 | 0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF | 0xDA => return false,
+            _ => i += 2 + u16::from_be_bytes([jpeg[i + 2], jpeg[i + 3]]) as usize,
+        }
+    }
+    false
+}
+
 /// Batched decoding (one JPEG state, its parsed stream for support checks, the batch size it was
 /// initialised for, and the event after its last device work). One per thread.
 pub struct BatchDecoder {

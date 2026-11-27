@@ -45,11 +45,11 @@ def _folder(tmp_path, n=48):
     return root
 
 
-def _batches(root, jpeg, steps=3):
+def _batches(root, jpeg, steps=3, share=0.25):
     import torch
 
     p = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=16, seed=3, shuffle="none"))
-         .image(size=64, jpeg=jpeg, resize="gpu").to_torch("cuda:0", threads=2))
+         .image(size=64, jpeg=jpeg, jpeg_share=share, resize="gpu").to_torch("cuda:0", threads=2))
     it = iter(p)
     out = []
     for i, (_, b) in enumerate(it):
@@ -61,38 +61,42 @@ def _batches(root, jpeg, steps=3):
     return np.concatenate(out), r
 
 
-@gpu
-def test_hardware_matches_gpu_decode(tmp_path):
-    pytest.importorskip("torch")
-    root = _folder(tmp_path)
-    a, _ = _batches(root, "gpu")
-    b, r = _batches(root, "hardware")
-    # Both decode the whole image with nvJPEG (IDCT within a few levels of each other) and share the
-    # planes -> RGB and crop kernels: the same crops, pixels within IDCT rounding.
-    d = np.abs(a - b)
-    assert d.max() <= 8 and d.mean() < 0.5
-    line = next(s for s in r["summary"] if s.startswith("batched JPEG decode:"))
-    assert "hardware JPEG engine" in line or "GPU-hybrid" in line
+def _hw_line(r):
+    return next(s for s in r["summary"] if s.startswith("batched JPEG decode:"))
 
 
 @gpu
-def test_hardware_deterministic_across_runs(tmp_path):
-    """Which of the batched workers and the CPU threads takes an image depends on timing; both decode
-    the whole image and the kernel cuts the crop, so runs agree within IDCT rounding."""
+def test_hardware_exactly_reproducible(tmp_path):
+    """Items go to the engine or the CPU threads by a hash of their stream position: every image always
+    takes the same path, so two runs are identical."""
     pytest.importorskip("torch")
     root = _folder(tmp_path)
     a, _ = _batches(root, "hardware")
-    b, _ = _batches(root, "hardware")
-    d = np.abs(a - b)
-    assert d.max() <= 8 and d.mean() < 0.5
+    b, r = _batches(root, "hardware")
+    assert np.array_equal(a, b)
+    assert "hardware JPEG engine" in _hw_line(r) or "GPU-hybrid" in _hw_line(r)
 
 
 @gpu
-def test_hardware_leaves_progressive_to_cpu(tmp_path):
+def test_share_zero_is_cpu_decode(tmp_path):
     pytest.importorskip("torch")
     root = _folder(tmp_path)
-    _, r = _batches(root, "hardware")
-    line = next(s for s in r["summary"] if s.startswith("batched JPEG decode:"))
-    done, total = (int(v) for v in line.split(":")[1].split(" JPEGs")[0].split(" of "))
-    # (lookahead decodes past the 3 batches read) every 8th image is progressive: the decode threads take it
+    a, _ = _batches(root, "cpu")
+    b, _ = _batches(root, "hardware", share=0.0)
+    assert np.array_equal(a, b)
+
+
+@gpu
+def test_share_one_matches_gpu_decode(tmp_path):
+    """Everything to the engine: as jpeg="gpu" (whole-image nvJPEG + the same planes -> RGB and crop kernels),
+    pixels within IDCT rounding - except the progressive JPEGs, which the engine leaves to the CPU decoder."""
+    pytest.importorskip("torch")
+    root = _folder(tmp_path)
+    a, _ = _batches(root, "gpu")
+    b, r = _batches(root, "hardware", share=1.0)
+    rows = [i for i in range(len(a)) if i % 48 % 8 != 7]   # (storage order: shuffle="none")
+    d = np.abs(a[rows] - b[rows])
+    assert d.max() <= 8 and d.mean() < 0.5
+    done, total = (int(v) for v in _hw_line(r).split(":")[1].split(" JPEGs")[0].split(" of "))
+    # (lookahead decodes past the 3 batches read) every 8th image is progressive: the engine's CPU fallback
     assert total > 0 and 0 < done <= total * 7 / 8 + 1

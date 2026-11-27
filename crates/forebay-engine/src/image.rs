@@ -315,18 +315,20 @@ pub enum Resize {
 /// planes, then libjpeg-turbo's upsampling / colour conversion on the GPU; the crop is cut by the kernel
 /// as for PNG): pixels within IDCT rounding (<= 3 levels) of the CPU decoder's. Both need resize="gpu",
 /// not the decoded pool; an image the GPU path cannot decode is decoded on the CPU.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum JpegDecode {
     /// libjpeg-turbo on the decode threads (region + DCT-scaled decode).
     #[default]
     Cpu,
     /// nvJPEG per image on the decode threads (Huffman decode on the thread, IDCT on the GPU).
     Gpu,
-    /// nvJPEG batched on dedicated workers (tuning.hw_jpeg_workers, chunks of tuning.hw_jpeg_batch):
-    /// the GPU's hardware JPEG engine, or nvJPEG's GPU-hybrid batched decode where there is none. They
-    /// pull from the decode queue the CPU threads share, so the engine takes what it keeps up with and
-    /// the threads decode the rest (and what the engine cannot: progressive, 4:1:0 / 4:1:1).
-    Hardware,
+    /// A fixed `share` of the items (by a hash of their stream position, so every image always takes the
+    /// same path and batches are exactly reproducible) decoded by batched nvJPEG workers
+    /// (tuning.hw_jpeg_workers, chunks of tuning.hw_jpeg_batch) - the GPU's hardware JPEG engine, or
+    /// nvJPEG's GPU-hybrid batched decode where there is none - the rest by the CPU threads (region +
+    /// DCT-scaled). What the engine cannot decode (progressive, 4:1:0 / 4:1:1, 12-bit) is decoded on
+    /// the CPU by its worker. `share` is part of the spec (it decides which decoder an image gets).
+    Hardware { share: f32 },
 }
 
 #[derive(Debug, Clone)]
@@ -997,6 +999,38 @@ fn injected_fail(row: u64) -> bool {
     crate::debug::injected(crate::debug::Fault::Io, row)
 }
 
+/// Where an item's decode job goes: the CPU decode threads' queue, or (JpegDecode::Hardware) the batched
+/// workers' queue for a fixed share of the items, chosen by a hash of the item's stream position - so every
+/// image always takes the same path (batches are exactly reproducible) and the CPU threads keep their
+/// region + DCT-scaled decodes.
+#[derive(Clone)]
+struct JobRouter {
+    cpu: SyncSender<Job>,
+    /// (the batched workers' queue, positions hashing below this go there)
+    hw: Option<(SyncSender<Job>, u64)>,
+}
+
+impl JobRouter {
+    fn send(&self, job: Job) -> std::result::Result<(), std::sync::mpsc::SendError<Job>> {
+        if let Some((tx, below)) = &self.hw
+            && job.jpeg.is_some()
+            && route_hash(job.position) < *below
+        {
+            return tx.send(job);
+        }
+        self.cpu.send(job)
+    }
+}
+
+/// A fixed mix of an item's stream position (splitmix64 finaliser, salted so it is independent of the
+/// augmentation draws, which also key on the position).
+fn route_hash(position: u64) -> u64 {
+    let mut z = position ^ 0x6a09_e667_f3bc_c909;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
 struct Job {
     batch: Arc<Batch>,
     slot: usize,
@@ -1203,7 +1237,6 @@ impl Planes {
 fn planes_to_rgb(
     kernel: &forebay_cuda::triton::Kernel,
     stream: &Arc<CudaStream>,
-    planes: CudaSlice<u8>,
     at: PlaneAddrs,
     p: &Planes,
     b: &Batch,
@@ -1244,7 +1277,6 @@ fn planes_to_rgb(
         }
         .ok()?;
     }
-    drop(planes); // freed in stream order, after the kernel
     let ev = stream.record_event(None).ok()?;
     b.jpeg_bufs.lock().unwrap().push(buf);
     b.jpeg_events.lock().unwrap().push(ev);
@@ -1281,9 +1313,9 @@ fn decode_gpu_jpeg(
     let p = Planes::of(&dec.info(jpeg).ok()?)?;
     let (planes, at) = p.alloc(stream)?;
     dec.decode_planes(jpeg, at, stream).ok()?;
-    planes_to_rgb(
-        kernel, stream, planes, at, &p, b, slot, position, fixed, aug,
-    )
+    let d = planes_to_rgb(kernel, stream, at, &p, b, slot, position, fixed, aug);
+    drop(planes); // freed in stream order, after the kernel
+    d
 }
 
 /// PNG or FBZC (lossless sources such as optical-flow frames): decoded whole into the staging region; the
@@ -1523,10 +1555,10 @@ fn decode_worker(
     }
 }
 
-/// Batched nvJPEG decoding (JpegDecode::Hardware): chunks of up to `batch` jobs pulled from the decode
-/// queue the CPU threads share, so the hardware JPEG engine takes what it keeps up with and the threads
-/// the rest. What the backend cannot decode (progressive, 4:1:0 / 4:1:1, lossless, a failed batch) is
-/// decoded on this worker's CPU decoder.
+/// Batched nvJPEG decoding (JpegDecode::Hardware): chunks of up to `batch` jobs from the batched workers'
+/// queue (the share of items JobRouter sends there). What the backend cannot decode (progressive, 4:1:0 /
+/// 4:1:1, 12-bit, lossless, a failed batch) is decoded on this worker's CPU decoder (region + DCT-scaled,
+/// as the CPU threads would: deterministic, it depends only on the image).
 #[allow(clippy::too_many_arguments)]
 fn hw_decode_worker(
     jobs: Arc<Mutex<Receiver<Job>>>,
@@ -1566,8 +1598,8 @@ fn hw_decode_worker(
         }
         let t0 = std::time::Instant::now();
         let _c = crate::trace::span(c"image.hw.chunk").arg("items", chunk.len() as u64);
-        // Which items the batched backend takes (the rest decode on the CPU below).
-        let mut hw: Vec<(usize, Planes, CudaSlice<u8>, PlaneAddrs)> = Vec::new();
+        // Which items the engine takes (header + marker check, no nvJPEG parse); the rest decode on the CPU below.
+        let mut hw: Vec<(usize, Planes)> = Vec::new();
         for (i, job) in chunk.iter().enumerate() {
             begin_item(
                 job,
@@ -1581,52 +1613,79 @@ fn hw_decode_worker(
             let Some(j) = job.jpeg.as_ref() else { continue };
             if aug.format == forebay_image::Format::Fbzc
                 || forebay_image::is_lossless(j, aug.format)
-                || forebay_image::avif::is_avif(j)
             {
                 continue;
             }
-            if let Some(p) = bd.info(j).ok().as_ref().and_then(Planes::of)
-                && bd.supported(j)
-                && let Some((planes, at)) = p.alloc(&stream)
+            if let Ok(info) = bd.info(j)
+                && forebay_cuda::nvjpeg::hw_decodable(j, &info)
+                && let Some(p) = Planes::of(&info)
             {
-                hw.push((i, p, planes, at));
+                hw.push((i, p));
             }
         }
         let mut descs: Vec<Option<CropDesc>> = vec![None; chunk.len()];
-        if !hw.is_empty() {
+        // One plane arena for the chunk (256-byte aligned planes), freed after its kernels.
+        let sizes: Vec<(usize, usize)> = hw
+            .iter()
+            .map(|(_, p)| ((p.w * p.h) as usize, (p.cw * p.ch) as usize))
+            .collect();
+        let al = |n: usize| n.next_multiple_of(256);
+        let total: usize = sizes.iter().map(|&(y, c)| al(y) + 2 * al(c)).sum();
+        let arena = if hw.is_empty() {
+            None
+        } else {
+            // SAFETY: written by nvJPEG and read by the planes -> RGB kernels after it, on `stream`;
+            // freed in stream order after those kernels.
+            unsafe { stream.alloc::<u8>(total) }.ok()
+        };
+        if let Some(arena) = arena {
+            let base = arena.device_ptr(&stream).0;
+            let mut off = 0u64;
+            let at: Vec<PlaneAddrs> = hw
+                .iter()
+                .zip(&sizes)
+                .map(|((_, p), &(y, c))| {
+                    let a = [
+                        (base + off, p.w as usize),
+                        (base + off + al(y) as u64, p.cw as usize),
+                        (base + off + (al(y) + al(c)) as u64, p.cw as usize),
+                    ];
+                    off += (al(y) + 2 * al(c)) as u64;
+                    a
+                })
+                .collect();
             let jp: Vec<&[u8]> = hw
                 .iter()
                 .map(|h| &chunk[h.0].jpeg.as_ref().unwrap()[..])
                 .collect();
-            let at: Vec<PlaneAddrs> = hw.iter().map(|h| h.3).collect();
             let ok = {
                 let _d = crate::trace::span(c"image.decode.hw").arg("items", jp.len() as u64);
                 bd.decode(&jp, &at, &stream).is_ok()
             };
             if ok {
-                for (i, p, planes, at) in hw {
-                    let job = &chunk[i];
-                    let a = Aug {
+                for ((i, p), a) in hw.iter().zip(&at) {
+                    let job = &chunk[*i];
+                    let au = Aug {
                         out: job.batch.out,
                         ..aug
                     };
-                    descs[i] = planes_to_rgb(
+                    descs[*i] = planes_to_rgb(
                         &kernel,
                         &stream,
-                        planes,
-                        at,
-                        &p,
+                        *a,
+                        p,
                         &job.batch,
                         job.slot,
                         job.position,
                         job.crop,
-                        a,
+                        au,
                     );
-                    if descs[i].is_some() {
+                    if descs[*i].is_some() {
                         stats.hw_jpeg.fetch_add(1, Relaxed);
                     }
                 }
             }
+            drop(arena); // freed in stream order, after the kernels
         }
         for (i, job) in chunk.drain(..).enumerate() {
             let d = descs[i].take().or_else(|| {
@@ -2641,7 +2700,19 @@ impl ImageLane {
         // SAFETY: written by H2D before every kernel read.
         let dstage = unsafe { stream.alloc::<u8>(staging_bytes) }?;
 
-        let (job_tx, job_rx) = sync_channel::<Job>(slots * 2);
+        let (cpu_tx, job_rx) = sync_channel::<Job>(slots * 2);
+        let (hw_route, hw_rx) = match cfg.jpeg {
+            JpegDecode::Hardware { share } => {
+                let (tx, rx) = sync_channel::<Job>(slots * 2);
+                let below = (share.clamp(0.0, 1.0) as f64 * u64::MAX as f64) as u64;
+                (Some((tx, below)), Some(Arc::new(Mutex::new(rx))))
+            }
+            _ => (None, None),
+        };
+        let job_tx = JobRouter {
+            cpu: cpu_tx,
+            hw: hw_route,
+        };
         let fatal: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let dispatched = Arc::new(AtomicU64::new(0));
         let job_rx = Arc::new(Mutex::new(job_rx));
@@ -2656,10 +2727,7 @@ impl ImageLane {
             cpu_resize: cpu,
             format: cfg.format,
             gpu: cfg.gpu_decompress,
-            // Whole-image decodes: the decoded pool cuts uses from them, and with JpegDecode::Hardware the
-            // CPU threads decode like the batched workers (whole image, the kernel cuts the crop), so an
-            // image's pixels do not depend on which of them took it (within IDCT rounding).
-            full: cfg.gpu_pool_bytes > 0 || cfg.jpeg == JpegDecode::Hardware,
+            full: cfg.gpu_pool_bytes > 0,
             crop: cfg.crop,
             interp: cfg.interpolation,
         };
@@ -2686,7 +2754,7 @@ impl ImageLane {
                 .name("forebay-decode".into())
                 .spawn(move || decode_worker(j, d, aug, xc, st, gj, chunk))?;
         }
-        if cfg.jpeg == JpegDecode::Hardware {
+        if let Some(hw_rx) = hw_rx {
             let lib = forebay_cuda::nvjpeg::Nvjpeg::load_backend(cfg.nvjpeg_lib.as_deref())
                 .map_err(Error::Other)?;
             stats.hw_backend.store(
@@ -2698,7 +2766,7 @@ impl ImageLane {
             );
             let batch = cfg.tuning.hw_jpeg_batch.unwrap_or(32).max(1);
             for _ in 0..cfg.tuning.hw_jpeg_workers.unwrap_or(2).max(1) {
-                let (j, d) = (job_rx.clone(), done_tx.clone());
+                let (j, d) = (hw_rx.clone(), done_tx.clone());
                 let xc = cfg.clips.as_ref().and_then(|c| c.extra.clone());
                 let (st, c, l) = (stats.clone(), ctx.clone(), lib.clone());
                 std::thread::Builder::new()
