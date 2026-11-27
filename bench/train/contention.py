@@ -98,11 +98,11 @@ def to_model_input(img_u8_nhwc_or_nchw, mean, std):
 
 # --- loaders: each yields (images fp16 NCHW channels_last on the GPU, labels int64 on the GPU)
 
-def forebay_loader(index, batch, res, threads, num_classes, baked=None):
+def forebay_loader(index, batch, res, threads, num_classes, baked=None, jpeg="cpu", jpeg_share=0.25, resize="gpu"):
     import forebay as fb
 
     p = (fb.Pipeline(fb.Plan(fb.Dataset(index), batch=batch, seed=0))
-         .image(size=res, scale=(0.08, 1.0)))                 # RandomResizedCrop + flip on decode (FFCV's decoder)
+         .image(size=res, scale=(0.08, 1.0), jpeg=jpeg, jpeg_share=jpeg_share, resize=resize))  # RRC + flip on decode
     if baked:                                                 # the same pipeline reading a bake (forebay.bake)
         from forebay.bake import baked_pipeline
 
@@ -179,8 +179,18 @@ def synthetic(batch, res, num_classes):
 
 # --- measurements
 
-def time_train(trainer, batches, steps, warmup):
-    """Run warmup + steps training steps; returns img/s, GPU ms per step (CUDA events), host ms waiting for data."""
+def time_train(trainer, batches, steps, warmup, stream=None, profile=0):
+    """Run warmup + steps training steps (on `stream`, e.g. a high-priority one); returns img/s, GPU ms per step (CUDA
+    events), host ms waiting for data; profile > 0: the last `profile` steps under torch.profiler (CUPTI: every kernel
+    and copy in the process, forebay's included) -> a per-kernel GPU-time table."""
+    import contextlib
+
+    ctx = torch.cuda.stream(stream) if stream is not None else contextlib.nullcontext()
+    with ctx:
+        return _time_train(trainer, batches, steps, warmup, profile)
+
+
+def _time_train(trainer, batches, steps, warmup, profile):
     ev = [(torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)) for _ in range(steps)]
     wait = []
     for _ in range(warmup):
@@ -200,8 +210,49 @@ def time_train(trainer, batches, steps, warmup):
     torch.cuda.synchronize()
     dt = time.perf_counter() - t0
     gpu = [a.elapsed_time(b) for a, b in ev]
-    return dict(img_s=n / dt, gpu_ms_p50=statistics.median(gpu), gpu_ms_mean=statistics.fmean(gpu),
+    kernels = None
+    if profile:
+        kernels = _profile(trainer, batches, profile)
+    return dict(kernels=kernels, img_s=n / dt, gpu_ms_p50=statistics.median(gpu), gpu_ms_mean=statistics.fmean(gpu),
                 wait_ms_p50=1e3 * statistics.median(wait), wait_ms_mean=1e3 * statistics.fmean(wait), wall_s=dt)
+
+
+def _profile(trainer, batches, steps):
+    """GPU time per kernel / copy over `steps` joint steps (torch.profiler, CUDA activity: every kernel and copy in
+    the process, forebay's Rust-launched ones included), ms per step, plus subtotals: forebay's kernels (by the names
+    in forebay.kernels.signatures), host -> device copies, everything."""
+    try:
+        from torch.autograd import DeviceType
+        from torch.profiler import ProfilerActivity, profile
+
+        try:
+            from forebay.kernels.signatures import KERNEL_NAMES as fb_names
+        except ImportError:
+            fb_names = ("image_crop_resize", "jpeg_ycc_to_rgb", "blob_", "patch_gather", "color_convert", "augment",
+                        "randaugment", "mixup", "geometric", "heatmap", "mosaic")
+        with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
+            for _ in range(steps):
+                x, y = next(batches)
+                trainer.step(x, y)
+            torch.cuda.synchronize()
+        rows, tot, fbt, h2d = [], 0.0, 0.0, 0.0
+        for e in prof.key_averages():
+            if getattr(e, "device_type", None) != DeviceType.CUDA:
+                continue
+            t = (getattr(e, "device_time_total", None) or getattr(e, "self_device_time_total", 0) or 0) / 1e3 / steps
+            if not t:
+                continue
+            rows.append((e.key[:90], round(t, 3), e.count // max(steps, 1)))
+            tot += t
+            if any(n in e.key for n in fb_names):
+                fbt += t
+            if "HtoD" in e.key or "Memcpy H" in e.key:
+                h2d += t
+        rows.sort(key=lambda r: -r[1])
+        return dict(gpu_ms_per_step=round(tot, 2), forebay_kernels_ms=round(fbt, 2), h2d_ms=round(h2d, 2),
+                    top=rows[:30])
+    except Exception as e:  # noqa: BLE001 (CUPTI may be unavailable in a sandbox)
+        return dict(error=repr(e)[:300])
 
 
 def time_loader(batches, steps, warmup):
@@ -223,6 +274,12 @@ def main():
     ap.add_argument("--folder", help="ImageFolder root (torch DataLoader)")
     ap.add_argument("--baked", help="forebay bake of --index (loader forebay_baked)")
     ap.add_argument("--beton", help="FFCV .beton (loader ffcv)")
+    ap.add_argument("--resize", default="gpu", help="forebay crop / resize: gpu or cpu (finished pixels uploaded once)")
+    ap.add_argument("--trainer-priority", type=int, default=None,
+                    help="run the training step on a CUDA stream of this priority (e.g. -3: highest)")
+    ap.add_argument("--profile", type=int, default=0, help="profile this many joint steps (per-kernel GPU time)")
+    ap.add_argument("--jpeg", default="cpu", help="forebay JPEG decode: cpu / gpu / hardware")
+    ap.add_argument("--jpeg-share", type=float, default=0.25, help="jpeg=hardware: share of images to the engine")
     ap.add_argument("--loaders", default="forebay,torch", help="forebay, forebay_baked, torch, ffcv (comma list)")
     ap.add_argument("--arch", default="resnet18")
     ap.add_argument("--res", type=int, default=160)
@@ -246,16 +303,20 @@ def main():
                 cores=cores(), tag=a.tag)
 
     trainer = Trainer(a.arch, a.classes, a.batch, a.lr)
-    alone = time_train(trainer, synthetic(a.batch, a.res, a.classes), a.steps, a.warmup)
+    tstream = torch.cuda.Stream(priority=a.trainer_priority) if a.trainer_priority is not None else None
+    base["trainer_priority"] = a.trainer_priority
+    alone = time_train(trainer, synthetic(a.batch, a.res, a.classes), a.steps, a.warmup, stream=tstream)
     print(f"trainer alone ({a.arch} @ {a.res}, batch {a.batch}): {alone['img_s']:.0f} img/s, "
           f"GPU {alone['gpu_ms_p50']:.1f} ms/step", flush=True)
     for name in a.loaders.split(","):
         if name == "forebay":
-            make = lambda: forebay_loader(a.index, a.batch, a.res, a.threads, a.classes)  # noqa: E731
-            knob = dict(threads=a.threads or None)
+            make = lambda: forebay_loader(a.index, a.batch, a.res, a.threads, a.classes,  # noqa: E731
+                                          jpeg=a.jpeg, jpeg_share=a.jpeg_share, resize=a.resize)
+            knob = dict(threads=a.threads or None, jpeg=a.jpeg, jpeg_share=a.jpeg_share, resize=a.resize)
         elif name == "forebay_baked":
-            make = lambda: forebay_loader(a.index, a.batch, a.res, a.threads, a.classes, a.baked)  # noqa: E731
-            knob = dict(threads=a.threads or None, baked=a.baked)
+            make = lambda: forebay_loader(a.index, a.batch, a.res, a.threads, a.classes, a.baked,  # noqa: E731
+                                          jpeg=a.jpeg, jpeg_share=a.jpeg_share, resize=a.resize)
+            knob = dict(threads=a.threads or None, baked=a.baked, jpeg=a.jpeg, jpeg_share=a.jpeg_share, resize=a.resize)
         elif name == "ffcv":
             make = lambda: ffcv_loader(a.beton, a.batch, a.res, workers, a.classes)  # noqa: E731
             knob = dict(workers=workers, beton=os.path.basename(a.beton))
@@ -273,7 +334,7 @@ def main():
         u = _bench.Usage()
         with u:
             g = make()
-            joint = time_train(trainer, g, a.steps, a.warmup)
+            joint = time_train(trainer, g, a.steps, a.warmup, stream=tstream, profile=a.profile)
         joint_res = u.line()
         g.close()
         bound = min(alone["img_s"], ld["img_s"])
@@ -283,7 +344,7 @@ def main():
                    joint_wait_ms_mean=joint["wait_ms_mean"], joint_resources=joint_res,
                    contention=1 - joint["img_s"] / bound,
                    step_slowdown=joint["gpu_ms_p50"] / alone["gpu_ms_p50"] - 1,
-                   bound_by="loader" if ld["img_s"] < alone["img_s"] else "trainer")
+                   bound_by="loader" if ld["img_s"] < alone["img_s"] else "trainer", kernels=joint["kernels"])
         print(f"  {name:8s} loader alone {ld['img_s']:7.0f} img/s | joint {joint['img_s']:7.0f} img/s "
               f"(contention {rec['contention']:+.1%}, step GPU {joint['gpu_ms_p50']:.1f} ms = "
               f"{rec['step_slowdown']:+.1%}, wait {joint['wait_ms_p50']:.1f} ms) | {joint_res}", flush=True)
