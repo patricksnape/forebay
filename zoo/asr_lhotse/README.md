@@ -28,3 +28,12 @@ Gaps:
   forebay's budget is a hard ceiling (a fixed memory bound).
 - Different (equal statistics): Lhotse picks a random ready bucket from a 20k-cut buffer;
   forebay emits each bucket's batch when it fills in the shuffled stream.
+
+Bench (`python zoo/asr_lhotse/bench.py LIBRISPEECH_LANCE LIBRISPEECH_DIR`): Lhotse's own stack
+(prepare_librispeech, DynamicBucketingSampler, collate_audio in a DataLoader) vs forebay.
+- FIXED (found by the bench): the audio lane staged every batch as B x max_seconds (256 x 30 s =
+  491 MB pinned per region, the device pool likewise): +3.0 GB RAM, +0.9 GB VRAM, 1.7 s to the first
+  batch. Clips are now packed by their planned lengths and a budget sizes the staging (200 s: 13 MB):
+  +0.4 GB / +0.0 GB / 0.17 s, and 1,713 -> 2,393 /s.
+- fb.tune sweeps the audio lane's decode threads.
+

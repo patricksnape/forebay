@@ -163,8 +163,11 @@ struct Batch {
     rows: Vec<u64>,
     positions: Vec<u64>,
     staging: Arc<PinnedRegion>,
-    /// Samples per channel each slot may hold (staging stride / 4 / channels).
-    slot_samples: usize,
+    /// Per slot: its planes' start in staging (floats) and the samples per channel it may hold
+    /// (packed by the clips' planned lengths: a budget batch's staging is its budget, not B x
+    /// max_seconds).
+    offs: Vec<usize>,
+    caps: Vec<usize>,
     lengths: Mutex<Vec<u32>>,
     left: AtomicUsize,
     fails: AtomicUsize,
@@ -259,14 +262,16 @@ fn decode_worker(
                     let s = (draw(shape.seed, job.position) * (total - w + 1) as f64) as usize;
                     (s.min(total - w), w)
                 }
-                _ => (0, total.min(b.slot_samples)),
+                _ => (0, total.min(b.caps[job.slot])),
             };
             for c in 0..ch {
-                // SAFETY: slot `job.slot` owns channel planes [slot, c] of slot_samples floats in the
-                // staging region (laid out [B, C, slot_samples]); only this job writes them.
+                // SAFETY: slot `job.slot` owns its C planes of caps[slot] floats from offs[slot] in
+                // the staging region (checked to fit when the batch was laid out); only this job
+                // writes them.
                 let dst = unsafe {
                     std::slice::from_raw_parts_mut(
-                        (b.staging.as_ptr() as *mut f32).add((job.slot * ch + c) * b.slot_samples),
+                        (b.staging.as_ptr() as *mut f32)
+                            .add(b.offs[job.slot] + c * b.caps[job.slot]),
                         len,
                     )
                 };
@@ -313,6 +318,8 @@ pub struct AudioLane {
     next: u64,
     len: u64,
     slot_samples: usize,
+    /// Bytes of each pooled device batch.
+    pool_bytes: usize,
     fatal: Arc<Mutex<Option<String>>>,
 }
 
@@ -775,6 +782,17 @@ impl AudioPlanner {
     }
 }
 
+/// A device batch of `need` bytes fits the pooled buffers.
+fn check_pool(need: usize, have: usize) -> Result<()> {
+    if need > have {
+        return Err(Error::Other(format!(
+            "audio: a batch of {need} bytes exceeds the device buffers ({have}): its clips are longer \
+             than their manifest durations"
+        )));
+    }
+    Ok(())
+}
+
 impl AudioLane {
     pub fn new(cfg: AudioConfig) -> Result<Self> {
         if cfg.batch == 0 || cfg.rate == 0 || !(1..=2).contains(&cfg.channels) {
@@ -822,14 +840,41 @@ impl AudioLane {
         let sched = Scheduler::new(transport, forebay_core::arena::Arena::heap(arena), io_cfg);
         let budget_units = ((ARENA as u64 * 3 / 4) / BUDGET_UNIT).max(1) as u32;
 
-        // Staging: [B, C, slot_samples] float32 per batch.
+        // Staging per batch: each clip's C planes packed at its planned length (a slot cap: the
+        // window, or the manifest duration + 2% + 0.1 s, at most max_seconds). A budget bounds a
+        // batch's planned seconds, so its staging is the budget's (LibriSpeech, 200 s: 13 MB, not
+        // 256 x 30 s = 491 MB); without one, batch x the largest slot.
         let ch = cfg.channels as usize;
         let max_samples = (cfg.max_seconds * cfg.rate as f64).ceil() as usize;
         let slot_samples = cfg
             .window
             .map_or(max_samples, |w| (w * cfg.rate as f64).round() as usize)
             .max(1);
-        let staging_bytes = cfg.batch * ch * slot_samples * 4;
+        let rate = cfg.rate as f64;
+        let margin = (rate / 10.0) as usize; // (0.1 s)
+        let caps: Arc<Vec<usize>> = Arc::new(
+            (0..n as usize)
+                .map(|r| match (cfg.window, durations.get(r).copied()) {
+                    (Some(_), _) => slot_samples,
+                    (None, Some(d)) if d.is_finite() && d > 0.0 => {
+                        ((d * rate * 1.02).ceil() as usize + margin).min(max_samples)
+                    }
+                    _ => max_samples,
+                })
+                .collect(),
+        );
+        let full = cfg.batch * ch * slot_samples;
+        let budget_floats = cfg.budget.as_ref().map(|b| {
+            let secs = b.bucket_seconds.iter().copied().fold(b.seconds, f64::max);
+            (((secs * rate * 1.02).ceil() as usize + cfg.batch * margin) * ch).min(full)
+        });
+        let staging_floats = budget_floats.unwrap_or(full);
+        let staging_bytes = staging_floats * 4;
+        // The device batch [B, C, T]: a padded budget bounds B x T as well.
+        let pool_bytes = match &cfg.budget {
+            Some(b) if b.padded && cfg.window.is_none() => staging_bytes,
+            _ => full * 4,
+        };
         let regions = cfg.lookahead.max(1) + 2;
         let (free_tx, free_rx) = sync_channel::<Arc<PinnedRegion>>(regions);
         for _ in 0..regions {
@@ -837,7 +882,7 @@ impl AudioLane {
                 .send(Arc::new(PinnedRegion::alloc(&ctx, staging_bytes)?))
                 .map_err(|e| Error::Other(e.to_string()))?;
         }
-        let pool = BufferPool::new(ctx.clone(), staging_bytes, cfg.max_batches_out);
+        let pool = BufferPool::new(ctx.clone(), pool_bytes, cfg.max_batches_out);
 
         let (job_tx, job_rx) = sync_channel::<Job>(cfg.batch * 2);
         let job_rx = Arc::new(Mutex::new(job_rx));
@@ -860,6 +905,7 @@ impl AudioLane {
 
         let fatal: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let (fatal_io, sched2, rank) = (fatal.clone(), sched.clone(), cfg.rank);
+        let caps2 = caps.clone();
         let (start, lookahead) = (cfg.start_step, cfg.lookahead.max(1));
         let cfg_batch = cfg.batch;
         let io = rt.spawn(async move {
@@ -961,13 +1007,29 @@ impl AudioLane {
                     return;
                 };
                 let k = items.len();
+                let rows: Vec<u64> = items.iter().map(|i| i.0).collect();
+                let slot_caps: Vec<usize> = rows.iter().map(|&r| caps2[r as usize]).collect();
+                let mut offs = Vec::with_capacity(k);
+                let mut at = 0usize;
+                for &c in &slot_caps {
+                    offs.push(at);
+                    at += c * ch;
+                }
+                if at > staging_floats {
+                    *fatal_io.lock().unwrap() = Some(format!(
+                        "step {s}: its clips' planned samples ({at}) exceed the staging ({staging_floats}): \
+                         the budget does not bound this batch"
+                    ));
+                    return;
+                }
                 let b = Arc::new(Batch {
                     step: s,
                     bucket: items.first().map_or(0, |i| i.2),
-                    rows: items.iter().map(|i| i.0).collect(),
+                    rows,
                     positions: items.iter().map(|i| i.1).collect(),
                     staging,
-                    slot_samples,
+                    offs,
+                    caps: slot_caps,
                     lengths: Mutex::new(vec![0; k]),
                     left: AtomicUsize::new(k),
                     fails: AtomicUsize::new(0),
@@ -1005,6 +1067,7 @@ impl AudioLane {
             pending: BTreeMap::new(),
             len,
             slot_samples,
+            pool_bytes,
             fatal,
         })
     }
@@ -1082,10 +1145,11 @@ impl AudioLane {
             None => lengths.iter().copied().max().unwrap_or(1).max(1) as usize,
         };
         let rows = lengths.len();
+        check_pool(rows * ch * t * 4, self.pool_bytes)?;
         let out = self.pool.get(&self.stream)?;
         let base = out.device_ptr(&self.stream).0;
         // Zero the [B, C, T] batch, then each clip's samples into its rows (async from pinned).
-        // SAFETY: the pooled buffer holds batch * C * slot_samples >= rows * C * t floats.
+        // SAFETY: the pooled buffer holds pool_bytes >= rows * C * t floats (checked above).
         unsafe { sys::cuMemsetD8Async(base, 0, rows * ch * t * 4, self.stream.cu_stream()) };
         for (slot, &n) in lengths.iter().enumerate() {
             for c in 0..ch {
@@ -1100,7 +1164,7 @@ impl AudioLane {
                         base + (((slot * ch + c) * t) * 4) as u64,
                         b.staging
                             .as_ptr()
-                            .add((slot * ch + c) * self.slot_samples * 4)
+                            .add((b.offs[slot] + c * b.caps[slot]) * 4)
                             as *const std::ffi::c_void,
                         n as usize * 4,
                         self.stream.cu_stream(),

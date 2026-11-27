@@ -175,7 +175,7 @@ def default_grid(pipe) -> dict:
             g["local_window"] = [1, 2, 4]
     if "python" in lanes:
         g["steps_in_flight"] = [1, 2, 3, 4]
-    if lanes & {"image", "python", "patches"}:
+    if lanes & {"image", "python", "patches", "audio"}:
         g["threads"] = [4, 6, 8, 12, 16]
     if "image" in lanes:
         g["staging_buffers"] = [2, 3, 4, 6, 8]
