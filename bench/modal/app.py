@@ -43,6 +43,8 @@ image = (
     .run_commands('cp -r /src/forebay/. "$(python -c \'import forebay, os; print(os.path.dirname(forebay.__file__))\')/"')
     .env({"PYTHONUNBUFFERED": "1"})
     .add_local_dir(str(REPO / "zoo"), "/home/psnape/git/forebay/zoo", ignore=["**/__pycache__"])
+    .add_local_dir(str(REPO / "bench" / "loadbench"), "/home/psnape/git/forebay/bench/loadbench",   # (flow_raft)
+                   ignore=["**/__pycache__"])
     .add_local_file(str(HERE / "runbook.py"), "/bench/runbook.py")
     .add_local_file(str(HERE / "sitecustomize.py"), "/bench/site/sitecustomize.py")
 )

@@ -23,6 +23,8 @@ PY = sys.executable
 
 SMOKE = "preflight,hostcheck,copy,micro,gds,kernels,kernels_cached,nvdec,zoo_small"
 PROBE = "preflight,hostcheck,gds,stage_probe"
+FULL = "preflight,hostcheck,stage_all,micro,gds,kernels,kernels_cached,nvdec,zoo_all,zoo_remote,cores_sweep"
+ZOO_BOX = int(os.environ.get("RUNBOOK_ZOO_BOX", "420"))   # seconds per zoo entry
 SUBSET = ["datasets/zoo/lerobot", "datasets/zoo/pusht-index", "datasets/wflw", "rwsa-local/repo", "wflw-meta",
           "datasets/zoo/coco-wds", "datasets/zoo/coco-wds-baked", "datasets/k400/val320g05",
           "datasets/zoo/k400-g05-index", "datasets/k400/lance/val320g05"]
@@ -34,6 +36,34 @@ ZOO_SMALL = {
     "video_multiview": [f"{S}/datasets/k400/val320g05", f"{S}/datasets/zoo/k400-g05-index",
                         f"{S}/datasets/k400/lance/val320g05"],
 }
+
+
+V = str(VOLS)                                    # the Volume itself (network store: the S3 stand-in)
+ZOO_ALL = {   # = ~/.cache/claude-scratch/zoo-prof/run.sh, ordered by value (CPU-JPEG group, GPU/PCIe group, video, rest)
+    "image_cls_timm": [f"{S}/datasets/in500/train/folder", f"{S}/datasets/zoo/in500-index", f"{S}/datasets/zoo/in500-cls-baked"],
+    "clip_wds": ZOO_SMALL["clip_wds"],
+    "metric_learning": [f"{S}/datasets/in500/train/folder", f"{S}/datasets/zoo/in500-index", f"{S}/datasets/zoo/in500-ml-baked"],
+    "detection_lvis": [f"{S}/datasets/zoo/lvis-val2017"],
+    "detection_yolo": [f"{S}/datasets/zoo/lvis-val2017", f"{S}/datasets/zoo/lvis/lvis_v1_val.json", f"{S}/datasets/zoo/yolo-lvis"],
+    "sd_kohya": [f"{S}/datasets/zoo/kohya-lvis"],
+    "landmarks_rwsa": ZOO_SMALL["landmarks_rwsa"],
+    "flow_raft": [f"{S}/datasets/flow/sintel", f"{S}/roofline-sintel", f"{S}/datasets/zoo/sintel-raft-baked"],
+    "medical_monai": [f"{S}/datasets/medical/Task09_Spleen", f"{S}/datasets/zoo"],
+    "video_multiview": ZOO_SMALL["video_multiview"],
+    "faces_star": [f"{S}/datasets/body/w7/lance", f"{S}/datasets/body/w7"],
+    "lerobot_pusht": ZOO_SMALL["lerobot_pusht"],
+    "asr_lhotse": [f"{S}/datasets/librispeech/lance-train-clean-100", f"{S}/datasets/librispeech"],
+    "av2_cbgs": [f"{S}/datasets/zoo/av2-index"],
+    "ava256": [f"{S}/datasets/zoo/ava256/20230405--1635--AAN112/decoder", f"{S}/datasets/zoo/ava256-index",
+               f"{S}/datasets/zoo/ava256-baked"],
+}
+ZOO_REMOTE = {   # read straight from the Volume (no local copy)
+    "clip_wds": [f"{V}/datasets/zoo/coco-wds", f"{V}/datasets/zoo/coco-wds-baked"],
+    "video_multiview": [f"{V}/datasets/k400/val320g05", f"{V}/datasets/zoo/k400-g05-index", f"{V}/datasets/k400/lance/val320g05"],
+    "asr_lhotse": [f"{V}/datasets/librispeech/lance-train-clean-100", f"{S}/datasets/librispeech"],
+    "lerobot_pusht": [f"{V}/datasets/zoo/lerobot/pusht", f"{V}/datasets/zoo/pusht-index"],
+}
+SWEEP = ["image_cls_timm", "lerobot_pusht", "clip_wds"]   # CPU-bound entries: rate vs cores
 
 
 def record(step, **kw):
@@ -101,7 +131,15 @@ def step_preflight():
 
 PACKED = ["datasets/wflw", "datasets/k400/val320g05", "datasets/zoo/coco", "datasets/zoo/yolo-lvis",
           "datasets/medical/Task09_Spleen", "datasets/body/w7", "datasets/zoo/av2", "datasets/in500/train/folder",
-          "datasets/flow/sintel"]
+          "datasets/flow/sintel", "datasets/librispeech/LibriSpeech/train-clean-100"]
+PLAIN = ["datasets/zoo/lerobot", "datasets/zoo/pusht-index", "rwsa-local/repo", "wflw-meta", "datasets/zoo/coco-wds",
+         "datasets/zoo/coco-wds-baked", "datasets/zoo/k400-g05-index", "datasets/k400/lance/val320g05",
+         "datasets/zoo/in500-index", "datasets/zoo/av2-index", "datasets/zoo/ava256", "datasets/zoo/ava256-index",
+         "datasets/zoo/spleen8-plain", "datasets/zoo/spleen8-thr", "datasets/zoo/lvis", "datasets/zoo/lvis-val2017",
+         "datasets/zoo/kohya-lvis", "roofline-sintel", "datasets/zoo/lvis-val2017-baked", "datasets/zoo/kohya-lvis-baked",
+         "datasets/zoo/yolo-lvis-baked", "datasets/zoo/ava256-baked", "datasets/zoo/sintel-raft-baked",
+         "datasets/librispeech/lance-train-clean-100", "datasets/librispeech/lhotse-manifests",
+         "datasets/zoo/in500-cls-baked", "datasets/zoo/in500-ml-baked"]
 
 
 def stage(roots, threads=32):
@@ -305,23 +343,37 @@ def step_nvdec():
     record("nvdec", rc=rc, s=round(dt, 1), out=[l for l in tail.splitlines() if l.startswith("NVDEC")] or tail[-1500:])
 
 
-def step_zoo(entries, box_s):
+def step_zoo(entries, box_s, tag="zoo", cores=None):
     link()
     env = {"ZOO_PROFILE_ONLY": "1", "TRITON_CACHE_DIR": ROOT + "/vol/triton-cache"}
+    pre = []
+    if cores:
+        env["BENCH_CORES"] = str(cores)
+        pre = ["taskset", "-c", f"0-{cores - 1}"]
     for name, args in entries.items():
-        rc, dt, tail = sh([PY, "-u", f"{ZOO}/{name}/bench.py", *args], "zoo", box_s, env=env, log_name=f"zoo-{name}")
-        keep = [l[:300] for l in tail.splitlines() if l.startswith(("profile", "  resources", "resources", "ZOOPROFILE"))
-                or "/s" in l][-12:]
-        record("zoo", entry=name, rc=rc, s=round(dt, 1), lines=keep or tail[-1500:])
+        rc, dt, tail = sh([*pre, PY, "-u", f"{ZOO}/{name}/bench.py", *args], tag, box_s, env=env,
+                          log_name=f"{tag}-{name}")
+        log = (OUT / f"{tag}-{name}.log").read_text(errors="replace")
+        prof = [json.loads(l[len("ZOOPROFILE "):]) for l in log.splitlines() if l.startswith("ZOOPROFILE ")]
+        keep = [l[:300] for l in tail.splitlines() if l.lstrip().startswith(("profile", "resources", "explain"))][-10:]
+        record(tag, entry=name, cores=cores, rc=rc, s=round(dt, 1), profiles=prof, lines=keep if prof else tail[-1500:])
+
+
+def step_cores_sweep(box_s):
+    n = len(os.sched_getaffinity(0))
+    for k in sorted({max(1, n // 4), max(1, n // 2), n}):
+        step_zoo({e: ZOO_ALL[e] for e in SWEEP}, box_s, tag=f"cores{k}", cores=k)
 
 
 STEP = {"preflight": step_preflight, "copy": step_copy, "micro": step_micro,
         "kernels": lambda: kernels("kernels", False), "kernels_cached": lambda: kernels("kernels_cached", True),
         "nvdec": step_nvdec, "gds": step_gds, "hostcheck": step_hostcheck,
-        "stage_probe": step_stage_probe, "zoo_small": lambda: step_zoo(ZOO_SMALL, 480)}
+        "stage_probe": step_stage_probe, "stage_all": lambda: stage(PACKED + PLAIN),
+        "zoo_all": lambda: step_zoo(ZOO_ALL, ZOO_BOX), "zoo_remote": lambda: step_zoo(ZOO_REMOTE, ZOO_BOX, tag="remote"),
+        "cores_sweep": lambda: step_cores_sweep(ZOO_BOX), "zoo_small": lambda: step_zoo(ZOO_SMALL, 480)}
 
 if __name__ == "__main__":
-    names = {"smoke": SMOKE, "probe": PROBE}.get(STEPS, STEPS).split(",")
+    names = {"smoke": SMOKE, "probe": PROBE, "full": FULL}.get(STEPS, STEPS).split(",")
     t_all = time.time()
     for n in names:
         t0 = time.time()
