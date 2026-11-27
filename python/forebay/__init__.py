@@ -419,6 +419,8 @@ class _Image:
     bucket_of: object = None
     column: str = "image"
     jpeg: str = "cpu"
+    #: "bilinear" (footprint-averaged bilinear) or "bicubic" (PIL / torchvision antialiased).
+    interpolation: str = "bilinear"
 
 
 @dataclass(frozen=True)
@@ -540,7 +542,8 @@ class Pipeline:
               resize: str = "gpu", clips: dict | None = None, staging_mb: int = 0,
               format: str = "auto", decompress: str = "auto", crop_resize=None,
               letterbox: bool = False, buckets=None, bucket_of=None, column: str = "image",
-              jpeg: str = "cpu", short_edge=None, max_size: int = 1333, size_divisibility: int = 32) -> Pipeline:
+              jpeg: str = "cpu", short_edge=None, max_size: int = 1333, size_divisibility: int = 32,
+              interpolation: str = "bilinear") -> Pipeline:
         """crop: "short_edge" (detection, detectron2 ResizeShortestEdge(short_edge, max_size, "choice")
         + ImageList padding: the short side resized to one of `short_edge` (drawn per image), the
         long side capped at max_size, placed top-left on a batch canvas of the batch's largest
@@ -565,6 +568,9 @@ class Pipeline:
         bucket index per row, or an attribute name) and every batch is one bucket (a window plan
         with a strict Homogeneous rule; batch["image"] is [B, 3, h, w] of that bucket). The crop
         applies per bucket: letterbox=True gives aspect-preserving padded inputs (detection).
+
+        interpolation: "bilinear" (forebay's footprint-averaged bilinear) or "bicubic" (PIL /
+        torchvision antialiased bicubic: OpenCLIP's and torchvision's default).
 
         resize: "gpu" (decode threads only decode the crop; a kernel resizes on the lane stream) or
         "cpu" (decode threads also resize, flip and lay out; the GPU only receives a copy).
@@ -621,7 +627,7 @@ class Pipeline:
         spec = _Image(hw, tuple(scale), tuple(ratio), flip, dct_scaling, resize, clips,
                       staging_mb, format, decompress, crop, crop_resize, bool(letterbox),
                       None if buckets is None else tuple(tuple(int(v) for v in b) for b in buckets),
-                      bucket_of, column, jpeg)
+                      bucket_of, column, jpeg, interpolation)
         if self._image is not None and self._image.column != column:
             if any(m.column == column for m in self._more_images):
                 return replace(self, _more_images=tuple(spec if m.column == column else m for m in self._more_images))
@@ -2081,6 +2087,8 @@ class Pipeline:
         elif im.crop != "random_resized":
             kw.update(crop_mode=im.crop, crop_resize=None if im.crop_resize is None else list(im.crop_resize),
                       letterbox=im.letterbox)
+        if im.interpolation != "bilinear":
+            kw["interpolation"] = im.interpolation
         if im.buckets:
             kw.update(buckets=list(im.buckets), sample_buckets=self._image_buckets().tolist())
         lane = _forebay.ImageLane(*args, **kw)

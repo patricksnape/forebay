@@ -31,7 +31,7 @@ pub use forebay_core::Buf;
 pub use forebay_plan::Align;
 pub use image::{
     CenterResize, CropMode, Extra, ExtraCodec, ImageBatch, ImageClips, ImageConfig, ImageLane,
-    Resize, Source,
+    Interp, Resize, Source,
 };
 pub use tensor::{TensorBatch, TensorConfig, TensorLane, TensorSpec};
 pub use tuning::Tuning;

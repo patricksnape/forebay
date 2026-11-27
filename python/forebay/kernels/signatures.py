@@ -73,7 +73,7 @@ def declarations() -> list:
         # The image lane's GPU resize.
         _k("forebay.kernels.image:image_crop_resize",
            {"staging": In("staging", "uint8"), "d64": In("d64", "int64"), "d32": In("d32", "int32"),
-            "df": In("df", "float32"), "out": In("out", "uint8"), **_ints("dw", "dh")},
+            "df": In("df", "float32"), "out": In("out", "uint8"), **_ints("dw", "dh", "MODE")},
            {"BLOCK": 256}, name="image_crop_resize"),
         # Augment (forebay_engine::augment_exec).
         _augment_main(0, "augment_main_part", ({"out_ptr": "float32"},)),

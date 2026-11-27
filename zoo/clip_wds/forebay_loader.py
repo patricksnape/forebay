@@ -11,7 +11,7 @@ def pipeline(root: str, batch: int, train: bool, tokenizer, column: str = "txt",
              tokenize_workers: int = 4):
     p = fb.Pipeline(fb.Plan(fb.Dataset(root), batch=batch, seed=0, shuffle=shuffle))
     if train:
-        p = p.image(size=224, scale=(0.9, 1.0))
+        p = p.image(size=224, scale=(0.9, 1.0), interpolation="bicubic")
     else:
-        p = p.image(size=224, crop="center", crop_resize=224)
+        p = p.image(size=224, crop="center", crop_resize=224, interpolation="bicubic")
     return p.augment(fb.Normalize(MEAN, STD)).text(column, *ops, tokenizer=tokenizer, workers=tokenize_workers)

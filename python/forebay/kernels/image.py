@@ -1,6 +1,7 @@
 """The image lane's kernels. image_crop_resize: batched crop + resize (the Triton port of forebay-cuda's crop_resize.cu): packed RGB images of
-different sizes in one staging buffer -> planar uint8 [B, 3, dh, dw]. Downscaling averages n x n
-bilinear samples over the output pixel's footprint (n = ceil(scale), capped at 4).
+different sizes in one staging buffer -> planar uint8 [B, 3, dh, dw]. MODE 0: downscaling averages
+n x n bilinear samples over the output pixel's footprint (n = ceil(scale), capped at 4); MODE 1:
+PIL / torchvision antialiased bicubic (a = -0.5, support 2 x the downscale, normalised weights).
 
 descs: the CropDesc array (40 bytes each: u64 offset; i32 width, height; f32 x, y, w, h; i32 flip),
 passed three times as int64 / int32 / float32 views."""
@@ -10,7 +11,17 @@ from triton.language.extra import libdevice
 
 
 @triton.jit
-def image_crop_resize(staging, d64, d32, df, out, dw, dh, BLOCK: tl.constexpr):
+def _cubic(x):
+    """Keys cubic (a = -0.5: PIL's bicubic)."""
+    a = -0.5
+    t = tl.abs(x)
+    near = ((a + 2.0) * t - (a + 3.0)) * t * t + 1.0
+    far = ((a * t - 5.0 * a) * t + 8.0 * a) * t - 4.0 * a
+    return tl.where(t < 1.0, near, tl.where(t < 2.0, far, 0.0))
+
+
+@triton.jit
+def image_crop_resize(staging, d64, d32, df, out, dw, dh, MODE, BLOCK: tl.constexpr):
     b = tl.program_id(0)
     offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
     live = offs < dw * dh
@@ -36,7 +47,46 @@ def image_crop_resize(staging, d64, d32, df, out, dw, dh, BLOCK: tl.constexpr):
     bl = tl.zeros([BLOCK], tl.float32)
     wf = w.to(tl.float32)
     hf = h.to(tl.float32)
-    for j in range(0, ny):
+    if MODE == 1:
+        # PIL / torchvision antialiased bicubic: taps within support x the downscale around the
+        # output pixel's centre, weights normalised over the taps inside the image (per item: the
+        # tap counts are this program's scalars).
+        fsx = tl.maximum(sx, 1.0)
+        fsy = tl.maximum(sy, 1.0)
+        ntx = tl.minimum(tl.ceil(4.0 * fsx).to(tl.int32) + 2, 24)
+        nty = tl.minimum(tl.ceil(4.0 * fsy).to(tl.int32) + 2, 24)
+        ccx = cx + (ox.to(tl.float32) + 0.5) * sx
+        ccy = cy + (dy.to(tl.float32) + 0.5) * sy
+        bx0 = tl.maximum(libdevice.floor(ccx - 2.0 * fsx + 0.5), 0.0)
+        by0 = tl.maximum(libdevice.floor(ccy - 2.0 * fsy + 0.5), 0.0)
+        bx1 = tl.minimum(libdevice.floor(ccx + 2.0 * fsx + 0.5), wf)
+        by1 = tl.minimum(libdevice.floor(ccy + 2.0 * fsy + 0.5), hf)
+        inside = live
+        if pad:
+            inside = live & (ccx >= 0.0) & (ccy >= 0.0) & (ccx <= wf) & (ccy <= hf)
+        sumx = tl.zeros([BLOCK], tl.float32)
+        for i in range(0, ntx):
+            xx = bx0 + i
+            sumx += tl.where(xx < bx1, _cubic((xx - ccx + 0.5) / fsx), 0.0)
+        sumy = tl.zeros([BLOCK], tl.float32)
+        for j in range(0, nty):
+            yy = by0 + j
+            wy = tl.where(yy < by1, _cubic((yy - ccy + 0.5) / fsy), 0.0)
+            sumy += wy
+            for i in range(0, ntx):
+                xx = bx0 + i
+                wgt = wy * tl.where(xx < bx1, _cubic((xx - ccx + 0.5) / fsx), 0.0)
+                take = inside & (xx < bx1) & (yy < by1)
+                pp = img + (yy.to(tl.int32) * w + xx.to(tl.int32)).to(tl.int64) * 3
+                r += wgt * tl.load(pp, mask=take, other=0).to(tl.float32)
+                g += wgt * tl.load(pp + 1, mask=take, other=0).to(tl.float32)
+                bl += wgt * tl.load(pp + 2, mask=take, other=0).to(tl.float32)
+        norm = tl.where(inside, 1.0 / tl.maximum(sumx * sumy, 1e-12), 0.0)
+        r = r * norm
+        g = g * norm
+        bl = bl * norm
+    nyb = tl.where(MODE == 0, ny, 0)  # (the bilinear footprint average: bicubic summed above)
+    for j in range(0, nyb):
         for i in range(0, nx):
             x = cx + (ox.to(tl.float32) + (i + 0.5) / nx) * sx - 0.5
             y = cy + (dy.to(tl.float32) + (j + 0.5) / ny) * sy - 0.5
@@ -68,7 +118,7 @@ def image_crop_resize(staging, d64, d32, df, out, dw, dh, BLOCK: tl.constexpr):
                     g += v
                 else:
                     bl += v
-    inv = 1.0 / (nx * ny).to(tl.float32)
+    inv = tl.where(MODE == 0, 1.0 / (nx * ny).to(tl.float32), 1.0)
     plane = (dw * dh).to(tl.int64)
     o = out + b.to(tl.int64) * 3 * plane + offs
     tl.store(o, tl.minimum(tl.maximum(libdevice.rint(r * inv), 0.0), 255.0).to(tl.uint8), mask=live)

@@ -85,5 +85,6 @@ for i, (_, b) in enumerate(it):
         break
 it.close()
 r.check("Choice is deterministic (second run identical)", again == picks)
-r.gap("bicubic + antialias resize (OpenCLIP / torchvision default): forebay resizes bilinear")
+r.gap("JPEG decode is DCT-scaled toward the output (dct_scaling=True: 1/2 .. 1/8 IDCT), then bicubic; OpenCLIP "
+      "decodes full size: most of the remaining difference (median 35.8 dB)")
 r.done()

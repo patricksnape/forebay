@@ -400,7 +400,7 @@ impl ImageLane {
         kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None,
-        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_lens=None, gpu_jpeg=false, nvjpeg_lib=None, short_edge=None, item_sizes=None))]
+        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_lens=None, gpu_jpeg=false, nvjpeg_lib=None, short_edge=None, item_sizes=None, interpolation="bilinear"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -456,6 +456,7 @@ impl ImageLane {
         nvjpeg_lib: Option<std::path::PathBuf>,
         short_edge: Option<(Vec<u32>, u32, u32)>,
         item_sizes: Option<Vec<(u32, u32)>>,
+        interpolation: &str,
     ) -> PyResult<Self> {
         let mut cfg = image_cfg(
             source,
@@ -504,6 +505,15 @@ impl ImageLane {
         }
         cfg.gpu_jpeg = gpu_jpeg;
         cfg.nvjpeg_lib = nvjpeg_lib;
+        cfg.interpolation = match interpolation {
+            "bilinear" => forebay_engine::Interp::Bilinear,
+            "bicubic" => forebay_engine::Interp::Bicubic,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "interpolation: 'bilinear' or 'bicubic'",
+                ));
+            }
+        };
         cfg.gpu_pool_bytes = gpu_pool_mb << 20;
         use forebay_engine::{CenterResize as CR, CropMode as CM};
         cfg.crop = match (crop_mode, crop_resize.as_deref()) {

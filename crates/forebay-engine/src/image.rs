@@ -290,6 +290,16 @@ fn item_crop(aug: &Aug, w: u32, h: u32, rng: &mut Rng) -> (forebay_image::Rect, 
     }
 }
 
+/// The resize filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Interp {
+    /// Bilinear samples averaged over the output pixel's footprint (forebay's default).
+    Bilinear,
+    /// PIL / torchvision antialiased bicubic (a = -0.5, support x the downscale, normalised):
+    /// OpenCLIP's and torchvision's default.
+    Bicubic,
+}
+
 /// Where the crop is resized to the output size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resize {
@@ -339,6 +349,8 @@ pub struct ImageConfig {
     pub resize: Resize,
     /// Use DCT downscaling when the crop is much larger than the output.
     pub dct_scaling: bool,
+    /// The resize filter.
+    pub interpolation: Interp,
     pub threads: usize,
     pub lookahead: usize,
     pub device: usize,
@@ -407,6 +419,7 @@ impl ImageConfig {
             flip: true,
             resize: Resize::Gpu,
             dct_scaling: true,
+            interpolation: Interp::Bilinear,
             threads: 6,
             lookahead: 4,
             device: 0,
@@ -978,6 +991,7 @@ struct Aug {
     /// Decode whole images at full resolution (GPU decoded pool mode).
     full: bool,
     crop: CropMode,
+    interp: Interp,
 }
 
 /// splitmix64 stream keyed by (seed, position): the item's augmentation draws.
@@ -1293,7 +1307,10 @@ fn decode_one_cpu(
     .ok()?;
     let opt = ResizeOptions::new()
         .crop(d.crop.x, d.crop.y, d.crop.w, d.crop.h)
-        .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear));
+        .resize_alg(ResizeAlg::Convolution(match aug.interp {
+            Interp::Bilinear => FilterType::Bilinear,
+            Interp::Bicubic => FilterType::CatmullRom, // (Keys a = -0.5: PIL's bicubic)
+        }));
     cr.rs.resize(&src, &mut cr.dst, &opt).ok()?;
     let (h, w) = (aug.out.0 as usize, aug.out.1 as usize);
     let plane = h * w;
@@ -2382,6 +2399,7 @@ impl ImageLane {
             gpu: cfg.gpu_decompress,
             full: cfg.gpu_pool_bytes > 0,
             crop: cfg.crop,
+            interp: cfg.interpolation,
         };
         let stats = Arc::new(ImageStats::default());
         stats.staging_bytes.store(stats_init, Relaxed);
@@ -3628,6 +3646,7 @@ impl ImageLane {
                         Ptr(op),
                         I32(w),
                         I32(h),
+                        I32((self.cfg.interpolation == Interp::Bicubic) as i32),
                     ],
                 )
             }

@@ -17,14 +17,15 @@ Check (`python zoo/clip_wds/check.py OUT`):
 |---|---|
 | every key once per epoch | 5,000 / 5,000 |
 | caption tokens for the same key | identical, 5,000 / 5,000 |
-| eval images vs OpenCLIP | PSNR median 34.5 dB, p5 25.8 (bilinear vs bicubic + antialias) |
+| eval images vs OpenCLIP | PSNR median 35.8 dB, p5 25.8 (bicubic + antialias; DCT-scaled decode) |
 | Choice over 5 captions | uniform (0.199-0.203 over 50k draws in the unit test), deterministic |
 
 Gaps found:
 - FIXED (new feature): text. forebay delivered no strings at all: `Pipeline.text(column, *ops,
   tokenizer=)` with deterministic per-use ops (forebay.text: Choice, TagShuffle, TagDropout,
   CaptionDropout, kohya semantics) and a batch tokenizer.
-- OPEN: bicubic + antialias resize (torchvision / OpenCLIP default); forebay resizes bilinear.
+- FIXED: bicubic + antialias resize (`.image(interpolation="bicubic")`: PIL / torchvision's filter on
+  the GPU and CPU resize paths; median PSNR 34.5 -> 35.8 dB). The rest is DCT-scaled decoding.
 
 ## Text in a column instead of tar members
 - Files + a table (csv / parquet / jsonl of path, caption): `index_table(root, "meta.parquet",

@@ -77,3 +77,36 @@ def test_square_lands_where_crop_points_says(ds, mode):
     assert len(errs) >= 10 and max(errs) < 1.0, (mode, max(errs) if errs else None, len(errs))
     if mode != "center":
         assert flips > 0  # (the flipped items were checked too)
+
+
+@pytest.mark.parametrize("resize", ["gpu", "cpu"])
+def test_bicubic_matches_pil(tmp_path, resize):
+    """interpolation="bicubic": each item == PIL's antialiased bicubic resize of its crop (the crop
+    the batch reports), to within rounding; bilinear differs more."""
+    rng = np.random.default_rng(1)
+    rows = []
+    for i in range(16):
+        h, w = int(rng.integers(300, 420)), int(rng.integers(300, 480))
+        yy, xx = np.mgrid[0:h, 0:w]
+        im = np.stack([(np.sin(xx / 7.0) * 100 + 128), (np.cos(yy / 5.0) * 100 + 128), ((xx + yy) % 256)], -1)
+        p = tmp_path / f"{i:03d}.jpg"  # (JPEG: resize="cpu" resizes on the decode threads, JPEG only)
+        PIL.fromarray(im.astype(np.uint8)).save(p, quality=100)
+        rows.append({"image": str(p), "label": 0, "width": w, "height": h})
+    index_table(str(tmp_path), rows, files={"image": File()})
+    errs = {}
+    for interp in ("bicubic", "bilinear"):
+        p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), batch=8, seed=2)).image(
+            size=96, scale=(0.3, 1.0), flip=False, resize=resize, interpolation=interp, dct_scaling=False)
+        it = iter(p.to_torch("cuda:0"))
+        _, b = next(it)
+        it.close()
+        assert b["failures"] == 0
+        e = []
+        for j, r in enumerate(np.asarray(b["row"])):
+            x, y, cw, ch = (float(v) for v in np.asarray(b["crop"])[j])
+            src = PIL.open(rows[r]["image"]).convert("RGB")
+            ref = np.asarray(src.resize((96, 96), PIL.Resampling.BICUBIC, box=(x, y, x + cw, y + ch))).astype(np.float32)
+            got = b["image"][j].permute(1, 2, 0).cpu().numpy().astype(np.float32)
+            e.append(np.abs(got - ref).mean())
+        errs[interp] = float(np.mean(e))
+    assert errs["bicubic"] < 1.0 and errs["bicubic"] < errs["bilinear"], errs
