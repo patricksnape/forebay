@@ -25,7 +25,7 @@ Run an entry: `python zoo/<domain>/check.py <dataset> [...]` (each README gives 
 | flow_raft | RAFT FlowAugmentor | asymmetric jitter, Occlude |
 | video_multiview | mmaction2 5 clips x 3 crops | UnitTable.multiview |
 | image_cls_timm | timm RandAugment + RandomErasing + Mixup | RandomAffine, RandAugment (PIL-exact, Triton), erasing modes, Mixup |
-| sd_kohya | kohya sd-scripts buckets / repeats / captions | crop="cover"; partial batches (budget flush) |
+| sd_kohya | +0.9 / +0.0 / 0.72 s | +1.2 / +0.1 / 0.57 s (bucket plan: a 256 MiB window, 4 pools resident) | +1.1 / +0.0 / 0.56 s |
 | faces_star | STAR on 300VW | HFlip pairs, normal affine, video points, pixel-index points |
 | landmarks_rwsa | STAR / RwSa AlignmentDataset on WFLW | heatmaps (+ contour heatmaps), BoxBlur, RandomNoise, gamma ranges, Occlude boxes / fill, BGR, clip units; edge maps not done |
 | asr_lhotse | Lhotse DynamicBucketingSampler | budget batching (variable B) |
@@ -55,7 +55,7 @@ Every entry also measures three loaders delivering the same batch to the GPU (zo
 | asr_lhotse (LibriSpeech 100 h, 16 kHz, 200 s budget batches) | 1,021/s (Lhotse DynamicBucketingSampler + collate_audio, 12 workers) | 2,393/s (x2.3; FLAC decode, 6 threads) | 2,483/s tuned (x2.4; data 13 GB > page cache) |
 | lerobot_pusht (pusht, 2 x 96^2 frames + state + 16-step actions, B 64) | 937/s (LeRobot __getitem__ path ported: PyAV seek + decode per sample, 8 workers) | 2,837/s (x3.0; AV1 in place, CPU decode) | |
 | av2_cbgs (AV2 val, 7 ring cameras at 256 x 512, CBGS, B 4) | 39/s (mmdet3d path ported: CBGS + cv2 multi-view load, 12 workers) | 236/s (x6.0; 7 image lanes, 2 decode threads each) | |
-| sd_kohya (COCO + LVIS tags, 13 buckets, B 8) | 342/s (kohya dataset, 8 workers) | 3,000/s (x8.8) | |
+| sd_kohya (COCO + LVIS tags, 13 buckets, B 8) | 291/s (kohya dataset, 12 workers) | 3,022/s (x10.4) | 5,220/s (x17.9; JPEG at 736, 12 threads) |
 | detection_lvis (RFS + aspect grouping, B 16) | 317/s (detectron2 mapper, 8 workers) | 3,129/s (x9.9) | 3,729/s (x11.8; JPEG at 800 / 1333) |
 
 ### Memory and time to the first batch

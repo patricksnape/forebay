@@ -668,6 +668,29 @@ def _obj_uri(src_uri: str, obj: str) -> str:
     return f"{scheme}://{store}/{obj}"
 
 
+def on_rows_of(pipe, src):
+    """`pipe` reading dataset `src` (a bake of its source, or a sample of one): the per-row inputs
+    keyed by the source's rows - the plan's weights tuple, an image lane's bucket_of list - follow
+    their rows (forebay.source_rows), so they stay attached to the same samples."""
+    import forebay as fb
+
+    p2 = replace(pipe, plan=replace(pipe.plan, source=src))
+    rows = fb.source_rows(p2)
+    n_src = len(fb.source_rows(pipe))
+    remap = lambda v: tuple(np.asarray(v)[rows].tolist()) if len(v) == n_src else v  # noqa: E731
+    w = pipe.plan.weights
+    if isinstance(w, (tuple, list)) and len(w) and all(isinstance(x, (int, float, np.integer, np.floating)) for x in w[:8]):
+        p2 = replace(p2, plan=replace(p2.plan, weights=remap(w)))
+    ims = {}
+    for name in ("_image",):
+        im = getattr(p2, name)
+        if im is not None and isinstance(im.bucket_of, (list, tuple)):
+            ims[name] = replace(im, bucket_of=list(remap(im.bucket_of)))
+    more = tuple(replace(m, bucket_of=list(remap(m.bucket_of))) if isinstance(m.bucket_of, (list, tuple)) else m
+                 for m in p2._more_images)
+    return replace(p2, **ims, _more_images=more)
+
+
 def _carry_annotations(src, out_uri: str, rep) -> None:
     """The source's annotation sets, beside the bake: they are keyed by the rows' `source` key (the
     bake keeps it), so they re-join on the baked rows in their new order (forebay.annotations)."""
@@ -918,7 +941,7 @@ def block_plan(pipe, min_diversity: float = MIN_DIVERSITY):
     # arena would take more than a quarter of the available memory are not candidates (RAFT's bake
     # with a 1 GB pool held ~4 GB of host memory and, with its page cache, hit a 12 GB limit).
     avail_mb = _mem_available_mb()
-    pools = [pool for pool in (128, 256, 512, 1024) if 4 * pool <= max(avail_mb // 4, 256)]
+    pools = [pool for pool in (32, 64, 128, 256, 512, 1024) if 4 * pool <= max(avail_mb // 4, 256)]
     cands = [{"window": fb.Window(reuse=1, pool_mb=pool, block_mb=block)} for pool in pools for block in (2, 8, 16)]
     rows = tradeoffs(pipe, cands, steps=200, print_report=False)
     # Blocks must at least halve the requests (items read one GET each): samples of several MB
@@ -973,7 +996,7 @@ def baked_pipeline(pipe, out: str, codec: str | None = None, endpoint: str | Non
             codec = got.pop()
     _, lane, _ = plan_bake(pipe, codec, store)
     src = fb.Dataset(out, endpoint=endpoint) if endpoint else fb.Dataset(out)
-    p2 = replace(pipe, plan=replace(pipe.plan, source=src))
+    p2 = on_rows_of(pipe, src)
     if store == "output":
         ims = [x for x in (p2._image, *p2._more_images) if x is not None]
         tensors = tuple((m.column, "uint8", list(lane[m.column]["tensor"]), False) for m in ims)

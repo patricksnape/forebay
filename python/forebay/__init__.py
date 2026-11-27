@@ -1810,6 +1810,9 @@ class Pipeline:
         if weights is not None:
             kw["weights"] = weights
         if p.window is not None or rule != "none":
+            # (a rule / bucket plan without a window of its own: Window()'s pool. Its arena holds four
+            # pools resident - 1.1 GiB for kohya's buckets - but smaller pools carried more leftovers
+            # than kohya (64 MiB: 78 vs 46, 128 MiB: 54); a stream bucket plan would need none.)
             w = p.window or Window()
             kw.update(window_reuse=w.reuse, window_pool_mb=w.pool_mb, window_block_mb=w.block_mb, rule=rule,
                       rule_policy=policy, groups=groups)

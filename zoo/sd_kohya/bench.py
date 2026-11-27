@@ -93,6 +93,12 @@ def forebay(pipe):
 if __name__ == "__main__":
     w, _ = _bench.best_workers(canonical, options=(4, 8, 12), batches=30, warm=5)
     pipe = L.pipeline(uri, B).augment(fb.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)))
+    # Baked + tuned: the images in read order at the buckets' resolution (headroom for the crops);
+    # captions and annotation sets come along.
+    bk = _bench.baked(L.pipeline(uri, B), os.path.join(os.path.dirname(os.path.abspath(uri)), "kohya-lvis-baked"))
+    bk = bk.augment(fb.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)))
     _bench.compare("sd_kohya", {f"kohya dataset (workers {w})": lambda: canonical(w),
-                                "forebay as-is (JPEGs in place)": forebay(pipe)}, batches=60, warm=8)
+                                "forebay as-is (JPEGs in place)": forebay(pipe),
+                                "forebay baked + tuned": forebay(bk)}, batches=60, warm=8)
     _bench.profile("sd_kohya", "forebay as-is", pipe)
+    _bench.profile("sd_kohya", "forebay baked", bk)
