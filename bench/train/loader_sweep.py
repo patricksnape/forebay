@@ -17,11 +17,13 @@ import contention as C  # noqa: E402
 import _bench  # noqa: E402 (via contention's sys.path)
 
 
-def make(index, baked, batch, res, threads, jpeg, num_classes=1000, block_reads=False, info=None, tuning=None):
+def make(index, baked, batch, res, threads, jpeg, num_classes=1000, block_reads=False, info=None, tuning=None,
+         share=0.25):
     import forebay as fb
     import torch
 
-    p = fb.Pipeline(fb.Plan(fb.Dataset(index), batch=batch, seed=0)).image(size=res, scale=(0.08, 1.0), jpeg=jpeg)
+    p = fb.Pipeline(fb.Plan(fb.Dataset(index), batch=batch, seed=0)).image(size=res, scale=(0.08, 1.0), jpeg=jpeg,
+                                                                                       jpeg_share=share)
     if baked:
         from forebay.bake import baked_pipeline
 
@@ -58,6 +60,7 @@ def main():
     ap.add_argument("--skip-asis", action="store_true", help="no as-is (source JPEG) configs")
     ap.add_argument("--block-reads", default="False", help="baked read modes, comma list of False / True / auto")
     ap.add_argument("--hw-threads", default="", help="as-is and baked with jpeg='hardware' at these threads")
+    ap.add_argument("--hw-shares", default="0.25", help="jpeg_share values for the hardware configs")
     ap.add_argument("--chunks", default="", help="as-is CPU decode with Tuning(decode_chunk=K) for these K ...")
     ap.add_argument("--chunk-threads", default="24,32", help="... at these threads")
     ap.add_argument("--trace", help="directory: record a forebay trace (Chrome JSON) of each config's timed batches")
@@ -72,10 +75,11 @@ def main():
     configs += [("as-is", None, t, "gpu") for t in map(int, a.gpu_jpeg_threads.split(",")) if t]
     configs = [c if len(c) == 5 else (*c, False) for c in configs]
     configs = [(*c, None) for c in configs]
-    for t in (int(x) for x in a.hw_threads.split(",") if x):
-        configs.append(("as-is", None, t, "hardware", False, None))
-        if a.baked:
-            configs.append(("baked", a.baked, t, "hardware", "auto", None))
+    for sh in (float(x) for x in a.hw_shares.split(",") if x):
+        for t in (int(x) for x in a.hw_threads.split(",") if x):
+            configs.append((f"as-is-share{sh}", None, t, "hardware", False, None))
+            if a.baked:
+                configs.append((f"baked-share{sh}", a.baked, t, "hardware", "auto", None))
     import forebay as fb
 
     for k in (int(x) for x in a.chunks.split(",") if x):
@@ -87,8 +91,9 @@ def main():
             t0 = time.perf_counter()
             try:
                 info = {}
+                share = float(name.split("share")[1]) if "share" in name else 0.25
                 g = make(a.index, baked, a.batch, a.res, threads, jpeg, block_reads=block_reads, info=info,
-                         tuning=tuning)
+                         tuning=tuning, share=share)
                 for _ in range(a.warmup):
                     next(g)
                 tr = contextlib.nullcontext()
