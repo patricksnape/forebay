@@ -1,0 +1,122 @@
+"""forebay benchmarks on Modal: one container, one GPU, an unattended runbook (bench/modal/runbook.py).
+
+  modal run bench/modal/app.py --gpu T4 --cpu 8 --mem-gib 32 --timeout-min 30 --steps smoke
+
+Data: the Volume 'forebay-data' mirrors ~/.cache/claude-scratch (bench/modal/upload.py). Some indexes hold
+absolute source paths, so the container links /home/psnape/.cache/claude-scratch to the local copy.
+Results: /vol/results/<run>/ (synced every 60 s) and bench/modal/results/<run>/ here.
+Spend guard: refuses a launch when this month's metered cost (modal billing summary, every app) plus this
+run's worst case exceeds the cap (default $25 of the $30/month free credit).
+"""
+import json
+import os
+import pathlib
+import subprocess
+import time
+
+import modal
+
+HERE = pathlib.Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+WHEEL = REPO / "target" / "wheels" / "forebay-0.0.1-cp312-abi3-manylinux_2_39_x86_64.whl"
+
+app = modal.App("forebay-bench")
+vol = modal.Volume.from_name("forebay-data", create_if_missing=True, version=2)
+image = (
+    # the wheel's bundled ffmpeg needs glibc 2.44 (built on Arch; a manylinux build is a follow-up). Python is a
+    # standalone 3.12 from uv (Modal's add_python copy fails on the Arch layout).
+    modal.Image.from_registry("archlinux:latest", setup_dockerfile_commands=[
+        "RUN pacman -Syu --noconfirm --needed curl libx11 libxext libxrender glib2 expat libffi libxcb mesa libsndfile "
+        "fio pciutils procps-ng rsync && pacman -Scc --noconfirm",
+        "RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh && "
+        "export UV_PYTHON_INSTALL_DIR=/opt/py && uv python install 3.12 && "
+        "ln -sf $(readlink -f $(uv python find --managed-python 3.12)) /usr/local/bin/python && "
+        "rm -f /opt/py/cpython-3.12*/lib/python3.12/EXTERNALLY-MANAGED && ln -sf /usr/local/bin/python /usr/local/bin/python3 && "
+        "python -m ensurepip && python -m pip --version"])
+    .uv_pip_install(requirements=[str(HERE / "requirements.txt")],
+                    extra_index_url="https://download.pytorch.org/whl/cu130",
+                    extra_options="--index-strategy unsafe-best-match")
+    .add_local_file(str(WHEEL), f"/wheels/{WHEEL.name}", copy=True)
+    .run_commands(f"python -m pip install --no-deps /wheels/{WHEEL.name}")
+    # python files newer than the wheel (python-only edits) overlay the installed package
+    .add_local_dir(str(REPO / "python" / "forebay"), "/src/forebay", copy=True, ignore=["**/__pycache__", "*.so"])
+    .run_commands('cp -r /src/forebay/. "$(python -c \'import forebay, os; print(os.path.dirname(forebay.__file__))\')/"')
+    .env({"PYTHONUNBUFFERED": "1"})
+    .add_local_dir(str(REPO / "zoo"), "/home/psnape/git/forebay/zoo", ignore=["**/__pycache__"])
+    .add_local_file(str(HERE / "runbook.py"), "/bench/runbook.py")
+)
+
+
+@app.function(image=image, volumes={"/vol": vol}, gpu="T4", cpu=8.0, memory=32768, timeout=30 * 60)
+def run(run_id: str, steps: str):
+    import sys
+    import threading
+    t0 = time.time()
+    done = threading.Event()
+
+    def sync():                                  # results reach the Volume every 60 s (a lost run loses <= 1 min)
+        while not done.wait(60):
+            try:
+                vol.commit()
+            except Exception as e:  # noqa: BLE001
+                print("commit failed:", e, flush=True)
+
+    threading.Thread(target=sync, daemon=True).start()
+    p = subprocess.run([sys.executable, "/bench/runbook.py", run_id, steps], text=True)
+    done.set()
+    vol.commit()
+    out = pathlib.Path("/vol/results") / run_id
+    files = {}
+    for f in out.glob("*"):
+        if f.is_file() and f.stat().st_size < 4_000_000:
+            files[f.name] = f.read_text(errors="replace")
+    return dict(rc=p.returncode, wall_s=time.time() - t0, files=files)
+
+
+# --- spend guard
+GPU_H = {"T4": 0.59, "L4": 0.80, "A10G": 1.10, "L40S": 1.95, "A100-40GB": 2.10, "A100-80GB": 2.50, "H100": 3.95}
+CPU_H, MEM_H = 0.0473, 0.008                     # per core-hour, per GiB-hour (modal billing rates, 2026-11-27)
+LEDGER = HERE / "results" / "ledger.jsonl"
+
+
+def rate_h(gpu, cpu, mem_gib):
+    return GPU_H[gpu] + cpu * CPU_H + mem_gib * MEM_H
+
+
+def month_metered():
+    modal_bin = pathlib.Path(os.sys.executable).parent / "modal"
+    r = subprocess.run([str(modal_bin), "billing", "summary", "--json"], capture_output=True, text=True, check=True)
+    return float(json.loads(r.stdout)["metered_cost"])
+
+
+@app.local_entrypoint()
+def main(steps: str = "smoke", gpu: str = "T4", cpu: float = 8.0, mem_gib: int = 32, timeout_min: int = 30,
+         cap: float = 25.0):
+    r_h = rate_h(gpu, cpu, mem_gib)
+    worst = r_h * (timeout_min + 10) / 60        # + image build / container start
+    spent = month_metered()
+    print(f"spend guard: metered ${spent:.2f} this month, worst case ${worst:.2f} (${r_h:.2f}/h), cap ${cap:.2f}")
+    if spent + worst > cap:
+        raise SystemExit(f"REFUSED: ${spent:.2f} + ${worst:.2f} > ${cap:.2f}")
+    run_id = time.strftime("%Y%m%d-%H%M%S") + f"-{gpu}-{steps.replace(',', '+')}"
+    t0 = time.time()
+    res, err = None, None
+    try:
+        res = run.with_options(gpu=gpu, cpu=cpu, memory=mem_gib * 1024, timeout=timeout_min * 60).remote(run_id, steps)
+    except Exception as e:                       # the spend is logged either way
+        err = repr(e)[:500]
+    cs = time.time() - t0
+    LEDGER.parent.mkdir(parents=True, exist_ok=True)
+    with open(LEDGER, "a") as fh:
+        fh.write(json.dumps(dict(run=run_id, gpu=gpu, cpu=cpu, mem_gib=mem_gib, rc=res and res["rc"], err=err,
+                                 wall_s=res and res["wall_s"], client_s=cs, cost_est=r_h * cs / 3600,
+                                 t=time.strftime("%Y-%m-%d %H:%M:%S"))) + "\n")
+    print(f"client {cs:.0f} s, est ${r_h * cs / 3600:.2f}")
+    if res:
+        d = HERE / "results" / run_id
+        d.mkdir(parents=True, exist_ok=True)
+        for name, text in res["files"].items():
+            (d / name).write_text(text)
+        print("rc", res["rc"], "->", d)
+    if err:
+        raise SystemExit("remote failed: " + err)

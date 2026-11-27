@@ -1,0 +1,285 @@
+"""Unattended runbook inside the Modal container: python runbook.py RUN_ID STEPS (comma list or 'smoke').
+
+Every step runs in a subprocess with a time box; a failure is logged and the next step runs. Each step
+appends one JSON line to /vol/results/RUN_ID/results.jsonl and writes its log to <step>.log."""
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import textwrap
+import time
+
+RUN, STEPS = sys.argv[1], sys.argv[2]
+ROOT = os.environ.get("RUNBOOK_ROOT", "")              # (local dry run: a prefix for /vol and /local)
+OUT = pathlib.Path(ROOT + "/vol/results") / RUN
+OUT.mkdir(parents=True, exist_ok=True)
+VOLS = pathlib.Path(ROOT + "/vol/scratch")              # the uploaded mirror of ~/.cache/claude-scratch
+LOCAL = pathlib.Path(ROOT + "/local/scratch")           # container disk (the "NVMe" copy)
+S = "/home/psnape/.cache/claude-scratch"         # indexes hold absolute paths under here
+ZOO = "/home/psnape/git/forebay/zoo"
+PY = sys.executable
+
+SMOKE = "preflight,copy,micro,gds,kernels,kernels_cached,nvdec,zoo_small"
+SUBSET = ["datasets/zoo/lerobot", "datasets/zoo/pusht-index", "datasets/wflw", "rwsa-local/repo", "wflw-meta",
+          "datasets/zoo/coco-wds", "datasets/zoo/coco-wds-baked", "datasets/k400/val320g05",
+          "datasets/zoo/k400-g05-index", "datasets/k400/lance/val320g05"]
+ZOO_SMALL = {
+    "lerobot_pusht": [f"{S}/datasets/zoo/lerobot/pusht", f"{S}/datasets/zoo/pusht-index"],
+    "landmarks_rwsa": [f"{S}/datasets/wflw/lance", f"{S}/datasets/wflw", f"{S}/rwsa-local/repo",
+                       f"{S}/wflw-meta/train.tsv", f"{S}/datasets/wflw/root"],
+    "clip_wds": [f"{S}/datasets/zoo/coco-wds", f"{S}/datasets/zoo/coco-wds-baked"],
+    "video_multiview": [f"{S}/datasets/k400/val320g05", f"{S}/datasets/zoo/k400-g05-index",
+                        f"{S}/datasets/k400/lance/val320g05"],
+}
+
+
+def record(step, **kw):
+    with open(OUT / "results.jsonl", "a") as f:
+        f.write(json.dumps(dict(step=step, t=time.strftime("%H:%M:%S"), **kw), default=str) + "\n")
+    print(f"[{step}] " + json.dumps(kw, default=str)[:400], flush=True)
+
+
+def sh(cmd, step, timeout, env=None, log_name=None):
+    """Run cmd (list) with a time box, log to <log_name>.log; returns (rc, seconds, tail)."""
+    log = OUT / f"{log_name or step}.log"
+    t0 = time.time()
+    with open(log, "a") as fh:
+        fh.write(f"$ {' '.join(map(str, cmd))}\n")
+        fh.flush()
+        try:
+            rc = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, timeout=timeout,
+                                env=dict(os.environ, **(env or {})), cwd=os.path.dirname(ZOO)).returncode
+        except subprocess.TimeoutExpired:
+            rc = "timeout"
+    dt = time.time() - t0
+    tail = log.read_text(errors="replace")[-3000:]
+    return rc, dt, tail
+
+
+def py(code, step, timeout, **kw):
+    return sh([PY, "-c", textwrap.dedent(code)], step, timeout, **kw)
+
+
+def step_preflight():
+    q = "name,driver_version,pcie.link.gen.max,pcie.link.gen.gpucurrent,pcie.link.width.max,memory.total,clocks.max.sm"
+    info = {}
+    for k, cmd in {"smi": ["nvidia-smi", f"--query-gpu={q}", "--format=csv,noheader"],
+                   "uname": ["uname", "-a"], "nproc": ["nproc"],
+                   "cuvid": ["sh", "-c", "ldconfig -p | grep -iE 'nvcuvid|nvidia-encode|libcuda.so|nvjpeg' ; "
+                                         "find / -xdev -name 'libnvcuvid*' 2>/dev/null | head"],
+                   "cgroup": ["sh", "-c", "for f in cpu.max memory.max memory.high memory.current; do "
+                                          "echo $f $(cat /sys/fs/cgroup/$f 2>&1); done"],
+                   "meminfo": ["sh", "-c", "head -5 /proc/meminfo"],
+                   "cpu": ["sh", "-c", "grep -m1 'model name' /proc/cpuinfo; lscpu | grep -E 'NUMA|Socket|Thread|Core'"],
+                   "dmesg": ["sh", "-c", "dmesg 2>&1 | head -3"],
+                   "df": ["df", "-h", "/", "/vol"],
+                   "limits_env": ["sh", "-c", "env | grep -iE '^(MODAL_|OMP_|MKL_|OPENBLAS_|NVIDIA_|CUDA_)' | grep -viE 'token|secret|key' | sort"],
+                   "proc_cgroup": ["sh", "-c", "cat /proc/self/cgroup; ls /sys/fs/cgroup 2>&1 | head -30; "
+                                   "grep -E 'Cpus_allowed_list|VmRSS' /proc/self/status"],
+                   "py_cpus": [PY, "-c", "import os; print(os.cpu_count(), len(os.sched_getaffinity(0)), "
+                               "getattr(os, 'process_cpu_count', lambda: None)())"]}.items():
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        info[k] = (r.stdout + r.stderr).strip()
+    subprocess.run(["sh", "-c", f"nvidia-smi -q > {OUT}/nvidia-smi-q.txt 2>&1"])
+    info["affinity"] = len(os.sched_getaffinity(0))
+    info["caps"] = os.environ.get("NVIDIA_DRIVER_CAPABILITIES")
+    rc, dt, tail = py("""
+        import torch, forebay
+        from forebay import _forebay, _nvjpeg_path, _nvcomp_path
+        print("torch", torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0))
+        print("forebay cuda", getattr(_forebay, "HAS_CUDA", None), "cc", _forebay.cuda_compute_capability(0))
+        print("nvjpeg", _nvjpeg_path(), "nvcomp", _nvcomp_path())
+        """, "preflight", 300)
+    record("preflight", rc=rc, s=round(dt, 1), py=tail[-800:], **info)
+    if rc != 0:
+        record("ABORT", why="preflight python failed")
+        sys.exit(2)
+
+
+def step_copy():
+    """Volume -> container disk, per root (GB/s of the Volume read), then link S to the local copy."""
+    LOCAL.mkdir(parents=True, exist_ok=True)
+    tot_b, tot_s = 0, 0.0
+    for rel in SUBSET:
+        src, dst = VOLS / rel, LOCAL / rel
+        if not src.exists():
+            record("copy", root=rel, missing=True)
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        t0 = time.time()
+        r = subprocess.run(["cp", "-a", str(src), str(dst.parent) + "/"], capture_output=True, text=True)
+        dt = time.time() - t0
+        b = int(subprocess.run(["du", "-sb", str(dst)], capture_output=True, text=True).stdout.split()[0])
+        tot_b, tot_s = tot_b + b, tot_s + dt
+        record("copy", root=rel, gb=round(b / 1e9, 3), s=round(dt, 1), gbps=round(b / 1e9 / max(dt, 1e-3), 3),
+               rc=r.returncode, err=r.stderr[-300:])
+    link()
+    cg = subprocess.run(["sh", "-c", "cat /sys/fs/cgroup/memory.current 2>&1; head -5 /proc/meminfo"],
+                        capture_output=True, text=True).stdout
+    record("copy_total", gb=round(tot_b / 1e9, 2), s=round(tot_s, 1), gbps=round(tot_b / 1e9 / max(tot_s, 1e-3), 3),
+           mem_after=cg)
+
+
+def link():
+    p = pathlib.Path(S)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if not p.exists():
+        p.symlink_to(LOCAL if LOCAL.exists() else VOLS)
+
+
+def step_micro():
+    link()
+    rc, dt, tail = py("""
+        import json, time, torch
+        out = {}
+        n = 256 << 20
+        for name, pin in (("pinned", True), ("pageable", False)):
+            h = torch.empty(n, dtype=torch.uint8, pin_memory=pin); d = torch.empty(n, dtype=torch.uint8, device="cuda")
+            d.copy_(h, non_blocking=True); torch.cuda.synchronize()
+            t = time.perf_counter()
+            for _ in range(20): d.copy_(h, non_blocking=True)
+            torch.cuda.synchronize(); out[f"h2d_{name}_gbps"] = round(20 * n / 1e9 / (time.perf_counter() - t), 2)
+            t = time.perf_counter()
+            for _ in range(20): h.copy_(d, non_blocking=True)
+            torch.cuda.synchronize(); out[f"d2h_{name}_gbps"] = round(20 * n / 1e9 / (time.perf_counter() - t), 2)
+        print("MICRO", json.dumps(out))
+        """, "micro", 300)
+    record("micro_pcie", rc=rc, s=round(dt, 1), out=[l for l in tail.splitlines() if l.startswith("MICRO")])
+    # real cores granted: aggregate rate of k busy processes
+    rc, dt, tail = py("""
+        import hashlib, json, os, time
+        from multiprocessing import Pool
+        def work(_):
+            b = b"x" * (1 << 20); t = time.perf_counter(); n = 0
+            while time.perf_counter() - t < 3.0:
+                hashlib.sha256(b).digest(); n += 1
+            return n / 3.0
+        res = {}
+        top = os.cpu_count()
+        for k in sorted({1, 2, 4, 8, 12, 16, top // 2, top}):
+            if k < 1 or k > top: continue
+            with Pool(k) as p: res[k] = round(sum(p.map(work, range(k))))
+        print("CORES", json.dumps(res))
+        """, "micro", 300)
+    record("micro_cores", rc=rc, s=round(dt, 1), out=[l for l in tail.splitlines() if l.startswith("CORES")])
+    rc, dt, tail = sh(["fio", "--name=seq", f"--directory={ROOT}/local", "--rw=read", "--bs=1M", "--size=2G", "--direct=1",
+                       "--output-format=terse", "--terse-version=3"], "micro", 180)
+    f = tail.strip().splitlines()[-1].split(";") if tail.strip() else []
+    record("micro_disk", target="/local", rc=rc, read_kBps=f[6] if len(f) > 6 else None)
+
+
+def step_gds():
+    """GPUDirect Storage: is nvidia-fs there (real GDS) or does cuFile run in compat mode (POSIX + bounce buffer)?
+    Then local disk -> GPU (cuFile / kvikio) vs local disk -> pinned host -> GPU, 2 GB, cold-ish (O_DIRECT write)."""
+    r = subprocess.run(["sh", "-c", "ls -la /dev/nvidia-fs* 2>&1; cat /proc/driver/nvidia-fs/stats 2>&1 | head -5; "
+                        "ls /etc/cufile.json 2>&1; ls /dev | grep -i nvme 2>&1; cat /proc/mounts | grep -E ' / |/local' "],
+                       capture_output=True, text=True)
+    record("gds_env", out=(r.stdout + r.stderr)[-1500:])
+    rc, dt, tail = py(f"""
+        import json, os, time
+        out = {{}}
+        import cupy, kvikio, kvikio.defaults as D
+        for k in ("compat_mode", "is_compat_mode_preferred"):
+            f = getattr(D, k, None)
+            if f is not None:
+                try: out[k] = str(f())
+                except Exception as e: out[k] = repr(e)[:200]
+        try:
+            p = kvikio.DriverProperties(); out["driver"] = dict(is_gds_available=p.is_gds_available,
+                major=p.major_version, minor=p.minor_version)
+        except Exception as e:
+            out["driver"] = repr(e)[:300]
+        path, n = "{ROOT}/local/gds.bin", 2 << 30
+        if not os.path.exists(path):
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT); b = os.urandom(64 << 20)
+            for _ in range(n // len(b)): os.write(fd, b)
+            os.fsync(fd); os.close(fd)
+        d = cupy.empty(n, dtype=cupy.uint8)
+        for rep in range(2):
+            t = time.perf_counter()
+            with kvikio.CuFile(path, "r") as f: got = f.read(d)
+            cupy.cuda.runtime.deviceSynchronize(); out[f"cufile_gbps_{{rep}}"] = round(got / 1e9 / (time.perf_counter() - t), 2)
+        import torch
+        h = torch.empty(n, dtype=torch.uint8, pin_memory=True); g = torch.empty(n, dtype=torch.uint8, device="cuda")
+        for rep in range(2):
+            t = time.perf_counter()
+            with open(path, "rb", buffering=0) as f: f.readinto(memoryview(h.numpy()))
+            g.copy_(h, non_blocking=True); torch.cuda.synchronize()
+            out[f"posix_pinned_gbps_{{rep}}"] = round(n / 1e9 / (time.perf_counter() - t), 2)
+        print("GDS", json.dumps(out))
+        """, "gds", 600)
+    record("gds", rc=rc, s=round(dt, 1), out=[l for l in tail.splitlines() if l.startswith("GDS")] or tail[-1500:])
+
+
+def kernels(step, cached):
+    d = ROOT + ("/vol/kernels-cache" if cached else "/local/kernels-fresh")
+    if not cached and os.path.isdir(d):
+        shutil.rmtree(d)
+    rc, dt, tail = py(f"""
+        import json, time
+        import forebay.kernels as K
+        K.cache({d!r})
+        t = time.perf_counter(); r = K.ensure_compiled(0); s = time.perf_counter() - t
+        from collections import Counter
+        print("KERN", json.dumps(dict(s=round(s, 1), n=len(r), kinds=Counter(v if v in ("cached", "compiled", "ptx") else
+              "other" for v in r.values()), bad={{k: v for k, v in r.items() if v not in ("cached", "compiled")}})))
+        """, step, 1200)
+    record(step, rc=rc, s=round(dt, 1), out=[l[:1500] for l in tail.splitlines() if l.startswith("KERN")] or tail[-800:])
+    if not cached and rc == 0:                    # seed the persistent cache for the next runs
+        subprocess.run(["sh", "-c", f"mkdir -p {ROOT}/vol/kernels-cache && cp -an {d}/. {ROOT}/vol/kernels-cache/"])
+
+
+def step_nvdec():
+    link()
+    rc, dt, tail = py(f"""
+        import dataclasses, json, subprocess, threading, time
+        import forebay as fb
+        from forebay.tuning import measure
+        ds = fb.Dataset("{S}/datasets/k400/lance/val320g05")
+        util = []
+        stop = threading.Event()
+        def smi():
+            while not stop.is_set():
+                r = subprocess.run(["nvidia-smi", "--query-gpu=utilization.decoder,utilization.gpu", "--format=csv,noheader,nounits"],
+                                   capture_output=True, text=True).stdout.strip()
+                util.append(r); time.sleep(0.5)
+        th = threading.Thread(target=smi, daemon=True); th.start()
+        for sessions in (1, 2, 3):
+            p = fb.Pipeline(fb.Plan(ds, batch=8)).video(frames=16, stride=4, size=(224, 224))
+            p = dataclasses.replace(p, _video=dataclasses.replace(p._video, sessions=sessions)).to_torch("cuda:0")
+            r = measure(p, None, batches=30, warmup=5)[0]
+            print("NVDEC", json.dumps(dict(sessions=sessions, clips_s=round(r, 1), util=util[-6:])), flush=True)
+        stop.set()
+        """, "nvdec", 900)
+    record("nvdec", rc=rc, s=round(dt, 1), out=[l for l in tail.splitlines() if l.startswith("NVDEC")] or tail[-1500:])
+
+
+def step_zoo(entries, box_s):
+    link()
+    env = {"ZOO_PROFILE_ONLY": "1", "TRITON_CACHE_DIR": ROOT + "/vol/triton-cache"}
+    for name, args in entries.items():
+        rc, dt, tail = sh([PY, "-u", f"{ZOO}/{name}/bench.py", *args], "zoo", box_s, env=env, log_name=f"zoo-{name}")
+        keep = [l[:300] for l in tail.splitlines() if l.startswith(("profile", "  resources", "resources", "ZOOPROFILE"))
+                or "/s" in l][-12:]
+        record("zoo", entry=name, rc=rc, s=round(dt, 1), lines=keep or tail[-1500:])
+
+
+STEP = {"preflight": step_preflight, "copy": step_copy, "micro": step_micro,
+        "kernels": lambda: kernels("kernels", False), "kernels_cached": lambda: kernels("kernels_cached", True),
+        "nvdec": step_nvdec, "gds": step_gds, "zoo_small": lambda: step_zoo(ZOO_SMALL, 480)}
+
+if __name__ == "__main__":
+    names = SMOKE.split(",") if STEPS == "smoke" else STEPS.split(",")
+    t_all = time.time()
+    for n in names:
+        t0 = time.time()
+        try:
+            STEP[n]()
+        except SystemExit:
+            raise
+        except Exception as e:  # noqa: BLE001 (log and move on: never debug on the clock)
+            record(n, error=repr(e)[:1000])
+        record("step_done", name=n, s=round(time.time() - t0, 1))
+    record("ALL_DONE", s=round(time.time() - t_all, 1))
