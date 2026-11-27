@@ -693,6 +693,19 @@ const REGION_PAD: usize = 256;
 /// The image lane's read arena (bytes).
 const ARENA: usize = 256 << 20;
 
+/// One line on a read arena for stall reports: whether memory is full, fragmented or idle.
+fn arena_summary(a: &forebay_core::Arena) -> String {
+    let st = a.stats();
+    format!(
+        "{:.1} of {:.1} MiB used ({} allocations waiting, {} free blocks, {:.1} MiB in hot lists)",
+        st.used as f64 / 1048576.0,
+        st.capacity as f64 / 1048576.0,
+        st.waiting_now,
+        st.free_blocks,
+        st.hot_bytes as f64 / 1048576.0
+    )
+}
+
 /// Largest merged read (bytes).
 const MAX_COALESCED: usize = 8 << 20;
 
@@ -3328,7 +3341,7 @@ impl ImageLane {
         let pending: Vec<u64> = self.pending.keys().copied().take(8).collect();
         eprintln!(
             "forebay image lane: waited 30 s for step {}: IO has dispatched steps < {} ({}); decoded \
-             and waiting: {pending:?}; uploads in flight: {}; {}",
+             and waiting: {pending:?}; uploads in flight: {}; read arena: {}; {}",
             self.next,
             self.dispatched.load(Relaxed),
             if self.io.is_finished() {
@@ -3337,6 +3350,7 @@ impl ImageLane {
                 "IO task running"
             },
             self.inflight.len(),
+            arena_summary(self.sched.arena()),
             self.sched.stats(),
         );
     }

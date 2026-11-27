@@ -154,6 +154,29 @@ pub struct WindowReader {
     reads: UnitReads,
     wins: BTreeMap<(u32, u32), Win>,
     pending: BTreeMap<(u32, u32), tokio::task::JoinHandle<Win>>,
+    /// Completion of the last fetch started: each fetch waits for it before reading (FetchChain).
+    chain: FetchChain,
+}
+
+/// Window fetches read one after another, in the order they were started. Concurrent fetches
+/// interleave their arena allocations: two windows each held part of a full arena and waited for
+/// the rest, while the batch waited for the older of them (CLIP's bake in fb.tune, ~1 run in 4:
+/// 242 of 268 MiB used, 4 allocations waiting, no read in flight). In order, only the newest fetch
+/// is ever partly allocated, and every older window is complete.
+#[derive(Default)]
+struct FetchChain(Option<tokio::sync::oneshot::Receiver<()>>);
+
+impl FetchChain {
+    /// (wait for the previous fetch, signal this one's completion by dropping it).
+    fn link(
+        &mut self,
+    ) -> (
+        Option<tokio::sync::oneshot::Receiver<()>>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        (self.0.replace(rx), tx)
+    }
 }
 
 impl WindowReader {
@@ -164,12 +187,17 @@ impl WindowReader {
             reads,
             wins: BTreeMap::new(),
             pending: BTreeMap::new(),
+            chain: FetchChain::default(),
         }
     }
 
-    fn fetch(&self, e: u32, w: u32) -> tokio::task::JoinHandle<Win> {
+    fn fetch(&mut self, e: u32, w: u32) -> tokio::task::JoinHandle<Win> {
         let (sched, plan, reads) = (self.sched.clone(), self.plan.clone(), self.reads.clone());
+        let (prev, done) = self.chain.link();
         tokio::spawn(async move {
+            if let Some(p) = prev {
+                let _ = p.await;
+            }
             let range = plan.window_read_range(e, w);
             let mut reqs = Vec::new();
             // (read index, first unit, first request, units, parts per unit)
@@ -190,6 +218,7 @@ impl WindowReader {
                 spans.push((range.start + i as u32, units.start, at, parts));
             }
             let bufs = sched.read_many(reqs).await;
+            drop(done);
             let map = spans
                 .into_iter()
                 .map(|(ri, first, at, parts)| {
@@ -224,6 +253,12 @@ impl WindowReader {
             .collect();
         need.sort();
         need.dedup();
+        // Release windows older than the previous one, never one this batch uses (a plan's use
+        // of an older window costs a re-read here, not a missing window below), before waiting
+        // for this batch's: their memory is what a window still being fetched may be waiting for.
+        let keep = (e, w.saturating_sub(1));
+        self.wins
+            .retain(|k, _| *k >= keep || need.binary_search(k).is_ok());
         for &k in &need {
             if !self.wins.contains_key(&k) {
                 let h = match self.pending.remove(&k) {
@@ -250,11 +285,6 @@ impl WindowReader {
                 self.pending.insert(next, h);
             }
         }
-        // Release windows older than the previous one, never one this batch uses (a plan's use
-        // of an older window costs a re-read here, not a missing window below).
-        let keep = (e, w.saturating_sub(1));
-        self.wins
-            .retain(|k, _| *k >= keep || need.binary_search(k).is_ok());
         Some(
             b.uses
                 .iter()
@@ -270,8 +300,8 @@ impl WindowReader {
 
 /// One window's bytes, by object: (start offset, bytes) runs.
 type WinBytes = HashMap<Arc<str>, Vec<(u64, Buf)>>;
-/// A window's bytes once fetched (shared by everyone waiting for it).
-type WinCell = Arc<tokio::sync::OnceCell<Arc<WinBytes>>>;
+/// A window's bytes once fetched (shared by everyone waiting for it; driven by its own task).
+type WinCell = futures::future::Shared<futures::future::BoxFuture<'static, Arc<WinBytes>>>;
 
 /// Window reads served through a scheduler cache: wait(e, w) fetches window w of epoch e (and
 /// starts the next), and any read of a range inside a resident window is then served from memory
@@ -281,7 +311,13 @@ pub struct RangeCache {
     sched: Scheduler,
     plan: Arc<WindowPlan>,
     reads: UnitReads,
-    wins: std::sync::Mutex<BTreeMap<(u32, u32), WinCell>>,
+    state: std::sync::Mutex<CacheState>,
+}
+
+#[derive(Default)]
+struct CacheState {
+    wins: BTreeMap<(u32, u32), WinCell>,
+    chain: FetchChain,
 }
 
 impl RangeCache {
@@ -291,7 +327,7 @@ impl RangeCache {
             sched,
             plan,
             reads,
-            wins: std::sync::Mutex::new(BTreeMap::new()),
+            state: Default::default(),
         })
     }
 
@@ -300,8 +336,29 @@ impl RangeCache {
         &self.sched
     }
 
-    fn cell(&self, k: (u32, u32)) -> WinCell {
-        self.wins.lock().unwrap().entry(k).or_default().clone()
+    /// Window k's cell, starting its fetch (after every fetch started before it: FetchChain) if
+    /// it is not resident or being fetched.
+    fn start(&self, k: (u32, u32)) -> WinCell {
+        use futures::FutureExt;
+        let mut st = self.state.lock().unwrap();
+        if let Some(c) = st.wins.get(&k) {
+            return c.clone();
+        }
+        let (prev, done) = st.chain.link();
+        let (sched, plan, reads) = (self.sched.clone(), self.plan.clone(), self.reads.clone());
+        let cell = async move {
+            if let Some(p) = prev {
+                let _ = p.await;
+            }
+            let win = Self::fetch(sched, plan, reads, k.0, k.1).await;
+            drop(done);
+            win
+        }
+        .boxed()
+        .shared();
+        st.wins.insert(k, cell.clone());
+        tokio::spawn(cell.clone());
+        cell
     }
 
     async fn fetch(
@@ -336,38 +393,27 @@ impl RangeCache {
     }
 
     /// Make window (e, w) resident (fetching it if needed), start fetching the next, and release
-    /// windows older than the previous one.
+    /// windows older than the previous one - first: their memory is what a window still being
+    /// fetched may be waiting for.
     pub async fn wait(&self, e: u32, w: u32) {
         let next = if w + 1 < self.plan.windows(e) {
             (e, w + 1)
         } else {
             (e + 1, 0)
         };
-        {
-            let n = self.cell(next);
-            if !n.initialized() {
-                let (sched, plan, reads) =
-                    (self.sched.clone(), self.plan.clone(), self.reads.clone());
-                tokio::spawn(async move {
-                    n.get_or_init(|| Self::fetch(sched, plan, reads, next.0, next.1))
-                        .await;
-                });
-            }
-        }
-        let cell = self.cell((e, w));
-        let (sched, plan, reads) = (self.sched.clone(), self.plan.clone(), self.reads.clone());
-        cell.get_or_init(|| Self::fetch(sched, plan, reads, e, w))
-            .await;
         let keep = (e, w.saturating_sub(1));
-        self.wins.lock().unwrap().retain(|k, _| *k >= keep);
+        self.state.lock().unwrap().wins.retain(|k, _| *k >= keep);
+        let cell = self.start((e, w));
+        let _ = self.start(next); // driven by its own task
+        cell.await;
     }
 }
 
 impl forebay_io::Cache for RangeCache {
     fn get(&self, object: &str, range: std::ops::Range<u64>) -> Option<Buf> {
-        let wins = self.wins.lock().unwrap();
-        for cell in wins.values().rev() {
-            let Some(map) = cell.get() else { continue };
+        let st = self.state.lock().unwrap();
+        for cell in st.wins.values().rev() {
+            let Some(map) = cell.peek() else { continue };
             if let Some(runs) = map.get(object) {
                 for (start, b) in runs {
                     if range.start >= *start && range.end <= start + b.len() as u64 {
