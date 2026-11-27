@@ -406,7 +406,7 @@ def _explain_image(pipe, st) -> Report:
     wall = max(st["last"] - st["t0"], 1e-9)
     waited = sum(st["waits"])
     n = max(c.get("images", 0), 1)
-    threads = pipe._threads * max(len(image_lanes), 1)
+    threads = pipe._lane_threads(len(image_lanes)) * max(len(image_lanes), 1)  # (what the lanes ran)
     busy = c.get("decode_ns", 0) / 1e9 / (threads * wall)
     r = Report()
     if c.get("staging_full", 0):

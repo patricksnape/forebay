@@ -1491,8 +1491,9 @@ class Pipeline:
                              "its own shapes)")
         specs = ([self._image] if self._image is not None else []) + list(self._more_images)
         wl = self._multi_window_lens(specs) if (p.window is not None or p.rule != "none") else None
+        th = self._lane_threads(len(specs))
         subs = [(m.column, _checked(replace(self, _image=m, _more_images=(), _tensors=(), _fields=(), _maps=(),
-                                            _window_lens=wl))) for m in specs]
+                                            _window_lens=wl, _threads=th))) for m in specs]
         gens = [sub._iter_image(lanes) for _, sub in subs]
         if self._tensors:
             tsub = _checked(replace(self, _image=None, _more_images=(), _fields=(), _maps=(), _window_lens=wl))
@@ -1739,6 +1740,16 @@ class Pipeline:
             if self._state["_pool_sizes"] is not None:
                 kw["pool_sizes"] = self._state["_pool_sizes"]
         return kw
+
+    def _lane_threads(self, lanes: int) -> int:
+        """Decode threads per image lane when `lanes` run at once: the pipeline's threads, at most
+        the cores shared among the lanes, at least 2 (7 AV2 cameras x 6 threads = 42 on 12 cores
+        ran no faster than 2 each)."""
+        import os
+
+        if lanes <= 1:
+            return self._threads
+        return max(2, min(self._threads, (os.cpu_count() or 8) // lanes))
 
     def _image_args(self, gpu: bool = True):
         """ImageLane / ImagePlanner arguments of this pipeline."""
