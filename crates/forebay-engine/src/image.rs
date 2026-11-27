@@ -1232,10 +1232,57 @@ impl Planes {
     }
 }
 
-/// libjpeg-turbo's upsampling and colour conversion of decoded planes (forebay.kernels.jpeg.jpeg_ycc_to_rgb)
-/// into a new w x h x 3 device buffer, attached to the batch with an event after the kernel (the lane
-/// stream waits on it): the item's descriptor holds the buffer's device address and the crop (a given
-/// box or a random resized crop + flip from the item's draws, as for PNG); the crop kernel cuts it.
+/// Launch libjpeg-turbo's upsampling and colour conversion of decoded planes (forebay.kernels.jpeg.jpeg_ycc_to_rgb)
+/// into `out` (w x h x 3 bytes of device memory) on `stream`.
+fn ycc_launch(
+    kernel: &forebay_cuda::triton::Kernel,
+    stream: &Arc<CudaStream>,
+    at: PlaneAddrs,
+    p: &Planes,
+    out: u64,
+) -> Option<()> {
+    use forebay_cuda::triton::Arg::{I32, Ptr};
+    let (w, h) = (p.w, p.h);
+    let grid = ((w * h).div_ceil(kernel.meta.block.max(1)), 1, 1);
+    // SAFETY: forebay.kernels.jpeg.jpeg_ycc_to_rgb; the planes hold w x h and 2 x cw x ch bytes at pitches
+    // w / cw; `out` holds w x h x 3 (the caller's).
+    unsafe {
+        kernel.launch_raw(
+            stream.cu_stream(),
+            grid,
+            &[
+                Ptr(at[0].0),
+                I32(w as i32),
+                Ptr(at[1].0),
+                Ptr(at[2].0),
+                I32(p.cw as i32),
+                I32(p.cw as i32),
+                I32(p.ch as i32),
+                I32(p.hs as i32),
+                I32(p.vs as i32),
+                I32(p.gray as i32),
+                Ptr(out),
+                I32(w as i32),
+                I32(h as i32),
+            ],
+        )
+    }
+    .ok()
+}
+
+/// The batch's slot `slot` was decoded into device memory (the crop kernel reads it there).
+fn mark_gpu_slot(b: &Batch, slot: usize) {
+    let mut js = b.jpeg_slots.lock().unwrap();
+    if js.len() <= slot {
+        js.resize(slot + 1, false);
+    }
+    js[slot] = true;
+}
+
+/// The planes -> RGB conversion of one image into a new w x h x 3 device buffer, attached to the batch with an
+/// event after the kernel (the lane stream waits on it): the item's descriptor holds the buffer's device address
+/// and the crop (a given box or a random resized crop + flip from the item's draws, as for PNG); the crop kernel
+/// cuts it. (The batched workers convert a whole chunk into one buffer per batch, with one event: hw_decode_worker.)
 #[allow(clippy::too_many_arguments)]
 fn planes_to_rgb(
     kernel: &forebay_cuda::triton::Kernel,
@@ -1248,49 +1295,15 @@ fn planes_to_rgb(
     fixed: Option<[f32; 4]>,
     aug: Aug,
 ) -> Option<CropDesc> {
-    let (w, h) = (p.w, p.h);
     // SAFETY: fully written by the planes -> RGB kernel before the crop kernel reads it.
-    let buf = unsafe { stream.alloc::<u8>((w * h * 3) as usize) }.ok()?;
+    let buf = unsafe { stream.alloc::<u8>((p.w * p.h * 3) as usize) }.ok()?;
     let ptr = buf.device_ptr(stream).0;
-    {
-        use forebay_cuda::triton::Arg::{I32, Ptr};
-        let grid = ((w * h).div_ceil(kernel.meta.block.max(1)), 1, 1);
-        // SAFETY: forebay.kernels.jpeg.jpeg_ycc_to_rgb; the planes hold w x h and 2 x cw x ch bytes at
-        // pitches w / cw; `buf` holds w x h x 3.
-        unsafe {
-            kernel.launch_raw(
-                stream.cu_stream(),
-                grid,
-                &[
-                    Ptr(at[0].0),
-                    I32(w as i32),
-                    Ptr(at[1].0),
-                    Ptr(at[2].0),
-                    I32(p.cw as i32),
-                    I32(p.cw as i32),
-                    I32(p.ch as i32),
-                    I32(p.hs as i32),
-                    I32(p.vs as i32),
-                    I32(p.gray as i32),
-                    Ptr(ptr),
-                    I32(w as i32),
-                    I32(h as i32),
-                ],
-            )
-        }
-        .ok()?;
-    }
+    ycc_launch(kernel, stream, at, p, ptr)?;
     let ev = stream.record_event(None).ok()?;
     b.jpeg_bufs.lock().unwrap().push(buf);
     b.jpeg_events.lock().unwrap().push(ev);
-    {
-        let mut js = b.jpeg_slots.lock().unwrap();
-        if js.len() <= slot {
-            js.resize(slot + 1, false);
-        }
-        js[slot] = true;
-    }
-    Some(lossless_desc(w, h, ptr, position, fixed, aug))
+    mark_gpu_slot(b, slot);
+    Some(lossless_desc(p.w, p.h, ptr, position, fixed, aug))
 }
 
 /// A JPEG decoded whole on the GPU (nvJPEG's planes, then planes_to_rgb), so it differs from the CPU
@@ -1696,25 +1709,55 @@ fn hw_decode_worker(
             };
             if ok {
                 let _cv = crate::trace::span(c"image.hw.convert").arg("items", hw.len() as u64);
-                for ((i, p), a) in hw.iter().zip(&at) {
-                    let job = &chunk[*i];
-                    let au = Aug {
-                        out: job.batch.out,
-                        ..aug
+                // One RGB buffer and one event per batch the chunk touches (usually one or two), not per image:
+                // the upload makes the lane stream wait on each event, and per-image events / allocations cost
+                // ~1 ms per 12 images on a sandboxed driver (gVisor).
+                let mut groups: Vec<(*const Batch, Vec<usize>)> = Vec::new();
+                for (h_i, (i, _)) in hw.iter().enumerate() {
+                    let key = Arc::as_ptr(&chunk[*i].batch);
+                    match groups.iter_mut().find(|g| g.0 == key) {
+                        Some(g) => g.1.push(h_i),
+                        None => groups.push((key, vec![h_i])),
+                    }
+                }
+                for (_, members) in groups {
+                    let bytes: Vec<usize> = members
+                        .iter()
+                        .map(|&m| ((hw[m].1.w * hw[m].1.h * 3) as usize).next_multiple_of(256))
+                        .collect();
+                    // SAFETY: fully written by the planes -> RGB kernels below before the crop kernel reads it.
+                    let Some(buf) = unsafe { stream.alloc::<u8>(bytes.iter().sum()) }.ok() else {
+                        continue;
                     };
-                    descs[*i] = planes_to_rgb(
-                        &kernel,
-                        &stream,
-                        *a,
-                        p,
-                        &job.batch,
-                        job.slot,
-                        job.position,
-                        job.crop,
-                        au,
-                    );
-                    if descs[*i].is_some() {
-                        stats.hw_jpeg.fetch_add(1, Relaxed);
+                    let base_rgb = buf.device_ptr(&stream).0;
+                    let mut off_rgb = 0u64;
+                    for (&m, &nb) in members.iter().zip(&bytes) {
+                        let (i, p) = (&hw[m].0, &hw[m].1);
+                        let job = &chunk[*i];
+                        let out = base_rgb + off_rgb;
+                        off_rgb += nb as u64;
+                        if ycc_launch(&kernel, &stream, at[m], p, out).is_some() {
+                            let au = Aug {
+                                out: job.batch.out,
+                                ..aug
+                            };
+                            mark_gpu_slot(&job.batch, job.slot);
+                            descs[*i] =
+                                Some(lossless_desc(p.w, p.h, out, job.position, job.crop, au));
+                            stats.hw_jpeg.fetch_add(1, Relaxed);
+                        }
+                    }
+                    let b0 = &chunk[hw[members[0]].0].batch;
+                    match stream.record_event(None) {
+                        Ok(ev) => {
+                            b0.jpeg_bufs.lock().unwrap().push(buf);
+                            b0.jpeg_events.lock().unwrap().push(ev);
+                        }
+                        Err(_) => {
+                            for &m in &members {
+                                descs[hw[m].0] = None; // (decoded on the CPU below)
+                            }
+                        }
                     }
                 }
             }

@@ -436,6 +436,62 @@ FILES_STEPS = "preflight,hostcheck,stage_lsweep,kernels_cached,file_reads,loader
 BLOCKS_STEPS = "preflight,hostcheck,stage_lsweep,kernels_cached,block_sweep"
 HW_STEPS = "preflight,hostcheck,stage_lsweep,kernels_cached,hw_sweep"
 ENGINE_STEPS = "preflight,hostcheck,stage_engine,engine_bench"
+GPUALONE_STEPS = "preflight,hostcheck,stage_lsweep,kernels_cached,gpu_alone"
+
+
+def _span_summary(path):
+    import collections
+    ev = json.load(open(path))
+    ev = ev["traceEvents"] if isinstance(ev, dict) else ev
+    names = {e["tid"]: e["args"]["name"] for e in ev if e.get("ph") == "M" and e.get("name") == "thread_name"}
+    xs = [e for e in ev if e.get("ph") == "X"]
+    wall = (max(e["ts"] + e["dur"] for e in xs) - min(e["ts"] for e in xs)) / 1e6
+    tot, cnt, thr = collections.Counter(), collections.Counter(), collections.defaultdict(set)
+    for e in xs:
+        k = (names.get(e["tid"], "?"), e["name"])
+        tot[k] += e["dur"]
+        cnt[k] += 1
+        thr[k[0]].add(e["tid"])
+    return dict(wall_s=round(wall, 3), threads={k: len(v) for k, v in thr.items()},
+                top=[(k[0], k[1], round(v / 1e6, 3), cnt[k]) for k, v in tot.most_common(14)])
+
+
+def step_gpu_alone():
+    """(a) the JPEG engine alone on the bake's own JPEGs; (b) forebay with every image to the engine
+    (jpeg_share=1.0) at 2 / 4 / 8 CPU threads, traced: what the pipeline costs on top of decode."""
+    link()
+    out = ROOT + "/local/bakejpg"
+    rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/extract_bake_jpegs.py",
+                       f"{S}/datasets/zoo/in500-cls-baked", out, "--n", "2048"], "gpu_alone", 300)
+    record("extract", rc=rc, s=round(dt, 1), out=tail[-200:])
+    exe = ROOT + "/local/nvjpeg_batch_bench"
+    shutil.copy("/bench/nvjpeg_batch_bench", exe)
+    os.chmod(exe, 0o755)
+    nv = (subprocess.run([PY, "-c", "from forebay import _nvjpeg_path; print(_nvjpeg_path() or '-')"],
+                         capture_output=True, text=True).stdout.strip().splitlines() or ["-"])[-1]
+    runs = []
+    for batch in (64, 128):
+        for workers in (2, 4):
+            r = subprocess.run([exe, nv, out, "1", str(batch), str(workers), "3"], capture_output=True, text=True,
+                               timeout=60)
+            line = next((l for l in r.stdout.splitlines() if l.startswith("ENGINEBENCH ")), None)
+            runs.append(json.loads(line[len("ENGINEBENCH "):]) if line else dict(batch=batch, workers=workers,
+                                                                                  error=(r.stderr or r.stdout)[-300:]))
+            print("ENGINE", json.dumps(runs[-1]), flush=True)
+    record("engine_bench", runs=runs)
+    tdir = OUT / "traces"
+    rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/loader_sweep.py",
+                       "--index", f"{S}/datasets/zoo/in500-index", "--baked", f"{S}/datasets/zoo/in500-cls-baked",
+                       "--skip-asis", "--gpu-jpeg-threads", "0", "--hw-threads", "2,4,8", "--hw-shares", "1.0",
+                       "--reps", "1", "--steps", "30", "--warmup", "8", "--trace", str(tdir)], "gpu_alone_fb", 400,
+                      env={"TRITON_CACHE_DIR": ROOT + "/vol/triton-cache"})
+    log = (OUT / "gpu_alone_fb.log").read_text(errors="replace")
+    recs = [json.loads(l[len("LOADERSWEEP "):]) for l in log.splitlines() if l.startswith("LOADERSWEEP ")]
+    spans = {}
+    for f in sorted(tdir.glob("*.json")):
+        spans[f.name] = _span_summary(f)
+        f.unlink()
+    record("gpu_alone_fb", rc=rc, s=round(dt, 1), runs=recs, spans=spans, lines=[] if recs else tail[-1500:])
 
 
 def step_engine_bench():
@@ -563,12 +619,12 @@ STEP = {"preflight": step_preflight, "copy": step_copy, "micro": step_micro,
         "stage_probe": step_stage_probe, "stage_all": lambda: stage(PACKED + PLAIN),
         "zoo_all": lambda: step_zoo(ZOO_ALL, ZOO_BOX), "zoo_remote": lambda: step_zoo(ZOO_REMOTE, ZOO_BOX, tag="remote"),
         "train": step_train, "stage_lsweep": lambda: stage(LSWEEP_ROOTS), "loader_sweep": step_loader_sweep,
-        "file_reads": step_file_reads, "loader_trace": step_loader_trace, "block_sweep": step_block_sweep, "hw_sweep": step_hw_sweep, "engine_bench": step_engine_bench,
+        "file_reads": step_file_reads, "loader_trace": step_loader_trace, "block_sweep": step_block_sweep, "hw_sweep": step_hw_sweep, "engine_bench": step_engine_bench, "gpu_alone": step_gpu_alone,
         "stage_engine": lambda: stage(["datasets/in500/train/folder"]), "kernels_ptx": lambda: step_kernels_ptx(ZOO_BOX), "stage_train": lambda: stage(TRAIN_ROOTS),
         "stage_sweep": lambda: stage(SWEEP_ROOTS), "zoo_sweep": lambda: step_zoo_sweep(ZOO_BOX), "zoo_small": lambda: step_zoo(ZOO_SMALL, 480)}
 
 if __name__ == "__main__":
-    names = {"smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS, "a100": A100, "lsweep": LSWEEP_STEPS, "files": FILES_STEPS, "blocks": BLOCKS_STEPS, "hw": HW_STEPS, "engine": ENGINE_STEPS}.get(STEPS, STEPS).split(",")
+    names = {"smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS, "a100": A100, "lsweep": LSWEEP_STEPS, "files": FILES_STEPS, "blocks": BLOCKS_STEPS, "hw": HW_STEPS, "engine": ENGINE_STEPS, "gpualone": GPUALONE_STEPS}.get(STEPS, STEPS).split(",")
     t_all = time.time()
     if DONE_STEPS:
         record("resume", done=sorted(DONE_STEPS), zoo_rows=len(DONE_ZOO), train_configs=len(DONE_TRAIN))

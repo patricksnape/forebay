@@ -31,10 +31,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect::<Result<_, _>>()?;
     files.sort_by_key(|f| f.len());
     let lib = Nvjpeg::load_backend(lib_path.as_deref())?;
-    let info = lib.info(&files[0])?;
-    let (w, h) = (info.width as usize, info.height as usize);
-    let (cw, ch) = info.planes[1];
-    let (yb, cb) = (w * h, (cw * ch) as usize);
+    // Per-image plane layouts (sizes may differ); each batch slot holds the largest.
+    let infos: Vec<(usize, usize, usize, usize)> = files
+        .iter()
+        .map(|f| {
+            lib.info(f).map(|i| {
+                let (cw, ch) = if i.components == 1 {
+                    (1, 1)
+                } else {
+                    i.planes[1]
+                };
+                (
+                    i.width as usize,
+                    i.height as usize,
+                    cw as usize,
+                    ch as usize,
+                )
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    let (w, h) = (infos[0].0, infos[0].1);
+    let ymax = infos
+        .iter()
+        .map(|i| i.0 * i.1)
+        .max()
+        .unwrap()
+        .next_multiple_of(256);
+    let cmax = infos
+        .iter()
+        .map(|i| i.2 * i.3)
+        .max()
+        .unwrap()
+        .next_multiple_of(256);
+    let mpix_mean =
+        infos.iter().map(|i| (i.0 * i.1) as f64).sum::<f64>() / infos.len() as f64 / 1e6;
+    let infos = Arc::new(infos);
     let files = Arc::new(files);
     let ctx = CudaContext::new(0)?;
     let (done_tiles, stop) = (
@@ -44,36 +75,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let t0 = Instant::now();
     let mut hs = Vec::new();
     for wi in 0..workers {
-        let (ctx, lib, files, done_tiles, stop) = (
+        let (ctx, lib, files, done_tiles, stop, infos) = (
             ctx.clone(),
             lib.clone(),
             files.clone(),
             done_tiles.clone(),
             stop.clone(),
+            infos.clone(),
         );
         hs.push(std::thread::spawn(move || -> Result<(), String> {
             ctx.bind_to_thread().map_err(|e| e.to_string())?;
             let stream = ctx.new_stream().map_err(|e| e.to_string())?;
             let mut bd = BatchDecoder::new(lib)?;
             // Planes for one batch, reused (the decoder waits for its previous batch before the next).
+            let slot = ymax + 2 * cmax;
             // SAFETY: only written by nvJPEG; never read on the host.
-            let planes =
-                unsafe { stream.alloc::<u8>(batch * (yb + 2 * cb)) }.map_err(|e| e.to_string())?;
+            let planes = unsafe { stream.alloc::<u8>(batch * slot) }.map_err(|e| e.to_string())?;
             let base = planes.device_ptr(&stream).0;
-            let at: Vec<[(u64, usize); 3]> = (0..batch)
-                .map(|i| {
-                    let o = base + (i * (yb + 2 * cb)) as u64;
-                    [
-                        (o, w),
-                        (o + yb as u64, cw as usize),
-                        (o + (yb + cb) as u64, cw as usize),
-                    ]
-                })
-                .collect();
             let mut k = wi * batch;
             while !stop.load(Relaxed) {
-                let jp: Vec<&[u8]> = (0..batch)
-                    .map(|i| &files[(k + i) % files.len()][..])
+                let idx: Vec<usize> = (0..batch).map(|i| (k + i) % files.len()).collect();
+                let jp: Vec<&[u8]> = idx.iter().map(|&f| &files[f][..]).collect();
+                let at: Vec<[(u64, usize); 3]> = idx
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &f)| {
+                        let (w, _, cw, _) = infos[f];
+                        let o = base + (i * slot) as u64;
+                        [
+                            (o, w),
+                            (o + ymax as u64, cw),
+                            (o + (ymax + cmax) as u64, cw),
+                        ]
+                    })
                     .collect();
                 bd.decode(&jp, &at, &stream)?;
                 k += batch * workers;
@@ -100,7 +134,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         lib.backend(),
         lib.hardware_engines(),
         tiles_s * cells as f64,
-        tiles_s * (w * h) as f64 / 1e6,
+        tiles_s * mpix_mean,
         files.iter().map(|f| f.len()).sum::<usize>() as f64 / files.len() as f64 / 1e3,
         t0.elapsed().as_secs_f64(),
     );
