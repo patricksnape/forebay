@@ -19,7 +19,7 @@ Run an entry: `python zoo/<domain>/check.py <dataset> [...]` (each README gives 
 | entry | canonical | forebay gaps found (fixed unless noted) |
 |---|---|---|
 | metric_learning | pytorch-metric-learning MPerClassSampler | PerBatch repeats / top-ups; window residency |
-| detection_lvis | detectron2 RepeatFactor + aspect grouping + ResizeShortestEdge / pad | RepeatFactor absolute; crop="short_edge" (per-batch canvas); masks open |
+| detection_lvis | +0.7 / +0.1 / 0.77 s | +1.0 / +0.3 / 0.55 s (window plan: 4 x 128 MiB pools) | +1.0 / +0.2 / 0.54 s |
 | clip_wds | open_clip webdataset | text column + ops, compressed manifests |
 | medical_monai | MONAI RandCropByPosNegLabeld | background image_threshold |
 | flow_raft | RAFT FlowAugmentor | asymmetric jitter, Occlude |
@@ -56,7 +56,7 @@ Every entry also measures three loaders delivering the same batch to the GPU (zo
 | lerobot_pusht (pusht, 2 x 96^2 frames + state + 16-step actions, B 64) | 937/s (LeRobot __getitem__ path ported: PyAV seek + decode per sample, 8 workers) | 2,837/s (x3.0; AV1 in place, CPU decode) | |
 | av2_cbgs (AV2 val, 7 ring cameras at 256 x 512, CBGS, B 4) | 39/s (mmdet3d path ported: CBGS + cv2 multi-view load, 12 workers) | 236/s (x6.0; 7 image lanes, 2 decode threads each) | |
 | sd_kohya (COCO + LVIS tags, 13 buckets, B 8) | 342/s (kohya dataset, 8 workers) | 3,000/s (x8.8) | |
-| detection_lvis (RFS + aspect grouping, B 16) | 330/s (detectron2 mapper, 12 workers) | 2,892/s (x8.8) | |
+| detection_lvis (RFS + aspect grouping, B 16) | 317/s (detectron2 mapper, 8 workers) | 3,129/s (x9.9) | 3,729/s (x11.8; JPEG at 800 / 1333) |
 
 ### Memory and time to the first batch
 

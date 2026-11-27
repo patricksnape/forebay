@@ -511,6 +511,7 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
             out_kinds[c] = Kind(how.codec, k.role, k.dtype, k.shape)
     out_uri = out if remote else os.path.abspath(out)
     M.write_manifest(out_uri, blobs, scalars, bobjs, "forebay.bake", None, endpoint, out_kinds)
+    _carry_annotations(src, out_uri, rep)
     rep.out_bytes = written[0]
     prog.clear()
     rep.resumed_from = done0
@@ -665,6 +666,21 @@ def _obj_uri(src_uri: str, obj: str) -> str:
     if scheme == "file":
         return "/" + obj
     return f"{scheme}://{store}/{obj}"
+
+
+def _carry_annotations(src, out_uri: str, rep) -> None:
+    """The source's annotation sets, beside the bake: they are keyed by the rows' `source` key (the
+    bake keeps it), so they re-join on the baked rows in their new order (forebay.annotations)."""
+    d = getattr(src, "uri", str(src))
+    a = os.path.join(d, "_forebay", "annotations")
+    if "://" in d or "://" in out_uri:
+        if not d.startswith("file://") and os.path.isdir(a):
+            rep.notes.append("annotation sets not carried (remote source / output): annotate the bake again")
+        return
+    if os.path.isdir(a):
+        dst = os.path.join(out_uri, "_forebay", "annotations")
+        shutil.copytree(a, dst, dirs_exist_ok=True)
+        rep.notes.append(f"annotation sets carried: {', '.join(sorted(os.listdir(a)))} (re-joined by source key)")
 
 
 def plan_bake(pipe, codec: str | None = None, store: str = "compact") -> tuple[dict, dict, list]:
