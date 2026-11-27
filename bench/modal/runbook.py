@@ -21,7 +21,8 @@ S = "/home/psnape/.cache/claude-scratch"         # indexes hold absolute paths u
 ZOO = "/home/psnape/git/forebay/zoo"
 PY = sys.executable
 
-SMOKE = "preflight,copy,micro,gds,kernels,kernels_cached,nvdec,zoo_small"
+SMOKE = "preflight,hostcheck,copy,micro,gds,kernels,kernels_cached,nvdec,zoo_small"
+PROBE = "preflight,hostcheck,gds,stage_probe"
 SUBSET = ["datasets/zoo/lerobot", "datasets/zoo/pusht-index", "datasets/wflw", "rwsa-local/repo", "wflw-meta",
           "datasets/zoo/coco-wds", "datasets/zoo/coco-wds-baked", "datasets/k400/val320g05",
           "datasets/zoo/k400-g05-index", "datasets/k400/lance/val320g05"]
@@ -98,28 +99,75 @@ def step_preflight():
         sys.exit(2)
 
 
-def step_copy():
-    """Volume -> container disk, per root (GB/s of the Volume read), then link S to the local copy."""
+PACKED = ["datasets/wflw", "datasets/k400/val320g05", "datasets/zoo/coco", "datasets/zoo/yolo-lvis",
+          "datasets/medical/Task09_Spleen", "datasets/body/w7", "datasets/zoo/av2", "datasets/in500/train/folder",
+          "datasets/flow/sintel"]
+
+
+def stage(roots, threads=32):
+    """Volume -> container disk: packed roots (many files) as parallel tar-shard extracts, the others as parallel
+    per-file copies. Records per-root GB/s; links S to the local copy."""
+    from concurrent.futures import ThreadPoolExecutor
     LOCAL.mkdir(parents=True, exist_ok=True)
-    tot_b, tot_s = 0, 0.0
-    for rel in SUBSET:
-        src, dst = VOLS / rel, LOCAL / rel
-        if not src.exists():
-            record("copy", root=rel, missing=True)
-            continue
-        dst.parent.mkdir(parents=True, exist_ok=True)
+    tot_b, t_all = 0, time.time()
+    for rel in roots:
         t0 = time.time()
-        r = subprocess.run(["cp", "-a", str(src), str(dst.parent) + "/"], capture_output=True, text=True)
+        key = rel.replace("/", "__")
+        ix = pathlib.Path(ROOT + "/vol/packs") / key / "index.json"
+        if rel in PACKED and ix.exists():
+            parts = json.loads(ix.read_text())["parts"]
+
+            def one(part):
+                r = subprocess.run(["tar", "-xf", ROOT + "/vol/" + part["part"], "-C", str(LOCAL)],
+                                   capture_output=True, text=True)
+                return part["bytes"] if r.returncode == 0 else -1
+            with ThreadPoolExecutor(min(threads, len(parts))) as ex:
+                got = list(ex.map(one, parts))
+            how, b, bad = "packs", sum(x for x in got if x > 0), sum(x < 0 for x in got)
+        else:
+            src = VOLS / rel
+            if not src.exists():
+                record("stage", root=rel, missing=True)
+                continue
+            fs = [pathlib.Path(d) / n for d, _, ns in os.walk(src) for n in ns]
+
+            def cp(f):
+                dst = LOCAL / f.relative_to(VOLS)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    shutil.copyfile(f, dst)
+                    return dst.stat().st_size
+                except OSError:
+                    return -1
+            with ThreadPoolExecutor(threads) as ex:
+                got = list(ex.map(cp, fs))
+            how, b, bad = "files", sum(x for x in got if x > 0), sum(x < 0 for x in got)
         dt = time.time() - t0
-        b = int(subprocess.run(["du", "-sb", str(dst)], capture_output=True, text=True).stdout.split()[0])
-        tot_b, tot_s = tot_b + b, tot_s + dt
-        record("copy", root=rel, gb=round(b / 1e9, 3), s=round(dt, 1), gbps=round(b / 1e9 / max(dt, 1e-3), 3),
-               rc=r.returncode, err=r.stderr[-300:])
+        tot_b += b
+        record("stage", root=rel, how=how, gb=round(b / 1e9, 3), s=round(dt, 1), gbps=round(b / 1e9 / max(dt, 1e-3), 3),
+               failed=bad)
     link()
-    cg = subprocess.run(["sh", "-c", "cat /sys/fs/cgroup/memory.current 2>&1; head -5 /proc/meminfo"],
-                        capture_output=True, text=True).stdout
-    record("copy_total", gb=round(tot_b / 1e9, 2), s=round(tot_s, 1), gbps=round(tot_b / 1e9 / max(tot_s, 1e-3), 3),
-           mem_after=cg)
+    dt = time.time() - t_all
+    record("stage_total", gb=round(tot_b / 1e9, 2), s=round(dt, 1), gbps=round(tot_b / 1e9 / max(dt, 1e-3), 3))
+
+
+def step_copy():
+    stage(SUBSET)
+
+
+def step_stage_probe():
+    stage(["datasets/wflw", "datasets/k400/val320g05", "datasets/zoo/coco-wds-baked", "datasets/zoo/k400-g05-index"])
+
+
+def step_hostcheck():
+    rc, dt, tail = py("""
+        import json, os
+        import forebay.host as h
+        print("HOST", json.dumps(dict(cores=h.cores(), ram_gb=round(h.available_ram_bytes() / 1e9, 1),
+              affinity=len(os.sched_getaffinity(0)), cpu_count=os.cpu_count(), env_cores=os.environ.get("BENCH_CORES"),
+              env_ram=os.environ.get("BENCH_RAM_GB"))))
+        """, "hostcheck", 120)
+    record("hostcheck", rc=rc, out=[l for l in tail.splitlines() if l.startswith("HOST")] or tail[-800:])
 
 
 def link():
@@ -192,6 +240,7 @@ def step_gds():
         except Exception as e:
             out["driver"] = repr(e)[:300]
         path, n = "{ROOT}/local/gds.bin", 2 << 30
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         if not os.path.exists(path):
             fd = os.open(path, os.O_WRONLY | os.O_CREAT); b = os.urandom(64 << 20)
             for _ in range(n // len(b)): os.write(fd, b)
@@ -268,10 +317,11 @@ def step_zoo(entries, box_s):
 
 STEP = {"preflight": step_preflight, "copy": step_copy, "micro": step_micro,
         "kernels": lambda: kernels("kernels", False), "kernels_cached": lambda: kernels("kernels_cached", True),
-        "nvdec": step_nvdec, "gds": step_gds, "zoo_small": lambda: step_zoo(ZOO_SMALL, 480)}
+        "nvdec": step_nvdec, "gds": step_gds, "hostcheck": step_hostcheck,
+        "stage_probe": step_stage_probe, "zoo_small": lambda: step_zoo(ZOO_SMALL, 480)}
 
 if __name__ == "__main__":
-    names = SMOKE.split(",") if STEPS == "smoke" else STEPS.split(",")
+    names = {"smoke": SMOKE, "probe": PROBE}.get(STEPS, STEPS).split(",")
     t_all = time.time()
     for n in names:
         t0 = time.time()

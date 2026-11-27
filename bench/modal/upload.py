@@ -3,7 +3,11 @@ gets real files), resumable: files already listed in the local manifest are skip
 
   python upload.py ROOT_REL [...]          # paths relative to ~/.cache/claude-scratch
   python upload.py --as wflw-meta/train.tsv ~/data/wflw/meta/train.tsv
+  python upload.py --pack ROOT_REL [...]   # many-file roots: ~1 GB tar shards under packs/<root>/ (Volume reads
+                                           # cost ~0.3 s per file; shards unpack in parallel on the container)
 """
+import json
+import tarfile
 import os
 import pathlib
 import sys
@@ -22,8 +26,60 @@ def files(root: pathlib.Path):
             yield pathlib.Path(d) / n
 
 
+SHARD_BYTES = 1 << 30
+TMP = SRC / "modal-pack-tmp"
+
+
+def pack(vol, roots, done):
+    """Each root -> packs/<root with / as __>/part-NNNNN.tar (+ index.json listing the parts and their bytes),
+    members named relative to SRC (symlinks dereferenced). One shard on local disk at a time."""
+    TMP.mkdir(exist_ok=True)
+    for rel in roots:
+        key = rel.strip("/").replace("/", "__")
+        fs = sorted((f, str(f.relative_to(SRC))) for f in files(SRC / rel) if f.is_file())
+        shards, cur, b = [], [], 0
+        for f, r in fs:
+            n = f.stat().st_size
+            if cur and b + n > SHARD_BYTES:
+                shards.append(cur)
+                cur, b = [], 0
+            cur.append((f, r))
+            b += n
+        if cur:
+            shards.append(cur)
+        total = sum(f.stat().st_size for f, _ in fs)
+        print(f"{rel}: {len(fs)} files, {total / 1e9:.2f} GB, {len(shards)} shards", flush=True)
+        index, t0, sent = [], time.time(), 0
+        for i, sh in enumerate(shards):
+            name = f"packs/{key}/part-{i:05d}.tar"
+            nb = sum(f.stat().st_size for f, _ in sh)
+            index.append(dict(part=name, files=len(sh), bytes=nb))
+            if name in done:
+                continue
+            tmp = TMP / "shard.tar"
+            with tarfile.open(tmp, "w", format=tarfile.PAX_FORMAT) as tf:
+                for f, r in sh:
+                    tf.add(str(f.resolve()), arcname=r, recursive=False)
+            with vol.batch_upload(force=True) as up:
+                up.put_file(str(tmp), "/" + name)
+            tmp.unlink()
+            with open(MANIFEST, "a") as m:
+                m.write(name + "\n")
+            sent += nb
+            print(f"  {name} ({len(sh)} files, {nb / 1e9:.2f} GB) {sent / 1e6 / (time.time() - t0):.1f} MB/s", flush=True)
+        ix = TMP / "index.json"
+        ix.write_text(json.dumps(dict(root=rel, parts=index, files=len(fs), bytes=total)))
+        with vol.batch_upload(force=True) as up:
+            up.put_file(str(ix), f"/packs/{key}/index.json")
+        print(f"  {rel} done", flush=True)
+
+
 def main(argv):
     vol = modal.Volume.from_name("forebay-data", create_if_missing=True, version=2)
+    if argv[:1] == ["--pack"]:
+        done = set(MANIFEST.read_text().splitlines()) if MANIFEST.exists() else set()
+        pack(vol, argv[1:], done)
+        return
     done = set(MANIFEST.read_text().splitlines()) if MANIFEST.exists() else set()
     pairs = []
     if argv[:1] == ["--as"]:

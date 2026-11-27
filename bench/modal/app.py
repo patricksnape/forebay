@@ -44,11 +44,12 @@ image = (
     .env({"PYTHONUNBUFFERED": "1"})
     .add_local_dir(str(REPO / "zoo"), "/home/psnape/git/forebay/zoo", ignore=["**/__pycache__"])
     .add_local_file(str(HERE / "runbook.py"), "/bench/runbook.py")
+    .add_local_file(str(HERE / "sitecustomize.py"), "/bench/site/sitecustomize.py")
 )
 
 
 @app.function(image=image, volumes={"/vol": vol}, gpu="T4", cpu=8.0, memory=32768, timeout=30 * 60)
-def run(run_id: str, steps: str):
+def run(run_id: str, steps: str, cores: int, ram_gb: float):
     import sys
     import threading
     t0 = time.time()
@@ -62,7 +63,8 @@ def run(run_id: str, steps: str):
                 print("commit failed:", e, flush=True)
 
     threading.Thread(target=sync, daemon=True).start()
-    p = subprocess.run([sys.executable, "/bench/runbook.py", run_id, steps], text=True)
+    env = dict(os.environ, BENCH_CORES=str(cores), BENCH_RAM_GB=str(ram_gb), PYTHONPATH="/bench/site")
+    p = subprocess.run([sys.executable, "/bench/runbook.py", run_id, steps], text=True, env=env)
     done.set()
     vol.commit()
     out = pathlib.Path("/vol/results") / run_id
@@ -102,7 +104,9 @@ def main(steps: str = "smoke", gpu: str = "T4", cpu: float = 8.0, mem_gib: int =
     t0 = time.time()
     res, err = None, None
     try:
-        res = run.with_options(gpu=gpu, cpu=cpu, memory=mem_gib * 1024, timeout=timeout_min * 60).remote(run_id, steps)
+        # request = limit: cores-per-GPU numbers mean what they say, and nothing bursts onto the bill
+        res = run.with_options(gpu=gpu, cpu=(cpu, cpu), memory=(mem_gib * 1024, mem_gib * 1024),
+                               timeout=timeout_min * 60).remote(run_id, steps, int(cpu), mem_gib * 1.073741824)
     except Exception as e:                       # the spend is logged either way
         err = repr(e)[:500]
     cs = time.time() - t0
