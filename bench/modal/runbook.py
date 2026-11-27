@@ -432,6 +432,59 @@ def step_kernels_ptx(box_s):
 
 LSWEEP_ROOTS = ["datasets/in500/train/folder", "datasets/zoo/in500-index", "datasets/zoo/in500-cls-baked"]
 LSWEEP_STEPS = "preflight,hostcheck,stage_lsweep,kernels_cached,loader_sweep"
+FILES_STEPS = "preflight,hostcheck,stage_lsweep,kernels_cached,file_reads,loader_trace"
+
+
+def step_file_reads():
+    """Per-file reads (open + read + close) of the in500 JPEGs over 1..32 threads: files/s and machine CPU. As-is image
+    loading does one per image; a sandbox that serialises file syscalls (gVisor) caps it there."""
+    rc, dt, tail = py(f"""
+        import json, os, sys, time
+        from concurrent.futures import ThreadPoolExecutor
+        sys.path.insert(0, "/home/psnape/git/forebay/zoo")
+        import _bench
+        root = "{S}/datasets/in500/train/folder"
+        files = [os.path.join(d, n) for d, _, ns in os.walk(root) for n in ns][:60000]
+        def rd(p):
+            with open(p, "rb") as f:
+                return len(f.read())
+        for t in (1, 4, 8, 12, 16, 24, 32):
+            u = _bench.Usage()
+            with u:
+                t0 = time.perf_counter()
+                with ThreadPoolExecutor(t) as ex:
+                    n = sum(ex.map(rd, files[:20000], chunksize=64))
+                dt = time.perf_counter() - t0
+            print("FILEREADS", json.dumps(dict(threads=t, files_s=round(20000 / dt), mb_s=round(n / 1e6 / dt),
+                  machine_cores=round(u.machine_cores, 1))), flush=True)
+        """, "file_reads", 400)
+    record("file_reads", rc=rc, s=round(dt, 1), out=[l for l in tail.splitlines() if l.startswith("FILEREADS")] or tail[-800:])
+
+
+def step_loader_trace():
+    """as-is at 12 and 24 threads, traced (decode-span time per image + where the CPU went)."""
+    link()
+    rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/loader_sweep.py",
+                       "--index", f"{S}/datasets/zoo/in500-index", "--threads", "12,24", "--gpu-jpeg-threads", "0",
+                       "--reps", "1", "--steps", "30", "--trace", str(OUT / "traces")], "loader_trace", 400)
+    import collections
+    spans = {}
+    for f in sorted((OUT / "traces").glob("*.json")):
+        ev = json.load(open(f))
+        ev = ev["traceEvents"] if isinstance(ev, dict) else ev
+        names = {e["tid"]: e["args"]["name"] for e in ev if e.get("ph") == "M" and e.get("name") == "thread_name"}
+        xs = [e for e in ev if e.get("ph") == "X"]
+        wall = max(e["ts"] + e["dur"] for e in xs) - min(e["ts"] for e in xs)
+        tot, cnt = collections.Counter(), collections.Counter()
+        for e in xs:
+            tot[(names.get(e["tid"], "?"), e["name"])] += e["dur"]
+            cnt[(names.get(e["tid"], "?"), e["name"])] += 1
+        spans[f.name] = dict(wall_s=wall / 1e6, top=[(k[0], k[1], round(v / 1e6, 3), cnt[k], round(v / cnt[k]))
+                                                     for k, v in tot.most_common(8)])
+        f.unlink()                                    # (traces are large; the summary is kept)
+    log = (OUT / "loader_trace.log").read_text(errors="replace")
+    recs = [json.loads(l[len("LOADERSWEEP "):]) for l in log.splitlines() if l.startswith("LOADERSWEEP ")]
+    record("loader_trace", rc=rc, s=round(dt, 1), runs=recs, spans=spans)
 
 
 def step_loader_sweep(box_s=600):
@@ -451,11 +504,12 @@ STEP = {"preflight": step_preflight, "copy": step_copy, "micro": step_micro,
         "nvdec": step_nvdec, "gds": step_gds, "hostcheck": step_hostcheck,
         "stage_probe": step_stage_probe, "stage_all": lambda: stage(PACKED + PLAIN),
         "zoo_all": lambda: step_zoo(ZOO_ALL, ZOO_BOX), "zoo_remote": lambda: step_zoo(ZOO_REMOTE, ZOO_BOX, tag="remote"),
-        "train": step_train, "stage_lsweep": lambda: stage(LSWEEP_ROOTS), "loader_sweep": step_loader_sweep, "kernels_ptx": lambda: step_kernels_ptx(ZOO_BOX), "stage_train": lambda: stage(TRAIN_ROOTS),
+        "train": step_train, "stage_lsweep": lambda: stage(LSWEEP_ROOTS), "loader_sweep": step_loader_sweep,
+        "file_reads": step_file_reads, "loader_trace": step_loader_trace, "kernels_ptx": lambda: step_kernels_ptx(ZOO_BOX), "stage_train": lambda: stage(TRAIN_ROOTS),
         "stage_sweep": lambda: stage(SWEEP_ROOTS), "zoo_sweep": lambda: step_zoo_sweep(ZOO_BOX), "zoo_small": lambda: step_zoo(ZOO_SMALL, 480)}
 
 if __name__ == "__main__":
-    names = {"smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS, "a100": A100, "lsweep": LSWEEP_STEPS}.get(STEPS, STEPS).split(",")
+    names = {"smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS, "a100": A100, "lsweep": LSWEEP_STEPS, "files": FILES_STEPS}.get(STEPS, STEPS).split(",")
     t_all = time.time()
     if DONE_STEPS:
         record("resume", done=sorted(DONE_STEPS), zoo_rows=len(DONE_ZOO), train_configs=len(DONE_TRAIN))

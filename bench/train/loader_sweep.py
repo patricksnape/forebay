@@ -5,6 +5,7 @@ contention benchmark's input (RandomResizedCrop + flip at --res, batch --batch, 
 
 Configs run interleaved per repeat (noise shows as rep-to-rep spread). One JSON line per run: LOADERSWEEP {...}."""
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -50,6 +51,7 @@ def main():
     ap.add_argument("--steps", type=int, default=40)
     ap.add_argument("--warmup", type=int, default=10)
     ap.add_argument("--reps", type=int, default=2)
+    ap.add_argument("--trace", help="directory: record a forebay trace (Chrome JSON) of each config's timed batches")
     a = ap.parse_args()
     import torch
 
@@ -62,9 +64,17 @@ def main():
             u = _bench.Usage()
             t0 = time.perf_counter()
             try:
-                with u:
-                    g = make(a.index, baked, a.batch, a.res, threads, jpeg)
-                    r = C.time_loader(g, a.steps, a.warmup)
+                g = make(a.index, baked, a.batch, a.res, threads, jpeg)
+                for _ in range(a.warmup):
+                    next(g)
+                tr = contextlib.nullcontext()
+                if a.trace:
+                    import forebay as fb
+
+                    os.makedirs(a.trace, exist_ok=True)
+                    tr = fb.trace(os.path.join(a.trace, f"{name}-{jpeg}-t{threads}-r{rep}.json"))
+                with u, tr:
+                    r = C.time_loader(g, a.steps, 0)
                 g.close()
                 rec = dict(rep=rep, data=name, threads=threads, jpeg=jpeg, res=a.res, batch=a.batch,
                            img_s=r["img_s"], cores=u.cores, machine_cores=u.machine_cores,
