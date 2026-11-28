@@ -28,12 +28,15 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Sequence
+
+from forebay._typing import JSON
 from forebay.host import cores
 
 DEFAULT_PATH = os.path.expanduser("~/.cache/forebay/calibration.json")
 
 
-def machine() -> dict:
+def machine() -> JSON:
     """GPU and CPU model, which a calibration belongs to."""
     cpu = platform.processor() or ""
     try:
@@ -53,10 +56,10 @@ def machine() -> dict:
     return {"gpu": gpu, "cpu": cpu, "cores": cores()}
 
 
-def load(path: str = DEFAULT_PATH) -> dict | None:
+def load(path: str = DEFAULT_PATH) -> JSON | None:
     """This machine's calibration, or None (missing, or made on another GPU / CPU)."""
     try:
-        c = json.load(open(path))
+        c: JSON = json.load(open(path))
     except (OSError, ValueError):
         return None
     m = machine()
@@ -65,7 +68,7 @@ def load(path: str = DEFAULT_PATH) -> dict | None:
     return c
 
 
-def _clip(dir_, w, h, frames=240):
+def _clip(dir_: str, w: int, h: int, frames: int = 240) -> tuple[str, int]:
     p = os.path.join(dir_, f"cal_{w}x{h}.h264")
     subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
                     f"testsrc2=size={w}x{h}:rate=30", "-frames:v", str(frames), "-vf", "noise=alls=18:allf=t+u",
@@ -75,7 +78,7 @@ def _clip(dir_, w, h, frames=240):
     return p, frames
 
 
-def _nvdec_fps(path, frames, sessions=3, reps=3):
+def _nvdec_fps(path: str, frames: int, sessions: int = 3, reps: int = 3) -> float:
     """Aggregate frames/s of `sessions` concurrent decoders (the video lane runs 3 NVDEC sessions; one
     alone overstates the per-picture cost: 0.52 vs 0.22 MP on an RTX 2060 SUPER)."""
     import threading
@@ -86,7 +89,7 @@ def _nvdec_fps(path, frames, sessions=3, reps=3):
 
     data = open(path, "rb").read()
 
-    def work(n):
+    def work(n: int) -> None:
         for _ in range(n):
             d = fb.VideoDecoder("h264", output="rgb")
             out = d.feed(data) + d.finish()
@@ -104,14 +107,14 @@ def _nvdec_fps(path, frames, sessions=3, reps=3):
     return sessions * reps * frames / (time.perf_counter() - t)
 
 
-def _cpu_ns_per_px(path, w, h, frames):
+def _cpu_ns_per_px(path: str, w: int, h: int, frames: int) -> float:
     t = time.perf_counter()
     subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-threads", "1", "-i", path, "-f", "null", "-"],
                    check=True)
     return (time.perf_counter() - t) * 1e9 / (frames * w * h)
 
 
-def _nvdec_files(paths, sessions=3):
+def _nvdec_files(paths: Sequence[str], sessions: int = 3) -> JSON | None:
     """NVDEC frames/s over the files' video streams (copied to Annex B with ffmpeg), mean pixels
     and bytes per frame."""
     import threading
@@ -120,7 +123,7 @@ def _nvdec_files(paths, sessions=3):
 
     from forebay import _forebay as fb
 
-    streams = []
+    streams: list[tuple[str, bytes, int]] = []
     with tempfile.TemporaryDirectory() as d:
         for i, p in enumerate(paths):
             codec = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
@@ -136,7 +139,7 @@ def _nvdec_files(paths, sessions=3):
     if not streams:
         return None
 
-    def work(chunk, frames):
+    def work(chunk: Sequence[tuple[str, bytes, int]], frames: list[int]) -> None:
         n = 0
         for name, data, _ in chunk:
             dec = fb.VideoDecoder(name, output="rgb")
@@ -146,7 +149,7 @@ def _nvdec_files(paths, sessions=3):
     work(streams[:1], [])  # warm
     torch.cuda.synchronize()
     parts = [streams[i::sessions] for i in range(sessions)]
-    counts: list = []
+    counts: list[int] = []
     ts = [threading.Thread(target=work, args=(c, counts)) for c in parts if c]
     t = time.perf_counter()
     for x in ts:
@@ -161,7 +164,7 @@ def _nvdec_files(paths, sessions=3):
             "files": len(streams)}
 
 
-def _cpu_ns_per_px_files(paths):
+def _cpu_ns_per_px_files(paths: Sequence[str]) -> float:
     """Mean one-thread libavcodec cost over real files (pixels x frames from ffprobe)."""
     px = 0
     for p in paths:
@@ -176,7 +179,7 @@ def _cpu_ns_per_px_files(paths):
     return (time.perf_counter() - t) * 1e9 / max(px, 1)
 
 
-def _h2d_gbps():
+def _h2d_gbps() -> float:
     import torch
 
     n = 256 << 20
@@ -191,7 +194,7 @@ def _h2d_gbps():
     return 5 * n / (time.perf_counter() - t) / 1e9
 
 
-def _nvcomp_gbps():
+def _nvcomp_gbps() -> float | None:
     try:
         import numpy as np
         import torch
@@ -219,14 +222,14 @@ def _nvcomp_gbps():
     return 20 * len(raw) / (time.perf_counter() - t) / 1e9
 
 
-def calibrate(videos=()) -> dict:
+def calibrate(videos: Sequence[str] = ()) -> JSON:
     if shutil.which("ffmpeg") is None:
         raise SystemExit("calibrate needs ffmpeg on PATH (to make the H.264 test clips)")
     with tempfile.TemporaryDirectory() as d:
         (p1, n1), (p2, n2) = _clip(d, 640, 360), _clip(d, 1280, 720)
         px1, px2 = 640 * 360, 1280 * 720
         # time/frame = a + b * px  ->  PICTURE_PX = a / b; median of 3 fits (single runs vary ~+-30%).
-        fits = []
+        fits: list[tuple[float, float, float, float]] = []
         for _ in range(3):
             f1, f2 = _nvdec_fps(p1, n1), _nvdec_fps(p2, n2)
             t1, t2 = 1 / f1, 1 / f2
@@ -251,10 +254,10 @@ def calibrate(videos=()) -> dict:
     }
 
 
-def main():
+def main() -> None:
     args = sys.argv[1:]
     out = args[args.index("--out") + 1] if "--out" in args else DEFAULT_PATH
-    videos = []
+    videos: list[str] = []
     if "--video" in args:
         i = args.index("--video") + 1
         while i < len(args) and not args[i].startswith("--"):

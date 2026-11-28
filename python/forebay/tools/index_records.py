@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import json
 import struct
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from typing import IO, Any
 
 from forebay.tools import _manifest as M
 
@@ -59,10 +61,10 @@ class FloatList:
     list is ragged and `name`_len holds each record's count."""
 
     name: str
-    shape: tuple | None = None
+    shape: tuple[int, ...] | None = None
 
 
-def _varint(b, i):
+def _varint(b: bytes, i: int) -> tuple[int, int]:
     r, s = 0, 0
     while True:
         c = b[i]
@@ -73,7 +75,7 @@ def _varint(b, i):
         s += 7
 
 
-def _fields(b, i, end):
+def _fields(b: bytes, i: int, end: int) -> Iterator[tuple[int, int, int, int, int | None]]:
     """(field number, wire type, payload start, payload end, varint value) of a message's fields."""
     while i < end:
         tag, i = _varint(b, i)
@@ -96,10 +98,10 @@ def _fields(b, i, end):
             raise ValueError(f"unsupported protobuf wire type {wt}")
 
 
-def parse_example(b: bytes) -> dict:
+def parse_example(b: bytes) -> dict[str, tuple[str, Any]]:  # (the value's type depends on the kind, as described)
     """{feature key: (kind, [(start, end) of each value in b] | packed (start, end) | values)}:
     kind "bytes" -> value ranges; "float" -> ("packed", start, end) or value list; "int64" -> values."""
-    out = {}
+    out: dict[str, tuple[str, Any]] = {}
     for f, wt, a, z, _ in _fields(b, 0, len(b)):
         if f != 1 or wt != 2:  # Example.features
             continue
@@ -125,11 +127,12 @@ def parse_example(b: bytes) -> dict:
                         out[key] = ("float", [struct.unpack("<f", b[a5:z5])[0] for ff, w5, a5, z5, _ in
                                               _fields(b, a4, z4) if ff == 1 and w5 == 5])
                 elif kind == 3:
-                    vals = []
+                    vals: list[int] = []
                     for ff, w5, a5, z5, v in _fields(b, a4, z4):
                         if ff != 1:
                             continue
                         if w5 == 0:
+                            assert v is not None  # (varints carry a value)
                             vals.append(v - (1 << 64) if v >= 1 << 63 else v)
                         else:
                             j = a5
@@ -140,7 +143,7 @@ def parse_example(b: bytes) -> dict:
     return out
 
 
-def _records(f):
+def _records(f: IO[bytes]) -> Iterator[tuple[int, int]]:
     """(data offset, length) of every record of a TFRecord file object."""
     pos = 0
     while True:
@@ -155,7 +158,8 @@ def _records(f):
         f.seek(pos)
 
 
-def index_tfrecord(dataset_uri: str, files, features: dict | None = None, out: str | None = None,
+def index_tfrecord(dataset_uri: str, files: str | list[str] | tuple[str, ...],
+                   features: Mapping[str, Bytes | Str | Int | Float | FloatList] | None = None, out: str | None = None,
                    endpoint: str | None = None) -> str:
     """Index TFRecord files (glob / list) under `dataset_uri`: one row per record; `features`
     {feature key: Bytes / Str / Int / Float / FloatList} as above, None = whole records."""
@@ -165,8 +169,8 @@ def index_tfrecord(dataset_uri: str, files, features: dict | None = None, out: s
     if not uris:
         raise ValueError(f"no TFRecord files from {files!r}")
     M.check_same_store(dataset_uri, uris)
-    blobs: dict = {}
-    scalars: dict = {"source": []}
+    blobs: dict[str, tuple[list[int], list[int], list[int]]] = {}
+    scalars: dict[str, list[Any]] = {"source": []}
     specs = features or {}
     for spec in specs.values():
         if isinstance(spec, (Bytes, FloatList)):
@@ -205,11 +209,11 @@ def index_tfrecord(dataset_uri: str, files, features: dict | None = None, out: s
                     elif isinstance(spec, Int):
                         scalars[spec.name].append(int(val[0]) if kind == "int64" and val else -1)
                     elif isinstance(spec, Float):
-                        v = None
+                        fv: float | None = None
                         if kind == "float":
-                            v = (struct.unpack("<f", rec[val[1]:val[1] + 4])[0] if isinstance(val, tuple)
-                                 else (val[0] if val else None))
-                        scalars[spec.name].append(float("nan") if v is None else v)
+                            fv = (struct.unpack("<f", rec[val[1]:val[1] + 4])[0] if isinstance(val, tuple)
+                                  else (val[0] if val else None))
+                        scalars[spec.name].append(float("nan") if fv is None else fv)
                     elif isinstance(spec, FloatList):
                         if kind == "float" and isinstance(val, tuple):
                             a, z = val[1], val[2]
@@ -234,7 +238,7 @@ def index_tfrecord(dataset_uri: str, files, features: dict | None = None, out: s
     from forebay.kinds import Kind
     from forebay.options import Codec, DType, Role
 
-    kinds = {}
+    kinds: dict[str, Kind] = {}
     for spec in specs.values():
         if isinstance(spec, Bytes):
             kinds[spec.name] = Kind(Codec.AUTO, Role.IMAGE) if spec.name == "image" else Kind(Codec.OPAQUE)
@@ -246,16 +250,16 @@ def index_tfrecord(dataset_uri: str, files, features: dict | None = None, out: s
                             "forebay.tools.index_records", out, endpoint, kinds)
 
 
-def index_lines(dataset_uri: str, files, fields=None, out: str | None = None, endpoint: str | None = None,
-                skip_header: bool = False) -> str:
+def index_lines(dataset_uri: str, files: str | list[str] | tuple[str, ...], fields: Sequence[str] | None = None,
+                out: str | None = None, endpoint: str | None = None, skip_header: bool = False) -> str:
     """One row per line of text / JSONL files: a `line` blob (zero copy) and, for JSONL, `fields`
     parsed into scalar columns (attributes)."""
     from forebay.tools.index_files import _paths
 
     uris = _paths(files, endpoint)
     M.check_same_store(dataset_uri, uris)
-    blobs = {"line": ([], [], [])}
-    scalars = {"source": [], **{c: [] for c in (fields or [])}}
+    blobs: dict[str, tuple[list[int], list[int], list[int]]] = {"line": ([], [], [])}
+    scalars: dict[str, list[Any]] = {"source": [], **{c: [] for c in (fields or [])}}
     for oi, u in enumerate(uris):
         with M.open_ranged(u, endpoint) as f:
             pos, k = 0, 0

@@ -18,6 +18,7 @@ import glob
 import os
 import shutil
 import subprocess
+from collections.abc import Iterator, Sequence
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -25,12 +26,12 @@ import pyarrow.parquet as pq
 PACK_ALL = 1 << 40
 
 
-def _bytes_column(col: pa.ChunkedArray | pa.Array, root: str | None) -> list:
+def _bytes_column(col: pa.ChunkedArray | pa.Array, root: str | None) -> list[bytes]:
     """Binary values of a blob column (binary, or HF struct {bytes, path})."""
     t = col.type
     vals = col.to_pylist()
     if pa.types.is_struct(t):
-        out = []
+        out: list[bytes] = []
         for v in vals:
             if v is None:
                 out.append(b"")
@@ -48,8 +49,9 @@ def _bytes_column(col: pa.ChunkedArray | pa.Array, root: str | None) -> list:
     raise ValueError(f"blob column of type {t}: binary or struct {{bytes, path}} expected")
 
 
-def ingest(out: str, files, blobs, key: str | None = None, rows_per_batch: int = 1024,
-           manifest_bin: str | None = None, storage_options: dict | None = None) -> str:
+def ingest(out: str, files: str | Sequence[str], blobs: Sequence[str], key: str | None = None,
+           rows_per_batch: int = 1024, manifest_bin: str | None = None,
+           storage_options: dict[str, str] | None = None) -> str:
     """Write OUT (Lance) from parquet `files` (paths or a glob); `blobs`: the media columns. The
     manifest's key column is `key` (default: an `id` column if present, else a new row index)."""
     import lance
@@ -62,7 +64,7 @@ def ingest(out: str, files, blobs, key: str | None = None, rows_per_batch: int =
     missing = [b for b in blobs if b not in first.names]
     if missing:
         raise ValueError(f"no column(s) {missing} in {paths[0]} (have {first.names})")
-    fields = []
+    fields: list[pa.Field] = []
     add_id = key is None and "id" not in first.names
     if add_id:
         fields.append(pa.field("id", pa.int64()))
@@ -70,12 +72,12 @@ def ingest(out: str, files, blobs, key: str | None = None, rows_per_batch: int =
         fields.append(blob_field(f.name, dedicated_size_threshold=PACK_ALL) if f.name in blobs else f)
     sch = pa.schema(fields)
 
-    def batches():
+    def batches() -> Iterator[pa.RecordBatch]:
         n = 0
         for p in paths:
             root = os.path.dirname(os.path.abspath(p))
             for rb in pq.ParquetFile(p).iter_batches(batch_size=rows_per_batch):
-                cols = []
+                cols: list[pa.Array | pa.ChunkedArray] = []
                 if add_id:
                     cols.append(pa.array(range(n, n + rb.num_rows), pa.int64()))
                 for f in first:
@@ -100,7 +102,7 @@ def ingest(out: str, files, blobs, key: str | None = None, rows_per_batch: int =
     return out
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out")
     ap.add_argument("files", help="parquet path or glob")

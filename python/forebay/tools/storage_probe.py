@@ -19,19 +19,22 @@ import argparse
 import os
 import subprocess
 import tempfile
+from collections.abc import Sequence
 
 import numpy as np
+
+from forebay._typing import U8
 
 IMG = (".png", ".jpg", ".jpeg", ".ppm", ".bmp", ".tif", ".tiff", ".webp")
 
 
-def _rgb(args, w, h):
+def _rgb(args: Sequence[str], w: int, h: int) -> U8:
     out = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", *args, "-f", "rawvideo",
                           "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout
     return np.frombuffer(out, np.uint8).reshape(-1, h, w, 3)
 
 
-def probe(d, n, crf):
+def probe(d: str, n: int, crf: int) -> tuple[int, int, dict[str, tuple[float, float, float, float]]] | None:
     files = sorted(f for f in os.listdir(d) if f.lower().endswith(IMG))[:n]
     if len(files) < 2:
         return None
@@ -41,7 +44,8 @@ def probe(d, n, crf):
         with open(lst, "w") as f:
             f.writelines(f"file '{os.path.join(d, x)}'\nduration 0.04\n" for x in files)
         ref = None
-        res = {}
+        w = h = 0
+        res: dict[str, tuple[float, float, float, float]] = {}
         for name, enc in [("hevc444-crf%d" % crf, ["-c:v", "libx265", "-pix_fmt", "yuv444p", "-x265-params",
                                                    f"crf={crf}:keyint=8:log-level=error"]),
                           ("h264-420-crf18", ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-g", "8"])]:
@@ -62,7 +66,7 @@ def probe(d, n, crf):
     return len(files), src_bytes, res
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("dirs", nargs="+")
     ap.add_argument("--frames", type=int, default=48)

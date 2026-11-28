@@ -26,9 +26,16 @@ import os
 import statistics
 import threading
 import time
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
+from typing import TYPE_CHECKING, Any
 
 from forebay.host import available_ram_bytes, cores, rss_bytes as _rss_bytes  # noqa: F401 (re-exported)
+from forebay.options import Jpeg, VideoDecode
+
+if TYPE_CHECKING:
+    from forebay import Pipeline
+    from forebay.arrays import Library
 
 _MB = 1 << 20
 
@@ -82,13 +89,13 @@ class Tuning:
     max_batches_out: int | None = None
     io_limit: int | None = None
 
-    def pipeline_overrides(self) -> dict:
+    def pipeline_overrides(self) -> dict[str, Any]:
         """The Pipeline fields this tuning sets (to_torch's knobs)."""
         m = {"threads": "_threads", "lookahead": "_lookahead", "max_batches_out": "_max_batches_out",
              "io_limit": "_io_limit"}
         return {m[k]: v for k, v in self.set().items() if k in m}
 
-    def lane_kw(self, lane: str) -> dict:
+    def lane_kw(self, lane: str) -> dict[str, int]:
         """Lane arguments outside the IO tuning dict (decoded_pool_mb: audio / patches;
         gpu_pool_mb: video / images)."""
         if lane in ("audio", "patches") and self.decoded_pool_mb is not None:
@@ -97,9 +104,11 @@ class Tuning:
             return {"gpu_pool_mb": int(self.gpu_pool_mb)}
         return {}
 
-    def as_kw(self) -> dict:
+    def as_kw(self) -> dict[str, int | bool]:
         """The lanes' `tuning` argument (bytes; None keys omitted)."""
-        b = lambda v: None if v is None else int(v * _MB)  # noqa: E731
+        def b(v: float | None) -> int | None:
+            return None if v is None else int(v * _MB)
+
         kw = dict(io_threads=self.io_threads, part_size=b(self.part_mb), chunk=b(self.chunk_mb),
                   local_staged=b(self.local_staged_mb), remote_staged=b(self.remote_staged_mb),
                   local_window=self.local_window, remote_window=self.remote_window, inline_first=self.inline_first,
@@ -110,7 +119,7 @@ class Tuning:
                   cpu_decode_nice=self.cpu_decode_nice, hybrid_extra_mb=self.hybrid_extra_mb)
         return {k: v for k, v in kw.items() if v is not None}
 
-    def set(self) -> dict:
+    def set(self) -> dict[str, Any]:
         """The fields set (not None)."""
         return {k: v for k, v in asdict(self).items() if v is not None}
 
@@ -145,7 +154,7 @@ class Trial:
     knob: str
     value: object
     rate: float
-    runs: tuple
+    runs: tuple[float, ...]
     kept: bool
     ram_gb: float
     rejected: str | None = None
@@ -157,8 +166,8 @@ class TuneReport:
     baseline: float  # samples/s with the starting tuning
     best: float
     unit: str
-    trials: list = field(default_factory=list)  # Trial per knob value measured
-    gbps: dict = field(default_factory=dict)  # tuning str -> delivered GB/s (device tensors)
+    trials: list[Trial] = field(default_factory=list)  # Trial per knob value measured
+    gbps: dict[str, float] = field(default_factory=dict)  # tuning str -> delivered GB/s (device tensors)
     ram_budget_gb: float = 0.0  # host RAM a trial may add (fb.tune(ram_budget_gb=))
 
     def text(self) -> str:
@@ -174,8 +183,8 @@ class TuneReport:
         return "\n".join(lines)
 
 
-def _lanes(pipe) -> set:
-    k = set()
+def _lanes(pipe: "Pipeline") -> set[str]:
+    k: set[str] = set()
     if pipe._python is not None:
         return {"python"}
     if pipe._tensors:
@@ -191,12 +200,12 @@ def _lanes(pipe) -> set:
     return k
 
 
-def default_grid(pipe) -> dict:
+def default_grid(pipe: "Pipeline") -> dict[str, list[int]]:
     """The knobs worth sweeping for `pipe`'s lanes and source, in sweep order."""
     lanes = _lanes(pipe)
     uri = pipe.plan.source.uri
     remote = "://" in uri and not uri.startswith("file://")
-    g = {}
+    g: dict[str, list[int]] = {}
     if "tensor" in lanes:
         if remote:
             g["remote_staged_mb"] = [32, 64, 128, 256]
@@ -212,10 +221,11 @@ def default_grid(pipe) -> dict:
     if "image" in lanes:
         g["staging_buffers"] = [2, 3, 4, 6, 8]
         g["decode_chunk"] = [1, 4, 8, 16]
-        if pipe._image.jpeg == "hardware":
+        assert pipe._image is not None  # (the "image" lane)
+        if pipe._image.jpeg == Jpeg.HARDWARE:
             g["hw_jpeg_batch"] = [16, 32, 64, 128]
             g["hw_jpeg_workers"] = [1, 2, 3, 4]
-    if "video" in lanes and pipe._video.decode != "nvdec":
+    if "video" in lanes and pipe._video is not None and pipe._video.decode != VideoDecode.NVDEC:
         n = cores()
         g["cpu_decoders"] = sorted({max(1, n // 4), max(1, n // 2), max(1, 2 * n // 3), max(1, 5 * n // 6)})
         # Hybrid: CPU workers decode further ahead with more look-ahead and output batches (baked
@@ -234,7 +244,7 @@ def default_grid(pipe) -> dict:
     return g
 
 
-def _nbytes(b, lib) -> int:
+def _nbytes(b: Any, lib: "Library") -> int:  # (b: a batch, or any value in one)
     """Device bytes of the arrays in batch `b` (lib: the pipeline's forebay.arrays.Library)."""
     if lib.is_array(b):
         return lib.device_nbytes(b)
@@ -253,19 +263,19 @@ class _RamWatch:
     """Peak host RAM a trial adds (process RSS over its start, sampled every 10 ms); sets `over`
     once it passes `limit` bytes, so the trial stops before the machine (or its cgroup) runs out."""
 
-    def __init__(self, limit: int | None):
+    def __init__(self, limit: int | None) -> None:
         self.limit, self.base, self.peak = limit, _rss_bytes(), 0
         self.over = threading.Event()
         self._stop = threading.Event()
         self._t = threading.Thread(target=self._run, daemon=True)
         self._t.start()
 
-    def sample(self):
+    def sample(self) -> None:
         self.peak = max(self.peak, _rss_bytes() - self.base)
         if self.limit is not None and self.peak > self.limit:
             self.over.set()
 
-    def _run(self):
+    def _run(self) -> None:
         while not self._stop.wait(0.01):
             self.sample()
 
@@ -275,29 +285,32 @@ class _RamWatch:
         return self.peak / 1e9
 
 
-def measure(pipe, tuning: Tuning | None, batches: int = 100, warmup: int = 10, min_seconds: float = 3.0,
-            ram_limit: int | None = None, usage: dict | None = None) -> tuple:
+def measure(pipe: "Pipeline", tuning: Tuning | None, batches: int = 100, warmup: int = 10, min_seconds: float = 3.0,
+            ram_limit: int | None = None, usage: dict[str, float] | None = None) -> tuple[float, float]:
     """(samples/s, delivered GB/s) of `pipe` with `tuning`, after `warmup` batches, over at least
     `batches` batches and `min_seconds` (short windows are noise: 60 whole videos took < 1 s and the
     same setting measured 966 and 2,036 /s). `ram_limit`: host RAM (bytes) the run may add, else it
     stops with OverBudget; `usage["ram_gb"]`: the RAM it added at peak."""
     p = replace(pipe, _tuning=tuning, **(tuning.pipeline_overrides() if tuning else {}))
     lib = p._lib
-    t0, n, nb = None, 0, 0
+    t0: float | None = None
+    n, nb = 0, 0
     watch = _RamWatch(ram_limit)
     it = iter(p)
     try:
         for i, (_, b) in enumerate(it):
             if watch.over.is_set():
+                assert ram_limit is not None  # (`over` is only set past a limit)
                 raise OverBudget(f"added more than {ram_limit / 1e9:.1f} GB of host RAM")
             if i == warmup:
                 lib.synchronize()
                 t0, n, nb = time.perf_counter(), 0, 0
             n += pipe.plan.local_batch
             nb += _nbytes(b, lib)
-            if i >= warmup + batches - 1 and time.perf_counter() - t0 >= min_seconds:
+            if i >= warmup + batches - 1 and t0 is not None and time.perf_counter() - t0 >= min_seconds:
                 break
         lib.synchronize()
+        assert t0 is not None, "fewer batches than the warmup"
         dt = time.perf_counter() - t0
     finally:
         # Close the iterator before collecting: an open generator keeps the trial's lanes (decoder
@@ -321,7 +334,7 @@ def _out_of_memory(e: BaseException) -> bool:
     return "OUT_OF_MEMORY" in str(e) or "out of memory" in str(e)
 
 
-def tune(pipe, grid: dict | None = None, start: Tuning | None = None, batches: int = 100, warmup: int = 10,
+def tune(pipe: "Pipeline", grid: Mapping[str, Sequence[float]] | None = None, start: Tuning | None = None, batches: int = 100, warmup: int = 10,
          repeats: int = 2, min_gain: float = 0.03, min_seconds: float = 3.0,
          ram_budget_gb: float | None = None) -> TuneReport:
     """Measure this machine's best IO knobs on `pipe` (one knob at a time, `repeats` runs per value,
@@ -336,10 +349,11 @@ def tune(pipe, grid: dict | None = None, start: Tuning | None = None, batches: i
     cur = start or (pipe._tuning if pipe._tuning is not None else Tuning())
     budget = int((ram_budget_gb * 1e9) if ram_budget_gb is not None else available_ram_bytes() / 4)
 
-    def med(t):
-        runs, ram = [], 0.0
+    def med(t: Tuning) -> tuple[float, list[float], float, float]:
+        runs: list[tuple[float, float]] = []
+        ram = 0.0
         for _ in range(repeats):
-            u = {}
+            u: dict[str, float] = {}
             runs.append(measure(pipe, t, batches, warmup, min_seconds, ram_limit=budget, usage=u))
             ram = max(ram, u["ram_gb"])
         return statistics.median(r[0] for r in runs), [r[0] for r in runs], statistics.median(r[1] for r in runs), ram

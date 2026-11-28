@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 
-_LIMITS: dict = {"cores": None, "ram_bytes": None}
+_LIMITS: dict[str, int | None] = {"cores": None, "ram_bytes": None}
 
 
 def limits(cores: int | None = None, ram_gb: float | None = None) -> None:
@@ -23,10 +23,10 @@ def limits(cores: int | None = None, ram_gb: float | None = None) -> None:
     _LIMITS["ram_bytes"] = None if ram_gb is None else int(ram_gb * 1e9)
 
 
-def _cgroup_dirs() -> list:
+def _cgroup_dirs() -> list[str]:
     """This process's cgroup directories, innermost first (v2 unified path, then v1 per-controller
     mounts under /sys/fs/cgroup/<controller>)."""
-    out = []
+    out: list[str] = []
     try:
         with open("/proc/self/cgroup") as f:
             lines = [line.strip().split(":", 2) for line in f if line.strip()]
@@ -53,7 +53,7 @@ def _read(path: str) -> str | None:
 
 
 def _cgroup_cpu_limit() -> float | None:
-    best = None
+    best: float | None = None
     for d in _cgroup_dirs():
         v2 = _read(os.path.join(d, "cpu.max"))
         if v2:

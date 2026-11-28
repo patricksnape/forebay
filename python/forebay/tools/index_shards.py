@@ -26,9 +26,14 @@ import os
 import struct
 import tarfile
 import zipfile
+from collections.abc import Callable, Collection, Iterator, Sequence
 from pathlib import Path
+from typing import IO, TYPE_CHECKING, Any
 
 from forebay.tools import _manifest as M
+
+if TYPE_CHECKING:
+    from forebay.kinds import Kind
 
 IMAGE_EXT = ("jpg", "jpeg", "png", "webp")
 TEXT_EXT = ("cls", "txt", "json", "caption", "id")
@@ -42,18 +47,22 @@ def _split(name: str) -> tuple[str, str]:
     return (f"{d}/{base}" if d else base), ext.lower()
 
 
-def _tar_members(f, keep=None):
+def _tar_members(f: IO[bytes], keep: Callable[[str], bool] | None = None) -> Iterator[tuple[str, int, int, bytes | None]]:
     """(member name, data offset, size, payload) of a tar file's regular members (seekable file
     object); payload: the bytes of members `keep(name)` selects (read while scanning, where they
     sit right after their header: no second pass over the shard), else None."""
     with tarfile.open(fileobj=f, mode="r:") as t:
         for m in t:
             if m.isfile():
-                data = t.extractfile(m).read() if keep is not None and keep(m.name) else None
+                data = None
+                if keep is not None and keep(m.name):
+                    member = t.extractfile(m)
+                    assert member is not None  # (m is a regular file)
+                    data = member.read()
                 yield m.name, m.offset_data, m.size, data
 
 
-def _zip_members(f, name: str):
+def _zip_members(f: IO[bytes], name: str) -> Iterator[tuple[str, int, int, int | None]]:
     """(member name, data offset, size, compressed size or None) of a zip's members: stored ones
     (None) are plain byte ranges, deflated ones the compressed range (inflated on read); other
     methods raise. The central directory comes from the end of the file, each member's data offset
@@ -74,7 +83,7 @@ def _zip_members(f, name: str):
         yield i.filename, i.header_offset + 30 + n + x, i.file_size, packed
 
 
-def _shards(root: str, pattern: str, shards, endpoint):
+def _shards(root: str, pattern: str, shards: Sequence[str] | None, endpoint: str | None) -> list[str]:
     if shards is not None:
         return [s if "://" in s or os.path.isabs(s) else root.rstrip("/") + "/" + s for s in shards]
     scheme = M.split(root)[0]
@@ -86,8 +95,8 @@ def _shards(root: str, pattern: str, shards, endpoint):
     return [u for u, _ in M.list_files(root.rstrip("/") + "/**/" + pattern, endpoint) if "/_forebay/" not in u]
 
 
-def index(root: str, pattern: str = "*.tar", image_ext=IMAGE_EXT, text_ext=TEXT_EXT, out: str | None = None,
-          shards=None, endpoint: str | None = None) -> str:
+def index(root: str, pattern: str = "*.tar", image_ext: Collection[str] = IMAGE_EXT, text_ext: Collection[str] = TEXT_EXT,
+          out: str | None = None, shards: Sequence[str] | None = None, endpoint: str | None = None) -> str:
     """Scan ROOT's shards (local, s3://; http(s):// with an explicit `shards` list) with
     ranged reads (headers only, read ahead) and write the manifest (ROOT/_forebay, or `out`).
     Returns where it was written."""
@@ -95,18 +104,19 @@ def index(root: str, pattern: str = "*.tar", image_ext=IMAGE_EXT, text_ext=TEXT_
     if not uris:
         raise ValueError(f"no shards matching {pattern!r} under {root}")
     M.check_same_store(root, uris)
-    samples: dict = {}  # key -> {ext: (object, offset, size)}
-    order: list = []
-    texts: dict = {}  # key -> {ext: str}
+    samples: dict[str, dict[str, tuple[int, int, int]]] = {}  # key -> {ext: (object, offset, size)}
+    order: list[str] = []
+    texts: dict[str, dict[str, str]] = {}  # key -> {ext: str}
     objects = [M.object_name(u) for u in uris]
     for oi, u in enumerate(uris):
         with M.open_ranged(u, endpoint) as f:
+            members: list[tuple[str, int, int, int | None, bytes | None]]
             if u.endswith(".zip"):
                 members = [(n, o, s, p, None) for n, o, s, p in _zip_members(f, u)]
             else:
                 members = [(n, o, s, None, d) for n, o, s, d in
                            _tar_members(f, lambda n: _split(n)[1] in text_ext)]
-            need_text = []
+            need_text: list[tuple[str, str, int, int, int | None]] = []
             for name, off, size, packed, payload in members:
                 key, ext = _split(name)
                 if not ext:
@@ -134,12 +144,12 @@ def index(root: str, pattern: str = "*.tar", image_ext=IMAGE_EXT, text_ext=TEXT_
     blob_ext = sorted({e for k in order for e in samples[k]})
     col = {e: ("image" if e in image_ext else e) for e in blob_ext}
     # Several image extensions (jpg and png): the one `image` column takes whichever a sample has.
-    blobs = {}
+    blobs: dict[str, tuple[list[int], list[int], list[int]]] = {}
     for n in sorted(set(col.values())):
         exts = [e for e in blob_ext if col[e] == n]
         loc = [next((samples[k][e] for e in exts if e in samples[k]), (0, 0, 0)) for k in order]
         blobs[n] = ([x[0] for x in loc], [x[1] for x in loc], [x[2] for x in loc])
-    scalars = {"source": order}
+    scalars: dict[str, list[Any]] = {"source": order}
     for e in sorted({e for k in texts for e in texts[k]}):
         vals = [texts.get(k, {}).get(e) for k in order]
         if e == "cls":
@@ -148,12 +158,12 @@ def index(root: str, pattern: str = "*.tar", image_ext=IMAGE_EXT, text_ext=TEXT_
             scalars[e] = vals
     from forebay.kinds import infer
 
-    kinds = {n: infer(next(e for e in blob_ext if col[e] == n)) for n in blobs}
+    kinds: dict[str, Kind] = {n: infer(next(e for e in blob_ext if col[e] == n)) for n in blobs}
     return M.write_manifest(root if "://" in root else os.path.abspath(root), blobs, scalars,
                             objects, "forebay.tools.index_shards", out, endpoint, kinds)
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("root")
     ap.add_argument("--pattern", default="*.tar")

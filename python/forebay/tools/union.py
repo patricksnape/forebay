@@ -13,31 +13,40 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterable, Sequence
+from typing import TYPE_CHECKING, Any
 
+from forebay._typing import JSON
 from forebay.tools import _manifest as M
 
+if TYPE_CHECKING:
+    import pyarrow as pa
 
-def _read_manifest(uri: str, endpoint=None):
+    from forebay import Dataset
+
+
+def _read_manifest(uri: str, endpoint: str | None = None) -> tuple[pa.Table, list[str], JSON]:
     """(rows table, objects, meta) of a dataset's manifest (local, s3, gs, http)."""
     import pyarrow as pa
     import pyarrow.ipc as ipc
 
-    def get(name):
+    def get(name: str) -> bytes:
         with M.open_ranged(uri.rstrip("/") + "/_forebay/" + name, endpoint) as f:
-            return f.read()
+            data: bytes = f.read()
+            return data
 
     rows = M.read_rows(uri.rstrip("/") + "/_forebay", endpoint)
     objects = ipc.open_file(pa.BufferReader(get("objects.arrow"))).read_all().column("path").to_pylist()
-    meta = json.loads(get("meta.json"))
+    meta: JSON = json.loads(get("meta.json"))
     return rows, objects, meta
 
 
-def _objects_at(objects, built_from: str, now: str):
+def _objects_at(objects: Iterable[str], built_from: str, now: str) -> list[str]:
     """forebay_manifest::Manifest::objects_at."""
     old, new = M.store_root(built_from), M.store_root(now)
     if old == new:
         return list(objects)
-    out = []
+    out: list[str] = []
     for o in objects:
         if o.startswith(old) and (not old or o[len(old):] == "" or o[len(old):].startswith("/")):
             rest = o[len(old):] if old else "/" + o
@@ -47,20 +56,21 @@ def _objects_at(objects, built_from: str, now: str):
     return out
 
 
-def union(out: str, datasets: list, names: list | None = None, endpoint: str | None = None) -> str:
+def union(out: str, datasets: Sequence["str | Dataset"], names: Sequence[str] | None = None,
+          endpoint: str | None = None) -> str:
     """Write the union manifest of `datasets` (URIs, or fb.Dataset) at `out`. Returns its location."""
     uris = [d if isinstance(d, str) else d.uri for d in datasets]
-    names = names or [os.path.basename(u.rstrip("/")) or f"d{i}" for i, u in enumerate(uris)]
+    names = list(names) if names else [os.path.basename(u.rstrip("/")) or f"d{i}" for i, u in enumerate(uris)]
     if len(set(names)) != len(names):
         raise ValueError(f"dataset names must differ: {names}")
     M.check_same_store(out, uris)
     parts = [_read_manifest(u, endpoint) for u in uris]
     blob_cols = sorted({c for _, _, m in parts for c in m["blob_columns"]})
     scalar_cols = [c for c in dict.fromkeys(c for _, _, m in parts for c in m["scalar_columns"]) if c != "dataset"]
-    blobs = {c: ([], [], []) for c in blob_cols}
-    scalars = {c: [] for c in scalar_cols}
+    blobs: dict[str, tuple[list[int], list[int], list[int]]] = {c: ([], [], []) for c in blob_cols}
+    scalars: dict[str, list[Any]] = {c: [] for c in scalar_cols}
     scalars["dataset"] = []
-    objects = []
+    objects: list[str] = []
     for (rows, objs, meta), u, name in zip(parts, uris, names):
         n = rows.num_rows
         base = len(objects)

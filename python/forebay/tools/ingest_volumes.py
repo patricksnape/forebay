@@ -23,8 +23,15 @@ import argparse
 import json
 import os
 import struct
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from typing import Any, TypeAlias
 
 import numpy as np
+
+from forebay._typing import NDArray
+
+#: A case: (image, label[, name]); image / label are paths (NIfTI) or arrays.
+_Case: TypeAlias = Sequence[str | NDArray]
 
 PACK_ALL = 1 << 40
 DTYPES = {np.dtype("uint8"): 0, np.dtype("int16"): 1, np.dtype("uint16"): 2, np.dtype("float32"): 3,
@@ -32,15 +39,16 @@ DTYPES = {np.dtype("uint8"): 0, np.dtype("int16"): 1, np.dtype("uint16"): 2, np.
 MAGIC = b"FBVI"
 
 
-def _load(x):
+def _load(x: str | NDArray) -> NDArray:
     if isinstance(x, np.ndarray):
         return x
     import nibabel as nib
 
-    return np.asanyarray(nib.load(x).dataobj)
+    # (nibabel types load() as FileBasedImage, which lacks the NIfTI images' dataobj)
+    return np.asanyarray(nib.load(x).dataobj)  # type: ignore[attr-defined]
 
 
-def _image_dtype(a: np.ndarray) -> np.ndarray:
+def _image_dtype(a: NDArray) -> NDArray:
     """int16 when the values are integers in range (CT), else float32."""
     if a.dtype in DTYPES:
         return a
@@ -50,8 +58,8 @@ def _image_dtype(a: np.ndarray) -> np.ndarray:
     return a.astype(np.float32)
 
 
-def encode_case(image: np.ndarray, label: np.ndarray, chunk: int = 32, level: int = 3, frame_kb: int = 64,
-                image_threshold: float | None = None):
+def encode_case(image: NDArray, label: NDArray, chunk: int = 32, level: int = 3, frame_kb: int = 64,
+                image_threshold: float | None = None) -> tuple[bytes, bytes, bytes]:
     """(image blob, label blob, index blob) of one case. frame_kb: FBZC frame size of each chunk's
     blobs (independent zstd frames: smaller ones give GPU decompression (nvCOMP) more parallel work,
     see patches(decompress=fb.Decompress.GPU); larger compress slightly better). image_threshold: background
@@ -76,7 +84,10 @@ def encode_case(image: np.ndarray, label: np.ndarray, chunk: int = 32, level: in
     lab = lab.astype(np.uint8)
     C, D, H, W = img.shape
     gd, gh, gw = (-(-D // chunk), -(-H // chunk), -(-W // chunk))
-    ib, lb, iend, lend = [], [], [], []
+    ib: list[bytes] = []
+    lb: list[bytes] = []
+    iend: list[int] = []
+    lend: list[int] = []
     io = lo = 0
     for z in range(gd):
         for y in range(gh):
@@ -85,10 +96,12 @@ def encode_case(image: np.ndarray, label: np.ndarray, chunk: int = 32, level: in
                       slice(x * chunk, (x + 1) * chunk))
                 a = encode_blob(np.ascontiguousarray(img[(slice(None),) + sl]), chunk=frame_kb << 10, level=level)
                 b = encode_blob(np.ascontiguousarray(lab[sl]), filter=BlobFilter.NONE, chunk=frame_kb << 10, level=level)
-                ib.append(a), lb.append(b)
+                ib.append(a)
+                lb.append(b)
                 io += len(a)
                 lo += len(b)
-                iend.append(io), lend.append(lo)
+                iend.append(io)
+                lend.append(lo)
     flat = lab.reshape(-1)
     k = int(flat.max())
     parts = [MAGIC, struct.pack("<IBBH", 1, DTYPES[img.dtype], 0, 0), struct.pack("<4I", C, D, H, W),
@@ -110,7 +123,7 @@ def encode_case(image: np.ndarray, label: np.ndarray, chunk: int = 32, level: in
     return b"".join(ib), b"".join(lb), b"".join(parts)
 
 
-def msd_cases(task_dir: str, split: str = "training"):
+def msd_cases(task_dir: str, split: str = "training") -> Iterator[tuple[str, str, str]]:
     """(image path, label path, case name) of a Medical Segmentation Decathlon task folder."""
     meta = json.load(open(os.path.join(task_dir, "dataset.json")))
     for c in meta[split]:
@@ -118,8 +131,9 @@ def msd_cases(task_dir: str, split: str = "training"):
                os.path.basename(c["image"]).split(".")[0])
 
 
-def ingest(out: str, cases, chunk: int = 32, preprocess=None, level: int = 3, storage_options=None,
-           manifest: bool = True, rows_per_batch: int = 4, manifest_bin: str | None = None,
+def ingest(out: str, cases: Iterable[_Case], chunk: int = 32,
+           preprocess: Callable[[NDArray, NDArray], tuple[NDArray, NDArray]] | None = None, level: int = 3,
+           storage_options: dict[str, str] | None = None, manifest: bool = True, rows_per_batch: int = 4, manifest_bin: str | None = None,
            frame_kb: int = 16, image_threshold: float | None = None) -> str:
     """Write `cases` ((image, label[, name]) of paths or arrays) to `out` and build its manifest."""
     import lance
@@ -134,9 +148,9 @@ def ingest(out: str, cases, chunk: int = 32, preprocess=None, level: int = 3, st
                     metadata={"forebay.volumes": json.dumps({"chunk": chunk})})
     cases = list(cases)
 
-    def batches():
+    def batches() -> Iterator[pa.RecordBatch]:
         for s in range(0, len(cases), rows_per_batch):
-            rows = []
+            rows: list[tuple[int, str, list[int], int, bytes, bytes, bytes]] = []
             for i, c in enumerate(cases[s:s + rows_per_batch]):
                 img, lab = _load(c[0]), _load(c[1])
                 if preprocess is not None:
@@ -160,7 +174,7 @@ def ingest(out: str, cases, chunk: int = 32, preprocess=None, level: int = 3, st
     return out
 
 
-def _write_codec(out: str, info: dict, storage_options=None) -> None:
+def _write_codec(out: str, info: Mapping[str, int], storage_options: Mapping[str, str] | None = None) -> None:
     """<out>/_forebay/volumes.json: how the chunks were encoded (patches(decompress=fb.Decompress.AUTO) reads
     frame_kb: GPU decompression needs small frames to pay)."""
     import json
@@ -178,7 +192,7 @@ def _write_codec(out: str, info: dict, storage_options=None) -> None:
         f.write(data)
 
 
-def build_manifest(uri, storage_options=None, manifest_bin=None):
+def build_manifest(uri: str, storage_options: Mapping[str, str] | None = None, manifest_bin: str | None = None) -> None:
     """Run forebay-manifest (`manifest_bin`, else forebay-manifest on PATH) for a volume dataset."""
     import shutil
     import subprocess
@@ -193,7 +207,7 @@ def build_manifest(uri, storage_options=None, manifest_bin=None):
     subprocess.run(cmd, check=True)
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out")
     ap.add_argument("--msd", required=True, help="Medical Segmentation Decathlon task folder (dataset.json)")

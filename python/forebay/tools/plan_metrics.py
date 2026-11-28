@@ -1,16 +1,23 @@
 """Sampling-quality and efficiency metrics of a PlanView (pure numpy; no data read)."""
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
 
+from forebay._typing import NDArray
 
-def expected_distinct(freq: np.ndarray, batch: int) -> float:
+if TYPE_CHECKING:
+    from forebay.plan_view import PlanView
+
+
+def expected_distinct(freq: NDArray, batch: int) -> float:
     """Expected distinct labels in a batch of `batch` i.i.d. draws from label frequencies `freq`."""
     p = freq / freq.sum()
     return float((1 - (1 - p) ** batch).sum())
 
 
-def diversity(view, labels_all: np.ndarray | None = None) -> dict:
+def diversity(view: "PlanView", labels_all: NDArray | None = None) -> dict[str, float | NDArray | None]:
     """Per-batch label diversity against i.i.d. sampling, temporal and cross-epoch structure.
     Returns scalar metrics plus per-step arrays ("distinct_per_step", "step")."""
     sm = view.samples
@@ -29,7 +36,7 @@ def diversity(view, labels_all: np.ndarray | None = None) -> dict:
     exp = expected_distinct(freq.astype(float), batch)
     distinct = np.empty(len(uniq_steps))
     top_share = np.empty(len(uniq_steps))
-    sets = []
+    sets: list[set[int]] = []
     for i in range(len(uniq_steps)):
         l = labels[bounds[i]:bounds[i + 1]]
         u, c = np.unique(l, return_counts=True)
@@ -42,18 +49,19 @@ def diversity(view, labels_all: np.ndarray | None = None) -> dict:
     # again in epoch e + 1 (i.i.d. ~ batch / rows). Sampled over 4,000 rows.
     rng = np.random.default_rng(0)
     ue = np.unique(epochs)
-    recur = None
+    recur: float | None = None
+    recur_iid: float | None = None
     if len(ue) >= 2:
         n_rows = view.epoch_samples
         probe = rng.choice(np.unique(rows), size=min(4000, len(np.unique(rows))), replace=False)
         probe_set = set(probe.tolist())
-        rec = []
+        rec: list[float] = []
         for e0, e1 in zip(ue[:-1], ue[1:]):
-            def pairs(e):
+            def pairs(e: int) -> set[tuple[int, int]]:
                 m = epochs == e
-                out = set()
+                out: set[tuple[int, int]] = set()
                 st, rw = steps[m], rows[m]
-                by = {}
+                by: dict[int, list[int]] = {}
                 for s, r in zip(st.tolist(), rw.tolist()):
                     if r in probe_set:
                         by.setdefault(s, []).append(r)
@@ -67,7 +75,7 @@ def diversity(view, labels_all: np.ndarray | None = None) -> dict:
         recur = float(np.mean(rec)) if rec else None
         recur_iid = batch / n_rows
     # Coverage: share of rows used at least once per epoch, and uses per row.
-    cov = []
+    cov: list[float] = []
     for e in ue:
         m = epochs == e
         if m.sum() >= 0.98 * view.epoch_samples:  # complete epochs only

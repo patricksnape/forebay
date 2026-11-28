@@ -18,11 +18,19 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Literal, TypedDict, overload
 
 import numpy as np
 
+from forebay._typing import NDArray
 from forebay.options import Align, Encoder, Gop, X264Preset, check_option
+
+if TYPE_CHECKING:
+    import pyarrow as pa
+
+    from forebay import Pipeline, Segments, UnitTable
 
 
 @dataclass(frozen=True)
@@ -33,13 +41,13 @@ class Video:
 
     #: seconds, fb.Gop.AUTO (one GOP for the dataset: choose_gop), fb.Gop.PER_VIDEO (one per video:
     #: choose_per_video, under the same byte budget), {source row: seconds}, or None (the encoder's).
-    gop: "float | Gop | dict | None" = Gop.AUTO
+    gop: "float | Gop | dict[int, float] | None" = Gop.AUTO
     short_side: int | None = None
     crf: int = 20
     preset: X264Preset = X264Preset.VERYFAST
     #: fb.Encoder.X264 (CPU) or NVENC (GPU encoder; crf is its constant-quality level).
     encoder: Encoder = Encoder.X264
-    candidates: tuple = (0.25, 0.5, 1.0, 2.0, 4.0)
+    candidates: tuple[float, ...] = (0.25, 0.5, 1.0, 2.0, 4.0)
     budget: float = 1.3
     sample: int = 24
     steps: int = 100
@@ -47,23 +55,35 @@ class Video:
     #: variety. Candidates must give at least this many keyframes per second (measured on the
     #: encoded sample); None: 1.0 for keyframe-aligned pipelines, no constraint otherwise.
     min_starts_per_s: float | None = None
-    pipeline: object = None
+    pipeline: "Pipeline | None" = None
     workers: int = 4
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         object.__setattr__(self, "encoder", Encoder.of(self.encoder, "fb.Video(encoder=)"))
         X264Preset.of(self.preset, "fb.Video(preset=)")
         check_option(self.gop, (Gop, int, float, dict, type(None)), "fb.Video(gop=)")
 
 
+class GopRow(TypedDict):
+    """One candidate GOP's measurements (GopReport.rows)."""
+
+    gop: float | None  # seconds; None = the source as is
+    bytes_per_s: float
+    decoded: float  # frames decoded per clip
+    starts_per_s: float  # keyframes per second
+    frames: float  # frames shown per clip
+    io_bytes: float
+    cost_ms: float  # NVDEC ms per clip
+
+
 @dataclass
 class GopReport:
-    rows: list  # per candidate: gop (s; None = the source as is), bytes_per_s, decoded, frames, cost_ms, ...
+    rows: list[GopRow]
     chosen: float
     budget: float
     sampled_videos: int
     clips: int
-    notes: list = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
 
     def text(self) -> str:
         lines = [f"GOP selection: {self.sampled_videos} videos re-encoded per candidate, {self.clips} planned clips each"]
@@ -78,13 +98,14 @@ class GopReport:
         return "\n".join(lines + [f"  note: {n}" for n in self.notes])
 
 
-def _sample_pipe(pipe, uri, rows=None):
+def _sample_pipe(pipe: "Pipeline", uri: str, rows: Sequence[int] | None = None) -> "Pipeline":
     """`pipe`'s clip sampling over another dataset (the sample; its row i is source row rows[i]):
     Segments kept, a UnitTable's units of the sampled videos remapped, other per-dataset parts dropped."""
     import forebay as fb
 
     plan = pipe.plan
-    units = plan.units if isinstance(plan.units, fb.Segments) else None
+    assert pipe._video is not None
+    units: Segments | UnitTable | None = plan.units if isinstance(plan.units, fb.Segments) else None
     if isinstance(plan.units, fb.UnitTable) and rows is not None:
         at = {int(r): i for i, r in enumerate(rows)}
         ut = plan.units
@@ -101,21 +122,22 @@ def _sample_pipe(pipe, uri, rows=None):
     return replace(pipe, plan=p2, _video=vd, _maps=())
 
 
-def _pick_rows(n, sample, among=None):
+def _pick_rows(n: int, sample: int, among: Iterable[int] | None = None) -> list[int]:
     """Rows spread over the dataset, or over `among` (the rows a bake writes; deterministic)."""
     pool = np.arange(n) if among is None else np.sort(np.asarray(list(among), np.int64))
     k = min(sample, len(pool))
     return sorted(set(pool[np.linspace(0, len(pool) - 1, k).round().astype(int)].tolist()))
 
 
-def _extract(src_uri, objs, rows_tbl, col, rows, endpoint, tmp):
+def _extract(src_uri: str, objs: Sequence[str], rows_tbl: "pa.Table", col: str, rows: Sequence[int], endpoint: str | None,
+             tmp: str) -> list[str]:
     from forebay.bake import _obj_uri
     from forebay.tools import _manifest as M
 
     o = np.asarray(rows_tbl.column(f"{col}.object"))
     off = np.asarray(rows_tbl.column(f"{col}.offset"))
     ln = np.asarray(rows_tbl.column(f"{col}.len"))
-    paths = []
+    paths: list[str] = []
     for r in rows:
         p = os.path.join(tmp, f"src{r}.mp4")
         with M.open_ranged(_obj_uri(src_uri, objs[int(o[r])]), endpoint) as f:
@@ -127,7 +149,25 @@ def _extract(src_uri, objs, rows_tbl, col, rows, endpoint, tmp):
     return paths
 
 
-def _write_sample(out, paths, workers, per_row=False):
+_LAST_KEYFRAMES = 0  # (keyframes of the last _write_sample call)
+
+
+def _gop_of(r: GopRow) -> float:
+    g = r["gop"]
+    assert g is not None  # (a re-encoded candidate)
+    return g
+
+
+@overload
+def _write_sample(out: str, paths: Sequence[str], workers: int, per_row: Literal[False] = False) -> tuple[int, float]: ...
+
+
+@overload
+def _write_sample(out: str, paths: Sequence[str], workers: int, per_row: Literal[True]) -> tuple[list[int], list[float]]: ...
+
+
+def _write_sample(out: str, paths: Sequence[str], workers: int,
+                  per_row: bool = False) -> tuple[int, float] | tuple[list[int], list[float]]:
     """A video Lance dataset (the ingest_lance layout) of `paths` (row i = paths[i]), written in
     chunks. Returns (total bytes, total seconds), or per_row: ([bytes], [seconds])."""
     import concurrent.futures as cf
@@ -140,9 +180,11 @@ def _write_sample(out, paths, workers, per_row=False):
     from forebay.tools import ingest_lance as IL
 
     sch = IL.schema()
-    sizes, secs, keys = [], [], []
+    sizes: list[int] = []
+    secs: list[float] = []
+    keys: list[int] = []
 
-    def one(ip):
+    def one(ip: tuple[int, str]) -> tuple[int, str, bytes, bytes, dict[str, str | int | float | bool | list[float]], int, None]:
         i, p = ip
         index, st = fbn.ingest(p)
         with open(p, "rb") as f:
@@ -150,22 +192,29 @@ def _write_sample(out, paths, workers, per_row=False):
         st["audio_transcoded"] = False
         return (i, p, media, index, st, -1, None)
 
-    def batches():
+    def batches() -> Iterator["pa.RecordBatch"]:
         with cf.ThreadPoolExecutor(workers) as ex:
             for c in range(0, len(paths), 32):
                 rows = list(ex.map(one, [(i, paths[i]) for i in range(c, min(c + 32, len(paths)))]))
-                sizes.extend(len(r[2]) for r in rows)
-                secs.extend(r[4].get("duration_s") or 0.0 for r in rows)
-                keys.extend(len(r[4].get("keyframe_times") or []) for r in rows)
+                for r in rows:
+                    sizes.append(len(r[2]))
+                    duration = r[4].get("duration_s") or 0.0
+                    assert isinstance(duration, (int, float))
+                    secs.append(duration)
+                    kf = r[4].get("keyframe_times") or []
+                    assert isinstance(kf, list)
+                    keys.append(len(kf))
                 yield IL._batch(rows, sch, blob_array)
 
     lance.write_dataset(pa.RecordBatchReader.from_batches(sch, batches()), out, schema=sch, mode="overwrite")
-    _write_sample.keyframes = sum(keys)  # (last call's keyframe count: the start-point check)
+    global _LAST_KEYFRAMES
+    _LAST_KEYFRAMES = sum(keys)  # (last call's keyframe count: the start-point check)
     return (sizes, secs) if per_row else (sum(sizes), sum(secs))
 
 
-def choose_gop(pipe, spec: Video | None = None, src=None, tmpdir: str | None = None, manifest_bin: str | None = None,
-               endpoint: str | None = None, rows=None) -> GopReport:
+def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = None, tmpdir: str | None = None,
+               manifest_bin: str | None = None, endpoint: str | None = None,
+               rows: Iterable[int] | None = None) -> GopReport:
     """Measure each candidate GOP on a sample of `pipe`'s dataset (of `rows` when given: a bake
     measures on the rows it writes). See the module doc."""
     import concurrent.futures as cf
@@ -185,13 +234,13 @@ def choose_gop(pipe, spec: Video | None = None, src=None, tmpdir: str | None = N
     rows_tbl, objs, meta = _read_manifest(src_uri, endpoint)
     objs = _objects_at(objs, meta["dataset_uri"], src_uri)
     col = "media" if "media" in meta["blob_columns"] else meta["blob_columns"][0]
-    rows = _pick_rows(rows_tbl.num_rows, spec.sample, rows)
+    picked = _pick_rows(rows_tbl.num_rows, spec.sample, rows)
     tmp = tempfile.mkdtemp(prefix="forebay-gop-", dir=tmpdir)
     exe = manifest_bin or shutil.which("forebay-manifest")
     try:
-        srcs = _extract(src_uri, objs, rows_tbl, col, rows, endpoint, tmp)
-        out = []
-        cands = ([None] if spec.short_side is None else []) + list(spec.candidates)
+        srcs = _extract(src_uri, objs, rows_tbl, col, picked, endpoint, tmp)
+        out: list[GopRow] = []
+        cands: list[float | None] = ([None] if spec.short_side is None else []) + list(spec.candidates)
         unit = (1280 * 720 + PICTURE_PX) * NVDEC_FPS_720P  # equivalent pixels NVDEC decodes per second
         clips = 0
         for g in cands:
@@ -210,14 +259,14 @@ def choose_gop(pipe, spec: Video | None = None, src=None, tmpdir: str | None = N
             if exe is None:
                 raise RuntimeError("choose_gop needs forebay-manifest (manifest_bin= or on PATH)")
             IL.build_manifest(ds, manifest_bin=exe, quiet=True)
-            v = _sample_pipe(pipe, ds, rows).plan_view(steps=spec.steps, resolve=True, media_sample=1 << 20)
+            v = _sample_pipe(pipe, ds, picked).plan_view(steps=spec.steps, resolve=True, media_sample=1 << 20)
             s = v.samples
             ok = s["ok"]
             clips = int(ok.sum())
             dec = s["decoded"][ok].astype(float)
             px = (s["width"][ok].astype(float) * s["height"][ok].astype(float))
-            out.append(dict(gop=g, bytes_per_s=nbytes / max(secs, 1e-9), decoded=dec.mean(),
-                            starts_per_s=_write_sample.keyframes / max(secs, 1e-9),
+            out.append(GopRow(gop=g, bytes_per_s=nbytes / max(secs, 1e-9), decoded=dec.mean(),
+                              starts_per_s=_LAST_KEYFRAMES / max(secs, 1e-9),
                             frames=s["frames"][ok].mean(), io_bytes=s["bytes"][ok].mean(),
                             cost_ms=float(((dec * (px + PICTURE_PX)).mean()) / unit * 1e3)))
             for p in ([] if g is None else paths):
@@ -232,28 +281,28 @@ def choose_gop(pipe, spec: Video | None = None, src=None, tmpdir: str | None = N
             enc = varied or [max(enc, key=lambda r: r["starts_per_s"])]
         best = min(r["bytes_per_s"] for r in enc)
         ok_rows = [r for r in enc if r["bytes_per_s"] <= spec.budget * best] or [min(enc, key=lambda r: r["bytes_per_s"])]
-        chosen = min(ok_rows, key=lambda r: (round(r["cost_ms"], 3), -r["gop"]))["gop"]
-        notes = []
+        chosen = _gop_of(min(ok_rows, key=lambda r: (round(r["cost_ms"], 3), -_gop_of(r))))
+        notes: list[str] = []
         if min_starts is not None:
             got = next(r["starts_per_s"] for r in out if r["gop"] == chosen)
             notes.append(f"start-point variety: candidates with >= {min_starts:g} keyframes per second (clips start "
                          f"on keyframes); chosen {got:.2f} /s")
-        return GopReport(out, chosen, spec.budget, len(rows), clips, notes)
+        return GopReport(out, chosen, spec.budget, len(picked), clips, notes)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
 @dataclass
 class PerVideoReport:
-    gops: dict  # source row -> GOP (s)
+    gops: dict[int, float]  # source row -> GOP (s)
     budget: float
-    predicted: dict  # {"per_video": (bytes, cost), "uniform": (gop, bytes, cost)}: totals, cost in NVDEC ms per epoch
-    counts: dict  # GOP -> videos
-    curves: dict = field(default_factory=dict)  # row -> (a, k, d_lo, d_hi, uses): bytes a + k / g, cost per clip
-    notes: list = field(default_factory=list)
+    predicted: dict[str, tuple[float, ...]]  # {"per_video": (bytes, cost), "uniform": (gop, bytes, cost)}: totals, cost in NVDEC ms per epoch
+    counts: dict[float, int]  # GOP -> videos
+    curves: dict[int, tuple[float, float, float, float, float]] = field(default_factory=dict)  # row -> (a, k, d_lo, d_hi, uses): bytes a + k / g, cost per clip
+    notes: list[str] = field(default_factory=list)
 
     @property
-    def chosen(self):
+    def chosen(self) -> dict[int, float]:
         return self.gops
 
     def text(self) -> str:
@@ -267,7 +316,7 @@ class PerVideoReport:
                 + "".join(f"\n  note: {n}" for n in self.notes))
 
 
-def _uses(pipe, rows, epochs=4):
+def _uses(pipe: "Pipeline", rows: Sequence[int], epochs: int = 4) -> dict[int, float]:
     """Expected clips per epoch of each source row under `pipe`'s plan (weights, units, where)."""
     a, b = pipe.epoch_bounds(0)
     r = pipe.plan_view(steps=(b - a) * epochs, start=a).samples["row"]
@@ -275,7 +324,8 @@ def _uses(pipe, rows, epochs=4):
     return {int(x): float(c[x]) for x in rows}
 
 
-def _probe(pipe, ds, n, clips_per_video, unit, picture_px, rows=None):
+def _probe(pipe: "Pipeline", ds: str, n: int, clips_per_video: int, unit: float, picture_px: float,
+           rows: Sequence[int] | None = None) -> tuple[NDArray, NDArray]:
     """Per probe-dataset row: mean NVDEC ms per clip of `pipe`'s clips over it (exact counts)."""
     p2 = _sample_pipe(pipe, ds, rows)
     steps = max(1, -(-n * clips_per_video // p2.plan.batch))
@@ -287,7 +337,9 @@ def _probe(pipe, ds, n, clips_per_video, unit, picture_px, rows=None):
     return np.where(cnt > 0, tot / np.maximum(cnt, 1), np.nan), cnt
 
 
-def choose_per_video(pipe, spec: Video, src_uri, rows, work, manifest_bin=None, endpoint=None, clips_per_video=6):
+def choose_per_video(pipe: "Pipeline", spec: Video, src_uri: str, rows: Sequence[int], work: str,
+                     manifest_bin: str | None = None, endpoint: str | None = None,
+                     clips_per_video: int = 6) -> tuple[PerVideoReport, dict[tuple[float, int], str]]:
     """One GOP per video. Every video is encoded at the shortest and the longest candidate GOP
     (probes, kept in `work` for the bake to reuse); the pipeline's planner measures each probe's
     decode per clip exactly; per video, bytes(g) = a + k / g and decode(g) linear in g through the
@@ -303,6 +355,7 @@ def choose_per_video(pipe, spec: Video, src_uri, rows, work, manifest_bin=None, 
 
     if shutil.which("ffmpeg") is None:
         raise RuntimeError("per-video GOPs need ffmpeg")
+    assert pipe._video is not None, "choose_per_video: a video pipeline (.video(...))"
     exe = manifest_bin or shutil.which("forebay-manifest")
     if exe is None:
         raise RuntimeError("per-video GOPs need forebay-manifest (manifest_bin= or on PATH)")
@@ -319,7 +372,8 @@ def choose_per_video(pipe, spec: Video, src_uri, rows, work, manifest_bin=None, 
     lo, hi = cands[0], cands[-1]
     srcs = _extract(src_uri, objs, rows_tbl, col, rows, endpoint, work)
     unit = (1280 * 720 + PICTURE_PX) * NVDEC_FPS_720P
-    probes, meas = {}, {}
+    probes: dict[tuple[float, int], str] = {}
+    meas: dict[float, tuple[NDArray, NDArray, NDArray]] = {}
     for g in (lo, hi):
         d = os.path.join(work, f"probe{g:g}")
         os.makedirs(d, exist_ok=True)
@@ -350,11 +404,11 @@ def choose_per_video(pipe, spec: Video, src_uri, rows, work, manifest_bin=None, 
     D = w[:, None] * (d_lo[:, None] + (d_hi - d_lo)[:, None] * (G[None] - lo) / max(hi - lo, 1e-9))
     cap = spec.budget * B[:, -1].sum()
 
-    def pick(lam):
+    def pick(lam: float) -> tuple[NDArray, float]:
         j = np.argmin(D + lam * B + 1e-12 * -G[None], axis=1)  # ties -> the longer GOP
         return j, B[np.arange(len(rows)), j].sum()
 
-    def allocate(cap):
+    def allocate(cap: float) -> NDArray:
         if pick(0.0)[1] <= cap:
             return pick(0.0)[0]
         lo_l, hi_l = 0.0, 1.0
@@ -372,7 +426,7 @@ def choose_per_video(pipe, spec: Video, src_uri, rows, work, manifest_bin=None, 
     ub = min(feas, key=lambda i: (D[:, i].sum(), -G[i]))
     je = allocate(B[:, ub].sum())  # per-video at the single GOP's bytes: the like-for-like gain
     same = (float(B[np.arange(len(rows)), je].sum()), float(D[np.arange(len(rows)), je].sum()))
-    counts = {}
+    counts: dict[float, int] = {}
     for g in gops.values():
         counts[g] = counts.get(g, 0) + 1
     rep = PerVideoReport(gops, spec.budget, {"per_video": pv, "uniform": (float(G[ub]), float(B[:, ub].sum()),

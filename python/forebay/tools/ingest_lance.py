@@ -26,16 +26,25 @@ import os
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 import pyarrow as pa
 
 import forebay._forebay as fb
+from forebay._typing import JSON
 from forebay.host import cores
+
+if TYPE_CHECKING:
+    from forebay.options import Encoder, X264Preset
+
+#: One ingested row: (id, source path, media bytes, media index bytes, ingest stats, label, class name).
+_Row: TypeAlias = tuple[int, str, bytes, bytes, JSON, int, str | None]
 
 PACK_ALL = 1 << 40  # dedicated_size_threshold: keep every payload in packed .blob files
 
 
-def schema():
+def schema() -> pa.Schema:
     import lance.blob
 
     return pa.schema([
@@ -61,12 +70,13 @@ def schema():
     ])
 
 
-TRANSCODE = None  # set from --transcode-audio
-REENCODE = None  # (gop seconds | None, short side | None), set from --gop / --short-side
+TRANSCODE: str | None = None  # set from --transcode-audio
+REENCODE: tuple[float | None, int | None] | None = None  # (gop seconds | None, short side | None), set from --gop / --short-side
 MEDIA_EXT = (".mp4", ".m4v", ".mov", ".mkv", ".webm")
 
 
-def encode_video(path, dst, gop=None, short_side=None, crf=20, preset=None, encoder=None):
+def encode_video(path: str, dst: str, gop: float | None = None, short_side: int | None = None, crf: int = 20,
+                 preset: "X264Preset | None" = None, encoder: "Encoder | None" = None) -> str:
     """H.264 re-encode of `path` into `dst`: a keyframe every `gop` seconds (on a fixed time grid,
     no scene-cut keyframes), short side scaled to `short_side`, audio copied. encoder fb.Encoder.X264
     (default: libx264 `preset` (fb.X264Preset, default VERYFAST), CRF `crf`) or NVENC (h264_nvenc p4,
@@ -75,7 +85,7 @@ def encode_video(path, dst, gop=None, short_side=None, crf=20, preset=None, enco
 
     encoder = Encoder.of(Encoder.X264 if encoder is None else encoder, "encode_video(encoder=)")
     preset = X264Preset.of(X264Preset.VERYFAST if preset is None else preset, "encode_video(preset=)")
-    vf = []
+    vf: list[str] = []
     if short_side:
         vf = ["-vf", f"scale='if(lt(iw,ih),{short_side},-2)':'if(lt(iw,ih),-2,{short_side})'"]
     kf = ["-force_key_frames", f"expr:gte(t,n_forced*{gop})"] if gop else []
@@ -91,15 +101,15 @@ def encode_video(path, dst, gop=None, short_side=None, crf=20, preset=None, enco
     return dst
 
 
-def _reencode(path, gop, short_side):
+def _reencode(path: str, gop: float | None, short_side: int | None) -> str:
     tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
     tmp.close()
     return encode_video(path, tmp.name, gop, short_side)
 
 
-def collect(inputs):
+def collect(inputs: Iterable[str]) -> list[tuple[str, str | None]]:
     """(path, class name | None) for every media file in `inputs` (files, or directories walked)."""
-    out = []
+    out: list[tuple[str, str | None]] = []
     for p in inputs:
         if os.path.isdir(p):
             for root, _, files in os.walk(p, followlinks=True):
@@ -113,7 +123,7 @@ def collect(inputs):
     return sorted(out)
 
 
-def _transcode_audio(path, codec):
+def _transcode_audio(path: str, codec: str) -> str:
     """Remux `path` with video copied and audio re-encoded to `codec`; returns the new file path."""
     tmp = tempfile.NamedTemporaryFile(suffix=os.path.splitext(path)[1], delete=False)
     tmp.close()
@@ -123,7 +133,7 @@ def _transcode_audio(path, codec):
     return tmp.name
 
 
-def _row(i_path):
+def _row(i_path: tuple[int, str]) -> tuple[int, str, bytes, bytes, JSON]:
     i, path = i_path
     src, temp, audio_transcoded = path, False, False
     if REENCODE:
@@ -143,13 +153,14 @@ def _row(i_path):
     return i, path, media, index, s
 
 
-def batches(paths, rows_per_batch=32, workers=None, labels=None):
+def batches(paths: Sequence[str], rows_per_batch: int = 32, workers: int | None = None,
+            labels: Mapping[str, tuple[int, str | None]] | None = None) -> Iterator[pa.RecordBatch]:
     from lance.blob import blob_array
 
     sch = schema()
     labels = labels or {}
     with cf.ThreadPoolExecutor(workers or min(8, cores())) as ex:
-        buf = []
+        buf: list[_Row] = []
         for row in ex.map(_row, enumerate(paths)):
             buf.append(row + labels.get(row[1], (-1, None)))
             if len(buf) == rows_per_batch:
@@ -159,8 +170,10 @@ def batches(paths, rows_per_batch=32, workers=None, labels=None):
             yield _batch(buf, sch, blob_array)
 
 
-def _batch(rows, sch, blob_array):
-    get = lambda k: [r[4].get(k) for r in rows]
+def _batch(rows: Sequence[_Row], sch: pa.Schema, blob_array: Callable[[list[bytes]], Any]) -> pa.RecordBatch:
+    def get(k: str) -> list[Any]:
+        return [r[4].get(k) for r in rows]
+
     return pa.record_batch([
         pa.array([r[0] for r in rows], pa.int64()),
         pa.array([str(r[1]) for r in rows]),
@@ -184,7 +197,7 @@ def _batch(rows, sch, blob_array):
     ], schema=sch)
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> None:
     import lance
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -228,7 +241,8 @@ def main(argv=None):
         build_manifest(a.out, so, a.manifest_bin)
 
 
-def build_manifest(uri, storage_options=None, manifest_bin=None, quiet=False):
+def build_manifest(uri: str, storage_options: Mapping[str, str] | None = None, manifest_bin: str | None = None,
+                   quiet: bool = False) -> None:
     """Run forebay-manifest (`manifest_bin`, else forebay-manifest on PATH) for a video dataset."""
     exe = manifest_bin or shutil.which("forebay-manifest")
     cols = ["label", "duration_s", "width", "height", "fps"]

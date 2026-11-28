@@ -3,8 +3,16 @@ return forebay tensors that Rust allocated and wrote; `wrap_like` hands one to t
 zero-copy (its from_dlpack makes the consumer's stream wait for forebay's work)."""
 from __future__ import annotations
 
+from collections.abc import Sequence
+from typing import Any
 
-def cuda_device(x) -> int | None:
+import numpy.typing as npt
+
+from forebay._typing import Array, DLPack
+from forebay.options import DTypeArg
+
+
+def cuda_device(x: Any) -> int | None:  # (x: any object; a non-array gives None)
     """The CUDA device of a DLPack array, or None (host memory, or not an array)."""
     try:
         kind, idx = x.__dlpack_device__()
@@ -13,7 +21,7 @@ def cuda_device(x) -> int | None:
     return int(idx) if int(kind) == 2 else None
 
 
-def dtype_name(d) -> str:
+def dtype_name(d: DTypeArg | None) -> str:
     """A dtype of any library (or its name) as forebay's name ("float32", "bfloat16", ...)."""
     if d is None:
         return "float32"
@@ -25,19 +33,19 @@ def dtype_name(d) -> str:
     return str(d).removeprefix("torch.")
 
 
-def library(x) -> str:
+def library(x: object) -> str:
     """The array library of `x` ("torch", "jax", "cupy", "numpy")."""
     root = type(x).__module__.split(".")[0]
     return "jax" if root in ("jax", "jaxlib") else root
 
 
-def wrap_like(t, like):
+def wrap_like(t: DLPack, like: object) -> Array:
     """Forebay tensor `t` as an array of `like`'s library, zero-copy."""
     lib = library(like)
     if lib == "torch":
-        import torch
+        from torch.utils.dlpack import from_dlpack  # (torch.from_dlpack, which its stubs do not export)
 
-        return torch.from_dlpack(t)
+        return from_dlpack(t)
     if lib == "jax":
         import jax.dlpack
 
@@ -57,47 +65,47 @@ class Library:
     name = ""
     overlap = False
 
-    def __init__(self, device: int):
+    def __init__(self, device: int) -> None:
         self.index = int(device)
 
-    def wrap(self, t):
+    def wrap(self, t: DLPack) -> Array:
         """A forebay tensor as this library's device array (zero-copy, ordered after its ready event)."""
         raise NotImplementedError
 
-    def host(self, a, dtype: str | None = None):
+    def host(self, a: npt.ArrayLike, dtype: str | None = None) -> Array:
         """A small host array (per-sample metadata)."""
         raise NotImplementedError
 
-    def device(self, a, dtype: str | None = None):
+    def device(self, a: npt.ArrayLike, dtype: str | None = None) -> Array:
         """A small host array copied to the pipeline's GPU."""
         raise NotImplementedError
 
-    def bytes_as(self, x, dtype: str, shape):
+    def bytes_as(self, x: Array, dtype: str, shape: Sequence[int]) -> Array:
         """uint8 device bytes reinterpreted as `dtype` [-1, *shape]."""
         raise NotImplementedError
 
-    def to_float(self, x):
+    def to_float(self, x: Array) -> Array:
         raise NotImplementedError
 
-    def clip(self, x, lo: float, hi: float):
+    def clip(self, x: Array, lo: float, hi: float) -> Array:
         raise NotImplementedError
 
-    def is_array(self, x) -> bool:
+    def is_array(self, x: object) -> bool:
         raise NotImplementedError
 
-    def copy(self, x):
+    def copy(self, x: Array) -> Array:
         """An own copy of a (possibly pooled, forebay-owned) array."""
         raise NotImplementedError
 
-    def synchronize(self):
+    def synchronize(self) -> None:
         """Wait for the GPU work queued so far."""
         raise NotImplementedError
 
-    def device_nbytes(self, x) -> int:
+    def device_nbytes(self, x: Array) -> int:
         """Bytes of `x` on the GPU (0 for host arrays)."""
         raise NotImplementedError
 
-    def release_cache(self):
+    def release_cache(self) -> None:
         """Return the library's cached device memory to the driver (between tuning trials)."""
 
 
@@ -105,22 +113,22 @@ class TorchLibrary(Library):
     name = "torch"
     overlap = True
 
-    def __init__(self, device: int):
+    def __init__(self, device: int) -> None:
         super().__init__(device)
         import torch
 
         self.torch = torch
         self.dev = torch.device("cuda", self.index)
 
-    def wrap(self, t):
-        return self.torch.from_dlpack(t)
+    def wrap(self, t: DLPack) -> Array:
+        return self.torch.utils.dlpack.from_dlpack(t)
 
-    def host(self, a, dtype=None):
+    def host(self, a: npt.ArrayLike, dtype: str | None = None) -> Array:
         import numpy as np
 
         return self.torch.as_tensor(np.asarray(a, dtype))
 
-    def device(self, a, dtype=None):
+    def device(self, a: npt.ArrayLike, dtype: str | None = None) -> Array:
         """Copied from pinned memory on this library's own stream, never on the default stream: a copy queued
         there (pageable, synchronous) made the training loop's stream wait behind forebay's batch uploads. The
         current stream only waits for this copy (an event), and the result is recorded as used by it."""
@@ -139,28 +147,28 @@ class TorchLibrary(Library):
         d.record_stream(cur)
         return d
 
-    def bytes_as(self, x, dtype, shape):
+    def bytes_as(self, x: Array, dtype: str, shape: Sequence[int]) -> Array:
         return x.view(getattr(self.torch, dtype)).view(-1, *shape)
 
-    def to_float(self, x):
+    def to_float(self, x: Array) -> Array:
         return x.float()
 
-    def clip(self, x, lo, hi):
+    def clip(self, x: Array, lo: float, hi: float) -> Array:
         return x.clamp_(lo, hi)
 
-    def is_array(self, x):
+    def is_array(self, x: object) -> bool:
         return isinstance(x, self.torch.Tensor)
 
-    def copy(self, x):
+    def copy(self, x: Array) -> Array:
         return x.clone()
 
-    def synchronize(self):
+    def synchronize(self) -> None:
         self.torch.cuda.synchronize(self.index)
 
-    def device_nbytes(self, x):
+    def device_nbytes(self, x: Array) -> int:
         return x.numel() * x.element_size() if x.is_cuda else 0
 
-    def release_cache(self):
+    def release_cache(self) -> None:
         # (the batches sit in torch's caching allocator; the next lanes allocate through the driver)
         self.torch.cuda.empty_cache()
 
@@ -171,7 +179,7 @@ class JaxLibrary(Library):
 
     name = "jax"
 
-    def __init__(self, device: int):
+    def __init__(self, device: int) -> None:
         super().__init__(device)
         import jax
         import jax.numpy as jnp
@@ -179,20 +187,20 @@ class JaxLibrary(Library):
         self.jax, self.jnp = jax, jnp
         self.dev = jax.devices("gpu")[self.index]
 
-    def wrap(self, t):
+    def wrap(self, t: DLPack) -> Array:
         return self.jax.dlpack.from_dlpack(t)
 
-    def host(self, a, dtype=None):
+    def host(self, a: npt.ArrayLike, dtype: str | None = None) -> Array:
         import numpy as np
 
         return np.asarray(a, dtype)
 
-    def device(self, a, dtype=None):
+    def device(self, a: npt.ArrayLike, dtype: str | None = None) -> Array:
         import numpy as np
 
         return self.jax.device_put(np.asarray(a, dtype), self.dev)
 
-    def bytes_as(self, x, dtype, shape):
+    def bytes_as(self, x: Array, dtype: str, shape: Sequence[int]) -> Array:
         import numpy as np
 
         dt = self.jnp.bfloat16 if dtype == "bfloat16" else np.dtype(dtype)
@@ -200,26 +208,26 @@ class JaxLibrary(Library):
         y = x.reshape(-1, k) if k > 1 else x.reshape(-1)
         return self.jax.lax.bitcast_convert_type(y, dt).reshape(-1, *shape)
 
-    def to_float(self, x):
+    def to_float(self, x: Array) -> Array:
         return x.astype(self.jnp.float32)
 
-    def clip(self, x, lo, hi):
+    def clip(self, x: Array, lo: float, hi: float) -> Array:
         return self.jnp.clip(x, lo, hi)
 
-    def is_array(self, x):
+    def is_array(self, x: object) -> bool:
         return isinstance(x, self.jax.Array)
 
-    def copy(self, x):
+    def copy(self, x: Array) -> Array:
         return self.jnp.array(x, copy=True)
 
-    def synchronize(self):
+    def synchronize(self) -> None:
         (self.jax.device_put(0, self.dev) + 0).block_until_ready()  # (JAX's queue is in order per device)
 
-    def device_nbytes(self, x):
+    def device_nbytes(self, x: Array) -> int:
         return x.nbytes if any(d.platform == "gpu" for d in x.devices()) else 0
 
 
-_LIBRARIES = {"torch": TorchLibrary, "jax": JaxLibrary}
+_LIBRARIES: dict[str, type[Library]] = {"torch": TorchLibrary, "jax": JaxLibrary}
 
 
 def adapter(name: str, device: int) -> Library:

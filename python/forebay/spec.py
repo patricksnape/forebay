@@ -22,11 +22,36 @@ Epoch size: `epoch_size` if given, else fixed by count / repeat terms, else the 
 from __future__ import annotations
 
 import ast
+from collections.abc import KeysView, Mapping
 from dataclasses import dataclass, field
+from typing import Any, Protocol
 
 import numpy as np
 
+from forebay._typing import F64, I64, NDArray
 from forebay.options import AttrKind, Multi, RulePolicy
+
+
+class AttrsLike(Protocol):
+    """Per-row (or per-unit) attributes: annotations.Attributes and UnitAttributes."""
+
+    @property
+    def rows(self) -> int: ...
+
+    @property
+    def kinds(self) -> Mapping[str, AttrKind]: ...
+
+    @property
+    def names(self) -> Mapping[str, list[Any]]: ...
+
+    @property
+    def intervals(self) -> Mapping[str, dict[str, Any]]: ...
+
+    def __getitem__(self, k: str) -> NDArray: ...
+
+    def __contains__(self, k: object) -> bool: ...
+
+    def keys(self) -> KeysView[str]: ...
 
 
 # ---------------------------------------------------------------------------------------------
@@ -39,7 +64,7 @@ _ALLOWED = (ast.Expression, ast.BoolOp, ast.And, ast.Or, ast.UnaryOp, ast.Not, a
 _FUNCS = {"abs": np.abs, "isnan": np.isnan}
 
 
-def where_mask(expr: str, attrs) -> np.ndarray:
+def where_mask(expr: str, attrs: AttrsLike) -> NDArray:
     """Rows satisfying `expr`. Names are attributes; categories compare by their names
     (subject == 'S01') or codes; `x in ['a', 'b']`; abs(), isnan()."""
     tree = ast.parse(expr, mode="eval")
@@ -49,7 +74,7 @@ def where_mask(expr: str, attrs) -> np.ndarray:
         if isinstance(node, ast.Call) and not (isinstance(node.func, ast.Name) and node.func.id in _FUNCS):
             raise ValueError(f"where: only {sorted(_FUNCS)} may be called")
 
-    def cat_value(name, v):
+    def cat_value(name: str, v: Any) -> Any:  # (v: an attribute's value or names; a category code, or a list of them)
         names = attrs.names.get(name)
         if names is None or attrs.kinds.get(name) not in (AttrKind.CATEGORY, AttrKind.TAGS):
             return v
@@ -64,7 +89,7 @@ def where_mask(expr: str, attrs) -> np.ndarray:
                     return i
             return -2  # matches nothing
 
-    def ev(node, ctx=None):
+    def ev(node: ast.AST, ctx: None = None) -> Any:  # (arrays, scalars and lists of them)
         if isinstance(node, ast.Expression):
             return ev(node.body)
         if isinstance(node, ast.BoolOp):
@@ -85,15 +110,16 @@ def where_mask(expr: str, attrs) -> np.ndarray:
         if isinstance(node, (ast.List, ast.Tuple)):
             return [ev(e) for e in node.elts]
         if isinstance(node, ast.Call):
+            assert isinstance(node.func, ast.Name)  # (checked above)
             return _FUNCS[node.func.id](*[ev(a) for a in node.args])
         if isinstance(node, ast.BinOp):
             a, b = ev(node.left), ev(node.right)
-            op = node.op
+            binop = node.op
             return {ast.Add: np.add, ast.Sub: np.subtract, ast.Mult: np.multiply, ast.Div: np.divide,
-                    ast.Mod: np.mod, ast.FloorDiv: np.floor_divide}[type(op)](a, b)
+                    ast.Mod: np.mod, ast.FloorDiv: np.floor_divide}[type(binop)](a, b)
         if isinstance(node, ast.Compare):
             left = node.left
-            out = None
+            acc: Any = None
             for op, comp in zip(node.ops, node.comparators):
                 a = ev(left)
                 b = ev(comp)
@@ -123,9 +149,9 @@ def where_mask(expr: str, attrs) -> np.ndarray:
                     f = {ast.Eq: np.equal, ast.NotEq: np.not_equal, ast.Lt: np.less, ast.LtE: np.less_equal,
                          ast.Gt: np.greater, ast.GtE: np.greater_equal}[type(op)]
                     r = f(a, b)
-                out = r if out is None else (out & r)
+                acc = r if acc is None else (acc & r)
                 left = comp
-            return out
+            return acc
         raise ValueError(f"where: cannot evaluate {ast.dump(node)}")
 
     m = np.asarray(ev(tree), bool)
@@ -138,9 +164,9 @@ def where_mask(expr: str, attrs) -> np.ndarray:
 # weights
 
 
-def _groups(attrs, attr):
+def _groups(attrs: AttrsLike, attr: str | None) -> tuple[NDArray | None, NDArray | None, list[Any] | None]:
     """(per-row group code, per-row list of codes for tags, names) of `attr`."""
-    if attr not in attrs:
+    if attr is None or attr not in attrs:
         raise ValueError(f"unknown attribute {attr!r} (have {sorted(attrs.keys())})")
     kind = attrs.kinds.get(attr)
     v = attrs[attr]
@@ -155,7 +181,7 @@ def _groups(attrs, attr):
     return np.asarray(v), None, attrs.names.get(attr)
 
 
-def _code_of(attrs, attr, name):
+def _code_of(attrs: AttrsLike, attr: str, name: object) -> int:
     names = attrs.names.get(attr) or []
     for i, n in enumerate(names):
         if n == name or str(n) == str(name):
@@ -166,27 +192,30 @@ def _code_of(attrs, attr, name):
 class Term:
     """A weight term; terms multiply (a * b)."""
 
-    absolute = False  # fixes uses per epoch (count / repeat) rather than redistributing them
+    @property
+    def absolute(self) -> bool:
+        """Fixes uses per epoch (count / repeat) rather than redistributing them."""
+        return False
 
-    def __mul__(self, other):
+    def __mul__(self, other: "Term") -> "Product":
         return Product([self, other])
 
-    def factors(self, attrs, mask) -> np.ndarray:
+    def factors(self, attrs: AttrsLike, mask: NDArray) -> F64:
         raise NotImplementedError
 
 
 @dataclass
 class Product(Term):
-    terms: list
+    terms: list[Term]
 
-    def __mul__(self, other):
+    def __mul__(self, other: Term) -> "Product":
         return Product(self.terms + ([*other.terms] if isinstance(other, Product) else [other]))
 
     @property
-    def absolute(self):
+    def absolute(self) -> bool:
         return any(t.absolute for t in self.terms)
 
-    def factors(self, attrs, mask):
+    def factors(self, attrs: AttrsLike, mask: NDArray) -> F64:
         out = np.ones(attrs.rows)
         for t in self.terms:
             out *= t.factors(attrs, mask)
@@ -203,16 +232,17 @@ class Balance(Term):
     alpha: float = 0.0
     multi: Multi = Multi.RAREST
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         self.multi = Multi.of(self.multi, "Balance(multi=)")
 
-    def factors(self, attrs, mask):
+    def factors(self, attrs: AttrsLike, mask: NDArray) -> F64:
         g, tags, _ = _groups(attrs, self.attr)
         if g is not None:
             n = np.bincount(g[mask & (g >= 0)], minlength=max(int(g.max()) + 1, 1)).astype(float)
             ng = np.where(g >= 0, n[np.clip(g, 0, None)], 1.0)
             return np.power(np.maximum(ng, 1.0), self.alpha - 1.0)
-        cnt: dict = {}
+        assert tags is not None  # (_groups gives codes or tags)
+        cnt: dict[int, int] = {}
         for x, m in zip(tags, mask):
             if m:
                 for t in set(x.tolist()):
@@ -227,19 +257,19 @@ class Balance(Term):
 @dataclass
 class Mixture(Term):
     attr: str
-    proportion: dict | None = None
-    repeat: dict | None = None
-    count: dict | None = None
+    proportion: Mapping[str, float] | None = None
+    repeat: Mapping[str, float] | None = None
+    count: Mapping[str, float] | None = None
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if sum(x is not None for x in (self.proportion, self.repeat, self.count)) != 1:
             raise ValueError("Mixture: give exactly one of proportion=, repeat=, count=")
 
     @property
-    def absolute(self):
+    def absolute(self) -> bool:
         return self.proportion is None
 
-    def factors(self, attrs, mask):
+    def factors(self, attrs: AttrsLike, mask: NDArray) -> F64:
         g, tags, _ = _groups(attrs, self.attr)
         if g is None:
             raise ValueError("Mixture over tags is ambiguous: mix over a category")
@@ -256,6 +286,7 @@ class Mixture(Term):
             return out
         # proportion: named groups get their share of the (mask) total; the rest keep their
         # natural shares of what remains.
+        assert self.proportion is not None  # (the other two returned above)
         total = n.sum()
         named = {_code_of(attrs, self.attr, k): float(v) for k, v in self.proportion.items()}
         s = sum(named.values())
@@ -282,20 +313,22 @@ class RepeatFactor(Term):
     thresh: float = 0.001
     absolute = True
 
-    def factors(self, attrs, mask):
+    def factors(self, attrs: AttrsLike, mask: NDArray) -> F64:
         g, tags, _ = _groups(attrs, self.attr)
         rows = int(mask.sum()) or 1
         if g is not None:
             f = np.bincount(g[mask & (g >= 0)], minlength=max(int(g.max()) + 1, 1)) / rows
             r = np.maximum(1.0, np.sqrt(self.thresh / np.maximum(f, 1e-12)))
             return np.where(g >= 0, r[np.clip(g, 0, None)], 1.0)
-        cnt: dict = {}
+        assert tags is not None  # (_groups gives codes or tags)
+        cnt: dict[int, int] = {}
         for x, m in zip(tags, mask):
             if m:
                 for t in set(x.tolist()):
                     cnt[t] = cnt.get(t, 0) + 1
-        def rf(t):
-            return max(1.0, (self.thresh / max(cnt.get(t, 0) / rows, 1e-12)) ** 0.5)
+
+        def rf(t: int) -> float:
+            return float(max(1.0, (self.thresh / max(cnt.get(t, 0) / rows, 1e-12)) ** 0.5))
         return np.array([max((rf(t) for t in x.tolist()), default=1.0) for x in tags])
 
 
@@ -303,16 +336,16 @@ class RepeatFactor(Term):
 class Weight(Term):
     attr: str
 
-    def factors(self, attrs, mask):
+    def factors(self, attrs: AttrsLike, mask: NDArray) -> F64:
         if attrs.kinds.get(self.attr) is not AttrKind.NUMERIC:
             raise ValueError(f"Weight({self.attr!r}) needs a numeric attribute")
-        w = np.nan_to_num(np.asarray(attrs[self.attr], float), nan=0.0)
+        w: F64 = np.nan_to_num(np.asarray(attrs[self.attr], float), nan=0.0)
         if (w < 0).any():
             raise ValueError(f"Weight({self.attr!r}) has negative values")
         return w
 
 
-def compile_weights(attrs, where: str | None, weights: Term | None, epoch_size: float | None = None) -> np.ndarray:
+def compile_weights(attrs: AttrsLike, where: str | None, weights: Term | None, epoch_size: float | None = None) -> F64:
     """Expected uses per epoch of every row (0 = excluded)."""
     mask = where_mask(where, attrs) if where else np.ones(attrs.rows, bool)
     if not mask.any():
@@ -340,9 +373,10 @@ class Rule:
     #: (the lanes' name of the rule)
     _wire = ""
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         self.policy = RulePolicy.of(self.policy, f"{type(self).__name__}(policy=)")
-        if self.attr is not None and not isinstance(self.attr, str):
+        attr: object = self.attr  # (checked at run time: callers may pass anything)
+        if attr is not None and not isinstance(attr, str):
             raise TypeError(f"{type(self).__name__}(attr=): an attribute name or None (the rows' labels)")
 
     def spec(self) -> str:
@@ -369,7 +403,7 @@ class PerBatch(Rule):
 
     k: int = 4
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         super().__post_init__()
         if int(self.k) < 1:
             raise ValueError("PerBatch(k): k >= 1")
@@ -378,10 +412,11 @@ class PerBatch(Rule):
         return f"perbatch:{int(self.k)}"
 
 
-def rule_groups(attrs, rule: Rule) -> np.ndarray:
+def rule_groups(attrs: AttrsLike, rule: Rule) -> NDArray:
     """Group code per row for a rule (tags: the row's first tag)."""
     g, tags, _ = _groups(attrs, rule.attr)
     if g is None:
+        assert tags is not None  # (_groups gives codes or tags)
         g = np.array([int(x[0]) if len(x) else -1 for x in tags], np.int64)
     g = np.asarray(g, np.int64)
     # Missing values form their own group.
@@ -419,58 +454,67 @@ class UnitAttributes:
     """Per-unit attributes (numpy arrays in unit order) with the unit table they describe:
     row (video), start, end (seconds). Same interface as annotations.Attributes."""
 
-    values: dict
-    kinds: dict
-    names: dict
-    row: np.ndarray
-    start: np.ndarray
-    end: np.ndarray
-    intervals: dict = field(default_factory=dict)
+    values: dict[str, NDArray]
+    kinds: dict[str, AttrKind]
+    names: dict[str, list[Any]]
+    row: NDArray
+    start: NDArray
+    end: NDArray
+    intervals: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def rows(self) -> int:  # the planner's items are units
         return len(self.row)
 
-    def __getitem__(self, k):
+    def __getitem__(self, k: str) -> NDArray:
         return self.values[k]
 
-    def __contains__(self, k):
+    def __contains__(self, k: object) -> bool:
         return k in self.values
 
-    def keys(self):
+    def keys(self) -> KeysView[str]:
         return self.values.keys()
 
-    def label(self, attr: str, code: int):
+    def label(self, attr: str, code: int) -> Any:  # (the category's name: a string, or the integer value)
         return self.names[attr][code]
 
 
-def _windows(a: np.ndarray, b: np.ndarray, seconds: float, stride: float, min_tail: float):
+def _windows(a: NDArray, b: NDArray, seconds: float, stride: float, min_tail: float) -> tuple[I64, F64, F64]:
     """(span index, start, end) of the windows over spans [a, b) (forebay_plan Segments rule)."""
-    idx, st, en = [], [], []
+    idx: list[int] = []
+    st: list[float] = []
+    en: list[float] = []
     for i, (s, e) in enumerate(zip(a.tolist(), b.tolist())):
         d = e - s
         if d <= seconds:
-            idx.append(i), st.append(s), en.append(e)
+            idx.append(i)
+            st.append(s)
+            en.append(e)
             continue
         full = int(np.floor((d - seconds) / stride)) + 1
         for j in range(full):
-            idx.append(i), st.append(s + j * stride), en.append(s + j * stride + seconds)
+            idx.append(i)
+            st.append(s + j * stride)
+            en.append(s + j * stride + seconds)
         covered = (full - 1) * stride + seconds
         if d - covered >= min_tail and d > covered:
-            idx.append(i), st.append(e - seconds), en.append(e)
+            idx.append(i)
+            st.append(e - seconds)
+            en.append(e)
     return np.asarray(idx, np.int64), np.asarray(st, float), np.asarray(en, float)
 
 
-def unit_attributes(attrs, units) -> UnitAttributes:
+def unit_attributes(attrs: AttrsLike, units: Intervals | Windows) -> UnitAttributes:
     """The unit table of `units` (Intervals or Windows) over a dataset's attributes, each unit
     with its row's attributes, its interval's columns (Intervals / Windows(within=)), `seconds`
     (its length) and `row` (its video, a category)."""
 
-    def interval_set(name):
+    def interval_set(name: str) -> dict[str, Any]:
         if name not in attrs.intervals:
             raise ValueError(f"no interval annotation set {name!r} (have {sorted(attrs.intervals)})")
         return attrs.intervals[name]
 
+    it: dict[str, Any] | None
     if isinstance(units, Intervals):
         it = interval_set(units.set)
         span = np.arange(len(it["row"]))

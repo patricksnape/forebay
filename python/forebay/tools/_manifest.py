@@ -12,7 +12,17 @@ import io
 import json
 import os
 import tempfile
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from typing import IO, TYPE_CHECKING, Any
+
+from forebay._typing import JSON
+
+if TYPE_CHECKING:
+    import pyarrow as pa
+    import pyarrow.fs as pafs
+
+    from forebay.kinds import Kind
 
 
 def split(uri: str) -> tuple[str, str, str]:
@@ -32,11 +42,11 @@ def store_root(uri: str) -> str:
     return key.strip("/") if s != "file" else key.strip("/")
 
 
-def _pa_fs(scheme: str, endpoint: str | None = None, region: str | None = None):
+def _pa_fs(scheme: str, endpoint: str | None = None, region: str | None = None) -> pafs.FileSystem:
     import pyarrow.fs as pafs
 
     if scheme == "s3":
-        kw = {}
+        kw: dict[str, Any] = {}
         if endpoint:
             kw["endpoint_override"] = endpoint
             kw["scheme"] = "http" if endpoint.startswith("http://") else "https"
@@ -71,7 +81,7 @@ def list_files(pattern: str, endpoint: str | None = None) -> list[tuple[str, int
     return sorted(out)
 
 
-def sizes(uris: list[str], endpoint: str | None = None, threads: int = 32) -> list[int]:
+def sizes(uris: Sequence[str], endpoint: str | None = None, threads: int = 32) -> list[int]:
     """Byte sizes of objects (local stat, s3 metadata, http HEAD)."""
     if not uris:
         return []
@@ -81,7 +91,7 @@ def sizes(uris: list[str], endpoint: str | None = None, threads: int = 32) -> li
     if scheme in ("http", "https"):
         import urllib.request
 
-        def head(u):
+        def head(u: str) -> int:
             with urllib.request.urlopen(urllib.request.Request(u, method="HEAD")) as r:
                 return int(r.headers["Content-Length"])
 
@@ -93,7 +103,7 @@ def sizes(uris: list[str], endpoint: str | None = None, threads: int = 32) -> li
 
 
 #: Ranged requests and bytes fetched by open_ranged readers in this process (tests / reports).
-RANGED_STATS = {"requests": 0, "bytes": 0}
+RANGED_STATS: dict[str, int] = {"requests": 0, "bytes": 0}
 
 
 class _Ranged(io.RawIOBase):
@@ -102,24 +112,24 @@ class _Ranged(io.RawIOBase):
     A read that jumps well past the buffer (a scan skipping a member's data) fetches only
     `small` bytes ahead: headers between large members cost a small request each, not a block."""
 
-    def __init__(self, read_at, size: int, block: int = 1 << 20, small: int = 16 << 10):
+    def __init__(self, read_at: Callable[[int, int], bytes], size: int, block: int = 1 << 20, small: int = 16 << 10) -> None:
         self.read_at, self.size, self.block, self.small = read_at, size, block, small
         self.pos, self.buf_at, self.buf = 0, 0, b""
 
-    def readable(self):
+    def readable(self) -> bool:
         return True
 
-    def seekable(self):
+    def seekable(self) -> bool:
         return True
 
-    def tell(self):
+    def tell(self) -> int:
         return self.pos
 
-    def seek(self, off, whence=0):
+    def seek(self, off: int, whence: int = 0) -> int:
         self.pos = off if whence == 0 else self.pos + off if whence == 1 else self.size + off
         return self.pos
 
-    def readinto(self, b):
+    def readinto(self, b: Any) -> int:  # (b: any writable buffer; RawIOBase's own parameter is Any)
         n = min(len(b), self.size - self.pos)
         if n <= 0:
             return 0
@@ -137,7 +147,7 @@ class _Ranged(io.RawIOBase):
         return len(data)
 
 
-def read_rows(manifest_dir: str, endpoint: str | None = None):
+def read_rows(manifest_dir: str, endpoint: str | None = None) -> pa.Table:
     """A manifest's rows as one pyarrow Table: rows.arrow (locations, numeric / category columns)
     with text.arrow's columns appended (high-cardinality strings). The way to read a manifest's
     table: the files' split is a storage detail."""
@@ -153,7 +163,7 @@ def read_rows(manifest_dir: str, endpoint: str | None = None):
     return rows
 
 
-def read_text_table(manifest_dir: str, endpoint: str | None = None, columns=None):
+def read_text_table(manifest_dir: str, endpoint: str | None = None, columns: Sequence[str] | None = None) -> pa.Table | None:
     """The manifest's text.arrow (a pyarrow Table; None if the manifest has none), decompressed."""
     import pyarrow as pa
     import pyarrow.ipc as ipc
@@ -181,7 +191,7 @@ def deflated_name(zip_object: str, offset: int, length: int) -> str:
     return f"{zip_object}#deflate@{offset}+{length}"
 
 
-def open_ranged(uri: str, endpoint: str | None = None, block: int = 1 << 20):
+def open_ranged(uri: str, endpoint: str | None = None, block: int = 1 << 20) -> IO[bytes]:
     """A seekable binary file over `uri` (local, s3, http) reading with ranged requests of at
     least `block` bytes. A deflated zip member's virtual name (deflated_name) opens its inflated
     bytes."""
@@ -203,22 +213,25 @@ def open_ranged(uri: str, endpoint: str | None = None, block: int = 1 << 20):
         with urllib.request.urlopen(urllib.request.Request(uri, method="HEAD")) as r:
             size = int(r.headers["Content-Length"])
 
-        def read_at(off, n):
+        def read_at(off: int, n: int) -> bytes:
             req = urllib.request.Request(uri, headers={"Range": f"bytes={off}-{off + n - 1}"})
             with urllib.request.urlopen(req) as r:
-                return r.read()
+                data: bytes = r.read()
+                return data
 
         return io.BufferedReader(_Ranged(read_at, size, block), buffer_size=8 << 10)
     f = _pa_fs(scheme, endpoint).open_input_file(f"{store}/{key}")
-    def read_at(off, n):
-        b = f.read_at(n, off)
-        return b if isinstance(b, bytes) else b.to_pybytes()
 
-    return io.BufferedReader(_Ranged(read_at, f.size(), block),
+    def read_at_pa(off: int, n: int) -> bytes:
+        b = f.read_at(n, off)
+        out: bytes = b if isinstance(b, bytes) else b.to_pybytes()
+        return out
+
+    return io.BufferedReader(_Ranged(read_at_pa, f.size(), block),
                              buffer_size=8 << 10)
 
 
-def check_same_store(dataset_uri: str, uris) -> None:
+def check_same_store(dataset_uri: str, uris: Iterable[str]) -> None:
     ds, dstore, _ = split(dataset_uri)
     for u in uris:
         s, st, _ = split(u)
@@ -241,18 +254,21 @@ TEXT_FILE = "text.arrow"
 TEXT_BATCH = 65536
 
 
-def is_text_column(a) -> bool:
+def is_text_column(a: pa.Array | pa.ChunkedArray) -> bool:
     """A string column of mostly distinct values (not a category): stored in text.arrow."""
     import pyarrow as pa
     import pyarrow.compute as pc
 
     if not (pa.types.is_string(a.type) or pa.types.is_large_string(a.type)) or len(a) == 0:
         return False
-    return pc.count_distinct(a).as_py() > 0.5 * len(a)
+    distinct: int = pc.count_distinct(a).as_py()
+    return distinct > 0.5 * len(a)
 
 
-def write_manifest(dataset_uri: str, blobs: dict, scalars: dict, objects: list[str], builder: str,
-                   out: str | None = None, endpoint: str | None = None, kinds: dict | None = None) -> str:
+def write_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Sequence[int], Sequence[int]]],
+                   scalars: Mapping[str, Any], objects: Sequence[str], builder: str,
+                   out: str | None = None, endpoint: str | None = None,
+                   kinds: Mapping[str, "Kind | JSON"] | None = None) -> str:
     """Write a manifest. blobs: {column: (object index list, offset list, length list)}; scalars:
     {column: list} (ints, floats, strings); objects: store-relative names. Written to `out`, else
     <dataset>/_forebay (uploaded for s3; http datasets need `out`, then serve it there).
@@ -309,7 +325,7 @@ def write_manifest(dataset_uri: str, blobs: dict, scalars: dict, objects: list[s
     with ipc.new_file(os.path.join(local, "fragments.arrow"), fs, options=zstd) as w:
         w.write_table(pa.table({"fragment_id": pa.array([0], pa.uint64()), "first_row": pa.array([0], pa.uint64()),
                                 "rows": pa.array([n], pa.uint64())}, schema=fs))
-    meta = {"format_version": 1, "dataset_uri": dataset_uri if scheme != "file" else split(dataset_uri)[2],
+    meta: JSON = {"format_version": 1, "dataset_uri": dataset_uri if scheme != "file" else split(dataset_uri)[2],
             "dataset_version": 0, "blob_columns": list(blobs), "scalar_columns": list(scalars), "rows": n,
             "text_columns": [f.name for f in tfields], "builder": builder}
     if kinds:

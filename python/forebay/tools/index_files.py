@@ -16,9 +16,14 @@ from __future__ import annotations
 
 import argparse
 import os
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 from forebay.tools import _manifest as M
+
+if TYPE_CHECKING:
+    from forebay.kinds import Kind
 
 
 @dataclass(frozen=True)
@@ -31,7 +36,7 @@ class File:
     length: int | None = None
     root: str | None = None
     #: forebay.kinds.Kind of the column (default: inferred from the first file's extension).
-    kind: object = None
+    kind: "Kind | None" = None
 
 
 def _resolve(v: str, root: str) -> str:
@@ -40,8 +45,9 @@ def _resolve(v: str, root: str) -> str:
     return root.rstrip("/") + "/" + v
 
 
-def index_table(dataset_uri: str, rows, files: dict, scalars=None, out: str | None = None,
-                endpoint: str | None = None, key: str | None = None) -> str:
+def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[str, Sequence[Any]]", files: Mapping[str, File],
+                scalars: Sequence[str] | None = None, out: str | None = None, endpoint: str | None = None,
+                key: str | None = None) -> str:
     """Index `rows` (a list of dicts, a dict of lists, or a .csv / .parquet / .jsonl path) whose
     `files` columns ({column: File()}) are files or byte ranges; `scalars` (default: every other
     column) become scalar columns (attributes: where / weights / rules / .fields()). `key` names the
@@ -52,6 +58,7 @@ def index_table(dataset_uri: str, rows, files: dict, scalars=None, out: str | No
         import json
 
         rows = [json.loads(line) for line in open(rows) if line.strip()]
+    cols: dict[str, list[Any]]
     if isinstance(rows, list):
         cols = {k: [r.get(k) for r in rows] for k in dict.fromkeys(k for r in rows for k in r)}
     else:
@@ -77,10 +84,10 @@ def index_table(dataset_uri: str, rows, files: dict, scalars=None, out: str | No
                         cols.setdefault(k, vv)
                     first_video = False
     # Resolve every file value to (uri, offset, length or None).
-    refs = {}
+    refs: dict[str, list[tuple[str, int, int | None] | None]] = {}
     for c, spec in files.items():
         root = spec.root or dataset_uri
-        out_c = []
+        out_c: list[tuple[str, int, int | None] | None] = []
         for v in cols[c]:
             if v is None:
                 out_c.append(None)
@@ -94,21 +101,27 @@ def index_table(dataset_uri: str, rows, files: dict, scalars=None, out: str | No
     need = sorted({r[0] for c in refs for r in refs[c] if r is not None and r[2] is None})
     size = dict(zip(need, M.sizes(need, endpoint)))
     obj = {u: i for i, u in enumerate(uris)}
-    blobs = {}
+    blobs: dict[str, tuple[list[int], list[int], list[int]]] = {}
     for c, rs in refs.items():
-        o, off, ln = [], [], []
+        o: list[int] = []
+        off: list[int] = []
+        ln: list[int] = []
         for r in rs:
             if r is None:
-                o.append(0), off.append(0), ln.append(0)
+                o.append(0)
+                off.append(0)
+                ln.append(0)
                 continue
             u, a, length = r
             if length is None:
                 length = size[u] - a
             if length < 0:
                 raise ValueError(f"{u}: offset {a} past the end ({size[u]} bytes)")
-            o.append(obj[u]), off.append(a), ln.append(length)
+            o.append(obj[u])
+            off.append(a)
+            ln.append(length)
         blobs[c] = (o, off, ln)
-    sc = {}
+    sc: dict[str, list[Any]] = {}
     keep = [c for c in cols if c not in files] if scalars is None else list(scalars)
     first = next(iter(files))
     sc["source"] = [r[0] if r else None for r in refs[first]] if key is None else [str(x) for x in cols[key]]
@@ -118,15 +131,15 @@ def index_table(dataset_uri: str, rows, files: dict, scalars=None, out: str | No
     objects = [M.object_name(u) for u in uris]
     from forebay.kinds import infer
 
-    kinds = {}
+    maybe_kinds: dict[str, Kind | None] = {}
     for c, spec in files.items():
-        first = next((r for r in refs[c] if r is not None), None)
-        kinds[c] = spec.kind if spec.kind is not None else (infer(first[0], first[1]) if first else None)
-    kinds = {c: k for c, k in kinds.items() if k is not None}
+        first_ref = next((r for r in refs[c] if r is not None), None)
+        maybe_kinds[c] = spec.kind if spec.kind is not None else (infer(first_ref[0], first_ref[1]) if first_ref else None)
+    kinds = {c: k for c, k in maybe_kinds.items() if k is not None}
     return M.write_manifest(dataset_uri, blobs, sc, objects, "forebay.tools.index_files", out, endpoint, kinds)
 
 
-def _paths(files, endpoint=None) -> list[str]:
+def _paths(files: str | list[str] | tuple[str, ...], endpoint: str | None = None) -> list[str]:
     if isinstance(files, (list, tuple)):
         return [str(f) for f in files]
     if any(ch in files for ch in "*?["):
@@ -137,7 +150,7 @@ def _paths(files, endpoint=None) -> list[str]:
     raise ValueError("files: a glob, a .txt / .lst list of paths, or a Python list")
 
 
-def index_files(dataset_uri: str, files, column: str = "image", label: str | None = None,
+def index_files(dataset_uri: str, files: str | list[str] | tuple[str, ...], column: str = "image", label: str | None = None,
                 out: str | None = None, endpoint: str | None = None) -> str:
     """Index files (glob / path list / list; relative paths resolve against the dataset) as rows
     with one blob column `column`; label="parent"
@@ -145,7 +158,7 @@ def index_files(dataset_uri: str, files, column: str = "image", label: str | Non
     paths = _paths(files, endpoint)
     if not paths:
         raise ValueError(f"no files from {files!r}")
-    rows = {column: paths}
+    rows: dict[str, list[Any]] = {column: paths}
     # (Video files: index_table writes their media indexes, under DATASET/_forebay_media/.)
     if label == "parent":
         parents = [p.rstrip("/").rsplit("/", 2)[-2] for p in paths]
@@ -161,28 +174,30 @@ def index_files(dataset_uri: str, files, column: str = "image", label: str | Non
 VIDEO_EXT = (".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v")
 
 
-def _media_indexes(dataset_uri: str, paths, column: str = "media") -> dict:
+def _media_indexes(dataset_uri: str, paths: Sequence[str], column: str = "media") -> dict[str, list[Any]]:
     """Columns media_index (sidecar index files under DATASET/_forebay_media), duration, fps,
     frames, width, height, video_codec of local video files."""
     import forebay._forebay as fb
 
     d = os.path.join(dataset_uri, "_forebay_media")
     os.makedirs(d, exist_ok=True)
-    cols = {"media_index": [], "duration": [], "fps": [], "frames": [], "width": [], "height": [], "video_codec": []}
+    cols: dict[str, list[Any]] = {"media_index": [], "duration": [], "fps": [], "frames": [], "width": [], "height": [], "video_codec": []}
     for i, p in enumerate(paths):
         index, s = fb.ingest(p)
         f = os.path.join(d, f"{column}-{i:08d}.fbix")
         with open(f, "wb") as fh:
             fh.write(index)
         cols["media_index"].append(f)
-        cols["duration"].append(float(s.get("duration_s", 0.0)))
+        duration = s.get("duration_s", 0.0)
+        assert isinstance(duration, (int, float))
+        cols["duration"].append(float(duration))
         for k in ("fps", "frames", "width", "height"):
             cols[k].append(s.get(k, 0))
         cols["video_codec"].append(s.get("video_codec", ""))
     return cols
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("dataset")
     ap.add_argument("files", help="glob, .txt list of paths / URLs, or a .csv / .parquet / .jsonl table with --file-col")

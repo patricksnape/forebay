@@ -18,9 +18,15 @@ transcodes by kind (lossless for masks / flow, ...). Unknown data stays `opaque`
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
+from forebay._typing import JSON
 from forebay.options import Codec, DType, Role, dtype_of
+
+if TYPE_CHECKING:
+    from forebay import Dataset, Pack
 
 IMAGE_CODECS = (Codec.JPEG, Codec.PNG, Codec.WEBP, Codec.FBZC, Codec.AVIF)
 
@@ -31,22 +37,22 @@ class Kind:
     codec: Codec = Codec.OPAQUE
     role: Role = Role.NONE
     dtype: DType | None = None
-    shape: tuple | None = None
+    shape: tuple[int, ...] | None = None
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         object.__setattr__(self, "codec", Codec.of(self.codec, "Kind(codec=)"))
         object.__setattr__(self, "role", Role.of(self.role, "Kind(role=)"))
         if self.dtype is not None:
             object.__setattr__(self, "dtype", dtype_of(self.dtype, "Kind(dtype=)"))
 
-    def as_dict(self) -> dict:
+    def as_dict(self) -> JSON:
         """The JSON form (wire names: meta.json / kinds.json)."""
         return {"codec": self.codec.value, "role": self.role.value,
                 "dtype": None if self.dtype is None else self.dtype.value,
                 "shape": None if self.shape is None else list(self.shape)}
 
     @staticmethod
-    def from_dict(d: dict) -> "Kind":
+    def from_dict(d: Mapping[str, Any]) -> "Kind":
         return Kind(Codec(d.get("codec", "opaque")), Role(d.get("role", "none")),
                     None if d.get("dtype") is None else DType(d["dtype"]),
                     None if d.get("shape") is None else tuple(d["shape"]))
@@ -72,12 +78,13 @@ def infer(path_or_ext: str, offset: int = 0) -> Kind:
     return k
 
 
-def _read_json(uri: str, name: str, endpoint=None):
+def _read_json(uri: str, name: str, endpoint: str | None = None) -> JSON | None:
     from forebay.tools import _manifest as M
 
     try:
         with M.open_ranged(uri.rstrip("/") + "/_forebay/" + name, endpoint) as f:
-            return json.loads(f.read())
+            d: JSON = json.loads(f.read())
+            return d
     except (FileNotFoundError, OSError):
         return None
     except Exception as e:  # noqa: BLE001 (missing object on a store / server)
@@ -86,7 +93,7 @@ def _read_json(uri: str, name: str, endpoint=None):
         raise
 
 
-def kinds(ds) -> dict:
+def kinds(ds: "str | Dataset | Pack") -> dict[str, Kind]:
     """{column: Kind} of a dataset: the manifest's inferred kinds, overridden by set_kinds."""
     uri = ds if isinstance(ds, str) else ds.uri
     endpoint = None if isinstance(ds, str) else getattr(ds, "endpoint", None)
@@ -97,7 +104,7 @@ def kinds(ds) -> dict:
     return out
 
 
-def set_kinds(ds, mapping: dict) -> dict:
+def set_kinds(ds: "str | Dataset | Pack", mapping: Mapping[str, Kind]) -> dict[str, Kind]:
     """Record kinds for columns ({column: Kind}) in <dataset>/_forebay/kinds.json (merged with the
     ones recorded before). Returns kinds(ds)."""
     from forebay.tools import _manifest as M

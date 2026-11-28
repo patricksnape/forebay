@@ -17,6 +17,7 @@ import json
 import os
 import random
 import struct
+from collections.abc import Iterator, Sequence
 
 import pyarrow as pa
 
@@ -24,12 +25,12 @@ PACK_ALL = 1 << 40
 DTYPES = {"BF16": "bfloat16", "F16": "float16", "F32": "float32", "U8": "uint8", "I64": "int64"}
 
 
-def read_safetensors(path: str, keys: list[str] | None):
+def read_safetensors(path: str, keys: Sequence[str] | None) -> dict[str, tuple[str, list[int], bytes]]:
     with open(path, "rb") as f:
         n = struct.unpack("<Q", f.read(8))[0]
         header = json.loads(f.read(n))
         base = 8 + n
-        out = {}
+        out: dict[str, tuple[str, list[int], bytes]] = {}
         for k, v in header.items():
             if k == "__metadata__" or (keys and k not in keys):
                 continue
@@ -39,7 +40,7 @@ def read_safetensors(path: str, keys: list[str] | None):
         return out
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> None:
     import lance
     import lance.blob
     from lance.blob import blob_array
@@ -52,7 +53,7 @@ def main(argv=None):
     ap.add_argument("--rows", type=int, default=64, help="rows per write batch")
     ap.add_argument("--storage-option", action="append", default=[], metavar="K=V")
     a = ap.parse_args(argv)
-    files = []
+    files: list[str] = []
     for p in a.inputs:
         files += sorted(os.path.join(p, f) for f in os.listdir(p) if f.endswith(".safetensors")) if os.path.isdir(p) else [p]
     if a.seed >= 0:
@@ -65,7 +66,7 @@ def main(argv=None):
     fields += [lance.blob.blob_field(k, dedicated_size_threshold=PACK_ALL) for k in keys]
     sch = pa.schema(fields, metadata={"forebay.tensors": json.dumps(spec)})
 
-    def batches():
+    def batches() -> Iterator[pa.RecordBatch]:
         for s in range(0, len(files), a.rows):
             chunk = files[s:s + a.rows]
             data = [read_safetensors(f, keys) for f in chunk]

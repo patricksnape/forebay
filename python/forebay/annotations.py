@@ -25,11 +25,26 @@ import json
 import os
 import re
 import time
+from collections.abc import Callable, Hashable, Iterable, KeysView, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Literal, Self, TypeAlias, overload
 
 import numpy as np
 
+from forebay._typing import JSON, I32, NDArray
 from forebay.options import AttrKind, Match
+
+if TYPE_CHECKING:
+    import lance
+    import pandas as pd
+    import pyarrow as pa
+    import pyarrow.fs as pafs
+
+    from forebay import Dataset, Pack
+
+
+#: What annotations attach to: a dataset or an image pack (both have a uri, endpoint and region).
+_Ds: TypeAlias = "Dataset | Pack"
 
 
 @dataclass(frozen=True)
@@ -48,7 +63,13 @@ class Tags:
     sep: str = ","
 
 
-def _kind_of(k) -> AttrKind:
+#: A column's declared kind.
+ColumnKind: TypeAlias = Category | Numeric | Tags
+#: What from_table reads: a path (.csv / .parquet / .arrow), a pyarrow Table, a pandas DataFrame or a dict of lists.
+TableLike: TypeAlias = "str | pa.Table | pd.DataFrame | Mapping[str, Sequence[Any]]"
+
+
+def _kind_of(k: ColumnKind) -> AttrKind:
     """The AttrKind of a column declaration (fb.Category() / Numeric() / Tags())."""
     m = {Category: AttrKind.CATEGORY, Numeric: AttrKind.NUMERIC, Tags: AttrKind.TAGS}.get(type(k))
     if m is None:
@@ -56,16 +77,16 @@ def _kind_of(k) -> AttrKind:
     return m
 
 
-def _ann_root(ds) -> str:
+def _ann_root(ds: _Ds) -> str:
     return ds.uri.rstrip("/") + "/_forebay/annotations"
 
 
-def _fs(ds):
+def _fs(ds: _Ds) -> "tuple[pafs.FileSystem, str]":
     """(pyarrow filesystem, path) for the dataset's location (local or s3://)."""
     import pyarrow.fs as pafs
 
     if ds.uri.startswith("s3://"):
-        kw = {}
+        kw: dict[str, Any] = {}
         if ds.endpoint:
             kw["endpoint_override"] = ds.endpoint
             kw["scheme"] = "http" if ds.endpoint.startswith("http://") else "https"
@@ -75,10 +96,10 @@ def _fs(ds):
     return pafs.LocalFileSystem(), ds.uri
 
 
-def _lance(ds):
+def _lance(ds: _Ds) -> "lance.LanceDataset":
     import lance
 
-    opts = {}
+    opts: dict[str, str] = {}
     if ds.uri.startswith("s3://"):
         if ds.endpoint:
             opts["aws_endpoint"] = ds.endpoint
@@ -89,7 +110,7 @@ def _lance(ds):
     return lance.dataset(ds.uri, storage_options=opts or None)
 
 
-def _manifest_scalars(ds, text: bool = True):
+def _manifest_scalars(ds: _Ds, text: bool = True) -> "pa.Table":
     """The scalar columns of a dataset's forebay manifest (datasets that are not Lance, e.g. tar
     shards indexed by forebay.tools.index_shards), as a pyarrow Table in row order; text=False
     leaves out the high-cardinality strings kept in text.arrow (captions, paths)."""
@@ -118,7 +139,7 @@ def _manifest_scalars(ds, text: bool = True):
     return tbl
 
 
-def _manifest_version(ds) -> int:
+def _manifest_version(ds: _Ds) -> int:
     import json
 
     fs, root = _fs(ds)
@@ -129,7 +150,7 @@ def _manifest_version(ds) -> int:
         return 0
 
 
-def _is_lance(ds) -> bool:
+def _is_lance(ds: _Ds) -> bool:
     if ds.uri.startswith(("http://", "https://")):
         return False
     try:
@@ -139,24 +160,32 @@ def _is_lance(ds) -> bool:
         return False
 
 
-def row_keys(ds, key: str | None = None) -> tuple[str, list]:
+def row_keys(ds: _Ds, key: str | None = None) -> tuple[str, list[str | int]]:
     """(key column, keys in row order): `key`, else `source`, else `id` (Lance datasets, or the
     manifest's scalar columns otherwise)."""
     if _is_lance(ds):
         d = _lance(ds)
         names = d.schema.names
-        get = lambda c: d.to_table(columns=[c]).column(c).to_pylist()  # noqa: E731
+
+        def get(c: str) -> list[str | int]:
+            keys: list[str | int] = d.to_table(columns=[c]).column(c).to_pylist()
+            return keys
+
     else:
         t = _manifest_scalars(ds)
         names = t.column_names
-        get = lambda c: t.column(c).to_pylist()  # noqa: E731
+
+        def get(c: str) -> list[str | int]:
+            keys: list[str | int] = t.column(c).to_pylist()
+            return keys
+
     col = key or ("source" if "source" in names else "id" if "id" in names else None)
     if col is None or col not in names:
         raise ValueError(f"no row key column (tried {key or 'source, id'}); pass key=")
     return col, get(col)
 
 
-def _fingerprint(keys) -> str:
+def _fingerprint(keys: Iterable[object]) -> str:
     h = hashlib.sha256()
     for k in keys:
         h.update(str(k).encode())
@@ -164,9 +193,9 @@ def _fingerprint(keys) -> str:
     return h.hexdigest()[:32]
 
 
-def _codes(values):
+def _codes(values: Sequence[Hashable | None]) -> tuple[I32, list[Hashable]]:
     """(int32 codes, names) of categorical values; None/NaN -> -1."""
-    names: dict = {}
+    names: dict[Hashable, int] = {}
     out = np.empty(len(values), np.int32)
     for i, v in enumerate(values):
         if v is None or (isinstance(v, float) and np.isnan(v)):
@@ -181,14 +210,14 @@ class Annotator:
     """Builds one new version of an annotation set (see module docs). Columns are aligned to the
     dataset's rows as they are added; nothing is written until commit()."""
 
-    ds: object
+    ds: _Ds
     name: str
     key: str | None = None
-    columns: dict = field(default_factory=dict)  # name -> (AttrKind, per-row values list)
-    intervals: list = field(default_factory=list)  # (row, start, end, {attr: value})
-    interval_kinds: dict = field(default_factory=dict)
+    columns: dict[str, tuple[AttrKind, list[Any]]] = field(default_factory=dict)  # name -> (AttrKind, per-row values list)
+    intervals: list[tuple[int, float, float, dict[str, Any]]] = field(default_factory=list)  # (row, start, end, {attr: value})
+    interval_kinds: dict[str, AttrKind] = field(default_factory=dict)
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if self.ds.uri.startswith(("http://", "https://")):
             raise ValueError(f"{self.ds.uri}: read-only (http): annotate a local or s3:// copy of the manifest")
         self.key, self.keys = row_keys(self.ds, self.key)
@@ -199,7 +228,7 @@ class Annotator:
         # the manifest's. Sets are matched by row-key fingerprint either way.
         self.version = _lance(self.ds).version if _is_lance(self.ds) else _manifest_version(self.ds)
 
-    def _rows_of(self, on_values, how=Match.EXACT):
+    def _rows_of(self, on_values: Sequence[Any], how: Match = Match.EXACT) -> tuple[NDArray, int]:
         rows = np.full(len(on_values), -1, np.int64)
         miss = 0
         for i, v in enumerate(on_values):
@@ -212,27 +241,27 @@ class Annotator:
                 rows[i] = r
         return rows, miss
 
-    def _basename(self):
+    def _basename(self) -> dict[str, int]:
         if not hasattr(self, "_bn"):
-            bn: dict = {}
+            bn: dict[str, int] = {}
             for i, k in enumerate(self.keys):
                 bn.setdefault(os.path.basename(str(k)), i)
             self._bn = bn
         return self._bn
 
-    def _set(self, name, kind, values):
+    def _set(self, name: str, kind: ColumnKind, values: Iterable[Any]) -> None:
         if name in self.columns:
             raise ValueError(f"column {name!r} given twice")
         self.columns[name] = (_kind_of(kind), list(values))
 
-    def from_paths(self, pattern: str, kinds: dict | None = None):
+    def from_paths(self, pattern: str, kinds: Mapping[str, ColumnKind] | None = None) -> Self:
         """Named groups of `pattern` (a regex searched in each row key) become columns, Category by
         default. Rows that do not match get None."""
         rx = re.compile(pattern)
         groups = list(rx.groupindex)
         if not groups:
             raise ValueError("from_paths needs named groups, e.g. r'/(?P<subject>\\d+)/'")
-        vals = {g: [] for g in groups}
+        vals: dict[str, list[Any]] = {g: [] for g in groups}
         for k in self.keys:
             m = rx.search(str(k))
             for g in groups:
@@ -245,8 +274,8 @@ class Annotator:
             self._set(g, kind, v)
         return self
 
-    def from_table(self, table, on: str, columns: dict | None = None, start: str | None = None,
-                   end: str | None = None, match: Match = Match.EXACT):
+    def from_table(self, table: TableLike, on: str, columns: Mapping[str, ColumnKind] | None = None,
+                   start: str | None = None, end: str | None = None, match: Match = Match.EXACT) -> Self:
         """Columns of `table` (a path to .csv / .parquet / .arrow, a pyarrow Table, or a dict of
         lists) joined to rows by `on` (values of the row key; match=fb.Match.BASENAME compares file
         names). With `start` and `end` (seconds), rows are intervals: several per dataset row, each
@@ -259,7 +288,7 @@ class Annotator:
         if miss:
             print(f"forebay.annotate: {miss} of {len(rows)} table rows match no dataset row (ignored)")
         skip = {on, start, end}
-        cols = columns or {c: (Numeric() if _numeric(t[c]) else Category()) for c in t if c not in skip}
+        cols: Mapping[str, ColumnKind] = columns or {c: (Numeric() if _numeric(t[c]) else Category()) for c in t if c not in skip}
         if start is not None or end is not None:
             if start is None or end is None:
                 raise ValueError("intervals need both start= and end=")
@@ -275,6 +304,7 @@ class Annotator:
             return self
         n = len(self.keys)
         for c, kind in cols.items():
+            v: list[Any]
             if isinstance(kind, Numeric):
                 v = [float("nan")] * n
             else:
@@ -288,17 +318,19 @@ class Annotator:
             self._set(c, kind, v)
         return self
 
-    def from_coco(self, path: str, prefix: str = ""):
+    def from_coco(self, path: str, prefix: str = "") -> Self:
         """COCO instances JSON: per image, `objects` (Tags: the category names present) and
         `n_objects` (Numeric). Images are matched to rows by file name (`prefix` + file_name, else
         basename)."""
         with open(path) as f:
             coco = json.load(f)
         cats = {c["id"]: c["name"] for c in coco.get("categories", [])}
-        per: dict = {}
+        per: dict[int, list[str]] = {}
         for a in coco.get("annotations", []):
             per.setdefault(a["image_id"], []).append(cats.get(a["category_id"], str(a["category_id"])))
-        files, objs, counts = [], [], []
+        files: list[str] = []
+        objs: list[list[str]] = []
+        counts: list[float] = []
         for im in coco.get("images", []):
             files.append(prefix + im["file_name"])
             o = per.get(im["id"], [])
@@ -307,7 +339,7 @@ class Annotator:
         return self.from_table({"file": files, "objects": objs, "n_objects": counts}, on="file",
                                columns={"objects": Tags(), "n_objects": Numeric()}, match=Match.BASENAME)
 
-    def from_label_studio(self, path: str, data_key: str | None = None):
+    def from_label_studio(self, path: str, data_key: str | None = None) -> Self:
         """A Label Studio JSON export. Per task: `choices` results become a Category per control
         (Tags when several are chosen), `rectanglelabels` / `polygonlabels` become Tags of the labels
         drawn, and timeline `labels` with start / end (audio, video; seconds) become intervals.
@@ -315,15 +347,15 @@ class Annotator:
         first value)."""
         with open(path) as f:
             tasks = json.load(f)
-        cols: dict = {}
-        files = []
-        ints = {"file": [], "start": [], "end": [], "label": []}
+        cols: dict[str, dict[int, list[str]]] = {}
+        files: list[str] = []
+        ints: dict[str, list[Any]] = {"file": [], "start": [], "end": [], "label": []}
         for t in tasks:
             data = t.get("data", {})
             src = data.get(data_key) if data_key else next(iter(data.values()), None)
             name = os.path.basename(str(src or "")).split("?")[0]
             files.append(name)
-            row: dict = {}
+            row: dict[str, list[str]] = {}
             anns = t.get("annotations") or t.get("completions") or []
             for r in (anns[0].get("result", []) if anns else []):
                 v, ctl = r.get("value", {}), r.get("from_name", "label")
@@ -340,8 +372,8 @@ class Annotator:
                         ints["label"].append(lab)
             for ctl, vals in row.items():
                 cols.setdefault(ctl, {})[len(files) - 1] = vals
-        table = {"file": files}
-        kinds = {}
+        table: dict[str, list[Any]] = {"file": files}
+        kinds: dict[str, ColumnKind] = {}
         for ctl, m in cols.items():
             multi = any(len(set(v)) > 1 for v in m.values())
             table[ctl] = [sorted(set(m[i])) if multi else (m[i][0] if m.get(i) else None) if i in m else None
@@ -354,16 +386,16 @@ class Annotator:
                             match=Match.BASENAME)
         return self
 
-    def from_cvat_video(self, path: str, file: str, fps: float):
+    def from_cvat_video(self, path: str, file: str, fps: float) -> Self:
         """A "CVAT for video 1.1" XML for one video (`file`, matched by basename): each track becomes
         intervals of its label while visible (outside=0), and frame <tag>s become intervals over
         runs of consecutive frames; frames are converted to seconds with `fps`."""
         import xml.etree.ElementTree as ET
 
         root = ET.parse(path).getroot()
-        ints = {"file": [], "start": [], "end": [], "label": []}
+        ints: dict[str, list[Any]] = {"file": [], "start": [], "end": [], "label": []}
 
-        def add(label, f0, f1):
+        def add(label: str | None, f0: int, f1: int) -> None:
             ints["file"].append(file)
             ints["start"].append(f0 / fps)
             ints["end"].append((f1 + 1) / fps)
@@ -371,7 +403,7 @@ class Annotator:
 
         for tr in root.iter("track"):
             label = tr.get("label")
-            frames = sorted(int(b.get("frame")) for b in tr if b.get("outside", "0") == "0")
+            frames = sorted(int(b.attrib["frame"]) for b in tr if b.get("outside", "0") == "0")
             if frames:
                 a = prev = frames[0]
                 for f in frames[1:]:
@@ -380,9 +412,9 @@ class Annotator:
                         a = f
                     prev = f
                 add(label, a, prev)
-        tags: dict = {}
+        tags: dict[str | None, list[int]] = {}
         for tg in root.iter("tag"):
-            tags.setdefault(tg.get("label"), []).append(int(tg.get("frame")))
+            tags.setdefault(tg.get("label"), []).append(int(tg.attrib["frame"]))
         for label, frames in tags.items():
             frames = sorted(frames)
             a = prev = frames[0]
@@ -397,12 +429,13 @@ class Annotator:
                             match=Match.BASENAME)
         return self
 
-    def derive(self, name: str, fn, kind=None):
+    def derive(self, name: str, fn: Callable[[dict[str, NDArray]], NDArray | Sequence[Any]],
+               kind: ColumnKind | None = None) -> Self:
         """A column computed from the attributes known so far (this set's columns plus the
         dataset's committed sets): fn(attrs: dict of numpy arrays) -> per-row values."""
         attrs = attributes(self.ds, include=False)
-        for c, (k, v) in self.columns.items():
-            attrs[c] = _as_array(k, v)[0]
+        for c, (k, col) in self.columns.items():
+            attrs[c] = _as_array(k, col)[0]
         v = np.asarray(fn(attrs))
         if len(v) != len(self.keys):
             raise ValueError(f"derive({name!r}): {len(v)} values for {len(self.keys)} rows")
@@ -420,14 +453,17 @@ class Annotator:
         version = _next_version(fs, base)
         d = f"{base}/v{version}"
         fs.create_dir(d, recursive=True)
-        arrays, kinds, names = {}, {}, {}
+        arrays: dict[str, NDArray] = {}
+        kinds: dict[str, AttrKind] = {}
+        names: dict[str, list[Any]] = {}
+        assert self.key is not None  # (set in __post_init__)
         for c, (k, v) in self.columns.items():
             a, nm = _as_array(k, v)
             arrays[c] = a
             kinds[c] = k
             if nm is not None:
                 names[c] = nm
-        tbl = {self.key: self.keys}
+        tbl: dict[str, Any] = {self.key: self.keys}
         for c, a in arrays.items():
             if kinds[c] is AttrKind.TAGS:
                 tbl[c] = [list(x) for x in a]
@@ -436,9 +472,9 @@ class Annotator:
         with fs.open_output_stream(f"{d}/rows.arrow") as f:
             feather.write_feather(pa.table(tbl), f, compression="zstd")
         if self.intervals:
-            it = {"row": [r for r, _, _, _ in self.intervals], "start": [a for _, a, _, _ in self.intervals],
+            it: dict[str, Any] = {"row": [r for r, _, _, _ in self.intervals], "start": [a for _, a, _, _ in self.intervals],
                   "end": [b for _, _, b, _ in self.intervals]}
-            inames = {}
+            inames: dict[str, list[Any]] = {}
             for c, k in self.interval_kinds.items():
                 vals = [x[c] for _, _, _, x in self.intervals]
                 if k is AttrKind.NUMERIC:
@@ -451,7 +487,7 @@ class Annotator:
                 feather.write_feather(pa.table(it), f, compression="zstd")
         else:
             inames = {}
-        meta = {
+        meta: JSON = {
             "format": 1, "name": self.name, "version": version, "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "dataset": self.ds.uri, "dataset_version": self.version, "key": self.key, "rows": len(self.keys),
             "fingerprint": _fingerprint(self.keys), "columns": {c: k.value for c, k in kinds.items()},
@@ -462,12 +498,12 @@ class Annotator:
         return f"{self.ds.uri.rstrip('/')}/_forebay/annotations/{self.name}/v{version}"
 
 
-def _numeric(col) -> bool:
+def _numeric(col: Sequence[Any]) -> bool:
     return all(isinstance(x, (int, float)) or x is None for x in col[:1000]) and \
         any(isinstance(x, (int, float)) for x in col[:1000])
 
 
-def _as_array(kind, values):
+def _as_array(kind: AttrKind, values: Sequence[Any]) -> tuple[NDArray, list[Any] | None]:
     """(numpy array, category names or None) of one column."""
     if kind is AttrKind.NUMERIC:
         return np.asarray(values, float), None
@@ -482,7 +518,7 @@ def _as_array(kind, values):
     return codes, [n if isinstance(n, (int, float, str)) else str(n) for n in names]
 
 
-def _read_table(t) -> dict:
+def _read_table(t: TableLike) -> dict[str, list[Any]]:
     """A dict of column lists from a path (csv, parquet, arrow/feather), a pyarrow Table, a pandas
     DataFrame or a dict."""
     if isinstance(t, dict):
@@ -504,13 +540,14 @@ def _read_table(t) -> dict:
             tb = feather.read_table(t)
         t = tb
     if hasattr(t, "to_pydict"):
-        return t.to_pydict()
+        pydict: dict[str, list[Any]] = t.to_pydict()
+        return pydict
     if hasattr(t, "to_dict"):
         return {k: list(v) for k, v in t.to_dict(orient="list").items()}
     raise TypeError("table: a path, a pyarrow Table, a pandas DataFrame or a dict of lists")
 
 
-def _next_version(fs, base) -> int:
+def _next_version(fs: "pafs.FileSystem", base: str) -> int:
     import pyarrow.fs as pafs
 
     try:
@@ -521,14 +558,14 @@ def _next_version(fs, base) -> int:
     return max(vs, default=0) + 1
 
 
-def annotate(ds, name: str, key: str | None = None) -> Annotator:
+def annotate(ds: _Ds, name: str, key: str | None = None) -> Annotator:
     """Start a new version of annotation set `name` for dataset `ds` (see module docs)."""
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
         raise ValueError("annotation set names use letters, digits, _ . -")
     return Annotator(ds, name, key)
 
 
-def list_annotations(ds) -> dict:
+def list_annotations(ds: _Ds) -> dict[str, list[int]]:
     """{set name: [versions]} committed for `ds`."""
     import pyarrow.fs as pafs
 
@@ -536,7 +573,7 @@ def list_annotations(ds) -> dict:
         return {}  # read-only HTTP datasets: no annotation listing
     fs, root = _fs(ds)
     base = f"{root.rstrip('/')}/_forebay/annotations"
-    out = {}
+    out: dict[str, list[int]] = {}
     for i in fs.get_file_info(pafs.FileSelector(base, allow_not_found=True)):
         if i.type == pafs.FileType.Directory:
             vs = sorted(int(j.base_name[1:]) for j in fs.get_file_info(pafs.FileSelector(i.path))
@@ -551,34 +588,34 @@ class Attributes:
     """Per-row attributes of a dataset (numpy arrays, row order), their kinds and category names,
     plus interval tables. Mapping access: attrs["subject"]."""
 
-    values: dict
-    kinds: dict
-    names: dict
-    intervals: dict  # set name -> {"row", "start", "end", columns..., "kinds": {column: AttrKind}, "names"}
+    values: dict[str, NDArray]
+    kinds: dict[str, AttrKind]
+    names: dict[str, list[Any]]
+    intervals: dict[str, dict[str, Any]]  # set name -> {"row", "start", "end", columns..., "kinds": {column: AttrKind}, "names"}
     rows: int
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         for c, k in self.kinds.items():
             AttrKind.of(k, f"Attributes.kinds[{c!r}]")
 
-    def __getitem__(self, k):
+    def __getitem__(self, k: str) -> NDArray:
         return self.values[k]
 
-    def __contains__(self, k):
+    def __contains__(self, k: object) -> bool:
         return k in self.values
 
-    def keys(self):
+    def keys(self) -> KeysView[str]:
         return self.values.keys()
 
-    def label(self, attr: str, code: int):
+    def label(self, attr: str, code: int) -> Any:  # (the category's name: a string, or the integer value for integer columns)
         """The name of category code `code` of `attr`."""
         return self.names[attr][code]
 
 
-_CACHE: dict = {}
+_CACHE: dict[tuple[object, ...], Any] = {}  # (uri, "__builtin__") -> builtin attributes; (uri, set, version) -> a loaded set
 
 
-def builtin_attributes(ds) -> tuple[dict, dict, dict]:
+def builtin_attributes(ds: _Ds) -> tuple[dict[str, NDArray], dict[str, AttrKind], dict[str, list[Any]]]:
     """The dataset's own scalar columns as attributes (values, kinds, names): integer `label` /
     `class` columns and string columns with repeats are categories; other numbers numeric. Blob
     columns and unique keys are skipped."""
@@ -586,17 +623,28 @@ def builtin_attributes(ds) -> tuple[dict, dict, dict]:
 
     ck = (ds.uri, "__builtin__")
     if ck in _CACHE:
-        return _CACHE[ck]
-    vals, kinds, names = {}, {}, {}
+        cached: tuple[dict[str, NDArray], dict[str, AttrKind], dict[str, list[Any]]] = _CACHE[ck]
+        return cached
+    vals: dict[str, NDArray] = {}
+    kinds: dict[str, AttrKind] = {}
+    names: dict[str, list[Any]] = {}
+    load: Callable[[], pa.Table]
     if _is_lance(ds):
         d = _lance(ds)
         scalar = [f.name for f in d.schema if not (f.metadata and b"lance-encoding:blob" in f.metadata)
                   and not pa.types.is_binary(f.type) and not pa.types.is_large_binary(f.type)]
-        load = lambda: d.to_table(columns=scalar)  # noqa: E731
+
+        def load() -> pa.Table:
+            t: pa.Table = d.to_table(columns=scalar)
+            return t
+
     else:
         mt = _manifest_scalars(ds, text=False)  # (text columns are never attributes)
         scalar = [c for c in mt.column_names if c != "source"]
-        load = lambda: mt.select(scalar)  # noqa: E731
+
+        def load() -> pa.Table:
+            return mt.select(scalar)
+
     if scalar:
         t = load()
         for c in scalar:
@@ -621,7 +669,19 @@ def builtin_attributes(ds) -> tuple[dict, dict, dict]:
     return vals, kinds, names
 
 
-def attributes(ds, sets: dict | None = None, include: bool = True):
+@overload
+def attributes(ds: _Ds, sets: Mapping[str, int] | None = None, include: Literal[True] = True) -> Attributes: ...
+
+
+@overload
+def attributes(ds: _Ds, sets: Mapping[str, int] | None, include: Literal[False]) -> dict[str, NDArray]: ...
+
+
+@overload
+def attributes(ds: _Ds, sets: Mapping[str, int] | None = None, *, include: Literal[False]) -> dict[str, NDArray]: ...
+
+
+def attributes(ds: _Ds, sets: Mapping[str, int] | None = None, include: bool = True) -> Attributes | dict[str, NDArray]:
     """Every committed annotation set of `ds` (latest version unless `sets` = {name: version}), as
     an Attributes of numpy arrays aligned to the dataset's rows. include=False returns a plain dict
     (used while building). Checks each set against the dataset (version, row-key fingerprint);
@@ -631,14 +691,16 @@ def attributes(ds, sets: dict | None = None, include: bool = True):
     avail = list_annotations(ds)
     fs, root = _fs(ds)
     bv, bk, bn = builtin_attributes(ds)
-    vals, kinds, names, ivals = dict(bv), dict(bk), dict(bn), {}
+    vals, kinds, names = dict(bv), dict(bk), dict(bn)
+    ivals: dict[str, dict[str, Any]] = {}
     builtin = set(bv)
-    keys_cache = None
-    n_rows = None
+    keys_cache: list[str | int] | None = None
+    n_rows: int | None = None
     for name, versions in sorted(avail.items()):
         v = (sets or {}).get(name, versions[-1])
         d = f"{root.rstrip('/')}/_forebay/annotations/{name}/v{v}"
         ck = (ds.uri, name, v)
+        part: dict[str, Any]
         if ck in _CACHE:
             part = _CACHE[ck]
         else:
@@ -701,7 +763,7 @@ def attributes(ds, sets: dict | None = None, include: bool = True):
     return Attributes(vals, kinds, names, ivals, n)
 
 
-def dataset_rows(ds) -> int:
+def dataset_rows(ds: _Ds) -> int:
     """The dataset's row count (Lance: its rows; manifest datasets: meta.json, else rows.arrow).
     Attributes take it from their columns; a dataset with none (only blobs and a source column:
     Sintel pairs) still has rows."""

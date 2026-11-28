@@ -16,6 +16,7 @@ import argparse
 import os
 import random
 import struct
+from collections.abc import Iterator, Sequence
 
 import pyarrow as pa
 
@@ -40,7 +41,7 @@ def jpeg_size(b: bytes) -> tuple[int, int]:
     return 0, 0
 
 
-def schema():
+def schema() -> pa.Schema:
     import lance.blob
 
     return pa.schema([
@@ -53,7 +54,7 @@ def schema():
     ])
 
 
-def batches(items, rows=1024):
+def batches(items: Sequence[tuple[int, str, int]], rows: int = 1024) -> Iterator[pa.RecordBatch]:
     from lance.blob import blob_array
 
     sch = schema()
@@ -71,7 +72,7 @@ def batches(items, rows=1024):
         ], schema=sch)
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> None:
     import lance
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -82,11 +83,11 @@ def main(argv=None):
     ap.add_argument("--rows-per-file", type=int, default=None, help="rows per Lance fragment")
     a = ap.parse_args(argv)
     classes = sorted(d for d in os.listdir(a.root) if os.path.isdir(os.path.join(a.root, d)))
-    items = [(os.path.join(a.root, c, f), y) for y, c in enumerate(classes)
+    files = [(os.path.join(a.root, c, f), y) for y, c in enumerate(classes)
              for f in sorted(os.listdir(os.path.join(a.root, c)))]
     if a.seed >= 0:
-        random.Random(a.seed).shuffle(items)
-    items = [(i, p, y) for i, (p, y) in enumerate(items)]
+        random.Random(a.seed).shuffle(files)
+    items = [(i, p, y) for i, (p, y) in enumerate(files)]
     so = dict(kv.split("=", 1) for kv in a.storage_option)
     sch = schema()
     kw = {"max_rows_per_file": a.rows_per_file} if a.rows_per_file else {}
