@@ -1,4 +1,5 @@
-//! Lanes: device batches for training loops (images, video, tensors), exported via DLPack.
+//! Lanes: device batches for training loops (images, video, tensors), exported via DLPack; host
+//! batches (HostTensor: DLPack kDLCPU and the buffer protocol) from lanes on the CPU.
 use forebay_engine::{
     Align, AudioOut, Crops, DType, DeviceTensor, Extra, ExtraCodec, ImageClips, ImageConfig,
     ImageLane as Lane, Rank, Resize, Short, Source, SourceKind, Spacing, TensorConfig,
@@ -180,6 +181,289 @@ impl DeviceView {
     }
 }
 
+/// A host tensor owned by forebay (a CPU lane's batch, in the lane's staging memory): zero-copy to
+/// NumPy (buffer protocol: np.asarray(t)) and to any DLPack consumer (kDLCPU, handed over once).
+/// The memory goes back to the lane once the tensor and every array viewing it are gone.
+#[pyclass(module = "forebay._forebay", frozen)]
+pub struct HostTensor {
+    inner: Mutex<Option<forebay_engine::HostTensor>>,
+    /// Buffer-protocol views alive (the tensor is not handed over while any is).
+    views: std::sync::atomic::AtomicUsize,
+    #[pyo3(get)]
+    shape: Vec<i64>,
+    /// Element strides (None: contiguous).
+    #[pyo3(get)]
+    strides: Option<Vec<i64>>,
+    /// The dtype's name ("uint8", "float32", ...).
+    #[pyo3(get)]
+    dtype: &'static str,
+    dt: DType,
+    /// Host address of the first element and the span's bytes.
+    ptr: usize,
+    span: usize,
+    /// Shape and byte strides as the buffer protocol wants them.
+    buf_shape: Vec<pyo3::ffi::Py_ssize_t>,
+    buf_strides: Vec<pyo3::ffi::Py_ssize_t>,
+}
+
+impl From<forebay_engine::HostTensor> for HostTensor {
+    fn from(t: forebay_engine::HostTensor) -> Self {
+        let es = t.dtype.size() as i64;
+        HostTensor {
+            views: std::sync::atomic::AtomicUsize::new(0),
+            shape: t.shape.clone(),
+            strides: t.strides.clone(),
+            dtype: t.dtype.name(),
+            dt: t.dtype,
+            ptr: t.ptr() as usize,
+            span: t.span_bytes(),
+            buf_shape: t
+                .shape
+                .iter()
+                .map(|&d| d as pyo3::ffi::Py_ssize_t)
+                .collect(),
+            buf_strides: t
+                .element_strides()
+                .iter()
+                .map(|&x| (x * es) as pyo3::ffi::Py_ssize_t)
+                .collect(),
+            inner: Mutex::new(Some(t)),
+        }
+    }
+}
+
+/// The buffer-protocol format of a dtype (None: bfloat16 has none).
+fn buffer_format(d: DType) -> Option<&'static std::ffi::CStr> {
+    Some(match d {
+        DType::U8 => c"B",
+        DType::Bool => c"?",
+        DType::I16 => c"h",
+        DType::U16 => c"H",
+        DType::I32 => c"i",
+        DType::I64 => c"q",
+        DType::F16 => c"e",
+        DType::F32 => c"f",
+        DType::F64 => c"d",
+        DType::BF16 => return None,
+    })
+}
+
+impl HostTensor {
+    /// The tensor, taken out to hand it over (not while NumPy arrays / memoryviews view it).
+    fn take(&self) -> PyResult<forebay_engine::HostTensor> {
+        let mut g = self.inner.lock().unwrap();
+        if self.views.load(std::sync::atomic::Ordering::Acquire) > 0 {
+            return Err(PyRuntimeError::new_err(
+                "HostTensor: arrays still view it (buffer protocol): hand it over before viewing, \
+                 or copy the array",
+            ));
+        }
+        g.take()
+            .ok_or_else(|| PyRuntimeError::new_err("tensor already exported"))
+    }
+}
+
+#[pymethods]
+impl HostTensor {
+    fn __dlpack_device__(&self) -> (i32, i32) {
+        (forebay_cuda::dlpack::KDL_CPU, 0)
+    }
+
+    /// DLPack export (once, kDLCPU). `stream` must be None or -1 (host memory has no stream).
+    #[pyo3(signature = (stream=None, max_version=None, dl_device=None, copy=None))]
+    fn __dlpack__<'py>(
+        &self,
+        py: Python<'py>,
+        stream: Option<isize>,
+        max_version: Option<(u32, u32)>,
+        dl_device: Option<(i32, i32)>,
+        copy: Option<bool>,
+    ) -> PyResult<Bound<'py, PyCapsule>> {
+        let _ = max_version;
+        if copy == Some(true) {
+            return Err(PyValueError::new_err(
+                "forebay tensors are exported without copying",
+            ));
+        }
+        if !matches!(stream, None | Some(-1)) {
+            return Err(PyValueError::new_err(
+                "HostTensor: host memory takes no stream (stream=None)",
+            ));
+        }
+        if dl_device.is_some_and(|d| d.0 != forebay_cuda::dlpack::KDL_CPU) {
+            return Err(PyValueError::new_err(
+                "HostTensor: in host memory (kDLCPU); copy it to a device with your array library",
+            ));
+        }
+        let mt = self.take()?.into_dlpack();
+        capsule(py, mt)
+    }
+
+    /// The device: -1 (host memory).
+    #[getter]
+    fn device(&self) -> i32 {
+        -1
+    }
+
+    /// The number of dimensions.
+    #[getter]
+    fn ndim(&self) -> usize {
+        self.shape.len()
+    }
+
+    fn __repr__(&self) -> String {
+        let gone = self.inner.lock().unwrap().is_none();
+        format!(
+            "HostTensor({} {:?} on cpu{})",
+            self.dtype,
+            self.shape,
+            if gone { ", handed over" } else { "" }
+        )
+    }
+
+    /// Bytes from the first element to one past the last the strides reach (= the element bytes
+    /// when contiguous).
+    #[getter]
+    fn nbytes(&self) -> PyResult<usize> {
+        match self.inner.lock().unwrap().as_ref() {
+            Some(_) => Ok(self.span),
+            None => Err(PyRuntimeError::new_err("tensor already exported")),
+        }
+    }
+
+    /// The same bytes as `dtype` (a dtype name) with `shape` (contiguous tensors; the byte count
+    /// must match). Consumes this tensor; returns the new one.
+    fn reinterpret(&self, dtype: &str, shape: Vec<i64>) -> PyResult<HostTensor> {
+        let d = DType::parse(dtype).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let mut t = self.take()?;
+        if let Err(e) = t.reinterpret(d, shape) {
+            *self.inner.lock().unwrap() = Some(t);
+            return Err(PyValueError::new_err(e.to_string()));
+        }
+        Ok(HostTensor::from(t))
+    }
+
+    /// Copy the tensor into `out` (a writable, C-contiguous buffer of exactly `nbytes` bytes).
+    /// Consumes the tensor: its memory goes back to forebay.
+    fn copy_to_host(&self, py: Python<'_>, out: &Bound<'_, PyAny>) -> PyResult<()> {
+        let buf = pyo3::buffer::PyBuffer::<u8>::get(out)?;
+        if buf.readonly() || !buf.is_c_contiguous() {
+            return Err(PyValueError::new_err(
+                "copy_to_host: `out` must be a writable C-contiguous buffer",
+            ));
+        }
+        let t = self.take()?;
+        let n = buf.len_bytes();
+        let addr = buf.buf_ptr() as usize;
+        py.detach(move || {
+            // SAFETY: `buf` (held by the caller's frame until we return) is a writable, contiguous
+            // buffer of `n` bytes; nothing else writes it while the GIL is released here.
+            let dst = unsafe { std::slice::from_raw_parts_mut(addr as *mut u8, n) };
+            t.copy_to_host(dst)
+        })
+        .map_err(err)
+    }
+
+    /// NumPy's fallback when the buffer protocol fails (NumPy would otherwise make a 0-d object
+    /// array): the reason as an error, else the buffer-protocol view (`dtype` / `copy` as NumPy's).
+    #[pyo3(signature = (dtype=None, copy=None))]
+    fn __array__<'py>(
+        slf: &Bound<'py, Self>,
+        dtype: Option<Bound<'py, PyAny>>,
+        copy: Option<bool>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let t = slf.get();
+        if t.inner.lock().unwrap().is_none() {
+            return Err(PyRuntimeError::new_err("tensor already exported"));
+        }
+        if buffer_format(t.dt).is_none() {
+            return Err(PyValueError::new_err(
+                "bfloat16 has no NumPy dtype: use DLPack (e.g. ml_dtypes) or reinterpret(\"uint16\", ...)",
+            ));
+        }
+        let np = slf.py().import("numpy")?;
+        let kw = pyo3::types::PyDict::new(slf.py());
+        kw.set_item("dtype", dtype)?;
+        let a = np.call_method(
+            "asarray",
+            (pyo3::types::PyMemoryView::from(slf.as_any())?,),
+            Some(&kw),
+        )?;
+        if copy == Some(true) {
+            return a.call_method0("copy");
+        }
+        Ok(a)
+    }
+
+    /// Buffer protocol (np.asarray(t), memoryview(t)): a writable view of the tensor in place.
+    unsafe fn __getbuffer__(
+        slf: Bound<'_, Self>,
+        view: *mut pyo3::ffi::Py_buffer,
+        flags: std::os::raw::c_int,
+    ) -> PyResult<()> {
+        use pyo3::ffi;
+        let t = slf.get();
+        let fmt = buffer_format(t.dt).ok_or_else(|| {
+            pyo3::exceptions::PyBufferError::new_err(
+                "bfloat16 has no buffer-protocol format: use DLPack (HostTensor.__dlpack__)",
+            )
+        })?;
+        let contiguous = t.strides.is_none();
+        if !contiguous && flags & ffi::PyBUF_STRIDES != ffi::PyBUF_STRIDES {
+            return Err(pyo3::exceptions::PyBufferError::new_err(
+                "HostTensor: strided, the consumer must accept strides",
+            ));
+        }
+        if t.shape.len() > 1 && flags & ffi::PyBUF_F_CONTIGUOUS == ffi::PyBUF_F_CONTIGUOUS {
+            return Err(pyo3::exceptions::PyBufferError::new_err(
+                "HostTensor: C-contiguous, not Fortran-contiguous",
+            ));
+        }
+        let g = t.inner.lock().unwrap();
+        if g.is_none() {
+            return Err(pyo3::exceptions::PyBufferError::new_err(
+                "tensor already exported",
+            ));
+        }
+        t.views.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        drop(g);
+        // SAFETY: `view` is the caller's Py_buffer to fill. The memory (t.span bytes at t.ptr) stays
+        // alive while the exporter lives (view.obj holds a reference) and is not handed over while
+        // a view is outstanding (`views`, decremented in __releasebuffer__); shape, strides and
+        // format point into this frozen object (or a static) and outlive the view likewise.
+        unsafe {
+            (*view).buf = t.ptr as *mut std::ffi::c_void;
+            (*view).obj = slf.clone().into_any().unbind().into_ptr();
+            (*view).len = t.span as ffi::Py_ssize_t;
+            (*view).readonly = 0;
+            (*view).itemsize = t.dt.size() as ffi::Py_ssize_t;
+            (*view).format = if flags & ffi::PyBUF_FORMAT == ffi::PyBUF_FORMAT {
+                fmt.as_ptr() as *mut std::os::raw::c_char
+            } else {
+                std::ptr::null_mut()
+            };
+            (*view).ndim = t.shape.len() as std::os::raw::c_int;
+            (*view).shape = if flags & ffi::PyBUF_ND == ffi::PyBUF_ND {
+                t.buf_shape.as_ptr() as *mut ffi::Py_ssize_t
+            } else {
+                std::ptr::null_mut()
+            };
+            (*view).strides = if flags & ffi::PyBUF_STRIDES == ffi::PyBUF_STRIDES {
+                t.buf_strides.as_ptr() as *mut ffi::Py_ssize_t
+            } else {
+                std::ptr::null_mut()
+            };
+            (*view).suboffsets = std::ptr::null_mut();
+            (*view).internal = std::ptr::null_mut();
+        }
+        Ok(())
+    }
+
+    unsafe fn __releasebuffer__(&self, _view: *mut pyo3::ffi::Py_buffer) {
+        self.views.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
 /// Import `obj` (any DLPack producer: PyTorch, JAX, CuPy, NumPy) for work on CUDA stream `stream`:
 /// the producer orders its pending writes before that stream (DLPack's stream argument; host
 /// arrays take none). The returned value owns the producer's tensor until it drops.
@@ -334,6 +618,14 @@ pub(crate) fn export_dlpack<'py>(
     };
     let t = take(slot)?;
     let mt = t.into_dlpack(consumer).map_err(err)?;
+    capsule(py, mt)
+}
+
+/// A "dltensor" capsule owning `mt` (forebay's device and host tensors alike).
+fn capsule<'py>(
+    py: Python<'py>,
+    mt: *mut forebay_cuda::dlpack::DLManagedTensor,
+) -> PyResult<Bound<'py, PyCapsule>> {
     // SAFETY: `mt` is a valid DLManagedTensor; the capsule destructor calls its deleter only if the
     // consumer never took ownership (it renames the capsule to "used_dltensor" when it does).
     unsafe {
@@ -396,7 +688,7 @@ fn parse_shuffle(s: &str, batch: usize) -> PyResult<Shuffle> {
 /// extra)).
 type NextBatch = (
     u64,
-    GpuTensor,
+    LaneTensor,
     Vec<i64>,
     Vec<u64>,
     (
@@ -409,6 +701,22 @@ type NextBatch = (
         Vec<u64>,
     ),
 );
+/// A lane batch's tensor as Python receives it: a GpuTensor, or a HostTensor from a CPU lane.
+#[derive(IntoPyObject)]
+pub enum LaneTensor {
+    Gpu(GpuTensor),
+    Host(HostTensor),
+}
+
+impl From<forebay_engine::BatchTensor> for LaneTensor {
+    fn from(t: forebay_engine::BatchTensor) -> Self {
+        match t {
+            forebay_engine::BatchTensor::Cuda(t) => LaneTensor::Gpu(t.into()),
+            forebay_engine::BatchTensor::Host(t) => LaneTensor::Host(t.into()),
+        }
+    }
+}
+
 /// Image clip units: (first row, frames, box [x0, y0, x1, y1]).
 type ClipUnits = Vec<(u64, u32, [f32; 4])>;
 
@@ -479,7 +787,7 @@ fn image_cfg(
     dct_scaling: bool,
     threads: usize,
     lookahead: usize,
-    device: usize,
+    device: Option<usize>,
     max_batches_out: usize,
     io_limit: usize,
     endpoint: Option<String>,
@@ -583,7 +891,10 @@ fn image_cfg(
     };
     cfg.threads = threads;
     cfg.lookahead = lookahead;
-    cfg.device = device;
+    cfg.device = match device {
+        None => forebay_engine::Device::Cpu,
+        Some(d) => forebay_engine::Device::Cuda(d),
+    };
     cfg.max_batches_out = max_batches_out;
     cfg.io_limit = io_limit;
     Ok(cfg)
@@ -620,7 +931,7 @@ impl ImageLane {
     #[new]
     #[pyo3(signature = (source, batch, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global",
         scale=(0.08, 1.0), ratio=(0.75, 4.0 / 3.0), flip=true, dct_scaling=true, threads=6,
-        lookahead=4, device=0, max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
+        lookahead=4, device=Some(0), max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
         kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None,
@@ -642,7 +953,7 @@ impl ImageLane {
         dct_scaling: bool,
         threads: usize,
         lookahead: usize,
-        device: usize,
+        device: Option<usize>,
         max_batches_out: usize,
         io_limit: usize,
         endpoint: Option<String>,
@@ -683,7 +994,9 @@ impl ImageLane {
         item_sizes: Option<Vec<(u32, u32)>>,
         interpolation: &str,
     ) -> PyResult<Self> {
-        crate::cuda::require_driver()?;
+        if device.is_some() {
+            crate::cuda::require_driver()?;
+        }
         let mut cfg = image_cfg(
             source,
             batch,
@@ -893,7 +1206,7 @@ impl ImageLane {
             .map_err(err)?;
         Ok((
             b.step,
-            GpuTensor::from(b.images),
+            LaneTensor::from(b.images),
             b.labels,
             b.positions,
             (
@@ -956,7 +1269,7 @@ impl ImagePlanner {
     #[new]
     #[pyo3(signature = (source, batch, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global",
         scale=(0.08, 1.0), ratio=(0.75, 4.0 / 3.0), flip=true, dct_scaling=true, threads=6,
-        lookahead=4, device=0, max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
+        lookahead=4, device=Some(0), max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
         kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None,
@@ -979,7 +1292,7 @@ impl ImagePlanner {
         dct_scaling: bool,
         threads: usize,
         lookahead: usize,
-        device: usize,
+        device: Option<usize>,
         max_batches_out: usize,
         io_limit: usize,
         endpoint: Option<String>,
@@ -3056,6 +3369,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(png_to_fbzc, m)?)?;
     m.add_function(wrap_pyfunction!(decode_lossless, m)?)?;
     m.add_class::<GpuTensor>()?;
+    m.add_class::<HostTensor>()?;
     m.add_class::<DeviceView>()?;
     m.add_class::<ImageLane>()?;
     m.add_class::<ImagePlanner>()?;

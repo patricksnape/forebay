@@ -6,6 +6,10 @@
 //! decode only the crop into it (forebay-image). [`ImageLane::next_batch`] (the consumer's thread)
 //! uploads the staging buffer with one H2D, runs `crop_resize` into a pooled device buffer and
 //! returns the batch with a ready event: no host synchronisation anywhere on the path.
+//!
+//! On [`Device::Cpu`] no CUDA context exists: the decode threads also resize, flip and lay out the
+//! planar batch in (plain host) staging, and `next_batch` hands that staging region out as a
+//! [`HostTensor`] (it returns to the lane when the consumer drops it).
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -26,7 +30,7 @@ use forebay_io::{
 use forebay_plan::{Config as PlanConfig, PerSample, Plan, Repeats, Sampler, Shuffle};
 use futures::StreamExt;
 
-use crate::device::{BufferPool, DType, DeviceTensor};
+use crate::device::{BatchTensor, BufferPool, DType, Device, DeviceTensor, HostTensor};
 use crate::pack::{Entry, parse_index};
 use crate::{Error, Result};
 
@@ -369,7 +373,9 @@ pub struct ImageConfig {
     pub interpolation: Interp,
     pub threads: usize,
     pub lookahead: usize,
-    pub device: usize,
+    /// Where batches are made: a CUDA device, or the CPU (host batches; needs `Resize::Cpu`,
+    /// `JpegDecode::Cpu`, no GPU decompression or decoded pool).
+    pub device: Device,
     /// Pinned staging bytes per batch buffer (3 buffers).
     pub staging_bytes: usize,
     /// Device batches the consumer may hold at once before the lane waits.
@@ -438,7 +444,7 @@ impl ImageConfig {
             interpolation: Interp::Bilinear,
             threads: 6,
             lookahead: 4,
-            device: 0,
+            device: Device::Cuda(0),
             staging_bytes: 0,
             max_batches_out: 4,
             io_limit: 16,
@@ -583,11 +589,11 @@ pub struct ImageStats {
     pub pool_misses: std::sync::atomic::AtomicU64,
 }
 
-/// One training batch on the GPU.
+/// One training batch (on the lane's GPU, or in host memory on the CPU).
 pub struct ImageBatch {
     pub step: u64,
     /// uint8 [B, 3, H, W].
-    pub images: DeviceTensor,
+    pub images: BatchTensor,
     pub labels: Vec<i64>,
     /// Planner positions of the items (for logging / traces) and their dataset rows.
     pub positions: Vec<u64>,
@@ -713,6 +719,10 @@ struct GpuDecode {
 }
 
 const REGION_PAD: usize = 256;
+
+/// Resize::Cpu: where the finished planar batch starts in a staging region (after the zero pixel,
+/// aligned for the host consumers a CPU lane hands the region to).
+const CPU_OUT: usize = 64;
 
 /// The image lane's read arena (bytes).
 const ARENA: usize = 256 << 20;
@@ -1450,10 +1460,13 @@ fn decode_one_cpu(
     cr.rs.resize(&src, &mut cr.dst, &opt).ok()?;
     let (h, w) = (aug.out.0 as usize, aug.out.1 as usize);
     let plane = h * w;
-    // SAFETY: slot `slot` owns [3 + slot * 3 * plane, + 3 * plane) of the staging region (sized
+    // SAFETY: slot `slot` owns [CPU_OUT + slot * 3 * plane, + 3 * plane) of the staging region (sized
     // for the batch in CPU mode); no other item writes there.
     let out = unsafe {
-        std::slice::from_raw_parts_mut(b.staging.as_ptr().add(3 + slot * 3 * plane), 3 * plane)
+        std::slice::from_raw_parts_mut(
+            b.staging.as_ptr().add(CPU_OUT + slot * 3 * plane),
+            3 * plane,
+        )
     };
     let px = cr.dst.buffer();
     for y in 0..h {
@@ -1530,7 +1543,7 @@ fn decode_worker(
                 // SAFETY: as in decode_one_cpu: this slot's planes belong to this item alone.
                 unsafe {
                     std::ptr::write_bytes(
-                        b.staging.as_ptr().add(3 + job.slot * 3 * plane),
+                        b.staging.as_ptr().add(CPU_OUT + job.slot * 3 * plane),
                         0,
                         3 * plane,
                     )
@@ -2010,30 +2023,17 @@ pub struct ImageLane {
     aug: Aug,
     /// Image slots per batch (batch, or batch x frames for clips).
     slots: usize,
-    /// Device buffers for clip extras ([B, bytes]).
-    extra_pool: Option<BufferPool>,
-    /// GPU decompression of FBZC frames and extras (cfg.gpu_decompress).
-    gpu: Option<GpuDecode>,
+    /// The lane's CUDA state (None on Device::Cpu: no context is ever created).
+    cuda: Option<LaneCuda>,
     stats: Arc<ImageStats>,
     rt: tokio::runtime::Runtime,
     io: tokio::task::JoinHandle<()>,
     sched: Scheduler,
     /// Window plans in clip mode: the scheduler of the window reads (a range cache under `sched`).
     window_sched: Option<Scheduler>,
-    stream: Arc<CudaStream>,
-    ctx: Arc<CudaContext>,
-    kernel: forebay_cuda::triton::Kernel,
-    pool: BufferPool,
-    dstage: CudaSlice<u8>,
-    /// GPU decoded pool (cfg.gpu_pool_bytes): whole decoded images, cut by the kernel.
-    dpool: Option<CudaSlice<u8>>,
     done_rx: Receiver<Arc<Batch>>,
+    /// Staging regions back to the IO stage (after their upload; on the CPU from the HostTensor).
     free_tx: SyncSender<Arc<PinnedRegion>>,
-    /// Uploads in flight: their completion event, staging region, and the (offset, count) of the
-    /// nvCOMP chunk statuses copied back into that staging (checked when the event completes).
-    inflight: VecDeque<Inflight>,
-    /// Status location of the batch being assembled (decode_gpu -> finish).
-    pending_status: Option<(usize, usize)>,
     pending: BTreeMap<u64, Arc<Batch>>,
     next: u64,
     /// Set by the IO stage when reading cannot succeed (every read of a batch failed, or a long run
@@ -2044,6 +2044,27 @@ pub struct ImageLane {
     n: u64,
     /// What the plan reads, without reading.
     planner: ImagePlanner,
+}
+
+/// An image lane's CUDA state: context, lane stream, the crop kernel, output pools, device staging
+/// and the GPU decode paths' buffers.
+struct LaneCuda {
+    stream: Arc<CudaStream>,
+    ctx: Arc<CudaContext>,
+    kernel: forebay_cuda::triton::Kernel,
+    pool: BufferPool,
+    dstage: CudaSlice<u8>,
+    /// GPU decoded pool (cfg.gpu_pool_bytes): whole decoded images, cut by the kernel.
+    dpool: Option<CudaSlice<u8>>,
+    /// Device buffers for clip extras ([B, bytes]).
+    extra_pool: Option<BufferPool>,
+    /// GPU decompression of FBZC frames and extras (cfg.gpu_decompress).
+    gpu: Option<GpuDecode>,
+    /// Uploads in flight: their completion event, staging region, and the (offset, count) of the
+    /// nvCOMP chunk statuses copied back into that staging (checked when the event completes).
+    inflight: VecDeque<Inflight>,
+    /// Status location of the batch being assembled (decode_gpu -> finish).
+    pending_status: Option<(usize, usize)>,
 }
 
 struct ReadModel {
@@ -2771,6 +2792,24 @@ impl ImageLane {
     }
 
     pub fn new(cfg: ImageConfig) -> Result<Self> {
+        if cfg.device == Device::Cpu {
+            // (The GPU-only options, named: the CPU lane never creates a CUDA context.)
+            let gpu_only = [
+                (
+                    cfg.resize == Resize::Gpu,
+                    "resize=\"gpu\" (the GPU crop kernel)",
+                ),
+                (cfg.jpeg != JpegDecode::Cpu, "GPU JPEG decode (nvJPEG)"),
+                (cfg.gpu_decompress, "GPU decompression (nvCOMP)"),
+                (cfg.gpu_pool_bytes > 0, "the GPU decoded pool (gpu_pool_mb)"),
+                (cfg.clips.is_some(), "image clips"),
+            ];
+            if let Some((_, what)) = gpu_only.iter().find(|(on, _)| *on) {
+                return Err(Error::Other(format!(
+                    "{what} needs a CUDA device: the CPU image lane decodes and resizes on its threads"
+                )));
+            }
+        }
         let rt = cfg.tuning.runtime(2)?;
         let (transport, objects, idx, manifest_dir) = open_source(&cfg, &rt)?;
         let xlocs = extra_locs(&cfg, manifest_dir.as_deref())?;
@@ -2829,11 +2868,19 @@ impl ImageLane {
         // Read bytes in flight for clip batches: 3/4 of the arena, in BUDGET_UNIT permits.
         let budget_units = ((ARENA as u64 * 3 / 4) / BUDGET_UNIT).max(1) as u32;
 
-        let ctx = CudaContext::new(cfg.device)?;
-        ctx.bind_to_thread()?;
-        let stream = ctx.new_stream()?;
-        // (Triton: compiled for this GPU when the pipeline was built, else the embedded baseline.)
-        let kernel = forebay_cuda::triton::load(&ctx, "image_crop_resize")?;
+        // CUDA (None on the CPU): context, lane stream, the crop kernel (Triton: compiled for this
+        // GPU when the pipeline was built, else the embedded baseline).
+        let cuda0 = match cfg.device {
+            Device::Cpu => None,
+            Device::Cuda(d) => {
+                let ctx = CudaContext::new(d)?;
+                ctx.bind_to_thread()?;
+                let stream = ctx.new_stream()?;
+                let kernel = forebay_cuda::triton::load(&ctx, "image_crop_resize")?;
+                Some((ctx, stream, kernel))
+            }
+        };
+        let ctx = cuda0.as_ref().map(|c| c.0.clone());
         // Staging: a scaled crop decode is <= ~(2 x out + iMCU) per side (~0.7 MB at 224); one
         // reserved zero pixel at offset 0 for failed items.
         let cpu = cfg.resize == Resize::Cpu;
@@ -2845,8 +2892,14 @@ impl ImageLane {
             .unwrap_or(0)
             .max((cfg.size.0 * cfg.size.1) as usize);
         let out_bytes = slots * 3 * max_px;
+        if cpu && matches!(cfg.crop, CropMode::ShortEdge(_)) {
+            return Err(Error::Other(
+                "short-edge crops need resize=\"gpu\" (the canvas padding is drawn by the kernel)"
+                    .into(),
+            ));
+        }
         let staging_bytes = if cpu {
-            3 + out_bytes // zero pixel + finished planar batch
+            CPU_OUT + out_bytes // zero pixel + finished planar batch
         } else if cfg.staging_bytes > 0 {
             cfg.staging_bytes
         } else {
@@ -2856,20 +2909,24 @@ impl ImageLane {
             // canvases where batches need tens of MB.
             out_bytes.max(16 << 20)
         };
-        let n_staging = cfg.tuning.staging_buffers.unwrap_or(6).max(2);
+        // On the CPU the consumer holds up to max_batches_out regions (its HostTensors) on top of
+        // those being decoded.
+        let n_staging = cfg.tuning.staging_buffers.unwrap_or(6).max(2)
+            + if ctx.is_none() {
+                cfg.max_batches_out
+            } else {
+                0
+            };
         let (free_tx, free_rx) = sync_channel::<Arc<PinnedRegion>>(n_staging);
         let stats_init = (n_staging * staging_bytes) as u64;
         for _ in 0..n_staging {
-            let r = PinnedRegion::alloc(&ctx, staging_bytes)?;
+            let r = PinnedRegion::new(ctx.as_ref(), staging_bytes)?;
             // SAFETY: the region holds staging_bytes >= 3 bytes; we own it exclusively here.
             unsafe { std::ptr::write_bytes(r.as_ptr(), 0, 3) };
             free_tx
                 .send(Arc::new(r))
                 .map_err(|e| Error::Other(e.to_string()))?;
         }
-        let pool = BufferPool::new(ctx.clone(), out_bytes, cfg.max_batches_out);
-        // SAFETY: written by H2D before every kernel read.
-        let dstage = unsafe { stream.alloc::<u8>(staging_bytes) }?;
 
         let (cpu_tx, job_rx) = sync_channel::<Job>(slots * 2);
         let (hw_route, hw_rx) = match cfg.jpeg {
@@ -2919,13 +2976,19 @@ impl ImageLane {
             let (j, d) = (job_rx.clone(), done_tx.clone());
             let xc = cfg.clips.as_ref().and_then(|c| c.extra.clone());
             let st = stats.clone();
-            let gj = nvjpeg.as_ref().map(|l| (ctx.clone(), l.clone()));
+            let gj = nvjpeg
+                .as_ref()
+                .zip(ctx.as_ref())
+                .map(|(l, c)| (c.clone(), l.clone()));
             let chunk = cfg.tuning.decode_chunk.unwrap_or(1).max(1);
             std::thread::Builder::new()
                 .name("forebay-decode".into())
                 .spawn(move || decode_worker(j, d, aug, xc, st, gj, chunk))?;
         }
         if let Some(hw_rx) = hw_rx {
+            let hw_ctx = ctx
+                .clone()
+                .ok_or_else(|| Error::Other("hardware JPEG decode needs a CUDA device".into()))?;
             let lib = forebay_cuda::nvjpeg::Nvjpeg::load_backend(cfg.nvjpeg_lib.as_deref())
                 .map_err(Error::Other)?;
             stats.hw_backend.store(
@@ -2940,7 +3003,7 @@ impl ImageLane {
             for _ in 0..cfg.tuning.hw_jpeg_workers.unwrap_or(4).max(1) {
                 let (j, d) = (hw_rx.clone(), done_tx.clone());
                 let xc = cfg.clips.as_ref().and_then(|c| c.extra.clone());
-                let (st, c, l) = (stats.clone(), ctx.clone(), lib.clone());
+                let (st, c, l) = (stats.clone(), hw_ctx.clone(), lib.clone());
                 std::thread::Builder::new()
                     .name("forebay-hwjpeg".into())
                     .spawn(move || hw_decode_worker(j, d, aug, xc, st, c, l, batch))?;
@@ -2988,11 +3051,17 @@ impl ImageLane {
             if cpu {
                 return Err(Error::Other("gpu_pool: needs resize=\"gpu\"".into()));
             }
+            let (_, stream, _) = cuda0
+                .as_ref()
+                .ok_or_else(|| Error::Other("gpu_pool: needs a CUDA device".into()))?;
             Some(stream.alloc_zeros::<u8>(cfg.gpu_pool_bytes)?)
         } else {
             None
         };
-        let pool_base: u64 = dpool.as_ref().map_or(0, |d| d.device_ptr(&stream).0);
+        let pool_base: u64 = match (&dpool, &cuda0) {
+            (Some(d), Some((_, stream, _))) => d.device_ptr(stream).0,
+            _ => 0,
+        };
         let cwin = match (&clips, &planner.model.window, &cfg.window) {
             (Some(cl), Some(wp), Some(spec)) => {
                 let (cl2, idx4, objects4, xlocs4) =
@@ -3100,7 +3169,7 @@ impl ImageLane {
                                     .map(|(_, z)| z.map_or(0, |(w, h)| w as usize * h as usize * 3))
                                     .sum::<usize>();
                             if staging.len() < need {
-                                match PinnedRegion::alloc(&ctx_io, need + need / 4) {
+                                match PinnedRegion::new(ctx_io.as_ref(), need + need / 4) {
                                     Ok(r) => {
                                         // SAFETY: the new region holds >= 3 bytes and is ours alone.
                                         unsafe { std::ptr::write_bytes(r.as_ptr(), 0, 3) };
@@ -3344,7 +3413,7 @@ impl ImageLane {
                                         })
                                         .sum::<usize>();
                                 if staging.len() < need {
-                                    match PinnedRegion::alloc(&ctx_clip, need + need / 4) {
+                                    match PinnedRegion::new(ctx_clip.as_ref(), need + need / 4) {
                                         Ok(r) => {
                                             // SAFETY: the new region holds >= 3 bytes, ours alone.
                                             unsafe { std::ptr::write_bytes(r.as_ptr(), 0, 3) };
@@ -3600,47 +3669,56 @@ impl ImageLane {
                 }
             })
         };
-        let extra_pool = cfg
-            .clips
-            .as_ref()
-            .and_then(|c| c.extra.as_ref())
-            .map(|x| BufferPool::new(ctx.clone(), x.bytes * cfg.batch, cfg.max_batches_out));
-        let gpu = if cfg.gpu_decompress {
-            Some(GpuDecode {
-                nvcomp: forebay_cuda::nvcomp::Nvcomp::load(cfg.nvcomp_lib.as_deref())
-                    .map_err(Error::Other)?,
-                zstd: None,
-                unshuffle: forebay_cuda::triton::load(&ctx, "blob_unshuffle")?,
-                unfilter: forebay_cuda::triton::load(&ctx, "blob_unfilter_rgb8")?,
-                region: stream.alloc_zeros::<u8>(REGION_PAD)?,
-            })
-        } else {
-            None
+        let cuda = match cuda0 {
+            None => None,
+            Some((ctx, stream, kernel)) => {
+                let extra_pool = cfg.clips.as_ref().and_then(|c| c.extra.as_ref()).map(|x| {
+                    BufferPool::new(ctx.clone(), x.bytes * cfg.batch, cfg.max_batches_out)
+                });
+                let gpu = if cfg.gpu_decompress {
+                    Some(GpuDecode {
+                        nvcomp: forebay_cuda::nvcomp::Nvcomp::load(cfg.nvcomp_lib.as_deref())
+                            .map_err(Error::Other)?,
+                        zstd: None,
+                        unshuffle: forebay_cuda::triton::load(&ctx, "blob_unshuffle")?,
+                        unfilter: forebay_cuda::triton::load(&ctx, "blob_unfilter_rgb8")?,
+                        region: stream.alloc_zeros::<u8>(REGION_PAD)?,
+                    })
+                } else {
+                    None
+                };
+                let pool = BufferPool::new(ctx.clone(), out_bytes, cfg.max_batches_out);
+                // SAFETY: written by H2D before every kernel read.
+                let dstage = unsafe { stream.alloc::<u8>(staging_bytes) }?;
+                Some(LaneCuda {
+                    stream,
+                    ctx,
+                    kernel,
+                    pool,
+                    dstage,
+                    dpool,
+                    extra_pool,
+                    gpu,
+                    inflight: VecDeque::new(),
+                    pending_status: None,
+                })
+            }
         };
         Ok(ImageLane {
             aug,
             window_sched: cwin_sched,
-            dpool,
-            gpu,
+            cuda,
             fatal,
             dispatched,
             stats,
-            extra_pool,
             slots,
             next: cfg.start_step,
             cfg,
             rt,
             io,
             sched,
-            stream,
-            ctx,
-            kernel,
-            pool,
-            dstage,
             done_rx,
             free_tx,
-            inflight: VecDeque::new(),
-            pending_status: None,
             pending: BTreeMap::new(),
             n,
             planner,
@@ -3696,6 +3774,546 @@ impl ImageLane {
         self.window_sched.as_ref()
     }
 
+    /// Printed once when next_batch has waited 30 s: where the pipeline stands.
+    fn report_stall(&self) {
+        let pending: Vec<u64> = self.pending.keys().copied().take(8).collect();
+        eprintln!(
+            "forebay image lane: waited 30 s for step {}: IO has dispatched steps < {} ({}); decoded \
+             and waiting: {pending:?}; uploads in flight: {}; read arena: {}; {}",
+            self.next,
+            self.dispatched.load(Relaxed),
+            if self.io.is_finished() {
+                "IO task ended"
+            } else {
+                "IO task running"
+            },
+            self.cuda.as_ref().map_or(0, |c| c.inflight.len()),
+            arena_summary(self.sched.arena()),
+            self.sched.stats(),
+        );
+    }
+
+    /// Staging buffers whose upload has completed go back to the decode side.
+    fn retire(&mut self) {
+        let Some(cu) = self.cuda.as_mut() else {
+            return; // (CPU: regions come back from the consumer's HostTensors)
+        };
+        let mut done = Vec::new();
+        while let Some((ev, _, _)) = cu.inflight.front() {
+            if !ev.is_complete() {
+                break;
+            }
+            done.push(cu.inflight.pop_front().unwrap());
+        }
+        for (_, s, status) in done {
+            if let Some((off, n)) = status {
+                // SAFETY: the completed upload's stream copied n i32 statuses to [off, off + 4n) of
+                // this staging region, which nothing writes until it is handed back below.
+                let st =
+                    unsafe { std::slice::from_raw_parts(s.as_ptr().add(off) as *const i32, n) };
+                if let Some((i, v)) = st.iter().enumerate().find(|(_, v)| **v != 0) {
+                    self.fatal.lock().unwrap().get_or_insert(format!(
+                        "nvCOMP zstd: chunk {i} of {n} failed (status {v}): corrupt FBZC blob?"
+                    ));
+                }
+            }
+            let _ = self.free_tx.send(self.fit_staging(s));
+        }
+    }
+
+    /// A recycled staging region, replaced by a larger one when batches have needed more (1.25 x
+    /// the high-water need, so spills stop); the old one is free (its upload completed).
+    fn fit_staging(&self, s: Arc<PinnedRegion>) -> Arc<PinnedRegion> {
+        let need = self.stats.staging_high.load(Relaxed) as usize;
+        if s.len() >= need {
+            return s;
+        }
+        let want = (need + need / 4).next_multiple_of(1 << 20);
+        let ctx = self.cuda.as_ref().map(|c| &c.ctx);
+        match PinnedRegion::new(ctx, want) {
+            Ok(r) => {
+                // SAFETY: the new region holds >= 3 bytes and is ours alone.
+                unsafe { std::ptr::write_bytes(r.as_ptr(), 0, 3) };
+                self.stats
+                    .staging_bytes
+                    .fetch_add((want - s.len()) as u64, Relaxed);
+                Arc::new(r)
+            }
+            Err(_) => s, // (no pinned memory to spare: keep spilling)
+        }
+    }
+
+    /// The next batch, in step order. Blocks until its items are decoded; GPU work is queued, not
+    /// waited for (consumers wait on the tensor's ready event).
+    /// Each item's source rectangle [x, y, w, h] (image pixels) and flip, as its decode drew them:
+    /// output (canvas) pixel u of an (oh, ow) batch reads source x = r.x + u r.w / ow (flipped:
+    /// r.x + r.w - u r.w / ow), likewise y. `sizes`: the items' (width, height); `positions`: their
+    /// stream positions. For map stages that move annotations (boxes, polygons, keypoints) with
+    /// the image. Not for clips (their batch reports crops).
+    pub fn item_crops(
+        &self,
+        out: (u32, u32),
+        sizes: &[(u32, u32)],
+        positions: &[u64],
+    ) -> Vec<([f32; 4], bool)> {
+        let aug = Aug { out, ..self.aug };
+        sizes
+            .iter()
+            .zip(positions)
+            .map(|(&(w, h), &p)| {
+                let mut rng = Rng::new(aug.seed, p);
+                let (c, flags) = item_crop(&aug, w, h, &mut rng);
+                (
+                    [c.x as f32, c.y as f32, c.w as f32, c.h as f32],
+                    flags & 1 != 0,
+                )
+            })
+            .collect()
+    }
+
+    pub fn next_batch(&mut self) -> Result<ImageBatch> {
+        if let Some(cu) = &self.cuda {
+            cu.ctx.bind_to_thread()?;
+        }
+        let wait = crate::trace::span(c"image.wait");
+        let (t_wait, mut warned) = (std::time::Instant::now(), false);
+        let b = loop {
+            self.retire();
+            if let Some(b) = self.pending.remove(&self.next) {
+                break b;
+            }
+            match self.done_rx.recv_timeout(Duration::from_millis(5)) {
+                Ok(b) => {
+                    self.pending.insert(b.step, b);
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Some(e) = self.fatal.lock().unwrap().clone() {
+                        return Err(Error::Read(e));
+                    }
+                    if !warned && t_wait.elapsed() > Duration::from_secs(30) {
+                        warned = true;
+                        self.report_stall();
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(Error::Other("lane stopped".into()));
+                }
+            }
+        };
+        drop(wait);
+        let _up = crate::trace::span(c"image.upload").arg("step", b.step);
+        let (h, w) = (b.out.0 as i32, b.out.1 as i32);
+        if self.cfg.resize == Resize::Cpu {
+            self.fill_failed(&b, h, w);
+        }
+        // CPU: the staging region itself is the batch.
+        let Some(mut cu) = self.cuda.take() else {
+            return self.finish_host(b, h, w);
+        };
+        let r = self.upload(&mut cu, b, h, w);
+        self.cuda = Some(cu);
+        r
+    }
+
+    /// Resize::Cpu batches: failed slots get another slot's pixels (the next good one), as the GPU
+    /// path repeats another item's crop.
+    fn fill_failed(&self, b: &Batch, h: i32, w: i32) {
+        let failed: Vec<bool> = b.failed.lock().unwrap().clone();
+        if failed.iter().any(|&f| f) && failed.iter().any(|&f| !f) {
+            let (slot, k) = (3 * (h * w) as usize, failed.len());
+            for s in (0..k).filter(|&s| failed[s]) {
+                let src = (1..k).map(|d| (s + d) % k).find(|&j| !failed[j]).unwrap();
+                // SAFETY: slots are disjoint `slot`-byte ranges inside [CPU_OUT, CPU_OUT + k slot)
+                // of the region; the decode threads are done with this batch.
+                unsafe {
+                    let base = b.staging.as_ptr().add(CPU_OUT);
+                    std::ptr::copy_nonoverlapping(base.add(src * slot), base.add(s * slot), slot);
+                }
+            }
+        }
+    }
+
+    /// A CPU lane's batch: its staging region as a host tensor, back to the IO stage once the
+    /// consumer drops it.
+    fn finish_host(&mut self, b: Arc<Batch>, h: i32, w: i32) -> Result<ImageBatch> {
+        let images = HostTensor::new(
+            b.staging.clone(),
+            CPU_OUT,
+            Some(self.free_tx.clone()),
+            vec![self.slots as i64, 3, h as i64, w as i64],
+            DType::U8,
+        )?;
+        self.next += 1;
+        Ok(self.batch_of(&b, BatchTensor::Host(images)))
+    }
+
+    /// Upload the batch to the GPU and lay it out there (crop kernel, GPU decodes, extras).
+    fn upload(&mut self, cu: &mut LaneCuda, b: Arc<Batch>, h: i32, w: i32) -> Result<ImageBatch> {
+        let mut out = cu.pool.get(&cu.stream)?;
+        if self.cfg.resize == Resize::Cpu {
+            // The decode threads wrote the finished batch: one H2D straight into the output.
+            let n = self.slots * 3 * (h * w) as usize;
+            // SAFETY: [CPU_OUT, CPU_OUT + n) holds the batch (every slot written or zeroed); the
+            // region stays alive (Arc in `inflight`) until the event below completes.
+            let host = unsafe { std::slice::from_raw_parts(b.staging.as_ptr().add(CPU_OUT), n) };
+            cu.stream.memcpy_htod(host, &mut out.slice_mut(0..n))?;
+            return self.finish(cu, b, out, h, w).map(|(r, _)| r);
+        }
+        // FBZC blobs staged compressed: plan their GPU decompression (sets the frames' crop offsets
+        // and stages the nvCOMP tables) before the batch's single upload.
+        self.stats
+            .staging_full
+            .fetch_add(b.full.load(Relaxed) as u64, Relaxed);
+        let spill_bytes = b.spill_used.load(Relaxed);
+        if cu.dstage.len() < b.staging.len() + spill_bytes {
+            // A larger staging region (or spills past it): grow the device copy (the old one is
+            // freed in stream order, after the kernels that read it).
+            // SAFETY: written by the H2D below before any kernel reads it.
+            cu.dstage = unsafe { cu.stream.alloc::<u8>(b.staging.len() + spill_bytes) }?;
+        }
+        let gpu_out = cu.plan_gpu(&b)?;
+        let mut descs = b.descs.lock().unwrap().clone();
+        // Failed items (read or decode): reuse another item's decoded crop (next good slot).
+        let mut failed: Vec<bool> = descs
+            .iter()
+            .map(|d| d.width == 1 && d.height == 1 && d.offset == 0)
+            .collect();
+        // Decoded pool: descriptors become absolute device addresses (staged images: staging base +
+        // offset; hits already point into the pool), and the kernel's base is 0. A hit whose
+        // pooled image failed to decode is a failed slot.
+        let pooled = cu.dpool.is_some();
+        let js = b.jpeg_slots.lock().unwrap().clone();
+        let on_gpu = |i: usize| js.get(i).copied().unwrap_or(false);
+        // FBZC frames decompressed on the GPU: their offsets are in the decompression region.
+        let staged: Vec<bool> = b
+            .gpu_frames
+            .lock()
+            .unwrap()
+            .iter()
+            .map(Option::is_some)
+            .collect();
+        let region_base = match (&cu.gpu, gpu_out.frames) {
+            (Some(g), true) => Some(g.region.device_ptr(&cu.stream).0),
+            _ => None,
+        };
+        if pooled {
+            let base = cu.dstage.device_ptr(&cu.stream).0;
+            for (i, d) in descs.iter_mut().enumerate() {
+                match b.pool_roles.get(i) {
+                    Some(Some(crate::decoded_pool::Role::Hit(_, _, _, e))) => {
+                        failed[i] = e.failed.load(Relaxed);
+                        if failed[i] {
+                            b.fails.fetch_add(1, Relaxed);
+                            *d = zero_desc();
+                            d.offset = base;
+                        }
+                    }
+                    _ if on_gpu(i) => {} // decoded by nvJPEG: already a device address
+                    _ if staged.get(i).copied().unwrap_or(false) && region_base.is_some() => {
+                        d.offset += region_base.unwrap()
+                    }
+                    _ => d.offset += base,
+                }
+            }
+        }
+        // GPU JPEG: those slots' descriptors already hold device addresses; the rest become
+        // absolute (staging base + offset) and the kernel's base is 0 (as for the pool). The kernel
+        // waits for the decode streams.
+        let gpu_jpeg = js.iter().any(|&x| x);
+        if gpu_jpeg && !pooled {
+            let base = cu.dstage.device_ptr(&cu.stream).0;
+            for (i, d) in descs.iter_mut().enumerate() {
+                if !on_gpu(i) {
+                    d.offset += base;
+                }
+            }
+        }
+        // The kernel (and pool fills from GPU-decoded images) wait for the decode streams.
+        for ev in b.jpeg_events.lock().unwrap().drain(..) {
+            cu.stream.wait(&ev)?;
+        }
+        if failed.iter().any(|&f| f) && failed.iter().any(|&f| !f) {
+            let n = failed.len();
+            for s in (0..n).filter(|&s| failed[s]) {
+                let src = (1..n).map(|d| (s + d) % n).find(|&k| !failed[k]).unwrap();
+                descs[s] = descs[src];
+            }
+        }
+        // The crop descriptors travel in the staging too: a pageable copy would sync the stream.
+        let descs_off = stage_bytes(&b, as_bytes(&descs), 16)
+            .ok_or_else(|| Error::Other("staging full for descriptors: raise staging_mb".into()))?;
+        let (len, top) = (b.staging.len(), b.top.load(Relaxed));
+        let used = b.data_end.load(Relaxed).min(top);
+        // SAFETY: [0, used) holds the data (decoded crops, staged chunks, the zero pixel) and
+        // [top, len) the tables; the region
+        // stays alive (Arc in `inflight`) until the upload's event completes. Both copies are
+        // pinned, so neither syncs the stream.
+        let data = unsafe { std::slice::from_raw_parts(b.staging.as_ptr(), used) };
+        cu.stream
+            .memcpy_htod(data, &mut cu.dstage.slice_mut(0..used))?;
+        if top < len {
+            // SAFETY: [top, len) holds the staged tables, inside the live region (as above).
+            let tables =
+                unsafe { std::slice::from_raw_parts(b.staging.as_ptr().add(top), len - top) };
+            cu.stream
+                .memcpy_htod(tables, &mut cu.dstage.slice_mut(top..len))?;
+        }
+        // Spills, after the region (pageable copies, which synchronise: rare once the regions have
+        // grown to the high-water need).
+        for (off, data) in b.spill.lock().unwrap().drain(..) {
+            cu.stream
+                .memcpy_htod(&data[..], &mut cu.dstage.slice_mut(off..off + data.len()))?;
+        }
+        self.stats
+            .staging_high
+            .fetch_max((used + spill_bytes + (len - top)) as u64, Relaxed);
+        cu.run_gpu(&b, &gpu_out)?;
+        if let Some(dp) = &cu.dpool {
+            // Fill the pool from this upload before any kernel cuts from it (same stream).
+            let (pbase, sbase) = (
+                dp.device_ptr(&cu.stream).0,
+                cu.dstage.device_ptr(&cu.stream).0,
+            );
+            let region = cu.gpu.as_ref().map(|g| g.region.device_ptr(&cu.stream).0);
+            let slot_off = b.descs.lock().unwrap().clone();
+            for &(slot, src, kind, poff, bytes) in b.pool_copies.lock().unwrap().iter() {
+                let from = match kind {
+                    PoolSrc::Staging => sbase + src,
+                    PoolSrc::Device => src,
+                    // plan_gpu set the slot's descriptor offset into the region.
+                    PoolSrc::Region => match region {
+                        Some(r) => r + slot_off[slot].offset,
+                        None => continue,
+                    },
+                };
+                // SAFETY: the source lies in the uploaded staging bytes [0, used) (a decoded image
+                // reserved there) or is a GPU-decoded image's buffer (alive until after the crop
+                // kernel; its decode stream was waited on above); the destination is the pool range
+                // placed for it; the device buffers outlive the stream's work.
+                let r = unsafe {
+                    cudarc::driver::sys::cuMemcpyDtoDAsync_v2(
+                        pbase + poff,
+                        from,
+                        bytes,
+                        cu.stream.cu_stream(),
+                    )
+                };
+                if r != cudarc::driver::sys::CUresult::CUDA_SUCCESS {
+                    return Err(Error::Other(format!("pool copy: {r:?}")));
+                }
+            }
+        }
+        let descs_ptr = cu.dstage.device_ptr(&cu.stream).0 + descs_off as u64;
+        let grid = (
+            self.slots as u32,
+            ((w * h) as u32).div_ceil(cu.kernel.meta.block.max(1)),
+            1,
+        );
+        // Frames decompressed on the GPU live in the device region, the rest in staging.
+        let src_base: u64 = match (&gpu_out.frames, &cu.gpu) {
+            _ if pooled || gpu_jpeg => 0,
+            (true, Some(g)) => g.region.device_ptr(&cu.stream).0,
+            _ => cu.dstage.device_ptr(&cu.stream).0,
+        };
+        {
+            use forebay_cuda::triton::Arg::{I32, Ptr};
+            let (op, _w) = out.device_ptr_mut(&cu.stream);
+            // (The descriptors three times: the kernel reads them as int64 / int32 / float32.)
+            // SAFETY: forebay.kernels.image.image_crop_resize(staging, d64, d32, df, out, dw, dh);
+            // every desc lies inside the uploaded staging bytes; `out` holds batch * 3 * h * w bytes.
+            unsafe {
+                cu.kernel.launch_raw(
+                    cu.stream.cu_stream(),
+                    grid,
+                    &[
+                        Ptr(src_base),
+                        Ptr(descs_ptr),
+                        Ptr(descs_ptr),
+                        Ptr(descs_ptr),
+                        Ptr(op),
+                        I32(w),
+                        I32(h),
+                        I32((self.cfg.interpolation == Interp::Bicubic) as i32),
+                    ],
+                )
+            }
+            .map_err(Error::Other)?;
+        }
+        // GPU JPEG buffers: freed (stream-ordered on their decode streams) after the kernel read them.
+        let bufs = std::mem::take(&mut *b.jpeg_bufs.lock().unwrap());
+        if !bufs.is_empty() {
+            let read = cu.stream.record_event(None)?;
+            for buf in bufs {
+                buf.stream().wait(&read)?;
+                drop(buf);
+            }
+        }
+        let extra = match (
+            &cu.extra_pool,
+            self.cfg.clips.as_ref().and_then(|c| c.extra.as_ref()),
+        ) {
+            (Some(pool), Some(x)) if gpu_out.extras.is_some() => {
+                let (base, stride, rows, filter) = gpu_out.extras.unwrap();
+                let dst = pool.get(&cu.stream)?;
+                let g = cu.gpu.as_ref().expect("GPU extras imply GPU decode");
+                let region = g.region.device_ptr(&cu.stream).0 + base as u64;
+                let dptr = dst.device_ptr(&cu.stream).0;
+                match filter {
+                    forebay_codec::Filter::Shuffle { elem } => {
+                        let n = (x.bytes / elem) as u64;
+                        use forebay_cuda::triton::Arg::{I32, I64, Ptr};
+                        let grid = (
+                            (n as u32).div_ceil(g.unshuffle.meta.block.max(1)),
+                            rows.len() as u32,
+                            1,
+                        );
+                        // SAFETY: blob_unshuffle(in, out, n, elem, in_stride, out_stride): rows x
+                        // stride bytes of decompressed region in, rows x bytes of the [B, bytes] out.
+                        unsafe {
+                            g.unshuffle.launch_raw(
+                                cu.stream.cu_stream(),
+                                grid,
+                                &[
+                                    Ptr(region),
+                                    Ptr(dptr),
+                                    I64(n as i64),
+                                    I32(elem as i32),
+                                    I64(stride as i64),
+                                    I64(x.bytes as i64),
+                                ],
+                            )
+                        }
+                        .map_err(Error::Other)?;
+                    }
+                    _ => {
+                        for c in 0..rows.len() {
+                            // SAFETY: row c of the region (x.bytes decompressed) -> row c of dst.
+                            unsafe {
+                                cudarc::driver::sys::cuMemcpyDtoDAsync_v2(
+                                    dptr + (c * x.bytes) as u64,
+                                    region + (c * stride) as u64,
+                                    x.bytes,
+                                    cu.stream.cu_stream(),
+                                )
+                            };
+                        }
+                    }
+                }
+                for (c, ok) in rows.iter().enumerate() {
+                    if !ok {
+                        // SAFETY: row c of the [B, bytes] output, after its writes on the stream.
+                        unsafe {
+                            cudarc::driver::sys::cuMemsetD8Async(
+                                dptr + (c * x.bytes) as u64,
+                                0,
+                                x.bytes,
+                                cu.stream.cu_stream(),
+                            )
+                        };
+                    }
+                }
+                Some((dst, pool.clone(), rows.len(), x.bytes))
+            }
+            (Some(pool), Some(x)) => {
+                let dst = pool.get(&cu.stream)?;
+                let dptr = {
+                    let (p, _s) = cudarc::driver::DevicePtr::device_ptr(&dst, &cu.stream);
+                    p
+                };
+                let (src, _s) = cudarc::driver::DevicePtr::device_ptr(&cu.dstage, &cu.stream);
+                let offs = b.extra_offs.lock().unwrap().clone();
+                for (c, off) in offs.iter().enumerate() {
+                    let d = dptr + (c * x.bytes) as u64;
+                    // SAFETY: the clip's decoded extra is x.bytes inside the uploaded staging bytes;
+                    // the destination is clip c's row of the [B, bytes] buffer.
+                    unsafe {
+                        match off {
+                            Some(o) => cudarc::driver::sys::cuMemcpyDtoDAsync_v2(
+                                d,
+                                src + *o as u64,
+                                x.bytes,
+                                cu.stream.cu_stream(),
+                            ),
+                            None => cudarc::driver::sys::cuMemsetD8Async(
+                                d,
+                                0,
+                                x.bytes,
+                                cu.stream.cu_stream(),
+                            ),
+                        };
+                    }
+                }
+                Some((dst, pool.clone(), offs.len(), x.bytes))
+            }
+            _ => None,
+        };
+        let (mut r, ready) = self.finish(cu, b, out, h, w)?;
+        if let Some((dst, pool, n, bytes)) = extra {
+            r.extra = Some(DeviceTensor::new(
+                dst,
+                pool,
+                cu.stream.clone(),
+                vec![n as i64, bytes as i64],
+                DType::U8,
+                ready,
+                cu.ctx.ordinal() as i32,
+            ));
+        }
+        Ok(r)
+    }
+
+    /// Record the batch's ready event, queue its staging buffer for retirement, wrap it up (and
+    /// return the ready event, which the batch's other tensors share).
+    fn finish(
+        &mut self,
+        cu: &mut LaneCuda,
+        b: Arc<Batch>,
+        out: CudaSlice<u8>,
+        h: i32,
+        w: i32,
+    ) -> Result<(ImageBatch, Arc<CudaEvent>)> {
+        let ready = Arc::new(cu.ctx.new_event(None)?);
+        ready.record(&cu.stream)?;
+        let upload_done = cu.ctx.new_event(None)?;
+        upload_done.record(&cu.stream)?;
+        cu.inflight
+            .push_back((upload_done, b.staging.clone(), cu.pending_status.take()));
+        self.next += 1;
+        let images = DeviceTensor::new(
+            out,
+            cu.pool.clone(),
+            cu.stream.clone(),
+            vec![self.slots as i64, 3, h as i64, w as i64],
+            DType::U8,
+            ready.clone(),
+            cu.ctx.ordinal() as i32,
+        );
+        Ok((self.batch_of(&b, BatchTensor::Cuda(images)), ready))
+    }
+
+    /// The batch's metadata around its images.
+    fn batch_of(&self, b: &Batch, images: BatchTensor) -> ImageBatch {
+        ImageBatch {
+            step: b.step,
+            images,
+            labels: b.labels.clone(),
+            positions: b.positions.clone(),
+            rows: b.rows.clone(),
+            crops: b.crops.clone(),
+            units: if b.units.is_empty() {
+                b.rows.clone()
+            } else {
+                b.units.clone()
+            },
+            extra: None,
+            failures: b.fails.load(Relaxed),
+            skipped: b.skipped,
+            end_position: b.end_position,
+        }
+    }
+}
+
+impl LaneCuda {
     /// Plan the GPU decompression of the batch's staged FBZC blobs (before its upload): lay them out
     /// in the device region, point frame crops there, and stage the nvCOMP chunk tables, status
     /// slots and frame descriptors into the batch's staging so they upload with it.
@@ -3850,503 +4468,17 @@ impl ImageLane {
         }
         Ok(())
     }
-
-    /// Printed once when next_batch has waited 30 s: where the pipeline stands.
-    fn report_stall(&self) {
-        let pending: Vec<u64> = self.pending.keys().copied().take(8).collect();
-        eprintln!(
-            "forebay image lane: waited 30 s for step {}: IO has dispatched steps < {} ({}); decoded \
-             and waiting: {pending:?}; uploads in flight: {}; read arena: {}; {}",
-            self.next,
-            self.dispatched.load(Relaxed),
-            if self.io.is_finished() {
-                "IO task ended"
-            } else {
-                "IO task running"
-            },
-            self.inflight.len(),
-            arena_summary(self.sched.arena()),
-            self.sched.stats(),
-        );
-    }
-
-    /// Staging buffers whose upload has completed go back to the decode side.
-    fn retire(&mut self) {
-        while let Some((ev, _, _)) = self.inflight.front() {
-            if !ev.is_complete() {
-                break;
-            }
-            let (_, s, status) = self.inflight.pop_front().unwrap();
-            if let Some((off, n)) = status {
-                // SAFETY: the completed upload's stream copied n i32 statuses to [off, off + 4n) of
-                // this staging region, which nothing writes until it is handed back below.
-                let st =
-                    unsafe { std::slice::from_raw_parts(s.as_ptr().add(off) as *const i32, n) };
-                if let Some((i, v)) = st.iter().enumerate().find(|(_, v)| **v != 0) {
-                    self.fatal.lock().unwrap().get_or_insert(format!(
-                        "nvCOMP zstd: chunk {i} of {n} failed (status {v}): corrupt FBZC blob?"
-                    ));
-                }
-            }
-            let _ = self.free_tx.send(self.fit_staging(s));
-        }
-    }
-
-    /// A recycled staging region, replaced by a larger one when batches have needed more (1.25 x
-    /// the high-water need, so spills stop); the old one is free (its upload completed).
-    fn fit_staging(&self, s: Arc<PinnedRegion>) -> Arc<PinnedRegion> {
-        let need = self.stats.staging_high.load(Relaxed) as usize;
-        if s.len() >= need {
-            return s;
-        }
-        let want = (need + need / 4).next_multiple_of(1 << 20);
-        match PinnedRegion::alloc(&self.ctx, want) {
-            Ok(r) => {
-                // SAFETY: the new region holds >= 3 bytes and is ours alone.
-                unsafe { std::ptr::write_bytes(r.as_ptr(), 0, 3) };
-                self.stats
-                    .staging_bytes
-                    .fetch_add((want - s.len()) as u64, Relaxed);
-                Arc::new(r)
-            }
-            Err(_) => s, // (no pinned memory to spare: keep spilling)
-        }
-    }
-
-    /// The next batch, in step order. Blocks until its items are decoded; GPU work is queued, not
-    /// waited for (consumers wait on the tensor's ready event).
-    /// Each item's source rectangle [x, y, w, h] (image pixels) and flip, as its decode drew them:
-    /// output (canvas) pixel u of an (oh, ow) batch reads source x = r.x + u r.w / ow (flipped:
-    /// r.x + r.w - u r.w / ow), likewise y. `sizes`: the items' (width, height); `positions`: their
-    /// stream positions. For map stages that move annotations (boxes, polygons, keypoints) with
-    /// the image. Not for clips (their batch reports crops).
-    pub fn item_crops(
-        &self,
-        out: (u32, u32),
-        sizes: &[(u32, u32)],
-        positions: &[u64],
-    ) -> Vec<([f32; 4], bool)> {
-        let aug = Aug { out, ..self.aug };
-        sizes
-            .iter()
-            .zip(positions)
-            .map(|(&(w, h), &p)| {
-                let mut rng = Rng::new(aug.seed, p);
-                let (c, flags) = item_crop(&aug, w, h, &mut rng);
-                (
-                    [c.x as f32, c.y as f32, c.w as f32, c.h as f32],
-                    flags & 1 != 0,
-                )
-            })
-            .collect()
-    }
-
-    pub fn next_batch(&mut self) -> Result<ImageBatch> {
-        self.ctx.bind_to_thread()?;
-        let wait = crate::trace::span(c"image.wait");
-        let (t_wait, mut warned) = (std::time::Instant::now(), false);
-        let b = loop {
-            self.retire();
-            if let Some(b) = self.pending.remove(&self.next) {
-                break b;
-            }
-            match self.done_rx.recv_timeout(Duration::from_millis(5)) {
-                Ok(b) => {
-                    self.pending.insert(b.step, b);
-                }
-                Err(RecvTimeoutError::Timeout) => {
-                    if let Some(e) = self.fatal.lock().unwrap().clone() {
-                        return Err(Error::Read(e));
-                    }
-                    if !warned && t_wait.elapsed() > Duration::from_secs(30) {
-                        warned = true;
-                        self.report_stall();
-                    }
-                }
-                Err(RecvTimeoutError::Disconnected) => {
-                    return Err(Error::Other("lane stopped".into()));
-                }
-            }
-        };
-        drop(wait);
-        let _up = crate::trace::span(c"image.upload").arg("step", b.step);
-        let (h, w) = (b.out.0 as i32, b.out.1 as i32);
-        let mut out = self.pool.get(&self.stream)?;
-        if self.cfg.resize == Resize::Cpu {
-            // The decode threads wrote the finished batch: one H2D straight into the output.
-            let n = self.slots * 3 * (h * w) as usize;
-            let failed: Vec<bool> = b.failed.lock().unwrap().clone();
-            if failed.iter().any(|&f| f) && failed.iter().any(|&f| !f) {
-                let (slot, k) = (3 * (h * w) as usize, failed.len());
-                for s in (0..k).filter(|&s| failed[s]) {
-                    let src = (1..k).map(|d| (s + d) % k).find(|&j| !failed[j]).unwrap();
-                    // SAFETY: slots are disjoint `slot`-byte ranges inside [3, 3 + n) of the region;
-                    // the decode threads are done with this batch.
-                    unsafe {
-                        let base = b.staging.as_ptr().add(3);
-                        std::ptr::copy_nonoverlapping(
-                            base.add(src * slot),
-                            base.add(s * slot),
-                            slot,
-                        );
-                    }
-                }
-            }
-            // SAFETY: [3, 3 + n) holds the batch (every slot written or zeroed); the region stays
-            // alive (Arc in `inflight`) until the event below completes.
-            let host = unsafe { std::slice::from_raw_parts(b.staging.as_ptr().add(3), n) };
-            self.stream.memcpy_htod(host, &mut out.slice_mut(0..n))?;
-            return self.finish(b, out, h, w);
-        }
-        // FBZC blobs staged compressed: plan their GPU decompression (sets the frames' crop offsets
-        // and stages the nvCOMP tables) before the batch's single upload.
-        self.stats
-            .staging_full
-            .fetch_add(b.full.load(Relaxed) as u64, Relaxed);
-        let spill_bytes = b.spill_used.load(Relaxed);
-        if self.dstage.len() < b.staging.len() + spill_bytes {
-            // A larger staging region (or spills past it): grow the device copy (the old one is
-            // freed in stream order, after the kernels that read it).
-            // SAFETY: written by the H2D below before any kernel reads it.
-            self.dstage = unsafe { self.stream.alloc::<u8>(b.staging.len() + spill_bytes) }?;
-        }
-        let gpu_out = self.plan_gpu(&b)?;
-        let mut descs = b.descs.lock().unwrap().clone();
-        // Failed items (read or decode): reuse another item's decoded crop (next good slot).
-        let mut failed: Vec<bool> = descs
-            .iter()
-            .map(|d| d.width == 1 && d.height == 1 && d.offset == 0)
-            .collect();
-        // Decoded pool: descriptors become absolute device addresses (staged images: staging base +
-        // offset; hits already point into the pool), and the kernel's base is 0. A hit whose
-        // pooled image failed to decode is a failed slot.
-        let pooled = self.dpool.is_some();
-        let js = b.jpeg_slots.lock().unwrap().clone();
-        let on_gpu = |i: usize| js.get(i).copied().unwrap_or(false);
-        // FBZC frames decompressed on the GPU: their offsets are in the decompression region.
-        let staged: Vec<bool> = b
-            .gpu_frames
-            .lock()
-            .unwrap()
-            .iter()
-            .map(Option::is_some)
-            .collect();
-        let region_base = match (&self.gpu, gpu_out.frames) {
-            (Some(g), true) => Some(g.region.device_ptr(&self.stream).0),
-            _ => None,
-        };
-        if pooled {
-            let base = self.dstage.device_ptr(&self.stream).0;
-            for (i, d) in descs.iter_mut().enumerate() {
-                match b.pool_roles.get(i) {
-                    Some(Some(crate::decoded_pool::Role::Hit(_, _, _, e))) => {
-                        failed[i] = e.failed.load(Relaxed);
-                        if failed[i] {
-                            b.fails.fetch_add(1, Relaxed);
-                            *d = zero_desc();
-                            d.offset = base;
-                        }
-                    }
-                    _ if on_gpu(i) => {} // decoded by nvJPEG: already a device address
-                    _ if staged.get(i).copied().unwrap_or(false) && region_base.is_some() => {
-                        d.offset += region_base.unwrap()
-                    }
-                    _ => d.offset += base,
-                }
-            }
-        }
-        // GPU JPEG: those slots' descriptors already hold device addresses; the rest become
-        // absolute (staging base + offset) and the kernel's base is 0 (as for the pool). The kernel
-        // waits for the decode streams.
-        let gpu_jpeg = js.iter().any(|&x| x);
-        if gpu_jpeg && !pooled {
-            let base = self.dstage.device_ptr(&self.stream).0;
-            for (i, d) in descs.iter_mut().enumerate() {
-                if !on_gpu(i) {
-                    d.offset += base;
-                }
-            }
-        }
-        // The kernel (and pool fills from GPU-decoded images) wait for the decode streams.
-        for ev in b.jpeg_events.lock().unwrap().drain(..) {
-            self.stream.wait(&ev)?;
-        }
-        if failed.iter().any(|&f| f) && failed.iter().any(|&f| !f) {
-            let n = failed.len();
-            for s in (0..n).filter(|&s| failed[s]) {
-                let src = (1..n).map(|d| (s + d) % n).find(|&k| !failed[k]).unwrap();
-                descs[s] = descs[src];
-            }
-        }
-        // The crop descriptors travel in the staging too: a pageable copy would sync the stream.
-        let descs_off = stage_bytes(&b, as_bytes(&descs), 16)
-            .ok_or_else(|| Error::Other("staging full for descriptors: raise staging_mb".into()))?;
-        let (len, top) = (b.staging.len(), b.top.load(Relaxed));
-        let used = b.data_end.load(Relaxed).min(top);
-        // SAFETY: [0, used) holds the data (decoded crops, staged chunks, the zero pixel) and
-        // [top, len) the tables; the region
-        // stays alive (Arc in `inflight`) until the upload's event completes. Both copies are
-        // pinned, so neither syncs the stream.
-        let data = unsafe { std::slice::from_raw_parts(b.staging.as_ptr(), used) };
-        self.stream
-            .memcpy_htod(data, &mut self.dstage.slice_mut(0..used))?;
-        if top < len {
-            // SAFETY: [top, len) holds the staged tables, inside the live region (as above).
-            let tables =
-                unsafe { std::slice::from_raw_parts(b.staging.as_ptr().add(top), len - top) };
-            self.stream
-                .memcpy_htod(tables, &mut self.dstage.slice_mut(top..len))?;
-        }
-        // Spills, after the region (pageable copies, which synchronise: rare once the regions have
-        // grown to the high-water need).
-        for (off, data) in b.spill.lock().unwrap().drain(..) {
-            self.stream
-                .memcpy_htod(&data[..], &mut self.dstage.slice_mut(off..off + data.len()))?;
-        }
-        self.stats
-            .staging_high
-            .fetch_max((used + spill_bytes + (len - top)) as u64, Relaxed);
-        self.run_gpu(&b, &gpu_out)?;
-        if let Some(dp) = &self.dpool {
-            // Fill the pool from this upload before any kernel cuts from it (same stream).
-            let (pbase, sbase) = (
-                dp.device_ptr(&self.stream).0,
-                self.dstage.device_ptr(&self.stream).0,
-            );
-            let region = self
-                .gpu
-                .as_ref()
-                .map(|g| g.region.device_ptr(&self.stream).0);
-            let slot_off = b.descs.lock().unwrap().clone();
-            for &(slot, src, kind, poff, bytes) in b.pool_copies.lock().unwrap().iter() {
-                let from = match kind {
-                    PoolSrc::Staging => sbase + src,
-                    PoolSrc::Device => src,
-                    // plan_gpu set the slot's descriptor offset into the region.
-                    PoolSrc::Region => match region {
-                        Some(r) => r + slot_off[slot].offset,
-                        None => continue,
-                    },
-                };
-                // SAFETY: the source lies in the uploaded staging bytes [0, used) (a decoded image
-                // reserved there) or is a GPU-decoded image's buffer (alive until after the crop
-                // kernel; its decode stream was waited on above); the destination is the pool range
-                // placed for it; the device buffers outlive the stream's work.
-                let r = unsafe {
-                    cudarc::driver::sys::cuMemcpyDtoDAsync_v2(
-                        pbase + poff,
-                        from,
-                        bytes,
-                        self.stream.cu_stream(),
-                    )
-                };
-                if r != cudarc::driver::sys::CUresult::CUDA_SUCCESS {
-                    return Err(Error::Other(format!("pool copy: {r:?}")));
-                }
-            }
-        }
-        let descs_ptr = self.dstage.device_ptr(&self.stream).0 + descs_off as u64;
-        let grid = (
-            self.slots as u32,
-            ((w * h) as u32).div_ceil(self.kernel.meta.block.max(1)),
-            1,
-        );
-        // Frames decompressed on the GPU live in the device region, the rest in staging.
-        let src_base: u64 = match (&gpu_out.frames, &self.gpu) {
-            _ if pooled || gpu_jpeg => 0,
-            (true, Some(g)) => g.region.device_ptr(&self.stream).0,
-            _ => self.dstage.device_ptr(&self.stream).0,
-        };
-        {
-            use forebay_cuda::triton::Arg::{I32, Ptr};
-            let (op, _w) = out.device_ptr_mut(&self.stream);
-            // (The descriptors three times: the kernel reads them as int64 / int32 / float32.)
-            // SAFETY: forebay.kernels.image.image_crop_resize(staging, d64, d32, df, out, dw, dh);
-            // every desc lies inside the uploaded staging bytes; `out` holds batch * 3 * h * w bytes.
-            unsafe {
-                self.kernel.launch_raw(
-                    self.stream.cu_stream(),
-                    grid,
-                    &[
-                        Ptr(src_base),
-                        Ptr(descs_ptr),
-                        Ptr(descs_ptr),
-                        Ptr(descs_ptr),
-                        Ptr(op),
-                        I32(w),
-                        I32(h),
-                        I32((self.cfg.interpolation == Interp::Bicubic) as i32),
-                    ],
-                )
-            }
-            .map_err(Error::Other)?;
-        }
-        // GPU JPEG buffers: freed (stream-ordered on their decode streams) after the kernel read them.
-        let bufs = std::mem::take(&mut *b.jpeg_bufs.lock().unwrap());
-        if !bufs.is_empty() {
-            let read = self.stream.record_event(None)?;
-            for buf in bufs {
-                buf.stream().wait(&read)?;
-                drop(buf);
-            }
-        }
-        let extra = match (
-            &self.extra_pool,
-            self.cfg.clips.as_ref().and_then(|c| c.extra.as_ref()),
-        ) {
-            (Some(pool), Some(x)) if gpu_out.extras.is_some() => {
-                let (base, stride, rows, filter) = gpu_out.extras.unwrap();
-                let dst = pool.get(&self.stream)?;
-                let g = self.gpu.as_ref().expect("GPU extras imply GPU decode");
-                let region = g.region.device_ptr(&self.stream).0 + base as u64;
-                let dptr = dst.device_ptr(&self.stream).0;
-                match filter {
-                    forebay_codec::Filter::Shuffle { elem } => {
-                        let n = (x.bytes / elem) as u64;
-                        use forebay_cuda::triton::Arg::{I32, I64, Ptr};
-                        let grid = (
-                            (n as u32).div_ceil(g.unshuffle.meta.block.max(1)),
-                            rows.len() as u32,
-                            1,
-                        );
-                        // SAFETY: blob_unshuffle(in, out, n, elem, in_stride, out_stride): rows x
-                        // stride bytes of decompressed region in, rows x bytes of the [B, bytes] out.
-                        unsafe {
-                            g.unshuffle.launch_raw(
-                                self.stream.cu_stream(),
-                                grid,
-                                &[
-                                    Ptr(region),
-                                    Ptr(dptr),
-                                    I64(n as i64),
-                                    I32(elem as i32),
-                                    I64(stride as i64),
-                                    I64(x.bytes as i64),
-                                ],
-                            )
-                        }
-                        .map_err(Error::Other)?;
-                    }
-                    _ => {
-                        for c in 0..rows.len() {
-                            // SAFETY: row c of the region (x.bytes decompressed) -> row c of dst.
-                            unsafe {
-                                cudarc::driver::sys::cuMemcpyDtoDAsync_v2(
-                                    dptr + (c * x.bytes) as u64,
-                                    region + (c * stride) as u64,
-                                    x.bytes,
-                                    self.stream.cu_stream(),
-                                )
-                            };
-                        }
-                    }
-                }
-                for (c, ok) in rows.iter().enumerate() {
-                    if !ok {
-                        // SAFETY: row c of the [B, bytes] output, after its writes on the stream.
-                        unsafe {
-                            cudarc::driver::sys::cuMemsetD8Async(
-                                dptr + (c * x.bytes) as u64,
-                                0,
-                                x.bytes,
-                                self.stream.cu_stream(),
-                            )
-                        };
-                    }
-                }
-                Some((dst, pool.clone(), rows.len(), x.bytes))
-            }
-            (Some(pool), Some(x)) => {
-                let dst = pool.get(&self.stream)?;
-                let dptr = {
-                    let (p, _s) = cudarc::driver::DevicePtr::device_ptr(&dst, &self.stream);
-                    p
-                };
-                let (src, _s) = cudarc::driver::DevicePtr::device_ptr(&self.dstage, &self.stream);
-                let offs = b.extra_offs.lock().unwrap().clone();
-                for (c, off) in offs.iter().enumerate() {
-                    let d = dptr + (c * x.bytes) as u64;
-                    // SAFETY: the clip's decoded extra is x.bytes inside the uploaded staging bytes;
-                    // the destination is clip c's row of the [B, bytes] buffer.
-                    unsafe {
-                        match off {
-                            Some(o) => cudarc::driver::sys::cuMemcpyDtoDAsync_v2(
-                                d,
-                                src + *o as u64,
-                                x.bytes,
-                                self.stream.cu_stream(),
-                            ),
-                            None => cudarc::driver::sys::cuMemsetD8Async(
-                                d,
-                                0,
-                                x.bytes,
-                                self.stream.cu_stream(),
-                            ),
-                        };
-                    }
-                }
-                Some((dst, pool.clone(), offs.len(), x.bytes))
-            }
-            _ => None,
-        };
-        let mut r = self.finish(b, out, h, w)?;
-        if let Some((dst, pool, n, bytes)) = extra {
-            r.extra = Some(DeviceTensor::new(
-                dst,
-                pool,
-                self.stream.clone(),
-                vec![n as i64, bytes as i64],
-                DType::U8,
-                r.images.ready.clone(),
-                self.cfg.device as i32,
-            ));
-        }
-        Ok(r)
-    }
-
-    /// Record the batch's ready event, queue its staging buffer for retirement, wrap it up.
-    fn finish(&mut self, b: Arc<Batch>, out: CudaSlice<u8>, h: i32, w: i32) -> Result<ImageBatch> {
-        let ready = self.ctx.new_event(None)?;
-        ready.record(&self.stream)?;
-        let upload_done = self.ctx.new_event(None)?;
-        upload_done.record(&self.stream)?;
-        self.inflight
-            .push_back((upload_done, b.staging.clone(), self.pending_status.take()));
-        self.next += 1;
-        let images = DeviceTensor::new(
-            out,
-            self.pool.clone(),
-            self.stream.clone(),
-            vec![self.slots as i64, 3, h as i64, w as i64],
-            DType::U8,
-            Arc::new(ready),
-            self.cfg.device as i32,
-        );
-        Ok(ImageBatch {
-            step: b.step,
-            images,
-            labels: b.labels.clone(),
-            positions: b.positions.clone(),
-            rows: b.rows.clone(),
-            crops: b.crops.clone(),
-            units: if b.units.is_empty() {
-                b.rows.clone()
-            } else {
-                b.units.clone()
-            },
-            extra: None,
-            failures: b.fails.load(Relaxed),
-            skipped: b.skipped,
-            end_position: b.end_position,
-        })
-    }
 }
 
 impl Drop for ImageLane {
     fn drop(&mut self) {
-        self.pool.close();
+        if let Some(cu) = &self.cuda {
+            cu.pool.close();
+        }
         self.io.abort();
-        let _ = self.stream.synchronize();
+        if let Some(cu) = &self.cuda {
+            let _ = cu.stream.synchronize();
+        }
         // The runtime's worker threads may be blocked in block_in_place; don't wait for them.
         let rt = std::mem::replace(
             &mut self.rt,

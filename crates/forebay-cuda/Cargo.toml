@@ -15,7 +15,7 @@ workspace = true
 crt = ["forebay-io/crt"]
 
 [dependencies]
-cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-version-from-build-system"] }
+cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-12000"] }
 libloading = "0.9"
 thiserror = "2"
 forebay-index = { workspace = true }

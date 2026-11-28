@@ -599,6 +599,9 @@ class KernelStage:
         ValueError: An output column is declared twice, or a shape / number reads an output of the stage.
     """
 
+    #: Runs on a CUDA device only (a CPU pipeline raises at iteration; see `Pipeline.to_numpy`).
+    cuda_only = True
+
     def __init__(self, kernels: Iterable[Kernel], seed: int = 0) -> None:
         self.kernels = tuple(kernels)
         self.seed = int(seed)

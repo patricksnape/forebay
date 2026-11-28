@@ -7,10 +7,21 @@ A pipeline ends in one output; everything before it is the same.
 | `.to_torch(device)` | `torch.Tensor` on the device | torch |
 | `.to_jax(device)` | `jax.Array` on the device | jax |
 | `.to_dlpack(device)` | forebay `GpuTensor`s: hand them to any DLPack consumer, or export raw pointers | nothing |
-| `.to_numpy(device)` | host `numpy.ndarray`s (decoded on the GPU, copied back) | nothing |
+| `.to_numpy()` | host `numpy.ndarray`s made on the CPU (`to_numpy(N)`: made on GPU `N`, copied back) | nothing |
 
 All four take the same runtime arguments (`threads`, `lookahead`, `tuning`, failure limits; see
 [`Pipeline.to_torch`][forebay.Pipeline.to_torch]).
+
+## Without a GPU
+
+`.to_numpy()` (also what a pipeline with no `to_*()` call delivers), `.to_torch("cpu")` and `.to_dlpack(None)`
+run the image lane on the CPU: its threads decode, crop, resize and lay out each `uint8 [B, 3, H, W]` batch, and
+the batch is handed over in place (NumPy arrays / CPU tensors viewing the lane's memory, which goes back to the
+lane once they are gone). No CUDA is touched, so this works on machines without an NVIDIA driver. Its pixels
+are exactly those of `resize=fb.Resize.CPU` on a GPU. For now the CPU path has the image and Python lanes and
+`.map` / `.text` stages; forebay's GPU stages (`.augment`, `.geometric`, `.mixup`, ...), the other lanes and
+GPU-only image options (`resize=fb.Resize.GPU`, `jpeg=GPU` / `HARDWARE`, `decompress=GPU`, a GPU decoded pool,
+clips, letterbox, buckets, `SHORT_EDGE`) raise `RuntimeError` there.
 
 ## PyTorch and JAX
 

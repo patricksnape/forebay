@@ -831,6 +831,9 @@ class Geometric:
         ValueError: (on call) no targets given and no dataset to read the column kinds from.
     """
 
+    #: Runs on a CUDA device only (a CPU pipeline raises at iteration; see `Pipeline.to_numpy`).
+    cuda_only = True
+
     def __init__(self, ops: Sequence[GeometricOp], targets: Mapping[str, Role | str] | None, seed: int,
                  source: Dataset | Pack | None) -> None:
         self.ops, self.targets, self.seed, self.source = tuple(ops), targets, seed, source

@@ -9,16 +9,43 @@
 //! Stage executors (augment, geometric, mixup) produce owned tensors the same way: a buffer they
 //! allocate on their stream ([`DeviceTensor::owned`]), freed in stream order after the consumer's
 //! release. Their inputs come in through DLPack from any array library ([`Imported`]).
+//!
+//! Lanes on the CPU ([`Device::Cpu`]) hand out [`HostTensor`]s instead: the batch stays in the host
+//! staging region the decode threads wrote it into, and the region goes back to the lane when the
+//! consumer drops the tensor (DLPack kDLCPU, or the Python buffer protocol).
 use std::ffi::c_void;
+use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtr, sys};
+use forebay_core::Region;
 use forebay_cuda::dlpack::{DLDataType, DLDevice, DLManagedTensor, DLTensor};
+use forebay_cuda::pinned::PinnedRegion;
 
 use crate::{Error, Result};
 
 const KDL_CUDA: i32 = 2;
+const KDL_CPU: i32 = 1;
+
+/// Where a lane produces its batches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Device {
+    /// Host memory only: no CUDA context is created, batches are [`HostTensor`]s.
+    Cpu,
+    /// This CUDA device (ordinal): batches are [`DeviceTensor`]s.
+    Cuda(usize),
+}
+
+impl Device {
+    /// The CUDA ordinal (None on the CPU).
+    pub fn cuda(self) -> Option<usize> {
+        match self {
+            Device::Cpu => None,
+            Device::Cuda(n) => Some(n),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DType {
@@ -345,16 +372,7 @@ impl DeviceTensor {
     /// Bytes from the first element to one past the last one the strides reach (= bytes() when
     /// contiguous).
     pub fn span_bytes(&self) -> usize {
-        if self.shape.contains(&0) {
-            return 0;
-        }
-        let last: i64 = self
-            .shape
-            .iter()
-            .zip(self.element_strides())
-            .map(|(&n, s)| (n - 1) * s)
-            .sum();
-        (last as usize + 1) * self.dtype.size()
+        span(&self.shape, &self.element_strides(), self.dtype)
     }
 
     /// Hand the tensor to a consumer on stream `consumer` (`None`: the consumer synchronises
@@ -476,6 +494,179 @@ unsafe extern "C" fn delete(mt: *mut DLManagedTensor) {
     unsafe {
         let mt = Box::from_raw(mt);
         drop(Box::from_raw(mt.manager_ctx.cast::<DeviceTensor>()));
+    }
+}
+
+/// A lane's batch tensor: on its CUDA device, or in host memory ([`Device::Cpu`] lanes).
+pub enum BatchTensor {
+    Cuda(DeviceTensor),
+    Host(HostTensor),
+}
+
+/// A host tensor that owns its memory: a lane's staging region (at `offset`), sent back to the
+/// lane's free-region channel when the tensor drops, the way device batches return to their pool.
+/// Its bytes are written before the lane hands it out (no ready event: host work is done).
+pub struct HostTensor {
+    region: Option<Arc<PinnedRegion>>,
+    offset: usize,
+    /// Where the region goes back to (None: freed on drop).
+    recycle: Option<SyncSender<Arc<PinnedRegion>>>,
+    /// Element strides (None: contiguous).
+    pub strides: Option<Vec<i64>>,
+    pub shape: Vec<i64>,
+    pub dtype: DType,
+}
+
+impl HostTensor {
+    /// The bytes of `region` from `offset` as `dtype` with `shape` (contiguous); the region goes
+    /// back through `recycle` on drop. Fails if the tensor does not fit the region.
+    pub fn new(
+        region: Arc<PinnedRegion>,
+        offset: usize,
+        recycle: Option<SyncSender<Arc<PinnedRegion>>>,
+        shape: Vec<i64>,
+        dtype: DType,
+    ) -> Result<Self> {
+        let n = shape.iter().product::<i64>() as usize * dtype.size();
+        if shape.iter().any(|&d| d < 0) || offset + n > region.len() {
+            return Err(Error::Other(format!(
+                "host tensor {shape:?} {} at {offset} does not fit a {}-byte region",
+                dtype.name(),
+                region.len()
+            )));
+        }
+        Ok(HostTensor {
+            region: Some(region),
+            offset,
+            recycle,
+            strides: None,
+            shape,
+            dtype,
+        })
+    }
+
+    /// The host address of the first element.
+    pub fn ptr(&self) -> *mut u8 {
+        let r = self.region.as_ref().expect("live host tensor");
+        // SAFETY: `new` checked offset + bytes <= the region's length.
+        unsafe { r.as_ptr().add(self.offset) }
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.shape.iter().product::<i64>() as usize * self.dtype.size()
+    }
+
+    /// Element strides (row-major when the tensor is contiguous).
+    pub fn element_strides(&self) -> Vec<i64> {
+        self.strides
+            .clone()
+            .unwrap_or_else(|| View::contiguous_strides(&self.shape))
+    }
+
+    /// Bytes from the first element to one past the last one the strides reach (= bytes() when
+    /// contiguous).
+    pub fn span_bytes(&self) -> usize {
+        span(&self.shape, &self.element_strides(), self.dtype)
+    }
+
+    /// The tensor's span as a byte slice.
+    pub fn as_bytes(&self) -> &[u8] {
+        // SAFETY: span_bytes() bytes from ptr() lie inside the region (checked in `new`; strides
+        // only come from the constructor as None); nothing writes them while the tensor is shared.
+        unsafe { std::slice::from_raw_parts(self.ptr(), self.span_bytes()) }
+    }
+
+    /// The same bytes as `dtype` with `shape` (contiguous tensors; the byte count must match).
+    pub fn reinterpret(&mut self, dtype: DType, shape: Vec<i64>) -> Result<()> {
+        if self.strides.is_some() {
+            return Err(Error::Other("reinterpret: the tensor is strided".into()));
+        }
+        let n = shape.iter().product::<i64>() as usize * dtype.size();
+        if shape.iter().any(|&d| d < 0) || n != self.bytes() {
+            return Err(Error::Other(format!(
+                "reinterpret: {:?} {} is {n} bytes, the tensor holds {}",
+                shape,
+                dtype.name(),
+                self.bytes()
+            )));
+        }
+        self.dtype = dtype;
+        self.shape = shape;
+        Ok(())
+    }
+
+    /// Copy the tensor's span (span_bytes()) to `dst`.
+    pub fn copy_to_host(&self, dst: &mut [u8]) -> Result<()> {
+        let src = self.as_bytes();
+        if dst.len() != src.len() {
+            return Err(Error::Other(format!(
+                "copy_to_host: {} bytes given, the tensor spans {}",
+                dst.len(),
+                src.len()
+            )));
+        }
+        dst.copy_from_slice(src);
+        Ok(())
+    }
+
+    /// Hand the tensor to a DLPack consumer (kDLCPU); the region goes back to the lane when the
+    /// consumer calls the deleter.
+    pub fn into_dlpack(self) -> *mut DLManagedTensor {
+        let ptr = self.ptr();
+        let (ndim, dtype) = (self.shape.len() as i32, self.dtype.dl());
+        let mut owner = Box::new(self);
+        let shape = owner.shape.as_mut_ptr();
+        let strides = owner
+            .strides
+            .as_mut()
+            .map_or(std::ptr::null_mut(), |s| s.as_mut_ptr());
+        let mt = Box::new(DLManagedTensor {
+            dl_tensor: DLTensor {
+                data: ptr.cast(),
+                device: DLDevice {
+                    device_type: KDL_CPU,
+                    device_id: 0,
+                },
+                ndim,
+                dtype,
+                shape,
+                strides,
+                byte_offset: 0,
+            },
+            manager_ctx: Box::into_raw(owner).cast(),
+            deleter: Some(delete_host),
+        });
+        Box::into_raw(mt)
+    }
+}
+
+impl Drop for HostTensor {
+    fn drop(&mut self) {
+        if let (Some(r), Some(tx)) = (self.region.take(), self.recycle.take()) {
+            // (The lane is gone when the send fails: the region is freed with the value.)
+            let _ = tx.try_send(r);
+        }
+    }
+}
+
+/// Bytes from the first element to one past the last one `strides` reach.
+fn span(shape: &[i64], strides: &[i64], dtype: DType) -> usize {
+    if shape.contains(&0) {
+        return 0;
+    }
+    let last: i64 = shape.iter().zip(strides).map(|(&n, s)| (n - 1) * s).sum();
+    (last as usize + 1) * dtype.size()
+}
+
+unsafe extern "C" fn delete_host(mt: *mut DLManagedTensor) {
+    if mt.is_null() {
+        return;
+    }
+    // SAFETY: `mt` and its manager_ctx come from Box::into_raw in HostTensor::into_dlpack; DLPack
+    // calls the deleter exactly once.
+    unsafe {
+        let mt = Box::from_raw(mt);
+        drop(Box::from_raw(mt.manager_ctx.cast::<HostTensor>()));
     }
 }
 

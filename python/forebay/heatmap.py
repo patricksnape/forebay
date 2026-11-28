@@ -246,6 +246,9 @@ class HeatmapStage:
         hm: The Heatmaps spec.
     """
 
+    #: Runs on a CUDA device only (a CPU pipeline raises at iteration; see `Pipeline.to_numpy`).
+    cuda_only = True
+
     def __init__(self, hm: Heatmaps) -> None:
         self.hm = hm
 

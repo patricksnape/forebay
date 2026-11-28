@@ -4,14 +4,17 @@ use cudarc::driver::{CudaContext, DriverError, sys};
 use forebay_core::{Arena, HeapRegion, Region};
 use std::sync::Arc;
 
-/// `cuMemHostAlloc`'d memory (portable: usable from every context), GRANULE-aligned.
+/// GRANULE-aligned staging memory: `cuMemHostAlloc`'d (page-locked, portable: usable from every
+/// context) for lanes that upload to a GPU, or plain host memory ([`PinnedRegion::host`]) for lanes
+/// that run without CUDA (the CPU path: batches stay in host memory).
 pub struct PinnedRegion {
-    /// What cuMemHostAlloc returned (freed on drop).
+    /// What cuMemHostAlloc / std::alloc returned (freed on drop).
     base: *mut u8,
     /// `base` rounded up to GRANULE.
     ptr: *mut u8,
     len: usize,
-    ctx: Arc<CudaContext>,
+    /// The context of a pinned allocation; None: plain host memory from std::alloc.
+    ctx: Option<Arc<CudaContext>>,
 }
 
 // SAFETY: plain host memory; access is mediated by the owning arena.
@@ -36,16 +39,55 @@ impl PinnedRegion {
             // SAFETY: off < g and the allocation holds len + g bytes.
             ptr: unsafe { base.add(off) },
             len,
-            ctx: ctx.clone(),
+            ctx: Some(ctx.clone()),
         })
+    }
+
+    /// Plain (pageable) host memory of the same shape: GRANULE-aligned, `len` rounded up to
+    /// GRANULE, no CUDA context involved. Panics like `Vec` if the allocation fails.
+    pub fn host(len: usize) -> Self {
+        let g = forebay_core::GRANULE;
+        let len = (len.div_ceil(g) * g).max(g);
+        let layout = Self::host_layout(len);
+        // SAFETY: the layout has a non-zero size (len >= GRANULE).
+        let base = unsafe { std::alloc::alloc(layout) };
+        if base.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        PinnedRegion {
+            base,
+            ptr: base,
+            len,
+            ctx: None,
+        }
+    }
+
+    /// A pinned region for `ctx`'s GPU, or plain host memory without a context.
+    pub fn new(ctx: Option<&Arc<CudaContext>>, len: usize) -> Result<Self, DriverError> {
+        match ctx {
+            Some(c) => Self::alloc(c, len),
+            None => Ok(Self::host(len)),
+        }
+    }
+
+    fn host_layout(len: usize) -> std::alloc::Layout {
+        std::alloc::Layout::from_size_align(len, forebay_core::GRANULE)
+            .expect("GRANULE-aligned layout")
     }
 }
 
 impl Drop for PinnedRegion {
     fn drop(&mut self) {
-        let _ = self.ctx.bind_to_thread();
-        // SAFETY: allocated by cuMemHostAlloc in `alloc`; no handles remain (the arena owns us).
-        let _ = unsafe { sys::cuMemFreeHost(self.base as *mut _) };
+        match &self.ctx {
+            Some(ctx) => {
+                let _ = ctx.bind_to_thread();
+                // SAFETY: allocated by cuMemHostAlloc in `alloc`; no handles remain (the arena owns
+                // us).
+                let _ = unsafe { sys::cuMemFreeHost(self.base as *mut _) };
+            }
+            // SAFETY: allocated by std::alloc in `host` with this layout; no handles remain.
+            None => unsafe { std::alloc::dealloc(self.base, Self::host_layout(self.len)) },
+        }
     }
 }
 
@@ -58,10 +100,10 @@ unsafe impl Region for PinnedRegion {
         self.len
     }
     fn is_pinned(&self) -> bool {
-        true
+        self.ctx.is_some()
     }
     fn kind(&self) -> &'static str {
-        "pinned"
+        if self.ctx.is_some() { "pinned" } else { "host" }
     }
 }
 
@@ -195,6 +237,18 @@ pub fn local_pinned_arena(ctx: &Arc<CudaContext>, bytes: usize) -> Result<Arena,
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn host_region() {
+        use forebay_core::Region;
+        let r = super::PinnedRegion::host(10);
+        assert_eq!(r.len(), forebay_core::GRANULE);
+        assert_eq!(r.as_ptr() as usize % forebay_core::GRANULE, 0);
+        assert!(!r.is_pinned());
+        assert_eq!(r.kind(), "host");
+        // SAFETY: the region holds len bytes, ours alone.
+        unsafe { std::ptr::write_bytes(r.as_ptr(), 7, r.len()) };
+    }
+
     #[test]
     fn cpulist() {
         assert_eq!(super::parse_cpulist("0-2,5,7-8\n"), vec![0, 1, 2, 5, 7, 8]);

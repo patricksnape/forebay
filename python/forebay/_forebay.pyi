@@ -10,7 +10,7 @@ from typing import ClassVar, Literal, Self, TypeAlias, TypedDict, final
 
 from typing_extensions import CapsuleType, disjoint_base
 
-from forebay._typing import DLPack
+from forebay._typing import DLPack, NDArray
 
 # ---------------------------------------------------------------------------------------------
 # Shared shapes.
@@ -55,7 +55,8 @@ __all__ = [
     "randaugment_draws", "augment_draws", "Tokenizer", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present",
     "register_triton_kernel", "triton_kernel_source", "nvtx_enabled", "nvtx_push", "nvtx_pop", "trace_dump",
     "trace_start", "trace_record", "encode_blob", "manifest_open", "decode_blob", "png_to_fbzc", "decode_lossless",
-    "GpuTensor", "DeviceView", "ImageLane", "ImagePlanner", "AudioPlanner", "VideoPlanner", "TensorPlanner", "VideoLane",
+    "GpuTensor", "HostTensor", "DeviceView", "ImageLane", "ImagePlanner", "AudioPlanner", "VideoPlanner", "TensorPlanner",
+    "VideoLane",
     "TensorLane", "AudioLane", "PatchLane", "AugmentExec", "GeometricExec", "KernelExec", "quiesce", "set_debug",
     "inject_failures", "PatchPlanner", "RowSource", "Blob", "build_pack",
 ]
@@ -758,6 +759,119 @@ class GpuTensor:
         ...
 
 @final
+class HostTensor:
+    """A host tensor owned by forebay: a CPU image lane's batch, in the lane's own memory.
+
+    Mirrors [`GpuTensor`][forebay._forebay.GpuTensor] for batches made without CUDA. Use it zero-copy:
+
+    - `np.asarray(t)` / `memoryview(t)` (the buffer protocol) view the memory in place, writable; the
+      tensor stays usable and the memory stays alive while any view is.
+    - `torch.from_dlpack(t)`, `np.from_dlpack(t)`, `jax.dlpack.from_dlpack(t)` (DLPack, kDLCPU) hand it
+      over once: its other methods then raise `RuntimeError("tensor already exported")`.
+
+    The memory goes back to the lane (for a later batch) once the tensor, its views and the DLPack
+    consumer's array are all gone; a training loop holding every batch makes the lane wait.
+    """
+
+    @property
+    def shape(self) -> list[int]:
+        """The dimensions."""
+        ...
+    @property
+    def strides(self) -> list[int] | None:
+        """Element strides (`None`: contiguous)."""
+        ...
+    @property
+    def dtype(self) -> str:
+        """The dtype's name (`"uint8"`, `"float32"`, `"bfloat16"`, ...)."""
+        ...
+    @property
+    def device(self) -> int:
+        """`-1`: host memory (a `GpuTensor`'s is its CUDA ordinal)."""
+        ...
+    @property
+    def ndim(self) -> int:
+        """The number of dimensions."""
+        ...
+    @property
+    def nbytes(self) -> int:
+        """Bytes from the first element to one past the last the strides reach.
+
+        Equal to the element bytes when contiguous: the size of the buffer `copy_to_host` fills.
+        Raises once the tensor was handed over.
+        """
+        ...
+    def __dlpack_device__(self) -> tuple[int, int]:
+        """The DLPack device: `(kDLCPU, 0)`."""
+        ...
+    def __dlpack__(self, stream: int | None = ..., max_version: tuple[int, int] | None = ...,
+                   dl_device: tuple[int, int] | None = ..., copy: bool | None = ...) -> CapsuleType:
+        """Export the tensor through DLPack, once.
+
+        Args:
+            stream: `None` or `-1` (host memory has no stream); anything else raises `ValueError`.
+            max_version: Accepted and ignored (a legacy `"dltensor"` capsule is returned).
+            dl_device: `None` or a kDLCPU device; another device raises `ValueError`.
+            copy: `True` raises `ValueError`: forebay tensors are exported without copying.
+
+        Returns:
+            A `"dltensor"` capsule that owns the tensor; the memory returns to the lane when the consumer
+            drops it.
+
+        Raises:
+            RuntimeError: The tensor was already exported, or a buffer-protocol view of it is alive.
+            ValueError: `stream`, `dl_device` or `copy` as above.
+        """
+        ...
+    def __buffer__(self, flags: int, /) -> memoryview:
+        """The buffer protocol: a writable view of the tensor in place (`np.asarray(t)`).
+
+        Raises:
+            BufferError: The tensor was handed over, or it is `bfloat16` (no buffer format: use DLPack).
+        """
+        ...
+    def __release_buffer__(self, buffer: memoryview, /) -> None:
+        """End a buffer-protocol view."""
+        ...
+    def __array__(self, dtype: object = ..., copy: bool | None = ...) -> NDArray:
+        """NumPy's fallback: the buffer-protocol view, or why there is none.
+
+        Raises:
+            RuntimeError: The tensor was handed over.
+            ValueError: It is `bfloat16` (no NumPy dtype).
+        """
+        ...
+    def reinterpret(self, dtype: str, shape: Sequence[int]) -> HostTensor:
+        """The same bytes as `dtype` with `shape`.
+
+        Only for contiguous tensors, and the byte count must match. Consumes this tensor and returns
+        the new one (if the call fails with `ValueError`, this tensor stays usable).
+
+        Args:
+            dtype: A dtype name (`"uint8"`, `"bfloat16"`, ...).
+            shape: The new dimensions.
+
+        Returns:
+            The reinterpreted tensor.
+
+        Raises:
+            ValueError: Unknown dtype, non-contiguous tensor or a byte count that differs.
+            RuntimeError: The tensor was already exported, or a buffer-protocol view of it is alive.
+        """
+        ...
+    def copy_to_host(self, out: Buffer) -> None:
+        """Copy the tensor into `out`. Consumes the tensor: its memory goes back to the lane.
+
+        Args:
+            out: A writable, C-contiguous buffer of exactly `nbytes` bytes, e.g. a NumPy array.
+
+        Raises:
+            ValueError: `out` is read-only or not C-contiguous.
+            RuntimeError: The tensor was already exported, or a buffer-protocol view of it is alive.
+        """
+        ...
+
+@final
 class DeviceView:
     """A forebay tensor exported to a raw-pointer consumer (`GpuTensor.export`).
 
@@ -829,7 +943,7 @@ class DeviceView:
 #: ImageLane.next: (step, images, labels, positions, (rows, decode failures, items skipped, end position,
 #: crops [x0, y0, x1, y1], extra, units)).
 _NextBatch: TypeAlias = tuple[
-    int, GpuTensor, list[int], list[int],
+    int, GpuTensor | HostTensor, list[int], list[int],
     tuple[list[int], int, int, int, list[list[float]], GpuTensor | None, list[int]],
 ]
 #: VideoLane.next: (step, frames, audio, labels, rows, positions, starts, (decode failures, items skipped,
@@ -866,7 +980,7 @@ class ImageLane:
         dct_scaling: bool = ...,
         threads: int = ...,
         lookahead: int = ...,
-        device: int = ...,
+        device: int | None = ...,
         max_batches_out: int = ...,
         io_limit: int = ...,
         endpoint: str | None = ...,
@@ -939,7 +1053,7 @@ class ImagePlanner:
         dct_scaling: bool = ...,
         threads: int = ...,
         lookahead: int = ...,
-        device: int = ...,
+        device: int | None = ...,
         max_batches_out: int = ...,
         io_limit: int = ...,
         endpoint: str | None = ...,

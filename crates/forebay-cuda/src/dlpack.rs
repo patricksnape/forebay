@@ -35,3 +35,5 @@ pub struct DLManagedTensor {
 }
 
 pub const KDL_CUDA: i32 = 2;
+/// DLPack device type of host memory (kDLCPU).
+pub const KDL_CPU: i32 = 1;

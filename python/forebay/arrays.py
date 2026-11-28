@@ -2,7 +2,8 @@
 
 forebay's built-in stages take any DLPack array (PyTorch, JAX, CuPy) and return forebay tensors that
 Rust allocated and wrote; `wrap_like` hands one to the caller's library zero-copy (its `from_dlpack`
-makes the consumer's stream wait for forebay's work).
+makes the consumer's stream wait for forebay's work). On the CPU (a pipeline delivering to
+`device=None`) the lanes' batches are host tensors, handed to NumPy or PyTorch the same way.
 """
 from __future__ import annotations
 
@@ -96,22 +97,22 @@ class Library:
     This is the base class of the adapters; get one with [`adapter`][forebay.arrays.adapter].
 
     Args:
-        device: The CUDA device ordinal.
+        device: The CUDA device ordinal; `None`: the CPU (host batches, no CUDA).
 
     Attributes:
         name: The library's name.
         overlap: Whether the library exposes CUDA streams, so map stages can run ahead on a side stream.
-        index: The CUDA device ordinal.
+        index: The CUDA device ordinal (`None`: the CPU).
     """
 
     name = ""
     overlap = False
 
-    def __init__(self, device: int) -> None:
-        self.index = int(device)
+    def __init__(self, device: int | None) -> None:
+        self.index = None if device is None else int(device)
 
     def wrap(self, t: DLPack) -> Array:
-        """A forebay tensor as this library's device array (zero-copy, ordered after its ready event).
+        """A forebay tensor as this library's array (zero-copy; a device array is ordered after its ready event).
 
         Args:
             t: The forebay tensor, consumed.
@@ -128,7 +129,7 @@ class Library:
         raise NotImplementedError
 
     def device(self, a: npt.ArrayLike, dtype: str | None = None) -> Array:
-        """A small host array copied to the pipeline's GPU.
+        """A small host array copied to the pipeline's GPU (on the CPU: the host array).
 
         Args:
             a: The data.
@@ -181,7 +182,7 @@ class Library:
         raise NotImplementedError
 
     def synchronize(self) -> None:
-        """Wait for the GPU work queued so far."""
+        """Wait for the GPU work queued so far (nothing to wait for on the CPU)."""
         raise NotImplementedError
 
     def device_nbytes(self, x: Array) -> int:
@@ -205,21 +206,21 @@ class Library:
 
 
 class TorchLibrary(Library):
-    """PyTorch: `torch.Tensor`s on `cuda:device`; map stages can overlap on a side stream.
+    """PyTorch: `torch.Tensor`s on `cuda:device`, where map stages can overlap on a side stream, or on the CPU.
 
     Args:
-        device: The CUDA device ordinal.
+        device: The CUDA device ordinal; `None`: CPU tensors (the lanes' host batches, zero-copy).
     """
 
     name = "torch"
-    overlap = True
 
-    def __init__(self, device: int) -> None:
+    def __init__(self, device: int | None) -> None:
         super().__init__(device)
         import torch
 
         self.torch = torch
-        self.dev = torch.device("cuda", self.index)
+        self.overlap = self.index is not None
+        self.dev = torch.device("cpu") if self.index is None else torch.device("cuda", self.index)
 
     def wrap(self, t: DLPack) -> Array:
         """As [`Library.wrap`][forebay.arrays.Library.wrap]."""
@@ -279,7 +280,8 @@ class TorchLibrary(Library):
 
     def synchronize(self) -> None:
         """As [`Library.synchronize`][forebay.arrays.Library.synchronize]."""
-        self.torch.cuda.synchronize(self.index)
+        if self.index is not None:
+            self.torch.cuda.synchronize(self.index)
 
     def device_nbytes(self, x: Array) -> int:
         """As [`Library.device_nbytes`][forebay.arrays.Library.device_nbytes]."""
@@ -288,7 +290,8 @@ class TorchLibrary(Library):
     def release_cache(self) -> None:
         """As [`Library.release_cache`][forebay.arrays.Library.release_cache]."""
         # (the batches sit in torch's caching allocator; the next lanes allocate through the driver)
-        self.torch.cuda.empty_cache()
+        if self.index is not None:
+            self.torch.cuda.empty_cache()
 
 
 class JaxLibrary(Library):
@@ -303,13 +306,16 @@ class JaxLibrary(Library):
 
     name = "jax"
 
-    def __init__(self, device: int) -> None:
+    def __init__(self, device: int | None) -> None:
+        if device is None:
+            raise RuntimeError("forebay: to_jax delivers to a CUDA device; on the CPU use to_numpy() (NumPy "
+                               "arrays JAX takes as they are) or to_dlpack(None)")
         super().__init__(device)
         import jax
         import jax.numpy as jnp
 
         self.jax, self.jnp = jax, jnp
-        self.dev = jax.devices("gpu")[self.index]
+        self.dev = jax.devices("gpu")[device]
 
     def wrap(self, t: DLPack) -> Array:
         """As [`Library.wrap`][forebay.arrays.Library.wrap]."""
@@ -366,17 +372,19 @@ class DLPackLibrary(Library):
 
     Batch arrays are forebay's own device tensors
     ([`GpuTensor`][forebay._forebay.GpuTensor]: DLPack producers, or raw pointers through
-    `GpuTensor.export(stream)`), per-sample metadata NumPy arrays on the host. Map stages run inline;
-    forebay's own stages (augment, geometric, mixup, ...) take and return forebay tensors. Stages that
-    need an array library (`patches(intensity=)`, copying a batch) raise `NotImplementedError`.
+    `GpuTensor.export(stream)`), or on the CPU its host tensors
+    ([`HostTensor`][forebay._forebay.HostTensor]: DLPack producers and buffer-protocol exporters);
+    per-sample metadata NumPy arrays on the host. Map stages run inline; forebay's own stages (augment,
+    geometric, mixup, ...) take and return forebay tensors. Stages that need an array library
+    (`patches(intensity=)`, copying a batch) raise `NotImplementedError`.
 
     Args:
-        device: The CUDA device ordinal.
+        device: The CUDA device ordinal; `None`: the CPU.
     """
 
     name = "dlpack"
 
-    def __init__(self, device: int) -> None:
+    def __init__(self, device: int | None) -> None:
         super().__init__(device)
         from forebay import _forebay
 
@@ -423,7 +431,7 @@ class DLPackLibrary(Library):
 
     def is_array(self, x: object) -> bool:
         """As [`Library.is_array`][forebay.arrays.Library.is_array]."""
-        return isinstance(x, self._fb.GpuTensor)
+        return isinstance(x, (self._fb.GpuTensor, self._fb.HostTensor))
 
     def copy(self, x: Array) -> Array:
         """As [`Library.copy`][forebay.arrays.Library.copy]."""
@@ -431,7 +439,8 @@ class DLPackLibrary(Library):
 
     def synchronize(self) -> None:
         """As [`Library.synchronize`][forebay.arrays.Library.synchronize]."""
-        self._fb.cuda_synchronize(self.index)
+        if self.index is not None:
+            self._fb.cuda_synchronize(self.index)
 
     def device_nbytes(self, x: Array) -> int:
         """As [`Library.device_nbytes`][forebay.arrays.Library.device_nbytes]."""
@@ -441,15 +450,45 @@ class DLPackLibrary(Library):
 class NumpyLibrary(DLPackLibrary):
     """Host NumPy arrays (`Pipeline.to_numpy`).
 
-    forebay's stages run on the GPU as in `to_dlpack`, then each delivered batch's device tensors are
-    copied to the host (a synchronous device-to-host copy per array: for inspection and CPU
-    consumers, not for feeding a GPU). `bfloat16` arrays need `ml_dtypes`.
+    On the CPU (`device=None`) the lanes' host tensors become NumPy arrays zero-copy (the buffer
+    protocol: each array views the lane's memory, which returns to the lane once the array is gone).
+    On a CUDA device forebay's stages run on the GPU as in `to_dlpack`, then each delivered batch's
+    device tensors are copied to the host (a synchronous device-to-host copy per array: for
+    inspection and CPU consumers, not for feeding a GPU). `bfloat16` arrays need `ml_dtypes`.
 
     Args:
-        device: The CUDA device ordinal.
+        device: The CUDA device ordinal; `None`: the CPU.
     """
 
     name = "numpy"
+
+    def wrap(self, t: DLPack) -> Array:
+        """A host tensor as a NumPy array (zero-copy); a device tensor stays one until `finish`."""
+        import numpy as np
+
+        return np.asarray(t) if isinstance(t, self._fb.HostTensor) else t
+
+    def bytes_as(self, x: Array, dtype: str, shape: Sequence[int]) -> Array:
+        """As [`Library.bytes_as`][forebay.arrays.Library.bytes_as] (NumPy arrays: a view)."""
+        import numpy as np
+
+        if isinstance(x, np.ndarray):
+            return x.view(np.dtype(dtype)).reshape(-1, *shape)
+        return super().bytes_as(x, dtype, shape)
+
+    def is_array(self, x: object) -> bool:
+        """As [`Library.is_array`][forebay.arrays.Library.is_array] (NumPy arrays and forebay tensors)."""
+        import numpy as np
+
+        return isinstance(x, np.ndarray) or super().is_array(x)
+
+    def copy(self, x: Array) -> Array:
+        """As [`Library.copy`][forebay.arrays.Library.copy] (NumPy arrays)."""
+        import numpy as np
+
+        if isinstance(x, np.ndarray):
+            return x.copy()
+        return super().copy(x)
 
     def finish(self, item: Any) -> Any:
         """As [`Library.finish`][forebay.arrays.Library.finish]."""
@@ -495,12 +534,12 @@ _LIBRARIES: dict[str, type[Library]] = {"torch": TorchLibrary, "jax": JaxLibrary
                                          "numpy": NumpyLibrary}
 
 
-def adapter(name: str, device: int) -> Library:
-    """The [`Library`][forebay.arrays.Library] adapter for an array library on a CUDA device.
+def adapter(name: str, device: int | None) -> Library:
+    """The [`Library`][forebay.arrays.Library] adapter for an array library on a CUDA device or the CPU.
 
     Args:
         name: `"torch"`, `"jax"`, `"dlpack"` or `"numpy"`.
-        device: The CUDA device ordinal.
+        device: The CUDA device ordinal; `None`: the CPU (no CUDA is touched).
 
     Raises:
         ValueError: `name` is not one of those.

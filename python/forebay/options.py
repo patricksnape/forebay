@@ -286,6 +286,8 @@ class Crop(Option):
 
 class Resize(Option):
     """Where `Pipeline.image` resizes (`resize=`)."""
+    AUTO = "auto"
+    """`GPU` when the pipeline delivers to a CUDA device, `CPU` on the CPU (`to_numpy()`, `to_torch("cpu")`)."""
     GPU = "gpu"
     """A kernel resizes on the lane stream; the decode threads only decode the crop."""
     CPU = "cpu"

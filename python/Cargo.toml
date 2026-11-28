@@ -28,9 +28,10 @@ forebay-codec = { workspace = true, optional = true }
 # HuggingFace tokenizers (tokenizer.json) for the text stage; fancy-regex: no C dependency.
 tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
 rayon = "1"
-cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "dynamic-loading", "cuda-version-from-build-system"], optional = true }
+cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "dynamic-loading", "cuda-12000"], optional = true }
 
 [features]
 default = []
-# NVDEC decode + DLPack export. Needs the CUDA toolkit at build time (cudarc version detection).
+# The engine (lanes, stages), NVDEC decode + DLPack export. Builds without the CUDA toolkit (cudarc's fixed
+# cuda-12000 bindings); the driver is loaded at run time, and the CPU image lane needs none.
 cuda = ["dep:forebay-cuda", "dep:cudarc", "dep:forebay-engine", "dep:forebay-image", "dep:forebay-codec"]

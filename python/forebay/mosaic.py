@@ -508,6 +508,9 @@ class MosaicStage:
         seed: Plan seed.
     """
 
+    #: Runs on a CUDA device only (a CPU pipeline raises at iteration; see `Pipeline.to_numpy`).
+    cuda_only = True
+
     def __init__(self, m: Mosaic, seed: int) -> None:
         self.m, self.seed = m, seed
 

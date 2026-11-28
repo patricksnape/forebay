@@ -71,8 +71,9 @@ Where the work happens is a choice with a speed cost and a small pixel differenc
 | `jpeg=` ([`fb.Jpeg`][forebay.Jpeg]) | `CPU` (default) | decode threads decode only the crop's region with libjpeg-turbo, DCT-scaled toward the output size |
 | | `GPU` | nvJPEG: decode threads run the Huffman decode, the GPU the IDCT and colour conversion of the whole image; CMYK and images nvJPEG cannot decode fall back to the CPU |
 | | `HARDWARE` | a fixed `jpeg_share` of the items (chosen by a hash of their stream position) goes to batched nvJPEG workers (the JPEG engine on A100 / A30 / H100 / L4-class GPUs, nvJPEG's GPU-hybrid decode elsewhere); the rest decode on the CPU as `CPU`. Progressive, 4:1:0 / 4:1:1 and 12-bit JPEGs go to the CPU |
-| `resize=` ([`fb.Resize`][forebay.Resize]) | `GPU` (default) | decode threads decode only the crop; a kernel resizes on the lane's stream |
-| | `CPU` | decode threads also resize, flip and lay out; the GPU receives a copy |
+| `resize=` ([`fb.Resize`][forebay.Resize]) | `AUTO` (default) | `GPU` on a CUDA device, `CPU` when the pipeline runs on the CPU |
+| | `GPU` | decode threads decode only the crop; a kernel resizes on the lane's stream |
+| | `CPU` | decode threads also resize, flip and lay out; the GPU receives a copy (on the CPU path: none) |
 | `dct_scaling=` | `True` (default) | the CPU decode uses 1/2 to 1/8 IDCT scaling when the crop is much larger than the output |
 | `interpolation=` ([`fb.Interpolation`][forebay.Interpolation]) | `BILINEAR` (default) | forebay's footprint-averaged bilinear |
 | | `BICUBIC` | PIL / torchvision antialiased bicubic (open_clip's and torchvision's default) |

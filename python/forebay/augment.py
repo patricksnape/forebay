@@ -820,6 +820,9 @@ class Augment:
             the batch (on call).
     """
 
+    #: Runs on a CUDA device only (a CPU pipeline raises at iteration; see `Pipeline.to_numpy`).
+    cuda_only = True
+
     def __init__(self, ops: Sequence[AugOp], columns: Iterable[str], seed: int, source: Dataset | Pack | None,
                  targets: Mapping[str, Role | str] | None = None, dtype: DTypeArg | None = None) -> None:
         _check(ops)
