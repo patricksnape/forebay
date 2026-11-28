@@ -21,3 +21,16 @@ annotate = ["pyarrow", "pylance"]
 module-name = "forebay._forebay"
 python-source = "."
 features = []
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["forebay"]
+warn_unreachable = true
+enable_error_code = ["redundant-expr", "truthy-bool", "ignore-without-code", "possibly-undefined"]
+
+# Optional dependencies without type information (imported lazily, only where used).
+[[tool.mypy.overrides]]
+module = ["triton", "triton.*", "jax", "jax.*", "cupy", "cupy.*", "torchvision", "torchvision.*", "nvidia",
+          "nvidia.*", "pandas", "pandas.*", "pyarrow", "pyarrow.*", "lance", "lance.*"]
+ignore_missing_imports = true
