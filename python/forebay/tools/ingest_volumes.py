@@ -31,6 +31,7 @@ from typing import TypeAlias
 import numpy as np
 
 from forebay._typing import NDArray
+from forebay._paths import location
 
 #: A case: (image, label[, name]); image / label are paths (NIfTI) or arrays.
 _Case: TypeAlias = Sequence[str | NDArray]
@@ -140,6 +141,7 @@ def ingest(out: str, cases: Iterable[_Case], chunk: int = 32,
            storage_options: dict[str, str] | None = None, manifest: bool = True, rows_per_batch: int = 4, manifest_bin: str | None = None,
            frame_kb: int = 16, image_threshold: float | None = None) -> str:
     """Write `cases` ((image, label[, name]) of paths or arrays) to `out` and build its manifest."""
+    out = location(out)
     import lance
     import pyarrow as pa
     from lance.blob import blob_array, blob_field

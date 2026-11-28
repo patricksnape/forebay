@@ -1,0 +1,44 @@
+"""Datasets indexed, opened and baked through paths relative to the current directory read the same bytes
+as through absolute ones (forebay._paths.location: local paths resolve once, where they enter the API).
+CPU only (Python stage)."""
+import os
+
+import numpy as np
+import pytest
+
+pytest.importorskip("pyarrow")
+
+import forebay as fb  # noqa: E402
+from forebay.tools.index_files import File, index_table  # noqa: E402
+
+
+def _blobs(ds_uri, n):
+    p = fb.Pipeline(fb.Plan(fb.Dataset(ds_uri), batch=n, seed=0, shuffle=fb.Shuffle.NONE)).python(
+        lambda s: {"v": np.frombuffer(s["blob"], np.uint8).copy()}, threads=1)
+    it = iter(p)
+    _, b = next(it)
+    it.close()
+    return [bytes(v) for v in b["v"]]
+
+
+@pytest.mark.parametrize("paths", ["inside_absolute", "inside_relative_to_dataset", "outside_relative_to_cwd"])
+def test_relative_dataset_reads_its_files(tmp_path, monkeypatch, paths):
+    monkeypatch.chdir(tmp_path)
+    os.makedirs("data/ds/files")
+    os.makedirs("elsewhere")
+    rows = []
+    for i in range(6):
+        if paths == "outside_relative_to_cwd":
+            f = f"elsewhere/{i}.bin"
+            ref = os.path.abspath(f)          # (index_table resolves relative file paths against the dataset)
+        else:
+            f = f"data/ds/files/{i}.bin"
+            ref = os.path.abspath(f) if paths == "inside_absolute" else f"files/{i}.bin"
+        with open(f, "wb") as fh:
+            fh.write(bytes([i]) * 5)
+        rows.append({"blob": ref, "label": i})
+    index_table("data/ds", rows, files={"blob": File()})
+    want = [bytes([i]) * 5 for i in range(6)]
+    assert _blobs("data/ds", 6) == want
+    assert _blobs(str(tmp_path / "data" / "ds"), 6) == want
+    assert fb.Dataset("data/ds").uri == str(tmp_path / "data" / "ds")

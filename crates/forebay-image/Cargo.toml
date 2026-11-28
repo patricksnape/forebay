@@ -12,7 +12,7 @@ turbojpeg-sys = { version = "1", default-features = false, features = ["pkg-conf
 thiserror = "2"
 zune-png = "0.5"
 zune-core = "0.5"
-forebay-codec = { path = "../forebay-codec" }
+forebay-codec = { workspace = true }
 
 [build-dependencies]
 cc = "1"

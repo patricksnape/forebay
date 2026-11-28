@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
 from forebay.tools import _manifest as M
+from forebay._paths import location
 
 if TYPE_CHECKING:
     from forebay.kinds import Kind
@@ -106,6 +107,7 @@ def index(root: str, pattern: str = "*.tar", image_ext: Collection[str] = IMAGE_
     Shards: local, s3://; http(s):// with an explicit `shards` list.
     Reads headers only, read ahead.
     Returns where it was written."""
+    root = location(root)
     uris = _shards(root, pattern, shards, endpoint)
     if not uris:
         raise ValueError(f"no shards matching {pattern!r} under {root}")

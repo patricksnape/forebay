@@ -18,7 +18,7 @@ crt = ["dep:mountpoint-s3-client"]
 
 [dependencies]
 miniz_oxide = "0.8"
-forebay-core = { path = "../forebay-core" }
+forebay-core = { workspace = true }
 futures = "0.3"
 libc = "0.2"
 tokio = { version = "1", features = ["rt", "time", "macros", "sync"] }

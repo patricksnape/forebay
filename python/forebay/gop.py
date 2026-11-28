@@ -30,7 +30,7 @@ from forebay.options import Align, Encoder, Gop, X264Preset, check_option
 if TYPE_CHECKING:
     import pyarrow as pa
 
-    from forebay import Pipeline, Segments, UnitTable
+    from forebay import Pipeline, Segments, UnitTable, _Video
 
 
 @dataclass(frozen=True)
@@ -146,7 +146,8 @@ class GopReport:
         return "\n".join(lines + [f"  note: {n}" for n in self.notes])
 
 
-def _sample_pipe(pipe: "Pipeline", uri: str, rows: Sequence[int] | None = None) -> "Pipeline":
+def _sample_pipe(pipe: "Pipeline", uri: str, rows: Sequence[int] | None = None,
+                 column: str | None = None) -> "Pipeline":
     """Return `pipe`'s clip sampling over another dataset (the sample; its row i is source row rows[i]).
 
     Segments are kept, a UnitTable's units of the sampled videos remapped, other per-dataset parts
@@ -165,9 +166,22 @@ def _sample_pipe(pipe: "Pipeline", uri: str, rows: Sequence[int] | None = None) 
                                  end=tuple(ut.end[k] for k in keep),
                                  box=None if ut.box is None else tuple(ut.box[k] for k in keep))
     p2 = fb.Plan(fb.Dataset(uri), batch=plan.batch, seed=plan.seed, units=units)
-    vd = replace(pipe._video, manifest=None, sample_buckets=None, buckets=None,
-                 crop=None if not isinstance(pipe._video.crop, tuple) else pipe._video.crop)
-    return replace(pipe, plan=p2, _video=vd, _maps=())
+    src = _video_spec(pipe, column)
+    vd = replace(src, column="media", manifest=None, sample_buckets=None, buckets=None,
+                 crop=None if not isinstance(src.crop, tuple) else src.crop)  # (the sample's column: ingest_lance layout)
+    return replace(pipe, plan=p2, _video=vd, _more_videos=(), _maps=())
+
+
+def _video_spec(pipe: "Pipeline", column: str | None) -> "_Video":
+    """Return the `.video()` spec of `pipe` that reads `column` (`None`: the first video column).
+
+    Raises:
+        ValueError: `pipe` has no video lane over `column`."""
+    specs = ((pipe._video,) if pipe._video is not None else ()) + pipe._more_videos
+    for v in specs:
+        if column is None or v.column == column:
+            return v
+    raise ValueError(f"the pipeline has no .video(column={column!r}) (has {[v.column for v in specs]})")
 
 
 def _pick_rows(n: int, sample: int, among: Iterable[int] | None = None) -> list[int]:
@@ -263,7 +277,7 @@ def _write_sample(out: str, paths: Sequence[str], workers: int,
 
 def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = None, tmpdir: str | None = None,
                manifest_bin: str | None = None, endpoint: str | None = None,
-               rows: Iterable[int] | None = None) -> GopReport:
+               rows: Iterable[int] | None = None, column: str | None = None) -> GopReport:
     """Measure each candidate GOP on a sample of `pipe`'s dataset and choose one.
 
     Short GOPs cut decode (a random clip start decodes from the keyframe before it; clips spanning
@@ -288,6 +302,7 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
         manifest_bin: Path of `forebay-manifest` (default: found on `PATH`).
         endpoint: Object-store endpoint (default: the source's).
         rows: Dataset rows to sample from; a bake passes the rows it writes. Default: all.
+        column: The video column to measure (one of the pipeline's `.video(column=)`); `None`: the first.
 
     Returns:
         A `GopReport`; its `chosen` is the GOP in seconds.
@@ -312,7 +327,7 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
     endpoint = endpoint or getattr(pipe.plan.source, "endpoint", None)
     rows_tbl, objs, meta = _read_manifest(src_uri, endpoint)
     objs = _objects_at(objs, meta["dataset_uri"], src_uri)
-    col = "media" if "media" in meta["blob_columns"] else meta["blob_columns"][0]
+    col = _video_spec(pipe, column).column
     picked = _pick_rows(rows_tbl.num_rows, spec.sample, rows)
     tmp = tempfile.mkdtemp(prefix="forebay-gop-", dir=tmpdir)
     exe = manifest_bin or shutil.which("forebay-manifest")
@@ -338,7 +353,7 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
             if exe is None:
                 raise RuntimeError("choose_gop needs forebay-manifest (manifest_bin= or on PATH)")
             IL.build_manifest(ds, manifest_bin=exe, quiet=True)
-            v = _sample_pipe(pipe, ds, picked).plan_view(steps=spec.steps, resolve=True, media_sample=1 << 20)
+            v = _sample_pipe(pipe, ds, picked, col).plan_view(steps=spec.steps, resolve=True, media_sample=1 << 20)
             s = v.samples
             ok = s["ok"]
             clips = int(ok.sum())
@@ -419,9 +434,9 @@ def _uses(pipe: "Pipeline", rows: Sequence[int], epochs: int = 4) -> dict[int, f
 
 
 def _probe(pipe: "Pipeline", ds: str, n: int, clips_per_video: int, unit: float, picture_px: float,
-           rows: Sequence[int] | None = None) -> tuple[NDArray, NDArray]:
+           rows: Sequence[int] | None = None, column: str | None = None) -> tuple[NDArray, NDArray]:
     """Per probe-dataset row: mean NVDEC ms per clip of `pipe`'s clips over it (exact counts)."""
-    p2 = _sample_pipe(pipe, ds, rows)
+    p2 = _sample_pipe(pipe, ds, rows, column)
     steps = max(1, -(-n * clips_per_video // p2.plan.batch))
     s = p2.plan_view(steps=steps, resolve=True, media_sample=1 << 30).samples
     ok = s["ok"]
@@ -433,7 +448,8 @@ def _probe(pipe: "Pipeline", ds: str, n: int, clips_per_video: int, unit: float,
 
 def choose_per_video(pipe: "Pipeline", spec: Video, src_uri: str, rows: Sequence[int], work: str,
                      manifest_bin: str | None = None, endpoint: str | None = None,
-                     clips_per_video: int = 6) -> tuple[PerVideoReport, dict[tuple[float, int], str]]:
+                     clips_per_video: int = 6, column: str | None = None
+                     ) -> tuple[PerVideoReport, dict[tuple[float, int], str]]:
     """Choose one GOP per video.
 
     Every video is encoded at the shortest and the longest candidate GOP (probes, kept in `work` for
@@ -452,6 +468,7 @@ def choose_per_video(pipe: "Pipeline", spec: Video, src_uri: str, rows: Sequence
         manifest_bin: Path of `forebay-manifest` (default: found on `PATH`).
         endpoint: Object-store endpoint.
         clips_per_video: Clips planned per video to measure decode.
+        column: The video column to measure (one of the pipeline's `.video(column=)`); `None`: the first.
 
     Returns:
         `(PerVideoReport, probes)`: `probes` maps `(gop, row)` to the path of the probe encode for the
@@ -475,7 +492,7 @@ def choose_per_video(pipe: "Pipeline", spec: Video, src_uri: str, rows: Sequence
     rows = [int(r) for r in rows]
     rows_tbl, objs, meta = _read_manifest(src_uri, endpoint)
     objs = _objects_at(objs, meta["dataset_uri"], src_uri)
-    col = "media" if "media" in meta["blob_columns"] else meta["blob_columns"][0]
+    col = _video_spec(pipe, column).column
     cands = sorted(spec.candidates)
     min_starts = spec.min_starts_per_s
     if min_starts is None and pipe._video.align is Align.KEYFRAME:
@@ -497,7 +514,7 @@ def choose_per_video(pipe: "Pipeline", spec: Video, src_uri: str, rows: Sequence
         ds = os.path.join(d, "ds.lance")
         sizes, _ = _write_sample(ds, paths, spec.workers, per_row=True)
         IL.build_manifest(ds, manifest_bin=exe, quiet=True)
-        cost, cnt = _probe(pipe, ds, len(rows), clips_per_video, unit, PICTURE_PX, rows)
+        cost, cnt = _probe(pipe, ds, len(rows), clips_per_video, unit, PICTURE_PX, rows, col)
         meas[g] = (np.asarray(sizes, float), cost, cnt)
         probes.update({(g, r): p for r, p in zip(rows, paths)})
         shutil.rmtree(ds, ignore_errors=True)

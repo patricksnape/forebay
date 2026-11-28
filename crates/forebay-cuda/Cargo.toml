@@ -18,21 +18,21 @@ crt = ["forebay-io/crt"]
 cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-version-from-build-system"] }
 libloading = "0.9"
 thiserror = "2"
-forebay-index = { path = "../forebay-index" }
-forebay-core = { path = "../forebay-core" }
+forebay-index = { workspace = true }
+forebay-core = { workspace = true }
 libc = "0.2"
 
 [build-dependencies]
 cc = "1"
 
 [dev-dependencies]
-forebay-image = { path = "../forebay-image" }
-forebay-plan = { path = "../forebay-plan" }
+forebay-image = { workspace = true }
+forebay-plan = { workspace = true }
 fast_image_resize = "6"
-forebay-io = { path = "../forebay-io" }
+forebay-io = { workspace = true }
 futures = "0.3"
-forebay-manifest = { path = "../forebay-manifest" }
-forebay-audio = { path = "../forebay-audio" }
+forebay-manifest = { workspace = true }
+forebay-audio = { workspace = true }
 object_store = { version = "0.14.2", features = ["aws", "http"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 arrow = "58"

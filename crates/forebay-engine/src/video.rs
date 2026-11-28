@@ -2673,7 +2673,7 @@ impl VideoLane {
             (Some(_), Spacing::Spread(w)) => Some(*w),
             (Some(_), _) => {
                 return Err(Error::Other(
-                    "audio with stride spacing or buckets needs AudioOut::seconds".into(),
+                    "Pipeline.audio(seconds=) is needed with .video(stride=) or video buckets: a clip's span in seconds differs per video, so the audio window must be given".into(),
                 ));
             }
         };

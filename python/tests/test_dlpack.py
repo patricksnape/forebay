@@ -97,6 +97,9 @@ def test_export_rejects_ambiguous_stream_and_reinterprets(tmp_path):
     t = b["image"]
     with pytest.raises(ValueError, match="ambiguous"):
         t.export(0)
+    for bad in (0, -5):                      # (__dlpack__ validates the stream like export, before handing over)
+        with pytest.raises(ValueError):
+            t.__dlpack__(stream=bad)
     with pytest.raises(ValueError, match="bytes"):
         t.reinterpret("float32", [7])
     u = t.reinterpret("int32", [8, 3 * 48 * 48 // 4])   # (the failed call left `t` usable)

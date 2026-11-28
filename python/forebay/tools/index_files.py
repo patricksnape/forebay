@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from forebay.tools import _manifest as M
+from forebay._paths import location
 
 if TYPE_CHECKING:
     from forebay.kinds import Kind
@@ -93,6 +94,7 @@ def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[st
         ValueError: A `files` column is missing from `rows`, an offset is past the end of its file, or
             the files are not all in the dataset's store.
     """
+    dataset_uri = location(dataset_uri)
     from forebay.annotations import _read_table
 
     if isinstance(rows, str) and rows.endswith(".jsonl"):

@@ -30,6 +30,7 @@ from forebay.options import (Align, AttrKind, BakeOrder, BakeStore, BlobFilter, 
                              Role, RulePolicy, Runs, Severity, Short, Shuffle, SourceKind, VideoCrop, VideoDecode,
                              VideoOutput, X264Preset, ShuffleSpec, check_option, dtype_of, shuffle_of)
 from forebay.clips import ClipExtra, Clips, ClipUnits
+from forebay._paths import location
 from forebay._typing import Array, Batch, I64, JSON, NDArray
 
 if TYPE_CHECKING:
@@ -418,6 +419,7 @@ class Dataset:
 
     def __post_init__(self) -> None:
         SourceKind.of_any(self.kind, "Dataset(kind=)", (SourceKind.LANCE, SourceKind.FOLDER))
+        object.__setattr__(self, "uri", location(self.uri))
 
 
 @dataclass(frozen=True)
@@ -434,6 +436,9 @@ class Pack:
     endpoint: str | None = None
     region: str = "us-east-1"
     kind: SourceKind = SourceKind.PACK
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "uri", location(self.uri))
 
 
 @dataclass(frozen=True)
@@ -710,6 +715,24 @@ class _Patches:
     intensity: tuple[float, ...] | None = None
     decompress: Decompress = Decompress.AUTO
 
+
+
+def _check_rule_feasible(rule: Rule, groups: NDArray, batch: int) -> None:
+    """Fail (`STRICT`) or warn (`CARRY` / `RELAX`) when no batch can satisfy `rule` over these groups.
+
+    Raises:
+        ValueError: A `STRICT` rule needs more distinct values in a batch than the kept rows have."""
+    import warnings
+
+    n = len(np.unique(groups))
+    need = batch if isinstance(rule, Distinct) else batch // rule.k if isinstance(rule, PerBatch) else 0
+    if n >= need:
+        return
+    msg = (f"{type(rule).__name__}(attr={rule.attr!r}) needs {need} distinct values per batch of {batch}, but the "
+           f"kept rows have {n}")
+    if rule.policy is RulePolicy.STRICT:
+        raise ValueError(msg + ": no batch can satisfy it")
+    warnings.warn(msg + f": batches will break the rule ({rule.policy!r})", stacklevel=4)
 
 @dataclass(frozen=True)
 class Pipeline:
@@ -1432,6 +1455,8 @@ class Pipeline:
             pw = np.asarray(p.weights, float)
             w = w * (pw[units.row] if units is not None and len(pw) != attrs.rows else pw)
         groups = rule_groups(attrs, p.rule) if on_attr and p.rule is not None else None
+        if groups is not None and p.rule is not None:
+            _check_rule_feasible(p.rule, np.asarray(groups)[np.asarray(w) > 0], p.batch)
         if isinstance(p.units, UnitTable):
             # Row-level spec over a unit table: one value per unit (the lane takes table weights per unit).
             vid = np.asarray(p.units.video, np.int64)
@@ -1881,31 +1906,40 @@ class Pipeline:
             launched.clear()
 
     def state_dict(self) -> dict[str, int]:
-        """Return the exact resume point: the next step and the position in this rank's item stream it starts at.
+        """Return the exact resume point: the next step and where this rank's item stream stands.
 
-        The position differs from `step * batch` once unreadable items have been skipped. Bucketed video
+        The position differs from `step * local batch` once unreadable items have been skipped; it belongs to
+        this rank's stream, so the state also records the data-parallel layout (`ranks`, `rank`). Loaded into a
+        pipeline with another layout (a different number of GPUs), only the step is used: the global batches do
+        not depend on the layout, so training continues at the same step of the same sequence. Bucketed video
         pipelines resume from the step alone (the bucket cursor is replayed).
 
         Returns:
-            `{"step": ..., "position": ...}` (no position before the first batch)."""
+            `{"step": ..., "position": ..., "ranks": ..., "rank": ...}` (no position before the first batch)."""
         d = {"step": self._state.get("step", self._start_step)}
         if "position" in self._state:
             d["position"] = self._state["position"]
+            d["ranks"], d["rank"] = (int(v) for v in self.plan.rank)
         return d
 
     def load_state_dict(self, state: Mapping[str, int]) -> None:
-        """Resume at `state` (from `state_dict()`).
+        """Resume at `state` (from `state_dict()`, on this or any other number of GPUs).
 
-        The next iteration of this pipeline, and of pipelines derived from it afterwards, starts there.
+        The next iteration of this pipeline, and of pipelines derived from it afterwards, starts there. The
+        saved position is used only when the state was saved under this pipeline's data-parallel layout
+        (`Plan.rank`); otherwise the pipeline resumes at the saved step.
 
         Args:
             state: A dict from `state_dict()`."""
+        layout = (state.get("ranks"), state.get("rank"))
+        same = "position" in state and (layout == (None, None) or layout == tuple(int(v) for v in self.plan.rank))
+        position = int(state["position"]) if same else None
         object.__setattr__(self, "_start_step", int(state["step"]))
-        object.__setattr__(self, "_start_position", int(state["position"]) if "position" in state else None)
+        object.__setattr__(self, "_start_position", position)
         self._state.pop("position", None)
         self._state["step"] = int(state["step"])
-        if "position" in state:
-            self._state["position"] = int(state["position"])
+        if position is not None:
+            self._state["position"] = position
 
     def iter(self, start_step: int | None = None) -> _Gen:
         """Iterate from `start_step`.
@@ -2197,7 +2231,8 @@ class Pipeline:
             step, audio, lengths, rows, positions, bucket, failures = lane.next()
             a = lib.wrap(audio)
             if au.channels == 1:
-                a = a[:, 0]
+                # [B, 1, S] -> [B, S]; forebay's own tensors (to_dlpack / to_numpy) reshape, they don't index.
+                a = a.reinterpret(a.dtype, [a.shape[0], a.shape[-1]]) if isinstance(a, _forebay.GpuTensor) else a[:, 0]
             batch = {"audio": a, "length": lib.host(lengths, "int64"), "row": rows,
                      "position": positions, "bucket": bucket, "failures": failures}
             self._state["step"] = step + 1
@@ -2423,6 +2458,8 @@ class Pipeline:
         (forebay.geometric.crop_points); (NaN crops, None) without width / height attributes."""
         import numpy as np
 
+        if "_wh" not in self._state and self.plan.source.kind is SourceKind.PACK:
+            self._state["_wh"] = None  # (a pack has no attribute table: no source sizes)
         if "_wh" not in self._state:
             a = self.attributes()
             self._state["_wh"] = ((np.asarray(a["width"], np.int64), np.asarray(a["height"], np.int64))
@@ -2780,6 +2817,8 @@ class Pipeline:
         Returns:
             A `Ceiling` with `step_ms` and `samples_per_s`."""
         import time
+
+        from forebay.plan_view import Ceiling
 
         lib = self._lib
 

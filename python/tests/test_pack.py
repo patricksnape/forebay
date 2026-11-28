@@ -1,0 +1,29 @@
+"""Image packs (fb.build_pack / fb.Pack) iterate through the image lane. GPU: FOREBAY_GPU_TESTS=1 and a CUDA build."""
+import os
+
+import numpy as np
+import pytest
+
+import forebay as fb
+from forebay import _forebay
+from test_dlpack import _folder
+
+pytestmark = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA,
+                                reason="needs FOREBAY_GPU_TESTS=1 and a CUDA build of forebay")
+
+
+def test_pack_iterates(tmp_path):
+    _folder(tmp_path)                                   # tmp_path/img/a/*.jpg (an ImageFolder tree)
+    n = fb.build_pack(str(tmp_path / "img"), str(tmp_path / "pack"))
+    assert n == 40
+    p = fb.Pipeline(fb.Plan(fb.Pack(str(tmp_path / "pack")), batch=8, seed=0)).image(size=32).to_numpy(0, threads=2)
+    it = iter(p)
+    seen = []
+    for i, (_, b) in enumerate(it):
+        assert b["image"].shape == (8, 3, 32, 32) and b["image"].any()
+        assert np.isnan(np.asarray(b["crop"])).all()     # (a pack records no source sizes)
+        seen += [int(r) for r in np.asarray(b["row"])]
+        if i == 4:
+            break
+    it.close()
+    assert sorted(seen) == list(range(40))

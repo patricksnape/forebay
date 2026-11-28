@@ -24,6 +24,7 @@ from collections.abc import Iterator, Sequence
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+from forebay._paths import location
 
 PACK_ALL = 1 << 40
 
@@ -58,6 +59,7 @@ def ingest(out: str, files: str | Sequence[str], blobs: Sequence[str], key: str 
 
     `blobs`: the media columns. The
     manifest's key column is `key` (default: an `id` column if present, else a new row index)."""
+    out = location(out)
     import lance
     from lance.blob import blob_array, blob_field
 

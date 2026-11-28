@@ -11,15 +11,15 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-forebay-core = { path = "../forebay-core" }
-forebay-io = { path = "../forebay-io" }
-forebay-plan = { path = "../forebay-plan" }
-forebay-image = { path = "../forebay-image" }
-forebay-codec = { path = "../forebay-codec" }
-forebay-cuda = { path = "../forebay-cuda" }
-forebay-manifest = { path = "../forebay-manifest" }
-forebay-index = { path = "../forebay-index" }
-forebay-audio = { path = "../forebay-audio" }
+forebay-core = { workspace = true }
+forebay-io = { workspace = true }
+forebay-plan = { workspace = true }
+forebay-image = { workspace = true }
+forebay-codec = { workspace = true }
+forebay-cuda = { workspace = true }
+forebay-manifest = { workspace = true }
+forebay-index = { workspace = true }
+forebay-audio = { workspace = true }
 arrow = "58"
 fast_image_resize = "6"
 zstd = "0.13"

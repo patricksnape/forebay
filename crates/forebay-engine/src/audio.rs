@@ -390,9 +390,26 @@ fn open_audio(
         let l = m.location(row, bl);
         locs.push((index[l.object], l.offset, l.len));
         if (durations || bucketed) && has_duration {
-            use arrow::array::AsArray;
+            use arrow::array::{Array, AsArray};
+            use arrow::datatypes::{DataType, Float64Type};
             let d = m.value(row, "duration").unwrap();
-            durs.push(d.as_primitive::<arrow::datatypes::Float64Type>().value(0));
+            // Seconds as any numeric column (int durations included); a null or non-numeric one is an error.
+            let d = if d.data_type() == &DataType::Float64 {
+                d
+            } else if d.data_type().is_numeric() {
+                arrow::compute::cast(&d, &DataType::Float64)
+                    .map_err(|e| Error::Other(e.to_string()))?
+            } else {
+                return Err(Error::Other(format!(
+                    "the `duration` column must be numeric seconds (it is {})",
+                    d.data_type()
+                )));
+            };
+            let d = d.as_primitive::<Float64Type>();
+            if d.is_null(0) {
+                return Err(Error::Other(format!("row {row}: `duration` is null")));
+            }
+            durs.push(d.value(0));
         }
     }
     let plan = audio_plan(cfg, cfg.shuffle, n, &durs)?;

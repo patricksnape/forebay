@@ -15,11 +15,11 @@ name = "forebay-explain"
 path = "src/main.rs"
 
 [dependencies]
-forebay-plan = { path = "../forebay-plan", features = ["arrow"] }
-forebay-index = { path = "../forebay-index" }
-forebay-manifest = { path = "../forebay-manifest" }
-forebay-io = { path = "../forebay-io" }
-forebay-core = { path = "../forebay-core" }
+forebay-plan = { workspace = true, features = ["arrow"] }
+forebay-index = { workspace = true }
+forebay-manifest = { workspace = true }
+forebay-io = { workspace = true }
+forebay-core = { workspace = true }
 arrow = "58"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }

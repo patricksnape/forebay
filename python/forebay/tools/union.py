@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from forebay._typing import JSON
 from forebay.tools import _manifest as M
+from forebay._paths import location
 
 if TYPE_CHECKING:
     import pyarrow as pa
@@ -74,6 +75,7 @@ def union(out: str, datasets: Sequence["str | Dataset"], names: Sequence[str] | 
     Raises:
         ValueError: The names are not distinct, or the datasets and `out` are not in one store.
     """
+    out = location(out)
     uris = [d if isinstance(d, str) else d.uri for d in datasets]
     names = list(names) if names else [os.path.basename(u.rstrip("/")) or f"d{i}" for i, u in enumerate(uris)]
     if len(set(names)) != len(names):

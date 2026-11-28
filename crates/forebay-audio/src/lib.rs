@@ -314,4 +314,46 @@ mod tests {
         assert!(!supported("ac3"));
         assert!(!supported("eac3"));
     }
+
+    /// Whole files in every container the docs name decode (needs ffmpeg; skipped without it).
+    #[test]
+    fn decode_file_containers() {
+        let dir = std::env::temp_dir().join(format!("forebay-audio-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (ext, codec) in [
+            ("wav", "pcm_s16le"),
+            ("flac", "flac"),
+            ("mp3", "libmp3lame"),
+            ("ogg", "libvorbis"),
+            ("opus", "libopus"),
+            ("m4a", "aac"),
+            ("mka", "flac"),
+        ] {
+            let path = dir.join(format!("a.{ext}"));
+            let ok = std::process::Command::new("ffmpeg")
+                .args([
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:duration=1",
+                ])
+                .args(["-ar", "48000", "-c:a", codec])
+                .arg(&path)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if !ok {
+                eprintln!("skip {ext}: ffmpeg could not write it");
+                continue;
+            }
+            let a = decode_file(&std::fs::read(&path).unwrap())
+                .unwrap_or_else(|e| panic!("{ext}: {e}"));
+            let secs = a.frames() as f64 / a.sample_rate as f64;
+            assert!((0.9..1.2).contains(&secs), "{ext}: {secs} s");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

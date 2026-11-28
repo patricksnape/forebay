@@ -45,6 +45,7 @@ from forebay._typing import JSON, U8, I64, NDArray
 from forebay.options import (BakeOrder, BakeStore, BlobFilter, Codec, Crop, DType, Gop, ImageFormat, Reads, Role,
                              Shuffle, check_option)
 from forebay.tools import _manifest as M
+from forebay._paths import location
 
 if TYPE_CHECKING:
     import pyarrow as pa
@@ -452,6 +453,7 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
             that is not an image or mask, a video column has no media index, or `out` is a URL.
         RuntimeError: `forebay-manifest` is not available.
     """
+    out = location(out)
     import lance
     import pyarrow as pa
     from lance.blob import blob_array, blob_field
@@ -502,7 +504,8 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
             if pipe is None:
                 raise ValueError(f"transcode {c}: fb.Video(gop=fb.Gop.PER_VIDEO) needs pipeline= (or order=pipe)")
             pv_work.append(tempfile.mkdtemp(prefix="forebay-pergop-", dir=tmpdir))
-            pv_report, probes[c] = choose_per_video(pipe, v, src_uri, perm.tolist(), pv_work[-1], manifest_bin, endpoint)
+            pv_report, probes[c] = choose_per_video(pipe, v, src_uri, perm.tolist(), pv_work[-1], manifest_bin, endpoint,
+                                                     column=c)
             gop_reports[c] = pv_report
             videos[c] = transcode[c] = replace(v, gop=pv_report.gops)
         elif v.gop is Gop.AUTO:
@@ -510,7 +513,7 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
             if pipe is None:
                 raise ValueError(f"transcode {c}: fb.Video(gop=fb.Gop.AUTO) needs pipeline= (or order=pipe)")
             gop_report = choose_gop(pipe, v, src=src_uri, tmpdir=tmpdir, manifest_bin=manifest_bin,
-                                    endpoint=endpoint, rows=perm.tolist() if rows is not None else None)
+                                    endpoint=endpoint, rows=perm.tolist() if rows is not None else None, column=c)
             gop_reports[c] = gop_report
             videos[c] = transcode[c] = replace(v, gop=gop_report.chosen)
     n = len(perm)
@@ -1018,15 +1021,15 @@ def plan_bake(pipe: "Pipeline", codec: Codec | None = None,
         specs[im.column] = spec
         lane[im.column] = {"format": ImageFormat.FBZC} if codec is Codec.FBZC else {}
         notes.append(f"{im.column}: {spec.label()}{why}")
-    vd = pipe._video
-    if vd is not None:
+    for vd in ((pipe._video,) if pipe._video is not None else ()) + pipe._more_videos:
         h, w = vd.size
         jitter = vd.crop is not None or any(vd.crop_jitter)
         side = int(max(h, w) * (1.43 if jitter else 1.0))
         side += side % 2
         whole = vd.whole
-        specs["media"] = Video(gop=None if whole else Gop.AUTO, short_side=side, pipeline=pipe)
-        notes.append(f"media: H.264, short side {side}" + (", encoder GOP (whole videos)" if whole else ", GOP measured"))
+        specs[vd.column] = Video(gop=None if whole else Gop.AUTO, short_side=side, pipeline=pipe)
+        notes.append(f"{vd.column}: H.264, short side {side}"
+                     + (", encoder GOP (whole videos)" if whole else ", GOP measured"))
     return specs, lane, notes
 
 
@@ -1164,6 +1167,7 @@ def bake_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: int
     Raises:
         TypeError: `codec` or `store` is a string, or `frames` is not an int or `None`.
     """
+    out = location(out)
     import forebay as fb
     from forebay import _nvcomp_path
 

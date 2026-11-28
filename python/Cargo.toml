@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-publish = false
+publish = false  # (the Python extension ships as the PyPI wheel)
 
 [lib]
 name = "_forebay"
@@ -17,14 +17,14 @@ workspace = true
 
 [dependencies]
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py312"] }
-forebay-index = { path = "../crates/forebay-index" }
-forebay-manifest = { path = "../crates/forebay-manifest" }
-forebay-audio = { path = "../crates/forebay-audio" }
-forebay-cuda = { path = "../crates/forebay-cuda", optional = true }
-forebay-engine = { path = "../crates/forebay-engine", optional = true }
-forebay-plan = { path = "../crates/forebay-plan", features = ["python"] }
-forebay-image = { path = "../crates/forebay-image", optional = true }
-forebay-codec = { path = "../crates/forebay-codec", optional = true }
+forebay-index = { workspace = true }
+forebay-manifest = { workspace = true }
+forebay-audio = { workspace = true }
+forebay-cuda = { workspace = true, optional = true }
+forebay-engine = { workspace = true, optional = true }
+forebay-plan = { workspace = true, features = ["python"] }
+forebay-image = { workspace = true, optional = true }
+forebay-codec = { workspace = true, optional = true }
 # HuggingFace tokenizers (tokenizer.json) for the text stage; fancy-regex: no C dependency.
 tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
 rayon = "1"

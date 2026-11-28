@@ -326,12 +326,13 @@ pub(crate) fn export_dlpack<'py>(
             "forebay tensors are exported without copying",
         ));
     }
+    // DLPack: None / -1 = the consumer synchronises itself; otherwise the stream it will use (validated before the
+    // tensor is taken, so a bad value leaves it exportable).
+    let consumer = match stream {
+        None | Some(-1) => None,
+        Some(s) => Some(consumer_stream(s)?),
+    };
     let t = take(slot)?;
-    let consumer = stream.filter(|&s| s != -1).map(|s| match s {
-        1 => std::ptr::null_mut(),
-        2 => 0x2 as cudarc::driver::sys::CUstream,
-        p => p as cudarc::driver::sys::CUstream,
-    });
     let mt = t.into_dlpack(consumer).map_err(err)?;
     // SAFETY: `mt` is a valid DLManagedTensor; the capsule destructor calls its deleter only if the
     // consumer never took ownership (it renames the capsule to "used_dltensor" when it does).
