@@ -12,7 +12,7 @@ Data: WFLW images ingested as is (`forebay.tools.ingest_images_lance`, 6,551 row
 turns RwSa's train.tsv into 7,500 face units (image row, crop box, landmarks).
 
 forebay (forebay_loader.py): one-frame image clips with the face box as the unit
-(`.image(clips={"frames": 1, "units": ...})`: only the box is decoded), a `.map` putting the
+(`.image(clips=fb.Clips(1, fb.ClipUnits(...)))`: only the box is decoded), a `.map` putting the
 landmarks into the crop (`fb.geometric.crop_points(..., coords=fb.Coords.INDEX)`), then
 `.augment(HFlip(0.5, pairs=FLIP_WFLW), RandomAffine(18, scale=0.1, translate=(0.05, 0.05),
 dist=fb.Dist.NORMAL), RandomGrayscale(0.2), RandomGamma(((0.25, 1), (1, 4)), 0.2), BoxBlur((0, 12.8),

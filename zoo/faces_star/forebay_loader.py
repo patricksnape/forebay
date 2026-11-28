@@ -115,14 +115,16 @@ def frame_units(meta):
     vids = [os.path.basename(os.path.dirname(p)) for p in open(os.path.join(meta, "videos.txt")).read().split()]
     counts = [len(os.listdir(os.path.join(meta, "frames", v))) for v in vids]
     first = np.concatenate([[0], np.cumsum(counts)[:-1]])
-    return [(int(first[v] + round(t0 * 25)), int(round(t1 * 25)) - int(round(t0 * 25)), box) for v, t0, t1, box in units]
+    f0 = [int(first[v] + round(t0 * 25)) for v, t0, _, _ in units]
+    n = [int(round(t1 * 25)) - int(round(t0 * 25)) for _, t0, t1, _ in units]
+    return fb.ClipUnits(first=f0, rows=n, box=[box for *_, box in units])
 
 
 def pipeline_frames(uri, meta, batch=8, frames=8, size=256, jitter=(0.1, 0.05), seed=0, augment=True):
     """The canonical's own data: the pre-extracted JPEG frames (ingested in frame order) through the
     image lane's clip mode: only each face box is decoded (libjpeg-turbo region + DCT scaling)."""
     p = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=batch, seed=seed))
-         .image(size=size, clips={"frames": frames, "units": frame_units(meta), "jitter": tuple(jitter)})
+         .image(size=size, clips=fb.Clips(frames, frame_units(meta), jitter=jitter))
          .map(FrameLandmarks(meta, size)))
     if augment:
         p = p.augment(*GEO, columns=("image",), targets={"lmk": fb.Role.POINTS_INDEX})

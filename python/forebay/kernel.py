@@ -203,6 +203,25 @@ class Out:
             object.__setattr__(self, "dtype", dtype_of(self.dtype, f"fb.Out({self.column!r}, dtype=)"))
 
 
+@dataclass(frozen=True)
+class Name:
+    """A kernel's registered name per variant: `base`, then the short dtype name of each column in `by`
+    (fb.kernel.Name("augment_post", "out_ptr") -> augment_post_u8, augment_post_f32, ...)."""
+    base: str
+    by: tuple = ()
+
+    def __init__(self, base: str, *by: str):
+        object.__setattr__(self, "base", base)
+        object.__setattr__(self, "by", tuple(by))
+
+    def __repr__(self):
+        return f"fb.kernel.Name({', '.join(map(repr, (self.base, *self.by)))})"
+
+    def of(self, dtypes: dict) -> str:
+        """The name for these column dtypes ({column: dtype name})."""
+        return "_".join([self.base, *(_SHORT[dtypes[c]] for c in self.by)])
+
+
 class _Special:
     def __init__(self, name):
         self.name = name
@@ -220,17 +239,21 @@ class Kernel:
     """A Triton kernel launch: `fn` (@triton.jit, or "module:name"), `args` {parameter: binding}
     for its non-constexpr parameters, `grid` (1 to 3 ints / expressions; () for a kernel a Rust
     executor launches: the declaration then states its signature only), `constexprs`,
-    `num_warps`. `name`: the registered name (built-ins; "{column}" placeholders take that
-    column's dtype); `variants`: the dtypes {column: dtype} to prebuild (forebay.kernels.bundle)."""
+    `num_warps`. `name`: the registered name (built-ins): a str, or fb.kernel.Name(base, *columns) for a
+    name per input dtype; `variants`: the dtypes {column: dtype} to prebuild (forebay.kernels.bundle)."""
     fn: object
     args: dict
     grid: tuple
     constexprs: dict = field(default_factory=dict)
     num_warps: int = 4
-    name: str | None = None
+    name: "str | Name | None" = None
     variants: tuple = ()
 
     def __post_init__(self):
+        if isinstance(self.name, str) and "{" in self.name:
+            raise TypeError(f"Kernel(name={self.name!r}): placeholders are not accepted, pass fb.kernel.Name(base, *columns)")
+        if self.name is not None and not isinstance(self.name, (str, Name)):
+            raise TypeError(f"Kernel(name=): a str or fb.kernel.Name (got {self.name!r})")
         object.__setattr__(self, "variants", tuple(
             {c: dtype_of(d, f"Kernel(variants=[{{{c!r}: ...}}])") for c, d in v.items()} for v in self.variants))
 
@@ -256,13 +279,14 @@ class Kernel:
             return hashlib.sha256(open(origin, "rb").read()).hexdigest()
         return hashlib.sha256(getattr(self.fn, "src", repr(self.fn)).encode()).hexdigest()
 
-    def template(self) -> str:
-        """The registered name with "{column}" placeholders (user kernels: name, source hash and
-        a placeholder per input column)."""
-        if self.name is not None:
+    def registered(self) -> Name:
+        """The registered name (user kernels: fn name, declaration hash and each input column's dtype)."""
+        if isinstance(self.name, Name):
             return self.name
+        if self.name is not None:
+            return Name(self.name)
         cols = [b.column for b in self.args.values() if isinstance(b, In)]
-        return f"user_{self.fn_name()}_{self.declaration_sha256()[:16]}" + "".join(f"_{{{c}}}" for c in dict.fromkeys(cols))
+        return Name(f"user_{self.fn_name()}_{self.declaration_sha256()[:16]}", *dict.fromkeys(cols))
 
     def declaration_sha256(self) -> str:
         """sha256 of everything but the input dtypes that decides the binary: the source, each
@@ -282,10 +306,7 @@ class Kernel:
 
     def variant(self, dtypes: dict) -> str:
         """The registered name for these column dtypes."""
-        import string
-
-        names = [f for _, f, _, _ in string.Formatter().parse(self.template()) if f]
-        return self.template().format(**{c: _SHORT[dtypes[c]] for c in names})
+        return self.registered().of(dtypes)
 
     def signature(self, dtypes: dict) -> dict:
         """The Triton signature (args in declaration order, then the constexprs) for these column
@@ -311,7 +332,7 @@ class Kernel:
             elif isinstance(b, (int, np.integer, Expr)):
                 sig[p] = "i32"
             else:
-                raise TypeError(f"kernel {self.template()}: argument {p}: unsupported binding {b!r}")
+                raise TypeError(f"kernel {self.registered()!r}: argument {p}: unsupported binding {b!r}")
         for p in self.constexprs:
             sig[p] = "constexpr"
         return sig

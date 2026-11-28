@@ -15,8 +15,8 @@ gen = tracking.forebay_jpeg(uri, W, batch=4, frames=16, threads=8)
 next(gen)
 base = gen.gi_frame.f_locals["pipe"]
 gen.close()
-T = base._image.clips["frames"]
-im = replace(base._image, clips=fb._clip_windows(dict(base._image.clips, windows=4)))  # stride 4 < T
+T = base._image.clips.frames
+im = replace(base._image, clips=replace(base._image.clips, window_stride=4).windowed())  # stride 4 < T
 
 
 def run(pool_mb, n=12):

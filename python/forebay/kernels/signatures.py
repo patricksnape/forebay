@@ -8,7 +8,7 @@ their kernels with them. No Triton import here: the table is read where Triton i
 """
 from __future__ import annotations
 
-from forebay.kernel import In, Kernel, i64
+from forebay.kernel import In, Kernel, Name, i64
 from forebay.options import DType
 
 _FLOAT_OUT = (DType.FLOAT32, DType.BFLOAT16, DType.FLOAT16)
@@ -57,7 +57,7 @@ def declarations() -> list:
         _k(f"{geo}:geometric_warp",
            {"src": In("src"), "dst": In("dst"), "prm": In("prm", DType.FLOAT64), **_ints("n_c", "H", "W", "ch", "cw"),
             **_i64s("s_b", "s_c", "s_h", "s_w", "d_b", "d_c", "d_h", "d_w"), "FLAGS": 0},
-           {"BLOCK": 512}, name="geometric_warp_{src}", variants=tuple({"src": d, "dst": d} for d in _WARP)),
+           {"BLOCK": 512}, name=Name("geometric_warp", "src"), variants=tuple({"src": d, "dst": d} for d in _WARP)),
         _k(f"{geo}:geometric_points",
            {**_ptrs("src", "dst", "fwd", dtype=DType.FLOAT32), **_ptrs("flip", "perm", dtype=DType.INT32),
             **_i64s("per_sample", "K"), "D": 0, "n_rows": I64}, {"BLOCK": 256}, name="geometric_points"),
@@ -65,7 +65,7 @@ def declarations() -> list:
            {**_ptrs("src", "dst", "fwd", dtype=DType.FLOAT32), "per_sample": I64, "D": 0, "n_rows": I64},
            {"BLOCK": 256}, name="geometric_boxes"),
         _k(f"{geo}:geometric_intrinsics", {"src": In("src"), "dst": In("dst"), "m": In("m", DType.FLOAT64), "B": 0},
-           {"BLOCK": 128}, name="geometric_intrinsics_{src}",
+           {"BLOCK": 128}, name=Name("geometric_intrinsics", "src"),
            variants=tuple({"src": d, "dst": d} for d in (DType.FLOAT32, DType.FLOAT64))),
         # Executor plumbing: strided -> contiguous copies (forebay_engine::exec_buf).
         _k("forebay.kernels.arrays:array_copy",
@@ -78,7 +78,7 @@ def declarations() -> list:
            {"BLOCK": 256}, name="image_crop_resize"),
         # Augment (forebay_engine::augment_exec).
         _augment_main(0, "augment_main_part", ({"out_ptr": DType.FLOAT32},)),
-        _augment_main(1, "augment_main_{out_ptr}", out_variants),
+        _augment_main(1, Name("augment_main", "out_ptr"), out_variants),
         _k(f"{aug}:augment_blur",
            {**_ptrs("x_ptr", "y_ptr", dtype=DType.FLOAT32), "on_ptr": In("on_ptr", DType.INT32),
             "sig_ptr": In("sig_ptr", DType.FLOAT32), "ks_ptr": In("ks_ptr", DType.INT32),
@@ -87,14 +87,14 @@ def declarations() -> list:
            {"x_ptr": In("x_ptr", DType.FLOAT32), "out_ptr": In("out_ptr"), "box_ptr": In("box_ptr", DType.INT32),
             **_ptrs("norm_ptr", "ev_ptr", dtype=DType.FLOAT32), "key_ptr": In("key_ptr", DType.INT64),
             "na_ptr": In("na_ptr", DType.FLOAT32), "nk_ptr": In("nk_ptr", DType.INT64),
-            **_ints("CH", "CW", "T", "FLAGS", "NDIST")}, {"BLOCK": 1024}, name="augment_post_{out_ptr}",
+            **_ints("CH", "CW", "T", "FLAGS", "NDIST")}, {"BLOCK": 1024}, name=Name("augment_post", "out_ptr"),
            variants=out_variants),
         _k(f"{aug}:augment_channel_mean", {"x_ptr": In("x_ptr"), "mean_ptr": In("mean_ptr", DType.FLOAT32), "HW": 0},
-           {"BLOCK": 1024}, name="augment_channel_mean_{x_ptr}", variants=tuple({"x_ptr": d} for d in _FLOAT_OUT)),
+           {"BLOCK": 1024}, name=Name("augment_channel_mean", "x_ptr"), variants=tuple({"x_ptr": d} for d in _FLOAT_OUT)),
         _k(f"{aug}:augment_occlude",
            {"img": In("img"), "mean": In("mean", DType.FLOAT32), "boxes": In("boxes", DType.INT64),
             **_ints("m_boxes", "C", "H", "W"), **_i64s("s_b", "s_c", "s_h", "s_w")},
-           {"BLOCK": 1024}, name="augment_occlude_{img}", variants=tuple({"img": d} for d in _FLOAT_OUT)),
+           {"BLOCK": 1024}, name=Name("augment_occlude", "img"), variants=tuple({"img": d} for d in _FLOAT_OUT)),
         _k(f"{aug}:augment_mean", {**_ptrs("part_ptr", "mean_ptr", dtype=DType.FLOAT32), "NB": 0, "INV": 0.0},
            warps=1, name="augment_mean"),
         # RandAugment (run first by the augment executor).

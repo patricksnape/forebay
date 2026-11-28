@@ -28,7 +28,7 @@ CONTOUR_HEATMAPS = fb.Heatmaps(sigma=0.75, stride=4, along=0.5, contours=CONTOUR
 
 def units(meta):
     u = np.load(os.path.join(meta, "units.npz"))
-    return u, [(int(r), 1, tuple(map(float, b))) for r, b in zip(u["row"], u["box"])]
+    return u, fb.ClipUnits(first=u["row"], rows=np.ones(len(u["row"]), np.int64), box=u["box"])
 
 
 class Landmarks:
@@ -53,7 +53,7 @@ def pipeline(uri, meta, batch=32, size=SIZE, seed=0, augment=True, texture=True,
     """augment=False: the crop only (RwSa's GetCropMatrix), normalised."""
     u, table = units(meta)
     p = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=batch, seed=seed))
-         .image(size=size, clips={"frames": 1, "units": table, "jitter": (0.0, 0.0)})
+         .image(size=size, clips=fb.Clips(1, table))
          .map(Landmarks(u["lmk"], size)))
     ops = (GEO if augment else ()) + (TEXTURE if augment and texture else (NORM,))
     p = p.augment(*ops, columns=("image",), targets={"lmk": fb.Role.POINTS_INDEX})

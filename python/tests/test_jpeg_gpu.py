@@ -61,10 +61,6 @@ def _batches(root, jpeg, steps=3, share=0.25):
     return np.concatenate(out), r
 
 
-def _hw_line(r):
-    return next(s for s in r["summary"] if s.startswith("batched JPEG decode:"))
-
-
 @gpu
 def test_hardware_exactly_reproducible(tmp_path):
     """Items go to the engine or the CPU threads by a hash of their stream position: every image always
@@ -74,7 +70,7 @@ def test_hardware_exactly_reproducible(tmp_path):
     a, _ = _batches(root, fb.Jpeg.HARDWARE)
     b, r = _batches(root, fb.Jpeg.HARDWARE)
     assert np.array_equal(a, b)
-    assert "hardware JPEG engine" in _hw_line(r) or "GPU-hybrid" in _hw_line(r)
+    assert r.hw_jpeg is not None and r.hw_jpeg.decoded > 0
 
 
 @gpu
@@ -97,7 +93,7 @@ def test_share_one_matches_gpu_decode(tmp_path):
     rows = [i for i in range(len(a)) if i % 48 % 8 != 7]   # (storage order: shuffle=fb.Shuffle.NONE)
     d = np.abs(a[rows] - b[rows])
     assert d.max() <= 8 and d.mean() < 0.5
-    done, total = (int(v) for v in _hw_line(r).split(":")[1].split(" JPEGs")[0].split(" of "))
+    done, total = r.hw_jpeg.decoded, r.hw_jpeg.jpegs
     # (lookahead decodes past the 3 batches read) every 8th image is progressive: the engine's CPU fallback
     assert total > 0 and 0 < done <= total * 7 / 8 + 1
 

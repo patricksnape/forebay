@@ -40,12 +40,11 @@ for i, (_, b) in enumerate(it2):
 assert rows2 == v.samples["row"][32:48].tolist(), "resume differs"
 print(f"window: 80 clips match plan_view, resume matches; {v.summary()['gets_per_sample']:.3f} GETs/clip predicted")
 def windowed(stride):
-    """The same clips as T-row windows every `stride` rows (fb.Pipeline.image clips["windows"])."""
-    cl = dict(base._image.clips, windows=stride)
-    return replace(base._image, clips=fb._clip_windows(cl))
+    """The same clips as T-row windows every `stride` rows (fb.Clips(window_stride=))."""
+    return replace(base._image, clips=replace(base._image.clips, window_stride=stride).windowed())
 
 
-T = base._image.clips["frames"]
+T = base._image.clips.frames
 # Windows: plan_view = lane, every clip inside its window, no row read twice within a block.
 im = windowed(T)
 p = replace(fb.Pipeline(replace(base.plan, **WIN)), _image=im).to_torch("cuda:0", threads=8)
@@ -58,7 +57,7 @@ for i, (_, b) in enumerate(p):
 rows = np.concatenate(rows)
 assert rows[:, 0].tolist() == v.samples["row"][:80].tolist(), "windowed clip rows differ"
 assert (np.diff(rows, axis=1) == 1).all(), "window frames not consecutive"
-print(f"windows of {T}: {len(im.clips['units'])} units (from {len(base._image.clips['units'])}); 80 clips match "
+print(f"windows of {T}: {len(im.clips.units)} units (from {len(base._image.clips.units)}); 80 clips match "
       f"plan_view; {v.summary()['gets_per_sample']:.3f} GETs/clip predicted")
 
 for name, plan, img in (("classic", {}, None), ("window 32 MB", WIN, None),

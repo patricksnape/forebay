@@ -22,12 +22,12 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from forebay.options import Align, Encoder, Gop, check_option
+from forebay.options import Align, Encoder, Gop, X264Preset, check_option
 
 
 @dataclass(frozen=True)
 class Video:
-    """A video transcode for fb.bake: H.264 (libx264 `preset`, `crf`), a keyframe every `gop`
+    """A video transcode for fb.bake: H.264 (libx264 `preset`: fb.X264Preset, `crf`), a keyframe every `gop`
     seconds (fb.Gop.AUTO: choose_gop for `pipeline`, default the bake's order pipeline), short side
     `short_side` (None: kept)."""
 
@@ -36,7 +36,7 @@ class Video:
     gop: "float | Gop | dict | None" = Gop.AUTO
     short_side: int | None = None
     crf: int = 20
-    preset: str = "veryfast"
+    preset: X264Preset = X264Preset.VERYFAST
     #: fb.Encoder.X264 (CPU) or NVENC (GPU encoder; crf is its constant-quality level).
     encoder: Encoder = Encoder.X264
     candidates: tuple = (0.25, 0.5, 1.0, 2.0, 4.0)
@@ -52,6 +52,7 @@ class Video:
 
     def __post_init__(self):
         object.__setattr__(self, "encoder", Encoder.of(self.encoder, "fb.Video(encoder=)"))
+        X264Preset.of(self.preset, "fb.Video(preset=)")
         check_option(self.gop, (Gop, int, float, dict, type(None)), "fb.Video(gop=)")
 
 

@@ -336,7 +336,7 @@ def profile(entry: str, name: str, pipe, batches: int = 60, warm: int = 8, out_d
         torch.cuda.synchronize()
     dt = time.perf_counter() - t0
     try:
-        findings = p.explain(print_report=False)
+        findings = p.explain(print_report=False).as_dict()
     except Exception as e:  # (the trace summary is still useful)
         findings = [f"explain failed: {type(e).__name__}: {e}"]
     it.close()

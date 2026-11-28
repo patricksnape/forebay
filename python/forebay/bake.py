@@ -35,8 +35,55 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from forebay.options import (BakeOrder, BakeStore, BlobFilter, Codec, Crop, DType, Gop, ImageFormat, Reads, Role,
-                             check_option)
+                             Shuffle, check_option)
 from forebay.tools import _manifest as M
+
+
+@dataclass(frozen=True)
+class Letterbox:
+    """Image(geometry=): the lane's letterbox, the image fitted inside (h, w) = `resize`, centred on a black
+    `out` canvas."""
+    resize: tuple
+    out: tuple
+
+    def size(self, h, w):
+        (rh, rw), (oh, ow) = self.resize, self.out
+        sc = min(rw / w, rh / h)
+        return (rh if rh / h <= rw / w else _parity(h * sc, oh)), (rw if rw / w <= rh / h else _parity(w * sc, ow))
+
+
+@dataclass(frozen=True)
+class ShortSide:
+    """Image(geometry=): the short side resized to `short` (aspect kept), then the centre `out` crop."""
+    short: int
+    out: tuple
+
+    def size(self, h, w):
+        n, (oh, ow) = self.short, self.out
+        sc = n / min(h, w)
+        return (n if h <= w else _parity(h * sc, oh)), (n if w < h else _parity(w * sc, ow))
+
+
+@dataclass(frozen=True)
+class Squash:
+    """Image(geometry=): resized to exactly (h, w) = `resize` (aspect not kept), then the centre `out` crop."""
+    resize: tuple
+    out: tuple
+
+    def size(self, h, w):
+        return self.resize
+
+
+@dataclass(frozen=True)
+class Whole:
+    """Image(geometry=): the whole image resized to `out` (no crop)."""
+    out: tuple
+
+    def size(self, h, w):
+        return self.out
+
+
+GEOMETRIES = (Letterbox, ShortSide, Squash, Whole)
 
 
 @dataclass(frozen=True)
@@ -53,15 +100,18 @@ class Image:
     #: FBZC: bytes per independent zstd frame (KiB). Smaller frames give a GPU decompressor (nvCOMP)
     #: more parallel work per image; larger ones compress slightly better.
     chunk_kb: int = 8
-    #: A deterministic image lane's resize, done here instead (fb.bake_for sets it): ("fit", rh, rw,
-    #: oh, ow) letterbox, ("short", n, oh, ow) short side n, ("squash", rh, rw, oh, ow), ("whole", oh,
-    #: ow). Each image is stored at the size the lane would resize it to, with dimensions of the output's
-    #: parity so the lane's centring offsets are whole pixels: the lane then copies pixels 1:1.
-    geometry: tuple | None = None
+    #: A deterministic image lane's resize, done here instead (fb.bake_for sets it): forebay.bake
+    #: Letterbox, ShortSide, Squash or Whole. Each image is stored at the size the lane would resize it
+    #: to, with dimensions of the output's parity so the lane's centring offsets are whole pixels: the
+    #: lane then copies pixels 1:1.
+    geometry: Letterbox | ShortSide | Squash | Whole | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "codec", Codec.of_any(self.codec, "fb.Image(codec=)",
                                                        (Codec.JPEG, Codec.PNG, Codec.FBZC, Codec.RAW)))
+        if self.geometry is not None and not isinstance(self.geometry, GEOMETRIES):
+            raise TypeError("fb.Image(geometry=): forebay.bake Letterbox, ShortSide, Squash or Whole "
+                            f"(got {self.geometry!r})")
         if self.codec is Codec.RAW and not self.geometry:
             raise ValueError("Image(fb.Codec.RAW) stores a deterministic lane's output: needs geometry (fb.bake_for sets it)")
 
@@ -71,7 +121,7 @@ class Image:
 
     def label(self) -> str:
         s = self.codec.value + (f" q{self.quality}" if self.codec is Codec.JPEG else "") + (
-            f" as the lane resizes ({self.geometry[0]})" if self.geometry else "") + (
+            f" as the lane resizes ({type(self.geometry).__name__})" if self.geometry else "") + (
             f" {self.chunk_kb} KiB frames" if self.codec is Codec.FBZC and self.chunk_kb != 8 else "")
         return s + (f" short side <= {self.short_side}" if self.short_side else "") + (
             f" long side <= {self.max_side}" if self.max_side else "")
@@ -170,29 +220,12 @@ def _parity(x: float, like: int) -> int:
     return max(n, 1)
 
 
-def _geometry_size(h, w, g):
-    kind = g[0]
-    if kind == "fit":
-        rh, rw, oh, ow = g[1:]
-        sc = min(rw / w, rh / h)
-        return (rh if rh / h <= rw / w else _parity(h * sc, oh)), (rw if rw / w <= rh / h else _parity(w * sc, ow))
-    if kind == "short":
-        n, oh, ow = g[1:]
-        sc = n / min(h, w)
-        return (n if h <= w else _parity(h * sc, oh)), (n if w < h else _parity(w * sc, ow))
-    if kind == "squash":
-        return g[1], g[2]
-    if kind == "whole":
-        return g[1], g[2]
-    raise ValueError(f"geometry {g!r}")
-
-
 def _resized(img, spec, role):
     import cv2
 
     h, w = img.shape[:2]
     if getattr(spec, "geometry", None):
-        nh, nw = _geometry_size(h, w, spec.geometry)
+        nh, nw = spec.geometry.size(h, w)
         if (nh, nw) == (h, w):
             return img
         return cv2.resize(img, (nw, nh), interpolation=cv2.INTER_NEAREST if role is Role.MASK else cv2.INTER_AREA)
@@ -224,7 +257,7 @@ def _encode_image(img, spec, role) -> bytes:
 def _lane_output(img, g) -> np.ndarray:
     """The lane's output [3, oh, ow] uint8 from the image at the lane's resize size (geometry `g`):
     letterboxes centred on black, centre crops cut, as the lane does (whole-pixel offsets)."""
-    oh, ow = (g[3], g[4]) if g[0] in ("fit", "squash") else (g[2], g[3]) if g[0] == "short" else (g[1], g[2])
+    oh, ow = g.out
     h, w = img.shape[:2]
     out = np.zeros((oh, ow, 3), np.uint8)
     # Destination / source windows of the centred (oh, ow) view of the image.
@@ -711,6 +744,20 @@ def _carry_annotations(src, out_uri: str, rep) -> None:
         rep.notes.append(f"annotation sets carried: {', '.join(sorted(os.listdir(a)))} (re-joined by source key)")
 
 
+def _lane_geometry(im):
+    """The deterministic resize of image lane spec `im` (a Letterbox / ShortSide / Squash / Whole), or None
+    (random crops)."""
+    oh, ow = im.size
+    cr = im.crop_resize   # (.image() stores an int crop_resize as a 1-tuple: the short side)
+    if im.crop is Crop.NONE:
+        return Letterbox((oh, ow), (oh, ow)) if im.letterbox else Whole((oh, ow))
+    if im.crop is Crop.CENTER and cr is not None:
+        if len(cr) == 1:
+            return ShortSide(cr[0], (oh, ow))
+        return Letterbox(tuple(cr), (oh, ow)) if im.letterbox else Squash(tuple(cr), (oh, ow))
+    return None
+
+
 def plan_bake(pipe, codec: Codec | None = None, store: BakeStore = BakeStore.COMPACT) -> tuple[dict, dict, list]:
     """What fb.bake_for would do for `pipe`: ({column: transcode spec}, {lane: changed settings for
     the baked pipeline}, notes). Deterministic image resizes (letterbox, squash, centre crops) are
@@ -730,18 +777,7 @@ def plan_bake(pipe, codec: Codec | None = None, store: BakeStore = BakeStore.COM
     specs, lane, notes = {}, {}, []
     for im in [x for x in (pipe._image, *pipe._more_images) if x is not None]:
         oh, ow = im.size
-        if im.crop is Crop.NONE and im.letterbox:
-            g = ("fit", oh, ow, oh, ow)
-        elif im.crop is Crop.NONE:
-            g = ("whole", oh, ow)
-        elif im.crop is Crop.CENTER and isinstance(im.crop_resize, int):
-            g = ("short", im.crop_resize, oh, ow)
-        elif im.crop is Crop.CENTER and im.crop_resize is not None and im.letterbox:
-            g = ("fit", *im.crop_resize, oh, ow)
-        elif im.crop is Crop.CENTER and im.crop_resize is not None:
-            g = ("squash", *im.crop_resize, oh, ow)
-        else:
-            g = None
+        g = _lane_geometry(im)
         side = max(256, 32 * round(1.43 * min(oh, ow) / 32))
         short_edge = None
         if im.crop is Crop.SHORT_EDGE and im.crop_resize is not None:
@@ -1019,7 +1055,8 @@ def baked_pipeline(pipe, out: str, codec: Codec | None = None, endpoint: str | N
     if p2._image is not None and p2._image.column in lane:
         p2 = replace(p2, _image=replace(p2._image, **lane[p2._image.column]))
     p2 = replace(p2, _more_images=tuple(replace(m, **lane.get(m.column, {})) for m in p2._more_images))
-    if reads is not Reads.ITEMS:
+    # (Shuffle.NONE: storage order is the point, and a block plan reorders it; its reads are sequential anyway)
+    if reads is not Reads.ITEMS and p2.plan.shuffle is not Shuffle.NONE:
         bp = block_plan(p2)
         if bp is not None:
             blocked = replace(p2, plan=replace(p2.plan, window=bp[0]))

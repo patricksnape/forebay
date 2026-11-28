@@ -18,7 +18,9 @@ in exactly the order they read it.
 
 Options are enums and small specs, never strings (`forebay.options`, re-exported as `fb.*`):
 `fb.Plan(ds, shuffle=fb.Runs(64))`, `.image(crop=fb.Crop.CENTER, jpeg=fb.Jpeg.HARDWARE)`. A string raises a
-`TypeError` naming the member to pass; `fb.Crop("center")` parses a wire name (configs, CLIs).
+`TypeError` naming the member to pass; `fb.Crop("center")` parses a wire name (configs, CLIs). Structured
+inputs are dataclasses, not dicts or tagged tuples: `.image(clips=fb.Clips(8, fb.ClipUnits(first, rows, box)))`,
+`Pipeline.explain()` returns a `Report` (`.findings`, `.loader_bound`, `.as_dict()` for JSON).
 
 ## Layout
 | path | contents |

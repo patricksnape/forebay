@@ -400,7 +400,28 @@ class Encoder(Option):
     NVENC = "nvenc"
 
 
+class X264Preset(Option):
+    """fb.Video(preset=): libx264's speed / size trade-off, fastest (largest) to slowest (smallest)."""
+    ULTRAFAST = "ultrafast"
+    SUPERFAST = "superfast"
+    VERYFAST = "veryfast"
+    FASTER = "faster"
+    FAST = "fast"
+    MEDIUM = "medium"
+    SLOW = "slow"
+    SLOWER = "slower"
+    VERYSLOW = "veryslow"
+
+
 # --- annotations
+
+
+class AttrKind(Option):
+    """An attribute's kind (Attributes.kinds): CATEGORY (int codes with names), NUMERIC (float64) or TAGS
+    (several category codes per row). Annotations declare one with fb.Category() / Numeric() / Tags()."""
+    CATEGORY = "category"
+    NUMERIC = "numeric"
+    TAGS = "tags"
 
 
 class Match(Option):
@@ -410,6 +431,16 @@ class Match(Option):
 
 
 # --- reports
+
+
+class Lane(Option):
+    """What a plan view describes (PlanView.kind): the pipeline's lane."""
+    IMAGE = "image"
+    VIDEO = "video"
+    AUDIO = "audio"
+    TENSOR = "tensor"
+    PATCHES = "patch"
+    ROWS = "rows"
 
 
 class FindingKind(Option):
@@ -429,4 +460,4 @@ class Severity(Option):
 __all__ = ["Option", "Shuffle", "Runs", "Blocks", "RulePolicy", "Multi", "SourceKind", "Crop", "Resize",
            "ImageFormat", "Decompress", "Jpeg", "Interpolation", "Align", "Short", "VideoDecode", "Fit", "VideoCrop",
            "VideoOutput", "OnError", "Blobs", "DType", "BlobFilter", "Dist", "EraseMode", "MixupMode", "Coords", "Codec", "Role",
-           "BakeOrder", "BakeStore", "Reads", "Gop", "Encoder", "Match", "FindingKind", "Severity"]
+           "BakeOrder", "BakeStore", "Reads", "Gop", "Encoder", "X264Preset", "AttrKind", "Match", "Lane", "FindingKind", "Severity"]

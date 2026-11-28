@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from forebay.options import Multi, RulePolicy
+from forebay.options import AttrKind, Multi, RulePolicy
 
 
 # ---------------------------------------------------------------------------------------------
@@ -51,7 +51,7 @@ def where_mask(expr: str, attrs) -> np.ndarray:
 
     def cat_value(name, v):
         names = attrs.names.get(name)
-        if names is None or attrs.kinds.get(name) not in ("category", "tags"):
+        if names is None or attrs.kinds.get(name) not in (AttrKind.CATEGORY, AttrKind.TAGS):
             return v
         if isinstance(v, (list, tuple)):
             return [cat_value(name, x) for x in v]
@@ -104,19 +104,19 @@ def where_mask(expr: str, attrs) -> np.ndarray:
                     a = cat_value(comp.id, a)
                 kind = attrs.kinds.get(left.id) if isinstance(left, ast.Name) else None
                 rkind = attrs.kinds.get(comp.id) if isinstance(comp, ast.Name) else None
-                if isinstance(op, (ast.In, ast.NotIn)) and rkind == "tags":
+                if isinstance(op, (ast.In, ast.NotIn)) and rkind is AttrKind.TAGS:
                     # 'rare' in tags: the row has that tag.
                     want = set(a if isinstance(a, list) else [a])
                     r = np.array([bool(want & set(x.tolist())) for x in b])
                     r = ~r if isinstance(op, ast.NotIn) else r
                 elif isinstance(op, (ast.In, ast.NotIn)):
-                    if kind == "tags":
+                    if kind is AttrKind.TAGS:
                         bs = set(b if isinstance(b, list) else [b])
                         r = np.array([bool(bs & set(x.tolist())) for x in a])
                     else:
                         r = np.isin(a, b)
                     r = ~r if isinstance(op, ast.NotIn) else r
-                elif kind == "tags" and isinstance(op, (ast.Eq, ast.NotEq)):
+                elif kind is AttrKind.TAGS and isinstance(op, (ast.Eq, ast.NotEq)):
                     r = np.array([b in set(x.tolist()) for x in a])
                     r = ~r if isinstance(op, ast.NotEq) else r
                 else:
@@ -144,9 +144,9 @@ def _groups(attrs, attr):
         raise ValueError(f"unknown attribute {attr!r} (have {sorted(attrs.keys())})")
     kind = attrs.kinds.get(attr)
     v = attrs[attr]
-    if kind == "tags":
+    if kind is AttrKind.TAGS:
         return None, v, attrs.names.get(attr)
-    if kind == "numeric":
+    if kind is AttrKind.NUMERIC:
         a = np.asarray(v, float)
         if np.isfinite(a).all() and (a == np.round(a)).all():
             uniq, inv = np.unique(a, return_inverse=True)  # integer values group by value
@@ -304,7 +304,7 @@ class Weight(Term):
     attr: str
 
     def factors(self, attrs, mask):
-        if attrs.kinds.get(self.attr) != "numeric":
+        if attrs.kinds.get(self.attr) is not AttrKind.NUMERIC:
             raise ValueError(f"Weight({self.attr!r}) needs a numeric attribute")
         w = np.nan_to_num(np.asarray(attrs[self.attr], float), nan=0.0)
         if (w < 0).any():
@@ -510,7 +510,7 @@ def unit_attributes(attrs, units) -> UnitAttributes:
             if c in it["names"]:
                 names[c] = it["names"][c]
     if "seconds" not in vals:
-        vals["seconds"], kinds["seconds"] = end - start, "numeric"
+        vals["seconds"], kinds["seconds"] = end - start, AttrKind.NUMERIC
     if "row" not in vals:  # the unit's video, e.g. Distinct("row"): one unit per video in a batch
-        vals["row"], kinds["row"] = row.astype(np.int32), "category"
+        vals["row"], kinds["row"] = row.astype(np.int32), AttrKind.CATEGORY
     return UnitAttributes(vals, kinds, names, row, start, end)

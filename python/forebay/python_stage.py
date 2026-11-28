@@ -30,7 +30,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from forebay.options import Blobs, OnError
+from forebay.options import Blobs, Lane, OnError
 
 
 @dataclass(frozen=True)
@@ -238,5 +238,5 @@ def plan_view_python(pipe, steps, start):
         st["gets"].append(float(len(uses)))  # upper bound: reads before coalescing
         st["fetched"].append(float(sum(by)))
     sm["seed"] = np.asarray(sm["seed"], dtype=np.uint64)
-    return PlanView(sm, st, kind="rows", source=pipe.plan.source.uri, batch=pipe.plan.local_batch,
+    return PlanView(sm, st, kind=Lane.ROWS, source=pipe.plan.source.uri, batch=pipe.plan.local_batch,
                     shuffle=pipe.plan.shuffle, epoch_samples=src.len, ceiling=pipe._state.get("ceiling"))

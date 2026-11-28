@@ -47,15 +47,33 @@ class Finding:
     kind: FindingKind = FindingKind.SPEED
 
 
+@dataclass(frozen=True)
+class HwJpeg:
+    """Batched nvJPEG decode in an image pipeline: `decoded` of the `jpegs` JPEGs went to the batched
+    workers (the rest to the decode threads); engine: the GPU's hardware JPEG engine (else nvJPEG's
+    GPU-hybrid batched decode)."""
+    decoded: int
+    jpegs: int
+    engine: bool
+
+
 @dataclass
 class Report:
+    """Pipeline.explain(): `summary` (lines of text), `findings` (Finding: what to change, most valuable
+    first), `loader_bound` (the training loop waits on the loader) and per-lane facts (hw_jpeg).
+    print(report) shows it; as_dict() is its JSON form (wire names)."""
     summary: list = field(default_factory=list)
     findings: list = field(default_factory=list)
+    loader_bound: bool | None = None
+    hw_jpeg: HwJpeg | None = None
+
+    def __str__(self):
+        return self.text()
 
     def text(self) -> str:
         out = ["forebay explain", "=" * 15, *self.summary, ""]
         if not self.findings:
-            if any(line.startswith("verdict: loader-bound") for line in self.summary):
+            if self.loader_bound:
                 out.append("No recommendation: the loader binds, but none of explain()'s checks found the cause "
                            "(see the summary; pipe.ceiling(step) shows whether it matters for training).")
             else:
@@ -66,7 +84,10 @@ class Report:
         return "\n".join(out)
 
     def as_dict(self) -> dict:
-        return {"summary": self.summary, "findings": [f.__dict__ for f in self.findings]}
+        """JSON-ready: enums as their wire names."""
+        return {"summary": list(self.summary), "loader_bound": self.loader_bound,
+                "hw_jpeg": None if self.hw_jpeg is None else self.hw_jpeg.__dict__ | {},
+                "findings": [f.__dict__ | {"kind": f.kind.value} for f in self.findings]}
 
 
 def _mb(b):
@@ -111,7 +132,7 @@ def _steady(st) -> dict:
     return s
 
 
-def explain(pipe, print_report: bool = True) -> dict:
+def explain(pipe, print_report: bool = True) -> Report:
     st = pipe._state.get("stats")
     if not st or not st["lanes"]:
         raise RuntimeError("iterate the pipeline for a while (a few hundred clips) before explain()")
@@ -137,7 +158,7 @@ def explain(pipe, print_report: bool = True) -> dict:
         r.summary.append(f"first batch after {st['startup']:.1f} s (planning, lane start-up; excluded above)")
     if print_report:
         print(r.text())
-    return r.as_dict()
+    return r
 
 
 def _map_note(st, r) -> None:
@@ -354,7 +375,7 @@ def _explain_video(pipe, st) -> Report:
                 "video can't be region-decoded: every frame is decoded whole and the crop is cut after. "
                 "Re-encoding each video (or unit) cropped to its box (plus the jitter margin) decodes only "
                 "those pixels (300VW faces: 2.7k -> 18k frames/s); alternatively store the frames as JPEG "
-                "rows and use .image(clips=...), which decodes only the region (12.75k frames/s)",
+                "rows and use .image(clips=fb.Clips(...)), which decodes only the region (12.75k frames/s)",
                 "ffmpeg -i in.mp4 -vf crop=W:H:X:Y (even integer X, Y, W, H) -c:v libx264 -crf 18 out.mp4 per "
                 "box with margin, then shift the boxes by (X, Y)",
                 gain=gain))
@@ -396,6 +417,7 @@ def _explain_video(pipe, st) -> Report:
             "repeat another clip of the same batch",
             "forebay.debug(log=True) prints each failure", kind=FindingKind.QUALITY))
     f.sort(key=lambda x: (x.kind is not FindingKind.SPEED, -x.gain))
+    r.loader_bound = loader_bound
     return r
 
 
@@ -433,6 +455,7 @@ def _explain_image(pipe, st) -> Report:
         hw_batch = (pipe._tuning.hw_jpeg_batch if pipe._tuning and pipe._tuning.hw_jpeg_batch else 64)
         hw_busy = c.get("hw_ns", 0) / 1e9 / max(wall * max(pipe._tuning.hw_jpeg_workers if pipe._tuning and
                                                             pipe._tuning.hw_jpeg_workers else 4, 1), 1e-9)
+        r.hw_jpeg = HwJpeg(int(c.get('hw_jpeg', 0)), int(c.get('jpeg', 0)), c["hw_backend"] == 1)
         r.summary.append(f"batched JPEG decode: {c.get('hw_jpeg', 0)} of {c.get('jpeg', 0)} JPEGs ("
                          f"{100 * c.get('hw_jpeg', 0) / max(c.get('jpeg', 0), 1):.0f}%) by {who}; the decode threads took "
                          f"the rest; batched workers {100 * min(hw_busy, 1):.0f}% busy; {c.get('hw_calls', 0)} calls, "
@@ -487,6 +510,7 @@ def _explain_image(pipe, st) -> Report:
                  "or more CPU per GPU") if jpeg else
                 "bake at the training size (forebay.bake.bake_for), or more CPU per GPU", kind=FindingKind.COST))
     _explain_reads(pipe, st, r, wall, unit, loader_bound)
+    r.loader_bound = loader_bound
     return r
 
 
@@ -638,6 +662,7 @@ def _explain_audio(pipe, st) -> Report:
                 "a cheaper-to-decode storage format (PCM / WAV decodes ~10x faster than FLAC, at ~2x the bytes), "
                 "or more CPU per GPU", kind=FindingKind.COST))
     _explain_view_reads(pipe, st, r, wall, "clips", loader_bound)
+    r.loader_bound = loader_bound
     return r
 
 
@@ -750,6 +775,7 @@ def _explain_patches(pipe, st) -> Report:
             "deliver the stored dtype (no intensity= scaling on the host side) or smaller patches",
             kind=FindingKind.COST))
     r.findings.sort(key=lambda x: -x.gain)
+    r.loader_bound = loader_bound
     return r
 
 
@@ -841,6 +867,7 @@ def _explain_tensor(pipe, st) -> Report:
             "store several items per row (one blob holding K items' tensors), so one GET serves K items",
             gain=1.0 if not loader_bound else min(3.0, SMALL_GET_MB / max(s["mb_per_get"], 1e-3)),
             kind=FindingKind.SPEED if loader_bound else FindingKind.COST))
+    r.loader_bound = loader_bound
     return r
 
 
@@ -869,4 +896,5 @@ def _explain_python(pipe, st) -> Report:
         r.findings.append(Finding(
             "Reads bind", f"the reader spent {t['read_s']:.1f} s of {wall:.1f} s reading",
             "Plan(window=fb.Window(...)) or shuffle=fb.Runs(k) merges reads (pipe.tradeoffs())", gain=1.5))
+    r.loader_bound = waits / wall > 0.2
     return r

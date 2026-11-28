@@ -375,6 +375,16 @@ def gpu_augment_batched(img1, img2, flow, g, crop=(368, 768), scale=(-0.2, 0.6),
     return a, b, f, valid
 
 
+def sintel_clips(u, codec):
+    """convert_flow_png's units.json ({"units": [[first, n, box], ...], "extra_rows": [...]}) as 2-frame
+    fb.Clips delivering each pair's flow (codec: fb.Codec.SHUFFLE_ZSTD or FBZC)."""
+    import forebay as fb
+
+    first, rows, box = zip(*u["units"])
+    units = fb.ClipUnits(first, rows, box, extra_row=u["extra_rows"])
+    return fb.Clips(2, units, extra=fb.ClipExtra("flow", fb.DType.FLOAT32, (436, 1024, 2), codec))
+
+
 def forebay_raw(uri: str, batch: int = 6, shape=(436, 1024), crop=(368, 768), scale=(-0.2, 0.6), batched: bool = True):
     import numpy as np
     import forebay as fb
@@ -406,9 +416,7 @@ def forebay_png(uri: str, batch: int = 6, crop=(368, 768), scale=(-0.2, 0.6), au
     u = json.load(open(units or os.path.join(uri, "units.json")))
     pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), batch=batch))
             .image(size=(436, 1024), dct_scaling=False, staging_mb=staging_mb, format=fb.ImageFormat(format), decompress=fb.Decompress(decompress),
-                   clips={"frames": 2, "units": u["units"], "extra_rows": u["extra_rows"],
-                          "extra": {"blob": "flow", "dtype": "float32", "shape": (436, 1024, 2),
-                                    "codec": fb.Codec(flow_codec)}})
+                   clips=sintel_clips(u, fb.Codec(flow_codec)))
             .to_torch("cuda:0", threads=threads, **({"lookahead": lookahead} if lookahead else {}),
                       **({"io_limit": io_limit} if io_limit else {})))
     g = np.random.default_rng(0)

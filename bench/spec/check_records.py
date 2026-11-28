@@ -140,7 +140,7 @@ lines = take(fb.Pipeline(fb.Plan(fb.Dataset(jl), batch=B, shuffle=fb.Shuffle.NON
              .python(lambda s: {"caption": json.loads(bytes(s["line"]))["caption"]}), 2)
 assert lines[0]["caption"][3] == "caption 3"
 a = fb.attributes(fb.Dataset(jl))
-assert a["label"][:3].tolist() == [0, 1, 2] or a.kinds["label"] == "category"
+assert a["label"][:3].tolist() == [0, 1, 2] or a.kinds["label"] is fb.AttrKind.CATEGORY
 print("JSONL: line blobs + parsed fields as attributes", {k: a.kinds[k] for k in a.keys()})
 for d in (root, whole, jl):
     shutil.rmtree(d)

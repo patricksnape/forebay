@@ -14,6 +14,7 @@ import torch
 import forebay as fb
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "loadbench"))
+from loadbench.loaders.flow import sintel_clips  # noqa: E402
 from loadbench.loaders.flow_triton import gpu_augment_triton  # noqa: E402
 
 S = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~/.cache/claude-scratch/datasets/flow/sintel")
@@ -23,9 +24,7 @@ u = json.load(open(os.path.join(S, "lance-png", "units.json")))
 def base():
     return (fb.Pipeline(fb.Plan(fb.Dataset(os.path.join(S, "lance-png")), batch=6))
             .image(size=(436, 1024), dct_scaling=False, staging_mb=96,
-                   clips={"frames": 2, "units": u["units"], "extra_rows": u["extra_rows"],
-                          "extra": {"blob": "flow", "dtype": "float32", "shape": (436, 1024, 2),
-                                    "codec": fb.Codec.SHUFFLE_ZSTD}})
+                   clips=sintel_clips(u, fb.Codec.SHUFFLE_ZSTD))
             .to_torch("cuda:0", threads=10))
 
 

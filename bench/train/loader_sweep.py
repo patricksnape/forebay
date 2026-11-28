@@ -105,9 +105,8 @@ def main():
                     r = C.time_loader(g, a.steps, 0)
                 if jpeg == "hardware":
                     try:
-                        line = next(x for x in g.gi_frame.f_locals["tp"].explain(print_report=False)["summary"]
-                                    if x.startswith("batched JPEG decode:"))
-                        info["hw"] = line
+                        hw = g.gi_frame.f_locals["tp"].explain(print_report=False).hw_jpeg
+                        info["hw"] = hw.__dict__ if hw else None
                     except Exception as e:  # noqa: BLE001
                         info["hw"] = repr(e)[:200]
                 g.close()

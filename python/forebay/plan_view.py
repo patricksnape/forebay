@@ -8,22 +8,22 @@
     view.estimate(latency_ms=25, bandwidth_gbps=1, concurrency=64, decode_ms_per_sample=0.5)
     pipe.plan_view(shuffle=fb.Runs(64)).summary()   # compare another plan
 
-Columns by pipeline (view.kind):
-- image. samples: step, slot, position, epoch, unit (planned unit), row (first dataset row read),
+Columns by pipeline (view.kind, a fb.Lane):
+- IMAGE. samples: step, slot, position, epoch, unit (planned unit), row (first dataset row read),
   rows (rows read: clip frames), label, bytes, copy (window plans: which use of the row this epoch).
   steps: step, merge_group (first step of the merge group its reads go out with), samples, reads,
   bytes, gets, fetched (merged GETs split between the steps they serve, by bytes; window plans: a
   window's block reads at its first step), window, well_formed (the batch satisfies the rule).
-- audio. samples: step, slot, position, epoch, row, bucket, duration (manifest, s), seconds
+- AUDIO. samples: step, slot, position, epoch, row, bucket, duration (manifest, s), seconds
   (delivered: cut to max_seconds or the window), bytes. steps: step, bucket, samples, reads, bytes,
   gets, fetched, batch_seconds (T of the [B, C, T] batch), audio_seconds, padded_seconds, pool_hits
   and decoded_seconds (Tuning(decoded_pool_mb): uses served from the host decoded pool; samples
   pool_hit).
-- tensor. samples: step, slot, position, epoch, row, label (the dataset's `label` column, -1
+- TENSOR. samples: step, slot, position, epoch, row, label (the dataset's `label` column, -1
   without one), bytes, ok (every tensor has the configured size). steps: step, samples, reads,
   bytes, gets (one per part_size segment of each tensor: the lane streams tensors one by one),
   fetched.
-- video. samples: step, slot, position, epoch, unit, row (video), copy, bucket, lo / hi (the
+- VIDEO. samples: step, slot, position, epoch, unit, row (video), copy, bucket, lo / hi (the
   unit's span, s), draw (clip draw in [0, 1)), duration / width / height (the video's), and with
   resolve=True: ok (plannable), t0, span (s), frames (shown), decoded (frames the lane decodes:
   exact where decoded_exact, from the clip's media; else scaled by the sampled share),
@@ -39,6 +39,8 @@ import sqlite3
 
 import numpy as np
 
+from forebay.options import Lane
+
 #: NVDEC defaults (RTX 2060 SUPER, 3 sessions; python -m forebay.tools.calibrate measures yours):
 #: fixed per-picture cost in equivalent pixels, H.264 frames/s at 720p.
 PICTURE_PX = 0.19e6
@@ -47,12 +49,12 @@ NVDEC_FPS_720P = 1227.0
 
 class PlanView:
     def __init__(self, samples: dict, steps: dict, *, source: str, batch: int, shuffle, epoch_samples: int,
-                 ceiling: dict | None = None, kind: str = "image", resolved: bool = True):
+                 ceiling: dict | None = None, kind: Lane = Lane.IMAGE, resolved: bool = True):
         self.samples = {k: np.asarray(v) for k, v in samples.items()}
         self.steps = {k: np.asarray(v) for k, v in steps.items()}
         self.source, self.batch, self.shuffle = source, batch, shuffle
-        #: "image", "audio" or "video"; video request / decode columns need resolve=True.
-        self.kind, self.resolved = kind, resolved
+        #: The lane (fb.Lane); video request / decode columns need resolve=True.
+        self.kind, self.resolved = Lane.of(kind, "PlanView(kind=)"), resolved
         self.epoch_samples = epoch_samples
         #: The IO-free limit measured by Pipeline.ceiling(), if it ran.
         self.ceiling = ceiling
@@ -61,7 +63,7 @@ class PlanView:
         s = self.summary()
         reads = (f"{s['gets_per_sample']:.2f} GETs / sample, {s['mb_per_get']:.2f} MB / GET" if "gets_per_sample" in s
                  else "requests: resolve=True")
-        return f"PlanView({self.kind}: {self.source}, shuffle={self.shuffle!r}, {s['steps']} steps x {self.batch}: {reads})"
+        return f"PlanView({self.kind.value}: {self.source}, shuffle={self.shuffle!r}, {s['steps']} steps x {self.batch}: {reads})"
 
     def to_sqlite(self, path: str = ":memory:", estimate: dict | None = None) -> sqlite3.Connection:
         """The view as a SQLite database (a connection; `path` a file to keep it): tables `samples`
@@ -74,7 +76,7 @@ class PlanView:
         for name, cols in (("samples", self.samples), ("steps", self.steps)):
             _table(con, name, cols)
             con.execute(f"CREATE INDEX {name}_step ON {name}(step)")
-        meta = {"kind": self.kind, "source": self.source, "batch": self.batch, "shuffle": self.shuffle.value,
+        meta = {"kind": self.kind.value, "source": self.source, "batch": self.batch, "shuffle": self.shuffle.value,
                 "resolved": self.resolved, "epoch_samples": self.epoch_samples, "ceiling": self.ceiling,
                 "summary": self.summary()}
         if estimate is not None:
@@ -130,14 +132,14 @@ class PlanView:
         if "bucket" in st and n:
             b, c = np.unique(st["bucket"], return_counts=True)
             out["batches_per_bucket"] = {int(k): int(v) for k, v in zip(b, c)}
-        if self.kind == "audio" and n:
+        if self.kind is Lane.AUDIO and n:
             d = sm["duration"][~np.isnan(sm["duration"])]
             if len(d):
                 out["duration_s"] = {q: float(np.percentile(d, q)) for q in (5, 50, 95)}
             total = float(st["samples"] @ st["batch_seconds"])
             out.update(audio_seconds=float(st["audio_seconds"].sum()),
                        padded_fraction=float(st["padded_seconds"].sum()) / max(total, 1e-9))
-        if self.kind == "video" and n:
+        if self.kind is Lane.VIDEO and n:
             d = sm["duration"][~np.isnan(sm["duration"])]
             if len(d):
                 out["video_duration_s"] = {q: float(np.percentile(d, q)) for q in (5, 50, 95)}
@@ -148,9 +150,9 @@ class PlanView:
                            short_fraction=float(sm["short"][ok].mean()) if ok.any() else 0.0,
                            decoded_per_shown=float(sm["decoded"][ok].sum() / max(sm["frames"][ok].sum(), 1)),
                            decoded_px_per_step=float(st["decoded_px"].mean()))
-        if "bytes" in sm and n and (self.kind != "video" or self.resolved):
+        if "bytes" in sm and n and (self.kind is not Lane.VIDEO or self.resolved):
             out["bytes_per_sample"] = {q: float(np.percentile(sm["bytes"], q)) for q in (5, 50, 95)}
-        if "gets" in st and (self.kind != "video" or self.resolved):
+        if "gets" in st and (self.kind is not Lane.VIDEO or self.resolved):
             gets, fetched = float(st["gets"].sum()), float(st["fetched"].sum())
             out.update(gets_per_step=gets / max(steps, 1), gets_per_sample=gets / max(n, 1),
                        mb_per_get=fetched / max(gets, 1) / 1e6,
@@ -186,24 +188,24 @@ class PlanView:
         conc = concurrency or (64 if remote else 16)
         st = self.steps
         io = st["gets"] / conc * lat + st["fetched"] / bw * 1e3
-        if self.kind == "video" and not self.resolved and decode_ms_per_sample is None:
+        if self.kind is Lane.VIDEO and not self.resolved and decode_ms_per_sample is None:
             raise ValueError("video estimates need plan_view(resolve=True) (requests and decode work)")
         if decode_ms_per_sample is not None:
             dec = st["samples"] * decode_ms_per_sample / decode_threads
             if "chunks" in st and "pool_hits" in st:  # patches: decompression scales with chunks
                 dec = dec * (st["chunks"] - st["pool_hits"]) / np.maximum(st["chunks"], 1)
-            elif "pool_hits" in st and self.kind == "image":  # images: hits are not decoded
+            elif "pool_hits" in st and self.kind is Lane.IMAGE:  # images: hits are not decoded
                 dec = dec * (st["samples"] - st["pool_hits"]) / np.maximum(st["samples"], 1)
-        elif self.kind == "video":
+        elif self.kind is Lane.VIDEO:
             pp, ref_px, fps, nvdec_src = _nvdec()
             dec = (st["decoded"] * pp + st["decoded_px"]) / ((pp + ref_px) * fps) * 1e3
-        elif self.kind == "audio" and decode_ms_per_audio_second is not None:
+        elif self.kind is Lane.AUDIO and decode_ms_per_audio_second is not None:
             # Whole files of the decoded-pool misses (the lane decodes a file whole, then cuts).
             secs = st["decoded_seconds"] if "decoded_seconds" in st else st["audio_seconds"]
             dec = secs * decode_ms_per_audio_second / decode_threads
         else:
             dec = np.zeros_like(io)
-        if self.kind == "tensor":
+        if self.kind is Lane.TENSOR:
             h2d = st["bytes"] / ((h2d_gbps or _h2d_gbps()) * 1e9) * 1e3
         else:
             h2d = np.zeros_like(io)
@@ -223,7 +225,7 @@ class PlanView:
             "samples_per_s": stages[binding],
             "stage_samples_per_s": stages,
             "binding": binding,
-            "model": {"nvdec": nvdec_src if self.kind == "video" and decode_ms_per_sample is None else None,
+            "model": {"nvdec": nvdec_src if self.kind is Lane.VIDEO and decode_ms_per_sample is None else None,
                       "latency_ms": lat, "bandwidth_gbps": bw / 1e9, "concurrency": conc,
                       "decode_ms_per_sample": decode_ms_per_sample, "decode_threads": decode_threads,
                       "step_ms": train},

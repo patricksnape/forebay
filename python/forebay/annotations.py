@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from forebay.options import Match
+from forebay.options import AttrKind, Match
 
 
 @dataclass(frozen=True)
@@ -48,11 +48,12 @@ class Tags:
     sep: str = ","
 
 
-KINDS = {"category": Category, "numeric": Numeric, "tags": Tags}
-
-
-def _kind_name(k) -> str:
-    return {Category: "category", Numeric: "numeric", Tags: "tags"}[type(k)]
+def _kind_of(k) -> AttrKind:
+    """The AttrKind of a column declaration (fb.Category() / Numeric() / Tags())."""
+    m = {Category: AttrKind.CATEGORY, Numeric: AttrKind.NUMERIC, Tags: AttrKind.TAGS}.get(type(k))
+    if m is None:
+        raise TypeError(f"annotation column kind: expected fb.Category(), fb.Numeric() or fb.Tags() (got {k!r})")
+    return m
 
 
 def _ann_root(ds) -> str:
@@ -183,7 +184,7 @@ class Annotator:
     ds: object
     name: str
     key: str | None = None
-    columns: dict = field(default_factory=dict)  # name -> (kind name, per-row values list)
+    columns: dict = field(default_factory=dict)  # name -> (AttrKind, per-row values list)
     intervals: list = field(default_factory=list)  # (row, start, end, {attr: value})
     interval_kinds: dict = field(default_factory=dict)
 
@@ -222,7 +223,7 @@ class Annotator:
     def _set(self, name, kind, values):
         if name in self.columns:
             raise ValueError(f"column {name!r} given twice")
-        self.columns[name] = (_kind_name(kind), list(values))
+        self.columns[name] = (_kind_of(kind), list(values))
 
     def from_paths(self, pattern: str, kinds: dict | None = None):
         """Named groups of `pattern` (a regex searched in each row key) become columns, Category by
@@ -263,7 +264,7 @@ class Annotator:
             if start is None or end is None:
                 raise ValueError("intervals need both start= and end=")
             for c, k in cols.items():
-                self.interval_kinds[c] = _kind_name(k)
+                self.interval_kinds[c] = _kind_of(k)
             for i, r in enumerate(rows):
                 if r < 0:
                     continue
@@ -428,7 +429,7 @@ class Annotator:
                 names[c] = nm
         tbl = {self.key: self.keys}
         for c, a in arrays.items():
-            if kinds[c] == "tags":
+            if kinds[c] is AttrKind.TAGS:
                 tbl[c] = [list(x) for x in a]
             else:
                 tbl[c] = a
@@ -440,7 +441,7 @@ class Annotator:
             inames = {}
             for c, k in self.interval_kinds.items():
                 vals = [x[c] for _, _, _, x in self.intervals]
-                if k == "numeric":
+                if k is AttrKind.NUMERIC:
                     it[c] = np.asarray(vals, float)
                 else:
                     codes, nm = _codes(vals)
@@ -453,8 +454,8 @@ class Annotator:
         meta = {
             "format": 1, "name": self.name, "version": version, "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "dataset": self.ds.uri, "dataset_version": self.version, "key": self.key, "rows": len(self.keys),
-            "fingerprint": _fingerprint(self.keys), "columns": kinds, "names": names,
-            "interval_columns": self.interval_kinds, "interval_names": inames, "intervals": len(self.intervals),
+            "fingerprint": _fingerprint(self.keys), "columns": {c: k.value for c, k in kinds.items()},
+            "names": names, "interval_columns": {c: k.value for c, k in self.interval_kinds.items()}, "interval_names": inames, "intervals": len(self.intervals),
         }
         with fs.open_output_stream(f"{d}/meta.json") as f:
             f.write(json.dumps(meta, indent=1, default=str).encode())
@@ -468,9 +469,9 @@ def _numeric(col) -> bool:
 
 def _as_array(kind, values):
     """(numpy array, category names or None) of one column."""
-    if kind == "numeric":
+    if kind is AttrKind.NUMERIC:
         return np.asarray(values, float), None
-    if kind == "tags":
+    if kind is AttrKind.TAGS:
         flat = sorted({t for v in values if v for t in (v if isinstance(v, (list, tuple)) else [v])}, key=str)
         idx = {t: i for i, t in enumerate(flat)}
         arr = np.empty(len(values), object)
@@ -553,8 +554,12 @@ class Attributes:
     values: dict
     kinds: dict
     names: dict
-    intervals: dict  # set name -> {"row", "start", "end", columns...}
+    intervals: dict  # set name -> {"row", "start", "end", columns..., "kinds": {column: AttrKind}, "names"}
     rows: int
+
+    def __post_init__(self):
+        for c, k in self.kinds.items():
+            AttrKind.of(k, f"Attributes.kinds[{c!r}]")
 
     def __getitem__(self, k):
         return self.values[k]
@@ -603,15 +608,15 @@ def builtin_attributes(ds) -> tuple[dict, dict, dict]:
                                "chapter", "source", "split", "fold") or c.endswith("_id")
                 if idlike and pa.types.is_integer(typ) and c != "id":
                     uniq, inv = np.unique(a, return_inverse=True)
-                    vals[c], kinds[c] = inv.astype(np.int32), "category"
+                    vals[c], kinds[c] = inv.astype(np.int32), AttrKind.CATEGORY
                     names[c] = [int(x) for x in uniq]
                 elif c != "id":
-                    vals[c], kinds[c] = a.astype(float), "numeric"
+                    vals[c], kinds[c] = a.astype(float), AttrKind.NUMERIC
             elif pa.types.is_string(typ) or pa.types.is_large_string(typ):
                 v = col.to_pylist()
                 if len(set(v)) < 0.5 * len(v):
                     codes, nm = _codes(v)
-                    vals[c], kinds[c], names[c] = codes, "category", nm
+                    vals[c], kinds[c], names[c] = codes, AttrKind.CATEGORY, nm
     _CACHE[ck] = (vals, kinds, names)
     return vals, kinds, names
 
@@ -666,15 +671,16 @@ def attributes(ds, sets: dict | None = None, include: bool = True):
         meta, order = part["meta"], part["order"]
         n_rows = len(order)
         for c, k in meta["columns"].items():
+            k = AttrKind(k)   # (meta.json: wire names)
             if c in vals and c not in builtin:
                 raise ValueError(f"attribute {c!r} is defined by two annotation sets")
             builtin.discard(c)  # an annotation overrides the dataset's own column
             raw = part["cols"][c]
-            if k == "tags":
+            if k is AttrKind.TAGS:
                 arr = np.empty(len(order), object)
                 for i, j in enumerate(order):
                     arr[i] = np.asarray(raw[j] or [], np.int32)
-            elif k == "numeric":
+            elif k is AttrKind.NUMERIC:
                 arr = np.asarray(raw, float)[order]
             else:
                 arr = np.asarray(raw, np.int32)[order]
@@ -688,7 +694,7 @@ def attributes(ds, sets: dict | None = None, include: bool = True):
                 inv[order] = np.arange(len(order))
                 it["row"] = inv[np.asarray(it["row"])].tolist()
             ivals[name] = {k: np.asarray(v) for k, v in it.items()} | {
-                "kinds": meta.get("interval_columns", {}), "names": meta.get("interval_names", {})}
+                "kinds": {c: AttrKind(k) for c, k in meta.get("interval_columns", {}).items()}, "names": meta.get("interval_names", {})}
     if not include:
         return dict(vals)
     n = n_rows or (len(next(iter(vals.values()))) if vals else dataset_rows(ds))

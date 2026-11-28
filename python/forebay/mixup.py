@@ -180,14 +180,14 @@ def kernels(mx: Mixup, x: str = "x", labels: str = "labels"):
               "cut": K.In("_cut", DType.INT32), "box": K.In("_box", DType.INT64), "B": B, "CT": ct, "H": H, "W": W,
               "s_b": K.i64(ct * hw), "s_c": K.i64(hw), "s_h": K.i64(W), "s_w": K.i64(1),
               "o_b": K.i64(ct * hw), "o_c": K.i64(hw), "o_h": K.i64(W), "o_w": K.i64(1)},
-        grid=(B, K.cdiv(hw, MIX_BLOCK)), constexprs={"BLOCK": MIX_BLOCK}, name=f"mixup_mix_{{{x}}}",
+        grid=(B, K.cdiv(hw, MIX_BLOCK)), constexprs={"BLOCK": MIX_BLOCK}, name=K.Name("mixup_mix", x),
         variants=tuple({x: d} for d in (DType.FLOAT32, DType.BFLOAT16, DType.FLOAT16)))
     targets = K.Kernel(
         "forebay.kernels.mixup:mixup_targets",
         args={"labels": K.In(labels), "lam": K.In("_lam", DType.FLOAT32), "out": K.Out(mx.out, DType.FLOAT32, (B, int(mx.num_classes))),
               "B": B, "C": int(mx.num_classes), "OFF": float(s / c), "ON": float(1.0 - s + s / c)},
         grid=(B, -(-int(mx.num_classes) // TARGET_BLOCK)), constexprs={"BLOCK": TARGET_BLOCK},
-        name=f"mixup_targets_{{{labels}}}", variants=tuple({labels: d} for d in (DType.INT64, DType.INT32)))
+        name=K.Name("mixup_targets", labels), variants=tuple({labels: d} for d in (DType.INT64, DType.INT32)))
     return [mix, targets]
 
 

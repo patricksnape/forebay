@@ -19,10 +19,12 @@ from dataclasses import dataclass, field, replace
 
 from forebay import _forebay
 from forebay._forebay import __version__
-from forebay.options import (Align, BakeOrder, BakeStore, BlobFilter, Blobs, Blocks, Codec, Coords, Crop, Decompress, Dist, DType,
-                             Encoder, EraseMode, FindingKind, Fit, Gop, ImageFormat, Interpolation, Jpeg, Match,
-                             MixupMode, Multi, OnError, Option, Reads, Resize, Role, RulePolicy, Runs, Severity, Short,
-                             Shuffle, SourceKind, VideoCrop, VideoDecode, VideoOutput, check_option, dtype_of, shuffle_of)
+from forebay.options import (Align, AttrKind, BakeOrder, BakeStore, BlobFilter, Blobs, Blocks, Codec, Coords, Crop,
+                             Decompress, Dist, DType, Encoder, EraseMode, FindingKind, Fit, Gop, ImageFormat,
+                             Interpolation, Jpeg, Lane, Match, MixupMode, Multi, OnError, Option, Reads, Resize,
+                             Role, RulePolicy, Runs, Severity, Short, Shuffle, SourceKind, VideoCrop, VideoDecode,
+                             VideoOutput, X264Preset, check_option, dtype_of, shuffle_of)
+from forebay.clips import ClipExtra, Clips, ClipUnits
 
 
 def VideoDecoder(codec: Codec = Codec.H264, output: VideoOutput = VideoOutput.RGB, size=None, device: int = 0):
@@ -62,11 +64,11 @@ from forebay.spec import (Balance, Distinct, Homogeneous, Intervals, Mixture, Pe
 __all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "TagShuffle", "TagDropout", "CaptionDropout", "Tokenizer", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "short_edge_sizes", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline", "source_rows",
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
            "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
-           "Windows", "build_pack",
+           "Windows", "Clips", "ClipUnits", "ClipExtra", "build_pack",
            "data_parallel", "Rule", "Option", "Shuffle", "Runs", "Blocks", "RulePolicy", "Multi", "SourceKind", "Crop",
            "Resize", "ImageFormat", "Decompress", "Jpeg", "Interpolation", "Align", "Short", "VideoDecode", "Fit",
            "VideoCrop", "VideoOutput", "OnError", "Blobs", "DType", "Dist", "EraseMode", "MixupMode", "Coords", "Codec",
-           "Role", "BlobFilter", "BakeOrder", "BakeStore", "Reads", "Gop", "Encoder", "Match", "FindingKind", "Severity"]
+           "Role", "BlobFilter", "BakeOrder", "BakeStore", "Reads", "Gop", "Encoder", "X264Preset", "AttrKind", "Match", "Lane", "FindingKind", "Severity"]
 
 
 def data_parallel(mesh, data: list[str]) -> tuple[int, int]:
@@ -88,7 +90,7 @@ def _resolve_fields(pipe):
     for n in pipe._fields:
         if n not in attrs:
             raise ValueError(f"fields: unknown attribute {n!r} (have {sorted(attrs.keys())})")
-        if attrs.kinds[n] == "tags":
+        if attrs.kinds[n] is AttrKind.TAGS:
             raise ValueError(f"fields: {n!r} is a tags attribute (several values per row); not deliverable yet")
         out[n] = (attrs[n], attrs.kinds[n])
     return out
@@ -119,49 +121,7 @@ def _field_tensors(fields, rows, lib):
     import numpy as np
 
     r = np.asarray(rows.cpu() if hasattr(rows, "cpu") else rows)
-    return {n: lib.device(v[r], "float32" if kind == "numeric" else "int64") for n, (v, kind) in fields.items()}
-
-
-def _clip_windows(clips: dict) -> dict:
-    """clips with each unit split into T-row windows every clips["windows"] rows (see .image)."""
-    t = int(clips["frames"])
-    stride = t if clips["windows"] is True else int(clips["windows"])
-    if stride < 1:
-        raise ValueError("clips windows: stride must be >= 1 row")
-    xr = clips.get("extra_rows")
-    units, extra_rows, parent = [], [], []
-    for i, (first, n, box) in enumerate(clips["units"]):
-        first, n = int(first), int(n)
-        if n <= t:
-            starts = [0]
-        else:
-            full = (n - t) // stride + 1
-            starts = [j * stride for j in range(full)]
-            covered = (full - 1) * stride + t
-            if n - covered >= t / 2 and n > covered:
-                starts.append(n - t)
-        for s0 in starts:
-            units.append((first + s0, min(t, n - s0), box))
-            parent.append(i)
-            if xr:
-                extra_rows.append(xr[i])
-    out = {k: v for k, v in clips.items() if k != "windows"}
-    out.update(units=units, window_of=parent, **({"extra_rows": extra_rows} if xr else {}))
-    return out
-
-
-def _extra_spec(x):
-    """(blob, decoded bytes, codec, element bytes) for an image-clip extra column."""
-    if not x:
-        return None
-    import math
-
-    import numpy as np
-
-    el = np.dtype(x["dtype"]).itemsize
-    codec = Codec.of_any(x.get("codec", Codec.RAW), 'image(clips={"extra": {"codec": ...}})',
-                         (Codec.RAW, Codec.SHUFFLE_ZSTD, Codec.FBZC))
-    return (x["blob"], math.prod(x["shape"]) * el, codec.value, el)
+    return {n: lib.device(v[r], "float32" if kind is AttrKind.NUMERIC else "int64") for n, (v, kind) in fields.items()}
 
 
 def _nvcomp_path():
@@ -246,8 +206,8 @@ def _volume_frame_kb(source) -> int:
 
 def _decompress_args(im):
     """gpu_decompress / nvcomp_lib for an image lane, from .image(decompress=...)."""
-    x = (im.clips or {}).get("extra") or {}
-    uses = im.format is ImageFormat.FBZC or x.get("codec") is Codec.FBZC
+    x = im.clips.extra if im.clips else None
+    uses = im.format is ImageFormat.FBZC or (x is not None and x.codec is Codec.FBZC)
     if not uses or im.decompress is Decompress.CPU:
         return {"gpu_decompress": False, "nvcomp_lib": None}
     lib = _nvcomp_path()
@@ -435,7 +395,7 @@ class _Image:
     flip: bool = True
     dct_scaling: bool = True
     resize: Resize = Resize.GPU
-    clips: object = None
+    clips: Clips | None = None
     staging_mb: int = 0
     format: ImageFormat = ImageFormat.AUTO
     decompress: Decompress = Decompress.AUTO
@@ -568,7 +528,7 @@ class Pipeline:
 
     def image(self, size: int | tuple[int, int] = 224, crop: Crop = Crop.RANDOM_RESIZED,
               scale=(0.08, 1.0), ratio=(3 / 4, 4 / 3), flip: bool = True, dct_scaling: bool = True,
-              resize: Resize = Resize.GPU, clips: dict | None = None, staging_mb: int = 0,
+              resize: Resize = Resize.GPU, clips: Clips | None = None, staging_mb: int = 0,
               format: ImageFormat = ImageFormat.AUTO, decompress: Decompress = Decompress.AUTO, crop_resize=None,
               letterbox: bool = False, buckets=None, bucket_of=None, column: str = "image",
               jpeg: Jpeg = Jpeg.CPU, jpeg_share: float = 0.25, short_edge=None, max_size: int = 1333,
@@ -604,17 +564,11 @@ class Pipeline:
         resize: fb.Resize.GPU (decode threads only decode the crop; a kernel resizes on the lane stream) or
         CPU (decode threads also resize, flip and lay out; the GPU only receives a copy).
 
-        clips: video frames stored as JPEG rows in order: {"frames": T, "units": [(first row, n rows,
-        (x0, y0, x1, y1)), ...], "jitter": (size, shift)}. The plan's items are then units; each
-        becomes T consecutive rows at a random start, cropped around the unit's box (only the box is
-        decoded). batch["image"] is uint8 [B, T, 3, H, W]; batch["row"], batch["crop"] are [B, T(, 4)].
-        "windows": stride (rows; True = T) splits every unit into T-row windows every `stride` rows
-        (a remainder of at least T / 2 rows gets a last window ending at the unit's end; a unit
-        shorter than T is one window): each window is a unit with a fixed start, so a long unit
-        contributes len / stride clips per epoch and a window plan reads only the frames its clips
-        show (overlapping windows share their rows' bytes).
-        A clips "extra" {"blob": column, "dtype", "shape", "codec": fb.Codec.RAW | SHUFFLE_ZSTD | FBZC}
-        delivers
+        clips: a fb.Clips: video frames stored as JPEG rows in order, read as T-frame clips over
+        fb.ClipUnits (first row, rows, box per unit). The plan's items are then units; each becomes T
+        consecutive rows at a random start (or fixed windows: Clips(window_stride=)), cropped around the
+        unit's box (only the box is decoded). batch["image"] is uint8 [B, T, 3, H, W]; batch["row"],
+        batch["crop"] are [B, T(, 4)]. Clips(extra=fb.ClipExtra(blob, dtype, shape, codec)) delivers
         that column of each clip's first row as batch[blob] [B, *shape] (e.g. optical flow with
         frames=2). PNG rows decode whole (lossless sources); size staging_mb for full frames.
 
@@ -659,8 +613,10 @@ class Pipeline:
         if crop_resize is not None:
             crop_resize = (int(crop_resize),) if isinstance(crop_resize, int) else tuple(int(x) for x in crop_resize)
         hw = (size, size) if isinstance(size, int) else tuple(size)
-        if clips and clips.get("windows"):
-            clips = _clip_windows(clips)
+        if clips is not None:
+            if not isinstance(clips, Clips):
+                raise TypeError(f"Pipeline.image(clips=): expected fb.Clips (got {type(clips).__name__})")
+            clips = clips.windowed()
         spec = _Image(hw, tuple(scale), tuple(ratio), flip, dct_scaling, resize, clips,
                       staging_mb, format, decompress, crop, crop_resize, bool(letterbox),
                       None if buckets is None else tuple(tuple(int(v) for v in b) for b in buckets),
@@ -1381,9 +1337,10 @@ class Pipeline:
             "io": [lane.io_stats() for lane in st["lanes"]],
         }
 
-    def explain(self, print_report: bool = True) -> dict:
+    def explain(self, print_report: bool = True):
         """What the running pipeline is spending its time and bytes on, and what to change, most
-        valuable first (from the lanes' counters; iterate for a while first). Returns the findings."""
+        valuable first (from the lanes' counters; iterate for a while first). Returns a
+        forebay.explain.Report (summary, findings, loader_bound, hw_jpeg; as_dict() for JSON)."""
         from forebay.explain import explain
 
         return explain(self, print_report=print_report)
@@ -1858,11 +1815,11 @@ class Pipeline:
             lookahead=self._lookahead, device=self._device, max_batches_out=self._max_batches_out,
             io_limit=self._io_limit, endpoint=p.source.endpoint, region=p.source.region, kind=p.source.kind.value, resize=im.resize.value,
             start_position=self._start_position,
-            clip_frames=im.clips["frames"] if im.clips else 0,
-            clip_units=[(int(a), int(n), tuple(map(float, bx))) for a, n, bx in im.clips["units"]] if im.clips else None,
-            clip_jitter=tuple(im.clips.get("jitter", (0.0, 0.0))) if im.clips else (0.0, 0.0),
-            clip_extra=_extra_spec(im.clips.get("extra")) if im.clips else None, staging_mb=im.staging_mb,
-            clip_extra_rows=[int(r) for r in im.clips["extra_rows"]] if im.clips and im.clips.get("extra_rows") else None,
+            clip_frames=im.clips.frames if im.clips else 0,
+            clip_units=im.clips._units_wire() if im.clips else None,
+            clip_jitter=im.clips.jitter if im.clips else (0.0, 0.0),
+            clip_extra=im.clips.extra._wire() if im.clips and im.clips.extra else None, staging_mb=im.staging_mb,
+            clip_extra_rows=list(im.clips.units.extra_row) if im.clips and im.clips.units.extra_row else None,
             format=im.format.value, blob=im.column, **(_decompress_args(im) if gpu else {}),
             **({"jpeg_decode": im.jpeg.value, "jpeg_share": im.jpeg_share, "nvjpeg_lib": _nvjpeg_path()}
                if gpu and im.jpeg is not Jpeg.CPU else {}))
@@ -2028,7 +1985,7 @@ class Pipeline:
             for c in columns:
                 if c not in attrs:
                     raise ValueError(f"columns: unknown attribute {c!r} (have {sorted(attrs.keys())})")
-                if attrs.kinds[c] == "tags":
+                if attrs.kinds[c] is AttrKind.TAGS:
                     view.samples[c] = np.asarray([",".join(map(str, attrs[c][r].tolist())) for r in rows])
                 else:
                     view.samples[c] = attrs[c][rows]
@@ -2070,33 +2027,33 @@ class Pipeline:
                 a = np.asarray(samples.pop(k), np.int64).reshape(-1, 3)
                 for i, ax in enumerate("dhw"):
                     samples[f"{k}_{ax}"] = a[:, i]
-            return PlanView(samples, steps_t, kind="patch", shuffle=shuffle or self.plan.shuffle,
+            return PlanView(samples, steps_t, kind=Lane.PATCHES, shuffle=shuffle or self.plan.shuffle,
                             epoch_samples=planner.epoch_patches, **common)
         if self._tensors:
             args, kw = self._tensor_args()
             planner = _forebay.TensorPlanner(*args, **kw)
             samples, steps_t = planner.tables(steps, start=start, shuffle=wire)
-            return PlanView(samples, steps_t, kind="tensor", shuffle=shuffle or self.plan.shuffle,
+            return PlanView(samples, steps_t, kind=Lane.TENSOR, shuffle=shuffle or self.plan.shuffle,
                             epoch_samples=self._epoch_uses(planner), **common)
         if self._video is not None:
             args, kw = self._video_args()
             planner = _forebay.VideoPlanner(*args, **kw)
             samples, steps_t = planner.tables(steps, start=start, resolve=resolve, shuffle=wire,
                                               media_sample=media_sample)
-            return PlanView(samples, steps_t, kind="video", shuffle=shuffle or self.plan.shuffle,
+            return PlanView(samples, steps_t, kind=Lane.VIDEO, shuffle=shuffle or self.plan.shuffle,
                             epoch_samples=self._epoch_uses(planner), resolved=resolve, **common)
         if self._audio is not None:
             args, kw = self._audio_args()
             planner = _forebay.AudioPlanner(*args, **kw)
             samples, steps_t = planner.tables(steps, start=start, shuffle=wire)
-            return PlanView(samples, steps_t, kind="audio", shuffle=shuffle or self.plan.shuffle,
+            return PlanView(samples, steps_t, kind=Lane.AUDIO, shuffle=shuffle or self.plan.shuffle,
                             epoch_samples=self._epoch_uses(planner), **common)
         if self._image is None:
             raise ValueError("plan_view needs .image(...), .audio(...), .video(...) or .tensor(...)")
         args, kw = self._image_args(gpu=False)
         planner = _forebay.ImagePlanner(*args, **kw, **self._image_pool_kw(planner=True))
         samples, steps_t = planner.tables(steps, start=start, shuffle=wire)
-        return PlanView(samples, steps_t, kind="image", shuffle=shuffle or self.plan.shuffle,
+        return PlanView(samples, steps_t, kind=Lane.IMAGE, shuffle=shuffle or self.plan.shuffle,
                         epoch_samples=self._epoch_uses(planner), **common)
 
     def ceiling(self, step=None, steps: int = 50, warmup: int = 5, batches: int = 1) -> dict:
@@ -2173,7 +2130,7 @@ class Pipeline:
             img = lib.wrap(images)
             flips = None
             if im.clips:
-                t = im.clips["frames"]
+                t = im.clips.frames
                 img = img.reshape(-1, t, *img.shape[1:])
                 rows = lib.host(rows).reshape(-1, t)
                 crops = lib.host(crops).reshape(-1, t, 4)
@@ -2181,10 +2138,10 @@ class Pipeline:
             else:
                 crops, flips = self._item_crops(lane, img, rows, positions, lib)
             if extra is not None:
-                x = im.clips["extra"]
-                xt = lib.bytes_as(lib.wrap(extra), x["dtype"], x["shape"])
+                x = im.clips.extra
+                xt = lib.bytes_as(lib.wrap(extra), x.dtype.value, x.shape)
             batch = {
-                **({im.clips["extra"]["blob"]: xt} if extra is not None else {}),
+                **({im.clips.extra.blob: xt} if extra is not None else {}),
                 "crop": crops,
                 im.column: img,
                 "label": lib.device(labels, "int64"),

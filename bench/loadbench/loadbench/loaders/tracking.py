@@ -103,13 +103,12 @@ def forebay_jpeg(uri: str, meta: str, batch: int = 8, frames: int = 8, size: int
     lm = dict(np.load(os.path.join(meta, "landmarks.npz")))
     counts = [len(os.listdir(os.path.join(meta, "frames", v))) for v in vids]
     first = np.concatenate([[0], np.cumsum(counts)[:-1]])
-    clip_units = []
-    for v, t0, t1, box in units:
-        f0, f1 = int(round(t0 * 25)), int(round(t1 * 25))
-        clip_units.append((int(first[v] + f0), f1 - f0, box))
+    f0 = [int(first[v] + round(t0 * 25)) for v, t0, _, _ in units]
+    n = [int(round(t1 * 25)) - int(round(t0 * 25)) for _, t0, t1, _ in units]
+    clip_units = fb.ClipUnits(first=f0, rows=n, box=[box for *_, box in units])
     row_video = np.repeat(np.arange(len(vids)), counts)
     pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), batch=batch))
-            .image(size=size, clips={"frames": frames, "units": clip_units, "jitter": tuple(jitter)},
+            .image(size=size, clips=fb.Clips(frames, clip_units, jitter=jitter),
                    dct_scaling=dct_scaling)
             .to_torch("cuda:0", threads=threads, lookahead=lookahead, io_limit=io_limit))
     for _, b in pipe:

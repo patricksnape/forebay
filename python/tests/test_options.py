@@ -88,3 +88,28 @@ def test_rules_over_labels_or_attributes():
     assert fb.Homogeneous("bucket", policy=fb.RulePolicy.STRICT).policy is fb.RulePolicy.STRICT
     with pytest.raises(ValueError):
         fb.PerBatch(k=0)
+
+
+def test_structured_specs_not_strings_or_tuples():
+    from forebay.annotations import Attributes
+    from forebay.bake import Letterbox, ShortSide, Squash, Whole, _lane_geometry
+    from forebay.plan_view import PlanView
+
+    _rejects(lambda: Attributes({"x": np.zeros(2)}, {"x": "numeric"}, {}, {}, 2), "fb.AttrKind.NUMERIC")
+    _rejects(lambda: PlanView({}, {}, source="/d", batch=1, shuffle=fb.Shuffle.NONE, epoch_samples=0, kind="video"),
+             "fb.Lane.VIDEO")
+    _rejects(lambda: fb.Video(preset="slow"), "fb.X264Preset.SLOW")
+    _rejects(lambda: fb.Image(fb.Codec.RAW, geometry=("whole", 8, 8)), "ShortSide")
+    _rejects(lambda: fb.kernel.Kernel("m:f", {}, (), name="warp_{src}"), "fb.kernel.Name")
+    assert fb.kernel.Name("warp", "src").of({"src": "uint8"}) == "warp_u8"
+    assert fb.kernel.Kernel("m:f", {}, (), name=fb.kernel.Name("warp", "src")).variant({"src": "float32"}) == "warp_f32"
+
+    def geometry(**kw):
+        return _lane_geometry(fb.Pipeline(fb.Plan(None)).image(224, **kw)._image)
+    # crop_resize=256 is the short side (torchvision Resize(256) + CenterCrop(224)), not a squash to 256 x 224
+    assert geometry(crop=fb.Crop.CENTER, crop_resize=256) == ShortSide(256, (224, 224))
+    assert geometry(crop=fb.Crop.CENTER, crop_resize=(256, 320)) == Squash((256, 320), (224, 224))
+    assert geometry(crop=fb.Crop.CENTER, crop_resize=(256, 256), letterbox=True) == Letterbox((256, 256), (224, 224))
+    assert geometry(crop=fb.Crop.NONE) == Whole((224, 224))
+    assert geometry() is None   # (random crops)
+    assert ShortSide(256, (224, 224)).size(480, 640) == (256, 342)

@@ -66,19 +66,21 @@ REENCODE = None  # (gop seconds | None, short side | None), set from --gop / --s
 MEDIA_EXT = (".mp4", ".m4v", ".mov", ".mkv", ".webm")
 
 
-def encode_video(path, dst, gop=None, short_side=None, crf=20, preset="veryfast", encoder=None):
+def encode_video(path, dst, gop=None, short_side=None, crf=20, preset=None, encoder=None):
     """H.264 re-encode of `path` into `dst`: a keyframe every `gop` seconds (on a fixed time grid,
     no scene-cut keyframes), short side scaled to `short_side`, audio copied. encoder fb.Encoder.X264
-    (default: libx264 `preset`, CRF `crf`) or NVENC (h264_nvenc p4, constant quality `crf`, forced IDRs)."""
-    from forebay.options import Encoder
+    (default: libx264 `preset` (fb.X264Preset, default VERYFAST), CRF `crf`) or NVENC (h264_nvenc p4,
+    constant quality `crf`, forced IDRs)."""
+    from forebay.options import Encoder, X264Preset
 
     encoder = Encoder.of(Encoder.X264 if encoder is None else encoder, "encode_video(encoder=)")
+    preset = X264Preset.of(X264Preset.VERYFAST if preset is None else preset, "encode_video(preset=)")
     vf = []
     if short_side:
         vf = ["-vf", f"scale='if(lt(iw,ih),{short_side},-2)':'if(lt(iw,ih),-2,{short_side})'"]
     kf = ["-force_key_frames", f"expr:gte(t,n_forced*{gop})"] if gop else []
     if encoder is Encoder.X264:
-        enc = ["-c:v", "libx264", "-preset", preset, "-crf", str(crf), *(["-sc_threshold", "0"] if gop else [])]
+        enc = ["-c:v", "libx264", "-preset", preset.value, "-crf", str(crf), *(["-sc_threshold", "0"] if gop else [])]
     else:
         # Only the forced keyframes (a GOP longer than any clip), as IDRs; no scene-cut I-frames.
         enc = ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", str(crf), "-b:v", "0",

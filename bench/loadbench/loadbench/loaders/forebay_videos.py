@@ -29,5 +29,5 @@ def forebay(uri: str, batch: int = 16, frames: int = 16, stride: int = 4, size: 
 def after(rec):
     pipe = LAST.get("pipe")
     if pipe is not None:
-        rec["explain"] = pipe.explain(print_report=False)
+        rec["explain"] = pipe.explain(print_report=False).as_dict()
         rec["counters"] = {k: v for lane in pipe._state["stats"]["lanes"] for k, v in lane.counters().items()}
