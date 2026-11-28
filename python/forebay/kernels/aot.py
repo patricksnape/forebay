@@ -36,7 +36,7 @@ def _declared() -> dict:
 
     out = {}
     for k in rust() + heatmap() + mixup() + mosaic():
-        for d in k.variants or ({},):
+        for d in k.variant_dtypes():
             out[k.variant(d)] = (k, d)
     return out
 
@@ -210,7 +210,7 @@ def bundle(out: str, kernels=(), archs=None, builtins: bool = False, ptx: bool =
     ks = [kernels] if isinstance(kernels, Kernel) else list(kernels)
     for k in ks:
         if not k.variants:
-            raise ValueError(f"bundle: kernel {k.fn_name()} declares no variants (Kernel(..., variants=({{column: dtype}}, "
+            raise ValueError(f"bundle: kernel {k.fn_name()} declares no variants (Kernel(..., variants=({{column: fb.DType...}}, "
                              f"...)): the dtypes to prebuild)")
     done = []
     for a in archs:
@@ -219,7 +219,7 @@ def bundle(out: str, kernels=(), archs=None, builtins: bool = False, ptx: bool =
                 compile_kernel(name, int(a), into=out, ptx_only=ptx)
                 done.append((name, int(a)))
         for k in ks:
-            for d in k.variants:
+            for d in k.variant_dtypes():
                 k.compile(d, int(a), into=out, ptx_only=ptx)
                 done.append((k.variant(d), int(a)))
     json.dump({"triton": triton.__version__, "format": "ptx" if ptx else "cubin",

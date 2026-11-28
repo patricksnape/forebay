@@ -7,7 +7,7 @@ Deltas: image / state (-0.1, 0) s, action (-0.1 .. 1.4) s (16).
 
 forebay, on the dataset as-is: `index_files(DIR, [the mp4], column="media")` (a sidecar media index
 under DIR; the video untouched), one `UnitTable` unit per frame (anchor + offsets, `clamp` = its
-episode's span), `.video(frames=2, offsets=(-0.1, 0), decode="cpu")` (AV1 via libdav1d),
+episode's span), `.video(frames=2, offsets=(-0.1, 0), decode=fb.VideoDecode.CPU)` (AV1 via libdav1d),
 `.offsets(state, (-1, 0), groups=episode)`, `.offsets(action, (-1 .. 14), groups=episode)`.
 
 Check (`python zoo/lerobot_pusht/check.py PUSHT INDEX_DIR`, 25,650 frames):

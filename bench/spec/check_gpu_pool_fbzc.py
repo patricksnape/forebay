@@ -14,7 +14,7 @@ def run(pool_mb, decompress):
     p = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=8, seed=2,
                              window=fb.Window(reuse=4, pool_mb=64, block_mb=16, gpu_pool_mb=pool_mb),
                              weights=W))
-         .image(column="img1", size=(218, 512), format="fbzc", decompress=decompress)
+         .image(column="img1", size=(218, 512), format=fb.ImageFormat.FBZC, decompress=decompress)
          .to_torch("cuda:0", threads=6))
     it, out = iter(p), []
     for i, (_, b) in enumerate(it):
@@ -28,11 +28,11 @@ def run(pool_mb, decompress):
     return out, c
 
 
-rows = fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=8)).image(column="img1", format="fbzc").plan_view(steps=1).epoch_samples
+rows = fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=8)).image(column="img1", format=fb.ImageFormat.FBZC).plan_view(steps=1).epoch_samples
 W = (4.0,) * int(rows)
-big, cb = run(1024, "gpu")
-small, cs = run(1, "gpu")
-cpu, _ = run(1024, "cpu")
+big, cb = run(1024, fb.Decompress.GPU)
+small, cs = run(1, fb.Decompress.GPU)
+cpu, _ = run(1024, fb.Decompress.CPU)
 for (ra, a), (rb, b), (rc, c) in zip(big, small, cpu):
     assert ra == rb == rc, "rows differ"
     assert torch.equal(a, b), "GPU-decompressed FBZC: pixels depend on the pool"

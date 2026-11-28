@@ -3,7 +3,7 @@ B 16): detectron2's sampling ported (RepeatFactorTrainingSampler, AspectRatioGro
 its DatasetMapper's image path (PIL decode, ResizeShortestEdge((640..800 step 32), 1333, choice),
 horizontal flip) and ImageList.from_tensors padding (the batch's largest, divisible by 32) in a
 torch DataLoader (best num_workers) vs forebay on the JPEGs in place (RepeatFactor, Homogeneous
-orientation on a window plan, crop="short_edge"). Both deliver uint8 [16, 3, H, W] padded batches.
+orientation on a window plan, crop=fb.Crop.SHORT_EDGE). Both deliver uint8 [16, 3, H, W] padded batches.
 python zoo/detection_lvis/bench.py LVIS_INDEX"""
 import json
 import os

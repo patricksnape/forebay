@@ -19,17 +19,23 @@ from dataclasses import dataclass, field, replace
 
 from forebay import _forebay
 from forebay._forebay import __version__
+from forebay.options import (Align, BakeOrder, BakeStore, BlobFilter, Blobs, Blocks, Codec, Coords, Crop, Decompress, Dist, DType,
+                             Encoder, EraseMode, FindingKind, Fit, Gop, ImageFormat, Interpolation, Jpeg, Match,
+                             MixupMode, Multi, OnError, Option, Reads, Resize, Role, RulePolicy, Runs, Severity, Short,
+                             Shuffle, SourceKind, VideoCrop, VideoDecode, VideoOutput, check_option, dtype_of, shuffle_of)
 
 
-def VideoDecoder(codec: str = "h264", output: str = "rgb", size=None, device: int = 0):
+def VideoDecoder(codec: Codec = Codec.H264, output: VideoOutput = VideoOutput.RGB, size=None, device: int = 0):
     """NVDEC decoding of an elementary stream: feed(bytes) / finish() -> frames, each consumed once
-    zero-copy with the array library's from_dlpack. `output`: "rgb" (H, W, 3), "rgb_planar"
-    (3, H, W) or "nv12"; `size`: (width, height) resize. The GPU kernels are compiled for this
+    zero-copy with the array library's from_dlpack. codec: fb.Codec.H264 or HEVC. `output`: fb.VideoOutput.RGB
+    (H, W, 3), RGB_PLANAR (3, H, W) or NV12; `size`: (width, height) resize. The GPU kernels are compiled for this
     GPU first, as when a pipeline is built."""
     from forebay.kernels import ensure_compiled
 
     ensure_compiled(device)
-    return _forebay.VideoDecoder(codec, output, size, device)
+    codec = Codec.of_any(codec, "VideoDecoder(codec=)", (Codec.H264, Codec.HEVC))
+    output = VideoOutput.of(output, "VideoDecoder(output=)")
+    return _forebay.VideoDecoder(codec.value, output.value, size, device)
 from forebay.annotations import Category, Numeric, Tags, annotate, attributes, list_annotations
 from forebay.bake import Image, bake, bake_for, plan_bake
 from forebay.tuning import Tuning, tune
@@ -57,7 +63,10 @@ __all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for"
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
            "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
            "Windows", "build_pack",
-           "data_parallel"]
+           "data_parallel", "Rule", "Option", "Shuffle", "Runs", "Blocks", "RulePolicy", "Multi", "SourceKind", "Crop",
+           "Resize", "ImageFormat", "Decompress", "Jpeg", "Interpolation", "Align", "Short", "VideoDecode", "Fit",
+           "VideoCrop", "VideoOutput", "OnError", "Blobs", "DType", "Dist", "EraseMode", "MixupMode", "Coords", "Codec",
+           "Role", "BlobFilter", "BakeOrder", "BakeStore", "Reads", "Gop", "Encoder", "Match", "FindingKind", "Severity"]
 
 
 def data_parallel(mesh, data: list[str]) -> tuple[int, int]:
@@ -150,7 +159,9 @@ def _extra_spec(x):
     import numpy as np
 
     el = np.dtype(x["dtype"]).itemsize
-    return (x["blob"], math.prod(x["shape"]) * el, x.get("codec", "raw"), el)
+    codec = Codec.of_any(x.get("codec", Codec.RAW), 'image(clips={"extra": {"codec": ...}})',
+                         (Codec.RAW, Codec.SHUFFLE_ZSTD, Codec.FBZC))
+    return (x["blob"], math.prod(x["shape"]) * el, codec.value, el)
 
 
 def _nvcomp_path():
@@ -236,13 +247,13 @@ def _volume_frame_kb(source) -> int:
 def _decompress_args(im):
     """gpu_decompress / nvcomp_lib for an image lane, from .image(decompress=...)."""
     x = (im.clips or {}).get("extra") or {}
-    uses = im.format == "fbzc" or x.get("codec") == "fbzc"
-    if not uses or im.decompress == "cpu":
+    uses = im.format is ImageFormat.FBZC or x.get("codec") is Codec.FBZC
+    if not uses or im.decompress is Decompress.CPU:
         return {"gpu_decompress": False, "nvcomp_lib": None}
     lib = _nvcomp_path()
     if lib is None:
-        if im.decompress == "gpu":
-            raise ImportError('decompress="gpu" needs nvCOMP: pip install nvidia-libnvcomp-cu13 (CUDA 13) '
+        if im.decompress is Decompress.GPU:
+            raise ImportError('decompress=fb.Decompress.GPU needs nvCOMP: pip install nvidia-libnvcomp-cu13 (CUDA 13) '
                               "or nvidia-libnvcomp-cu12")
         return {"gpu_decompress": False, "nvcomp_lib": None}
     return {"gpu_decompress": True, "nvcomp_lib": lib}
@@ -260,7 +271,7 @@ class Dataset:
     built with `forebay-manifest`). Images: an `image` blob column and a `label` column (see
     `python -m forebay.tools.ingest_images_lance`).
 
-    kind="folder": a plain folder of video files (local or `s3://bucket/prefix/`), no ingest step;
+    kind=fb.SourceKind.FOLDER: a plain folder of video files (local or `s3://bucket/prefix/`), no ingest step;
     labels from the first sub-directory. Indexes are built on first touch (ffprobe; S3 objects are
     downloaded whole for it) and cached in ~/.cache/forebay/index. `pipe.explain()` says what that
     costs and what ingesting would save."""
@@ -268,7 +279,10 @@ class Dataset:
     uri: str
     endpoint: str | None = None
     region: str = "us-east-1"
-    kind: str = "lance"
+    kind: SourceKind = SourceKind.LANCE
+
+    def __post_init__(self):
+        SourceKind.of_any(self.kind, "Dataset(kind=)", (SourceKind.LANCE, SourceKind.FOLDER))
 
 
 @dataclass(frozen=True)
@@ -278,7 +292,7 @@ class Pack:
     uri: str
     endpoint: str | None = None
     region: str = "us-east-1"
-    kind: str = "pack"
+    kind: SourceKind = SourceKind.PACK
 
 
 @dataclass(frozen=True)
@@ -303,7 +317,7 @@ class UnitTable:
     start: tuple
     end: tuple
     #: Optional crop box per unit (x0, y0, x1, y1 in source pixels), e.g. a face track's box over
-    #: the unit's span; used by .video(crop="units").
+    #: the unit's span; used by .video(crop=fb.VideoCrop.UNITS).
     box: tuple | None = None
     #: Optional span (lo, hi) per unit, seconds from the video's start: .video(offsets=) frames
     #: outside it repeat its first / last frame and are padded (batch["frame"] -1), e.g. a
@@ -316,8 +330,8 @@ class UnitTable:
         per video, `clips` clips at the centres of equal parts of the frames that leave room for a
         clip of `frames` x `stride` frames, each with `crops` square boxes of the short side (3:
         first, last, centre along the long side, as ThreeCrop after Resize(-1, short); 1: centre).
-        Units run in video order, view = clip * crops + crop, so Plan(shuffle="none",
-        batch=k * clips * crops, units=...) with .video(frames, stride, crop="units") puts each
+        Units run in video order, view = clip * crops + crop, so Plan(shuffle=fb.Shuffle.NONE,
+        batch=k * clips * crops, units=...) with .video(frames, stride, crop=fb.VideoCrop.UNITS) puts each
         video's views in one batch (batch["row"] groups them). Clips past a video's end repeat its
         last frame (mmaction loops)."""
         if crops not in (1, 3):
@@ -347,15 +361,15 @@ class UnitTable:
 class Plan:
     """What each step contains: `batch` items per step in a seeded order.
 
-    shuffle: "global" (every item anywhere), "none" (storage order every epoch: evaluation),
-    "runs:K" (each batch is batch/K runs of K adjacent items:
-    one read per run, for object stores), or "block:B,W" (blocks of B items mixed in windows of W).
+    shuffle: fb.Shuffle.GLOBAL (every item anywhere), fb.Shuffle.NONE (storage order every epoch:
+    evaluation), fb.Runs(k) (each batch is batch / k runs of k adjacent items: one read per run, for object
+    stores), or fb.Blocks(b, w) (blocks of b items mixed in windows of w).
     """
 
     source: Dataset | Pack
     batch: int = 256
     seed: int = 0
-    shuffle: str = "global"
+    shuffle: "Shuffle | Runs | Blocks" = Shuffle.GLOBAL
     #: (data-parallel size, this rank). `batch` is the global batch; each rank reads a contiguous
     #: batch // size slice of every step (the sequence of global batches does not depend on size).
     rank: tuple[int, int] = (1, 0)
@@ -372,10 +386,10 @@ class Plan:
     #: batches from it, reusing a read up to `reuse` times (see forebay_plan::window). None: the
     #: classic plan.
     window: "Window | None" = None
-    #: Batch rule over the rows' labels (window plans): "none", "homogeneous", "distinct",
-    #: "perbatch:K"; and what to do with uses a window cannot place: "carry", "relax", "strict".
-    rule: "str | Rule" = "none"
-    rule_policy: str = "carry"
+    #: Batch rule (window plans): Distinct(), Homogeneous() or PerBatch(k=K) over the rows' labels (attr None)
+    #: or over an attribute; its policy (fb.RulePolicy) says what to do with uses a window cannot place.
+    #: None: no rule.
+    rule: "Rule | None" = None
     #: Sampling spec over attributes (annotations and the dataset's own columns; see forebay.spec):
     #: rows to keep, e.g. "split == 'train' and quality > 0.3". `weights` may also be spec terms
     #: (Balance, Mixture, RepeatFactor, Weight; multiply them) and `rule` a Distinct / Homogeneous /
@@ -384,11 +398,10 @@ class Plan:
     epoch_size: float | None = None
 
     def __post_init__(self):
-        import re
+        from forebay.spec import Rule
 
-        sh = self.shuffle
-        if not isinstance(sh, str) or not re.fullmatch(r"global|none|runs:\d+|block:\d+(,\d+)?", sh):
-            raise ValueError(f"Plan(shuffle={sh!r}): one of \"global\", \"none\", \"runs:K\", \"block:B[,W]\"")
+        shuffle_of(self.shuffle)
+        check_option(self.rule, (Rule, type(None)), "Plan(rule=)")
 
     @property
     def local_batch(self) -> int:
@@ -421,21 +434,20 @@ class _Image:
     ratio: tuple[float, float] = (3 / 4, 4 / 3)
     flip: bool = True
     dct_scaling: bool = True
-    resize: str = "gpu"
+    resize: Resize = Resize.GPU
     clips: object = None
     staging_mb: int = 0
-    format: str = "auto"
-    decompress: str = "auto"
-    crop: str = "random_resized"
+    format: ImageFormat = ImageFormat.AUTO
+    decompress: Decompress = Decompress.AUTO
+    crop: Crop = Crop.RANDOM_RESIZED
     crop_resize: tuple | None = None
     letterbox: bool = False
     buckets: tuple | None = None
     bucket_of: object = None
     column: str = "image"
-    jpeg: str = "cpu"
-    #: "bilinear" (footprint-averaged bilinear) or "bicubic" (PIL / torchvision antialiased).
-    interpolation: str = "bilinear"
-    #: jpeg="hardware": the share of items the JPEG engine decodes (by stream position; part of the spec).
+    jpeg: Jpeg = Jpeg.CPU
+    interpolation: Interpolation = Interpolation.BILINEAR
+    #: jpeg=fb.Jpeg.HARDWARE: the share of items the JPEG engine decodes (by stream position; part of the spec).
     jpeg_share: float = 0.25
 
 
@@ -474,15 +486,15 @@ class _Video:
     size: tuple[int, int] = (224, 224)
     sessions: int = 3
     manifest: str | None = None
-    align: str = "random"
-    short: str = "pad"
+    align: Align = Align.RANDOM
+    short: Short = Short.PAD
     buckets: tuple | None = None
     sample_buckets: tuple | None = None
-    decode: str = "nvdec"
+    decode: VideoDecode = VideoDecode.NVDEC
     cpu_threads: int = 0
     crop: object = None
     crop_jitter: tuple = (0.0, 0.0)
-    fit: str = "squash"
+    fit: Fit = Fit.SQUASH
     pad: tuple | None = None
     audio_rate: int | None = None
     audio_channels: int = 1
@@ -502,7 +514,7 @@ class _Patches:
     ratios: tuple | None = None
     pad_value: float = 0.0
     intensity: tuple | None = None
-    decompress: str = "auto"
+    decompress: Decompress = Decompress.AUTO
 
 
 @dataclass(frozen=True)
@@ -554,26 +566,26 @@ class Pipeline:
     #: nor reuses caches of another configuration.
     _state: dict = field(default_factory=dict, init=False, compare=False, repr=False)
 
-    def image(self, size: int | tuple[int, int] = 224, crop: str = "random_resized",
+    def image(self, size: int | tuple[int, int] = 224, crop: Crop = Crop.RANDOM_RESIZED,
               scale=(0.08, 1.0), ratio=(3 / 4, 4 / 3), flip: bool = True, dct_scaling: bool = True,
-              resize: str = "gpu", clips: dict | None = None, staging_mb: int = 0,
-              format: str = "auto", decompress: str = "auto", crop_resize=None,
+              resize: Resize = Resize.GPU, clips: dict | None = None, staging_mb: int = 0,
+              format: ImageFormat = ImageFormat.AUTO, decompress: Decompress = Decompress.AUTO, crop_resize=None,
               letterbox: bool = False, buckets=None, bucket_of=None, column: str = "image",
-              jpeg: str = "cpu", jpeg_share: float = 0.25, short_edge=None, max_size: int = 1333, size_divisibility: int = 32,
-              interpolation: str = "bilinear") -> Pipeline:
-        """crop: "short_edge" (detection, detectron2 ResizeShortestEdge(short_edge, max_size, "choice")
+              jpeg: Jpeg = Jpeg.CPU, jpeg_share: float = 0.25, short_edge=None, max_size: int = 1333,
+              size_divisibility: int = 32, interpolation: Interpolation = Interpolation.BILINEAR) -> Pipeline:
+        """crop (fb.Crop): SHORT_EDGE (detection, detectron2 ResizeShortestEdge(short_edge, max_size, "choice")
         + ImageList padding: the short side resized to one of `short_edge` (drawn per image), the
         long side capped at max_size, placed top-left on a batch canvas of the batch's largest
         resized size rounded up to size_divisibility (window plans; other plans use the largest
         possible canvas), zeros elsewhere, flip with `flip`; batch["image_size"] [B, 2] (h, w) of
-        each image; needs width / height attributes), "cover" (scaled to cover the output, centre crop, flip with `flip`: kohya
-        sd-scripts' aspect-bucket resize + trim, per bucket), "random_resized" (training:
-        RandomResizedCrop(scale, ratio) + flip), "center"
+        each image; needs width / height attributes), COVER (scaled to cover the output, centre crop, flip with `flip`: kohya
+        sd-scripts' aspect-bucket resize + trim, per bucket), RANDOM_RESIZED (training:
+        RandomResizedCrop(scale, ratio) + flip), CENTER
         (evaluation: resize, then a centre crop of `size`; crop_resize = the short side, aspect kept,
         as torchvision Resize(n) + CenterCrop, default size * 8 / 7; or (h, w) to squash first, as
-        or "none" (the whole image squashed to `size`). letterbox=True fits inside instead of
+        or NONE (the whole image squashed to `size`). letterbox=True fits inside instead of
         squashing, aspect kept, with black bars (FFmpeg scale force_original_aspect_ratio=decrease +
-        pad, which SPDL's load_image_batch uses: its ImageNet example is crop="center",
+        pad, which SPDL's load_image_batch uses: its ImageNet example is crop=fb.Crop.CENTER,
         crop_resize=(256, 256), letterbox=True).
 
         column: the blob column holding the images (batch key = the column name). Calling .image()
@@ -586,11 +598,11 @@ class Pipeline:
         with a strict Homogeneous rule; batch["image"] is [B, 3, h, w] of that bucket). The crop
         applies per bucket: letterbox=True gives aspect-preserving padded inputs (detection).
 
-        interpolation: "bilinear" (forebay's footprint-averaged bilinear) or "bicubic" (PIL /
+        interpolation: fb.Interpolation.BILINEAR (forebay's footprint-averaged bilinear) or BICUBIC (PIL /
         torchvision antialiased bicubic: OpenCLIP's and torchvision's default).
 
-        resize: "gpu" (decode threads only decode the crop; a kernel resizes on the lane stream) or
-        "cpu" (decode threads also resize, flip and lay out; the GPU only receives a copy).
+        resize: fb.Resize.GPU (decode threads only decode the crop; a kernel resizes on the lane stream) or
+        CPU (decode threads also resize, flip and lay out; the GPU only receives a copy).
 
         clips: video frames stored as JPEG rows in order: {"frames": T, "units": [(first row, n rows,
         (x0, y0, x1, y1)), ...], "jitter": (size, shift)}. The plan's items are then units; each
@@ -601,46 +613,43 @@ class Pipeline:
         shorter than T is one window): each window is a unit with a fixed start, so a long unit
         contributes len / stride clips per epoch and a window plan reads only the frames its clips
         show (overlapping windows share their rows' bytes).
-        A clips "extra" {"blob": column, "dtype", "shape", "codec": "raw" | "shuffle-zstd" | "fbzc"}
+        A clips "extra" {"blob": column, "dtype", "shape", "codec": fb.Codec.RAW | SHUFFLE_ZSTD | FBZC}
         delivers
         that column of each clip's first row as batch[blob] [B, *shape] (e.g. optical flow with
         frames=2). PNG rows decode whole (lossless sources); size staging_mb for full frames.
 
-        format: "auto" (each image is JPEG or PNG, detected per image) or "fbzc" (every image is an
+        format: fb.ImageFormat.AUTO (each image is JPEG or PNG, detected per image) or FBZC (every image is an
         FBZC blob written with forebay.encode_blob: exact like PNG, smaller, and decodable on the GPU).
 
-        decompress: where FBZC images and "fbzc" clip extras decompress: "gpu" (nvCOMP; the decode
+        decompress: where FBZC images and FBZC clip extras decompress (fb.Decompress): GPU (nvCOMP; the decode
         threads only copy compressed chunks, PCIe carries compressed bytes; needs pip install
-        nvidia-libnvcomp-cu13 or -cu12), "cpu", or "auto" (GPU when nvCOMP is installed).
+        nvidia-libnvcomp-cu13 or -cu12), CPU, or AUTO (GPU when nvCOMP is installed).
 
-        jpeg: "cpu" (the decode threads decode only the crop's region, DCT-scaled toward the
-        output size) or "gpu" (nvJPEG: the decode threads run the Huffman decode, the GPU the
+        jpeg (fb.Jpeg): CPU (the decode threads decode only the crop's region, DCT-scaled toward the
+        output size) or GPU (nvJPEG: the decode threads run the Huffman decode, the GPU the
         IDCT of the whole image and libjpeg-turbo's chroma upsampling / colour conversion, and the
         kernel cuts the crop as for PNG; pixels within the IDCT's rounding of the CPU decoder's, <= 3
         levels; CMYK and images nvJPEG cannot decode fall back to the CPU; needs libnvjpeg from the
-        CUDA toolkit or pip install nvidia-nvjpeg-cu13; resize="gpu"), or "hardware": a fixed `jpeg_share`
+        CUDA toolkit or pip install nvidia-nvjpeg-cu13; resize GPU), or HARDWARE: a fixed `jpeg_share`
         of the items (chosen by a hash of their stream position, so every image always takes the same
         path and batches are exactly reproducible) is decoded by batched nvJPEG workers - the GPU's
         hardware JPEG engine on A100 / A30 / H100 / L4-class GPUs, nvJPEG's GPU-hybrid batched decode on
-        others (explain says which) - as "gpu" decodes (whole image, the kernel cuts the crop); the rest
-        by the CPU threads as "cpu". jpeg_share is part of the spec (it decides which decoder an image
+        others (explain says which) - as GPU decodes (whole image, the kernel cuts the crop); the rest
+        by the CPU threads as CPU. jpeg_share is part of the spec (it decides which decoder an image
         gets, so it changes pixels within IDCT rounding / resampling): fixed, not tuned; explain reports
         how busy each side is. Progressive, 4:1:0 / 4:1:1 and 12-bit JPEGs routed to the engine are
         decoded on the CPU. Speed knobs (fb.tune sweeps them): Tuning(hw_jpeg_batch, hw_jpeg_workers)."""
-        if format not in ("auto", "fbzc"):
-            raise ValueError("format: 'auto' (JPEG / PNG) or 'fbzc'")
-        if decompress not in ("auto", "gpu", "cpu"):
-            raise ValueError("decompress: 'auto', 'gpu' or 'cpu'")
-        if jpeg not in ("cpu", "gpu", "hardware"):
-            raise ValueError("jpeg: 'cpu', 'gpu' (nvJPEG per image) or 'hardware' (batched nvJPEG: the GPU's JPEG "
-                             "engine, with the CPU threads decoding the rest)")
+        crop = Crop.of(crop, "Pipeline.image(crop=)")
+        resize = Resize.of(resize, "Pipeline.image(resize=)")
+        format = ImageFormat.of(format, "Pipeline.image(format=)")
+        decompress = Decompress.of(decompress, "Pipeline.image(decompress=)")
+        jpeg = Jpeg.of(jpeg, "Pipeline.image(jpeg=)")
+        interpolation = Interpolation.of(interpolation, "Pipeline.image(interpolation=)")
         if not 0.0 <= jpeg_share <= 1.0:
             raise ValueError("jpeg_share: a fraction in [0, 1]")
-        if jpeg in ("gpu", "hardware") and resize != "gpu":
-            raise ValueError(f'jpeg="{jpeg}" needs resize="gpu"')
-        if crop not in ("random_resized", "center", "cover", "none", "short_edge"):
-            raise ValueError("crop: 'random_resized' (training), 'center', 'cover', 'short_edge' or 'none'")
-        if crop == "short_edge":
+        if jpeg is not Jpeg.CPU and resize is not Resize.GPU:
+            raise ValueError(f"jpeg={jpeg!r} needs resize=fb.Resize.GPU")
+        if crop is Crop.SHORT_EDGE:
             se = (short_edge,) if isinstance(short_edge, int) else tuple(short_edge or ())
             if not se or len(se) > 16:
                 raise ValueError("short_edge: 1-16 short side lengths")
@@ -663,10 +672,10 @@ class Pipeline:
         return replace(self, _image=spec)
 
     def video(self, frames: int = 16, stride: int | None = None, fps: float | None = None,
-              size=224, align: str = "random", short: str = "pad", sessions: int = 3,
-              buckets=None, manifest: str | None = None, decode: str = "nvdec",
+              size=224, align: Align = Align.RANDOM, short: Short = Short.PAD, sessions: int = 3,
+              buckets=None, manifest: str | None = None, decode: VideoDecode = VideoDecode.NVDEC,
               cpu_threads: int | None = None, crop=None, crop_jitter=(0.0, 0.0), offsets=None,
-              spread: float | None = None, whole: bool = False, fit: str = "squash", pad=None,
+              spread: float | None = None, whole: bool = False, fit: Fit = Fit.SQUASH, pad=None,
               column: str = "media") -> Pipeline:
         """Clips of `frames` frames: every `stride`th source frame (default 1), or at `fps` frames per
         second whatever the source rate (frames=4k+1 for Wan-style VAEs is just frames=81), or at
@@ -679,44 +688,46 @@ class Pipeline:
         decode in a fixed-shape batch). Decoded with NVDEC (`sessions` decoder sessions), resized to `size`
         on the GPU.
 
-        align: "random" (start anywhere; decoding starts at the preceding keyframe) or "keyframe"
+        align: fb.Align.RANDOM (start anywhere; decoding starts at the preceding keyframe) or KEYFRAME
         (start on a keyframe, uniformly over keyframes that leave room: no wasted decode, starts on
-        the GOP grid). short: videos shorter than the clip are "pad"ded with their last frame or
-        "skip"ped (the batch is filled from the next items).
+        the GOP grid). short: videos shorter than the clip are padded with their last frame (fb.Short.PAD) or
+        skipped (SKIP: the batch is filled from the next items).
 
         size: (H, W), or a list of (H, W) / (frames, H, W) shapes: bucketed batching, each video goes
         to the shape nearest its aspect ratio (or `buckets`: one bucket index per video) and every
         batch holds one shape. Batches: {"video": uint8 [B, T, 3, H, W], "label", "row", "start",
         "bucket", ...}.
 
-        decode: "nvdec" (GPU decoder engine), "cpu" (libavcodec on `cpu_threads` threads; default:
-        half the cores) or "hybrid" (both take clips from one queue). Colour conversion and resize
+        decode: fb.VideoDecode.NVDEC (GPU decoder engine), CPU (libavcodec on `cpu_threads` threads; default:
+        half the cores) or HYBRID (both take clips from one queue). Colour conversion and resize
         run on the GPU in every mode, so batches are byte-identical whichever decoder made them.
 
-        crop: None (whole frame), a box (x0, y0, x1, y1) per video in source pixels, or "units" (the
+        crop: None (whole frame), a box (x0, y0, x1, y1) per video in source pixels, or fb.VideoCrop.UNITS (the
         UnitTable's boxes): that region, expanded to the output aspect ratio and jittered by
         crop_jitter = (relative size, relative shift) from the planner's keys, is cropped and resized
         in the colour-conversion pass. batch["crop"] [B, 4] (x, y, w, h) and batch["frame"] [B, T]
         (each output frame's frame number) map per-frame labels into the output.
 
-        fit: how a whole frame maps to `size`: "squash" (stretched) or "contain" (aspect kept, centred,
+        fit: how a whole frame maps to `size`: fb.Fit.SQUASH (stretched) or CONTAIN (aspect kept, centred,
         the rest padding: letterbox / pillarbox; SPDL's CPU path). pad: what samples outside the frame
-        become - None: the nearest edge pixel; a grey value or (r, g, b) - for "contain" (default
+        become - None: the nearest edge pixel; a grey value or (r, g, b) - for CONTAIN (default
         black) and for crop boxes reaching past the frame."""
-        if fit not in ("squash", "contain"):
-            raise ValueError("fit: 'squash' or 'contain'")
-        if pad is None and fit == "contain":
+        fit = Fit.of(fit, "Pipeline.video(fit=)")
+        align = Align.of(align, "Pipeline.video(align=)")
+        short = Short.of(short, "Pipeline.video(short=)")
+        decode = VideoDecode.of(decode, "Pipeline.video(decode=)")
+        if crop is not None and not isinstance(crop, (list, tuple)):
+            crop = VideoCrop.of(crop, "Pipeline.video(crop=)")
+        if pad is None and fit is Fit.CONTAIN:
             pad = 0
         if pad is not None:
             pad = (int(pad),) * 3 if isinstance(pad, (int, float)) else tuple(int(x) for x in pad)
             if len(pad) != 3 or not all(0 <= x <= 255 for x in pad):
                 raise ValueError("pad: a value 0-255 or (r, g, b)")
-        if decode not in ("nvdec", "cpu", "hybrid"):
-            raise ValueError("decode: 'nvdec', 'cpu' or 'hybrid'")
         if cpu_threads is None:
             from forebay.host import cores
 
-            cpu_threads = 0 if decode == "nvdec" else max(1, cores() // 2)
+            cpu_threads = 0 if decode is VideoDecode.NVDEC else max(1, cores() // 2)
         if stride is not None and fps is not None:
             raise ValueError("give stride or fps, not both")
         shapes = None
@@ -725,7 +736,7 @@ class Pipeline:
             hw = shapes[0][1:]
         else:
             hw = (size, size) if isinstance(size, int) else tuple(size)
-        spec = _Video(frames, stride, fps, hw, 0 if decode == "cpu" else sessions, manifest,
+        spec = _Video(frames, stride, fps, hw, 0 if decode is VideoDecode.CPU else sessions, manifest,
                       align=align, short=short, decode=decode, cpu_threads=cpu_threads,
                       crop=crop, crop_jitter=tuple(crop_jitter), fit=fit, pad=pad,
                       offsets=None if offsets is None else tuple(float(x) for x in offsets),
@@ -761,7 +772,7 @@ class Pipeline:
                                            budget))
 
     def patches(self, size=(96, 96, 96), samples: int = 4, pos: float = 1.0, neg: float = 1.0, ratios=None,
-                pad_value: float = 0.0, intensity=None, decompress: str = "auto") -> Pipeline:
+                pad_value: float = 0.0, intensity=None, decompress: Decompress = Decompress.AUTO) -> Pipeline:
         """3D patches from a volume dataset (forebay.tools.ingest_volumes), MONAI RandCropByPosNegLabel
         style: each volume gives `samples` patches per epoch (weights scale that); a patch is centred
         on a foreground voxel (any label > 0) with odds pos : neg, else on a background voxel, and
@@ -774,14 +785,13 @@ class Pipeline:
         (a_min, a_max, b_min, b_max[, clip=True]) as MONAI ScaleIntensityRange; batch["label"]:
         [B, 1, D, H, W] uint8; batch["row"], ["class"], ["centre"], ["start"] per patch. With
         Plan(window=Window(reuse=samples)) a volume is read whole once and serves all its patches.
-        decompress: "cpu" (workers decompress chunks and assemble patches), "gpu" (nvCOMP
+        decompress: fb.Decompress.CPU (workers decompress chunks and assemble patches), GPU (nvCOMP
         decompresses every chunk of a batch in one call and a gather kernel assembles the patches;
-        the workers only copy compressed chunks; needs nvidia-libnvcomp) or "auto": GPU when nvCOMP
+        the workers only copy compressed chunks; needs nvidia-libnvcomp) or AUTO: GPU when nvCOMP
         is installed and the volumes were ingested with frames <= 16 KiB (ingest_volumes frame_kb,
         recorded in _forebay/volumes.json; spleen, 2060S: 8 KiB frames GPU 1,106-1,721 vs CPU
         ~550 patches/s at a third of the CPU; 64 KiB frames GPU slower at batch 2)."""
-        if decompress not in ("cpu", "gpu", "auto"):
-            raise ValueError("decompress: 'cpu', 'gpu' or 'auto'")
+        decompress = Decompress.of(decompress, "Pipeline.patches(decompress=)")
         sz = (size,) * 3 if isinstance(size, int) else tuple(int(x) for x in size)
         if len(sz) != 3:
             raise ValueError("size: (D, H, W) or an int")
@@ -793,23 +803,21 @@ class Pipeline:
                                                decompress))
 
     def python(self, fn, columns=None, threads: int = 8, collate=None, device=None, lookahead: int = 4,
-               on_error: str = "raise", blobs: str = "view") -> Pipeline:
+               on_error: OnError = OnError.RAISE, blobs: Blobs = Blobs.VIEW) -> Pipeline:
         """Per-sample Python code on forebay's plan and IO (see forebay.python_stage): forebay plans
         every step (shuffle, where / weights / rules, window plans, ranks, resume, plan_view), reads
         each planned row's `columns` (blob columns; None: all) ahead, and calls fn(sample) in
         `threads` threads; results are collated in plan order (`collate`, default: stack arrays per
         key) and moved to `device` (e.g. "cuda:0") when given. sample: row, position, epoch, copy,
         seed + rng (deterministic per use), the column bytes, .fields(...) attributes, and
-        read(rows, columns) for extra rows. on_error="replace" fills a failing sample with another
-        of its batch (counted in batch["failures"], see to_torch(max_failures=)); default "raise".
-        blobs="view" (default) hands fn zero-copy read-only views of forebay's read buffers (buffer
-        protocol: np.frombuffer, memoryview, cv2.imdecode); "bytes" copies them into bytes."""
+        read(rows, columns) for extra rows. on_error=fb.OnError.REPLACE fills a failing sample with another
+        of its batch (counted in batch["failures"], see to_torch(max_failures=)); default RAISE.
+        blobs=fb.Blobs.VIEW (default) hands fn zero-copy read-only views of forebay's read buffers (buffer
+        protocol: np.frombuffer, memoryview, cv2.imdecode); BYTES copies them into bytes."""
         from forebay.python_stage import _Python
 
-        if on_error not in ("raise", "replace"):
-            raise ValueError("on_error: 'raise' or 'replace'")
-        if blobs not in ("view", "bytes"):
-            raise ValueError("blobs: 'view' (zero copy) or 'bytes'")
+        on_error = OnError.of(on_error, "Pipeline.python(on_error=)")
+        blobs = Blobs.of(blobs, "Pipeline.python(blobs=)")
         return replace(self, _python=_Python(fn, None if columns is None else tuple(columns), int(threads), collate,
                                              device, int(lookahead), on_error, blobs))
 
@@ -818,15 +826,15 @@ class Pipeline:
         pa, p = self._patches, self.plan
         kw = dict(samples=pa.samples, pos=pa.pos, neg=pa.neg, ratios=None if pa.ratios is None else list(pa.ratios),
                   pad_value=pa.pad_value, seed=p.seed, start_step=self._start_step, dp_size=p.rank[0],
-                  dp_rank=p.rank[1], shuffle=p.shuffle, threads=self._worker_threads(), lookahead=self._lookahead,
+                  dp_rank=p.rank[1], shuffle=p.shuffle.value, threads=self._worker_threads(), lookahead=self._lookahead,
                   device=self._device, max_batches_out=self._max_batches_out, io_limit=max(self._io_limit, 32),
                   endpoint=p.source.endpoint, region=p.source.region)
-        if pa.decompress == "auto" and _volume_frame_kb(p.source) > 16:
+        if pa.decompress is Decompress.AUTO and _volume_frame_kb(p.source) > 16:
             pass  # large frames (or unknown: datasets ingested before frame_kb was recorded): CPU
-        elif pa.decompress != "cpu":
+        elif pa.decompress is not Decompress.CPU:
             lib = _nvcomp_path()
-            if lib is None and pa.decompress == "gpu":
-                raise ImportError('patches(decompress="gpu") needs nvCOMP: pip install nvidia-libnvcomp-cu13 or -cu12')
+            if lib is None and pa.decompress is Decompress.GPU:
+                raise ImportError('patches(decompress=fb.Decompress.GPU) needs nvCOMP: pip install nvidia-libnvcomp-cu13 or -cu12')
             if lib is not None:
                 kw.update(gpu_decompress=True, nvcomp_lib=lib)
         kw.update(self._spec_kw())
@@ -854,13 +862,14 @@ class Pipeline:
             self._state["step"] = step + 1
             yield step, batch
 
-    def tensor(self, name: str, dtype: str = "bfloat16", shape=(), ragged: bool = False) -> Pipeline:
+    def tensor(self, name: str, dtype: DType = DType.BFLOAT16, shape=(), ragged: bool = False) -> Pipeline:
         """A precomputed tensor column (raw bytes: a Lance blob, a byte range in any file, a packed
         TFRecord float list): batches get {name: [B, *shape] of dtype on the GPU}, streamed in
         ~1 MiB chunks straight into the batch (never staged whole in host memory). Call once per
         column. ragged=True: shape = (max_len, *row) and an item may hold up to max_len rows (whole
         rows; e.g. boxes, tokens): the rest of its slot is zero and batch[name + "_len"] holds each
         item's row count (tf.data padded_batch)."""
+        dtype = dtype_of(dtype, "Pipeline.tensor(dtype=)")
         return replace(self, _tensors=self._tensors + ((name, dtype, list(shape), bool(ragged)),))
 
     def to_torch(self, device="cuda", threads: int | None = None, lookahead: int | None = None,
@@ -947,15 +956,15 @@ class Pipeline:
         return self._state["_units"]
 
     def _spec(self):
-        """(weights list or None, rule spec, rule policy, groups list or None) from the plan."""
+        """(weights list or None, the lanes' rule and policy names (rule None: no rule), groups list or None)."""
         import numpy as np
 
-        from forebay.spec import Rule, Term, compile_weights, rule_groups
+        from forebay.spec import Homogeneous, Term, compile_weights, rule_groups
 
         p = self.plan
         if self._image is not None and self._image.buckets:
             # Variable-size batches: every batch one bucket (strict: never mixed shapes).
-            if isinstance(p.rule, Rule) or p.rule != "none":
+            if p.rule is not None:
                 raise ValueError("image buckets set the batch rule (one bucket per batch): drop rule=")
             groups = self._image_buckets().tolist()
             if p.where is not None or isinstance(p.weights, Term):
@@ -964,26 +973,27 @@ class Pipeline:
                                     p.epoch_size).tolist()
             else:
                 w = None if p.weights is None else [float(x) for x in p.weights]
-            return w, "homogeneous", "strict", groups
-        uses_attrs = p.where is not None or isinstance(p.weights, Term) or isinstance(p.rule, Rule)
+            return w, Homogeneous().spec(), RulePolicy.STRICT.value, groups
+        rule = None if p.rule is None else p.rule.spec()
+        policy = RulePolicy.CARRY.value if p.rule is None else p.rule.policy.value
+        on_attr = p.rule is not None and p.rule.attr is not None
+        uses_attrs = p.where is not None or isinstance(p.weights, Term) or on_attr
         if not uses_attrs:
             w = None if p.weights is None else [float(x) for x in p.weights]
-            return w, p.rule, p.rule_policy, None
+            return w, rule, policy, None
         units = self.unit_attributes()
         attrs = units or self.attributes()
         w = compile_weights(attrs, p.where, p.weights if isinstance(p.weights, Term) else None, p.epoch_size)
         if p.weights is not None and not isinstance(p.weights, Term):
             pw = np.asarray(p.weights, float)
             w = w * (pw[units.row] if units is not None and len(pw) != attrs.rows else pw)
-        groups = rule_groups(attrs, p.rule) if isinstance(p.rule, Rule) else None
+        groups = rule_groups(attrs, p.rule) if on_attr else None
         if isinstance(p.units, UnitTable):
             # Row-level spec over a unit table: one value per unit (the lane takes table weights per unit).
             vid = np.asarray(p.units.video, np.int64)
             w = w[vid]
             groups = None if groups is None else groups[vid]
-        if groups is not None:
-            return w.tolist(), p.rule.spec(), p.rule.policy, groups.tolist()
-        return w.tolist(), p.rule, p.rule_policy, None
+        return w.tolist(), rule, policy, None if groups is None else groups.tolist()
 
     def geometric(self, *ops, targets: dict | None = None) -> Pipeline:
         """Typed joint geometric transforms on the GPU (forebay.geometric): one draw per sample
@@ -1021,7 +1031,7 @@ class Pipeline:
 
     def mosaic(self, m) -> Pipeline:
         """YOLO Mosaic + RandomPerspective (forebay.mosaic.Mosaic) on batch["image"] (resized with the
-        long side m.imgsz, top-left: .image(crop="short_edge", short_edge=s, max_size=s,
+        long side m.imgsz, top-left: .image(crop=fb.Crop.SHORT_EDGE, short_edge=s, max_size=s,
         size_divisibility=s)) with per-image boxes / classes; partners from the batch, draws keyed by
         the plan seed and position. Runs as a .map stage."""
         from forebay.mosaic import MosaicStage
@@ -1548,7 +1558,7 @@ class Pipeline:
             raise ValueError("several lanes in one pipeline cannot use image buckets (each lane would batch "
                              "its own shapes)")
         specs = ([self._image] if self._image is not None else []) + list(self._more_images)
-        wl = self._multi_window_lens(specs) if (p.window is not None or p.rule != "none") else None
+        wl = self._multi_window_lens(specs) if (p.window is not None or p.rule is not None) else None
         th = self._lane_threads(len(specs))
         subs = [(m.column, _checked(replace(self, _image=m, _more_images=(), _tensors=(), _fields=(), _maps=(),
                                             _window_lens=wl, _threads=th))) for m in specs]
@@ -1604,7 +1614,7 @@ class Pipeline:
         if k not in self._state:
             src = _forebay.RowSource(self.plan.source.uri, 1, [name], endpoint=self.plan.source.endpoint,
                                      region=self.plan.source.region)
-            row = int(np.prod(shape[1:], dtype=np.int64)) * np.dtype(dtype if dtype != "bfloat16" else "float16").itemsize
+            row = int(np.prod(shape[1:], dtype=np.int64)) * np.dtype(dtype.value if dtype is not DType.BFLOAT16 else "float16").itemsize
             self._state[k] = np.asarray(src.row_bytes(list(range(src.len))), np.int64) // max(row, 1)
         return self._state[k]
 
@@ -1698,11 +1708,11 @@ class Pipeline:
     def _tensor_args(self):
         """TensorLane / TensorPlanner arguments of this pipeline."""
         p = self.plan
-        kw = dict(seed=p.seed, start_step=self._start_step, dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle,
+        kw = dict(seed=p.seed, start_step=self._start_step, dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle.value,
                   device=self._device, max_batches_out=self._max_batches_out, io_limit=max(self._io_limit, 32),
                   endpoint=p.source.endpoint, region=p.source.region)
         kw.update(self._spec_kw())
-        return (p.source.uri, p.local_batch, list(self._tensors)), kw
+        return (p.source.uri, p.local_batch, [(n, d.value, s, r) for n, d, s, r in self._tensors]), kw
 
     def _audio_args(self):
         """AudioLane / AudioPlanner arguments of this pipeline."""
@@ -1710,7 +1720,7 @@ class Pipeline:
         kw = dict(
             rate=au.rate, channels=au.channels, max_seconds=au.max_seconds,
             window=au.window, bucket_edges=None if au.buckets is None else list(au.buckets), blob=au.blob,
-            seed=p.seed, start_step=self._start_step, dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle,
+            seed=p.seed, start_step=self._start_step, dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle.value,
             threads=self._worker_threads(), lookahead=self._lookahead, device=self._device,
             max_batches_out=self._max_batches_out, io_limit=self._io_limit, endpoint=p.source.endpoint,
             region=p.source.region)
@@ -1730,25 +1740,25 @@ class Pipeline:
         kw = dict(
             stride=vd.stride, fps=vd.fps, size=vd.size, seed=p.seed,
             offsets=None if vd.offsets is None else list(vd.offsets), spread=vd.spread, whole=vd.whole,
-            start_step=self._start_step, dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle, sessions=vd.sessions, device=self._device,
+            start_step=self._start_step, dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle.value, sessions=vd.sessions, device=self._device,
             max_batches_out=self._max_batches_out, io_limit=self._io_limit, endpoint=p.source.endpoint,
             # The video lane counts lookahead in items (clips in flight), the others in batches.
             # Hybrid: CPU workers only take clips whose batch is far enough ahead (their decode is
             # slower), so keep >= 16 batches in flight.
-            lookahead=max(32, (max(self._lookahead, 16) if vd.decode == "hybrid" else self._lookahead) * p.local_batch),
+            lookahead=max(32, (max(self._lookahead, 16) if vd.decode is VideoDecode.HYBRID else self._lookahead) * p.local_batch),
             region=p.source.region, manifest=vd.manifest, audio_rate=vd.audio_rate,
             audio_channels=vd.audio_channels, audio_seconds=vd.audio_seconds,
-            start_position=self._start_position, source=p.source.kind, align=vd.align, short=vd.short,
+            start_position=self._start_position, source=p.source.kind.value, align=vd.align.value, short=vd.short.value,
             segments=p.units._args() if isinstance(p.units, Segments) else None,
             table=self._unit_table(),
             weights=None if p.weights is None or isinstance(p.weights, Term) else [float(w) for w in p.weights],
             buckets=None if vd.buckets is None else list(vd.buckets),
             sample_buckets=None if vd.sample_buckets is None else list(vd.sample_buckets),
-            cpu_decoders=(vd.cpu_threads if vd.decode == "nvdec" or self._tuning is None
+            cpu_decoders=(vd.cpu_threads if vd.decode is VideoDecode.NVDEC or self._tuning is None
                           or self._tuning.cpu_decoders is None else self._tuning.cpu_decoders),
-            crops=(self._unit_boxes() if vd.crop == "units" else
+            crops=(self._unit_boxes() if vd.crop is VideoCrop.UNITS else
                    None if vd.crop is None else [tuple(map(float, b)) for b in vd.crop]),
-            crops_per_unit=vd.crop == "units", crop_jitter=vd.crop_jitter, fit=vd.fit, pad=vd.pad, blob=vd.column,
+            crops_per_unit=vd.crop is VideoCrop.UNITS, crop_jitter=vd.crop_jitter, fit=vd.fit.value, pad=vd.pad, blob=vd.column,
             unit_clamp=(list(map(tuple, p.units.clamp)) if isinstance(p.units, UnitTable) and p.units.clamp is not None
                         else None))
         spec = self._spec_kw()
@@ -1772,7 +1782,7 @@ class Pipeline:
     def _unit_boxes(self):
         u = self.plan.units
         if not isinstance(u, UnitTable) or u.box is None:
-            raise ValueError('crop="units" needs a UnitTable with box=')
+            raise ValueError("crop=fb.VideoCrop.UNITS needs a UnitTable with box=")
         return list(map(tuple, u.box))
 
     def _image_pool_kw(self, planner: bool = False) -> dict:
@@ -1843,19 +1853,19 @@ class Pipeline:
         im, p = self._image, self.plan
         kw = dict(
             size=im.size, seed=p.seed, start_step=self._start_step,
-            dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle,
+            dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle.value,
             scale=im.scale, ratio=im.ratio, flip=im.flip, dct_scaling=im.dct_scaling, threads=self._worker_threads(),
             lookahead=self._lookahead, device=self._device, max_batches_out=self._max_batches_out,
-            io_limit=self._io_limit, endpoint=p.source.endpoint, region=p.source.region, kind=p.source.kind, resize=im.resize,
+            io_limit=self._io_limit, endpoint=p.source.endpoint, region=p.source.region, kind=p.source.kind.value, resize=im.resize.value,
             start_position=self._start_position,
             clip_frames=im.clips["frames"] if im.clips else 0,
             clip_units=[(int(a), int(n), tuple(map(float, bx))) for a, n, bx in im.clips["units"]] if im.clips else None,
             clip_jitter=tuple(im.clips.get("jitter", (0.0, 0.0))) if im.clips else (0.0, 0.0),
             clip_extra=_extra_spec(im.clips.get("extra")) if im.clips else None, staging_mb=im.staging_mb,
             clip_extra_rows=[int(r) for r in im.clips["extra_rows"]] if im.clips and im.clips.get("extra_rows") else None,
-            format=im.format, blob=im.column, **(_decompress_args(im) if gpu else {}),
-            **({"jpeg_decode": im.jpeg, "jpeg_share": im.jpeg_share, "nvjpeg_lib": _nvjpeg_path()}
-               if gpu and im.jpeg != "cpu" else {}))
+            format=im.format.value, blob=im.column, **(_decompress_args(im) if gpu else {}),
+            **({"jpeg_decode": im.jpeg.value, "jpeg_share": im.jpeg_share, "nvjpeg_lib": _nvjpeg_path()}
+               if gpu and im.jpeg is not Jpeg.CPU else {}))
         spec = self._spec_kw()
         if spec.get("weights") is not None and im.clips:
             raise ValueError("where= / weights over rows do not apply to clip units yet")
@@ -1893,11 +1903,11 @@ class Pipeline:
         kw = {}
         if self._tuning is not None:
             kw["tuning"] = self._tuning.as_kw()
-        if self._window_lens is not None and (p.window is not None or rule != "none"):
+        if self._window_lens is not None and (p.window is not None or rule is not None):
             kw["window_lens"] = list(self._window_lens)
         if weights is not None:
             kw["weights"] = weights
-        if p.window is not None or rule != "none":
+        if p.window is not None or rule is not None:
             # (a rule / bucket plan without a window of its own: Window()'s pool. Its arena holds four
             # pools resident - 1.1 GiB for kohya's buckets - but smaller pools carried more leftovers
             # than kohya (64 MiB: 78 vs 46, 128 MiB: 54); a stream bucket plan would need none.)
@@ -1906,7 +1916,7 @@ class Pipeline:
             # 1 GiB pool over MSD spleen's 150 MB held 4.5 GiB): at most the data plus a block.
             total = self._data_bytes()
             pool_mb = w.pool_mb if total is None else max(1, min(w.pool_mb, -(-total // (1 << 20)) + w.block_mb))
-            kw.update(window_reuse=w.reuse, window_pool_mb=pool_mb, window_block_mb=w.block_mb, rule=rule,
+            kw.update(window_reuse=w.reuse, window_pool_mb=pool_mb, window_block_mb=w.block_mb, rule=rule or "none",
                       rule_policy=policy, groups=groups)
         return kw
 
@@ -2003,7 +2013,7 @@ class Pipeline:
         finally:
             it.close()
 
-    def plan_view(self, steps: int = 200, start: int | None = None, shuffle: str | None = None,
+    def plan_view(self, steps: int = 200, start: int | None = None, shuffle: "Shuffle | Runs | Blocks | None" = None,
                   resolve: bool = False, media_sample: int = 32, columns: tuple = ()):
         """What this pipeline will read (see _plan_view), plus `columns`: attributes joined into the samples table by row
         (category codes; names in view.names)."""
@@ -2027,7 +2037,7 @@ class Pipeline:
             view.names = {**getattr(view, "names", {}), **names}
         return view
 
-    def _plan_view(self, steps: int = 200, start: int | None = None, shuffle: str | None = None,
+    def _plan_view(self, steps: int = 200, start: int | None = None, shuffle: "Shuffle | Runs | Blocks | None" = None,
                    resolve: bool = False, media_sample: int = 32):
         """What this pipeline will read, step by step, without a GPU: a PlanView of per-sample and
         per-step columns, summary(), estimate() and SQL (see forebay.plan_view). `shuffle`
@@ -2044,6 +2054,9 @@ class Pipeline:
 
         from forebay.plan_view import PlanView
 
+        if shuffle is not None:
+            shuffle = shuffle_of(shuffle, "plan_view(shuffle=)")
+        wire = None if shuffle is None else shuffle.value
         common = dict(source=self.plan.source.uri, batch=self.plan.local_batch, ceiling=self._state.get("ceiling"))
         if self._python is not None:
             from forebay.python_stage import plan_view_python
@@ -2062,27 +2075,27 @@ class Pipeline:
         if self._tensors:
             args, kw = self._tensor_args()
             planner = _forebay.TensorPlanner(*args, **kw)
-            samples, steps_t = planner.tables(steps, start=start, shuffle=shuffle)
+            samples, steps_t = planner.tables(steps, start=start, shuffle=wire)
             return PlanView(samples, steps_t, kind="tensor", shuffle=shuffle or self.plan.shuffle,
                             epoch_samples=self._epoch_uses(planner), **common)
         if self._video is not None:
             args, kw = self._video_args()
             planner = _forebay.VideoPlanner(*args, **kw)
-            samples, steps_t = planner.tables(steps, start=start, resolve=resolve, shuffle=shuffle,
+            samples, steps_t = planner.tables(steps, start=start, resolve=resolve, shuffle=wire,
                                               media_sample=media_sample)
             return PlanView(samples, steps_t, kind="video", shuffle=shuffle or self.plan.shuffle,
                             epoch_samples=self._epoch_uses(planner), resolved=resolve, **common)
         if self._audio is not None:
             args, kw = self._audio_args()
             planner = _forebay.AudioPlanner(*args, **kw)
-            samples, steps_t = planner.tables(steps, start=start, shuffle=shuffle)
+            samples, steps_t = planner.tables(steps, start=start, shuffle=wire)
             return PlanView(samples, steps_t, kind="audio", shuffle=shuffle or self.plan.shuffle,
                             epoch_samples=self._epoch_uses(planner), **common)
         if self._image is None:
             raise ValueError("plan_view needs .image(...), .audio(...), .video(...) or .tensor(...)")
         args, kw = self._image_args(gpu=False)
         planner = _forebay.ImagePlanner(*args, **kw, **self._image_pool_kw(planner=True))
-        samples, steps_t = planner.tables(steps, start=start, shuffle=shuffle)
+        samples, steps_t = planner.tables(steps, start=start, shuffle=wire)
         return PlanView(samples, steps_t, kind="image", shuffle=shuffle or self.plan.shuffle,
                         epoch_samples=self._epoch_uses(planner), **common)
 
@@ -2141,15 +2154,15 @@ class Pipeline:
         im = self._image
         args, kw = self._image_args()
         kw.update(self._image_pool_kw())
-        if im.crop == "short_edge":
+        if im.crop is Crop.SHORT_EDGE:
             a = self.attributes()
             kw.update(crop_mode="short_edge", short_edge=(list(im.crop_resize[:-2]), im.crop_resize[-2], im.crop_resize[-1]),
                       item_sizes=[(int(x), int(y)) for x, y in zip(a["width"], a["height"])])
-        elif im.crop != "random_resized":
-            kw.update(crop_mode=im.crop, crop_resize=None if im.crop_resize is None else list(im.crop_resize),
+        elif im.crop is not Crop.RANDOM_RESIZED:
+            kw.update(crop_mode=im.crop.value, crop_resize=None if im.crop_resize is None else list(im.crop_resize),
                       letterbox=im.letterbox)
-        if im.interpolation != "bilinear":
-            kw["interpolation"] = im.interpolation
+        if im.interpolation is not Interpolation.BILINEAR:
+            kw["interpolation"] = im.interpolation.value
         if im.buckets:
             kw.update(buckets=list(im.buckets), sample_buckets=self._image_buckets().tolist())
         lane = _forebay.ImageLane(*args, **kw)
@@ -2186,7 +2199,7 @@ class Pipeline:
                 batch.update(_field_tensors(fields, rows, lib))
             if im.buckets:
                 batch["bucket"] = int(self._image_buckets()[int(rows[0])])
-            if im.crop == "short_edge":
+            if im.crop is Crop.SHORT_EDGE:
                 import numpy as np
 
                 a = self.attributes()
@@ -2221,7 +2234,7 @@ def source_rows(x):
 
 
 def short_edge_sizes(seed: int, positions, widths, heights, choices, max_size: int):
-    """(h, w) per item of crop="short_edge": the lane's first draw for the item (splitmix64 keyed
+    """(h, w) per item of crop=fb.Crop.SHORT_EDGE: the lane's first draw for the item (splitmix64 keyed
     by seed and position) picks the short side, then detectron2's get_output_shape."""
     import numpy as np
 
@@ -2297,11 +2310,11 @@ def _nvtx_range(name):
     return _nvtx_active(name) if _NVTX[0] else contextlib.nullcontext()
 
 
-def encode_blob(data, filter: str | None = None, chunk: int = 32 << 10, level: int = 3) -> bytes:
+def encode_blob(data, filter: BlobFilter | None = None, chunk: int = 32 << 10, level: int = 3) -> bytes:
     """Encode an array as an FBZC blob: exact, chunked so it decompresses on the GPU (nvCOMP) or the
-    CPU. The filter follows the data unless given: uint8 [H, W, 3] images "rgb8" (read them with
-    .image(format="fbzc")); multi-byte dtypes "shuffle" by element size (e.g. float32 optical flow
-    as a clips extra with codec "fbzc"); anything else "none". level is zstd's: 3 (default) encodes
+    CPU. The filter (fb.BlobFilter) follows the data unless given: uint8 [H, W, 3] images RGB8 (read them with
+    .image(format=fb.ImageFormat.FBZC)); multi-byte dtypes SHUFFLE by element size (e.g. float32 optical flow
+    as a clips extra with codec fb.Codec.FBZC); anything else NONE. level is zstd's: 3 (default) encodes
     fast; 19 is ~10% smaller for images and much slower to encode."""
     import numpy as np
 
@@ -2310,13 +2323,14 @@ def encode_blob(data, filter: str | None = None, chunk: int = 32 << 10, level: i
     a = np.ascontiguousarray(data)
     if filter is None:
         if a.dtype == np.uint8 and a.ndim == 3 and a.shape[2] == 3:
-            filter = "rgb8"
+            filter = BlobFilter.RGB8
         elif a.dtype.itemsize > 1:
-            filter = "shuffle"
+            filter = BlobFilter.SHUFFLE
         else:
-            filter = "none"
-    h, w = (a.shape[0], a.shape[1]) if filter == "rgb8" else (0, 0)
-    return _forebay.encode_blob(a.tobytes(), filter, a.dtype.itemsize if filter == "shuffle" else 0,
+            filter = BlobFilter.NONE
+    filter = BlobFilter.of(filter, "encode_blob(filter=)")
+    h, w = (a.shape[0], a.shape[1]) if filter is BlobFilter.RGB8 else (0, 0)
+    return _forebay.encode_blob(a.tobytes(), filter.value, a.dtype.itemsize if filter is BlobFilter.SHUFFLE else 0,
                                 w, h, chunk, level)
 
 

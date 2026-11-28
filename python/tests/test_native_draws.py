@@ -4,6 +4,7 @@ can differ from numpy's by an ulp)."""
 import numpy as np
 import pytest
 
+import forebay as fb
 import forebay.augment as A
 import forebay.geometric as G
 
@@ -24,7 +25,7 @@ def _cases():
         (G.HFlip(0.5),),
         (G.RandomScaleCrop((368, 768), scale=(-0.2, 0.6)), G.HFlip(0.5), G.VFlip(0.1)),
         (G.RandomAffine(degrees=15, translate=(0.1, 0.1), scale=(0.8, 1.2), shear=(-5, 5, -3, 3), p=0.7),),
-        (G.RandomAffine(degrees=18, translate=(0.05, 0.05), scale=0.1, dist="normal"), G.HFlip(0.5)),
+        (G.RandomAffine(degrees=18, translate=(0.05, 0.05), scale=0.1, dist=fb.Dist.NORMAL), G.HFlip(0.5)),
         (G.RandomScaleCrop((200, 300)), G.RandomAffine(degrees=10, shear=8, fill=(124, 116, 104))),
     ]
     aug_sets = [
@@ -32,9 +33,9 @@ def _cases():
         (A.ColorJitter(0.4, 0.4, 0.4, 0.159, asymmetric=0.2), A.Occlude(p=0.5, count=(1, 2), size=(50, 100))),
         (A.ColorJitter(0.3, 0.0, 0.2, 0.0, p=0.8, random_order=False), A.RandomGrayscale(0.2), A.RandomGamma()),
         (A.GaussianBlur(23, (0.1, 2.0), 0.5), A.Normalize(), A.RandomErasing(0.25, (0.02, 1 / 3), (0.3, 1 / 0.3),
-                                                                              mode="pixel")),
-        (A.RandomErasing(0.9, mode="rand"),),
-        (A.RandomErasing(0.9, mode="const", value=(0.1, 0.2, 0.3)),),
+                                                                              mode=fb.EraseMode.PIXEL)),
+        (A.RandomErasing(0.9, mode=fb.EraseMode.RAND),),
+        (A.RandomErasing(0.9, mode=fb.EraseMode.CONST, value=(0.1, 0.2, 0.3)),),
     ]
     for g in geo_sets:
         for a in aug_sets:

@@ -23,14 +23,14 @@ for scene in sorted(os.listdir(os.path.join(train, "clean")))[:3]:
         rows.append({"img": f, "scene": scene, "width": 1024, "height": 436,
                      "flow": os.path.join(train, "flow", scene, os.path.basename(f)[:-4] + ".flo")})
 index_table(src, rows, files={"img": File(),
-                              "flow": File(offset=12, kind=fb.Kind("raw", "vector_field", "float32", (436, 1024, 2)))})
+                              "flow": File(offset=12, kind=fb.Kind(fb.Codec.RAW, fb.Role.VECTOR_FIELD, fb.DType.FLOAT32, (436, 1024, 2)))})
 
 
-def take(uri, size, fmt="auto", n=3, endpoint=None):
+def take(uri, size, fmt=fb.ImageFormat.AUTO, n=3, endpoint=None):
     p = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint) if endpoint else fb.Dataset(uri), batch=4, seed=0,
-                             shuffle="none"))
-         .image(column="img", size=size, crop="none", dct_scaling=False, staging_mb=96, format=fmt)
-         .tensor("flow", "float32", (436, 1024, 2)).to_torch("cuda:0", threads=8))
+                             shuffle=fb.Shuffle.NONE))
+         .image(column="img", size=size, crop=fb.Crop.NONE, dct_scaling=False, staging_mb=96, format=fmt)
+         .tensor("flow", fb.DType.FLOAT32, (436, 1024, 2)).to_torch("cuda:0", threads=8))
     out = []
     for i, (_, b) in enumerate(p):
         out.append({k: v.clone() if torch.is_tensor(v) else v for k, v in b.items()})
@@ -39,8 +39,8 @@ def take(uri, size, fmt="auto", n=3, endpoint=None):
     return out
 
 
-cases = {"jpeg-218": fb.Image("jpeg", short_side=218, quality=92), "png-218": fb.Image("png", short_side=218),
-         "fbzc-full": "fbzc"}
+cases = {"jpeg-218": fb.Image(fb.Codec.JPEG, short_side=218, quality=92), "png-218": fb.Image(fb.Codec.PNG, short_side=218),
+         "fbzc-full": fb.Image(fb.Codec.FBZC)}
 for name, spec in cases.items():
     out = os.path.join(scratch, "v2-" + name)
     rep = fb.bake(src, out, transcode={"img": spec}, manifest_bin=mbin, verify=12)
@@ -51,8 +51,8 @@ for name, spec in cases.items():
     h, w = (218, 512) if "218" in name else (436, 1024)
     assert set(a["width"].tolist()) == {w} and set(a["height"].tolist()) == {h}, "width / height scalars"
     k = fb.kinds(out)["img"]
-    assert k.codec == (spec.codec if not isinstance(spec, str) else "fbzc") and k.role == "image"
-    got = take(out, (h, w), "fbzc" if name.startswith("fbzc") else "auto")
+    assert k.codec is spec.codec and k.role is fb.Role.IMAGE
+    got = take(out, (h, w), fb.ImageFormat.FBZC if name.startswith("fbzc") else fb.ImageFormat.AUTO)
     for b in got:
         for j, r in enumerate(b["row"]):
             ref = cv2.imread(rows[r]["img"], cv2.IMREAD_COLOR)[..., ::-1]
@@ -70,7 +70,7 @@ for name, spec in cases.items():
     if name != "png-218":
         shutil.rmtree(out)
 try:
-    fb.bake(src, os.path.join(scratch, "v2-bad"), transcode={"flow": fb.Image("jpeg")}, manifest_bin=mbin, dry_run=False)
+    fb.bake(src, os.path.join(scratch, "v2-bad"), transcode={"flow": fb.Image(fb.Codec.JPEG)}, manifest_bin=mbin, dry_run=False)
     raise SystemExit("jpeg of a raw tensor column should fail")
 except ValueError as e:
     print("refused:", str(e)[:60])
@@ -81,7 +81,7 @@ if endpoint:
 
     s3 = boto3.client("s3", endpoint_url=endpoint)
     uri = "s3://bench/check-bake-v2"
-    rep = fb.bake(src, uri, transcode={"img": fb.Image("png", short_side=218)}, manifest_bin=mbin, endpoint=endpoint,
+    rep = fb.bake(src, uri, transcode={"img": fb.Image(fb.Codec.PNG, short_side=218)}, manifest_bin=mbin, endpoint=endpoint,
                   verify=6, tmpdir=scratch)
     print("s3", rep.text().replace("\n", " | "))
     assert all(v["ok"] for v in rep.verify.values())

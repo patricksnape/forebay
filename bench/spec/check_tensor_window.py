@@ -11,8 +11,8 @@ kw = dict(endpoint="http://localhost:9000") if uri.startswith("s3") else {}
 
 
 def pipe(start=0, **plan):
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), batch=8, **plan)).tensor("latent", "bfloat16", (16, 21, 60, 104))
-         .tensor("text", "bfloat16", (512, 4096)).to_torch("cuda:0"))
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), batch=8, **plan)).tensor("latent", fb.DType.BFLOAT16, (16, 21, 60, 104))
+         .tensor("text", fb.DType.BFLOAT16, (512, 4096)).to_torch("cuda:0"))
     return (p.iter(start_step=start) if start else p), p
 
 

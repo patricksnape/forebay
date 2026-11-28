@@ -2,7 +2,7 @@
 at 512^2 area, B 8): kohya sd-scripts' BaseDataset logic ported (bucket batches per epoch; per image
 cv2.imread, INTER_AREA / Lanczos resize to cover, centre trim, flip, ToTensor + Normalize(0.5, 0.5);
 caption ops) in a torch DataLoader (best num_workers) vs forebay on the JPEGs in place
-(index_table: aspect buckets, crop="cover", .text ops, Normalize). Both deliver float [8, 3, h, w]
+(index_table: aspect buckets, crop=fb.Crop.COVER, .text ops, Normalize). Both deliver float [8, 3, h, w]
 bucket batches and captions.
 python zoo/sd_kohya/bench.py DATA_DIR"""
 import os

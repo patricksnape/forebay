@@ -1,4 +1,4 @@
-"""Driving (Argoverse 2 Sensor val, mmdet3d CBGS): forebay Balance(multi="sum") vs CBGSDataset
+"""Driving (Argoverse 2 Sensor val, mmdet3d CBGS): forebay Balance(multi=fb.Multi.SUM) vs CBGSDataset
 (ported): expected uses per sample, epoch length, per-class occurrence share, with uses measured
 over 40 epochs (forebay plan) vs 40 CBGS draws; 7 ring cameras as 7 image lanes == the files
 (PIL resize) per row; previous-sweep rows within the log, padded at log starts.

@@ -31,7 +31,7 @@ WORKLOADS = {
     "flow": (["flow", "{d}/flow/sintel/training", "--batches", "600"], "gbps"),
     "python": (["python", "{d}/latents/lance-small", "--batches", "200"], "gbps"),
     "patches": (["patches", "{d}/medical/spleen-raw", "--batch", "2", "--batches", "1500"], "samples_s"),
-    # 16 KiB frames (ingest_volumes default since 3493e65+): decompress="auto" -> nvCOMP on the GPU.
+    # 16 KiB frames (ingest_volumes default since 3493e65+): decompress=fb.Decompress.AUTO -> nvCOMP on the GPU.
     "patches-gpu": (["patches", "{d}/medical/spleen-f16", "--batch", "2", "--batches", "1500"], "samples_s"),
     "sintel": (["sintel", "{d}/flow/sintel/training", "--batch", "4", "--batches", "400"], "samples_s"),
     "sintel-fbzc": (["sintel-fbzc", "{d}/flow/sintel/training", "--batch", "4", "--batches", "400",

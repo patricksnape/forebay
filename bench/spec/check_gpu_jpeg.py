@@ -1,6 +1,6 @@
-"""GPU JPEG (.image(jpeg="gpu"), nvJPEG planes + libjpeg-turbo's upsampling / colour conversion) vs
+"""GPU JPEG (.image(jpeg=fb.Jpeg.GPU), nvJPEG planes + libjpeg-turbo's upsampling / colour conversion) vs
 the CPU decoder (TurboJPEG): within IDCT rounding (nvJPEG's IDCT is not libjpeg's islow: <= 4
-levels per pixel) on whole images (crop="none") and random resized crops (dct_scaling=False), on
+levels per pixel) on whole images (crop=fb.Crop.NONE) and random resized crops (dct_scaling=False), on
 ImageNet-style photos and on synthetic JPEGs of every chroma layout (4:4:4, 4:2:2, 4:2:0, 4:4:0,
 4:1:1, grey; odd and tiny sizes; sharp colour edges, where nvJPEG's own RGB output was ~8 levels
 off); every JPEG went through nvJPEG (counter) except CMYK ones (CPU fallback: identical); a PNG +
@@ -42,9 +42,9 @@ def pipe(src, jpeg, **kw):
     return fb.Pipeline(fb.Plan(fb.Dataset(src), batch=32, seed=6)).image(jpeg=jpeg, dct_scaling=False, **kw).to_torch("cuda:0")
 
 
-for name, kw in (("whole", dict(size=(224, 224), crop="none")), ("random_resized", dict(size=(224, 224)))):
-    c, _ = take(pipe(uri, "cpu", **kw), 6)
-    g, cnt = take(pipe(uri, "gpu", **kw), 6)
+for name, kw in (("whole", dict(size=(224, 224), crop=fb.Crop.NONE)), ("random_resized", dict(size=(224, 224)))):
+    c, _ = take(pipe(uri, fb.Jpeg.CPU, **kw), 6)
+    g, cnt = take(pipe(uri, fb.Jpeg.GPU, **kw), 6)
     ps, md, mx = [], [], 0
     for x, y in zip(c, g):
         assert list(x["row"]) == list(y["row"])
@@ -92,12 +92,12 @@ index_table(syn, rows, files={"image": File()})
 
 
 def synp(jpeg):
-    return (fb.Pipeline(fb.Plan(fb.Dataset(syn), batch=len(rows), seed=0, shuffle="none"))
-            .image(jpeg=jpeg, dct_scaling=False, size=(40, 40), crop="none").to_torch("cuda:0"))
+    return (fb.Pipeline(fb.Plan(fb.Dataset(syn), batch=len(rows), seed=0, shuffle=fb.Shuffle.NONE))
+            .image(jpeg=jpeg, dct_scaling=False, size=(40, 40), crop=fb.Crop.NONE).to_torch("cuda:0"))
 
 
-c, _ = take(synp("cpu"), 1)
-g, cnt = take(synp("gpu"), 1)
+c, _ = take(synp(fb.Jpeg.CPU), 1)
+g, cnt = take(synp(fb.Jpeg.GPU), 1)
 worst = {}
 for k, r in enumerate(c[0]["row"]):
     d = (c[0]["image"][k].int() - g[0]["image"][k].int()).abs()
@@ -110,8 +110,8 @@ assert c[0]["failures"] == g[0]["failures"] == kinds.count("cmyk")
 assert max(worst.values()) <= 4, worst
 assert cnt.get("gpu_jpeg") >= len(rows) - kinds.count("cmyk")
 shutil.rmtree(syn)
-r1, _ = take(pipe(uri, "gpu"), 6)
-r2, _ = take(pipe(uri, "gpu"), 3, start=3)
+r1, _ = take(pipe(uri, fb.Jpeg.GPU), 6)
+r2, _ = take(pipe(uri, fb.Jpeg.GPU), 3, start=3)
 assert all(torch.equal(a["image"], b["image"]) for a, b in zip(r1[3:], r2)), "resume differs"
 print("resume at step 3: identical")
 
@@ -120,7 +120,7 @@ print("resume at step 3: identical")
 d = os.path.join(scratch, "gpu-jpeg-mixed")
 shutil.rmtree(d, ignore_errors=True)
 os.makedirs(d)
-raw, _ = take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=32, seed=0, shuffle="none")).image(size=(160, 160), crop="none")
+raw, _ = take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=32, seed=0, shuffle=fb.Shuffle.NONE)).image(size=(160, 160), crop=fb.Crop.NONE)
               .to_torch("cuda:0"), 1)
 rows = []
 for i, im in enumerate(raw[0]["image"].permute(0, 2, 3, 1).cpu().numpy()):
@@ -128,8 +128,8 @@ for i, im in enumerate(raw[0]["image"].permute(0, 2, 3, 1).cpu().numpy()):
     Image.fromarray(im).save(pth, **({} if i % 2 else {"quality": 95}))
     rows.append({"image": pth, "label": i})
 index_table(d, rows, files={"image": File()})
-c, _ = take(pipe(d, "cpu", size=(128, 128), crop="none"), 1)
-g, cnt = take(pipe(d, "gpu", size=(128, 128), crop="none"), 1)
+c, _ = take(pipe(d, fb.Jpeg.CPU, size=(128, 128), crop=fb.Crop.NONE), 1)
+g, cnt = take(pipe(d, fb.Jpeg.GPU, size=(128, 128), crop=fb.Crop.NONE), 1)
 order = list(c[0]["row"])
 png = [k for k, r in enumerate(order) if r % 2]
 jpg = [k for k, r in enumerate(order) if not r % 2]

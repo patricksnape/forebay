@@ -9,8 +9,8 @@ timm's per-process random state gives each rank its own), so resume and plan vie
 Draws: forebay's keyed uniforms (seed, position, op, k), as every built-in op; Beta(a, a) from two
 Marsaglia-Tsang gammas.
 
-Semantics of timm.data.mixup.Mixup: modes "batch" (one lambda, the batch mixed with its flip),
-"pair", "elem" (per pair / element, partner B - 1 - i); mixup with probability 1 - switch_prob,
+Semantics of timm.data.mixup.Mixup: modes fb.MixupMode.BATCH (one lambda, the batch mixed with its flip),
+PAIR, ELEM (per pair / element, partner B - 1 - i); mixup with probability 1 - switch_prob,
 lambda ~ Beta(mixup_alpha), else CutMix lambda ~ Beta(cutmix_alpha) with rand_bbox (corrected to
 the clipped area, correct_lam) or cutmix_minmax; applied with probability `prob`; targets one-hot
 smoothed (label_smoothing / C off, 1 - s + s / C on) and mixed by lambda.
@@ -22,6 +22,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from forebay.options import DType, MixupMode
+
 
 @dataclass(frozen=True)
 class Mixup:
@@ -30,13 +32,16 @@ class Mixup:
     cutmix_minmax: tuple | None = None
     prob: float = 1.0
     switch_prob: float = 0.5
-    mode: str = "batch"
+    mode: MixupMode = MixupMode.BATCH
     correct_lam: bool = True
     label_smoothing: float = 0.1
     num_classes: int = 1000
     column: str = "image"
     label: str = "label"
     out: str = "target"
+
+    def __post_init__(self):
+        object.__setattr__(self, "mode", MixupMode.of(self.mode, "Mixup(mode=)"))
 
 
 from forebay._forebay import DrawOp as _D  # noqa: E402
@@ -109,12 +114,10 @@ def _native(mx: Mixup):
     """`mx` as forebay_plan::augment's spec (forebay._forebay.MixupSpec, defined in Rust)."""
     from forebay import _forebay as F
 
-    if mx.mode not in ("batch", "pair", "elem"):
-        raise ValueError("Mixup.mode: 'batch', 'pair' or 'elem'")
     mm = None if mx.cutmix_minmax is None else (float(mx.cutmix_minmax[0]), float(mx.cutmix_minmax[1]))
     return F.MixupSpec(mixup_alpha=float(mx.mixup_alpha), cutmix_alpha=float(mx.cutmix_alpha), cutmix_minmax=mm,
                        prob=float(mx.prob), switch_prob=float(mx.switch_prob),
-                       mode=getattr(F.MixupMode, mx.mode.capitalize()), correct_lam=bool(mx.correct_lam),
+                       mode=getattr(F.MixupMode, mx.mode.value.capitalize()), correct_lam=bool(mx.correct_lam),
                        label_smoothing=float(mx.label_smoothing), num_classes=int(mx.num_classes))
 
 
@@ -138,8 +141,6 @@ def params_reference(mx: Mixup, seed: int, positions, h: int, w: int) -> dict:
     B = len(pos)
     if B % 2:
         raise ValueError("Mixup: the (local) batch size must be even")
-    if mx.mode not in ("batch", "pair", "elem"):
-        raise ValueError("Mixup.mode: 'batch', 'pair' or 'elem'")
     seed = int(seed) & 0xFFFFFFFFFFFFFFFF
     lam, cut, box = np.ones(B), np.zeros(B, bool), np.zeros((B, 4), np.int64)
 
@@ -151,10 +152,10 @@ def params_reference(mx: Mixup, seed: int, positions, h: int, w: int) -> dict:
             if mx.correct_lam or mx.cutmix_minmax is not None:
                 li = 1.0 - (b[1] - b[0]) * (b[3] - b[2]) / float(h * w)
         return li, ci and li != 1.0, b
-    n = {"batch": min(B, 1), "pair": B // 2, "elem": B}[mx.mode]
+    n = {MixupMode.BATCH: min(B, 1), MixupMode.PAIR: B // 2, MixupMode.ELEM: B}[mx.mode]
     for i in range(n):
         li, ci, b = one(int(pos[i]))
-        for j in {"batch": range(B), "pair": (i, B - 1 - i), "elem": (i,)}[mx.mode]:
+        for j in {MixupMode.BATCH: range(B), MixupMode.PAIR: (i, B - 1 - i), MixupMode.ELEM: (i,)}[mx.mode]:
             lam[j], cut[j], box[j] = li, ci, b
     return dict(lam=lam, cutmix=cut, box=box, partner=np.arange(B)[::-1].copy())
 
@@ -175,18 +176,18 @@ def kernels(mx: Mixup, x: str = "x", labels: str = "labels"):
     s, c = mx.label_smoothing, float(mx.num_classes)
     mix = K.Kernel(
         "forebay.kernels.mixup:mixup_mix",
-        args={"x": K.In(x), "out": K.Out(mx.column, "{" + x + "}", K.like(x)), "lam": K.In("_lam", "float32"),
-              "cut": K.In("_cut", "int32"), "box": K.In("_box", "int64"), "B": B, "CT": ct, "H": H, "W": W,
+        args={"x": K.In(x), "out": K.Out(mx.column, K.dtype_like(x), K.like(x)), "lam": K.In("_lam", DType.FLOAT32),
+              "cut": K.In("_cut", DType.INT32), "box": K.In("_box", DType.INT64), "B": B, "CT": ct, "H": H, "W": W,
               "s_b": K.i64(ct * hw), "s_c": K.i64(hw), "s_h": K.i64(W), "s_w": K.i64(1),
               "o_b": K.i64(ct * hw), "o_c": K.i64(hw), "o_h": K.i64(W), "o_w": K.i64(1)},
         grid=(B, K.cdiv(hw, MIX_BLOCK)), constexprs={"BLOCK": MIX_BLOCK}, name=f"mixup_mix_{{{x}}}",
-        variants=tuple({x: d} for d in ("float32", "bfloat16", "float16")))
+        variants=tuple({x: d} for d in (DType.FLOAT32, DType.BFLOAT16, DType.FLOAT16)))
     targets = K.Kernel(
         "forebay.kernels.mixup:mixup_targets",
-        args={"labels": K.In(labels), "lam": K.In("_lam", "float32"), "out": K.Out(mx.out, "float32", (B, int(mx.num_classes))),
+        args={"labels": K.In(labels), "lam": K.In("_lam", DType.FLOAT32), "out": K.Out(mx.out, DType.FLOAT32, (B, int(mx.num_classes))),
               "B": B, "C": int(mx.num_classes), "OFF": float(s / c), "ON": float(1.0 - s + s / c)},
         grid=(B, -(-int(mx.num_classes) // TARGET_BLOCK)), constexprs={"BLOCK": TARGET_BLOCK},
-        name=f"mixup_targets_{{{labels}}}", variants=tuple({labels: d} for d in ("int64", "int32")))
+        name=f"mixup_targets_{{{labels}}}", variants=tuple({labels: d} for d in (DType.INT64, DType.INT32)))
     return [mix, targets]
 
 

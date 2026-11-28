@@ -53,7 +53,7 @@ def test_snap_equals_rwsa_encoder():
 CONTOURS = ((False, (0, 1, 2, 3, 4)), (True, (5, 6, 7, 8)))
 
 
-@pytest.mark.parametrize("hm", [fb.Heatmaps(), fb.Heatmaps(snap=True), fb.Heatmaps(coords="continuous"),
+@pytest.mark.parametrize("hm", [fb.Heatmaps(), fb.Heatmaps(snap=True), fb.Heatmaps(coords=fb.Coords.CONTINUOUS),
                                 fb.Heatmaps(sigma=2.0, stride=2, along=0.7, contours=CONTOURS),
                                 fb.Heatmaps(along=1.0, contours=CONTOURS, snap=True)])
 def test_executor_equals_reference(hm):
@@ -66,7 +66,7 @@ def test_executor_equals_reference(hm):
 
 
 def test_peak_on_the_point():
-    for coords, h in (("index", 0.0), ("continuous", 0.5)):
+    for coords, h in ((fb.Coords.INDEX, 0.0), (fb.Coords.CONTINUOUS, 0.5)):
         hm = fb.Heatmaps(stride=1, coords=coords)
         out = apply(torch.tensor([[[40.0 + h, 17.0 + h]]], device="cuda"), hm, 64, 64)[0, 0]
         y, x = divmod(int(out.argmax()), 64)

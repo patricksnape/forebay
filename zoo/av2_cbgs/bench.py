@@ -3,7 +3,7 @@
 CBGSDataset._get_sample_indices (reference.py) over the samples, each sample's cameras by
 LoadMultiViewImageFromFiles' decode (cv2.imread, BGR -> RGB) and a cv2 bilinear resize, the previous
 5 sweeps' rows within the log; a torch DataLoader (best num_workers) - vs forebay on the files in
-place (Balance(multi="sum"), 7 image lanes with DCT-scaled decode, .offsets for the sweeps). Both
+place (Balance(multi=fb.Multi.SUM), 7 image lanes with DCT-scaled decode, .offsets for the sweeps). Both
 deliver uint8 [4, 3, 256, 512] per camera on the GPU.
 python zoo/av2_cbgs/bench.py DATA_DIR (from prepare.py)"""
 import json

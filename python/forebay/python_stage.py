@@ -11,10 +11,10 @@ A sample is a dict:
 - "row", "position", "epoch", "copy": where the plan put it;
 - "seed" and "rng" (numpy Generator seeded with it): deterministic per use, the same for any
   thread count, rank layout or resume; draw augmentations from it;
-- one key per read blob column: a zero-copy read-only view of forebay's read buffer (blobs="view",
+- one key per read blob column: a zero-copy read-only view of forebay's read buffer (blobs=fb.Blobs.VIEW,
   default: memoryview(x), np.frombuffer(x, np.uint8), cv2.imdecode(np.frombuffer(x, np.uint8), ..)
   read it in place; bytes(x) copies; keep bytes(x), not x, beyond the sample) or bytes
-  (blobs="bytes"); None if unreadable;
+  (blobs=fb.Blobs.BYTES); None if unreadable;
 - the pipeline's .fields(...) attributes of the row;
 - "read": read(rows, columns=None) -> [{column: bytes}] for extra rows (mosaics, pairs, negatives).
 """
@@ -30,6 +30,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from forebay.options import Blobs, OnError
+
 
 @dataclass(frozen=True)
 class _Python:
@@ -39,8 +41,8 @@ class _Python:
     collate: object = None
     device: object = None
     lookahead: int = 4
-    on_error: str = "raise"
-    blobs: str = "view"
+    on_error: OnError = OnError.RAISE
+    blobs: Blobs = Blobs.VIEW
 
 
 def default_collate(items):
@@ -84,7 +86,7 @@ def row_source(pipe):
     from forebay import _forebay
 
     p, spec = pipe.plan, pipe._python
-    kw = dict(seed=p.seed, dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle,
+    kw = dict(seed=p.seed, dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle.value,
               io_limit=max(pipe._io_limit, 32), endpoint=p.source.endpoint, region=p.source.region)
     kw.update(pipe._spec_kw())
     return _forebay.RowSource(p.source.uri, p.local_batch,
@@ -101,7 +103,7 @@ def iter_python(pipe, lanes):
 
         fields = _resolve_fields(pipe)
     cols = src.columns
-    copy = spec.blobs == "bytes"
+    copy = spec.blobs is Blobs.BYTES
 
     def read(rows, columns=None):
         got = src.read([int(r) for r in rows], None if columns is None else list(columns), copy=copy)
@@ -151,7 +153,7 @@ def iter_python(pipe, lanes):
         try:
             return spec.fn(sample), None
         except Exception as e:  # noqa: BLE001 (user code)
-            if spec.on_error == "raise":
+            if spec.on_error is OnError.RAISE:
                 raise
             return None, e
         finally:

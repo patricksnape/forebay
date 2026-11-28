@@ -54,11 +54,12 @@ def encode_case(image: np.ndarray, label: np.ndarray, chunk: int = 32, level: in
                 image_threshold: float | None = None):
     """(image blob, label blob, index blob) of one case. frame_kb: FBZC frame size of each chunk's
     blobs (independent zstd frames: smaller ones give GPU decompression (nvCOMP) more parallel work,
-    see patches(decompress="gpu"); larger compress slightly better). image_threshold: background
+    see patches(decompress=fb.Decompress.GPU); larger compress slightly better). image_threshold: background
     centres are then only voxels with label 0 and any channel > threshold (MONAI
     RandCropByPosNegLabel's image_key / image_threshold: e.g. no crops centred in air), stored as runs
     of the linear voxel index (a few hundred KB, not a voxel list)."""
     from forebay import encode_blob
+    from forebay.options import BlobFilter
 
     img = _image_dtype(np.asarray(image))
     if img.ndim == 3:
@@ -83,7 +84,7 @@ def encode_case(image: np.ndarray, label: np.ndarray, chunk: int = 32, level: in
                 sl = (slice(z * chunk, (z + 1) * chunk), slice(y * chunk, (y + 1) * chunk),
                       slice(x * chunk, (x + 1) * chunk))
                 a = encode_blob(np.ascontiguousarray(img[(slice(None),) + sl]), chunk=frame_kb << 10, level=level)
-                b = encode_blob(np.ascontiguousarray(lab[sl]), filter="none", chunk=frame_kb << 10, level=level)
+                b = encode_blob(np.ascontiguousarray(lab[sl]), filter=BlobFilter.NONE, chunk=frame_kb << 10, level=level)
                 ib.append(a), lb.append(b)
                 io += len(a)
                 lo += len(b)
@@ -96,7 +97,7 @@ def encode_case(image: np.ndarray, label: np.ndarray, chunk: int = 32, level: in
     for v in range(1, k + 1):
         idx = np.flatnonzero(flat == v).astype("<u4")
         d = np.diff(idx, prepend=np.uint32(0)).astype("<u4")
-        enc = encode_blob(d, filter="shuffle", level=level) if len(idx) else b""
+        enc = encode_blob(d, filter=BlobFilter.SHUFFLE, level=level) if len(idx) else b""
         parts += [struct.pack("<QQ", len(idx), len(enc)), enc]
     if image_threshold is not None:
         # Optional section "BGRN": runs (start, length) of valid background voxels.
@@ -104,7 +105,7 @@ def encode_case(image: np.ndarray, label: np.ndarray, chunk: int = 32, level: in
         e = np.diff(np.concatenate([[0], ok.astype(np.int8), [0]]))
         starts, ends = np.flatnonzero(e == 1), np.flatnonzero(e == -1)
         runs = np.stack([starts, ends - starts], 1).astype("<u4").reshape(-1)
-        enc = encode_blob(runs, filter="shuffle", level=level) if len(starts) else b""
+        enc = encode_blob(runs, filter=BlobFilter.SHUFFLE, level=level) if len(starts) else b""
         parts += [b"BGRN", struct.pack("<QQ", len(starts), len(enc)), enc]
     return b"".join(ib), b"".join(lb), b"".join(parts)
 
@@ -160,7 +161,7 @@ def ingest(out: str, cases, chunk: int = 32, preprocess=None, level: int = 3, st
 
 
 def _write_codec(out: str, info: dict, storage_options=None) -> None:
-    """<out>/_forebay/volumes.json: how the chunks were encoded (patches(decompress="auto") reads
+    """<out>/_forebay/volumes.json: how the chunks were encoded (patches(decompress=fb.Decompress.AUTO) reads
     frame_kb: GPU decompression needs small frames to pay)."""
     import json
 

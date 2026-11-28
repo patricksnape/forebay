@@ -26,7 +26,7 @@ def main(argv=None):
     ds = fb.Dataset(a.dataset)
     attrs = fb.attributes(ds)
     max_frames = int(np.nanmax(attrs["frames"])) + 2
-    pipe = (fb.Pipeline(fb.Plan(ds, batch=1, shuffle="none"))
+    pipe = (fb.Pipeline(fb.Plan(ds, batch=1, shuffle=fb.Shuffle.NONE))
             .video(frames=max_frames, whole=True, size=(222, 222), decode=a.decode)
             .to_torch("cuda:0"))
     n_videos = a.max_videos or attrs.rows

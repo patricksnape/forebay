@@ -18,42 +18,47 @@ transcodes by kind (lossless for masks / flow, ...). Unknown data stays `opaque`
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
-ROLES = ("image", "mask", "vector_field", "depth", "points", "points_index", "boxes", "none")
-IMAGE_CODECS = ("jpeg", "png", "webp", "fbzc", "avif")
+from forebay.options import Codec, DType, Role, dtype_of
+
+IMAGE_CODECS = (Codec.JPEG, Codec.PNG, Codec.WEBP, Codec.FBZC, Codec.AVIF)
 
 
 @dataclass(frozen=True)
 class Kind:
-    codec: str = "opaque"
-    role: str = "none"
-    dtype: str | None = None
+    """codec (fb.Codec), role (fb.Role), dtype (fb.DType or a library dtype; raw tensors) and shape."""
+    codec: Codec = Codec.OPAQUE
+    role: Role = Role.NONE
+    dtype: DType | None = None
     shape: tuple | None = None
 
     def __post_init__(self):
-        if self.role not in ROLES:
-            raise ValueError(f"role {self.role!r}: one of {ROLES}")
+        object.__setattr__(self, "codec", Codec.of(self.codec, "Kind(codec=)"))
+        object.__setattr__(self, "role", Role.of(self.role, "Kind(role=)"))
+        if self.dtype is not None:
+            object.__setattr__(self, "dtype", dtype_of(self.dtype, "Kind(dtype=)"))
 
     def as_dict(self) -> dict:
-        d = asdict(self)
-        if d["shape"] is not None:
-            d["shape"] = list(d["shape"])
-        return d
+        """The JSON form (wire names: meta.json / kinds.json)."""
+        return {"codec": self.codec.value, "role": self.role.value,
+                "dtype": None if self.dtype is None else self.dtype.value,
+                "shape": None if self.shape is None else list(self.shape)}
 
     @staticmethod
     def from_dict(d: dict) -> "Kind":
-        return Kind(d.get("codec", "opaque"), d.get("role", "none"), d.get("dtype"),
+        return Kind(Codec(d.get("codec", "opaque")), Role(d.get("role", "none")),
+                    None if d.get("dtype") is None else DType(d["dtype"]),
                     None if d.get("shape") is None else tuple(d["shape"]))
 
 
 _BY_EXT = {
-    "jpg": Kind("jpeg", "image"), "jpeg": Kind("jpeg", "image"), "png": Kind("png", "image"),
-    "avif": Kind("avif", "image"),
-    "webp": Kind("webp", "image"), "fbzc": Kind("fbzc", "image"),
-    "flo": Kind("raw", "vector_field", "float32"), "npy": Kind("npy"), "mp4": Kind("h264"),
-    "mkv": Kind("h264"), "flac": Kind("flac"), "wav": Kind("wav"), "m4a": Kind("aac"),
-    "txt": Kind("utf8"), "json": Kind("utf8"), "pfm": Kind("raw", "depth", "float32"),
+    "jpg": Kind(Codec.JPEG, Role.IMAGE), "jpeg": Kind(Codec.JPEG, Role.IMAGE), "png": Kind(Codec.PNG, Role.IMAGE),
+    "avif": Kind(Codec.AVIF, Role.IMAGE),
+    "webp": Kind(Codec.WEBP, Role.IMAGE), "fbzc": Kind(Codec.FBZC, Role.IMAGE),
+    "flo": Kind(Codec.RAW, Role.VECTOR_FIELD, DType.FLOAT32), "npy": Kind(Codec.NPY), "mp4": Kind(Codec.H264),
+    "mkv": Kind(Codec.H264), "flac": Kind(Codec.FLAC), "wav": Kind(Codec.WAV), "m4a": Kind(Codec.AAC),
+    "txt": Kind(Codec.UTF8), "json": Kind(Codec.UTF8), "pfm": Kind(Codec.RAW, Role.DEPTH, DType.FLOAT32),
 }
 
 
@@ -63,7 +68,7 @@ def infer(path_or_ext: str, offset: int = 0) -> Kind:
     ext = path_or_ext.rsplit("/", 1)[-1].rsplit(".", 1)[-1].lower()
     k = _BY_EXT.get(ext, Kind())
     if ext == "flo" and offset != 12:
-        return Kind("opaque")  # the whole file (header + payload): only a .python() reader knows it
+        return Kind(Codec.OPAQUE)  # the whole file (header + payload): only a .python() reader knows it
     return k
 
 
@@ -100,7 +105,10 @@ def set_kinds(ds, mapping: dict) -> dict:
     uri = ds if isinstance(ds, str) else ds.uri
     endpoint = None if isinstance(ds, str) else getattr(ds, "endpoint", None)
     cur = _read_json(uri, "kinds.json", endpoint) or {}
-    cur.update({c: (k.as_dict() if isinstance(k, Kind) else Kind(**k).as_dict()) for c, k in mapping.items()})
+    for c, k in mapping.items():
+        if not isinstance(k, Kind):
+            raise TypeError(f"set_kinds: {c!r} -> {k!r}: pass an fb.Kind")
+    cur.update({c: k.as_dict() for c, k in mapping.items()})
     data = json.dumps(cur, indent=1).encode()
     scheme, store, key = M.split(uri)
     if scheme == "file":

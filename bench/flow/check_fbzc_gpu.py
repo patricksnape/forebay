@@ -25,9 +25,9 @@ def pipe(name, fmt, codec, dec):
                 .to_torch("cuda:0", threads=10))
 
 
-ref = pipe("lance-png", "auto", "shuffle-zstd", "cpu")
-gpu = pipe("lance-fbzc", "fbzc", "fbzc", "gpu")
-cpu = pipe("lance-fbzc", "fbzc", "fbzc", "cpu")
+ref = pipe("lance-png", fb.ImageFormat.AUTO, fb.Codec.SHUFFLE_ZSTD, fb.Decompress.CPU)
+gpu = pipe("lance-fbzc", fb.ImageFormat.FBZC, fb.Codec.FBZC, fb.Decompress.GPU)
+cpu = pipe("lance-fbzc", fb.ImageFormat.FBZC, fb.Codec.FBZC, fb.Decompress.CPU)
 bad = 0
 for i in range(N):
     (_, r), (_, g), (_, c) = next(ref), next(gpu), next(cpu)

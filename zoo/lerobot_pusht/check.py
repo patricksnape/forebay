@@ -9,6 +9,8 @@ import sys
 
 import numpy as np
 
+import forebay as fb
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, HERE)
@@ -76,7 +78,7 @@ if not os.path.exists(os.path.join(two, "_forebay")):
 p2 = L.pipeline(index_uri, d, batch=16)
 p2 = __import__("dataclasses").replace(p2, plan=__import__("dataclasses").replace(p2.plan, source=__import__("forebay").Dataset(two)),
                                        _video=__import__("dataclasses").replace(p2._video, column="cam_a"))
-p2 = p2.video(frames=2, offsets=R.DELTAS["observation.image"], size=96, decode="cpu", cpu_threads=8, column="cam_b")
+p2 = p2.video(frames=2, offsets=R.DELTAS["observation.image"], size=96, decode=fb.VideoDecode.CPU, cpu_threads=8, column="cam_b")
 it = iter(p2.to_torch("cuda:0"))
 _, b2 = next(it)
 it.close()

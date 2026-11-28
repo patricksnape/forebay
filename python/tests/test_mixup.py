@@ -42,16 +42,16 @@ def test_mixup_statistics():
 
 
 def test_mixup_elem_and_pair():
-    for mode in ("elem", "pair"):
+    for mode in (fb.MixupMode.ELEM, fb.MixupMode.PAIR):
         mx = fb.Mixup(num_classes=5, mode=mode)
         pr = M.params(mx, 2, np.arange(16), 20, 20)
-        if mode == "pair":
+        if mode is fb.MixupMode.PAIR:
             assert (pr["lam"] == pr["lam"][::-1]).all()
         out, t = M.apply(torch.rand(16, 3, 20, 20), torch.arange(16) % 5, mx, 2, np.arange(16))
         assert torch.allclose(t.sum(1), torch.ones(16), atol=1e-6)
 
 
-@pytest.mark.parametrize("mode", ["batch", "pair", "elem"])
+@pytest.mark.parametrize("mode", list(fb.MixupMode))
 def test_rust_mixup_draws_equal_reference(mode):
     """forebay_plan::augment::mixup_params == params_reference (the same keyed draws)."""
     for mx in (fb.Mixup(mode=mode, num_classes=7), fb.Mixup(mode=mode, mixup_alpha=0.2, cutmix_alpha=0.0),

@@ -10,7 +10,7 @@ area > 10% of the scaled original, aspect < 100). Partners come from the batch (
 buffer of recently loaded images); draws keyed by (seed, position): deterministic, resumable.
 
 Input: the lane's images resized with the long side s, top-left on the canvas
-(.image(crop="short_edge", short_edge=s, max_size=s, size_divisibility=s): batch["image_size"] each
+(.image(crop=fb.Crop.SHORT_EDGE, short_edge=s, max_size=s, size_divisibility=s): batch["image_size"] each
 (h, w)), batch[boxes]: per image a float tensor [n, 4] (x1, y1, x2, y2) in those pixels and
 batch[cls] [n].
 """
@@ -22,6 +22,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from forebay.geometric import uniform
+from forebay.options import DType
 
 from forebay._forebay import DrawOp as _D  # noqa: E402
 
@@ -238,11 +239,11 @@ def kernels(m: Mosaic, x: str = "x", out: str = "image"):
     B, S = K.dim(x, 0), K.dim(x, -1)
     return [K.Kernel(
         "forebay.kernels.mosaic:mosaic_compose",
-        args={"img": K.In(x, "uint8"), "out": K.Out(out, "uint8", K.like(x)), "prm": K.In("_prm", "float64"),
-              "rect": K.In("_rect", "int32"), "lut": K.In("_lut", "uint8"), "tabs": K.In("_tabs", "int32"),
-              "flip": K.In("_flip", "int32"), "S": S, "CW": 2 * S, "fill": float(m.fill),
+        args={"img": K.In(x, DType.UINT8), "out": K.Out(out, DType.UINT8, K.like(x)), "prm": K.In("_prm", DType.FLOAT64),
+              "rect": K.In("_rect", DType.INT32), "lut": K.In("_lut", DType.UINT8), "tabs": K.In("_tabs", DType.INT32),
+              "flip": K.In("_flip", DType.INT32), "S": S, "CW": 2 * S, "fill": float(m.fill),
               "HSV": int(m.hsv is not None)},
-        grid=(B, K.cdiv(S * S, BLOCK)), constexprs={"BLOCK": BLOCK}, name="mosaic_compose", variants=({x: "uint8"},))]
+        grid=(B, K.cdiv(S * S, BLOCK)), constexprs={"BLOCK": BLOCK}, name="mosaic_compose", variants=({x: DType.UINT8},))]
 
 
 def declarations():

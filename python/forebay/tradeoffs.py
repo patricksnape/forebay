@@ -30,13 +30,13 @@ USD_PER_1000_GET = 0.0004
 
 def default_candidates(pipe) -> list[dict]:
     """Plan overrides worth comparing for this pipeline: the classic plans and a small window grid."""
-    from forebay import Window
+    from forebay import Runs, Shuffle, Window
 
     cands = []
-    if pipe.plan.rule == "none":  # a rule needs a window plan: no classic candidates then
-        cands.append({"shuffle": "global", "window": None})
+    if pipe.plan.rule is None:  # a rule needs a window plan: no classic candidates then
+        cands.append({"shuffle": Shuffle.GLOBAL, "window": None})
         if pipe._video is None and pipe._patches is None:
-            cands.append({"shuffle": f"runs:{min(64, pipe.plan.local_batch)}", "window": None})
+            cands.append({"shuffle": Runs(min(64, pipe.plan.local_batch)), "window": None})
     for block in (2, 8, 32):
         for reuse in (1, 4):
             cands.append({"window": Window(reuse=reuse, pool_mb=256, block_mb=block)})

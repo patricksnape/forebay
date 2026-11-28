@@ -32,7 +32,7 @@ Gaps found:
   ones); it is now absolute like Mixture(repeat=): an epoch holds sum(r), as in detectron2.
 - FIXED: PlanView.epoch_samples reported the row count for weighted / window plans (also used by
   tradeoffs' $/epoch); now the epoch's steps x batch.
-- FIXED (gap G): `.image(crop="short_edge", short_edge=(640, ..., 800), max_size=1333,
+- FIXED (gap G): `.image(crop=fb.Crop.SHORT_EDGE, short_edge=(640, ..., 800), max_size=1333,
   size_divisibility=32)`: per image a drawn short side (detectron2 get_output_shape rounding),
   placed top-left on a per-batch canvas (the batch's largest, rounded up to 32; computed from the
   manifest sizes before reading, so the lane allocates the batch exactly), zeros elsewhere, flip

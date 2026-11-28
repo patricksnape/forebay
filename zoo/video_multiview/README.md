@@ -6,8 +6,8 @@ ThreeCrop(224) gives 3 square crops (first, last, centre along the long side); 1
 scores averaged.
 
 forebay: `fb.UnitTable.multiview(ds, clips=5, crops=3, frames=16, stride=4, short=224)` builds the
-views as units (each exactly one clip long, with its crop box). `Plan(shuffle="none",
-batch=k * 15, units=...)` + `.video(frames=16, stride=4, size=224, crop="units")` then puts whole
+views as units (each exactly one clip long, with its crop box). `Plan(shuffle=fb.Shuffle.NONE,
+batch=k * 15, units=...)` + `.video(frames=16, stride=4, size=224, crop=fb.VideoCrop.UNITS)` then puts whole
 videos in each batch, grouped by `batch["row"]`.
 
 Check (`python zoo/video_multiview/check.py K400_LANCE`, 20 videos, 300 views):

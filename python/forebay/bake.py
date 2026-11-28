@@ -1,22 +1,23 @@
 """Bake a dataset view (any forebay manifest: Lance, indexed files / shards / records, unions) into a
 Lance dataset laid out for how it is read.
 
-    report = fb.bake("sintel-index/", "sintel-baked/", order="scene", transcode={"img1": "fbzc", "img2": "fbzc"})
+    report = fb.bake("sintel-index/", "sintel-baked/", order="scene",
+                     transcode={"img1": fb.Image(fb.Codec.FBZC), "img2": fb.Image(fb.Codec.FBZC)})
     report = fb.bake(src, "s3://bucket/imnet-baked", order=pipe, endpoint=E,
-                     transcode={"image": fb.Image("jpeg", short_side=320, quality=90)}, verify=64)
-    pipe = fb.Pipeline(fb.Plan(fb.Dataset("sintel-baked/"), ...)).image(column="img1", format="fbzc") ...
+                     transcode={"image": fb.Image(fb.Codec.JPEG, short_side=320, quality=90)}, verify=64)
+    pipe = fb.Pipeline(fb.Plan(fb.Dataset("sintel-baked/"), ...)).image(column="img1", format=fb.ImageFormat.FBZC) ...
 
 Layout: OUT/blobs.lance holds every unique blob once (a blob shared by rows, e.g. a Sintel frame
 used by two pairs or one flow field used by the clean and final passes, is stored once), written in
-the order rows are read (`order`: "storage", an attribute to group by (e.g. "scene"), row indices,
+the order rows are read (`order`: fb.BakeOrder.STORAGE, an attribute to group by (e.g. "scene"), row indices,
 or a Pipeline: its epoch-0 first-use order), a row's columns next to each other, so one range read
 brings a whole sample. OUT/_forebay is the logical manifest: the dataset's rows (in the new order)
 pointing at those blobs, their scalar columns and kinds, and `source_row` (each row's row in the
 original dataset: forebay.source_rows maps batch["row"] back for side tables keyed by it). OUT may be local or s3:// (endpoint=).
 
 Transcodes per column, run on a worker pool: fb.Image(codec, short_side / max_side, quality) (JPEG /
-PNG / FBZC, downscaled to training resolution: masks nearest and lossless only), "fbzc" (=
-fb.Image("fbzc"): exact, GPU-decodable), fb.Video(gop, short_side, encoder) (H.264 with a measured
+PNG / FBZC, downscaled to training resolution: masks nearest and lossless only; fb.Image(fb.Codec.FBZC):
+exact, GPU-decodable), fb.Video(gop, short_side, encoder) (H.264 with a measured
 GOP, see forebay.gop; its media index is rebuilt). Kinds and width / height (/ fps / duration_s)
 scalars follow. verify=K decodes K sampled rows from the source and the bake and compares them
 (bytes for untouched columns, pixels for lossless transcodes, PSNR for lossy ones): report.verify.
@@ -33,16 +34,18 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from forebay.options import (BakeOrder, BakeStore, BlobFilter, Codec, Crop, DType, Gop, ImageFormat, Reads, Role,
+                             check_option)
 from forebay.tools import _manifest as M
 
 
 @dataclass(frozen=True)
 class Image:
-    """An image transcode for fb.bake: codec "jpeg" / "png" / "fbzc", scaled (area; masks nearest)
+    """An image transcode for fb.bake: codec fb.Codec.JPEG / PNG / FBZC, scaled (area; masks nearest)
     so the short side is at most `short_side` and the long side at most `max_side` (never upscaled),
     JPEG `quality`."""
 
-    codec: str = "jpeg"
+    codec: Codec = Codec.JPEG
     short_side: int | None = None
     max_side: int | None = None
     quality: int = 90
@@ -57,19 +60,19 @@ class Image:
     geometry: tuple | None = None
 
     def __post_init__(self):
-        if self.codec not in ("jpeg", "png", "fbzc", "raw"):
-            raise ValueError(f"Image codec {self.codec!r}: 'jpeg', 'png', 'fbzc' or 'raw'")
-        if self.codec == "raw" and not self.geometry:
-            raise ValueError("Image('raw') stores a deterministic lane's output: needs geometry (fb.bake_for sets it)")
+        object.__setattr__(self, "codec", Codec.of_any(self.codec, "fb.Image(codec=)",
+                                                       (Codec.JPEG, Codec.PNG, Codec.FBZC, Codec.RAW)))
+        if self.codec is Codec.RAW and not self.geometry:
+            raise ValueError("Image(fb.Codec.RAW) stores a deterministic lane's output: needs geometry (fb.bake_for sets it)")
 
     @property
     def lossless(self) -> bool:
-        return self.codec != "jpeg"
+        return self.codec is not Codec.JPEG
 
     def label(self) -> str:
-        s = self.codec + (f" q{self.quality}" if self.codec == "jpeg" else "") + (
+        s = self.codec.value + (f" q{self.quality}" if self.codec is Codec.JPEG else "") + (
             f" as the lane resizes ({self.geometry[0]})" if self.geometry else "") + (
-            f" {self.chunk_kb} KiB frames" if self.codec == "fbzc" and self.chunk_kb != 8 else "")
+            f" {self.chunk_kb} KiB frames" if self.codec is Codec.FBZC and self.chunk_kb != 8 else "")
         return s + (f" short side <= {self.short_side}" if self.short_side else "") + (
             f" long side <= {self.max_side}" if self.max_side else "")
 
@@ -115,14 +118,16 @@ def _order(rows_tbl, order, n):
         if sorted(o.tolist()) != list(range(n)):
             raise ValueError("order: a permutation of the rows")
         return o
-    if order == "storage":
+    if order is BakeOrder.STORAGE:
         return np.arange(n)
-    if order == "plan":
-        raise ValueError('order="plan": pass the Pipeline (order=pipe) whose epoch-0 order to bake')
+    if order is BakeOrder.PLAN:
+        raise ValueError("order=fb.BakeOrder.PLAN: pass the Pipeline (order=pipe) whose epoch-0 order to bake")
     if isinstance(order, str):
+        if any(order == o.value for o in BakeOrder) and order not in rows_tbl.column_names:
+            BakeOrder.of(order, "bake(order=)")   # (raises, naming the member)
         col = rows_tbl.column(order).to_pylist()
         return np.asarray(sorted(range(n), key=lambda i: (str(col[i]), i)), np.int64)
-    raise ValueError("order: 'storage', an attribute name, row indices, or a Pipeline")
+    raise ValueError("order: fb.BakeOrder.STORAGE, an attribute name, row indices, or a Pipeline")
 
 
 def _plan_order(pipe, n):
@@ -147,14 +152,14 @@ def _scale(h, w, spec):
     return (h, w) if s >= 1.0 else (max(1, round(h * s)), max(1, round(w * s)))
 
 
-def _decode_image(data: bytes, role: str):
+def _decode_image(data: bytes, role: Role):
     """Source pixels: RGB uint8 [H, W, 3] for images, the stored array for masks."""
     import cv2
 
-    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED if role == "mask" else cv2.IMREAD_COLOR)
+    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED if role is Role.MASK else cv2.IMREAD_COLOR)
     if img is None:
         raise ValueError("image transcode: not a decodable image")
-    return img if role == "mask" else np.ascontiguousarray(img[..., ::-1])
+    return img if role is Role.MASK else np.ascontiguousarray(img[..., ::-1])
 
 
 def _parity(x: float, like: int) -> int:
@@ -190,11 +195,11 @@ def _resized(img, spec, role):
         nh, nw = _geometry_size(h, w, spec.geometry)
         if (nh, nw) == (h, w):
             return img
-        return cv2.resize(img, (nw, nh), interpolation=cv2.INTER_NEAREST if role == "mask" else cv2.INTER_AREA)
+        return cv2.resize(img, (nw, nh), interpolation=cv2.INTER_NEAREST if role is Role.MASK else cv2.INTER_AREA)
     nh, nw = _scale(h, w, spec)
     if (nh, nw) == (h, w):
         return img
-    return cv2.resize(img, (nw, nh), interpolation=cv2.INTER_NEAREST if role == "mask" else cv2.INTER_AREA)
+    return cv2.resize(img, (nw, nh), interpolation=cv2.INTER_NEAREST if role is Role.MASK else cv2.INTER_AREA)
 
 
 def _encode_image(img, spec, role) -> bytes:
@@ -202,16 +207,16 @@ def _encode_image(img, spec, role) -> bytes:
 
     from forebay import encode_blob
 
-    if spec.codec == "fbzc":
-        if role == "mask" or img.ndim != 3:
+    if spec.codec is Codec.FBZC:
+        if role is Role.MASK or img.ndim != 3:
             raise ValueError("fbzc transcode: RGB images only (masks: png)")
-        return encode_blob(np.ascontiguousarray(img), filter="rgb8", chunk=spec.chunk_kb << 10)
-    if role == "mask":
-        if spec.codec != "png":
+        return encode_blob(np.ascontiguousarray(img), filter=BlobFilter.RGB8, chunk=spec.chunk_kb << 10)
+    if role is Role.MASK:
+        if spec.codec is not Codec.PNG:
             raise ValueError("mask transcode: png only (lossless)")
         return cv2.imencode(".png", img)[1].tobytes()
     bgr = np.ascontiguousarray(img[..., ::-1])
-    if spec.codec == "png":
+    if spec.codec is Codec.PNG:
         return cv2.imencode(".png", bgr)[1].tobytes()
     return cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, spec.quality])[1].tobytes()
 
@@ -230,9 +235,9 @@ def _lane_output(img, g) -> np.ndarray:
     return np.ascontiguousarray(out.transpose(2, 0, 1))
 
 
-def _image_job(data: bytes, spec: Image, role: str):
+def _image_job(data: bytes, spec: Image, role: Role):
     img = _resized(_decode_image(data, role), spec, role)
-    if spec.codec == "raw":
+    if spec.codec is Codec.RAW:
         o = _lane_output(img, spec.geometry)
         return o.tobytes(), {"height": o.shape[1], "width": o.shape[2]}
     return _encode_image(img, spec, role), {"height": img.shape[0], "width": img.shape[1]}
@@ -249,7 +254,7 @@ def _storage_options(uri: str, endpoint: str | None) -> dict:
     return so
 
 
-def bake(src, out: str, order="storage", columns=None, transcode: dict | None = None, rows_per_file: int = 4096,
+def bake(src, out: str, order=BakeOrder.STORAGE, columns=None, transcode: dict | None = None, rows_per_file: int = 4096,
          dry_run: bool = False, endpoint: str | None = None, manifest_bin: str | None = None, rows=None,
          tmpdir: str | None = None, verify: int = 0, workers: int | None = None, resume: bool = True,
          commit_blobs: int = 4096, _fail_after_commits: int | None = None) -> BakeReport:
@@ -271,17 +276,17 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
     objs = _objects_at(objs, meta["dataset_uri"], src_uri)
     n_src = rows_tbl.num_rows
     cols = list(columns or meta["blob_columns"])
-    transcode = {c: (Image("fbzc") if v == "fbzc" else v) for c, v in (transcode or {}).items()}
+    transcode = dict(transcode or {})
     for c, v in transcode.items():
-        if not isinstance(v, (Image, Video)):
-            raise ValueError(f"transcode {c}: fb.Image(...), fb.Video(...) or 'fbzc'")
+        check_option(v, (Image, Video), f"bake(transcode={{{c!r}: ...}})")
     ks = kinds_of(src_uri)
-    role = {c: (ks[c].role if c in ks else "image") for c in cols}
+    role = {c: (ks[c].role if c in ks else Role.IMAGE) for c in cols}
     for c, v in transcode.items():
         k = ks.get(c)
-        if isinstance(v, Image) and (role.get(c, "image") not in ("image", "mask")
-                                     or (k is not None and k.codec in ("raw", "npy", "utf8", "h264", "hevc"))):
-            raise ValueError(f"transcode {c}: fb.Image on a {k.codec if k else '?'} {role.get(c)} column "
+        if isinstance(v, Image) and (role.get(c, Role.IMAGE) not in (Role.IMAGE, Role.MASK)
+                                     or (k is not None and k.codec in (Codec.RAW, Codec.NPY, Codec.UTF8, Codec.H264,
+                                                                       Codec.HEVC))):
+            raise ValueError(f"transcode {c}: fb.Image on a {k.codec if k else '?'} {role.get(c)!r} column "
                              "(images and masks only; fb.set_kinds if the kind is wrong)")
     perm = _plan_order(order, n_src) if hasattr(order, "plan_view") else _order(rows_tbl, order, n_src)
     if rows is not None:
@@ -299,17 +304,17 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
         cols.insert(cols.index(c) + 1, ic)
     gop_reports, probes, pv_work = {}, {}, []
     for c, v in list(videos.items()):
-        if v.gop == "per-video":
+        if v.gop is Gop.PER_VIDEO:
             pipe = v.pipeline or (order if hasattr(order, "plan_view") else None)
             if pipe is None:
-                raise ValueError(f"transcode {c}: fb.Video(gop='per-video') needs pipeline= (or order=pipe)")
+                raise ValueError(f"transcode {c}: fb.Video(gop=fb.Gop.PER_VIDEO) needs pipeline= (or order=pipe)")
             pv_work.append(tempfile.mkdtemp(prefix="forebay-pergop-", dir=tmpdir))
             gop_reports[c], probes[c] = choose_per_video(pipe, v, src_uri, perm, pv_work[-1], manifest_bin, endpoint)
             videos[c] = transcode[c] = replace(v, gop=gop_reports[c].gops)
-        elif v.gop == "auto":
+        elif v.gop is Gop.AUTO:
             pipe = v.pipeline or (order if hasattr(order, "plan_view") else None)
             if pipe is None:
-                raise ValueError(f"transcode {c}: fb.Video(gop='auto') needs pipeline= (or order=pipe)")
+                raise ValueError(f"transcode {c}: fb.Video(gop=fb.Gop.AUTO) needs pipeline= (or order=pipe)")
             gop_reports[c] = choose_gop(pipe, v, src=src_uri, tmpdir=tmpdir, manifest_bin=manifest_bin,
                                         endpoint=endpoint, rows=perm if rows is not None else None)
             videos[c] = transcode[c] = replace(v, gop=gop_reports[c].chosen)
@@ -342,7 +347,7 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
     def vlabel(v):
         g = (f"per-video GOP ({len(set(v.gop.values()))} values)" if isinstance(v.gop, dict)
              else "encoder GOP" if v.gop is None else f"gop {v.gop:g} s")
-        return f"h264 {g} ({v.encoder})" + (f" short side {v.short_side}" if v.short_side else "")
+        return f"h264 {g} ({v.encoder.value})" + (f" short side {v.short_side}" if v.short_side else "")
 
     labels = {c: (v.label() if isinstance(v, Image) else vlabel(v)) for c, v in transcode.items()}
     rep = BakeReport(rows=n, columns=cols, unique_blobs=len(seq), blob_refs=n * len(cols), source_bytes=src_bytes,
@@ -501,12 +506,12 @@ def bake(src, out: str, order="storage", columns=None, transcode: dict | None = 
                 scalars[k] = [stats.get(int(u), {}).get(k, x) for u, x in zip(refs[c], scalars[k])]
     out_kinds = {c: ks[c] for c in cols if c in ks}
     for c, how in transcode.items():
-        k = out_kinds.get(c, Kind(role="image" if isinstance(how, Image) else "none"))
+        k = out_kinds.get(c, Kind(role=Role.IMAGE if isinstance(how, Image) else Role.NONE))
         if isinstance(how, Video):
-            out_kinds[c] = Kind("h264", k.role)
-        elif how.codec == "raw":
+            out_kinds[c] = Kind(Codec.H264, k.role)
+        elif how.codec is Codec.RAW:
             o = _lane_output(np.zeros((1, 1, 3), np.uint8), how.geometry)
-            out_kinds[c] = Kind("raw", k.role, "uint8", tuple(o.shape))
+            out_kinds[c] = Kind(Codec.RAW, k.role, DType.UINT8, tuple(o.shape))
         else:
             out_kinds[c] = Kind(how.codec, k.role, k.dtype, k.shape)
     out_uri = out if remote else os.path.abspath(out)
@@ -587,9 +592,9 @@ def _verify(rows_tbl, uri_of, perm, out_uri, cols, transcode, derived, role, k, 
                 ps += [_psnr(x, y) for x, y in zip(want, got)]
             else:
                 want = _resized(_decode_image(sb, role[c]), t, role[c])
-                if t.codec == "raw":
+                if t.codec is Codec.RAW:
                     ok &= bb == _lane_output(want, t.geometry).tobytes()
-                elif t.codec == "fbzc":
+                elif t.codec is Codec.FBZC:
                     got = np.frombuffer(decode_blob(bb), np.uint8)
                     ok &= got.size == want.size and bool(np.array_equal(got, want.reshape(-1)))
                 else:
@@ -706,44 +711,47 @@ def _carry_annotations(src, out_uri: str, rep) -> None:
         rep.notes.append(f"annotation sets carried: {', '.join(sorted(os.listdir(a)))} (re-joined by source key)")
 
 
-def plan_bake(pipe, codec: str | None = None, store: str = "compact") -> tuple[dict, dict, list]:
+def plan_bake(pipe, codec: Codec | None = None, store: BakeStore = BakeStore.COMPACT) -> tuple[dict, dict, list]:
     """What fb.bake_for would do for `pipe`: ({column: transcode spec}, {lane: changed settings for
     the baked pipeline}, notes). Deterministic image resizes (letterbox, squash, centre crops) are
     done by the bake, at exactly the lane's sizes; random crops keep 1.43x headroom (short side 320
     for 224 outputs); FBZC (GPU-decodable with nvCOMP, exact) when nvCOMP is installed, else JPEG
     q95. Videos: the short side to the output (x1.43 with crop jitter), GOP measured for the clips
-    (none forced for whole-video decode). store="output": deterministic image lanes store their
+    (none forced for whole-video decode). store=fb.BakeStore.OUTPUT: deterministic image lanes store their
     exact output tensors (raw uint8 [3, H, W]; read by the tensor lane at PCIe bandwidth, no decode;
     ~2.5x the bytes of compact FBZC)."""
     from forebay import _nvcomp_path
     from forebay.gop import Video
 
-    codec = codec or ("fbzc" if _nvcomp_path() is not None else "jpeg")
+    store = BakeStore.of(store, "plan_bake(store=)")
+    if codec is not None:
+        codec = Codec.of_any(codec, "plan_bake(codec=)", (Codec.JPEG, Codec.FBZC, Codec.PNG))
+    codec = codec or (Codec.FBZC if _nvcomp_path() is not None else Codec.JPEG)
     specs, lane, notes = {}, {}, []
     for im in [x for x in (pipe._image, *pipe._more_images) if x is not None]:
         oh, ow = im.size
-        if im.crop == "none" and im.letterbox:
+        if im.crop is Crop.NONE and im.letterbox:
             g = ("fit", oh, ow, oh, ow)
-        elif im.crop == "none":
+        elif im.crop is Crop.NONE:
             g = ("whole", oh, ow)
-        elif im.crop == "center" and isinstance(im.crop_resize, int):
+        elif im.crop is Crop.CENTER and isinstance(im.crop_resize, int):
             g = ("short", im.crop_resize, oh, ow)
-        elif im.crop == "center" and im.crop_resize is not None and im.letterbox:
+        elif im.crop is Crop.CENTER and im.crop_resize is not None and im.letterbox:
             g = ("fit", *im.crop_resize, oh, ow)
-        elif im.crop == "center" and im.crop_resize is not None:
+        elif im.crop is Crop.CENTER and im.crop_resize is not None:
             g = ("squash", *im.crop_resize, oh, ow)
         else:
             g = None
         side = max(256, 32 * round(1.43 * min(oh, ow) / 32))
         short_edge = None
-        if im.crop == "short_edge" and im.crop_resize is not None:
+        if im.crop is Crop.SHORT_EDGE and im.crop_resize is not None:
             # (detectron2 / YOLO resizes: the short side to one of the choices, the long side capped:
             # stored at the largest the lane can ask for, never more)
             short_edge = (int(max(im.crop_resize[:-2])), int(im.crop_resize[-2]))
-        if store == "output":
+        if store is BakeStore.OUTPUT:
             if g is None:
-                raise ValueError(f"store='output': {im.column} has random crops (only deterministic lanes)")
-            specs[im.column] = Image("raw", geometry=g)
+                raise ValueError(f"store=fb.BakeStore.OUTPUT: {im.column} has random crops (only deterministic lanes)")
+            specs[im.column] = Image(Codec.RAW, geometry=g)
             lane[im.column] = {"tensor": (3, oh, ow)}
             notes.append(f"{im.column}: the lane's output, raw uint8 [3, {oh}, {ow}] (tensor lane)")
             continue
@@ -755,7 +763,7 @@ def plan_bake(pipe, codec: str | None = None, store: str = "compact") -> tuple[d
         else:
             specs[im.column] = Image(codec, short_side=side, quality=95)
             why = f" (random crops: short side {side})"
-        lane[im.column] = {"format": "fbzc"} if codec == "fbzc" else {}
+        lane[im.column] = {"format": ImageFormat.FBZC} if codec is Codec.FBZC else {}
         notes.append(f"{im.column}: {specs[im.column].label()}{why}")
     vd = pipe._video
     if vd is not None:
@@ -764,7 +772,7 @@ def plan_bake(pipe, codec: str | None = None, store: str = "compact") -> tuple[d
         side = int(max(h, w) * (1.43 if jitter else 1.0))
         side += side % 2
         whole = vd.whole
-        specs["media"] = Video(gop=None if whole else "auto", short_side=side, pipeline=pipe)
+        specs["media"] = Video(gop=None if whole else Gop.AUTO, short_side=side, pipeline=pipe)
         notes.append(f"media: H.264, short side {side}" + (", encoder GOP (whole videos)" if whole else ", GOP measured"))
     return specs, lane, notes
 
@@ -788,10 +796,10 @@ def choose_frames(pipe, specs: dict, candidates=(2, 4, 8, 16), sample: int = 160
         for kb in candidates:
             out = os.path.join(work, f"f{kb}")
             # Every column the pipeline reads (pairs, stereo, multi-camera: all FBZC columns at kb).
-            tr = {c: (replace(sp, chunk_kb=kb) if isinstance(sp, Image) and sp.codec == "fbzc" else sp)
+            tr = {c: (replace(sp, chunk_kb=kb) if isinstance(sp, Image) and sp.codec is Codec.FBZC else sp)
                   for c, sp in specs.items()}
             r = bake(pipe.plan.source, out, rows=rows, transcode=tr, manifest_bin=manifest_bin, tmpdir=tmpdir)
-            p = baked_pipeline(pipe, out, "fbzc")
+            p = baked_pipeline(pipe, out, Codec.FBZC)
             steps = max(4, len(rows) // pipe.plan.local_batch)
             rate = max(measure(p, None, batches=max(2, steps - 4), warmup=min(4, steps // 2))[0] for _ in range(2))
             table.append((kb, rate, r.out_bytes))
@@ -813,7 +821,7 @@ def _page_cache_bytes() -> int | None:
     return available_ram_bytes() or None
 
 
-def choose_codec(pipe, candidates=("jpeg", "fbzc"), sample: int = 4096, batches: int = 30,
+def choose_codec(pipe, candidates=(Codec.JPEG, Codec.FBZC), sample: int = 4096, batches: int = 30,
                  tmpdir: str | None = None, manifest_bin: str | None = None) -> tuple:
     """Image codec for bake_for, measured on this machine: `sample` rows baked in each candidate
     and `pipe` run on each (GPU FBZC decompression vs CPU / GPU JPEG decode: which is faster
@@ -831,7 +839,7 @@ def choose_codec(pipe, candidates=("jpeg", "fbzc"), sample: int = 4096, batches:
     try:
         for codec in candidates:
             specs, _, _ = plan_bake(pipe, codec)
-            out = os.path.join(work, codec)
+            out = os.path.join(work, codec.value)
             r = bake(pipe.plan.source, out, rows=rows, transcode=specs, manifest_bin=manifest_bin, tmpdir=tmpdir)
             p = baked_pipeline(pipe, out, codec)
             rate = max(measure(p, None, batches=batches, warmup=5, min_seconds=2.0)[0] for _ in range(2))
@@ -843,18 +851,23 @@ def choose_codec(pipe, candidates=("jpeg", "fbzc"), sample: int = 4096, batches:
     return min(ok, key=lambda t: t[2])[0], table
 
 
-def bake_for(pipe, out: str, codec: str | None = None, verify: int = 16, frames: str | int = "auto",
-             store: str = "compact", **kw) -> BakeReport:
+def bake_for(pipe, out: str, codec: Codec | None = None, verify: int = 16, frames: int | None = None,
+             store: BakeStore = BakeStore.COMPACT, **kw) -> BakeReport:
     """Bake `pipe`'s dataset for `pipe` (plan_bake's transcodes, rows in the pipeline's read order)
     into OUT; report.pipeline is `pipe` reading the bake (images decoded as FBZC on the GPU when
-    baked so). frames: FBZC frame size (KiB) or "auto" (choose_frames: measured on this GPU).
-    store: "compact" (FBZC / JPEG at the lane's sizes) or "output" (plan_bake).
+    baked so). frames: FBZC frame size (KiB) or None (choose_frames: measured on this GPU).
+    store: fb.BakeStore.COMPACT (FBZC / JPEG at the lane's sizes) or OUTPUT (plan_bake).
     codec: image codec; None: measured (choose_codec) when both are possible here.
     kw: fb.bake's (rows=, tmpdir=, manifest_bin=, endpoint=, workers=); tmpdir defaults to
     .forebay-tmp beside a local OUT."""
     import forebay as fb
     from forebay import _nvcomp_path
 
+    store = BakeStore.of(store, "bake_for(store=)")
+    if codec is not None:
+        codec = Codec.of_any(codec, "bake_for(codec=)", (Codec.JPEG, Codec.FBZC, Codec.PNG))
+    if frames is not None and not isinstance(frames, int):
+        raise TypeError(f"bake_for(frames=): KiB (an int) or None (measured) (got {frames!r})")
     if kw.get("tmpdir") is None and "://" not in out:
         # Sample bakes and manifests next to the output, not the system temp (often RAM: tmpfs).
         kw["tmpdir"] = os.path.join(os.path.dirname(os.path.abspath(out)), ".forebay-tmp")
@@ -870,11 +883,11 @@ def bake_for(pipe, out: str, codec: str | None = None, verify: int = 16, frames:
         src = pipe.plan.source
         ks = kinds(getattr(src, "uri", src))
         cols = [x.column for x in (pipe._image, *pipe._more_images) if x is not None]
-        lossy_ok = all(c in ks and ks[c].codec in ("jpeg", "avif", "webp") for c in cols)  # lossy sources
-    if codec is None and store == "compact" and has_images and _nvcomp_path() is not None and not lossy_ok:
-        codec = "fbzc"
+        lossy_ok = all(c in ks and ks[c].codec in (Codec.JPEG, Codec.AVIF, Codec.WEBP) for c in cols)  # lossy sources
+    if codec is None and store is BakeStore.COMPACT and has_images and _nvcomp_path() is not None and not lossy_ok:
+        codec = Codec.FBZC
         pre.append("image codec: FBZC (the source is lossless; JPEG would change pixels)")
-    if codec is None and store == "compact" and has_images and _nvcomp_path() is not None:
+    if codec is None and store is BakeStore.COMPACT and has_images and _nvcomp_path() is not None:
         codec, table = choose_codec(pipe, tmpdir=kw.get("tmpdir"), manifest_bin=kw.get("manifest_bin"))
         n = _dataset_rows(pipe)  # dataset rows (epoch_samples counts uses)
         cache = _page_cache_bytes()
@@ -884,9 +897,9 @@ def bake_for(pipe, out: str, codec: str | None = None, verify: int = 16, frames:
             + ")" for c, r, b in table) + f" -> {codec}")
     specs, lane, notes = plan_bake(pipe, codec, store)
     notes = pre + notes
-    fz = [c for c, sp in specs.items() if isinstance(sp, Image) and sp.codec == "fbzc"]
+    fz = [c for c, sp in specs.items() if isinstance(sp, Image) and sp.codec is Codec.FBZC]
     if fz:
-        if frames == "auto":
+        if frames is None:
             kb, table = choose_frames(pipe, specs, tmpdir=kw.get("tmpdir"), manifest_bin=kw.get("manifest_bin"))
             notes.append(f"{', '.join(fz)}: FBZC frames {kb} KiB, measured: " + ", ".join(
                 f"{k} KiB {r:.0f}/s {b / 1e6:.0f} MB" for k, r, b in table))
@@ -928,7 +941,7 @@ def block_plan(pipe, min_diversity: float = MIN_DIVERSITY):
     import forebay as fb
     from forebay.tradeoffs import tradeoffs
 
-    if pipe.plan.window is not None or pipe.plan.rule != "none":
+    if pipe.plan.window is not None or pipe.plan.rule is not None:
         return None
     if any(getattr(pipe, a, None) is not None for a in ("_video", "_patches", "_audio", "_python")):
         return None
@@ -959,19 +972,19 @@ def describe_bake_plan(bp) -> str:
     meas = (" measured here: items " + f"{rates['items']:.0f}/s, blocks {rates['blocks']:.0f}/s;") if rates else ""
     if w is None:
         return (f"reads: item by item (~1 GET per sample) kept:{meas} blocks would need "
-                f"{row['gets_per_sample']:.3f} GETs per sample (label diversity {div}): use block_reads=True "
+                f"{row['gets_per_sample']:.3f} GETs per sample (label diversity {div}): use reads=fb.Reads.BLOCKS "
                 "on object storage")
     return (f"reads: block plan Window(reuse=1, pool_mb={w.pool_mb}, block_mb={w.block_mb}):{meas} "
             f"{row['gets_per_sample']:.3f} GETs per sample, label diversity {div} (the order changes; each "
             "sample still once per epoch)")
 
 
-def baked_pipeline(pipe, out: str, codec: str | None = None, endpoint: str | None = None, store: str | None = None,
-                   block_reads="auto"):
+def baked_pipeline(pipe, out: str, codec: Codec | None = None, endpoint: str | None = None,
+                   store: BakeStore | None = None, reads: Reads = Reads.AUTO):
     """`pipe` reading a bake_for(pipe, out) bake (lanes switched as plan_bake says; store None: from
-    the bake's kinds - raw image columns are output bakes). block_reads: read the bake in whole
-    blocks (block_plan: a window plan, reuse 1) when `pipe` has no window plan of its own: True,
-    False, or "auto" (object storage: blocks, where requests dominate; local: whichever of the two
+    the bake's kinds - raw image columns are output bakes). reads: fb.Reads.BLOCKS reads the bake in
+    whole blocks (block_plan: a window plan, reuse 1) when `pipe` has no window plan of its own, ITEMS item
+    by item, AUTO (object storage: blocks, where requests dominate; local: whichever of the two
     measures faster here, ~2 x 40 batches: from the page cache item reads cost little and the
     window path's overhead can lose - CLIP's bake read 13.0k/s per item, 11.3k in blocks). The
     choice is the returned pipeline's ._bake_plan: (Window or None, its tradeoffs row, {plan:
@@ -979,33 +992,39 @@ def baked_pipeline(pipe, out: str, codec: str | None = None, endpoint: str | Non
     import forebay as fb
     from forebay.kinds import kinds
 
+    reads = Reads.of(reads, "baked_pipeline(reads=)")
+    if store is not None:
+        store = BakeStore.of(store, "baked_pipeline(store=)")
+    if codec is not None:
+        codec = Codec.of_any(codec, "baked_pipeline(codec=)", (Codec.JPEG, Codec.FBZC, Codec.PNG))
     ks = kinds(out)
     if store is None:
-        store = "output" if any(k.codec == "raw" and k.role == "image" for k in ks.values()) else "compact"
+        store = (BakeStore.OUTPUT if any(k.codec is Codec.RAW and k.role is Role.IMAGE for k in ks.values())
+                 else BakeStore.COMPACT)
     if codec is None:
         # The bake's own image codec (bake_for measures it: JPEG or FBZC), not plan_bake's default:
         # opening a JPEG bake as FBZC failed every item.
         cols = [x.column for x in (pipe._image, *pipe._more_images) if x is not None]
-        got = {ks[c].codec for c in cols if c in ks and ks[c].codec in ("jpeg", "fbzc")}
+        got = {ks[c].codec for c in cols if c in ks and ks[c].codec in (Codec.JPEG, Codec.FBZC)}
         if len(got) == 1:
             codec = got.pop()
     _, lane, _ = plan_bake(pipe, codec, store)
     src = fb.Dataset(out, endpoint=endpoint) if endpoint else fb.Dataset(out)
     p2 = on_rows_of(pipe, src)
-    if store == "output":
+    if store is BakeStore.OUTPUT:
         ims = [x for x in (p2._image, *p2._more_images) if x is not None]
-        tensors = tuple((m.column, "uint8", list(lane[m.column]["tensor"]), False) for m in ims)
+        tensors = tuple((m.column, DType.UINT8, list(lane[m.column]["tensor"]), False) for m in ims)
         fields = p2._fields + (("label",) if "label" not in p2._fields and _has_label(src) else ())
         return replace(p2, _image=None, _more_images=(), _tensors=p2._tensors + tensors, _fields=fields)
     if p2._image is not None and p2._image.column in lane:
         p2 = replace(p2, _image=replace(p2._image, **lane[p2._image.column]))
     p2 = replace(p2, _more_images=tuple(replace(m, **lane.get(m.column, {})) for m in p2._more_images))
-    if block_reads:
+    if reads is not Reads.ITEMS:
         bp = block_plan(p2)
         if bp is not None:
             blocked = replace(p2, plan=replace(p2.plan, window=bp[0]))
             remote = "://" in out and not out.startswith("file://")
-            if block_reads == "auto" and not remote:
+            if reads is Reads.AUTO and not remote:
                 from forebay.tuning import measure
 
                 rates = {"items": measure(p2, p2._tuning, 40, 8, 2.0)[0],

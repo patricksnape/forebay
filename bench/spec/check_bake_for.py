@@ -14,8 +14,8 @@ src, scratch, mbin = sys.argv[1:4]
 N = int(sys.argv[4]) if len(sys.argv) > 4 else 512
 out = os.path.join(scratch, "bakefor-in")
 shutil.rmtree(out, ignore_errors=True)
-pipe = (fb.Pipeline(fb.Plan(fb.Dataset(src), batch=32, shuffle="none"))
-        .image(224, crop="none", letterbox=True).to_torch("cuda:0", threads=8))
+pipe = (fb.Pipeline(fb.Plan(fb.Dataset(src), batch=32, shuffle=fb.Shuffle.NONE))
+        .image(224, crop=fb.Crop.NONE, letterbox=True).to_torch("cuda:0", threads=8))
 specs, lane, notes = fb.plan_bake(pipe)
 print("plan:", notes, lane)
 rep = fb.bake_for(pipe, out, rows=range(N), manifest_bin=mbin, tmpdir=scratch, verify=16)
@@ -52,7 +52,7 @@ for k in range(8):
     with open("/" + objs[o].lstrip("/"), "rb") as f:
         f.seek(off)
         blob = f.read(ln)
-    if codec == "fbzc":
+    if codec is fb.Codec.FBZC:
         h0 = int(b[0]["image"].shape[2])
         img = np.frombuffer(decode_blob(blob), np.uint8)
         # stored size from the lane's fitted geometry: find (h, w) with h * w * 3 == size and h or w == 224
@@ -72,6 +72,6 @@ for k in range(8):
 # the GPU; the bake decodes full size and area-resizes. Fine textures shrunk a lot differ most.
 print(f"baked lane vs unbaked lane: PSNR mean {np.mean(ps):.1f} dB, min {np.min(ps):.1f} (decode / resize filters differ)")
 print(f"1:1 copies: {exact}/8 baked images reproduced exactly by the lane")
-assert np.mean(ps) > 30 and np.min(ps) > 20 and (codec != "fbzc" or exact == 8)
+assert np.mean(ps) > 30 and np.min(ps) > 20 and (codec is not fb.Codec.FBZC or exact == 8)
 shutil.rmtree(out)
 print("ok")

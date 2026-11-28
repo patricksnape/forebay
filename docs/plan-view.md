@@ -23,7 +23,7 @@ view.save("plan.sqlite", estimate=view.estimate())   # tables samples, steps, me
 ceiling, summary and (with an estimate) its model and per-stage rates.
 
 ```python
-pipe = (fb.Pipeline(fb.Plan(fb.Dataset("s3://bucket/imagenet"), batch=128, shuffle="global"))
+pipe = (fb.Pipeline(fb.Plan(fb.Dataset("s3://bucket/imagenet"), batch=128, shuffle=fb.Shuffle.GLOBAL))
         .image(size=224).to_torch("cuda:0").map(normalise))
 
 view = pipe.plan_view(steps=500)          # PlanView: numpy columns
@@ -32,7 +32,7 @@ view.steps                                # per step: step, merge_group, samples
 view.summary()                            # labels per batch, label entropy, bytes quantiles, GETs/sample, MB/GET
 samples, steps = view.to_pandas()         # for plotting
 
-pipe.plan_view(shuffle="runs:64").summary()   # compare another plan without changing the pipeline
+pipe.plan_view(shuffle=fb.Runs(64)).summary()   # compare another plan without changing the pipeline
 
 pipe.ceiling(train_step)                  # IO-free limit: one cached batch, .map + your step, repeated
 view = pipe.plan_view()                   # now carries the ceiling

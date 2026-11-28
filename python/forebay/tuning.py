@@ -52,7 +52,7 @@ class Tuning:
     #: Image lane: decode jobs a decode thread takes per pull from the shared queue (default 1): one
     #: lock per chunk instead of per image (contention at high thread counts).
     decode_chunk: int | None = None
-    #: Image lane, .image(jpeg="hardware"): images per batched nvJPEG call (default 64) and batched
+    #: Image lane, .image(jpeg=fb.Jpeg.HARDWARE): images per batched nvJPEG call (default 64) and batched
     #: workers (default 4).
     hw_jpeg_batch: int | None = None
     hw_jpeg_workers: int | None = None

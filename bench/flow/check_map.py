@@ -25,7 +25,7 @@ def base():
             .image(size=(436, 1024), dct_scaling=False, staging_mb=96,
                    clips={"frames": 2, "units": u["units"], "extra_rows": u["extra_rows"],
                           "extra": {"blob": "flow", "dtype": "float32", "shape": (436, 1024, 2),
-                                    "codec": "shuffle-zstd"}})
+                                    "codec": fb.Codec.SHUFFLE_ZSTD}})
             .to_torch("cuda:0", threads=10))
 
 

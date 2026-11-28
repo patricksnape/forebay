@@ -13,6 +13,8 @@ import os
 import sys
 
 import numpy as np
+
+import forebay as fb
 import torch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -104,7 +106,7 @@ def forebay(pipe, column="video"):
 if __name__ == "__main__":
     w, _ = _bench.best_workers(canonical, options=(4, 8, 12), batches=20, warm=4)
     fbp = L.pipeline(uri, meta, batch=B, frames=T, size=S)
-    hyb = L.pipeline(uri, meta, batch=B, frames=T, size=S, decode="hybrid")
+    hyb = L.pipeline(uri, meta, batch=B, frames=T, size=S, decode=fb.VideoDecode.HYBRID)
     pre = L.pipeline_precrop(os.path.join(meta, "lance-precrop"), meta, batch=B, frames=T, size=S)
     jpg = L.pipeline_frames(os.path.join(meta, "lance-jpeg"), meta, batch=B, frames=T, size=S)
     _bench.compare("faces_star", {f"STAR clip loader (workers {w})": lambda: canonical(w),

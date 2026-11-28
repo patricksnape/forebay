@@ -29,7 +29,7 @@ def test_rgb_frames_to_torch_close_to_ffmpeg(tmp_path):
     fixed point: values agree exactly almost everywhere and never differ by more than 1."""
     torch = pytest.importorskip("torch")
     data = _clip(tmp_path)
-    dec = fb.VideoDecoder("h264", output="rgb")
+    dec = fb.VideoDecoder(fb.Codec.H264, output=fb.VideoOutput.RGB)
     frames = dec.feed(data) + dec.finish()
     assert len(frames) == 30
     ref = subprocess.run(
@@ -53,7 +53,7 @@ def test_rgb_frames_to_torch_close_to_ffmpeg(tmp_path):
 
 def test_resized_planar(tmp_path):
     torch = pytest.importorskip("torch")
-    dec = fb.VideoDecoder("h264", output="rgb_planar", size=(64, 48))
+    dec = fb.VideoDecoder(fb.Codec.H264, output=fb.VideoOutput.RGB_PLANAR, size=(64, 48))
     frames = dec.feed(_clip(tmp_path)) + dec.finish()
     t = torch.from_dlpack(frames[0])
     assert tuple(t.shape) == (3, 48, 64)

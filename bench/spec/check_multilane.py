@@ -38,8 +38,8 @@ def base():
     return fb.Pipeline(fb.Plan(fb.Dataset(root), batch=16, seed=3))
 
 
-img = dict(size=96, crop="center", crop_resize=110)
-multi = take(base().image(column="img1", **img).image(column="img2", **img).tensor("vec", "float32", (16,))
+img = dict(size=96, crop=fb.Crop.CENTER, crop_resize=110)
+multi = take(base().image(column="img1", **img).image(column="img2", **img).tensor("vec", fb.DType.FLOAT32, (16,))
              .fields("label").to_torch("cuda:0"), 6)
 one1 = take(base().image(column="img1", **img).to_torch("cuda:0"), 6)
 one2 = take(base().image(column="img2", **img).to_torch("cuda:0"), 6)
@@ -56,7 +56,7 @@ from dataclasses import replace  # noqa: E402
 
 wplan = dict(batch=16, seed=3, window=fb.Window(reuse=2, pool_mb=2, block_mb=1), rule=fb.PerBatch("label", k=4))
 mp = (fb.Pipeline(fb.Plan(fb.Dataset(root), **wplan)).image(column="img1", **img).image(column="img2", **img)
-      .tensor("vec", "float32", (16,)).fields("label").to_torch("cuda:0"))
+      .tensor("vec", fb.DType.FLOAT32, (16,)).fields("label").to_torch("cuda:0"))
 wl = mp._multi_window_lens([mp._image, *mp._more_images])
 wm = take(mp, 12)
 w1 = take(replace(fb.Pipeline(fb.Plan(fb.Dataset(root), **wplan)).image(column="img1", **img).to_torch("cuda:0"),

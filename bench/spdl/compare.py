@@ -43,19 +43,22 @@ BAKED = os.path.expanduser("~/.cache/claude-scratch/baked")  # forebay-baked: fb
 MANIFEST_BIN = os.path.expanduser("~/git/forebay/target/release/forebay-manifest")
 
 
-def source_pipe(case, data, decode="hybrid"):
-    """The case's forebay pipeline on the original data (what a user starts from)."""
+def source_pipe(case, data, decode=None):
+    """The case's forebay pipeline on the original data (what a user starts from). decode: a VideoDecode
+    name (CLI)."""
     import forebay as fb
 
+    decode = fb.VideoDecode(decode or "hybrid")
+
     if case == "image":
-        return (fb.Pipeline(fb.Plan(fb.Dataset(f"{data}/in500/val/lance-sorted"), batch=32, shuffle="none"))
-                .image(224, crop="none", letterbox=True, resize="gpu").to_torch("cuda:0", threads=16))
+        return (fb.Pipeline(fb.Plan(fb.Dataset(f"{data}/in500/val/lance-sorted"), batch=32, shuffle=fb.Shuffle.NONE))
+                .image(224, crop=fb.Crop.NONE, letterbox=True, resize=fb.Resize.GPU).to_torch("cuda:0", threads=16))
     if case == "video":
         import numpy as np
 
         ds = fb.Dataset(f"{data}/k400/lance/val320g05")
         mf = int(np.nanmax(fb.attributes(ds)["frames"])) + 2
-        return (fb.Pipeline(fb.Plan(ds, batch=1, shuffle="none"))
+        return (fb.Pipeline(fb.Plan(ds, batch=1, shuffle=fb.Shuffle.NONE))
                 .video(frames=mf, whole=True, size=(222, 222), decode=decode).to_torch("cuda:0"))
     sys.path.insert(0, HERE)
     from video_classification_forebay import forebay_pipeline
@@ -65,11 +68,13 @@ def source_pipe(case, data, decode="hybrid"):
     return forebay_pipeline(ns, 0, 1, decode=decode, raw=True)
 
 
-def prepare(case, data, store="compact"):
-    """What a downstream user does: bake_for the pipeline, tune the baked pipeline, save both."""
+def prepare(case, data, store=None):
+    """What a downstream user does: bake_for the pipeline, tune the baked pipeline, save both. store: a
+    BakeStore name (CLI)."""
     import forebay as fb
 
-    out = os.path.join(BAKED, case + ("-output" if store == "output" else ""))
+    store = fb.BakeStore(store or "compact")
+    out = os.path.join(BAKED, case + ("-output" if store is fb.BakeStore.OUTPUT else ""))
     if os.path.exists(os.path.join(out, "tuning.json")):
         return
     pipe = source_pipe(case, data)
@@ -137,11 +142,12 @@ def loader(case, which, data):
                                batch_size=16)
         if which == "forebay-hybrid":
             sys.path.insert(0, HERE)
+            import forebay as fb
             from video_classification_forebay import forebay_pipeline
 
             ns = argparse.Namespace(dataset=a.dataset, num_frames=16, frame_width=112, frame_height=112,
                                     batch_size=16, subclip_duration=0.5)
-            it = iter(forebay_pipeline(ns, 0, 1, decode="hybrid"))
+            it = iter(forebay_pipeline(ns, 0, 1, decode=fb.VideoDecode.HYBRID))
         elif which == "forebay-baked":
             from video_classification_forebay import as_spdl_batches
 
@@ -204,12 +210,13 @@ def resident(d) -> float:
     return res / max(tot, 1)
 
 
-def baked(case, data, store="compact"):
+def baked(case, data, store=None):
     """The case's pipeline on its bake_for bake, with the saved fb.tune result."""
     import forebay as fb
     from forebay.bake import baked_pipeline
 
-    out = os.path.join(BAKED, case + ("-output" if store == "output" else ""))
+    store = fb.BakeStore(store or "compact")
+    out = os.path.join(BAKED, case + ("-output" if store is fb.BakeStore.OUTPUT else ""))
     return baked_pipeline(source_pipe(case, data), out).tuned(fb.Tuning.load(os.path.join(out, "tuning.json")))
 
 

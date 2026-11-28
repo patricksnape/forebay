@@ -1,5 +1,5 @@
 """Ragged tensor columns: rows with 0..10 boxes (4 float32 each) in one .bin, read as
-.tensor("boxes", "float32", (10, 4), ragged=True): values exact up to each row's length, zeros
+.tensor("boxes", fb.DType.FLOAT32, (10, 4), ragged=True): values exact up to each row's length, zeros
 after, boxes_len right; classic and window plans; an over-long item fails (zeros, counted).
 python bench/spec/check_ragged.py SCRATCH"""
 import os
@@ -27,8 +27,8 @@ with open(os.path.join(root, "boxes.bin"), "wb") as f:
 index_table(root, {"boxes": [(os.path.join(root, "boxes.bin"), int(offs[i]), int(boxes[i].nbytes)) for i in range(n)],
                    "id": list(range(n))}, files={"boxes": File()})
 for name, plan in (("classic", {}), ("window", {"window": fb.Window(reuse=1, pool_mb=4, block_mb=1)})):
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=20, shuffle="none" if not plan else "global", **plan))
-         .tensor("boxes", "float32", (10, 4), ragged=True).to_torch("cuda:0"))
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=20, shuffle=fb.Shuffle.NONE if not plan else "global", **plan))
+         .tensor("boxes", fb.DType.FLOAT32, (10, 4), ragged=True).to_torch("cuda:0"))
     seen = fails = 0
     for i, (_, b) in enumerate(p):
         x = b["boxes"].cpu().numpy()

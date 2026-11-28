@@ -53,10 +53,10 @@ def probe(sample):
 take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, seed=1, where="label < 50")).fields("label").python(probe), 1)
 assert seen == {"type": "Blob", "zero_copy": True}, seen
 cb = take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, seed=1, where="label < 50")).fields("label")
-          .python(fn, columns=["image"], blobs="bytes"), 4)
+          .python(fn, columns=["image"], blobs=fb.Blobs.BYTES), 4)
 a, b = take(pipe(1), 12), take(pipe(8), 12)
 assert all(np.array_equal(x["image"], y["image"]) for x, y in zip(cb, a)), "views != bytes"
-print("blobs are zero-copy views (Blob, buffer protocol); identical to blobs='bytes'")
+print("blobs are zero-copy views (Blob, buffer protocol); identical to blobs=fb.Blobs.BYTES")
 assert all(np.array_equal(x["image"], y["image"]) for x, y in zip(a, b)), "threads change the output"
 v = pipe().plan_view(steps=12)
 assert sum((x["row"] for x in a), []) == v.samples["row"].tolist(), "rows != plan_view"
@@ -91,7 +91,7 @@ def flaky(sample):
     return fn(sample)
 
 
-fb_ = take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, seed=1)).fields("label").python(flaky, on_error="replace"), 5)
+fb_ = take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, seed=1)).fields("label").python(flaky, on_error=fb.OnError.REPLACE), 5)
 print("on_error=replace: failures", [x["failures"] for x in fb_])
 try:
     take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, seed=1)).fields("label").python(flaky), 5)

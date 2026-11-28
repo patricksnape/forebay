@@ -1,5 +1,5 @@
 """SD fine-tuning (kohya sd-scripts): aspect buckets, per-subset repeats, caption ops, flip.
-forebay (image buckets with crop="cover", integer weights, .text ops) vs kohya's BucketManager /
+forebay (image buckets with crop=fb.Crop.COVER, integer weights, .text ops) vs kohya's BucketManager /
 make_buckets / process_caption (ported, reference.py) on COCO val2017 + LVIS tag captions.
 python zoo/sd_kohya/check.py DATA_DIR (from prepare.py)"""
 import os
@@ -58,7 +58,7 @@ r.check("batches per bucket share (TV)", tv(kshare, fshare) < 0.05, tv=tv(kshare
 from PIL import Image  # noqa: E402
 
 it = iter(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, seed=0)).image(
-    size=512, buckets=[(h, w) for w, h in L.RESOS], crop="cover", flip=False, bucket_of=kid.tolist()).to_torch("cuda:0"))
+    size=512, buckets=[(h, w) for w, h in L.RESOS], crop=fb.Crop.COVER, flip=False, bucket_of=kid.tolist()).to_torch("cuda:0"))
 diffs = []
 paths = __import__("forebay.tools._manifest", fromlist=["read_rows"]).read_rows(os.path.join(uri, "_forebay"), None)
 src_col = paths.column("image.object").to_numpy() if "image.object" in paths.column_names else None
@@ -115,6 +115,6 @@ r.check("shuffle: which tag leads (TV, uniform)", tv(kl, fl) < 0.02, tv=tv(kl, f
 r.gap("kohya emits each bucket's last partial batch (variable batch size); forebay keeps batches full and "
       "carries leftovers to the next epoch (gap A: budget / variable batches)")
 r.gap("forebay's native bucket choice uses log aspect distance (kohya: linear); pass bucket_of for exact")
-r.gap("kohya random_crop (random trim offset) not offered by crop='cover' (centre only)")
+r.gap("kohya random_crop (random trim offset) not offered by crop=fb.Crop.COVER (centre only)")
 r.gap("kohya enlarges small images with PIL Lanczos; forebay's GPU resize is bilinear (see the enlarging row)")
 r.done()

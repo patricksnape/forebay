@@ -70,7 +70,7 @@ print("  lane hits:", ha, "plan", hits_in_range(v, ha, NA, 40))
 # Patches: 4 patches per volume per epoch, window reuse 4 (a volume read once), CPU decompression.
 def patches():
     return (fb.Pipeline(fb.Plan(fb.Dataset(vol_uri), batch=2, seed=5, window=fb.Window(reuse=4)))
-            .patches(size=(96, 96, 96), samples=4, decompress="cpu"))
+            .patches(size=(96, 96, 96), samples=4, decompress=fb.Decompress.CPU))
 
 
 _, p0 = run(patches, 0, N)

@@ -12,7 +12,7 @@ BUCKETS = [(160, 224), (192, 192), (224, 160)]
 
 def pipe(**plan):
     return (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=32, seed=2, **plan))
-            .image(192, crop="none", letterbox=True, buckets=BUCKETS).to_torch("cuda:0"))
+            .image(192, crop=fb.Crop.NONE, letterbox=True, buckets=BUCKETS).to_torch("cuda:0"))
 
 
 p = pipe()

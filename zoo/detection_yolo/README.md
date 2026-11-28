@@ -6,7 +6,7 @@ Canonical (ultralytics 8.x data/augment.py, its own classes in check.py): Mosaic
 translate 0.1, scale 0.5, size 640), RandomHSV(0.015, 0.7, 0.4), RandomFlip(0.5): M = T S R C, cv2.warpAffine (border 114), box corners through
 M, clipped, box_candidates (w, h > 2, area > 10% of the scaled box, aspect < 100).
 
-forebay: `.image(crop="short_edge", short_edge=640, max_size=640, size_divisibility=640)` (long side
+forebay: `.image(crop=fb.Crop.SHORT_EDGE, short_edge=640, max_size=640, size_divisibility=640)` (long side
 640, top-left), a `.map` with each image's boxes, `.mosaic(fb.Mosaic(imgsz=640))` (GPU canvas,
 grid_sample warp with cv2's pixel convention, the same box rules), draws keyed by seed and position.
 

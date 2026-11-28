@@ -16,6 +16,10 @@ batches to any framework through DLPack. Every stage is measured against the mac
 the bottleneck is reported, not guessed. Pipelines can be recorded and "baked" into a dataset laid out
 in exactly the order they read it.
 
+Options are enums and small specs, never strings (`forebay.options`, re-exported as `fb.*`):
+`fb.Plan(ds, shuffle=fb.Runs(64))`, `.image(crop=fb.Crop.CENTER, jpeg=fb.Jpeg.HARDWARE)`. A string raises a
+`TypeError` naming the member to pass; `fb.Crop("center")` parses a wire name (configs, CLIs).
+
 ## Layout
 | path | contents |
 |---|---|
@@ -53,7 +57,7 @@ cargo run --release -p forebay-cuda --example t1_pipeline <manifest dir>   # ove
 
 ```python
 import torch, forebay._forebay as fb
-dec = fb.VideoDecoder("h264", output="rgb_planar", size=(224, 224))
+dec = fb.VideoDecoder(fb.Codec.H264, output=fb.VideoOutput.RGB_PLANAR, size=(224, 224))
 frames = dec.feed(annexb_bytes) + dec.finish()
 x = torch.from_dlpack(frames[0])      # zero-copy uint8 CUDA tensor, shape (3, 224, 224)
 ```

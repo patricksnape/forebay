@@ -1,5 +1,5 @@
 """Video GPU decoded pool (Tuning(gpu_pool_mb)): keyframe-aligned clips of oversampled videos
-(weights 4, window reuse 4), squashed (plain kernel) and fit="contain" with a pad colour (crop
+(weights 4, window reuse 4), squashed (plain kernel) and fit=fb.Fit.CONTAIN with a pad colour (crop
 kernel). Batches with the pool == without, bit for
 bit, with NVDEC, CPU and hybrid decode (a clip filled by either decoder serves hits identically);
 plan_view(resolve=True) models the hits (pool_hit: no read, no decode) and the lane's counter lands
@@ -16,16 +16,16 @@ N, MB = 60, 1024
 n = int(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=8)).video(frames=16).plan_view(steps=1).epoch_samples)
 
 
-def pipe(decode, pool, fit="squash", audio=False):
+def pipe(decode, pool, fit=fb.Fit.SQUASH, audio=False):
     p = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=8, seed=1, window=fb.Window(reuse=4), weights=(4.0,) * n))
-         .video(frames=16, stride=2, size=112, align="keyframe", decode=decode, fit=fit,
+         .video(frames=16, stride=2, size=112, align=fb.Align.KEYFRAME, decode=decode, fit=fit,
                 pad=(30, 60, 90) if fit == "contain" else None))
     if audio:
         p = p.audio(rate=16000, seconds=1.0)
     return p.to_torch("cuda:0", tuning=fb.Tuning(gpu_pool_mb=pool) if pool else None)
 
 
-def run(decode, pool, fit="squash", audio=False):
+def run(decode, pool, fit=fb.Fit.SQUASH, audio=False):
     p = pipe(decode, pool, fit, audio)
     it, out = iter(p), []
     for i, (_, b) in enumerate(it):

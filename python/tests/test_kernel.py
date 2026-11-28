@@ -43,17 +43,17 @@ def draws(seed, positions, out, OP: tl.constexpr):
 
 
 def rows(column="x", block=128, variants=()):
-    return K.Kernel(row_sum, args={"x": fb.In(column), "out": fb.Out("s", "float32", (K.dim(column, 0),)),
+    return K.Kernel(row_sum, args={"x": fb.In(column), "out": fb.Out("s", fb.DType.FLOAT32, (K.dim(column, 0),)),
                                    "cols": K.numel(column) // K.dim(column, 0)},
                     grid=(K.dim(column, 0),), constexprs={"BLOCK": block}, variants=variants)
 
 
 def test_user_kernel_chain_tables_and_dtypes():
     table = np.array([0.0, 1.0, 2.0, 3.0], np.float32)
-    ks = [K.Kernel(scale_add, args={"x": fb.In("img"), "t": table, "out": fb.Out("y", "float32", K.like("img"), keep=False),
+    ks = [K.Kernel(scale_add, args={"x": fb.In("img"), "t": table, "out": fb.Out("y", fb.DType.FLOAT32, K.like("img"), keep=False),
                                     "n": K.numel("img"), "gain": 2.0},
                    grid=(K.cdiv(K.numel("img"), 256),), constexprs={"BLOCK": 256}),
-          K.Kernel(row_sum, args={"x": fb.In("y"), "out": fb.Out("s", "float32", (K.dim("img", 0),)),
+          K.Kernel(row_sum, args={"x": fb.In("y"), "out": fb.Out("s", fb.DType.FLOAT32, (K.dim("img", 0),)),
                                   "cols": K.numel("img") // K.dim("img", 0)},
                    grid=(K.dim("img", 0),), constexprs={"BLOCK": 128})]
     for dt in (torch.uint8, torch.float32, torch.float16):
@@ -72,14 +72,14 @@ def test_strided_inputs_are_made_contiguous():
 def test_keyed_draws_equal_the_built_in_ones():
     pos = np.array([0, 5, 1 << 40, 123456789], np.int64)
     seed = 0xDEADBEEF12345678
-    k = K.Kernel(draws, args={"seed": K.SEED, "positions": K.POSITIONS, "out": fb.Out("u", "float64", (K.samples(),))},
+    k = K.Kernel(draws, args={"seed": K.SEED, "positions": K.POSITIONS, "out": fb.Out("u", fb.DType.FLOAT64, (K.samples(),))},
                  grid=(K.samples(),), constexprs={"OP": 300})
     got = K.run(k, {"d": torch.zeros(1, device="cuda")}, seed=seed, positions=pos)["u"]  # (d: picks the GPU)
     assert np.array_equal(got.cpu().numpy(), fb.geometric.uniform(seed, pos, 300, 3))
 
 
 def test_bindings_are_checked():
-    k = K.Kernel(row_sum, args={"x": fb.In("x"), "out": fb.Out("s", "float32", (4,))}, grid=(4,), constexprs={"BLOCK": 32})
+    k = K.Kernel(row_sum, args={"x": fb.In("x"), "out": fb.Out("s", fb.DType.FLOAT32, (4,))}, grid=(4,), constexprs={"BLOCK": 32})
     with pytest.raises(ValueError, match="missing"):
         K.run(k, {"x": torch.zeros(4, 4, device="cuda")})
 
@@ -91,7 +91,7 @@ def test_disk_cache_bundle_and_load_only(tmp_path):
     x = torch.rand(6, 10, device="cuda")
     try:
         kernels.cache(cache)
-        k = rows(block=64, variants=({"x": "float32"},))
+        k = rows(block=64, variants=({"x": fb.DType.FLOAT32},))
         assert k.compile({"x": "float32"}, arch)["source"] == "compiled" and len(list(cache.glob("*.json"))) == 1
         assert k.compile({"x": "float32"}, arch)["source"] == "cached"
         # Native cubins (built-ins too) to ship; copied from the cache where it holds them.

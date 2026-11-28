@@ -3,7 +3,7 @@
     python bench/roofline/lanes.py WORKLOAD [--batches N] [--threads T] [--batch B] [--h2d GBPS] [--host GBPS]
         tensor   DS    tensor lane, latents (latent + text bf16)          -> % of pinned H2D
         flow     DIR   tensor lane, Sintel .flo payloads (index_table)    -> % of pinned H2D
-        python   DS    python stage blobs="view" over latents (host only) -> % of host memcpy
+        python   DS    python stage blobs=fb.Blobs.VIEW over latents (host only) -> % of host memcpy
         patches  DS    patches lane (spleen-raw), delivered float32        -> % of pinned H2D (and source GB/s)
         sintel   DIR   img1 + img2 PNG + flow                             -> samples/s (CPU-bound)
         sintel-fbzc DIR  the same view baked once to FBZC images (--decompress gpu|cpu)
@@ -201,14 +201,14 @@ def main():
     if a.workload == "tensor":
         warm(files_of(os.path.join(a.data, "data")))
         it = (fb.Pipeline(fb.Plan(fb.Dataset(a.data), batch=a.batch, shuffle=a.shuffle))
-              .tensor("latent", "bfloat16", (16, 21, 60, 104)).tensor("text", "bfloat16", (512, 4096))
+              .tensor("latent", fb.DType.BFLOAT16, (16, 21, 60, 104)).tensor("text", fb.DType.BFLOAT16, (512, 4096))
               .to_torch("cuda:0", **tt))
         got, dt, dc = run(it, a.batches, a.warmup)
     elif a.workload == "flow":
         root, paths = sintel_view(a.data, a.scratch, True)
         warm(paths)
         it = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=a.batch, shuffle=a.shuffle))
-              .tensor("flow", "float32", (436, 1024, 2)).to_torch("cuda:0", **tt))
+              .tensor("flow", fb.DType.FLOAT32, (436, 1024, 2)).to_torch("cuda:0", **tt))
         got, dt, dc = run(it, a.batches, a.warmup)
     elif a.workload == "python":
         warm(files_of(os.path.join(a.data, "data")))
@@ -231,17 +231,17 @@ def main():
             if not os.path.exists(os.path.join(baked, "_forebay", "rows.arrow")):
                 import shutil
 
-                spec = fb.Image("fbzc", chunk_kb=a.chunk_kb)
+                spec = fb.Image(fb.Codec.FBZC, chunk_kb=a.chunk_kb)
                 print(fb.bake(root, baked, transcode={"img1": spec, "img2": spec},
                               manifest_bin=shutil.which("forebay-manifest") or os.path.expanduser(
                                   "~/git/forebay/target/release/forebay-manifest")).text())
             root, paths = baked, files_of(os.path.join(baked, "blobs.lance"))
-            fmt.update(format="fbzc", decompress=a.decompress)
+            fmt.update(format=fb.ImageFormat.FBZC, decompress=a.decompress)
         warm(paths)
         it = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=a.batch, shuffle=a.shuffle))
-              .image(column="img1", size=(436, 1024), crop="none", dct_scaling=False, **fmt)
-              .image(column="img2", size=(436, 1024), crop="none", dct_scaling=False, **fmt)
-              .tensor("flow", "float32", (436, 1024, 2)).to_torch("cuda:0", **tt))
+              .image(column="img1", size=(436, 1024), crop=fb.Crop.NONE, dct_scaling=False, **fmt)
+              .image(column="img2", size=(436, 1024), crop=fb.Crop.NONE, dct_scaling=False, **fmt)
+              .tensor("flow", fb.DType.FLOAT32, (436, 1024, 2)).to_torch("cuda:0", **tt))
         got, dt, dc = run(it, a.batches, a.warmup)
     else:
         raise SystemExit(f"unknown workload {a.workload}")

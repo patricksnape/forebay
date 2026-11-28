@@ -29,8 +29,8 @@ def take(p, n):
 
 
 def imgs(uri, **plan):
-    return take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=32, shuffle="none", **plan))
-                .image(96, crop="center", crop_resize=110).to_torch("cuda:0"), 6)
+    return take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=32, shuffle=fb.Shuffle.NONE, **plan))
+                .image(96, crop=fb.Crop.CENTER, crop_resize=110).to_torch("cuda:0"), 6)
 
 
 ref, got = imgs(b), imgs(out, where="dataset == 'nette'")

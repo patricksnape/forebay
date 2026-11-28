@@ -1,0 +1,90 @@
+"""Options are enums and specs (forebay.options): strings are rejected with a hint naming the member, and
+members carry the wire names manifests and the Rust lanes use."""
+import re
+
+import numpy as np
+import pytest
+
+import forebay as fb
+from forebay.options import Option, shuffle_from_wire
+
+
+def _rejects(fn, hint):
+    with pytest.raises(TypeError, match=re.escape(hint)):
+        fn()
+
+
+def test_strings_are_rejected_with_the_member_to_pass():
+    p = fb.Pipeline(fb.Plan(None))
+    _rejects(lambda: fb.Plan(None, shuffle="global"), "fb.Shuffle.GLOBAL")
+    _rejects(lambda: fb.Plan(None, shuffle="runs:64"), "fb.Runs(64)")
+    _rejects(lambda: fb.Plan(None, shuffle="block:8,64"), "fb.Blocks(8, 64)")
+    _rejects(lambda: fb.Plan(None, rule="distinct"), "fb.Rule")
+    _rejects(lambda: p.image(crop="center"), "fb.Crop.CENTER")
+    _rejects(lambda: p.image(jpeg="hardware"), "fb.Jpeg.HARDWARE")
+    _rejects(lambda: p.image(resize="cpu"), "fb.Resize.CPU")
+    _rejects(lambda: p.image(format="fbzc"), "fb.ImageFormat.FBZC")
+    _rejects(lambda: p.image(decompress="gpu"), "fb.Decompress.GPU")
+    _rejects(lambda: p.image(interpolation="bicubic"), "fb.Interpolation.BICUBIC")
+    _rejects(lambda: p.video(decode="hybrid"), "fb.VideoDecode.HYBRID")
+    _rejects(lambda: p.video(align="keyframe"), "fb.Align.KEYFRAME")
+    _rejects(lambda: p.video(short="skip"), "fb.Short.SKIP")
+    _rejects(lambda: p.video(fit="contain"), "fb.Fit.CONTAIN")
+    _rejects(lambda: p.video(crop="units"), "fb.VideoCrop.UNITS")
+    _rejects(lambda: p.python(lambda s: s, on_error="replace"), "fb.OnError.REPLACE")
+    _rejects(lambda: p.python(lambda s: s, blobs="bytes"), "fb.Blobs.BYTES")
+    _rejects(lambda: p.patches(decompress="cpu"), "fb.Decompress.CPU")
+    _rejects(lambda: p.tensor("x", "float32"), "fb.DType.FLOAT32")
+    _rejects(lambda: fb.RandomErasing(mode="pixel"), "fb.EraseMode.PIXEL")
+    _rejects(lambda: fb.RandomNoise(dist="normal"), "fb.Dist.NORMAL")
+    _rejects(lambda: fb.RandomAffine(dist="normal"), "fb.Dist.NORMAL")
+    _rejects(lambda: fb.Mixup(mode="pair"), "fb.MixupMode.PAIR")
+    _rejects(lambda: fb.Heatmaps(coords="continuous"), "fb.Coords.CONTINUOUS")
+    _rejects(lambda: fb.Balance("label", multi="sum"), "fb.Multi.SUM")
+    _rejects(lambda: fb.Distinct("video", policy="strict"), "fb.RulePolicy.STRICT")
+    _rejects(lambda: fb.Kind("jpeg"), "fb.Codec.JPEG")
+    _rejects(lambda: fb.Kind(fb.Codec.RAW, "vector_field"), "fb.Role.VECTOR_FIELD")
+    _rejects(lambda: fb.Image("png"), "fb.Codec.PNG")
+    _rejects(lambda: fb.Video(encoder="nvenc"), "fb.Encoder.NVENC")
+    _rejects(lambda: fb.Video(gop="per-video"), "fb.Gop.PER_VIDEO")
+    _rejects(lambda: fb.Out("y", "float32", (1,)), "fb.DType.FLOAT32")
+    _rejects(lambda: fb.Dataset("/d", kind="folder"), "fb.SourceKind.FOLDER")
+    _rejects(lambda: fb.encode_blob(np.zeros(4, np.uint8), "none"), "fb.BlobFilter.NONE")
+    _rejects(lambda: fb.geometric.crop_points(np.zeros((1, 2)), np.zeros(4), 8, "index"), "fb.Coords.INDEX")
+    _rejects(lambda: fb.geometric.apply_reference({"position": np.arange(1)}, (), {"x": "mask"}, 0), "fb.Role.MASK")
+
+
+def test_subsets_are_checked():
+    with pytest.raises(ValueError, match="fb.Codec.JPEG"):
+        fb.Image(fb.Codec.H264)
+    with pytest.raises(ValueError, match="fb.SourceKind.LANCE"):
+        fb.Dataset("/d", kind=fb.SourceKind.PACK)
+    with pytest.raises(ValueError, match="needs resize=fb.Resize.GPU"):
+        fb.Pipeline(fb.Plan(None)).image(jpeg=fb.Jpeg.GPU, resize=fb.Resize.CPU)
+
+
+def test_wire_names_round_trip():
+    assert all(m.value for e in Option.__subclasses__() for m in e)
+    k = fb.Kind(fb.Codec.RAW, fb.Role.VECTOR_FIELD, np.float32, (436, 1024, 2))
+    d = k.as_dict()
+    assert d == {"codec": "raw", "role": "vector_field", "dtype": "float32", "shape": [436, 1024, 2]}
+    assert fb.Kind.from_dict(d) == k
+    for s in (fb.Shuffle.GLOBAL, fb.Shuffle.NONE, fb.Runs(16), fb.Blocks(8), fb.Blocks(8, 64)):
+        assert shuffle_from_wire(s.value) == s
+    assert fb.Crop("center") is fb.Crop.CENTER   # (explicit parsing of a wire name: configs, CLIs)
+
+
+def test_dtypes_from_libraries():
+    assert fb.Out("y", np.float32, (1,)).dtype is fb.DType.FLOAT32
+    assert fb.In("x", np.dtype("int64")).dtype is fb.DType.INT64
+    torch = pytest.importorskip("torch")
+    assert fb.Out("y", torch.bfloat16, (1,)).dtype is fb.DType.BFLOAT16
+    assert fb.Pipeline(fb.Plan(None)).tensor("x", torch.float16)._tensors[0][1] is fb.DType.FLOAT16
+
+
+def test_rules_over_labels_or_attributes():
+    assert fb.Distinct().attr is None and fb.Distinct().spec() == "distinct"
+    assert fb.PerBatch("speaker", 8).spec() == "perbatch:8"
+    assert fb.Homogeneous("bucket", policy=fb.RulePolicy.STRICT).policy is fb.RulePolicy.STRICT
+    with pytest.raises(ValueError):
+        fb.PerBatch(k=0)

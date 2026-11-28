@@ -11,7 +11,7 @@ uri = sys.argv[1]
 STEPS = 60
 
 
-def pipe(pool_mb, start=0, jpeg="cpu"):
+def pipe(pool_mb, start=0, jpeg=fb.Jpeg.CPU):
     plan = fb.Plan(fb.Dataset(uri), batch=32, seed=3,
                    weights=fb.Mixture("label", repeat={i: 4 for i in range(0, 1000, 2)}),
                    window=fb.Window(reuse=4, pool_mb=32, block_mb=4, gpu_pool_mb=pool_mb))
@@ -19,7 +19,7 @@ def pipe(pool_mb, start=0, jpeg="cpu"):
     return (p.iter(start_step=start) if start else p), p
 
 
-def run(pool_mb, start=0, steps=STEPS, jpeg="cpu"):
+def run(pool_mb, start=0, steps=STEPS, jpeg=fb.Jpeg.CPU):
     it, p = pipe(pool_mb, start, jpeg)
     imgs, rows = [], []
     for i, (_, b) in enumerate(it):
@@ -57,8 +57,8 @@ e0 = pipe(1)[1].plan_view(steps=STEPS).estimate(decode_ms_per_sample=1.0, step_m
 print(f"estimate decode: pool 1 MB {e0['decode_ms'].sum():.0f} ms -> 512 MB {e1['decode_ms'].sum():.0f} ms")
 assert e1["decode_ms"].sum() < e0["decode_ms"].sum()
 # GPU JPEG (nvJPEG) fills the pool from its device buffers: pooled == unpooled there too.
-gbig, grows, gcb, _ = run(512, jpeg="gpu")
-gsmall, _, gcs, _ = run(1, jpeg="gpu")
+gbig, grows, gcb, _ = run(512, jpeg=fb.Jpeg.GPU)
+gsmall, _, gcs, _ = run(1, jpeg=fb.Jpeg.GPU)
 assert grows == rows and torch.equal(gbig, gsmall), "GPU JPEG: pixels depend on the pool"
 assert gcb["pool_hits"] == cb["pool_hits"] and gcb["gpu_jpeg"] > 0, (gcb, cb)
 print(f"GPU JPEG: pool 512 MB {gcb['pool_hits']} hits == pool 1 MB pixels; nvJPEG decoded {gcb['gpu_jpeg']}")

@@ -14,6 +14,8 @@ import os
 import math
 from dataclasses import dataclass, field
 
+from forebay.options import Align, Blocks, FindingKind, Runs, VideoCrop, VideoDecode
+
 #: Fixed per-picture NVDEC cost, in equivalent pixels: decode time per frame ~ PICTURE_PX + pixels.
 #: Fitted on an RTX 2060 SUPER (K400 at 684^2 vs 407^2 mean pixels: 1.84x per frame); a per-machine
 #: calibration replaces it later.
@@ -42,8 +44,7 @@ class Finding:
     do: str
     #: Rough expected speed-up of the loader (1.0 = none; used to order findings).
     gain: float = 1.0
-    #: "speed" (loader throughput), "cost" (CPU / bytes / setup time) or "quality" (what you train on).
-    kind: str = "speed"
+    kind: FindingKind = FindingKind.SPEED
 
 
 @dataclass
@@ -60,7 +61,7 @@ class Report:
             else:
                 out.append("Nothing to change: the loader is not the bottleneck and reads what it needs.")
         for i, f in enumerate(self.findings, 1):
-            gain = f" (est. up to {f.gain:.1f}x loader throughput)" if f.kind == "speed" and f.gain > 1.05 else ""
+            gain = f" (est. up to {f.gain:.1f}x loader throughput)" if f.kind is FindingKind.SPEED and f.gain > 1.05 else ""
             out += [f"{i}. {f.title}{gain}", f"   why: {f.why}", f"   do:  {f.do}", ""]
         return "\n".join(out)
 
@@ -90,7 +91,7 @@ def _apply_ceiling(pipe, st, r):
         + (": the loader is not what limits training" if cap < 1.1 else
            f"; at most {cap:.1f}x more from any loader change"))
     for f in r.findings:
-        if f.kind == "speed" and f.gain > cap:
+        if f.kind is FindingKind.SPEED and f.gain > cap:
             f.gain = max(cap, 1.0)
             f.why += f" (gain capped at the measured ceiling: {c['samples_per_s']:.0f} samples/s)"
     r.findings.sort(key=lambda f: -f.gain)
@@ -158,7 +159,7 @@ def _map_note(st, r) -> None:
             "their host time (draws, launches, uploads) adds to every step even when the GPU is idle",
             "move per-sample Python work out of the stages (or into forebay ops), use fewer, larger stages; "
             ".text(workers=) for tokenizers",
-            gain=wait / max(wait - total, 1e-3), kind="speed"))
+            gain=wait / max(wait - total, 1e-3), kind=FindingKind.SPEED))
 
 
 def _tuning_note(pipe, st, r) -> None:
@@ -175,7 +176,7 @@ def _tuning_note(pipe, st, r) -> None:
             "machine (cores, L3, DRAM / PCIe bandwidth, store latency): on the dev box the tensor lane went from "
             "84% to 98% of PCIe by staging less",
             "rep = fb.tune(pipe); rep.tuning.save(PATH); then .to_torch(..., tuning=fb.Tuning.load(PATH))",
-            gain=1.0, kind="speed"))
+            gain=1.0, kind=FindingKind.SPEED))
 
 
 def _explain_video(pipe, st) -> Report:
@@ -247,17 +248,17 @@ def _explain_video(pipe, st) -> Report:
     from forebay.host import cores as _cores
 
     cores = _cores()
-    if engine_bound and loader_bound and vd.decode == "nvdec":
+    if engine_bound and loader_bound and vd.decode is VideoDecode.NVDEC:
         per_clip_s = (c["packets_fed"] / n) * src_px * cpu_ns * 1e-9
         threads = max(1, cores // 2)
         cpu_rate = threads / max(per_clip_s, 1e-6)
         gain = 1 + cpu_rate / max(rate, 1e-6)
         f.append(Finding(
-            f'Decode on idle CPU cores too (decode="hybrid", {threads} threads)',
+            f'Decode on idle CPU cores too (decode=fb.VideoDecode.HYBRID, {threads} threads)',
             f"NVDEC is the binding resource while the CPU is mostly idle; libavcodec workers add an estimated "
             f"{cpu_rate:.0f} clips/s ({per_clip_s * 1e3:.0f} ms of one core per clip) and batches stay "
             "byte-identical (conversion and resize still run on the GPU). Costs those cores",
-            f'.video(..., decode="hybrid", cpu_threads={threads})', gain=gain))
+            f'.video(..., decode=fb.VideoDecode.HYBRID, cpu_threads={threads})', gain=gain))
     # --- Indexing on the fly (folder sources).
     if c["index_built"] or facts["source"] == "folder":
         built = c["index_built"]
@@ -288,7 +289,7 @@ def _explain_video(pipe, st) -> Report:
             "; ".join(why) or "indexes are rebuilt per machine",
             f"{ingest}  (builds the manifest too), then fb.Dataset('{uri}.lance'); upload the directory "
             "for S3",
-            gain=gain, kind="speed" if gain > 1.05 else "cost"))
+            gain=gain, kind=FindingKind.SPEED if gain > 1.05 else FindingKind.COST))
     # --- Sessions vs. the NVDEC engine. Session time splits into waiting on the engine (decode calls
     # blocking on surfaces, mapping frames as they finish) and host-side work (parsing, feeding,
     # flushing); more sessions only overlap the host-side part.
@@ -304,14 +305,14 @@ def _explain_video(pipe, st) -> Report:
         r.summary.append(f"decoder engine: {100 * engine_share:.0f}% of session time waits on NVDEC (it is the "
                          "binding resource: decode fewer or smaller frames)")
     # --- Keyframe alignment.
-    if vd.align == "random" and lead_first > 0.15:
+    if vd.align is Align.RANDOM and lead_first > 0.15:
         starts = max(1.0, 10.0 / max(gop, 1e-3))
         f.append(Finding(
-            'Start clips on keyframes (align="keyframe")',
+            'Start clips on keyframes (align=fb.Align.KEYFRAME)',
             f"{100 * lead_first:.0f}% of decoded frames are lead-in before each clip's first frame (mean GOP "
             f"{gop:.2f} s); aligned starts decode none of it. Trade-off: starts fall on the GOP grid "
             f"(~{starts:.0f} start points per 10 s of video)",
-            '.video(..., align="keyframe")',
+            '.video(..., align=fb.Align.KEYFRAME)',
             gain=1 / max(1 - lead_first, 0.2) if loader_bound else 1.0))
     # --- GOP structure.
     if long_gop:
@@ -321,9 +322,9 @@ def _explain_video(pipe, st) -> Report:
             f"starts get few start points; a {gop_s} s GOP costs ~30% more bytes (K400 at 320p, CRF 20: +33%)",
             f"re-encode while ingesting: {ingest}" if facts["source"] == "folder" else
             f"bake a re-encoded copy, the GOP measured for this pipeline: fb.bake('{uri}', NEW, order=pipe, "
-            "transcode={'media': fb.Video(gop='auto', pipeline=pipe)}) (fb.choose_gop(pipe): the table only)",
-            gain=1 / max(1 - lead_first * (1 - gop_s / gop), 0.2) if loader_bound and vd.align == "random" else 1.0,
-            kind="speed" if loader_bound and vd.align == "random" else "quality"))
+            "transcode={'media': fb.Video(gop=fb.Gop.AUTO, pipeline=pipe)}) (fb.choose_gop(pipe): the table only)",
+            gain=1 / max(1 - lead_first * (1 - gop_s / gop), 0.2) if loader_bound and vd.align is Align.RANDOM else 1.0,
+            kind=FindingKind.SPEED if loader_bound and vd.align is Align.RANDOM else FindingKind.QUALITY))
     # --- Source resolution. (Not with crops: shrinking whole frames shrinks the crops too, often
     # below the output size; the pre-crop finding covers those.)
     if oversized and vd.crop is None:
@@ -339,7 +340,7 @@ def _explain_video(pipe, st) -> Report:
     # 300VW faces (~10-20% of a 720p frame), 32-frame clips: whole H.264 frames 2.7k frames/s (hybrid);
     # pre-cropped H.264 18-19k; crop regions as JPEG frames (region decode) 12.75k.
     boxes = None
-    if vd.crop == "units":
+    if vd.crop is VideoCrop.UNITS:
         boxes = list(getattr(plan.units, "box", None) or [])
     elif vd.crop is not None:
         boxes = list(vd.crop)
@@ -381,20 +382,20 @@ def _explain_video(pipe, st) -> Report:
             f"{c['unsupported']} clips skipped: video codec not decodable on the NVDEC path",
             "only H.264 and HEVC are decoded today (MPEG-4 Part 2, VP9 and AV1 files are skipped and the "
             "batch is filled from the next items)",
-            "transcode them: ffmpeg -i in -c:v libx264 out.mp4", kind="quality"))
+            "transcode them: ffmpeg -i in -c:v libx264 out.mp4", kind=FindingKind.QUALITY))
     if c["short"]:
         f.append(Finding(
             f"{c['short']} clips were shorter than requested (last frame repeated)",
             f"{100 * c['short'] / n:.1f}% of clips cover less than {clip:.1f} s",
-            '.video(..., short="skip") to drop them, fewer frames / a lower fps, or Segments units',
-            kind="quality"))
+            '.video(..., short=fb.Short.SKIP) to drop them, fewer frames / a lower fps, or Segments units',
+            kind=FindingKind.QUALITY))
     if c["skipped"] or c["decode_failed"]:
         f.append(Finding(
             f"{c['skipped']} items skipped (unreadable) and {c['decode_failed']} replaced (decode failed)",
             "skipped items shift later batches (resume stays exact through state_dict); replaced slots "
             "repeat another clip of the same batch",
-            "forebay.debug(log=True) prints each failure", kind="quality"))
-    f.sort(key=lambda x: (x.kind != "speed", -x.gain))
+            "forebay.debug(log=True) prints each failure", kind=FindingKind.QUALITY))
+    f.sort(key=lambda x: (x.kind is not FindingKind.SPEED, -x.gain))
     return r
 
 
@@ -452,7 +453,7 @@ def _explain_image(pipe, st) -> Report:
             "worth it: only ~1.4x smaller than PNG and 4-8x slower to decode",
             "measure on your frames: python -m forebay.tools.storage_probe <frame dirs>; then encode with "
             "ffmpeg -c:v libx265 -pix_fmt yuv444p -x265-params crf=10:keyint=8 and ingest_lance",
-            kind="cost"))
+            kind=FindingKind.COST))
     if c.get("png", 0) > 0.5 * n and loader_bound and busy > 0.6:
         # Measured on MPI-Sintel (1024x436): FBZC rgb8 32 KiB chunks at zstd 3 2.76x / 2.26x of raw
         # (PNG 2.87x / 2.20x); nvCOMP on an RTX 2060 SUPER decodes 2,500-2,800 frames/s per 12-frame call.
@@ -482,9 +483,9 @@ def _explain_image(pipe, st) -> Report:
                 f"the {threads} decode threads ({cores} hardware threads here) are {100 * min(busy, 1):.0f}% busy at "
                 f"{c.get('decode_ns', 0) / 1e6 / n:.2f} ms per image",
                 ("bake at the training size (forebay.bake.bake_for: fewer pixels to decode), "
-                 'jpeg="gpu" (nvJPEG; the hardware JPEG engine on A100 / H100 frees the CPU), '
+                 'jpeg=fb.Jpeg.GPU (nvJPEG; the hardware JPEG engine on A100 / H100 frees the CPU), '
                  "or more CPU per GPU") if jpeg else
-                "bake at the training size (forebay.bake.bake_for), or more CPU per GPU", kind="cost"))
+                "bake at the training size (forebay.bake.bake_for), or more CPU per GPU", kind=FindingKind.COST))
     _explain_reads(pipe, st, r, wall, unit, loader_bound)
     return r
 
@@ -525,11 +526,10 @@ def _explain_reads(pipe, st, r, wall, unit, loader_bound):
     alts = []
     if not pipe._image.clips:
         b = pipe.plan.local_batch
-        for sh in (f"runs:{k}" for k in (16, 64) if k <= b) :
-            alts.append((sh, lane.read_plan(READ_PLAN_STEPS, shuffle=sh)))
-        alts.append(("block:64,16", lane.read_plan(READ_PLAN_STEPS, shuffle="block:64,16")))
+        for sh in [Runs(k) for k in (16, 64) if k <= b] + [Blocks(64, 16)]:
+            alts.append((sh, lane.read_plan(READ_PLAN_STEPS, shuffle=sh.value)))
     alts = [(sh, a) for sh, a in alts if a["gets"] < 0.5 * cur["gets"]]
-    lines = [f"shuffle=\"{sh}\": {a['gets'] / a['samples']:.2f} GETs per {unit[:-1]} "
+    lines = [f"shuffle={sh!r}: {a['gets'] / a['samples']:.2f} GETs per {unit[:-1]} "
              f"({a['fetched'] / a['gets'] / 1e6:.1f} MB each)" for sh, a in alts]
     lines.append(f"bake (rows rewritten in this plan's order): {baked:.2f} per {unit[:-1]} "
                  f"({cur['bytes'] / cur['baked_gets'] / 1e6:.1f} MB each), global-shuffle quality for the "
@@ -557,7 +557,7 @@ def _explain_reads(pipe, st, r, wall, unit, loader_bound):
         why,
         "; ".join(lines) + mixing,
         gain=min(cur["gets"] / best, 3.0) if loader_bound else 1.0,
-        kind="speed" if loader_bound else "cost"))
+        kind=FindingKind.SPEED if loader_bound else FindingKind.COST))
 
 
 #: Padding above this share of the delivered audio is worth bucketing away.
@@ -618,7 +618,7 @@ def _explain_audio(pipe, st) -> Report:
                     f"batches are padded to their longest clip, so {100 * pad:.0f}% of the audio the model processes "
                     "is zeros: compute spent on nothing (the planner predicts the bucketed plan's padding from the "
                     "manifest durations, exactly as the lane would batch them)",
-                    f".audio(..., buckets={edges})", kind="cost"))
+                    f".audio(..., buckets={edges})", kind=FindingKind.COST))
     if loader_bound and busy > 0.8:
         from forebay.host import cores as _cores
 
@@ -636,7 +636,7 @@ def _explain_audio(pipe, st) -> Report:
                 f"the {threads} decode threads ({cores} hardware threads here) are {100 * min(busy, 1):.0f}% busy at "
                 f"{c.get('decode_ns', 0) / 1e6 / max(audio_s, 1e-9):.2f} ms per audio second",
                 "a cheaper-to-decode storage format (PCM / WAV decodes ~10x faster than FLAC, at ~2x the bytes), "
-                "or more CPU per GPU", kind="cost"))
+                "or more CPU per GPU", kind=FindingKind.COST))
     _explain_view_reads(pipe, st, r, wall, "clips", loader_bound)
     return r
 
@@ -661,12 +661,12 @@ def _explain_view_reads(pipe, st, r, wall, unit, loader_bound):
     if not remote or mb >= SMALL_GET_MB or per <= 1.5 * baked:
         return
     alts = []
-    for sh in ("runs:16", "block:16,64"):
+    for sh in (Runs(16), Blocks(16, 64)):
         if pipe._video is None and pipe.plan.local_batch % 16 == 0:
             a = pipe.plan_view(steps=AUDIO_PLAN_STEPS, shuffle=sh).summary()
             if a["gets_per_sample"] < 0.5 * per:
                 alts.append((sh, a))
-    lines = [f"shuffle=\"{sh}\": {a['gets_per_sample']:.2f} GETs per {unit[:-1]} ({a['mb_per_get']:.1f} MB each)"
+    lines = [f"shuffle={sh!r}: {a['gets_per_sample']:.2f} GETs per {unit[:-1]} ({a['mb_per_get']:.1f} MB each)"
              for sh, a in alts]
     lines.append(f"bake (rows rewritten in this plan's order): {baked:.2f} per {unit[:-1]}")
     best = min([a["gets_per_sample"] for _, a in alts] + [baked])
@@ -679,7 +679,7 @@ def _explain_view_reads(pipe, st, r, wall, unit, loader_bound):
                             "random order. Datasets ingested in source order (LibriSpeech by speaker and chapter, "
                             "video datasets by video or class) would batch near-duplicates; bake instead, which "
                             "keeps the shuffle" if alts else ""),
-        gain=min(per / best, 3.0) if loader_bound else 1.0, kind="speed" if loader_bound else "cost"))
+        gain=min(per / best, 3.0) if loader_bound else 1.0, kind=FindingKind.SPEED if loader_bound else FindingKind.COST))
 
 
 _DTYPE_BYTES = {"float32": 4, "float16": 2, "bfloat16": 2, "int64": 8, "int32": 4, "int16": 2, "uint8": 1,
@@ -732,9 +732,9 @@ def _explain_patches(pipe, st) -> Report:
         f.append(Finding(
             "Decompress on the GPU (or add workers)",
             f"the {workers} CPU workers are {100 * min(busy, 1):.0f}% busy decompressing chunks and assembling patches",
-            '.patches(..., decompress="gpu") (nvCOMP zstd + a GPU gather; pip install nvidia-libnvcomp-cu13), or '
+            '.patches(..., decompress=fb.Decompress.GPU) (nvCOMP zstd + a GPU gather; pip install nvidia-libnvcomp-cu13), or '
             f".to_torch(..., threads={2 * workers})",
-            gain=min(2.0, 1 / max(1 - busy, 0.5)), kind="speed"))
+            gain=min(2.0, 1 / max(1 - busy, 0.5)), kind=FindingKind.SPEED))
     elif loader_bound and busy < 0.5 and not gpu:  # (GPU mode: idle workers say nothing about reads)
         f.append(Finding(
             "Reading binds (workers idle)" + ("" if window else ": read each volume once for its patches"),
@@ -742,13 +742,13 @@ def _explain_patches(pipe, st) -> Report:
             f"({per_chunks:.1f} chunks per patch)",
             ("Plan(window=fb.Window(reuse=samples, pool_mb=..., block_mb=...)) so a volume is read whole once and "
              "serves all its patches" if not window else ".to_torch(..., io_limit=128) / fb.tune(pipe)"),
-            gain=1.5, kind="speed"))
+            gain=1.5, kind=FindingKind.SPEED))
     if loader_bound and gbps > 0.75 * h2d:
         f.append(Finding(
             "The PCIe link binds",
             f"{gbps:.1f} GB/s of patches is {100 * gbps / h2d:.0f}% of the pinned host -> GPU bandwidth",
             "deliver the stored dtype (no intensity= scaling on the host side) or smaller patches",
-            kind="cost"))
+            kind=FindingKind.COST))
     r.findings.sort(key=lambda x: -x.gain)
     return r
 
@@ -773,7 +773,7 @@ def tensor_item_bytes(tensors) -> int:
     ragged) entries)."""
     import math
 
-    return sum(math.prod(t[2]) * _DTYPE_BYTES.get(t[1], 4) for t in tensors)
+    return sum(math.prod(t[2]) * _DTYPE_BYTES.get(t[1].value, 4) for t in tensors)
 
 
 def _explain_tensor(pipe, st) -> Report:
@@ -806,7 +806,7 @@ def _explain_tensor(pipe, st) -> Report:
             f"{gbps:.1f} GB/s of tensors is {100 * gbps / h2d:.0f}% of the pinned host -> GPU bandwidth: reading faster "
             "cannot help",
             "store fewer bytes per item: a smaller dtype (bfloat16 / float8), fewer or lower-resolution tensors",
-            kind="cost"))
+            kind=FindingKind.COST))
     elif loader_bound and remote:
         q = io_queue(io)
         if q["queued"] > 0 or q["limit"] is None:
@@ -825,7 +825,7 @@ def _explain_tensor(pipe, st) -> Report:
                 f"against {q['base']:.0f} ms unloaded: the store slows as load rises, so more requests in flight "
                 f"(io_limit) cannot help at {gbps:.2f} GB/s",
                 "fewer bytes per item (smaller dtype), a store / endpoint nearer the GPUs, or a copy in local NVMe",
-                kind="cost"))
+                kind=FindingKind.COST))
         else:
             r.findings.append(Finding(
                 "Latency binds the reads",
@@ -840,7 +840,7 @@ def _explain_tensor(pipe, st) -> Report:
             "and baking do not merge them)",
             "store several items per row (one blob holding K items' tensors), so one GET serves K items",
             gain=1.0 if not loader_bound else min(3.0, SMALL_GET_MB / max(s["mb_per_get"], 1e-3)),
-            kind="speed" if loader_bound else "cost"))
+            kind=FindingKind.SPEED if loader_bound else FindingKind.COST))
     return r
 
 
@@ -868,5 +868,5 @@ def _explain_python(pipe, st) -> Report:
     if waits / wall > 0.2 and t.get("read_s", 0.0) > 0.8 * wall:
         r.findings.append(Finding(
             "Reads bind", f"the reader spent {t['read_s']:.1f} s of {wall:.1f} s reading",
-            "Plan(window=fb.Window(...)) or shuffle='runs:K' merges reads (pipe.tradeoffs())", gain=1.5))
+            "Plan(window=fb.Window(...)) or shuffle=fb.Runs(k) merges reads (pipe.tradeoffs())", gain=1.5))
     return r

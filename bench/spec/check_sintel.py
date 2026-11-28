@@ -28,16 +28,16 @@ for pas in ("clean", "final"):
             rows.append({"img1": fr[i], "img2": fr[i + 1],
                          "flow": os.path.join(train, "flow", scene, os.path.basename(fr[i])[:-4] + ".flo"),
                          "pass": pas, "scene": scene})
-flow_kind = fb.Kind("raw", "vector_field", "float32", (436, 1024, 2))
+flow_kind = fb.Kind(fb.Codec.RAW, fb.Role.VECTOR_FIELD, fb.DType.FLOAT32, (436, 1024, 2))
 index_table(root, rows, files={"img1": File(), "img2": File(), "flow": File(offset=12, kind=flow_kind)})
 print(f"{len(rows)} pairs; kinds:", {k: (v.codec, v.role) for k, v in fb.kinds(root).items()})
 
 
 def pipe(aug=True, **plan):
     p = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=4, seed=0, **plan))
-         .image(column="img1", size=(436, 1024), crop="none", dct_scaling=False, staging_mb=96)
-         .image(column="img2", size=(436, 1024), crop="none", dct_scaling=False, staging_mb=96)
-         .tensor("flow", "float32", (436, 1024, 2)))
+         .image(column="img1", size=(436, 1024), crop=fb.Crop.NONE, dct_scaling=False, staging_mb=96)
+         .image(column="img2", size=(436, 1024), crop=fb.Crop.NONE, dct_scaling=False, staging_mb=96)
+         .tensor("flow", fb.DType.FLOAT32, (436, 1024, 2)))
     if aug:
         p = p.geometric(fb.RandomScaleCrop((368, 768), scale=(-0.2, 0.6)), fb.HFlip(0.5), fb.VFlip(0.1))
     return p.to_torch("cuda:0", threads=8)

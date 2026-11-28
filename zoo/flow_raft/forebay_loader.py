@@ -9,7 +9,7 @@ GEO = (fb.RandomScaleCrop((368, 768), scale=(-0.2, 0.6)), fb.HFlip(0.5), fb.VFli
 
 def pipeline(uri: str, batch: int = 4, seed: int = 0, photometric: bool = True):
     p = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=batch, seed=seed))
-         .image(column="img1", size=(436, 1024), crop="none").image(column="img2", size=(436, 1024), crop="none")
-         .tensor("flow", "float32", (436, 1024, 2)))
+         .image(column="img1", size=(436, 1024), crop=fb.Crop.NONE).image(column="img2", size=(436, 1024), crop=fb.Crop.NONE)
+         .tensor("flow", fb.DType.FLOAT32, (436, 1024, 2)))
     ops = GEO + ((JITTER, ERASER) if photometric else ())
-    return p.augment(*ops, columns=("img1", "img2"), targets={"img1": "image", "img2": "image", "flow": "vector_field"})
+    return p.augment(*ops, columns=("img1", "img2"), targets={"img1": fb.Role.IMAGE, "img2": fb.Role.IMAGE, "flow": fb.Role.VECTOR_FIELD})

@@ -9,6 +9,7 @@ torch = pytest.importorskip("torch")
 if not torch.cuda.is_available():
     pytest.skip("needs CUDA", allow_module_level=True)
 
+import forebay as fb  # noqa: E402
 import forebay.geometric as G  # noqa: E402
 
 H, W = 120, 160
@@ -30,7 +31,7 @@ def landed(img):
 
 
 @pytest.mark.parametrize("name", list(OPS))
-@pytest.mark.parametrize("role", ["points_index", "points"])
+@pytest.mark.parametrize("role", [fb.Role.POINTS_INDEX, fb.Role.POINTS])
 @pytest.mark.parametrize("native", [True, False])
 def test_point_lands_on_its_pixel(name, role, native):
     apply = G.apply if native else G.apply_reference
@@ -39,9 +40,9 @@ def test_point_lands_on_its_pixel(name, role, native):
         yy, xx = torch.meshgrid(torch.arange(H, device="cuda", dtype=torch.float32),
                                 torch.arange(W, device="cuda", dtype=torch.float32), indexing="ij")
         img = torch.exp(-((xx - x) ** 2 + (yy - y) ** 2) / (2 * 3.0 ** 2))[None, None]
-        h = 0.0 if role == "points_index" else 0.5
+        h = 0.0 if role is fb.Role.POINTS_INDEX else 0.5
         pts = torch.tensor([[[x + h, y + h]]], device="cuda")
-        out = apply({"img": img, "pts": pts, "position": np.arange(1)}, OPS[name], {"img": "image", "pts": role}, 0)
+        out = apply({"img": img, "pts": pts, "position": np.arange(1)}, OPS[name], {"img": fb.Role.IMAGE, "pts": role}, 0)
         o = out["img"][0, 0]
         if o.sum() < 0.5 or o[0].max() > 1e-3 or o[-1].max() > 1e-3 or o[:, 0].max() > 1e-3 or o[:, -1].max() > 1e-3:
             continue  # (cut by the output's border: no clean centroid)
@@ -57,7 +58,7 @@ def test_crop_points_matches_the_crop():
     # the source pixel whose centre is the crop's first output pixel centre (scale 4: out 256)
     k = 256 / 64.0
     src_centre_cont = 10.0 + 0.5 / k
-    p = G.crop_points(np.array([[[src_centre_cont - 0.5, 20.0 + 0.5 / k - 0.5]]]), crop, 256, coords="index")
+    p = G.crop_points(np.array([[[src_centre_cont - 0.5, 20.0 + 0.5 / k - 0.5]]]), crop, 256, coords=fb.Coords.INDEX)
     assert np.allclose(p, 0.0, atol=1e-9)
-    q = G.crop_points(np.array([[[src_centre_cont, 20.0 + 0.5 / k]]]), crop, 256, coords="continuous")
+    q = G.crop_points(np.array([[[src_centre_cont, 20.0 + 0.5 / k]]]), crop, 256, coords=fb.Coords.CONTINUOUS)
     assert np.allclose(q, 0.5, atol=1e-9)

@@ -25,15 +25,15 @@ for pas in ("clean", "final"):
             rows.append({"img1": fr[i], "img2": fr[i + 1], "pass": pas, "scene": scene,
                          "flow": os.path.join(train, "flow", scene, os.path.basename(fr[i])[:-4] + ".flo")})
 index_table(src, rows, files={"img1": File(), "img2": File(),
-                              "flow": File(offset=12, kind=fb.Kind("raw", "vector_field", "float32", (436, 1024, 2)))})
+                              "flow": File(offset=12, kind=fb.Kind(fb.Codec.RAW, fb.Role.VECTOR_FIELD, fb.DType.FLOAT32, (436, 1024, 2)))})
 print(fb.bake(src, os.path.join(scratch, "unused"), dry_run=True).text())
 
 
-def take(uri, fmt="auto", n=4, **plan):
+def take(uri, fmt=fb.ImageFormat.AUTO, n=4, **plan):
     p = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=4, seed=0, **plan))
-         .image(column="img1", size=(436, 1024), crop="none", dct_scaling=False, staging_mb=96, format=fmt)
-         .image(column="img2", size=(436, 1024), crop="none", dct_scaling=False, staging_mb=96, format=fmt)
-         .tensor("flow", "float32", (436, 1024, 2)).to_torch("cuda:0", threads=8))
+         .image(column="img1", size=(436, 1024), crop=fb.Crop.NONE, dct_scaling=False, staging_mb=96, format=fmt)
+         .image(column="img2", size=(436, 1024), crop=fb.Crop.NONE, dct_scaling=False, staging_mb=96, format=fmt)
+         .tensor("flow", fb.DType.FLOAT32, (436, 1024, 2)).to_torch("cuda:0", threads=8))
     out = []
     for i, (_, b) in enumerate(p):
         out.append({k: v.clone() if torch.is_tensor(v) else v for k, v in b.items()})
@@ -52,7 +52,7 @@ out2 = os.path.join(scratch, "sintel-baked-fbzc")
 rep2 = fb.bake(src, out2, order="scene", transcode={"img1": "fbzc", "img2": "fbzc"}, manifest_bin=mbin)
 print(rep2.text())
 ks = fb.kinds(out2)
-assert ks["img1"].codec == "fbzc" and ks["flow"].role == "vector_field"
+assert ks["img1"].codec is fb.Codec.FBZC and ks["flow"].role is fb.Role.VECTOR_FIELD
 attrs = fb.attributes(fb.Dataset(out2))
 names = attrs.names["scene"]
 sc = [names[i] for i in attrs["scene"]]
@@ -63,8 +63,8 @@ import pyarrow.ipc as ipc  # noqa: E402
 key_b = _read_rows(os.path.join(out2, "_forebay")).column("source").to_pylist()
 key_s = _read_rows(os.path.join(src, "_forebay")).column("source").to_pylist()
 where = {k: i for i, k in enumerate(key_b)}
-fz = take(out2, fmt="fbzc", n=4, shuffle="none")
-va = take(src, n=60, shuffle="none")
+fz = take(out2, fmt=fb.ImageFormat.FBZC, n=4, shuffle=fb.Shuffle.NONE)
+va = take(src, n=60, shuffle=fb.Shuffle.NONE)
 by_src = {r: (x["img1"][j], x["flow"][j]) for x in va for j, r in enumerate(x["row"])}
 checked = 0
 for x in fz:
@@ -76,7 +76,7 @@ for x in fz:
 assert checked > 0
 print(f"scene-grouped FBZC bake: {checked} samples == the view's (lossless), kinds {ks['img1'].codec}")
 # Plan order: rows in the order a pipeline's epoch 0 first reads them.
-pp = fb.Pipeline(fb.Plan(fb.Dataset(src), batch=4, seed=5)).image(column="img1", size=(436, 1024), crop="none")
+pp = fb.Pipeline(fb.Plan(fb.Dataset(src), batch=4, seed=5)).image(column="img1", size=(436, 1024), crop=fb.Crop.NONE)
 out3 = os.path.join(scratch, "sintel-baked-plan")
 fb.bake(src, out3, order=pp, columns=["img1"], manifest_bin=mbin)
 first = []

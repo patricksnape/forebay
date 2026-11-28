@@ -25,7 +25,7 @@ from examples.video_classification import video_classification as spdl_example  
 import forebay as fb  # noqa: E402
 
 
-def forebay_pipeline(args, rank, world_size, decode="nvdec", raw=False):
+def forebay_pipeline(args, rank, world_size, decode=fb.VideoDecode.NVDEC, raw=False):
     """The loader (raw=True: the fb.Pipeline itself, e.g. to bake it; else SPDL-style batches)."""
     ds = fb.Dataset(args.dataset)
     n = fb._forebay.VideoPlanner(args.dataset, 1, args.num_frames).len

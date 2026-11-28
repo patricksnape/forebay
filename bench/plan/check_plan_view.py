@@ -23,7 +23,7 @@ def check(name, pipe, steps=12, frames=1):
     print(f"{name}: {len(rows)} samples over {steps} steps match; {view}")
 
 
-for sh in ("global", "block:64,16"):
+for sh in (fb.Shuffle.GLOBAL, fb.Blocks(64, 16)):
     pipe = (fb.Pipeline(fb.Plan(fb.Dataset(f"{D}/in500/val/lance"), batch=64, shuffle=sh))
             .image(size=224).to_torch("cuda:0", threads=4))
     check(f"ImageNet val {sh}", pipe, steps=40)
@@ -75,31 +75,31 @@ for align in ("random", "keyframe"):
 
 # shuffle= overrides: a view of another plan matches a pipeline built with that plan.
 base = fb.Pipeline(fb.Plan(fb.Dataset(L), batch=32)).audio(rate=16000).to_torch("cuda:0", threads=6)
-other = fb.Pipeline(fb.Plan(fb.Dataset(L), batch=32, shuffle="runs:16")).audio(rate=16000).to_torch("cuda:0", threads=6)
-view = base.plan_view(steps=10, shuffle="runs:16")
+other = fb.Pipeline(fb.Plan(fb.Dataset(L), batch=32, shuffle=fb.Runs(16))).audio(rate=16000).to_torch("cuda:0", threads=6)
+view = base.plan_view(steps=10, shuffle=fb.Runs(16))
 rows = []
 for i, (_, b) in enumerate(other):
     rows += list(b["row"])
     if i == 9:
         break
 assert rows == view.samples["row"].tolist(), "audio shuffle override: rows differ"
-print(f"audio plan_view(shuffle='runs:16') matches a runs:16 pipeline ({len(rows)} clips); {view}")
+print(f"audio plan_view(shuffle=fb.Runs(16)) matches a runs:16 pipeline ({len(rows)} clips); {view}")
 base = (fb.Pipeline(fb.Plan(fb.Dataset(K), batch=8)).video(frames=16, stride=4, size=(224, 224)).to_torch("cuda:0", lookahead=4))
-other = (fb.Pipeline(fb.Plan(fb.Dataset(K), batch=8, shuffle="block:8,4")).video(frames=16, stride=4, size=(224, 224))
+other = (fb.Pipeline(fb.Plan(fb.Dataset(K), batch=8, shuffle=fb.Blocks(8, 4))).video(frames=16, stride=4, size=(224, 224))
          .to_torch("cuda:0", lookahead=4))
-view = base.plan_view(steps=8, shuffle="block:8,4")
+view = base.plan_view(steps=8, shuffle=fb.Blocks(8, 4))
 rows = []
 for i, (_, b) in enumerate(other):
     rows += list(b["row"])
     if i == 7:
         break
 assert rows == view.samples["row"].tolist(), "video shuffle override: rows differ"
-print(f"video plan_view(shuffle='block:8,4') matches a block:8,4 pipeline ({len(rows)} clips)")
+print(f"video plan_view(shuffle=fb.Blocks(8, 4)) matches a block:8,4 pipeline ({len(rows)} clips)")
 
 # Tensors: rows per step.
 T = f"{D}/latents/lance-small"
-pipe = (fb.Pipeline(fb.Plan(fb.Dataset(T), batch=8)).tensor("latent", "bfloat16", (16, 21, 60, 104))
-        .tensor("text", "bfloat16", (512, 4096)).to_torch("cuda:0"))
+pipe = (fb.Pipeline(fb.Plan(fb.Dataset(T), batch=8)).tensor("latent", fb.DType.BFLOAT16, (16, 21, 60, 104))
+        .tensor("text", fb.DType.BFLOAT16, (512, 4096)).to_torch("cuda:0"))
 view = pipe.plan_view(steps=30)
 rows = []
 for i, (_, b) in enumerate(pipe):

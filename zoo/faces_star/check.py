@@ -100,7 +100,7 @@ def eye_order(pipe, steps=6):
 
 
 no_pairs = L.pipeline(uri, meta, batch=8, augment=False).augment(
-    fb.HFlip(0.5), L.GEO[1], columns=("video",), targets={"lmk": "points_index"})
+    fb.HFlip(0.5), L.GEO[1], columns=("video",), targets={"lmk": fb.Role.POINTS_INDEX})
 r.check("subject's right eye (36) left of left eye (45): with pairs as unaugmented, without pairs not",
         eye_order(aug) > 0.95 and eye_order(no_pairs) < 0.7, raw=eye_order(raw), with_pairs=eye_order(aug),
         without_pairs=eye_order(no_pairs))

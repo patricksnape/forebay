@@ -13,9 +13,9 @@ def forebay(uri: str, batch: int = 16, frames: int = 16, stride: int = 4, size: 
             decode: str = "nvdec", cpu_threads: int | None = None, buckets: list | None = None):
     import forebay as fb
 
-    src = fb.Dataset(uri, endpoint=endpoint, kind=kind)
+    src = fb.Dataset(uri, endpoint=endpoint, kind=fb.SourceKind(kind))
     plan = fb.Plan(src, batch=batch, units=fb.Segments(segments) if segments else None)
-    pipe = (fb.Pipeline(plan).video(frames=frames, stride=stride, size=[tuple(b) for b in buckets] if buckets else size, align=align, sessions=sessions, decode=decode,
+    pipe = (fb.Pipeline(plan).video(frames=frames, stride=stride, size=[tuple(b) for b in buckets] if buckets else size, align=fb.Align(align), sessions=sessions, decode=fb.VideoDecode(decode),
                    cpu_threads=cpu_threads)
             .to_torch("cuda:0", lookahead=lookahead))
     if cold_index:

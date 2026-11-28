@@ -41,8 +41,8 @@ def check(name, steps=30, **plan):
 
 
 check("window reuse 4", window=fb.Window(reuse=4))
-check("window + distinct(label)", window=fb.Window(reuse=1), rule="distinct")
-check("window + perbatch:4(label)", window=fb.Window(reuse=1), rule="perbatch:4")
+check("window + distinct(label)", window=fb.Window(reuse=1), rule=fb.Distinct())
+check("window + perbatch:4(label)", window=fb.Window(reuse=1), rule=fb.PerBatch(k=4))
 check("1% x10, reuse 10", window=fb.Window(reuse=10), weights=tuple(weights))
 
 for reuse in (1, 10):

@@ -19,18 +19,18 @@ Run an entry: `python zoo/<domain>/check.py <dataset> [...]` (each README gives 
 | entry | canonical | forebay gaps found (fixed unless noted) |
 |---|---|---|
 | metric_learning | pytorch-metric-learning MPerClassSampler | PerBatch repeats / top-ups; window residency |
-| detection_lvis | detectron2 RepeatFactor + aspect grouping + ResizeShortestEdge / pad | RepeatFactor absolute; crop="short_edge" (per-batch canvas); instance masks (batch crop / flip, crop_points) |
+| detection_lvis | detectron2 RepeatFactor + aspect grouping + ResizeShortestEdge / pad | RepeatFactor absolute; crop=fb.Crop.SHORT_EDGE (per-batch canvas); instance masks (batch crop / flip, crop_points) |
 | clip_wds | open_clip webdataset | text column + ops, compressed manifests |
 | medical_monai | MONAI RandCropByPosNegLabeld | background image_threshold |
 | flow_raft | RAFT FlowAugmentor | asymmetric jitter, Occlude |
 | video_multiview | mmaction2 5 clips x 3 crops | UnitTable.multiview |
 | image_cls_timm | timm RandAugment + RandomErasing + Mixup | RandomAffine, RandAugment (PIL-exact, Triton), erasing modes, Mixup |
-| sd_kohya | kohya sd-scripts buckets / repeats / captions | crop="cover"; partial batches (budget flush) |
+| sd_kohya | kohya sd-scripts buckets / repeats / captions | crop=fb.Crop.COVER; partial batches (budget flush) |
 | faces_star | STAR on 300VW | HFlip pairs, normal affine, video points, pixel-index points |
 | landmarks_rwsa | STAR / RwSa AlignmentDataset on WFLW | heatmaps (+ contour heatmaps), BoxBlur, RandomNoise, gamma ranges, Occlude boxes / fill, BGR, clip units; edge maps not done |
 | asr_lhotse | Lhotse DynamicBucketingSampler | budget batching (variable B) |
 | lerobot_pusht | LeRobot v3 delta_timestamps | AV1, videos in place, offsets, unit clamp, several video columns (cameras) |
-| av2_cbgs | mmdet3d CBGS | Balance(multi="sum"); sweep point clouds open |
+| av2_cbgs | mmdet3d CBGS | Balance(multi=fb.Multi.SUM); sweep point clouds open |
 | ava256 | AVA-256 SingleCaptureDataset (official) | AVIF decode (libdav1d + libavif YUV -> RGB), zip members in place |
 | detection_yolo | ultralytics Mosaic + RandomPerspective + RandomHSV + RandomFlip | Pipeline.mosaic (cross-sample composition, OpenCV HSV port); CopyPaste / MixUp open |
 
@@ -145,5 +145,5 @@ video group needs the session count raised to the engine count.
   peak at ~300/s for 230 KB ranges, forebay's audio reads 322/s); fb.tune finds +3 to +23%
   (tensors 102 -> 124/s: remote_window, part size, one IO thread), video is NVDEC-bound (114/s
   S3 = local). The lever is fewer, larger reads, as explain says: images global shuffle 2,387/s,
-  shuffle="runs:64" 7,828/s (local defaults 7.4-9.4k); bake in plan order (0.02-0.04 GETs per
+  shuffle=fb.Runs(64) 7,828/s (local defaults 7.4-9.4k); bake in plan order (0.02-0.04 GETs per
   sample). Real S3 (TLS CPU per GB, per-prefix request limits) is still a check for the A100 box.

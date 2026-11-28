@@ -1,6 +1,6 @@
-"""Video fit="contain" + pad: K400 clips (4:3 / 16:9) into 224 x 224 with pad (10, 20, 30):
+"""Video fit=fb.Fit.CONTAIN + pad: K400 clips (4:3 / 16:9) into 224 x 224 with pad (10, 20, 30):
 bar rows / columns are exactly the pad colour, the picture area matches a reference decode scaled
-to fit (PSNR), NVDEC == CPU; fit="squash" unchanged by pad; crop boxes past the frame get the pad
+to fit (PSNR), NVDEC == CPU; fit=fb.Fit.SQUASH unchanged by pad; crop boxes past the frame get the pad
 colour there (edge pixels with pad=None). python bench/video/check_fit_pad.py K400_LANCE"""
 import sys
 
@@ -35,7 +35,7 @@ def frame(path, k):
     return f[..., ::-1] if ok else None
 
 
-nv, cpu = take(fit="contain", pad=PAD, decode="nvdec"), take(fit="contain", pad=PAD, decode="cpu")
+nv, cpu = take(fit=fb.Fit.CONTAIN, pad=PAD, decode=fb.VideoDecode.NVDEC), take(fit=fb.Fit.CONTAIN, pad=PAD, decode=fb.VideoDecode.CPU)
 assert all(torch.equal(a["video"], b["video"]) for a, b in zip(nv, cpu)), "contain: NVDEC != CPU"
 checked, psnrs = 0, []
 for b in nv:

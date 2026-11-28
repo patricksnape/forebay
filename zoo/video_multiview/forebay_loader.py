@@ -6,8 +6,8 @@ import forebay as fb
 FRAMES, STRIDE, CLIPS, CROPS = 16, 4, 5, 3
 
 
-def pipeline(uri: str, videos: int = 2, decode: str = "nvdec"):
+def pipeline(uri: str, videos: int = 2, decode: fb.VideoDecode = fb.VideoDecode.NVDEC):
     ds = fb.Dataset(uri)
     units = fb.UnitTable.multiview(ds, clips=CLIPS, crops=CROPS, frames=FRAMES, stride=STRIDE, short=224)
-    plan = fb.Plan(ds, batch=videos * CLIPS * CROPS, shuffle="none", units=units)
-    return fb.Pipeline(plan).video(frames=FRAMES, stride=STRIDE, size=224, crop="units", decode=decode)
+    plan = fb.Plan(ds, batch=videos * CLIPS * CROPS, shuffle=fb.Shuffle.NONE, units=units)
+    return fb.Pipeline(plan).video(frames=FRAMES, stride=STRIDE, size=224, crop=fb.VideoCrop.UNITS, decode=decode)

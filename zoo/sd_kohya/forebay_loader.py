@@ -1,5 +1,5 @@
 """forebay: the same fine-tuning input. Per-subset num_repeats are integer weights (each image that
-many uses per epoch); aspect buckets are kohya's resolutions with crop="cover" (resize to cover the
+many uses per epoch); aspect buckets are kohya's resolutions with crop=fb.Crop.COVER (resize to cover the
 bucket, centre trim, flip p 0.5), bucket_of = kohya's assignment (nearest |w/h - bucket w/h|;
 forebay's own nearest uses log aspect and agrees on ~99%); captions through .text in kohya's order:
 CaptionDropout, TagShuffle(keep 1), TagDropout(keep 1)."""
@@ -24,6 +24,6 @@ def pipeline(uri: str, batch: int = 8, seed: int = 0, native_buckets: bool = Fal
     reps = np.asarray([REPEATS[names[c]] for c in a.values["subset"]], float)
     plan = fb.Plan(ds, batch=batch, seed=seed, weights=tuple(reps), epoch_size=float(reps.sum()))
     return (fb.Pipeline(plan)
-            .image(size=512, buckets=[(h, w) for w, h in RESOS], crop="cover", flip=True,
+            .image(size=512, buckets=[(h, w) for w, h in RESOS], crop=fb.Crop.COVER, flip=True,
                    bucket_of=None if native_buckets else kohya_buckets(a.values).tolist())
             .text("caption", fb.CaptionDropout(0.05), fb.TagShuffle(keep=1), fb.TagDropout(0.1, keep=1)))

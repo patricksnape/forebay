@@ -8,7 +8,7 @@
 
     k = fb.Kernel(brighten,
                   args={"x": fb.In("image"),                                   # a batch column
-                        "out": fb.Out("bright", "float32", fb.kernel.like("image")),
+                        "out": fb.Out("bright", fb.DType.FLOAT32, fb.kernel.like("image")),
                         "n": fb.kernel.numel("image"),                         # int32 per batch
                         "gain": 1.5},                                          # float32 constant
                   grid=(fb.kernel.cdiv(fb.kernel.numel("image"), 1024),),
@@ -42,6 +42,8 @@ import os
 from dataclasses import dataclass, field
 
 import numpy as np
+
+from forebay.options import DType, dtype_of
 
 #: Rust DType names -> Triton pointer element types / the short names kernel variants use.
 _TT = {"float32": "fp32", "float16": "fp16", "bfloat16": "bf16", "float64": "fp64", "uint8": "u8", "bool": "u8",
@@ -153,6 +155,22 @@ def like(column: str) -> tuple:
     return (Dims(column),)
 
 
+@dataclass(frozen=True)
+class DTypeLike:
+    """An output dtype: column `column`'s (fb.kernel.dtype_like)."""
+    column: str
+
+
+def dtype_like(column: str) -> DTypeLike:
+    """An output dtype: input column `column`'s (the variant's)."""
+    return DTypeLike(column)
+
+
+def _wire(d) -> str:
+    """A DType / DTypeLike as the declaration's dtype name ("{column}" for dtype_like)."""
+    return "{" + d.column + "}" if isinstance(d, DTypeLike) else d.value
+
+
 # ---------------------------------------------------------------------------------------------
 # Bindings and the declaration.
 
@@ -162,19 +180,27 @@ class In:
     the one dtype it takes (checked per batch; prebuilt variants need not list it), else the
     column's dtype picks the variant."""
     column: str
-    dtype: str | None = None
+    dtype: DType | None = None
+
+    def __post_init__(self):
+        if self.dtype is not None:
+            object.__setattr__(self, "dtype", dtype_of(self.dtype, f"fb.In({self.column!r}, dtype=)"))
 
 
 @dataclass(frozen=True)
 class Out:
-    """An output column to allocate: dtype name (or "{column}": that input column's dtype), shape
-    (ints, expressions, fb.kernel.dims), zeroed first or not; keep=False: scratch for later
-    launches of the stage, not delivered."""
+    """An output column to allocate: dtype (fb.DType, a library dtype, or fb.kernel.dtype_like(column): that
+    input column's), shape (ints, expressions, fb.kernel.dims), zeroed first or not; keep=False: scratch for
+    later launches of the stage, not delivered."""
     column: str
-    dtype: str
+    dtype: "DType | DTypeLike"
     shape: tuple
     zero: bool = False
     keep: bool = True
+
+    def __post_init__(self):
+        if not isinstance(self.dtype, DTypeLike):
+            object.__setattr__(self, "dtype", dtype_of(self.dtype, f"fb.Out({self.column!r}, dtype=)"))
 
 
 class _Special:
@@ -203,6 +229,14 @@ class Kernel:
     num_warps: int = 4
     name: str | None = None
     variants: tuple = ()
+
+    def __post_init__(self):
+        object.__setattr__(self, "variants", tuple(
+            {c: dtype_of(d, f"Kernel(variants=[{{{c!r}: ...}}])") for c, d in v.items()} for v in self.variants))
+
+    def variant_dtypes(self) -> list:
+        """`variants` as {column: dtype name} (compile / variant)."""
+        return [{c: d.value for c, d in v.items()} for v in self.variants] or [{}]
 
     def function(self):
         if isinstance(self.fn, str):
@@ -236,7 +270,7 @@ class Kernel:
         declarations of one function never share a registered name)."""
         def tag(b):
             if isinstance(b, Out):
-                return f"out:{b.dtype}"
+                return f"out:{_wire(b.dtype)}"
             if isinstance(b, np.ndarray):
                 return f"table:{_dtype_name(b)}"
             if isinstance(b, (In, i64)) or b is SEED or b is POSITIONS:
@@ -259,7 +293,7 @@ class Kernel:
         sig = {}
         for p, b in self.args.items():
             if isinstance(b, In):
-                sig[p] = "*" + _TT[b.dtype or dtypes[b.column]]
+                sig[p] = "*" + _TT[b.dtype.value if b.dtype is not None else dtypes[b.column]]
             elif isinstance(b, Out):
                 sig[p] = "*" + _TT[_out_dtype(b, dtypes)]
             elif isinstance(b, np.ndarray):
@@ -304,10 +338,10 @@ class Kernel:
 
 
 def _out_dtype(o: Out, dtypes: dict) -> str:
-    """An output's dtype: its name, or "{column}" resolved to that column's."""
-    if o.dtype.startswith("{") and o.dtype.endswith("}"):
-        return dtypes[o.dtype[1:-1]]
-    return o.dtype
+    """An output's dtype name (dtype_like resolved to that column's)."""
+    if isinstance(o.dtype, DTypeLike):
+        return dtypes[o.dtype.column]
+    return o.dtype.value
 
 
 def _dtype_name(x) -> str:
@@ -486,8 +520,8 @@ class KernelStage:
             dtypes[o.column] = _out_dtype(o, dtypes)
         for k in self.kernels:
             for b in k.args.values():
-                if isinstance(b, In) and b.dtype is not None and dtypes.get(b.column) != b.dtype:
-                    raise TypeError(f"kernel {k.fn_name()}: column {b.column!r} must be {b.dtype}, got "
+                if isinstance(b, In) and b.dtype is not None and dtypes.get(b.column) != b.dtype.value:
+                    raise TypeError(f"kernel {k.fn_name()}: column {b.column!r} must be {b.dtype!r}, got "
                                     f"{dtypes.get(b.column)}")
         # (inputs whose dtype only names a variant must exist in the Rust DType set)
         for c, d in dtypes.items():

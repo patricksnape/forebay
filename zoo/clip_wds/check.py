@@ -30,7 +30,7 @@ source = t.column("source").to_pylist()  # tar member key per row (prefix of key
 ref = {}
 for k, img, txt in ((k, i, x) for kk, ii, tt in reference.loader(root, B, train=False) for k, i, x in zip(kk, ii, tt)):
     ref[k] = (img, txt)
-p = forebay_loader.pipeline(root, B, False, tok, shuffle="none")
+p = forebay_loader.pipeline(root, B, False, tok, shuffle=fb.Shuffle.NONE)
 it = iter(p.to_torch("cuda:0"))
 seen, tok_eq, ps = [], 0, []
 n = len(source)

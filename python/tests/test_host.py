@@ -1,6 +1,8 @@
 """forebay.host: cores and RAM from affinity, cgroup v2 / v1 and limits() (sandboxes that hide theirs)."""
 import os
 
+import re
+
 import pytest
 
 from forebay import host
@@ -70,10 +72,15 @@ def test_plan_rejects_bad_shuffle(tmp_path):
     import forebay as fb
 
     for bad in (True, "random", "runs:", "block:", "runs:x"):
-        with pytest.raises(ValueError, match="shuffle"):
+        with pytest.raises(TypeError, match="shuffle"):
             fb.Plan(None, shuffle=bad)
-    for ok in ("global", "none", "runs:64", "block:8", "block:8,64"):
+    for s, hint in (("global", "fb.Shuffle.GLOBAL"), ("runs:64", "fb.Runs(64)"), ("block:8,64", "fb.Blocks(8, 64)")):
+        with pytest.raises(TypeError, match=re.escape(hint)):
+            fb.Plan(None, shuffle=s)
+    for ok in (fb.Shuffle.GLOBAL, fb.Shuffle.NONE, fb.Runs(64), fb.Blocks(8), fb.Blocks(8, 64)):
         assert fb.Plan(None, shuffle=ok).shuffle == ok
+    with pytest.raises(ValueError):
+        fb.Runs(0)
 
 
 def test_default_threads_follow_cores(monkeypatch):

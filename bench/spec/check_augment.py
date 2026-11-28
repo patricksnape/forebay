@@ -46,13 +46,13 @@ print("images: resumed at step 5 == uninterrupted")
 # Sintel pairs + flow: joint geometry.
 geo = (fb.RandomScaleCrop((368, 768), scale=(-0.2, 0.6)), fb.HFlip(0.5), fb.VFlip(0.1))
 def sp():
-    return (fb.Pipeline(fb.Plan(fb.Dataset(sintel), batch=4, seed=2)).image(column="img1", size=(436, 1024), crop="none")
-            .image(column="img2", size=(436, 1024), crop="none").tensor("flow", "float32", (436, 1024, 2)))
+    return (fb.Pipeline(fb.Plan(fb.Dataset(sintel), batch=4, seed=2)).image(column="img1", size=(436, 1024), crop=fb.Crop.NONE)
+            .image(column="img2", size=(436, 1024), crop=fb.Crop.NONE).tensor("flow", fb.DType.FLOAT32, (436, 1024, 2)))
 
 
 r = take(sp().to_torch("cuda:0"), 2)
 a = take(sp().augment(*geo, fb.ColorJitter(0.3, 0.3, 0.3), columns=("img1", "img2"),
-                    targets={"img1": "image", "img2": "image", "flow": "vector_field"}).to_torch("cuda:0"), 2)
+                    targets={"img1": fb.Role.IMAGE, "img2": fb.Role.IMAGE, "flow": fb.Role.VECTOR_FIELD}).to_torch("cuda:0"), 2)
 for x, y in zip(r, a):
     pos = np.asarray(x["position"])
     for c in ("img1", "img2"):

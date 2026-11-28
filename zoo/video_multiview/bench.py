@@ -88,7 +88,7 @@ if __name__ == "__main__":
     # The 3 crops of a clip are 3 units: without the decoded pool each decodes the clip again.
     pool = fb.Tuning(gpu_pool_mb=256)
     asis_p, ing_p = asis.tuned(pool), ing.tuned(pool)
-    ing_h = L.pipeline(lance_uri, V, decode="hybrid").tuned(pool)
+    ing_h = L.pipeline(lance_uri, V, decode=fb.VideoDecode.HYBRID).tuned(pool)
     _bench.compare("video_multiview", {f"mmaction-style decord (workers {w})": lambda: canonical(w),
                                        "forebay as-is (mp4 files)": forebay(asis),
                                        "forebay as-is + decoded pool": forebay(asis_p),

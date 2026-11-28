@@ -1,5 +1,5 @@
 """GOP choice for keyframe-aligned clips keeps start-point variety: choose_gop measures each
-candidate's keyframes per second on the encoded sample (~1 / GOP); with align="keyframe" the
+candidate's keyframes per second on the encoded sample (~1 / GOP); with align=fb.Align.KEYFRAME the
 default constraint (>= 1 start per second) excludes longer GOPs; a looser min_starts_per_s allows
 them; random-start pipelines are unconstrained. python bench/spec/check_gop_starts.py K400_LANCE"""
 import shutil

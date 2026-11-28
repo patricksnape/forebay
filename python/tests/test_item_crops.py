@@ -45,18 +45,19 @@ def landed(img):
     return float((m * xx).sum() / m.sum()) + 0.5, float((m * yy).sum() / m.sum()) + 0.5
 
 
-@pytest.mark.parametrize("mode,resize", [("random_resized", "gpu"), ("short_edge", "gpu"), ("center", "gpu"),
-                                         ("random_resized", "cpu"), ("center", "cpu")])
+@pytest.mark.parametrize("mode,resize", [(fb.Crop.RANDOM_RESIZED, fb.Resize.GPU), (fb.Crop.SHORT_EDGE, fb.Resize.GPU),
+                                         (fb.Crop.CENTER, fb.Resize.GPU), (fb.Crop.RANDOM_RESIZED, fb.Resize.CPU),
+                                         (fb.Crop.CENTER, fb.Resize.CPU)])
 def test_square_lands_where_crop_points_says(ds, mode, resize):
-    """(PNG items: resize="cpu" decodes lossless images whole on the decode threads, as the GPU path.)"""
+    """(PNG items: resize=fb.Resize.CPU decodes lossless images whole on the decode threads, as the GPU path.)"""
     uri, centres = ds
     p = fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=8, seed=5))
-    if mode == "random_resized":
+    if mode is fb.Crop.RANDOM_RESIZED:
         p = p.image(size=96, scale=(0.5, 1.0), flip=True, resize=resize)
-    elif mode == "short_edge":
-        p = p.image(crop="short_edge", short_edge=(120, 140), max_size=200, size_divisibility=32, flip=True)
+    elif mode is fb.Crop.SHORT_EDGE:
+        p = p.image(crop=fb.Crop.SHORT_EDGE, short_edge=(120, 140), max_size=200, size_divisibility=32, flip=True)
     else:
-        p = p.image(size=96, crop="center", crop_resize=112, resize=resize)
+        p = p.image(size=96, crop=fb.Crop.CENTER, crop_resize=112, resize=resize)
     it = iter(p.to_torch("cuda:0"))
     errs, flips = [], 0
     for k, (_, b) in enumerate(it):
@@ -64,7 +65,7 @@ def test_square_lands_where_crop_points_says(ds, mode, resize):
         assert b["failures"] == 0
         rows = np.asarray(b["row"])
         oh, ow = b["image"].shape[-2:]
-        pts = fb.geometric.crop_points(centres[rows][:, None], np.asarray(b["crop"]), (oh, ow), "continuous",
+        pts = fb.geometric.crop_points(centres[rows][:, None], np.asarray(b["crop"]), (oh, ow), fb.Coords.CONTINUOUS,
                                        np.asarray(b["flip"]))[:, 0]
         flips += int(np.asarray(b["flip"]).sum())
         for j in range(len(rows)):
@@ -78,13 +79,13 @@ def test_square_lands_where_crop_points_says(ds, mode, resize):
             break
     it.close()
     assert len(errs) >= 10 and max(errs) < 1.0, (mode, max(errs) if errs else None, len(errs))
-    if mode != "center":
+    if mode is not fb.Crop.CENTER:
         assert flips > 0  # (the flipped items were checked too)
 
 
-@pytest.mark.parametrize("resize", ["gpu", "cpu"])
+@pytest.mark.parametrize("resize", [fb.Resize.GPU, fb.Resize.CPU])
 def test_bicubic_matches_pil(tmp_path, resize):
-    """interpolation="bicubic": each item == PIL's antialiased bicubic resize of its crop (the crop
+    """interpolation=fb.Interpolation.BICUBIC: each item == PIL's antialiased bicubic resize of its crop (the crop
     the batch reports), to within rounding; bilinear differs more."""
     rng = np.random.default_rng(1)
     rows = []
@@ -97,7 +98,7 @@ def test_bicubic_matches_pil(tmp_path, resize):
         rows.append({"image": str(p), "label": 0, "width": w, "height": h})
     index_table(str(tmp_path), rows, files={"image": File()})
     errs = {}
-    for interp in ("bicubic", "bilinear"):
+    for interp in (fb.Interpolation.BICUBIC, fb.Interpolation.BILINEAR):
         p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), batch=8, seed=2)).image(
             size=96, scale=(0.3, 1.0), flip=False, resize=resize, interpolation=interp, dct_scaling=False)
         it = iter(p.to_torch("cuda:0"))
@@ -112,4 +113,5 @@ def test_bicubic_matches_pil(tmp_path, resize):
             got = b["image"][j].permute(1, 2, 0).cpu().numpy().astype(np.float32)
             e.append(np.abs(got - ref).mean())
         errs[interp] = float(np.mean(e))
-    assert errs["bicubic"] < 1.0 and errs["bicubic"] < errs["bilinear"], errs
+    bic, bil = errs[fb.Interpolation.BICUBIC], errs[fb.Interpolation.BILINEAR]
+    assert bic < 1.0 and bic < bil, errs

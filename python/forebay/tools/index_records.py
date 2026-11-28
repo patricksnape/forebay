@@ -232,15 +232,16 @@ def index_tfrecord(dataset_uri: str, files, features: dict | None = None, out: s
                         for x, v in zip(blobs[spec.name], (oi, off + a, z - a) if z > a else (0, 0, 0)):
                             x.append(v)
     from forebay.kinds import Kind
+    from forebay.options import Codec, DType, Role
 
     kinds = {}
     for spec in specs.values():
         if isinstance(spec, Bytes):
-            kinds[spec.name] = Kind("auto", "image") if spec.name == "image" else Kind("opaque")
+            kinds[spec.name] = Kind(Codec.AUTO, Role.IMAGE) if spec.name == "image" else Kind(Codec.OPAQUE)
         elif isinstance(spec, FloatList):
-            kinds[spec.name] = Kind("raw", "none", "float32", spec.shape)
+            kinds[spec.name] = Kind(Codec.RAW, Role.NONE, DType.FLOAT32, spec.shape)
     if features is None:
-        kinds["record"] = Kind("opaque")
+        kinds["record"] = Kind(Codec.OPAQUE)
     return M.write_manifest(dataset_uri, blobs, scalars, [M.object_name(u) for u in uris],
                             "forebay.tools.index_records", out, endpoint, kinds)
 
@@ -275,6 +276,7 @@ def index_lines(dataset_uri: str, files, fields=None, out: str | None = None, en
                 pos += ln
                 k += 1
     from forebay.kinds import Kind
+    from forebay.options import Codec
 
     return M.write_manifest(dataset_uri, blobs, scalars, [M.object_name(u) for u in uris],
-                            "forebay.tools.index_records", out, endpoint, {"line": Kind("utf8")})
+                            "forebay.tools.index_records", out, endpoint, {"line": Kind(Codec.UTF8)})

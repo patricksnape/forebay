@@ -36,8 +36,8 @@ print("manifest:", index(root))
 
 
 def batches(uri, n=8, endpoint=None, **kw):
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), batch=B, shuffle="none", seed=0))
-         .image(128, crop="center", crop_resize=146).to_torch("cuda:0", **kw))
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), batch=B, shuffle=fb.Shuffle.NONE, seed=0))
+         .image(128, crop=fb.Crop.CENTER, crop_resize=146).to_torch("cuda:0", **kw))
     out = []
     for i, (_, b) in enumerate(p):
         out.append((b["image"].cpu(), b["label"].cpu(), list(b["row"])))
@@ -65,7 +65,7 @@ assert all(torch.equal(a[0], b[0]) for a, b in zip(ref, hl)), "http lance != loc
 print(f"http Lance dataset: == local")
 
 sizes = []
-for _, (_, b) in zip(range(3), fb.Pipeline(fb.Plan(fb.Dataset(root), batch=B, shuffle="none"))
+for _, (_, b) in zip(range(3), fb.Pipeline(fb.Plan(fb.Dataset(root), batch=B, shuffle=fb.Shuffle.NONE))
                 .fields("label").python(lambda s: {"n": len(s["image"]), "label": s["label"]}, columns=["image"])):
     sizes += b["n"].tolist()
 assert sizes[:B] == [len(open(p, "rb").read()) for p in t["source"][:B]]

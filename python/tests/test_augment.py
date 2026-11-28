@@ -160,7 +160,7 @@ def test_affine_points_follow_the_image():
     pts = torch.tensor([[[30.5, 40.5]]] * 4, device="cuda")
     img[:, :, 38:43, 28:33] = 255  # a 5x5 dot centred on the point
     b = fb.geometric.apply({"image": img, "pts": pts, "position": np.arange(4)}, op,
-                           {"image": "image", "pts": "points"}, 2)
+                           {"image": fb.Role.IMAGE, "pts": fb.Role.POINTS}, 2)
     for i in range(4):
         w = b["image"][i, 0].float()
         yy, xx = torch.meshgrid(torch.arange(60, device="cuda") + 0.5, torch.arange(70, device="cuda") + 0.5,
@@ -201,7 +201,7 @@ def test_randaugment_fused_equals_reference_and_pil():
     assert ((out - ref).abs() > 1 / 255 / 0.25 + 1e-4).float().mean().item() < 1e-4
 
 
-@pytest.mark.parametrize("mode", ["pixel", "rand", "const"])
+@pytest.mark.parametrize("mode", [fb.EraseMode.PIXEL, fb.EraseMode.RAND, fb.EraseMode.CONST])
 def test_random_erasing_modes(mode):
     ops = [fb.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25)),
            fb.RandomErasing(p=1.0, scale=(0.1, 1 / 3), ratio=(0.3, 1 / 0.3), mode=mode, value=0.7)]
@@ -215,10 +215,10 @@ def test_random_erasing_modes(mode):
         i, j, h, w = (int(v) for v in pr["erase"][s])
         assert h > 0
         vals.append(out[s, :, i:i + h, j:j + w].reshape(3, -1))
-    if mode == "pixel":
+    if mode is fb.EraseMode.PIXEL:
         v = torch.cat([z.reshape(-1) for z in vals])
         assert abs(v.mean().item()) < 0.02 and abs(v.std().item() - 1) < 0.02
-    elif mode == "rand":  # one colour per box and channel
+    elif mode is fb.EraseMode.RAND:  # one colour per box and channel
         assert all((z == z[:, :1]).all() for z in vals)
     else:
         assert all((z == 0.7).all() for z in vals)
@@ -231,10 +231,10 @@ def test_flip_pairs_normal_affine_and_video_points():
     pts = torch.tensor([[[10.5, 20.0], [50.5, 20.0]]] * 3, device="cuda")
     img = torch.zeros(3, 3, 40, 61, dtype=torch.uint8, device="cuda")
     out = fb.geometric.apply({"image": img, "pts": pts, "position": np.arange(3)}, ops,
-                             {"image": "image", "pts": "points"}, 0)
+                             {"image": fb.Role.IMAGE, "pts": fb.Role.POINTS}, 0)
     assert (out["pts"][:, 0, 0] < out["pts"][:, 1, 0]).all()
     # Normal draws: angle std = degrees, scale std = scale.
-    op = fb.RandomAffine(degrees=18, scale=0.1, translate=(0.05, 0.05), dist="normal")
+    op = fb.RandomAffine(degrees=18, scale=0.1, translate=(0.05, 0.05), dist=fb.Dist.NORMAL)
     g = fb.geometric.params([op], 1, np.arange(20000), 64, 64)
     lin = np.linalg.inv(g["affine_inv"])[:, :2, :2]
     sc = np.sqrt(np.abs(np.linalg.det(lin)))
@@ -244,7 +244,7 @@ def test_flip_pairs_normal_affine_and_video_points():
     # Video clips [B, T, 3, H, W] with points [B, T, N, 2] through augment: one draw per clip.
     v = torch.randint(0, 255, (2, 4, 3, 32, 48), dtype=torch.uint8, device="cuda")
     p = torch.rand(2, 4, 5, 2, device="cuda") * 30
-    st = A.Augment([fb.HFlip(1.0), fb.RandomAffine(degrees=10)], ("video",), 0, None, targets={"pts": "points"})
+    st = A.Augment([fb.HFlip(1.0), fb.RandomAffine(degrees=10)], ("video",), 0, None, targets={"pts": fb.Role.POINTS})
     b = st({"video": v, "pts": p, "position": np.arange(2)})
     assert b["video"].shape == (2, 4, 3, 32, 48) and b["pts"].shape == (2, 4, 5, 2)
     f = fb.geometric.params([fb.HFlip(1.0), fb.RandomAffine(degrees=10)], 0, np.arange(2), 32, 48)["fwd"]
@@ -267,7 +267,7 @@ def test_intrinsics_follow_the_image():
     ops = [fb.RandomScaleCrop((48, 64), scale=(0.0, 0.3)), fb.HFlip(0.5), fb.RandomAffine(degrees=20, scale=(0.9, 1.1))]
     img = torch.zeros(3, 3, 60, 80, dtype=torch.uint8, device="cuda")
     b = fb.geometric.apply({"image": img, "K": K, "pts": pts_cv + 0.5, "position": np.arange(3)}, ops,
-                           {"image": "image", "K": "intrinsics", "pts": "points"}, 1)
+                           {"image": fb.Role.IMAGE, "K": fb.Role.INTRINSICS, "pts": fb.Role.POINTS}, 1)
     assert torch.allclose(proj(b["K"]) + 0.5, b["pts"], atol=1e-3)  # points in continuous coords
     crop = torch.tensor([[10.0, 5.0, 40.0, 30.0]] * 3)
     K2 = fb.geometric.crop_intrinsics(K.cpu(), crop, (60, 80))

@@ -9,7 +9,7 @@ import forebay as fb
 import reference as R
 
 
-def pipeline(index_uri, d, batch=64, seed=0, decode="cpu", cpu_threads=8):
+def pipeline(index_uri, d, batch=64, seed=0, decode=fb.VideoDecode.CPU, cpu_threads=8):
     ep, ts = d["episode"], d["timestamp"]
     period = 1.0 / R.FPS
     di = R.delta_indices(R.DELTAS)

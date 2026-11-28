@@ -23,6 +23,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from forebay._forebay import DrawOp as _D  # (the draw op ids, defined in Rust)
+from forebay.options import Coords, Dist, Role
 
 
 def to_device(a, dev, dtype=None):
@@ -96,7 +97,7 @@ class RandomAffine:
     Pixels from outside the pre-affine image take `fill` (0-255 per channel; timm RandAugment
     uses the ImageNet mean (124, 116, 104)).
 
-    dist="normal" (face / pose alignment recipes, e.g. STAR): angle N(0, degrees), translation
+    dist=fb.Dist.NORMAL (face / pose alignment recipes, e.g. STAR): angle N(0, degrees), translation
     N(0, t) x size per axis (not rounded), scale N(1, scale) (`scale` a number: the sigma), no
     shear."""
     degrees: object = 0.0
@@ -105,7 +106,10 @@ class RandomAffine:
     shear: object = None
     p: float = 1.0
     fill: tuple = (0, 0, 0)
-    dist: str = "uniform"
+    dist: Dist = Dist.UNIFORM
+
+    def __post_init__(self):
+        object.__setattr__(self, "dist", Dist.of(self.dist, "RandomAffine(dist=)"))
 
 
 def _range(v, name):
@@ -189,9 +193,9 @@ def _native_geo(ops) -> list:
             spec.append(GeoOp.VFlip(p=float(o.p)))
         elif isinstance(o, RandomAffine):
             tr = o.translate or (0.0, 0.0)
-            if o.dist == "normal":
+            if o.dist is Dist.NORMAL:
                 dg, sc, shx, shy = (float(o.degrees), 0.0), (float(o.scale or 0.0), 0.0), (0.0, 0.0), (0.0, 0.0)
-            elif o.dist == "uniform":
+            else:
                 dg, sc, sh = _range(o.degrees, "degrees"), o.scale or (1.0, 1.0), o.shear
                 if sh is None:
                     shx, shy = (0.0, 0.0), (0.0, 0.0)
@@ -201,10 +205,8 @@ def _native_geo(ops) -> list:
                     shx, shy = (float(sh[0]), float(sh[1])), (0.0, 0.0)
                 else:
                     shx, shy = (float(sh[0]), float(sh[1])), (float(sh[2]), float(sh[3]))
-            else:
-                raise ValueError("RandomAffine.dist: 'uniform' or 'normal'")
             f2 = lambda v: (float(v[0]), float(v[1]))  # noqa: E731
-            spec.append(GeoOp.Affine(normal=o.dist == "normal", degrees=f2(dg), translate=f2(tr), scale=f2(sc),
+            spec.append(GeoOp.Affine(normal=o.dist is Dist.NORMAL, degrees=f2(dg), translate=f2(tr), scale=f2(sc),
                                      shear_x=f2(shx), shear_y=f2(shy), fill=[float(v) for v in o.fill], p=float(o.p)))
         else:
             raise TypeError(f"unknown geometric op {o!r}")
@@ -280,7 +282,7 @@ def params_reference(ops, seed: int, positions, H: int, W: int) -> dict:
     if aff is not None:
         on = u(_D.Affine, 0) < aff.p
         tr = aff.translate or (0.0, 0.0)
-        if aff.dist == "normal":
+        if aff.dist is Dist.NORMAL:
             def z(k):  # Box-Muller of two keyed uniforms
                 return np.sqrt(-2 * np.log(np.maximum(u(_D.Affine, k), 1e-300))) * np.cos(2 * np.pi * u(_D.Affine, k + 1))
 
@@ -288,14 +290,12 @@ def params_reference(ops, seed: int, positions, H: int, W: int) -> dict:
             tx, ty = tr[0] * cw * z(12), tr[1] * ch * z(14)
             scale = 1.0 + float(aff.scale or 0.0) * z(16)
             sh_ = None
-        elif aff.dist == "uniform":
+        else:
             dg, sc, sh_ = _range(aff.degrees, "degrees"), aff.scale or (1.0, 1.0), aff.shear
             angle = dg[0] + (dg[1] - dg[0]) * u(_D.Affine, 1)
             tx = np.round((2 * u(_D.Affine, 2) - 1) * tr[0] * cw)
             ty = np.round((2 * u(_D.Affine, 3) - 1) * tr[1] * ch)
             scale = sc[0] + (sc[1] - sc[0]) * u(_D.Affine, 4)
-        else:
-            raise ValueError("RandomAffine.dist: 'uniform' or 'normal'")
         if sh_ is None:
             shx_r, shy_r = (0.0, 0.0), (0.0, 0.0)
         elif isinstance(sh_, (int, float)):
@@ -343,7 +343,7 @@ def _nchw(x, role):
     """(tensor as [B, C, H, W], restore function)."""
     if x.ndim == 3:  # [B, H, W]
         return x[:, None], lambda y: y[:, 0]
-    if role == "vector_field":
+    if role is Role.VECTOR_FIELD:
         if x.shape[-1] in (2, 3):
             return x.permute(0, 3, 1, 2), lambda y: y.permute(0, 2, 3, 1).contiguous()
         return x, lambda y: y
@@ -361,8 +361,12 @@ def _spatial(x, role):
     return t.shape[2], t.shape[3]
 
 
-_DENSE = ("image", "mask", "depth", "vector_field")
-_ROLES = _DENSE + ("points", "points_index", "boxes", "intrinsics")
+_DENSE = (Role.IMAGE, Role.MASK, Role.DEPTH, Role.VECTOR_FIELD)
+
+
+def _targets_of(targets: dict) -> dict:
+    """{column: fb.Role} (strings raise, naming the member)."""
+    return {c: Role.of(r, f"geometric targets[{c!r}]") for c, r in targets.items()}
 
 
 def _input_size(batch: dict, targets: dict, size):
@@ -374,9 +378,6 @@ def _input_size(batch: dict, targets: dict, size):
     for c in spatial[1:]:
         if _spatial(batch[c], targets[c]) != (H, W):
             raise ValueError(f"geometric: {c} is {_spatial(batch[c], targets[c])}, {spatial[0]} is {(H, W)}")
-    for c, r in targets.items():
-        if r not in _ROLES + ("none",):
-            raise ValueError(f"geometric: role {r!r} of {c}")
     return H, W
 
 
@@ -398,11 +399,11 @@ def _exec(ops, seed: int, device: int):
     return _EXECS[key]
 
 
-def _role(name: str):
-    """forebay.kinds' role name as the Rust Role ("vector_field" -> Role.VectorField)."""
-    from forebay._forebay import Role
+def _role(role: Role):
+    """An fb.Role as the Rust Role (VECTOR_FIELD -> Role.VectorField)."""
+    from forebay import _forebay
 
-    return getattr(Role, "".join(w.capitalize() for w in name.split("_")))
+    return getattr(_forebay.Role, "".join(w.capitalize() for w in role.value.split("_")))
 
 
 def apply(batch: dict, ops, targets: dict, seed: int, positions=None, size=None) -> dict:
@@ -414,8 +415,9 @@ def apply(batch: dict, ops, targets: dict, seed: int, positions=None, size=None)
     from forebay.arrays import cuda_device, wrap_like
 
     pos = np.asarray(batch["position"] if positions is None else positions, np.int64)
+    targets = _targets_of(targets)
     _input_size(batch, targets, size)
-    live = [c for c, r in targets.items() if c in batch and r != "none"]
+    live = [c for c, r in targets.items() if c in batch and r is not Role.NONE]
     dev = cuda_device(batch[live[0]]) if live else None
     ex = _exec(ops, seed, dev) if dev is not None else None
     if ex is None:
@@ -434,6 +436,7 @@ def apply_reference(batch: dict, ops, targets: dict, seed: int, positions=None, 
     import torch.nn.functional as F
 
     pos = np.asarray(batch["position"] if positions is None else positions, np.int64)
+    targets = _targets_of(targets)
     H, W = _input_size(batch, targets, size)
     spatial = [c for c, r in targets.items() if r in _DENSE and c in batch]
     pr = params(ops, seed, pos, H, W)
@@ -441,10 +444,10 @@ def apply_reference(batch: dict, ops, targets: dict, seed: int, positions=None, 
     grid, inside = _grid(pr, dev, H, W, with_mask=True) if spatial else (None, None)
     out = dict(batch)
     for c, role in targets.items():
-        if c not in batch or role == "none":
+        if c not in batch or role is Role.NONE:
             continue
         x = batch[c]
-        if role in ("image", "mask", "depth", "vector_field") and x.ndim == 5:
+        if role in _DENSE and x.ndim == 5:
             # Video clips: one draw per clip, every frame through the same grid.
             B, T = x.shape[:2]
             g = apply_reference({"position": pos, c: x.reshape(B * T, *x.shape[2:])}, ops, {c: role}, seed,
@@ -453,9 +456,9 @@ def apply_reference(batch: dict, ops, targets: dict, seed: int, positions=None, 
             continue
         if role in _DENSE:
             t, back = _nchw(x, role)
-            mode = "nearest" if role == "mask" else "bilinear"
+            mode = "nearest" if role is Role.MASK else "bilinear"
             y = F.grid_sample(t.float(), grid, mode=mode, align_corners=False)
-            if role == "vector_field":
+            if role is Role.VECTOR_FIELD:
                 # Vectors through the forward linear map: the drawn scale and flips (RAFT scales
                 # flow by the draw, not the rounded size), then the affine's rotation / shear / scale.
                 sf = np.zeros((len(pos), 2, 2))
@@ -466,7 +469,7 @@ def apply_reference(batch: dict, ops, targets: dict, seed: int, positions=None, 
                 y[:, 1] = L[:, 1, 0, None, None] * u0 + L[:, 1, 1, None, None] * u1
             if pr["affine"]:
                 fill = torch.zeros(y.shape[1], device=dev)
-                if role == "image" and y.shape[1] == 3:
+                if role is Role.IMAGE and y.shape[1] == 3:
                     fill = to_device(np.asarray(pr["fill"], np.float32), dev)
                     if t.dtype != torch.uint8:
                         fill = fill / 255
@@ -476,7 +479,7 @@ def apply_reference(batch: dict, ops, targets: dict, seed: int, positions=None, 
             elif t.dtype != torch.float32:
                 y = y.to(t.dtype)
             out[c] = back(y)
-        elif role in ("points", "points_index", "boxes"):
+        elif role in (Role.POINTS, Role.POINTS_INDEX, Role.BOXES):
             f = to_device(pr["fwd"], x.device, torch.float32)  # output <- source
 
             def m(px, py):
@@ -485,8 +488,8 @@ def apply_reference(batch: dict, ops, targets: dict, seed: int, positions=None, 
                 return k(0, 0) * px + k(0, 1) * py + k(0, 2), k(1, 0) * px + k(1, 1) * py + k(1, 2)
 
             p = x.float().clone()
-            if role in ("points", "points_index"):
-                h = 0.5 if role == "points_index" else 0.0  # (pixel-index coordinates: centres at integers)
+            if role in (Role.POINTS, Role.POINTS_INDEX):
+                h = 0.5 if role is Role.POINTS_INDEX else 0.0  # (pixel-index coordinates: centres at integers)
                 p[..., 0], p[..., 1] = m(p[..., 0] + h, p[..., 1] + h)
                 p[..., 0] -= h
                 p[..., 1] -= h
@@ -507,7 +510,7 @@ def apply_reference(batch: dict, ops, targets: dict, seed: int, positions=None, 
                 p[..., 0], p[..., 2] = X.min(-1).values, X.max(-1).values
                 p[..., 1], p[..., 3] = Y.min(-1).values, Y.max(-1).values
             out[c] = p
-        elif role == "intrinsics":
+        elif role is Role.INTRINSICS:
             # Camera matrices [B, 3, 3] (OpenCV: pixel centres at integer coordinates) follow the
             # image: K' = T(-1/2) F T(1/2) K, F the forward map in forebay's continuous coordinates.
             f = to_device(pr["fwd"], x.device, torch.float64)
@@ -521,19 +524,18 @@ def apply_reference(batch: dict, ops, targets: dict, seed: int, positions=None, 
     return out
 
 
-def crop_points(points, crop, size, coords: str = "index", flip=None):
+def crop_points(points, crop, size, coords: Coords = Coords.INDEX, flip=None):
     """Points of a source image placed into a lane's output: `crop` (..., 4) the source rectangle
     (x, y, w, h) the output covers, as lanes report it (batch["crop"], continuous coordinates; a
     3-wide (x, y, side) square also works), `size` the output side or (h, w), `flip` (...) bool:
-    the item was mirrored (batch["flip"]). coords "index": pixel-index points (an integer is a pixel
-    centre: 300W, WFLW, STAR, COCO keypoints), in and out; "continuous": pixel centres at +0.5
+    the item was mirrored (batch["flip"]). coords fb.Coords.INDEX: pixel-index points (an integer is a pixel
+    centre: 300W, WFLW, STAR, COCO keypoints), in and out; CONTINUOUS: pixel centres at +0.5
     (boxes, polygons)."""
     import numpy as np
 
-    if coords not in ("index", "continuous"):
-        raise ValueError("crop_points: coords 'index' or 'continuous'")
+    coords = Coords.of(coords, "crop_points(coords=)")
     c = np.asarray(crop, np.float64)
-    h = 0.5 if coords == "index" else 0.0
+    h = 0.5 if coords is Coords.INDEX else 0.0
     oh, ow = (size, size) if np.isscalar(size) else size
     cw = c[..., 2]
     ch = c[..., 3] if c.shape[-1] > 3 else c[..., 2]
@@ -552,7 +554,7 @@ def crop_boxes(boxes, crop, size, flip=None):
     import numpy as np
 
     b = np.asarray(boxes, np.float64)
-    p = crop_points(b.reshape(*b.shape[:-1], 2, 2).reshape(*b.shape[:-2], -1, 2), crop, size, "continuous", flip)
+    p = crop_points(b.reshape(*b.shape[:-1], 2, 2).reshape(*b.shape[:-2], -1, 2), crop, size, Coords.CONTINUOUS, flip)
     p = p.reshape(*b.shape[:-1], 2, 2)
     lo, hi = np.minimum(p[..., 0, :], p[..., 1, :]), np.maximum(p[..., 0, :], p[..., 1, :])
     return np.concatenate([lo, hi], -1)
@@ -584,13 +586,14 @@ class Geometric:
 
     def _targets(self, batch):
         if self.targets is not None:
+            self.targets = _targets_of(self.targets)
             return self.targets
         from forebay.kinds import kinds
 
         ks = kinds(self.source)
-        t = {c: ks[c].role for c in batch if c in ks and ks[c].role != "none"}
+        t = {c: ks[c].role for c in batch if c in ks and ks[c].role is not Role.NONE}
         if "image" in batch and "image" not in t:
-            t["image"] = "image"
+            t["image"] = Role.IMAGE
         self.targets = t
         return t
 

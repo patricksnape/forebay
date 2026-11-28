@@ -13,11 +13,11 @@ turns RwSa's train.tsv into 7,500 face units (image row, crop box, landmarks).
 
 forebay (forebay_loader.py): one-frame image clips with the face box as the unit
 (`.image(clips={"frames": 1, "units": ...})`: only the box is decoded), a `.map` putting the
-landmarks into the crop (`fb.geometric.crop_points(..., coords="index")`), then
+landmarks into the crop (`fb.geometric.crop_points(..., coords=fb.Coords.INDEX)`), then
 `.augment(HFlip(0.5, pairs=FLIP_WFLW), RandomAffine(18, scale=0.1, translate=(0.05, 0.05),
-dist="normal"), RandomGrayscale(0.2), RandomGamma(((0.25, 1), (1, 4)), 0.2), BoxBlur((0, 12.8),
+dist=fb.Dist.NORMAL), RandomGrayscale(0.2), RandomGamma(((0.25, 1), (1, 4)), 0.2), BoxBlur((0, 12.8),
 0.3), RandomNoise((0, 0.5), 0.2), Normalize(0.5, 0.5, bgr=True), Occlude(0.4, (1, 1), (0.1, 0.4),
-relative=True, aspect_jitter=0.1, centred=True, fill=0), targets={"lmk": "points_index"})` and
+relative=True, aspect_jitter=0.1, centred=True, fill=0), targets={"lmk": fb.Role.POINTS_INDEX})` and
 `.heatmaps(Heatmaps(sigma=1.5, stride=4, snap=True))`. Optionally contour heatmaps
 (`Heatmaps(sigma=0.75, along=0.5, contours=CONTOURS)`) in place of edge maps.
 

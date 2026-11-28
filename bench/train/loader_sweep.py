@@ -17,17 +17,17 @@ import contention as C  # noqa: E402
 import _bench  # noqa: E402 (via contention's sys.path)
 
 
-def make(index, baked, batch, res, threads, jpeg, num_classes=1000, block_reads=False, info=None, tuning=None,
+def make(index, baked, batch, res, threads, jpeg, num_classes=1000, reads="items", info=None, tuning=None,
          share=0.25):
     import forebay as fb
     import torch
 
-    p = fb.Pipeline(fb.Plan(fb.Dataset(index), batch=batch, seed=0)).image(size=res, scale=(0.08, 1.0), jpeg=jpeg,
+    p = fb.Pipeline(fb.Plan(fb.Dataset(index), batch=batch, seed=0)).image(size=res, scale=(0.08, 1.0), jpeg=fb.Jpeg(jpeg),
                                                                                        jpeg_share=share)
     if baked:
         from forebay.bake import baked_pipeline
 
-        p = baked_pipeline(p, baked, block_reads=block_reads)   # False: item reads; True: the block plan; "auto"
+        p = baked_pipeline(p, baked, reads=fb.Reads(reads))   # (CLI names: items / blocks / auto)
         if info is not None and p._bake_plan is not None:
             from forebay.bake import describe_bake_plan
 
@@ -58,7 +58,7 @@ def main():
     ap.add_argument("--warmup", type=int, default=10)
     ap.add_argument("--reps", type=int, default=2)
     ap.add_argument("--skip-asis", action="store_true", help="no as-is (source JPEG) configs")
-    ap.add_argument("--block-reads", default="False", help="baked read modes, comma list of False / True / auto")
+    ap.add_argument("--reads", default="items", help="baked read modes (fb.Reads names), comma list of items / blocks / auto")
     ap.add_argument("--hw-threads", default="", help="as-is and baked with jpeg='hardware' at these threads")
     ap.add_argument("--hw-shares", default="0.25", help="jpeg_share values for the hardware configs")
     ap.add_argument("--chunks", default="", help="as-is CPU decode with Tuning(decode_chunk=K) for these K ...")
@@ -68,31 +68,30 @@ def main():
     import torch
 
     configs = [] if a.skip_asis else [("as-is", None, t, "cpu") for t in map(int, a.threads.split(","))]
-    modes = {"False": False, "True": True, "auto": "auto"}
     if a.baked:
-        configs += [(f"baked-{m}" if a.block_reads != "False" else "baked", a.baked, t, "cpu", modes[m])
-                    for m in a.block_reads.split(",") for t in map(int, a.threads.split(","))]
+        configs += [(f"baked-{m}" if a.reads != "items" else "baked", a.baked, t, "cpu", m)
+                    for m in a.reads.split(",") for t in map(int, a.threads.split(","))]
     configs += [("as-is", None, t, "gpu") for t in map(int, a.gpu_jpeg_threads.split(",")) if t]
-    configs = [c if len(c) == 5 else (*c, False) for c in configs]
+    configs = [c if len(c) == 5 else (*c, "items") for c in configs]
     configs = [(*c, None) for c in configs]
     for sh in (float(x) for x in a.hw_shares.split(",") if x):
         for t in (int(x) for x in a.hw_threads.split(",") if x):
-            configs.append((f"as-is-share{sh}", None, t, "hardware", False, None))
+            configs.append((f"as-is-share{sh}", None, t, "hardware", "items", None))
             if a.baked:
                 configs.append((f"baked-share{sh}", a.baked, t, "hardware", "auto", None))
     import forebay as fb
 
     for k in (int(x) for x in a.chunks.split(",") if x):
         for t in (int(x) for x in a.chunk_threads.split(",") if x):
-            configs.append((f"as-is-chunk{k}", None, t, "cpu", False, fb.Tuning(decode_chunk=k)))
+            configs.append((f"as-is-chunk{k}", None, t, "cpu", "items", fb.Tuning(decode_chunk=k)))
     for rep in range(a.reps):
-        for name, baked, threads, jpeg, block_reads, tuning in configs:
+        for name, baked, threads, jpeg, reads, tuning in configs:
             u = _bench.Usage()
             t0 = time.perf_counter()
             try:
                 info = {}
                 share = float(name.split("share")[1]) if "share" in name else 0.25
-                g = make(a.index, baked, a.batch, a.res, threads, jpeg, block_reads=block_reads, info=info,
+                g = make(a.index, baked, a.batch, a.res, threads, jpeg, reads=reads, info=info,
                          tuning=tuning, share=share)
                 for _ in range(a.warmup):
                     next(g)
@@ -115,7 +114,7 @@ def main():
                 rec = dict(rep=rep, data=name, threads=threads, jpeg=jpeg, res=a.res, batch=a.batch,
                            img_s=r["img_s"], cores=u.cores, machine_cores=u.machine_cores,
                            sm=u.mean("sm"), pcie_rx_gbs=u.mean("pcie_rx") / 1e3, s=time.perf_counter() - t0,
-                           gpu=torch.cuda.get_device_name(0), block_reads=str(block_reads), **info)
+                           gpu=torch.cuda.get_device_name(0), reads=reads, **info)
             except Exception as e:  # noqa: BLE001 (one failing config must not stop the sweep)
                 rec = dict(rep=rep, data=name, threads=threads, jpeg=jpeg, error=repr(e)[:300])
             print(f"  rep {rep} {name:6s} jpeg={jpeg} threads={threads:2d}: "

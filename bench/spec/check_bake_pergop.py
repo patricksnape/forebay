@@ -1,5 +1,5 @@
 """Per-video GOPs: K400 val 320p, N videos, a 16-frame stride-2 clip pipeline whose plan reads every
-4th video 8x as often (weights 4 vs 0.5). Bakes with gop="per-video" and with the best single GOP
+4th video 8x as often (weights 4 vs 0.5). Bakes with gop=fb.Gop.PER_VIDEO and with the best single GOP
 under the same byte budget; the planner on each bake (exact decoded counts, the same weights)
 measures NVDEC time per epoch and the bytes. Checks: per-video decodes less within the budget, hot
 videos get shorter GOPs, predictions hold, each video's keyframes follow its own GOP, verify ok.
@@ -19,7 +19,7 @@ from forebay.plan_view import NVDEC_FPS_720P, PICTURE_PX
 
 src, scratch, mbin = sys.argv[1:4]
 N = int(sys.argv[4]) if len(sys.argv) > 4 else 120
-ENC = sys.argv[5] if len(sys.argv) > 5 else "nvenc"
+ENC = fb.Encoder(sys.argv[5] if len(sys.argv) > 5 else "nvenc")
 second = sys.argv[6] if len(sys.argv) > 6 else None
 os.makedirs(scratch, exist_ok=True)
 n_of = lambda u: _read_rows(os.path.join(u, "_forebay")).num_rows  # noqa: E731
@@ -44,9 +44,9 @@ def pipe_on(uri, w):
 
 
 p = pipe_on(src, W)
-spec = dict(encoder=ENC, crf=20 if ENC == "x264" else 23, workers=4 if ENC == "x264" else 3, pipeline=p)
+spec = dict(encoder=ENC, crf=20 if ENC is fb.Encoder.X264 else 23, workers=4 if ENC is fb.Encoder.X264 else 3, pipeline=p)
 out_pv = os.path.join(scratch, "pergop")
-rep = fb.bake(src, out_pv, rows=SEL, transcode={"media": fb.Video(gop="per-video", **spec)},
+rep = fb.bake(src, out_pv, rows=SEL, transcode={"media": fb.Video(gop=fb.Gop.PER_VIDEO, **spec)},
               manifest_bin=mbin, tmpdir=scratch, verify=6)
 print(rep.text())
 g = rep.gop["media"]

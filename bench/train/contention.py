@@ -103,7 +103,7 @@ def forebay_loader(index, batch, res, threads, num_classes, baked=None, jpeg="cp
     import forebay as fb
 
     p = (fb.Pipeline(fb.Plan(fb.Dataset(index), batch=batch, seed=0))
-         .image(size=res, scale=(0.08, 1.0), jpeg=jpeg, jpeg_share=jpeg_share, resize=resize))  # RRC + flip on decode
+         .image(size=res, scale=(0.08, 1.0), jpeg=fb.Jpeg(jpeg), jpeg_share=jpeg_share, resize=fb.Resize(resize)))  # RRC + flip on decode
     if baked:                                                 # the same pipeline reading a bake (forebay.bake)
         from forebay.bake import baked_pipeline
 

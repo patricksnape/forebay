@@ -6,6 +6,7 @@ torch = pytest.importorskip("torch")
 if not torch.cuda.is_available():
     pytest.skip("needs CUDA", allow_module_level=True)
 
+import forebay as fb  # noqa: E402
 import forebay.augment as A  # noqa: E402
 import forebay.geometric as G  # noqa: E402
 
@@ -13,7 +14,7 @@ OPS = [
     (G.RandomScaleCrop((200, 300), scale=(-0.2, 0.6)), G.HFlip(0.5, pairs=((0, 1), (2, 4))), G.VFlip(0.3)),
     (G.RandomAffine(degrees=20, translate=(0.1, 0.1), scale=(0.8, 1.2), shear=(-5, 5, -3, 3), p=0.8,
                     fill=(124, 116, 104)), G.HFlip(0.5)),
-    (G.RandomScaleCrop((180, 260)), G.RandomAffine(degrees=10, dist="normal", translate=(0.05, 0.05), scale=0.1)),
+    (G.RandomScaleCrop((180, 260)), G.RandomAffine(degrees=10, dist=fb.Dist.NORMAL, translate=(0.05, 0.05), scale=0.1)),
 ]
 
 
@@ -37,8 +38,8 @@ def test_geometric_exec_equals_reference(ops, layout):
         img = img.permute(0, 2, 3, 1).contiguous()
     batch = {"img": img, "flow": flow, "mask": mask, "valid": valid, "depth": depth, "clip": clip, "pts": pts,
              "boxes": boxes, "K": K, "position": np.arange(B) * 7 + 3}
-    roles = {"img": "image", "flow": "vector_field", "mask": "mask", "valid": "mask", "depth": "depth",
-             "clip": "image", "pts": "points", "boxes": "boxes", "K": "intrinsics"}
+    roles = {"img": fb.Role.IMAGE, "flow": fb.Role.VECTOR_FIELD, "mask": fb.Role.MASK, "valid": fb.Role.MASK, "depth": fb.Role.DEPTH,
+             "clip": fb.Role.IMAGE, "pts": fb.Role.POINTS, "boxes": fb.Role.BOXES, "K": fb.Role.INTRINSICS}
     want = G.apply_reference(dict(batch), ops, roles, 11)
     got = G.apply(dict(batch), ops, roles, 11)
     for c in roles:
@@ -53,7 +54,7 @@ def test_geometric_exec_equals_reference(ops, layout):
             assert d.max() < 2e-3 * max(1.0, a.float().abs().max().item()), (c, d.max().item())
 
 
-@pytest.mark.parametrize("mode", ["batch", "pair", "elem"])
+@pytest.mark.parametrize("mode", list(fb.MixupMode))
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("clip", [False, True])
 def test_rust_mixup_equals_reference(mode, dtype, clip):
@@ -99,9 +100,9 @@ def test_rust_randaugment_lut_ops_equal_reference(name):
 _EXEC_OPS = [
     (G.RandomScaleCrop((200, 300), scale=(-0.2, 0.3)), G.HFlip(0.5), A.ColorJitter(0.4, 0.4, 0.4, 0.1), A.Normalize()),
     (G.RandomAffine(degrees=15, translate=(0.1, 0.1), scale=(0.9, 1.1), p=0.8, fill=(124, 116, 104)),
-     A.RandomGrayscale(0.3), A.RandomGamma(), A.RandomErasing(0.5, mode="pixel")),
-    (A.ColorJitter(0.2, 0.5, 0.0, 0.0), A.GaussianBlur(9, (0.5, 2.0), 0.6), A.Normalize(), A.RandomErasing(0.6, mode="rand")),
-    (G.HFlip(0.5), A.RandomErasing(0.7, mode="const", value=(0.1, 0.2, 0.3))),
+     A.RandomGrayscale(0.3), A.RandomGamma(), A.RandomErasing(0.5, mode=fb.EraseMode.PIXEL)),
+    (A.ColorJitter(0.2, 0.5, 0.0, 0.0), A.GaussianBlur(9, (0.5, 2.0), 0.6), A.Normalize(), A.RandomErasing(0.6, mode=fb.EraseMode.RAND)),
+    (G.HFlip(0.5), A.RandomErasing(0.7, mode=fb.EraseMode.CONST, value=(0.1, 0.2, 0.3))),
     (G.RandomScaleCrop((200, 300), scale=(-0.2, 0.3)), A.ColorJitter(0.4, 0.4, 0.4, 0.1),
      A.Occlude(p=0.8, count=(1, 3), size=(20, 60))),
 ]

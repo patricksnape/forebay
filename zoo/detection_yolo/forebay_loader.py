@@ -1,5 +1,5 @@
 """forebay: YOLO's training input. The image lane resizes each image with its long side 640
-(crop="short_edge", short_edge = max_size = 640: ultralytics load_image), placed top-left; a .map
+(crop=fb.Crop.SHORT_EDGE, short_edge = max_size = 640: ultralytics load_image), placed top-left; a .map
 attaches each image's boxes scaled to it; .mosaic does Mosaic + RandomPerspective (translate 0.1,
 scale 0.5; ultralytics defaults) with partners from the batch."""
 import json
@@ -49,7 +49,7 @@ class Boxes:
 
 def pipeline(uri, lvis_json, batch=16, seed=0, mosaic=True):
     p = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=batch, seed=seed))
-         .image(crop="short_edge", short_edge=S, max_size=S, size_divisibility=S, flip=False))
+         .image(crop=fb.Crop.SHORT_EDGE, short_edge=S, max_size=S, size_divisibility=S, flip=False))
     bx = Boxes(uri, lvis_json)
     bx.src = fb.source_rows(p)
     p = p.map(bx)

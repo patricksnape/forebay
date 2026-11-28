@@ -2,7 +2,7 @@
 geometric augmentation, reading the transformed points where they are.
 
     pipe.augment(fb.HFlip(0.5, pairs=FLIP), fb.RandomAffine(...), targets={"lmk": "points_index"})
-        .heatmaps(fb.Heatmaps(sigma=1.5, stride=4, coords="index"))
+        .heatmaps(fb.Heatmaps(sigma=1.5, stride=4, coords=fb.Coords.INDEX))
     # batch["heatmap"] float32 [B, K, H / 4, W / 4]
 
 Per point a Gaussian exp(-q / 2) of `sigma` (input pixels) drawn on the full-resolution grid within
@@ -21,6 +21,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from forebay.options import Coords, DType
+
 
 @dataclass(frozen=True)
 class Heatmaps:
@@ -30,14 +32,13 @@ class Heatmaps:
     along: float = 0.0
     contours: tuple = ()
     snap: bool = False
-    coords: str = "index"
+    coords: Coords = Coords.INDEX
     column: str = "lmk"
     image: str = "image"
     out: str = "heatmap"
 
     def __post_init__(self):
-        if self.coords not in ("index", "continuous"):
-            raise ValueError("Heatmaps.coords: 'index' (pixel-index points) or 'continuous'")
+        object.__setattr__(self, "coords", Coords.of(self.coords, "Heatmaps(coords=)"))
         object.__setattr__(self, "contours", tuple((bool(c), tuple(int(i) for i in ix)) for c, ix in self.contours))
 
 
@@ -71,11 +72,11 @@ def kernel(hm: Heatmaps, k: int, h: int, w: int, column: str = "pts", out: str =
     return K.Kernel(
         "forebay.kernels.heatmap:heatmap_gaussian",
         args={"pts": K.In(column), "nbr": _neighbours(hm, k),
-              "out": K.Out(out, "float32", (K.dims(column, 0, -1), oh, ow)),
+              "out": K.Out(out, DType.FLOAT32, (K.dims(column, 0, -1), oh, ow)),
               "K": k, "H": h, "W": w, "OH": oh, "OW": ow, "sigma": float(hm.sigma), "radius": float(hm.radius),
-              "along": float(hm.along), "snap": int(bool(hm.snap)), "shift": 0.0 if hm.coords == "index" else 0.5},
+              "along": float(hm.along), "snap": int(bool(hm.snap)), "shift": 0.0 if hm.coords is Coords.INDEX else 0.5},
         grid=(K.numel(column) // 2, -(-(oh * ow) // BLOCK)), constexprs={"BLOCK": BLOCK}, num_warps=4,
-        name="heatmap_gaussian", variants=({column: "float32"},))
+        name="heatmap_gaussian", variants=({column: DType.FLOAT32},))
 
 
 def declarations():
@@ -119,7 +120,7 @@ def apply_reference(points, hm: Heatmaps, h: int, w: int):
     p = torch.as_tensor(points).float()
     lead, K = p.shape[:-2], p.shape[-2]
     p = p.reshape(-1, K, 2)
-    if hm.coords == "continuous":
+    if hm.coords is Coords.CONTINUOUS:
         p = p - 0.5
     nb = torch.as_tensor(_neighbours(hm, K), dtype=torch.long, device=p.device)
     c = torch.stack([p[..., 0].clamp(0, w - 1), p[..., 1].clamp(0, h - 1)], -1)

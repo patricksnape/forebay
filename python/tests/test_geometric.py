@@ -4,6 +4,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+import forebay as fb  # noqa: E402
 from forebay.geometric import HFlip, RandomScaleCrop, VFlip, apply, params  # noqa: E402
 
 
@@ -21,8 +22,8 @@ def batch(B=16, H=120, W=200):
             "boxes": boxes, "position": list(range(100, 100 + B))}
 
 
-TARGETS = {"image": "image", "cx": "depth", "cy": "depth", "flow": "vector_field", "mask": "mask", "pts": "points",
-           "boxes": "boxes"}
+TARGETS = {"image": fb.Role.IMAGE, "cx": fb.Role.DEPTH, "cy": fb.Role.DEPTH, "flow": fb.Role.VECTOR_FIELD, "mask": fb.Role.MASK, "pts": fb.Role.POINTS,
+           "boxes": fb.Role.BOXES}
 OPS = (RandomScaleCrop((64, 96), scale=(-0.2, 0.4)), HFlip(0.5), VFlip(0.5))
 
 

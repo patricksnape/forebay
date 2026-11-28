@@ -7,7 +7,7 @@ sample counts once per class it holds.
 Data: 4 Argoverse 2 Sensor val logs, `prepare.py`: one row per annotated lidar sweep (628) with the
 7 ring cameras' nearest frames, indexed in place, categories (14) as an annotation Tags set.
 
-forebay: `Plan(weights=fb.Balance("cats", multi="sum"), epoch_size=C x int(D / C))`, 7
+forebay: `Plan(weights=fb.Balance("cats", multi=fb.Multi.SUM), epoch_size=C x int(D / C))`, 7
 `.image(column=camera)` lanes, `.offsets(row ids, range(-5, 1), groups=log, key="row",
 out="sweeps")`.
 
@@ -22,7 +22,7 @@ Check (`python zoo/av2_cbgs/check.py DATA`, 40 epochs vs 40 CBGS draws):
 | previous sweeps within the log | | yes |
 
 Gaps found:
-- FIXED (gap H): Balance(multi="sum") (CBGS: per-class shares summed over a sample's classes;
+- FIXED (gap H): Balance(multi=fb.Multi.SUM) (CBGS: per-class shares summed over a sample's classes;
   untagged samples 0). Tag counts per sample now count each tag once.
 - OPEN: reading and ego-motion-compensating sweep point clouds (LoadPointsFromMultiSweeps) is a
   .python() stage; forebay gathers the sweep rows. mmdet3d uses fewer sweeps at a log start,

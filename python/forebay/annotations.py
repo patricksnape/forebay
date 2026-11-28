@@ -29,6 +29,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from forebay.options import Match
+
 
 @dataclass(frozen=True)
 class Category:
@@ -196,12 +198,12 @@ class Annotator:
         # the manifest's. Sets are matched by row-key fingerprint either way.
         self.version = _lance(self.ds).version if _is_lance(self.ds) else _manifest_version(self.ds)
 
-    def _rows_of(self, on_values, how="exact"):
+    def _rows_of(self, on_values, how=Match.EXACT):
         rows = np.full(len(on_values), -1, np.int64)
         miss = 0
         for i, v in enumerate(on_values):
             r = self.index.get(v)
-            if r is None and how == "basename":
+            if r is None and how is Match.BASENAME:
                 r = self._basename().get(os.path.basename(str(v)))
             if r is None:
                 miss += 1
@@ -243,16 +245,16 @@ class Annotator:
         return self
 
     def from_table(self, table, on: str, columns: dict | None = None, start: str | None = None,
-                   end: str | None = None, match: str = "exact"):
+                   end: str | None = None, match: Match = Match.EXACT):
         """Columns of `table` (a path to .csv / .parquet / .arrow, a pyarrow Table, or a dict of
-        lists) joined to rows by `on` (values of the row key; match="basename" compares file
+        lists) joined to rows by `on` (values of the row key; match=fb.Match.BASENAME compares file
         names). With `start` and `end` (seconds), rows are intervals: several per dataset row, each
         with its own attributes. `columns`: name -> kind (default: every other column, Category for
         strings, Numeric for numbers)."""
         t = _read_table(table)
         if on not in t:
             raise ValueError(f"table has no column {on!r}")
-        rows, miss = self._rows_of(t[on], match)
+        rows, miss = self._rows_of(t[on], Match.of(match, "from_table(match=)"))
         if miss:
             print(f"forebay.annotate: {miss} of {len(rows)} table rows match no dataset row (ignored)")
         skip = {on, start, end}
@@ -302,7 +304,7 @@ class Annotator:
             objs.append(sorted(set(o)))
             counts.append(float(len(o)))
         return self.from_table({"file": files, "objects": objs, "n_objects": counts}, on="file",
-                               columns={"objects": Tags(), "n_objects": Numeric()}, match="basename")
+                               columns={"objects": Tags(), "n_objects": Numeric()}, match=Match.BASENAME)
 
     def from_label_studio(self, path: str, data_key: str | None = None):
         """A Label Studio JSON export. Per task: `choices` results become a Category per control
@@ -345,10 +347,10 @@ class Annotator:
                           for i in range(len(files))]
             kinds[ctl] = Tags() if multi else Category()
         if kinds:
-            self.from_table(table, on="file", columns=kinds, match="basename")
+            self.from_table(table, on="file", columns=kinds, match=Match.BASENAME)
         if ints["file"]:
             self.from_table(ints, on="file", start="start", end="end", columns={"label": Category()},
-                            match="basename")
+                            match=Match.BASENAME)
         return self
 
     def from_cvat_video(self, path: str, file: str, fps: float):
@@ -391,7 +393,7 @@ class Annotator:
             add(label, a, prev)
         if ints["file"]:
             self.from_table(ints, on="file", start="start", end="end", columns={"label": Category()},
-                            match="basename")
+                            match=Match.BASENAME)
         return self
 
     def derive(self, name: str, fn, kind=None):

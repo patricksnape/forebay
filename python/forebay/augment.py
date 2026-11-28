@@ -37,6 +37,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from forebay.options import Dist, EraseMode, Role
 from forebay.geometric import HFlip, RandomAffine, RandomScaleCrop, VFlip, uniform
 from forebay.geometric import params_reference as _geometric_params_reference
 
@@ -96,13 +97,16 @@ class BoxBlur:
 
 @dataclass(frozen=True)
 class RandomNoise:
-    """Per-pixel noise with probability p, alpha ~ U[alpha]: dist "uniform" blends with uniform
+    """Per-pixel noise with probability p, alpha ~ U[alpha]: dist fb.Dist.UNIFORM blends with uniform
     noise of 256 levels ((1 - alpha) x + alpha n; STAR / RwSa's 'noise fusion': alpha (0, 0.5)),
-    "normal" adds alpha x N(0, 1); clamped to [0, 1]. Applied after a blur, before Normalize; noise
+    NORMAL adds alpha x N(0, 1); clamped to [0, 1]. Applied after a blur, before Normalize; noise
     keyed by (seed, position): deterministic."""
     alpha: tuple = (0.0, 0.5)
     p: float = 0.2
-    dist: str = "uniform"
+    dist: Dist = Dist.UNIFORM
+
+    def __post_init__(self):
+        object.__setattr__(self, "dist", Dist.of(self.dist, "RandomNoise(dist=)"))
 
 
 @dataclass(frozen=True)
@@ -118,15 +122,18 @@ class Normalize:
 class RandomErasing:
     """torchvision / timm RandomErasing (on the normalised image when after Normalize): with
     probability p a box of area U[scale] x the image and aspect exp(U[log ratio]) (10 attempts)
-    is filled: mode "const" with `value` (a number or one per channel), "rand" with one N(0, 1)
-    colour per box (timm 'rand'), "pixel" with N(0, 1) noise per pixel and channel (timm
+    is filled: mode fb.EraseMode.CONST with `value` (a number or one per channel), RAND with one N(0, 1)
+    colour per box (timm 'rand'), PIXEL with N(0, 1) noise per pixel and channel (timm
     'pixel', create_transform's default: RandomErasing(0.25, (0.02, 1/3), (0.3, 1/0.3),
-    mode="pixel")). Noise is keyed by (seed, position): deterministic."""
+    mode=fb.EraseMode.PIXEL)). Noise is keyed by (seed, position): deterministic."""
     p: float = 0.5
     scale: tuple = (0.02, 0.33)
     ratio: tuple = (0.3, 3.3)
     value: object = 0.0
-    mode: str = "const"
+    mode: EraseMode = EraseMode.CONST
+
+    def __post_init__(self):
+        object.__setattr__(self, "mode", EraseMode.of(self.mode, "RandomErasing(mode=)"))
 
 
 @dataclass(frozen=True)
@@ -186,8 +193,6 @@ def _check(ops):
         if sum(isinstance(o, ts) for o in ops) > 1:
             raise ValueError(f"augment: at most one {' / '.join(t.__name__ for t in ts)}")
     for o in ops:
-        if isinstance(o, RandomNoise) and o.dist not in ("uniform", "normal"):
-            raise ValueError("RandomNoise.dist: 'uniform' or 'normal'")
         if isinstance(o, RandomGamma) and not o.ranges:
             raise ValueError("RandomGamma: at least one (lo, hi) range")
     if any(isinstance(o, RandAugment) for o in ops) and any(isinstance(o, _GEOMETRIC) for o in ops):
@@ -212,8 +217,6 @@ def _native_aug(ops):
     cj, gr, gm = _one(ops, ColorJitter), _one(ops, RandomGrayscale), _one(ops, RandomGamma)
     bl, er, oc, nm = _one(ops, GaussianBlur), _one(ops, RandomErasing), _one(ops, Occlude), _one(ops, Normalize)
     bb, nz = _one(ops, BoxBlur), _one(ops, RandomNoise)
-    if er is not None and er.mode not in ("const", "rand", "pixel"):
-        raise ValueError("RandomErasing.mode: 'const', 'rand' or 'pixel'")
     return F.AugSpec(
         jitter=None if cj is None else F.Jitter(brightness=float(cj.brightness), contrast=float(cj.contrast),
                                                 saturation=float(cj.saturation), hue=float(cj.hue), p=float(cj.p),
@@ -223,9 +226,9 @@ def _native_aug(ops):
         blur=None if bl is None else F.Blur(sigma=f2(bl.sigma), p=float(bl.p), kernel_size=int(bl.kernel_size)),
         box_blur=None if bb is None else F.BoxBlur(size=f2(bb.size), p=float(bb.p)),
         noise=None if nz is None else F.Noise(alpha=f2(nz.alpha), p=float(nz.p),
-                                              dist=getattr(F.NoiseDist, nz.dist.capitalize())),
+                                              dist=getattr(F.NoiseDist, nz.dist.value.capitalize())),
         erase=None if er is None else F.Erase(p=float(er.p), scale=f2(er.scale), ratio=f2(er.ratio),
-                                              mode=getattr(F.EraseMode, er.mode.capitalize()), value=_value3(er)),
+                                              mode=getattr(F.EraseMode, er.mode.value.capitalize()), value=_value3(er)),
         occlude=None if oc is None else F.Occlude(
             p=float(oc.p), count=(int(oc.count[0]), int(oc.count[1])), size=f2(oc.size), relative=bool(oc.relative),
             aspect_jitter=None if oc.aspect_jitter is None else float(oc.aspect_jitter), centred=bool(oc.centred),
@@ -338,11 +341,9 @@ def params_reference(ops, seed: int, positions, H: int, W: int, column: int = 0)
     ev = np.zeros((n, 3))
     key = np.zeros(n, np.int64)
     if er is not None:
-        if er.mode not in ("const", "rand", "pixel"):
-            raise ValueError("RandomErasing.mode: 'const', 'rand' or 'pixel'")
-        if er.mode == "const":
+        if er.mode is EraseMode.CONST:
             ev[:] = _value3(er)
-        elif er.mode == "rand":
+        elif er.mode is EraseMode.RAND:
             for c in range(3):
                 u1, u2 = np.maximum(u(_OP_ERASE, 60 + 2 * c), 1e-300), u(_OP_ERASE, 61 + 2 * c)
                 ev[:, c] = np.sqrt(-2 * np.log(u1)) * np.cos(2 * np.pi * u2)
@@ -523,7 +524,7 @@ def reference(x, ops, seed: int, positions, frames: int = 1, column: int = 0, oc
             fr = k % frames
             for c in range(3):
                 idx = (fr * 3 + c) * P + pix
-                if nz.dist == "uniform":
+                if nz.dist is Dist.UNIFORM:
                     v = (1 - a) * img[c] + a * _uniform_noise_ref(key, idx).view(img.shape[1:])
                 else:
                     v = img[c] + a * _noise_ref(key, idx).view(img.shape[1:])
@@ -534,7 +535,7 @@ def reference(x, ops, seed: int, positions, frames: int = 1, column: int = 0, oc
                 img = img.flip(0)
         if er is not None and pr["erase"][s][2] > 0:
             i, j, h, w = (int(v) for v in pr["erase"][s])
-            if er.mode == "pixel":
+            if er.mode is EraseMode.PIXEL:
                 fr = k % frames
                 yy, xx = torch.meshgrid(torch.arange(i, i + h, device=img.device), torch.arange(j, j + w, device=img.device),
                                         indexing="ij")
@@ -622,8 +623,7 @@ class Augment:
         if self.targets is None and self.source is None:
             return {}
         t = Geometric(self._geo, self.targets, self.seed, self.source)._targets(batch)
-        keep = ("image", "mask", "depth", "vector_field", "points", "points_index", "boxes", "intrinsics")
-        return {c: r for c, r in t.items() if c not in self.columns and r in keep and c in batch}
+        return {c: r for c, r in t.items() if c not in self.columns and r is not Role.NONE and c in batch}
 
     def __call__(self, batch):
         out = dict(batch)
@@ -646,7 +646,7 @@ class Augment:
             from forebay.geometric import _spatial
 
             tg = dict(others)
-            size = _spatial(batch[cols[0]], "image")  # the augmented column's input size
+            size = _spatial(batch[cols[0]], Role.IMAGE)  # the augmented column's input size
             g = apply(dict(batch), self._geo, tg, self.seed, pos, size=size)
             out.update({k: g[k] for k in others})
         return out

@@ -6,7 +6,7 @@ import forebay as fb
 
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
 RA = fb.RandAugment(m=9, mstd=0.5)
-ERASE = fb.RandomErasing(0.25, scale=(0.02, 1 / 3), ratio=(0.3, 1 / 0.3), mode="pixel")
+ERASE = fb.RandomErasing(0.25, scale=(0.02, 1 / 3), ratio=(0.3, 1 / 0.3), mode=fb.EraseMode.PIXEL)
 
 
 def pipeline(uri: str, batch: int = 256, num_classes: int = 1000, seed: int = 0, augment: bool = True,

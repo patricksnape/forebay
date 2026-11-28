@@ -97,14 +97,14 @@ def take(p, n):
 
 
 def images(uri):
-    return take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, shuffle="none"))
-                .image(128, crop="center", crop_resize=146).to_torch("cuda:0"), 8)
+    return take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, shuffle=fb.Shuffle.NONE))
+                .image(128, crop=fb.Crop.CENTER, crop_resize=146).to_torch("cuda:0"), 8)
 
 
 ref, rec = images(lance_uri), images(root)
 assert all(torch.equal(a["image"], b["image"]) and torch.equal(a["label"], b["label"]) for a, b in zip(ref, rec))
 print("TFRecord image/encoded + label: == Lance copy (pixels, labels)")
-eb = take(fb.Pipeline(fb.Plan(fb.Dataset(root), batch=B, shuffle="none")).tensor("emb", "float32", (16,))
+eb = take(fb.Pipeline(fb.Plan(fb.Dataset(root), batch=B, shuffle=fb.Shuffle.NONE)).tensor("emb", fb.DType.FLOAT32, (16,))
           .to_torch("cuda:0"), 4)
 got = torch.cat([b["emb"].float().cpu() for b in eb]).numpy()
 assert np.array_equal(got, emb[:len(got)]), "embeddings differ"
@@ -125,7 +125,7 @@ def labels_of(sample):
     return {"label": ex["image/class/label"][1][0]}
 
 
-lb = take(fb.Pipeline(fb.Plan(fb.Dataset(whole), batch=B, shuffle="none")).python(labels_of), 2)
+lb = take(fb.Pipeline(fb.Plan(fb.Dataset(whole), batch=B, shuffle=fb.Shuffle.NONE)).python(labels_of), 2)
 assert lb[0]["label"].tolist() == t["label"][:B]
 print("whole records + .python(parse_example): labels match")
 
@@ -136,7 +136,7 @@ with open(os.path.join(jl, "a.jsonl"), "w") as f:
     for i in range(500):
         f.write(json.dumps({"caption": f"caption {i}", "id": i, "label": i % 7}) + "\n")
 index_lines(jl, f"{jl}/*.jsonl", fields=["id", "label"])
-lines = take(fb.Pipeline(fb.Plan(fb.Dataset(jl), batch=B, shuffle="none"))
+lines = take(fb.Pipeline(fb.Plan(fb.Dataset(jl), batch=B, shuffle=fb.Shuffle.NONE))
              .python(lambda s: {"caption": json.loads(bytes(s["line"]))["caption"]}), 2)
 assert lines[0]["caption"][3] == "caption 3"
 a = fb.attributes(fb.Dataset(jl))

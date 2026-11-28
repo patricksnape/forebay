@@ -6,7 +6,7 @@
     view.samples["label"], view.steps["gets"]     # numpy columns (pandas: view.to_pandas())
     view.summary()                                # distribution + request numbers
     view.estimate(latency_ms=25, bandwidth_gbps=1, concurrency=64, decode_ms_per_sample=0.5)
-    pipe.plan_view(shuffle="runs:64").summary()   # compare another plan
+    pipe.plan_view(shuffle=fb.Runs(64)).summary()   # compare another plan
 
 Columns by pipeline (view.kind):
 - image. samples: step, slot, position, epoch, unit (planned unit), row (first dataset row read),
@@ -46,7 +46,7 @@ NVDEC_FPS_720P = 1227.0
 
 
 class PlanView:
-    def __init__(self, samples: dict, steps: dict, *, source: str, batch: int, shuffle: str, epoch_samples: int,
+    def __init__(self, samples: dict, steps: dict, *, source: str, batch: int, shuffle, epoch_samples: int,
                  ceiling: dict | None = None, kind: str = "image", resolved: bool = True):
         self.samples = {k: np.asarray(v) for k, v in samples.items()}
         self.steps = {k: np.asarray(v) for k, v in steps.items()}
@@ -74,7 +74,7 @@ class PlanView:
         for name, cols in (("samples", self.samples), ("steps", self.steps)):
             _table(con, name, cols)
             con.execute(f"CREATE INDEX {name}_step ON {name}(step)")
-        meta = {"kind": self.kind, "source": self.source, "batch": self.batch, "shuffle": self.shuffle,
+        meta = {"kind": self.kind, "source": self.source, "batch": self.batch, "shuffle": self.shuffle.value,
                 "resolved": self.resolved, "epoch_samples": self.epoch_samples, "ceiling": self.ceiling,
                 "summary": self.summary()}
         if estimate is not None:

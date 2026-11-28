@@ -26,6 +26,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from forebay.options import Multi, RulePolicy
+
 
 # ---------------------------------------------------------------------------------------------
 # where: a safe expression over attributes (comparisons, and / or / not, in, arithmetic).
@@ -194,12 +196,15 @@ class Product(Term):
 @dataclass
 class Balance(Term):
     """Weights n_g^(alpha - 1) by group size (alpha 0: every group equally often). Tags (several
-    groups per sample): multi="rarest" uses the sample's rarest tag; multi="sum" sums over its tags
+    groups per sample): multi=fb.Multi.RAREST uses the sample's rarest tag; fb.Multi.SUM sums over its tags
     (mmdet3d CBGSDataset: every class gets an equal share of draws spread over the samples that
     contain it, so a sample counts once per class it holds; samples without tags get 0)."""
     attr: str
     alpha: float = 0.0
-    multi: str = "rarest"
+    multi: Multi = Multi.RAREST
+
+    def __post_init__(self):
+        self.multi = Multi.of(self.multi, "Balance(multi=)")
 
     def factors(self, attrs, mask):
         g, tags, _ = _groups(attrs, self.attr)
@@ -212,11 +217,9 @@ class Balance(Term):
             if m:
                 for t in set(x.tolist()):
                     cnt[t] = cnt.get(t, 0) + 1
-        if self.multi == "sum":
+        if self.multi is Multi.SUM:
             return np.array([sum(float(max(cnt.get(t, 1), 1)) ** (self.alpha - 1.0) for t in set(x.tolist()))
                              for x in tags], float)
-        if self.multi != "rarest":
-            raise ValueError("Balance.multi: 'rarest' or 'sum'")
         ng = np.array([min((cnt.get(t, 1) for t in x.tolist()), default=1) for x in tags], float)
         return np.power(np.maximum(ng, 1.0), self.alpha - 1.0)
 
@@ -329,40 +332,50 @@ def compile_weights(attrs, where: str | None, weights: Term | None, epoch_size: 
 
 @dataclass
 class Rule:
-    attr: str
-    policy: str = "carry"
-    kind: str = field(default="", init=False)
-    k: int = field(default=0, init=False)
+    """A batch rule (Plan.rule; window plans) over `attr` (None: the rows' labels). policy (fb.RulePolicy):
+    what to do with uses a window cannot place."""
+
+    attr: str | None = None
+    policy: RulePolicy = field(default=RulePolicy.CARRY, kw_only=True)
+    #: (the lanes' name of the rule)
+    _wire = ""
+
+    def __post_init__(self):
+        self.policy = RulePolicy.of(self.policy, f"{type(self).__name__}(policy=)")
+        if self.attr is not None and not isinstance(self.attr, str):
+            raise TypeError(f"{type(self).__name__}(attr=): an attribute name or None (the rows' labels)")
 
     def spec(self) -> str:
-        return self.kind if not self.k else f"{self.kind}:{self.k}"
+        return self._wire
 
 
 @dataclass
 class Distinct(Rule):
     """At most one row per value of `attr` in a batch (e.g. one clip per video)."""
 
-    def __post_init__(self):
-        self.kind = "distinct"
+    _wire = "distinct"
 
 
 @dataclass
 class Homogeneous(Rule):
     """Every batch from one value of `attr` (buckets: shape, duration, task)."""
 
-    def __post_init__(self):
-        self.kind = "homogeneous"
+    _wire = "homogeneous"
 
 
 @dataclass
 class PerBatch(Rule):
     """`batch / k` values of `attr` with `k` rows each (P x K for metric learning)."""
 
-    k_: int = 4
+    k: int = 4
 
-    def __init__(self, attr: str, k: int = 4, policy: str = "carry"):
-        self.attr, self.policy, self.k_ = attr, policy, k
-        self.kind, self.k = "perbatch", k
+    def __post_init__(self):
+        super().__post_init__()
+        if int(self.k) < 1:
+            raise ValueError("PerBatch(k): k >= 1")
+
+    def spec(self) -> str:
+        return f"perbatch:{int(self.k)}"
 
 
 def rule_groups(attrs, rule: Rule) -> np.ndarray:

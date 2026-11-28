@@ -1,4 +1,4 @@
-"""patches(decompress="gpu") == patches(decompress="cpu"), bit for bit: nvCOMP decompression of the
+"""patches(decompress=fb.Decompress.GPU) == patches(decompress=fb.Decompress.CPU), bit for bit: nvCOMP decompression of the
 volume chunks + the gather kernel against the CPU workers' decode + assemble, on 96^3 patches
 (150 batches), 160^3 patches larger than the volumes (pad value -1000) and an odd 40 x 200 x 72
 shape (both padded in every batch). python bench/patch/check_patches_gpu.py VOLUME_LANCE"""
@@ -17,7 +17,7 @@ def pipe(dec, size, pad, seed):
 
 for size, pad, n, seed in (((96, 96, 96), 0.0, 150, 11), ((160, 160, 160), -1000.0, 40, 5), ((40, 200, 72), 0.0, 40, 5)):
     # Both pipelines in lockstep, compared batch by batch (nothing kept).
-    ia, ib = iter(pipe("cpu", size, pad, seed)), iter(pipe("gpu", size, pad, seed))
+    ia, ib = iter(pipe(fb.Decompress.CPU, size, pad, seed)), iter(pipe(fb.Decompress.GPU, size, pad, seed))
     padded = 0
     for i, ((_, x), (_, y)) in enumerate(zip(ia, ib)):
         assert list(x["row"]) == list(y["row"]), "rows differ"

@@ -1,6 +1,6 @@
 """GOP selection for video bakes: pick the keyframe interval from how a pipeline reads its clips.
 
-    spec = fb.Video(gop="auto", pipeline=pipe)          # or gop=0.5 (seconds), short_side=320
+    spec = fb.Video(gop=fb.Gop.AUTO, pipeline=pipe)          # or gop=0.5 (seconds), short_side=320
     report = fb.choose_gop(pipe, spec)                    # the table, without baking
     fb.bake(src, out, transcode={"media": spec})          # re-encodes media, rebuilds media_index
 
@@ -22,31 +22,37 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from forebay.options import Align, Encoder, Gop, check_option
+
 
 @dataclass(frozen=True)
 class Video:
     """A video transcode for fb.bake: H.264 (libx264 `preset`, `crf`), a keyframe every `gop`
-    seconds ("auto": choose_gop for `pipeline`, default the bake's order pipeline), short side
+    seconds (fb.Gop.AUTO: choose_gop for `pipeline`, default the bake's order pipeline), short side
     `short_side` (None: kept)."""
 
-    #: seconds, "auto" (one GOP for the dataset: choose_gop), "per-video" (one per video:
-    #: choose_per_video, under the same byte budget), or {source row: seconds}.
-    gop: float | str | dict = "auto"
+    #: seconds, fb.Gop.AUTO (one GOP for the dataset: choose_gop), fb.Gop.PER_VIDEO (one per video:
+    #: choose_per_video, under the same byte budget), {source row: seconds}, or None (the encoder's).
+    gop: "float | Gop | dict | None" = Gop.AUTO
     short_side: int | None = None
     crf: int = 20
     preset: str = "veryfast"
-    #: "x264" (CPU) or "nvenc" (GPU encoder; crf is its constant-quality level).
-    encoder: str = "x264"
+    #: fb.Encoder.X264 (CPU) or NVENC (GPU encoder; crf is its constant-quality level).
+    encoder: Encoder = Encoder.X264
     candidates: tuple = (0.25, 0.5, 1.0, 2.0, 4.0)
     budget: float = 1.3
     sample: int = 24
     steps: int = 100
-    #: align="keyframe" pipelines: clips start only on keyframes, so a GOP also bounds start-point
+    #: align=fb.Align.KEYFRAME pipelines: clips start only on keyframes, so a GOP also bounds start-point
     #: variety. Candidates must give at least this many keyframes per second (measured on the
     #: encoded sample); None: 1.0 for keyframe-aligned pipelines, no constraint otherwise.
     min_starts_per_s: float | None = None
     pipeline: object = None
     workers: int = 4
+
+    def __post_init__(self):
+        object.__setattr__(self, "encoder", Encoder.of(self.encoder, "fb.Video(encoder=)"))
+        check_option(self.gop, (Gop, int, float, dict, type(None)), "fb.Video(gop=)")
 
 
 @dataclass
@@ -217,7 +223,7 @@ def choose_gop(pipe, spec: Video | None = None, src=None, tmpdir: str | None = N
                 os.unlink(p)
         enc = [r for r in out if r["gop"] is not None]
         min_starts = spec.min_starts_per_s
-        if min_starts is None and pipe._video.align == "keyframe":
+        if min_starts is None and pipe._video.align is Align.KEYFRAME:
             min_starts = 1.0
         if min_starts is not None:
             # (10% slack: keyframe counts over clip durations land just under 1 / GOP, e.g. 10 in 10.03 s.)
@@ -305,7 +311,7 @@ def choose_per_video(pipe, spec: Video, src_uri, rows, work, manifest_bin=None, 
     col = "media" if "media" in meta["blob_columns"] else meta["blob_columns"][0]
     cands = sorted(spec.candidates)
     min_starts = spec.min_starts_per_s
-    if min_starts is None and pipe._video.align == "keyframe":
+    if min_starts is None and pipe._video.align is Align.KEYFRAME:
         min_starts = 1.0
     if min_starts is not None:  # forced keyframes every g s: 1 / g starts per second
         cands = [g for g in cands if 1.0 / g >= min_starts] or [cands[0]]
@@ -373,8 +379,8 @@ def choose_per_video(pipe, spec: Video, src_uri, rows, work, manifest_bin=None, 
                                               "per_video_same_bytes": same}, counts,
                          {r: (float(a[i]), float(k[i]), float(d_lo[i]), float(d_hi[i]), float(w[i]))
                           for i, r in enumerate(rows)})
-    if pipe._video.align == "keyframe":
-        rep.notes.append("align='keyframe': longer GOPs also mean fewer distinct clip starts")
+    if pipe._video.align is Align.KEYFRAME:
+        rep.notes.append("align=fb.Align.KEYFRAME: longer GOPs also mean fewer distinct clip starts")
     for g in (lo, hi):  # probes the allocation does not use
         for r in rows:
             if gops[r] != g:

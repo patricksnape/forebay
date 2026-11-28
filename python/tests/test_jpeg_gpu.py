@@ -1,4 +1,4 @@
-""".image(jpeg="hardware"): batched nvJPEG workers (the GPU's JPEG engine, or GPU-hybrid batched decode on GPUs
+""".image(jpeg=fb.Jpeg.HARDWARE): batched nvJPEG workers (the GPU's JPEG engine, or GPU-hybrid batched decode on GPUs
 without one) sharing the decode queue with the CPU threads. GPU part: FOREBAY_GPU_TESTS=1 and a CUDA build."""
 import os
 
@@ -14,8 +14,8 @@ gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _fore
 
 def test_hardware_needs_gpu_resize():
     with pytest.raises(ValueError, match="resize"):
-        fb.Pipeline(fb.Plan(None)).image(size=64, jpeg="hardware", resize="cpu")
-    with pytest.raises(ValueError, match="hardware"):
+        fb.Pipeline(fb.Plan(None)).image(size=64, jpeg=fb.Jpeg.HARDWARE, resize=fb.Resize.CPU)
+    with pytest.raises(TypeError, match="fb.Jpeg.HARDWARE"):   # (strings rejected, naming the members)
         fb.Pipeline(fb.Plan(None)).image(size=64, jpeg="nvjpeg")
 
 
@@ -48,8 +48,8 @@ def _folder(tmp_path, n=48):
 def _batches(root, jpeg, steps=3, share=0.25):
     import torch
 
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=16, seed=3, shuffle="none"))
-         .image(size=64, jpeg=jpeg, jpeg_share=share, resize="gpu").to_torch("cuda:0", threads=2))
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=16, seed=3, shuffle=fb.Shuffle.NONE))
+         .image(size=64, jpeg=jpeg, jpeg_share=share, resize=fb.Resize.GPU).to_torch("cuda:0", threads=2))
     it = iter(p)
     out = []
     for i, (_, b) in enumerate(it):
@@ -71,8 +71,8 @@ def test_hardware_exactly_reproducible(tmp_path):
     takes the same path, so two runs are identical."""
     pytest.importorskip("torch")
     root = _folder(tmp_path)
-    a, _ = _batches(root, "hardware")
-    b, r = _batches(root, "hardware")
+    a, _ = _batches(root, fb.Jpeg.HARDWARE)
+    b, r = _batches(root, fb.Jpeg.HARDWARE)
     assert np.array_equal(a, b)
     assert "hardware JPEG engine" in _hw_line(r) or "GPU-hybrid" in _hw_line(r)
 
@@ -81,20 +81,20 @@ def test_hardware_exactly_reproducible(tmp_path):
 def test_share_zero_is_cpu_decode(tmp_path):
     pytest.importorskip("torch")
     root = _folder(tmp_path)
-    a, _ = _batches(root, "cpu")
-    b, _ = _batches(root, "hardware", share=0.0)
+    a, _ = _batches(root, fb.Jpeg.CPU)
+    b, _ = _batches(root, fb.Jpeg.HARDWARE, share=0.0)
     assert np.array_equal(a, b)
 
 
 @gpu
 def test_share_one_matches_gpu_decode(tmp_path):
-    """Everything to the engine: as jpeg="gpu" (whole-image nvJPEG + the same planes -> RGB and crop kernels),
+    """Everything to the engine: as jpeg=fb.Jpeg.GPU (whole-image nvJPEG + the same planes -> RGB and crop kernels),
     pixels within IDCT rounding - except the progressive JPEGs, which the engine leaves to the CPU decoder."""
     pytest.importorskip("torch")
     root = _folder(tmp_path)
-    a, _ = _batches(root, "gpu")
-    b, r = _batches(root, "hardware", share=1.0)
-    rows = [i for i in range(len(a)) if i % 48 % 8 != 7]   # (storage order: shuffle="none")
+    a, _ = _batches(root, fb.Jpeg.GPU)
+    b, r = _batches(root, fb.Jpeg.HARDWARE, share=1.0)
+    rows = [i for i in range(len(a)) if i % 48 % 8 != 7]   # (storage order: shuffle=fb.Shuffle.NONE)
     d = np.abs(a[rows] - b[rows])
     assert d.max() <= 8 and d.mean() < 0.5
     done, total = (int(v) for v in _hw_line(r).split(":")[1].split(" JPEGs")[0].split(" of "))

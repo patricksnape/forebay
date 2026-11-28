@@ -42,8 +42,8 @@ def test_tensor_item_bytes_reads_pipeline_tensors():
     import forebay as fb
     from forebay.explain import tensor_item_bytes
 
-    p = (fb.Pipeline(fb.Plan(fb.Dataset("/nonexistent"), batch=2)).tensor("a", "bfloat16", (2, 3))
-         .tensor("b", "float32", (4,)))
+    p = (fb.Pipeline(fb.Plan(fb.Dataset("/nonexistent"), batch=2)).tensor("a", fb.DType.BFLOAT16, (2, 3))
+         .tensor("b", fb.DType.FLOAT32, (4,)))
     assert tensor_item_bytes(p._tensors) == 2 * 3 * 2 + 4 * 4
 
 

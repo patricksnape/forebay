@@ -21,13 +21,13 @@ def test_save_load(tmp_path):
 
 
 def test_forwarded_to_lane_args(tmp_path):
-    pipe = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), batch=2)).tensor("x", "float32", (4,))
+    pipe = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), batch=2)).tensor("x", fb.DType.FLOAT32, (4,))
     assert "tuning" not in pipe._spec_kw()
     t = fb.Tuning(local_window=1)
     assert pipe.tuned(t)._spec_kw()["tuning"] == {"local_window": 1}
     assert pipe.to_torch("cpu", tuning=t)._tensor_args()[1]["tuning"] == {"local_window": 1}
     assert "local_staged_mb" in default_grid(pipe)
-    remote = fb.Pipeline(fb.Plan(fb.Dataset("s3://b/x"), batch=2)).tensor("x", "float32", (4,))
+    remote = fb.Pipeline(fb.Plan(fb.Dataset("s3://b/x"), batch=2)).tensor("x", fb.DType.FLOAT32, (4,))
     assert "remote_staged_mb" in default_grid(remote)
     assert default_grid(remote)["io_limit"] == [16, 32, 64, 128] and "io_limit" not in default_grid(pipe)
 
@@ -35,7 +35,7 @@ def test_forwarded_to_lane_args(tmp_path):
 def test_loader_knobs_override():
     import forebay as fb
 
-    pipe = fb.Pipeline(fb.Plan(fb.Dataset("/nonexistent"), batch=2)).tensor("x", "float32", (4,))
+    pipe = fb.Pipeline(fb.Plan(fb.Dataset("/nonexistent"), batch=2)).tensor("x", fb.DType.FLOAT32, (4,))
     t = fb.Tuning(threads=11, lookahead=3)
     assert t.as_kw() == {}
     p = pipe.to_torch("cpu", threads=6, tuning=t)

@@ -381,8 +381,8 @@ def forebay_raw(uri: str, batch: int = 6, shape=(436, 1024), crop=(368, 768), sc
 
     h, w = shape
     pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=batch))
-            .tensor("img1", "uint8", (h, w, 3)).tensor("img2", "uint8", (h, w, 3))
-            .tensor("flow", "float32", (h, w, 2)).to_torch("cuda:0"))
+            .tensor("img1", fb.DType.UINT8, (h, w, 3)).tensor("img2", fb.DType.UINT8, (h, w, 3))
+            .tensor("flow", fb.DType.FLOAT32, (h, w, 2)).to_torch("cuda:0"))
     g = np.random.default_rng(0)
     for _, b in pipe:
         yield (gpu_augment_batched if batched else gpu_augment)(b["img1"], b["img2"], b["flow"], g, tuple(crop),
@@ -405,10 +405,10 @@ def forebay_png(uri: str, batch: int = 6, crop=(368, 768), scale=(-0.2, 0.6), au
     # units.json is read locally (for an S3 uri, pass the local copy as `units`).
     u = json.load(open(units or os.path.join(uri, "units.json")))
     pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), batch=batch))
-            .image(size=(436, 1024), dct_scaling=False, staging_mb=staging_mb, format=format, decompress=decompress,
+            .image(size=(436, 1024), dct_scaling=False, staging_mb=staging_mb, format=fb.ImageFormat(format), decompress=fb.Decompress(decompress),
                    clips={"frames": 2, "units": u["units"], "extra_rows": u["extra_rows"],
                           "extra": {"blob": "flow", "dtype": "float32", "shape": (436, 1024, 2),
-                                    "codec": flow_codec}})
+                                    "codec": fb.Codec(flow_codec)}})
             .to_torch("cuda:0", threads=threads, **({"lookahead": lookahead} if lookahead else {}),
                       **({"io_limit": io_limit} if io_limit else {})))
     g = np.random.default_rng(0)
