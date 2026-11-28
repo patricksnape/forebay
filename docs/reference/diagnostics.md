@@ -23,6 +23,14 @@
 ::: forebay.debug
 
 
+::: forebay.capabilities.capabilities
+
+::: forebay.capabilities.gpu_available
+
+::: forebay.capabilities.Capabilities
+
+::: forebay.capabilities.Gpu
+
 ::: forebay.host
     options:
       members: [limits, cores, available_ram_bytes, rss_bytes]

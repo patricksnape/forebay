@@ -1,0 +1,36 @@
+"""fb.capabilities() / fb.gpu_available() / python -m forebay: what the install can do. The GPU part needs
+FOREBAY_GPU_TESTS=1."""
+import os
+import subprocess
+import sys
+
+import pytest
+
+import forebay as fb
+from forebay import _forebay
+
+gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA,
+                         reason="needs FOREBAY_GPU_TESTS=1 and a CUDA build of forebay")
+
+
+def test_no_visible_gpu():
+    code = "import forebay as fb; c = fb.capabilities(); print(fb.gpu_available(), c.gpu, len(c.gpus), c.problems)"
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120,
+                       env={**os.environ, "CUDA_VISIBLE_DEVICES": ""}, cwd="/tmp")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.startswith("False False 0 ("), r.stdout
+
+
+@gpu
+def test_gpu_reported():
+    c = fb.capabilities()
+    assert fb.gpu_available() and c.gpu and c.cuda_build and c.driver and c.cores >= 1
+    g = c.gpus[0]
+    assert g.index == 0 and g.name and g.memory_gb > 0 and g.supported == (g.compute_capability >= (7, 5))
+    assert fb.Jpeg.CPU in g.jpeg and fb.Decompress.CPU in g.decompress and fb.VideoDecode.CPU in g.video
+    assert "GPU 0:" in str(c) and set(c.optional) == {"torch", "jax", "pyarrow", "triton", "ffmpeg"}
+
+
+def test_module_prints_report():
+    r = subprocess.run([sys.executable, "-m", "forebay"], capture_output=True, text=True, timeout=120, cwd="/tmp")
+    assert r.returncode == 0 and r.stdout.startswith("forebay ") and "optional:" in r.stdout, r.stderr

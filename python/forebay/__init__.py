@@ -32,6 +32,7 @@ from forebay.options import (Align, AttrKind, BakeOrder, BakeStore, BlobFilter, 
                              Interpolation, Jpeg, Lane, Last, Match, MixupMode, Multi, OnError, Option, Reads, Resize,
                              Role, RulePolicy, Runs, Severity, Short, Shuffle, SourceKind, VideoCrop, VideoDecode,
                              VideoOutput, X264Preset, ShuffleSpec, check_option, dtype_of, shuffle_of)
+from forebay.capabilities import Capabilities, Gpu, capabilities, gpu_available
 from forebay.clips import ClipExtra, Clips, ClipUnits
 from forebay._paths import location
 from forebay._typing import Array, Batch, I64, JSON, NDArray
@@ -118,7 +119,7 @@ from forebay.kinds import Kind, kinds, set_kinds
 from forebay.spec import (Balance, Distinct, Homogeneous, Intervals, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight,
                           Windows)
 
-__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "TagShuffle", "TagDropout", "CaptionDropout", "Tokenizer", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "short_edge_sizes", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Order", "Window", "Pipeline", "source_rows", "row_keys",
+__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "TagShuffle", "TagDropout", "CaptionDropout", "Tokenizer", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "short_edge_sizes", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Order", "Window", "capabilities", "gpu_available", "Capabilities", "Gpu", "Pipeline", "source_rows", "row_keys",
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
            "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
            "Windows", "Clips", "ClipUnits", "ClipExtra", "build_pack",

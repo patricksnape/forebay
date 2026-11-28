@@ -52,7 +52,7 @@ __all__ = [
     "ExprKind", "ExprOp", "ShapeItem", "BindKind", "Binding", "OutputSpec", "Launch", "KernelSpec", "BoxBlur",
     "Noise", "NoiseDist", "MosaicSpec", "mixup_draws", "GeoOp", "WarpFlag", "Role", "Jitter", "Gamma", "Blur",
     "Erase", "Occlude", "Normalize", "AugSpec", "RaSpec", "EraseMode", "AugFlag", "RaKind", "LutOp", "RaOp",
-    "randaugment_draws", "augment_draws", "Tokenizer", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count",
+    "randaugment_draws", "augment_draws", "Tokenizer", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count", "cuda_probe",
     "register_triton_kernel", "triton_kernel_source", "nvtx_enabled", "nvtx_push", "nvtx_pop", "trace_dump",
     "trace_start", "trace_record", "encode_blob", "manifest_open", "decode_blob", "png_to_fbzc", "decode_lossless",
     "GpuTensor", "HostTensor", "EpochOrders", "DeviceView", "ImageLane", "ImagePlanner", "AudioPlanner", "VideoPlanner", "TensorPlanner",
@@ -620,6 +620,18 @@ def cuda_driver_present() -> bool:
     """Return whether an NVIDIA driver (`libcuda.so.1`) can be loaded; no GPU work is done.
 
     The CUDA build imports without a driver; GPU lanes and stages raise `RuntimeError` then."""
+
+
+class _CudaProbe(TypedDict):
+    name: str
+    compute_capability: tuple[int, int]
+    memory_bytes: int
+    nvdec: bool | str
+    nvjpeg: str
+    nvcomp: bool | str
+
+def cuda_probe(device: int, nvjpeg_lib: str | None = ..., nvcomp_lib: str | None = ...) -> _CudaProbe:
+    """Return GPU `device`'s name, compute capability, memory and whether NVDEC, nvJPEG and nvCOMP load."""
 
 
 def cuda_device_count() -> int:

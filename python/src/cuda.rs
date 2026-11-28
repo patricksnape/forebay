@@ -190,6 +190,55 @@ fn cuda_compute_capability(device: usize) -> PyResult<(i32, i32)> {
     ))
 }
 
+/// What GPU `device` and this install can do: name, compute capability, memory, and whether NVDEC
+/// (libnvcuvid, from the driver), nvJPEG (`nvjpeg_lib` or the loader's path; with its backend) and
+/// nvCOMP (`nvcomp_lib`) load. Values are the error text when a library does not load.
+#[pyfunction]
+#[pyo3(signature = (device, nvjpeg_lib=None, nvcomp_lib=None))]
+fn cuda_probe<'py>(
+    py: Python<'py>,
+    device: usize,
+    nvjpeg_lib: Option<String>,
+    nvcomp_lib: Option<String>,
+) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+    use cudarc::driver::sys::CUdevice_attribute as A;
+    let ctx = context(device)?;
+    let e = |e: cudarc::driver::DriverError| PyRuntimeError::new_err(format!("{e:?}"));
+    let d = pyo3::types::PyDict::new(py);
+    d.set_item("name", ctx.name().map_err(e)?)?;
+    d.set_item(
+        "compute_capability",
+        (
+            ctx.attribute(A::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR)
+                .map_err(e)?,
+            ctx.attribute(A::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR)
+                .map_err(e)?,
+        ),
+    )?;
+    d.set_item("memory_bytes", ctx.total_mem().map_err(e)?)?;
+    match forebay_cuda::nvcuvid::api() {
+        Ok(_) => d.set_item("nvdec", true)?,
+        Err(err) => d.set_item("nvdec", format!("error: {err}"))?,
+    }
+    let jpeg =
+        forebay_cuda::nvjpeg::Nvjpeg::load_backend(nvjpeg_lib.as_deref().map(std::path::Path::new));
+    match jpeg {
+        Ok(n) => d.set_item(
+            "nvjpeg",
+            match n.backend() {
+                forebay_cuda::nvjpeg::Backend::Hardware => "hardware",
+                _ => "gpu",
+            },
+        )?,
+        Err(err) => d.set_item("nvjpeg", format!("error: {err}"))?,
+    }
+    match forebay_cuda::nvcomp::Nvcomp::load(nvcomp_lib.as_deref().map(std::path::Path::new)) {
+        Ok(_) => d.set_item("nvcomp", true)?,
+        Err(err) => d.set_item("nvcomp", format!("error: {err}"))?,
+    }
+    Ok(d)
+}
+
 /// Wait until all work queued on CUDA device `device` (its primary context, every stream) is done;
 /// the GIL is released meanwhile. For callers without an array library (Pipeline.to_dlpack).
 #[pyfunction]
@@ -229,6 +278,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cuda_synchronize, m)?)?;
     m.add_function(wrap_pyfunction!(cuda_driver_present, m)?)?;
     m.add_function(wrap_pyfunction!(cuda_device_count, m)?)?;
+    m.add_function(wrap_pyfunction!(cuda_probe, m)?)?;
     m.add_function(wrap_pyfunction!(register_triton_kernel, m)?)?;
     m.add_function(wrap_pyfunction!(triton_kernel_source, m)?)?;
     Ok(())

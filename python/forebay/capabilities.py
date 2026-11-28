@@ -1,0 +1,163 @@
+"""What this install of forebay can do on this machine: the build, the NVIDIA driver, each GPU and the GPU libraries.
+
+`fb.capabilities()` reports it (and `python -m forebay` prints it, for bug reports); `fb.gpu_available()`
+is the yes / no. Nothing here starts a pipeline: it loads the driver and the libraries, and opens each GPU's context.
+"""
+from __future__ import annotations
+
+import importlib.util
+import shutil
+from dataclasses import dataclass, field
+
+from forebay.options import Decompress, Jpeg, VideoDecode
+
+#: The oldest GPU generation the built-in kernels support: compute capability 7.5 (Turing).
+MIN_COMPUTE_CAPABILITY = (7, 5)
+
+
+@dataclass(frozen=True)
+class Gpu:
+    """One GPU and what forebay can do on it.
+
+    Attributes:
+        index: The CUDA device index (as `to_torch(index)` takes it).
+        name: The GPU's name.
+        compute_capability: `(major, minor)`.
+        memory_gb: Device memory, GB.
+        supported: The built-in kernels run on it (compute capability 7.5 or newer).
+        jpeg: The `fb.Jpeg` decoders available on it (`HARDWARE` only on GPUs with a JPEG engine).
+        decompress: The `fb.Decompress` paths available on it (`GPU`: nvCOMP is installed).
+        video: The `fb.VideoDecode` paths available on it (`NVDEC` / `HYBRID`: the driver's decoder loads).
+        problems: Why an option is missing (a library that did not load, and how to install it).
+    """
+
+    index: int
+    name: str
+    compute_capability: tuple[int, int]
+    memory_gb: float
+    supported: bool
+    jpeg: tuple[Jpeg, ...]
+    decompress: tuple[Decompress, ...]
+    video: tuple[VideoDecode, ...]
+    problems: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Capabilities:
+    """What this install can do here (see `capabilities()`).
+
+    Attributes:
+        version: forebay's version.
+        cuda_build: The extension was built with the GPU paths (the Linux and Windows wheels).
+        driver: An NVIDIA driver loads (`False`: the GPU paths are unavailable, the CPU paths work).
+        gpus: The visible GPUs.
+        cores: CPU cores this process may use (`forebay.host.cores()`).
+        optional: Optional packages and programs: name to whether it is installed (`torch`, `jax`, `pyarrow`,
+            `triton` for your own kernels, `ffmpeg` for re-encoding when baking).
+        problems: Why the GPU paths are unavailable, when they are.
+    """
+
+    version: str
+    cuda_build: bool
+    driver: bool
+    gpus: tuple[Gpu, ...]
+    cores: int
+    optional: dict[str, bool] = field(default_factory=dict)
+    problems: tuple[str, ...] = ()
+
+    @property
+    def gpu(self) -> bool:
+        """Whether a supported GPU is usable (`gpu_available()`)."""
+        return any(g.supported for g in self.gpus)
+
+    def __str__(self) -> str:
+        lines = [f"forebay {self.version} ({'CUDA' if self.cuda_build else 'CPU'} build), {self.cores} CPU cores",
+                 f"NVIDIA driver: {'yes' if self.driver else 'no'}"]
+        for g in self.gpus:
+            cc = ".".join(map(str, g.compute_capability))
+            lines.append(f"GPU {g.index}: {g.name}, compute {cc}, {g.memory_gb:.1f} GB"
+                         + ("" if g.supported else " (unsupported: needs compute 7.5 or newer)"))
+            lines.append("  jpeg: " + ", ".join(m.name for m in g.jpeg)
+                         + " | decompress: " + ", ".join(m.name for m in g.decompress)
+                         + " | video: " + ", ".join(m.name for m in g.video))
+            lines += [f"  - {p}" for p in g.problems]
+        lines += [f"- {p}" for p in self.problems]
+        lines.append("optional: " + ", ".join(f"{k} {'yes' if v else 'no'}" for k, v in self.optional.items()))
+        return "\n".join(lines)
+
+
+def _optional() -> dict[str, bool]:
+    mods = {k: importlib.util.find_spec(k) is not None for k in ("torch", "jax", "pyarrow", "triton")}
+    return {**mods, "ffmpeg": shutil.which("ffmpeg") is not None}
+
+
+def capabilities() -> Capabilities:
+    """Report what this install of forebay can do on this machine.
+
+    The build, whether an NVIDIA driver loads, each visible GPU (compute capability, memory) with the decode
+    paths that work on it (nvJPEG and the hardware JPEG engine, nvCOMP, NVDEC), the CPU cores, and the
+    optional packages. Loads the driver and libraries and opens each GPU (a second or two the first time).
+
+    Returns:
+        The capabilities; `str()` of it is a readable report.
+    """
+    from forebay import _forebay, _nvcomp_path, _nvjpeg_path
+    from forebay.host import cores
+
+    cuda = bool(getattr(_forebay, "HAS_CUDA", False))
+    problems: list[str] = []
+    driver = bool(cuda and _forebay.cuda_driver_present())
+    gpus: list[Gpu] = []
+    if not cuda:
+        problems.append("this is a CPU build: the GPU paths are not compiled in (the macOS wheel; Linux and "
+                        "Windows wheels are CUDA builds)")
+    elif not driver:
+        problems.append("no NVIDIA driver (libcuda) loads: install the NVIDIA driver to use a GPU")
+    else:
+        n = _forebay.cuda_device_count()
+        if n == 0:
+            problems.append("the driver loads but no GPU is visible (CUDA_VISIBLE_DEVICES?)")
+        jpeg_lib, nvcomp_lib = _nvjpeg_path(), _nvcomp_path()
+        for i in range(n):
+            d = _forebay.cuda_probe(i, jpeg_lib, nvcomp_lib)
+            cc = d["compute_capability"]
+            gp: list[str] = []
+            jpeg = [Jpeg.CPU]
+            if d["nvjpeg"] in ("gpu", "hardware"):
+                jpeg.append(Jpeg.GPU)
+                if d["nvjpeg"] == "hardware":
+                    jpeg.append(Jpeg.HARDWARE)
+            else:
+                gp.append(f"nvJPEG: {d['nvjpeg']} (pip install 'forebay[cu12]' or 'forebay[cu13]')")
+            dec = [Decompress.CPU]
+            if d["nvcomp"] is True:
+                dec.append(Decompress.GPU)
+            else:
+                gp.append(f"nvCOMP: {d['nvcomp']}")
+            video = [VideoDecode.CPU]
+            if d["nvdec"] is True:
+                video += [VideoDecode.NVDEC, VideoDecode.HYBRID]
+            else:
+                gp.append(f"NVDEC: {d['nvdec']}")
+            gpus.append(Gpu(index=i, name=d["name"], compute_capability=(cc[0], cc[1]),
+                            memory_gb=d["memory_bytes"] / 1e9, supported=cc >= MIN_COMPUTE_CAPABILITY,
+                            jpeg=tuple(jpeg), decompress=tuple(dec), video=tuple(video), problems=tuple(gp)))
+    return Capabilities(version=_forebay.__version__, cuda_build=cuda, driver=driver, gpus=tuple(gpus),
+                        cores=cores(), optional=_optional(), problems=tuple(problems))
+
+
+def gpu_available() -> bool:
+    """Return whether forebay's GPU paths can run here: a CUDA build, an NVIDIA driver and a supported GPU.
+
+    Cheaper than `capabilities()`: it only asks the driver for the GPUs' compute capabilities.
+
+    Returns:
+        `True` when at least one visible GPU has compute capability 7.5 or newer.
+    """
+    from forebay import _forebay
+
+    if not getattr(_forebay, "HAS_CUDA", False) or not _forebay.cuda_driver_present():
+        return False
+    return any(tuple(_forebay.cuda_compute_capability(i)) >= MIN_COMPUTE_CAPABILITY
+               for i in range(_forebay.cuda_device_count()))
+
