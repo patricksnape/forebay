@@ -86,6 +86,9 @@ jobs:
           cd python && maturin build --release --features cuda -o ../wheels && cd ..
           pip install wheels/*.whl
           cd /tmp && python -m pytest -q $GITHUB_WORKSPACE/python/tests
+      # The stub of the native module (forebay/_forebay.pyi) describes the CUDA build: stubtest against
+      # this wheel (the non-CUDA build lacks the engine classes).
+      - run: pip install mypy && cd /tmp && MYPYPATH=$GITHUB_WORKSPACE/python python -m mypy.stubtest forebay._forebay --mypy-config-file $GITHUB_WORKSPACE/python/pyproject.toml
 
   python:
     runs-on: ubuntu-latest
@@ -97,8 +100,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: pip install ./python[test]
       - run: pytest python/tests
-      # Types: the Python layer passes mypy --strict (python/pyproject.toml), and the stub of the Rust
-      # extension (forebay/_forebay.pyi) matches the built module (stubtest, against the installed wheel).
+      # Types: the Python layer passes mypy --strict (python/pyproject.toml).
       - run: pip install mypy torch --extra-index-url https://download.pytorch.org/whl/cpu
       - run: cd python && mypy
-      - run: cd /tmp && MYPYPATH=$GITHUB_WORKSPACE/python python -m mypy.stubtest forebay._forebay --mypy-config-file $GITHUB_WORKSPACE/python/pyproject.toml
