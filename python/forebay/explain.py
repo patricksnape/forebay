@@ -12,9 +12,15 @@ from __future__ import annotations
 import os
 
 import math
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, TypedDict
 
-from forebay.options import Align, Blocks, FindingKind, Runs, VideoCrop, VideoDecode
+from forebay._typing import JSON
+from forebay.options import Align, Blocks, DType, FindingKind, Runs, ShuffleSpec, VideoCrop, VideoDecode
+
+if TYPE_CHECKING:
+    from forebay import Pipeline, _Stats
 
 #: Fixed per-picture NVDEC cost, in equivalent pixels: decode time per frame ~ PICTURE_PX + pixels.
 #: Fitted on an RTX 2060 SUPER (K400 at 684^2 vs 407^2 mean pixels: 1.84x per frame); a per-machine
@@ -25,7 +31,7 @@ PICTURE_PX = 0.19e6
 CPU_NS_PER_PX = 6.7
 
 
-def _constants():
+def _constants() -> tuple[float, float, str]:
     """(picture_px, cpu_ns_per_px, note): this machine's calibration if there is one, else defaults."""
     from forebay.tools import calibrate
 
@@ -62,12 +68,12 @@ class Report:
     """Pipeline.explain(): `summary` (lines of text), `findings` (Finding: what to change, most valuable
     first), `loader_bound` (the training loop waits on the loader) and per-lane facts (hw_jpeg).
     print(report) shows it; as_dict() is its JSON form (wire names)."""
-    summary: list = field(default_factory=list)
-    findings: list = field(default_factory=list)
+    summary: list[str] = field(default_factory=list)
+    findings: list[Finding] = field(default_factory=list)
     loader_bound: bool | None = None
     hw_jpeg: HwJpeg | None = None
 
-    def __str__(self):
+    def __str__(self) -> str:
         return self.text()
 
     def text(self) -> str:
@@ -83,18 +89,18 @@ class Report:
             out += [f"{i}. {f.title}{gain}", f"   why: {f.why}", f"   do:  {f.do}", ""]
         return "\n".join(out)
 
-    def as_dict(self) -> dict:
+    def as_dict(self) -> JSON:
         """JSON-ready: enums as their wire names."""
         return {"summary": list(self.summary), "loader_bound": self.loader_bound,
                 "hw_jpeg": None if self.hw_jpeg is None else self.hw_jpeg.__dict__ | {},
                 "findings": [f.__dict__ | {"kind": f.kind.value} for f in self.findings]}
 
 
-def _mb(b):
+def _mb(b: float) -> str:
     return f"{b / 1e6:.1f} MB" if b < 1e9 else f"{b / 1e9:.2f} GB"
 
 
-def _apply_ceiling(pipe, st, r):
+def _apply_ceiling(pipe: Pipeline, st: _Stats, r: Report) -> None:
     """With a measured IO-free limit (Pipeline.ceiling()): how far the loader is from it, and each
     finding's gain capped there (past it the training step binds: a faster loader gains nothing)."""
     c = pipe._state.get("ceiling")
@@ -118,13 +124,13 @@ def _apply_ceiling(pipe, st, r):
     r.findings.sort(key=lambda f: -f.gain)
 
 
-def _steady(st) -> dict:
+def _steady(st: _Stats) -> _Stats:
     """The stats from the first batch on: start-up (planning a window plan's epoch, opening lanes)
     otherwise dilutes every rate and busy fraction (the zoo metric profile read 2.3k/s, 19% busy
     for a loader running at 12.5k/s after a 5 s plan)."""
     if st["steps"] < 2 or "first" not in st:
         return st
-    s = dict(st)
+    s = st.copy()
     s["startup"] = st["first"] - st["t0"]
     s["t0"], s["samples"], s["steps"] = st["first"], st["samples"] - st["first_samples"], st["steps"] - 1
     if len(st["waits"]) == st["steps"]:  # (the first wait is still in the window)
@@ -132,7 +138,7 @@ def _steady(st) -> dict:
     return s
 
 
-def explain(pipe, print_report: bool = True) -> Report:
+def explain(pipe: Pipeline, print_report: bool = True) -> Report:
     st = pipe._state.get("stats")
     if not st or not st["lanes"]:
         raise RuntimeError("iterate the pipeline for a while (a few hundred clips) before explain()")
@@ -161,7 +167,7 @@ def explain(pipe, print_report: bool = True) -> Report:
     return r
 
 
-def _map_note(st, r) -> None:
+def _map_note(st: _Stats, r: Report) -> None:
     """The map stages' host time: they run on the consumer's thread, between the lanes' batches
     (RAFT baked: Augment was 3.7 of the 7.4 ms the loop waited per batch)."""
     m = st.get("map_ns") or {}
@@ -183,7 +189,7 @@ def _map_note(st, r) -> None:
             gain=wait / max(wait - total, 1e-3), kind=FindingKind.SPEED))
 
 
-def _tuning_note(pipe, st, r) -> None:
+def _tuning_note(pipe: Pipeline, st: _Stats, r: Report) -> None:
     """The IO tuning in effect, and a pointer to measuring this machine's when loader-bound."""
     from forebay.tuning import Tuning
 
@@ -200,10 +206,13 @@ def _tuning_note(pipe, st, r) -> None:
             gain=1.0, kind=FindingKind.SPEED))
 
 
-def _explain_video(pipe, st) -> Report:
+def _explain_video(pipe: Pipeline, st: _Stats) -> Report:
+    from forebay import _FactsLane
+
     vd, plan = pipe._video, pipe.plan
-    lanes = st["lanes"]
-    c = {}
+    assert vd is not None
+    lanes = [lane for lane in st["lanes"] if isinstance(lane, _FactsLane)]
+    c: dict[str, int] = {}
     for lane in lanes:
         for k, v in lane.counters().items():
             c[k] = c.get(k, 0) + v
@@ -297,9 +306,9 @@ def _explain_video(pipe, st) -> Report:
             why.append(f"{_mb(c['index_download_bytes'])} of whole S3 objects were downloaded only to index them")
         if facts["remote"]:
             why.append(f"{facts['objects']} small objects on S3: one GET per clip per object, no coalescing")
-        cores = c["index_build_ns"] / 1e9 / wall  # ffprobe processes busy, on average
-        if cores > 0.05:
-            why.append(f"indexing kept ~{cores:.1f} CPU cores busy"
+        busy_cores = c["index_build_ns"] / 1e9 / wall  # ffprobe processes busy, on average
+        if busy_cores > 0.05:
+            why.append(f"indexing kept ~{busy_cores:.1f} CPU cores busy"
                        + (" (off the critical path: NVDEC is the binding resource)" if engine_bound else ""))
         share = min(c["index_build_ns"] / 1e9 / 4 / wall, 0.5)  # 4 builder processes
         gain = 1 / (1 - share) if loader_bound and not engine_bound else 1.0
@@ -381,13 +390,15 @@ def _explain_video(pipe, st) -> Report:
                 gain=gain))
     # --- Units sharing clips (multi-view crops of one clip, several boxes per clip): without the
     # decoded pool each unit decodes the clip again (K400 5 clips x 3 crops: 3 decodes per clip).
-    units = getattr(plan, "units", None)
-    vids, starts, ends = (getattr(units, k, None) for k in ("video", "start", "end")) if units is not None \
+    from forebay import UnitTable
+
+    units = plan.units
+    vids, unit_starts, unit_ends = (units.video, units.start, units.end) if isinstance(units, UnitTable) \
         else (None, None, None)
     pool_on = bool(pipe._tuning is not None and pipe._tuning.gpu_pool_mb)
-    if vids and starts and ends and not pool_on:
+    if vids and unit_starts and unit_ends and not pool_on:
         total = len(vids)
-        distinct = len(set(zip(vids, starts, ends)))
+        distinct = len(set(zip(vids, unit_starts, unit_ends)))
         if distinct < 0.9 * total:
             f.append(Finding(
                 f"Turn on the decoded pool ({total / distinct:.1f} units per distinct clip)",
@@ -421,10 +432,13 @@ def _explain_video(pipe, st) -> Report:
     return r
 
 
-def _explain_image(pipe, st) -> Report:
+def _explain_image(pipe: Pipeline, st: _Stats) -> Report:
     im = pipe._image
-    c = {}
-    image_lanes = [lane for lane in st["lanes"] if hasattr(lane, "counters")]  # (tensor lanes have none)
+    assert im is not None
+    c: dict[str, int] = {}
+    from forebay import _CountingLane
+
+    image_lanes = [lane for lane in st["lanes"] if isinstance(lane, _CountingLane)]  # (tensor lanes have none)
     for lane in image_lanes:
         for k, v in lane.counters().items():
             c[k] = c.get(k, 0) + v
@@ -524,13 +538,16 @@ S3_GET_PRICE = 0.0004
 S3_PREFIX_GETS = 5500
 
 
-def _explain_reads(pipe, st, r, wall, unit, loader_bound):
+def _explain_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit: str, loader_bound: bool) -> None:
     """What the plan's reads cost in requests (from the manifest and the plan, no IO), and plans that
     issue fewer: shuffles that keep runs of adjacent rows, or a dataset baked in plan order."""
+    from forebay import _forebay
+
     lanes = st["lanes"]
-    if not lanes or not hasattr(lanes[0], "read_plan"):
+    lane = lanes[0] if lanes else None
+    if not isinstance(lane, _forebay.ImageLane):  # (finished lanes are snapshots: no plan to read)
         return
-    lane = lanes[0]
+    assert pipe._image is not None
     cur = lane.read_plan(READ_PLAN_STEPS)
     if not cur["gets"] or not cur["samples"]:
         return
@@ -590,7 +607,7 @@ PAD_WORTH = 0.10
 AUDIO_PLAN_STEPS = 300
 
 
-def _duration_edges(durations, k=8):
+def _duration_edges(durations: Iterable[float], k: int = 8) -> tuple[float, ...] | None:
     """Bucket edges at the duration quantiles: k buckets of about equal clip counts."""
     import numpy as np
 
@@ -602,12 +619,15 @@ def _duration_edges(durations, k=8):
     return tuple(float(e) for e in edges if 0 < e < d.max())
 
 
-def _explain_audio(pipe, st) -> Report:
+def _explain_audio(pipe: Pipeline, st: _Stats) -> Report:
     from dataclasses import replace
 
+    from forebay import _CountingLane
+
     au = pipe._audio
-    c = {}
-    for lane in st["lanes"]:
+    assert au is not None
+    c: dict[str, int] = {}
+    for lane in (lane for lane in st["lanes"] if isinstance(lane, _CountingLane)):
         for k, v in lane.counters().items():
             c[k] = c.get(k, 0) + v
     wall = max(st["last"] - st["t0"], 1e-9)
@@ -666,7 +686,7 @@ def _explain_audio(pipe, st) -> Report:
     return r
 
 
-def _explain_view_reads(pipe, st, r, wall, unit, loader_bound):
+def _explain_view_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit: str, loader_bound: bool) -> None:
     """Request cost of an audio / video plan from its plan view, and shuffles / a bake that issue
     fewer GETs (as _explain_reads does for images)."""
     import numpy as np
@@ -711,16 +731,19 @@ _DTYPE_BYTES = {"float32": 4, "float16": 2, "bfloat16": 2, "int64": 8, "int32": 
                 "int8": 1, "float64": 8, "bool": 1}
 
 
-def _explain_patches(pipe, st) -> Report:
+def _explain_patches(pipe: Pipeline, st: _Stats) -> Report:
     """3D patches (Pipeline.patches): CPU workers decompress volume chunks and assemble patches (or
     stage them for nvCOMP + a GPU gather); the IO task reads the chunks a patch touches."""
     import math
 
     from forebay.plan_view import _h2d_gbps
 
+    from forebay import _CountingLane
+
     pa, plan = pipe._patches, pipe.plan
-    c = {}
-    for lane in st["lanes"]:
+    assert pa is not None
+    c: dict[str, int] = {}
+    for lane in (lane for lane in st["lanes"] if isinstance(lane, _CountingLane)):
         for k, v in lane.counters().items():
             c[k] = c.get(k, 0) + v
     wall = max(st["last"] - st["t0"], 1e-9)
@@ -779,22 +802,30 @@ def _explain_patches(pipe, st) -> Report:
     return r
 
 
-def io_queue(io: str) -> dict:
+class IoQueue(TypedDict):
+    """io_queue(): the scheduler's concurrency picture (None: the line lacks it)."""
+
+    limit: float | None
+    in_flight: float | None
+    queued: float
+    p50: float | None
+    base: float | None
+
+
+def io_queue(io: str) -> IoQueue:
     """The scheduler's concurrency picture from a lane's io_stats() line: limit, requests in flight
     and queued, latency p50 and the unloaded base (ms; None when the line lacks them)."""
     import re
 
-    def num(pat):
+    def num(pat: str) -> float | None:
         m = re.search(pat, io)
         return float(m.group(1)) if m else None
 
-    q = {"limit": num(r"limit (\d+)"), "in_flight": num(r"in flight (\d+)"), "queued": num(r"queued (\d+)"),
-         "p50": num(r"latency p50 ([\d.]+)"), "base": num(r"\(base ([\d.]+)\)")}
-    q["queued"] = q["queued"] or 0
-    return q
+    return IoQueue(limit=num(r"limit (\d+)"), in_flight=num(r"in flight (\d+)"), queued=num(r"queued (\d+)") or 0,
+                   p50=num(r"latency p50 ([\d.]+)"), base=num(r"\(base ([\d.]+)\)"))
 
 
-def tensor_item_bytes(tensors) -> int:
+def tensor_item_bytes(tensors: Iterable[tuple[str, DType, Sequence[int], bool]]) -> int:
     """Bytes per sample of a pipeline's tensor columns (Pipeline._tensors: (name, dtype, shape,
     ragged) entries)."""
     import math
@@ -802,7 +833,7 @@ def tensor_item_bytes(tensors) -> int:
     return sum(math.prod(t[2]) * _DTYPE_BYTES.get(t[1].value, 4) for t in tensors)
 
 
-def _explain_tensor(pipe, st) -> Report:
+def _explain_tensor(pipe: Pipeline, st: _Stats) -> Report:
     import math
 
     from forebay.plan_view import _h2d_gbps
@@ -871,12 +902,13 @@ def _explain_tensor(pipe, st) -> Report:
     return r
 
 
-def _explain_python(pipe, st) -> Report:
+def _explain_python(pipe: Pipeline, st: _Stats) -> Report:
     """Python stage: where the wall time went (reads, the user fn across threads, collate)."""
     r = Report()
     t = pipe._state.get("python_stage", {})
     wall = max(st["last"] - st["t0"], 1e-9)
     spec = pipe._python
+    assert spec is not None
     n = st["samples"]
     waits = sum(st["waits"])
     fn_busy = t.get("fn_s", 0.0) / (wall * max(spec.threads, 1))

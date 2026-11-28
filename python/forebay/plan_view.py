@@ -36,10 +36,19 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any, TypeAlias, TypedDict
 
 import numpy as np
 
-from forebay.options import Lane
+from forebay._typing import F64, JSON, NDArray
+from forebay.options import Lane, ShuffleSpec
+
+if TYPE_CHECKING:
+    import pandas as pd  # (not imported at run time: to_pandas imports it)
+
+#: A SQLite value as the sql() rows return it.
+SqlValue: TypeAlias = int | float | str | bytes | None
 
 #: NVDEC defaults (RTX 2060 SUPER, 3 sessions; python -m forebay.tools.calibrate measures yours):
 #: fixed per-picture cost in equivalent pixels, H.264 frames/s at 720p.
@@ -47,11 +56,53 @@ PICTURE_PX = 0.19e6
 NVDEC_FPS_720P = 1227.0
 
 
+class Ceiling(TypedDict):
+    """The IO-free limit measured by Pipeline.ceiling()."""
+
+    step_ms: float
+    samples_per_s: float
+    batch: int
+    with_step: bool
+    maps: int
+
+
+class Estimate(TypedDict):
+    """PlanView.estimate(): per-step times (ms) and the throughput model's result."""
+
+    io_ms: F64
+    decode_ms: F64
+    h2d_ms: F64
+    bound_ms: F64
+    samples_per_s: float
+    stage_samples_per_s: dict[str, float]
+    binding: str
+    #: The model's parameters (nvdec source, latency_ms, bandwidth_gbps, concurrency, decode_ms_per_sample,
+    #: decode_threads, step_ms).
+    model: dict[str, str | float | int | None]
+
+
+class EstimateKw(TypedDict, total=False):
+    """The keyword arguments of PlanView.estimate (what Pipeline.tradeoffs passes on)."""
+
+    latency_ms: float | None
+    bandwidth_gbps: float | None
+    concurrency: int | None
+    decode_ms_per_sample: float | None
+    decode_threads: int
+    step_ms: float | None
+    decode_ms_per_audio_second: float | None
+    h2d_gbps: float | None
+
+
 class PlanView:
-    def __init__(self, samples: dict, steps: dict, *, source: str, batch: int, shuffle, epoch_samples: int,
-                 ceiling: dict | None = None, kind: Lane = Lane.IMAGE, resolved: bool = True):
-        self.samples = {k: np.asarray(v) for k, v in samples.items()}
-        self.steps = {k: np.asarray(v) for k, v in steps.items()}
+    def __init__(self, samples: Mapping[str, Sequence[Any] | NDArray], steps: Mapping[str, Sequence[Any] | NDArray], *,
+                 source: str, batch: int, shuffle: ShuffleSpec, epoch_samples: int,
+                 ceiling: Ceiling | None = None, kind: Lane = Lane.IMAGE, resolved: bool = True) -> None:
+        self.samples: dict[str, NDArray] = {k: np.asarray(v) for k, v in samples.items()}
+        self.steps: dict[str, NDArray] = {k: np.asarray(v) for k, v in steps.items()}
+        #: Category names of the attributes joined in by Pipeline.plan_view(columns=): {column: name per code}.
+        self.names: dict[str, Sequence[int | str]] = {}
+        self._db: sqlite3.Connection | None = None
         self.source, self.batch, self.shuffle = source, batch, shuffle
         #: The lane (fb.Lane); video request / decode columns need resolve=True.
         self.kind, self.resolved = Lane.of(kind, "PlanView(kind=)"), resolved
@@ -59,13 +110,13 @@ class PlanView:
         #: The IO-free limit measured by Pipeline.ceiling(), if it ran.
         self.ceiling = ceiling
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         s = self.summary()
         reads = (f"{s['gets_per_sample']:.2f} GETs / sample, {s['mb_per_get']:.2f} MB / GET" if "gets_per_sample" in s
                  else "requests: resolve=True")
         return f"PlanView({self.kind.value}: {self.source}, shuffle={self.shuffle!r}, {s['steps']} steps x {self.batch}: {reads})"
 
-    def to_sqlite(self, path: str = ":memory:", estimate: dict | None = None) -> sqlite3.Connection:
+    def to_sqlite(self, path: str = ":memory:", estimate: Estimate | None = None) -> sqlite3.Connection:
         """The view as a SQLite database (a connection; `path` a file to keep it): tables `samples`
         and `steps` (the columns), `meta` (key, value: kind, source, batch, shuffle, resolved,
         epoch_samples, ceiling, summary as JSON) and, given an estimate() result, `estimate` (step,
@@ -76,7 +127,7 @@ class PlanView:
         for name, cols in (("samples", self.samples), ("steps", self.steps)):
             _table(con, name, cols)
             con.execute(f"CREATE INDEX {name}_step ON {name}(step)")
-        meta = {"kind": self.kind.value, "source": self.source, "batch": self.batch, "shuffle": self.shuffle.value,
+        meta: dict[str, object] = {"kind": self.kind.value, "source": self.source, "batch": self.batch, "shuffle": self.shuffle.value,
                 "resolved": self.resolved, "epoch_samples": self.epoch_samples, "ceiling": self.ceiling,
                 "summary": self.summary()}
         if estimate is not None:
@@ -87,27 +138,27 @@ class PlanView:
         con.commit()
         return con
 
-    def sql(self, query: str, *params) -> list[dict]:
+    def sql(self, query: str, *params: SqlValue) -> list[dict[str, SqlValue]]:
         """Run a SQL query on the view (tables samples, steps, meta; estimate after
         save(estimate=...) / to_sqlite(estimate=...)) and return the rows as dicts."""
-        if getattr(self, "_db", None) is None:
+        if self._db is None:
             self._db = self.to_sqlite()
         cur = self._db.execute(query, params)
         names = [d[0] for d in cur.description or ()]
         return [dict(zip(names, row)) for row in cur.fetchall()]
 
-    def save(self, path: str, estimate: dict | None = None) -> str:
+    def save(self, path: str, estimate: Estimate | None = None) -> str:
         """Write the view to a SQLite file (see to_sqlite); returns the path."""
         self.to_sqlite(path, estimate=estimate).close()
         return path
 
-    def to_pandas(self):
+    def to_pandas(self) -> tuple[pd.DataFrame, pd.DataFrame]:
         """(samples, steps) as pandas DataFrames."""
         import pandas as pd
 
         return pd.DataFrame(self.samples), pd.DataFrame(self.steps)
 
-    def summary(self) -> dict:
+    def summary(self) -> JSON:
         """The sample distribution and the request numbers of the viewed steps (keys depend on the
         pipeline: labels for images, durations / buckets / padding for audio, clip draws and decode
         work for video)."""
@@ -162,7 +213,7 @@ class PlanView:
     def estimate(self, latency_ms: float | None = None, bandwidth_gbps: float | None = None,
                  concurrency: int | None = None, decode_ms_per_sample: float | None = None,
                  decode_threads: int = 1, step_ms: float | None = None,
-                 decode_ms_per_audio_second: float | None = None, h2d_gbps: float | None = None) -> dict:
+                 decode_ms_per_audio_second: float | None = None, h2d_gbps: float | None = None) -> Estimate:
         """A throughput model of the viewed steps. The loader is pipelined (reads prefetch, decode and
         upload overlap training), so over the viewed steps it runs at its slowest stage's total: the
         stage whose summed time is largest binds. Per-step times are returned for plotting:
@@ -187,6 +238,7 @@ class PlanView:
         bw = (bandwidth_gbps if bandwidth_gbps is not None else (1.0 if remote else 3.0)) * 1e9
         conc = concurrency or (64 if remote else 16)
         st = self.steps
+        nvdec_src: str | None = None
         io = st["gets"] / conc * lat + st["fetched"] / bw * 1e3
         if self.kind is Lane.VIDEO and not self.resolved and decode_ms_per_sample is None:
             raise ValueError("video estimates need plan_view(resolve=True) (requests and decode work)")
@@ -209,17 +261,17 @@ class PlanView:
             h2d = st["bytes"] / ((h2d_gbps or _h2d_gbps()) * 1e9) * 1e3
         else:
             h2d = np.zeros_like(io)
-        train = step_ms if step_ms is not None else (self.ceiling or {}).get("step_ms")
+        train = step_ms if step_ms is not None else (self.ceiling["step_ms"] if self.ceiling else None)
         tr = np.full_like(io, train if train is not None else 0.0)
         bound = np.maximum(np.maximum(np.maximum(io, dec), tr), h2d)
         samples = float(st["samples"].sum())
 
-        def rate(ms):
+        def rate(ms: NDArray) -> float:
             t = float(np.sum(ms))
             return samples / (t / 1e3) if t > 0 else math.inf
 
         stages = {"io": rate(io), "decode": rate(dec), "train": rate(tr), "h2d": rate(h2d)}
-        binding = min(stages, key=stages.get)
+        binding = min(stages, key=lambda k: stages[k])
         return {
             "io_ms": io, "decode_ms": dec, "h2d_ms": h2d, "bound_ms": bound,
             "samples_per_s": stages[binding],
@@ -232,7 +284,7 @@ class PlanView:
         }
 
 
-def _nvdec():
+def _nvdec() -> tuple[float, float, float, str]:
     """(fixed per-picture cost in pixels, reference pixels, reference frames/s, source): per-frame
     NVDEC time at px is (fixed + px) / (fixed + ref_px) / ref_fps. The reference is your videos'
     rate when calibrated with --video (bitrate matters, not only pixels), else the synthetic 720p
@@ -252,7 +304,7 @@ def _nvdec():
     return pp, 1280 * 720, NVDEC_FPS_720P, "defaults (RTX 2060 SUPER, synthetic 720p)"
 
 
-def _table(con, name, cols):
+def _table(con: sqlite3.Connection, name: str, cols: Mapping[str, Sequence[Any] | NDArray]) -> None:
     names = list(cols)
     types = {k: "INTEGER" if np.asarray(v).dtype.kind in "biu" else "REAL" if np.asarray(v).dtype.kind == "f"
              else "TEXT" for k, v in cols.items()}
@@ -261,7 +313,7 @@ def _table(con, name, cols):
     con.executemany(f"INSERT INTO {name} VALUES ({', '.join('?' * len(names))})", rows)
 
 
-def _json(o):
+def _json(o: object) -> object:
     if isinstance(o, np.generic):
         return o.item()
     if isinstance(o, np.ndarray):
@@ -271,7 +323,7 @@ def _json(o):
     raise TypeError(type(o))
 
 
-def _h2d_gbps():
+def _h2d_gbps() -> float:
     """Pinned host -> GPU GB/s: this machine's calibration, else 12 (PCIe 3 x16)."""
     try:
         from forebay.tools import calibrate

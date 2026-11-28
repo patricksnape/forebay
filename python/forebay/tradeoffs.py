@@ -21,18 +21,51 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
+from typing import TYPE_CHECKING, Any, NotRequired, TypeAlias, TypedDict, Unpack
 
 import numpy as np
+
+from forebay.plan_view import EstimateKw
+
+if TYPE_CHECKING:
+    from forebay import Pipeline
 
 #: S3 standard GET price per 1000 requests.
 USD_PER_1000_GET = 0.0004
 
 
-def default_candidates(pipe) -> list[dict]:
+#: A candidate: Plan field overrides (shuffle, window, rule, ...), and optionally `tuning` (a Tuning for the
+#: pipeline); Any: the values are the Plan fields' types.
+Candidate: TypeAlias = dict[str, Any]
+
+
+class TradeoffRow(TypedDict):
+    """One candidate's numbers (a Tradeoffs row)."""
+
+    plan: str
+    overrides: Candidate
+    samples_per_s: float
+    binding: str
+    gets_per_sample: float
+    mb_per_sample: float
+    read_per_use: float
+    usd_per_epoch: float
+    #: Distinct labels per batch vs i.i.d. (None: no labels).
+    diversity: float | None
+    #: The share of batches meeting the rule (None: no rule).
+    well_formed: float | None
+    distinct_units: int | None
+    #: The decoded pool's share of the decode work (None: no pool).
+    pool_hits: float | None
+    #: Not beaten on samples/s, GETs and diversity at once (set once every row exists).
+    pareto: NotRequired[bool]
+
+
+def default_candidates(pipe: Pipeline) -> list[Candidate]:
     """Plan overrides worth comparing for this pipeline: the classic plans and a small window grid."""
     from forebay import Runs, Shuffle, Window
 
-    cands = []
+    cands: list[Candidate] = []
     if pipe.plan.rule is None:  # a rule needs a window plan: no classic candidates then
         cands.append({"shuffle": Shuffle.GLOBAL, "window": None})
         if pipe._video is None and pipe._patches is None:
@@ -43,7 +76,7 @@ def default_candidates(pipe) -> list[dict]:
     return cands
 
 
-def _label(c: dict) -> str:
+def _label(c: Candidate) -> str:
     w = c.get("window")
     parts = [f"shuffle={c['shuffle']}"] if "shuffle" in c else []
     if w is not None:
@@ -57,9 +90,9 @@ def _label(c: dict) -> str:
     return ", ".join(parts)
 
 
-def _pareto(rows):
+def _pareto(rows: list[TradeoffRow]) -> None:
     """Mark rows not dominated on (samples_per_s up, gets_per_sample down, diversity up)."""
-    def key(r):
+    def key(r: TradeoffRow) -> tuple[float, float, float]:
         div = r.get("diversity")
         return (r["samples_per_s"], -r["gets_per_sample"], div if div is not None else 0.0)
 
@@ -69,7 +102,7 @@ def _pareto(rows):
                               for j in range(len(rows)) if j != i)
 
 
-class Tradeoffs(list):
+class Tradeoffs(list[TradeoffRow]):
     """Rows (dicts) of the candidates, with text()."""
 
     def text(self) -> str:
@@ -77,7 +110,7 @@ class Tradeoffs(list):
                f"{'$/epoch':>8} {'divers.':>7} {'rule ok':>7} {'pool':>6}"
         lines = [head]
         for r in self:
-            def f(v, fmt):
+            def f(v: object, fmt: str) -> str:  # (a float, or None: not applicable)
                 if v is None or (isinstance(v, float) and math.isnan(v)):
                     return "-".rjust(int("".join(ch for ch in fmt.split(".")[0] if ch.isdigit()) or 0))
                 return format(v, fmt)
@@ -89,13 +122,12 @@ class Tradeoffs(list):
         return "\n".join(lines)
 
 
-def tradeoffs(pipe, candidates: list[dict] | None = None, steps: int = 300, print_report: bool = True,
-              **estimate_kw) -> Tradeoffs:
+def tradeoffs(pipe: Pipeline, candidates: list[Candidate] | None = None, steps: int = 300,
+              print_report: bool = True, **estimate_kw: Unpack[EstimateKw]) -> Tradeoffs:
     """Compare `candidates` (dicts of Plan overrides, default default_candidates) over `steps`
     planned steps. `estimate_kw` go to PlanView.estimate (latency_ms, bandwidth_gbps, concurrency,
     decode_ms_per_sample, decode_threads, step_ms...): without a decode cost the curve compares IO
     only."""
-    from forebay import Pipeline
     from forebay.check import _rule_share, _units_and_groups
     from forebay.tools.plan_metrics import diversity
 
@@ -104,7 +136,7 @@ def tradeoffs(pipe, candidates: list[dict] | None = None, steps: int = 300, prin
         over = {k: v for k, v in c.items() if k != "tuning"}
         plan = replace(pipe.plan, **over)
         p = replace(pipe, plan=plan, _tuning=c.get("tuning", pipe._tuning))
-        view = p.plan_view(steps=steps, **({"resolve": True} if p._video is not None else {}))
+        view = p.plan_view(steps=steps, resolve=p._video is not None)
         est = view.estimate(**estimate_kw)
         s = view.summary()
         sm, st = view.samples, view.steps

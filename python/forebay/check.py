@@ -14,12 +14,18 @@ Every finding carries a measured number and the change that addresses it.
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 
+from forebay._typing import F64, I64, NDArray
 from forebay.options import RulePolicy, Severity
-from forebay.spec import Distinct, Homogeneous, PerBatch
+from forebay.spec import Distinct, Homogeneous, PerBatch, Rule
+
+if TYPE_CHECKING:
+    from forebay import Pipeline
 
 #: Below this share of well-formed batches a rule is reported.
 WELL_FORMED_MIN = 0.95
@@ -34,12 +40,12 @@ class Issue:
     detail: str
     fix: str = ""
 
-    def __str__(self):
+    def __str__(self) -> str:
         s = f"[{self.severity.value}] {self.title}: {self.detail}"
         return s + (f"\n    fix: {self.fix}" if self.fix else "")
 
 
-class CheckReport(list):
+class CheckReport(list[Issue]):
     """A list of Issues, worst first, with text()."""
 
     def text(self) -> str:
@@ -48,17 +54,15 @@ class CheckReport(list):
         return "\n".join(str(i) for i in self)
 
     @property
-    def errors(self):
+    def errors(self) -> list[Issue]:
         return [i for i in self if i.severity is Severity.ERROR]
 
 
 _ORDER = {Severity.ERROR: 0, Severity.WARNING: 1, Severity.INFO: 2}
 
 
-def _units_and_groups(pipe):
+def _units_and_groups(pipe: Pipeline) -> tuple[F64 | None, Rule | None, I64 | None]:
     """(expected uses per unit, rule, group code per unit or None) of the pipeline's spec."""
-    from forebay.spec import Rule
-
     weights, rule, policy, groups = pipe._spec()
     p = pipe.plan
     w = None if weights is None else np.asarray(weights, float)
@@ -66,8 +70,8 @@ def _units_and_groups(pipe):
     return w, (p.rule if isinstance(p.rule, Rule) else None), g
 
 
-def _spec_checks(pipe) -> list[Issue]:
-    out = []
+def _spec_checks(pipe: Pipeline) -> list[Issue]:
+    out: list[Issue] = []
     p = pipe.plan
     size = p.rank[0]
     if p.batch % size:
@@ -140,7 +144,7 @@ def _spec_checks(pipe) -> list[Issue]:
                              f"pool {win.pool_mb} MB / block {win.block_mb} MB: a window mixes at most "
                              f"{max(1, win.pool_mb // max(win.block_mb, 1))} blocks (low diversity, rules fail)",
                              "Window(pool_mb >= 8 x block_mb)"))
-    if win is not None and getattr(win, "gpu_pool_mb", 0):
+    if win is not None and win.gpu_pool_mb:
         if win.gpu_pool_mb < 4 * win.pool_mb:
             out.append(Issue(Severity.WARNING, "GPU decoded pool smaller than a window",
                              f"gpu_pool_mb={win.gpu_pool_mb} for windows of {win.pool_mb} MB compressed: decoded "
@@ -157,13 +161,13 @@ def _spec_checks(pipe) -> list[Issue]:
     return out
 
 
-def _rule_share(rule, groups, sm, key) -> float | None:
+def _rule_share(rule: Rule | None, groups: I64 | None, sm: Mapping[str, NDArray], key: str) -> float | None:
     """Share of the viewed batches that meet `rule` (group codes per unit, plan_view samples)."""
     if rule is None or groups is None or key not in sm:
         return None
     steps = np.asarray(sm["step"])
     g = groups[np.asarray(sm[key], np.int64)]
-    ok = []
+    ok: list[bool] = []
     for s in np.unique(steps):
         b = g[steps == s]
         u, c = np.unique(b, return_counts=True)
@@ -176,8 +180,8 @@ def _rule_share(rule, groups, sm, key) -> float | None:
     return float(np.mean(ok)) if ok else None
 
 
-def _plan_checks(pipe, steps: int) -> list[Issue]:
-    out = []
+def _plan_checks(pipe: Pipeline, steps: int) -> list[Issue]:
+    out: list[Issue] = []
     view = pipe.plan_view(steps=steps)
     sm, st = view.samples, view.steps
     w, rule, groups = _units_and_groups(pipe)
@@ -218,7 +222,7 @@ def _plan_checks(pipe, steps: int) -> list[Issue]:
     return out
 
 
-def check(pipe, plan: bool = True, steps: int = 300, print_report: bool = True) -> CheckReport:
+def check(pipe: Pipeline, plan: bool = True, steps: int = 300, print_report: bool = True) -> CheckReport:
     """Spec checks, and with `plan` the plan checks over `steps` planned steps (no IO)."""
     issues = _spec_checks(pipe)
     if plan and not any(i.severity is Severity.ERROR for i in issues):
@@ -229,7 +233,7 @@ def check(pipe, plan: bool = True, steps: int = 300, print_report: bool = True) 
     return rep
 
 
-def warn_on_start(pipe) -> None:
+def warn_on_start(pipe: Pipeline) -> None:
     """The spec checks as Python warnings (iteration start; errors raise in check() only)."""
     import warnings
 

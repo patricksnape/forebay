@@ -25,27 +25,47 @@ import queue
 import threading
 import time
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable, Generator, Iterable, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 import numpy as np
 
+from forebay._typing import NDArray
 from forebay.options import Blobs, Lane, OnError
+
+if TYPE_CHECKING:
+    import torch
+
+    from forebay import Pipeline, _DeviceArg, _forebay, _Lane
+    from forebay.plan_view import PlanView
+
+#: What fn receives: a dict of the keys above (row, position, epoch, copy, seed, rng, read, blob columns,
+#: fields): values of many types (Any: user code reads them by key).
+Sample: TypeAlias = dict[str, Any]
+#: One planned use: (row, position, epoch, copy, seed).
+_Use: TypeAlias = tuple[int, int, int, int, int]
+#: A step's reads: (step, its uses, per use the blobs of the read columns; None: unreadable).
+_Item: TypeAlias = tuple[int, list[_Use], list[list["_forebay.Blob | bytes | None"]]]
+#: fn's result for one sample, and the error that replaced it (on_error=REPLACE).
+_Result: TypeAlias = tuple[Any, Exception | None]
 
 
 @dataclass(frozen=True)
 class _Python:
-    fn: object
-    columns: tuple | None = None
+    fn: Callable[[Sample], Any]
+    columns: tuple[str, ...] | None = None
     threads: int = 8
-    collate: object = None
-    device: object = None
+    #: Collates a step's results (fn's returns, in plan order) into a batch (default: default_collate).
+    collate: Callable[[list[Any]], Any] | None = None
+    device: _DeviceArg | None = None
     lookahead: int = 4
     on_error: OnError = OnError.RAISE
     blobs: Blobs = Blobs.VIEW
 
 
-def default_collate(items):
+def default_collate(items: Sequence[Any]) -> Any:  # (the collated structure of whatever fn returns)
     """Stack numpy arrays / torch tensors / numbers per key (dicts and tuples recurse); anything else
     stays a list."""
     x = items[0]
@@ -55,19 +75,19 @@ def default_collate(items):
         return tuple(default_collate(list(z)) for z in zip(*items))
     if isinstance(x, np.ndarray):
         return np.stack(items)
-    if isinstance(x, numbers.Number) and not isinstance(x, bool):
+    if not isinstance(x, bool) and isinstance(x, numbers.Number):
         return np.asarray(items)
     try:
         import torch
 
         if isinstance(x, torch.Tensor):
-            return torch.stack(items)
+            return torch.stack(list(items))
     except ImportError:
         pass
     return list(items)
 
 
-def _to_device(obj, dev):
+def _to_device(obj: Any, dev: torch.device) -> Any:  # (a collated structure)
     import torch
 
     if isinstance(obj, dict):
@@ -81,20 +101,22 @@ def _to_device(obj, dev):
     return obj
 
 
-def row_source(pipe):
+def row_source(pipe: Pipeline) -> _forebay.RowSource:
     """The RowSource of a python-stage pipeline."""
     from forebay import _forebay
 
     p, spec = pipe.plan, pipe._python
-    kw = dict(seed=p.seed, dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle.value,
+    assert spec is not None
+    kw: dict[str, Any] = dict(seed=p.seed, dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle.value,
               io_limit=max(pipe._io_limit, 32), endpoint=p.source.endpoint, region=p.source.region)
     kw.update(pipe._spec_kw())
     return _forebay.RowSource(p.source.uri, p.local_batch,
                               None if spec.columns is None else list(spec.columns), **kw)
 
 
-def iter_python(pipe, lanes):
+def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any], None, None]:
     spec = pipe._python
+    assert spec is not None
     src = row_source(pipe)
     lanes.append(src)
     fields = None
@@ -105,14 +127,14 @@ def iter_python(pipe, lanes):
     cols = src.columns
     copy = spec.blobs is Blobs.BYTES
 
-    def read(rows, columns=None):
+    def read(rows: Iterable[int], columns: Sequence[str] | None = None) -> list[dict[str, _forebay.Blob | bytes | None]]:
         got = src.read([int(r) for r in rows], None if columns is None else list(columns), copy=copy)
         names = cols if columns is None else list(columns)
         return [dict(zip(names, r)) for r in got]
 
     timing = pipe._state.setdefault("python_stage", {"read_s": 0.0, "fn_s": 0.0, "collate_s": 0.0})
     stop = threading.Event()
-    q: queue.Queue = queue.Queue(maxsize=max(1, spec.lookahead))
+    q: queue.Queue[_Item | BaseException] = queue.Queue(maxsize=max(1, spec.lookahead))
     start = pipe._start_step or 0
 
     # Several steps' reads at once (read() releases the GIL), handed on in step order: one step at a
@@ -120,16 +142,16 @@ def iter_python(pipe, lanes):
     n_ahead = max(1, (pipe._tuning.steps_in_flight if pipe._tuning is not None else None) or 2)
     rpool = ThreadPoolExecutor(max_workers=n_ahead, thread_name_prefix="forebay-python-io")
 
-    def read_step(s):
+    def read_step(s: int) -> _Item:
         uses = src.steps(s, 1)[0]
         t = time.perf_counter()
         blobs = src.read([u[0] for u in uses], step=s, copy=copy)
         timing["read_s"] += time.perf_counter() - t
         return s, uses, blobs
 
-    def reader():
+    def reader() -> None:
         s = start
-        ahead: deque = deque()
+        ahead: deque[Future[_Item]] = deque()
         try:
             while not stop.is_set():
                 while len(ahead) < n_ahead:
@@ -148,7 +170,7 @@ def iter_python(pipe, lanes):
     th = threading.Thread(target=reader, name="forebay-python-read", daemon=True)
     th.start()
 
-    def call(sample):
+    def call(sample: Sample) -> _Result:
         t = time.perf_counter()
         try:
             return spec.fn(sample), None
@@ -160,14 +182,14 @@ def iter_python(pipe, lanes):
             timing["fn_s"] += time.perf_counter() - t
 
     pool = ThreadPoolExecutor(max_workers=max(1, spec.threads), thread_name_prefix="forebay-python")
-    inflight: deque = deque()
+    inflight: deque[tuple[int, list[_Use], list[Future[_Result]]]] = deque()
     dev = None
     if spec.device is not None:
         import torch
 
         dev = torch.device(spec.device)
 
-    def submit():
+    def submit() -> None:
         item = q.get()
         if isinstance(item, BaseException):
             raise item
@@ -205,9 +227,9 @@ def iter_python(pipe, lanes):
                 batch = _to_device(batch, dev)
             timing["collate_s"] += time.perf_counter() - t
             if isinstance(batch, dict):
-                for k, v in (("row", [u[0] for u in uses]), ("position", [u[1] for u in uses]),
-                             ("epoch", [u[2] for u in uses]), ("failures", len(fails))):
-                    batch.setdefault(k, v)
+                for name, v in (("row", [u[0] for u in uses]), ("position", [u[1] for u in uses]),
+                                ("epoch", [u[2] for u in uses]), ("failures", len(fails))):
+                    batch.setdefault(name, v)
             pipe._state["step"] = s + 1
             yield s, batch
     finally:
@@ -216,15 +238,15 @@ def iter_python(pipe, lanes):
         rpool.shutdown(wait=False, cancel_futures=True)
 
 
-def plan_view_python(pipe, steps, start):
+def plan_view_python(pipe: Pipeline, steps: int, start: int | None) -> PlanView:
     """PlanView of a python-stage pipeline: each use's row, epoch, copy, seed and bytes."""
     from forebay.plan_view import PlanView
 
     src = row_source(pipe)
     s0 = pipe._start_step if start is None else start
     per = src.steps(s0, steps)
-    sm = {k: [] for k in ("step", "slot", "position", "epoch", "row", "copy", "seed", "bytes")}
-    st = {k: [] for k in ("step", "samples", "bytes", "gets", "fetched")}
+    sm: dict[str, list[int]] = {k: [] for k in ("step", "slot", "position", "epoch", "row", "copy", "seed", "bytes")}
+    st: dict[str, list[float]] = {k: [] for k in ("step", "samples", "bytes", "gets", "fetched")}
     for i, uses in enumerate(per):
         rows = [u[0] for u in uses]
         by = src.row_bytes(rows)
@@ -237,6 +259,6 @@ def plan_view_python(pipe, steps, start):
         st["bytes"].append(sum(by))
         st["gets"].append(float(len(uses)))  # upper bound: reads before coalescing
         st["fetched"].append(float(sum(by)))
-    sm["seed"] = np.asarray(sm["seed"], dtype=np.uint64)
-    return PlanView(sm, st, kind=Lane.ROWS, source=pipe.plan.source.uri, batch=pipe.plan.local_batch,
+    columns: dict[str, Sequence[Any] | NDArray] = {**sm, "seed": np.asarray(sm["seed"], dtype=np.uint64)}
+    return PlanView(columns, st, kind=Lane.ROWS, source=pipe.plan.source.uri, batch=pipe.plan.local_batch,
                     shuffle=pipe.plan.shuffle, epoch_samples=src.len, ceiling=pipe._state.get("ceiling"))
