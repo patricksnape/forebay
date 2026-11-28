@@ -132,6 +132,8 @@ def column_array(ds: Dataset | Pack, column: str, cache_dir: str | None = None) 
         if not os.path.exists(path):
             os.makedirs(d, exist_ok=True)
             t = M.read_text_table(mdir, getattr(ds, "endpoint", None))
+            if t is None:
+                raise FileNotFoundError(f"{src}: no text table")
             tmp = f"{path}.{os.getpid()}.tmp"
             with ipc.new_file(tmp, t.schema) as w:  # uncompressed: memory-mappable
                 for b in t.to_batches(max_chunksize=M.TEXT_BATCH):
@@ -281,7 +283,7 @@ class Text:
     into chunks; the tokenizer must pickle and return a tensor or array per text)."""
 
     def __init__(self, column: str, ops: Iterable[TextOp], seed: int, source: Dataset | Pack,
-                 tokenizer: Callable[[Sequence[str]], Array] | None = None, out: str | None = None,
+                 tokenizer: Callable[[Sequence[str]], Array] | Tokenizer | None = None, out: str | None = None,
                  workers: int = 0) -> None:
         for o in ops:
             if not isinstance(o, _OPS):

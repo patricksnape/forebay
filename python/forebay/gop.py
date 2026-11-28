@@ -117,8 +117,6 @@ def _sample_pipe(pipe: "Pipeline", uri: str, rows: Sequence[int] | None = None) 
     p2 = fb.Plan(fb.Dataset(uri), batch=plan.batch, seed=plan.seed, units=units)
     vd = replace(pipe._video, manifest=None, sample_buckets=None, buckets=None,
                  crop=None if not isinstance(pipe._video.crop, tuple) else pipe._video.crop)
-    if isinstance(vd.size, list):
-        vd = replace(vd, size=vd.size[0])
     return replace(pipe, plan=p2, _video=vd, _maps=())
 
 

@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypedDict
 
 from forebay._typing import JSON
-from forebay.options import Align, Blocks, DType, FindingKind, Runs, ShuffleSpec, VideoCrop, VideoDecode
+from forebay.options import Align, Blocks, DType, FindingKind, Runs, VideoCrop, VideoDecode
 
 if TYPE_CHECKING:
     from forebay import Pipeline, _Stats

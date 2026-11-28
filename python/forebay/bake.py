@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from forebay._forebay import _IngestValue
     from forebay.gop import GopReport, PerVideoReport, Video
     from forebay.kinds import Kind
+    from forebay.tradeoffs import TradeoffRow
 
 
 @dataclass(frozen=True)
@@ -821,7 +822,8 @@ def _lane_geometry(im: "_Image") -> Geometry | None:
     if im.crop is Crop.CENTER and cr is not None:
         if len(cr) == 1:
             return ShortSide(cr[0], (oh, ow))
-        return Letterbox(tuple(cr), (oh, ow)) if im.letterbox else Squash(tuple(cr), (oh, ow))
+        rh, rw = cr   # ((h, w): the resize before the centre crop)
+        return Letterbox((rh, rw), (oh, ow)) if im.letterbox else Squash((rh, rw), (oh, ow))
     return None
 
 
@@ -875,7 +877,7 @@ def plan_bake(pipe: "Pipeline", codec: Codec | None = None,
         notes.append(f"{im.column}: {spec.label()}{why}")
     vd = pipe._video
     if vd is not None:
-        h, w = vd.size if not isinstance(vd.size, list) else vd.size[0]
+        h, w = vd.size
         jitter = vd.crop is not None or any(vd.crop_jitter)
         side = int(max(h, w) * (1.43 if jitter else 1.0))
         side += side % 2
@@ -1037,7 +1039,7 @@ def _mem_available_mb() -> int:
     return available_ram_bytes() // (1 << 20) or 8192
 
 
-def block_plan(pipe: "Pipeline", min_diversity: float = MIN_DIVERSITY) -> "tuple[Window, dict[str, Any]] | None":  # (the Window, its Tradeoffs row)
+def block_plan(pipe: "Pipeline", min_diversity: float = MIN_DIVERSITY) -> "tuple[Window, TradeoffRow] | None":  # (the Window, its Tradeoffs row)
     """A window plan reading `pipe`'s (baked) dataset in whole blocks, or None to keep its plan.
 
     A bake is laid out for the pipeline, so reading it item by item wastes it: one request per item
@@ -1077,7 +1079,7 @@ def block_plan(pipe: "Pipeline", min_diversity: float = MIN_DIVERSITY) -> "tuple
     return best["overrides"]["window"], best
 
 
-def describe_bake_plan(bp: "tuple[Window | None, dict[str, Any], Mapping[str, float]]") -> str:
+def describe_bake_plan(bp: "tuple[Window | None, TradeoffRow, Mapping[str, float]]") -> str:
     """One line on baked_pipeline's read-plan choice (bake_for notes, zoo reports)."""
     w, row, rates = bp
     div = "n/a (no labels)" if row["diversity"] is None else f"{row['diversity']:.3f} of i.i.d."

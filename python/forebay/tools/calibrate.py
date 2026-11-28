@@ -198,7 +198,7 @@ def _nvcomp_gbps() -> float | None:
     try:
         import numpy as np
         import torch
-        from nvidia import nvcomp
+        import nvidia.nvcomp as nvcomp  # (a submodule import: nvidia is a namespace package)
     except ImportError:
         return None
     import zstandard as zs

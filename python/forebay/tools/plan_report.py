@@ -26,10 +26,13 @@ import json
 import math
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, TypeAlias
+from typing import TYPE_CHECKING, Any, TypeAlias, TypedDict
 
 import numpy as np
 
+from forebay import Window
+from forebay.options import Blocks, Runs
+from forebay.spec import Distinct
 from forebay.tools.plan_metrics import diversity
 
 if TYPE_CHECKING:
@@ -39,15 +42,24 @@ if TYPE_CHECKING:
 #: gets_k, mb_get, well_formed, model and recur_x. A dict of mixed values, read by key throughout.
 _Row: TypeAlias = dict[str, Any]
 
+class StorageModel(TypedDict, total=False):
+    """compare(storage=): the storage model of PlanView.estimate (None / absent: by source)."""
+
+    latency_ms: float | None
+    bandwidth_gbps: float | None
+    concurrency: int | None
+
+
+#: Plan field overrides per strategy name.
 DEFAULT_STRATEGIES: dict[str, dict[str, Any]] = {
     "global shuffle": {},
-    "runs:16": {"shuffle": "runs:16"},
-    "runs:64": {"shuffle": "runs:64"},
-    "block:64,16": {"shuffle": "block:64,16"},
-    "window, 16 MB blocks": {"window": {"reuse": 1, "block_mb": 16}},
-    "window, 2 MB blocks": {"window": {"reuse": 1, "block_mb": 2}},
-    "window + distinct, 16 MB": {"window": {"reuse": 1, "block_mb": 16}, "rule": "distinct"},
-    "window + distinct, 2 MB": {"window": {"reuse": 1, "block_mb": 2}, "rule": "distinct"},
+    "runs:16": {"shuffle": Runs(16)},
+    "runs:64": {"shuffle": Runs(64)},
+    "block:64,16": {"shuffle": Blocks(64, 16)},
+    "window, 16 MB blocks": {"window": Window(reuse=1, block_mb=16)},
+    "window, 2 MB blocks": {"window": Window(reuse=1, block_mb=2)},
+    "window + distinct, 16 MB": {"window": Window(reuse=1, block_mb=16), "rule": Distinct()},
+    "window + distinct, 2 MB": {"window": Window(reuse=1, block_mb=2), "rule": Distinct()},
 }
 
 # Reference palette (validated: forebay uses one series hue + a de-emphasis gray + the blue ramp).
@@ -329,25 +341,18 @@ def _table(rows: Sequence[_Row], base: float | None) -> str:
 
 
 def _apply(pipe: "Pipeline", overrides: Mapping[str, Any]) -> "Pipeline":
-    from forebay import Window
-
-    ov = dict(overrides)
-    if "window_reuse" in ov:
-        ov["window"] = Window(reuse=ov.pop("window_reuse"))
-    if isinstance(ov.get("window"), dict):
-        ov["window"] = Window(**ov["window"])
-    return replace(pipe, plan=replace(pipe.plan, **ov))
+    return replace(pipe, plan=replace(pipe.plan, **overrides))
 
 
 def compare(pipe: "Pipeline", strategies: Mapping[str, Mapping[str, Any]] | None = None, *, epochs: int = 3,
-            out: str = "plan_report.html", storage: Mapping[str, float] | None = None,
+            out: str = "plan_report.html", storage: StorageModel | None = None,
             decode_ms_per_sample: float | None = None, decode_threads: int = 1,
             heatmaps: Sequence[str] | None = None, title: str | None = None,
             theme_toggle: bool = True) -> dict[str, dict[str, Any]]:
-    """Write an HTML report comparing `strategies` (name -> Plan overrides, e.g. {"shuffle": "runs:64"}
-    or {"window_reuse": 4, "rule": "distinct"}) for an image pipeline over `epochs` epochs. `storage`:
-    PlanView.estimate's latency_ms / bandwidth_gbps / concurrency (defaults by source). Returns the
-    metrics per strategy."""
+    """Write an HTML report comparing `strategies` (name -> Plan field overrides, e.g. {"shuffle": fb.Runs(64)}
+    or {"window": fb.Window(reuse=4), "rule": fb.Distinct()}) for an image pipeline over `epochs` epochs.
+    `storage`: PlanView.estimate's latency_ms / bandwidth_gbps / concurrency (defaults by source). Returns
+    the metrics per strategy."""
     strategies = strategies or DEFAULT_STRATEGIES
     storage = storage or {}
     first = pipe.plan_view(steps=1)
@@ -483,8 +488,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--decode-threads", type=int, default=1)
     a = ap.parse_args(argv)
     pipe = fb.Pipeline(fb.Plan(fb.Dataset(a.uri, endpoint=a.endpoint), batch=a.batch)).image(size=224)
-    storage = {k: v for k, v in (("latency_ms", a.latency_ms), ("bandwidth_gbps", a.bandwidth_gbps),
-                                 ("concurrency", a.concurrency)) if v is not None}
+    storage = StorageModel(latency_ms=a.latency_ms, bandwidth_gbps=a.bandwidth_gbps, concurrency=a.concurrency)
     res = compare(pipe, epochs=a.epochs, out=a.out, storage=storage, decode_ms_per_sample=a.decode_ms,
                   decode_threads=a.decode_threads)
     print(json.dumps({k: {kk: vv for kk, vv in v.items() if not isinstance(vv, float) or math.isfinite(vv)}

@@ -26,7 +26,7 @@ import numpy as np
 import numpy.typing as npt
 
 from forebay._forebay import DrawOp as _D  # (the draw op ids, defined in Rust)
-from forebay._typing import F64, U8, Batch, NDArray
+from forebay._typing import F64, Batch, NDArray
 from forebay.options import Coords, Dist, Role
 
 if TYPE_CHECKING:

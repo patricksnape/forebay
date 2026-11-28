@@ -68,7 +68,7 @@ class Tuning:
     read_arena_mb: float | None = None
     #: Video lane (hybrid): nice of the CPU decode workers vs the NVDEC sessions (default 5).
     cpu_decode_nice: int | None = None
-    #: Video lane (decode "cpu" / "hybrid"): CPU decode workers (overrides .video(cpu_threads=)).
+    #: Video lane (decode=fb.VideoDecode.CPU / HYBRID): CPU decode workers (overrides .video(cpu_threads=)).
     cpu_decoders: int | None = None
     #: Video lane (hybrid): VRAM (MiB) for output batches CPU workers decode ahead into (default 1024).
     hybrid_extra_mb: int | None = None
@@ -365,7 +365,8 @@ def tune(pipe: "Pipeline", grid: Mapping[str, Sequence[float]] | None = None, st
         for v in values:
             if getattr(cur, knob) == v:
                 continue
-            t = replace(cur, **{knob: v})
+            knob_kw: dict[str, Any] = {knob: v}  # (Any: the knob is chosen by name at run time)
+            t = replace(cur, **knob_kw)
             try:
                 m, runs, gb, ram = med(t)
             except OverBudget as e:

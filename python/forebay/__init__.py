@@ -1057,7 +1057,8 @@ class Pipeline:
             return None
         if "_units" not in self._state:
             self._state["_units"] = unit_attributes(self.attributes(), u)
-        return self._state["_units"]
+        ua: UnitAttributes = self._state["_units"]
+        return ua
 
     def _spec(self) -> tuple[list[float] | None, str | None, str, list[int] | None]:
         """(weights list or None, the lanes' rule and policy names (rule None: no rule), groups list or None)."""
@@ -1168,7 +1169,7 @@ class Pipeline:
         return replace(self, _maps=self._maps + (MixupStage(mx, self.plan.seed),))
 
     def text(self, column: str, *ops: Choice | TagShuffle | TagDropout | CaptionDropout,
-             tokenizer: Callable[[list[str]], Array] | Tokenizer | None = None, out: str | None = None,
+             tokenizer: Callable[[Sequence[str]], Array] | Tokenizer | None = None, out: str | None = None,
              workers: int = 0) -> Pipeline:
         """Deliver string column `column` with every batch (batch[column]: list of str) after the
         text ops (forebay.text: Choice, TagShuffle, TagDropout, CaptionDropout; draws keyed by

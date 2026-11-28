@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import numpy.typing as npt
 
-from forebay._typing import F64, I64, U8, Array, Batch, NDArray
+from forebay._typing import F64, Array, Batch, NDArray
 from forebay.geometric import Params, uniform
 from forebay.options import DType
 

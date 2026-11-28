@@ -1,7 +1,7 @@
 """Sampling-quality and efficiency metrics of a PlanView (pure numpy; no data read)."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict
 
 import numpy as np
 
@@ -17,7 +17,24 @@ def expected_distinct(freq: NDArray, batch: int) -> float:
     return float((1 - (1 - p) ** batch).sum())
 
 
-def diversity(view: "PlanView", labels_all: NDArray | None = None) -> dict[str, float | NDArray | None]:
+class Diversity(TypedDict):
+    """plan_metrics.diversity(): label diversity of a plan view's batches."""
+
+    batch: int
+    distinct_mean: float
+    distinct_iid: float
+    #: distinct labels per batch / the i.i.d. expectation.
+    diversity: float
+    top_share_p95: float
+    next_overlap: float
+    pair_recurrence: float | None
+    pair_recurrence_iid: float | None
+    coverage: float | None
+    distinct_per_step: NDArray
+    step: NDArray
+
+
+def diversity(view: "PlanView", labels_all: NDArray | None = None) -> Diversity:
     """Per-batch label diversity against i.i.d. sampling, temporal and cross-epoch structure.
     Returns scalar metrics plus per-step arrays ("distinct_per_step", "step")."""
     sm = view.samples
@@ -83,7 +100,7 @@ def diversity(view: "PlanView", labels_all: NDArray | None = None) -> dict[str, 
     return {
         "batch": batch,
         "distinct_mean": float(distinct.mean()),
-        "distinct_iid": exp,
+        "distinct_iid": float(exp),
         "diversity": float(distinct.mean() / exp),
         "top_share_p95": float(np.percentile(top_share, 95)),
         "next_overlap": float(overlap.mean()) if len(overlap) else 0.0,
