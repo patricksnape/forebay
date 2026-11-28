@@ -9,6 +9,10 @@
 //!
 //! Duration buckets (bucketed plan: every batch from one duration range) cut padding: LibriSpeech
 //! train-clean-100 with batches of 32 pads ~45% of samples unbucketed, a few % with 10 buckets.
+//!
+//! On [`Device::Cpu`] no CUDA context exists: `next_batch` lays the clips out in a host [B, C, T]
+//! buffer instead of uploading them, handed out as a [`HostTensor`] that returns to the lane when the
+//! consumer drops it.
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -24,7 +28,7 @@ use forebay_io::{Config as IoConfig, Read, Scheduler, Transport};
 use forebay_plan::{BySample, Config as PlanConfig, PerSample, Plan, Repeats, Sampler, Shuffle};
 use futures::StreamExt;
 
-use crate::device::{BufferPool, DType, DeviceTensor};
+use crate::device::{BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor};
 use crate::{Error, Result};
 
 #[derive(Debug, Clone)]
@@ -52,7 +56,8 @@ pub struct AudioConfig {
     pub threads: usize,
     /// Batches read ahead.
     pub lookahead: usize,
-    pub device: usize,
+    /// Where batches are made: a CUDA device, or the CPU (host batches).
+    pub device: Device,
     pub max_batches_out: usize,
     pub io_limit: usize,
     /// Window plan (block reads + batches composed in memory with reuse and rules). With duration
@@ -120,7 +125,7 @@ impl AudioConfig {
             bucket_edges: Vec::new(),
             threads: 6,
             lookahead: 4,
-            device: 0,
+            device: Device::Cuda(0),
             max_batches_out: 4,
             io_limit: 32,
             plan_window: None,
@@ -135,7 +140,7 @@ impl AudioConfig {
 pub struct AudioBatch {
     pub step: u64,
     /// float32 [B, C, T] (C = channels; T = samples).
-    pub audio: DeviceTensor,
+    pub audio: BatchTensor,
     /// Valid samples per clip (the rest of its row is zero).
     pub lengths: Vec<u32>,
     pub rows: Vec<u64>,
@@ -308,12 +313,12 @@ pub struct AudioLane {
     rt: tokio::runtime::Runtime,
     io: tokio::task::JoinHandle<()>,
     sched: Scheduler,
-    stream: Arc<CudaStream>,
-    ctx: Arc<CudaContext>,
-    pool: BufferPool,
+    /// The lane's CUDA state (None on Device::Cpu: no context is ever created).
+    cuda: Option<AudioCuda>,
+    /// Device::Cpu: the host [B, C, T] output buffers (back from the consumer's HostTensors).
+    host_out: Option<HostFree>,
     done_rx: Receiver<Arc<Batch>>,
     free_tx: SyncSender<Arc<PinnedRegion>>,
-    inflight: VecDeque<(CudaEvent, Arc<PinnedRegion>)>,
     pending: BTreeMap<u64, Arc<Batch>>,
     next: u64,
     len: u64,
@@ -321,6 +326,14 @@ pub struct AudioLane {
     /// Bytes of each pooled device batch.
     pool_bytes: usize,
     fatal: Arc<Mutex<Option<String>>>,
+}
+
+/// An audio lane's CUDA state: context, lane stream, output pool, uploads in flight.
+struct AudioCuda {
+    stream: Arc<CudaStream>,
+    ctx: Arc<CudaContext>,
+    pool: BufferPool,
+    inflight: VecDeque<(CudaEvent, Arc<PinnedRegion>)>,
 }
 
 const BUDGET_UNIT: u64 = 64 << 10;
@@ -818,9 +831,16 @@ impl AudioLane {
             ));
         }
         let rt = cfg.tuning.runtime(2)?;
-        let ctx = CudaContext::new(cfg.device)?;
-        ctx.bind_to_thread()?;
-        let stream = ctx.new_stream()?;
+        let cuda0 = match cfg.device {
+            Device::Cpu => None,
+            Device::Cuda(d) => {
+                let ctx = CudaContext::new(d)?;
+                ctx.bind_to_thread()?;
+                let stream = ctx.new_stream()?;
+                Some((ctx, stream))
+            }
+        };
+        let ctx = cuda0.as_ref().map(|c| c.0.clone());
         let (transport, model) = open_audio(
             &cfg,
             &rt,
@@ -913,10 +933,21 @@ impl AudioLane {
         let (free_tx, free_rx) = sync_channel::<Arc<PinnedRegion>>(regions);
         for _ in 0..regions {
             free_tx
-                .send(Arc::new(PinnedRegion::alloc(&ctx, staging_bytes)?))
+                .send(Arc::new(PinnedRegion::new(ctx.as_ref(), staging_bytes)?))
                 .map_err(|e| Error::Other(e.to_string()))?;
         }
-        let pool = BufferPool::new(ctx.clone(), pool_bytes, cfg.max_batches_out);
+        let cuda = cuda0.map(|(ctx, stream)| AudioCuda {
+            pool: BufferPool::new(ctx.clone(), pool_bytes, cfg.max_batches_out),
+            ctx,
+            stream,
+            inflight: VecDeque::new(),
+        });
+        // On the CPU: the [B, C, T] batches the consumer may hold, as host buffers.
+        let host_out = match cuda {
+            // (The device pool's count, plus the batches the consumer may hold as HostTensors.)
+            None => Some(HostFree::new(2 * cfg.max_batches_out.max(1), pool_bytes)?),
+            Some(_) => None,
+        };
 
         let (job_tx, job_rx) = sync_channel::<Job>(cfg.batch * 2);
         let job_rx = Arc::new(Mutex::new(job_rx));
@@ -1092,12 +1123,10 @@ impl AudioLane {
             rt,
             io,
             sched,
-            stream,
-            ctx,
-            pool,
+            cuda,
+            host_out,
             done_rx,
             free_tx,
-            inflight: VecDeque::new(),
             pending: BTreeMap::new(),
             len,
             slot_samples,
@@ -1137,11 +1166,14 @@ impl AudioLane {
     }
 
     fn retire(&mut self) {
-        while let Some((ev, _)) = self.inflight.front() {
+        let Some(cu) = self.cuda.as_mut() else {
+            return;
+        };
+        while let Some((ev, _)) = cu.inflight.front() {
             if !ev.is_complete() {
                 break;
             }
-            let (_, s) = self.inflight.pop_front().unwrap();
+            let (_, s) = cu.inflight.pop_front().unwrap();
             let _ = self.free_tx.send(s);
         }
     }
@@ -1149,7 +1181,9 @@ impl AudioLane {
     /// The next batch in step order (blocks until its clips are decoded; GPU work is queued, not
     /// waited for: consumers wait on the tensor's ready event).
     pub fn next_batch(&mut self) -> Result<AudioBatch> {
-        self.ctx.bind_to_thread()?;
+        if let Some(cu) = &self.cuda {
+            cu.ctx.bind_to_thread()?;
+        }
         let wait = crate::trace::span(c"audio.wait");
         let b = loop {
             self.retire();
@@ -1180,52 +1214,88 @@ impl AudioLane {
         };
         let rows = lengths.len();
         check_pool(rows * ch * t * 4, self.pool_bytes)?;
-        let out = self.pool.get(&self.stream)?;
-        let base = out.device_ptr(&self.stream).0;
-        // Zero the [B, C, T] batch, then each clip's samples into its rows (async from pinned).
-        // SAFETY: the pooled buffer holds pool_bytes >= rows * C * t floats (checked above).
-        unsafe { sys::cuMemsetD8Async(base, 0, rows * ch * t * 4, self.stream.cu_stream()) };
-        for (slot, &n) in lengths.iter().enumerate() {
-            for c in 0..ch {
-                if n == 0 {
-                    continue;
-                }
-                // SAFETY: n floats of channel c of the slot in staging (written by its decode job,
-                // which finished) to row (slot, c) of the [B, C, T] output; staging stays alive
-                // (inflight) until the upload's event completes.
-                unsafe {
-                    sys::cuMemcpyHtoDAsync_v2(
-                        base + (((slot * ch + c) * t) * 4) as u64,
-                        b.staging
-                            .as_ptr()
-                            .add((b.offs[slot] + c * b.caps[slot]) * 4)
-                            as *const std::ffi::c_void,
-                        n as usize * 4,
-                        self.stream.cu_stream(),
-                    )
-                };
-            }
-        }
         let valid: u64 = lengths.iter().map(|&n| n as u64).sum();
         self.stats.samples.fetch_add(valid, Relaxed);
         self.stats
             .padded
             .fetch_add((rows * t) as u64 - valid, Relaxed);
-        let ready = self.ctx.new_event(None)?;
-        ready.record(&self.stream)?;
-        let done = self.ctx.new_event(None)?;
-        done.record(&self.stream)?;
-        self.inflight.push_back((done, b.staging.clone()));
+        let shape = vec![rows as i64, ch as i64, t as i64];
+        // (staging float offset, samples) of each (slot, channel) row of the [B, C, T] batch.
+        let src = |slot: usize, c: usize| (b.offs[slot] + c * b.caps[slot], lengths[slot] as usize);
+        let audio = match (&mut self.cuda, &self.host_out) {
+            (Some(cu), _) => {
+                let out = cu.pool.get(&cu.stream)?;
+                let base = out.device_ptr(&cu.stream).0;
+                // Zero the [B, C, T] batch, then each clip's samples into its rows (async from
+                // pinned).
+                // SAFETY: the pooled buffer holds pool_bytes >= rows * C * t floats (checked above).
+                unsafe { sys::cuMemsetD8Async(base, 0, rows * ch * t * 4, cu.stream.cu_stream()) };
+                for slot in 0..rows {
+                    for c in 0..ch {
+                        let (off, n) = src(slot, c);
+                        if n == 0 {
+                            continue;
+                        }
+                        // SAFETY: n floats of channel c of the slot in staging (written by its
+                        // decode job, which finished) to row (slot, c) of the [B, C, T] output;
+                        // staging stays alive (inflight) until the upload's event completes.
+                        unsafe {
+                            sys::cuMemcpyHtoDAsync_v2(
+                                base + (((slot * ch + c) * t) * 4) as u64,
+                                b.staging.as_ptr().add(off * 4) as *const std::ffi::c_void,
+                                n * 4,
+                                cu.stream.cu_stream(),
+                            )
+                        };
+                    }
+                }
+                let ready = cu.ctx.new_event(None)?;
+                ready.record(&cu.stream)?;
+                let done = cu.ctx.new_event(None)?;
+                done.record(&cu.stream)?;
+                cu.inflight.push_back((done, b.staging.clone()));
+                BatchTensor::Cuda(DeviceTensor::new(
+                    out,
+                    cu.pool.clone(),
+                    cu.stream.clone(),
+                    shape,
+                    DType::F32,
+                    Arc::new(ready),
+                    cu.ctx.ordinal() as i32,
+                ))
+            }
+            (None, Some(free)) => {
+                // The consumer hands buffers back by dropping its HostTensors.
+                let out = free.take()?;
+                // SAFETY: the buffer holds pool_bytes >= rows * C * t floats (checked above), ours
+                // alone until handed out; the staging rows were written by finished decode jobs.
+                unsafe {
+                    let dst = out.as_ptr() as *mut f32;
+                    std::ptr::write_bytes(dst, 0, rows * ch * t);
+                    let stg = b.staging.as_ptr() as *const f32;
+                    for slot in 0..rows {
+                        for c in 0..ch {
+                            let (off, n) = src(slot, c);
+                            std::ptr::copy_nonoverlapping(
+                                stg.add(off),
+                                dst.add((slot * ch + c) * t),
+                                n,
+                            );
+                        }
+                    }
+                }
+                let _ = self.free_tx.send(b.staging.clone());
+                BatchTensor::Host(HostTensor::new(
+                    out,
+                    0,
+                    Some(free.tx.clone()),
+                    shape,
+                    DType::F32,
+                )?)
+            }
+            (None, None) => return Err(Error::Other("audio lane: no output buffers".into())),
+        };
         self.next += 1;
-        let audio = DeviceTensor::new(
-            out,
-            self.pool.clone(),
-            self.stream.clone(),
-            vec![rows as i64, ch as i64, t as i64],
-            DType::F32,
-            Arc::new(ready),
-            self.cfg.device as i32,
-        );
         Ok(AudioBatch {
             step: b.step,
             audio,
@@ -1240,9 +1310,16 @@ impl AudioLane {
 
 impl Drop for AudioLane {
     fn drop(&mut self) {
-        self.pool.close();
+        if let Some(cu) = &self.cuda {
+            cu.pool.close();
+        }
+        if let Some(f) = &self.host_out {
+            f.close();
+        }
         self.io.abort();
-        let _ = self.stream.synchronize();
+        if let Some(cu) = &self.cuda {
+            let _ = cu.stream.synchronize();
+        }
         let rt = std::mem::replace(
             &mut self.rt,
             tokio::runtime::Builder::new_current_thread()

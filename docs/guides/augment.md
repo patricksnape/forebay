@@ -2,9 +2,10 @@
 
 Augmentation runs on the GPU, on the whole batch, after decode: a crop and a flip, a colour jitter,
 a normalisation and an erased box are one fused kernel launch per batch, and everything that
-carries coordinates (masks, boxes, landmarks, flow) follows the geometry. This page covers the two
-entry points, the op catalogue, the batch-level stages (Mixup / CutMix, Mosaic, heatmaps), what
-the ordering and fusion rules are, and why a batch is reproducible. The ops' parameters are in the
+carries coordinates (masks, boxes, landmarks, flow) follows the geometry. Without a GPU the same
+stages run on the CPU, natively, with the same draws ([On the CPU](#on-the-cpu)). This page covers
+the two entry points, the op catalogue, the batch-level stages (Mixup / CutMix, Mosaic, heatmaps),
+what the ordering and fusion rules are, and why a batch is reproducible. The ops' parameters are in the
 [API reference](../reference/augment.md).
 
 ![Eight toy images through each stage](../assets/augment_grid.png)
@@ -277,6 +278,40 @@ same batches), but not invariant when you change the number of ranks. Per-sample
 jitter factors, erase box, ...) for any positions, and `params_reference` makes them in NumPy: use them
 to log or test what a sample received. Custom kernels draw from the same generator
 (`forebay.kernels.rand.uniform`, see [Custom kernels](kernels.md)).
+
+## On the CPU
+
+A pipeline delivering to the CPU (`to_numpy()`, `to_torch("cpu")`, or no `to_*()` call) runs `.augment`
+(RandAugment included), `.geometric`, `.mixup`, `.mosaic` and `.heatmaps` in Rust on the CPU: one call per
+batch, the images spread over all cores (each pixel through vectorised loops; AVX2 + FMA where the CPU has
+them), no Python per image and no PyTorch needed. The functions behave the same on host arrays:
+`forebay.augment.fused(x)` with a NumPy array or a CPU tensor returns one of the same kind.
+
+The draws are the GPU stages' (the same function of seed, position and op), and so is the arithmetic, step by
+step, including where the GPU kernels fuse a multiply and an add. What that gives, against the GPU stage on
+the same batch:
+
+| stage | CPU against GPU |
+|---|---|
+| `.geometric`: uint8 images (bilinear), masks (nearest), points, boxes, intrinsics | identical |
+| `.geometric`: float targets (depth, float images; flow under `RandomAffine`) | identical; flow within float rounding (1e-7 relative) |
+| RandAugment | identical, except pixels whose affine source point sits exactly on a rounding tie (a few in 10,000 at the largest shear) |
+| `.mixup` (images and soft targets), `.mosaic` (images and boxes) | identical |
+| `.augment`'s float ops, `.heatmaps` | within float rounding (the GPU's division, exp, log and cos are not exactly rounded); the CPU is as close to the torchvision reference as the GPU is, or closer |
+
+User kernels (`.kernel`) are Triton code and need a GPU. On a 6-core Ryzen 5 3600 (12 threads), a batch of
+64:
+
+| stage | CPU, 1 thread | CPU, 12 threads | RTX 2060 SUPER |
+|---|---|---|---|
+| `.augment` 256² → 224² float32 (crop, flip, ColorJitter, grayscale, Normalize, erasing) | 1,560 img/s | 9,100 img/s | 56,000 img/s |
+| the same + `GaussianBlur(23)` (p = 0.5) | 970 | 5,900 | 31,500 |
+| RandAugment (n = 2) + Normalize, 224² | 1,800 | 9,800 | 44,000 |
+| `.geometric` uint8 256² → 224² (crop, flip) | 1,120 | 5,700 | 55,000 |
+| `.geometric` uint8 256², `RandomAffine` | 410 | 2,800 | 35,600 |
+| `.mixup` float32 224² | 11,300 | 11,400 (memory bound) | 55,000 |
+| `.mosaic` 640 (+ perspective, HSV) | 49 | 380 | 15,400 |
+| `.heatmaps`, 17 points, 256 → 64 | 32,000 | 117,000 | 108,000 |
 
 ## Patches (3D)
 

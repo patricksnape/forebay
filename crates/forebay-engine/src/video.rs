@@ -7,6 +7,10 @@
 //! session saturates a consumer GPU's single engine, datacenter GPUs have several) feed the packets,
 //! convert + resize on the GPU and copy each wanted frame into the item's slot of a pooled batch
 //! buffer. The batch is handed out with a ready event (no host sync).
+//!
+//! On [`Device::Cpu`] no CUDA context exists: libavcodec / dav1d workers (video_cpu) decode,
+//! convert and resize on their threads into a host batch, handed out as a [`HostTensor`] that
+//! returns to the lane when the consumer drops it (NVDEC sessions and the decoded pool are GPU-only).
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -28,9 +32,10 @@ use forebay_plan::{
 };
 use futures::StreamExt;
 
-use crate::device::{BufferPool, DType, DeviceTensor};
+use crate::device::{BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor};
 use crate::video_source::{IndexStats, Indexes, Row, folder_rows, s3_folder_rows};
 use crate::{Error, Result};
+use forebay_cuda::pinned::PinnedRegion;
 
 /// How the T frames of a clip are spaced.
 #[derive(Debug, Clone, PartialEq)]
@@ -119,7 +124,9 @@ pub struct VideoConfig {
     pub sessions: usize,
     /// Items read ahead of the decoder.
     pub lookahead: usize,
-    pub device: usize,
+    /// Where batches are made: a CUDA device, or the CPU (host batches; CPU decoders only: no
+    /// NVDEC sessions, no decoded pool).
+    pub device: Device,
     pub max_batches_out: usize,
     pub io_limit: usize,
     /// Pinned arena for compressed media in flight.
@@ -268,7 +275,7 @@ impl VideoConfig {
             shuffle: Shuffle::GLOBAL,
             sessions: 3,
             lookahead: 32,
-            device: 0,
+            device: Device::Cuda(0),
             max_batches_out: 3,
             io_limit: 16,
             arena_bytes: 256 << 20,
@@ -296,11 +303,11 @@ impl VideoConfig {
     }
 }
 
-/// One batch of clips on the GPU.
+/// One batch of clips (on the lane's GPU, or in host memory on the CPU).
 pub struct VideoBatch {
     pub step: u64,
     /// uint8 [B, T, 3, H, W].
-    pub frames: DeviceTensor,
+    pub frames: BatchTensor,
     pub labels: Vec<i64>,
     pub rows: Vec<u64>,
     /// Plan unit of each clip (index into the unit table / segments; the row for one unit per video).
@@ -309,7 +316,7 @@ pub struct VideoBatch {
     /// Clip start times (seconds; NaN for failed items).
     pub starts: Vec<f64>,
     /// float32 [B, C, S] when audio is configured (zeros where the clip had no decodable audio).
-    pub audio: Option<DeviceTensor>,
+    pub audio: Option<BatchTensor>,
     /// Items skipped before/within this batch because they could not be read or planned (the
     /// batch was filled from the following items instead: later steps shift).
     pub skipped: usize,
@@ -950,6 +957,12 @@ struct Fetched {
     pool: crate::decoded_pool::HostUse<crate::video_pool::PooledClip>,
 }
 
+/// A batch's frames buffer: a pooled device buffer, or a host region (Device::Cpu).
+enum BatchOut {
+    Cuda(CudaSlice<u8>),
+    Host(Arc<PinnedRegion>),
+}
+
 /// A pooled clip a batch slot is served from (slot, the clip's cell, the use's crop).
 type PoolHit = (
     usize,
@@ -967,10 +980,12 @@ struct Batch {
     frame_index: Mutex<Vec<i64>>,
     /// Crop rectangle per slot (NaN when the whole frame is output).
     crops: Mutex<Vec<[f32; 4]>>,
-    out: Mutex<Option<CudaSlice<u8>>>,
+    out: Mutex<Option<BatchOut>>,
+    /// Address of `out`'s first byte (device, or host on the CPU).
     out_ptr: u64,
-    /// Recorded on the lane stream once `out` may be written (its previous consumer is done).
-    writable: CudaEvent,
+    /// Recorded on the lane stream once `out` may be written (its previous consumer is done;
+    /// None: host output, free when handed out).
+    writable: Option<CudaEvent>,
     /// Events recorded on decoder streams after this batch's copies.
     copies: Mutex<Vec<CudaEvent>>,
     left: AtomicUsize,
@@ -1076,7 +1091,9 @@ impl Session {
             dec.set_crop(if filling { None } else { f.crop });
             let stream = dec.stream().clone();
             let st0 = dec.stats();
-            stream.wait(&b.writable).map_err(|e| e.to_string())?;
+            if let Some(ev) = &b.writable {
+                stream.wait(ev).map_err(|e| e.to_string())?;
+            }
             // Frames by pts as they come out (display order within each run).
             let mut got: HashMap<i64, forebay_cuda::Frame> = HashMap::new();
             for (g, buf) in groups.iter().zip(bufs.iter_mut()) {
@@ -1221,7 +1238,9 @@ impl Session {
             self.decoders.clear();
             let n = frames as usize * frame_bytes;
             if let Ok(stream) = self.ctx.new_stream() {
-                let _ = stream.wait(&b.writable);
+                if let Some(ev) = &b.writable {
+                    let _ = stream.wait(ev);
+                }
                 let (z, _s) = self.zero.device_ptr(&stream);
                 // SAFETY: `zero` holds >= n zero bytes; the slot is n bytes inside the batch buffer.
                 let _ = unsafe {
@@ -1474,7 +1493,7 @@ fn complete(
 /// CPU decode worker thread (libavcodec; see video_cpu).
 #[allow(clippy::too_many_arguments)]
 fn cpu_thread(
-    ctx: Arc<CudaContext>,
+    ctx: Option<Arc<CudaContext>>,
     jobs: Arc<JobQueue>,
     hybrid: bool,
     nice: i32,
@@ -1483,7 +1502,7 @@ fn cpu_thread(
     audio: Option<(u32, u32, usize)>,
     stats: Arc<LaneStats>,
 ) {
-    if ctx.bind_to_thread().is_err() {
+    if ctx.as_ref().is_some_and(|c| c.bind_to_thread().is_err()) {
         return;
     }
     if hybrid && nice != 0 {
@@ -1534,7 +1553,9 @@ fn cpu_run(w: &mut crate::video_cpu::CpuWorker, f: &mut Fetched, stats: &LaneSta
         let (ix, groups, bufs, shown, _) = f.item.as_mut().ok_or("no item")?;
         let v = ix.video.as_ref().ok_or("no video track")?;
         let hevc_tid = forebay_index::annexb::hevc_max_temporal_id(&v.param_sets);
-        w.stream().wait(&b.writable).map_err(|e| e.to_string())?;
+        if let (Some(st), Some(ev)) = (w.stream(), &b.writable) {
+            st.wait(ev).map_err(|e| e.to_string())?;
+        }
         let mut targets: HashMap<i64, Target> = HashMap::new();
         for (k, p) in shown.iter().enumerate() {
             targets
@@ -1614,11 +1635,14 @@ fn cpu_run(w: &mut crate::video_cpu::CpuWorker, f: &mut Fetched, stats: &LaneSta
                 }
                 clip.push(raw[p].clone());
             }
-            let ready = w.stream().record_event(None).map_err(|e| e.to_string())?;
+            let st = w.stream().ok_or("the decoded pool needs a CUDA device")?;
+            let ready = st.record_event(None).map_err(|e| e.to_string())?;
             fl.put(Arc::new(crate::video_pool::PooledClip::new(clip, ready)));
         }
-        let ev = w.stream().record_event(None).map_err(|e| e.to_string())?;
-        b.copies.lock().unwrap().push(ev);
+        if let Some(st) = w.stream() {
+            let ev = st.record_event(None).map_err(|e| e.to_string())?;
+            b.copies.lock().unwrap().push(ev);
+        }
         Ok(())
     })();
     stats.cpu_items.fetch_add(1, Relaxed);
@@ -1629,18 +1653,24 @@ fn cpu_run(w: &mut crate::video_cpu::CpuWorker, f: &mut Fetched, stats: &LaneSta
         debug(format_args!("CPU decode row {row}: {e}"));
         // Zero the slot (replaced by another item's frames at hand-out).
         let n = frames as usize * frame_bytes;
-        // SAFETY: the slot is n bytes inside the batch buffer; ordered after `writable`.
-        unsafe {
-            let _ = w.stream().wait(&b.writable);
-            cudarc::driver::sys::cuMemsetD8Async(
-                b.out_ptr + slot_off as u64,
-                0,
-                n,
-                w.stream().cu_stream(),
-            );
-        }
-        if let Ok(ev) = w.stream().record_event(None) {
-            b.copies.lock().unwrap().push(ev);
+        match (w.stream(), &b.writable) {
+            (Some(st), Some(wr)) => {
+                // SAFETY: the slot is n bytes inside the batch buffer; ordered after `writable`.
+                unsafe {
+                    let _ = st.wait(wr);
+                    cudarc::driver::sys::cuMemsetD8Async(
+                        b.out_ptr + slot_off as u64,
+                        0,
+                        n,
+                        st.cu_stream(),
+                    );
+                }
+                if let Ok(ev) = st.record_event(None) {
+                    b.copies.lock().unwrap().push(ev);
+                }
+            }
+            // SAFETY: host output: the slot is n bytes of the batch's region, this item's alone.
+            _ => unsafe { std::ptr::write_bytes((b.out_ptr as *mut u8).add(slot_off), 0, n) },
         }
     }
     r.is_ok()
@@ -1657,22 +1687,32 @@ pub struct VideoLane {
     window_sched: Option<Scheduler>,
     /// Set by a decode thread that panicked (next_batch reports it).
     panicked: Arc<Mutex<Option<String>>>,
-    stream: Arc<CudaStream>,
-    ctx: Arc<CudaContext>,
-    pool: BufferPool,
+    /// The lane's CUDA state (None on Device::Cpu: no context is ever created).
+    cuda: Option<VideoCuda>,
+    /// Device::Cpu: the host frame regions back to the IO stage (from the consumer's HostTensor).
+    frames_free: Option<HostFree>,
     done_rx: Receiver<Arc<Batch>>,
     pending: BTreeMap<u64, Arc<Batch>>,
     next: u64,
     n: u64,
-    /// Device pool, host free list and shape (C, S) for audio.
-    audio_pool: Option<BufferPool>,
-    audio_free: Option<SyncSender<Arc<forebay_cuda::pinned::PinnedRegion>>>,
+    /// Host free list (pinned for an upload; plain host memory on the CPU) and shape (C, S) for
+    /// audio.
+    audio_free: Option<SyncSender<Arc<PinnedRegion>>>,
     audio_shape: Option<(u32, usize)>,
-    /// Pinned audio buffers whose upload is in flight.
-    inflight: std::collections::VecDeque<(CudaEvent, Arc<forebay_cuda::pinned::PinnedRegion>)>,
     stats: Arc<LaneStats>,
     index_stats: Arc<IndexStats>,
     facts: Facts,
+}
+
+/// A video lane's CUDA state: context, lane stream, output pools, audio uploads, decoded pool.
+struct VideoCuda {
+    stream: Arc<CudaStream>,
+    ctx: Arc<CudaContext>,
+    pool: BufferPool,
+    /// Device pool for audio.
+    audio_pool: Option<BufferPool>,
+    /// Pinned audio buffers whose upload is in flight.
+    inflight: std::collections::VecDeque<(CudaEvent, Arc<PinnedRegion>)>,
     /// Decoded pool: the kernels hits are converted with (on the lane stream).
     pool_kernels: Option<crate::video_pool::Kernels>,
 }
@@ -2611,8 +2651,30 @@ impl VideoLane {
     pub fn new(cfg: VideoConfig) -> Result<Self> {
         let t_setup = std::time::Instant::now();
         let rt = cfg.tuning.runtime(2)?;
-        let ctx = CudaContext::new(cfg.device)?;
-        ctx.bind_to_thread()?;
+        if cfg.device == Device::Cpu {
+            // (The GPU-only parts, named: the CPU lane never creates a CUDA context.)
+            let gpu_only = [
+                (
+                    cfg.sessions > 0,
+                    "NVDEC sessions (decode on the CPU: sessions = 0)",
+                ),
+                (cfg.gpu_pool_bytes > 0, "the GPU decoded pool (gpu_pool_mb)"),
+            ];
+            if let Some((_, what)) = gpu_only.iter().find(|(on, _)| *on) {
+                return Err(Error::Other(format!(
+                    "{what} needs a CUDA device: the CPU video lane decodes, converts and resizes \
+                     on its CPU decode threads"
+                )));
+            }
+        }
+        let ctx = match cfg.device {
+            Device::Cpu => None,
+            Device::Cuda(d) => {
+                let ctx = CudaContext::new(d)?;
+                ctx.bind_to_thread()?;
+                Some(ctx)
+            }
+        };
         // Heap, not pinned: nothing is DMA'd from it (NVDEC takes the bitstream from host memory, the
         // CPU decoders read it; GPU copies come from their own pinned rings), and pinning 256 MiB
         // took 145 ms of the lane's start-up. (Sizing it to the source - a 6.9 MB dataset holds
@@ -2644,7 +2706,7 @@ impl VideoLane {
             .setup_ns
             .store(t_setup.elapsed().as_nanos() as u64, Relaxed);
 
-        let stream = ctx.new_stream()?;
+        let stream = ctx.as_ref().map(|c| c.new_stream()).transpose()?;
         let slot_bytes = shapes
             .iter()
             .map(|&(f, h, w)| f as usize * 3 * (h * w) as usize)
@@ -2660,7 +2722,16 @@ impl VideoLane {
         } else {
             0
         };
-        let pool = BufferPool::new(ctx.clone(), out_bytes, cfg.max_batches_out + hybrid_extra);
+        let pool = ctx
+            .as_ref()
+            .map(|c| BufferPool::new(c.clone(), out_bytes, cfg.max_batches_out + hybrid_extra));
+        // On the CPU: host regions instead, one per batch in flight plus those the consumer holds
+        // (they come back when its HostTensors drop).
+        // (The device pool's count, plus the max_batches_out batches the consumer may hold.)
+        let frames_free = match &ctx {
+            None => Some(HostFree::new(2 * cfg.max_batches_out.max(1), out_bytes)?),
+            Some(_) => None,
+        };
 
         let jobs = Arc::new(JobQueue::new(cfg.lookahead.max(1)));
         let hybrid = cfg.sessions > 0 && cfg.cpu_decoders > 0;
@@ -2684,30 +2755,36 @@ impl VideoLane {
             )
         });
         let audio_bytes = audio_shape.map_or(0, |(c, n)| cfg.batch * c as usize * n * 4);
+        // (On the CPU the consumer holds up to max_batches_out of them as its HostTensors.)
+        let n_audio = 3 + if ctx.is_none() {
+            cfg.max_batches_out
+        } else {
+            0
+        };
         let (audio_free_tx, audio_free2) = if audio_bytes > 0 {
-            let (tx, rx) = sync_channel::<Arc<forebay_cuda::pinned::PinnedRegion>>(3);
-            for _ in 0..3 {
-                tx.send(Arc::new(forebay_cuda::pinned::PinnedRegion::alloc(
-                    &ctx,
-                    audio_bytes,
-                )?))
-                .map_err(|e| Error::Other(e.to_string()))?;
+            let (tx, rx) = sync_channel::<Arc<PinnedRegion>>(n_audio);
+            for _ in 0..n_audio {
+                tx.send(Arc::new(PinnedRegion::new(ctx.as_ref(), audio_bytes)?))
+                    .map_err(|e| Error::Other(e.to_string()))?;
             }
             (Some(tx), Some(rx))
         } else {
             (None, None)
         };
-        let audio_pool = (audio_bytes > 0)
-            .then(|| BufferPool::new(ctx.clone(), audio_bytes, cfg.max_batches_out));
+        let audio_pool = ctx
+            .as_ref()
+            .filter(|_| audio_bytes > 0)
+            .map(|c| BufferPool::new(c.clone(), audio_bytes, cfg.max_batches_out));
         if cfg.sessions + cfg.cpu_decoders == 0 {
             return Err(Error::Other(
                 "no decoders: sessions and cpu_decoders are both 0".into(),
             ));
         }
-        let pool_kernels = if cfg.gpu_pool_bytes > 0 {
-            Some(crate::video_pool::Kernels::new(&ctx).map_err(Error::Other)?)
-        } else {
-            None
+        let pool_kernels = match &ctx {
+            Some(c) if cfg.gpu_pool_bytes > 0 => {
+                Some(crate::video_pool::Kernels::new(c).map_err(Error::Other)?)
+            }
+            _ => None,
         };
         let pool_cap = cfg.gpu_pool_bytes as u64;
         // A decode thread that panics is reported by next_batch (else its queue would stall).
@@ -2739,7 +2816,8 @@ impl VideoLane {
                 ))?;
         }
         for _ in 0..cfg.sessions {
-            let (c, j, d, st) = (ctx.clone(), jobs.clone(), done_tx.clone(), stats.clone());
+            let c = ctx.clone().expect("NVDEC sessions imply a CUDA device");
+            let (j, d, st) = (jobs.clone(), done_tx.clone(), stats.clone());
             let aout = cfg.audio.zip(audio_shape).map(|(a, (c, n))| (a.rate, c, n));
             std::thread::Builder::new()
                 .name("forebay-nvdec".into())
@@ -2791,7 +2869,7 @@ impl VideoLane {
         let wcache = window.clone();
         let window_sched = window.as_ref().map(|(_, rc)| rc.scheduler().clone());
         let no_skip = bucketed || window.is_some();
-        let (sched2, rows2, objects2, pool2, stream2, ctx2, stats2) = (
+        let (sched2, rows2, objects2, pool2, stream2, ctx2, stats2, frames_rx) = (
             sched.clone(),
             rows.clone(),
             objects.clone(),
@@ -2799,6 +2877,7 @@ impl VideoLane {
             stream.clone(),
             ctx.clone(),
             stats.clone(),
+            frames_free.clone(),
         );
         let shapes2 = shapes.clone();
         let crops = Arc::new(cfg.crops.clone());
@@ -2995,17 +3074,29 @@ impl VideoLane {
                 }
                 if slot == 0 {
                     // New batch: its buffer, writable once the previous consumer released it.
-                    let got = tokio::task::block_in_place(|| {
-                        let _ = ctx2.bind_to_thread();
-                        let out = pool2.get(&stream2)?;
-                        let ev = ctx2.new_event(None)?;
-                        ev.record(&stream2)?;
-                        Ok::<_, Error>((out, ev))
+                    let got = tokio::task::block_in_place(|| match (&ctx2, &pool2, &stream2) {
+                        (Some(ctx2), Some(pool2), Some(stream2)) => {
+                            let _ = ctx2.bind_to_thread();
+                            let out = pool2.get(stream2)?;
+                            let ev = ctx2.new_event(None)?;
+                            ev.record(stream2)?;
+                            let p = {
+                                let (p, _sync) = out.device_ptr(stream2);
+                                p
+                            };
+                            Ok::<_, Error>((p, BatchOut::Cuda(out), Some(ev)))
+                        }
+                        _ => {
+                            // (The consumer hands the region back by dropping its HostTensor.)
+                            let r = frames_rx
+                                .as_ref()
+                                .expect("host frame regions on the CPU")
+                                .take()?;
+                            Ok((r.as_ptr() as u64, BatchOut::Host(r), None))
+                        }
                     });
-                    let Ok((out, writable)) = got else { return };
-                    let ptr = {
-                        let (p, _sync) = out.device_ptr(&stream2);
-                        p
+                    let Ok((ptr, out, writable)) = got else {
+                        return;
                     };
                     let audio_buf = match &audio_free2 {
                         Some(rx) => {
@@ -3113,6 +3204,17 @@ impl VideoLane {
             bucket_videos,
             remote,
         };
+        let cuda = match (ctx, stream, pool) {
+            (Some(ctx), Some(stream), Some(pool)) => Some(VideoCuda {
+                stream,
+                ctx,
+                pool,
+                audio_pool,
+                inflight: std::collections::VecDeque::new(),
+                pool_kernels,
+            }),
+            _ => None,
+        };
         Ok(VideoLane {
             panicked,
             window_sched,
@@ -3123,20 +3225,16 @@ impl VideoLane {
             rt,
             io,
             sched,
-            stream,
-            ctx,
-            pool,
+            cuda,
+            frames_free,
             done_rx,
             pending: BTreeMap::new(),
             n,
-            audio_pool,
             audio_free: audio_free_tx,
             audio_shape,
-            inflight: std::collections::VecDeque::new(),
             stats,
             index_stats,
             facts,
-            pool_kernels,
         })
     }
 
@@ -3163,11 +3261,14 @@ impl VideoLane {
 
     /// Pinned audio buffers whose upload completed go back to the reader.
     fn retire_audio(&mut self) {
-        while let Some((ev, _)) = self.inflight.front() {
+        let Some(cu) = self.cuda.as_mut() else {
+            return;
+        };
+        while let Some((ev, _)) = cu.inflight.front() {
             if !ev.is_complete() {
                 break;
             }
-            let (_, r) = self.inflight.pop_front().unwrap();
+            let (_, r) = cu.inflight.pop_front().unwrap();
             if let Some(tx) = &self.audio_free {
                 let _ = tx.send(r);
             }
@@ -3176,7 +3277,9 @@ impl VideoLane {
 
     /// The next batch in step order (blocks until its clips are decoded; GPU work is not waited on).
     pub fn next_batch(&mut self) -> Result<VideoBatch> {
-        self.ctx.bind_to_thread()?;
+        if let Some(cu) = &self.cuda {
+            cu.ctx.bind_to_thread()?;
+        }
         let t_wait = std::time::Instant::now();
         let wait = crate::trace::span(c"video.wait");
         let b = loop {
@@ -3210,19 +3313,23 @@ impl VideoLane {
         }
         self.jobs.next.store(self.next + 1, Relaxed);
         self.jobs.cv.notify_all();
-        for ev in b.copies.lock().unwrap().drain(..) {
-            self.stream.wait(&ev)?;
+        if let Some(cu) = &self.cuda {
+            for ev in b.copies.lock().unwrap().drain(..) {
+                cu.stream.wait(&ev)?;
+            }
         }
         self.next += 1;
         let (frames, h, w) = b.shape;
         let hits = std::mem::take(&mut *b.hits.lock().unwrap());
-        if let (false, Some(k)) = (hits.is_empty(), &self.pool_kernels) {
+        if let (false, Some(cu)) = (hits.is_empty(), &self.cuda)
+            && let Some(k) = &cu.pool_kernels
+        {
             let slot_bytes = frames as u64 * 3 * (h * w) as u64;
             for (slot, cell, crop) in hits {
                 let served = match cell.wait() {
                     Some(clip) if clip.frames.len() == frames as usize => k
                         .serve(
-                            &self.stream,
+                            &cu.stream,
                             &clip,
                             crop,
                             b.out_ptr + slot as u64 * slot_bytes,
@@ -3243,7 +3350,7 @@ impl VideoLane {
             }
         }
         // Decode failures: fill the slot with a copy of the next decoded item (cyclically), frames on
-        // the lane stream and audio in the pinned buffer before its upload.
+        // the lane stream (host: a copy) and audio in the pinned buffer before its upload.
         let failed = b.failed.lock().unwrap().clone();
         let mut replaced = Vec::new();
         if failed.iter().any(|&f| f) && failed.iter().any(|&f| !f) {
@@ -3254,18 +3361,26 @@ impl VideoLane {
                     .map(|d| (s + d) % bsz)
                     .find(|&k| !failed[k])
                     .unwrap();
-                // SAFETY: both slots lie inside the batch buffer; ordered on the lane stream after
-                // the sessions' copies (waited on above).
-                let r = unsafe {
-                    sys::cuMemcpyDtoDAsync_v2(
-                        b.out_ptr + (s * slot_bytes) as u64,
-                        b.out_ptr + (src * slot_bytes) as u64,
-                        slot_bytes,
-                        self.stream.cu_stream(),
-                    )
-                };
-                if r != sys::CUresult::CUDA_SUCCESS {
-                    return Err(Error::Other(format!("replace copy: {r:?}")));
+                let (to, from) = (
+                    b.out_ptr + (s * slot_bytes) as u64,
+                    b.out_ptr + (src * slot_bytes) as u64,
+                );
+                match &self.cuda {
+                    Some(cu) => {
+                        // SAFETY: both slots lie inside the batch buffer; ordered on the lane
+                        // stream after the sessions' copies (waited on above).
+                        let r = unsafe {
+                            sys::cuMemcpyDtoDAsync_v2(to, from, slot_bytes, cu.stream.cu_stream())
+                        };
+                        if r != sys::CUresult::CUDA_SUCCESS {
+                            return Err(Error::Other(format!("replace copy: {r:?}")));
+                        }
+                    }
+                    // SAFETY: host output: both slots lie inside the batch's region (distinct
+                    // slots); the decode workers are done with this batch.
+                    None => unsafe {
+                        std::ptr::copy_nonoverlapping(from as *const u8, to as *mut u8, slot_bytes)
+                    },
                 }
                 if let (Some(region), Some((c, n))) = (&b.audio, self.audio_shape) {
                     let per = c as usize * n;
@@ -3278,52 +3393,86 @@ impl VideoLane {
                 replaced.push((s, src));
             }
         }
-        // Audio: one H2D of the batch's pinned [B, C, S] buffer (released once the copy is done).
-        let audio = match (&self.audio_pool, &b.audio, self.audio_shape) {
-            (Some(pool), Some(region), Some((c, n))) => {
-                let bytes = self.cfg.batch * c as usize * n * 4;
-                let mut dst = pool.get(&self.stream)?;
-                // SAFETY: the region holds `bytes` floats written by the sessions (every slot written
-                // or zero-filled) and stays alive in `inflight` until the event below completes.
-                let host = unsafe { std::slice::from_raw_parts(region.as_ptr(), bytes) };
-                self.stream
-                    .memcpy_htod(host, &mut dst.slice_mut(0..bytes))?;
-                let done = self.ctx.new_event(None)?;
-                done.record(&self.stream)?;
-                self.inflight.push_back((done, region.clone()));
-                Some((dst, pool.clone(), c, n))
-            }
-            _ => None,
-        };
-        let ready = Arc::new(self.ctx.new_event(None)?);
-        ready.record(&self.stream)?;
-        let audio = audio.map(|(dst, pool, c, n)| {
-            DeviceTensor::new(
-                dst,
-                pool,
-                self.stream.clone(),
-                vec![self.cfg.batch as i64, c as i64, n as i64],
-                DType::F32,
-                ready.clone(),
-                self.cfg.device as i32,
-            )
-        });
         let out = b
             .out
             .lock()
             .unwrap()
             .take()
             .ok_or_else(|| Error::Other("batch taken".into()))?;
+        let fshape = vec![self.cfg.batch as i64, frames as i64, 3, h as i64, w as i64];
+        let (frames, audio) = match (&mut self.cuda, out) {
+            (Some(cu), BatchOut::Cuda(out)) => {
+                // Audio: one H2D of the batch's pinned [B, C, S] buffer (released once the copy is
+                // done).
+                let audio = match (&cu.audio_pool, &b.audio, self.audio_shape) {
+                    (Some(pool), Some(region), Some((c, n))) => {
+                        let bytes = self.cfg.batch * c as usize * n * 4;
+                        let mut dst = pool.get(&cu.stream)?;
+                        // SAFETY: the region holds `bytes` floats written by the sessions (every
+                        // slot written or zero-filled) and stays alive in `inflight` until the
+                        // event below completes.
+                        let host = unsafe { std::slice::from_raw_parts(region.as_ptr(), bytes) };
+                        cu.stream.memcpy_htod(host, &mut dst.slice_mut(0..bytes))?;
+                        let done = cu.ctx.new_event(None)?;
+                        done.record(&cu.stream)?;
+                        cu.inflight.push_back((done, region.clone()));
+                        Some((dst, pool.clone(), c, n))
+                    }
+                    _ => None,
+                };
+                let ready = Arc::new(cu.ctx.new_event(None)?);
+                ready.record(&cu.stream)?;
+                let ordinal = cu.ctx.ordinal() as i32;
+                let audio = audio.map(|(dst, pool, c, n)| {
+                    BatchTensor::Cuda(DeviceTensor::new(
+                        dst,
+                        pool,
+                        cu.stream.clone(),
+                        vec![self.cfg.batch as i64, c as i64, n as i64],
+                        DType::F32,
+                        ready.clone(),
+                        ordinal,
+                    ))
+                });
+                let frames = BatchTensor::Cuda(DeviceTensor::new(
+                    out,
+                    cu.pool.clone(),
+                    cu.stream.clone(),
+                    fshape,
+                    DType::U8,
+                    ready,
+                    ordinal,
+                ));
+                (frames, audio)
+            }
+            (None, BatchOut::Host(region)) => {
+                // The host regions themselves are the batch: back to the lane once dropped.
+                let frames = HostTensor::new(
+                    region,
+                    0,
+                    self.frames_free.as_ref().map(|f| f.tx.clone()),
+                    fshape,
+                    DType::U8,
+                )?;
+                let audio = match (&b.audio, self.audio_shape) {
+                    (Some(region), Some((c, n))) => Some(BatchTensor::Host(HostTensor::new(
+                        region.clone(),
+                        0,
+                        self.audio_free.clone(),
+                        vec![self.cfg.batch as i64, c as i64, n as i64],
+                        DType::F32,
+                    )?)),
+                    _ => None,
+                };
+                (BatchTensor::Host(frames), audio)
+            }
+            _ => {
+                return Err(Error::Other(
+                    "video batch: output and lane device differ".into(),
+                ));
+            }
+        };
         let shape = b.shape;
-        let frames = DeviceTensor::new(
-            out,
-            self.pool.clone(),
-            self.stream.clone(),
-            vec![self.cfg.batch as i64, frames as i64, 3, h as i64, w as i64],
-            DType::U8,
-            ready,
-            self.cfg.device as i32,
-        );
         Ok(VideoBatch {
             step: b.step,
             frames,
@@ -3406,12 +3555,19 @@ impl Drop for VideoLane {
         // Stop the decoders (they drain and exit) and any IO waiting for an output buffer, so the
         // lane's threads, decoders and device memory go with it.
         self.jobs.close();
-        self.pool.close();
-        if let Some(p) = &self.audio_pool {
-            p.close();
+        if let Some(f) = &self.frames_free {
+            f.close();
+        }
+        if let Some(cu) = &self.cuda {
+            cu.pool.close();
+            if let Some(p) = &cu.audio_pool {
+                p.close();
+            }
         }
         self.io.abort();
-        let _ = self.stream.synchronize();
+        if let Some(cu) = &self.cuda {
+            let _ = cu.stream.synchronize();
+        }
         let rt = std::mem::replace(
             &mut self.rt,
             tokio::runtime::Builder::new_current_thread()

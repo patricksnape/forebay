@@ -70,7 +70,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let c0 = forebay_core::stats::process_cpu_seconds();
     for i in 0..steps + 3 {
         let b = lane.next_batch()?;
-        b.frames.ready.synchronize()?;
+        let forebay_engine::BatchTensor::Cuda(frames) = &b.frames else {
+            return Err("this example runs the lane on a CUDA device".into());
+        };
+        frames.ready.synchronize()?;
         if first.is_none() {
             first = Some(t.elapsed());
         }
@@ -80,11 +83,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 b.step, b.rows, b.skipped, b.replaced, b.end_position
             );
             // Sanity: copy the batch back, check frames are non-trivial and change over time.
-            let n = b.frames.bytes();
+            let n = frames.bytes();
             let mut host = vec![0u8; n];
             // SAFETY: the tensor holds n bytes and is ready (synchronised above).
             let r = unsafe {
-                cudarc::driver::sys::cuMemcpyDtoH_v2(host.as_mut_ptr().cast(), b.frames.ptr(), n)
+                cudarc::driver::sys::cuMemcpyDtoH_v2(host.as_mut_ptr().cast(), frames.ptr(), n)
             };
             assert_eq!(r, cudarc::driver::sys::CUresult::CUDA_SUCCESS);
             if let Some(p) = opt("--dump") {
@@ -110,7 +113,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!(
                 "batch {} shape {:?}: clip0 frame means {:.1} {:.1} {:.1}; mean |frame diff| {:.2}; starts {:?}; rows {:?}",
                 b.step,
-                b.frames.shape,
+                frames.shape,
                 mean(0),
                 mean(1),
                 mean(b.shape.0 as usize - 1),

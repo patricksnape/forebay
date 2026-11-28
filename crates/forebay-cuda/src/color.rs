@@ -83,8 +83,139 @@ impl ColorParams {
     }
 }
 
-/// CPU reference of the `nv12_to_rgb` kernel (same maths), used by tests.
-/// `nv12` is packed: `sw * sh` luma bytes then `sw * sh / 2` interleaved chroma bytes.
+/// A decoded frame's planes in host memory for [`convert_host`]: each plane's bytes and pitch.
+#[derive(Clone, Copy, Debug)]
+pub struct HostPlanes<'a> {
+    pub y: (&'a [u8], usize),
+    pub u: (&'a [u8], usize),
+    pub v: (&'a [u8], usize),
+    /// 4:2:0 chroma (half resolution, (w + 1) / 2 x (h + 1) / 2); false: 4:4:4 (full resolution).
+    pub half: bool,
+}
+
+/// Per output column (or row): the two source samples and the weight of the second, for one plane.
+struct Taps {
+    i0: Vec<usize>,
+    i1: Vec<usize>,
+    f: Vec<f32>,
+}
+
+impl Taps {
+    /// Bilinear taps of positions `x` (source pixels, clamped to [0, n - 1]) as the kernel's
+    /// `_sample` takes them.
+    fn of(x: impl Iterator<Item = f32>, n: usize) -> Taps {
+        let (mut i0, mut i1, mut f) = (Vec::new(), Vec::new(), Vec::new());
+        for x in x {
+            let x = x.clamp(0.0, (n - 1) as f32);
+            let x0 = x as usize;
+            i0.push(x0);
+            i1.push((x0 + 1).min(n - 1));
+            f.push(x - x0 as f32);
+        }
+        Taps { i0, i1, f }
+    }
+}
+
+/// The CPU counterpart of the `color_convert` kernel (forebay.kernels.color, the same maths):
+/// the `rect` (rx, ry, rw, rh; None: the whole frame; may reach past it) of an sw x sh frame,
+/// bilinear at pixel centres (align_corners false) with chroma sampled at its own resolution, the
+/// BT.601 / 709 / 2020 matrix of `cp` (or G, B, R planes), into a dw x dh RGB frame `out`
+/// (planar [3, dh, dw] or packed [dh, dw, 3]); outside the frame edge pixels repeat, or `cp.pad`.
+/// Equal to the GPU kernel up to its fused multiply-adds (at most one level, rarely).
+#[allow(clippy::too_many_arguments)]
+pub fn convert_host(
+    planes: HostPlanes<'_>,
+    sw: usize,
+    sh: usize,
+    out: &mut [u8],
+    dw: usize,
+    dh: usize,
+    planar: bool,
+    cp: &ColorParams,
+    rect: Option<[f32; 4]>,
+) {
+    assert!(out.len() >= 3 * dw * dh, "convert_host: output too small");
+    let [rx, ry, rw, rh] = rect.unwrap_or([0.0, 0.0, sw as f32, sh as f32]);
+    // (as the kernel: rx + (d + 0.5) * rw / dw - 0.5, in float32)
+    let pos = |d: usize, r0: f32, rl: f32, n: usize| r0 + (d as f32 + 0.5) * rl / n as f32 - 0.5;
+    let xs: Vec<f32> = (0..dw).map(|d| pos(d, rx, rw, dw)).collect();
+    let ys: Vec<f32> = (0..dh).map(|d| pos(d, ry, rh, dh)).collect();
+    let half = |p: f32| (p + 0.5) * 0.5 - 0.5;
+    let (cw, ch) = if planes.half {
+        (sw.div_ceil(2), sh.div_ceil(2))
+    } else {
+        (sw, sh)
+    };
+    let lx = Taps::of(xs.iter().copied(), sw);
+    let ly = Taps::of(ys.iter().copied(), sh);
+    let (cx, cy) = if planes.half {
+        (
+            Taps::of(xs.iter().map(|&x| half(x)), cw),
+            Taps::of(ys.iter().map(|&y| half(y)), ch),
+        )
+    } else {
+        (
+            Taps::of(xs.iter().copied(), cw),
+            Taps::of(ys.iter().copied(), ch),
+        )
+    };
+    let pad = (cp.pad >= 0).then(|| {
+        let p = cp.pad;
+        [
+            ((p >> 16) & 255) as u8,
+            ((p >> 8) & 255) as u8,
+            (p & 255) as u8,
+        ]
+    });
+    let out_x: Vec<bool> = xs
+        .iter()
+        .map(|&x| x < -0.5 || x > sw as f32 - 0.5)
+        .collect();
+    let u8_ = |v: f32| v.round_ties_even().clamp(0.0, 255.0) as u8;
+    let plane = dw * dh;
+    let sample = |(p, pitch): (&[u8], usize), tx: &Taps, ty: &Taps, dx: usize, dy: usize| {
+        let (r0, r1, fy) = (ty.i0[dy] * pitch, ty.i1[dy] * pitch, ty.f[dy]);
+        let (x0, x1, fx) = (tx.i0[dx], tx.i1[dx], tx.f[dx]);
+        let (a, b) = (p[r0 + x0] as f32, p[r0 + x1] as f32);
+        let (c, d) = (p[r1 + x0] as f32, p[r1 + x1] as f32);
+        (a * (1.0 - fx) + b * fx) * (1.0 - fy) + (c * (1.0 - fx) + d * fx) * fy
+    };
+    for (dy, &sy) in ys.iter().enumerate() {
+        let row_out = sy < -0.5 || sy > sh as f32 - 0.5;
+        for (dx, &col_out) in out_x.iter().enumerate() {
+            let rgb = match pad {
+                Some(p) if row_out || col_out => p,
+                _ => {
+                    let y = sample(planes.y, &lx, &ly, dx, dy);
+                    let u = sample(planes.u, &cx, &cy, dx, dy);
+                    let v = sample(planes.v, &cx, &cy, dx, dy);
+                    if cp.gbr != 0 && !planes.half {
+                        [u8_(v), u8_(y), u8_(u)]
+                    } else {
+                        let yy = (y - cp.y_off) * cp.y_scale;
+                        let (u, v) = ((u - 128.0) * cp.c_scale, (v - 128.0) * cp.c_scale);
+                        [
+                            u8_(yy + cp.r_cr * v),
+                            u8_(yy + cp.g_cb * u + cp.g_cr * v),
+                            u8_(yy + cp.b_cb * u),
+                        ]
+                    }
+                }
+            };
+            let i = dy * dw + dx;
+            for (c, val) in rgb.into_iter().enumerate() {
+                if planar {
+                    out[c * plane + i] = val
+                } else {
+                    out[3 * i + c] = val
+                }
+            }
+        }
+    }
+}
+
+/// [`convert_host`] of a packed NV12 frame (`sw * sh` luma bytes, then `sw * sh / 2` interleaved
+/// chroma bytes; even sizes), whole frame: the tests' reference.
 pub fn nv12_to_rgb_reference(
     nv12: &[u8],
     sw: usize,
@@ -95,56 +226,20 @@ pub fn nv12_to_rgb_reference(
     cp: ColorParams,
 ) -> Vec<u8> {
     let (luma, chroma) = nv12.split_at(sw * sh);
-    let sample = |p: &[u8],
-                  pitch: usize,
-                  w: usize,
-                  h: usize,
-                  stride: usize,
-                  comp: usize,
-                  x: f32,
-                  y: f32|
-     -> f32 {
-        let x = x.clamp(0.0, (w - 1) as f32);
-        let y = y.clamp(0.0, (h - 1) as f32);
-        let (x0, y0) = (x as usize, y as usize);
-        let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
-        let at = |xx: usize, yy: usize| p[yy * pitch + xx * stride + comp] as f32;
-        (at(x0, y0) * (1.0 - fx) + at(x1, y0) * fx) * (1.0 - fy)
-            + (at(x0, y1) * (1.0 - fx) + at(x1, y1) * fx) * fy
-    };
-    let clamp = |v: f32| v.round_ties_even().clamp(0.0, 255.0) as u8;
-    let (cw, ch) = (sw.div_ceil(2), sh.div_ceil(2));
+    let (u, v): (Vec<u8>, Vec<u8>) = chroma
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| (p[0], p[1]))
+        .unzip();
     let mut out = vec![0u8; dw * dh * 3];
-    for dy in 0..dh {
-        for dx in 0..dw {
-            let sx = (dx as f32 + 0.5) * sw as f32 / dw as f32 - 0.5;
-            let sy = (dy as f32 + 0.5) * sh as f32 / dh as f32 - 0.5;
-            let yv = if sw == dw && sh == dh {
-                luma[dy * sw + dx] as f32
-            } else {
-                sample(luma, sw, sw, sh, 1, 0, sx, sy)
-            };
-            let (cx, cy) = ((sx + 0.5) * 0.5 - 0.5, (sy + 0.5) * 0.5 - 0.5);
-            let u = sample(chroma, sw, cw, ch, 2, 0, cx, cy);
-            let v = sample(chroma, sw, cw, ch, 2, 1, cx, cy);
-            let y = (yv - cp.y_off) * cp.y_scale;
-            let (u, v) = ((u - 128.0) * cp.c_scale, (v - 128.0) * cp.c_scale);
-            let rgb = [
-                clamp(y + cp.r_cr * v),
-                clamp(y + cp.g_cb * u + cp.g_cr * v),
-                clamp(y + cp.b_cb * u),
-            ];
-            let i = dy * dw + dx;
-            for (c, val) in rgb.into_iter().enumerate() {
-                if planar {
-                    out[c * dw * dh + i] = val
-                } else {
-                    out[3 * i + c] = val
-                }
-            }
-        }
-    }
+    let planes = HostPlanes {
+        y: (luma, sw),
+        u: (&u, sw / 2),
+        v: (&v, sw / 2),
+        half: true,
+    };
+    convert_host(planes, sw, sh, &mut out, dw, dh, planar, &cp, None);
     out
 }
 

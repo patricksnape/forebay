@@ -15,11 +15,13 @@ round(seconds x fps)).
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 
 from forebay._typing import Batch, I64, NDArray
+from forebay.arrays import library
 
 
 def bounds(groups: npt.ArrayLike) -> tuple[I64, I64]:
@@ -65,7 +67,8 @@ def gather(values: npt.ArrayLike, anchors: npt.ArrayLike, deltas: Iterable[int],
 class Offsets:
     """Map stage behind `Pipeline.offsets`: add the rows around each sample's anchor.
 
-    Adds `batch[out]` (`[B, K, ...]`, one entry per delta, on the batch's device) and
+    Adds `batch[out]` (`[B, K, ...]`, one entry per delta, in the batch's array library and on its
+    device: NumPy on the CPU path) and
     `batch[out + "_is_pad"]` (bool `[B, K]`, true where the row fell outside the anchor's group and
     was clamped).
 
@@ -93,13 +96,36 @@ class Offsets:
         self.key, self.out = key, out
 
     def __call__(self, batch: Batch) -> Batch:
-        """Return `batch` with the gathered rows and their padding mask added."""
-        import torch
+        """Return `batch` with the gathered rows and their padding mask added.
 
+        The outputs follow the batch's arrays: on the device of its first PyTorch / JAX / CuPy array
+        (`to_torch`, `to_jax`), else NumPy arrays (`to_numpy()`, `to_dlpack`, the CPU path: no array
+        library is imported).
+        """
         anchors = np.asarray(batch[self.key]).reshape(-1)
         v, pad = gather(self.values, anchors, self.deltas, self.start, self.end)
-        dev = next((x.device for x in batch.values() if isinstance(x, torch.Tensor) and x.is_cuda), "cpu")
         out = dict(batch)
-        out[self.out] = torch.as_tensor(v).to(dev, non_blocking=True)
-        out[f"{self.out}_is_pad"] = torch.as_tensor(pad).to(dev, non_blocking=True)
+        like = next((x for x in batch.values() if library(x) in ("torch", "jax", "cupy")), None)
+        out[self.out] = _as_like(v, like)
+        out[f"{self.out}_is_pad"] = _as_like(pad, like)
         return out
+
+
+def _as_like(a: np.ndarray, like: object) -> Any:
+    """Host array `a` as an array of `like`'s library on its device (None: `a` itself, NumPy)."""
+    lib = library(like)
+    if like is None or lib not in ("torch", "jax", "cupy"):
+        return a
+    if lib == "torch":
+        import torch
+
+        assert isinstance(like, torch.Tensor)
+        return torch.as_tensor(a).to(like.device, non_blocking=True)
+    if lib == "jax":
+        import jax
+
+        return jax.device_put(a, next(iter(like.devices())))  # type: ignore[attr-defined]
+    import cupy
+
+    with like.device:  # type: ignore[attr-defined]
+        return cupy.asarray(a)

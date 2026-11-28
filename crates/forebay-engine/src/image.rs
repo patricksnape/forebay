@@ -603,7 +603,7 @@ pub struct ImageBatch {
     /// The plan unit of every image (clips: its clip's unit; otherwise its row).
     pub units: Vec<u64>,
     /// Clips with an extra column: uint8 [B, bytes] (zeros where it failed).
-    pub extra: Option<DeviceTensor>,
+    pub extra: Option<BatchTensor>,
     /// Items that failed to decode (their slot repeats another item of the batch).
     pub failures: usize,
     /// Unreadable items skipped before / within this batch (filled from the following items: later
@@ -719,6 +719,10 @@ struct GpuDecode {
 }
 
 const REGION_PAD: usize = 256;
+
+/// Resize::Cpu: largest edge-extended frame (pixels) a clip box past the frame is resized over
+/// (larger boxes fail the item).
+const MAX_EXTENDED_PX: usize = 64 << 20;
 
 /// Resize::Cpu: where the finished planar batch starts in a staging region (after the zero pixel,
 /// aligned for the host consumers a CPU lane hands the region to).
@@ -1071,6 +1075,9 @@ struct Aug {
     full: bool,
     crop: CropMode,
     interp: Interp,
+    /// Resize::Cpu with clip extras: where clip c's decoded extra goes in the staging region
+    /// (`cpu_extra + c * bytes`, after the finished images; 0: no extras).
+    cpu_extra: usize,
 }
 
 /// splitmix64 stream keyed by (seed, position): the item's augmentation draws.
@@ -1409,8 +1416,52 @@ struct CpuResize {
     lossless: Vec<u8>,
     rs: fast_image_resize::Resizer,
     dst: fast_image_resize::images::Image<'static>,
+    /// The resized part of a box that reaches past the image (packed RGB), reused.
+    part: Vec<u8>,
 }
 
+/// One axis of a source box `[c0, c0 + n_out s)` over an image of `n_src` pixels, resized to
+/// `n_out` output pixels of `s` source pixels each: the output range `[a, b)` whose footprints lie
+/// inside the image, and each output pixel's weight where the box pads (1 inside, 0 past the
+/// image, partial at its edges): as the GPU kernel weighs them, the share of the footprint's
+/// n = clamp(ceil(s), 1, 4) samples inside the image (bilinear), or whether its centre is
+/// (`bicubic`, whose taps are normalised over the image).
+struct Axis {
+    a: usize,
+    b: usize,
+    cover: Vec<f32>,
+}
+
+impl Axis {
+    fn of(c0: f64, s: f64, n_src: u32, n_out: u32, bicubic: bool) -> Axis {
+        let n = n_src as f64;
+        // (1e-6: a box ending exactly at the image edge keeps its last pixel.)
+        let a = ((-c0 / s - 1e-6).ceil().max(0.0) as usize).min(n_out as usize);
+        let b = (((n - c0) / s + 1e-6).floor().max(0.0) as usize).clamp(a, n_out as usize);
+        let k = (s.ceil() as usize).clamp(1, 4);
+        let cover = (0..n_out as usize)
+            .map(|u| {
+                let inside = |f: f64| (0.0..=n).contains(&(c0 + (u as f64 + f) * s));
+                if bicubic {
+                    inside(0.5) as u32 as f32
+                } else {
+                    (0..k)
+                        .filter(|&i| inside((i as f64 + 0.5) / k as f64))
+                        .count() as f32
+                        / k as f32
+                }
+            })
+            .collect();
+        Axis { a, b, cover }
+    }
+}
+
+/// Decode an item and lay it out at its slot: resized, flipped, planar. The box is the item's crop
+/// draw (`fixed`: a clip's box). A box reaching past the image is black there where the crop mode
+/// pads (letterbox bars, detection canvases: the part inside the image is resized, edge pixels
+/// weighted by their coverage as the GPU kernel's footprint average does), and repeats the image's
+/// edge pixels otherwise (clip boxes past the frame, as the kernel clamps its samples).
+#[allow(clippy::too_many_arguments)]
 fn decode_one_cpu(
     dec: &mut Decoder,
     cr: &mut CpuResize,
@@ -1418,16 +1469,27 @@ fn decode_one_cpu(
     slot: usize,
     jpeg: &[u8],
     position: u64,
+    fixed: Option<[f32; 4]>,
     aug: Aug,
 ) -> Option<()> {
-    use fast_image_resize::images::ImageRef;
+    use fast_image_resize::images::{Image, ImageRef};
     use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions};
     let mut rng = Rng::new(aug.seed, position);
-    // (decoded width, height, bytes, the crop inside them, flip): lossless images (PNG, AVIF,
-    // FBZC) whole, as the GPU path decodes them (decode_png); JPEG cropped and DCT-scaled.
-    let (dw, dh, n, crop, flip) = if forebay_image::is_lossless(jpeg, aug.format) {
+    let rect = |r: [f32; 4]| forebay_image::Rect {
+        x: r[0] as f64,
+        y: r[1] as f64,
+        w: r[2] as f64,
+        h: r[3] as f64,
+    };
+    // (decoded width, height, bytes, the box in them, flags): lossless images (PNG, AVIF, FBZC)
+    // whole, as the GPU path decodes them (decode_png); JPEG cropped (to the box's part inside the
+    // image) and DCT-scaled.
+    let (dw, dh, n, crop, flags) = if forebay_image::is_lossless(jpeg, aug.format) {
         let (w, h) = forebay_image::lossless_size(jpeg, aug.format).ok()?;
-        let (crop, flags) = item_crop(&aug, w, h, &mut rng);
+        let (crop, flags) = match fixed {
+            Some(r) => (rect(r), 0),
+            None => item_crop(&aug, w, h, &mut rng),
+        };
         let n = (w * h * 3) as usize;
         cr.scratch.resize(n, 0);
         if aug.format == forebay_image::Format::Auto && forebay_image::avif::is_avif(jpeg) {
@@ -1441,23 +1503,52 @@ fn decode_one_cpu(
             )
             .ok()?;
         }
-        (w, h, n, crop, flags & 1 != 0)
+        (w, h, n, crop, flags)
     } else {
         let hd = dec.header(jpeg).ok()?;
-        let (crop, flags) = item_crop(&aug, hd.width, hd.height, &mut rng);
-        let plan = CropPlan::for_output(hd, crop, (aug.out.1, aug.out.0), aug.dct);
+        let (crop, flags) = match fixed {
+            Some(r) => (rect(r), 0),
+            None => item_crop(&aug, hd.width, hd.height, &mut rng),
+        };
+        // A clip's box: its part inside the image is decoded (as decode_one does); a crop draw
+        // (letterbox, canvas boxes past the image) plans its DCT scale for the whole box, as
+        // decode_one does (the decoded region is clamped to the image either way).
+        let (wf, hf) = (hd.width as f64, hd.height as f64);
+        let within = fixed.is_none()
+            || (crop.x >= 0.0
+                && crop.y >= 0.0
+                && crop.x + crop.w <= wf
+                && crop.y + crop.h <= hf
+                && crop.w >= 1.0
+                && crop.h >= 1.0);
+        let inner = if within {
+            crop
+        } else {
+            let x0 = crop.x.clamp(0.0, wf - 1.0);
+            let y0 = crop.y.clamp(0.0, hf - 1.0);
+            forebay_image::Rect {
+                x: x0,
+                y: y0,
+                w: (crop.x + crop.w).clamp(x0 + 1.0, wf) - x0,
+                h: (crop.y + crop.h).clamp(y0 + 1.0, hf) - y0,
+            }
+        };
+        let plan = CropPlan::for_output(hd, inner, (aug.out.1, aug.out.0), aug.dct);
         cr.scratch.resize(plan.bytes(), 0);
         let d = dec.decode_into(jpeg, &plan, &mut cr.scratch).ok()?;
-        (d.width, d.height, plan.bytes(), d.crop, flags & 1 != 0)
+        // The whole box in decoded-region pixels (= d.crop when it lies inside the image).
+        let (sx, sy) = (d.crop.w / inner.w, d.crop.h / inner.h);
+        let full = forebay_image::Rect {
+            x: d.crop.x + (crop.x - inner.x) * sx,
+            y: d.crop.y + (crop.y - inner.y) * sy,
+            w: crop.w * sx,
+            h: crop.h * sy,
+        };
+        let full = if within { d.crop } else { full };
+        (d.width, d.height, plan.bytes(), full, flags)
     };
-    let src = ImageRef::new(dw, dh, &cr.scratch[..n], PixelType::U8x3).ok()?;
-    let opt = ResizeOptions::new()
-        .crop(crop.x, crop.y, crop.w, crop.h)
-        .resize_alg(ResizeAlg::Convolution(match aug.interp {
-            Interp::Bilinear => FilterType::Bilinear,
-            Interp::Bicubic => FilterType::CatmullRom, // (Keys a = -0.5: PIL's bicubic)
-        }));
-    cr.rs.resize(&src, &mut cr.dst, &opt).ok()?;
+    let (flip, pad) = (flags & 1 != 0, flags & 2 != 0);
+    let bicubic = aug.interp == Interp::Bicubic;
     let (h, w) = (aug.out.0 as usize, aug.out.1 as usize);
     let plane = h * w;
     // SAFETY: slot `slot` owns [CPU_OUT + slot * 3 * plane, + 3 * plane) of the staging region (sized
@@ -1468,18 +1559,108 @@ fn decode_one_cpu(
             3 * plane,
         )
     };
-    let px = cr.dst.buffer();
+    let alg = ResizeAlg::Convolution(match aug.interp {
+        Interp::Bilinear => FilterType::Bilinear,
+        Interp::Bicubic => FilterType::CatmullRom, // (Keys a = -0.5: PIL's bicubic)
+    });
+    let src = ImageRef::new(dw, dh, &cr.scratch[..n], PixelType::U8x3).ok()?;
+    let inside = crop.x >= 0.0
+        && crop.y >= 0.0
+        && crop.x + crop.w <= dw as f64
+        && crop.y + crop.h <= dh as f64;
+    if inside || !pad {
+        let opt = ResizeOptions::new().resize_alg(alg);
+        if inside {
+            let opt = opt.crop(crop.x, crop.y, crop.w, crop.h);
+            cr.rs.resize(&src, &mut cr.dst, &opt).ok()?;
+        } else {
+            // A clip box past the frame: the frame's edge pixels repeat outside it (as the GPU
+            // kernel clamps its samples), so resize the box over the edge-extended frame.
+            let (ex0, ey0) = (crop.x.min(0.0).floor(), crop.y.min(0.0).floor());
+            let ex1 = (crop.x + crop.w).max(dw as f64).ceil();
+            let ey1 = (crop.y + crop.h).max(dh as f64).ceil();
+            let (ew, eh) = ((ex1 - ex0) as usize, (ey1 - ey0) as usize);
+            if ew * eh > MAX_EXTENDED_PX {
+                return None;
+            }
+            let (ox, oy) = (-ex0 as usize, -ey0 as usize);
+            cr.part.resize(ew * eh * 3, 0);
+            let (sw, img) = (dw as usize, &cr.scratch[..n]);
+            for (y, row) in cr.part.chunks_exact_mut(ew * 3).enumerate() {
+                let sy = y.saturating_sub(oy).min(dh as usize - 1);
+                let line = &img[sy * sw * 3..(sy + 1) * sw * 3];
+                let (left, rest) = row.split_at_mut(ox * 3);
+                let (mid, right) = rest.split_at_mut(sw * 3);
+                mid.copy_from_slice(line);
+                for p in left.as_chunks_mut::<3>().0 {
+                    p.copy_from_slice(&line[..3]);
+                }
+                for p in right.as_chunks_mut::<3>().0 {
+                    p.copy_from_slice(&line[(sw - 1) * 3..]);
+                }
+            }
+            let ext = ImageRef::new(ew as u32, eh as u32, &cr.part, PixelType::U8x3).ok()?;
+            let (cx, cy) = (crop.x - ex0, crop.y - ey0);
+            let opt = opt.crop(
+                cx,
+                cy,
+                crop.w.min(ew as f64 - cx),
+                crop.h.min(eh as f64 - cy),
+            );
+            cr.rs.resize(&ext, &mut cr.dst, &opt).ok()?;
+        }
+        let px = cr.dst.buffer();
+        for y in 0..h {
+            for x in 0..w {
+                let sx = if flip { w - 1 - x } else { x };
+                let s = (y * w + sx) * 3;
+                let o = y * w + x;
+                out[o] = px[s];
+                out[plane + o] = px[s + 1];
+                out[2 * plane + o] = px[s + 2];
+            }
+        }
+        return Some(());
+    }
+    // The box reaches past the image and pads it: resize the output pixels whose footprints lie
+    // inside it, black around them (edge pixels weighted as the GPU kernel's samples are).
+    let (sx, sy) = (crop.w / w as f64, crop.h / h as f64);
+    let (ax, ay) = (
+        Axis::of(crop.x, sx, dw, w as u32, bicubic),
+        Axis::of(crop.y, sy, dh, h as u32, bicubic),
+    );
+    let (pw, ph) = (ax.b - ax.a, ay.b - ay.a);
+    if pw == 0 || ph == 0 {
+        // (Less than one output pixel of image: black.)
+        out.fill(0);
+        return Some(());
+    }
+    let x0 = (crop.x + ax.a as f64 * sx).clamp(0.0, dw as f64);
+    let y0 = (crop.y + ay.a as f64 * sy).clamp(0.0, dh as f64);
+    let cw = (pw as f64 * sx).min(dw as f64 - x0);
+    let ch = (ph as f64 * sy).min(dh as f64 - y0);
+    let mut buf = std::mem::take(&mut cr.part);
+    buf.resize(pw * ph * 3, 0);
+    let mut part = Image::from_vec_u8(pw as u32, ph as u32, buf, PixelType::U8x3).ok()?;
+    let opt = ResizeOptions::new().crop(x0, y0, cw, ch).resize_alg(alg);
+    let ok = cr.rs.resize(&src, &mut part, &opt).is_ok();
+    let px = part.buffer();
     for y in 0..h {
+        let (yy, cy) = (y.clamp(ay.a, ay.b - 1) - ay.a, ay.cover[y]);
         for x in 0..w {
-            let sx = if flip { w - 1 - x } else { x };
-            let s = (y * w + sx) * 3;
+            let ux = if flip { w - 1 - x } else { x };
+            let xx = ux.clamp(ax.a, ax.b - 1) - ax.a;
+            let s = (yy * pw + xx) * 3;
             let o = y * w + x;
-            out[o] = px[s];
-            out[plane + o] = px[s + 1];
-            out[2 * plane + o] = px[s + 2];
+            let c = cy * ax.cover[ux];
+            let v = |p: u8| (p as f32 * c).round() as u8;
+            out[o] = v(px[s]);
+            out[plane + o] = v(px[s + 1]);
+            out[2 * plane + o] = v(px[s + 2]);
         }
     }
-    Some(())
+    cr.part = part.into_vec();
+    ok.then_some(())
 }
 
 fn decode_worker(
@@ -1506,6 +1687,7 @@ fn decode_worker(
             aug.out.0,
             fast_image_resize::PixelType::U8x3,
         ),
+        part: Vec::new(),
     };
     // Jobs pulled but not yet decoded: one lock per pull of up to `chunk` jobs (tuning.decode_chunk).
     let mut pulled: std::collections::VecDeque<Job> =
@@ -1528,14 +1710,29 @@ fn decode_worker(
         let b = &job.batch;
         // This batch's output shape (variable-size batches).
         let aug = Aug { out: b.out, ..aug };
+        if aug.cpu_resize && (cr.dst.width(), cr.dst.height()) != (b.out.1, b.out.0) {
+            cr.dst = fast_image_resize::images::Image::new(
+                b.out.1,
+                b.out.0,
+                fast_image_resize::PixelType::U8x3,
+            );
+        }
         let t0 = std::time::Instant::now();
         let _item = crate::trace::span(c"image.item").arg("step", b.step);
         begin_item(&job, aug, &extra, &stats);
         if aug.cpu_resize {
-            let ok = job
-                .jpeg
-                .as_ref()
-                .and_then(|j| decode_one_cpu(&mut dec, &mut cr, b, job.slot, j, job.position, aug));
+            let ok = job.jpeg.as_ref().and_then(|j| {
+                decode_one_cpu(
+                    &mut dec,
+                    &mut cr,
+                    b,
+                    job.slot,
+                    j,
+                    job.position,
+                    job.crop,
+                    aug,
+                )
+            });
             if ok.is_none() {
                 b.failed.lock().unwrap()[job.slot] = true;
                 b.fails.fetch_add(1, Relaxed);
@@ -1914,6 +2111,20 @@ fn begin_item(job: &Job, aug: Aug, extra: &Option<Extra>, stats: &ImageStats) {
         stats.extra_bytes.fetch_add(buf.len() as u64, Relaxed);
     }
     if let (Some((clip, buf)), Some(x)) = (&job.extra, &extra)
+        && aug.cpu_resize
+    {
+        // CPU resize: the clip's row of the [B, bytes] block after the images (zeros if it fails).
+        let _s = crate::trace::span(c"image.extra").arg("bytes", buf.len() as u64);
+        let off = aug.cpu_extra + clip * x.bytes;
+        // SAFETY: [off, off + bytes) is clip `clip`'s row of the extras block, inside the region
+        // (sized for it in CPU mode); only this clip's first frame writes it.
+        let row = unsafe { std::slice::from_raw_parts_mut(b.staging.as_ptr().add(off), x.bytes) };
+        if decode_extra(x.codec, buf, row).is_some() {
+            b.extra_offs.lock().unwrap()[*clip] = Some(off);
+        } else {
+            row.fill(0);
+        }
+    } else if let (Some((clip, buf)), Some(x)) = (&job.extra, &extra)
         && x.codec == ExtraCodec::Fbzc
         && aug.gpu
     {
@@ -2802,7 +3013,6 @@ impl ImageLane {
                 (cfg.jpeg != JpegDecode::Cpu, "GPU JPEG decode (nvJPEG)"),
                 (cfg.gpu_decompress, "GPU decompression (nvCOMP)"),
                 (cfg.gpu_pool_bytes > 0, "the GPU decoded pool (gpu_pool_mb)"),
-                (cfg.clips.is_some(), "image clips"),
             ];
             if let Some((_, what)) = gpu_only.iter().find(|(on, _)| *on) {
                 return Err(Error::Other(format!(
@@ -2820,13 +3030,10 @@ impl ImageLane {
             return Err(Error::Other("empty pack".into()));
         }
         let clips = cfg.clips.clone().map(Arc::new);
-        if let Some(c) = &clips {
-            if cfg.resize == Resize::Cpu {
-                return Err(Error::Other("image clips need resize=\"gpu\"".into()));
-            }
-            if c.units.iter().any(|u| u.0 + u.1 as u64 > n || u.1 == 0) {
-                return Err(Error::Other("image clip unit outside the dataset".into()));
-            }
+        if let Some(c) = &clips
+            && c.units.iter().any(|u| u.0 + u.1 as u64 > n || u.1 == 0)
+        {
+            return Err(Error::Other("image clip unit outside the dataset".into()));
         }
         // Planned items: images, or clip units.
         let n_items = clips.as_ref().map_or(n, |c| c.units.len() as u64);
@@ -2892,14 +3099,24 @@ impl ImageLane {
             .unwrap_or(0)
             .max((cfg.size.0 * cfg.size.1) as usize);
         let out_bytes = slots * 3 * max_px;
-        if cpu && matches!(cfg.crop, CropMode::ShortEdge(_)) {
-            return Err(Error::Other(
-                "short-edge crops need resize=\"gpu\" (the canvas padding is drawn by the kernel)"
-                    .into(),
-            ));
-        }
+        // Resize::Cpu with clip extras: the clips' decoded extras follow the images ([B, bytes]).
+        let extra_bytes = cfg
+            .clips
+            .as_ref()
+            .and_then(|c| c.extra.as_ref())
+            .map_or(0, |x| x.bytes * cfg.batch);
+        let cpu_extra = if cpu && extra_bytes > 0 {
+            (CPU_OUT + out_bytes).next_multiple_of(CPU_OUT)
+        } else {
+            0
+        };
         let staging_bytes = if cpu {
-            CPU_OUT + out_bytes // zero pixel + finished planar batch
+            // zero pixel + finished planar batch (+ the extras block)
+            if cpu_extra > 0 {
+                cpu_extra + extra_bytes
+            } else {
+                CPU_OUT + out_bytes
+            }
         } else if cfg.staging_bytes > 0 {
             cfg.staging_bytes
         } else {
@@ -2958,6 +3175,7 @@ impl ImageLane {
             full: cfg.gpu_pool_bytes > 0,
             crop: cfg.crop,
             interp: cfg.interpolation,
+            cpu_extra,
         };
         let stats = Arc::new(ImageStats::default());
         stats.staging_bytes.store(stats_init, Relaxed);
@@ -3023,23 +3241,13 @@ impl ImageLane {
         let (dispatched_io, dispatched_io2) = (dispatched.clone(), dispatched.clone());
         let group = planner.model.group;
         // Clip mode on a window plan: a range cache under the clip reads.
-        if cpu
-            && matches!(
-                cfg.crop,
-                CropMode::Letterbox | CropMode::Center(CenterResize::Letterbox(..))
-            )
-        {
-            return Err(Error::Other(
-                "letterbox crops need resize=\"gpu\" (black bars are drawn by the kernel)".into(),
-            ));
-        }
         if !cfg.buckets.is_empty() {
             let ok_len = cfg.sample_buckets.as_ref().is_some_and(|b| {
                 b.len() as u64 == n && b.iter().all(|&x| (x as usize) < cfg.buckets.len())
             });
-            if planner.model.window.is_none() || clips.is_some() || cpu || !ok_len {
+            if planner.model.window.is_none() || clips.is_some() || !ok_len {
                 return Err(Error::Other(
-                    "image buckets: need a window plan, item mode, resize=\"gpu\" and one bucket per row".into(),
+                    "image buckets: need a window plan, item mode and one bucket per row".into(),
                 ));
             }
         }
@@ -3905,6 +4113,7 @@ impl ImageLane {
         let (h, w) = (b.out.0 as i32, b.out.1 as i32);
         if self.cfg.resize == Resize::Cpu {
             self.fill_failed(&b, h, w);
+            self.zero_missing_extras(&b);
         }
         // CPU: the staging region itself is the batch.
         let Some(mut cu) = self.cuda.take() else {
@@ -3933,8 +4142,29 @@ impl ImageLane {
         }
     }
 
-    /// A CPU lane's batch: its staging region as a host tensor, back to the IO stage once the
-    /// consumer drops it.
+    /// Resize::Cpu clip extras: rows whose extra was not decoded (unreadable, undecodable) are
+    /// zeros, not a previous batch's bytes.
+    fn zero_missing_extras(&self, b: &Batch) {
+        let Some(x) = self.cfg.clips.as_ref().and_then(|c| c.extra.as_ref()) else {
+            return;
+        };
+        for (c, off) in b.extra_offs.lock().unwrap().iter().enumerate() {
+            if off.is_none() {
+                // SAFETY: clip c's row of the extras block lies inside the region (sized for it);
+                // the decode threads are done with this batch.
+                unsafe {
+                    std::ptr::write_bytes(
+                        b.staging.as_ptr().add(self.aug.cpu_extra + c * x.bytes),
+                        0,
+                        x.bytes,
+                    )
+                };
+            }
+        }
+    }
+
+    /// A CPU lane's batch: its staging region as a host tensor (and the clip extras after the
+    /// images, a view of the same region), back to the IO stage once the consumer drops them.
     fn finish_host(&mut self, b: Arc<Batch>, h: i32, w: i32) -> Result<ImageBatch> {
         let images = HostTensor::new(
             b.staging.clone(),
@@ -3943,8 +4173,18 @@ impl ImageLane {
             vec![self.slots as i64, 3, h as i64, w as i64],
             DType::U8,
         )?;
+        let extra = match self.cfg.clips.as_ref().and_then(|c| c.extra.as_ref()) {
+            Some(x) => {
+                let n = b.extra_offs.lock().unwrap().len() as i64;
+                let t = images.view(self.aug.cpu_extra, vec![n, x.bytes as i64], DType::U8)?;
+                Some(BatchTensor::Host(t))
+            }
+            None => None,
+        };
         self.next += 1;
-        Ok(self.batch_of(&b, BatchTensor::Host(images)))
+        let mut r = self.batch_of(&b, BatchTensor::Host(images));
+        r.extra = extra;
+        Ok(r)
     }
 
     /// Upload the batch to the GPU and lay it out there (crop kernel, GPU decodes, extras).
@@ -3957,7 +4197,38 @@ impl ImageLane {
             // region stays alive (Arc in `inflight`) until the event below completes.
             let host = unsafe { std::slice::from_raw_parts(b.staging.as_ptr().add(CPU_OUT), n) };
             cu.stream.memcpy_htod(host, &mut out.slice_mut(0..n))?;
-            return self.finish(cu, b, out, h, w).map(|(r, _)| r);
+            // Clip extras: the [B, bytes] block after the images, one more H2D.
+            let extra = match (
+                &cu.extra_pool,
+                self.cfg.clips.as_ref().and_then(|c| c.extra.as_ref()),
+            ) {
+                (Some(pool), Some(x)) => {
+                    let rows = b.extra_offs.lock().unwrap().len();
+                    let nx = rows * x.bytes;
+                    let mut dst = pool.get(&cu.stream)?;
+                    // SAFETY: [cpu_extra, + nx) holds the extras block (every row decoded or
+                    // zeroed); the region stays alive until the upload's event completes.
+                    let host = unsafe {
+                        std::slice::from_raw_parts(b.staging.as_ptr().add(self.aug.cpu_extra), nx)
+                    };
+                    cu.stream.memcpy_htod(host, &mut dst.slice_mut(0..nx))?;
+                    Some((dst, pool.clone(), rows, x.bytes))
+                }
+                _ => None,
+            };
+            let (mut r, ready) = self.finish(cu, b, out, h, w)?;
+            if let Some((dst, pool, n, bytes)) = extra {
+                r.extra = Some(BatchTensor::Cuda(DeviceTensor::new(
+                    dst,
+                    pool,
+                    cu.stream.clone(),
+                    vec![n as i64, bytes as i64],
+                    DType::U8,
+                    ready,
+                    cu.ctx.ordinal() as i32,
+                )));
+            }
+            return Ok(r);
         }
         // FBZC blobs staged compressed: plan their GPU decompression (sets the frames' crop offsets
         // and stages the nvCOMP tables) before the batch's single upload.
@@ -4249,7 +4520,7 @@ impl ImageLane {
         };
         let (mut r, ready) = self.finish(cu, b, out, h, w)?;
         if let Some((dst, pool, n, bytes)) = extra {
-            r.extra = Some(DeviceTensor::new(
+            r.extra = Some(BatchTensor::Cuda(DeviceTensor::new(
                 dst,
                 pool,
                 cu.stream.clone(),
@@ -4257,7 +4528,7 @@ impl ImageLane {
                 DType::U8,
                 ready,
                 cu.ctx.ordinal() as i32,
-            ));
+            )));
         }
         Ok(r)
     }

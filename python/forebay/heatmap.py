@@ -33,6 +33,7 @@ from forebay.options import Coords, DType
 if TYPE_CHECKING:
     import torch
 
+    from forebay import _forebay
     from forebay import kernel as K
     from forebay.kernel import KernelStage
 
@@ -141,13 +142,15 @@ def declarations() -> list[K.Kernel]:
 
 
 _STAGES: dict[tuple[Heatmaps, int, int, int], KernelStage] = {}
+_CPU_EXECS: dict[tuple[Heatmaps, int, int, int], _forebay.CpuHeatmapExec] = {}
 
 
 def apply(points: Array, hm: Heatmaps, h: int, w: int) -> Array:
     """Make the heatmaps of `points`.
 
-    On CUDA it runs from Rust (`forebay.kernel`: one Triton kernel); `apply_reference` is the
-    torch one.
+    On CUDA it runs from Rust (`forebay.kernel`: one Triton kernel); on host arrays (NumPy, CPU
+    PyTorch) the kernel's arithmetic runs in Rust on the CPU (`forebay._forebay.CpuHeatmapExec`);
+    `apply_reference` is the torch one.
 
     Args:
         points: float32 points `[..., K, 2]`.
@@ -162,9 +165,11 @@ def apply(points: Array, hm: Heatmaps, h: int, w: int) -> Array:
         ValueError: On the GPU, points that are not float32 `[..., K, 2]`, or an image size that
             is not a multiple of `stride`.
     """
-    from forebay.arrays import cuda_device, dtype_name
+    from forebay import _forebay
+    from forebay.arrays import cuda_device, dtype_name, host_input, is_host, wrap_like
 
-    if cuda_device(points) is None:
+    host = cuda_device(points) is None
+    if host and not (is_host(points) and hasattr(_forebay, "CpuHeatmapExec")):
         return apply_reference(points, hm, h, w)
     shape = tuple(points.shape)
     if len(shape) < 2 or shape[-1] != 2 or dtype_name(points.dtype) != "float32":
@@ -173,6 +178,14 @@ def apply(points: Array, hm: Heatmaps, h: int, w: int) -> Array:
     if h <= 0 or w <= 0 or h % s or w % s:
         raise ValueError(f"Heatmaps: image {h} x {w} is not a multiple of stride {s}")
     key = (hm, shape[-2], int(h), int(w))
+    if host:
+        cx = _CPU_EXECS.get(key)
+        if cx is None:
+            nbr = [(int(a), int(b)) for a, b in _neighbours(hm, shape[-2])]
+            cx = _CPU_EXECS[key] = _forebay.CpuHeatmapExec(
+                nbr, (int(h), int(w)), (int(h) // s, int(w) // s), float(hm.sigma), float(hm.radius), float(hm.along),
+                bool(hm.snap), 0.0 if hm.coords is Coords.INDEX else 0.5)
+        return wrap_like(cx.run(host_input(points)), points)
     st = _STAGES.get(key)
     if st is None:
         from forebay.kernel import KernelStage
@@ -245,9 +258,6 @@ class HeatmapStage:
     Args:
         hm: The Heatmaps spec.
     """
-
-    #: Runs on a CUDA device only (a CPU pipeline raises at iteration; see `Pipeline.to_numpy`).
-    cuda_only = True
 
     def __init__(self, hm: Heatmaps) -> None:
         self.hm = hm

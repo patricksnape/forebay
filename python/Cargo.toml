@@ -25,6 +25,8 @@ forebay-engine = { workspace = true, optional = true }
 forebay-plan = { workspace = true, features = ["python"] }
 forebay-image = { workspace = true, optional = true }
 forebay-codec = { workspace = true, optional = true }
+forebay-core = { workspace = true, optional = true }
+forebay-cpu = { workspace = true, optional = true }
 # HuggingFace tokenizers (tokenizer.json) for the text stage; fancy-regex: no C dependency.
 tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
 rayon = "1"
@@ -34,4 +36,5 @@ cudarc = { version = "0.19", default-features = false, features = ["std", "drive
 default = []
 # The engine (lanes, stages), NVDEC decode + DLPack export. Builds without the CUDA toolkit (cudarc's fixed
 # cuda-12000 bindings); the driver is loaded at run time, and the CPU image lane needs none.
-cuda = ["dep:forebay-cuda", "dep:cudarc", "dep:forebay-engine", "dep:forebay-image", "dep:forebay-codec"]
+cuda = ["dep:forebay-cuda", "dep:cudarc", "dep:forebay-engine", "dep:forebay-image", "dep:forebay-codec", "dep:forebay-core",
+        "dep:forebay-cpu"]

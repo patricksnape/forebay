@@ -171,8 +171,6 @@ def test_gpu_only_options_raise_on_cpu(root):
         (dict(jpeg=fb.Jpeg.GPU), "jpeg="),
         (dict(jpeg=fb.Jpeg.HARDWARE), "jpeg="),
         (dict(format=fb.ImageFormat.FBZC, decompress=fb.Decompress.GPU), "decompress=fb.Decompress.GPU"),
-        (dict(crop=fb.Crop.CENTER, letterbox=True), "letterbox"),
-        (dict(crop=fb.Crop.SHORT_EDGE, short_edge=48), "SHORT_EDGE"),
     ]
     for kw, msg in cases:
         with pytest.raises(RuntimeError, match=msg):
@@ -187,18 +185,12 @@ def test_gpu_only_options_raise_on_cpu(root):
 
 def test_gpu_stages_and_other_lanes_raise_on_cpu(root):
     p = _pipe(root)
-    stages = [(p.augment(fb.HFlip(0.5)), "Augment"),
-              (p.mixup(fb.Mixup(num_classes=2)), "MixupStage"),
-              (p.geometric(fb.RandomAffine(degrees=10)), "Geometric")]
+    stages = [(p.kernel(*fb.mixup.kernels(fb.Mixup(num_classes=2))), "KernelStage")]  # (user Triton kernels)
     for q, name in stages:
         with pytest.raises(RuntimeError, match=f"{name} stage runs on a CUDA device only"):
             _take(q, 1)
         with pytest.raises(RuntimeError, match=f"{name} stage"):
             _take(q.to_torch("cpu"), 1)
-    with pytest.raises(RuntimeError, match="video lane"):
-        _take(fb.Pipeline(fb.Plan(fb.Dataset(root), batch=8)).video(), 1)
-    with pytest.raises(RuntimeError, match="tensor lane"):
-        _take(fb.Pipeline(fb.Plan(fb.Dataset(root), batch=8)).tensor("label", fb.DType.INT64), 1)
     with pytest.raises(RuntimeError, match="to_jax delivers to a CUDA device"):
         fb.arrays.adapter("jax", None)
     with pytest.raises(ValueError, match="list of CUDA devices"):
@@ -271,3 +263,197 @@ def test_cpu_lane_close_to_gpu_resize(root):
     d = np.abs(cpu - dev)
     print(f"cpu vs gpu resize: mean {d.mean():.3f} p99 {np.percentile(d, 99):.1f} max {d.max()}")
     assert d.mean() < 2.0 and np.percentile(d, 99) <= 12
+
+
+# Image-lane options on the CPU: letterbox, aspect buckets, detection canvases (SHORT_EDGE), clips (+ extras).
+
+@pytest.fixture(scope="module")
+def sized(tmp_path_factory):
+    """48 JPEGs of mixed aspect ratios with width / height attributes (buckets, SHORT_EDGE)."""
+    from PIL import Image
+
+    from forebay.tools.index_files import File, index_table
+
+    tmp = tmp_path_factory.mktemp("sized")
+    rng = np.random.default_rng(1)
+    paths, ws, hs = [], [], []
+    for i in range(48):
+        h, w = (int(v) for v in rng.integers(60, 220, 2))
+        y, x = np.mgrid[0:h, 0:w]
+        a = np.stack([(x * 255 // w), (y * 255 // h), 128 + 100 * np.sin(x / 6 + y / 9 + i)], -1).astype(np.uint8)
+        p = tmp / f"{i:03d}.jpg"
+        Image.fromarray(a).save(p, quality=92)
+        paths.append(str(p))
+        ws.append(w)
+        hs.append(h)
+    out = str(tmp / "ds")
+    index_table(out, {"image": paths, "label": [i % 3 for i in range(48)], "width": ws, "height": hs},
+                files={"image": File()})
+    return out
+
+
+@pytest.fixture(scope="module")
+def clipds(tmp_path_factory):
+    """3 episodes of 20 JPEG frames in order, a float32 [2, 4, 4] flow per frame (raw and FBZC columns)."""
+    from PIL import Image
+
+    from forebay.tools.index_files import File, index_table
+
+    tmp = tmp_path_factory.mktemp("clips")
+    frames, raw, fbzc = [], [], []
+    for e in range(3):
+        for t in range(20):
+            y, x = np.mgrid[0:96, 0:128]
+            a = np.stack([x * 2 + t * 5, y * 2 + e * 60, 128 + 100 * np.sin((x + y) / 5 + t)], -1).astype(np.uint8)
+            p = tmp / f"{e}_{t:02d}.jpg"
+            Image.fromarray(a).save(p, quality=92)
+            frames.append(str(p))
+            flow = np.full((2, 4, 4), e * 100 + t, np.float32) + np.arange(16, dtype=np.float32).reshape(4, 4)
+            q = tmp / f"{e}_{t:02d}.bin"
+            q.write_bytes(flow.tobytes())
+            raw.append(str(q))
+            z = tmp / f"{e}_{t:02d}.fbzc"
+            z.write_bytes(fb.encode_blob(flow))
+            fbzc.append(str(z))
+    out = str(tmp / "ds")
+    index_table(out, {"image": frames, "flow": raw, "flowz": fbzc}, files={"image": File(), "flow": File(), "flowz": File()})
+    return out
+
+
+def _sized(sized, batch=8, **kw):
+    window = fb.Window(reuse=2, block_mb=1) if kw.pop("window", False) else None
+    return fb.Pipeline(fb.Plan(fb.Dataset(sized), batch=batch, seed=4, window=window)).image(**kw)
+
+
+_BUCKETS = [(32, 64), (48, 48), (64, 32)]
+#: name -> .image() options of the image-lane modes that pad or vary their output per batch.
+_MODES = {
+    "letterbox": dict(size=48, crop=fb.Crop.NONE, letterbox=True),
+    "center_letterbox": dict(size=48, crop=fb.Crop.CENTER, crop_resize=(56, 56), letterbox=True),
+    "cover_buckets": dict(size=48, crop=fb.Crop.COVER, buckets=_BUCKETS),
+    "short_edge": dict(crop=fb.Crop.SHORT_EDGE, short_edge=(48, 64), max_size=96, size_divisibility=16, flip=True),
+    # (window plans: each batch's canvas is its largest image, rounded up)
+    "short_edge_window": dict(crop=fb.Crop.SHORT_EDGE, short_edge=(32, 48), max_size=96, size_divisibility=16,
+                              window=True),
+}
+
+
+def _units():
+    return fb.ClipUnits(first=[0, 20, 40], rows=[20] * 3,
+                        box=[(10, 8, 90, 72), (-20, -10, 100, 80), (60, 40, 150, 110)])  # (2nd, 3rd: past the frame)
+
+
+def _clips(clipds, extra=None, **kw):
+    clips = fb.Clips(4, _units(), jitter=(0.1, 0.05), extra=extra)
+    return fb.Pipeline(fb.Plan(fb.Dataset(clipds), batch=3, seed=2)).image(size=(32, 40), clips=clips, **kw)
+
+
+@pytest.mark.parametrize("mode", list(_MODES))
+def test_image_modes_on_cpu(sized, mode):
+    kw = dict(_MODES[mode])
+    bs = _take(_sized(sized, **kw), 6)
+    for b in bs:
+        x = b["image"]
+        assert isinstance(x, np.ndarray) and x.dtype == np.uint8 and x.ndim == 4 and x.shape[:2] == (8, 3)
+        assert b["failures"] == 0 and x.std() > 0
+    again = _take(_sized(sized, **_MODES[mode]).to_numpy(None, threads=2), 6)
+    for a, c in zip(bs, again):
+        assert np.array_equal(a["image"], c["image"])  # (deterministic whatever the threads)
+    if mode in ("letterbox", "center_letterbox"):
+        x = np.concatenate([b["image"] for b in bs])
+        # Non-square images get black bars: whole black rows or columns at the edges.
+        bars = (x.max(axis=(1, 3))[:, 0] == 0) | (x.max(axis=(1, 2))[:, 0] == 0)
+        assert bars.any()
+    if mode == "cover_buckets":
+        shapes = {b["image"].shape[2:] for b in bs}
+        assert shapes <= set(_BUCKETS) and len(shapes) >= 2
+        for b in bs:
+            assert b["image"].shape[2:] == _BUCKETS[b["bucket"]]
+    if mode.startswith("short_edge"):
+        if mode == "short_edge_window":
+            assert len({b["image"].shape for b in bs}) >= 2  # (per-batch canvases)
+        for b in bs:
+            h, w = b["image"].shape[2:]
+            assert h % 16 == 0 and w % 16 == 0 and h <= 96 and w <= 96
+            sz = b["image_size"]
+            assert sz.shape == (8, 2) and (sz[:, 0] <= h).all() and (sz[:, 1] <= w).all()
+            for img, (ih, iw) in zip(b["image"], sz):
+                # Zeros past it (the row / column at its edge may be partly covered: DCT-scaled decodes round up).
+                assert img[:, ih + 1:, :].max(initial=0) == 0 and img[:, :, iw + 1:].max(initial=0) == 0
+                assert img[:, :ih, :iw].std() > 0
+
+
+@pytest.mark.parametrize("extra", [None, fb.ClipExtra("flow", fb.DType.FLOAT32, (2, 4, 4)),
+                                   fb.ClipExtra("flowz", fb.DType.FLOAT32, (2, 4, 4), fb.Codec.FBZC)])
+def test_clips_on_cpu(clipds, extra):
+    bs = _take(_clips(clipds, extra), 4)
+    for b in bs:
+        x = b["image"]
+        assert isinstance(x, np.ndarray) and x.shape == (3, 4, 3, 32, 40) and x.dtype == np.uint8
+        assert b["row"].shape == (3, 4) and b["crop"].shape == (3, 4, 4) and b["unit"].shape == (3,)
+        assert b["failures"] == 0 and x.std() > 0
+        rows = np.asarray(b["row"])
+        assert (np.diff(rows, axis=1) <= 1).all()  # (consecutive frames)
+        if extra is not None:
+            f = b[extra.blob]
+            assert isinstance(f, np.ndarray) and f.dtype == np.float32 and f.shape == (3, 2, 4, 4)
+            first = rows[:, 0]
+            want = np.full((3, 2, 4, 4), 0, np.float32) + ((first // 20) * 100 + first % 20)[:, None, None, None]
+            assert np.array_equal(f, want + np.arange(16, dtype=np.float32).reshape(4, 4))
+    # A box past the frame repeats the frame's edge (no black).
+    u1 = [b["image"][i] for b in bs for i in range(3) if int(b["unit"][i]) == 1]
+    assert u1 and min(int(c.max(axis=(0, 2, 3)).min()) for c in u1) > 0
+
+
+@gpu
+@pytest.mark.parametrize("mode", list(_MODES))
+def test_image_modes_cpu_equals_gpu_cpu_resize_and_close_to_gpu(sized, mode):
+    # Bit-identical to the GPU lane with resize=CPU (the same decode-thread layout, then one upload); within the
+    # resampling tolerance of the GPU kernel (same crops / canvases / draws; bars and padding agree).
+    kw = _MODES[mode]
+    cpu = _take(_sized(sized, **dict(kw)), 6)
+    dev_cpu = _take(_sized(sized, resize=fb.Resize.CPU, **dict(kw)).to_numpy(0), 6)
+    dev = _take(_sized(sized, **dict(kw)).to_numpy(0), 6)
+    d = []
+    for a, b, c in zip(cpu, dev_cpu, dev):
+        assert np.array_equal(a["image"], b["image"])
+        assert a["image"].shape == c["image"].shape and list(a["row"]) == list(c["row"])
+        if mode.startswith("short_edge"):
+            assert np.array_equal(a["image_size"], c["image_size"])
+        d.append(np.abs(a["image"].astype(np.int16) - c["image"].astype(np.int16)).ravel())
+    d = np.concatenate(d)
+    print(f"{mode}: cpu vs gpu resize: mean {d.mean():.3f} p99 {np.percentile(d, 99):.1f} max {d.max()}")
+    assert d.mean() < 2.0 and np.percentile(d, 99) <= 12
+    # The padding (letterbox bars, the canvas past each image) is the same pixels on both.
+    for a, c in zip(cpu, dev):
+        za, zc = a["image"].max(1) == 0, c["image"].max(1) == 0
+        assert (za == zc).mean() > 0.98
+
+
+@gpu
+@pytest.mark.parametrize("fmt", ["raw", "fbzc"])
+def test_clips_cpu_equals_gpu_cpu_resize_and_close_to_gpu(clipds, fmt):
+    x = (fb.ClipExtra("flow", fb.DType.FLOAT32, (2, 4, 4)) if fmt == "raw"
+         else fb.ClipExtra("flowz", fb.DType.FLOAT32, (2, 4, 4), fb.Codec.FBZC))
+    cpu = _take(_clips(clipds, x), 4)
+    dev_cpu = _take(_clips(clipds, x, resize=fb.Resize.CPU).to_numpy(0), 4)
+    dev = _take(_clips(clipds, x).to_numpy(0), 4)
+    d = []
+    for a, b, c in zip(cpu, dev_cpu, dev):
+        assert np.array_equal(a["image"], b["image"]) and np.array_equal(a[x.blob], b[x.blob])
+        assert np.array_equal(a[x.blob], c[x.blob]) and np.array_equal(a["crop"], c["crop"])
+        d.append(np.abs(a["image"].astype(np.int16) - c["image"].astype(np.int16)).ravel())
+    d = np.concatenate(d)
+    print(f"clips: cpu vs gpu resize: mean {d.mean():.3f} p99 {np.percentile(d, 99):.1f} max {d.max()}")
+    assert d.mean() < 2.0 and np.percentile(d, 99) <= 12
+
+
+def test_explain_reports_the_cpu_path(root):
+    p = _pipe(root, batch=4)
+    it = iter(p)
+    for _ in range(8):
+        next(it)
+    r = p.explain(print_report=False)
+    it.close()
+    f = [x for x in r.findings if x.title == "This pipeline runs on the CPU"]
+    assert len(f) == 1 and "resize=fb.Resize.GPU" in f[0].why and any(s.startswith("device: the CPU") for s in r.summary)

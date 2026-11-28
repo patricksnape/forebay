@@ -5,6 +5,10 @@
 //! writes each wanted frame as NV12 into pinned staging, uploads it, and runs the *same* NV12 -> RGB
 //! and resize kernel the NVDEC path uses. H.264 / HEVC decoding is bit-exact across conforming
 //! decoders, so a clip comes out byte-identical whichever decoder handled it.
+//!
+//! Without CUDA (the video lane on [`Device::Cpu`](crate::Device::Cpu)) the worker converts and
+//! resizes on its own thread instead ([`forebay_cuda::color::convert_host`], the kernel's maths)
+//! straight from the decoded picture into the host batch.
 use std::collections::HashMap;
 use std::ptr;
 use std::sync::Arc;
@@ -150,23 +154,31 @@ impl Drop for CpuDecoder {
 
 /// One output frame to produce: the decoded picture with this pts goes to these batch frame slots.
 pub(crate) struct Target {
-    /// Device address of each output frame (3 x H x W planar RGB) that shows this pts.
+    /// Address of each output frame (3 x H x W planar RGB) that shows this pts: on the device, or
+    /// in host memory for a worker without CUDA.
     pub dst: Vec<u64>,
 }
 
-/// A CPU decode worker: decoders by codec, pinned NV12 staging + device scratch ring, the kernel.
+/// A CPU decode worker: decoders by codec, and (with CUDA) pinned NV12 staging + device scratch
+/// ring and the kernel.
 pub(crate) struct CpuWorker {
-    ctx: Arc<CudaContext>,
-    stream: Arc<CudaStream>,
-    /// NV12 / 4:4:4 -> RGB (forebay.kernels.color: the decoders' conversion).
-    convert: forebay_cuda::color::ColorConvert,
+    /// None: host output (the CPU lane), converted on this thread.
+    cuda: Option<WorkerCuda>,
     decoders: HashMap<VideoCodec, CpuDecoder>,
-    ring: Vec<(PinnedRegion, CudaSlice<u8>, Option<CudaEvent>)>,
-    slot: usize,
     /// Crops: samples outside the frame get this colour (padding) instead of edge pixels.
     pad: Option<[u8; 3]>,
     /// Decoded pool fill in progress: each target frame's uploaded raw planes, by pts.
     keep: Option<HashMap<i64, crate::video_pool::PooledFrame>>,
+}
+
+/// A CUDA worker's GPU side: its stream, the conversion kernel and the upload ring.
+struct WorkerCuda {
+    ctx: Arc<CudaContext>,
+    stream: Arc<CudaStream>,
+    /// NV12 / 4:4:4 -> RGB (forebay.kernels.color: the decoders' conversion).
+    convert: forebay_cuda::color::ColorConvert,
+    ring: Vec<(PinnedRegion, CudaSlice<u8>, Option<CudaEvent>)>,
+    slot: usize,
 }
 
 /// Frames converted by one decode call: output slots written and the timestamps already done.
@@ -177,25 +189,39 @@ struct Done {
 }
 
 impl CpuWorker {
-    pub fn new(ctx: Arc<CudaContext>, pad: Option<[u8; 3]>) -> Result<Self, String> {
-        let stream = ctx.new_stream().map_err(|e| e.to_string())?;
-        let convert = forebay_cuda::color::ColorConvert::load(&ctx).map_err(|e| e.to_string())?;
+    /// A worker that uploads to `ctx`'s GPU and converts there, or (None) converts on its thread
+    /// into host batches.
+    pub fn new(ctx: Option<Arc<CudaContext>>, pad: Option<[u8; 3]>) -> Result<Self, String> {
+        let cuda = match ctx {
+            None => None,
+            Some(ctx) => {
+                let stream = ctx.new_stream().map_err(|e| e.to_string())?;
+                let convert =
+                    forebay_cuda::color::ColorConvert::load(&ctx).map_err(|e| e.to_string())?;
+                Some(WorkerCuda {
+                    ctx,
+                    stream,
+                    convert,
+                    ring: Vec::new(),
+                    slot: 0,
+                })
+            }
+        };
         Ok(CpuWorker {
-            ctx,
-            stream,
-            convert,
+            cuda,
             decoders: HashMap::new(),
-            ring: Vec::new(),
-            slot: 0,
             pad,
             keep: None,
         })
     }
 
-    pub fn stream(&self) -> &Arc<CudaStream> {
-        &self.stream
+    /// The worker's CUDA stream (None: a host worker).
+    pub fn stream(&self) -> Option<&Arc<CudaStream>> {
+        self.cuda.as_ref().map(|c| &c.stream)
     }
+}
 
+impl WorkerCuda {
     /// Pinned + device buffers of at least `bytes` for the next ring slot (waits until its previous
     /// upload and conversion finished).
     fn buffers(&mut self, bytes: usize) -> Result<usize, String> {
@@ -222,7 +248,9 @@ impl CpuWorker {
         }
         Ok(i)
     }
+}
 
+impl CpuWorker {
     /// The raw frames kept by the last decode(keep = true), by pts.
     pub fn take_kept(&mut self) -> HashMap<i64, crate::video_pool::PooledFrame> {
         self.keep.take().unwrap_or_default()
@@ -242,6 +270,9 @@ impl CpuWorker {
         crop: Option<[f32; 4]>,
         keep: bool,
     ) -> Result<usize, String> {
+        if keep && self.cuda.is_none() {
+            return Err("the decoded pool needs a CUDA device".into());
+        }
         self.keep = keep.then(HashMap::new);
         let mut dec = match self.decoders.remove(&codec) {
             Some(d) => d,
@@ -291,8 +322,9 @@ impl CpuWorker {
     ) -> Result<(), String> {
         let (w, h) = (f.width as usize, f.height as usize);
         let bytes = 3 * w * h;
-        let i = self.buffers(bytes)?;
-        let host = self.ring[i].0.as_ptr();
+        let cu = self.cuda.as_mut().expect("convert_444: a CUDA worker");
+        let i = cu.buffers(bytes)?;
+        let host = cu.ring[i].0.as_ptr();
         // gbrp's data[0..3] are G, B, R: as Y, Cb, Cr under the identity matrix.
         // SAFETY: the pinned region holds >= 3 w h bytes; each plane has h rows of >= w bytes.
         unsafe {
@@ -306,10 +338,10 @@ impl CpuWorker {
                 }
             }
         }
-        let (pinned, dev, ev) = &mut self.ring[i];
+        let (pinned, dev, ev) = &mut cu.ring[i];
         // SAFETY: `pinned` holds `bytes` initialised bytes; `dev` >= bytes.
         let hostb = unsafe { std::slice::from_raw_parts(pinned.as_ptr() as *const u8, bytes) };
-        self.stream
+        cu.stream
             .memcpy_htod(hostb, &mut dev.slice_mut(0..bytes))
             .map_err(|e| e.to_string())?;
         let matrix = if gbr {
@@ -320,8 +352,8 @@ impl CpuWorker {
         let color = ColorParams::new(matrix, full || gbr).with_pad(self.pad);
         if let Some(k) = &mut self.keep {
             // SAFETY: fully written by the copy below.
-            let mut d = unsafe { self.stream.alloc::<u8>(bytes) }.map_err(|e| e.to_string())?;
-            self.stream
+            let mut d = unsafe { cu.stream.alloc::<u8>(bytes) }.map_err(|e| e.to_string())?;
+            cu.stream
                 .memcpy_dtod(&dev.slice(0..bytes), &mut d)
                 .map_err(|e| e.to_string())?;
             k.insert(
@@ -335,7 +367,7 @@ impl CpuWorker {
                 },
             );
         }
-        let (py, _g) = cudarc::driver::DevicePtr::device_ptr(&*dev, &self.stream);
+        let (py, _g) = cudarc::driver::DevicePtr::device_ptr(&*dev, &cu.stream);
         let (pu, pv) = (py + (w * h) as u64, py + (2 * w * h) as u64);
         let planes = forebay_cuda::color::Planes::Yuv444 {
             y: py,
@@ -346,8 +378,8 @@ impl CpuWorker {
             // SAFETY: planes are w x h each in `dev` (pitch w); dst is an output frame (3 x oh x ow)
             // inside the batch buffer; both on this worker's stream.
             unsafe {
-                self.convert.launch(
-                    self.stream.cu_stream(),
+                cu.convert.launch(
+                    cu.stream.cu_stream(),
                     planes,
                     w as i32,
                     w as i32,
@@ -362,8 +394,63 @@ impl CpuWorker {
             }?;
         }
         match ev {
-            Some(e) => e.record(&self.stream).map_err(|e| e.to_string())?,
-            None => *ev = Some(self.stream.record_event(None).map_err(|e| e.to_string())?),
+            Some(e) => e.record(&cu.stream).map_err(|e| e.to_string())?,
+            None => *ev = Some(cu.stream.record_event(None).map_err(|e| e.to_string())?),
+        }
+        done.n += t.dst.len();
+        Ok(())
+    }
+
+    /// A worker without CUDA: convert + resize the decoded picture on this thread straight into
+    /// its host output frames (the GPU kernel's maths: [`forebay_cuda::color::convert_host`]).
+    #[allow(clippy::too_many_arguments)]
+    fn convert_host(
+        &mut self,
+        f: &ff::AVFrame,
+        t: &Target,
+        (oh, ow): (u32, u32),
+        crop: Option<[f32; 4]>,
+        done: &mut Done,
+        is444: bool,
+        gbr: bool,
+        full: bool,
+    ) -> Result<(), String> {
+        let (w, h) = (f.width as usize, f.height as usize);
+        let ch = if is444 { h } else { h.div_ceil(2) };
+        // SAFETY: a decoded frame's planes hold h luma rows / ch chroma rows of their (positive)
+        // linesizes; they stay valid until the frame is unreferenced after this call.
+        let plane = |p: usize, rows: usize| unsafe {
+            let pitch = f.linesize[p] as usize;
+            (std::slice::from_raw_parts(f.data[p], pitch * rows), pitch)
+        };
+        let planes = forebay_cuda::color::HostPlanes {
+            y: plane(0, h),
+            u: plane(1, ch),
+            v: plane(2, ch),
+            half: !is444,
+        };
+        let matrix = if gbr {
+            Matrix::Identity
+        } else {
+            Matrix::from_h273(f.colorspace as u8)
+        };
+        let color = ColorParams::new(matrix, full || gbr).with_pad(self.pad);
+        let n = 3 * (oh * ow) as usize;
+        for &dst in &t.dst {
+            // SAFETY: dst is an output frame (3 x oh x ow bytes) of the host batch, this item's
+            // slot alone (no other worker writes it).
+            let out = unsafe { std::slice::from_raw_parts_mut(dst as *mut u8, n) };
+            forebay_cuda::color::convert_host(
+                planes,
+                w,
+                h,
+                out,
+                ow as usize,
+                oh as usize,
+                true,
+                &color,
+                crop,
+            );
         }
         done.n += t.dst.len();
         Ok(())
@@ -399,23 +486,29 @@ impl CpuWorker {
             Px::AV_PIX_FMT_YUVJ444P,
             Px::AV_PIX_FMT_GBRP,
         ];
-        if p444.iter().any(|&p| fmt == p as i32) {
-            let gbr = fmt == Px::AV_PIX_FMT_GBRP as i32;
-            return self.convert_444(f, pts, t, (oh, ow), crop, done, gbr, full);
-        }
-        if fmt != ff::AVPixelFormat::AV_PIX_FMT_YUV420P as i32
+        let is444 = p444.iter().any(|&p| fmt == p as i32);
+        if !is444
+            && fmt != ff::AVPixelFormat::AV_PIX_FMT_YUV420P as i32
             && fmt != ff::AVPixelFormat::AV_PIX_FMT_YUVJ420P as i32
         {
             return Err(format!(
                 "CPU decode: pixel format {fmt} (8-bit 4:2:0 / 4:4:4 / GBR only)"
             ));
         }
+        let gbr = fmt == Px::AV_PIX_FMT_GBRP as i32;
+        if self.cuda.is_none() {
+            return self.convert_host(f, t, (oh, ow), crop, done, is444, gbr, full);
+        }
+        if is444 {
+            return self.convert_444(f, pts, t, (oh, ow), crop, done, gbr, full);
+        }
         let (w, h) = (f.width as usize, f.height as usize);
         // NV12 at an even pitch: Y rows, then interleaved U/V rows (what an NVDEC surface holds).
         let (pw, he) = (w.next_multiple_of(2), h.next_multiple_of(2));
         let bytes = pw * he + pw * he / 2;
-        let i = self.buffers(bytes)?;
-        let host = self.ring[i].0.as_ptr();
+        let cu = self.cuda.as_mut().expect("convert: a CUDA worker");
+        let i = cu.buffers(bytes)?;
+        let host = cu.ring[i].0.as_ptr();
         // SAFETY: the pinned region holds >= bytes; the frame's planes hold h luma / ceil(h/2) chroma
         // rows of their linesizes (>= w / ceil(w/2) bytes); this ring slot's GPU work has completed.
         unsafe {
@@ -438,18 +531,18 @@ impl CpuWorker {
                 }
             }
         }
-        let (pinned, dev, ev) = &mut self.ring[i];
+        let (pinned, dev, ev) = &mut cu.ring[i];
         // SAFETY: `pinned` holds `bytes` initialised bytes; `dev` >= bytes.
         let host = unsafe { std::slice::from_raw_parts(pinned.as_ptr() as *const u8, bytes) };
-        self.stream
+        cu.stream
             .memcpy_htod(host, &mut dev.slice_mut(0..bytes))
             .map_err(|e| e.to_string())?;
         let matrix = Matrix::from_h273(f.colorspace as u8);
         let color = ColorParams::new(matrix, full).with_pad(self.pad);
         if let Some(k) = &mut self.keep {
             // SAFETY: fully written by the copy below.
-            let mut d = unsafe { self.stream.alloc::<u8>(bytes) }.map_err(|e| e.to_string())?;
-            self.stream
+            let mut d = unsafe { cu.stream.alloc::<u8>(bytes) }.map_err(|e| e.to_string())?;
+            cu.stream
                 .memcpy_dtod(&dev.slice(0..bytes), &mut d)
                 .map_err(|e| e.to_string())?;
             k.insert(
@@ -463,15 +556,15 @@ impl CpuWorker {
                 },
             );
         }
-        let (src, _g) = cudarc::driver::DevicePtr::device_ptr(&*dev, &self.stream);
+        let (src, _g) = cudarc::driver::DevicePtr::device_ptr(&*dev, &cu.stream);
         let chroma = src + (pw * he) as u64;
         let planes = forebay_cuda::color::Planes::Nv12 { luma: src, chroma };
         for &dst in &t.dst {
             // SAFETY: src / chroma hold the NV12 frame (pitch pw, he rows + he / 2 chroma rows); dst
             // is a 3 x oh x ow output frame inside the batch buffer; both on this worker's stream.
             unsafe {
-                self.convert.launch(
-                    self.stream.cu_stream(),
+                cu.convert.launch(
+                    cu.stream.cu_stream(),
                     planes,
                     pw as i32,
                     w as i32,
@@ -486,8 +579,8 @@ impl CpuWorker {
             }?;
         }
         match ev {
-            Some(e) => e.record(&self.stream).map_err(|e| e.to_string())?,
-            None => *ev = Some(self.stream.record_event(None).map_err(|e| e.to_string())?),
+            Some(e) => e.record(&cu.stream).map_err(|e| e.to_string())?,
+            None => *ev = Some(cu.stream.record_event(None).map_err(|e| e.to_string())?),
         }
         done.n += t.dst.len();
         Ok(())

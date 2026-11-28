@@ -6,6 +6,10 @@
 //! lands and releases the chunk when the copy completes, so a whole tensor is never staged in host
 //! memory and the staged bytes stay cache-resident (D1). Batches carry a ready event. How many
 //! bytes are in flight is the main knob: see [`inflight`].
+//!
+//! On [`Device::Cpu`] no CUDA context exists: the arena is plain host memory, the copier copies
+//! each chunk into a host batch buffer (handed out as a [`HostTensor`] that returns to the lane
+//! when the consumer drops it).
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -18,8 +22,10 @@ use forebay_io::{Config as IoConfig, Read, Scheduler, StreamOpts, Transport};
 use forebay_plan::{Config as PlanConfig, PerSample, Plan, Repeats, Sampler, Shuffle};
 use futures::StreamExt;
 
-use crate::device::{BufferPool, DType, DeviceTensor};
+use crate::device::{BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor};
 use crate::{Error, Result};
+use forebay_core::arena::Region;
+use forebay_cuda::pinned::PinnedRegion;
 
 /// One tensor column: blob column name, element type and per-item shape.
 #[derive(Debug, Clone)]
@@ -72,7 +78,8 @@ pub struct TensorConfig {
     /// Chunks in flight per tensor stream (0: by the transport).
     pub window: usize,
     pub arena_bytes: usize,
-    pub device: usize,
+    /// Where batches are made: a CUDA device, or the CPU (host batches).
+    pub device: Device,
     pub max_batches_out: usize,
     pub io_limit: usize,
     /// Window plan (block reads + batches composed in memory with reuse and rules).
@@ -100,7 +107,7 @@ impl TensorConfig {
             chunk: 1 << 20,
             window: 0,
             arena_bytes: 256 << 20,
-            device: 0,
+            device: Device::Cuda(0),
             max_batches_out: 3,
             io_limit: 32,
             plan_window: None,
@@ -113,7 +120,7 @@ impl TensorConfig {
 pub struct TensorBatch {
     pub step: u64,
     /// One per [`TensorSpec`], shape [B, *spec.shape].
-    pub tensors: Vec<(String, DeviceTensor)>,
+    pub tensors: Vec<(String, BatchTensor)>,
     pub rows: Vec<u64>,
     pub positions: Vec<u64>,
     pub failures: usize,
@@ -498,11 +505,52 @@ enum Msg {
     /// Output buffers of `step` (one per tensor), sent before any of its chunks. Taken by the IO
     /// stage in step order, so the copier never blocks on the pool (a straggler item cannot leave
     /// the copier waiting for a buffer while older steps still need it).
-    Begin { step: u64, outs: Vec<CudaSlice<u8>> },
+    Begin { step: u64, outs: Vec<Out> },
+}
+
+/// One tensor's batch buffer: pooled device memory, or a host region (Device::Cpu).
+enum Out {
+    Cuda(CudaSlice<u8>),
+    Host(Arc<PinnedRegion>),
+}
+
+/// Where the lane's batch buffers come from: the device pools (one per tensor), or per tensor a
+/// channel of host regions the consumer's HostTensors send back.
+#[derive(Clone)]
+enum Outs {
+    Cuda {
+        pools: Vec<BufferPool>,
+        stream: Arc<CudaStream>,
+        ctx: Arc<CudaContext>,
+    },
+    Host(Vec<HostFree>),
+}
+
+impl Outs {
+    /// One batch buffer per tensor (blocks until the consumer released one).
+    fn get(&self) -> Result<Vec<Out>> {
+        match self {
+            Outs::Cuda { pools, stream, ctx } => {
+                let _ = ctx.bind_to_thread();
+                pools
+                    .iter()
+                    .map(|p| Ok(Out::Cuda(p.get(stream)?)))
+                    .collect()
+            }
+            Outs::Host(free) => free.iter().map(|f| Ok(Out::Host(f.take()?))).collect(),
+        }
+    }
+
+    fn close(&self) {
+        match self {
+            Outs::Cuda { pools, .. } => pools.iter().for_each(BufferPool::close),
+            Outs::Host(free) => free.iter().for_each(HostFree::close),
+        }
+    }
 }
 
 struct Pending {
-    outs: Vec<CudaSlice<u8>>,
+    outs: Vec<Out>,
     ptrs: Vec<u64>,
     /// Bytes still to arrive for the whole batch.
     left: usize,
@@ -513,8 +561,9 @@ struct Pending {
 }
 
 struct Copier {
-    ctx: Arc<CudaContext>,
-    stream: Arc<CudaStream>,
+    /// The lane's context and stream (None: host batches, chunks copied on this thread).
+    /// (One Arc: a chunk's copy clones it once, as it cloned the stream.)
+    cuda: Option<Arc<(Arc<CudaContext>, Arc<CudaStream>)>>,
     specs: Vec<TensorSpec>,
     batch: usize,
     inflight: VecDeque<(CudaEvent, Buf)>,
@@ -522,12 +571,16 @@ struct Copier {
 }
 
 impl Copier {
-    fn begin(&mut self, step: u64, outs: Vec<CudaSlice<u8>>) {
+    fn begin(&mut self, step: u64, outs: Vec<Out>) {
         let ptrs = outs
             .iter()
-            .map(|o| {
-                let (ptr, _sync) = o.device_ptr(&self.stream);
-                ptr
+            .map(|o| match (o, self.cuda.as_deref()) {
+                (Out::Cuda(o), Some((_, stream))) => {
+                    let (ptr, _sync) = o.device_ptr(stream);
+                    ptr
+                }
+                (Out::Host(r), _) => r.as_ptr() as u64,
+                (Out::Cuda(_), None) => unreachable!("device buffers imply a CUDA lane"),
             })
             .collect();
         let total = self.specs.iter().map(|s| s.bytes()).sum::<usize>() * self.batch;
@@ -583,7 +636,7 @@ impl Copier {
             } => {
                 let tb = self.specs[col].bytes();
                 let ncol = self.specs.len();
-                let stream = self.stream.clone();
+                let cuda = self.cuda.clone();
                 let p = self.pending(step)?;
                 let k = slot * ncol + col;
                 if p.failed[k] {
@@ -592,23 +645,38 @@ impl Copier {
                 let n = buf.len().min(tb.saturating_sub(at));
                 p.got[k] += n;
                 let dst = p.ptrs[col] + (slot * tb + at) as u64;
-                // SAFETY: `buf` (pinned arena memory) stays alive in `inflight` until the event
-                // recorded after this copy completes; the destination lies inside the batch tensor.
-                let r = unsafe {
-                    sys::cuMemcpyHtoDAsync_v2(dst, buf.as_ptr().cast(), n, stream.cu_stream())
-                };
-                if r != sys::CUresult::CUDA_SUCCESS {
-                    return Err(Error::Other(format!("H2D: {r:?}")));
-                }
                 p.left -= n;
                 let done = p.left == 0;
-                // Blocking sync: the copier waits on these; a default (spinning) event kept a core
-                // busy polling (half the lane's CPU at 12 GB/s).
-                let ev = self.ctx.new_event(Some(
-                    cudarc::driver::sys::CUevent_flags::CU_EVENT_BLOCKING_SYNC,
-                ))?;
-                ev.record(&stream)?;
-                self.inflight.push_back((ev, buf));
+                match cuda.as_deref() {
+                    Some((ctx, stream)) => {
+                        // SAFETY: `buf` (pinned arena memory) stays alive in `inflight` until the
+                        // event recorded after this copy completes; the destination lies inside
+                        // the batch tensor.
+                        let r = unsafe {
+                            sys::cuMemcpyHtoDAsync_v2(
+                                dst,
+                                buf.as_ptr().cast(),
+                                n,
+                                stream.cu_stream(),
+                            )
+                        };
+                        if r != sys::CUresult::CUDA_SUCCESS {
+                            return Err(Error::Other(format!("H2D: {r:?}")));
+                        }
+                        // Blocking sync: the copier waits on these; a default (spinning) event kept
+                        // a core busy polling (half the lane's CPU at 12 GB/s).
+                        let ev = ctx.new_event(Some(
+                            cudarc::driver::sys::CUevent_flags::CU_EVENT_BLOCKING_SYNC,
+                        ))?;
+                        ev.record(stream)?;
+                        self.inflight.push_back((ev, buf));
+                    }
+                    // SAFETY: host batch: [dst, dst + n) lies inside the tensor's region (slot
+                    // `slot`, offset `at` < tb), which only this copier writes until hand-out.
+                    None => unsafe {
+                        std::ptr::copy_nonoverlapping(buf.as_ptr(), dst as *mut u8, n)
+                    },
+                }
                 (step, done)
             }
             Msg::Short {
@@ -618,11 +686,10 @@ impl Copier {
                 len,
             } => {
                 let (tb, ncol) = (self.specs[col].bytes(), self.specs.len());
-                let stream = self.stream.clone();
+                let cuda = self.cuda.clone();
                 let p = self.pending(step)?;
                 let dst = p.ptrs[col] + (slot * tb + len) as u64;
-                // SAFETY: [len, tb) of the slot lies inside the batch tensor.
-                unsafe { sys::cuMemsetD8Async(dst, 0, tb - len, stream.cu_stream()) };
+                zero(cuda.as_deref(), dst, tb - len);
                 p.left -= tb - len;
                 p.got[slot * ncol + col] += tb - len;
                 (step, p.left == 0)
@@ -630,7 +697,7 @@ impl Copier {
             Msg::Fail { step, slot, col } => {
                 let tb = self.specs[col].bytes();
                 let ncol = self.specs.len();
-                let stream = self.stream.clone();
+                let cuda = self.cuda.clone();
                 let p = self.pending(step)?;
                 let k = slot * ncol + col;
                 if p.failed[k] {
@@ -638,8 +705,7 @@ impl Copier {
                 }
                 p.failed[k] = true;
                 let dst = p.ptrs[col] + (slot * tb) as u64;
-                // SAFETY: the slot's tb bytes lie inside the batch tensor.
-                unsafe { sys::cuMemsetD8Async(dst, 0, tb, stream.cu_stream()) };
+                zero(cuda.as_deref(), dst, tb);
                 // A failed tensor may have delivered some chunks before failing: count the rest.
                 p.left -= tb - p.got[k];
                 p.fails += 1;
@@ -657,21 +723,33 @@ impl Copier {
     }
 }
 
+/// Zero `n` bytes of a batch buffer at `dst` (a device address on the lane stream, or host).
+fn zero(cuda: Option<&(Arc<CudaContext>, Arc<CudaStream>)>, dst: u64, n: usize) {
+    match cuda {
+        // SAFETY: the caller's range lies inside the batch tensor (on the lane's stream).
+        Some((_, stream)) => unsafe {
+            sys::cuMemsetD8Async(dst, 0, n, stream.cu_stream());
+        },
+        // SAFETY: as above, in the host region only the copier writes until hand-out.
+        None => unsafe { std::ptr::write_bytes(dst as *mut u8, 0, n) },
+    }
+}
+
 pub struct TensorLane {
     cfg: TensorConfig,
     rt: tokio::runtime::Runtime,
     io: tokio::task::JoinHandle<()>,
     sched: Scheduler,
-    stream: Arc<CudaStream>,
-    ctx: Arc<CudaContext>,
-    pools: Vec<BufferPool>,
+    /// The batch buffers (device pools with the lane's context and stream, or host regions on
+    /// Device::Cpu: no CUDA context is ever created).
+    outs: Outs,
     plan: Arc<Plan<PerSample>>,
     /// Window plan (cfg.plan_window): batches' rows come from it.
     window: Option<Arc<forebay_plan::WindowPlan>>,
-    done_rx: Receiver<(u64, Pending, CudaEvent)>,
+    done_rx: Receiver<(u64, Pending, Option<CudaEvent>)>,
     /// The H2D copier thread (joined on drop: it owns copies in flight from the pinned arena).
     copier: Option<std::thread::JoinHandle<()>>,
-    pending: BTreeMap<u64, (Pending, CudaEvent)>,
+    pending: BTreeMap<u64, (Pending, Option<CudaEvent>)>,
     next: u64,
     n: u64,
 }
@@ -679,8 +757,14 @@ pub struct TensorLane {
 impl TensorLane {
     pub fn new(cfg: TensorConfig) -> Result<Self> {
         let rt = cfg.tuning.runtime(4)?;
-        let ctx = CudaContext::new(cfg.device)?;
-        ctx.bind_to_thread()?;
+        let ctx = match cfg.device {
+            Device::Cpu => None,
+            Device::Cuda(d) => {
+                let ctx = CudaContext::new(d)?;
+                ctx.bind_to_thread()?;
+                Some(ctx)
+            }
+        };
         let (transport, objects, locs, _) = open_tensors(&cfg, &rt)?;
         let n = locs.len() as u64;
         if n == 0 {
@@ -693,7 +777,10 @@ impl TensorLane {
         let arena_bytes = cfg.plan_window.as_ref().map_or(cfg.arena_bytes, |w| {
             crate::window_io::arena_bytes(w, cfg.arena_bytes)
         });
-        let arena = forebay_cuda::pinned::local_pinned_arena(&ctx, arena_bytes)?;
+        let arena = match &ctx {
+            Some(c) => forebay_cuda::pinned::local_pinned_arena(c, arena_bytes)?,
+            None => forebay_core::Arena::heap(arena_bytes),
+        };
         let io_cfg = cfg.tuning.io(IoConfig {
             hedge: None,
             initial_limit: cfg.io_limit,
@@ -701,22 +788,40 @@ impl TensorLane {
             ..Default::default()
         });
         let sched = Scheduler::new(transport, arena, io_cfg);
-        let stream = ctx.new_stream()?;
-        let pools: Vec<BufferPool> = cfg
-            .tensors
-            .iter()
-            .map(|s| BufferPool::new(ctx.clone(), s.bytes() * cfg.batch, cfg.max_batches_out))
-            .collect();
+        let stream = ctx.as_ref().map(|c| c.new_stream()).transpose()?;
+        let outs = match (&ctx, &stream) {
+            (Some(ctx), Some(stream)) => Outs::Cuda {
+                pools: cfg
+                    .tensors
+                    .iter()
+                    .map(|s| {
+                        BufferPool::new(ctx.clone(), s.bytes() * cfg.batch, cfg.max_batches_out)
+                    })
+                    .collect(),
+                stream: stream.clone(),
+                ctx: ctx.clone(),
+            },
+            _ => {
+                // (The device pool's count, plus the max_batches_out batches the consumer may
+                // hold as its HostTensors, as the image lane's staging.)
+                let n = 2 * cfg.max_batches_out.max(1);
+                let free = cfg
+                    .tensors
+                    .iter()
+                    .map(|s| HostFree::new(n, s.bytes() * cfg.batch))
+                    .collect::<Result<Vec<_>>>()?;
+                Outs::Host(free)
+            }
+        };
 
         // Chunks -> copier thread.
         let (chunk_tx, chunk_rx) = tokio::sync::mpsc::channel::<Msg>(256);
         let (done_tx, done_rx) =
-            sync_channel::<(u64, Pending, CudaEvent)>(cfg.max_batches_out.max(1));
+            sync_channel::<(u64, Pending, Option<CudaEvent>)>(cfg.max_batches_out.max(1));
         let copier_thread;
         {
             let mut c = Copier {
-                ctx: ctx.clone(),
-                stream: stream.clone(),
+                cuda: ctx.clone().zip(stream.clone()).map(Arc::new),
                 specs: cfg.tensors.clone(),
                 batch: cfg.batch,
                 inflight: VecDeque::new(),
@@ -738,18 +843,11 @@ impl TensorLane {
             ordered: false,
         };
         let (sched2, plan2) = (sched.clone(), plan.clone());
-        let (pools2, stream2, ctx2, chunk_tx2) =
-            (pools.clone(), stream.clone(), ctx.clone(), chunk_tx.clone());
+        let (outs2, chunk_tx2) = (outs.clone(), chunk_tx.clone());
         let rank = cfg.rank;
         let io = if let Some(wp) = window.clone() {
             let (locs3, objects3, specs3) = (locs.clone(), objects.clone(), specs.clone());
-            let (pools3, stream3, ctx3, tx3, sched3) = (
-                pools.clone(),
-                stream.clone(),
-                ctx.clone(),
-                chunk_tx.clone(),
-                sched.clone(),
-            );
+            let (outs3, tx3, sched3) = (outs.clone(), chunk_tx.clone(), sched.clone());
             rt.spawn(async move {
                 let reads: crate::window_io::UnitReads = Arc::new(move |u| {
                     locs3[u as usize]
@@ -765,15 +863,8 @@ impl TensorLane {
                     let Some(parts) = reader.batch(&bt).await else {
                         return;
                     };
-                    let (pools, stream, ctx) = (pools3.clone(), stream3.clone(), ctx3.clone());
-                    let outs = tokio::task::spawn_blocking(move || {
-                        let _ = ctx.bind_to_thread();
-                        pools
-                            .iter()
-                            .map(|p| p.get(&stream))
-                            .collect::<Result<Vec<_>>>()
-                    })
-                    .await;
+                    let o = outs3.clone();
+                    let outs = tokio::task::spawn_blocking(move || o.get()).await;
                     let Ok(Ok(outs)) = outs else {
                         return;
                     };
@@ -825,26 +916,15 @@ impl TensorLane {
                     .then(move |q| {
                         // A step's buffers before its first item (in step order; waits for the consumer
                         // to release one, which never needs the copier).
-                        let (pools, stream, ctx, tx) = (
-                            pools2.clone(),
-                            stream2.clone(),
-                            ctx2.clone(),
-                            chunk_tx2.clone(),
-                        );
+                        let (o, tx) = (outs2.clone(), chunk_tx2.clone());
                         async move {
                             if q % b == 0 {
                                 // On a blocking thread, awaited: the IO task keeps polling the
                                 // reads already in flight (older steps) while this waits.
-                                let outs = tokio::task::spawn_blocking(move || {
-                                    let _ = ctx.bind_to_thread();
-                                    pools
-                                        .iter()
-                                        .map(|p| p.get(&stream))
-                                        .collect::<Result<Vec<_>>>()
-                                })
-                                .await
-                                .map_err(|e| Error::Other(e.to_string()))
-                                .and_then(|r| r);
+                                let outs = tokio::task::spawn_blocking(move || o.get())
+                                    .await
+                                    .map_err(|e| Error::Other(e.to_string()))
+                                    .and_then(|r| r);
                                 match outs {
                                     Ok(outs) => {
                                         let _ = tx.send(Msg::Begin { step: q / b, outs }).await;
@@ -938,9 +1018,7 @@ impl TensorLane {
             rt,
             io,
             sched,
-            stream,
-            ctx,
-            pools,
+            outs,
             plan,
             done_rx,
             copier: copier_thread,
@@ -966,7 +1044,9 @@ impl TensorLane {
     }
 
     pub fn next_batch(&mut self) -> Result<TensorBatch> {
-        self.ctx.bind_to_thread()?;
+        if let Outs::Cuda { ctx, .. } = &self.outs {
+            ctx.bind_to_thread()?;
+        }
         let wait = crate::trace::span(c"tensor.wait");
         let (p, ready) = loop {
             if let Some(x) = self.pending.remove(&self.next) {
@@ -985,30 +1065,40 @@ impl TensorLane {
         drop(wait);
         let step = self.next;
         self.next += 1;
-        let ready = Arc::new(ready);
+        let ready = ready.map(Arc::new);
         let tensors = self
             .cfg
             .tensors
             .iter()
             .zip(p.outs)
-            .zip(&self.pools)
-            .map(|((s, out), pool)| {
+            .enumerate()
+            .map(|(i, (s, out))| {
                 let mut shape = vec![self.cfg.batch as i64];
                 shape.extend(&s.shape);
-                (
-                    s.name.clone(),
-                    DeviceTensor::new(
-                        out,
-                        pool.clone(),
-                        self.stream.clone(),
+                let t = match (out, &self.outs, &ready) {
+                    (Out::Cuda(out), Outs::Cuda { pools, stream, ctx }, Some(ready)) => {
+                        BatchTensor::Cuda(DeviceTensor::new(
+                            out,
+                            pools[i].clone(),
+                            stream.clone(),
+                            shape,
+                            s.dtype,
+                            ready.clone(),
+                            ctx.ordinal() as i32,
+                        ))
+                    }
+                    (Out::Host(r), Outs::Host(free), _) => BatchTensor::Host(HostTensor::new(
+                        r,
+                        0,
+                        Some(free[i].tx.clone()),
                         shape,
                         s.dtype,
-                        ready.clone(),
-                        self.cfg.device as i32,
-                    ),
-                )
+                    )?),
+                    _ => return Err(Error::Other("tensor batch: buffers and lane differ".into())),
+                };
+                Ok((s.name.clone(), t))
             })
-            .collect();
+            .collect::<Result<Vec<_>>>()?;
         let (rows, positions) = match &self.window {
             Some(wp) => {
                 let b = wp.rank_batch(step, self.cfg.rank.size, self.cfg.rank.rank);
@@ -1046,9 +1136,12 @@ impl TensorLane {
 fn copier(
     c: &mut Copier,
     mut rx: tokio::sync::mpsc::Receiver<Msg>,
-    done: SyncSender<(u64, Pending, CudaEvent)>,
+    done: SyncSender<(u64, Pending, Option<CudaEvent>)>,
 ) {
-    if c.ctx.bind_to_thread().is_err() {
+    if c.cuda
+        .as_ref()
+        .is_some_and(|c| c.0.bind_to_thread().is_err())
+    {
         return;
     }
     // (Every exit goes through the retire below: chunks return to the arena only after their
@@ -1078,10 +1171,19 @@ fn copier(
         };
         match c.handle(m) {
             Ok(Some((step, p))) => {
-                let Ok(ev) = c.ctx.new_event(None) else {
-                    break;
+                let ev = match c.cuda.as_deref() {
+                    Some((ctx, stream)) => {
+                        let Ok(ev) = ctx.new_event(None) else {
+                            break;
+                        };
+                        if ev.record(stream).is_err() {
+                            break;
+                        }
+                        Some(ev)
+                    }
+                    None => None,
                 };
-                if ev.record(&c.stream).is_err() || done.send((step, p, ev)).is_err() {
+                if done.send((step, p, ev)).is_err() {
                     break;
                 }
             }
@@ -1094,9 +1196,7 @@ fn copier(
 
 impl Drop for TensorLane {
     fn drop(&mut self) {
-        for p in &self.pools {
-            p.close();
-        }
+        self.outs.close();
         self.io.abort();
         let rt = std::mem::replace(
             &mut self.rt,
@@ -1112,6 +1212,8 @@ impl Drop for TensorLane {
         if let Some(t) = self.copier.take() {
             let _ = t.join();
         }
-        let _ = self.stream.synchronize();
+        if let Outs::Cuda { stream, .. } = &self.outs {
+            let _ = stream.synchronize();
+        }
     }
 }

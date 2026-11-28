@@ -29,7 +29,7 @@ import numpy as np
 import numpy.typing as npt
 
 from forebay._forebay import DrawOp as _D  # (the draw op ids, defined in Rust)
-from forebay._typing import F64, Batch, NDArray
+from forebay._typing import F64, Array, Batch, NDArray
 from forebay.options import Coords, Dist, Role
 
 if TYPE_CHECKING:
@@ -518,11 +518,20 @@ def _nchw(x: torch.Tensor, role: Role) -> tuple[torch.Tensor, Callable[[torch.Te
     return x, lambda y: y
 
 
-def _spatial(x: torch.Tensor, role: Role) -> tuple[int, int]:
-    if x.ndim == 5:  # video [B, T, C, H, W]
-        return x.shape[3], x.shape[4]
-    t, _ = _nchw(x, role)
-    return t.shape[2], t.shape[3]
+def _spatial(x: Array, role: Role) -> tuple[int, int]:
+    """The (H, W) of a dense target (any array: read from its shape, as `_nchw` lays it out)."""
+    s = tuple(int(d) for d in x.shape)
+    if len(s) == 5:  # video [B, T, C, H, W]
+        return s[3], s[4]
+    if len(s) == 3:  # [B, H, W]
+        return s[1], s[2]
+    if role is Role.VECTOR_FIELD:
+        return (s[1], s[2]) if s[-1] in (2, 3) else (s[2], s[3])
+    if s[1] in (1, 3, 4) and s[-1] not in (1, 3, 4):
+        return s[2], s[3]
+    if s[-1] in (1, 3, 4):
+        return s[1], s[2]
+    return s[2], s[3]
 
 
 _DENSE = (Role.IMAGE, Role.MASK, Role.DEPTH, Role.VECTOR_FIELD)
@@ -563,6 +572,21 @@ def _exec(ops: Sequence[GeometricOp], seed: int, device: int) -> _forebay.Geomet
     return _EXECS[key]
 
 
+_CPU_EXECS: dict[tuple[tuple[GeometricOp, ...], int], _forebay.CpuGeometricExec] = {}
+
+
+def _cpu_exec(ops: Sequence[GeometricOp], seed: int) -> _forebay.CpuGeometricExec | None:
+    """The CPU executor of `ops` (forebay_cpu; cached per ops and seed), or None when the extension has none."""
+    from forebay import _forebay
+
+    if not hasattr(_forebay, "CpuGeometricExec"):
+        return None
+    key = (tuple(ops), int(seed))
+    if key not in _CPU_EXECS:
+        _CPU_EXECS[key] = _forebay.CpuGeometricExec(_native_geo(ops), int(seed) & 0xFFFFFFFFFFFFFFFF)
+    return _CPU_EXECS[key]
+
+
 def _role(role: Role) -> _forebay.Role:
     """An fb.Role as the Rust Role (VECTOR_FIELD -> Role.VectorField)."""
     from forebay import _forebay
@@ -576,9 +600,11 @@ def apply(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[str, Role |
     """Apply geometric ops to a batch: every target column by its role, one draw per sample.
 
     The draws are those the augment stage makes for the same ops, seed and positions. On CUDA it
-    runs in Rust (`forebay._forebay.GeometricExec`: draws, one upload, one kernel per target);
-    [`apply_reference`][forebay.geometric.apply_reference] is the torch implementation (CPU, and
-    the tests' oracle).
+    runs in Rust (`forebay._forebay.GeometricExec`: draws, one upload, one kernel per target); on
+    host arrays (NumPy, CPU PyTorch) in Rust on the CPU (`forebay._forebay.CpuGeometricExec`: the
+    same draws and the kernels' arithmetic);
+    [`apply_reference`][forebay.geometric.apply_reference] is the torch implementation (the
+    tests' oracle).
 
     Args:
         batch: Column name to array / tensor; `batch["position"]` unless `positions` is given.
@@ -594,7 +620,7 @@ def apply(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[str, Role |
     Raises:
         ValueError: No dense target and no `size`, or dense targets of different sizes.
     """
-    from forebay.arrays import cuda_device, wrap_like
+    from forebay.arrays import cuda_device, host_input, is_host, wrap_like
 
     pos = np.asarray(batch["position"] if positions is None else positions, np.int64)
     targets = _targets_of(targets)
@@ -602,6 +628,14 @@ def apply(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[str, Role |
     live = [c for c, r in targets.items() if c in batch and r is not Role.NONE]
     dev = cuda_device(batch[live[0]]) if live else None
     ex = _exec(ops, seed, dev) if dev is not None else None
+    if ex is None and live and all(is_host(batch[c]) for c in live):
+        cx = _cpu_exec(ops, seed)
+        if cx is not None:
+            houts = cx.run([(_role(targets[c]), host_input(batch[c])) for c in live], pos.tolist(),
+                           None if size is None else (int(size[0]), int(size[1])))
+            out = dict(batch)
+            out.update({c: wrap_like(t, batch[c]) for c, t in zip(live, houts)})
+            return out
     if ex is None:
         return apply_reference(batch, ops, targets, seed, pos, size)
     outs = ex.run([(_role(targets[c]), batch[c]) for c in live], pos.tolist(),
@@ -830,9 +864,6 @@ class Geometric:
     Raises:
         ValueError: (on call) no targets given and no dataset to read the column kinds from.
     """
-
-    #: Runs on a CUDA device only (a CPU pipeline raises at iteration; see `Pipeline.to_numpy`).
-    cuda_only = True
 
     def __init__(self, ops: Sequence[GeometricOp], targets: Mapping[str, Role | str] | None, seed: int,
                  source: Dataset | Pack | None) -> None:

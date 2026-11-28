@@ -370,14 +370,30 @@ def declarations() -> list[K.Kernel]:
 _STAGES: dict[Mosaic, KernelStage] = {}
 
 
+_CPU_EXECS: dict[tuple[Mosaic, int], _forebay.CpuMosaicExec] = {}
+
+
+def _cpu_exec(m: Mosaic, seed: int) -> _forebay.CpuMosaicExec | None:
+    """The CPU executor of `m` (forebay_cpu; cached per spec and seed), or None when the extension has none."""
+    from forebay import _forebay
+
+    if not hasattr(_forebay, "CpuMosaicExec"):
+        return None
+    key = (m, int(seed))
+    if key not in _CPU_EXECS:
+        _CPU_EXECS[key] = _forebay.CpuMosaicExec(_native(m), int(seed) & 0xFFFFFFFFFFFFFFFF)
+    return _CPU_EXECS[key]
+
+
 def apply(images: Array, sizes: npt.ArrayLike, boxes: Sequence[Array], cls: Sequence[Array], m: Mosaic, seed: int,
           positions: Sequence[int] | NDArray) -> tuple[Array, list[Array], list[Array]]:
     """Build the mosaics of a batch.
 
     On CUDA the draws and boxes are made on the host in Rust (`forebay_plan::augment::mosaic_tables`)
     and the images composed by one kernel launched from Rust (`forebay.kernel`, the user kernel
-    interface); `apply_reference` is the torch implementation. Boxes and classes come back as
-    host arrays of the images' library.
+    interface); on host arrays (NumPy, CPU PyTorch) the same tables and composition run in Rust on
+    the CPU (`forebay._forebay.CpuMosaicExec`); `apply_reference` is the torch implementation.
+    Boxes and classes come back as host arrays of the images' library.
 
     Args:
         images: `uint8 [B, 3, s, s]` images.
@@ -395,20 +411,27 @@ def apply(images: Array, sizes: npt.ArrayLike, boxes: Sequence[Array], cls: Sequ
         ValueError: On the GPU, images that are not `uint8 [B, 3, s, s]`.
     """
     from forebay import _forebay
-    from forebay.arrays import cuda_device, dtype_name, wrap_like
+    from forebay.arrays import cuda_device, dtype_name, host_input, is_host, wrap_like
 
-    if cuda_device(images) is None:
+    def host(a: Array, dt: npt.DTypeLike) -> list[Any]:  # (a flat list of Python numbers)
+        return list(np.asarray(a.cpu() if hasattr(a, "cpu") else a, dt).reshape(-1).tolist())
+
+    pos = np.asarray(positions, np.int64).reshape(-1).tolist()
+    hw = [(int(h), int(w)) for h, w in np.asarray(sizes, np.int64)]
+    dev = cuda_device(images)
+    cx = _cpu_exec(m, seed) if dev is None and is_host(images) else None
+    if cx is not None:
+        img, ob, oc = cx.run(host_input(images), pos, hw, [host(b, np.float64) for b in boxes],
+                             [host(c, np.int64) for c in cls])
+        return (wrap_like(img, images), [wrap_like(np.frombuffer(b, np.float32).reshape(-1, 4).copy(), images) for b in ob],
+                [wrap_like(np.frombuffer(c, np.int64).copy(), images) for c in oc])
+    if dev is None:
         return apply_reference(images, sizes, boxes, cls, m, seed, positions)
     s = int(m.imgsz)
     if dtype_name(images.dtype) != "uint8" or tuple(images.shape[1:]) != (3, s, s):
         raise ValueError(f"mosaic: uint8 images [B, 3, {s}, {s}] on the GPU expected, got {dtype_name(images.dtype)} "
                          f"{list(images.shape)}")
-    def host(a: Array, dt: npt.DTypeLike) -> list[Any]:  # (a flat list of Python numbers)
-        return list(np.asarray(a.cpu() if hasattr(a, "cpu") else a, dt).reshape(-1).tolist())
-
-    pos = np.asarray(positions, np.int64).reshape(-1).tolist()
-    t, ob, oc = _forebay.mosaic_tables(_native(m), int(seed) & 0xFFFFFFFFFFFFFFFF, pos,
-                                       [(int(h), int(w)) for h, w in np.asarray(sizes, np.int64)],
+    t, ob, oc = _forebay.mosaic_tables(_native(m), int(seed) & 0xFFFFFFFFFFFFFFFF, pos, hw,
                                        [host(b, np.float64) for b in boxes], [host(c, np.int64) for c in cls])
     from forebay.geometric import _from_native
 
@@ -507,9 +530,6 @@ class MosaicStage:
         m: The Mosaic spec.
         seed: Plan seed.
     """
-
-    #: Runs on a CUDA device only (a CPU pipeline raises at iteration; see `Pipeline.to_numpy`).
-    cuda_only = True
 
     def __init__(self, m: Mosaic, seed: int) -> None:
         self.m, self.seed = m, seed

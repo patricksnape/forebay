@@ -697,7 +697,7 @@ type NextBatch = (
         usize,
         u64,
         Vec<[f32; 4]>,
-        Option<GpuTensor>,
+        Option<LaneTensor>,
         Vec<u64>,
     ),
 );
@@ -768,6 +768,14 @@ fn window_spec(
         groups: groups.map(std::sync::Arc::new),
         unit_bytes: None,
     }))
+}
+
+/// A lane's device from the Python argument: a CUDA ordinal, or None for the CPU.
+fn device_of(device: Option<usize>) -> forebay_engine::Device {
+    match device {
+        None => forebay_engine::Device::Cpu,
+        Some(d) => forebay_engine::Device::Cuda(d),
+    }
 }
 
 /// The image lane's configuration from the Python arguments (ImageLane and ImagePlanner).
@@ -891,10 +899,7 @@ fn image_cfg(
     };
     cfg.threads = threads;
     cfg.lookahead = lookahead;
-    cfg.device = match device {
-        None => forebay_engine::Device::Cpu,
-        Some(d) => forebay_engine::Device::Cuda(d),
-    };
+    cfg.device = device_of(device);
     cfg.max_batches_out = max_batches_out;
     cfg.io_limit = io_limit;
     Ok(cfg)
@@ -1215,7 +1220,7 @@ impl ImageLane {
                 b.skipped,
                 b.end_position,
                 b.crops,
-                b.extra.map(GpuTensor::from),
+                b.extra.map(LaneTensor::from),
                 b.units,
             ),
         ))
@@ -1225,8 +1230,8 @@ impl ImageLane {
 /// (step, frames, audio, labels, rows, positions, starts, meta).
 type NextClips = (
     u64,
-    GpuTensor,
-    Option<GpuTensor>,
+    LaneTensor,
+    Option<LaneTensor>,
     Vec<i64>,
     Vec<u64>,
     Vec<u64>,
@@ -1459,7 +1464,7 @@ fn video_cfg(
     shuffle: &str,
     sessions: usize,
     lookahead: usize,
-    device: usize,
+    device: Option<usize>,
     max_batches_out: usize,
     io_limit: usize,
     arena_mb: usize,
@@ -1610,7 +1615,7 @@ fn video_cfg(
     cfg.shuffle = parse_shuffle(shuffle, batch)?;
     cfg.sessions = sessions;
     cfg.lookahead = lookahead;
-    cfg.device = device;
+    cfg.device = device_of(device);
     cfg.max_batches_out = max_batches_out;
     cfg.io_limit = io_limit;
     cfg.arena_bytes = arena_mb << 20;
@@ -1645,7 +1650,7 @@ impl VideoPlanner {
 
     #[new]
     #[pyo3(signature = (uri, batch, frames, stride=None, fps=None, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0,
-        shuffle="global", sessions=1, lookahead=32, device=0, max_batches_out=3, io_limit=16,
+        shuffle="global", sessions=1, lookahead=32, device=Some(0), max_batches_out=3, io_limit=16,
         arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, start_position=None,
         source="lance", align="random", short="pad", segments=None, table=None, weights=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
@@ -1668,7 +1673,7 @@ impl VideoPlanner {
         shuffle: &str,
         sessions: usize,
         lookahead: usize,
-        device: usize,
+        device: Option<usize>,
         max_batches_out: usize,
         io_limit: usize,
         arena_mb: usize,
@@ -1843,7 +1848,7 @@ pub struct VideoLane {
 impl VideoLane {
     #[new]
     #[pyo3(signature = (uri, batch, frames, stride=None, fps=None, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0,
-        shuffle="global", sessions=1, lookahead=32, device=0, max_batches_out=3, io_limit=16,
+        shuffle="global", sessions=1, lookahead=32, device=Some(0), max_batches_out=3, io_limit=16,
         arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, start_position=None,
         source="lance", align="random", short="pad", segments=None, table=None, weights=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
@@ -1865,7 +1870,7 @@ impl VideoLane {
         shuffle: &str,
         sessions: usize,
         lookahead: usize,
-        device: usize,
+        device: Option<usize>,
         max_batches_out: usize,
         io_limit: usize,
         arena_mb: usize,
@@ -1906,7 +1911,9 @@ impl VideoLane {
         unit_clamp: Option<Vec<(f64, f64)>>,
         blob: &str,
     ) -> PyResult<Self> {
-        crate::cuda::require_driver()?;
+        if device.is_some() {
+            crate::cuda::require_driver()?;
+        }
         let mut cfg = video_cfg(
             uri,
             batch,
@@ -1989,10 +1996,10 @@ impl VideoLane {
         let b = py
             .detach(|| self.lane.lock().unwrap().next_batch())
             .map_err(err)?;
-        let audio = b.audio.map(GpuTensor::from);
+        let audio = b.audio.map(LaneTensor::from);
         Ok((
             b.step,
-            GpuTensor::from(b.frames),
+            LaneTensor::from(b.frames),
             audio,
             b.labels,
             b.rows,
@@ -2046,7 +2053,7 @@ fn parse_dtype(s: &str) -> PyResult<DType> {
 }
 
 /// (step, [(name, tensor)], rows, positions, failures).
-type NextTensors = (u64, Vec<(String, GpuTensor)>, Vec<u64>, Vec<u64>, usize);
+type NextTensors = (u64, Vec<(String, LaneTensor)>, Vec<u64>, Vec<u64>, usize);
 
 /// Precomputed-tensor lane: Lance blob columns of raw tensors -> device batches, streamed in chunks.
 /// TensorLane's configuration from the Python arguments (also its planner's).
@@ -2064,7 +2071,7 @@ fn tensor_cfg(
     chunk_mb: usize,
     window: usize,
     arena_mb: usize,
-    device: usize,
+    device: Option<usize>,
     max_batches_out: usize,
     io_limit: usize,
     endpoint: Option<String>,
@@ -2106,7 +2113,7 @@ fn tensor_cfg(
     cfg.chunk = chunk_mb << 20;
     cfg.window = window;
     cfg.arena_bytes = arena_mb << 20;
-    cfg.device = device;
+    cfg.device = device_of(device);
     cfg.max_batches_out = max_batches_out;
     cfg.io_limit = io_limit;
     cfg.endpoint = endpoint;
@@ -2141,7 +2148,7 @@ impl TensorPlanner {
 
     #[new]
     #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", items_in_flight=0,
-        chunk_mb=1, window=0, arena_mb=256, device=0, max_batches_out=3, io_limit=32, endpoint=None,
+        chunk_mb=1, window=0, arena_mb=256, device=Some(0), max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, window_reuse=0, window_pool_mb=256, window_block_mb=16, rule="none",
         rule_policy="carry", weights=None, groups=None, tuning=None, window_lens=None))]
     #[allow(clippy::too_many_arguments)]
@@ -2160,7 +2167,7 @@ impl TensorPlanner {
         chunk_mb: usize,
         window: usize,
         arena_mb: usize,
-        device: usize,
+        device: Option<usize>,
         max_batches_out: usize,
         io_limit: usize,
         endpoint: Option<String>,
@@ -2323,7 +2330,12 @@ fn patch_cfg(
     c.shuffle = parse_shuffle(&kwarg(kw, "shuffle", "global".to_string())?, batch)?;
     c.threads = kwarg(kw, "threads", 6usize)?;
     c.lookahead = kwarg(kw, "lookahead", 4usize)?;
-    c.device = kwarg(kw, "device", 0usize)?;
+    // (device=None: the CPU; missing: CUDA device 0.)
+    c.device = match kw.map(|d| d.get_item("device")).transpose()?.flatten() {
+        Some(v) if v.is_none() => forebay_engine::Device::Cpu,
+        Some(v) => forebay_engine::Device::Cuda(v.extract()?),
+        None => forebay_engine::Device::Cuda(0),
+    };
     c.max_batches_out = kwarg(kw, "max_batches_out", 4usize)?;
     c.io_limit = kwarg(kw, "io_limit", 32usize)?;
     c.arena_bytes = kwarg(kw, "arena_mb", 512usize)? << 20;
@@ -2439,8 +2451,8 @@ impl PatchPlanner {
 /// (step, image, label, rows, positions, classes, centres, starts, failures).
 type NextPatches = (
     u64,
-    GpuTensor,
-    GpuTensor,
+    LaneTensor,
+    LaneTensor,
     Vec<u64>,
     Vec<u64>,
     Vec<i32>,
@@ -2468,8 +2480,10 @@ impl PatchLane {
         size: (u32, u32, u32),
         kw: Option<&Bound<'_, pyo3::types::PyDict>>,
     ) -> PyResult<Self> {
-        crate::cuda::require_driver()?;
         let cfg = patch_cfg(uri, batch, size, kw)?;
+        if cfg.device != forebay_engine::Device::Cpu {
+            crate::cuda::require_driver()?;
+        }
         let lane = py
             .detach(|| forebay_engine::patch::PatchLane::new(cfg))
             .map_err(err)?;
@@ -2510,7 +2524,7 @@ impl PatchLane {
         let b = py
             .detach(|| self.lane.lock().unwrap().next_batch())
             .map_err(err)?;
-        let wrap = GpuTensor::from;
+        let wrap = LaneTensor::from;
         Ok((
             b.step,
             wrap(b.image),
@@ -2731,7 +2745,7 @@ pub struct TensorLane {
 impl TensorLane {
     #[new]
     #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", items_in_flight=0,
-        chunk_mb=1, window=0, arena_mb=256, device=0, max_batches_out=3, io_limit=32, endpoint=None,
+        chunk_mb=1, window=0, arena_mb=256, device=Some(0), max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, window_reuse=0, window_pool_mb=256, window_block_mb=16, rule="none",
         rule_policy="carry", weights=None, groups=None, tuning=None, window_lens=None))]
     #[allow(clippy::too_many_arguments)]
@@ -2749,7 +2763,7 @@ impl TensorLane {
         chunk_mb: usize,
         window: usize,
         arena_mb: usize,
-        device: usize,
+        device: Option<usize>,
         max_batches_out: usize,
         io_limit: usize,
         endpoint: Option<String>,
@@ -2765,7 +2779,9 @@ impl TensorLane {
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
         window_lens: Option<Vec<u64>>,
     ) -> PyResult<Self> {
-        crate::cuda::require_driver()?;
+        if device.is_some() {
+            crate::cuda::require_driver()?;
+        }
         let mut cfg = tensor_cfg(
             uri,
             batch,
@@ -2821,14 +2837,14 @@ impl TensorLane {
         let ts = b
             .tensors
             .into_iter()
-            .map(|(n, t)| (n, GpuTensor::from(t)))
+            .map(|(n, t)| (n, LaneTensor::from(t)))
             .collect();
         Ok((b.step, ts, b.rows, b.positions, b.failures))
     }
 }
 
 /// (step, audio tensor [B, C, T], lengths, rows, positions, bucket, failures).
-type NextAudio = (u64, GpuTensor, Vec<u32>, Vec<u64>, Vec<u64>, u32, usize);
+type NextAudio = (u64, LaneTensor, Vec<u32>, Vec<u64>, Vec<u64>, u32, usize);
 
 /// Audio lane: Lance rows of audio files -> GPU waveform batches [B, C, T] (zero-padded) + lengths.
 /// AudioLane's configuration from the Python arguments (also its planner's).
@@ -2849,7 +2865,7 @@ fn audio_cfg(
     shuffle: &str,
     threads: usize,
     lookahead: usize,
-    device: usize,
+    device: Option<usize>,
     max_batches_out: usize,
     io_limit: usize,
     endpoint: Option<String>,
@@ -2878,7 +2894,7 @@ fn audio_cfg(
     cfg.shuffle = parse_shuffle(shuffle, batch)?;
     cfg.threads = threads;
     cfg.lookahead = lookahead;
-    cfg.device = device;
+    cfg.device = device_of(device);
     cfg.max_batches_out = max_batches_out;
     cfg.io_limit = io_limit;
     cfg.endpoint = endpoint;
@@ -2916,7 +2932,7 @@ impl AudioPlanner {
     #[new]
     #[pyo3(signature = (uri, batch, rate=16000, channels=1, max_seconds=30.0, window=None, bucket_edges=None,
         blob="audio", seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", threads=6, lookahead=4,
-        device=0, max_batches_out=4, io_limit=32, endpoint=None, region="us-east-1", window_reuse=0,
+        device=Some(0), max_batches_out=4, io_limit=32, endpoint=None, region="us-east-1", window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, groups=None, tuning=None, decoded_pool_mb=0, budget=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
@@ -2937,7 +2953,7 @@ impl AudioPlanner {
         shuffle: &str,
         threads: usize,
         lookahead: usize,
-        device: usize,
+        device: Option<usize>,
         max_batches_out: usize,
         io_limit: usize,
         endpoint: Option<String>,
@@ -3058,7 +3074,7 @@ impl AudioLane {
     #[new]
     #[pyo3(signature = (uri, batch, rate=16000, channels=1, max_seconds=30.0, window=None, bucket_edges=None,
         blob="audio", seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", threads=6, lookahead=4,
-        device=0, max_batches_out=4, io_limit=32, endpoint=None, region="us-east-1", window_reuse=0,
+        device=Some(0), max_batches_out=4, io_limit=32, endpoint=None, region="us-east-1", window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, groups=None, tuning=None, decoded_pool_mb=0, budget=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -3078,7 +3094,7 @@ impl AudioLane {
         shuffle: &str,
         threads: usize,
         lookahead: usize,
-        device: usize,
+        device: Option<usize>,
         max_batches_out: usize,
         io_limit: usize,
         endpoint: Option<String>,
@@ -3094,7 +3110,9 @@ impl AudioLane {
         decoded_pool_mb: usize,
         budget: Option<BudgetArgs>,
     ) -> PyResult<Self> {
-        crate::cuda::require_driver()?;
+        if device.is_some() {
+            crate::cuda::require_driver()?;
+        }
         let mut cfg = audio_cfg(
             uri,
             batch,
@@ -3166,7 +3184,7 @@ impl AudioLane {
             .map_err(err)?;
         Ok((
             b.step,
-            GpuTensor::from(b.audio),
+            LaneTensor::from(b.audio),
             b.lengths,
             b.rows,
             b.positions,

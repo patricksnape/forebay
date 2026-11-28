@@ -57,7 +57,8 @@ __all__ = [
     "trace_start", "trace_record", "encode_blob", "manifest_open", "decode_blob", "png_to_fbzc", "decode_lossless",
     "GpuTensor", "HostTensor", "DeviceView", "ImageLane", "ImagePlanner", "AudioPlanner", "VideoPlanner", "TensorPlanner",
     "VideoLane",
-    "TensorLane", "AudioLane", "PatchLane", "AugmentExec", "GeometricExec", "KernelExec", "quiesce", "set_debug",
+    "TensorLane", "AudioLane", "PatchLane", "AugmentExec", "GeometricExec", "KernelExec", "CpuAugmentExec", "CpuGeometricExec",
+    "CpuMixupExec", "CpuMosaicExec", "CpuHeatmapExec", "quiesce", "set_debug",
     "inject_failures", "PatchPlanner", "RowSource", "Blob", "build_pack",
 ]
 
@@ -944,20 +945,21 @@ class DeviceView:
 #: crops [x0, y0, x1, y1], extra, units)).
 _NextBatch: TypeAlias = tuple[
     int, GpuTensor | HostTensor, list[int], list[int],
-    tuple[list[int], int, int, int, list[list[float]], GpuTensor | None, list[int]],
+    tuple[list[int], int, int, int, list[list[float]], GpuTensor | HostTensor | None, list[int]],
 ]
 #: VideoLane.next: (step, frames, audio, labels, rows, positions, starts, (decode failures, items skipped,
 #: (slot, source slot) replacements, end position, bucket, short, frame index, crop rects, units)).
 _NextClips: TypeAlias = tuple[
-    int, GpuTensor, GpuTensor | None, list[int], list[int], list[int], list[float],
+    int, GpuTensor | HostTensor, GpuTensor | HostTensor | None, list[int], list[int], list[int], list[float],
     tuple[int, int, list[tuple[int, int]], int, int, int, list[int], list[list[float]], list[int]],
 ]
 #: TensorLane.next: (step, [(name, tensor)], rows, positions, failures).
-_NextTensors: TypeAlias = tuple[int, list[tuple[str, GpuTensor]], list[int], list[int], int]
+_NextTensors: TypeAlias = tuple[int, list[tuple[str, GpuTensor | HostTensor]], list[int], list[int], int]
 #: AudioLane.next: (step, audio [B, C, T], lengths, rows, positions, bucket, failures).
-_NextAudio: TypeAlias = tuple[int, GpuTensor, list[int], list[int], list[int], int, int]
+_NextAudio: TypeAlias = tuple[int, GpuTensor | HostTensor, list[int], list[int], list[int], int, int]
 #: PatchLane.next: (step, image, label, rows, positions, classes, centres, starts, failures).
-_NextPatches: TypeAlias = tuple[int, GpuTensor, GpuTensor, list[int], list[int], list[int], list[list[int]],
+_NextPatches: TypeAlias = tuple[int, GpuTensor | HostTensor, GpuTensor | HostTensor, list[int], list[int], list[int],
+                                list[list[int]],
                                 list[list[int]], int]
 #: PatchPlanner.volume: (dtype, channels, (D, H, W), chunk, voxels per label value 1..K).
 _VolumeInfo: TypeAlias = tuple[str, int, tuple[int, int, int], tuple[int, int, int], list[int]]
@@ -1111,7 +1113,7 @@ class VideoPlanner:
         shuffle: str = ...,
         sessions: int = ...,
         lookahead: int = ...,
-        device: int = ...,
+        device: int | None = ...,
         max_batches_out: int = ...,
         io_limit: int = ...,
         arena_mb: int = ...,
@@ -1175,7 +1177,7 @@ class VideoLane:
         shuffle: str = ...,
         sessions: int = ...,
         lookahead: int = ...,
-        device: int = ...,
+        device: int | None = ...,
         max_batches_out: int = ...,
         io_limit: int = ...,
         arena_mb: int = ...,
@@ -1242,7 +1244,7 @@ class TensorPlanner:
         chunk_mb: int = ...,
         window: int = ...,
         arena_mb: int = ...,
-        device: int = ...,
+        device: int | None = ...,
         max_batches_out: int = ...,
         io_limit: int = ...,
         endpoint: str | None = ...,
@@ -1279,7 +1281,7 @@ class TensorLane:
         chunk_mb: int = ...,
         window: int = ...,
         arena_mb: int = ...,
-        device: int = ...,
+        device: int | None = ...,
         max_batches_out: int = ...,
         io_limit: int = ...,
         endpoint: str | None = ...,
@@ -1325,7 +1327,7 @@ class AudioPlanner:
         shuffle: str = ...,
         threads: int = ...,
         lookahead: int = ...,
-        device: int = ...,
+        device: int | None = ...,
         max_batches_out: int = ...,
         io_limit: int = ...,
         endpoint: str | None = ...,
@@ -1365,7 +1367,7 @@ class AudioLane:
         shuffle: str = ...,
         threads: int = ...,
         lookahead: int = ...,
-        device: int = ...,
+        device: int | None = ...,
         max_batches_out: int = ...,
         io_limit: int = ...,
         endpoint: str | None = ...,
@@ -1562,6 +1564,51 @@ class KernelExec:
     def __new__(cls, spec: KernelSpec, seed: int = ..., *, device: int = ...) -> Self: ...
     def stream(self) -> int: ...
     def run(self, inputs: Sequence[DLPack], positions: Sequence[int]) -> list[GpuTensor]: ...
+
+@final
+class CpuAugmentExec:
+    """`forebay.augment.fused`'s work on the CPU (host arrays): one call per batch and column, the GIL released."""
+
+    def __new__(cls, geo: Sequence[GeoOp], aug: AugSpec, seed: int, *, out_dtype: str = ..., ra: RaSpec | None = ...,
+                threads: int | None = ...) -> Self: ...
+    @property
+    def threads(self) -> int: ...
+    def out_size(self, h: int, w: int) -> tuple[int, int]: ...
+    def run(self, x: DLPack, frames: int, positions: Sequence[int], column: int, occlude: bool) -> HostTensor: ...
+
+@final
+class CpuGeometricExec:
+    """`forebay.geometric.apply`'s work on the CPU (host arrays): the draws and every target, one call per batch."""
+
+    def __new__(cls, geo: Sequence[GeoOp], seed: int, *, threads: int | None = ...) -> Self: ...
+    @property
+    def threads(self) -> int: ...
+    def out_size(self, h: int, w: int) -> tuple[int, int]: ...
+    def run(self, targets: Sequence[tuple[Role, DLPack]], positions: Sequence[int],
+            size: tuple[int, int] | None = ...) -> list[HostTensor]: ...
+
+@final
+class CpuMixupExec:
+    """`forebay.mixup.apply`'s work on the CPU (host arrays): the draws, the mix and the soft targets, one call per batch."""
+
+    def __new__(cls, spec: MixupSpec, seed: int, *, threads: int | None = ...) -> Self: ...
+    def run(self, x: DLPack, labels: Sequence[int], positions: Sequence[int]) -> tuple[HostTensor, HostTensor]: ...
+
+@final
+class CpuMosaicExec:
+    """`forebay.mosaic.apply`'s work on the CPU (host arrays): the tables and the composition, one call per batch."""
+
+    def __new__(cls, spec: MosaicSpec, seed: int, *, threads: int | None = ...) -> Self: ...
+    def run(self, images: DLPack, positions: Sequence[int], sizes: Sequence[tuple[int, int]],
+            boxes: Sequence[Sequence[float]], cls: Sequence[Sequence[int]]) -> tuple[HostTensor, list[bytes], list[bytes]]: ...
+
+@final
+class CpuHeatmapExec:
+    """`forebay.heatmap.apply`'s work on the CPU (host arrays), one call per batch."""
+
+    def __new__(cls, nbr: Sequence[tuple[int, int]], size: tuple[int, int], out: tuple[int, int], sigma: float,
+                radius: float, along: float, snap: bool, shift: float, *, threads: int | None = ...) -> Self: ...
+    def run(self, points: DLPack) -> HostTensor: ...
 
 def manifest_open(dir: str, cache_dir: str | None = ...) -> int: ...
 def build_pack(root: str, out: str, shuffle_seed: int | None = ...) -> int: ...

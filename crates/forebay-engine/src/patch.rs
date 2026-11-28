@@ -9,6 +9,10 @@
 //! staging, and each batch goes to the GPU in one copy: image [B, C, D, H, W] in the stored dtype,
 //! label [B, 1, D, H, W] uint8. On a window plan a volume is read whole once and serves all its
 //! patches (a range cache under the patch reads).
+//!
+//! On [`Device::Cpu`] no CUDA context exists: the staging (plain host memory, laid out as the two
+//! batch tensors) is the batch, handed out as [`HostTensor`]s that return it to the lane when the
+//! consumer drops them. GPU decompression (nvCOMP + the gather kernel) needs a CUDA device.
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -27,7 +31,7 @@ use forebay_plan::{
 };
 use futures::StreamExt;
 
-use crate::device::{BufferPool, DType, DeviceTensor};
+use crate::device::{BatchTensor, BufferPool, DType, Device, DeviceTensor, HostTensor};
 use crate::{Error, Result};
 
 /// Draws of the patch sampler (class, voxel, background retries).
@@ -62,7 +66,8 @@ pub struct PatchConfig {
     pub threads: usize,
     /// Steps read ahead.
     pub lookahead: usize,
-    pub device: usize,
+    /// Where batches are made: a CUDA device, or the CPU (host batches; CPU decompression only).
+    pub device: Device,
     pub max_batches_out: usize,
     pub io_limit: usize,
     /// Bytes of compressed chunks in flight (heap).
@@ -104,7 +109,7 @@ impl PatchConfig {
             shuffle: Shuffle::GLOBAL,
             threads: 6,
             lookahead: 4,
-            device: 0,
+            device: Device::Cuda(0),
             max_batches_out: 4,
             io_limit: 32,
             arena_bytes: 512 << 20,
@@ -975,9 +980,9 @@ impl PatchPlanner {
 pub struct PatchBatch {
     pub step: u64,
     /// [B, C, D, H, W], stored dtype.
-    pub image: DeviceTensor,
+    pub image: BatchTensor,
     /// [B, 1, D, H, W] uint8.
-    pub label: DeviceTensor,
+    pub label: BatchTensor,
     pub rows: Vec<u64>,
     pub positions: Vec<u64>,
     pub classes: Vec<i32>,
@@ -1139,9 +1144,9 @@ pub struct PatchLane {
     io: tokio::task::JoinHandle<()>,
     sched: Scheduler,
     window_sched: Option<Scheduler>,
-    stream: Arc<CudaStream>,
-    ctx: Arc<CudaContext>,
-    pools: (BufferPool, BufferPool),
+    /// The lane's CUDA context, stream and (image, label) pools (None on Device::Cpu: no context
+    /// is ever created, the staging regions are the batches).
+    cuda: Option<PatchCuda>,
     done_rx: Receiver<Arc<Staged>>,
     pending: BTreeMap<u64, Arc<Staged>>,
     /// Staging whose upload is in flight, back to the IO task once its event completes.
@@ -1159,6 +1164,14 @@ pub struct PatchLane {
     pad: Vec<u8>,
     /// Chunks served from the decoded pool.
     pool_hits: Arc<AtomicUsize>,
+}
+
+/// A patch lane's CUDA state: context, lane stream, the (image, label) output pools.
+#[derive(Clone)]
+struct PatchCuda {
+    ctx: Arc<CudaContext>,
+    stream: Arc<CudaStream>,
+    pools: (BufferPool, BufferPool),
 }
 
 impl PatchLane {
@@ -1181,14 +1194,30 @@ impl PatchLane {
 
     pub fn new(cfg: PatchConfig) -> Result<Self> {
         let rt = cfg.tuning.runtime(2)?;
-        let ctx = CudaContext::new(cfg.device)?;
-        ctx.bind_to_thread()?;
+        if cfg.device == Device::Cpu && cfg.gpu_decompress {
+            return Err(Error::Other(
+                "GPU decompression (nvCOMP) needs a CUDA device: the CPU patch lane decompresses \
+                 on its CPU workers"
+                    .into(),
+            ));
+        }
+        let ctx = match cfg.device {
+            Device::Cpu => None,
+            Device::Cuda(d) => {
+                let ctx = CudaContext::new(d)?;
+                ctx.bind_to_thread()?;
+                Some(ctx)
+            }
+        };
         let m = open_patches(&cfg, &rt)?;
         let (dtype, channels, volumes) = (m.dtype, m.channels, m.locs.len() as u64);
         let vox: usize = cfg.size.iter().map(|&x| x as usize).product();
         let (img_slot, lab_slot) = (channels as usize * vox * dtype.size(), vox);
         let b = cfg.batch;
-        let stride = img_slot + lab_slot;
+        // CPU decompression lays the staging out as the batch tensors: images [B, C, D, H, W], then
+        // labels [B, 1, D, H, W] from `labels_at` (one copy each to the device, or the batch itself
+        // on the CPU).
+        let labels_at = img_slot * b;
         let io_cfg = cfg.tuning.io(IoConfig {
             hedge: None,
             initial_limit: cfg.io_limit,
@@ -1226,12 +1255,26 @@ impl PatchLane {
             _ => None,
         };
         let window_sched = rc.as_ref().map(|r| r.scheduler().clone());
-        let stream = ctx.new_stream()?;
-        let pools = (
-            BufferPool::new(ctx.clone(), img_slot * b, cfg.max_batches_out),
-            BufferPool::new(ctx.clone(), lab_slot * b, cfg.max_batches_out),
-        );
-        let nstage = cfg.lookahead.max(1) + 2;
+        let cuda = match ctx {
+            Some(ctx) => {
+                let stream = ctx.new_stream()?;
+                let pools = (
+                    BufferPool::new(ctx.clone(), img_slot * b, cfg.max_batches_out),
+                    BufferPool::new(ctx.clone(), lab_slot * b, cfg.max_batches_out),
+                );
+                Some(PatchCuda { ctx, stream, pools })
+            }
+            None => None,
+        };
+        let ctx = cuda.as_ref().map(|c| c.ctx.clone());
+        // (On the CPU the consumer holds up to max_batches_out of them as its HostTensors.)
+        let nstage = cfg.lookahead.max(1)
+            + 2
+            + if cuda.is_none() {
+                cfg.max_batches_out
+            } else {
+                0
+            };
         // GPU mode stages compressed chunks plus their tables: bound by the chunks a patch can touch
         // (a box spans size / chunk + 2 chunks per axis), each at most its raw size (+ zstd framing).
         let gpu_cap = if cfg.gpu_decompress {
@@ -1253,19 +1296,19 @@ impl PatchLane {
         } else {
             0
         };
-        let stage_bytes = (stride * b).max(gpu_cap + gpu_tail);
+        let stage_bytes = ((img_slot + lab_slot) * b).max(gpu_cap + gpu_tail);
         let (free_tx, free_rx) = sync_channel::<Arc<PinnedRegion>>(nstage);
         for _ in 0..nstage {
             free_tx
-                .send(Arc::new(PinnedRegion::alloc(&ctx, stage_bytes)?))
+                .send(Arc::new(PinnedRegion::new(ctx.as_ref(), stage_bytes)?))
                 .map_err(|e| Error::Other(e.to_string()))?;
         }
-        let gpu = if cfg.gpu_decompress {
+        let gpu = if let (true, Some(PatchCuda { ctx, stream, .. })) = (cfg.gpu_decompress, &cuda) {
             Some(PatchGpu {
                 nvcomp: forebay_cuda::nvcomp::Nvcomp::load(cfg.nvcomp_lib.as_deref())
                     .map_err(Error::Other)?,
                 zstd: None,
-                gather: forebay_cuda::triton::load(&ctx, "patch_gather")?,
+                gather: forebay_cuda::triton::load(ctx, "patch_gather")?,
                 // SAFETY: written by the H2D of each step before any kernel reads it.
                 dstage: unsafe { stream.alloc::<u8>(stage_bytes) }?,
                 dec: None,
@@ -1342,13 +1385,19 @@ impl PatchLane {
                             continue;
                         }
                         let base = bt.staging.as_ptr();
-                        // SAFETY: slot `job.slot` owns bytes [slot * stride, (slot + 1) * stride)
-                        // of the staging region, which outlives the batch; no other job writes them.
+                        // SAFETY: slot `job.slot` owns its image [slot * img_slot, + img_slot) and
+                        // label [labels_at + slot * lab_slot, + lab_slot) bytes of the staging
+                        // region, which outlives the batch; no other job writes them.
                         let (oi, ol) = unsafe {
-                            let p = base.add(job.slot * stride);
                             (
-                                std::slice::from_raw_parts_mut(p, img_slot),
-                                std::slice::from_raw_parts_mut(p.add(img_slot), lab_slot),
+                                std::slice::from_raw_parts_mut(
+                                    base.add(job.slot * img_slot),
+                                    img_slot,
+                                ),
+                                std::slice::from_raw_parts_mut(
+                                    base.add(labels_at + job.slot * lab_slot),
+                                    lab_slot,
+                                ),
                             )
                         };
                         let k = job.chunks.len();
@@ -1516,9 +1565,7 @@ impl PatchLane {
             io,
             sched,
             window_sched,
-            stream,
-            ctx,
-            pools,
+            cuda,
             done_rx,
             pending: BTreeMap::new(),
             uploading: Vec::new(),
@@ -1578,7 +1625,9 @@ impl PatchLane {
     }
 
     pub fn next_batch(&mut self) -> Result<PatchBatch> {
-        self.ctx.bind_to_thread()?;
+        if let Some(PatchCuda { ctx, .. }) = &self.cuda {
+            ctx.bind_to_thread()?;
+        }
         let wait = crate::trace::span(c"patch.wait");
         let t_wait = std::time::Instant::now();
         let bt = loop {
@@ -1616,68 +1665,87 @@ impl PatchLane {
         let b = self.cfg.batch;
         let vox: usize = self.cfg.size.iter().map(|&x| x as usize).product();
         let (img_slot, lab_slot) = (self.channels as usize * vox * self.dtype.size(), vox);
-        let stride = img_slot + lab_slot;
-        let (img, lab) = (
-            self.pools.0.get(&self.stream)?,
-            self.pools.1.get(&self.stream)?,
-        );
-        let pi = img.device_ptr(&self.stream).0;
-        let pl = lab.device_ptr(&self.stream).0;
-        let base = bt.staging.as_ptr();
-        let k = bt.slots.len().min(b);
-        let gpu_status = if self.gpu.is_some() {
-            Some(self.gpu_batch(&bt, pi, pl)?)
-        } else {
-            None
-        };
-        for i in 0..if gpu_status.is_some() { 0 } else { k } {
-            // SAFETY: the staging region outlives the copies (kept in `uploading` until the event
-            // after them completes); destinations lie inside the pooled batch buffers.
-            unsafe {
-                let src = base.add(i * stride);
-                let r1 = sys::cuMemcpyHtoDAsync_v2(
-                    pi + (i * img_slot) as u64,
-                    src.cast(),
-                    img_slot,
-                    self.stream.cu_stream(),
-                );
-                let r2 = sys::cuMemcpyHtoDAsync_v2(
-                    pl + (i * lab_slot) as u64,
-                    src.add(img_slot).cast(),
-                    lab_slot,
-                    self.stream.cu_stream(),
-                );
-                if r1 != sys::CUresult::CUDA_SUCCESS || r2 != sys::CUresult::CUDA_SUCCESS {
-                    return Err(Error::Other(format!("H2D: {r1:?} {r2:?}")));
-                }
-            }
-        }
-        let ready = self.ctx.new_event(None)?;
-        ready.record(&self.stream)?;
-        let done = self.ctx.new_event(None)?;
-        done.record(&self.stream)?;
-        self.uploading.push((done, bt.staging.clone()));
-        self.statuses.push(gpu_status);
-        let ready = Arc::new(ready);
         let [d, h, w] = self.cfg.size.map(|x| x as i64);
-        let image = DeviceTensor::new(
-            img,
-            self.pools.0.clone(),
-            self.stream.clone(),
+        let (ishape, lshape) = (
             vec![b as i64, self.channels as i64, d, h, w],
-            self.dtype,
-            ready.clone(),
-            self.cfg.device as i32,
-        );
-        let label = DeviceTensor::new(
-            lab,
-            self.pools.1.clone(),
-            self.stream.clone(),
             vec![b as i64, 1, d, h, w],
-            DType::U8,
-            ready,
-            self.cfg.device as i32,
         );
+        let (image, label) = match self.cuda.clone() {
+            Some(PatchCuda { ctx, stream, pools }) => {
+                let (img, lab) = (pools.0.get(&stream)?, pools.1.get(&stream)?);
+                let pi = img.device_ptr(&stream).0;
+                let pl = lab.device_ptr(&stream).0;
+                let base = bt.staging.as_ptr();
+                let k = bt.slots.len().min(b);
+                let gpu_status = if self.gpu.is_some() {
+                    Some(self.gpu_batch(&stream, &bt, pi, pl)?)
+                } else {
+                    // SAFETY: the staging region holds the step's images, then its labels from
+                    // b * img_slot (CPU decompression's layout), and outlives the copies (kept in
+                    // `uploading` until the event after them completes); the destinations are the
+                    // pooled batch buffers.
+                    unsafe {
+                        let r1 = sys::cuMemcpyHtoDAsync_v2(
+                            pi,
+                            base.cast(),
+                            k * img_slot,
+                            stream.cu_stream(),
+                        );
+                        let r2 = sys::cuMemcpyHtoDAsync_v2(
+                            pl,
+                            base.add(b * img_slot).cast(),
+                            k * lab_slot,
+                            stream.cu_stream(),
+                        );
+                        if r1 != sys::CUresult::CUDA_SUCCESS || r2 != sys::CUresult::CUDA_SUCCESS {
+                            return Err(Error::Other(format!("H2D: {r1:?} {r2:?}")));
+                        }
+                    }
+                    None
+                };
+                let ready = ctx.new_event(None)?;
+                ready.record(&stream)?;
+                let done = ctx.new_event(None)?;
+                done.record(&stream)?;
+                self.uploading.push((done, bt.staging.clone()));
+                self.statuses.push(gpu_status);
+                let ready = Arc::new(ready);
+                let ordinal = ctx.ordinal() as i32;
+                (
+                    BatchTensor::Cuda(DeviceTensor::new(
+                        img,
+                        pools.0.clone(),
+                        stream.clone(),
+                        ishape,
+                        self.dtype,
+                        ready.clone(),
+                        ordinal,
+                    )),
+                    BatchTensor::Cuda(DeviceTensor::new(
+                        lab,
+                        pools.1.clone(),
+                        stream.clone(),
+                        lshape,
+                        DType::U8,
+                        ready,
+                        ordinal,
+                    )),
+                )
+            }
+            None => {
+                // The staging itself: images, then labels (a view of the same region); it goes
+                // back to the IO task once both are dropped.
+                let image = HostTensor::new(
+                    bt.staging.clone(),
+                    0,
+                    Some(self.free_tx.clone()),
+                    ishape,
+                    self.dtype,
+                )?;
+                let label = image.view(b * img_slot, lshape, DType::U8)?;
+                (BatchTensor::Host(image), BatchTensor::Host(label))
+            }
+        };
         let step = self.next;
         self.next += 1;
         Ok(PatchBatch {
@@ -1696,7 +1764,13 @@ impl PatchLane {
     /// GPU mode: upload the step's compressed chunks and tables, decompress every frame with one
     /// nvCOMP call, gather the patches into the batch buffers. Returns the statuses' (staging offset,
     /// frames), checked when the staging retires.
-    fn gpu_batch(&mut self, bt: &Staged, pi: u64, pl: u64) -> Result<(usize, usize)> {
+    fn gpu_batch(
+        &mut self,
+        stream: &Arc<CudaStream>,
+        bt: &Staged,
+        pi: u64,
+        pl: u64,
+    ) -> Result<(usize, usize)> {
         use forebay_cuda::kernels::{PatchChunkDesc, PatchSlotDesc};
 
         let _s = crate::trace::span(c"patch.gpu").arg("step", bt.step);
@@ -1727,10 +1801,10 @@ impl PatchLane {
         }
         if g.dec.as_ref().is_none_or(|d| d.len() < cur.max(1)) {
             // SAFETY: every byte the gather reads is written by the decompression first.
-            g.dec = Some(unsafe { self.stream.alloc::<u8>(cur.max(1) + cur / 4) }?);
+            g.dec = Some(unsafe { stream.alloc::<u8>(cur.max(1) + cur / 4) }?);
         }
-        let dbase = g.dstage.device_ptr(&self.stream).0;
-        let decp = g.dec.as_ref().unwrap().device_ptr(&self.stream).0;
+        let dbase = g.dstage.device_ptr(stream).0;
+        let decp = g.dec.as_ref().unwrap().device_ptr(stream).0;
         let mut frames = Vec::new();
         let mut max_frame = 1usize;
         let mut sdesc = Vec::with_capacity(slots.len());
@@ -1835,12 +1909,7 @@ impl PatchLane {
         // SAFETY: staging [0, at) is initialised (chunks, then the tail just written); the staging
         // outlives the copy (kept in `uploading`); dstage holds at least the staging's bytes.
         let r = unsafe {
-            sys::cuMemcpyHtoDAsync_v2(
-                dbase,
-                bt.staging.as_ptr().cast(),
-                at,
-                self.stream.cu_stream(),
-            )
+            sys::cuMemcpyHtoDAsync_v2(dbase, bt.staging.as_ptr().cast(), at, stream.cu_stream())
         };
         if r != sys::CUresult::CUDA_SUCCESS {
             return Err(Error::Other(format!("H2D: {r:?}")));
@@ -1852,7 +1921,7 @@ impl PatchLane {
             g.zstd = Some(
                 forebay_cuda::nvcomp::ZstdBatch::new(
                     g.nvcomp.clone(),
-                    &self.stream,
+                    stream,
                     frames.len() + frames.len() / 4 + 16,
                     max_frame,
                 )
@@ -1863,7 +1932,7 @@ impl PatchLane {
             .as_mut()
             .unwrap()
             .decompress(
-                &self.stream,
+                stream,
                 frames.len(),
                 dbase + t_off as u64,
                 dbase + st_off as u64,
@@ -1876,7 +1945,7 @@ impl PatchLane {
                 bt.staging.as_ptr().add(st_off).cast(),
                 dbase + st_off as u64,
                 4 * frames.len(),
-                self.stream.cu_stream(),
+                stream.cu_stream(),
             )
         };
         if r != sys::CUresult::CUDA_SUCCESS {
@@ -1901,7 +1970,7 @@ impl PatchLane {
         // W] of es bytes, [B, 1, D, H, W] u8) for sdesc.len() <= B slots.
         unsafe {
             g.gather.launch_raw(
-                self.stream.cu_stream(),
+                stream.cu_stream(),
                 grid,
                 &[
                     Ptr(decp),
@@ -1937,10 +2006,14 @@ impl PatchLane {
 impl Drop for PatchLane {
     fn drop(&mut self) {
         self.stop.store(true, Relaxed);
-        self.pools.0.close();
-        self.pools.1.close();
-        self.io.abort();
-        let _ = self.stream.synchronize();
+        if let Some(PatchCuda { stream, pools, .. }) = &self.cuda {
+            pools.0.close();
+            pools.1.close();
+            self.io.abort();
+            let _ = stream.synchronize();
+        } else {
+            self.io.abort();
+        }
         // The IO task may sit in a blocking wait (it gives up within ~20 ms of `stop`): do not
         // block the consumer on it.
         if let Some(rt) = self.rt.take() {

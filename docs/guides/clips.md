@@ -56,6 +56,7 @@ a stage needs to put landmarks or boxes in output pixels (`fb.geometric.crop_poi
 | random access | decode from the keyframe before the start: lead-in depends on the GOP | any row: no lead-in, one ranged read per frame |
 | crop | whole frames decoded, crop at colour conversion | only the box decoded (libjpeg-turbo region decode, DCT scaling) |
 | decode engine | NVDEC / CPU / hybrid | JPEG on CPU threads or the GPU JPEG paths of the image lane |
+| without a GPU | CPU decode, convert and resize | the decode threads crop, resize and lay out each clip (box past the frame: its edge repeats), the extras follow the images in host memory |
 | per-frame times, fps, offsets | `fps=`, `offsets=`, `Segments` | rows only: no timestamps, `stride` is not a parameter |
 | use when | the data is video, or storage matters | the data is frames already, small crops of large frames, random access dominates |
 

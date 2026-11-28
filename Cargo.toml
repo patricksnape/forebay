@@ -14,6 +14,7 @@ members = [
     "crates/forebay-image",
     "crates/forebay-codec",
     "crates/forebay-engine",
+    "crates/forebay-cpu",
     "python",
 ]
 # Heavy crates (lance, CUDA, python) are excluded from the default build/test set.
@@ -26,6 +27,7 @@ default-members = [
     "crates/forebay-explain",
     "crates/forebay-audio",
     "crates/forebay-codec",
+    "crates/forebay-cpu",
 ]
 
 [workspace.package]
@@ -41,6 +43,7 @@ rust-version = "1.90"
 forebay-audio = { path = "crates/forebay-audio", version = "0.0.1" }
 forebay-codec = { path = "crates/forebay-codec", version = "0.0.1" }
 forebay-core = { path = "crates/forebay-core", version = "0.0.1" }
+forebay-cpu = { path = "crates/forebay-cpu", version = "0.0.1" }
 forebay-cuda = { path = "crates/forebay-cuda", version = "0.0.1" }
 forebay-engine = { path = "crates/forebay-engine", version = "0.0.1" }
 forebay-explain = { path = "crates/forebay-explain", version = "0.0.1" }

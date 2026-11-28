@@ -73,7 +73,7 @@ Where the work happens is a choice with a speed cost and a small pixel differenc
 | | `HARDWARE` | a fixed `jpeg_share` of the items (chosen by a hash of their stream position) goes to batched nvJPEG workers (the JPEG engine on A100 / A30 / H100 / L4-class GPUs, nvJPEG's GPU-hybrid decode elsewhere); the rest decode on the CPU as `CPU`. Progressive, 4:1:0 / 4:1:1 and 12-bit JPEGs go to the CPU |
 | `resize=` ([`fb.Resize`][forebay.Resize]) | `AUTO` (default) | `GPU` on a CUDA device, `CPU` when the pipeline runs on the CPU |
 | | `GPU` | decode threads decode only the crop; a kernel resizes on the lane's stream |
-| | `CPU` | decode threads also resize, flip and lay out; the GPU receives a copy (on the CPU path: none) |
+| | `CPU` | decode threads also resize, flip and lay out; the GPU receives a copy (on the CPU path: none). Every crop mode works here: letterbox bars and `SHORT_EDGE` canvases are black where the box leaves the image (its edge pixels weighted as the GPU kernel weighs them), clip boxes past the frame repeat its edge |
 | `dct_scaling=` | `True` (default) | the CPU decode uses 1/2 to 1/8 IDCT scaling when the crop is much larger than the output |
 | `interpolation=` ([`fb.Interpolation`][forebay.Interpolation]) | `BILINEAR` (default) | forebay's footprint-averaged bilinear |
 | | `BICUBIC` | PIL / torchvision antialiased bicubic (open_clip's and torchvision's default) |

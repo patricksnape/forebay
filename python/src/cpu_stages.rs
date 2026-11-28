@@ -1,0 +1,775 @@
+//! The built-in augment stages on the CPU (forebay_cpu), for batches in host memory: the same
+//! Python interface as the GPU executors (AugmentExec, GeometricExec in engine.rs) and the
+//! declared GPU stages (Mixup, Mosaic, heatmaps), taking host arrays (NumPy, CPU PyTorch, forebay
+//! HostTensors: DLPack kDLCPU) and returning HostTensors. One call per batch, the GIL released;
+//! the work runs on rayon (each executor's own pool of `threads` workers, or the global one).
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex};
+
+use forebay_core::Region;
+use forebay_cpu::half::{bf16, f16};
+use forebay_cpu::{Planes, Pool};
+use forebay_cuda::pinned::PinnedRegion;
+use forebay_engine::{DType, Imported, Memory};
+use forebay_plan::augment::{
+    GeoOp, Role, dense, intrinsics_maps, point_maps, point_perm, warp_flags, warp_params,
+};
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::prelude::*;
+
+use crate::engine::{HostTensor, import_array};
+
+fn err<E: std::fmt::Display>(e: E) -> PyErr {
+    PyRuntimeError::new_err(e.to_string())
+}
+
+fn value_err<E: std::fmt::Display>(e: E) -> PyErr {
+    PyValueError::new_err(e.to_string())
+}
+
+/// A host array imported through DLPack (kept alive while its slices are read).
+struct HostArray {
+    imp: Imported,
+}
+
+// SAFETY: shared references only read the view (plain data) and the host memory it describes; the
+// managed tensor itself is released once, by the owner's drop.
+unsafe impl Sync for HostArray {}
+
+impl HostArray {
+    /// Import `obj` (a host DLPack array: NumPy, CPU PyTorch, HostTensor).
+    fn import(obj: &Bound<'_, PyAny>, what: &str) -> PyResult<Self> {
+        let imp = import_array(obj, 0)?;
+        let v = &imp.view;
+        if v.memory != Memory::Host {
+            return Err(value_err(format!(
+                "{what}: a host array expected (NumPy, CPU PyTorch), got one on {:?}",
+                v.memory
+            )));
+        }
+        if v.strides.iter().any(|&s| s < 0) {
+            return Err(value_err(format!(
+                "{what}: negative strides {:?}: pass a contiguous copy",
+                v.strides
+            )));
+        }
+        Ok(HostArray { imp })
+    }
+
+    fn dtype(&self) -> DType {
+        self.imp.view.dtype
+    }
+
+    fn shape(&self) -> Vec<usize> {
+        self.imp.view.shape.iter().map(|&d| d as usize).collect()
+    }
+
+    fn strides(&self) -> Vec<usize> {
+        self.imp.view.strides.iter().map(|&d| d as usize).collect()
+    }
+
+    /// The elements the strides reach, as `T` (the array's dtype must have T's size).
+    fn slice<T: Copy>(&self) -> &[T] {
+        let v = &self.imp.view;
+        assert_eq!(v.dtype.size(), std::mem::size_of::<T>(), "element size");
+        if v.shape.contains(&0) {
+            return &[];
+        }
+        let span = 1 + v
+            .shape
+            .iter()
+            .zip(&v.strides)
+            .map(|(&d, &s)| (d - 1) as usize * s as usize)
+            .sum::<usize>();
+        // SAFETY: the producer keeps `span` elements from `ptr` (its shape and strides) alive
+        // while `imp` owns the managed tensor (until drop); they are host memory (checked in
+        // import) and only read here. (The caller must not write the array during the call.)
+        unsafe { std::slice::from_raw_parts(v.ptr as *const T, span) }
+    }
+
+    /// The array read as [N, C, H, W] from `dims` (its own dims merged / split by the caller)
+    /// with the matching element `strides`.
+    fn planes<T: Copy>(&self, dims: [usize; 4], strides: [usize; 4]) -> PyResult<Planes<'_, T>> {
+        Planes::new(self.slice::<T>(), dims, strides).map_err(value_err)
+    }
+
+    /// The elements in row-major order (a copy when strided).
+    fn contiguous<T: Copy + Default>(&self) -> Vec<T> {
+        let (shape, strides) = (self.shape(), self.strides());
+        let src = self.slice::<T>();
+        let n: usize = shape.iter().product();
+        let mut out = Vec::with_capacity(n);
+        if n == 0 {
+            return out;
+        }
+        let mut idx = vec![0usize; shape.len()];
+        for _ in 0..n {
+            out.push(
+                src[idx
+                    .iter()
+                    .zip(&strides)
+                    .map(|(&i, &s)| i * s)
+                    .sum::<usize>()],
+            );
+            for d in (0..shape.len()).rev() {
+                idx[d] += 1;
+                if idx[d] < shape[d] {
+                    break;
+                }
+                idx[d] = 0;
+            }
+        }
+        out
+    }
+}
+
+/// Recycled output regions: a HostTensor's region comes back here when the tensor (and every
+/// array viewing it) is gone, so steady-state batches reuse memory instead of faulting in fresh
+/// pages.
+struct Regions {
+    tx: SyncSender<Arc<PinnedRegion>>,
+    rx: Mutex<Receiver<Arc<PinnedRegion>>>,
+}
+
+impl Regions {
+    fn new() -> Self {
+        let (tx, rx) = sync_channel(8);
+        Regions {
+            tx,
+            rx: Mutex::new(rx),
+        }
+    }
+
+    /// A HostTensor of `shape` / `dtype` and its memory, to write (uninitialised contents: the
+    /// stage writes every element).
+    fn alloc(&self, shape: Vec<i64>, dtype: DType) -> PyResult<(HostTensor, OutBuf)> {
+        let n = shape.iter().product::<i64>().max(0) as usize;
+        let bytes = n * dtype.size();
+        let region = {
+            let rx = self.rx.lock().unwrap();
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .find(|r| r.len() >= bytes && r.len() <= 2 * bytes.max(1))
+        }
+        .unwrap_or_else(|| Arc::new(PinnedRegion::host(bytes)));
+        let ptr = region.as_ptr();
+        let t = forebay_engine::HostTensor::new(region, 0, Some(self.tx.clone()), shape, dtype)
+            .map_err(err)?;
+        Ok((HostTensor::from(t), OutBuf { ptr, len: bytes }))
+    }
+}
+
+/// A new HostTensor's memory while the stage writes it (Regions::alloc): nothing else references
+/// it until the tensor is handed to Python, after the stage returned.
+struct OutBuf {
+    ptr: *mut u8,
+    len: usize,
+}
+
+// SAFETY: the buffer is written by one stage call at a time (its owner's); the tensor holding the
+// memory is not handed out before then.
+unsafe impl Send for OutBuf {}
+
+impl OutBuf {
+    /// The memory as `T` elements (alignment asserted: regions are GRANULE-aligned).
+    fn elems<T: Copy>(&mut self) -> &mut [T] {
+        assert_eq!(
+            self.ptr as usize % std::mem::align_of::<T>(),
+            0,
+            "region alignment"
+        );
+        // SAFETY: the region holds `len` bytes from `ptr` (Regions::alloc), aligned for T
+        // (checked), uniquely borrowed through `&mut self`; every T here (integers, floats, half
+        // floats) is valid for any bit pattern.
+        unsafe {
+            std::slice::from_raw_parts_mut(
+                self.ptr.cast::<T>(),
+                self.len / std::mem::size_of::<T>(),
+            )
+        }
+    }
+}
+
+/// A [B, T, C, H, W] or [N, C, H, W] host array as [images, C, H, W] (clips merge B and T);
+/// (planes dims, strides, frames, video).
+fn images_of(a: &HostArray, what: &str) -> PyResult<([usize; 4], [usize; 4], usize, bool)> {
+    let (sh, st) = (a.shape(), a.strides());
+    match sh.len() {
+        4 => Ok((
+            [sh[0], sh[1], sh[2], sh[3]],
+            [st[0], st[1], st[2], st[3]],
+            1,
+            false,
+        )),
+        5 if st[0] == sh[1] * st[1] || sh[1] == 1 => Ok((
+            [sh[0] * sh[1], sh[2], sh[3], sh[4]],
+            [st[1], st[2], st[3], st[4]],
+            sh[1],
+            true,
+        )),
+        _ => Err(value_err(format!(
+            "{what}: [N, C, H, W] or clips [B, T, C, H, W] (B, T merging) expected, got {sh:?} (strides {st:?})"
+        ))),
+    }
+}
+
+fn parse_dtype(s: &str) -> PyResult<DType> {
+    DType::parse(s).map_err(value_err)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Augment (forebay.augment.fused on host batches).
+
+/// forebay.augment.fused's work on the CPU: one call per batch and column, the GIL released.
+#[pyclass(module = "forebay._forebay")]
+pub struct CpuAugmentExec {
+    spec: forebay_cpu::augment::AugmentSpec,
+    out: DType,
+    pool: Pool,
+    regions: Regions,
+}
+
+#[pymethods]
+impl CpuAugmentExec {
+    #[new]
+    #[pyo3(signature = (geo, aug, seed, *, out_dtype="float32", ra=None, threads=None))]
+    fn new(
+        geo: Vec<GeoOp>,
+        aug: forebay_plan::augment::AugSpec,
+        seed: u64,
+        out_dtype: &str,
+        ra: Option<forebay_plan::augment::RaSpec>,
+        threads: Option<usize>,
+    ) -> PyResult<Self> {
+        let out = parse_dtype(out_dtype)?;
+        if !matches!(out, DType::F32 | DType::BF16 | DType::F16) {
+            return Err(value_err(format!(
+                "augment output dtype: float32, bfloat16 or float16, got {out_dtype}"
+            )));
+        }
+        Ok(CpuAugmentExec {
+            spec: forebay_cpu::augment::AugmentSpec { geo, aug, seed, ra },
+            out,
+            pool: Pool::new(threads).map_err(err)?,
+            regions: Regions::new(),
+        })
+    }
+
+    /// (ch, cw) of the output for an (h, w) input.
+    fn out_size(&self, h: u32, w: u32) -> (u32, u32) {
+        self.spec.out_size(h, w)
+    }
+
+    /// The pool's worker threads.
+    #[getter]
+    fn threads(&self) -> usize {
+        self.pool.threads()
+    }
+
+    /// Augment `x` (a host array: uint8 [positions x frames, 3, H, W] or clips [positions, T, 3,
+    /// H, W], any non-negative strides) for column `column`; `occlude`: fill Occlude's boxes (when
+    /// the stage has one) last. Returns the output HostTensor ([images, 3, ch, cw], clips [B, T,
+    /// 3, ch, cw]) of the executor's dtype.
+    fn run(
+        &self,
+        py: Python<'_>,
+        x: &Bound<'_, PyAny>,
+        frames: u32,
+        positions: Vec<i64>,
+        column: u32,
+        occlude: bool,
+    ) -> PyResult<HostTensor> {
+        let a = HostArray::import(x, "augment")?;
+        if a.dtype() != DType::U8 {
+            return Err(value_err(format!(
+                "augment: uint8 images expected, got {}",
+                a.dtype().name()
+            )));
+        }
+        let (dims, strides, t, video) = images_of(&a, "augment")?;
+        let frames = if video { t } else { frames.max(1) as usize };
+        let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
+        let (ch, cw) = self.spec.out_size(dims[2] as u32, dims[3] as u32);
+        let sh = a.shape();
+        let shape: Vec<i64> = if video {
+            vec![sh[0] as i64, sh[1] as i64, 3, ch as i64, cw as i64]
+        } else {
+            vec![dims[0] as i64, 3, ch as i64, cw as i64]
+        };
+        let x = a.planes::<u8>(dims, strides)?;
+        macro_rules! go {
+            ($t:ty) => {{
+                let (tensor, mut ob) = self.regions.alloc(shape, self.out)?;
+                let out = ob.elems::<$t>();
+                py.detach(|| {
+                    self.pool
+                        .install(|| self.spec.run(x, frames, &pos, column, occlude, out))
+                })
+                .map_err(value_err)?;
+                Ok(tensor)
+            }};
+        }
+        match self.out {
+            DType::BF16 => go!(bf16),
+            DType::F16 => go!(f16),
+            _ => go!(f32),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Geometric targets (forebay.geometric.apply on host batches).
+
+/// forebay.geometric.apply's work on the CPU: the draws and every target, one call per batch, the
+/// GIL released.
+#[pyclass(module = "forebay._forebay")]
+pub struct CpuGeometricExec {
+    geo: forebay_cpu::geometric::Geometric,
+    pool: Pool,
+    regions: Regions,
+}
+
+impl CpuGeometricExec {
+    /// GeometricExec::batch_spec's work, run: each target through its kernel's CPU port.
+    fn run_targets(
+        &self,
+        targets: &[(Role, HostArray)],
+        positions: &[u64],
+        size: Option<(u32, u32)>,
+    ) -> Result<Vec<HostTensor>, String> {
+        use forebay_cpu::geometric as cg;
+        let n = positions.len() as i64;
+        let dense_role = |r: Role| {
+            matches!(
+                r,
+                Role::Image | Role::Mask | Role::Depth | Role::VectorField
+            )
+        };
+        let mut layouts = Vec::with_capacity(targets.len());
+        let mut hw: Option<(i64, i64)> = size.map(|(h, w)| (h as i64, w as i64));
+        for (role, a) in targets {
+            if dense_role(*role) {
+                let v = &a.imp.view;
+                let d = dense(&v.shape, &v.strides, *role, n)?;
+                let (h, w) = (d.dims[2], d.dims[3]);
+                match hw {
+                    Some(s) if s != (h, w) => {
+                        return Err(format!(
+                            "geometric: {role:?} is {h} x {w}, other targets {} x {}",
+                            s.0, s.1
+                        ));
+                    }
+                    _ => hw = Some((h, w)),
+                }
+                layouts.push(Some(d));
+            } else {
+                layouts.push(None);
+            }
+        }
+        let (h, w) =
+            hw.ok_or("geometric: no image / mask / depth / vector_field target and no size")?;
+        let g = self.geo.params(positions, h as u32, w as u32)?;
+        let (ch, cw) = (g.ch as i64, g.cw as i64);
+        let alloc =
+            |shape: Vec<i64>, dt: DType| self.regions.alloc(shape, dt).map_err(|e| e.to_string());
+        let mut outs = Vec::with_capacity(targets.len());
+        for ((role, a), lay) in targets.iter().zip(&layouts) {
+            let dt = a.dtype();
+            match (role, lay) {
+                (_, Some(d)) => {
+                    let (shape, ost) = d.output(ch, cw);
+                    let prm = warp_params(&g, *role, d.dims[1], d.frames as usize, dt == DType::U8);
+                    let flags = warp_flags(&g, *role);
+                    let dims = d.dims.map(|v| v as usize);
+                    let st = d.strides.map(|v| v as usize);
+                    let ost = ost.map(|v| v as usize);
+                    let size = (ch as usize, cw as usize);
+                    let (t, mut bytes) = alloc(shape, dt)?;
+                    macro_rules! go {
+                        ($t:ty) => {{
+                            let x = Planes::new(a.slice::<$t>(), dims, st)?;
+                            cg::warp::<$t>(x, &prm, flags, size, bytes.elems(), ost)?
+                        }};
+                    }
+                    match dt {
+                        DType::U8 | DType::Bool => go!(u8),
+                        DType::U16 => go!(u16),
+                        DType::I16 => go!(i16),
+                        DType::I32 => go!(i32),
+                        DType::I64 => go!(i64),
+                        DType::F16 => go!(f16),
+                        DType::BF16 => go!(bf16),
+                        DType::F32 => go!(f32),
+                        other => {
+                            return Err(format!(
+                                "geometric: dense targets of {} are not supported",
+                                other.name()
+                            ));
+                        }
+                    }
+                    outs.push(t);
+                }
+                (Role::Points | Role::PointsIndex | Role::Boxes, None) => {
+                    let sh = &a.imp.view.shape;
+                    let dd = *sh.last().unwrap_or(&0);
+                    let rows: i64 = sh.iter().product::<i64>() / dd.max(1);
+                    if !(dt == DType::F32
+                        && sh.first() == Some(&n)
+                        && sh.len() >= 2
+                        && dd >= if *role == Role::Boxes { 4 } else { 2 })
+                    {
+                        return Err(format!(
+                            "geometric: {role:?}: float32 [samples, ..., D] views, got {} {sh:?}",
+                            dt.name()
+                        ));
+                    }
+                    let src = a.contiguous::<f32>();
+                    let maps = point_maps(&g, *role);
+                    let (t, mut bytes) = alloc(sh.clone(), DType::F32)?;
+                    let out = bytes.elems::<f32>();
+                    let (per, d) = ((rows / n.max(1)) as usize, dd as usize);
+                    if *role == Role::Boxes {
+                        cg::boxes(&src, &maps, per, d, out);
+                    } else {
+                        let k = sh[sh.len() - 2];
+                        let (perm, flip) = point_perm(&self.geo.pairs, k, &g)?;
+                        cg::points(&src, &maps, &flip, &perm, per, k as usize, d, out);
+                    }
+                    outs.push(t);
+                }
+                (Role::Intrinsics, None) => {
+                    let sh = &a.imp.view.shape;
+                    if !(matches!(dt, DType::F32 | DType::F64) && *sh == [n, 3, 3]) {
+                        return Err(format!(
+                            "geometric: Intrinsics: float32 / float64 [samples, 3, 3], got {} {sh:?}",
+                            dt.name()
+                        ));
+                    }
+                    let maps = intrinsics_maps(&g);
+                    let (t, mut bytes) = alloc(sh.clone(), dt)?;
+                    if dt == DType::F64 {
+                        cg::intrinsics(&a.contiguous::<f64>(), &maps, bytes.elems());
+                    } else {
+                        cg::intrinsics(&a.contiguous::<f32>(), &maps, bytes.elems());
+                    }
+                    outs.push(t);
+                }
+                (r, None) => return Err(format!("geometric: role {r:?} is not a target role")),
+            }
+        }
+        Ok(outs)
+    }
+}
+
+#[pymethods]
+impl CpuGeometricExec {
+    #[new]
+    #[pyo3(signature = (geo, seed, *, threads=None))]
+    fn new(geo: Vec<GeoOp>, seed: u64, threads: Option<usize>) -> PyResult<Self> {
+        Ok(CpuGeometricExec {
+            geo: forebay_cpu::geometric::Geometric::new(geo, seed),
+            pool: Pool::new(threads).map_err(err)?,
+            regions: Regions::new(),
+        })
+    }
+
+    /// The pool's worker threads.
+    #[getter]
+    fn threads(&self) -> usize {
+        self.pool.threads()
+    }
+
+    /// The output size (ch, cw) for an h x w input.
+    fn out_size(&self, h: u32, w: u32) -> PyResult<(u32, u32)> {
+        self.geo.out_size(h, w).map_err(value_err)
+    }
+
+    /// Transform `targets` ([(Role, array)]: host arrays) of a batch of `positions`; `size`: the
+    /// input (H, W) when no image-like target gives it. Returns one HostTensor per target, in
+    /// order: dense targets in their input's layout with H, W replaced (clips [B, T, ...] share
+    /// their sample's draw), points / boxes float32, intrinsics in their dtype.
+    #[pyo3(signature = (targets, positions, size=None))]
+    fn run(
+        &self,
+        py: Python<'_>,
+        targets: Vec<(Role, Bound<'_, PyAny>)>,
+        positions: Vec<i64>,
+        size: Option<(u32, u32)>,
+    ) -> PyResult<Vec<HostTensor>> {
+        let arrays = targets
+            .iter()
+            .map(|(r, a)| Ok((*r, HostArray::import(a, "geometric")?)))
+            .collect::<PyResult<Vec<_>>>()?;
+        let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
+        py.detach(|| self.pool.install(|| self.run_targets(&arrays, &pos, size)))
+            .map_err(value_err)
+    }
+}
+
+/// The elements of `a` in row-major order: borrowed when contiguous, else copied.
+fn row_major<T: Copy + Default>(a: &HostArray) -> std::borrow::Cow<'_, [T]> {
+    let v = &a.imp.view;
+    if v.is_contiguous() {
+        std::borrow::Cow::Borrowed(a.slice::<T>())
+    } else {
+        std::borrow::Cow::Owned(a.contiguous::<T>())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Mixup / CutMix (forebay.mixup.apply on host batches).
+
+/// forebay.mixup.apply's work on the CPU: the draws, the mix and the soft targets, one call per
+/// batch, the GIL released.
+#[pyclass(module = "forebay._forebay")]
+pub struct CpuMixupExec {
+    spec: forebay_plan::augment::MixupSpec,
+    seed: u64,
+    pool: Pool,
+    regions: Regions,
+}
+
+#[pymethods]
+impl CpuMixupExec {
+    #[new]
+    #[pyo3(signature = (spec, seed, *, threads=None))]
+    fn new(
+        spec: forebay_plan::augment::MixupSpec,
+        seed: u64,
+        threads: Option<usize>,
+    ) -> PyResult<Self> {
+        Ok(CpuMixupExec {
+            spec,
+            seed,
+            pool: Pool::new(threads).map_err(err)?,
+            regions: Regions::new(),
+        })
+    }
+
+    /// Mix `x` (a host array: float32 / bfloat16 / float16 [B, (T,) C, H, W]) with partner
+    /// B - 1 - i and make the soft targets of `labels` ([B] class ids): (mixed images, targets
+    /// float32 [B, num_classes]) as HostTensors.
+    fn run(
+        &self,
+        py: Python<'_>,
+        x: &Bound<'_, PyAny>,
+        labels: Vec<i64>,
+        positions: Vec<i64>,
+    ) -> PyResult<(HostTensor, HostTensor)> {
+        let a = HostArray::import(x, "mixup")?;
+        let sh = a.shape();
+        let dt = a.dtype();
+        if !matches!(dt, DType::F32 | DType::BF16 | DType::F16) || !(4..=5).contains(&sh.len()) {
+            return Err(value_err(format!(
+                "mixup: float32 / bfloat16 / float16 images [B, (T,) C, H, W], got {} {sh:?}",
+                dt.name()
+            )));
+        }
+        let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
+        if pos.len() != sh[0] {
+            return Err(value_err(format!(
+                "mixup: {} images for {} positions",
+                sh[0],
+                pos.len()
+            )));
+        }
+        let hw = (sh[sh.len() - 2], sh[sh.len() - 1]);
+        let c = self.spec.num_classes as i64;
+        let (tt, mut tb) = self.regions.alloc(vec![sh[0] as i64, c], DType::F32)?;
+        let targets = tb.elems::<f32>();
+        let shape: Vec<i64> = sh.iter().map(|&d| d as i64).collect();
+        macro_rules! go {
+            ($t:ty) => {{
+                let (tx, mut ob) = self.regions.alloc(shape, dt)?;
+                let out = ob.elems::<$t>();
+                let xs = row_major::<$t>(&a);
+                py.detach(|| {
+                    self.pool.install(|| {
+                        forebay_cpu::mixup::run(
+                            &self.spec, self.seed, &pos, &xs, hw, &labels, out, targets,
+                        )
+                    })
+                })
+                .map_err(value_err)?;
+                Ok((tx, tt))
+            }};
+        }
+        match dt {
+            DType::BF16 => go!(bf16),
+            DType::F16 => go!(f16),
+            _ => go!(f32),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Mosaic (forebay.mosaic.apply on host batches).
+
+/// (images, per image boxes float32 [m x 4] bytes, per image classes int64 [m] bytes).
+type MosaicOut<'py> = (
+    HostTensor,
+    Vec<Bound<'py, pyo3::types::PyBytes>>,
+    Vec<Bound<'py, pyo3::types::PyBytes>>,
+);
+
+/// forebay.mosaic.apply's work on the CPU: the tables (forebay_plan::augment::mosaic_tables) and
+/// the composition, one call per batch, the GIL released.
+#[pyclass(module = "forebay._forebay")]
+pub struct CpuMosaicExec {
+    spec: forebay_plan::augment::MosaicSpec,
+    seed: u64,
+    pool: Pool,
+    regions: Regions,
+}
+
+#[pymethods]
+impl CpuMosaicExec {
+    #[new]
+    #[pyo3(signature = (spec, seed, *, threads=None))]
+    fn new(
+        spec: forebay_plan::augment::MosaicSpec,
+        seed: u64,
+        threads: Option<usize>,
+    ) -> PyResult<Self> {
+        Ok(CpuMosaicExec {
+            spec,
+            seed,
+            pool: Pool::new(threads).map_err(err)?,
+            regions: Regions::new(),
+        })
+    }
+
+    /// The mosaics of `images` (a host array: uint8 [B, 3, s, s]), with per image content
+    /// `sizes` (h, w), xyxy `boxes` (flat) and `cls`: (images HostTensor, boxes float32 bytes,
+    /// classes int64 bytes per image).
+    fn run<'py>(
+        &self,
+        py: Python<'py>,
+        images: &Bound<'py, PyAny>,
+        positions: Vec<i64>,
+        sizes: Vec<(i64, i64)>,
+        boxes: Vec<Vec<f64>>,
+        cls: Vec<Vec<i64>>,
+    ) -> PyResult<MosaicOut<'py>> {
+        let a = HostArray::import(images, "mosaic")?;
+        let s = self.spec.imgsz as usize;
+        let sh = a.shape();
+        if a.dtype() != DType::U8 || sh.len() != 4 || sh[1..] != [3, s, s] {
+            return Err(value_err(format!(
+                "mosaic: uint8 images [B, 3, {s}, {s}] expected, got {} {sh:?}",
+                a.dtype().name()
+            )));
+        }
+        let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
+        let (t, mut ob) = self
+            .regions
+            .alloc(sh.iter().map(|&d| d as i64).collect(), DType::U8)?;
+        let out = ob.elems::<u8>();
+        let img = row_major::<u8>(&a);
+        let tables = py
+            .detach(|| {
+                let tb = forebay_plan::augment::mosaic_tables(
+                    &self.spec, self.seed, &pos, &sizes, &boxes, &cls,
+                )?;
+                let fill = self.spec.fill as f32;
+                self.pool.install(|| {
+                    forebay_cpu::mosaic::compose(&img, &tb, s, fill, self.spec.hsv.is_some(), out)
+                })?;
+                Ok::<_, String>(tb)
+            })
+            .map_err(value_err)?;
+        let bytes = |v: Vec<u8>| pyo3::types::PyBytes::new(py, &v);
+        let ob = tables
+            .boxes
+            .iter()
+            .map(|b| bytes(b.iter().flat_map(|x| x.to_le_bytes()).collect()))
+            .collect();
+        let oc = tables
+            .cls
+            .iter()
+            .map(|c| bytes(c.iter().flat_map(|x| x.to_le_bytes()).collect()))
+            .collect();
+        Ok((t, ob, oc))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Landmark heatmaps (forebay.heatmap.apply on host batches).
+
+/// forebay.heatmap.apply's work on the CPU, one call per batch, the GIL released.
+#[pyclass(module = "forebay._forebay")]
+pub struct CpuHeatmapExec {
+    spec: forebay_cpu::heatmap::HeatmapSpec,
+    pool: Pool,
+    regions: Regions,
+}
+
+#[pymethods]
+impl CpuHeatmapExec {
+    /// `nbr`: per point (previous, next) contour neighbour (-1 none); `size` the image (H, W),
+    /// `out` the maps' (OH, OW); `shift` subtracted from the points.
+    #[new]
+    #[pyo3(signature = (nbr, size, out, sigma, radius, along, snap, shift, *, threads=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        nbr: Vec<(i32, i32)>,
+        size: (usize, usize),
+        out: (usize, usize),
+        sigma: f64,
+        radius: f64,
+        along: f64,
+        snap: bool,
+        shift: f64,
+        threads: Option<usize>,
+    ) -> PyResult<Self> {
+        Ok(CpuHeatmapExec {
+            spec: forebay_cpu::heatmap::HeatmapSpec {
+                nbr: nbr.into_iter().map(|(a, b)| [a, b]).collect(),
+                size,
+                out,
+                sigma: sigma as f32,
+                radius: radius as f32,
+                along: along as f32,
+                snap,
+                shift: shift as f32,
+            },
+            pool: Pool::new(threads).map_err(err)?,
+            regions: Regions::new(),
+        })
+    }
+
+    /// The heatmaps of `points` (a host array: float32 [..., K, 2]): float32 [..., K, OH, OW].
+    fn run(&self, py: Python<'_>, points: &Bound<'_, PyAny>) -> PyResult<HostTensor> {
+        let a = HostArray::import(points, "heatmaps")?;
+        let sh = a.shape();
+        let k = self.spec.nbr.len();
+        if a.dtype() != DType::F32 || sh.len() < 2 || sh[sh.len() - 1] != 2 || sh[sh.len() - 2] != k
+        {
+            return Err(value_err(format!(
+                "Heatmaps: points float32 [..., {k}, 2], got {} {sh:?}",
+                a.dtype().name()
+            )));
+        }
+        let (oh, ow) = self.spec.out;
+        let mut shape: Vec<i64> = sh[..sh.len() - 1].iter().map(|&d| d as i64).collect();
+        shape.extend([oh as i64, ow as i64]);
+        let (t, mut ob) = self.regions.alloc(shape, DType::F32)?;
+        let out = ob.elems::<f32>();
+        let pts = row_major::<f32>(&a);
+        py.detach(|| {
+            self.pool
+                .install(|| forebay_cpu::heatmap::run(&self.spec, &pts, out))
+        })
+        .map_err(value_err)?;
+        Ok(t)
+    }
+}
+
+/// Register the CPU stage classes.
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<CpuAugmentExec>()?;
+    m.add_class::<CpuGeometricExec>()?;
+    m.add_class::<CpuMixupExec>()?;
+    m.add_class::<CpuMosaicExec>()?;
+    m.add_class::<CpuHeatmapExec>()?;
+    Ok(())
+}

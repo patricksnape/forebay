@@ -1514,3 +1514,228 @@ pub fn mosaic_tables(
     t.flip = p.flip.iter().map(|&f| f as i32).collect();
     Ok(t)
 }
+
+// ---------------------------------------------------------------------------------------------
+// The geometric targets' layouts and per-image tables (forebay.kernels.geometric's inputs): one
+// definition for the GPU executor (forebay_engine::geometric_exec) and the CPU one (forebay_cpu).
+
+/// How a dense target's dims read as [images, C, H, W] (forebay.kinds' layouts).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DenseLayout {
+    /// [N, H, W] (one channel).
+    Nhw,
+    Nchw,
+    Nhwc,
+}
+
+/// A dense target read as [images, C, H, W]: clips ([B, T, ...]) merge B and T.
+#[derive(Clone, Debug)]
+pub struct Dense {
+    pub layout: DenseLayout,
+    /// Frames per sample (1 without a T dim).
+    pub frames: i64,
+    pub video: bool,
+    /// (images, C, H, W) and their element strides.
+    pub dims: [i64; 4],
+    pub strides: [i64; 4],
+}
+
+fn geo_check(cond: bool, what: impl FnOnce() -> String) -> Result<(), String> {
+    if cond {
+        Ok(())
+    } else {
+        Err(format!("geometric: {}", what()))
+    }
+}
+
+/// The [images, C, H, W] reading of a `role` target of `shape` / element `strides` for
+/// `samples` samples: [B, (T,) C, H, W], [B, (T,) H, W, C] (C of 1, 3 or 4; a vector field's 2
+/// or 3) or [B, (T,) H, W].
+pub fn dense(shape: &[i64], strides: &[i64], role: Role, samples: i64) -> Result<Dense, String> {
+    let (sh, st) = (shape, strides);
+    let video = sh.len() == 5;
+    let (frames, n, n_stride, rest, rest_st) = if video {
+        geo_check(st[0] == sh[1] * st[1] || sh[1] == 1, || {
+            format!("{role:?}: clip dims B, T of {sh:?} (strides {st:?}) do not merge")
+        })?;
+        (sh[1], sh[0] * sh[1], st[1], &sh[2..], &st[2..])
+    } else if sh.len() >= 3 {
+        (1, sh[0], st[0], &sh[1..], &st[1..])
+    } else {
+        return Err(format!(
+            "geometric: {role:?} targets are [B, (T,) C, H, W], [B, (T,) H, W, C] or [B, (T,) H, W]; got {sh:?}"
+        ));
+    };
+    geo_check(sh.first() == Some(&samples), || {
+        format!("{role:?}: {samples} samples expected, got shape {sh:?}")
+    })?;
+    let chan = |c: i64| matches!(c, 1 | 3 | 4);
+    let (layout, dims, strides) = match rest.len() {
+        2 => (
+            DenseLayout::Nhw,
+            [n, 1, rest[0], rest[1]],
+            [n_stride, 0, rest_st[0], rest_st[1]],
+        ),
+        3 => {
+            let (a, b, c) = (rest[0], rest[1], rest[2]);
+            let nhwc = if role == Role::VectorField {
+                matches!(c, 2 | 3)
+            } else {
+                !(chan(a) && !chan(c)) && chan(c)
+            };
+            if nhwc {
+                (
+                    DenseLayout::Nhwc,
+                    [n, c, a, b],
+                    [n_stride, rest_st[2], rest_st[0], rest_st[1]],
+                )
+            } else {
+                (
+                    DenseLayout::Nchw,
+                    [n, a, b, c],
+                    [n_stride, rest_st[0], rest_st[1], rest_st[2]],
+                )
+            }
+        }
+        _ => {
+            return Err(format!(
+                "geometric: {role:?} targets are [B, (T,) C, H, W], [B, (T,) H, W, C] or [B, (T,) H, W]; got {sh:?}"
+            ));
+        }
+    };
+    Ok(Dense {
+        layout,
+        frames,
+        video,
+        dims,
+        strides,
+    })
+}
+
+impl Dense {
+    /// The output for (ch, cw): contiguous in the input's layout; (stored shape, [N, C, ch, cw]
+    /// strides).
+    pub fn output(&self, ch: i64, cw: i64) -> (Vec<i64>, [i64; 4]) {
+        let [n, c, _, _] = self.dims;
+        let (inner, st): (Vec<i64>, [i64; 4]) = match self.layout {
+            DenseLayout::Nhw => (vec![ch, cw], [ch * cw, 0, cw, 1]),
+            DenseLayout::Nchw => (vec![c, ch, cw], [c * ch * cw, ch * cw, cw, 1]),
+            DenseLayout::Nhwc => (vec![ch, cw, c], [ch * cw * c, 1, cw * c, c]),
+        };
+        let mut shape = if self.video {
+            vec![n / self.frames, self.frames]
+        } else {
+            vec![n]
+        };
+        shape.extend(inner);
+        (shape, st)
+    }
+}
+
+/// geometric_warp's float64 parameters per image.
+pub const WARP_PARAMS: usize = 19;
+
+/// geometric_warp's parameters of a `role` target with `channels` channels, per image (`frames`
+/// per sample): inv (6), affine_inv (6), a vector field's forward linear map (4: the affine's,
+/// then the drawn scale and flips, as float32 values), the image fill (3; / 255 unless
+/// `u8_values`).
+pub fn warp_params(
+    g: &GeoParams,
+    role: Role,
+    channels: i64,
+    frames: usize,
+    u8_values: bool,
+) -> Vec<f64> {
+    let n = g.inv.len();
+    let mut prm = vec![0f64; n * frames * WARP_PARAMS];
+    for i in 0..n * frames {
+        let s = i / frames;
+        let p = &mut prm[i * WARP_PARAMS..(i + 1) * WARP_PARAMS];
+        let (inv, ai) = (&g.inv[s], &g.affine_inv[s]);
+        p[..3].copy_from_slice(&inv[0]);
+        p[3..6].copy_from_slice(&inv[1]);
+        p[6..9].copy_from_slice(&ai[0]);
+        p[9..12].copy_from_slice(&ai[1]);
+        if role == Role::VectorField {
+            // (RAFT scales flow by the draw, not the rounded size)
+            let a = inv3(ai);
+            let (sx, sy) = (g.sx[s] * g.fx[s], g.sy[s] * g.fy[s]);
+            for (k, v) in [a[0][0] * sx, a[0][1] * sy, a[1][0] * sx, a[1][1] * sy]
+                .into_iter()
+                .enumerate()
+            {
+                p[12 + k] = v as f32 as f64;
+            }
+        }
+        if role == Role::Image && channels == 3 {
+            let scale = if u8_values { 1.0 } else { 255.0 };
+            for k in 0..3 {
+                p[16 + k] = g.fill[k] / scale;
+            }
+        }
+    }
+    prm
+}
+
+/// geometric_warp's flags (WarpFlag bits) of a `role` target.
+pub fn warp_flags(g: &GeoParams, role: Role) -> i64 {
+    let mut flags = 0;
+    if role == Role::Mask {
+        flags |= WarpFlag::Nearest as i64;
+    }
+    if role == Role::VectorField {
+        flags |= WarpFlag::Vector as i64;
+    }
+    if g.affine {
+        flags |= WarpFlag::Affine as i64;
+    }
+    flags
+}
+
+/// The forward maps of point / box targets per sample (float32 [3, 3]): pixel-index points
+/// conjugated by the half-pixel shift, T(-1/2) F T(+1/2) (an integer coordinate is a pixel
+/// centre).
+pub fn point_maps(g: &GeoParams, role: Role) -> Vec<f32> {
+    let half = |d: f64| -> M3 { [[1.0, 0.0, d], [0.0, 1.0, d], [0.0, 0.0, 1.0]] };
+    g.fwd
+        .iter()
+        .map(|f| match role {
+            Role::PointsIndex => matmul(&matmul(&half(-0.5), f), &half(0.5)),
+            _ => *f,
+        })
+        .flat_map(|f| f.into_iter().flatten())
+        .map(|v| v as f32)
+        .collect()
+}
+
+/// HFlip's point permutation of `k` points (`pairs` swapped) and, per sample, whether it applies
+/// (a flipped sample, with pairs).
+pub fn point_perm(
+    pairs: &[(u32, u32)],
+    k: i64,
+    g: &GeoParams,
+) -> Result<(Vec<i32>, Vec<i32>), String> {
+    let mut perm: Vec<i32> = (0..k as i32).collect();
+    for &(a, b) in pairs {
+        geo_check((a as i64) < k && (b as i64) < k, || {
+            format!("HFlip pair ({a}, {b}) out of range for {k} points")
+        })?;
+        perm.swap(a as usize, b as usize);
+    }
+    let flip =
+        g.fx.iter()
+            .map(|&f| (f < 0.0 && !pairs.is_empty()) as i32)
+            .collect();
+    Ok((perm, flip))
+}
+
+/// The camera-matrix maps per sample (float64 [3, 3]): K' = M K, M the forward map between
+/// OpenCV's pixel-centre convention (integer coordinates) and forebay's (+ 0.5).
+pub fn intrinsics_maps(g: &GeoParams) -> Vec<f64> {
+    let shift = |d: f64| -> M3 { [[1.0, 0.0, d], [0.0, 1.0, d], [0.0, 0.0, 1.0]] };
+    g.fwd
+        .iter()
+        .flat_map(|f| matmul(&matmul(&shift(-0.5), f), &shift(0.5)))
+        .flatten()
+        .collect()
+}

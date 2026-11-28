@@ -2,7 +2,9 @@
 
 [`Pipeline.audio`][forebay.Pipeline.audio] decodes audio into zero-padded `float32` batches. It works
 two ways: as the audio track of each [video](video.md) clip, or on its own for a dataset of audio files
-(speech utterances, sound events). Audio is decoded on the CPU, downmixed and resampled to `rate`, then moved to the GPU. Decoded containers:
+(speech utterances, sound events). Audio is decoded on the CPU, downmixed and resampled to `rate`, then moved to the GPU
+(on the CPU path, [without a GPU](../getting-started/outputs.md), the batch is laid out in host memory instead:
+the same samples, NumPy or CPU tensors). Decoded containers:
 WAV, FLAC, MP3, Ogg (Vorbis, Opus), M4A / MP4 (AAC, ALAC), Matroska / WebM, AIFF and CAF.
 
 ## With video

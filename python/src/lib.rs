@@ -3,6 +3,8 @@ use pyo3::prelude::*;
 
 mod augment;
 #[cfg(feature = "cuda")]
+mod cpu_stages;
+#[cfg(feature = "cuda")]
 mod cuda;
 #[cfg(feature = "cuda")]
 mod engine;
@@ -21,5 +23,7 @@ fn _forebay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     cuda::register(m)?;
     #[cfg(feature = "cuda")]
     engine::register(m)?;
+    #[cfg(feature = "cuda")]
+    cpu_stages::register(m)?;
     Ok(())
 }

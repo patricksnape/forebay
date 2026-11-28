@@ -279,12 +279,28 @@ def declarations() -> list[K.Kernel]:
 _STAGES: dict[Mixup, KernelStage] = {}
 
 
+_CPU_EXECS: dict[tuple[Mixup, int], _forebay.CpuMixupExec] = {}
+
+
+def _cpu_exec(mx: Mixup, seed: int) -> _forebay.CpuMixupExec | None:
+    """The CPU executor of `mx` (forebay_cpu; cached per spec and seed), or None when the extension has none."""
+    from forebay import _forebay
+
+    if not hasattr(_forebay, "CpuMixupExec"):
+        return None
+    key = (mx, int(seed))
+    if key not in _CPU_EXECS:
+        _CPU_EXECS[key] = _forebay.CpuMixupExec(_native(mx), int(seed) & 0xFFFFFFFFFFFFFFFF)
+    return _CPU_EXECS[key]
+
+
 def apply(x: Array, labels: Array, mx: Mixup, seed: int, positions: Sequence[int] | NDArray) -> tuple[Array, Array]:
     """Mix a batch and make its soft targets.
 
     On CUDA the draws are made in Rust (`forebay_plan::augment`) and the two kernels launched
-    from Rust (`forebay.kernel`, the user kernel interface); `apply_reference` is the torch
-    implementation.
+    from Rust (`forebay.kernel`, the user kernel interface); on host arrays (NumPy, CPU PyTorch)
+    the same draws and arithmetic run in Rust on the CPU (`forebay._forebay.CpuMixupExec`);
+    `apply_reference` is the torch implementation.
 
     Args:
         x: Float images `[B, C, H, W]` (or `[B, T, C, H, W]`), float32 / bfloat16 / float16.
@@ -300,9 +316,18 @@ def apply(x: Array, labels: Array, mx: Mixup, seed: int, positions: Sequence[int
         ValueError: Unsupported image or label dtype / shape, or a positions / labels length
             that is not the batch size.
     """
-    from forebay.arrays import cuda_device, dtype_name
+    from forebay.arrays import cuda_device, dtype_name, host_input, is_host, wrap_like
 
-    if cuda_device(x) is None:
+    dev = cuda_device(x)
+    cx = _cpu_exec(mx, seed) if dev is None and is_host(x) else None
+    if cx is not None:
+        pos = np.asarray(positions, np.int64).reshape(-1)
+        lab = np.asarray(labels.cpu() if hasattr(labels, "cpu") else labels).astype(np.int64).reshape(-1)
+        if len(lab) != len(pos):
+            raise ValueError(f"mixup: labels: {len(pos)} integers, got shape {list(np.shape(labels))}")
+        xo, t = cx.run(host_input(x), lab.tolist(), pos.tolist())
+        return wrap_like(xo, x), wrap_like(t, x)
+    if dev is None:
         return apply_reference(x, labels, mx, seed, positions)
     if dtype_name(x.dtype) not in ("float32", "bfloat16", "float16") or x.ndim not in (4, 5):
         raise ValueError(f"mixup: float32 / bfloat16 / float16 images [B, (T,) C, H, W], got {dtype_name(x.dtype)} "
@@ -366,9 +391,6 @@ class MixupStage:
         mx: The Mixup spec.
         seed: Plan seed.
     """
-
-    #: Runs on a CUDA device only (a CPU pipeline raises at iteration; see `Pipeline.to_numpy`).
-    cuda_only = True
 
     def __init__(self, mx: Mixup, seed: int) -> None:
         self.mx, self.seed = mx, seed

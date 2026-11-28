@@ -759,17 +759,47 @@ def _exec(ops: Sequence[AugOp], seed: int, dtype: DTypeArg | None, device: int) 
     return ex
 
 
+_CPU_EXECS: dict[tuple[tuple[AugOp, ...], int, str], _forebay.CpuAugmentExec] = {}
+
+
+def _cpu_exec(ops: Sequence[AugOp], seed: int, dtype: DTypeArg | None) -> _forebay.CpuAugmentExec | None:
+    """Return the CPU executor of `ops` (forebay_cpu), or None when the extension has none.
+
+    Cached per ops, seed and output dtype.
+    """
+    from forebay import _forebay
+
+    if not hasattr(_forebay, "CpuAugmentExec"):
+        return None
+    from forebay.arrays import dtype_name
+
+    dt = dtype_name(dtype)
+    key = (tuple(ops), int(seed), dt)
+    ex = _CPU_EXECS.get(key)
+    if ex is None:
+        from forebay.geometric import _native_geo
+        from forebay.randaugment import _native_ra
+
+        gops = [o for o in ops if isinstance(o, _GEOMETRIC)]
+        ra = _one(ops, RandAugment)
+        ex = _forebay.CpuAugmentExec(_native_geo(gops), _native_aug(ops), int(seed) & 0xFFFFFFFFFFFFFFFF, out_dtype=dt,
+                                     ra=None if ra is None else _native_ra(ra))
+        _CPU_EXECS[key] = ex
+    return ex
+
+
 def fused(x: Array, ops: Sequence[AugOp], seed: int, positions: Sequence[int] | NDArray, frames: int = 1,
           dtype: DTypeArg | None = None, column: int = 0, occlude: bool = True) -> Array:
     """Augment a batch: the geometric resample and photometric ops in one fused pass.
 
     On CUDA it runs in Rust (`forebay._forebay.AugmentExec`: draws, one upload and the Triton
-    kernels, one call); elsewhere [`reference`][forebay.augment.reference] (torchvision op by op,
-    the oracle) computes it.
+    kernels, one call); on host arrays (NumPy, CPU PyTorch) in Rust on the CPU
+    (`forebay._forebay.CpuAugmentExec`: the same draws and the kernels' arithmetic, one call);
+    [`reference`][forebay.augment.reference] (torchvision op by op) is the oracle.
 
     Args:
         x: `uint8 [N, 3, H, W]` (`N = len(positions) x frames`) or clips `[B, T, 3, H, W]`; any
-            DLPack array.
+            DLPack array (on a CUDA device or in host memory).
         ops: Augment ops, in the order `Pipeline.augment` requires.
         seed: Plan seed.
         positions: Global stream position of each sample.
@@ -781,10 +811,15 @@ def fused(x: Array, ops: Sequence[AugOp], seed: int, positions: Sequence[int] | 
     Returns:
         The augmented batch `[N, 3, ch, cw]` (or `[B, T, 3, ch, cw]`), same array type as `x`.
     """
-    from forebay.arrays import cuda_device, wrap_like
+    from forebay.arrays import cuda_device, host_input, is_host, wrap_like
 
+    pos = np.asarray(positions, np.int64).reshape(-1)
     dev = cuda_device(x)
     ex = _exec(ops, seed, dtype, dev) if dev is not None else None
+    if ex is None and is_host(x):
+        cx = _cpu_exec(ops, seed, dtype)
+        if cx is not None:
+            return wrap_like(cx.run(host_input(x), int(frames), pos.tolist(), int(column), bool(occlude)), x)
     if ex is None:
         if x.ndim == 5:  # clips: one draw per clip
             B, T = x.shape[:2]
@@ -793,7 +828,6 @@ def fused(x: Array, ops: Sequence[AugOp], seed: int, positions: Sequence[int] | 
         else:
             out = reference(x, ops, seed, positions, frames, column, occlude)
         return out if dtype is None else out.to(dtype)
-    pos = np.asarray(positions, np.int64).reshape(-1)
     return wrap_like(ex.run(x, int(frames), pos.tolist(), int(column), bool(occlude)), x)
 
 
@@ -819,9 +853,6 @@ class Augment:
         ValueError: Ops out of order, duplicated, or with invalid options; none of `columns` in
             the batch (on call).
     """
-
-    #: Runs on a CUDA device only (a CPU pipeline raises at iteration; see `Pipeline.to_numpy`).
-    cuda_only = True
 
     def __init__(self, ops: Sequence[AugOp], columns: Iterable[str], seed: int, source: Dataset | Pack | None,
                  targets: Mapping[str, Role | str] | None = None, dtype: DTypeArg | None = None) -> None:

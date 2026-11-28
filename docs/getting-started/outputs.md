@@ -15,13 +15,29 @@ All four take the same runtime arguments (`threads`, `lookahead`, `tuning`, fail
 ## Without a GPU
 
 `.to_numpy()` (also what a pipeline with no `to_*()` call delivers), `.to_torch("cpu")` and `.to_dlpack(None)`
-run the image lane on the CPU: its threads decode, crop, resize and lay out each `uint8 [B, 3, H, W]` batch, and
-the batch is handed over in place (NumPy arrays / CPU tensors viewing the lane's memory, which goes back to the
-lane once they are gone). No CUDA is touched, so this works on machines without an NVIDIA driver. Its pixels
-are exactly those of `resize=fb.Resize.CPU` on a GPU. For now the CPU path has the image and Python lanes and
-`.map` / `.text` stages; forebay's GPU stages (`.augment`, `.geometric`, `.mixup`, ...), the other lanes and
-GPU-only image options (`resize=fb.Resize.GPU`, `jpeg=GPU` / `HARDWARE`, `decompress=GPU`, a GPU decoded pool,
-clips, letterbox, buckets, `SHORT_EDGE`) raise `RuntimeError` there.
+run every lane on the CPU, and the batch is handed over in place: NumPy arrays / CPU tensors viewing the lane's
+memory, which goes back to the lane once they are gone. No CUDA is touched, so this works on machines without an
+NVIDIA driver.
+
+| lane | on the CPU | compared with the GPU path |
+|---|---|---|
+| image (`.image`) | decode threads decode, crop, resize and lay out each `uint8 [B, 3, H, W]` batch; letterbox bars, aspect buckets, `SHORT_EDGE` canvases (`batch["image_size"]`), clips and their extras included | identical to `resize=fb.Resize.CPU` on a GPU; within a few levels of the GPU's resize kernel (mean under one level) |
+| video (`.video`) | libavcodec / dav1d threads decode H.264, HEVC and AV1 and convert + resize each frame to RGB planar `uint8 [B, T, 3, H, W]` (BT.601 / 709 / 2020, as the GPU kernel) | the GPU kernel's maths: at most one level apart, on a few pixels |
+| audio (`.audio`) | decoded, downmixed and resampled as on a GPU, laid out `float32 [B, C, T]` in host memory | identical |
+| tensor (`.tensor`) | chunks stream straight into the host batch | identical |
+| patches (`.patches`) | CPU workers decompress the chunks and assemble the patches into the batch itself; `intensity=` scales with NumPy | identical |
+
+forebay's augment stages run on the CPU as well: `.augment` (RandAugment included), `.geometric`, `.mixup`,
+`.mosaic` and `.heatmaps` run in Rust over all cores, with the GPU stages' draws and arithmetic (uint8 and
+integer outputs identical to the GPU's, float ones within float rounding; see
+[Augmentation on the CPU](../guides/augment.md#on-the-cpu)).
+
+`decode=` and `resize=` default to `AUTO`: the GPU paths on a CUDA device, the CPU paths here.
+`.offsets`, `.map` and `.text` stages run on the CPU too (`.offsets` gives NumPy arrays), and `pipe.explain()`
+says the pipeline ran on the CPU and which GPU paths its lanes would take on a GPU. What needs a GPU raises
+`RuntimeError` naming it, never falls back: user Triton kernels (`.kernel`), `resize=fb.Resize.GPU`, `jpeg=GPU` / `HARDWARE`, `decompress=fb.Decompress.GPU`, NVDEC
+(`decode=fb.VideoDecode.NVDEC` / `HYBRID`) and the GPU decoded pools (`Window(gpu_pool_mb=)`,
+`Tuning(gpu_pool_mb=)`).
 
 ## PyTorch and JAX
 

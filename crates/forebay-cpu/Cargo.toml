@@ -1,0 +1,16 @@
+[package]
+name = "forebay-cpu"
+description = "forebay's built-in augment stages on the CPU: the GPU kernels' semantics and draws, in Rust (rayon + SIMD)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+forebay-plan = { workspace = true }
+rayon = "1"
+half = "2"

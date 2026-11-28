@@ -2718,6 +2718,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "forebay-cpu"
+version = "0.0.1"
+dependencies = [
+ "forebay-plan",
+ "half",
+ "rayon",
+]
+
+[[package]]
 name = "forebay-cuda"
 version = "0.0.1"
 dependencies = [
@@ -2865,6 +2874,8 @@ dependencies = [
  "cudarc",
  "forebay-audio",
  "forebay-codec",
+ "forebay-core",
+ "forebay-cpu",
  "forebay-cuda",
  "forebay-engine",
  "forebay-image",

@@ -352,6 +352,8 @@ class Short(Option):
 
 class VideoDecode(Option):
     """Which decoder `Pipeline.video` uses (`decode=`)."""
+    AUTO = "auto"
+    """`NVDEC` when the pipeline delivers to a CUDA device, `CPU` on the CPU (`to_numpy()`, `to_torch("cpu")`)."""
     NVDEC = "nvdec"
     """The GPU's NVDEC engine."""
     CPU = "cpu"

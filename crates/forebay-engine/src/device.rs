@@ -504,17 +504,78 @@ pub enum BatchTensor {
 }
 
 /// A host tensor that owns its memory: a lane's staging region (at `offset`), sent back to the
-/// lane's free-region channel when the tensor drops, the way device batches return to their pool.
-/// Its bytes are written before the lane hands it out (no ready event: host work is done).
+/// lane's free-region channel when the last tensor over it drops (a batch's tensors can share one
+/// region: [`HostTensor::view`]), the way device batches return to their pool. Its bytes are
+/// written before the lane hands it out (no ready event: host work is done).
 pub struct HostTensor {
-    region: Option<Arc<PinnedRegion>>,
+    owner: Arc<HostOwner>,
     offset: usize,
-    /// Where the region goes back to (None: freed on drop).
-    recycle: Option<SyncSender<Arc<PinnedRegion>>>,
     /// Element strides (None: contiguous).
     pub strides: Option<Vec<i64>>,
     pub shape: Vec<i64>,
     pub dtype: DType,
+}
+
+/// A lane's free host output buffers (Device::Cpu): where the consumer's [`HostTensor`]s send
+/// them back (`tx`), where the lane takes them, and a stop flag so a lane being dropped does not
+/// leave a thread waiting for a buffer the consumer still holds.
+#[derive(Clone)]
+pub(crate) struct HostFree {
+    pub tx: SyncSender<Arc<PinnedRegion>>,
+    rx: Arc<Mutex<std::sync::mpsc::Receiver<Arc<PinnedRegion>>>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl HostFree {
+    /// `n` free host buffers of `bytes` each.
+    pub(crate) fn new(n: usize, bytes: usize) -> Result<Self> {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Arc<PinnedRegion>>(n);
+        for _ in 0..n {
+            tx.send(Arc::new(PinnedRegion::host(bytes)))
+                .map_err(|e| Error::Other(e.to_string()))?;
+        }
+        Ok(HostFree {
+            tx,
+            rx: Arc::new(Mutex::new(rx)),
+            stop: Default::default(),
+        })
+    }
+
+    /// The next free buffer (blocks until the consumer released one; fails once `close`d).
+    pub(crate) fn take(&self) -> Result<Arc<PinnedRegion>> {
+        let rx = self.rx.lock().unwrap();
+        loop {
+            if self.stop.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(Error::Other("lane stopped".into()));
+            }
+            match rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(r) => return Ok(r),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(_) => return Err(Error::Other("lane stopped".into())),
+            }
+        }
+    }
+
+    /// The lane is going: waiting `take`s give up.
+    pub(crate) fn close(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The region behind one or more [`HostTensor`]s: back to the lane when the last one drops.
+struct HostOwner {
+    region: Option<Arc<PinnedRegion>>,
+    /// Where the region goes back to (None: freed on drop).
+    recycle: Option<SyncSender<Arc<PinnedRegion>>>,
+}
+
+impl Drop for HostOwner {
+    fn drop(&mut self) {
+        if let (Some(r), Some(tx)) = (self.region.take(), self.recycle.take()) {
+            // (The lane is gone when the send fails: the region is freed with the value.)
+            let _ = tx.try_send(r);
+        }
+    }
 }
 
 impl HostTensor {
@@ -527,6 +588,32 @@ impl HostTensor {
         shape: Vec<i64>,
         dtype: DType,
     ) -> Result<Self> {
+        let owner = Arc::new(HostOwner {
+            region: Some(region),
+            recycle,
+        });
+        Self::over(owner, offset, shape, dtype)
+    }
+
+    /// Plain host memory of `bytes` (zeroed) as a `dtype` tensor of `shape`, freed on drop: for
+    /// small per-batch outputs that do not live in a lane's staging.
+    pub fn zeros(shape: Vec<i64>, dtype: DType) -> Result<Self> {
+        let n = shape.iter().product::<i64>().max(0) as usize * dtype.size();
+        let r = PinnedRegion::host(n);
+        // SAFETY: the region holds >= n bytes and is ours alone.
+        unsafe { std::ptr::write_bytes(r.as_ptr(), 0, r.len()) };
+        Self::new(Arc::new(r), 0, None, shape, dtype)
+    }
+
+    /// Another tensor over the same region (`offset` bytes into it): the region goes back to the
+    /// lane once this tensor and every other view are gone. For a batch's further outputs that the
+    /// lane laid out in the same staging (e.g. clip extras after the images).
+    pub fn view(&self, offset: usize, shape: Vec<i64>, dtype: DType) -> Result<Self> {
+        Self::over(self.owner.clone(), offset, shape, dtype)
+    }
+
+    fn over(owner: Arc<HostOwner>, offset: usize, shape: Vec<i64>, dtype: DType) -> Result<Self> {
+        let region = owner.region.as_ref().expect("live host region");
         let n = shape.iter().product::<i64>() as usize * dtype.size();
         if shape.iter().any(|&d| d < 0) || offset + n > region.len() {
             return Err(Error::Other(format!(
@@ -536,9 +623,8 @@ impl HostTensor {
             )));
         }
         Ok(HostTensor {
-            region: Some(region),
+            owner,
             offset,
-            recycle,
             strides: None,
             shape,
             dtype,
@@ -547,8 +633,8 @@ impl HostTensor {
 
     /// The host address of the first element.
     pub fn ptr(&self) -> *mut u8 {
-        let r = self.region.as_ref().expect("live host tensor");
-        // SAFETY: `new` checked offset + bytes <= the region's length.
+        let r = self.owner.region.as_ref().expect("live host tensor");
+        // SAFETY: `over` checked offset + bytes <= the region's length.
         unsafe { r.as_ptr().add(self.offset) }
     }
 
@@ -571,7 +657,7 @@ impl HostTensor {
 
     /// The tensor's span as a byte slice.
     pub fn as_bytes(&self) -> &[u8] {
-        // SAFETY: span_bytes() bytes from ptr() lie inside the region (checked in `new`; strides
+        // SAFETY: span_bytes() bytes from ptr() lie inside the region (checked in `over`; strides
         // only come from the constructor as None); nothing writes them while the tensor is shared.
         unsafe { std::slice::from_raw_parts(self.ptr(), self.span_bytes()) }
     }
@@ -637,15 +723,6 @@ impl HostTensor {
             deleter: Some(delete_host),
         });
         Box::into_raw(mt)
-    }
-}
-
-impl Drop for HostTensor {
-    fn drop(&mut self) {
-        if let (Some(r), Some(tx)) = (self.region.take(), self.recycle.take()) {
-            // (The lane is gone when the send fails: the region is freed with the value.)
-            let _ = tx.try_send(r);
-        }
     }
 }
 

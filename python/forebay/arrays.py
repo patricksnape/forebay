@@ -32,6 +32,34 @@ def cuda_device(x: Any) -> int | None:  # (x: any object; a non-array gives None
     return int(idx) if int(kind) == 2 else None
 
 
+def is_host(x: Any) -> bool:  # (x: any object; a non-array gives False)
+    """Whether `x` is an array in host memory (DLPack kDLCPU: NumPy, CPU PyTorch, forebay host tensors).
+
+    Args:
+        x: Any object; a non-array gives `False`.
+    """
+    try:
+        kind, _ = x.__dlpack_device__()
+    except (AttributeError, TypeError):
+        return False
+    return int(kind) == 1
+
+
+def host_input(x: Any) -> Any:
+    """A host array as forebay's CPU stages import it (DLPack): a read-only NumPy array is copied.
+
+    Args:
+        x: A host array.
+
+    Returns:
+        `x`, or a writable copy of a read-only NumPy array (DLPack cannot export those).
+    """
+    flags = getattr(x, "flags", None)
+    if flags is not None and not getattr(flags, "writeable", True):
+        return x.copy()
+    return x
+
+
 def dtype_name(d: DTypeArg | None) -> str:
     """A dtype of any library (or its name) as forebay's name (`"float32"`, `"bfloat16"`, ...).
 
@@ -67,7 +95,7 @@ def wrap_like(t: DLPack, like: object) -> Array:
             as is (`Pipeline.to_dlpack`).
 
     Returns:
-        `t` as a PyTorch, JAX or CuPy array.
+        `t` as a PyTorch, JAX, CuPy or NumPy array (NumPy: a host tensor viewed zero-copy).
 
     Raises:
         TypeError: `like` is of an unsupported library.
@@ -87,6 +115,10 @@ def wrap_like(t: DLPack, like: object) -> Array:
         import cupy
 
         return cupy.from_dlpack(t)
+    if lib == "numpy":
+        import numpy as np
+
+        return np.asarray(t)
     raise TypeError(f"forebay: arrays of {type(like).__module__}.{type(like).__name__} are not supported")
 
 
@@ -463,10 +495,29 @@ class NumpyLibrary(DLPackLibrary):
     name = "numpy"
 
     def wrap(self, t: DLPack) -> Array:
-        """A host tensor as a NumPy array (zero-copy); a device tensor stays one until `finish`."""
+        """A host tensor as a NumPy array (zero-copy); a device tensor stays one until `finish`.
+
+        Raises:
+            TypeError: `t` is a `bfloat16` host tensor and `ml_dtypes` is not installed.
+        """
         import numpy as np
 
-        return np.asarray(t) if isinstance(t, self._fb.HostTensor) else t
+        if not isinstance(t, self._fb.HostTensor):
+            return t
+        if t.dtype == "bfloat16":  # (no buffer-protocol format: its bits as uint16, viewed as ml_dtypes.bfloat16)
+            return np.asarray(t.reinterpret("uint16", t.shape)).view(self._bfloat16())
+        return np.asarray(t)
+
+    @staticmethod
+    def _bfloat16() -> Any:
+        """NumPy's bfloat16 dtype (`ml_dtypes`)."""
+        import numpy as np
+
+        try:
+            import ml_dtypes
+        except ImportError:
+            raise TypeError("forebay: a bfloat16 batch array as NumPy needs ml_dtypes (pip install ml_dtypes)") from None
+        return np.dtype(ml_dtypes.bfloat16)
 
     def bytes_as(self, x: Array, dtype: str, shape: Sequence[int]) -> Array:
         """As [`Library.bytes_as`][forebay.arrays.Library.bytes_as] (NumPy arrays: a view)."""
@@ -475,6 +526,22 @@ class NumpyLibrary(DLPackLibrary):
         if isinstance(x, np.ndarray):
             return x.view(np.dtype(dtype)).reshape(-1, *shape)
         return super().bytes_as(x, dtype, shape)
+
+    def to_float(self, x: Array) -> Array:
+        """As [`Library.to_float`][forebay.arrays.Library.to_float] (NumPy arrays: the CPU path)."""
+        import numpy as np
+
+        if isinstance(x, np.ndarray):
+            return x.astype(np.float32)
+        return super().to_float(x)
+
+    def clip(self, x: Array, lo: float, hi: float) -> Array:
+        """As [`Library.clip`][forebay.arrays.Library.clip] (NumPy arrays: in place)."""
+        import numpy as np
+
+        if isinstance(x, np.ndarray):
+            return np.clip(x, lo, hi, out=x)
+        return super().clip(x, lo, hi)
 
     def is_array(self, x: object) -> bool:
         """As [`Library.is_array`][forebay.arrays.Library.is_array] (NumPy arrays and forebay tensors)."""
@@ -513,14 +580,7 @@ class NumpyLibrary(DLPackLibrary):
         """
         import numpy as np
 
-        if t.dtype == "bfloat16":
-            try:
-                import ml_dtypes
-            except ImportError:
-                raise TypeError("forebay: a bfloat16 batch array as NumPy needs ml_dtypes (pip install ml_dtypes)") from None
-            dt = np.dtype(ml_dtypes.bfloat16)
-        else:
-            dt = np.dtype(t.dtype)
+        dt = self._bfloat16() if t.dtype == "bfloat16" else np.dtype(t.dtype)
         raw = np.empty(t.nbytes, np.uint8)
         shape, strides = list(t.shape), t.strides
         t.copy_to_host(raw)

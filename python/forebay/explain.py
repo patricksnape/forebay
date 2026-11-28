@@ -203,6 +203,7 @@ def explain(pipe: Pipeline, print_report: bool = True) -> Report:
     else:
         raise NotImplementedError("explain() covers video, image, audio, patch and tensor pipelines")
     _map_note(st, r)
+    _cpu_note(pipe, r)
     _apply_ceiling(pipe, st, r)
     _tuning_note(pipe, st, r)
     if "startup" in st:
@@ -210,6 +211,42 @@ def explain(pipe: Pipeline, print_report: bool = True) -> Report:
     if print_report:
         print(r.text())
     return r
+
+
+def _cpu_paths(pipe: Pipeline) -> list[str]:
+    """The GPU paths a CPU pipeline's lanes would take on a CUDA device (for `_cpu_note`)."""
+    paths = []
+    if pipe._image is not None:
+        paths.append("images resized by the GPU kernel (resize=fb.Resize.GPU), optionally nvJPEG / the hardware "
+                     "JPEG engine (jpeg=fb.Jpeg.HARDWARE), nvCOMP for FBZC and a GPU decoded pool "
+                     "(Window(gpu_pool_mb=))")
+    if pipe._video is not None:
+        paths.append("video decoded by NVDEC (decode=fb.VideoDecode.NVDEC / HYBRID) with colour conversion and "
+                     "resize on the GPU, and a GPU decoded pool (Tuning(gpu_pool_mb=))")
+    if pipe._audio is not None:
+        paths.append("audio batches uploaded to the GPU (decoding stays on the CPU)")
+    if pipe._tensors:
+        paths.append("tensor chunks streamed straight into device memory")
+    if pipe._patches is not None:
+        paths.append("volume chunks decompressed by nvCOMP and patches gathered by a GPU kernel "
+                     "(decompress=fb.Decompress.GPU)")
+    return paths
+
+
+def _cpu_note(pipe: Pipeline, r: Report) -> None:
+    """A pipeline on the CPU (no to_*() call, `to_numpy()`, `to_torch("cpu")`): say so, and what a GPU would add."""
+    if pipe._device is not None or pipe._devices:
+        return
+    r.summary.append("device: the CPU (host batches; no CUDA): decode, resize and layout run on the lanes' CPU "
+                     "threads")
+    paths = _cpu_paths(pipe)
+    r.findings.append(Finding(
+        "This pipeline runs on the CPU",
+        "no CUDA device was asked for, so every lane ran its CPU path"
+        + (": on a GPU, " + "; ".join(paths) if paths else "")
+        + "; forebay's built-in stages (.augment, .geometric, .mixup, ...) run as GPU kernels there",
+        'deliver to a GPU when there is one: .to_torch("cuda") (or .to_jax(), .to_numpy(0) to inspect)',
+        kind=FindingKind.COST))
 
 
 def _map_note(st: _Stats, r: Report) -> None:
@@ -267,7 +304,8 @@ def _explain_video(pipe: Pipeline, st: _Stats) -> Report:
     wall = max(st["last"] - st["t0"], 1e-9)
     waited = sum(st["waits"])
     n = max(c["items"], 1)
-    sessions = max(vd.sessions, 1) * len(lanes)
+    decode, vd_sessions, _ = pipe._video_decode(vd)
+    sessions = max(vd_sessions, 1) * len(lanes)
     rate = st["samples"] / wall
     r = Report()
 
@@ -325,7 +363,7 @@ def _explain_video(pipe: Pipeline, st: _Stats) -> Report:
     from forebay.host import cores as _cores
 
     cores = _cores()
-    if engine_bound and loader_bound and vd.decode is VideoDecode.NVDEC:
+    if engine_bound and loader_bound and decode is VideoDecode.NVDEC:
         per_clip_s = (c["packets_fed"] / n) * src_px * cpu_ns * 1e-9
         threads = max(1, cores // 2)
         cpu_rate = threads / max(per_clip_s, 1e-6)
@@ -371,11 +409,11 @@ def _explain_video(pipe: Pipeline, st: _Stats) -> Report:
     # blocking on surfaces, mapping frames as they finish) and host-side work (parsing, feeding,
     # flushing); more sessions only overlap the host-side part.
     engine_share = (c.get("nvdec_call_ns", 0) + c.get("frame_output_ns", 0)) / max(c["decode_ns"], 1)
-    if loader_bound and decode_busy > 0.8 and engine_share < 0.6 and vd.sessions < 8:
-        more = min(8, vd.sessions * 2)
+    if loader_bound and decode_busy > 0.8 and engine_share < 0.6 and 0 < vd_sessions < 8:
+        more = min(8, vd_sessions * 2)
         f.append(Finding(
             f"Use more NVDEC sessions (sessions={more})",
-            f"the {vd.sessions} session(s) per GPU are {100 * min(decode_busy, 1):.0f}% busy but only "
+            f"the {vd_sessions} session(s) per GPU are {100 * min(decode_busy, 1):.0f}% busy but only "
             f"{100 * engine_share:.0f}% of that is waiting on the decoder engine; more sessions overlap the rest",
             f".video(..., sessions={more})", gain=min(2.0, 1 / max(engine_share, 0.5))))
     elif loader_bound and decode_busy > 0.8:
