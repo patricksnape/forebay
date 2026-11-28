@@ -90,23 +90,21 @@ docker run --gpus all my-image python -m forebay
 
 ### Building the wheel in a container
 
-`docker/Dockerfile` in the repository builds the Linux wheel the way the release workflow does, in the same
-`manylinux_2_28` image with the same scripts. Those scripts build the native dependencies from source, embed
-the compiled Triton kernels, bundle and audit the libraries, and check the result. Use it to build a wheel
-that matches a release from any checkout, with nothing installed but Docker:
+The published Linux wheels are built by [cibuildwheel](https://cibuildwheel.pypa.io) in its pinned
+`manylinux_2_28` image, from the `[tool.cibuildwheel]` configuration in `python/pyproject.toml`. The same
+command builds the same wheel on any machine with Docker: it builds the native dependencies from source,
+compiles and embeds the Triton kernels, bundles and audits the libraries, checks the result and tests it in a
+clean environment.
 
 ```sh
 git clone https://github.com/patricksnape/forebay
 cd forebay
-docker build -f docker/Dockerfile --output dist .                            # x86_64
-docker build -f docker/Dockerfile --build-arg ARCH=aarch64 --output dist .   # on an arm64 host
+pipx run cibuildwheel --platform linux --archs x86_64 --output-dir dist python    # aarch64 on an arm64 host
 pip install dist/forebay-*.whl
 ```
 
-The first build takes about half an hour (FFmpeg, dav1d and the Rust crates from source); Docker caches the
-dependency layer, so later builds of changed sources compile only forebay. This is the file the release
-workflow (`.github/workflows/release.yml`) builds the published Linux wheels with, so a local build and a
-release are the same recipe ([Releasing](../development/release.md)).
+A build takes about half an hour (FFmpeg, dav1d and the Rust crates from source). It is the release workflow's
+own build ([Releasing](../development/release.md)).
 
 ## Build from source without Docker
 

@@ -16,8 +16,7 @@ checks the tag against `Cargo.toml`.
 | job | artefact |
 |---|---|
 | `sdist` | the source distribution |
-| `linux` | the Linux wheels (x86_64, aarch64), built by `docker/Dockerfile` |
-| `macos` | the macOS wheel, built by [cibuildwheel](https://cibuildwheel.pypa.io) |
+| `wheels` | one abi3 wheel per platform, built by [cibuildwheel](https://cibuildwheel.pypa.io) |
 | `pypi` | uploads the wheels and sdist (trusted publishing) |
 | `crates` | `cargo publish --workspace` (trusted publishing) |
 | `github` | a draft GitHub release with every artefact attached |
@@ -27,35 +26,30 @@ checks the tag against `Cargo.toml`.
 | Linux x86_64, aarch64 | CUDA (CUDA loaded at run time) | `manylinux_2_28` (glibc 2.28) |
 | macOS arm64 | CPU | macOS 11+ |
 
-**Linux.** The release builds the wheels with `docker/Dockerfile`, the same file the
-[install page](../getting-started/install.md#building-the-wheel-in-a-container) tells users to build with, so the
-documented build cannot drift from the published one: a pull request that changes either runs it. In the
-`manylinux_2_28` image:
+cibuildwheel reads `[tool.cibuildwheel]` in `python/pyproject.toml`, and runs every Linux build in its pinned
+`manylinux_2_28` image (`dependency-versions = "pinned"` fixes the image digest per cibuildwheel release). For
+each Linux wheel:
 
-1. `ci/release/before-all-linux.sh` builds the native dependencies from source (`ci/release/build-deps.sh`:
-   dav1d, an LGPL FFmpeg with only libavcodec / libavutil and the H.264, HEVC and dav1d decoders,
-   libjpeg-turbo), copies their licence texts into the package, installs the build-time parts of the CUDA
-   toolkit (`nvcc` for version detection, the NVTX and NVRTC headers) and Rust. It is its own layer, so
-   Docker reuses it when only forebay's sources change;
-2. a first wheel is built and installed to compile the built-in Triton kernels to compute 7.5 PTX (no GPU
-   needed; PTX does not depend on the host);
-3. maturin builds the release extension with that PTX embedded (`FOREBAY_TRITON_BASELINE`), stripped;
-4. `auditwheel repair` bundles the native dependencies into `forebay.libs` and tags the wheel
+1. `ci/release/before-all-linux.sh` (once per container) builds the native dependencies from source
+   (`ci/release/build-deps.sh`: dav1d, an LGPL FFmpeg with only libavcodec / libavutil and the H.264, HEVC and
+   dav1d decoders, libjpeg-turbo), copies their licence texts into the package, installs the build-time parts of
+   the CUDA toolkit (`nvcc` for version detection, the NVTX and NVRTC headers) and Rust, then builds and
+   installs a first forebay to compile the built-in Triton kernels to compute 7.5 PTX (no GPU needed; PTX does
+   not depend on the host);
+2. maturin builds the CUDA extension with that PTX embedded (`FOREBAY_TRITON_BASELINE`), stripped;
+3. `auditwheel repair` bundles the native dependencies into `forebay.libs` and tags the wheel
    `manylinux_2_28`; CUDA's own libraries are never bundled (they are loaded with `dlopen`);
-5. `ci/release/check_wheel.py` rejects a wheel that bundles a GPL library or an unexpected one, lacks the
-   bundled licences, or exceeds PyPI's 100 MiB limit (and, on a tag, whose version is not the tag's).
-
-The workflow then installs the wheel in a clean `python:3.12-slim` container, without torch, JAX or a GPU, and
-runs `ci/release/smoke.py`. Locally:
-
-```sh
-docker build -f docker/Dockerfile --output dist .
-```
-
-**macOS.** cibuildwheel reads `[tool.cibuildwheel]` in `python/pyproject.toml`: it builds, repairs
-(`delocate`), runs `check_wheel.py` and tests the wheel with `smoke.py` in a clean environment.
+4. `ci/release/check_wheel.py` rejects a wheel that bundles a GPL library or an unexpected one, lacks the
+   bundled licences, or exceeds PyPI's 100 MiB limit (and, on a tag, whose version is not the tag's);
+5. `ci/release/smoke.py` runs against the wheel installed in a clean environment without torch, JAX or a GPU.
 
 Every action is pinned to a commit SHA; `dependency-versions = "pinned"` pins cibuildwheel's own tools.
+
+The same build runs locally with Docker and nothing else installed, from a clean checkout:
+
+```sh
+pipx run cibuildwheel --platform linux --archs x86_64 --output-dir dist python   # (aarch64 on an arm64 host)
+```
 
 ## Cutting a release
 

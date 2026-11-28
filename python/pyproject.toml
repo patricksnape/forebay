@@ -84,7 +84,25 @@ test-requires = ["pyarrow"]
 test-command = "python {project}/ci/release/smoke.py"
 # (abi3: cibuildwheel also tests the cp312 wheel on newer CPythons it builds for: none here)
 
-# Linux wheels: docker/Dockerfile (the release workflow's linux job).
+[tool.cibuildwheel.linux]
+manylinux-x86_64-image = "manylinux_2_28"
+manylinux-aarch64-image = "manylinux_2_28"
+before-all = "bash {project}/ci/release/before-all-linux.sh {project}"
+# auditwheel bundles the deps into forebay.libs; CUDA's libraries are dlopened at run time, never bundled.
+repair-wheel-command = [
+  "auditwheel repair -w {dest_dir} {wheel}",
+  "python {project}/ci/release/check_wheel.py {dest_dir}/*.whl",
+]
+
+[tool.cibuildwheel.linux.environment]
+PATH = "$HOME/.cargo/bin:/usr/local/cuda/bin:$PATH"
+CUDA_PATH = "/usr/local/cuda"
+PKG_CONFIG_PATH = "/opt/forebay-deps/lib/pkgconfig"
+LD_LIBRARY_PATH = "/opt/forebay-deps/lib"
+# maturin's own manylinux repair off: auditwheel (above) does it, as for every cibuildwheel project.
+MATURIN_PEP517_ARGS = "--features cuda --strip --auditwheel skip"
+# The built-in Triton kernels' compute 7.5 PTX, compiled by before-all-linux.sh (embedded in the wheel).
+FOREBAY_TRITON_BASELINE = "/project/.triton-baseline"
 
 [tool.cibuildwheel.macos]
 repair-wheel-command = [
