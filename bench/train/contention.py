@@ -251,9 +251,48 @@ def _profile(trainer, batches, steps):
                 h2d += t
         rows.sort(key=lambda r: -r[1])
         return dict(gpu_ms_per_step=round(tot, 2), forebay_kernels_ms=round(fbt, 2), h2d_ms=round(h2d, 2),
-                    top=rows[:30])
+                    top=rows[:30], timeline=_timeline(prof, steps))
     except Exception as e:  # noqa: BLE001 (CUPTI may be unavailable in a sandbox)
         return dict(error=repr(e)[:300])
+
+
+def _timeline(prof, steps):
+    """From the profile's GPU events: the trainer streams' idle time per step (gaps > 0.2 ms between their merged
+    kernels), how much of it falls inside a large host -> device copy (the lanes' batch uploads), and the uploads'
+    overlap with trainer kernels. Separates 'the step waits for an upload' from host-side launch delays."""
+    import json
+    import tempfile
+
+    with tempfile.NamedTemporaryFile(suffix=".json") as f:
+        prof.export_chrome_trace(f.name)
+        ev = json.load(open(f.name))["traceEvents"]
+    gpu = [e for e in ev if e.get("ph") == "X" and e.get("cat") in ("kernel", "gpu_memcpy")]
+    up = [e for e in gpu if e["cat"] == "gpu_memcpy" and e["dur"] > 300 and "HtoD" in e["name"]]
+    lane = {e["args"].get("stream") for e in up}
+    tk = sorted((e for e in gpu if e["cat"] == "kernel" and e["args"].get("stream") not in lane and e["dur"] > 5),
+                key=lambda e: e["ts"])
+    busy = []
+    for e in tk:
+        a, b = e["ts"], e["ts"] + e["dur"]
+        if busy and a <= busy[-1][1] + 20:
+            busy[-1][1] = max(busy[-1][1], b)
+        else:
+            busy.append([a, b])
+    gaps = [(x[1], y[0]) for x, y in zip(busy, busy[1:]) if y[0] - x[1] > 200]
+
+    def inter(a, b, evs):
+        t = 0.0
+        for e in evs:
+            lo, hi = max(a, e["ts"]), min(b, e["ts"] + e["dur"])
+            t += max(hi - lo, 0)
+        return t
+    idle = sum(b - a for a, b in gaps)
+    idle_up = sum(inter(a, b, up) for a, b in gaps)
+    up_tot = sum(e["dur"] for e in up)
+    up_over = sum(min(inter(e["ts"], e["ts"] + e["dur"], tk), e["dur"]) for e in up)
+    return dict(trainer_idle_ms_per_step=round(idle / 1e3 / steps, 2), idle_during_upload_ms_per_step=round(
+        idle_up / 1e3 / steps, 2), uploads_ms_per_step=round(up_tot / 1e3 / steps, 2),
+        upload_overlapped=round(up_over / max(up_tot, 1), 2), gaps=len(gaps))
 
 
 def time_loader(batches, steps, warmup):
@@ -308,7 +347,9 @@ def main():
     trainer = Trainer(a.arch, a.classes, a.batch, a.lr)
     tstream = torch.cuda.Stream(priority=a.trainer_priority) if a.trainer_priority is not None else None
     base["trainer_priority"] = a.trainer_priority
-    alone = time_train(trainer, synthetic(a.batch, a.res, a.classes), a.steps, a.warmup, stream=tstream)
+    alone = time_train(trainer, synthetic(a.batch, a.res, a.classes), a.steps, a.warmup, stream=tstream,
+                       profile=a.profile)
+    base["trainer_profile"] = (alone.get("kernels") or {}).get("timeline")
     print(f"trainer alone ({a.arch} @ {a.res}, batch {a.batch}): {alone['img_s']:.0f} img/s, "
           f"GPU {alone['gpu_ms_p50']:.1f} ms/step", flush=True)
     for name in a.loaders.split(","):
