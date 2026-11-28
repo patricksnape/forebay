@@ -812,6 +812,7 @@ def fused(x: Array, ops: Sequence[AugOp], seed: int, positions: Sequence[int] | 
         The augmented batch `[N, 3, ch, cw]` (or `[B, T, 3, ch, cw]`), same array type as `x`.
     """
     from forebay.arrays import cuda_device, host_input, is_host, wrap_like
+    from forebay.host import stage_pool
 
     pos = np.asarray(positions, np.int64).reshape(-1)
     dev = cuda_device(x)
@@ -819,7 +820,8 @@ def fused(x: Array, ops: Sequence[AugOp], seed: int, positions: Sequence[int] | 
     if ex is None and is_host(x):
         cx = _cpu_exec(ops, seed, dtype)
         if cx is not None:
-            return wrap_like(cx.run(host_input(x), int(frames), pos.tolist(), int(column), bool(occlude)), x)
+            return wrap_like(cx.run(host_input(x), int(frames), pos.tolist(), int(column), bool(occlude),
+                                     pool=stage_pool()), x)
     if ex is None:
         if x.ndim == 5:  # clips: one draw per clip
             B, T = x.shape[:2]

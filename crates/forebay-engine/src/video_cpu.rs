@@ -436,21 +436,27 @@ impl CpuWorker {
         };
         let color = ColorParams::new(matrix, full || gbr).with_pad(self.pad);
         let n = 3 * (oh * ow) as usize;
-        for &dst in &t.dst {
-            // SAFETY: dst is an output frame (3 x oh x ow bytes) of the host batch, this item's
-            // slot alone (no other worker writes it).
-            let out = unsafe { std::slice::from_raw_parts_mut(dst as *mut u8, n) };
-            forebay_cuda::color::convert_host(
-                planes,
-                w,
-                h,
-                out,
-                ow as usize,
-                oh as usize,
-                true,
-                &color,
-                crop,
-            );
+        // (a frame shown in several clips: converted once, then copied)
+        let Some((&first, rest)) = t.dst.split_first() else {
+            return Ok(());
+        };
+        // SAFETY: each dst is an output frame (3 x oh x ow bytes) of the host batch, this item's
+        // slot alone (no other worker writes it); the frames of one target are distinct.
+        let out = unsafe { std::slice::from_raw_parts_mut(first as *mut u8, n) };
+        forebay_cuda::color::convert_host(
+            planes,
+            w,
+            h,
+            out,
+            ow as usize,
+            oh as usize,
+            true,
+            &color,
+            crop,
+        );
+        for &dst in rest {
+            // SAFETY: as above (distinct frames: the copy does not overlap its source).
+            unsafe { std::ptr::copy_nonoverlapping(first as *const u8, dst as *mut u8, n) };
         }
         done.n += t.dst.len();
         Ok(())

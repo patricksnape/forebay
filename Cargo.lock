@@ -2736,6 +2736,7 @@ dependencies = [
  "fast_image_resize",
  "forebay-audio",
  "forebay-core",
+ "forebay-cpu",
  "forebay-image",
  "forebay-index",
  "forebay-io",

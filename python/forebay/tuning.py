@@ -18,7 +18,7 @@ chunks stay in L3, latency x bandwidth for remote stores), local_window / remote
 in flight per streamed read), inline_first (sequential readers), max_inflight_mb,
 steps_in_flight (python stage: steps read at once), decoded_pool_mb (audio / patches: host decoded
 pool), gpu_pool_mb (video / images: GPU decoded pool), threads / lookahead / max_batches_out / io_limit (to_torch's knobs; override the pipeline's
-when set).
+when set), stage_threads (the built-in stages' worker threads on the CPU).
 """
 from __future__ import annotations
 
@@ -110,6 +110,10 @@ class Tuning:
         max_batches_out: Finished batches held (`to_torch`'s `max_batches_out`); overrides the
             pipeline's value.
         io_limit: IO concurrency (`to_torch`'s `io_limit`); overrides the pipeline's value.
+        stage_threads: Worker threads of the built-in stages (`.augment`, `.geometric`, `.mixup`,
+            `.mosaic`, `.heatmaps`) on a CPU pipeline (default: all cores). The pipeline owns a
+            pool of this many threads; the lanes' decode threads (`threads`) run beside it. GPU
+            pipelines do not use it.
     """
 
     io_threads: int | None = None
@@ -136,6 +140,7 @@ class Tuning:
     lookahead: int | None = None
     max_batches_out: int | None = None
     io_limit: int | None = None
+    stage_threads: int | None = None
 
     def pipeline_overrides(self) -> dict[str, Any]:
         """Return the `Pipeline` fields this tuning sets (`to_torch`'s knobs).
@@ -353,7 +358,8 @@ def default_grid(pipe: "Pipeline") -> dict[str, list[int]]:
         # whole videos: look-ahead 64 +7%, plus a 2 GiB budget +15% for 1 GB more VRAM).
         # (Video look-ahead counts batches, at least 16 and 32 items in hybrid.)
         g["lookahead"] = [16, 32, 64, 128]
-        g["hybrid_extra_mb"] = [512, 1024, 2048]
+        if pipe._device is not None:  # (a CPU pipeline has no hybrid output batches)
+            g["hybrid_extra_mb"] = [512, 1024, 2048]
     # Remote stores are latency-bound: requests in flight (io_limit, the scheduler's starting
     # concurrency) and batches read ahead are the levers (S3 + 20 ms: images at 1 GET each kept
     # 6 decode threads 26% busy at the local grid's values).

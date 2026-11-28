@@ -317,6 +317,7 @@ def apply(x: Array, labels: Array, mx: Mixup, seed: int, positions: Sequence[int
             that is not the batch size.
     """
     from forebay.arrays import cuda_device, dtype_name, host_input, is_host, wrap_like
+    from forebay.host import stage_pool
 
     dev = cuda_device(x)
     cx = _cpu_exec(mx, seed) if dev is None and is_host(x) else None
@@ -325,7 +326,7 @@ def apply(x: Array, labels: Array, mx: Mixup, seed: int, positions: Sequence[int
         lab = np.asarray(labels.cpu() if hasattr(labels, "cpu") else labels).astype(np.int64).reshape(-1)
         if len(lab) != len(pos):
             raise ValueError(f"mixup: labels: {len(pos)} integers, got shape {list(np.shape(labels))}")
-        xo, t = cx.run(host_input(x), lab.tolist(), pos.tolist())
+        xo, t = cx.run(host_input(x), lab.tolist(), pos.tolist(), pool=stage_pool())
         return wrap_like(xo, x), wrap_like(t, x)
     if dev is None:
         return apply_reference(x, labels, mx, seed, positions)

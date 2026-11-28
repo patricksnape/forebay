@@ -101,7 +101,7 @@ batches are byte-identical whichever decoder made a clip.
 |---|---|---|
 | `AUTO` (default) | `NVDEC` on a CUDA device, `CPU` when the pipeline runs on the CPU | |
 | `NVDEC` | the GPU's NVDEC engine, `sessions=3` decoder sessions per lane | H.264 / HEVC and a GPU whose NVDEC is not the limit |
-| `CPU` | libavcodec on `cpu_threads` threads (default half the cores) | codecs NVDEC lacks on your GPU (AV1 before Ampere: libdav1d), no NVDEC, or a GPU that is busy |
+| `CPU` | libavcodec on `cpu_threads` threads (default half the cores on a CUDA device; on a CPU pipeline the pipeline's `threads`, all cores by default) | codecs NVDEC lacks on your GPU (AV1 before Ampere: libdav1d), no NVDEC, or a GPU that is busy |
 | `HYBRID` | both, taking clips from one queue | NVDEC is the bottleneck and the CPU has idle cores; costs those cores |
 
 NVDEC is a fixed-function engine with its own throughput, one or a few per GPU, not scaled by the number
@@ -123,7 +123,10 @@ on 8 threads.) Per-decode knobs that machines disagree on live in [`fb.Tuning`][
 Without a GPU (`to_numpy()`, `to_torch("cpu")`, no `to_*()` call; [Outputs](../getting-started/outputs.md))
 the CPU decode threads also convert each frame to RGB and resize it, with the GPU kernel's maths (bilinear at
 pixel centres, chroma at its own resolution, the stream's BT.601 / 709 / 2020 matrix, crops, `fit` and `pad`),
-straight into the host batch: at most one level from the GPU path, on a few pixels. Several video columns,
+straight into the host batch: at most one level from the GPU path, on a few pixels. The conversion is
+vectorised (AVX2 where the CPU has it; 7,400 frames/s per thread from 320p 4:2:0 to 224²), so decoding
+dominates: K400 val (320p, 16 frames at 224², batch 8) runs at about 495 clips/s on a 6-core Ryzen 5
+3600 with its 12 threads. Several video columns,
 `offsets=`, units, buckets and the clip's audio work as on a GPU. `NVDEC`, `HYBRID` and the GPU decoded pool
 (`Tuning(gpu_pool_mb=)`) need a GPU and raise there.
 

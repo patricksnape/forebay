@@ -20,7 +20,7 @@ present. You need a driver, not the CUDA toolkit.
   ship as compute 7.5 PTX, which the driver compiles for newer GPUs on first use and caches.
 - An NVIDIA driver for CUDA 12 or 13.
 - Video decode uses the GPU's NVDEC engine through the driver (`libnvcuvid`); nothing to install.
-- GPU JPEG decode (`fb.Jpeg.NVJPEG`, `fb.Jpeg.HARDWARE`) and GPU decompression (`fb.Decompress.GPU`) use
+- GPU JPEG decode (`fb.Jpeg.GPU`, `fb.Jpeg.HARDWARE`) and GPU decompression (`fb.Decompress.GPU`) use
   NVIDIA's nvJPEG and nvCOMP. Install them with the extra for your CUDA version:
 
 ```sh

@@ -457,3 +457,32 @@ def test_explain_reports_the_cpu_path(root):
     it.close()
     f = [x for x in r.findings if x.title == "This pipeline runs on the CPU"]
     assert len(f) == 1 and "resize=fb.Resize.GPU" in f[0].why and any(s.startswith("device: the CPU") for s in r.summary)
+
+
+def test_stage_threads_size_the_pipelines_own_pool(root):
+    """Tuning(stage_threads=) sizes the CPU stages' pool, one per pipeline; batches do not depend on it."""
+    from forebay.host import stage_pool
+
+    seen = []
+
+    def probe(b):
+        seen.append(stage_pool().threads)
+        return b
+
+    def pipe(t):
+        return (_pipe(root, batch=4).augment(fb.HFlip(0.5), fb.ColorJitter(0.4, 0.4, 0.4), fb.Normalize())
+                .map(probe).to_numpy(threads=2, tuning=t))
+
+    a = _take(pipe(fb.Tuning(stage_threads=3)), 2)
+    assert seen == [3, 3]
+    b = _take(pipe(fb.Tuning(stage_threads=1)), 2)
+    assert seen[2:] == [1, 1]
+    assert all(np.array_equal(x["image"], y["image"]) for x, y in zip(a, b))
+    p = pipe(fb.Tuning(stage_threads=3))
+    it = iter(p)
+    for _ in range(4):
+        next(it)
+    r = p.explain(print_report=False)
+    it.close()
+    s = next(x for x in r.summary if x.startswith("device: the CPU"))
+    assert "2 per lane" in s and "3 stage threads" in s

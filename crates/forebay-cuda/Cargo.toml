@@ -20,6 +20,7 @@ libloading = "0.9"
 thiserror = "2"
 forebay-index = { workspace = true }
 forebay-core = { workspace = true }
+forebay-cpu = { workspace = true }
 libc = "0.2"
 
 [build-dependencies]

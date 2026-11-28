@@ -5,10 +5,21 @@ Read from the CPU affinity mask, cgroup v2 or v1 limits and /proc/meminfo, which
 Some sandboxes hide their limits (gVisor-based containers such as Modal's report the host's RAM and
 cores, with no cgroup files). There, state them once per process with forebay.host.limits(cores=,
 ram_gb=); everything in forebay that sizes itself to the machine (default thread counts, fb.tune's
-RAM budget and grids, explain's advice, bake's memory checks) reads them from here."""
+RAM budget and grids, explain's advice, bake's memory checks) reads them from here.
+
+The built-in stages on the CPU run on a worker pool: a pipeline's own (`fb.Tuning(stage_threads=)`,
+default all cores), or, for direct calls outside a pipeline, one of `cores()` workers shared by the
+process (`stage_pool`)."""
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from forebay._forebay import CpuPool
 
 _LIMITS: dict[str, int | None] = {"cores": None, "ram_bytes": None}
 
@@ -126,3 +137,46 @@ def rss_bytes() -> int:
     if v:
         return int(v.split()[1]) * os.sysconf("SC_PAGE_SIZE")
     return 0
+
+
+_STAGE_POOL: ContextVar["CpuPool | None"] = ContextVar("forebay_stage_pool", default=None)
+_SHARED_POOLS: dict[int, "CpuPool"] = {}
+
+
+def stage_pool() -> "CpuPool":
+    """Return the worker pool the built-in CPU stages run on now.
+
+    Inside a CPU pipeline's stages, the pipeline's own pool (`fb.Tuning(stage_threads=)`, default
+    `cores()` workers); elsewhere (a direct call of `forebay.augment.fused`, `forebay.mixup.apply`, ...)
+    a pool of `cores()` workers shared by the process.
+
+    Returns:
+        A `forebay._forebay.CpuPool`.
+    """
+    p = _STAGE_POOL.get()
+    if p is not None:
+        return p
+    n = cores()
+    shared = _SHARED_POOLS.get(n)
+    if shared is None:
+        from forebay import _forebay
+
+        shared = _SHARED_POOLS[n] = _forebay.CpuPool(n)
+    return shared
+
+
+@contextmanager
+def using_stage_pool(pool: "CpuPool") -> Iterator[None]:
+    """Run the CPU stages called inside the block on `pool` (see `stage_pool`).
+
+    Args:
+        pool: The pool (`forebay._forebay.CpuPool(threads)`).
+
+    Yields:
+        Nothing; the previous pool is restored on exit.
+    """
+    tok = _STAGE_POOL.set(pool)
+    try:
+        yield
+    finally:
+        _STAGE_POOL.reset(tok)

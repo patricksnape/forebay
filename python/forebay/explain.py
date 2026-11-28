@@ -237,8 +237,20 @@ def _cpu_note(pipe: Pipeline, r: Report) -> None:
     """A pipeline on the CPU (no to_*() call, `to_numpy()`, `to_torch("cpu")`): say so, and what a GPU would add."""
     if pipe._device is not None or pipe._devices:
         return
+    from forebay.host import cores
+
+    st = pipe._tuning.stage_threads if pipe._tuning is not None else None
+    stages = (f"; built-in stages on {cores() if st is None else st} stage threads (Tuning(stage_threads=))"
+              if pipe._maps else "")
+    threads = f"{pipe._worker_threads()} per lane: threads= / Tuning(threads=)"
+    if pipe._video is not None:
+        n = pipe._video_decode(pipe._video)[2]
+        if pipe._tuning is not None and pipe._tuning.cpu_decoders is not None:
+            n = pipe._tuning.cpu_decoders
+        threads = (f"video: {n} decoders" if pipe._image is None and pipe._audio is None and not pipe._tensors
+                   and pipe._patches is None else f"{threads}; video: {n} decoders")
     r.summary.append("device: the CPU (host batches; no CUDA): decode, resize and layout run on the lanes' CPU "
-                     "threads")
+                     f"threads ({threads}){stages}")
     paths = _cpu_paths(pipe)
     r.findings.append(Finding(
         "This pipeline runs on the CPU",

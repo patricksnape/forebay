@@ -14,8 +14,10 @@ batch's ready event (no host synchronisation). Without a GPU, `.to_numpy()` (als
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import os
+import weakref
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, NotRequired, Protocol, TypeAlias, TypedDict, Unpack, runtime_checkable
@@ -38,6 +40,7 @@ if TYPE_CHECKING:
     import torch
     from torch.distributed.device_mesh import DeviceMesh
 
+    from forebay._forebay import CpuPool
     from forebay.annotations import Attributes
     from forebay.arrays import Library
     from forebay.check import CheckReport
@@ -723,6 +726,21 @@ class _Patches:
 
 
 
+#: Every iterator a Pipeline handed out that may still be running (weak: a closed or freed one drops out).
+_LIVE_ITERATORS: weakref.WeakSet[Generator[Any, None, None]] = weakref.WeakSet()
+
+
+@atexit.register
+def _close_live_iterators() -> None:
+    """Close the iterators still open at interpreter exit.
+
+    Closing runs their cleanup (the lanes stop and their native threads are joined) while the interpreter is still
+    whole; native threads left running into interpreter teardown abort the process."""
+    for g in list(_LIVE_ITERATORS):
+        with contextlib.suppress(Exception):
+            g.close()
+
+
 def _check_rule_feasible(rule: Rule, groups: NDArray, batch: int) -> None:
     """Fail (`STRICT`) or warn (`CARRY` / `RELAX`) when no batch can satisfy `rule` over these groups.
 
@@ -991,7 +1009,9 @@ class Pipeline:
                 on the GPU in every mode, so batches are byte-identical whichever decoder made them; on the CPU
                 (`to_numpy()`, `to_torch("cpu")`) the decode threads convert and resize too (the GPU's maths: within
                 a level of its output), and `NVDEC` / `HYBRID` raise.
-            cpu_threads: CPU decode threads; `None`: 0 for `NVDEC`, else half the cores.
+            cpu_threads: CPU decode threads; `None`: 0 for `NVDEC`; on the CPU the pipeline's `threads` (as the
+                other lanes' decode threads: `to_numpy(threads=)` / `fb.Tuning(threads=)`, default all cores); on
+                a CUDA device (`CPU` / `HYBRID`) half the cores. `fb.Tuning(cpu_decoders=)` overrides it.
             crop: `None` (whole frame), a box `(x0, y0, x1, y1)` per video in source pixels, or
                 `fb.VideoCrop.UNITS` (the `UnitTable`'s boxes): that region, expanded to the output aspect ratio
                 and jittered by `crop_jitter` from the planner's keys, is cropped and resized in the
@@ -1890,7 +1910,18 @@ class Pipeline:
                 _forebay.trace_record(f"map.{type(f).__name__}", t0, t1)
             return out
 
-        if not (self._map_overlap and lib.overlap) or self._device is None:  # (inline: no overlap, or no CUDA streams)
+        if self._device is None:  # the CPU: inline, the built-in stages on this pipeline's pool
+            from forebay.host import using_stage_pool
+
+            pool = self._stage_pool()
+            for step, b in gen:
+                self._state["_mapped_n"] = count(b)
+                with using_stage_pool(pool):
+                    for f in self._maps:
+                        b = run(f, b)
+                yield step, b
+            return
+        if not (self._map_overlap and lib.overlap):  # (inline: no overlap)
             for step, b in gen:
                 self._state["_mapped_n"] = count(b)
                 for f in self._maps:
@@ -2164,6 +2195,11 @@ class Pipeline:
                                    "a GPU with to_torch('cuda')")
 
     def __iter__(self) -> _Gen:
+        g = self._iterate()
+        _LIVE_ITERATORS.add(g)  # (closed at interpreter exit if still open: see _close_live_iterators)
+        return g
+
+    def _iterate(self) -> _Gen:
         if not self._state.get("_checked"):
             from forebay.check import warn_on_start
 
@@ -2482,7 +2518,10 @@ class Pipeline:
         """Return (decoder, NVDEC sessions, CPU decode threads) of a video lane.
 
         `vd.decode` with AUTO resolved for the pipeline's device (NVDEC on a CUDA device, CPU on the CPU), the
-        threads defaulting to 0 with NVDEC, else half the cores."""
+        threads defaulting to 0 with NVDEC, on the CPU to the pipeline's worker threads (the decode threads
+        also convert and resize there: K400 320p -> 16 x 224^2 on 12 threads, 6 / 12 decoders = 325 / 495
+        clips/s), else half the cores (on a GPU device the CPU decoders share the cores with the GPU lanes'
+        work)."""
         decode = vd.decode
         if decode is VideoDecode.AUTO:
             decode = VideoDecode.CPU if self._device is None else VideoDecode.NVDEC
@@ -2490,7 +2529,8 @@ class Pipeline:
         if threads is None:
             from forebay.host import cores
 
-            threads = 0 if decode is VideoDecode.NVDEC else max(1, cores() // 2)
+            threads = (0 if decode is VideoDecode.NVDEC else self._worker_threads() if self._device is None
+                       else max(1, cores() // 2))
         return decode, 0 if decode is VideoDecode.CPU else vd.sessions, threads
 
     def _unit_table(self) -> tuple[list[int], list[float], list[float]] | None:
@@ -2558,6 +2598,19 @@ class Pipeline:
         crop = np.frombuffer(cb, np.float32).reshape(-1, 4).copy()  # (writable for the array library)
         flip = np.frombuffer(fl, np.uint8).astype(bool)  # (a copy)
         return lib.host(crop), lib.host(flip)
+
+    def _stage_pool(self) -> CpuPool:
+        """The worker pool of this CPU pipeline's built-in stages: `Tuning.stage_threads` threads, else the cores.
+
+        One per pipeline (made on first use), so the knob holds and pipelines in one process do not share
+        workers."""
+        from forebay.host import cores
+
+        n = cores() if self._tuning is None or self._tuning.stage_threads is None else int(self._tuning.stage_threads)
+        pool = self._state.get("_stage_pool")
+        if pool is None or pool.threads != max(1, n):
+            pool = self._state["_stage_pool"] = _forebay.CpuPool(n)
+        return pool
 
     def _worker_threads(self) -> int:
         """The decode / worker threads of one lane.
@@ -2948,10 +3001,17 @@ class Pipeline:
                     self._state[k] = v
         n = len(raw[0].get("row", raw[0].get("position", [])))
 
+        from contextlib import nullcontext
+
+        from forebay.host import using_stage_pool
+
+        pool = self._stage_pool() if self._device is None else None  # (the CPU: this pipeline's stage pool)
+
         def one(i: int) -> None:
             b = dict(raw[i % batches])
-            for f in maps:
-                b = f(b)
+            with using_stage_pool(pool) if pool is not None else nullcontext():
+                for f in maps:
+                    b = f(b)
             if step is not None:
                 step(b)
 

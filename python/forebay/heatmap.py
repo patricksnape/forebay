@@ -167,6 +167,7 @@ def apply(points: Array, hm: Heatmaps, h: int, w: int) -> Array:
     """
     from forebay import _forebay
     from forebay.arrays import cuda_device, dtype_name, host_input, is_host, wrap_like
+    from forebay.host import stage_pool
 
     host = cuda_device(points) is None
     if host and not (is_host(points) and hasattr(_forebay, "CpuHeatmapExec")):
@@ -185,7 +186,7 @@ def apply(points: Array, hm: Heatmaps, h: int, w: int) -> Array:
             cx = _CPU_EXECS[key] = _forebay.CpuHeatmapExec(
                 nbr, (int(h), int(w)), (int(h) // s, int(w) // s), float(hm.sigma), float(hm.radius), float(hm.along),
                 bool(hm.snap), 0.0 if hm.coords is Coords.INDEX else 0.5)
-        return wrap_like(cx.run(host_input(points)), points)
+        return wrap_like(cx.run(host_input(points), pool=stage_pool()), points)
     st = _STAGES.get(key)
     if st is None:
         from forebay.kernel import KernelStage

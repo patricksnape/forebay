@@ -21,7 +21,7 @@ pub mod mixup;
 pub mod mosaic;
 pub mod rand;
 pub mod randaugment;
-mod simd;
+pub mod simd;
 
 pub use elem::{FloatElem, WarpElem};
 pub use half;
@@ -82,36 +82,28 @@ impl<'a, T: Copy> Planes<'a, T> {
     }
 }
 
-/// Run `f` on `threads` worker threads (a pool of its own), or on rayon's global pool (one worker
-/// per core) for `None`.
-pub struct Pool(Option<rayon::ThreadPool>);
+/// A pool of worker threads the stages run on (each pipeline owns one, sized by its tuning, so
+/// two pipelines in a process do not share rayon's global pool).
+pub struct Pool(rayon::ThreadPool);
 
 impl Pool {
-    /// A pool of `threads` workers; `None`: rayon's global pool.
-    pub fn new(threads: Option<usize>) -> Result<Self> {
-        match threads {
-            None => Ok(Pool(None)),
-            Some(n) => rayon::ThreadPoolBuilder::new()
-                .num_threads(n.max(1))
-                .thread_name(|i| format!("forebay-cpu-{i}"))
-                .build()
-                .map(|p| Pool(Some(p)))
-                .map_err(|e| format!("cpu stage pool: {e}")),
-        }
+    /// A pool of `threads` workers (at least 1).
+    pub fn new(threads: usize) -> Result<Self> {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads.max(1))
+            .thread_name(|i| format!("forebay-cpu-{i}"))
+            .build()
+            .map(Pool)
+            .map_err(|e| format!("cpu stage pool: {e}"))
     }
 
-    /// Run `f` on the pool's workers.
+    /// Run `f` on the pool's workers (rayon calls inside `f` use them).
     pub fn install<R: Send>(&self, f: impl FnOnce() -> R + Send) -> R {
-        match &self.0 {
-            Some(p) => p.install(f),
-            None => f(),
-        }
+        self.0.install(f)
     }
 
     /// The number of workers.
     pub fn threads(&self) -> usize {
-        self.0
-            .as_ref()
-            .map_or_else(rayon::current_num_threads, |p| p.current_num_threads())
+        self.0.current_num_threads()
     }
 }

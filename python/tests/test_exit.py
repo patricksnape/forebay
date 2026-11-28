@@ -1,0 +1,38 @@
+"""A script that exits with a pipeline's iterator still open exits cleanly: the iterators are closed at
+interpreter exit (their lanes stop and native threads are joined before teardown)."""
+import os
+import subprocess
+import sys
+
+import pytest
+
+from forebay import _forebay
+from test_dlpack import _folder
+
+CODE = """
+import sys
+import forebay as fb
+pipe = fb.Pipeline(fb.Plan(fb.Dataset(sys.argv[1]), batch=8, seed=0)).image(size=32){out}
+g = iter(pipe)
+next(g)
+next(g)
+print("left open")
+"""
+
+
+def _run(root, out):
+    return subprocess.run([sys.executable, "-c", CODE.format(out=out), root], capture_output=True, text=True,
+                          timeout=300, cwd="/tmp")
+
+
+def test_open_iterator_at_exit_cpu(tmp_path):
+    r = _run(_folder(tmp_path), "")
+    assert r.returncode == 0 and "left open" in r.stdout, r.stderr[-2000:]
+
+
+@pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA,
+                    reason="needs FOREBAY_GPU_TESTS=1 and a CUDA build of forebay")
+def test_open_iterator_at_exit_gpu(tmp_path):
+    pytest.importorskip("torch")
+    r = _run(_folder(tmp_path), '.to_torch("cuda:0", threads=2)')
+    assert r.returncode == 0 and "left open" in r.stdout, r.stderr[-2000:]

@@ -32,6 +32,10 @@ forebay's augment stages run on the CPU as well: `.augment` (RandAugment include
 integer outputs identical to the GPU's, float ones within float rounding; see
 [Augmentation on the CPU](../guides/augment.md#on-the-cpu)).
 
+The lanes' decode threads are `threads` (`to_numpy(threads=)` or `fb.Tuning(threads=)`, default all cores;
+the video lane's decoders too), and the built-in stages run on a pool of `fb.Tuning(stage_threads=)` threads
+(default all cores) owned by the pipeline.
+
 `decode=` and `resize=` default to `AUTO`: the GPU paths on a CUDA device, the CPU paths here.
 `.offsets`, `.map` and `.text` stages run on the CPU too (`.offsets` gives NumPy arrays), and `pipe.explain()`
 says the pipeline ran on the CPU and which GPU paths its lanes would take on a GPU. What needs a GPU raises

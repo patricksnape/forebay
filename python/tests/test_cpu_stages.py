@@ -137,11 +137,21 @@ def test_augment_dtypes_clips_strides_and_threads():
 
     gops = [o for o in ops if isinstance(o, A._GEOMETRIC)]
     outs = []
+    ex = _forebay.CpuAugmentExec(_native_geo(gops), A._native_aug(ops), 1)
     for t in (1, 3):
-        ex = _forebay.CpuAugmentExec(_native_geo(gops), A._native_aug(ops), 1, threads=t)
-        assert ex.threads == t
-        outs.append(np.asarray(ex.run(x.numpy(), 1, pos.tolist(), 0, True)))
+        pool = _forebay.CpuPool(t)
+        assert pool.threads == t
+        outs.append(np.asarray(ex.run(x.numpy(), 1, pos.tolist(), 0, True, pool=pool)))
     assert np.array_equal(outs[0], outs[1]) and np.array_equal(outs[0], a.numpy())
+    # Inside using_stage_pool, the stages run on that pool.
+    from forebay.host import stage_pool, using_stage_pool
+
+    p2 = _forebay.CpuPool(2)
+    assert stage_pool() is not p2
+    with using_stage_pool(p2):
+        assert stage_pool() is p2
+        assert torch.equal(A.fused(x, ops, 1, pos), a)
+    assert stage_pool() is not p2
 
 
 _LUT_OPS = ("AutoContrast", "Equalize", "Invert", "PosterizeIncreasing", "SolarizeIncreasing", "SolarizeAdd")

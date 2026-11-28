@@ -621,6 +621,7 @@ def apply(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[str, Role |
         ValueError: No dense target and no `size`, or dense targets of different sizes.
     """
     from forebay.arrays import cuda_device, host_input, is_host, wrap_like
+    from forebay.host import stage_pool
 
     pos = np.asarray(batch["position"] if positions is None else positions, np.int64)
     targets = _targets_of(targets)
@@ -632,7 +633,7 @@ def apply(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[str, Role |
         cx = _cpu_exec(ops, seed)
         if cx is not None:
             houts = cx.run([(_role(targets[c]), host_input(batch[c])) for c in live], pos.tolist(),
-                           None if size is None else (int(size[0]), int(size[1])))
+                           None if size is None else (int(size[0]), int(size[1])), pool=stage_pool())
             out = dict(batch)
             out.update({c: wrap_like(t, batch[c]) for c, t in zip(live, houts)})
             return out

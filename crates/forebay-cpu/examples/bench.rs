@@ -33,7 +33,7 @@ fn rate(mut f: impl FnMut()) -> f64 {
 fn report(name: &str, threads: &[usize], mut f: impl FnMut() + Send) {
     let mut line = format!("{name:32}");
     for &t in threads {
-        let pool = forebay_cpu::Pool::new(Some(t)).unwrap();
+        let pool = forebay_cpu::Pool::new(t).unwrap();
         let r = pool.install(|| rate(&mut f));
         line += &format!("  {t:2} thr {r:8.0}");
     }

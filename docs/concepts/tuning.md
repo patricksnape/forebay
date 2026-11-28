@@ -47,6 +47,7 @@ Every field defaults to `None`, which keeps the lane's own default. `str(tuning)
 | Video lane | `cpu_decoders`, `cpu_decode_nice`, `hybrid_extra_mb`, `gpu_pool_mb` | CPU decode workers (CPU / hybrid decode); their priority against NVDEC sessions; VRAM for hybrid output; GPU decoded pool |
 | Audio / patches | `decoded_pool_mb` | host pool of decoded samples (default off) |
 | Python stage | `steps_in_flight` | steps whose reads run at once |
+| CPU stages | `stage_threads` | worker threads of the built-in stages (`.augment`, `.geometric`, `.mixup`, `.mosaic`, `.heatmaps`) on a CPU pipeline; a pool of its own per pipeline, default all cores |
 | Loader | `threads`, `lookahead`, `max_batches_out`, `io_limit` | `to_torch`'s own arguments; set here they override the pipeline's, so one saved Tuning is a whole machine profile |
 
 The docstring of [`fb.Tuning`][forebay.Tuning] has each field's default and when to raise it.
@@ -95,6 +96,11 @@ pipeline's lanes and source:
 - image lane: `staging_buffers`, `decode_chunk`, and for hardware JPEG `hw_jpeg_batch` and `hw_jpeg_workers`;
 - video lane with CPU or hybrid decode: `cpu_decoders`, `lookahead`, `hybrid_extra_mb`;
 - always `lookahead`, `io_threads`, `part_mb`; remote sources add `io_limit`.
+
+`stage_threads` is not in the default grid: on a 12-thread Ryzen 5 3600, all cores (the default) came within
+2 per cent of the best value for images + `.augment` (light and with blur) and K400 video + `.augment`, while
+fewer threads cost up to 57 per cent. Sweep it with `grid={"stage_threads": [...]}` on a machine where the
+stages share the cores with other work.
 
 Pass `grid={"threads": [4, 8, 12]}` for your own, `start=` to begin elsewhere. Knobs are tried
 independently, so interactions between two knobs are only found if the first is kept.
