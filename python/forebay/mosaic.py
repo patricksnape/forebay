@@ -17,14 +17,25 @@ batch[cls] [n].
 from __future__ import annotations
 
 import math
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import numpy.typing as npt
 
-from forebay.geometric import uniform
+from forebay._typing import F64, I64, U8, Array, Batch, NDArray
+from forebay.geometric import Params, uniform
 from forebay.options import DType
 
 from forebay._forebay import DrawOp as _D  # noqa: E402
+
+if TYPE_CHECKING:
+    import torch
+
+    from forebay import _forebay
+    from forebay import kernel as K
+    from forebay.kernel import KernelStage
 
 _OP = int(_D.Mosaic)  # (the draw op ids are defined in Rust)
 
@@ -40,22 +51,23 @@ class Mosaic:
     fill: int = 114
     #: ultralytics RandomHSV gains (h, s, v) after the warp (None: off): OpenCV's 8-bit HSV
     #: conversion (fixed-point tables), per-image LUTs; then RandomFlip (horizontal, p fliplr).
-    hsv: tuple | None = (0.015, 0.7, 0.4)
+    hsv: tuple[float, float, float] | None = (0.015, 0.7, 0.4)
     fliplr: float = 0.5
     boxes: str = "boxes"
     cls: str = "cls"
 
 
-def _native(m: Mosaic):
+def _native(m: Mosaic) -> _forebay.MosaicSpec:
     """`m` as forebay_plan::augment's spec (forebay._forebay.MosaicSpec, defined in Rust)."""
     from forebay import _forebay as F
 
+    hsv = None if not m.hsv else (float(m.hsv[0]), float(m.hsv[1]), float(m.hsv[2]))
     return F.MosaicSpec(imgsz=int(m.imgsz), p=float(m.p), degrees=float(m.degrees), translate=float(m.translate),
                         scale=float(m.scale), shear=float(m.shear), fill=int(m.fill),
-                        hsv=None if not m.hsv else tuple(float(v) for v in m.hsv), fliplr=float(m.fliplr))
+                        hsv=hsv, fliplr=float(m.fliplr))
 
 
-def params(m: Mosaic, seed: int, positions) -> dict:
+def params(m: Mosaic, seed: int, positions: Sequence[int] | NDArray) -> Params:
     """Per output: applied, the 3 partner slots (0..B-1, not itself), centre (yc, xc), the 3 x 3
     matrix M (canvas -> output pixels, cv2 convention), the drawn scale, RandomHSV gains, flip.
     Made in Rust (forebay_plan::augment::mosaic_params); params_reference is the same draws in
@@ -67,11 +79,11 @@ def params(m: Mosaic, seed: int, positions) -> dict:
     return _from_native(_forebay.mosaic_draws(_native(m), int(seed) & 0xFFFFFFFFFFFFFFFF, pos.tolist()))
 
 
-def params_reference(m: Mosaic, seed: int, positions) -> dict:
+def params_reference(m: Mosaic, seed: int, positions: Sequence[int] | NDArray) -> Params:
     """params in Python."""
     pos = np.asarray(positions, np.int64)
     B = len(pos)
-    u = lambda k: uniform(seed, pos, _OP, k)  # noqa: E731
+    u: Callable[[int], F64] = lambda k: uniform(seed, pos, _OP, k)  # noqa: E731
     s = m.imgsz
     on = u(0) <= m.p
     partners = np.stack([np.minimum((u(1 + j) * (B - 1)).astype(np.int64), B - 2) for j in range(3)], 1)
@@ -109,7 +121,7 @@ _HDIV = np.array([0] + [int(round((180 << _SH) / (6.0 * i))) for i in range(1, 2
 _SECT = np.array([[0, 3, 1], [2, 0, 1], [1, 0, 3], [1, 2, 0], [3, 1, 0], [0, 1, 2]])
 
 
-def _rgb2hsv(x):
+def _rgb2hsv(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """OpenCV's 8-bit RGB -> HSV (H 0..179; hsv_shift 12 tables): x uint8 [B, 3, H, W] -> int64."""
     import torch
 
@@ -127,15 +139,15 @@ def _rgb2hsv(x):
     return h, sat, v
 
 
-def _hsv2rgb(h, sat, v):
+def _hsv2rgb(h: torch.Tensor, sat: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
     """OpenCV's 8-bit HSV -> RGB (float32: h x 6/180 as a float32 constant, truncation): within one
     level of cv2 on 0.02% of pixels (float evaluation order)."""
     import torch
 
     f32 = torch.float32
-    hh = h.to(f32) * np.float32(6.0 / 180)
-    ss = sat.to(f32) * np.float32(1.0 / 255)
-    vv = v.to(f32) * np.float32(1.0 / 255)
+    hh = h.to(f32) * float(np.float32(6.0 / 180))
+    ss = sat.to(f32) * float(np.float32(1.0 / 255))
+    vv = v.to(f32) * float(np.float32(1.0 / 255))
     hh = torch.where(hh >= 6, hh - 6, hh)
     sector = torch.floor(hh).long()
     f = hh - sector.to(f32)
@@ -147,7 +159,7 @@ def _hsv2rgb(h, sat, v):
     return torch.trunc(out * 255).clamp(0, 255).to(torch.uint8).permute(0, 3, 1, 2)
 
 
-def hsv_jitter(x, gains):
+def hsv_jitter(x: torch.Tensor, gains: NDArray) -> torch.Tensor:
     """ultralytics RandomHSV with per-image gains [B, 3] (r in U(-1, 1) x (hgain, sgain, vgain))."""
     import torch
 
@@ -163,14 +175,14 @@ def hsv_jitter(x, gains):
     lut = to_device(luts, x.device)
     h, sat, v = _rgb2hsv(x)
     B = x.shape[0]
-    g = lambda c, t: torch.gather(lut[:, c], 1, t.reshape(B, -1)).reshape(t.shape)  # noqa: E731
+    g: Callable[[int, torch.Tensor], torch.Tensor] = lambda c, t: torch.gather(lut[:, c], 1, t.reshape(B, -1)).reshape(t.shape)  # noqa: E731
     return _hsv2rgb(g(0, h), g(1, sat), g(2, v))
 
 
-def layout(s, xc, yc, sizes):
+def layout(s: int, xc: int, yc: int, sizes: Sequence[tuple[int, int]]) -> list[tuple[int, int, int, int, int, int, int, int, int, int]]:
     """ultralytics Mosaic._mosaic4 for patch sizes [(h, w)] x 4: per patch (x1a, y1a, x2a, y2a,
     x1b, y1b, x2b, y2b), and padw / padh (box offsets)."""
-    out = []
+    out: list[tuple[int, int, int, int, int, int, int, int, int, int]] = []
     for i, (h, w) in enumerate(sizes):
         if i == 0:
             x1a, y1a, x2a, y2a = max(xc - w, 0), max(yc - h, 0), xc, yc
@@ -188,7 +200,7 @@ def layout(s, xc, yc, sizes):
     return out
 
 
-def inv3(m):
+def inv3(m: npt.ArrayLike) -> F64:
     """[..., 3, 3] inverses by forebay_plan::augment::inv3's closed form (the same float64 steps:
     the kernel's float32 coordinates then match bit for bit, where np.linalg.inv's last bits differ)."""
     m = np.asarray(m, np.float64)
@@ -202,7 +214,7 @@ def inv3(m):
                      np.stack([cc * r, (b * g - a * h) * r, (a * e - b * d) * r], -1)], -2)
 
 
-def warp(canvas, M, s, fill):
+def warp(canvas: torch.Tensor, M: npt.ArrayLike, s: int, fill: float) -> torch.Tensor:
     """cv2.warpAffine(canvas, M[:2], (s, s), INTER_LINEAR, borderValue=fill) for [B, 3, H, W] float."""
     import torch
 
@@ -220,7 +232,8 @@ def warp(canvas, M, s, fill):
     return out + fill
 
 
-def box_candidates(b1, b2, wh_thr=2, ar_thr=100, area_thr=0.1, eps=1e-16):
+def box_candidates(b1: F64, b2: F64, wh_thr: float = 2, ar_thr: float = 100, area_thr: float = 0.1,
+                   eps: float = 1e-16) -> npt.NDArray[np.bool_]:
     w1, h1 = b1[:, 2] - b1[:, 0], b1[:, 3] - b1[:, 1]
     w2, h2 = b2[:, 2] - b2[:, 0], b2[:, 3] - b2[:, 1]
     ar = np.maximum(w2 / (h2 + eps), h2 / (w2 + eps))
@@ -230,7 +243,7 @@ def box_candidates(b1, b2, wh_thr=2, ar_thr=100, area_thr=0.1, eps=1e-16):
 BLOCK = 256
 
 
-def kernels(m: Mosaic, x: str = "x", out: str = "image"):
+def kernels(m: Mosaic, x: str = "x", out: str = "image") -> list[K.Kernel]:
     """The Mosaic composition as a forebay.Kernel declaration (the user kernel interface; prebuilt
     into the wheel): uint8 [B, 3, s, s] column `x` into `out`, from the per-batch tables _prm,
     _rect, _lut, _tabs, _flip that forebay_plan::augment::mosaic_tables makes."""
@@ -246,15 +259,16 @@ def kernels(m: Mosaic, x: str = "x", out: str = "image"):
         grid=(B, K.cdiv(S * S, BLOCK)), constexprs={"BLOCK": BLOCK}, name="mosaic_compose", variants=({x: DType.UINT8},))]
 
 
-def declarations():
+def declarations() -> list[K.Kernel]:
     """The built-in kernel declarations of this module (forebay.kernels.aot prebuilds them)."""
     return kernels(Mosaic())
 
 
-_STAGES: dict = {}
+_STAGES: dict[Mosaic, KernelStage] = {}
 
 
-def apply(images, sizes, boxes, cls, m: Mosaic, seed: int, positions):
+def apply(images: Array, sizes: npt.ArrayLike, boxes: Sequence[Array], cls: Sequence[Array], m: Mosaic, seed: int,
+          positions: Sequence[int] | NDArray) -> tuple[Array, list[Array], list[Array]]:
     """(images uint8 [B, 3, s, s], boxes [list of [n, 4] float32], cls [list of [n] int64]). On CUDA
     the draws and boxes are made on the host in Rust (forebay_plan::augment::mosaic_tables) and the
     images composed by one kernel launched from Rust (forebay.kernel, the user kernel interface);
@@ -269,7 +283,9 @@ def apply(images, sizes, boxes, cls, m: Mosaic, seed: int, positions):
     if dtype_name(images.dtype) != "uint8" or tuple(images.shape[1:]) != (3, s, s):
         raise ValueError(f"mosaic: uint8 images [B, 3, {s}, {s}] on the GPU expected, got {dtype_name(images.dtype)} "
                          f"{list(images.shape)}")
-    host = lambda a, dt: np.asarray(a.cpu() if hasattr(a, "cpu") else a, dt).reshape(-1).tolist()  # noqa: E731
+    def host(a: Array, dt: npt.DTypeLike) -> list[Any]:  # (a flat list of Python numbers)
+        return list(np.asarray(a.cpu() if hasattr(a, "cpu") else a, dt).reshape(-1).tolist())
+
     pos = np.asarray(positions, np.int64).reshape(-1).tolist()
     t, ob, oc = _forebay.mosaic_tables(_native(m), int(seed) & 0xFFFFFFFFFFFFFFFF, pos,
                                        [(int(h), int(w)) for h, w in np.asarray(sizes, np.int64)],
@@ -287,7 +303,9 @@ def apply(images, sizes, boxes, cls, m: Mosaic, seed: int, positions):
             [wrap_like(np.frombuffer(c, np.int64).copy(), images) for c in oc])
 
 
-def apply_reference(images, sizes, boxes, cls, m: Mosaic, seed: int, positions, draws: dict | None = None):
+def apply_reference(images: torch.Tensor, sizes: npt.ArrayLike, boxes: Sequence[npt.ArrayLike], cls: Sequence[npt.ArrayLike],
+                    m: Mosaic, seed: int, positions: Sequence[int] | NDArray, draws: Params | None = None
+                    ) -> tuple[torch.Tensor, list[torch.Tensor], list[torch.Tensor]]:
     """apply in torch (canvases, grid_sample, the HSV tables), on params_reference's draws (or
     `draws`: e.g. params()'s, to test the composition alone: the two agree to 1e-12, and float32
     coordinates can turn that into a rounding flip the HSV step amplifies)."""
@@ -341,18 +359,18 @@ def apply_reference(images, sizes, boxes, cls, m: Mosaic, seed: int, positions, 
     out = warp(canvases, pr["M"], s, float(m.fill)).round().clamp(0, 255).to(torch.uint8)
     if m.hsv:
         out = hsv_jitter(out, pr["gains"])
-    for i in np.flatnonzero(pr["flip"]):  # RandomFlip (horizontal): image and boxes
-        out[i] = out[i].flip(-1)
-        b = out_boxes[i].clone()
-        out_boxes[i][:, 0], out_boxes[i][:, 2] = s - b[:, 2], s - b[:, 0]
+    for fi in np.flatnonzero(pr["flip"]):  # RandomFlip (horizontal): image and boxes
+        out[fi] = out[fi].flip(-1)
+        fb = out_boxes[fi].clone()
+        out_boxes[fi][:, 0], out_boxes[fi][:, 2] = s - fb[:, 2], s - fb[:, 0]
     return out, out_boxes, out_cls
 
 
 class MosaicStage:
-    def __init__(self, m: Mosaic, seed: int):
+    def __init__(self, m: Mosaic, seed: int) -> None:
         self.m, self.seed = m, seed
 
-    def __call__(self, batch):
+    def __call__(self, batch: Batch) -> Batch:
         out = dict(batch)
         img, bx, cl = apply(batch["image"], np.asarray(batch["image_size"]), batch[self.m.boxes],
                             batch[self.m.cls], self.m, self.seed, batch["position"])

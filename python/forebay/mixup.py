@@ -18,18 +18,29 @@ smoothed (label_smoothing / C off, 1 - s + s / C on) and mixed by lambda.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 
+from forebay._typing import Array, Batch, NDArray
+from forebay.geometric import Params
 from forebay.options import DType, MixupMode
+
+if TYPE_CHECKING:
+    import torch
+
+    from forebay import _forebay
+    from forebay import kernel as K
+    from forebay.kernel import KernelStage
 
 
 @dataclass(frozen=True)
 class Mixup:
     mixup_alpha: float = 0.8
     cutmix_alpha: float = 1.0
-    cutmix_minmax: tuple | None = None
+    cutmix_minmax: tuple[float, float] | None = None
     prob: float = 1.0
     switch_prob: float = 0.5
     mode: MixupMode = MixupMode.BATCH
@@ -40,7 +51,7 @@ class Mixup:
     label: str = "label"
     out: str = "target"
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         object.__setattr__(self, "mode", MixupMode.of(self.mode, "Mixup(mode=)"))
 
 
@@ -82,7 +93,7 @@ def _beta(seed: int, pos: int, a: float) -> float:
     return x / (x + y) if x + y > 0 else 0.5
 
 
-def _draw(mx: Mixup, seed: int, pos: int):
+def _draw(mx: Mixup, seed: int, pos: int) -> tuple[float, bool]:
     """(lam, use_cutmix) as timm's _params_per_batch / one element of _params_per_elem."""
     if _u(seed, pos, _OP, 0) >= mx.prob:
         return 1.0, False
@@ -94,9 +105,9 @@ def _draw(mx: Mixup, seed: int, pos: int):
     return _beta(seed, pos, a), bool(cut)
 
 
-def _box(mx: Mixup, seed: int, pos: int, h: int, w: int, lam: float):
+def _box(mx: Mixup, seed: int, pos: int, h: int, w: int, lam: float) -> tuple[int, int, int, int]:
     """timm's rand_bbox (or the cutmix_minmax box)."""
-    def int_in(lo, hi, k):
+    def int_in(lo: int, hi: int, k: int) -> int:
         return lo + math.floor(_u(seed, pos, _OP, k) * (hi - lo))
     mm = mx.cutmix_minmax
     if mm is not None:
@@ -110,7 +121,7 @@ def _box(mx: Mixup, seed: int, pos: int, h: int, w: int, lam: float):
             min(max(cx - cw // 2, 0), w), min(max(cx + (cw + 1) // 2, 0), w))
 
 
-def _native(mx: Mixup):
+def _native(mx: Mixup) -> _forebay.MixupSpec:
     """`mx` as forebay_plan::augment's spec (forebay._forebay.MixupSpec, defined in Rust)."""
     from forebay import _forebay as F
 
@@ -121,7 +132,7 @@ def _native(mx: Mixup):
                        label_smoothing=float(mx.label_smoothing), num_classes=int(mx.num_classes))
 
 
-def params(mx: Mixup, seed: int, positions, h: int, w: int) -> dict:
+def params(mx: Mixup, seed: int, positions: Sequence[int] | NDArray, h: int, w: int) -> Params:
     """Per element: lam [B] (after the CutMix area correction), cutmix [B] bool, box [B, 4]
     (yl, yh, xl, xh) and partner [B] (B - 1 - i). Made in Rust (forebay_plan::augment::mixup_params);
     params_reference is the same draws in Python."""
@@ -134,7 +145,7 @@ def params(mx: Mixup, seed: int, positions, h: int, w: int) -> dict:
     return d
 
 
-def params_reference(mx: Mixup, seed: int, positions, h: int, w: int) -> dict:
+def params_reference(mx: Mixup, seed: int, positions: Sequence[int] | NDArray, h: int, w: int) -> Params:
     """params in Python: timm's decisions on the keyed draws (one per batch, keyed by its first
     position; per pair; per element)."""
     pos = np.asarray(positions, np.int64)
@@ -144,7 +155,7 @@ def params_reference(mx: Mixup, seed: int, positions, h: int, w: int) -> dict:
     seed = int(seed) & 0xFFFFFFFFFFFFFFFF
     lam, cut, box = np.ones(B), np.zeros(B, bool), np.zeros((B, 4), np.int64)
 
-    def one(p):
+    def one(p: int) -> tuple[float, bool, tuple[int, int, int, int]]:
         li, ci = _draw(mx, seed, p)
         b = (0, 0, 0, 0)
         if li != 1.0 and ci:
@@ -163,7 +174,7 @@ def params_reference(mx: Mixup, seed: int, positions, h: int, w: int) -> dict:
 MIX_BLOCK, TARGET_BLOCK = 512, 256
 
 
-def kernels(mx: Mixup, x: str = "x", labels: str = "labels"):
+def kernels(mx: Mixup, x: str = "x", labels: str = "labels") -> list[K.Kernel]:
     """Mixup / CutMix as forebay.Kernel declarations (the user kernel interface; prebuilt into the
     wheel): the mix of column `x` (float [B, (T,) C, H, W], one draw per sample) into mx.column and
     the soft targets of int `labels` [B] into mx.out, from the per-batch draw tables _lam (float32
@@ -191,15 +202,15 @@ def kernels(mx: Mixup, x: str = "x", labels: str = "labels"):
     return [mix, targets]
 
 
-def declarations():
+def declarations() -> list[K.Kernel]:
     """The built-in kernel declarations of this module (forebay.kernels.aot prebuilds them)."""
     return kernels(Mixup(num_classes=2))
 
 
-_STAGES: dict = {}
+_STAGES: dict[Mixup, KernelStage] = {}
 
 
-def apply(x, labels, mx: Mixup, seed: int, positions):
+def apply(x: Array, labels: Array, mx: Mixup, seed: int, positions: Sequence[int] | NDArray) -> tuple[Array, Array]:
     """(mixed images, soft targets [B, num_classes] float32): x float [B, C, H, W] (or [B, T, C, H,
     W]), labels [B] integers. On CUDA the draws are made in Rust (forebay_plan::augment) and the
     two kernels launched from Rust (forebay.kernel, the user kernel interface); apply_reference is
@@ -231,7 +242,8 @@ def apply(x, labels, mx: Mixup, seed: int, positions):
     return out[mx.column], out[mx.out]
 
 
-def apply_reference(x, labels, mx: Mixup, seed: int, positions):
+def apply_reference(x: torch.Tensor, labels: Array, mx: Mixup, seed: int, positions: Sequence[int] | NDArray
+                    ) -> tuple[torch.Tensor, torch.Tensor]:
     """apply in torch (one slice per CutMix sample), on params_reference's draws."""
     import torch
 
@@ -254,10 +266,10 @@ def apply_reference(x, labels, mx: Mixup, seed: int, positions):
 class MixupStage:
     """The pipeline map stage: batch[column] mixed, batch[out] the soft targets."""
 
-    def __init__(self, mx: Mixup, seed: int):
+    def __init__(self, mx: Mixup, seed: int) -> None:
         self.mx, self.seed = mx, seed
 
-    def __call__(self, batch):
+    def __call__(self, batch: Batch) -> Batch:
         out = dict(batch)
         x, t = apply(batch[self.mx.column], batch[self.mx.label], self.mx, self.seed, batch["position"])
         out[self.mx.column], out[self.mx.out] = x, t

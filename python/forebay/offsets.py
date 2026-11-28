@@ -12,10 +12,15 @@ round(seconds x fps)).
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 import numpy as np
+import numpy.typing as npt
+
+from forebay._typing import Batch, I64, NDArray
 
 
-def bounds(groups) -> tuple[np.ndarray, np.ndarray]:
+def bounds(groups: npt.ArrayLike) -> tuple[I64, I64]:
     """Per row, its group's [start, end) row range (groups of contiguous rows)."""
     g = np.asarray(groups)
     n = len(g)
@@ -26,7 +31,8 @@ def bounds(groups) -> tuple[np.ndarray, np.ndarray]:
     return starts[seg], ends[seg]
 
 
-def gather(values, anchors, deltas, start, end):
+def gather(values: npt.ArrayLike, anchors: npt.ArrayLike, deltas: Iterable[int], start: I64,
+           end: I64) -> tuple[NDArray, npt.NDArray[np.bool_]]:
     """(values at the clamped rows [B, K, ...], padding mask [B, K]) (LeRobot delta_window)."""
     a = np.asarray(anchors, np.int64)[:, None]
     q = a + np.asarray(list(deltas), np.int64)[None]
@@ -38,7 +44,8 @@ def gather(values, anchors, deltas, start, end):
 class Offsets:
     """The pipeline map stage."""
 
-    def __init__(self, values, deltas, groups=None, key="unit", out="offsets"):
+    def __init__(self, values: npt.ArrayLike, deltas: Iterable[int], groups: npt.ArrayLike | None = None,
+                 key: str = "unit", out: str = "offsets") -> None:
         self.values = np.asarray(values)
         self.deltas = tuple(int(d) for d in deltas)
         n = len(self.values)
@@ -48,7 +55,7 @@ class Offsets:
         self.start, self.end = bounds(g)
         self.key, self.out = key, out
 
-    def __call__(self, batch):
+    def __call__(self, batch: Batch) -> Batch:
         import torch
 
         anchors = np.asarray(batch[self.key]).reshape(-1)

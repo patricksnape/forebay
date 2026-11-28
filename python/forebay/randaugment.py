@@ -15,16 +15,25 @@ affine transforms (bilinear; timm picks bilinear or bicubic at random, forebay b
 from __future__ import annotations
 
 import math
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 
+from forebay._typing import F64, I64, NDArray
 from forebay.geometric import uniform
+
+if TYPE_CHECKING:
+    import numpy.typing as npt
+    import torch
+
+    from forebay import _forebay
 
 NAMES = ("AutoContrast", "Equalize", "Invert", "Rotate", "PosterizeIncreasing", "SolarizeIncreasing",
          "SolarizeAdd", "ColorIncreasing", "ContrastIncreasing", "BrightnessIncreasing", "SharpnessIncreasing",
          "ShearX", "ShearY", "TranslateXRel", "TranslateYRel")
-GEOMETRIC = {"Rotate", "ShearX", "ShearY", "TranslateXRel", "TranslateYRel"}
+GEOMETRIC: set[str] = {"Rotate", "ShearX", "ShearY", "TranslateXRel", "TranslateYRel"}
 from forebay._forebay import DrawOp as _D  # noqa: E402
 
 _OP = int(_D.RandAugment)  # (the draw op ids are defined in Rust)
@@ -37,16 +46,16 @@ class RandAugment:
     mstd: float = 0.5
     p: float = 0.5
     mmax: float = 10.0
-    ops: tuple = NAMES
-    fill: tuple = (124, 116, 104)
+    ops: tuple[str, ...] = NAMES
+    fill: tuple[int, ...] = (124, 116, 104)
     translate_pct: float = 0.45
 
 
-def decisions(ra: RandAugment, seed: int, positions):
+def decisions(ra: RandAugment, seed: int, positions: Sequence[int] | NDArray) -> tuple[I64, npt.NDArray[np.bool_], F64, F64]:
     """Per sample and layer: the chosen op index (chosen even when not applied), applied (bool),
     the magnitude after the N(m, mstd) draw and clipping, and the sign (-1 / +1) for signed ops."""
     pos = np.asarray(positions, np.int64)
-    u = lambda k: uniform(seed, pos, _OP, k)  # noqa: E731
+    u: Callable[[int], F64] = lambda k: uniform(seed, pos, _OP, k)  # noqa: E731
     L, n = ra.n, len(pos)
     chosen = np.zeros((n, L), np.int64)
     applied = np.zeros((n, L), bool)
@@ -67,7 +76,7 @@ def decisions(ra: RandAugment, seed: int, positions):
     return chosen, applied, mags, sign
 
 
-def _native_ra(ra: RandAugment):
+def _native_ra(ra: RandAugment) -> _forebay.RaSpec:
     """`ra` as forebay_plan::augment's spec (forebay._forebay.RaSpec, defined in Rust)."""
     from forebay import _forebay as F
 
@@ -76,7 +85,7 @@ def _native_ra(ra: RandAugment):
                     translate_pct=float(ra.translate_pct))
 
 
-def draws(ra: RandAugment, seed: int, positions):
+def draws(ra: RandAugment, seed: int, positions: Sequence[int] | NDArray) -> tuple[I64, F64]:
     """Per sample and layer: op index into ra.ops (-1: skipped) and its argument (timm level_fn of
     the drawn magnitude, signs included), made in Rust (forebay_plan::augment::randaugment_draws);
     draws_reference is the same draws in Python. Returns (ops [n, L] int64, args [n, L] float64)."""
@@ -87,12 +96,13 @@ def draws(ra: RandAugment, seed: int, positions):
     return (np.frombuffer(bi[0], bi[1]).reshape(bi[2]).copy(), np.frombuffer(ba[0], ba[1]).reshape(ba[2]).copy())
 
 
-def draws_reference(ra: RandAugment, seed: int, positions):
+def draws_reference(ra: RandAugment, seed: int, positions: Sequence[int] | NDArray) -> tuple[I64, F64]:
     """draws in Python."""
     chosen, applied, mags, sign = decisions(ra, seed, positions)
     args = np.zeros(chosen.shape)
     for (i, j), oi in np.ndenumerate(chosen):
-        name, s, lv = ra.ops[oi], sign[i, j], mags[i, j] / 10.0
+        name, s, lv = ra.ops[oi], float(sign[i, j]), float(mags[i, j]) / 10.0
+        a: float
         if name == "Rotate":
             a = s * lv * 30.0
         elif name == "PosterizeIncreasing":
@@ -116,7 +126,7 @@ def draws_reference(ra: RandAugment, seed: int, positions):
 # ---------------------------------------------------------------------------------------------
 # PIL arithmetic on uint8 tensors (the reference; one image [3, H, W] at a time).
 
-def _gray(x):
+def _gray(x: torch.Tensor) -> torch.Tensor:
     """PIL convert('L'): (19595 R + 38470 G + 7471 B + 0x8000) >> 16."""
     import torch
 
@@ -124,7 +134,7 @@ def _gray(x):
     return ((x[0] * 19595 + x[1] * 38470 + x[2] * 7471 + 0x8000) >> 16)
 
 
-def _blend(a, b, f):
+def _blend(a: torch.Tensor, b: torch.Tensor, f: float | torch.Tensor) -> torch.Tensor:
     """PIL Image.blend(a, b, f): a + f (b - a) in float, truncated to int, clipped (CLIP8((int)v))."""
     import torch
 
@@ -132,14 +142,14 @@ def _blend(a, b, f):
     return v.trunc().clamp(0, 255).to(torch.uint8)
 
 
-def _lut(x, lut):
+def _lut(x: torch.Tensor, lut: torch.Tensor) -> torch.Tensor:
     """lut [3, 256] per channel."""
     import torch
 
     return torch.stack([lut[c][x[c].long()] for c in range(3)]).to(torch.uint8)
 
 
-def pil_op(x, name: str, arg: float, fill=(124, 116, 104)):
+def pil_op(x: torch.Tensor, name: str, arg: float, fill: Sequence[float] = (124, 116, 104)) -> torch.Tensor:
     """One timm op on one uint8 image [3, H, W] (torch, any device), PIL semantics."""
     import torch
 
@@ -203,7 +213,7 @@ def pil_op(x, name: str, arg: float, fill=(124, 116, 104)):
     raise ValueError(f"RandAugment: unknown op {name!r}")
 
 
-def _geo_matrix(name, arg, w, h):
+def _geo_matrix(name: str, arg: float, w: int, h: int) -> tuple[float, float, float, float, float, float]:
     """PIL's (a, b, c, d, e, f): output (x, y) -> input (a x + b y + c, d x + e y + f)."""
     if name == "ShearX":
         return (1.0, arg, 0.0, 0.0, 1.0, 0.0)
@@ -220,10 +230,10 @@ def _geo_matrix(name, arg, w, h):
     cx, cy = w / 2.0, h / 2.0
     m[2] = m[0] * -cx + m[1] * -cy + cx
     m[5] = m[3] * -cx + m[4] * -cy + cy
-    return tuple(m)
+    return (m[0], m[1], m[2], m[3], m[4], m[5])
 
 
-def pil_affine(x, m, fill):
+def pil_affine(x: torch.Tensor, m: Sequence[float], fill: Sequence[float]) -> torch.Tensor:
     """PIL Image.transform(AFFINE, m, BILINEAR, fillcolor) on uint8 [3, H, W]: the matrix at pixel
     centres, bilinear taps clamped to the edge, `fill` where the sample point leaves
     [-0.5, size - 0.5), truncated to uint8 (measured against Pillow 13: equal, or 1 level on
@@ -243,7 +253,7 @@ def pil_affine(x, m, fill):
     xf = x.double()
     fl = torch.as_tensor(fill, device=dev, dtype=torch.float64)[:, None, None]
 
-    def tap(yi, xi):
+    def tap(yi: torch.Tensor, xi: torch.Tensor) -> torch.Tensor:
         return xf[:, yi.clamp(0, H - 1), xi.clamp(0, W - 1)]
 
     v00, v01 = tap(y0, x0), tap(y0, x0 + 1)
@@ -257,7 +267,7 @@ def pil_affine(x, m, fill):
 # ---------------------------------------------------------------------------------------------
 # Batched (the pipeline path): per layer, the images of each op together.
 
-def _hist(x):
+def _hist(x: torch.Tensor) -> torch.Tensor:
     """Per image and channel 256-bin histograms [n, 3, 256] (int64)."""
     import torch
 
@@ -267,21 +277,21 @@ def _hist(x):
                                                                     device=x.device).expand(n, 3, x[0, 0].numel()))
 
 
-def _gray_b(x):
+def _gray_b(x: torch.Tensor) -> torch.Tensor:
     import torch
 
     x = x.to(torch.int64)
     return (x[:, 0] * 19595 + x[:, 1] * 38470 + x[:, 2] * 7471 + 0x8000) >> 16
 
 
-def _blend_b(a, b, f):
+def _blend_b(a: torch.Tensor, b: torch.Tensor, f: torch.Tensor) -> torch.Tensor:
     import torch
 
     f = f.to(torch.float32)[:, None, None, None]
     return (a.float() + f * (b.float() - a.float())).trunc().clamp(0, 255).to(torch.uint8)
 
 
-def _lut_b(x, lut):
+def _lut_b(x: torch.Tensor, lut: torch.Tensor) -> torch.Tensor:
     """lut [n, 3, 256]."""
     import torch
 
@@ -289,7 +299,7 @@ def _lut_b(x, lut):
     return torch.gather(lut, 2, x.reshape(n, 3, -1).long()).reshape(x.shape).to(torch.uint8)
 
 
-def _affine_b(x, m, fill):
+def _affine_b(x: torch.Tensor, m: torch.Tensor, fill: Sequence[float]) -> torch.Tensor:
     """pil_affine for a batch; m [n, 6] float64."""
     import torch
 
@@ -307,7 +317,7 @@ def _affine_b(x, m, fill):
     x0, y0 = x0f.long(), y0f.long()
     flat = x.reshape(n, 3, H * W).double()
 
-    def tap(yi, xi):
+    def tap(yi: torch.Tensor, xi: torch.Tensor) -> torch.Tensor:
         k = (yi.clamp(0, H - 1) * W + xi.clamp(0, W - 1)).reshape(n, 1, -1).expand(n, 3, -1)
         return torch.gather(flat, 2, k).reshape(n, 3, H, W)
 
@@ -318,7 +328,7 @@ def _affine_b(x, m, fill):
     return torch.where(inside, out, fl).trunc().clamp(0, 255).to(torch.uint8)
 
 
-def _op_b(x, name, a, fill):
+def _op_b(x: torch.Tensor, name: str, a: torch.Tensor, fill: Sequence[float]) -> torch.Tensor:
     """One op on images x [k, 3, H, W] with per-image args a [k] (float64 tensor)."""
     import torch
 
@@ -378,7 +388,8 @@ def _op_b(x, name, a, fill):
     raise ValueError(f"RandAugment: unknown op {name!r}")
 
 
-def apply_reference(x, ra: RandAugment, seed: int, positions, frames: int = 1):
+def apply_reference(x: torch.Tensor, ra: RandAugment, seed: int, positions: Sequence[int] | NDArray,
+                    frames: int = 1) -> torch.Tensor:
     """RandAugment in torch, PIL's arithmetic op by op: x uint8 [N, 3, H, W] (N = len(positions) x
     frames; a clip's frames share its draws) -> the augmented uint8 batch. (The augment stage runs
     it in Rust, inside forebay._forebay.AugmentExec.)"""

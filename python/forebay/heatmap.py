@@ -17,11 +17,20 @@ keeps them isotropic.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 
+from forebay._typing import Array, Batch, I32
 from forebay.options import Coords, DType
+
+if TYPE_CHECKING:
+    import torch
+
+    from forebay import kernel as K
+    from forebay.kernel import KernelStage
 
 
 @dataclass(frozen=True)
@@ -30,19 +39,19 @@ class Heatmaps:
     stride: int = 4
     radius: float = 3.0
     along: float = 0.0
-    contours: tuple = ()
+    contours: tuple[tuple[bool, tuple[int, ...]], ...] = ()
     snap: bool = False
     coords: Coords = Coords.INDEX
     column: str = "lmk"
     image: str = "image"
     out: str = "heatmap"
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         object.__setattr__(self, "coords", Coords.of(self.coords, "Heatmaps(coords=)"))
         object.__setattr__(self, "contours", tuple((bool(c), tuple(int(i) for i in ix)) for c, ix in self.contours))
 
 
-def _neighbours(hm: Heatmaps, k: int):
+def _neighbours(hm: Heatmaps, k: int) -> I32:
     """Per point (previous, next) contour neighbour, -1 none: int32 [k, 2]."""
     t = np.full((k, 2), -1, np.int32)
     for closed, ix in hm.contours:
@@ -62,7 +71,7 @@ def _neighbours(hm: Heatmaps, k: int):
 BLOCK = 256
 
 
-def kernel(hm: Heatmaps, k: int, h: int, w: int, column: str = "pts", out: str = "heatmap"):
+def kernel(hm: Heatmaps, k: int, h: int, w: int, column: str = "pts", out: str = "heatmap") -> K.Kernel:
     """The heatmaps of `column` (float32 [..., k, 2] points) for an image of (h, w) as a
     forebay.Kernel declaration (the same interface as user kernels; prebuilt into the wheel)."""
     from forebay import kernel as K
@@ -79,15 +88,15 @@ def kernel(hm: Heatmaps, k: int, h: int, w: int, column: str = "pts", out: str =
         name="heatmap_gaussian", variants=({column: DType.FLOAT32},))
 
 
-def declarations():
+def declarations() -> list[K.Kernel]:
     """The built-in kernel declarations of this module (forebay.kernels.aot prebuilds them)."""
     return [kernel(Heatmaps(), 1, 4, 4)]
 
 
-_STAGES: dict = {}
+_STAGES: dict[tuple[Heatmaps, int, int, int], KernelStage] = {}
 
 
-def apply(points, hm: Heatmaps, h: int, w: int):
+def apply(points: Array, hm: Heatmaps, h: int, w: int) -> Array:
     """float32 [..., K, h / stride, w / stride] heatmaps of `points` float32 [..., K, 2]. On CUDA it
     runs from Rust (forebay.kernel: one Triton kernel); apply_reference is the torch one."""
     from forebay.arrays import cuda_device, dtype_name
@@ -109,7 +118,7 @@ def apply(points, hm: Heatmaps, h: int, w: int):
     return st({"pts": points})["heatmap"]
 
 
-def apply_reference(points, hm: Heatmaps, h: int, w: int):
+def apply_reference(points: Array, hm: Heatmaps, h: int, w: int) -> torch.Tensor:
     """apply in torch: the full-resolution maps, then F.interpolate (memory K x h x w per sample:
     for tests and small batches)."""
     import math
@@ -147,7 +156,7 @@ def apply_reference(points, hm: Heatmaps, h: int, w: int):
     hi = torch.where(sn[..., None], torch.trunc(c + R + 1), c + torch.stack([ex, ey], -1) + 1e-4)
     X = torch.arange(w, device=p.device, dtype=torch.float32).view(1, 1, 1, w)
     Y = torch.arange(h, device=p.device, dtype=torch.float32).view(1, 1, h, 1)
-    e = lambda v: v[..., None, None]  # noqa: E731
+    e: Callable[[torch.Tensor], torch.Tensor] = lambda v: v[..., None, None]  # noqa: E731
     dx, dy = X - e(g[..., 0]), Y - e(g[..., 1])
     full = torch.exp(-0.5 * (e(a) * dx * dx + 2 * e(b) * dx * dy + e(cc) * dy * dy)) * 255.0 / 255.0
     ok = (X >= e(lo[..., 0])) & (X < e(hi[..., 0])) & (Y >= e(lo[..., 1])) & (Y < e(hi[..., 1]))
@@ -159,10 +168,10 @@ def apply_reference(points, hm: Heatmaps, h: int, w: int):
 class HeatmapStage:
     """The pipeline map stage: batch[out] the heatmaps of batch[column] for batch[image]'s size."""
 
-    def __init__(self, hm: Heatmaps):
+    def __init__(self, hm: Heatmaps) -> None:
         self.hm = hm
 
-    def __call__(self, batch):
+    def __call__(self, batch: Batch) -> Batch:
         out = dict(batch)
         img = batch[self.hm.image]
         out[self.hm.out] = apply(batch[self.hm.column], self.hm, img.shape[-2], img.shape[-1])

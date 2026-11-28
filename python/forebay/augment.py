@@ -33,13 +33,22 @@ from __future__ import annotations
 
 
 import math
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, TypeAlias, TypeVar, cast
 
 import numpy as np
+import numpy.typing as npt
 
-from forebay.options import Dist, EraseMode, Role
-from forebay.geometric import HFlip, RandomAffine, RandomScaleCrop, VFlip, uniform
+from forebay._typing import F64, Array, Batch, NDArray
+from forebay.options import DTypeArg, Dist, EraseMode, Role
+from forebay.geometric import HFlip, Params, RandomAffine, RandomScaleCrop, VFlip, uniform
 from forebay.geometric import params_reference as _geometric_params_reference
+
+if TYPE_CHECKING:
+    import torch
+
+    from forebay import Dataset, Pack, _forebay
 
 _GEOMETRIC = (RandomScaleCrop, HFlip, VFlip, RandomAffine)
 
@@ -70,20 +79,22 @@ class RandomGamma:
     """x ** gamma with probability p: gamma ~ U[lo, hi], or with a tuple of ranges ((lo, hi), ...)
     from one of them picked uniformly (STAR / RwSa: ((0.25, 1.0), (1.0, 4.0)), darker or brighter
     equally often)."""
-    gamma: tuple = (0.8, 1.25)
+    gamma: tuple[float, float] | tuple[tuple[float, float], ...] = (0.8, 1.25)
     p: float = 1.0
 
     @property
-    def ranges(self) -> list:
+    def ranges(self) -> list[tuple[float, float]]:
         g = self.gamma
-        return [(float(g[0]), float(g[1]))] if np.isscalar(g[0]) else [(float(a), float(b)) for a, b in g]
+        if np.isscalar(g[0]):  # (one (lo, hi) range)
+            return [(float(g[0]), float(g[1]))]
+        return [(float(a), float(b)) for a, b in g]
 
 
 @dataclass(frozen=True)
 class GaussianBlur:
     """torchvision GaussianBlur (odd kernel_size, sigma ~ U[lo, hi]) with probability p."""
     kernel_size: int = 23
-    sigma: tuple = (0.1, 2.0)
+    sigma: tuple[float, float] = (0.1, 2.0)
     p: float = 0.5
 
 
@@ -91,7 +102,7 @@ class GaussianBlur:
 class BoxBlur:
     """A k x k mean filter (cv2.blur: reflect-101 borders), k = floor(U[size]) pixels, k < 2 none,
     with probability p (STAR / RwSa: size (0, 0.05 x the image side))."""
-    size: tuple = (0.0, 12.8)
+    size: tuple[float, float] = (0.0, 12.8)
     p: float = 0.3
 
 
@@ -101,11 +112,11 @@ class RandomNoise:
     noise of 256 levels ((1 - alpha) x + alpha n; STAR / RwSa's 'noise fusion': alpha (0, 0.5)),
     NORMAL adds alpha x N(0, 1); clamped to [0, 1]. Applied after a blur, before Normalize; noise
     keyed by (seed, position): deterministic."""
-    alpha: tuple = (0.0, 0.5)
+    alpha: tuple[float, float] = (0.0, 0.5)
     p: float = 0.2
     dist: Dist = Dist.UNIFORM
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         object.__setattr__(self, "dist", Dist.of(self.dist, "RandomNoise(dist=)"))
 
 
@@ -113,8 +124,8 @@ class RandomNoise:
 class Normalize:
     """(x - mean) / std per RGB channel; bgr=True writes the channels in BGR order (models trained
     on OpenCV-loaded images)."""
-    mean: tuple = (0.485, 0.456, 0.406)
-    std: tuple = (0.229, 0.224, 0.225)
+    mean: tuple[float, float, float] = (0.485, 0.456, 0.406)
+    std: tuple[float, float, float] = (0.229, 0.224, 0.225)
     bgr: bool = False
 
 
@@ -127,13 +138,18 @@ class RandomErasing:
     'pixel', create_transform's default: RandomErasing(0.25, (0.02, 1/3), (0.3, 1/0.3),
     mode=fb.EraseMode.PIXEL)). Noise is keyed by (seed, position): deterministic."""
     p: float = 0.5
-    scale: tuple = (0.02, 0.33)
-    ratio: tuple = (0.3, 3.3)
-    value: object = 0.0
+    scale: tuple[float, float] = (0.02, 0.33)
+    ratio: tuple[float, float] = (0.3, 3.3)
+    value: float | tuple[float, ...] = 0.0
     mode: EraseMode = EraseMode.CONST
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         object.__setattr__(self, "mode", EraseMode.of(self.mode, "RandomErasing(mode=)"))
+
+
+def _per_channel(v: float | Sequence[float]) -> list[float]:
+    """A number (all three channels) or one value per channel, as three floats."""
+    return [float(v)] * 3 if isinstance(v, (int, float, np.number)) else [float(x) for x in v]
 
 
 @dataclass(frozen=True)
@@ -149,23 +165,28 @@ class Occlude:
     RAFT's eraser: Occlude(0.5, (1, 2), (50, 100), columns=("img2",)). STAR / RwSa's occlusion:
     Occlude(0.4, (1, 1), (0.1, 0.4), relative=True, aspect_jitter=0.1, centred=True, fill=0)."""
     p: float = 0.5
-    count: tuple = (1, 2)
-    size: tuple = (50, 100)
-    columns: tuple | None = None
+    count: tuple[int, int] = (1, 2)
+    size: tuple[float, float] = (50, 100)
+    columns: tuple[str, ...] | None = None
     relative: bool = False
     aspect_jitter: float | None = None
     centred: bool = False
-    fill: object = None
+    fill: float | tuple[float, ...] | None = None
 
     @property
-    def fill3(self):
+    def fill3(self) -> list[float] | None:
         f = self.fill
-        return None if f is None else [float(f)] * 3 if np.isscalar(f) else [float(v) for v in f]
+        return None if f is None else _per_channel(f)
 
 
 from forebay.randaugment import RandAugment  # noqa: E402
 
-_ORDER = (_GEOMETRIC, (RandAugment,), (ColorJitter,), (RandomGrayscale,), (RandomGamma,), (GaussianBlur, BoxBlur),
+#: Every op `Pipeline.augment` takes.
+AugOp: TypeAlias = ("RandomScaleCrop | HFlip | VFlip | RandomAffine | RandAugment | ColorJitter | RandomGrayscale"
+                    " | RandomGamma | GaussianBlur | BoxBlur | RandomNoise | Normalize | RandomErasing | Occlude")
+_Op = TypeVar("_Op")
+
+_ORDER: tuple[tuple[type, ...], ...] = (_GEOMETRIC, (RandAugment,), (ColorJitter,), (RandomGrayscale,), (RandomGamma,), (GaussianBlur, BoxBlur),
           (RandomNoise,), (Normalize,), (RandomErasing,), (Occlude,))
 # Draw op ids (forebay.geometric uses 1-4).
 from forebay._forebay import DrawOp as _D  # noqa: E402 (the draw op ids, defined in Rust)
@@ -179,8 +200,8 @@ _COLUMN_SALT = 1000
 _B, _C, _S, _H, _NONE = 0, 1, 2, 3, 4
 
 
-def _check(ops):
-    rank = []
+def _check(ops: Sequence[AugOp]) -> None:
+    rank: list[int] = []
     for o in ops:
         r = next((i for i, ts in enumerate(_ORDER) if isinstance(o, ts)), None)
         if r is None:
@@ -205,15 +226,15 @@ def _check(ops):
             raise ValueError("ColorJitter: hue in [0, 0.5]")
 
 
-def _one(ops, t):
+def _one(ops: Iterable[AugOp], t: type[_Op]) -> _Op | None:
     return next((o for o in ops if isinstance(o, t)), None)
 
 
-def _native_aug(ops):
+def _native_aug(ops: Sequence[AugOp]) -> _forebay.AugSpec:
     """The photometric ops as forebay_plan::augment's spec (forebay._forebay.AugSpec, defined in Rust)."""
     from forebay import _forebay as F
 
-    f2 = lambda v: (float(v[0]), float(v[1]))  # noqa: E731
+    f2: Callable[[Sequence[float]], tuple[float, float]] = lambda v: (float(v[0]), float(v[1]))  # noqa: E731
     cj, gr, gm = _one(ops, ColorJitter), _one(ops, RandomGrayscale), _one(ops, RandomGamma)
     bl, er, oc, nm = _one(ops, GaussianBlur), _one(ops, RandomErasing), _one(ops, Occlude), _one(ops, Normalize)
     bb, nz = _one(ops, BoxBlur), _one(ops, RandomNoise)
@@ -237,7 +258,8 @@ def _native_aug(ops):
                                                       bgr=bool(nm.bgr)))
 
 
-def params(ops, seed: int, positions, H: int, W: int, column: int = 0) -> dict:
+def params(ops: Sequence[AugOp], seed: int, positions: Sequence[int] | NDArray, H: int, W: int,
+           column: int = 0) -> Params:
     """Every draw, per sample, made in Rust (forebay_plan::augment): one call per batch with the GIL
     released; params_reference is the same draws in Python."""
     from forebay import _forebay
@@ -250,6 +272,7 @@ def params(ops, seed: int, positions, H: int, W: int, column: int = 0) -> dict:
                                            int(seed) & 0xFFFFFFFFFFFFFFFF, pos.tolist(), int(H), int(W), int(column)))
     keys = ("sx", "sy", "fx", "fy", "sh", "sw", "y0", "x0", "ch", "cw", "crop", "affine_inv", "inv", "fwd", "fill",
             "affine")
+    g: Params | None
     if gops:
         g = {k: d.pop(k) for k in keys}
         g["ch"], g["cw"] = int(g["ch"]), int(g["cw"])
@@ -259,7 +282,8 @@ def params(ops, seed: int, positions, H: int, W: int, column: int = 0) -> dict:
     return dict(geometric=g, ch=int(ch), cw=int(cw), **d)
 
 
-def params_reference(ops, seed: int, positions, H: int, W: int, column: int = 0) -> dict:
+def params_reference(ops: Sequence[AugOp], seed: int, positions: Sequence[int] | NDArray, H: int, W: int,
+                     column: int = 0) -> Params:
     """params in Python (numpy): geometric (forebay.geometric.params_reference, or None), ColorJitter
     factors [n, 4] and order codes [n, 4], grayscale [n], gamma [n], blur on / sigma [n], erase box
     [n, 4] (i, j, h, w; h = 0: none), occlusion boxes, output size (ch, cw). `column`: which
@@ -267,11 +291,11 @@ def params_reference(ops, seed: int, positions, H: int, W: int, column: int = 0)
     _check(ops)
     pos = np.asarray(positions, np.int64)
     n = len(pos)
-    u = lambda op, k: uniform(seed, pos, op, k)  # noqa: E731
+    u: Callable[[int, int], F64] = lambda op, k: uniform(seed, pos, op, k)  # noqa: E731
     geo = [o for o in ops if isinstance(o, _GEOMETRIC)]
     g = _geometric_params_reference(geo, seed, pos, H, W) if geo else None
     ch, cw = (g["ch"], g["cw"]) if g is not None else (H, W)
-    out = dict(geometric=g, ch=int(ch), cw=int(cw))
+    out: Params = dict(geometric=g, ch=int(ch), cw=int(cw))
     cj = _one(ops, ColorJitter)
     fac = np.ones((n, 4))
     order = np.full((n, 4), _NONE, np.int32)
@@ -279,7 +303,7 @@ def params_reference(ops, seed: int, positions, H: int, W: int, column: int = 0)
         # Asymmetric samples: column k draws from its own op ids (the decision is shared).
         own = (u(_OP_CJ, 15) < cj.asymmetric) if column > 0 and cj.asymmetric > 0 else np.zeros(n, bool)
 
-        def ucj(k):
+        def ucj(k: int) -> F64:
             return np.where(own, uniform(seed, pos, _OP_CJ + _COLUMN_SALT * column, k), u(_OP_CJ, k))
 
         on = ucj(0) < cj.p
@@ -311,9 +335,9 @@ def params_reference(ops, seed: int, positions, H: int, W: int, column: int = 0)
         out["sigma"] = bl.sigma[0] + (bl.sigma[1] - bl.sigma[0]) * u(_OP_BLUR, 1)
         out["ksize"][:] = bl.kernel_size
     elif bb is not None:
-        k = np.floor(bb.size[0] + (bb.size[1] - bb.size[0]) * u(_OP_BOX, 1)).astype(np.int32)
-        out["blur_on"] = (u(_OP_BOX, 0) < bb.p) & (k > 1)
-        out["ksize"] = np.where(out["blur_on"], k, 1).astype(np.int32)
+        bk = np.floor(bb.size[0] + (bb.size[1] - bb.size[0]) * u(_OP_BOX, 1)).astype(np.int32)
+        out["blur_on"] = (u(_OP_BOX, 0) < bb.p) & (bk > 1)
+        out["ksize"] = np.where(out["blur_on"], bk, 1).astype(np.int32)
     nz = _one(ops, RandomNoise)
     out["noise_alpha"], out["noise_key"] = np.zeros(n), np.zeros(n, np.int64)
     if nz is not None:
@@ -359,14 +383,14 @@ def params_reference(ops, seed: int, positions, H: int, W: int, column: int = 0)
             px = np.floor(u(_OP_OCCLUDE, 2 + 4 * t) * cw).astype(np.int64)
             py = np.floor(u(_OP_OCCLUDE, 3 + 4 * t) * ch).astype(np.int64)
             ux, uy = u(_OP_OCCLUDE, 4 + 4 * t), u(_OP_OCCLUDE, 5 + 4 * t)
-            j = oc.aspect_jitter
+            aj = oc.aspect_jitter
             if oc.relative:
                 fy = s0 + (s1 - s0) * uy
-                fx = fy - j + 2 * j * ux if j is not None else s0 + (s1 - s0) * ux
+                fx = fy - aj + 2 * aj * ux if aj is not None else s0 + (s1 - s0) * ux
                 dy, dx = np.floor(fy * ch).astype(np.int64), np.floor(np.maximum(fx, 0) * cw).astype(np.int64)
             else:
                 dy = int(s0) + np.floor(uy * (s1 - s0)).astype(np.int64)
-                dx = (np.maximum(np.floor(dy - j + 2 * j * ux), 0).astype(np.int64) if j is not None
+                dx = (np.maximum(np.floor(dy - aj + 2 * aj * ux), 0).astype(np.int64) if aj is not None
                       else int(s0) + np.floor(ux * (s1 - s0)).astype(np.int64))
             y0, x0 = (py - dy // 2, px - dx // 2) if oc.centred else (py, px)
             use = on & (t < cnt) & (dy > 0) & (dx > 0)
@@ -375,7 +399,7 @@ def params_reference(ops, seed: int, positions, H: int, W: int, column: int = 0)
     return out
 
 
-def _occlude_fill(ops):
+def _occlude_fill(ops: Iterable[AugOp]) -> F64 | None:
     """Occlude's constant fill in output units and order (None: the mean colour)."""
     oc, nm = _one(ops, Occlude), _one(ops, Normalize)
     if oc is None or oc.fill3 is None:
@@ -388,7 +412,8 @@ def _occlude_fill(ops):
     return v
 
 
-def _occlude_reference(y, boxes, frames: int = 1, fill=None):
+def _occlude_reference(y: torch.Tensor, boxes: NDArray, frames: int = 1, fill: npt.ArrayLike | None = None
+                       ) -> torch.Tensor:
     """Fill each image's boxes ([n, k, 4] y0, x0, h, w; clipped) with its mean colour (per
     channel) or `fill` (output units), in place (a clip's frames share its sample's boxes)."""
     import torch
@@ -406,7 +431,7 @@ def _occlude_reference(y, boxes, frames: int = 1, fill=None):
     return y
 
 
-def _box_blur_reference(img, k: int):
+def _box_blur_reference(img: torch.Tensor, k: int) -> torch.Tensor:
     """cv2.blur(k x k) on [C, H, W] float: reflect-101 borders, tap j at offset j - k // 2."""
     import torch
     import torch.nn.functional as F
@@ -419,7 +444,7 @@ def _box_blur_reference(img, k: int):
     return x[0]
 
 
-def _uniform_noise_ref(key: int, idx):
+def _uniform_noise_ref(key: int, idx: torch.Tensor) -> torch.Tensor:
     """The kernel's uniform noise: 256 levels in [0, 1]."""
     import torch
 
@@ -427,7 +452,7 @@ def _uniform_noise_ref(key: int, idx):
     return torch.floor(u * 256.0) * (1.0 / 255.0)
 
 
-def _h32_ref(x):
+def _h32_ref(x: torch.Tensor) -> torch.Tensor:
     """lowbias32 on int64 tensors holding uint32 values (the kernel's _h32)."""
     M = 0xFFFFFFFF
     x = x ^ (x >> 16)
@@ -437,7 +462,7 @@ def _h32_ref(x):
     return x ^ (x >> 16)
 
 
-def _noise_ref(key: int, idx):
+def _noise_ref(key: int, idx: torch.Tensor) -> torch.Tensor:
     """N(0, 1) per index (Box-Muller of two hashed uniforms), as the kernel's _normal."""
     import torch
 
@@ -449,15 +474,14 @@ def _noise_ref(key: int, idx):
     return torch.sqrt(-2.0 * torch.log(u1)) * torch.cos(6.283185307179586 * u2)
 
 
-def _value3(er) -> list:
-    v = er.value
-    return [float(v)] * 3 if np.isscalar(v) else [float(x) for x in v]
+def _value3(er: RandomErasing) -> list[float]:
+    return _per_channel(er.value)
 
 
 # ---------------------------------------------------------------------------------------------
 # Reference: torchvision op by op (the oracle).
 
-def _resample_float(x, g, T, dev):
+def _resample_float(x: torch.Tensor, g: Params | None, T: int, dev: torch.device) -> torch.Tensor:
     """x uint8 [N, 3, H, W] -> float [N, 3, ch, cw] in [0, 1] (bilinear, as forebay.geometric,
     without its uint8 rounding)."""
     import torch
@@ -478,7 +502,8 @@ def _resample_float(x, g, T, dev):
     return y
 
 
-def reference(x, ops, seed: int, positions, frames: int = 1, column: int = 0, occlude: bool = True):
+def reference(x: torch.Tensor, ops: Sequence[AugOp], seed: int, positions: Sequence[int] | NDArray, frames: int = 1,
+              column: int = 0, occlude: bool = True) -> torch.Tensor:
     """The augmented float32 batch by torchvision.transforms.v2.functional, per sample, with the
     same draws (x uint8 [N, 3, H, W], N = len(positions) x frames; `column`: as in params;
     `occlude`: apply Occlude, if any)."""
@@ -554,10 +579,10 @@ def reference(x, ops, seed: int, positions, frames: int = 1, column: int = 0, oc
 # ---------------------------------------------------------------------------------------------
 # The Rust executor.
 
-_EXECS: dict = {}
+_EXECS: dict[tuple[tuple[AugOp, ...], int, str, int], _forebay.AugmentExec] = {}
 
 
-def _exec(ops, seed: int, dtype, device: int):
+def _exec(ops: Sequence[AugOp], seed: int, dtype: DTypeArg | None, device: int) -> _forebay.AugmentExec | None:
     """The Rust executor of `ops` (cached per ops, seed, output dtype and device), or None when the
     extension has no CUDA."""
     from forebay import _forebay
@@ -584,7 +609,8 @@ def _exec(ops, seed: int, dtype, device: int):
     return ex
 
 
-def fused(x, ops, seed: int, positions, frames: int = 1, dtype=None, column: int = 0, occlude: bool = True):
+def fused(x: Array, ops: Sequence[AugOp], seed: int, positions: Sequence[int] | NDArray, frames: int = 1,
+          dtype: DTypeArg | None = None, column: int = 0, occlude: bool = True) -> Array:
     """The augmented batch (x uint8 [N, 3, H, W], N = len(positions) x frames, or clips [B, T, 3,
     H, W]; any DLPack array);
     float32, or `dtype` (bfloat16 / float16). On CUDA it runs in Rust (forebay._forebay.AugmentExec:
@@ -611,13 +637,14 @@ class Augment:
     [B, T, 3, H, W] video) through the fused kernels; the batch's other spatial targets through
     forebay.geometric with the same geometric draws."""
 
-    def __init__(self, ops, columns, seed, source, targets=None, dtype=None):
+    def __init__(self, ops: Sequence[AugOp], columns: Iterable[str], seed: int, source: Dataset | Pack | None,
+                 targets: Mapping[str, Role | str] | None = None, dtype: DTypeArg | None = None) -> None:
         _check(ops)
         self.ops, self.columns, self.seed, self.source, self.dtype = tuple(ops), tuple(columns), seed, source, dtype
         self.targets = targets
         self._geo = tuple(o for o in self.ops if isinstance(o, _GEOMETRIC))
 
-    def _others(self, batch):
+    def _others(self, batch: Batch) -> dict[str, Role]:
         from forebay.geometric import Geometric
 
         if self.targets is None and self.source is None:
@@ -625,7 +652,7 @@ class Augment:
         t = Geometric(self._geo, self.targets, self.seed, self.source)._targets(batch)
         return {c: r for c, r in t.items() if c not in self.columns and r is not Role.NONE and c in batch}
 
-    def __call__(self, batch):
+    def __call__(self, batch: Batch) -> Batch:
         out = dict(batch)
         cols = [c for c in self.columns if c in batch]
         pos = np.asarray(batch["position"], np.int64)
