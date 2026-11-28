@@ -8,6 +8,7 @@ Those are three separate questions, answered by three arguments of [`fb.Plan`][f
 | which rows take part? | `where=` | `"split == 'train' and quality > 0.3"` |
 | how often is each used? | `weights=`, `epoch_size=` | `fb.Balance("label")` |
 | what may one batch hold? | `rule=` | `fb.PerBatch("label", k=4)` |
+| all of it, spelled out per epoch | `order=` | `fb.Order(curriculum)` ([below](#an-explicit-order-order)) |
 
 All three are planned ahead, like everything else in a plan: nothing is read to evaluate them, they are
 deterministic, resume is exact, and [`Pipeline.plan_view`][forebay.Pipeline.plan_view] shows their effect
@@ -262,6 +263,49 @@ The zoo has the real thing: [metric_learning](../examples/metric_learning.md) (`
 `MPerClassSampler`), [detection_lvis](../examples/detection_lvis.md) (`RepeatFactor` + `Homogeneous` over
 image orientation, as detectron2's aspect-ratio grouping) and [av2_cbgs](../examples/av2_cbgs.md)
 (`Balance(multi=SUM)`, mmdet3d's CBGS).
+
+## An explicit order: `order=`
+
+When the order itself is the point (a curriculum, an order computed by another tool, a recorded order to
+replay), give it directly: [`fb.Order`][forebay.Order] holds each epoch's sequence of rows, in delivery
+order, repeats and omissions allowed. It replaces `shuffle`, `where`, `weights` and `epoch_size` (filter,
+weight and shuffle inside it); everything else about the plan stays: steps of `batch` rows, rank slices,
+[`last=`](model.md#epochs), resume and `plan_view`.
+
+```python
+--8<-- "snippets/sampling_order.py"
+```
+
+```text
+steps per epoch: [9, 12]
+epoch 0: {'cat': 240, 'dog': 100, 'fox': 0, 'owl': 0}
+epoch 1: {'cat': 240, 'dog': 100, 'fox': 100, 'owl': 20}
+rows of step 0: [12, 7, 399, 7]
+```
+
+`fb.Order(seq)` is the same sequence every epoch; `fb.Order(fn)` calls `fn(epoch, rng, attrs)` for each
+epoch's. The function must depend only on its arguments, because every data-parallel rank calls it on its
+own, a resumed run calls it again, and the lanes call it ahead of the epoch: `rng` is seeded by
+`(Plan.seed, epoch)` and `attrs` are the dataset's attributes (`pipe.attributes()`). A function that
+reads training state (the latest losses) breaks that; to steer sampling from training, change the order
+between runs or epochs from data you saved, so the function stays a function of the epoch.
+
+The entries are rows: positions in the manifest, as `batch["row"]` and `plan_view` show them.
+[`fb.row_keys(ds)`][forebay.row_keys] gives each row's key (the path it was indexed from, or its `id`),
+and `fb.Order.from_keys(...)` takes keys instead of rows, for orders made outside forebay; a key that
+names no row raises `KeyError`. On a plan with `units=` the entries are unit ids: indexes into a
+[`UnitTable`][forebay.UnitTable] (with `attrs` per unit: its video's attributes and the table's `row`,
+`start`, `end`) or the units of `Intervals` / `Windows`. An order does not combine with window plans,
+rules, `Segments` or bucketed batches, which reorder units themselves.
+
+A failing or invalid epoch (an exception, an entry out of range, an empty epoch) raises on the training
+thread at the next batch, not inside a lane.
+
+**Cost.** The function runs once per epoch, on your training thread between two batches, one epoch ahead
+(when epoch `e` starts, epoch `e + 1` is computed), so the lanes find each epoch's order ready and never wait
+for Python. A random permutation of ImageNet's 1.28M rows takes about 23 ms once per epoch. The training
+throughput is that of the built-in shuffle: 15.5k images/s both ways over ImageNet-500 on this machine.
+Resuming late in a run calls the function once per earlier epoch to count their lengths.
 
 ## Budget batching
 

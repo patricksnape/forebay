@@ -32,6 +32,8 @@ pub struct RowConfig {
     pub weights: Option<Vec<f64>>,
     /// An epoch's last step when the epoch is not a multiple of the global batch.
     pub last: forebay_plan::Last,
+    /// Each epoch's units, explicitly (replaces the shuffle and the weights).
+    pub order: Option<forebay_plan::Order>,
     pub plan_window: Option<crate::window_io::WindowSpec>,
     pub io_limit: usize,
     /// Heap bytes for reads in flight.
@@ -54,6 +56,7 @@ impl RowConfig {
             shuffle: Shuffle::GLOBAL,
             weights: None,
             last: forebay_plan::Last::Wrap,
+            order: None,
             plan_window: None,
             io_limit: 32,
             arena_bytes: 512 << 20,
@@ -214,7 +217,8 @@ impl RowSource {
                     aug_epoch_offset: 0,
                 },
             )
-            .with_last(cfg.last),
+            .with_last(cfg.last)
+            .with_order(cfg.order.clone()),
         );
         let (objects, locs) = (Arc::new(objects), Arc::new(locs));
         let window = match &cfg.plan_window {

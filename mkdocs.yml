@@ -78,6 +78,7 @@ nav:
       - Where batches go: getting-started/outputs.md
   - Concepts:
       - concepts/index.md
+      - Design: concepts/design.md
       - Dataset, Plan, Pipeline: concepts/model.md
       - Shuffling and IO cost: concepts/shuffle.md
       - Sampling and balance: concepts/sampling.md

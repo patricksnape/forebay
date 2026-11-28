@@ -118,7 +118,7 @@ from forebay.kinds import Kind, kinds, set_kinds
 from forebay.spec import (Balance, Distinct, Homogeneous, Intervals, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight,
                           Windows)
 
-__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "TagShuffle", "TagDropout", "CaptionDropout", "Tokenizer", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "short_edge_sizes", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Window", "Pipeline", "source_rows",
+__all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "TagShuffle", "TagDropout", "CaptionDropout", "Tokenizer", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "short_edge_sizes", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Order", "Window", "Pipeline", "source_rows", "row_keys",
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
            "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
            "Windows", "Clips", "ClipUnits", "ClipExtra", "build_pack",
@@ -504,6 +504,53 @@ class UnitTable:
     clamp: tuple[tuple[float, float], ...] | None = None
 
     @classmethod
+    def chunks(cls, ds: Dataset, frames: int, where: str | None = None) -> UnitTable:
+        """Build back-to-back units of `frames` frames covering every frame of every video once.
+
+        For evaluation over whole videos: with `Plan(units=..., shuffle=fb.Shuffle.NONE, last=fb.Last.PARTIAL)`
+        and `.video(frames=frames, whole=True)`, the batches hold every frame of every video exactly once,
+        video by video in order; a video's last chunk is shorter, and its missing frames are padding
+        (`batch["frame"]` -1). `batch["frame"]` is each frame's index in its video.
+
+        The chunks are cut from each video's frame count and frame rate in the manifest, with boundaries
+        half a frame before each chunk's first frame, so timestamps may drift by up to half a frame.
+
+        Args:
+            ds: The dataset of videos (indexed with frame counts: `frames` and `fps` columns).
+            frames: Frames per chunk.
+            where: Videos to cover (a `Plan(where=)` expression over the dataset's attributes); `None`: all.
+
+        Returns:
+            The unit table, video by video, chunks in time order.
+
+        Raises:
+            ValueError: `frames` is not positive, the manifest has no `frames` / `fps`, or `where` keeps no video."""
+        from forebay.spec import where_mask
+        from forebay.tools.union import _read_manifest
+
+        if frames < 1:
+            raise ValueError(f"UnitTable.chunks(frames={frames}): must be positive")
+        rows, _, _ = _read_manifest(ds.uri, getattr(ds, "endpoint", None))
+        if "frames" not in rows.schema.names or "fps" not in rows.schema.names:
+            raise ValueError(f"{ds.uri}: the manifest has no frames / fps columns (index the videos with "
+                             "forebay.tools.index_files to record them)")
+        n_frames = np.asarray(rows.column("frames").to_numpy(zero_copy_only=False), np.int64)
+        fps = np.asarray(rows.column("fps").to_numpy(zero_copy_only=False), float)
+        keep = np.ones(len(n_frames), bool) if where is None else where_mask(where, attributes(ds))
+        if not keep.any():
+            raise ValueError(f"UnitTable.chunks(where={where!r}) keeps no video")
+        video: list[int] = []
+        start: list[float] = []
+        end: list[float] = []
+        for r in np.flatnonzero(keep):
+            n, f = int(n_frames[r]), float(fps[r])
+            for f0 in range(0, n, frames):
+                video.append(int(r))
+                start.append(max(0.0, (f0 - 0.5) / f))
+                end.append(n / f if f0 + frames >= n else (f0 + frames - 0.5) / f)
+        return cls(tuple(video), tuple(start), tuple(end))
+
+    @classmethod
     def multiview(cls, ds: Dataset | Pack, clips: int = 5, crops: int = 3, frames: int = 16, stride: int = 1,
                   short: int = 224) -> UnitTable:
         """Build test-time multi-view units (mmaction2 `SampleFrames(test_mode)` x `ThreeCrop` / `CenterCrop`).
@@ -555,6 +602,54 @@ class UnitTable:
 
 
 @dataclass(frozen=True)
+class Order:
+    """`Plan.order`: each epoch's units given explicitly, in delivery order, instead of a shuffle and weights.
+
+    `source` is a fixed sequence (the same every epoch) or a function `source(epoch, rng, attrs)` returning
+    the epoch's sequence. Entries are rows (or, on a plan with `units=`, unit ids: indexes into the
+    `UnitTable`, or the units of `Intervals` / `Windows`); repeats and omissions are allowed. The rest of
+    the plan applies unchanged: steps of `batch` entries, `rank` slices, `last`, resume, `plan_view`.
+
+    The function must depend only on its arguments: every data-parallel rank calls it on its own, a
+    resumed run calls it again, and lanes call it ahead of the epoch. `rng` is a NumPy generator seeded by
+    `(Plan.seed, epoch)`; `attrs` are the planned units' attributes (`Pipeline.attributes()`, or per unit:
+    `Pipeline.unit_attributes()`, and for a `UnitTable` each unit's video's attributes with the table's
+    `row` / `start` / `end`).
+
+    Args:
+        source: The sequence, or the function giving each epoch's.
+        keys: Entries are row keys (the `source` path, or `id`, of each row: [`row_keys`][forebay.row_keys])
+            instead of rows; see `from_keys`.
+
+    Examples:
+        A curriculum, easy rows first, harder ones added each epoch:
+
+            def curriculum(epoch, rng, attrs):
+                d = attrs["difficulty"]
+                return rng.permutation(np.flatnonzero(d <= np.quantile(d, min(1, 0.3 + 0.1 * epoch))))
+
+            fb.Plan(ds, batch=256, order=fb.Order(curriculum))"""
+
+    source: "Callable[[int, Any, Attributes | UnitAttributes], Sequence[Any] | NDArray] | Sequence[Any] | NDArray"
+    keys: bool = False
+
+    @classmethod
+    def from_keys(cls, source: "Callable[[int, Any, Attributes | UnitAttributes], Sequence[Any]] | Sequence[Any]"
+                  ) -> Order:
+        """Build an order whose entries are row keys (paths or ids, as `row_keys` gives them), not rows.
+
+        For an order made elsewhere: another tool's sampled file list, a recorded order. Each key must name
+        a row of the dataset (`KeyError` otherwise, at the epoch that has it).
+
+        Args:
+            source: The keys, or a function `(epoch, rng, attrs)` returning each epoch's.
+
+        Returns:
+            The order."""
+        return cls(source, keys=True)
+
+
+@dataclass(frozen=True)
 class Plan:
     """What each step contains: `batch` items per step in a seeded order.
 
@@ -587,11 +682,13 @@ class Plan:
         last: An epoch's last step when the epoch's uses are not a multiple of `batch`: `fb.Last.WRAP` (every
             batch full, the step carries on into the next epoch), `fb.Last.DROP` (skip it) or `fb.Last.PARTIAL`
             (a smaller last batch: every item exactly once, for evaluation).
+        order: Each epoch's units given explicitly ([`fb.Order`][forebay.Order]), instead of `shuffle` and
+            `weights` / `where` / `epoch_size`; not with window plans, rules or `Segments`.
 
     Raises:
-        TypeError: `shuffle`, `rule` or `last` is not of its type.
-        ValueError: `rank` is not `(size, r)` with `0 <= r < size`, `batch` is not positive, or `epoch_size`
-            is not positive."""
+        TypeError: `shuffle`, `rule`, `last` or `order` is not of its type.
+        ValueError: `rank` is not `(size, r)` with `0 <= r < size`, `batch` is not positive, `epoch_size`
+            is not positive, or `order` is combined with what it replaces."""
 
     source: Dataset | Pack
     batch: int = 256
@@ -605,6 +702,7 @@ class Plan:
     where: str | None = None
     epoch_size: float | None = None
     last: Last = Last.WRAP
+    order: Order | None = None
 
     def __post_init__(self) -> None:
         from forebay.spec import Rule
@@ -619,6 +717,19 @@ class Plan:
             raise ValueError(f"Plan(rank=({size}, {r})): rank r of size must satisfy 0 <= r < size")
         if self.epoch_size is not None and not self.epoch_size > 0:
             raise ValueError(f"Plan(epoch_size={self.epoch_size}): must be positive")
+        check_option(self.order, (Order, type(None)), "Plan(order=)")
+        if self.order is not None:
+            clash = [n for n, v in (("weights", self.weights), ("where", self.where), ("epoch_size", self.epoch_size),
+                                    ("window", self.window), ("rule", self.rule)) if v is not None]
+            if self.shuffle is not Shuffle.GLOBAL:
+                clash.append("shuffle")
+            if isinstance(self.units, Segments):
+                raise ValueError("Plan(order=) over Segments: give the units as a UnitTable (the order indexes it)")
+            if clash:
+                raise ValueError(f"Plan(order=) sets each epoch's sequence; {', '.join(clash)} do not apply with it "
+                                 "(filter, weight or shuffle inside the order)")
+            if self.order.keys and self.units is not None:
+                raise ValueError("Order.from_keys names rows; a plan with units= takes unit ids")
 
     @property
     def local_batch(self) -> int:
@@ -2214,12 +2325,26 @@ class Pipeline:
             if rows < p.batch:
                 raise ValueError(f"Plan(last=fb.Last.DROP): an epoch of {rows} items holds no whole batch of {p.batch}")
 
+        # (made here, before the lanes' threads copy the state, so an order error recorded there reaches this thread)
+        errors: list[BaseException] = self._state.setdefault("_order_errors", [])
+        # An order's next epoch is computed on this thread when an epoch starts, between batches, so the lanes
+        # find it cached and never wait for the GIL (made now, before the lanes copy the state).
+        order = self._order_source() if p.order is not None else None
+        seen_epoch = [-1]
+
         def post(item: _Step) -> _Step:
+            if errors:
+                raise errors[0]
             step, b = item
             if not isinstance(b, dict):
                 return item
             if "epoch" not in b and "position" in b:
                 b["epoch"] = get().epochs_of([int(x) for x in b["position"]])
+            if order is not None and b.get("epoch") is not None and len(b["epoch"]):
+                e = int(b["epoch"][-1])
+                if e != seen_epoch[0]:
+                    seen_epoch[0] = e
+                    order.prefetch(e + 1)
             if partial:
                 n = get().valid(step)
                 if n < local:
@@ -2843,6 +2968,8 @@ class Pipeline:
         if p.last is not Last.WRAP:
             self._check_last(weights)
             kw["last"] = p.last.value
+        if p.order is not None:
+            kw["order"] = self._order_source()
         if p.window is not None or rule is not None:
             # (a rule / bucket plan without a window of its own: Window()'s pool. Its arena holds four
             # pools resident - 1.1 GiB for kohya's buckets - but smaller pools carried more leftovers
@@ -2855,6 +2982,74 @@ class Pipeline:
             kw.update(window_reuse=w.reuse, window_pool_mb=pool_mb, window_block_mb=w.block_mb, rule=rule or "none",
                       rule_policy=policy, groups=groups)
         return kw
+
+    def _order_units(self) -> tuple[int, Attributes | UnitAttributes]:
+        """(units the order indexes, their attributes) of a plan with `order=`."""
+        from forebay.spec import UnitAttributes
+
+        p = self.plan
+        vd, au, im = self._video, self._audio, self._image
+        if ((im is not None and (im.buckets or im.clips)) or (vd is not None and (vd.buckets or vd.sample_buckets))
+                or (au is not None and (au.buckets or au.budget is not None))):
+            raise ValueError("Plan(order=) does not apply to bucketed batches or image clips (they reorder units)")
+        attrs = self.attributes()
+        if isinstance(p.units, UnitTable):
+            v = np.asarray(p.units.video, np.int64)
+            ua = UnitAttributes(values={k: np.asarray(attrs[k])[v] for k in attrs.keys()}, kinds=dict(attrs.kinds),
+                                names=dict(attrs.names), row=v, start=np.asarray(p.units.start, float),
+                                end=np.asarray(p.units.end, float))
+            return len(v), ua
+        units = self.unit_attributes()
+        if units is not None:
+            return units.rows, units
+        return attrs.rows, attrs
+
+    def _order_source(self) -> _forebay.EpochOrders:
+        """The lanes' view of `Plan.order` (one per pipeline): validated epoch orders, epoch 0 computed now.
+
+        The wrapper never raises inside a lane: a failing or invalid epoch is recorded and raised on the
+        consumer's thread at the next batch (`_epoch_post`), and the lane gets a valid stand-in meanwhile."""
+        if "_order" in self._state:
+            src: _forebay.EpochOrders = self._state["_order"]
+            return src
+        p = self.plan
+        o = p.order
+        assert o is not None
+        n, attrs = self._order_units()
+        kmap = {k: i for i, k in enumerate(row_keys(p.source))} if o.keys else None
+        errors: list[BaseException] = self._state.setdefault("_order_errors", [])
+
+        def one(e: int) -> bytes:
+            try:
+                if callable(o.source):
+                    v = o.source(e, np.random.default_rng([p.seed, e]), attrs)
+                else:
+                    v = o.source
+                if kmap is not None:
+                    missing = [k for k in v if k not in kmap]
+                    if missing:
+                        raise KeyError(f"Order.from_keys: epoch {e}: {len(missing)} keys name no row "
+                                       f"(first: {missing[0]!r}); fb.row_keys(dataset) lists them")
+                    v = [kmap[k] for k in v]
+                a = np.asarray(v)
+                if a.ndim != 1 or not len(a) or not (np.issubdtype(a.dtype, np.integer)):
+                    raise ValueError(f"fb.Order: epoch {e} must be a non-empty 1-D sequence of integers "
+                                     f"(got {a.dtype} {a.shape})")
+                if a.min() < 0 or a.max() >= n:
+                    raise ValueError(f"fb.Order: epoch {e} has unit {int(a.min() if a.min() < 0 else a.max())}; "
+                                     f"the plan has {n} (0 .. {n - 1})")
+                return a.astype("<u8").tobytes()
+            except Exception as ex:  # noqa: BLE001 (re-raised on the consumer's thread)
+                if not errors:
+                    errors.append(ex)
+                return np.arange(n, dtype="<u8").tobytes()
+
+        src = _forebay.EpochOrders(one)
+        src.prefetch(0)
+        if errors:
+            raise errors[0]
+        self._state["_order"] = src
+        return src
 
     def _check_last(self, weights: Sequence[float] | None) -> None:
         """Raise when the plan's `last` cannot apply.
@@ -2948,7 +3143,7 @@ class Pipeline:
         The rows for a plain plan; steps x global batch once weights / window
         plans set the epoch's size (absolute repeats such as RepeatFactor make it larger)."""
         p = self.plan
-        if p.window is None and p.weights is None and p.where is None and p.epoch_size is None:
+        if p.window is None and p.weights is None and p.where is None and p.epoch_size is None and p.order is None:
             return int(planner.len)
         try:
             return int((planner.epoch_first_step(1) - planner.epoch_first_step(0)) * p.batch)
@@ -2980,8 +3175,9 @@ class Pipeline:
             `(step, batch)`."""
         a, b = self.epoch_bounds(epoch)
         sub = replace(self)
-        if "_planner" in self._state:
-            sub._state["_planner"] = self._state["_planner"]
+        for k in ("_planner", "_order", "_order_errors"):
+            if k in self._state:
+                sub._state[k] = self._state[k]
         it = sub.iter(start_step=a)
         try:
             for _ in range(b - a):
@@ -3251,6 +3447,29 @@ class Pipeline:
 _TRACING = [False]
 #: Stored bytes per source uri (None: not local / unknown).
 _DATA_BYTES: dict[str, int | None] = {}
+
+
+def row_keys(x: Pipeline | Dataset | Pack) -> list[str]:
+    """Return each row's key: its `source` (the path or URL it was indexed from), else its `id`.
+
+    The keys annotations join on, and what [`Order.from_keys`][forebay.Order.from_keys] maps to rows.
+
+    Args:
+        x: A Pipeline, Dataset or Pack.
+
+    Returns:
+        One key per row, in row order.
+
+    Raises:
+        ValueError: The manifest has neither a `source` nor an `id` column."""
+    from forebay.tools.union import _read_manifest
+
+    src = x.plan.source if isinstance(x, Pipeline) else x
+    rows, _, _ = _read_manifest(src.uri, getattr(src, "endpoint", None))
+    for c in ("source", "id"):
+        if c in rows.schema.names:
+            return [str(k) for k in rows.column(c).to_pylist()]
+    raise ValueError(f"{src.uri}: the manifest has no source or id column (have {rows.schema.names})")
 
 
 def source_rows(x: Pipeline | Dataset | Pack) -> I64:

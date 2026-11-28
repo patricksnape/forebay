@@ -5,7 +5,7 @@ Rust tuples are Python tuples (arguments must be real tuples); [T; N] arrays acc
 lists. Classes are PyO3 classes: not subclassable, frozen ones read-only."""
 
 import os
-from collections.abc import Buffer, Sequence
+from collections.abc import Buffer, Callable, Sequence
 from typing import ClassVar, Literal, Self, TypeAlias, TypedDict, final
 
 from typing_extensions import CapsuleType, disjoint_base
@@ -55,7 +55,7 @@ __all__ = [
     "randaugment_draws", "augment_draws", "Tokenizer", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count",
     "register_triton_kernel", "triton_kernel_source", "nvtx_enabled", "nvtx_push", "nvtx_pop", "trace_dump",
     "trace_start", "trace_record", "encode_blob", "manifest_open", "decode_blob", "png_to_fbzc", "decode_lossless",
-    "GpuTensor", "HostTensor", "DeviceView", "ImageLane", "ImagePlanner", "AudioPlanner", "VideoPlanner", "TensorPlanner",
+    "GpuTensor", "HostTensor", "EpochOrders", "DeviceView", "ImageLane", "ImagePlanner", "AudioPlanner", "VideoPlanner", "TensorPlanner",
     "VideoLane",
     "TensorLane", "AudioLane", "PatchLane", "AugmentExec", "GeometricExec", "KernelExec", "CpuAugmentExec", "CpuGeometricExec",
     "CpuPool", "CpuMixupExec", "CpuMosaicExec", "CpuHeatmapExec", "quiesce", "set_debug",
@@ -780,6 +780,16 @@ class GpuTensor:
         ...
 
 @final
+class EpochOrders:
+    """Each epoch's units of a plan with an explicit order (built by `forebay.Order`).
+
+    `f(epoch)` returns the epoch's unit ids as little-endian uint64 bytes; epochs are cached.
+    """
+    def __new__(cls, f: Callable[[int], bytes]) -> Self: ...
+    def prefetch(self, e: int) -> int:
+        """Compute and cache epoch `e`'s order; return its length."""
+
+@final
 class HostTensor:
     """A host tensor owned by forebay: a CPU image lane's batch, in the lane's own memory.
 
@@ -1041,7 +1051,7 @@ class ImageLane:
         window_block_mb: int = ...,
         rule: str = ...,
         rule_policy: str = ...,
-        weights: Sequence[float] | None = ..., last: str = ...,
+        weights: Sequence[float] | None = ..., last: str = ..., order: EpochOrders | None = ...,
         groups: Sequence[int] | None = ...,
         gpu_pool_mb: int = ...,
         crop_mode: str = ...,
@@ -1114,7 +1124,7 @@ class ImagePlanner:
         window_block_mb: int = ...,
         rule: str = ...,
         rule_policy: str = ...,
-        weights: Sequence[float] | None = ..., last: str = ...,
+        weights: Sequence[float] | None = ..., last: str = ..., order: EpochOrders | None = ...,
         groups: Sequence[int] | None = ...,
         blob: str = ...,
         tuning: _TuningKw | None = ...,
@@ -1167,7 +1177,7 @@ class VideoPlanner:
         short: str = ...,
         segments: tuple[float, float, float] | None = ...,
         table: tuple[Sequence[int], Sequence[float], Sequence[float]] | None = ...,
-        weights: Sequence[float] | None = ..., last: str = ...,
+        weights: Sequence[float] | None = ..., last: str = ..., order: EpochOrders | None = ...,
         buckets: Sequence[tuple[int, int, int]] | None = ...,
         sample_buckets: Sequence[int] | None = ...,
         index_cache: bool = ...,
@@ -1233,7 +1243,7 @@ class VideoLane:
         short: str = ...,
         segments: tuple[float, float, float] | None = ...,
         table: tuple[Sequence[int], Sequence[float], Sequence[float]] | None = ...,
-        weights: Sequence[float] | None = ..., last: str = ...,
+        weights: Sequence[float] | None = ..., last: str = ..., order: EpochOrders | None = ...,
         buckets: Sequence[tuple[int, int, int]] | None = ...,
         sample_buckets: Sequence[int] | None = ...,
         index_cache: bool = ...,
@@ -1295,7 +1305,7 @@ class TensorPlanner:
         window_block_mb: int = ...,
         rule: str = ...,
         rule_policy: str = ...,
-        weights: Sequence[float] | None = ..., last: str = ...,
+        weights: Sequence[float] | None = ..., last: str = ..., order: EpochOrders | None = ...,
         groups: Sequence[int] | None = ...,
         tuning: _TuningKw | None = ...,
         window_lens: Sequence[int] | None = ...,
@@ -1334,7 +1344,7 @@ class TensorLane:
         window_block_mb: int = ...,
         rule: str = ...,
         rule_policy: str = ...,
-        weights: Sequence[float] | None = ..., last: str = ...,
+        weights: Sequence[float] | None = ..., last: str = ..., order: EpochOrders | None = ...,
         groups: Sequence[int] | None = ...,
         tuning: _TuningKw | None = ...,
         window_lens: Sequence[int] | None = ...,
@@ -1379,7 +1389,7 @@ class AudioPlanner:
         window_block_mb: int = ...,
         rule: str = ...,
         rule_policy: str = ...,
-        weights: Sequence[float] | None = ..., last: str = ...,
+        weights: Sequence[float] | None = ..., last: str = ..., order: EpochOrders | None = ...,
         groups: Sequence[int] | None = ...,
         tuning: _TuningKw | None = ...,
         decoded_pool_mb: int = ...,
@@ -1421,7 +1431,7 @@ class AudioLane:
         window_block_mb: int = ...,
         rule: str = ...,
         rule_policy: str = ...,
-        weights: Sequence[float] | None = ..., last: str = ...,
+        weights: Sequence[float] | None = ..., last: str = ..., order: EpochOrders | None = ...,
         groups: Sequence[int] | None = ...,
         tuning: _TuningKw | None = ...,
         decoded_pool_mb: int = ...,
@@ -1467,7 +1477,7 @@ class PatchPlanner:
         endpoint: str | None = ...,
         region: str | None = ...,
         manifest: str | None = ...,
-        weights: Sequence[float] | None = ..., last: str = ...,
+        weights: Sequence[float] | None = ..., last: str = ..., order: EpochOrders | None = ...,
         gpu_decompress: bool | None = ...,
         nvcomp_lib: str | None = ...,
         decoded_pool_mb: int | None = ...,
@@ -1518,7 +1528,7 @@ class PatchLane:
         endpoint: str | None = ...,
         region: str | None = ...,
         manifest: str | None = ...,
-        weights: Sequence[float] | None = ..., last: str = ...,
+        weights: Sequence[float] | None = ..., last: str = ..., order: EpochOrders | None = ...,
         gpu_decompress: bool | None = ...,
         nvcomp_lib: str | None = ...,
         decoded_pool_mb: int | None = ...,
@@ -1565,7 +1575,7 @@ class RowSource:
         endpoint: str | None = ...,
         region: str | None = ...,
         manifest: str | None = ...,
-        weights: Sequence[float] | None = ..., last: str = ...,
+        weights: Sequence[float] | None = ..., last: str = ..., order: EpochOrders | None = ...,
         window_reuse: int | None = ...,
         window_pool_mb: int | None = ...,
         window_block_mb: int | None = ...,

@@ -67,6 +67,8 @@ pub struct AudioConfig {
     pub weights: Option<Vec<f64>>,
     /// An epoch's last step when the epoch is not a multiple of the global batch.
     pub last: forebay_plan::Last,
+    /// Each epoch's units, explicitly (replaces the shuffle and the weights).
+    pub order: Option<forebay_plan::Order>,
     /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
     pub tuning: crate::Tuning,
     /// Host decoded pool (bytes; 0: off): a row's decoded, resampled samples kept so its further
@@ -133,6 +135,7 @@ impl AudioConfig {
             plan_window: None,
             weights: None,
             last: forebay_plan::Last::Wrap,
+            order: None,
             tuning: Default::default(),
             decoded_pool_bytes: 0,
             budget: None,
@@ -524,7 +527,9 @@ fn audio_plan(
         ))
     };
     Ok(Arc::new(
-        Plan::new(units, repeats_of(cfg, n)?, pcfg).with_last(cfg.last),
+        Plan::new(units, repeats_of(cfg, n)?, pcfg)
+            .with_last(cfg.last)
+            .with_order(cfg.order.clone()),
     ))
 }
 

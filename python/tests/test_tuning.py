@@ -76,6 +76,7 @@ def test_to_torch_prefetch_knob():
 def test_tune_ram_budget_stops_trials():
     """A trial past fb.tune's host-RAM budget stops early, is not a candidate and skips the knob's
     larger values; every measured trial reports the RAM it added."""
+    import mmap
     from dataclasses import dataclass, field
 
     from forebay.tuning import Trial, available_ram_bytes, tune
@@ -108,9 +109,10 @@ def test_tune_ram_budget_stops_trials():
             mb = 40 if (self._tuning and self._tuning.lookahead and self._tuning.lookahead >= 64) else 0
             for i in range(10_000):
                 if mb:
-                    hold.append(bytearray(mb << 20))  # (touched: counts in RSS)
-                    for a in hold[-1:]:
-                        a[::4096] = b"\1" * len(a[::4096])
+                    # (fresh pages from mmap, touched: they add to RSS even late in a long test run, where
+                    # a bytearray can reuse heap memory earlier tests left resident)
+                    hold.append(mmap.mmap(-1, mb << 20))
+                    hold[-1][::4096] = b"\1" * len(range(0, mb << 20, 4096))
                 yield i, {}
 
     rep = tune(FakePipe(), grid={"lookahead": [8, 64, 128]}, batches=5, warmup=1, repeats=1,

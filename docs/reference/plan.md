@@ -2,6 +2,8 @@
 
 ::: forebay.Plan
 
+::: forebay.Order
+
 ::: forebay.Window
 
 ::: forebay.Runs

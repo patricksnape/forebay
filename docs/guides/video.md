@@ -309,6 +309,8 @@ multiview 36 units; batch rows [0, 0, 0, 0, 0, 0]
   scenes, events, captions, face tracks (`box` for `crop=fb.VideoCrop.UNITS`), episodes (`clamp`, below).
 - **[`fb.Intervals`][forebay.Intervals] / [`fb.Windows`][forebay.Windows]**: units from
   [annotations](annotations.md).
+- **[`UnitTable.chunks(ds, frames, where=None)`][forebay.UnitTable.chunks]**: back-to-back chunks covering
+  every frame of every video once ([below](#every-frame-of-every-video-evaluation)).
 - **[`UnitTable.multiview(ds, clips, crops, frames, stride, short)`][forebay.UnitTable.multiview]**:
   test-time multi-view evaluation (mmaction2 `SampleFrames(test_mode)` + `ThreeCrop`): `clips` clips at
   the centres of equal parts of each video, each with `crops` square boxes (3: first, last, centre along
@@ -320,6 +322,34 @@ multiview 36 units; batch rows [0, 0, 0, 0, 0, 0]
 
 With units, `where=`, `weights=` and rules are over units; a unit has its video's attributes plus its
 own columns. The batch key `unit` says which unit a clip came from.
+
+### Every frame of every video: evaluation
+
+Training draws random clips; evaluation often has to see every frame of every test video, in order,
+exactly once (landmark tracking, per-frame detection, video VAEs).
+[`UnitTable.chunks(ds, frames)`][forebay.UnitTable.chunks] cuts each video into back-to-back chunks of
+`frames` frames from the frame counts and rates in the manifest, and three plan settings deliver them
+whole: `shuffle=fb.Shuffle.NONE` (video by video, chunk by chunk), `last=fb.Last.PARTIAL` (the epoch ends
+without wrapping round to the first video) and `.video(whole=True)` (every frame of the unit from its
+start):
+
+```python
+--8<-- "snippets/video_chunks.py"
+```
+
+```text
+26 chunks in 7 steps
+video 0 frames 96 each once, in order: True
+video 1 frames 64 each once, in order: True
+video 2 frames 96 each once, in order: True
+```
+
+A video's last chunk is shorter; its missing frames repeat the last one and have `batch["frame"]` -1.
+`batch["frame"]` is each frame's index in its video, so per-frame labels (landmarks, boxes) join on
+`(batch["row"], batch["frame"])`. Chunk boundaries fall half a frame before each chunk's first frame, so
+timestamps that drift by less than half a frame (rounding, NTSC rates such as 29.97) still give every
+frame once. The training pipeline over the same dataset is the usual one (`units=fb.Segments(...)`,
+random clips); `where=` in `chunks` picks the evaluation videos.
 
 ### Decoded pools
 

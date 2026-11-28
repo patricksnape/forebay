@@ -2,6 +2,9 @@
 
 How forebay is put together, and the choices you make with it.
 
+- [Design](design.md): why forebay plans every read before training, why that leads to baking, why it
+  reads compressed data in byte ranges (object-store latency and request costs), and why Lance.
+
 - [Dataset, Plan, Pipeline](model.md): the three objects and what each one promises. The plan is a pure
   function of its arguments, which is what makes resume exact and batches independent of the number of
   GPUs. Also: epochs, what a batch contains, what happens to samples that cannot be read, and how batches

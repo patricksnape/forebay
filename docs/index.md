@@ -57,6 +57,7 @@ The full table and methodology: [Performance](performance/index.md).
 ## Where to start
 
 - [Install](getting-started/install.md), then [your first pipeline](getting-started/first-pipeline.md).
+- [Design](concepts/design.md): why it plans ahead, bakes, reads compressed byte ranges and uses Lance.
 - [Concepts](concepts/index.md): Dataset, Plan and Pipeline, and how shuffling choices cost IO.
 - [Guides](guides/index.md) by modality and feature; [Examples](examples/index.md) by workload.
 - [API reference](reference/index.md).

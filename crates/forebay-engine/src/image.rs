@@ -392,6 +392,8 @@ pub struct ImageConfig {
     pub weights: Option<Vec<f64>>,
     /// An epoch's last step when the epoch is not a multiple of the global batch.
     pub last: forebay_plan::Last,
+    /// Each epoch's units, explicitly (replaces the shuffle and the weights).
+    pub order: Option<forebay_plan::Order>,
     /// Merge reads of one batch whose gap is at most this: whole runs with block shuffle, whole
     /// clips for frame clips (Lance pads blobs to 64-byte alignment, so neighbouring rows are
     /// often a few bytes apart; with a gap of 0 a 32-frame clip was ~17 GETs instead of one).
@@ -455,6 +457,7 @@ impl ImageConfig {
             window: None,
             weights: None,
             last: forebay_plan::Last::Wrap,
+            order: None,
             gpu_pool_bytes: 0,
             pool_sizes: None,
             item_sizes: None,
@@ -3027,6 +3030,7 @@ fn image_plan(cfg: &ImageConfig, n_items: u64, shuffle: Shuffle) -> Plan<PerSamp
         },
     )
     .with_last(cfg.last)
+    .with_order(cfg.order.clone())
 }
 
 impl ImageLane {

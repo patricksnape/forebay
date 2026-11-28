@@ -16,6 +16,8 @@
 
 ::: forebay.source_rows
 
+::: forebay.row_keys
+
 ::: forebay.encode_blob
 
 ::: forebay.decode_blob

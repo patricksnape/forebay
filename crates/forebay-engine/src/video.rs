@@ -141,6 +141,8 @@ pub struct VideoConfig {
     pub weights: Option<Vec<f64>>,
     /// An epoch's last step when the epoch is not a multiple of the global batch.
     pub last: forebay_plan::Last,
+    /// Each epoch's units, explicitly (replaces the shuffle and the weights).
+    pub order: Option<forebay_plan::Order>,
     /// Where clips start: anywhere (decode from the preceding keyframe) or on a keyframe.
     pub align: Align,
     /// Videos shorter than the clip.
@@ -286,6 +288,7 @@ impl VideoConfig {
             units: VideoUnits::PerVideo,
             weights: None,
             last: forebay_plan::Last::Wrap,
+            order: None,
             align: Align::Random,
             short: Short::Pad,
             buckets: Vec::new(),
@@ -2402,7 +2405,8 @@ fn video_plan(
                 aug_epoch_offset: 0,
             },
         )
-        .with_last(cfg.last),
+        .with_last(cfg.last)
+        .with_order(cfg.order.clone()),
     );
     Ok((plan, nu, bucket_videos, repeats))
 }

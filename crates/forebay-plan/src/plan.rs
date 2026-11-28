@@ -13,8 +13,10 @@
 //! there is no iterator state to restore.
 use crate::items::{Repeats, Unit, Units};
 use crate::keys::ItemKeys;
+use crate::order::{EpochSeq, Order};
 use crate::sampler::{Sampler, Selection};
 use crate::shuffle::{EpochOrder, Shuffle};
+use std::sync::Arc;
 use std::sync::Mutex;
 
 /// What an epoch's last step holds when the epoch is not a multiple of the global batch.
@@ -67,6 +69,10 @@ pub struct Plan<U: Units> {
     last: Last,
     /// step_starts[e] = first global step of epoch e (Drop / Partial; grown on demand).
     step_starts: Mutex<Vec<u64>>,
+    /// An explicit order replaces the shuffle and the repeats.
+    explicit: Option<Order>,
+    /// The most recently used epochs' sequences (with an order).
+    seqs: Mutex<Vec<(u32, Arc<EpochSeq>)>>,
 }
 
 /// Consecutive empty epochs (fractional weights) after which a step is deemed never planned.
@@ -89,7 +95,35 @@ impl<U: Units> Plan<U> {
             order: Mutex::new(None),
             last: Last::Wrap,
             step_starts: Mutex::new(vec![0]),
+            explicit: None,
+            seqs: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The same plan with each epoch's units given by `order` (the shuffle and repeats no longer
+    /// apply). `None` leaves the plan as it is.
+    pub fn with_order(mut self, order: Option<Order>) -> Self {
+        self.explicit = order;
+        self
+    }
+
+    pub fn has_order(&self) -> bool {
+        self.explicit.is_some()
+    }
+
+    /// Epoch `e`'s sequence (with an order), from a small cache of recent epochs.
+    fn seq(&self, e: u32) -> Arc<EpochSeq> {
+        let order = self.explicit.as_ref().expect("plan has an order");
+        if let Some((_, s)) = self.seqs.lock().unwrap().iter().find(|(k, _)| *k == e) {
+            return s.clone();
+        }
+        let s = Arc::new(EpochSeq::new(order.epoch(e), self.units.len(), e));
+        let mut c = self.seqs.lock().unwrap();
+        if c.len() >= 3 {
+            c.remove(0);
+        }
+        c.push((e, s.clone()));
+        s
     }
 
     /// The same plan with epoch ends handled by `last`.
@@ -188,7 +222,16 @@ impl<U: Units> Plan<U> {
 
     /// Items in epoch `e`.
     pub fn epoch_len(&self, e: u32) -> u64 {
-        self.repeats.epoch_len(self.cfg.seed, e)
+        match &self.explicit {
+            Some(_) => self.seq(e).units.len() as u64,
+            None => self.repeats.epoch_len(self.cfg.seed, e),
+        }
+    }
+
+    /// (unit, copy) at position `q` of epoch `epoch` with an order.
+    fn ordered(&self, epoch: u32, q: u64) -> (u64, u32) {
+        let s = self.seq(epoch);
+        (s.units[q as usize], s.copies[q as usize])
     }
 
     /// First global position of epoch `e`.
@@ -236,6 +279,10 @@ impl<U: Units> Plan<U> {
     /// scanning many positions on several threads without sharing the plan's cache).
     pub(crate) fn unit_at(&self, p: u64, cache: &mut Option<(u32, EpochOrder)>) -> (u32, u64, u32) {
         let (epoch, q) = self.locate_stream(p);
+        if self.explicit.is_some() {
+            let (unit, copy) = self.ordered(epoch, q);
+            return (epoch, unit, copy);
+        }
         let slot = match cache {
             Some((e, ord)) if *e == epoch => ord.slot(q),
             _ => {
@@ -257,8 +304,12 @@ impl<U: Units> Plan<U> {
     /// The item at global position `p`.
     pub fn item(&self, p: u64) -> Item {
         let (epoch, q) = self.locate_stream(p);
-        let slot = self.slot(epoch, q);
-        let (unit, copy) = self.repeats.locate(self.cfg.seed, epoch, slot);
+        let (unit, copy) = if self.explicit.is_some() {
+            self.ordered(epoch, q)
+        } else {
+            let slot = self.slot(epoch, q);
+            self.repeats.locate(self.cfg.seed, epoch, slot)
+        };
         let span = self.units.unit(unit);
         let keys = ItemKeys {
             seed: self.cfg.seed,
@@ -614,6 +665,52 @@ mod tests {
             let run: Vec<_> = p.steps(0, 4, 1).take(30).collect();
             let q = mk();
             assert_eq!(q.steps(17, 4, 1).take(13).collect::<Vec<_>>(), run[17..]);
+        }
+    }
+
+    #[test]
+    fn explicit_order_is_followed_with_copies() {
+        // Epoch e: units (e, e + 1, ..., ) then unit 0 twice; 10 units, lengths vary by epoch.
+        let order = Order::new(|e| {
+            let mut v: Vec<u64> = (e as u64 % 3..10).collect();
+            v.extend([0, 0]);
+            Arc::new(v)
+        });
+        for last in [Last::Wrap, Last::Drop, Last::Partial] {
+            let p = Plan::new(PerSample(10), Repeats::once(10), cfg(4, Shuffle::GLOBAL))
+                .with_last(last)
+                .with_order(Some(order.clone()));
+            assert_eq!(p.epoch_len(0), 12);
+            assert_eq!(p.epoch_len(1), 11);
+            let a = p.epoch_first_step(1);
+            let steps = p.epoch_first_step(2) - a;
+            let items: Vec<Item> = (a..a + steps).flat_map(|s| p.global_batch(s)).collect();
+            let real: Vec<&Item> = match last {
+                Last::Partial => {
+                    let n: u64 = (a..a + steps).map(|s| p.valid(s, 1, 0)).sum();
+                    items[..n as usize].iter().collect()
+                }
+                _ => items.iter().filter(|i| i.epoch == 1).collect(),
+            };
+            let want: Vec<u64> = (1..10).chain([0, 0]).collect();
+            let units: Vec<u64> = real.iter().map(|i| i.unit).collect();
+            match last {
+                Last::Drop => assert_eq!(units, want[..8]),
+                _ => assert_eq!(units, want, "{last:?}"),
+            }
+            let zeros: Vec<u32> = real
+                .iter()
+                .filter(|i| i.unit == 0)
+                .map(|i| i.copy)
+                .collect();
+            if last != Last::Drop {
+                assert_eq!(zeros, [0, 1]);
+            }
+            // World-size invariant.
+            for dp in [1u64, 2, 4] {
+                let joined: Vec<Item> = (0..dp).flat_map(|r| p.rank_batch(a + 1, dp, r)).collect();
+                assert_eq!(joined, p.global_batch(a + 1));
+            }
         }
     }
 }
