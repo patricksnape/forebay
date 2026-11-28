@@ -22,6 +22,13 @@ Options are enums and small specs, never strings (`forebay.options`, re-exported
 inputs are dataclasses, not dicts or tagged tuples: `.image(clips=fb.Clips(8, fb.ClipUnits(first, rows, box)))`,
 `Pipeline.explain()` returns a `Report` (`.findings`, `.loader_bound`, `.as_dict()` for JSON).
 
+Where batches go: `.to_torch()`, `.to_jax()`, or with no framework at all (NumPy is the only mandatory
+dependency) `.to_dlpack()`, whose batch arrays are forebay's own device tensors. Hand those to any DLPack
+consumer (`cupy.from_dlpack(t)`), or as raw pointers to PyCUDA / Numba / C:
+`with t.export(stream) as v:` gives `v.ptr`, `v.shape`, `v.strides`, `v.dtype` and
+`__cuda_array_interface__`. `stream` waits for the batch; queue your work on it, and the buffer is reused
+only after that work. `.to_numpy()` copies each batch to the host (for inspection and CPU consumers).
+
 ## Layout
 | path | contents |
 |---|---|

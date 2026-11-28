@@ -335,18 +335,88 @@ impl DeviceTensor {
         self.shape.iter().product::<i64>() as usize * self.dtype.size()
     }
 
-    /// Hand the tensor to a DLPack consumer. `consumer` is its stream (`None`: the consumer
-    /// synchronises itself; `Some(null)`: the legacy default stream); it is made to wait on `ready`.
-    pub fn into_dlpack(mut self, consumer: Option<sys::CUstream>) -> Result<*mut DLManagedTensor> {
+    /// Element strides (row-major when the tensor is contiguous).
+    pub fn element_strides(&self) -> Vec<i64> {
+        self.strides
+            .clone()
+            .unwrap_or_else(|| View::contiguous_strides(&self.shape))
+    }
+
+    /// Bytes from the first element to one past the last one the strides reach (= bytes() when
+    /// contiguous).
+    pub fn span_bytes(&self) -> usize {
+        if self.shape.contains(&0) {
+            return 0;
+        }
+        let last: i64 = self
+            .shape
+            .iter()
+            .zip(self.element_strides())
+            .map(|(&n, s)| (n - 1) * s)
+            .sum();
+        (last as usize + 1) * self.dtype.size()
+    }
+
+    /// Hand the tensor to a consumer on stream `consumer` (`None`: the consumer synchronises
+    /// itself; `Some(null)`: the legacy default stream): the stream is made to wait on `ready`, and
+    /// on drop the buffer goes back to its pool after the work the consumer queued on it so far.
+    pub fn export_to(&mut self, consumer: Option<sys::CUstream>) -> Result<()> {
         if let Some(s) = consumer {
-            // SAFETY: `s` is a stream handle supplied by the consumer per the DLPack protocol; the
-            // event is alive (Arc).
+            // SAFETY: `s` is a stream handle supplied by the consumer (DLPack / export protocol);
+            // the event is alive (Arc).
             let r = unsafe { sys::cuStreamWaitEvent(s, self.ready.cu_event(), 0) };
             if r != sys::CUresult::CUDA_SUCCESS {
                 return Err(Error::Other(format!("cuStreamWaitEvent: {r:?}")));
             }
         }
         self.consumer = consumer;
+        Ok(())
+    }
+
+    /// The same bytes as `dtype` with `shape` (contiguous tensors; the byte count must match).
+    pub fn reinterpret(&mut self, dtype: DType, shape: Vec<i64>) -> Result<()> {
+        if self.strides.is_some() {
+            return Err(Error::Other("reinterpret: the tensor is strided".into()));
+        }
+        let n = shape.iter().product::<i64>() as usize * dtype.size();
+        if shape.iter().any(|&d| d < 0) || n != self.bytes() {
+            return Err(Error::Other(format!(
+                "reinterpret: {:?} {} is {n} bytes, the tensor holds {}",
+                shape,
+                dtype.name(),
+                self.bytes()
+            )));
+        }
+        self.dtype = dtype;
+        self.shape = shape;
+        Ok(())
+    }
+
+    /// Copy the tensor's span (span_bytes(): its elements as laid out by its strides) to host
+    /// memory `dst`, after the tensor is ready; returns once the copy is done. The copy is queued
+    /// on the tensor's own stream (never the default stream).
+    pub fn copy_to_host(&self, dst: &mut [u8]) -> Result<()> {
+        let n = self.span_bytes();
+        if dst.len() != n {
+            return Err(Error::Other(format!(
+                "copy_to_host: {} bytes given, the tensor spans {n}",
+                dst.len()
+            )));
+        }
+        if n == 0 {
+            return Ok(());
+        }
+        let buf = self.buf.as_ref().unwrap();
+        self.stream.wait(&self.ready)?;
+        self.stream.memcpy_dtoh(&buf.slice(0..n), dst)?;
+        self.stream.record_event(None)?.synchronize()?;
+        Ok(())
+    }
+
+    /// Hand the tensor to a DLPack consumer. `consumer` is its stream (`None`: the consumer
+    /// synchronises itself; `Some(null)`: the legacy default stream); it is made to wait on `ready`.
+    pub fn into_dlpack(mut self, consumer: Option<sys::CUstream>) -> Result<*mut DLManagedTensor> {
+        self.export_to(consumer)?;
         let ptr = self.ptr();
         let (ndim, dtype, device) = (self.shape.len() as i32, self.dtype.dl(), self.device);
         let mut owner = Box::new(self);

@@ -40,8 +40,11 @@ def library(x: object) -> str:
 
 
 def wrap_like(t: DLPack, like: object) -> Array:
-    """Forebay tensor `t` as an array of `like`'s library, zero-copy."""
+    """Forebay tensor `t` as an array of `like`'s library, zero-copy (`like` itself a forebay tensor:
+    `t` as is, Pipeline.to_dlpack)."""
     lib = library(like)
+    if lib == "forebay":
+        return t
     if lib == "torch":
         from torch.utils.dlpack import from_dlpack  # (torch.from_dlpack, which its stubs do not export)
 
@@ -107,6 +110,10 @@ class Library:
 
     def release_cache(self) -> None:
         """Return the library's cached device memory to the driver (between tuning trials)."""
+
+    def finish(self, item: Any) -> Any:
+        """A delivered (step, batch) as the caller receives it, after every stage (to_numpy: host copies)."""
+        return item
 
 
 class TorchLibrary(Library):
@@ -227,11 +234,111 @@ class JaxLibrary(Library):
         return x.nbytes if any(d.platform == "gpu" for d in x.devices()) else 0
 
 
-_LIBRARIES: dict[str, type[Library]] = {"torch": TorchLibrary, "jax": JaxLibrary}
+class DLPackLibrary(Library):
+    """No array library (Pipeline.to_dlpack): batch arrays are forebay's own device tensors
+    (forebay._forebay.GpuTensor: DLPack producers, or raw pointers through GpuTensor.export(stream)),
+    per-sample metadata NumPy arrays on the host. Map stages run inline; forebay's own stages (augment,
+    geometric, mixup, ...) take and return forebay tensors."""
+
+    name = "dlpack"
+
+    def __init__(self, device: int) -> None:
+        super().__init__(device)
+        from forebay import _forebay
+
+        self._fb = _forebay
+
+    def wrap(self, t: DLPack) -> Array:
+        return t
+
+    def host(self, a: npt.ArrayLike, dtype: str | None = None) -> Array:
+        import numpy as np
+
+        return np.asarray(a, dtype)
+
+    def device(self, a: npt.ArrayLike, dtype: str | None = None) -> Array:
+        # (no array library to place small arrays on the GPU with: per-sample metadata stays on the host)
+        return self.host(a, dtype)
+
+    def bytes_as(self, x: Array, dtype: str, shape: Sequence[int]) -> Array:
+        import math
+
+        import numpy as np
+
+        def size(name: str) -> int:
+            return 2 if name == "bfloat16" else np.dtype(name).itemsize
+
+        n = math.prod(x.shape) * size(x.dtype)
+        return x.reinterpret(dtype, [n // (size(dtype) * max(math.prod(shape), 1)), *shape])
+
+    def _unsupported(self, what: str) -> NotImplementedError:
+        return NotImplementedError(f"forebay: {what} needs an array library: use to_torch / to_jax "
+                                   "(to_dlpack delivers forebay's tensors as they are)")
+
+    def to_float(self, x: Array) -> Array:
+        raise self._unsupported("patches(intensity=)")
+
+    def clip(self, x: Array, lo: float, hi: float) -> Array:
+        raise self._unsupported("patches(intensity=)")
+
+    def is_array(self, x: object) -> bool:
+        return isinstance(x, self._fb.GpuTensor)
+
+    def copy(self, x: Array) -> Array:
+        raise self._unsupported("copying a batch (Pipeline.ceiling)")
+
+    def synchronize(self) -> None:
+        self._fb.cuda_synchronize(self.index)
+
+    def device_nbytes(self, x: Array) -> int:
+        return int(x.nbytes) if isinstance(x, self._fb.GpuTensor) else 0
+
+
+class NumpyLibrary(DLPackLibrary):
+    """Host NumPy arrays (Pipeline.to_numpy): forebay's stages run on the GPU as in to_dlpack, then each
+    delivered batch's device tensors are copied to the host (a synchronous device-to-host copy per array:
+    for inspection and CPU consumers, not for feeding a GPU). bfloat16 arrays need ml_dtypes."""
+
+    name = "numpy"
+
+    def finish(self, item: Any) -> Any:
+        step, b = item
+        if isinstance(b, list):
+            return step, [self._host_batch(x) for x in b]
+        return step, self._host_batch(b)
+
+    def _host_batch(self, b: Any) -> Any:
+        if not isinstance(b, dict):
+            return b
+        return {k: self.to_host(v) if isinstance(v, self._fb.GpuTensor) else v for k, v in b.items()}
+
+    def to_host(self, t: Any) -> Any:
+        """Forebay tensor `t` as a NumPy array (copied; consumes `t`)."""
+        import numpy as np
+
+        if t.dtype == "bfloat16":
+            try:
+                import ml_dtypes
+            except ImportError:
+                raise TypeError("forebay: a bfloat16 batch array as NumPy needs ml_dtypes (pip install ml_dtypes)") from None
+            dt = np.dtype(ml_dtypes.bfloat16)
+        else:
+            dt = np.dtype(t.dtype)
+        raw = np.empty(t.nbytes, np.uint8)
+        shape, strides = list(t.shape), t.strides
+        t.copy_to_host(raw)
+        if strides is None:
+            return raw.view(dt).reshape(shape)
+        flat = raw.view(dt)
+        return np.ascontiguousarray(np.lib.stride_tricks.as_strided(flat, shape, [s * dt.itemsize for s in strides]))
+
+
+_LIBRARIES: dict[str, type[Library]] = {"torch": TorchLibrary, "jax": JaxLibrary, "dlpack": DLPackLibrary,
+                                         "numpy": NumpyLibrary}
 
 
 def adapter(name: str, device: int) -> Library:
-    """The Library adapter for array library `name` ("torch", "jax") on CUDA device `device`."""
+    """The Library adapter for array library `name` ("torch", "jax", "dlpack", "numpy") on CUDA device `device`."""
     if name not in _LIBRARIES:
         raise ValueError(f"forebay: array library {name!r}: one of {sorted(_LIBRARIES)}")
     return _LIBRARIES[name](device)

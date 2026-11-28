@@ -21,6 +21,14 @@ pub struct GpuTensor {
     inner: Mutex<Option<DeviceTensor>>,
     #[pyo3(get)]
     shape: Vec<i64>,
+    /// Element strides (None: contiguous).
+    #[pyo3(get)]
+    strides: Option<Vec<i64>>,
+    /// The dtype's name ("uint8", "float32", ...).
+    #[pyo3(get)]
+    dtype: &'static str,
+    /// The CUDA device ordinal.
+    #[pyo3(get)]
     device: i32,
 }
 
@@ -28,9 +36,147 @@ impl From<DeviceTensor> for GpuTensor {
     fn from(t: DeviceTensor) -> Self {
         GpuTensor {
             shape: t.shape.clone(),
+            strides: t.strides.clone(),
+            dtype: t.dtype.name(),
             device: t.device,
             inner: Mutex::new(Some(t)),
         }
+    }
+}
+
+/// The tensor out of `slot` (each forebay tensor is handed over once).
+fn take(slot: &Mutex<Option<DeviceTensor>>) -> PyResult<DeviceTensor> {
+    slot.lock()
+        .unwrap()
+        .take()
+        .ok_or_else(|| PyRuntimeError::new_err("tensor already exported"))
+}
+
+/// A consumer stream argument (DLPack's convention): 1 = the legacy default stream, 2 = the
+/// per-thread default stream, else a CUstream handle. 0 is ambiguous and rejected.
+fn consumer_stream(stream: isize) -> PyResult<cudarc::driver::sys::CUstream> {
+    match stream {
+        0 => Err(PyValueError::new_err(
+            "stream 0 is ambiguous: pass 1 for the legacy default stream, 2 for the per-thread one, or a CUstream handle",
+        )),
+        1 => Ok(std::ptr::null_mut()),
+        2 => Ok(0x2 as cudarc::driver::sys::CUstream),
+        p if p < 0 => Err(PyValueError::new_err("stream: a CUstream handle, 1 or 2")),
+        p => Ok(p as cudarc::driver::sys::CUstream),
+    }
+}
+
+/// The __cuda_array_interface__ typestr of a dtype (None: bfloat16 has none).
+fn typestr(d: DType) -> Option<&'static str> {
+    Some(match d {
+        DType::U8 => "|u1",
+        DType::Bool => "|b1",
+        DType::I16 => "<i2",
+        DType::U16 => "<u2",
+        DType::I32 => "<i4",
+        DType::I64 => "<i8",
+        DType::F16 => "<f2",
+        DType::F32 => "<f4",
+        DType::F64 => "<f8",
+        DType::BF16 => return None,
+    })
+}
+
+/// A forebay tensor exported to a raw-pointer consumer (GpuTensor.export): the memory at `ptr`
+/// stays valid until release() (or a `with` block's end, or garbage collection). The export stream
+/// waits for the tensor to be ready; queue all work on that stream: on release the buffer is reused
+/// only after the work queued there so far. Also a `__cuda_array_interface__` (v3) producer.
+#[pyclass(module = "forebay._forebay")]
+pub struct DeviceView {
+    inner: Mutex<Option<DeviceTensor>>,
+    #[pyo3(get)]
+    shape: Vec<i64>,
+    #[pyo3(get)]
+    strides: Option<Vec<i64>>,
+    #[pyo3(get)]
+    dtype: &'static str,
+    #[pyo3(get)]
+    device: i32,
+    /// Bytes from the first element to one past the last.
+    #[pyo3(get)]
+    nbytes: usize,
+    /// The stream given to export().
+    #[pyo3(get)]
+    stream: isize,
+    ptr: u64,
+    dt: DType,
+}
+
+#[pymethods]
+impl DeviceView {
+    /// The device address of the first element (raises once released).
+    #[getter]
+    fn ptr(&self) -> PyResult<u64> {
+        if self.inner.lock().unwrap().is_none() {
+            return Err(PyRuntimeError::new_err("DeviceView already released"));
+        }
+        Ok(self.ptr)
+    }
+
+    #[getter]
+    fn released(&self) -> bool {
+        self.inner.lock().unwrap().is_none()
+    }
+
+    /// Give the memory back to forebay (after the work queued on the export stream so far).
+    /// Idempotent.
+    fn release(&self, py: Python<'_>) {
+        let t = self.inner.lock().unwrap().take();
+        py.detach(move || drop(t));
+    }
+
+    fn __enter__(slf: Py<Self>) -> Py<Self> {
+        slf
+    }
+
+    #[pyo3(signature = (*_exc))]
+    fn __exit__(&self, py: Python<'_>, _exc: &Bound<'_, pyo3::types::PyTuple>) -> bool {
+        self.release(py);
+        false
+    }
+
+    /// CUDA Array Interface v3 (Numba, CuPy, PyCUDA): strides in bytes; `stream` is the export
+    /// stream (a consumer on another stream synchronises with it).
+    #[getter]
+    fn __cuda_array_interface__<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+        let ts = typestr(self.dt).ok_or_else(|| {
+            PyValueError::new_err(
+                "bfloat16 has no __cuda_array_interface__ typestr: use DLPack (GpuTensor.__dlpack__)",
+            )
+        })?;
+        let d = pyo3::types::PyDict::new(py);
+        d.set_item("shape", pyo3::types::PyTuple::new(py, &self.shape)?)?;
+        d.set_item("typestr", ts)?;
+        d.set_item("data", (self.ptr()?, false))?;
+        d.set_item("version", 3)?;
+        match &self.strides {
+            Some(st) => {
+                let b: Vec<i64> = st.iter().map(|s| s * self.dt.size() as i64).collect();
+                d.set_item("strides", pyo3::types::PyTuple::new(py, b)?)?
+            }
+            None => d.set_item("strides", py.None())?,
+        }
+        d.set_item("stream", self.stream)?;
+        Ok(d)
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "DeviceView({} {:?} on cuda:{}, stream {:#x}{})",
+            self.dtype,
+            self.shape,
+            self.device,
+            self.stream,
+            if self.released() { ", released" } else { "" }
+        )
     }
 }
 
@@ -82,6 +228,87 @@ impl GpuTensor {
         let _ = (max_version, dl_device);
         export_dlpack(py, &self.inner, stream, copy)
     }
+
+    /// The number of dimensions.
+    #[getter]
+    fn ndim(&self) -> usize {
+        self.shape.len()
+    }
+
+    fn __repr__(&self) -> String {
+        let gone = self.inner.lock().unwrap().is_none();
+        format!(
+            "GpuTensor({} {:?} on cuda:{}{})",
+            self.dtype,
+            self.shape,
+            self.device,
+            if gone { ", handed over" } else { "" }
+        )
+    }
+
+    /// Bytes from the first element to one past the last the strides reach (= the element bytes
+    /// when contiguous): the size of the host buffer copy_to_host() fills.
+    #[getter]
+    fn nbytes(&self) -> PyResult<usize> {
+        let g = self.inner.lock().unwrap();
+        Ok(g.as_ref()
+            .ok_or_else(|| PyRuntimeError::new_err("tensor already exported"))?
+            .span_bytes())
+    }
+
+    /// Hand the tensor to a raw-pointer consumer on CUDA stream `stream` (1: the legacy default
+    /// stream, 2: the per-thread default stream, else a CUstream handle): the stream waits until
+    /// the tensor is ready. Consumes the tensor (like DLPack export).
+    fn export(&self, stream: isize) -> PyResult<DeviceView> {
+        let s = consumer_stream(stream)?;
+        let mut t = take(&self.inner)?;
+        t.export_to(Some(s)).map_err(err)?;
+        Ok(DeviceView {
+            shape: t.shape.clone(),
+            strides: t.strides.clone(),
+            dtype: t.dtype.name(),
+            device: t.device,
+            nbytes: t.span_bytes(),
+            stream,
+            ptr: t.ptr(),
+            dt: t.dtype,
+            inner: Mutex::new(Some(t)),
+        })
+    }
+
+    /// The same bytes as `dtype` (a dtype name) with `shape` (contiguous tensors; the byte count
+    /// must match). Consumes this tensor; returns the new one.
+    fn reinterpret(&self, dtype: &str, shape: Vec<i64>) -> PyResult<GpuTensor> {
+        let d = DType::parse(dtype).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let mut t = take(&self.inner)?;
+        if let Err(e) = t.reinterpret(d, shape) {
+            *self.inner.lock().unwrap() = Some(t);
+            return Err(PyValueError::new_err(e.to_string()));
+        }
+        Ok(GpuTensor::from(t))
+    }
+
+    /// Copy the tensor into `out` (a writable, C-contiguous buffer of exactly `nbytes` bytes, e.g.
+    /// a NumPy array), after it is ready; returns once done (the GIL is released meanwhile).
+    /// Consumes the tensor: its buffer goes back to forebay.
+    fn copy_to_host(&self, py: Python<'_>, out: &Bound<'_, PyAny>) -> PyResult<()> {
+        let buf = pyo3::buffer::PyBuffer::<u8>::get(out)?;
+        if buf.readonly() || !buf.is_c_contiguous() {
+            return Err(PyValueError::new_err(
+                "copy_to_host: `out` must be a writable C-contiguous buffer",
+            ));
+        }
+        let t = take(&self.inner)?;
+        let n = buf.len_bytes();
+        let addr = buf.buf_ptr() as usize;
+        py.detach(move || {
+            // SAFETY: `buf` (held by the caller's frame until we return) is a writable, contiguous
+            // buffer of `n` bytes; nothing else writes it while the GIL is released here.
+            let dst = unsafe { std::slice::from_raw_parts_mut(addr as *mut u8, n) };
+            t.copy_to_host(dst)
+        })
+        .map_err(err)
+    }
 }
 
 /// The one DLPack export of forebay's device tensors (lane batches, executor outputs, decoded
@@ -99,11 +326,7 @@ pub(crate) fn export_dlpack<'py>(
             "forebay tensors are exported without copying",
         ));
     }
-    let t = slot
-        .lock()
-        .unwrap()
-        .take()
-        .ok_or_else(|| PyRuntimeError::new_err("tensor already exported"))?;
+    let t = take(slot)?;
     let consumer = stream.filter(|&s| s != -1).map(|s| match s {
         1 => std::ptr::null_mut(),
         2 => 0x2 as cudarc::driver::sys::CUstream,
@@ -2827,6 +3050,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(png_to_fbzc, m)?)?;
     m.add_function(wrap_pyfunction!(decode_lossless, m)?)?;
     m.add_class::<GpuTensor>()?;
+    m.add_class::<DeviceView>()?;
     m.add_class::<ImageLane>()?;
     m.add_class::<ImagePlanner>()?;
     m.add_class::<AudioPlanner>()?;

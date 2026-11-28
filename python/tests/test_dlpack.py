@@ -1,0 +1,143 @@
+"""Pipeline.to_dlpack / to_numpy: batches without an array library. Batch arrays are forebay's own device
+tensors (DLPack producers, or raw pointers through GpuTensor.export) or host NumPy copies; they must equal
+to_torch's. GPU part: FOREBAY_GPU_TESTS=1 and a CUDA build."""
+import os
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+import forebay as fb
+from forebay import _forebay
+
+gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA,
+                         reason="needs FOREBAY_GPU_TESTS=1 and a CUDA build of forebay")
+
+
+def _folder(tmp_path, n=40):
+    from PIL import Image
+
+    from forebay.tools.index_files import index_files
+
+    rng = np.random.default_rng(0)
+    img = tmp_path / "img" / "a"
+    img.mkdir(parents=True)
+    for i in range(n):
+        h, w = int(rng.integers(80, 160)), int(rng.integers(80, 160))
+        y, x = np.mgrid[0:h, 0:w]
+        a = np.stack([(x * 255 // w), (y * 255 // h), ((x + y + 37 * i) % 256)], -1).astype(np.uint8)
+        Image.fromarray(a).save(img / f"{i:03d}.jpg", quality=90)
+    root = str(tmp_path / "ds")
+    os.makedirs(root)
+    index_files(root, str(tmp_path / "img" / "**" / "*.jpg"))
+    return root
+
+
+def _pipe(root, **kw):
+    return (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=8, seed=1, shuffle=fb.Shuffle.NONE))
+            .image(size=48, crop=fb.Crop.CENTER, crop_resize=56, **kw))
+
+
+def _first(p, n=2):
+    out = []
+    it = iter(p)
+    for i, (_, b) in enumerate(it):
+        out.append(b)
+        if i + 1 == n:
+            break
+    it.close()
+    return out
+
+
+def test_libraries_registered():
+    from forebay.arrays import adapter
+
+    assert {"dlpack", "numpy"} <= set(fb.arrays._LIBRARIES)
+    with pytest.raises(ValueError, match="dlpack"):
+        adapter("tensorflow", 0)
+
+
+@gpu
+def test_dlpack_batches_equal_torch(tmp_path):
+    torch = pytest.importorskip("torch")
+    root = _folder(tmp_path)
+    ref = [b["image"].cpu().numpy() for b in _first(_pipe(root).to_torch("cuda:0", threads=2))]
+    got = _first(_pipe(root).to_dlpack(0, threads=2))
+    t = got[0]["image"]
+    assert isinstance(t, _forebay.GpuTensor) and t.dtype == "uint8" and t.shape == [8, 3, 48, 48]
+    assert t.strides is None and t.device == 0 and t.nbytes == 8 * 3 * 48 * 48
+    assert isinstance(got[0]["label"], np.ndarray) and isinstance(got[0]["row"], (list, np.ndarray))
+    # Any DLPack consumer: torch here (consumes the tensor, once).
+    a = torch.from_dlpack(t)
+    assert np.array_equal(a.cpu().numpy(), ref[0])
+    with pytest.raises(RuntimeError, match="already exported"):
+        t.__dlpack__()
+    # Raw pointer export on a stream, read through __cuda_array_interface__ (zero-copy).
+    s = torch.cuda.Stream()
+    with got[1]["image"].export(s.cuda_stream) as v:
+        cai = v.__cuda_array_interface__
+        assert cai["version"] == 3 and cai["typestr"] == "|u1" and cai["shape"] == (8, 3, 48, 48)
+        assert cai["data"] == (v.ptr, False) and cai["stream"] == s.cuda_stream and cai["strides"] is None
+        assert v.nbytes == 8 * 3 * 48 * 48 and v.dtype == "uint8"
+        with torch.cuda.stream(s):
+            b = torch.as_tensor(v, device="cuda").clone()
+        s.synchronize()
+    assert v.released
+    with pytest.raises(RuntimeError, match="released"):
+        v.ptr  # noqa: B018
+    v.release()  # (idempotent)
+    assert np.array_equal(b.cpu().numpy(), ref[1])
+
+
+@gpu
+def test_export_rejects_ambiguous_stream_and_reinterprets(tmp_path):
+    root = _folder(tmp_path)
+    (b,) = _first(_pipe(root).to_dlpack(0, threads=2), 1)
+    t = b["image"]
+    with pytest.raises(ValueError, match="ambiguous"):
+        t.export(0)
+    with pytest.raises(ValueError, match="bytes"):
+        t.reinterpret("float32", [7])
+    u = t.reinterpret("int32", [8, 3 * 48 * 48 // 4])   # (the failed call left `t` usable)
+    assert u.dtype == "int32" and u.shape == [8, 3 * 48 * 48 // 4]
+    with pytest.raises(RuntimeError, match="already exported"):
+        t.nbytes  # noqa: B018
+    out = np.empty(u.nbytes, np.uint8)
+    u.copy_to_host(out)
+    assert out.any()
+
+
+@gpu
+def test_numpy_batches_equal_torch(tmp_path):
+    pytest.importorskip("torch")
+    root = _folder(tmp_path)
+    aug = (fb.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25)),)
+    ref = _first(_pipe(root).augment(*aug).to_torch("cuda:0", threads=2))
+    got = _first(_pipe(root).augment(*aug).to_numpy(0, threads=2))
+    for r, g in zip(ref, got):
+        assert isinstance(g["image"], np.ndarray) and g["image"].dtype == np.float32
+        assert np.array_equal(g["image"], r["image"].cpu().numpy())
+        assert np.array_equal(g["label"], r["label"].cpu().numpy())
+
+
+@gpu
+def test_numpy_needs_no_torch(tmp_path):
+    """to_numpy / to_dlpack iterate, forebay's own GPU stages included, with torch and JAX unimportable (the only
+    mandatory dependency is NumPy)."""
+    root = _folder(tmp_path)
+    code = f"""
+import sys
+sys.modules["torch"] = None; sys.modules["jax"] = None
+import forebay as fb
+p = (fb.Pipeline(fb.Plan(fb.Dataset({root!r}), batch=8, shuffle=fb.Shuffle.NONE))
+     .image(size=48, crop=fb.Crop.CENTER, crop_resize=56)
+     .augment(fb.HFlip(0.5), fb.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25))).to_numpy(0, threads=2))
+it = iter(p)
+_, b = next(it)
+it.close()
+assert b["image"].shape == (8, 3, 48, 48) and b["image"].dtype == "float32", b["image"]
+print("ok")
+"""
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300, cwd="/tmp")
+    assert r.returncode == 0 and "ok" in r.stdout, r.stderr[-3000:]

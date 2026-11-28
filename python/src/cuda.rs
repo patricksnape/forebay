@@ -151,6 +151,16 @@ fn cuda_compute_capability(device: usize) -> PyResult<(i32, i32)> {
     ))
 }
 
+/// Wait until all work queued on CUDA device `device` (its primary context, every stream) is done;
+/// the GIL is released meanwhile. For callers without an array library (Pipeline.to_dlpack).
+#[pyfunction]
+fn cuda_synchronize(py: Python<'_>, device: usize) -> PyResult<()> {
+    let ctx = cudarc::driver::CudaContext::new(device)
+        .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("{e:?}")))?;
+    py.detach(|| ctx.synchronize())
+        .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("{e:?}")))
+}
+
 /// Hand Rust's kernel launcher a cubin Triton compiled for this GPU (forebay.kernels.ensure_compiled):
 /// `meta` is forebay.kernels.aot's JSON.
 #[pyfunction]
@@ -179,6 +189,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<VideoDecoder>()?;
     m.add_class::<Frame>()?;
     m.add_function(wrap_pyfunction!(cuda_compute_capability, m)?)?;
+    m.add_function(wrap_pyfunction!(cuda_synchronize, m)?)?;
     m.add_function(wrap_pyfunction!(register_triton_kernel, m)?)?;
     m.add_function(wrap_pyfunction!(triton_kernel_source, m)?)?;
     Ok(())

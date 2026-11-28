@@ -622,7 +622,8 @@ class Pipeline:
     _more_images: tuple[_Image, ...] = ()
     _manifest: str | None = None
     _device: int = 0
-    #: The array library batches are handed to: "torch" (to_torch) or "jax" (to_jax).
+    #: The array library batches are handed to: "torch" (to_torch), "jax" (to_jax), "dlpack" (to_dlpack: forebay's
+    #: own tensors) or "numpy" (to_numpy: host copies).
     _library: str = "torch"
     #: Decode / worker threads per lane; None: this machine's cores (forebay.host.cores()) - see _worker_threads.
     _threads: int | None = None
@@ -1019,6 +1020,43 @@ class Pipeline:
                           io_limit=io_limit, max_failures=max_failures, max_failure_rate=max_failure_rate,
                           tuning=tuning)
         return replace(p, _library="jax")
+
+    def to_dlpack(self, device: int = 0, threads: int | None = None, lookahead: int | None = None,
+                  max_batches_out: int | None = None, io_limit: int | None = None,
+                  max_failures: int | None = None, max_failure_rate: float | None = None,
+                  tuning: Tuning | None = None) -> Pipeline:
+        """to_torch without an array library: batch arrays are forebay's device tensors on CUDA device
+        `device` (forebay._forebay.GpuTensor), per-sample metadata NumPy arrays. Each tensor is handed over
+        once, either:
+
+        - through DLPack, to any consumer: `cupy.from_dlpack(t)`, `tf.experimental.dlpack.from_dlpack(
+          t.__dlpack__(stream=s))`, ...: the consumer's stream waits for the tensor (no host sync), and
+          forebay reuses the buffer only after the work the consumer queued before freeing it; or
+        - as a raw pointer: `with t.export(stream) as v:` (v.ptr, v.shape, v.strides (elements; None:
+          contiguous), v.dtype, v.nbytes, and `__cuda_array_interface__` for Numba / CuPy / PyCUDA).
+          `stream` (a CUstream handle, 1 = legacy default, 2 = per-thread default) waits for the tensor;
+          queue all work on the memory on that stream: on release (the `with` block's end,
+          v.release(), or garbage collection) the buffer is reused only after the work queued there
+          so far.
+
+        No PyTorch / JAX needed. forebay's stages (.augment, .geometric, .mixup, kernels) run as in
+        to_torch; Python .map stages receive these tensors and run inline."""
+        p = self.to_torch(device, threads=threads, lookahead=lookahead, max_batches_out=max_batches_out,
+                          io_limit=io_limit, max_failures=max_failures, max_failure_rate=max_failure_rate,
+                          tuning=tuning)
+        return replace(p, _library="dlpack")
+
+    def to_numpy(self, device: int = 0, threads: int | None = None, lookahead: int | None = None,
+                 max_batches_out: int | None = None, io_limit: int | None = None,
+                 max_failures: int | None = None, max_failure_rate: float | None = None,
+                 tuning: Tuning | None = None) -> Pipeline:
+        """to_dlpack, then every batch array copied to a host NumPy array once all stages have run (a
+        synchronous device-to-host copy per array, on forebay's streams): for inspecting data and CPU
+        consumers. Decoding still runs on CUDA device `device`; feeding a GPU this way costs two copies
+        (use to_torch / to_jax / to_dlpack). bfloat16 arrays need ml_dtypes."""
+        return replace(self.to_dlpack(device, threads=threads, lookahead=lookahead, max_batches_out=max_batches_out,
+                                      io_limit=io_limit, max_failures=max_failures,
+                                      max_failure_rate=max_failure_rate, tuning=tuning), _library="numpy")
 
     @property
     def _lib(self) -> Library:
@@ -1534,6 +1572,8 @@ class Pipeline:
                     n_of: Callable[[_Step], int]) -> Iterator[_Step]:
         import time
 
+        lib = self._lib
+
         while True:
             t = time.perf_counter()
             if _TRACING[0] or nsys:
@@ -1546,6 +1586,7 @@ class Pipeline:
                 rec("python.wait", w0, st["step_ns"])
             else:
                 item = next(gen)
+            item = lib.finish(item)  # (to_numpy: the host copies count as loader time)
             now = time.perf_counter()
             st["waits"].append(now - t)
             st["waits"] = st["waits"][-10000:]
