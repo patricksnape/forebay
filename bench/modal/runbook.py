@@ -448,8 +448,7 @@ def step_closeout(box_s=300):
     """Training contention with uploads issued ahead on helper threads (prefetch default 2): rn18@160 CPU decode
     (prefetch default vs 0), rn18@160 engine share 0.3, rn50@160 CPU decode; 4 joint steps profiled."""
     link()
-    runs = [("resnet18", 160, 1024, "cpu", None), ("resnet18", 160, 1024, "cpu", 0),
-            ("resnet18", 160, 1024, "hardware", None)]
+    runs = [("resnet18", 160, 1024, "cpu", None)]
     for arch, res, batch, jpeg, pf in runs:
         tag = f"closeout-{arch}-{res}-{jpeg}-pf{'auto' if pf is None else pf}"
         cmd = [PY, "-u", "/home/psnape/git/forebay/bench/train/contention.py",
