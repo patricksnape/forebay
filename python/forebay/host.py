@@ -1,5 +1,6 @@
-"""What this process may use of the host: CPU cores and RAM, read from the CPU affinity mask, cgroup v2
-or v1 limits and /proc/meminfo, whichever is smallest.
+"""What this process may use of the host: CPU cores and RAM.
+
+Read from the CPU affinity mask, cgroup v2 or v1 limits and /proc/meminfo, whichever is smallest.
 
 Some sandboxes hide their limits (gVisor-based containers such as Modal's report the host's RAM and
 cores, with no cgroup files). There, state them once per process with forebay.host.limits(cores=,
@@ -13,8 +14,17 @@ _LIMITS: dict[str, int | None] = {"cores": None, "ram_bytes": None}
 
 
 def limits(cores: int | None = None, ram_gb: float | None = None) -> None:
-    """State this process's CPU cores and RAM when the host cannot tell (None: detect). The stated
-    values cap what is detected, never raise it."""
+    """State this process's CPU cores and RAM when the host cannot tell.
+
+    The stated values cap what is detected, never raise it.
+
+    Args:
+        cores: CPU cores this process may use. `None`: detect.
+        ram_gb: RAM in GB this process may use. `None`: detect.
+
+    Raises:
+        ValueError: `cores` is below 1 or `ram_gb` is not positive.
+    """
     if cores is not None and int(cores) < 1:
         raise ValueError("cores: at least 1")
     if ram_gb is not None and ram_gb <= 0:
@@ -24,8 +34,9 @@ def limits(cores: int | None = None, ram_gb: float | None = None) -> None:
 
 
 def _cgroup_dirs() -> list[str]:
-    """This process's cgroup directories, innermost first (v2 unified path, then v1 per-controller
-    mounts under /sys/fs/cgroup/<controller>)."""
+    """Return this process's cgroup directories, innermost first.
+
+    The v2 unified path comes first, then the v1 per-controller mounts under /sys/fs/cgroup/<controller>."""
     out: list[str] = []
     try:
         with open("/proc/self/cgroup") as f:
@@ -67,8 +78,10 @@ def _cgroup_cpu_limit() -> float | None:
 
 
 def cores() -> int:
-    """CPU cores this process may use: the affinity mask, capped by a cgroup CPU quota and by
-    limits(cores=)."""
+    """Return the CPU cores this process may use.
+
+    This is the affinity mask, capped by a cgroup CPU quota and by `limits(cores=)`; at least 1.
+    """
     try:
         n = len(os.sched_getaffinity(0))
     except (AttributeError, OSError):
@@ -90,9 +103,11 @@ def _meminfo(key: str) -> int | None:
 
 
 def available_ram_bytes() -> int:
-    """Host RAM this process can still use: MemAvailable, under a cgroup v2 / v1 memory limit the limit
-    minus what the group uses, and under limits(ram_gb=) that minus this process's resident set,
-    whichever is smallest."""
+    """Return the host RAM in bytes this process can still use.
+
+    This is the smallest of: `MemAvailable`; under a cgroup v2 or v1 memory limit, the limit minus
+    what the group uses; and under `limits(ram_gb=)`, that limit minus this process's resident set.
+    """
     avail = _meminfo("MemAvailable") or 0
     for d in _cgroup_dirs():
         for lim_f, use_f in (("memory.max", "memory.current"), ("memory.limit_in_bytes", "memory.usage_in_bytes")):
@@ -106,7 +121,7 @@ def available_ram_bytes() -> int:
 
 
 def rss_bytes() -> int:
-    """This process's resident set size."""
+    """Return this process's resident set size in bytes (0 if `/proc/self/statm` is unreadable)."""
     v = _read("/proc/self/statm")
     if v:
         return int(v.split()[1]) * os.sysconf("SC_PAGE_SIZE")

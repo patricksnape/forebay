@@ -1,12 +1,14 @@
-"""Union several forebay datasets into one (tf.data's sample_from_datasets / choose_from_datasets):
+"""Union several forebay datasets into one (tf.data's `sample_from_datasets` / `choose_from_datasets`).
 
-    forebay.tools.union.union("s3://bucket/mix", ["s3://bucket/a", "s3://bucket/b"], names=["web", "books"])
-    plan = fb.Plan(fb.Dataset("s3://bucket/mix"), weights=fb.Mixture("dataset", proportion={"web": .7, "books": .3}))
+```python
+forebay.tools.union.union("s3://bucket/mix", ["s3://bucket/a", "s3://bucket/b"], names=["web", "books"])
+plan = fb.Plan(fb.Dataset("s3://bucket/mix"), weights=fb.Mixture("dataset", proportion={"web": .7, "books": .3}))
+```
 
 The union is a manifest only (nothing copied): rows of every dataset in order, object indices
 offset, each dataset's objects named as it is found now; blob columns and scalar columns are the
-union (missing values: empty blobs / nulls) plus a `dataset` category column. Mixtures, where=,
-rules, resume and plan_view then work across datasets like within one. All datasets live in one
+union (missing values: empty blobs / nulls) plus a `dataset` category column. Mixtures, `where=`,
+rules, resume and `plan_view` then work across datasets like within one. All datasets live in one
 store (filesystem / bucket / host).
 """
 from __future__ import annotations
@@ -58,7 +60,20 @@ def _objects_at(objects: Iterable[str], built_from: str, now: str) -> list[str]:
 
 def union(out: str, datasets: Sequence["str | Dataset"], names: Sequence[str] | None = None,
           endpoint: str | None = None) -> str:
-    """Write the union manifest of `datasets` (URIs, or fb.Dataset) at `out`. Returns its location."""
+    """Write the union manifest of several datasets.
+
+    Args:
+        out: Where to write the manifest, in the same store as the datasets.
+        datasets: The datasets, as URIs or [`fb.Dataset`][forebay.Dataset].
+        names: One name per dataset, the values of the `dataset` column. `None`: each URI's last path component.
+        endpoint: An S3 endpoint override (e.g. MinIO). `None`: the default.
+
+    Returns:
+        The manifest's location.
+
+    Raises:
+        ValueError: The names are not distinct, or the datasets and `out` are not in one store.
+    """
     uris = [d if isinstance(d, str) else d.uri for d in datasets]
     names = list(names) if names else [os.path.basename(u.rstrip("/")) or f"d{i}" for i, u in enumerate(uris)]
     if len(set(names)) != len(names):

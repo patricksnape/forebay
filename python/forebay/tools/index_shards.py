@@ -1,4 +1,5 @@
 """Index WebDataset-style tar shards (and STORED zip archives) as a forebay dataset, zero copy.
+
 Shards may be local, on s3:// (listed by pattern) or http(s):// (pass the shard list);
 indexing reads only headers, with ranged reads.
 
@@ -48,8 +49,9 @@ def _split(name: str) -> tuple[str, str]:
 
 
 def _tar_members(f: IO[bytes], keep: Callable[[str], bool] | None = None) -> Iterator[tuple[str, int, int, bytes | None]]:
-    """(member name, data offset, size, payload) of a tar file's regular members (seekable file
-    object); payload: the bytes of members `keep(name)` selects (read while scanning, where they
+    """The regular members of a tar file (seekable file object).
+
+    Yields (member name, data offset, size, payload); payload: the bytes of members `keep(name)` selects (read while scanning, where they
     sit right after their header: no second pass over the shard), else None."""
     with tarfile.open(fileobj=f, mode="r:") as t:
         for m in t:
@@ -63,7 +65,9 @@ def _tar_members(f: IO[bytes], keep: Callable[[str], bool] | None = None) -> Ite
 
 
 def _zip_members(f: IO[bytes], name: str) -> Iterator[tuple[str, int, int, int | None]]:
-    """(member name, data offset, size, compressed size or None) of a zip's members: stored ones
+    """(member name, data offset, size, compressed size or None) of a zip's members.
+
+    Stored ones
     (None) are plain byte ranges, deflated ones the compressed range (inflated on read); other
     methods raise. The central directory comes from the end of the file, each member's data offset
     from its local header (whose extra field may differ from the central one)."""
@@ -97,8 +101,10 @@ def _shards(root: str, pattern: str, shards: Sequence[str] | None, endpoint: str
 
 def index(root: str, pattern: str = "*.tar", image_ext: Collection[str] = IMAGE_EXT, text_ext: Collection[str] = TEXT_EXT,
           out: str | None = None, shards: Sequence[str] | None = None, endpoint: str | None = None) -> str:
-    """Scan ROOT's shards (local, s3://; http(s):// with an explicit `shards` list) with
-    ranged reads (headers only, read ahead) and write the manifest (ROOT/_forebay, or `out`).
+    """Scan ROOT's shards with ranged reads and write the manifest (ROOT/_forebay, or `out`).
+
+    Shards: local, s3://; http(s):// with an explicit `shards` list.
+    Reads headers only, read ahead.
     Returns where it was written."""
     uris = _shards(root, pattern, shards, endpoint)
     if not uris:

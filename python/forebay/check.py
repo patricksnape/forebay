@@ -27,15 +27,25 @@ from forebay.spec import Distinct, Homogeneous, PerBatch, Rule
 if TYPE_CHECKING:
     from forebay import Pipeline
 
-#: Below this share of well-formed batches a rule is reported.
 WELL_FORMED_MIN = 0.95
-#: Remote plans above this many GETs per sample are reported.
+"""Below this share of well-formed batches a rule is reported."""
 GETS_PER_SAMPLE_MAX = 0.5
+"""Remote plans above this many GETs per sample are reported."""
 
 
 @dataclass
 class Issue:
-    severity: Severity  # ERROR (the spec cannot do what it says), WARNING (costly or degraded), INFO
+    """One problem `Pipeline.check()` found: what it is, the measured number, and the change that fixes it.
+
+    Args:
+        severity: `Severity.ERROR` (the spec cannot do what it says), `Severity.WARNING` (costly or
+            degraded) or `Severity.INFO`.
+        title: One-line name of the problem.
+        detail: The measured number or setting behind it.
+        fix: The change that addresses it (empty: none to suggest).
+    """
+
+    severity: Severity
     title: str
     detail: str
     fix: str = ""
@@ -46,15 +56,17 @@ class Issue:
 
 
 class CheckReport(list[Issue]):
-    """A list of Issues, worst first, with text()."""
+    """The `Issue`s `Pipeline.check()` found, worst first (errors, then warnings, then info)."""
 
     def text(self) -> str:
+        """Return one line per issue, with its fix indented below, or "check: no problems found"."""
         if not self:
             return "check: no problems found"
         return "\n".join(str(i) for i in self)
 
     @property
     def errors(self) -> list[Issue]:
+        """The issues with `Severity.ERROR`."""
         return [i for i in self if i.severity is Severity.ERROR]
 
 
@@ -223,7 +235,20 @@ def _plan_checks(pipe: Pipeline, steps: int) -> list[Issue]:
 
 
 def check(pipe: Pipeline, plan: bool = True, steps: int = 300, print_report: bool = True) -> CheckReport:
-    """Spec checks, and with `plan` the plan checks over `steps` planned steps (no IO)."""
+    """Check a pipeline's spec, and optionally its plan, before reading a byte.
+
+    Spec checks are instant (attributes and the compiled spec only). Plan checks run `plan_view` over
+    `steps` planned steps (no IO). Plan checks are skipped when a spec check found an error.
+
+    Args:
+        pipe: The pipeline to check.
+        plan: Also run the plan checks.
+        steps: Planned steps the plan checks cover.
+        print_report: Print the report.
+
+    Returns:
+        A `CheckReport`, worst issue first.
+    """
     issues = _spec_checks(pipe)
     if plan and not any(i.severity is Severity.ERROR for i in issues):
         issues += _plan_checks(pipe, steps)
@@ -234,7 +259,14 @@ def check(pipe: Pipeline, plan: bool = True, steps: int = 300, print_report: boo
 
 
 def warn_on_start(pipe: Pipeline) -> None:
-    """The spec checks as Python warnings (iteration start; errors raise in check() only)."""
+    """Emit the spec checks as Python warnings, at iteration start.
+
+    Errors and warnings are reported (errors only raise in `check()`); a check that itself fails is
+    skipped.
+
+    Args:
+        pipe: The pipeline starting to iterate.
+    """
     import warnings
 
     try:

@@ -1,5 +1,6 @@
-"""Compile forebay's Triton kernels ahead of time for Rust's launcher (forebay-cuda's triton
-module): cubin / PTX plus the launch metadata (name, num_warps, shared memory, the parameter count
+"""Compile forebay's Triton kernels ahead of time for Rust's launcher (forebay-cuda's triton module).
+
+Outputs cubin / PTX plus the launch metadata (name, num_warps, shared memory, the parameter count
 including Triton's scratch pointers, the source's sha256).
 
     python -m forebay.kernels.aot OUT_DIR [ARCH]   # NAME.cubin / .ptx / .json for this GPU (or ARCH)
@@ -34,8 +35,9 @@ KERNELS: dict[str, tuple[str, str, dict[str, str], dict[str, object], int]] = {}
 BASELINE_ARCH = 75
 
 def _declared() -> dict[str, tuple[Kernel, dict[str, str]]]:
-    """Every built-in kernel, declared as forebay.Kernel (the user kernel interface): {variant name:
-    (Kernel, dtypes)}."""
+    """Every built-in kernel, declared as forebay.Kernel (the user kernel interface).
+
+    {variant name: (Kernel, dtypes)}."""
     from forebay.heatmap import declarations as heatmap
     from forebay.kernels.signatures import declarations as rust
     from forebay.mixup import declarations as mixup
@@ -67,7 +69,9 @@ def source_sha256(name: str) -> str:
 
 def kernel_key(fn_name: str, sig: Mapping[str, str], consts: Mapping[str, object], warps: int, arch: int,
                sha: str) -> str:
-    """The cache key of a compiled kernel: everything that determines the binary, computable
+    """The cache key of a compiled kernel.
+
+    Everything that determines the binary, computable
     without Triton (so a cluster node finds its kernels without a compiler)."""
     import hashlib
 
@@ -122,7 +126,9 @@ _PTX_WARNED: set[tuple[str, int]] = set()
 
 def compile_fn(get_fn: Callable[[], object], fn_name: str, sig: dict[str, str], consts: Mapping[str, object], warps: int,
                arch: int, sha: str, label: str, into: str | None = None, ptx_only: bool = False) -> Compiled:
-    """The kernel for `arch`, in this order: a cached cubin (forebay.kernels.search_dirs; a lower
+    """The kernel for `arch`, in this order.
+
+    A cached cubin (forebay.kernels.search_dirs; a lower
     minor of the same major serves too); compiled by Triton when compiling is on and Triton is
     installed (get_fn() gives the @triton.jit function; only then is Triton needed), stored in the
     cache dir; else the cached PTX of an older architecture, compiled by the driver (slower code; a
@@ -207,7 +213,9 @@ def compile_kernel(name: str, arch: int | None = None, into: str | None = None, 
 
 def bundle(out: str, kernels: Kernel | Iterable[Kernel] = (), archs: Iterable[int] | None = None, builtins: bool = False,
            ptx: bool = False) -> list[tuple[str, int]]:
-    """Build a kernel directory offline for forebay.kernels.cache(out, compile=False): `kernels`
+    """Build a kernel directory offline for forebay.kernels.cache(out, compile=False).
+
+    `kernels`
     (forebay.Kernel declarations with `variants`) and, with builtins=True, forebay's own (they
     also ship as PTX in the wheel), for each of `archs` (10 x compute capability). ptx=True: PTX
     only, by default for the oldest architecture (sm_75): one portable bundle the driver compiles

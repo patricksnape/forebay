@@ -1,4 +1,6 @@
-"""RandAugment's kernels (launched from Rust by the augment executor): randaugment_hist (per image
+"""RandAugment's kernels (launched from Rust by the augment executor).
+
+randaugment_hist (per image
 R / G / B / gray histograms, only for images whose op needs them), randaugment_lut (every LUT op's tables in
 one launch), randaugment_mean (the gray mean PIL's contrast blends with), randaugment_apply (one layer's op per
 image: LUT, PIL affine, or a blend with a degenerate image). Op kinds / LUT ops are Rust enums
@@ -177,7 +179,9 @@ def randaugment_lut(hist, code, arg, out):
 
 @triton.jit
 def randaugment_mean(h_ptr, mean_ptr, HW):
-    """Per image: floor(sum(v x gray histogram[v]) / HW + 0.5), the mean PIL's contrast blends
+    """Per image: floor(sum(v x gray histogram[v]) / HW + 0.5).
+
+    The mean PIL's contrast blends
     with (an exact integer sum: equal to the float64 formula)."""
     img = tl.program_id(0).to(tl.int64)
     v = tl.arange(0, 256)

@@ -1,4 +1,6 @@
-"""Measure what near-lossless video would save on *your* frames (what `Pipeline.explain()` suggests
+"""Measure what near-lossless video would save on *your* frames.
+
+What `Pipeline.explain()` suggests
 for lossless image sequences such as optical-flow / depth / tracking frames stored as PNG).
 
     python -m forebay.tools.storage_probe FRAMES_DIR [FRAMES_DIR ...] [--frames 48] [--crf 10]

@@ -1,4 +1,6 @@
-"""A standard HTML report comparing sampling strategies for one pipeline: what each does to the
+"""A standard HTML report comparing sampling strategies for one pipeline.
+
+What each does to the
 labels over N epochs (diversity, clustering, pattern reuse) against what it costs to read.
 
 Everything comes from the deterministic plan (plan_view: no data is read, no GPU is needed), so
@@ -167,7 +169,9 @@ def _ticks(lo: float, hi: float, n: int = 5) -> list[float]:
 
 
 def _scatter(rows: Sequence[_Row]) -> str:
-    """Efficiency (predicted samples/s) vs diversity, one point per strategy; the frontier in the
+    """Efficiency (predicted samples/s) vs diversity, one point per strategy.
+
+    The frontier in the
     series hue, dominated strategies in gray."""
     W, H, L, R, T, B = 1060, 420, 64, 210, 16, 44
     xs: list[float] = [r["sps"] for r in rows]
@@ -287,7 +291,9 @@ def _multiples(rows: Sequence[_Row], epoch_steps: Sequence[int]) -> str:
 
 
 def _heatmaps(rows: Sequence[_Row], names: Collection[str], label_bins: int = 40, step_bins: int = 120) -> str:
-    """Label bins (rows, in label-id order) x step bins: how many samples of each label range each
+    """Label bins (rows, in label-id order) x step bins.
+
+    How many samples of each label range each
     stretch of training sees. A true shuffle is an even wash; clustered strategies show blocks."""
     sel = [r for r in rows if r["name"] in names]
     if not sel:
@@ -349,9 +355,10 @@ def compare(pipe: "Pipeline", strategies: Mapping[str, Mapping[str, Any]] | None
             decode_ms_per_sample: float | None = None, decode_threads: int = 1,
             heatmaps: Sequence[str] | None = None, title: str | None = None,
             theme_toggle: bool = True) -> dict[str, dict[str, Any]]:
-    """Write an HTML report comparing `strategies` (name -> Plan field overrides, e.g. {"shuffle": fb.Runs(64)}
-    or {"window": fb.Window(reuse=4), "rule": fb.Distinct()}) for an image pipeline over `epochs` epochs.
-    `storage`: PlanView.estimate's latency_ms / bandwidth_gbps / concurrency (defaults by source). Returns
+    """Write an HTML report comparing `strategies` for an image pipeline over `epochs` epochs.
+
+    `strategies`: name -> Plan field overrides, e.g. {"shuffle": fb.Runs(64)}
+    or {"window": fb.Window(reuse=4), "rule": fb.Distinct()}. `storage`: PlanView.estimate's latency_ms / bandwidth_gbps / concurrency (defaults by source). Returns
     the metrics per strategy."""
     strategies = strategies or DEFAULT_STRATEGIES
     storage = storage or {}

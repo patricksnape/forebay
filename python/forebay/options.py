@@ -1,13 +1,18 @@
-"""forebay's option values: every fixed set of choices is an enum here (re-exported as fb.<Name>), and
-parameterised choices are small frozen specs (fb.Runs(64), fb.Blocks(8, 64)).
+"""forebay's option values: enums for fixed sets of choices, frozen specs for parameterised ones.
 
-    fb.Pipeline(fb.Plan(ds, shuffle=fb.Runs(64))).image(crop=fb.Crop.CENTER, jpeg=fb.Jpeg.HARDWARE)
+Every fixed set of choices is an enum here (re-exported as `fb.<Name>`), and parameterised choices are small
+frozen specs (`fb.Runs(64)`, `fb.Blocks(8, 64)`).
 
-Strings are not accepted: Plan(shuffle="global") raises a TypeError naming fb.Shuffle.GLOBAL. A member's
+```python
+fb.Pipeline(fb.Plan(ds, shuffle=fb.Runs(64))).image(crop=fb.Crop.CENTER, jpeg=fb.Jpeg.HARDWARE)
+```
+
+Strings are not accepted: `Plan(shuffle="global")` raises a `TypeError` naming `fb.Shuffle.GLOBAL`. A member's
 `.value` is its wire name: what the Rust lanes, manifests and saved JSON (Tuning, kinds.json) use.
 
-Convention: an enum option's automatic choice is its AUTO member (fb.Decompress.AUTO); a numeric or other
-non-enum option's automatic choice is None (bake_for(frames=None): measured)."""
+Convention: an enum option's automatic choice is its `AUTO` member (`fb.Decompress.AUTO`); a numeric or other
+non-enum option's automatic choice is `None` (`bake_for(frames=None)`: measured).
+"""
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -19,7 +24,13 @@ _T = TypeVar("_T")
 
 
 class Option(Enum):
-    """Base of forebay's option enums."""
+    """Base of forebay's option enums.
+
+    Every fixed set of choices in forebay is a subclass. Parameters taking one accept only its members:
+    a string raises a `TypeError` naming the member to pass (see [`of`][forebay.options.Option.of]). A member's
+    `.value` is its wire name, what the Rust lanes, manifests and saved JSON use; `repr` is the
+    spelling to write (`fb.Crop.CENTER`).
+    """
 
     def __repr__(self) -> str:
         return f"fb.{type(self).__name__}.{self.name}"
@@ -28,8 +39,20 @@ class Option(Enum):
 
     @classmethod
     def of(cls, v: object, where: str) -> Self:
-        """`v` as a member of this enum; a string (or anything else) raises a TypeError naming the member to
-        pass. `where`: the parameter, for the message (e.g. "Pipeline.image(crop=)")."""
+        """Check that `v` is a member of this enum and return it.
+
+        A string is never converted: it raises a `TypeError` whose message names the member to pass.
+
+        Args:
+            v: The value a caller passed.
+            where: The parameter, for the message (e.g. `"Pipeline.image(crop=)"`).
+
+        Returns:
+            `v`, as a member of this enum.
+
+        Raises:
+            TypeError: `v` is a string (the message names the matching member) or not a member.
+        """
         if isinstance(v, cls):
             return v
         if isinstance(v, str):
@@ -40,7 +63,22 @@ class Option(Enum):
 
     @classmethod
     def of_any(cls, v: object, where: str, allowed: Iterable[Self]) -> Self:
-        """As of(), and `v` must be one of `allowed` (a subset of the members)."""
+        """Check that `v` is one of `allowed`, a subset of this enum's members, and return it.
+
+        As [`of`][forebay.options.Option.of], and `v` must also be in `allowed`.
+
+        Args:
+            v: The value a caller passed.
+            where: The parameter, for the message (e.g. `"VideoDecoder(codec=)"`).
+            allowed: The members this parameter accepts.
+
+        Returns:
+            `v`, as a member of this enum.
+
+        Raises:
+            TypeError: As `of`.
+            ValueError: `v` is a member but not one of `allowed`.
+        """
         m = cls.of(v, where)
         allowed = tuple(allowed)
         if m not in allowed:
@@ -49,8 +87,22 @@ class Option(Enum):
 
 
 def check_option(v: _T, types: tuple[type, ...], where: str) -> _T:
-    """`v` if it is an instance of one of `types` (enums, specs, other classes); a string raises a TypeError
-    naming the enum member it would be. For parameters taking an enum OR something else (Plan.shuffle)."""
+    """Check that `v` is an instance of one of `types` and return it.
+
+    For parameters taking an enum or something else (`Plan.shuffle`: an enum, `fb.Runs` or `fb.Blocks`).
+    A string raises a `TypeError` naming the enum member it would be.
+
+    Args:
+        v: The value a caller passed.
+        types: The accepted classes (enums, specs, other classes; `type(None)` accepts None).
+        where: The parameter, for the message (e.g. `"Plan(shuffle=)"`).
+
+    Returns:
+        `v`.
+
+    Raises:
+        TypeError: `v` is a string or not an instance of `types`.
+    """
     if isinstance(v, types):
         return v
     enums = [t for t in types if issubclass(t, Option)]
@@ -68,16 +120,28 @@ def check_option(v: _T, types: tuple[type, ...], where: str) -> _T:
 
 
 class Shuffle(Option):
-    """Plan.shuffle: GLOBAL (every item anywhere), NONE (storage order every epoch: evaluation); or a
-    spec, fb.Runs(k) / fb.Blocks(block, window)."""
+    """How `Plan.shuffle` orders each epoch.
+
+    Besides these members it takes a spec: [`fb.Runs`][forebay.Runs] or [`fb.Blocks`][forebay.Blocks].
+    """
     GLOBAL = "global"
+    """Every item anywhere in the dataset (a uniform permutation per epoch)."""
     NONE = "none"
+    """Storage order every epoch (evaluation)."""
 
 
 @dataclass(frozen=True)
 class Runs:
-    """Plan.shuffle: each batch is batch / k runs of k storage-adjacent items (one read per run: object
-    stores)."""
+    """`Plan.shuffle` spec: each batch is `batch / k` runs of `k` storage-adjacent items.
+
+    One read per run, which suits object stores.
+
+    Args:
+        k: Items per run; at least 1.
+
+    Raises:
+        ValueError: `k` is below 1.
+    """
     k: int
 
     def __repr__(self) -> str:
@@ -89,13 +153,21 @@ class Runs:
 
     @property
     def value(self) -> str:
+        """The wire name, `"runs:<k>"`."""
         return f"runs:{int(self.k)}"
 
 
 @dataclass(frozen=True)
 class Blocks:
-    """Plan.shuffle: blocks of `block` storage-adjacent items, mixed in windows of `window` blocks (None: the
-    lane's default)."""
+    """`Plan.shuffle` spec: blocks of storage-adjacent items, mixed in windows of blocks.
+
+    Args:
+        block: Items per block; at least 1.
+        window: Blocks per mixing window; at least 1. `None`: the lane's default.
+
+    Raises:
+        ValueError: `block` or `window` is below 1.
+    """
     block: int
     window: int | None = None
 
@@ -108,15 +180,28 @@ class Blocks:
 
     @property
     def value(self) -> str:
+        """The wire name, `"block:<block>"` or `"block:<block>,<window>"`."""
         return f"block:{int(self.block)}" + ("" if self.window is None else f",{int(self.window)}")
 
 
 SHUFFLES = (Shuffle, Runs, Blocks)
-#: A Plan.shuffle value.
 ShuffleSpec: TypeAlias = "Shuffle | Runs | Blocks"
+"""A `Plan.shuffle` value."""
 
 
 def shuffle_of(v: object, where: str = "Plan(shuffle=)") -> ShuffleSpec:
+    """Check that `v` is a `Plan.shuffle` value and return it.
+
+    Args:
+        v: The value a caller passed.
+        where: The parameter, for the message.
+
+    Returns:
+        `v`: a [`Shuffle`][forebay.Shuffle] member, [`Runs`][forebay.Runs] or [`Blocks`][forebay.Blocks].
+
+    Raises:
+        TypeError: `v` is a string (the message names the spec to pass) or another type.
+    """
     if isinstance(v, str):
         try:
             hint = shuffle_from_wire(v)
@@ -130,7 +215,17 @@ def shuffle_of(v: object, where: str = "Plan(shuffle=)") -> ShuffleSpec:
 
 
 def shuffle_from_wire(s: str) -> ShuffleSpec:
-    """A saved / reported wire name back to its option (plan views, saved candidates)."""
+    """Turn a saved or reported wire name back into its option (plan views, saved candidates).
+
+    Args:
+        s: A wire name: a `Shuffle` value, `"runs:<k>"` or `"block:<block>[,<window>]"`.
+
+    Returns:
+        The matching `Shuffle` member, `Runs` or `Blocks`.
+
+    Raises:
+        ValueError: `s` is not a wire name.
+    """
     if s.startswith("runs:"):
         return Runs(int(s[5:]))
     if s.startswith("block:"):
@@ -140,153 +235,223 @@ def shuffle_from_wire(s: str) -> ShuffleSpec:
 
 
 class RulePolicy(Option):
-    """What a batch rule does with uses a window cannot place: CARRY them to later batches, RELAX the rule
-    for them, or STRICT (drop them)."""
+    """What a batch rule does with the uses a window cannot place.
+
+    Passed as `policy=` to a rule ([`fb.Distinct`][forebay.Distinct] and the others).
+    """
     CARRY = "carry"
+    """Carry them to later batches."""
     RELAX = "relax"
+    """Relax the rule for them: they are placed in a batch that breaks it."""
     STRICT = "strict"
+    """Drop them."""
 
 
 class Multi(Option):
-    """Balance over tags (several groups per sample): RAREST (the sample's rarest tag) or SUM (summed over
-    its tags: mmdet3d CBGS)."""
+    """How `fb.Balance` weighs a sample over tags (several groups per sample)."""
     RAREST = "rarest"
+    """The sample's rarest tag decides its weight."""
     SUM = "sum"
+    """Summed over the sample's tags (mmdet3d CBGSDataset)."""
 
 
 class SourceKind(Option):
-    """Dataset.kind: LANCE (an ingested Lance dataset), FOLDER (a plain folder of videos); Pack: PACK."""
+    """What a data source is (`Dataset.kind`, `Pack.kind`)."""
     LANCE = "lance"
+    """An ingested Lance dataset (`Dataset.kind`)."""
     FOLDER = "folder"
+    """A plain folder of videos, local or `s3://`, with no ingest step (`Dataset.kind`)."""
     PACK = "pack"
+    """An image pack (`Pack.kind`)."""
 
 
 # --- image lane
 
 
 class Crop(Option):
-    """Pipeline.image(crop=): see Pipeline.image."""
+    """How `Pipeline.image` crops each image before resizing to `size` (`crop=`)."""
     RANDOM_RESIZED = "random_resized"
+    """Training crop: random area and aspect (`scale`, `ratio`), plus a flip (torchvision RandomResizedCrop)."""
     CENTER = "center"
+    """Evaluation: resize (`crop_resize`: the short side, default `size * 8 / 7`), then a centre crop of `size`
+    (torchvision Resize + CenterCrop)."""
     COVER = "cover"
+    """Scaled to cover the output, then a centre crop, with a flip (kohya sd-scripts' aspect-bucket resize and trim)."""
     NONE = "none"
+    """No crop: the whole image squashed to `size` (`letterbox=True`: fitted inside, aspect kept, black bars)."""
     SHORT_EDGE = "short_edge"
+    """Detection: the short side resized to one of `short_edge`, the long side capped at `max_size`, placed top-left
+    on a padded batch canvas (detectron2 ResizeShortestEdge + ImageList)."""
 
 
 class Resize(Option):
-    """Pipeline.image(resize=): GPU (a kernel resizes on the lane stream) or CPU (decode threads resize)."""
+    """Where `Pipeline.image` resizes (`resize=`)."""
     GPU = "gpu"
+    """A kernel resizes on the lane stream; the decode threads only decode the crop."""
     CPU = "cpu"
+    """The decode threads also resize, flip and lay out; the GPU only receives a copy."""
 
 
 class ImageFormat(Option):
-    """Pipeline.image(format=): AUTO (JPEG or PNG per image) or FBZC (every image an FBZC blob)."""
+    """How the images read by `Pipeline.image` are stored (`format=`)."""
     AUTO = "auto"
+    """Each image is JPEG or PNG, detected per image."""
     FBZC = "fbzc"
+    """Every image is an FBZC blob (written with `fb.encode_blob`): exact like PNG, smaller, decodable on the GPU."""
 
 
 class Decompress(Option):
-    """Where FBZC images / volume chunks decompress: GPU (nvCOMP), CPU, or AUTO (GPU when nvCOMP is
-    installed)."""
+    """Where FBZC images and volume chunks decompress."""
     AUTO = "auto"
+    """GPU when nvCOMP is installed, else CPU."""
     GPU = "gpu"
+    """nvCOMP: the decode threads only copy compressed chunks, so PCIe carries compressed bytes."""
     CPU = "cpu"
+    """The decode threads decompress."""
 
 
 class Jpeg(Option):
-    """Pipeline.image(jpeg=): CPU, GPU (nvJPEG per image) or HARDWARE (batched nvJPEG: the GPU's JPEG engine
-    for a fixed jpeg_share of the items)."""
+    """Where `Pipeline.image` decodes JPEGs (`jpeg=`)."""
     CPU = "cpu"
+    """The decode threads decode only the crop's region, DCT-scaled toward the output size."""
     GPU = "gpu"
+    """nvJPEG per image: the decode threads run the Huffman decode, the GPU the IDCT and colour conversion."""
     HARDWARE = "hardware"
+    """Batched nvJPEG (the GPU's JPEG engine where there is one) for a fixed `jpeg_share` of the items, the CPU
+    for the rest."""
 
 
 class Interpolation(Option):
-    """BILINEAR (forebay's footprint-averaged bilinear) or BICUBIC (PIL / torchvision antialiased)."""
+    """The resampling filter of `Pipeline.image(interpolation=)`."""
     BILINEAR = "bilinear"
+    """forebay's footprint-averaged bilinear."""
     BICUBIC = "bicubic"
+    """PIL / torchvision antialiased bicubic (OpenCLIP's and torchvision's default)."""
 
 
 # --- video lane
 
 
 class Align(Option):
-    """Pipeline.video(align=): RANDOM (start anywhere) or KEYFRAME (start on a keyframe)."""
+    """Where `Pipeline.video` starts a clip (`align=`)."""
     RANDOM = "random"
+    """Anywhere in the video."""
     KEYFRAME = "keyframe"
+    """On a keyframe."""
 
 
 class Short(Option):
-    """Pipeline.video(short=): videos shorter than the clip are PADded with their last frame or SKIPped."""
+    """What `Pipeline.video` does with a video shorter than the clip (`short=`)."""
     PAD = "pad"
+    """Pad it with its last frame."""
     SKIP = "skip"
+    """Skip it."""
 
 
 class VideoDecode(Option):
-    """Pipeline.video(decode=): NVDEC, CPU (libavcodec) or HYBRID (both take clips from one queue)."""
+    """Which decoder `Pipeline.video` uses (`decode=`)."""
     NVDEC = "nvdec"
+    """The GPU's NVDEC engine."""
     CPU = "cpu"
+    """libavcodec on the CPU threads."""
     HYBRID = "hybrid"
+    """NVDEC and the CPU threads both, taking clips from one queue."""
 
 
 class Fit(Option):
-    """Pipeline.video(fit=): SQUASH (stretched) or CONTAIN (aspect kept, padded)."""
+    """How `Pipeline.video` fits a frame to the output size (`fit=`)."""
     SQUASH = "squash"
+    """Stretched to the size."""
     CONTAIN = "contain"
+    """Aspect kept, padded (see `pad=`)."""
 
 
 class VideoCrop(Option):
-    """Pipeline.video(crop=): UNITS (the UnitTable's boxes); else None or a box per video."""
+    """The enum value of `Pipeline.video(crop=)`; otherwise it takes `None` or a box per video."""
     UNITS = "units"
+    """Crop each clip to its unit's box (the UnitTable's boxes)."""
 
 
 class VideoOutput(Option):
-    """VideoDecoder(output=): RGB (H, W, 3), RGB_PLANAR (3, H, W) or NV12."""
+    """The frame layout `fb.VideoDecoder` outputs (`output=`)."""
     RGB = "rgb"
+    """Interleaved RGB, `[H, W, 3]`."""
     RGB_PLANAR = "rgb_planar"
+    """Planar RGB, `[3, H, W]`."""
     NV12 = "nv12"
+    """The decoder's native NV12 (a luma plane and interleaved chroma), no colour conversion."""
 
 
 # --- python / tensor stages
 
 
 class OnError(Option):
-    """Pipeline.python(on_error=): RAISE, or REPLACE a failing sample with another of its batch."""
+    """What `Pipeline.python` does when the function fails on a sample (`on_error=`)."""
     RAISE = "raise"
+    """Raise the error."""
     REPLACE = "replace"
+    """Replace the failing sample with another of its batch."""
 
 
 class Blobs(Option):
-    """Pipeline.python(blobs=): VIEW (zero-copy read-only views) or BYTES (copies)."""
+    """How `Pipeline.python` hands blob columns to the function (`blobs=`)."""
     VIEW = "view"
+    """Zero-copy read-only views."""
     BYTES = "bytes"
+    """Copies, as `bytes`."""
 
 
 class DType(Option):
-    """Element types (tensor columns, kernel outputs and variants). Parameters taking a dtype also accept
-    NumPy / torch / JAX dtypes."""
+    """Element types (tensor columns, kernel outputs and variants).
+
+    Parameters taking a dtype also accept NumPy / torch / JAX dtypes.
+    """
     BOOL = "bool"
+    """Boolean, one byte per element."""
     UINT8 = "uint8"
+    """Unsigned 8-bit integer."""
     INT8 = "int8"
+    """Signed 8-bit integer."""
     UINT16 = "uint16"
+    """Unsigned 16-bit integer."""
     INT16 = "int16"
+    """Signed 16-bit integer."""
     UINT32 = "uint32"
+    """Unsigned 32-bit integer."""
     INT32 = "int32"
+    """Signed 32-bit integer."""
     UINT64 = "uint64"
+    """Unsigned 64-bit integer."""
     INT64 = "int64"
+    """Signed 64-bit integer."""
     FLOAT16 = "float16"
+    """IEEE half-precision float."""
     BFLOAT16 = "bfloat16"
+    """bfloat16: float32's exponent range with a 7-bit mantissa."""
     FLOAT32 = "float32"
+    """IEEE single-precision float."""
     FLOAT64 = "float64"
+    """IEEE double-precision float."""
 
 
-#: A dtype argument: a fb.DType, or a NumPy / torch / JAX / ml_dtypes dtype (Any: forebay never imports the
-#: array libraries to type them; dtype_of checks it at run time).
 DTypeArg: TypeAlias = Any
+"""A dtype argument: a `fb.DType`, or a NumPy / torch / JAX / ml_dtypes dtype (`Any`: forebay never imports the
+array libraries to type them; `dtype_of` checks it at run time)."""
 
 
 def dtype_of(d: DTypeArg, where: str) -> DType:
-    """A forebay DType, or a NumPy / torch / JAX / ml_dtypes dtype, as a DType (strings raise)."""
+    """Convert a forebay `DType`, or a NumPy / torch / JAX / ml_dtypes dtype, to a `DType`.
+
+    Args:
+        d: The dtype a caller passed.
+        where: The parameter, for the message.
+
+    Returns:
+        The matching `DType` member.
+
+    Raises:
+        TypeError: `d` is a string (the message names the member to pass) or a dtype forebay does not support.
+    """
     if isinstance(d, DType):
         return d
     if isinstance(d, str):
@@ -304,171 +469,243 @@ def dtype_of(d: DTypeArg, where: str) -> DType:
 
 
 class BlobFilter(Option):
-    """encode_blob(filter=): RGB8 (uint8 [H, W, 3] images), SHUFFLE (bytes grouped by element: multi-byte
-    dtypes) or NONE."""
+    """The pre-compression filter of `fb.encode_blob(filter=)`."""
     RGB8 = "rgb8"
+    """For `uint8 [H, W, 3]` images."""
     SHUFFLE = "shuffle"
+    """Bytes grouped by element byte position, for multi-byte dtypes."""
     NONE = "none"
+    """No filter."""
 
 
 # --- augmentation
 
 
 class Dist(Option):
-    """How an augment draws its parameters: UNIFORM or NORMAL."""
+    """How an augment draws its parameters (`RandomAffine(dist=)`, `RandomNoise(dist=)`)."""
     UNIFORM = "uniform"
+    """Uniform over the op's ranges."""
     NORMAL = "normal"
+    """Normal, centred on the identity (angle N(0, degrees), scale N(1, scale), ...; see the op)."""
 
 
 class EraseMode(Option):
-    """RandomErasing(mode=): CONST (`value`), RAND (one N(0, 1) colour per box) or PIXEL (N(0, 1) per pixel)."""
+    """What `fb.RandomErasing(mode=)` fills the erased box with."""
     CONST = "const"
+    """The constant `value` (a number, or one per channel)."""
     RAND = "rand"
+    """One N(0, 1) colour per box (timm `rand`)."""
     PIXEL = "pixel"
+    """N(0, 1) noise per pixel and channel (timm `pixel`)."""
 
 
 class MixupMode(Option):
-    """Mixup(mode=): BATCH (one draw per batch), PAIR (per mirrored pair) or ELEM (per sample)."""
+    """How often `fb.Mixup(mode=)` draws its mixing parameters (timm's Mixup modes)."""
     BATCH = "batch"
+    """One draw per batch: the batch is mixed with its flip."""
     PAIR = "pair"
+    """One draw per mirrored pair (sample `i` with `B - 1 - i`)."""
     ELEM = "elem"
+    """One draw per sample (partner `B - 1 - i`)."""
 
 
 class Coords(Option):
-    """Point coordinates: INDEX (an integer is a pixel centre) or CONTINUOUS (pixel centres at +0.5)."""
+    """The convention of point coordinates (`fb.Heatmaps(coords=)`, `crop_points(coords=)`)."""
     INDEX = "index"
+    """Pixel indices: an integer is a pixel centre (300W, WFLW, STAR, COCO keypoints)."""
     CONTINUOUS = "continuous"
+    """Continuous: pixel centres at +0.5 (boxes, polygons)."""
 
 
 # --- column kinds
 
 
 class Codec(Option):
-    """How a column's bytes decode (fb.Kind.codec; fb.bake.Image codecs; VideoDecoder)."""
+    """How a column's bytes decode (`fb.Kind.codec`, the codecs of `fb.bake.Image`, `fb.VideoDecoder`)."""
     OPAQUE = "opaque"
-    #: Image bytes whose format is detected per image (JPEG or PNG).
+    """Unknown data: bytes for `.python()`."""
     AUTO = "auto"
+    """Image bytes whose format is detected per image (JPEG or PNG)."""
     JPEG = "jpeg"
+    """JPEG image."""
     PNG = "png"
+    """PNG image."""
     WEBP = "webp"
+    """WebP image."""
     AVIF = "avif"
+    """AVIF image."""
     FBZC = "fbzc"
+    """forebay's compressed blob (`fb.encode_blob`): exact like PNG, decodable on the GPU."""
     RAW = "raw"
+    """Raw tensor bytes; the `Kind`'s `dtype` and `shape` give the layout."""
     NPY = "npy"
+    """NumPy `.npy` file."""
     H264 = "h264"
+    """H.264 video."""
     HEVC = "hevc"
+    """HEVC (H.265) video."""
     FLAC = "flac"
+    """FLAC audio."""
     WAV = "wav"
+    """WAV audio."""
     AAC = "aac"
+    """AAC audio."""
     UTF8 = "utf8"
-    #: Byte-shuffled zstd (image-clip extras: e.g. float32 optical flow).
+    """UTF-8 text."""
     SHUFFLE_ZSTD = "shuffle-zstd"
+    """Byte-shuffled zstd (image-clip extras: e.g. float32 optical flow)."""
 
 
 class Role(Option):
-    """How a column behaves under joint geometric transforms (fb.Kind.role; geometric targets)."""
+    """How a column behaves under joint geometric transforms (`fb.Kind.role`; `forebay.geometric` targets)."""
     IMAGE = "image"
+    """Resampled."""
     MASK = "mask"
+    """Resampled with nearest neighbour."""
     VECTOR_FIELD = "vector_field"
+    """Resampled; values scale with the resize and negate on a flip (optical flow, normals)."""
     DEPTH = "depth"
+    """Resampled, values kept."""
     POINTS = "points"
+    """Coordinates mapped; continuous coordinates (pixel centres at +0.5)."""
     POINTS_INDEX = "points_index"
+    """Coordinates mapped; pixel-index coordinates (an integer is a pixel centre)."""
     BOXES = "boxes"
+    """Box coordinates mapped: the four corners are transformed and their enclosing box is taken."""
     INTRINSICS = "intrinsics"
+    """Camera matrices `[B, 3, 3]` (OpenCV convention), updated to follow the image."""
     NONE = "none"
+    """Untouched (labels, embeddings, text)."""
 
 
 # --- bakes
 
 
 class BakeOrder(Option):
-    """fb.bake(order=): STORAGE or PLAN order (or a Pipeline: its read order)."""
+    """The row order of `fb.bake(order=)`; it also takes a `Pipeline` (its read order)."""
     STORAGE = "storage"
+    """The dataset's storage order."""
     PLAN = "plan"
+    """The plan's read order."""
 
 
 class BakeStore(Option):
-    """bake_for(store=): COMPACT (FBZC / JPEG at the lane's sizes) or OUTPUT (deterministic lanes' outputs)."""
+    """What `fb.bake_for(store=)` stores."""
     COMPACT = "compact"
+    """FBZC / JPEG at the lane's sizes."""
     OUTPUT = "output"
+    """The deterministic lanes' outputs."""
 
 
 class Reads(Option):
-    """baked_pipeline(reads=): ITEMS, whole BLOCKS (a window plan, reuse 1), or AUTO (object storage: blocks;
-    local: whichever measures faster here)."""
+    """How a baked pipeline reads the bake (`baked_pipeline(reads=)`)."""
     AUTO = "auto"
+    """Object storage: blocks. Local: whichever measures faster here."""
     ITEMS = "items"
+    """Item by item."""
     BLOCKS = "blocks"
+    """Whole blocks (a window plan, reuse 1)."""
 
 
 class Gop(Option):
-    """fb.Video(gop=): AUTO (one GOP for the dataset: choose_gop) or PER_VIDEO (choose_per_video); else seconds
-    or {source row: seconds}."""
+    """How `fb.Video(gop=)` chooses the keyframe interval; it also takes seconds or `{source row: seconds}`."""
     AUTO = "auto"
+    """One GOP for the dataset (`fb.choose_gop`)."""
     PER_VIDEO = "per-video"
+    """One per video (`choose_per_video`, under the same byte budget)."""
 
 
 class Encoder(Option):
-    """fb.Video(encoder=): X264 (libx264, CPU) or NVENC (GPU)."""
+    """The H.264 encoder of `fb.Video(encoder=)`."""
     X264 = "x264"
+    """libx264, on the CPU."""
     NVENC = "nvenc"
+    """NVENC, on the GPU."""
 
 
 class X264Preset(Option):
-    """fb.Video(preset=): libx264's speed / size trade-off, fastest (largest) to slowest (smallest)."""
+    """`fb.Video(preset=)`: libx264's speed / size trade-off, fastest (largest) to slowest (smallest)."""
     ULTRAFAST = "ultrafast"
+    """libx264 preset `ultrafast`."""
     SUPERFAST = "superfast"
+    """libx264 preset `superfast`."""
     VERYFAST = "veryfast"
+    """libx264 preset `veryfast`."""
     FASTER = "faster"
+    """libx264 preset `faster`."""
     FAST = "fast"
+    """libx264 preset `fast`."""
     MEDIUM = "medium"
+    """libx264 preset `medium` (libx264's own default)."""
     SLOW = "slow"
+    """libx264 preset `slow`."""
     SLOWER = "slower"
+    """libx264 preset `slower`."""
     VERYSLOW = "veryslow"
+    """libx264 preset `veryslow`."""
 
 
 # --- annotations
 
 
 class AttrKind(Option):
-    """An attribute's kind (Attributes.kinds): CATEGORY (int codes with names), NUMERIC (float64) or TAGS
-    (several category codes per row). Annotations declare one with fb.Category() / Numeric() / Tags()."""
+    """An attribute's kind (`Attributes.kinds`).
+
+    Annotations declare one with `fb.Category()`, `fb.Numeric()` or `fb.Tags()`.
+    """
     CATEGORY = "category"
+    """Int codes with names."""
     NUMERIC = "numeric"
+    """float64; NaN is missing."""
     TAGS = "tags"
+    """Several category codes per row."""
 
 
 class Match(Option):
-    """Annotations.from_table(match=): EXACT row keys or BASENAME (file names)."""
+    """How `Annotator.from_table(match=)` joins table values to dataset rows."""
     EXACT = "exact"
+    """Equal to the row key."""
     BASENAME = "basename"
+    """Equal file names (the key's basename)."""
 
 
 # --- reports
 
 
 class Lane(Option):
-    """What a plan view describes (PlanView.kind): the pipeline's lane."""
+    """What a plan view describes (`PlanView.kind`): the pipeline's lane."""
     IMAGE = "image"
+    """The image lane (`Pipeline.image`)."""
     VIDEO = "video"
+    """The video lane (`Pipeline.video`)."""
     AUDIO = "audio"
+    """The audio lane (`Pipeline.audio`)."""
     TENSOR = "tensor"
+    """The tensor lane (`Pipeline.tensor`)."""
     PATCHES = "patch"
+    """The patch lane (`Pipeline.patches`)."""
     ROWS = "rows"
+    """The Python stage over rows (`Pipeline.python`)."""
 
 
 class FindingKind(Option):
-    """explain() findings: SPEED (loader throughput), COST (CPU / bytes / setup time) or QUALITY."""
+    """The category of an `explain()` finding."""
     SPEED = "speed"
+    """Loader throughput."""
     COST = "cost"
+    """CPU, bytes or setup time."""
     QUALITY = "quality"
+    """What the pipeline delivers rather than how fast (e.g. random-start video clips)."""
 
 
 class Severity(Option):
-    """check() issues: ERROR (the spec cannot do what it says), WARNING (costly or degraded) or INFO."""
+    """How serious a `check()` issue is."""
     ERROR = "error"
+    """The spec cannot do what it says."""
     WARNING = "warning"
+    """Costly or degraded."""
     INFO = "info"
+    """Informational."""
 
 
 __all__ = ["Option", "Shuffle", "Runs", "Blocks", "RulePolicy", "Multi", "SourceKind", "Crop", "Resize",

@@ -1,4 +1,6 @@
-"""The geometric targets' kernel (forebay.geometric.apply on CUDA). geometric_warp: x [B, C, H, W]
+"""The geometric targets' kernel (forebay.geometric.apply on CUDA).
+
+geometric_warp: x [B, C, H, W]
 (any strides, uint8 / float / half) resampled through the batch's maps exactly as the grid_sample
 reference (forebay.geometric.apply_reference): the grid in float64 normalised to float32,
 grid_sample's unnormalisation (align_corners False), bilinear with zero padding (corner weights in
@@ -19,8 +21,10 @@ F_AFFINE = tl.constexpr(int(WarpFlag.Affine))
 @triton.jit
 def geometric_warp(src, dst, prm, n_c, H, W, ch, cw, s_b, s_c, s_h, s_w, d_b, d_c, d_h, d_w, FLAGS,
                    BLOCK: tl.constexpr):
-    """dst [B, C, ch, cw] <- src [B, C, H, W] (element strides; src and dst of one dtype, the
-    variant) through each image's 19 float64 parameters at prm + 19 b."""
+    """Resample src [B, C, H, W] into dst [B, C, ch, cw] (element strides).
+
+    Src and dst of one dtype, the
+    variant; through each image's 19 float64 parameters at prm + 19 b."""
     NEAREST = (FLAGS & F_NEAREST) != 0
     VECTOR = (FLAGS & F_VECTOR) != 0
     AFFINE = (FLAGS & F_AFFINE) != 0
@@ -122,7 +126,9 @@ def _fwd_rows(f, px, py):
 
 @triton.jit
 def geometric_points(src, dst, fwd, flip, perm, per_sample, K, D, n_rows, BLOCK: tl.constexpr):
-    """Point targets: rows [n_rows, D] float32 (x, y, then copied extras), per_sample rows a sample,
+    """Point targets: rows [n_rows, D] float32 (x, y, then copied extras).
+
+    Per_sample rows a sample,
     K points per row group; a flipped sample's point k is its point perm[k] (HFlip's pairs)."""
     r = (tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)).to(tl.int64)
     live = r < n_rows
@@ -141,7 +147,9 @@ def geometric_points(src, dst, fwd, flip, perm, per_sample, K, D, n_rows, BLOCK:
 
 @triton.jit
 def geometric_boxes(src, dst, fwd, per_sample, D, n_rows, BLOCK: tl.constexpr):
-    """Box targets: rows [n_rows, D] float32 (x0, y0, x1, y1, then copied extras) -> the box enclosing
+    """Box targets: rows [n_rows, D] float32 (x0, y0, x1, y1, then copied extras).
+
+    Each output is the box enclosing
     the four mapped corners."""
     r = (tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)).to(tl.int64)
     live = r < n_rows
@@ -166,7 +174,9 @@ def geometric_boxes(src, dst, fwd, per_sample, D, n_rows, BLOCK: tl.constexpr):
 
 @triton.jit
 def geometric_intrinsics(src, dst, m, B, BLOCK: tl.constexpr):
-    """Camera matrices [B, 3, 3] (the variant's dtype): K' = M K in float64, M (float64 [B, 3, 3]) the
+    """Camera matrices [B, 3, 3] (the variant's dtype): K' = M K in float64.
+
+    M (float64 [B, 3, 3]) the
     forward map between OpenCV's pixel-centre convention and forebay's (built by the executor)."""
     i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     live = i < B * 9

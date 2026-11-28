@@ -1,22 +1,24 @@
-"""Annotations: attributes you sample over, stored beside a dataset and bound to its version.
+r"""Annotations: attributes you sample over, stored beside a dataset and bound to its version.
 
-    ann = fb.annotate(ds, "labels")                         # a new version of annotation set "labels"
-    ann.from_paths(r"/(?P<subject>\\d+)/(?P<take>\\w+)\\.mp4")  # columns parsed from the row key (a path)
-    ann.from_table("meta.csv", on="path", columns={"split": fb.Category(), "quality": fb.Numeric()})
-    ann.from_table("expr.csv", on="path", start="t0", end="t1", columns={"expression": fb.Category()})
-    ann.derive("superclass", lambda a: a["label"] // 50)    # computed from attributes already present
-    ann.commit()                                            # <dataset>/_forebay/annotations/labels/v1
+```python
+ann = fb.annotate(ds, "labels")                         # a new version of annotation set "labels"
+ann.from_paths(r"/(?P<subject>\d+)/(?P<take>\w+)\.mp4")  # columns parsed from the row key (a path)
+ann.from_table("meta.csv", on="path", columns={"split": fb.Category(), "quality": fb.Numeric()})
+ann.from_table("expr.csv", on="path", start="t0", end="t1", columns={"expression": fb.Category()})
+ann.derive("superclass", lambda a: a["label"] // 50)    # computed from attributes already present
+ann.commit()                                            # <dataset>/_forebay/annotations/labels/v1
 
-    attrs = fb.attributes(ds)          # every committed set (latest versions) as numpy arrays per row
+attrs = fb.attributes(ds)          # every committed set (latest versions) as numpy arrays per row
+```
 
 Each set is keyed on a stable row key (default: the `source` column, a path; else `id`), and records
 the dataset's Lance version and a fingerprint of the keys in row order. Loading checks both: a set
 built for another version of the dataset still loads when every key is found (it is re-joined by
 key), and fails loudly when keys are missing or ambiguous.
 
-Kinds: Category (values -> int codes, names kept), Numeric (float64), Tags (several categories per
-row, e.g. the classes in an image), Intervals (time ranges in seconds with their own attributes;
-stored separately, used by units=Intervals(...)). Requires pyarrow and pylance (forebay[annotate]).
+Kinds: `Category` (values -> int codes, names kept), `Numeric` (float64), `Tags` (several categories per
+row, e.g. the classes in an image), `Intervals` (time ranges in seconds with their own attributes;
+stored separately, used by `units=Intervals(...)`). Requires pyarrow and pylance (`forebay[annotate]`).
 """
 from __future__ import annotations
 
@@ -49,24 +51,28 @@ _Ds: TypeAlias = "Dataset | Pack"
 
 @dataclass(frozen=True)
 class Category:
-    """Discrete values (strings or ints); stored as int codes with their names."""
+    """A column of discrete values (strings or ints); stored as int codes with their names."""
 
 
 @dataclass(frozen=True)
 class Numeric:
-    """Numbers (float64); NaN = missing."""
+    """A column of numbers (float64); NaN is missing."""
 
 
 @dataclass(frozen=True)
 class Tags:
-    """Several categories per row (a list or a separator-joined string)."""
+    """A column of several categories per row (a list or a separator-joined string).
+
+    Args:
+        sep: The separator that joins a row's tags when it is given as a string.
+    """
     sep: str = ","
 
 
-#: A column's declared kind.
 ColumnKind: TypeAlias = Category | Numeric | Tags
-#: What from_table reads: a path (.csv / .parquet / .arrow), a pyarrow Table, a pandas DataFrame or a dict of lists.
+"""A column's declared kind."""
 TableLike: TypeAlias = "str | pa.Table | pd.DataFrame | Mapping[str, Sequence[Any]]"
+"""What `from_table` reads: a path (.csv / .parquet / .arrow), a pyarrow Table, a pandas DataFrame or a dict of lists."""
 
 
 def _kind_of(k: ColumnKind) -> AttrKind:
@@ -111,9 +117,11 @@ def _lance(ds: _Ds) -> "lance.LanceDataset":
 
 
 def _manifest_scalars(ds: _Ds, text: bool = True) -> "pa.Table":
-    """The scalar columns of a dataset's forebay manifest (datasets that are not Lance, e.g. tar
-    shards indexed by forebay.tools.index_shards), as a pyarrow Table in row order; text=False
-    leaves out the high-cardinality strings kept in text.arrow (captions, paths)."""
+    """The scalar columns of a dataset's forebay manifest, as a pyarrow Table in row order.
+
+    For datasets that are not Lance, e.g. tar shards indexed by forebay.tools.index_shards. text=False
+    leaves out the high-cardinality strings kept in text.arrow (captions, paths).
+    """
     import pyarrow as pa
     import pyarrow.ipc as ipc
 
@@ -161,8 +169,21 @@ def _is_lance(ds: _Ds) -> bool:
 
 
 def row_keys(ds: _Ds, key: str | None = None) -> tuple[str, list[str | int]]:
-    """(key column, keys in row order): `key`, else `source`, else `id` (Lance datasets, or the
-    manifest's scalar columns otherwise)."""
+    """The row-key column and the keys in row order.
+
+    The column is `key`, else `source`, else `id` (Lance datasets, or the manifest's scalar columns
+    otherwise).
+
+    Args:
+        ds: The dataset or pack.
+        key: The key column. `None`: `source`, else `id`.
+
+    Returns:
+        `(key column, keys in row order)`.
+
+    Raises:
+        ValueError: There is no key column.
+    """
     if _is_lance(ds):
         d = _lance(ds)
         names = d.schema.names
@@ -207,14 +228,28 @@ def _codes(values: Sequence[Hashable | None]) -> tuple[I32, list[Hashable]]:
 
 @dataclass
 class Annotator:
-    """Builds one new version of an annotation set (see module docs). Columns are aligned to the
-    dataset's rows as they are added; nothing is written until commit()."""
+    """Builds one new version of an annotation set (see the module docs).
+
+    Columns are aligned to the dataset's rows as they are added; nothing is written until `commit()`. Make
+    one with [`fb.annotate`][forebay.annotate].
+
+    Args:
+        ds: The dataset or pack to annotate.
+        name: The set's name.
+        key: The row-key column. `None`: `source`, else `id`.
+        columns: Column name to `(AttrKind, per-row values)`; filled by the `from_*` methods.
+        intervals: `(row, start, end, {attr: value})` per interval; filled by `from_table(start=, end=)`.
+        interval_kinds: Interval column name to its `AttrKind`.
+
+    Raises:
+        ValueError: The dataset is read-only (`http`), or the key column has duplicate values.
+    """
 
     ds: _Ds
     name: str
     key: str | None = None
-    columns: dict[str, tuple[AttrKind, list[Any]]] = field(default_factory=dict)  # name -> (AttrKind, per-row values list)
-    intervals: list[tuple[int, float, float, dict[str, Any]]] = field(default_factory=list)  # (row, start, end, {attr: value})
+    columns: dict[str, tuple[AttrKind, list[Any]]] = field(default_factory=dict)
+    intervals: list[tuple[int, float, float, dict[str, Any]]] = field(default_factory=list)
     interval_kinds: dict[str, AttrKind] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -255,8 +290,21 @@ class Annotator:
         self.columns[name] = (_kind_of(kind), list(values))
 
     def from_paths(self, pattern: str, kinds: Mapping[str, ColumnKind] | None = None) -> Self:
-        """Named groups of `pattern` (a regex searched in each row key) become columns, Category by
-        default. Rows that do not match get None."""
+        """Add columns parsed from the row keys with a regex.
+
+        Named groups of `pattern` (searched in each row key) become columns, `Category` by default. Rows that
+        do not match get `None`.
+
+        Args:
+            pattern: A regex with named groups.
+            kinds: Column name to its kind, for groups that are not categories.
+
+        Returns:
+            This annotator.
+
+        Raises:
+            ValueError: `pattern` has no named groups.
+        """
         rx = re.compile(pattern)
         groups = list(rx.groupindex)
         if not groups:
@@ -276,11 +324,29 @@ class Annotator:
 
     def from_table(self, table: TableLike, on: str, columns: Mapping[str, ColumnKind] | None = None,
                    start: str | None = None, end: str | None = None, match: Match = Match.EXACT) -> Self:
-        """Columns of `table` (a path to .csv / .parquet / .arrow, a pyarrow Table, or a dict of
-        lists) joined to rows by `on` (values of the row key; match=fb.Match.BASENAME compares file
-        names). With `start` and `end` (seconds), rows are intervals: several per dataset row, each
-        with its own attributes. `columns`: name -> kind (default: every other column, Category for
-        strings, Numeric for numbers)."""
+        """Add the columns of a table, joined to dataset rows by a key column.
+
+        With `start` and `end` (seconds), the table's rows are intervals: several per dataset row, each with
+        its own attributes.
+
+        Args:
+            table: A path to .csv / .parquet / .arrow, a pyarrow Table, a pandas DataFrame or a dict of lists.
+            on: The table column holding values of the row key.
+            columns: Column name to kind. `None`: every other column, `Category` for strings, `Numeric` for
+                numbers.
+            start: The table column of interval starts, in seconds.
+            end: The table column of interval ends, in seconds.
+            match: How `on` values are matched to row keys ([`fb.Match`][forebay.Match]);
+                `fb.Match.BASENAME` compares file names.
+
+        Returns:
+            This annotator.
+
+        Raises:
+            ValueError: `on` is not a column of the table, only one of `start` and `end` is given, or a
+                column is given twice.
+            TypeError: `match` is not an `fb.Match` member, or `table` is of an unsupported type.
+        """
         t = _read_table(table)
         if on not in t:
             raise ValueError(f"table has no column {on!r}")
@@ -319,9 +385,18 @@ class Annotator:
         return self
 
     def from_coco(self, path: str, prefix: str = "") -> Self:
-        """COCO instances JSON: per image, `objects` (Tags: the category names present) and
-        `n_objects` (Numeric). Images are matched to rows by file name (`prefix` + file_name, else
-        basename)."""
+        """Add columns from a COCO instances JSON.
+
+        Per image: `objects` (`Tags`: the category names present) and `n_objects` (`Numeric`). Images are
+        matched to rows by file name (`prefix` + file_name, else basename).
+
+        Args:
+            path: The COCO instances JSON file.
+            prefix: Prepended to each image's `file_name` before matching.
+
+        Returns:
+            This annotator.
+        """
         with open(path) as f:
             coco = json.load(f)
         cats = {c["id"]: c["name"] for c in coco.get("categories", [])}
@@ -340,11 +415,19 @@ class Annotator:
                                columns={"objects": Tags(), "n_objects": Numeric()}, match=Match.BASENAME)
 
     def from_label_studio(self, path: str, data_key: str | None = None) -> Self:
-        """A Label Studio JSON export. Per task: `choices` results become a Category per control
-        (Tags when several are chosen), `rectanglelabels` / `polygonlabels` become Tags of the labels
-        drawn, and timeline `labels` with start / end (audio, video; seconds) become intervals.
-        Tasks are matched to rows by the media file name in task['data'][data_key] (default: the
-        first value)."""
+        """Add columns from a Label Studio JSON export.
+
+        Per task: `choices` results become a `Category` per control (`Tags` when several are chosen),
+        `rectanglelabels` / `polygonlabels` become `Tags` of the labels drawn, and timeline `labels` with
+        start / end (audio, video; seconds) become intervals.
+
+        Args:
+            path: The export file.
+            data_key: The key of `task['data']` holding the media file name. `None`: the first value.
+
+        Returns:
+            This annotator.
+        """
         with open(path) as f:
             tasks = json.load(f)
         cols: dict[str, dict[int, list[str]]] = {}
@@ -387,9 +470,19 @@ class Annotator:
         return self
 
     def from_cvat_video(self, path: str, file: str, fps: float) -> Self:
-        """A "CVAT for video 1.1" XML for one video (`file`, matched by basename): each track becomes
-        intervals of its label while visible (outside=0), and frame <tag>s become intervals over
-        runs of consecutive frames; frames are converted to seconds with `fps`."""
+        """Add intervals from a "CVAT for video 1.1" XML for one video.
+
+        Each track becomes intervals of its label while visible (`outside=0`), and frame `<tag>`s become
+        intervals over runs of consecutive frames.
+
+        Args:
+            path: The XML file.
+            file: The video's file name, matched to rows by basename.
+            fps: The video's frame rate, to convert frames to seconds.
+
+        Returns:
+            This annotator.
+        """
         import xml.etree.ElementTree as ET
 
         root = ET.parse(path).getroot()
@@ -431,8 +524,21 @@ class Annotator:
 
     def derive(self, name: str, fn: Callable[[dict[str, NDArray]], NDArray | Sequence[Any]],
                kind: ColumnKind | None = None) -> Self:
-        """A column computed from the attributes known so far (this set's columns plus the
-        dataset's committed sets): fn(attrs: dict of numpy arrays) -> per-row values."""
+        """Add a column computed from the attributes known so far.
+
+        The attributes are this set's columns plus the dataset's committed sets.
+
+        Args:
+            name: The new column.
+            fn: Called with a dict of numpy arrays, returns the per-row values.
+            kind: The column's kind. `None`: `Numeric` for floats, else `Category`.
+
+        Returns:
+            This annotator.
+
+        Raises:
+            ValueError: `fn` returns the wrong number of values.
+        """
         attrs = attributes(self.ds, include=False)
         for c, (k, col) in self.columns.items():
             attrs[c] = _as_array(k, col)[0]
@@ -444,7 +550,11 @@ class Annotator:
         return self
 
     def commit(self) -> str:
-        """Write the set as the next version under <dataset>/_forebay/annotations/<name>/."""
+        """Write the set as the next version under `<dataset>/_forebay/annotations/<name>/`.
+
+        Returns:
+            The URI of the new version (`.../<name>/v<N>`).
+        """
         import pyarrow as pa
         import pyarrow.feather as feather
 
@@ -519,8 +629,7 @@ def _as_array(kind: AttrKind, values: Sequence[Any]) -> tuple[NDArray, list[Any]
 
 
 def _read_table(t: TableLike) -> dict[str, list[Any]]:
-    """A dict of column lists from a path (csv, parquet, arrow/feather), a pyarrow Table, a pandas
-    DataFrame or a dict."""
+    """A dict of column lists from a path, a pyarrow Table, a pandas DataFrame or a dict."""
     if isinstance(t, dict):
         return {k: list(v) for k, v in t.items()}
     if isinstance(t, str):
@@ -559,14 +668,33 @@ def _next_version(fs: "pafs.FileSystem", base: str) -> int:
 
 
 def annotate(ds: _Ds, name: str, key: str | None = None) -> Annotator:
-    """Start a new version of annotation set `name` for dataset `ds` (see module docs)."""
+    """Start a new version of an annotation set (see the module docs).
+
+    Args:
+        ds: The dataset or pack to annotate.
+        name: The set's name: letters, digits, `_`, `.` and `-`.
+        key: The row-key column. `None`: `source`, else `id`.
+
+    Returns:
+        An `Annotator`; call its `from_*` / `derive` methods, then `commit()`.
+
+    Raises:
+        ValueError: `name` has other characters.
+    """
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
         raise ValueError("annotation set names use letters, digits, _ . -")
     return Annotator(ds, name, key)
 
 
 def list_annotations(ds: _Ds) -> dict[str, list[int]]:
-    """{set name: [versions]} committed for `ds`."""
+    """The annotation sets committed for a dataset.
+
+    Args:
+        ds: The dataset or pack.
+
+    Returns:
+        `{set name: [versions]}`; empty for read-only `http` datasets.
+    """
     import pyarrow.fs as pafs
 
     if ds.uri.startswith(("http://", "https://")):
@@ -585,13 +713,23 @@ def list_annotations(ds: _Ds) -> dict[str, list[int]]:
 
 @dataclass
 class Attributes:
-    """Per-row attributes of a dataset (numpy arrays, row order), their kinds and category names,
-    plus interval tables. Mapping access: attrs["subject"]."""
+    """Per-row attributes of a dataset, with their kinds and category names, plus interval tables.
+
+    Mapping access: `attrs["subject"]` is the column's numpy array.
+
+    Args:
+        values: Attribute name to array, in row order.
+        kinds: Attribute name to [`AttrKind`][forebay.AttrKind].
+        names: Category names by code, per category or tags attribute.
+        intervals: Set name to its interval table: `{"row", "start", "end", columns..., "kinds": {column:
+            AttrKind}, "names"}`.
+        rows: The number of rows.
+    """
 
     values: dict[str, NDArray]
     kinds: dict[str, AttrKind]
     names: dict[str, list[Any]]
-    intervals: dict[str, dict[str, Any]]  # set name -> {"row", "start", "end", columns..., "kinds": {column: AttrKind}, "names"}
+    intervals: dict[str, dict[str, Any]]
     rows: int
 
     def __post_init__(self) -> None:
@@ -605,10 +743,11 @@ class Attributes:
         return k in self.values
 
     def keys(self) -> KeysView[str]:
+        """The attribute names."""
         return self.values.keys()
 
-    def label(self, attr: str, code: int) -> Any:  # (the category's name: a string, or the integer value for integer columns)
-        """The name of category code `code` of `attr`."""
+    def label(self, attr: str, code: int) -> Any:
+        """The name of category code `code` of `attr`: a string, or the integer value for integer columns."""
         return self.names[attr][code]
 
 
@@ -616,9 +755,17 @@ _CACHE: dict[tuple[object, ...], Any] = {}  # (uri, "__builtin__") -> builtin at
 
 
 def builtin_attributes(ds: _Ds) -> tuple[dict[str, NDArray], dict[str, AttrKind], dict[str, list[Any]]]:
-    """The dataset's own scalar columns as attributes (values, kinds, names): integer `label` /
-    `class` columns and string columns with repeats are categories; other numbers numeric. Blob
-    columns and unique keys are skipped."""
+    """The dataset's own scalar columns as attributes.
+
+    Integer `label` / `class` columns and string columns with repeats are categories; other numbers are
+    numeric. Blob columns and unique keys are skipped.
+
+    Args:
+        ds: The dataset or pack.
+
+    Returns:
+        `(values, kinds, names)`.
+    """
     import pyarrow as pa
 
     ck = (ds.uri, "__builtin__")
@@ -682,10 +829,23 @@ def attributes(ds: _Ds, sets: Mapping[str, int] | None = None, *, include: Liter
 
 
 def attributes(ds: _Ds, sets: Mapping[str, int] | None = None, include: bool = True) -> Attributes | dict[str, NDArray]:
-    """Every committed annotation set of `ds` (latest version unless `sets` = {name: version}), as
-    an Attributes of numpy arrays aligned to the dataset's rows. include=False returns a plain dict
-    (used while building). Checks each set against the dataset (version, row-key fingerprint);
-    re-joins by key if the dataset changed, and raises if keys are missing."""
+    """Every committed annotation set of a dataset, as numpy arrays aligned to its rows.
+
+    Checks each set against the dataset (version, row-key fingerprint); re-joins by key if the dataset
+    changed.
+
+    Args:
+        ds: The dataset or pack.
+        sets: `{name: version}` to load. Sets not named load their latest version.
+        include: `False` returns a plain dict of arrays instead of an `Attributes` (used while building).
+
+    Returns:
+        An `Attributes`, or a `dict` with `include=False`.
+
+    Raises:
+        ValueError: A set was built for another version of the dataset and keys are missing, or two sets
+            define the same attribute.
+    """
     import pyarrow.feather as feather
 
     avail = list_annotations(ds)
@@ -764,9 +924,14 @@ def attributes(ds: _Ds, sets: Mapping[str, int] | None = None, include: bool = T
 
 
 def dataset_rows(ds: _Ds) -> int:
-    """The dataset's row count (Lance: its rows; manifest datasets: meta.json, else rows.arrow).
-    Attributes take it from their columns; a dataset with none (only blobs and a source column:
-    Sintel pairs) still has rows."""
+    """The dataset's row count.
+
+    Lance: its rows; manifest datasets: meta.json, else rows.arrow. Attributes take it from their columns; a
+    dataset with none (only blobs and a source column: Sintel pairs) still has rows.
+
+    Args:
+        ds: The dataset or pack.
+    """
     if _is_lance(ds):
         return int(_lance(ds).count_rows())
     fs, root = _fs(ds)

@@ -1,4 +1,4 @@
-"""YOLO (ultralytics) Mosaic + RandomPerspective as a batch stage on the GPU (Pipeline.mosaic).
+"""YOLO (ultralytics) Mosaic + RandomPerspective as a batch stage on the GPU ([`Pipeline.mosaic`][forebay.Pipeline.mosaic]).
 
 Each output image is a mosaic of its own image and 3 partners from the batch on a 2s x 2s canvas
 (fill 114), the four pinned at a centre (xc, yc) ~ U[s/2, 3s/2) (ultralytics Mosaic._mosaic4
@@ -9,10 +9,10 @@ corners through M, clipped to the image) and are kept by ultralytics' box_candid
 area > 10% of the scaled original, aspect < 100). Partners come from the batch (ultralytics: a
 buffer of recently loaded images); draws keyed by (seed, position): deterministic, resumable.
 
-Input: the lane's images resized with the long side s, top-left on the canvas
-(.image(crop=fb.Crop.SHORT_EDGE, short_edge=s, max_size=s, size_divisibility=s): batch["image_size"] each
-(h, w)), batch[boxes]: per image a float tensor [n, 4] (x1, y1, x2, y2) in those pixels and
-batch[cls] [n].
+Input: the lane's images resized with the long side `s`, top-left on the canvas
+(`.image(crop=fb.Crop.SHORT_EDGE, short_edge=s, max_size=s, size_divisibility=s)`:
+`batch["image_size"]` each `(h, w)`), `batch[boxes]`: per image a float tensor `[n, 4]`
+`(x1, y1, x2, y2)` in those pixels and `batch[cls]` `[n]`.
 """
 from __future__ import annotations
 
@@ -42,6 +42,29 @@ _OP = int(_D.Mosaic)  # (the draw op ids are defined in Rust)
 
 @dataclass(frozen=True)
 class Mosaic:
+    """YOLO (ultralytics) Mosaic + RandomPerspective + RandomHSV + horizontal flip.
+
+    Each output image is a mosaic of its own image and 3 partners from the batch on a `2s x 2s`
+    canvas, warped back to `s x s` (see the module docstring). Operates on the `image` column
+    (`uint8 [B, 3, s, s]`, the long side letterboxed top-left), `batch["image_size"]` and the
+    boxes / class columns, which are transformed with the images.
+
+    Args:
+        imgsz: Output side `s` in pixels.
+        p: Probability of building the mosaic for a sample; otherwise the sample's own `s x s`
+            image goes through the warp alone.
+        degrees: Rotation `U(-degrees, degrees)` in degrees.
+        translate: Translation as a fraction of `s`: the image centre lands at
+            `s x U(0.5 - translate, 0.5 + translate)` per axis.
+        scale: Scale `U(1 - scale, 1 + scale)`.
+        shear: Shear `U(-shear, shear)` degrees per axis.
+        fill: Canvas and warp border value (0-255, ultralytics 114).
+        hsv: ultralytics RandomHSV gains `(h, s, v)` after the warp (`None`: off): OpenCV's 8-bit
+            HSV conversion (fixed-point tables), per-image LUTs.
+        fliplr: Probability of the horizontal flip (ultralytics RandomFlip) of image and boxes.
+        boxes: Batch column of per-image `[n, 4]` xyxy boxes.
+        cls: Batch column of per-image `[n]` class ids.
+    """
     imgsz: int = 640
     p: float = 1.0
     degrees: float = 0.0
@@ -49,8 +72,6 @@ class Mosaic:
     scale: float = 0.5
     shear: float = 0.0
     fill: int = 114
-    #: ultralytics RandomHSV gains (h, s, v) after the warp (None: off): OpenCV's 8-bit HSV
-    #: conversion (fixed-point tables), per-image LUTs; then RandomFlip (horizontal, p fliplr).
     hsv: tuple[float, float, float] | None = (0.015, 0.7, 0.4)
     fliplr: float = 0.5
     boxes: str = "boxes"
@@ -68,10 +89,20 @@ def _native(m: Mosaic) -> _forebay.MosaicSpec:
 
 
 def params(m: Mosaic, seed: int, positions: Sequence[int] | NDArray) -> Params:
-    """Per output: applied, the 3 partner slots (0..B-1, not itself), centre (yc, xc), the 3 x 3
-    matrix M (canvas -> output pixels, cv2 convention), the drawn scale, RandomHSV gains, flip.
-    Made in Rust (forebay_plan::augment::mosaic_params); params_reference is the same draws in
-    Python."""
+    """Make the Mosaic draws, per output, in Rust.
+
+    Made by `forebay_plan::augment::mosaic_params`; `params_reference` is the same draws in Python.
+
+    Args:
+        m: The Mosaic spec.
+        seed: Plan seed.
+        positions: Global stream position of each sample.
+
+    Returns:
+        Per output: `on` (applied), the 3 `partners` slots (0..B-1, not itself), centre `(yc,
+        xc)`, the `3 x 3` matrix `M` (canvas -> output pixels, cv2 convention), the drawn
+        `scale`, RandomHSV `gains`, `flip`.
+    """
     from forebay import _forebay
     from forebay.geometric import _from_native
 
@@ -80,7 +111,16 @@ def params(m: Mosaic, seed: int, positions: Sequence[int] | NDArray) -> Params:
 
 
 def params_reference(m: Mosaic, seed: int, positions: Sequence[int] | NDArray) -> Params:
-    """params in Python."""
+    """Make `params` in Python (numpy).
+
+    Args:
+        m: The Mosaic spec.
+        seed: Plan seed.
+        positions: Global stream position of each sample.
+
+    Returns:
+        The draws, as `params`.
+    """
     pos = np.asarray(positions, np.int64)
     B = len(pos)
     u: Callable[[int], F64] = lambda k: uniform(seed, pos, _OP, k)  # noqa: E731
@@ -140,8 +180,10 @@ def _rgb2hsv(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]
 
 
 def _hsv2rgb(h: torch.Tensor, sat: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-    """OpenCV's 8-bit HSV -> RGB (float32: h x 6/180 as a float32 constant, truncation): within one
-    level of cv2 on 0.02% of pixels (float evaluation order)."""
+    """OpenCV's 8-bit HSV -> RGB (float32: h x 6/180 as a float32 constant, truncation).
+
+    Within one level of cv2 on 0.02% of pixels (float evaluation order).
+    """
     import torch
 
     f32 = torch.float32
@@ -160,7 +202,15 @@ def _hsv2rgb(h: torch.Tensor, sat: torch.Tensor, v: torch.Tensor) -> torch.Tenso
 
 
 def hsv_jitter(x: torch.Tensor, gains: NDArray) -> torch.Tensor:
-    """ultralytics RandomHSV with per-image gains [B, 3] (r in U(-1, 1) x (hgain, sgain, vgain))."""
+    """Apply ultralytics RandomHSV with per-image gains.
+
+    Args:
+        x: `uint8 [B, 3, H, W]` RGB images.
+        gains: `[B, 3]` gains `r in U(-1, 1) x (hgain, sgain, vgain)`.
+
+    Returns:
+        The jittered `uint8 [B, 3, H, W]` images.
+    """
     import torch
 
     from forebay.geometric import to_device
@@ -180,8 +230,18 @@ def hsv_jitter(x: torch.Tensor, gains: NDArray) -> torch.Tensor:
 
 
 def layout(s: int, xc: int, yc: int, sizes: Sequence[tuple[int, int]]) -> list[tuple[int, int, int, int, int, int, int, int, int, int]]:
-    """ultralytics Mosaic._mosaic4 for patch sizes [(h, w)] x 4: per patch (x1a, y1a, x2a, y2a,
-    x1b, y1b, x2b, y2b), and padw / padh (box offsets)."""
+    """Return ultralytics `Mosaic._mosaic4`'s placement of four patches on the canvas.
+
+    Args:
+        s: Output side (the canvas is `2s`).
+        xc: Mosaic centre x.
+        yc: Mosaic centre y.
+        sizes: `(h, w)` of the 4 patches.
+
+    Returns:
+        Per patch `(x1a, y1a, x2a, y2a, x1b, y1b, x2b, y2b, padw, padh)`: the canvas rectangle,
+        the source rectangle, and the box offsets.
+    """
     out: list[tuple[int, int, int, int, int, int, int, int, int, int]] = []
     for i, (h, w) in enumerate(sizes):
         if i == 0:
@@ -201,8 +261,17 @@ def layout(s: int, xc: int, yc: int, sizes: Sequence[tuple[int, int]]) -> list[t
 
 
 def inv3(m: npt.ArrayLike) -> F64:
-    """[..., 3, 3] inverses by forebay_plan::augment::inv3's closed form (the same float64 steps:
-    the kernel's float32 coordinates then match bit for bit, where np.linalg.inv's last bits differ)."""
+    """Invert `[..., 3, 3]` matrices by `forebay_plan::augment::inv3`'s closed form.
+
+    The same float64 steps, so the kernel's float32 coordinates match bit for bit, where
+    `np.linalg.inv`'s last bits differ.
+
+    Args:
+        m: Matrices `[..., 3, 3]`.
+
+    Returns:
+        The float64 inverses.
+    """
     m = np.asarray(m, np.float64)
     a, b, c = m[..., 0, 0], m[..., 0, 1], m[..., 0, 2]
     d, e, f = m[..., 1, 0], m[..., 1, 1], m[..., 1, 2]
@@ -215,7 +284,17 @@ def inv3(m: npt.ArrayLike) -> F64:
 
 
 def warp(canvas: torch.Tensor, M: npt.ArrayLike, s: int, fill: float) -> torch.Tensor:
-    """cv2.warpAffine(canvas, M[:2], (s, s), INTER_LINEAR, borderValue=fill) for [B, 3, H, W] float."""
+    """Apply `cv2.warpAffine(canvas, M[:2], (s, s), INTER_LINEAR, borderValue=fill)` to a float batch.
+
+    Args:
+        canvas: Float `[B, 3, H, W]` canvases.
+        M: `[B, 3, 3]` matrices (canvas -> output pixels).
+        s: Output side.
+        fill: Border value.
+
+    Returns:
+        Float `[B, 3, s, s]`.
+    """
     import torch
 
     B, _, H, W = canvas.shape
@@ -234,19 +313,43 @@ def warp(canvas: torch.Tensor, M: npt.ArrayLike, s: int, fill: float) -> torch.T
 
 def box_candidates(b1: F64, b2: F64, wh_thr: float = 2, ar_thr: float = 100, area_thr: float = 0.1,
                    eps: float = 1e-16) -> npt.NDArray[np.bool_]:
+    """Select the boxes that survive the warp (ultralytics `box_candidates`).
+
+    Args:
+        b1: Boxes before the warp (already scaled), xyxy `[n, 4]`.
+        b2: The same boxes after the warp, xyxy `[n, 4]`.
+        wh_thr: Minimum width and height in pixels after the warp.
+        ar_thr: Maximum aspect ratio (either way).
+        area_thr: Minimum area ratio after / before.
+        eps: Division guard.
+
+    Returns:
+        `[n]` bool, kept.
+    """
     w1, h1 = b1[:, 2] - b1[:, 0], b1[:, 3] - b1[:, 1]
     w2, h2 = b2[:, 2] - b2[:, 0], b2[:, 3] - b2[:, 1]
     ar = np.maximum(w2 / (h2 + eps), h2 / (w2 + eps))
     return (w2 > wh_thr) & (h2 > wh_thr) & (w2 * h2 / (w1 * h1 + eps) > area_thr) & (ar < ar_thr)
 
 
+#: Kernel block size of the compose kernel.
 BLOCK = 256
 
 
 def kernels(m: Mosaic, x: str = "x", out: str = "image") -> list[K.Kernel]:
-    """The Mosaic composition as a forebay.Kernel declaration (the user kernel interface; prebuilt
-    into the wheel): uint8 [B, 3, s, s] column `x` into `out`, from the per-batch tables _prm,
-    _rect, _lut, _tabs, _flip that forebay_plan::augment::mosaic_tables makes."""
+    """Build the Mosaic composition as a `forebay.Kernel` declaration (the user kernel interface; prebuilt into the wheel).
+
+    Composes the `uint8 [B, 3, s, s]` column `x` into `out`, from the per-batch tables `_prm`,
+    `_rect`, `_lut`, `_tabs`, `_flip` that `forebay_plan::augment::mosaic_tables` makes.
+
+    Args:
+        m: The Mosaic spec.
+        x: Name of the input image column.
+        out: Name of the output image column.
+
+    Returns:
+        The compose kernel.
+    """
     from forebay import kernel as K
 
     B, S = K.dim(x, 0), K.dim(x, -1)
@@ -260,7 +363,7 @@ def kernels(m: Mosaic, x: str = "x", out: str = "image") -> list[K.Kernel]:
 
 
 def declarations() -> list[K.Kernel]:
-    """The built-in kernel declarations of this module (forebay.kernels.aot prebuilds them)."""
+    """Return the built-in kernel declarations of this module (`forebay.kernels.aot` prebuilds them)."""
     return kernels(Mosaic())
 
 
@@ -269,11 +372,28 @@ _STAGES: dict[Mosaic, KernelStage] = {}
 
 def apply(images: Array, sizes: npt.ArrayLike, boxes: Sequence[Array], cls: Sequence[Array], m: Mosaic, seed: int,
           positions: Sequence[int] | NDArray) -> tuple[Array, list[Array], list[Array]]:
-    """(images uint8 [B, 3, s, s], boxes [list of [n, 4] float32], cls [list of [n] int64]). On CUDA
-    the draws and boxes are made on the host in Rust (forebay_plan::augment::mosaic_tables) and the
-    images composed by one kernel launched from Rust (forebay.kernel, the user kernel interface);
-    apply_reference is the torch implementation. Boxes and classes come back as host arrays of the
-    images' library."""
+    """Build the mosaics of a batch.
+
+    On CUDA the draws and boxes are made on the host in Rust (`forebay_plan::augment::mosaic_tables`)
+    and the images composed by one kernel launched from Rust (`forebay.kernel`, the user kernel
+    interface); `apply_reference` is the torch implementation. Boxes and classes come back as
+    host arrays of the images' library.
+
+    Args:
+        images: `uint8 [B, 3, s, s]` images.
+        sizes: `[B, 2]` `(h, w)` of each image's content.
+        boxes: Per image, xyxy boxes `[n, 4]`.
+        cls: Per image, class ids `[n]`.
+        m: The Mosaic spec.
+        seed: Plan seed.
+        positions: Global stream position of each sample.
+
+    Returns:
+        `(images uint8 [B, 3, s, s], boxes: list of [n, 4] float32, cls: list of [n] int64)`.
+
+    Raises:
+        ValueError: On the GPU, images that are not `uint8 [B, 3, s, s]`.
+    """
     from forebay import _forebay
     from forebay.arrays import cuda_device, dtype_name, wrap_like
 
@@ -306,9 +426,23 @@ def apply(images: Array, sizes: npt.ArrayLike, boxes: Sequence[Array], cls: Sequ
 def apply_reference(images: torch.Tensor, sizes: npt.ArrayLike, boxes: Sequence[npt.ArrayLike], cls: Sequence[npt.ArrayLike],
                     m: Mosaic, seed: int, positions: Sequence[int] | NDArray, draws: Params | None = None
                     ) -> tuple[torch.Tensor, list[torch.Tensor], list[torch.Tensor]]:
-    """apply in torch (canvases, grid_sample, the HSV tables), on params_reference's draws (or
-    `draws`: e.g. params()'s, to test the composition alone: the two agree to 1e-12, and float32
-    coordinates can turn that into a rounding flip the HSV step amplifies)."""
+    """Build the mosaics in torch (canvases, grid_sample, the HSV tables).
+
+    Args:
+        images: `uint8 [B, 3, s, s]` images.
+        sizes: `[B, 2]` `(h, w)` of each image's content.
+        boxes: Per image, xyxy boxes `[n, 4]`.
+        cls: Per image, class ids `[n]`.
+        m: The Mosaic spec.
+        seed: Plan seed.
+        positions: Global stream position of each sample.
+        draws: Draws to use instead of `params_reference`'s, e.g. `params()`'s, to test the
+            composition alone: the two agree to 1e-12, and float32 coordinates can turn that
+            into a rounding flip the HSV step amplifies.
+
+    Returns:
+        `(images, boxes, cls)`, as `apply`.
+    """
     import torch
 
     pr = params_reference(m, seed, positions) if draws is None else draws
@@ -367,10 +501,26 @@ def apply_reference(images: torch.Tensor, sizes: npt.ArrayLike, boxes: Sequence[
 
 
 class MosaicStage:
+    """The pipeline map stage: `batch["image"]`, the boxes and class columns replaced by their mosaics.
+
+    Args:
+        m: The Mosaic spec.
+        seed: Plan seed.
+    """
+
     def __init__(self, m: Mosaic, seed: int) -> None:
         self.m, self.seed = m, seed
 
     def __call__(self, batch: Batch) -> Batch:
+        """Build the batch's mosaics.
+
+        Args:
+            batch: Column name to array; needs `image`, `image_size`, `position` and the boxes /
+                class columns.
+
+        Returns:
+            A new batch with the image, boxes and class columns replaced.
+        """
         out = dict(batch)
         img, bx, cl = apply(batch["image"], np.asarray(batch["image_size"]), batch[self.m.boxes],
                             batch[self.m.cls], self.m, self.seed, batch["position"])

@@ -50,3 +50,15 @@ disallow_untyped_defs = false
 disallow_incomplete_defs = false
 disallow_untyped_decorators = false
 check_untyped_defs = true
+
+# Docstrings: Google style (rendered by mkdocstrings in the docs site, mkdocs.yml at the repo root). Checked in CI with
+# `ruff check --select D forebay`. Internals (the Triton kernel modules, the CLI tools other than the indexing entry
+# points) need no docstrings; __init__ parameters are documented in the class docstring (Args:), magic methods need none.
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"forebay/*" = ["D105", "D107", "D209"]  # (closing quotes stay on the last line: the house style)
+"forebay/kernels/*" = ["D1"]
+"forebay/tools/*" = ["D1"]
+"tests/*" = ["D"]

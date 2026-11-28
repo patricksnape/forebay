@@ -26,7 +26,9 @@ if TYPE_CHECKING:
 
 
 def split(uri: str) -> tuple[str, str, str]:
-    """(scheme, store, key): ("file", "", "/abs/path") | ("s3", bucket, key) |
+    """Split `uri` into (scheme, store, key).
+
+    ("file", "", "/abs/path") | ("s3", bucket, key) |
     ("http"/"https", host[:port], path without leading '/')."""
     if "://" not in uri or uri.startswith("file://"):
         p = uri[len("file://"):] if uri.startswith("file://") else uri
@@ -107,7 +109,9 @@ RANGED_STATS: dict[str, int] = {"requests": 0, "bytes": 0}
 
 
 class _Ranged(io.RawIOBase):
-    """A seekable read-only file over `read_at(offset, n) -> bytes` with a read-ahead block, so
+    """A seekable read-only file over `read_at(offset, n) -> bytes` with a read-ahead block.
+
+    So
     header scans (tar, zip, TFRecord) cost one ranged request per `block` bytes, not per header.
     A read that jumps well past the buffer (a scan skipping a member's data) fetches only
     `small` bytes ahead: headers between large members cost a small request each, not a block."""
@@ -148,7 +152,9 @@ class _Ranged(io.RawIOBase):
 
 
 def read_rows(manifest_dir: str, endpoint: str | None = None) -> pa.Table:
-    """A manifest's rows as one pyarrow Table: rows.arrow (locations, numeric / category columns)
+    """A manifest's rows as one pyarrow Table.
+
+    rows.arrow (locations, numeric / category columns)
     with text.arrow's columns appended (high-cardinality strings). The way to read a manifest's
     table: the files' split is a storage detail."""
     import pyarrow as pa
@@ -186,14 +192,17 @@ def read_text_table(manifest_dir: str, endpoint: str | None = None, columns: Seq
 
 
 def deflated_name(zip_object: str, offset: int, length: int) -> str:
-    """Virtual object name of a deflate-compressed zip member (its compressed bytes at
-    [offset, offset + length) of the zip): readers inflate it (forebay_io::InflateTransport)."""
+    """Virtual object name of a deflate-compressed zip member.
+
+    Its compressed bytes at
+    [offset, offset + length) of the zip: readers inflate it (forebay_io::InflateTransport)."""
     return f"{zip_object}#deflate@{offset}+{length}"
 
 
 def open_ranged(uri: str, endpoint: str | None = None, block: int = 1 << 20) -> IO[bytes]:
-    """A seekable binary file over `uri` (local, s3, http) reading with ranged requests of at
-    least `block` bytes. A deflated zip member's virtual name (deflated_name) opens its inflated
+    """A seekable binary file over `uri` (local, s3, http), read with ranged requests of at least `block` bytes.
+
+    A deflated zip member's virtual name (deflated_name) opens its inflated
     bytes."""
     if "#deflate@" in uri:
         import zlib
@@ -269,7 +278,9 @@ def write_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
                    scalars: Mapping[str, Any], objects: Sequence[str], builder: str,
                    out: str | None = None, endpoint: str | None = None,
                    kinds: Mapping[str, "Kind | JSON"] | None = None) -> str:
-    """Write a manifest. blobs: {column: (object index list, offset list, length list)}; scalars:
+    """Write a manifest.
+
+    blobs: {column: (object index list, offset list, length list)}; scalars:
     {column: list} (ints, floats, strings); objects: store-relative names. Written to `out`, else
     <dataset>/_forebay (uploaded for s3; http datasets need `out`, then serve it there).
     Returns where it was written."""

@@ -22,13 +22,13 @@ from forebay.options import Align, Blocks, DType, FindingKind, Runs, VideoCrop, 
 if TYPE_CHECKING:
     from forebay import Pipeline, _Stats
 
-#: Fixed per-picture NVDEC cost, in equivalent pixels: decode time per frame ~ PICTURE_PX + pixels.
-#: Fitted on an RTX 2060 SUPER (K400 at 684^2 vs 407^2 mean pixels: 1.84x per frame); a per-machine
-#: calibration replaces it later.
 PICTURE_PX = 0.19e6
-#: libavcodec H.264 decode cost on one CPU thread, ns per pixel per decoded frame (Ryzen 5 3600; K400
-#: 320p: 26.5 clips/s per thread at 34 fed frames of 166k px; colour conversion stays on the GPU).
+"""Fixed per-picture NVDEC cost, in equivalent pixels: decode time per frame ~ `PICTURE_PX` + pixels.
+Fitted on an RTX 2060 SUPER (K400 at 684^2 vs 407^2 mean pixels: 1.84x per frame); a per-machine
+calibration replaces it."""
 CPU_NS_PER_PX = 6.7
+"""libavcodec H.264 decode cost on one CPU thread, ns per pixel per decoded frame (Ryzen 5 3600; K400
+320p: 26.5 clips/s per thread at 34 fed frames of 166k px; colour conversion stays on the GPU)."""
 
 
 def _constants() -> tuple[float, float, str]:
@@ -45,19 +45,33 @@ def _constants() -> tuple[float, float, str]:
 
 @dataclass
 class Finding:
+    """One recommendation from `Pipeline.explain()`: what to change, the measurement behind it, and how.
+
+    Args:
+        title: One-line name of the finding.
+        why: The measurement behind it.
+        do: The command or argument that applies the change.
+        gain: Rough expected speed-up of the loader (1.0 = none); used to order findings, and capped
+            at the measured `Pipeline.ceiling()` when there is one.
+        kind: The category: speed, cost or quality.
+    """
     title: str
     why: str
     do: str
-    #: Rough expected speed-up of the loader (1.0 = none; used to order findings).
     gain: float = 1.0
     kind: FindingKind = FindingKind.SPEED
 
 
 @dataclass(frozen=True)
 class HwJpeg:
-    """Batched nvJPEG decode in an image pipeline: `decoded` of the `jpegs` JPEGs went to the batched
-    workers (the rest to the decode threads); engine: the GPU's hardware JPEG engine (else nvJPEG's
-    GPU-hybrid batched decode)."""
+    """Batched nvJPEG decode in an image pipeline.
+
+    Args:
+        decoded: JPEGs that went to the batched workers (the rest went to the decode threads).
+        jpegs: JPEGs in the pipeline's input.
+        engine: Whether the batched decode ran on the GPU's hardware JPEG engine (else nvJPEG's
+            GPU-hybrid batched decode).
+    """
     decoded: int
     jpegs: int
     engine: bool
@@ -65,9 +79,16 @@ class HwJpeg:
 
 @dataclass
 class Report:
-    """Pipeline.explain(): `summary` (lines of text), `findings` (Finding: what to change, most valuable
-    first), `loader_bound` (the training loop waits on the loader) and per-lane facts (hw_jpeg).
-    print(report) shows it; as_dict() is its JSON form (wire names)."""
+    """What `Pipeline.explain()` found out about a running pipeline.
+
+    `print(report)` shows it; `as_dict()` is its JSON form.
+
+    Args:
+        summary: Lines of text: where the time and bytes went.
+        findings: What to change, most valuable first.
+        loader_bound: Whether the training loop waits on the loader (`None`: not determined).
+        hw_jpeg: Batched nvJPEG decode facts, for image pipelines that use it.
+    """
     summary: list[str] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
     loader_bound: bool | None = None
@@ -77,6 +98,7 @@ class Report:
         return self.text()
 
     def text(self) -> str:
+        """Return the report as text: the summary, then the numbered findings with why and do."""
         out = ["forebay explain", "=" * 15, *self.summary, ""]
         if not self.findings:
             if self.loader_bound:
@@ -90,7 +112,7 @@ class Report:
         return "\n".join(out)
 
     def as_dict(self) -> JSON:
-        """JSON-ready: enums as their wire names."""
+        """Return the report as JSON-ready data, with enums as their wire names."""
         return {"summary": list(self.summary), "loader_bound": self.loader_bound,
                 "hw_jpeg": None if self.hw_jpeg is None else self.hw_jpeg.__dict__ | {},
                 "findings": [f.__dict__ | {"kind": f.kind.value} for f in self.findings]}
@@ -101,8 +123,9 @@ def _mb(b: float) -> str:
 
 
 def _apply_ceiling(pipe: Pipeline, st: _Stats, r: Report) -> None:
-    """With a measured IO-free limit (Pipeline.ceiling()): how far the loader is from it, and each
-    finding's gain capped there (past it the training step binds: a faster loader gains nothing)."""
+    """Report how far the loader is from the measured IO-free limit (Pipeline.ceiling()).
+
+    Each finding's gain is capped there (past it the training step binds: a faster loader gains nothing)."""
     c = pipe._state.get("ceiling")
     if not c:
         r.summary.append("ceiling: not measured; pipe.ceiling(train_step) measures the IO-free limit "
@@ -125,9 +148,11 @@ def _apply_ceiling(pipe: Pipeline, st: _Stats, r: Report) -> None:
 
 
 def _steady(st: _Stats) -> _Stats:
-    """The stats from the first batch on: start-up (planning a window plan's epoch, opening lanes)
-    otherwise dilutes every rate and busy fraction (the zoo metric profile read 2.3k/s, 19% busy
-    for a loader running at 12.5k/s after a 5 s plan)."""
+    """Return the stats from the first batch on.
+
+    Start-up (planning a window plan's epoch, opening lanes) otherwise dilutes every rate and busy
+    fraction (the zoo metric profile read 2.3k/s, 19% busy for a loader running at 12.5k/s after a
+    5 s plan)."""
     if st["steps"] < 2 or "first" not in st:
         return st
     s = st.copy()
@@ -139,6 +164,26 @@ def _steady(st: _Stats) -> _Stats:
 
 
 def explain(pipe: Pipeline, print_report: bool = True) -> Report:
+    """Report what a running pipeline spends its time and bytes on, and what to change (`Pipeline.explain()`).
+
+    Everything is computed from the lanes' own counters (no extra probing): where the wall time went
+    (consumer waiting vs the loader's stages), how much decode work each output frame cost, what
+    indexing on the fly cost, and properties of the data (GOP length, source resolution, codecs) that
+    cap what any loader can do. Recommendations are ordered by estimated gain, each with the
+    measurement behind it and the command or argument that applies it. Start-up (planning, opening
+    lanes) is excluded from the rates.
+
+    Args:
+        pipe: A pipeline that has been iterated for a while (a few hundred clips).
+        print_report: Print the report.
+
+    Returns:
+        The `Report`.
+
+    Raises:
+        RuntimeError: The pipeline has not been iterated.
+        NotImplementedError: The pipeline has no lane `explain()` covers.
+    """
     st = pipe._state.get("stats")
     if not st or not st["lanes"]:
         raise RuntimeError("iterate the pipeline for a while (a few hundred clips) before explain()")
@@ -168,8 +213,10 @@ def explain(pipe: Pipeline, print_report: bool = True) -> Report:
 
 
 def _map_note(st: _Stats, r: Report) -> None:
-    """The map stages' host time: they run on the consumer's thread, between the lanes' batches
-    (RAFT baked: Augment was 3.7 of the 7.4 ms the loop waited per batch)."""
+    """Report the map stages' host time.
+
+    They run on the consumer's thread, between the lanes' batches (RAFT baked: Augment was 3.7 of
+    the 7.4 ms the loop waited per batch)."""
     m = st.get("map_ns") or {}
     if not m:
         return
@@ -528,19 +575,21 @@ def _explain_image(pipe: Pipeline, st: _Stats) -> Report:
     return r
 
 
-#: Steps the read-plan analysis looks at (pure CPU over the manifest: ~ms per step).
 READ_PLAN_STEPS = 200
-#: Below this mean GET size, request latency (not bandwidth) sets the read rate of object storage.
+"""Steps the read-plan analysis looks at (pure CPU over the manifest: ~ms per step)."""
 SMALL_GET_MB = 1.0
-#: S3 standard GET price, $ per 1,000 requests (us-east-1, 2026), and the per-prefix request rate
-#: S3 sustains before throttling (503 SlowDown).
+"""Below this mean GET size, request latency (not bandwidth) sets the read rate of object storage."""
 S3_GET_PRICE = 0.0004
+"""S3 standard GET price, $ per 1,000 requests (us-east-1, 2026)."""
 S3_PREFIX_GETS = 5500
+"""Per-prefix request rate S3 sustains before throttling (503 SlowDown)."""
 
 
 def _explain_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit: str, loader_bound: bool) -> None:
-    """What the plan's reads cost in requests (from the manifest and the plan, no IO), and plans that
-    issue fewer: shuffles that keep runs of adjacent rows, or a dataset baked in plan order."""
+    """Report what the plan's reads cost in requests (from the manifest and the plan, no IO).
+
+    Also suggests plans that issue fewer: shuffles that keep runs of adjacent rows, or a dataset
+    baked in plan order."""
     from forebay import _forebay
 
     lanes = st["lanes"]
@@ -601,10 +650,10 @@ def _explain_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit: str
         kind=FindingKind.SPEED if loader_bound else FindingKind.COST))
 
 
-#: Padding above this share of the delivered audio is worth bucketing away.
 PAD_WORTH = 0.10
-#: Steps the audio plan analysis looks at.
+"""Padding above this share of the delivered audio is worth bucketing away."""
 AUDIO_PLAN_STEPS = 300
+"""Steps the audio plan analysis looks at."""
 
 
 def _duration_edges(durations: Iterable[float], k: int = 8) -> tuple[float, ...] | None:
@@ -687,8 +736,9 @@ def _explain_audio(pipe: Pipeline, st: _Stats) -> Report:
 
 
 def _explain_view_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit: str, loader_bound: bool) -> None:
-    """Request cost of an audio / video plan from its plan view, and shuffles / a bake that issue
-    fewer GETs (as _explain_reads does for images)."""
+    """Report the request cost of an audio / video plan from its plan view.
+
+    Also suggests shuffles / a bake that issue fewer GETs (as _explain_reads does for images)."""
     import numpy as np
 
     view = pipe.plan_view(steps=AUDIO_PLAN_STEPS, resolve=True) if pipe._video is not None else \
@@ -732,8 +782,10 @@ _DTYPE_BYTES = {"float32": 4, "float16": 2, "bfloat16": 2, "int64": 8, "int32": 
 
 
 def _explain_patches(pipe: Pipeline, st: _Stats) -> Report:
-    """3D patches (Pipeline.patches): CPU workers decompress volume chunks and assemble patches (or
-    stage them for nvCOMP + a GPU gather); the IO task reads the chunks a patch touches."""
+    """Explain a 3D patches pipeline (Pipeline.patches).
+
+    CPU workers decompress volume chunks and assemble patches (or stage them for nvCOMP + a GPU
+    gather); the IO task reads the chunks a patch touches."""
     import math
 
     from forebay.plan_view import _h2d_gbps
@@ -803,7 +855,15 @@ def _explain_patches(pipe: Pipeline, st: _Stats) -> Report:
 
 
 class IoQueue(TypedDict):
-    """io_queue(): the scheduler's concurrency picture (None: the line lacks it)."""
+    """The scheduler's concurrency picture from `io_queue()` (`None`: the line lacks it).
+
+    Attributes:
+        limit: Concurrency limit.
+        in_flight: Requests in flight.
+        queued: Requests queued.
+        p50: Median latency (ms).
+        base: Unloaded base latency (ms).
+    """
 
     limit: float | None
     in_flight: float | None
@@ -813,8 +873,15 @@ class IoQueue(TypedDict):
 
 
 def io_queue(io: str) -> IoQueue:
-    """The scheduler's concurrency picture from a lane's io_stats() line: limit, requests in flight
-    and queued, latency p50 and the unloaded base (ms; None when the line lacks them)."""
+    """Parse the scheduler's concurrency picture from a lane's `io_stats()` line.
+
+    Args:
+        io: The `io_stats()` line.
+
+    Returns:
+        An `IoQueue`: limit, requests in flight and queued, latency p50 and the unloaded base (ms);
+        `None` for what the line lacks.
+    """
     import re
 
     def num(pat: str) -> float | None:
@@ -826,8 +893,11 @@ def io_queue(io: str) -> IoQueue:
 
 
 def tensor_item_bytes(tensors: Iterable[tuple[str, DType, Sequence[int], bool]]) -> int:
-    """Bytes per sample of a pipeline's tensor columns (Pipeline._tensors: (name, dtype, shape,
-    ragged) entries)."""
+    """Return the bytes per sample of a pipeline's tensor columns.
+
+    Args:
+        tensors: `(name, dtype, shape, ragged)` entries, as in `Pipeline._tensors`.
+    """
     import math
 
     return sum(math.prod(t[2]) * _DTYPE_BYTES.get(t[1].value, 4) for t in tensors)

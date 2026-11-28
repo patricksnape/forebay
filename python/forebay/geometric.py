@@ -1,20 +1,23 @@
-"""Typed joint geometric transforms on the GPU: one draw per sample, applied consistently to every
-target column by its role (forebay.kinds):
+"""Typed joint geometric transforms on the GPU.
+
+One draw per sample, applied consistently to every target column by its role (`forebay.kinds`):
 
 - image: resampled (bilinear), stays uint8; mask: nearest; depth: bilinear, values kept;
 - vector_field (optical flow, normals): resampled, then each component scaled by the resize and
   negated by a flip;
-- points [B, N, 2] / boxes [B, N, 4] (x, y in source pixels; pixel i spans [i, i + 1)): mapped.
+- points `[B, N, 2]` / boxes `[B, N, 4]` (x, y in source pixels; pixel `i` spans `[i, i + 1)`): mapped.
 
-    pipe = (fb.Pipeline(plan).image(column="img1", ...).image(column="img2", ...)
-            .tensor("flow", "float32", (436, 1024, 2))
-            .geometric(fb.RandomScaleCrop((368, 768), scale=(-0.2, 0.6)), fb.HFlip(0.5), fb.VFlip(0.1)))
+```python
+pipe = (fb.Pipeline(plan).image(column="img1", ...).image(column="img2", ...)
+        .tensor("flow", "float32", (436, 1024, 2))
+        .geometric(fb.RandomScaleCrop((368, 768), scale=(-0.2, 0.6)), fb.HFlip(0.5), fb.VFlip(0.1)))
+```
 
 Draws are a pure function of (plan seed, the sample's global stream position, op): the same for any
 rank layout, thread count or resume. RandomScaleCrop, HFlip and VFlip follow RAFT's FlowAugmentor
 (scale 2^U(lo, hi) with p `p`, per-axis stretch 2^U(-s, s) with p `stretch_p`, scaled size at
 least crop + margin, random crop; flips after the resize, before the crop). Layouts: image lanes
-give [B, C, H, W]; raw tensors [B, H, W, C] (C = 2 for flow); masks / depth may be [B, H, W].
+give `[B, C, H, W]`; raw tensors `[B, H, W, C]` (C = 2 for flow); masks / depth may be `[B, H, W]`.
 """
 from __future__ import annotations
 
@@ -41,9 +44,20 @@ Params = dict[str, Any]  # (values mix arrays, ints and bools: one table per bat
 
 
 def to_device(a: npt.ArrayLike, dev: str | torch.device, dtype: torch.dtype | None = None) -> torch.Tensor:
-    """numpy / Python values -> a tensor on `dev` without blocking the host: a pinned staging copy
-    and a non-blocking copy (a plain torch.as_tensor(..., device=cuda) from pageable memory waits for
-    the stream's queued work, which serialised the augment stages against the GPU)."""
+    """Convert numpy / Python values to a tensor on `dev` without blocking the host.
+
+    Uses a pinned staging copy and a non-blocking copy (a plain `torch.as_tensor(..., device=cuda)`
+    from pageable memory waits for the stream's queued work, which serialised the augment stages
+    against the GPU).
+
+    Args:
+        a: Array-like to convert (made contiguous first).
+        dev: Target device.
+        dtype: Torch dtype to cast to; `None`: keep the array's dtype.
+
+    Returns:
+        The tensor on `dev`.
+    """
     import torch
 
     t = torch.as_tensor(np.ascontiguousarray(a))
@@ -60,9 +74,19 @@ _NP: dict[str, type[np.generic]] = {"float32": np.float32, "float64": np.float64
 
 
 def to_device_many(items: Sequence[tuple[npt.ArrayLike, torch.dtype]], dev: str | torch.device) -> list[torch.Tensor]:
-    """[(array, torch dtype)] -> tensors on `dev` from ONE pinned upload: each array cast and placed
-    at an 8-byte aligned offset of a byte buffer, uploaded non-blocking, and viewed back typed
-    (the augment stage made ~20 small uploads per batch, ~0.9 ms of host time)."""
+    """Convert `[(array, torch dtype)]` to tensors on `dev` from ONE pinned upload.
+
+    Each array is cast and placed at an 8-byte aligned offset of a byte buffer, uploaded
+    non-blocking, and viewed back typed (the augment stage made ~20 small uploads per batch,
+    ~0.9 ms of host time).
+
+    Args:
+        items: `(array, torch dtype)` pairs.
+        dev: Target device.
+
+    Returns:
+        One tensor per item, with the array's shape and the requested dtype.
+    """
     import torch
 
     dev = torch.device(dev)
@@ -82,6 +106,24 @@ def to_device_many(items: Sequence[tuple[npt.ArrayLike, torch.dtype]], dev: str 
 
 @dataclass(frozen=True)
 class RandomScaleCrop:
+    """Random rescale, then random crop to `size` (RAFT's FlowAugmentor spatial transform).
+
+    The scale is `2^U(lo, hi)` with probability `p`; with probability `stretch_p` each axis also
+    gets its own stretch `2^U(-stretch, stretch)`. The scaled size is clamped to at least
+    `size + margin` per axis, then a crop of `size` is taken at a uniform random origin. Flips
+    ([`fb.HFlip`][forebay.HFlip], [`fb.VFlip`][forebay.VFlip]) apply after the resize and before the crop. Every
+    target column is transformed by its role (see the `forebay.geometric` module docstring); vector
+    fields are scaled by the drawn factors, not the rounded sizes.
+
+    Args:
+        size: Output `(height, width)` in pixels.
+        scale: `(lo, hi)` exponent range of the isotropic scale `2^U(lo, hi)`; `(-0.2, 0.6)` is
+            RAFT's default.
+        stretch: Per-axis stretch exponent: each axis is multiplied by `2^U(-stretch, stretch)`.
+        stretch_p: Probability of applying the per-axis stretch.
+        p: Probability of rescaling at all; otherwise the scale is 1 (the crop still happens).
+        margin: Pixels the scaled size must exceed `size` by (so a crop always fits).
+    """
     size: tuple[int, int]
     scale: tuple[float, float] = (-0.2, 0.6)
     stretch: float = 0.2
@@ -92,29 +134,63 @@ class RandomScaleCrop:
 
 @dataclass(frozen=True)
 class HFlip:
-    """Horizontal flip with probability p. `pairs`: (i, j) index pairs of point targets swapped
-    when flipped (left / right landmarks keep their meaning: 300W's 68-point mirror map, COCO
-    keypoints' left / right joints)."""
+    """Horizontal flip of every target (images, masks, flow, points, boxes, intrinsics).
+
+    Vector fields have their x component negated. The flip is applied after the resize and before
+    the crop of [`fb.RandomScaleCrop`][forebay.RandomScaleCrop].
+
+    Args:
+        p: Probability of flipping a sample.
+        pairs: `(i, j)` index pairs of point targets swapped when flipped (left / right landmarks
+            keep their meaning: 300W's 68-point mirror map, COCO keypoints' left / right joints).
+            Empty: points are mirrored but not re-indexed.
+    """
     p: float = 0.5
     pairs: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass(frozen=True)
 class VFlip:
+    """Vertical flip of every target (images, masks, flow, points, boxes, intrinsics).
+
+    Vector fields have their y component negated.
+
+    Args:
+        p: Probability of flipping a sample.
+    """
     p: float = 0.1
 
 
 @dataclass(frozen=True)
 class RandomAffine:
-    """torchvision RandomAffine on the (cropped) output, about its centre: angle U(-degrees,
-    degrees) (counter-clockwise), translation round(U(-t, t) x size) pixels per axis, scale U(lo,
-    hi), shear U(-s, s) degrees along x (a 4-tuple: x and y ranges); applied with probability p.
-    Pixels from outside the pre-affine image take `fill` (0-255 per channel; timm RandAugment
-    uses the ImageNet mean (124, 116, 104)).
+    """Random affine on the (cropped) output, about its centre (torchvision `RandomAffine`).
 
-    dist=fb.Dist.NORMAL (face / pose alignment recipes, e.g. STAR): angle N(0, degrees), translation
-    N(0, t) x size per axis (not rounded), scale N(1, scale) (`scale` a number: the sigma), no
-    shear."""
+    With `dist=fb.Dist.UNIFORM`: angle `U(-degrees, degrees)` (counter-clockwise), translation
+    `round(U(-t, t) x size)` pixels per axis, scale `U(lo, hi)`, shear `U(-s, s)` degrees along x
+    (a 4-tuple: x and y ranges). Applied to every target by its role (vector fields are
+    transformed by the linear part). Pixels from outside the pre-affine image take `fill`.
+
+    With `dist=fb.Dist.NORMAL` (face / pose alignment recipes, e.g. STAR): angle `N(0, degrees)`,
+    translation `N(0, t) x size` per axis (not rounded), scale `N(1, scale)` (`scale` a number:
+    the sigma), no shear.
+
+    Args:
+        degrees: Rotation in degrees: a number `d` is `U(-d, d)`, a pair `(lo, hi)` is
+            `U(lo, hi)`; with `Dist.NORMAL` a number, the sigma.
+        translate: `(tx, ty)` maximum translation as a fraction of the output width / height
+            (`Dist.NORMAL`: the sigmas); `None`: no translation.
+        scale: `(lo, hi)` scale range; with `Dist.NORMAL` a number, the sigma around 1. `None`:
+            scale 1.
+        shear: Shear in degrees: a number `s` is x-shear `U(-s, s)`, a pair is the x range, a
+            4-tuple is the x and y ranges; `None`: no shear. Ignored with `Dist.NORMAL`.
+        p: Probability of applying the affine to a sample.
+        fill: Per-channel fill (0-255) for pixels from outside the pre-affine image; timm's
+            RandAugment uses the ImageNet mean `(124, 116, 104)`.
+        dist: [`fb.Dist`][forebay.Dist] the parameters are drawn from.
+
+    Raises:
+        TypeError: `dist` is a string, or `scale` is a number without `Dist.NORMAL`.
+    """
     degrees: float | tuple[float, float] = 0.0
     translate: tuple[float, float] | None = None
     scale: float | tuple[float, float] | None = None
@@ -162,8 +238,11 @@ def _shear(sh: float | tuple[float, ...] | None) -> tuple[tuple[float, float], t
 
 
 def _affine_inverse(angle: F64, tx: F64, ty: F64, scale: F64, shx: F64, shy: F64) -> F64:
-    """torchvision _get_inverse_affine_matrix (centre 0) per sample: [n, 3, 3] mapping output
-    coordinates relative to the centre to input coordinates relative to the centre."""
+    """Return torchvision's `_get_inverse_affine_matrix` (centre 0) per sample.
+
+    `[n, 3, 3]` matrices mapping output coordinates relative to the centre to input coordinates
+    relative to the centre.
+    """
     rot = np.radians(angle)
     sx, sy = np.radians(shx), np.radians(shy)
     a = np.cos(rot - sy) / np.cos(sy)
@@ -205,9 +284,20 @@ def uniform(seed: int, positions: int | np.integer[Any], op: int, k: int) -> flo
 @overload
 def uniform(seed: int, positions: Sequence[int] | NDArray, op: int, k: int) -> F64: ...
 def uniform(seed: int, positions: int | np.integer[Any] | Sequence[int] | NDArray, op: int, k: int) -> float | F64:
-    """U[0, 1) per position, keyed by (seed, position, op, k) (splitmix64). (Called ~80 times per
-    batch by the augment stages: constants are prebuilt and no errstate context is entered, which
-    took it from 59 to a few us per call.)"""
+    """Draw `U[0, 1)` per position, keyed by `(seed, position, op, k)` (splitmix64).
+
+    Called ~80 times per batch by the augment stages: constants are prebuilt and no errstate
+    context is entered, which took it from 59 to a few us per call.
+
+    Args:
+        seed: Plan seed.
+        positions: Global stream position(s) of the sample(s).
+        op: Draw op id (`DrawOp`).
+        k: Index of the draw within the op.
+
+    Returns:
+        A float for an integer position, else a float64 array shaped like `positions`.
+    """
     key = (op << 8 | k) * 0x632BE59BD9B4E019 & 0xFFFFFFFFFFFFFFFF
     sd = seed & 0xFFFFFFFFFFFFFFFF
     if isinstance(positions, (int, np.integer)) or not np.ndim(positions):
@@ -261,8 +351,20 @@ def _from_native(d: Mapping[str, _DrawValue]) -> Params:
 
 
 def params(ops: Sequence[GeometricOp], seed: int, positions: Sequence[int] | NDArray, H: int, W: int) -> Params:
-    """The geometric draws, made in Rust (forebay_plan::augment): one call per batch with the GIL
-    released; params_reference is the same draws in Python."""
+    """Make the geometric draws in Rust (`forebay_plan::augment`).
+
+    One call per batch with the GIL released; `params_reference` is the same draws in Python.
+
+    Args:
+        ops: Geometric ops, in order.
+        seed: Plan seed.
+        positions: Global stream position of each sample.
+        H: Input height in pixels.
+        W: Input width in pixels.
+
+    Returns:
+        The draws and maps, as in `params_reference` (`ch`, `cw` as ints).
+    """
     from forebay import _forebay
 
     pos = np.asarray(positions, np.int64).reshape(-1)
@@ -274,11 +376,28 @@ def params(ops: Sequence[GeometricOp], seed: int, positions: Sequence[int] | NDA
 
 def params_reference(ops: Sequence[GeometricOp], seed: int, positions: Sequence[int] | NDArray, H: int,
                      W: int) -> Params:
-    """Per-sample sx, sy (resize factors), fx, fy (+-1 flips), scaled size sh, sw, crop origin
-    y0, x0 and output size (ch, cw); and the maps in continuous pixel coordinates (pixel i spans
-    [i, i + 1)): crop [n, 3, 3] (source <- pre-affine output), affine_inv [n, 3, 3] (pre-affine
-    output <- output; identity without RandomAffine), inv = crop @ affine_inv (source <- output),
-    fwd (output <- source), fill (r, g, b) and `affine` (any RandomAffine)."""
+    """Make the geometric draws in Python (the oracle of `params`).
+
+    Per-sample `sx`, `sy` (resize factors), `fx`, `fy` (+-1 flips), scaled size `sh`, `sw`, crop
+    origin `y0`, `x0` and output size `(ch, cw)`; and the maps in continuous pixel coordinates
+    (pixel `i` spans `[i, i + 1)`): `crop` `[n, 3, 3]` (source <- pre-affine output), `affine_inv`
+    `[n, 3, 3]` (pre-affine output <- output; identity without `RandomAffine`),
+    `inv = crop @ affine_inv` (source <- output), `fwd` (output <- source), `fill` (r, g, b) and
+    `affine` (any `RandomAffine`).
+
+    Args:
+        ops: Geometric ops, in order.
+        seed: Plan seed.
+        positions: Global stream position of each sample.
+        H: Input height in pixels.
+        W: Input width in pixels.
+
+    Returns:
+        The draws and maps above, by name.
+
+    Raises:
+        ValueError: The crop is larger than the scaled input.
+    """
     n = len(positions)
     u: Callable[[_D, int], F64] = lambda op, k: uniform(seed, positions, int(op), k)  # noqa: E731 (op: a DrawOp)
     sx = np.ones(n)
@@ -362,8 +481,10 @@ def _grid(pr: Params, dev: torch.device, H: int, W: int, with_mask: Literal[True
           ) -> tuple[torch.Tensor, torch.Tensor]: ...
 def _grid(pr: Params, dev: torch.device, H: int, W: int, with_mask: bool = False
           ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
-    """grid_sample grid [B, ch, cw, 2] (align_corners False) of the maps in `pr`; with_mask also
-    [B, ch, cw] bool: the output pixel comes from inside the pre-affine image."""
+    """Return the grid_sample grid [B, ch, cw, 2] (align_corners False) of the maps in `pr`.
+
+    With `with_mask` also [B, ch, cw] bool: the output pixel comes from inside the pre-affine image.
+    """
     import torch
 
     T: Callable[[npt.ArrayLike], torch.Tensor] = lambda z: to_device(np.asarray(z, np.float64), dev)  # noqa: E731
@@ -452,11 +573,27 @@ def _role(role: Role) -> _forebay.Role:
 
 def apply(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[str, Role | str], seed: int,
           positions: Sequence[int] | NDArray | None = None, size: tuple[int, int] | None = None) -> Batch:
-    """The transformed batch: every target column by its role, one draw per sample (the draws the
-    augment stage makes for the same ops, seed and positions). size: the input (H, W) when no
-    image-like target gives it (points / boxes only). On CUDA it runs in Rust
-    (forebay._forebay.GeometricExec: draws, one upload, one kernel per target); apply_reference is
-    the torch implementation (CPU, and the tests' oracle)."""
+    """Apply geometric ops to a batch: every target column by its role, one draw per sample.
+
+    The draws are those the augment stage makes for the same ops, seed and positions. On CUDA it
+    runs in Rust (`forebay._forebay.GeometricExec`: draws, one upload, one kernel per target);
+    [`apply_reference`][forebay.geometric.apply_reference] is the torch implementation (CPU, and
+    the tests' oracle).
+
+    Args:
+        batch: Column name to array / tensor; `batch["position"]` unless `positions` is given.
+        ops: Geometric ops, in order.
+        targets: Column to [`fb.Role`][forebay.Role]; columns not listed are copied unchanged.
+        seed: Plan seed.
+        positions: Global stream position of each sample; `None`: `batch["position"]`.
+        size: The input `(H, W)` when no image-like target gives it (points / boxes only).
+
+    Returns:
+        A new batch with the transformed columns.
+
+    Raises:
+        ValueError: No dense target and no `size`, or dense targets of different sizes.
+    """
     from forebay.arrays import cuda_device, wrap_like
 
     pos = np.asarray(batch["position"] if positions is None else positions, np.int64)
@@ -476,8 +613,27 @@ def apply(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[str, Role |
 
 def apply_reference(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[str, Role | str], seed: int,
                     positions: Sequence[int] | NDArray | None = None, size: tuple[int, int] | None = None) -> Batch:
-    """apply in torch: grid_sample for dense targets, the forward matrices for points, boxes and
-    intrinsics (CPU, and the native path's oracle)."""
+    """Apply geometric ops in torch (CPU, and the native path's oracle).
+
+    Uses `grid_sample` for dense targets and the forward matrices for points, boxes and
+    intrinsics. Video targets (`[B, T, ...]`) take one draw per clip, every frame through the
+    same grid.
+
+    Args:
+        batch: Column name to array / tensor; `batch["position"]` unless `positions` is given.
+        ops: Geometric ops, in order.
+        targets: Column to [`fb.Role`][forebay.Role].
+        seed: Plan seed.
+        positions: Global stream position of each sample; `None`: `batch["position"]`.
+        size: The input `(H, W)` when no image-like target gives it (points / boxes only).
+
+    Returns:
+        A new batch with the transformed columns.
+
+    Raises:
+        ValueError: No dense target and no `size`, dense targets of different sizes, or an
+            unsupported role.
+    """
     import torch
     import torch.nn.functional as F
 
@@ -573,12 +729,24 @@ def apply_reference(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[s
 
 def crop_points(points: npt.ArrayLike, crop: npt.ArrayLike, size: int | Sequence[int], coords: Coords = Coords.INDEX,
                 flip: npt.ArrayLike | None = None) -> F64:
-    """Points of a source image placed into a lane's output: `crop` (..., 4) the source rectangle
-    (x, y, w, h) the output covers, as lanes report it (batch["crop"], continuous coordinates; a
-    3-wide (x, y, side) square also works), `size` the output side or (h, w), `flip` (...) bool:
-    the item was mirrored (batch["flip"]). coords fb.Coords.INDEX: pixel-index points (an integer is a pixel
-    centre: 300W, WFLW, STAR, COCO keypoints), in and out; CONTINUOUS: pixel centres at +0.5
-    (boxes, polygons)."""
+    """Place points of a source image into a lane's output.
+
+    Args:
+        points: Points `(..., n, 2)` as `(x, y)` in source pixels.
+        crop: `(..., 4)` source rectangle `(x, y, w, h)` the output covers, as lanes report it
+            (`batch["crop"]`, continuous coordinates); a 3-wide `(x, y, side)` square also works.
+        size: The output side, or `(h, w)`.
+        coords: [`fb.Coords.INDEX`][forebay.Coords]: pixel-index points (an integer is a pixel
+            centre: 300W, WFLW, STAR, COCO keypoints), in and out; `CONTINUOUS`: pixel centres at
+            +0.5 (boxes, polygons).
+        flip: `(...)` bool, the item was mirrored (`batch["flip"]`); `None`: no flips.
+
+    Returns:
+        float64 points `(..., n, 2)` in the output, in the same `coords` convention.
+
+    Raises:
+        TypeError: `coords` is a string.
+    """
     import numpy as np
 
     coords = Coords.of(coords, "crop_points(coords=)")
@@ -598,8 +766,20 @@ def crop_points(points: npt.ArrayLike, crop: npt.ArrayLike, size: int | Sequence
 
 def crop_boxes(boxes: npt.ArrayLike, crop: npt.ArrayLike, size: int | Sequence[int],
                flip: npt.ArrayLike | None = None) -> F64:
-    """xyxy boxes (..., n, 4) of a source image into a lane's output (see crop_points; continuous
-    coordinates): a flipped box's x0 / x1 swap."""
+    """Place xyxy boxes of a source image into a lane's output.
+
+    Continuous coordinates (see [`crop_points`][forebay.geometric.crop_points]); a flipped box's
+    `x0` / `x1` swap.
+
+    Args:
+        boxes: xyxy boxes `(..., n, 4)` in source pixels.
+        crop: `(..., 4)` source rectangle `(x, y, w, h)` the output covers (`batch["crop"]`).
+        size: The output side, or `(h, w)`.
+        flip: `(...)` bool, the item was mirrored (`batch["flip"]`); `None`: no flips.
+
+    Returns:
+        float64 xyxy boxes `(..., n, 4)` in the output.
+    """
     import numpy as np
 
     b = np.asarray(boxes, np.float64)
@@ -611,9 +791,19 @@ def crop_boxes(boxes: npt.ArrayLike, crop: npt.ArrayLike, size: int | Sequence[i
 
 def crop_intrinsics(K: npt.ArrayLike | torch.Tensor, crop: npt.ArrayLike | torch.Tensor, size: Sequence[int]
                     ) -> torch.Tensor:
-    """Camera matrices after a lane's crop + resize: K [B, 3, 3] (OpenCV convention), crop [B, 4]
-    (x, y, w, h: the source box, batch["crop"]), size (h, w) of the output. Flips are not in a
-    lane's crop box (use .geometric / .augment flips, which map intrinsics themselves)."""
+    """Return camera matrices after a lane's crop + resize.
+
+    Flips are not in a lane's crop box (use `.geometric` / `.augment` flips, which map intrinsics
+    themselves).
+
+    Args:
+        K: Camera matrices `[B, 3, 3]` (OpenCV convention).
+        crop: `[B, 4]` source box `(x, y, w, h)` (`batch["crop"]`).
+        size: Output `(h, w)`.
+
+    Returns:
+        float64 tensor `[B, 3, 3]`.
+    """
     import torch
 
     K = torch.as_tensor(K, dtype=torch.float64)
@@ -628,8 +818,18 @@ def crop_intrinsics(K: npt.ArrayLike | torch.Tensor, crop: npt.ArrayLike | torch
 
 
 class Geometric:
-    """A pipeline map stage (Pipeline.geometric): targets {column: role} (default: the dataset's
-    kinds; a plain `image` column is an image)."""
+    """A pipeline map stage ([`Pipeline.geometric`][forebay.Pipeline.geometric]).
+
+    Args:
+        ops: Geometric ops, in order.
+        targets: `{column: role}`; `None`: the dataset's kinds (a plain `image` column is an
+            image).
+        seed: Plan seed.
+        source: Dataset or pack the column kinds are read from when `targets` is `None`.
+
+    Raises:
+        ValueError: (on call) no targets given and no dataset to read the column kinds from.
+    """
 
     def __init__(self, ops: Sequence[GeometricOp], targets: Mapping[str, Role | str] | None, seed: int,
                  source: Dataset | Pack | None) -> None:
@@ -652,4 +852,12 @@ class Geometric:
         return t
 
     def __call__(self, batch: Batch) -> Batch:
+        """Apply the ops to the batch's target columns.
+
+        Args:
+            batch: Column name to array; needs `batch["position"]`.
+
+        Returns:
+            A new batch with the transformed columns.
+        """
         return apply(batch, self.ops, self._targets(batch), self.seed)

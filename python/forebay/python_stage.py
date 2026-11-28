@@ -66,8 +66,17 @@ class _Python:
 
 
 def default_collate(items: Sequence[Any]) -> Any:  # (the collated structure of whatever fn returns)
-    """Stack numpy arrays / torch tensors / numbers per key (dicts and tuples recurse); anything else
-    stays a list."""
+    """Collate the results of `fn` into a batch.
+
+    Numpy arrays and torch tensors are stacked, numbers become a numpy array, dicts and tuples
+    recurse per key or position, and anything else stays a list.
+
+    Args:
+        items: One result of `fn` per sample, in plan order.
+
+    Returns:
+        The collated structure, shaped like one item.
+    """
     x = items[0]
     if isinstance(x, dict):
         return {k: default_collate([it[k] for it in items]) for k in x}
@@ -102,7 +111,11 @@ def _to_device(obj: Any, dev: torch.device) -> Any:  # (a collated structure)
 
 
 def row_source(pipe: Pipeline) -> _forebay.RowSource:
-    """The RowSource of a python-stage pipeline."""
+    """Return the `RowSource` of a python-stage pipeline.
+
+    Args:
+        pipe: A pipeline with a `.python(...)` stage.
+    """
     from forebay import _forebay
 
     p, spec = pipe.plan, pipe._python
@@ -115,6 +128,15 @@ def row_source(pipe: Pipeline) -> _forebay.RowSource:
 
 
 def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any], None, None]:
+    """Run a python-stage pipeline: read each step's blobs, call `fn` per sample, collate.
+
+    Args:
+        pipe: A pipeline with a `.python(...)` stage.
+        lanes: Receives the row source, so the caller can close it.
+
+    Yields:
+        `(step, batch)` in plan order.
+    """
     spec = pipe._python
     assert spec is not None
     src = row_source(pipe)
@@ -239,7 +261,13 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
 
 
 def plan_view_python(pipe: Pipeline, steps: int, start: int | None) -> PlanView:
-    """PlanView of a python-stage pipeline: each use's row, epoch, copy, seed and bytes."""
+    """Return the `PlanView` of a python-stage pipeline: each use's row, epoch, copy, seed and bytes.
+
+    Args:
+        pipe: A pipeline with a `.python(...)` stage.
+        steps: Number of steps to plan.
+        start: First step (`None`: the pipeline's start step).
+    """
     from forebay.plan_view import PlanView
 
     src = row_source(pipe)

@@ -1,21 +1,26 @@
-"""The sampling spec: which rows (where), how often (weights), and what a batch may hold (rules),
-over any attribute (annotations or the dataset's own columns). Everything compiles to per-row
+"""The sampling spec: which rows (`where`), how often (weights), and what a batch may hold (rules).
+
+The spec works over any attribute (annotations or the dataset's own columns). Everything compiles to per-row
 arrays the deterministic planner consumes: expected uses per epoch (0 = excluded) and group codes.
 
-    plan = fb.Plan(ds, batch=256,
-        where="split == 'train' and quality > 0.3",
-        weights=fb.Balance("subject") * fb.Mixture("source", repeat={"internal": 3}),
-        rule=fb.Distinct("video"))
+```python
+plan = fb.Plan(ds, batch=256,
+    where="split == 'train' and quality > 0.3",
+    weights=fb.Balance("subject") * fb.Mixture("source", repeat={"internal": 3}),
+    rule=fb.Distinct("video"))
+```
 
 Weight terms multiply. Their semantics are explicit:
-- Balance(attr, alpha=0): group g's share of uses ~ n_g ** alpha (0: every group equal; 1: as
+
+- `Balance(attr, alpha=0)`: group g's share of uses ~ `n_g ** alpha` (0: every group equal; 1: as
   stored; 0.5: temperature sampling). Tags (several per row): the rarest of a row's tags counts.
-- Mixture(attr, proportion= | repeat= | count=): exactly one. proportion: shares of the epoch per
-  group (normalised; groups not named keep their natural share of the rest). repeat: expected uses
-  of each row of a group per epoch (unnamed groups: 1). count: uses per epoch for the whole group.
-- RepeatFactor(attr, thresh): LVIS repeat factors, r = max(1, sqrt(thresh / f)) with f the share of
+- `Mixture(attr, proportion= | repeat= | count=)`: exactly one. `proportion`: shares of the epoch per
+  group (normalised; groups not named keep their natural share of the rest). `repeat`: expected uses
+  of each row of a group per epoch (unnamed groups: 1). `count`: uses per epoch for the whole group.
+- `RepeatFactor(attr, thresh)`: LVIS repeat factors, `r = max(1, sqrt(thresh / f))` with `f` the share of
   rows having the value; a row takes the largest over its tags.
-- Weight(attr): a numeric column used as each row's weight.
+- `Weight(attr)`: a numeric column used as each row's weight.
+
 Epoch size: `epoch_size` if given, else fixed by count / repeat terms, else the rows that pass
 `where` (so relative terms only redistribute uses).
 """
@@ -33,25 +38,35 @@ from forebay.options import AttrKind, Multi, RulePolicy
 
 
 class AttrsLike(Protocol):
-    """Per-row (or per-unit) attributes: annotations.Attributes and UnitAttributes."""
+    """Per-row (or per-unit) attributes: `annotations.Attributes` and `UnitAttributes`."""
 
     @property
-    def rows(self) -> int: ...
+    def rows(self) -> int:
+        """The number of rows (or units)."""
+        ...
 
     @property
-    def kinds(self) -> Mapping[str, AttrKind]: ...
+    def kinds(self) -> Mapping[str, AttrKind]:
+        """Each attribute's [`AttrKind`][forebay.AttrKind]."""
+        ...
 
     @property
-    def names(self) -> Mapping[str, list[Any]]: ...
+    def names(self) -> Mapping[str, list[Any]]:
+        """Each category or tags attribute's names, indexed by code."""
+        ...
 
     @property
-    def intervals(self) -> Mapping[str, dict[str, Any]]: ...
+    def intervals(self) -> Mapping[str, dict[str, Any]]:
+        """Each interval annotation set's columns."""
+        ...
 
     def __getitem__(self, k: str) -> NDArray: ...
 
     def __contains__(self, k: object) -> bool: ...
 
-    def keys(self) -> KeysView[str]: ...
+    def keys(self) -> KeysView[str]:
+        """The attribute names."""
+        ...
 
 
 # ---------------------------------------------------------------------------------------------
@@ -65,8 +80,21 @@ _FUNCS = {"abs": np.abs, "isnan": np.isnan}
 
 
 def where_mask(expr: str, attrs: AttrsLike) -> NDArray:
-    """Rows satisfying `expr`. Names are attributes; categories compare by their names
-    (subject == 'S01') or codes; `x in ['a', 'b']`; abs(), isnan()."""
+    """Rows satisfying a `where` expression.
+
+    Names are attributes; categories compare by their names (`subject == 'S01'`) or codes; `x in ['a', 'b']`;
+    `abs()`, `isnan()`. Comparisons, `and` / `or` / `not`, `in` and arithmetic are allowed.
+
+    Args:
+        expr: The expression.
+        attrs: The attributes its names refer to.
+
+    Returns:
+        A bool array, one entry per row.
+
+    Raises:
+        ValueError: The expression uses a disallowed construct or an unknown attribute.
+    """
     tree = ast.parse(expr, mode="eval")
     for node in ast.walk(tree):
         if not isinstance(node, _ALLOWED):
@@ -190,22 +218,36 @@ def _code_of(attrs: AttrsLike, attr: str, name: object) -> int:
 
 
 class Term:
-    """A weight term; terms multiply (a * b)."""
+    """A weight term; terms multiply (`a * b`)."""
 
     @property
     def absolute(self) -> bool:
-        """Fixes uses per epoch (count / repeat) rather than redistributing them."""
+        """Whether the term fixes uses per epoch (count / repeat) rather than redistributing them."""
         return False
 
     def __mul__(self, other: "Term") -> "Product":
         return Product([self, other])
 
     def factors(self, attrs: AttrsLike, mask: NDArray) -> F64:
+        """The term's weight per row.
+
+        Args:
+            attrs: The attributes the term refers to.
+            mask: The rows that pass `where`.
+
+        Returns:
+            A float64 array, one weight per row.
+        """
         raise NotImplementedError
 
 
 @dataclass
 class Product(Term):
+    """The product of weight terms (what `a * b` builds).
+
+    Args:
+        terms: The terms; their weights multiply per row.
+    """
     terms: list[Term]
 
     def __mul__(self, other: Term) -> "Product":
@@ -213,9 +255,11 @@ class Product(Term):
 
     @property
     def absolute(self) -> bool:
+        """Whether any term is absolute."""
         return any(t.absolute for t in self.terms)
 
     def factors(self, attrs: AttrsLike, mask: NDArray) -> F64:
+        """The product of the terms' weights per row."""
         out = np.ones(attrs.rows)
         for t in self.terms:
             out *= t.factors(attrs, mask)
@@ -224,10 +268,23 @@ class Product(Term):
 
 @dataclass
 class Balance(Term):
-    """Weights n_g^(alpha - 1) by group size (alpha 0: every group equally often). Tags (several
-    groups per sample): multi=fb.Multi.RAREST uses the sample's rarest tag; fb.Multi.SUM sums over its tags
-    (mmdet3d CBGSDataset: every class gets an equal share of draws spread over the samples that
-    contain it, so a sample counts once per class it holds; samples without tags get 0)."""
+    """Weight rows by group size, so groups are drawn more evenly.
+
+    A row's weight is `n_g ** (alpha - 1)` for its group of size `n_g`, so group g's share of uses is
+    ~ `n_g ** alpha`. Tags (several groups per sample): `multi=fb.Multi.RAREST` uses the sample's rarest
+    tag; `fb.Multi.SUM` sums over its tags (mmdet3d CBGSDataset: every class gets an equal share of draws
+    spread over the samples that contain it, so a sample counts once per class it holds; samples without
+    tags get 0).
+
+    Args:
+        attr: The attribute to balance over (a category, tags, or integer-valued numeric).
+        alpha: The exponent on group size. 0: every group equally often; 1: as stored; 0.5: temperature
+            sampling.
+        multi: How a tags attribute gives one weight per sample: [`fb.Multi`][forebay.Multi].
+
+    Raises:
+        TypeError: `multi` is not an `fb.Multi` member.
+    """
     attr: str
     alpha: float = 0.0
     multi: Multi = Multi.RAREST
@@ -236,6 +293,7 @@ class Balance(Term):
         self.multi = Multi.of(self.multi, "Balance(multi=)")
 
     def factors(self, attrs: AttrsLike, mask: NDArray) -> F64:
+        """The `n_g ** (alpha - 1)` weight per row."""
         g, tags, _ = _groups(attrs, self.attr)
         if g is not None:
             n = np.bincount(g[mask & (g >= 0)], minlength=max(int(g.max()) + 1, 1)).astype(float)
@@ -256,6 +314,20 @@ class Balance(Term):
 
 @dataclass
 class Mixture(Term):
+    """Set how often named groups of a category are used.
+
+    Give exactly one of `proportion`, `repeat` and `count`. Group names are the attribute's category names.
+
+    Args:
+        attr: The category attribute to mix over (tags are ambiguous and raise).
+        proportion: Shares of the epoch per group (normalised if they sum above 1; groups not named keep
+            their natural share of the rest). Redistributes uses: not absolute.
+        repeat: Expected uses of each row of a group per epoch (unnamed groups: 1). Absolute.
+        count: Uses per epoch for the whole group. Absolute.
+
+    Raises:
+        ValueError: Not exactly one of `proportion`, `repeat` and `count` is given.
+    """
     attr: str
     proportion: Mapping[str, float] | None = None
     repeat: Mapping[str, float] | None = None
@@ -267,9 +339,11 @@ class Mixture(Term):
 
     @property
     def absolute(self) -> bool:
+        """Whether the term fixes uses per epoch: true for `repeat` and `count`."""
         return self.proportion is None
 
     def factors(self, attrs: AttrsLike, mask: NDArray) -> F64:
+        """The weight per row of the chosen `proportion`, `repeat` or `count`."""
         g, tags, _ = _groups(attrs, self.attr)
         if g is None:
             raise ValueError("Mixture over tags is ambiguous: mix over a category")
@@ -305,15 +379,22 @@ class Mixture(Term):
 
 @dataclass
 class RepeatFactor(Term):
-    """LVIS repeat-factor sampling (Gupta et al.; detectron2 RepeatFactorTrainingSampler): a row is
-    repeated r = max over its categories of max(1, sqrt(thresh / f(c))) times per epoch, f(c) the
-    share of rows with category c. Absolute: rare rows are added, not traded against others, so
-    an epoch holds sum(r) uses (as detectron2's)."""
+    """LVIS repeat-factor sampling (Gupta et al.; detectron2 RepeatFactorTrainingSampler).
+
+    A row is repeated `r = max over its categories of max(1, sqrt(thresh / f(c)))` times per epoch, `f(c)`
+    the share of rows with category `c`. Absolute: rare rows are added, not traded against others, so
+    an epoch holds `sum(r)` uses (as detectron2's).
+
+    Args:
+        attr: The category or tags attribute.
+        thresh: The frequency threshold: categories rarer than this are repeated.
+    """
     attr: str
     thresh: float = 0.001
     absolute = True
 
     def factors(self, attrs: AttrsLike, mask: NDArray) -> F64:
+        """The repeat factor `r` per row."""
         g, tags, _ = _groups(attrs, self.attr)
         rows = int(mask.sum()) or 1
         if g is not None:
@@ -334,9 +415,18 @@ class RepeatFactor(Term):
 
 @dataclass
 class Weight(Term):
+    """A numeric attribute used as each row's weight (NaN counts as 0).
+
+    Args:
+        attr: The numeric attribute.
+
+    Raises:
+        ValueError: The attribute is not numeric, or has negative values (when the weights are compiled).
+    """
     attr: str
 
     def factors(self, attrs: AttrsLike, mask: NDArray) -> F64:
+        """The attribute's values, NaN as 0."""
         if attrs.kinds.get(self.attr) is not AttrKind.NUMERIC:
             raise ValueError(f"Weight({self.attr!r}) needs a numeric attribute")
         w: F64 = np.nan_to_num(np.asarray(attrs[self.attr], float), nan=0.0)
@@ -346,7 +436,20 @@ class Weight(Term):
 
 
 def compile_weights(attrs: AttrsLike, where: str | None, weights: Term | None, epoch_size: float | None = None) -> F64:
-    """Expected uses per epoch of every row (0 = excluded)."""
+    """Compile `where`, weights and epoch size to the expected uses per epoch of every row.
+
+    Args:
+        attrs: The attributes the spec refers to.
+        where: A [`where_mask`][forebay.spec.where_mask] expression, or `None` to keep every row.
+        weights: The weight terms, or `None` for uniform.
+        epoch_size: Uses per epoch. `None`: fixed by count / repeat terms, else the rows that pass `where`.
+
+    Returns:
+        A float64 array: expected uses per row (0 = excluded).
+
+    Raises:
+        ValueError: `where` excludes every row.
+    """
     mask = where_mask(where, attrs) if where else np.ones(attrs.rows, bool)
     if not mask.any():
         raise ValueError(f"where={where!r} excludes every row")
@@ -365,8 +468,18 @@ def compile_weights(attrs: AttrsLike, where: str | None, weights: Term | None, e
 
 @dataclass
 class Rule:
-    """A batch rule (Plan.rule; window plans) over `attr` (None: the rows' labels). policy (fb.RulePolicy):
-    what to do with uses a window cannot place."""
+    """A batch rule (`Plan.rule`; window plans) over an attribute.
+
+    Use a subclass: [`Distinct`][forebay.Distinct], [`Homogeneous`][forebay.Homogeneous] or
+    [`PerBatch`][forebay.PerBatch].
+
+    Args:
+        attr: The attribute the rule groups rows by. `None`: the rows' labels.
+        policy: What to do with uses a window cannot place ([`fb.RulePolicy`][forebay.RulePolicy]).
+
+    Raises:
+        TypeError: `attr` is not a string or `None`, or `policy` is not an `fb.RulePolicy` member.
+    """
 
     attr: str | None = None
     policy: RulePolicy = field(default=RulePolicy.CARRY, kw_only=True)
@@ -380,26 +493,46 @@ class Rule:
             raise TypeError(f"{type(self).__name__}(attr=): an attribute name or None (the rows' labels)")
 
     def spec(self) -> str:
+        """The rule's wire name, as the lanes take it."""
         return self._wire
 
 
 @dataclass
 class Distinct(Rule):
-    """At most one row per value of `attr` in a batch (e.g. one clip per video)."""
+    """At most one row per value of `attr` in a batch (e.g. one clip per video).
+
+    Args:
+        attr: The attribute rows must differ in. `None`: the rows' labels.
+        policy: What to do with uses a window cannot place ([`fb.RulePolicy`][forebay.RulePolicy]).
+    """
 
     _wire = "distinct"
 
 
 @dataclass
 class Homogeneous(Rule):
-    """Every batch from one value of `attr` (buckets: shape, duration, task)."""
+    """Every batch from one value of `attr` (buckets: shape, duration, task).
+
+    Args:
+        attr: The attribute that is constant within a batch. `None`: the rows' labels.
+        policy: What to do with uses a window cannot place ([`fb.RulePolicy`][forebay.RulePolicy]).
+    """
 
     _wire = "homogeneous"
 
 
 @dataclass
 class PerBatch(Rule):
-    """`batch / k` values of `attr` with `k` rows each (P x K for metric learning)."""
+    """`batch / k` values of `attr` with `k` rows each (P x K for metric learning).
+
+    Args:
+        attr: The attribute whose values form the groups. `None`: the rows' labels.
+        policy: What to do with uses a window cannot place ([`fb.RulePolicy`][forebay.RulePolicy]).
+        k: Rows per value; must divide the batch.
+
+    Raises:
+        ValueError: `k` is below 1.
+    """
 
     k: int = 4
 
@@ -409,11 +542,20 @@ class PerBatch(Rule):
             raise ValueError("PerBatch(k): k >= 1")
 
     def spec(self) -> str:
+        """The rule's wire name, `"perbatch:<k>"`."""
         return f"perbatch:{int(self.k)}"
 
 
 def rule_groups(attrs: AttrsLike, rule: Rule) -> NDArray:
-    """Group code per row for a rule (tags: the row's first tag)."""
+    """Group code per row for a rule.
+
+    Args:
+        attrs: The attributes the rule's `attr` refers to.
+        rule: The rule.
+
+    Returns:
+        A uint32 array. Tags: the row's first tag. Rows with a missing value form their own group.
+    """
     g, tags, _ = _groups(attrs, rule.attr)
     if g is None:
         assert tags is not None  # (_groups gives codes or tags)
@@ -429,19 +571,31 @@ def rule_groups(attrs: AttrsLike, rule: Rule) -> NDArray:
 
 @dataclass(frozen=True)
 class Intervals:
-    """One unit per interval of annotation set `set` (scenes, actions, captions...: see
-    Annotator.table(start=, end=)). A unit has its video's attributes plus the interval's own
-    columns, so where / weights / rules / fields can use both."""
+    """Units that are the intervals of an annotation set (scenes, actions, captions...).
+
+    See `Annotator.from_table(start=, end=)`. A unit has its video's attributes plus the interval's own
+    columns, so where / weights / rules / fields can use both.
+
+    Args:
+        set: The name of the interval annotation set.
+    """
 
     set: str
 
 
 @dataclass(frozen=True)
 class Windows:
-    """Units of `seconds` every `stride` seconds (default: back to back) over each interval of
-    annotation set `within` (default: each whole video, from its `duration_s`). A remainder of at
-    least `min_tail` seconds (default seconds / 2) gets a last window ending at the span's end; a
-    span shorter than `seconds` is one unit. Units carry their span's attributes (as Intervals)."""
+    """Fixed-length units over each video or interval.
+
+    A remainder of at least `min_tail` seconds gets a last window ending at the span's end; a span shorter
+    than `seconds` is one unit. Units carry their span's attributes (as [`Intervals`][forebay.Intervals]).
+
+    Args:
+        seconds: Length of a unit, in seconds.
+        stride: Seconds between unit starts. `None`: `seconds` (back to back).
+        within: The interval annotation set to cut. `None`: each whole video, from its `duration_s`.
+        min_tail: Shortest remainder that gets a last window, in seconds. `None`: `seconds / 2`.
+    """
 
     seconds: float
     stride: float | None = None
@@ -451,8 +605,19 @@ class Windows:
 
 @dataclass
 class UnitAttributes:
-    """Per-unit attributes (numpy arrays in unit order) with the unit table they describe:
-    row (video), start, end (seconds). Same interface as annotations.Attributes."""
+    """Per-unit attributes (numpy arrays in unit order) with the unit table they describe.
+
+    The same interface as `annotations.Attributes`.
+
+    Args:
+        values: Attribute name to array, in unit order.
+        kinds: Attribute name to [`AttrKind`][forebay.AttrKind].
+        names: Category names by code, per category or tags attribute.
+        row: The video (dataset row) of each unit.
+        start: Each unit's start, in seconds.
+        end: Each unit's end, in seconds.
+        intervals: Interval tables of the dataset's annotation sets.
+    """
 
     values: dict[str, NDArray]
     kinds: dict[str, AttrKind]
@@ -464,6 +629,7 @@ class UnitAttributes:
 
     @property
     def rows(self) -> int:  # the planner's items are units
+        """The number of units."""
         return len(self.row)
 
     def __getitem__(self, k: str) -> NDArray:
@@ -473,9 +639,11 @@ class UnitAttributes:
         return k in self.values
 
     def keys(self) -> KeysView[str]:
+        """The attribute names."""
         return self.values.keys()
 
-    def label(self, attr: str, code: int) -> Any:  # (the category's name: a string, or the integer value)
+    def label(self, attr: str, code: int) -> Any:
+        """The name of category code `code` of `attr`: a string, or the integer value."""
         return self.names[attr][code]
 
 
@@ -505,9 +673,23 @@ def _windows(a: NDArray, b: NDArray, seconds: float, stride: float, min_tail: fl
 
 
 def unit_attributes(attrs: AttrsLike, units: Intervals | Windows) -> UnitAttributes:
-    """The unit table of `units` (Intervals or Windows) over a dataset's attributes, each unit
-    with its row's attributes, its interval's columns (Intervals / Windows(within=)), `seconds`
-    (its length) and `row` (its video, a category)."""
+    """The unit table of `units` over a dataset's attributes.
+
+    Each unit has its row's attributes, its interval's columns (`Intervals` / `Windows(within=)`),
+    `seconds` (its length) and `row` (its video, a category).
+
+    Args:
+        attrs: The dataset's attributes.
+        units: The units: [`Intervals`][forebay.Intervals] or [`Windows`][forebay.Windows].
+
+    Returns:
+        The units' attributes and the unit table.
+
+    Raises:
+        ValueError: A named interval set is missing, `Windows` needs a `duration_s` attribute and there is
+            none, or the units are empty.
+        TypeError: `units` is not `Intervals` or `Windows`.
+    """
 
     def interval_set(name: str) -> dict[str, Any]:
         if name not in attrs.intervals:

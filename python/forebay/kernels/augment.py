@@ -1,4 +1,6 @@
-"""The fused augment kernels (forebay.augment.fused): photometric ops + geometric resampling in one
+"""The fused augment kernels (forebay.augment.fused).
+
+Photometric ops + geometric resampling in one
 pass (augment_main; MODE 0: the contrast means' partial sums, MODE 1: the output), Gaussian blur
 (augment_blur, separable, one axis per launch) and post-blur Normalize / RandomErasing
 (augment_post). The op switches are runtime FLAGS (bits: 1 geometric, 2 affine, 4 ColorJitter,
@@ -253,7 +255,9 @@ def augment_main(x_ptr, out_ptr, part_ptr, mean_ptr, geo_ptr, fac_ptr, ord_ptr, 
 
 @triton.jit
 def augment_blur(x_ptr, y_ptr, on_ptr, sig_ptr, ks_ptr, H, W, T, AXIS, K, BOX, BLOCK: tl.constexpr):
-    """One separable blur pass along AXIS: per sample a Gaussian (sigma, ks taps) or a box (ks
+    """One separable blur pass along AXIS.
+
+    Per sample a Gaussian (sigma, ks taps) or a box (ks
     taps of weight 1), K the largest ks; reflect-101 borders; tap j at offset j - ks // 2."""
     plane = tl.program_id(0).to(tl.int64)  # (image, channel)
     blk = tl.program_id(1)
@@ -330,7 +334,9 @@ def augment_post(x_ptr, out_ptr, box_ptr, norm_ptr, ev_ptr, key_ptr, na_ptr, nk_
 
 @triton.jit
 def augment_mean(part_ptr, mean_ptr, NB, INV):
-    """Per image: the contrast mean from augment_main's MODE 0 partial sums, summed in a fixed order
+    """Per image: the contrast mean from augment_main's MODE 0 partial sums.
+
+    Summed in a fixed order
     (reproducible)."""
     img = tl.program_id(0).to(tl.int64)
     acc = 0.0
@@ -341,8 +347,9 @@ def augment_mean(part_ptr, mean_ptr, NB, INV):
 
 @triton.jit
 def augment_channel_mean(x_ptr, mean_ptr, HW, BLOCK: tl.constexpr):
-    """Per image and channel (program id = image x 3 + channel) of a contiguous [N, 3, H, W] batch:
-    the plane's mean in float32 (Occlude's fill, measured before any box is filled)."""
+    """Per image and channel of a contiguous [N, 3, H, W] batch: the plane's mean in float32.
+
+    Program id = image x 3 + channel. Occlude's fill, measured before any box is filled)."""
     plane = tl.program_id(0).to(tl.int64)
     acc = tl.zeros([BLOCK], tl.float32)
     for i in range(0, HW, BLOCK):
@@ -353,8 +360,9 @@ def augment_channel_mean(x_ptr, mean_ptr, HW, BLOCK: tl.constexpr):
 
 @triton.jit
 def augment_occlude(img, mean, boxes, m_boxes, C, H, W, s_b, s_c, s_h, s_w, BLOCK: tl.constexpr):
-    """Occlusion (RAFT's eraser): fill each image's boxes ([B, m, 4] int64 y0, x0, h, w; h 0: none)
-    with its per-channel mean (float32 [B, C])."""
+    """Occlusion (RAFT's eraser): fill each image's boxes with its per-channel mean.
+
+    Boxes [B, m, 4] int64 y0, x0, h, w (h 0: none); mean float32 [B, C]."""
     b = tl.program_id(0).to(tl.int64)
     offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
     live = offs < H * W

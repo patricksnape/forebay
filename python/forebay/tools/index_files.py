@@ -1,13 +1,22 @@
-"""Index files as a forebay dataset, zero copy: a glob, a list of paths, or a table whose columns
-are files / byte ranges.
+"""Index files as a forebay dataset, zero copy: a glob, a list of paths, or a table.
+
+A table's columns are files / byte ranges.
+
+From the command line:
 
     python -m forebay.tools.index_files DATASET 'images/**/*.jpg' [--label parent]
     python -m forebay.tools.index_files DATASET paths.txt            # one path / URL per line
-    forebay.tools.index_files.index_files("s3://bucket/ds", "s3://bucket/ds/train/**/*.jpg", label="parent")
-    forebay.tools.index_files.index_table("sintel/", rows, files={"img1": File(), "img2": File(),
-                                          "flow": File(offset=12)})
 
-The manifest (DATASET/_forebay; uploaded for s3://, written to out= for http(s)://) points
+From Python:
+
+```python
+from forebay.tools.index_files import File, index_files, index_table
+
+index_files("s3://bucket/ds", "s3://bucket/ds/train/**/*.jpg", label="parent")
+index_table("sintel/", rows, files={"img1": File(), "img2": File(), "flow": File(offset=12)})
+```
+
+The manifest (`DATASET/_forebay`; uploaded for `s3://`, written to `out=` for `http(s)://`) points
 at the files themselves: every lane reads them with ranged reads, nothing is copied. Files live in
 the dataset's store (one filesystem / bucket / host). Rows of a table may share files or ranges
 (Sintel's clean / final pairs share one flow file, neighbouring pairs share frames).
@@ -28,14 +37,21 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class File:
-    """A file column of index_table: each row's value is a path / URI (relative ones resolve against
-    `root`, default the dataset), or a (path, offset, length) tuple. `offset` skips a header (e.g.
-    12 for a .flo payload); `length` None = to the end of the file."""
+    """A file column of [`index_table`][forebay.tools.index_files.index_table].
+
+    Each row's value is a path / URI (relative ones resolve against `root`), or a
+    `(path, offset, length)` tuple that overrides `offset` and `length` for that row.
+
+    Args:
+        offset: Bytes to skip at the start of each file (a header, e.g. `12` for a `.flo` payload).
+        length: Bytes to read after `offset`. `None`: to the end of the file.
+        root: The directory or URI relative paths resolve against. `None`: the dataset.
+        kind: The [`Kind`][forebay.Kind] of the column. `None`: inferred from the first file's extension.
+    """
 
     offset: int = 0
     length: int | None = None
     root: str | None = None
-    #: forebay.kinds.Kind of the column (default: inferred from the first file's extension).
     kind: "Kind | None" = None
 
 
@@ -48,10 +64,35 @@ def _resolve(v: str, root: str) -> str:
 def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[str, Sequence[Any]]", files: Mapping[str, File],
                 scalars: Sequence[str] | None = None, out: str | None = None, endpoint: str | None = None,
                 key: str | None = None) -> str:
-    """Index `rows` (a list of dicts, a dict of lists, or a .csv / .parquet / .jsonl path) whose
-    `files` columns ({column: File()}) are files or byte ranges; `scalars` (default: every other
-    column) become scalar columns (attributes: where / weights / rules / .fields()). `key` names the
-    row-key column (default: the first file column's paths, as `source`)."""
+    """Index a table whose columns are files or byte ranges, and write its manifest.
+
+    The `files` columns become blob columns; the other columns become scalar columns (attributes:
+    `where` / weights / rules / `.fields()`). Local video file columns also get a `<column>_index`
+    sidecar column (forebay's media index per file, under `DATASET/_forebay_media/`) and, for the
+    first video column, the planner columns `duration`, `fps`, `frames`, `width`, `height` and
+    `video_codec`.
+
+    ```python
+    index_table("sintel/", rows, files={"img1": File(), "img2": File(), "flow": File(offset=12)})
+    ```
+
+    Args:
+        dataset_uri: The dataset's location (a directory, `s3://` or `gs://` bucket path, or `http(s)://`
+            URL); relative file paths resolve against it, and all files must live in its store.
+        rows: A list of dicts, a dict of lists, or a `.csv` / `.parquet` / `.jsonl` path.
+        files: The file columns, `{column: File()}`.
+        scalars: The columns to keep as scalar columns. `None`: every column that is not a file column.
+        out: Where to write the manifest for `http(s)://` datasets. `None`: in the dataset.
+        endpoint: An S3 endpoint override (e.g. MinIO). `None`: the default.
+        key: The row-key column. `None`: the first file column's paths, as `source`.
+
+    Returns:
+        The manifest's location.
+
+    Raises:
+        ValueError: A `files` column is missing from `rows`, an offset is past the end of its file, or
+            the files are not all in the dataset's store.
+    """
     from forebay.annotations import _read_table
 
     if isinstance(rows, str) and rows.endswith(".jsonl"):
@@ -152,9 +193,33 @@ def _paths(files: str | list[str] | tuple[str, ...], endpoint: str | None = None
 
 def index_files(dataset_uri: str, files: str | list[str] | tuple[str, ...], column: str = "image", label: str | None = None,
                 out: str | None = None, endpoint: str | None = None) -> str:
-    """Index files (glob / path list / list; relative paths resolve against the dataset) as rows
-    with one blob column `column`; label="parent"
-    adds `label` (codes of the sorted parent directory names) and `class` (the names)."""
+    """Index files as rows with one blob column, and write the manifest.
+
+    Relative paths resolve against the dataset. See
+    [`index_table`][forebay.tools.index_files.index_table] for several file columns, byte ranges or
+    other labels.
+
+    ```python
+    index_files("s3://bucket/ds", "s3://bucket/ds/train/**/*.jpg", label="parent")
+    ```
+
+    Args:
+        dataset_uri: The dataset's location (a directory, `s3://` or `gs://` bucket path, or `http(s)://` URL).
+        files: A glob (`*`, `?`, `[`), the path of a `.txt` / `.lst` / `.list` file with one path / URL
+            per line (blank and `#` lines skipped), or a Python list of paths.
+        column: The blob column's name.
+        label: `"parent"` adds `label` (codes of the sorted parent directory names) and `class` (the
+            names). `None`: no labels.
+        out: Where to write the manifest for `http(s)://` datasets. `None`: in the dataset.
+        endpoint: An S3 endpoint override (e.g. MinIO). `None`: the default.
+
+    Returns:
+        The manifest's location.
+
+    Raises:
+        ValueError: No files matched, `files` is not a glob / list file / list, or `label` is
+            neither `"parent"` nor `None`.
+    """
     paths = _paths(files, endpoint)
     if not paths:
         raise ValueError(f"no files from {files!r}")
@@ -175,8 +240,11 @@ VIDEO_EXT = (".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v")
 
 
 def _media_indexes(dataset_uri: str, paths: Sequence[str], column: str = "media") -> dict[str, list[Any]]:
-    """Columns media_index (sidecar index files under DATASET/_forebay_media), duration, fps,
-    frames, width, height, video_codec of local video files."""
+    """Media facts of local video files.
+
+    Columns `media_index` (sidecar index files under `DATASET/_forebay_media`), `duration`, `fps`,
+    `frames`, `width`, `height`, `video_codec`.
+    """
     import forebay._forebay as fb
 
     d = os.path.join(dataset_uri, "_forebay_media")

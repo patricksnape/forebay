@@ -1,4 +1,6 @@
-"""The image lane's kernels. image_crop_resize: batched crop + resize (the Triton port of forebay-cuda's crop_resize.cu): packed RGB images of
+"""The image lane's kernels.
+
+image_crop_resize: batched crop + resize (the Triton port of forebay-cuda's crop_resize.cu): packed RGB images of
 different sizes in one staging buffer -> planar uint8 [B, 3, dh, dw]. MODE 0: downscaling averages
 n x n bilinear samples over the output pixel's footprint (n = ceil(scale), capped at 4); MODE 1:
 PIL / torchvision antialiased bicubic (a = -0.5, support 2 x the downscale, normalised weights).

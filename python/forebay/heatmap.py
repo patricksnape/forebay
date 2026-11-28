@@ -1,19 +1,23 @@
-"""Gaussian landmark heatmaps as a pipeline stage (Pipeline.heatmaps), on the GPU after the
-geometric augmentation, reading the transformed points where they are.
+"""Gaussian landmark heatmaps as a pipeline stage ([`Pipeline.heatmaps`][forebay.Pipeline.heatmaps]).
 
-    pipe.augment(fb.HFlip(0.5, pairs=FLIP), fb.RandomAffine(...), targets={"lmk": "points_index"})
-        .heatmaps(fb.Heatmaps(sigma=1.5, stride=4, coords=fb.Coords.INDEX))
-    # batch["heatmap"] float32 [B, K, H / 4, W / 4]
+Runs on the GPU after the geometric augmentation, reading the transformed points where they are.
 
-Per point a Gaussian exp(-q / 2) of `sigma` (input pixels) drawn on the full-resolution grid within
-`radius` sigmas, then bilinearly downsampled by `stride` (F.interpolate, align_corners False): the
-HRNet / STAR / RwSa encoder. snap=True reproduces their integer-snapped windows exactly (the peak at
-an integer pixel, sub-pixel position dropped); the default centres each Gaussian on its point.
+```python
+pipe.augment(fb.HFlip(0.5, pairs=FLIP), fb.RandomAffine(...), targets={"lmk": fb.Role.POINTS_INDEX})
+    .heatmaps(fb.Heatmaps(sigma=1.5, stride=4, coords=fb.Coords.INDEX))
+# batch["heatmap"] float32 [B, K, H / 4, W / 4]
+```
 
-contours ((closed, point indices) lists, e.g. a face's jaw, brows, eyes, lips): each point on one is
-stretched along the curve's local tangent (through its neighbours) to max(sigma, along x the mean
-spacing to its neighbours), so adjacent points merge into a ridge that traces the contour; along 0
-keeps them isotropic.
+Per point a Gaussian `exp(-q / 2)` of `sigma` (input pixels) drawn on the full-resolution grid
+within `radius` sigmas, then bilinearly downsampled by `stride` (`F.interpolate`,
+`align_corners=False`): the HRNet / STAR / RwSa encoder. `snap=True` reproduces their
+integer-snapped windows exactly (the peak at an integer pixel, sub-pixel position dropped); the
+default centres each Gaussian on its point.
+
+`contours` (`(closed, point indices)` lists, e.g. a face's jaw, brows, eyes, lips): each point on
+one is stretched along the curve's local tangent (through its neighbours) to `max(sigma, along x
+the mean spacing to its neighbours)`, so adjacent points merge into a ridge that traces the
+contour; `along` 0 keeps them isotropic.
 """
 from __future__ import annotations
 
@@ -35,6 +39,32 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class Heatmaps:
+    """Gaussian landmark heatmap encoder (HRNet / STAR / RwSa).
+
+    Reads `column` (float32 points `[B, K, 2]`, after the geometric ops) and writes float32
+    `[B, K, H / stride, W / stride]` to `out`, `(H, W)` being the size of the `image` column.
+
+    Args:
+        sigma: Gaussian sigma in input pixels.
+        stride: Downsampling of the heatmap relative to the image; the image size must be a
+            multiple of it.
+        radius: Extent of each Gaussian, in sigmas.
+        along: Contour stretch factor: points on a contour get sigma `max(sigma, along x the mean
+            spacing to their contour neighbours)` along the local tangent; 0: isotropic.
+        contours: `(closed, point indices)` lists (e.g. a face's jaw, brows, eyes, lips); a point
+            is on at most one contour.
+        snap: Reproduce HRNet / STAR's integer-snapped windows exactly (the peak at an integer
+            pixel, sub-pixel position dropped); `False`: centre each Gaussian on its point.
+            Ignored for points on a contour with `along > 0`.
+        coords: [`fb.Coords`][forebay.Coords] of the points: `INDEX` (an integer is a pixel
+            centre) or `CONTINUOUS` (centres at +0.5).
+        column: Batch column of the points.
+        image: Batch column whose last two dims give the image `(H, W)`.
+        out: Column the heatmaps are written to.
+
+    Raises:
+        TypeError: `coords` is a string.
+    """
     sigma: float = 1.5
     stride: int = 4
     radius: float = 3.0
@@ -68,12 +98,29 @@ def _neighbours(hm: Heatmaps, k: int) -> I32:
     return t
 
 
+#: Kernel block size of the heatmap kernel.
 BLOCK = 256
 
 
 def kernel(hm: Heatmaps, k: int, h: int, w: int, column: str = "pts", out: str = "heatmap") -> K.Kernel:
-    """The heatmaps of `column` (float32 [..., k, 2] points) for an image of (h, w) as a
-    forebay.Kernel declaration (the same interface as user kernels; prebuilt into the wheel)."""
+    """Build the heatmaps of `column` as a `forebay.Kernel` declaration.
+
+    Same interface as user kernels; prebuilt into the wheel.
+
+    Args:
+        hm: The Heatmaps spec.
+        k: Number of points per sample.
+        h: Image height in pixels.
+        w: Image width in pixels.
+        column: Name of the float32 `[..., k, 2]` points column.
+        out: Name of the heatmap column.
+
+    Returns:
+        The heatmap kernel.
+
+    Raises:
+        ValueError: A contour index out of range for `k` points, or a point on two contours.
+    """
     from forebay import kernel as K
 
     s = int(hm.stride)
@@ -89,7 +136,7 @@ def kernel(hm: Heatmaps, k: int, h: int, w: int, column: str = "pts", out: str =
 
 
 def declarations() -> list[K.Kernel]:
-    """The built-in kernel declarations of this module (forebay.kernels.aot prebuilds them)."""
+    """Return the built-in kernel declarations of this module (`forebay.kernels.aot` prebuilds them)."""
     return [kernel(Heatmaps(), 1, 4, 4)]
 
 
@@ -97,8 +144,24 @@ _STAGES: dict[tuple[Heatmaps, int, int, int], KernelStage] = {}
 
 
 def apply(points: Array, hm: Heatmaps, h: int, w: int) -> Array:
-    """float32 [..., K, h / stride, w / stride] heatmaps of `points` float32 [..., K, 2]. On CUDA it
-    runs from Rust (forebay.kernel: one Triton kernel); apply_reference is the torch one."""
+    """Make the heatmaps of `points`.
+
+    On CUDA it runs from Rust (`forebay.kernel`: one Triton kernel); `apply_reference` is the
+    torch one.
+
+    Args:
+        points: float32 points `[..., K, 2]`.
+        hm: The Heatmaps spec.
+        h: Image height in pixels.
+        w: Image width in pixels.
+
+    Returns:
+        float32 heatmaps `[..., K, h / stride, w / stride]`.
+
+    Raises:
+        ValueError: On the GPU, points that are not float32 `[..., K, 2]`, or an image size that
+            is not a multiple of `stride`.
+    """
     from forebay.arrays import cuda_device, dtype_name
 
     if cuda_device(points) is None:
@@ -119,8 +182,19 @@ def apply(points: Array, hm: Heatmaps, h: int, w: int) -> Array:
 
 
 def apply_reference(points: Array, hm: Heatmaps, h: int, w: int) -> torch.Tensor:
-    """apply in torch: the full-resolution maps, then F.interpolate (memory K x h x w per sample:
-    for tests and small batches)."""
+    """Make the heatmaps in torch: the full-resolution maps, then `F.interpolate`.
+
+    Memory is `K x h x w` per sample: for tests and small batches.
+
+    Args:
+        points: Points `[..., K, 2]`.
+        hm: The Heatmaps spec.
+        h: Image height in pixels.
+        w: Image width in pixels.
+
+    Returns:
+        float32 heatmaps `[..., K, h / stride, w / stride]`.
+    """
     import math
 
     import torch
@@ -166,12 +240,24 @@ def apply_reference(points: Array, hm: Heatmaps, h: int, w: int) -> torch.Tensor
 
 
 class HeatmapStage:
-    """The pipeline map stage: batch[out] the heatmaps of batch[column] for batch[image]'s size."""
+    """The pipeline map stage: `batch[out]` the heatmaps of `batch[column]` for `batch[image]`'s size.
+
+    Args:
+        hm: The Heatmaps spec.
+    """
 
     def __init__(self, hm: Heatmaps) -> None:
         self.hm = hm
 
     def __call__(self, batch: Batch) -> Batch:
+        """Add the heatmaps to the batch.
+
+        Args:
+            batch: Column name to array; needs the points and image columns.
+
+        Returns:
+            A new batch with `batch[out]` set.
+        """
         out = dict(batch)
         img = batch[self.hm.image]
         out[self.hm.out] = apply(batch[self.hm.column], self.hm, img.shape[-2], img.shape[-1])

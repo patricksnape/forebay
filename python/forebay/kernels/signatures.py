@@ -1,5 +1,7 @@
-"""The built-in kernels that forebay's Rust executors launch with arguments they compute (augment,
-RandAugment, geometric targets, the image lane, blobs, patches, video colour conversion), declared
+"""The built-in kernels that forebay's Rust executors launch with arguments they compute.
+
+The kernels: augment,
+RandAugment, geometric targets, the image lane, blobs, patches, video colour conversion; declared
 in the user kernel format (forebay.Kernel) so that one set of declarations feeds the prebuilt
 table (forebay.kernels.aot). grid=() marks a kernel Rust launches: the declaration states its
 signature (each pointer's dtype or variant, the scalar types, constexprs, warps), not its launch.

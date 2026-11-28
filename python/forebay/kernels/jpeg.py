@@ -1,5 +1,6 @@
-"""JPEG planes (nvJPEG NVJPEG_OUTPUT_YUV: Y, Cb, Cr at their sampled sizes) -> interleaved RGB with
-libjpeg-turbo's default arithmetic (the Triton port of forebay-cuda's jpeg_ycc.cu): jdsample.c's
+"""JPEG planes (nvJPEG NVJPEG_OUTPUT_YUV: Y, Cb, Cr at their sampled sizes) -> interleaved RGB.
+
+With libjpeg-turbo's default arithmetic (the Triton port of forebay-cuda's jpeg_ycc.cu): jdsample.c's
 upsamplers (h2v1 / h2v2 / h1v2 fancy, replication otherwise, fullsize for 4:4:4) and jdcolor.c's
 integer YCbCr -> RGB. Every layout then differs from the CPU decoder only by nvJPEG's IDCT."""
 import triton
@@ -77,7 +78,9 @@ def jpeg_ycc_to_rgb(py, yp, pcb, pcr, cp, cw, ch, hs, vs, gray, out, w, h, BLOCK
 
 @triton.jit
 def jpeg_ycc_to_rgb_batch(t64, t32, BLOCK: tl.constexpr):
-    """jpeg_ycc_to_rgb for many images in one launch (the batched JPEG workers' chunks): grid (images,
+    """jpeg_ycc_to_rgb for many images in one launch (the batched JPEG workers' chunks).
+
+    Grid (images,
     ceil(largest image's pixels / BLOCK)). Table row i: t64[4i:4i+4] = Y, Cb, Cr, output addresses; t32[8i:8i+7]
     = w, h, cw, ch, hs, vs, grey (Y pitch w, chroma pitch cw)."""
     i = tl.program_id(0)

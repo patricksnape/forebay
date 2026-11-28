@@ -1,19 +1,20 @@
-"""Column kinds: what a blob column holds, as three independent parts, so new data types compose
-instead of being enumerated:
+"""Column kinds: what a blob column holds, as three independent parts.
+
+New data types compose from the parts instead of being enumerated:
 
 - codec: how the bytes decode: jpeg / png / webp / avif / fbzc / raw (dtype, shape) / npy / h264 / hevc /
   flac / wav / aac / utf8 / opaque;
-- role: how the column behaves under joint geometric transforms (forebay.geometric): image
+- role: how the column behaves under joint geometric transforms (`forebay.geometric`): image
   (resampled), mask (nearest), vector_field (resampled; values scale with the resize, negate on a
   flip: optical flow, normals), depth (resampled, values kept), points / boxes (coordinates mapped),
   none (labels, embeddings, text: untouched);
-- layout: dtype and shape for raw tensors (None: variable / decoded).
+- layout: dtype and shape for raw tensors (`None`: variable / decoded).
 
-The indexers write inferred defaults into the manifest (meta.json "kinds": .jpg -> jpeg image, .flo
--> raw float32 vector_field after its 12-byte header, .npy -> npy, ...). set_kinds(ds, {...})
-records corrections in <dataset>/_forebay/kinds.json (the manifest is untouched); kinds(ds) merges
-both. Lanes pick decoders by codec, forebay.geometric picks transforms by role, a bake picks
-transcodes by kind (lossless for masks / flow, ...). Unknown data stays `opaque` (bytes for .python()).
+The indexers write inferred defaults into the manifest (meta.json "kinds": `.jpg` -> jpeg image, `.flo`
+-> raw float32 vector_field after its 12-byte header, `.npy` -> npy, ...). `set_kinds(ds, {...})`
+records corrections in `<dataset>/_forebay/kinds.json` (the manifest is untouched); `kinds(ds)` merges
+both. Lanes pick decoders by codec, `forebay.geometric` picks transforms by role, a bake picks
+transcodes by kind (lossless for masks / flow, ...). Unknown data stays `opaque` (bytes for `.python()`).
 """
 from __future__ import annotations
 
@@ -29,11 +30,23 @@ if TYPE_CHECKING:
     from forebay import Dataset, Pack
 
 IMAGE_CODECS = (Codec.JPEG, Codec.PNG, Codec.WEBP, Codec.FBZC, Codec.AVIF)
+"""The codecs that decode to an image."""
 
 
 @dataclass(frozen=True)
 class Kind:
-    """codec (fb.Codec), role (fb.Role), dtype (fb.DType or a library dtype; raw tensors) and shape."""
+    """What a column holds: how its bytes decode, how it transforms, and (raw tensors) its layout.
+
+    Args:
+        codec: How the bytes decode ([`fb.Codec`][forebay.Codec]).
+        role: How the column behaves under joint geometric transforms ([`fb.Role`][forebay.Role]).
+        dtype: Element type of a raw tensor: an [`fb.DType`][forebay.DType] or a NumPy / torch / JAX dtype.
+            `None`: variable or decoded.
+        shape: Shape of a raw tensor. `None`: variable or decoded.
+
+    Raises:
+        TypeError: `codec`, `role` or `dtype` is a string or of the wrong type.
+    """
     codec: Codec = Codec.OPAQUE
     role: Role = Role.NONE
     dtype: DType | None = None
@@ -46,13 +59,18 @@ class Kind:
             object.__setattr__(self, "dtype", dtype_of(self.dtype, "Kind(dtype=)"))
 
     def as_dict(self) -> JSON:
-        """The JSON form (wire names: meta.json / kinds.json)."""
+        """The JSON form of the kind, with wire names (meta.json / kinds.json)."""
         return {"codec": self.codec.value, "role": self.role.value,
                 "dtype": None if self.dtype is None else self.dtype.value,
                 "shape": None if self.shape is None else list(self.shape)}
 
     @staticmethod
     def from_dict(d: Mapping[str, Any]) -> "Kind":
+        """The kind of its JSON form (`as_dict`'s inverse); missing keys take the defaults.
+
+        Args:
+            d: A mapping with wire names, as read from meta.json / kinds.json.
+        """
         return Kind(Codec(d.get("codec", "opaque")), Role(d.get("role", "none")),
                     None if d.get("dtype") is None else DType(d["dtype"]),
                     None if d.get("shape") is None else tuple(d["shape"]))
@@ -69,8 +87,16 @@ _BY_EXT = {
 
 
 def infer(path_or_ext: str, offset: int = 0) -> Kind:
-    """The default kind of a file by its extension (opaque when unknown). A .flo read at offset 12
-    is its raw float32 payload."""
+    """The default kind of a file by its extension (opaque when unknown).
+
+    Args:
+        path_or_ext: A path or an extension.
+        offset: Where in the file the column's bytes start. A `.flo` read at offset 12 is its raw float32
+            payload; at any other offset it is opaque (the whole file).
+
+    Returns:
+        The inferred `Kind`.
+    """
     ext = path_or_ext.rsplit("/", 1)[-1].rsplit(".", 1)[-1].lower()
     k = _BY_EXT.get(ext, Kind())
     if ext == "flo" and offset != 12:
@@ -94,7 +120,14 @@ def _read_json(uri: str, name: str, endpoint: str | None = None) -> JSON | None:
 
 
 def kinds(ds: "str | Dataset | Pack") -> dict[str, Kind]:
-    """{column: Kind} of a dataset: the manifest's inferred kinds, overridden by set_kinds."""
+    """The kinds of a dataset's columns: the manifest's inferred kinds, overridden by `set_kinds`.
+
+    Args:
+        ds: A dataset or pack, or its URI.
+
+    Returns:
+        `{column: Kind}`.
+    """
     uri = ds if isinstance(ds, str) else ds.uri
     endpoint = None if isinstance(ds, str) else getattr(ds, "endpoint", None)
     meta = _read_json(uri, "meta.json", endpoint) or {}
@@ -105,8 +138,19 @@ def kinds(ds: "str | Dataset | Pack") -> dict[str, Kind]:
 
 
 def set_kinds(ds: "str | Dataset | Pack", mapping: Mapping[str, Kind]) -> dict[str, Kind]:
-    """Record kinds for columns ({column: Kind}) in <dataset>/_forebay/kinds.json (merged with the
-    ones recorded before). Returns kinds(ds)."""
+    """Record kinds for columns in `<dataset>/_forebay/kinds.json`, merged with the ones recorded before.
+
+    Args:
+        ds: A dataset or pack, or its URI (local or `s3://`; `http` is read-only).
+        mapping: `{column: Kind}` to record.
+
+    Returns:
+        `kinds(ds)`, after the update.
+
+    Raises:
+        TypeError: A value of `mapping` is not an `fb.Kind`.
+        ValueError: The dataset is read-only (`http`).
+    """
     from forebay.tools import _manifest as M
 
     uri = ds if isinstance(ds, str) else ds.uri

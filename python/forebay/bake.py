@@ -1,27 +1,32 @@
-"""Bake a dataset view (any forebay manifest: Lance, indexed files / shards / records, unions) into a
-Lance dataset laid out for how it is read.
+"""Bake a dataset view into a Lance dataset laid out for how it is read.
 
-    report = fb.bake("sintel-index/", "sintel-baked/", order="scene",
-                     transcode={"img1": fb.Image(fb.Codec.FBZC), "img2": fb.Image(fb.Codec.FBZC)})
-    report = fb.bake(src, "s3://bucket/imnet-baked", order=pipe, endpoint=E,
-                     transcode={"image": fb.Image(fb.Codec.JPEG, short_side=320, quality=90)}, verify=64)
-    pipe = fb.Pipeline(fb.Plan(fb.Dataset("sintel-baked/"), ...)).image(column="img1", format=fb.ImageFormat.FBZC) ...
+The view is any forebay manifest: Lance, indexed files / shards / records, unions.
 
-Layout: OUT/blobs.lance holds every unique blob once (a blob shared by rows, e.g. a Sintel frame
-used by two pairs or one flow field used by the clean and final passes, is stored once), written in
-the order rows are read (`order`: fb.BakeOrder.STORAGE, an attribute to group by (e.g. "scene"), row indices,
-or a Pipeline: its epoch-0 first-use order), a row's columns next to each other, so one range read
-brings a whole sample. OUT/_forebay is the logical manifest: the dataset's rows (in the new order)
-pointing at those blobs, their scalar columns and kinds, and `source_row` (each row's row in the
-original dataset: forebay.source_rows maps batch["row"] back for side tables keyed by it). OUT may be local or s3:// (endpoint=).
+```python
+report = fb.bake("sintel-index/", "sintel-baked/", order="scene",
+                 transcode={"img1": fb.Image(fb.Codec.FBZC), "img2": fb.Image(fb.Codec.FBZC)})
+report = fb.bake(src, "s3://bucket/imnet-baked", order=pipe, endpoint=E,
+                 transcode={"image": fb.Image(fb.Codec.JPEG, short_side=320, quality=90)}, verify=64)
+pipe = fb.Pipeline(fb.Plan(fb.Dataset("sintel-baked/"), ...)).image(column="img1", format=fb.ImageFormat.FBZC)
+```
 
-Transcodes per column, run on a worker pool: fb.Image(codec, short_side / max_side, quality) (JPEG /
-PNG / FBZC, downscaled to training resolution: masks nearest and lossless only; fb.Image(fb.Codec.FBZC):
-exact, GPU-decodable), fb.Video(gop, short_side, encoder) (H.264 with a measured
-GOP, see forebay.gop; its media index is rebuilt). Kinds and width / height (/ fps / duration_s)
-scalars follow. verify=K decodes K sampled rows from the source and the bake and compares them
-(bytes for untouched columns, pixels for lossless transcodes, PSNR for lossy ones): report.verify.
-dry_run=True only returns the cost report (rows, unique blobs, bytes vs the source, duplication).
+Layout: `OUT/blobs.lance` holds every unique blob once (a blob shared by rows, e.g. a Sintel frame used
+by two pairs or one flow field used by the clean and final passes, is stored once), written in the
+order rows are read (`order`: `fb.BakeOrder.STORAGE`, an attribute to group by (e.g. `"scene"`), row
+indices, or a `Pipeline`: its epoch-0 first-use order), a row's columns next to each other, so one
+range read brings a whole sample. `OUT/_forebay` is the logical manifest: the dataset's rows (in the
+new order) pointing at those blobs, their scalar columns and kinds, and `source_row` (each row's row
+in the original dataset: `forebay.source_rows` maps `batch["row"]` back for side tables keyed by it).
+`OUT` may be local or `s3://` (`endpoint=`).
+
+Transcodes per column, run on a worker pool: `fb.Image(codec, short_side / max_side, quality)` (JPEG /
+PNG / FBZC, downscaled to training resolution: masks nearest and lossless only;
+`fb.Image(fb.Codec.FBZC)`: exact, GPU-decodable), `fb.Video(gop, short_side, encoder)` (H.264 with a
+measured GOP, see `forebay.gop`; its media index is rebuilt). Kinds and width / height (/ fps /
+duration_s) scalars follow. `verify=K` decodes K sampled rows from the source and the bake and
+compares them (bytes for untouched columns, pixels for lossless transcodes, PSNR for lossy ones):
+`report.verify`. `dry_run=True` only returns the cost report (rows, unique blobs, bytes vs the
+source, duplication).
 """
 from __future__ import annotations
 
@@ -54,12 +59,19 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class Letterbox:
-    """Image(geometry=): the lane's letterbox, the image fitted inside (h, w) = `resize`, centred on a black
-    `out` canvas."""
+    """Geometry for `Image(geometry=)`: the lane's letterbox.
+
+    The image is fitted inside `resize` (aspect kept) and centred on a black `out` canvas.
+
+    Args:
+        resize: `(h, w)` the image is fitted inside.
+        out: `(h, w)` of the black canvas it is centred on.
+    """
     resize: tuple[int, int]
     out: tuple[int, int]
 
     def size(self, h: int, w: int) -> tuple[int, int]:
+        """Return the stored `(h, w)` of an `h` x `w` source image (parity of `out`, so centring offsets are whole pixels)."""
         (rh, rw), (oh, ow) = self.resize, self.out
         sc = min(rw / w, rh / h)
         return (rh if rh / h <= rw / w else _parity(h * sc, oh)), (rw if rw / w <= rh / h else _parity(w * sc, ow))
@@ -67,11 +79,17 @@ class Letterbox:
 
 @dataclass(frozen=True)
 class ShortSide:
-    """Image(geometry=): the short side resized to `short` (aspect kept), then the centre `out` crop."""
+    """Geometry for `Image(geometry=)`: the short side resized to `short` (aspect kept), then the centre `out` crop.
+
+    Args:
+        short: Length the short side is resized to.
+        out: `(h, w)` of the centre crop.
+    """
     short: int
     out: tuple[int, int]
 
     def size(self, h: int, w: int) -> tuple[int, int]:
+        """Return the stored `(h, w)` of an `h` x `w` source image (parity of `out`, so centring offsets are whole pixels)."""
         n, (oh, ow) = self.short, self.out
         sc = n / min(h, w)
         return (n if h <= w else _parity(h * sc, oh)), (n if w < h else _parity(w * sc, ow))
@@ -79,20 +97,31 @@ class ShortSide:
 
 @dataclass(frozen=True)
 class Squash:
-    """Image(geometry=): resized to exactly (h, w) = `resize` (aspect not kept), then the centre `out` crop."""
+    """Geometry for `Image(geometry=)`: resized to exactly `resize` (aspect not kept), then the centre `out` crop.
+
+    Args:
+        resize: `(h, w)` the image is resized to.
+        out: `(h, w)` of the centre crop.
+    """
     resize: tuple[int, int]
     out: tuple[int, int]
 
     def size(self, h: int, w: int) -> tuple[int, int]:
+        """Return the stored `(h, w)`: `resize`, whatever the source size."""
         return self.resize
 
 
 @dataclass(frozen=True)
 class Whole:
-    """Image(geometry=): the whole image resized to `out` (no crop)."""
+    """Geometry for `Image(geometry=)`: the whole image resized to `out` (no crop).
+
+    Args:
+        out: `(h, w)` the image is resized to.
+    """
     out: tuple[int, int]
 
     def size(self, h: int, w: int) -> tuple[int, int]:
+        """Return the stored `(h, w)`: `out`, whatever the source size."""
         return self.out
 
 
@@ -102,22 +131,42 @@ Geometry: TypeAlias = Letterbox | ShortSide | Squash | Whole
 
 @dataclass(frozen=True)
 class Image:
-    """An image transcode for fb.bake: codec fb.Codec.JPEG / PNG / FBZC, scaled (area; masks nearest)
-    so the short side is at most `short_side` and the long side at most `max_side` (never upscaled),
-    JPEG `quality`."""
+    """An image transcode for [`fb.bake`][forebay.bake].
+
+    Images are scaled (area interpolation; masks nearest) so the short side is at most `short_side`
+    and the long side at most `max_side` (never upscaled), then encoded with `codec`.
+
+    ```python
+    fb.Image(fb.Codec.JPEG, short_side=320, quality=90)
+    fb.Image(fb.Codec.FBZC)    # lossless, GPU-decodable
+    ```
+
+    Args:
+        codec: `fb.Codec.JPEG` (lossy), `PNG` or `FBZC` (lossless; masks: PNG only), or `RAW`
+            (a deterministic lane's output tensor; needs `geometry`, which `bake_for` sets).
+        short_side: Scale so the short side is at most this (`None`: no limit).
+        max_side: Scale so the long side is at most this (`None`: no limit).
+        quality: JPEG quality.
+        workers: Transcode worker threads.
+        chunk_kb: FBZC: bytes per independent zstd frame (KiB). Smaller frames give a GPU
+            decompressor (nvCOMP) more parallel work per image; larger ones compress slightly better.
+        geometry: A deterministic image lane's resize, done here instead (`fb.bake_for` sets it):
+            `Letterbox`, `ShortSide`, `Squash` or `Whole`. Each image is stored at the size the lane
+            would resize it to, with dimensions of the output's parity so the lane's centring offsets
+            are whole pixels; the lane then copies pixels 1:1.
+
+    Raises:
+        TypeError: `codec` is not a `fb.Codec` (for example a string), or `geometry` is not one of
+            the four geometries.
+        ValueError: `codec` is `RAW` without `geometry`.
+    """
 
     codec: Codec = Codec.JPEG
     short_side: int | None = None
     max_side: int | None = None
     quality: int = 90
     workers: int = 8
-    #: FBZC: bytes per independent zstd frame (KiB). Smaller frames give a GPU decompressor (nvCOMP)
-    #: more parallel work per image; larger ones compress slightly better.
     chunk_kb: int = 8
-    #: A deterministic image lane's resize, done here instead (fb.bake_for sets it): forebay.bake
-    #: Letterbox, ShortSide, Squash or Whole. Each image is stored at the size the lane would resize it
-    #: to, with dimensions of the output's parity so the lane's centring offsets are whole pixels: the
-    #: lane then copies pixels 1:1.
     geometry: Geometry | None = None
 
     def __post_init__(self) -> None:
@@ -131,9 +180,11 @@ class Image:
 
     @property
     def lossless(self) -> bool:
+        """Whether the codec is lossless (anything but JPEG)."""
         return self.codec is not Codec.JPEG
 
     def label(self) -> str:
+        """Return a one-line description of the transcode (codec, quality, geometry, size limits)."""
         s = self.codec.value + (f" q{self.quality}" if self.codec is Codec.JPEG else "") + (
             f" as the lane resizes ({type(self.geometry).__name__})" if self.geometry else "") + (
             f" {self.chunk_kb} KiB frames" if self.codec is Codec.FBZC and self.chunk_kb != 8 else "")
@@ -141,13 +192,12 @@ class Image:
             f" long side <= {self.max_side}" if self.max_side else "")
 
 
-#: Image lane fields that change when it reads a bake: `format` (ImageFormat) or `tensor` (the lane's output
-#: shape, store=OUTPUT); applied with dataclasses.replace, so the values are per field.
 LaneChange: TypeAlias = dict[str, Any]
+"""Image lane fields that change when it reads a bake: `format` (`ImageFormat`) or `tensor` (the lane's output shape, `store=OUTPUT`); applied with `dataclasses.replace`, so the values are per field."""
 
 
 class BakeKwargs(TypedDict, total=False):
-    """fb.bake's keyword arguments that bake_for passes through."""
+    """`fb.bake`'s keyword arguments that `bake_for` passes through."""
 
     columns: Sequence[str]
     rows_per_file: int
@@ -163,22 +213,43 @@ class BakeKwargs(TypedDict, total=False):
 
 @dataclass
 class BakeReport:
+    """What `fb.bake` did (or, with `dry_run=True`, would do).
+
+    Args:
+        rows: Rows in the bake.
+        columns: Blob columns baked.
+        unique_blobs: Unique blobs written (a blob shared by rows is stored once).
+        blob_refs: Blob references (rows x columns).
+        source_bytes: Bytes the rows reference in the source, duplicates included.
+        unique_bytes: Bytes of the unique blobs before transcodes.
+        out_bytes: Bytes written, after transcodes (0 for a dry run).
+        transcoded: Column to a description of its transcode.
+        out: The output directory or prefix.
+        gop: Video column to the report of the GOP choice (`GopReport` or `PerVideoReport`), when one
+            was measured.
+        pipeline: `bake_for`: the pipeline reading the bake.
+        resumed_from: Unique blobs already written by an interrupted bake this one continued.
+        notes: Remarks (what `bake_for` chose and why, annotation sets carried).
+        verify: Column to its check, `{"rows", "mode", "ok", ...}` (`"psnr_mean"` and `"psnr_min"` for
+            lossy columns); `None` when `verify` was 0.
+    """
     rows: int
     columns: list[str]
     unique_blobs: int
     blob_refs: int
-    source_bytes: int  # bytes the rows reference (with duplicates)
-    unique_bytes: int  # bytes of unique blobs before transcodes
-    out_bytes: int = 0  # bytes written (after transcodes)
+    source_bytes: int
+    unique_bytes: int
+    out_bytes: int = 0
     transcoded: dict[str, str] = field(default_factory=dict)
     out: str | None = None
-    gop: "dict[str, GopReport | PerVideoReport] | None" = None  # {video column: forebay.gop's report}
-    pipeline: "Pipeline | None" = None  # bake_for: the pipeline reading the bake
-    resumed_from: int = 0  # unique blobs already written by an interrupted bake this one continued
+    gop: "dict[str, GopReport | PerVideoReport] | None" = None
+    pipeline: "Pipeline | None" = None
+    resumed_from: int = 0
     notes: list[str] = field(default_factory=list)
-    verify: dict[str, dict[str, int | str | bool | float]] | None = None  # {column: {"rows", "mode", "ok", ...}}
+    verify: dict[str, dict[str, int | str | bool | float]] | None = None
 
     def text(self) -> str:
+        """Return the report as text: sharing, bytes before and after, transcodes, notes and verification."""
         def g(b: float) -> str:
             return f"{b / 2**30:.2f} GiB"
 
@@ -293,8 +364,9 @@ def _encode_image(img: NDArray, spec: "Image", role: Role) -> bytes:
 
 
 def _lane_output(img: NDArray, g: Geometry) -> U8:
-    """The lane's output [3, oh, ow] uint8 from the image at the lane's resize size (geometry `g`):
-    letterboxes centred on black, centre crops cut, as the lane does (whole-pixel offsets)."""
+    """Return the lane's output `uint8 [3, oh, ow]` from the image at the lane's resize size.
+
+    Letterboxes are centred on black and centre crops cut, as the lane does (whole-pixel offsets)."""
     oh, ow = g.out
     h, w = img.shape[:2]
     out = np.zeros((oh, ow, 3), np.uint8)
@@ -332,10 +404,54 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
          manifest_bin: str | None = None, rows: Iterable[int] | None = None,
          tmpdir: str | None = None, verify: int = 0, workers: int | None = None, resume: bool = True,
          commit_blobs: int = 4096, _fail_after_commits: int | None = None) -> BakeReport:
-    """Bake `src` (a dataset URI or fb.Dataset) into OUT (a directory or s3:// prefix in the same
-    endpoint). See the module doc. rows: only these dataset rows (in `order`). tmpdir: scratch for
-    video encodes and manifests (default: the system temp directory). workers: the transcode pool
-    (default: the largest spec's)."""
+    """Bake a dataset view into a Lance dataset laid out for how it is read.
+
+    `OUT/blobs.lance` holds every unique blob once, written in the order rows are read, a row's
+    columns next to each other, so one range read brings a whole sample. `OUT/_forebay` is the
+    logical manifest: the rows in the new order, their scalar columns and kinds, and `source_row`
+    (each row's row in the original dataset; `forebay.source_rows` maps `batch["row"]` back).
+    Transcodes run on a worker pool. The bake is resumable: blobs are committed in groups of
+    `commit_blobs`, and a rerun with the same inputs continues after the last commit.
+
+    ```python
+    report = fb.bake("sintel-index/", "sintel-baked/", order="scene",
+                     transcode={"img1": fb.Image(fb.Codec.FBZC), "img2": fb.Image(fb.Codec.FBZC)})
+    ```
+
+    Args:
+        src: The dataset to bake: a URI or `fb.Dataset` (or `Pack`).
+        out: Output directory, or `s3://` prefix in the same endpoint.
+        order: Row order of the bake: `fb.BakeOrder.STORAGE`, an attribute (column) name to group by
+            (e.g. `"scene"`), a permutation of the row indices, or a `Pipeline` (its epoch-0
+            first-use order).
+        columns: Blob columns to bake (default: all of the source's).
+        transcode: Column to `fb.Image` or `fb.Video` transcode. Columns not listed are copied
+            byte for byte. A video column needs its `<column>_index` column; it is rebuilt.
+        rows_per_file: Maximum rows per Lance data file.
+        dry_run: Only return the cost report (rows, unique blobs, bytes vs the source, duplication);
+            write nothing.
+        endpoint: Object-store endpoint for `s3://` sources and outputs (default: the source's).
+        manifest_bin: Path of `forebay-manifest` (default: found on `PATH`).
+        rows: Bake only these dataset rows (in `order`). Default: all.
+        tmpdir: Scratch directory for video encodes and manifests (default: the system temp
+            directory).
+        verify: Decode this many sampled rows from the source and the bake and compare them (bytes for
+            untouched columns, pixels for lossless transcodes, PSNR for lossy ones); see
+            `BakeReport.verify`. 0: skip.
+        workers: Transcode pool size (default: the largest spec's `workers`).
+        resume: Continue an interrupted bake with the same inputs; `False` starts over.
+        commit_blobs: Unique blobs written per commit; the resume granularity.
+
+    Returns:
+        A `BakeReport`.
+
+    Raises:
+        TypeError: A `transcode` value is not an `fb.Image` or `fb.Video`, or an option is a
+            string.
+        ValueError: `order` is not a permutation or a known column, an `fb.Image` targets a column
+            that is not an image or mask, a video column has no media index, or `out` is a URL.
+        RuntimeError: `forebay-manifest` is not available.
+    """
     import lance
     import pyarrow as pa
     from lance.blob import blob_array, blob_field
@@ -772,9 +888,16 @@ def _obj_uri(src_uri: str, obj: str) -> str:
 
 
 def on_rows_of(pipe: "Pipeline", src: "Dataset") -> "Pipeline":
-    """`pipe` reading dataset `src` (a bake of its source, or a sample of one): the per-row inputs
-    keyed by the source's rows - the plan's weights tuple, an image lane's bucket_of list - follow
-    their rows (forebay.source_rows), so they stay attached to the same samples."""
+    """Return `pipe` reading dataset `src`, a bake of its source or a sample of one.
+
+    The per-row inputs keyed by the source's rows (the plan's weights tuple, an image lane's
+    `bucket_of` list) follow their rows (`forebay.source_rows`), so they stay attached to the same
+    samples.
+
+    Args:
+        pipe: The pipeline over the original dataset.
+        src: The bake (or sample) to read instead.
+    """
     import forebay as fb
 
     p2 = replace(pipe, plan=replace(pipe.plan, source=src))
@@ -798,8 +921,10 @@ def on_rows_of(pipe: "Pipeline", src: "Dataset") -> "Pipeline":
 
 
 def _carry_annotations(src: "str | Dataset | Pack", out_uri: str, rep: BakeReport) -> None:
-    """The source's annotation sets, beside the bake: they are keyed by the rows' `source` key (the
-    bake keeps it), so they re-join on the baked rows in their new order (forebay.annotations)."""
+    """Carry the source's annotation sets beside the bake.
+
+    They are keyed by the rows' `source` key (the bake keeps it), so they re-join on the baked rows
+    in their new order (forebay.annotations)."""
     d = getattr(src, "uri", str(src))
     a = os.path.join(d, "_forebay", "annotations")
     if "://" in d or "://" in out_uri:
@@ -813,8 +938,9 @@ def _carry_annotations(src: "str | Dataset | Pack", out_uri: str, rep: BakeRepor
 
 
 def _lane_geometry(im: "_Image") -> Geometry | None:
-    """The deterministic resize of image lane spec `im` (a Letterbox / ShortSide / Squash / Whole), or None
-    (random crops)."""
+    """Return the deterministic resize of image lane spec `im`, or None (random crops).
+
+    The result is a Letterbox / ShortSide / Squash / Whole."""
     oh, ow = im.size
     cr = im.crop_resize   # (.image() stores an int crop_resize as a 1-tuple: the short side)
     if im.crop is Crop.NONE:
@@ -829,14 +955,31 @@ def _lane_geometry(im: "_Image") -> Geometry | None:
 
 def plan_bake(pipe: "Pipeline", codec: Codec | None = None,
               store: BakeStore = BakeStore.COMPACT) -> "tuple[dict[str, Image | Video], dict[str, LaneChange], list[str]]":
-    """What fb.bake_for would do for `pipe`: ({column: transcode spec}, {lane: changed settings for
-    the baked pipeline}, notes). Deterministic image resizes (letterbox, squash, centre crops) are
-    done by the bake, at exactly the lane's sizes; random crops keep 1.43x headroom (short side 320
-    for 224 outputs); FBZC (GPU-decodable with nvCOMP, exact) when nvCOMP is installed, else JPEG
-    q95. Videos: the short side to the output (x1.43 with crop jitter), GOP measured for the clips
-    (none forced for whole-video decode). store=fb.BakeStore.OUTPUT: deterministic image lanes store their
-    exact output tensors (raw uint8 [3, H, W]; read by the tensor lane at PCIe bandwidth, no decode;
-    ~2.5x the bytes of compact FBZC)."""
+    """Plan what `fb.bake_for` would do for `pipe`.
+
+    Deterministic image resizes (letterbox, squash, centre crops) are done by the bake, at exactly
+    the lane's sizes. Random crops keep 1.43x headroom (short side 320 for 224 outputs). The image
+    codec is FBZC (GPU-decodable with nvCOMP, exact) when nvCOMP is installed, else JPEG q95. Videos:
+    the short side to the output (x1.43 with crop jitter), GOP measured for the clips (none forced
+    for whole-video decode).
+
+    Args:
+        pipe: The pipeline to bake for.
+        codec: Image codec: `fb.Codec.JPEG`, `FBZC` or `PNG`. `None`: FBZC if nvCOMP is installed,
+            else JPEG.
+        store: `fb.BakeStore.COMPACT` (FBZC / JPEG at the lane's sizes) or `fb.BakeStore.OUTPUT`
+            (deterministic image lanes store their exact output tensors, raw `uint8 [3, H, W]`, read
+            by the tensor lane at PCIe bandwidth with no decode; about 2.5x the bytes of compact
+            FBZC).
+
+    Returns:
+        `(specs, lane, notes)`: column to its transcode spec, column to the image lane settings that
+        change for the baked pipeline, and notes saying what was chosen and why.
+
+    Raises:
+        ValueError: `store=fb.BakeStore.OUTPUT` and an image lane has random crops.
+        TypeError: `codec` or `store` is a string.
+    """
     from forebay import _nvcomp_path
     from forebay.gop import Video
 
@@ -890,11 +1033,25 @@ def plan_bake(pipe: "Pipeline", codec: Codec | None = None,
 def choose_frames(pipe: "Pipeline", specs: "Mapping[str, Image | Video]", candidates: Sequence[int] = (2, 4, 8, 16),
                   sample: int = 1600, budget: float = 1.03, tmpdir: str | None = None,
                   manifest_bin: str | None = None) -> tuple[int, list[tuple[int, float, int]]]:
-    """FBZC frame size for the GPU-decoded image columns of `specs` (plan_bake's transcodes; every
-    column the pipeline reads is baked, FBZC ones at each candidate), measured: `sample` rows baked at each
-    candidate (KiB) and `pipe` run on each (nvCOMP parallelises over frames: too large starves the
-    GPU, too small adds per-frame cost; the best depends on the GPU and the image size). The fastest
-    within `budget` x the smallest bytes. Returns (KiB, [(KiB, images/s, bytes)])."""
+    """Choose the FBZC frame size for the GPU-decoded image columns, measured.
+
+    `sample` rows are baked at each candidate frame size and `pipe` is run on each. nvCOMP
+    parallelises over frames: too large starves the GPU, too small adds per-frame cost; the best
+    depends on the GPU and the image size. Every column the pipeline reads is baked, FBZC ones at
+    each candidate. The choice is the fastest within `budget` x the smallest bytes.
+
+    Args:
+        pipe: The pipeline to run on each bake.
+        specs: `plan_bake`'s transcodes.
+        candidates: Frame sizes to try, in KiB.
+        sample: Dataset rows baked per candidate.
+        budget: Bytes allowed, as a multiple of the smallest candidate's.
+        tmpdir: Scratch directory (default: the system temp directory).
+        manifest_bin: Path of `forebay-manifest` (default: found on `PATH`).
+
+    Returns:
+        `(KiB, [(KiB, images/s, bytes)])`: the chosen frame size and the measurements.
+    """
     import tempfile
 
     from forebay.tuning import measure
@@ -935,11 +1092,24 @@ def _page_cache_bytes() -> int | None:
 def choose_codec(pipe: "Pipeline", candidates: Sequence[Codec] = (Codec.JPEG, Codec.FBZC), sample: int = 4096,
                  batches: int = 30, tmpdir: str | None = None,
                  manifest_bin: str | None = None) -> tuple[Codec, list[tuple[Codec, float, float]]]:
-    """Image codec for bake_for, measured on this machine: `sample` rows baked in each candidate
-    and `pipe` run on each (GPU FBZC decompression vs CPU / GPU JPEG decode: which is faster
-    depends on the GPU, the cores and the image sizes; on an 8 GB RTX 2060 SUPER with 12 cores,
-    ImageNet random crops ran 11.9k/s from JPEG and 6.3k/s from FBZC). Returns (codec,
-    [(codec, images/s, bytes per row)]); the fastest, the smaller one within 3%."""
+    """Choose the image codec for `bake_for`, measured on this machine.
+
+    `sample` rows are baked in each candidate and `pipe` is run on each. GPU FBZC decompression vs
+    CPU / GPU JPEG decode: which is faster depends on the GPU, the cores and the image sizes. On an
+    8 GB RTX 2060 SUPER with 12 cores, ImageNet random crops ran 11.9k/s from JPEG and 6.3k/s from
+    FBZC. The choice is the fastest; the smaller one within 3%.
+
+    Args:
+        pipe: The pipeline to run on each bake.
+        candidates: Codecs to try.
+        sample: Dataset rows baked per candidate.
+        batches: Batches measured per candidate.
+        tmpdir: Scratch directory (default: the system temp directory).
+        manifest_bin: Path of `forebay-manifest` (default: found on `PATH`).
+
+    Returns:
+        `(codec, [(codec, images/s, bytes per row)])`: the chosen codec and the measurements.
+    """
     import tempfile
 
     from forebay.tuning import measure
@@ -965,13 +1135,35 @@ def choose_codec(pipe: "Pipeline", candidates: Sequence[Codec] = (Codec.JPEG, Co
 
 def bake_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: int = 16, frames: int | None = None,
              store: BakeStore = BakeStore.COMPACT, **kw: Unpack[BakeKwargs]) -> BakeReport:
-    """Bake `pipe`'s dataset for `pipe` (plan_bake's transcodes, rows in the pipeline's read order)
-    into OUT; report.pipeline is `pipe` reading the bake (images decoded as FBZC on the GPU when
-    baked so). frames: FBZC frame size (KiB) or None (choose_frames: measured on this GPU).
-    store: fb.BakeStore.COMPACT (FBZC / JPEG at the lane's sizes) or OUTPUT (plan_bake).
-    codec: image codec; None: measured (choose_codec) when both are possible here.
-    kw: fb.bake's (rows=, tmpdir=, manifest_bin=, endpoint=, workers=); tmpdir defaults to
-    .forebay-tmp beside a local OUT."""
+    """Bake `pipe`'s dataset for `pipe`.
+
+    Uses `plan_bake`'s transcodes and writes the rows in the pipeline's read order into `out`.
+    `report.pipeline` is `pipe` reading the bake (images decoded as FBZC on the GPU when baked so).
+
+    ```python
+    report = fb.bake_for(pipe, "imnet-baked/")
+    fast = report.pipeline
+    ```
+
+    Args:
+        pipe: The pipeline to bake for.
+        out: Output directory or `s3://` prefix.
+        codec: Image codec. `None`: FBZC when the source is lossless; otherwise measured
+            (`choose_codec`) when both JPEG and FBZC are possible here.
+        verify: Rows decoded from the source and the bake and compared (see `fb.bake`). 0: skip.
+        frames: FBZC frame size in KiB, or `None` to measure it on this GPU (`choose_frames`).
+        store: `fb.BakeStore.COMPACT` (FBZC / JPEG at the lane's sizes) or `fb.BakeStore.OUTPUT`
+            (the lane's exact output tensors; see `plan_bake`).
+        **kw: `fb.bake`'s `columns`, `rows_per_file`, `dry_run`, `endpoint`, `manifest_bin`, `rows`,
+            `tmpdir`, `workers`, `resume`, `commit_blobs`. `tmpdir` defaults to `.forebay-tmp` beside a
+            local `out`.
+
+    Returns:
+        A `BakeReport` whose `pipeline` reads the bake and whose `notes` say what was chosen.
+
+    Raises:
+        TypeError: `codec` or `store` is a string, or `frames` is not an int or `None`.
+    """
     import forebay as fb
     from forebay import _nvcomp_path
 
@@ -1029,8 +1221,8 @@ def bake_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: int
     return rep
 
 
-#: Label diversity (distinct labels per batch vs i.i.d. sampling) a block plan for a bake must keep.
 MIN_DIVERSITY = 0.97
+"""Label diversity (distinct labels per batch vs i.i.d. sampling) a block plan for a bake must keep."""
 
 
 def _mem_available_mb() -> int:
@@ -1040,18 +1232,28 @@ def _mem_available_mb() -> int:
 
 
 def block_plan(pipe: "Pipeline", min_diversity: float = MIN_DIVERSITY) -> "tuple[Window, TradeoffRow] | None":  # (the Window, its Tradeoffs row)
-    """A window plan reading `pipe`'s (baked) dataset in whole blocks, or None to keep its plan.
+    """Choose a window plan that reads `pipe`'s (baked) dataset in whole blocks, or keep its plan.
 
     A bake is laid out for the pipeline, so reading it item by item wastes it: one request per item
-    (0.95-1.0 GETs per image measured on the zoo's bakes) where whole blocks need 0.01-0.17. reuse=1
-    keeps every sample exactly once per epoch; what changes is the order (blocks in a fresh random
-    order each epoch, items shuffled within a resident pool), so batches mix fewer distant rows. The
-    candidates are compared with Pipeline.tradeoffs (no IO): the fewest GETs per sample whose label
-    diversity stays >= min_diversity of i.i.d.; datasets without labels get the smallest pool that
-    holds at least 8 blocks (no labels to judge mixing by, and the arena - four pools - is resident:
-    CLIP's 1 GB pool held ~5 GB; bakes are laid out shuffled, so small pools still mix). Pools are
-    sized to the available memory, and blocks must at least halve the requests. Returns (Window, the chosen row of the comparison) or None (the pipeline already
-    has a window plan or a rule, or is video / patches / audio / python)."""
+    (0.95-1.0 GETs per image measured on the zoo's bakes) where whole blocks need 0.01-0.17.
+    `reuse=1` keeps every sample exactly once per epoch; what changes is the order (blocks in a
+    fresh random order each epoch, items shuffled within a resident pool), so batches mix fewer
+    distant rows. The candidates are compared with `Pipeline.tradeoffs` (no IO): the fewest GETs per
+    sample whose label diversity stays at least `min_diversity` of i.i.d.; datasets without labels
+    get the smallest pool that holds at least 8 blocks (there are no labels to judge mixing by, and
+    the arena, four pools, is resident: CLIP's 1 GB pool held ~5 GB; bakes are laid out shuffled, so
+    small pools still mix). Pools are sized to the available memory, and blocks must at least halve
+    the requests.
+
+    Args:
+        pipe: The pipeline reading the bake.
+        min_diversity: Label diversity, as a share of i.i.d. sampling, the plan must keep.
+
+    Returns:
+        `(Window, row)`: the window and its row of the `Tradeoffs` comparison; or `None` when the
+        pipeline already has a window plan or a rule, is video / patches / audio / python, or no
+        block plan qualifies.
+    """
     import forebay as fb
     from forebay.tradeoffs import tradeoffs
 
@@ -1080,7 +1282,13 @@ def block_plan(pipe: "Pipeline", min_diversity: float = MIN_DIVERSITY) -> "tuple
 
 
 def describe_bake_plan(bp: "tuple[Window | None, TradeoffRow, Mapping[str, float]]") -> str:
-    """One line on baked_pipeline's read-plan choice (bake_for notes, zoo reports)."""
+    """Describe `baked_pipeline`'s read-plan choice in one line (`bake_for` notes).
+
+    Args:
+        bp: The choice, as stored in the baked pipeline's `_bake_plan`: the `Window` (or `None` for
+            item reads), its `Tradeoffs` row, and the measured samples/s per plan (empty if not
+            measured).
+    """
     w, row, rates = bp
     div = "n/a (no labels)" if row["diversity"] is None else f"{row['diversity']:.3f} of i.i.d."
     meas = (" measured here: items " + f"{rates['items']:.0f}/s, blocks {rates['blocks']:.0f}/s;") if rates else ""
@@ -1095,14 +1303,31 @@ def describe_bake_plan(bp: "tuple[Window | None, TradeoffRow, Mapping[str, float
 
 def baked_pipeline(pipe: "Pipeline", out: str, codec: Codec | None = None, endpoint: str | None = None,
                    store: BakeStore | None = None, reads: Reads = Reads.AUTO) -> "Pipeline":
-    """`pipe` reading a bake_for(pipe, out) bake (lanes switched as plan_bake says; store None: from
-    the bake's kinds - raw image columns are output bakes). reads: fb.Reads.BLOCKS reads the bake in
-    whole blocks (block_plan: a window plan, reuse 1) when `pipe` has no window plan of its own, ITEMS item
-    by item, AUTO (object storage: blocks, where requests dominate; local: whichever of the two
-    measures faster here, ~2 x 40 batches: from the page cache item reads cost little and the
-    window path's overhead can lose - CLIP's bake read 13.0k/s per item, 11.3k in blocks). The
-    choice is the returned pipeline's ._bake_plan: (Window or None, its tradeoffs row, {plan:
-    samples/s} when measured)."""
+    """Return `pipe` reading a `bake_for(pipe, out)` bake, with its lanes switched as `plan_bake` says.
+
+    The read-plan choice is the returned pipeline's `_bake_plan`: `(Window or None, its tradeoffs
+    row, {plan: samples/s} when measured)`.
+
+    Args:
+        pipe: The pipeline the bake was made for.
+        out: The bake.
+        codec: The bake's image codec (`None`: read from the bake's kinds).
+        endpoint: Object-store endpoint of `out`.
+        store: `fb.BakeStore` of the bake (`None`: from the bake's kinds; raw image columns are
+            output bakes).
+        reads: `fb.Reads.BLOCKS` reads the bake in whole blocks (`block_plan`: a window plan, reuse
+            1) when `pipe` has no window plan of its own; `ITEMS` reads item by item; `AUTO` uses
+            blocks on object storage, where requests dominate, and locally whichever of the two
+            measures faster here (about 2 x 40 batches: from the page cache item reads cost little
+            and the window path's overhead can lose; CLIP's bake read 13.0k/s per item, 11.3k in
+            blocks).
+
+    Returns:
+        The pipeline over the bake.
+
+    Raises:
+        TypeError: `reads`, `store` or `codec` is a string.
+    """
     import forebay as fb
     from forebay.kinds import kinds
 

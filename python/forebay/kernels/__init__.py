@@ -1,4 +1,6 @@
-"""forebay's custom GPU kernels, single source in Triton: compiled ahead of time (a baseline PTX
+"""forebay's custom GPU kernels, single source in Triton.
+
+Compiled ahead of time (a baseline PTX
 embedded in the wheel) or for the actual GPU when a pipeline is built, and launched from Rust
 (forebay-cuda's Triton launcher), never from Python per batch. Neither path needs PyTorch or JAX:
 Triton compiles for the GPU the driver reports, and without Triton (or when it fails) the
@@ -27,13 +29,15 @@ PREBUILT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prebuilt")
 
 
 class KernelNotCached(RuntimeError):
-    """A kernel this GPU needs is not in the kernel cache and compiling is off
-    (forebay.kernels.cache(path, compile=False))."""
+    """A kernel this GPU needs is not in the kernel cache and compiling is off.
+
+    Set by forebay.kernels.cache(path, compile=False)."""
 
 
 def cache(path: str | os.PathLike[str] | None, *, compile: bool = True, fallback: bool = True) -> None:
-    """Where compiled Triton kernels (built-in and yours) are cached and loaded from (default
-    ~/.cache/forebay/kernels; None: no disk cache).
+    """Where compiled Triton kernels (built-in and yours) are cached and loaded from.
+
+    Default ~/.cache/forebay/kernels; None: no disk cache.
 
     compile=False: load only, nothing is compiled by Triton at run time. Your kernels must be in
     `path`: a cubin for this GPU (sm_80's also serves sm_86 / sm_89) or PTX of an older
@@ -60,7 +64,9 @@ def compiling() -> bool:
 
 def bundle(out: str | os.PathLike[str], kernels: "Kernel | Iterable[Kernel]" = (), archs: Iterable[int] | None = None,
            builtins: bool = False, ptx: bool = False) -> list[tuple[str, int]]:
-    """Build a kernel directory offline to ship to machines without a compiler: cubins for `archs`,
+    """Build a kernel directory offline to ship to machines without a compiler.
+
+    Cubins for `archs`,
     or (ptx=True) one portable sm_75 PTX bundle (see forebay.kernels.aot.bundle; CLI: python -m
     forebay.kernels.aot bundle)."""
     from forebay.kernels.aot import bundle as b
@@ -69,14 +75,17 @@ def bundle(out: str | os.PathLike[str], kernels: "Kernel | Iterable[Kernel]" = (
 
 
 def search_dirs() -> list[str]:
-    """Where cached kernels are looked up, in order: the cache directory, then the wheel's prebuilt
+    """Where cached kernels are looked up, in order.
+
+    The cache directory, then the wheel's prebuilt
     kernels."""
     return [d for d in (_CACHE["dir"], PREBUILT) if d and os.path.isdir(d)]
 
 
 def ensure_compiled(device: int = 0) -> dict[str, str]:
-    """Load or compile every built-in Triton kernel for the GPU `device` and hand them to the Rust
-    launcher (once per process and GPU architecture). Called when a pipeline is built. Cached
+    """Load or compile every built-in Triton kernel for `device`'s GPU and hand them to Rust's launcher.
+
+    Once per process and GPU architecture. Called when a pipeline is built. Cached
     kernels (forebay.kernels.cache) load without Triton; the others are compiled. Kernels neither
     cached nor compiled (no Triton, or compile=False) run from the wheel's embedded sm_75 PTX and
     this warns loudly; with cache(..., fallback=False) that raises KernelNotCached instead. Returns

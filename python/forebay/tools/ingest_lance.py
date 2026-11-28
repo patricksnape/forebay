@@ -77,7 +77,9 @@ MEDIA_EXT = (".mp4", ".m4v", ".mov", ".mkv", ".webm")
 
 def encode_video(path: str, dst: str, gop: float | None = None, short_side: int | None = None, crf: int = 20,
                  preset: "X264Preset | None" = None, encoder: "Encoder | None" = None) -> str:
-    """H.264 re-encode of `path` into `dst`: a keyframe every `gop` seconds (on a fixed time grid,
+    """H.264 re-encode of `path` into `dst`.
+
+    A keyframe every `gop` seconds (on a fixed time grid,
     no scene-cut keyframes), short side scaled to `short_side`, audio copied. encoder fb.Encoder.X264
     (default: libx264 `preset` (fb.X264Preset, default VERYFAST), CRF `crf`) or NVENC (h264_nvenc p4,
     constant quality `crf`, forced IDRs)."""

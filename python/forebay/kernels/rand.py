@@ -1,4 +1,6 @@
-"""forebay's keyed randomness inside Triton kernels: uniform(seed, position, op, k) is exactly
+"""forebay's keyed randomness inside Triton kernels.
+
+uniform(seed, position, op, k) is exactly
 forebay.geometric.uniform / forebay_plan::augment::uniform (splitmix64 of the key), so a custom
 kernel (forebay.Kernel with fb.kernel.SEED and POSITIONS) draws like the built-in ops:
 deterministic per (plan seed, sample position), resumable, independent of batching.
@@ -21,7 +23,9 @@ def mix(x):
 
 @triton.jit
 def uniform(seed, position, op, k):
-    """U[0, 1) (float64) keyed by (seed, position, op, k); k < 256. The built-in ops use op ids
+    """U[0, 1) (float64) keyed by (seed, position, op, k); k < 256.
+
+    The built-in ops use op ids
     below 256 (forebay._forebay.DrawOp): use ids from 256 up for your own."""
     # (tl.cast: op / k / seed / position may be tensors or Python ints)
     key = ((tl.cast(op, tl.uint64) << 8) | tl.cast(k, tl.uint64)) * 0x632BE59BD9B4E019

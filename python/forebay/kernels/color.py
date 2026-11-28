@@ -1,4 +1,6 @@
-"""Decoded video frames -> RGB uint8 (the Triton port of forebay-cuda's nv12_to_rgb.cu), launched
+"""Decoded video frames -> RGB uint8 (the Triton port of forebay-cuda's nv12_to_rgb.cu).
+
+Launched
 from Rust by the NVDEC / CPU decoders and the video pool. One kernel for every former variant:
 MODE 0 NV12 (pitched luma + interleaved chroma at half resolution), MODE 1 planar 4:4:4 (Y, U, V
 planes); the source rectangle (rx, ry, rw, rh) in display pixels (the whole frame for a plain

@@ -1,4 +1,6 @@
-"""Build a forebay tensor dataset (Lance) from safetensors files (e.g. cached VAE latents and text
+"""Build a forebay tensor dataset (Lance) from safetensors files.
+
+E.g. cached VAE latents and text
 embeddings, one file per sample, as musubi-tuner / finetrainers write them).
 
     python -m forebay.tools.ingest_tensors_lance OUT_URI FILE_OR_DIR... [--keys latent,text] [--seed 0]

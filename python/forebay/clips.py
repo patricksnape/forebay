@@ -1,11 +1,14 @@
-"""Image clips: video frames stored as image rows in order, read as T-frame clips by .image(clips=).
+"""Image clips: video frames stored as image rows in order, read as T-frame clips by `.image(clips=)`.
 
-    units = fb.ClipUnits(first=[0, 120], rows=[120, 80], box=[(10, 20, 110, 140), (0, 0, 64, 64)])
-    p.image(size=256, clips=fb.Clips(8, units, jitter=(0.1, 0.05)))
+```python
+units = fb.ClipUnits(first=[0, 120], rows=[120, 80], box=[(10, 20, 110, 140), (0, 0, 64, 64)])
+p.image(size=256, clips=fb.Clips(8, units, jitter=(0.1, 0.05)))
+```
 
-The plan's items are then units; each becomes `frames` consecutive rows at a random start, cropped around
-the unit's box (only the box is decoded). `window_stride` instead splits every unit into fixed T-row
-windows; `extra` delivers another blob column (e.g. optical flow) per clip."""
+The plan's items are then units; each becomes `frames` consecutive rows at a random start, cropped
+around the unit's box (only the box is decoded). `window_stride` instead splits every unit into
+fixed T-row windows; `extra` delivers another blob column (e.g. optical flow) per clip.
+"""
 from __future__ import annotations
 
 import math
@@ -22,15 +25,28 @@ Box: TypeAlias = tuple[float, float, float, float]
 
 @dataclass(frozen=True, init=False)
 class ClipUnits:
-    """Clip units, as columns (like fb.UnitTable): per unit its first row, number of rows, crop box
-    (x0, y0, x1, y1 in source pixels) and optionally the row whose `extra` column the clip delivers
-    (default: each clip's first row). Columns may be sequences or numpy arrays; they are stored as tuples."""
+    """Clip units, as columns (like [`fb.UnitTable`][forebay.UnitTable]).
+
+    Per unit its first row, number of rows, crop box and optionally the row whose `extra` column
+    the clip delivers. Columns may be sequences or numpy arrays; they are stored as tuples.
+
+    Args:
+        first: Per unit, the first image row.
+        rows: Per unit, the number of rows (at least 1).
+        box: Per unit, the crop box `(x0, y0, x1, y1)` in source pixels.
+        extra_row: Per unit, the row whose `extra` column the clip delivers; `None`: each clip's
+            first row.
+        window_of: Per unit, the unit it is a window of (set by `Clips.windowed()`); `None`: not
+            windowed.
+
+    Raises:
+        ValueError: Columns of different lengths, a box without 4 numbers, or a unit with no rows.
+    """
 
     first: tuple[int, ...]
     rows: tuple[int, ...]
     box: tuple[Box, ...]
     extra_row: tuple[int, ...] | None
-    #: Per unit, the unit it is a window of (Clips.windowed(); None: not windowed).
     window_of: tuple[int, ...] | None = field(repr=False)
 
     def __init__(self, first: Iterable[SupportsInt], rows: Iterable[SupportsInt],
@@ -60,8 +76,20 @@ class ClipUnits:
 
 @dataclass(frozen=True, init=False)
 class ClipExtra:
-    """Another blob column delivered with each clip as batch[blob] [B, *shape] `dtype` (e.g. optical flow
-    with frames=2): codec fb.Codec.RAW, SHUFFLE_ZSTD or FBZC (forebay.encode_blob)."""
+    """Another blob column delivered with each clip, as `batch[blob]` `[B, *shape]` of `dtype`.
+
+    For example optical flow with `frames=2`.
+
+    Args:
+        blob: Name of the blob column.
+        dtype: Element dtype of the decoded blob.
+        shape: Shape of one clip's decoded blob (without the batch dim).
+        codec: [`fb.Codec`][forebay.Codec] the blob is stored with: `RAW`, `SHUFFLE_ZSTD` or `FBZC`
+            (`forebay.encode_blob`).
+
+    Raises:
+        TypeError: `dtype` or `codec` is a string / not a supported member.
+    """
 
     blob: str
     dtype: DType
@@ -90,17 +118,29 @@ class ClipExtra:
 
 @dataclass(frozen=True)
 class Clips:
-    """.image(clips=): `frames` (T) consecutive rows per clip over `units` (fb.ClipUnits), the crop box
-    jittered by `jitter` (size, shift: fractions of the box, as .video(crop_jitter=)). batch["image"] is
-    uint8 [B, T, 3, H, W]; batch["row"], batch["crop"] are [B, T(, 4)], batch["unit"] [B].
+    """Clips for `.image(clips=)`: `frames` consecutive rows per clip over `units`.
 
-    window_stride: split every unit into T-row windows every `window_stride` rows (window_stride=frames:
-    back to back). A remainder of at least T / 2 rows gets a last window ending at the unit's end; a unit
-    shorter than T is one window. Each window is a unit with a fixed start, so a long unit contributes
-    len / stride clips per epoch and a window plan reads only the frames its clips show (overlapping
-    windows share their rows' bytes). None: one clip per unit at a random start.
+    `batch["image"]` is `uint8 [B, T, 3, H, W]`; `batch["row"]` and `batch["crop"]` are
+    `[B, T]` / `[B, T, 4]`, `batch["unit"]` `[B]`.
 
-    extra: a fb.ClipExtra column delivered per clip (from units.extra_row, else each clip's first row)."""
+    Args:
+        frames: Frames `T` per clip (at least 1).
+        units: The [`fb.ClipUnits`][forebay.ClipUnits] the clips are cut from.
+        jitter: `(size, shift)`: the crop box jittered by these fractions of the box, as
+            `.video(crop_jitter=)`.
+        window_stride: Split every unit into `T`-row windows every `window_stride` rows
+            (`window_stride=frames`: back to back). A remainder of at least `T / 2` rows gets a
+            last window ending at the unit's end; a unit shorter than `T` is one window. Each
+            window is a unit with a fixed start, so a long unit contributes `len / stride` clips
+            per epoch and a window plan reads only the frames its clips show (overlapping windows
+            share their rows' bytes). `None`: one clip per unit at a random start.
+        extra: A [`fb.ClipExtra`][forebay.ClipExtra] column delivered per clip (from
+            `units.extra_row`, else each clip's first row).
+
+    Raises:
+        TypeError: `units` is not a `ClipUnits`, or `extra` not a `ClipExtra`.
+        ValueError: `frames` or `window_stride` below 1, or `jitter` not a pair.
+    """
 
     frames: int
     units: ClipUnits
@@ -124,8 +164,13 @@ class Clips:
             raise ValueError("Clips(window_stride=): at least 1 row")
 
     def windowed(self) -> Clips:
-        """These clips with each unit split into its windows (window_stride None: unchanged). The result
-        has window_stride None and units.window_of set."""
+        """Return these clips with each unit split into its windows.
+
+        With `window_stride` `None` the clips are returned unchanged.
+
+        Returns:
+            Clips with `window_stride` `None` and `units.window_of` set.
+        """
         if self.window_stride is None:
             return self
         t, stride, u = self.frames, int(self.window_stride), self.units

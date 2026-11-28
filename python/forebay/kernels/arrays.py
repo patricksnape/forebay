@@ -1,4 +1,6 @@
-"""Layout kernels of the stage executors. array_copy: a strided array (up to 6 dims, element
+"""Layout kernels of the stage executors.
+
+array_copy: a strided array (up to 6 dims, element
 strides) into a contiguous buffer, ESIZE bytes per element (the executors make strided inputs
 contiguous on their stream with it)."""
 import triton

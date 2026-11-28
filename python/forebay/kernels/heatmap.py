@@ -1,4 +1,6 @@
-"""Landmark heatmaps (declared in forebay.heatmap as a forebay.Kernel, launched from Rust): per point a Gaussian
+"""Landmark heatmaps (declared in forebay.heatmap as a forebay.Kernel, launched from Rust).
+
+Per point a Gaussian
 exp(-q / 2), q = d^T S^-1 d, drawn on the full-resolution grid inside the point's window, then
 bilinearly downsampled by the output size (PyTorch's F.interpolate, align_corners False).
 
@@ -15,8 +17,10 @@ from triton.language.extra import libdevice
 
 @triton.jit
 def _full_res(X, Y, cx, cy, a, b, c, x0, y0, x1, y1, Wf, Hf, live):
-    """The full-resolution heatmap at integer pixels (X, Y) (float32, scaled to 255 and back as the
-    reference does)."""
+    """The full-resolution heatmap at integer pixels (X, Y).
+
+    Float32, scaled to 255 and back as the
+    reference does."""
     ok = live & (X >= x0) & (X < x1) & (Y >= y0) & (Y < y1) & (X >= 0.0) & (X < Wf) & (Y >= 0.0) & (Y < Hf)
     dx = X - cx
     dy = Y - cy
@@ -30,7 +34,7 @@ def _full_res(X, Y, cx, cy, a, b, c, x0, y0, x1, y1, Wf, Hf, live):
 
 @triton.jit
 def heatmap_gaussian(pts, nbr, out, K, H, W, OH, OW, sigma, radius, along, snap, shift, BLOCK: tl.constexpr):
-    """out [N, K, OH, OW] float32 from points [N, K, 2] (contiguous), nbr [K, 2] int32."""
+    """Write out [N, K, OH, OW] float32 from points [N, K, 2] (contiguous), nbr [K, 2] int32."""
     bk = tl.program_id(0).to(tl.int64)
     k = bk % K
     base = bk - k

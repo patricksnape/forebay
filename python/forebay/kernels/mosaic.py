@@ -1,5 +1,7 @@
-"""YOLO Mosaic + RandomPerspective + RandomHSV + RandomFlip in one pass (declared in forebay.mosaic as a
-forebay.Kernel, launched from Rust). Per output pixel: the flipped column's source point on the 2s x 2s
+"""YOLO Mosaic + RandomPerspective + RandomHSV + RandomFlip in one pass.
+
+Declared in forebay.mosaic as a
+forebay.Kernel, launched from Rust. Per output pixel: the flipped column's source point on the 2s x 2s
 canvas through M^-1 (cv2.warpAffine's inverse map; float32), grid_sample's bilinear in PyTorch's corner
 order over the canvas (each texel read from whichever of the 4 patches covers it, else the fill;
 zero padding of canvas - fill), rounded half to even; then OpenCV's 8-bit RGB -> HSV (fixed-point
@@ -15,7 +17,9 @@ _SECT = ((0, 3, 1), (2, 0, 1), (1, 0, 3), (1, 2, 0), (3, 1, 0), (0, 1, 2))
 
 @triton.jit
 def _texel(rect, b, xi, yi, S, CW, live):
-    """Where canvas texel (xi, yi) comes from: (inside the canvas, covered by a patch, the covering
+    """Where canvas texel (xi, yi) comes from.
+
+    Returns (inside the canvas, covered by a patch, the covering
     patch's offset of channel 0 in `img`). The 4 patches do not overlap: the last hit wins, as the
     reference composes them."""
     inside = live & (xi >= 0) & (xi < CW) & (yi >= 0) & (yi < CW)

@@ -1,5 +1,7 @@
-"""Ingest parquet with embedded media (Hugging Face image / audio datasets, LAION / DataComp-style
-tables with image bytes) into a forebay Lance dataset.
+"""Ingest parquet with embedded media into a forebay Lance dataset.
+
+For Hugging Face image / audio datasets, LAION / DataComp-style
+tables with image bytes.
 
     python -m forebay.tools.ingest_parquet OUT_URI 'data/train-*.parquet' --blob image [--blob audio]
 
@@ -52,7 +54,9 @@ def _bytes_column(col: pa.ChunkedArray | pa.Array, root: str | None) -> list[byt
 def ingest(out: str, files: str | Sequence[str], blobs: Sequence[str], key: str | None = None,
            rows_per_batch: int = 1024, manifest_bin: str | None = None,
            storage_options: dict[str, str] | None = None) -> str:
-    """Write OUT (Lance) from parquet `files` (paths or a glob); `blobs`: the media columns. The
+    """Write OUT (Lance) from parquet `files` (paths or a glob).
+
+    `blobs`: the media columns. The
     manifest's key column is `key` (default: an `id` column if present, else a new row index)."""
     import lance
     from lance.blob import blob_array, blob_field

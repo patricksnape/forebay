@@ -79,8 +79,10 @@ def _clip(dir_: str, w: int, h: int, frames: int = 240) -> tuple[str, int]:
 
 
 def _nvdec_fps(path: str, frames: int, sessions: int = 3, reps: int = 3) -> float:
-    """Aggregate frames/s of `sessions` concurrent decoders (the video lane runs 3 NVDEC sessions; one
-    alone overstates the per-picture cost: 0.52 vs 0.22 MP on an RTX 2060 SUPER)."""
+    """Aggregate frames/s of `sessions` concurrent decoders.
+
+    The video lane runs 3 NVDEC sessions; one
+    alone overstates the per-picture cost: 0.52 vs 0.22 MP on an RTX 2060 SUPER."""
     import threading
 
     import torch
@@ -115,7 +117,9 @@ def _cpu_ns_per_px(path: str, w: int, h: int, frames: int) -> float:
 
 
 def _nvdec_files(paths: Sequence[str], sessions: int = 3) -> JSON | None:
-    """NVDEC frames/s over the files' video streams (copied to Annex B with ffmpeg), mean pixels
+    """NVDEC frames/s over the files' video streams (copied to Annex B with ffmpeg).
+
+    Also the mean pixels
     and bytes per frame."""
     import threading
 

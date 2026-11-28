@@ -1,15 +1,20 @@
-"""Text with every batch: a string column (captions, prompts, transcripts) delivered as a list per
-batch, deterministic per-use text ops, and an optional tokenizer.
+r"""Text with every batch: a string column delivered as a list per batch.
 
-    pipe = (fb.Pipeline(plan).image(size=224)
-            .text("txt", fb.Choice("\\n"), fb.TagShuffle(keep=1), fb.CaptionDropout(0.05),
-                  tokenizer=open_clip.get_tokenizer("ViT-B-32")))
-    for step, b in pipe:  # b["txt"]: list[str]; b["txt_tokens"]: the tokenizer's output
+The column (captions, prompts, transcripts) goes through deterministic per-use text ops and an optional
+tokenizer.
+
+```python
+pipe = (fb.Pipeline(plan).image(size=224)
+        .text("txt", fb.Choice("\n"), fb.TagShuffle(keep=1), fb.CaptionDropout(0.05),
+              tokenizer=open_clip.get_tokenizer("ViT-B-32")))
+for step, b in pipe:  # b["txt"]: list[str]; b["txt_tokens"]: the tokenizer's output
+    ...
+```
 
 Ops run in order, each use drawing from (plan seed, the sample's stream position, op), like
-forebay.geometric / forebay.augment: the same captions for any rank layout, thread count or
-resume. kohya sd-scripts semantics for the tag ops (shuffle_caption, keep_tokens,
-caption_tag_dropout_rate, caption_dropout_rate).
+`forebay.geometric` / `forebay.augment`: the same captions for any rank layout, thread count or
+resume. kohya sd-scripts semantics for the tag ops (`shuffle_caption`, `keep_tokens`,
+`caption_tag_dropout_rate`, `caption_dropout_rate`).
 """
 from __future__ import annotations
 
@@ -27,27 +32,42 @@ if TYPE_CHECKING:
 
     from forebay import Dataset, Pack
 
-#: A pyarrow array / chunked array (pyarrow has no type stubs).
+# (pyarrow has no type stubs)
 PaArray: TypeAlias = Any
+"""A pyarrow array / chunked array."""
 
 
 @dataclass(frozen=True)
 class Choice:
-    """One of the caption's `sep`-separated alternatives, uniformly (several captions per image)."""
+    """Pick one of the caption's alternatives, uniformly (several captions per image).
+
+    Args:
+        sep: The separator between alternatives.
+    """
     sep: str = "\n"
 
 
 @dataclass(frozen=True)
 class TagShuffle:
-    """Shuffle the `sep`-separated tags, keeping the first `keep` in place (kohya
-    shuffle_caption + keep_tokens)."""
+    """Shuffle the tags, keeping the first few in place (kohya `shuffle_caption` + `keep_tokens`).
+
+    Args:
+        sep: The separator between tags.
+        keep: Number of leading tags that stay in place.
+    """
     sep: str = ","
     keep: int = 0
 
 
 @dataclass(frozen=True)
 class TagDropout:
-    """Drop each tag with probability `p`, never the first `keep` (kohya caption_tag_dropout_rate)."""
+    """Drop each tag with a probability, never the first few (kohya `caption_tag_dropout_rate`).
+
+    Args:
+        p: Probability of dropping each tag.
+        sep: The separator between tags.
+        keep: Number of leading tags that are never dropped.
+    """
     p: float = 0.1
     sep: str = ","
     keep: int = 0
@@ -55,14 +75,19 @@ class TagDropout:
 
 @dataclass(frozen=True)
 class CaptionDropout:
-    """Replace the whole caption by `replacement` with probability `p` (kohya caption_dropout_rate;
-    classifier-free guidance training)."""
+    """Replace the whole caption with a probability (kohya `caption_dropout_rate`; classifier-free guidance training).
+
+    Args:
+        p: Probability of replacing the caption.
+        replacement: The text that replaces it.
+    """
     p: float = 0.1
     replacement: str = ""
 
 
 _OPS = (Choice, TagShuffle, TagDropout, CaptionDropout)
 TextOp: TypeAlias = Choice | TagShuffle | TagDropout | CaptionDropout
+"""A text op: `Choice`, `TagShuffle`, `TagDropout` or `CaptionDropout`."""
 
 
 def _split(s: str, sep: str) -> list[str]:
@@ -74,7 +99,20 @@ def _rng(seed: int, position: int, op: int) -> np.random.Generator:
 
 
 def apply(text: str, ops: Iterable[TextOp], seed: int, position: int) -> str:
-    """`ops` applied to one use's text (draws keyed by seed, position and op index)."""
+    """Apply `ops` to one use's text, drawing keyed by seed, position and op index.
+
+    Args:
+        text: The text.
+        ops: The ops, run in order.
+        seed: The plan seed.
+        position: The sample's stream position.
+
+    Returns:
+        The transformed text.
+
+    Raises:
+        TypeError: An op is not a text op.
+    """
     for i, o in enumerate(ops):
         g = _rng(seed, position, 64 + i)
         if isinstance(o, Choice):
@@ -97,18 +135,31 @@ def apply(text: str, ops: Iterable[TextOp], seed: int, position: int) -> str:
     return text
 
 
-#: Where decompressed text columns are cached for memory-mapping (one copy per node, shared by
-#: every rank and process); override per call with column_array(cache_dir=).
 CACHE_DIR = os.path.join(os.path.expanduser("~"), ".cache", "forebay", "text")
+"""Where decompressed text columns are cached for memory-mapping (one copy per node, shared by every rank and
+process); override per call with `column_array(cache_dir=)`."""
 
 
 def column_array(ds: Dataset | Pack, column: str, cache_dir: str | None = None) -> PaArray:
-    """String column `column` as a pyarrow ChunkedArray in row order, without a Python object per
-    row. Manifest datasets keep high-cardinality strings zstd-compressed in _forebay/text.arrow
-    (small at rest and on the wire); the first reader on a node decompresses the file once into
-    `cache_dir` (atomic rename), and every process memory-maps that copy, so the page cache holds
-    one decompressed copy per node. Lance datasets: the column from the Lance table. Older
-    manifests: rows.arrow."""
+    """A string column as a pyarrow ChunkedArray in row order, without a Python object per row.
+
+    Manifest datasets keep high-cardinality strings zstd-compressed in `_forebay/text.arrow` (small at rest
+    and on the wire); the first reader on a node decompresses the file once into `cache_dir` (atomic
+    rename), and every process memory-maps that copy, so the page cache holds one decompressed copy per
+    node. Lance datasets: the column from the Lance table. Older manifests: `rows.arrow`.
+
+    Args:
+        ds: The dataset or pack.
+        column: The string column.
+        cache_dir: Where to cache the decompressed text. `None`: [`CACHE_DIR`][forebay.text.CACHE_DIR].
+
+    Returns:
+        The column, memory-mapped where the manifest keeps it compressed.
+
+    Raises:
+        FileNotFoundError: The manifest lists a text table that cannot be read.
+        ValueError: The dataset has no such column.
+    """
     import hashlib
 
     import pyarrow as pa
@@ -151,14 +202,27 @@ def column_array(ds: Dataset | Pack, column: str, cache_dir: str | None = None) 
 
 
 def column_strings(ds: Dataset | Pack, column: str) -> list[str]:
-    """`column_array` as a Python list (small datasets, tests)."""
+    """A string column as a Python list (small datasets, tests).
+
+    Args:
+        ds: The dataset or pack.
+        column: The string column.
+
+    Returns:
+        The column's strings, `""` for missing values.
+    """
     return ["" if v is None else str(v) for v in column_array(ds, column).to_pylist()]
 
 
 class StringColumn:
-    """Random access to a (memory-mapped, chunked) Arrow string column: rows -> Python strings
-    straight from each chunk's offset / data buffers (ChunkedArray.take across many chunks cost
-    ~60 ms per 256 random rows; this ~0.3 ms)."""
+    """Random access to a (memory-mapped, chunked) Arrow string column.
+
+    Rows become Python strings straight from each chunk's offset / data buffers (`ChunkedArray.take` across
+    many chunks cost ~60 ms per 256 random rows; this ~0.3 ms).
+
+    Args:
+        col: A pyarrow array or chunked array of strings.
+    """
 
     def __init__(self, col: PaArray) -> None:
         import pyarrow as pa
@@ -182,6 +246,11 @@ class StringColumn:
         return int(self._starts[-1])
 
     def take(self, rows: Sequence[int] | NDArray) -> list[str]:
+        """The strings of `rows`, in that order (`""` for missing values).
+
+        Args:
+            rows: Row indices.
+        """
         rows = np.asarray(rows, np.int64).reshape(-1)
         k = np.searchsorted(self._starts, rows, side="right") - 1
         out: list[str] = []
@@ -199,9 +268,11 @@ _WORKER_TOKENIZER: list[Callable[[Sequence[str]], Array] | None] = [None]
 
 
 def _tokenizer_json(source: object) -> str:
-    """tokenizer.json text of `source`: a transformers fast tokenizer (its backend_tokenizer), a
-    tokenizers.Tokenizer, a path (a tokenizer.json, or a directory holding one) or a Hugging Face
-    hub id (downloaded through huggingface_hub)."""
+    """The tokenizer.json text of `source`.
+
+    `source`: a transformers fast tokenizer (its backend_tokenizer), a tokenizers.Tokenizer, a path (a
+    tokenizer.json, or a directory holding one) or a Hugging Face hub id (downloaded through huggingface_hub).
+    """
     backend = getattr(source, "backend_tokenizer", None)
     if backend is not None:
         return str(backend.to_str())
@@ -225,13 +296,26 @@ def _tokenizer_json(source: object) -> str:
 
 
 class Tokenizer:
-    """A Hugging Face tokenizer (any tokenizer.json) run in Rust for the text stage: whole batches
-    encoded with the GIL released (on the calling thread: a pipeline maps the text stage a batch
-    ahead on a helper thread; `threads` > 1: a pool of its own for standalone batches), int64
-    [len(texts), max_length], truncated keeping the special tokens and padded with pad_id. `source`: a transformers fast tokenizer, a
-    tokenizers.Tokenizer, a tokenizer.json path / directory or a hub id.
+    """A Hugging Face tokenizer (any tokenizer.json) run in Rust for the text stage.
 
-        .text("txt", tokenizer=fb.Tokenizer.clip())  # open_clip's ViT tokenization, 77 tokens
+    Whole batches are encoded with the GIL released (on the calling thread: a pipeline maps the text stage a
+    batch ahead on a helper thread; `threads` > 1: a pool of its own for standalone batches). Calling it
+    returns int64 `[len(texts), max_length]`, truncated keeping the special tokens and padded with `pad_id`.
+
+    ```python
+    .text("txt", tokenizer=fb.Tokenizer.clip())  # open_clip's ViT tokenization, 77 tokens
+    ```
+
+    Args:
+        source: A transformers fast tokenizer, a `tokenizers.Tokenizer`, a tokenizer.json path or directory,
+            or a Hugging Face hub id (downloaded with `huggingface_hub`).
+        max_length: Tokens per text.
+        pad_id: The token id that pads short texts.
+        threads: Threads of the tokenizer's own pool. 1: encode on the calling thread.
+
+    Raises:
+        TypeError: `source` is none of the above.
+        ValueError: `source` is no local file and `huggingface_hub` is not installed.
     """
 
     def __init__(self, source: object, max_length: int, pad_id: int = 0, threads: int = 1) -> None:
@@ -243,11 +327,28 @@ class Tokenizer:
 
     @classmethod
     def clip(cls, context_length: int = 77, threads: int = 1) -> Tokenizer:
-        """OpenAI CLIP's BPE (open_clip's tokenizer for the OpenAI-style models): start / end tokens,
-        zero padding to context_length."""
+        """OpenAI CLIP's BPE (open_clip's tokenizer for the OpenAI-style models).
+
+        Start / end tokens, zero padding to `context_length`.
+
+        Args:
+            context_length: Tokens per text.
+            threads: Threads of the tokenizer's own pool.
+
+        Returns:
+            A `Tokenizer` loaded from the Hub (`openai/clip-vit-base-patch32`).
+        """
         return cls("openai/clip-vit-base-patch32", context_length, pad_id=0, threads=threads)
 
     def __call__(self, texts: Iterable[object]) -> NDArray:
+        """Encode texts.
+
+        Args:
+            texts: The texts (each converted with `str`).
+
+        Returns:
+            An int64 array `[len(texts), max_length]`.
+        """
         b, dt, shape = self._t.encode([str(t) for t in texts])
         return np.frombuffer(b, dt).reshape(shape)
 
@@ -278,9 +379,25 @@ def _worker_tokenize(texts: Sequence[str]) -> tuple[str, NDArray]:
 
 
 class Text:
-    """A pipeline map stage (Pipeline.text): batch[column] = the rows' texts after `ops`; with a
-    tokenizer, batch[out] = tokenizer(texts), in `workers` processes when > 0 (the batch split
-    into chunks; the tokenizer must pickle and return a tensor or array per text)."""
+    """A pipeline map stage (`Pipeline.text`).
+
+    `batch[column]` is the rows' texts after `ops`; with a tokenizer, `batch[out]` is `tokenizer(texts)`, in
+    `workers` processes when > 0 (the batch split into chunks; the tokenizer must pickle and return a tensor or
+    array per text).
+
+    Args:
+        column: The string column.
+        ops: The text ops, run in order.
+        seed: The plan seed.
+        source: The dataset or pack the column is read from.
+        tokenizer: A callable from a list of texts to an array or tensor, or an `fb.Tokenizer`. `None`: no
+            tokens.
+        out: The batch key of the tokens. `None`: `<column>_tokens`.
+        workers: Tokenizer processes. 0: tokenize in the calling process.
+
+    Raises:
+        TypeError: An op is not a text op.
+    """
 
     def __init__(self, column: str, ops: Iterable[TextOp], seed: int, source: Dataset | Pack,
                  tokenizer: Callable[[Sequence[str]], Array] | Tokenizer | None = None, out: str | None = None,
@@ -302,7 +419,7 @@ class Text:
         return d
 
     def close(self) -> None:
-        """Stop the tokenizer workers (also when the stage is garbage-collected)."""
+        """Stop the tokenizer workers (also done when the stage is garbage-collected)."""
         if self._pool is not None:
             self._pool.terminate()
             self._pool = None
@@ -345,6 +462,15 @@ class Text:
         return arr
 
     def __call__(self, batch: Batch) -> Batch:
+        """Apply the ops (and tokenizer) to a batch.
+
+        Args:
+            batch: A batch with `row` and `position` (the plan's columns).
+
+        Returns:
+            A copy of the batch with `batch[column]` the list of texts and, with a tokenizer, `batch[out]` the
+            tokens.
+        """
         if self._strings is None:
             self._strings = StringColumn(column_array(self.source, self.column))
         rows = np.asarray(batch["row"], np.int64).reshape(-1)

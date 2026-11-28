@@ -1,5 +1,6 @@
-"""Patch assembly from GPU-decompressed volume chunks (the Triton port of forebay-cuda's
-patch_gather.cu; patch lane, decompress=fb.Decompress.GPU). nvCOMP decompressed each chunk's image / label
+"""Patch assembly from GPU-decompressed volume chunks (the Triton port of forebay-cuda's patch_gather.cu).
+
+For the patch lane, decompress=fb.Decompress.GPU. nvCOMP decompressed each chunk's image / label
 FBZC blob into `dec`, still byte-shuffled (img_elem > 1: byte k of element i at k * n + i); the
 gather reads the shuffled bytes directly. Voxels outside the volume (or of a failed slot / chunk)
 get the pad value (image) and 0 (label). Grid (ceil(pw / BLOCK), ph, pd x B); image out

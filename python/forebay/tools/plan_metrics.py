@@ -36,6 +36,7 @@ class Diversity(TypedDict):
 
 def diversity(view: "PlanView", labels_all: NDArray | None = None) -> Diversity:
     """Per-batch label diversity against i.i.d. sampling, temporal and cross-epoch structure.
+
     Returns scalar metrics plus per-step arrays ("distinct_per_step", "step")."""
     sm = view.samples
     steps = np.asarray(sm["step"])

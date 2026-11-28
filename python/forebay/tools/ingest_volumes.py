@@ -1,4 +1,6 @@
-"""Build a forebay volume dataset (Lance) for patch training (.patches): 3D images with label maps,
+"""Build a forebay volume dataset (Lance) for patch training (.patches).
+
+3D images with label maps,
 e.g. CT / MRI segmentation (NIfTI via nibabel, or numpy arrays).
 
     python -m forebay.tools.ingest_volumes OUT_URI --msd Task09_Spleen [--chunk 32]
@@ -60,7 +62,9 @@ def _image_dtype(a: NDArray) -> NDArray:
 
 def encode_case(image: NDArray, label: NDArray, chunk: int = 32, level: int = 3, frame_kb: int = 64,
                 image_threshold: float | None = None) -> tuple[bytes, bytes, bytes]:
-    """(image blob, label blob, index blob) of one case. frame_kb: FBZC frame size of each chunk's
+    """(image blob, label blob, index blob) of one case.
+
+    frame_kb: FBZC frame size of each chunk's
     blobs (independent zstd frames: smaller ones give GPU decompression (nvCOMP) more parallel work,
     see patches(decompress=fb.Decompress.GPU); larger compress slightly better). image_threshold: background
     centres are then only voxels with label 0 and any channel > threshold (MONAI
@@ -175,8 +179,10 @@ def ingest(out: str, cases: Iterable[_Case], chunk: int = 32,
 
 
 def _write_codec(out: str, info: Mapping[str, int], storage_options: Mapping[str, str] | None = None) -> None:
-    """<out>/_forebay/volumes.json: how the chunks were encoded (patches(decompress=fb.Decompress.AUTO) reads
-    frame_kb: GPU decompression needs small frames to pay)."""
+    """<out>/_forebay/volumes.json: how the chunks were encoded.
+
+    patches(decompress=fb.Decompress.AUTO) reads
+    frame_kb: GPU decompression needs small frames to pay."""
     import json
 
     data = json.dumps(info).encode()

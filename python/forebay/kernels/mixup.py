@@ -7,7 +7,9 @@ from triton.language.extra import libdevice
 @triton.jit
 def mixup_mix(x, out, lam, cut, box, B, CT, H, W, s_b, s_c, s_h, s_w, o_b, o_c, o_h, o_w,
                BLOCK: tl.constexpr):
-    """timm Mixup / CutMix with partner B - 1 - i: mixed samples x lam + partner (1 - lam);
+    """Timm Mixup / CutMix with partner B - 1 - i.
+
+    Mixed samples x lam + partner (1 - lam);
     CutMix samples take the partner inside their box (yl, yh, xl, xh). CT: channels x frames."""
     b = tl.program_id(0).to(tl.int64)
     offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
@@ -31,8 +33,10 @@ def mixup_mix(x, out, lam, cut, box, B, CT, H, W, s_b, s_c, s_h, s_w, o_b, o_c, 
 
 @triton.jit
 def mixup_targets(labels, lam, out, B, C, OFF, ON, BLOCK: tl.constexpr):
-    """Soft targets [B, C] float32: sample b's smoothed one-hot (ON at its label, OFF elsewhere) x
-    lam + its partner's (B - 1 - b) x (1 - lam), in torch's float32 operation order."""
+    """Soft targets [B, C] float32, in torch's float32 operation order.
+
+    Sample b's smoothed one-hot (ON at its label, OFF elsewhere) x
+    lam + its partner's (B - 1 - b) x (1 - lam)."""
     b = tl.program_id(0)
     c = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
     live = c < C

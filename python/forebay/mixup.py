@@ -1,19 +1,24 @@
-"""timm Mixup / CutMix as a pipeline stage (Pipeline.mixup), deterministic: draws keyed by the plan
-seed and the local batch's first stream position (one draw per rank and step in batch mode, as
-timm's per-process random state gives each rank its own), so resume and plan views reproduce it.
+"""timm Mixup / CutMix as a pipeline stage ([`Pipeline.mixup`][forebay.Pipeline.mixup]), deterministic.
 
-    pipe.augment(fb.RandAugment(), fb.Normalize(MEAN, STD), fb.RandomErasing(0.25, mode="pixel"))
-        .mixup(fb.Mixup(mixup_alpha=0.8, cutmix_alpha=1.0, label_smoothing=0.1, num_classes=1000))
-    # batch["image"] mixed in place of the augmented images, batch["target"] float [B, C]
+Draws are keyed by the plan seed and the local batch's first stream position (one draw per rank
+and step in batch mode, as timm's per-process random state gives each rank its own), so resume
+and plan views reproduce it.
+
+```python
+pipe.augment(fb.RandAugment(), fb.Normalize(MEAN, STD), fb.RandomErasing(0.25, mode=fb.EraseMode.PIXEL))
+    .mixup(fb.Mixup(mixup_alpha=0.8, cutmix_alpha=1.0, label_smoothing=0.1, num_classes=1000))
+# batch["image"] mixed in place of the augmented images, batch["target"] float [B, C]
+```
 
 Draws: forebay's keyed uniforms (seed, position, op, k), as every built-in op; Beta(a, a) from two
 Marsaglia-Tsang gammas.
 
-Semantics of timm.data.mixup.Mixup: modes fb.MixupMode.BATCH (one lambda, the batch mixed with its flip),
-PAIR, ELEM (per pair / element, partner B - 1 - i); mixup with probability 1 - switch_prob,
-lambda ~ Beta(mixup_alpha), else CutMix lambda ~ Beta(cutmix_alpha) with rand_bbox (corrected to
-the clipped area, correct_lam) or cutmix_minmax; applied with probability `prob`; targets one-hot
-smoothed (label_smoothing / C off, 1 - s + s / C on) and mixed by lambda.
+Semantics of `timm.data.mixup.Mixup`: modes `fb.MixupMode.BATCH` (one lambda, the batch mixed with
+its flip), `PAIR`, `ELEM` (per pair / element, partner `B - 1 - i`); mixup with probability
+`1 - switch_prob`, lambda `~ Beta(mixup_alpha)`, else CutMix lambda `~ Beta(cutmix_alpha)` with
+`rand_bbox` (corrected to the clipped area, `correct_lam`) or `cutmix_minmax`; applied with
+probability `prob`; targets one-hot smoothed (`label_smoothing / C` off, `1 - s + s / C` on) and
+mixed by lambda.
 """
 from __future__ import annotations
 
@@ -38,6 +43,32 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class Mixup:
+    """timm `Mixup` / CutMix: mix each image with its partner `B - 1 - i`, and its soft target.
+
+    Applied to `column` (float `[B, C, H, W]` or `[B, T, C, H, W]`, after Normalize) and the
+    integer `label` column (`[B]`), writing the mixed images back to `column` and float32 soft
+    targets `[B, num_classes]` to `out`. The local batch size must be even.
+
+    Args:
+        mixup_alpha: Beta parameter of the Mixup lambda `~ Beta(a, a)`; 0 disables Mixup.
+        cutmix_alpha: Beta parameter of the CutMix lambda; 0 disables CutMix (unless
+            `cutmix_minmax`).
+        cutmix_minmax: `(min, max)` box side as fractions of the image side, overriding
+            `cutmix_alpha` for the box; `None`: timm's `rand_bbox` from lambda.
+        prob: Probability of mixing a batch / pair / element at all.
+        switch_prob: Probability of CutMix instead of Mixup when both are enabled.
+        mode: [`fb.MixupMode`][forebay.MixupMode]: `BATCH` (one draw, the batch mixed with its
+            flip), `PAIR` or `ELEM` (a draw per pair / element).
+        correct_lam: Correct lambda to the clipped CutMix box area (timm).
+        label_smoothing: Label smoothing of the one-hot targets before mixing.
+        num_classes: Number of classes `C` of the soft targets.
+        column: Image column to mix.
+        label: Integer class label column.
+        out: Column the soft targets are written to.
+
+    Raises:
+        TypeError: `mode` is a string.
+    """
     mixup_alpha: float = 0.8
     cutmix_alpha: float = 1.0
     cutmix_minmax: tuple[float, float] | None = None
@@ -106,7 +137,7 @@ def _draw(mx: Mixup, seed: int, pos: int) -> tuple[float, bool]:
 
 
 def _box(mx: Mixup, seed: int, pos: int, h: int, w: int, lam: float) -> tuple[int, int, int, int]:
-    """timm's rand_bbox (or the cutmix_minmax box)."""
+    """Return timm's rand_bbox (or the cutmix_minmax box)."""
     def int_in(lo: int, hi: int, k: int) -> int:
         return lo + math.floor(_u(seed, pos, _OP, k) * (hi - lo))
     mm = mx.cutmix_minmax
@@ -133,9 +164,21 @@ def _native(mx: Mixup) -> _forebay.MixupSpec:
 
 
 def params(mx: Mixup, seed: int, positions: Sequence[int] | NDArray, h: int, w: int) -> Params:
-    """Per element: lam [B] (after the CutMix area correction), cutmix [B] bool, box [B, 4]
-    (yl, yh, xl, xh) and partner [B] (B - 1 - i). Made in Rust (forebay_plan::augment::mixup_params);
-    params_reference is the same draws in Python."""
+    """Make the Mixup / CutMix draws, per element, in Rust.
+
+    Made by `forebay_plan::augment::mixup_params`; `params_reference` is the same draws in Python.
+
+    Args:
+        mx: The Mixup spec.
+        seed: Plan seed.
+        positions: Global stream position of each element.
+        h: Image height in pixels.
+        w: Image width in pixels.
+
+    Returns:
+        `lam` `[B]` (after the CutMix area correction), `cutmix` `[B]` bool, `box` `[B, 4]`
+        `(yl, yh, xl, xh)` and `partner` `[B]` (`B - 1 - i`).
+    """
     from forebay import _forebay
     from forebay.geometric import _from_native
 
@@ -146,8 +189,23 @@ def params(mx: Mixup, seed: int, positions: Sequence[int] | NDArray, h: int, w: 
 
 
 def params_reference(mx: Mixup, seed: int, positions: Sequence[int] | NDArray, h: int, w: int) -> Params:
-    """params in Python: timm's decisions on the keyed draws (one per batch, keyed by its first
-    position; per pair; per element)."""
+    """Make `params` in Python: timm's decisions on the keyed draws.
+
+    One draw per batch (keyed by its first position), per pair or per element, by `mx.mode`.
+
+    Args:
+        mx: The Mixup spec.
+        seed: Plan seed.
+        positions: Global stream position of each element.
+        h: Image height in pixels.
+        w: Image width in pixels.
+
+    Returns:
+        The draws, as `params`.
+
+    Raises:
+        ValueError: The (local) batch size is odd.
+    """
     pos = np.asarray(positions, np.int64)
     B = len(pos)
     if B % 2:
@@ -171,14 +229,25 @@ def params_reference(mx: Mixup, seed: int, positions: Sequence[int] | NDArray, h
     return dict(lam=lam, cutmix=cut, box=box, partner=np.arange(B)[::-1].copy())
 
 
+#: Kernel block sizes of the mix and the soft-target kernels.
 MIX_BLOCK, TARGET_BLOCK = 512, 256
 
 
 def kernels(mx: Mixup, x: str = "x", labels: str = "labels") -> list[K.Kernel]:
-    """Mixup / CutMix as forebay.Kernel declarations (the user kernel interface; prebuilt into the
-    wheel): the mix of column `x` (float [B, (T,) C, H, W], one draw per sample) into mx.column and
-    the soft targets of int `labels` [B] into mx.out, from the per-batch draw tables _lam (float32
-    [B]), _cut (int32 [B]) and _box (int64 [B, 4]) that forebay_plan::augment::mixup_params makes."""
+    """Build Mixup / CutMix as `forebay.Kernel` declarations (the user kernel interface; prebuilt into the wheel).
+
+    The mix of column `x` into `mx.column` and the soft targets of `labels` into `mx.out`, from
+    the per-batch draw tables `_lam` (float32 `[B]`), `_cut` (int32 `[B]`) and `_box` (int64
+    `[B, 4]`) that `forebay_plan::augment::mixup_params` makes.
+
+    Args:
+        mx: The Mixup spec.
+        x: Name of the float input column `[B, (T,) C, H, W]`, one draw per sample.
+        labels: Name of the int label column `[B]`.
+
+    Returns:
+        The mix kernel and the soft-target kernel.
+    """
     from forebay import kernel as K
 
     B, H, W = K.dim(x, 0), K.dim(x, -2), K.dim(x, -1)
@@ -203,7 +272,7 @@ def kernels(mx: Mixup, x: str = "x", labels: str = "labels") -> list[K.Kernel]:
 
 
 def declarations() -> list[K.Kernel]:
-    """The built-in kernel declarations of this module (forebay.kernels.aot prebuilds them)."""
+    """Return the built-in kernel declarations of this module (`forebay.kernels.aot` prebuilds them)."""
     return kernels(Mixup(num_classes=2))
 
 
@@ -211,10 +280,26 @@ _STAGES: dict[Mixup, KernelStage] = {}
 
 
 def apply(x: Array, labels: Array, mx: Mixup, seed: int, positions: Sequence[int] | NDArray) -> tuple[Array, Array]:
-    """(mixed images, soft targets [B, num_classes] float32): x float [B, C, H, W] (or [B, T, C, H,
-    W]), labels [B] integers. On CUDA the draws are made in Rust (forebay_plan::augment) and the
-    two kernels launched from Rust (forebay.kernel, the user kernel interface); apply_reference is
-    the torch implementation."""
+    """Mix a batch and make its soft targets.
+
+    On CUDA the draws are made in Rust (`forebay_plan::augment`) and the two kernels launched
+    from Rust (`forebay.kernel`, the user kernel interface); `apply_reference` is the torch
+    implementation.
+
+    Args:
+        x: Float images `[B, C, H, W]` (or `[B, T, C, H, W]`), float32 / bfloat16 / float16.
+        labels: `[B]` integer class labels.
+        mx: The Mixup spec.
+        seed: Plan seed.
+        positions: Global stream position of each element.
+
+    Returns:
+        `(mixed images, soft targets [B, num_classes] float32)`.
+
+    Raises:
+        ValueError: Unsupported image or label dtype / shape, or a positions / labels length
+            that is not the batch size.
+    """
     from forebay.arrays import cuda_device, dtype_name
 
     if cuda_device(x) is None:
@@ -244,7 +329,18 @@ def apply(x: Array, labels: Array, mx: Mixup, seed: int, positions: Sequence[int
 
 def apply_reference(x: torch.Tensor, labels: Array, mx: Mixup, seed: int, positions: Sequence[int] | NDArray
                     ) -> tuple[torch.Tensor, torch.Tensor]:
-    """apply in torch (one slice per CutMix sample), on params_reference's draws."""
+    """Apply Mixup / CutMix in torch (one slice per CutMix sample), on `params_reference`'s draws.
+
+    Args:
+        x: Float images `[B, ...]`.
+        labels: `[B]` integer class labels.
+        mx: The Mixup spec.
+        seed: Plan seed.
+        positions: Global stream position of each element.
+
+    Returns:
+        `(mixed images, soft targets [B, num_classes] float32)`.
+    """
     import torch
 
     pr = params_reference(mx, seed, positions, x.shape[-2], x.shape[-1])
@@ -264,12 +360,25 @@ def apply_reference(x: torch.Tensor, labels: Array, mx: Mixup, seed: int, positi
 
 
 class MixupStage:
-    """The pipeline map stage: batch[column] mixed, batch[out] the soft targets."""
+    """The pipeline map stage: `batch[column]` mixed, `batch[out]` the soft targets.
+
+    Args:
+        mx: The Mixup spec.
+        seed: Plan seed.
+    """
 
     def __init__(self, mx: Mixup, seed: int) -> None:
         self.mx, self.seed = mx, seed
 
     def __call__(self, batch: Batch) -> Batch:
+        """Mix the batch's image column and write the soft targets.
+
+        Args:
+            batch: Column name to array; needs `batch["position"]`, the image and label columns.
+
+        Returns:
+            A new batch with the mixed images and the soft targets.
+        """
         out = dict(batch)
         x, t = apply(batch[self.mx.column], batch[self.mx.label], self.mx, self.seed, batch["position"])
         out[self.mx.column], out[self.mx.out] = x, t

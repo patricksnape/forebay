@@ -1,5 +1,4 @@
-"""Index record files in place, zero copy: TFRecord (tf.Example) with a feature schema, and JSONL /
-text lines.
+"""Index record files in place, zero copy: TFRecord (tf.Example) with a feature schema, and JSONL / text lines.
 
     from forebay.tools.index_records import index_tfrecord, index_lines, Bytes, Int, Float, Str, FloatList
     index_tfrecord("s3://bucket/ds", "s3://bucket/ds/train-*.tfrecord", features={
@@ -56,7 +55,9 @@ class Float:
 
 @dataclass(frozen=True)
 class FloatList:
-    """A packed float list -> blob of its float32 bytes (zero copy). With `shape`, every record
+    """A packed float list -> blob of its float32 bytes (zero copy).
+
+    With `shape`, every record
     must hold exactly prod(shape) values (read with .tensor(name, "float32", shape)); without it the
     list is ragged and `name`_len holds each record's count."""
 
@@ -99,8 +100,9 @@ def _fields(b: bytes, i: int, end: int) -> Iterator[tuple[int, int, int, int, in
 
 
 def parse_example(b: bytes) -> dict[str, tuple[str, Any]]:  # (the value's type depends on the kind, as described)
-    """{feature key: (kind, [(start, end) of each value in b] | packed (start, end) | values)}:
-    kind "bytes" -> value ranges; "float" -> ("packed", start, end) or value list; "int64" -> values."""
+    """Parse a tf.Example in `b` into {feature key: (kind, value ranges or values)}.
+
+    (kind, [(start, end) of each value in b] | packed (start, end) | values): kind "bytes" -> value ranges; "float" -> ("packed", start, end) or value list; "int64" -> values."""
     out: dict[str, tuple[str, Any]] = {}
     for f, wt, a, z, _ in _fields(b, 0, len(b)):
         if f != 1 or wt != 2:  # Example.features
@@ -161,7 +163,9 @@ def _records(f: IO[bytes]) -> Iterator[tuple[int, int]]:
 def index_tfrecord(dataset_uri: str, files: str | list[str] | tuple[str, ...],
                    features: Mapping[str, Bytes | Str | Int | Float | FloatList] | None = None, out: str | None = None,
                    endpoint: str | None = None) -> str:
-    """Index TFRecord files (glob / list) under `dataset_uri`: one row per record; `features`
+    """Index TFRecord files (glob / list) under `dataset_uri`: one row per record.
+
+    `features`
     {feature key: Bytes / Str / Int / Float / FloatList} as above, None = whole records."""
     from forebay.tools.index_files import _paths
 
@@ -252,7 +256,9 @@ def index_tfrecord(dataset_uri: str, files: str | list[str] | tuple[str, ...],
 
 def index_lines(dataset_uri: str, files: str | list[str] | tuple[str, ...], fields: Sequence[str] | None = None,
                 out: str | None = None, endpoint: str | None = None, skip_header: bool = False) -> str:
-    """One row per line of text / JSONL files: a `line` blob (zero copy) and, for JSONL, `fields`
+    """One row per line of text / JSONL files.
+
+    A `line` blob (zero copy) and, for JSONL, `fields`
     parsed into scalar columns (attributes)."""
     from forebay.tools.index_files import _paths
 

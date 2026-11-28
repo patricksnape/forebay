@@ -70,6 +70,8 @@ def ingest(path: _Path) -> tuple[bytes, dict[str, _IngestValue]]: ...
 
 @final
 class Tokenizer:
+    """A tokenizer.json tokenizer with fixed-length output: `int64 [texts, max_length]` (truncated keeping the post-processor's special tokens; padded with `pad_id`)."""
+
     def __new__(cls, json: str, *, max_length: int, pad_id: int = ..., threads: int = ...) -> Self: ...
     def encode(self, texts: Sequence[str]) -> _Arr: ...
 
@@ -592,6 +594,8 @@ def mosaic_draws(spec: MosaicSpec, seed: int, positions: Sequence[int]) -> dict[
 
 @final
 class VideoDecoder:
+    """Decodes an H.264/HEVC Annex-B bitstream on the GPU (NVDEC)."""
+
     def __new__(cls, codec: str = ..., output: str = ..., size: tuple[int, int] | None = ...,
                 device: int = ...) -> Self: ...
     def feed(self, data: bytes) -> list[Frame]: ...
@@ -599,6 +603,8 @@ class VideoDecoder:
 
 @final
 class Frame:
+    """A decoded frame on the GPU; consume it with `torch.from_dlpack(frame)` (zero-copy, once)."""
+
     @property
     def shape(self) -> list[int]: ...
     @property
@@ -608,7 +614,19 @@ class Frame:
                    dl_device: tuple[int, int] | None = ..., copy: bool | None = ...) -> CapsuleType: ...
 
 def cuda_compute_capability(device: int) -> tuple[int, int]: ...
-def cuda_synchronize(device: int) -> None: ...
+def cuda_synchronize(device: int) -> None:
+    """Wait until all work queued on CUDA device `device` is done.
+
+    Covers the device's primary context and every stream; the GIL is released meanwhile. For callers
+    without an array library (`Pipeline.to_dlpack`).
+
+    Args:
+        device: The CUDA device ordinal.
+
+    Raises:
+        RuntimeError: The device cannot be used or a CUDA error occurred.
+    """
+    ...
 def register_triton_kernel(name: str, cubin: bytes, meta: str) -> None: ...
 def triton_kernel_source(name: str) -> Literal["runtime", "baseline"]: ...
 
@@ -617,51 +635,190 @@ def triton_kernel_source(name: str) -> Literal["runtime", "baseline"]: ...
 
 @final
 class GpuTensor:
+    """A GPU tensor owned by forebay until it is handed over once (DLPack, `export` or `reinterpret`).
+
+    Lane batches, executor outputs and decoded frames are GpuTensors. Handing one over makes the
+    consumer's stream wait on the tensor's ready event, so no host synchronisation is needed. After
+    that the tensor is gone: its other methods raise `RuntimeError("tensor already exported")` and its
+    buffer goes back to forebay's pool once the consumer released it.
+
+    Consume it with `torch.from_dlpack(t)`, `jax.dlpack.from_dlpack(t)` or `cupy.from_dlpack(t)`
+    (zero-copy), or with `export` for a consumer that wants a raw device pointer.
+    """
+
     @property
-    def shape(self) -> list[int]: ...
-    #: Element strides (None: contiguous).
+    def shape(self) -> list[int]:
+        """The dimensions."""
+        ...
     @property
-    def strides(self) -> list[int] | None: ...
-    #: The dtype's name ("uint8", "float32", "bfloat16", ...).
+    def strides(self) -> list[int] | None:
+        """Element strides (`None`: contiguous)."""
+        ...
     @property
-    def dtype(self) -> str: ...
+    def dtype(self) -> str:
+        """The dtype's name (`"uint8"`, `"float32"`, `"bfloat16"`, ...)."""
+        ...
     @property
-    def device(self) -> int: ...
+    def device(self) -> int:
+        """The CUDA device ordinal."""
+        ...
     @property
-    def ndim(self) -> int: ...
-    #: Bytes from the first element to one past the last (raises once handed over).
+    def ndim(self) -> int:
+        """The number of dimensions."""
+        ...
     @property
-    def nbytes(self) -> int: ...
-    def __dlpack_device__(self) -> tuple[int, int]: ...
+    def nbytes(self) -> int:
+        """Bytes from the first element to one past the last the strides reach.
+
+        Equal to the element bytes when contiguous: the size of the host buffer `copy_to_host`
+        fills. Raises once the tensor was handed over.
+        """
+        ...
+    def __dlpack_device__(self) -> tuple[int, int]:
+        """The DLPack device: `(kDLCUDA, device ordinal)`."""
+        ...
     def __dlpack__(self, stream: int | None = ..., max_version: tuple[int, int] | None = ...,
-                   dl_device: tuple[int, int] | None = ..., copy: bool | None = ...) -> CapsuleType: ...
-    def export(self, stream: int) -> DeviceView: ...
-    def reinterpret(self, dtype: str, shape: Sequence[int]) -> GpuTensor: ...
-    def copy_to_host(self, out: Buffer) -> None: ...
+                   dl_device: tuple[int, int] | None = ..., copy: bool | None = ...) -> CapsuleType:
+        """Export the tensor through DLPack, once.
+
+        Args:
+            stream: The consumer's CUDA stream as an int (DLPack's convention: `1` the legacy default
+                stream, `2` the per-thread default stream, else a `CUstream` handle). That stream is
+                made to wait on the tensor's ready event, so no host synchronisation is needed.
+                `None` or `-1`: no stream wait, the consumer synchronises itself.
+            max_version: Accepted and ignored.
+            dl_device: Accepted and ignored.
+            copy: `True` raises `ValueError`: forebay tensors are exported without copying.
+
+        Returns:
+            A `"dltensor"` capsule that owns the tensor; the buffer returns to forebay when the
+            consumer drops it.
+
+        Raises:
+            RuntimeError: The tensor was already exported.
+            ValueError: `copy=True`.
+        """
+        ...
+    def export(self, stream: int) -> DeviceView:
+        """Hand the tensor to a raw-pointer consumer on CUDA stream `stream`.
+
+        The stream waits until the tensor is ready. Consumes the tensor (like a DLPack export). Queue
+        all work on the memory on that same stream: when the view is released, the buffer is reused
+        only after the work queued there so far.
+
+        Args:
+            stream: `1`: the legacy default stream, `2`: the per-thread default stream, else a
+                `CUstream` handle. `0` is ambiguous and rejected.
+
+        Returns:
+            A [`DeviceView`][forebay._forebay.DeviceView] holding the memory.
+
+        Raises:
+            ValueError: `stream` is `0`, negative or otherwise not a stream.
+            RuntimeError: The tensor was already exported.
+        """
+        ...
+    def reinterpret(self, dtype: str, shape: Sequence[int]) -> GpuTensor:
+        """The same bytes as `dtype` with `shape`.
+
+        Only for contiguous tensors, and the byte count must match. Consumes this tensor and returns
+        the new one (if the call fails with `ValueError`, this tensor stays usable).
+
+        Args:
+            dtype: A dtype name (`"uint8"`, `"bfloat16"`, ...).
+            shape: The new dimensions.
+
+        Returns:
+            The reinterpreted tensor.
+
+        Raises:
+            ValueError: Unknown dtype, non-contiguous tensor or a byte count that differs.
+            RuntimeError: The tensor was already exported.
+        """
+        ...
+    def copy_to_host(self, out: Buffer) -> None:
+        """Copy the tensor into `out`, after it is ready, and return once the copy is done.
+
+        The copy is queued on the tensor's own stream (never the default stream) and the GIL is released
+        meanwhile. Consumes the tensor: its buffer goes back to forebay.
+
+        Args:
+            out: A writable, C-contiguous buffer of exactly `nbytes` bytes, e.g. a NumPy array.
+
+        Raises:
+            ValueError: `out` is read-only or not C-contiguous.
+            RuntimeError: The tensor was already exported.
+        """
+        ...
 
 @final
 class DeviceView:
+    """A forebay tensor exported to a raw-pointer consumer (`GpuTensor.export`).
+
+    The memory at `ptr` stays valid until `release()` (or the end of a `with` block, or garbage
+    collection). The export stream waits for the tensor to be ready; queue all work on that stream:
+    on release the buffer is reused only after the work queued there so far. Also a
+    `__cuda_array_interface__` (v3) producer, so Numba, CuPy and PyCUDA take it directly.
+
+    ```python
+    with t.export(stream) as view:
+        launch(view.ptr, view.shape, stream=stream)
+    ```
+    """
+
     @property
-    def shape(self) -> list[int]: ...
+    def shape(self) -> list[int]:
+        """The dimensions."""
+        ...
     @property
-    def strides(self) -> list[int] | None: ...
+    def strides(self) -> list[int] | None:
+        """Element strides (`None`: contiguous)."""
+        ...
     @property
-    def dtype(self) -> str: ...
+    def dtype(self) -> str:
+        """The dtype's name (`"uint8"`, `"float32"`, `"bfloat16"`, ...)."""
+        ...
     @property
-    def device(self) -> int: ...
+    def device(self) -> int:
+        """The CUDA device ordinal."""
+        ...
     @property
-    def nbytes(self) -> int: ...
+    def nbytes(self) -> int:
+        """Bytes from the first element to one past the last."""
+        ...
     @property
-    def stream(self) -> int: ...
+    def stream(self) -> int:
+        """The stream given to `GpuTensor.export`."""
+        ...
     @property
-    def ptr(self) -> int: ...
+    def ptr(self) -> int:
+        """The device address of the first element (raises `RuntimeError` once released)."""
+        ...
     @property
-    def released(self) -> bool: ...
-    def release(self) -> None: ...
-    def __enter__(self) -> DeviceView: ...
-    def __exit__(self, *_exc: object) -> bool: ...
+    def released(self) -> bool:
+        """Whether the memory was given back to forebay."""
+        ...
+    def release(self) -> None:
+        """Give the memory back to forebay, after the work queued on the export stream so far.
+
+        Idempotent.
+        """
+        ...
+    def __enter__(self) -> DeviceView:
+        """Return the view itself."""
+        ...
+    def __exit__(self, *_exc: object) -> bool:
+        """Release the memory; exceptions propagate."""
+        ...
     @property
-    def __cuda_array_interface__(self) -> dict[str, object]: ...
+    def __cuda_array_interface__(self) -> dict[str, object]:
+        """CUDA Array Interface v3 (Numba, CuPy, PyCUDA).
+
+        Strides are in bytes; `stream` is the export stream (a consumer on another stream synchronises
+        with it). Raises `ValueError` for bfloat16 (no typestr: use DLPack through
+        `GpuTensor.__dlpack__`) and `RuntimeError` once released.
+        """
+        ...
 
 #: ImageLane.next: (step, images, labels, positions, (rows, decode failures, items skipped, end position,
 #: crops [x0, y0, x1, y1], extra, units)).
@@ -758,6 +915,8 @@ class ImageLane:
 
 @final
 class ImagePlanner:
+    """What an image lane will read, without reading or a GPU (same arguments as `ImageLane`)."""
+
     def __new__(
         cls,
         source: str,
@@ -815,6 +974,8 @@ class ImagePlanner:
 
 @final
 class VideoPlanner:
+    """What a video lane will read and decode, without a GPU (same arguments as `VideoLane`; resolve reads the media indexes)."""
+
     def __new__(
         cls,
         uri: str,
@@ -945,6 +1106,8 @@ class VideoLane:
 
 @final
 class TensorPlanner:
+    """What a tensor lane will read, without reading or a GPU (same arguments as `TensorLane`)."""
+
     def __new__(
         cls,
         uri: str,
@@ -1023,6 +1186,8 @@ _BudgetArgs: TypeAlias = tuple[float, Sequence[float], float | None, bool, bool]
 
 @final
 class AudioPlanner:
+    """What an audio lane will read, without reading or a GPU (same arguments as `AudioLane`)."""
+
     def __new__(
         cls,
         uri: str,
@@ -1108,6 +1273,8 @@ class AudioLane:
 
 @final
 class PatchPlanner:
+    """What a patch lane will read, without reading volumes or a GPU (same arguments as `PatchLane`)."""
+
     def __new__(
         cls,
         uri: str,
@@ -1155,6 +1322,8 @@ class PatchPlanner:
 
 @final
 class PatchLane:
+    """Patch lane: 3D patches (image + label) from chunked volumes -> device batches."""
+
     def __new__(
         cls,
         uri: str,
@@ -1210,6 +1379,8 @@ class Blob:
 
 @final
 class RowSource:
+    """The planner's rows per step and their blob bytes, for per-sample Python code (`Pipeline.python`)."""
+
     def __new__(
         cls,
         uri: str,
@@ -1249,6 +1420,8 @@ class RowSource:
 
 @final
 class AugmentExec:
+    """`forebay.augment.fused`'s work in one call per batch: draws, one parameter upload and the Triton kernels on the caller's stream, the GIL released."""
+
     def __new__(cls, geo: Sequence[GeoOp], aug: AugSpec, seed: int, *, device: int = ...,
                 out_dtype: str = ..., ra: RaSpec | None = ...) -> Self: ...
     def out_size(self, h: int, w: int) -> tuple[int, int]: ...
@@ -1256,12 +1429,16 @@ class AugmentExec:
 
 @final
 class GeometricExec:
+    """`forebay.geometric.apply`'s work in one call per batch: the draws, one parameter upload and one Triton kernel per target on the executor's stream, the GIL released."""
+
     def __new__(cls, geo: Sequence[GeoOp], seed: int, *, device: int = ...) -> Self: ...
     def run(self, targets: Sequence[tuple[Role, DLPack]], positions: Sequence[int],
             size: tuple[int, int] | None = ...) -> list[GpuTensor]: ...
 
 @final
 class KernelExec:
+    """A `KernelSpec`'s launches in one call per batch, the GIL released."""
+
     def __new__(cls, spec: KernelSpec, seed: int = ..., *, device: int = ...) -> Self: ...
     def stream(self) -> int: ...
     def run(self, inputs: Sequence[DLPack], positions: Sequence[int]) -> list[GpuTensor]: ...
