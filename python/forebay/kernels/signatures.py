@@ -8,36 +8,39 @@ their kernels with them. No Triton import here: the table is read where Triton i
 """
 from __future__ import annotations
 
-from forebay.kernel import In, Kernel, Name, i64
-from forebay.options import DType
+from collections.abc import Iterable, Mapping
+
+from forebay.kernel import Binding, In, Kernel, Name, i64
+from forebay.options import DType, DTypeArg
 
 _FLOAT_OUT = (DType.FLOAT32, DType.BFLOAT16, DType.FLOAT16)
 _WARP = (DType.UINT8, DType.UINT16, DType.INT16, DType.INT32, DType.INT64, DType.FLOAT16, DType.BFLOAT16, DType.FLOAT32)
 I64 = i64(0)
 
 
-def _k(fn, args, constexprs=None, warps=4, name=None, variants=()):
+def _k(fn: str, args: dict[str, Binding], constexprs: Mapping[str, object] | None = None, warps: int = 4,
+       name: str | Name | None = None, variants: Iterable[Mapping[str, DTypeArg]] = ()) -> Kernel:
     return Kernel(fn, args=args, grid=(), constexprs=dict(constexprs or {}), num_warps=warps, name=name,
                   variants=tuple(variants))
 
 
-def _ptrs(*names, dtype=None):
+def _ptrs(*names: str, dtype: DType | None = None) -> dict[str, In]:
     return {n: In(n, dtype) for n in names}
 
 
-def _ints(*names):
+def _ints(*names: str) -> dict[str, int]:
     return {n: 0 for n in names}
 
 
-def _i64s(*names):
+def _i64s(*names: str) -> dict[str, i64]:
     return {n: I64 for n in names}
 
 
-def _floats(*names):
+def _floats(*names: str) -> dict[str, float]:
     return {n: 0.0 for n in names}
 
 
-def _augment_main(mode: int, name: str, variants):
+def _augment_main(mode: int, name: str | Name, variants: Iterable[Mapping[str, DTypeArg]]) -> Kernel:
     return _k("forebay.kernels.augment:augment_main",
               {**_ptrs("x_ptr", dtype=DType.UINT8), "out_ptr": In("out_ptr"),
                **_ptrs("part_ptr", "mean_ptr", "geo_ptr", "fac_ptr", dtype=DType.FLOAT32),
@@ -48,7 +51,7 @@ def _augment_main(mode: int, name: str, variants):
               {"MODE": mode, "BLOCK": 1024}, name=name, variants=variants)
 
 
-def declarations() -> list:
+def declarations() -> list[Kernel]:
     """Every Rust-launched built-in kernel, with the dtype variants prebuilt for it."""
     geo, aug, ra = "forebay.kernels.geometric", "forebay.kernels.augment", "forebay.kernels.randaugment"
     out_variants = tuple({"out_ptr": d} for d in _FLOAT_OUT)

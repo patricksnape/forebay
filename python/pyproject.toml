@@ -36,3 +36,17 @@ enable_error_code = ["redundant-expr", "truthy-bool", "ignore-without-code", "po
 module = ["triton", "triton.*", "jax", "jax.*", "cupy", "cupy.*", "torchvision", "torchvision.*", "nvidia",
           "nvidia.*", "pandas", "pandas.*", "pyarrow", "pyarrow.*", "lance", "lance.*"]
 ignore_missing_imports = true
+
+# The Triton DSL modules (forebay/kernels/*.py with @triton.jit functions). Triton has no stubs, so `@triton.jit` is an
+# untyped decorator and the jit functions are untyped defs; their parameters must stay unannotated (Triton reads the
+# annotations, `tl.constexpr`, to specialise the compiled kernels). Still checked: the function bodies
+# (check_untyped_defs), imports, and module-level code; every other strict flag applies.
+[[tool.mypy.overrides]]
+module = ["forebay.kernels.arrays", "forebay.kernels.augment", "forebay.kernels.blob", "forebay.kernels.color",
+          "forebay.kernels.geometric", "forebay.kernels.heatmap", "forebay.kernels.image", "forebay.kernels.jpeg",
+          "forebay.kernels.mixup", "forebay.kernels.mosaic", "forebay.kernels.patch", "forebay.kernels.rand",
+          "forebay.kernels.randaugment"]
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+disallow_untyped_decorators = false
+check_untyped_defs = true
