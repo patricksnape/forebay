@@ -65,6 +65,8 @@ pub struct AudioConfig {
     pub plan_window: Option<crate::window_io::WindowSpec>,
     /// Expected uses per epoch of each row (0 = excluded); None: every row once.
     pub weights: Option<Vec<f64>>,
+    /// An epoch's last step when the epoch is not a multiple of the global batch.
+    pub last: forebay_plan::Last,
     /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
     pub tuning: crate::Tuning,
     /// Host decoded pool (bytes; 0: off): a row's decoded, resampled samples kept so its further
@@ -130,6 +132,7 @@ impl AudioConfig {
             io_limit: 32,
             plan_window: None,
             weights: None,
+            last: forebay_plan::Last::Wrap,
             tuning: Default::default(),
             decoded_pool_bytes: 0,
             budget: None,
@@ -440,14 +443,17 @@ fn open_audio(
                 spec.groups = Some(buckets.clone());
             }
             let lens: Vec<u64> = locs.iter().map(|l| l.2 as u64).collect();
-            Some(Arc::new(crate::window_io::build_plan(
-                cfg.seed,
-                cfg.batch as u64 * cfg.rank.size,
-                &spec,
-                &lens,
-                repeats_of(cfg, n)?,
-                || buckets.clone(),
-            )?))
+            Some(Arc::new(
+                crate::window_io::build_plan(
+                    cfg.seed,
+                    cfg.batch as u64 * cfg.rank.size,
+                    &spec,
+                    &lens,
+                    repeats_of(cfg, n)?,
+                    || buckets.clone(),
+                )?
+                .with_last(cfg.last),
+            ))
         }
     };
     let budget = cfg.budget.as_ref().map(|b| {
@@ -517,7 +523,9 @@ fn audio_plan(
             forebay_plan::buckets_by_edges(durations, &cfg.bucket_edges),
         ))
     };
-    Ok(Arc::new(Plan::new(units, repeats_of(cfg, n)?, pcfg)))
+    Ok(Arc::new(
+        Plan::new(units, repeats_of(cfg, n)?, pcfg).with_last(cfg.last),
+    ))
 }
 
 /// The rank's steps from `start`: each step's (row, stream position, bucket) per item. Bucketed:
@@ -612,9 +620,29 @@ impl AudioPlanner {
     pub fn epoch_first_step(&self, e: u32) -> u64 {
         crate::epoch_first_step(
             self.model.window.as_deref(),
-            |e| self.model.plan.epoch_start(e),
-            self.cfg.batch as u64 * self.cfg.rank.size,
+            |e| self.model.plan.epoch_first_step(e),
             e,
+        )
+    }
+
+    /// This rank's real items in step `s` (see crate::valid_items).
+    pub fn valid(&self, s: u64) -> u64 {
+        crate::valid_items(
+            self.model.window.as_deref(),
+            |s, d, r| self.model.plan.valid(s, d, r),
+            self.cfg.rank,
+            s,
+        )
+    }
+
+    /// The epoch of each stream position (see crate::epochs_of).
+    pub fn epochs_of(&self, positions: &[u64]) -> Vec<u32> {
+        let plan = &self.model.plan;
+        crate::epochs_of(
+            self.model.window.as_deref(),
+            |p| plan.epoch_of(p),
+            self.cfg.batch as u64 * self.cfg.rank.size,
+            positions,
         )
     }
 

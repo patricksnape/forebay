@@ -333,6 +333,17 @@ impl HostTensor {
 
     /// The same bytes as `dtype` (a dtype name) with `shape` (contiguous tensors; the byte count
     /// must match). Consumes this tensor; returns the new one.
+    /// The first `n` entries along the leading dimension (a view of the same memory). Consumes the
+    /// tensor, as `reinterpret` does.
+    fn narrow(&self, n: i64) -> PyResult<HostTensor> {
+        let mut t = self.take()?;
+        if let Err(e) = t.narrow(n) {
+            *self.inner.lock().unwrap() = Some(t);
+            return Err(PyValueError::new_err(e.to_string()));
+        }
+        Ok(HostTensor::from(t))
+    }
+
     fn reinterpret(&self, dtype: &str, shape: Vec<i64>) -> PyResult<HostTensor> {
         let d = DType::parse(dtype).map_err(|e| PyValueError::new_err(e.to_string()))?;
         let mut t = self.take()?;
@@ -562,6 +573,17 @@ impl GpuTensor {
 
     /// The same bytes as `dtype` (a dtype name) with `shape` (contiguous tensors; the byte count
     /// must match). Consumes this tensor; returns the new one.
+    /// The first `n` entries along the leading dimension (a view of the same memory). Consumes the
+    /// tensor, as `reinterpret` does.
+    fn narrow(&self, n: i64) -> PyResult<GpuTensor> {
+        let mut t = take(&self.inner)?;
+        if let Err(e) = t.narrow(n) {
+            *self.inner.lock().unwrap() = Some(t);
+            return Err(PyValueError::new_err(e.to_string()));
+        }
+        Ok(GpuTensor::from(t))
+    }
+
     fn reinterpret(&self, dtype: &str, shape: Vec<i64>) -> PyResult<GpuTensor> {
         let d = DType::parse(dtype).map_err(|e| PyValueError::new_err(e.to_string()))?;
         let mut t = take(&self.inner)?;
@@ -652,6 +674,20 @@ unsafe extern "C" fn capsule_destructor(cap: *mut pyo3::ffi::PyObject) {
             }
         }
     }
+}
+
+/// The plan's epoch end: 'wrap', 'drop' or 'partial' (forebay.Last's values).
+fn parse_last(s: &str) -> PyResult<forebay_plan::Last> {
+    Ok(match s {
+        "wrap" => forebay_plan::Last::Wrap,
+        "drop" => forebay_plan::Last::Drop,
+        "partial" => forebay_plan::Last::Partial,
+        _ => {
+            return Err(PyValueError::new_err(format!(
+                "last: 'wrap', 'drop' or 'partial', not {s:?}"
+            )));
+        }
+    })
 }
 
 fn parse_shuffle(s: &str, batch: usize) -> PyResult<Shuffle> {
@@ -819,6 +855,7 @@ fn image_cfg(
     rule: &str,
     rule_policy: &str,
     weights: Option<Vec<f64>>,
+    last: &str,
     groups: Option<Vec<u32>>,
 ) -> PyResult<ImageConfig> {
     let src = match (kind, source.strip_prefix("s3://")) {
@@ -874,6 +911,7 @@ fn image_cfg(
     cfg.gpu_decompress = gpu_decompress;
     cfg.merge_batches = merge_batches;
     cfg.weights = weights;
+    cfg.last = parse_last(last)?;
     cfg.window = window_spec(
         window_reuse,
         window_pool_mb,
@@ -939,7 +977,7 @@ impl ImageLane {
         lookahead=4, device=Some(0), max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
         kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
-        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None,
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap",
         groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_lens=None, jpeg_decode="cpu", jpeg_share=0.25, nvjpeg_lib=None, short_edge=None, item_sizes=None, interpolation="bilinear"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -982,6 +1020,7 @@ impl ImageLane {
         rule: &str,
         rule_policy: &str,
         weights: Option<Vec<f64>>,
+        last: &str,
         groups: Option<Vec<u32>>,
         gpu_pool_mb: usize,
         crop_mode: &str,
@@ -1041,6 +1080,7 @@ impl ImageLane {
             rule,
             rule_policy,
             weights,
+            last,
             groups,
         )?;
         cfg.tuning = tuning_of(tuning.as_ref())?;
@@ -1271,13 +1311,24 @@ impl ImagePlanner {
         py.detach(|| self.planner.epoch_first_step(e))
     }
 
+    /// This rank's real items in step `step` (its local batch, but in a `last='partial'` epoch's
+    /// padded last step).
+    fn valid(&self, py: Python<'_>, step: u64) -> u64 {
+        py.detach(|| self.planner.valid(step))
+    }
+
+    /// The epoch of each stream position (a batch's `position` values).
+    fn epochs_of(&self, py: Python<'_>, positions: Vec<u64>) -> Vec<u32> {
+        py.detach(|| self.planner.epochs_of(&positions))
+    }
+
     #[new]
     #[pyo3(signature = (source, batch, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global",
         scale=(0.08, 1.0), ratio=(0.75, 4.0 / 3.0), flip=true, dct_scaling=true, threads=6,
         lookahead=4, device=Some(0), max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
         kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
-        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None,
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap",
         groups=None, blob="image", tuning=None, window_lens=None, gpu_pool_mb=0, pool_sizes=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
@@ -1321,6 +1372,7 @@ impl ImagePlanner {
         rule: &str,
         rule_policy: &str,
         weights: Option<Vec<f64>>,
+        last: &str,
         groups: Option<Vec<u32>>,
         blob: &str,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
@@ -1367,6 +1419,7 @@ impl ImagePlanner {
             rule,
             rule_policy,
             weights,
+            last,
             groups,
         )?;
         cfg.tuning = tuning_of(tuning.as_ref())?;
@@ -1481,6 +1534,7 @@ fn video_cfg(
     segments: Option<(f64, f64, f64)>,
     table: Option<UnitTable>,
     weights: Option<Vec<f64>>,
+    last: &str,
     buckets: Option<Vec<(u32, u32, u32)>>,
     sample_buckets: Option<Vec<u32>>,
     index_cache: bool,
@@ -1561,6 +1615,7 @@ fn video_cfg(
         (None, None) => VideoUnits::PerVideo,
     };
     cfg.weights = weights;
+    cfg.last = parse_last(last)?;
     cfg.buckets = buckets.unwrap_or_default();
     cfg.sample_buckets = sample_buckets;
     cfg.index_cache = index_cache;
@@ -1648,11 +1703,22 @@ impl VideoPlanner {
         py.detach(|| self.planner.epoch_first_step(e))
     }
 
+    /// This rank's real items in step `step` (its local batch, but in a `last='partial'` epoch's
+    /// padded last step).
+    fn valid(&self, py: Python<'_>, step: u64) -> u64 {
+        py.detach(|| self.planner.valid(step))
+    }
+
+    /// The epoch of each stream position (a batch's `position` values).
+    fn epochs_of(&self, py: Python<'_>, positions: Vec<u64>) -> Vec<u32> {
+        py.detach(|| self.planner.epochs_of(&positions))
+    }
+
     #[new]
     #[pyo3(signature = (uri, batch, frames, stride=None, fps=None, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0,
         shuffle="global", sessions=1, lookahead=32, device=Some(0), max_batches_out=3, io_limit=16,
         arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, start_position=None,
-        source="lance", align="random", short="pad", segments=None, table=None, weights=None, buckets=None,
+        source="lance", align="random", short="pad", segments=None, table=None, weights=None, last="wrap", buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), fit="squash", pad=None, window_reuse=0, window_pool_mb=256, window_block_mb=16,
         rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None, gpu_pool_mb=0, unit_clamp=None, blob="media"))]
@@ -1690,6 +1756,7 @@ impl VideoPlanner {
         segments: Option<(f64, f64, f64)>,
         table: Option<UnitTable>,
         weights: Option<Vec<f64>>,
+        last: &str,
         buckets: Option<Vec<(u32, u32, u32)>>,
         sample_buckets: Option<Vec<u32>>,
         index_cache: bool,
@@ -1745,6 +1812,7 @@ impl VideoPlanner {
             segments,
             table,
             weights,
+            last,
             buckets,
             sample_buckets,
             index_cache,
@@ -1850,7 +1918,7 @@ impl VideoLane {
     #[pyo3(signature = (uri, batch, frames, stride=None, fps=None, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0,
         shuffle="global", sessions=1, lookahead=32, device=Some(0), max_batches_out=3, io_limit=16,
         arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, start_position=None,
-        source="lance", align="random", short="pad", segments=None, table=None, weights=None, buckets=None,
+        source="lance", align="random", short="pad", segments=None, table=None, weights=None, last="wrap", buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), fit="squash", pad=None, window_reuse=0, window_pool_mb=256, window_block_mb=16,
         rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None, gpu_pool_mb=0, unit_clamp=None, blob="media"))]
@@ -1887,6 +1955,7 @@ impl VideoLane {
         segments: Option<(f64, f64, f64)>,
         table: Option<UnitTable>,
         weights: Option<Vec<f64>>,
+        last: &str,
         buckets: Option<Vec<(u32, u32, u32)>>,
         sample_buckets: Option<Vec<u32>>,
         index_cache: bool,
@@ -1945,6 +2014,7 @@ impl VideoLane {
             segments,
             table,
             weights,
+            last,
             buckets,
             sample_buckets,
             index_cache,
@@ -2083,6 +2153,7 @@ fn tensor_cfg(
     rule: &str,
     rule_policy: &str,
     weights: Option<Vec<f64>>,
+    last: &str,
     groups: Option<Vec<u32>>,
 ) -> PyResult<forebay_engine::tensor::TensorConfig> {
     let specs = tensors
@@ -2120,6 +2191,7 @@ fn tensor_cfg(
     cfg.region = region.into();
     cfg.manifest = manifest.map(Into::into);
     cfg.weights = weights;
+    cfg.last = parse_last(last)?;
     cfg.plan_window = window_spec(
         window_reuse,
         window_pool_mb,
@@ -2146,11 +2218,22 @@ impl TensorPlanner {
         py.detach(|| self.planner.epoch_first_step(e))
     }
 
+    /// This rank's real items in step `step` (its local batch, but in a `last='partial'` epoch's
+    /// padded last step).
+    fn valid(&self, py: Python<'_>, step: u64) -> u64 {
+        py.detach(|| self.planner.valid(step))
+    }
+
+    /// The epoch of each stream position (a batch's `position` values).
+    fn epochs_of(&self, py: Python<'_>, positions: Vec<u64>) -> Vec<u32> {
+        py.detach(|| self.planner.epochs_of(&positions))
+    }
+
     #[new]
     #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", items_in_flight=0,
         chunk_mb=1, window=0, arena_mb=256, device=Some(0), max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, window_reuse=0, window_pool_mb=256, window_block_mb=16, rule="none",
-        rule_policy="carry", weights=None, groups=None, tuning=None, window_lens=None))]
+        rule_policy="carry", weights=None, last="wrap", groups=None, tuning=None, window_lens=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -2179,6 +2262,7 @@ impl TensorPlanner {
         rule: &str,
         rule_policy: &str,
         weights: Option<Vec<f64>>,
+        last: &str,
         groups: Option<Vec<u32>>,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
         window_lens: Option<Vec<u64>>,
@@ -2208,6 +2292,7 @@ impl TensorPlanner {
             rule,
             rule_policy,
             weights,
+            last,
             groups,
         )?;
         cfg.tuning = tuning_of(tuning.as_ref())?;
@@ -2343,6 +2428,7 @@ fn patch_cfg(
     c.region = kwarg(kw, "region", "us-east-1".to_string())?;
     c.manifest = kwarg(kw, "manifest", None::<String>)?.map(Into::into);
     c.weights = kwarg(kw, "weights", None::<Vec<f64>>)?;
+    c.last = parse_last(&kwarg(kw, "last", String::from("wrap"))?)?;
     c.gpu_decompress = kwarg(kw, "gpu_decompress", false)?;
     c.nvcomp_lib = kwarg(kw, "nvcomp_lib", None::<String>)?.map(Into::into);
     c.decoded_pool_bytes = kwarg(kw, "decoded_pool_mb", 0usize)? << 20;
@@ -2375,6 +2461,17 @@ impl PatchPlanner {
     /// First global step of epoch `e` (a step belongs to the epoch of its first item).
     fn epoch_first_step(&self, py: Python<'_>, e: u32) -> u64 {
         py.detach(|| self.planner.epoch_first_step(e))
+    }
+
+    /// This rank's real items in step `step` (its local batch, but in a `last='partial'` epoch's
+    /// padded last step).
+    fn valid(&self, py: Python<'_>, step: u64) -> u64 {
+        py.detach(|| self.planner.valid(step))
+    }
+
+    /// The epoch of each stream position (a batch's `position` values).
+    fn epochs_of(&self, py: Python<'_>, positions: Vec<u64>) -> Vec<u32> {
+        py.detach(|| self.planner.epochs_of(&positions))
     }
 
     #[new]
@@ -2631,6 +2728,7 @@ impl RowSource {
         c.region = kwarg(kw, "region", "us-east-1".to_string())?;
         c.manifest = kwarg(kw, "manifest", None::<String>)?.map(Into::into);
         c.weights = kwarg(kw, "weights", None::<Vec<f64>>)?;
+        c.last = parse_last(&kwarg(kw, "last", String::from("wrap"))?)?;
         c.plan_window = window_spec(
             kwarg(kw, "window_reuse", 0u32)?,
             kwarg(kw, "window_pool_mb", 256u64)?,
@@ -2651,6 +2749,17 @@ impl RowSource {
 
     fn epoch_first_step(&self, py: Python<'_>, e: u32) -> u64 {
         py.detach(|| self.src.epoch_first_step(e))
+    }
+
+    /// This rank's real items in step `step` (its local batch, but in a `last='partial'` epoch's
+    /// padded last step).
+    fn valid(&self, py: Python<'_>, step: u64) -> u64 {
+        py.detach(|| self.src.valid(step))
+    }
+
+    /// The epoch of each stream position (a batch's `position` values).
+    fn epochs_of(&self, py: Python<'_>, positions: Vec<u64>) -> Vec<u32> {
+        py.detach(|| self.src.epochs_of(&positions))
     }
 
     /// Uses of steps [start, start + count): per step a list of (row, position, epoch, copy, seed).
@@ -2747,7 +2856,7 @@ impl TensorLane {
     #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", items_in_flight=0,
         chunk_mb=1, window=0, arena_mb=256, device=Some(0), max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, window_reuse=0, window_pool_mb=256, window_block_mb=16, rule="none",
-        rule_policy="carry", weights=None, groups=None, tuning=None, window_lens=None))]
+        rule_policy="carry", weights=None, last="wrap", groups=None, tuning=None, window_lens=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -2775,6 +2884,7 @@ impl TensorLane {
         rule: &str,
         rule_policy: &str,
         weights: Option<Vec<f64>>,
+        last: &str,
         groups: Option<Vec<u32>>,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
         window_lens: Option<Vec<u64>>,
@@ -2807,6 +2917,7 @@ impl TensorLane {
             rule,
             rule_policy,
             weights,
+            last,
             groups,
         )?;
         cfg.tuning = tuning_of(tuning.as_ref())?;
@@ -2876,6 +2987,7 @@ fn audio_cfg(
     rule: &str,
     rule_policy: &str,
     weights: Option<Vec<f64>>,
+    last: &str,
     groups: Option<Vec<u32>>,
 ) -> PyResult<forebay_engine::audio::AudioConfig> {
     let mut cfg = forebay_engine::audio::AudioConfig::new(uri, batch);
@@ -2900,6 +3012,7 @@ fn audio_cfg(
     cfg.endpoint = endpoint;
     cfg.region = region.into();
     cfg.weights = weights;
+    cfg.last = parse_last(last)?;
     cfg.plan_window = window_spec(
         window_reuse,
         window_pool_mb,
@@ -2929,11 +3042,22 @@ impl AudioPlanner {
         py.detach(|| self.planner.epoch_first_step(e))
     }
 
+    /// This rank's real items in step `step` (its local batch, but in a `last='partial'` epoch's
+    /// padded last step).
+    fn valid(&self, py: Python<'_>, step: u64) -> u64 {
+        py.detach(|| self.planner.valid(step))
+    }
+
+    /// The epoch of each stream position (a batch's `position` values).
+    fn epochs_of(&self, py: Python<'_>, positions: Vec<u64>) -> Vec<u32> {
+        py.detach(|| self.planner.epochs_of(&positions))
+    }
+
     #[new]
     #[pyo3(signature = (uri, batch, rate=16000, channels=1, max_seconds=30.0, window=None, bucket_edges=None,
         blob="audio", seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", threads=6, lookahead=4,
         device=Some(0), max_batches_out=4, io_limit=32, endpoint=None, region="us-east-1", window_reuse=0,
-        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, groups=None, tuning=None, decoded_pool_mb=0, budget=None))]
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", groups=None, tuning=None, decoded_pool_mb=0, budget=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -2964,6 +3088,7 @@ impl AudioPlanner {
         rule: &str,
         rule_policy: &str,
         weights: Option<Vec<f64>>,
+        last: &str,
         groups: Option<Vec<u32>>,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
         decoded_pool_mb: usize,
@@ -2996,6 +3121,7 @@ impl AudioPlanner {
             rule,
             rule_policy,
             weights,
+            last,
             groups,
         )?;
         cfg.budget = budget.map(
@@ -3075,7 +3201,7 @@ impl AudioLane {
     #[pyo3(signature = (uri, batch, rate=16000, channels=1, max_seconds=30.0, window=None, bucket_edges=None,
         blob="audio", seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", threads=6, lookahead=4,
         device=Some(0), max_batches_out=4, io_limit=32, endpoint=None, region="us-east-1", window_reuse=0,
-        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, groups=None, tuning=None, decoded_pool_mb=0, budget=None))]
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", groups=None, tuning=None, decoded_pool_mb=0, budget=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -3105,6 +3231,7 @@ impl AudioLane {
         rule: &str,
         rule_policy: &str,
         weights: Option<Vec<f64>>,
+        last: &str,
         groups: Option<Vec<u32>>,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
         decoded_pool_mb: usize,
@@ -3140,6 +3267,7 @@ impl AudioLane {
             rule,
             rule_policy,
             weights,
+            last,
             groups,
         )?;
         cfg.budget = budget.map(

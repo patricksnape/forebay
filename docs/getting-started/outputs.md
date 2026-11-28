@@ -32,9 +32,9 @@ forebay's augment stages run on the CPU as well: `.augment` (RandAugment include
 integer outputs identical to the GPU's, float ones within float rounding; see
 [Augmentation on the CPU](../guides/augment.md#on-the-cpu)).
 
-The lanes' decode threads are `threads` (`to_numpy(threads=)` or `fb.Tuning(threads=)`, default all cores;
-the video lane's decoders too), and the built-in stages run on a pool of `fb.Tuning(stage_threads=)` threads
-(default all cores) owned by the pipeline.
+The lanes' decode threads are `threads` (`to_numpy(threads=)` or `fb.Tuning(threads=)`, default the
+process's cores; the video lane's decoders too), and the built-in stages run on a pool of
+`fb.Tuning(stage_threads=)` threads (default the same) owned by the pipeline.
 
 `decode=` and `resize=` default to `AUTO`: the GPU paths on a CUDA device, the CPU paths here.
 `.offsets`, `.map` and `.text` stages run on the CPU too (`.offsets` gives NumPy arrays), and `pipe.explain()`
@@ -61,7 +61,8 @@ ndarray uint8 (16, 3, 128, 128) 116.80085881551106
 
 A `GpuTensor` is consumed once by `__dlpack__` (CuPy, PyTorch, TensorFlow and JAX all call it). The
 consumer passes its stream; forebay makes that stream wait for the batch and returns the buffer to
-its pool only after work queued on it so far. Per-sample columns stay as NumPy arrays.
+its pool only after work queued on it so far. Per-sample columns stay as NumPy arrays. NumPy reads host
+memory only, so `np.from_dlpack` refuses a `GpuTensor` (`BufferError`): use `.to_numpy()` for host arrays.
 
 ## Raw pointers: PyCUDA, Numba, C
 

@@ -6,6 +6,8 @@ Every option is an enum member or a small spec, never a string. `fb.Crop("center
 
 ::: forebay.options.Shuffle
 
+::: forebay.options.Last
+
 ::: forebay.options.RulePolicy
 
 ::: forebay.options.Multi

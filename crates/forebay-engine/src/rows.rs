@@ -30,6 +30,8 @@ pub struct RowConfig {
     pub rank: crate::Rank,
     pub shuffle: Shuffle,
     pub weights: Option<Vec<f64>>,
+    /// An epoch's last step when the epoch is not a multiple of the global batch.
+    pub last: forebay_plan::Last,
     pub plan_window: Option<crate::window_io::WindowSpec>,
     pub io_limit: usize,
     /// Heap bytes for reads in flight.
@@ -51,6 +53,7 @@ impl RowConfig {
             rank: crate::Rank::default(),
             shuffle: Shuffle::GLOBAL,
             weights: None,
+            last: forebay_plan::Last::Wrap,
             plan_window: None,
             io_limit: 32,
             arena_bytes: 512 << 20,
@@ -199,17 +202,20 @@ impl RowSource {
             Arena::heap(cfg.arena_bytes),
             io_cfg.clone(),
         );
-        let plan = Arc::new(Plan::new(
-            PerSample(n),
-            repeats_of(&cfg, n)?,
-            PlanConfig {
-                seed: cfg.seed,
-                global_batch: cfg.batch as u64 * cfg.rank.size,
-                shuffle: cfg.shuffle,
-                sampler: Sampler::Whole,
-                aug_epoch_offset: 0,
-            },
-        ));
+        let plan = Arc::new(
+            Plan::new(
+                PerSample(n),
+                repeats_of(&cfg, n)?,
+                PlanConfig {
+                    seed: cfg.seed,
+                    global_batch: cfg.batch as u64 * cfg.rank.size,
+                    shuffle: cfg.shuffle,
+                    sampler: Sampler::Whole,
+                    aug_epoch_offset: 0,
+                },
+            )
+            .with_last(cfg.last),
+        );
         let (objects, locs) = (Arc::new(objects), Arc::new(locs));
         let window = match &cfg.plan_window {
             None => None,
@@ -218,14 +224,17 @@ impl RowSource {
                     .iter()
                     .map(|r| r.iter().map(|l| l.2 as u64).sum())
                     .collect();
-                let wp = Arc::new(crate::window_io::build_plan(
-                    cfg.seed,
-                    cfg.batch as u64 * cfg.rank.size,
-                    spec,
-                    &lens,
-                    repeats_of(&cfg, n)?,
-                    || Arc::new(vec![0; n as usize]),
-                )?);
+                let wp = Arc::new(
+                    crate::window_io::build_plan(
+                        cfg.seed,
+                        cfg.batch as u64 * cfg.rank.size,
+                        spec,
+                        &lens,
+                        repeats_of(&cfg, n)?,
+                        || Arc::new(vec![0; n as usize]),
+                    )?
+                    .with_last(cfg.last),
+                );
                 let (l2, o2) = (locs.clone(), objects.clone());
                 let reads: crate::window_io::UnitReads = Arc::new(move |u| {
                     l2[u as usize]
@@ -274,9 +283,29 @@ impl RowSource {
     pub fn epoch_first_step(&self, e: u32) -> u64 {
         crate::epoch_first_step(
             self.window.as_ref().map(|(w, _)| &**w),
-            |e| self.plan.epoch_start(e),
-            self.cfg.batch as u64 * self.cfg.rank.size,
+            |e| self.plan.epoch_first_step(e),
             e,
+        )
+    }
+
+    /// This rank's real items in step `s` (see crate::valid_items).
+    pub fn valid(&self, s: u64) -> u64 {
+        crate::valid_items(
+            self.window.as_ref().map(|(w, _)| &**w),
+            |s, d, r| self.plan.valid(s, d, r),
+            self.cfg.rank,
+            s,
+        )
+    }
+
+    /// The epoch of each stream position (see crate::epochs_of).
+    pub fn epochs_of(&self, positions: &[u64]) -> Vec<u32> {
+        let plan = &self.plan;
+        crate::epochs_of(
+            self.window.as_ref().map(|(w, _)| &**w),
+            |p| plan.epoch_of(p),
+            self.cfg.batch as u64 * self.cfg.rank.size,
+            positions,
         )
     }
 

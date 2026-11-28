@@ -29,7 +29,8 @@ def train_pipe():
 
 
 def eval_pipe():
-    plan = fb.Plan(fb.Dataset("data/val_ds"), batch=BATCH, seed=0, shuffle=fb.Shuffle.NONE)
+    # every image once per pass: 32 images in batches of 24 and 8 (Last.PARTIAL: a smaller last batch)
+    plan = fb.Plan(fb.Dataset("data/val_ds"), batch=24, seed=0, shuffle=fb.Shuffle.NONE, last=fb.Last.PARTIAL)
     return (fb.Pipeline(plan).image(size=SIZE, crop=fb.Crop.CENTER)             # resize + centre crop
             .augment(fb.Normalize(*STATS))
             .to_torch(device))

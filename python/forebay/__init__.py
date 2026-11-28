@@ -29,7 +29,7 @@ from forebay import _forebay
 from forebay._forebay import __version__
 from forebay.options import (Align, AttrKind, BakeOrder, BakeStore, BlobFilter, Blobs, Blocks, Codec, Coords, Crop,
                              Decompress, Dist, DType, DTypeArg, Encoder, EraseMode, FindingKind, Fit, Gop, ImageFormat,
-                             Interpolation, Jpeg, Lane, Match, MixupMode, Multi, OnError, Option, Reads, Resize,
+                             Interpolation, Jpeg, Lane, Last, Match, MixupMode, Multi, OnError, Option, Reads, Resize,
                              Role, RulePolicy, Runs, Severity, Short, Shuffle, SourceKind, VideoCrop, VideoDecode,
                              VideoOutput, X264Preset, ShuffleSpec, check_option, dtype_of, shuffle_of)
 from forebay.clips import ClipExtra, Clips, ClipUnits
@@ -122,7 +122,7 @@ __all__ = ["__version__", "trace", "debug", "Tuning", "tune", "bake", "bake_for"
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
            "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
            "Windows", "Clips", "ClipUnits", "ClipExtra", "build_pack",
-           "data_parallel", "Rule", "Option", "Shuffle", "Runs", "Blocks", "RulePolicy", "Multi", "SourceKind", "Crop",
+           "data_parallel", "Rule", "Option", "Shuffle", "Last", "Runs", "Blocks", "RulePolicy", "Multi", "SourceKind", "Crop",
            "Resize", "ImageFormat", "Decompress", "Jpeg", "Interpolation", "Align", "Short", "VideoDecode", "Fit",
            "VideoCrop", "VideoOutput", "OnError", "Blobs", "DType", "Dist", "EraseMode", "MixupMode", "Coords", "Codec",
            "Role", "BlobFilter", "BakeOrder", "BakeStore", "Reads", "Gop", "Encoder", "X264Preset", "AttrKind", "Match", "Lane", "FindingKind", "Severity"]
@@ -398,6 +398,14 @@ def build_pack(root: str, out: str, shuffle_seed: int | None = 0) -> int:
     return _forebay.build_pack(root, out, shuffle_seed)
 
 
+def _check_local(uri: str, what: str) -> None:
+    """Raise FileNotFoundError for a local `uri` that does not exist (remote ones are checked when read)."""
+    import os
+
+    if "://" not in uri and not os.path.exists(uri):
+        raise FileNotFoundError(f"{what}({uri!r}): no such file or directory")
+
+
 @dataclass(frozen=True)
 class Dataset:
     """A Lance dataset (local path or `s3://bucket/prefix`) with its forebay manifest.
@@ -418,7 +426,8 @@ class Dataset:
         kind: `fb.SourceKind.LANCE` or `FOLDER`.
 
     Raises:
-        TypeError: `kind` is not a `SourceKind` of those two (or its string)."""
+        TypeError: `kind` is not a `SourceKind` of those two (or its string).
+        FileNotFoundError: `uri` is a local path that does not exist."""
 
     uri: str
     endpoint: str | None = None
@@ -428,6 +437,7 @@ class Dataset:
     def __post_init__(self) -> None:
         SourceKind.of_any(self.kind, "Dataset(kind=)", (SourceKind.LANCE, SourceKind.FOLDER))
         object.__setattr__(self, "uri", location(self.uri))
+        _check_local(self.uri, "Dataset")
 
 
 @dataclass(frozen=True)
@@ -438,7 +448,10 @@ class Pack:
         uri: Local path or `s3://bucket/prefix`.
         endpoint: S3 endpoint URL for S3-compatible stores; `None`: AWS.
         region: S3 region.
-        kind: Always `fb.SourceKind.PACK`."""
+        kind: Always `fb.SourceKind.PACK`.
+
+    Raises:
+        FileNotFoundError: `uri` is a local path that does not exist."""
 
     uri: str
     endpoint: str | None = None
@@ -447,6 +460,7 @@ class Pack:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "uri", location(self.uri))
+        _check_local(self.uri, "Pack")
 
 
 @dataclass(frozen=True)
@@ -568,10 +582,16 @@ class Plan:
             uses a window cannot place. `None`: no rule.
         where: Sampling spec over attributes (annotations and the dataset's own columns; see
             `forebay.spec`): rows to keep, e.g. `"split == 'train' and quality > 0.3"`.
-        epoch_size: Uses per epoch; `None`: the rows kept.
+        epoch_size: Uses per epoch (with `weights`: their total is scaled to it); `None`: the rows kept, or what
+            the weights say.
+        last: An epoch's last step when the epoch's uses are not a multiple of `batch`: `fb.Last.WRAP` (every
+            batch full, the step carries on into the next epoch), `fb.Last.DROP` (skip it) or `fb.Last.PARTIAL`
+            (a smaller last batch: every item exactly once, for evaluation).
 
     Raises:
-        TypeError: `shuffle` or `rule` is not of its type."""
+        TypeError: `shuffle`, `rule` or `last` is not of its type.
+        ValueError: `rank` is not `(size, r)` with `0 <= r < size`, `batch` is not positive, or `epoch_size`
+            is not positive."""
 
     source: Dataset | Pack
     batch: int = 256
@@ -584,12 +604,21 @@ class Plan:
     rule: "Rule | None" = None
     where: str | None = None
     epoch_size: float | None = None
+    last: Last = Last.WRAP
 
     def __post_init__(self) -> None:
         from forebay.spec import Rule
 
         shuffle_of(self.shuffle)
         check_option(self.rule, (Rule, type(None)), "Plan(rule=)")
+        check_option(self.last, (Last,), "Plan(last=)")
+        if self.batch < 1:
+            raise ValueError(f"Plan(batch={self.batch}): the batch must be positive")
+        size, r = self.rank
+        if size < 1 or not 0 <= r < size:
+            raise ValueError(f"Plan(rank=({size}, {r})): rank r of size must satisfy 0 <= r < size")
+        if self.epoch_size is not None and not self.epoch_size > 0:
+            raise ValueError(f"Plan(epoch_size={self.epoch_size}): must be positive")
 
     @property
     def local_batch(self) -> int:
@@ -604,16 +633,38 @@ class Plan:
         return self.batch // size
 
 
+_NARROWABLE = tuple(getattr(_forebay, c) for c in ("GpuTensor", "HostTensor") if hasattr(_forebay, c))
+
+
+def _narrow(b: dict[str, Any], n: int, local: int) -> dict[str, Any]:
+    """`b` with every per-item value (leading dimension `local`) cut to its first `n` items (views)."""
+    out: dict[str, Any] = {}
+    for k, v in b.items():
+        if isinstance(v, dict):
+            out[k] = _narrow(v, n, local)
+        elif isinstance(v, (list, tuple)):
+            out[k] = v[:n] if len(v) == local else v
+        elif isinstance(v, _NARROWABLE):
+            out[k] = v.narrow(n) if v.shape and v.shape[0] == local else v
+        elif getattr(v, "ndim", 0) >= 1 and v.shape[0] == local:
+            out[k] = v[:n]
+        else:
+            out[k] = v
+    return out
+
+
 @dataclass(frozen=True)
 class Window:
     """Window plan settings: blocks of about `block_mb` of storage-adjacent rows are read whole into a pool.
 
-    The pool is `pool_mb` (compressed, host); each read can serve a row up to `reuse` times, so oversampling
-    costs reuse instead of reads. Deterministic: `plan_view()` shows every batch.
+    A window is up to `pool_mb` of compressed blocks; batches are composed from the rows of the current window,
+    and each read can serve a row up to `reuse` times, so oversampling costs reuse instead of reads.
+    Deterministic: `plan_view()` shows every batch. The lane holds the previous, current and two prefetching
+    windows: its host memory is [`memory_mb`][forebay.Window.memory_mb], about four pools.
 
     Args:
         reuse: Most times one read serves a row.
-        pool_mb: Resident pool size, MB (compressed, host).
+        pool_mb: Size of one window, MB of compressed bytes (the rows a batch is composed from).
         block_mb: Size of a block of adjacent rows read whole, MB.
         gpu_pool_mb: GPU decoded pool (images, item mode): device MB holding whole decoded images, so the
             further uses of a read are cut from it (fresh crop / flip) without decoding again. Images then
@@ -624,6 +675,14 @@ class Window:
     pool_mb: int = 256
     block_mb: int = 16
     gpu_pool_mb: int = 0
+
+    @property
+    def memory_mb(self) -> int:
+        """Host memory the lane's window reader holds, MB.
+
+        `4 x (pool_mb + block_mb) + 2 x block_mb`, at least 256 (compressed bytes; decoding happens per
+        batch)."""
+        return max(256, 4 * (self.pool_mb + self.block_mb) + 2 * self.block_mb)
 
 
 @dataclass(frozen=True)
@@ -1258,9 +1317,9 @@ class Pipeline:
 
         Unreadable / undecodable samples are replaced or skipped (`batch["failures"]`, `batch["skipped"]`);
         `max_failures` (total) or `max_failure_rate` raise once exceeded. Loader knobs left `None` keep this
-        pipeline's values (defaults: threads = this machine's cores (`forebay.host.cores()`; 6 fixed threads left
-        half a 16-core A100 box idle), lookahead 4, max_batches_out 4, io_limit 16); a tuning's knobs win over
-        them.
+        pipeline's values (defaults: threads = this process's share of the cores: `forebay.host.cores()`, divided
+        among a data-parallel plan's ranks on this machine (one per visible GPU, up to the world size) and among
+        the lanes of a device list; lookahead 4, max_batches_out 4, io_limit 16); a tuning's knobs win over them.
 
         Args:
             device: A CUDA device (index, `"cuda"`, `"cuda:N"` or a `torch.device`), or a list of them: one
@@ -1481,27 +1540,33 @@ class Pipeline:
             if p.rule is not None:
                 raise ValueError("image buckets set the batch rule (one bucket per batch): drop rule=")
             groups = self._image_buckets().tolist()
-            if p.where is not None or isinstance(p.weights, Term):
+            if p.where is not None or isinstance(p.weights, Term) or p.epoch_size is not None:
                 attrs: Attributes | UnitAttributes = self.attributes()
-                w = compile_weights(attrs, p.where, p.weights if isinstance(p.weights, Term) else None,
-                                    p.epoch_size).tolist()
+                wa = compile_weights(attrs, p.where, p.weights if isinstance(p.weights, Term) else None)
+                if p.weights is not None and not isinstance(p.weights, Term):
+                    wa = wa * np.asarray(p.weights, float)
+                if p.epoch_size is not None:
+                    wa = wa * (p.epoch_size / wa.sum())
+                w = wa.tolist()
             else:
                 w = None if p.weights is None else [float(x) for x in p.weights]
             return w, Homogeneous().spec(), RulePolicy.STRICT.value, groups
         rule = None if p.rule is None else p.rule.spec()
         policy = RulePolicy.CARRY.value if p.rule is None else p.rule.policy.value
         on_attr = p.rule is not None and p.rule.attr is not None
-        uses_attrs = p.where is not None or isinstance(p.weights, Term) or on_attr
+        uses_attrs = p.where is not None or isinstance(p.weights, Term) or on_attr or p.epoch_size is not None
         if not uses_attrs:
             w = None if p.weights is None or isinstance(p.weights, Term) else [float(x) for x in p.weights]
             self._check_label_rule(None if w is None else np.asarray(w))
             return w, rule, policy, None
         units = self.unit_attributes()
         attrs = units or self.attributes()
-        w = compile_weights(attrs, p.where, p.weights if isinstance(p.weights, Term) else None, p.epoch_size)
+        w = compile_weights(attrs, p.where, p.weights if isinstance(p.weights, Term) else None)
         if p.weights is not None and not isinstance(p.weights, Term):
             pw = np.asarray(p.weights, float)
             w = w * (pw[units.row] if units is not None and len(pw) != attrs.rows else pw)
+        if p.epoch_size is not None:
+            w = w * (p.epoch_size / w.sum())
         groups = rule_groups(attrs, p.rule) if on_attr and p.rule is not None else None
         if groups is not None and p.rule is not None:
             _check_rule_feasible(p.rule, np.asarray(groups)[np.asarray(w) > 0], p.batch)
@@ -2094,6 +2159,7 @@ class Pipeline:
         import time
 
         lib = self._lib
+        post = self._epoch_post()
 
         while True:
             t = time.perf_counter()
@@ -2107,6 +2173,8 @@ class Pipeline:
                 rec("python.wait", w0, st["step_ns"])
             else:
                 item = next(gen)
+            if post is not None:
+                item = post(item)
             item = lib.finish(item)  # (to_numpy: the host copies count as loader time)
             now = time.perf_counter()
             st["waits"].append(now - t)
@@ -2119,6 +2187,46 @@ class Pipeline:
             if self._max_failures is not None or self._max_failure_rate is not None:
                 self._check_failures(st, item)
             yield item
+
+    def _epoch_post(self) -> Callable[[_Step], _Step] | None:
+        """What every delivered batch gets from the plan.
+
+        Its items' `epoch` and, at a `Last.PARTIAL` epoch's end, only its real items (each per-item value cut
+        to them: views, no copies).
+
+        None for a pipeline of device sub-pipelines (theirs did it)."""
+        if self._devices and len(self._devices) > 1:
+            return None
+        partial = self.plan.last is Last.PARTIAL
+        local = self.plan.local_batch
+        planner: list[_Planner] = []
+
+        def get() -> _Planner:
+            if not planner:
+                if "_planner" not in self._state:
+                    self._state["_planner"] = self._planner()
+                planner.append(self._state["_planner"])
+            return planner[0]
+
+        p = self.plan
+        if p.last is Last.DROP and p.window is None and p.weights is None and p.where is None and p.epoch_size is None:
+            rows = int(get().len)
+            if rows < p.batch:
+                raise ValueError(f"Plan(last=fb.Last.DROP): an epoch of {rows} items holds no whole batch of {p.batch}")
+
+        def post(item: _Step) -> _Step:
+            step, b = item
+            if not isinstance(b, dict):
+                return item
+            if "epoch" not in b and "position" in b:
+                b["epoch"] = get().epochs_of([int(x) for x in b["position"]])
+            if partial:
+                n = get().valid(step)
+                if n < local:
+                    b = _narrow(b, n, local)
+            return step, b
+
+        return post
 
     def _check_failures(self, st: _Stats, item: _Step) -> None:
         """Raise once the failure budget (to_torch max_failures / max_failure_rate) is exceeded."""
@@ -2527,10 +2635,9 @@ class Pipeline:
             decode = VideoDecode.CPU if self._device is None else VideoDecode.NVDEC
         threads = vd.cpu_threads
         if threads is None:
-            from forebay.host import cores
 
             threads = (0 if decode is VideoDecode.NVDEC else self._worker_threads() if self._device is None
-                       else max(1, cores() // 2))
+                       else max(1, self._process_cores() // 2))
         return decode, 0 if decode is VideoDecode.CPU else vd.sessions, threads
 
     def _unit_table(self) -> tuple[list[int], list[float], list[float]] | None:
@@ -2604,23 +2711,36 @@ class Pipeline:
 
         One per pipeline (made on first use), so the knob holds and pipelines in one process do not share
         workers."""
-        from forebay.host import cores
-
-        n = cores() if self._tuning is None or self._tuning.stage_threads is None else int(self._tuning.stage_threads)
+        n = (self._process_cores() if self._tuning is None or self._tuning.stage_threads is None
+             else int(self._tuning.stage_threads))
         pool = self._state.get("_stage_pool")
         if pool is None or pool.threads != max(1, n):
             pool = self._state["_stage_pool"] = _forebay.CpuPool(n)
         return pool
 
+    def _process_cores(self) -> int:
+        """This process's share of the machine's cores.
+
+        `forebay.host.cores()`, divided among the data-parallel processes that share the machine.
+
+        A data-parallel plan (`rank` size > 1) on a GPU counts one process per visible GPU, up to the world
+        size (torchrun: every rank sees every GPU of its node)."""
+        from forebay.host import cores
+
+        n, size = cores(), self.plan.rank[0]
+        if size > 1 and (self._device is not None or self._devices):
+            gpus = getattr(_forebay, "cuda_device_count", lambda: 0)()
+            if gpus > 1:
+                n = max(1, n // min(size, gpus))
+        return n
+
     def _worker_threads(self) -> int:
         """The decode / worker threads of one lane.
 
-        The set threads (to_torch(threads=), a Tuning), else this
-        machine's cores. (A100 box, 16 cores, rn18 input: threads 6 / 12 / 16 = 11.1k / 22.2k / 25.2k img/s
+        The set threads (to_torch(threads=), a Tuning), else this process's share of the cores
+        (`_process_cores`). (A100 box, 16 cores, rn18 input: threads 6 / 12 / 16 = 11.1k / 22.2k / 25.2k img/s
         from a bake, 10.7k / 18.6k / 17.6k as-is.)"""
-        from forebay.host import cores
-
-        return cores() if self._threads is None else self._threads
+        return self._process_cores() if self._threads is None else self._threads
 
     def _lane_threads(self, lanes: int) -> int:
         """Decode threads per image lane when `lanes` run at once.
@@ -2628,12 +2748,10 @@ class Pipeline:
         The pipeline's threads, at most
         the cores shared among the lanes, at least 2 (7 AV2 cameras x 6 threads = 42 on 12 cores
         ran no faster than 2 each)."""
-        from forebay.host import cores
-
         if lanes <= 1:
             return self._worker_threads()
 
-        return max(2, min(self._worker_threads(), cores() // lanes))
+        return max(2, min(self._worker_threads(), self._process_cores() // lanes))
 
     def _image_args(self, gpu: bool = True) -> tuple[tuple[str, int], _LaneKw]:
         """ImageLane / ImagePlanner arguments of this pipeline."""
@@ -2722,6 +2840,9 @@ class Pipeline:
             kw["window_lens"] = list(self._window_lens)
         if weights is not None:
             kw["weights"] = weights
+        if p.last is not Last.WRAP:
+            self._check_last(weights)
+            kw["last"] = p.last.value
         if p.window is not None or rule is not None:
             # (a rule / bucket plan without a window of its own: Window()'s pool. Its arena holds four
             # pools resident - 1.1 GiB for kohya's buckets - but smaller pools carried more leftovers
@@ -2734,6 +2855,24 @@ class Pipeline:
             kw.update(window_reuse=w.reuse, window_pool_mb=pool_mb, window_block_mb=w.block_mb, rule=rule or "none",
                       rule_policy=policy, groups=groups)
         return kw
+
+    def _check_last(self, weights: Sequence[float] | None) -> None:
+        """Raise when the plan's `last` cannot apply.
+
+        Bucketed batches (a bucket's items wait for the bucket to fill, across epochs), or `Last.DROP` with an
+        epoch smaller than one batch."""
+        p = self.plan
+        vd, au, im = self._video, self._audio, self._image
+        bucketed = ((im is not None and im.buckets) or (vd is not None and (vd.buckets or vd.sample_buckets))
+                    or (au is not None and (au.buckets or au.budget is not None)))
+        if bucketed:
+            raise ValueError(f"Plan(last={p.last}) does not apply to bucketed batches (a bucket's items wait for "
+                             "the bucket to fill, across epochs); for audio budgets use Budget(flush_epochs=True)")
+        if p.last is Last.DROP and p.window is None:
+            uses = float(sum(weights)) if weights is not None else None
+            if uses is not None and uses < p.batch:
+                raise ValueError(f"Plan(last=fb.Last.DROP): an epoch of {uses:.0f} uses holds no whole batch of "
+                                 f"{p.batch}")
 
     def _data_bytes(self) -> int | None:
         """The dataset's stored bytes (its manifest's blob lengths; None when not local / unknown).
@@ -2789,9 +2928,9 @@ class Pipeline:
     def epoch_bounds(self, epoch: int = 0) -> tuple[int, int]:
         """Return the `[first, end)` global steps of `epoch`.
 
-        The stream never drops samples: on a classic plan whose epoch is not a multiple of the global batch,
-        the step at the boundary carries the next epoch's first samples (it belongs to the epoch of its first
-        sample).
+        With `Plan(last=fb.Last.WRAP)` (the default) on a classic plan whose epoch is not a multiple of the global
+        batch, the step at the boundary carries the next epoch's first samples (it belongs to the epoch of its
+        first sample); with `DROP` / `PARTIAL` every step holds one epoch's items.
 
         Args:
             epoch: The epoch.
@@ -2879,6 +3018,18 @@ class Pipeline:
         Raises:
             ValueError: A name in `columns` is not an attribute."""
         view = self._plan_view(steps, start, shuffle, resolve, media_sample)
+        if self.plan.last is Last.PARTIAL and "slot" in view.samples and len(view.samples["slot"]):
+            # (a partial epoch end's padding slots are not delivered: drop them from the view)
+            if "_planner" not in self._state:
+                self._state["_planner"] = self._planner()
+            pl, step = self._state["_planner"], view.samples["step"]
+            valid = {int(t): pl.valid(int(t)) for t in np.unique(step)}
+            keep = view.samples["slot"] < np.asarray([valid[int(t)] for t in step])
+            if not keep.all():
+                n = len(keep)
+                view.samples = {k: v[keep] if len(v) == n else v for k, v in view.samples.items()}
+                if "samples" in view.steps:
+                    view.steps["samples"] = np.asarray([valid[int(t)] for t in view.steps["step"]])
         if columns:
             units = self.unit_attributes()
             attrs: Attributes | UnitAttributes = units or self.attributes()

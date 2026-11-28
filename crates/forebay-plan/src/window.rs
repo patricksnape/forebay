@@ -15,13 +15,15 @@
 //!    keyed phase: the i-th of a unit's k uses in the window gets a key in [i/k, (i+1)/k), so repeated
 //!    uses of one unit spread evenly across the window instead of clustering. Batches are then formed
 //!    greedily under the batch rule; uses a window cannot place follow the rule's policy.
-//! 5. The last partial batch of an epoch is completed with the epoch's first uses (at most G - 1
-//!    extra uses), so every epoch is independent of the others.
+//! 5. The last partial batch of an epoch is completed with recently placed uses (at most G - 1
+//!    extra uses), so every epoch is independent of the others ([`Last::Wrap`]); [`Last::Drop`]
+//!    leaves it out, [`Last::Partial`] marks the extra uses as padding ([`WindowPlan::valid`]).
 //!
 //! Batches are global (all data-parallel ranks): rank r of dp takes the contiguous slice
 //! [r * G / dp, (r + 1) * G / dp), so the batches do not depend on the world size.
 use crate::items::Repeats;
 use crate::philox::{key, philox4x32_10, unit_f64};
+use crate::plan::Last;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
@@ -166,6 +168,8 @@ pub struct WindowBatch {
     pub uses: Vec<Use>,
     /// The batch satisfies the rule.
     pub well_formed: bool,
+    /// Real uses (a prefix of `uses`; the rest are a Partial epoch end's padding).
+    pub real: usize,
 }
 
 /// Per-epoch summary.
@@ -209,6 +213,8 @@ struct Progress {
     prev_placed: BTreeMap<u32, Vec<Use>>,
     /// The epoch's first uses (a batch for a strict epoch that dropped everything).
     first: Vec<Use>,
+    /// (batch index, real uses) of a Partial epoch's padded last batch.
+    padded: Option<(usize, usize)>,
     copy_next: FastMap<u64, u32>,
     next_window: u32,
     done: bool,
@@ -224,6 +230,7 @@ pub struct WindowPlan {
     /// First global step of epoch e (grown on demand).
     starts: Mutex<Vec<u64>>,
     cache: Mutex<Option<(u32, Arc<Epoch>)>>,
+    last: Last,
 }
 
 fn bits(seed: u64, a: u32, b: u32, c: u32, tag: u32) -> [u32; 4] {
@@ -259,7 +266,14 @@ impl WindowPlan {
             repeats,
             starts: Mutex::new(vec![0]),
             cache: Mutex::new(None),
+            last: Last::Wrap,
         }
+    }
+
+    /// The same plan with epoch ends handled by `last` (before any batch is composed).
+    pub fn with_last(mut self, last: Last) -> Self {
+        self.last = last;
+        self
     }
 
     pub fn config(&self) -> &WindowConfig {
@@ -362,13 +376,18 @@ impl WindowPlan {
     pub fn batch(&self, s: u64) -> WindowBatch {
         let (e, k) = self.locate(s);
         let ep = self.epoch(e);
-        let (window, uses, well_formed) = {
+        let (window, uses, well_formed, real) = {
             let mut p = ep.progress.lock().unwrap();
             assert!(
                 self.ensure(e, &ep, &mut p, k as usize),
                 "step {s} located in epoch {e}"
             );
-            p.batches[k as usize].clone()
+            let (w, u, ok) = p.batches[k as usize].clone();
+            let real = match p.padded {
+                Some((i, r)) if i == k as usize => r,
+                _ => u.len(),
+            };
+            (w, u, ok, real)
         };
         WindowBatch {
             step: s,
@@ -376,6 +395,7 @@ impl WindowPlan {
             window,
             uses,
             well_formed,
+            real,
         }
     }
 
@@ -389,7 +409,13 @@ impl WindowPlan {
         let mut b = self.batch(s);
         let n = (g / dp) as usize;
         b.uses = b.uses[rank as usize * n..(rank as usize + 1) * n].to_vec();
+        b.real = b.real.saturating_sub(rank as usize * n).min(n);
         b
+    }
+
+    /// Real (not padding) uses of rank `rank` of `dp` in step `s` (see [`WindowBatch::real`]).
+    pub fn valid(&self, s: u64, dp: u64, rank: u64) -> u64 {
+        self.rank_batch(s, dp, rank).real as u64
     }
 
     /// Block reads of epoch `e`'s window `w`: (block, read index within the block).
@@ -680,6 +706,7 @@ impl WindowPlan {
             stats,
             carry,
             first,
+            padded,
             ..
         } = &mut *p;
         // Leftovers of the last window: a partial batch, completed from the most recent full batch
@@ -703,6 +730,13 @@ impl WindowPlan {
             let take = rest.len().min(g);
             let mut b: Vec<Use> = rest.drain(..take).collect();
             let need = g - b.len();
+            if need > 0 && self.last == Last::Drop && !batches.is_empty() {
+                stats.dropped += b.len() as u64;
+                continue;
+            }
+            if need > 0 && self.last == Last::Partial {
+                *padded = Some((batches.len(), b.len()));
+            }
             if need > 0 {
                 stats.filled += need as u64;
                 let src = if recent.is_empty() {
@@ -1584,5 +1618,39 @@ mod tests {
             let tiled: Vec<Use> = (0..4).flat_map(|r| p.rank_batch(s, 4, r).uses).collect();
             assert_eq!(g, tiled);
         }
+    }
+
+    #[test]
+    fn drop_and_partial_epoch_ends() {
+        // 1000 units, batches of 16: 62 whole batches + 8 left over.
+        let wrap = plan(1000, 8, None, 1, 64, Rule::None);
+        let drop = plan(1000, 8, None, 1, 64, Rule::None).with_last(Last::Drop);
+        let part = plan(1000, 8, None, 1, 64, Rule::None).with_last(Last::Partial);
+        assert_eq!(wrap.epoch_steps(0), 63);
+        assert_eq!(drop.epoch_steps(0), 62);
+        assert_eq!(part.epoch_steps(0), 63);
+        assert_eq!(drop.epoch_stats(0).dropped, 8);
+        for s in 0..62 {
+            assert_eq!(drop.batch(s).uses, wrap.batch(s).uses);
+            assert_eq!(part.valid(s, 1, 0), 16);
+        }
+        assert_eq!(part.batch(62).uses, wrap.batch(62).uses);
+        assert_eq!(part.valid(62, 1, 0), 8);
+        assert_eq!(wrap.valid(62, 1, 0), 16);
+        assert_eq!(
+            (0..4).map(|r| part.valid(62, 4, r)).collect::<Vec<_>>(),
+            [4, 4, 0, 0]
+        );
+        // The real uses of a Partial epoch are its every use once.
+        let mut units: Vec<u64> = (0..63)
+            .flat_map(|s| {
+                let b = part.batch(s);
+                b.uses[..b.real].to_vec()
+            })
+            .map(|u| u.unit)
+            .collect();
+        units.sort();
+        assert_eq!(units, (0..1000).collect::<Vec<_>>());
+        assert_eq!(drop.batch(62).epoch, 1);
     }
 }

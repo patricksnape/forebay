@@ -119,23 +119,23 @@ loop keeps alive (a list of tensors) hold their buffers: [Memory](memory.md).
 
 Every rank builds the same `Plan` with `rank=(world_size, rank)` and reads its slice of each global batch
 ([Multi-GPU](../guides/multi-gpu.md)); `batch` is the global batch. Nothing is shared between the ranks'
-pipelines, so the machine's cores are the shared resource, and the default does not share them: `threads` is
-**one per core of the process**, and every rank of a node sees the same cores. Eight ranks on a 32-core node
-each start 32 decode threads. Split them:
+pipelines, so the machine's cores are the shared resource. By default a data-parallel GPU pipeline takes its
+share: `forebay.host.cores()` divided by the number of ranks on the node, counted as the GPUs the process sees
+(up to the world size). Under `torchrun`, where every rank sees every GPU of its node, eight ranks on a
+32-core, 8-GPU node take 4 decode threads each. When each rank sees only its own GPU
+(`CUDA_VISIBLE_DEVICES` set per rank), forebay cannot count the ranks: give each rank its cores, by
+`threads=` or by pinning the rank's CPU affinity before building the pipeline (`forebay.host.cores()` reads
+the affinity mask and the cgroup limits, so a scheduler that pins ranks, such as SLURM with
+`--cpu-bind`, needs nothing more).
 
 ```python
-import os
-from forebay.host import cores
-
-local = int(os.environ["LOCAL_RANK"])
-threads = max(cores() // int(os.environ["LOCAL_WORLD_SIZE"]), 1)
-pipe = fb.Pipeline(plan).image(size=224).to_torch(local, threads=threads)
+pipe = fb.Pipeline(plan).image(size=224).to_torch(local, threads=cores_for_this_rank)
 ```
 
-`forebay.host.cores()` reads the CPU affinity mask and the cgroup limits, so pinning each rank to its own
-cores (`os.sched_setaffinity`) before building the pipeline has the same effect. `fb.tune` run on one rank
-with the real thread budget finds the per-rank value, and one saved `Tuning` profile (it holds `threads` and
-`lookahead` too) can be loaded by every rank.
+`fb.tune` run on one rank with the real thread budget finds the per-rank value, and one saved `Tuning`
+profile (it holds `threads` and `lookahead` too) can be loaded by every rank. Several pipelines in one
+process (training and evaluation iterating at the same time) each take the process's share: give the
+second one fewer `threads`.
 
 What scales with the number of GPUs, and what does not:
 
@@ -149,8 +149,8 @@ What scales with the number of GPUs, and what does not:
 ## One process, several GPUs
 
 `pipe.to_torch([0, 1, 2, 3])` starts one lane per device in this process and delivers a list of per-device
-batches. `threads` is per lane, so four lanes at the default start four times the cores' worth of threads: set
-it to `cores() // 4`. Your loop is one Python thread stepping all devices, which is the usual reason to prefer
+batches. By default the lanes split the process's cores between them (four lanes on 32 cores: 8 threads each);
+a `threads=` you pass is per lane. Your loop is one Python thread stepping all devices, which is the usual reason to prefer
 torchrun for more than a couple of GPUs; the data side is the same in both
 ([Multi-GPU](../guides/multi-gpu.md#one-process-several-gpus)).
 
@@ -224,7 +224,7 @@ Start from what you see. "GPU idle between steps" is only a loader problem if th
 | GPU idle between steps, `explain` says `loader-bound` | the loader is the limit: read the first finding | the rows below |
 | GPU idle, `explain` says `training-bound` | the loader keeps up; the idle is in your step (host syncs, small kernels) | profile the step (`fb.trace`, Nsight); a faster loader gains nothing; `ceiling(step)` |
 | CPU at 100 %, decode threads busy | decode-bound ("Image decode is CPU-bound", "Use more decode threads") | `fb.tune` (threads); [`bake_for`](bake.md) at the training size; `jpeg=fb.Jpeg.GPU` / `HARDWARE` on a GPU with a JPEG engine; FBZC for PNG; more cores per GPU |
-| CPU at 100 %, but many pipelines or ranks on one box | threads oversubscribed: each pipeline starts one thread per core | `threads=cores() // n`, or pin affinity per rank |
+| CPU at 100 %, but many pipelines or ranks on one box | threads oversubscribed: ranks that each see one GPU, or several pipelines at once, each take every core | `threads=cores() // n`, or pin affinity per rank ([torchrun](#several-gpus-one-process-per-gpu-torchrun)) |
 | CPU at 100 %, in your `.python` function | the function holds the GIL | `threads=` only helps if it releases the GIL; move work to a lane, `.map` or a kernel |
 | low read throughput on object storage, GET counts high | one GET per item | `shuffle=fb.Runs(k)` / `Blocks`, a window plan, `bake_for`, packed shards; `io_limit` |
 | low read throughput, drive busy, bytes read well above bytes used | read amplification of a global shuffle | bake in plan order, runs / blocks ([`over_read` and `read/use`](#local-nvme-larger-than-ram)) |

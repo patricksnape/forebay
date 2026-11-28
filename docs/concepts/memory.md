@@ -131,7 +131,8 @@ current window, the one before it (for carried uses) and two prefetching residen
 4 x (pool_mb + block_mb) + 2 x block_mb    (at least 256 MiB)
 ```
 
-with the defaults, 1.1 GiB of host memory, not 256 MiB. The pool is clipped to the dataset's stored size
+with the defaults, 1.1 GiB of host memory, not 256 MiB ([`Window.memory_mb`][forebay.Window.memory_mb] computes
+it). The pool is clipped to the dataset's stored size
 plus one block, so a small dataset does not pay for a pool it cannot fill. A smaller arena would deadlock,
 so the bound is not tunable below this; to use less, lower `pool_mb` (each halving halves the arena, and
 costs reuse: fewer rows sit in the pool to draw from). `Window(gpu_pool_mb=)` is the VRAM

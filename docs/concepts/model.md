@@ -100,9 +100,21 @@ several GPUs passes a list of devices to `.to_torch([...])`: device `i` is data-
 
 ## Epochs
 
-The plan is a continuous stream of steps. It does not stop at an epoch boundary and does not drop the
-last partial batch: when the epoch's length is not a multiple of the global batch, the step at the
-boundary carries the first items of the next epoch. A step belongs to the epoch of its first item.
+The plan is a stream of steps. What happens at an epoch's end, when the epoch's length is not a multiple
+of the global batch, is the plan's `last` ([`fb.Last`][forebay.options.Last]):
+
+| `Plan(last=)` | the epoch's last step | every item once per epoch | every batch full |
+|---|---|---|---|
+| `fb.Last.WRAP` (default) | carries on into the next epoch's first items; a step belongs to the epoch of its first item | yes | yes |
+| `fb.Last.DROP` | skipped: up to `batch - 1` items sit out the epoch (a different few each epoch when shuffled) | no | yes |
+| `fb.Last.PARTIAL` | holds only the epoch's remaining items, a smaller batch | yes | no |
+
+`WRAP` suits training (no item is lost and no step is short). `PARTIAL` is exact evaluation: one pass is
+every item exactly once. Each batch's `epoch` holds its items' epochs. On a data-parallel plan, a `PARTIAL`
+step's items are the first of its global batch, so ranks get unequal shares of the last step, some possibly
+none (an empty batch): sum the per-rank counts rather than averaging per-rank means. Bucketed batches
+(`.image(buckets=)`, video and audio buckets, audio budgets) take only `WRAP`: a bucket's items wait for the
+bucket to fill.
 
 ```python
 --8<-- "snippets/model_epochs.py"
@@ -114,8 +126,10 @@ step 0 items per epoch: [100, 0]
 step 1 items per epoch: [100, 0]
 step 2 items per epoch: [56, 44]
 step 3 items per epoch: [0, 100]
-epoch 0 steps [0, 1, 2]
-epoch 1 steps [3, 4, 5]
+epoch 0 (step, epochs in it): [(0, [0]), (1, [0]), (2, [0, 1])]
+epoch 1 (step, epochs in it): [(3, [1]), (4, [1]), (5, [1, 2])]
+fb.Last.DROP epoch bounds: [(0, 2), (2, 4)] batch sizes of epoch 0: [100, 100]
+fb.Last.PARTIAL epoch bounds: [(0, 3), (3, 6)] batch sizes of epoch 0: [100, 100, 56]
 ```
 
 | call | gives |
@@ -145,7 +159,7 @@ Iterating yields `(step, batch)`. `batch` is a dict with three kinds of entries:
    [`Pipeline.fields`][forebay.Pipeline.fields] (category codes as `int64`, numbers as `float32`; the
    names of the codes are in `pipe.attributes().names[...]`).
 3. **Metadata** about where each item came from: `row` (the dataset row), `position` (in the item
-   stream), `failures` and `skipped` (below), and lane-specific keys such as `crop` (the crop box in
+   stream), `epoch` (each item's epoch), `failures` and `skipped` (below), and lane-specific keys such as `crop` (the crop box in
    source pixels), `start` (video), `unit`, `bucket`, `length` (audio).
 
 ```python
@@ -162,11 +176,12 @@ failures  int                    0
 skipped   int                    0
 kind      Tensor  torch.int64    (8,)
 quality   Tensor  torch.float32  (8,)
+epoch     list                   [0, 0, 0, 0, 0, 0, 0, 0]
 ['cat', 'dog', 'fox', 'owl']
 ```
 
 Data arrays are tensors of the output library on the device; the small per-sample metadata (`row`,
-`position`) is host-side. Augmentation stages modify entries (`image` after `.augment`) or add them
+`position`, `epoch`) is host-side. Augmentation stages modify entries (`image` after `.augment`) or add them
 (`.mixup` mixes `image` and adds soft targets in `target`, `.heatmaps` adds `heatmap`, `.text` can add tokens); the reference for each
 method lists what it adds. `batch["row"]` is the key back to your own data: index a side table with it.
 

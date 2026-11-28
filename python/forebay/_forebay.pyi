@@ -52,7 +52,7 @@ __all__ = [
     "ExprKind", "ExprOp", "ShapeItem", "BindKind", "Binding", "OutputSpec", "Launch", "KernelSpec", "BoxBlur",
     "Noise", "NoiseDist", "MosaicSpec", "mixup_draws", "GeoOp", "WarpFlag", "Role", "Jitter", "Gamma", "Blur",
     "Erase", "Occlude", "Normalize", "AugSpec", "RaSpec", "EraseMode", "AugFlag", "RaKind", "LutOp", "RaOp",
-    "randaugment_draws", "augment_draws", "Tokenizer", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present",
+    "randaugment_draws", "augment_draws", "Tokenizer", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count",
     "register_triton_kernel", "triton_kernel_source", "nvtx_enabled", "nvtx_push", "nvtx_pop", "trace_dump",
     "trace_start", "trace_record", "encode_blob", "manifest_open", "decode_blob", "png_to_fbzc", "decode_lossless",
     "GpuTensor", "HostTensor", "DeviceView", "ImageLane", "ImagePlanner", "AudioPlanner", "VideoPlanner", "TensorPlanner",
@@ -622,6 +622,10 @@ def cuda_driver_present() -> bool:
     The CUDA build imports without a driver; GPU lanes and stages raise `RuntimeError` then."""
 
 
+def cuda_device_count() -> int:
+    """Return the GPUs visible to this process (after `CUDA_VISIBLE_DEVICES`); 0 without a driver."""
+
+
 def cuda_synchronize(device: int) -> None:
     """Wait until all work queued on CUDA device `device` is done.
 
@@ -724,6 +728,22 @@ class GpuTensor:
         Raises:
             ValueError: `stream` is `0`, negative or otherwise not a stream.
             RuntimeError: The tensor was already exported.
+        """
+        ...
+    def narrow(self, n: int) -> GpuTensor:
+        """The first `n` entries along the leading dimension: a view of the same memory.
+
+        Consumes this tensor and returns the new one (if the call fails with `ValueError`, this tensor
+        stays usable).
+
+        Args:
+            n: Entries to keep, `0 <= n <= shape[0]`.
+
+        Returns:
+            The narrowed tensor.
+
+        Raises:
+            ValueError: `n` is out of range or the tensor is 0-dimensional.
         """
         ...
     def reinterpret(self, dtype: str, shape: Sequence[int]) -> GpuTensor:
@@ -840,6 +860,22 @@ class HostTensor:
         Raises:
             RuntimeError: The tensor was handed over.
             ValueError: It is `bfloat16` (no NumPy dtype).
+        """
+        ...
+    def narrow(self, n: int) -> HostTensor:
+        """The first `n` entries along the leading dimension: a view of the same memory.
+
+        Consumes this tensor and returns the new one (if the call fails with `ValueError`, this tensor
+        stays usable).
+
+        Args:
+            n: Entries to keep, `0 <= n <= shape[0]`.
+
+        Returns:
+            The narrowed tensor.
+
+        Raises:
+            ValueError: `n` is out of range or the tensor is 0-dimensional.
         """
         ...
     def reinterpret(self, dtype: str, shape: Sequence[int]) -> HostTensor:
@@ -1005,7 +1041,7 @@ class ImageLane:
         window_block_mb: int = ...,
         rule: str = ...,
         rule_policy: str = ...,
-        weights: Sequence[float] | None = ...,
+        weights: Sequence[float] | None = ..., last: str = ...,
         groups: Sequence[int] | None = ...,
         gpu_pool_mb: int = ...,
         crop_mode: str = ...,
@@ -1078,7 +1114,7 @@ class ImagePlanner:
         window_block_mb: int = ...,
         rule: str = ...,
         rule_policy: str = ...,
-        weights: Sequence[float] | None = ...,
+        weights: Sequence[float] | None = ..., last: str = ...,
         groups: Sequence[int] | None = ...,
         blob: str = ...,
         tuning: _TuningKw | None = ...,
@@ -1089,6 +1125,8 @@ class ImagePlanner:
     @property
     def len(self) -> int: ...
     def epoch_first_step(self, e: int) -> int: ...
+    def valid(self, step: int) -> int: ...
+    def epochs_of(self, positions: Sequence[int]) -> list[int]: ...
     #: (samples, steps) column tables.
     def tables(self, steps: int, start: int | None = ..., shuffle: str | None = ...) -> tuple[_Columns, _Columns]: ...
     def read_plan(self, steps: int, shuffle: str | None = ..., gap: int | None = ...,
@@ -1129,7 +1167,7 @@ class VideoPlanner:
         short: str = ...,
         segments: tuple[float, float, float] | None = ...,
         table: tuple[Sequence[int], Sequence[float], Sequence[float]] | None = ...,
-        weights: Sequence[float] | None = ...,
+        weights: Sequence[float] | None = ..., last: str = ...,
         buckets: Sequence[tuple[int, int, int]] | None = ...,
         sample_buckets: Sequence[int] | None = ...,
         index_cache: bool = ...,
@@ -1157,6 +1195,8 @@ class VideoPlanner:
     @property
     def len(self) -> int: ...
     def epoch_first_step(self, e: int) -> int: ...
+    def valid(self, step: int) -> int: ...
+    def epochs_of(self, positions: Sequence[int]) -> list[int]: ...
     def tables(self, steps: int, start: int | None = ..., resolve: bool = ..., shuffle: str | None = ...,
                media_sample: int = ...) -> tuple[_Columns, _Columns]: ...
 
@@ -1193,7 +1233,7 @@ class VideoLane:
         short: str = ...,
         segments: tuple[float, float, float] | None = ...,
         table: tuple[Sequence[int], Sequence[float], Sequence[float]] | None = ...,
-        weights: Sequence[float] | None = ...,
+        weights: Sequence[float] | None = ..., last: str = ...,
         buckets: Sequence[tuple[int, int, int]] | None = ...,
         sample_buckets: Sequence[int] | None = ...,
         index_cache: bool = ...,
@@ -1255,7 +1295,7 @@ class TensorPlanner:
         window_block_mb: int = ...,
         rule: str = ...,
         rule_policy: str = ...,
-        weights: Sequence[float] | None = ...,
+        weights: Sequence[float] | None = ..., last: str = ...,
         groups: Sequence[int] | None = ...,
         tuning: _TuningKw | None = ...,
         window_lens: Sequence[int] | None = ...,
@@ -1263,6 +1303,8 @@ class TensorPlanner:
     @property
     def len(self) -> int: ...
     def epoch_first_step(self, e: int) -> int: ...
+    def valid(self, step: int) -> int: ...
+    def epochs_of(self, positions: Sequence[int]) -> list[int]: ...
     def tables(self, steps: int, start: int | None = ..., shuffle: str | None = ...) -> tuple[_Columns, _Columns]: ...
 
 @final
@@ -1292,7 +1334,7 @@ class TensorLane:
         window_block_mb: int = ...,
         rule: str = ...,
         rule_policy: str = ...,
-        weights: Sequence[float] | None = ...,
+        weights: Sequence[float] | None = ..., last: str = ...,
         groups: Sequence[int] | None = ...,
         tuning: _TuningKw | None = ...,
         window_lens: Sequence[int] | None = ...,
@@ -1337,7 +1379,7 @@ class AudioPlanner:
         window_block_mb: int = ...,
         rule: str = ...,
         rule_policy: str = ...,
-        weights: Sequence[float] | None = ...,
+        weights: Sequence[float] | None = ..., last: str = ...,
         groups: Sequence[int] | None = ...,
         tuning: _TuningKw | None = ...,
         decoded_pool_mb: int = ...,
@@ -1346,6 +1388,8 @@ class AudioPlanner:
     @property
     def len(self) -> int: ...
     def epoch_first_step(self, e: int) -> int: ...
+    def valid(self, step: int) -> int: ...
+    def epochs_of(self, positions: Sequence[int]) -> list[int]: ...
     def tables(self, steps: int, start: int | None = ..., shuffle: str | None = ...) -> tuple[_Columns, _Columns]: ...
 
 @final
@@ -1377,7 +1421,7 @@ class AudioLane:
         window_block_mb: int = ...,
         rule: str = ...,
         rule_policy: str = ...,
-        weights: Sequence[float] | None = ...,
+        weights: Sequence[float] | None = ..., last: str = ...,
         groups: Sequence[int] | None = ...,
         tuning: _TuningKw | None = ...,
         decoded_pool_mb: int = ...,
@@ -1423,7 +1467,7 @@ class PatchPlanner:
         endpoint: str | None = ...,
         region: str | None = ...,
         manifest: str | None = ...,
-        weights: Sequence[float] | None = ...,
+        weights: Sequence[float] | None = ..., last: str = ...,
         gpu_decompress: bool | None = ...,
         nvcomp_lib: str | None = ...,
         decoded_pool_mb: int | None = ...,
@@ -1439,6 +1483,8 @@ class PatchPlanner:
     @property
     def epoch_patches(self) -> int: ...
     def epoch_first_step(self, e: int) -> int: ...
+    def valid(self, step: int) -> int: ...
+    def epochs_of(self, positions: Sequence[int]) -> list[int]: ...
     def volume(self, row: int) -> _VolumeInfo: ...
     def tables(self, steps: int, start: int = ...) -> tuple[_PatchColumns, _Columns]: ...
 
@@ -1472,7 +1518,7 @@ class PatchLane:
         endpoint: str | None = ...,
         region: str | None = ...,
         manifest: str | None = ...,
-        weights: Sequence[float] | None = ...,
+        weights: Sequence[float] | None = ..., last: str = ...,
         gpu_decompress: bool | None = ...,
         nvcomp_lib: str | None = ...,
         decoded_pool_mb: int | None = ...,
@@ -1519,7 +1565,7 @@ class RowSource:
         endpoint: str | None = ...,
         region: str | None = ...,
         manifest: str | None = ...,
-        weights: Sequence[float] | None = ...,
+        weights: Sequence[float] | None = ..., last: str = ...,
         window_reuse: int | None = ...,
         window_pool_mb: int | None = ...,
         window_block_mb: int | None = ...,
@@ -1532,6 +1578,8 @@ class RowSource:
     @property
     def columns(self) -> list[str]: ...
     def epoch_first_step(self, e: int) -> int: ...
+    def valid(self, step: int) -> int: ...
+    def epochs_of(self, positions: Sequence[int]) -> list[int]: ...
     #: Per step, its uses as (row, position, epoch, copy, seed).
     def steps(self, start: int, count: int) -> list[list[tuple[int, int, int, int, int]]]: ...
     #: Per row, per column: a Blob (bytes with copy=True), None when unreadable.

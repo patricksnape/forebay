@@ -139,6 +139,8 @@ pub struct VideoConfig {
     /// Expected repeats per epoch (fractional allowed): per video, or per unit for a unit table
     /// (one value per table entry; a table may still take one value per video).
     pub weights: Option<Vec<f64>>,
+    /// An epoch's last step when the epoch is not a multiple of the global batch.
+    pub last: forebay_plan::Last,
     /// Where clips start: anywhere (decode from the preceding keyframe) or on a keyframe.
     pub align: Align,
     /// Videos shorter than the clip.
@@ -283,6 +285,7 @@ impl VideoConfig {
             source: SourceKind::Manifest,
             units: VideoUnits::PerVideo,
             weights: None,
+            last: forebay_plan::Last::Wrap,
             align: Align::Random,
             short: Short::Pad,
             buckets: Vec::new(),
@@ -1977,9 +1980,29 @@ impl VideoPlanner {
     pub fn epoch_first_step(&self, e: u32) -> u64 {
         crate::epoch_first_step(
             self.model.window.as_ref().map(|(w, _)| &**w),
-            |e| self.model.plan.epoch_start(e),
-            self.cfg.batch as u64 * self.cfg.rank.size,
+            |e| self.model.plan.epoch_first_step(e),
             e,
+        )
+    }
+
+    /// This rank's real items in step `s` (see crate::valid_items).
+    pub fn valid(&self, s: u64) -> u64 {
+        crate::valid_items(
+            self.model.window.as_ref().map(|(w, _)| &**w),
+            |s, d, r| self.model.plan.valid(s, d, r),
+            self.cfg.rank,
+            s,
+        )
+    }
+
+    /// The epoch of each stream position (see crate::epochs_of).
+    pub fn epochs_of(&self, positions: &[u64]) -> Vec<u32> {
+        let plan = &self.model.plan;
+        crate::epochs_of(
+            self.model.window.as_ref().map(|(w, _)| &**w),
+            |p| plan.epoch_of(p),
+            self.cfg.batch as u64 * self.cfg.rank.size,
+            positions,
         )
     }
 
@@ -2364,20 +2387,23 @@ fn video_plan(
             }
         }
     };
-    let plan = Arc::new(Plan::new(
-        units,
-        repeats.clone(),
-        PlanConfig {
-            seed: cfg.seed,
-            global_batch: cfg.batch as u64 * cfg.rank.size,
-            shuffle,
-            sampler: Sampler::Clip {
-                len: 1.0,
-                align: cfg.align,
+    let plan = Arc::new(
+        Plan::new(
+            units,
+            repeats.clone(),
+            PlanConfig {
+                seed: cfg.seed,
+                global_batch: cfg.batch as u64 * cfg.rank.size,
+                shuffle,
+                sampler: Sampler::Clip {
+                    len: 1.0,
+                    align: cfg.align,
+                },
+                aug_epoch_offset: 0,
             },
-            aug_epoch_offset: 0,
-        },
-    ));
+        )
+        .with_last(cfg.last),
+    );
     Ok((plan, nu, bucket_videos, repeats))
 }
 
@@ -2575,14 +2601,17 @@ fn open_video(
                 .iter()
                 .map(|&r| (rows[r as usize].media.2 / per_video[r as usize].max(1)).max(1))
                 .collect();
-            let wp = Arc::new(crate::window_io::build_plan(
-                cfg.seed,
-                cfg.batch as u64 * cfg.rank.size,
-                &spec,
-                &lens,
-                repeats,
-                || Arc::new(ub.clone()),
-            )?);
+            let wp = Arc::new(
+                crate::window_io::build_plan(
+                    cfg.seed,
+                    cfg.batch as u64 * cfg.rank.size,
+                    &spec,
+                    &lens,
+                    repeats,
+                    || Arc::new(ub.clone()),
+                )?
+                .with_last(cfg.last),
+            );
             let (rows2, objects2) = (rows.clone(), objects.clone());
             let unit_row = Arc::new(unit_row);
             let reads: crate::window_io::UnitReads = Arc::new(move |u| {

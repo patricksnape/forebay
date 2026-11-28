@@ -1,0 +1,174 @@
+"""Plan(last=): an epoch's last step under WRAP (carry on into the next epoch), DROP (skip it) and PARTIAL (a smaller
+last batch: every item exactly once). Batches carry their items' epoch. CPU lanes always; the GPU lane with
+FOREBAY_GPU_TESTS=1."""
+import os
+
+import numpy as np
+import pytest
+
+import forebay as fb
+from forebay import _forebay
+
+pytestmark = pytest.mark.skipif(not hasattr(_forebay, "ImageLane"), reason="needs forebay's engine")
+gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA,
+                         reason="needs FOREBAY_GPU_TESTS=1 and a CUDA build of forebay")
+
+N, B = 61, 8
+
+
+@pytest.fixture(scope="module")
+def root(tmp_path_factory):
+    from PIL import Image
+
+    from forebay.tools.index_files import index_files
+
+    tmp = tmp_path_factory.mktemp("last")
+    d = tmp / "img" / "a"
+    d.mkdir(parents=True)
+    for i in range(N):
+        a = np.full((40, 52, 3), i * 4 % 256, np.uint8)
+        Image.fromarray(a).save(d / f"{i:03d}.jpg", quality=95)
+    out = str(tmp / "ds")
+    os.makedirs(out)
+    index_files(out, str(tmp / "img" / "**" / "*.jpg"))
+    return out
+
+
+def _pipe(root, last, shuffle=fb.Shuffle.GLOBAL, rank=(1, 0), batch=B, **kw):
+    plan = fb.Plan(fb.Dataset(root), batch=batch, seed=5, shuffle=shuffle, last=last, rank=rank, **kw)
+    return fb.Pipeline(plan).image(size=32, crop=fb.Crop.CENTER, crop_resize=32)
+
+
+def _epoch(p, epochs=1):
+    """Every batch of the first `epochs` epochs: [(step, rows, epochs, image shape)]."""
+    end = p.epoch_bounds(epochs - 1)[1]
+    out = []
+    it = iter(p)
+    for step, b in it:
+        out.append((step, [int(r) for r in b["row"]], list(b["epoch"]), tuple(b["image"].shape)))
+        if step + 1 == end:
+            break
+    it.close()
+    return out
+
+
+@pytest.mark.parametrize("dev", [None, pytest.param(0, marks=gpu)])
+def test_partial_is_every_item_once(root, dev):
+    p = _pipe(root, fb.Last.PARTIAL)
+    if dev is not None:
+        p = p.to_numpy(dev, threads=2)
+    assert p.epoch_bounds(0) == (0, 8) and p.epoch_bounds(1) == (8, 16) and len(p) == 8
+    got = _epoch(p, 2)
+    for e in (0, 1):
+        steps = [g for g in got if g[0] in range(8 * e, 8 * e + 8)]
+        rows = [r for g in steps for r in g[1]]
+        assert sorted(rows) == list(range(N)), e
+        assert all(ep == e for g in steps for ep in g[2])
+        assert [g[3][0] for g in steps] == [8] * 7 + [5]
+    assert got[7][3] == (5, 3, 32, 32)
+
+
+@pytest.mark.parametrize("dev", [None, pytest.param(0, marks=gpu)])
+def test_drop_skips_the_partial_step(root, dev):
+    p = _pipe(root, fb.Last.DROP, shuffle=fb.Shuffle.NONE)
+    if dev is not None:
+        p = p.to_numpy(dev, threads=2)
+    assert p.epoch_bounds(1) == (7, 14)
+    got = _epoch(p, 2)
+    assert [g[0] for g in got] == list(range(14))
+    assert all(g[3][0] == 8 for g in got)
+    assert [r for g in got[:7] for r in g[1]] == list(range(56))   # (storage order: rows 56..60 sit out)
+    assert [r for g in got[7:] for r in g[1]] == list(range(56))
+    assert [set(g[2]) for g in got] == [{0}] * 7 + [{1}] * 7
+
+
+def test_wrap_carries_on_and_reports_epochs(root):
+    got = _epoch(_pipe(root, fb.Last.WRAP, shuffle=fb.Shuffle.NONE), 1)
+    assert len(got) == 8 and all(g[3][0] == 8 for g in got)
+    assert got[7][1] == [56, 57, 58, 59, 60, 0, 1, 2]
+    assert got[7][2] == [0] * 5 + [1] * 3
+
+
+def test_partial_data_parallel_shares(root):
+    """Real items are a prefix of the global step: rank shares of the last 5 items with 4 ranks of 2."""
+    sizes = []
+    for r in range(4):
+        got = _epoch(_pipe(root, fb.Last.PARTIAL, rank=(4, r)), 1)
+        sizes.append([g[3][0] for g in got])
+    assert [s[-1] for s in sizes] == [2, 2, 1, 0]
+    assert all(s[:-1] == [2] * 7 for s in sizes)
+
+
+def test_partial_torch_cpu(root):
+    torch = pytest.importorskip("torch")
+    got = []
+    it = iter(_pipe(root, fb.Last.PARTIAL).to_torch("cpu", threads=2))
+    for step, b in it:
+        got.append(b)
+        if step == 7:
+            break
+    it.close()
+    assert isinstance(got[-1]["image"], torch.Tensor) and got[-1]["image"].shape[0] == 5
+    assert got[-1]["label"].shape[0] == 5 and len(got[-1]["row"]) == 5
+
+
+def test_last_validation(root):
+    with pytest.raises(TypeError, match="Last"):
+        fb.Plan(fb.Dataset(root), last="partial")
+    with pytest.raises(ValueError, match="whole batch"):
+        next(iter(_pipe(root, fb.Last.DROP, batch=64)))
+
+
+def test_plan_arguments_checked(root):
+    ds = fb.Dataset(root)
+    for bad in ((2, 2), (2, -1), (0, 0)):
+        with pytest.raises(ValueError, match="rank"):
+            fb.Plan(ds, rank=bad)
+    with pytest.raises(ValueError, match="batch"):
+        fb.Plan(ds, batch=0)
+    with pytest.raises(ValueError, match="epoch_size"):
+        fb.Plan(ds, epoch_size=0)
+
+
+def test_epoch_size_without_weights(root):
+    """epoch_size= alone sets the epoch's uses (each row equally often)."""
+    p = _pipe(root, fb.Last.WRAP, epoch_size=24)
+    assert p.steps_per_epoch(0) == 3
+    p = _pipe(root, fb.Last.WRAP, epoch_size=24, weights=[1.0] * 30 + [0.0] * 31)
+    rows = [r for g in _epoch(p, 1) for r in g[1]]
+    assert len(rows) == 24 and max(rows) < 30
+
+
+def test_partial_python_lane(root):
+    """The Python lane follows the same plan: every row once, the last batch smaller."""
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=B, seed=5, last=fb.Last.PARTIAL))
+         .python(lambda s: {"row2": s["row"] * 2}, threads=2))
+    rows, sizes = [], []
+    it = iter(p)
+    for step, b in it:
+        rows += [int(r) for r in b["row"]]
+        sizes.append(len(b["row"]))
+        assert len(b["row2"]) == len(b["row"]) and set(b["epoch"]) == {0}
+        if step == 7:
+            break
+    it.close()
+    assert sorted(rows) == list(range(N)) and sizes == [8] * 7 + [5]
+
+
+def test_window_plan_partial_and_drop(root):
+    for last, steps, tail in ((fb.Last.PARTIAL, 8, 5), (fb.Last.DROP, 7, 8)):
+        p = _pipe(root, last, window=fb.Window(reuse=1, pool_mb=8, block_mb=1))
+        assert p.steps_per_epoch(0) == steps
+        got = _epoch(p, 1)
+        assert len(got) == steps and got[-1][3][0] == tail
+        rows = [r for g in got for r in g[1]]
+        assert len(set(rows)) == len(rows) == N - (N % B if last is fb.Last.DROP else 0)
+
+
+def test_plan_view_shows_partial_batches(root):
+    v = _pipe(root, fb.Last.PARTIAL).plan_view(16)
+    per_step = np.bincount(v.samples["step"])
+    assert per_step.tolist() == [8] * 7 + [5] + [8] * 7 + [5]
+    assert sorted(v.samples["row"][v.samples["epoch"] == 0].tolist()) == list(range(N))
+    d = _pipe(root, fb.Last.DROP).plan_view(14)
+    assert np.bincount(d.samples["step"]).tolist() == [8] * 14

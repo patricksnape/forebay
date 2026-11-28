@@ -75,6 +75,8 @@ pub struct PatchConfig {
     pub plan_window: Option<crate::window_io::WindowSpec>,
     /// Expected uses per epoch of each volume, as multiples of `samples`; None: 1 each.
     pub weights: Option<Vec<f64>>,
+    /// An epoch's last step when the epoch is not a multiple of the global batch.
+    pub last: forebay_plan::Last,
     /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
     pub tuning: crate::Tuning,
     /// Decompress volume chunks on the GPU (nvCOMP zstd) and assemble patches there (a gather
@@ -115,6 +117,7 @@ impl PatchConfig {
             arena_bytes: 512 << 20,
             plan_window: None,
             weights: None,
+            last: forebay_plan::Last::Wrap,
             tuning: Default::default(),
             gpu_decompress: false,
             nvcomp_lib: None,
@@ -712,29 +715,35 @@ fn open_patches(cfg: &PatchConfig, rt: &tokio::runtime::Runtime) -> Result<Patch
             )));
         }
     }
-    let plan = Arc::new(Plan::new(
-        PerSample(n),
-        repeats_of(cfg, n)?,
-        PlanConfig {
-            seed: cfg.seed,
-            global_batch: cfg.batch as u64 * cfg.rank.size,
-            shuffle: cfg.shuffle,
-            sampler: Sampler::Whole,
-            aug_epoch_offset: 0,
-        },
-    ));
+    let plan = Arc::new(
+        Plan::new(
+            PerSample(n),
+            repeats_of(cfg, n)?,
+            PlanConfig {
+                seed: cfg.seed,
+                global_batch: cfg.batch as u64 * cfg.rank.size,
+                shuffle: cfg.shuffle,
+                sampler: Sampler::Whole,
+                aug_epoch_offset: 0,
+            },
+        )
+        .with_last(cfg.last),
+    );
     let window = match &cfg.plan_window {
         None => None,
         Some(spec) => {
             let lens: Vec<u64> = locs.iter().map(|l| l[0].2 as u64 + l[1].2 as u64).collect();
-            Some(Arc::new(crate::window_io::build_plan(
-                cfg.seed,
-                cfg.batch as u64 * cfg.rank.size,
-                spec,
-                &lens,
-                repeats_of(cfg, n)?,
-                || Arc::new(vec![0; n as usize]),
-            )?))
+            Some(Arc::new(
+                crate::window_io::build_plan(
+                    cfg.seed,
+                    cfg.batch as u64 * cfg.rank.size,
+                    spec,
+                    &lens,
+                    repeats_of(cfg, n)?,
+                    || Arc::new(vec![0; n as usize]),
+                )?
+                .with_last(cfg.last),
+            ))
         }
     };
     Ok(PatchModel {
@@ -862,9 +871,29 @@ impl PatchPlanner {
     pub fn epoch_first_step(&self, e: u32) -> u64 {
         crate::epoch_first_step(
             self.model.window.as_deref(),
-            |e| self.model.plan.epoch_start(e),
-            self.cfg.batch as u64 * self.cfg.rank.size,
+            |e| self.model.plan.epoch_first_step(e),
             e,
+        )
+    }
+
+    /// This rank's real items in step `s` (see crate::valid_items).
+    pub fn valid(&self, s: u64) -> u64 {
+        crate::valid_items(
+            self.model.window.as_deref(),
+            |s, d, r| self.model.plan.valid(s, d, r),
+            self.cfg.rank,
+            s,
+        )
+    }
+
+    /// The epoch of each stream position (see crate::epochs_of).
+    pub fn epochs_of(&self, positions: &[u64]) -> Vec<u32> {
+        let plan = &self.model.plan;
+        crate::epochs_of(
+            self.model.window.as_deref(),
+            |p| plan.epoch_of(p),
+            self.cfg.batch as u64 * self.cfg.rank.size,
+            positions,
         )
     }
 

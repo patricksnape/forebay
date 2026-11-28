@@ -130,6 +130,20 @@ class Shuffle(Option):
     """Storage order every epoch (evaluation)."""
 
 
+class Last(Option):
+    """What `Plan.last` does with an epoch's last step when the epoch is not a multiple of the batch."""
+    WRAP = "wrap"
+    """The step is filled up, every batch is full: a classic plan carries on into the next epoch's first
+    items, a window plan repeats recently read items of the same epoch."""
+    DROP = "drop"
+    """The last partial step is skipped: every batch is full and holds one epoch, but up to `batch - 1`
+    items sit out each epoch (a different few each epoch when shuffled)."""
+    PARTIAL = "partial"
+    """The last step holds only the epoch's remaining items: its batch is smaller (on a data-parallel plan,
+    each rank gets its share of them, possibly none). Every item exactly once per epoch: exact
+    evaluation."""
+
+
 @dataclass(frozen=True)
 class Runs:
     """`Plan.shuffle` spec: each batch is `batch / k` runs of `k` storage-adjacent items.
@@ -712,7 +726,7 @@ class Severity(Option):
     """Informational."""
 
 
-__all__ = ["Option", "Shuffle", "Runs", "Blocks", "RulePolicy", "Multi", "SourceKind", "Crop", "Resize",
+__all__ = ["Option", "Shuffle", "Last", "Runs", "Blocks", "RulePolicy", "Multi", "SourceKind", "Crop", "Resize",
            "ImageFormat", "Decompress", "Jpeg", "Interpolation", "Align", "Short", "VideoDecode", "Fit", "VideoCrop",
            "VideoOutput", "OnError", "Blobs", "DType", "BlobFilter", "Dist", "EraseMode", "MixupMode", "Coords", "Codec", "Role",
            "BakeOrder", "BakeStore", "Reads", "Gop", "Encoder", "X264Preset", "AttrKind", "Match", "Lane", "FindingKind", "Severity"]

@@ -36,13 +36,13 @@ def test_map_note_silent_without_stages():
     assert not r.summary and not r.findings
 
 
-def test_tensor_item_bytes_reads_pipeline_tensors():
+def test_tensor_item_bytes_reads_pipeline_tensors(tmp_path):
     """explain's tensor report sizes a sample from Pipeline._tensors as .tensor() records it (it
     unpacked 3 fields after a 4th, ragged, was added and failed on every tensor pipeline)."""
     import forebay as fb
     from forebay.explain import tensor_item_bytes
 
-    p = (fb.Pipeline(fb.Plan(fb.Dataset("/nonexistent"), batch=2)).tensor("a", fb.DType.BFLOAT16, (2, 3))
+    p = (fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), batch=2)).tensor("a", fb.DType.BFLOAT16, (2, 3))
          .tensor("b", fb.DType.FLOAT32, (4,)))
     assert tensor_item_bytes(p._tensors) == 2 * 3 * 2 + 4 * 4
 

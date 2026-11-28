@@ -48,10 +48,9 @@ few of the 32 held-out images.
 flip while decoding; `ColorJitter` and `Normalize` run as GPU (or CPU) stages. The evaluation plan uses
 `shuffle=fb.Shuffle.NONE` and `crop=fb.Crop.CENTER` (resize, then centre crop), so it reads the same images
 in the same order each time, and `val.epoch(0)` iterates exactly one pass and stops
-([Dataset, Plan, Pipeline](../concepts/model.md#epochs)). The held-out set is exactly one batch of 32; a
-set whose size is not a multiple of the batch would have its last step carry the first images of the
-next pass (plans have no drop-last or partial last batch), so choose a batch that divides the
-set, or drop the repeats yourself with `batch["row"]`.
+([Dataset, Plan, Pipeline](../concepts/model.md#epochs)). Its `last=fb.Last.PARTIAL` makes that pass every
+held-out image exactly once whatever the batch: the 32 images come in batches of 24 and 8. (The training
+plan keeps the default `fb.Last.WRAP`: every step full, the last step of an epoch completed from the next.)
 
 **The batch is ready on the device.** `batch["image"]` is a normalised `float32 [B, 3, H, W]` tensor and
 `batch["label"]` an `int64 [B]`, on the device the pipeline was given. There is no `.to(device)` and no
@@ -94,7 +93,8 @@ torch.cuda.set_device(local)
 
 # BATCH is global (a multiple of the world size); each rank reads BATCH // size of every step.
 train_plan = fb.Plan(fb.Dataset("data/train_ds"), batch=BATCH, seed=0, rank=(size, rank))
-val_plan = fb.Plan(fb.Dataset("data/val_ds"), batch=BATCH, seed=0, shuffle=fb.Shuffle.NONE, rank=(size, rank))
+val_plan = fb.Plan(fb.Dataset("data/val_ds"), batch=24, seed=0, shuffle=fb.Shuffle.NONE, last=fb.Last.PARTIAL,
+                   rank=(size, rank))
 train = fb.Pipeline(train_plan).image(size=SIZE).augment(fb.ColorJitter(0.2, 0.2), fb.Normalize(*STATS)).to_torch(local)
 val = fb.Pipeline(val_plan).image(size=SIZE, crop=fb.Crop.CENTER).augment(fb.Normalize(*STATS)).to_torch(local)
 
@@ -118,7 +118,9 @@ if rank == 0:
   returns the layout along the data dimension(s), to pass as `rank=(size, rank)`
   ([`fb.data_parallel`][forebay.data_parallel]).
 - **Every rank runs the same number of steps**, so collectives never wait for a rank that ran out of data.
-  The last batch of an epoch is not dropped: the step at an epoch boundary carries the first items of the next,
-  so there is no ragged final step.
+  In training (`fb.Last.WRAP`) every step is full. In the `fb.Last.PARTIAL` evaluation pass the last step's
+  items go to the first ranks; a rank can get an empty batch (`n` then adds 0), which is why the counts are
+  summed with `all_reduce` rather than averaged. Skip the forward pass for an empty batch if your model
+  cannot take one.
 - **One process, several GPUs** (a notebook, or `DataParallel`-style code): `to_torch([0, 1, ...])` makes one lane
   per device and each batch a list of per-device batches.

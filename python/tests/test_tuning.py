@@ -32,10 +32,10 @@ def test_forwarded_to_lane_args(tmp_path):
     assert default_grid(remote)["io_limit"] == [16, 32, 64, 128] and "io_limit" not in default_grid(pipe)
 
 
-def test_loader_knobs_override():
+def test_loader_knobs_override(tmp_path):
     import forebay as fb
 
-    pipe = fb.Pipeline(fb.Plan(fb.Dataset("/nonexistent"), batch=2)).tensor("x", fb.DType.FLOAT32, (4,))
+    pipe = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), batch=2)).tensor("x", fb.DType.FLOAT32, (4,))
     t = fb.Tuning(threads=11, lookahead=3)
     assert t.as_kw() == {}
     p = pipe.to_torch("cpu", threads=6, tuning=t)

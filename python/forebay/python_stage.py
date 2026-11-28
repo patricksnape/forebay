@@ -144,8 +144,11 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
     fields = None
     if pipe._fields:
         from forebay import _resolve_fields
+        from forebay.options import AttrKind
 
-        fields = _resolve_fields(pipe)
+        # (typed as the built-in lanes deliver them: categories int64, numbers float32)
+        fields = {k: (np.asarray(v, np.float32 if kind is AttrKind.NUMERIC else np.int64), kind)
+                  for k, (v, kind) in _resolve_fields(pipe).items()}
     cols = src.columns
     copy = spec.blobs is Blobs.BYTES
 

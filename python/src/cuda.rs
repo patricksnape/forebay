@@ -34,6 +34,18 @@ fn cuda_driver_present() -> bool {
     unsafe { cudarc::driver::sys::is_culib_present() }
 }
 
+/// GPUs visible to this process (CUDA_VISIBLE_DEVICES applied by the driver); 0 without a driver.
+#[pyfunction]
+fn cuda_device_count() -> usize {
+    if !cuda_driver_present() {
+        return 0;
+    }
+    cudarc::driver::result::init()
+        .ok()
+        .and_then(|_| cudarc::driver::CudaContext::device_count().ok())
+        .map_or(0, |n| n.max(0) as usize)
+}
+
 fn err<E: std::fmt::Display>(e: E) -> PyErr {
     PyRuntimeError::new_err(e.to_string())
 }
@@ -216,6 +228,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cuda_compute_capability, m)?)?;
     m.add_function(wrap_pyfunction!(cuda_synchronize, m)?)?;
     m.add_function(wrap_pyfunction!(cuda_driver_present, m)?)?;
+    m.add_function(wrap_pyfunction!(cuda_device_count, m)?)?;
     m.add_function(wrap_pyfunction!(register_triton_kernel, m)?)?;
     m.add_function(wrap_pyfunction!(triton_kernel_source, m)?)?;
     Ok(())

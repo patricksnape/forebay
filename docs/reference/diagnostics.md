@@ -22,3 +22,7 @@
 
 ::: forebay.debug
 
+
+::: forebay.host
+    options:
+      members: [limits, cores, available_ram_bytes, rss_bytes]

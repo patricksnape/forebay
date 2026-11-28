@@ -43,7 +43,7 @@ names) and `class` (the names), as torchvision's `ImageFolder`.
 ['class', 'label'] 256 rows
 {'image': Kind(codec=fb.Codec.JPEG, role=fb.Role.IMAGE, dtype=None, shape=None)}
 cat <- name of the first row's class
-0 (4, 3, 64, 64) ['crop', 'failures', 'label', 'photo', 'position', 'row', 'skipped']
+0 (4, 3, 64, 64) ['crop', 'epoch', 'failures', 'label', 'photo', 'position', 'row', 'skipped']
 ```
 
 `column=` names the blob column; it is also the batch key and what `Pipeline.image(column=)` reads.

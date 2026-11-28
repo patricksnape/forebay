@@ -5,13 +5,30 @@
 //! a (unit, copy). Step s covers the global positions [sG, (s + 1)G) for global batch G; data-parallel
 //! rank r of `dp` takes the contiguous slice [sG + r·G/dp, sG + (r + 1)·G/dp). The contents of a global
 //! step therefore do not depend on the world size, and ranks that share a dp rank (tensor/context/
-//! pipeline peers) get the same items. Nothing is dropped at epoch ends: a batch may straddle two
-//! epochs. Resume = ask for the next step; there is no iterator state to restore.
+//! pipeline peers) get the same items. By default ([`Last::Wrap`]) nothing is dropped at epoch ends:
+//! a batch may straddle two epochs. With [`Last::Drop`] / [`Last::Partial`] every epoch owns whole
+//! steps instead: stream position P of step s = P / G maps to the epoch holding that step, and an
+//! epoch's last step either is not planned (Drop) or ends with padding slots (Partial: the epoch's
+//! first items again, which consumers trim; see [`Plan::valid`]). Resume = ask for the next step;
+//! there is no iterator state to restore.
 use crate::items::{Repeats, Unit, Units};
 use crate::keys::ItemKeys;
 use crate::sampler::{Sampler, Selection};
 use crate::shuffle::{EpochOrder, Shuffle};
 use std::sync::Mutex;
+
+/// What an epoch's last step holds when the epoch is not a multiple of the global batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Last {
+    /// The step carries on into the next epoch's first items (one continuous stream).
+    #[default]
+    Wrap,
+    /// The epoch's last partial step is not planned (its items are skipped this epoch).
+    Drop,
+    /// The epoch's last step holds its remaining items, then padding slots (the epoch's first items
+    /// again) that consumers trim: [`Plan::valid`] counts the real ones.
+    Partial,
+}
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -47,7 +64,13 @@ pub struct Plan<U: Units> {
     starts: Mutex<Vec<u64>>,
     /// The most recently used epoch order (consecutive items almost always share it).
     order: Mutex<Option<(u32, EpochOrder)>>,
+    last: Last,
+    /// step_starts[e] = first global step of epoch e (Drop / Partial; grown on demand).
+    step_starts: Mutex<Vec<u64>>,
 }
+
+/// Consecutive empty epochs (fractional weights) after which a step is deemed never planned.
+const MAX_EMPTY_EPOCHS: u32 = 100_000;
 
 impl<U: Units> Plan<U> {
     pub fn new(units: U, repeats: Repeats, cfg: Config) -> Self {
@@ -64,7 +87,95 @@ impl<U: Units> Plan<U> {
             cfg,
             starts: Mutex::new(vec![0]),
             order: Mutex::new(None),
+            last: Last::Wrap,
+            step_starts: Mutex::new(vec![0]),
         }
+    }
+
+    /// The same plan with epoch ends handled by `last`.
+    pub fn with_last(mut self, last: Last) -> Self {
+        self.last = last;
+        self
+    }
+
+    pub fn last(&self) -> Last {
+        self.last
+    }
+
+    /// Steps of epoch `e` under Drop / Partial.
+    fn epoch_steps_owned(&self, e: u32) -> u64 {
+        let (n, g) = (self.epoch_len(e), self.cfg.global_batch);
+        match self.last {
+            Last::Drop => n / g,
+            _ => n.div_ceil(g),
+        }
+    }
+
+    /// First global step of epoch `e`: under Wrap the first step whose first item is in epoch `e`
+    /// (ceil(first position / G)); under Drop / Partial the epoch's own first step.
+    pub fn epoch_first_step(&self, e: u32) -> u64 {
+        if self.last == Last::Wrap {
+            return self.epoch_start(e).div_ceil(self.cfg.global_batch);
+        }
+        let mut s = self.step_starts.lock().unwrap();
+        while s.len() <= e as usize {
+            let k = (s.len() - 1) as u32;
+            let next = s[k as usize] + self.epoch_steps_owned(k);
+            s.push(next);
+        }
+        s[e as usize]
+    }
+
+    /// (epoch, step within the epoch) of global step `step` under Drop / Partial.
+    fn locate_step(&self, step: u64) -> (u32, u64) {
+        let mut s = self.step_starts.lock().unwrap();
+        let mut empty = 0u32;
+        while *s.last().unwrap() <= step {
+            let k = (s.len() - 1) as u32;
+            let n = self.epoch_steps_owned(k);
+            empty = if n == 0 { empty + 1 } else { 0 };
+            assert!(
+                empty < MAX_EMPTY_EPOCHS,
+                "no epoch holds a whole batch of {} items (Last::Drop)",
+                self.cfg.global_batch
+            );
+            let next = s[k as usize] + n;
+            s.push(next);
+        }
+        let e = s.partition_point(|&x| x <= step) - 1;
+        (e as u32, step - s[e])
+    }
+
+    /// (epoch, position within the epoch) of stream position `p`, with Drop / Partial's step
+    /// layout (padding slots wrap to the epoch's first items).
+    fn locate_stream(&self, p: u64) -> (u32, u64) {
+        if self.last == Last::Wrap {
+            return self.locate(p);
+        }
+        let g = self.cfg.global_batch;
+        let (e, k) = self.locate_step(p / g);
+        let q = k * g + p % g;
+        let n = self.epoch_len(e);
+        (e, if q < n { q } else { q % n })
+    }
+
+    /// Real (not padding) items of data-parallel rank `dp_rank` of `dp_size` in step `step`: the
+    /// local batch except in a Partial epoch's last step (padding is a suffix of the global step,
+    /// so each rank's real items are a prefix of its slice, possibly empty).
+    pub fn valid(&self, step: u64, dp_size: u64, dp_rank: u64) -> u64 {
+        let g = self.cfg.global_batch;
+        let b = g / dp_size;
+        if self.last != Last::Partial {
+            return b;
+        }
+        let (e, k) = self.locate_step(step);
+        let real = self.epoch_len(e).saturating_sub(k * g).min(g);
+        real.saturating_sub(dp_rank * b).min(b)
+    }
+
+    /// Epoch of each stream position `p` (Drop / Partial: the epoch of its step).
+    pub fn epoch_of(&self, p: u64) -> u32 {
+        self.locate_stream(p).0
     }
 
     pub fn config(&self) -> &Config {
@@ -124,7 +235,7 @@ impl<U: Units> Plan<U> {
     /// (epoch, unit, copy) at global position `p`, through a caller-owned epoch-order cache (for
     /// scanning many positions on several threads without sharing the plan's cache).
     pub(crate) fn unit_at(&self, p: u64, cache: &mut Option<(u32, EpochOrder)>) -> (u32, u64, u32) {
-        let (epoch, q) = self.locate(p);
+        let (epoch, q) = self.locate_stream(p);
         let slot = match cache {
             Some((e, ord)) if *e == epoch => ord.slot(q),
             _ => {
@@ -145,7 +256,7 @@ impl<U: Units> Plan<U> {
 
     /// The item at global position `p`.
     pub fn item(&self, p: u64) -> Item {
-        let (epoch, q) = self.locate(p);
+        let (epoch, q) = self.locate_stream(p);
         let slot = self.slot(epoch, q);
         let (unit, copy) = self.repeats.locate(self.cfg.seed, epoch, slot);
         let span = self.units.unit(unit);
@@ -421,5 +532,88 @@ mod tests {
             a.keys.uniform(crate::keys::Op::Aug(0), 0),
             b.keys.uniform(crate::keys::Op::Aug(0), 0)
         );
+    }
+
+    #[test]
+    fn drop_and_partial_give_each_epoch_whole_steps() {
+        // 61 items per epoch, batches of 8: 7 whole steps + 5 left over.
+        let mk = |last| {
+            Plan::new(PerSample(61), Repeats::once(61), cfg(8, Shuffle::GLOBAL)).with_last(last)
+        };
+        let wrap = mk(Last::Wrap);
+        let drop = mk(Last::Drop);
+        let part = mk(Last::Partial);
+        assert_eq!(
+            (drop.epoch_first_step(1), drop.epoch_first_step(3)),
+            (7, 21)
+        );
+        assert_eq!(
+            (part.epoch_first_step(1), part.epoch_first_step(3)),
+            (8, 24)
+        );
+        assert_eq!(wrap.epoch_first_step(1), 8); // ceil(61 / 8)
+        for e in 0..3u32 {
+            // Drop: the epoch's first 56 items in order, each step one epoch.
+            let a = drop.epoch_first_step(e);
+            let got: Vec<u64> = (a..a + 7)
+                .flat_map(|s| drop.global_batch(s))
+                .map(|i| i.unit)
+                .collect();
+            let want: Vec<u64> = (0..56)
+                .map(|q| wrap.item(wrap.epoch_start(e) + q).unit)
+                .collect();
+            assert_eq!(got, want, "drop epoch {e}");
+            assert!(
+                (a..a + 7)
+                    .flat_map(|s| drop.global_batch(s))
+                    .all(|i| i.epoch == e)
+            );
+            // Partial: every item of the epoch once, then 3 padding slots (the epoch's first items).
+            let a = part.epoch_first_step(e);
+            let items: Vec<Item> = (a..a + 8).flat_map(|s| part.global_batch(s)).collect();
+            assert!(items.iter().all(|i| i.epoch == e));
+            let mut units: Vec<u64> = items[..61].iter().map(|i| i.unit).collect();
+            units.sort();
+            assert_eq!(units, (0..61).collect::<Vec<_>>());
+            assert_eq!(
+                items[61..].iter().map(|i| i.unit).collect::<Vec<_>>(),
+                items[..3].iter().map(|i| i.unit).collect::<Vec<_>>()
+            );
+            assert_eq!(part.valid(a + 7, 1, 0), 5);
+            assert_eq!(part.valid(a + 6, 1, 0), 8);
+            // Ranks: the real items are a prefix of the step; rank slices of 2.
+            let v: Vec<u64> = (0..4).map(|r| part.valid(a + 7, 4, r)).collect();
+            assert_eq!(v, [2, 2, 1, 0]);
+            assert_eq!(drop.valid(a, 4, 3), 2);
+        }
+        assert_eq!(drop.epoch_of(7 * 8), 1);
+        assert_eq!(part.epoch_of(7 * 8 + 7), 0);
+    }
+
+    #[test]
+    fn partial_and_drop_are_world_size_invariant_and_resumable() {
+        let w: Vec<f64> = (0..97).map(|i| 0.5 + (i % 3) as f64 * 0.75).collect();
+        for last in [Last::Drop, Last::Partial] {
+            let mk = || {
+                Plan::new(
+                    PerSample(97),
+                    Repeats::weighted(&w),
+                    cfg(24, Shuffle::GLOBAL),
+                )
+                .with_last(last)
+            };
+            let p = mk();
+            for step in [0u64, 3, 7, 11, 40] {
+                let global = p.global_batch(step);
+                for dp in [1u64, 2, 3, 4, 6, 8, 12, 24] {
+                    let joined: Vec<Item> =
+                        (0..dp).flat_map(|r| p.rank_batch(step, dp, r)).collect();
+                    assert_eq!(joined, global, "{last:?} step {step} dp {dp}");
+                }
+            }
+            let run: Vec<_> = p.steps(0, 4, 1).take(30).collect();
+            let q = mk();
+            assert_eq!(q.steps(17, 4, 1).take(13).collect::<Vec<_>>(), run[17..]);
+        }
     }
 }

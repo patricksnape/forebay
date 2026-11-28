@@ -23,7 +23,7 @@ pub use budget::{BatchBudget, BudgetBatch};
 pub use items::{BySample, PerSample, Repeats, Segments, Table, Unit, Units, buckets_by_edges};
 pub use keys::{ItemKeys, Op};
 pub use mesh::Mesh;
-pub use plan::{Config, Item, Plan};
+pub use plan::{Config, Item, Last, Plan};
 pub use sampler::{Align, NeedKeyframes, Pick, Resolved, Sampler, Selection};
 pub use shuffle::Shuffle;
 pub use window::{EpochStats, Layout, Policy, Rule, Use, WindowBatch, WindowConfig, WindowPlan};

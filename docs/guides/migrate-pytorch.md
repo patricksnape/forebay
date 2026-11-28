@@ -46,7 +46,7 @@ directory names:
 4 steps per epoch; ['cat', 'dog', 'fox', 'owl']
 epoch 0 (64, 3, 64, 64) torch.float32 cuda:0 mean 0.19 std 1.18 labels [64, 64, 64, 64]
 epoch 1 (64, 3, 64, 64) torch.float32 cuda:0 mean 0.15 std 1.22 labels [64, 64, 64, 64]
-batch keys: ['crop', 'failures', 'image', 'label', 'position', 'row', 'skipped']
+batch keys: ['crop', 'epoch', 'failures', 'image', 'label', 'position', 'row', 'skipped']
 ```
 
 What corresponds to what:
@@ -59,8 +59,8 @@ What corresponds to what:
   equal); the draws do not: torch seeds every worker's RNG separately, forebay draws each sample's crop and
   jitter from `(seed, the sample's position in the stream)`. A seed gives the same augmented batches in every
   run, on any machine and thread count, but not the batches torch would give for that seed.
-- There is no `drop_last` in the forebay loop and no epoch loop: `len(pipe)` is the steps of epoch 0, and
-  `pipe.epoch(e)` iterates one epoch's steps ([below](#samplers-shuffling-epochs)).
+- There is no epoch loop: `len(pipe)` is the steps of epoch 0, and `pipe.epoch(e)` iterates one epoch's
+  steps. `drop_last` is the plan's `last=` ([below](#samplers-shuffling-epochs)).
 - A batch is a `dict`, not a tuple: `batch["image"]`, `batch["label"]` (both on the device already, ready on
   your current CUDA stream), plus `row` (the dataset row of each sample, the key back to your own data),
   `position`, and the failure counters ([What a batch contains](../concepts/model.md#what-a-batch-contains)).
@@ -80,7 +80,7 @@ What corresponds to what:
 | `pin_memory` | (always, internally) | |
 | `persistent_workers` | (nothing to persist) | lanes start when iteration starts; see [epochs](#samplers-shuffling-epochs) |
 | `collate_fn` | the lane's batch layout; `.map`; `.python(collate=)` | [below](#batches-and-collate) |
-| `drop_last` | none | the stream has no last partial batch ([below](#samplers-shuffling-epochs)) |
+| `drop_last` | `Plan(last=)` | `fb.Last.DROP` is `drop_last=True`, `fb.Last.PARTIAL` is `drop_last=False`; the default `fb.Last.WRAP` fills the last batch from the next epoch ([below](#samplers-shuffling-epochs)) |
 | `generator`, `worker_init_fn`, `multiprocessing_context` | `Plan(seed=)` | no processes; no worker state to seed |
 | `timeout` | none | |
 
@@ -110,7 +110,7 @@ views, and collates the returns. Here is a torch `Dataset` over the toy files an
 
 ```text
 torch  : {'img': ((32, 32, 32, 3), 'torch.uint8'), 'label': ((32,), 'torch.int64')}
-forebay: {'img': ((32, 32, 32, 3), 'torch.uint8', 'cuda'), 'label': ((32,), 'torch.int32', 'cuda')}
+forebay: {'img': ((32, 32, 32, 3), 'torch.uint8', 'cuda'), 'label': ((32,), 'torch.int64', 'cuda')}
 ```
 
 Differences to know:
@@ -125,7 +125,7 @@ Differences to know:
   ([Custom kernels and .map](kernels.md#which-to-use)).
 - The returned batch stays on the host unless `device=` is given.
 - Dataset columns named with `.fields(...)` are keys of the sample dict, and the collated batch holds them as
-  arrays (a `label` from `.python` is `int32`, where the image lane delivers `int64`).
+  arrays (categories `int64`, numbers `float32`, as the built-in lanes deliver them).
 
 To keep using an existing `Dataset` class that cannot be turned into a manifest (a database cursor, an
 in-memory structure), index its sample ids as a table and look the sample up inside `.python(fn)` by
@@ -156,7 +156,9 @@ gives:
 epoch 0 and 1: same rows True | different order True
 Shuffle.NONE: epoch 0 == epoch 1 == [0, 1, 2] ... True
 global batch 64 on 2 ranks: slices of 32 == the 1-rank batch: True
-step 2: epoch of each item [0, 1] counts [56, 44]
+fb.Last.WRAP: step sizes [100, 100, 100, 100] | epochs of step 2 [0, 1]
+fb.Last.DROP: step sizes [100, 100, 100, 100] | epochs of step 2 [1]
+fb.Last.PARTIAL: step sizes [100, 100, 56, 100] | epochs of step 2 [0]
 ```
 
 (The snippet only plans: [`plan_view`][forebay.Pipeline.plan_view] shows what a pipeline will read without a
@@ -168,13 +170,13 @@ batch, so the sequence of global batches is the same for 1, 2 or 8 GPUs and the 
 number of GPUs. Nothing is padded: the stream is continuous and every rank runs the same number of steps.
 The global batch must divide by the world size (`ValueError` otherwise).
 
-**`drop_last`.** forebay does not drop the last partial batch and does not shorten it: the stream does not stop
-at an epoch boundary, so the step that crosses it holds the last items of epoch `e` and the first of epoch
-`e + 1` (above: 56 and 44). Every step has exactly `batch` items and every sample is used once per epoch.
-For training that is `drop_last=True` without the dropped samples. For exact once-through evaluation either
-pick a batch that divides the dataset, or ignore the items past the boundary: the image lane's batch carries
-`position`, the item's place in the stream, and `plan_view(...).samples["epoch"]` lists each planned item's
-epoch. (`epoch_size=` does not shorten an epoch without `weights=`.)
+**`drop_last`.** The plan's `last=` says what an epoch's last step holds when the epoch is not a multiple of
+the batch. The default, `fb.Last.WRAP`, has no counterpart in torch: the step carries on into the next epoch
+(above: 56 items of epoch 0 and 44 of epoch 1), so every step is full and every sample is used once per
+epoch. `fb.Last.DROP` is `drop_last=True`, and `fb.Last.PARTIAL` is `drop_last=False`: a smaller last batch,
+so one pass over an evaluation set is every item exactly once. Unlike `DistributedSampler`, `PARTIAL` does not
+pad the ranks to equal counts: the last step's items go to the first ranks, and the others get fewer or
+none.
 
 **Epoch loops.** `for step, batch in pipe` is one iteration that never ends, so lanes are started once; validation
 is run when `step` reaches an epoch bound. `pipe.epoch(e)` is a fresh iteration of exactly that epoch's steps
@@ -316,7 +318,8 @@ to deliver the same batches as their canonical loaders.
   `where`, weights, rules, units, windows). A sampler that needs state from the training loop (online hard
   example mining, curriculum learning by loss) cannot steer it; the plan is fixed ahead of the step. The lever
   is `where=` or `weights=` over [annotations](annotations.md) you update between runs, in a new `Plan`.
-- **`drop_last`.** The stream is continuous ([above](#samplers-shuffling-epochs)).
+- **`drop_last`.** `Plan(last=fb.Last.DROP)` or `fb.Last.PARTIAL`; the default carries the last step into
+  the next epoch ([above](#samplers-shuffling-epochs)).
 - **Per-batch collate functions for built-in lanes**, `worker_init_fn`, `get_worker_info`, `timeout`,
   `multiprocessing_context`: there are no worker processes.
 - **Ops not in the table.** `AutoAugment`, `TrivialAugment`, `AugMix`, elastic and optical distortions, 3D

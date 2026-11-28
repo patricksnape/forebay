@@ -5,11 +5,12 @@ Read from the CPU affinity mask, cgroup v2 or v1 limits and /proc/meminfo, which
 Some sandboxes hide their limits (gVisor-based containers such as Modal's report the host's RAM and
 cores, with no cgroup files). There, state them once per process with forebay.host.limits(cores=,
 ram_gb=); everything in forebay that sizes itself to the machine (default thread counts, fb.tune's
-RAM budget and grids, explain's advice, bake's memory checks) reads them from here.
+RAM budget and grids, explain's advice, bake's memory checks) reads them from here. A pipeline's default
+thread count is its process's share of `cores()` (see `Pipeline.to_torch`).
 
 The built-in stages on the CPU run on a worker pool: a pipeline's own (`fb.Tuning(stage_threads=)`,
-default all cores), or, for direct calls outside a pipeline, one of `cores()` workers shared by the
-process (`stage_pool`)."""
+default the process's share of the cores), or, for direct calls outside a pipeline, one of `cores()`
+workers shared by the process (`stage_pool`)."""
 from __future__ import annotations
 
 import os

@@ -22,7 +22,7 @@ sample's stream position):
 ```
 
 ```text
-['bright', 'crop', 'failures', 'flip', 'image', 'label', 'position', 'row', 'skipped']
+['bright', 'crop', 'epoch', 'failures', 'flip', 'image', 'label', 'position', 'row', 'skipped']
 torch.float32 (8, 3, 64, 64) from torch.uint8
 gain [1.128, 0.586, 1.005, 0.84]
 matches the keyed draw: True

@@ -54,18 +54,48 @@ impl Default for Rank {
     }
 }
 
-/// First global step of epoch `e`: a window plan's own epoch start, else (classic plans: one
-/// continuous stream, a step may straddle an epoch boundary) the first step whose first item is in
-/// epoch `e`, i.e. ceil(first position of the epoch / global batch).
+/// First global step of epoch `e`: a window plan's own epoch start, else the classic plan's
+/// ([`forebay_plan::Plan::epoch_first_step`]: with `Last::Wrap` one continuous stream, a step may
+/// straddle an epoch boundary and belongs to the epoch of its first item).
 pub fn epoch_first_step(
     window: Option<&forebay_plan::WindowPlan>,
-    classic_epoch_start: impl FnOnce(u32) -> u64,
-    global_batch: u64,
+    classic_first_step: impl FnOnce(u32) -> u64,
     e: u32,
 ) -> u64 {
     match window {
         Some(wp) => wp.epoch_start(e),
-        None => classic_epoch_start(e).div_ceil(global_batch.max(1)),
+        None => classic_first_step(e),
+    }
+}
+
+/// This rank's real items in step `s` (all of its local batch but in a `Last::Partial` epoch's
+/// last step, whose padding the consumer trims).
+pub fn valid_items(
+    window: Option<&forebay_plan::WindowPlan>,
+    classic_valid: impl FnOnce(u64, u64, u64) -> u64,
+    rank: Rank,
+    s: u64,
+) -> u64 {
+    match window {
+        Some(wp) => wp.valid(s, rank.size, rank.rank),
+        None => classic_valid(s, rank.size, rank.rank),
+    }
+}
+
+/// The epoch of each stream position (a batch's `positions`): a window plan's step epoch, else the
+/// classic plan's ([`forebay_plan::Plan::epoch_of`]).
+pub fn epochs_of(
+    window: Option<&forebay_plan::WindowPlan>,
+    classic_epoch_of: impl Fn(u64) -> u32,
+    global_batch: u64,
+    positions: &[u64],
+) -> Vec<u32> {
+    match window {
+        Some(wp) => positions
+            .iter()
+            .map(|&p| wp.locate(p / global_batch.max(1)).0)
+            .collect(),
+        None => positions.iter().map(|&p| classic_epoch_of(p)).collect(),
     }
 }
 

@@ -390,6 +390,8 @@ pub struct ImageConfig {
     /// Expected uses per epoch of each planned item (0 = excluded); None: every item once. Used by
     /// the classic and window plans alike.
     pub weights: Option<Vec<f64>>,
+    /// An epoch's last step when the epoch is not a multiple of the global batch.
+    pub last: forebay_plan::Last,
     /// Merge reads of one batch whose gap is at most this: whole runs with block shuffle, whole
     /// clips for frame clips (Lance pads blobs to 64-byte alignment, so neighbouring rows are
     /// often a few bytes apart; with a gap of 0 a 32-frame clip was ~17 GETs instead of one).
@@ -452,6 +454,7 @@ impl ImageConfig {
             merge_batches: 0,
             window: None,
             weights: None,
+            last: forebay_plan::Last::Wrap,
             gpu_pool_bytes: 0,
             pool_sizes: None,
             item_sizes: None,
@@ -2450,6 +2453,7 @@ fn window_plan(
             )
         },
     )
+    .map(|wp| wp.with_last(cfg.last))
 }
 
 /// A clip unit's reads: every row's frame, and the rows' extras (clips with an extra column).
@@ -2483,6 +2487,8 @@ fn clip_unit_reads(
 pub struct ImagePlanner {
     cfg: ImageConfig,
     model: ReadModel,
+    /// The configured plan (built on first use: epoch bounds, valid items, epochs).
+    plan: std::sync::OnceLock<Plan<PerSample>>,
 }
 
 /// Per planned sample (image, or clip of `rows` rows), in step order.
@@ -2533,6 +2539,11 @@ pub struct StepTable {
 type StepReads = (Vec<forebay_plan::Item>, Vec<Read>, Vec<u64>);
 
 impl ImagePlanner {
+    fn plan(&self) -> &Plan<PerSample> {
+        self.plan
+            .get_or_init(|| image_plan(&self.cfg, self.model.n_items, self.cfg.shuffle))
+    }
+
     pub fn new(cfg: ImageConfig) -> Result<Self> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -2577,6 +2588,7 @@ impl ImagePlanner {
                 group,
             },
             cfg,
+            plan: Default::default(),
         })
     }
 
@@ -2727,9 +2739,29 @@ impl ImagePlanner {
     pub fn epoch_first_step(&self, e: u32) -> u64 {
         crate::epoch_first_step(
             self.model.window.as_deref(),
-            |e| image_plan(&self.cfg, self.model.n_items, self.cfg.shuffle).epoch_start(e),
-            self.cfg.batch as u64 * self.cfg.rank.size,
+            |e| self.plan().epoch_first_step(e),
             e,
+        )
+    }
+
+    /// This rank's real items in step `s` (see crate::valid_items).
+    pub fn valid(&self, s: u64) -> u64 {
+        crate::valid_items(
+            self.model.window.as_deref(),
+            |s, d, r| self.plan().valid(s, d, r),
+            self.cfg.rank,
+            s,
+        )
+    }
+
+    /// The epoch of each stream position (see crate::epochs_of).
+    pub fn epochs_of(&self, positions: &[u64]) -> Vec<u32> {
+        let plan = self.plan();
+        crate::epochs_of(
+            self.model.window.as_deref(),
+            |p| plan.epoch_of(p),
+            self.cfg.batch as u64 * self.cfg.rank.size,
+            positions,
         )
     }
 
@@ -2994,6 +3026,7 @@ fn image_plan(cfg: &ImageConfig, n_items: u64, shuffle: Shuffle) -> Plan<PerSamp
             aug_epoch_offset: 0,
         },
     )
+    .with_last(cfg.last)
 }
 
 impl ImageLane {

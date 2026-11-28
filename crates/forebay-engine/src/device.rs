@@ -392,6 +392,20 @@ impl DeviceTensor {
     }
 
     /// The same bytes as `dtype` with `shape` (contiguous tensors; the byte count must match).
+    /// Keep the first `n` entries along the leading dimension (same memory, a prefix).
+    pub fn narrow(&mut self, n: i64) -> Result<()> {
+        match self.shape.first() {
+            Some(&d) if (0..=d).contains(&n) => {
+                self.shape[0] = n;
+                Ok(())
+            }
+            _ => Err(Error::Other(format!(
+                "narrow: {n} entries of a tensor of shape {:?}",
+                self.shape
+            ))),
+        }
+    }
+
     pub fn reinterpret(&mut self, dtype: DType, shape: Vec<i64>) -> Result<()> {
         if self.strides.is_some() {
             return Err(Error::Other("reinterpret: the tensor is strided".into()));
@@ -663,6 +677,20 @@ impl HostTensor {
     }
 
     /// The same bytes as `dtype` with `shape` (contiguous tensors; the byte count must match).
+    /// Keep the first `n` entries along the leading dimension (same memory, a prefix).
+    pub fn narrow(&mut self, n: i64) -> Result<()> {
+        match self.shape.first() {
+            Some(&d) if (0..=d).contains(&n) => {
+                self.shape[0] = n;
+                Ok(())
+            }
+            _ => Err(Error::Other(format!(
+                "narrow: {n} entries of a tensor of shape {:?}",
+                self.shape
+            ))),
+        }
+    }
+
     pub fn reinterpret(&mut self, dtype: DType, shape: Vec<i64>) -> Result<()> {
         if self.strides.is_some() {
             return Err(Error::Other("reinterpret: the tensor is strided".into()));

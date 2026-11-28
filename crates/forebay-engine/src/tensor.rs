@@ -86,6 +86,8 @@ pub struct TensorConfig {
     pub plan_window: Option<crate::window_io::WindowSpec>,
     /// Expected uses per epoch of each row (0 = excluded); None: every row once.
     pub weights: Option<Vec<f64>>,
+    /// An epoch's last step when the epoch is not a multiple of the global batch.
+    pub last: forebay_plan::Last,
     /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
     pub tuning: crate::Tuning,
 }
@@ -112,6 +114,7 @@ impl TensorConfig {
             io_limit: 32,
             plan_window: None,
             weights: None,
+            last: forebay_plan::Last::Wrap,
             tuning: Default::default(),
         }
     }
@@ -222,14 +225,17 @@ fn tensor_window(cfg: &TensorConfig, locs: &Locs) -> Result<Option<Arc<forebay_p
         .iter()
         .map(|r| r.iter().map(|l| l.2 as u64).sum())
         .collect();
-    Ok(Some(Arc::new(crate::window_io::build_plan(
-        cfg.seed,
-        cfg.batch as u64 * cfg.rank.size,
-        spec,
-        &lens,
-        repeats_of(cfg, n)?,
-        || Arc::new(vec![0; n as usize]),
-    )?)))
+    Ok(Some(Arc::new(
+        crate::window_io::build_plan(
+            cfg.seed,
+            cfg.batch as u64 * cfg.rank.size,
+            spec,
+            &lens,
+            repeats_of(cfg, n)?,
+            || Arc::new(vec![0; n as usize]),
+        )?
+        .with_last(cfg.last),
+    )))
 }
 
 /// Bytes in flight are the main knob, and the two kinds of source want opposite amounts. Local
@@ -268,17 +274,20 @@ pub fn inflight(cfg: &TensorConfig) -> (usize, usize) {
 }
 
 fn tensor_plan(cfg: &TensorConfig, shuffle: Shuffle, n: u64) -> Arc<Plan<PerSample>> {
-    Arc::new(Plan::new(
-        PerSample(n),
-        repeats_of(cfg, n).expect("weights checked when the lane was built"),
-        PlanConfig {
-            seed: cfg.seed,
-            global_batch: cfg.batch as u64 * cfg.rank.size,
-            shuffle,
-            sampler: Sampler::Whole,
-            aug_epoch_offset: 0,
-        },
-    ))
+    Arc::new(
+        Plan::new(
+            PerSample(n),
+            repeats_of(cfg, n).expect("weights checked when the lane was built"),
+            PlanConfig {
+                seed: cfg.seed,
+                global_batch: cfg.batch as u64 * cfg.rank.size,
+                shuffle,
+                sampler: Sampler::Whole,
+                aug_epoch_offset: 0,
+            },
+        )
+        .with_last(cfg.last),
+    )
 }
 
 /// Per planned item, in step order.
@@ -321,11 +330,27 @@ pub struct TensorPlanner {
 impl TensorPlanner {
     /// First global step of epoch `e` (see crate::epoch_first_step).
     pub fn epoch_first_step(&self, e: u32) -> u64 {
-        crate::epoch_first_step(
+        crate::epoch_first_step(self.window.as_deref(), |e| self.plan.epoch_first_step(e), e)
+    }
+
+    /// This rank's real items in step `s` (see crate::valid_items).
+    pub fn valid(&self, s: u64) -> u64 {
+        crate::valid_items(
             self.window.as_deref(),
-            |e| self.plan.epoch_start(e),
+            |s, d, r| self.plan.valid(s, d, r),
+            self.cfg.rank,
+            s,
+        )
+    }
+
+    /// The epoch of each stream position (see crate::epochs_of).
+    pub fn epochs_of(&self, positions: &[u64]) -> Vec<u32> {
+        let plan = &self.plan;
+        crate::epochs_of(
+            self.window.as_deref(),
+            |p| plan.epoch_of(p),
             self.cfg.batch as u64 * self.cfg.rank.size,
-            e,
+            positions,
         )
     }
 

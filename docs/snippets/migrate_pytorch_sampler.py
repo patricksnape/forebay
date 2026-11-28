@@ -24,9 +24,9 @@ one = planned(1)["row"].tolist()
 two = [planned(1, rank=(2, r))["row"].tolist() for r in range(2)]
 print("global batch 64 on 2 ranks: slices of", len(two[0]), "== the 1-rank batch:", two[0] + two[1] == one)
 
-# drop_last: the stream never ends an epoch early. With 100 per step the 3rd step of epoch 0 holds 56 of its rows
-# and the first 44 of epoch 1; position and epoch say which is which.
-s = planned(3, batch=100, shuffle=fb.Shuffle.NONE)
-last = s["step"] == 2
-print("step 2: epoch of each item", sorted(set(s["epoch"][last].tolist())), "counts",
-      [int((s["epoch"][last] == e).sum()) for e in (0, 1)])
+# drop_last: with 100 per step, the default plan's 3rd step holds the last 56 rows of epoch 0 and the first 44 of
+# epoch 1. Last.DROP is drop_last=True; Last.PARTIAL is drop_last=False (a smaller last batch).
+for last in (fb.Last.WRAP, fb.Last.DROP, fb.Last.PARTIAL):
+    s = planned(4, batch=100, shuffle=fb.Shuffle.NONE, last=last)
+    print(f"{last}: step sizes", [int((s["step"] == t).sum()) for t in range(4)],
+          "| epochs of step 2", sorted(set(s["epoch"][s["step"] == 2].tolist())))

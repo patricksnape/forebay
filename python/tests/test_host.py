@@ -93,11 +93,11 @@ def test_default_threads_follow_cores(monkeypatch):
     assert p.to_torch("cpu", threads=5)._worker_threads() == 5
 
 
-def test_tune_thread_grid_relative_to_cores(monkeypatch):
+def test_tune_thread_grid_relative_to_cores(monkeypatch, tmp_path):
     from forebay import tuning
 
     monkeypatch.setattr(tuning, "cores", lambda: 16)
     import forebay as fb
 
-    g = tuning.default_grid(fb.Pipeline(fb.Plan(fb.Dataset("/tmp/x"), batch=2)).image(size=64))
+    g = tuning.default_grid(fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), batch=2)).image(size=64))
     assert g["threads"] == [8, 12, 16, 24]
