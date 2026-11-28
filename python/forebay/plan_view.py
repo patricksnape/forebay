@@ -433,7 +433,14 @@ def _table(con: sqlite3.Connection, name: str, cols: Mapping[str, Sequence[Any] 
     types = {k: "INTEGER" if np.asarray(v).dtype.kind in "biu" else "REAL" if np.asarray(v).dtype.kind == "f"
              else "TEXT" for k, v in cols.items()}
     con.execute(f"CREATE TABLE {name} ({', '.join(f'\"{k}\" {types[k]}' for k in names)})")
-    rows = zip(*(np.asarray(cols[k]).tolist() for k in names))
+    def values(v: Sequence[Any] | NDArray) -> list[Any]:
+        a = np.asarray(v)
+        # SQLite integers are signed 64-bit: uint64 columns (per-sample seeds) are stored as their int64 bit
+        # pattern (`value & 0xFFFFFFFFFFFFFFFF` in SQL, or `.astype(np.uint64)` in numpy, gives them back).
+        out: list[Any] = (a.view(np.int64) if a.dtype == np.uint64 else a).tolist()
+        return out
+
+    rows = zip(*(values(cols[k]) for k in names))
     con.executemany(f"INSERT INTO {name} VALUES ({', '.join('?' * len(names))})", rows)
 
 

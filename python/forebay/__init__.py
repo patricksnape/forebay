@@ -1447,6 +1447,7 @@ class Pipeline:
         uses_attrs = p.where is not None or isinstance(p.weights, Term) or on_attr
         if not uses_attrs:
             w = None if p.weights is None or isinstance(p.weights, Term) else [float(x) for x in p.weights]
+            self._check_label_rule(None if w is None else np.asarray(w))
             return w, rule, policy, None
         units = self.unit_attributes()
         attrs = units or self.attributes()
@@ -1457,12 +1458,28 @@ class Pipeline:
         groups = rule_groups(attrs, p.rule) if on_attr and p.rule is not None else None
         if groups is not None and p.rule is not None:
             _check_rule_feasible(p.rule, np.asarray(groups)[np.asarray(w) > 0], p.batch)
+        elif p.rule is not None and not isinstance(p.units, UnitTable) and units is None:
+            self._check_label_rule(np.asarray(w))
         if isinstance(p.units, UnitTable):
             # Row-level spec over a unit table: one value per unit (the lane takes table weights per unit).
             vid = np.asarray(p.units.video, np.int64)
             w = w[vid]
             groups = None if groups is None else groups[vid]
         return w.tolist(), rule, policy, None if groups is None else groups.tolist()
+
+    def _check_label_rule(self, w: NDArray | None) -> None:
+        """Check a batch rule over the rows' labels (`attr=None`) against the labels of the kept rows (`w > 0`)."""
+        rule = self.plan.rule
+        if rule is None or rule.attr is not None or not isinstance(rule, (Distinct, PerBatch)):
+            return
+        try:
+            a = self.attributes()
+        except (FileNotFoundError, KeyError):  # (no attribute table: the planner reads the labels itself)
+            return
+        if "label" not in a:
+            return
+        labels = np.asarray(a["label"])
+        _check_rule_feasible(rule, labels if w is None or len(w) != len(labels) else labels[w > 0], self.plan.batch)
 
     def geometric(self, *ops: _GeometricOp, targets: Mapping[str, Role] | None = None) -> Pipeline:
         """Apply typed joint geometric transforms on the GPU (`forebay.geometric`).
