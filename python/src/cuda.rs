@@ -6,6 +6,34 @@ use pyo3::prelude::*;
 use pyo3::types::PyCapsule;
 use std::sync::{Arc, Mutex};
 
+/// Fail with a clear error (not a panic) when no NVIDIA driver is installed: the CUDA build loads libcuda at
+/// run time, so it imports anywhere, and everything that touches a GPU checks first.
+pub(crate) fn require_driver() -> PyResult<()> {
+    // SAFETY: only loads (or fails to load) the driver library; no CUDA call is made.
+    if unsafe { cudarc::driver::sys::is_culib_present() } {
+        Ok(())
+    } else {
+        Err(pyo3::exceptions::PyRuntimeError::new_err(
+            "no NVIDIA driver found (libcuda.so.1 could not be loaded): forebay's GPU lanes and stages need an NVIDIA \
+             GPU and its driver",
+        ))
+    }
+}
+
+/// A CUDA context on `device`, after [`require_driver`].
+pub(crate) fn context(device: usize) -> PyResult<std::sync::Arc<cudarc::driver::CudaContext>> {
+    require_driver()?;
+    cudarc::driver::CudaContext::new(device)
+        .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("{e:?}")))
+}
+
+/// Whether an NVIDIA driver can be loaded (no GPU work is done).
+#[pyfunction]
+fn cuda_driver_present() -> bool {
+    // SAFETY: as in require_driver.
+    unsafe { cudarc::driver::sys::is_culib_present() }
+}
+
 fn err<E: std::fmt::Display>(e: E) -> PyErr {
     PyRuntimeError::new_err(e.to_string())
 }
@@ -40,7 +68,7 @@ impl VideoDecoder {
             "rgb_planar" => Output::Rgb { size, planar: true },
             o => return Err(PyValueError::new_err(format!("unknown output {o}"))),
         };
-        let ctx = cudarc::driver::CudaContext::new(device).map_err(err)?;
+        let ctx = context(device)?;
         let dec = Decoder::new(
             ctx,
             codec,
@@ -139,8 +167,7 @@ impl Frame {
 #[pyfunction]
 fn cuda_compute_capability(device: usize) -> PyResult<(i32, i32)> {
     use cudarc::driver::sys::CUdevice_attribute as A;
-    let ctx = cudarc::driver::CudaContext::new(device)
-        .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("{e:?}")))?;
+    let ctx = context(device)?;
     let attr = |a| {
         ctx.attribute(a)
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("{e:?}")))
@@ -155,8 +182,7 @@ fn cuda_compute_capability(device: usize) -> PyResult<(i32, i32)> {
 /// the GIL is released meanwhile. For callers without an array library (Pipeline.to_dlpack).
 #[pyfunction]
 fn cuda_synchronize(py: Python<'_>, device: usize) -> PyResult<()> {
-    let ctx = cudarc::driver::CudaContext::new(device)
-        .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("{e:?}")))?;
+    let ctx = context(device)?;
     py.detach(|| ctx.synchronize())
         .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("{e:?}")))
 }
@@ -175,8 +201,7 @@ fn register_triton_kernel(name: &str, cubin: Vec<u8>, meta: &str) -> PyResult<()
 /// or "baseline" (the embedded PTX).
 #[pyfunction]
 fn triton_kernel_source(name: &str) -> PyResult<&'static str> {
-    let ctx = cudarc::driver::CudaContext::new(0)
-        .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("{e:?}")))?;
+    let ctx = context(0)?;
     let k = forebay_cuda::triton::load(&ctx, name)
         .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("{e:?}")))?;
     Ok(match k.source {
@@ -190,6 +215,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Frame>()?;
     m.add_function(wrap_pyfunction!(cuda_compute_capability, m)?)?;
     m.add_function(wrap_pyfunction!(cuda_synchronize, m)?)?;
+    m.add_function(wrap_pyfunction!(cuda_driver_present, m)?)?;
     m.add_function(wrap_pyfunction!(register_triton_kernel, m)?)?;
     m.add_function(wrap_pyfunction!(triton_kernel_source, m)?)?;
     Ok(())

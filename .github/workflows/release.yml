@@ -1,0 +1,186 @@
+name: release
+# Tag-driven release: push a tag `v<version>` (the root Cargo.toml's [workspace.package] version; PEP 440
+# pre-releases such as v0.1.0rc1 go to TestPyPI only). Every run builds, tests and checks every artefact;
+# publishing is off until the repository variables are set (Settings > Variables):
+#   FOREBAY_PUBLISH_PYPI=true     wheels + sdist to PyPI / TestPyPI (trusted publishing: no token)
+#   FOREBAY_PUBLISH_CRATES=true   the Rust crates to crates.io (trusted publishing)
+# workflow_dispatch runs the same build as a dry run (nothing is published); so does a pull request that touches
+# the release machinery. Wheels are built by cibuildwheel from python/pyproject.toml's [tool.cibuildwheel]: run the
+# same build locally with `cibuildwheel python`. Maintainer notes: docs/development/release.md.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [".github/workflows/release.yml", "ci/release/**", "python/pyproject.toml", "Cargo.toml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  # The Triton that compiles the built-in kernels' baseline PTX (embedded in the Linux wheels).
+  TRITON_VERSION: "3.8.0"
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - id: v
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then python ci/release/check_version.py "$GITHUB_REF_NAME"; fi
+          [[ "$GITHUB_REF_NAME" =~ (a|b|rc)[0-9]+$ ]] && echo prerelease=true >> "$GITHUB_OUTPUT" || echo prerelease=false >> "$GITHUB_OUTPUT"
+
+  # The built-in Triton kernels compiled once to compute 7.5 PTX (no GPU needed). PTX does not depend on the host
+  # architecture, so every Linux wheel embeds this one artefact. Compiling needs forebay importable: a quick CUDA
+  # build against the runner's system libraries (never shipped).
+  baseline:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d  # v0.2.36
+        with:
+          cuda: "12.8.1"
+          method: network
+          sub-packages: '["nvcc", "nvtx", "nvrtc"]'
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libavcodec-dev libavutil-dev pkg-config clang libclang-dev cmake ninja-build nasm
+      - name: libjpeg-turbo 3
+        run: |
+          curl -sSfL https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.1/libjpeg-turbo-3.2.1.tar.gz | tar xz
+          cmake -S libjpeg-turbo-3.2.1 -B /tmp/ljt -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local -DENABLE_STATIC=OFF
+          cmake --build /tmp/ljt && sudo cmake --install /tmp/ljt && sudo ldconfig
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca  # stable
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: |
+          pip install "maturin>=1.16,<2" numpy "triton==$TRITON_VERSION"
+          cd python && maturin build --features cuda -o ../first && cd ..
+          pip install first/*.whl
+          cd /tmp && python -m forebay.kernels.aot --baseline "$GITHUB_WORKSPACE/.triton-baseline"
+          ls "$GITHUB_WORKSPACE/.triton-baseline" | wc -l
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: triton-baseline
+          path: .triton-baseline
+          include-hidden-files: true
+
+  sdist:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install "maturin>=1.16,<2" && maturin sdist -m python/Cargo.toml -o dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+
+  # cibuildwheel builds, repairs (auditwheel / delocate), checks (ci/release/check_wheel.py) and tests each wheel
+  # installed in a clean environment without torch, JAX or a GPU (ci/release/smoke.py).
+  wheels:
+    needs: baseline
+    name: wheel ${{ matrix.platform }}-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, platform: linux, arch: x86_64}
+          - {runner: ubuntu-24.04-arm, platform: linux, arch: aarch64}
+          - {runner: macos-15, platform: macos, arch: arm64}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - if: matrix.platform == 'linux'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: triton-baseline
+          path: .triton-baseline
+      - uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e  # v4.3.5
+        env:
+          CIBW_PLATFORM: ${{ matrix.platform }}
+          CIBW_ARCHS: ${{ matrix.arch }}
+        with:
+          package-dir: python
+          output-dir: dist
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: python3 ci/release/check_wheel.py dist/*.whl --version "$GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: wheel-${{ matrix.platform }}-${{ matrix.arch }}
+          path: dist/*.whl
+
+  pypi:
+    needs: [version, sdist, wheels]
+    if: startsWith(github.ref, 'refs/tags/v') && vars.FOREBAY_PUBLISH_PYPI == 'true'
+    runs-on: ubuntu-24.04
+    environment:
+      name: ${{ needs.version.outputs.prerelease == 'true' && 'testpypi' || 'pypi' }}
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: "{sdist,wheel-*}"
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          repository-url: ${{ needs.version.outputs.prerelease == 'true' && 'https://test.pypi.org/legacy/' || 'https://upload.pypi.org/legacy/' }}
+
+  # The Rust crates, in dependency order (cargo publish --workspace). --no-verify: the CUDA crates need the CUDA
+  # toolkit and native deps to build, which the ci workflow's engine job checks on every commit.
+  crates:
+    needs: [version, wheels]
+    if: startsWith(github.ref, 'refs/tags/v') && needs.version.outputs.prerelease == 'false' && vars.FOREBAY_PUBLISH_CRATES == 'true'
+    runs-on: ubuntu-24.04
+    environment:
+      name: crates-io
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca  # stable
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9  # v1.0.6
+        id: auth
+      - run: cargo publish --workspace --exclude forebay-python --no-verify
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
+  # A draft GitHub release with every artefact attached (published by hand after review).
+  github:
+    needs: [version, sdist, wheels]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: "{sdist,wheel-*}"
+          path: dist
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

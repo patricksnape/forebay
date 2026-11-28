@@ -683,6 +683,7 @@ impl ImageLane {
         item_sizes: Option<Vec<(u32, u32)>>,
         interpolation: &str,
     ) -> PyResult<Self> {
+        crate::cuda::require_driver()?;
         let mut cfg = image_cfg(
             source,
             batch,
@@ -1592,6 +1593,7 @@ impl VideoLane {
         unit_clamp: Option<Vec<(f64, f64)>>,
         blob: &str,
     ) -> PyResult<Self> {
+        crate::cuda::require_driver()?;
         let mut cfg = video_cfg(
             uri,
             batch,
@@ -2153,6 +2155,7 @@ impl PatchLane {
         size: (u32, u32, u32),
         kw: Option<&Bound<'_, pyo3::types::PyDict>>,
     ) -> PyResult<Self> {
+        crate::cuda::require_driver()?;
         let cfg = patch_cfg(uri, batch, size, kw)?;
         let lane = py
             .detach(|| forebay_engine::patch::PatchLane::new(cfg))
@@ -2449,6 +2452,7 @@ impl TensorLane {
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
         window_lens: Option<Vec<u64>>,
     ) -> PyResult<Self> {
+        crate::cuda::require_driver()?;
         let mut cfg = tensor_cfg(
             uri,
             batch,
@@ -2777,6 +2781,7 @@ impl AudioLane {
         decoded_pool_mb: usize,
         budget: Option<BudgetArgs>,
     ) -> PyResult<Self> {
+        crate::cuda::require_driver()?;
         let mut cfg = audio_cfg(
             uri,
             batch,
@@ -3097,6 +3102,7 @@ impl AugmentExec {
         out_dtype: &str,
         ra: Option<forebay_plan::augment::RaSpec>,
     ) -> PyResult<Self> {
+        crate::cuda::require_driver()?;
         let spec = forebay_engine::augment_exec::AugmentSpec {
             geo,
             aug,
@@ -3168,6 +3174,7 @@ impl GeometricExec {
         seed: u64,
         device: usize,
     ) -> PyResult<Self> {
+        crate::cuda::require_driver()?;
         let ex = py
             .detach(|| {
                 let ctx = cudarc::driver::CudaContext::new(device)
@@ -3224,6 +3231,7 @@ impl KernelExec {
         seed: u64,
         device: usize,
     ) -> PyResult<Self> {
+        crate::cuda::require_driver()?;
         let ex = py
             .detach(|| {
                 let ctx = cudarc::driver::CudaContext::new(device)

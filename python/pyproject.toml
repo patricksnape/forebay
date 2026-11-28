@@ -18,6 +18,10 @@ test = ["pytest"]
 typecheck = ["mypy>=2.4"]
 # Annotations (forebay.annotate / attributes): Arrow tables beside the dataset, row keys from Lance.
 annotate = ["pyarrow", "pylance"]
+# NVIDIA's run-time libraries for GPU JPEG decode (nvJPEG) and GPU decompression (nvCOMP), per CUDA major version
+# of the driver. (forebay finds them in these wheels; the CUDA wheels of PyTorch / JAX provide the same.)
+cu12 = ["nvidia-nvjpeg-cu12>=12.4", "nvidia-libnvcomp-cu12>=6"]
+cu13 = ["nvidia-nvjpeg>=13,<14", "nvidia-libnvcomp-cu13>=6"]
 
 [tool.maturin]
 module-name = "forebay._forebay"
@@ -62,3 +66,49 @@ convention = "google"
 "forebay/kernels/*" = ["D1"]
 "forebay/tools/*" = ["D1"]
 "tests/*" = ["D"]
+
+# Release wheels (cibuildwheel; run from the repository root: `cibuildwheel python --output-dir dist`, the same
+# locally as in .github/workflows/release.yml). One abi3 wheel per platform (cp312, any later CPython):
+#   Linux x86_64 / aarch64, manylinux_2_28: the CUDA build, with forebay's own LGPL FFmpeg + dav1d + libjpeg-turbo
+#   (ci/release/before-all-linux.sh) and the Triton kernels' baseline PTX (FOREBAY_TRITON_BASELINE, made once by
+#   the release workflow's baseline job: PTX does not depend on the host architecture);
+#   macOS arm64: the CPU build.
+# Every wheel is checked (ci/release/check_wheel.py: licences, bundled libraries, size) and smoke-tested installed
+# without torch / JAX / a GPU (ci/release/smoke.py).
+[tool.cibuildwheel]
+build = "cp312-*"
+skip = ["*-musllinux_*", "*_i686", "*_ppc64le", "*_s390x", "*_universal2"]
+dependency-versions = "pinned"
+build-frontend = "build"
+test-requires = ["pyarrow"]
+test-command = "python {project}/ci/release/smoke.py"
+# (abi3: cibuildwheel also tests the cp312 wheel on newer CPythons it builds for: none here)
+
+[tool.cibuildwheel.linux]
+manylinux-x86_64-image = "manylinux_2_28"
+manylinux-aarch64-image = "manylinux_2_28"
+before-all = "bash {project}/ci/release/before-all-linux.sh {project}"
+# auditwheel bundles the deps into forebay.libs; CUDA's libraries are dlopened at run time, never bundled.
+repair-wheel-command = [
+  "auditwheel repair -w {dest_dir} {wheel}",
+  "python {project}/ci/release/check_wheel.py {dest_dir}/*.whl",
+]
+
+[tool.cibuildwheel.linux.environment]
+PATH = "$HOME/.cargo/bin:/usr/local/cuda/bin:$PATH"
+CUDA_PATH = "/usr/local/cuda"
+PKG_CONFIG_PATH = "/opt/forebay-deps/lib/pkgconfig"
+LD_LIBRARY_PATH = "/opt/forebay-deps/lib"
+# maturin's own manylinux repair off: auditwheel (above) does it, as for every cibuildwheel project.
+MATURIN_PEP517_ARGS = "--features cuda --strip --auditwheel skip"
+FOREBAY_TRITON_BASELINE = "/project/.triton-baseline"
+
+[tool.cibuildwheel.macos]
+repair-wheel-command = [
+  "delocate-wheel --require-archs {delocate_archs} -w {dest_dir} {wheel}",
+  "python {project}/ci/release/check_wheel.py {dest_dir}/*.whl",
+]
+
+[tool.cibuildwheel.macos.environment]
+MACOSX_DEPLOYMENT_TARGET = "11.0"
+MATURIN_PEP517_ARGS = "--strip"

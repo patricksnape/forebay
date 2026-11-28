@@ -75,7 +75,8 @@ fn tid() -> u32 {
     thread_local! {
         static TID: u32 = {
             // SAFETY: gettid has no preconditions.
-            let t = unsafe { libc::gettid() } as u32;
+            // (the syscall, not glibc's gettid(): that is glibc 2.30+, and wheels target manylinux_2_28)
+            let t = unsafe { libc::syscall(libc::SYS_gettid) } as u32;
             let name = std::thread::current().name().unwrap_or("thread").to_string();
             THREADS.lock().unwrap().push((t, name));
             t

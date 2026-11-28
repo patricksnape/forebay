@@ -52,7 +52,7 @@ __all__ = [
     "ExprKind", "ExprOp", "ShapeItem", "BindKind", "Binding", "OutputSpec", "Launch", "KernelSpec", "BoxBlur",
     "Noise", "NoiseDist", "MosaicSpec", "mixup_draws", "GeoOp", "WarpFlag", "Role", "Jitter", "Gamma", "Blur",
     "Erase", "Occlude", "Normalize", "AugSpec", "RaSpec", "EraseMode", "AugFlag", "RaKind", "LutOp", "RaOp",
-    "randaugment_draws", "augment_draws", "Tokenizer", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize",
+    "randaugment_draws", "augment_draws", "Tokenizer", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present",
     "register_triton_kernel", "triton_kernel_source", "nvtx_enabled", "nvtx_push", "nvtx_pop", "trace_dump",
     "trace_start", "trace_record", "encode_blob", "manifest_open", "decode_blob", "png_to_fbzc", "decode_lossless",
     "GpuTensor", "DeviceView", "ImageLane", "ImagePlanner", "AudioPlanner", "VideoPlanner", "TensorPlanner", "VideoLane",
@@ -614,6 +614,12 @@ class Frame:
                    dl_device: tuple[int, int] | None = ..., copy: bool | None = ...) -> CapsuleType: ...
 
 def cuda_compute_capability(device: int) -> tuple[int, int]: ...
+def cuda_driver_present() -> bool:
+    """Return whether an NVIDIA driver (`libcuda.so.1`) can be loaded; no GPU work is done.
+
+    The CUDA build imports without a driver; GPU lanes and stages raise `RuntimeError` then."""
+
+
 def cuda_synchronize(device: int) -> None:
     """Wait until all work queued on CUDA device `device` is done.
 
