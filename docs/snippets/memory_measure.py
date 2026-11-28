@@ -1,0 +1,33 @@
+import os
+import subprocess
+
+import torch
+
+import forebay as fb
+
+
+def rss_mb():                      # host: this process's resident set
+    return fb.host.rss_bytes() >> 20
+
+
+def gpu_mb():                      # device: what the driver attributes to this process (context included)
+    out = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
+                         capture_output=True, text=True).stdout
+    return sum(int(line.split(",")[1]) for line in out.splitlines() if int(line.split(",")[0]) == os.getpid())
+
+
+torch.zeros(1, device="cuda")      # create torch's context first, so it is not counted below
+rss0, gpu0 = rss_mb(), gpu_mb()
+
+plan = fb.Plan(fb.Dataset("data/ds"), batch=128, seed=0)
+pipe = (fb.Pipeline(plan).image(size=224)
+        .augment(fb.HFlip(0.5), fb.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)))
+        .to_torch("cuda:0"))
+for step, batch in pipe:
+    if step == 30:
+        break
+torch.cuda.synchronize()
+
+print(f"one batch: {batch['image'].nbytes >> 20} MB ({tuple(batch['image'].shape)} {batch['image'].dtype})")
+print(f"host RSS      +{rss_mb() - rss0} MB")
+print(f"GPU (driver)  +{gpu_mb() - gpu0} MB")

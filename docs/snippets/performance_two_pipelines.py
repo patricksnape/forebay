@@ -1,0 +1,39 @@
+# Two experiments in one process on one GPU: each running pipeline owns its threads and buffers, so split the threads.
+import torch
+
+import forebay as fb
+from forebay.host import cores
+
+ds = fb.Dataset("data/ds")
+
+
+def pipe(seed, threads):
+    return (fb.Pipeline(fb.Plan(ds, batch=64, seed=seed)).image(size=224)
+            .augment(fb.HFlip(0.5), fb.Normalize((0.5,) * 3, (0.25,) * 3))
+            .to_torch("cuda:0", threads=threads))
+
+
+def used_mb():
+    free, total = torch.cuda.mem_get_info()
+    return (total - free) / 2**20
+
+
+half = max(cores() // 2, 1)
+a, b = pipe(0, half), pipe(1, half)          # experiment A and B: other seeds, so other orders and draws
+torch.zeros(1, device="cuda")                 # (the CUDA context is not a pipeline's)
+before = used_mb()
+ia = iter(a)
+(_, xa) = next(ia)
+after_a = used_mb()
+ib = iter(b)
+(_, xb) = next(ib)
+after_b = used_mb()
+print(f"VRAM held by a running pipeline: A +{after_a - before:.0f} MB, B +{after_b - after_a:.0f} MB (batch 64 at 224)")
+for _ in range(20):                           # one training loop stepping both models
+    (_, xa), (_, xb) = next(ia), next(ib)
+ia.close(), ib.close()
+print("machine threads:", cores())
+for name, p in (("A", a), ("B", b)):
+    line = [x for x in p.explain(print_report=False).summary if x.startswith("decode:")][0]
+    print(name, "ran", line.split("; ")[-1].split(" decode")[0], "decode threads")
+print("last step, same rows:", list(xa["row"]) == list(xb["row"]))

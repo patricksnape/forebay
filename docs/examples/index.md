@@ -1,5 +1,9 @@
 # Examples
 
+Start with [A complete training loop](train.md): a runnable script with augmentation, evaluation, mixed precision,
+a mid-epoch checkpoint and resume, and `explain()`, on the toy images (GPU or CPU). The entries below are the
+zoo's canonical loaders.
+
 Each example is a canonical data loader from another framework or paper, next to the forebay pipeline that does the same job and a check that the two agree (exact batches where both are deterministic, distribution tests otherwise). They live in the repository's `zoo/`; run one with `python zoo/<entry>/check.py <dataset>` (each page names the data).
 
 Every page has the same sections: what the canonical loader does, the forebay pipeline, how it is checked, throughput, caveats. Speed-ups are samples/s against the canonical loader at its best `num_workers`, on an RTX 2060 SUPER and a Ryzen 5 3600 with the data in the page cache; "as-is" is forebay on the data as it is, "baked + tuned" is after [`bake_for`][forebay.bake_for] and [`tune`][forebay.tune]. Details and method: [Performance](../performance/index.md).

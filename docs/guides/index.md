@@ -15,3 +15,4 @@ working example, then the variations and the limits.
 - [Raw pointers and streams](dlpack.md): handing batches to CuPy, your own kernels and CUDA streams.
 - [Multi-GPU](multi-gpu.md): data-parallel ranks, global batches and resume.
 - [Querying the plan](plan-view.md): what a pipeline will read, as SQL, before any IO.
+- [Coming from torch DataLoader](migrate-pytorch.md): how a `Dataset`, sampler, `DataLoader` and torchvision / timm / albumentations transforms map to forebay, and what has no counterpart.

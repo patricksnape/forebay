@@ -84,8 +84,11 @@ nav:
       - Baking: concepts/bake.md
       - Tuning: concepts/tuning.md
       - Explain and check: concepts/explain.md
+      - Memory and caching: concepts/memory.md
+      - Choosing settings: concepts/performance.md
   - Guides:
       - guides/index.md
+      - Coming from torch DataLoader: guides/migrate-pytorch.md
       - Getting data in: guides/ingest.md
       - Images: guides/images.md
       - Video: guides/video.md
@@ -100,6 +103,7 @@ nav:
       - Querying the plan: guides/plan-view.md
   - Examples:
       - examples/index.md
+      - A complete training loop: examples/train.md
       - asr_lhotse: examples/asr_lhotse.md
       - av2_cbgs: examples/av2_cbgs.md
       - ava256: examples/ava256.md
@@ -128,5 +132,7 @@ nav:
       - Kernels: reference/kernels.md
       - Native types: reference/native.md
   - Performance: performance/index.md
+  - Help:
+      - FAQ and troubleshooting: help/faq.md
   - Development:
       - Releasing: development/release.md
