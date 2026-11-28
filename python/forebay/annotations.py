@@ -18,7 +18,8 @@ key), and fails loudly when keys are missing or ambiguous.
 
 Kinds: `Category` (values -> int codes, names kept), `Numeric` (float64), `Tags` (several categories per
 row, e.g. the classes in an image), `Intervals` (time ranges in seconds with their own attributes;
-stored separately, used by `units=Intervals(...)`). Requires pyarrow and pylance (`forebay[annotate]`).
+stored separately, used by `units=Intervals(...)`). Sets are Arrow files beside the dataset, read and written
+without extra dependencies; `from_table` reads `.csv` and `.arrow` files too, and `.parquet` with pyarrow.
 """
 from __future__ import annotations
 
@@ -33,6 +34,7 @@ from typing import TYPE_CHECKING, Any, Literal, Self, TypeAlias, overload
 
 import numpy as np
 
+from forebay import _table
 from forebay._typing import JSON, I32, NDArray
 from forebay.options import AttrKind, Match
 
@@ -40,7 +42,6 @@ if TYPE_CHECKING:
     import lance
     import pandas as pd
     import pyarrow as pa
-    import pyarrow.fs as pafs
 
     from forebay import Dataset, Pack
 
@@ -87,19 +88,8 @@ def _ann_root(ds: _Ds) -> str:
     return ds.uri.rstrip("/") + "/_forebay/annotations"
 
 
-def _fs(ds: _Ds) -> "tuple[pafs.FileSystem, str]":
-    """(pyarrow filesystem, path) for the dataset's location (local or s3://)."""
-    import pyarrow.fs as pafs
-
-    if ds.uri.startswith("s3://"):
-        kw: dict[str, Any] = {}
-        if ds.endpoint:
-            kw["endpoint_override"] = ds.endpoint
-            kw["scheme"] = "http" if ds.endpoint.startswith("http://") else "https"
-        if getattr(ds, "region", None):
-            kw["region"] = ds.region
-        return pafs.S3FileSystem(**kw), ds.uri[len("s3://"):]
-    return pafs.LocalFileSystem(), ds.uri
+def _endpoint(ds: _Ds) -> str | None:
+    return getattr(ds, "endpoint", None)
 
 
 def _lance(ds: _Ds) -> "lance.LanceDataset":
@@ -116,45 +106,31 @@ def _lance(ds: _Ds) -> "lance.LanceDataset":
     return lance.dataset(ds.uri, storage_options=opts or None)
 
 
-def _manifest_scalars(ds: _Ds, text: bool = True) -> "pa.Table":
-    """The scalar columns of a dataset's forebay manifest, as a pyarrow Table in row order.
+def _manifest_scalars(ds: _Ds, text: bool = True) -> _table.Table:
+    """The scalar columns of a dataset's forebay manifest, as a table in row order.
 
     For datasets that are not Lance, e.g. tar shards indexed by forebay.tools.index_shards. text=False
     leaves out the high-cardinality strings kept in text.arrow (captions, paths).
     """
-    import pyarrow as pa
-    import pyarrow.ipc as ipc
-
     from forebay.tools import _manifest as M
 
-    path = ds.uri.rstrip("/") + "/_forebay/rows.arrow"
-    if ds.uri.startswith(("http://", "https://")):
-        import urllib.request
-
-        with urllib.request.urlopen(path) as r:
-            tbl = ipc.open_file(pa.BufferReader(r.read())).read_all()
-    else:
-        fs, root = _fs(ds)
-        with fs.open_input_file(root.rstrip("/") + "/_forebay/rows.arrow") as f:
-            tbl = ipc.open_file(f).read_all()
-    keep = [c for c in tbl.column_names if not c.endswith((".object", ".offset", ".len"))]
-    tbl = tbl.select(keep)
+    man = ds.uri.rstrip("/") + "/_forebay"
+    tbl = _table.read(man + "/rows.arrow", _endpoint(ds))
+    out = _table.Table({c: v for c, v in tbl.items() if not c.endswith((".object", ".offset", ".len"))})
     if text:
-        t = M.read_text_table(ds.uri.rstrip("/") + "/_forebay", getattr(ds, "endpoint", None))
+        t = M.read_text_table(man, _endpoint(ds))
         if t is not None:
-            for c in t.column_names:
-                tbl = tbl.append_column(c, t.column(c))
-    return tbl
+            out.update(t)
+    return out
 
 
 def _manifest_version(ds: _Ds) -> int:
     import json
 
-    fs, root = _fs(ds)
     try:
-        with fs.open_input_file(root.rstrip("/") + "/_forebay/meta.json") as f:
-            return int(json.loads(f.read()).get("dataset_version", 0))
-    except (OSError, ValueError):
+        return int(json.loads(_table.get(ds.uri.rstrip("/") + "/_forebay/meta.json", _endpoint(ds)))
+                   .get("dataset_version", 0))
+    except (FileNotFoundError, ValueError):
         return 0
 
 
@@ -194,10 +170,10 @@ def row_keys(ds: _Ds, key: str | None = None) -> tuple[str, list[str | int]]:
 
     else:
         t = _manifest_scalars(ds)
-        names = t.column_names
+        names = list(t)
 
         def get(c: str) -> list[str | int]:
-            keys: list[str | int] = t.column(c).to_pylist()
+            keys: list[str | int] = _table.tolist(t[c])
             return keys
 
     col = key or ("source" if "source" in names else "id" if "id" in names else None)
@@ -555,14 +531,10 @@ class Annotator:
         Returns:
             The URI of the new version (`.../<name>/v<N>`).
         """
-        import pyarrow as pa
-        import pyarrow.feather as feather
-
-        fs, root = _fs(self.ds)
-        base = f"{root.rstrip('/')}/_forebay/annotations/{self.name}"
-        version = _next_version(fs, base)
+        ep = _endpoint(self.ds)
+        base = f"{self.ds.uri.rstrip('/')}/_forebay/annotations/{self.name}"
+        version = _next_version(base, ep)
         d = f"{base}/v{version}"
-        fs.create_dir(d, recursive=True)
         arrays: dict[str, NDArray] = {}
         kinds: dict[str, AttrKind] = {}
         names: dict[str, list[Any]] = {}
@@ -573,14 +545,10 @@ class Annotator:
             kinds[c] = k
             if nm is not None:
                 names[c] = nm
-        tbl: dict[str, Any] = {self.key: self.keys}
-        for c, a in arrays.items():
-            if kinds[c] is AttrKind.TAGS:
-                tbl[c] = [list(x) for x in a]
-            else:
-                tbl[c] = a
-        with fs.open_output_stream(f"{d}/rows.arrow") as f:
-            feather.write_feather(pa.table(tbl), f, compression="zstd")
+        tbl: dict[str, Any] = {self.key: self.keys if all(isinstance(k, str) for k in self.keys)
+                               else np.asarray(self.keys)}
+        tbl.update(arrays)
+        _table.write(f"{d}/rows.arrow", tbl, ep)
         if self.intervals:
             it: dict[str, Any] = {"row": [r for r, _, _, _ in self.intervals], "start": [a for _, a, _, _ in self.intervals],
                   "end": [b for _, _, b, _ in self.intervals]}
@@ -593,8 +561,9 @@ class Annotator:
                     codes, nm = _codes(vals)
                     it[c] = codes
                     inames[c] = nm
-            with fs.open_output_stream(f"{d}/intervals.arrow") as f:
-                feather.write_feather(pa.table(it), f, compression="zstd")
+            it["row"] = np.asarray(it["row"], np.int64)
+            it["start"], it["end"] = np.asarray(it["start"], float), np.asarray(it["end"], float)
+            _table.write(f"{d}/intervals.arrow", it, ep)
         else:
             inames = {}
         meta: JSON = {
@@ -603,8 +572,7 @@ class Annotator:
             "fingerprint": _fingerprint(self.keys), "columns": {c: k.value for c, k in kinds.items()},
             "names": names, "interval_columns": {c: k.value for c, k in self.interval_kinds.items()}, "interval_names": inames, "intervals": len(self.intervals),
         }
-        with fs.open_output_stream(f"{d}/meta.json") as f:
-            f.write(json.dumps(meta, indent=1, default=str).encode())
+        _table.put(f"{d}/meta.json", json.dumps(meta, indent=1, default=str).encode(), ep)
         return f"{self.ds.uri.rstrip('/')}/_forebay/annotations/{self.name}/v{version}"
 
 
@@ -629,25 +597,23 @@ def _as_array(kind: AttrKind, values: Sequence[Any]) -> tuple[NDArray, list[Any]
 
 
 def _read_table(t: TableLike) -> dict[str, list[Any]]:
-    """A dict of column lists from a path, a pyarrow Table, a pandas DataFrame or a dict."""
+    """A dict of column lists.
+
+    From a path (.csv, .arrow / .feather; .parquet with pyarrow), a pyarrow Table, a pandas DataFrame or a
+    dict."""
     if isinstance(t, dict):
         return {k: list(v) for k, v in t.items()}
     if isinstance(t, str):
-        import pyarrow as pa
-
         if t.endswith(".csv"):
-            import pyarrow.csv as pcsv
-
-            tb = pcsv.read_csv(t)
-        elif t.endswith(".parquet"):
-            import pyarrow.parquet as pq
-
-            tb = pq.read_table(t)
+            return _read_csv(t)
+        if t.endswith(".parquet"):
+            try:
+                import pyarrow.parquet as pq
+            except ImportError as e:
+                raise ImportError("reading .parquet needs pyarrow (pip install pyarrow); .csv and .arrow do not") from e
+            t = pq.read_table(t)
         else:
-            import pyarrow.feather as feather
-
-            tb = feather.read_table(t)
-        t = tb
+            return {k: _table.tolist(v) for k, v in _table.read(t).items()}
     if hasattr(t, "to_pydict"):
         pydict: dict[str, list[Any]] = t.to_pydict()
         return pydict
@@ -656,15 +622,47 @@ def _read_table(t: TableLike) -> dict[str, list[Any]]:
     raise TypeError("table: a path, a pyarrow Table, a pandas DataFrame or a dict of lists")
 
 
-def _next_version(fs: "pafs.FileSystem", base: str) -> int:
-    import pyarrow.fs as pafs
+def _read_csv(path: str) -> dict[str, list[Any]]:
+    """A CSV file's columns.
 
-    try:
-        infos = fs.get_file_info(pafs.FileSelector(base, allow_not_found=True))
-    except Exception:
-        return 1
-    vs = [int(i.base_name[1:]) for i in infos if i.base_name.startswith("v") and i.base_name[1:].isdigit()]
-    return max(vs, default=0) + 1
+    A column whose every non-empty value parses as a number is numbers (int where all are integers), empty
+    cells are None, anything else stays text."""
+    import csv
+
+    with open(path, newline="") as f:
+        r = csv.reader(f)
+        header = next(r, [])
+        cols: list[list[Any]] = [[] for _ in header]
+        for row in r:
+            for i in range(len(header)):
+                cols[i].append(row[i] if i < len(row) and row[i] != "" else None)
+
+    def typed(col: list[Any]) -> list[Any]:
+        present = [x for x in col if x is not None]
+        for conv in (int, float):
+            try:
+                vals = [conv(x) for x in present]
+            except ValueError:
+                continue
+            it = iter(vals)
+            return [None if x is None else next(it) for x in col]
+        return col
+
+    return {h: typed(c) for h, c in zip(header, cols)}
+
+
+def _next_version(base: str, endpoint: str | None = None) -> int:
+    """The next version number under an annotation set's directory `base`."""
+    return max(_versions(base, endpoint), default=0) + 1
+
+
+def _versions(base: str, endpoint: str | None = None) -> list[int]:
+    """The committed versions under `base` (a set's directory).
+
+    `v<N>/meta.json` is written last, so a version is committed once its meta.json exists."""
+    vs = {int(p.split("/", 1)[0][1:]) for p, _ in _table.listing(base, endpoint)
+          if p.startswith("v") and p.endswith("/meta.json") and p.split("/", 1)[0][1:].isdigit()}
+    return sorted(vs)
 
 
 def annotate(ds: _Ds, name: str, key: str | None = None) -> Annotator:
@@ -695,20 +693,14 @@ def list_annotations(ds: _Ds) -> dict[str, list[int]]:
     Returns:
         `{set name: [versions]}`; empty for read-only `http` datasets.
     """
-    import pyarrow.fs as pafs
-
     if ds.uri.startswith(("http://", "https://")):
         return {}  # read-only HTTP datasets: no annotation listing
-    fs, root = _fs(ds)
-    base = f"{root.rstrip('/')}/_forebay/annotations"
     out: dict[str, list[int]] = {}
-    for i in fs.get_file_info(pafs.FileSelector(base, allow_not_found=True)):
-        if i.type == pafs.FileType.Directory:
-            vs = sorted(int(j.base_name[1:]) for j in fs.get_file_info(pafs.FileSelector(i.path))
-                        if j.base_name.startswith("v") and j.base_name[1:].isdigit())
-            if vs:
-                out[i.base_name] = vs
-    return out
+    for p, _ in _table.listing(_ann_root(ds), _endpoint(ds)):
+        parts = p.split("/")
+        if len(parts) == 3 and parts[2] == "meta.json" and parts[1].startswith("v") and parts[1][1:].isdigit():
+            out.setdefault(parts[0], []).append(int(parts[1][1:]))
+    return {k: sorted(v) for k, v in sorted(out.items())}
 
 
 @dataclass
@@ -766,8 +758,6 @@ def builtin_attributes(ds: _Ds) -> tuple[dict[str, NDArray], dict[str, AttrKind]
     Returns:
         `(values, kinds, names)`.
     """
-    import pyarrow as pa
-
     ck = (ds.uri, "__builtin__")
     if ck in _CACHE:
         cached: tuple[dict[str, NDArray], dict[str, AttrKind], dict[str, list[Any]]] = _CACHE[ck]
@@ -775,43 +765,39 @@ def builtin_attributes(ds: _Ds) -> tuple[dict[str, NDArray], dict[str, AttrKind]
     vals: dict[str, NDArray] = {}
     kinds: dict[str, AttrKind] = {}
     names: dict[str, list[Any]] = {}
-    load: Callable[[], pa.Table]
+    cols: dict[str, Any]
     if _is_lance(ds):
+        import pyarrow as pa
+
         d = _lance(ds)
         scalar = [f.name for f in d.schema if not (f.metadata and b"lance-encoding:blob" in f.metadata)
                   and not pa.types.is_binary(f.type) and not pa.types.is_large_binary(f.type)]
-
-        def load() -> pa.Table:
-            t: pa.Table = d.to_table(columns=scalar)
-            return t
-
+        t = d.to_table(columns=scalar) if scalar else None
+        cols = {}
+        for c in scalar:
+            assert t is not None
+            col = t.column(c)
+            if pa.types.is_integer(col.type) or pa.types.is_floating(col.type):
+                cols[c] = col.to_numpy(zero_copy_only=False)
+            elif pa.types.is_string(col.type) or pa.types.is_large_string(col.type):
+                cols[c] = col.to_pylist()
     else:
         mt = _manifest_scalars(ds, text=False)  # (text columns are never attributes)
-        scalar = [c for c in mt.column_names if c != "source"]
-
-        def load() -> pa.Table:
-            return mt.select(scalar)
-
-    if scalar:
-        t = load()
-        for c in scalar:
-            col = t.column(c)
-            typ = col.type
-            if pa.types.is_integer(typ) or pa.types.is_floating(typ):
-                a = col.to_numpy(zero_copy_only=False)
-                idlike = c in ("label", "class", "category", "speaker", "subject", "video", "episode", "task",
-                               "chapter", "source", "split", "fold") or c.endswith("_id")
-                if idlike and pa.types.is_integer(typ) and c != "id":
-                    uniq, inv = np.unique(a, return_inverse=True)
-                    vals[c], kinds[c] = inv.astype(np.int32), AttrKind.CATEGORY
-                    names[c] = [int(x) for x in uniq]
-                elif c != "id":
-                    vals[c], kinds[c] = a.astype(float), AttrKind.NUMERIC
-            elif pa.types.is_string(typ) or pa.types.is_large_string(typ):
-                v = col.to_pylist()
-                if len(set(v)) < 0.5 * len(v):
-                    codes, nm = _codes(v)
-                    vals[c], kinds[c], names[c] = codes, AttrKind.CATEGORY, nm
+        cols = {c: v for c, v in mt.items() if c != "source"}
+    for c, col in cols.items():
+        if isinstance(col, np.ndarray) and col.dtype.kind in "iuf":
+            idlike = c in ("label", "class", "category", "speaker", "subject", "video", "episode", "task",
+                           "chapter", "source", "split", "fold") or c.endswith("_id")
+            if idlike and col.dtype.kind in "iu" and c != "id":
+                uniq, inv = np.unique(col, return_inverse=True)
+                vals[c], kinds[c] = inv.astype(np.int32), AttrKind.CATEGORY
+                names[c] = [int(x) for x in uniq]
+            elif c != "id":
+                vals[c], kinds[c] = col.astype(float), AttrKind.NUMERIC
+        elif isinstance(col, list) and all(x is None or isinstance(x, str) for x in col):
+            if len(set(col)) < 0.5 * len(col):
+                codes, nm = _codes(col)
+                vals[c], kinds[c], names[c] = codes, AttrKind.CATEGORY, nm
     _CACHE[ck] = (vals, kinds, names)
     return vals, kinds, names
 
@@ -846,10 +832,8 @@ def attributes(ds: _Ds, sets: Mapping[str, int] | None = None, include: bool = T
         ValueError: A set was built for another version of the dataset and keys are missing, or two sets
             define the same attribute.
     """
-    import pyarrow.feather as feather
-
     avail = list_annotations(ds)
-    fs, root = _fs(ds)
+    ep = _endpoint(ds)
     bv, bk, bn = builtin_attributes(ds)
     vals, kinds, names = dict(bv), dict(bk), dict(bn)
     ivals: dict[str, dict[str, Any]] = {}
@@ -858,17 +842,14 @@ def attributes(ds: _Ds, sets: Mapping[str, int] | None = None, include: bool = T
     n_rows: int | None = None
     for name, versions in sorted(avail.items()):
         v = (sets or {}).get(name, versions[-1])
-        d = f"{root.rstrip('/')}/_forebay/annotations/{name}/v{v}"
+        d = f"{_ann_root(ds)}/{name}/v{v}"
         ck = (ds.uri, name, v)
         part: dict[str, Any]
         if ck in _CACHE:
             part = _CACHE[ck]
         else:
-            with fs.open_input_stream(f"{d}/meta.json") as f:
-                meta = json.loads(f.read())
-            with fs.open_input_file(f"{d}/rows.arrow") as f:
-                tbl = feather.read_table(f)
-            cols = tbl.to_pydict()
+            meta = json.loads(_table.get(f"{d}/meta.json", ep))
+            cols = {k: _table.tolist(v) for k, v in _table.read(f"{d}/rows.arrow", ep).items()}
             key = meta["key"]
             stored = cols.pop(key)
             if keys_cache is None:
@@ -883,12 +864,10 @@ def attributes(ds: _Ds, sets: Mapping[str, int] | None = None, include: bool = T
                                      f"{len(missing)} rows (e.g. {missing[0]!r}) have no annotation; re-annotate")
                 order = np.array([pos[k] for k in keys_cache])
             part = {"meta": meta, "cols": cols, "order": order}
-            if os.path.exists(f"{d}/intervals.arrow") or not ds.uri.startswith("/"):
-                try:
-                    with fs.open_input_file(f"{d}/intervals.arrow") as f:
-                        part["intervals"] = feather.read_table(f).to_pydict()
-                except (FileNotFoundError, OSError):
-                    pass
+            try:
+                part["intervals"] = {k: _table.tolist(v) for k, v in _table.read(f"{d}/intervals.arrow", ep).items()}
+            except FileNotFoundError:
+                pass
             _CACHE[ck] = part
         meta, order = part["meta"], part["order"]
         n_rows = len(order)
@@ -932,11 +911,10 @@ def dataset_rows(ds: _Ds) -> int:
     Args:
         ds: The dataset or pack.
     """
+    try:
+        return int(json.loads(_table.get(ds.uri.rstrip("/") + "/_forebay/meta.json", _endpoint(ds)))["rows"])
+    except (FileNotFoundError, KeyError, ValueError):
+        pass
     if _is_lance(ds):
         return int(_lance(ds).count_rows())
-    fs, root = _fs(ds)
-    try:
-        with fs.open_input_stream(f"{root.rstrip('/')}/_forebay/meta.json") as f:
-            return int(json.loads(f.read())["rows"])
-    except (OSError, KeyError, ValueError):
-        return int(_manifest_scalars(ds, text=False).num_rows)
+    return int(_manifest_scalars(ds, text=False).num_rows)

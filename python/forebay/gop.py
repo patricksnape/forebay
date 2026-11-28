@@ -30,6 +30,8 @@ from forebay.options import Align, Encoder, Gop, X264Preset, check_option
 if TYPE_CHECKING:
     import pyarrow as pa
 
+    from forebay._table import Table
+
     from forebay import Pipeline, Segments, UnitTable, _Video
 
 
@@ -191,14 +193,14 @@ def _pick_rows(n: int, sample: int, among: Iterable[int] | None = None) -> list[
     return sorted(set(pool[np.linspace(0, len(pool) - 1, k).round().astype(int)].tolist()))
 
 
-def _extract(src_uri: str, objs: Sequence[str], rows_tbl: "pa.Table", col: str, rows: Sequence[int], endpoint: str | None,
+def _extract(src_uri: str, objs: Sequence[str], rows_tbl: "Table", col: str, rows: Sequence[int], endpoint: str | None,
              tmp: str) -> list[str]:
     from forebay.bake import _obj_uri
     from forebay.tools import _manifest as M
 
-    o = np.asarray(rows_tbl.column(f"{col}.object"))
-    off = np.asarray(rows_tbl.column(f"{col}.offset"))
-    ln = np.asarray(rows_tbl.column(f"{col}.len"))
+    o = np.asarray(rows_tbl[f"{col}.object"])
+    off = np.asarray(rows_tbl[f"{col}.offset"])
+    ln = np.asarray(rows_tbl[f"{col}.len"])
     paths: list[str] = []
     for r in rows:
         p = os.path.join(tmp, f"src{r}.mp4")

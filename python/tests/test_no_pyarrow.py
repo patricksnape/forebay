@@ -1,0 +1,51 @@
+"""The core workflow needs no pyarrow: indexing, annotations, attributes / where=, row keys, union, the plan view and
+the text cache all read and write forebay's Arrow files through the native extension. (pyarrow is optional: Parquet
+inputs and pandas / Arrow interop.)"""
+import subprocess
+import sys
+import textwrap
+
+
+def test_core_workflow_without_pyarrow(tmp_path):
+    code = textwrap.dedent(f"""
+        import sys
+        sys.modules["pyarrow"] = None          # any import of pyarrow now fails
+        sys.modules["lance"] = None
+        import numpy as np
+        from PIL import Image
+        import forebay as fb
+        from forebay.tools.index_files import index_files, index_table, File
+        from forebay.tools.union import union
+        from forebay.text import column_strings
+
+        root = {str(tmp_path)!r}
+        for c in ("cat", "dog"):
+            import os
+            os.makedirs(f"{{root}}/img/{{c}}", exist_ok=True)
+            for i in range(6):
+                Image.fromarray(np.full((8, 8, 3), i * 9, np.uint8)).save(f"{{root}}/img/{{c}}/{{i}}.jpg")
+        index_files(f"{{root}}/a", f"{{root}}/img/cat/*.jpg", label="parent")
+        index_files(f"{{root}}/b", f"{{root}}/img/dog/*.jpg", label="parent")
+        ds = fb.Dataset(f"{{root}}/a")
+        keys = fb.row_keys(ds)
+        ann = fb.annotate(ds, "q")
+        ann.from_table({{"source": keys, "quality": [i / 10 for i in range(6)], "split": ["tr"] * 4 + ["va"] * 2}},
+                       on="source", columns={{"quality": fb.Numeric(), "split": fb.Category()}})
+        ann.commit()
+        a = fb.attributes(ds)
+        assert list(a["quality"]) == [i / 10 for i in range(6)] and a.names["split"] == ["tr", "va"]
+        pipe = fb.Pipeline(fb.Plan(ds, batch=2, where="split == 'va'", shuffle=fb.Shuffle.NONE)).image(size=8)
+        v = pipe.plan_view(steps=1, columns=["quality"])
+        assert sorted(v.samples["row"].tolist()) == [4, 5]
+        u = union(f"{{root}}/u", [f"{{root}}/a", f"{{root}}/b"], names=["a", "b"])
+        ua = fb.attributes(fb.Dataset(f"{{root}}/u"))
+        assert ua.rows == 12 and ua.names["dataset"] == ["a", "b"]
+        index_table(f"{{root}}/t", {{"img": [f"{{root}}/img/cat/{{i}}.jpg" for i in range(6)],
+                                    "caption": [f"a photo {{i}}" for i in range(6)]}}, files={{"img": File()}})
+        import forebay.text
+        forebay.text.CACHE_DIR = f"{{root}}/cache"
+        assert column_strings(fb.Dataset(f"{{root}}/t"), "caption") == [f"a photo {{i}}" for i in range(6)]
+        print("ok")
+    """)
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300, cwd="/tmp")
+    assert r.returncode == 0 and "ok" in r.stdout, r.stdout[-2000:] + r.stderr[-4000:]

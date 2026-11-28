@@ -44,12 +44,12 @@ import numpy as np
 from forebay._typing import JSON, U8, I64, NDArray
 from forebay.options import (BakeOrder, BakeStore, BlobFilter, Codec, Crop, DType, Gop, ImageFormat, Reads, Role,
                              Shuffle, check_option)
+from forebay import _table
 from forebay.tools import _manifest as M
 from forebay._paths import location
 
 if TYPE_CHECKING:
     import pyarrow as pa
-    import pyarrow.fs as pafs
 
     from forebay import Dataset, Pack, Pipeline, Window, _Image
     from forebay._forebay import _IngestValue
@@ -270,7 +270,7 @@ class BakeReport:
         return s
 
 
-def _order(rows_tbl: "pa.Table", order: "BakeOrder | str | Sequence[int] | NDArray", n: int) -> I64:
+def _order(rows_tbl: "_table.Table", order: "BakeOrder | str | Sequence[int] | NDArray", n: int) -> I64:
     if isinstance(order, (list, tuple, np.ndarray)):
         o = np.asarray(order, np.int64)
         if sorted(o.tolist()) != list(range(n)):
@@ -281,9 +281,9 @@ def _order(rows_tbl: "pa.Table", order: "BakeOrder | str | Sequence[int] | NDArr
     if order is BakeOrder.PLAN:
         raise ValueError("order=fb.BakeOrder.PLAN: pass the Pipeline (order=pipe) whose epoch-0 order to bake")
     if isinstance(order, str):
-        if any(order == o.value for o in BakeOrder) and order not in rows_tbl.column_names:
+        if any(order == o.value for o in BakeOrder) and order not in rows_tbl:
             BakeOrder.of(order, "bake(order=)")   # (raises, naming the member)
-        col = rows_tbl.column(order).to_pylist()
+        col = _table.tolist(rows_tbl[order])
         return np.asarray(sorted(range(n), key=lambda i: (str(col[i]), i)), np.int64)
     raise ValueError("order: fb.BakeOrder.STORAGE, an attribute name, row indices, or a Pipeline")
 
@@ -517,8 +517,8 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
             gop_reports[c] = gop_report
             videos[c] = transcode[c] = replace(v, gop=gop_report.chosen)
     n = len(perm)
-    loc = {c: (np.asarray(rows_tbl.column(f"{c}.object")), np.asarray(rows_tbl.column(f"{c}.offset")),
-               np.asarray(rows_tbl.column(f"{c}.len"))) for c in cols}
+    loc = {c: (np.asarray(rows_tbl[f"{c}.object"]), np.asarray(rows_tbl[f"{c}.offset"]),
+               np.asarray(rows_tbl[f"{c}.len"])) for c in cols}
     # Unique blobs in first-use order (rows in the new order, a row's columns together).
     uid: dict[tuple[object, ...], int] = {}
     uid_row: dict[int, int] = {}  # video uid -> its first source row (per-video GOPs, probes)
@@ -694,13 +694,16 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
             shutil.rmtree(d, ignore_errors=True)
     bobjs = _objects_at(bobjs, bmeta["dataset_uri"], blobs_uri)
     shutil.rmtree(work, ignore_errors=True)
-    ids = np.asarray(brows.column("id"))
+    ids = np.asarray(brows["id"])
     pos = np.empty(len(ids), np.int64)
     pos[ids] = np.arange(len(ids))  # unique id -> manifest row
-    bo, boff, bln = (np.asarray(brows.column(f"data.{k}")) for k in ("object", "offset", "len"))
+    bo, boff, bln = (np.asarray(brows[f"data.{k}"]) for k in ("object", "offset", "len"))
     blobs = {c: (bo[pos[refs[c]]].tolist(), boff[pos[refs[c]]].tolist(), bln[pos[refs[c]]].tolist()) for c in cols}
-    scal = [c for c in meta["scalar_columns"] if c in rows_tbl.column_names]
-    scalars: dict[str, list[Any]] = {c: [rows_tbl.column(c)[int(r)].as_py() for r in perm] for c in scal}
+    scal = [c for c in meta["scalar_columns"] if c in rows_tbl]
+    scalars: dict[str, list[Any]] = {}
+    for c in scal:
+        col = _table.tolist(rows_tbl[c])
+        scalars[c] = [col[int(r)] for r in perm]
     # Provenance: each baked row's row in the source (composed through a bake of a bake: the
     # source's own source_row is carried above), for side tables keyed by the original rows
     # (forebay.source_rows).
@@ -765,7 +768,7 @@ def _video_frames(data: bytes, k: int, size: tuple[int, int] | None = None) -> l
         os.unlink(tmp.name)
 
 
-def _verify(rows_tbl: "pa.Table", uri_of: Sequence[str], perm: I64, out_uri: str, cols: Sequence[str],
+def _verify(rows_tbl: "_table.Table", uri_of: Sequence[str], perm: I64, out_uri: str, cols: Sequence[str],
             transcode: "Mapping[str, Image | Video]", derived: Mapping[str, str], role: Mapping[str, Role], k: int,
             endpoint: str | None) -> dict[str, dict[str, int | str | bool | float]]:
     """Compare k sampled rows of the bake with the source, per column (see the module doc)."""
@@ -787,10 +790,10 @@ def _verify(rows_tbl: "pa.Table", uri_of: Sequence[str], perm: I64, out_uri: str
         ok = True
         for new in pick:
             r = int(perm[new])
-            sb = _read(uri_of[rows_tbl.column(f"{c}.object")[r].as_py()], rows_tbl.column(f"{c}.offset")[r].as_py(),
-                       rows_tbl.column(f"{c}.len")[r].as_py(), endpoint)
-            bb = _read(b_uri[brows.column(f"{c}.object")[new].as_py()], brows.column(f"{c}.offset")[new].as_py(),
-                       brows.column(f"{c}.len")[new].as_py(), endpoint)
+            sb = _read(uri_of[int(rows_tbl[f"{c}.object"][r])], int(rows_tbl[f"{c}.offset"][r]),
+                       int(rows_tbl[f"{c}.len"][r]), endpoint)
+            bb = _read(b_uri[int(brows[f"{c}.object"][new])], int(brows[f"{c}.offset"][new]),
+                       int(brows[f"{c}.len"][new]), endpoint)
             if t is None:
                 ok &= sb == bb
             elif isinstance(t, Video):
@@ -834,52 +837,26 @@ class _Progress:
         self.out, self.endpoint = out.rstrip("/"), endpoint
         self.path = self.out + "/_forebay_bake/progress.json"
 
-    def _fs(self) -> "tuple[pafs.FileSystem | None, str]":
-        scheme, store, key = M.split(self.path)
-        if scheme == "file":
-            return None, key
-        return M._pa_fs(scheme, self.endpoint), f"{store}/{key}"
-
     def load(self) -> JSON | None:
         import json
 
-        fs, path = self._fs()
-        state: JSON
         try:
-            if fs is None:
-                with open(path) as f:
-                    state = json.load(f)
-                return state
-            with fs.open_input_stream(path) as f:
-                state = json.loads(f.read())
+            state: JSON = json.loads(_table.get(self.path, self.endpoint))
             return state
-        except (OSError, ValueError):
+        except (FileNotFoundError, ValueError):
             return None
 
     def save(self, state: Mapping[str, Any]) -> None:
         import json
 
-        data = json.dumps(state).encode()
-        fs, path = self._fs()
-        if fs is None:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            tmp = path + ".tmp"
-            with open(tmp, "wb") as f:
-                f.write(data)
-            os.replace(tmp, path)  # atomic: a crash leaves the previous state
-        else:
-            with fs.open_output_stream(path) as f:
-                f.write(data)
+        _table.put(self.path, json.dumps(state).encode(), self.endpoint)  # (local: written whole, then renamed)
 
     def clear(self) -> None:
-        fs, path = self._fs()
-        try:
-            if fs is None:
-                shutil.rmtree(os.path.dirname(path), ignore_errors=True)
-            else:
-                fs.delete_dir(os.path.dirname(path))
-        except OSError:
-            pass
+        scheme, _, key = M.split(self.path)
+        if scheme == "file":
+            shutil.rmtree(os.path.dirname(key), ignore_errors=True)
+        else:
+            _table.delete(self.path, self.endpoint)
 
 
 def _obj_uri(src_uri: str, obj: str) -> str:

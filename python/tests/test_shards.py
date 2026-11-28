@@ -3,13 +3,10 @@ import io
 import os
 import tarfile
 
-import pytest
 
 
 def test_index_tar(tmp_path):
-    pa = pytest.importorskip("pyarrow")
-    import pyarrow.ipc as ipc
-
+    from forebay import _table
     from forebay.tools._manifest import read_rows as _read_rows
     from forebay.tools.index_shards import index
 
@@ -25,8 +22,14 @@ def test_index_tar(tmp_path):
                 tf.addfile(ti, io.BytesIO(b))
                 data[(f"d/k{i}", ext)] = b
     out = index(str(tmp_path))
-    rows = _read_rows(out).to_pydict()
-    objs = ipc.open_file(os.path.join(out, "objects.arrow")).read_all().column("path").to_pylist()
+    rows = {k: _table.tolist(v) for k, v in _read_rows(out).items()}
+    objs = _table.read(os.path.join(out, "objects.arrow"))["path"]
+    try:  # (the manifest is standard Arrow: pyarrow, where installed, reads it the same)
+        import pyarrow.ipc as ipc
+
+        assert ipc.open_file(os.path.join(out, "objects.arrow")).read_all().column("path").to_pylist() == objs
+    except ImportError:
+        pass
     assert rows["source"] == [f"d/k{i}" for i in range(5)]
     assert rows["label"] == [0, 1, 2, 0, 1] and rows["txt"][3] == "caption 3"
     assert objs[0].endswith("a.tar")

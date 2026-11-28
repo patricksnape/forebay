@@ -532,11 +532,11 @@ class UnitTable:
         if frames < 1:
             raise ValueError(f"UnitTable.chunks(frames={frames}): must be positive")
         rows, _, _ = _read_manifest(ds.uri, getattr(ds, "endpoint", None))
-        if "frames" not in rows.schema.names or "fps" not in rows.schema.names:
+        if "frames" not in rows or "fps" not in rows:
             raise ValueError(f"{ds.uri}: the manifest has no frames / fps columns (index the videos with "
                              "forebay.tools.index_files to record them)")
-        n_frames = np.asarray(rows.column("frames").to_numpy(zero_copy_only=False), np.int64)
-        fps = np.asarray(rows.column("fps").to_numpy(zero_copy_only=False), float)
+        n_frames = np.asarray(rows["frames"], np.int64)
+        fps = np.asarray(rows["fps"], float)
         keep = np.ones(len(n_frames), bool) if where is None else where_mask(where, attributes(ds))
         if not keep.any():
             raise ValueError(f"UnitTable.chunks(where={where!r}) keeps no video")
@@ -2511,7 +2511,7 @@ class Pipeline:
         cols = [m.column for m in specs] + [t[0] for t in self._tensors]
         total = np.zeros(rows.num_rows, np.int64)
         for c in cols:
-            total += np.asarray(rows.column(f"{c}.len"), np.int64)
+            total += np.asarray(rows[f"{c}.len"], np.int64)
         return tuple(int(x) for x in total)
 
     def _iter_multi(self, lanes: list[_Lane]) -> _Gen:
@@ -3090,8 +3090,7 @@ class Pipeline:
                     from forebay.tools._manifest import read_rows
 
                     t = read_rows(man, None)
-                    total = int(sum(np.asarray(t.column(c), np.int64).sum() for c in t.column_names
-                                    if c.endswith(".len")))
+                    total = int(sum(np.asarray(t[c], np.int64).sum() for c in t if c.endswith(".len")))
                 except Exception:  # noqa: BLE001 (a manifest without blob lengths: no clamp)
                     total = None
             _DATA_BYTES[k] = total
@@ -3468,9 +3467,9 @@ def row_keys(x: Pipeline | Dataset | Pack) -> list[str]:
     src = x.plan.source if isinstance(x, Pipeline) else x
     rows, _, _ = _read_manifest(src.uri, getattr(src, "endpoint", None))
     for c in ("source", "id"):
-        if c in rows.schema.names:
-            return [str(k) for k in rows.column(c).to_pylist()]
-    raise ValueError(f"{src.uri}: the manifest has no source or id column (have {rows.schema.names})")
+        if c in rows:
+            return [str(k) for k in rows[c]]
+    raise ValueError(f"{src.uri}: the manifest has no source or id column (have {list(rows)})")
 
 
 def source_rows(x: Pipeline | Dataset | Pack) -> I64:

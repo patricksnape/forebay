@@ -6,7 +6,7 @@ lists. Classes are PyO3 classes: not subclassable, frozen ones read-only."""
 
 import os
 from collections.abc import Buffer, Callable, Sequence
-from typing import ClassVar, Literal, Self, TypeAlias, TypedDict, final
+from typing import Any, ClassVar, Literal, Self, TypeAlias, TypedDict, final
 
 from typing_extensions import CapsuleType, disjoint_base
 
@@ -52,7 +52,7 @@ __all__ = [
     "ExprKind", "ExprOp", "ShapeItem", "BindKind", "Binding", "OutputSpec", "Launch", "KernelSpec", "BoxBlur",
     "Noise", "NoiseDist", "MosaicSpec", "mixup_draws", "GeoOp", "WarpFlag", "Role", "Jitter", "Gamma", "Blur",
     "Erase", "Occlude", "Normalize", "AugSpec", "RaSpec", "EraseMode", "AugFlag", "RaKind", "LutOp", "RaOp",
-    "randaugment_draws", "augment_draws", "Tokenizer", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count", "cuda_probe",
+    "randaugment_draws", "augment_draws", "Tokenizer", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count", "cuda_probe", "store_get", "store_put", "store_list", "store_size", "store_delete", "store_get_range", "arrow_decode", "arrow_encode", "arrow_text_files",
     "register_triton_kernel", "triton_kernel_source", "nvtx_enabled", "nvtx_push", "nvtx_pop", "trace_dump",
     "trace_start", "trace_record", "encode_blob", "manifest_open", "decode_blob", "png_to_fbzc", "decode_lossless",
     "GpuTensor", "HostTensor", "EpochOrders", "DeviceView", "ImageLane", "ImagePlanner", "AudioPlanner", "VideoPlanner", "TensorPlanner",
@@ -1705,3 +1705,32 @@ def nvtx_enabled() -> bool: ...
 def nvtx_push(name: str) -> None: ...
 def nvtx_pop() -> None: ...
 def quiesce() -> None: ...
+
+# --- objects and Arrow tables (src/table.rs; forebay._table wraps them)
+def store_get(uri: str, endpoint: str | None = ...) -> bytes:
+    """Return the whole object at `uri` (a local path, `s3://bucket/key` or `http(s)://host/path`)."""
+
+def store_put(uri: str, data: bytes, endpoint: str | None = ...) -> None:
+    """Write `data` as the object at `uri`."""
+
+def store_list(uri: str, endpoint: str | None = ...) -> list[tuple[str, int]]:
+    """Return the objects under `uri`, recursively: `(relative path, size)`, sorted."""
+
+def store_delete(uri: str, endpoint: str | None = ...) -> None:
+    """Delete the object at `uri` (missing is not an error)."""
+
+def store_size(uri: str, endpoint: str | None = ...) -> int:
+    """Return the size of the object at `uri`."""
+
+def store_get_range(uri: str, offset: int, length: int, endpoint: str | None = ...) -> bytes:
+    """Return bytes `[offset, offset + length)` of the object at `uri`."""
+
+def arrow_decode(data: bytes, columns: Sequence[str] | None = ...) -> dict[str | None, Any]:
+    """Decode an Arrow IPC file into column buffers (see forebay._table)."""
+
+def arrow_encode(columns: Sequence[tuple[str, tuple[Any, ...]]], batch_rows: int = ...,
+                 metadata: dict[str, str] | None = ...) -> bytes:
+    """Encode column buffers as a zstd-compressed Arrow IPC file (see forebay._table)."""
+
+def arrow_text_files(data: bytes, prefix: str) -> list[tuple[str, int]]:
+    """Write each string column of an Arrow IPC file as `<prefix>.<column>.offsets / .data / .valid`."""

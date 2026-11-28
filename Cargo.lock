@@ -1313,7 +1313,7 @@ version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "faf9468729b8cbcea668e36183cb69d317348c2e08e994829fb56ebfdfbaac34"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2872,6 +2872,8 @@ dependencies = [
 name = "forebay-python"
 version = "0.0.1"
 dependencies = [
+ "arrow",
+ "bytes",
  "cudarc",
  "forebay-audio",
  "forebay-codec",
@@ -2881,11 +2883,15 @@ dependencies = [
  "forebay-engine",
  "forebay-image",
  "forebay-index",
+ "forebay-io",
  "forebay-manifest",
  "forebay-plan",
+ "futures",
+ "object_store 0.14.2",
  "pyo3",
  "rayon",
  "tokenizers",
+ "tokio",
 ]
 
 [[package]]
@@ -3151,9 +3157,9 @@ dependencies = [
 
 [[package]]
 name = "geo-types"
-version = "0.7.20"
+version = "0.7.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "777d18aa0f12f8b285331cd867133ee14422b3f023f6d388034c47d43e28786a"
+checksum = "c180387602f8ab649c98dd5e9540e42cdb40a62455fc4790f4d80e15d31daac5"
 dependencies = [
  "approx",
  "num-traits",

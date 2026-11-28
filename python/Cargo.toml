@@ -30,6 +30,13 @@ forebay-cpu = { workspace = true, optional = true }
 # HuggingFace tokenizers (tokenizer.json) for the text stage; fancy-regex: no C dependency.
 tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
 rayon = "1"
+# Arrow IPC files and objects on local disks, S3 and HTTP for the Python layer (src/table.rs; no pyarrow needed).
+arrow = { version = "58", default-features = false, features = ["ipc", "ipc_compression"] }
+forebay-io = { workspace = true, features = ["object-store"] }
+object_store = { version = "0.14.2", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+futures = "0.3"
+bytes = "1"
 cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "dynamic-loading", "cuda-12000"], optional = true }
 
 [features]

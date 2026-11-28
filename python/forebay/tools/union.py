@@ -18,29 +18,22 @@ import os
 from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
+from forebay import _table
+from forebay._paths import location
+from forebay._table import tolist as _pylist
 from forebay._typing import JSON
 from forebay.tools import _manifest as M
-from forebay._paths import location
 
 if TYPE_CHECKING:
-    import pyarrow as pa
-
     from forebay import Dataset
 
 
-def _read_manifest(uri: str, endpoint: str | None = None) -> tuple[pa.Table, list[str], JSON]:
-    """(rows table, objects, meta) of a dataset's manifest (local, s3, gs, http)."""
-    import pyarrow as pa
-    import pyarrow.ipc as ipc
-
-    def get(name: str) -> bytes:
-        with M.open_ranged(uri.rstrip("/") + "/_forebay/" + name, endpoint) as f:
-            data: bytes = f.read()
-            return data
-
-    rows = M.read_rows(uri.rstrip("/") + "/_forebay", endpoint)
-    objects = ipc.open_file(pa.BufferReader(get("objects.arrow"))).read_all().column("path").to_pylist()
-    meta: JSON = json.loads(get("meta.json"))
+def _read_manifest(uri: str, endpoint: str | None = None) -> tuple[_table.Table, list[str], JSON]:
+    """(rows table, objects, meta) of a dataset's manifest (local, s3, http)."""
+    man = uri.rstrip("/") + "/_forebay"
+    rows = M.read_rows(man, endpoint)
+    objects = list(_table.read(man + "/objects.arrow", endpoint)["path"])
+    meta: JSON = json.loads(_table.get(man + "/meta.json", endpoint))
     return rows, objects, meta
 
 
@@ -92,16 +85,16 @@ def union(out: str, datasets: Sequence["str | Dataset"], names: Sequence[str] | 
         n = rows.num_rows
         base = len(objects)
         objects += _objects_at(objs, meta["dataset_uri"], u)
-        cols = set(rows.column_names)
+        cols = set(rows)
         for c in blob_cols:
             if f"{c}.object" in cols:
-                blobs[c][0].extend(base + int(x) for x in rows.column(f"{c}.object").to_pylist())
-                blobs[c][1].extend(rows.column(f"{c}.offset").to_pylist())
-                blobs[c][2].extend(rows.column(f"{c}.len").to_pylist())
+                blobs[c][0].extend(base + int(x) for x in rows[f"{c}.object"])
+                blobs[c][1].extend(int(x) for x in rows[f"{c}.offset"])
+                blobs[c][2].extend(int(x) for x in rows[f"{c}.len"])
             else:
                 for x in blobs[c]:
                     x.extend([0] * n)
         for c in scalar_cols:
-            scalars[c].extend(rows.column(c).to_pylist() if c in cols else [None] * n)
+            scalars[c].extend(_pylist(rows[c]) if c in cols else [None] * n)
         scalars["dataset"].extend([name] * n)
     return M.write_manifest(out, blobs, scalars, objects, "forebay.tools.union", None, endpoint)

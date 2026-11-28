@@ -32,9 +32,6 @@ if TYPE_CHECKING:
 
     from forebay import Dataset, Pack
 
-# (pyarrow has no type stubs)
-PaArray: TypeAlias = Any
-"""A pyarrow array / chunked array."""
 
 
 @dataclass(frozen=True)
@@ -140,13 +137,13 @@ CACHE_DIR = os.path.join(os.path.expanduser("~"), ".cache", "forebay", "text")
 process); override per call with `column_array(cache_dir=)`."""
 
 
-def column_array(ds: Dataset | Pack, column: str, cache_dir: str | None = None) -> PaArray:
-    """A string column as a pyarrow ChunkedArray in row order, without a Python object per row.
+def column_array(ds: Dataset | Pack, column: str, cache_dir: str | None = None) -> StringColumn:
+    """A string column in row order, without a Python object per row.
 
     Manifest datasets keep high-cardinality strings zstd-compressed in `_forebay/text.arrow` (small at rest
-    and on the wire); the first reader on a node decompresses the file once into `cache_dir` (atomic
-    rename), and every process memory-maps that copy, so the page cache holds one decompressed copy per
-    node. Lance datasets: the column from the Lance table. Older manifests: `rows.arrow`.
+    and on the wire); the first reader on a node decompresses the file once into `cache_dir` as flat files
+    per column, and every process memory-maps them, so the page cache holds one decompressed copy per node.
+    Lance datasets: the column from the Lance table. Other columns: from `rows.arrow`.
 
     Args:
         ds: The dataset or pack.
@@ -157,48 +154,41 @@ def column_array(ds: Dataset | Pack, column: str, cache_dir: str | None = None) 
         The column, memory-mapped where the manifest keeps it compressed.
 
     Raises:
-        FileNotFoundError: The manifest lists a text table that cannot be read.
         ValueError: The dataset has no such column.
     """
     import hashlib
 
-    import pyarrow as pa
-    import pyarrow.ipc as ipc
-
-    from forebay.annotations import _fs, _is_lance, _lance
+    from forebay import _forebay, _table
+    from forebay.annotations import _is_lance, _lance, _manifest_scalars
     from forebay.tools import _manifest as M
 
     if _is_lance(ds):
-        return _lance(ds).to_table(columns=[column]).column(0)
-    mdir = ds.uri.rstrip("/") + "/_forebay"
-    fs, root = _fs(ds)
-    src = root.rstrip("/") + "/_forebay/" + M.TEXT_FILE
-    info = None
+        return StringColumn.from_list(_lance(ds).to_table(columns=[column]).column(0).to_pylist())
+    endpoint = getattr(ds, "endpoint", None)
+    src = ds.uri.rstrip("/") + "/_forebay/" + M.TEXT_FILE
+    size = None
     if not ds.uri.startswith(("http://", "https://")):
-        info = fs.get_file_info(src)
-    if info is not None and info.type.name == "File":
-        stamp = f"{ds.uri}|{info.size}|{info.mtime_ns if info.mtime_ns is not None else ''}"
-        d = cache_dir or CACHE_DIR
-        path = os.path.join(d, hashlib.sha1(stamp.encode()).hexdigest() + ".arrow")
-        if not os.path.exists(path):
-            os.makedirs(d, exist_ok=True)
-            t = M.read_text_table(mdir, getattr(ds, "endpoint", None))
-            if t is None:
-                raise FileNotFoundError(f"{src}: no text table")
-            tmp = f"{path}.{os.getpid()}.tmp"
-            with ipc.new_file(tmp, t.schema) as w:  # uncompressed: memory-mappable
-                for b in t.to_batches(max_chunksize=M.TEXT_BATCH):
-                    w.write_batch(b)
-            os.replace(tmp, path)
-        t = ipc.open_file(pa.memory_map(path)).read_all()
-        if column in t.column_names:
-            return t.column(column)
-    from forebay.annotations import _manifest_scalars
-
+        try:
+            size = _table.size(src, endpoint)
+        except FileNotFoundError:
+            size = None
+    if size is not None:
+        mtime = os.stat(M.split(src)[2]).st_mtime_ns if M.split(src)[0] == "file" else ""
+        stamp = f"{ds.uri}|{size}|{mtime}"
+        prefix = os.path.join(cache_dir or CACHE_DIR, hashlib.sha1(stamp.encode()).hexdigest())
+        done = prefix + ".done"
+        if not os.path.exists(done):
+            os.makedirs(os.path.dirname(prefix), exist_ok=True)
+            _forebay.arrow_text_files(_table.get(src, endpoint), prefix)
+            with open(f"{done}.{os.getpid()}.tmp", "w") as f:
+                f.write(stamp)
+            os.replace(f"{done}.{os.getpid()}.tmp", done)
+        if os.path.exists(f"{prefix}.{column}.offsets"):
+            return StringColumn.mapped(f"{prefix}.{column}")
     t = _manifest_scalars(ds)
-    if column not in t.column_names:
-        raise ValueError(f"text: no column {column!r} (have {t.column_names})")
-    return t.column(column)
+    if column not in t:
+        raise ValueError(f"text: no column {column!r} (have {list(t)})")
+    return StringColumn.from_list(_table.tolist(t[column]))
 
 
 def column_strings(ds: Dataset | Pack, column: str) -> list[str]:
@@ -211,39 +201,51 @@ def column_strings(ds: Dataset | Pack, column: str) -> list[str]:
     Returns:
         The column's strings, `""` for missing values.
     """
-    return ["" if v is None else str(v) for v in column_array(ds, column).to_pylist()]
+    col = column_array(ds, column)
+    return col.take(np.arange(len(col)))
 
 
 class StringColumn:
-    """Random access to a (memory-mapped, chunked) Arrow string column.
+    """Random access to a string column stored as offsets and UTF-8 bytes (memory-mapped or in memory).
 
-    Rows become Python strings straight from each chunk's offset / data buffers (`ChunkedArray.take` across
-    many chunks cost ~60 ms per 256 random rows; this ~0.3 ms).
+    Rows become Python strings straight from the buffers (~0.3 ms per 256 random rows), with no Python object
+    per row until a row is taken.
 
     Args:
-        col: A pyarrow array or chunked array of strings.
+        offsets: int64 offsets into `data`, one more than the rows.
+        data: The UTF-8 bytes (uint8).
+        valid: One flag per row (`None`: every row has a value).
     """
 
-    def __init__(self, col: PaArray) -> None:
-        import pyarrow as pa
+    def __init__(self, offsets: NDArray, data: NDArray, valid: NDArray | None = None) -> None:
+        self._offs, self._data, self._valid = offsets, data, valid
 
-        chunks = col.chunks if isinstance(col, pa.ChunkedArray) else [col]
-        self._parts: list[tuple[NDArray, memoryview, NDArray | None]] = []
-        starts = [0]
-        for c in chunks:
-            large = pa.types.is_large_string(c.type)
-            _, ob, db = c.buffers()
-            dt = np.int64 if large else np.int32
-            offs = np.frombuffer(ob, dt, count=len(c) + 1, offset=c.offset * np.dtype(dt).itemsize)
-            data = memoryview(db) if db is not None else memoryview(b"")
-            valid = None if c.null_count == 0 else np.asarray(c.is_valid())
-            self._parts.append((offs, data, valid))
-            starts.append(starts[-1] + len(c))
-        self._starts = np.asarray(starts, np.int64)
-        self._col = col
+    @classmethod
+    def mapped(cls, base: str) -> StringColumn:
+        """Memory-map the files `<base>.offsets / .data / .valid` (written by forebay's text cache).
+
+        Args:
+            base: The files' common prefix."""
+        offs = np.memmap(base + ".offsets", np.int64, mode="r")
+        data = (np.memmap(base + ".data", np.uint8, mode="r") if os.path.getsize(base + ".data")
+                else np.zeros(0, np.uint8))
+        valid = np.memmap(base + ".valid", np.uint8, mode="r") if os.path.exists(base + ".valid") else None
+        return cls(offs, data, valid)
+
+    @classmethod
+    def from_list(cls, values: Sequence[str | None]) -> StringColumn:
+        """Build a column from Python strings (`None`: missing).
+
+        Args:
+            values: The strings."""
+        enc = [b"" if v is None else str(v).encode() for v in values]
+        offs = np.zeros(len(enc) + 1, np.int64)
+        np.cumsum([len(b) for b in enc], out=offs[1:])
+        valid = None if all(v is not None for v in values) else np.asarray([v is not None for v in values], np.uint8)
+        return cls(offs, np.frombuffer(b"".join(enc), np.uint8), valid)
 
     def __len__(self) -> int:
-        return int(self._starts[-1])
+        return len(self._offs) - 1
 
     def take(self, rows: Sequence[int] | NDArray) -> list[str]:
         """The strings of `rows`, in that order (`""` for missing values).
@@ -251,16 +253,13 @@ class StringColumn:
         Args:
             rows: Row indices.
         """
-        rows = np.asarray(rows, np.int64).reshape(-1)
-        k = np.searchsorted(self._starts, rows, side="right") - 1
+        offs, data, valid = self._offs, self._data, self._valid
         out: list[str] = []
-        for r, c in zip(rows.tolist(), k.tolist()):
-            offs, data, valid = self._parts[c]
-            i = r - int(self._starts[c])
+        for i in np.asarray(rows, np.int64).reshape(-1).tolist():
             if valid is not None and not valid[i]:
                 out.append("")
                 continue
-            out.append(bytes(data[offs[i]:offs[i + 1]]).decode())
+            out.append(data[offs[i]:offs[i + 1]].tobytes().decode())
         return out
 
 
@@ -472,7 +471,7 @@ class Text:
             tokens.
         """
         if self._strings is None:
-            self._strings = StringColumn(column_array(self.source, self.column))
+            self._strings = column_array(self.source, self.column)
         rows = np.asarray(batch["row"], np.int64).reshape(-1)
         pos = np.asarray(batch["position"], np.int64).reshape(-1)
         raw = self._strings.take(rows)  # only this batch's strings

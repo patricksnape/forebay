@@ -63,8 +63,8 @@ forebay imports these only where they are used:
 |---|---|
 | `torch` | [`Pipeline.to_torch`][forebay.Pipeline.to_torch] |
 | `jax` | [`Pipeline.to_jax`][forebay.Pipeline.to_jax] |
-| `pyarrow` | indexing data (`forebay.tools.index_files`, `index_table`), attributes and annotations |
-| `pylance` | Lance datasets: the Lance ingesters, baking, annotations on a Lance dataset (`pip install "forebay[annotate]"`) |
+| `pyarrow` | reading `.parquet` tables (`index_table(rows=...)`, `annotate(...).from_table(...)`); passing pyarrow tables in. Indexing, annotations and attributes do not need it |
+| `pylance` | Lance datasets: the Lance ingesters, baking, and attributes from a Lance table's own columns (`pip install "forebay[annotate]"`) |
 | `triton` | compiling your own kernels ([`Pipeline.kernel`][forebay.Pipeline.kernel]); the built-in ones ship precompiled |
 | `ml_dtypes` | bfloat16 batches through [`Pipeline.to_numpy`][forebay.Pipeline.to_numpy] |
 | `ffmpeg` (the program) | re-encoding video when [baking](../concepts/bake.md) |

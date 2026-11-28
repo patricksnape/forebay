@@ -11,8 +11,9 @@ A dataset already has attributes without any annotation: its own scalar columns 
 `width`, `height`, a table's non-file columns). Annotations add to them, and a set's column overrides a
 dataset column of the same name.
 
-Needs `pyarrow`; Lance datasets also need `pylance` (the `forebay[annotate]` extra). Both are installed in the
-environment these examples ran in.
+Annotation sets are Arrow files beside the dataset, written and read without extra dependencies. Reading a
+`.parquet` table into `from_table` needs `pyarrow`, and attributes from a Lance table's own columns need
+`pylance`.
 
 ## Annotate, commit, load
 

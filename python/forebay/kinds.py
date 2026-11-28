@@ -105,18 +105,13 @@ def infer(path_or_ext: str, offset: int = 0) -> Kind:
 
 
 def _read_json(uri: str, name: str, endpoint: str | None = None) -> JSON | None:
-    from forebay.tools import _manifest as M
+    from forebay import _table
 
     try:
-        with M.open_ranged(uri.rstrip("/") + "/_forebay/" + name, endpoint) as f:
-            d: JSON = json.loads(f.read())
-            return d
-    except (FileNotFoundError, OSError):
+        d: JSON = json.loads(_table.get(uri.rstrip("/") + "/_forebay/" + name, endpoint))
+        return d
+    except FileNotFoundError:
         return None
-    except Exception as e:  # noqa: BLE001 (missing object on a store / server)
-        if "404" in str(e) or "NoSuchKey" in str(e) or "not found" in str(e).lower():
-            return None
-        raise
 
 
 def kinds(ds: "str | Dataset | Pack") -> dict[str, Kind]:
@@ -161,16 +156,9 @@ def set_kinds(ds: "str | Dataset | Pack", mapping: Mapping[str, Kind]) -> dict[s
             raise TypeError(f"set_kinds: {c!r} -> {k!r}: pass an fb.Kind")
     cur.update({c: k.as_dict() for c, k in mapping.items()})
     data = json.dumps(cur, indent=1).encode()
-    scheme, store, key = M.split(uri)
-    if scheme == "file":
-        import os
-
-        os.makedirs(os.path.join(key, "_forebay"), exist_ok=True)
-        with open(os.path.join(key, "_forebay", "kinds.json"), "wb") as f:
-            f.write(data)
-    elif scheme == "s3":
-        with M._pa_fs("s3", endpoint).open_output_stream(f"{store}/{key.rstrip('/')}/_forebay/kinds.json") as f:
-            f.write(data)
-    else:
+    if M.split(uri)[0] in ("http", "https"):
         raise ValueError(f"{uri}: read-only (http): write kinds.json next to the manifest yourself")
+    from forebay import _table
+
+    _table.put(uri.rstrip("/") + "/_forebay/kinds.json", data, endpoint)
     return kinds(ds)
