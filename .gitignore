@@ -7,3 +7,6 @@
 # Triton baseline PTX: generated (python -m forebay.kernels.aot --baseline DIR), never checked in
 /crates/forebay-cuda/src/kernels/triton/
 /bench/modal/results/
+site/
+/python/forebay/_bundled_licenses/
+/.triton-baseline/

@@ -6,7 +6,10 @@ stored in remote object stores.
 A forebay is the reservoir just upstream of a hydro plant's intake pipes, kept full so the turbines
 never starve. That is the job: keep the GPUs fed.
 
-**Status:** pre-alpha. Nothing here is usable yet.
+**Status:** pre-release: the API may still change; build from source (no wheels yet).
+
+**Docs:** guides, examples and the API reference are in `docs/` (MkDocs). Browse them locally:
+`pip install mkdocs-material "mkdocstrings[python]" && mkdocs serve`, then open http://127.0.0.1:8000.
 
 ## Design in one paragraph
 A deterministic planner decides, ahead of time, which samples every rank reads at every step. A native

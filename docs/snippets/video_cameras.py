@@ -1,0 +1,12 @@
+import itertools
+
+import forebay as fb
+
+ds = fb.Dataset("data/cams")   # columns front and side: the same 4 episodes, two cameras
+pipe = (fb.Pipeline(fb.Plan(ds, batch=2, seed=0))
+        .video(frames=4, size=32, column="front")
+        .video(frames=4, size=48, column="side")
+        .to_torch("cuda:0"))
+for step, b in itertools.islice(pipe, 1):
+    print({k: tuple(v.shape) for k, v in b.items() if hasattr(v, "shape")})
+    print("rows", b["row"], "start", [round(s, 2) for s in b["start"]])

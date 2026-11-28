@@ -1,0 +1,52 @@
+import os
+import struct
+
+import numpy as np
+
+import forebay as fb
+from forebay.tools.index_records import Bytes, FloatList, Int, index_tfrecord
+
+
+def varint(n):
+    out = b""
+    while True:
+        b, n = n & 0x7F, n >> 7
+        out += bytes([b | (0x80 if n else 0)])
+        if not n:
+            return out
+
+
+def field(num, payload):                      # a length-delimited protobuf field
+    return varint(num << 3 | 2) + varint(len(payload)) + payload
+
+
+def example(feats):                           # tf.Example from {key: (kind, value)}, by hand: no TensorFlow
+    entries = b""
+    for key, (kind, v) in feats.items():
+        if kind == "bytes":
+            feat = field(1, field(1, v))
+        elif kind == "int64":
+            feat = field(3, field(1, varint(v)))
+        else:
+            feat = field(2, field(1, np.asarray(v, np.float32).tobytes()))
+        entries += field(1, field(1, key.encode()) + field(2, feat))
+    return field(1, entries)
+
+
+os.makedirs("data/ing_tfr", exist_ok=True)
+with open("data/ing_tfr/train-0.tfrecord", "wb") as f:
+    for i in range(6):
+        rec = example({"image/encoded": ("bytes", bytes([i]) * 20), "image/class/label": ("int64", i % 3),
+                       "embedding": ("float", np.full(4, i))})
+        f.write(struct.pack("<Q", len(rec)) + b"\0" * 4 + rec + b"\0" * 4)   # [length][crc][data][crc]
+
+index_tfrecord("data/ing_tfr_ds", "data/ing_tfr/*.tfrecord", features={
+    "image/encoded": Bytes("image"),                 # a blob inside the record
+    "image/class/label": Int("label"),               # a scalar column
+    "embedding": FloatList("emb", shape=(4,))})      # packed floats: a tensor blob
+ds = fb.Dataset("data/ing_tfr_ds")
+print(sorted(fb.attributes(ds).keys()), fb.attributes(ds).rows, "rows")
+pipe = fb.Pipeline(fb.Plan(ds, batch=6, seed=0, shuffle=fb.Shuffle.NONE)).tensor("emb", fb.DType.FLOAT32, (4,)).fields("label").to_torch("cuda:0")
+for step, batch in pipe:
+    print(batch["emb"][:, 0].tolist(), batch["label"].tolist())
+    break

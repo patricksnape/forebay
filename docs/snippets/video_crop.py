@@ -1,0 +1,28 @@
+import forebay as fb
+
+ds = fb.Dataset("data/videos", kind=fb.SourceKind.FOLDER)   # 128 x 128 sources
+plan = fb.Plan(ds, batch=2, seed=0, shuffle=fb.Shuffle.NONE)
+
+
+def first(**kw):
+    _, b = next(iter(fb.Pipeline(plan).video(frames=4, **kw).to_torch("cuda:0")))
+    return b
+
+
+b = first(size=64)
+print("whole frame ", b["video"].shape, b["crop"][0].tolist())
+b = first(size=64, crop=[(16, 16, 80, 80)] * 8)
+print("box         ", b["crop"][0].tolist())
+b = first(size=64, crop=[(16, 16, 80, 80)] * 8, crop_jitter=(0.25, 0.25))
+print("box, jitter ", [round(v, 1) for v in b["crop"][0].tolist()], [round(v, 1) for v in b["crop"][1].tolist()])
+b = first(size=(64, 96))
+print("squash      ", b["video"].shape, "frame kept whole, stretched to 96 wide")
+b = first(size=(64, 96), fit=fb.Fit.CONTAIN, pad=(255, 0, 0))
+print("contain     ", b["crop"][0].tolist(), "red padding pixel", b["video"][0, 0, :, 32, 0].tolist(),
+      "picture pixel", b["video"][0, 0, :, 32, 48].tolist())
+
+# One box per unit: a face track, an object, a region of interest.
+table = fb.UnitTable(video=(0, 1), start=(0.0, 0.0), end=(2.0, 2.0), box=((0, 0, 64, 64), (64, 64, 128, 128)))
+plan = fb.Plan(ds, batch=2, shuffle=fb.Shuffle.NONE, units=table)
+b = first(size=64, crop=fb.VideoCrop.UNITS)
+print("unit boxes  ", b["crop"].tolist())

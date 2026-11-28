@@ -1,0 +1,66 @@
+# --8<-- [start:annotate]
+import csv
+import glob
+import os
+import warnings
+
+import numpy as np
+
+import forebay as fb
+from forebay.tools.index_files import index_files
+
+index_files("data/ann_ds", "data/images/**/*.jpg")          # no labels from the indexer: they come from annotations
+ds = fb.Dataset("data/ann_ds")
+
+# A metadata table, as you would have it: one row per image, keyed by the same path the indexer recorded.
+rng = np.random.default_rng(0)
+tags = ["person", "car", "dog", "tree"]
+with open("data/ann_meta.csv", "w", newline="") as f:
+    w = csv.writer(f)
+    w.writerow(["path", "split", "quality", "objects"])
+    for p in sorted(glob.glob(os.path.abspath("data/images/*/*.jpg"))):
+        w.writerow([p, "val" if rng.random() < 0.2 else "train", round(rng.random(), 2),
+                    ",".join(rng.choice(tags, rng.integers(1, 3), replace=False))])
+
+ann = fb.annotate(ds, "meta")                                # a new version of the set "meta"
+ann.from_paths(r"/(?P<animal>\w+)/\d+\.jpg")                 # a column parsed from each row's key
+ann.from_table("data/ann_meta.csv", on="path",
+               columns={"split": fb.Category(), "quality": fb.Numeric(), "objects": fb.Tags()})
+ann.derive("tier", lambda a: np.where(a["quality"] > 0.5, "high", "low"))
+print(ann.commit().split("/_forebay/")[1])
+
+print(fb.list_annotations(ds))
+a = fb.attributes(ds)                                        # numpy arrays per row, with kinds and names
+print({k: a.kinds[k].value for k in sorted(a.keys())})
+print("animal:", a.names["animal"], "| objects:", a.names["objects"])
+print("row 0:", a.label("animal", int(a["animal"][0])), a.label("split", int(a["split"][0])),
+      float(a["quality"][0]), [a.label("objects", int(t)) for t in a["objects"][0]])
+# --8<-- [end:annotate]
+
+
+# --8<-- [start:sample]
+# Sample over the attributes: `where` keeps rows, weights say how often, both read the annotations.
+def uses(**plan_kw):
+    warnings.simplefilter("ignore")     # oversampling rare owls warns that each repeat is another read
+    plan = fb.Plan(ds, batch=64, seed=0, **plan_kw)
+    pipe = fb.Pipeline(plan).image(size=16).fields("animal").to_numpy(0)
+    counts = np.zeros(4, int)
+    for step, batch in pipe:
+        counts += np.bincount(batch["animal"], minlength=4)
+        if step == 39:
+            return dict(zip(a.names["animal"], counts.tolist()))
+
+
+# Make the classes unequal first: owls only when their quality is high.
+where = "split == 'train' and (animal != 'owl' or quality > 0.8)"
+print("where only:     ", uses(where=where))
+print("+ Balance:      ", uses(where=where, weights=fb.Balance("animal")))
+print("Mixture 50% owl:", uses(where=where, weights=fb.Mixture("animal", proportion={"owl": 0.5})))
+# --8<-- [end:sample]
+
+# --8<-- [start:tags]
+# Tags: `'car' in objects` keeps the rows that have the tag. Items per epoch (steps x batch of 8):
+for w in (None, "'car' in objects", "'car' in objects and quality > 0.5"):
+    pipe = fb.Pipeline(fb.Plan(ds, batch=8, seed=0, where=w)).image(size=16)
+    print(f"{str(w):38} {pipe.steps_per_epoch() * 8:4d} items per epoch")
+# --8<-- [end:tags]

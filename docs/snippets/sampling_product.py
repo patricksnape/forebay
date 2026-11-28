@@ -1,0 +1,26 @@
+import numpy as np
+
+import forebay as fb
+
+ds = fb.Dataset("data/imb")
+
+
+def table(**plan):
+    pipe = fb.Pipeline(fb.Plan(ds, batch=40, seed=0, **plan)).image(size=16)
+    v = pipe.plan_view(steps=pipe.steps_per_epoch(), columns=["kind", "origin"])
+    s = v.samples
+    e = s["epoch"] == 0
+    kinds, origins = v.names["kind"], v.names["origin"]
+    print(f"{e.sum()} uses in the epoch")
+    for o, name in enumerate(origins):
+        print(f"  {name:9}" + "  ".join(f"{k} {int(((s['kind'] == i) & (s['origin'] == o) & e).sum()):3d}" for i, k in enumerate(kinds)))
+
+
+print("as stored")
+table()
+print("Balance('kind') * Mixture('origin', proportion={'internal': 0.5})")
+table(weights=fb.Balance("kind") * fb.Mixture("origin", proportion={"internal": 0.5}))
+print("Balance('kind') * Mixture('origin', repeat={'internal': 3}), no epoch_size")
+table(weights=fb.Balance("kind") * fb.Mixture("origin", repeat={"internal": 3}))
+print("the same with epoch_size=400")
+table(weights=fb.Balance("kind") * fb.Mixture("origin", repeat={"internal": 3}), epoch_size=400)

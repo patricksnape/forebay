@@ -1,0 +1,31 @@
+import itertools
+
+import numpy as np
+
+import forebay as fb
+
+# Video 0 of the cameras dataset (4 s at 16 fps) holds two "episodes": 0.5-2.0 s and 2.0-3.5 s.
+ds = fb.Dataset("data/cams")
+PERIOD = 1 / 16
+spans = [(0.5, 2.0), (2.0, 3.5)]
+
+# One unit per frame. A unit's window starts at its earliest offset (anchor - 0.125 s) and `clamp` is the
+# episode's span: offsets outside it repeat the edge frame and show as frame -1.
+start, end, clamp, episode = [], [], [], []
+for e, (lo, hi) in enumerate(spans):
+    for anchor in np.arange(lo, hi, PERIOD):
+        start.append(anchor - 0.125)
+        end.append(anchor + PERIOD * 1.001)
+        clamp.append((lo, hi))
+        episode.append(e)
+units = fb.UnitTable(video=(0,) * len(start), start=tuple(start), end=tuple(end), clamp=tuple(clamp))
+state = np.arange(len(start), dtype=np.float32)[:, None]      # one number per unit: its index
+
+pipe = (fb.Pipeline(fb.Plan(ds, batch=4, shuffle=fb.Shuffle.NONE, units=units))
+        .video(frames=2, offsets=[-0.125, 0.0], size=32, column="front")
+        .offsets(state, deltas=[-2, 0], groups=episode, key="unit", out="state")
+        .to_torch("cuda:0"))
+for step, b in itertools.islice(pipe, 7):
+    if step in (0, 6):      # the first units of episode 0, and of episode 1 (unit 24)
+        print("units", b["unit"], "\n  frame", b["frame"].tolist(), "\n  state", b["state"][..., 0].tolist(),
+              "\n  pad  ", b["state_is_pad"].tolist())

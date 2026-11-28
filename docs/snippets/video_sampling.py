@@ -1,0 +1,19 @@
+import forebay as fb
+
+ds = fb.Dataset("data/videos", kind=fb.SourceKind.FOLDER)   # 16 fps; row 0 has 96 frames, row 1 has 64
+base = fb.Pipeline(fb.Plan(ds, batch=2, seed=0, shuffle=fb.Shuffle.NONE))
+
+
+def frames(pipe):
+    _, batch = next(iter(pipe.to_torch("cuda:0")))
+    return batch["frame"].tolist()
+
+
+print("stride=2     ", frames(base.video(frames=8, stride=2, size=32))[0])
+print("fps=4        ", frames(base.video(frames=8, fps=4, size=32))[0])
+print("offsets      ", frames(base.video(frames=4, offsets=[-0.25, 0, 0.25, 1.0], size=32))[0])
+print("spread=2 s   ", frames(base.video(frames=8, spread=2.0, size=32))[0])
+whole = frames(base.video(frames=100, whole=True, size=32))
+print("whole, row 0 ", whole[0][90:])
+print("whole, row 1 ", whole[1][58:70])
+print("short=PAD    ", frames(base.video(frames=80, size=32))[1][-20:])

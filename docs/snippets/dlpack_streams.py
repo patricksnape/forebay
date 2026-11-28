@@ -1,0 +1,46 @@
+import cupy as cp
+
+import forebay as fb
+
+plan = fb.Plan(fb.Dataset("data/shapes/ds"), batch=16, seed=0, shuffle=fb.Shuffle.NONE)
+pipe = fb.Pipeline(plan).image(size=64, crop=fb.Crop.CENTER).to_dlpack(0)
+stream = cp.cuda.Stream(non_blocking=True)            # your stream: one you create, torch's, a C library's
+
+it = iter(pipe)
+_, batch = next(it)
+t = batch["image"]
+print(t, "| device", t.__dlpack_device__(), "| strides", t.strides, "| nbytes", t.nbytes)
+
+# The stream handles forebay understands: 1 (legacy default), 2 (per-thread default), or a CUstream. Not 0.
+print("CuPy's null stream is", cp.cuda.Stream.null.ptr, "- pass 1 for it:")
+try:
+    t.export(cp.cuda.Stream.null.ptr)
+except ValueError as e:
+    print("  ValueError:", e)
+
+with t.export(stream.ptr) as view:                    # `stream` now waits for the batch to be ready
+    print("view:", view.dtype, view.shape, "strides", view.strides, "nbytes", view.nbytes, "device", view.device,
+          "| ptr is an int:", isinstance(view.ptr, int), "| export stream is ours:", view.stream == stream.ptr)
+    cai = view.__cuda_array_interface__
+    print("CAI:", {k: cai[k] for k in ("version", "typestr", "shape", "strides")}, "| stream is ours:", cai["stream"] == stream.ptr)
+    with stream:                                      # every use of the memory is queued on `stream`
+        mean = cp.asarray(view).mean()                # CuPy reads __cuda_array_interface__ (strides in bytes)
+print("released:", view.released, "| mean:", round(float(mean), 2))
+try:
+    view.ptr
+except RuntimeError as e:
+    print("RuntimeError:", e)
+
+# The tensor is gone once exported:
+try:
+    t.nbytes
+except RuntimeError as e:
+    print("RuntimeError:", e)
+
+# bfloat16 has no __cuda_array_interface__ typestr: take it through DLPack.
+_, batch = next(iter(fb.Pipeline(plan).image(size=64, crop=fb.Crop.CENTER).augment(dtype="bfloat16").to_dlpack(0)))
+with batch["image"].export(1) as view:
+    try:
+        view.__cuda_array_interface__
+    except ValueError as e:
+        print("ValueError:", e)

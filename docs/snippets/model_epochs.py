@@ -1,0 +1,16 @@
+import numpy as np
+
+import forebay as fb
+
+# 256 items, 100 per step: an epoch is 2.56 steps.
+pipe = fb.Pipeline(fb.Plan(fb.Dataset("data/ds"), batch=100, seed=0)).image(size=64).to_torch("cuda:0")
+print("len(pipe) =", len(pipe), "; epoch bounds:", [pipe.epoch_bounds(e) for e in range(3)])
+
+# The stream never drops items: step 2 (epoch 0's last) already holds the first items of epoch 1.
+s = pipe.plan_view(steps=6).samples
+for step in range(4):
+    print("step", step, "items per epoch:", np.bincount(s["epoch"][s["step"] == step], minlength=2).tolist())
+
+for e in range(2):                      # one pass of exactly the steps of an epoch
+    steps = [step for step, batch in pipe.epoch(e)]
+    print("epoch", e, "steps", steps)

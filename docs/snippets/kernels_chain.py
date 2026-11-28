@@ -1,0 +1,55 @@
+import torch
+import triton
+import triton.language as tl
+
+import forebay as fb
+from forebay import kernel as K
+
+
+@triton.jit
+def row_mean(x, mean, per_sample, BLOCK: tl.constexpr):
+    s = tl.program_id(0).to(tl.int64)
+    acc = tl.zeros([BLOCK], tl.float32)
+    for c in range(0, per_sample, BLOCK):
+        j = c + tl.arange(0, BLOCK)
+        acc += tl.load(x + s * per_sample + j, mask=j < per_sample, other=0.0).to(tl.float32)
+    tl.store(mean + s, tl.sum(acc, 0) / per_sample)
+
+
+@triton.jit
+def subtract(x, mean, out, n, per_sample, BLOCK: tl.constexpr):
+    i = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+    m = i < n
+    tl.store(out + i, tl.load(x + i, mask=m).to(tl.float32) - tl.load(mean + i // per_sample, mask=m), mask=m)
+
+
+n, per_sample = K.numel("image"), K.numel("image") // K.samples()
+center = [
+    fb.Kernel(row_mean, args={"x": fb.In("image"),
+                              "mean": fb.Out("mean", fb.DType.FLOAT32, (K.samples(),), keep=False),   # scratch
+                              "per_sample": per_sample},
+              grid=(K.samples(),), constexprs={"BLOCK": 512}),
+    fb.Kernel(subtract, args={"x": fb.In("image"), "mean": fb.In("mean"),                   # reads the scratch
+                              "out": fb.Out("centred", fb.DType.FLOAT32, K.like("image")),
+                              "n": n, "per_sample": per_sample},
+              grid=(K.cdiv(n, 1024),), constexprs={"BLOCK": 1024}),
+]
+
+plan = fb.Plan(fb.Dataset("data/shapes/ds"), batch=8, seed=0)
+base = fb.Pipeline(plan).image(size=64, crop=fb.Crop.CENTER).kernel(*center)
+
+for step, batch in base.to_torch("cuda:0"):                   # torch tensors
+    c = batch["centred"]
+    print("torch :", type(c).__name__, tuple(c.shape), "means are zero:", c.mean(dim=(1, 2, 3)).abs().max().item() < 1e-3,
+          "| scratch kept:", "mean" in batch)
+    break
+for step, batch in base.to_dlpack(0):                         # no array library: forebay's own tensors
+    c = batch["centred"]
+    print("dlpack:", c)
+    print("       ", torch.from_dlpack(c).mean(dim=(1, 2, 3)).abs().max().item() < 1e-3)
+    break
+
+# The same kernels outside a pipeline, on any DLPack array (a test, a notebook):
+x = torch.randint(0, 255, (4, 3, 16, 16), dtype=torch.uint8, device="cuda:0")
+out = K.run(center, {"image": x}, positions=range(4))      # samples() counts the positions: pass them
+print("K.run :", sorted(out), torch.allclose(out["centred"], x.float() - x.float().mean(dim=(1, 2, 3), keepdim=True), atol=1e-3))

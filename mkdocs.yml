@@ -1,0 +1,132 @@
+site_name: forebay
+site_description: Fast, framework-agnostic data loading for GPU training
+repo_url: https://github.com/patricksnape/forebay
+edit_uri: edit/main/docs/
+strict: true
+
+theme:
+  name: material
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - navigation.footer
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.code.annotate
+    - content.tabs.link
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      toggle: {icon: material/brightness-7, name: Dark mode}
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      toggle: {icon: material/brightness-4, name: Light mode}
+
+plugins:
+  - search
+  - mkdocstrings:
+      default_handler: python
+      handlers:
+        python:
+          paths: [python]
+          inventories:
+            - https://docs.python.org/3/objects.inv
+            - https://numpy.org/doc/stable/objects.inv
+          options:
+            allow_inspection: false
+            docstring_style: google
+            docstring_section_style: table
+            show_source: false
+            show_root_heading: true
+            show_root_full_path: false
+            show_symbol_type_heading: true
+            show_symbol_type_toc: true
+            show_signature_annotations: true
+            separate_signature: true
+            signature_crossrefs: true
+            merge_init_into_class: true
+            members_order: source
+            filters: ["!^_"]
+            show_if_no_docstring: false
+            heading_level: 2
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc: {permalink: true}
+  - pymdownx.details
+  - pymdownx.highlight: {anchor_linenums: true}
+  - pymdownx.inlinehilite
+  - pymdownx.snippets: {base_path: [".", "docs"], check_paths: true}
+  - pymdownx.superfences
+  - pymdownx.tabbed: {alternate_style: true}
+
+nav:
+  - Home: index.md
+  - Getting started:
+      - getting-started/index.md
+      - Install: getting-started/install.md
+      - First pipeline: getting-started/first-pipeline.md
+      - Where batches go: getting-started/outputs.md
+  - Concepts:
+      - concepts/index.md
+      - Dataset, Plan, Pipeline: concepts/model.md
+      - Shuffling and IO cost: concepts/shuffle.md
+      - Sampling and balance: concepts/sampling.md
+      - Baking: concepts/bake.md
+      - Tuning: concepts/tuning.md
+      - Explain and check: concepts/explain.md
+  - Guides:
+      - guides/index.md
+      - Getting data in: guides/ingest.md
+      - Images: guides/images.md
+      - Video: guides/video.md
+      - Clips: guides/clips.md
+      - Audio: guides/audio.md
+      - Text: guides/text.md
+      - Annotations: guides/annotations.md
+      - Augmentation: guides/augment.md
+      - Custom kernels and .map: guides/kernels.md
+      - Raw pointers and streams: guides/dlpack.md
+      - Multi-GPU: guides/multi-gpu.md
+      - Querying the plan: guides/plan-view.md
+  - Examples:
+      - examples/index.md
+      - asr_lhotse: examples/asr_lhotse.md
+      - av2_cbgs: examples/av2_cbgs.md
+      - ava256: examples/ava256.md
+      - clip_wds: examples/clip_wds.md
+      - detection_lvis: examples/detection_lvis.md
+      - detection_yolo: examples/detection_yolo.md
+      - faces_star: examples/faces_star.md
+      - flow_raft: examples/flow_raft.md
+      - image_cls_timm: examples/image_cls_timm.md
+      - landmarks_rwsa: examples/landmarks_rwsa.md
+      - lerobot_pusht: examples/lerobot_pusht.md
+      - medical_monai: examples/medical_monai.md
+      - metric_learning: examples/metric_learning.md
+      - sd_kohya: examples/sd_kohya.md
+      - video_multiview: examples/video_multiview.md
+  - API reference:
+      - reference/index.md
+      - Pipeline: reference/pipeline.md
+      - Data: reference/data.md
+      - Plan and sampling: reference/plan.md
+      - Augmentation: reference/augment.md
+      - Text: reference/text.md
+      - Bake and tuning: reference/bake.md
+      - Diagnostics: reference/diagnostics.md
+      - Options: reference/options.md
+      - Kernels: reference/kernels.md
+      - Native types: reference/native.md
+  - Performance: performance/index.md
+  - Development:
+      - Releasing: development/release.md

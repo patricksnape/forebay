@@ -1,0 +1,25 @@
+import forebay as fb
+
+plan = fb.Plan(fb.Dataset("data/ds"), batch=64, seed=0)
+pipe = (fb.Pipeline(plan).image(size=224)
+        .augment(fb.HFlip(0.5), fb.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)))
+        .to_torch("cuda:0"))
+
+# Before reading a byte: problems in the spec and the plan.
+pipe.check()
+
+# Train a while (here: a cheap stand-in for a training step).
+def train_step(batch):
+    return batch["image"].mean()
+
+for step, batch in pipe:
+    train_step(batch)
+    if step == 30:
+        break
+
+stats = pipe.stats()
+print({k: (round(v, 2) if isinstance(v, float) else v) for k, v in stats.items() if k != "io"})
+
+report = pipe.explain()
+print(report.loader_bound, len(report.findings))
+print(sorted(report.as_dict()))

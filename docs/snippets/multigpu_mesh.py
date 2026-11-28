@@ -1,0 +1,31 @@
+import os
+
+import torch.distributed as dist
+import torch.multiprocessing as mp
+from torch.distributed.device_mesh import init_device_mesh
+
+import forebay as fb
+
+WORLD = 4
+
+
+def worker(rank, out):
+    os.environ.update(MASTER_ADDR="127.0.0.1", MASTER_PORT="29533")
+    dist.init_process_group("gloo", rank=rank, world_size=WORLD)
+    mesh = init_device_mesh("cpu", (2, 2), mesh_dim_names=("dp", "tp"))     # 2 data-parallel x 2 tensor-parallel
+    size, dp_rank = fb.data_parallel(mesh, data=["dp"])
+    view = fb.Pipeline(fb.Plan(fb.Dataset("data/shapes/ds"), batch=8, seed=0, rank=(size, dp_rank))).image(size=64).plan_view(steps=1)
+    out.put((rank, size, dp_rank, view.samples["row"].tolist()))
+    dist.destroy_process_group()
+
+
+if __name__ == "__main__":
+    ctx = mp.get_context("spawn")
+    q = ctx.Queue()
+    procs = [ctx.Process(target=worker, args=(r, q)) for r in range(WORLD)]
+    for p in procs:
+        p.start()
+    for rank, size, dp_rank, rows in sorted(q.get() for _ in procs):
+        print(f"process {rank}: data-parallel size {size}, rank {dp_rank}, reads rows {rows}")
+    for p in procs:
+        p.join()

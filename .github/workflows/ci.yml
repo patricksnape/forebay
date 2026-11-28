@@ -103,3 +103,16 @@ jobs:
       # Types: the Python layer passes mypy --strict (python/pyproject.toml).
       - run: pip install mypy torch --extra-index-url https://download.pytorch.org/whl/cpu
       - run: cd python && mypy
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Public-API docstrings are Google style (python/pyproject.toml [tool.ruff.lint.pydocstyle]).
+      - run: pip install ruff && cd python && ruff check --select D forebay
+      # The site builds with no warnings. mkdocstrings reads the source and _forebay.pyi statically: no build of
+      # the extension. (The code examples, docs/snippets, run in python/tests/test_docs_snippets.py on a GPU.)
+      - run: pip install mkdocs-material "mkdocstrings[python]" && mkdocs build --strict

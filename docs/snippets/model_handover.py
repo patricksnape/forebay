@@ -1,0 +1,16 @@
+import torch
+
+import forebay as fb
+
+pipe = (fb.Pipeline(fb.Plan(fb.Dataset("data/ds"), batch=64, seed=0))
+        .image(size=128)
+        .to_torch("cuda:0", threads=4, lookahead=4, max_batches_out=4))
+
+total = torch.zeros((), device="cuda:0")
+for step, batch in pipe:
+    total += batch["image"].float().mean()         # queued on this thread's current stream; no synchronisation needed
+    if step == 7:
+        break
+print("checksum", round(total.item(), 3))
+stats = pipe.stats()
+print({k: stats[k] for k in ("steps", "samples")}, "wait_ms_mean" in stats)
