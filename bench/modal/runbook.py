@@ -441,6 +441,28 @@ YCC_STEPS = "preflight,ycc_bench"
 SPLIT_STEPS = "preflight,hostcheck,stage_lsweep,kernels_cached,split_sweep"
 TRAINBEST_STEPS = "preflight,hostcheck,stage_lsweep,kernels_cached,train_best"
 TRAINFIX_STEPS = "preflight,hostcheck,stage_lsweep,kernels_cached,train_fix"
+CLOSEOUT_STEPS = "preflight,hostcheck,stage_lsweep,kernels_cached,closeout"
+
+
+def step_closeout(box_s=300):
+    """Training contention with uploads issued ahead on helper threads (prefetch default 2): rn18@160 CPU decode
+    (prefetch default vs 0), rn18@160 engine share 0.3, rn50@160 CPU decode; 4 joint steps profiled."""
+    link()
+    runs = [("resnet18", 160, 1024, "cpu", None), ("resnet18", 160, 1024, "cpu", 0),
+            ("resnet18", 160, 1024, "hardware", None)]
+    for arch, res, batch, jpeg, pf in runs:
+        tag = f"closeout-{arch}-{res}-{jpeg}-pf{'auto' if pf is None else pf}"
+        cmd = [PY, "-u", "/home/psnape/git/forebay/bench/train/contention.py",
+               "--index", f"{S}/datasets/zoo/in500-index", "--baked", f"{S}/datasets/zoo/in500-cls-baked",
+               "--loaders", "forebay_baked", "--threads", "16", "--jpeg", jpeg, "--jpeg-share", "0.3", "--profile", "4",
+               "--arch", arch, "--res", str(res), "--batch", str(batch), "--steps", "50", "--warmup", "8"]
+        if pf is not None:
+            cmd += ["--prefetch", str(pf)]
+        rc, dt, tail = sh(cmd, "closeout", box_s, env={"TRITON_CACHE_DIR": ROOT + "/vol/triton-cache"}, log_name=tag)
+        log = (OUT / f"{tag}.log").read_text(errors="replace")
+        recs = [json.loads(l[len("TRAINBENCH "):]) for l in log.splitlines() if l.startswith("TRAINBENCH ")]
+        record("train", tag=tag, arch=arch, res=res, batch=batch, rc=rc, s=round(dt, 1), results=recs,
+               lines=[] if recs else tail[-1500:])
 
 
 def step_train_fix(box_s=420):
@@ -688,12 +710,12 @@ STEP = {"preflight": step_preflight, "copy": step_copy, "micro": step_micro,
         "stage_probe": step_stage_probe, "stage_all": lambda: stage(PACKED + PLAIN),
         "zoo_all": lambda: step_zoo(ZOO_ALL, ZOO_BOX), "zoo_remote": lambda: step_zoo(ZOO_REMOTE, ZOO_BOX, tag="remote"),
         "train": step_train, "stage_lsweep": lambda: stage(LSWEEP_ROOTS), "loader_sweep": step_loader_sweep,
-        "file_reads": step_file_reads, "loader_trace": step_loader_trace, "block_sweep": step_block_sweep, "hw_sweep": step_hw_sweep, "engine_bench": step_engine_bench, "gpu_alone": step_gpu_alone, "ycc_bench": step_ycc_bench, "split_sweep": step_split_sweep, "train_best": step_train_best, "train_fix": step_train_fix,
+        "file_reads": step_file_reads, "loader_trace": step_loader_trace, "block_sweep": step_block_sweep, "hw_sweep": step_hw_sweep, "engine_bench": step_engine_bench, "gpu_alone": step_gpu_alone, "ycc_bench": step_ycc_bench, "split_sweep": step_split_sweep, "train_best": step_train_best, "train_fix": step_train_fix, "closeout": step_closeout,
         "stage_engine": lambda: stage(["datasets/in500/train/folder"]), "kernels_ptx": lambda: step_kernels_ptx(ZOO_BOX), "stage_train": lambda: stage(TRAIN_ROOTS),
         "stage_sweep": lambda: stage(SWEEP_ROOTS), "zoo_sweep": lambda: step_zoo_sweep(ZOO_BOX), "zoo_small": lambda: step_zoo(ZOO_SMALL, 480)}
 
 if __name__ == "__main__":
-    names = {"smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS, "a100": A100, "lsweep": LSWEEP_STEPS, "files": FILES_STEPS, "blocks": BLOCKS_STEPS, "hw": HW_STEPS, "engine": ENGINE_STEPS, "gpualone": GPUALONE_STEPS, "ycc": YCC_STEPS, "split": SPLIT_STEPS, "trainbest": TRAINBEST_STEPS, "trainfix": TRAINFIX_STEPS}.get(STEPS, STEPS).split(",")
+    names = {"smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS, "a100": A100, "lsweep": LSWEEP_STEPS, "files": FILES_STEPS, "blocks": BLOCKS_STEPS, "hw": HW_STEPS, "engine": ENGINE_STEPS, "gpualone": GPUALONE_STEPS, "ycc": YCC_STEPS, "split": SPLIT_STEPS, "trainbest": TRAINBEST_STEPS, "trainfix": TRAINFIX_STEPS, "closeout": CLOSEOUT_STEPS}.get(STEPS, STEPS).split(",")
     t_all = time.time()
     if DONE_STEPS:
         record("resume", done=sorted(DONE_STEPS), zoo_rows=len(DONE_ZOO), train_configs=len(DONE_TRAIN))

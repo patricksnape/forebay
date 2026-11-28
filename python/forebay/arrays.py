@@ -121,7 +121,23 @@ class TorchLibrary(Library):
         return self.torch.as_tensor(np.asarray(a, dtype))
 
     def device(self, a, dtype=None):
-        return self.host(a, dtype).to(self.dev, non_blocking=True)
+        """Copied from pinned memory on this library's own stream, never on the default stream: a copy queued
+        there (pageable, synchronous) made the training loop's stream wait behind forebay's batch uploads. The
+        current stream only waits for this copy (an event), and the result is recorded as used by it."""
+        torch = self.torch
+        h = self.host(a, dtype)
+        if self.dev.type != "cuda" or not torch.cuda.is_available():
+            return h.to(self.dev)
+        s = getattr(self, "_side", None)
+        if s is None:
+            s = self._side = torch.cuda.Stream(self.dev)
+        h = h.pin_memory()
+        with torch.cuda.stream(s):
+            d = h.to(self.dev, non_blocking=True)
+        cur = torch.cuda.current_stream(self.dev)
+        cur.wait_stream(s)
+        d.record_stream(cur)
+        return d
 
     def bytes_as(self, x, dtype, shape):
         return x.view(getattr(self.torch, dtype)).view(-1, *shape)

@@ -1212,23 +1212,25 @@ impl Session {
             // the parser would be displayed by the next clip's flush against a decoder that may
             // since have been reconfigured or rebuilt for another size (a segfault in libnvcuvid).
             // Drop this session's decoders; the next clip creates fresh ones. The slot's frames are
-            // zeroed on the default stream below, so wait for the decoders' streams first.
+            // zeroed on a stream of the lane's own below (never the default stream: work there is a
+            // global sync point for every other stream, the training loop's included), so wait for the
+            // decoders' streams first.
             for d in self.decoders.values() {
                 let _ = d.stream().synchronize();
             }
             self.decoders.clear();
-            // Zero the slot (on the first decoder's stream, or a fresh one).
             let n = frames as usize * frame_bytes;
-            let stream = self.ctx.default_stream();
-            let _ = stream.wait(&b.writable);
-            let (z, _s) = self.zero.device_ptr(&stream);
-            // SAFETY: `zero` holds >= n zero bytes; the slot is n bytes inside the batch buffer.
-            let _ = unsafe {
-                sys::cuMemcpyDtoDAsync_v2(b.out_ptr + slot_off as u64, z, n, stream.cu_stream())
-            };
-            if let Ok(ev) = self.ctx.new_event(None) {
-                let _ = ev.record(&stream);
-                b.copies.lock().unwrap().push(ev);
+            if let Ok(stream) = self.ctx.new_stream() {
+                let _ = stream.wait(&b.writable);
+                let (z, _s) = self.zero.device_ptr(&stream);
+                // SAFETY: `zero` holds >= n zero bytes; the slot is n bytes inside the batch buffer.
+                let _ = unsafe {
+                    sys::cuMemcpyDtoDAsync_v2(b.out_ptr + slot_off as u64, z, n, stream.cu_stream())
+                };
+                if let Ok(ev) = self.ctx.new_event(None) {
+                    let _ = ev.record(&stream);
+                    b.copies.lock().unwrap().push(ev);
+                }
             }
         }
         ok.is_ok()
@@ -1378,7 +1380,11 @@ fn session_thread(
     if ctx.bind_to_thread().is_err() {
         return;
     }
-    let Ok(zero) = ctx.default_stream().alloc_zeros::<u8>(slot_bytes) else {
+    // (a stream of the session's own, not the default stream: see Session::fail_slot)
+    let Ok(zero) = ctx.new_stream().and_then(|s| {
+        s.alloc_zeros::<u8>(slot_bytes)
+            .and_then(|z| s.synchronize().map(|_| z))
+    }) else {
         return;
     };
     let mut s = Session {

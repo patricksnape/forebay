@@ -201,7 +201,17 @@ impl BufferPool {
             if p.closed.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(Error::Other("lane closed".into()));
             }
-            if let Some(f) = g.0.pop() {
+            if !g.0.is_empty() {
+                // A buffer the consumer is done with on the GPU already (its release event complete),
+                // else the one released longest ago: the newest (Vec::pop) carries the latest release
+                // event - the end of the training step in flight - and the lane stream's wait on it
+                // pushed this batch's upload and crop to that step boundary, where the next step waited
+                // for them (A100 ResNet-18: the ~14 ms upload ran between steps, +17% per step).
+                let i =
+                    g.0.iter()
+                        .position(|f| f.released.as_ref().is_none_or(|e| e.is_complete()))
+                        .unwrap_or(0);
+                let f = g.0.remove(i);
                 drop(g);
                 if let Some(ev) = &f.released {
                     stream.wait(ev)?;

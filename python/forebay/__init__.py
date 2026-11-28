@@ -874,11 +874,12 @@ class Pipeline:
         fb.Tuning.load(path) reads a saved one); None keeps this pipeline's (from .tuned(), or the
         defaults). Loader knobs left None keep this pipeline's values (defaults: threads = this
         machine's cores (forebay.host.cores(); 6 fixed threads left half a 16-core A100 box idle), lookahead 4, max_batches_out 4, io_limit 16); a tuning's knobs win over them. prefetch:
-        batches gathered and mapped ahead on helper threads when there are map stages (default
-        None: 2 when a stage does GIL-free host work - .text with forebay.Tokenizer -, else 0: inline
-        on the consumer's thread, whose map launches already run asynchronously on a side stream;
-        GIL-bound Python stages gained 0-3% on RAFT). Each prefetched batch holds two more lane
-        output buffers."""
+        batches gathered (and mapped) ahead on helper threads (default None: 2 without map stages - the
+        lanes' uploads and kernels are then issued off the training loop's thread, so per-step host syncs in
+        the loop do not delay them: A100 ResNet-18 +17% per step when inline - and 2 when a stage does GIL-free
+        host work - .text with forebay.Tokenizer -, else 0: GIL-bound Python stages inline on the consumer's
+        thread, whose map launches already run asynchronously on a side stream; they gained 0-3% on RAFT). Each
+        prefetched batch holds two more lane output buffers."""
         tuning = self._tuning if tuning is None else tuning
         knobs = {"_threads": threads, "_lookahead": lookahead, "_max_batches_out": max_batches_out,
                  "_io_limit": io_limit}
@@ -1078,25 +1079,30 @@ class Pipeline:
         return replace(self, _maps=self._maps + (fn,), _map_overlap=overlap)
 
     def _prefetch_depth(self) -> int:
-        """Batches mapped ahead on helper threads: to_torch(prefetch=) when set, else 2 when a map
-        stage does GIL-free host work (e.g. .text with forebay.Tokenizer: ~8 ms per batch of 256 in
+        """Batches produced (and mapped) ahead on helper threads: to_torch(prefetch=) when set, else 2 without map
+        stages or when a map stage does GIL-free host work (e.g. .text with forebay.Tokenizer: ~8 ms per batch of 256 in
         Rust, then off the consumer's path; CLIP baked: inline 11.7k/s, 1 ahead 12.5k, 2 ahead
         12.9k = open_clip's tokenizer in 4 processes, 3 ahead 12.6k), else 0 (Python stages hold the
         GIL: a helper thread gained 0-3%)."""
         if self._prefetch is not None:
             return int(self._prefetch)
+        if not self._maps:
+            # No map stages: still produce 2 ahead on a helper thread, so the lanes' uploads and kernels are
+            # issued off the training loop's thread (A100, ResNet-18: issued inline they waited for the loop's
+            # per-step host syncs and the batch upload ran after each step instead of during it, +17% per step).
+            return 2
         return 2 if any(getattr(f, "host_work", False) for f in self._maps) else 0
 
     def _pipelined(self, make_src):
-        """The batches of make_src(pipeline) after the map stages, produced ahead on two helper
-        threads when there are map stages and _prefetch > 0: one gathers the lanes' batches, one
+        """The batches of make_src(pipeline) after the map stages (if any), produced ahead on two helper
+        threads when _prefetch > 0: one gathers the lanes' batches (issuing their uploads and kernels), one
         runs the maps, so the consumer's step overlaps both and each batch costs the slowest stage
         rather than their sum (RAFT baked: the lane gathers, Augment and uploads ran one after the
         other on the training thread). Each thread works on its own copy of the pipeline's state;
         every batch carries its step / position, restored when the consumer takes it, so
         state_dict() stays exact. The consumer's stream waits for the map thread's work."""
         prefetch = self._prefetch_depth()
-        if prefetch <= 0 or not self._maps:
+        if prefetch <= 0:
             yield from self._mapped(make_src(self))
             return
         import copy
@@ -1132,22 +1138,39 @@ class Pipeline:
                     pass
             return False
 
+        import contextlib
+
+        def side_stream():
+            """A private CUDA stream as this helper thread's current stream (torch's current stream is per
+            thread): the lanes' DLPack hand-offs make the CURRENT stream wait for a batch's ready event, and on
+            the shared default stream - the training loop's - that wait for a batch produced ahead stalled the
+            step in flight until the batch's upload finished (A100 ResNet-18: +17% per step)."""
+            if not cuda:
+                return contextlib.nullcontext()
+            torch.cuda.set_device(self._device)
+            return torch.cuda.stream(torch.cuda.Stream(self._device))
+
         def gather():
-            src = make_src(pg)
-            try:
-                for item in src:
-                    if not put(q1, (item, {k: pg._state[k] for k in keys if k in pg._state}), stop_g):
-                        return
-                put(q1, (end, None), stop_g)
-            except BaseException as e:  # noqa: BLE001 (re-raised on the consumer's thread)
-                put(q1, (e, "error"), stop_g)
-            finally:
-                src.close()
+            with side_stream():
+                src = make_src(pg)
+                try:
+                    for item in src:
+                        evg = None
+                        if cuda:
+                            evg = torch.cuda.Event()
+                            evg.record()  # (after this batch's hand-off waits and label copies on the side stream)
+                        if not put(q1, (item, {k: pg._state[k] for k in keys if k in pg._state}, evg), stop_g):
+                            return
+                    put(q1, (end, None, None), stop_g)
+                except BaseException as e:  # noqa: BLE001 (re-raised on the consumer's thread)
+                    put(q1, (e, "error", None), stop_g)
+                finally:
+                    src.close()
 
         def gathered():
             while True:
                 try:
-                    x, snap = q1.get(timeout=0.1)
+                    x, snap, evg = q1.get(timeout=0.1)
                 except queue.Empty:
                     if stop_m.is_set():
                         return
@@ -1156,26 +1179,27 @@ class Pipeline:
                     return
                 if snap == "error":
                     raise x
+                if evg is not None:
+                    torch.cuda.current_stream(self._device).wait_event(evg)
                 pm._state.update(snap)
                 yield x
 
         def mapper():
-            if cuda:
-                torch.cuda.set_device(self._device)
-            g = pm._mapped(gathered())
-            try:
-                for item in g:
-                    ev = None
-                    if cuda:
-                        ev = torch.cuda.Event()
-                        ev.record()  # (this thread's stream: the maps' work is queued before it)
-                    if not put(q2, (item, {k: pm._state[k] for k in keys if k in pm._state}, ev), stop_m):
-                        return
-                put(q2, (end, None, None), stop_m)
-            except BaseException as e:  # noqa: BLE001
-                put(q2, (e, "error", None), stop_m)
-            finally:
-                g.close()
+            with side_stream():
+                g = pm._mapped(gathered())
+                try:
+                    for item in g:
+                        ev = None
+                        if cuda:
+                            ev = torch.cuda.Event()
+                            ev.record()  # (this thread's side stream: the maps' work is queued before it)
+                        if not put(q2, (item, {k: pm._state[k] for k in keys if k in pm._state}, ev), stop_m):
+                            return
+                    put(q2, (end, None, None), stop_m)
+                except BaseException as e:  # noqa: BLE001
+                    put(q2, (e, "error", None), stop_m)
+                finally:
+                    g.close()
 
         tensors = _batch_tensors
 
