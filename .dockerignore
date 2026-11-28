@@ -1,0 +1,11 @@
+# docker/Dockerfile builds from the sources only.
+target/
+.git/
+**/__pycache__/
+**/*.so
+python/forebay/_bundled_licenses/
+.triton-baseline/
+site/
+bench/data/
+.ruff_cache/
+.claude/

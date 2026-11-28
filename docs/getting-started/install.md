@@ -104,9 +104,9 @@ pip install dist/forebay-*.whl
 ```
 
 The first build takes about half an hour (FFmpeg, dav1d and the Rust crates from source); Docker caches the
-dependency layer, so later builds of changed sources compile only forebay. The release workflow
-(`.github/workflows/release.yml`) builds the published wheels with cibuildwheel from the same
-`[tool.cibuildwheel]` configuration in `python/pyproject.toml`: [Releasing](../development/release.md).
+dependency layer, so later builds of changed sources compile only forebay. This is the file the release
+workflow (`.github/workflows/release.yml`) builds the published Linux wheels with, so a local build and a
+release are the same recipe ([Releasing](../development/release.md)).
 
 ## Build from source without Docker
 
