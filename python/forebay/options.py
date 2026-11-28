@@ -10,20 +10,24 @@ Convention: an enum option's automatic choice is its AUTO member (fb.Decompress.
 non-enum option's automatic choice is None (bake_for(frames=None): measured)."""
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
+from typing import Any, Self, TypeAlias, TypeVar
+
+_T = TypeVar("_T")
 
 
 class Option(Enum):
     """Base of forebay's option enums."""
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"fb.{type(self).__name__}.{self.name}"
 
     __str__ = __repr__
 
     @classmethod
-    def of(cls, v, where: str):
+    def of(cls, v: object, where: str) -> Self:
         """`v` as a member of this enum; a string (or anything else) raises a TypeError naming the member to
         pass. `where`: the parameter, for the message (e.g. "Pipeline.image(crop=)")."""
         if isinstance(v, cls):
@@ -35,20 +39,21 @@ class Option(Enum):
         raise TypeError(f"{where}: expected one of {', '.join(repr(x) for x in cls)} (got {v!r})")
 
     @classmethod
-    def of_any(cls, v, where: str, allowed):
+    def of_any(cls, v: object, where: str, allowed: Iterable[Self]) -> Self:
         """As of(), and `v` must be one of `allowed` (a subset of the members)."""
         m = cls.of(v, where)
+        allowed = tuple(allowed)
         if m not in allowed:
             raise ValueError(f"{where}: one of {', '.join(repr(x) for x in allowed)} (got {m!r})")
         return m
 
 
-def check_option(v, types: tuple, where: str):
+def check_option(v: _T, types: tuple[type, ...], where: str) -> _T:
     """`v` if it is an instance of one of `types` (enums, specs, other classes); a string raises a TypeError
     naming the enum member it would be. For parameters taking an enum OR something else (Plan.shuffle)."""
     if isinstance(v, types):
         return v
-    enums = [t for t in types if isinstance(t, type) and issubclass(t, Option)]
+    enums = [t for t in types if issubclass(t, Option)]
     if isinstance(v, str):
         for e in enums:
             if any(x.value == v or x.name.lower() == v.lower() for x in e):
@@ -75,10 +80,10 @@ class Runs:
     stores)."""
     k: int
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"fb.Runs({self.k})"
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if int(self.k) < 1:
             raise ValueError("Runs(k): k >= 1")
 
@@ -94,10 +99,10 @@ class Blocks:
     block: int
     window: int | None = None
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"fb.Blocks({self.block}" + ("" if self.window is None else f", {self.window}") + ")"
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if int(self.block) < 1 or (self.window is not None and int(self.window) < 1):
             raise ValueError("Blocks(block, window): positive sizes")
 
@@ -107,9 +112,11 @@ class Blocks:
 
 
 SHUFFLES = (Shuffle, Runs, Blocks)
+#: A Plan.shuffle value.
+ShuffleSpec: TypeAlias = "Shuffle | Runs | Blocks"
 
 
-def shuffle_of(v, where: str = "Plan(shuffle=)"):
+def shuffle_of(v: object, where: str = "Plan(shuffle=)") -> ShuffleSpec:
     if isinstance(v, str):
         try:
             hint = shuffle_from_wire(v)
@@ -117,10 +124,12 @@ def shuffle_of(v, where: str = "Plan(shuffle=)"):
             hint = None
         if hint is not None:
             raise TypeError(f"{where}: strings are not accepted, pass {hint!r} (got {v!r})")
-    return check_option(v, SHUFFLES, where)
+    v = check_option(v, SHUFFLES, where)
+    assert isinstance(v, (Shuffle, Runs, Blocks))  # (check_option raised otherwise)
+    return v
 
 
-def shuffle_from_wire(s: str):
+def shuffle_from_wire(s: str) -> ShuffleSpec:
     """A saved / reported wire name back to its option (plan views, saved candidates)."""
     if s.startswith("runs:"):
         return Runs(int(s[5:]))
@@ -271,7 +280,12 @@ class DType(Option):
     FLOAT64 = "float64"
 
 
-def dtype_of(d, where: str) -> DType:
+#: A dtype argument: a fb.DType, or a NumPy / torch / JAX / ml_dtypes dtype (Any: forebay never imports the
+#: array libraries to type them; dtype_of checks it at run time).
+DTypeArg: TypeAlias = Any
+
+
+def dtype_of(d: DTypeArg, where: str) -> DType:
     """A forebay DType, or a NumPy / torch / JAX / ml_dtypes dtype, as a DType (strings raise)."""
     if isinstance(d, DType):
         return d

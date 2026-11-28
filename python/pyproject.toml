@@ -14,6 +14,8 @@ classifiers = ["Programming Language :: Rust", "Programming Language :: Python :
 
 [project.optional-dependencies]
 test = ["pytest"]
+# Type checking (CI: mypy --strict + stubtest of the extension).
+typecheck = ["mypy>=2.4"]
 # Annotations (forebay.annotate / attributes): Arrow tables beside the dataset, row keys from Lance.
 annotate = ["pyarrow", "pylance"]
 

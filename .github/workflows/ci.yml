@@ -97,3 +97,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: pip install ./python[test]
       - run: pytest python/tests
+      # Types: the Python layer passes mypy --strict (python/pyproject.toml), and the stub of the Rust
+      # extension (forebay/_forebay.pyi) matches the built module (stubtest, against the installed wheel).
+      - run: pip install mypy torch --extra-index-url https://download.pytorch.org/whl/cpu
+      - run: cd python && mypy
+      - run: cd /tmp && MYPYPATH=$GITHUB_WORKSPACE/python python -m mypy.stubtest forebay._forebay --mypy-config-file $GITHUB_WORKSPACE/python/pyproject.toml

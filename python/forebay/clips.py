@@ -9,63 +9,78 @@ windows; `extra` delivers another blob column (e.g. optical flow) per clip."""
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
+from typing import SupportsFloat, SupportsInt, TypeAlias
 
-from forebay.options import Codec, DType, dtype_of
+from forebay.options import Codec, DType, DTypeArg, dtype_of
 
 
-@dataclass(frozen=True)
+#: One unit's crop box: x0, y0, x1, y1 in source pixels.
+Box: TypeAlias = tuple[float, float, float, float]
+
+
+@dataclass(frozen=True, init=False)
 class ClipUnits:
     """Clip units, as columns (like fb.UnitTable): per unit its first row, number of rows, crop box
     (x0, y0, x1, y1 in source pixels) and optionally the row whose `extra` column the clip delivers
-    (default: each clip's first row)."""
+    (default: each clip's first row). Columns may be sequences or numpy arrays; they are stored as tuples."""
 
-    first: tuple
-    rows: tuple
-    box: tuple
-    extra_row: tuple | None = None
+    first: tuple[int, ...]
+    rows: tuple[int, ...]
+    box: tuple[Box, ...]
+    extra_row: tuple[int, ...] | None
     #: Per unit, the unit it is a window of (Clips.windowed(); None: not windowed).
-    window_of: tuple | None = field(default=None, repr=False)
+    window_of: tuple[int, ...] | None = field(repr=False)
 
-    def __post_init__(self):
+    def __init__(self, first: Iterable[SupportsInt], rows: Iterable[SupportsInt],
+                 box: Iterable[Iterable[SupportsFloat]], extra_row: Iterable[SupportsInt] | None = None,
+                 window_of: Iterable[SupportsInt] | None = None) -> None:
         s = object.__setattr__
-        s(self, "first", tuple(int(v) for v in self.first))
-        s(self, "rows", tuple(int(v) for v in self.rows))
-        s(self, "box", tuple(tuple(float(c) for c in b) for b in self.box))
+        s(self, "first", tuple(int(v) for v in first))
+        s(self, "rows", tuple(int(v) for v in rows))
+        boxes = tuple(tuple(float(c) for c in b) for b in box)
+        if any(len(b) != 4 for b in boxes):
+            raise ValueError("ClipUnits.box: (x0, y0, x1, y1) per unit")
+        s(self, "box", boxes)
         n = len(self.first)
         if len(self.rows) != n or len(self.box) != n:
             raise ValueError(f"ClipUnits: first, rows and box differ in length ({n}, {len(self.rows)}, {len(self.box)})")
-        if any(len(b) != 4 for b in self.box):
-            raise ValueError("ClipUnits.box: (x0, y0, x1, y1) per unit")
         if any(r < 1 for r in self.rows):
             raise ValueError("ClipUnits.rows: at least 1 row per unit")
-        for name in ("extra_row", "window_of"):
-            v = getattr(self, name)
-            if v is not None:
-                s(self, name, tuple(int(x) for x in v))
-                if len(getattr(self, name)) != n:
-                    raise ValueError(f"ClipUnits.{name}: one per unit")
+        for name, v in (("extra_row", extra_row), ("window_of", window_of)):
+            t = None if v is None else tuple(int(x) for x in v)
+            if t is not None and len(t) != n:
+                raise ValueError(f"ClipUnits.{name}: one per unit")
+            s(self, name, t)
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.first)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class ClipExtra:
     """Another blob column delivered with each clip as batch[blob] [B, *shape] `dtype` (e.g. optical flow
     with frames=2): codec fb.Codec.RAW, SHUFFLE_ZSTD or FBZC (forebay.encode_blob)."""
 
     blob: str
     dtype: DType
-    shape: tuple
+    shape: tuple[int, ...]
     codec: Codec = Codec.RAW
 
-    def __post_init__(self):
+    def __init__(self, blob: str, dtype: DTypeArg, shape: Iterable[SupportsInt], codec: Codec = Codec.RAW) -> None:
+        object.__setattr__(self, "blob", blob)
+        object.__setattr__(self, "dtype", dtype)
+        object.__setattr__(self, "shape", shape)
+        object.__setattr__(self, "codec", codec)
+        self.__post_init__()
+
+    def __post_init__(self) -> None:
         object.__setattr__(self, "dtype", dtype_of(self.dtype, "ClipExtra(dtype=)"))
         object.__setattr__(self, "shape", tuple(int(v) for v in self.shape))
         Codec.of_any(self.codec, "ClipExtra(codec=)", (Codec.RAW, Codec.SHUFFLE_ZSTD, Codec.FBZC))
 
-    def _wire(self):
+    def _wire(self) -> tuple[str, int, str, int]:
         """(blob, decoded bytes, codec, element bytes) for the image lane."""
         import numpy as np
 
@@ -89,11 +104,11 @@ class Clips:
 
     frames: int
     units: ClipUnits
-    jitter: tuple = (0.0, 0.0)
+    jitter: tuple[float, float] = (0.0, 0.0)
     window_stride: int | None = None
     extra: ClipExtra | None = None
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if not isinstance(self.units, ClipUnits):
             raise TypeError(f"Clips(units=): expected fb.ClipUnits (got {type(self.units).__name__})")
         if self.extra is not None and not isinstance(self.extra, ClipExtra):
@@ -101,9 +116,10 @@ class Clips:
         if int(self.frames) < 1:
             raise ValueError("Clips(frames=): at least 1")
         object.__setattr__(self, "frames", int(self.frames))
-        object.__setattr__(self, "jitter", tuple(float(v) for v in self.jitter))
-        if len(self.jitter) != 2:
+        j = tuple(float(v) for v in self.jitter)
+        if len(j) != 2:
             raise ValueError("Clips(jitter=): (size, shift)")
+        object.__setattr__(self, "jitter", j)
         if self.window_stride is not None and int(self.window_stride) < 1:
             raise ValueError("Clips(window_stride=): at least 1 row")
 
@@ -113,7 +129,11 @@ class Clips:
         if self.window_stride is None:
             return self
         t, stride, u = self.frames, int(self.window_stride), self.units
-        first, rows, box, xr, parent = [], [], [], [], []
+        first: list[int] = []
+        rows: list[int] = []
+        box: list[Box] = []
+        xr: list[int] = []
+        parent: list[int] = []
         for i, (f, n, b) in enumerate(zip(u.first, u.rows, u.box)):
             if n <= t:
                 starts = [0]
@@ -133,5 +153,5 @@ class Clips:
         units = ClipUnits(first, rows, box, xr if u.extra_row is not None else None, parent)
         return replace(self, units=units, window_stride=None)
 
-    def _units_wire(self):
+    def _units_wire(self) -> list[tuple[int, int, Box]]:
         return [(a, n, b) for a, n, b in zip(self.units.first, self.units.rows, self.units.box)]
