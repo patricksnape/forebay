@@ -1185,7 +1185,7 @@ class Pipeline:
             buckets: One bucket index per video, with a list `size`.
             manifest: Manifest directory; `None`: `<uri>/_forebay`.
             decode: `fb.VideoDecode.NVDEC` (GPU decoder engine), `CPU` (libavcodec / dav1d on `cpu_threads`
-                threads), `HYBRID` (both take clips from one queue) or `AUTO` (the default: `NVDEC` on a CUDA
+                threads), `HYBRID` (both take clips from one queue) or `AUTO` (the default: `HYBRID` on a CUDA
                 device, `CPU` when the pipeline runs on the CPU). On a CUDA device colour conversion and resize run
                 on the GPU in every mode, so batches are byte-identical whichever decoder made them; on the CPU
                 (`to_numpy()`, `to_torch("cpu")`) the decode threads convert and resize too (the GPU's maths: within
@@ -2765,14 +2765,14 @@ class Pipeline:
     def _video_decode(self, vd: _Video) -> tuple[VideoDecode, int, int]:
         """Return (decoder, NVDEC sessions, CPU decode threads) of a video lane.
 
-        `vd.decode` with AUTO resolved for the pipeline's device (NVDEC on a CUDA device, CPU on the CPU), the
+        `vd.decode` with AUTO resolved for the pipeline's device (HYBRID on a CUDA device, CPU on the CPU), the
         threads defaulting to 0 with NVDEC, on the CPU to the pipeline's worker threads (the decode threads
         also convert and resize there: K400 320p -> 16 x 224^2 on 12 threads, 6 / 12 decoders = 325 / 495
         clips/s), else half the cores (on a GPU device the CPU decoders share the cores with the GPU lanes'
         work)."""
         decode = vd.decode
         if decode is VideoDecode.AUTO:
-            decode = VideoDecode.CPU if self._device is None else VideoDecode.NVDEC
+            decode = VideoDecode.CPU if self._device is None else VideoDecode.HYBRID
         threads = vd.cpu_threads
         if threads is None:
 

@@ -99,14 +99,14 @@ batches are byte-identical whichever decoder made a clip.
 
 | [`fb.VideoDecode`][forebay.options.VideoDecode] | decodes on | use it when |
 |---|---|---|
-| `AUTO` (default) | `NVDEC` on a CUDA device, `CPU` when the pipeline runs on the CPU | |
-| `NVDEC` | the GPU's NVDEC engine, `sessions=3` decoder sessions per lane | H.264 / HEVC and a GPU whose NVDEC is not the limit |
+| `AUTO` (default) | `HYBRID` on a CUDA device, `CPU` when the pipeline runs on the CPU | |
+| `NVDEC` | the GPU's NVDEC engine, `sessions=3` decoder sessions per lane | the CPU cores are needed elsewhere (CPU-heavy `.map` / `.python` stages) and NVDEC is not the limit |
 | `CPU` | libavcodec on `cpu_threads` threads (default half the cores on a CUDA device; on a CPU pipeline the pipeline's `threads`, all cores by default) | codecs NVDEC lacks on your GPU (AV1 before Ampere: libdav1d), no NVDEC, or a GPU that is busy |
-| `HYBRID` | both, taking clips from one queue | NVDEC is the bottleneck and the CPU has idle cores; costs those cores |
+| `HYBRID` | both, taking clips from one queue (`cpu_threads`: half the cores by default) | the default on a GPU: NVDEC and the idle cores both decode |
 
 NVDEC is a fixed-function engine with its own throughput, one or a few per GPU, not scaled by the number
-of SMs. When it is the bottleneck `pipe.explain()` says so and suggests `HYBRID`
-([Explain and check](../concepts/explain.md)). Measured in the zoo on an RTX 2060 SUPER (1 NVDEC) and 12
+of SMs, so by default the CPU threads decode next to it. A pipeline set to `NVDEC` whose NVDEC is the
+bottleneck gets `HYBRID` suggested by `pipe.explain()` ([Explain and check](../concepts/explain.md)). Measured in the zoo on an RTX 2060 SUPER (1 NVDEC) and 12
 CPU threads:
 
 | entry | NVDEC | hybrid | CPU only |
