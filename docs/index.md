@@ -64,7 +64,26 @@ normal case rather than the exception:
    decode and the PCIe link all have to keep up, with enough work in flight to cover each stage's latency.
    The goal at the end is to keep PCIe, the narrowest pipe into the GPU, busy with useful bytes.
 
-![The data path from storage to the GPU, with typical latency and throughput of each hop](assets/data-path.svg)
+<div class="fb-path" markdown="0" role="table" aria-label="The data path from storage to the GPU, with typical figures for each hop">
+  <div class="fb-path-grid">
+    <div class="fb-row-label fb-corner">Typical</div>
+    <div class="fb-hop"><b>Object store</b><span>S3, GCS, HTTP</span></div>
+    <div class="fb-hop"><b>Network or NVMe</b><span>to the host</span></div>
+    <div class="fb-hop"><b>Host memory</b><span>pinned staging</span></div>
+    <div class="fb-hop"><b>PCIe</b><span>host to GPU</span></div>
+    <div class="fb-hop fb-last"><b>GPU</b><span>decode, augment</span></div>
+    <div class="fb-row-label">Latency</div>
+    <div><b>20–100 ms</b><small>to first byte</small></div><div><b>0.1–1 ms</b><small>per request</small></div><div><b>~0.1 µs</b><small>per access</small></div><div><b>~10 µs</b><small>per copy</small></div><div><b>~5 µs</b><small>per kernel</small></div>
+    <div class="fb-row-label">Throughput</div>
+    <div><b>50–100 MB/s</b><small>per stream</small></div><div><b>1–12 GB/s</b><small>NIC or NVMe</small></div><div><b>~3 GB/s</b><small>per core</small></div><div><b>12 / 25 / 50 GB/s</b><small>PCIe 3 / 4 / 5</small></div><div><b>0.4–3 TB/s</b><small>GPU memory</small></div>
+    <div class="fb-row-label">Limited by</div>
+    <div><b>~5,500 req/s</b><small>per prefix, billed</small></div><div><b>the link</b><small>shared by the host</small></div><div><b>CPU cores</b><small>copies, CPU decode</small></div><div><b>one link</b><small>per GPU</small></div><div><b>decode engines</b><small>NVDEC, nvJPEG</small></div>
+    <div class="fb-row-label">Data</div>
+    <div class="fb-band fb-compressed"><b>compressed</b><small>every hop before the GPU</small></div>
+    <div class="fb-band fb-decoded"><b>decoded</b><small>4–300× larger</small></div>
+  </div>
+</div>
+
 
 ## So plan ahead
 
