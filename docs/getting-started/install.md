@@ -13,7 +13,7 @@ There is one wheel per platform, and NumPy is its only mandatory dependency:
 
 forebay loads CUDA lazily: the first time a pipeline uses a GPU, it loads the NVIDIA driver (for CUDA 12 or
 13; no CUDA toolkit needed). Where there is no driver, the same wheel runs every lane on pure Rust CPU paths
-that work anywhere, at CPU speed ([On the CPU](outputs.md#on-the-cpu)). There are no separate CUDA 12,
+that work anywhere, at CPU speed ([Without a GPU](outputs.md#without-a-gpu)). There are no separate CUDA 12,
 CUDA 13 or CPU-only builds to choose between.
 
 ## GPU requirements

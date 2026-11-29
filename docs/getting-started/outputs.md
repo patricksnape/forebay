@@ -14,34 +14,51 @@ All four take the same runtime arguments (`threads`, `lookahead`, `tuning`, fail
 
 ## Without a GPU
 
-`.to_numpy()` (also what a pipeline with no `to_*()` call delivers), `.to_torch("cpu")` and `.to_dlpack(None)`
-run every lane on the CPU, and the batch is handed over in place: NumPy arrays / CPU tensors viewing the lane's
-memory, which goes back to the lane once they are gone. No CUDA is touched, so this works on machines without an
-NVIDIA driver.
+The same pipeline runs on the CPU, on machines without an NVIDIA driver too: deliver it with
+`.to_numpy()`, `.to_torch("cpu")` or `.to_dlpack(None)` (a pipeline with no `to_*()` call is `.to_numpy()`).
 
-| lane | on the CPU | compared with the GPU path |
+```python
+pipe = (forebay.Pipeline(plan)
+        .image(size=224)
+        .augment(forebay.HFlip(0.5), forebay.Normalize())
+        .to_numpy())
+for step, batch in pipe:
+    ...   # batch["image"]: numpy float32 [B, 3, 224, 224]
+```
+
+The arrays view the lane's memory (no copy) and go back to the lane once you drop them.
+
+### What runs on the CPU, and how close it is to the GPU
+
+| part | on the CPU | compared with the GPU |
 |---|---|---|
-| image (`.image`) | decode threads decode, crop, resize and lay out each `uint8 [B, 3, H, W]` batch; letterbox bars, aspect buckets, `SHORT_EDGE` canvases (`batch["image_size"]`), clips and their extras included | identical to `resize=forebay.Resize.CPU` on a GPU; within a few levels of the GPU's resize kernel (mean under one level) |
-| video (`.video`) | libavcodec / dav1d threads decode H.264, HEVC and AV1 and convert + resize each frame to RGB planar `uint8 [B, T, 3, H, W]` (BT.601 / 709 / 2020, as the GPU kernel) | the GPU kernel's maths: at most one level apart, on a few pixels |
-| audio (`.audio`) | decoded, downmixed and resampled as on a GPU, laid out `float32 [B, C, T]` in host memory | identical |
-| tensor (`.tensor`) | chunks stream straight into the host batch | identical |
-| patches (`.patches`) | CPU workers decompress the chunks and assemble the patches into the batch itself; `intensity=` scales with NumPy | identical |
+| `.image` | decode, crop, resize; letterboxes, aspect buckets, `SHORT_EDGE` canvases | identical to `resize=forebay.Resize.CPU`; within a few levels of the GPU resize kernel (under one on average) |
+| `.video` | libavcodec / dav1d decode of H.264, HEVC, AV1; colour conversion and resize | at most one level, on a few pixels |
+| `.audio` | decode, downmix, resample | identical |
+| `.tensor` | streamed into the batch | identical |
+| `.patches` | chunks decompressed and assembled | identical |
+| `.augment`, `.geometric`, `.mixup`, `.mosaic`, `.heatmaps` | Rust, over all cores, with the GPU's random draws | integer outputs identical; float within rounding ([Augmentation on the CPU](../guides/augment.md#on-the-cpu)) |
+| `.map`, `.text`, `.offsets` | on the CPU either way | identical |
 
-forebay's augment stages run on the CPU as well: `.augment` (RandAugment included), `.geometric`, `.mixup`,
-`.mosaic` and `.heatmaps` run in Rust over all cores, with the GPU stages' draws and arithmetic (uint8 and
-integer outputs identical to the GPU's, float ones within float rounding; see
-[Augmentation on the CPU](../guides/augment.md#on-the-cpu)).
+`decode=` and `resize=` default to `AUTO`, which picks the CPU path here and the GPU path on a GPU, so the
+same code runs in both places. `pipe.explain()` says the pipeline ran on the CPU and what its lanes would use
+on a GPU.
 
-The lanes' decode threads are `threads` (`to_numpy(threads=)` or `forebay.Tuning(threads=)`, default the
-process's cores; the video lane's decoders too), and the built-in stages run on a pool of
-`forebay.Tuning(stage_threads=)` threads (default the same) owned by the pipeline.
+### Threads
 
-`decode=` and `resize=` default to `AUTO`: the GPU paths on a CUDA device, the CPU paths here.
-`.offsets`, `.map` and `.text` stages run on the CPU too (`.offsets` gives NumPy arrays), and `pipe.explain()`
-says the pipeline ran on the CPU and which GPU paths its lanes would take on a GPU. What needs a GPU raises
-`RuntimeError` naming it, never falls back: user Triton kernels (`.kernel`), `resize=forebay.Resize.GPU`, `jpeg=GPU` / `HARDWARE`, `decompress=forebay.Decompress.GPU`, NVDEC
-(`decode=forebay.VideoDecode.NVDEC` / `HYBRID`) and the GPU decoded pools (`Window(gpu_pool_mb=)`,
-`Tuning(gpu_pool_mb=)`).
+| setting | runs | default |
+|---|---|---|
+| `threads` (`to_numpy(threads=)`, `forebay.Tuning(threads=)`) | the lanes' decode threads | the process's cores |
+| `forebay.Tuning(stage_threads=)` | the built-in stages (`.augment` ...) | the process's cores |
+
+### What needs a GPU
+
+These raise `RuntimeError` naming the option on a CPU pipeline; nothing falls back silently:
+
+- your own Triton kernels (`.kernel`);
+- `resize=forebay.Resize.GPU`, `jpeg=forebay.Jpeg.GPU` / `HARDWARE`, `decompress=forebay.Decompress.GPU`;
+- NVDEC: `decode=forebay.VideoDecode.NVDEC` / `HYBRID`;
+- the GPU decoded pools: `Window(gpu_pool_mb=)`, `Tuning(gpu_pool_mb=)`.
 
 ## PyTorch and JAX
 
