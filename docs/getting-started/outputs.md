@@ -28,9 +28,10 @@ for step, batch in pipe:
 
 The arrays view the lane's memory (no copy) and go back to the lane once you drop them.
 
-### What runs on the CPU
+### Available lanes
 
-Every lane and built-in stage: what each does, and how its CPU output compares with the GPU's (in 8-bit pixel levels).
+Every lane and built-in stage runs without a GPU. What each does, and how its CPU output compares with the
+GPU's (in 8-bit pixel levels):
 
 <div class="fb-cards" markdown>
 
