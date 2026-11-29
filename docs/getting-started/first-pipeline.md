@@ -96,18 +96,40 @@ for step, batch in pipe:      # continues at the next step, same data
     ...
 ```
 
-The state is two integers, the next step and the position in the item stream: the plan is a function, so
-there is no shuffle buffer to save.
+The plan is a function, so there is no shuffle buffer to save: the state is the next step, the position in
+the item stream, and a fingerprint of the plan (its settings and the dataset's rows). Loading checks the
+fingerprint, so a checkpoint cannot silently resume on a different plan (another batch size, seed or shuffle, or a
+re-indexed dataset); a dataset moved elsewhere still resumes. It is a plain dict
+([`forebay.ResumeState`][forebay.ResumeState]), so `torch.load` reads it with `weights_only=True`, and frameworks
+that checkpoint data loaders (Lightning, Accelerate, torchdata's `StatefulDataLoader`) save it for you.
+
+A `Plan` itself pickles (`pickle.dumps(plan)`), so a checkpoint can also carry the plan it was trained with,
+unless its `Order` is a Python function: forebay does not serialize functions, and pickling one raises.
 
 ## Is the loader the bottleneck?
 
 After (or during) a run, ask the pipeline what it spent its time on:
 
 ```python
-report = pipe.explain()        # prints the report and returns it (forebay.explain.Report)
-report.loader_bound            # True when the training loop waited on the loader
-report.findings                # what to change, ordered by estimated gain
+report = pipe.explain()        # prints the report below and returns it
 ```
 
-See [Explain and check](../concepts/explain.md), [Tuning](../concepts/tuning.md) and
-[Baking](../concepts/bake.md) for what to do about it.
+```text
+--8<-- "snippets/output/explain_report.txt:3:15"
+```
+
+The verdict says whether the training loop waited for the loader; each numbered finding is what to change,
+most valuable first. The same report as data:
+
+```python
+report.loader_bound            # True: the loop waited for batches
+f = report.findings[0]         # a forebay.explain.Finding
+f.title                        # "Measure this machine's IO knobs (forebay.tune)"
+f.why                          # the measurement behind it
+f.do                           # the code that applies it: "rep = forebay.tune(pipe); ..."
+f.gain, f.kind                 # its estimated speedup (orders the findings), and SPEED / COST / QUALITY
+```
+
+When the loop did not wait (`loader_bound` is `False`), the report says there is nothing to change. See
+[Choosing settings](../concepts/performance.md#find-the-bottleneck-then-remove-it) for the loop of explain,
+tune and bake, and [Explain and check](../concepts/explain.md) for every finding.

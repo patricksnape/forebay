@@ -19,6 +19,7 @@ import contextlib
 import os
 import weakref
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
+import dataclasses
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, NotRequired, Protocol, TypeAlias, TypedDict, Unpack, runtime_checkable
 
@@ -98,6 +99,7 @@ def VideoDecoder(codec: Codec = Codec.H264, output: VideoOutput = VideoOutput.RG
     return _forebay.VideoDecoder(codec.value, output.value, size, device)
 from forebay.annotations import Category, Numeric, Tags, annotate, attributes, list_annotations
 from forebay import index  # noqa: E402 (forebay.index: indexing data where it is)
+from forebay._resume import ResumeState  # noqa: E402
 from forebay.bake import Image, bake, bake_for, plan_bake
 from forebay.tuning import Tuning, tune
 from forebay.gop import Video, choose_gop
@@ -120,7 +122,7 @@ from forebay.kinds import Kind, kinds, set_kinds
 from forebay.spec import (Balance, Distinct, Homogeneous, Intervals, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight,
                           Windows)
 
-__all__ = ["__version__", "index", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "TagShuffle", "TagDropout", "CaptionDropout", "Tokenizer", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "short_edge_sizes", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Order", "Window", "capabilities", "gpu_available", "Capabilities", "Gpu", "Pipeline", "source_rows", "row_keys",
+__all__ = ["__version__", "index", "ResumeState", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "TagShuffle", "TagDropout", "CaptionDropout", "Tokenizer", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "short_edge_sizes", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Order", "Window", "capabilities", "gpu_available", "Capabilities", "Gpu", "Pipeline", "source_rows", "row_keys",
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
            "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
            "Windows", "Clips", "ClipUnits", "ClipExtra", "build_pack",
@@ -742,6 +744,27 @@ class Plan:
                                  "(filter, weight or shuffle inside the order)")
             if self.order.keys and self.units is not None:
                 raise ValueError("Order.from_keys names rows; a plan with units= takes unit ids")
+
+    def __getstate__(self) -> dict[str, Any]:
+        """Pickle a plan (format version 1): its fields, the dataset by location (no credentials).
+
+        Raises:
+            TypeError: The plan's `Order` is a Python function: forebay does not serialize Python functions."""
+        if self.order is not None and callable(self.order.source):
+            raise TypeError("forebay does not serialize Python functions: this Plan's Order is a function "
+                            f"({getattr(self.order.source, '__qualname__', self.order.source)!r}); build the plan "
+                            "again with the function instead of pickling it")
+        return {"version": 1, "fields": {f.name: getattr(self, f.name) for f in dataclasses.fields(self)}}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Unpickle a plan written by `__getstate__`.
+
+        Raises:
+            ValueError: The pickle is from an unknown format version."""
+        if state.get("version") != 1:
+            raise ValueError(f"forebay.Plan: unknown pickle format version {state.get('version')!r}")
+        for name, value in state["fields"].items():
+            object.__setattr__(self, name, value)
 
     @property
     def local_batch(self) -> int:
@@ -2168,8 +2191,19 @@ class Pipeline:
                 cs.wait_event(item[4])
             launched.clear()
 
-    def state_dict(self) -> dict[str, int]:
-        """Return the exact resume point: the next step and where this rank's item stream stands.
+    def _plan_fingerprint(self) -> tuple[str, dict[str, str]]:
+        """The plan's fingerprint (forebay._resume), computed once per plan."""
+        cache = self._state.setdefault("_plan_fingerprints", {})
+        key = id(self.plan)
+        if key not in cache:
+            from forebay import _resume
+
+            cache[key] = (self.plan, _resume.fingerprint(self.plan))  # (the plan kept alive: ids stay unique)
+        fp: tuple[str, dict[str, str]] = cache[key][1]
+        return fp
+
+    def state_dict(self) -> ResumeState:
+        """Return the exact resume point: the next step, this rank's stream position and the plan's fingerprint.
 
         The position differs from `step * local batch` once unreadable items have been skipped; it belongs to
         this rank's stream, so the state also records the data-parallel layout (`ranks`, `rank`). Loaded into a
@@ -2177,23 +2211,45 @@ class Pipeline:
         not depend on the layout, so training continues at the same step of the same sequence. Bucketed video
         pipelines resume from the step alone (the bucket cursor is replayed).
 
+        The state is a plain dict ([`ResumeState`][forebay.ResumeState]): `torch.save` / `torch.load` keep it
+        as is, and frameworks that checkpoint data loaders through `state_dict()` (Lightning, Accelerate,
+        torchdata's StatefulDataLoader) save it with the rest of the checkpoint.
+
         Returns:
-            `{"step": ..., "position": ..., "ranks": ..., "rank": ...}` (no position before the first batch)."""
-        d = {"step": self._state.get("step", self._start_step)}
+            `{"step", "position", "ranks", "rank", "plan", "plan_fields"}` (no position before the first batch).
+
+        Raises:
+            TypeError: The plan's `Order` is a Python function, which cannot be fingerprinted."""
+        d: ResumeState = {"step": self._state.get("step", self._start_step)}
         if "position" in self._state:
             d["position"] = self._state["position"]
             d["ranks"], d["rank"] = (int(v) for v in self.plan.rank)
+        if not (self.plan.order is not None and callable(self.plan.order.source)):
+            d["plan"], d["plan_fields"] = self._plan_fingerprint()
         return d
 
-    def load_state_dict(self, state: Mapping[str, int]) -> None:
+    def load_state_dict(self, state: Mapping[str, Any]) -> None:
         """Resume at `state` (from `state_dict()`, on this or any other number of GPUs).
 
         The next iteration of this pipeline, and of pipelines derived from it afterwards, starts there. The
         saved position is used only when the state was saved under this pipeline's data-parallel layout
-        (`Plan.rank`); otherwise the pipeline resumes at the saved step.
+        (`Plan.rank`); otherwise the pipeline resumes at the saved step. The plan must be the one the state was
+        saved from (the same fields and the same dataset rows, wherever the dataset now is): a state with a
+        `plan` fingerprint is checked against this pipeline's.
 
         Args:
-            state: A dict from `state_dict()`."""
+            state: A dict from `state_dict()`.
+
+        Raises:
+            ValueError: The state is from another plan; the message names the fields that differ."""
+        if "plan" in state and not (self.plan.order is not None and callable(self.plan.order.source)):
+            fp, fields = self._plan_fingerprint()
+            if state["plan"] != fp:
+                old = state.get("plan_fields") or {}
+                diff = [f"{k}: {old.get(k, '?')} -> {v}" for k, v in fields.items() if old.get(k) != v]
+                raise ValueError("forebay: this state was saved from a different plan, so resuming here would train "
+                                 "on another sequence of samples; build the same plan (" + "; ".join(diff or ["fields"])
+                                 + "), or pass the state without its 'plan' key to resume at the step regardless")
         layout = (state.get("ranks"), state.get("rank"))
         same = "position" in state and (layout == (None, None) or layout == tuple(int(v) for v in self.plan.rank))
         position = int(state["position"]) if same else None

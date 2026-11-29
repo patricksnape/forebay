@@ -92,7 +92,8 @@ and not across layouts.
 ## Resume on a different number of GPUs
 
 The plan is a function, so the step is all a resume needs. `state_dict()` records the step, the rank's item
-position and the data-parallel layout the position belongs to; `load_state_dict` uses the position when the
+position, the data-parallel layout the position belongs to and the plan's fingerprint (which leaves out
+`rank`, so it matches on any number of GPUs); `load_state_dict` uses the position when the
 layout is the same and otherwise continues at the step. Save the whole state and load it on any number of
 GPUs (a new `Plan(rank=(new_size, rank))`):
 

@@ -261,8 +261,8 @@ torch.save({"model": model.state_dict(), "data": pipe.state_dict()}, "ckpt.pt")
 pipe.load_state_dict(torch.load("ckpt.pt")["data"])
 ```
 
-`state_dict()` is a handful of integers (the next step, the position in this rank's stream, the data-parallel
-layout); the augmentation draws are keyed to the stream position, so the resumed run sees the same batches as the
+`state_dict()` is a plain dict: the next step, the position in this rank's stream, the data-parallel layout,
+and a fingerprint of the plan that `load_state_dict` checks; the augmentation draws are keyed to the stream position, so the resumed run sees the same batches as the
 uninterrupted one ([Exact resume](../concepts/model.md#exact-resume)). Save it when you checkpoint, not when
 you iterate: every iteration starts at the resume point.
 

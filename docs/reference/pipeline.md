@@ -2,6 +2,8 @@
 
 ::: forebay.Pipeline
 
+::: forebay.ResumeState
+
 ::: forebay.data_parallel
 
 ::: forebay.Budget

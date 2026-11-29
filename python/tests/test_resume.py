@@ -69,3 +69,43 @@ def test_iter_start_step(ds):
     full = rows(pipe(ds), 6)
     p = pipe(ds)
     assert rows(p, 2, p.iter(start_step=4)) == full[4:]
+
+
+def test_plan_pickles_and_refuses_functions(ds):
+    import pickle
+
+    plan = fb.Plan(fb.Dataset(ds), batch=4, seed=3, shuffle=fb.Blocks(4, 2), where="label == 1")
+    assert pickle.loads(pickle.dumps(plan)) == plan
+    with pytest.raises(TypeError, match="does not serialize Python functions"):
+        pickle.dumps(fb.Plan(fb.Dataset(ds), batch=4, order=fb.Order(lambda e, rng, a: [0, 1, 2, 3])))
+
+
+def test_state_checks_the_plan(ds, tmp_path):
+    import shutil
+
+    p = pipe(ds)
+    rows(p, 3)
+    state = p.state_dict()
+    assert state["step"] == 3 and len(state["plan"]) == 16
+    pipe(ds).load_state_dict(state)                          # the same plan
+    moved = str(tmp_path.parent / (tmp_path.name + "-moved"))
+    shutil.copytree(ds, moved)
+    q = fb.Pipeline(fb.Plan(fb.Dataset(moved), batch=4, seed=3)).python(lambda s: {"v": np.zeros(1)}).to_numpy(None)
+    q.load_state_dict(state)                                 # the same rows, elsewhere
+    other = fb.Pipeline(fb.Plan(fb.Dataset(ds), batch=8, seed=3)).python(lambda s: {"v": np.zeros(1)}).to_numpy(None)
+    with pytest.raises(ValueError, match=r"batch: 4 -> 8"):
+        other.load_state_dict(state)
+    other.load_state_dict({k: v for k, v in state.items() if k not in ("plan", "plan_fields")})   # explicit override
+    assert other.state_dict()["step"] == 3
+
+
+def test_state_survives_torch_load_weights_only(ds):
+    torch = pytest.importorskip("torch")
+    import io
+
+    p = pipe(ds)
+    rows(p, 2)
+    buf = io.BytesIO()
+    torch.save({"data": p.state_dict()}, buf)
+    buf.seek(0)
+    assert torch.load(buf, weights_only=True)["data"] == p.state_dict()
