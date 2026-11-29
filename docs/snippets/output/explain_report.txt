@@ -1,0 +1,18 @@
+check: no problems found
+{'steps': 31, 'samples': 1984, 'samples_per_s': 1382.07, 'wait_ms_mean': 15.69, 'wait_ms_p99': 448.23}
+forebay explain
+===============
+delivered: 1920 images in 0.1 s = 32813.8/s; the training loop waited 65% of the time for batches
+decode: 2112 images (0 PNG, 0 FBZC, 2112 JPEG), 0.01 MB each; 12 decode threads 62% busy
+verdict: loader-bound
+map stages on the consumer's thread: Augment 0.36 ms per batch (of a 1.3 ms wait per batch)
+ceiling: not measured; pipe.ceiling(train_step) measures the IO-free limit (one cached batch repeated), so speedups can be capped where they stop paying
+tuning: Tuning(defaults) (lane defaults)
+first batch after 1.4 s (planning, lane start-up; excluded above)
+
+1. Measure this machine's IO knobs (fb.tune)
+   why: the loop waits for data and the IO knobs are at their defaults; their best values depend on the machine (cores, L3, DRAM / PCIe bandwidth, store latency): on the dev box the tensor lane went from 84% to 98% of PCIe by staging less
+   do:  rep = fb.tune(pipe); rep.tuning.save(PATH); then .to_torch(..., tuning=fb.Tuning.load(PATH))
+
+True 1
+['findings', 'hw_jpeg', 'loader_bound', 'summary']

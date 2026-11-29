@@ -26,26 +26,87 @@ The loop the rest of this page follows: measure, change the one thing that binds
 
 === "Explain"
 
+    **What it does.** After a pipeline has run a few hundred samples, [`pipe.explain()`][forebay.Pipeline.explain]
+    compares what each stage did (reads, decode, PCIe copies, the GPU's work, your own `.map` stages)
+    with what this machine can do, and answers two questions: did the training loop wait for the loader,
+    and if so, what to change. It prints a report and returns a [`Report`][forebay.explain.Report]:
+
+    - `loader_bound`: `True` when the loop waited for batches, `False` when the loader kept up (then no
+      setting makes training faster);
+    - `summary`: the delivered rate, how busy the decode threads were, where the wait went;
+    - `findings`: what to change, most valuable first, each with the measurement behind it (`why`), the
+      exact call or argument that applies it (`do`) and an estimated `gain`.
+
     ```python
-    pipe.explain()   # what binds (reads, decode, PCIe, the GPU, your step) against this machine's limits,
-                     # and the change that moves it, with its estimated gain
+    --8<-- "snippets/explain_report.py"
     ```
+
+    ```text
+    --8<-- "snippets/output/explain_report.txt"
+    ```
+
+    Reading it: the loop waited for batches 65% of the time, so the verdict is loader-bound. The 12 decode
+    threads were 62% busy, so decode is not saturated, and the one finding is to measure this machine's IO
+    knobs, with the line of code that does it. On a real pipeline the findings name the stage that binds:
+    CPU JPEG decode (use more threads, bake smaller, decode on the GPU), NVDEC (more sessions, shorter
+    GOPs, hybrid decode), the PCIe link, object-store latency (fewer, larger reads), or a slow `.map`.
+    Full description: [Explain and check](explain.md).
 
 === "Tune"
 
+    **What it does.** The best values of the loader's runtime knobs depend on the machine: core count, cache
+    sizes, memory and PCIe bandwidth, and the store's latency. [`fb.tune(pipe)`][forebay.tune] measures
+    them with your pipeline rather than guessing. It runs the pipeline in short timed trials and sweeps one
+    knob at a time (decode threads, staging buffers, look-ahead, the IO knobs of the lanes in the pipeline),
+    two runs per value, taking the median. A value is kept only if it is at least 3% faster than the best so
+    far, and a trial that would use more than a quarter of the available RAM stops early and is not kept. It
+    returns a [`TuneReport`][forebay.tuning.TuneReport] whose `tuning` is the best
+    [`fb.Tuning`][forebay.Tuning] found: a handful of runtime values, saved as JSON and loaded in training.
+    Nothing about the data or the batches changes.
+
     ```python
-    rep = fb.tune(pipe)              # sweeps threads, staging and lookahead on this machine
-    pipe = pipe.tuned(rep.tuning)    # rep.tuning.save(path) keeps it for the next run
+    --8<-- "snippets/tuning_tune.py"
     ```
+
+    ```text
+    --8<-- "snippets/output/tuning_tune.txt"
+    ```
+
+    Reading it: the first line is the start and end rate (+127% here) and the tuning kept; each line below is
+    one trial with its median rate, the two runs behind it, and the RAM it added. `threads=8` won;
+    `staging_buffers` gave nothing worth keeping. Run it once per machine and pipeline shape.
+    Full description: [Tuning](tuning.md).
 
 === "Bake"
 
+    **What it does.** Because the plan fixes the order of every read, the data can be rewritten in that
+    order. [`fb.bake_for(pipe, out)`][forebay.bake_for] writes a new dataset for this pipeline:
+
+    1. **Size and codec.** It chooses, per column, the resolution the pipeline actually needs (for random
+       crops, a short side about 1.43× the output, so crops keep pixels to choose from) and the codec that
+       decodes fastest on this machine, measured on a sample (JPEG on the CPU or GPU, or lossless FBZC
+       decompressed on the GPU). Videos are re-encoded with keyframes spaced for the pipeline's clips.
+    2. **Order.** It writes the rows in the order the pipeline's epoch reads them, into a few large objects,
+       so a shuffled epoch becomes long sequential reads instead of one request per file.
+    3. **Check.** It decodes sampled rows from the source and the bake and compares them (PSNR for a lossy
+       transcode, exact pixels for a lossless one).
+
+    It returns a [`BakeReport`][forebay.bake.BakeReport]; `report.pipeline` is your pipeline reading the
+    bake. Later epochs are still shuffled, within the order the bake wrote, and each sample is still used
+    once per epoch.
+
     ```python
-    # Rewrite the dataset in the order this pipeline reads it, at the resolution and in the codec it decodes
-    # fastest: a shuffled epoch becomes long sequential reads of a few large objects.
-    rep = fb.bake_for(pipe, "s3://bucket/imagenet-baked")
-    pipe = rep.pipeline
+    --8<-- "snippets/bake_for.py"
     ```
+
+    ```text
+    --8<-- "snippets/output/bake_for.txt"
+    ```
+
+    Reading it: the image column was kept at a short side of 320 for 224 crops; the rows went into one file
+    in read order, so the epoch that took 256 requests in place (one per file) takes one; the check decoded 8
+    rows at a PSNR of 55 dB. On a dataset this small the bake is larger than the source; the point is the
+    request count. Full description: [Baking](bake.md).
 
 ## Data that fits in RAM or the page cache
 

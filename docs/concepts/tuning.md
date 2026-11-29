@@ -13,20 +13,7 @@ and pipeline shape, save the result, load it in training.
 ```
 
 ```text
-tune: 17260.8 -> 39185.3 samples/s (+127%), Tuning(threads=8) (RAM budget 5.6 GB per trial)
-  threads=4: 30953.0 samples/s (29951, 31955), +0.14 GB RAM  <- kept
-  threads=8: 39185.3 samples/s (39185, 39185), +0.14 GB RAM  <- kept
-  staging_buffers=3: 37096.2 samples/s (35395, 38798), +0.09 GB RAM
-  staging_buffers=6: 33835.3 samples/s (29170, 38501), +0.14 GB RAM
-{
- "tuning": {
-  "threads": 8
- },
- "note": "toy images, this machine"
-}
-Tuning(threads=8)
-to_torch(tuning=) (64, 3, 224, 224)
-tuned() (64, 3, 224, 224)
+--8<-- "snippets/output/tuning_tune.txt"
 ```
 
 The toy sweep starts from `Tuning(threads=2)` so there is something to find. A plain `fb.tune(pipe)`
