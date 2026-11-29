@@ -1,7 +1,8 @@
 # Sampling and balance
 
-A plan decides *what* an epoch holds: which rows, how often each, and what a single batch may contain.
-Those are three separate questions, answered by three arguments of [`forebay.Plan`][forebay.Plan]:
+A plan decides *what* an epoch holds: which rows take part, how often each is used, and what a single
+batch may contain. Those are three separate questions, and three arguments of
+[`forebay.Plan`][forebay.Plan] answer them. A fourth spells out the whole order instead:
 
 | question | argument | example |
 |---|---|---|
@@ -10,12 +11,14 @@ Those are three separate questions, answered by three arguments of [`forebay.Pla
 | what may one batch hold? | `rule=` | `forebay.PerBatch("label", k=4)` |
 | all of it, spelled out per epoch | `order=` | `forebay.Order(curriculum)` ([below](#an-explicit-order-order)) |
 
-All three are planned ahead, like everything else in a plan: nothing is read to evaluate them, they are
-deterministic, resume is exact, and [`Pipeline.plan_view`][forebay.Pipeline.plan_view] shows their effect
-without a GPU. The examples on this page use that: they build a pipeline, plan one epoch and count.
+All of them are planned ahead, like everything else in a plan. Nothing is read to evaluate them, they
+are deterministic, resume is exact, and [`Pipeline.plan_view`][forebay.Pipeline.plan_view] shows their
+effect without a GPU. The examples on this page use the plan view: each builds a pipeline, plans one epoch
+and counts.
 
-The toy data is an imbalanced set of 400 tiny images: four classes (`kind`: cat 240, dog 100, fox 50, owl
-10), an `origin` (`web` or `internal`), a `group`, a numeric `quality` and a tags column `objects`.
+The toy data is an imbalanced set of 400 tiny images. It has four classes in `kind` (cat 240, dog 100,
+fox 50, owl 10), an `origin` (`web` or `internal`), a `group`, a numeric `quality` and a tags column
+`objects`.
 
 ```python
 --8<-- "snippets/make_toy_imbalanced.py"
@@ -23,8 +26,8 @@ The toy data is an imbalanced set of 400 tiny images: four classes (`kind`: cat 
 
 ## What is an item
 
-By default an item is a row of the dataset: an image, an audio clip, one record. For video, one row is
-one video, so which *clips* are drawn is a second question, answered by `Plan(units=)`:
+By default an item is a row of the dataset: an image, an audio clip or one record. For video, one row is
+one video, so which *clips* are drawn is a second question. The plan's `units` argument answers it:
 
 | `units=` | an item is | use |
 |---|---|---|
@@ -34,15 +37,15 @@ one video, so which *clips* are drawn is a second question, answered by `Plan(un
 | [`forebay.Intervals(set)`][forebay.Intervals] | an interval of an annotation set | captions, actions, tracks |
 | [`forebay.Windows(seconds, stride, within=)`][forebay.Windows] | fixed windows over each video, or over each interval of a set | windows of annotated actions |
 
-With units, `where`, `weights` and `rule` are over *units*: a unit has its video's attributes, its
-interval's columns, `seconds` (its length) and `row` (its video, as a category: `Distinct("row")` puts
-at most one unit of a video in a batch). The video side of this is in the [video guide](../guides/video.md).
-Everything below applies to images, audio and units alike; "row" means "item".
+With units, `where`, `weights` and `rule` apply to *units*. A unit has its video's attributes, its
+interval's columns, `seconds` (its length) and `row` (its video, as a category). For example,
+`Distinct("row")` puts at most one unit of a video in a batch. The [video guide](../guides/video.md)
+covers the video side. Everything below applies to images, audio and units alike, and "row" means "item".
 
 ## Attributes
 
-`where`, weight terms and rules refer to **attributes**: per-item values that come from the dataset's own
-columns and from [annotations](../guides/annotations.md). Each has a kind:
+`where`, weight terms and rules refer to **attributes**. These are per-item values that come from the
+dataset's own columns and from [annotations](../guides/annotations.md). Each attribute has a kind:
 
 | kind | holds | groups by |
 |---|---|---|
@@ -50,16 +53,16 @@ columns and from [annotations](../guides/annotations.md). Each has a kind:
 | numeric | numbers (NaN is missing) | integer-valued numerics group by value; others can only be used by `Weight` and `where` |
 | tags | several categories per item (a list, or a separated string) | each tag |
 
-`pipe.attributes()` lists them. `batch` carries them with [`Pipeline.fields`][forebay.Pipeline.fields],
-and `plan_view(columns=[...])` joins them to the plan.
+`pipe.attributes()` lists them. [`Pipeline.fields`][forebay.Pipeline.fields] adds them to each batch,
+and the plan view can join them to the plan.
 
 ## Which rows: `where`
 
-`where` is a string expression over attributes. It is parsed, not evaluated: only comparisons, `and` /
-`or` / `not`, `in` / `not in`, arithmetic, and the functions `abs()` and `isnan()` are allowed, anything
-else raises `ValueError`. Categories compare by name (`kind == 'cat'`) or code, and tags by membership
-(`'ball' in objects`, or `objects == 'ball'`). Rows that fail it have zero uses; if none passes, building
-the plan raises.
+`where` is a string expression over attributes. It is parsed, not evaluated. Only comparisons, `and`,
+`or`, `not`, `in`, `not in`, arithmetic and the functions `abs()` and `isnan()` are allowed, and anything
+else raises `ValueError`. Categories compare by name (`kind == 'cat'`) or by code. Tags compare by
+membership (`'ball' in objects`, or `objects == 'ball'`). Rows that fail the expression have zero uses,
+and if no row passes, building the plan raises.
 
 ```python
 forebay.Plan(ds, where="split == 'train' and quality > 0.3")
@@ -68,19 +71,21 @@ forebay.Plan(ds, where="kind in ['dog', 'fox'] or 'ball' in objects")
 
 ## How often: weights and the epoch
 
-Every row has an *expected number of uses per epoch*. No weights: 1 for rows that pass `where`, 0 for the
-rest. Weights change that, and the **epoch size** (the sum of the uses) is then:
+Every row has an *expected number of uses per epoch*. Without weights, that is 1 for rows that pass
+`where` and 0 for the rest. Weights change it, and the **epoch size**, the sum of the uses, is then the
+first of these that applies:
 
-1. `epoch_size`, if you give it: the weights only say how to split that many uses;
-2. otherwise, if a term fixes absolute uses (`RepeatFactor`, `Mixture(repeat=)` or `Mixture(count=)`),
-   what those terms sum to;
-3. otherwise, the number of rows that pass `where`: relative terms redistribute uses, they do not add any.
+1. `epoch_size`, if you give it. The weights then only say how to split that many uses.
+2. If a term fixes absolute uses (`RepeatFactor`, or `Mixture` with `repeat` or `count`), the sum of
+   those uses.
+3. Otherwise, the number of rows that pass `where`. Relative terms redistribute uses; they do not add any.
 
-A plain `Sequence[float]` as `weights=` is the same thing written out: expected uses per video (0.5: every
-other epoch on average; 3: three clips per epoch).
+A plain `Sequence[float]` of weights is the same thing written out: the expected uses of each video. A
+weight of 0.5 means every other epoch on average, and 3 means three clips per epoch.
 
-The count of steps follows: `epoch_size / batch`, rounded up, and the last step of an epoch holds the
-first items of the next ([Epochs](model.md#epochs)). The tables below count each epoch's own uses.
+The number of steps follows from the epoch size: `epoch_size / batch`, rounded up. The last step of an
+epoch holds the first items of the next ([Epochs](model.md#epochs)). The tables below count each epoch's
+own uses.
 
 ## Weight terms
 
@@ -91,11 +96,11 @@ first items of the next ([Epochs](model.md#epochs)). The tables below count each
 | [`forebay.RepeatFactor(attr, thresh)`][forebay.RepeatFactor] | `max(1, sqrt(thresh / f))`, `f` the share of rows with the value | LVIS repeat-factor sampling: rare classes repeated, nothing dropped |
 | [`forebay.Weight(attr)`][forebay.Weight] | the numeric attribute (NaN counts as 0) | quality scores, importance weights |
 
-`Balance` and `Mixture(proportion=)` are *relative*: they redistribute a fixed number of uses.
-`RepeatFactor` and `Mixture(repeat=, count=)` are *absolute*: they add uses (a rare row repeated is an
-extra use, not a use taken from another row).
+`Balance` and `Mixture` with `proportion` are *relative*: they redistribute a fixed number of uses.
+`RepeatFactor` and `Mixture` with `repeat` or `count` are *absolute*: they add uses. A rare row that is
+repeated gets an extra use, not a use taken from another row.
 
-Here is what each does to the class distribution, planned and counted without reading an image:
+Here is what each term does to the class distribution, planned and counted without reading an image:
 
 ```python
 --8<-- "snippets/sampling_terms.py"
@@ -120,11 +125,11 @@ Balance, epoch_size=800
 800 uses, 20 steps  cat 200  dog 200  fox 200  owl 200
 ```
 
-Read the rows: `Balance` keeps the epoch at 400 uses and moves them toward the rare classes (an owl is now
-used 10 times as often as stored); `RepeatFactor` keeps every cat and adds uses of the rare classes, so the
-epoch grows to 432 uses (11 steps; 8 of the last step's 40 slots are the next epoch's); `Mixture(repeat=)`
-is the same with the factor you choose. With `epoch_size=800` the same `Balance` weights are spread over
-twice as many uses. Under `Balance` the 10 owls are each drawn ten times.
+`Balance` keeps the epoch at 400 uses and moves them toward the rare classes. Each of the 10 owls is
+drawn ten times, 10 times as often as stored. `RepeatFactor` keeps every cat and adds uses of the rare
+classes, so the epoch grows to 432 uses in 11 steps, and 8 of the last step's 40 slots belong to the next
+epoch. `Mixture` with `repeat` does the same with a factor you choose. With an epoch size of 800, the same
+`Balance` weights are spread over twice as many uses.
 
 A numeric weight does the same for a continuous attribute. Rows of weight 0 are excluded, and a heavily
 weighted row is used more than once, so fewer different rows are seen:
@@ -141,13 +146,15 @@ where='quality > 0.5'       207 uses, 207 different rows, mean quality 0.75
 
 ### Tags
 
-An item with several tags belongs to several groups. `Balance(multi=)` and `RepeatFactor` say how that is
-resolved. `Balance` with `forebay.Multi.RAREST` (default) weights an item by its rarest tag; `forebay.Multi.SUM`
-sums over its tags, so every tag gets an equal share of draws spread over the items that contain it
-(mmdet3d's CBGS: [av2_cbgs](../examples/av2_cbgs.md)); items without tags get weight 0 under `SUM`.
-`RepeatFactor` takes the largest factor over an item's tags, as detectron2 does
-([detection_lvis](../examples/detection_lvis.md)). `Mixture` is over categories only: tags are ambiguous
-and it raises.
+An item with several tags belongs to several groups, and each term resolves that in its own way.
+
+- `Balance` with `forebay.Multi.RAREST` (the default) weights an item by its rarest tag.
+- `Balance` with `forebay.Multi.SUM` sums over an item's tags, so every tag gets an equal share of draws,
+  spread over the items that contain it. This is mmdet3d's CBGS ([av2_cbgs](../examples/av2_cbgs.md)).
+  Items without tags get weight 0 under `SUM`.
+- `RepeatFactor` takes the largest factor over an item's tags, as detectron2 does
+  ([detection_lvis](../examples/detection_lvis.md)).
+- `Mixture` works over categories only. Tags are ambiguous for it, so it raises.
 
 ```python
 --8<-- "snippets/sampling_tags.py"
@@ -162,19 +169,19 @@ where="'ball' in objects"             117 uses  cat  64  dog  32  fox  16  owl  
 ```
 
 Each count is of uses of images that *contain* the tag, so an image is counted under every tag it has.
-`RAREST` weights each image by its rarest tag, so the common tags that ride along rise too (`ball` from 117
-to 160 uses); the classes end up near, not at, equal shares.
+Because `RAREST` weights each image by its rarest tag, the common tags that ride along rise too: `ball`
+goes from 117 to 160 uses. The classes end up near equal shares, not at them.
 
 ### Multiplying terms
 
-Terms multiply, per row, and the product is then scaled to the epoch size:
+Terms multiply per row, and the product is then scaled to the epoch size:
 
 ```python
 forebay.Plan(ds, weights=forebay.Balance("kind") * forebay.Mixture("origin", proportion={"internal": 0.5}))
 ```
 
-This is a product of two per-row weights, not a joint constraint, so the result balances both
-attributes only as far as the data allows:
+This is a product of two per-row weights, not a joint constraint. The result balances both attributes
+only as far as the data allows:
 
 ```python
 --8<-- "snippets/sampling_product.py"
@@ -201,15 +208,17 @@ the same with epoch_size=400
 
 !!! warning "Absolute terms in a product need `epoch_size`"
     The product of `Balance` with an absolute term is *not* scaled to the number of rows. `Balance`'s
-    weights sum to 1 per group, so the epoch above is `4 groups x (a few uses)`: **6 uses**. Whenever you
-    multiply `Balance` by `Mixture(repeat=)`, `Mixture(count=)` or `RepeatFactor`, set `epoch_size`.
+    weights sum to 1 per group, so the epoch above is `4 groups x (a few uses)`, which comes to **6 uses**.
+    Whenever you multiply `Balance` by `RepeatFactor`, or by `Mixture` with `repeat` or `count`, set
+    `epoch_size`.
 
 ## What a batch may hold: rules
 
-A rule constrains each batch by an attribute. It needs a pool of items to choose from, so rules are
-composed from a window plan ([`forebay.Window`][forebay.Window]): blocks of storage-adjacent rows are read
-whole into a resident pool, batches are composed from it, and a read can serve a row several times
-([Shuffling and IO cost](shuffle.md#window-plans)). Rules are deterministic like everything else.
+A rule constrains each batch by an attribute. A rule needs a pool of items to choose from, so batches
+under a rule are composed from a window plan ([`forebay.Window`][forebay.Window]). Blocks of
+storage-adjacent rows are read whole into a resident pool, batches are composed from it, and a read can
+serve a row several times ([Shuffling and IO cost](shuffle.md#window-plans)). Rules are deterministic like
+everything else.
 
 | rule | every batch | use |
 |---|---|---|
@@ -217,9 +226,9 @@ whole into a resident pool, batches are composed from it, and a read can serve a
 | [`forebay.Homogeneous(attr)`][forebay.Homogeneous] | comes from one value of `attr` | buckets: shape, duration, orientation, task |
 | [`forebay.PerBatch(attr, k=K)`][forebay.PerBatch] | has `batch / K` values of `attr` with `K` items each | P x K sampling for metric learning |
 
-`attr=None` means the rows' labels. [`policy=`][forebay.RulePolicy] says what to do with a use the pool
-cannot place: `CARRY` (default) carries it to later batches, `RELAX` places it in a batch that breaks the
-rule, `STRICT` drops it.
+A rule with no attribute uses the rows' labels. The rule's [policy][forebay.RulePolicy] says what to do
+with a use the pool cannot place. `CARRY` (the default) carries it to later batches, `RELAX` places it in
+a batch that breaks the rule, and `STRICT` drops it.
 
 ```python
 --8<-- "snippets/sampling_rules.py"
@@ -247,30 +256,32 @@ Homogeneous('origin'): one origin per batch
   step 5: 12 groups, origins ['web'], cat x10 dog x3 fox x3
 ```
 
-Rules combine with weights: `Balance("kind")` decides how often each class is *used* in the epoch,
-`PerBatch("kind", k=4)` decides how they are *arranged* into batches. A batch composed in a window comes
-from blocks of storage-adjacent rows, so without a rule the classes in a batch follow how the data is laid
-out (the "no rule" lines above).
+Rules combine with weights. `Balance("kind")` decides how often each class is *used* in the epoch, and
+`PerBatch("kind", k=4)` decides how those uses are *arranged* into batches. A batch composed in a window
+comes from blocks of storage-adjacent rows, so without a rule the classes in a batch follow how the data
+is laid out, as the "no rule" lines above show.
 
-Limits:
+Rules have two limits:
 
-- A rule that no batch can satisfy (`Distinct("group")` on 20 groups with a batch of 24, or a `PerBatch`
-  needing more values than there are) raises a `ValueError` at planning under `STRICT`, and warns under
-  `CARRY` and `RELAX`, whose batches then break the rule. The check counts the rows that pass `where`.
-- `PerBatch(k=)` must divide the batch.
+- Some rules no batch can satisfy, such as `Distinct("group")` on 20 groups with a batch of 24, or a
+  `PerBatch` that needs more values than there are. Under `STRICT` such a rule raises a `ValueError` at
+  planning. Under `CARRY` and `RELAX` it warns, and the batches then break the rule. The check counts the
+  rows that pass `where`.
+- The `k` of `PerBatch` must divide the batch.
 
-The zoo has the real thing: [metric_learning](../examples/metric_learning.md) (`Balance` + `PerBatch`, as
-`MPerClassSampler`), [detection_lvis](../examples/detection_lvis.md) (`RepeatFactor` + `Homogeneous` over
-image orientation, as detectron2's aspect-ratio grouping) and [av2_cbgs](../examples/av2_cbgs.md)
-(`Balance(multi=SUM)`, mmdet3d's CBGS).
+The zoo has real examples. [metric_learning](../examples/metric_learning.md) combines `Balance` and
+`PerBatch`, like `MPerClassSampler`. [detection_lvis](../examples/detection_lvis.md) combines
+`RepeatFactor` with `Homogeneous` over image orientation, like detectron2's aspect-ratio grouping.
+[av2_cbgs](../examples/av2_cbgs.md) uses `Balance` with `SUM`, as mmdet3d's CBGS does.
 
 ## An explicit order: `order=`
 
-When the order itself is the point (a curriculum, an order computed by another tool, a recorded order to
-replay), give it directly: [`forebay.Order`][forebay.Order] holds each epoch's sequence of rows, in delivery
-order, repeats and omissions allowed. It replaces `shuffle`, `where`, `weights` and `epoch_size` (filter,
-weight and shuffle inside it); everything else about the plan stays: steps of `batch` rows, rank slices,
-[`last=`](model.md#epochs), resume and `plan_view`.
+Sometimes the order itself is the point: a curriculum, an order computed by another tool, or a recorded
+order to replay. Give it directly as a [`forebay.Order`][forebay.Order], which holds each epoch's sequence
+of rows in delivery order, with repeats and omissions allowed. An order replaces `shuffle`, `where`,
+`weights` and `epoch_size`, so filter, weight and shuffle inside it. Everything else about the plan stays
+the same: steps of `batch` rows, rank slices, [the end of an epoch](model.md#epochs), resume and the plan
+view.
 
 ```python
 --8<-- "snippets/sampling_order.py"
@@ -283,36 +294,41 @@ epoch 1: {'cat': 240, 'dog': 100, 'fox': 100, 'owl': 20}
 rows of step 0: [12, 7, 399, 7]
 ```
 
-`forebay.Order(seq)` is the same sequence every epoch; `forebay.Order(fn)` calls `fn(epoch, rng, attrs)` for each
-epoch's. The function must depend only on its arguments, because every data-parallel rank calls it on its
-own, a resumed run calls it again, and the lanes call it ahead of the epoch: `rng` is seeded by
-`(Plan.seed, epoch)` and `attrs` are the dataset's attributes (`pipe.attributes()`). A function that
-reads training state (the latest losses) breaks that; to steer sampling from training, change the order
-between runs or epochs from data you saved, so the function stays a function of the epoch.
+`forebay.Order(seq)` uses the same sequence every epoch. `forebay.Order(fn)` calls `fn(epoch, rng, attrs)`
+to get each epoch's sequence. `rng` is seeded by `(Plan.seed, epoch)`, and `attrs` are the dataset's
+attributes (`pipe.attributes()`).
 
-The entries are rows: positions in the manifest, as `batch["row"]` and `plan_view` show them.
-[`forebay.row_keys(ds)`][forebay.row_keys] gives each row's key (the path it was indexed from, or its `id`),
-and `forebay.Order.from_keys(...)` takes keys instead of rows, for orders made outside forebay; a key that
-names no row raises `KeyError`. On a plan with `units=` the entries are unit ids: indexes into a
-[`UnitTable`][forebay.UnitTable] (with `attrs` per unit: its video's attributes and the table's `row`,
-`start`, `end`) or the units of `Intervals` / `Windows`. An order does not combine with window plans,
-rules, `Segments` or bucketed batches, which reorder units themselves.
+The function must depend only on its arguments. Every data-parallel rank calls it on its own, a resumed
+run calls it again, and the lanes call it ahead of the epoch. A function that reads training state, such
+as the latest losses, breaks that. To steer sampling from training, change the order between runs or
+epochs from data you saved, so that the function stays a function of the epoch.
 
-A failing or invalid epoch (an exception, an entry out of range, an empty epoch) raises on the training
-thread at the next batch, not inside a lane.
+The entries are rows: positions in the manifest, as `batch["row"]` and the plan view show them.
+[`forebay.row_keys`][forebay.row_keys] gives each row's key, which is the path it was indexed from or its
+`id`. `forebay.Order.from_keys` takes keys instead of rows, for orders made outside forebay, and a key that
+names no row raises `KeyError`.
 
-**Cost.** The function runs once per epoch, on your training thread between two batches, one epoch ahead
-(when epoch `e` starts, epoch `e + 1` is computed), so the lanes find each epoch's order ready and never wait
-for Python. A random permutation of ImageNet's 1.28M rows takes about 23 ms once per epoch. The training
-throughput is that of the built-in shuffle: 15.5k images/s both ways over ImageNet-500 on this machine.
-Resuming late in a run calls the function once per earlier epoch to count their lengths.
+On a plan with units, the entries are unit ids. They index into a [`UnitTable`][forebay.UnitTable] or into
+the units of `Intervals` or `Windows`. For a `UnitTable`, `attrs` holds each unit's video attributes and
+the table's `row`, `start` and `end`. An order does not combine with window plans, rules, `Segments` or
+bucketed batches, because those reorder units themselves.
+
+A failing or invalid epoch raises on the training thread at the next batch, not inside a lane. That covers
+an exception, an entry out of range and an empty epoch.
+
+**Cost.** The function runs once per epoch, on your training thread between two batches. It runs one epoch
+ahead: when epoch `e` starts, epoch `e + 1` is computed. The lanes therefore find each epoch's order ready
+and never wait for Python. A random permutation of ImageNet's 1.28M rows takes about 23 ms, once per epoch.
+Training throughput matches the built-in shuffle: 15.5k images/s both ways over ImageNet-500 on this
+machine. Resuming late in a run calls the function once for each earlier epoch, to count their lengths.
 
 ## Budget batching
 
-A fixed batch size is the wrong thing when items differ greatly in cost: speech clips of 1 to 30 s, for
-one. [`forebay.Budget`][forebay.Budget] (Lhotse's `DynamicBucketingSampler`, NeMo) sizes each batch by a budget
-instead. Pass it to `Pipeline.audio(budget=)`: every batch holds as many clips of one duration bucket as
-fit in `seconds`, and `Plan.batch` becomes the cap on clips per batch.
+A fixed batch size is the wrong choice when items differ greatly in cost, as speech clips of 1 to 30 s
+do. [`forebay.Budget`][forebay.Budget] sizes each batch by a budget instead, like Lhotse's
+`DynamicBucketingSampler` and NeMo. Pass it to the audio lane ([`Pipeline.audio`][forebay.Pipeline.audio]).
+Every batch then holds as many clips of one duration bucket as fit in the budget's `seconds`, and
+`Plan.batch` becomes the cap on clips per batch.
 
 ```python
 --8<-- "snippets/make_toy_audio.py"
@@ -333,21 +349,22 @@ steps that hold epoch 0: 19 ; len(pipe): 2
 2 (5, 92240) lengths [86240, 92240, 79600, 72640, 89760]
 ```
 
-The padded size of a fixed batch of 64 swings from 187 to 766 seconds of audio; under the budget it stays
-below 60 and the batch size varies instead (5 to 10 clips). The options:
+The padded size of a fixed batch of 64 swings from 187 to 766 seconds of audio. Under the budget it stays
+below 60, and the batch size varies instead, from 5 to 10 clips. The options are:
 
 | `Budget(...)` | |
 |---|---|
 | `seconds` | the budget per batch; `bucket_seconds` gives one budget per bucket instead |
-| `padded=True` (default) | cost is clips x the longest clip (what padding really costs); `False`: the summed seconds |
+| `padded=True` (default) | cost is clips x the longest clip, which is what padding really costs; with `False`, cost is the summed seconds |
 | `quadratic=q` | a clip of `d` seconds counts `d + d**2 / q`, for models whose cost grows with length squared |
 | `flush_epochs=True` | an epoch's leftover queues become partial batches (kohya sd-scripts) instead of waiting for their bucket to fill |
 
-Batch sizes vary per step and per rank (each rank takes its own batch of a step); the plan is as
-deterministic and resumable as any other. The budget is a hard ceiling, which makes it a memory bound:
-Lhotse can overshoot when the last clip added is the longest; forebay does not. The check against Lhotse's
-own sampler is in [asr_lhotse](../examples/asr_lhotse.md).
+Batch sizes vary per step and per rank, because each rank takes its own batch of a step. The plan is as
+deterministic and resumable as any other. The budget is a hard ceiling, which makes it a memory bound.
+Lhotse can overshoot when the last clip added is the longest, and forebay does not.
+[asr_lhotse](../examples/asr_lhotse.md) checks the result against Lhotse's own sampler.
 
-Limits: Budget is audio-only (the image and video lanes have a fixed batch), and **`epoch_bounds`,
-`steps_per_epoch`, `len(pipe)` and `pipe.epoch(e)` do not know about it**: the output above has 19 steps
-in epoch 0, `len(pipe)` says 2 (it divides the epoch by `Plan.batch`). Use `plan_view` to count steps.
+Budgets have two limits. They are audio-only, because the image and video lanes have a fixed batch. And
+**`epoch_bounds`, `steps_per_epoch`, `len(pipe)` and `pipe.epoch(e)` do not know about them**. The output
+above has 19 steps in epoch 0, but `len(pipe)` says 2, because it divides the epoch by `Plan.batch`. Use
+the plan view to count steps.

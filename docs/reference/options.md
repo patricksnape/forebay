@@ -1,6 +1,7 @@
 # Options
 
-Every option is an enum member or a small spec, never a string. `forebay.Crop("center")` parses a wire name (for configs and CLIs).
+Every option is an enum member or a small spec, never a string. For configs and CLIs, calling an option
+with its wire name parses it, as in `forebay.Crop("center")`.
 
 ::: forebay.options.Option
 

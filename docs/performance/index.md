@@ -1,17 +1,27 @@
 # Performance
 
-Every example in the [zoo](../examples/index.md) is benchmarked three ways, delivering the same batch to the GPU:
+Every example in the [zoo](../examples/index.md) is benchmarked three ways, and each way delivers the same
+batch to the GPU.
 
-1. the canonical loader (its framework's own pipeline, a torch `DataLoader` at its best `num_workers`);
-2. forebay on the data as-is ("don't change your data, just load it": indexed in place, default settings);
-3. forebay baked for the pipeline ([`bake_for`][forebay.bake_for]) and tuned for the machine ([`tune`][forebay.tune]).
+1. The canonical loader is the framework's own pipeline, run as a torch `DataLoader` at its best
+   `num_workers`.
+2. forebay on the data as-is means "don't change your data, just load it". The data is indexed in place and
+   loaded with default settings.
+3. forebay baked and tuned uses data baked for the pipeline with [`bake_for`][forebay.bake_for], and settings
+   tuned for the machine with [`tune`][forebay.tune].
 
 ## Method
-- Every loader delivers the same batch to the GPU: same content and dtype as the training step would consume.
-- Rates are samples/s in steady state, after warm-up batches, as the median of alternating runs, so drift hits all loaders alike (3 runs per loader).
-- Data is warm in the page cache where it fits (the harness reads it in first and says so when it does not fit).
-- Machine: RTX 2060 SUPER (8 GB, one NVDEC, no hardware JPEG engine), Ryzen 5 3600 (6 cores, 12 threads), PCIe 3 x16 (about 12 GB/s pinned), local NVMe.
-- Reproduce one entry with `python zoo/<entry>/bench.py ...` (arguments are in each bench script's header). `ZOO_PROFILE_ONLY=1` prints a `resources:` line per profile; [`forebay.trace`][forebay.trace] and [`explain`][forebay.explain.Report] profiles are kept per run.
+- Every loader delivers the same batch to the GPU, with the content and dtype the training step would
+  consume.
+- Rates are samples/s in steady state, after warm-up batches. Each rate is the median of 3 runs per loader,
+  and the loaders' runs alternate so that drift affects all of them alike.
+- Data is warm in the page cache where it fits. The harness reads it in first, and says so when it does not
+  fit.
+- The machine has an RTX 2060 SUPER (8 GB, one NVDEC, no hardware JPEG engine), a Ryzen 5 3600 (6 cores,
+  12 threads), PCIe 3 x16 (about 12 GB/s pinned) and local NVMe.
+- To reproduce one entry, run `python zoo/<entry>/bench.py ...`. Each bench script's header lists its
+  arguments. `ZOO_PROFILE_ONLY=1` prints a `resources:` line per profile. Each run keeps its
+  [`forebay.trace`][forebay.trace] and [`explain`][forebay.explain.Report] profiles.
 
 ## Throughput
 
@@ -33,11 +43,19 @@ Every example in the [zoo](../examples/index.md) is benchmarked three ways, deli
 | [sd_kohya](../examples/sd_kohya.md) (COCO + LVIS tags, 13 buckets, B 8) | 346/s (kohya dataset, 8 workers) | 2,582/s (x7.5) | 5,334/s (x15.4; JPEG at 736) |
 | [detection_lvis](../examples/detection_lvis.md) (RFS + aspect grouping, B 16) | 331/s (detectron2 mapper, 12 workers) | 2,791/s (x8.4) | 3,862/s (x11.7; JPEG at 800 / 1333) |
 
-ava256's canonical rate is from a run of the official loader at 4 workers; at that setting it adds 8.6 GB of RAM, and together with the warmed capture it can exceed a bench memory cap. Each camera lacks 0-7 of 5,022 frames upstream, which that loader reports as failed members.
+ava256's canonical rate comes from a run of the official loader at 4 workers. At that setting the loader
+adds 8.6 GB of RAM, and together with the warmed capture it can exceed a bench memory cap. Upstream, each
+camera lacks 0-7 of its 5,022 frames, and that loader reports them as failed members.
 
 ## Memory and time to the first batch
 
-RAM is the peak PSS over the loader's process tree (DataLoader workers and their shared memory counted once, pinned host memory included, the page cache, which holds the dataset, excluded), as added over the moment the loader started (the interpreter, libraries and CUDA context are there for every loader). VRAM is the peak NVML per-process GPU memory over the same tree, also as added. First batch is seconds from building the loader to its first batch, warm (median; the first run in a process, with worker start-up and kernel compiles, is reported by the bench as "cold").
+RAM is the peak PSS over the loader's process tree. DataLoader workers and their shared memory are
+counted once, and pinned host memory is included. The page cache, which holds the dataset, is excluded.
+The figure is what the loader added over the moment it started, since the interpreter, the libraries and
+the CUDA context are there for every loader. VRAM is the peak NVML per-process GPU memory over the same
+tree, also as added. First batch is the time in seconds from building the loader to its first batch, warm,
+as a median. The bench reports the first run in a process, which includes worker start-up and kernel
+compiles, as "cold".
 
 | entry | canonical: RAM / VRAM / first batch | forebay as-is | forebay baked + tuned |
 |---|---|---|---|
@@ -57,11 +75,23 @@ RAM is the peak PSS over the loader's process tree (DataLoader workers and their
 | sd_kohya | +1.0 / +0.0 / 0.60 s | +1.2 / +0.2 / 0.28 s (bucket plan: a 256 MiB window, 4 pools resident) | +0.3 / +0.1 / 0.13 s |
 | detection_lvis | +0.8 / +0.1 / 0.97 s | +1.0 / +0.3 / 0.45 s (window plan: 4 x 128 MiB pools) | +1.0 / +0.3 / 0.43 s |
 
-forebay adds less RAM than the canonical loader where its workers carry heavy state (CLIP 6x, AVA 4x, image_cls 4x, RAFT 3x, faces / multiview 7-20x), and about the same for the light loaders (metric, LVIS, kohya: forebay's staging starts at the batch's output size and grows to the high-water need; the local read arena is sized to the batches in flight). It uses more VRAM (decode buffers, output pools, a prefetched batch: +0.2 to +2.4 GB) and reaches its first batch sooner everywhere, warm. As-is VRAM for image_cls varies between +0.7 and +1.1 GB from run to run; kohya's bucket-plan window is +1.2 GB RAM as-is.
+Where the canonical loader's workers carry heavy state, forebay adds less RAM: 6x less for CLIP, 4x for
+AVA, 4x for image_cls, 3x for RAFT and 7-20x for faces and multiview. For the light loaders (metric, LVIS
+and kohya) it adds about the same. forebay's staging starts at the batch's output size and grows to the
+high-water need, and the local read arena is sized to the batches in flight.
+
+forebay uses more VRAM, +0.2 to +2.4 GB, for decode buffers, output pools and a prefetched batch. Warm, it
+reaches its first batch sooner on every entry. As-is VRAM for image_cls varies between +0.7 and +1.1 GB from
+run to run. kohya's bucket-plan window takes +1.2 GB of RAM as-is.
 
 ## Bottlenecks
 
-What limits each path, and what to check on another machine. Per path: CPU cores used (process-tree CPU time over wall time), GPU SM busy and host-to-GPU PCIe rate (NVML), and per-thread busy share from the trace ([`forebay.trace`][forebay.trace] JSON; a thread kind near 100% binds; `exec.retire` busy means the executor's GPU work is outstanding). "Threads-bound" means the as-is default of 6 decode threads is busy while cores are left; "CPU-bound" means the cores are saturated.
+This table shows what limits each path, and what to check on another machine. For each path it gives the
+CPU cores used (process-tree CPU time over wall time), the GPU SM busy share and host-to-GPU PCIe rate from
+NVML, and the per-thread busy share from the [`forebay.trace`][forebay.trace] JSON. A thread kind near 100%
+is the binding limit. A busy `exec.retire` thread means the executor's GPU work is outstanding.
+"Threads-bound" means the as-is default of 6 decode threads is busy while cores are left. "CPU-bound"
+means the cores are saturated.
 
 | entry / path | limit | evidence | levers |
 |---|---|---|---|
@@ -86,8 +116,24 @@ What limits each path, and what to check on another machine. Per path: CPU cores
 | video_multiview | the NVDEC engine (+ CPU in hybrid) | 3 sessions 100%, 0.4 cores; hybrid 6.6 cores | as faces_star |
 | lerobot_pusht | CPU-bound (AV1 decode, libdav1d; Turing NVDEC has no AV1) | 8.1 of 12 cores, GPU 21-25% | NVDEC AV1 (Ampere or newer, e.g. A100), more cores |
 
-On a machine with a hardware JPEG engine and a larger GPU, the CPU-bound group (metric_learning, image_cls_timm, sd_kohya, landmarks_rwsa, detection_lvis, av2_cbgs, ava256, clip_wds and detection_yolo as-is) is where the lever is: batched nvJPEG on the engine (per-image nvJPEG is slower than the CPU on this machine) and the core count per GPU. The GPU / PCIe group (clip_wds, flow_raft and detection_yolo baked, medical_monai) moves to its next limit, named in the table. The video group needs its session count raised to the engine count.
+On a machine with a hardware JPEG engine and a larger GPU, the CPU-bound group has the most to gain. This
+group is metric_learning, image_cls_timm, sd_kohya, landmarks_rwsa, detection_lvis, av2_cbgs, ava256, and
+clip_wds and detection_yolo as-is. Its levers are batched nvJPEG on the engine and the core count per GPU.
+Per-image nvJPEG is slower than the CPU on this machine. The GPU and PCIe group (clip_wds, flow_raft and
+detection_yolo baked, and medical_monai) moves to its next limit, which the table names. The video group
+needs its session count raised to the engine count.
 
 ## PCIe and object storage
-- PCIe: the tensor lane (latents, page-cached) delivers 12.3 GB/s, 94% of pinned host-to-device bandwidth (13.1 GB/s), at 4.5 cores; 89% of that CPU is the kernel's page cache to pinned memory copy (about 3.2 GB/s per core; this machine's measured page-cache ceiling is 19.4 GB/s). Filling PCIe 4 (about 25 GB/s) this way takes about 8 cores: on a larger machine check cores per GPU and DRAM bandwidth, or skip the copy (GPUDirect Storage).
-- S3 (a local object store with 20 ms added latency, no TLS): every lane runs at the store's limit (raw boto3 GETs peak at about 300/s for 230 KB ranges; forebay's audio reads reach 322/s). [`tune`][forebay.tune] finds +3 to +23% (tensors 102 to 124/s: `remote_window`, part size, one IO thread); video is NVDEC-bound (114/s on S3, equal to local). The lever is fewer, larger reads, as `explain` says: images with a global shuffle 2,387/s, with `shuffle=forebay.Runs(64)` 7,828/s (local defaults 7.4-9.4k/s); bake in plan order (0.02-0.04 GETs per sample). Real S3 (TLS CPU per GB, per-prefix request limits) has not been measured.
+- **PCIe.** The tensor lane, reading page-cached latents, delivers 12.3 GB/s at 4.5 cores. That is 94% of
+  the pinned host-to-device bandwidth of 13.1 GB/s. 89% of that CPU time is the kernel's copy from the page
+  cache to pinned memory, at about 3.2 GB/s per core. This machine's measured page-cache ceiling is
+  19.4 GB/s. Filling PCIe 4 (about 25 GB/s) this way takes about 8 cores. On a larger machine, check the
+  cores per GPU and the DRAM bandwidth, or skip the copy with GPUDirect Storage.
+- **S3.** These runs use a local object store with 20 ms of added latency and no TLS. Every lane runs at
+  the store's limit: raw boto3 GETs peak at about 300/s for 230 KB ranges, and forebay's audio reads reach
+  322/s. [`tune`][forebay.tune] finds +3 to +23%. For tensors it raises the rate from 102 to 124/s by
+  setting `remote_window`, the part size and one IO thread. Video is NVDEC-bound, at 114/s on S3, the same
+  as local. As `explain` says, the lever is fewer, larger reads. Images with a global shuffle run at
+  2,387/s, and with `shuffle=forebay.Runs(64)` at 7,828/s, against local defaults of 7.4-9.4k/s. Baking in
+  plan order brings the cost to 0.02-0.04 GETs per sample. Real S3, with its TLS CPU cost per GB and
+  per-prefix request limits, has not been measured.

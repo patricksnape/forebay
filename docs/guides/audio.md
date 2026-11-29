@@ -1,11 +1,13 @@
 # Audio
 
-[`Pipeline.audio`][forebay.Pipeline.audio] decodes audio into zero-padded `float32` batches. It works
+[`Pipeline.audio`][forebay.Pipeline.audio] decodes audio into zero-padded `float32` batches. It works in
 two ways: as the audio track of each [video](video.md) clip, or on its own for a dataset of audio files
-(speech utterances, sound events). Audio is decoded on the CPU, downmixed and resampled to `rate`, then moved to the GPU
-(on the CPU path, [without a GPU](../getting-started/outputs.md), the batch is laid out in host memory instead:
-the same samples, NumPy or CPU tensors). Decoded containers:
-WAV, FLAC, MP3, Ogg (Vorbis, Opus), M4A / MP4 (AAC, ALAC), Matroska / WebM, AIFF and CAF.
+such as speech utterances or sound events. Audio is decoded on the CPU, downmixed and resampled to the
+output rate, and then moved to the GPU. On the CPU path, [without a GPU](../getting-started/outputs.md),
+the batch is laid out in host memory instead, with the same samples, as NumPy arrays or CPU tensors.
+
+The lane decodes WAV, FLAC, MP3, Ogg (Vorbis, Opus), M4A and MP4 (AAC, ALAC), Matroska and WebM, AIFF and
+CAF.
 
 ## With video
 
@@ -18,17 +20,17 @@ video (2, 8, 3, 32, 32) audio (2, 1, 16000) torch.float32
 audio (2, 2, 8000)
 ```
 
-After `.video(...)` the audio is the clip's own window, sample-accurate from its start:
-`batch["audio"]` is `float32 [B, C, S]` with `S = seconds * rate`. `seconds` defaults to the clip's
-duration, `frames / fps`. With `stride`, `offsets` or `spread` the clip's duration is not `frames / fps`,
-so `seconds` must be given (the lane raises an error without it). `mono=False` gives two channels. The audio comes from the same file as the video
-(the toy mp4s have an AAC track).
+After `.video(...)`, the audio is the clip's own window, sample-accurate from the clip's start.
+`batch["audio"]` is `float32 [B, C, S]`, with `S = seconds * rate`. The window length defaults to the
+clip's duration, `frames / fps`. With a stride, offsets or spread the clip's duration is not
+`frames / fps`, so you must give `seconds`, and the lane raises an error without it. Setting `mono=False`
+gives two channels. The audio comes from the same file as the video; the toy mp4s have an AAC track.
 
 ## An audio dataset
 
-A dataset whose blob column `audio` holds one audio file per row (the toy FLAC files here, indexed with
-`index_table(..., files={"audio": File()})` plus an integer `duration` column; see `make_toy_video.py` in
-[Video](video.md)):
+The dataset here has a blob column `audio` with one audio file per row. It holds the toy FLAC files,
+indexed with `index_table(..., files={"audio": File()})` plus an integer `duration` column; see
+`make_toy_video.py` in [Video](video.md).
 
 ```python
 --8<-- "snippets/audio_dataset.py"
@@ -41,27 +43,29 @@ capped  (3, 32000) length [16000, 32000, 32000]
 capped  (3, 32000) length [32000, 32000, 32000]
 ```
 
-`batch["audio"]` is `float32 [B, T]` (mono) or `[B, 2, T]`, zero-padded to the batch's longest clip, and
-`batch["length"]` `int64 [B]` the sample counts, so a mask is `arange(T) < length[:, None]`.
+`batch["audio"]` is `float32 [B, T]` for mono or `[B, 2, T]` for two channels, zero-padded to the
+batch's longest clip. `batch["length"]` is an `int64 [B]` array of sample counts, so a mask is
+`arange(T) < length[:, None]`.
 
 | argument | effect |
 |---|---|
-| `rate` | resample to this rate (16 kHz default) |
-| `mono` | downmix to one channel; `False`: two |
-| `seconds` | a random window of exactly that many seconds per clip (shorter clips padded); `None`: whole clips |
-| `max_seconds` | longer clips are cut to this (30 s default) |
-| `buckets` | duration edges in seconds, e.g. `(4, 8, 12, 16)`: every batch holds clips of one duration range, which cuts padding (needs a numeric `duration` column in seconds, integer or float). Resume stays exact |
+| `rate` | resamples to this rate (16 kHz default) |
+| `mono` | downmixes to one channel; `False` gives two |
+| `seconds` | takes a random window of exactly this many seconds per clip, padding shorter clips; `None` takes whole clips |
+| `max_seconds` | cuts longer clips to this length (30 s default) |
+| `buckets` | duration edges in seconds, such as `(4, 8, 12, 16)`. Every batch holds clips of one duration range, which cuts padding. Needs a numeric `duration` column in seconds, integer or float. Resume stays exact |
 | `blob` | the blob column of the audio files (`"audio"`) |
-| `budget` | a [`forebay.Budget`][forebay.Budget]: batches of varying size |
+| `budget` | a [`forebay.Budget`][forebay.Budget], for batches of varying size |
 
-`forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=...))` keeps decoded clips in host memory for repeated rows; off by default.
+A decoded pool, `forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=...))`, keeps decoded clips in
+host memory for repeated rows. It is off by default.
 
 ## Budget batching
 
-For ASR you want batches that hold about the same amount of audio, not the same number of clips:
-twenty 2 s utterances and four 30 s ones should be one batch each. [`forebay.Budget`][forebay.Budget] does
-what Lhotse's `DynamicBucketingSampler` does: each batch holds clips of one duration bucket, as many as
-fit in `seconds`, up to `Plan.batch` clips.
+For ASR you want batches that hold about the same amount of audio, not the same number of clips. Twenty
+2 s utterances should make one batch, and so should four 30 s ones. [`forebay.Budget`][forebay.Budget]
+does what Lhotse's `DynamicBucketingSampler` does. Each batch holds clips of one duration bucket, as many
+as fit in the budget's seconds, up to `Plan.batch` clips.
 
 ```python
 --8<-- "snippets/audio_budget.py"
@@ -76,32 +80,36 @@ step 4: bucket 2, 2 clips x 5 s padded = 10 s, lengths [80000, 64000]
 step 5: bucket 0, 4 clips x 1 s padded = 4 s, lengths [16000, 16000, 16000, 16000]
 ```
 
-The batch size varies per step (2, 4, 2, 4 clips here), `batch["audio"]` is padded to the batch's longest
-clip, and the padded size never exceeds the budget (a hard ceiling, unlike Lhotse, which may overshoot
-when the last clip is the longest). Options of `Budget`:
+The batch size varies per step, here 2, 4, 2 and 4 clips, and `batch["audio"]` is padded to the batch's
+longest clip. The padded size never exceeds the budget. It is a hard ceiling, unlike Lhotse's, which may
+overshoot when the last clip is the longest. `Budget` has these fields:
 
 | field | |
 |---|---|
 | `seconds` | the budget per batch |
-| `padded` | `True` (default): clips x the longest clip (Lhotse `TimeConstraint`); `False`: the summed seconds |
-| `quadratic` | a clip of `d` seconds counts `d + d² / quadratic` |
+| `padded` | `True` (default): the number of clips times the longest clip (Lhotse `TimeConstraint`); `False`: the summed seconds |
+| `quadratic` | a clip of `d` seconds counts as `d + d² / quadratic` |
 | `bucket_seconds` | one budget per bucket instead of `seconds` |
-| `flush_epochs` | an epoch's leftover queues become partial batches instead of waiting to fill |
+| `flush_epochs` | turns an epoch's leftover queues into partial batches instead of waiting for them to fill |
 
-Batches are deterministic and resumable like any plan; each rank takes its own batch of a step, so the
-global batch size varies. Per `zoo/asr_lhotse`, budget batching is implemented on the audio lane; image and video lanes batch by
-count.
+Batches are deterministic and resumable, like any plan. Each rank takes its own batch of a step, so the
+global batch size varies. Per `zoo/asr_lhotse`, budget batching is implemented on the audio lane, and the
+image and video lanes batch by count.
 
-`zoo/asr_lhotse` checks it against Lhotse on LibriSpeech train-clean-100 (28,539 utterances, 200 s
-budget, 10 duration bins): batches per epoch 2,035 vs 2,038, mean batch size 14.02 vs 14.0, padding
-overhead 7.8% vs 7.9%. Throughput on 100 h of 16 kHz FLAC (12 cores): 1,030 clips/s for Lhotse
-(`collate_audio`, 12 workers), 2,477 clips/s forebay as-is, 2,613 tuned (`zoo/README.md`).
+`zoo/asr_lhotse` checks budget batching against Lhotse on LibriSpeech train-clean-100 (28,539 utterances,
+200 s budget, 10 duration bins). It gives 2,035 batches per epoch against 2,038, a mean batch size of
+14.02 against 14.0, and a padding overhead of 7.8% against 7.9%. On 100 h of 16 kHz FLAC with 12 cores,
+Lhotse (`collate_audio`, 12 workers) reaches 1,030 clips/s, forebay 2,477 clips/s as it is, and 2,613
+clips/s tuned (`zoo/README.md`).
 
 ## Limits
 
-- Audio decode is CPU only; `threads` (and `forebay.tune`) set how many threads decode.
-- `buckets` needs a numeric `duration` column (integer or float seconds) in the manifest; there is no on-the-fly duration probing
-  for audio datasets as there is for [video folders](video.md#folders-of-videos-with-no-ingest).
-- With video, the audio is always one window per clip; no variable-length audio next to a fixed clip.
-- Codecs forebay cannot decode (for example AC-3) are flagged at ingest; `ingest_lance
+- Audio decodes on the CPU only. The `threads` setting, and `forebay.tune`, decide how many threads
+  decode.
+- Duration buckets need a numeric `duration` column, in integer or float seconds, in the manifest. Audio
+  datasets have no on-the-fly duration probing of the kind
+  [video folders](video.md#folders-of-videos-with-no-ingest) have.
+- With video, the audio is always one window per clip. Variable-length audio next to a fixed clip is not
+  available.
+- Codecs forebay cannot decode, such as AC-3, are flagged at ingest. `ingest_lance
   --transcode-audio flac|aac` remuxes them ([Getting data in](ingest.md)).

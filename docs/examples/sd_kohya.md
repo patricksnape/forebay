@@ -1,26 +1,26 @@
 # Stable Diffusion fine-tuning: kohya sd-scripts (buckets, repeats, captions)
 
 ## What the canonical loader does
-kohya-ss/sd-scripts (commit 88ff6b5, ported verbatim in `reference.py` because its modules import diffusers / transformers).
+The canonical loader is kohya-ss/sd-scripts at commit 88ff6b5. `reference.py` ports it verbatim, because its modules import diffusers and transformers.
 
-- `make_bucket_resolutions`: 512^2 area, sides 256-1024, step 64.
-- `BucketManager.select_bucket`: nearest `|w/h - bucket w/h|`; the image is resized to cover the bucket (`resize_image`: cv2 `INTER_AREA` shrinking, PIL Lanczos enlarging) and trimmed at the centre.
-- `make_buckets`: `num_repeats` per image, each bucket cut into `ceil(n / B)` chunks (the last one partial), chunk order shuffled per epoch.
-- `process_caption`: `caption_dropout`, `keep_tokens`, `shuffle_caption`, `caption_tag_dropout`; `flip_aug`.
+- `make_bucket_resolutions` makes buckets of 512^2 area, with sides from 256 to 1024 in steps of 64.
+- `BucketManager.select_bucket` picks the bucket with the nearest aspect ratio, by `|w/h - bucket w/h|`. `resize_image` resizes the image to cover the bucket, with cv2 `INTER_AREA` when shrinking and PIL Lanczos when enlarging, and the image is trimmed at the centre.
+- `make_buckets` repeats each image `num_repeats` times and cuts each bucket into `ceil(n / B)` chunks, the last one partial. The chunk order is shuffled per epoch.
+- `process_caption` applies `caption_dropout`, `keep_tokens`, `shuffle_caption` and `caption_tag_dropout`, and `flip_aug` flips the images.
 
 ## The forebay pipeline
-Data: `prepare.py` indexes COCO val2017 (4,752 images with LVIS labels) in place, writes a tag caption per image (`"zoo_style, "` + its LVIS categories), and two subsets: `focus` (`num_repeats` 3) and `base` (1).
+`prepare.py` indexes COCO val2017 (4,752 images with LVIS labels) in place. It writes a tag caption for each image, `"zoo_style, "` followed by its LVIS categories, and two subsets: `focus` with `num_repeats` 3 and `base` with 1.
 
 ```python
 --8<-- "zoo/sd_kohya/forebay_loader.py"
 ```
 
-- Repeats are integer `weights` on the [`forebay.Plan`][forebay.Plan]: each image gets that many uses per epoch (`epoch_size` = their sum).
-- [`Pipeline.image`][forebay.Pipeline.image] with `buckets=` (kohya's resolutions) and [`crop=forebay.Crop.COVER`][forebay.options.Crop]: resize to cover, trim at the centre on kohya's whole-pixel grid, flip with `flip=True`. `bucket_of=` passes kohya's assignment; without it forebay picks the bucket by log aspect distance.
+- Repeats are integer weights on the [`forebay.Plan`][forebay.Plan]. Each image gets that many uses per epoch, and the epoch size is their sum.
+- [`Pipeline.image`][forebay.Pipeline.image] takes kohya's resolutions as aspect buckets and uses the [cover crop][forebay.options.Crop]. It resizes each image to cover its bucket, trims it at the centre on kohya's whole-pixel grid, and flips it horizontally at random. Passing `bucket_of` gives kohya's own assignment. Without it, forebay picks the bucket by log aspect distance.
 - [`Pipeline.text`][forebay.Pipeline.text] applies [`CaptionDropout`][forebay.CaptionDropout], [`TagShuffle`][forebay.TagShuffle] and [`TagDropout`][forebay.TagDropout] in kohya's order, each keyed by the plan seed.
 
 ## Checked against the canonical loader
-`python zoo/sd_kohya/check.py DATA`.
+`python zoo/sd_kohya/check.py DATA` runs the check.
 
 | | kohya | forebay |
 |---|---|---|
@@ -36,7 +36,7 @@ Data: `prepare.py` indexes COCO val2017 (4,752 images with LVIS labels) in place
 | which tag leads after shuffle (TV) | | 0.006 |
 
 ## Throughput
-COCO + LVIS tags, 13 buckets, batch 8. Measured on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads), data in the page cache, samples/s in steady state (median of alternating runs). "As-is" is forebay on the data as it is (indexed in place, default settings); "baked + tuned" is forebay on data prepared with [`bake_for`][forebay.bake_for] and settings from [`tune`][forebay.tune]. Method: [Performance](../performance/index.md).
+The workload is COCO with LVIS tags in 13 buckets, at batch 8. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Baked + tuned" is forebay on data prepared with [`bake_for`][forebay.bake_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
 | canonical (kohya dataset, 8 workers) | as-is | baked + tuned |
 |---|---|---|
@@ -45,6 +45,6 @@ COCO + LVIS tags, 13 buckets, batch 8. Measured on an RTX 2060 SUPER (8 GB) with
 JPEG decode on the CPU is the limit.
 
 ## Caveats
-- kohya emits each bucket's last partial batch; forebay keeps batches full and carries the leftovers into the next epoch.
-- Enlarging uses bilinear (kohya: Lanczos). `random_crop` (random trim) is not implemented.
-- forebay's native bucket choice uses log aspect distance (kohya: linear); pass `bucket_of` for kohya's exact assignment.
+- kohya emits each bucket's last partial batch. forebay keeps batches full and carries the leftovers into the next epoch.
+- Enlarging uses bilinear, where kohya uses Lanczos. `random_crop` (a random trim) is not implemented.
+- forebay's native bucket choice uses log aspect distance, where kohya's is linear. Pass `bucket_of` for kohya's exact assignment.

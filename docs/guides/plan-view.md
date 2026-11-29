@@ -1,18 +1,17 @@
 # Querying the plan
 
-Ask forebay what a pipeline will read, and how fast it can go, before or during training. The plan
-view needs no GPU and does no IO for images, audio and tensors; it uses the same plan, index and
-selection code as the lanes, and `bench/plan/check_plan_view.py` checks it against delivered batches.
-What it plans per lane:
+You can ask forebay what a pipeline will read, and how fast it can go, before or during training. The plan
+view needs no GPU, and it does no IO for images, audio and tensors. It uses the same plan, index and
+selection code as the lanes, and `bench/plan/check_plan_view.py` checks it against delivered batches. For
+each lane, it plans:
 
-- **image**: rows and labels of every step (no IO);
-- **audio**: rows, buckets and clip lengths, padding per batch (no IO);
-- **video**: videos, units, buckets and clip draws (no IO). With `resolve=True`, each clip's start,
-  span, frames decoded, GETs and bytes, from the videos' media indexes (small reads the lane does
-  anyway). Clip starts match the delivered `start` exactly.
+- **image**: the rows and labels of every step, with no IO;
+- **audio**: the rows, buckets and clip lengths, and the padding per batch, with no IO;
+- **video**: the videos, units, buckets and clip draws, with no IO. With `resolve=True`, it also gives each clip's start, span, frames decoded, GETs and bytes, from the videos' media indexes. These are
+  small reads that the lane does anyway. Clip starts match the delivered `start` exactly.
 
-[`Pipeline.plan_view`][forebay.Pipeline.plan_view] returns a [`PlanView`][forebay.plan_view.PlanView].
-Query it with SQL (SQLite, standard library), or as numpy / pandas columns:
+[`Pipeline.plan_view`][forebay.Pipeline.plan_view] returns a [`PlanView`][forebay.plan_view.PlanView]. You
+can query it with SQL, through SQLite from the standard library, or read it as NumPy or pandas columns:
 
 ```python
 --8<-- "snippets/planview_query.py"
@@ -26,11 +25,10 @@ io 533 {'io': '533', 'decode': '25000', 'train': 'inf', 'h2d': 'inf'}
 1.0
 ```
 
-Here 16 steps of 32 span two epochs of the 256 toy images. The files are indexed in place, so each
-sample is its own GET whatever the shuffle (`Runs(8)` also gives 1.0); a [bake](../concepts/bake.md)
-is what makes the plan's order matter for requests. `estimate()` models the toy set as object storage
-at 60 ms, so IO binds; `train` and `h2d` are `inf` because no training step or transfer rate was
-given.
+Here 16 steps of 32 span two epochs of the 256 toy images. The files are indexed in place, so each sample
+is its own GET whatever the shuffle, and `Runs(8)` also gives 1.0. A [bake](../concepts/bake.md) is what
+makes the plan's order matter for requests. `estimate()` models the toy set as object storage at 60 ms, so
+IO is the binding stage. `train` and `h2d` are `inf` because no training step or transfer rate was given.
 
 ## Tables and columns
 
@@ -42,8 +40,8 @@ view.save("plan.sqlite", estimate=view.estimate())   # tables samples, steps, me
 #   sqlite3 plan.sqlite "SELECT json_extract(value, '$.binding') FROM meta WHERE key = 'estimate'"
 ```
 
-`meta` holds key / JSON value pairs: kind, source, batch, shuffle, resolved, epoch_samples, ceiling,
-summary and (with an estimate) its model and per-stage rates.
+The `meta` table holds key and JSON value pairs: kind, source, batch, shuffle, resolved, epoch_samples,
+ceiling and summary. With an estimate, it also holds the estimate's model and per-stage rates.
 
 ```python
 pipe = (forebay.Pipeline(forebay.Plan(forebay.Dataset("s3://bucket/imagenet"), batch=128, shuffle=forebay.Shuffle.GLOBAL))
@@ -58,17 +56,18 @@ samples, steps = view.to_pandas()         # for plotting
 pipe.plan_view(shuffle=forebay.Runs(64)).summary()   # compare another plan without changing the pipeline
 ```
 
-The columns of every lane are listed in the [`PlanView`][forebay.plan_view.PlanView] reference.
-`plan_view(shuffle=...)` compares other plans for every pipeline (checked against pipelines built with
-that shuffle).
+The [`PlanView`][forebay.plan_view.PlanView] reference lists the columns of every lane. Passing another
+shuffle to `plan_view` compares other plans for any pipeline, and this is checked against pipelines built
+with that shuffle.
 
-GETs: a merged read can serve several steps of a merge group (block shuffles merge across batches).
-Each step carries its share, split by the bytes the read serves it, so the per-step `gets` values are
-fractional and sum to the real request count.
+A merged read can serve several steps of a merge group, because block shuffles merge reads across batches.
+Each step carries its share of the GETs, split by the bytes the read serves it. The per-step `gets` values
+are therefore fractional, and they sum to the real request count.
 
-Audio steps carry `batch_seconds` (T of the `[B, C, T]` batch), `audio_seconds` and `padded_seconds`;
-video steps carry frames decoded and decoded pixels, which `estimate()` turns into NVDEC time with this
-machine's calibration (`python -m forebay.tools.calibrate`) or the RTX 2060 SUPER defaults.
+Audio steps carry `batch_seconds`, which is T of the `[B, C, T]` batch, along with `audio_seconds` and
+`padded_seconds`. Video steps carry the frames decoded and the decoded pixels. `estimate()` turns these into
+NVDEC time, using this machine's calibration from `python -m forebay.tools.calibrate`, or the RTX 2060 SUPER
+defaults.
 
 ## The ceiling and the estimate
 
@@ -82,21 +81,23 @@ for _ in pipe: ...                        # train a while, then
 pipe.explain()                            # loader rate vs ceiling; gains capped at the ceiling
 ```
 
-[`Pipeline.ceiling`][forebay.Pipeline.ceiling] and [`Pipeline.explain`][forebay.Pipeline.explain] are in
-[Explain and check](../concepts/explain.md#the-ceiling), which shows a run and its output
-(`step_ms`, `samples_per_s`, `batch`, `with_step`, `maps`).
+[`Pipeline.ceiling`][forebay.Pipeline.ceiling] and [`Pipeline.explain`][forebay.Pipeline.explain] are
+described in [Explain and check](../concepts/explain.md#the-ceiling), which shows a run and its output
+(`step_ms`, `samples_per_s`, `batch`, `with_step` and `maps`).
 
-`estimate()` is a pipelined model: each step costs the slowest of
+`estimate()` is a pipelined model, in which each step costs the slowest of three stages:
 
-- IO: its GETs over `concurrency` streams paying `latency_ms`, plus its fetched bytes at `bandwidth_gbps`;
-- decode: its samples x `decode_ms_per_sample` / `decode_threads` (optional);
-- training: `step_ms`, by default the measured `ceiling()`.
+- IO: the step's GETs spread over `concurrency` streams, each paying `latency_ms`, plus its fetched bytes
+  at `bandwidth_gbps`;
+- decode, which is optional: the step's samples times `decode_ms_per_sample`, divided by `decode_threads`;
+- training: `step_ms`, which by default is the measured `ceiling()`.
 
-Defaults: object storage 25 ms, 1 GB/s, 64 streams; local files 0.1 ms, 3 GB/s, 16 streams.
-`stage_samples_per_s` gives each stage's own rate, so a plot can show where speeding a stage stops
-paying.
+For object storage, the defaults are 25 ms latency, 1 GB/s and 64 streams. For local files, they are 0.1 ms,
+3 GB/s and 16 streams. `stage_samples_per_s` gives each stage's own rate, so a plot can show where speeding
+up a stage stops paying.
 
-Checked on an RTX 2060 SUPER with ImageNet val from S3 (rustfs + 20 ms), ResNet-18 at 128 px, batch 128:
+The model was checked on an RTX 2060 SUPER with ImageNet val from S3 (rustfs plus 20 ms), ResNet-18 at 128
+px and batch 128:
 
 | plan | ceiling | estimate | measured |
 |---|---|---|---|
@@ -105,12 +106,13 @@ Checked on an RTX 2060 SUPER with ImageNet val from S3 (rustfs + 20 ms), ResNet-
 
 ## Decode costs
 
-- video: frames decoded x NVDEC time per frame. The lane skips non-reference pictures it does not
-  show, which only the media bytes tell, so `resolve=True` reads the media of `media_sample` clips
-  (default 32) for exact counts (`decoded_exact`) and scales the rest. The time per frame comes from
-  `python -m forebay.tools.calibrate --video <your files>`, which measures NVDEC on your videos;
-  without it, a synthetic 720p reference.
-  K400 320p, RTX 2060 SUPER: 101 clips/s predicted vs 111 measured with `--video` (random starts),
-  112 vs 125 keyframe-aligned; 84 vs 111 with only the synthetic reference.
-- audio: `decode_ms_per_audio_second` (`explain()` reports the measured value).
-- images: `decode_ms_per_sample` (`explain()` reports the measured value).
+- **Video** costs the frames decoded times the NVDEC time per frame. The lane skips non-reference pictures
+  that it does not show, and only the media bytes reveal which those are. With `resolve=True`, the view
+  therefore reads the media of `media_sample` clips (32 by default) for exact counts (`decoded_exact`) and
+  scales the rest. The time per frame comes from `python -m forebay.tools.calibrate --video <your files>`,
+  which measures NVDEC on your videos. Without it, the time comes from a synthetic 720p reference. On K400
+  at 320p on an RTX 2060 SUPER, the prediction calibrated with `--video` is 101 clips/s against 111
+  measured with random starts, and 112 against 125 with keyframe-aligned starts. With only the synthetic
+  reference, it is 84 against 111.
+- **Audio** costs `decode_ms_per_audio_second`, and `explain()` reports the measured value.
+- **Images** cost `decode_ms_per_sample`, and `explain()` reports the measured value.

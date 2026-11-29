@@ -1,10 +1,12 @@
 # The manifest
 
-A forebay dataset is your data where it already is, plus a **manifest**: a directory (`_forebay/`) of
-Feather v2 files, one row per sample, that say where each sample's bytes are. Indexing writes it; nothing is
-copied. Every read forebay does later is one row looked up, then one ranged read.
+A forebay dataset is your data where it already is, plus a **manifest**. The manifest is a directory,
+`_forebay/`, of Feather v2 files with one row per sample that say where each sample's bytes are. Indexing
+writes the manifest and copies nothing. Every read forebay does later is one row lookup followed by one
+ranged read.
 
-Here, two WebDataset tar shards indexed in place ([Getting data in](../guides/ingest.md#webdataset-shards)):
+Here are two WebDataset tar shards indexed in place
+([Getting data in](../guides/ingest.md#webdataset-shards)):
 
 ```text
 data/ing_shards/
@@ -18,10 +20,11 @@ data/ing_shards/
     └── meta.json          which columns are blobs, labels or text, and what the blobs are
 ```
 
-The `.arrow` files are Feather v2 ([Arrow IPC](https://arrow.apache.org/docs/format/Columnar.html#ipc-file-format)
-files), zstd-compressed: columnar tables that any Arrow reader opens (pyarrow, polars, DuckDB).
-Not a database, and not Parquet: Arrow IPC stores the columns in their in-memory layout, so opening a
-dataset of millions of rows decompresses a few columns and parses nothing row by row.
+The `.arrow` files are zstd-compressed Feather v2
+([Arrow IPC](https://arrow.apache.org/docs/format/Columnar.html#ipc-file-format) files). They are columnar
+tables that any Arrow reader opens, including pyarrow, polars and DuckDB. They are neither a database nor
+Parquet. Arrow IPC stores the columns in their in-memory layout, so opening a dataset of millions of rows
+decompresses a few columns and parses nothing row by row.
 
 ## rows.arrow: one row per sample
 
@@ -40,9 +43,10 @@ dataset of millions of rows decompresses a few columns and parses nothing row by
 </table>
 </div>
 
-Each blob column (here `image`) is three columns: which object holds it, at what byte offset, and how many
-bytes. The other columns (`label` here; sizes, durations, anything you add) are what plans filter, weight and
-balance on ([Sampling and balance](sampling.md)).
+Each blob column, here `image`, is stored as three columns: which object holds the blob, at what byte
+offset, and how many bytes long it is. Plans filter, weight and balance on the other columns
+([Sampling and balance](sampling.md)). Here that is `label`, but it can be sizes, durations or anything you
+add.
 
 ## objects.arrow: what the rows point into
 
@@ -57,9 +61,9 @@ balance on ([Sampling and balance](sampling.md)).
 </table>
 </div>
 
-Paths are relative to the store's root: for a local dataset, the absolute path without its leading `/`; for
-`s3://bucket/...`, the key in the bucket. A dataset can be moved or copied as a whole, and its manifest still
-resolves.
+Paths are relative to the store's root. For a local dataset, a path is the absolute path without its
+leading `/`. For `s3://bucket/...`, it is the key in the bucket. A dataset can be moved or copied as a
+whole, and its manifest still resolves.
 
 ## From a row to its bytes
 
@@ -73,14 +77,14 @@ Row 3 is object 0, bytes `[11264, 11264 + 740)`:
   <div class="fb-object-legend"><span class="fb-key"></span> a row's image bytes &nbsp; <span class="fb-key fb-hit"></span> row 3: one ranged read &nbsp; <span class="fb-key fb-gap"></span> the sample's other files (<code>.cls</code>, <code>.txt</code>) and tar headers, not read</div>
 </div>
 
-Because the rows know their byte ranges before any read, a plan that takes rows 0 to 4 together reads one
-range covering them, not five: that is how block shuffles ([Shuffling and IO cost](shuffle.md)) turn into
-fewer, larger reads.
+The rows record their byte ranges before any read, so a plan that takes rows 0 to 4 together reads one
+range that covers them, not five ranges. That is how block shuffles
+([Shuffling and IO cost](shuffle.md)) turn into fewer, larger reads.
 
 ## Files in place: one object per row
 
-The same layout covers a folder of files, indexed with `forebay.index.files`: every row is its own object,
-read whole from offset 0.
+The same layout covers a folder of files indexed with [`forebay.index.files`][forebay.index.files]. Every
+row is then its own object, read whole from offset 0.
 
 <div class="fb-sheet" markdown="0">
 <table>
@@ -106,16 +110,16 @@ read whole from offset 0.
 </table>
 </div>
 
-One object per row is one request per sample on an object store. [Baking](bake.md) rewrites such a dataset
-into a few large objects in the order a pipeline reads them, and its manifest then looks like the tar
-shards': many rows per object, at increasing offsets.
+One object per row means one request per sample on an object store. [Baking](bake.md) rewrites such a
+dataset into a few large objects, in the order a pipeline reads them. Its manifest then looks like the tar
+shards' manifest, with many rows per object at increasing offsets.
 
 ## The other files
 
 | file | holds |
 |---|---|
-| `text.arrow` | string columns that can be long or unique per row (`source`: the sample's key or path, captions such as the shards' `txt`), kept out of `rows.arrow` so planning reads only the small columns |
-| `fragments.arrow` | `fragment_id`, `first_row`, `rows`: contiguous row ranges (a Lance dataset's fragments; one range for indexed files) |
+| `text.arrow` | string columns that can be long or unique per row, such as `source` (the sample's key or path) and captions like the shards' `txt`; they are kept out of `rows.arrow` so planning reads only the small columns |
+| `fragments.arrow` | contiguous row ranges as `fragment_id`, `first_row` and `rows`: a Lance dataset's fragments, or one range for indexed files |
 | `meta.json` | the dataset's URI and version, which columns are blobs, scalars and text, the row count, which tool built it, and each blob column's kind |
 
 ```json
@@ -124,12 +128,12 @@ shards': many rows per object, at increasing offsets.
  "kinds": {"image": {"codec": "jpeg", "role": "image", "dtype": null, "shape": null}}}
 ```
 
-A blob's kind says how its lane decodes it: here JPEG images. Tensors carry a `dtype` and `shape`; masks and
-point sets have their own roles.
+A blob's kind says how its lane decodes it, here as JPEG images. Tensors carry a `dtype` and a `shape`,
+and masks and point sets have their own roles.
 
 ## Reading it yourself
 
-Any Arrow reader opens the tables; nothing about them is private:
+Any Arrow reader opens the tables, and nothing about them is private:
 
 ```python
 --8<-- "snippets/manifest_read.py"

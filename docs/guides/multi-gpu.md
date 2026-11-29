@@ -1,9 +1,9 @@
 # Multi-GPU
 
 forebay has no distributed runtime of its own. A [`Plan`][forebay.Plan] is a pure function of its
-arguments, so data parallelism is arithmetic: every rank builds the same plan with its own
-`rank=(size, rank)` and reads its contiguous `batch // size` slice of each global step. No process talks to
-another, nothing is broadcast, and there is no shuffle buffer to keep in step.
+arguments, so data parallelism is arithmetic. Every rank builds the same plan, passing its own
+`rank=(size, rank)`, and reads its contiguous `batch // size` slice of each global step. No process talks
+to another, nothing is broadcast, and there is no shuffle buffer to keep in step.
 
 ## One process per GPU (torchrun)
 
@@ -26,15 +26,16 @@ for step, batch in pipe:
     ...        # batch["image"]: [64, 3, 224, 224] on this rank's GPU
 ```
 
-`batch` in `Plan` is the **global** batch; the global batch must divide by the world size
-(`ValueError` otherwise, from [`Plan.local_batch`][forebay.Plan.local_batch]). Every rank runs the same
+The batch size given to `Plan` is the **global** batch. It must divide by the world size, and
+otherwise [`Plan.local_batch`][forebay.Plan.local_batch] raises `ValueError`. Every rank runs the same
 number of steps, so collectives never wait for a rank that ran out.
 
-With a `DeviceMesh` that has dimensions other than data (tensor, pipeline, context parallel), ranks that
-differ only along those dimensions must read the **same** data.
-[`forebay.data_parallel(mesh, data=[...])`][forebay.data_parallel] returns `(size, rank)` along the named data
-dimensions, to pass as `Plan(rank=)`. This runs as written on CPU (gloo, four processes, a 2 x 2
-mesh): processes 0 and 1 are tensor-parallel peers and read the same rows, 2 and 3 read the next slice.
+A `DeviceMesh` can have dimensions other than data, such as tensor, pipeline or context parallel. Ranks
+that differ only along those dimensions must read the **same** data.
+[`forebay.data_parallel(mesh, data=[...])`][forebay.data_parallel] returns the `(size, rank)` along the
+named data dimensions, which you pass as the plan's rank. The example below runs as written on the CPU,
+with gloo, four processes and a 2 x 2 mesh. Processes 0 and 1 are tensor-parallel peers and read the same
+rows, and processes 2 and 3 read the next slice.
 
 ```python
 --8<-- "snippets/multigpu_mesh.py"
@@ -49,10 +50,11 @@ process 3: data-parallel size 2, rank 1, reads rows [58, 14, 57, 16]
 
 ## One process, several GPUs
 
-`to_torch(device=[0, 1, 2, 3])` (a list of indices, `"cuda:N"` or `torch.device`) starts one lane per
-device in this process. Device `i` is data-parallel rank `rank * n + i` of `size * n`, and each batch is a
-**list** of per-device batches. Use it when a single process drives several GPUs (a data-parallel
-`DataParallel`-style loop, or a notebook). By default the lanes split the process's cores; a `forebay.tuning.Loader(threads=)` you set is per lane.
+`to_torch(device=[0, 1, 2, 3])` starts one lane per device in this process. The devices can be given as
+indices, as `"cuda:N"` strings or as `torch.device`s. Device `i` is data-parallel rank `rank * n + i` of
+`size * n`, and each batch is a **list** of per-device batches. Use it when a single process drives several
+GPUs, as in a `DataParallel`-style loop or a notebook. By default, the lanes split the process's cores
+between them. A thread count that you set in `forebay.tuning.Loader` applies to each lane.
 
 ```python
 pipe = forebay.Pipeline(forebay.Plan(ds, batch=256, seed=0)).image(size=224).to_torch([0, 1, 2, 3])
@@ -60,15 +62,18 @@ for step, batches in pipe:            # batches[i]["image"] is [64, 3, 224, 224]
     ...
 ```
 
-Combined with torchrun, `Plan(rank=(nproc, r))` and `device=[...]` give a global size of `nproc x n`.
+Combined with torchrun, a plan rank of `(nproc, r)` and a list of `n` devices give a global size of
+`nproc x n`.
 
 ## World-size invariance and what runs on one GPU
 
-The sequence of global batches does not depend on the world size, so the same run on 1, 2 or 4 GPUs sees
-the same data per step, and a per-sample augmentation (keyed by the sample's global position) is the same
-([Augmentation](augment.md)). One GPU is enough to show it: the plans of each rank, the union of their
-slices, the divisibility check, a device list (both entries `cuda:0` here: two lanes on the one GPU) and a
-resume on another world size.
+The sequence of global batches does not depend on the world size. The same run on 1, 2 or 4 GPUs
+therefore sees the same data per step. A per-sample augmentation is keyed by the sample's global position,
+so it is the same too ([Augmentation](augment.md)).
+
+One GPU is enough to show this. The example prints the plans of each rank, the union of their slices, the
+divisibility check, a device list and a resume on another world size. Both entries of the device list are
+`cuda:0` here, which puts two lanes on the one GPU.
 
 ```python
 --8<-- "snippets/multigpu_plans.py"
@@ -83,19 +88,21 @@ resumed at step 3 rank 1 of 4 reads [21, 23, 22, 0] = slice [4:8] of the global 
 ```
 
 The batches of one step hold the same items for any world size and shuffle. For `Shuffle.GLOBAL`,
-`Blocks`, `Shuffle.NONE`, window plans and `where=` the slices are contiguous pieces of the one-GPU batch
-(the output above); with `forebay.Runs(k)` the items are the same but their order within the batch, and so the
-per-sample draws, depend on the world size. `Mixup` (one draw per local batch) and `Mosaic` (partners from
-the local batch) depend on the local batch by construction, so they are reproducible for a given rank layout
-and not across layouts.
+`Blocks`, `Shuffle.NONE`, window plans and filtered plans, the slices are contiguous pieces of the one-GPU
+batch, as the output above shows. With `forebay.Runs(k)`, the items are the same, but their order within
+the batch depends on the world size, and so do the per-sample draws.
+
+`Mixup` makes one draw per local batch, and `Mosaic` takes its partners from the local batch. Both depend
+on the local batch by construction, so they are reproducible for a given rank layout but not across
+layouts.
 
 ## Resume on a different number of GPUs
 
-The plan is a function, so the step is all a resume needs. `state_dict()` records the step, the rank's item
-position, the data-parallel layout the position belongs to and the plan's fingerprint (which leaves out
-`rank`, so it matches on any number of GPUs); `load_state_dict` uses the position when the
-layout is the same and otherwise continues at the step. Save the whole state and load it on any number of
-GPUs (a new `Plan(rank=(new_size, rank))`):
+The plan is a function, so the step is all a resume needs. `state_dict()` records four things: the step,
+the rank's item position, the data-parallel layout that the position belongs to, and the plan's
+fingerprint. The fingerprint leaves out the rank, so it matches on any number of GPUs. `load_state_dict`
+uses the position when the layout is the same, and otherwise continues at the step. Save the whole state,
+and load it on any number of GPUs into a pipeline built on a new `Plan(rank=(new_size, rank))`:
 
 ```python
 torch.save({"model": ..., "data": pipe.state_dict()}, "ckpt.pt")
@@ -104,5 +111,5 @@ pipe.load_state_dict(torch.load("ckpt.pt")["data"])
 for step, batch in pipe: ...        # continues at the next global batch
 ```
 
-The position differs from `step * local_batch` only after unreadable items were skipped
+The position differs from `step * local_batch` only when unreadable items have been skipped
 ([The plan as a function](../concepts/model.md)).

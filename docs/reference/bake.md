@@ -24,7 +24,7 @@
 
 ::: forebay.Tuning
 
-The sections, in the `forebay.tuning` module:
+The sections of a `forebay.Tuning` are in the `forebay.tuning` module.
 
 ::: forebay.tuning.Loader
 

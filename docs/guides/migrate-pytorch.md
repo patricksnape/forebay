@@ -1,12 +1,14 @@
 # Coming from torch DataLoader
 
-A typical `torch.utils.data` input is a `Dataset` (`__getitem__` decodes and transforms one sample), a
-sampler (order, shuffling, rank slicing, weights), and a `DataLoader` that collates the samples into batches
-using worker processes. forebay keeps the same three jobs and splits them differently: the
-[`Dataset`][forebay.Dataset] is a manifest of where every sample's bytes are, the [`Plan`][forebay.Plan]
-decides every step's items ahead of time, and the [`Pipeline`][forebay.Pipeline] decodes and augments whole
-batches on native threads. This page maps each piece of the torch version to its forebay counterpart, runs
-both on the same toy data, and lists what has no counterpart.
+A typical `torch.utils.data` input has three parts. A `Dataset` decodes and transforms one sample in
+`__getitem__`. A sampler decides the order, shuffling, rank slicing and weights. A `DataLoader` collates the
+samples into batches using worker processes.
+
+forebay keeps the same three jobs but splits them differently. The [`Dataset`][forebay.Dataset] is a
+manifest of where every sample's bytes are. The [`Plan`][forebay.Plan] decides every step's items ahead of
+time. The [`Pipeline`][forebay.Pipeline] decodes and augments whole batches on native threads. This page
+maps each piece of the torch version to its forebay counterpart, runs both on the same toy data, and lists
+what has no counterpart.
 
 | torch | forebay |
 |---|---|
@@ -20,9 +22,10 @@ both on the same toy data, and lists what has no counterpart.
 
 ## The same recipe twice
 
-The recipe is torchvision's: an `ImageFolder`, `RandomResizedCrop`, a flip, `ColorJitter`, `Normalize`. The
-toy data is the `data/images/<class>/NNN.jpg` folder of [your first pipeline](../getting-started/first-pipeline.md)
-(4 classes of 64 images). First torch, with every `DataLoader` knob a training script usually sets:
+The recipe is torchvision's: an `ImageFolder`, `RandomResizedCrop`, a flip, `ColorJitter` and
+`Normalize`. The toy data is the `data/images/<class>/NNN.jpg` folder of
+[your first pipeline](../getting-started/first-pipeline.md), with 4 classes of 64 images. Here is the torch
+version first, with every `DataLoader` knob that a training script usually sets:
 
 ```python
 --8<-- "snippets/migrate_pytorch_torch.py"
@@ -34,9 +37,9 @@ epoch 0 (64, 3, 64, 64) torch.float32 cuda:0 mean 0.06 std 1.18 labels [64, 64, 
 epoch 1 (64, 3, 64, 64) torch.float32 cuda:0 mean 0.25 std 1.22 labels [64, 64, 64, 64]
 ```
 
-Then forebay. `data/ds` is the same folder indexed in place by
-`index_files("data/ds", "data/images/**/*.jpg", label="parent")`, which is what `ImageFolder` does with the
-directory names:
+Here is the forebay version. `data/ds` is the same folder, indexed in place by
+`index_files("data/ds", "data/images/**/*.jpg", label="parent")`. This labels samples by their directory
+names, as `ImageFolder` does:
 
 ```python
 --8<-- "snippets/migrate_pytorch_forebay.py"
@@ -51,21 +54,23 @@ batch keys: ['crop', 'epoch', 'failures', 'image', 'label', 'position', 'row', '
 
 What corresponds to what:
 
-- `RandomResizedCrop(64)` + `RandomHorizontalFlip()` is `.image(size=64)`: the default crop mode is
-  `RANDOM_RESIZED` with a flip, done during decode (the decode threads decode only the crop's region).
+- `RandomResizedCrop(64)` plus `RandomHorizontalFlip()` is `.image(size=64)`. The default crop mode is
+  `RANDOM_RESIZED` with a flip, done during decode, and the decode threads decode only the crop's region.
   `ColorJitter` and `Normalize` are one fused pass on the batch ([Augmentation](augment.md)). `ToTensor` is
-  implicit: the result is `float32` in `[0, 1]` before `Normalize`.
-- The statistics match (the means and standard deviations are of random augmentations, so they are close, not
-  equal); the draws do not: torch seeds every worker's RNG separately, forebay draws each sample's crop and
-  jitter from `(seed, the sample's position in the stream)`. A seed gives the same augmented batches in every
-  run, on any machine and thread count, but not the batches torch would give for that seed.
-- There is no epoch loop: `len(pipe)` is the steps of epoch 0, and `pipe.epoch(e)` iterates one epoch's
-  steps. `drop_last` is the plan's `last=` ([below](#samplers-shuffling-epochs)).
-- A batch is a `dict`, not a tuple: `batch["image"]`, `batch["label"]` (both on the device already, ready on
-  your current CUDA stream), plus `row` (the dataset row of each sample, the key back to your own data),
-  `position`, and the failure counters ([What a batch contains](../concepts/model.md#what-a-batch-contains)).
-- No `.cuda(non_blocking=True)`: the batch is made on the GPU. `pin_memory` has no counterpart because there is
-  no host batch to pin; the lanes stage into their own pinned buffers.
+  implicit, because the result is `float32` in `[0, 1]` before `Normalize`.
+- The statistics match, but the draws do not. The means and standard deviations are of random
+  augmentations, so they are close rather than equal. torch seeds every worker's RNG separately, while
+  forebay draws each sample's crop and jitter from the seed and the sample's position in the stream. A seed
+  gives the same augmented batches in every run, on any machine and thread count, but not the batches torch
+  would give for that seed.
+- There is no epoch loop. `len(pipe)` is the number of steps in epoch 0, and `pipe.epoch(e)` iterates one
+  epoch's steps. The plan's `last=` setting replaces `drop_last` ([below](#samplers-shuffling-epochs)).
+- A batch is a `dict`, not a tuple. It holds `batch["image"]` and `batch["label"]`, both already on the
+  device and ready on your current CUDA stream. It also holds `row`, the dataset row of each sample, which
+  is the key back to your own data, as well as `position` and the failure counters
+  ([What a batch contains](../concepts/model.md#what-a-batch-contains)).
+- There is no `.cuda(non_blocking=True)`, because the batch is made on the GPU. `pin_memory` has no
+  counterpart because there is no host batch to pin; the lanes stage into their own pinned buffers.
 
 ## DataLoader arguments
 
@@ -86,10 +91,10 @@ What corresponds to what:
 
 ## Dataset and `__getitem__`
 
-A map-style `Dataset` is a Python object that knows how to build sample `i`. forebay has no such object: a
-dataset is a *manifest* of where each sample's bytes are (file, offset, length) and its scalar columns (labels,
-sizes, captions, attributes), and the lanes read and decode those bytes. What replaces `__getitem__` depends on
-what it did:
+A map-style `Dataset` is a Python object that knows how to build sample `i`. forebay has no such object.
+A dataset is a *manifest* that records where each sample's bytes are (file, offset and length) and holds its
+scalar columns, such as labels, sizes, captions and attributes. The lanes read and decode those bytes. What
+replaces `__getitem__` depends on what it did:
 
 | `__getitem__` does | in forebay |
 |---|---|
@@ -99,10 +104,10 @@ what it did:
 | reads video clips, audio, tensors, 3D patches | the matching lane ([Video](video.md), [Audio](audio.md), `.tensor`, `.patches`) |
 | calls a library on bytes or anything else | [`Pipeline.python(fn)`][forebay.Pipeline.python]: `fn(sample)` per sample on forebay's threads |
 
-`.python` keeps your function and moves everything around it: forebay plans the step (shuffle, ranks, weights,
-resume), reads each row's bytes ahead with ranged, coalesced IO, hands `fn` a dict with the bytes as zero-copy
-views, and collates the returns. Here is a torch `Dataset` over the toy files and the same function as a
-`.python` stage:
+`.python` keeps your function and moves everything around it into forebay. forebay plans the step,
+including the shuffle, ranks, weights and resume. It reads each row's bytes ahead with ranged, coalesced IO,
+hands `fn` a dict with the bytes as zero-copy views, and collates the results. Here is a torch `Dataset`
+over the toy files, and the same function as a `.python` stage:
 
 ```python
 --8<-- "snippets/migrate_pytorch_dataset.py"
@@ -115,27 +120,28 @@ forebay: {'img': ((32, 32, 32, 3), 'torch.uint8', 'cuda'), 'label': ((32,), 'tor
 
 Differences to know:
 
-- The function receives bytes you did not open: `sample["image"]` is a read-only view of forebay's read buffer
-  (`bytes(x)` to keep it), and `sample["rng"]` is a NumPy generator seeded per sample, deterministic for any
-  thread count, rank layout or resume (use it instead of the global RNG; there is no `worker_init_fn`).
-- It runs in threads, not processes, so pure-Python work serialises on the GIL; libraries that release it
-  (PIL decoding, OpenCV, NumPy) scale with `forebay.tuning.Python(threads=)`. `explain()` says when the function's threads are the
-  limit. The built-in lanes have no such limit, which is where the speed-ups in the [zoo](../examples/index.md)
-  come from; `.python` is the escape hatch, not the fast path
-  ([Custom kernels and .map](kernels.md#which-to-use)).
-- The returned batch stays on the host unless `device=` is given.
-- Dataset columns named with `.fields(...)` are keys of the sample dict, and the collated batch holds them as
-  arrays (categories `int64`, numbers `float32`, as the built-in lanes deliver them).
+- The function receives bytes that you did not open. `sample["image"]` is a read-only view of forebay's
+  read buffer, and `bytes(x)` keeps a copy. `sample["rng"]` is a NumPy generator seeded per sample, and it is
+  deterministic for any thread count, rank layout or resume. Use it instead of the global RNG; there is no
+  `worker_init_fn`.
+- The function runs in threads, not processes, so pure-Python work serialises on the GIL. Libraries that
+  release the GIL, such as PIL decoding, OpenCV and NumPy, scale with the thread count set in
+  `forebay.tuning.Python`. `explain()` says when the function's threads are the limit. The built-in lanes
+  have no such limit, and that is where the speed-ups in the [zoo](../examples/index.md) come from. `.python`
+  is the escape hatch, not the fast path ([Custom kernels and .map](kernels.md#which-to-use)).
+- The returned batch stays on the host unless you give a device.
+- Dataset columns named with `.fields(...)` are keys of the sample dict. The collated batch holds them as
+  arrays, with categories as `int64` and numbers as `float32`, as the built-in lanes deliver them.
 
-To keep using an existing `Dataset` class that cannot be turned into a manifest (a database cursor, an
-in-memory structure), index its sample ids as a table and look the sample up inside `.python(fn)` by
-`sample["row"]`; the plan, ranks and resume then work on the ids.
+Some existing `Dataset` classes cannot be turned into a manifest, such as one over a database cursor or an
+in-memory structure. To keep using one, index its sample ids as a table, and look each sample up inside
+`.python(fn)` by `sample["row"]`. The plan, ranks and resume then work on the ids.
 
 ## Samplers, shuffling, epochs
 
 A torch sampler is an iterator of indices, advanced by `set_epoch` and sliced by `DistributedSampler`. A
-forebay plan is a pure function: the items of step `s` depend on the plan's arguments and `s` only. That
-gives:
+forebay plan is a pure function: the items of step `s` depend only on the plan's arguments and on `s`. The
+correspondence is:
 
 | torch | forebay |
 |---|---|
@@ -161,33 +167,35 @@ forebay.Last.DROP: step sizes [100, 100, 100, 100] | epochs of step 2 [1]
 forebay.Last.PARTIAL: step sizes [100, 100, 56, 100] | epochs of step 2 [0]
 ```
 
-(The snippet only plans: [`plan_view`][forebay.Pipeline.plan_view] shows what a pipeline will read without a
-GPU or any IO, which is also how to compare shuffles before training: [Querying the plan](plan-view.md).)
+The snippet only plans. [`plan_view`][forebay.Pipeline.plan_view] shows what a pipeline will read without
+a GPU or any IO, and it is also how to compare shuffles before training
+([Querying the plan](plan-view.md)).
 
-**`DistributedSampler`.** Torch hands rank `r` the indices `r, r + n, r + 2n, ...` and pads the epoch with repeated
-samples (unless `drop_last`) so every rank has the same count. forebay's ranks read slices of one global
-batch, so the sequence of global batches is the same for 1, 2 or 8 GPUs and the run can resume on a different
-number of GPUs. Nothing is padded: the stream is continuous and every rank runs the same number of steps.
-The global batch must divide by the world size (`ValueError` otherwise).
+**`DistributedSampler`.** torch hands rank `r` the indices `r, r + n, r + 2n, ...`. Unless `drop_last` is
+set, it pads the epoch with repeated samples so that every rank has the same count. forebay's ranks read
+slices of one global batch. The sequence of global batches is therefore the same for 1, 2 or 8 GPUs, and the
+run can resume on a different number of GPUs. Nothing is padded: the stream is continuous, and every rank
+runs the same number of steps. The global batch must divide by the world size, and otherwise forebay raises
+`ValueError`.
 
-**`drop_last`.** The plan's `last=` says what an epoch's last step holds when the epoch is not a multiple of
-the batch. The default, `forebay.Last.WRAP`, has no counterpart in torch: the step carries on into the next epoch
-(above: 56 items of epoch 0 and 44 of epoch 1), so every step is full and every sample is used once per
-epoch. `forebay.Last.DROP` is `drop_last=True`, and `forebay.Last.PARTIAL` is `drop_last=False`: a smaller last batch,
-so one pass over an evaluation set is every item exactly once. Unlike `DistributedSampler`, `PARTIAL` does not
-pad the ranks to equal counts: the last step's items go to the first ranks, and the others get fewer or
-none.
+**`drop_last`.** The plan's `last=` setting says what an epoch's last step holds when the epoch is not a
+multiple of the batch. The default, `forebay.Last.WRAP`, has no counterpart in torch. The last step carries
+on into the next epoch, as above with 56 items of epoch 0 and 44 of epoch 1, so every step is full and every
+sample is used once per epoch. `forebay.Last.DROP` is `drop_last=True`. `forebay.Last.PARTIAL` is
+`drop_last=False`: it gives a smaller last batch, so one pass over an evaluation set covers every item
+exactly once. Unlike `DistributedSampler`, `PARTIAL` does not pad the ranks to equal counts. The last
+step's items go to the first ranks, and the others get fewer items or none.
 
-**Epoch loops.** `for step, batch in pipe` is one iteration that never ends, so lanes are started once; validation
-is run when `step` reaches an epoch bound. `pipe.epoch(e)` is a fresh iteration of exactly that epoch's steps
-(lane start-up is paid again; `explain()` prints the time to the first batch). Each iteration starts at the
-pipeline's resume point, step 0 unless you loaded a state.
+**Epoch loops.** `for step, batch in pipe` is one iteration that never ends, so the lanes are started
+once, and you run validation when `step` reaches an epoch bound. `pipe.epoch(e)` is a fresh iteration of
+exactly that epoch's steps. It pays the lane start-up again, and `explain()` prints the time to the first
+batch. Each iteration starts at the pipeline's resume point, which is step 0 unless you loaded a state.
 
 ### `WeightedRandomSampler`
 
-`WeightedRandomSampler(weights, num_samples, replacement=True)` draws i.i.d. from a weight per sample. A plan
-holds the *expected uses per epoch* of each row and spreads them over the epoch; weights come from a term over
-attributes instead of a per-sample list:
+`WeightedRandomSampler(weights, num_samples, replacement=True)` draws i.i.d. from a weight per sample. A
+plan instead holds the *expected uses per epoch* of each row and spreads them over the epoch. Its weights
+come from a term over attributes rather than a per-sample list:
 
 ```python
 --8<-- "snippets/migrate_pytorch_weighted.py"
@@ -200,23 +208,31 @@ Balance('kind', 0.5)     [174, 112, 79, 35]
 RepeatFactor('kind',0.2) [240, 100, 64, 28]
 ```
 
-The class counts of one epoch of 400 samples (cat 240, dog 100, fox 50, owl 10). `forebay.Balance("kind")` is
-`1 / count` weighting: every class equally often, here exactly 100 each (torch's i.i.d. draws scatter around
-100); `alpha` interpolates toward as-stored; `forebay.RepeatFactor` is detectron2's LVIS repeat-factor sampling;
-`forebay.Weight("quality")` uses a numeric column as the weight; terms multiply. `epoch_size=` sets the number
-of uses (torch's `num_samples`) when weights are given. Rarely-drawn rows are re-read: over a remote store
-use a window plan so repeats come from a resident pool ([Sampling and balance](../concepts/sampling.md)).
+The rows are the class counts of one epoch of 400 samples. As stored, the epoch holds 240 cats, 100 dogs,
+50 foxes and 10 owls.
+
+- `forebay.Balance("kind")` is `1 / count` weighting, which draws every class equally often: here exactly
+  100 each, where torch's i.i.d. draws scatter around 100. Its `alpha` interpolates toward the stored
+  proportions.
+- `forebay.RepeatFactor` is detectron2's LVIS repeat-factor sampling.
+- `forebay.Weight("quality")` uses a numeric column as the weight.
+
+Terms multiply. When weights are given, `epoch_size=` sets the number of uses, like torch's `num_samples`.
+Rarely drawn rows are re-read, so over a remote store, use a window plan to serve repeats from a resident
+pool ([Sampling and balance](../concepts/sampling.md)).
 
 ## Batches and collate
 
-`collate_fn` stacks samples into a batch; a forebay lane makes the batch directly, so there is nothing to
-collate for built-in lanes: `batch["image"]` is `uint8 [B, 3, H, W]` (or the `.augment` output),
-`batch["label"]` is `int64 [B]`, and the dataset columns you ask for with
-[`Pipeline.fields`][forebay.Pipeline.fields] come along. Variable-size samples are made fixed-size by the lane
-(a crop and resize, `letterbox=True`, aspect `buckets=`, detection canvases `crop=forebay.Crop.SHORT_EDGE`; see
-[Images](images.md)), or batched by a budget (`forebay.Budget`, audio). Where torch code post-processes a batch,
-use `.map(fn)`: `fn(batch) -> batch` on the batch dict, with GPU work overlapped on a side stream. A
-`.python` lane takes `collate=` for a custom collate of your function's returns.
+`collate_fn` stacks samples into a batch. A forebay lane makes the batch directly, so the built-in lanes
+have nothing to collate. `batch["image"]` is `uint8 [B, 3, H, W]`, or the `.augment` output, and
+`batch["label"]` is `int64 [B]`. The dataset columns you ask for with
+[`Pipeline.fields`][forebay.Pipeline.fields] come along.
+
+The lane makes variable-size samples fixed-size, with a crop and resize, letterboxing, aspect buckets, or
+short-edge detection canvases ([Images](images.md)). Audio can instead be batched by a budget
+(`forebay.Budget`). Where torch code post-processes a batch, use `.map(fn)`, which runs `fn(batch) -> batch`
+on the batch dict with its GPU work overlapped on a side stream. A `.python` lane takes `collate=` for a
+custom collate of your function's results.
 
 !!! warning "torchvision v2 transforms on a batch"
     A torchvision v2 transform called on a batched tensor draws **one** set of random parameters for the whole
@@ -226,15 +242,16 @@ use `.map(fn)`: `fn(batch) -> batch` on the batch dict, with GPU work overlapped
 
 ## Workers, prefetch, determinism
 
-There are no worker processes: native threads read and decode, a planner runs `lookahead` batches ahead, and
-a pool of `max_batches_out` finished batches is handed to your CUDA stream through a ready event. No pickling,
-no shared memory segments, no worker start-up per epoch. The mapping of the knobs and what
-a saved [`forebay.Tuning`](../concepts/tuning.md) adds is in [Threads, lookahead and the
-hand-over](../concepts/model.md#threads-lookahead-and-the-hand-over).
+There are no worker processes. Native threads read and decode, a planner runs `lookahead` batches ahead,
+and a pool of `max_batches_out` finished batches is handed to your CUDA stream through a ready event. There
+is no pickling, there are no shared memory segments, and there is no worker start-up per epoch.
+[Threads, lookahead and the hand-over](../concepts/model.md#threads-lookahead-and-the-hand-over) maps the
+knobs and explains what a saved [`forebay.Tuning`](../concepts/tuning.md) adds.
 
-The batches do not depend on any of them. Torch seeds each worker's RNG from a base seed and the worker id,
-so a random transform's draws depend on `num_workers`, and a resumed or reshuffled loader repeats nothing.
-In forebay every draw is a function of `(seed, the sample's stream position, op)`:
+The batches do not depend on any of these settings. torch seeds each worker's RNG from a base seed and
+the worker id, so a random transform's draws depend on `num_workers`, and a resumed or reshuffled loader
+repeats nothing. In forebay, every draw is a function of the seed, the sample's stream position and the
+op:
 
 ```python
 --8<-- "snippets/migrate_pytorch_workers.py"
@@ -245,15 +262,16 @@ threads=2 lookahead=2 vs threads=8 lookahead=8: True
 Tuning(loader.threads=4, loader.lookahead=6, image.staging_buffers=8)
 ```
 
-Pick `threads` for the machine, not the model: `forebay.tune(pipe)` sweeps the loader and IO knobs on yours and
-saves a profile ([Tuning](../concepts/tuning.md)); [Choosing settings](../concepts/performance.md) says what
-to set per setup (several GPUs per machine in particular).
+Pick the thread count for the machine, not the model. `forebay.tune(pipe)` sweeps the loader and IO knobs
+on your machine and saves a profile ([Tuning](../concepts/tuning.md)).
+[Choosing settings](../concepts/performance.md) says what to set for each setup, in particular for several
+GPUs per machine.
 
 ## Resume
 
-A plain `DataLoader` cannot resume inside an epoch: you save the model and optimizer and restart the epoch
-(or use `torchdata`'s `StatefulDataLoader`, which saves worker state). A forebay plan is a function of the
-step, so resuming is starting there:
+A plain `DataLoader` cannot resume inside an epoch. You save the model and optimizer and restart the
+epoch, or use `torchdata`'s `StatefulDataLoader`, which saves worker state. A forebay plan is a function of
+the step, so resuming means starting at that step:
 
 ```python
 torch.save({"model": model.state_dict(), "data": pipe.state_dict()}, "ckpt.pt")
@@ -261,19 +279,20 @@ torch.save({"model": model.state_dict(), "data": pipe.state_dict()}, "ckpt.pt")
 pipe.load_state_dict(torch.load("ckpt.pt")["data"])
 ```
 
-`state_dict()` is a plain dict: the next step, the position in this rank's stream, the data-parallel layout,
-and a fingerprint of the plan that `load_state_dict` checks; the augmentation draws are keyed to the stream position, so the resumed run sees the same batches as the
-uninterrupted one ([Exact resume](../concepts/model.md#exact-resume)). Save it when you checkpoint, not when
-you iterate: every iteration starts at the resume point.
+`state_dict()` is a plain dict. It holds the next step, the position in this rank's stream, the
+data-parallel layout, and a fingerprint of the plan that `load_state_dict` checks. The augmentation draws
+are keyed to the stream position, so the resumed run sees the same batches as the uninterrupted one
+([Exact resume](../concepts/model.md#exact-resume)). Save the state when you checkpoint, not when you
+iterate, because every iteration starts at the resume point.
 
 ## Transforms
 
-forebay's image ops run on the GPU on the whole batch after (or, for the crop, during) decode. The table
-maps the common ones. "Same" means the op's docstring states those semantics and it is checked against the
-library's own functional implementation (`forebay.augment.reference`, the oracle the fused path must match,
-[Augmentation](augment.md#the-op-catalogue)); "closest" means a comparable op that was not compared parameter
-by parameter; the draws are always forebay's, not the library's RNG. Parameters are in the
-[API reference](../reference/augment.md).
+forebay's image ops run on the GPU, on the whole batch, after decode; the crop runs during decode. The
+table maps the common ones. "Same" means that the op's docstring states those semantics, and that the op is
+checked against the library's own functional implementation. `forebay.augment.reference` is the oracle that
+the fused path must match ([Augmentation](augment.md#the-op-catalogue)). "Closest" means a comparable op
+that was not compared parameter by parameter. The draws always come from forebay, not from the library's
+RNG. The parameters are in the [API reference](../reference/augment.md).
 
 | from | forebay | exactness |
 |---|---|---|
@@ -301,30 +320,35 @@ by parameter; the draws are always forebay's, not the library's RNG. Parameters 
 | albumentations masks, bboxes, keypoints (`additional_targets`) | `Pipeline.geometric` / `.augment(targets={col: forebay.Role...})` | masks (nearest), boxes, points, depth, flow and camera matrices follow the geometry by role |
 | albumentations anything else (`CLAHE`, `GridDistortion`, `MotionBlur`, `ImageCompression`, `RandomBrightnessContrast`, ...) | none | `ColorJitter(brightness=, contrast=)` is the nearest to `RandomBrightnessContrast`; the rest are a kernel or `.map` |
 
-Ops apply in one fixed order (geometric, `RandAugment`, colour, blur, noise, `Normalize`, erasing,
-occlusion); listing them out of order is an error. A `Compose` that puts a colour op before a flip or an affine
-cannot be written that way: the geometric op runs first. The [zoo](../examples/index.md) pipelines are checked
-to deliver the same batches as their canonical loaders.
+Ops apply in one fixed order: geometric, `RandAugment`, colour, blur, noise, `Normalize`, erasing and
+occlusion. Listing them out of order is an error. A `Compose` that puts a colour op before a flip or an
+affine cannot be written that way, because the geometric op runs first. The [zoo](../examples/index.md)
+pipelines are checked to deliver the same batches as their canonical loaders.
 
 ## What has no forebay equivalent
 
-- **A `Dataset` object you index in Python at run time.** There is no `ds[i]`, no `random_split` over objects,
-  no `ConcatDataset` of arbitrary classes. A dataset is a manifest built once; `.python` calls your code per
-  sample, but a sample must be addressable by a row of the manifest.
-- **`IterableDataset` and unbounded streams.** The plan needs the sample count and positions, so a source is
-  indexed first (WebDataset shards, TFRecord and JSONL files are indexed in place, [Getting data
-  in](ingest.md)). A generator that produces samples on the fly, or a stream of unknown length, has no lane.
-- **Custom Python samplers and `batch_sampler`.** The order comes from the plan's arguments (shuffle mode,
-  `where`, weights, rules, units, windows). A sampler that needs state from the training loop (online hard
-  example mining, curriculum learning by loss) cannot steer it; the plan is fixed ahead of the step. The lever
-  is `where=` or `weights=` over [annotations](annotations.md) you update between runs, in a new `Plan`.
-- **`drop_last`.** `Plan(last=forebay.Last.DROP)` or `forebay.Last.PARTIAL`; the default carries the last step into
-  the next epoch ([above](#samplers-shuffling-epochs)).
-- **Per-batch collate functions for built-in lanes**, `worker_init_fn`, `get_worker_info`, `timeout`,
-  `multiprocessing_context`: there are no worker processes.
-- **Ops not in the table.** `AutoAugment`, `TrivialAugment`, `AugMix`, elastic and optical distortions, 3D
-  augmentation ops (volumes come through [`.patches`](augment.md#patches-3d) without them).
-- **Arbitrary decoders.** The lanes decode JPEG, PNG, WebP, AVIF, FBZC, H.264, HEVC, AV1, FLAC, WAV, AAC and raw
-  tensors ([Getting data in](ingest.md#blobs-codecs-and-kinds)); other formats are `OPAQUE` bytes for `.python`.
-- **Sharing a loaded dataset between runs.** Pipelines share nothing in memory: two pipelines over one dataset
-  each read and decode it ([Choosing settings](../concepts/performance.md#several-models-or-experiments-per-gpu)).
+- **A `Dataset` object you index in Python at run time.** There is no `ds[i]`, no `random_split` over
+  objects, and no `ConcatDataset` of arbitrary classes. A dataset is a manifest built once. `.python` calls
+  your code per sample, but each sample must be addressable by a row of the manifest.
+- **`IterableDataset` and unbounded streams.** The plan needs the sample count and positions, so a source
+  is indexed first. WebDataset shards, TFRecord files and JSONL files are indexed in place
+  ([Getting data in](ingest.md)). A generator that produces samples on the fly, or a stream of unknown
+  length, has no lane.
+- **Custom Python samplers and `batch_sampler`.** The order comes from the plan's arguments: the shuffle
+  mode, filters, weights, rules, units and windows. The plan is fixed ahead of the step, so a sampler that
+  needs state from the training loop, such as online hard example mining or curriculum learning by loss,
+  cannot steer it. The lever is a filter or weights over [annotations](annotations.md) that you update
+  between runs, in a new `Plan`.
+- **`drop_last`.** Use `Plan(last=forebay.Last.DROP)` or `forebay.Last.PARTIAL`. The default carries the
+  last step into the next epoch ([above](#samplers-shuffling-epochs)).
+- **Per-batch collate functions for built-in lanes**, `worker_init_fn`, `get_worker_info`, `timeout` and
+  `multiprocessing_context`. There are no worker processes.
+- **Ops not in the table.** These include `AutoAugment`, `TrivialAugment`, `AugMix`, elastic and optical
+  distortions, and 3D augmentation ops. Volumes come through [`.patches`](augment.md#patches-3d) without
+  them.
+- **Arbitrary decoders.** The lanes decode JPEG, PNG, WebP, AVIF, FBZC, H.264, HEVC, AV1, FLAC, WAV, AAC and
+  raw tensors ([Getting data in](ingest.md#blobs-codecs-and-kinds)). Other formats are `OPAQUE` bytes for
+  `.python`.
+- **Sharing a loaded dataset between runs.** Pipelines share nothing in memory, so two pipelines over one
+  dataset each read and decode it
+  ([Choosing settings](../concepts/performance.md#several-models-or-experiments-per-gpu)).

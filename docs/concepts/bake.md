@@ -1,19 +1,19 @@
 # Baking
 
-A dataset is stored the way it was collected: full-resolution files in whatever codec they came in, in
-an order that has nothing to do with how training reads them. **Baking** rewrites it once, in the
-order, resolution and codec a given pipeline reads it. Training then reads fewer, larger,
-cheaper-to-decode pieces. Use it when [`Pipeline.explain`][forebay.Pipeline.explain] says the loader
-is bound by JPEG / PNG decode or by the number of reads (see [Explain and check](explain.md)), and the
-pipeline is not going to change much.
+A dataset is stored the way it was collected: full-resolution files in whatever codec they came in, in an
+order that has nothing to do with how training reads them. **Baking** rewrites it once, in the order,
+resolution and codec that a given pipeline reads. Training then reads fewer, larger pieces that are cheaper
+to decode. Bake when [`Pipeline.explain`][forebay.Pipeline.explain] says the loader is bound by JPEG or PNG
+decode or by the number of reads ([Explain and check](explain.md)), and the pipeline is not going to change
+much.
 
-A baked dataset is an ordinary forebay dataset: `forebay.Dataset("out/")` opens it, and every lane reads it.
-Baking is optional; every other page of this site works on the data as it is.
+A baked dataset is an ordinary forebay dataset. `forebay.Dataset("out/")` opens it, and every lane reads it.
+Baking is optional: every other page of this site works on the data as it is.
 
 ## The smallest bake
 
 [`forebay.bake_for`][forebay.bake_for] bakes the pipeline's own dataset for that pipeline and returns a
-[`BakeReport`][forebay.bake.BakeReport]. `report.pipeline` is the same pipeline reading the bake.
+[`BakeReport`][forebay.bake.BakeReport]. Its `pipeline` attribute is the same pipeline, reading the bake.
 
 ```python
 --8<-- "snippets/bake_for.py"
@@ -25,51 +25,52 @@ Baking is optional; every other page of this site works on the data as it is.
 
 What happened:
 
-- [`forebay.plan_bake`][forebay.plan_bake] chose the transcode for the image column: the pipeline crops
-  randomly, so images are kept at a short side of 320 for a 224 output (1.43x headroom for the crop).
-- The rows were written into `data/baked/blobs.lance` in the order the pipeline's epoch 0 reads them,
-  so the baked dataset's reads are contiguous. The same epoch is 256 GETs (one per file) in place and
-  one read of the baked file; the numbers come from `plan_view`, which does no IO
-  ([Querying the plan](../guides/plan-view.md)). This toy set is small, so it is 1.5 MB against 2.0 MB;
-  the point is the request count.
-- `verify=8` decoded eight sampled rows from the source and the bake and compared them (PSNR for a lossy
-  transcode, exact pixels for a lossless one).
-- Reading blocks rather than single items is a read plan the bake chose and measured
-  (`items` 44,589/s, `blocks` 51,013/s on this machine). It changes the order inside a window; each sample
-  is still seen once per epoch.
+- [`forebay.plan_bake`][forebay.plan_bake] chose the transcode for the image column. The pipeline crops
+  randomly, so the images are kept at a short side of 320 for a 224 output, which leaves 1.43x headroom
+  for the crop.
+- The rows were written into `data/baked/blobs.lance` in the order that the pipeline's epoch 0 reads them,
+  so the baked dataset's reads are contiguous. The same epoch takes 256 GETs in place, one per file, and one
+  read of the baked file. These counts come from `plan_view`, which does no IO
+  ([Querying the plan](../guides/plan-view.md)). On this small toy set the bake is 2.0 MB against the
+  source's 1.5 MB; what matters is the request count.
+- `verify=8` decoded eight sampled rows from both the source and the bake and compared them. A lossy
+  transcode is compared by PSNR, a lossless one by exact pixels.
+- The bake also chose and measured a read plan: reading blocks rather than single items ran at 51,013
+  samples/s against 44,589/s on this machine. This changes the order inside a window, and each sample is
+  still seen once per epoch.
 
-The bake is `OUT/blobs.lance` (every unique blob once, in read order, a row's columns side by side) plus
-`OUT/_forebay`, the manifest: the rows in the new order, their scalar columns and kinds, and
-`source_row`. `out` may be a local directory or an `s3://` prefix (`endpoint=`).
+The bake has two parts. `OUT/blobs.lance` holds every unique blob once, in read order, with a row's columns
+side by side. `OUT/_forebay` is the manifest: the rows in their new order, their scalar columns and kinds,
+and `source_row`. The output may be a local directory or an `s3://` prefix, with `endpoint=` for the store.
 
 ## What bake_for chooses
 
 [`forebay.plan_bake`][forebay.plan_bake] returns `(specs, lane, notes)` without writing anything: the
-transcode per column, the lane settings that change when reading the bake, and why.
+transcode for each column, the lane settings that change when reading the bake, and the reasons.
 
 | Source pipeline | What the bake stores |
 |---|---|
-| Random crops (`RANDOM_RESIZED`, the default) | image at short side `max(256, 1.43 x output)` rounded to 32, so crops still have pixels to choose from |
-| Deterministic resize (`Crop.CENTER` with `crop_resize`, `Crop.NONE`) | image at exactly the size the lane would resize it to, so the baked lane copies pixels 1:1 (a geometry, below) |
-| Short-edge resizes (`Crop.SHORT_EDGE`: detection) | short side the largest the lane can ask for, long side capped |
-| Video | H.264, short side = output (x1.43 with crop jitter), keyframe interval measured for the clips |
+| Random crops (`RANDOM_RESIZED`, the default) | the image at short side `max(256, 1.43 x output)`, rounded to 32, so crops still have pixels to choose from |
+| Deterministic resize (`Crop.CENTER` with `crop_resize`, `Crop.NONE`) | the image at exactly the size the lane would resize it to, so the baked lane copies pixels 1:1 (a geometry, below) |
+| Short-edge resizes (`Crop.SHORT_EDGE`, for detection) | the largest short side the lane can ask for, with the long side capped |
+| Video | H.264 with short side equal to the output (x1.43 with crop jitter), and a keyframe interval measured for the clips |
 
-Codec: FBZC (lossless, decoded on the GPU with nvCOMP) when the source is lossless, so the pixels do not
-change. For a lossy source, `bake_for` bakes a sample both ways and runs the pipeline on each
-(`choose_codec`): which of GPU FBZC and CPU / GPU JPEG is faster depends on the GPU, the cores and the
-image sizes. On the 8 GB RTX 2060 SUPER with 12 cores, ImageNet random crops ran 11.9k/s from JPEG and
-6.3k/s from FBZC. On the toy set above FBZC was 58 KB per row against JPEG's 8 KB and slower, so JPEG
-won. Name the codec (`codec=forebay.Codec.JPEG`) to skip the measurement, which takes about half a minute
-there. FBZC's frame size (`chunk_kb`) is measured on the GPU too unless `frames=` is given.
+When the source is lossless, the codec is FBZC, which is lossless and decoded on the GPU with nvCOMP, so the
+pixels do not change. For a lossy source, `bake_for` bakes a sample both ways and runs the pipeline on each.
+Which of GPU FBZC and CPU or GPU JPEG is faster depends on the GPU, the cores and the image sizes. On the
+8 GB RTX 2060 SUPER with 12 cores, ImageNet random crops ran at 11.9k/s from JPEG and 6.3k/s from FBZC. On
+the toy set above, FBZC was 58 KB per row against JPEG's 8 KB and slower, so JPEG won. Naming the codec, as
+the snippet does, skips this measurement, which takes about half a minute there. FBZC's frame size (`chunk_kb`) is also
+measured on the GPU unless you give it with `frames=`.
 
-`store=forebay.BakeStore.OUTPUT` instead stores a deterministic image lane's exact output tensors (raw
-`uint8 [3, H, W]`), which the tensor lane reads at PCIe bandwidth with no decode, at about 2.5x the
-bytes of compact FBZC. It only works for pipelines without random crops.
+[`forebay.BakeStore.OUTPUT`][forebay.options.BakeStore] instead stores a deterministic image lane's exact
+output tensors as raw `uint8 [3, H, W]`. The tensor lane reads them at PCIe bandwidth with no decode, and
+they take about 2.5x the bytes of compact FBZC. This works only for pipelines without random crops.
 
 ## Writing the bake yourself
 
-`bake_for` is `plan_bake` plus [`forebay.bake`][forebay.bake] with the pipeline as the order. Call `forebay.bake`
-for anything else: another order, other columns, or transcodes you choose.
+`bake_for` is `plan_bake` followed by [`forebay.bake`][forebay.bake], with the pipeline as the order. Call
+`forebay.bake` for anything else: another order, other columns, or transcodes you choose.
 
 ```python
 --8<-- "snippets/bake_explicit.py"
@@ -84,68 +85,75 @@ verify image: 8 rows, psnr: ok, PSNR mean 48.0 dB min 47.2
 ShortSide(short=256, out=(224, 224))
 ```
 
-`dry_run=True` returns the cost report (rows, unique blobs, bytes against the source, duplication) and
-writes nothing; the first report above is a dry run. Columns not in `transcode` are copied byte for
-byte. A blob shared by several rows (a Sintel frame used by two pairs) is stored once.
+A dry run (`dry_run=True`) writes nothing and returns the cost report: rows, unique blobs, bytes against the
+source, and duplication. The first report above is a dry run. Columns that are not transcoded are copied
+byte for byte. A blob shared by several rows, such as a Sintel frame used by two pairs, is stored once.
 
 ### Order
 
-`order=` decides which rows sit next to each other, so which rows one ranged read brings:
+The order decides which rows sit next to each other, and so which rows one ranged read brings.
 
 | `order=` | Rows are written |
 |---|---|
 | [`forebay.BakeOrder.STORAGE`][forebay.options.BakeOrder] | in the dataset's order |
-| an attribute name (`"class"`, `"scene"`) | grouped by that attribute (sorted by its value, ties in dataset order) |
+| an attribute name (`"class"`, `"scene"`) | grouped by that attribute, sorted by its value, with ties in dataset order |
 | a permutation of the row indices | in that order |
-| a `Pipeline` | in its epoch-0 first-use order, then rows the epoch never uses |
+| a `Pipeline` | in its epoch-0 first-use order, followed by the rows the epoch never uses |
 
-`forebay.BakeOrder.PLAN` is not a value to pass: give the pipeline itself. Baking in a pipeline's plan order
-turns its shuffled epoch into long sequential reads; that is what the 256 to 1 GETs above are, and why
-the zoo bakes are measured in 0.02 to 0.04 GETs per sample on object storage
-([Performance](../performance/index.md)). The cost: the baked dataset is in a different order, so
-`batch["row"]` are the baked rows. [`forebay.source_rows`][forebay.source_rows] maps them back to the original
-rows, for side tables (boxes, landmarks) keyed by the original index.
+`forebay.BakeOrder.PLAN` is not a value to pass; give the pipeline itself. Baking in a pipeline's plan order
+turns its shuffled epoch into long sequential reads. That is where the drop from 256 GETs to 1 above comes
+from, and why the zoo bakes measure 0.02 to 0.04 GETs per sample on object storage
+([Performance](../performance/index.md)).
+
+The cost is that the baked dataset is in a different order, so `batch["row"]` holds baked rows.
+[`forebay.source_rows`][forebay.source_rows] maps them back to the original rows, for side tables such as
+boxes or landmarks that are keyed by the original index.
 
 ### Image transcodes
 
-[`forebay.Image`][forebay.Image] scales each image (area interpolation; masks nearest) so the short side is at
-most `short_side` and the long side at most `max_side`, never upscaling, then encodes it.
+[`forebay.Image`][forebay.Image] scales each image so that the short side is at most `short_side` and the
+long side at most `max_side`, then encodes it. It never upscales. Images are scaled with area interpolation,
+and masks with nearest-neighbour.
 
 | Field | Meaning |
 |---|---|
-| `codec` | `forebay.Codec.JPEG` (lossy), `PNG` or `FBZC` (lossless; masks: PNG only), `RAW` (a lane's output tensor; needs `geometry`) |
-| `short_side`, `max_side` | size caps; `None` for none |
+| `codec` | `forebay.Codec.JPEG` (lossy); `PNG` or `FBZC` (lossless; masks are PNG only); `RAW`, a lane's output tensor, which needs `geometry` |
+| `short_side`, `max_side` | size caps; `None` for no cap |
 | `quality` | JPEG quality (default 90) |
-| `chunk_kb` | FBZC: bytes per independent zstd frame; smaller gives the GPU decompressor more parallelism, larger compresses slightly better |
-| `geometry` | do a deterministic lane's resize at bake time (below) |
+| `chunk_kb` | FBZC bytes per independent zstd frame: smaller frames give the GPU decompressor more parallelism, larger ones compress slightly better |
+| `geometry` | perform a deterministic lane's resize at bake time (below) |
 | `workers` | transcode threads |
 
-A **geometry** says how a deterministic lane resizes, so the bake stores each image at the size the lane
-would produce and the lane then copies pixels. The classes live in `forebay.bake` (they are not on the
-top-level `fb` namespace; `forebay.bake` is the function):
+A **geometry** says how a deterministic lane resizes. The bake then stores each image at the size the lane
+would produce, and the lane copies pixels. The geometry classes live in the `forebay.bake` module. They are
+not in the top-level `forebay` namespace, where `forebay.bake` is the function.
 
 | Geometry | The lane's resize |
 |---|---|
-| `Letterbox(resize, out)` | fit inside `resize` keeping aspect, centre on a black `out` canvas |
-| `ShortSide(short, out)` | short side to `short`, then the centre `out` crop |
-| `Squash(resize, out)` | resize to exactly `resize` (aspect not kept), then the centre `out` crop |
-| `Whole(out)` | the whole image resized to `out`, no crop |
+| `Letterbox(resize, out)` | fit inside `resize`, keeping the aspect ratio, and centre on a black `out` canvas |
+| `ShortSide(short, out)` | resize the short side to `short`, then take the centre `out` crop |
+| `Squash(resize, out)` | resize to exactly `resize`, not keeping the aspect ratio, then take the centre `out` crop |
+| `Whole(out)` | resize the whole image to `out`, with no crop |
 
 Stored sizes take the parity of `out`, so centring offsets are whole pixels. `plan_bake` derives the
-geometry from the pipeline; you rarely write one.
+geometry from the pipeline, so you rarely write one.
 
 ### Video transcodes
 
 [`forebay.Video`][forebay.Video] re-encodes H.264 with a keyframe every `gop` seconds and rebuilds the media
-index. A short GOP cuts decode (a random clip start decodes from the keyframe before it) and costs bytes
-(more intra frames), and the balance depends on the clips, so it is measured:
-`gop=forebay.Gop.AUTO` re-encodes a sample of videos at each candidate GOP, plans the pipeline's clips over
-each with exact decoded-frame counts, and takes the cheapest decode whose bytes stay within `budget`
-(1.3x) of the smallest. `forebay.Gop.PER_VIDEO` chooses one per video; seconds, or `{source row: seconds}`,
-fix it. [`forebay.choose_gop`][forebay.choose_gop] shows the table without baking. The encoder is libx264
-(`preset`, `crf`), which runs in the `ffmpeg` program because libx264 is GPL, or NVENC (`forebay.Encoder.NVENC`),
-which runs in-process on the GPU. Both put keyframes on the same time grid: the first frame at or after each
-multiple of the GOP.
+index. A short GOP cuts decode work, because a random clip start decodes from the keyframe before it. It
+also costs bytes, because there are more intra frames. The balance depends on the clips, so forebay
+measures it.
+
+With `forebay.Gop.AUTO`, the bake re-encodes a sample of videos at each candidate GOP and plans the
+pipeline's clips over each one with exact decoded-frame counts. It takes the cheapest decode whose bytes
+stay within the budget, 1.3x of the smallest. `forebay.Gop.PER_VIDEO` chooses a GOP for each video. A
+number of seconds, or a `{source row: seconds}` mapping, fixes it.
+[`forebay.choose_gop`][forebay.choose_gop] shows the table without baking.
+
+The encoder is either libx264 or NVENC (`forebay.Encoder.NVENC`). libx264, with its preset and CRF, runs in
+the `ffmpeg` program because libx264 is GPL. NVENC runs in-process on the GPU. Both put keyframes on the
+same time grid: the first frame at or after each multiple of the GOP.
 
 ```python
 --8<-- "snippets/bake_video.py"
@@ -159,21 +167,21 @@ verify video: 4 rows, psnr: ok, PSNR mean 37.3 dB min 35.7
 
 ## Pointing training at the bake
 
-- From `bake_for`: use `report.pipeline`. It is your pipeline over the baked dataset with the lanes switched
-  as `plan_bake` said (images decoded as FBZC when baked so). Everything after (`.augment`, `.map`,
-  `.to_torch`, `tuned`) carries over.
+- After `bake_for`, use `report.pipeline`. It is your pipeline over the baked dataset, with the lanes
+  switched as `plan_bake` said; for example, images baked as FBZC are decoded as FBZC. Everything after the
+  lanes carries over: `.augment`, `.map`, `.to_torch` and `tuned`.
 - In a later run, do not bake again. `forebay.bake.baked_pipeline(pipe, "out/")` rebuilds that pipeline
-  from the bake on disk (the zoo's `bench.py` does this when `out/_forebay` exists). Re-running `bake_for`
-  or `bake` with the same inputs resumes an interrupted bake from its last commit (`commit_blobs`).
-- From `forebay.bake`: open it and build the pipeline yourself, naming what changed:
+  from the bake on disk; the zoo's `bench.py` does this when `out/_forebay` exists. Running `bake_for` or
+  `bake` again with the same inputs resumes an interrupted bake from its last commit (`commit_blobs`).
+- After `forebay.bake`, open the bake and build the pipeline yourself, naming what changed:
   `forebay.Pipeline(forebay.Plan(forebay.Dataset("out/"), ...)).image(column="img1", format=forebay.ImageFormat.FBZC)`.
-  Only FBZC needs `format=`; JPEG and PNG are detected.
+  Only FBZC needs a format; JPEG and PNG are detected.
 
 ## When it pays
 
-The zoo measures every entry three ways (zoo `bench.py`, one RTX 2060 SUPER, 12 cores): the framework's
-own loader, forebay on the data as-is, and forebay baked with `bake_for` and tuned with
-[`forebay.tune`](tuning.md). Samples per second, from [Performance](../performance/index.md):
+The zoo measures every entry three ways with its `bench.py`, on one RTX 2060 SUPER with 12 cores: the
+framework's own loader, forebay on the data as it is, and forebay baked with `bake_for` and tuned with
+[`forebay.tune`](tuning.md). The table gives samples per second, from [Performance](../performance/index.md).
 
 | Entry | Forebay as-is | Baked + tuned | What the bake did |
 |---|---|---|---|
@@ -190,35 +198,36 @@ own loader, forebay on the data as-is, and forebay baked with `bake_for` and tun
 | asr_lhotse | 2,477 | 2,613 | tuned only |
 | lerobot_pusht | 29,092 | 29,021 | tuned only; `forebay.tune` kept the defaults |
 
-The combined column cannot say how much is the bake and how much the tuning; the zoo READMEs have the
-per-step numbers. The pattern in the table: it pays where the loader is CPU-bound on decode of large
-images (JPEG at training resolution decodes faster than the original, and FBZC moves the decode to the
-GPU), and where reads are many and small. It does not where decode is already cheap or the data is read
-whole anyway (the tuned-only rows), or where the lane needs source-resolution pixels.
+The combined column cannot say how much comes from the bake and how much from the tuning; the zoo READMEs
+have the per-step numbers. The pattern is that baking pays where the loader is CPU-bound on decoding large
+images, because JPEG at training resolution decodes faster than the original and FBZC moves the decode to
+the GPU. It also pays where reads are many and small. It does not pay where decode is already cheap or the
+data is read whole anyway (the tuned-only rows), or where the lane needs source-resolution pixels.
 
 ## What it costs
 
 - **Disk and time.** The baked copy is written next to the original and holds the transcoded blobs
-  (`report.out_bytes`). `dry_run=True` reports rows, unique blobs and the source's bytes before you
-  commit, but does not estimate the output size. Time is the transcodes on a worker pool plus, for
-  `bake_for`, measuring the codec, the FBZC frame size and the read plan on samples of the data (about
-  half a minute on the toy set; each is skipped if you name the value). Lossless FBZC is larger than
-  JPEG (58 KB against 8 KB per row on the toy set); `store=OUTPUT` is about 2.5x compact FBZC. For
-  in-memory speed the baked data should fit the page cache; `bake_for` prints whether the codec's size
-  does.
+  (`report.out_bytes`). A dry run reports rows, unique blobs and the source's bytes before you commit, but
+  it does not estimate the output size. The time is the transcodes on a worker pool. For `bake_for` it also
+  includes measuring the codec, the FBZC frame size and the read plan on samples of the data, which took
+  about half a minute on the toy set; each measurement is skipped if you name the value. Lossless FBZC is
+  larger than JPEG, 58 KB against 8 KB per row on the toy set, and storing output tensors takes about 2.5x
+  compact FBZC. For in-memory speed the baked data should fit in the page cache, and `bake_for` prints
+  whether the chosen codec's size does.
 - **Fixed to the pipeline.** Random crops need headroom, so a bake made for 224 outputs is not the dataset
-  for 384. Rebake when the resolution or crop mode changes. Transcoded images are a new encode: lossy JPEG
-  loses pixels (`verify` reports the PSNR; the toy bake above is 55 dB), lossless FBZC / PNG does not.
-- **Row order changes.** Rows follow the pipeline's epoch-0 read order: use `forebay.source_rows` for tables
-  keyed by the original row.
-- **Not for every column.** Columns not in `transcode` are copied as they are; a lane that reads
-  source-resolution pixels (landmark boxes in source pixels) is better left in place.
+  for 384. Bake again when the resolution or crop mode changes. Transcoded images are a new encode: lossy
+  JPEG loses some pixel detail, and `verify` reports the PSNR (55 dB for the toy bake above). Lossless FBZC
+  and PNG lose nothing.
+- **Row order changes.** Rows follow the pipeline's epoch-0 read order. Use `forebay.source_rows` for
+  tables keyed by the original row.
+- **Not for every column.** Columns that are not transcoded are copied as they are. A lane that reads
+  source-resolution pixels, such as landmark boxes given in source pixels, is better left in place.
 
 ## Limits
 
-- The image lanes and the video lane are baked.
-- `forebay.Video(...)` with `verify` compares frames at a PSNR floor of 30 dB; rescaled high-frequency test
-  patterns fail it though the encode is fine.
+- The image lanes and the video lane can be baked.
+- Verifying a `forebay.Video` transcode compares frames against a PSNR floor of 30 dB. Rescaled
+  high-frequency test patterns fail it even when the encode is fine.
 
 Reference: [`forebay.bake`][forebay.bake], [`forebay.bake_for`][forebay.bake_for], [`forebay.plan_bake`][forebay.plan_bake],
 [`forebay.Image`][forebay.Image], [`forebay.Video`][forebay.Video], [`BakeReport`][forebay.bake.BakeReport].

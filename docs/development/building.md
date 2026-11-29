@@ -1,14 +1,15 @@
 # Building from source
 
-The published wheels are built by the release workflow ([Releasing](release.md)). You can build the same
-wheel yourself in its container, or build on your own machine with the dependencies below.
+The release workflow builds the published wheels ([Releasing](release.md)). You can build the same wheel
+yourself in its container, or build on your own machine with the dependencies below.
 
 ## In the release container (Linux, Docker only)
 
-The Linux wheels are built by [cibuildwheel](https://cibuildwheel.pypa.io) in its pinned `manylinux_2_28`
+[cibuildwheel](https://cibuildwheel.pypa.io) builds the Linux wheels in its pinned `manylinux_2_28`
 image, from the `[tool.cibuildwheel]` configuration in `python/pyproject.toml`. The same command builds the
-same wheel on any machine with Docker: it builds the native dependencies from source, compiles and embeds the
-Triton kernels, bundles and audits the libraries, checks the result and tests it in a clean environment.
+same wheel on any machine with Docker. It builds the native dependencies from source, compiles and embeds
+the Triton kernels, and bundles and audits the libraries. It then checks the result and tests it in a clean
+environment.
 
 ```sh
 git clone https://github.com/patricksnape/forebay
@@ -17,12 +18,12 @@ pipx run cibuildwheel --platform linux --archs x86_64 --output-dir dist python  
 pip install dist/forebay-*.whl
 ```
 
-A build takes about an hour the first time (FFmpeg, dav1d, Lance and the Rust crates from source, the extension
-optimised for size).
+The first build takes about an hour. It builds FFmpeg, dav1d, Lance and the Rust crates from source, and
+optimises the extension for size.
 
 ## On your machine
 
-Every platform needs:
+Every platform needs these tools.
 
 | tool | why |
 |---|---|
@@ -31,13 +32,13 @@ Every platform needs:
 | `protoc` | Lance's build compiles protobuf schemas |
 | FFmpeg 9 (libavcodec, libavutil, libavformat, libswscale) and libjpeg-turbo 3, with their development files | decode and NVENC |
 
-`ci/release/build-deps.sh PREFIX` builds the published wheels' own FFmpeg, dav1d and libjpeg-turbo into
-`PREFIX`. A distribution's FFmpeg works too, but is often GPL (it includes x264 and x265); the wheels bundle
-an LGPL FFmpeg with only the decoders forebay uses and NVENC.
+`ci/release/build-deps.sh PREFIX` builds the same FFmpeg, dav1d and libjpeg-turbo as the published wheels
+into `PREFIX`. A distribution's FFmpeg works too, but it is often GPL because it includes x264 and x265. The
+wheels bundle an LGPL FFmpeg that contains only NVENC and the decoders forebay uses.
 
-Optional: the CUDA toolkit's NVTX headers compile in forebay's NVTX ranges, and `FOREBAY_TRITON_BASELINE`
-embeds precompiled kernels (without it, the built-in kernels compile on first use and need `triton`). Nothing
-else needs the CUDA toolkit.
+Two parts are optional. With the CUDA toolkit's NVTX headers, the build compiles in forebay's NVTX ranges.
+With `FOREBAY_TRITON_BASELINE` set, the build embeds precompiled kernels. Without it, the built-in kernels
+compile on first use and need `triton`. Nothing else needs the CUDA toolkit.
 
 === "Linux"
 
@@ -61,7 +62,7 @@ else needs the CUDA toolkit.
     |---|---|
     | build tools | `brew install pkgconf cmake ninja nasm meson` |
     | `protoc` | `brew install protobuf` |
-    | FFmpeg, libjpeg-turbo | `ci/release/build-deps.sh ~/forebay-deps` (no NVENC on macOS) |
+    | FFmpeg, libjpeg-turbo | `ci/release/build-deps.sh ~/forebay-deps`, without NVENC on macOS |
 
     ```sh
     git clone https://github.com/patricksnape/forebay
@@ -77,7 +78,7 @@ else needs the CUDA toolkit.
     |---|---|
     | compiler | Visual Studio Build Tools (MSVC, the Windows SDK) |
     | Rust | `rustup`, the MSVC toolchain |
-    | build tools | CMake, Ninja, NASM, LLVM (bindgen's libclang): `winget install` each |
+    | build tools | CMake, Ninja, NASM and LLVM (for bindgen's libclang), each with `winget install` |
     | `protoc` | `winget install Google.Protobuf` |
     | FFmpeg's build environment | [MSYS2](https://www.msys2.org), then `pacman -S make diffutils pkgconf` |
     | FFmpeg, libjpeg-turbo | `ci\release\build-deps-windows.ps1 C:\forebay-deps` |
@@ -98,9 +99,10 @@ else needs the CUDA toolkit.
     pip install (Get-ChildItem dist\*.whl)
     ```
 
-    `delvewheel` copies the dependencies' DLLs into the wheel: Python does not search `PATH` for an
-    extension's DLLs. If `protoc` came from WinGet, set `$env:PROTOC` to the `protoc.exe` in its package
-    directory: its `include` directory of well-known types sits next to it there, not next to WinGet's link.
+    `delvewheel` copies the dependencies' DLLs into the wheel, because Python does not search `PATH` for
+    an extension's DLLs. If `protoc` came from WinGet, set `$env:PROTOC` to the `protoc.exe` in its package
+    directory. The `include` directory of well-known types sits next to that file, not next to WinGet's
+    link.
 
 ## Tests
 

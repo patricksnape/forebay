@@ -1,11 +1,11 @@
 # A complete training loop
 
-A small CNN trained on the toy images, end to end: a training pipeline with augmentation and
-normalisation, an evaluation pipeline, mixed precision, a few epochs, a checkpoint taken in the middle
-of an epoch and resumed, and the loader's own report at the end. It runs on a GPU, and on the CPU when
-there is none (the device is chosen from `torch.cuda.is_available()`); it takes seconds. The data comes from
-[Your first pipeline](../getting-started/first-pipeline.md)'s toy images (256 JPEGs of four classes);
-here every eighth image is held out for evaluation, and both sets are indexed in place.
+This script trains a small CNN on the toy images, end to end. It has a training pipeline with augmentation
+and normalisation, an evaluation pipeline, mixed precision and a few epochs. It takes a checkpoint in the
+middle of an epoch, resumes from it, and prints the loader's own report at the end. It runs on a GPU, or on
+the CPU when there is none, choosing the device from `torch.cuda.is_available()`, and it takes seconds. The
+data is the toy images from [Your first pipeline](../getting-started/first-pipeline.md): 256 JPEGs of four
+classes. Every eighth image is held out for evaluation, and both sets are indexed in place.
 
 ```python
 --8<-- "snippets/train_loop.py"
@@ -36,46 +36,48 @@ first batch after 0.1 s (planning, lane start-up; excluded above)
 Nothing to change: the loader is not the bottleneck and reads what it needs.
 ```
 
-The rates and times differ on every run; the losses, accuracies and rows did not in repeated runs here. On
-the CPU path (`CUDA_VISIBLE_DEVICES=`, bfloat16 autocast) the losses agree to 0.001 and the accuracies to a
-few of the 32 held-out images.
+The rates and times differ on every run. The losses, accuracies and rows did not change across repeated
+runs here. On the CPU path, with `CUDA_VISIBLE_DEVICES=` and bfloat16 autocast, the losses agree to 0.001 and
+the accuracies to within a few of the 32 held-out images.
 
 ## What it shows
 
-**Two pipelines, two plans.** The training plan is shuffled and endless:
-`forebay.Plan(..., seed=0)` has no epoch boundary, so the loop is `for step, batch in train`, and an epoch is
-`len(train)` steps (7 here: 224 images in batches of 32). `.image(size=64)` does the random-resized crop and
-flip while decoding; `ColorJitter` and `Normalize` run as GPU (or CPU) stages. The evaluation plan uses
-`shuffle=forebay.Shuffle.NONE` and `crop=forebay.Crop.CENTER` (resize, then centre crop), so it reads the same images
-in the same order each time, and `val.epoch(0)` iterates exactly one pass and stops
-([Dataset, Plan, Pipeline](../concepts/model.md#epochs)). Its `last=forebay.Last.PARTIAL` makes that pass every
-held-out image exactly once whatever the batch: the 32 images come in batches of 24 and 8. (The training
-plan keeps the default `forebay.Last.WRAP`: every step full, the last step of an epoch completed from the next.)
+**Two pipelines, two plans.** The training plan is shuffled and endless. It has no epoch boundary, so
+the loop is `for step, batch in train`, and an epoch is `len(train)` steps: 7 here, for 224 images in
+batches of 32. The image lane does the random resized crop to an output size of 64 and the flip while decoding, and
+`ColorJitter` and `Normalize` run as GPU (or CPU) stages. The evaluation plan does not shuffle, and its
+image lane resizes and then takes a centre crop. It reads the same images in the same order each time, and
+`val.epoch(0)` iterates exactly one pass and stops ([Dataset, Plan, Pipeline](../concepts/model.md#epochs)).
+Its last step is partial, so that pass holds every held-out image exactly once whatever the batch size: the
+32 images come in batches of 24 and 8. The training plan keeps the default, which fills every step and
+completes an epoch's last step from the next epoch.
 
 **The batch is ready on the device.** `batch["image"]` is a normalised `float32 [B, 3, H, W]` tensor and
-`batch["label"]` an `int64 [B]`, on the device the pipeline was given. There is no `.to(device)` and no
-`DataLoader`. Autocast covers the model's forward pass; the pipeline's own output stays float32.
+`batch["label"]` an `int64 [B]` tensor, both on the device the pipeline was given. There is no `.to(device)`
+and no `DataLoader`. Autocast covers the model's forward pass, and the pipeline's own output stays float32.
 
-**Mixed precision.** On a GPU: fp16 autocast with a `GradScaler`; on the CPU: bf16 autocast, no scaler. The
-choice is the loop's, not forebay's. Use bf16 on GPUs that support it (Ampere and later) and drop the scaler.
+**Mixed precision.** On a GPU the loop uses fp16 autocast with a `GradScaler`. On the CPU it uses bf16
+autocast with no scaler. The choice belongs to the loop, not to forebay. On GPUs that support bf16 (Ampere
+and later), use it and drop the scaler.
 
-**Resume in the middle of an epoch.** `train.state_dict()` is the small dict printed at the checkpoint (the next
-step, this rank's position in its item stream, and the data-parallel layout). It goes into the same file as the
-model and optimiser, and `load_state_dict` continues at that step: the second run starts at step 10, in the
-middle of epoch 1, trains the same rows and arrives at the same losses. The comparison on the last line is
-exact: the rows of steps 10 to 20 are identical to the uninterrupted run's.
-([Exact resume](../concepts/model.md#exact-resume).)
+**Resume in the middle of an epoch.** `train.state_dict()` returns the small dict printed at the
+checkpoint. It holds the next step, this rank's position in its item stream, and the data-parallel layout.
+It goes into the same file as the model and optimiser, and `load_state_dict` continues at that step. The
+second run starts at step 10, in the middle of epoch 1, trains the same rows and arrives at the same losses.
+The comparison on the last line is exact: the rows of steps 10 to 20 are identical to those of the
+uninterrupted run ([Exact resume](../concepts/model.md#exact-resume)).
 
-**Explain.** `train.explain()` after the run says whether the loop waited on the loader. Here it did not (`training-bound`),
-so there is nothing to change; on real data with a real model the same call reports what to do
-([Explain and check](../concepts/explain.md)).
+**Explain.** After the run, `train.explain()` says whether the loop waited on the loader. Here it did not,
+so the verdict is `training-bound` and there is nothing to change. On real data with a real model, the same
+call reports what to do ([Explain and check](../concepts/explain.md)).
 
 ## The same loop under `torchrun` (DDP)
 
-forebay has no distributed runtime: each rank builds the same plan with its own `rank=(size, rank)` and
-reads its slice of every global batch, and nothing is communicated between ranks. The loop changes in four places:
-the plan's rank, the device, wrapping the model, and evaluation (each rank sees a slice, so the counts are
-summed). Not run here; the CPU-side layout checks are in [Multi-GPU](../guides/multi-gpu.md).
+forebay has no distributed runtime. Each rank builds the same plan with its own rank and world size, and
+reads its slice of every global batch. Nothing is communicated between ranks. The loop changes in four
+places: the plan's rank, the device, the model wrapper, and evaluation, where the counts are summed because
+each rank sees a slice. This loop is not run here. [Multi-GPU](../guides/multi-gpu.md) has the CPU-side
+layout checks.
 
 ```python
 # torchrun --nproc-per-node 4 train_ddp.py
@@ -109,18 +111,18 @@ if rank == 0:
     torch.save({"model": model.module.state_dict(), "opt": opt.state_dict(), "data": train.state_dict()}, "ckpt.pt")
 ```
 
-- **Resume** reads the same state on every rank. The saved position belongs to rank 0's slice, and a
-  rank whose layout differs from the saved one resumes at the saved step only, which is the same point of
-  the same global sequence ([Exact resume](../concepts/model.md#exact-resume)). The same checkpoint resumes on a
-  different number of GPUs.
-- **With model, tensor or pipeline parallelism** (a `DeviceMesh` with dimensions other than data), ranks that
-  differ only along those dimensions must read the same data: `size, rank = forebay.data_parallel(mesh, ["dp"])`
-  returns the layout along the data dimension(s), to pass as `rank=(size, rank)`
-  ([`forebay.data_parallel`][forebay.data_parallel]).
+- **Resume** reads the same state on every rank. The saved position belongs to rank 0's slice. A rank
+  whose layout differs from the saved one resumes from the saved step alone, which is the same point in the
+  same global sequence ([Exact resume](../concepts/model.md#exact-resume)). The same checkpoint therefore
+  resumes on a different number of GPUs.
+- **With model, tensor or pipeline parallelism**, the `DeviceMesh` has dimensions other than data. Ranks
+  that differ only along those dimensions must read the same data.
+  [`forebay.data_parallel`][forebay.data_parallel] returns the layout along the data dimensions, to pass to
+  the plan as its rank: `size, rank = forebay.data_parallel(mesh, ["dp"])`, then `rank=(size, rank)`.
 - **Every rank runs the same number of steps**, so collectives never wait for a rank that ran out of data.
-  In training (`forebay.Last.WRAP`) every step is full. In the `forebay.Last.PARTIAL` evaluation pass the last step's
-  items go to the first ranks; a rank can get an empty batch (`n` then adds 0), which is why the counts are
-  summed with `all_reduce` rather than averaged. Skip the forward pass for an empty batch if your model
-  cannot take one.
-- **One process, several GPUs** (a notebook, or `DataParallel`-style code): `to_torch([0, 1, ...])` makes one lane
-  per device and each batch a list of per-device batches.
+  In training, with `forebay.Last.WRAP`, every step is full. In the evaluation pass, with
+  `forebay.Last.PARTIAL`, the last step's items go to the first ranks. A rank can then get an empty batch,
+  for which `n` adds 0. That is why the counts are summed with `all_reduce` rather than averaged. If your
+  model cannot take an empty batch, skip the forward pass for it.
+- **One process, several GPUs**, as in a notebook or `DataParallel`-style code, works too.
+  `to_torch([0, 1, ...])` makes one lane per device, and each batch is a list of per-device batches.
