@@ -51,7 +51,9 @@ _Ds: TypeAlias = "Dataset | Pack"
 
 @dataclass(frozen=True)
 class Category:
-    """A column of discrete values (strings or ints); stored as int codes with their names."""
+    """A column of discrete values (strings or ints); stored as int codes with their names.
+
+    Codes number the sorted values (numbers in numeric order, then text), independent of row order."""
 
 
 @dataclass(frozen=True)
@@ -188,16 +190,24 @@ def _fingerprint(keys: Iterable[object]) -> str:
     return h.hexdigest()[:32]
 
 
+def _sort_key(v: Hashable) -> tuple[int, Any]:
+    """Numbers first, in numeric order, then everything else by its text."""
+    if isinstance(v, (int, float, np.integer, np.floating)) and not isinstance(v, bool):
+        return (0, float(v))
+    return (1, str(v))
+
+
 def _codes(values: Sequence[Hashable | None]) -> tuple[I32, list[Hashable]]:
-    """(int32 codes, names) of categorical values; None/NaN -> -1."""
-    names: dict[Hashable, int] = {}
-    out = np.empty(len(values), np.int32)
-    for i, v in enumerate(values):
-        if v is None or (isinstance(v, float) and np.isnan(v)):
-            out[i] = -1
-            continue
-        out[i] = names.setdefault(v, len(names))
-    return out, [n for n, _ in sorted(names.items(), key=lambda kv: kv[1])]
+    """(int32 codes, names) of categorical values; None/NaN -> -1.
+
+    Codes follow the sorted names, not the order the rows happen to be in, so a dataset and its bake (or a
+    re-ingest in another order) code the same values the same way, and string class names get the indices
+    torchvision's ImageFolder gives them."""
+    present = {v for v in values if not (v is None or (isinstance(v, float) and np.isnan(v)))}
+    names = sorted(present, key=_sort_key)
+    index = {n: i for i, n in enumerate(names)}
+    out = np.fromiter((-1 if v not in index else index[v] for v in values), np.int32, len(values))
+    return out, names
 
 
 @dataclass

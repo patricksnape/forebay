@@ -18,7 +18,7 @@ Run an entry: `python zoo/<domain>/check.py <dataset> [...]` (each README gives 
 ## Entries
 | entry | canonical | forebay gaps found (fixed unless noted) |
 |---|---|---|
-| cinic10_lance | lance-deeplearning-recipes CINIC-10 | plain binary columns of legacy Lance files read in place; string labels have no fixed code order (open) |
+| cinic10_lance | lance-deeplearning-recipes CINIC-10 | plain binary columns of legacy Lance files read in place; category codes follow sorted values (they followed row order, so a bake recoded labels) |
 | metric_learning | pytorch-metric-learning MPerClassSampler | PerBatch repeats / top-ups; window residency |
 | detection_lvis | detectron2 RepeatFactor + aspect grouping + ResizeShortestEdge / pad | RepeatFactor absolute; crop=forebay.Crop.SHORT_EDGE (per-batch canvas); instance masks (batch crop / flip, crop_points) |
 | clip_wds | open_clip webdataset | text column + ops, compressed manifests |

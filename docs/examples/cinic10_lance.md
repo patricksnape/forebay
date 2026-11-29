@@ -21,8 +21,8 @@ flip and normalisation. A torch DataLoader shuffles and batches 64 images.
   the 90,000-row test split takes 0.06 s.
 - [`Pipeline.image`][forebay.Pipeline.image] decodes the 32 x 32 images whole, and
   [`Pipeline.augment`][forebay.Pipeline.augment] flips and normalises them on the GPU.
-- [`Pipeline.fields`][forebay.Pipeline.fields] delivers the string label as category codes, and a map stage
-  turns them into the recipe's class indices.
+- [`Pipeline.fields`][forebay.Pipeline.fields] delivers the string label as category codes. Codes follow the
+  sorted class names, which are the recipe's `CLASSES`, so they are its class indices.
 
 ## Checked against the canonical loader
 
@@ -54,6 +54,4 @@ threads are 6% busy on the bake. A larger batch would raise its rate further.
 
 ## Caveats
 
-- forebay codes a string column in order of first appearance, and a pipeline cannot choose that order, so
-  the loader maps the codes to the recipe's class indices in a map stage.
 - The recipe's loader needs `pylance`; forebay reads the dataset with its own built-in Lance support.

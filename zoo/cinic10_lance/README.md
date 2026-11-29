@@ -7,8 +7,8 @@ batches 64.
 
 forebay: the same Lance dataset, indexed in place. Its images are a plain binary column in Lance's legacy
 file format, so the manifest gives each PNG as a byte range and nothing is copied. The image lane decodes,
-`.augment` flips and normalises on the GPU, and a map stage turns forebay's category codes into the
-recipe's class indices.
+and `.augment` flips and normalises on the GPU. forebay codes the string label by its sorted class names,
+which are the recipe's `CLASSES`.
 
 Data: the [CINIC-10 Lance dataset on Kaggle](https://www.kaggle.com/datasets/vipulmaheshwarii/cinic-10-lance-dataset)
 (CC0). One split is enough: `cinic_test.lance` is 90,000 images in 253 MB.
@@ -33,5 +33,5 @@ The images are 32 x 32 PNGs of about 2.8 KB, so decoding is cheap and forebay is
 host time at batch 64: the stages on the training thread take about a third of its wait, and its decode
 threads are 6% busy baked.
 
-Gap: forebay codes a string column by first appearance, and a pipeline cannot set the order of the codes,
-so the loader maps them to the recipe's class indices in a map stage.
+Gap found and fixed: forebay coded a string column in order of first appearance, so a dataset and its bake
+gave the same class different codes. Codes now follow the sorted values.

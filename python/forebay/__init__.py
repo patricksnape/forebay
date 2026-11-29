@@ -1591,7 +1591,8 @@ class Pipeline:
         """Deliver attributes with every batch.
 
         `batch[name]` is a tensor per sample; category codes as int64, numbers as float32; names via
-        `forebay.attributes(ds).names[name]`.
+        `forebay.attributes(ds).names[name]`. Codes number the sorted values, so they do not depend on the
+        order of the rows.
 
         Args:
             *names: Attribute names.
