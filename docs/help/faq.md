@@ -37,7 +37,7 @@ needs nothing.
 ### Building from source
 
 You need Python 3.12+, a Rust toolchain, and the development files of FFmpeg's libavcodec / libavutil and
-libjpeg-turbo 3; no CUDA toolkit (the driver and NVIDIA's libraries are loaded at run time). Details: [Install](../getting-started/install.md#build-from-source).
+libjpeg-turbo 3; no CUDA toolkit (the driver and NVIDIA's libraries are loaded at run time). Details: [Building from source](../development/building.md).
 
 ### macOS
 

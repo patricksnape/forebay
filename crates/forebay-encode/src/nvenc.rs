@@ -212,7 +212,7 @@ unsafe fn run(j: &mut Job, src: &CStr, dst: &CStr, spec: &VideoEncode) -> Result
         }
         check(
             ff::avcodec_open2(j.enc, encoder, ptr::null_mut()),
-            "open h264_nvenc (needs an NVIDIA GPU and driver, and frames of at least NVENC's minimum size)",
+            "open h264_nvenc (needs an NVIDIA GPU with NVENC: the A100 and H100 have none, re-encode with x264 there; and frames of at least NVENC's minimum size)",
         )?;
 
         let vost = ff::avformat_new_stream(oc, ptr::null());

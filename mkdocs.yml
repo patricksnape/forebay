@@ -147,4 +147,5 @@ nav:
   - Help:
       - FAQ and troubleshooting: help/faq.md
   - Development:
+      - Building from source: development/building.md
       - Releasing: development/release.md

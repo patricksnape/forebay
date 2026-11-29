@@ -50,7 +50,7 @@ only after that work. `.to_numpy()` copies each batch to the host (for inspectio
 ## Development
 ```sh
 cargo test                    # default members: no CUDA, no Lance
-pip install -e ./python       # builds the extension with maturin (needs FFmpeg + libjpeg-turbo 3: docs/getting-started/install.md)
+pip install -e ./python       # builds the extension with maturin (needs FFmpeg + libjpeg-turbo 3: docs/development/building.md)
 FOREBAY_GPU_TESTS=1 cargo test -p forebay-cuda --release          # GPU tests (need ffmpeg with NVENC/NVDEC)
 FOREBAY_GPU_TESTS=1 pytest python/tests
 ```
