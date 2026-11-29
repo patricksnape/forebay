@@ -18,6 +18,7 @@ python = ["dep:pyo3", "dep:forebay-columns"]
 lance = { version = "=14.0.3", default-features = false, features = ["aws"] }
 lance-core = "=14.0.3"
 lance-table = "=14.0.3"
+lance-file = "=14.0.3"
 arrow = { version = "58", features = ["ipc"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 futures = "0.3"
@@ -29,3 +30,6 @@ lance-arrow = "=14.0.3"
 lance-io = { version = "=14.0.3", default-features = false }
 pyo3 = { version = "0.30", features = ["abi3-py312"], optional = true }
 forebay-columns = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = "3"

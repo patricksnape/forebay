@@ -4,6 +4,13 @@
 //! blob descriptors. Inline, packed and dedicated blobs are resolved locally with Lance's public
 //! `blob_path`; any other kind (external, managed) falls back to `take_blobs_by_addresses` for just
 //! those rows. Each scan batch is written straight to the manifest, so memory does not grow with rows.
+//!
+//! A plain binary column (`Binary` / `LargeBinary`, not a blob column) is read in place too when its data
+//! files use Lance's legacy file format (0.x), as most Lance datasets written before blob columns do: that
+//! format writes a batch's values as raw bytes back to back, followed by an array of their absolute file
+//! positions, so each row's bytes are one range. [`legacy_binary_ranges`] reads those position arrays once
+//! (the values themselves are never read). Plain binary in the 2.x formats is encoded in pages and has no
+//! byte range: the build refuses it.
 #[cfg(feature = "python")]
 pub mod py;
 
@@ -11,9 +18,13 @@ use arrow::array::{ArrayRef, AsArray, RecordBatch, UInt32Array, UInt64Array};
 use arrow::datatypes::{DataType, Field, Schema, UInt8Type, UInt32Type, UInt64Type};
 use forebay_manifest::{ManifestWriter, Meta, location_fields};
 use futures::TryStreamExt;
+use lance::dataset::Dataset;
 use lance::dataset::builder::DatasetBuilder;
 use lance_core::datatypes::BlobKind;
 use lance_core::utils::blob::blob_path;
+use lance_file::versions::v1::page_table::PageTable;
+use lance_file::versions::v1::reader::FileReader as V1FileReader;
+use lance_table::format::DataFile;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -71,6 +82,70 @@ impl Objects {
     }
 }
 
+/// Fragment id to each row's `(start, length)` in its data file.
+type RangesByFragment = HashMap<u64, Vec<(u64, u32)>>;
+
+/// Every row's `(start, length)` in a legacy (0.x) Lance data file for the plain binary field `field_id`.
+///
+/// The legacy format writes each batch of a binary column as its values, back to back, followed by
+/// `rows + 1` little-endian i64 absolute file positions; the page table points at those positions. Only
+/// the position arrays are read.
+pub async fn legacy_binary_ranges(
+    ds: &Dataset,
+    df: &DataFile,
+    field_id: i32,
+) -> Result<Vec<(u64, u32)>, BuildError> {
+    let store = ds.object_store(None).await?;
+    let path = ds.data_dir().join(df.path.as_str());
+    let reader = store.open(&path).await?;
+    let meta = V1FileReader::read_metadata(reader.as_ref(), None).await?;
+    let min_field = df.fields.first().copied().unwrap_or(0);
+    let max_field = *df
+        .fields
+        .iter()
+        .max()
+        .ok_or_else(|| BuildError::Invalid(format!("data file {} has no fields", df.path)))?;
+    let pages = PageTable::load(
+        reader.as_ref(),
+        meta.page_table_position,
+        min_field,
+        max_field,
+        meta.num_batches() as i32,
+    )
+    .await?;
+    let mut out = Vec::with_capacity(meta.len());
+    for b in 0..meta.num_batches() {
+        let page = pages.get(field_id, b as i32).ok_or_else(|| {
+            BuildError::Invalid(format!(
+                "{}: no page for field {field_id}, batch {b}",
+                df.path
+            ))
+        })?;
+        let rows = page.length;
+        let bytes = reader
+            .get_range(page.position..page.position + (rows + 1) * 8)
+            .await
+            .map_err(|e| BuildError::Invalid(format!("{}: {e}", df.path)))?;
+        let pos: Vec<i64> = bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|c| i64::from_le_bytes(*c))
+            .collect();
+        for w in pos.windows(2) {
+            let len = w[1] - w[0];
+            if w[0] < 0 || len < 0 || len > u32::MAX as i64 {
+                return Err(BuildError::Invalid(format!(
+                    "{}: batch {b} has an invalid value range {}..{}",
+                    df.path, w[0], w[1]
+                )));
+            }
+            out.push((w[0] as u64, len as u32));
+        }
+    }
+    Ok(out)
+}
+
 pub async fn build(opts: &BuildOptions<'_>, out: &Path) -> Result<BuildStats, BuildError> {
     let t = Instant::now();
     let mut b =
@@ -115,8 +190,44 @@ pub async fn build(opts: &BuildOptions<'_>, out: &Path) -> Result<BuildStats, Bu
         file_of.insert(f.id, per_col);
     }
 
+    // Plain binary columns: every row's range, per fragment, from the legacy files' position arrays.
+    let mut plain: Vec<Option<RangesByFragment>> = Vec::new();
+    for c in &opts.blob_columns {
+        let field = ds.schema().field(c).expect("checked above");
+        if field.is_blob() || !matches!(field.data_type(), DataType::Binary | DataType::LargeBinary)
+        {
+            plain.push(None);
+            continue;
+        }
+        let mut per_frag = HashMap::new();
+        for f in frags.iter() {
+            let df = f
+                .files
+                .iter()
+                .find(|d| d.fields.contains(&field.id))
+                .expect("checked above");
+            if df.file_major_version != 0 || df.base_id.is_some() {
+                return Err(BuildError::Invalid(format!(
+                    "{c} is a plain binary column in a Lance {}.{} data file, whose values are encoded \
+                     in pages and cannot be read as byte ranges; write it as a blob column \
+                     (forebay.lance.write with forebay.lance.Blob)",
+                    df.file_major_version, df.file_minor_version
+                )));
+            }
+            per_frag.insert(f.id, legacy_binary_ranges(&ds, df, field.id).await?);
+        }
+        plain.push(Some(per_frag));
+    }
+
     let mut proj = opts.columns.clone();
-    proj.extend(opts.blob_columns.iter().cloned());
+    // (plain binary columns are not scanned: their ranges are known; the scan reads only small columns)
+    proj.extend(
+        opts.blob_columns
+            .iter()
+            .zip(&plain)
+            .filter(|(_, p)| p.is_none())
+            .map(|(c, _)| c.clone()),
+    );
     let mut scan = ds.scan();
     scan.project(&proj)?
         .with_row_address()
@@ -151,6 +262,35 @@ pub async fn build(opts: &BuildOptions<'_>, out: &Path) -> Result<BuildStats, Bu
         let mut cols: Vec<ArrayRef> = Vec::new();
         let mut fields: Vec<Field> = Vec::new();
         for (ci, c) in opts.blob_columns.iter().enumerate() {
+            if let Some(ranges) = &plain[ci] {
+                let file = &file_of[&(ra.value(0) >> 32)][ci];
+                let (mut o, mut off, mut len) = (
+                    Vec::with_capacity(n),
+                    Vec::with_capacity(n),
+                    Vec::with_capacity(n),
+                );
+                for i in 0..n {
+                    let (fid, physical) = (ra.value(i) >> 32, (ra.value(i) & 0xffff_ffff) as usize);
+                    let path = if fid == ra.value(0) >> 32 {
+                        file
+                    } else {
+                        &file_of[&fid][ci]
+                    };
+                    let (start, l) = *ranges[&fid].get(physical).ok_or_else(|| {
+                        BuildError::Invalid(format!(
+                            "{c}: row {physical} of fragment {fid} is past its file"
+                        ))
+                    })?;
+                    o.push(objects.id(data_dir.clone().join(path.as_str()).as_ref()));
+                    off.push(start);
+                    len.push(l);
+                }
+                fields.extend(location_fields(c));
+                cols.push(Arc::new(UInt32Array::from(o)));
+                cols.push(Arc::new(UInt64Array::from(off)));
+                cols.push(Arc::new(UInt32Array::from(len)));
+                continue;
+            }
             let d = batch.column_by_name(c).unwrap().as_struct();
             let kind = d
                 .column_by_name("kind")

@@ -2615,11 +2615,13 @@ dependencies = [
  "lance",
  "lance-arrow",
  "lance-core",
+ "lance-file",
  "lance-io",
  "lance-table",
  "pyo3",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
 ]

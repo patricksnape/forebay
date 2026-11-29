@@ -221,6 +221,22 @@ These tools read real media folders and take a while, so they are not part of th
 Both examples above were run on toy data and read back through `Pipeline.image` and `Pipeline.tensor`. The
 dataset is then opened with `forebay.Dataset("data/lance_img")`.
 
+### Lance datasets written elsewhere
+
+A Lance dataset that another tool wrote needs only its manifest. forebay indexes it in place, as it does a
+TFRecord, without copying any media:
+
+```bash
+forebay-manifest data/cinic_test.lance --blob image --column label
+```
+
+The media column can be a Lance blob column, or a plain binary column (`pa.binary()`) in a dataset written
+in Lance's legacy file format, as many Lance datasets published before blob columns existed are. That format
+stores a column's values as raw bytes, back to back, followed by their positions, so each row's media is one
+byte range. The Lance release of CINIC-10 indexes this way: all 90,000 rows in 0.06 s. A plain binary column in a 2.x file is
+encoded in pages and has no byte range, so the manifest build refuses it; rewrite that column as a blob
+column with [`forebay.lance.write`][forebay.lance.write].
+
 ## Volumes
 
 `forebay.tools.ingest_volumes` builds a Lance dataset for patch training on 3D images with label maps, such
