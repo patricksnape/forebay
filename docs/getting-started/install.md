@@ -6,7 +6,8 @@ There is one wheel per platform, and NumPy is its only mandatory dependency:
 
 | platform | what runs |
 |---|---|
-| Linux x86_64, aarch64 (glibc 2.28+: Ubuntu 20.04, RHEL 8 and newer) | everything: GPU decode and augmentation, and every CPU path |
+| Linux x86_64 (glibc 2.28+: Ubuntu 20.04, RHEL 8 and newer) | everything: GPU decode and augmentation, and every CPU path |
+| Linux aarch64 (glibc 2.28+: Grace Hopper, Grace Blackwell, Arm servers with NVIDIA GPUs) | everything: GPU decode and augmentation, and every CPU path |
 | Windows x86_64 | everything: GPU decode and augmentation, and every CPU path |
 | macOS arm64 | every CPU path (no NVIDIA driver on macOS) |
 
