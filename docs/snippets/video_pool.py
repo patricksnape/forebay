@@ -14,7 +14,7 @@ def run(p):
     return [b["video"].clone() for _, b in itertools.islice(p.to_torch("cuda:0"), 4)]
 
 
-pooled = pipe.tuned(forebay.Tuning(gpu_pool_mb=64))
+pooled = pipe.tuned(forebay.Tuning(video=forebay.tuning.Video(gpu_pool_mb=64)))
 for name, p in (("no pool", pipe), ("gpu_pool_mb=64", pooled)):
     s = p.plan_view(resolve=True, steps=6).summary()      # the pool's hits are modelled in the plan view
     print(f"{name:15} frames decoded per shown {s['decoded_per_shown']:.2f}, GETs per clip {s['gets_per_sample']:.2f}")

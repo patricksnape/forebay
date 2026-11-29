@@ -215,8 +215,8 @@ def main():
         sizes = lambda b: sum(int(x) for x in b["n"])  # noqa: E731
         it = (fb.Pipeline(fb.Plan(fb.Dataset(a.data), batch=a.batch, shuffle=a.shuffle))
               .python(lambda s: {"n": len(memoryview(s["latent"])) + len(memoryview(s["text"]))},
-                      columns=["latent", "text"], threads=a.threads, collate=lambda xs: {"n": [x["n"] for x in xs]})
-              .tuned(tun))
+                      columns=["latent", "text"], collate=lambda xs: {"n": [x["n"] for x in xs]})
+              .tuned(tun.with_knob("python.threads", a.threads)))
         got, dt, dc = run(it, a.batches, a.warmup, size_of=sizes, sync=False)
     elif a.workload == "patches":
         warm(files_of(os.path.join(a.data, "data")))

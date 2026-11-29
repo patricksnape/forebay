@@ -35,5 +35,5 @@ def test_open_iterator_at_exit_cpu(tmp_path):
                     reason="needs FOREBAY_GPU_TESTS=1 and an NVIDIA platform (not macOS)")
 def test_open_iterator_at_exit_gpu(tmp_path):
     pytest.importorskip("torch")
-    r = _run(_folder(tmp_path), '.to_torch("cuda:0", threads=2)')
+    r = _run(_folder(tmp_path), '.to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2)))')
     assert r.returncode == 0 and "left open" in r.stdout, r.stderr[-2000:]

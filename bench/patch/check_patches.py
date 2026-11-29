@@ -36,7 +36,7 @@ def crop(a, start, pad):
 
 def pipe(start=0, **plan):
     p = (fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), batch=B, **plan)).patches(SIZE, samples=S, pos=1, neg=1)
-         .to_torch("cuda:0", threads=8, lookahead=4))
+         .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8, lookahead=4))))
     return (p.iter(start_step=start) if start else p), p
 
 

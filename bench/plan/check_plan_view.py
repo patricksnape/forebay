@@ -25,7 +25,7 @@ def check(name, pipe, steps=12, frames=1):
 
 for sh in (fb.Shuffle.GLOBAL, fb.Blocks(64, 16)):
     pipe = (fb.Pipeline(fb.Plan(fb.Dataset(f"{D}/in500/val/lance"), batch=64, shuffle=sh))
-            .image(size=224).to_torch("cuda:0", threads=4))
+            .image(size=224).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=4))))
     check(f"ImageNet val {sh}", pipe, steps=40)
 
 from loadbench.loaders import tracking  # noqa: E402  (clip units of W7)
@@ -36,13 +36,13 @@ next(gen)
 pipe = gen.gi_frame.f_locals["pipe"]
 fresh = fb.Pipeline(pipe.plan)
 object.__setattr__(fresh, "_image", pipe._image)
-fresh = fresh.to_torch("cuda:0", threads=4)
+fresh = fresh.to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=4)))
 check("W7 JPEG clips", fresh, steps=10, frames=32)
 
 # Audio: rows and buckets per step; delivered lengths vs the manifest durations.
 L = f"{D}/librispeech/lance-train-clean-100"
 for buckets in (None, (4, 8, 11, 13, 14, 15, 16, 18)):
-    pipe = fb.Pipeline(fb.Plan(fb.Dataset(L), batch=32)).audio(rate=16000, buckets=buckets).to_torch("cuda:0", threads=6)
+    pipe = fb.Pipeline(fb.Plan(fb.Dataset(L), batch=32)).audio(rate=16000, buckets=buckets).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=6)))
     view = pipe.plan_view(steps=20)
     rows, lens, bks = [], [], []
     for i, (_, b) in enumerate(pipe):
@@ -60,7 +60,7 @@ for buckets in (None, (4, 8, 11, 13, 14, 15, 16, 18)):
 K = f"{D}/k400/lance/val320g05"
 for align in ("random", "keyframe"):
     pipe = (fb.Pipeline(fb.Plan(fb.Dataset(K), batch=8)).video(frames=16, stride=4, size=(224, 224), align=align)
-            .to_torch("cuda:0", lookahead=4))
+            .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(lookahead=4))))
     view = pipe.plan_view(steps=12, resolve=True)
     rows, starts = [], []
     for i, (_, b) in enumerate(pipe):
@@ -74,8 +74,8 @@ for align in ("random", "keyframe"):
           f"{s['decoded_per_shown']:.2f}, keyframe-aligned {100 * s['aligned_fraction']:.0f}%, {s['gets_per_sample']:.2f} GETs/clip")
 
 # shuffle= overrides: a view of another plan matches a pipeline built with that plan.
-base = fb.Pipeline(fb.Plan(fb.Dataset(L), batch=32)).audio(rate=16000).to_torch("cuda:0", threads=6)
-other = fb.Pipeline(fb.Plan(fb.Dataset(L), batch=32, shuffle=fb.Runs(16))).audio(rate=16000).to_torch("cuda:0", threads=6)
+base = fb.Pipeline(fb.Plan(fb.Dataset(L), batch=32)).audio(rate=16000).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=6)))
+other = fb.Pipeline(fb.Plan(fb.Dataset(L), batch=32, shuffle=fb.Runs(16))).audio(rate=16000).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=6)))
 view = base.plan_view(steps=10, shuffle=fb.Runs(16))
 rows = []
 for i, (_, b) in enumerate(other):
@@ -84,9 +84,9 @@ for i, (_, b) in enumerate(other):
         break
 assert rows == view.samples["row"].tolist(), "audio shuffle override: rows differ"
 print(f"audio plan_view(shuffle=fb.Runs(16)) matches a runs:16 pipeline ({len(rows)} clips); {view}")
-base = (fb.Pipeline(fb.Plan(fb.Dataset(K), batch=8)).video(frames=16, stride=4, size=(224, 224)).to_torch("cuda:0", lookahead=4))
+base = (fb.Pipeline(fb.Plan(fb.Dataset(K), batch=8)).video(frames=16, stride=4, size=(224, 224)).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(lookahead=4))))
 other = (fb.Pipeline(fb.Plan(fb.Dataset(K), batch=8, shuffle=fb.Blocks(8, 4))).video(frames=16, stride=4, size=(224, 224))
-         .to_torch("cuda:0", lookahead=4))
+         .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(lookahead=4))))
 view = base.plan_view(steps=8, shuffle=fb.Blocks(8, 4))
 rows = []
 for i, (_, b) in enumerate(other):

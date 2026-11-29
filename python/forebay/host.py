@@ -9,7 +9,7 @@ ram_gb=); everything in forebay that sizes itself to the machine (default thread
 RAM budget and grids, explain's advice, bake's memory checks) reads them from here. A pipeline's default
 thread count is its process's share of `cores()` (see `Pipeline.to_torch`).
 
-The built-in stages on the CPU run on a worker pool: a pipeline's own (`forebay.Tuning(stage_threads=)`,
+The built-in stages on the CPU run on a worker pool: a pipeline's own (`forebay.tuning.Stages(threads=)`,
 default the process's share of the cores), or, for direct calls outside a pipeline, one of `cores()`
 workers shared by the process (`stage_pool`)."""
 from __future__ import annotations
@@ -157,7 +157,7 @@ _SHARED_POOLS: dict[int, "CpuPool"] = {}
 def stage_pool() -> "CpuPool":
     """Return the worker pool the built-in CPU stages run on now.
 
-    Inside a CPU pipeline's stages, the pipeline's own pool (`forebay.Tuning(stage_threads=)`, default
+    Inside a CPU pipeline's stages, the pipeline's own pool (`forebay.tuning.Stages(threads=)`, default
     `cores()` workers); elsewhere (a direct call of `forebay.augment.fused`, `forebay.mixup.apply`, ...)
     a pool of `cores()` workers shared by the process.
 

@@ -54,7 +54,7 @@ capped  (3, 32000) length [32000, 32000, 32000]
 | `blob` | the blob column of the audio files (`"audio"`) |
 | `budget` | a [`forebay.Budget`][forebay.Budget]: batches of varying size |
 
-`forebay.Tuning(decoded_pool_mb=...)` keeps decoded clips in host memory for repeated rows; off by default.
+`forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=...))` keeps decoded clips in host memory for repeated rows; off by default.
 
 ## Budget batching
 

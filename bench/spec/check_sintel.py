@@ -34,12 +34,12 @@ print(f"{len(rows)} pairs; kinds:", {k: (v.codec, v.role) for k, v in fb.kinds(r
 
 def pipe(aug=True, **plan):
     p = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=4, seed=0, **plan))
-         .image(column="img1", size=(436, 1024), crop=fb.Crop.NONE, dct_scaling=False, staging_mb=96)
-         .image(column="img2", size=(436, 1024), crop=fb.Crop.NONE, dct_scaling=False, staging_mb=96)
-         .tensor("flow", fb.DType.FLOAT32, (436, 1024, 2)))
+         .image(column="img1", size=(436, 1024), crop=fb.Crop.NONE, dct_scaling=False)
+         .image(column="img2", size=(436, 1024), crop=fb.Crop.NONE, dct_scaling=False)
+         .tensor("flow", fb.DType.FLOAT32, (436, 1024, 2)).tuned(fb.Tuning(image=fb.tuning.Image(staging_mb=96))))
     if aug:
         p = p.geometric(fb.RandomScaleCrop((368, 768), scale=(-0.2, 0.6)), fb.HFlip(0.5), fb.VFlip(0.1))
-    return p.to_torch("cuda:0", threads=8)
+    return p.to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8)))
 
 
 def take(p, n, start=None):

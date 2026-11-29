@@ -14,7 +14,7 @@ N = 30
 
 
 def run(make, pool_mb, steps):
-    t = fb.Tuning(decoded_pool_mb=pool_mb) if pool_mb else None
+    t = fb.Tuning(pools=fb.tuning.Pools(decoded_pool_mb=pool_mb)) if pool_mb else None
     p = make().to_torch("cuda:0", tuning=t)
     it, out = iter(p), []
     for i, (_, b) in enumerate(it):
@@ -55,7 +55,7 @@ _, a0 = run(audio, 0, NA)
 ha, a1 = run(audio, 2048, NA)
 same(a0, a1, ("audio", "length"))
 assert all(list(x["row"]) == list(y["row"]) for x, y in zip(a0, a1))
-v = audio().to_torch("cuda:0", tuning=fb.Tuning(decoded_pool_mb=2048)).plan_view(steps=NA + 40)
+v = audio().to_torch("cuda:0", tuning=fb.Tuning(pools=fb.tuning.Pools(decoded_pool_mb=2048))).plan_view(steps=NA + 40)
 v0 = audio().plan_view(steps=NA + 40)
 share = v.steps["pool_hits"][:NA].sum() / v.steps["samples"][:NA].sum()
 print(f"audio: pooled == unpooled on {NA} batches; planned hits {share:.0%} of clips")
@@ -76,7 +76,7 @@ def patches():
 _, p0 = run(patches, 0, N)
 hp, p1 = run(patches, 2048, N)
 same(p0, p1, ("image", "label"))
-vp = patches().to_torch("cuda:0", tuning=fb.Tuning(decoded_pool_mb=2048)).plan_view(steps=N + 40)
+vp = patches().to_torch("cuda:0", tuning=fb.Tuning(pools=fb.tuning.Pools(decoded_pool_mb=2048))).plan_view(steps=N + 40)
 share = vp.steps["pool_hits"][:N].sum() / vp.steps["chunks"][:N].sum()
 print(f"patches: pooled == unpooled on {N} batches; planned hits {share:.0%} of chunks")
 assert share > 0.2
@@ -86,7 +86,7 @@ print("  lane hits:", hp, "plan", hits_in_range(vp, hp, N, 40))
 
 # tradeoffs(): a candidate's tuning changes only the modelled decode (pool hits), not the reads.
 t = audio().tradeoffs([{"window": fb.Window(reuse=4)},
-                       {"window": fb.Window(reuse=4), "tuning": fb.Tuning(decoded_pool_mb=2048)}],
+                       {"window": fb.Window(reuse=4), "tuning": fb.Tuning(pools=fb.tuning.Pools(decoded_pool_mb=2048))}],
                       steps=NA, print_report=False, decode_ms_per_audio_second=0.27, step_ms=0.0)
 print(t.text())
 assert t[0]["pool_hits"] is None and t[1]["pool_hits"] > 0.25

@@ -52,7 +52,7 @@ process 3: data-parallel size 2, rank 1, reads rows [58, 14, 57, 16]
 `to_torch(device=[0, 1, 2, 3])` (a list of indices, `"cuda:N"` or `torch.device`) starts one lane per
 device in this process. Device `i` is data-parallel rank `rank * n + i` of `size * n`, and each batch is a
 **list** of per-device batches. Use it when a single process drives several GPUs (a data-parallel
-`DataParallel`-style loop, or a notebook). By default the lanes split the process's cores; a `threads=` you pass is per lane.
+`DataParallel`-style loop, or a notebook). By default the lanes split the process's cores; a `forebay.tuning.Loader(threads=)` you set is per lane.
 
 ```python
 pipe = forebay.Pipeline(forebay.Plan(ds, batch=256, seed=0)).image(size=224).to_torch([0, 1, 2, 3])

@@ -95,8 +95,8 @@ on a GPU.
 
 | setting | runs | default |
 |---|---|---|
-| `threads` ([`to_numpy(threads=)`][forebay.Pipeline.to_numpy], [`forebay.Tuning(threads=)`][forebay.Tuning]) | the lanes' decode threads | the process's cores |
-| [`forebay.Tuning(stage_threads=)`][forebay.Tuning] | the built-in stages ([`.augment`][forebay.Pipeline.augment] ...) | the process's cores |
+| [`forebay.tuning.Loader(threads=)`][forebay.tuning.Loader] | the lanes' decode threads | the process's cores |
+| [`forebay.tuning.Stages(threads=)`][forebay.tuning.Stages] | the built-in stages ([`.augment`][forebay.Pipeline.augment] ...) | the process's cores |
 
 ### What needs a GPU
 
@@ -105,7 +105,7 @@ These raise `RuntimeError` naming the option on a CPU pipeline; nothing falls ba
 - your own Triton kernels ([`.kernel`][forebay.Pipeline.kernel]);
 - `resize=`[`forebay.Resize.GPU`][forebay.options.Resize], `jpeg=`[`forebay.Jpeg.GPU` / `HARDWARE`][forebay.options.Jpeg], `decompress=`[`forebay.Decompress.GPU`][forebay.options.Decompress];
 - NVDEC: `decode=`[`forebay.VideoDecode.NVDEC` / `HYBRID`][forebay.options.VideoDecode];
-- the GPU decoded pools: [`Window(gpu_pool_mb=)`][forebay.Window], [`Tuning(gpu_pool_mb=)`][forebay.Tuning].
+- the GPU decoded pools: [`forebay.tuning.Image(gpu_pool_mb=)`][forebay.tuning.Image], [`forebay.tuning.Video(gpu_pool_mb=)`][forebay.tuning.Video].
 
 ## PyTorch and JAX
 

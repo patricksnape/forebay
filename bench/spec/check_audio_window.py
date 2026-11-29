@@ -12,7 +12,7 @@ B = (4, 8, 11, 13, 14, 15, 16, 18)
 
 
 def pipe(start=0, buckets=B, **plan):
-    p = fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), batch=32, **plan)).audio(rate=16000, buckets=buckets).to_torch("cuda:0", threads=8)
+    p = fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), batch=32, **plan)).audio(rate=16000, buckets=buckets).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8)))
     return (p.iter(start_step=start) if start else p), p
 
 

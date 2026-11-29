@@ -30,9 +30,9 @@ print(fb.bake(src, os.path.join(scratch, "unused"), dry_run=True).text())
 
 def take(uri, fmt=fb.ImageFormat.AUTO, n=4, **plan):
     p = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=4, seed=0, **plan))
-         .image(column="img1", size=(436, 1024), crop=fb.Crop.NONE, dct_scaling=False, staging_mb=96, format=fmt)
-         .image(column="img2", size=(436, 1024), crop=fb.Crop.NONE, dct_scaling=False, staging_mb=96, format=fmt)
-         .tensor("flow", fb.DType.FLOAT32, (436, 1024, 2)).to_torch("cuda:0", threads=8))
+         .image(column="img1", size=(436, 1024), crop=fb.Crop.NONE, dct_scaling=False, format=fmt)
+         .image(column="img2", size=(436, 1024), crop=fb.Crop.NONE, dct_scaling=False, format=fmt)
+         .tensor("flow", fb.DType.FLOAT32, (436, 1024, 2)).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8), image=fb.tuning.Image(staging_mb=96))))
     out = []
     for i, (_, b) in enumerate(p):
         out.append({k: v.clone() if torch.is_tensor(v) else v for k, v in b.items()})

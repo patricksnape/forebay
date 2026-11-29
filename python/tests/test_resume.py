@@ -23,7 +23,7 @@ def ds(tmp_path):
 
 def pipe(ds):
     return (fb.Pipeline(fb.Plan(fb.Dataset(ds), batch=4, seed=3))
-            .python(lambda s: {"row": np.int64(s["row"])}, threads=2))
+            .python(lambda s: {"row": np.int64(s["row"])}).tuned(fb.Tuning(python=fb.tuning.Python(threads=2))))
 
 
 def rows(p, n, it=None):
@@ -41,7 +41,7 @@ def test_derived_pipeline_starts_at_resume_point_not_parent_progress(ds):
     base = pipe(ds)
     first = rows(base, 5)
     assert base.state_dict()["step"] == 5
-    derived = base.tuned(fb.Tuning(steps_in_flight=1))  # any builder method
+    derived = base.tuned(fb.Tuning(python=fb.tuning.Python(steps_in_flight=1)))  # any builder method
     assert derived.state_dict()["step"] == 0
     assert rows(derived, 5) == first
 
@@ -60,7 +60,7 @@ def test_loaded_resume_point_is_kept_by_derived(ds):
     q = pipe(ds)
     q.load_state_dict(sd)
     assert rows(q, 5) == full[3:]
-    assert rows(q.tuned(fb.Tuning(steps_in_flight=1)), 5) == full[3:]
+    assert rows(q.tuned(fb.Tuning(python=fb.tuning.Python(steps_in_flight=1))), 5) == full[3:]
     assert rows(q, 5) == full[3:]  # again: from the loaded point
     assert q.state_dict()["step"] == 8
 

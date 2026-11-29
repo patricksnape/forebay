@@ -39,6 +39,6 @@ def get(sample):
 
 pipe = (forebay.Pipeline(forebay.Plan(ds, batch=32, seed=0))
         .fields("label")                                      # attributes the sample dict carries
-        .python(get, columns=["image"], threads=4, device="cuda:0"))
+        .python(get, columns=["image"], device="cuda:0").tuned(forebay.Tuning(python=forebay.tuning.Python(threads=4))))
 step, batch = next(iter(pipe))
 print("forebay:", {k: (tuple(v.shape), str(v.dtype), v.device.type) for k, v in batch.items() if k in ("img", "label")})

@@ -14,8 +14,9 @@ STEPS = 60
 def pipe(pool_mb, start=0, jpeg=fb.Jpeg.CPU):
     plan = fb.Plan(fb.Dataset(uri), batch=32, seed=3,
                    weights=fb.Mixture("label", repeat={i: 4 for i in range(0, 1000, 2)}),
-                   window=fb.Window(reuse=4, pool_mb=32, block_mb=4, gpu_pool_mb=pool_mb))
-    p = fb.Pipeline(plan).image(160, jpeg=jpeg).to_torch("cuda:0", threads=6, lookahead=3)
+                   window=fb.Window(reuse=4, pool_mb=32, block_mb=4))
+    p = fb.Pipeline(plan).image(160, jpeg=jpeg).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=6, lookahead=3),
+                                                                                image=fb.tuning.Image(gpu_pool_mb=pool_mb)))
     return (p.iter(start_step=start) if start else p), p
 
 

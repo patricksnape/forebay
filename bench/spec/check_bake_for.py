@@ -15,7 +15,7 @@ N = int(sys.argv[4]) if len(sys.argv) > 4 else 512
 out = os.path.join(scratch, "bakefor-in")
 shutil.rmtree(out, ignore_errors=True)
 pipe = (fb.Pipeline(fb.Plan(fb.Dataset(src), batch=32, shuffle=fb.Shuffle.NONE))
-        .image(224, crop=fb.Crop.NONE, letterbox=True).to_torch("cuda:0", threads=8))
+        .image(224, crop=fb.Crop.NONE, letterbox=True).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8))))
 specs, lane, notes = fb.plan_bake(pipe)
 print("plan:", notes, lane)
 rep = fb.bake_for(pipe, out, rows=range(N), manifest_bin=mbin, tmpdir=scratch, verify=16)

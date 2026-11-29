@@ -28,7 +28,7 @@ def test_bake_for_named_video_column_relative_out(tmp_path, monkeypatch):
     specs, _, _ = fb.plan_bake(p)
     assert list(specs) == ["front"]
     r = fb.bake_for(p, "baked", verify=2)
-    it = iter(r.pipeline.to_numpy(0, threads=2))
+    it = iter(r.pipeline.to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
     _, b = next(it)
     it.close()
     assert b["video"].shape == (2, 4, 3, 64, 64) and b["video"].any()

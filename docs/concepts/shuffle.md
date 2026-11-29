@@ -64,7 +64,7 @@ orders and reports reads, bytes, estimated throughput and batch diversity side b
 A window plan reads blocks of about `block_mb` of adjacent rows whole into a host pool of `pool_mb` and
 composes batches from what is resident. Each read can serve a row up to `reuse` times, so
 oversampling (weights above 1, [balance terms](sampling.md)) costs pool hits instead of new reads, and
-batch rules (`Distinct`, `PerBatch`) can be satisfied from the pool. With `gpu_pool_mb` the decoded
+batch rules (`Distinct`, `PerBatch`) can be satisfied from the pool. With a GPU decoded pool (`forebay.tuning.Image(gpu_pool_mb=)`) the decoded
 images stay on the GPU too, and repeated uses get a fresh crop and flip without decoding again.
 
 All of these orders are deterministic: the same seed gives the same steps on any machine and any

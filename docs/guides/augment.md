@@ -287,8 +287,8 @@ batch, the images spread over the pipeline's stage threads (each pixel through v
 where the CPU has them), no Python per image and no PyTorch needed. The functions behave the same on host
 arrays: `forebay.augment.fused(x)` with a NumPy array or a CPU tensor returns one of the same kind.
 
-Two settings size a CPU pipeline's work. `threads` (`to_numpy(threads=)`, or `forebay.Tuning(threads=)`; default
-all cores) is each lane's decode threads, the video lane's decoders included. `forebay.Tuning(stage_threads=)`
+Two settings size a CPU pipeline's work. `forebay.tuning.Loader(threads=)` (default
+all cores) is each lane's decode threads, the video lane's decoders included. `forebay.tuning.Stages(threads=)`
 (default all cores) is the stages' worker pool: each pipeline owns one, so two pipelines in a process do not
 share workers, and direct calls of the functions outside a pipeline use one of all cores shared by the
 process. The lanes decode the next batches while the stages run on this one, so the two pools run side by

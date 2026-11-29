@@ -34,7 +34,7 @@ def make(index, baked, batch, res, threads, jpeg, num_classes=1000, reads="items
             info["plan"] = describe_bake_plan(p._bake_plan)
     mean = torch.tensor(C.MEAN, device="cuda").view(1, 3, 1, 1).half() * 255
     std = torch.tensor(C.STD, device="cuda").view(1, 3, 1, 1).half() * 255
-    tp = p.to_torch("cuda:0", threads=threads, tuning=tuning)
+    tp = p.to_torch("cuda:0", tuning=(tuning or fb.Tuning()).with_knob("loader.threads", threads))
 
     def gen():
         it = iter(tp)
@@ -83,7 +83,7 @@ def main():
 
     for k in (int(x) for x in a.chunks.split(",") if x):
         for t in (int(x) for x in a.chunk_threads.split(",") if x):
-            configs.append((f"as-is-chunk{k}", None, t, "cpu", "items", fb.Tuning(decode_chunk=k)))
+            configs.append((f"as-is-chunk{k}", None, t, "cpu", "items", fb.Tuning(image=fb.tuning.Image(decode_chunk=k))))
     for rep in range(a.reps):
         for name, baked, threads, jpeg, reads, tuning in configs:
             u = _bench.Usage()

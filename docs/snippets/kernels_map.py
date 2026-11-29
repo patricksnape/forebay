@@ -34,7 +34,7 @@ def decode(sample):
     return {"img": np.asarray(img), "gain": sample["rng"].uniform(0.5, 1.5)}    # rng: seeded per use
 
 
-py = forebay.Pipeline(plan).python(decode, columns=["image"], threads=4, device="cuda:0").to_torch("cuda:0")
+py = forebay.Pipeline(plan).python(decode, columns=["image"], device="cuda:0").to_torch("cuda:0", tuning=forebay.Tuning(python=forebay.tuning.Python(threads=4)))
 for step, batch in py:
     print(".python:", {k: (tuple(v.shape), str(v.dtype), v.device.type) for k, v in batch.items() if k in ("img", "gain")})
     break

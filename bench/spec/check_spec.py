@@ -33,7 +33,7 @@ assert (attrs["wnid"] >= 0).all() and len(attrs.names["superclass"]) == 20
 # 2. where + Balance + PerBatch over the annotations.
 plan = fb.Plan(ds, batch=64, where="split == 'train' and quality > 0.2",
                weights=fb.Balance("superclass"), rule=fb.PerBatch("superclass", k=4))
-pipe = fb.Pipeline(plan).image(size=224).to_torch("cuda:0", threads=8).fields("superclass", "quality")
+pipe = fb.Pipeline(plan).image(size=224).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8))).fields("superclass", "quality")
 view = pipe.plan_view(steps=300, columns=("superclass", "quality", "split"))
 sm = view.samples
 train = attrs.names["split"].index("train")

@@ -100,7 +100,7 @@ batches are byte-identical whichever decoder made a clip.
 | [`forebay.VideoDecode`][forebay.options.VideoDecode] | decodes on | use it when |
 |---|---|---|
 | `AUTO` (default) | `HYBRID` on a CUDA device, `CPU` when the pipeline runs on the CPU | |
-| `NVDEC` | the GPU's NVDEC engine, `sessions=3` decoder sessions per lane | the CPU cores are needed elsewhere (CPU-heavy `.map` / `.python` stages) and NVDEC is not the limit |
+| `NVDEC` | the GPU's NVDEC engine, 3 decoder sessions per lane (`forebay.tuning.Video(sessions=)`) | the CPU cores are needed elsewhere (CPU-heavy `.map` / `.python` stages) and NVDEC is not the limit |
 | `CPU` | libavcodec on `cpu_threads` threads (default half the cores on a CUDA device; on a CPU pipeline the pipeline's `threads`, all cores by default) | codecs NVDEC lacks on your GPU (AV1 before Ampere: libdav1d), no NVDEC, or a GPU that is busy |
 | `HYBRID` | both, taking clips from one queue (`cpu_threads`: half the cores by default) | the default on a GPU: NVDEC and the idle cores both decode |
 
@@ -117,7 +117,8 @@ CPU threads:
 
 (`zoo/README.md`, `bench.py` per entry; pusht is AV1, decoded by libdav1d
 on 8 threads.) Per-decode knobs that machines disagree on live in [`forebay.Tuning`][forebay.Tuning]
-(`cpu_decoders`, `cpu_decode_nice`, `hybrid_extra_mb`; `forebay.tune` sweeps them,
+([`forebay.tuning.Video`][forebay.tuning.Video]: `sessions`, `cpu_decoders`, `cpu_decode_nice`,
+`hybrid_extra_mb`; `forebay.tune` sweeps them,
 [Tuning](../concepts/tuning.md)), not in the pipeline.
 
 Without a GPU (`to_numpy()`, `to_torch("cpu")`, no `to_*()` call; [Outputs](../getting-started/outputs.md))
@@ -128,7 +129,7 @@ vectorised (AVX2 where the CPU has it; 7,400 frames/s per thread from 320p 4:2:0
 dominates: K400 val (320p, 16 frames at 224², batch 8) runs at about 495 clips/s on a 6-core Ryzen 5
 3600 with its 12 threads. Several video columns,
 `offsets=`, units, buckets and the clip's audio work as on a GPU. `NVDEC`, `HYBRID` and the GPU decoded pool
-(`Tuning(gpu_pool_mb=)`) need a GPU and raise there.
+(`forebay.tuning.Video(gpu_pool_mb=)`) need a GPU and raise there.
 
 ### The bare decoder and `VideoOutput`
 
@@ -354,7 +355,7 @@ random clips); `where=` in `chunks` picks the evaluation videos.
 ### Decoded pools
 
 Several units of the same video often show the same frames: the three crops of a multi-view clip, a
-keyframe-aligned clip drawn again in an oversampled video. `forebay.Tuning(gpu_pool_mb=...)` keeps a clip's
+keyframe-aligned clip drawn again in an oversampled video. `forebay.Tuning(video=forebay.tuning.Video(gpu_pool_mb=...))` keeps a clip's
 shown frames at full resolution in VRAM so later uses of those frames skip the decode.
 
 ```python

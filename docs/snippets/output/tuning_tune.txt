@@ -1,14 +1,19 @@
-tune: 17260.8 -> 39185.3 samples/s (+127%), Tuning(threads=8) (RAM budget 5.6 GB per trial)
-  threads=4: 30953.0 samples/s (29951, 31955), +0.14 GB RAM  <- kept
-  threads=8: 39185.3 samples/s (39185, 39185), +0.14 GB RAM  <- kept
-  staging_buffers=3: 37096.2 samples/s (35395, 38798), +0.09 GB RAM
-  staging_buffers=6: 33835.3 samples/s (29170, 38501), +0.14 GB RAM
+tune: 19939.6 -> 56059.8 samples/s (+181%), Tuning(loader.threads=8, image.staging_buffers=3) (RAM budget 3.2 GB per trial)
+  loader.threads=4: 35439.8 samples/s (36275, 34604), +0.14 GB RAM  <- kept
+  loader.threads=8: 45288.7 samples/s (45356, 45221), +0.14 GB RAM  <- kept
+  image.staging_buffers=3: 56059.8 samples/s (56689, 55430), +0.08 GB RAM  <- kept
+  image.staging_buffers=6: 45277.7 samples/s (45063, 45492), +0.13 GB RAM
 {
  "tuning": {
-  "threads": 8
+  "loader": {
+   "threads": 8
+  },
+  "image": {
+   "staging_buffers": 3
+  }
  },
  "note": "toy images, this machine"
 }
-Tuning(threads=8)
+Tuning(loader.threads=8, image.staging_buffers=3)
 to_torch(tuning=) (64, 3, 224, 224)
 tuned() (64, 3, 224, 224)

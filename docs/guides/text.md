@@ -79,11 +79,12 @@ on the **host** (CPU), unlike the images; move it with `.to(device)` in your ste
   `tokenizers` package.
 - Any other tokenizer works too, `open_clip.get_tokenizer("ViT-B-32")` for instance. It runs as a Python call
   on the stage's thread: open_clip's takes about 20 ms per 256 captions, which can cap a loader running
-  near 9k images/s. `workers=N` tokenizes each batch in `N` spawned processes (the pipeline's script need not
-  be guarded by `if __name__ == "__main__"`, the workers start with a stub main); `zoo/clip_wds` runs open_clip's tokenizer
-  with `workers=4`, and its baked benchmark uses `forebay.Tokenizer` ([Performance](../performance/index.md)).
+  near 9k images/s. Tokenizer workers, set per stage by its output name
+  (`forebay.Tuning(text={"caption_tokens": forebay.tuning.Text(workers=N)})`), tokenize each batch in `N`
+  spawned processes (the pipeline's script need not be guarded by `if __name__ == "__main__"`, the workers start with a stub main); `zoo/clip_wds` runs open_clip's tokenizer
+  with 4 tokenizer workers, and its baked benchmark uses `forebay.Tokenizer` ([Performance](../performance/index.md)).
 
-`forebay.Tokenizer` objects pickle (rebuilt from their `tokenizer.json`), so they also work with `workers=`.
+`forebay.Tokenizer` objects pickle (rebuilt from their `tokenizer.json`), so they also work with tokenizer workers.
 
 ## Limits
 

@@ -28,8 +28,8 @@ fb.index.table(src, rows, files={"img": fb.index.File(),
 def take(uri, size, fmt=fb.ImageFormat.AUTO, n=3, endpoint=None):
     p = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint) if endpoint else fb.Dataset(uri), batch=4, seed=0,
                              shuffle=fb.Shuffle.NONE))
-         .image(column="img", size=size, crop=fb.Crop.NONE, dct_scaling=False, staging_mb=96, format=fmt)
-         .tensor("flow", fb.DType.FLOAT32, (436, 1024, 2)).to_torch("cuda:0", threads=8))
+         .image(column="img", size=size, crop=fb.Crop.NONE, dct_scaling=False, format=fmt)
+         .tensor("flow", fb.DType.FLOAT32, (436, 1024, 2)).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8), image=fb.tuning.Image(staging_mb=96))))
     out = []
     for i, (_, b) in enumerate(p):
         out.append({k: v.clone() if torch.is_tensor(v) else v for k, v in b.items()})

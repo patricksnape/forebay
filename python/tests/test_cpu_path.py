@@ -84,7 +84,7 @@ def test_default_is_host_numpy_without_cuda_or_torch(root):
 def test_to_numpy_none_matches_default_and_is_deterministic(root):
     a = _take(_pipe(root))
     b = _take(_pipe(root).to_numpy())
-    c = _take(_pipe(root).to_numpy(None, threads=2))
+    c = _take(_pipe(root).to_numpy(None, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
     for x, y, z in zip(a, b, c):
         assert np.array_equal(x["image"], y["image"]) and np.array_equal(x["image"], z["image"])
         assert np.array_equal(x["label"], y["label"]) and list(x["row"]) == list(z["row"])
@@ -110,7 +110,7 @@ def test_many_batches_recycle_memory(root):
 def test_to_torch_cpu(root):
     torch = pytest.importorskip("torch")
     ref = _take(_pipe(root))
-    got = _take(_pipe(root).to_torch("cpu", threads=2))
+    got = _take(_pipe(root).to_torch("cpu", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
     for r, g in zip(ref, got):
         x = g["image"]
         assert isinstance(x, torch.Tensor) and x.device.type == "cpu" and x.dtype == torch.uint8
@@ -174,9 +174,9 @@ def test_gpu_only_options_raise_on_cpu(root):
     for kw, msg in cases:
         with pytest.raises(RuntimeError, match=msg):
             _take(_pipe(root, **kw), 1)
-    plan = fb.Plan(fb.Dataset(root), batch=8, seed=3, window=fb.Window(gpu_pool_mb=4096))
+    plan = fb.Plan(fb.Dataset(root), batch=8, seed=3, window=fb.Window())
     with pytest.raises(RuntimeError, match="gpu_pool_mb"):
-        _take(fb.Pipeline(plan).image(size=48), 1)
+        _take(fb.Pipeline(plan).image(size=48).tuned(fb.Tuning(image=fb.tuning.Image(gpu_pool_mb=4096))), 1)
     # The engine rejects them too (named), never falls back.
     with pytest.raises(RuntimeError, match="resize=\"gpu\""):
         _forebay.ImageLane(root, 8, (48, 48), device=None, resize="gpu")
@@ -352,7 +352,7 @@ def test_image_modes_on_cpu(sized, mode):
         x = b["image"]
         assert isinstance(x, np.ndarray) and x.dtype == np.uint8 and x.ndim == 4 and x.shape[:2] == (8, 3)
         assert b["failures"] == 0 and x.std() > 0
-    again = _take(_sized(sized, **_MODES[mode]).to_numpy(None, threads=2), 6)
+    again = _take(_sized(sized, **_MODES[mode]).to_numpy(None, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))), 6)
     for a, c in zip(bs, again):
         assert np.array_equal(a["image"], c["image"])  # (deterministic whatever the threads)
     if mode in ("letterbox", "center_letterbox"):
@@ -467,14 +467,14 @@ def test_stage_threads_size_the_pipelines_own_pool(root):
 
     def pipe(t):
         return (_pipe(root, batch=4).augment(fb.HFlip(0.5), fb.ColorJitter(0.4, 0.4, 0.4), fb.Normalize())
-                .map(probe).to_numpy(threads=2, tuning=t))
+                .map(probe).to_numpy(tuning=t))
 
-    a = _take(pipe(fb.Tuning(stage_threads=3)), 2)
+    a = _take(pipe(fb.Tuning(stages=fb.tuning.Stages(threads=3))), 2)
     assert seen == [3, 3]
-    b = _take(pipe(fb.Tuning(stage_threads=1)), 2)
+    b = _take(pipe(fb.Tuning(stages=fb.tuning.Stages(threads=1))), 2)
     assert seen[2:] == [1, 1]
     assert all(np.array_equal(x["image"], y["image"]) for x, y in zip(a, b))
-    p = pipe(fb.Tuning(stage_threads=3))
+    p = pipe(fb.Tuning(stages=fb.tuning.Stages(threads=3)))
     it = iter(p)
     for _ in range(4):
         next(it)

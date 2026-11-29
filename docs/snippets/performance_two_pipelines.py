@@ -10,7 +10,7 @@ ds = forebay.Dataset("data/ds")
 def pipe(seed, threads):
     return (forebay.Pipeline(forebay.Plan(ds, batch=64, seed=seed)).image(size=224)
             .augment(forebay.HFlip(0.5), forebay.Normalize((0.5,) * 3, (0.25,) * 3))
-            .to_torch("cuda:0", threads=threads))
+            .to_torch("cuda:0", tuning=forebay.Tuning(loader=forebay.tuning.Loader(threads=threads))))
 
 
 def used_mb():

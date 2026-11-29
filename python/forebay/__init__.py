@@ -812,15 +812,12 @@ class Window:
         reuse: Most times one read serves a row.
         pool_mb: Size of one window, MB of compressed bytes (the rows a batch is composed from).
         block_mb: Size of a block of adjacent rows read whole, MB.
-        gpu_pool_mb: GPU decoded pool (images, item mode): device MB holding whole decoded images, so the
-            further uses of a read are cut from it (fresh crop / flip) without decoding again. Images then
-            decode whole at full resolution (no region decode or DCT scaling), hit or miss, so the output
-            never depends on the pool. 0: off."""
+
+    A GPU decoded pool for window plans is a speed knob: `forebay.Tuning(image=forebay.tuning.Image(gpu_pool_mb=))`."""
 
     reuse: int = 4
     pool_mb: int = 256
     block_mb: int = 16
-    gpu_pool_mb: int = 0
 
     @property
     def memory_mb(self) -> int:
@@ -840,7 +837,6 @@ class _Image:
     dct_scaling: bool = True
     resize: Resize = Resize.AUTO
     clips: Clips | None = None
-    staging_mb: int = 0
     format: ImageFormat = ImageFormat.AUTO
     decompress: Decompress = Decompress.AUTO
     crop: Crop = Crop.RANDOM_RESIZED
@@ -895,15 +891,12 @@ class _Video:
     stride: int | None = None
     fps: float | None = None
     size: tuple[int, int] = (224, 224)
-    sessions: int = 3
     manifest: str | None = None
     align: Align = Align.RANDOM
     short: Short = Short.PAD
     buckets: tuple[tuple[int, int, int], ...] | None = None
     sample_buckets: tuple[int, ...] | None = None
     decode: VideoDecode = VideoDecode.AUTO
-    #: CPU decode threads; None: 0 with NVDEC, else half the cores (resolved with the device: `_video_decode`).
-    cpu_threads: int | None = None
     crop: VideoCrop | Sequence[Sequence[float]] | None = None
     crop_jitter: tuple[float, float] = (0.0, 0.0)
     fit: Fit = Fit.SQUASH
@@ -1035,7 +1028,7 @@ class Pipeline:
     def image(self, size: int | tuple[int, int] = 224, crop: Crop = Crop.RANDOM_RESIZED,
               scale: tuple[float, float] = (0.08, 1.0), ratio: tuple[float, float] = (3 / 4, 4 / 3),
               flip: bool = True, dct_scaling: bool = True,
-              resize: Resize = Resize.AUTO, clips: Clips | None = None, staging_mb: int = 0,
+              resize: Resize = Resize.AUTO, clips: Clips | None = None,
               format: ImageFormat = ImageFormat.AUTO, decompress: Decompress = Decompress.AUTO,
               crop_resize: int | Sequence[int] | None = None,
               letterbox: bool = False, buckets: Sequence[Sequence[int]] | None = None,
@@ -1079,10 +1072,8 @@ class Pipeline:
                 the unit's box (only the box is decoded). `batch["image"]` is `uint8 [B, T, 3, H, W]`;
                 `batch["row"]`, `batch["crop"]` are `[B, T(, 4)]`. `Clips(extra=forebay.ClipExtra(blob, dtype, shape,
                 codec))` delivers that column of each clip's first row as `batch[blob]` `[B, *shape]` (e.g.
-                optical flow with `frames=2`). PNG rows decode whole (lossless sources); size `staging_mb` for
-                full frames. `None`: plain images.
-            staging_mb: Pinned staging per batch buffer, MB (clips: full frames need it sized); 0: the output
-                size, grown as needed (items that do not fit spill; `explain()` reports it).
+                optical flow with `frames=2`). PNG rows decode whole (lossless sources); size the pinned staging for
+                full frames (`forebay.tuning.Image(staging_mb=)`). `None`: plain images.
             format: `forebay.ImageFormat.AUTO` (each image is JPEG or PNG, detected per image) or `FBZC` (every image
                 is an FBZC blob written with [`encode_blob`][forebay.encode_blob]: exact like PNG, smaller, and
                 decodable on the GPU).
@@ -1116,7 +1107,7 @@ class Pipeline:
                   nvJPEG's GPU-hybrid batched decode on others; `explain` says which) as GPU decodes (whole
                   image, the kernel cuts the crop); the rest by the CPU threads as `CPU`. Progressive, 4:1:0 /
                   4:1:1 and 12-bit JPEGs routed to the engine are decoded on the CPU. Speed knobs (`forebay.tune`
-                  sweeps them): `Tuning(hw_jpeg_batch, hw_jpeg_workers)`. Needs `resize=forebay.Resize.GPU`.
+                  sweeps them): `forebay.tuning.Image(hw_jpeg_batch=, hw_jpeg_workers=)`. Needs `resize=forebay.Resize.GPU`.
             jpeg_share: With `jpeg=forebay.Jpeg.HARDWARE`: the fraction of items the JPEG engine decodes, in
                 `[0, 1]`. Part of the spec (it decides which decoder an image gets, so it changes pixels within
                 IDCT rounding / resampling): fixed, not tuned; `explain` reports how busy each side is.
@@ -1161,7 +1152,7 @@ class Pipeline:
                 raise TypeError(f"Pipeline.image(clips=): expected forebay.Clips (got {type(clips).__name__})")
             clips = clips.windowed()
         spec = _Image(hw, (scale[0], scale[1]), (ratio[0], ratio[1]), flip, dct_scaling, resize, clips,
-                      staging_mb, format, decompress, crop, crop_wire, bool(letterbox),
+                      format, decompress, crop, crop_wire, bool(letterbox),
                       None if buckets is None else tuple((int(h), int(w)) for h, w in buckets),
                       bucket_of, column, jpeg, interpolation, float(jpeg_share))
         if self._image is not None and self._image.column != column:
@@ -1172,10 +1163,10 @@ class Pipeline:
 
     def video(self, frames: int = 16, stride: int | None = None, fps: float | None = None,
               size: int | tuple[int, int] | list[tuple[int, int] | tuple[int, int, int]] = 224,
-              align: Align = Align.RANDOM, short: Short = Short.PAD, sessions: int = 3,
+              align: Align = Align.RANDOM, short: Short = Short.PAD,
               buckets: Sequence[int] | None = None, manifest: str | None = None,
               decode: VideoDecode = VideoDecode.AUTO,
-              cpu_threads: int | None = None, crop: VideoCrop | Sequence[Sequence[float]] | None = None,
+              crop: VideoCrop | Sequence[Sequence[float]] | None = None,
               crop_jitter: tuple[float, float] = (0.0, 0.0), offsets: Sequence[float] | None = None,
               spread: float | None = None, whole: bool = False, fit: Fit = Fit.SQUASH,
               pad: int | float | Sequence[int] | None = None, column: str = "media") -> Pipeline:
@@ -1205,18 +1196,14 @@ class Pipeline:
                 GOP grid).
             short: Videos shorter than the clip: padded with their last frame (`forebay.Short.PAD`) or skipped
                 (`SKIP`: the batch is filled from the next items).
-            sessions: NVDEC decoder sessions (0 with `decode=forebay.VideoDecode.CPU`).
             buckets: One bucket index per video, with a list `size`.
             manifest: Manifest directory; `None`: `<uri>/_forebay`.
-            decode: `forebay.VideoDecode.NVDEC` (GPU decoder engine), `CPU` (libavcodec / dav1d on `cpu_threads`
-                threads), `HYBRID` (both take clips from one queue) or `AUTO` (the default: `HYBRID` on a CUDA
+            decode: `forebay.VideoDecode.NVDEC` (GPU decoder engine; sessions: `forebay.tuning.Video(sessions=)`),
+                `CPU` (libavcodec / dav1d threads: `forebay.tuning.Video(cpu_decoders=)`), `HYBRID` (both take clips from one queue) or `AUTO` (the default: `HYBRID` on a CUDA
                 device, `CPU` when the pipeline runs on the CPU). On a CUDA device colour conversion and resize run
                 on the GPU in every mode, so batches are byte-identical whichever decoder made them; on the CPU
                 (`to_numpy()`, `to_torch("cpu")`) the decode threads convert and resize too (the GPU's maths: within
                 a level of its output), and `NVDEC` / `HYBRID` raise.
-            cpu_threads: CPU decode threads; `None`: 0 for `NVDEC`; on the CPU the pipeline's `threads` (as the
-                other lanes' decode threads: `to_numpy(threads=)` / `forebay.Tuning(threads=)`, default all cores); on
-                a CUDA device (`CPU` / `HYBRID`) half the cores. `forebay.Tuning(cpu_decoders=)` overrides it.
             crop: `None` (whole frame), a box `(x0, y0, x1, y1)` per video in source pixels, or
                 `forebay.VideoCrop.UNITS` (the `UnitTable`'s boxes): that region, expanded to the output aspect ratio
                 and jittered by `crop_jitter` from the planner's keys, is cropped and resized in the
@@ -1260,8 +1247,8 @@ class Pipeline:
             hw = (shapes[0][1], shapes[0][2])
         else:
             hw = (size, size) if isinstance(size, int) else (size[0], size[1])
-        spec = _Video(frames, stride, fps, hw, sessions, manifest,
-                      align=align, short=short, decode=decode, cpu_threads=cpu_threads,
+        spec = _Video(frames, stride, fps, hw, manifest,
+                      align=align, short=short, decode=decode,
                       crop=crop, crop_jitter=(crop_jitter[0], crop_jitter[1]), fit=fit, pad=pad_rgb,
                       offsets=None if offsets is None else tuple(float(x) for x in offsets),
                       spread=None if spread is None else float(spread), whole=bool(whole),
@@ -1357,13 +1344,14 @@ class Pipeline:
                                                float(pad_value), None if intensity is None else tuple(intensity),
                                                decompress))
 
-    def python(self, fn: Callable[[Sample], Any], columns: Sequence[str] | None = None, threads: int = 8,
+    def python(self, fn: Callable[[Sample], Any], columns: Sequence[str] | None = None,
                collate: Callable[[list[Any]], Any] | None = None, device: _DeviceArg | None = None,
-               lookahead: int = 4, on_error: OnError = OnError.RAISE, blobs: Blobs = Blobs.VIEW) -> Pipeline:
+               on_error: OnError = OnError.RAISE, blobs: Blobs = Blobs.VIEW) -> Pipeline:
         """Run per-sample Python code on forebay's plan and IO (see `forebay.python_stage`).
 
         forebay plans every step (shuffle, where / weights / rules, window plans, ranks, resume, `plan_view`),
-        reads each planned row's `columns` ahead, and calls `fn(sample)` in `threads` threads; results are
+        reads each planned row's `columns` ahead, and calls `fn(sample)` on a pool of threads
+        (`forebay.tuning.Python(threads=, lookahead=)`); results are
         collated in plan order and moved to `device` when given. `sample` has: row, position, epoch, copy, seed
         + rng (deterministic per use), the column bytes, `.fields(...)` attributes, and `read(rows, columns)`
         for extra rows.
@@ -1371,10 +1359,8 @@ class Pipeline:
         Args:
             fn: Called with each sample.
             columns: Blob columns to read; `None`: all.
-            threads: Threads calling `fn`.
             collate: Collates the results of a batch in plan order; `None`: stack arrays per key.
             device: Where to move the collated batch (e.g. `"cuda:0"`); `None`: stays.
-            lookahead: Batches read ahead.
             on_error: `forebay.OnError.REPLACE` fills a failing sample with another of its batch (counted in
                 `batch["failures"]`, see `to_torch(max_failures=)`); `RAISE` (default) raises.
             blobs: `forebay.Blobs.VIEW` (default) hands `fn` zero-copy read-only views of forebay's read buffers
@@ -1386,8 +1372,8 @@ class Pipeline:
 
         on_error = OnError.of(on_error, "Pipeline.python(on_error=)")
         blobs = Blobs.of(blobs, "Pipeline.python(blobs=)")
-        return replace(self, _python=_Python(fn, None if columns is None else tuple(columns), int(threads), collate,
-                                             device, int(lookahead), on_error, blobs))
+        return replace(self, _python=_Python(fn, None if columns is None else tuple(columns), collate,
+                                             device, on_error, blobs))
 
     def _patch_args(self) -> tuple[tuple[str, int, tuple[int, int, int]], _LaneKw]:
         """PatchLane / PatchPlanner arguments of this pipeline."""
@@ -1455,17 +1441,20 @@ class Pipeline:
         dtype = dtype_of(dtype, "Pipeline.tensor(dtype=)")
         return replace(self, _tensors=self._tensors + ((name, dtype, list(shape), bool(ragged)),))
 
-    def to_torch(self, device: _DeviceArg | list[_DeviceArg] | tuple[_DeviceArg, ...] = "cuda", threads: int | None = None,
-                 lookahead: int | None = None, max_batches_out: int | None = None, io_limit: int | None = None,
+    def to_torch(self, device: _DeviceArg | list[_DeviceArg] | tuple[_DeviceArg, ...] = "cuda",
                  max_failures: int | None = None, max_failure_rate: float | None = None,
-                 tuning: Tuning | None = None, prefetch: int | None = None) -> Pipeline:
-        """Set where batches go (torch tensors on CUDA devices, or on the CPU) and how hard the loader works.
+                 tuning: Tuning | None = None) -> Pipeline:
+        """Set where batches go: torch tensors on CUDA devices, or on the CPU.
+
+        How hard the loader works (decode threads, look-ahead, batches in flight, concurrent reads, prefetch) is a
+        [`forebay.Tuning`][forebay.Tuning], set by hand (`tuning=forebay.Tuning(loader=forebay.tuning.Loader(threads=8))`) or measured on this
+        machine by `forebay.tune(pipe)`. Knobs it leaves unset keep their defaults: threads = this process's
+        share of the cores (`forebay.host.cores()` divided among a data-parallel plan's ranks on this machine and
+        among the lanes of a device list), lookahead 4, max_batches_out 4, io_limit 16, prefetch as described in
+        `forebay.Tuning`.
 
         Unreadable / undecodable samples are replaced or skipped (`batch["failures"]`, `batch["skipped"]`);
-        `max_failures` (total) or `max_failure_rate` raise once exceeded. Loader knobs left `None` keep this
-        pipeline's values (defaults: threads = this process's share of the cores: `forebay.host.cores()`, divided
-        among a data-parallel plan's ranks on this machine (one per visible GPU, up to the world size) and among
-        the lanes of a device list; lookahead 4, max_batches_out 4, io_limit 16); a tuning's knobs win over them.
+        `max_failures` (total) or `max_failure_rate` raise once exceeded.
 
         Args:
             device: A CUDA device (index, `"cuda"`, `"cuda:N"` or a `torch.device`), or a list of them: one
@@ -1473,32 +1462,16 @@ class Pipeline:
                 then a list of per-device batches. `"cpu"` (or `torch.device("cpu")`): the lanes run on the CPU
                 and batches are CPU tensors sharing the lanes' memory (no CUDA touched; forebay's GPU stages and
                 GPU-only lane options raise `RuntimeError` there).
-            threads: Decode / worker threads per lane.
-            lookahead: Batches planned ahead.
-            max_batches_out: Batches the lanes hold out at once.
-            io_limit: Concurrent IO requests.
             max_failures: Raise once this many samples failed in total.
             max_failure_rate: Raise once this share of delivered samples failed (checked once 1,000 are
                 delivered).
-            tuning: `forebay.Tuning` (IO knobs for this machine: `forebay.tune(pipe)` measures them, `forebay.Tuning.load(path)`
-                reads a saved one); `None` keeps this pipeline's (from `.tuned()`, or the defaults).
-            prefetch: Batches gathered (and mapped) ahead on helper threads. `None`: 2 without map stages (the
-                lanes' uploads and kernels are then issued off the training loop's thread, so per-step host
-                syncs in the loop do not delay them: A100 ResNet-18 +17% per step when inline) and 2 when a
-                stage does GIL-free host work (`.text` with `forebay.Tokenizer`), else 0: GIL-bound Python
-                stages inline on the consumer's thread, whose map launches already run asynchronously on a side
-                stream; they gained 0-3% on RAFT. Each prefetched batch holds two more lane output buffers.
+            tuning: The loader's knobs (`forebay.Tuning`; `forebay.Tuning.load(path)` reads a saved one); `None`
+                keeps this pipeline's (from an earlier output or `.tuned()`, or the defaults).
 
         Returns:
             The pipeline with the output set."""
         tuning = self._tuning if tuning is None else tuning
-        given = {"_threads": threads, "_lookahead": lookahead, "_max_batches_out": max_batches_out,
-                 "_io_limit": io_limit}
-        knobs: dict[str, Any] = {k: getattr(self, k) if v is None else v for k, v in given.items()}  # (replace's kwargs)
-        if tuning is not None:  # a Tuning's loader knobs win over the arguments
-            knobs.update(tuning.pipeline_overrides())
-        if prefetch is not None:
-            knobs["_prefetch"] = int(prefetch)
+        knobs: dict[str, Any] = tuning.pipeline_overrides() if tuning is not None else {}  # (replace's kwargs)
         fail: dict[str, Any] = dict(_max_failures=self._max_failures if max_failures is None else max_failures,
                     _max_failure_rate=self._max_failure_rate if max_failure_rate is None else max_failure_rate,
                     _tuning=tuning)
@@ -1510,9 +1483,7 @@ class Pipeline:
             return replace(self, _devices=devs, _device=devs[0], _library="torch", **knobs, **fail)
         return replace(self, _device=_device_index(device), _library="torch", **knobs, **fail)
 
-    def to_jax(self, device: int = 0, threads: int | None = None, lookahead: int | None = None,
-               max_batches_out: int | None = None, io_limit: int | None = None,
-               max_failures: int | None = None, max_failure_rate: float | None = None,
+    def to_jax(self, device: int = 0, max_failures: int | None = None, max_failure_rate: float | None = None,
                tuning: Tuning | None = None) -> Pipeline:
         """Like [`to_torch`][forebay.Pipeline.to_torch], for JAX.
 
@@ -1522,25 +1493,17 @@ class Pipeline:
 
         Args:
             device: CUDA device index.
-            threads: Decode / worker threads per lane; see `to_torch`.
-            lookahead: Batches planned ahead; see `to_torch`.
-            max_batches_out: Batches the lanes hold out at once; see `to_torch`.
-            io_limit: Concurrent IO requests; see `to_torch`.
             max_failures: Raise once this many samples failed in total; see `to_torch`.
             max_failure_rate: Raise once this share of delivered samples failed; see `to_torch`.
-            tuning: `forebay.Tuning`; see `to_torch`.
+            tuning: The loader's knobs (`forebay.Tuning`); see `to_torch`.
 
         Returns:
             The pipeline with the output set."""
-        p = self.to_torch(device, threads=threads, lookahead=lookahead, max_batches_out=max_batches_out,
-                          io_limit=io_limit, max_failures=max_failures, max_failure_rate=max_failure_rate,
-                          tuning=tuning)
+        p = self.to_torch(device, max_failures=max_failures, max_failure_rate=max_failure_rate, tuning=tuning)
         return replace(p, _library="jax")
 
-    def to_dlpack(self, device: int | None = 0, threads: int | None = None, lookahead: int | None = None,
-                  max_batches_out: int | None = None, io_limit: int | None = None,
-                  max_failures: int | None = None, max_failure_rate: float | None = None,
-                  tuning: Tuning | None = None) -> Pipeline:
+    def to_dlpack(self, device: int | None = 0, max_failures: int | None = None,
+                  max_failure_rate: float | None = None, tuning: Tuning | None = None) -> Pipeline:
         """Like [`to_torch`][forebay.Pipeline.to_torch], without an array library.
 
         Batch arrays are forebay's device tensors on CUDA device `device` (`forebay._forebay.GpuTensor`),
@@ -1564,25 +1527,18 @@ class Pipeline:
 
         Args:
             device: CUDA device index; `None`: the CPU (host tensors, no CUDA touched).
-            threads: Decode / worker threads per lane; see `to_torch`.
-            lookahead: Batches planned ahead; see `to_torch`.
-            max_batches_out: Batches the lanes hold out at once; see `to_torch`.
-            io_limit: Concurrent IO requests; see `to_torch`.
             max_failures: Raise once this many samples failed in total; see `to_torch`.
             max_failure_rate: Raise once this share of delivered samples failed; see `to_torch`.
-            tuning: `forebay.Tuning`; see `to_torch`.
+            tuning: The loader's knobs (`forebay.Tuning`); see `to_torch`.
 
         Returns:
             The pipeline with the output set."""
-        p = self.to_torch("cpu" if device is None else device, threads=threads, lookahead=lookahead,
-                          max_batches_out=max_batches_out, io_limit=io_limit, max_failures=max_failures,
+        p = self.to_torch("cpu" if device is None else device, max_failures=max_failures,
                           max_failure_rate=max_failure_rate, tuning=tuning)
         return replace(p, _library="dlpack")
 
-    def to_numpy(self, device: int | None = None, threads: int | None = None, lookahead: int | None = None,
-                 max_batches_out: int | None = None, io_limit: int | None = None,
-                 max_failures: int | None = None, max_failure_rate: float | None = None,
-                 tuning: Tuning | None = None) -> Pipeline:
+    def to_numpy(self, device: int | None = None, max_failures: int | None = None,
+                 max_failure_rate: float | None = None, tuning: Tuning | None = None) -> Pipeline:
         """Deliver batches as host NumPy arrays: made on the CPU (the default), or on a GPU and copied back.
 
         `device=None` (the default, and what a pipeline without a `to_*()` call does): every lane (image, video,
@@ -1599,19 +1555,14 @@ class Pipeline:
 
         Args:
             device: `None`: the CPU; else the CUDA device index.
-            threads: Decode / worker threads per lane; see `to_torch`.
-            lookahead: Batches planned ahead; see `to_torch`.
-            max_batches_out: Batches the lanes hold out at once; see `to_torch`.
-            io_limit: Concurrent IO requests; see `to_torch`.
             max_failures: Raise once this many samples failed in total; see `to_torch`.
             max_failure_rate: Raise once this share of delivered samples failed; see `to_torch`.
-            tuning: `forebay.Tuning`; see `to_torch`.
+            tuning: The loader's knobs (`forebay.Tuning`); see `to_torch`.
 
         Returns:
             The pipeline with the output set."""
-        return replace(self.to_dlpack(device, threads=threads, lookahead=lookahead, max_batches_out=max_batches_out,
-                                      io_limit=io_limit, max_failures=max_failures,
-                                      max_failure_rate=max_failure_rate, tuning=tuning), _library="numpy")
+        return replace(self.to_dlpack(device, max_failures=max_failures, max_failure_rate=max_failure_rate,
+                                      tuning=tuning), _library="numpy")
 
     @property
     def _lib(self) -> Library:
@@ -1869,30 +1820,63 @@ class Pipeline:
         return replace(self, _maps=self._maps + (MixupStage(mx, self.plan.seed),))
 
     def text(self, column: str, *ops: Choice | TagShuffle | TagDropout | CaptionDropout,
-             tokenizer: Callable[[Sequence[str]], Array] | Tokenizer | None = None, out: str | None = None,
-             workers: int = 0) -> Pipeline:
+             tokenizer: Callable[[Sequence[str]], Array] | Tokenizer | None = None, out: str | None = None) -> Pipeline:
         """Deliver a string column with every batch, after the text ops.
 
         `batch[column]` is a list of str. Draws of the ops (`forebay.text`: `Choice`, `TagShuffle`,
         `TagDropout`, `CaptionDropout`) are keyed by the plan seed and the sample's stream position:
         deterministic, resumable. Runs as a `.map` stage, on the consumer's thread; a Python tokenizer
-        (open_clip's: 20 ms per 256 captions) can then cap the loader: `workers` > 0 tokenizes each batch in that
-        many processes.
+        (open_clip's: 20 ms per 256 captions) can then cap the loader: tokenizer processes, set per stage by its
+        `out` name (`forebay.Tuning(text={out: forebay.tuning.Text(workers=N)})`), tokenize each batch in parallel.
 
         Args:
             column: The string column.
             *ops: Text ops, applied in order.
             tokenizer: Texts -> tensor, e.g. `open_clip.get_tokenizer(...)`, or a `forebay.Tokenizer`;
                 `batch[out]` holds its output. `None`: no tokens.
-            out: Key of the tokens; `None`: `f"{column}_tokens"`.
-            workers: Processes to tokenize in; 0: the consumer's thread.
+            out: Key of the tokens, and the stage's name in `forebay.Tuning(text=)`; `None`: `f"{column}_tokens"`.
 
         Returns:
             The pipeline with the stage."""
         from forebay.text import Text
 
-        return replace(self, _maps=self._maps + (Text(column, ops, self.plan.seed, self.plan.source, tokenizer,
-                                                      out, workers),))
+        return replace(self, _maps=self._maps + (Text(column, ops, self.plan.seed, self.plan.source, tokenizer, out),))
+
+    def _text_outputs(self) -> list[str]:
+        """The `out` names of this pipeline's tokenizing `.text` stages (their keys in `Tuning.text`)."""
+        from forebay.text import Text
+
+        return [f.out for f in self._maps if isinstance(f, Text) and f.tokenizer is not None]
+
+    def _maps_tuned(self) -> tuple[Any, ...]:
+        """The map stages as they run: `.text` stages with `Tuning.text[out].workers` (copies, made once).
+
+        Raises:
+            ValueError: `Tuning.text` names a stage this pipeline does not have."""
+        import copy
+
+        from forebay.text import Text
+
+        t = self._tuning
+        cached = self._state.get("_maps_tuned")
+        if cached is not None and cached[0] is t and cached[1] is self._maps:
+            return cached[2]  # type: ignore[no-any-return]
+        if t is not None and t.text:
+            unknown = sorted(set(t.text) - set(self._text_outputs()))
+            if unknown:
+                raise ValueError(f"forebay.Tuning(text=): no .text stage writes {unknown}; this pipeline's text stages "
+                                 f"are {self._text_outputs()} (their `out` names)")
+        out: list[Any] = []
+        for f in self._maps:
+            if isinstance(f, Text):
+                w = t.text[f.out].workers if t is not None and f.out in t.text else None
+                if (w or 0) != f.workers:
+                    f = copy.copy(f)
+                    f.workers, f._pool = int(w or 0), None
+            out.append(f)
+        maps = tuple(out)
+        self._state["_maps_tuned"] = (t, self._maps, maps)
+        return maps
 
     def map(self, fn: Callable[[Batch], Batch], overlap: bool = True) -> Pipeline:
         """Apply `fn(batch) -> batch` to every batch: GPU transforms such as augmentation or normalisation.
@@ -2097,6 +2081,7 @@ class Pipeline:
             yield from gen
             return
         lib = self._lib
+        maps = self._maps_tuned()
 
         def count(b: object) -> int:
             if not isinstance(b, dict):
@@ -2128,14 +2113,14 @@ class Pipeline:
             for step, b in gen:
                 self._state["_mapped_n"] = count(b)
                 with using_stage_pool(pool):
-                    for f in self._maps:
+                    for f in maps:
                         b = run(f, b)
                 yield step, b
             return
         if not (self._map_overlap and lib.overlap):  # (inline: no overlap)
             for step, b in gen:
                 self._state["_mapped_n"] = count(b)
-                for f in self._maps:
+                for f in maps:
                     b = run(f, b)
                 yield step, b
             return
@@ -2150,7 +2135,7 @@ class Pipeline:
             side.wait_stream(torch.cuda.current_stream(dev))  # the batch is ready on the current stream
             with torch.cuda.stream(side):
                 out = b
-                for f in self._maps:
+                for f in maps:
                     out = run(f, out)
             ev = _cuda_event()
             ev.record(side)
@@ -2482,8 +2467,8 @@ class Pipeline:
                                "the CPU (decompress=forebay.Decompress.CPU / AUTO) or pick a GPU with to_torch('cuda')")
         for vd in ([self._video, *self._more_videos] if self._video is not None else []):
             gpu_only = [(vd.decode in (VideoDecode.NVDEC, VideoDecode.HYBRID), f"decode={vd.decode!r}"),
-                        (self._tuning is not None and bool(self._tuning.gpu_pool_mb),
-                         "a GPU decoded pool (Tuning(gpu_pool_mb=))")]
+                        (self._tuning is not None and bool(self._tuning.video.gpu_pool_mb),
+                         "a GPU decoded pool (forebay.tuning.Video(gpu_pool_mb=))")]
             for on, what in gpu_only:
                 if on:
                     raise RuntimeError(f"forebay: Pipeline.video({what}) needs a CUDA device, and this pipeline runs on "
@@ -2804,8 +2789,7 @@ class Pipeline:
             weights=None if p.weights is None or isinstance(p.weights, Term) else [float(w) for w in p.weights],
             buckets=None if vd.buckets is None else list(vd.buckets),
             sample_buckets=None if vd.sample_buckets is None else list(vd.sample_buckets),
-            cpu_decoders=(cpu_threads if decode is VideoDecode.NVDEC or self._tuning is None
-                          or self._tuning.cpu_decoders is None else self._tuning.cpu_decoders),
+            cpu_decoders=cpu_threads,
             crops=(self._unit_boxes() if vd.crop is VideoCrop.UNITS else
                    None if vd.crop is None else [tuple(map(float, b)) for b in vd.crop]),
             crops_per_unit=vd.crop is VideoCrop.UNITS, crop_jitter=vd.crop_jitter, fit=vd.fit.value, pad=vd.pad, blob=vd.column,
@@ -2822,20 +2806,24 @@ class Pipeline:
     def _video_decode(self, vd: _Video) -> tuple[VideoDecode, int, int]:
         """Return (decoder, NVDEC sessions, CPU decode threads) of a video lane.
 
-        `vd.decode` with AUTO resolved for the pipeline's device (HYBRID on a CUDA device, CPU on the CPU), the
-        threads defaulting to 0 with NVDEC, on the CPU to the pipeline's worker threads (the decode threads
+        `vd.decode` with AUTO resolved for the pipeline's device (HYBRID on a CUDA device, CPU on the CPU); the
+        sessions and CPU decoders from `Tuning.video` (`sessions`, default 3; `cpu_decoders`), the decoders
+        defaulting to 0 with NVDEC, on the CPU to the pipeline's worker threads (the decode threads
         also convert and resize there: K400 320p -> 16 x 224^2 on 12 threads, 6 / 12 decoders = 325 / 495
         clips/s), else half the cores (on a GPU device the CPU decoders share the cores with the GPU lanes'
         work)."""
         decode = vd.decode
         if decode is VideoDecode.AUTO:
             decode = VideoDecode.CPU if self._device is None else VideoDecode.HYBRID
-        threads = vd.cpu_threads
-        if threads is None:
-
-            threads = (0 if decode is VideoDecode.NVDEC else self._worker_threads() if self._device is None
-                       else max(1, self._process_cores() // 2))
-        return decode, 0 if decode is VideoDecode.CPU else vd.sessions, threads
+        tv = self._tuning.video if self._tuning is not None else None
+        sessions = tv.sessions if tv is not None and tv.sessions is not None else 3
+        if decode is VideoDecode.NVDEC:
+            threads = 0
+        elif tv is not None and tv.cpu_decoders is not None:
+            threads = tv.cpu_decoders
+        else:
+            threads = self._worker_threads() if self._device is None else max(1, self._process_cores() // 2)
+        return decode, 0 if decode is VideoDecode.CPU else sessions, threads
 
     def _unit_table(self) -> tuple[list[int], list[float], list[float]] | None:
         """(video rows, starts, ends) of an explicit or annotation unit table, else None."""
@@ -2856,14 +2844,11 @@ class Pipeline:
     def _image_pool_kw(self, planner: bool = False) -> _LaneKw:
         """The image lane's GPU decoded pool size (window plans only).
 
-        Window(gpu_pool_mb), overridden by
-        Tuning(gpu_pool_mb); for a planner also each row's (width, height) from
+        `Tuning.image.gpu_pool_mb`; for a planner also each row's (width, height) from
         the dataset's attributes, so plan_view models the pool's hits (none without them)."""
         if self.plan.window is None:
             return {}
-        mb = self.plan.window.gpu_pool_mb or 0
-        if self._tuning is not None and self._tuning.gpu_pool_mb is not None:
-            mb = int(self._tuning.gpu_pool_mb)
+        mb = (self._tuning.image.gpu_pool_mb or 0) if self._tuning is not None else 0
         if not mb:
             return {}
         kw = {"gpu_pool_mb": int(mb)}
@@ -2904,12 +2889,12 @@ class Pipeline:
         return lib.host(crop), lib.host(flip)
 
     def _stage_pool(self) -> CpuPool:
-        """The worker pool of this CPU pipeline's built-in stages: `Tuning.stage_threads` threads, else the cores.
+        """The worker pool of this CPU pipeline's built-in stages: `Tuning.stages.threads` threads, else the cores.
 
         One per pipeline (made on first use), so the knob holds and pipelines in one process do not share
         workers."""
-        n = (self._process_cores() if self._tuning is None or self._tuning.stage_threads is None
-             else int(self._tuning.stage_threads))
+        n = (self._process_cores() if self._tuning is None or self._tuning.stages.threads is None
+             else int(self._tuning.stages.threads))
         pool = self._state.get("_stage_pool")
         if pool is None or pool.threads != max(1, n):
             pool = self._state["_stage_pool"] = _forebay.CpuPool(n)
@@ -2965,7 +2950,8 @@ class Pipeline:
             clip_frames=im.clips.frames if im.clips else 0,
             clip_units=im.clips._units_wire() if im.clips else None,
             clip_jitter=im.clips.jitter if im.clips else (0.0, 0.0),
-            clip_extra=im.clips.extra._wire() if im.clips and im.clips.extra else None, staging_mb=im.staging_mb,
+            clip_extra=im.clips.extra._wire() if im.clips and im.clips.extra else None,
+            staging_mb=(self._tuning.image.staging_mb or 0) if self._tuning is not None else 0,
             clip_extra_rows=list(im.clips.units.extra_row) if im.clips and im.clips.units.extra_row else None,
             format=im.format.value, blob=im.column, **(_decompress_args(im, self._device is not None) if gpu else {}),
             **({"jpeg_decode": im.jpeg.value, "jpeg_share": im.jpeg_share, "nvjpeg_lib": _nvjpeg_path()}
@@ -2986,9 +2972,7 @@ class Pipeline:
         """A CPU image lane: the GPU-only options raise (named), never fall back."""
         x = im.clips.extra if im.clips else None
         fbzc = im.format is ImageFormat.FBZC or (x is not None and x.codec is Codec.FBZC)
-        mb = (self.plan.window.gpu_pool_mb or 0) if self.plan.window is not None else 0
-        if self._tuning is not None and self._tuning.gpu_pool_mb is not None:
-            mb = int(self._tuning.gpu_pool_mb)
+        mb = (self._tuning.image.gpu_pool_mb or 0) if self._tuning is not None and self.plan.window is not None else 0
         gpu_only = [(im.resize is Resize.GPU, "resize=forebay.Resize.GPU"), (im.jpeg is not Jpeg.CPU, f"jpeg={im.jpeg!r}"),
                     (fbzc and im.decompress is Decompress.GPU, "decompress=forebay.Decompress.GPU"),
                     (mb > 0, f"a GPU decoded pool (gpu_pool_mb={mb})")]

@@ -103,7 +103,8 @@ def test_video_on_cpu_every_codec(vds):
     # Every row decodes (H.264, HEVC, AV1 4:2:0, H.264 4:4:4 BT.709), deterministic whatever the threads.
     rows = set()
     a = _take(_video(vds, plan=dict(seed=1, shuffle=fb.Shuffle.NONE)), 2)
-    b = _take(_video(vds, plan=dict(seed=1, shuffle=fb.Shuffle.NONE), cpu_threads=1), 2)
+    b = _take(_video(vds, plan=dict(seed=1, shuffle=fb.Shuffle.NONE))
+              .tuned(fb.Tuning(video=fb.tuning.Video(cpu_decoders=1))), 2)
     for x, y in zip(a, b):
         assert x["failures"] == 0 and x["video"].std() > 0
         assert np.array_equal(x["video"], y["video"]) and list(x["start"]) == list(y["start"])
@@ -153,7 +154,7 @@ def test_video_gpu_only_options_raise_on_cpu(vds):
             _take(_video(vds, **kw), 1)
     with pytest.raises(RuntimeError, match="gpu_pool_mb"):
         _take(fb.Pipeline(fb.Plan(fb.Dataset(vds), batch=4)).video(frames=4, size=32).to_numpy(
-            tuning=fb.Tuning(gpu_pool_mb=64)), 1)
+            tuning=fb.Tuning(video=fb.tuning.Video(gpu_pool_mb=64))), 1)
     with pytest.raises(RuntimeError, match="NVDEC sessions"):
         _forebay.VideoLane(vds, 4, 4, device=None, sessions=1)
 

@@ -11,7 +11,7 @@ kw = dict(endpoint="http://localhost:9000") if uri.startswith("s3") else {}
 
 def pipe(start=0, **plan):
     p = (fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), batch=8, **plan)).video(frames=16, stride=4, size=(224, 224))
-         .to_torch("cuda:0", lookahead=4))
+         .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(lookahead=4))))
     return (p.iter(start_step=start) if start else p), p
 
 

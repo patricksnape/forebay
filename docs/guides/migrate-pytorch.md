@@ -14,7 +14,7 @@ both on the same toy data, and lists what has no counterpart.
 | `sampler`, `shuffle=`, `DistributedSampler`, `set_epoch` | [`Plan(shuffle=, rank=, seed=)`][forebay.Plan] |
 | `WeightedRandomSampler`, class re-sampling | `Plan(weights=forebay.Balance(...) / forebay.RepeatFactor(...) / forebay.Weight(...), where=)` ([Sampling](../concepts/sampling.md)) |
 | `batch_size`, `collate_fn` | `Plan(batch=)` (global); the batch is a dict; [`.map`][forebay.Pipeline.map] |
-| `num_workers`, `prefetch_factor`, `pin_memory`, `persistent_workers` | native threads: `to_torch(threads=, lookahead=, max_batches_out=, prefetch=)`, [`forebay.Tuning`][forebay.Tuning] |
+| `num_workers`, `prefetch_factor`, `pin_memory`, `persistent_workers` | native threads: [`forebay.tuning.Loader(threads=, lookahead=, max_batches_out=, prefetch=)`][forebay.tuning.Loader] in a [`forebay.Tuning`][forebay.Tuning] |
 | `transforms` (torchvision v2, timm, albumentations) | the image lane and [`.augment`][forebay.Pipeline.augment] ([table below](#transforms)) |
 | mid-epoch resume | `pipe.state_dict()` / `load_state_dict()` |
 
@@ -75,8 +75,8 @@ What corresponds to what:
 | `batch_size` | `Plan(batch=)` | **global**: with `DistributedSampler` torch's `batch_size` is per rank, forebay's `batch` is the sum over ranks (`batch = per_gpu * world_size`; it must divide) |
 | `shuffle=True` | `Plan(shuffle=forebay.Shuffle.GLOBAL)` (default) | `shuffle=False` is `forebay.Shuffle.NONE`; the others trade randomness for fewer reads ([Shuffling and IO cost](../concepts/shuffle.md)) |
 | `sampler`, `batch_sampler` | `Plan(where=, weights=, rule=, window=, units=, epoch_size=)` | declarative, not a Python object: see [Sampling and balance](../concepts/sampling.md) |
-| `num_workers` | `to_torch(threads=)` | threads in your process, default one per core of this process's CPU affinity / cgroup limit |
-| `prefetch_factor` | `to_torch(lookahead=)`, `max_batches_out=` | `lookahead`: batches planned and read ahead; `max_batches_out`: finished batches held |
+| `num_workers` | `forebay.tuning.Loader(threads=)` | threads in your process, default one per core of this process's CPU affinity / cgroup limit |
+| `prefetch_factor` | `forebay.tuning.Loader(lookahead=, max_batches_out=)` | `lookahead`: batches planned and read ahead; `max_batches_out`: finished batches held |
 | `pin_memory` | (always, internally) | |
 | `persistent_workers` | (nothing to persist) | lanes start when iteration starts; see [epochs](#samplers-shuffling-epochs) |
 | `collate_fn` | the lane's batch layout; `.map`; `.python(collate=)` | [below](#batches-and-collate) |
@@ -119,7 +119,7 @@ Differences to know:
   (`bytes(x)` to keep it), and `sample["rng"]` is a NumPy generator seeded per sample, deterministic for any
   thread count, rank layout or resume (use it instead of the global RNG; there is no `worker_init_fn`).
 - It runs in threads, not processes, so pure-Python work serialises on the GIL; libraries that release it
-  (PIL decoding, OpenCV, NumPy) scale with `threads=`. `explain()` says when the function's threads are the
+  (PIL decoding, OpenCV, NumPy) scale with `forebay.tuning.Python(threads=)`. `explain()` says when the function's threads are the
   limit. The built-in lanes have no such limit, which is where the speed-ups in the [zoo](../examples/index.md)
   come from; `.python` is the escape hatch, not the fast path
   ([Custom kernels and .map](kernels.md#which-to-use)).
@@ -242,7 +242,7 @@ In forebay every draw is a function of `(seed, the sample's stream position, op)
 
 ```text
 threads=2 lookahead=2 vs threads=8 lookahead=8: True
-Tuning(staging_buffers=8, threads=4, lookahead=6)
+Tuning(loader.threads=4, loader.lookahead=6, image.staging_buffers=8)
 ```
 
 Pick `threads` for the machine, not the model: `forebay.tune(pipe)` sweeps the loader and IO knobs on yours and

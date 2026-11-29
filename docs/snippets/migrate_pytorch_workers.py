@@ -16,12 +16,14 @@ def first_steps(pipe, n=3):
             return out
 
 
-few = first_steps(base.to_torch("cuda:0", threads=2, lookahead=2))
-many = first_steps(base.to_torch("cuda:0", threads=8, lookahead=8, max_batches_out=6, prefetch=1))
+few = forebay.Tuning(loader=forebay.tuning.Loader(threads=2, lookahead=2))
+many = forebay.Tuning(loader=forebay.tuning.Loader(threads=8, lookahead=8, max_batches_out=6, prefetch=1))
+few, many = first_steps(base.to_torch("cuda:0", tuning=few)), first_steps(base.to_torch("cuda:0", tuning=many))
 print("threads=2 lookahead=2 vs threads=8 lookahead=8:",
       all(a[0] == b[0] and torch.equal(a[1], b[1]) for a, b in zip(few, many)))
 
-# The same knobs as a saved, per-machine profile (forebay.tune measures one; the tuning wins over the arguments).
-profile = forebay.Tuning(threads=4, lookahead=6, staging_buffers=8)
+# The same knobs, as a per-machine profile to save and load (forebay.tune measures one).
+profile = forebay.Tuning(loader=forebay.tuning.Loader(threads=4, lookahead=6),
+                         image=forebay.tuning.Image(staging_buffers=8))
 print(profile)
 pipe = base.to_torch("cuda:0", tuning=profile)

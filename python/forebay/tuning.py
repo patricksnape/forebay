@@ -1,24 +1,16 @@
-"""Machine tuning: runtime settings, never compiled in.
+"""Machine tuning: every knob that changes how fast the loader runs, never what it delivers.
 
-The IO knobs whose best values depend on the machine (cores, L3 size, DRAM and PCIe bandwidth, NIC,
-store latency) are settings of `Tuning`.
+The best values depend on the machine (cores, cache sizes, memory and PCIe bandwidth, NIC, store latency), so
+they are runtime settings of a `Tuning`, grouped in sections, and never compiled in. Options that change the
+batches (sizes, crops, codecs) stay on the lanes.
 
-    t = forebay.Tuning(io_threads=4, local_staged_mb=8)          # by hand
+    t = forebay.Tuning(loader=forebay.tuning.Loader(threads=8))   # by hand
     rep = forebay.tune(pipe)                                      # measured on this machine, on this pipeline
     print(rep.text()); rep.tuning.save("~/.config/forebay/tuning-gpu0.json")
     pipe = pipe.to_torch("cuda:0", tuning=forebay.Tuning.load("~/.config/forebay/tuning-gpu0.json"))
 
-A field left None keeps the lane's default. Files are read only when you load them (no
-environment variables, no implicit config). Pipeline.explain() shows the tuning in effect.
-
-Knobs: io_threads (IO runtime workers per lane: page-cache copies and transfers run on them),
-part_mb (reads above this split into parallel parts), chunk_mb (tensor streaming chunk),
-local_staged_mb / remote_staged_mb (tensor lane bytes in flight: small for local files so staged
-chunks stay in L3, latency x bandwidth for remote stores), local_window / remote_window (chunks
-in flight per streamed read), inline_first (sequential readers), max_inflight_mb,
-steps_in_flight (python stage: steps read at once), decoded_pool_mb (audio / patches: host decoded
-pool), gpu_pool_mb (video / images: GPU decoded pool), threads / lookahead / max_batches_out / io_limit (to_torch's knobs; override the pipeline's
-when set), stage_threads (the built-in stages' worker threads on the CPU).
+A field left None keeps its default. Files are read only when you load them (no environment variables, no
+implicit config). Pipeline.explain() shows the tuning in effect.
 """
 from __future__ import annotations
 
@@ -43,200 +35,358 @@ _MB = 1 << 20
 
 
 @dataclass(frozen=True)
-class Tuning:
-    """Machine-dependent IO and loader knobs, set at run time and never compiled in.
-
-    The best values depend on the machine (cores, L3 size, DRAM and PCIe bandwidth, NIC, store
-    latency). Every field defaults to `None`, which keeps the lane's own default. Measure a machine's
-    values with [`forebay.tune`][forebay.tune], save them with `save`, and pass the loaded tuning to
-    `Pipeline.to_torch(tuning=)`. Files are read only when you call `load` (no environment
-    variables, no implicit config). `Pipeline.explain()` shows the tuning in effect.
-
-    ```python
-    t = forebay.Tuning(io_threads=4, local_staged_mb=8)           # by hand
-    rep = forebay.tune(pipe)                                      # measured on this machine and pipeline
-    rep.tuning.save("~/.config/forebay/tuning-gpu0.json")
-    pipe = pipe.to_torch("cuda:0", tuning=forebay.Tuning.load("~/.config/forebay/tuning-gpu0.json"))
-    ```
+class Loader:
+    """The loader as a whole.
 
     Args:
-        io_threads: Worker threads of the lane's IO runtime (page-cache copies and transfers run on
-            them). Raise it when IO is the binding stage and cores are free.
-        part_mb: Reads larger than this (MiB; scheduler default 8) are split into parallel parts. Smaller parts spread one
-            large read over more connections or threads; larger ones cut request overhead.
-        chunk_mb: Tensor lane streaming chunk (MiB; lane default 1).
-        local_staged_mb: Tensor lane, local files: MiB of tensor bytes staged in flight (lane default
-            8). Keep it small so staged chunks stay in L3 between the read that fills them and the
-            copy that drains them.
-        remote_staged_mb: Tensor lane, remote stores: MiB staged in flight (lane default 64). Size it
-            to latency x bandwidth of the store.
-        local_window: Tensor lane, local files: chunks in flight per streamed read (default 2).
-        remote_window: Tensor lane, remote stores: chunks in flight per streamed read (default 8).
-        inline_first: Poll single-part reads once on the caller's task first (default off). Helps
-            sequential readers on page-cache hits; hurts callers that issue many reads from one task.
-        max_inflight_mb: Cap on MiB requested but not yet received (scheduler default 512). About
-            target bandwidth x round-trip time.
-        steps_in_flight: Python stage: steps whose reads run at once (default 2; 1 = one step after
-            another).
-        staging_buffers: Image lane: pinned staging regions, i.e. batches between IO and upload at
-            once (default 6; 3 left the baked-ImageNet lane at 15k img/s, 8 reached 22k).
-        decode_chunk: Image lane: decode jobs a decode thread takes per pull from the shared queue
-            (default 1). One lock per chunk instead of per image cuts contention at high thread
-            counts, at the cost of a few items of tail per batch.
-        hw_jpeg_batch: Image lane with `jpeg=forebay.Jpeg.HARDWARE`: images per batched nvJPEG call
-            (default 64; short chunks are padded to it).
-        hw_jpeg_workers: Image lane with `jpeg=forebay.Jpeg.HARDWARE`: batched nvJPEG workers (default 4).
-        read_arena_mb: Image lane: read arena in MiB (default: local item reads use 2 x the bytes of
-            the batches in flight, 32 to 256 MiB; remote reads, clips and window plans 256 MiB).
-        cpu_decode_nice: Video lane (hybrid): nice value of the CPU decode workers relative to the
-            NVDEC sessions (default 5). The sessions need a little CPU (parsing, feeding) to keep
-            the decoder busy and lose it to a full set of CPU decoders otherwise. 0 = same priority.
-        cpu_decoders: Video lane (`decode=forebay.VideoDecode.CPU` or `HYBRID`): CPU decode workers.
-            Overrides `.video(cpu_threads=)`.
-        hybrid_extra_mb: Video lane (hybrid): VRAM in MiB for the output batches CPU workers decode
-            ahead into (default 1024).
-        decoded_pool_mb: Audio and patches lanes: host decoded pool in MiB (default 0, off). Keeps a
-            row's decoded samples (audio) or a volume's decompressed chunks (patches, CPU
-            decompression) so later uses skip the decode. Outputs never depend on it;
-            `plan_view()` models its hits (`pool_hit`).
-        gpu_pool_mb: Video, and images with a window plan: GPU decoded pool in MiB of VRAM (default 0,
-            off). Video: a clip's shown frames at full resolution serve later uses of the same
-            frames of the same video (keyframe-aligned clips of oversampled videos repeat; random
-            starts do not). Images: overrides `Window(gpu_pool_mb)`. `plan_view(resolve=True)` models
-            its hits.
-        threads: The loader's decode / worker threads (`to_torch`'s `threads`). Set here, it overrides
-            the pipeline's value, so one saved Tuning is a whole machine profile.
-        lookahead: Batches read ahead (`to_torch`'s `lookahead`); overrides the pipeline's value.
-        max_batches_out: Finished batches held (`to_torch`'s `max_batches_out`); overrides the
-            pipeline's value.
-        io_limit: IO concurrency (`to_torch`'s `io_limit`); overrides the pipeline's value.
-        stage_threads: Worker threads of the built-in stages (`.augment`, `.geometric`, `.mixup`,
-            `.mosaic`, `.heatmaps`) on a CPU pipeline (default: all cores). The pipeline owns a
-            pool of this many threads; the lanes' decode threads (`threads`) run beside it. GPU
-            pipelines do not use it.
+        threads: Decode / worker threads per lane (default: this process's share of the cores,
+            `forebay.host.cores()` divided among a data-parallel plan's ranks on this machine and among the lanes
+            of a device list).
+        lookahead: Batches planned and read ahead (default 4; video counts batches, at least 16 and 32 items
+            in hybrid decode).
+        max_batches_out: Finished batches the lanes hold at once (default 4).
+        prefetch: Batches gathered (and mapped) ahead on helper threads. Default: 2 without map stages (the
+            lanes' uploads and kernels are then issued off the training loop's thread, so per-step host syncs
+            in the loop do not delay them) and 2 when a stage does GIL-free host work (`.text` with
+            `forebay.Tokenizer`), else 0 (GIL-bound Python stages run inline). Each prefetched batch holds two
+            more lane output buffers.
     """
 
+    threads: int | None = None
+    lookahead: int | None = None
+    max_batches_out: int | None = None
+    prefetch: int | None = None
+
+
+@dataclass(frozen=True)
+class IO:
+    """Reads: concurrency, the IO runtime, request sizes.
+
+    Args:
+        io_limit: Concurrent IO requests (default 16; remote stores: about latency x request rate).
+        io_threads: Worker threads of a lane's IO runtime (page-cache copies and transfers run on them). Raise
+            it when IO is the binding stage and cores are free.
+        part_mb: Reads larger than this (MiB; default 8) are split into parallel parts. Smaller parts spread one
+            large read over more connections or threads; larger ones cut request overhead.
+        max_inflight_mb: MiB requested but not yet received (default 512). About target bandwidth x round-trip
+            time.
+        inline_first: Poll single-part reads once on the caller's task first (default off). Helps sequential
+            readers on page-cache hits; hurts callers that issue many reads from one task.
+    """
+
+    io_limit: int | None = None
     io_threads: int | None = None
     part_mb: float | None = None
+    max_inflight_mb: float | None = None
+    inline_first: bool | None = None
+
+
+@dataclass(frozen=True)
+class Image:
+    """The image lane.
+
+    Args:
+        staging_mb: Pinned staging per batch buffer, MiB (default 0: the output size, grown as needed; items
+            that do not fit spill, and `explain()` reports it). Clips of full frames need it sized.
+        staging_buffers: Pinned staging regions, i.e. batches between IO and upload at once (default 6).
+        decode_chunk: Decode jobs a decode thread takes per pull from the shared queue (default 1). One lock
+            per chunk instead of per image cuts contention at high thread counts, at the cost of a few items of
+            tail per batch.
+        read_arena_mb: Read arena in MiB (default: local item reads use 2 x the bytes of the batches in flight,
+            32 to 256 MiB; remote reads, clips and window plans 256 MiB).
+        hw_jpeg_batch: With `jpeg=forebay.Jpeg.HARDWARE`: images per batched nvJPEG call (default 64; short
+            chunks are padded to it).
+        hw_jpeg_workers: With `jpeg=forebay.Jpeg.HARDWARE`: batched nvJPEG workers (default 4).
+        gpu_pool_mb: With a window plan: GPU decoded pool in MiB of VRAM (default 0, off). Further uses of a
+            read are cut from the whole decoded image (a fresh crop / flip) without decoding again; images then
+            decode whole at full resolution, hit or miss, so the output never depends on the pool.
+            `plan_view(resolve=True)` models its hits.
+    """
+
+    staging_mb: int | None = None
+    staging_buffers: int | None = None
+    decode_chunk: int | None = None
+    read_arena_mb: float | None = None
+    hw_jpeg_batch: int | None = None
+    hw_jpeg_workers: int | None = None
+    gpu_pool_mb: int | None = None
+
+
+@dataclass(frozen=True)
+class Video:
+    """The video lane.
+
+    Args:
+        sessions: NVDEC decoder sessions per lane (default 3; a GPU with several NVDEC engines takes more).
+        cpu_decoders: CPU decode workers with `decode=forebay.VideoDecode.CPU` or `HYBRID` (default: on the
+            CPU the loader's threads, on a GPU half the cores).
+        cpu_decode_nice: Hybrid decode: nice value of the CPU decode workers relative to the NVDEC sessions
+            (default 5). The sessions need a little CPU (parsing, feeding) to keep the decoder busy and lose it
+            to a full set of CPU decoders otherwise. 0 = same priority.
+        hybrid_extra_mb: Hybrid decode: VRAM in MiB for the output batches CPU workers decode ahead into
+            (default 1024).
+        gpu_pool_mb: GPU decoded pool in MiB of VRAM (default 0, off): a clip's shown frames at full resolution
+            serve later uses of the same frames of the same video (keyframe-aligned clips of oversampled videos
+            repeat; random starts do not). `plan_view(resolve=True)` models its hits.
+    """
+
+    sessions: int | None = None
+    cpu_decoders: int | None = None
+    cpu_decode_nice: int | None = None
+    hybrid_extra_mb: int | None = None
+    gpu_pool_mb: int | None = None
+
+
+@dataclass(frozen=True)
+class Tensor:
+    """The tensor lane's streaming.
+
+    Args:
+        chunk_mb: Streaming chunk (MiB; default 1).
+        local_staged_mb: Local files: MiB staged in flight (default 8). Keep it small so staged chunks stay in
+            L3 between the read that fills them and the copy that drains them.
+        remote_staged_mb: Remote stores: MiB staged in flight (default 64). Size it to latency x bandwidth.
+        local_window: Local files: chunks in flight per streamed read (default 2).
+        remote_window: Remote stores: chunks in flight per streamed read (default 8).
+    """
+
     chunk_mb: float | None = None
     local_staged_mb: float | None = None
     remote_staged_mb: float | None = None
     local_window: int | None = None
     remote_window: int | None = None
-    inline_first: bool | None = None
-    max_inflight_mb: float | None = None
-    steps_in_flight: int | None = None
-    staging_buffers: int | None = None
-    decode_chunk: int | None = None
-    hw_jpeg_batch: int | None = None
-    hw_jpeg_workers: int | None = None
-    read_arena_mb: float | None = None
-    cpu_decode_nice: int | None = None
-    cpu_decoders: int | None = None
-    hybrid_extra_mb: int | None = None
+
+
+@dataclass(frozen=True)
+class Pools:
+    """Host decoded pools.
+
+    Args:
+        decoded_pool_mb: Audio and patches lanes: host decoded pool in MiB (default 0, off). Keeps a row's
+            decoded samples (audio) or a volume's decompressed chunks (patches, CPU decompression) so later
+            uses skip the decode. Outputs never depend on it; `plan_view()` models its hits (`pool_hit`).
+    """
+
     decoded_pool_mb: int | None = None
-    gpu_pool_mb: int | None = None
+
+
+@dataclass(frozen=True)
+class Stages:
+    """The built-in stages on the CPU.
+
+    Args:
+        threads: Worker threads of `.augment`, `.geometric`, `.mixup`, `.mosaic` and `.heatmaps` on a CPU
+            pipeline (default: the process's cores): a pool of the pipeline's own, beside the lanes' decode
+            threads. GPU pipelines do not use it.
+    """
+
+    threads: int | None = None
+
+
+@dataclass(frozen=True)
+class Python:
+    """The Python lane (`.python(fn)`).
+
+    Args:
+        threads: Threads calling `fn` (default 8).
+        lookahead: Steps planned ahead (default 4).
+        steps_in_flight: Steps whose reads run at once (default 2; 1 = one step after another).
+    """
+
     threads: int | None = None
     lookahead: int | None = None
-    max_batches_out: int | None = None
-    io_limit: int | None = None
-    stage_threads: int | None = None
+    steps_in_flight: int | None = None
+
+
+@dataclass(frozen=True)
+class Text:
+    """A `.text` stage, in `Tuning.text` under the stage's output name.
+
+    Args:
+        workers: Processes to tokenize in (default 0: the consumer's thread).
+    """
+
+    workers: int | None = None
+
+
+#: The sections of a Tuning: field name to its class (`text` is a dict of `Text` by output name).
+SECTIONS: dict[str, type] = {"loader": Loader, "io": IO, "image": Image, "video": Video, "tensor": Tensor,
+                             "pools": Pools, "stages": Stages, "python": Python}
+
+
+@dataclass(frozen=True)
+class Tuning:
+    """Every knob that changes how fast the loader runs and never what it delivers, in sections.
+
+    The best values depend on the machine (cores, cache sizes, memory and PCIe bandwidth, NIC, store latency):
+    measure them with [`forebay.tune`][forebay.tune], save them with `save`, and pass the loaded tuning to an
+    output (`pipe.to_torch(tuning=)`). Every field defaults to `None`, which keeps the default. Files are read
+    only when you call `load` (no environment variables, no implicit config). `Pipeline.explain()` shows the
+    tuning in effect.
+
+    ```python
+    t = forebay.Tuning(loader=forebay.tuning.Loader(threads=12),
+                       image=forebay.tuning.Image(staging_buffers=8),
+                       text={"caption": forebay.tuning.Text(workers=4)})
+    rep = forebay.tune(pipe)                                      # measured on this machine and pipeline
+    rep.tuning.save("~/.config/forebay/tuning-gpu0.json")
+    pipe = pipe.to_torch("cuda:0", tuning=forebay.Tuning.load("~/.config/forebay/tuning-gpu0.json"))
+    ```
+
+    A knob is named by its section and field, `"loader.threads"` (`"text.caption.workers"` for a text
+    stage): in `set()`, in `forebay.tune`'s grid and report, and in saved files.
+
+    Args:
+        loader: [`Loader`][forebay.tuning.Loader]: threads, look-ahead, batches out, prefetch.
+        io: [`IO`][forebay.tuning.IO]: concurrency, the IO runtime, request sizes.
+        image: [`Image`][forebay.tuning.Image]: the image lane's staging, decode queue, nvJPEG, GPU pool.
+        video: [`Video`][forebay.tuning.Video]: NVDEC sessions, CPU decoders, hybrid decode, GPU pool.
+        tensor: [`Tensor`][forebay.tuning.Tensor]: the tensor lane's streaming.
+        pools: [`Pools`][forebay.tuning.Pools]: host decoded pools (audio, patches).
+        stages: [`Stages`][forebay.tuning.Stages]: the built-in stages' threads on the CPU.
+        python: [`Python`][forebay.tuning.Python]: the Python lane.
+        text: [`Text`][forebay.tuning.Text] per `.text` stage, by its output name.
+    """
+
+    loader: Loader = field(default_factory=Loader)
+    io: IO = field(default_factory=IO)
+    image: Image = field(default_factory=Image)
+    video: Video = field(default_factory=Video)
+    tensor: Tensor = field(default_factory=Tensor)
+    pools: Pools = field(default_factory=Pools)
+    stages: Stages = field(default_factory=Stages)
+    python: Python = field(default_factory=Python)
+    text: Mapping[str, Text] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        for name, cls in SECTIONS.items():
+            if not isinstance(getattr(self, name), cls):
+                raise TypeError(f"forebay.Tuning({name}=): a forebay.tuning.{cls.__name__} "
+                                f"(got {type(getattr(self, name)).__name__})")
+        for k, v in self.text.items():
+            if not isinstance(k, str) or not isinstance(v, Text):  # type: ignore[redundant-expr]  # (callers' types)
+                raise TypeError("forebay.Tuning(text=): {output name: forebay.tuning.Text(...)}")
+
+    def get(self, knob: str) -> Any:
+        """Return the value of `knob` (`"loader.threads"`, `"text.caption.workers"`); `None` when unset."""
+        parts = knob.split(".")
+        if parts[0] == "text":
+            t = self.text.get(parts[1])
+            return None if t is None else getattr(t, parts[2])
+        return getattr(getattr(self, parts[0]), parts[1])
+
+    def with_knob(self, knob: str, value: Any) -> Tuning:
+        """Return this tuning with `knob` (`"loader.threads"`, `"text.caption.workers"`) set to `value`."""
+        parts = knob.split(".")
+        if parts[0] == "text":
+            text = dict(self.text)
+            text[parts[1]] = replace(text.get(parts[1], Text()), **{parts[2]: value})
+            return replace(self, text=text)
+        if parts[0] not in SECTIONS or len(parts) != 2:
+            raise ValueError(f"unknown tuning knob {knob!r}")
+        return replace(self, **{parts[0]: replace(getattr(self, parts[0]), **{parts[1]: value})})
+
+    def set(self) -> dict[str, Any]:
+        """Return the knobs that are set, by dotted name (`{"loader.threads": 8, ...}`)."""
+        out: dict[str, Any] = {}
+        for name in SECTIONS:
+            for k, v in asdict(getattr(self, name)).items():
+                if v is not None:
+                    out[f"{name}.{k}"] = v
+        for out_name, t in self.text.items():
+            for k, v in asdict(t).items():
+                if v is not None:
+                    out[f"text.{out_name}.{k}"] = v
+        return out
 
     def pipeline_overrides(self) -> dict[str, Any]:
-        """Return the `Pipeline` fields this tuning sets (`to_torch`'s knobs).
+        """Return the `Pipeline` fields this tuning decides: the loader's knobs and the IO concurrency.
 
-        Returns:
-            Private field name (`_threads`, `_lookahead`, `_max_batches_out`, `_io_limit`) to value,
-            for the loader knobs that are set.
-        """
-        m = {"threads": "_threads", "lookahead": "_lookahead", "max_batches_out": "_max_batches_out",
-             "io_limit": "_io_limit"}
-        return {m[k]: v for k, v in self.set().items() if k in m}
+        Every one of them, unset ones at their defaults, so a pipeline's knobs are always its tuning's."""
+        lo = self.loader
+        return {"_threads": lo.threads, "_prefetch": lo.prefetch,
+                "_lookahead": 4 if lo.lookahead is None else lo.lookahead,
+                "_max_batches_out": 4 if lo.max_batches_out is None else lo.max_batches_out,
+                "_io_limit": 16 if self.io.io_limit is None else self.io.io_limit}
 
     def lane_kw(self, lane: str) -> dict[str, int]:
-        """Return the lane arguments that live outside the IO tuning dict.
-
-        These are `decoded_pool_mb` (audio and patches lanes) and `gpu_pool_mb` (video and image
-        lanes).
+        """Return the lane arguments that live outside the IO tuning dict: decoded and GPU pools.
 
         Args:
-            lane: Lane name: `"audio"`, `"patches"`, `"video"` or `"image"`; other lanes get none.
-
-        Returns:
-            `{"decoded_pool_mb": int}` or `{"gpu_pool_mb": int}` when set for `lane`, else empty.
-        """
-        if lane in ("audio", "patches") and self.decoded_pool_mb is not None:
-            return {"decoded_pool_mb": int(self.decoded_pool_mb)}
-        if lane in ("video", "image") and self.gpu_pool_mb is not None:
-            return {"gpu_pool_mb": int(self.gpu_pool_mb)}
+            lane: `"audio"`, `"patches"`, `"video"` or `"image"`; other lanes get none."""
+        if lane in ("audio", "patches") and self.pools.decoded_pool_mb is not None:
+            return {"decoded_pool_mb": int(self.pools.decoded_pool_mb)}
+        if lane == "video" and self.video.gpu_pool_mb is not None:
+            return {"gpu_pool_mb": int(self.video.gpu_pool_mb)}
+        if lane == "image" and self.image.gpu_pool_mb is not None:
+            return {"gpu_pool_mb": int(self.image.gpu_pool_mb)}
         return {}
 
     def as_kw(self) -> dict[str, int | bool]:
-        """Return the lanes' `tuning` argument.
-
-        Returns:
-            The IO knobs under the lane keyword names, with sizes converted from MiB to bytes. Knobs
-            left `None` are omitted.
-        """
+        """Return the lanes' `tuning` argument: the IO knobs under the lanes' names, sizes in bytes."""
         def b(v: float | None) -> int | None:
             return None if v is None else int(v * _MB)
 
-        kw = dict(io_threads=self.io_threads, part_size=b(self.part_mb), chunk=b(self.chunk_mb),
-                  local_staged=b(self.local_staged_mb), remote_staged=b(self.remote_staged_mb),
-                  local_window=self.local_window, remote_window=self.remote_window, inline_first=self.inline_first,
-                  max_inflight_bytes=b(self.max_inflight_mb), staging_buffers=self.staging_buffers,
-                  decode_chunk=self.decode_chunk, hw_jpeg_batch=self.hw_jpeg_batch,
-                  hw_jpeg_workers=self.hw_jpeg_workers,
-                  read_arena=b(self.read_arena_mb),
-                  cpu_decode_nice=self.cpu_decode_nice, hybrid_extra_mb=self.hybrid_extra_mb)
+        io, im, te, vi = self.io, self.image, self.tensor, self.video
+        kw = dict(io_threads=io.io_threads, part_size=b(io.part_mb), chunk=b(te.chunk_mb),
+                  local_staged=b(te.local_staged_mb), remote_staged=b(te.remote_staged_mb),
+                  local_window=te.local_window, remote_window=te.remote_window, inline_first=io.inline_first,
+                  max_inflight_bytes=b(io.max_inflight_mb), staging_buffers=im.staging_buffers,
+                  decode_chunk=im.decode_chunk, hw_jpeg_batch=im.hw_jpeg_batch, hw_jpeg_workers=im.hw_jpeg_workers,
+                  read_arena=b(im.read_arena_mb), cpu_decode_nice=vi.cpu_decode_nice,
+                  hybrid_extra_mb=vi.hybrid_extra_mb)
         return {k: v for k, v in kw.items() if v is not None}
 
-    def set(self) -> dict[str, Any]:
-        """Return the fields that are set.
-
-        Returns:
-            Field name to value, for every field that is not `None`.
-        """
-        return {k: v for k, v in asdict(self).items() if v is not None}
-
     def save(self, path: str, note: str | None = None) -> str:
-        """Write the set fields to a JSON file, creating its directory.
+        """Write the set knobs to a JSON file (sections as objects), creating its directory.
 
         Args:
             path: Destination; `~` is expanded.
-            note: Free text stored beside the tuning (for example the machine and pipeline it was
-                measured on).
+            note: Free text stored beside the tuning (for example the machine and pipeline it was measured on).
 
         Returns:
-            The expanded path written.
-        """
+            The expanded path written."""
+        nested: dict[str, Any] = {}
+        for knob, v in self.set().items():
+            *keys, last = knob.split(".")
+            d = nested
+            for k in keys:
+                d = d.setdefault(k, {})
+            d[last] = v
         path = os.path.expanduser(path)
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         with open(path, "w") as f:
-            json.dump({"tuning": self.set(), "note": note}, f, indent=1)
+            json.dump({"tuning": nested, "note": note}, f, indent=1)
         return path
 
     @staticmethod
-    def load(path: str) -> "Tuning":
+    def load(path: str) -> Tuning:
         """Read a tuning saved by `save`.
 
         Args:
-            path: JSON file; `~` is expanded. A bare dict of fields is accepted too.
+            path: JSON file; `~` is expanded.
 
         Returns:
             The loaded `Tuning`.
 
         Raises:
-            ValueError: The file has keys that are not `Tuning` fields.
-        """
+            ValueError: The file has sections or keys that are not `Tuning`'s."""
         with open(os.path.expanduser(path)) as f:
             d = json.load(f)
         d = d.get("tuning", d)
-        names = {f.name for f in fields(Tuning)}
-        unknown = set(d) - names
+        unknown = set(d) - set(SECTIONS) - {"text"}
         if unknown:
-            raise ValueError(f"{path}: unknown tuning keys {sorted(unknown)}")
-        return Tuning(**d)
+            raise ValueError(f"{path}: unknown tuning sections {sorted(unknown)}")
+        kw: dict[str, Any] = {}
+        for name, cls in SECTIONS.items():
+            if name in d:
+                bad = set(d[name]) - {f.name for f in fields(cls)}
+                if bad:
+                    raise ValueError(f"{path}: unknown keys {sorted(bad)} in section {name!r}")
+                kw[name] = cls(**d[name])
+        if "text" in d:
+            kw["text"] = {k: Text(**v) for k, v in d["text"].items()}
+        return Tuning(**kw)
 
     def __str__(self) -> str:
         s = self.set()
@@ -248,7 +398,7 @@ class Trial:
     """One knob value that `forebay.tune` measured.
 
     Args:
-        knob: The `Tuning` field varied.
+        knob: The knob varied, by dotted name (`"loader.threads"`).
         value: The value tried.
         rate: Median rate over the runs (samples/s).
         runs: The rate of each run.
@@ -325,49 +475,54 @@ def default_grid(pipe: "Pipeline") -> dict[str, list[int]]:
         pipe: The pipeline to tune.
 
     Returns:
-        `Tuning` field name to the ascending values to try. Remote sources get remote knobs
-        (`remote_staged_mb`, `remote_window`, `io_limit`), local ones local knobs.
-    """
+        Dotted knob name (`"loader.threads"`) to the ascending values to try. Remote sources get remote knobs
+        (`tensor.remote_staged_mb`, `tensor.remote_window`, `io.io_limit`), local ones local knobs."""
     lanes = _lanes(pipe)
     uri = pipe.plan.source.uri
     remote = "://" in uri and not uri.startswith("file://")
     g: dict[str, list[int]] = {}
+    c = cores()
     if "tensor" in lanes:
         if remote:
-            g["remote_staged_mb"] = [32, 64, 128, 256]
-            g["remote_window"] = [4, 8, 16]
+            g["tensor.remote_staged_mb"] = [32, 64, 128, 256]
+            g["tensor.remote_window"] = [4, 8, 16]
         else:
-            g["local_staged_mb"] = [4, 8, 16, 32]
-            g["local_window"] = [1, 2, 4]
+            g["tensor.local_staged_mb"] = [4, 8, 16, 32]
+            g["tensor.local_window"] = [1, 2, 4]
     if "python" in lanes:
-        g["steps_in_flight"] = [1, 2, 3, 4]
-    if lanes & {"image", "python", "patches", "audio"}:
-        c = cores()                 # (A100 box: as-is peaked at 3/4 of the cores, a bake at all of them)
-        g["threads"] = sorted({max(2, c // 2), max(2, 3 * c // 4), c, 3 * c // 2})
+        g["python.steps_in_flight"] = [1, 2, 3, 4]
+        g["python.threads"] = sorted({max(2, c // 2), c, 2 * c})
+    if lanes & {"image", "patches", "audio"}:
+        # (A100 box: as-is peaked at 3/4 of the cores, a bake at all of them)
+        g["loader.threads"] = sorted({max(2, c // 2), max(2, 3 * c // 4), c, 3 * c // 2})
     if "image" in lanes:
-        g["staging_buffers"] = [2, 3, 4, 6, 8]
-        g["decode_chunk"] = [1, 4, 8, 16]
+        g["image.staging_buffers"] = [2, 3, 4, 6, 8]
+        g["image.decode_chunk"] = [1, 4, 8, 16]
         assert pipe._image is not None  # (the "image" lane)
         if pipe._image.jpeg == Jpeg.HARDWARE:
-            g["hw_jpeg_batch"] = [16, 32, 64, 128]
-            g["hw_jpeg_workers"] = [1, 2, 3, 4]
-    if "video" in lanes and pipe._video is not None and pipe._video.decode != VideoDecode.NVDEC:
-        n = cores()
-        g["cpu_decoders"] = sorted({max(1, n // 4), max(1, n // 2), max(1, 2 * n // 3), max(1, 5 * n // 6)})
-        # Hybrid: CPU workers decode further ahead with more look-ahead and output batches (baked
-        # whole videos: look-ahead 64 +7%, plus a 2 GiB budget +15% for 1 GB more VRAM).
-        # (Video look-ahead counts batches, at least 16 and 32 items in hybrid.)
-        g["lookahead"] = [16, 32, 64, 128]
-        if pipe._device is not None:  # (a CPU pipeline has no hybrid output batches)
-            g["hybrid_extra_mb"] = [512, 1024, 2048]
-    # Remote stores are latency-bound: requests in flight (io_limit, the scheduler's starting
-    # concurrency) and batches read ahead are the levers (S3 + 20 ms: images at 1 GET each kept
-    # 6 decode threads 26% busy at the local grid's values).
-    g.setdefault("lookahead", [4, 8, 16, 32] if remote else [2, 4, 8])
+            g["image.hw_jpeg_batch"] = [16, 32, 64, 128]
+            g["image.hw_jpeg_workers"] = [1, 2, 3, 4]
+    if "video" in lanes and pipe._video is not None:
+        if pipe._video.decode != VideoDecode.CPU and pipe._device is not None:
+            g["video.sessions"] = [2, 3, 5, 8]   # (one per NVDEC engine and then some: the A100 has 5)
+        if pipe._video.decode != VideoDecode.NVDEC:
+            g["video.cpu_decoders"] = sorted({max(1, c // 4), max(1, c // 2), max(1, 2 * c // 3), max(1, 5 * c // 6)})
+            # Hybrid: CPU workers decode further ahead with more look-ahead and output batches (baked whole
+            # videos: look-ahead 64 +7%, plus a 2 GiB budget +15% for 1 GB more VRAM). (Video look-ahead counts
+            # batches, at least 16 and 32 items in hybrid.)
+            g["loader.lookahead"] = [16, 32, 64, 128]
+            if pipe._device is not None:  # (a CPU pipeline has no hybrid output batches)
+                g["video.hybrid_extra_mb"] = [512, 1024, 2048]
+    for out in pipe._text_outputs():
+        g[f"text.{out}.workers"] = [0, 1, 2, 4]
+    # Remote stores are latency-bound: requests in flight (io_limit, the scheduler's starting concurrency) and
+    # batches read ahead are the levers (S3 + 20 ms: images at 1 GET each kept 6 decode threads 26% busy at the
+    # local grid's values).
+    g.setdefault("loader.lookahead", [4, 8, 16, 32] if remote else [2, 4, 8])
     if remote:
-        g["io_limit"] = [16, 32, 64, 128]
-    g["io_threads"] = [1, 2, 4, 6, 8]
-    g["part_mb"] = [1, 2, 8, 32]
+        g["io.io_limit"] = [16, 32, 64, 128]
+    g["io.io_threads"] = [1, 2, 4, 6, 8]
+    g["io.part_mb"] = [1, 2, 8, 32]
     return g
 
 
@@ -436,7 +591,7 @@ def measure(pipe: "Pipeline", tuning: Tuning | None, batches: int = 100, warmup:
     Raises:
         OverBudget: The run added more than `ram_limit` of host RAM.
     """
-    p = replace(pipe, _tuning=tuning, **(tuning.pipeline_overrides() if tuning else {}))
+    p = pipe.tuned(tuning) if tuning is not None else pipe
     lib = p._lib
     t0: float | None = None
     n, nb = 0, 0
@@ -492,7 +647,8 @@ def tune(pipe: "Pipeline", grid: Mapping[str, Sequence[float]] | None = None, st
 
     Args:
         pipe: The pipeline to tune, as it will run.
-        grid: `Tuning` field name to the values to try, in sweep order. Default: `default_grid(pipe)`.
+        grid: Dotted knob name (`"loader.threads"`) to the values to try, in sweep order. Default:
+            `default_grid(pipe)`.
         start: The tuning to start from (default: the pipeline's own, else all defaults).
         batches: Batches measured per run, at least.
         warmup: Batches run before the clock starts.
@@ -526,10 +682,9 @@ def tune(pipe: "Pipeline", grid: Mapping[str, Sequence[float]] | None = None, st
     best = base
     for knob, values in grid.items():
         for v in values:
-            if getattr(cur, knob) == v:
+            if cur.get(knob) == v:
                 continue
-            knob_kw: dict[str, Any] = {knob: v}  # (Any: the knob is chosen by name at run time)
-            t = replace(cur, **knob_kw)
+            t = cur.with_knob(knob, v)
             try:
                 m, runs, gb, ram = med(t)
             except OverBudget as e:

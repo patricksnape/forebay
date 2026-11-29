@@ -22,7 +22,7 @@ def pipe(decode, pool, fit=fb.Fit.SQUASH, audio=False):
                 pad=(30, 60, 90) if fit == "contain" else None))
     if audio:
         p = p.audio(rate=16000, seconds=1.0)
-    return p.to_torch("cuda:0", tuning=fb.Tuning(gpu_pool_mb=pool) if pool else None)
+    return p.to_torch("cuda:0", tuning=fb.Tuning(video=fb.tuning.Video(gpu_pool_mb=pool)) if pool else None)
 
 
 def run(decode, pool, fit=fb.Fit.SQUASH, audio=False):

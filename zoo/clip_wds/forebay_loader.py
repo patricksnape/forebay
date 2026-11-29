@@ -14,4 +14,4 @@ def pipeline(root: str, batch: int, train: bool, tokenizer, column: str = "txt",
         p = p.image(size=224, scale=(0.9, 1.0), interpolation=forebay.Interpolation.BICUBIC)
     else:
         p = p.image(size=224, crop=forebay.Crop.CENTER, crop_resize=224, interpolation=forebay.Interpolation.BICUBIC)
-    return p.augment(forebay.Normalize(MEAN, STD)).text(column, *ops, tokenizer=tokenizer, workers=tokenize_workers)
+    return p.augment(forebay.Normalize(MEAN, STD)).text(column, *ops, tokenizer=tokenizer).tuned(forebay.Tuning(text={f"{column}_tokens": forebay.tuning.Text(workers=tokenize_workers)}))

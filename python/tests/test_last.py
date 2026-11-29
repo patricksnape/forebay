@@ -55,7 +55,7 @@ def _epoch(p, epochs=1):
 def test_partial_is_every_item_once(root, dev):
     p = _pipe(root, fb.Last.PARTIAL)
     if dev is not None:
-        p = p.to_numpy(dev, threads=2)
+        p = p.to_numpy(dev, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2)))
     assert p.epoch_bounds(0) == (0, 8) and p.epoch_bounds(1) == (8, 16) and len(p) == 8
     got = _epoch(p, 2)
     for e in (0, 1):
@@ -71,7 +71,7 @@ def test_partial_is_every_item_once(root, dev):
 def test_drop_skips_the_partial_step(root, dev):
     p = _pipe(root, fb.Last.DROP, shuffle=fb.Shuffle.NONE)
     if dev is not None:
-        p = p.to_numpy(dev, threads=2)
+        p = p.to_numpy(dev, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2)))
     assert p.epoch_bounds(1) == (7, 14)
     got = _epoch(p, 2)
     assert [g[0] for g in got] == list(range(14))
@@ -101,7 +101,7 @@ def test_partial_data_parallel_shares(root):
 def test_partial_torch_cpu(root):
     torch = pytest.importorskip("torch")
     got = []
-    it = iter(_pipe(root, fb.Last.PARTIAL).to_torch("cpu", threads=2))
+    it = iter(_pipe(root, fb.Last.PARTIAL).to_torch("cpu", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
     for step, b in it:
         got.append(b)
         if step == 7:
@@ -141,7 +141,7 @@ def test_epoch_size_without_weights(root):
 def test_partial_python_lane(root):
     """The Python lane follows the same plan: every row once, the last batch smaller."""
     p = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=B, seed=5, last=fb.Last.PARTIAL))
-         .python(lambda s: {"row2": s["row"] * 2}, threads=2))
+         .python(lambda s: {"row2": s["row"] * 2}).tuned(fb.Tuning(python=fb.tuning.Python(threads=2))))
     rows, sizes = [], []
     it = iter(p)
     for step, b in it:

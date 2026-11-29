@@ -24,6 +24,6 @@ def pipeline(index_uri, d, batch=64, seed=0, decode=forebay.VideoDecode.CPU, cpu
     units = forebay.UnitTable(video=(0,) * n, start=tuple(start), end=tuple(end),
                          clamp=tuple(zip(from_ts.tolist(), to_ts.tolist())))
     return (forebay.Pipeline(forebay.Plan(forebay.Dataset(index_uri), batch=batch, seed=seed, units=units))
-            .video(frames=len(img), offsets=img, size=96, decode=decode, cpu_threads=cpu_threads)
+            .video(frames=len(img), offsets=img, size=96, decode=decode)
             .offsets(d["state"], di["observation.state"], groups=ep, key="unit", out="observation.state")
-            .offsets(d["action"], di["action"], groups=ep, key="unit", out="action"))
+            .offsets(d["action"], di["action"], groups=ep, key="unit", out="action").tuned(forebay.Tuning(video=forebay.tuning.Video(cpu_decoders=cpu_threads))))

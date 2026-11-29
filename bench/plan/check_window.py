@@ -14,7 +14,7 @@ weights = np.where(rng.random(n_rows) < 0.01, 10.0, 1.0)  # 1% of rows x10
 
 
 def pipe(start=0, **plan):
-    p = fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), batch=64, **plan)).image(size=224).to_torch("cuda:0", threads=10)
+    p = fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), batch=64, **plan)).image(size=224).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=10)))
     return p.iter(start_step=start) if start else p, p
 
 

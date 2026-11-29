@@ -4,7 +4,7 @@ import forebay
 
 pipe = (forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0))
         .image(size=128)
-        .to_torch("cuda:0", threads=4, lookahead=4, max_batches_out=4))
+        .to_torch("cuda:0", tuning=forebay.Tuning(loader=forebay.tuning.Loader(threads=4, lookahead=4, max_batches_out=4))))
 
 total = torch.zeros((), device="cuda:0")
 for step, batch in pipe:

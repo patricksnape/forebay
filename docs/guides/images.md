@@ -81,7 +81,7 @@ Where the work happens is a choice with a speed cost and a small pixel differenc
 `jpeg=GPU` and `HARDWARE` need `resize=forebay.Resize.GPU` and libnvjpeg (from the CUDA toolkit, or
 `pip install nvidia-nvjpeg-cu13`). `jpeg_share` is part of the spec, not a tuned knob: it decides which
 decoder an image always gets, and so its pixels (within IDCT rounding); [`forebay.tune`][forebay.tune] sweeps
-`Tuning(hw_jpeg_batch, hw_jpeg_workers)` but never the share, and `pipe.explain()` reports how busy each side is.
+`forebay.tuning.Image(hw_jpeg_batch=, hw_jpeg_workers=)` but never the share, and `pipe.explain()` reports how busy each side is.
 
 Comparing every variant against the defaults on one batch:
 

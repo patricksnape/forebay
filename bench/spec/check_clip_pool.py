@@ -20,8 +20,9 @@ im = replace(base._image, clips=replace(base._image.clips, window_stride=4).wind
 
 
 def run(pool_mb, n=12):
-    plan = replace(base.plan, window=fb.Window(reuse=1, pool_mb=128, block_mb=16, gpu_pool_mb=pool_mb))
-    p = replace(fb.Pipeline(plan), _image=im).to_torch("cuda:0", threads=8)
+    plan = replace(base.plan, window=fb.Window(reuse=1, pool_mb=128, block_mb=16))
+    p = replace(fb.Pipeline(plan), _image=im).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8),
+                                                                          image=fb.tuning.Image(gpu_pool_mb=pool_mb)))
     it, out = iter(p), []
     for i, (_, b) in enumerate(it):
         r = b["row"]

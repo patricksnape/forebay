@@ -110,7 +110,7 @@ def forebay_loader(index, batch, res, threads, num_classes, baked=None, jpeg="cp
         p = baked_pipeline(p, baked)
     mean = torch.tensor(MEAN, device="cuda").view(1, 3, 1, 1).half() * 255
     std = torch.tensor(STD, device="cuda").view(1, 3, 1, 1).half() * 255
-    tp = p.to_torch("cuda:0", threads=threads or None, prefetch=prefetch)
+    tp = p.to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=threads or None, prefetch=prefetch)))
 
     def gen():
         it = iter(tp)

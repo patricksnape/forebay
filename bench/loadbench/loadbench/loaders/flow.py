@@ -415,10 +415,10 @@ def forebay_png(uri: str, batch: int = 6, crop=(368, 768), scale=(-0.2, 0.6), au
     # units.json is read locally (for an S3 uri, pass the local copy as `units`).
     u = json.load(open(units or os.path.join(uri, "units.json")))
     pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), batch=batch))
-            .image(size=(436, 1024), dct_scaling=False, staging_mb=staging_mb, format=fb.ImageFormat(format), decompress=fb.Decompress(decompress),
+            .image(size=(436, 1024), dct_scaling=False, format=fb.ImageFormat(format), decompress=fb.Decompress(decompress),
                    clips=sintel_clips(u, fb.Codec(flow_codec)))
-            .to_torch("cuda:0", threads=threads, **({"lookahead": lookahead} if lookahead else {}),
-                      **({"io_limit": io_limit} if io_limit else {})))
+            .to_torch("cuda:0", **({"lookahead": lookahead} if lookahead else {}),
+                      **({"io_limit": io_limit} if io_limit else {}), tuning=fb.Tuning(loader=fb.tuning.Loader(threads=threads), image=fb.tuning.Image(staging_mb=staging_mb))))
     g = np.random.default_rng(0)
     if use_map and augment and aug == "triton":
         # The augmentation as a pipeline transform: batch k+1's runs on a side stream while the

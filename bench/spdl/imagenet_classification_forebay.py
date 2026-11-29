@@ -29,7 +29,7 @@ import forebay as fb  # noqa: E402
 def forebay_loader(uri, batch_size, threads, device_index, channels_last, dct, letterbox=True):
     pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=batch_size, shuffle=fb.Shuffle.NONE))
             .image(224, crop=fb.Crop.CENTER, crop_resize=(256, 256), letterbox=letterbox, dct_scaling=dct)
-            .to_torch(f"cuda:{device_index}", threads=threads))
+            .to_torch(f"cuda:{device_index}", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=threads))))
     for _, b in pipe:
         img = b["image"]
         if channels_last:  # SPDL's batches are HWC permuted to NCHW (channels-last memory)

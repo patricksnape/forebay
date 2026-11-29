@@ -62,8 +62,8 @@ def test_libraries_registered():
 def test_dlpack_batches_equal_torch(tmp_path):
     torch = pytest.importorskip("torch")
     root = _folder(tmp_path)
-    ref = [b["image"].cpu().numpy() for b in _first(_pipe(root).to_torch("cuda:0", threads=2))]
-    got = _first(_pipe(root).to_dlpack(0, threads=2))
+    ref = [b["image"].cpu().numpy() for b in _first(_pipe(root).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))]
+    got = _first(_pipe(root).to_dlpack(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
     t = got[0]["image"]
     assert isinstance(t, _forebay.GpuTensor) and t.dtype == "uint8" and t.shape == [8, 3, 48, 48]
     assert t.strides is None and t.device == 0 and t.nbytes == 8 * 3 * 48 * 48
@@ -93,7 +93,7 @@ def test_dlpack_batches_equal_torch(tmp_path):
 @gpu
 def test_export_rejects_ambiguous_stream_and_reinterprets(tmp_path):
     root = _folder(tmp_path)
-    (b,) = _first(_pipe(root).to_dlpack(0, threads=2), 1)
+    (b,) = _first(_pipe(root).to_dlpack(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))), 1)
     t = b["image"]
     with pytest.raises(ValueError, match="ambiguous"):
         t.export(0)
@@ -116,8 +116,8 @@ def test_numpy_batches_equal_torch(tmp_path):
     pytest.importorskip("torch")
     root = _folder(tmp_path)
     aug = (fb.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25)),)
-    ref = _first(_pipe(root).augment(*aug).to_torch("cuda:0", threads=2))
-    got = _first(_pipe(root).augment(*aug).to_numpy(0, threads=2))
+    ref = _first(_pipe(root).augment(*aug).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
+    got = _first(_pipe(root).augment(*aug).to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
     for r, g in zip(ref, got):
         assert isinstance(g["image"], np.ndarray) and g["image"].dtype == np.float32
         assert np.array_equal(g["image"], r["image"].cpu().numpy())
@@ -135,7 +135,7 @@ sys.modules["torch"] = None; sys.modules["jax"] = None
 import forebay as fb
 p = (fb.Pipeline(fb.Plan(fb.Dataset({root!r}), batch=8, shuffle=fb.Shuffle.NONE))
      .image(size=48, crop=fb.Crop.CENTER, crop_resize=56)
-     .augment(fb.HFlip(0.5), fb.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25))).to_numpy(0, threads=2))
+     .augment(fb.HFlip(0.5), fb.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25))).to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
 it = iter(p)
 _, b = next(it)
 it.close()

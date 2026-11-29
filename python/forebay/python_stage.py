@@ -52,15 +52,20 @@ _Item: TypeAlias = tuple[int, list[_Use], list[list["_forebay.Blob | bytes | Non
 _Result: TypeAlias = tuple[Any, Exception | None]
 
 
+def knobs(pipe: Pipeline) -> tuple[int, int, int]:
+    """The Python lane's `(threads, lookahead, steps in flight)`: `Tuning.python`'s, else 8, 4, 2."""
+    t = pipe._tuning.python if pipe._tuning is not None else None
+    return ((t.threads if t and t.threads else 8), (t.lookahead if t and t.lookahead else 4),
+            (t.steps_in_flight if t and t.steps_in_flight else 2))
+
+
 @dataclass(frozen=True)
 class _Python:
     fn: Callable[[Sample], Any]
     columns: tuple[str, ...] | None = None
-    threads: int = 8
     #: Collates a step's results (fn's returns, in plan order) into a batch (default: default_collate).
     collate: Callable[[list[Any]], Any] | None = None
     device: _DeviceArg | None = None
-    lookahead: int = 4
     on_error: OnError = OnError.RAISE
     blobs: Blobs = Blobs.VIEW
 
@@ -159,12 +164,13 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
 
     timing = pipe._state.setdefault("python_stage", {"read_s": 0.0, "fn_s": 0.0, "collate_s": 0.0})
     stop = threading.Event()
-    q: queue.Queue[_Item | BaseException] = queue.Queue(maxsize=max(1, spec.lookahead))
+    threads, lookahead, steps_in_flight = knobs(pipe)
+    q: queue.Queue[_Item | BaseException] = queue.Queue(maxsize=max(1, lookahead))
     start = pipe._start_step or 0
 
     # Several steps' reads at once (read() releases the GIL), handed on in step order: one step at a
     # time left the IO idle while each step's slowest read finished.
-    n_ahead = max(1, (pipe._tuning.steps_in_flight if pipe._tuning is not None else None) or 2)
+    n_ahead = max(1, steps_in_flight)
     rpool = ThreadPoolExecutor(max_workers=n_ahead, thread_name_prefix="forebay-python-io")
 
     def read_step(s: int) -> _Item:
@@ -206,7 +212,7 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
         finally:
             timing["fn_s"] += time.perf_counter() - t
 
-    pool = ThreadPoolExecutor(max_workers=max(1, spec.threads), thread_name_prefix="forebay-python")
+    pool = ThreadPoolExecutor(max_workers=max(1, threads), thread_name_prefix="forebay-python")
     inflight: deque[tuple[int, list[_Use], list[Future[_Result]]]] = deque()
     dev = None
     if spec.device is not None:
@@ -231,7 +237,7 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
         inflight.append((s, uses, futs))
 
     try:
-        for _ in range(max(1, spec.lookahead)):
+        for _ in range(max(1, lookahead)):
             submit()
         while True:
             s, uses, futs = inflight.popleft()

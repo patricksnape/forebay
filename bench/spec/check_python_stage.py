@@ -28,7 +28,7 @@ def fn(sample):
 
 def pipe(threads=8, **plan):
     return (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, seed=1, where="label < 50", **plan))
-            .fields("label").python(fn, columns=["image"], threads=threads))
+            .fields("label").python(fn, columns=["image"]).tuned(fb.Tuning(python=fb.tuning.Python(threads=threads))))
 
 
 def take(p, n, start=None):
@@ -79,8 +79,8 @@ def mosaic(sample):
     return np.vstack([np.hstack(tiles[:2]), np.hstack(tiles[2:])])
 
 
-m1 = take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, seed=1)).python(mosaic, threads=2), 3)
-m2 = take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, seed=1)).python(mosaic, threads=8), 3)
+m1 = take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, seed=1)).python(mosaic).tuned(fb.Tuning(python=fb.tuning.Python(threads=2))), 3)
+m2 = take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, seed=1)).python(mosaic).tuned(fb.Tuning(python=fb.tuning.Python(threads=8))), 3)
 assert m1[0].shape == (B, 64, 64, 3) and all(np.array_equal(x, y) for x, y in zip(m1, m2))
 print("mosaic with extra reads: deterministic", m1[0].shape)
 

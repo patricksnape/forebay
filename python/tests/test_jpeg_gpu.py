@@ -48,7 +48,7 @@ def _batches(root, jpeg, steps=3, share=0.25):
     import torch
 
     p = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=16, seed=3, shuffle=fb.Shuffle.NONE))
-         .image(size=64, jpeg=jpeg, jpeg_share=share, resize=fb.Resize.GPU).to_torch("cuda:0", threads=2))
+         .image(size=64, jpeg=jpeg, jpeg_share=share, resize=fb.Resize.GPU).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
     it = iter(p)
     out = []
     for i, (_, b) in enumerate(it):

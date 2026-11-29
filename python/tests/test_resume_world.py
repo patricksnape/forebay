@@ -16,7 +16,7 @@ pytestmark = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or no
 
 def _pipe(root, size, rank):
     return (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=8, seed=3, rank=(size, rank))).image(size=32)
-            .to_numpy(0, threads=2))
+            .to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
 
 
 def _rows(p, n, it=None):

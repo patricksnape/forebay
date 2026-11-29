@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory() as d:
         rows.append({"blob": p, "label": i % 4})
     forebay.index.table(os.path.join(d, "ds"), rows, files={"blob": forebay.index.File()})
     base = forebay.Pipeline(forebay.Plan(forebay.Dataset(os.path.join(d, "ds")), batch=8, seed=0, shuffle=forebay.Runs(4))).python(
-        lambda s: {"v": np.frombuffer(s["blob"], np.uint8)[:1].copy()}, threads=2)
+        lambda s: {"v": np.frombuffer(s["blob"], np.uint8)[:1].copy()}).tuned(forebay.Tuning(python=forebay.tuning.Python(threads=2)))
     pipe = base.to_numpy(0)
     view = pipe.plan_view(steps=4)
     assert len(view.sql("SELECT * FROM samples")) == 32
@@ -67,6 +67,6 @@ with tempfile.TemporaryDirectory() as d:
     assert [f[2] for f in info.fields] == [False, True, False, False, False], info.fields
     assert forebay.lance.build_manifest(uri, blobs=["image"], columns=["label"])["rows"] == 3
     lance_view = forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=3, seed=0)).python(
-        lambda s: {"n": np.frombuffer(s["image"], np.uint8)[:0].copy()}, threads=1).to_numpy(0).plan_view(steps=1)
+        lambda s: {"n": np.frombuffer(s["image"], np.uint8)[:0].copy()}).to_numpy(0, tuning=forebay.Tuning(python=forebay.tuning.Python(threads=1))).plan_view(steps=1)
     assert len(lance_view.sql("SELECT * FROM samples")) == 3
 print("ok", "(iterated on the GPU)" if gpu else "(iterated on the CPU: no GPU)")

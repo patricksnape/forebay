@@ -15,7 +15,7 @@ def test_ceiling(tmp_path):
     pytest.importorskip("torch")
     root = _folder(tmp_path)
     pipe = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=8, seed=1)).image(size=48)
-            .augment(fb.HFlip(0.5)).to_torch("cuda:0", threads=2))
+            .augment(fb.HFlip(0.5)).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
     c = pipe.ceiling(steps=5, warmup=1)
     assert c["samples_per_s"] > 0 and c["step_ms"] > 0 and c["batch"] == 8
     seen = []

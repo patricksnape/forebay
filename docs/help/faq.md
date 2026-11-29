@@ -81,7 +81,7 @@ them the lane has none to write into. `.clone()` what you keep, or raise `max_ba
 A different 30 s message, `forebay image lane: waited 30 s for step N: IO has dispatched steps < M ...`, is a
 read or decode that is not finishing: the line also prints the read arena's state and the IO scheduler's.
 It usually means a slow or hung store (`pipe.stats()["io"]` shows retries and latency) or a read arena too small for the
-batch (`Tuning(read_arena_mb=)`).
+batch (`forebay.tuning.Image(read_arena_mb=)`).
 
 ### Relative file paths in `index_table` / `index_files`
 

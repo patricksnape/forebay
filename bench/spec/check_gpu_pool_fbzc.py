@@ -12,10 +12,11 @@ N = 24
 
 def run(pool_mb, decompress):
     p = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=8, seed=2,
-                             window=fb.Window(reuse=4, pool_mb=64, block_mb=16, gpu_pool_mb=pool_mb),
+                             window=fb.Window(reuse=4, pool_mb=64, block_mb=16),
                              weights=W))
          .image(column="img1", size=(218, 512), format=fb.ImageFormat.FBZC, decompress=decompress)
-         .to_torch("cuda:0", threads=6))
+         .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=6),
+                                                image=fb.tuning.Image(gpu_pool_mb=pool_mb))))
     it, out = iter(p), []
     for i, (_, b) in enumerate(it):
         out.append((list(b["row"]), b["img1"].clone()))

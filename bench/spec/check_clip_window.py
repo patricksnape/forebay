@@ -18,7 +18,7 @@ gen.close()
 
 
 def make(start=0, **plan):
-    p = replace(fb.Pipeline(replace(base.plan, **plan)), _image=base._image).to_torch("cuda:0", threads=8)
+    p = replace(fb.Pipeline(replace(base.plan, **plan)), _image=base._image).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8)))
     return (p.iter(start_step=start) if start else p), p
 
 
@@ -47,7 +47,7 @@ def windowed(stride):
 T = base._image.clips.frames
 # Windows: plan_view = lane, every clip inside its window, no row read twice within a block.
 im = windowed(T)
-p = replace(fb.Pipeline(replace(base.plan, **WIN)), _image=im).to_torch("cuda:0", threads=8)
+p = replace(fb.Pipeline(replace(base.plan, **WIN)), _image=im).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8)))
 v = p.plan_view(steps=150)  # GETs/clip over 150 steps (20 are dominated by the first window)
 rows = []
 for i, (_, b) in enumerate(p):

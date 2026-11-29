@@ -24,6 +24,26 @@
 
 ::: forebay.Tuning
 
+The sections, in the `forebay.tuning` module:
+
+::: forebay.tuning.Loader
+
+::: forebay.tuning.IO
+
+::: forebay.tuning.Image
+
+::: forebay.tuning.Video
+
+::: forebay.tuning.Tensor
+
+::: forebay.tuning.Pools
+
+::: forebay.tuning.Stages
+
+::: forebay.tuning.Python
+
+::: forebay.tuning.Text
+
 ::: forebay.tune
 
 ::: forebay.tuning.TuneReport

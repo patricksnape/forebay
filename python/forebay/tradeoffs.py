@@ -12,7 +12,7 @@ estimated with PlanView.estimate (the pipelined throughput model), giving per ca
 - pool_hits: the share of decode work the decoded pool serves (audio: clips; patches: chunks), when a
   candidate's (or the pipeline's) Tuning sets decoded_pool_mb.
 A candidate may carry `tuning` (a Tuning) besides Plan overrides, e.g. to compare pool sizes:
-{"window": Window(reuse=4), "tuning": Tuning(decoded_pool_mb=2048)}.
+{"window": Window(reuse=4), "tuning": Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=2048))}.
 Candidates no other candidate beats on samples/s, GETs and diversity at once are marked `pareto`.
 Every number is a pure function of the spec (deterministic), so the curve can be computed before
 training and re-checked any time.
@@ -101,8 +101,8 @@ def _label(c: Candidate) -> str:
     elif "window" in c:
         parts.append("no window")
     t = c.get("tuning")
-    if t is not None and t.decoded_pool_mb:
-        parts.append(f"pool={t.decoded_pool_mb}MB")
+    if t is not None and t.pools.decoded_pool_mb:
+        parts.append(f"pool={t.pools.decoded_pool_mb}MB")
     parts += [f"{k}={v}" for k, v in c.items() if k not in ("shuffle", "window", "tuning")]
     return ", ".join(parts)
 
@@ -155,7 +155,7 @@ def tradeoffs(pipe: Pipeline, candidates: list[Candidate] | None = None, steps: 
     A candidate may carry `tuning` besides `Plan` overrides, e.g. to compare pool sizes:
 
     ```python
-    {"window": forebay.Window(reuse=4), "tuning": forebay.Tuning(decoded_pool_mb=2048)}
+    {"window": forebay.Window(reuse=4), "tuning": forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=2048))}
     ```
 
     Args:

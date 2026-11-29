@@ -25,7 +25,7 @@ def main(argv=None):
                     help="squash instead of SPDL's letterbox (fit inside 224 x 224 + black bars)")
     a = ap.parse_args(argv)
     pipe = (fb.Pipeline(fb.Plan(fb.Dataset(a.dataset), batch=a.batch_size, shuffle=fb.Shuffle.NONE))
-            .image(224, crop=fb.Crop.NONE, letterbox=a.letterbox, resize=a.resize, dct_scaling=a.dct).to_torch("cuda:0", threads=a.threads))
+            .image(224, crop=fb.Crop.NONE, letterbox=a.letterbox, resize=a.resize, dct_scaling=a.dct).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=a.threads))))
     n_max = a.max_samples or fb._forebay.ImagePlanner(a.dataset, a.batch_size).len
     t0 = time.monotonic()
     frames = batches = 0

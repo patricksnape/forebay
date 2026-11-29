@@ -81,8 +81,7 @@ def forebay(uri: str, meta: str, batch: int = 8, frames: int = 8, size: int = 25
     table = fb.UnitTable(video=tuple(u[0] for u in units), start=tuple(u[1] for u in units),
                          end=tuple(u[2] for u in units), box=tuple(tuple(u[3]) for u in units))
     pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), batch=batch, units=table))
-            .video(frames=frames, stride=1, size=size, crop=fb.VideoCrop.UNITS, crop_jitter=tuple(jitter), decode=fb.VideoDecode(decode),
-                   cpu_threads=cpu_threads).to_torch("cuda:0"))
+            .video(frames=frames, stride=1, size=size, crop=fb.VideoCrop.UNITS, crop_jitter=tuple(jitter), decode=fb.VideoDecode(decode)).to_torch("cuda:0", tuning=fb.Tuning(video=fb.tuning.Video(cpu_decoders=cpu_threads))))
     for _, b in pipe:
         fr, cr = b["frame"].numpy(), b["crop"].numpy()
         pts = np.stack([lm[vids[r]][np.clip(fr[i], 0, len(lm[vids[r]]) - 1)] for i, r in enumerate(b["row"])])
@@ -110,7 +109,7 @@ def forebay_jpeg(uri: str, meta: str, batch: int = 8, frames: int = 8, size: int
     pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), batch=batch))
             .image(size=size, clips=fb.Clips(frames, clip_units, jitter=jitter),
                    dct_scaling=dct_scaling)
-            .to_torch("cuda:0", threads=threads, lookahead=lookahead, io_limit=io_limit))
+            .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=threads, lookahead=lookahead), io=fb.tuning.IO(io_limit=io_limit))))
     for _, b in pipe:
         rows, cr = b["row"].numpy(), b["crop"].numpy()
         v = row_video[rows]
@@ -137,7 +136,7 @@ def forebay_precrop(uri: str, meta: str, batch: int = 8, frames: int = 8, size: 
     box = ((side - b0) / 2, (side - b0) / 2, (side + b0) / 2, (side + b0) / 2)
     pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), batch=batch))
             .video(frames=frames, stride=1, size=size, crop=[box] * len(pu), crop_jitter=tuple(jitter),
-                   decode=fb.VideoDecode(decode), cpu_threads=cpu_threads).to_torch("cuda:0"))
+                   decode=fb.VideoDecode(decode)).to_torch("cuda:0", tuning=fb.Tuning(video=fb.tuning.Video(cpu_decoders=cpu_threads))))
     for _, b in pipe:
         fr, cr = b["frame"].numpy(), b["crop"].numpy()
         pts = []

@@ -72,9 +72,9 @@ The loop the rest of this page follows: measure, change the one thing that binds
     --8<-- "snippets/output/tuning_tune.txt"
     ```
 
-    Reading it: the first line is the start and end rate (+127% here) and the tuning kept; each line below is
-    one trial with its median rate, the two runs behind it, and the RAM it added. `threads=8` won;
-    `staging_buffers` gave nothing worth keeping. Run it once per machine and pipeline shape.
+    Reading it: the first line is the start and end rate (+181% here) and the tuning kept; each line below is
+    one trial with its median rate, the two runs behind it, and the RAM it added. `loader.threads=8` and
+    `image.staging_buffers=3` were kept. Run it once per machine and pipeline shape.
     Full description: [Tuning](tuning.md).
 
 === "Bake"
@@ -133,7 +133,7 @@ all cores busy and the GPU 20 to 60 % busy (`image_cls_timm` 7.5 cores as-is, 11
 4. **The GPU's decoders.** `jpeg=forebay.Jpeg.GPU` / `HARDWARE` ([Images](../guides/images.md#decoding-and-resizing)).
    On the benchmark GPU (no hardware JPEG engine) per-image nvJPEG was slower than the CPU decode; the engine
    of an A100 / H100 is where `HARDWARE` should pay, and it is not measured in this repository.
-5. **Reuse decoded images.** With oversampling (weights above 1) a window plan with `gpu_pool_mb` keeps
+5. **Reuse decoded images.** With oversampling (weights above 1) a window plan with a GPU decoded pool (`forebay.tuning.Image(gpu_pool_mb=)`) keeps
    decoded images on the GPU and cuts a fresh crop and flip from them, so repeats do not decode again
    ([Shuffling](shuffle.md#window-plans), [Memory](memory.md)).
 
@@ -212,24 +212,25 @@ share: `forebay.host.cores()` divided by the number of ranks on the node, counte
 (up to the world size). Under `torchrun`, where every rank sees every GPU of its node, eight ranks on a
 32-core, 8-GPU node take 4 decode threads each. When each rank sees only its own GPU
 (`CUDA_VISIBLE_DEVICES` set per rank), forebay cannot count the ranks: give each rank its cores, by
-`threads=` or by pinning the rank's CPU affinity before building the pipeline (`forebay.host.cores()` reads
+`forebay.tuning.Loader(threads=)` or by pinning the rank's CPU affinity before building the pipeline (`forebay.host.cores()` reads
 the affinity mask and the cgroup limits, so a scheduler that pins ranks, such as SLURM with
 `--cpu-bind`, needs nothing more).
 
 ```python
-pipe = forebay.Pipeline(plan).image(size=224).to_torch(local, threads=cores_for_this_rank)
+pipe = (forebay.Pipeline(plan).image(size=224)
+        .to_torch(local, tuning=forebay.Tuning(loader=forebay.tuning.Loader(threads=cores_for_this_rank))))
 ```
 
 `forebay.tune` run on one rank with the real thread budget finds the per-rank value, and one saved `Tuning`
-profile (it holds `threads` and `lookahead` too) can be loaded by every rank. Several pipelines in one
+profile (it holds `loader.threads` and `loader.lookahead` too) can be loaded by every rank. Several pipelines in one
 process (training and evaluation iterating at the same time) each take the process's share: give the
-second one fewer `threads`.
+second one fewer `loader.threads`.
 
 What scales with the number of GPUs, and what does not:
 
 - Decode CPU is per GPU: the number of cores per GPU is the lever that the zoo's CPU-bound entries name
   (`metric_learning`, `image_cls_timm`, `landmarks_rwsa`: "nvJPEG on a hardware JPEG engine, more cores").
-- NVDEC engines are per GPU (one on the benchmark card, five on an A100); `sessions=` per lane.
+- NVDEC engines are per GPU (one on the benchmark card, five on an A100); `forebay.tuning.Video(sessions=)` per lane.
 - Each rank reads only its slice, so a shared store sees the union of the reads, not `world_size` copies.
   A shuffle that is cheap on one GPU is as cheap on eight; the request rate against the store is what grows.
 - A run stopped on 8 GPUs resumes on 2 from the same `state_dict`.
@@ -238,7 +239,7 @@ What scales with the number of GPUs, and what does not:
 
 `pipe.to_torch([0, 1, 2, 3])` starts one lane per device in this process and delivers a list of per-device
 batches. By default the lanes split the process's cores between them (four lanes on 32 cores: 8 threads each);
-a `threads=` you pass is per lane. Your loop is one Python thread stepping all devices, which is the usual reason to prefer
+a `loader.threads` you set is per lane. Your loop is one Python thread stepping all devices, which is the usual reason to prefer
 torchrun for more than a couple of GPUs; the data side is the same in both
 ([Multi-GPU](../guides/multi-gpu.md#one-process-several-gpus)).
 
@@ -312,11 +313,11 @@ Start from what you see. "GPU idle between steps" is only a loader problem if th
 | GPU idle between steps, `explain` says `loader-bound` | the loader is the limit: read the first finding | the rows below |
 | GPU idle, `explain` says `training-bound` | the loader keeps up; the idle is in your step (host syncs, small kernels) | profile the step (`forebay.trace`, Nsight); a faster loader gains nothing; `ceiling(step)` |
 | CPU at 100 %, decode threads busy | decode-bound ("Image decode is CPU-bound", "Use more decode threads") | `forebay.tune` (threads); [`bake_for`](bake.md) at the training size; `jpeg=forebay.Jpeg.GPU` / `HARDWARE` on a GPU with a JPEG engine; FBZC for PNG; more cores per GPU |
-| CPU at 100 %, but many pipelines or ranks on one box | threads oversubscribed: ranks that each see one GPU, or several pipelines at once, each take every core | `threads=cores() // n`, or pin affinity per rank ([torchrun](#several-gpus-one-process-per-gpu-torchrun)) |
-| CPU at 100 %, in your `.python` function | the function holds the GIL | `threads=` only helps if it releases the GIL; move work to a lane, `.map` or a kernel |
+| CPU at 100 %, but many pipelines or ranks on one box | threads oversubscribed: ranks that each see one GPU, or several pipelines at once, each take every core | `forebay.tuning.Loader(threads=cores() // n)`, or pin affinity per rank ([torchrun](#several-gpus-one-process-per-gpu-torchrun)) |
+| CPU at 100 %, in your `.python` function | the function holds the GIL | `forebay.tuning.Python(threads=)` only helps if it releases the GIL; move work to a lane, `.map` or a kernel |
 | low read throughput on object storage, GET counts high | one GET per item | `shuffle=forebay.Runs(k)` / `Blocks`, a window plan, `bake_for`, packed shards; `io_limit` |
 | low read throughput, drive busy, bytes read well above bytes used | read amplification of a global shuffle | bake in plan order, runs / blocks ([`over_read` and `read/use`](#local-nvme-larger-than-ram)) |
-| NVDEC at its limit (video) | the decoder engine binds (NVML's decoder % reads about 30 % at saturation on the benchmark card, so use `explain`'s session busy figure) | `decode=forebay.VideoDecode.HYBRID`, `sessions=`, `align=forebay.Align.KEYFRAME`, short GOPs, a downscaled copy, a decoded pool ([Video](../guides/video.md)) |
+| NVDEC at its limit (video) | the decoder engine binds (NVML's decoder % reads about 30 % at saturation on the benchmark card, so use `explain`'s session busy figure) | `decode=forebay.VideoDecode.HYBRID`, `forebay.tuning.Video(sessions=)`, `align=forebay.Align.KEYFRAME`, short GOPs, a downscaled copy, a decoded pool ([Video](../guides/video.md)) |
 | padding wastes compute (audio) | batches padded to the longest clip | `.audio(buckets=...)` |
 | memory grows | `lookahead`, `max_batches_out`, pools, kept batches | [Memory](memory.md) |
 | first batch takes seconds | planning, lane start-up; for video folders indexing | `explain` prints the time to the first batch; ingest folders once |
@@ -345,27 +346,27 @@ to go:
 | finding (kind) | lane | means | fix |
 |---|---|---|---|
 | Measure this machine's IO knobs (forebay.tune) (speed) | all | the loop waits and the knobs are at their defaults | [`forebay.tune`](tuning.md) |
-| Map stages take N% of the loop's wait (speed) | all | `.map` / `.augment` / `.text` host time on the consumer's thread | fewer, larger stages; per-sample Python out of `.map`; `.text(workers=)`; [Custom kernels](../guides/kernels.md) |
+| Map stages take N% of the loop's wait (speed) | all | `.map` / `.augment` / `.text` host time on the consumer's thread | fewer, larger stages; per-sample Python out of `.map`; tokenizer processes (`forebay.tuning.Text(workers=)`); [Custom kernels](../guides/kernels.md) |
 | This pipeline runs on the CPU (cost) | all | no CUDA device was asked for | [`.to_torch("cuda")`][forebay.Pipeline.to_torch] if there is a GPU |
-| Use more decode threads (threads=N) (speed) | image, audio | decode threads busy while the loop waits and cores are free | `to_torch(threads=N)`, `forebay.tune` |
+| Use more decode threads (threads=N) (speed) | image, audio | decode threads busy while the loop waits and cores are free | `forebay.tuning.Loader(threads=N)`, `forebay.tune` |
 | Image decode is CPU-bound / Audio decode is CPU-bound (cost) | image, audio | every hardware thread is busy decoding | [bake](bake.md) at the training size; `jpeg=GPU`; PCM instead of FLAC (about 10x cheaper decode, 2x the bytes); more cores |
 | Store the frames as FBZC and decompress them on the GPU (speed) | image | PNG decode binds | `format=forebay.ImageFormat.FBZC` |
 | Near-lossless video would store these frames ~20x smaller (cost) | image | PNG frames, storage or IO bind | measure with `python -m forebay.tools.storage_probe`, then HEVC 4:4:4 at CRF 10 and `ingest_lance` |
-| N items spilled past the batch's pinned staging (speed) | image | crops larger than the staging assumed | `staging_mb=` in `.image(...)` |
+| N items spilled past the batch's pinned staging (speed) | image | crops larger than the staging assumed | `forebay.tuning.Image(staging_mb=)` |
 | Issue fewer, larger reads (a to b GETs per sample) (speed or cost) | image, audio | requests, not bandwidth, set the rate on object storage | `shuffle=forebay.Runs(k)` / `Blocks`, [bake](bake.md); the finding lists each option's GETs |
 | Bucket clips by duration (a % to b % padding) (cost) | audio | zero padding in batches | `.audio(buckets=[...])` (the finding gives the edges) |
-| Decode on idle CPU cores too (decode=HYBRID) (speed) | video | NVDEC binds, CPU idle | `.video(decode=forebay.VideoDecode.HYBRID, cpu_threads=N)` |
-| Use more NVDEC sessions (sessions=N) (speed) | video | sessions busy but mostly not waiting on the engine | `.video(sessions=N)` |
+| Decode on idle CPU cores too (decode=HYBRID) (speed) | video | NVDEC binds, CPU idle | `.video(decode=forebay.VideoDecode.HYBRID)`, `forebay.tuning.Video(cpu_decoders=N)` |
+| Use more NVDEC sessions (sessions=N) (speed) | video | sessions busy but mostly not waiting on the engine | `forebay.tuning.Video(sessions=N)` |
 | Start clips on keyframes (align=forebay.Align.KEYFRAME) (speed or quality) | video | lead-in decoding before each clip | `.video(align=forebay.Align.KEYFRAME)`; starts fall on the GOP grid |
 | Re-encode with short GOPs (speed or quality) | video | long GOPs cap random access | bake a re-encoded copy: `forebay.bake(..., transcode={"media": forebay.Video(gop=forebay.Gop.AUTO, pipeline=pipe)})` |
 | Store a downscaled copy (speed) | video | sources are much larger than the output | re-ingest or bake downscaled |
 | Pre-crop the videos to the crop regions (speed) | video | whole frames decode for small crops | crop while ingesting, or frames as JPEG rows with `.image(clips=...)` |
-| Turn on the decoded pool (speed) | video | several units decode the same clip | `Tuning(gpu_pool_mb=)` |
+| Turn on the decoded pool (speed) | video | several units decode the same clip | `forebay.tuning.Video(gpu_pool_mb=)` |
 | Ingest the folder once into a Lance dataset (speed or cost) | video | videos indexed on the fly each run | `forebay.tools.ingest_lance` |
 | N clips skipped: codec not decodable on NVDEC; N clips shorter than requested; N items skipped / replaced (quality) | video | data problems | transcode; `short=forebay.Short.SKIP`; `forebay.debug(log=True)` |
 | Decompress on the GPU (or add workers); Reading binds (workers idle); The PCIe link binds (speed or cost) | patches | CPU decompression, reads, or the link binds | `decompress=forebay.Decompress.GPU`; `Window(reuse=samples)`; a smaller dtype |
 | The PCIe link binds; Read more items at once; The store's throughput binds; Latency binds the reads; Tensors are small for object storage (speed or cost) | tensor | the link, concurrency, the store, or request size binds | `io_limit`; `forebay.tune` (`lookahead`, `remote_window`); store several items per row; a nearer store or a local copy |
-| More threads for the per-sample function; Reads bind (speed) | `.python` | its threads are saturated, or the reader is | `python(fn, threads=)`; `Window` / `Runs` |
+| More threads for the per-sample function; Reads bind (speed) | `.python` | its threads are saturated, or the reader is | `forebay.tuning.Python(threads=)`; `Window` / `Runs` |
 
 The findings are ordered by an estimated gain, capped at the ceiling when `ceiling(step)` has been measured:
 trust the order, treat the magnitudes as rough ([Limits](explain.md#limits)).
