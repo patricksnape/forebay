@@ -6,6 +6,8 @@ strict: true
 
 theme:
   name: material
+  logo: assets/forebay-logo.png
+  favicon: assets/forebay-favicon.ico
   features:
     - navigation.tabs
     - navigation.sections
@@ -21,12 +23,20 @@ theme:
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
-      primary: indigo
+      primary: custom
+      accent: custom
       toggle: {icon: material/brightness-7, name: Dark mode}
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
-      primary: indigo
+      primary: custom
+      accent: custom
       toggle: {icon: material/brightness-4, name: Light mode}
+
+extra_css:
+  - stylesheets/forebay.css
+
+extra_javascript:
+  - javascripts/install.js
 
 plugins:
   - search

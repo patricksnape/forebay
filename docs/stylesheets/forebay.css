@@ -1,0 +1,188 @@
+/* forebay's colours (docs/assets/forebay-logo.png): navy, teal, cream. */
+:root {
+  --fb-navy: #1f222a;
+  --fb-teal: #12dccb;
+  --fb-teal-dark: #0b9e92;
+  --fb-cream: #f6f1e7;
+}
+
+[data-md-color-primary="custom"] {
+  --md-primary-fg-color: var(--fb-navy);
+  --md-primary-fg-color--light: #2c303b;
+  --md-primary-fg-color--dark: #16181e;
+  --md-primary-bg-color: var(--fb-cream);
+  --md-primary-bg-color--light: #f6f1e7b3;
+}
+
+[data-md-color-accent="custom"] {
+  --md-accent-fg-color: var(--fb-teal-dark);
+  --md-accent-fg-color--transparent: #12dccb1a;
+}
+
+[data-md-color-scheme="default"] {
+  --md-typeset-a-color: var(--fb-teal-dark);
+}
+
+[data-md-color-scheme="slate"] {
+  --md-default-bg-color: #191b22;
+  --md-typeset-a-color: var(--fb-teal);
+  --md-accent-fg-color: var(--fb-teal);
+}
+
+/* The landing page's hero. */
+.fb-hero {
+  text-align: center;
+  margin: 0.5rem 0 2rem;
+}
+
+.fb-hero .fb-wordmark {
+  width: min(420px, 80%);
+  border-radius: 12px;
+  margin-bottom: 1rem;
+}
+
+.fb-hero p {
+  max-width: 44rem;
+  margin-left: auto;
+  margin-right: auto;
+  font-size: 0.85rem;
+}
+
+.fb-hero .md-button {
+  margin: 0.25rem 0.2rem;
+}
+
+.md-typeset .md-button--primary {
+  background-color: var(--fb-teal-dark);
+  border-color: var(--fb-teal-dark);
+  color: #fff;
+}
+
+.md-typeset .md-button--primary:hover {
+  background-color: var(--fb-teal);
+  border-color: var(--fb-teal);
+  color: var(--fb-navy);
+}
+
+/* The data-path diagram reads on a navy card in both schemes. */
+.md-typeset img[src$="data-path.svg"] {
+  background: #ffffff;
+  border-radius: 10px;
+  padding: 0.6rem;
+}
+
+[data-md-color-scheme="slate"] .md-typeset img[src$="data-path.svg"] {
+  background: #23262f;
+}
+
+/* The landing page's title is the wordmark: the heading stays for the tab title, search and screen readers. */
+.md-typeset h1.fb-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+/* Secondary buttons in the dark scheme. */
+[data-md-color-scheme="slate"] .md-typeset .md-button:not(.md-button--primary) {
+  color: var(--fb-cream);
+  border-color: var(--fb-teal);
+}
+
+[data-md-color-scheme="slate"] .md-typeset .md-button:not(.md-button--primary):hover {
+  color: var(--fb-navy);
+  background-color: var(--fb-teal);
+}
+
+/* The install selector (landing page). */
+.fb-install {
+  max-width: 34rem;
+  margin: 1.4rem auto 0;
+  padding: 0.8rem 0.9rem 0.6rem;
+  border: 1px solid var(--fb-teal-dark);
+  border-radius: 10px;
+  background: var(--md-code-bg-color);
+  text-align: left;
+  font-size: 0.72rem;
+}
+
+.fb-install-row {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin-bottom: 0.4rem;
+}
+
+.fb-install-label {
+  flex: 0 0 6.2rem;
+  font-weight: 700;
+  color: var(--md-default-fg-color--light);
+}
+
+.fb-install-row button {
+  flex: 1 1 0;
+  padding: 0.3rem 0.4rem;
+  border: 1px solid var(--md-default-fg-color--lighter);
+  border-radius: 6px;
+  background: var(--md-default-bg-color);
+  color: var(--md-default-fg-color);
+  cursor: pointer;
+  font: inherit;
+}
+
+.fb-install-row button.fb-on {
+  background: var(--fb-teal-dark);
+  border-color: var(--fb-teal-dark);
+  color: #fff;
+  font-weight: 700;
+}
+
+.fb-install-row button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.fb-install-cmd {
+  position: relative;
+  margin-top: 0.6rem;
+}
+
+.md-typeset .fb-install-cmd pre {
+  margin: 0;
+}
+
+.md-typeset .fb-install-cmd pre > code {
+  padding: 0.6rem 4.2rem 0.6rem 0.7rem;
+  white-space: pre;
+}
+
+.fb-install-copy {
+  position: absolute;
+  top: 0.45rem;
+  right: 0.45rem;
+  padding: 0.2rem 0.6rem;
+  border: 1px solid var(--fb-teal-dark);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fb-teal-dark);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.65rem;
+}
+
+[data-md-color-scheme="slate"] .fb-install-copy {
+  color: var(--fb-teal);
+  border-color: var(--fb-teal);
+}
+
+.md-typeset .fb-install-note {
+  margin: 0.5rem 0 0;
+  font-size: 0.65rem;
+  color: var(--md-default-fg-color--light);
+  max-width: none;
+}
+
+.fb-install .md-clipboard {
+  display: none;
+}

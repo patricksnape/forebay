@@ -1,47 +1,134 @@
-# forebay
+---
+hide:
+  - navigation
+---
 
-**Fast, framework-agnostic data loading for GPU training**: images, video, audio, text and tensors,
-from local disks or object stores, decoded and augmented on the GPU and handed to PyTorch, JAX or
-anything that speaks DLPack.
+# forebay { .fb-title }
 
-A *forebay* is the reservoir just upstream of a hydro plant's intake pipes, kept full so the turbines
-never starve. That is the job: keep the GPUs fed.
+<div class="fb-hero" markdown>
+
+![forebay](assets/forebay-wordmark.png){ .fb-wordmark }
+
+**Keep the GPUs fed.** forebay loads training data for GPUs: images, video, audio, text and tensors, from
+local disks or object stores, decoded and augmented on the GPU and handed to PyTorch, JAX or anything that
+speaks DLPack. It plans every read before it happens, so the data path runs ahead of training instead of
+behind it.
+
+[Install](getting-started/install.md){ .md-button .md-button--primary }
+[First pipeline](getting-started/first-pipeline.md){ .md-button }
+[Design](concepts/design.md){ .md-button }
+
+<div class="fb-install" markdown="0">
+  <div class="fb-install-row"><span class="fb-install-label">Platform</span>
+    <button data-key="os" data-value="linux">Linux</button><button data-key="os" data-value="windows">Windows</button><button data-key="os" data-value="macos">macOS</button></div>
+  <div class="fb-install-row"><span class="fb-install-label">GPU driver</span>
+    <button data-key="gpu" data-value="cu13">CUDA 13</button><button data-key="gpu" data-value="cu12">CUDA 12</button><button data-key="gpu" data-value="none">None</button></div>
+  <div class="fb-install-row"><span class="fb-install-label">Install with</span>
+    <button data-key="tool" data-value="pip">pip</button><button data-key="tool" data-value="uv">uv</button><button data-key="tool" data-value="source">Source</button></div>
+  <div class="fb-install-cmd"><pre><code></code></pre><button class="fb-install-copy" type="button">Copy</button></div>
+  <p class="fb-install-note"></p>
+</div>
+
+</div>
 
 ```python
 import forebay as fb
 
-plan = fb.Plan(fb.Dataset("s3://bucket/imagenet"), batch=256, seed=0)
+# The plan: every step's reads, from the seed. Blocks of 64 adjacent rows: one ranged read each.
+plan = fb.Plan(fb.Dataset("s3://bucket/imagenet.lance"), batch=256, seed=0, shuffle=fb.Blocks(64, 16))
+
+# The pipeline: decoded and augmented on the GPU, delivered on the device.
 pipe = (fb.Pipeline(plan)
         .image(size=224)
-        .augment(fb.RandAugment(m=9), fb.Normalize(MEAN, STD))
+        .augment(fb.RandomScaleCrop((224, 224)), fb.HFlip(0.5), fb.Normalize())
         .to_torch("cuda:0"))
 
-for step, batch in pipe:        # batch["image"]: float32 [256, 3, 224, 224] on the GPU
-    ...
+# Before paying for a training run: what it will sample, and what it will cost to read.
+view = pipe.plan_view(steps=500)
+view.sql("SELECT label, COUNT(*) AS n FROM samples GROUP BY label")   # the sampling distribution
+view.sql("SELECT AVG(gets) FROM steps")                               # object-store requests per step
+pipe.explain()                                                        # the bottleneck on this machine
+
+for step, batch in pipe:
+    ...   # batch["image"]: float32 [256, 3, 224, 224], already on the GPU
 ```
 
-## What is different
+## Data should never be the bottleneck
 
-- **It plans ahead.** The order of every sample in every step is a pure function of the seed. forebay
-  knows what step 5,000 reads long before it gets there, fetches it early, and resumes exactly
-  (`pipe.state_dict()` is four integers). The global batches do not depend on the number of GPUs.
-- **It reads only what it needs.** Byte-range reads from object storage, coalesced by a read
-  scheduler; a 2-second clip of a 2-hour video costs a 2-second byte range.
-- **It decodes and augments on the GPU, without Python per sample.** JPEG (nvJPEG and the hardware
-  JPEG engine), NVDEC video, CPU fallbacks; crops, augmentations, Mixup, Mosaic and your own Triton
-  kernels run fused on whole batches. There are no worker processes and no pickling: native threads
-  produce finished batches, and your CUDA stream waits on each batch's ready event.
-- **It tells you where the time goes.** `pipe.explain()` names the bottleneck against the machine's
-  measured limits; `fb.tune` sweeps the runtime knobs; `fb.bake_for` rewrites a dataset in exactly
-  the order and resolution a pipeline reads it.
-- **No framework required.** NumPy is the only mandatory dependency. `.to_torch()`, `.to_jax()`,
-  `.to_dlpack()` (any DLPack consumer, or raw device pointers), `.to_numpy()`.
+A GPU waiting for its next batch is compute you pay for and do not use. Three facts make that wait the
+normal case rather than the exception:
+
+1. **Datasets do not fit.** A training set is rarely resident in memory, or even on the training machine.
+   It lives on network storage (S3, GCS, a shared filesystem), and every epoch reads it again.
+2. **Remote storage is priced and limited by requests, not bytes.** An object store answers each request
+   tens of milliseconds after it is made, caps the requests per second, and bills per request. Reading one
+   small file per sample spends the budget on round trips: the bandwidth is there, the request rate is not.
+3. **The path to the GPU has many stages, each with its own speed.** Storage, network, host memory, CPU
+   decode and the PCIe link all have to keep up, with enough work in flight to cover each stage's latency.
+   The goal at the end is to keep PCIe, the narrowest pipe into the GPU, busy with useful bytes.
+
+![The data path from storage to the GPU, with typical latency and throughput of each hop](assets/data-path.svg)
+
+## So plan ahead
+
+The samples a training run reads, their order, crops and augmentations, all follow from a seed. Nothing
+about them depends on what the model does. forebay makes that explicit: a
+[`Plan`](concepts/model.md) is a pure function from (seed, step, rank) to that step's items, and
+everything else follows from knowing the future.
+
+- **Block reads.** The next steps' byte ranges are known, so neighbouring ranges merge into one request.
+  Most training does not need every sample independently random in every run: blocks of adjacent rows,
+  mixed within a window, cost one request per block and keep batches well mixed. The trade-off is shown
+  before training (`pipe.tradeoffs()`), not discovered after.
+- **Throughput allocated across the system.** Lookahead is sized from the measured latency of each stage,
+  so reads, decode and transfers run far enough ahead to never stall the training stream, and no further.
+- **The sampling distribution, up front.** [`plan_view`](guides/plan-view.md) answers questions about any
+  future step with SQL, without reading data or touching a GPU: class balance, repeats, curriculum, the
+  requests and bytes of every step. `check()` finds plans the data cannot satisfy before you spend a
+  training run finding out.
+- **Exact resume and reproducibility.** Resuming is asking for step `s`. The global batches are the same
+  on 1 or 64 GPUs, and the same seed gives the same batches on any machine.
+
+## Design goals
+
+| goal | how |
+|---|---|
+| **Never block the training stream** | Native threads produce whole batches ahead of time; your CUDA stream waits on each batch's ready event, never on the host. |
+| **Zero-copy wherever possible** | Bytes land in pinned memory once and move to the GPU by DMA; batches are exported through DLPack without a copy; host arrays view the lanes' memory. |
+| **Sampling that permits block reads** | Shuffle modes (`Runs`, `Blocks`, window plans) trade per-sample randomness for fewer, larger reads, with the cost of each choice measured before training. |
+| **Compressed for as long as possible** | JPEG, video and compressed tensors cross the network, host memory and PCIe compressed; NVDEC, nvJPEG and GPU kernels decode on the device. A 2-second clip of a 2-hour video costs a 2-second byte range. |
+| **No Python multiprocessing** | No worker processes and no pickling: decode, augmentation and batching run in Rust and CUDA. Python runs only where you ask for it (`.map`, `.python`). |
+
+## Find the bottleneck, then remove it
+
+=== "Explain"
+
+    ```python
+    pipe.explain()   # what binds (reads, decode, PCIe, the GPU, your step) against this machine's limits,
+                     # and the change that moves it, with its estimated gain
+    ```
+
+=== "Tune"
+
+    ```python
+    rep = fb.tune(pipe)              # sweeps threads, staging and lookahead on this machine
+    pipe = pipe.tuned(rep.tuning)    # rep.tuning.save(path) keeps it for the next run
+    ```
+
+=== "Bake"
+
+    ```python
+    # Rewrite the dataset in the order this pipeline reads it, at the resolution and in the codec it decodes
+    # fastest: a shuffled epoch becomes long sequential reads of a few large objects.
+    rep = fb.bake_for(pipe, "s3://bucket/imagenet-baked")
+    pipe = rep.pipeline
+    ```
 
 ## How fast
 
-Each row of the [loader zoo](examples/index.md) is a canonical loader from another framework, the
-forebay pipeline that produces the same batches (checked for equivalence), and the throughput of both
-on one machine (RTX 2060 SUPER, Ryzen 5 3600: 6 cores, 12 threads):
+Each row of the [loader zoo](examples/index.md) is a canonical loader from another framework, the forebay
+pipeline that produces the same batches (checked for equivalence), and the throughput of both on one
+machine (RTX 2060 SUPER, Ryzen 5 3600: 6 cores, 12 threads):
 
 | workload | canonical loader | forebay, data as-is | forebay, baked + tuned |
 |---|---|---|---|
@@ -63,4 +150,4 @@ The full table and methodology: [Performance](performance/index.md).
 - [API reference](reference/index.md).
 
 !!! warning "Status"
-    forebay is pre-release: the API may still change, and it is built from source (no wheels yet).
+    forebay is pre-release: the API may still change, and until the first release it is built from source.
