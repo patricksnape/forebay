@@ -30,6 +30,10 @@ The arrays view the lane's memory (no copy) and go back to the lane once you dro
 
 ### Available lanes
 
+A *lane* is the part of a pipeline that touches the dataset: it reads the plan's items and decodes them into
+the batch's arrays (`.image(size=224)` gives `batch["image"]`). *Stages* come after it and transform the whole
+batch (`.augment(...)`) ([Lanes, stages and outputs](../concepts/model.md#lanes-stages-and-outputs)).
+
 Every lane and built-in stage runs without a GPU. What each does, and how its CPU output compares with the
 GPU's (in 8-bit pixel levels):
 
