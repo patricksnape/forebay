@@ -32,33 +32,33 @@ The arrays view the lane's memory (no copy) and go back to the lane once you dro
 
 | part | on the CPU | compared with the GPU |
 |---|---|---|
-| `.image` | decode, crop, resize; letterboxes, aspect buckets, `SHORT_EDGE` canvases | identical to `resize=forebay.Resize.CPU`; within a few levels of the GPU resize kernel (under one on average) |
-| `.video` | libavcodec / dav1d decode of H.264, HEVC, AV1; colour conversion and resize | at most one level, on a few pixels |
-| `.audio` | decode, downmix, resample | identical |
-| `.tensor` | streamed into the batch | identical |
-| `.patches` | chunks decompressed and assembled | identical |
-| `.augment`, `.geometric`, `.mixup`, `.mosaic`, `.heatmaps` | Rust, over all cores, with the GPU's random draws | integer outputs identical; float within rounding ([Augmentation on the CPU](../guides/augment.md#on-the-cpu)) |
-| `.map`, `.text`, `.offsets` | on the CPU either way | identical |
+| [`.image`][forebay.Pipeline.image] | decode, crop, resize; letterboxes, aspect buckets, `SHORT_EDGE` canvases | identical to `resize=`[`forebay.Resize.CPU`][forebay.options.Resize]; within a few levels of the GPU resize kernel (under one on average) |
+| [`.video`][forebay.Pipeline.video] | libavcodec / dav1d decode of H.264, HEVC, AV1; colour conversion and resize | at most one level, on a few pixels |
+| [`.audio`][forebay.Pipeline.audio] | decode, downmix, resample | identical |
+| [`.tensor`][forebay.Pipeline.tensor] | streamed into the batch | identical |
+| [`.patches`][forebay.Pipeline.patches] | chunks decompressed and assembled | identical |
+| [`.augment`][forebay.Pipeline.augment], [`.geometric`][forebay.Pipeline.geometric], [`.mixup`][forebay.Pipeline.mixup], [`.mosaic`][forebay.Pipeline.mosaic], [`.heatmaps`][forebay.Pipeline.heatmaps] | Rust, over all cores, with the GPU's random draws | integer outputs identical; float within rounding ([Augmentation on the CPU](../guides/augment.md#on-the-cpu)) |
+| [`.map`][forebay.Pipeline.map], [`.text`][forebay.Pipeline.text], [`.offsets`][forebay.Pipeline.offsets] | on the CPU either way | identical |
 
-`decode=` and `resize=` default to `AUTO`, which picks the CPU path here and the GPU path on a GPU, so the
-same code runs in both places. `pipe.explain()` says the pipeline ran on the CPU and what its lanes would use
+`decode=` ([`forebay.VideoDecode`][forebay.options.VideoDecode]) and `resize=` ([`forebay.Resize`][forebay.options.Resize]) default to `AUTO`, which picks the CPU path here and the GPU path on a GPU, so the
+same code runs in both places. [`pipe.explain()`][forebay.Pipeline.explain] says the pipeline ran on the CPU and what its lanes would use
 on a GPU.
 
 ### Threads
 
 | setting | runs | default |
 |---|---|---|
-| `threads` (`to_numpy(threads=)`, `forebay.Tuning(threads=)`) | the lanes' decode threads | the process's cores |
-| `forebay.Tuning(stage_threads=)` | the built-in stages (`.augment` ...) | the process's cores |
+| `threads` ([`to_numpy(threads=)`][forebay.Pipeline.to_numpy], [`forebay.Tuning(threads=)`][forebay.Tuning]) | the lanes' decode threads | the process's cores |
+| [`forebay.Tuning(stage_threads=)`][forebay.Tuning] | the built-in stages ([`.augment`][forebay.Pipeline.augment] ...) | the process's cores |
 
 ### What needs a GPU
 
 These raise `RuntimeError` naming the option on a CPU pipeline; nothing falls back silently:
 
-- your own Triton kernels (`.kernel`);
-- `resize=forebay.Resize.GPU`, `jpeg=forebay.Jpeg.GPU` / `HARDWARE`, `decompress=forebay.Decompress.GPU`;
-- NVDEC: `decode=forebay.VideoDecode.NVDEC` / `HYBRID`;
-- the GPU decoded pools: `Window(gpu_pool_mb=)`, `Tuning(gpu_pool_mb=)`.
+- your own Triton kernels ([`.kernel`][forebay.Pipeline.kernel]);
+- `resize=`[`forebay.Resize.GPU`][forebay.options.Resize], `jpeg=`[`forebay.Jpeg.GPU` / `HARDWARE`][forebay.options.Jpeg], `decompress=`[`forebay.Decompress.GPU`][forebay.options.Decompress];
+- NVDEC: `decode=`[`forebay.VideoDecode.NVDEC` / `HYBRID`][forebay.options.VideoDecode];
+- the GPU decoded pools: [`Window(gpu_pool_mb=)`][forebay.Window], [`Tuning(gpu_pool_mb=)`][forebay.Tuning].
 
 ## PyTorch and JAX
 
