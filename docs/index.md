@@ -113,7 +113,8 @@ everything else follows from knowing the future.
 | **Zero-copy wherever possible** | Bytes land in pinned memory once and move to the GPU by DMA; batches are exported through DLPack without a copy; host arrays view the lanes' memory. |
 | **Sampling that permits block reads** | Shuffle modes (`Runs`, `Blocks`, window plans) trade per-sample randomness for fewer, larger reads, with the cost of each choice measured before training. |
 | **Compressed for as long as possible** | JPEG, video and compressed tensors cross the network, host memory and PCIe compressed; NVDEC, nvJPEG and GPU kernels decode on the device. A 2-second clip of a 2-hour video costs a 2-second byte range. |
-| **No Python multiprocessing** | No worker processes and no pickling: decode, augmentation and batching run in Rust and CUDA. Python runs only where you ask for it (`.map`, `.python`). |
+| **No Python multiprocessing** | No worker processes and no pickling: decode, augmentation and batching run in Rust, CUDA and Triton. Python runs only where you ask for it (`.map`, `.python`). |
+| **Fast augmentation you can extend** | The built-in augmentations are Triton kernels over whole batches, shipped precompiled. Your own Triton kernels run as pipeline stages ([`Pipeline.kernel`][forebay.Pipeline.kernel]), scheduled like the built-ins, with no Python per sample ([Custom kernels](guides/kernels.md)). |
 
 ## How fast
 
