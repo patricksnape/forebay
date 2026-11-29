@@ -32,12 +32,12 @@ The arrays view the lane's memory (no copy) and go back to the lane once you dro
 
 | part | on the CPU | compared with the GPU |
 |---|---|---|
-| [`.image`][forebay.Pipeline.image] | decode, crop, resize; letterboxes, aspect buckets, `SHORT_EDGE` canvases | identical to `resize=`[`forebay.Resize.CPU`][forebay.options.Resize]; within a few levels of the GPU resize kernel (under one on average) |
-| [`.video`][forebay.Pipeline.video] | libavcodec / dav1d decode of H.264, HEVC, AV1; colour conversion and resize | at most one level, on a few pixels |
-| [`.audio`][forebay.Pipeline.audio] | decode, downmix, resample | identical |
+| [`.image`][forebay.Pipeline.image] | [decode](../guides/images.md#decoding-and-resizing), [crop](../guides/images.md#crop-modes), [resize](../guides/images.md#decoding-and-resizing); [letterboxes](../guides/images.md#crop-modes), [aspect buckets](../guides/images.md#aspect-buckets), [`SHORT_EDGE` canvases](../guides/images.md#detection-canvases) | identical to `resize=`[`forebay.Resize.CPU`][forebay.options.Resize]; within a few levels of the GPU resize kernel (under one on average) |
+| [`.video`][forebay.Pipeline.video] | [libavcodec / dav1d decode](../guides/video.md#decode-paths) of H.264, HEVC, AV1; [colour conversion and resize](../guides/video.md#crops-fit-and-sizes) | at most one level, on a few pixels |
+| [`.audio`][forebay.Pipeline.audio] | [decode, downmix, resample](../guides/audio.md) | identical |
 | [`.tensor`][forebay.Pipeline.tensor] | streamed into the batch | identical |
-| [`.patches`][forebay.Pipeline.patches] | chunks decompressed and assembled | identical |
-| [`.augment`][forebay.Pipeline.augment], [`.geometric`][forebay.Pipeline.geometric], [`.mixup`][forebay.Pipeline.mixup], [`.mosaic`][forebay.Pipeline.mosaic], [`.heatmaps`][forebay.Pipeline.heatmaps] | Rust, over all cores, with the GPU's random draws | integer outputs identical; float within rounding ([Augmentation on the CPU](../guides/augment.md#on-the-cpu)) |
+| [`.patches`][forebay.Pipeline.patches] | [chunks](../guides/ingest.md#volumes) decompressed and [assembled into patches](../guides/augment.md#patches-3d) | identical |
+| [`.augment`][forebay.Pipeline.augment], [`.geometric`][forebay.Pipeline.geometric], [`.mixup`][forebay.Pipeline.mixup], [`.mosaic`][forebay.Pipeline.mosaic], [`.heatmaps`][forebay.Pipeline.heatmaps] | Rust, over all cores, with [the GPU's random draws](../guides/augment.md#determinism) | integer outputs identical; float within rounding ([Augmentation on the CPU](../guides/augment.md#on-the-cpu)) |
 | [`.map`][forebay.Pipeline.map], [`.text`][forebay.Pipeline.text], [`.offsets`][forebay.Pipeline.offsets] | on the CPU either way | identical |
 
 `decode=` ([`forebay.VideoDecode`][forebay.options.VideoDecode]) and `resize=` ([`forebay.Resize`][forebay.options.Resize]) default to `AUTO`, which picks the CPU path here and the GPU path on a GPU, so the
