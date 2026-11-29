@@ -336,7 +336,14 @@ fn run_sched(
     })
 }
 
+/// File mapped and registered read-only: H2D straight from page-cache pages (Linux).
+#[cfg(not(target_os = "linux"))]
+fn run_mmap(_: &Arc<CudaContext>, _: &std::path::Path, _: usize, _: usize, _: &Args) -> R<Outcome> {
+    Err("--mode mmap: Linux only".into())
+}
+
 /// File mapped and registered read-only: H2D straight from page-cache pages.
+#[cfg(target_os = "linux")]
 fn run_mmap(
     ctx: &Arc<CudaContext>,
     path: &std::path::Path,

@@ -124,3 +124,29 @@ A source build links the FFmpeg your system provides. Distribution builds of FFm
 include x264 and x265); the published wheels instead bundle an LGPL FFmpeg built with only the decoders
 forebay uses (H.264, HEVC and AV1 through dav1d), see `ci/release/build-deps.sh`. A source build without
 `FOREBAY_TRITON_BASELINE` compiles the built-in kernels on first use instead (it needs `triton` installed).
+
+### Windows
+
+You need Visual Studio Build Tools (MSVC, the Windows SDK), Python 3.12 or newer, `rustup` (stable, MSVC),
+CMake, Ninja, NASM, LLVM (for bindgen's libclang), `protoc` and [MSYS2](https://www.msys2.org) with `make`,
+`diffutils` and `pkgconf` (`pacman -S make diffutils pkgconf`). Build the native dependencies, the same LGPL
+FFmpeg, dav1d and libjpeg-turbo as the published wheels, then forebay, in PowerShell:
+
+```powershell
+git clone https://github.com/patricksnape/forebay
+cd forebay
+powershell -ExecutionPolicy Bypass -File ci\release\build-deps-windows.ps1 C:\forebay-deps
+$env:FFMPEG_DIR = "C:\forebay-deps"
+$env:TURBOJPEG_SOURCE = "explicit"; $env:TURBOJPEG_DYNAMIC = "1"
+$env:TURBOJPEG_LIB_DIR = "C:\forebay-deps\lib"; $env:TURBOJPEG_INCLUDE_DIR = "C:\forebay-deps\include"
+$env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
+$env:MATURIN_PEP517_ARGS = "--features cuda"
+pip install delvewheel
+pip wheel ./python --no-deps -w raw
+delvewheel repair --add-path C:\forebay-deps\bin -w dist (Get-ChildItem raw\*.whl)
+pip install (Get-ChildItem dist\*.whl)
+```
+
+`delvewheel` copies the dependencies' DLLs into the wheel: Python does not search `PATH` for an extension's
+DLLs. If `protoc` was installed through WinGet, set `$env:PROTOC` to the `protoc.exe` in its package directory
+(its `include` directory of well-known types sits next to it there).

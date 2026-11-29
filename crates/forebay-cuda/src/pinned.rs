@@ -185,6 +185,7 @@ pub fn numa_heap_region(len: usize, node: Option<usize>) -> HeapRegion {
         return HeapRegion::new(len);
     }
     std::thread::spawn(move || {
+        #[cfg(target_os = "linux")]
         // SAFETY: cpu_set_t is plain data; CPU_SET only writes inside it; pid 0 = this thread.
         unsafe {
             let mut set: libc::cpu_set_t = std::mem::zeroed();
@@ -193,6 +194,8 @@ pub fn numa_heap_region(len: usize, node: Option<usize>) -> HeapRegion {
             }
             libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
         }
+        #[cfg(not(target_os = "linux"))]
+        let _ = cpus; // (no /sys elsewhere: `cpus` is empty, so this is not reached)
         HeapRegion::new(len)
     })
     .join()

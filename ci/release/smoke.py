@@ -21,9 +21,9 @@ import forebay.lance as fl  # noqa: E402
 from forebay import _forebay  # noqa: E402
 from forebay.tools.index_files import File, index_table  # noqa: E402
 
-linux = sys.platform.startswith("linux")
+cuda_platform = sys.platform.startswith("linux") or sys.platform == "win32"
 print("forebay", fb.__version__, "CUDA build" if _forebay.HAS_CUDA else "CPU build", "on", sys.platform)
-assert _forebay.HAS_CUDA == linux, "Linux wheels are the CUDA build; others are CPU builds"
+assert _forebay.HAS_CUDA == cuda_platform, "Linux and Windows wheels are the CUDA build; macOS's the CPU build"
 
 with tempfile.TemporaryDirectory() as d:
     rows = []
@@ -66,5 +66,7 @@ with tempfile.TemporaryDirectory() as d:
     assert info.rows == 3 and info.names == ["id", "image", "label", "caption", "kf"], info
     assert [f[2] for f in info.fields] == [False, True, False, False, False], info.fields
     assert fl.build_manifest(uri, blobs=["image"], columns=["label"])["rows"] == 3
-    assert len(fb.Dataset(uri)) == 3
+    lance_view = fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=3, seed=0)).python(
+        lambda s: {"n": np.frombuffer(s["image"], np.uint8)[:0].copy()}, threads=1).to_numpy(0).plan_view(steps=1)
+    assert len(lance_view.sql("SELECT * FROM samples")) == 3
 print("ok", "(iterated on the GPU)" if gpu else "(planned only: no GPU)")

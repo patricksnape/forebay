@@ -60,15 +60,15 @@ const DEFAULT_OPTS: DecompressOpts = DecompressOpts {
 };
 
 impl Nvcomp {
-    /// Load libnvcomp from `path` (e.g. site-packages/nvidia/libnvcomp/lib64/libnvcomp.so.6), or
-    /// from the loader's search path when None.
+    /// Load libnvcomp from `path` (e.g. site-packages/nvidia/libnvcomp/lib64/libnvcomp.so.6; Windows:
+    /// bin/nvcomp64_6.dll), or from the loader's search path when None.
     pub fn load(path: Option<&std::path::Path>) -> Result<Arc<Self>, String> {
         let name = path.map_or_else(
-            || std::ffi::OsString::from("libnvcomp.so.6"),
+            || std::ffi::OsString::from(crate::dylib::NVCOMP),
             |p| p.as_os_str().to_owned(),
         );
         // SAFETY: loading a shared library runs its initialisers; nvCOMP's are benign.
-        let lib = unsafe { libloading::Library::new(&name) }.map_err(|e| {
+        let lib = unsafe { crate::dylib::open(&name) }.map_err(|e| {
             format!(
                 "nvCOMP not found ({}): pip install nvidia-libnvcomp-cu13 (CUDA 13) or -cu12: {e}",
                 name.to_string_lossy()

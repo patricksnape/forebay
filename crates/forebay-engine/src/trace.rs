@@ -60,23 +60,64 @@ pub fn active() -> bool {
     state() & (NVTX | RECORD) != 0
 }
 
-/// Now on CLOCK_MONOTONIC, ns.
+/// Now on the clock of Python's `time.monotonic_ns` (Linux: CLOCK_MONOTONIC; Windows: the performance
+/// counter), ns: spans recorded from Python and from Rust share it.
 pub fn now_ns() -> u64 {
-    let mut ts = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: clock_gettime writes the timespec it is given.
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
-    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+    #[cfg(windows)]
+    {
+        use std::sync::OnceLock;
+        use windows_sys::Win32::System::Performance::{
+            QueryPerformanceCounter, QueryPerformanceFrequency,
+        };
+        static FREQ: OnceLock<i64> = OnceLock::new();
+        let freq = *FREQ.get_or_init(|| {
+            let mut f = 0;
+            // SAFETY: writes the frequency it is given (never fails on XP and later).
+            unsafe { QueryPerformanceFrequency(&mut f) };
+            f.max(1)
+        });
+        let mut t = 0;
+        // SAFETY: writes the counter it is given (never fails on XP and later).
+        unsafe { QueryPerformanceCounter(&mut t) };
+        // (CPython's conversion: ticks x 1e9 / frequency, without overflow)
+        (t as i128 * 1_000_000_000 / freq as i128) as u64
+    }
+    #[cfg(not(windows))]
+    {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: clock_gettime writes the timespec it is given.
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+        ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+    }
+}
+
+/// The calling thread's OS id.
+fn os_tid() -> u32 {
+    #[cfg(windows)]
+    {
+        // SAFETY: no preconditions.
+        unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: gettid has no preconditions.
+        // (the syscall, not glibc's gettid(): that is glibc 2.30+, and wheels target manylinux_2_28)
+        (unsafe { libc::syscall(libc::SYS_gettid) }) as u32
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        NEXT.fetch_add(1, Relaxed) as u32
+    }
 }
 
 fn tid() -> u32 {
     thread_local! {
         static TID: u32 = {
-            // SAFETY: gettid has no preconditions.
-            // (the syscall, not glibc's gettid(): that is glibc 2.30+, and wheels target manylinux_2_28)
-            let t = unsafe { libc::syscall(libc::SYS_gettid) } as u32;
+            let t = os_tid();
             let name = std::thread::current().name().unwrap_or("thread").to_string();
             THREADS.lock().unwrap().push((t, name));
             t

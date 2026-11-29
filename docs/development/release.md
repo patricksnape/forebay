@@ -17,6 +17,7 @@ checks the tag against `Cargo.toml`.
 |---|---|
 | `sdist` | the source distribution |
 | `wheels` | one abi3 wheel per platform, built by [cibuildwheel](https://cibuildwheel.pypa.io) |
+| `wheels-windows` | the Windows wheel (after `wheels`: it embeds the Linux x86_64 job's Triton PTX) |
 | `pypi` | uploads the wheels and sdist (trusted publishing) |
 | `crates` | `cargo publish --workspace` (trusted publishing) |
 | `github` | a draft GitHub release with every artefact attached |
@@ -24,6 +25,7 @@ checks the tag against `Cargo.toml`.
 | wheel | build | image |
 |---|---|---|
 | Linux x86_64, aarch64 | CUDA (CUDA loaded at run time) | `manylinux_2_28` (glibc 2.28) |
+| Windows x64 | CUDA (CUDA loaded at run time) | `windows-2022`, MSVC |
 | macOS arm64 | CPU | macOS 11+ |
 
 cibuildwheel reads `[tool.cibuildwheel]` in `python/pyproject.toml`, and runs every Linux build in its pinned
@@ -42,6 +44,11 @@ each Linux wheel:
 4. `ci/release/check_wheel.py` rejects a wheel that bundles a GPL library or an unexpected one, lacks the
    bundled licences, or exceeds PyPI's 100 MiB limit (and, on a tag, whose version is not the tag's);
 5. `ci/release/smoke.py` runs against the wheel installed in a clean environment without torch, JAX or a GPU.
+
+The Windows wheel follows the same steps: `ci/release/before-all-windows.ps1` installs protoc and NASM and runs
+`build-deps.sh` in MSYS2 with MSVC (`ci/release/build-deps-windows.ps1`: the same sources and configuration);
+the Linux x86_64 job hands over its Triton PTX (`triton-baseline.tar.gz`); `delvewheel repair` bundles the DLLs
+into `forebay.libs`.
 
 Every action is pinned to a commit SHA; `dependency-versions = "pinned"` pins cibuildwheel's own tools.
 

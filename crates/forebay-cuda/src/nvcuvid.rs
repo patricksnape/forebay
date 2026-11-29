@@ -56,10 +56,17 @@ pub fn api() -> Result<&'static Api, &'static LoadError> {
 // The transmute target of each symbol is pinned by the corresponding `Api` field's type.
 #[allow(clippy::missing_transmute_annotations)]
 fn load() -> Result<Api, LoadError> {
-    // SAFETY: loading the driver's libnvcuvid runs its initialisers, which have no preconditions.
-    let lib = unsafe { libloading::Library::new("libnvcuvid.so.1") }
-        .or_else(|_| unsafe { libloading::Library::new("libnvcuvid.so") })
-        .map_err(|e| LoadError::Library(e.to_string()))?;
+    // SAFETY (each open): loading the driver's NVDEC library runs its initialisers, which have no preconditions.
+    let mut last = None;
+    let lib = crate::dylib::NVCUVID
+        .iter()
+        .find_map(|n| {
+            // SAFETY: as above.
+            unsafe { crate::dylib::open(n.as_ref()) }
+                .map_err(|e| last = Some(e.to_string()))
+                .ok()
+        })
+        .ok_or_else(|| LoadError::Library(last.unwrap_or_default()))?;
     macro_rules! sym {
         ($name:literal) => {{
             // SAFETY: we only reinterpret the symbol address as the function type declared by

@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 turbojpeg-sys = { version = "1", default-features = false, features = ["pkg-config"] }
 thiserror = "2"

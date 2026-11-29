@@ -269,17 +269,21 @@ def _field_tensors(fields: Mapping[str, tuple[NDArray, AttrKind]], rows: Array, 
 
 
 def _nvcomp_path() -> str | None:
-    """libnvcomp.so from the nvidia-libnvcomp wheel, or None if it is not installed."""
+    """The nvCOMP library of the nvidia-libnvcomp wheel, or None if it is not installed."""
     import glob
     import importlib.util
     import os
+    import sys
 
     spec = importlib.util.find_spec("nvidia.libnvcomp")
     if spec is None or not spec.submodule_search_locations:
         return None
     root = list(spec.submodule_search_locations)[0]
-    libs = sorted(glob.glob(os.path.join(root, "lib64", "libnvcomp.so.*")) +
-                  glob.glob(os.path.join(root, "lib", "libnvcomp.so.*")))
+    if sys.platform == "win32":
+        libs = sorted(glob.glob(os.path.join(root, "bin", "nvcomp64_*.dll")))
+    else:
+        libs = sorted(glob.glob(os.path.join(root, "lib64", "libnvcomp.so.*")) +
+                      glob.glob(os.path.join(root, "lib", "libnvcomp.so.*")))
     libs = [p for p in libs if "_cpu" not in os.path.basename(p)]
     return libs[0] if libs else None
 
@@ -341,10 +345,15 @@ def _device_index(device: _DeviceArg | None) -> int | None:
 def _nvjpeg_path() -> str | None:
     """Libnvjpeg from NVIDIA's wheel, or None (the loader's path: the CUDA toolkit).
 
-    The wheel is nvidia-nvjpeg: nvidia/nvjpeg/lib for CUDA 12, nvidia/cu13/lib for CUDA 13."""
+    The wheel is nvidia-nvjpeg: nvidia/nvjpeg/lib for CUDA 12, nvidia/cu13/lib for CUDA 13 (Windows:
+    nvidia/nvjpeg/bin, nvidia/cu13/bin/x86_64)."""
     import glob
     import importlib.util
     import os
+    import sys
+
+    found = (("bin", "nvjpeg64_*.dll"), (os.path.join("bin", "x86_64"), "nvjpeg64_*.dll")) \
+        if sys.platform == "win32" else (("lib", "libnvjpeg.so.*"),)
 
     for mod in ("nvidia.nvjpeg", "nvidia.cu13"):
         try:
@@ -354,9 +363,10 @@ def _nvjpeg_path() -> str | None:
         if spec is None or not spec.submodule_search_locations:
             continue
         for root in spec.submodule_search_locations:
-            libs = sorted(glob.glob(os.path.join(root, "lib", "libnvjpeg.so.*")))
-            if libs:
-                return libs[0]
+            for sub, pattern in found:
+                libs = sorted(glob.glob(os.path.join(root, sub, pattern)))
+                if libs:
+                    return libs[0]
     return None
 
 

@@ -14,8 +14,13 @@ pub(crate) fn require_driver() -> PyResult<()> {
         Ok(())
     } else {
         Err(pyo3::exceptions::PyRuntimeError::new_err(
-            "no NVIDIA driver found (libcuda.so.1 could not be loaded): forebay's GPU lanes and stages need an NVIDIA \
-             GPU and its driver",
+            if cfg!(windows) {
+                "no NVIDIA driver found (nvcuda.dll could not be loaded): forebay's GPU lanes and stages need an \
+                 NVIDIA GPU and its driver"
+            } else {
+                "no NVIDIA driver found (libcuda.so.1 could not be loaded): forebay's GPU lanes and stages need an \
+                 NVIDIA GPU and its driver"
+            },
         ))
     }
 }

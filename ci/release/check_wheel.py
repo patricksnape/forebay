@@ -1,6 +1,7 @@
 """Check a release wheel before it is published.
 
-    python ci/release/check_wheel.py WHEEL [WHEEL ...] [--version X.Y.Z]
+    python ci/release/check_wheel.py WHEEL [WHEEL ...] [--version X.Y.Z]   (a WHEEL may be a glob: Windows' cmd
+                                                                            does not expand them)
 
 - no GPL-only library is bundled (forebay is Apache-2.0; the wheel may carry LGPL / permissive libraries only:
   FFmpeg must be the LGPL build of ci/release/build-deps.sh, never a distribution's GPL one);
@@ -14,10 +15,13 @@ import re
 import sys
 import zipfile
 
-#: Bundled-library name stems allowed in forebay.libs (auditwheel's hashed copies: libavcodec-1a2b3c4d.so.62).
-ALLOWED = {"libavcodec", "libavutil", "libdav1d", "libturbojpeg", "libjpeg", "libgomp", "libstdc++", "libgcc_s"}
+#: Bundled-library name stems allowed in forebay.libs (the name up to its first '-' or '.': auditwheel's
+#: libavcodec-1a2b3c4d.so.62, delvewheel's avcodec-63.dll).
+ALLOWED = {"libavcodec", "libavutil", "libdav1d", "libturbojpeg", "libjpeg", "libgomp", "libstdc++", "libgcc_s",
+           "avcodec", "avutil", "dav1d", "turbojpeg", "msvcp140"}
 #: GPL-only libraries that must never be bundled.
-GPL = ("libx264", "libx265", "libxvidcore", "libpostproc", "libfdk-aac", "librubberband", "libvidstab")
+GPL = ("libx264", "libx265", "libxvidcore", "libpostproc", "libfdk-aac", "librubberband", "libvidstab",
+       "x264", "x265", "xvidcore", "postproc")
 #: PyPI's default per-file limit (a project can ask for more).
 MAX_BYTES = 100 * 1024 * 1024
 
@@ -28,9 +32,9 @@ def check(path: str, version: str | None) -> list[str]:
         libs = sorted(n.split("/", 1)[1] for n in z.namelist() if n.startswith("forebay.libs/") and not n.endswith("/"))
         sizes = {i.filename: i.file_size for i in z.infolist()}
     if libs and "forebay/_bundled_licenses/README.txt" not in sizes:
-        errors.append("bundles libraries but not their licences (forebay/_bundled_licenses: ci/release/before-all-linux.sh)")
+        errors.append("bundles libraries but not their licences (forebay/_bundled_licenses: ci/release/before-all-*)")
     for lib in libs:
-        stem = re.sub(r"-[0-9a-f]{8}(?=\.so)", "", lib).split(".so")[0]
+        stem = re.split(r"[-.]", lib, maxsplit=1)[0]
         if stem.startswith(GPL):
             errors.append(f"{lib}: GPL library bundled")
         elif stem not in ALLOWED:
@@ -55,7 +59,13 @@ def main(argv: list[str]) -> int:
         i = argv.index("--version")
         version = argv[i + 1].removeprefix("v")
         argv = argv[:i] + argv[i + 2:]
-    errors = [f"{w}: {e}" for w in argv for e in check(w, version)]
+    import glob
+
+    wheels = [w for a in argv for w in (sorted(glob.glob(a)) if glob.has_magic(a) else [a])]
+    if not wheels:
+        print("ERROR no wheel", argv, file=sys.stderr)
+        return 1
+    errors = [f"{w}: {e}" for w in wheels for e in check(w, version)]
     for e in errors:
         print("ERROR", e, file=sys.stderr)
     return 1 if errors else 0

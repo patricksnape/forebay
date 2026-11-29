@@ -3845,7 +3845,8 @@ fn quiesce(py: Python<'_>) {
 /// (width, height) of a JPEG, PNG or FBZC image, from its header.
 #[pyfunction]
 fn image_size(py: Python<'_>, data: &[u8]) -> PyResult<(u32, u32)> {
-    py.detach(|| forebay_image::transcode::size(data)).map_err(|e| PyValueError::new_err(e.to_string()))
+    py.detach(|| forebay_image::transcode::size(data))
+        .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
 /// Decode an image for comparison: (samples, width, height, components, bytes per sample); images as 8-bit
@@ -3886,8 +3887,16 @@ fn transcode_image<'py>(
         ("png", _) => Codec::Png,
         ("fbzc", _) => Codec::Fbzc { chunk, level },
         ("raw", Some((out_h, out_w))) => Codec::Raw { out_h, out_w },
-        ("raw", None) => return Err(PyValueError::new_err("raw transcode: out=(height, width) is required")),
-        (c, _) => return Err(PyValueError::new_err(format!("codec {c}: jpeg, png, fbzc or raw"))),
+        ("raw", None) => {
+            return Err(PyValueError::new_err(
+                "raw transcode: out=(height, width) is required",
+            ));
+        }
+        (c, _) => {
+            return Err(PyValueError::new_err(format!(
+                "codec {c}: jpeg, png, fbzc or raw"
+            )));
+        }
     };
     let t = py
         .detach(|| transcode(data, mask, size, codec))

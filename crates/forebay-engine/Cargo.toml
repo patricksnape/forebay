@@ -30,3 +30,7 @@ futures = "0.3"
 thiserror = "2"
 libc = "0.2"
 ffmpeg-sys-next = { version = "9.1", default-features = false, features = ["avcodec"] }
+
+[target.'cfg(windows)'.dependencies]
+# The trace clock (QueryPerformanceCounter: Python's time.monotonic_ns there), thread ids and priorities.
+windows-sys = { version = "0.61", features = ["Win32_System_Performance", "Win32_System_Threading"] }

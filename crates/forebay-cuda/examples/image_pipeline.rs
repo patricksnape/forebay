@@ -103,7 +103,14 @@ fn load_idx(dir: &std::path::Path) -> R<Vec<(u64, u32, u32)>> {
         .collect())
 }
 
+/// Drop a file's pages from the page cache (Linux).
+#[cfg(not(target_os = "linux"))]
+fn evict(_: &std::path::Path) -> R<()> {
+    Err("evicting the page cache: Linux only".into())
+}
+
 /// Drop a file's pages from the page cache (clean pages: no root needed).
+#[cfg(target_os = "linux")]
 fn evict(path: &std::path::Path) -> R<()> {
     use std::os::fd::AsRawFd;
     let f = std::fs::File::open(path)?;

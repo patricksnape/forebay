@@ -6,7 +6,8 @@
 #      CUDA itself (driver, NVDEC, nvJPEG, nvCOMP) is loaded at run time: the wheel needs a driver, not a toolkit;
 #   3. Rust (rustup, stable) and protoc (Lance's build scripts compile protobuf schemas; the image has none);
 #   4. the built-in Triton kernels compiled to compute 7.5 PTX (no GPU needed; PTX does not depend on the host),
-#      into $FOREBAY_TRITON_BASELINE for the wheel build to embed: a first build of forebay compiles them.
+#      into $FOREBAY_TRITON_BASELINE for the wheel build to embed: a first build of forebay compiles them (also
+#      into the output dir as triton-baseline.tar.gz, for the Windows wheel).
 # Environment for the build itself: [tool.cibuildwheel.linux.environment] in python/pyproject.toml.
 set -euo pipefail
 PROJECT=${1:-/project}
@@ -41,3 +42,5 @@ PY=/opt/python/cp312-cp312/bin/python
 (cd / && "$PY" -m forebay.kernels.aot --baseline "$BASELINE")
 "$PY" -m pip uninstall -q -y forebay
 echo "baseline: $(ls "$BASELINE"/*.ptx | wc -l) kernels in $BASELINE"
+# For the Windows wheel (PTX does not depend on the host): cibuildwheel copies /output to the host's output dir.
+mkdir -p /output && tar -C "$BASELINE" -czf /output/triton-baseline.tar.gz .

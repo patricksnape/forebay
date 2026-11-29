@@ -357,7 +357,7 @@ pub struct ImageConfig {
     pub nvcomp_lib: Option<PathBuf>,
     /// How JPEGs are decoded ([`JpegDecode`]).
     pub jpeg: JpegDecode,
-    /// libnvjpeg to load (None: libnvjpeg.so.13 / .12 from the loader's path).
+    /// libnvjpeg to load (None: CUDA 13's, then 12's from the loader's path).
     pub nvjpeg_lib: Option<PathBuf>,
     /// Data-parallel slice of every global step this lane reads.
     pub rank: crate::Rank,

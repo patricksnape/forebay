@@ -1512,13 +1512,7 @@ fn cpu_thread(
         return;
     }
     if hybrid && nice != 0 {
-        // Lower this thread only (Linux: setpriority on a thread id applies to that thread).
-        // SAFETY: plain syscalls on the calling thread.
-        unsafe {
-            let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
-            let cur = libc::getpriority(libc::PRIO_PROCESS, tid);
-            libc::setpriority(libc::PRIO_PROCESS, tid, (cur + nice).clamp(-20, 19));
-        }
+        lower_priority(nice);
     }
     let Ok(mut w) = crate::video_cpu::CpuWorker::new(ctx, pad) else {
         return;
@@ -3609,6 +3603,28 @@ impl Drop for VideoLane {
         );
         rt.shutdown_background();
     }
+}
+
+/// Lower the calling thread's priority by `nice` (Linux nice steps; Windows: one priority level below
+/// normal for any positive `nice`, as its levels are coarse).
+fn lower_priority(nice: i32) {
+    #[cfg(target_os = "linux")]
+    // SAFETY: plain syscalls on the calling thread (setpriority on a thread id applies to that thread).
+    unsafe {
+        let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
+        let cur = libc::getpriority(libc::PRIO_PROCESS, tid);
+        libc::setpriority(libc::PRIO_PROCESS, tid, (cur + nice).clamp(-20, 19));
+    }
+    #[cfg(windows)]
+    if nice > 0 {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+        };
+        // SAFETY: the pseudo-handle of the calling thread; no other preconditions.
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let _ = nice;
 }
 
 #[cfg(test)]

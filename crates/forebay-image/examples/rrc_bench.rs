@@ -17,12 +17,19 @@ use forebay_image::{Decoder, random_resized_crop};
 
 const OUT: u32 = 224;
 
+/// Process CPU seconds (Unix; 0 elsewhere).
 fn cpu_s() -> f64 {
-    // SAFETY: getrusage writes into a zeroed struct we own.
-    let mut u: libc::rusage = unsafe { std::mem::zeroed() };
-    unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
-    let t = |v: libc::timeval| v.tv_sec as f64 + v.tv_usec as f64 * 1e-6;
-    t(u.ru_utime) + t(u.ru_stime)
+    #[cfg(unix)]
+    {
+        // SAFETY: rusage is plain data; all-zero is a valid value.
+        let mut u: libc::rusage = unsafe { std::mem::zeroed() };
+        // SAFETY: getrusage writes into the struct we own.
+        unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
+        let t = |v: libc::timeval| v.tv_sec as f64 + v.tv_usec as f64 * 1e-6;
+        t(u.ru_utime) + t(u.ru_stime)
+    }
+    #[cfg(not(unix))]
+    0.0
 }
 
 struct Rng(u64);

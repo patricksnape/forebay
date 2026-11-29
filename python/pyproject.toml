@@ -75,12 +75,14 @@ convention = "google"
 #   Linux x86_64 / aarch64, manylinux_2_28: the CUDA build, with forebay's own LGPL FFmpeg + dav1d + libjpeg-turbo,
 #   protoc (Lance's build compiles protobuf schemas) and the Triton kernels' baseline PTX (FOREBAY_TRITON_BASELINE),
 #   all made in the container by ci/release/before-all-linux.sh;
+#   Windows x64: the CUDA build, with the same LGPL FFmpeg + dav1d + libjpeg-turbo built with MSVC
+#   (ci/release/before-all-windows.ps1) and the Linux x86_64 job's Triton baseline PTX; delvewheel bundles the DLLs;
 #   macOS arm64: the CPU build (protoc from Homebrew).
 # Every wheel is checked (ci/release/check_wheel.py: licences, bundled libraries, size) and smoke-tested installed
 # without torch / JAX / a GPU (ci/release/smoke.py).
 [tool.cibuildwheel]
 build = "cp312-*"
-skip = ["*-musllinux_*", "*_i686", "*_ppc64le", "*_s390x", "*_universal2"]
+skip = ["*-musllinux_*", "*_i686", "*_ppc64le", "*_s390x", "*_universal2", "*-win32", "*-win_arm64"]
 dependency-versions = "pinned"
 build-frontend = "build"
 test-command = "python {project}/ci/release/smoke.py"
@@ -117,3 +119,25 @@ repair-wheel-command = [
 [tool.cibuildwheel.macos.environment]
 MACOSX_DEPLOYMENT_TARGET = "11.0"
 MATURIN_PEP517_ARGS = "--strip"
+
+[tool.cibuildwheel.windows]
+before-all = "powershell -ExecutionPolicy Bypass -File {project}/ci/release/before-all-windows.ps1 {project}"
+before-build = "pip install delvewheel"
+# delvewheel bundles the deps' DLLs into forebay.libs; CUDA's libraries are loaded at run time, never bundled.
+repair-wheel-command = [
+  "delvewheel repair --add-path C:/forebay-deps/bin -w {dest_dir} {wheel}",
+  "python {project}/ci/release/check_wheel.py {dest_dir}/*.whl",
+]
+
+[tool.cibuildwheel.windows.environment]
+# (forward slashes: cibuildwheel evaluates these as shell words)
+PROTOC = "C:/protoc/bin/protoc.exe"
+LIBCLANG_PATH = "C:/Program Files/LLVM/bin"
+FFMPEG_DIR = "C:/forebay-deps"
+TURBOJPEG_SOURCE = "explicit"
+TURBOJPEG_DYNAMIC = "1"
+TURBOJPEG_LIB_DIR = "C:/forebay-deps/lib"
+TURBOJPEG_INCLUDE_DIR = "C:/forebay-deps/include"
+MATURIN_PEP517_ARGS = "--features cuda --strip"
+# The Linux x86_64 job's baseline PTX (release.yml downloads it into the checkout).
+FOREBAY_TRITON_BASELINE = "$GITHUB_WORKSPACE/.triton-baseline"

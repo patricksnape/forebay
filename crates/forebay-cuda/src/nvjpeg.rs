@@ -158,7 +158,7 @@ fn ok(s: Status, what: &str) -> Result<(), String> {
 }
 
 impl Nvjpeg {
-    /// Load libnvjpeg (`path`, else libnvjpeg.so.13 / .12 / .so from the loader's path).
+    /// Load libnvjpeg (`path`, else `dylib::NVJPEG` from the loader's path: CUDA 13's, then 12's).
     pub fn load(path: Option<&std::path::Path>) -> Result<Arc<Self>, String> {
         Self::open(path, Backend::Default)
     }
@@ -189,17 +189,14 @@ impl Nvjpeg {
     fn open(path: Option<&std::path::Path>, backend: Backend) -> Result<Arc<Self>, String> {
         let names: Vec<std::ffi::OsString> = match path {
             Some(p) => vec![p.as_os_str().to_owned()],
-            None => ["libnvjpeg.so.13", "libnvjpeg.so.12", "libnvjpeg.so"]
-                .iter()
-                .map(|s| (*s).into())
-                .collect(),
+            None => crate::dylib::NVJPEG.iter().map(|s| (*s).into()).collect(),
         };
         let mut last = String::new();
         let lib = names
             .iter()
             .find_map(|n| {
                 // SAFETY: loading a shared library runs its initialisers; nvJPEG's are benign.
-                unsafe { libloading::Library::new(n) }
+                unsafe { crate::dylib::open(n) }
                     .map_err(|e| last = format!("{}: {e}", n.to_string_lossy()))
                     .ok()
             })
