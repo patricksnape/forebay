@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 
 struct Topology {
     /// CPU number -> domain index (dense, 0..domains).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     cpu_domain: Vec<u16>,
     domains: usize,
     /// L3 size of one domain in bytes (0 when unknown).
@@ -67,6 +68,7 @@ fn detect() -> Topology {
 }
 
 /// "16384K" / "32M" / "1048576" -> bytes.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_size(s: &str) -> usize {
     let (num, mul) = match s.chars().last() {
         Some('K') => (&s[..s.len() - 1], 1 << 10),

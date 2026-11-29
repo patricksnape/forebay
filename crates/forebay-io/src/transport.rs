@@ -789,23 +789,46 @@ fn read_cached(
     0
 }
 
+/// Fill `dst` from `f` at `offset` without moving a shared file position (positioned reads: `pread` on Unix,
+/// `ReadFile` with an offset on Windows).
+fn read_exact_at(f: &std::fs::File, dst: &mut [u8], offset: u64) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::FileExt::read_exact_at(f, dst, offset)
+    }
+    #[cfg(windows)]
+    {
+        let (mut done, mut dst) = (0u64, dst);
+        while !dst.is_empty() {
+            match std::os::windows::fs::FileExt::seek_read(f, dst, offset + done) {
+                Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+                Ok(n) => {
+                    dst = &mut dst[n..];
+                    done += n as u64;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Blocking read of `dst` at `offset`: `O_DIRECT` for the aligned body when possible, buffered else.
 /// Returns bytes read direct.
 fn read_blocking(f: &OpenFile, dst: &mut [u8], offset: u64) -> std::io::Result<u64> {
-    use std::os::unix::fs::FileExt;
     let mut body = 0;
     if let Some(d) = &f.direct
         && (offset as usize).is_multiple_of(DIRECT_ALIGN)
         && (dst.as_ptr() as usize).is_multiple_of(DIRECT_ALIGN)
     {
         body = dst.len() / DIRECT_ALIGN * DIRECT_ALIGN;
-        if body > 0 && d.read_exact_at(&mut dst[..body], offset).is_err() {
+        if body > 0 && read_exact_at(d, &mut dst[..body], offset).is_err() {
             // E.g. the file ends inside the body (short direct read) or the fs refuses: buffered.
             body = 0;
         }
     }
-    f.buffered
-        .read_exact_at(&mut dst[body..], offset + body as u64)?;
+    read_exact_at(&f.buffered, &mut dst[body..], offset + body as u64)?;
     Ok(body as u64)
 }
 

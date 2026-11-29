@@ -182,6 +182,7 @@ async fn limit_grows_under_demand() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[cfg_attr(windows, ignore = "2 ms delays in the simulated store: Windows sleeps in ~15 ms steps")]
 async fn limit_settles_near_server_knee() {
     // Past 16 concurrent requests every extra one adds 2 ms of server queueing to TTFB.
     let sim = SimConfig {
@@ -529,7 +530,8 @@ async fn file_transport_reads_ranges() {
     let size = (3 << 20) + 123;
     let data = expected("f", 0, size);
     std::fs::write(dir.join("f.bin"), &data).unwrap();
-    for direct in [false, true] {
+    // (O_DIRECT is Linux's.)
+    for direct in [false, cfg!(target_os = "linux")] {
         for inline_first in [false, true] {
             let cfg = Config {
                 part_size: 256 << 10,
@@ -575,8 +577,9 @@ async fn file_transport_reads_ranges() {
                 assert_eq!(inline, 0);
             } else {
                 assert_eq!(d, 0);
-                // The file was just written: its pages are cached, so reads are served inline.
-                assert!(inline > 0, "no inline page-cache bytes");
+                // The file was just written: its pages are cached, so reads are served inline (Linux:
+                // elsewhere every read goes to the blocking pool).
+                assert!(inline > 0 || !cfg!(target_os = "linux"), "no inline page-cache bytes");
             }
         }
     }
@@ -662,6 +665,7 @@ async fn read_many_mut_merges_disjoint_and_splits_writable() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[cfg_attr(windows, ignore = "40 ms deadlines against the simulated store: Windows sleeps in ~15 ms steps")]
 async fn hedging_covers_parts_of_multipart_reads() {
     // 8-part reads; a straggling part gets a hedge into scratch; when it wins, the primary is
     // cancelled, returns its piece, and the hedge's bytes are copied in: every byte still correct.

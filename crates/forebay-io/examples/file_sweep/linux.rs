@@ -1,14 +1,4 @@
-//! Local POSIX files through the scheduler (`FileTransport`) vs a plain `pread` baseline: N threads,
-//! each `pread`ing into its own preallocated buffer, pulling from a shared queue of random ranges.
-//! `--cold` evicts the files from the page cache (`posix_fadvise(DONTNEED)`) before every cell, so
-//! cold cells measure the device; warm cells measure page cache -> arena copies. `--direct` uses
-//! `O_DIRECT` for both (raw threads get 4 KiB-aligned buffers; the scheduler `FileTransport::direct`).
-//! Extra baselines: `tokio` (spawn per read + plain pread, pooled buffers), `xport` (spawn per read +
-//! arena alloc + `FileTransport::get`, no scheduler) and `xport-m` (the same, but allocating on the
-//! caller before spawning, as the scheduler does: every queued read holds a buffer).
-//!
-//!   file_sweep <dir> [--create-mb 4096] [--read-kb 64,256,1024,4096,16384,65536] [--conc 1,4,16,64]
-//!              [--total-mb 2048] [--cold] [--direct] [--inline] [--fixed-limit N] [--arena-mb 1024] [--modes raw,tokio,xport,xport-m,sched]
+//! The sweep itself (Linux: `pread`, `O_DIRECT`, `posix_fadvise`).
 use forebay_core::Arena;
 use forebay_core::stats::process_cpu_seconds;
 use forebay_io::{FileTransport, Read, Scheduler, Transport};
@@ -224,7 +214,7 @@ async fn xport(
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let a: Vec<String> = std::env::args().collect();
     let opt = |k: &str| a.iter().position(|x| x == k).map(|i| a[i + 1].clone());
     let list = |k: &str, d: &str| -> Vec<u64> {
