@@ -1,8 +1,8 @@
 # The manifest
 
-A forebay dataset is your data where it already is, plus a **manifest**: a few small tables, one row per
-sample, that say where each sample's bytes are. Indexing writes it; nothing is copied. Every read forebay does
-later is one row looked up, then one ranged read.
+A forebay dataset is your data where it already is, plus a **manifest**: a directory (`_forebay/`) of
+Feather v2 files, one row per sample, that say where each sample's bytes are. Indexing writes it; nothing is
+copied. Every read forebay does later is one row looked up, then one ranged read.
 
 Here, two WebDataset tar shards indexed in place ([Getting data in](../guides/ingest.md#webdataset-shards)):
 
@@ -18,8 +18,8 @@ data/ing_shards/
     └── meta.json          which columns are blobs, labels or text, and what the blobs are
 ```
 
-The `.arrow` files are [Arrow IPC](https://arrow.apache.org/docs/format/Columnar.html#ipc-file-format)
-files (Feather v2), zstd-compressed: columnar tables that any Arrow reader opens (pyarrow, polars, DuckDB).
+The `.arrow` files are Feather v2 ([Arrow IPC](https://arrow.apache.org/docs/format/Columnar.html#ipc-file-format)
+files), zstd-compressed: columnar tables that any Arrow reader opens (pyarrow, polars, DuckDB).
 Not a database, and not Parquet: Arrow IPC stores the columns in their in-memory layout, so opening a
 dataset of millions of rows decompresses a few columns and parses nothing row by row.
 

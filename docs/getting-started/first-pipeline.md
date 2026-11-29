@@ -21,8 +21,8 @@ This page trains from a folder of JPEGs laid out like torchvision's `ImageFolder
 
 First the data is indexed, then three objects each do one job.
 
-**Indexing** ([`forebay.index.files`][forebay.index.files]) writes a *manifest* under `data/ds/_forebay/`:
-small tables with one row per sample, saying where its bytes are, plus its labels (`label="parent"`: the
+**Indexing** ([`forebay.index.files`][forebay.index.files]) writes a *manifest*, a directory
+(`data/ds/_forebay/`) of Feather v2 files with one row per sample saying where its bytes are, plus its labels (`label="parent"`: the
 parent directory). Nothing is copied, and every later read of a sample is one ranged read.
 
 <div class="fb-sheet" markdown="0">
