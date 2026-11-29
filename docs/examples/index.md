@@ -17,6 +17,7 @@ is. "Baked + tuned" is forebay after [`bake_for`][forebay.bake_for] and [`tune`]
 
 | example | canonical loader | forebay features it shows | speed-up as-is / baked + tuned |
 |---|---|---|---|
+| [cinic10_lance](cinic10_lance.md) | lance-deeplearning-recipes CINIC-10 | an existing Lance dataset read in place ([`Pipeline.image`][forebay.Pipeline.image], [`Pipeline.fields`][forebay.Pipeline.fields]) | x8.6 / x9.3 |
 | [metric_learning](metric_learning.md) | pytorch-metric-learning MPerClassSampler | [`Balance`][forebay.Balance], [`PerBatch`][forebay.PerBatch], [`Window`][forebay.Window] plans | x8.1 / x12.5 |
 | [detection_lvis](detection_lvis.md) | detectron2 repeat-factor sampling, aspect grouping, ResizeShortestEdge | [`RepeatFactor`][forebay.RepeatFactor], [`Homogeneous`][forebay.Homogeneous], short-edge resize on a per-batch canvas, box and polygon transforms | x8.4 / x11.7 |
 | [clip_wds](clip_wds.md) | open_clip webdataset | [`Pipeline.text`][forebay.Pipeline.text], [`Tokenizer`][forebay.Tokenizer], [`Choice`][forebay.Choice], tar shards in place | x3.7 / x12.8 |

@@ -319,7 +319,8 @@ def profile(entry: str, name: str, pipe, batches: int = 60, warm: int = 8, out_d
     out_dir = out_dir or os.path.join(os.path.expanduser("~"), ".cache", "claude-scratch", "traces")
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, f"{entry}-{name.split()[0]}-{name.split()[1] if len(name.split()) > 1 else ''}.json")
-    p = pipe.to_torch(f"cuda:{pipe._device}") if hasattr(pipe, "to_torch") else pipe
+    dev = getattr(pipe, "_device", None) or 0  # (a pipeline with no output call: GPU 0)
+    p = pipe.to_torch(f"cuda:{dev}") if hasattr(pipe, "to_torch") else pipe
     it = iter(p)
     for i, _ in enumerate(it):
         if i == warm:
