@@ -456,3 +456,9 @@
 [data-md-color-scheme="slate"] .fb-badge.fb-same {
   color: var(--fb-teal);
 }
+
+/* A table whose first column holds code that must not wrap (Where batches go: the outputs). */
+.fb-keycol table td:first-child,
+.fb-keycol table th:first-child {
+  white-space: nowrap;
+}
