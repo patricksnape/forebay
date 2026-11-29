@@ -16,8 +16,7 @@ from forebay import _forebay
 pytestmark = pytest.mark.skipif(not hasattr(_forebay, "VideoLane"), reason="needs forebay's engine")
 gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1",
                          reason="needs FOREBAY_GPU_TESTS=1 (compares with the GPU lanes)")
-media = pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("forebay-manifest"),
-                           reason="needs ffmpeg and forebay-manifest")
+media = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
 
 
 def _take(p, n=2):
@@ -55,8 +54,8 @@ _CODECS = {
 def vds(tmp_path_factory):
     """Two videos per codec (3 s, 96 x 80 at 16 fps, GOP 16; the second wider, 128 x 72), a 16 kHz AAC track and a
     second camera column; labels by codec."""
-    if not shutil.which("ffmpeg") or not shutil.which("forebay-manifest"):
-        pytest.skip("needs ffmpeg and forebay-manifest")
+    if not shutil.which("ffmpeg"):
+        pytest.skip("needs ffmpeg")
     from forebay.tools.index_files import File, index_table
 
     d = tmp_path_factory.mktemp("vids")
@@ -356,10 +355,6 @@ def test_tensor_lane_cpu_equals_gpu(tds):
 @pytest.fixture(scope="module")
 def vols(tmp_path_factory):
     """4 int16 volumes (chunks of 16) with two label classes, ingested with forebay.tools.ingest_volumes."""
-    pytest.importorskip("lance")
-    exe = shutil.which("forebay-manifest")
-    if exe is None:
-        pytest.skip("needs forebay-manifest")
     from forebay.tools.ingest_volumes import ingest
 
     rng = np.random.default_rng(0)
@@ -371,7 +366,7 @@ def vols(tmp_path_factory):
         lab[30:33, 30:40, 20:30] = 2
         cases.append((img, lab, f"case{i}"))
     uri = str(tmp_path_factory.mktemp("vols") / "vols")
-    ingest(uri, cases, chunk=16, manifest_bin=exe)
+    ingest(uri, cases, chunk=16)
     return uri, cases
 
 

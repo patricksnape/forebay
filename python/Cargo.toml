@@ -33,6 +33,9 @@ rayon = "1"
 # Arrow IPC files and objects on local disks, S3 and HTTP for the Python layer (src/table.rs; no pyarrow needed).
 arrow = { version = "58", default-features = false, features = ["ipc", "ipc_compression"] }
 forebay-io = { workspace = true, features = ["object-store"] }
+forebay-columns = { workspace = true }
+# Lance datasets (forebay._forebay.lance): writing, reading, manifests.
+forebay-lance = { workspace = true, features = ["python"] }
 object_store = { version = "0.14.2", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread"] }
 futures = "0.3"

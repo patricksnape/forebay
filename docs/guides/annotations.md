@@ -12,8 +12,7 @@ A dataset already has attributes without any annotation: its own scalar columns 
 dataset column of the same name.
 
 Annotation sets are Arrow files beside the dataset, written and read without extra dependencies. Reading a
-`.parquet` table into `from_table` needs `pyarrow`, and attributes from a Lance table's own columns need
-`pylance`.
+`.parquet` table into `from_table` needs `pyarrow`.
 
 ## Annotate, commit, load
 

@@ -4,6 +4,9 @@
 //! blob descriptors. Inline, packed and dedicated blobs are resolved locally with Lance's public
 //! `blob_path`; any other kind (external, managed) falls back to `take_blobs_by_addresses` for just
 //! those rows. Each scan batch is written straight to the manifest, so memory does not grow with rows.
+#[cfg(feature = "python")]
+pub mod py;
+
 use arrow::array::{ArrayRef, AsArray, RecordBatch, UInt32Array, UInt64Array};
 use arrow::datatypes::{DataType, Field, Schema, UInt8Type, UInt32Type, UInt64Type};
 use forebay_manifest::{ManifestWriter, Meta, location_fields};

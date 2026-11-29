@@ -21,6 +21,9 @@ fn _forebay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     augment::register(m)?;
     text::register(m)?;
     table::register(m)?;
+    let lance = PyModule::new(m.py(), "lance")?;
+    forebay_lance::py::register(&lance)?;
+    m.add_submodule(&lance)?;
     #[cfg(feature = "cuda")]
     cuda::register(m)?;
     #[cfg(feature = "cuda")]

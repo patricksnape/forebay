@@ -9,9 +9,9 @@ cd "$(dirname "$0")/../python"
 FIRST=$(mktemp -d)
 BASE=$(mktemp -d)
 trap 'rm -rf "$FIRST" "$BASE"' EXIT
-maturin build --release --features cuda -i "$PY" --out "$FIRST"
+maturin build --profile wheel --features cuda -i "$PY" --out "$FIRST"
 "$PY" -m pip install --force-reinstall --no-deps "$FIRST"/forebay-*.whl
 (cd / && "$PY" -m forebay.kernels.aot --baseline "$BASE")  # (not from python/: the source tree has no extension)
 touch src/lib.rs
-FOREBAY_TRITON_BASELINE="$BASE" maturin build --release --features cuda -i "$PY" "$@"
+FOREBAY_TRITON_BASELINE="$BASE" maturin build --profile wheel --features cuda -i "$PY" "$@"
 echo "wheel with $(ls "$BASE"/*.ptx | wc -l) baseline kernels"

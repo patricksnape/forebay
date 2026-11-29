@@ -3,7 +3,8 @@
     python ci/release/smoke.py      # run from outside the repository (so the source tree does not shadow it)
 
 Imports forebay (with torch and JAX unimportable), checks the build flavour for the platform, indexes a few
-files and plans a pipeline (plan view: no GPU needed); iterates it too where a GPU is present."""
+files and plans a pipeline (plan view: no GPU needed); iterates it too where a GPU is present. Writes a Lance
+dataset with a blob column and builds its manifest."""
 from __future__ import annotations
 
 import os
@@ -16,6 +17,7 @@ sys.modules["jax"] = None  # type: ignore[assignment]
 import numpy as np  # noqa: E402
 
 import forebay as fb  # noqa: E402
+import forebay.lance as fl  # noqa: E402
 from forebay import _forebay  # noqa: E402
 from forebay.tools.index_files import File, index_table  # noqa: E402
 
@@ -54,4 +56,15 @@ with tempfile.TemporaryDirectory() as d:
             if step == 3:
                 break
         it.close()
+with tempfile.TemporaryDirectory() as d:
+    uri = os.path.join(d, "ds.lance")
+    schema = {"id": np.int64, "image": fl.Blob(), "label": np.int32, "caption": str, "kf": fl.List(np.float32)}
+    with fl.Writer(uri, schema) as w:
+        w.write({"id": [0, 1, 2], "image": [b"a" * 10, b"b" * 20, b""], "label": [1, None, 3],
+                 "caption": ["x", None, "z"], "kf": [[0.0, 1.5], None, []]})
+    info = fl.info(uri)
+    assert info.rows == 3 and info.names == ["id", "image", "label", "caption", "kf"], info
+    assert [f[2] for f in info.fields] == [False, True, False, False, False], info.fields
+    assert fl.build_manifest(uri, blobs=["image"], columns=["label"])["rows"] == 3
+    assert len(fb.Dataset(uri)) == 3
 print("ok", "(iterated on the GPU)" if gpu else "(planned only: no GPU)")

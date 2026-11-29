@@ -159,11 +159,11 @@ def column_array(ds: Dataset | Pack, column: str, cache_dir: str | None = None) 
     import hashlib
 
     from forebay import _forebay, _table
-    from forebay.annotations import _is_lance, _lance, _manifest_scalars
+    from forebay.annotations import _is_lance, _lance_read, _manifest_scalars
     from forebay.tools import _manifest as M
 
     if _is_lance(ds):
-        return StringColumn.from_list(_lance(ds).to_table(columns=[column]).column(0).to_pylist())
+        return StringColumn.from_list(_table.tolist(_lance_read(ds, [column])[column]))
     endpoint = getattr(ds, "endpoint", None)
     src = ds.uri.rstrip("/") + "/_forebay/" + M.TEXT_FILE
     size = None

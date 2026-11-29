@@ -3597,6 +3597,9 @@ fn nvtx_pop() {
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(image_size, m)?)?;
+    m.add_function(wrap_pyfunction!(transcode_image, m)?)?;
+    m.add_function(wrap_pyfunction!(decode_image, m)?)?;
     m.add_function(wrap_pyfunction!(nvtx_enabled, m)?)?;
     m.add_function(wrap_pyfunction!(nvtx_push, m)?)?;
     m.add_function(wrap_pyfunction!(nvtx_pop, m)?)?;
@@ -3837,4 +3840,57 @@ impl KernelExec {
 #[pyfunction]
 fn quiesce(py: Python<'_>) {
     py.detach(forebay_engine::quiesce);
+}
+
+/// (width, height) of a JPEG, PNG or FBZC image, from its header.
+#[pyfunction]
+fn image_size(py: Python<'_>, data: &[u8]) -> PyResult<(u32, u32)> {
+    py.detach(|| forebay_image::transcode::size(data)).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+/// Decode an image for comparison: (samples, width, height, components, bytes per sample); images as 8-bit
+/// RGB, masks as stored (16-bit big endian).
+#[pyfunction]
+fn decode_image<'py>(
+    py: Python<'py>,
+    data: &[u8],
+    mask: bool,
+) -> PyResult<(Bound<'py, pyo3::types::PyBytes>, u32, u32, usize, usize)> {
+    let (b, w, h, c, s) = py
+        .detach(|| forebay_image::transcode::decode(data, mask))
+        .map_err(|e| PyValueError::new_err(format!("image decode: {e}")))?;
+    Ok((pyo3::types::PyBytes::new(py, &b), w, h, c, s))
+}
+
+/// Transcode one image for baking (forebay_image::transcode): decode, resize to (width, height) (None: keep),
+/// encode as `codec` ("jpeg" at `quality`, "png", "fbzc" in `chunk`-byte frames at zstd `level`, or "raw": the
+/// lane's planar output of (out_h, out_w)). A `mask` keeps its stored samples (nearest-neighbour resize, PNG).
+/// Returns (bytes, width, height). Releases the GIL.
+#[pyfunction]
+#[pyo3(signature = (data, mask, size=None, codec="jpeg", quality=95, chunk=32768, level=3, out=None))]
+#[allow(clippy::too_many_arguments)]
+fn transcode_image<'py>(
+    py: Python<'py>,
+    data: &[u8],
+    mask: bool,
+    size: Option<(u32, u32)>,
+    codec: &str,
+    quality: i32,
+    chunk: usize,
+    level: i32,
+    out: Option<(u32, u32)>,
+) -> PyResult<(Bound<'py, pyo3::types::PyBytes>, u32, u32)> {
+    use forebay_image::transcode::{Codec, transcode};
+    let codec = match (codec, out) {
+        ("jpeg", _) => Codec::Jpeg { quality },
+        ("png", _) => Codec::Png,
+        ("fbzc", _) => Codec::Fbzc { chunk, level },
+        ("raw", Some((out_h, out_w))) => Codec::Raw { out_h, out_w },
+        ("raw", None) => return Err(PyValueError::new_err("raw transcode: out=(height, width) is required")),
+        (c, _) => return Err(PyValueError::new_err(format!("codec {c}: jpeg, png, fbzc or raw"))),
+    };
+    let t = py
+        .detach(|| transcode(data, mask, size, codec))
+        .map_err(|e| PyValueError::new_err(format!("image transcode: {e}")))?;
+    Ok((pyo3::types::PyBytes::new(py, &t.data), t.width, t.height))
 }

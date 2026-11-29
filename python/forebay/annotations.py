@@ -39,11 +39,10 @@ from forebay._typing import JSON, I32, NDArray
 from forebay.options import AttrKind, Match
 
 if TYPE_CHECKING:
-    import lance
     import pandas as pd
     import pyarrow as pa
 
-    from forebay import Dataset, Pack
+    from forebay import Dataset, Pack, lance
 
 
 #: What annotations attach to: a dataset or an image pack (both have a uri, endpoint and region).
@@ -92,18 +91,22 @@ def _endpoint(ds: _Ds) -> str | None:
     return getattr(ds, "endpoint", None)
 
 
-def _lance(ds: _Ds) -> "lance.LanceDataset":
-    import lance
+#: Arrow types of Lance columns that become attributes (numbers and strings).
+_LANCE_SCALARS = {"Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64", "Float32", "Float64",
+                  "Utf8", "LargeUtf8"}
 
-    opts: dict[str, str] = {}
-    if ds.uri.startswith("s3://"):
-        if ds.endpoint:
-            opts["aws_endpoint"] = ds.endpoint
-            opts["allow_http"] = "true" if ds.endpoint.startswith("http://") else "false"
-        for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION", "AWS_DEFAULT_REGION"):
-            if os.environ.get(k):
-                opts[k.lower()] = os.environ[k]
-    return lance.dataset(ds.uri, storage_options=opts or None)
+
+def _lance_read(ds: _Ds, columns: list[str]) -> dict[str, Any]:
+    """Columns of a Lance dataset."""
+    from forebay import _lance as L, lance
+
+    return lance.read(ds.uri, columns, L.storage_options(ds.uri, _endpoint(ds)))
+
+
+def _lance_info(ds: _Ds) -> lance.Info:
+    from forebay import _lance as L, lance
+
+    return lance.info(ds.uri, L.storage_options(ds.uri, _endpoint(ds)))
 
 
 def _manifest_scalars(ds: _Ds, text: bool = True) -> _table.Table:
@@ -135,13 +138,9 @@ def _manifest_version(ds: _Ds) -> int:
 
 
 def _is_lance(ds: _Ds) -> bool:
-    if ds.uri.startswith(("http://", "https://")):
-        return False
-    try:
-        _lance(ds)
-        return True
-    except Exception:  # noqa: BLE001 (not a Lance dataset)
-        return False
+    from forebay import _lance as L
+
+    return L.is_lance(ds.uri, _endpoint(ds))
 
 
 def row_keys(ds: _Ds, key: str | None = None) -> tuple[str, list[str | int]]:
@@ -161,11 +160,10 @@ def row_keys(ds: _Ds, key: str | None = None) -> tuple[str, list[str | int]]:
         ValueError: There is no key column.
     """
     if _is_lance(ds):
-        d = _lance(ds)
-        names = d.schema.names
+        names = _lance_info(ds).names
 
         def get(c: str) -> list[str | int]:
-            keys: list[str | int] = d.to_table(columns=[c]).column(c).to_pylist()
+            keys: list[str | int] = _table.tolist(_lance_read(ds, [c])[c])
             return keys
 
     else:
@@ -237,7 +235,7 @@ class Annotator:
             raise ValueError(f"row key column {self.key!r} has duplicate values: pass a unique key=")
         # Lance datasets: their version; other manifests (index_files / shards / records / unions):
         # the manifest's. Sets are matched by row-key fingerprint either way.
-        self.version = _lance(self.ds).version if _is_lance(self.ds) else _manifest_version(self.ds)
+        self.version = _lance_info(self.ds).version if _is_lance(self.ds) else _manifest_version(self.ds)
 
     def _rows_of(self, on_values: Sequence[Any], how: Match = Match.EXACT) -> tuple[NDArray, int]:
         rows = np.full(len(on_values), -1, np.int64)
@@ -767,20 +765,8 @@ def builtin_attributes(ds: _Ds) -> tuple[dict[str, NDArray], dict[str, AttrKind]
     names: dict[str, list[Any]] = {}
     cols: dict[str, Any]
     if _is_lance(ds):
-        import pyarrow as pa
-
-        d = _lance(ds)
-        scalar = [f.name for f in d.schema if not (f.metadata and b"lance-encoding:blob" in f.metadata)
-                  and not pa.types.is_binary(f.type) and not pa.types.is_large_binary(f.type)]
-        t = d.to_table(columns=scalar) if scalar else None
-        cols = {}
-        for c in scalar:
-            assert t is not None
-            col = t.column(c)
-            if pa.types.is_integer(col.type) or pa.types.is_floating(col.type):
-                cols[c] = col.to_numpy(zero_copy_only=False)
-            elif pa.types.is_string(col.type) or pa.types.is_large_string(col.type):
-                cols[c] = col.to_pylist()
+        scalar = [n for n, typ, blob in _lance_info(ds).fields if not blob and typ in _LANCE_SCALARS]
+        cols = _lance_read(ds, scalar) if scalar else {}
     else:
         mt = _manifest_scalars(ds, text=False)  # (text columns are never attributes)
         cols = {c: v for c, v in mt.items() if c != "source"}
@@ -916,5 +902,5 @@ def dataset_rows(ds: _Ds) -> int:
     except (FileNotFoundError, KeyError, ValueError):
         pass
     if _is_lance(ds):
-        return int(_lance(ds).count_rows())
+        return int(_lance_info(ds).rows)
     return int(_manifest_scalars(ds, text=False).num_rows)

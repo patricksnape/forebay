@@ -4,7 +4,7 @@
 #      libjpeg-turbo), plus their licence texts into the package (forebay/_bundled_licenses: the wheel ships them);
 #   2. the CUDA toolkit's build-time parts only: nvcc (cudarc's version detection), the NVTX and NVRTC headers.
 #      CUDA itself (driver, NVDEC, nvJPEG, nvCOMP) is loaded at run time: the wheel needs a driver, not a toolkit;
-#   3. Rust (rustup, stable);
+#   3. Rust (rustup, stable) and protoc (Lance's build scripts compile protobuf schemas; the image has none);
 #   4. the built-in Triton kernels compiled to compute 7.5 PTX (no GPU needed; PTX does not depend on the host),
 #      into $FOREBAY_TRITON_BASELINE for the wheel build to embed: a first build of forebay compiles them.
 # Environment for the build itself: [tool.cibuildwheel.linux.environment] in python/pyproject.toml.
@@ -22,14 +22,20 @@ dnf install -y -q "cuda-nvcc-$CUDA_VERSION" "cuda-nvtx-$CUDA_VERSION" "cuda-nvrt
     "cuda-cudart-devel-$CUDA_VERSION"
 
 curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+PROTOC_VERSION=${PROTOC_VERSION:-29.3}
+case "$(uname -m)" in x86_64) parch=x86_64 ;; aarch64) parch=aarch_64 ;; esac
+curl -sSfL -o /tmp/protoc.zip \
+    "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-${parch}.zip"
+mkdir -p /opt/protoc && (cd /opt/protoc && python3 -m zipfile -e /tmp/protoc.zip .) && chmod +x /opt/protoc/bin/protoc
 
 # 4. The kernels' baseline: build and install a first forebay (without a baseline), compile the kernels with Triton.
-export PATH="$HOME/.cargo/bin:/usr/local/cuda/bin:$PATH" CUDA_PATH=/usr/local/cuda \
+export PATH="$HOME/.cargo/bin:/usr/local/cuda/bin:/opt/protoc/bin:$PATH" PROTOC=/opt/protoc/bin/protoc \
+    CUDA_PATH=/usr/local/cuda \
     PKG_CONFIG_PATH=/opt/forebay-deps/lib/pkgconfig LD_LIBRARY_PATH=/opt/forebay-deps/lib
 BASELINE=${FOREBAY_TRITON_BASELINE:-$PROJECT/.triton-baseline}
 PY=/opt/python/cp312-cp312/bin/python
 "$PY" -m pip install -q "maturin>=1.16,<2" numpy "triton==${TRITON_VERSION:-3.8.0}"
-(cd "$PROJECT/python" && env -u FOREBAY_TRITON_BASELINE "$PY" -m maturin build --release --features cuda \
+(cd "$PROJECT/python" && env -u FOREBAY_TRITON_BASELINE "$PY" -m maturin build --profile wheel --features cuda \
     --auditwheel skip -o /tmp/forebay-first)
 "$PY" -m pip install -q /tmp/forebay-first/forebay-*.whl
 (cd / && "$PY" -m forebay.kernels.aot --baseline "$BASELINE")

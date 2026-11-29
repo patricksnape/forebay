@@ -9,6 +9,7 @@
 //! [`Decoder::decode_crop`] returns the decoded pixels plus the crop's exact position inside them,
 //! so the caller (CPU resizer or a GPU kernel) finishes the crop and resize.
 pub mod avif;
+pub mod transcode;
 use std::ffi::CStr;
 
 use turbojpeg_sys as tj;

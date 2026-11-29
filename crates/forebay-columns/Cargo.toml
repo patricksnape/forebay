@@ -1,0 +1,15 @@
+[package]
+name = "forebay-columns"
+description = "Columns between Python and Arrow as plain buffers, shared by forebay's Python extensions."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+arrow = { version = "58", default-features = false }
+pyo3 = { version = "0.30", features = ["abi3-py312"] }

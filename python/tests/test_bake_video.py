@@ -1,5 +1,5 @@
 """bake_for over a video column with any name, written to a path relative to the current directory, reads back
-through the same pipeline. GPU: FOREBAY_GPU_TESTS=1, a CUDA build, ffmpeg and forebay-manifest on PATH."""
+through the same pipeline. GPU: FOREBAY_GPU_TESTS=1, a CUDA build and ffmpeg."""
 import os
 import shutil
 import subprocess
@@ -10,9 +10,8 @@ import forebay as fb
 from forebay import _forebay
 
 pytestmark = pytest.mark.skipif(
-    os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA or not shutil.which("ffmpeg")
-    or not shutil.which("forebay-manifest"),
-    reason="needs FOREBAY_GPU_TESTS=1, a CUDA build, ffmpeg and forebay-manifest")
+    os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA or not shutil.which("ffmpeg"),
+    reason="needs FOREBAY_GPU_TESTS=1, a CUDA build and ffmpeg")
 
 
 def test_bake_for_named_video_column_relative_out(tmp_path, monkeypatch):

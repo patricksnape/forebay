@@ -33,7 +33,6 @@ from __future__ import annotations
 import concurrent.futures as cf
 import os
 import shutil
-import subprocess
 import tempfile
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -41,15 +40,14 @@ from typing import IO, TYPE_CHECKING, Any, TypeAlias, TypedDict, Unpack
 
 import numpy as np
 
-from forebay._typing import JSON, U8, I64, NDArray
-from forebay.options import (BakeOrder, BakeStore, BlobFilter, Codec, Crop, DType, Gop, ImageFormat, Reads, Role,
+from forebay._typing import JSON, I64, NDArray
+from forebay.options import (BakeOrder, BakeStore, Codec, Crop, DType, Gop, ImageFormat, Reads, Role,
                              Shuffle, check_option)
 from forebay import _table
 from forebay.tools import _manifest as M
 from forebay._paths import location
 
 if TYPE_CHECKING:
-    import pyarrow as pa
 
     from forebay import Dataset, Pack, Pipeline, Window, _Image
     from forebay._forebay import _IngestValue
@@ -204,7 +202,6 @@ class BakeKwargs(TypedDict, total=False):
     rows_per_file: int
     dry_run: bool
     endpoint: str
-    manifest_bin: str
     rows: Iterable[int]
     tmpdir: str
     workers: int
@@ -311,16 +308,6 @@ def _scale(h: int, w: int, spec: "Image") -> tuple[int, int]:
     return (h, w) if s >= 1.0 else (max(1, round(h * s)), max(1, round(w * s)))
 
 
-def _decode_image(data: bytes, role: Role) -> NDArray:
-    """Source pixels: RGB uint8 [H, W, 3] for images, the stored array for masks."""
-    import cv2
-
-    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED if role is Role.MASK else cv2.IMREAD_COLOR)
-    if img is None:
-        raise ValueError("image transcode: not a decodable image")
-    return img if role is Role.MASK else np.ascontiguousarray(img[..., ::-1])
-
-
 def _parity(x: float, like: int) -> int:
     """round(x) with the parity of `like` (centring offsets (n - like) / 2 stay whole)."""
     n = int(round(x))
@@ -329,63 +316,30 @@ def _parity(x: float, like: int) -> int:
     return max(n, 1)
 
 
-def _resized(img: NDArray, spec: "Image", role: Role) -> NDArray:
-    import cv2
-
-    h, w = img.shape[:2]
-    geometry = spec.geometry
-    if geometry:
-        nh, nw = geometry.size(h, w)
-        if (nh, nw) == (h, w):
-            return img
-        return cv2.resize(img, (nw, nh), interpolation=cv2.INTER_NEAREST if role is Role.MASK else cv2.INTER_AREA)
-    nh, nw = _scale(h, w, spec)
-    if (nh, nw) == (h, w):
-        return img
-    return cv2.resize(img, (nw, nh), interpolation=cv2.INTER_NEAREST if role is Role.MASK else cv2.INTER_AREA)
-
-
-def _encode_image(img: NDArray, spec: "Image", role: Role) -> bytes:
-    import cv2
-
-    from forebay import encode_blob
-
-    if spec.codec is Codec.FBZC:
-        if role is Role.MASK or img.ndim != 3:
-            raise ValueError("fbzc transcode: RGB images only (masks: png)")
-        return encode_blob(np.ascontiguousarray(img), filter=BlobFilter.RGB8, chunk=spec.chunk_kb << 10)
-    if role is Role.MASK:
-        if spec.codec is not Codec.PNG:
-            raise ValueError("mask transcode: png only (lossless)")
-        return cv2.imencode(".png", img)[1].tobytes()
-    bgr = np.ascontiguousarray(img[..., ::-1])
-    if spec.codec is Codec.PNG:
-        return cv2.imencode(".png", bgr)[1].tobytes()
-    return cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, spec.quality])[1].tobytes()
-
-
-def _lane_output(img: NDArray, g: Geometry) -> U8:
-    """Return the lane's output `uint8 [3, oh, ow]` from the image at the lane's resize size.
-
-    Letterboxes are centred on black and centre crops cut, as the lane does (whole-pixel offsets)."""
-    oh, ow = g.out
-    h, w = img.shape[:2]
-    out = np.zeros((oh, ow, 3), np.uint8)
-    # Destination / source windows of the centred (oh, ow) view of the image.
-    dy, dx = max(0, (oh - h) // 2), max(0, (ow - w) // 2)
-    sy, sx = max(0, (h - oh) // 2), max(0, (w - ow) // 2)
-    ch, cw = min(h, oh), min(w, ow)
-    out[dy:dy + ch, dx:dx + cw] = img[sy:sy + ch, sx:sx + cw]
-    return np.ascontiguousarray(out.transpose(2, 0, 1))
-
-
 def _image_job(data: bytes, spec: Image, role: Role) -> tuple[bytes, dict[str, int]]:
-    img = _resized(_decode_image(data, role), spec, role)
+    """Transcode one image (forebay_image::transcode, in Rust: decode, resize, encode; the GIL is released)."""
+    from forebay import _forebay
+
+    mask = role is Role.MASK
+    w, h = _forebay.image_size(data)
+    nh, nw = spec.geometry.size(h, w) if spec.geometry else _scale(h, w, spec)
+    size = None if (nh, nw) == (h, w) else (nw, nh)
     if spec.codec is Codec.RAW:
         assert spec.geometry is not None  # (checked in Image.__post_init__)
-        o = _lane_output(img, spec.geometry)
-        return o.tobytes(), {"height": o.shape[1], "width": o.shape[2]}
-    return _encode_image(img, spec, role), {"height": img.shape[0], "width": img.shape[1]}
+        oh, ow = spec.geometry.out
+        out, _, _ = _forebay.transcode_image(data, mask, size, "raw", out=(oh, ow))
+        return out, {"height": oh, "width": ow}
+    if spec.codec is Codec.FBZC:
+        if mask:
+            raise ValueError("fbzc transcode: RGB images only (masks: png)")
+        out, tw, th = _forebay.transcode_image(data, False, size, "fbzc", chunk=spec.chunk_kb << 10)
+    elif spec.codec is Codec.PNG:
+        out, tw, th = _forebay.transcode_image(data, mask, size, "png")
+    else:
+        if mask:
+            raise ValueError("mask transcode: png only (lossless)")
+        out, tw, th = _forebay.transcode_image(data, False, size, "jpeg", quality=spec.quality)
+    return out, {"height": th, "width": tw}
 
 
 def _storage_options(uri: str, endpoint: str | None) -> dict[str, str]:
@@ -402,7 +356,7 @@ def _storage_options(uri: str, endpoint: str | None) -> dict[str, str]:
 def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequence[int] | NDArray | Pipeline" = BakeOrder.STORAGE,
          columns: Sequence[str] | None = None, transcode: "Mapping[str, Image | Video] | None" = None,
          rows_per_file: int = 4096, dry_run: bool = False, endpoint: str | None = None,
-         manifest_bin: str | None = None, rows: Iterable[int] | None = None,
+         rows: Iterable[int] | None = None,
          tmpdir: str | None = None, verify: int = 0, workers: int | None = None, resume: bool = True,
          commit_blobs: int = 4096, _fail_after_commits: int | None = None) -> BakeReport:
     """Bake a dataset view into a Lance dataset laid out for how it is read.
@@ -432,7 +386,6 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
         dry_run: Only return the cost report (rows, unique blobs, bytes vs the source, duplication);
             write nothing.
         endpoint: Object-store endpoint for `s3://` sources and outputs (default: the source's).
-        manifest_bin: Path of `forebay-manifest` (default: found on `PATH`).
         rows: Bake only these dataset rows (in `order`). Default: all.
         tmpdir: Scratch directory for video encodes and manifests (default: the system temp
             directory).
@@ -451,14 +404,10 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
             string.
         ValueError: `order` is not a permutation or a known column, an `fb.Image` targets a column
             that is not an image or mask, a video column has no media index, or `out` is a URL.
-        RuntimeError: `forebay-manifest` is not available.
     """
     out = location(out)
-    import lance
-    import pyarrow as pa
-    from lance.blob import blob_array, blob_field
-
     from forebay import Pipeline
+    from forebay import lance as fl
     from forebay.gop import Video, choose_gop, choose_per_video
     from forebay.kinds import Kind, kinds as kinds_of
     from forebay.tools.union import _objects_at, _read_manifest
@@ -504,7 +453,7 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
             if pipe is None:
                 raise ValueError(f"transcode {c}: fb.Video(gop=fb.Gop.PER_VIDEO) needs pipeline= (or order=pipe)")
             pv_work.append(tempfile.mkdtemp(prefix="forebay-pergop-", dir=tmpdir))
-            pv_report, probes[c] = choose_per_video(pipe, v, src_uri, perm.tolist(), pv_work[-1], manifest_bin, endpoint,
+            pv_report, probes[c] = choose_per_video(pipe, v, src_uri, perm.tolist(), pv_work[-1], endpoint,
                                                      column=c)
             gop_reports[c] = pv_report
             videos[c] = transcode[c] = replace(v, gop=pv_report.gops)
@@ -512,7 +461,7 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
             pipe = v.pipeline or (order if isinstance(order, Pipeline) else None)
             if pipe is None:
                 raise ValueError(f"transcode {c}: fb.Video(gop=fb.Gop.AUTO) needs pipeline= (or order=pipe)")
-            gop_report = choose_gop(pipe, v, src=src_uri, tmpdir=tmpdir, manifest_bin=manifest_bin,
+            gop_report = choose_gop(pipe, v, src=src_uri, tmpdir=tmpdir,
                                     endpoint=endpoint, rows=perm.tolist() if rows is not None else None, column=c)
             gop_reports[c] = gop_report
             videos[c] = transcode[c] = replace(v, gop=gop_report.chosen)
@@ -578,8 +527,7 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
     if not remote:
         os.makedirs(out, exist_ok=True)
     uri_of = [_obj_uri(src_uri, o) for o in objs]
-    sch = pa.schema([pa.field("id", pa.int64()), pa.field("column", pa.string()),
-                     blob_field("data", dedicated_size_threshold=1 << 40)])
+    sch = {"id": np.int64, "column": str, "data": fl.Blob()}
     written = [state["written"] if state else 0]
     new_index: dict[int, bytes] = {}  # video uid -> its rebuilt media index
     # transcoded uid -> {width, height (, fps, duration_s)} of the new encode
@@ -618,7 +566,7 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
                 if os.path.exists(p):
                     os.unlink(p)
 
-    def batches(lo: int, hi: int) -> Iterator["pa.RecordBatch"]:
+    def batches(lo: int, hi: int) -> Iterator[dict[str, Any]]:
         files: dict[int, IO[bytes]] = {}
         try:
             for s in range(lo, hi, 256):
@@ -659,8 +607,7 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
                         b = rj
                     written[0] += len(b)
                     data.append(b)
-                yield pa.record_batch([pa.array(range(s, s + len(part)), pa.int64()),
-                                       pa.array([p[0] for p in part]), blob_array(data)], schema=sch)
+                yield {"id": list(range(s, s + len(part))), "column": [p[0] for p in part], "data": data}
         finally:
             for f in files.values():
                 f.close()
@@ -671,21 +618,16 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
             s1 = min(len(seq), s0 + max(1, commit_blobs))
             while s1 < len(seq) and seq[s1][4] is not None:  # a video and its rebuilt index together
                 s1 += 1
-            lance.write_dataset(pa.RecordBatchReader.from_batches(sch, batches(s0, s1)), blobs_uri, schema=sch,
-                                mode="overwrite" if s0 == 0 else "append", max_rows_per_file=rows_per_file,
-                                storage_options=so or None)
+            fl.write(blobs_uri, sch, batches(s0, s1), mode="overwrite" if s0 == 0 else "append",
+                     storage_options=so or None, max_rows_per_file=rows_per_file)
             s0 = s1
             prog.save({"fingerprint": fp, "done": s0, "written": written[0], "stats": stats})
             commits += 1
             if _fail_after_commits is not None and commits >= _fail_after_commits and s0 < len(seq):
                 raise RuntimeError(f"bake stopped after {commits} commits (test hook)")
-        exe = manifest_bin or shutil.which("forebay-manifest")
-        if exe is None:
-            raise RuntimeError("bake needs forebay-manifest (pass manifest_bin= or put it on PATH)")
         bman = os.path.join(work, "blobs")
-        subprocess.run([exe, blobs_uri, "--out", os.path.join(bman, "_forebay"), "--blob", "data", "--column", "id",
-                        *[x for k, v in so.items() for x in ("--storage-option", f"{k}={v}")]],
-                       check=True, capture_output=True)
+        fl.build_manifest(blobs_uri, blobs=["data"], columns=["id"], out=os.path.join(bman, "_forebay"),
+                          storage_options=so or None)
         brows, bobjs, bmeta = _read_manifest(bman)
     finally:
         if pool is not None:
@@ -721,8 +663,7 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
             out_kinds[c] = Kind(Codec.H264, k.role)
         elif how.codec is Codec.RAW:
             assert how.geometry is not None  # (checked in Image.__post_init__)
-            lane_out = _lane_output(np.zeros((1, 1, 3), np.uint8), how.geometry)
-            out_kinds[c] = Kind(Codec.RAW, k.role, DType.UINT8, tuple(lane_out.shape))
+            out_kinds[c] = Kind(Codec.RAW, k.role, DType.UINT8, (3, *how.geometry.out))
         else:
             out_kinds[c] = Kind(how.codec, k.role, k.dtype, k.shape)
     out_uri = out if remote else os.path.abspath(out)
@@ -768,11 +709,39 @@ def _video_frames(data: bytes, k: int, size: tuple[int, int] | None = None) -> l
         os.unlink(tmp.name)
 
 
+def _pixels(data: bytes, mask: bool) -> NDArray:
+    """Decoded samples (forebay_image::transcode::decode) as an array [H, W, C]."""
+    from forebay import _forebay
+
+    b, w, h, c, size = _forebay.decode_image(data, mask)
+    return np.frombuffer(b, ">u2" if size == 2 else np.uint8).reshape(h, w, c)
+
+
+def _verify_image(src: bytes, baked: bytes, t: "Image", role: Role) -> tuple[bool, list[float]]:
+    """(the baked image matches the source transcoded again, PSNRs of a lossy codec)."""
+    from forebay import _forebay
+
+    mask = role is Role.MASK
+    w, h = _forebay.image_size(src)
+    nh, nw = t.geometry.size(h, w) if t.geometry else _scale(h, w, t)
+    size = None if (nh, nw) == (h, w) else (nw, nh)
+    if t.codec is Codec.RAW:
+        assert t.geometry is not None  # (checked in Image.__post_init__)
+        raw, _, _ = _forebay.transcode_image(src, mask, size, "raw", out=t.geometry.out)
+        return baked == raw, []
+    ref, _, _ = _forebay.transcode_image(src, mask, size, "png")  # (lossless: the resized source pixels)
+    want, got = _pixels(ref, mask), _pixels(baked, mask)
+    if got.shape != want.shape:
+        return False, []
+    if t.lossless:
+        return bool(np.array_equal(got, want)), []
+    return True, [_psnr(got, want)]
+
+
 def _verify(rows_tbl: "_table.Table", uri_of: Sequence[str], perm: I64, out_uri: str, cols: Sequence[str],
             transcode: "Mapping[str, Image | Video]", derived: Mapping[str, str], role: Mapping[str, Role], k: int,
             endpoint: str | None) -> dict[str, dict[str, int | str | bool | float]]:
     """Compare k sampled rows of the bake with the source, per column (see the module doc)."""
-    from forebay import decode_blob
     from forebay.gop import Video
     from forebay.tools.union import _objects_at, _read_manifest
 
@@ -806,21 +775,9 @@ def _verify(rows_tbl: "_table.Table", uri_of: Sequence[str], perm: I64, out_uri:
                 ok &= len(want_frames) == len(got_frames)
                 ps += [_psnr(x, y) for x, y in zip(want_frames, got_frames)]
             else:
-                want = _resized(_decode_image(sb, role[c]), t, role[c])
-                if t.codec is Codec.RAW:
-                    assert t.geometry is not None  # (checked in Image.__post_init__)
-                    ok &= bb == _lane_output(want, t.geometry).tobytes()
-                elif t.codec is Codec.FBZC:
-                    got = np.frombuffer(decode_blob(bb), np.uint8)
-                    ok &= got.size == want.size and bool(np.array_equal(got, want.reshape(-1)))
-                else:
-                    got = _decode_image(bb, role[c])
-                    ok &= got.shape == want.shape
-                    if got.shape == want.shape:
-                        if t.lossless:
-                            ok &= bool(np.array_equal(got, want))
-                        else:
-                            ps.append(_psnr(got, want))
+                same, p = _verify_image(sb, bb, t, role[c])
+                ok &= same
+                ps += p
         v: dict[str, int | str | bool | float] = {"rows": len(pick), "mode": mode, "ok": bool(ok)}
         if ps:
             psnr_min = float(np.min(ps))
@@ -1011,8 +968,7 @@ def plan_bake(pipe: "Pipeline", codec: Codec | None = None,
 
 
 def choose_frames(pipe: "Pipeline", specs: "Mapping[str, Image | Video]", candidates: Sequence[int] = (2, 4, 8, 16),
-                  sample: int = 1600, budget: float = 1.03, tmpdir: str | None = None,
-                  manifest_bin: str | None = None) -> tuple[int, list[tuple[int, float, int]]]:
+                  sample: int = 1600, budget: float = 1.03, tmpdir: str | None = None) -> tuple[int, list[tuple[int, float, int]]]:
     """Choose the FBZC frame size for the GPU-decoded image columns, measured.
 
     `sample` rows are baked at each candidate frame size and `pipe` is run on each. nvCOMP
@@ -1027,7 +983,6 @@ def choose_frames(pipe: "Pipeline", specs: "Mapping[str, Image | Video]", candid
         sample: Dataset rows baked per candidate.
         budget: Bytes allowed, as a multiple of the smallest candidate's.
         tmpdir: Scratch directory (default: the system temp directory).
-        manifest_bin: Path of `forebay-manifest` (default: found on `PATH`).
 
     Returns:
         `(KiB, [(KiB, images/s, bytes)])`: the chosen frame size and the measurements.
@@ -1046,7 +1001,7 @@ def choose_frames(pipe: "Pipeline", specs: "Mapping[str, Image | Video]", candid
             # Every column the pipeline reads (pairs, stereo, multi-camera: all FBZC columns at kb).
             tr = {c: (replace(sp, chunk_kb=kb) if isinstance(sp, Image) and sp.codec is Codec.FBZC else sp)
                   for c, sp in specs.items()}
-            r = bake(pipe.plan.source, out, rows=rows, transcode=tr, manifest_bin=manifest_bin, tmpdir=tmpdir)
+            r = bake(pipe.plan.source, out, rows=rows, transcode=tr, tmpdir=tmpdir)
             p = baked_pipeline(pipe, out, Codec.FBZC)
             steps = max(4, len(rows) // pipe.plan.local_batch)
             rate = max(measure(p, None, batches=max(2, steps - 4), warmup=min(4, steps // 2))[0] for _ in range(2))
@@ -1070,8 +1025,7 @@ def _page_cache_bytes() -> int | None:
 
 
 def choose_codec(pipe: "Pipeline", candidates: Sequence[Codec] = (Codec.JPEG, Codec.FBZC), sample: int = 4096,
-                 batches: int = 30, tmpdir: str | None = None,
-                 manifest_bin: str | None = None) -> tuple[Codec, list[tuple[Codec, float, float]]]:
+                 batches: int = 30, tmpdir: str | None = None) -> tuple[Codec, list[tuple[Codec, float, float]]]:
     """Choose the image codec for `bake_for`, measured on this machine.
 
     `sample` rows are baked in each candidate and `pipe` is run on each. GPU FBZC decompression vs
@@ -1085,7 +1039,6 @@ def choose_codec(pipe: "Pipeline", candidates: Sequence[Codec] = (Codec.JPEG, Co
         sample: Dataset rows baked per candidate.
         batches: Batches measured per candidate.
         tmpdir: Scratch directory (default: the system temp directory).
-        manifest_bin: Path of `forebay-manifest` (default: found on `PATH`).
 
     Returns:
         `(codec, [(codec, images/s, bytes per row)])`: the chosen codec and the measurements.
@@ -1102,7 +1055,7 @@ def choose_codec(pipe: "Pipeline", candidates: Sequence[Codec] = (Codec.JPEG, Co
         for codec in candidates:
             specs, _, _ = plan_bake(pipe, codec)
             out = os.path.join(work, codec.value)
-            r = bake(pipe.plan.source, out, rows=rows, transcode=specs, manifest_bin=manifest_bin, tmpdir=tmpdir)
+            r = bake(pipe.plan.source, out, rows=rows, transcode=specs, tmpdir=tmpdir)
             p = baked_pipeline(pipe, out, codec)
             rate = max(measure(p, None, batches=batches, warmup=5, min_seconds=2.0)[0] for _ in range(2))
             table.append((codec, rate, r.out_bytes / len(rows)))
@@ -1134,7 +1087,7 @@ def bake_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: int
         frames: FBZC frame size in KiB, or `None` to measure it on this GPU (`choose_frames`).
         store: `fb.BakeStore.COMPACT` (FBZC / JPEG at the lane's sizes) or `fb.BakeStore.OUTPUT`
             (the lane's exact output tensors; see `plan_bake`).
-        **kw: `fb.bake`'s `columns`, `rows_per_file`, `dry_run`, `endpoint`, `manifest_bin`, `rows`,
+        **kw: `fb.bake`'s `columns`, `rows_per_file`, `dry_run`, `endpoint`, `rows`,
             `tmpdir`, `workers`, `resume`, `commit_blobs`. `tmpdir` defaults to `.forebay-tmp` beside a
             local `out`.
 
@@ -1145,7 +1098,6 @@ def bake_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: int
         TypeError: `codec` or `store` is a string, or `frames` is not an int or `None`.
     """
     out = location(out)
-    import forebay as fb
     from forebay import _nvcomp_path
 
     store = BakeStore.of(store, "bake_for(store=)")
@@ -1173,7 +1125,7 @@ def bake_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: int
         codec = Codec.FBZC
         pre.append("image codec: FBZC (the source is lossless; JPEG would change pixels)")
     if codec is None and store is BakeStore.COMPACT and has_images and _nvcomp_path() is not None:
-        codec, table = choose_codec(pipe, tmpdir=kw.get("tmpdir"), manifest_bin=kw.get("manifest_bin"))
+        codec, table = choose_codec(pipe, tmpdir=kw.get("tmpdir"))
         n = _dataset_rows(pipe)  # dataset rows (epoch_samples counts uses)
         cache = _page_cache_bytes()
         pre.append("image codec measured: " + ", ".join(
@@ -1185,7 +1137,7 @@ def bake_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: int
     fz = [c for c, sp in specs.items() if isinstance(sp, Image) and sp.codec is Codec.FBZC]
     if fz:
         if frames is None:
-            kb, frame_table = choose_frames(pipe, specs, tmpdir=kw.get("tmpdir"), manifest_bin=kw.get("manifest_bin"))
+            kb, frame_table = choose_frames(pipe, specs, tmpdir=kw.get("tmpdir"))
             notes.append(f"{', '.join(fz)}: FBZC frames {kb} KiB, measured: " + ", ".join(
                 f"{k} KiB {r:.0f}/s {b / 1e6:.0f} MB" for k, r, b in frame_table))
         else:

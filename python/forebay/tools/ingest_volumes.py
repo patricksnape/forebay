@@ -26,7 +26,7 @@ import json
 import os
 import struct
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from typing import TypeAlias
+from typing import Any, TypeAlias
 
 import numpy as np
 
@@ -36,7 +36,6 @@ from forebay._paths import location
 #: A case: (image, label[, name]); image / label are paths (NIfTI) or arrays.
 _Case: TypeAlias = Sequence[str | NDArray]
 
-PACK_ALL = 1 << 40
 DTYPES = {np.dtype("uint8"): 0, np.dtype("int16"): 1, np.dtype("uint16"): 2, np.dtype("float32"): 3,
           np.dtype("int32"): 4, np.dtype("float16"): 5}
 MAGIC = b"FBVI"
@@ -138,23 +137,17 @@ def msd_cases(task_dir: str, split: str = "training") -> Iterator[tuple[str, str
 
 def ingest(out: str, cases: Iterable[_Case], chunk: int = 32,
            preprocess: Callable[[NDArray, NDArray], tuple[NDArray, NDArray]] | None = None, level: int = 3,
-           storage_options: dict[str, str] | None = None, manifest: bool = True, rows_per_batch: int = 4, manifest_bin: str | None = None,
+           storage_options: dict[str, str] | None = None, manifest: bool = True, rows_per_batch: int = 4,
            frame_kb: int = 16, image_threshold: float | None = None) -> str:
     """Write `cases` ((image, label[, name]) of paths or arrays) to `out` and build its manifest."""
-    out = location(out)
-    import lance
-    import pyarrow as pa
-    from lance.blob import blob_array, blob_field
+    from forebay import lance as fl
 
-    sch = pa.schema([pa.field("id", pa.int64()), pa.field("source", pa.string()),
-                     pa.field("shape", pa.list_(pa.int32(), 4)), pa.field("label_max", pa.int32()),
-                     blob_field("image", dedicated_size_threshold=PACK_ALL),
-                     blob_field("label", dedicated_size_threshold=PACK_ALL),
-                     blob_field("patch_index", dedicated_size_threshold=PACK_ALL)],
-                    metadata={"forebay.volumes": json.dumps({"chunk": chunk})})
+    out = location(out)
+    sch = {"id": np.int64, "source": str, "shape": fl.List(np.int32), "label_max": np.int32, "image": fl.Blob(),
+           "label": fl.Blob(), "patch_index": fl.Blob()}
     cases = list(cases)
 
-    def batches() -> Iterator[pa.RecordBatch]:
+    def batches() -> Iterator[dict[str, Any]]:
         for s in range(0, len(cases), rows_per_batch):
             rows: list[tuple[int, str, list[int], int, bytes, bytes, bytes]] = []
             for i, c in enumerate(cases[s:s + rows_per_batch]):
@@ -167,15 +160,12 @@ def ingest(out: str, cases: Iterable[_Case], chunk: int = 32,
                 rows.append((s + i, str(name), list(map(int, shp)), int(np.max(lab)), a, b, x))
                 print(f"  {name}: {shp} -> {len(a) / 2**20:.1f} MB image, {len(x) / 2**10:.0f} KB index", flush=True)
             cols = list(zip(*rows))
-            yield pa.record_batch([pa.array(cols[0], pa.int64()), pa.array(cols[1]),
-                                   pa.array(cols[2], pa.list_(pa.int32(), 4)), pa.array(cols[3], pa.int32()),
-                                   blob_array(list(cols[4])), blob_array(list(cols[5])), blob_array(list(cols[6]))],
-                                  schema=sch)
+            yield dict(zip(sch, (list(c) for c in cols)))
 
-    lance.write_dataset(pa.RecordBatchReader.from_batches(sch, batches()), out, schema=sch, mode="overwrite",
-                        storage_options=storage_options or None)
+    fl.write(out, sch, batches(), mode="overwrite", storage_options=storage_options or None,
+             metadata={"forebay.volumes": json.dumps({"chunk": chunk})})
     if manifest:
-        build_manifest(out, storage_options, manifest_bin)
+        build_manifest(out, storage_options)
     _write_codec(out, {"chunk": chunk, "frame_kb": frame_kb, "level": level}, storage_options)
     return out
 
@@ -187,32 +177,18 @@ def _write_codec(out: str, info: Mapping[str, int], storage_options: Mapping[str
     frame_kb: GPU decompression needs small frames to pay."""
     import json
 
-    data = json.dumps(info).encode()
-    if "://" not in out:
-        os.makedirs(os.path.join(out, "_forebay"), exist_ok=True)
-        with open(os.path.join(out, "_forebay", "volumes.json"), "wb") as f:
-            f.write(data)
-        return
-    import pyarrow.fs as pafs
+    from forebay import _table
 
-    fs, path = pafs.FileSystem.from_uri(out)
-    with fs.open_output_stream(path.rstrip("/") + "/_forebay/volumes.json") as f:
-        f.write(data)
+    _table.put(out.rstrip("/") + "/_forebay/volumes.json", json.dumps(info).encode(),
+               (storage_options or {}).get("aws_endpoint"))
 
 
-def build_manifest(uri: str, storage_options: Mapping[str, str] | None = None, manifest_bin: str | None = None) -> None:
-    """Run forebay-manifest (`manifest_bin`, else forebay-manifest on PATH) for a volume dataset."""
-    import shutil
-    import subprocess
+def build_manifest(uri: str, storage_options: Mapping[str, str] | None = None) -> None:
+    """Build the forebay manifest of a volume dataset."""
+    from forebay import lance as fl
 
-    exe = manifest_bin or shutil.which("forebay-manifest")
-    cmd = [exe or "forebay-manifest", uri, "--out", f"{uri.rstrip('/')}/_forebay", "--blob", "image",
-           "--blob", "label", "--blob", "patch_index", "--column", "label_max",
-           *[x for k, v in (storage_options or {}).items() for x in ("--storage-option", f"{k}={v}")]]
-    if exe is None:
-        print("forebay-manifest not found; build the manifest with:\n  " + " ".join(cmd))
-        return
-    subprocess.run(cmd, check=True)
+    fl.build_manifest(uri, blobs=["image", "label", "patch_index"],
+                                                   columns=["label_max", "source"], storage_options=storage_options)
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -224,13 +200,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--frame-kb", type=int, default=16, help="FBZC frame size (KiB) of chunk blobs")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--storage-option", action="append", default=[], metavar="K=V")
-    ap.add_argument("--manifest-bin", default=None, help="forebay-manifest executable (default: on PATH)")
     a = ap.parse_args(argv)
     cases = list(msd_cases(a.msd))
     if a.limit:
         cases = cases[:a.limit]
     so = dict(kv.split("=", 1) for kv in a.storage_option)
-    ingest(a.out, cases, chunk=a.chunk, level=a.level, storage_options=so, manifest_bin=a.manifest_bin,
+    ingest(a.out, cases, chunk=a.chunk, level=a.level, storage_options=so,
            frame_kb=a.frame_kb)
     print(f"{len(cases)} cases -> {a.out}")
 

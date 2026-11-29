@@ -128,6 +128,7 @@ nav:
       - Augmentation: reference/augment.md
       - Text: reference/text.md
       - Bake and tuning: reference/bake.md
+      - Lance datasets: reference/lance.md
       - Diagnostics: reference/diagnostics.md
       - Options: reference/options.md
       - Kernels: reference/kernels.md

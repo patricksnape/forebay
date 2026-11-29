@@ -1,20 +1,18 @@
 """forebay.tools.ingest_parquet: HF-style parquet (image struct {bytes, path} + caption) -> Lance
 with a blob column; bytes verbatim, other columns kept, captions readable by forebay.text."""
-import shutil
-
 import pytest
 
+import forebay.lance as fl
+
 pa = pytest.importorskip("pyarrow")
-pytest.importorskip("lance")
-if shutil.which("forebay-manifest") is None:
-    pytest.skip("needs forebay-manifest on PATH", allow_module_level=True)
 
 
 def test_hf_parquet_roundtrip(tmp_path):
-    import lance
     import pyarrow.parquet as pq
 
     import forebay as fb
+    from forebay import _table
+    from forebay.tools.union import _objects_at, _read_manifest
     from forebay.text import column_strings
     from forebay.tools.ingest_parquet import ingest
 
@@ -28,8 +26,12 @@ def test_hf_parquet_roundtrip(tmp_path):
                        tmp_path / f"train-{k}.parquet")
     out = str(tmp_path / "out")
     ingest(out, str(tmp_path / "train-*.parquet"), ["image"])
-    ds = lance.dataset(out)
-    assert ds.count_rows() == 6 and set(ds.schema.names) >= {"id", "image", "caption", "label"}
-    got = [ds.take_blobs("image", indices=[i])[0].read() for i in range(6)]
+    info = fl.info(out)
+    assert info.rows == 6 and set(info.names) >= {"id", "image", "caption", "label"}
+    rows, objs, meta = _read_manifest(out)                  # the bytes where the manifest says they are
+    objs = _objects_at(objs, meta["dataset_uri"], out)
+    got = [_table.get_range("/" + objs[int(rows["image.object"][i])], int(rows["image.offset"][i]),
+                            int(rows["image.len"][i])) for i in range(6)]
     assert got == blobs
+    assert list(fl.read(out, ["label"])["label"]) == [i % 2 for i in range(6)]
     assert column_strings(fb.Dataset(out), "caption") == [f"caption {i}" for i in range(6)]

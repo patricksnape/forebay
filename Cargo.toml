@@ -11,6 +11,7 @@ members = [
     "crates/forebay-cuda",
     "crates/forebay-audio",
     "crates/forebay-lance",
+    "crates/forebay-columns",
     "crates/forebay-image",
     "crates/forebay-codec",
     "crates/forebay-engine",
@@ -42,6 +43,7 @@ rust-version = "1.90"
 [workspace.dependencies]
 forebay-audio = { path = "crates/forebay-audio", version = "0.0.1" }
 forebay-codec = { path = "crates/forebay-codec", version = "0.0.1" }
+forebay-columns = { path = "crates/forebay-columns", version = "0.0.1" }
 forebay-core = { path = "crates/forebay-core", version = "0.0.1" }
 forebay-cpu = { path = "crates/forebay-cpu", version = "0.0.1" }
 forebay-cuda = { path = "crates/forebay-cuda", version = "0.0.1" }
@@ -67,6 +69,118 @@ debug = 1
 # profiling, and target/ stays tens of GB smaller.
 [profile.release.package."*"]
 debug = false
+
+# The wheel's build (`[tool.maturin] profile` in python/pyproject.toml), sized for the wheel: Lance, built into
+# the extension, is most of its code. Fat LTO over the whole extension and one codegen unit; dependencies at
+# opt-level "z" except those on the data path, which stay at full speed (below); forebay's own crates at 3.
+[profile.wheel]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+
+[profile.wheel.package."*"]
+debug = false
+opt-level = "z"
+
+# The data path's dependencies at full speed: decode, decompression, resize, CUDA, threads, I/O, tokenizing.
+[profile.wheel.package.fast_image_resize]
+opt-level = 3
+
+[profile.wheel.package.zstd]
+opt-level = 3
+
+[profile.wheel.package.zstd-sys]
+opt-level = 3
+
+[profile.wheel.package.zstd-safe]
+opt-level = 3
+
+[profile.wheel.package.lz4_flex]
+opt-level = 3
+
+[profile.wheel.package.turbojpeg-sys]
+opt-level = 3
+
+[profile.wheel.package.cudarc]
+opt-level = 3
+
+[profile.wheel.package.rayon]
+opt-level = 3
+
+[profile.wheel.package.rayon-core]
+opt-level = 3
+
+[profile.wheel.package.crossbeam-channel]
+opt-level = 3
+
+[profile.wheel.package.crossbeam-deque]
+opt-level = 3
+
+[profile.wheel.package.crossbeam-epoch]
+opt-level = 3
+
+[profile.wheel.package.crossbeam-utils]
+opt-level = 3
+
+[profile.wheel.package.tokio]
+opt-level = 3
+
+[profile.wheel.package.symphonia]
+opt-level = 3
+
+[profile.wheel.package.symphonia-core]
+opt-level = 3
+
+[profile.wheel.package.symphonia-codec-aac]
+opt-level = 3
+
+[profile.wheel.package.symphonia-bundle-mp3]
+opt-level = 3
+
+[profile.wheel.package.symphonia-bundle-flac]
+opt-level = 3
+
+[profile.wheel.package.symphonia-codec-pcm]
+opt-level = 3
+
+[profile.wheel.package.symphonia-codec-vorbis]
+opt-level = 3
+
+[profile.wheel.package.tokenizers]
+opt-level = 3
+
+[profile.wheel.package.miniz_oxide]
+opt-level = 3
+
+[profile.wheel.package.half]
+opt-level = 3
+
+[profile.wheel.package.bytes]
+opt-level = 3
+
+[profile.wheel.package.object_store]
+opt-level = 3
+
+[profile.wheel.package.reqwest]
+opt-level = 3
+
+[profile.wheel.package.hyper]
+opt-level = 3
+
+[profile.wheel.package.libc]
+opt-level = 3
+
+[profile.wheel.package.zune-png]
+opt-level = 3
+
+[profile.wheel.package.zune-inflate]
+opt-level = 3
+
+[profile.wheel.package.zune-core]
+opt-level = 3
+
+[profile.wheel.package.simd-adler32]
+opt-level = 3
 
 [profile.dev]
 debug = "line-tables-only"

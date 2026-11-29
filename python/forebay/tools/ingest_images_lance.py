@@ -17,10 +17,9 @@ import os
 import random
 import struct
 from collections.abc import Iterator, Sequence
+from typing import Any
 
-import pyarrow as pa
-
-PACK_ALL = 1 << 40  # dedicated_size_threshold: keep every payload in packed .blob files
+import numpy as np
 
 
 def jpeg_size(b: bytes) -> tuple[int, int]:
@@ -41,39 +40,30 @@ def jpeg_size(b: bytes) -> tuple[int, int]:
     return 0, 0
 
 
-def schema() -> pa.Schema:
-    import lance.blob
+def schema() -> dict[str, Any]:
+    """The dataset's columns (`forebay.lance` types)."""
+    from forebay import lance as fl
 
-    return pa.schema([
-        pa.field("id", pa.int64()),
-        pa.field("source", pa.string()),
-        lance.blob.blob_field("image", dedicated_size_threshold=PACK_ALL),
-        pa.field("label", pa.int32()),
-        pa.field("width", pa.int32()),
-        pa.field("height", pa.int32()),
-    ])
+    return {"id": np.int64, "source": str, "image": fl.Blob(), "label": np.int32, "width": np.int32,
+            "height": np.int32}
 
 
-def batches(items: Sequence[tuple[int, str, int]], rows: int = 1024) -> Iterator[pa.RecordBatch]:
-    from lance.blob import blob_array
-
-    sch = schema()
+def batches(items: Sequence[tuple[int, str, int]], rows: int = 1024) -> Iterator[dict[str, Any]]:
+    """The rows of `items` ((id, path, label)) in batches of `rows`, with each image's bytes and size."""
     for s in range(0, len(items), rows):
         chunk = items[s:s + rows]
         data = [open(p, "rb").read() for _, p, _ in chunk]
         wh = [jpeg_size(d) for d in data]
-        yield pa.record_batch([
-            pa.array([i for i, _, _ in chunk], pa.int64()),
-            pa.array([p for _, p, _ in chunk]),
-            blob_array(data),
-            pa.array([y for _, _, y in chunk], pa.int32()),
-            pa.array([w for w, _ in wh], pa.int32()),
-            pa.array([h for _, h in wh], pa.int32()),
-        ], schema=sch)
+        yield {"id": [i for i, _, _ in chunk], "source": [p for _, p, _ in chunk], "image": data,
+               "label": [y for _, _, y in chunk], "width": [w for w, _ in wh], "height": [h for _, h in wh]}
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    import lance
+    """Run the command.
+
+    Args:
+        argv: Arguments; `None`: the process's."""
+    from forebay import lance as fl
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out")
@@ -89,10 +79,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         random.Random(a.seed).shuffle(files)
     items = [(i, p, y) for i, (p, y) in enumerate(files)]
     so = dict(kv.split("=", 1) for kv in a.storage_option)
-    sch = schema()
-    kw = {"max_rows_per_file": a.rows_per_file} if a.rows_per_file else {}
-    lance.write_dataset(pa.RecordBatchReader.from_batches(sch, batches(items)), a.out, schema=sch,
-                        mode="overwrite", storage_options=so or None, **kw)
+    fl.write(a.out, schema(), batches(items), mode="overwrite",
+                                               storage_options=so or None, max_rows_per_file=a.rows_per_file)
     print(f"{len(items)} images, {len(classes)} classes -> {a.out}")
 
 

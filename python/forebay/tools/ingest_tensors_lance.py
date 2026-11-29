@@ -20,10 +20,9 @@ import os
 import random
 import struct
 from collections.abc import Iterator, Sequence
+from typing import Any
 
-import pyarrow as pa
-
-PACK_ALL = 1 << 40
+import numpy as np
 DTYPES = {"BF16": "bfloat16", "F16": "float16", "F32": "float32", "U8": "uint8", "I64": "int64"}
 
 
@@ -43,9 +42,12 @@ def read_safetensors(path: str, keys: Sequence[str] | None) -> dict[str, tuple[s
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    import lance
-    import lance.blob
-    from lance.blob import blob_array
+    """Run the command.
+
+    Args:
+        argv: Arguments; `None`: the process's."""
+    from forebay import lance as fl
+
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out")
@@ -64,11 +66,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     first = read_safetensors(files[0], keys)
     keys = keys or sorted(first)
     spec = {k: [first[k][0], first[k][1]] for k in keys}
-    fields = [pa.field("id", pa.int64()), pa.field("source", pa.string())]
-    fields += [lance.blob.blob_field(k, dedicated_size_threshold=PACK_ALL) for k in keys]
-    sch = pa.schema(fields, metadata={"forebay.tensors": json.dumps(spec)})
+    sch: dict[str, Any] = {"id": np.int64, "source": str, **{k: fl.Blob() for k in keys}}
 
-    def batches() -> Iterator[pa.RecordBatch]:
+    def batches() -> Iterator[dict[str, Any]]:
         for s in range(0, len(files), a.rows):
             chunk = files[s:s + a.rows]
             data = [read_safetensors(f, keys) for f in chunk]
@@ -76,13 +76,11 @@ def main(argv: Sequence[str] | None = None) -> None:
                 for k in keys:
                     if [d[k][0], d[k][1]] != spec[k]:
                         raise ValueError(f"{f}: {k} is {d[k][0]} {d[k][1]}, expected {spec[k]}")
-            yield pa.record_batch(
-                [pa.array(range(s, s + len(chunk)), pa.int64()), pa.array(chunk)]
-                + [blob_array([d[k][2] for d in data]) for k in keys], schema=sch)
+            yield {"id": list(range(s, s + len(chunk))), "source": chunk, **{k: [d[k][2] for d in data] for k in keys}}
 
     so = dict(kv.split("=", 1) for kv in a.storage_option)
-    lance.write_dataset(pa.RecordBatchReader.from_batches(sch, batches()), a.out, schema=sch, mode="overwrite",
-                        storage_options=so or None)
+    fl.write(a.out, sch, batches(), mode="overwrite", storage_options=so or None,
+             metadata={"forebay.tensors": json.dumps(spec)})
     print(f"{len(files)} samples, tensors {spec} -> {a.out}")
 
 

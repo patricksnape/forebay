@@ -5,6 +5,7 @@ Rust tuples are Python tuples (arguments must be real tuples); [T; N] arrays acc
 lists. Classes are PyO3 classes: not subclassable, frozen ones read-only."""
 
 import os
+from types import ModuleType
 from collections.abc import Buffer, Callable, Sequence
 from typing import Any, ClassVar, Literal, Self, TypeAlias, TypedDict, final
 
@@ -52,7 +53,7 @@ __all__ = [
     "ExprKind", "ExprOp", "ShapeItem", "BindKind", "Binding", "OutputSpec", "Launch", "KernelSpec", "BoxBlur",
     "Noise", "NoiseDist", "MosaicSpec", "mixup_draws", "GeoOp", "WarpFlag", "Role", "Jitter", "Gamma", "Blur",
     "Erase", "Occlude", "Normalize", "AugSpec", "RaSpec", "EraseMode", "AugFlag", "RaKind", "LutOp", "RaOp",
-    "randaugment_draws", "augment_draws", "Tokenizer", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count", "cuda_probe", "store_get", "store_put", "store_list", "store_size", "store_delete", "store_get_range", "arrow_decode", "arrow_encode", "arrow_text_files",
+    "randaugment_draws", "augment_draws", "Tokenizer", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count", "cuda_probe", "store_get", "store_put", "store_list", "store_size", "store_delete", "store_get_range", "arrow_decode", "arrow_encode", "arrow_text_files", "lance", "image_size", "transcode_image", "decode_image",
     "register_triton_kernel", "triton_kernel_source", "nvtx_enabled", "nvtx_push", "nvtx_pop", "trace_dump",
     "trace_start", "trace_record", "encode_blob", "manifest_open", "decode_blob", "png_to_fbzc", "decode_lossless",
     "GpuTensor", "HostTensor", "EpochOrders", "DeviceView", "ImageLane", "ImagePlanner", "AudioPlanner", "VideoPlanner", "TensorPlanner",
@@ -1706,6 +1707,9 @@ def nvtx_push(name: str) -> None: ...
 def nvtx_pop() -> None: ...
 def quiesce() -> None: ...
 
+# --- Lance datasets (crates/forebay-lance/src/py.rs; forebay.lance wraps them, with their types)
+lance: ModuleType
+
 # --- objects and Arrow tables (src/table.rs; forebay._table wraps them)
 def store_get(uri: str, endpoint: str | None = ...) -> bytes:
     """Return the whole object at `uri` (a local path, `s3://bucket/key` or `http(s)://host/path`)."""
@@ -1734,3 +1738,13 @@ def arrow_encode(columns: Sequence[tuple[str, tuple[Any, ...]]], batch_rows: int
 
 def arrow_text_files(data: bytes, prefix: str) -> list[tuple[str, int]]:
     """Write each string column of an Arrow IPC file as `<prefix>.<column>.offsets / .data / .valid`."""
+
+def image_size(data: bytes) -> tuple[int, int]:
+    """Return (width, height) of a JPEG, PNG or FBZC image from its header."""
+
+def transcode_image(data: bytes, mask: bool, size: tuple[int, int] | None = ..., codec: str = ..., quality: int = ...,
+                    chunk: int = ..., level: int = ..., out: tuple[int, int] | None = ...) -> tuple[bytes, int, int]:
+    """Transcode one image for baking: decode, resize to (width, height), encode; (bytes, width, height)."""
+
+def decode_image(data: bytes, mask: bool) -> tuple[bytes, int, int, int, int]:
+    """Decode an image: (samples, width, height, components, bytes per sample)."""

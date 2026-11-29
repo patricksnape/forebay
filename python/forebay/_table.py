@@ -66,7 +66,8 @@ def tolist(col: Any) -> list[Any]:
     return out
 
 
-def _column(c: tuple[Any, ...]) -> Any:
+def from_tuple(c: tuple[Any, ...]) -> Any:
+    """A column from its native tuple form (see forebay-columns): a NumPy array, or a list of strings."""
     kind = c[0]
     if kind == "num":
         a = np.frombuffer(c[2], dtype=np.uint8 if c[1] == "bool" else c[1])
@@ -85,7 +86,7 @@ def decode(data: bytes, columns: Sequence[str] | None = None) -> tuple[Table, di
     """Decode an Arrow IPC file: `(columns, schema metadata)`."""
     raw = _forebay.arrow_decode(data, None if columns is None else list(columns))
     meta = raw.pop(None)
-    return Table({str(k): _column(v) for k, v in raw.items()}), dict(meta)
+    return Table({str(k): from_tuple(v) for k, v in raw.items()}), dict(meta)
 
 
 def read(uri: str, endpoint: str | None = None, columns: Sequence[str] | None = None) -> Table:

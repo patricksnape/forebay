@@ -8,7 +8,7 @@ compact binary media index (blob) and planner metadata columns (duration, size, 
 Directories are walked recursively; a file's first sub-directory is its class (`label`: index in the
 sorted class names, `class`: the name), as for a folder source. Rows are written in a seeded random
 order (--seed -1 keeps input order) so runs of adjacent rows mix classes. The forebay manifest
-(`OUT_URI/_forebay`) is built at the end when `forebay-manifest` is on PATH (or --manifest-bin).
+(`OUT_URI/_forebay`) is built at the end (--no-manifest skips it).
 
 --gop S / --short-side N re-encode the video on the way in (H.264, a keyframe every S seconds, short
 side scaled to N; audio copied): what `Pipeline.explain()` suggests for long-GOP or oversized sources.
@@ -26,10 +26,10 @@ import os
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, TypeAlias
 
-import pyarrow as pa
+import numpy as np
 
 import forebay._forebay as fb
 from forebay._typing import JSON
@@ -41,33 +41,15 @@ if TYPE_CHECKING:
 #: One ingested row: (id, source path, media bytes, media index bytes, ingest stats, label, class name).
 _Row: TypeAlias = tuple[int, str, bytes, bytes, JSON, int, str | None]
 
-PACK_ALL = 1 << 40  # dedicated_size_threshold: keep every payload in packed .blob files
+def schema() -> dict[str, Any]:
+    """The dataset's columns (`forebay.lance` types)."""
+    from forebay import lance as fl
 
-
-def schema() -> pa.Schema:
-    import lance.blob
-
-    return pa.schema([
-        pa.field("id", pa.int64()),
-        pa.field("source", pa.string()),
-        pa.field("label", pa.int64()),
-        pa.field("class", pa.string()),
-        lance.blob.blob_field("media", dedicated_size_threshold=PACK_ALL),
-        lance.blob.blob_field("media_index", dedicated_size_threshold=PACK_ALL),
-        pa.field("format", pa.string()),
-        pa.field("duration_s", pa.float64()),
-        pa.field("video_codec", pa.string()),
-        pa.field("width", pa.int32()),
-        pa.field("height", pa.int32()),
-        pa.field("fps", pa.float32()),
-        pa.field("frames", pa.int32()),
-        pa.field("keyframe_times", pa.list_(pa.float32())),
-        pa.field("audio_codec", pa.string()),
-        pa.field("audio_rate", pa.int32()),
-        pa.field("audio_channels", pa.int32()),
-        pa.field("audio_decodable", pa.bool_()),
-        pa.field("audio_transcoded", pa.bool_()),
-    ])
+    return {"id": np.int64, "source": str, "label": np.int64, "class": str, "media": fl.Blob(),
+            "media_index": fl.Blob(), "format": str, "duration_s": np.float64, "video_codec": str, "width": np.int32,
+            "height": np.int32, "fps": np.float32, "frames": np.int32, "keyframe_times": fl.List(np.float32),
+            "audio_codec": str, "audio_rate": np.int32, "audio_channels": np.int32, "audio_decodable": np.bool_,
+            "audio_transcoded": np.bool_}
 
 
 TRANSCODE: str | None = None  # set from --transcode-audio
@@ -156,51 +138,38 @@ def _row(i_path: tuple[int, str]) -> tuple[int, str, bytes, bytes, JSON]:
 
 
 def batches(paths: Sequence[str], rows_per_batch: int = 32, workers: int | None = None,
-            labels: Mapping[str, tuple[int, str | None]] | None = None) -> Iterator[pa.RecordBatch]:
-    from lance.blob import blob_array
-
-    sch = schema()
+            labels: Mapping[str, tuple[int, str | None]] | None = None) -> Iterator[dict[str, Any]]:
+    """The ingested rows of `paths` (indexed, optionally re-encoded) in batches of `rows_per_batch`."""
     labels = labels or {}
     with cf.ThreadPoolExecutor(workers or min(8, cores())) as ex:
         buf: list[_Row] = []
         for row in ex.map(_row, enumerate(paths)):
             buf.append(row + labels.get(row[1], (-1, None)))
             if len(buf) == rows_per_batch:
-                yield _batch(buf, sch, blob_array)
+                yield _batch(buf)
                 buf = []
         if buf:
-            yield _batch(buf, sch, blob_array)
+            yield _batch(buf)
 
 
-def _batch(rows: Sequence[_Row], sch: pa.Schema, blob_array: Callable[[list[bytes]], Any]) -> pa.RecordBatch:
+def _batch(rows: Sequence[_Row]) -> dict[str, Any]:
     def get(k: str) -> list[Any]:
         return [r[4].get(k) for r in rows]
 
-    return pa.record_batch([
-        pa.array([r[0] for r in rows], pa.int64()),
-        pa.array([str(r[1]) for r in rows]),
-        pa.array([r[5] for r in rows], pa.int64()),
-        pa.array([r[6] for r in rows], pa.string()),
-        blob_array([r[2] for r in rows]),
-        blob_array([r[3] for r in rows]),
-        pa.array(get("format")),
-        pa.array(get("duration_s"), pa.float64()),
-        pa.array(get("video_codec")),
-        pa.array(get("width"), pa.int32()),
-        pa.array(get("height"), pa.int32()),
-        pa.array(get("fps"), pa.float32()),
-        pa.array(get("frames"), pa.int32()),
-        pa.array(get("keyframe_times"), pa.list_(pa.float32())),
-        pa.array(get("audio_codec")),
-        pa.array(get("audio_rate"), pa.int32()),
-        pa.array(get("audio_channels"), pa.int32()),
-        pa.array(get("audio_decodable"), pa.bool_()),
-        pa.array([r[4]["audio_transcoded"] for r in rows], pa.bool_()),
-    ], schema=sch)
+    return {"id": [r[0] for r in rows], "source": [str(r[1]) for r in rows], "label": [r[5] for r in rows],
+            "class": [r[6] for r in rows], "media": [r[2] for r in rows], "media_index": [r[3] for r in rows],
+            **{k: get(k) for k in ("format", "duration_s", "video_codec", "width", "height", "fps", "frames",
+                                   "keyframe_times", "audio_codec", "audio_rate", "audio_channels",
+                                   "audio_decodable")},
+            "audio_transcoded": [r[4]["audio_transcoded"] for r in rows]}
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    import lance
+    """Run the command.
+
+    Args:
+        argv: Arguments; `None`: the process's."""
+    from forebay import lance as fl
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out")
@@ -210,7 +179,6 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--gop", type=float, default=None, help="re-encode: a keyframe every GOP seconds")
     ap.add_argument("--short-side", type=int, default=None, help="re-encode: scale the short side to N pixels")
     ap.add_argument("--no-manifest", action="store_true", help="skip building OUT/_forebay")
-    ap.add_argument("--manifest-bin", default=None, help="forebay-manifest executable (default: on PATH)")
     ap.add_argument("--storage-option", action="append", default=[], metavar="K=V")
     ap.add_argument("--rows-per-file", type=int, default=None, help="rows per Lance fragment")
     ap.add_argument("--transcode-audio", choices=["flac", "aac"], default=None,
@@ -223,7 +191,6 @@ def main(argv: Sequence[str] | None = None) -> None:
     if (TRANSCODE or REENCODE) and shutil.which("ffmpeg") is None:
         ap.error("--transcode-audio / --gop / --short-side need ffmpeg")
     so = dict(kv.split("=", 1) for kv in a.storage_option)
-    sch = schema()
     found = collect(a.files)
     if not found:
         ap.error("no media files found")
@@ -234,27 +201,21 @@ def main(argv: Sequence[str] | None = None) -> None:
         import random
 
         random.Random(a.seed).shuffle(paths)
-    reader = pa.RecordBatchReader.from_batches(sch, batches(paths, workers=a.workers, labels=labels))
-    kw = {"max_rows_per_file": a.rows_per_file} if a.rows_per_file else {}
-    lance.write_dataset(reader, a.out, schema=sch, mode="overwrite", storage_options=so or None, **kw)
-    ds = lance.dataset(a.out, storage_options=so or None)
-    print(f"wrote {ds.count_rows()} rows, {len(ds.get_fragments())} fragments to {a.out}")
+    fl.write(a.out, schema(), batches(paths, workers=a.workers, labels=labels), mode="overwrite",
+             storage_options=so or None, max_rows_per_file=a.rows_per_file)
+    info = fl.info(a.out, so or None)
+    print(f"wrote {info.rows} rows, {info.fragments} fragments to {a.out}")
     if not a.no_manifest:
-        build_manifest(a.out, so, a.manifest_bin)
+        build_manifest(a.out, so)
 
 
-def build_manifest(uri: str, storage_options: Mapping[str, str] | None = None, manifest_bin: str | None = None,
-                   quiet: bool = False) -> None:
-    """Run forebay-manifest (`manifest_bin`, else forebay-manifest on PATH) for a video dataset."""
-    exe = manifest_bin or shutil.which("forebay-manifest")
-    cols = ["label", "duration_s", "width", "height", "fps"]
-    cmd = [exe or "forebay-manifest", uri, "--out", f"{uri.rstrip('/')}/_forebay", "--blob", "media",
-           "--blob", "media_index", *[x for c in cols for x in ("--column", c)],
-           *[x for k, v in (storage_options or {}).items() for x in ("--storage-option", f"{k}={v}")]]
-    if exe is None:
-        print("forebay-manifest not found; build the manifest with:\n  " + " ".join(cmd))
-        return
-    subprocess.run(cmd, check=True, capture_output=quiet)
+def build_manifest(uri: str, storage_options: Mapping[str, str] | None = None, quiet: bool = False) -> None:
+    """Build the forebay manifest of a video dataset written by this tool."""
+    from forebay import lance as fl
+
+    fl.build_manifest(uri, blobs=["media", "media_index"],
+                                                 columns=["label", "duration_s", "width", "height", "fps", "source"],
+                                                 storage_options=storage_options)
     if not quiet:
         print(f"manifest: {uri.rstrip('/')}/_forebay")
 

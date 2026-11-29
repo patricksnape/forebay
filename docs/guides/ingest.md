@@ -157,7 +157,8 @@ Hugging Face image / audio datasets and LAION / DataComp style tables. Parquet s
 compressed pages, so they cannot be read as byte ranges; the ingest copies each `--blob` column's bytes
 verbatim (no re-encode) into a packed Lance blob column and keeps every other column (captions, labels,
 ids) as an ordinary column. A blob column may be plain binary or a Hugging Face `{bytes, path}` struct.
-It writes the manifest with `forebay-manifest` (on `PATH`, or `--manifest-bin`). Captions are then read by
+It then builds the manifest. Numbers, booleans, strings and lists of numbers keep their type; other column
+types (timestamps, structs, lists of strings) are stored as their text. Captions are then read by
 [`Pipeline.text`][forebay.Pipeline.text] straight from the Lance table ([Text](text.md)).
 
 ```bash
@@ -170,13 +171,15 @@ pipe = fb.Pipeline(fb.Plan(ds, batch=4, seed=0)).image(size=32).to_numpy(0)
 # image uint8 [4, 3, 32, 32]
 ```
 
-Needs `pyarrow`, `pylance` and the `forebay-manifest` binary, so it is not one of the snippets the docs
-test runs; the command above was run on a toy 8-row table and iterates as shown.
+Needs `pyarrow` (to read the parquet), so it is not one of the snippets the docs test
+runs; the command above was run on a toy 8-row table and iterates as shown.
 
 ## Lance datasets
 
 A Lance dataset packs the media into a few large objects plus the manifest. One packed object read with
-ranged reads beats millions of small objects on S3, and the ingester can transform on the way in.
+ranged reads beats millions of small objects on S3, and the ingester can transform on the way in. Lance is
+built into forebay ([`forebay.lance`](../reference/lance.md) writes and reads Lance datasets), as is the
+`forebay-manifest` command that builds a Lance dataset's manifest.
 
 | Tool | Input | Columns |
 |---|---|---|
@@ -206,7 +209,7 @@ them, as above. `ingest_lance` and `ingest_parquet` run it themselves (`--no-man
 (H.264, audio copied) are what [`Pipeline.explain()`][forebay.Pipeline.explain] suggests for long-GOP or
 oversized sources; `--transcode-audio flac|aac` remuxes audio forebay cannot decode (video untouched).
 
-These need `pyarrow`, `pylance` and `forebay-manifest`, so they are not part of the docs' tested snippets.
+These read real media folders and take a while, so they are not part of the docs' tested snippets.
 Both examples above were run on toy data and read back through `Pipeline.image` and `Pipeline.tensor`.
 The `Dataset` is then `fb.Dataset("data/lance_img")`.
 
@@ -334,4 +337,4 @@ The random flow in the example is a worst case for compression; smooth fields co
 - Zero-copy indexers need the files to stay where they were indexed, and to be one store per dataset.
 - Parquet cannot be ranged: ingest it (`ingest_parquet`); forebay does not read it in place.
 - Compressed TFRecords and non-stored zip members other than deflate are refused or cost an inflate per read.
-- The Lance ingesters need `pyarrow`, `pylance` and the `forebay-manifest` binary.
+- `ingest_parquet` needs `pyarrow` to read the parquet.

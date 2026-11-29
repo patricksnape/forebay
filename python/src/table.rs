@@ -1,25 +1,15 @@
 //! Arrow tables and whole objects for the Python layer (manifests, annotations, attribute tables): Arrow IPC files
 //! encoded and decoded here, and objects read, written and listed on local disks, S3 and HTTP, so the Python side
-//! needs no pyarrow. Columns cross to Python as plain buffers (NumPy builds arrays over them):
-//!
-//! - `("num", dtype, bytes, nullable)`: a primitive column (`int8` .. `uint64`, `float32`, `float64`, `bool` as
-//!   one byte per value); integers with nulls decode as `float64` with NaN;
-//! - `("str", [str | None], nullable)`: strings (dictionary-encoded and large strings included);
-//! - `("list", dtype, values, offsets, nullable)`: lists of a primitive (offsets: int64, one more than rows).
-use arrow::array::{
-    Array, ArrayRef, AsArray, BooleanArray, LargeListArray, ListArray, PrimitiveArray, StringArray,
-};
-use arrow::datatypes::{
-    ArrowPrimitiveType, DataType, Field, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type,
-    Int64Type, Schema, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
-};
+//! needs no pyarrow. Columns cross to Python as plain buffers (the forms are forebay-columns').
+use arrow::array::{Array, ArrayRef, AsArray};
+use arrow::datatypes::{DataType, Field, Schema};
 use arrow::ipc::reader::FileReader;
 use arrow::ipc::writer::{FileWriter, IpcWriteOptions};
 use arrow::record_batch::RecordBatch;
 use object_store::{ObjectStore, ObjectStoreExt};
 use pyo3::exceptions::{PyFileNotFoundError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyTuple};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
@@ -262,128 +252,6 @@ fn store_list(py: Python<'_>, uri: &str, endpoint: Option<&str>) -> PyResult<Vec
     Ok(out)
 }
 
-fn prim_bytes<T: ArrowPrimitiveType>(a: &ArrayRef) -> Vec<u8> {
-    let a = a.as_primitive::<T>();
-    let v = a.values();
-    // SAFETY: a primitive buffer of T::Native is plain old data; viewed as its bytes.
-    unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), std::mem::size_of_val(&v[..])) }
-        .to_vec()
-}
-
-fn dtype_name(t: &DataType) -> Option<&'static str> {
-    Some(match t {
-        DataType::Int8 => "int8",
-        DataType::Int16 => "int16",
-        DataType::Int32 => "int32",
-        DataType::Int64 => "int64",
-        DataType::UInt8 => "uint8",
-        DataType::UInt16 => "uint16",
-        DataType::UInt32 => "uint32",
-        DataType::UInt64 => "uint64",
-        DataType::Float32 => "float32",
-        DataType::Float64 => "float64",
-        _ => return None,
-    })
-}
-
-fn primitive(a: &ArrayRef) -> Option<(&'static str, Vec<u8>)> {
-    let name = dtype_name(a.data_type())?;
-    Some((
-        name,
-        match a.data_type() {
-            DataType::Int8 => prim_bytes::<Int8Type>(a),
-            DataType::Int16 => prim_bytes::<Int16Type>(a),
-            DataType::Int32 => prim_bytes::<Int32Type>(a),
-            DataType::Int64 => prim_bytes::<Int64Type>(a),
-            DataType::UInt8 => prim_bytes::<UInt8Type>(a),
-            DataType::UInt16 => prim_bytes::<UInt16Type>(a),
-            DataType::UInt32 => prim_bytes::<UInt32Type>(a),
-            DataType::UInt64 => prim_bytes::<UInt64Type>(a),
-            DataType::Float32 => prim_bytes::<Float32Type>(a),
-            _ => prim_bytes::<Float64Type>(a),
-        },
-    ))
-}
-
-fn column<'py>(
-    py: Python<'py>,
-    name: &str,
-    a: &ArrayRef,
-    nullable: bool,
-) -> PyResult<Bound<'py, PyTuple>> {
-    use arrow::compute::cast;
-    let t = a.data_type().clone();
-    let is_str = match &t {
-        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => true,
-        DataType::Dictionary(_, v) => matches!(**v, DataType::Utf8 | DataType::LargeUtf8),
-        _ => false,
-    };
-    if is_str {
-        let s = cast(a, &DataType::Utf8).map_err(err)?;
-        let s = s.as_string::<i32>();
-        let v: Vec<Option<&str>> = s.iter().collect();
-        return ("str", PyList::new(py, v)?, nullable).into_pyobject(py);
-    }
-    if let DataType::Boolean = t {
-        let b: &BooleanArray = a.as_boolean();
-        let v: Vec<u8> = (0..b.len())
-            .map(|i| u8::from(b.is_valid(i) && b.value(i)))
-            .collect();
-        return ("num", "bool", PyBytes::new(py, &v), nullable).into_pyobject(py);
-    }
-    if matches!(t, DataType::Null) {
-        let v: Vec<Option<&str>> = vec![None; a.len()];
-        return ("str", PyList::new(py, v)?, true).into_pyobject(py);
-    }
-    if dtype_name(&t).is_some() {
-        if a.null_count() > 0 {
-            // (integers with nulls: float64 with NaN, as pandas reads them)
-            let f = cast(a, &DataType::Float64).map_err(err)?;
-            let f = f.as_primitive::<Float64Type>();
-            let v: Vec<f64> = (0..f.len())
-                .map(|i| if f.is_valid(i) { f.value(i) } else { f64::NAN })
-                .collect();
-            let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
-            return ("num", "float64", PyBytes::new(py, &bytes), nullable).into_pyobject(py);
-        }
-        let (dt, bytes) = primitive(a).expect("primitive");
-        return ("num", dt, PyBytes::new(py, &bytes), nullable).into_pyobject(py);
-    }
-    let (values, offsets): (ArrayRef, Vec<i64>) = match &t {
-        DataType::List(_) => {
-            let l: &ListArray = a.as_list::<i32>();
-            (
-                l.values().clone(),
-                l.value_offsets().iter().map(|&o| o as i64).collect(),
-            )
-        }
-        DataType::LargeList(_) => {
-            let l: &LargeListArray = a.as_list::<i64>();
-            (l.values().clone(), l.value_offsets().to_vec())
-        }
-        _ => {
-            return Err(PyValueError::new_err(format!(
-                "column {name}: type {t} is not supported (numbers, booleans, strings and lists of numbers)"
-            )));
-        }
-    };
-    let Some((dt, vb)) = primitive(&values) else {
-        return Err(PyValueError::new_err(format!(
-            "column {name}: lists of {} are not supported",
-            values.data_type()
-        )));
-    };
-    let ob: Vec<u8> = offsets.iter().flat_map(|x| x.to_le_bytes()).collect();
-    (
-        "list",
-        dt,
-        PyBytes::new(py, &vb),
-        PyBytes::new(py, &ob),
-        nullable,
-    )
-        .into_pyobject(py)
-}
-
 /// Decode an Arrow IPC file (all batches, or the named `columns`): `{name: column}` in schema order (see the
 /// module docs for a column's form), plus the schema's metadata under the key `None`.
 #[pyfunction]
@@ -417,7 +285,10 @@ fn arrow_decode<'py>(
             arrow::compute::concat(&parts.iter().map(|a| a.as_ref()).collect::<Vec<_>>())
                 .map_err(err)?
         };
-        out.set_item(f.name(), column(py, f.name(), &a, f.is_nullable())?)?;
+        out.set_item(
+            f.name(),
+            forebay_columns::to_python(py, f.name(), &a, f.is_nullable())?,
+        )?;
     }
     let meta = PyDict::new(py);
     for (k, v) in schema.metadata() {
@@ -425,47 +296,6 @@ fn arrow_decode<'py>(
     }
     out.set_item(py.None(), meta)?;
     Ok(out)
-}
-
-fn from_bytes<T: ArrowPrimitiveType>(b: &[u8]) -> ArrayRef
-where
-    PrimitiveArray<T>: From<Vec<T::Native>>,
-{
-    let n = b.len() / std::mem::size_of::<T::Native>();
-    let mut v: Vec<T::Native> = Vec::with_capacity(n);
-    // SAFETY: T::Native is plain old data; `n` whole values are copied from the caller's buffer.
-    unsafe {
-        std::ptr::copy_nonoverlapping(
-            b.as_ptr(),
-            v.as_mut_ptr().cast::<u8>(),
-            n * std::mem::size_of::<T::Native>(),
-        );
-        v.set_len(n);
-    }
-    Arc::new(PrimitiveArray::<T>::from(v))
-}
-
-fn prim_from(dt: &str, b: &[u8]) -> PyResult<ArrayRef> {
-    Ok(match dt {
-        "int8" => from_bytes::<Int8Type>(b),
-        "int16" => from_bytes::<Int16Type>(b),
-        "int32" => from_bytes::<Int32Type>(b),
-        "int64" => from_bytes::<Int64Type>(b),
-        "uint8" => from_bytes::<UInt8Type>(b),
-        "uint16" => from_bytes::<UInt16Type>(b),
-        "uint32" => from_bytes::<UInt32Type>(b),
-        "uint64" => from_bytes::<UInt64Type>(b),
-        "float32" => from_bytes::<Float32Type>(b),
-        "float64" => from_bytes::<Float64Type>(b),
-        "bool" => Arc::new(BooleanArray::from(
-            b.iter().map(|&x| x != 0).collect::<Vec<bool>>(),
-        )),
-        _ => {
-            return Err(PyValueError::new_err(format!(
-                "dtype {dt}: not a supported column type"
-            )));
-        }
-    })
 }
 
 /// Encode columns `[(name, column)]` (the module docs' forms) as an Arrow IPC file, zstd-compressed, in batches
@@ -481,44 +311,7 @@ fn arrow_encode<'py>(
     let mut fields = Vec::new();
     let mut arrays: Vec<ArrayRef> = Vec::new();
     for (name, c) in &columns {
-        let kind: String = c.get_item(0)?.extract()?;
-        let (a, nullable): (ArrayRef, bool) = match kind.as_str() {
-            "num" => {
-                let dt: String = c.get_item(1)?.extract()?;
-                let b: Vec<u8> = c.get_item(2)?.extract()?;
-                (prim_from(&dt, &b)?, c.get_item(3)?.extract()?)
-            }
-            "str" => {
-                let v: Vec<Option<String>> = c.get_item(1)?.extract()?;
-                (Arc::new(StringArray::from(v)), c.get_item(2)?.extract()?)
-            }
-            "list" => {
-                let dt: String = c.get_item(1)?.extract()?;
-                let vb: Vec<u8> = c.get_item(2)?.extract()?;
-                let ob: Vec<u8> = c.get_item(3)?.extract()?;
-                let values = prim_from(&dt, &vb)?;
-                let offs: Vec<i32> = ob
-                    .as_chunks::<8>()
-                    .0
-                    .iter()
-                    .map(|x| i64::from_le_bytes(*x) as i32)
-                    .collect();
-                let field = Arc::new(Field::new("item", values.data_type().clone(), false));
-                let l = ListArray::try_new(
-                    field,
-                    arrow::buffer::OffsetBuffer::new(offs.into()),
-                    values,
-                    None,
-                )
-                .map_err(err)?;
-                (Arc::new(l), c.get_item(4)?.extract()?)
-            }
-            k => {
-                return Err(PyValueError::new_err(format!(
-                    "column {name}: unknown form {k}"
-                )));
-            }
-        };
+        let (a, nullable) = forebay_columns::from_python(name, c)?;
         fields.push(Field::new(name, a.data_type().clone(), nullable));
         arrays.push(a);
     }

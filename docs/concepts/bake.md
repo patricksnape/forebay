@@ -49,8 +49,7 @@ What happened:
 
 The bake is `OUT/blobs.lance` (every unique blob once, in read order, a row's columns side by side) plus
 `OUT/_forebay`, the manifest: the rows in the new order, their scalar columns and kinds, and
-`source_row`. `out` may be a local directory or an `s3://` prefix (`endpoint=`). It needs the
-`forebay-manifest` executable on `PATH` (or `manifest_bin=`).
+`source_row`. `out` may be a local directory or an `s3://` prefix (`endpoint=`).
 
 ## What bake_for chooses
 
@@ -224,7 +223,7 @@ whole anyway (the tuned-only rows), or where the lane needs source-resolution pi
 
 ## Limits
 
-- The image lanes and the video lane are baked. A bake needs `forebay-manifest` on `PATH`.
+- The image lanes and the video lane are baked.
 - `fb.Video(...)` with `verify` compares frames at a PSNR floor of 30 dB; rescaled high-frequency test
   patterns fail it though the encode is fine.
 

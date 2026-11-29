@@ -13,12 +13,12 @@ thiserror = "2"
 zune-png = "0.5"
 zune-core = "0.5"
 forebay-codec = { workspace = true }
+fast_image_resize = "6"
 
 [build-dependencies]
 cc = "1"
 
 [dev-dependencies]
-fast_image_resize = "6"
 libc = "0.2"
 lz4_flex = "0.13"
 zstd = "0.13"

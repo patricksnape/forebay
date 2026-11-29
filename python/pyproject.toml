@@ -12,12 +12,13 @@ dynamic = ["version"]
 dependencies = ["numpy"]
 classifiers = ["Programming Language :: Rust", "Programming Language :: Python :: Implementation :: CPython"]
 
+[project.scripts]
+forebay-manifest = "forebay.tools.build_manifest:main"
+
 [project.optional-dependencies]
 test = ["pytest"]
 # Type checking (CI: mypy --strict + stubtest of the extension).
 typecheck = ["mypy>=2.4"]
-# Annotations (forebay.annotate / attributes): Arrow tables beside the dataset, row keys from Lance.
-annotate = ["pyarrow", "pylance"]
 # NVIDIA's run-time libraries for GPU JPEG decode (nvJPEG) and GPU decompression (nvCOMP), per CUDA major version
 # of the driver. (forebay finds them in these wheels; the CUDA wheels of PyTorch / JAX provide the same.)
 cu12 = ["nvidia-nvjpeg-cu12>=12.4", "nvidia-libnvcomp-cu12>=6"]
@@ -26,6 +27,8 @@ cu13 = ["nvidia-nvjpeg>=13,<14", "nvidia-libnvcomp-cu13>=6"]
 [tool.maturin]
 module-name = "forebay._forebay"
 python-source = "."
+# The wheel's Cargo profile (Cargo.toml): fat LTO, dependencies off the data path built for size.
+profile = "wheel"
 features = []
 
 [tool.mypy]
@@ -38,7 +41,7 @@ enable_error_code = ["redundant-expr", "truthy-bool", "ignore-without-code", "po
 # Optional dependencies without type information (imported lazily, only where used).
 [[tool.mypy.overrides]]
 module = ["triton", "triton.*", "jax", "jax.*", "cupy", "cupy.*", "torchvision", "torchvision.*", "nvidia",
-          "nvidia.*", "pandas", "pandas.*", "pyarrow", "pyarrow.*", "lance", "lance.*", "ml_dtypes"]
+          "nvidia.*", "pandas", "pandas.*", "pyarrow", "pyarrow.*", "ml_dtypes"]
 ignore_missing_imports = true
 
 # The Triton DSL modules (forebay/kernels/*.py with @triton.jit functions). Triton has no stubs, so `@triton.jit` is an
@@ -69,10 +72,10 @@ convention = "google"
 
 # Release wheels (cibuildwheel; run from the repository root: `cibuildwheel python --output-dir dist`, the same
 # locally as in .github/workflows/release.yml). One abi3 wheel per platform (cp312, any later CPython):
-#   Linux x86_64 / aarch64, manylinux_2_28: the CUDA build, with forebay's own LGPL FFmpeg + dav1d + libjpeg-turbo
-#   (ci/release/before-all-linux.sh) and the Triton kernels' baseline PTX (FOREBAY_TRITON_BASELINE, made once by
-#   the release workflow's baseline job: PTX does not depend on the host architecture);
-#   macOS arm64: the CPU build.
+#   Linux x86_64 / aarch64, manylinux_2_28: the CUDA build, with forebay's own LGPL FFmpeg + dav1d + libjpeg-turbo,
+#   protoc (Lance's build compiles protobuf schemas) and the Triton kernels' baseline PTX (FOREBAY_TRITON_BASELINE),
+#   all made in the container by ci/release/before-all-linux.sh;
+#   macOS arm64: the CPU build (protoc from Homebrew).
 # Every wheel is checked (ci/release/check_wheel.py: licences, bundled libraries, size) and smoke-tested installed
 # without torch / JAX / a GPU (ci/release/smoke.py).
 [tool.cibuildwheel]
@@ -80,7 +83,6 @@ build = "cp312-*"
 skip = ["*-musllinux_*", "*_i686", "*_ppc64le", "*_s390x", "*_universal2"]
 dependency-versions = "pinned"
 build-frontend = "build"
-test-requires = ["pyarrow"]
 test-command = "python {project}/ci/release/smoke.py"
 # (abi3: cibuildwheel also tests the cp312 wheel on newer CPythons it builds for: none here)
 
@@ -95,7 +97,8 @@ repair-wheel-command = [
 ]
 
 [tool.cibuildwheel.linux.environment]
-PATH = "$HOME/.cargo/bin:/usr/local/cuda/bin:$PATH"
+PATH = "$HOME/.cargo/bin:/usr/local/cuda/bin:/opt/protoc/bin:$PATH"
+PROTOC = "/opt/protoc/bin/protoc"
 CUDA_PATH = "/usr/local/cuda"
 PKG_CONFIG_PATH = "/opt/forebay-deps/lib/pkgconfig"
 LD_LIBRARY_PATH = "/opt/forebay-deps/lib"
@@ -105,6 +108,7 @@ MATURIN_PEP517_ARGS = "--features cuda --strip --auditwheel skip"
 FOREBAY_TRITON_BASELINE = "/project/.triton-baseline"
 
 [tool.cibuildwheel.macos]
+before-all = "brew install protobuf"
 repair-wheel-command = [
   "delocate-wheel --require-archs {delocate_archs} -w {dest_dir} {wheel}",
   "python {project}/ci/release/check_wheel.py {dest_dir}/*.whl",

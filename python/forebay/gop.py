@@ -20,7 +20,7 @@ import shutil
 import tempfile
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Literal, TypedDict, overload
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, overload
 
 import numpy as np
 
@@ -28,7 +28,6 @@ from forebay._typing import NDArray
 from forebay.options import Align, Encoder, Gop, X264Preset, check_option
 
 if TYPE_CHECKING:
-    import pyarrow as pa
 
     from forebay._table import Table
 
@@ -237,11 +236,8 @@ def _write_sample(out: str, paths: Sequence[str], workers: int,
     Returns (total bytes, total seconds), or per_row: ([bytes], [seconds])."""
     import concurrent.futures as cf
 
-    import lance
-    import pyarrow as pa
-    from lance.blob import blob_array
-
     import forebay._forebay as fbn
+    from forebay import lance as fl
     from forebay.tools import ingest_lance as IL
 
     sch = IL.schema()
@@ -257,7 +253,7 @@ def _write_sample(out: str, paths: Sequence[str], workers: int,
         st["audio_transcoded"] = False
         return (i, p, media, index, st, -1, None)
 
-    def batches() -> Iterator["pa.RecordBatch"]:
+    def batches() -> Iterator[dict[str, Any]]:
         with cf.ThreadPoolExecutor(workers) as ex:
             for c in range(0, len(paths), 32):
                 rows = list(ex.map(one, [(i, paths[i]) for i in range(c, min(c + 32, len(paths)))]))
@@ -269,16 +265,16 @@ def _write_sample(out: str, paths: Sequence[str], workers: int,
                     kf = r[4].get("keyframe_times") or []
                     assert isinstance(kf, list)
                     keys.append(len(kf))
-                yield IL._batch(rows, sch, blob_array)
+                yield IL._batch(rows)
 
-    lance.write_dataset(pa.RecordBatchReader.from_batches(sch, batches()), out, schema=sch, mode="overwrite")
+    fl.write(out, sch, batches(), mode="overwrite")
     global _LAST_KEYFRAMES
     _LAST_KEYFRAMES = sum(keys)  # (last call's keyframe count: the start-point check)
     return (sizes, secs) if per_row else (sum(sizes), sum(secs))
 
 
 def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = None, tmpdir: str | None = None,
-               manifest_bin: str | None = None, endpoint: str | None = None,
+               endpoint: str | None = None,
                rows: Iterable[int] | None = None, column: str | None = None) -> GopReport:
     """Measure each candidate GOP on a sample of `pipe`'s dataset and choose one.
 
@@ -301,7 +297,6 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
         spec: The transcode whose candidates, budget and encoder to measure (default `Video()`).
         src: Dataset to sample (default: `pipe`'s source).
         tmpdir: Scratch directory for the re-encodes (default: the system temp directory).
-        manifest_bin: Path of `forebay-manifest` (default: found on `PATH`).
         endpoint: Object-store endpoint (default: the source's).
         rows: Dataset rows to sample from; a bake passes the rows it writes. Default: all.
         column: The video column to measure (one of the pipeline's `.video(column=)`); `None`: the first.
@@ -311,11 +306,10 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
 
     Raises:
         ValueError: `pipe` has no video stage.
-        RuntimeError: `ffmpeg` or `forebay-manifest` is not available.
+        RuntimeError: `ffmpeg` is not available.
     """
     import concurrent.futures as cf
 
-    import forebay as fb
     from forebay.plan_view import NVDEC_FPS_720P, PICTURE_PX
     from forebay.tools import ingest_lance as IL
     from forebay.tools.union import _objects_at, _read_manifest
@@ -332,7 +326,6 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
     col = _video_spec(pipe, column).column
     picked = _pick_rows(rows_tbl.num_rows, spec.sample, rows)
     tmp = tempfile.mkdtemp(prefix="forebay-gop-", dir=tmpdir)
-    exe = manifest_bin or shutil.which("forebay-manifest")
     try:
         srcs = _extract(src_uri, objs, rows_tbl, col, picked, endpoint, tmp)
         out: list[GopRow] = []
@@ -352,9 +345,7 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
                                 zip(srcs, paths)))
             ds = os.path.join(d, "ds.lance")
             nbytes, secs = _write_sample(ds, paths, spec.workers)
-            if exe is None:
-                raise RuntimeError("choose_gop needs forebay-manifest (manifest_bin= or on PATH)")
-            IL.build_manifest(ds, manifest_bin=exe, quiet=True)
+            IL.build_manifest(ds, quiet=True)
             v = _sample_pipe(pipe, ds, picked, col).plan_view(steps=spec.steps, resolve=True, media_sample=1 << 20)
             s = v.samples
             ok = s["ok"]
@@ -449,7 +440,7 @@ def _probe(pipe: "Pipeline", ds: str, n: int, clips_per_video: int, unit: float,
 
 
 def choose_per_video(pipe: "Pipeline", spec: Video, src_uri: str, rows: Sequence[int], work: str,
-                     manifest_bin: str | None = None, endpoint: str | None = None,
+                     endpoint: str | None = None,
                      clips_per_video: int = 6, column: str | None = None
                      ) -> tuple[PerVideoReport, dict[tuple[float, int], str]]:
     """Choose one GOP per video.
@@ -467,7 +458,6 @@ def choose_per_video(pipe: "Pipeline", spec: Video, src_uri: str, rows: Sequence
         src_uri: The source dataset.
         rows: Source rows to choose for.
         work: Scratch directory; the probe encodes stay there.
-        manifest_bin: Path of `forebay-manifest` (default: found on `PATH`).
         endpoint: Object-store endpoint.
         clips_per_video: Clips planned per video to measure decode.
         column: The video column to measure (one of the pipeline's `.video(column=)`); `None`: the first.
@@ -477,7 +467,7 @@ def choose_per_video(pipe: "Pipeline", spec: Video, src_uri: str, rows: Sequence
         bake to reuse.
 
     Raises:
-        RuntimeError: `ffmpeg` or `forebay-manifest` is not available.
+        RuntimeError: `ffmpeg` is not available.
     """
     import concurrent.futures as cf
 
@@ -488,9 +478,6 @@ def choose_per_video(pipe: "Pipeline", spec: Video, src_uri: str, rows: Sequence
     if shutil.which("ffmpeg") is None:
         raise RuntimeError("per-video GOPs need ffmpeg")
     assert pipe._video is not None, "choose_per_video: a video pipeline (.video(...))"
-    exe = manifest_bin or shutil.which("forebay-manifest")
-    if exe is None:
-        raise RuntimeError("per-video GOPs need forebay-manifest (manifest_bin= or on PATH)")
     rows = [int(r) for r in rows]
     rows_tbl, objs, meta = _read_manifest(src_uri, endpoint)
     objs = _objects_at(objs, meta["dataset_uri"], src_uri)
@@ -515,7 +502,7 @@ def choose_per_video(pipe: "Pipeline", spec: Video, src_uri: str, rows: Sequence
                                                    spec.encoder), zip(srcs, paths)))
         ds = os.path.join(d, "ds.lance")
         sizes, _ = _write_sample(ds, paths, spec.workers, per_row=True)
-        IL.build_manifest(ds, manifest_bin=exe, quiet=True)
+        IL.build_manifest(ds, quiet=True)
         cost, cnt = _probe(pipe, ds, len(rows), clips_per_video, unit, PICTURE_PX, rows, col)
         meas[g] = (np.asarray(sizes, float), cost, cnt)
         probes.update({(g, r): p for r, p in zip(rows, paths)})

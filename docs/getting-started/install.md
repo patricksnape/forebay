@@ -4,7 +4,8 @@
 pip install forebay
 ```
 
-NumPy is the only mandatory dependency. There is one wheel per platform:
+NumPy is the only mandatory dependency. Lance datasets (the ingesters, baking, manifests: `forebay.lance`) are
+built in. There is one wheel per platform:
 
 | platform | wheel | what runs |
 |---|---|---|
@@ -64,7 +65,6 @@ forebay imports these only where they are used:
 | `torch` | [`Pipeline.to_torch`][forebay.Pipeline.to_torch] |
 | `jax` | [`Pipeline.to_jax`][forebay.Pipeline.to_jax] |
 | `pyarrow` | reading `.parquet` tables (`index_table(rows=...)`, `annotate(...).from_table(...)`); passing pyarrow tables in. Indexing, annotations and attributes do not need it |
-| `pylance` | Lance datasets: the Lance ingesters, baking, and attributes from a Lance table's own columns (`pip install "forebay[annotate]"`) |
 | `triton` | compiling your own kernels ([`Pipeline.kernel`][forebay.Pipeline.kernel]); the built-in ones ship precompiled |
 | `ml_dtypes` | bfloat16 batches through [`Pipeline.to_numpy`][forebay.Pipeline.to_numpy] |
 | `ffmpeg` (the program) | re-encoding video when [baking](../concepts/bake.md) |
@@ -103,12 +103,13 @@ pipx run cibuildwheel --platform linux --archs x86_64 --output-dir dist python  
 pip install dist/forebay-*.whl
 ```
 
-A build takes about half an hour (FFmpeg, dav1d and the Rust crates from source). It is the release workflow's
-own build ([Releasing](../development/release.md)).
+A build takes about an hour the first time (FFmpeg, dav1d, Lance and the Rust crates from source, the extension
+optimised for size). It is the release workflow's own build ([Releasing](../development/release.md)).
 
 ## Build from source without Docker
 
-You need Python 3.12 or newer and a Rust toolchain (`rustup`, stable). For the CUDA build you also need the
+You need Python 3.12 or newer, a Rust toolchain (`rustup`, stable) and `protoc` (Lance's build compiles protobuf
+schemas: `apt install protobuf-compiler`, `brew install protobuf`). For the CUDA build you also need the
 CUDA toolkit (12.x or 13.x: `nvcc`, the NVTX and NVRTC headers), and the development files of FFmpeg's
 libavcodec / libavutil and of libjpeg-turbo 3:
 
