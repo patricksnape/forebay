@@ -95,11 +95,11 @@
   background-color: var(--fb-teal);
 }
 
-/* The install selector (landing page). */
+/* The install selector (landing page): as wide as the hero's paragraph. */
 .fb-install {
-  max-width: 34rem;
+  max-width: 44rem;
   margin: 1.4rem auto 0;
-  padding: 0.8rem 0.9rem 0.6rem;
+  padding: 0.7rem 0.8rem;
   border: 1px solid var(--fb-teal-dark);
   border-radius: 10px;
   background: var(--md-code-bg-color);
@@ -143,46 +143,48 @@
   cursor: not-allowed;
 }
 
+/* The command and its copy button, side by side. */
 .fb-install-cmd {
-  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
   margin-top: 0.6rem;
+  padding: 0.35rem 0.4rem 0.35rem 0.8rem;
+  border-radius: 6px;
+  background: var(--md-default-bg-color);
+  border: 1px solid var(--md-default-fg-color--lightest);
 }
 
-.md-typeset .fb-install-cmd pre {
-  margin: 0;
-}
-
-.md-typeset .fb-install-cmd pre > code {
-  padding: 0.6rem 4.2rem 0.6rem 0.7rem;
-  white-space: pre;
+.md-typeset .fb-install-cmd code {
+  flex: 1 1 auto;
+  padding: 0;
+  background: none;
+  font-size: 0.8rem;
+  white-space: nowrap;
+  overflow-x: auto;
 }
 
 .fb-install-copy {
-  position: absolute;
-  top: 0.45rem;
-  right: 0.45rem;
-  padding: 0.2rem 0.6rem;
-  border: 1px solid var(--fb-teal-dark);
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  border: none;
   border-radius: 6px;
   background: transparent;
-  color: var(--fb-teal-dark);
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.65rem;
-}
-
-[data-md-color-scheme="slate"] .fb-install-copy {
-  color: var(--fb-teal);
-  border-color: var(--fb-teal);
-}
-
-.md-typeset .fb-install-note {
-  margin: 0.5rem 0 0;
-  font-size: 0.65rem;
   color: var(--md-default-fg-color--light);
-  max-width: none;
+  cursor: pointer;
 }
 
-.fb-install .md-clipboard {
-  display: none;
+.fb-install-copy:hover,
+.fb-install-copy.fb-copied {
+  color: var(--fb-teal-dark);
+  background: var(--md-accent-fg-color--transparent);
+}
+
+[data-md-color-scheme="slate"] .fb-install-copy:hover,
+[data-md-color-scheme="slate"] .fb-install-copy.fb-copied {
+  color: var(--fb-teal);
 }

@@ -23,10 +23,7 @@ behind it.
     <button data-key="os" data-value="linux">Linux</button><button data-key="os" data-value="windows">Windows</button><button data-key="os" data-value="macos">macOS</button></div>
   <div class="fb-install-row"><span class="fb-install-label">GPU driver</span>
     <button data-key="gpu" data-value="cu13">CUDA 13</button><button data-key="gpu" data-value="cu12">CUDA 12</button><button data-key="gpu" data-value="none">None</button></div>
-  <div class="fb-install-row"><span class="fb-install-label">Install with</span>
-    <button data-key="tool" data-value="pip">pip</button><button data-key="tool" data-value="uv">uv</button><button data-key="tool" data-value="source">Source</button></div>
-  <div class="fb-install-cmd"><pre><code></code></pre><button class="fb-install-copy" type="button">Copy</button></div>
-  <p class="fb-install-note"></p>
+  <div class="fb-install-cmd"><code></code><button class="fb-install-copy" type="button" title="Copy" aria-label="Copy the command"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M19 21H8V7h11m0-2H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2m-3-4H4a2 2 0 0 0-2 2v14h2V3h12V1Z"/></svg></button></div>
 </div>
 
 </div>
