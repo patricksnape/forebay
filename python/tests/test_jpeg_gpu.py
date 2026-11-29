@@ -99,13 +99,17 @@ def test_share_one_matches_gpu_decode(tmp_path):
 
 
 def test_nvjpeg_path_finds_cuda13_wheel_layout(tmp_path, monkeypatch):
-    """CUDA 13 wheels share nvidia/cu13/lib (nvidia-nvjpeg 13.x installs there)."""
+    """CUDA 13 wheels share nvidia/cu13/lib (Windows: bin/x86_64; nvidia-nvjpeg 13.x installs there)."""
     import importlib.util
     import types
 
-    lib = tmp_path / "cu13" / "lib"
+    import sys
+
+    win = sys.platform == "win32"
+    lib = tmp_path / "cu13" / ("bin/x86_64" if win else "lib")
     lib.mkdir(parents=True)
-    (lib / "libnvjpeg.so.13").write_bytes(b"")
+    name = "nvjpeg64_13.dll" if win else "libnvjpeg.so.13"
+    (lib / name).write_bytes(b"")
     real = importlib.util.find_spec
 
     def find(name, *a):
@@ -115,7 +119,7 @@ def test_nvjpeg_path_finds_cuda13_wheel_layout(tmp_path, monkeypatch):
             return types.SimpleNamespace(submodule_search_locations=[str(tmp_path / "cu13")])
         return real(name, *a)
     monkeypatch.setattr(importlib.util, "find_spec", find)
-    assert fb._nvjpeg_path() == str(lib / "libnvjpeg.so.13")
+    assert fb._nvjpeg_path() == str(lib / name)
 
 
 @gpu

@@ -4,6 +4,7 @@ to_torch's. GPU part: FOREBAY_GPU_TESTS=1 and a CUDA build."""
 import os
 import subprocess
 import sys
+import tempfile
 
 import numpy as np
 import pytest
@@ -142,5 +143,5 @@ it.close()
 assert b["image"].shape == (8, 3, 48, 48) and b["image"].dtype == "float32", b["image"]
 print("ok")
 """
-    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300, cwd="/tmp")
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300, cwd=tempfile.gettempdir())
     assert r.returncode == 0 and "ok" in r.stdout, r.stderr[-3000:]

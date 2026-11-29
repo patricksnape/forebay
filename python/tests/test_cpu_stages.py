@@ -412,7 +412,7 @@ def test_cpu_stages_need_neither_torch_nor_cuda(root):
         it.close()
         assert isinstance(b["image"], np.ndarray) and b["image"].dtype == np.float32, type(b["image"])
         assert "torch" not in sys.modules
-        assert "libcuda" not in open("/proc/self/maps").read()
+        assert "libcuda" not in (open("/proc/self/maps").read() if sys.platform == "linux" else "")
         print("ok")
     """
     r = subprocess.run([sys.executable, "-c", textwrap.dedent(code)], capture_output=True, text=True, timeout=300,

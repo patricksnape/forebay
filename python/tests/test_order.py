@@ -84,7 +84,7 @@ def test_function_order_curriculum(root):
 
 def test_from_keys_and_row_keys(root):
     keys = fb.row_keys(fb.Dataset(root))
-    assert len(keys) == N and keys[0].endswith("easy/000.jpg")
+    assert len(keys) == N and keys[0].endswith(os.path.join("easy", "000.jpg"))
     want = [keys[i] for i in (7, 3, 30, 3)]
     got = _rows(_pipe(root, fb.Order.from_keys(want * 2)), 1)
     assert got[0][0] == [7, 3, 30, 3] * 2

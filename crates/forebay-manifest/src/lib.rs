@@ -132,11 +132,25 @@ pub struct Meta {
 /// -> `a/b`; `/a/b` or `file:///a/b` -> `a/b`.
 pub fn store_root(uri: &str) -> String {
     let p = match uri.split_once("://") {
-        Some(("file", rest)) => rest,
-        Some((_, rest)) => rest.split_once('/').map(|(_, p)| p).unwrap_or(""),
-        None => uri,
+        Some(("file", rest)) => local_slashes(rest),
+        Some((_, rest)) => rest
+            .split_once('/')
+            .map(|(_, p)| p)
+            .unwrap_or("")
+            .to_string(),
+        None => local_slashes(uri),
     };
     p.trim_matches('/').to_string()
+}
+
+/// A local path with '/' separators: objects are named with '/' on every platform (Windows' own separator is
+/// '\'; a drive stays at the front: `C:/data/ds`).
+fn local_slashes(p: &str) -> String {
+    if cfg!(windows) {
+        p.replace('\\', "/")
+    } else {
+        p.to_string()
+    }
 }
 
 /// Arrow fields holding the location of blob column `blob`.

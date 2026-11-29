@@ -9,6 +9,7 @@ mod cuda;
 mod encode;
 #[cfg(feature = "cuda")]
 mod engine;
+mod host;
 mod index;
 mod table;
 mod text;
@@ -23,6 +24,7 @@ fn _forebay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     text::register(m)?;
     table::register(m)?;
     encode::register(m)?;
+    host::register(m)?;
     let lance = PyModule::new(m.py(), "lance")?;
     forebay_lance::py::register(&lance)?;
     m.add_submodule(&lance)?;

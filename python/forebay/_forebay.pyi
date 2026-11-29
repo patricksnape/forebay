@@ -53,7 +53,7 @@ __all__ = [
     "ExprKind", "ExprOp", "ShapeItem", "BindKind", "Binding", "OutputSpec", "Launch", "KernelSpec", "BoxBlur",
     "Noise", "NoiseDist", "MosaicSpec", "mixup_draws", "GeoOp", "WarpFlag", "Role", "Jitter", "Gamma", "Blur",
     "Erase", "Occlude", "Normalize", "AugSpec", "RaSpec", "EraseMode", "AugFlag", "RaKind", "LutOp", "RaOp",
-    "randaugment_draws", "augment_draws", "Tokenizer", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count", "cuda_probe", "store_get", "store_put", "store_list", "store_size", "store_delete", "store_get_range", "arrow_decode", "arrow_encode", "arrow_text_files", "lance", "encode_video", "transcode_audio", "decode_video_frames", "image_size", "transcode_image", "decode_image",
+    "randaugment_draws", "augment_draws", "Tokenizer", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count", "cuda_probe", "store_get", "store_put", "store_list", "store_size", "store_delete", "store_get_range", "arrow_decode", "arrow_encode", "arrow_text_files", "lance", "encode_video", "transcode_audio", "host_memory", "decode_video_frames", "image_size", "transcode_image", "decode_image",
     "register_triton_kernel", "triton_kernel_source", "nvtx_enabled", "nvtx_push", "nvtx_pop", "trace_dump",
     "trace_start", "trace_record", "encode_blob", "manifest_open", "decode_blob", "png_to_fbzc", "decode_lossless",
     "GpuTensor", "HostTensor", "EpochOrders", "DeviceView", "ImageLane", "ImagePlanner", "AudioPlanner", "VideoPlanner", "TensorPlanner",
@@ -1706,6 +1706,9 @@ def nvtx_enabled() -> bool: ...
 def nvtx_push(name: str) -> None: ...
 def nvtx_pop() -> None: ...
 def quiesce() -> None: ...
+
+# --- host memory where there is no /proc (src/host.rs; forebay.host)
+def host_memory() -> tuple[int | None, int | None]: ...
 
 # --- video encoding (src/encode.rs; forebay.tools.ingest_lance.encode_video and bake wrap them)
 def encode_video(src: _Path, dst: _Path, gop: float | None, short_side: int | None, crf: int, encoder: str,

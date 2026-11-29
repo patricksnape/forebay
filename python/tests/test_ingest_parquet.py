@@ -1,5 +1,7 @@
 """forebay.tools.ingest_parquet: HF-style parquet (image struct {bytes, path} + caption) -> Lance
 with a blob column; bytes verbatim, other columns kept, captions readable by forebay.text."""
+import os
+
 import pytest
 
 import forebay.lance as fl
@@ -30,7 +32,7 @@ def test_hf_parquet_roundtrip(tmp_path):
     assert info.rows == 6 and set(info.names) >= {"id", "image", "caption", "label"}
     rows, objs, meta = _read_manifest(out)                  # the bytes where the manifest says they are
     objs = _objects_at(objs, meta["dataset_uri"], out)
-    got = [_table.get_range("/" + objs[int(rows["image.object"][i])], int(rows["image.offset"][i]),
+    got = [_table.get_range(os.path.join(os.sep, objs[int(rows["image.object"][i])]), int(rows["image.offset"][i]),
                             int(rows["image.len"][i])) for i in range(6)]
     assert got == blobs
     assert list(fl.read(out, ["label"])["label"]) == [i % 2 for i in range(6)]

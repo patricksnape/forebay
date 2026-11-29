@@ -3,6 +3,7 @@ the text cache all read and write forebay's Arrow files through the native exten
 inputs and pandas / Arrow interop.)"""
 import subprocess
 import sys
+import tempfile
 import textwrap
 
 
@@ -47,5 +48,5 @@ def test_core_workflow_without_pyarrow(tmp_path):
         assert column_strings(fb.Dataset(f"{{root}}/t"), "caption") == [f"a photo {{i}}" for i in range(6)]
         print("ok")
     """)
-    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300, cwd="/tmp")
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300, cwd=tempfile.gettempdir())
     assert r.returncode == 0 and "ok" in r.stdout, r.stdout[-2000:] + r.stderr[-4000:]

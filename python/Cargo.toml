@@ -44,6 +44,10 @@ futures = "0.3"
 bytes = "1"
 cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "dynamic-loading", "cuda-12000"], optional = true }
 
+[target.'cfg(windows)'.dependencies]
+# Host memory (src/host.rs).
+windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+
 [features]
 default = []
 # The engine (lanes, stages), NVDEC decode + DLPack export. Builds without the CUDA toolkit (cudarc's fixed

@@ -37,10 +37,15 @@ def split(uri: str) -> tuple[str, str, str]:
     return scheme, store, key
 
 
+def _slashes(key: str) -> str:
+    """A local key with '/' separators (manifests name objects with '/'; Windows' own separator differs)."""
+    return key.replace(os.sep, "/") if os.sep != "/" else key
+
+
 def store_root(uri: str) -> str:
     """forebay_manifest::store_root."""
     s, _, key = split(uri)
-    return key.strip("/") if s != "file" else key.strip("/")
+    return (_slashes(key) if s == "file" else key).strip("/")
 
 
 def list_files(pattern: str, endpoint: str | None = None) -> list[tuple[str, int]]:
@@ -186,7 +191,7 @@ def check_same_store(dataset_uri: str, uris: Iterable[str]) -> None:
 def object_name(uri: str) -> str:
     """The store-relative object name of `uri`."""
     s, _, key = split(uri)
-    return key.lstrip("/")
+    return (_slashes(key) if s == "file" else key).lstrip("/")
 
 
 #: High-cardinality string columns (captions, prompts, transcripts, paths) live here, zstd-compressed

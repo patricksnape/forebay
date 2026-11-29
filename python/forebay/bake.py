@@ -809,7 +809,7 @@ def _obj_uri(src_uri: str, obj: str) -> str:
     """A store-relative object name as a URI in the dataset's store."""
     scheme, store, _ = M.split(src_uri)
     if scheme == "file":
-        return "/" + obj
+        return os.path.join(os.sep, obj)  # (Windows: the object's own drive, C:/...)
     return f"{scheme}://{store}/{obj}"
 
 

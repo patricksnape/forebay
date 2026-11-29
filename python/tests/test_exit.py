@@ -3,6 +3,7 @@ interpreter exit (their lanes stop and native threads are joined before teardown
 import os
 import subprocess
 import sys
+import tempfile
 
 import pytest
 
@@ -22,7 +23,7 @@ print("left open")
 
 def _run(root, out):
     return subprocess.run([sys.executable, "-c", CODE.format(out=out), root], capture_output=True, text=True,
-                          timeout=300, cwd="/tmp")
+                          timeout=300, cwd=tempfile.gettempdir())
 
 
 def test_open_iterator_at_exit_cpu(tmp_path):

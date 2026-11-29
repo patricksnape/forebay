@@ -1,6 +1,7 @@
 """What this process may use of the host: CPU cores and RAM.
 
-Read from the CPU affinity mask, cgroup v2 or v1 limits and /proc/meminfo, whichever is smallest.
+Read from the CPU affinity mask, cgroup v2 or v1 limits and /proc/meminfo, whichever is smallest (Windows: the
+OS's available physical memory and working set).
 
 Some sandboxes hide their limits (gVisor-based containers such as Modal's report the host's RAM and
 cores, with no cgroup files). There, state them once per process with forebay.host.limits(cores=,
@@ -120,7 +121,7 @@ def available_ram_bytes() -> int:
     This is the smallest of: `MemAvailable`; under a cgroup v2 or v1 memory limit, the limit minus
     what the group uses; and under `limits(ram_gb=)`, that limit minus this process's resident set.
     """
-    avail = _meminfo("MemAvailable") or 0
+    avail = _meminfo("MemAvailable") or _native_memory()[0] or 0
     for d in _cgroup_dirs():
         for lim_f, use_f in (("memory.max", "memory.current"), ("memory.limit_in_bytes", "memory.usage_in_bytes")):
             lim = _read(os.path.join(d, lim_f))
@@ -133,11 +134,20 @@ def available_ram_bytes() -> int:
 
 
 def rss_bytes() -> int:
-    """Return this process's resident set size in bytes (0 if `/proc/self/statm` is unreadable)."""
+    """Return this process's resident set size in bytes.
+
+    Linux: `/proc/self/statm`; Windows: the working set; 0 where neither is available."""
     v = _read("/proc/self/statm")
     if v:
         return int(v.split()[1]) * os.sysconf("SC_PAGE_SIZE")
-    return 0
+    return _native_memory()[1] or 0
+
+
+def _native_memory() -> tuple[int | None, int | None]:
+    """`(available RAM, resident set)` from the OS where there is no /proc (Windows)."""
+    from forebay import _forebay
+
+    return _forebay.host_memory()
 
 
 _STAGE_POOL: ContextVar["CpuPool | None"] = ContextVar("forebay_stage_pool", default=None)

@@ -182,6 +182,13 @@ def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[st
     return M.write_manifest(dataset_uri, blobs, sc, objects, "forebay.tools.index_files", out, endpoint, kinds)
 
 
+def _parent_name(p: str) -> str:
+    """The name of the directory holding `p` (a URI's '/' segments; a local path's own separators)."""
+    if "://" in p:
+        return p.rstrip("/").rsplit("/", 2)[-2]
+    return os.path.basename(os.path.dirname(os.path.normpath(p)))
+
+
 def _paths(files: str | list[str] | tuple[str, ...], endpoint: str | None = None) -> list[str]:
     if isinstance(files, (list, tuple)):
         return [str(f) for f in files]
@@ -228,7 +235,7 @@ def index_files(dataset_uri: str, files: str | list[str] | tuple[str, ...], colu
     rows: dict[str, list[Any]] = {column: paths}
     # (Video files: index_table writes their media indexes, under DATASET/_forebay_media/.)
     if label == "parent":
-        parents = [p.rstrip("/").rsplit("/", 2)[-2] for p in paths]
+        parents = [_parent_name(p) for p in paths]
         names = sorted(set(parents))
         code = {c: i for i, c in enumerate(names)}
         rows["label"] = [code[c] for c in parents]

@@ -28,7 +28,7 @@ def test_audio_lane_decodes(tmp_path, ext, codec):
     index_table(str(tmp_path / "ds"), {"audio": paths, "label": [0, 1, 2, 3], "duration": [1, 1, 1, 1]},
                 files={"audio": File()})
     pipe = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path / "ds")), batch=4, seed=0)).audio(rate=16000, seconds=0.5)
-    it = iter(pipe.to_numpy(0, threads=2) if fb._forebay.HAS_CUDA else pipe)
+    it = iter(pipe.to_numpy(0, threads=2) if fb.gpu_available() else pipe)
     _, b = next(it)
     it.close()
     a = np.asarray(b["audio"])

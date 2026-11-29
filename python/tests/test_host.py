@@ -14,12 +14,17 @@ def _reset():
     host.limits()
 
 
+#: cgroups and the affinity mask are Linux's.
+linux_only = pytest.mark.skipif(not hasattr(os, "sched_getaffinity"), reason="Linux (cgroups, affinity)")
+
+
 def fake_fs(monkeypatch, files: dict, meminfo_avail: int):
     monkeypatch.setattr(host, "_cgroup_dirs", lambda: ["/cg/a", "/cg"])
     monkeypatch.setattr(host, "_read", lambda p: files.get(p))
     monkeypatch.setattr(host, "_meminfo", lambda k: meminfo_avail)
 
 
+@linux_only
 def test_cgroup_v2_limits(monkeypatch):
     fake_fs(monkeypatch, {"/cg/a/cpu.max": "400000 100000", "/cg/a/memory.max": str(8 << 30),
                           "/cg/a/memory.current": str(2 << 30)}, 200 << 30)
@@ -27,6 +32,7 @@ def test_cgroup_v2_limits(monkeypatch):
     assert host.available_ram_bytes() == 6 << 30
 
 
+@linux_only
 def test_cgroup_v1_limits(monkeypatch):
     fake_fs(monkeypatch, {"/cg/cpu.cfs_quota_us": "200000", "/cg/cpu.cfs_period_us": "100000",
                           "/cg/memory.limit_in_bytes": str(16 << 30), "/cg/memory.usage_in_bytes": str(4 << 30)},
@@ -35,6 +41,7 @@ def test_cgroup_v1_limits(monkeypatch):
     assert host.available_ram_bytes() == 12 << 30
 
 
+@linux_only
 def test_v1_unlimited_and_no_quota_ignored(monkeypatch):
     fake_fs(monkeypatch, {"/cg/cpu.cfs_quota_us": "-1", "/cg/cpu.cfs_period_us": "100000",
                           "/cg/memory.limit_in_bytes": str(2 ** 63 - 4096)}, 50 << 30)

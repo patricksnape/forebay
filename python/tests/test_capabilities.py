@@ -3,6 +3,7 @@ FOREBAY_GPU_TESTS=1."""
 import os
 import subprocess
 import sys
+import tempfile
 
 import pytest
 
@@ -16,7 +17,7 @@ gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _fore
 def test_no_visible_gpu():
     code = "import forebay as fb; c = fb.capabilities(); print(fb.gpu_available(), c.gpu, len(c.gpus), c.problems)"
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120,
-                       env={**os.environ, "CUDA_VISIBLE_DEVICES": ""}, cwd="/tmp")
+                       env={**os.environ, "CUDA_VISIBLE_DEVICES": ""}, cwd=tempfile.gettempdir())
     assert r.returncode == 0, r.stderr
     assert r.stdout.startswith("False False 0 ("), r.stdout
 
@@ -32,5 +33,5 @@ def test_gpu_reported():
 
 
 def test_module_prints_report():
-    r = subprocess.run([sys.executable, "-m", "forebay"], capture_output=True, text=True, timeout=120, cwd="/tmp")
+    r = subprocess.run([sys.executable, "-m", "forebay"], capture_output=True, text=True, timeout=120, cwd=tempfile.gettempdir())
     assert r.returncode == 0 and r.stdout.startswith("forebay ") and "optional:" in r.stdout, r.stderr

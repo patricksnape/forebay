@@ -93,7 +93,7 @@ def test_video_default_is_host_numpy_without_cuda(vds):
         assert b["failures"] == 0 and x.std() > 0
         it.close()
         assert "torch" not in sys.modules
-        assert "libcuda" not in open("/proc/self/maps").read()
+        assert "libcuda" not in (open("/proc/self/maps").read() if sys.platform == "linux" else "")
         print("ok")
     """, CUDA_VISIBLE_DEVICES="")
     assert out.strip().endswith("ok")
@@ -243,7 +243,7 @@ def test_audio_default_no_cuda(ads):
             _, b = next(it)
             assert isinstance(b["audio"], np.ndarray) and b["audio"].dtype == np.float32
         it.close()
-        assert "torch" not in sys.modules and "libcuda" not in open("/proc/self/maps").read()
+        assert "torch" not in sys.modules and "libcuda" not in (open("/proc/self/maps").read() if sys.platform == "linux" else "")
         print("ok")
     """, CUDA_VISIBLE_DEVICES="")
     assert out.strip().endswith("ok")
@@ -332,7 +332,7 @@ def test_tensor_lane_no_cuda_and_torch_cpu(tds):
             _, b = next(it)
             assert isinstance(b["f"], np.ndarray) and b["f"].shape == (8, 4, 3)
         it.close()
-        assert "torch" not in sys.modules and "libcuda" not in open("/proc/self/maps").read()
+        assert "torch" not in sys.modules and "libcuda" not in (open("/proc/self/maps").read() if sys.platform == "linux" else "")
         print("ok")
     """, CUDA_VISIBLE_DEVICES="")
     assert out.strip().endswith("ok")
@@ -411,7 +411,7 @@ def test_patches_no_cuda(vols):
             _, b = next(it)
             assert isinstance(b["image"], np.ndarray) and b["image"].dtype == np.float32
         it.close()
-        assert "torch" not in sys.modules and "libcuda" not in open("/proc/self/maps").read()
+        assert "torch" not in sys.modules and "libcuda" not in (open("/proc/self/maps").read() if sys.platform == "linux" else "")
         print("ok")
     """, CUDA_VISIBLE_DEVICES="")
     assert out.strip().endswith("ok")
@@ -453,7 +453,7 @@ def test_offsets_on_cpu_numpy_without_torch(tds):
             assert np.array_equal(pad, (q < lo) | (q >= hi))
             assert np.array_equal(s[..., 0], np.clip(q, lo, hi - 1) * 10.0)
         it.close()
-        assert "torch" not in sys.modules and "libcuda" not in open("/proc/self/maps").read()
+        assert "torch" not in sys.modules and "libcuda" not in (open("/proc/self/maps").read() if sys.platform == "linux" else "")
         print("ok")
     """, CUDA_VISIBLE_DEVICES="")
     assert out.strip().endswith("ok")

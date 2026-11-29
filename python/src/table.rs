@@ -211,11 +211,14 @@ fn store_list(py: Python<'_>, uri: &str, endpoint: Option<&str>) -> PyResult<Vec
                     match e.metadata() {
                         Ok(m) if m.is_dir() => stack.push(p),
                         Ok(m) => {
+                            // '/'-separated on every platform (as remote listings are).
                             let rel = p
                                 .strip_prefix(&root)
                                 .unwrap_or(&p)
-                                .to_string_lossy()
-                                .into_owned();
+                                .components()
+                                .map(|c| c.as_os_str().to_string_lossy())
+                                .collect::<Vec<_>>()
+                                .join("/");
                             v.push((rel, m.len()));
                         }
                         Err(_) => {}

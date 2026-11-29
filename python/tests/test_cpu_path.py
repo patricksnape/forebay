@@ -76,7 +76,7 @@ def test_default_is_host_numpy_without_cuda_or_torch(root):
         assert x.std() > 0
         it.close()
         assert "torch" not in sys.modules
-        assert "libcuda" not in open("/proc/self/maps").read()
+        assert "libcuda" not in (open("/proc/self/maps").read() if sys.platform == "linux" else "")
         print("ok")
     """, CUDA_VISIBLE_DEVICES="")
     assert out.strip().endswith("ok")
