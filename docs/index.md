@@ -115,31 +115,6 @@ everything else follows from knowing the future.
 | **Compressed for as long as possible** | JPEG, video and compressed tensors cross the network, host memory and PCIe compressed; NVDEC, nvJPEG and GPU kernels decode on the device. A 2-second clip of a 2-hour video costs a 2-second byte range. |
 | **No Python multiprocessing** | No worker processes and no pickling: decode, augmentation and batching run in Rust and CUDA. Python runs only where you ask for it (`.map`, `.python`). |
 
-## Find the bottleneck, then remove it
-
-=== "Explain"
-
-    ```python
-    pipe.explain()   # what binds (reads, decode, PCIe, the GPU, your step) against this machine's limits,
-                     # and the change that moves it, with its estimated gain
-    ```
-
-=== "Tune"
-
-    ```python
-    rep = fb.tune(pipe)              # sweeps threads, staging and lookahead on this machine
-    pipe = pipe.tuned(rep.tuning)    # rep.tuning.save(path) keeps it for the next run
-    ```
-
-=== "Bake"
-
-    ```python
-    # Rewrite the dataset in the order this pipeline reads it, at the resolution and in the codec it decodes
-    # fastest: a shuffled epoch becomes long sequential reads of a few large objects.
-    rep = fb.bake_for(pipe, "s3://bucket/imagenet-baked")
-    pipe = rep.pipeline
-    ```
-
 ## How fast
 
 Each row of the [loader zoo](examples/index.md) is a canonical loader from another framework, the forebay
@@ -162,6 +137,7 @@ The full table and methodology: [Performance](performance/index.md).
 - [Install](getting-started/install.md), then [your first pipeline](getting-started/first-pipeline.md).
 - [Design](concepts/design.md): why it plans ahead, bakes, reads compressed byte ranges and uses Lance.
 - [Concepts](concepts/index.md): Dataset, Plan and Pipeline, and how shuffling choices cost IO.
+- [Choosing settings](concepts/performance.md): find the bottleneck with `explain`, then tune and bake.
 - [Guides](guides/index.md) by modality and feature; [Examples](examples/index.md) by workload.
 - [API reference](reference/index.md).
 

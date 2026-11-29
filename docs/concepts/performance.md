@@ -20,6 +20,33 @@ Three calls say what to change, none of them needs a training run:
 If the loop waited less than a tenth of the time (`loader_bound` is `False`), the loader keeps up and none of
 the settings below make training faster. They can still save CPU, bytes or requests.
 
+## Find the bottleneck, then remove it
+
+The loop the rest of this page follows: measure, change the one thing that binds, measure again.
+
+=== "Explain"
+
+    ```python
+    pipe.explain()   # what binds (reads, decode, PCIe, the GPU, your step) against this machine's limits,
+                     # and the change that moves it, with its estimated gain
+    ```
+
+=== "Tune"
+
+    ```python
+    rep = fb.tune(pipe)              # sweeps threads, staging and lookahead on this machine
+    pipe = pipe.tuned(rep.tuning)    # rep.tuning.save(path) keeps it for the next run
+    ```
+
+=== "Bake"
+
+    ```python
+    # Rewrite the dataset in the order this pipeline reads it, at the resolution and in the codec it decodes
+    # fastest: a shuffled epoch becomes long sequential reads of a few large objects.
+    rep = fb.bake_for(pipe, "s3://bucket/imagenet-baked")
+    pipe = rep.pipeline
+    ```
+
 ## Data that fits in RAM or the page cache
 
 Index in place and leave everything at its defaults: [`index_files`](../guides/ingest.md#files-and-folders),
