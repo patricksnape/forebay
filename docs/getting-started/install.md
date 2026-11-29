@@ -66,7 +66,6 @@ forebay imports these only where they are used:
 | `jax` | [`Pipeline.to_jax`][forebay.Pipeline.to_jax] |
 | `pyarrow` | reading `.parquet` tables (`index_table(rows=...)`, `annotate(...).from_table(...)`); passing pyarrow tables in. Indexing, annotations and attributes do not need it |
 | `triton` | compiling your own kernels ([`Pipeline.kernel`][forebay.Pipeline.kernel]); the built-in ones ship precompiled |
-| `ml_dtypes` | bfloat16 batches through [`Pipeline.to_numpy`][forebay.Pipeline.to_numpy] |
 | `ffmpeg` (the program) | x264 re-encodes when [baking](../concepts/bake.md) or ingesting (libx264 is GPL, so forebay runs it as a separate program: `fb.Video(ffmpeg=)`), and `--transcode-audio`. NVENC re-encodes (`fb.Encoder.NVENC`) run in-process and need none |
 
 ## Docker

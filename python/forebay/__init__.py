@@ -1571,7 +1571,7 @@ class Pipeline:
         `device=N`: like [`to_dlpack`][forebay.Pipeline.to_dlpack] on CUDA device `N`, then every batch array is
         copied to the host once all stages have run (a synchronous device-to-host copy per array, on forebay's
         streams): for inspecting what the GPU path makes. Feeding a GPU this way costs two copies (use
-        `to_torch` / `to_jax` / `to_dlpack`). bfloat16 arrays need `ml_dtypes`.
+        `to_torch` / `to_jax` / `to_dlpack`). NumPy has no bfloat16: bfloat16 batches raise `TypeError`.
 
         Args:
             device: `None`: the CPU; else the CUDA device index.
@@ -2449,6 +2449,10 @@ class Pipeline:
 
             self._state["_checked"] = True
             warn_on_start(self)
+        if self._library == "numpy" and any(dt is DType.BFLOAT16 for _, dt, _, _ in self._tensors):
+            from forebay.arrays import BFLOAT16_NUMPY
+
+            raise TypeError(BFLOAT16_NUMPY)
         if self._device is None and not self._devices:
             self._check_cpu()
         elif getattr(_forebay, "HAS_CUDA", False):

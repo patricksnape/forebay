@@ -479,6 +479,11 @@ class DLPackLibrary(Library):
         return int(x.nbytes) if isinstance(x, self._fb.GpuTensor) else 0
 
 
+#: The error of a bfloat16 batch array delivered as NumPy.
+BFLOAT16_NUMPY = ("forebay: NumPy has no bfloat16 dtype: deliver bfloat16 batches with to_torch / to_jax / to_dlpack, "
+                  "or use a float16 / float32 dtype with to_numpy")
+
+
 class NumpyLibrary(DLPackLibrary):
     """Host NumPy arrays (`Pipeline.to_numpy`).
 
@@ -486,7 +491,8 @@ class NumpyLibrary(DLPackLibrary):
     protocol: each array views the lane's memory, which returns to the lane once the array is gone).
     On a CUDA device forebay's stages run on the GPU as in `to_dlpack`, then each delivered batch's
     device tensors are copied to the host (a synchronous device-to-host copy per array: for
-    inspection and CPU consumers, not for feeding a GPU). `bfloat16` arrays need `ml_dtypes`.
+    inspection and CPU consumers, not for feeding a GPU). NumPy has no bfloat16: such batches go through
+    `to_torch` / `to_jax` / `to_dlpack`.
 
     Args:
         device: The CUDA device ordinal; `None`: the CPU.
@@ -498,26 +504,15 @@ class NumpyLibrary(DLPackLibrary):
         """A host tensor as a NumPy array (zero-copy); a device tensor stays one until `finish`.
 
         Raises:
-            TypeError: `t` is a `bfloat16` host tensor and `ml_dtypes` is not installed.
+            TypeError: `t` is `bfloat16` (NumPy has none).
         """
         import numpy as np
 
         if not isinstance(t, self._fb.HostTensor):
             return t
-        if t.dtype == "bfloat16":  # (no buffer-protocol format: its bits as uint16, viewed as ml_dtypes.bfloat16)
-            return np.asarray(t.reinterpret("uint16", t.shape)).view(self._bfloat16())
+        if t.dtype == "bfloat16":
+            raise TypeError(BFLOAT16_NUMPY)
         return np.asarray(t)
-
-    @staticmethod
-    def _bfloat16() -> Any:
-        """NumPy's bfloat16 dtype (`ml_dtypes`)."""
-        import numpy as np
-
-        try:
-            import ml_dtypes
-        except ImportError:
-            raise TypeError("forebay: a bfloat16 batch array as NumPy needs ml_dtypes (pip install ml_dtypes)") from None
-        return np.dtype(ml_dtypes.bfloat16)
 
     def bytes_as(self, x: Array, dtype: str, shape: Sequence[int]) -> Array:
         """As [`Library.bytes_as`][forebay.arrays.Library.bytes_as] (NumPy arrays: a view)."""
@@ -576,11 +571,13 @@ class NumpyLibrary(DLPackLibrary):
             t: A forebay tensor.
 
         Raises:
-            TypeError: `t` is `bfloat16` and `ml_dtypes` is not installed.
+            TypeError: `t` is `bfloat16` (NumPy has none).
         """
         import numpy as np
 
-        dt = self._bfloat16() if t.dtype == "bfloat16" else np.dtype(t.dtype)
+        if t.dtype == "bfloat16":
+            raise TypeError(BFLOAT16_NUMPY)
+        dt = np.dtype(t.dtype)
         raw = np.empty(t.nbytes, np.uint8)
         shape, strides = list(t.shape), t.strides
         t.copy_to_host(raw)

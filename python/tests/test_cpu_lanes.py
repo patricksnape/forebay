@@ -292,9 +292,10 @@ def tds(tmp_path_factory):
     return out
 
 
-def _tensors(tds, **kw):
+def _tensors(tds, h=fb.DType.UINT16, **kw):
+    """The tensor columns; `h` holds bfloat16 bits: NumPy reads them as uint16 (it has no bfloat16)."""
     return (fb.Pipeline(fb.Plan(fb.Dataset(tds), batch=8, seed=5, **kw)).tensor("f", fb.DType.FLOAT32, (4, 3))
-            .tensor("h", fb.DType.BFLOAT16, (8,)).tensor("r", fb.DType.INT32, (5, 2), ragged=True))
+            .tensor("h", h, (8,)).tensor("r", fb.DType.INT32, (5, 2), ragged=True))
 
 
 def _check_tensors(b):
@@ -302,8 +303,9 @@ def _check_tensors(b):
     f, h, r = b["f"], b["h"], b["r"]
     assert isinstance(f, np.ndarray) and f.shape == (8, 4, 3) and f.dtype == np.float32
     assert np.array_equal(f, np.arange(12, dtype=np.float32).reshape(1, 4, 3) + 100 * rows[:, None, None])
-    assert h.shape == (8, 8) and str(h.dtype) == "bfloat16"
-    assert np.array_equal(h.astype(np.float32), np.arange(8, dtype=np.float32)[None] + rows[:, None])
+    assert h.shape == (8, 8) and h.dtype == np.uint16
+    want = (np.arange(8, dtype=np.float32)[None] + rows[:, None]).astype(np.float32)
+    assert np.array_equal(h, (want.view(np.uint32) >> 16).astype(np.uint16))
     assert r.shape == (8, 5, 2) and r.dtype == np.int32 and np.array_equal(b["r_len"], 1 + rows % 5)
     for i, row in enumerate(rows):
         n = 1 + row % 5
@@ -312,7 +314,6 @@ def _check_tensors(b):
 
 @pytest.mark.parametrize("window", [None, fb.Window(reuse=2, block_mb=1)])
 def test_tensor_lane_on_cpu(tds, window):
-    pytest.importorskip("ml_dtypes")
     bs = _take(_tensors(tds, window=window), 6)
     for b in bs:
         assert b["failures"] == 0
@@ -335,13 +336,17 @@ def test_tensor_lane_no_cuda_and_torch_cpu(tds):
         print("ok")
     """, CUDA_VISIBLE_DEVICES="")
     assert out.strip().endswith("ok")
-    b = _take(_tensors(tds).to_torch("cpu"), 1)[0]
+    b = _take(_tensors(tds, h=fb.DType.BFLOAT16).to_torch("cpu"), 1)[0]
     assert b["h"].dtype == torch.bfloat16 and b["h"].device.type == "cpu" and b["f"].device.type == "cpu"
+
+
+def test_tensor_lane_bfloat16_numpy_raises(tds):
+    with pytest.raises(TypeError, match="NumPy has no bfloat16"):
+        iter(_tensors(tds, h=fb.DType.BFLOAT16)).__next__()
 
 
 @gpu
 def test_tensor_lane_cpu_equals_gpu(tds):
-    pytest.importorskip("ml_dtypes")
     cpu = _take(_tensors(tds), 4)
     dev = _take(_tensors(tds).to_numpy(0), 4)
     for a, b in zip(cpu, dev):
