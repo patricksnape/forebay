@@ -21,7 +21,7 @@ NVIDIA driver.
 
 | lane | on the CPU | compared with the GPU path |
 |---|---|---|
-| image (`.image`) | decode threads decode, crop, resize and lay out each `uint8 [B, 3, H, W]` batch; letterbox bars, aspect buckets, `SHORT_EDGE` canvases (`batch["image_size"]`), clips and their extras included | identical to `resize=fb.Resize.CPU` on a GPU; within a few levels of the GPU's resize kernel (mean under one level) |
+| image (`.image`) | decode threads decode, crop, resize and lay out each `uint8 [B, 3, H, W]` batch; letterbox bars, aspect buckets, `SHORT_EDGE` canvases (`batch["image_size"]`), clips and their extras included | identical to `resize=forebay.Resize.CPU` on a GPU; within a few levels of the GPU's resize kernel (mean under one level) |
 | video (`.video`) | libavcodec / dav1d threads decode H.264, HEVC and AV1 and convert + resize each frame to RGB planar `uint8 [B, T, 3, H, W]` (BT.601 / 709 / 2020, as the GPU kernel) | the GPU kernel's maths: at most one level apart, on a few pixels |
 | audio (`.audio`) | decoded, downmixed and resampled as on a GPU, laid out `float32 [B, C, T]` in host memory | identical |
 | tensor (`.tensor`) | chunks stream straight into the host batch | identical |
@@ -32,15 +32,15 @@ forebay's augment stages run on the CPU as well: `.augment` (RandAugment include
 integer outputs identical to the GPU's, float ones within float rounding; see
 [Augmentation on the CPU](../guides/augment.md#on-the-cpu)).
 
-The lanes' decode threads are `threads` (`to_numpy(threads=)` or `fb.Tuning(threads=)`, default the
+The lanes' decode threads are `threads` (`to_numpy(threads=)` or `forebay.Tuning(threads=)`, default the
 process's cores; the video lane's decoders too), and the built-in stages run on a pool of
-`fb.Tuning(stage_threads=)` threads (default the same) owned by the pipeline.
+`forebay.Tuning(stage_threads=)` threads (default the same) owned by the pipeline.
 
 `decode=` and `resize=` default to `AUTO`: the GPU paths on a CUDA device, the CPU paths here.
 `.offsets`, `.map` and `.text` stages run on the CPU too (`.offsets` gives NumPy arrays), and `pipe.explain()`
 says the pipeline ran on the CPU and which GPU paths its lanes would take on a GPU. What needs a GPU raises
-`RuntimeError` naming it, never falls back: user Triton kernels (`.kernel`), `resize=fb.Resize.GPU`, `jpeg=GPU` / `HARDWARE`, `decompress=fb.Decompress.GPU`, NVDEC
-(`decode=fb.VideoDecode.NVDEC` / `HYBRID`) and the GPU decoded pools (`Window(gpu_pool_mb=)`,
+`RuntimeError` naming it, never falls back: user Triton kernels (`.kernel`), `resize=forebay.Resize.GPU`, `jpeg=GPU` / `HARDWARE`, `decompress=forebay.Decompress.GPU`, NVDEC
+(`decode=forebay.VideoDecode.NVDEC` / `HYBRID`) and the GPU decoded pools (`Window(gpu_pool_mb=)`,
 `Tuning(gpu_pool_mb=)`).
 
 ## PyTorch and JAX

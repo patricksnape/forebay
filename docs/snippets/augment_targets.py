@@ -1,7 +1,7 @@
 import numpy as np
 import torch
 
-import forebay as fb
+import forebay
 
 # The toy annotations of data/shapes: per image a mask, a box and three corner points.
 annot = np.load("data/shapes/annot.npz")
@@ -17,16 +17,16 @@ class Annotations:
                 "points": torch.from_numpy(annot["points"][rows]).to(dev)}                 # float [B, 3, 2] xy
 
 
-plan = fb.Plan(fb.Dataset("data/shapes/ds"), batch=8, seed=0, shuffle=fb.Shuffle.NONE)
-base = fb.Pipeline(plan).image(size=128, crop=fb.Crop.NONE).map(Annotations())
+plan = forebay.Plan(forebay.Dataset("data/shapes/ds"), batch=8, seed=0, shuffle=forebay.Shuffle.NONE)
+base = forebay.Pipeline(plan).image(size=128, crop=forebay.Crop.NONE).map(Annotations())
 
-targets = {"mask": fb.Role.MASK, "boxes": fb.Role.BOXES, "points": fb.Role.POINTS}
-ops = (fb.RandomScaleCrop((96, 96), scale=(0.0, 0.3)), fb.HFlip(0.5))
+targets = {"mask": forebay.Role.MASK, "boxes": forebay.Role.BOXES, "points": forebay.Role.POINTS}
+ops = (forebay.RandomScaleCrop((96, 96), scale=(0.0, 0.3)), forebay.HFlip(0.5))
 
 # .geometric: the ops only. Every target follows by its role; the image stays uint8.
-geo = base.geometric(*ops, targets={"image": fb.Role.IMAGE, **targets}).to_torch("cuda:0")
+geo = base.geometric(*ops, targets={"image": forebay.Role.IMAGE, **targets}).to_torch("cuda:0")
 # .augment: the same geometric ops fused with photometric ones; the image comes out float32 in [0, 1].
-aug = base.augment(*ops, fb.ColorJitter(0.4, 0.4, 0.4, 0.05), targets=targets).to_torch("cuda:0")
+aug = base.augment(*ops, forebay.ColorJitter(0.4, 0.4, 0.4, 0.05), targets=targets).to_torch("cuda:0")
 
 (_, g), (_, a) = next(iter(geo)), next(iter(aug))
 print("geometric:", g["image"].dtype, tuple(g["image"].shape), "| augment:", a["image"].dtype, tuple(a["image"].shape))

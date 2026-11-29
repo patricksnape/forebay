@@ -9,7 +9,6 @@ import pytest
 pytest.importorskip("pyarrow")
 
 import forebay as fb  # noqa: E402
-from forebay.tools.index_files import File, index_table  # noqa: E402
 
 
 def _blobs(ds_uri, n):
@@ -37,7 +36,7 @@ def test_relative_dataset_reads_its_files(tmp_path, monkeypatch, paths):
         with open(f, "wb") as fh:
             fh.write(bytes([i]) * 5)
         rows.append({"blob": ref, "label": i})
-    index_table("data/ds", rows, files={"blob": File()})
+    fb.index.table("data/ds", rows, files={"blob": fb.index.File()})
     want = [bytes([i]) * 5 for i in range(6)]
     assert _blobs("data/ds", 6) == want
     assert _blobs(str(tmp_path / "data" / "ds"), 6) == want

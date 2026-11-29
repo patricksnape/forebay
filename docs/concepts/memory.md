@@ -117,7 +117,7 @@ are warm ones ([Performance](../performance/index.md)).
   smaller than the original JPEGs. `bake_for` prints whether the baked data fits the page cache.
 - Plan the shuffle to the storage ([Shuffling and IO cost](shuffle.md)): a global shuffle of a cold
   dataset larger than the cache reads randomly; a window plan reads blocks of adjacent rows.
-- For measurements, warm the cache the way the real run has it. `fb.tune` measures what it reads
+- For measurements, warm the cache the way the real run has it. `forebay.tune` measures what it reads
   ([Tuning](tuning.md)). `fincore` (util-linux) shows how much of a file is resident, and
   `os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)` evicts a file's clean pages for a cold run.
 
@@ -154,7 +154,7 @@ Add the pieces for your pipeline; every number below is per process (one per GPU
    the container's memory, or the epochs after the first are cold again.
 
 `forebay.host.available_ram_bytes()` is what the process may still use (the smallest of `MemAvailable`,
-the cgroup limit minus its usage, and a stated limit); `fb.tune` uses a quarter of it per trial by
+the cgroup limit minus its usage, and a stated limit); `forebay.tune` uses a quarter of it per trial by
 default, and `forebay.host.limits(cores=, ram_gb=)` states the limits once per process on sandboxes
 that hide them. Run heavy jobs in a unit with a memory cap so an overrun kills the job, not the
 session: `systemd-run --user -p MemoryMax=8G -p MemorySwapMax=2G ...`.
@@ -167,17 +167,17 @@ session: `systemd-run --user -p MemoryMax=8G -p MemorySwapMax=2G ...`.
 | `to_torch(lookahead=)` | batches planned and read ahead; read arena; audio / patches staging regions | 4 | a high-latency store needs more reads in flight; or memory is tight |
 | `to_torch(threads=)` | decode threads per lane (each keeps its own scratch) | cores | cores are shared, or memory per thread matters (large images) |
 | `to_torch(prefetch=)` | batches gathered and mapped ahead on helper threads; 2 more lane buffers each | 2 (0 with GIL-bound `.map`) | see above; 0 saves buffers, at some throughput |
-| `Tuning(staging_buffers=)` | image lane: pinned staging regions | 6 | the loop starves the lane (raise, `fb.tune` measures it) or pinned memory is capped (lower) |
+| `Tuning(staging_buffers=)` | image lane: pinned staging regions | 6 | the loop starves the lane (raise, `forebay.tune` measures it) or pinned memory is capped (lower) |
 | `Pipeline.image(staging_mb=)` | the image lane's starting region size (MiB per region) | 0: the batch's output bytes, at least 16 MiB | full frames (clips, PNG) overflow the region |
 | `Tuning(read_arena_mb=)` | the read arena (image lane) | 32 to 256 MiB from the work in flight; 256+ for remote / clips / window plans | many large files per batch (raise it); containers (lower it) |
 | `Tuning(max_inflight_mb=)` | bytes requested and not yet received | 512 | remote stores: about bandwidth x latency |
-| `Tuning(local_staged_mb=)`, `remote_staged_mb=` | tensor lane: bytes of chunks staged in flight | 8, 64 | `fb.tune` finds it; keep local small so chunks stay in cache |
+| `Tuning(local_staged_mb=)`, `remote_staged_mb=` | tensor lane: bytes of chunks staged in flight | 8, 64 | `forebay.tune` finds it; keep local small so chunks stay in cache |
 | `Tuning(decoded_pool_mb=)` | audio / patches host decoded pool | 0 (off) | rows repeat within the pool's reach (oversampled audio, overlapping patches); `plan_view` shows the hits |
 | `Tuning(gpu_pool_mb=)`, `Window(gpu_pool_mb=)` | GPU decoded pool, VRAM (video; images with a window plan) | 0 (off) | frames or images repeat (keyframe-aligned clips, oversampled rows) and VRAM is spare |
 | `Tuning(hybrid_extra_mb=)` | video hybrid decode: VRAM for output batches the CPU workers decode ahead | 1024 | VRAM is tight (lower) |
 | `Window(pool_mb=)`, `block_mb=` | window plan's compressed pool (the arena is `4 x (pool + block) + 2 x block`) | 256, 16 | host memory is short (lower `pool_mb`); blocks are large relative to the pool |
 
-All of them can be set per machine by `fb.tune` and saved ([Tuning](tuning.md)); `Pipeline.explain()` prints
+All of them can be set per machine by `forebay.tune` and saved ([Tuning](tuning.md)); `Pipeline.explain()` prints
 the tuning in effect.
 
 ## Measuring a pipeline

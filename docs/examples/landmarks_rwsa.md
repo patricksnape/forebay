@@ -10,10 +10,10 @@ Data: WFLW images ingested as they are (`forebay.tools.ingest_images_lance`, 6,5
 --8<-- "zoo/landmarks_rwsa/forebay_loader.py"
 ```
 
-- [`Pipeline.image`][forebay.Pipeline.image] with `clips=fb.Clips(1, units)` ([`Clips`][forebay.Clips], [`ClipUnits`][forebay.ClipUnits]): one-frame clips with the face box as the unit, so only the box is decoded (libjpeg-turbo region + DCT scaling).
-- A [`Pipeline.map`][forebay.Pipeline.map] stage puts the 98 landmarks into the crop (`fb.geometric.crop_points(..., coords=fb.Coords.INDEX)`).
-- [`Pipeline.augment`][forebay.Pipeline.augment] runs the whole RwSa augmentation in fused kernels: [`HFlip`][forebay.HFlip] with the WFLW pairs, [`RandomAffine`][forebay.RandomAffine] (`dist=fb.Dist.NORMAL`), [`RandomGrayscale`][forebay.RandomGrayscale], [`RandomGamma`][forebay.RandomGamma] with two ranges, [`BoxBlur`][forebay.BoxBlur], [`RandomNoise`][forebay.RandomNoise], [`Normalize(bgr=True)`][forebay.Normalize] and [`Occlude`][forebay.Occlude] with relative, centred boxes and a constant fill.
-- [`Pipeline.heatmaps`][forebay.Pipeline.heatmaps] with [`fb.Heatmaps(sigma=1.5, stride=4, snap=True)`][forebay.Heatmaps] draws the 98 heatmaps on the GPU, matching RwSa's encoder. Optional contour heatmaps (`Heatmaps(sigma=0.75, along=0.5, contours=CONTOURS)`) stand in for the edge maps.
+- [`Pipeline.image`][forebay.Pipeline.image] with `clips=forebay.Clips(1, units)` ([`Clips`][forebay.Clips], [`ClipUnits`][forebay.ClipUnits]): one-frame clips with the face box as the unit, so only the box is decoded (libjpeg-turbo region + DCT scaling).
+- A [`Pipeline.map`][forebay.Pipeline.map] stage puts the 98 landmarks into the crop (`forebay.geometric.crop_points(..., coords=forebay.Coords.INDEX)`).
+- [`Pipeline.augment`][forebay.Pipeline.augment] runs the whole RwSa augmentation in fused kernels: [`HFlip`][forebay.HFlip] with the WFLW pairs, [`RandomAffine`][forebay.RandomAffine] (`dist=forebay.Dist.NORMAL`), [`RandomGrayscale`][forebay.RandomGrayscale], [`RandomGamma`][forebay.RandomGamma] with two ranges, [`BoxBlur`][forebay.BoxBlur], [`RandomNoise`][forebay.RandomNoise], [`Normalize(bgr=True)`][forebay.Normalize] and [`Occlude`][forebay.Occlude] with relative, centred boxes and a constant fill.
+- [`Pipeline.heatmaps`][forebay.Pipeline.heatmaps] with [`forebay.Heatmaps(sigma=1.5, stride=4, snap=True)`][forebay.Heatmaps] draws the 98 heatmaps on the GPU, matching RwSa's encoder. Optional contour heatmaps (`Heatmaps(sigma=0.75, along=0.5, contours=CONTOURS)`) stand in for the edge maps.
 
 Outputs: `batch["image"]` `float32 [B, 3, 256, 256]`, `batch["lmk"]` `[B, 98, 2]` (output pixels), `batch["heatmap"]` `[B, 98, 64, 64]`.
 

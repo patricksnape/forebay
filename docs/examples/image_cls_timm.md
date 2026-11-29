@@ -9,9 +9,9 @@ timm (its own classes in `reference.py`): `create_transform(224, is_training=Tru
 ```
 
 - [`Pipeline.image`][forebay.Pipeline.image] does the random resized crop (scale (0.08, 1), ratio (3/4, 4/3)) and flip while decoding.
-- [`fb.RandAugment(m=9, mstd=0.5)`][forebay.RandAugment] runs timm's 15 ops on the decoded uint8 crops with PIL's arithmetic (Triton kernels; the affine ops sample as Pillow does).
-- [`fb.Normalize`][forebay.Normalize] and [`fb.RandomErasing`][forebay.RandomErasing] (`mode=fb.EraseMode.PIXEL`, timm's default) run in the fused kernels after RandAugment.
-- [`Pipeline.mixup`][forebay.Pipeline.mixup] with [`fb.Mixup`][forebay.Mixup] mixes the batch (Mixup and CutMix, batch / pair / element modes) and returns the soft targets.
+- [`forebay.RandAugment(m=9, mstd=0.5)`][forebay.RandAugment] runs timm's 15 ops on the decoded uint8 crops with PIL's arithmetic (Triton kernels; the affine ops sample as Pillow does).
+- [`forebay.Normalize`][forebay.Normalize] and [`forebay.RandomErasing`][forebay.RandomErasing] (`mode=forebay.EraseMode.PIXEL`, timm's default) run in the fused kernels after RandAugment.
+- [`Pipeline.mixup`][forebay.Pipeline.mixup] with [`forebay.Mixup`][forebay.Mixup] mixes the batch (Mixup and CutMix, batch / pair / element modes) and returns the soft targets.
 
 ## Checked against the canonical loader
 `python zoo/image_cls_timm/check.py IMAGE_LANCE` compares every random decision against timm's recorded ones, and the pixels.

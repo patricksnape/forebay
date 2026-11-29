@@ -10,10 +10,10 @@ From the command line:
 From Python:
 
 ```python
-from forebay.tools.index_files import File, index_files, index_table
+import forebay
 
-index_files("s3://bucket/ds", "s3://bucket/ds/train/**/*.jpg", label="parent")
-index_table("sintel/", rows, files={"img1": File(), "img2": File(), "flow": File(offset=12)})
+forebay.index.files("s3://bucket/ds", "s3://bucket/ds/train/**/*.jpg", label="parent")
+forebay.index.table("sintel/", rows, files={"img1": forebay.index.File(), "img2": forebay.index.File(), "flow": forebay.index.File(offset=12)})
 ```
 
 The manifest (`DATASET/_forebay`; uploaded for `s3://`, written to `out=` for `http(s)://`) points
@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class File:
-    """A file column of [`index_table`][forebay.tools.index_files.index_table].
+    """A file column of [`forebay.index.table`][forebay.index.table].
 
     Each row's value is a path / URI (relative ones resolve against `root`), or a
     `(path, offset, length)` tuple that overrides `offset` and `length` for that row.
@@ -205,7 +205,7 @@ def index_files(dataset_uri: str, files: str | list[str] | tuple[str, ...], colu
     """Index files as rows with one blob column, and write the manifest.
 
     Relative paths resolve against the dataset. See
-    [`index_table`][forebay.tools.index_files.index_table] for several file columns, byte ranges or
+    [`forebay.index.table`][forebay.index.table] for several file columns, byte ranges or
     other labels.
 
     ```python
@@ -254,13 +254,13 @@ def _media_indexes(dataset_uri: str, paths: Sequence[str], column: str = "media"
     Columns `media_index` (sidecar index files under `DATASET/_forebay_media`), `duration`, `fps`,
     `frames`, `width`, `height`, `video_codec`.
     """
-    import forebay._forebay as fb
+    from forebay import _forebay
 
     d = os.path.join(dataset_uri, "_forebay_media")
     os.makedirs(d, exist_ok=True)
     cols: dict[str, list[Any]] = {"media_index": [], "duration": [], "fps": [], "frames": [], "width": [], "height": [], "video_codec": []}
     for i, p in enumerate(paths):
-        index, s = fb.ingest(p)
+        index, s = _forebay.ingest(p)
         f = os.path.join(d, f"{column}-{i:08d}.fbix")
         with open(f, "wb") as fh:
             fh.write(index)

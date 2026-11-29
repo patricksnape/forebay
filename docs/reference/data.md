@@ -40,9 +40,21 @@
 
 ::: forebay.Tags
 
-::: forebay.tools.index_files.index_files
+::: forebay.index
+    options:
+      members: false
 
-::: forebay.tools.index_files.index_table
+::: forebay.index.files
+
+::: forebay.index.table
+
+::: forebay.index.File
+
+::: forebay.index.shards
+
+::: forebay.index.tfrecord
+
+::: forebay.index.lines
 
 ::: forebay.tools.union.union
 

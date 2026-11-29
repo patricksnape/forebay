@@ -43,14 +43,14 @@ few of the 32 held-out images.
 ## What it shows
 
 **Two pipelines, two plans.** The training plan is shuffled and endless:
-`fb.Plan(..., seed=0)` has no epoch boundary, so the loop is `for step, batch in train`, and an epoch is
+`forebay.Plan(..., seed=0)` has no epoch boundary, so the loop is `for step, batch in train`, and an epoch is
 `len(train)` steps (7 here: 224 images in batches of 32). `.image(size=64)` does the random-resized crop and
 flip while decoding; `ColorJitter` and `Normalize` run as GPU (or CPU) stages. The evaluation plan uses
-`shuffle=fb.Shuffle.NONE` and `crop=fb.Crop.CENTER` (resize, then centre crop), so it reads the same images
+`shuffle=forebay.Shuffle.NONE` and `crop=forebay.Crop.CENTER` (resize, then centre crop), so it reads the same images
 in the same order each time, and `val.epoch(0)` iterates exactly one pass and stops
-([Dataset, Plan, Pipeline](../concepts/model.md#epochs)). Its `last=fb.Last.PARTIAL` makes that pass every
+([Dataset, Plan, Pipeline](../concepts/model.md#epochs)). Its `last=forebay.Last.PARTIAL` makes that pass every
 held-out image exactly once whatever the batch: the 32 images come in batches of 24 and 8. (The training
-plan keeps the default `fb.Last.WRAP`: every step full, the last step of an epoch completed from the next.)
+plan keeps the default `forebay.Last.WRAP`: every step full, the last step of an epoch completed from the next.)
 
 **The batch is ready on the device.** `batch["image"]` is a normalised `float32 [B, 3, H, W]` tensor and
 `batch["label"]` an `int64 [B]`, on the device the pipeline was given. There is no `.to(device)` and no
@@ -85,18 +85,18 @@ import torch
 import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel as DDP
 
-import forebay as fb
+import forebay
 
 dist.init_process_group("nccl")
 size, rank, local = dist.get_world_size(), dist.get_rank(), int(os.environ["LOCAL_RANK"])
 torch.cuda.set_device(local)
 
 # BATCH is global (a multiple of the world size); each rank reads BATCH // size of every step.
-train_plan = fb.Plan(fb.Dataset("data/train_ds"), batch=BATCH, seed=0, rank=(size, rank))
-val_plan = fb.Plan(fb.Dataset("data/val_ds"), batch=24, seed=0, shuffle=fb.Shuffle.NONE, last=fb.Last.PARTIAL,
+train_plan = forebay.Plan(forebay.Dataset("data/train_ds"), batch=BATCH, seed=0, rank=(size, rank))
+val_plan = forebay.Plan(forebay.Dataset("data/val_ds"), batch=24, seed=0, shuffle=forebay.Shuffle.NONE, last=forebay.Last.PARTIAL,
                    rank=(size, rank))
-train = fb.Pipeline(train_plan).image(size=SIZE).augment(fb.ColorJitter(0.2, 0.2), fb.Normalize(*STATS)).to_torch(local)
-val = fb.Pipeline(val_plan).image(size=SIZE, crop=fb.Crop.CENTER).augment(fb.Normalize(*STATS)).to_torch(local)
+train = forebay.Pipeline(train_plan).image(size=SIZE).augment(forebay.ColorJitter(0.2, 0.2), forebay.Normalize(*STATS)).to_torch(local)
+val = forebay.Pipeline(val_plan).image(size=SIZE, crop=forebay.Crop.CENTER).augment(forebay.Normalize(*STATS)).to_torch(local)
 
 model = DDP(make_model().cuda(local), device_ids=[local])
 ...
@@ -114,11 +114,11 @@ if rank == 0:
   the same global sequence ([Exact resume](../concepts/model.md#exact-resume)). The same checkpoint resumes on a
   different number of GPUs.
 - **With model, tensor or pipeline parallelism** (a `DeviceMesh` with dimensions other than data), ranks that
-  differ only along those dimensions must read the same data: `size, rank = fb.data_parallel(mesh, ["dp"])`
+  differ only along those dimensions must read the same data: `size, rank = forebay.data_parallel(mesh, ["dp"])`
   returns the layout along the data dimension(s), to pass as `rank=(size, rank)`
-  ([`fb.data_parallel`][forebay.data_parallel]).
+  ([`forebay.data_parallel`][forebay.data_parallel]).
 - **Every rank runs the same number of steps**, so collectives never wait for a rank that ran out of data.
-  In training (`fb.Last.WRAP`) every step is full. In the `fb.Last.PARTIAL` evaluation pass the last step's
+  In training (`forebay.Last.WRAP`) every step is full. In the `forebay.Last.PARTIAL` evaluation pass the last step's
   items go to the first ranks; a rank can get an empty batch (`n` then adds 0), which is why the counts are
   summed with `all_reduce` rather than averaged. Skip the forward pass for an empty batch if your model
   cannot take one.

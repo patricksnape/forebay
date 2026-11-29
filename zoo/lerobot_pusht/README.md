@@ -5,9 +5,9 @@ query rows anchor + delta clamped to the episode's rows with {key}_is_pad; video
 queried rows' timestamps + the episode's from_timestamp (all 206 episodes are one AV1 mp4).
 Deltas: image / state (-0.1, 0) s, action (-0.1 .. 1.4) s (16).
 
-forebay, on the dataset as-is: `index_files(DIR, [the mp4], column="media")` (a sidecar media index
+forebay, on the dataset as-is: `forebay.index.files(DIR, [the mp4], column="media")` (a sidecar media index
 under DIR; the video untouched), one `UnitTable` unit per frame (anchor + offsets, `clamp` = its
-episode's span), `.video(frames=2, offsets=(-0.1, 0), decode=fb.VideoDecode.CPU)` (AV1 via libdav1d),
+episode's span), `.video(frames=2, offsets=(-0.1, 0), decode=forebay.VideoDecode.CPU)` (AV1 via libdav1d),
 `.offsets(state, (-1, 0), groups=episode)`, `.offsets(action, (-1 .. 14), groups=episode)`.
 
 Check (`python zoo/lerobot_pusht/check.py PUSHT INDEX_DIR`, 25,650 frames):

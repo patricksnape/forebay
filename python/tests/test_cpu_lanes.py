@@ -56,7 +56,6 @@ def vds(tmp_path_factory):
     second camera column; labels by codec."""
     if not shutil.which("ffmpeg"):
         pytest.skip("needs ffmpeg")
-    from forebay.tools.index_files import File, index_table
 
     d = tmp_path_factory.mktemp("vids")
     front, side, labels = [], [], []
@@ -70,7 +69,7 @@ def vds(tmp_path_factory):
                 (front if cam == "front" else side).append(p)
             labels.append(c)
     out = str(d / "ds")
-    index_table(out, {"media": front, "side": side, "label": labels}, files={"media": File(), "side": File()})
+    fb.index.table(out, {"media": front, "side": side, "label": labels}, files={"media": fb.index.File(), "side": fb.index.File()})
     return out
 
 
@@ -191,7 +190,6 @@ def ads(tmp_path_factory):
     """12 FLAC sines of 0.5 to 3 s (16 kHz mono, a few stereo 22.05 kHz) with a duration column."""
     if not shutil.which("ffmpeg"):
         pytest.skip("needs ffmpeg")
-    from forebay.tools.index_files import File, index_table
 
     d = tmp_path_factory.mktemp("audio")
     paths, durs = [], []
@@ -206,7 +204,7 @@ def ads(tmp_path_factory):
         paths.append(p)
         durs.append(dur)
     out = str(d / "ds")
-    index_table(out, {"audio": paths, "duration": durs, "label": [i % 3 for i in range(12)]}, files={"audio": File()})
+    fb.index.table(out, {"audio": paths, "duration": durs, "label": [i % 3 for i in range(12)]}, files={"audio": fb.index.File()})
     return out
 
 
@@ -275,7 +273,6 @@ def test_audio_cpu_equals_gpu(ads, mode):
 @pytest.fixture(scope="module")
 def tds(tmp_path_factory):
     """40 rows: float32 [4, 3], bfloat16 [8] and a ragged int32 [<= 5, 2] tensor column (raw bytes)."""
-    from forebay.tools.index_files import File, index_table
 
     d = tmp_path_factory.mktemp("tensors")
     cols: dict[str, list[str]] = {"f": [], "h": [], "r": []}
@@ -288,7 +285,7 @@ def tds(tmp_path_factory):
             p.write_bytes(a.tobytes())
             cols[k].append(str(p))
     out = str(d / "ds")
-    index_table(out, {**cols, "label": list(range(40))}, files={k: File() for k in cols})
+    fb.index.table(out, {**cols, "label": list(range(40))}, files={k: fb.index.File() for k in cols})
     return out
 
 
@@ -394,7 +391,7 @@ def test_patches_on_cpu_match_the_volumes(vols):
     # intensity= on NumPy (MONAI ScaleIntensityRange, clipped).
     x = _take(_patches(uri, intensity=(-500.0, 500.0, 0.0, 1.0)), 1)[0]["image"]
     assert x.dtype == np.float32 and x.min() >= 0.0 and x.max() <= 1.0 and 0.0 < x.mean() < 1.0
-    with pytest.raises(RuntimeError, match="decompress=fb.Decompress.GPU"):
+    with pytest.raises(RuntimeError, match="decompress=forebay.Decompress.GPU"):
         _take(_patches(uri, decompress=fb.Decompress.GPU), 1)
 
 

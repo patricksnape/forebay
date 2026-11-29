@@ -1,19 +1,19 @@
 """Lance datasets: write them with blob columns, read their columns and build their forebay manifests.
 
-forebay's Lance ingesters and `fb.bake` use this module; it is built into forebay's extension.
+forebay's Lance ingesters and `forebay.bake` use this module; it is built into forebay's extension.
 
 ```python
 import numpy as np
-import forebay.lance as fl
+import forebay.lance
 
-schema = {"image": fl.Blob(), "label": np.int64, "caption": str, "boxes": fl.List(np.float32)}
-with fl.Writer("data/ds.lance", schema) as w:
+schema = {"image": forebay.lance.Blob(), "label": np.int64, "caption": str, "boxes": forebay.lance.List(np.float32)}
+with forebay.lance.Writer("data/ds.lance", schema) as w:
     w.write({"image": [jpeg0, jpeg1], "label": [3, 7], "caption": ["a", "b"], "boxes": [[0, 0, 4, 4], []]})
-fl.build_manifest("data/ds.lance", blobs=["image"], columns=["label"])
+forebay.lance.build_manifest("data/ds.lance", blobs=["image"], columns=["label"])
 ```
 
-A column's type is a NumPy dtype (`np.int64`, `np.float32`, `bool`, ...), `str`, `fl.List(dtype)` (lists of numbers)
-or `fl.Blob()` (binary payloads, stored in packed files that forebay reads by byte range). `None` values are
+A column's type is a NumPy dtype (`np.int64`, `np.float32`, `bool`, ...), `str`, `forebay.lance.List(dtype)` (lists of numbers)
+or `forebay.lance.Blob()` (binary payloads, stored in packed files that forebay reads by byte range). `None` values are
 missing. Storage options (`aws_endpoint`, ...) are Lance's.
 """
 from __future__ import annotations
@@ -222,7 +222,7 @@ def build_manifest(uri: str, blobs: Sequence[str], columns: Sequence[str] = (), 
         out: Where to write it; `None`: `<uri>/_forebay`. A remote `out` (s3://) is built locally, then uploaded.
         version: The dataset version to pin; `None`: the latest.
         storage_options: Lance storage options.
-        endpoint: The S3 endpoint for uploading a remote `out` (as `fb.Dataset(endpoint=)`).
+        endpoint: The S3 endpoint for uploading a remote `out` (as `forebay.Dataset(endpoint=)`).
 
     Returns:
         The build's statistics (rows, objects, fragments, dataset_version, bytes, seconds)."""

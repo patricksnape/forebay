@@ -21,7 +21,6 @@ gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1",
 def root(tmp_path_factory):
     from PIL import Image
 
-    from forebay.tools.index_files import index_files
 
     tmp = tmp_path_factory.mktemp("cpu")
     rng = np.random.default_rng(0)
@@ -35,7 +34,7 @@ def root(tmp_path_factory):
             Image.fromarray(a).save(d / f"{i:03d}.jpg", quality=90)
     out = str(tmp / "ds")
     os.makedirs(out)
-    index_files(out, str(tmp / "img" / "**" / "*.jpg"), label="parent")
+    fb.index.files(out, str(tmp / "img" / "**" / "*.jpg"), label="parent")
     return out
 
 
@@ -167,10 +166,10 @@ def test_host_tensor_dlpack_and_buffer(root):
 
 def test_gpu_only_options_raise_on_cpu(root):
     cases = [
-        (dict(resize=fb.Resize.GPU), "resize=fb.Resize.GPU"),
+        (dict(resize=fb.Resize.GPU), "resize=forebay.Resize.GPU"),
         (dict(jpeg=fb.Jpeg.GPU), "jpeg="),
         (dict(jpeg=fb.Jpeg.HARDWARE), "jpeg="),
-        (dict(format=fb.ImageFormat.FBZC, decompress=fb.Decompress.GPU), "decompress=fb.Decompress.GPU"),
+        (dict(format=fb.ImageFormat.FBZC, decompress=fb.Decompress.GPU), "decompress=forebay.Decompress.GPU"),
     ]
     for kw, msg in cases:
         with pytest.raises(RuntimeError, match=msg):
@@ -218,9 +217,8 @@ def test_first_pipeline_flow_on_cpu(tmp_path):
         import os
         import numpy as np
         import forebay as fb
-        from forebay.tools.index_files import index_files
         os.chdir({str(tmp_path)!r})
-        index_files("data/ds", "data/images/**/*.jpg", label="parent")
+        fb.index.files("data/ds", "data/images/**/*.jpg", label="parent")
         plan = fb.Plan(fb.Dataset("data/ds"), batch=64, seed=0)
         mean = np.array([0.485, 0.456, 0.406], np.float32)[:, None, None] * 255
         std = np.array([0.229, 0.224, 0.225], np.float32)[:, None, None] * 255
@@ -272,7 +270,6 @@ def sized(tmp_path_factory):
     """48 JPEGs of mixed aspect ratios with width / height attributes (buckets, SHORT_EDGE)."""
     from PIL import Image
 
-    from forebay.tools.index_files import File, index_table
 
     tmp = tmp_path_factory.mktemp("sized")
     rng = np.random.default_rng(1)
@@ -287,8 +284,8 @@ def sized(tmp_path_factory):
         ws.append(w)
         hs.append(h)
     out = str(tmp / "ds")
-    index_table(out, {"image": paths, "label": [i % 3 for i in range(48)], "width": ws, "height": hs},
-                files={"image": File()})
+    fb.index.table(out, {"image": paths, "label": [i % 3 for i in range(48)], "width": ws, "height": hs},
+                files={"image": fb.index.File()})
     return out
 
 
@@ -297,7 +294,6 @@ def clipds(tmp_path_factory):
     """3 episodes of 20 JPEG frames in order, a float32 [2, 4, 4] flow per frame (raw and FBZC columns)."""
     from PIL import Image
 
-    from forebay.tools.index_files import File, index_table
 
     tmp = tmp_path_factory.mktemp("clips")
     frames, raw, fbzc = [], [], []
@@ -316,7 +312,7 @@ def clipds(tmp_path_factory):
             z.write_bytes(fb.encode_blob(flow))
             fbzc.append(str(z))
     out = str(tmp / "ds")
-    index_table(out, {"image": frames, "flow": raw, "flowz": fbzc}, files={"image": File(), "flow": File(), "flowz": File()})
+    fb.index.table(out, {"image": frames, "flow": raw, "flowz": fbzc}, files={"image": fb.index.File(), "flow": fb.index.File(), "flowz": fb.index.File()})
     return out
 
 
@@ -456,7 +452,7 @@ def test_explain_reports_the_cpu_path(root):
     r = p.explain(print_report=False)
     it.close()
     f = [x for x in r.findings if x.title == "This pipeline runs on the CPU"]
-    assert len(f) == 1 and "resize=fb.Resize.GPU" in f[0].why and any(s.startswith("device: the CPU") for s in r.summary)
+    assert len(f) == 1 and "resize=forebay.Resize.GPU" in f[0].why and any(s.startswith("device: the CPU") for s in r.summary)
 
 
 def test_stage_threads_size_the_pipelines_own_pool(root):

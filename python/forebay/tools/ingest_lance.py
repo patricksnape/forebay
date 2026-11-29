@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any, TypeAlias
 
 import numpy as np
 
-import forebay._forebay as fb
+from forebay import _forebay
 from forebay._typing import JSON
 from forebay.host import cores
 
@@ -65,7 +65,7 @@ def encode_video(path: str, dst: str, gop: float | None = None, short_side: int 
     """H.264 re-encode of `path` into the MP4 `dst` (forebay-encode).
 
     A keyframe every `gop` seconds (on a fixed time grid, no scene-cut keyframes), short side scaled to
-    `short_side`, audio copied. encoder fb.Encoder.X264 (default: libx264 `preset` (fb.X264Preset, default
+    `short_side`, audio copied. encoder forebay.Encoder.X264 (default: libx264 `preset` (forebay.X264Preset, default
     VERYFAST), CRF `crf`, run in the program `ffmpeg`: libx264 is GPL) or NVENC (in-process: preset p4, constant
     quality `crf`, forced keyframes as IDRs; an NVIDIA GPU)."""
     from forebay import _forebay
@@ -114,13 +114,13 @@ def _row(i_path: tuple[int, str]) -> tuple[int, str, bytes, bytes, JSON]:
     src, temp, audio_transcoded = path, False, False
     if REENCODE:
         src, temp = _reencode(path, *REENCODE), True
-    index, s = fb.ingest(src)
+    index, s = _forebay.ingest(src)
     if TRANSCODE and s.get("audio_codec") and not s.get("audio_decodable"):
         new = _transcode_audio(src, TRANSCODE)
         if temp:
             os.unlink(src)
         src, temp, audio_transcoded = new, True, True
-        index, s = fb.ingest(src)
+        index, s = _forebay.ingest(src)
     with open(src, "rb") as f:
         media = f.read()
     if temp:

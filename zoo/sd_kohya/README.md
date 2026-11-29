@@ -11,7 +11,7 @@ Data: `prepare.py`: COCO val2017 (4,752 images with LVIS labels) indexed in plac
 per image ("zoo_style, " + its LVIS categories), subsets focus (num_repeats 3) / base (1).
 
 forebay: integer `weights` (repeats), `.image(size=512, buckets=kohya's resolutions,
-crop=fb.Crop.COVER, flip=True, bucket_of=kohya's assignment)`, `.text("caption", CaptionDropout(0.05),
+crop=forebay.Crop.COVER, flip=True, bucket_of=kohya's assignment)`, `.text("caption", CaptionDropout(0.05),
 TagShuffle(keep=1), TagDropout(0.1, keep=1))`.
 
 Check (`python zoo/sd_kohya/check.py DATA`):
@@ -29,7 +29,7 @@ Check (`python zoo/sd_kohya/check.py DATA`):
 | which tag leads after shuffle (TV) | | 0.006 |
 
 Gaps found:
-- FIXED: no cover crop. `crop=fb.Crop.COVER`: per bucket, resized on kohya's whole-pixel grid
+- FIXED: no cover crop. `crop=forebay.Crop.COVER`: per bucket, resized on kohya's whole-pixel grid
   (int(x + 0.5) sizes, (resized - out) // 2 trim), flip with `flip`. A continuous centring was
   half a pixel off on odd trims (4.4 levels mean; now 0.59).
 - OPEN (gap A): kohya emits each bucket's last partial batch; forebay keeps batches full and

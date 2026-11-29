@@ -12,11 +12,11 @@ Data: 300VW converted to videos in Lance with 2 s face-track units (boxes) and `
 
 `pipeline` reads the videos as they are:
 
-- [`fb.UnitTable`][forebay.UnitTable] with `box=` gives one unit per face track; [`Pipeline.video`][forebay.Pipeline.video] with `crop=fb.VideoCrop.UNITS` and `crop_jitter` crops each clip to its box.
-- A [`Pipeline.map`][forebay.Pipeline.map] stage (`Landmarks`) gathers each frame's landmarks from `batch["frame"]` and `batch["crop"]` into output pixels with `fb.geometric.crop_points(..., coords=fb.Coords.INDEX)`. 300VW stores pixel indices, so the points are index coordinates ([`Coords`][forebay.options.Coords]).
-- [`fb.HFlip(0.5, pairs=FLIP_300W)`][forebay.HFlip] swaps left / right landmarks on a flip; [`fb.RandomAffine(dist=fb.Dist.NORMAL)`][forebay.RandomAffine] draws STAR's normal rotation / scale / shift; one draw per clip. The landmarks move as a `fb.Role.POINTS_INDEX` target.
+- [`forebay.UnitTable`][forebay.UnitTable] with `box=` gives one unit per face track; [`Pipeline.video`][forebay.Pipeline.video] with `crop=forebay.VideoCrop.UNITS` and `crop_jitter` crops each clip to its box.
+- A [`Pipeline.map`][forebay.Pipeline.map] stage (`Landmarks`) gathers each frame's landmarks from `batch["frame"]` and `batch["crop"]` into output pixels with `forebay.geometric.crop_points(..., coords=forebay.Coords.INDEX)`. 300VW stores pixel indices, so the points are index coordinates ([`Coords`][forebay.options.Coords]).
+- [`forebay.HFlip(0.5, pairs=FLIP_300W)`][forebay.HFlip] swaps left / right landmarks on a flip; [`forebay.RandomAffine(dist=forebay.Dist.NORMAL)`][forebay.RandomAffine] draws STAR's normal rotation / scale / shift; one draw per clip. The landmarks move as a `forebay.Role.POINTS_INDEX` target.
 
-Two variants for speed: `pipeline_precrop` reads each track pre-cut as its own small video around its face (a bake: the box x 1.2 at 308^2, H.264, keyframe every 0.5 s, so decoding touches about 13% of the source pixels); `pipeline_frames` reads STAR's own pre-extracted JPEG frames through [`fb.Clips`][forebay.Clips] / [`fb.ClipUnits`][forebay.ClipUnits], decoding only each face box.
+Two variants for speed: `pipeline_precrop` reads each track pre-cut as its own small video around its face (a bake: the box x 1.2 at 308^2, H.264, keyframe every 0.5 s, so decoding touches about 13% of the source pixels); `pipeline_frames` reads STAR's own pre-extracted JPEG frames through [`forebay.Clips`][forebay.Clips] / [`forebay.ClipUnits`][forebay.ClipUnits], decoding only each face box.
 
 ## Checked against the canonical loader
 `python zoo/faces_star/check.py w7/lance w7`.

@@ -1,9 +1,9 @@
 # An explicit order: a curriculum over the imbalanced toy set, and a recorded order replayed by row key.
 import numpy as np
 
-import forebay as fb
+import forebay
 
-ds = fb.Dataset("data/imb")
+ds = forebay.Dataset("data/imb")
 
 
 def curriculum(epoch, rng, attrs):
@@ -16,7 +16,7 @@ def curriculum(epoch, rng, attrs):
     return rng.permutation(np.concatenate([np.arange(attrs.rows), rare]))
 
 
-pipe = fb.Pipeline(fb.Plan(ds, batch=40, seed=0, order=fb.Order(curriculum), last=fb.Last.PARTIAL)).image(size=32)
+pipe = forebay.Pipeline(forebay.Plan(ds, batch=40, seed=0, order=forebay.Order(curriculum), last=forebay.Last.PARTIAL)).image(size=32)
 print("steps per epoch:", [pipe.steps_per_epoch(e) for e in range(2)])
 a, b = pipe.epoch_bounds(1)
 v = pipe.plan_view(steps=b, columns=["kind"])
@@ -26,7 +26,7 @@ for e in range(2):
     print(f"epoch {e}:", {names[c]: int((k == c).sum()) for c in range(len(names))})
 
 # A recorded order (paths, e.g. from another tool's sampler), replayed: the same sequence every epoch.
-keys = fb.row_keys(ds)
+keys = forebay.row_keys(ds)
 recorded = [keys[i] for i in (12, 7, 399, 7)]
-p = fb.Pipeline(fb.Plan(ds, batch=4, order=fb.Order.from_keys(recorded))).image(size=32)
+p = forebay.Pipeline(forebay.Plan(ds, batch=4, order=forebay.Order.from_keys(recorded))).image(size=32)
 print("rows of step 0:", p.plan_view(steps=1).samples["row"].tolist())

@@ -20,22 +20,22 @@ Annotation sets are Arrow files beside the dataset, written and read without ext
 --8<-- "snippets/annotations_where.py:annotate"
 ```
 
-[`fb.annotate(ds, name)`][forebay.annotate] starts a new version of the set `name`; columns are added with
+[`forebay.annotate(ds, name)`][forebay.annotate] starts a new version of the set `name`; columns are added with
 the `from_*` methods and `derive`, aligned to the dataset's rows as they are added, and nothing is written
 until `commit()`, which writes `v1`, then `v2`, ... Declare each column's kind:
 
 | Kind | Holds | Stored as | `where` | Weights |
 |---|---|---|---|---|
-| [`fb.Category()`][forebay.Category] | discrete values (strings or ints) | int codes + names | `split == 'train'`, `animal in ['cat', 'dog']` | `Balance`, `Mixture`, `RepeatFactor`, `Homogeneous` / `Distinct` / `PerBatch` rules |
-| [`fb.Numeric()`][forebay.Numeric] | numbers; NaN is missing | `float64` | `quality > 0.3`, `abs(x) < 2`, `isnan(x)` | `Weight` (NaN counts 0) |
-| [`fb.Tags(sep=",")`][forebay.Tags] | several categories per row (a list, or a separator-joined string) | list of codes | `'car' in objects` | `Balance` (rarest tag, or `Multi.SUM`), `RepeatFactor` |
+| [`forebay.Category()`][forebay.Category] | discrete values (strings or ints) | int codes + names | `split == 'train'`, `animal in ['cat', 'dog']` | `Balance`, `Mixture`, `RepeatFactor`, `Homogeneous` / `Distinct` / `PerBatch` rules |
+| [`forebay.Numeric()`][forebay.Numeric] | numbers; NaN is missing | `float64` | `quality > 0.3`, `abs(x) < 2`, `isnan(x)` | `Weight` (NaN counts 0) |
+| [`forebay.Tags(sep=",")`][forebay.Tags] | several categories per row (a list, or a separator-joined string) | list of codes | `'car' in objects` | `Balance` (rarest tag, or `Multi.SUM`), `RepeatFactor` |
 
 Where the columns come from:
 
 | Method | For |
 |---|---|
 | `from_paths(regex)` | named groups of a regex searched in each row key (a path): `/(?P<subject>\d+)/(?P<take>\w+)\.mp4`; `Category` unless `kinds=` says otherwise; no match: `None` |
-| `from_table(table, on=, columns=)` | a CSV / Parquet / Arrow path, a pyarrow Table, a pandas DataFrame or a dict of lists, joined to rows by the key column `on`; `match=fb.Match.BASENAME` compares file names only. Rows that match nothing are counted and printed. With `columns=None` every other column is taken: `Category` for strings, `Numeric` for numbers |
+| `from_table(table, on=, columns=)` | a CSV / Parquet / Arrow path, a pyarrow Table, a pandas DataFrame or a dict of lists, joined to rows by the key column `on`; `match=forebay.Match.BASENAME` compares file names only. Rows that match nothing are counted and printed. With `columns=None` every other column is taken: `Category` for strings, `Numeric` for numbers |
 | `from_table(..., start=, end=)` | the table's rows are *intervals* in seconds: several per row, each with its own attributes (see [intervals](#intervals-for-video)) |
 | `from_coco(path)` | a COCO instances JSON: `objects` (`Tags`: the category names present) and `n_objects` (`Numeric`), matched by file name |
 | `from_label_studio(path)` | a Label Studio JSON export: choices become `Category` (`Tags` when several) |
@@ -50,8 +50,8 @@ animal: ['cat', 'dog', 'fox', 'owl'] | objects: ['car', 'dog', 'person', 'tree']
 row 0: cat train 0.27 ['person']
 ```
 
-[`fb.list_annotations(ds)`][forebay.list_annotations] lists the committed sets and versions.
-[`fb.attributes(ds)`][forebay.attributes] loads the latest version of every set (or `sets={"meta": 1}`
+[`forebay.list_annotations(ds)`][forebay.list_annotations] lists the committed sets and versions.
+[`forebay.attributes(ds)`][forebay.attributes] loads the latest version of every set (or `sets={"meta": 1}`
 to pin one) as numpy arrays in row order, with their kinds and category names: `a["split"]` is an `int32`
 array of codes, `a.names["split"]` the names, `a.label("split", code)` one name; a `Tags` attribute is
 an object array holding each row's code array. `pipe.attributes()` is the same for a pipeline's source. A
@@ -93,12 +93,12 @@ The terms are explicit: `Balance(attr, alpha=0)` gives every group an equal shar
 shares, `0.5` is temperature sampling. `Mixture(proportion=)` redistributes uses; `repeat=` and `count=`
 fix uses per epoch. Terms multiply, so `Balance` times `Mixture` is a product of per-row factors, not a
 sequence (balancing and then mixing 50% owls does not give 50% owls). Reference:
-[`fb.Balance`][forebay.Balance], [`fb.Mixture`][forebay.Mixture], [`fb.RepeatFactor`][forebay.RepeatFactor],
-[`fb.Weight`][forebay.Weight], [`fb.Distinct`][forebay.Distinct], [`fb.Homogeneous`][forebay.Homogeneous],
-[`fb.PerBatch`][forebay.PerBatch].
+[`forebay.Balance`][forebay.Balance], [`forebay.Mixture`][forebay.Mixture], [`forebay.RepeatFactor`][forebay.RepeatFactor],
+[`forebay.Weight`][forebay.Weight], [`forebay.Distinct`][forebay.Distinct], [`forebay.Homogeneous`][forebay.Homogeneous],
+[`forebay.PerBatch`][forebay.PerBatch].
 
 Oversampling is not free: a row used three times in an epoch is, without a window plan, read three times.
-The examples above warn about this and suppress the warning; `Plan(window=fb.Window(reuse=...))` lets one read
+The examples above warn about this and suppress the warning; `Plan(window=forebay.Window(reuse=...))` lets one read
 serve several uses ([Shuffling and IO cost](../concepts/shuffle.md)).
 
 ```python
@@ -116,13 +116,13 @@ None                                    256 items per epoch
 `Pipeline.fields(*names)` adds attributes to each batch (as the `animal` codes counted above):
 `batch[name]` is one value per sample, in plan order: category codes as `int64`, numbers as `float32`. In a `.map` stage `pipe.attributes()` is
 the full table, indexed by `batch["row"]`; for side tables keyed by the *original* row of a baked dataset,
-index through [`fb.source_rows(pipe)`][forebay.source_rows].
+index through [`forebay.source_rows(pipe)`][forebay.source_rows].
 
 ## Intervals for video
 
 An interval set holds time ranges (seconds) per video with their own attributes: scenes, actions,
 captions with timestamps. Give `from_table(start=, end=)` and the table's rows become intervals. With
-`Plan(units=fb.Intervals(set))` an epoch is made of the intervals: each unit has its video's attributes
+`Plan(units=forebay.Intervals(set))` an epoch is made of the intervals: each unit has its video's attributes
 plus the interval's columns (and `seconds`), so `where`, weights and rules apply per interval, and the
 video lane draws each clip inside its interval.
 
@@ -135,7 +135,7 @@ video lane draws each clip inside its interval.
 (4, 8, 3, 64, 64) starts (s): [0.34, 0.9, 0.01, 1.16]
 ```
 
-`fb.Windows(seconds, stride, within=set)` cuts fixed windows over each interval (or each whole video).
+`forebay.Windows(seconds, stride, within=set)` cuts fixed windows over each interval (or each whole video).
 See [Video](video.md).
 
 ## Limits

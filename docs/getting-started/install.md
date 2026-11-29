@@ -22,20 +22,20 @@ CUDA 13 or CPU-only builds to choose between.
   ship as compute 7.5 PTX, which the driver compiles for newer GPUs on first use and caches.
 - An NVIDIA driver for CUDA 12 or 13.
 - Video decode uses the GPU's NVDEC engine, part of the driver: nothing to install.
-- GPU JPEG decode (`fb.Jpeg.GPU`, `fb.Jpeg.HARDWARE`) and GPU decompression (`fb.Decompress.GPU`) use
+- GPU JPEG decode (`forebay.Jpeg.GPU`, `forebay.Jpeg.HARDWARE`) and GPU decompression (`forebay.Decompress.GPU`) use
   NVIDIA's nvJPEG and nvCOMP: the `cu12` / `cu13` extra in the command above installs them for your driver.
   If you also install PyTorch or JAX built for CUDA, their NVIDIA wheels provide the same libraries.
-- Re-encoding video on the GPU (`fb.Video(encoder=fb.Encoder.NVENC)` when [baking](../concepts/bake.md))
+- Re-encoding video on the GPU (`forebay.Video(encoder=forebay.Encoder.NVENC)` when [baking](../concepts/bake.md))
   needs a GPU with the NVENC encoder: GeForce and RTX cards, T4, A10, A40, L4, L40. The A100 and H100 have
   no NVENC; there, re-encode with x264 (the default).
 
 ## Check the install
 
 ```python
-import forebay as fb
+import forebay
 
-fb.gpu_available()          # True: an NVIDIA driver and a GPU of compute 7.5 or newer
-print(fb.capabilities())    # the driver, each GPU and the decode paths that work on it
+forebay.gpu_available()          # True: an NVIDIA driver and a GPU of compute 7.5 or newer
+print(forebay.capabilities())    # the driver, each GPU and the decode paths that work on it
 ```
 
 ```text
@@ -46,8 +46,8 @@ GPU 0: NVIDIA GeForce RTX 2060 SUPER, compute 7.5, 8.2 GB
 optional: torch yes, jax no, pyarrow yes, triton yes, ffmpeg yes
 ```
 
-[`fb.capabilities()`][forebay.capabilities.capabilities] returns the same as data: each
-[`Gpu`][forebay.capabilities.Gpu] lists the `fb.Jpeg`, `fb.Decompress` and `fb.VideoDecode` options
+[`forebay.capabilities()`][forebay.capabilities.capabilities] returns the same as data: each
+[`Gpu`][forebay.capabilities.Gpu] lists the `forebay.Jpeg`, `forebay.Decompress` and `forebay.VideoDecode` options
 usable on it, and `problems` says what is missing and how to install it. `python -m forebay` prints the
 report; include it in bug reports.
 
@@ -67,14 +67,14 @@ forebay imports these only where they are used. Install the Python packages with
 forebay bundles its own FFmpeg libraries for decoding and NVENC. The `ffmpeg` program is needed only for
 libx264, which is GPL and so is never part of forebay: forebay runs it as a separate program. Install it from
 your system's package manager (`apt install ffmpeg`, `brew install ffmpeg`, `winget install ffmpeg`) or use
-any static build. forebay runs the `ffmpeg` on your `PATH`, or the one you name with `fb.Video(ffmpeg=)` /
+any static build. forebay runs the `ffmpeg` on your `PATH`, or the one you name with `forebay.Video(ffmpeg=)` /
 `ingest_lance --ffmpeg`.
 
 ## Docker
 
 The container needs the NVIDIA Container Toolkit on the host, and **the `video` driver capability** for NVDEC:
 the toolkit mounts only the compute libraries by default, and without `libnvcuvid` the video lanes cannot use
-the GPU (`fb.capabilities()` then reports NVDEC missing). No CUDA base image is needed, because the driver comes
+the GPU (`forebay.capabilities()` then reports NVDEC missing). No CUDA base image is needed, because the driver comes
 from the host:
 
 ```dockerfile

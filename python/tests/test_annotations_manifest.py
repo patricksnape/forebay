@@ -12,7 +12,6 @@ import forebay as fb  # noqa: E402
 
 
 def _files_dataset(tmp_path):
-    from forebay.tools.index_files import index_files
 
     img = tmp_path / "img"
     for c in ("cat", "dog"):
@@ -21,12 +20,11 @@ def _files_dataset(tmp_path):
             (img / c / f"{c}{i}.jpg").write_bytes(b"\xff\xd8" + os.urandom(64) + b"\xff\xd9")
     root = str(tmp_path / "ds")
     os.makedirs(root)
-    index_files(root, str(img / "**" / "*.jpg"), label="parent")
+    fb.index.files(root, str(img / "**" / "*.jpg"), label="parent")
     return fb.Dataset(root)
 
 
 def _shards_dataset(tmp_path):
-    from forebay.tools.index_shards import index
 
     d = tmp_path / "shards"
     d.mkdir()
@@ -36,7 +34,7 @@ def _shards_dataset(tmp_path):
                 ti = tarfile.TarInfo(f"s/k{i}.{ext}")
                 ti.size = len(b)
                 tf.addfile(ti, io.BytesIO(b))
-    index(str(d))
+    fb.index.shards(str(d))
     return fb.Dataset(str(d))
 
 

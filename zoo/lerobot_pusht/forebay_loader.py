@@ -5,11 +5,11 @@ one unit per frame anchored at its episode-video time, offsets (-0.1, 0) s, clam
 the parquet table by .offsets, clamped to the episode, with *_is_pad."""
 import numpy as np
 
-import forebay as fb
+import forebay
 import reference as R
 
 
-def pipeline(index_uri, d, batch=64, seed=0, decode=fb.VideoDecode.CPU, cpu_threads=8):
+def pipeline(index_uri, d, batch=64, seed=0, decode=forebay.VideoDecode.CPU, cpu_threads=8):
     ep, ts = d["episode"], d["timestamp"]
     period = 1.0 / R.FPS
     di = R.delta_indices(R.DELTAS)
@@ -21,9 +21,9 @@ def pipeline(index_uri, d, batch=64, seed=0, decode=fb.VideoDecode.CPU, cpu_thre
     start = anchor + img[0]
     end = start + (img[-1] - img[0]) + period * 1.001  # the clip's length (a hair over: no float short)
     n = len(ep)
-    units = fb.UnitTable(video=(0,) * n, start=tuple(start), end=tuple(end),
+    units = forebay.UnitTable(video=(0,) * n, start=tuple(start), end=tuple(end),
                          clamp=tuple(zip(from_ts.tolist(), to_ts.tolist())))
-    return (fb.Pipeline(fb.Plan(fb.Dataset(index_uri), batch=batch, seed=seed, units=units))
+    return (forebay.Pipeline(forebay.Plan(forebay.Dataset(index_uri), batch=batch, seed=seed, units=units))
             .video(frames=len(img), offsets=img, size=96, decode=decode, cpu_threads=cpu_threads)
             .offsets(d["state"], di["observation.state"], groups=ep, key="unit", out="observation.state")
             .offsets(d["action"], di["action"], groups=ep, key="unit", out="action"))

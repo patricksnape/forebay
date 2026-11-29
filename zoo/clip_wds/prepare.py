@@ -32,7 +32,7 @@ def build(img_dir, caps_json, out, shards=10):
 
 if __name__ == "__main__":
     n = build(*sys.argv[1:4])
-    from forebay.tools.index_shards import index
+    import forebay
 
-    index(sys.argv[3], pattern="*.tar", text_ext=("txt", "captions"))
+    forebay.index.shards(sys.argv[3], pattern="*.tar", text_ext=("txt", "captions"))
     print("images:", n)

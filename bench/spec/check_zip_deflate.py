@@ -11,7 +11,6 @@ import cv2
 import numpy as np
 import torch
 import forebay as fb
-from forebay.tools.index_shards import index
 
 scratch = sys.argv[1]
 rng = np.random.default_rng(0)
@@ -30,7 +29,7 @@ for mode, method in (("stored", zipfile.ZIP_STORED), ("deflated", zipfile.ZIP_DE
             z.writestr(f"s/k{i:03d}.png", cv2.imencode(".png", imgs[i][..., ::-1])[1].tobytes())
             z.writestr(f"s/k{i:03d}.bin", vecs[i].tobytes())
             z.writestr(f"s/k{i:03d}.cls", str(i % 5))
-    index(d, pattern="*.zip")
+    fb.index.shards(d, pattern="*.zip")
     dirs[mode] = d
     print(mode, "zip:", os.path.getsize(os.path.join(d, "shard.zip")) // 1024, "KiB")
 

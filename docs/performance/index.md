@@ -17,7 +17,7 @@ Every example in the [zoo](../examples/index.md) is benchmarked three ways, deli
 
 | entry | canonical | forebay as-is | baked + tuned |
 |---|---|---|---|
-| [clip_wds](../examples/clip_wds.md) (COCO wds, B 256) | 889/s (open_clip wds, 8 workers) | 3,315/s (x3.7; CPU JPEG decode bound) | 11,392/s (x12.8; antialiased bicubic as open_clip, `fb.Tokenizer`) |
+| [clip_wds](../examples/clip_wds.md) (COCO wds, B 256) | 889/s (open_clip wds, 8 workers) | 3,315/s (x3.7; CPU JPEG decode bound) | 11,392/s (x12.8; antialiased bicubic as open_clip, `forebay.Tokenizer`) |
 | [metric_learning](../examples/metric_learning.md) (ImageNet-500, 64 x 4, B 256) | 1,567/s (PML + ImageFolder, 12 workers) | 12,635/s (x8.1) | 19,623/s (x12.5) |
 | [image_cls_timm](../examples/image_cls_timm.md) (ImageNet-500, RandAugment + erasing + mixup) | 1,358/s (timm, 12 workers) | 11,228/s (x8.3) | 17,772/s (x13.1) |
 | [flow_raft](../examples/flow_raft.md) (Sintel pairs + flow, B 6) | 58/s (RAFT FlowDataset, 12 workers) | 640/s (x11.1) | 1,110/s (x19.2) |
@@ -41,7 +41,7 @@ RAM is the peak PSS over the loader's process tree (DataLoader workers and their
 
 | entry | canonical: RAM / VRAM / first batch | forebay as-is | forebay baked + tuned |
 |---|---|---|---|
-| clip_wds | +4.8 GB / +0.3 GB / 2.4 s | +1.2 / +0.8 / 0.45 s (13.7 s cold: open_clip's tokenizer processes start) | +0.7 / +1.3 / 0.42 s (`fb.Tokenizer`) |
+| clip_wds | +4.8 GB / +0.3 GB / 2.4 s | +1.2 / +0.8 / 0.45 s (13.7 s cold: open_clip's tokenizer processes start) | +0.7 / +1.3 / 0.42 s (`forebay.Tokenizer`) |
 | metric_learning | +2.1 / +0.3 / 2.4 s | +1.6 / +0.7 / 1.2 s | +1.4 / +0.4 / 0.95 s |
 | image_cls_timm | +2.1 / +0.4 / 2.8 s | +0.6 / +1.1 / 0.41 s | +0.3 / +0.4 / 0.26 s |
 | flow_raft | +1.4 / +0.1 / 1.7 s | +0.5 / +0.3 / 0.31 s | +0.5 / +0.3 / 0.28 s |
@@ -90,4 +90,4 @@ On a machine with a hardware JPEG engine and a larger GPU, the CPU-bound group (
 
 ## PCIe and object storage
 - PCIe: the tensor lane (latents, page-cached) delivers 12.3 GB/s, 94% of pinned host-to-device bandwidth (13.1 GB/s), at 4.5 cores; 89% of that CPU is the kernel's page cache to pinned memory copy (about 3.2 GB/s per core; this machine's measured page-cache ceiling is 19.4 GB/s). Filling PCIe 4 (about 25 GB/s) this way takes about 8 cores: on a larger machine check cores per GPU and DRAM bandwidth, or skip the copy (GPUDirect Storage).
-- S3 (a local object store with 20 ms added latency, no TLS): every lane runs at the store's limit (raw boto3 GETs peak at about 300/s for 230 KB ranges; forebay's audio reads reach 322/s). [`tune`][forebay.tune] finds +3 to +23% (tensors 102 to 124/s: `remote_window`, part size, one IO thread); video is NVDEC-bound (114/s on S3, equal to local). The lever is fewer, larger reads, as `explain` says: images with a global shuffle 2,387/s, with `shuffle=fb.Runs(64)` 7,828/s (local defaults 7.4-9.4k/s); bake in plan order (0.02-0.04 GETs per sample). Real S3 (TLS CPU per GB, per-prefix request limits) has not been measured.
+- S3 (a local object store with 20 ms added latency, no TLS): every lane runs at the store's limit (raw boto3 GETs peak at about 300/s for 230 KB ranges; forebay's audio reads reach 322/s). [`tune`][forebay.tune] finds +3 to +23% (tensors 102 to 124/s: `remote_window`, part size, one IO thread); video is NVDEC-bound (114/s on S3, equal to local). The lever is fewer, larger reads, as `explain` says: images with a global shuffle 2,387/s, with `shuffle=forebay.Runs(64)` 7,828/s (local defaults 7.4-9.4k/s); bake in plan order (0.02-0.04 GETs per sample). Real S3 (TLS CPU per GB, per-prefix request limits) has not been measured.

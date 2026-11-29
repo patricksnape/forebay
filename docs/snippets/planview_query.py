@@ -1,8 +1,8 @@
 import json
 
-import forebay as fb
+import forebay
 
-pipe = fb.Pipeline(fb.Plan(fb.Dataset("data/ds"), batch=32, seed=0)).image(size=224)
+pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=32, seed=0)).image(size=224)
 
 view = pipe.plan_view(steps=16)          # what the first 16 steps read: no IO, no GPU
 print(view)
@@ -15,6 +15,6 @@ est = view.estimate(latency_ms=60, concurrency=32, decode_ms_per_sample=0.4, dec
 print(est["binding"], round(est["samples_per_s"]), {k: f"{v:.0f}" for k, v in est["stage_samples_per_s"].items()})
 
 # Another plan, same pipeline: compare without changing it.
-print(pipe.plan_view(steps=16, shuffle=fb.Runs(8)).summary()["gets_per_sample"])
+print(pipe.plan_view(steps=16, shuffle=forebay.Runs(8)).summary()["gets_per_sample"])
 
 view.save("data/plan.sqlite", estimate=est)

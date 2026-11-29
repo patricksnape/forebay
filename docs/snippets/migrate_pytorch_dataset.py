@@ -6,9 +6,9 @@ import torch
 from PIL import Image
 from torch.utils.data import DataLoader, Dataset
 
-import forebay as fb
+import forebay
 
-ds = fb.Dataset("data/ds")                                   # the toy ImageFolder, indexed in place
+ds = forebay.Dataset("data/ds")                                   # the toy ImageFolder, indexed in place
 
 
 # torch: the dataset is a Python object; __getitem__ opens the file, decodes, transforms.
@@ -25,7 +25,7 @@ class Files(Dataset):
 
 
 paths = [f"data/images/{c}/{i:03d}.jpg" for c in ("cat", "dog", "fox", "owl") for i in range(64)]
-tds = Files(paths, [int(c) for c in fb.attributes(ds)["label"]])
+tds = Files(paths, [int(c) for c in forebay.attributes(ds)["label"]])
 batch = next(iter(DataLoader(tds, batch_size=32, shuffle=True)))     # (num_workers=2 forks processes here)
 print("torch  :", {k: (tuple(v.shape), str(v.dtype)) for k, v in batch.items()})
 
@@ -37,7 +37,7 @@ def get(sample):
     return {"img": np.asarray(img), "label": sample["label"]}
 
 
-pipe = (fb.Pipeline(fb.Plan(ds, batch=32, seed=0))
+pipe = (forebay.Pipeline(forebay.Plan(ds, batch=32, seed=0))
         .fields("label")                                      # attributes the sample dict carries
         .python(get, columns=["image"], threads=4, device="cuda:0"))
 step, batch = next(iter(pipe))

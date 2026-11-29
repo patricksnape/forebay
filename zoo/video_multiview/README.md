@@ -5,9 +5,9 @@ num_clips 5, test_mode) puts clips at the centres of equal parts of the frames; 
 ThreeCrop(224) gives 3 square crops (first, last, centre along the long side); 15 views per video,
 scores averaged.
 
-forebay: `fb.UnitTable.multiview(ds, clips=5, crops=3, frames=16, stride=4, short=224)` builds the
-views as units (each exactly one clip long, with its crop box). `Plan(shuffle=fb.Shuffle.NONE,
-batch=k * 15, units=...)` + `.video(frames=16, stride=4, size=224, crop=fb.VideoCrop.UNITS)` then puts whole
+forebay: `forebay.UnitTable.multiview(ds, clips=5, crops=3, frames=16, stride=4, short=224)` builds the
+views as units (each exactly one clip long, with its crop box). `Plan(shuffle=forebay.Shuffle.NONE,
+batch=k * 15, units=...)` + `.video(frames=16, stride=4, size=224, crop=forebay.VideoCrop.UNITS)` then puts whole
 videos in each batch, grouped by `batch["row"]`.
 
 Check (`python zoo/video_multiview/check.py K400_LANCE`, 20 videos, 300 views):

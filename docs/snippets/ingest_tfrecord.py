@@ -3,8 +3,7 @@ import struct
 
 import numpy as np
 
-import forebay as fb
-from forebay.tools.index_records import Bytes, FloatList, Int, index_tfrecord
+import forebay
 
 
 def varint(n):
@@ -40,13 +39,13 @@ with open("data/ing_tfr/train-0.tfrecord", "wb") as f:
                        "embedding": ("float", np.full(4, i))})
         f.write(struct.pack("<Q", len(rec)) + b"\0" * 4 + rec + b"\0" * 4)   # [length][crc][data][crc]
 
-index_tfrecord("data/ing_tfr_ds", "data/ing_tfr/*.tfrecord", features={
-    "image/encoded": Bytes("image"),                 # a blob inside the record
-    "image/class/label": Int("label"),               # a scalar column
-    "embedding": FloatList("emb", shape=(4,))})      # packed floats: a tensor blob
-ds = fb.Dataset("data/ing_tfr_ds")
-print(sorted(fb.attributes(ds).keys()), fb.attributes(ds).rows, "rows")
-pipe = fb.Pipeline(fb.Plan(ds, batch=6, seed=0, shuffle=fb.Shuffle.NONE)).tensor("emb", fb.DType.FLOAT32, (4,)).fields("label").to_torch("cuda:0")
+forebay.index.tfrecord("data/ing_tfr_ds", "data/ing_tfr/*.tfrecord", features={
+    "image/encoded": forebay.index.Bytes("image"),                 # a blob inside the record
+    "image/class/label": forebay.index.Int("label"),               # a scalar column
+    "embedding": forebay.index.FloatList("emb", shape=(4,))})      # packed floats: a tensor blob
+ds = forebay.Dataset("data/ing_tfr_ds")
+print(sorted(forebay.attributes(ds).keys()), forebay.attributes(ds).rows, "rows")
+pipe = forebay.Pipeline(forebay.Plan(ds, batch=6, seed=0, shuffle=forebay.Shuffle.NONE)).tensor("emb", forebay.DType.FLOAT32, (4,)).fields("label").to_torch("cuda:0")
 for step, batch in pipe:
     print(batch["emb"][:, 0].tolist(), batch["label"].tolist())
     break

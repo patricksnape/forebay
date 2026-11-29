@@ -1,8 +1,8 @@
 """Image clips: video frames stored as image rows in order, read as T-frame clips by `.image(clips=)`.
 
 ```python
-units = fb.ClipUnits(first=[0, 120], rows=[120, 80], box=[(10, 20, 110, 140), (0, 0, 64, 64)])
-p.image(size=256, clips=fb.Clips(8, units, jitter=(0.1, 0.05)))
+units = forebay.ClipUnits(first=[0, 120], rows=[120, 80], box=[(10, 20, 110, 140), (0, 0, 64, 64)])
+p.image(size=256, clips=forebay.Clips(8, units, jitter=(0.1, 0.05)))
 ```
 
 The plan's items are then units; each becomes `frames` consecutive rows at a random start, cropped
@@ -25,7 +25,7 @@ Box: TypeAlias = tuple[float, float, float, float]
 
 @dataclass(frozen=True, init=False)
 class ClipUnits:
-    """Clip units, as columns (like [`fb.UnitTable`][forebay.UnitTable]).
+    """Clip units, as columns (like [`forebay.UnitTable`][forebay.UnitTable]).
 
     Per unit its first row, number of rows, crop box and optionally the row whose `extra` column
     the clip delivers. Columns may be sequences or numpy arrays; they are stored as tuples.
@@ -84,7 +84,7 @@ class ClipExtra:
         blob: Name of the blob column.
         dtype: Element dtype of the decoded blob.
         shape: Shape of one clip's decoded blob (without the batch dim).
-        codec: [`fb.Codec`][forebay.Codec] the blob is stored with: `RAW`, `SHUFFLE_ZSTD` or `FBZC`
+        codec: [`forebay.Codec`][forebay.Codec] the blob is stored with: `RAW`, `SHUFFLE_ZSTD` or `FBZC`
             (`forebay.encode_blob`).
 
     Raises:
@@ -125,7 +125,7 @@ class Clips:
 
     Args:
         frames: Frames `T` per clip (at least 1).
-        units: The [`fb.ClipUnits`][forebay.ClipUnits] the clips are cut from.
+        units: The [`forebay.ClipUnits`][forebay.ClipUnits] the clips are cut from.
         jitter: `(size, shift)`: the crop box jittered by these fractions of the box, as
             `.video(crop_jitter=)`.
         window_stride: Split every unit into `T`-row windows every `window_stride` rows
@@ -134,7 +134,7 @@ class Clips:
             window is a unit with a fixed start, so a long unit contributes `len / stride` clips
             per epoch and a window plan reads only the frames its clips show (overlapping windows
             share their rows' bytes). `None`: one clip per unit at a random start.
-        extra: A [`fb.ClipExtra`][forebay.ClipExtra] column delivered per clip (from
+        extra: A [`forebay.ClipExtra`][forebay.ClipExtra] column delivered per clip (from
             `units.extra_row`, else each clip's first row).
 
     Raises:
@@ -150,9 +150,9 @@ class Clips:
 
     def __post_init__(self) -> None:
         if not isinstance(self.units, ClipUnits):
-            raise TypeError(f"Clips(units=): expected fb.ClipUnits (got {type(self.units).__name__})")
+            raise TypeError(f"Clips(units=): expected forebay.ClipUnits (got {type(self.units).__name__})")
         if self.extra is not None and not isinstance(self.extra, ClipExtra):
-            raise TypeError(f"Clips(extra=): expected fb.ClipExtra or None (got {type(self.extra).__name__})")
+            raise TypeError(f"Clips(extra=): expected forebay.ClipExtra or None (got {type(self.extra).__name__})")
         if int(self.frames) < 1:
             raise ValueError("Clips(frames=): at least 1")
         object.__setattr__(self, "frames", int(self.frames))

@@ -1,9 +1,9 @@
-import forebay as fb
+import forebay
 
-n = fb.build_pack("data/images", "data/ing_pack")      # images.pack + images.idx, in a random order
+n = forebay.build_pack("data/images", "data/ing_pack")      # images.pack + images.idx, in a random order
 print(n, "images packed")
 
-pipe = fb.Pipeline(fb.Plan(fb.Pack("data/ing_pack"), batch=32, seed=0, shuffle=fb.Shuffle.GLOBAL)).image(size=64)
+pipe = forebay.Pipeline(forebay.Plan(forebay.Pack("data/ing_pack"), batch=32, seed=0, shuffle=forebay.Shuffle.GLOBAL)).image(size=64)
 view = pipe.plan_view(steps=4)                      # what the first 4 steps read; no IO, no GPU
 (row,) = view.sql("SELECT SUM(gets) AS gets, SUM(fetched) / 1e6 AS mb FROM steps")
 print(f"{round(row['gets'])} reads, {row['mb']:.2f} MB for 4 steps of 32 images")

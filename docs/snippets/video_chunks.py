@@ -1,11 +1,11 @@
 # Evaluation over whole videos: every frame of every video once, in order, in chunks of 24 frames.
 import collections
 
-import forebay as fb
+import forebay
 
-ds = fb.Dataset("data/vds")                         # 8 videos of 64 or 96 frames at 16 fps
-units = fb.UnitTable.chunks(ds, frames=24)          # back-to-back chunks; each video's last one shorter
-pipe = (fb.Pipeline(fb.Plan(ds, batch=4, units=units, shuffle=fb.Shuffle.NONE, last=fb.Last.PARTIAL))
+ds = forebay.Dataset("data/vds")                         # 8 videos of 64 or 96 frames at 16 fps
+units = forebay.UnitTable.chunks(ds, frames=24)          # back-to-back chunks; each video's last one shorter
+pipe = (forebay.Pipeline(forebay.Plan(ds, batch=4, units=units, shuffle=forebay.Shuffle.NONE, last=forebay.Last.PARTIAL))
         .video(frames=24, size=64, whole=True)
         .to_torch("cuda:0"))
 

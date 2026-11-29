@@ -27,7 +27,7 @@ def canonical(workers):
     return gen()
 
 
-def forebay(pipe):
+def forebay_run(pipe):
     def gen():
         it = iter(pipe.to_torch("cuda:0"))
         try:
@@ -44,7 +44,7 @@ w, _ = _bench.best_workers(canonical, batches=60)
 baked = _bench.baked(asis, bake_dir)
 _bench.warm(os.path.join(root, "training"), bake_dir)  # (as-is reads 3.6 MB of .flo per sample)
 _bench.compare("flow_raft", {f"RAFT FlowDataset (workers {w})": lambda: canonical(w),
-                             "forebay as-is (PNG + .flo)": forebay(asis),
-                             "forebay baked + tuned": forebay(baked)}, batches=200, warm=20)
+                             "forebay as-is (PNG + .flo)": forebay_run(asis),
+                             "forebay baked + tuned": forebay_run(baked)}, batches=200, warm=20)
 _bench.profile("flow_raft", "forebay as-is", asis)
 _bench.profile("flow_raft", "forebay baked", baked)

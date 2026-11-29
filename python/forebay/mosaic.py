@@ -10,7 +10,7 @@ area > 10% of the scaled original, aspect < 100). Partners come from the batch (
 buffer of recently loaded images); draws keyed by (seed, position): deterministic, resumable.
 
 Input: the lane's images resized with the long side `s`, top-left on the canvas
-(`.image(crop=fb.Crop.SHORT_EDGE, short_edge=s, max_size=s, size_divisibility=s)`:
+(`.image(crop=forebay.Crop.SHORT_EDGE, short_edge=s, max_size=s, size_divisibility=s)`:
 `batch["image_size"]` each `(h, w)`), `batch[boxes]`: per image a float tensor `[n, 4]`
 `(x1, y1, x2, y2)` in those pixels and `batch[cls]` `[n]`.
 """

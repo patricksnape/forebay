@@ -5,7 +5,7 @@ import subprocess
 
 import numpy as np
 
-from forebay.tools.index_files import File, index_table
+import forebay
 
 rng = np.random.default_rng(0)
 os.makedirs("data/asr_files", exist_ok=True)
@@ -16,4 +16,4 @@ for i in range(120):
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
                     f"sine=frequency={200 + 5 * i}:sample_rate=8000:duration={seconds}", path], check=True)
     rows.append({"audio": path, "duration": seconds})
-index_table("data/asr", rows, files={"audio": File()})
+forebay.index.table("data/asr", rows, files={"audio": forebay.index.File()})

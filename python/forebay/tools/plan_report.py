@@ -357,8 +357,8 @@ def compare(pipe: "Pipeline", strategies: Mapping[str, Mapping[str, Any]] | None
             theme_toggle: bool = True) -> dict[str, dict[str, Any]]:
     """Write an HTML report comparing `strategies` for an image pipeline over `epochs` epochs.
 
-    `strategies`: name -> Plan field overrides, e.g. {"shuffle": fb.Runs(64)}
-    or {"window": fb.Window(reuse=4), "rule": fb.Distinct()}. `storage`: PlanView.estimate's latency_ms / bandwidth_gbps / concurrency (defaults by source). Returns
+    `strategies`: name -> Plan field overrides, e.g. {"shuffle": forebay.Runs(64)}
+    or {"window": forebay.Window(reuse=4), "rule": forebay.Distinct()}. `storage`: PlanView.estimate's latency_ms / bandwidth_gbps / concurrency (defaults by source). Returns
     the metrics per strategy."""
     strategies = strategies or DEFAULT_STRATEGIES
     storage = storage or {}
@@ -480,7 +480,7 @@ def compare(pipe: "Pipeline", strategies: Mapping[str, Mapping[str, Any]] | None
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    import forebay as fb
+    import forebay
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("uri")
@@ -494,7 +494,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--decode-ms", type=float, default=None)
     ap.add_argument("--decode-threads", type=int, default=1)
     a = ap.parse_args(argv)
-    pipe = fb.Pipeline(fb.Plan(fb.Dataset(a.uri, endpoint=a.endpoint), batch=a.batch)).image(size=224)
+    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(a.uri, endpoint=a.endpoint), batch=a.batch)).image(size=224)
     storage = StorageModel(latency_ms=a.latency_ms, bandwidth_gbps=a.bandwidth_gbps, concurrency=a.concurrency)
     res = compare(pipe, epochs=a.epochs, out=a.out, storage=storage, decode_ms_per_sample=a.decode_ms,
                   decode_threads=a.decode_threads)

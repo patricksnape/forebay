@@ -12,9 +12,9 @@ ultralytics 8.x `data/augment.py` (its own classes, driven from `check.py`).
 --8<-- "zoo/detection_yolo/forebay_loader.py"
 ```
 
-- [`Pipeline.image`][forebay.Pipeline.image] with `crop=fb.Crop.SHORT_EDGE`, `short_edge=max_size=640` resizes each image with its long side 640 and places it top-left (ultralytics `load_image`).
-- A [`Pipeline.map`][forebay.Pipeline.map] stage attaches each image's boxes, scaled to the resized image. It is keyed by the source dataset's rows via [`fb.source_rows`][forebay.source_rows], so it still works after a bake renumbers rows.
-- [`Pipeline.mosaic`][forebay.Pipeline.mosaic] with [`fb.Mosaic(imgsz=640)`][forebay.Mosaic] composes the canvas on the GPU, warps with cv2's pixel convention, applies the same box rules, and does RandomHSV (OpenCV's 8-bit HSV conversion ported, per-image LUTs as ultralytics) and the flip. Draws are keyed by seed and position. Mosaic partners come from the batch.
+- [`Pipeline.image`][forebay.Pipeline.image] with `crop=forebay.Crop.SHORT_EDGE`, `short_edge=max_size=640` resizes each image with its long side 640 and places it top-left (ultralytics `load_image`).
+- A [`Pipeline.map`][forebay.Pipeline.map] stage attaches each image's boxes, scaled to the resized image. It is keyed by the source dataset's rows via [`forebay.source_rows`][forebay.source_rows], so it still works after a bake renumbers rows.
+- [`Pipeline.mosaic`][forebay.Pipeline.mosaic] with [`forebay.Mosaic(imgsz=640)`][forebay.Mosaic] composes the canvas on the GPU, warps with cv2's pixel convention, applies the same box rules, and does RandomHSV (OpenCV's 8-bit HSV conversion ported, per-image LUTs as ultralytics) and the flip. Draws are keyed by seed and position. Mosaic partners come from the batch.
 
 ## Checked against the canonical loader
 `python zoo/detection_yolo/check.py LVIS_INDEX lvis_v1_val.json` (COCO val2017 images with LVIS boxes).

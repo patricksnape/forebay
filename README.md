@@ -19,10 +19,10 @@ batches to any framework through DLPack. Every stage is measured against the mac
 the bottleneck is reported, not guessed. Pipelines can be recorded and "baked" into a dataset laid out
 in exactly the order they read it.
 
-Options are enums and small specs, never strings (`forebay.options`, re-exported as `fb.*`):
-`fb.Plan(ds, shuffle=fb.Runs(64))`, `.image(crop=fb.Crop.CENTER, jpeg=fb.Jpeg.HARDWARE)`. A string raises a
-`TypeError` naming the member to pass; `fb.Crop("center")` parses a wire name (configs, CLIs). Structured
-inputs are dataclasses, not dicts or tagged tuples: `.image(clips=fb.Clips(8, fb.ClipUnits(first, rows, box)))`,
+Options are enums and small specs, never strings (`forebay.options`, re-exported as `forebay.*`):
+`forebay.Plan(ds, shuffle=forebay.Runs(64))`, `.image(crop=forebay.Crop.CENTER, jpeg=forebay.Jpeg.HARDWARE)`. A string raises a
+`TypeError` naming the member to pass; `forebay.Crop("center")` parses a wire name (configs, CLIs). Structured
+inputs are dataclasses, not dicts or tagged tuples: `.image(clips=forebay.Clips(8, forebay.ClipUnits(first, rows, box)))`,
 `Pipeline.explain()` returns a `Report` (`.findings`, `.loader_bound`, `.as_dict()` for JSON).
 
 Where batches go: `.to_torch()`, `.to_jax()`, or with no framework at all (NumPy is the only mandatory
@@ -67,8 +67,10 @@ cargo run --release -p forebay-cuda --example t1_pipeline <manifest dir>   # ove
 ```
 
 ```python
-import torch, forebay._forebay as fb
-dec = fb.VideoDecoder(fb.Codec.H264, output=fb.VideoOutput.RGB_PLANAR, size=(224, 224))
+import torch
+import forebay._forebay
+dec = forebay._forebay.VideoDecoder(forebay._forebay.Codec.H264, output=forebay._forebay.VideoOutput.RGB_PLANAR,
+                                    size=(224, 224))
 frames = dec.feed(annexb_bytes) + dec.finish()
 x = torch.from_dlpack(frames[0])      # zero-copy uint8 CUDA tensor, shape (3, 224, 224)
 ```

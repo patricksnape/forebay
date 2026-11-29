@@ -21,17 +21,17 @@ The CUDA version matters only for the optional NVIDIA libraries below, which mus
 
 ### nvJPEG or nvCOMP not found
 
-GPU JPEG decode (`fb.Jpeg.GPU`, `fb.Jpeg.HARDWARE`) and GPU decompression (`fb.Decompress.GPU`) use NVIDIA
+GPU JPEG decode (`forebay.Jpeg.GPU`, `forebay.Jpeg.HARDWARE`) and GPU decompression (`forebay.Decompress.GPU`) use NVIDIA
 libraries the wheel does not contain. The messages name the pip package:
 
 ```text
 nvJPEG not found (...): install the CUDA toolkit or pip install nvidia-nvjpeg-cu13
-decompress=fb.Decompress.GPU needs nvCOMP: pip install nvidia-libnvcomp-cu13 (CUDA 13) or -cu12
+decompress=forebay.Decompress.GPU needs nvCOMP: pip install nvidia-libnvcomp-cu13 (CUDA 13) or -cu12
 ```
 
 `pip install "forebay[cu12]"` or `"forebay[cu13]"` installs the pair for your driver; a PyTorch or JAX build
-for CUDA brings the same libraries. With `decompress=fb.Decompress.AUTO` (the default) a missing nvCOMP
-selects the CPU path instead of raising. The default JPEG decoder is the CPU one (`fb.Jpeg.CPU`), which
+for CUDA brings the same libraries. With `decompress=forebay.Decompress.AUTO` (the default) a missing nvCOMP
+selects the CPU path instead of raising. The default JPEG decoder is the CPU one (`forebay.Jpeg.CPU`), which
 needs nothing.
 
 ### Building from source
@@ -46,11 +46,11 @@ paths (`to_numpy()`, `to_torch("cpu")`): decode, augmentation and every lane on 
 
 ## Common errors
 
-### `TypeError: Pipeline.image(resize=): strings are not accepted, pass fb.Resize.CPU (got 'cpu')`
+### `TypeError: Pipeline.image(resize=): strings are not accepted, pass forebay.Resize.CPU (got 'cpu')`
 
-Option arguments are members of enums, never strings (`fb.Shuffle.GLOBAL`, `fb.Resize.CPU`, `fb.Jpeg.GPU`,
+Option arguments are members of enums, never strings (`forebay.Shuffle.GLOBAL`, `forebay.Resize.CPU`, `forebay.Jpeg.GPU`,
 ...), and the error names the argument and a valid member. `Plan(shuffle='window')` says
-`strings are not accepted, expected fb.Shuffle.GLOBAL, fb.Shuffle.NONE, fb.Runs, fb.Blocks`. The members of
+`strings are not accepted, expected forebay.Shuffle.GLOBAL, forebay.Shuffle.NONE, forebay.Runs, forebay.Blocks`. The members of
 each are in the [options reference](../reference/options.md).
 
 ### `ValueError: stream 0 is ambiguous: pass 1 for the legacy default stream, 2 for the per-thread one, or a CUstream handle`
@@ -90,11 +90,11 @@ directory: indexing `data/images/cat/001.jpg` into `data/train_ds` looks for
 `data/train_ds/data/images/cat/001.jpg`. Pass absolute paths (`os.path.abspath`) or URIs when the files live
 elsewhere, as the [training example](../examples/train.md) does.
 
-### `RuntimeError: forebay: Pipeline.image(resize=fb.Resize.GPU) needs a CUDA device, and this pipeline runs on the CPU ...`
+### `RuntimeError: forebay: Pipeline.image(resize=forebay.Resize.GPU) needs a CUDA device, and this pipeline runs on the CPU ...`
 
 A GPU-only option on a pipeline that runs on the CPU (`to_numpy()`, `to_torch("cpu")`, or no `to_*()`
 call) raises, naming the option and the way out; forebay never falls back silently. The same message form
-covers `jpeg=GPU` / `HARDWARE`, `decompress=fb.Decompress.GPU`, NVDEC and hybrid video decode, and
+covers `jpeg=GPU` / `HARDWARE`, `decompress=forebay.Decompress.GPU`, NVDEC and hybrid video decode, and
 `gpu_pool_mb`. Drop the option, use its `AUTO` / `CPU` value, or pick a GPU. If you hit it on a machine
 with a GPU, you forgot `to_torch("cuda")`.
 
@@ -145,14 +145,14 @@ By design: the seed is `Plan(seed=)`, 0 by default. Change it per run for differ
 Start with [`pipe.explain()`][forebay.Pipeline.explain] after a few hundred samples: it says whether the loop
 waited on the loader (`loader-bound`) or not (`training-bound`), what the loader spent its time on, and what
 to change. [`pipe.ceiling(step)`][forebay.Pipeline.ceiling] measures the speed no loader change can pass.
-Then [Tuning](../concepts/tuning.md) (`fb.tune`), [baking](../concepts/bake.md) the data at the training
+Then [Tuning](../concepts/tuning.md) (`forebay.tune`), [baking](../concepts/bake.md) the data at the training
 resolution, or the [shuffle](../concepts/shuffle.md) for storage with high latency. The
 [performance page](../concepts/performance.md) walks through them in order. Warm the page cache before
 measuring ([Memory and caching](../concepts/memory.md#the-page-cache)).
 
 ### Does `lookahead` / `threads` / `max_batches_out` fix it?
 
-Rarely. `threads` defaults to the machine's cores and `lookahead` to 4; `fb.tune` measures them and the
+Rarely. `threads` defaults to the machine's cores and `lookahead` to 4; `forebay.tune` measures them and the
 rest of the IO knobs for your pipeline and machine. `max_batches_out` is about memory, not speed.
 
 ## Other libraries
@@ -197,10 +197,10 @@ itself come with `Pipeline.fields(...)` ([Dataset, Plan, Pipeline](../concepts/m
   bytes and requests of each step with no GPU and no IO; query it with SQL
   ([Querying the plan](../guides/plan-view.md)). `pipe.check()` finds specs the data cannot meet before the
   first read.
-- **Why was a sample skipped or replaced?** `fb.debug(log=True)` prints the reason for each; `batch["failures"]`
+- **Why was a sample skipped or replaced?** `forebay.debug(log=True)` prints the reason for each; `batch["failures"]`
   and `batch["skipped"]` count them; `max_failures=` / `max_failure_rate=` on the output stop a run that eats bad
-  data. `fb.debug(no_skip=True)` and `verify=True` are for video decode problems.
-- **Where does the time go?** `with fb.trace("run.json"):` records per-item decode, the lanes' waits and your
+  data. `forebay.debug(no_skip=True)` and `verify=True` are for video decode problems.
+- **Where does the time go?** `with forebay.trace("run.json"):` records per-item decode, the lanes' waits and your
   step as a Chrome trace (open it in ui.perfetto.dev); under Nsight Systems the same spans are NVTX ranges
   ([Explain and check](../concepts/explain.md#trace-and-debug)).
 - **What did my augmentation do to a sample?** `forebay.augment.params(ops, seed, positions, H, W)` returns the

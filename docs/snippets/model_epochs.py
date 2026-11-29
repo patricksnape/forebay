@@ -1,9 +1,9 @@
 import numpy as np
 
-import forebay as fb
+import forebay
 
 # 256 items, 100 per step: an epoch is 2.56 steps.
-pipe = fb.Pipeline(fb.Plan(fb.Dataset("data/ds"), batch=100, seed=0)).image(size=64).to_torch("cuda:0")
+pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=100, seed=0)).image(size=64).to_torch("cuda:0")
 print("len(pipe) =", len(pipe), "; epoch bounds:", [pipe.epoch_bounds(e) for e in range(3)])
 
 # Last.WRAP (the default) never drops items: step 2 (epoch 0's last) already holds the first items of epoch 1.
@@ -16,7 +16,7 @@ for e in range(2):                      # one pass of exactly the steps of an ep
     print("epoch", e, "(step, epochs in it):", steps)
 
 # Last.DROP and Last.PARTIAL: every step holds one epoch's items.
-for last in (fb.Last.DROP, fb.Last.PARTIAL):
-    p = fb.Pipeline(fb.Plan(fb.Dataset("data/ds"), batch=100, seed=0, last=last)).image(size=64).to_torch("cuda:0")
+for last in (forebay.Last.DROP, forebay.Last.PARTIAL):
+    p = forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=100, seed=0, last=last)).image(size=64).to_torch("cuda:0")
     print(last, "epoch bounds:", [p.epoch_bounds(e) for e in range(2)],
           "batch sizes of epoch 0:", [len(b["row"]) for _, b in p.epoch(0)])

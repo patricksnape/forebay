@@ -11,7 +11,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _bench
-import forebay as fb  # noqa: E402
+import forebay  # noqa: E402
 import forebay_loader as L  # noqa: E402
 import open_clip  # noqa: E402
 import webdataset as wds  # noqa: E402
@@ -38,7 +38,7 @@ def canonical(workers):
     return gen()
 
 
-def forebay(pipe):
+def forebay_run(pipe):
     def gen():
         it = iter(pipe.to_torch("cuda:0"))
         try:
@@ -53,10 +53,10 @@ def forebay(pipe):
 asis = L.pipeline(root, B, train=True, tokenizer=tok)
 w, _ = _bench.best_workers(canonical)
 # Baked + tuned: also forebay's Rust tokenizer (the same tokens: check.py), no tokenizer processes.
-baked = _bench.baked(L.pipeline(root, B, train=True, tokenizer=fb.Tokenizer.clip(), tokenize_workers=0), bake_dir)
+baked = _bench.baked(L.pipeline(root, B, train=True, tokenizer=forebay.Tokenizer.clip(), tokenize_workers=0), bake_dir)
 _bench.warm(root, bake_dir)
 _bench.compare("clip_wds", {f"open_clip wds (workers {w})": lambda: canonical(w),
-                            "forebay as-is (tars)": forebay(asis),
-                            "forebay baked + tuned": forebay(baked)})
+                            "forebay as-is (tars)": forebay_run(asis),
+                            "forebay baked + tuned": forebay_run(baked)})
 _bench.profile("clip_wds", "forebay as-is", asis)
 _bench.profile("clip_wds", "forebay baked", baked)

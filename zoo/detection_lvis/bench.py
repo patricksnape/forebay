@@ -3,7 +3,7 @@ B 16): detectron2's sampling ported (RepeatFactorTrainingSampler, AspectRatioGro
 its DatasetMapper's image path (PIL decode, ResizeShortestEdge((640..800 step 32), 1333, choice),
 horizontal flip) and ImageList.from_tensors padding (the batch's largest, divisible by 32) in a
 torch DataLoader (best num_workers) vs forebay on the JPEGs in place (RepeatFactor, Homogeneous
-orientation on a window plan, crop=fb.Crop.SHORT_EDGE). Both deliver uint8 [16, 3, H, W] padded batches.
+orientation on a window plan, crop=forebay.Crop.SHORT_EDGE). Both deliver uint8 [16, 3, H, W] padded batches.
 python zoo/detection_lvis/bench.py LVIS_INDEX"""
 import json
 import os
@@ -77,9 +77,9 @@ class GroupedRFS(torch.utils.data.Sampler):
 
 def canonical(workers):
     meta = json.load(open(os.path.join(uri, "lvis_meta.json")))
-    import forebay as fb
+    import forebay
 
-    a = fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=1)).image().attributes()
+    a = forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=1)).image().attributes()
     landscape = np.asarray([a.names["orient"][c] == "landscape" for c in a["orient"]])
     paths = _bench.source_paths(uri)
     dl = torch.utils.data.DataLoader(Mapper(paths), batch_sampler=GroupedRFS(meta["cats"], landscape),
@@ -91,7 +91,7 @@ def canonical(workers):
     return gen()
 
 
-def forebay(pipe):
+def forebay_run(pipe):
     def gen():
         it = iter(pipe.to_torch("cuda:0"))
         try:
@@ -110,7 +110,7 @@ if __name__ == "__main__":
     # read order; the LVIS annotation sets come along (re-joined by source key).
     bk = _bench.baked(p, os.path.join(os.path.dirname(os.path.abspath(uri)), "lvis-val2017-baked"))
     _bench.compare("detection_lvis", {f"detectron2 mapper (workers {w})": lambda: canonical(w),
-                                      "forebay as-is (JPEGs in place)": forebay(p),
-                                      "forebay baked + tuned": forebay(bk)}, batches=40, warm=6)
+                                      "forebay as-is (JPEGs in place)": forebay_run(p),
+                                      "forebay baked + tuned": forebay_run(bk)}, batches=40, warm=6)
     _bench.profile("detection_lvis", "forebay as-is", p)
     _bench.profile("detection_lvis", "forebay baked", bk)

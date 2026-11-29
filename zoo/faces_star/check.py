@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, HERE)
 from _harness import Report  # noqa: E402
 
-import forebay as fb  # noqa: E402
+import forebay  # noqa: E402
 import forebay_loader as L  # noqa: E402
 import reference as R  # noqa: E402
 
@@ -33,7 +33,7 @@ def ks(a, b):
 
 
 star = R.draws(N, S)
-g = fb.geometric.params(list(L.GEO), 0, np.arange(N), S, S)
+g = forebay.geometric.params(list(L.GEO), 0, np.arange(N), S, S)
 lin = np.linalg.inv(g["affine_inv"])[:, :2, :2]
 f_rot = np.arctan2(lin[:, 1, 0], lin[:, 0, 0])
 f_scale = np.sqrt(np.abs(np.linalg.det(lin)))
@@ -61,7 +61,7 @@ it = iter(raw.to_torch("cuda:0"))
 _, rb = next(it)
 it.close()
 pos = np.asarray(ab["position"])
-pr = fb.geometric.params(list(L.GEO), aug.plan.seed, pos, S, S)
+pr = forebay.geometric.params(list(L.GEO), aug.plan.seed, pos, S, S)
 pix, lmk_err = [], 0.0
 for i in range(len(pos)):
     F = pr["fwd"][i]  # output <- input, continuous coordinates (pixel centres at +0.5)
@@ -100,7 +100,7 @@ def eye_order(pipe, steps=6):
 
 
 no_pairs = L.pipeline(uri, meta, batch=8, augment=False).augment(
-    fb.HFlip(0.5), L.GEO[1], columns=("video",), targets={"lmk": fb.Role.POINTS_INDEX})
+    forebay.HFlip(0.5), L.GEO[1], columns=("video",), targets={"lmk": forebay.Role.POINTS_INDEX})
 r.check("subject's right eye (36) left of left eye (45): with pairs as unaugmented, without pairs not",
         eye_order(aug) > 0.95 and eye_order(no_pairs) < 0.7, raw=eye_order(raw), with_pairs=eye_order(aug),
         without_pairs=eye_order(no_pairs))

@@ -9,7 +9,7 @@ import os
 import numpy as np
 import torch
 
-import forebay as fb
+import forebay
 from PIL import Image
 
 NV = 7306
@@ -51,9 +51,9 @@ class AvaMap:
 
 
 def pipeline(index_uri, capture_dir, cameras, batch=16, seed=0, size=(1024, 667)):
-    return (fb.Pipeline(fb.Plan(fb.Dataset(index_uri), batch=batch, seed=seed))
-            .image(column="image", size=size, crop=fb.Crop.NONE, flip=False)
-            .image(column="avgtex", size=(1024, 1024), crop=fb.Crop.NONE, flip=False)
-            .tensor("verts", fb.DType.FLOAT32, (NV, 3))
+    return (forebay.Pipeline(forebay.Plan(forebay.Dataset(index_uri), batch=batch, seed=seed))
+            .image(column="image", size=size, crop=forebay.Crop.NONE, flip=False)
+            .image(column="avgtex", size=(1024, 1024), crop=forebay.Crop.NONE, flip=False)
+            .tensor("verts", forebay.DType.FLOAT32, (NV, 3))
             .fields("camera", "frame", *[f"pose{k}" for k in range(12)])
             .map(AvaMap(capture_dir, cameras)))

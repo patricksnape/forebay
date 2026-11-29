@@ -19,7 +19,7 @@ them through [`index_table`](ingest.md#a-table-of-files-and-byte-ranges), a Lanc
 
 ## Crop modes
 
-`crop=` is a [`fb.Crop`][forebay.Crop]; each mode says which part of the source becomes the `size` output.
+`crop=` is a [`forebay.Crop`][forebay.Crop]; each mode says which part of the source becomes the `size` output.
 `batch["crop"]` is `float32 [B, 4]`, the box `(x, y, w, h)` of the source each item was cut from (NaN
 without `width` / `height` attributes), which is what moves points and boxes with the image in a
 `.map` stage.
@@ -68,19 +68,19 @@ Where the work happens is a choice with a speed cost and a small pixel differenc
 
 | Option | Values | Meaning |
 |---|---|---|
-| `jpeg=` ([`fb.Jpeg`][forebay.Jpeg]) | `CPU` (default) | decode threads decode only the crop's region with libjpeg-turbo, DCT-scaled toward the output size |
+| `jpeg=` ([`forebay.Jpeg`][forebay.Jpeg]) | `CPU` (default) | decode threads decode only the crop's region with libjpeg-turbo, DCT-scaled toward the output size |
 | | `GPU` | nvJPEG: decode threads run the Huffman decode, the GPU the IDCT and colour conversion of the whole image; CMYK and images nvJPEG cannot decode fall back to the CPU |
 | | `HARDWARE` | a fixed `jpeg_share` of the items (chosen by a hash of their stream position) goes to batched nvJPEG workers (the JPEG engine on A100 / A30 / H100 / L4-class GPUs, nvJPEG's GPU-hybrid decode elsewhere); the rest decode on the CPU as `CPU`. Progressive, 4:1:0 / 4:1:1 and 12-bit JPEGs go to the CPU |
-| `resize=` ([`fb.Resize`][forebay.Resize]) | `AUTO` (default) | `GPU` on a CUDA device, `CPU` when the pipeline runs on the CPU |
+| `resize=` ([`forebay.Resize`][forebay.Resize]) | `AUTO` (default) | `GPU` on a CUDA device, `CPU` when the pipeline runs on the CPU |
 | | `GPU` | decode threads decode only the crop; a kernel resizes on the lane's stream |
 | | `CPU` | decode threads also resize, flip and lay out; the GPU receives a copy (on the CPU path: none). Every crop mode works here: letterbox bars and `SHORT_EDGE` canvases are black where the box leaves the image (its edge pixels weighted as the GPU kernel weighs them), clip boxes past the frame repeat its edge |
 | `dct_scaling=` | `True` (default) | the CPU decode uses 1/2 to 1/8 IDCT scaling when the crop is much larger than the output |
-| `interpolation=` ([`fb.Interpolation`][forebay.Interpolation]) | `BILINEAR` (default) | forebay's footprint-averaged bilinear |
+| `interpolation=` ([`forebay.Interpolation`][forebay.Interpolation]) | `BILINEAR` (default) | forebay's footprint-averaged bilinear |
 | | `BICUBIC` | PIL / torchvision antialiased bicubic (open_clip's and torchvision's default) |
 
-`jpeg=GPU` and `HARDWARE` need `resize=fb.Resize.GPU` and libnvjpeg (from the CUDA toolkit, or
+`jpeg=GPU` and `HARDWARE` need `resize=forebay.Resize.GPU` and libnvjpeg (from the CUDA toolkit, or
 `pip install nvidia-nvjpeg-cu13`). `jpeg_share` is part of the spec, not a tuned knob: it decides which
-decoder an image always gets, and so its pixels (within IDCT rounding); [`fb.tune`][forebay.tune] sweeps
+decoder an image always gets, and so its pixels (within IDCT rounding); [`forebay.tune`][forebay.tune] sweeps
 `Tuning(hw_jpeg_batch, hw_jpeg_workers)` but never the share, and `pipe.explain()` reports how busy each side is.
 
 Comparing every variant against the defaults on one batch:
@@ -103,7 +103,7 @@ difference: bicubic against bilinear differs by more on natural images. Document
 the IDCT's rounding of the CPU decoder, at most 3 levels.
 
 Which to pick is a measurement, not a rule. The zoo's baseline is the default (`CPU` decode, `GPU` resize):
-decoding is then CPU bound at as many threads as cores, which [`fb.tune`][forebay.tune] sets to the machine.
+decoding is then CPU bound at as many threads as cores, which [`forebay.tune`][forebay.tune] sets to the machine.
 On the benchmark machine (RTX 2060 SUPER, which has no hardware JPEG engine) per-image nvJPEG was slower than
 the CPU; the lever there is the engine on A100 / H100 class GPUs with `HARDWARE`, which is not measured
 here ([Performance](../performance/index.md)). `pipe.explain()` says whether the decode threads or the GPU
@@ -111,12 +111,12 @@ bind.
 
 ## Formats
 
-Encoded images are detected per image: `format=fb.ImageFormat.AUTO` (default) takes JPEG and PNG, whatever
+Encoded images are detected per image: `format=forebay.ImageFormat.AUTO` (default) takes JPEG and PNG, whatever
 mix a column holds, and AVIF (`ava256` reads its camera AVIFs through this lane, decoded whole on the CPU).
-`ImageFormat.FBZC` is for columns of FBZC blobs written with [`fb.encode_blob`][forebay.encode_blob]:
-lossless like PNG, and decompressed in chunks on the GPU with nvCOMP (`decompress=fb.Decompress.AUTO` uses
+`ImageFormat.FBZC` is for columns of FBZC blobs written with [`forebay.encode_blob`][forebay.encode_blob]:
+lossless like PNG, and decompressed in chunks on the GPU with nvCOMP (`decompress=forebay.Decompress.AUTO` uses
 it when `nvidia-libnvcomp-cu13` / `-cu12` is installed, else the CPU), so PCIe carries compressed bytes.
-Only FBZC needs `format=`. WebP is a recognised [`fb.Codec`][forebay.Codec] but this lane does not decode it
+Only FBZC needs `format=`. WebP is a recognised [`forebay.Codec`][forebay.Codec] but this lane does not decode it
 (see the limits).
 
 ```python
@@ -163,17 +163,17 @@ without `bucket_of`, `.image(buckets=...)` raises when the pipeline is iterated.
 
 ## Detection canvases
 
-`crop=fb.Crop.SHORT_EDGE` is detectron2's `ResizeShortestEdge(short_edge, max_size, "choice")` followed by
+`crop=forebay.Crop.SHORT_EDGE` is detectron2's `ResizeShortestEdge(short_edge, max_size, "choice")` followed by
 `ImageList` padding: the short side is resized to one of the lengths in `short_edge` (1 to 16 of them,
 drawn per image), the long side is capped at `max_size`, and the images are placed top-left on a canvas
 whose side is rounded up to `size_divisibility`, zeros elsewhere. `batch["image_size"]` is `int64 [B, 2]`,
 the `(h, w)` of each image on the canvas, and flips follow `flip`.
 
-The canvas is the largest resized size in the batch rounded up (a window plan: [`fb.Window`][forebay.Window]),
+The canvas is the largest resized size in the batch rounded up (a window plan: [`forebay.Window`][forebay.Window]),
 else the largest canvas possible: above, `max_size=192` rounded to 32 is 192, and the batch is `192 x 192`
 even though no image fills it. `detection_lvis` uses window plans with `Homogeneous("orient")` for tight
 canvases. `size` is ignored in this mode.
-[`fb.short_edge_sizes`][forebay.short_edge_sizes] recomputes the resized shapes of items from the seed (for
+[`forebay.short_edge_sizes`][forebay.short_edge_sizes] recomputes the resized shapes of items from the seed (for
 boxes in a `.map` stage), and `detection_yolo` uses the mode with `short_edge=max_size=size_divisibility=640`
 to get letterboxed 640 images for its mosaic.
 
@@ -205,7 +205,7 @@ lanes.
 ## Limits
 
 - The image lane yields `uint8` `[B, 3, H, W]` (RGB, channels first). Other layouts, dtypes and
-  normalisation come from `.augment(fb.Normalize(...))` or `.map`.
+  normalisation come from `.augment(forebay.Normalize(...))` or `.map`.
 - Greyscale JPEG / PNG and RGBA PNG are delivered as 3 channels; there is no 4-channel or 16-bit output.
   Formats other than the above are not decoded.
 - `jpeg=GPU` / `HARDWARE` require `resize=GPU`.

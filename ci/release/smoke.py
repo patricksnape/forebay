@@ -16,13 +16,12 @@ sys.modules["jax"] = None  # type: ignore[assignment]
 
 import numpy as np  # noqa: E402
 
-import forebay as fb  # noqa: E402
-import forebay.lance as fl  # noqa: E402
+import forebay  # noqa: E402
+import forebay.lance
 from forebay import _forebay  # noqa: E402
-from forebay.tools.index_files import File, index_table  # noqa: E402
 
 cuda_platform = sys.platform.startswith("linux") or sys.platform == "win32"
-print("forebay", fb.__version__, "on", sys.platform, "(NVIDIA platform)" if _forebay.HAS_CUDA else "(no NVIDIA driver)")
+print("forebay", forebay.__version__, "on", sys.platform, "(NVIDIA platform)" if _forebay.HAS_CUDA else "(no NVIDIA driver)")
 assert _forebay.HAS_CUDA == cuda_platform, "Linux and Windows drive NVIDIA GPUs; macOS has no NVIDIA driver"
 
 with tempfile.TemporaryDirectory() as d:
@@ -32,8 +31,8 @@ with tempfile.TemporaryDirectory() as d:
         with open(p, "wb") as f:
             f.write(bytes([i]) * 16)
         rows.append({"blob": p, "label": i % 4})
-    index_table(os.path.join(d, "ds"), rows, files={"blob": File()})
-    base = fb.Pipeline(fb.Plan(fb.Dataset(os.path.join(d, "ds")), batch=8, seed=0, shuffle=fb.Runs(4))).python(
+    forebay.index.table(os.path.join(d, "ds"), rows, files={"blob": forebay.index.File()})
+    base = forebay.Pipeline(forebay.Plan(forebay.Dataset(os.path.join(d, "ds")), batch=8, seed=0, shuffle=forebay.Runs(4))).python(
         lambda s: {"v": np.frombuffer(s["blob"], np.uint8)[:1].copy()}, threads=2)
     pipe = base.to_numpy(0)
     view = pipe.plan_view(steps=4)
@@ -45,7 +44,7 @@ with tempfile.TemporaryDirectory() as d:
     if _forebay.HAS_CUDA and not _forebay.cuda_driver_present():
         # Without a driver a GPU lane fails with a clear error (not a crash or a panic).
         try:
-            next(iter(fb.Pipeline(fb.Plan(fb.Dataset(os.path.join(d, "ds")), batch=8)).image(size=32).to_numpy(0)))
+            next(iter(forebay.Pipeline(forebay.Plan(forebay.Dataset(os.path.join(d, "ds")), batch=8)).image(size=32).to_numpy(0)))
         except RuntimeError as e:
             assert "no NVIDIA driver found" in str(e), e
         else:
@@ -59,15 +58,15 @@ with tempfile.TemporaryDirectory() as d:
     it.close()
 with tempfile.TemporaryDirectory() as d:
     uri = os.path.join(d, "ds.lance")
-    schema = {"id": np.int64, "image": fl.Blob(), "label": np.int32, "caption": str, "kf": fl.List(np.float32)}
-    with fl.Writer(uri, schema) as w:
+    schema = {"id": np.int64, "image": forebay.lance.Blob(), "label": np.int32, "caption": str, "kf": forebay.lance.List(np.float32)}
+    with forebay.lance.Writer(uri, schema) as w:
         w.write({"id": [0, 1, 2], "image": [b"a" * 10, b"b" * 20, b""], "label": [1, None, 3],
                  "caption": ["x", None, "z"], "kf": [[0.0, 1.5], None, []]})
-    info = fl.info(uri)
+    info = forebay.lance.info(uri)
     assert info.rows == 3 and info.names == ["id", "image", "label", "caption", "kf"], info
     assert [f[2] for f in info.fields] == [False, True, False, False, False], info.fields
-    assert fl.build_manifest(uri, blobs=["image"], columns=["label"])["rows"] == 3
-    lance_view = fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=3, seed=0)).python(
+    assert forebay.lance.build_manifest(uri, blobs=["image"], columns=["label"])["rows"] == 3
+    lance_view = forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=3, seed=0)).python(
         lambda s: {"n": np.frombuffer(s["image"], np.uint8)[:0].copy()}, threads=1).to_numpy(0).plan_view(steps=1)
     assert len(lance_view.sql("SELECT * FROM samples")) == 3
 print("ok", "(iterated on the GPU)" if gpu else "(iterated on the CPU: no GPU)")

@@ -4,8 +4,8 @@ The column (captions, prompts, transcripts) goes through deterministic per-use t
 tokenizer.
 
 ```python
-pipe = (fb.Pipeline(plan).image(size=224)
-        .text("txt", fb.Choice("\n"), fb.TagShuffle(keep=1), fb.CaptionDropout(0.05),
+pipe = (forebay.Pipeline(plan).image(size=224)
+        .text("txt", forebay.Choice("\n"), forebay.TagShuffle(keep=1), forebay.CaptionDropout(0.05),
               tokenizer=open_clip.get_tokenizer("ViT-B-32")))
 for step, b in pipe:  # b["txt"]: list[str]; b["txt_tokens"]: the tokenizer's output
     ...
@@ -302,7 +302,7 @@ class Tokenizer:
     returns int64 `[len(texts), max_length]`, truncated keeping the special tokens and padded with `pad_id`.
 
     ```python
-    .text("txt", tokenizer=fb.Tokenizer.clip())  # open_clip's ViT tokenization, 77 tokens
+    .text("txt", tokenizer=forebay.Tokenizer.clip())  # open_clip's ViT tokenization, 77 tokens
     ```
 
     Args:
@@ -389,7 +389,7 @@ class Text:
         ops: The text ops, run in order.
         seed: The plan seed.
         source: The dataset or pack the column is read from.
-        tokenizer: A callable from a list of texts to an array or tensor, or an `fb.Tokenizer`. `None`: no
+        tokenizer: A callable from a list of texts to an array or tensor, or an `forebay.Tokenizer`. `None`: no
             tokens.
         out: The batch key of the tokens. `None`: `<column>_tokens`.
         workers: Tokenizer processes. 0: tokenize in the calling process.

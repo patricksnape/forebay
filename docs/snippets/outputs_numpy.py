@@ -1,7 +1,7 @@
-import forebay as fb
+import forebay
 
-plan = fb.Plan(fb.Dataset("data/ds"), batch=16, seed=0, shuffle=fb.Shuffle.NONE)
-pipe = fb.Pipeline(plan).image(size=128, crop=fb.Crop.CENTER).to_numpy(0)   # no torch, no JAX
+plan = forebay.Plan(forebay.Dataset("data/ds"), batch=16, seed=0, shuffle=forebay.Shuffle.NONE)
+pipe = forebay.Pipeline(plan).image(size=128, crop=forebay.Crop.CENTER).to_numpy(0)   # no torch, no JAX
 
 for step, batch in pipe:
     img = batch["image"]                    # numpy uint8 [16, 3, 128, 128], copied to the host

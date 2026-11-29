@@ -17,7 +17,7 @@ sys.path.insert(0, HERE)
 import _bench  # noqa: E402
 import forebay_loader as L  # noqa: E402
 
-import forebay as fb  # noqa: E402
+import forebay  # noqa: E402
 import reference as R  # noqa: E402
 
 
@@ -66,7 +66,7 @@ def canonical(workers):
     return gen()
 
 
-def forebay(pipe):
+def forebay_run(pipe):
     def gen():
         it = iter(pipe.to_torch("cuda:0"))
         try:
@@ -80,20 +80,19 @@ def forebay(pipe):
 
 if __name__ == "__main__":
     if not os.path.exists(os.path.join(index_dir, "_forebay")):
-        from forebay.tools.index_files import index_files
 
-        index_files(index_dir, os.path.join(mp4s, "*.mp4"), column="media")
+        forebay.index.files(index_dir, os.path.join(mp4s, "*.mp4"), column="media")
     w, _ = _bench.best_workers(canonical, options=(4, 8, 12), batches=15, warm=3)
     asis, ing = L.pipeline(index_dir, V), L.pipeline(lance_uri, V)
     # The 3 crops of a clip are 3 units: without the decoded pool each decodes the clip again.
-    pool = fb.Tuning(gpu_pool_mb=256)
+    pool = forebay.Tuning(gpu_pool_mb=256)
     asis_p, ing_p = asis.tuned(pool), ing.tuned(pool)
-    ing_h = L.pipeline(lance_uri, V, decode=fb.VideoDecode.HYBRID).tuned(pool)
+    ing_h = L.pipeline(lance_uri, V, decode=forebay.VideoDecode.HYBRID).tuned(pool)
     _bench.compare("video_multiview", {f"mmaction-style decord (workers {w})": lambda: canonical(w),
-                                       "forebay as-is (mp4 files)": forebay(asis),
-                                       "forebay as-is + decoded pool": forebay(asis_p),
-                                       "forebay ingested + decoded pool": forebay(ing_p),
-                                       "forebay ingested + pool + hybrid decode": forebay(ing_h)}, batches=30, warm=4)
+                                       "forebay as-is (mp4 files)": forebay_run(asis),
+                                       "forebay as-is + decoded pool": forebay_run(asis_p),
+                                       "forebay ingested + decoded pool": forebay_run(ing_p),
+                                       "forebay ingested + pool + hybrid decode": forebay_run(ing_h)}, batches=30, warm=4)
     _bench.profile("video_multiview", "forebay as-is", asis)
     _bench.profile("video_multiview", "forebay as-is + pool", asis_p)
     _bench.profile("video_multiview", "forebay ingested + pool + hybrid", ing_h)

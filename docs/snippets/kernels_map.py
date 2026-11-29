@@ -4,9 +4,9 @@ import numpy as np
 import torch
 from PIL import Image
 
-import forebay as fb
+import forebay
 
-plan = fb.Plan(fb.Dataset("data/shapes/ds"), batch=8, seed=0)
+plan = forebay.Plan(forebay.Dataset("data/shapes/ds"), batch=8, seed=0)
 
 
 # --- .map: batch -> batch, on the GPU. Queue GPU work only; it runs on a side stream, overlapped.
@@ -19,7 +19,7 @@ def batch_mean(batch):                       # a host sync (.item()): not overla
     return {**batch, "batch_mean": batch["image"].float().mean().item()}
 
 
-pipe = (fb.Pipeline(plan).image(size=64, crop=fb.Crop.CENTER)
+pipe = (forebay.Pipeline(plan).image(size=64, crop=forebay.Crop.CENTER)
         .map(add_stats)
         .map(batch_mean, overlap=False)      # the flag applies to all map stages: both run inline
         .to_torch("cuda:0"))
@@ -34,7 +34,7 @@ def decode(sample):
     return {"img": np.asarray(img), "gain": sample["rng"].uniform(0.5, 1.5)}    # rng: seeded per use
 
 
-py = fb.Pipeline(plan).python(decode, columns=["image"], threads=4, device="cuda:0").to_torch("cuda:0")
+py = forebay.Pipeline(plan).python(decode, columns=["image"], threads=4, device="cuda:0").to_torch("cuda:0")
 for step, batch in py:
     print(".python:", {k: (tuple(v.shape), str(v.dtype), v.device.type) for k, v in batch.items() if k in ("img", "gain")})
     break

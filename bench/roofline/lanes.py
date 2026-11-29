@@ -82,7 +82,6 @@ def run(it, batches, warmup, size_of=nbytes, sync=True):
 
 
 def sintel_view(train, scratch, flow_only):
-    from forebay.tools.index_files import File, index_table
 
     root = os.path.join(scratch, "roofline-sintel" + ("-flow" if flow_only else ""))
     rows = []
@@ -92,10 +91,10 @@ def sintel_view(train, scratch, flow_only):
             for i in range(len(fr) - 1):
                 rows.append({"img1": fr[i], "img2": fr[i + 1],
                              "flow": os.path.join(train, "flow", scene, os.path.basename(fr[i])[:-4] + ".flo")})
-    files = {"flow": File(offset=12)} if flow_only else {"img1": File(), "img2": File(), "flow": File(offset=12)}
+    files = {"flow": fb.index.File(offset=12)} if flow_only else {"img1": fb.index.File(), "img2": fb.index.File(), "flow": fb.index.File(offset=12)}
     if not os.path.exists(os.path.join(root, "_forebay", "rows.arrow")):
         os.makedirs(root, exist_ok=True)
-        index_table(root, rows, files=files)
+        fb.index.table(root, rows, files=files)
     paths = sorted({r[c] for r in rows for c in files})
     return root, paths
 

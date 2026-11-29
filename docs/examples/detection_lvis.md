@@ -15,10 +15,10 @@ Data: `python zoo/detection_lvis/prepare.py COCO_VAL2017 LVIS_V1_VAL_JSON OUT` (
 --8<-- "zoo/detection_lvis/forebay_loader.py"
 ```
 
-- [`fb.RepeatFactor("cats", thresh=...)`][forebay.RepeatFactor] gives detectron2's repeat factors; an epoch holds `sum(r)` uses.
-- [`fb.Homogeneous("orient")`][forebay.Homogeneous] keeps one orientation per batch; it needs a [`fb.Window`][forebay.Window] plan.
-- `train_pipeline`: [`Pipeline.image`][forebay.Pipeline.image] with `crop=fb.Crop.SHORT_EDGE`, a drawn short side, `max_size` and `size_divisibility=32`. Each image is placed top-left on a per-batch canvas (the batch's largest image, rounded up to 32, computed from the manifest sizes before reading), zeros elsewhere; `batch["image_size"]` holds each image's `(h, w)`.
-- `instances_pipeline`: image batches report each item's source rectangle and flip (`batch["crop"]`, `batch["flip"]`); the `Instances` map stage moves boxes and polygons with `fb.geometric.crop_boxes` / `crop_points` using [`fb.source_rows`][forebay.source_rows] to find each image's annotations.
+- [`forebay.RepeatFactor("cats", thresh=...)`][forebay.RepeatFactor] gives detectron2's repeat factors; an epoch holds `sum(r)` uses.
+- [`forebay.Homogeneous("orient")`][forebay.Homogeneous] keeps one orientation per batch; it needs a [`forebay.Window`][forebay.Window] plan.
+- `train_pipeline`: [`Pipeline.image`][forebay.Pipeline.image] with `crop=forebay.Crop.SHORT_EDGE`, a drawn short side, `max_size` and `size_divisibility=32`. Each image is placed top-left on a per-batch canvas (the batch's largest image, rounded up to 32, computed from the manifest sizes before reading), zeros elsewhere; `batch["image_size"]` holds each image's `(h, w)`.
+- `instances_pipeline`: image batches report each item's source rectangle and flip (`batch["crop"]`, `batch["flip"]`); the `Instances` map stage moves boxes and polygons with `forebay.geometric.crop_boxes` / `crop_points` using [`forebay.source_rows`][forebay.source_rows] to find each image's annotations.
 
 ## Checked against the canonical loader
 `python zoo/detection_lvis/check.py OUT`, 4 epochs, batch 16.

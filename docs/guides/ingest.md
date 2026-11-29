@@ -31,7 +31,7 @@ All of them take an S3 location: see [Object stores](#object-stores).
 
 ## Files and folders
 
-[`index_files`][forebay.tools.index_files.index_files] takes a glob, a `.txt` / `.lst` / `.list` file with
+[`forebay.index.files`][forebay.index.files] takes a glob, a `.txt` / `.lst` / `.list` file with
 one path per line, or a Python list. `label="parent"` adds `label` (codes of the sorted parent directory
 names) and `class` (the names), as torchvision's `ImageFolder`.
 
@@ -41,7 +41,7 @@ names) and `class` (the names), as torchvision's `ImageFolder`.
 
 ```text
 ['class', 'label'] 256 rows
-{'image': Kind(codec=fb.Codec.JPEG, role=fb.Role.IMAGE, dtype=None, shape=None)}
+{'image': Kind(codec=forebay.Codec.JPEG, role=forebay.Role.IMAGE, dtype=None, shape=None)}
 cat <- name of the first row's class
 0 (4, 3, 64, 64) ['crop', 'epoch', 'failures', 'label', 'photo', 'position', 'row', 'skipped']
 ```
@@ -52,8 +52,8 @@ cat <- name of the first row's class
     A relative path listed as a file (a list for `index_files`, a `File()` column of `index_table`) is
     taken relative to the *dataset directory*, not the working directory. Write file paths absolute
     (`os.path.abspath(...)`) when they are relative to where you run. Globs are expanded from the working
-    directory and stored absolute. The dataset location itself (`index_files("data/ds", ...)`,
-    `fb.Dataset("data/ds")`) may be relative.
+    directory and stored absolute. The dataset location itself (`forebay.index.files("data/ds", ...)`,
+    `forebay.Dataset("data/ds")`) may be relative.
 
 Indexing reads no pixels. For video files it runs `ffprobe` once per file and stores forebay's media index
 beside the manifest (`<dataset>/_forebay_media/`), together with the planner columns `duration`, `fps`,
@@ -63,7 +63,7 @@ From the command line: `python -m forebay.tools.index_files DATASET 'images/**/*
 
 ## A table of files and byte ranges
 
-[`index_table`][forebay.tools.index_files.index_table] is the general case: a table whose columns are files
+[`forebay.index.table`][forebay.index.table] is the general case: a table whose columns are files
 (`File()` columns) or other attributes. Use it for anything that is not "one file per row, label from the
 folder":
 
@@ -88,7 +88,7 @@ as attributes. `rows=` also accepts a path to a `.csv`, `.parquet` or `.jsonl` f
 
 ## WebDataset shards
 
-`forebay.tools.index_shards.index(root)` scans every `.tar` (or stored `.zip`) under `root` once, reading
+[`forebay.index.shards(root)`][forebay.index.shards] scans every `.tar` (or stored `.zip`) under `root` once, reading
 headers with ranged reads, and groups members into samples by key (`dir/abc.jpg` and `dir/abc.cls` are
 sample `dir/abc`). Image members become the `image` blob column, `.cls` the integer `label`, and small
 text members (`.txt`, `.json`, `.caption`, `.id`) string columns named by extension; other binary members get a
@@ -110,7 +110,7 @@ Command line: `python -m forebay.tools.index_shards ROOT --pattern '*.tar'`.
 
 ## TFRecord and lines
 
-`forebay.tools.index_records.index_tfrecord` indexes TFRecord files holding `tf.Example`s. Each record is
+[`forebay.index.tfrecord`][forebay.index.tfrecord] indexes TFRecord files holding `tf.Example`s. Each record is
 parsed once, here, with no TensorFlow or protobuf, to find where its features' bytes are. `features` maps
 a feature key to what it becomes:
 
@@ -166,8 +166,8 @@ python -m forebay.tools.ingest_parquet data/lance_pq 'data/pq/*.parquet' --blob 
 ```
 
 ```python
-ds = fb.Dataset("data/lance_pq")
-pipe = fb.Pipeline(fb.Plan(ds, batch=4, seed=0)).image(size=32).to_numpy(0)
+ds = forebay.Dataset("data/lance_pq")
+pipe = forebay.Pipeline(forebay.Plan(ds, batch=4, seed=0)).image(size=32).to_numpy(0)
 # image uint8 [4, 3, 32, 32]
 ```
 
@@ -211,7 +211,7 @@ oversized sources; `--transcode-audio flac|aac` remuxes audio forebay cannot dec
 
 These read real media folders and take a while, so they are not part of the docs' tested snippets.
 Both examples above were run on toy data and read back through `Pipeline.image` and `Pipeline.tensor`.
-The `Dataset` is then `fb.Dataset("data/lance_img")`.
+The `Dataset` is then `forebay.Dataset("data/lance_img")`.
 
 ## Volumes
 
@@ -247,7 +247,7 @@ individual batches vary because batches are draws, not quotas ([Sampling and bal
 
 ## Video folders without ingest
 
-`fb.Dataset(path, kind=fb.SourceKind.FOLDER)` treats a plain folder of videos (local or `s3://`) as a
+`forebay.Dataset(path, kind=forebay.SourceKind.FOLDER)` treats a plain folder of videos (local or `s3://`) as a
 dataset with no ingest step. Labels come from the first sub-directory. Indexes are built on first touch
 with `ffprobe` (S3 objects are downloaded whole for it) and cached in `~/.cache/forebay/index`.
 `pipe.explain()` says what that costs and what ingesting would save. For anything beyond a first run,
@@ -267,8 +267,8 @@ See [Video](video.md) for the video lane.
 
 ## Image packs
 
-[`fb.build_pack(root, out)`][forebay.build_pack] packs an ImageFolder tree into `images.pack` +
-`images.idx` in a random order, and [`fb.Pack`][forebay.Pack] is the source. A pack is the simplest
+[`forebay.build_pack(root, out)`][forebay.build_pack] packs an ImageFolder tree into `images.pack` +
+`images.idx` in a random order, and [`forebay.Pack`][forebay.Pack] is the source. A pack is the simplest
 single-file layout; it is what [Shuffling and IO cost](../concepts/shuffle.md) uses to show what each
 shuffle reads.
 
@@ -293,10 +293,10 @@ Every indexer accepts `s3://bucket/prefix` locations (`gs://` and `http(s)://` l
 dataset is opened with the same endpoint:
 
 ```python
-from forebay.tools.index_files import index_files
+import forebay
 
-index_files("s3://bucket/ds", "s3://bucket/ds/train/**/*.jpg", label="parent", endpoint="http://minio:9000")
-ds = fb.Dataset("s3://bucket/ds", endpoint="http://minio:9000", region="us-east-1")
+forebay.index.files("s3://bucket/ds", "s3://bucket/ds/train/**/*.jpg", label="parent", endpoint="http://minio:9000")
+ds = forebay.Dataset("s3://bucket/ds", endpoint="http://minio:9000", region="us-east-1")
 ```
 
 For `http(s)://` datasets the indexers write the manifest to `out=` (a local directory you then serve);
@@ -305,19 +305,19 @@ come from the usual AWS environment. This example needs a bucket, so it is not r
 
 ## Blobs, codecs and kinds
 
-A blob column is bytes the lanes decode by **kind**: a [`fb.Kind`][forebay.Kind] with a
+A blob column is bytes the lanes decode by **kind**: a [`forebay.Kind`][forebay.Kind] with a
 [`Codec`][forebay.Codec] (`JPEG`, `PNG`, `WEBP`, `AVIF`, `FBZC`, `RAW`, `NPY`, `H264`, `HEVC`, `FLAC`,
 `WAV`, `AAC`, `UTF8`, `OPAQUE`), a `Role` (how the column behaves under joint geometric transforms: image,
 mask, vector field, depth, points, boxes) and, for raw tensors, `dtype` and `shape`. The indexers infer
 the kind from the extension (`.jpg` is a JPEG image, a `.flo` read at offset 12 is raw `float32` vector
 field, `.npy`, `.mp4`, `.flac`, ...); anything unknown is `OPAQUE`, handed to `.python()` as bytes.
-[`fb.kinds(ds)`][forebay.kinds] reads them; [`fb.set_kinds(ds, {...})`][forebay.set_kinds] records
+[`forebay.kinds(ds)`][forebay.kinds] reads them; [`forebay.set_kinds(ds, {...})`][forebay.set_kinds] records
 corrections in `_forebay/kinds.json` without touching the manifest.
 
-[`fb.encode_blob`][forebay.encode_blob] / [`fb.decode_blob`][forebay.decode_blob] write and read forebay's
+[`forebay.encode_blob`][forebay.encode_blob] / [`forebay.decode_blob`][forebay.decode_blob] write and read forebay's
 own exact, chunked compression (FBZC): chunks decompress on the GPU with nvCOMP, so PCIe carries
 compressed bytes. It suits what JPEG cannot hold: lossless images (`uint8 [H, W, 3]`, read with
-`.image(format=fb.ImageFormat.FBZC)`), float32 optical flow, masks. `level=3` encodes fast, `19` is about
+`.image(format=forebay.ImageFormat.FBZC)`), float32 optical flow, masks. `level=3` encodes fast, `19` is about
 10% smaller for images and much slower.
 
 ```python
@@ -326,8 +326,8 @@ compressed bytes. It suits what JPEG cannot hold: lossless images (`uint8 [H, W,
 
 ```text
 29406 bytes encoded of 32768 ; exact: True
-Kind(codec=fb.Codec.JPEG, role=fb.Role.IMAGE, dtype=None, shape=None)
-fb.Codec.OPAQUE
+Kind(codec=forebay.Codec.JPEG, role=forebay.Role.IMAGE, dtype=None, shape=None)
+forebay.Codec.OPAQUE
 ```
 
 The random flow in the example is a worst case for compression; smooth fields compress much better.

@@ -1,15 +1,15 @@
 # Two experiments in one process on one GPU: each running pipeline owns its threads and buffers, so split the threads.
 import torch
 
-import forebay as fb
+import forebay
 from forebay.host import cores
 
-ds = fb.Dataset("data/ds")
+ds = forebay.Dataset("data/ds")
 
 
 def pipe(seed, threads):
-    return (fb.Pipeline(fb.Plan(ds, batch=64, seed=seed)).image(size=224)
-            .augment(fb.HFlip(0.5), fb.Normalize((0.5,) * 3, (0.25,) * 3))
+    return (forebay.Pipeline(forebay.Plan(ds, batch=64, seed=seed)).image(size=224)
+            .augment(forebay.HFlip(0.5), forebay.Normalize((0.5,) * 3, (0.25,) * 3))
             .to_torch("cuda:0", threads=threads))
 
 

@@ -38,9 +38,9 @@ class Kind:
     """What a column holds: how its bytes decode, how it transforms, and (raw tensors) its layout.
 
     Args:
-        codec: How the bytes decode ([`fb.Codec`][forebay.Codec]).
-        role: How the column behaves under joint geometric transforms ([`fb.Role`][forebay.Role]).
-        dtype: Element type of a raw tensor: an [`fb.DType`][forebay.DType] or a NumPy / torch / JAX dtype.
+        codec: How the bytes decode ([`forebay.Codec`][forebay.Codec]).
+        role: How the column behaves under joint geometric transforms ([`forebay.Role`][forebay.Role]).
+        dtype: Element type of a raw tensor: an [`forebay.DType`][forebay.DType] or a NumPy / torch / JAX dtype.
             `None`: variable or decoded.
         shape: Shape of a raw tensor. `None`: variable or decoded.
 
@@ -143,7 +143,7 @@ def set_kinds(ds: "str | Dataset | Pack", mapping: Mapping[str, Kind]) -> dict[s
         `kinds(ds)`, after the update.
 
     Raises:
-        TypeError: A value of `mapping` is not an `fb.Kind`.
+        TypeError: A value of `mapping` is not an `forebay.Kind`.
         ValueError: The dataset is read-only (`http`).
     """
     from forebay.tools import _manifest as M
@@ -153,7 +153,7 @@ def set_kinds(ds: "str | Dataset | Pack", mapping: Mapping[str, Kind]) -> dict[s
     cur = _read_json(uri, "kinds.json", endpoint) or {}
     for c, k in mapping.items():
         if not isinstance(k, Kind):
-            raise TypeError(f"set_kinds: {c!r} -> {k!r}: pass an fb.Kind")
+            raise TypeError(f"set_kinds: {c!r} -> {k!r}: pass an forebay.Kind")
     cur.update({c: k.as_dict() for c, k in mapping.items()})
     data = json.dumps(cur, indent=1).encode()
     if M.split(uri)[0] in ("http", "https"):

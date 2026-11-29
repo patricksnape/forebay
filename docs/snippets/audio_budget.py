@@ -1,14 +1,14 @@
 import itertools
 
-import forebay as fb
+import forebay
 
-ds = fb.Dataset("data/ads")   # 24 clips: 4 each of 1, 2, ... 6 s
-plan = fb.Plan(ds, batch=8, seed=0)            # at most 8 clips per batch
+ds = forebay.Dataset("data/ads")   # 24 clips: 4 each of 1, 2, ... 6 s
+plan = forebay.Plan(ds, batch=8, seed=0)            # at most 8 clips per batch
 
 # Duration buckets [<2), [2, 4), [4, 6), [6, ...) s; each batch holds clips of one bucket, as many as fit
 # in 12 s of padded audio (clips x the longest clip).
-pipe = (fb.Pipeline(plan)
-        .audio(rate=16000, buckets=(2, 4, 6), budget=fb.Budget(seconds=12.0, flush_epochs=True))
+pipe = (forebay.Pipeline(plan)
+        .audio(rate=16000, buckets=(2, 4, 6), budget=forebay.Budget(seconds=12.0, flush_epochs=True))
         .to_torch("cuda:0"))
 for step, b in itertools.islice(pipe, 6):
     n, t = b["audio"].shape

@@ -4,7 +4,7 @@ Shards may be local, on s3:// (listed by pattern) or http(s):// (pass the shard 
 indexing reads only headers, with ranged reads.
 
     python -m forebay.tools.index_shards ROOT [--pattern '*.tar'] [--image-ext jpg,jpeg,png,webp]
-    forebay.tools.index_shards.index(ROOT, pattern="*.tar")
+    forebay.index.shards(ROOT, pattern="*.tar")
 
 Every shard under ROOT matching `pattern` (recursive) is scanned once for its members' byte ranges;
 members group into samples by key (the member path up to the first '.' of its file name:

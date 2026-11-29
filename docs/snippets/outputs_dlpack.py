@@ -1,9 +1,9 @@
 import cupy as cp
 
-import forebay as fb
+import forebay
 
-plan = fb.Plan(fb.Dataset("data/ds"), batch=16, seed=0)
-pipe = fb.Pipeline(plan).image(size=128).to_dlpack(0)
+plan = forebay.Plan(forebay.Dataset("data/ds"), batch=16, seed=0)
+pipe = forebay.Pipeline(plan).image(size=128).to_dlpack(0)
 
 for step, batch in pipe:
     t = batch["image"]                      # forebay GpuTensor: shape, dtype, strides, nbytes

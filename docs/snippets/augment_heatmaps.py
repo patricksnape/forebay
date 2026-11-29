@@ -1,7 +1,7 @@
 import numpy as np
 import torch
 
-import forebay as fb
+import forebay
 
 annot = np.load("data/shapes/annot.npz")
 
@@ -12,10 +12,10 @@ class Points:
         return {**b, "points": torch.from_numpy(annot["points"][rows]).to(b["image"].device)}   # float [B, 3, 2]
 
 
-plan = fb.Plan(fb.Dataset("data/shapes/ds"), batch=8, seed=0, shuffle=fb.Shuffle.NONE)
-pipe = (fb.Pipeline(plan).image(size=128, crop=fb.Crop.NONE, flip=False).map(Points())
-        .augment(fb.HFlip(0.5, pairs=((0, 1),)), fb.RandomAffine(degrees=20), targets={"points": fb.Role.POINTS})
-        .heatmaps(fb.Heatmaps(column="points", sigma=2.0, stride=4, coords=fb.Coords.CONTINUOUS))
+plan = forebay.Plan(forebay.Dataset("data/shapes/ds"), batch=8, seed=0, shuffle=forebay.Shuffle.NONE)
+pipe = (forebay.Pipeline(plan).image(size=128, crop=forebay.Crop.NONE, flip=False).map(Points())
+        .augment(forebay.HFlip(0.5, pairs=((0, 1),)), forebay.RandomAffine(degrees=20), targets={"points": forebay.Role.POINTS})
+        .heatmaps(forebay.Heatmaps(column="points", sigma=2.0, stride=4, coords=forebay.Coords.CONTINUOUS))
         .to_torch("cuda:0"))
 _, b = next(iter(pipe))
 hm, pts = b["heatmap"], b["points"]

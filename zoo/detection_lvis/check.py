@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _harness import Report, expected_tv, frequencies, tv  # noqa: E402
 
-import forebay as fb  # noqa: E402
+import forebay  # noqa: E402
 from forebay.spec import RepeatFactor  # noqa: E402
 import forebay_loader  # noqa: E402
 import reference  # noqa: E402

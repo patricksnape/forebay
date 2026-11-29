@@ -5,15 +5,15 @@ lets forebay plan ahead, resume exactly and give the same batches on any number 
 
 | object | job | contract |
 |---|---|---|
-| [`fb.Dataset`][forebay.Dataset] (or [`fb.Pack`][forebay.Pack]) | says where the data is | a frozen description; constructing it reads nothing |
-| [`fb.Plan`][forebay.Plan] | says what each step contains: which items, in what order | a frozen, pure function of its arguments; does no IO |
-| [`fb.Pipeline`][forebay.Pipeline] | says how each step is produced and where it goes | immutable: every builder method returns a new pipeline |
+| [`forebay.Dataset`][forebay.Dataset] (or [`forebay.Pack`][forebay.Pack]) | says where the data is | a frozen description; constructing it reads nothing |
+| [`forebay.Plan`][forebay.Plan] | says what each step contains: which items, in what order | a frozen, pure function of its arguments; does no IO |
+| [`forebay.Pipeline`][forebay.Pipeline] | says how each step is produced and where it goes | immutable: every builder method returns a new pipeline |
 
 ```python
-import forebay as fb
+import forebay
 
-plan = fb.Plan(fb.Dataset("data/ds"), batch=64, seed=0)
-pipe = fb.Pipeline(plan).image(size=64).to_torch("cuda:0")
+plan = forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0)
+pipe = forebay.Pipeline(plan).image(size=64).to_torch("cuda:0")
 ```
 
 The [first pipeline](../getting-started/first-pipeline.md) shows this end to end. This page is about
@@ -79,7 +79,7 @@ it reads the contiguous slice `batch // size` of every global batch (`batch` mus
 can be stopped on 8 GPUs and continued on 2 (see the previous example), and an 8-GPU run and a 1-GPU
 run of the same plan see the same samples in the same global order.
 
-With a torch `DeviceMesh`, [`fb.data_parallel`][forebay.data_parallel] returns `(size, rank)` along the
+With a torch `DeviceMesh`, [`forebay.data_parallel`][forebay.data_parallel] returns `(size, rank)` along the
 mesh dimensions that shard data. Ranks that differ only along tensor, pipeline or context dimensions get
 the same data:
 
@@ -101,13 +101,13 @@ several GPUs passes a list of devices to `.to_torch([...])`: device `i` is data-
 ## Epochs
 
 The plan is a stream of steps. What happens at an epoch's end, when the epoch's length is not a multiple
-of the global batch, is the plan's `last` ([`fb.Last`][forebay.options.Last]):
+of the global batch, is the plan's `last` ([`forebay.Last`][forebay.options.Last]):
 
 | `Plan(last=)` | the epoch's last step | every item once per epoch | every batch full |
 |---|---|---|---|
-| `fb.Last.WRAP` (default) | carries on into the next epoch's first items; a step belongs to the epoch of its first item | yes | yes |
-| `fb.Last.DROP` | skipped: up to `batch - 1` items sit out the epoch (a different few each epoch when shuffled) | no | yes |
-| `fb.Last.PARTIAL` | holds only the epoch's remaining items, a smaller batch | yes | no |
+| `forebay.Last.WRAP` (default) | carries on into the next epoch's first items; a step belongs to the epoch of its first item | yes | yes |
+| `forebay.Last.DROP` | skipped: up to `batch - 1` items sit out the epoch (a different few each epoch when shuffled) | no | yes |
+| `forebay.Last.PARTIAL` | holds only the epoch's remaining items, a smaller batch | yes | no |
 
 `WRAP` suits training (no item is lost and no step is short). `PARTIAL` is exact evaluation: one pass is
 every item exactly once. Each batch's `epoch` holds its items' epochs. On a data-parallel plan, a `PARTIAL`
@@ -128,8 +128,8 @@ step 2 items per epoch: [56, 44]
 step 3 items per epoch: [0, 100]
 epoch 0 (step, epochs in it): [(0, [0]), (1, [0]), (2, [0, 1])]
 epoch 1 (step, epochs in it): [(3, [1]), (4, [1]), (5, [1, 2])]
-fb.Last.DROP epoch bounds: [(0, 2), (2, 4)] batch sizes of epoch 0: [100, 100]
-fb.Last.PARTIAL epoch bounds: [(0, 3), (3, 6)] batch sizes of epoch 0: [100, 100, 56]
+forebay.Last.DROP epoch bounds: [(0, 2), (2, 4)] batch sizes of epoch 0: [100, 100]
+forebay.Last.PARTIAL epoch bounds: [(0, 3), (3, 6)] batch sizes of epoch 0: [100, 100, 56]
 ```
 
 | call | gives |
@@ -145,7 +145,7 @@ makes them so (`RepeatFactor`, window plans: [Sampling and balance](sampling.md)
 bounds rather than assuming one length.
 
 !!! warning "Budget batching"
-    With [`fb.Budget`][forebay.Budget] (batches sized by a budget, not a count) `epoch_bounds`,
+    With [`forebay.Budget`][forebay.Budget] (batches sized by a budget, not a count) `epoch_bounds`,
     `steps_per_epoch` and `len(pipe)` count steps of the full `Plan.batch` size, not the variable batches,
     so they are far too small. Count steps with `plan_view` instead
     ([Sampling and balance](sampling.md#budget-batching)).
@@ -231,7 +231,7 @@ loop. Three limits of this:
   the lanes' failure counters.
 - A multi-lane batch (two image columns, several cameras) needs every item readable in every lane, since
   the lanes must agree on the items; there a skipped item is an error rather than a refill.
-- [`fb.OnError`][forebay.OnError] is the policy of [`Pipeline.python`][forebay.Pipeline.python] only:
+- [`forebay.OnError`][forebay.OnError] is the policy of [`Pipeline.python`][forebay.Pipeline.python] only:
   `RAISE` (default) raises your function's exception, `REPLACE` counts it as a failure and fills the
   slot like any other.
 
@@ -268,7 +268,7 @@ loop.
 - `max_batches_out` is how many finished batches the lanes hold out at once: the size of the buffer
   pool. `io_limit` is the number of concurrent IO requests. `prefetch` is how many batches are gathered
   (and mapped) ahead on helper threads.
-- Every one of these can be set on the output call, and a saved [`fb.Tuning`](tuning.md) overrides them
+- Every one of these can be set on the output call, and a saved [`forebay.Tuning`](tuning.md) overrides them
   with values measured for the machine.
 
 A batch is handed over without the CPU waiting for the GPU. Each batch has a *ready event* recorded on

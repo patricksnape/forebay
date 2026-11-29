@@ -12,8 +12,8 @@ An epoch is long enough to cover the largest class.
 --8<-- "zoo/metric_learning/forebay_loader.py"
 ```
 
-- [`fb.Balance("label")`][forebay.Balance] makes every class equally frequent.
-- [`fb.PerBatch("label", k=m)`][forebay.PerBatch] composes each batch of `batch / m` classes with `m` distinct rows each. A rule needs a window plan, so the plan carries a [`fb.Window`][forebay.Window].
+- [`forebay.Balance("label")`][forebay.Balance] makes every class equally frequent.
+- [`forebay.PerBatch("label", k=m)`][forebay.PerBatch] composes each batch of `batch / m` classes with `m` distinct rows each. A rule needs a window plan, so the plan carries a [`forebay.Window`][forebay.Window].
 - `epoch_size` sets the epoch length (MPerClassSampler's rule: enough batches to cover the largest class).
 - [`Pipeline.image`][forebay.Pipeline.image] decodes and crops on the GPU.
 

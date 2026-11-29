@@ -1,10 +1,10 @@
-import forebay as fb
+import forebay
 
-plan = fb.Plan(fb.Dataset("data/ds"), batch=64, seed=0)
+plan = forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0)
 
 
 def make():
-    return fb.Pipeline(plan).image(size=64).to_torch("cuda:0")
+    return forebay.Pipeline(plan).image(size=64).to_torch("cuda:0")
 
 
 def rows(pipe, n):

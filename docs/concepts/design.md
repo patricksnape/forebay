@@ -25,7 +25,7 @@ the items of that step. There is no shuffle buffer and no iterator state. What t
 ### From the plan to baking
 
 If the order of reads is known before training, the data can be rewritten in that order. That is
-[baking](bake.md): `fb.bake_for(pipe)` writes the rows in the order the pipeline's epoch reads them, at the
+[baking](bake.md): `forebay.bake_for(pipe)` writes the rows in the order the pipeline's epoch reads them, at the
 resolution and in the codec it decodes fastest. A shuffled epoch over files scattered across a store then
 becomes long sequential reads of a few large objects. In the baking example that is 256 requests becoming 1,
 and the zoo's baked datasets read 0.02 to 0.04 requests per sample from object storage. Later epochs are
@@ -72,7 +72,7 @@ compressed bytes cross PCIe, and the decoded batch is born in GPU memory.
 Baking helps here too. Re-encoding at the training resolution makes each sample smaller and faster to decode.
 ImageNet stored at a short side of 320 for 224 crops rather than at full resolution, with the runtime knobs
 tuned, raised the zoo's ImageNet pipeline from 11.2k to 17.8k images/s. The uncompressed choice still exists where it fits: a deterministic
-pipeline over data that sits in local RAM can bake its exact output tensors (`store=fb.BakeStore.OUTPUT`),
+pipeline over data that sits in local RAM can bake its exact output tensors (`store=forebay.BakeStore.OUTPUT`),
 which read at PCIe speed with no decode, at about 2.5x the bytes of compressed lossless storage. It is the
 exception for local, RAM-resident data, not the default.
 

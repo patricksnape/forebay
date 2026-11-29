@@ -2,7 +2,7 @@
 
 uniform(seed, position, op, k) is exactly
 forebay.geometric.uniform / forebay_plan::augment::uniform (splitmix64 of the key), so a custom
-kernel (forebay.Kernel with fb.kernel.SEED and POSITIONS) draws like the built-in ops:
+kernel (forebay.Kernel with forebay.kernel.SEED and POSITIONS) draws like the built-in ops:
 deterministic per (plan seed, sample position), resumable, independent of batching.
 
     from forebay.kernels.rand import uniform

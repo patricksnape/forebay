@@ -1,11 +1,11 @@
-import forebay as fb
+import forebay
 
-ds = fb.Dataset("data/ds")
+ds = forebay.Dataset("data/ds")
 
 
 def step_rows(seed=0, rank=(1, 0), batch=64, steps=3, start=None):
     """Rows of each of the first `steps` steps: planned, nothing is read or decoded."""
-    pipe = fb.Pipeline(fb.Plan(ds, batch=batch, seed=seed, rank=rank)).image(size=64)
+    pipe = forebay.Pipeline(forebay.Plan(ds, batch=batch, seed=seed, rank=rank)).image(size=64)
     s = pipe.plan_view(steps=steps, start=start).samples
     return [s["row"][s["step"] == t].tolist() for t in range(s["step"].min(), s["step"].max() + 1)]
 

@@ -1,7 +1,7 @@
-import forebay as fb
+import forebay
 
-plan = fb.Plan(fb.Dataset("data/volumes"), batch=4, seed=0)
-pipe = (fb.Pipeline(plan)
+plan = forebay.Plan(forebay.Dataset("data/volumes"), batch=4, seed=0)
+pipe = (forebay.Pipeline(plan)
         .patches(size=(32, 32, 32), samples=4, pos=1.0, neg=1.0, intensity=(-600.0, 200.0, 0.0, 1.0))
         .to_torch("cuda:0"))
 

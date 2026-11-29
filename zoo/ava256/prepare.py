@@ -13,7 +13,7 @@ import zipfile
 import numpy as np
 import pandas as pd
 
-from forebay.tools.index_files import File, index_table
+import forebay
 
 
 def member_ranges(path):
@@ -68,11 +68,10 @@ def build(d, out, cameras=None):
                 r[f"pose{k}"] = float(x)
             rows.append(r)
     os.makedirs(out, exist_ok=True)
-    import forebay as fb
     from forebay.kinds import Kind
 
-    index_table(out, rows, files={"image": File(kind=Kind(fb.Codec.AVIF, fb.Role.IMAGE)), "avgtex": File(kind=Kind(fb.Codec.AVIF, fb.Role.IMAGE)),
-                                  "verts": File(kind=Kind(fb.Codec.RAW, fb.Role.NONE, fb.DType.FLOAT32, (nv, 3)))})
+    forebay.index.table(out, rows, files={"image": forebay.index.File(kind=Kind(forebay.Codec.AVIF, forebay.Role.IMAGE)), "avgtex": forebay.index.File(kind=Kind(forebay.Codec.AVIF, forebay.Role.IMAGE)),
+                                  "verts": forebay.index.File(kind=Kind(forebay.Codec.RAW, forebay.Role.NONE, forebay.DType.FLOAT32, (nv, 3)))})
     return len(rows), cams
 
 

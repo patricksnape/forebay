@@ -1,8 +1,8 @@
 """GOP selection for video bakes: pick the keyframe interval from how a pipeline reads its clips.
 
-    spec = fb.Video(gop=fb.Gop.AUTO, pipeline=pipe)          # or gop=0.5 (seconds), short_side=320
-    report = fb.choose_gop(pipe, spec)                    # the table, without baking
-    fb.bake(src, out, transcode={"media": spec})          # re-encodes media, rebuilds media_index
+    spec = forebay.Video(gop=forebay.Gop.AUTO, pipeline=pipe)          # or gop=0.5 (seconds), short_side=320
+    report = forebay.choose_gop(pipe, spec)                    # the table, without baking
+    forebay.bake(src, out, transcode={"media": spec})          # re-encodes media, rebuilds media_index
 
 Short GOPs cut decode (a random clip start decodes from the keyframe before it; clips spanning
 several groups decode each from its keyframe) but cost bytes (more intra frames). The trade-off
@@ -36,33 +36,33 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class Video:
-    """A video transcode for [`fb.bake`][forebay.bake]: H.264 with a keyframe every `gop` seconds.
+    """A video transcode for [`forebay.bake`][forebay.bake]: H.264 with a keyframe every `gop` seconds.
 
     A short GOP cuts decode (a random clip start decodes from the keyframe before it) but costs
     bytes (more intra frames); see `choose_gop`, which measures the trade-off for the pipeline.
 
     ```python
-    spec = fb.Video(gop=fb.Gop.AUTO, pipeline=pipe)    # or gop=0.5 (seconds), short_side=320
-    fb.bake(src, out, transcode={"media": spec})       # re-encodes media, rebuilds media_index
+    spec = forebay.Video(gop=forebay.Gop.AUTO, pipeline=pipe)    # or gop=0.5 (seconds), short_side=320
+    forebay.bake(src, out, transcode={"media": spec})       # re-encodes media, rebuilds media_index
     ```
 
     Args:
-        gop: Keyframe interval: seconds; `fb.Gop.AUTO` (one GOP for the dataset: `choose_gop` for
-            `pipeline`, default the bake's order pipeline); `fb.Gop.PER_VIDEO` (one per video:
+        gop: Keyframe interval: seconds; `forebay.Gop.AUTO` (one GOP for the dataset: `choose_gop` for
+            `pipeline`, default the bake's order pipeline); `forebay.Gop.PER_VIDEO` (one per video:
             `choose_per_video`, under the same byte budget); `{source row: seconds}`; or `None` (the
             encoder's own).
         short_side: Short side of the encode in pixels (`None`: kept).
         crf: Constant-rate-factor quality (lower is better); with NVENC, its constant-quality level.
-        preset: libx264 speed / size preset (`fb.X264Preset`).
-        encoder: `fb.Encoder.X264` (CPU) or `fb.Encoder.NVENC` (GPU encoder, in-process: an NVIDIA GPU).
-        ffmpeg: The ffmpeg program `fb.Encoder.X264` runs (libx264 is GPL, so forebay never links it: the
+        preset: libx264 speed / size preset (`forebay.X264Preset`).
+        encoder: `forebay.Encoder.X264` (CPU) or `forebay.Encoder.NVENC` (GPU encoder, in-process: an NVIDIA GPU).
+        ffmpeg: The ffmpeg program `forebay.Encoder.X264` runs (libx264 is GPL, so forebay never links it: the
             encode runs in this program). NVENC needs none.
-        candidates: GOPs in seconds that `fb.Gop.AUTO` and `PER_VIDEO` choose among.
+        candidates: GOPs in seconds that `forebay.Gop.AUTO` and `PER_VIDEO` choose among.
         budget: Bytes the chosen GOP may cost, as a multiple of the smallest candidate re-encode's
             (`PER_VIDEO`: of the longest GOP's).
         sample: Videos of the dataset re-encoded at every candidate GOP to measure them.
         steps: Steps of the pipeline's planner run over each candidate to count decoded frames.
-        min_starts_per_s: For `align=fb.Align.KEYFRAME` pipelines clips start only on keyframes, so a
+        min_starts_per_s: For `align=forebay.Align.KEYFRAME` pipelines clips start only on keyframes, so a
             GOP also bounds start-point variety: candidates must give at least this many keyframes per
             second (measured on the encoded sample). `None`: 1.0 for keyframe-aligned pipelines, no
             constraint otherwise.
@@ -89,15 +89,15 @@ class Video:
     workers: int = 4
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "encoder", Encoder.of(self.encoder, "fb.Video(encoder=)"))
-        X264Preset.of(self.preset, "fb.Video(preset=)")
-        check_option(self.gop, (Gop, int, float, dict, type(None)), "fb.Video(gop=)")
+        object.__setattr__(self, "encoder", Encoder.of(self.encoder, "forebay.Video(encoder=)"))
+        X264Preset.of(self.preset, "forebay.Video(preset=)")
+        check_option(self.gop, (Gop, int, float, dict, type(None)), "forebay.Video(gop=)")
 
 
 def _need_ffmpeg(spec: Video, what: str) -> None:
     if spec.encoder is Encoder.X264 and shutil.which(spec.ffmpeg) is None:
-        raise RuntimeError(f"{what} with fb.Encoder.X264 need the ffmpeg program ({spec.ffmpeg!r} not found); "
-                           "fb.Encoder.NVENC needs none")
+        raise RuntimeError(f"{what} with forebay.Encoder.X264 need the ffmpeg program ({spec.ffmpeg!r} not found); "
+                           "forebay.Encoder.NVENC needs none")
 
 
 class GopRow(TypedDict):
@@ -162,20 +162,20 @@ def _sample_pipe(pipe: "Pipeline", uri: str, rows: Sequence[int] | None = None,
 
     Segments are kept, a UnitTable's units of the sampled videos remapped, other per-dataset parts
     dropped."""
-    import forebay as fb
+    import forebay
 
     plan = pipe.plan
     assert pipe._video is not None
-    units: Segments | UnitTable | None = plan.units if isinstance(plan.units, fb.Segments) else None
-    if isinstance(plan.units, fb.UnitTable) and rows is not None:
+    units: Segments | UnitTable | None = plan.units if isinstance(plan.units, forebay.Segments) else None
+    if isinstance(plan.units, forebay.UnitTable) and rows is not None:
         at = {int(r): i for i, r in enumerate(rows)}
         ut = plan.units
         keep = [k for k, v in enumerate(ut.video) if int(v) in at]
         if keep:
-            units = fb.UnitTable(video=tuple(at[int(ut.video[k])] for k in keep), start=tuple(ut.start[k] for k in keep),
+            units = forebay.UnitTable(video=tuple(at[int(ut.video[k])] for k in keep), start=tuple(ut.start[k] for k in keep),
                                  end=tuple(ut.end[k] for k in keep),
                                  box=None if ut.box is None else tuple(ut.box[k] for k in keep))
-    p2 = fb.Plan(fb.Dataset(uri), batch=plan.batch, seed=plan.seed, units=units)
+    p2 = forebay.Plan(forebay.Dataset(uri), batch=plan.batch, seed=plan.seed, units=units)
     src = _video_spec(pipe, column)
     vd = replace(src, column="media", manifest=None, sample_buckets=None, buckets=None,
                  crop=None if not isinstance(src.crop, tuple) else src.crop)  # (the sample's column: ingest_lance layout)
@@ -297,7 +297,7 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
     `spec.budget` x the smallest re-encode's; ties go to the longer GOP.
 
     ```python
-    report = fb.choose_gop(pipe, fb.Video(gop=fb.Gop.AUTO, pipeline=pipe))   # the table, without baking
+    report = forebay.choose_gop(pipe, forebay.Video(gop=forebay.Gop.AUTO, pipeline=pipe))   # the table, without baking
     print(report.text())
     ```
 
@@ -389,7 +389,7 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
 
 @dataclass
 class PerVideoReport:
-    """The result of choosing one GOP per video (`fb.Gop.PER_VIDEO`).
+    """The result of choosing one GOP per video (`forebay.Gop.PER_VIDEO`).
 
     Args:
         gops: Source row to its chosen GOP in seconds.
@@ -561,7 +561,7 @@ def choose_per_video(pipe: "Pipeline", spec: Video, src_uri: str, rows: Sequence
                          {r: (float(a[i]), float(k[i]), float(d_lo[i]), float(d_hi[i]), float(w[i]))
                           for i, r in enumerate(rows)})
     if pipe._video.align is Align.KEYFRAME:
-        rep.notes.append("align=fb.Align.KEYFRAME: longer GOPs also mean fewer distinct clip starts")
+        rep.notes.append("align=forebay.Align.KEYFRAME: longer GOPs also mean fewer distinct clip starts")
     for g in (lo, hi):  # probes the allocation does not use
         for r in rows:
             if gops[r] != g:

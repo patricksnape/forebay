@@ -1,14 +1,14 @@
 r"""Annotations: attributes you sample over, stored beside a dataset and bound to its version.
 
 ```python
-ann = fb.annotate(ds, "labels")                         # a new version of annotation set "labels"
+ann = forebay.annotate(ds, "labels")                         # a new version of annotation set "labels"
 ann.from_paths(r"/(?P<subject>\d+)/(?P<take>\w+)\.mp4")  # columns parsed from the row key (a path)
-ann.from_table("meta.csv", on="path", columns={"split": fb.Category(), "quality": fb.Numeric()})
-ann.from_table("expr.csv", on="path", start="t0", end="t1", columns={"expression": fb.Category()})
+ann.from_table("meta.csv", on="path", columns={"split": forebay.Category(), "quality": forebay.Numeric()})
+ann.from_table("expr.csv", on="path", start="t0", end="t1", columns={"expression": forebay.Category()})
 ann.derive("superclass", lambda a: a["label"] // 50)    # computed from attributes already present
 ann.commit()                                            # <dataset>/_forebay/annotations/labels/v1
 
-attrs = fb.attributes(ds)          # every committed set (latest versions) as numpy arrays per row
+attrs = forebay.attributes(ds)          # every committed set (latest versions) as numpy arrays per row
 ```
 
 Each set is keyed on a stable row key (default: the `source` column, a path; else `id`), and records
@@ -76,10 +76,10 @@ TableLike: TypeAlias = "str | pa.Table | pd.DataFrame | Mapping[str, Sequence[An
 
 
 def _kind_of(k: ColumnKind) -> AttrKind:
-    """The AttrKind of a column declaration (fb.Category() / Numeric() / Tags())."""
+    """The AttrKind of a column declaration (forebay.Category() / Numeric() / Tags())."""
     m = {Category: AttrKind.CATEGORY, Numeric: AttrKind.NUMERIC, Tags: AttrKind.TAGS}.get(type(k))
     if m is None:
-        raise TypeError(f"annotation column kind: expected fb.Category(), fb.Numeric() or fb.Tags() (got {k!r})")
+        raise TypeError(f"annotation column kind: expected forebay.Category(), forebay.Numeric() or forebay.Tags() (got {k!r})")
     return m
 
 
@@ -112,7 +112,7 @@ def _lance_info(ds: _Ds) -> lance.Info:
 def _manifest_scalars(ds: _Ds, text: bool = True) -> _table.Table:
     """The scalar columns of a dataset's forebay manifest, as a table in row order.
 
-    For datasets that are not Lance, e.g. tar shards indexed by forebay.tools.index_shards. text=False
+    For datasets that are not Lance, e.g. tar shards indexed by forebay.index.shards. text=False
     leaves out the high-cardinality strings kept in text.arrow (captions, paths).
     """
     from forebay.tools import _manifest as M
@@ -205,7 +205,7 @@ class Annotator:
     """Builds one new version of an annotation set (see the module docs).
 
     Columns are aligned to the dataset's rows as they are added; nothing is written until `commit()`. Make
-    one with [`fb.annotate`][forebay.annotate].
+    one with [`forebay.annotate`][forebay.annotate].
 
     Args:
         ds: The dataset or pack to annotate.
@@ -310,8 +310,8 @@ class Annotator:
                 numbers.
             start: The table column of interval starts, in seconds.
             end: The table column of interval ends, in seconds.
-            match: How `on` values are matched to row keys ([`fb.Match`][forebay.Match]);
-                `fb.Match.BASENAME` compares file names.
+            match: How `on` values are matched to row keys ([`forebay.Match`][forebay.Match]);
+                `forebay.Match.BASENAME` compares file names.
 
         Returns:
             This annotator.
@@ -319,7 +319,7 @@ class Annotator:
         Raises:
             ValueError: `on` is not a column of the table, only one of `start` and `end` is given, or a
                 column is given twice.
-            TypeError: `match` is not an `fb.Match` member, or `table` is of an unsupported type.
+            TypeError: `match` is not an `forebay.Match` member, or `table` is of an unsupported type.
         """
         t = _read_table(table)
         if on not in t:

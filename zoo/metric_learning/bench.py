@@ -12,7 +12,7 @@ import torch
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import _bench  # noqa: E402
 
-import forebay as fb  # noqa: E402
+import forebay  # noqa: E402
 
 folder, index_dir, bake_dir = sys.argv[1:4]
 B, M = 256, 4
@@ -38,12 +38,12 @@ def canonical(workers):
 
 
 def pipeline(uri):
-    plan = fb.Plan(fb.Dataset(uri), batch=B, seed=0, weights=fb.Balance("label"), rule=fb.PerBatch("label", k=M),
-                   epoch_size=10**7, window=fb.Window(reuse=8, pool_mb=256, block_mb=16))
-    return fb.Pipeline(plan).image(size=224).augment(fb.Normalize(MEAN, STD))
+    plan = forebay.Plan(forebay.Dataset(uri), batch=B, seed=0, weights=forebay.Balance("label"), rule=forebay.PerBatch("label", k=M),
+                   epoch_size=10**7, window=forebay.Window(reuse=8, pool_mb=256, block_mb=16))
+    return forebay.Pipeline(plan).image(size=224).augment(forebay.Normalize(MEAN, STD))
 
 
-def forebay(pipe):
+def forebay_run(pipe):
     def gen():
         it = iter(pipe.to_torch("cuda:0"))
         try:
@@ -56,14 +56,13 @@ def forebay(pipe):
 
 
 if not os.path.exists(os.path.join(index_dir, "_forebay")):
-    from forebay.tools.index_files import index_files
 
-    index_files(index_dir, os.path.join(folder, "*/*.jpg"), label="parent")
+    forebay.index.files(index_dir, os.path.join(folder, "*/*.jpg"), label="parent")
 asis = pipeline(index_dir)
 w, _ = _bench.best_workers(canonical)
 baked = _bench.baked(asis, bake_dir)
 _bench.compare("metric_learning", {f"PML + ImageFolder (workers {w})": lambda: canonical(w),
-                                   "forebay as-is (JPEG folder)": forebay(asis),
-                                   "forebay baked + tuned": forebay(baked)})
+                                   "forebay as-is (JPEG folder)": forebay_run(asis),
+                                   "forebay baked + tuned": forebay_run(baked)})
 _bench.profile("metric_learning", "forebay as-is", asis)
 _bench.profile("metric_learning", "forebay baked", baked)

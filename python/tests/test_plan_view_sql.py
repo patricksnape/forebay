@@ -5,7 +5,6 @@ import pytest
 pytest.importorskip("pyarrow")
 
 import forebay as fb  # noqa: E402
-from forebay.tools.index_files import File, index_table  # noqa: E402
 
 
 def test_python_lane_plan_view_sql(tmp_path):
@@ -14,7 +13,7 @@ def test_python_lane_plan_view_sql(tmp_path):
         p = tmp_path / f"{i}.bin"
         p.write_bytes(bytes([i]) * 4)
         rows.append({"blob": str(p), "label": i % 2})
-    index_table(str(tmp_path / "ds"), rows, files={"blob": File()})
+    fb.index.table(str(tmp_path / "ds"), rows, files={"blob": fb.index.File()})
     view = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path / "ds")), batch=4, seed=0)).python(lambda s: s).plan_view(steps=4)
     got = view.sql("SELECT seed FROM samples")
     seeds = np.asarray(view.samples["seed"], np.uint64)

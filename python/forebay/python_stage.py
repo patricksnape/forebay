@@ -11,10 +11,10 @@ A sample is a dict:
 - "row", "position", "epoch", "copy": where the plan put it;
 - "seed" and "rng" (numpy Generator seeded with it): deterministic per use, the same for any
   thread count, rank layout or resume; draw augmentations from it;
-- one key per read blob column: a zero-copy read-only view of forebay's read buffer (blobs=fb.Blobs.VIEW,
+- one key per read blob column: a zero-copy read-only view of forebay's read buffer (blobs=forebay.Blobs.VIEW,
   default: memoryview(x), np.frombuffer(x, np.uint8), cv2.imdecode(np.frombuffer(x, np.uint8), ..)
   read it in place; bytes(x) copies; keep bytes(x), not x, beyond the sample) or bytes
-  (blobs=fb.Blobs.BYTES); None if unreadable;
+  (blobs=forebay.Blobs.BYTES); None if unreadable;
 - the pipeline's .fields(...) attributes of the row;
 - "read": read(rows, columns=None) -> [{column: bytes}] for extra rows (mosaics, pairs, negatives).
 """

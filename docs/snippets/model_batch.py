@@ -1,6 +1,6 @@
-import forebay as fb
+import forebay
 
-pipe = (fb.Pipeline(fb.Plan(fb.Dataset("data/imb"), batch=8, seed=0))
+pipe = (forebay.Pipeline(forebay.Plan(forebay.Dataset("data/imb"), batch=8, seed=0))
         .image(size=16)
         .fields("kind", "quality")       # more dataset attributes, delivered as tensors
         .to_torch("cuda:0"))

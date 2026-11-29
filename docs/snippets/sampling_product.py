@@ -1,12 +1,12 @@
 import numpy as np
 
-import forebay as fb
+import forebay
 
-ds = fb.Dataset("data/imb")
+ds = forebay.Dataset("data/imb")
 
 
 def table(**plan):
-    pipe = fb.Pipeline(fb.Plan(ds, batch=40, seed=0, **plan)).image(size=16)
+    pipe = forebay.Pipeline(forebay.Plan(ds, batch=40, seed=0, **plan)).image(size=16)
     v = pipe.plan_view(steps=pipe.steps_per_epoch(), columns=["kind", "origin"])
     s = v.samples
     e = s["epoch"] == 0
@@ -19,8 +19,8 @@ def table(**plan):
 print("as stored")
 table()
 print("Balance('kind') * Mixture('origin', proportion={'internal': 0.5})")
-table(weights=fb.Balance("kind") * fb.Mixture("origin", proportion={"internal": 0.5}))
+table(weights=forebay.Balance("kind") * forebay.Mixture("origin", proportion={"internal": 0.5}))
 print("Balance('kind') * Mixture('origin', repeat={'internal': 3}), no epoch_size")
-table(weights=fb.Balance("kind") * fb.Mixture("origin", repeat={"internal": 3}))
+table(weights=forebay.Balance("kind") * forebay.Mixture("origin", repeat={"internal": 3}))
 print("the same with epoch_size=400")
-table(weights=fb.Balance("kind") * fb.Mixture("origin", repeat={"internal": 3}), epoch_size=400)
+table(weights=forebay.Balance("kind") * forebay.Mixture("origin", repeat={"internal": 3}), epoch_size=400)

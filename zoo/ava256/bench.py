@@ -40,7 +40,7 @@ def canonical(workers):
     return gen()
 
 
-def forebay(pipe):
+def forebay_run(pipe):
     def gen():
         it = iter(pipe.to_torch("cuda:0"))
         try:
@@ -60,7 +60,7 @@ if __name__ == "__main__":  # (the official module sets multiprocessing to spawn
     baked = _bench.baked(asis, bake_dir)
     _bench.warm(cap, bake_dir)
     _bench.compare("ava256", {f"official loader (workers {w})": lambda: canonical(w),
-                              "forebay as-is (AVIF in zips)": forebay(asis),
-                              "forebay baked + tuned": forebay(baked)}, batches=60, warm=8)
+                              "forebay as-is (AVIF in zips)": forebay_run(asis),
+                              "forebay baked + tuned": forebay_run(baked)}, batches=60, warm=8)
     _bench.profile("ava256", "forebay as-is", asis)
     _bench.profile("ava256", "forebay baked", baked)

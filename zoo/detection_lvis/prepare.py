@@ -8,8 +8,7 @@ import json
 import os
 import sys
 
-import forebay as fb
-from forebay.tools.index_files import File, index_table
+import forebay
 
 
 def build(coco_dir, lvis_json, out):
@@ -28,10 +27,10 @@ def build(coco_dir, lvis_json, out):
                      "orient": "landscape" if w > h else "portrait", "image_id": im["id"]})
         cats.append(sorted(set(by_img[im["id"]])))
     os.makedirs(out, exist_ok=True)
-    index_table(out, rows, files={"image": File()})
-    ann = fb.annotate(fb.Dataset(out), "lvis")
+    forebay.index.table(out, rows, files={"image": forebay.index.File()})
+    ann = forebay.annotate(forebay.Dataset(out), "lvis")
     ann.from_table({"image": [r["image"] for r in rows], "cats": [",".join(map(str, c)) for c in cats]},
-                   on="image", columns={"cats": fb.Tags()})
+                   on="image", columns={"cats": forebay.Tags()})
     ann.commit()
     freq = {c["id"]: c["frequency"] for c in d["categories"]}
     json.dump({"cats": cats, "freq": freq, "image_id": [r["image_id"] for r in rows]},

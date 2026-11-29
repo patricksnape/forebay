@@ -9,7 +9,7 @@ Lhotse, run directly in `reference.py`: `estimate_duration_buckets` (10 bins of 
 ```
 
 - [`Pipeline.audio`][forebay.Pipeline.audio] with `buckets=` (Lhotse's duration bins as edges, from a `duration` column) keeps each batch to one bucket.
-- [`fb.Budget(seconds=200, quadratic=..., flush_epochs=True)`][forebay.Budget] sizes batches by padded duration (clips x longest clip); `flush_epochs=True` emits an epoch's leftovers (`drop_last=False`). `Plan.batch` caps clips per batch (Lhotse's `max_cuts`).
+- [`forebay.Budget(seconds=200, quadratic=..., flush_epochs=True)`][forebay.Budget] sizes batches by padded duration (clips x longest clip); `flush_epochs=True` emits an epoch's leftovers (`drop_last=False`). `Plan.batch` caps clips per batch (Lhotse's `max_cuts`).
 - Batch sizes vary per step; `batch["audio"]` is `float32 [B, T]` zero-padded to the batch's longest clip with `batch["length"]`. Each rank takes its own batch of a step (`Plan(rank=...)`), deterministic and resumable.
 
 ## Checked against the canonical loader

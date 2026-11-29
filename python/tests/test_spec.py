@@ -158,11 +158,11 @@ def test_clip_windows():
     assert cl.units.window_of == (0,) * 6 + (1, 2, 2, 2) and cl.units.extra_row == (7,) * 6 + (8, 9, 9, 9)
     assert cl.window_stride is None
     assert len(fb.Clips(8, fb.ClipUnits([0], [50], [box]), window_stride=2).windowed().units) == 22
-    with pytest.raises(TypeError, match="fb.ClipUnits"):
+    with pytest.raises(TypeError, match="forebay.ClipUnits"):
         fb.Clips(8, [(0, 50, box)])
-    with pytest.raises(TypeError, match="fb.Clips"):
+    with pytest.raises(TypeError, match="forebay.Clips"):
         fb.Pipeline(fb.Plan(None)).image(clips={"frames": 8})
     with pytest.raises(ValueError, match="one per unit"):
         fb.ClipUnits([0, 1], [2, 2], [box, box], extra_row=[0])
-    with pytest.raises(TypeError, match="fb.DType.FLOAT32"):
+    with pytest.raises(TypeError, match="forebay.DType.FLOAT32"):
         fb.ClipExtra("flow", "float32", (2,))

@@ -12,8 +12,8 @@ Data: 4 Argoverse 2 Sensor val logs; `prepare.py` writes one row per annotated l
 --8<-- "zoo/av2_cbgs/forebay_loader.py"
 ```
 
-- [`fb.Balance("cats", multi=fb.Multi.SUM)`][forebay.Balance]: per-class shares summed over a sample's classes (CBGS); untagged samples get weight 0. `epoch_size` is `C x int(D / C)`.
-- One [`Pipeline.image`][forebay.Pipeline.image] lane per camera (`crop=fb.Crop.NONE`, 256 x 512).
+- [`forebay.Balance("cats", multi=forebay.Multi.SUM)`][forebay.Balance]: per-class shares summed over a sample's classes (CBGS); untagged samples get weight 0. `epoch_size` is `C x int(D / C)`.
+- One [`Pipeline.image`][forebay.Pipeline.image] lane per camera (`crop=forebay.Crop.NONE`, 256 x 512).
 - [`Pipeline.offsets`][forebay.Pipeline.offsets] gathers the previous 5 sweeps' row ids within the log (`groups=log`) as `batch["sweeps"]`, with `*_is_pad` at a log start.
 
 ## Checked against the canonical loader

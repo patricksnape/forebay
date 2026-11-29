@@ -14,13 +14,13 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, HERE)
 from _harness import Report, frequencies, tv  # noqa: E402
 
-import forebay as fb  # noqa: E402
+import forebay  # noqa: E402
 import forebay_loader as L  # noqa: E402
 import reference as R  # noqa: E402
 
 uri = sys.argv[1]
 r = Report("asr_lhotse")
-d = np.asarray(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=1)).audio().attributes().values["duration"])
+d = np.asarray(forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=1)).audio().attributes().values["duration"])
 n = len(d)
 edges = R.edges(d, 10)
 MAXD = 200.0

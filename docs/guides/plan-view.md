@@ -19,7 +19,7 @@ Query it with SQL (SQLite, standard library), or as numpy / pandas columns:
 ```
 
 ```text
-PlanView(image: data/ds, shuffle=fb.Shuffle.GLOBAL, 16 steps x 32: 1.00 GETs / sample, 0.01 MB / GET)
+PlanView(image: data/ds, shuffle=forebay.Shuffle.GLOBAL, 16 steps x 32: 1.00 GETs / sample, 0.01 MB / GET)
 [{'label': 0, 'n': 128}, {'label': 1, 'n': 128}, {'label': 2, 'n': 128}, {'label': 3, 'n': 128}]
 {'steps': 16, 'samples': 512, 'epochs': [0, 1], 'epoch_fraction': 2.0, 'distinct_units': 256, 'labels': 4, 'label_entropy_bits': 2.0, 'labels_per_batch_mean': 4.0, 'gets_per_step': 32.0, 'gets_per_sample': 1.0, 'mb_per_get': 0.006, 'over_read': 0.0}
 io 533 {'io': '533', 'decode': '25000', 'train': 'inf', 'h2d': 'inf'}
@@ -46,7 +46,7 @@ view.save("plan.sqlite", estimate=view.estimate())   # tables samples, steps, me
 summary and (with an estimate) its model and per-stage rates.
 
 ```python
-pipe = (fb.Pipeline(fb.Plan(fb.Dataset("s3://bucket/imagenet"), batch=128, shuffle=fb.Shuffle.GLOBAL))
+pipe = (forebay.Pipeline(forebay.Plan(forebay.Dataset("s3://bucket/imagenet"), batch=128, shuffle=forebay.Shuffle.GLOBAL))
         .image(size=224).to_torch("cuda:0").map(normalise))
 
 view = pipe.plan_view(steps=500)          # PlanView: numpy columns
@@ -55,7 +55,7 @@ view.steps                                # per step: step, merge_group, samples
 view.summary()                            # labels per batch, label entropy, bytes quantiles, GETs/sample, MB/GET
 samples, steps = view.to_pandas()         # for plotting
 
-pipe.plan_view(shuffle=fb.Runs(64)).summary()   # compare another plan without changing the pipeline
+pipe.plan_view(shuffle=forebay.Runs(64)).summary()   # compare another plan without changing the pipeline
 ```
 
 The columns of every lane are listed in the [`PlanView`][forebay.plan_view.PlanView] reference.

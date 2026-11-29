@@ -34,7 +34,7 @@ def canonical(workers, edge_maps=True):
     return gen()
 
 
-def forebay(pipe, extra=()):
+def forebay_run(pipe, extra=()):
     def gen():
         it = iter(pipe.to_torch("cuda:0"))
         try:
@@ -52,17 +52,17 @@ if __name__ == "__main__":
     fbp = L.pipeline(uri, meta, batch=B)
     fbc = L.pipeline(uri, meta, batch=B, contours=True)
     # Tuned (no bake: the face boxes are in source pixels, which a downscaling bake would move).
-    import forebay as fb
+    import forebay
 
-    rep = fb.tune(fbp)
+    rep = forebay.tune(fbp)
     print(f"  tuned: {rep.tuning}")
     fbt = fbp.tuned(rep.tuning)
     _bench.compare("landmarks_rwsa", {
         f"RwSa AlignmentDataset, heatmaps + edge maps (workers {w})": lambda: canonical(w),
         f"RwSa AlignmentDataset, heatmaps only (workers {w})": lambda: canonical(w, edge_maps=False),
-        "forebay (face box decode, fused augment, GPU heatmaps)": forebay(fbp),
-        "forebay + contour heatmaps": forebay(fbc, ("contour",)),
-        "forebay tuned": forebay(fbt),
+        "forebay (face box decode, fused augment, GPU heatmaps)": forebay_run(fbp),
+        "forebay + contour heatmaps": forebay_run(fbc, ("contour",)),
+        "forebay tuned": forebay_run(fbt),
     }, batches=60, warm=6)
     _bench.profile("landmarks_rwsa", "forebay", fbp)
     _bench.profile("landmarks_rwsa", "forebay tuned", fbt)

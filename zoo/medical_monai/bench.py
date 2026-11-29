@@ -15,7 +15,7 @@ sys.path.insert(0, HERE)
 import _bench  # noqa: E402
 import forebay_loader as L  # noqa: E402
 
-import forebay as fb  # noqa: E402
+import forebay  # noqa: E402
 
 task, vols = sys.argv[1:3]
 B = 8
@@ -50,12 +50,12 @@ def canonical(workers):
 def pipeline(window):
     if not window:
         return L.pipeline(os.path.join(vols, "spleen8-thr"), batch=B)
-    plan = fb.Plan(fb.Dataset(os.path.join(vols, "spleen8-thr")), batch=B, seed=0,
-                   window=fb.Window(reuse=4, pool_mb=1024, block_mb=64))
-    return fb.Pipeline(plan).patches(size=(96, 96, 96), samples=4, pos=1.0, neg=1.0, intensity=(-57.0, 164.0, 0.0, 1.0))
+    plan = forebay.Plan(forebay.Dataset(os.path.join(vols, "spleen8-thr")), batch=B, seed=0,
+                   window=forebay.Window(reuse=4, pool_mb=1024, block_mb=64))
+    return forebay.Pipeline(plan).patches(size=(96, 96, 96), samples=4, pos=1.0, neg=1.0, intensity=(-57.0, 164.0, 0.0, 1.0))
 
 
-def forebay(pipe):
+def forebay_run(pipe):
     def gen():
         it = iter(pipe.to_torch("cuda:0"))
         try:
@@ -71,7 +71,7 @@ if __name__ == "__main__":
     w, _ = _bench.best_workers(canonical, options=(2, 4, 8), batches=20, warm=4)
     plain, win = pipeline(False), pipeline(True)
     _bench.compare("medical_monai", {f"MONAI CacheDataset (workers {w})": lambda: canonical(w),
-                                     "forebay (ingested volumes)": forebay(plain),
-                                     "forebay + window plan": forebay(win)}, batches=40, warm=6)
+                                     "forebay (ingested volumes)": forebay_run(plain),
+                                     "forebay + window plan": forebay_run(win)}, batches=40, warm=6)
     _bench.profile("medical_monai", "forebay plain", plain)
     _bench.profile("medical_monai", "forebay window", win)

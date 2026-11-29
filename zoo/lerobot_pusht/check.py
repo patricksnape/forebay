@@ -9,7 +9,7 @@ import sys
 
 import numpy as np
 
-import forebay as fb
+import forebay
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
@@ -22,9 +22,8 @@ import reference as R  # noqa: E402
 root, index_uri = sys.argv[1:3]
 r = Report("lerobot_pusht")
 if not os.path.exists(os.path.join(index_uri, "_forebay")):
-    from forebay.tools.index_files import index_files
 
-    index_files(index_uri, [os.path.join(root, "videos/observation.image/chunk-000/file-000.mp4")], column="media")
+    forebay.index.files(index_uri, [os.path.join(root, "videos/observation.image/chunk-000/file-000.mp4")], column="media")
 d = R.load(root)
 n = len(d["episode"])
 pipe = L.pipeline(index_uri, d, batch=64)
@@ -69,16 +68,15 @@ r.check("video frames == LeRobot's frames at its timestamps (PyAV decode), mean 
 # same mp4 as both cameras: their clips must be identical (one plan: same units, starts, draws).
 import torch  # noqa: E402
 
-from forebay.tools.index_files import File, index_table  # noqa: E402
 
 two = index_uri.rstrip("/") + "-twocam"
 if not os.path.exists(os.path.join(two, "_forebay")):
     mp4 = os.path.join(root, "videos/observation.image/chunk-000/file-000.mp4")
-    index_table(two, [{"cam_a": mp4, "cam_b": mp4}], files={"cam_a": File(), "cam_b": File()})
+    forebay.index.table(two, [{"cam_a": mp4, "cam_b": mp4}], files={"cam_a": forebay.index.File(), "cam_b": forebay.index.File()})
 p2 = L.pipeline(index_uri, d, batch=16)
 p2 = __import__("dataclasses").replace(p2, plan=__import__("dataclasses").replace(p2.plan, source=__import__("forebay").Dataset(two)),
                                        _video=__import__("dataclasses").replace(p2._video, column="cam_a"))
-p2 = p2.video(frames=2, offsets=R.DELTAS["observation.image"], size=96, decode=fb.VideoDecode.CPU, cpu_threads=8, column="cam_b")
+p2 = p2.video(frames=2, offsets=R.DELTAS["observation.image"], size=96, decode=forebay.VideoDecode.CPU, cpu_threads=8, column="cam_b")
 it = iter(p2.to_torch("cuda:0"))
 _, b2 = next(it)
 it.close()

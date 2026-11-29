@@ -14,7 +14,6 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 import forebay as fb
-from forebay.tools.index_files import File, index_table
 
 train, scratch = sys.argv[1:3]
 root = os.path.join(scratch, "sintel")
@@ -29,7 +28,7 @@ for pas in ("clean", "final"):
                          "flow": os.path.join(train, "flow", scene, os.path.basename(fr[i])[:-4] + ".flo"),
                          "pass": pas, "scene": scene})
 flow_kind = fb.Kind(fb.Codec.RAW, fb.Role.VECTOR_FIELD, fb.DType.FLOAT32, (436, 1024, 2))
-index_table(root, rows, files={"img1": File(), "img2": File(), "flow": File(offset=12, kind=flow_kind)})
+fb.index.table(root, rows, files={"img1": fb.index.File(), "img2": fb.index.File(), "flow": fb.index.File(offset=12, kind=flow_kind)})
 print(f"{len(rows)} pairs; kinds:", {k: (v.codec, v.role) for k, v in fb.kinds(root).items()})
 
 

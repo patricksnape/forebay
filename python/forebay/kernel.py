@@ -11,12 +11,12 @@ def brighten(x, out, n, gain, BLOCK: tl.constexpr):
     m = i < n
     tl.store(out + i, tl.load(x + i, mask=m) * gain, mask=m)
 
-k = fb.Kernel(brighten,
-              args={"x": fb.In("image"),                                   # a batch column
-                    "out": fb.Out("bright", fb.DType.FLOAT32, fb.kernel.like("image")),
-                    "n": fb.kernel.numel("image"),                         # int32 per batch
+k = forebay.Kernel(brighten,
+              args={"x": forebay.In("image"),                                   # a batch column
+                    "out": forebay.Out("bright", forebay.DType.FLOAT32, forebay.kernel.like("image")),
+                    "n": forebay.kernel.numel("image"),                         # int32 per batch
                     "gain": 1.5},                                          # float32 constant
-              grid=(fb.kernel.cdiv(fb.kernel.numel("image"), 1024),),
+              grid=(forebay.kernel.cdiv(forebay.kernel.numel("image"), 1024),),
               constexprs={"BLOCK": 1024})
 pipe = pipe.augment(...).kernel(k)                                         # batch["bright"]
 ```
@@ -33,22 +33,22 @@ released throughout.
 
 Arguments are bound by name and must cover the kernel's non-constexpr parameters:
 
-- [`fb.In(column)`][forebay.kernel.In]: a batch column (or an earlier launch's output) as a pointer.
-- [`fb.Out(...)`][forebay.kernel.Out]: an output column to allocate, as a pointer.
+- [`forebay.In(column)`][forebay.kernel.In]: a batch column (or an earlier launch's output) as a pointer.
+- [`forebay.Out(...)`][forebay.kernel.Out]: an output column to allocate, as a pointer.
 - a NumPy array: a constant table, uploaded once, as a pointer.
-- an `int` or `fb.kernel` expression ([`dim`][forebay.kernel.dim], [`numel`][forebay.kernel.numel],
+- an `int` or `forebay.kernel` expression ([`dim`][forebay.kernel.dim], [`numel`][forebay.kernel.numel],
   [`samples`][forebay.kernel.samples], [`cdiv`][forebay.kernel.cdiv], ...): `int32`;
-  [`fb.kernel.i64(...)`][forebay.kernel.i64] for `int64`.
+  [`forebay.kernel.i64(...)`][forebay.kernel.i64] for `int64`.
 - a `float`: `float32`.
-- `fb.kernel.SEED`: the plan seed (`int64`).
-- `fb.kernel.POSITIONS`: the samples' positions (`int64` pointer, one per sample).
+- `forebay.kernel.SEED`: the plan seed (`int64`).
+- `forebay.kernel.POSITIONS`: the samples' positions (`int64` pointer, one per sample).
 
 Shapes, numbers and grids must follow from the inputs' shapes: per-batch Python logic belongs in
 `.map`. Expressions are evaluated in Rust per batch.
 
 ## Several kernels, randomness and prebuilt kernels
 
-Several kernels in one stage run in order and may read earlier outputs (`fb.In` of an `fb.Out`
+Several kernels in one stage run in order and may read earlier outputs (`forebay.In` of an `forebay.Out`
 column; `keep=False` outputs are scratch). `SEED` and `POSITIONS` give the plan seed and the
 samples' positions: with `forebay.kernels.rand.uniform(seed, position, op, k)` a kernel's
 randomness is keyed exactly like the built-in ops' (deterministic, resumable).
@@ -103,8 +103,8 @@ class Expr:
     entry or an output shape entry.
 
     ```python
-    n = fb.kernel.numel("image")
-    grid = (fb.kernel.cdiv(n, 1024),)
+    n = forebay.kernel.numel("image")
+    grid = (forebay.kernel.cdiv(n, 1024),)
     ```
 
     Args:
@@ -163,7 +163,7 @@ def _expr(x: object) -> Expr:
         return x
     if isinstance(x, (int, np.integer)) and not isinstance(x, bool):
         return Expr((("Const", None, 0, int(x)),))
-    raise TypeError(f"kernel expression: an int or fb.kernel expression, got {x!r}")
+    raise TypeError(f"kernel expression: an int or forebay.kernel expression, got {x!r}")
 
 
 def dim(column: str, axis: int) -> Expr:
@@ -235,7 +235,7 @@ def dims(column: str, start: int = 0, stop: int | None = None) -> Dims:
 
     Returns:
         A [`Dims`][forebay.kernel.Dims], usable among the entries of [`Out`][forebay.kernel.Out]'s
-        `shape`: `shape=(fb.kernel.dims("image", 0, 2), 3)`.
+        `shape`: `shape=(forebay.kernel.dims("image", 0, 2), 3)`.
     """
     return Dims(column, start, stop)
 
@@ -291,7 +291,7 @@ class In:
 
     def __init__(self, column: str, dtype: DTypeArg | None = None) -> None:
         object.__setattr__(self, "column", column)
-        object.__setattr__(self, "dtype", None if dtype is None else dtype_of(dtype, f"fb.In({column!r}, dtype=)"))
+        object.__setattr__(self, "dtype", None if dtype is None else dtype_of(dtype, f"forebay.In({column!r}, dtype=)"))
 
 
 @dataclass(frozen=True, init=False)
@@ -299,15 +299,15 @@ class Out:
     """An output column to allocate on the executor's stream and pass to the kernel as a pointer.
 
     ```python
-    fb.Out("bright", fb.DType.FLOAT32, fb.kernel.like("image"))
-    fb.Out("sums", "float32", (fb.kernel.samples(), 4), zero=True)
+    forebay.Out("bright", forebay.DType.FLOAT32, forebay.kernel.like("image"))
+    forebay.Out("sums", "float32", (forebay.kernel.samples(), 4), zero=True)
     ```
 
     Args:
         column: The batch column the output is delivered as.
-        dtype: An [`fb.DType`][forebay.DType], a library dtype, or
-            [`fb.kernel.dtype_like(column)`][forebay.kernel.dtype_like]: that input column's.
-        shape: The dims, each an int, an expression or [`fb.kernel.dims`][forebay.kernel.dims]
+        dtype: An [`forebay.DType`][forebay.DType], a library dtype, or
+            [`forebay.kernel.dtype_like(column)`][forebay.kernel.dtype_like]: that input column's.
+        shape: The dims, each an int, an expression or [`forebay.kernel.dims`][forebay.kernel.dims]
             (spliced-in dims of an input column).
         zero: Zero the buffer before the launches (else it is not initialised).
         keep: `False`: scratch for later launches of the stage, not delivered.
@@ -322,7 +322,7 @@ class Out:
                  keep: bool = True) -> None:
         object.__setattr__(self, "column", column)
         object.__setattr__(self, "dtype", dtype if isinstance(dtype, DTypeLike)
-                           else dtype_of(dtype, f"fb.Out({column!r}, dtype=)"))
+                           else dtype_of(dtype, f"forebay.Out({column!r}, dtype=)"))
         object.__setattr__(self, "shape", shape)
         object.__setattr__(self, "zero", zero)
         object.__setattr__(self, "keep", keep)
@@ -332,7 +332,7 @@ class Out:
 class Name:
     """A kernel's registered name per variant: `base`, then the short dtype name of each column in `by`.
 
-    `fb.kernel.Name("augment_post", "out_ptr")` names `augment_post_u8`, `augment_post_f32`, ... by
+    `forebay.kernel.Name("augment_post", "out_ptr")` names `augment_post_u8`, `augment_post_f32`, ... by
     the dtype of `out_ptr`.
 
     Args:
@@ -347,7 +347,7 @@ class Name:
         object.__setattr__(self, "by", tuple(by))
 
     def __repr__(self) -> str:
-        return f"fb.kernel.Name({', '.join(map(repr, (self.base, *self.by)))})"
+        return f"forebay.kernel.Name({', '.join(map(repr, (self.base, *self.by)))})"
 
     def of(self, dtypes: Mapping[str, str]) -> str:
         """The name for these column dtypes.
@@ -366,7 +366,7 @@ class _Special:
         self.name = name
 
     def __repr__(self) -> str:
-        return f"fb.kernel.{self.name}"
+        return f"forebay.kernel.{self.name}"
 
 
 SEED, POSITIONS = _Special("SEED"), _Special("POSITIONS")
@@ -388,14 +388,14 @@ class Kernel:
     Args:
         fn: The `@triton.jit` function, or `"module:name"` of one (built-ins).
         args: `{parameter: binding}` for every non-constexpr parameter: [`In`][forebay.kernel.In],
-            [`Out`][forebay.kernel.Out], a NumPy array, an int / `fb.kernel` expression (`int32`),
-            [`i64`][forebay.kernel.i64] (`int64`), a float (`float32`), `fb.kernel.SEED` or
-            `fb.kernel.POSITIONS`.
+            [`Out`][forebay.kernel.Out], a NumPy array, an int / `forebay.kernel` expression (`int32`),
+            [`i64`][forebay.kernel.i64] (`int64`), a float (`float32`), `forebay.kernel.SEED` or
+            `forebay.kernel.POSITIONS`.
         grid: One to three ints / expressions: the number of programs per axis. `()` for a kernel a
             Rust executor launches: the declaration then states its signature only.
         constexprs: Values of the `tl.constexpr` parameters, `{parameter: value}`. `None`: none.
         num_warps: Triton's `num_warps` for the launch.
-        name: The registered name (built-ins): a str, or `fb.kernel.Name(base, *columns)` for a name
+        name: The registered name (built-ins): a str, or `forebay.kernel.Name(base, *columns)` for a name
             per input dtype. `None`: derived from the function name and the declaration.
         variants: The dtypes `{column: dtype}` to prebuild (`forebay.kernels.bundle`). Empty: the
             variant is compiled when the first batch arrives.
@@ -415,9 +415,9 @@ class Kernel:
                  constexprs: Mapping[str, object] | None = None, num_warps: int = 4, name: str | Name | None = None,
                  variants: Iterable[Mapping[str, DTypeArg]] = ()) -> None:
         if isinstance(name, str) and "{" in name:
-            raise TypeError(f"Kernel(name={name!r}): placeholders are not accepted, pass fb.kernel.Name(base, *columns)")
+            raise TypeError(f"Kernel(name={name!r}): placeholders are not accepted, pass forebay.kernel.Name(base, *columns)")
         if name is not None and not isinstance(name, (str, Name)):
-            raise TypeError(f"Kernel(name=): a str or fb.kernel.Name (got {name!r})")
+            raise TypeError(f"Kernel(name=): a str or forebay.kernel.Name (got {name!r})")
         object.__setattr__(self, "fn", fn)
         object.__setattr__(self, "args", args)
         object.__setattr__(self, "grid", grid)
@@ -593,7 +593,7 @@ class KernelStage:
 
     Args:
         kernels: The kernels to launch, in order. Each output column may be declared once.
-        seed: The plan seed, bound to `fb.kernel.SEED`.
+        seed: The plan seed, bound to `forebay.kernel.SEED`.
 
     Raises:
         ValueError: An output column is declared twice, or a shape / number reads an output of the stage.
@@ -807,8 +807,8 @@ def run(kernels: Kernel | Iterable[Kernel], arrays: Mapping[str, Array], seed: i
     Args:
         kernels: One kernel or several, run in order.
         arrays: The input columns, `{column: array}` (DLPack arrays on the GPU).
-        seed: The plan seed, bound to `fb.kernel.SEED`.
-        positions: The samples' positions, bound to `fb.kernel.POSITIONS`. `None`: none.
+        seed: The plan seed, bound to `forebay.kernel.SEED`.
+        positions: The samples' positions, bound to `forebay.kernel.POSITIONS`. `None`: none.
 
     Returns:
         `{output column: array}` of the `keep=True` outputs, as arrays of the inputs' library.

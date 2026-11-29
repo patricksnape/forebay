@@ -1,6 +1,6 @@
 """What this install of forebay can do on this machine: the build, the NVIDIA driver, each GPU and the GPU libraries.
 
-`fb.capabilities()` reports it (and `python -m forebay` prints it, for bug reports); `fb.gpu_available()`
+`forebay.capabilities()` reports it (and `python -m forebay` prints it, for bug reports); `forebay.gpu_available()`
 is the yes / no. Nothing here starts a pipeline: it loads the driver and the libraries, and opens each GPU's context.
 """
 from __future__ import annotations
@@ -25,9 +25,9 @@ class Gpu:
         compute_capability: `(major, minor)`.
         memory_gb: Device memory, GB.
         supported: The built-in kernels run on it (compute capability 7.5 or newer).
-        jpeg: The `fb.Jpeg` decoders available on it (`HARDWARE` only on GPUs with a JPEG engine).
-        decompress: The `fb.Decompress` paths available on it (`GPU`: nvCOMP is installed).
-        video: The `fb.VideoDecode` paths available on it (`NVDEC` / `HYBRID`: the driver's decoder loads).
+        jpeg: The `forebay.Jpeg` decoders available on it (`HARDWARE` only on GPUs with a JPEG engine).
+        decompress: The `forebay.Decompress` paths available on it (`GPU`: nvCOMP is installed).
+        video: The `forebay.VideoDecode` paths available on it (`NVDEC` / `HYBRID`: the driver's decoder loads).
         problems: Why an option is missing (a library that did not load, and how to install it).
     """
 

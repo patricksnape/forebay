@@ -5,8 +5,7 @@ import os
 import numpy as np
 from PIL import Image
 
-import forebay as fb
-from forebay.tools.index_files import File, index_table
+import forebay
 
 rng = np.random.default_rng(0)
 counts = {"cat": 240, "dog": 100, "fox": 50, "owl": 10}
@@ -20,7 +19,7 @@ for c, (name, n) in enumerate(counts.items()):
         objs = [name] + (["ball"] if rng.random() < 0.3 else []) + (["bone"] if name == "dog" and rng.random() < 0.5 else [])
         rows.append({"image": os.path.abspath(path), "label": c, "kind": name, "origin": "web" if rng.random() < 0.8 else "internal",
                      "group": f"g{i % 20:02d}", "quality": round(float(rng.random()), 3), "objects": ",".join(objs)})
-index_table("data/imb", rows, files={"image": File()}, scalars=["label", "kind", "origin", "group", "quality"])
-fb.annotate(fb.Dataset("data/imb"), "tags").from_table(
+forebay.index.table("data/imb", rows, files={"image": forebay.index.File()}, scalars=["label", "kind", "origin", "group", "quality"])
+forebay.annotate(forebay.Dataset("data/imb"), "tags").from_table(
     {"image": [r["image"] for r in rows], "objects": [r["objects"] for r in rows]}, on="image",
-    columns={"objects": fb.Tags()}).commit()
+    columns={"objects": forebay.Tags()}).commit()

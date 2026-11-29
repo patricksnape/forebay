@@ -155,7 +155,7 @@ def tradeoffs(pipe: Pipeline, candidates: list[Candidate] | None = None, steps: 
     A candidate may carry `tuning` besides `Plan` overrides, e.g. to compare pool sizes:
 
     ```python
-    {"window": fb.Window(reuse=4), "tuning": fb.Tuning(decoded_pool_mb=2048)}
+    {"window": forebay.Window(reuse=4), "tuning": forebay.Tuning(decoded_pool_mb=2048)}
     ```
 
     Args:

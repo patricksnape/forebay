@@ -1,9 +1,9 @@
 import cupy as cp
 
-import forebay as fb
+import forebay
 
-plan = fb.Plan(fb.Dataset("data/shapes/ds"), batch=16, seed=0, shuffle=fb.Shuffle.NONE)
-pipe = fb.Pipeline(plan).image(size=64, crop=fb.Crop.CENTER).to_dlpack(0)
+plan = forebay.Plan(forebay.Dataset("data/shapes/ds"), batch=16, seed=0, shuffle=forebay.Shuffle.NONE)
+pipe = forebay.Pipeline(plan).image(size=64, crop=forebay.Crop.CENTER).to_dlpack(0)
 stream = cp.cuda.Stream(non_blocking=True)            # your stream: one you create, torch's, a C library's
 
 it = iter(pipe)
@@ -38,7 +38,7 @@ except RuntimeError as e:
     print("RuntimeError:", e)
 
 # bfloat16 has no __cuda_array_interface__ typestr: take it through DLPack.
-_, batch = next(iter(fb.Pipeline(plan).image(size=64, crop=fb.Crop.CENTER).augment(dtype="bfloat16").to_dlpack(0)))
+_, batch = next(iter(forebay.Pipeline(plan).image(size=64, crop=forebay.Crop.CENTER).augment(dtype="bfloat16").to_dlpack(0)))
 with batch["image"].export(1) as view:
     try:
         view.__cuda_array_interface__

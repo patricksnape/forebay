@@ -4,7 +4,7 @@ Canonical (Lhotse, run directly in reference.py): estimate_duration_buckets (10 
 duration), DynamicBucketingSampler(max_duration=200, quadratic_duration None / 30, shuffle,
 drop_last False): batches of one bucket whose padded size (cuts x longest) reaches the budget.
 
-forebay: `.audio(buckets=Lhotse's bins, budget=fb.Budget(seconds=200, quadratic=..., padded=True,
+forebay: `.audio(buckets=Lhotse's bins, budget=forebay.Budget(seconds=200, quadratic=..., padded=True,
 flush_epochs=True))`, Plan.batch = max cuts per batch. New: the planner's budget batching
 (forebay-plan budget.rs) and the audio lane's variable batch size (it already padded to the batch
 maximum).
@@ -35,5 +35,5 @@ Bench (`python zoo/asr_lhotse/bench.py LIBRISPEECH_LANCE LIBRISPEECH_DIR`): Lhot
   491 MB pinned per region, the device pool likewise): +3.0 GB RAM, +0.9 GB VRAM, 1.7 s to the first
   batch. Clips are now packed by their planned lengths and a budget sizes the staging (200 s: 13 MB):
   +0.4 GB / +0.0 GB / 0.17 s, and 1,713 -> 2,393 /s.
-- fb.tune sweeps the audio lane's decode threads.
+- forebay.tune sweeps the audio lane's decode threads.
 

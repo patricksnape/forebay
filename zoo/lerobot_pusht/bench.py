@@ -76,7 +76,7 @@ def canonical(workers, d):
     return gen()
 
 
-def forebay(pipe):
+def forebay_run(pipe):
     def gen():
         it = iter(pipe.to_torch("cuda:0"))
         try:
@@ -93,13 +93,13 @@ if __name__ == "__main__":
     _bench.warm(root, index)
     w, _ = _bench.best_workers(lambda w: canonical(w, d), options=(4, 8, 12), batches=10, warm=3)
     fbp = L.pipeline(index, d, batch=B)
-    import forebay as fb
+    import forebay
 
-    rep = fb.tune(fbp)
+    rep = forebay.tune(fbp)
     print(f"  tuned: {rep.tuning}")
     tuned = fbp.tuned(rep.tuning)
     _bench.compare("lerobot_pusht", {f"LeRobot __getitem__ path, ported (workers {w})": lambda: canonical(w, d),
-                                     "forebay (AV1 in place, CPU decode, offsets)": forebay(fbp),
-                                     "forebay tuned": forebay(tuned)}, batches=30, warm=4)
+                                     "forebay (AV1 in place, CPU decode, offsets)": forebay_run(fbp),
+                                     "forebay tuned": forebay_run(tuned)}, batches=30, warm=4)
     _bench.profile("lerobot_pusht", "forebay", fbp)
     _bench.profile("lerobot_pusht", "forebay tuned", tuned)

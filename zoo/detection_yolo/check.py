@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, HERE)
 from _harness import Report  # noqa: E402
 
-import forebay as fb  # noqa: E402
+import forebay  # noqa: E402
 import forebay_loader as L  # noqa: E402
 from forebay import mosaic as MO  # noqa: E402
 
@@ -28,7 +28,7 @@ raw = L.pipeline(uri, lvis, batch=16, mosaic=False)
 it = iter(raw.to_torch("cuda:0"))
 _, b = next(it)
 it.close()
-m = fb.Mosaic(imgsz=L.S)
+m = forebay.Mosaic(imgsz=L.S)
 pos = np.asarray(b["position"])
 img, boxes, cls = MO.apply(b["image"], np.asarray(b["image_size"]), b["boxes"], b["cls"], m, raw.plan.seed, pos)
 pr = MO.params(m, raw.plan.seed, pos)

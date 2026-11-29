@@ -74,12 +74,12 @@ short=PAD     [60, 61, 62, 63, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -
 `frames=81` is how you ask for the `4k + 1` frames a Wan-style VAE takes; nothing special.
 
 A clip that runs past the end of the video is padded with the last frame and the padded positions show
-as `-1` in `batch["frame"]` (`short=fb.Short.PAD`, the default). With `short=fb.Short.SKIP` videos
+as `-1` in `batch["frame"]` (`short=forebay.Short.PAD`, the default). With `short=forebay.Short.SKIP` videos
 shorter than the clip are skipped and the batch is filled from the next items. `whole=True` is the
 fixed-shape way to decode complete videos: batches have `frames` slots, the unused ones repeat the last
 frame and show `-1`.
 
-Starts: `align=fb.Align.RANDOM` (default) starts a clip at any time. `align=fb.Align.KEYFRAME` starts
+Starts: `align=forebay.Align.RANDOM` (default) starts a clip at any time. `align=forebay.Align.KEYFRAME` starts
 only on keyframes that leave room for the clip: less decode, fewer distinct starts
 ([GOP](#gop-the-biggest-lever-for-random-access)).
 
@@ -97,7 +97,7 @@ HYBRID  byte-identical to NVDEC: True
 `decode=` chooses who decodes; on a GPU colour conversion and resize run on the GPU in every mode, so the
 batches are byte-identical whichever decoder made a clip.
 
-| [`fb.VideoDecode`][forebay.options.VideoDecode] | decodes on | use it when |
+| [`forebay.VideoDecode`][forebay.options.VideoDecode] | decodes on | use it when |
 |---|---|---|
 | `AUTO` (default) | `HYBRID` on a CUDA device, `CPU` when the pipeline runs on the CPU | |
 | `NVDEC` | the GPU's NVDEC engine, `sessions=3` decoder sessions per lane | the CPU cores are needed elsewhere (CPU-heavy `.map` / `.python` stages) and NVDEC is not the limit |
@@ -116,8 +116,8 @@ CPU threads:
 | `lerobot_pusht` (AV1 mp4, 2 x 96² frames per clip, B 64) | not supported on this Turing GPU | | 29,092 clips/s |
 
 (`zoo/README.md`, `bench.py` per entry; pusht is AV1, decoded by libdav1d
-on 8 threads.) Per-decode knobs that machines disagree on live in [`fb.Tuning`][forebay.Tuning]
-(`cpu_decoders`, `cpu_decode_nice`, `hybrid_extra_mb`; `fb.tune` sweeps them,
+on 8 threads.) Per-decode knobs that machines disagree on live in [`forebay.Tuning`][forebay.Tuning]
+(`cpu_decoders`, `cpu_decode_nice`, `hybrid_extra_mb`; `forebay.tune` sweeps them,
 [Tuning](../concepts/tuning.md)), not in the pipeline.
 
 Without a GPU (`to_numpy()`, `to_torch("cpu")`, no `to_*()` call; [Outputs](../getting-started/outputs.md))
@@ -132,8 +132,8 @@ dominates: K400 val (320p, 16 frames at 224², batch 8) runs at about 495 clips/
 
 ### The bare decoder and `VideoOutput`
 
-[`fb.VideoOutput`][forebay.options.VideoOutput] is the layout of the standalone decoder
-`fb.VideoDecoder`, which decodes an elementary stream outside any pipeline (a custom streaming input, a
+[`forebay.VideoOutput`][forebay.options.VideoOutput] is the layout of the standalone decoder
+`forebay.VideoDecoder`, which decodes an elementary stream outside any pipeline (a custom streaming input, a
 test, a codec check). The pipeline's `video` lane always produces RGB `[T, 3, H, W]`.
 
 ```python
@@ -149,7 +149,7 @@ NV12       size=None: 64 frames, first (192, 128) torch.uint8 on cuda:0
 
 `RGB` is `[H, W, 3]`, `RGB_PLANAR` `[3, H, W]`, `NV12` the decoder's native layout (a luma plane and
 interleaved chroma, `[1.5 H, W]`; no colour conversion, no resize). Each frame is a GPU tensor consumed
-once through `__dlpack__`. It takes H.264 and HEVC (`fb.Codec.H264`, `fb.Codec.HEVC`) in Annex-B form.
+once through `__dlpack__`. It takes H.264 and HEVC (`forebay.Codec.H264`, `forebay.Codec.HEVC`) in Annex-B form.
 
 ## Crops, `Fit` and sizes
 
@@ -166,12 +166,12 @@ contain      [-32.0, 0.0, 192.0, 128.0] red padding pixel [255, 0, 0] picture pi
 unit boxes   [[0.0, 0.0, 64.0, 64.0], [64.0, 64.0, 64.0, 64.0]]
 ```
 
-- **No crop** (default): the whole frame, resized to `size` with `fit=fb.Fit.SQUASH` (stretched).
-  `fit=fb.Fit.CONTAIN` keeps the aspect ratio and pads (letterbox / pillarbox) with `pad` (default
+- **No crop** (default): the whole frame, resized to `size` with `fit=forebay.Fit.SQUASH` (stretched).
+  `fit=forebay.Fit.CONTAIN` keeps the aspect ratio and pads (letterbox / pillarbox) with `pad` (default
   black; a grey value or `(r, g, b)`). The `crop` the batch reports is then the whole padded region in
   source pixels, `[-32, 0, 192, 128]` for a square frame in a 64 x 96 output.
 - **A box per video**: `crop=[(x0, y0, x1, y1), ...]`, one per video row, in source pixels.
-- **A box per unit**: `crop=fb.VideoCrop.UNITS` uses the box of each [`UnitTable`][forebay.UnitTable]
+- **A box per unit**: `crop=forebay.VideoCrop.UNITS` uses the box of each [`UnitTable`][forebay.UnitTable]
   unit (a face track, an object, a multi-view crop).
 - **Jitter**: `crop_jitter=(size, shift)` perturbs the box by fractions of its size, from the planner's
   keys. A box is first expanded to the output aspect ratio. Boxes reaching past the frame are padded with
@@ -213,14 +213,14 @@ keyframe every 2 s (what many encoders produce) a clip of 0.5 s decodes about tw
 
 Three levers, each shown by the plan view's `decoded_per_shown`:
 
-1. `align=fb.Align.KEYFRAME`: clips start on keyframes. No lead-in; but starts fall on the GOP grid
+1. `align=forebay.Align.KEYFRAME`: clips start on keyframes. No lead-in; but starts fall on the GOP grid
    (one per GOP per video).
 2. A shorter GOP at encode time: the lead-in shrinks; the file grows.
 3. Both.
 
-[`fb.Video`][forebay.Video] is a transcode spec for [`fb.bake`][forebay.bake] (H.264 with a keyframe
+[`forebay.Video`][forebay.Video] is a transcode spec for [`forebay.bake`][forebay.bake] (H.264 with a keyframe
 every `gop` seconds, optionally a smaller `short_side`);
-[`fb.choose_gop`][forebay.choose_gop] picks the GOP by measurement, not by model: it re-encodes a sample
+[`forebay.choose_gop`][forebay.choose_gop] picks the GOP by measurement, not by model: it re-encodes a sample
 of your videos at every candidate GOP and plans your pipeline's own clips over each, counting decoded
 frames exactly from the media. The cheapest decode within `budget` (1.3 by default) times the smallest
 re-encode's bytes wins; ties go to the longer GOP.
@@ -248,19 +248,19 @@ What to read: the toy source has a 2 s GOP, so random starts decode 2.05 frames 
 re-encoding at 0.5 s costs 19% more bytes and brings it to 1.34 (1.0 with keyframe-aligned starts, where
 no frame is wasted). `starts/s` is the number of distinct keyframe starts per second of video: it is
 what `align=KEYFRAME` can choose from, so a 2 s GOP gives a 4 s video only two start points. For
-keyframe-aligned pipelines `fb.Video(min_starts_per_s=)` (default 1.0 there) keeps `choose_gop` from
+keyframe-aligned pipelines `forebay.Video(min_starts_per_s=)` (default 1.0 there) keeps `choose_gop` from
 choosing a GOP that makes starts too coarse. The bytes column is for tiny 128 x 128 toy clips; real
 numbers depend on the content (`explain` quotes +33% bytes for a 0.5 s GOP on K400 at 320p, CRF 20).
 
-`fb.bake(src, out, transcode={"media": fb.Video(gop=fb.Gop.AUTO, pipeline=pipe)})` runs the choice and
-the re-encode in one go; `gop=fb.Gop.PER_VIDEO` chooses one GOP per video under the same byte budget.
+`forebay.bake(src, out, transcode={"media": forebay.Video(gop=forebay.Gop.AUTO, pipeline=pipe)})` runs the choice and
+the re-encode in one go; `gop=forebay.Gop.PER_VIDEO` chooses one GOP per video under the same byte budget.
 [Baking](../concepts/bake.md) covers the rest of `bake` (ordering, resume, verification). To re-encode
 on the way into a Lance dataset instead: `python -m forebay.tools.ingest_lance OUT DIR --gop 0.5`
 ([Getting data in](ingest.md)).
 
 ## Folders of videos with no ingest
 
-`fb.Dataset("videos/", kind=fb.SourceKind.FOLDER)` is a plain folder of video files, local or `s3://`,
+`forebay.Dataset("videos/", kind=forebay.SourceKind.FOLDER)` is a plain folder of video files, local or `s3://`,
 labels from the first sub-directory. This is what the examples above use. There is no ingest step: the
 first time a video is touched forebay runs `ffprobe` on it, builds its media index (keyframes, frame
 timeline, byte offsets), and caches it in `~/.cache/forebay/index`. For an S3 object the whole file is
@@ -275,7 +275,7 @@ source: folder (local): 8 videos in 8 objects, 0.8 MB; 8 units per epoch
 
 (`pipe.explain()` on the toy folder, this machine.) What this costs: a first epoch that spends ffprobe
 time per video (about 140 ms each here: a large bucket is not something to index on the fly); a
-per-machine cache that is not shared; and no manifest, so `fb.attributes(ds)` (the planner columns
+per-machine cache that is not shared; and no manifest, so `forebay.attributes(ds)` (the planner columns
 `duration`, `fps`, `width`, ...) and `UnitTable.multiview`, which read it, fail on a folder source.
 `Segments` and your own `UnitTable` work.
 
@@ -301,13 +301,13 @@ multiview 36 units; batch rows [0, 0, 0, 0, 0, 0]
 ```
 
 - **`None`**: one unit per video.
-- **[`fb.Segments(len, stride=None, min_tail=None)`][forebay.Segments]**: a unit of `len` seconds every
+- **[`forebay.Segments(len, stride=None, min_tail=None)`][forebay.Segments]**: a unit of `len` seconds every
   `stride` seconds of every video, so long videos contribute more clips per epoch. A trailing remainder
   of at least `min_tail` seconds (default `len / 2`) gets a last unit ending at the video's end. The
   clip's start is drawn inside its unit.
-- **[`fb.UnitTable(video, start, end, box=None, clamp=None)`][forebay.UnitTable]**: your own units:
-  scenes, events, captions, face tracks (`box` for `crop=fb.VideoCrop.UNITS`), episodes (`clamp`, below).
-- **[`fb.Intervals`][forebay.Intervals] / [`fb.Windows`][forebay.Windows]**: units from
+- **[`forebay.UnitTable(video, start, end, box=None, clamp=None)`][forebay.UnitTable]**: your own units:
+  scenes, events, captions, face tracks (`box` for `crop=forebay.VideoCrop.UNITS`), episodes (`clamp`, below).
+- **[`forebay.Intervals`][forebay.Intervals] / [`forebay.Windows`][forebay.Windows]**: units from
   [annotations](annotations.md).
 - **[`UnitTable.chunks(ds, frames, where=None)`][forebay.UnitTable.chunks]**: back-to-back chunks covering
   every frame of every video once ([below](#every-frame-of-every-video-evaluation)).
@@ -315,7 +315,7 @@ multiview 36 units; batch rows [0, 0, 0, 0, 0, 0]
   test-time multi-view evaluation (mmaction2 `SampleFrames(test_mode)` + `ThreeCrop`): `clips` clips at
   the centres of equal parts of each video, each with `crops` square boxes (3: first, last, centre along
   the long side; 1: centre). Units run in video order and each is exactly one clip long (no slack to
-  draw a start in), so `Plan(shuffle=fb.Shuffle.NONE, batch=k * clips * crops)` puts the views of `k`
+  draw a start in), so `Plan(shuffle=forebay.Shuffle.NONE, batch=k * clips * crops)` puts the views of `k`
   videos in one batch and `batch["row"]` groups them. Clips past a video's end repeat the last frame
   (mmaction loops instead). `zoo/video_multiview` checks it against mmaction2: frame indices and crop
   boxes equal for 300 / 300 views, pixels within 1.3 levels (mean).
@@ -329,7 +329,7 @@ Training draws random clips; evaluation often has to see every frame of every te
 exactly once (landmark tracking, per-frame detection, video VAEs).
 [`UnitTable.chunks(ds, frames)`][forebay.UnitTable.chunks] cuts each video into back-to-back chunks of
 `frames` frames from the frame counts and rates in the manifest, and three plan settings deliver them
-whole: `shuffle=fb.Shuffle.NONE` (video by video, chunk by chunk), `last=fb.Last.PARTIAL` (the epoch ends
+whole: `shuffle=forebay.Shuffle.NONE` (video by video, chunk by chunk), `last=forebay.Last.PARTIAL` (the epoch ends
 without wrapping round to the first video) and `.video(whole=True)` (every frame of the unit from its
 start):
 
@@ -348,13 +348,13 @@ A video's last chunk is shorter; its missing frames repeat the last one and have
 `batch["frame"]` is each frame's index in its video, so per-frame labels (landmarks, boxes) join on
 `(batch["row"], batch["frame"])`. Chunk boundaries fall half a frame before each chunk's first frame, so
 timestamps that drift by less than half a frame (rounding, NTSC rates such as 29.97) still give every
-frame once. The training pipeline over the same dataset is the usual one (`units=fb.Segments(...)`,
+frame once. The training pipeline over the same dataset is the usual one (`units=forebay.Segments(...)`,
 random clips); `where=` in `chunks` picks the evaluation videos.
 
 ### Decoded pools
 
 Several units of the same video often show the same frames: the three crops of a multi-view clip, a
-keyframe-aligned clip drawn again in an oversampled video. `fb.Tuning(gpu_pool_mb=...)` keeps a clip's
+keyframe-aligned clip drawn again in an oversampled video. `forebay.Tuning(gpu_pool_mb=...)` keeps a clip's
 shown frames at full resolution in VRAM so later uses of those frames skip the decode.
 
 ```python
@@ -444,7 +444,7 @@ so the arrays live in host memory.
 - NVDEC decodes whole frames, whatever the crop. Region-of-interest decode needs the
   [clips path](clips.md) (JPEG rows) or a re-encoded cropped video.
 - The only GPU codecs are what NVDEC supports on your GPU (H.264, HEVC; AV1 from Ampere on, per the
-  zoo notes); others fall back to `decode=fb.VideoDecode.CPU`.
-- A folder source has no manifest: no `fb.attributes`, no `UnitTable.multiview`; index it for those.
+  zoo notes); others fall back to `decode=forebay.VideoDecode.CPU`.
+- A folder source has no manifest: no `forebay.attributes`, no `UnitTable.multiview`; index it for those.
 - Clip starts on keyframes (`align=KEYFRAME`) are as coarse as the GOP; check `starts_per_s`.
 - A batch is one shape unless you use bucketed `size=`; several video columns cannot use buckets.

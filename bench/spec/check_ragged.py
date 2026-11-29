@@ -9,7 +9,6 @@ import sys
 import numpy as np
 import torch
 import forebay as fb
-from forebay.tools.index_files import File, index_table
 
 scratch = sys.argv[1]
 root = os.path.join(scratch, "ragged")
@@ -24,8 +23,8 @@ offs = np.concatenate([[0], np.cumsum([b.nbytes for b in boxes])])
 with open(os.path.join(root, "boxes.bin"), "wb") as f:
     for b in boxes:
         f.write(b.tobytes())
-index_table(root, {"boxes": [(os.path.join(root, "boxes.bin"), int(offs[i]), int(boxes[i].nbytes)) for i in range(n)],
-                   "id": list(range(n))}, files={"boxes": File()})
+fb.index.table(root, {"boxes": [(os.path.join(root, "boxes.bin"), int(offs[i]), int(boxes[i].nbytes)) for i in range(n)],
+                   "id": list(range(n))}, files={"boxes": fb.index.File()})
 for name, plan in (("classic", {}), ("window", {"window": fb.Window(reuse=1, pool_mb=4, block_mb=1)})):
     p = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=20, shuffle=fb.Shuffle.NONE if not plan else "global", **plan))
          .tensor("boxes", fb.DType.FLOAT32, (10, 4), ragged=True).to_torch("cuda:0"))

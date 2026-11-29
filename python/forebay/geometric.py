@@ -8,9 +8,9 @@ One draw per sample, applied consistently to every target column by its role (`f
 - points `[B, N, 2]` / boxes `[B, N, 4]` (x, y in source pixels; pixel `i` spans `[i, i + 1)`): mapped.
 
 ```python
-pipe = (fb.Pipeline(plan).image(column="img1", ...).image(column="img2", ...)
+pipe = (forebay.Pipeline(plan).image(column="img1", ...).image(column="img2", ...)
         .tensor("flow", "float32", (436, 1024, 2))
-        .geometric(fb.RandomScaleCrop((368, 768), scale=(-0.2, 0.6)), fb.HFlip(0.5), fb.VFlip(0.1)))
+        .geometric(forebay.RandomScaleCrop((368, 768), scale=(-0.2, 0.6)), forebay.HFlip(0.5), forebay.VFlip(0.1)))
 ```
 
 Draws are a pure function of (plan seed, the sample's global stream position, op): the same for any
@@ -111,7 +111,7 @@ class RandomScaleCrop:
     The scale is `2^U(lo, hi)` with probability `p`; with probability `stretch_p` each axis also
     gets its own stretch `2^U(-stretch, stretch)`. The scaled size is clamped to at least
     `size + margin` per axis, then a crop of `size` is taken at a uniform random origin. Flips
-    ([`fb.HFlip`][forebay.HFlip], [`fb.VFlip`][forebay.VFlip]) apply after the resize and before the crop. Every
+    ([`forebay.HFlip`][forebay.HFlip], [`forebay.VFlip`][forebay.VFlip]) apply after the resize and before the crop. Every
     target column is transformed by its role (see the `forebay.geometric` module docstring); vector
     fields are scaled by the drawn factors, not the rounded sizes.
 
@@ -137,7 +137,7 @@ class HFlip:
     """Horizontal flip of every target (images, masks, flow, points, boxes, intrinsics).
 
     Vector fields have their x component negated. The flip is applied after the resize and before
-    the crop of [`fb.RandomScaleCrop`][forebay.RandomScaleCrop].
+    the crop of [`forebay.RandomScaleCrop`][forebay.RandomScaleCrop].
 
     Args:
         p: Probability of flipping a sample.
@@ -165,12 +165,12 @@ class VFlip:
 class RandomAffine:
     """Random affine on the (cropped) output, about its centre (torchvision `RandomAffine`).
 
-    With `dist=fb.Dist.UNIFORM`: angle `U(-degrees, degrees)` (counter-clockwise), translation
+    With `dist=forebay.Dist.UNIFORM`: angle `U(-degrees, degrees)` (counter-clockwise), translation
     `round(U(-t, t) x size)` pixels per axis, scale `U(lo, hi)`, shear `U(-s, s)` degrees along x
     (a 4-tuple: x and y ranges). Applied to every target by its role (vector fields are
     transformed by the linear part). Pixels from outside the pre-affine image take `fill`.
 
-    With `dist=fb.Dist.NORMAL` (face / pose alignment recipes, e.g. STAR): angle `N(0, degrees)`,
+    With `dist=forebay.Dist.NORMAL` (face / pose alignment recipes, e.g. STAR): angle `N(0, degrees)`,
     translation `N(0, t) x size` per axis (not rounded), scale `N(1, scale)` (`scale` a number:
     the sigma), no shear.
 
@@ -186,7 +186,7 @@ class RandomAffine:
         p: Probability of applying the affine to a sample.
         fill: Per-channel fill (0-255) for pixels from outside the pre-affine image; timm's
             RandAugment uses the ImageNet mean `(124, 116, 104)`.
-        dist: [`fb.Dist`][forebay.Dist] the parameters are drawn from.
+        dist: [`forebay.Dist`][forebay.Dist] the parameters are drawn from.
 
     Raises:
         TypeError: `dist` is a string, or `scale` is a number without `Dist.NORMAL`.
@@ -538,7 +538,7 @@ _DENSE = (Role.IMAGE, Role.MASK, Role.DEPTH, Role.VECTOR_FIELD)
 
 
 def _targets_of(targets: Mapping[str, Role | str]) -> dict[str, Role]:
-    """{column: fb.Role} (strings raise, naming the member)."""
+    """{column: forebay.Role} (strings raise, naming the member)."""
     return {c: Role.of(r, f"geometric targets[{c!r}]") for c, r in targets.items()}
 
 
@@ -588,7 +588,7 @@ def _cpu_exec(ops: Sequence[GeometricOp], seed: int) -> _forebay.CpuGeometricExe
 
 
 def _role(role: Role) -> _forebay.Role:
-    """An fb.Role as the Rust Role (VECTOR_FIELD -> Role.VectorField)."""
+    """An forebay.Role as the Rust Role (VECTOR_FIELD -> Role.VectorField)."""
     from forebay import _forebay
 
     native: _forebay.Role = getattr(_forebay.Role, "".join(w.capitalize() for w in role.value.split("_")))
@@ -609,7 +609,7 @@ def apply(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[str, Role |
     Args:
         batch: Column name to array / tensor; `batch["position"]` unless `positions` is given.
         ops: Geometric ops, in order.
-        targets: Column to [`fb.Role`][forebay.Role]; columns not listed are copied unchanged.
+        targets: Column to [`forebay.Role`][forebay.Role]; columns not listed are copied unchanged.
         seed: Plan seed.
         positions: Global stream position of each sample; `None`: `batch["position"]`.
         size: The input `(H, W)` when no image-like target gives it (points / boxes only).
@@ -657,7 +657,7 @@ def apply_reference(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[s
     Args:
         batch: Column name to array / tensor; `batch["position"]` unless `positions` is given.
         ops: Geometric ops, in order.
-        targets: Column to [`fb.Role`][forebay.Role].
+        targets: Column to [`forebay.Role`][forebay.Role].
         seed: Plan seed.
         positions: Global stream position of each sample; `None`: `batch["position"]`.
         size: The input `(H, W)` when no image-like target gives it (points / boxes only).
@@ -771,7 +771,7 @@ def crop_points(points: npt.ArrayLike, crop: npt.ArrayLike, size: int | Sequence
         crop: `(..., 4)` source rectangle `(x, y, w, h)` the output covers, as lanes report it
             (`batch["crop"]`, continuous coordinates); a 3-wide `(x, y, side)` square also works.
         size: The output side, or `(h, w)`.
-        coords: [`fb.Coords.INDEX`][forebay.Coords]: pixel-index points (an integer is a pixel
+        coords: [`forebay.Coords.INDEX`][forebay.Coords]: pixel-index points (an integer is a pixel
             centre: 300W, WFLW, STAR, COCO keypoints), in and out; `CONTINUOUS`: pixel centres at
             +0.5 (boxes, polygons).
         flip: `(...)` bool, the item was mirrored (`batch["flip"]`); `None`: no flips.

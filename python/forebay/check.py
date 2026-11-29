@@ -102,7 +102,7 @@ def _spec_checks(pipe: Pipeline) -> list[Issue]:
         if mx > 1.5 and win is None:
             out.append(Issue(Severity.WARNING, "oversampling costs reads",
                              f"some units are used up to {mx:.1f}x per epoch; without a window plan each use is "
-                             f"another read", f"Plan(window=fb.Window(reuse={min(16, math.ceil(mx))})): a read "
+                             f"another read", f"Plan(window=forebay.Window(reuse={min(16, math.ceil(mx))})): a read "
                              f"serves up to `reuse` uses"))
         elif win is not None and mx > reuse:
             out.append(Issue(Severity.INFO, "weights above the reuse budget",
@@ -136,7 +136,7 @@ def _spec_checks(pipe: Pipeline) -> list[Issue]:
                 out.append(Issue(Severity.WARNING, "Homogeneous leftovers",
                                  f"{len(small)} of {len(gu)} {rule.attr!r} values have fewer uses per epoch than a "
                                  f"batch ({p.batch}): {small.sum() / total:.1%} of uses cannot fill a batch of their own",
-                                 "merge small groups (derive a coarser attribute) or policy=fb.RulePolicy.RELAX"))
+                                 "merge small groups (derive a coarser attribute) or policy=forebay.RulePolicy.RELAX"))
         elif isinstance(rule, PerBatch):
             k = rule.k
             if p.batch % k:
@@ -169,7 +169,7 @@ def _spec_checks(pipe: Pipeline) -> list[Issue]:
     if pipe._patches is not None and pipe._patches.samples > 1 and win is None:
         out.append(Issue(Severity.INFO, "patches re-read their volume",
                          f"{pipe._patches.samples} patches per volume, each reading its chunks",
-                         f"Plan(window=fb.Window(reuse={pipe._patches.samples})) reads a volume once for all of them"))
+                         f"Plan(window=forebay.Window(reuse={pipe._patches.samples})) reads a volume once for all of them"))
     return out
 
 
@@ -211,7 +211,7 @@ def _plan_checks(pipe: Pipeline, steps: int) -> list[Issue]:
     if remote and gps is not None and gps > GETS_PER_SAMPLE_MAX:
         out.append(Issue(Severity.WARNING, "many requests per sample",
                          f"{gps:.2f} GETs per sample on {pipe.plan.source.uri} (each ~20-50 ms on object storage)",
-                         "Plan(window=fb.Window(...)) or shuffle=fb.Runs(k) merges reads; pipe.tradeoffs() compares them"))
+                         "Plan(window=forebay.Window(...)) or shuffle=forebay.Runs(k) merges reads; pipe.tradeoffs() compares them"))
     over = s.get("over_read")
     if over is not None and over > 1.0:
         out.append(Issue(Severity.INFO, "reads fetch more than samples use",

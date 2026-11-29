@@ -24,15 +24,15 @@ behind it.
 </div>
 
 ```python
-import forebay as fb
+import forebay
 
 # The plan: every step's reads, from the seed. Blocks of 64 adjacent rows: one ranged read each.
-plan = fb.Plan(fb.Dataset("s3://bucket/imagenet.lance"), batch=256, seed=0, shuffle=fb.Blocks(64, 16))
+plan = forebay.Plan(forebay.Dataset("s3://bucket/imagenet.lance"), batch=256, seed=0, shuffle=forebay.Blocks(64, 16))
 
 # The pipeline: decoded and augmented on the GPU, delivered on the device.
-pipe = (fb.Pipeline(plan)
+pipe = (forebay.Pipeline(plan)
         .image(size=224)
-        .augment(fb.RandomScaleCrop((224, 224)), fb.HFlip(0.5), fb.Normalize())
+        .augment(forebay.RandomScaleCrop((224, 224)), forebay.HFlip(0.5), forebay.Normalize())
         .to_torch("cuda:0"))
 
 # Before paying for a training run: what it will sample, and what it will cost to read.

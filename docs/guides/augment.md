@@ -39,7 +39,7 @@ as the zoo's pipelines do (see [Custom kernels and .map](kernels.md)).
 ## `.geometric` and `.augment`
 
 [`Pipeline.geometric`][forebay.Pipeline.geometric] applies geometric ops only, to every target
-column by its **role** ([`fb.Role`][forebay.Role]), and leaves dtypes alone: a `uint8` image stays
+column by its **role** ([`forebay.Role`][forebay.Role]), and leaves dtypes alone: a `uint8` image stays
 `uint8`. [`Pipeline.augment`][forebay.Pipeline.augment] runs the geometric ops *and* the photometric
 ones in one fused pass over the `uint8` image column and writes `float32` in `[0, 1]` (or in the
 `Normalize` range; `dtype=torch.bfloat16` for another output type). In both the geometric draws are
@@ -56,8 +56,8 @@ the same, so the other targets follow the image either way.
 | `INTRINSICS` | camera matrices `[B, 3, 3]` updated to follow the image |
 | `NONE` | untouched (labels, embeddings, text) |
 
-Targets come from `targets={"column": fb.Role...}`, or, without it, from the dataset's column kinds
-([`fb.kinds`][forebay.kinds] / [`fb.set_kinds`][forebay.set_kinds]; a plain `image` column is an image).
+Targets come from `targets={"column": forebay.Role...}`, or, without it, from the dataset's column kinds
+([`forebay.kinds`][forebay.kinds] / [`forebay.set_kinds`][forebay.set_kinds]; a plain `image` column is an image).
 
 ```python
 --8<-- "snippets/augment_targets.py"
@@ -84,7 +84,7 @@ Things to know:
 - Photometric ops touch only the augmented `columns` (default `image`, or `video` after
   [`.video()`][forebay.Pipeline.video], one draw per clip). `columns=("img1", "img2")` augments
   several image columns, with `ColorJitter(asymmetric=)` for independent jitter per column (RAFT).
-- What the image lane already does is not repeated here: `.image(crop=fb.Crop.RANDOM_RESIZED, flip=True)`
+- What the image lane already does is not repeated here: `.image(crop=forebay.Crop.RANDOM_RESIZED, flip=True)`
   is torchvision's `RandomResizedCrop` + flip, applied during decode (see
   [Images](images.md)).
 
@@ -96,22 +96,22 @@ library that was not compared parameter by parameter.
 
 | op | what it does | same / closest |
 |---|---|---|
-| [`fb.RandomScaleCrop`][forebay.RandomScaleCrop] | scale `2^U(lo, hi)`, optional per-axis stretch, random crop to `size` | RAFT `FlowAugmentor` spatial transform; (no torchvision equivalent: `RandomResizedCrop` is in the image lane) |
-| [`fb.HFlip`][forebay.HFlip], [`fb.VFlip`][forebay.VFlip] | flip with probability `p`; `pairs=` re-indexes landmarks | torchvision `RandomHorizontalFlip` / `RandomVerticalFlip`; albumentations `HorizontalFlip` / `VerticalFlip` (closest) |
-| [`fb.RandomAffine`][forebay.RandomAffine] | rotation, translation, scale, shear about the centre; `dist=fb.Dist.NORMAL` draws from normals (STAR / RwSa alignment) | torchvision `RandomAffine` (same, uniform); albumentations `Affine` (closest) |
-| [`fb.RandAugment`][forebay.RandAugment] | `n` ops per image from timm's 15 increasing-severity ops, PIL arithmetic, uint8 between ops | timm `rand-m9-mstd0.5-inc1` (same, except bilinear only; timm picks bilinear or bicubic) |
-| [`fb.ColorJitter`][forebay.ColorJitter] | brightness, contrast, saturation, hue, per-sample random order; `asymmetric=` | torchvision `ColorJitter` (same, v2 functional arithmetic); albumentations `ColorJitter` (closest) |
-| [`fb.RandomGrayscale`][forebay.RandomGrayscale] | gray, three channels kept | torchvision `RandomGrayscale` (same); albumentations `ToGray` (closest) |
-| [`fb.RandomGamma`][forebay.RandomGamma] | `x ** gamma`, gamma from one or several ranges | torchvision `adjust_gamma` with a drawn gamma; albumentations `RandomGamma` (closest) |
-| [`fb.GaussianBlur`][forebay.GaussianBlur] | separable Gaussian, reflect padding | torchvision `GaussianBlur` (same); albumentations `GaussianBlur` (closest) |
-| [`fb.BoxBlur`][forebay.BoxBlur] | `k x k` mean filter, `k = floor(U[lo, hi])` | OpenCV `cv2.blur` (same, reflect-101); albumentations `Blur` (closest) |
-| [`fb.RandomNoise`][forebay.RandomNoise] | uniform-noise blend or additive normal noise, clamped to `[0, 1]` | STAR / RwSa "noise fusion"; albumentations `GaussNoise` (closest, for `Dist.NORMAL`) |
-| [`fb.Normalize`][forebay.Normalize] | `(x - mean) / std` per channel; `bgr=True` writes BGR | torchvision `Normalize` (same) |
-| [`fb.RandomErasing`][forebay.RandomErasing] | one random box filled with a constant, a colour per box, or per-pixel noise | torchvision / timm `RandomErasing` (same; `EraseMode.CONST` / `RAND` / `PIXEL` are timm's `const` / `rand` / `pixel`) |
-| [`fb.Occlude`][forebay.Occlude] | `count` boxes filled with the mean colour or a constant, pixel or relative sizes | RAFT's eraser, STAR / RwSa occlusion; albumentations `CoarseDropout` (closest) |
-| [`fb.Mixup`][forebay.Mixup] | mixes each image with its partner and writes soft targets (below) | timm `Mixup` (Mixup and CutMix) |
-| [`fb.Mosaic`][forebay.Mosaic] | four images on a canvas, perspective warp, HSV gains, flip, boxes follow (below) | ultralytics `Mosaic` + `RandomPerspective` + `RandomHSV` + `RandomFlip` |
-| [`fb.Heatmaps`][forebay.Heatmaps] | Gaussian landmark heatmaps, optionally stretched along contours (below) | HRNet / STAR / RwSa heatmap encoder |
+| [`forebay.RandomScaleCrop`][forebay.RandomScaleCrop] | scale `2^U(lo, hi)`, optional per-axis stretch, random crop to `size` | RAFT `FlowAugmentor` spatial transform; (no torchvision equivalent: `RandomResizedCrop` is in the image lane) |
+| [`forebay.HFlip`][forebay.HFlip], [`forebay.VFlip`][forebay.VFlip] | flip with probability `p`; `pairs=` re-indexes landmarks | torchvision `RandomHorizontalFlip` / `RandomVerticalFlip`; albumentations `HorizontalFlip` / `VerticalFlip` (closest) |
+| [`forebay.RandomAffine`][forebay.RandomAffine] | rotation, translation, scale, shear about the centre; `dist=forebay.Dist.NORMAL` draws from normals (STAR / RwSa alignment) | torchvision `RandomAffine` (same, uniform); albumentations `Affine` (closest) |
+| [`forebay.RandAugment`][forebay.RandAugment] | `n` ops per image from timm's 15 increasing-severity ops, PIL arithmetic, uint8 between ops | timm `rand-m9-mstd0.5-inc1` (same, except bilinear only; timm picks bilinear or bicubic) |
+| [`forebay.ColorJitter`][forebay.ColorJitter] | brightness, contrast, saturation, hue, per-sample random order; `asymmetric=` | torchvision `ColorJitter` (same, v2 functional arithmetic); albumentations `ColorJitter` (closest) |
+| [`forebay.RandomGrayscale`][forebay.RandomGrayscale] | gray, three channels kept | torchvision `RandomGrayscale` (same); albumentations `ToGray` (closest) |
+| [`forebay.RandomGamma`][forebay.RandomGamma] | `x ** gamma`, gamma from one or several ranges | torchvision `adjust_gamma` with a drawn gamma; albumentations `RandomGamma` (closest) |
+| [`forebay.GaussianBlur`][forebay.GaussianBlur] | separable Gaussian, reflect padding | torchvision `GaussianBlur` (same); albumentations `GaussianBlur` (closest) |
+| [`forebay.BoxBlur`][forebay.BoxBlur] | `k x k` mean filter, `k = floor(U[lo, hi])` | OpenCV `cv2.blur` (same, reflect-101); albumentations `Blur` (closest) |
+| [`forebay.RandomNoise`][forebay.RandomNoise] | uniform-noise blend or additive normal noise, clamped to `[0, 1]` | STAR / RwSa "noise fusion"; albumentations `GaussNoise` (closest, for `Dist.NORMAL`) |
+| [`forebay.Normalize`][forebay.Normalize] | `(x - mean) / std` per channel; `bgr=True` writes BGR | torchvision `Normalize` (same) |
+| [`forebay.RandomErasing`][forebay.RandomErasing] | one random box filled with a constant, a colour per box, or per-pixel noise | torchvision / timm `RandomErasing` (same; `EraseMode.CONST` / `RAND` / `PIXEL` are timm's `const` / `rand` / `pixel`) |
+| [`forebay.Occlude`][forebay.Occlude] | `count` boxes filled with the mean colour or a constant, pixel or relative sizes | RAFT's eraser, STAR / RwSa occlusion; albumentations `CoarseDropout` (closest) |
+| [`forebay.Mixup`][forebay.Mixup] | mixes each image with its partner and writes soft targets (below) | timm `Mixup` (Mixup and CutMix) |
+| [`forebay.Mosaic`][forebay.Mosaic] | four images on a canvas, perspective warp, HSV gains, flip, boxes follow (below) | ultralytics `Mosaic` + `RandomPerspective` + `RandomHSV` + `RandomFlip` |
+| [`forebay.Heatmaps`][forebay.Heatmaps] | Gaussian landmark heatmaps, optionally stretched along contours (below) | HRNet / STAR / RwSa heatmap encoder |
 
 Not in the catalogue: torchvision's `AutoAugment`, `TrivialAugment` and `AugMix`, ultralytics'
 `MixUp` and `CopyPaste` (not provided),
@@ -133,7 +133,7 @@ ValueError: augment: ops apply in the order geometric, RandAugment, ColorJitter,
 
 ## RandAugment
 
-`fb.RandAugment(m=9, n=2, mstd=0.5)` is timm's `rand-m9-mstd0.5-inc1`: per image, `n` ops chosen
+`forebay.RandAugment(m=9, n=2, mstd=0.5)` is timm's `rand-m9-mstd0.5-inc1`: per image, `n` ops chosen
 uniformly with replacement from timm's increasing-severity set, each applied with probability `p`,
 magnitude `N(m, mstd)` clipped to `[0, mmax]`, signed ops negated half the time. It works on the
 image lane's `uint8` output with PIL's arithmetic, each op rounded to `uint8` like timm's PIL
@@ -141,10 +141,10 @@ pipeline. It cannot be combined with `.augment`'s geometric ops (that raises): d
 the lane, as timm does.
 
 ```python
-pipe = (fb.Pipeline(plan).image(size=224, scale=(0.08, 1.0))                   # RandomResizedCrop + flip
-        .augment(fb.RandAugment(m=9, mstd=0.5), fb.Normalize(MEAN, STD),
-                 fb.RandomErasing(0.25, mode=fb.EraseMode.PIXEL))
-        .mixup(fb.Mixup(mixup_alpha=0.8, cutmix_alpha=1.0, label_smoothing=0.1, num_classes=1000)))
+pipe = (forebay.Pipeline(plan).image(size=224, scale=(0.08, 1.0))                   # RandomResizedCrop + flip
+        .augment(forebay.RandAugment(m=9, mstd=0.5), forebay.Normalize(MEAN, STD),
+                 forebay.RandomErasing(0.25, mode=forebay.EraseMode.PIXEL))
+        .mixup(forebay.Mixup(mixup_alpha=0.8, cutmix_alpha=1.0, label_smoothing=0.1, num_classes=1000)))
 ```
 
 That is the zoo's `image_cls_timm` pipeline. Measured on the repository's benchmark box (Ryzen 5 3600,
@@ -160,7 +160,7 @@ the integer `label` column into **soft targets**, written to `batch["target"]` a
 `.augment` (it mixes normalised float images) and train with a loss that takes probabilities
 (`F.cross_entropy(logits, batch["target"])`). The local batch must be even.
 
-`mode` is timm's: `fb.MixupMode.BATCH` (one draw for the batch, mixed with its flip), `PAIR` or `ELEM`
+`mode` is timm's: `forebay.MixupMode.BATCH` (one draw for the batch, mixed with its flip), `PAIR` or `ELEM`
 (a draw per pair or element). Mixup draws `lambda ~ Beta(mixup_alpha)`; CutMix pastes a box
 (`rand_bbox` corrected to the clipped area, or `cutmix_minmax`); `switch_prob` picks between them.
 
@@ -189,10 +189,10 @@ horizontal flip; boxes follow and are filtered by ultralytics' `box_candidates`.
 letterboxed image lane plus your per-image boxes and classes:
 
 ```python
-pipe = (fb.Pipeline(plan)
-        .image(crop=fb.Crop.SHORT_EDGE, short_edge=640, max_size=640, size_divisibility=640, flip=False)
+pipe = (forebay.Pipeline(plan)
+        .image(crop=forebay.Crop.SHORT_EDGE, short_edge=640, max_size=640, size_divisibility=640, flip=False)
         .map(attach_boxes)                        # batch["boxes"]: per image [n, 4] xyxy, batch["cls"]: [n]
-        .mosaic(fb.Mosaic(imgsz=640)))
+        .mosaic(forebay.Mosaic(imgsz=640)))
 ```
 
 `SHORT_EDGE` needs `width` and `height` columns in the dataset (the toy data has them). The last row of
@@ -287,8 +287,8 @@ batch, the images spread over the pipeline's stage threads (each pixel through v
 where the CPU has them), no Python per image and no PyTorch needed. The functions behave the same on host
 arrays: `forebay.augment.fused(x)` with a NumPy array or a CPU tensor returns one of the same kind.
 
-Two settings size a CPU pipeline's work. `threads` (`to_numpy(threads=)`, or `fb.Tuning(threads=)`; default
-all cores) is each lane's decode threads, the video lane's decoders included. `fb.Tuning(stage_threads=)`
+Two settings size a CPU pipeline's work. `threads` (`to_numpy(threads=)`, or `forebay.Tuning(threads=)`; default
+all cores) is each lane's decode threads, the video lane's decoders included. `forebay.Tuning(stage_threads=)`
 (default all cores) is the stages' worker pool: each pipeline owns one, so two pipelines in a process do not
 share workers, and direct calls of the functions outside a pipeline use one of all cores shared by the
 process. The lanes decode the next batches while the stages run on this one, so the two pools run side by
@@ -341,7 +341,7 @@ class [0, 1, 1, 0]  foreground share 0.00 0.13 0.25 0.04
 ```
 
 `intensity=(a_min, a_max, b_min, b_max)` is MONAI's `ScaleIntensityRange` (and the image is then
-`float32`; without it the stored dtype is kept). `Plan(window=fb.Window(reuse=samples))` reads a volume whole
+`float32`; without it the stored dtype is kept). `Plan(window=forebay.Window(reuse=samples))` reads a volume whole
 once and serves all its patches. The zoo's `medical_monai` entry (MSD spleen, `96^3 x 4` patches per
 volume, batch 8) runs at 1,227 patches/s as ingested against 33/s for MONAI's `CacheDataset` with 4 workers
 (benchmark box above); with nvCOMP, `Decompress.GPU` decompresses a batch's chunks in one call

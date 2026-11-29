@@ -81,7 +81,7 @@ def test_plan_rejects_bad_shuffle(tmp_path):
     for bad in (True, "random", "runs:", "block:", "runs:x"):
         with pytest.raises(TypeError, match="shuffle"):
             fb.Plan(None, shuffle=bad)
-    for s, hint in (("global", "fb.Shuffle.GLOBAL"), ("runs:64", "fb.Runs(64)"), ("block:8,64", "fb.Blocks(8, 64)")):
+    for s, hint in (("global", "forebay.Shuffle.GLOBAL"), ("runs:64", "forebay.Runs(64)"), ("block:8,64", "forebay.Blocks(8, 64)")):
         with pytest.raises(TypeError, match=re.escape(hint)):
             fb.Plan(None, shuffle=s)
     for ok in (fb.Shuffle.GLOBAL, fb.Shuffle.NONE, fb.Runs(64), fb.Blocks(8), fb.Blocks(8, 64)):

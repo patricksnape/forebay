@@ -1,18 +1,18 @@
 import numpy as np
 
-import forebay as fb
+import forebay
 
-ds = fb.Dataset("data/imb")
-quality = fb.attributes(ds)["quality"]          # a numeric column, one value per row
+ds = forebay.Dataset("data/imb")
+quality = forebay.attributes(ds)["quality"]          # a numeric column, one value per row
 
 
 def mean_quality(label, **plan):
-    pipe = fb.Pipeline(fb.Plan(ds, batch=40, seed=0, **plan)).image(size=16)
+    pipe = forebay.Pipeline(forebay.Plan(ds, batch=40, seed=0, **plan)).image(size=16)
     s = pipe.plan_view(steps=pipe.steps_per_epoch()).samples
     rows = s["row"][s["epoch"] == 0]
     print(f"{label:28}{len(rows):4d} uses, {len(np.unique(rows)):3d} different rows, mean quality {quality[rows].mean():.2f}")
 
 
 mean_quality("as stored")
-mean_quality("Weight('quality')", weights=fb.Weight("quality"))
+mean_quality("Weight('quality')", weights=forebay.Weight("quality"))
 mean_quality("where='quality > 0.5'", where="quality > 0.5")

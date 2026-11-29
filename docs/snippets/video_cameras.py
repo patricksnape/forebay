@@ -1,9 +1,9 @@
 import itertools
 
-import forebay as fb
+import forebay
 
-ds = fb.Dataset("data/cams")   # columns front and side: the same 4 episodes, two cameras
-pipe = (fb.Pipeline(fb.Plan(ds, batch=2, seed=0))
+ds = forebay.Dataset("data/cams")   # columns front and side: the same 4 episodes, two cameras
+pipe = (forebay.Pipeline(forebay.Plan(ds, batch=2, seed=0))
         .video(frames=4, size=32, column="front")
         .video(frames=4, size=48, column="side")
         .to_torch("cuda:0"))

@@ -11,7 +11,6 @@ if not torch.cuda.is_available():
     pytest.skip("needs CUDA", allow_module_level=True)
 
 import forebay as fb  # noqa: E402
-from forebay.tools.index_files import File, index_table  # noqa: E402
 
 N = 40
 
@@ -30,7 +29,7 @@ def ds(tmp_path_factory):
         PIL.fromarray(im).save(p)  # (lossless: the square stays sharp)
         rows.append({"image": str(p), "label": 0, "width": w, "height": h})
         centres.append((cx + 0.5, cy + 0.5))  # (continuous coordinates: the square's centre)
-    index_table(str(d), rows, files={"image": File()})
+    fb.index.table(str(d), rows, files={"image": fb.index.File()})
     return str(d), np.asarray(centres)
 
 
@@ -96,7 +95,7 @@ def test_bicubic_matches_pil(tmp_path, resize):
         p = tmp_path / f"{i:03d}.jpg"
         PIL.fromarray(im.astype(np.uint8)).save(p, quality=100)
         rows.append({"image": str(p), "label": 0, "width": w, "height": h})
-    index_table(str(tmp_path), rows, files={"image": File()})
+    fb.index.table(str(tmp_path), rows, files={"image": fb.index.File()})
     errs = {}
     for interp in (fb.Interpolation.BICUBIC, fb.Interpolation.BILINEAR):
         p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), batch=8, seed=2)).image(

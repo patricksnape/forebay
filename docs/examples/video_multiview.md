@@ -8,9 +8,9 @@ mmaction2 (ported in `reference.py`): `SampleFrames(clip_len=16, frame_interval=
 --8<-- "zoo/video_multiview/forebay_loader.py"
 ```
 
-- [`fb.UnitTable.multiview`][forebay.UnitTable] builds clips x crops units per video, each exactly one clip long ((frames - 1) x stride + 1 frames) with its crop box.
-- [`fb.Plan`][forebay.Plan] with `shuffle=fb.Shuffle.NONE` and a batch that is a multiple of 15 puts whole videos in each batch; `batch["row"]` and `batch["view"]` group the views.
-- [`Pipeline.video`][forebay.Pipeline.video] with `crop=fb.VideoCrop.UNITS` crops each view by its unit's box and resizes on the GPU; `decode` picks [`fb.VideoDecode`][forebay.options.VideoDecode] NVDEC, CPU or HYBRID.
+- [`forebay.UnitTable.multiview`][forebay.UnitTable] builds clips x crops units per video, each exactly one clip long ((frames - 1) x stride + 1 frames) with its crop box.
+- [`forebay.Plan`][forebay.Plan] with `shuffle=forebay.Shuffle.NONE` and a batch that is a multiple of 15 puts whole videos in each batch; `batch["row"]` and `batch["view"]` group the views.
+- [`Pipeline.video`][forebay.Pipeline.video] with `crop=forebay.VideoCrop.UNITS` crops each view by its unit's box and resizes on the GPU; `decode` picks [`forebay.VideoDecode`][forebay.options.VideoDecode] NVDEC, CPU or HYBRID.
 
 ## Checked against the canonical loader
 `python zoo/video_multiview/check.py K400_LANCE` (20 videos, 300 views).

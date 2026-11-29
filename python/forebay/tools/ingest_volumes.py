@@ -66,7 +66,7 @@ def encode_case(image: NDArray, label: NDArray, chunk: int = 32, level: int = 3,
 
     frame_kb: FBZC frame size of each chunk's
     blobs (independent zstd frames: smaller ones give GPU decompression (nvCOMP) more parallel work,
-    see patches(decompress=fb.Decompress.GPU); larger compress slightly better). image_threshold: background
+    see patches(decompress=forebay.Decompress.GPU); larger compress slightly better). image_threshold: background
     centres are then only voxels with label 0 and any channel > threshold (MONAI
     RandCropByPosNegLabel's image_key / image_threshold: e.g. no crops centred in air), stored as runs
     of the linear voxel index (a few hundred KB, not a voxel list)."""
@@ -173,7 +173,7 @@ def ingest(out: str, cases: Iterable[_Case], chunk: int = 32,
 def _write_codec(out: str, info: Mapping[str, int], storage_options: Mapping[str, str] | None = None) -> None:
     """<out>/_forebay/volumes.json: how the chunks were encoded.
 
-    patches(decompress=fb.Decompress.AUTO) reads
+    patches(decompress=forebay.Decompress.AUTO) reads
     frame_kb: GPU decompression needs small frames to pay."""
     import json
 

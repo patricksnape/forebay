@@ -6,7 +6,7 @@ working example, then the variations and the limits.
 - [Getting data in](ingest.md): every way to make a source: index files, tables, shards, TFRecord, Parquet, Lance, packs, unions, folders, S3.
 - [Images](images.md): `Pipeline.image`: crop modes, JPEG decoders, resize, FBZC / PNG, letterbox, aspect buckets, detection canvases, frame pairs.
 - [Video](video.md): `Pipeline.video`: NVDEC / CPU decode, clip sampling, crops, multi-view.
-- [Clips](clips.md): video stored as JPEG frames, read as clips (`fb.Clips`).
+- [Clips](clips.md): video stored as JPEG frames, read as clips (`forebay.Clips`).
 - [Audio](audio.md): `Pipeline.audio`: resampling, fixed and budgeted batches.
 - [Text](text.md): `Pipeline.text`: tokenizing captions and tags, with caption and tag augmentation.
 - [Annotations](annotations.md): attributes you sample over, kept beside the dataset, feeding `where=`, weights and rules.

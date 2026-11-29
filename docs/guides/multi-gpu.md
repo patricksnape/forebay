@@ -12,15 +12,15 @@ another, nothing is broadcast, and there is no shuffle buffer to keep in step.
 import os
 import torch
 import torch.distributed as dist
-import forebay as fb
+import forebay
 
 dist.init_process_group("nccl")
 size, rank, local = dist.get_world_size(), dist.get_rank(), int(os.environ["LOCAL_RANK"])
 torch.cuda.set_device(local)
 
-plan = fb.Plan(fb.Dataset("s3://bucket/train"), batch=256, seed=0, rank=(size, rank))   # 256 is global: 64 per rank
-pipe = (fb.Pipeline(plan).image(size=224)
-        .augment(fb.HFlip(0.5), fb.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)))
+plan = forebay.Plan(forebay.Dataset("s3://bucket/train"), batch=256, seed=0, rank=(size, rank))   # 256 is global: 64 per rank
+pipe = (forebay.Pipeline(plan).image(size=224)
+        .augment(forebay.HFlip(0.5), forebay.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)))
         .to_torch(local))
 for step, batch in pipe:
     ...        # batch["image"]: [64, 3, 224, 224] on this rank's GPU
@@ -32,7 +32,7 @@ number of steps, so collectives never wait for a rank that ran out.
 
 With a `DeviceMesh` that has dimensions other than data (tensor, pipeline, context parallel), ranks that
 differ only along those dimensions must read the **same** data.
-[`fb.data_parallel(mesh, data=[...])`][forebay.data_parallel] returns `(size, rank)` along the named data
+[`forebay.data_parallel(mesh, data=[...])`][forebay.data_parallel] returns `(size, rank)` along the named data
 dimensions, to pass as `Plan(rank=)`. This runs as written on CPU (gloo, four processes, a 2 x 2
 mesh): processes 0 and 1 are tensor-parallel peers and read the same rows, 2 and 3 read the next slice.
 
@@ -55,7 +55,7 @@ device in this process. Device `i` is data-parallel rank `rank * n + i` of `size
 `DataParallel`-style loop, or a notebook). By default the lanes split the process's cores; a `threads=` you pass is per lane.
 
 ```python
-pipe = fb.Pipeline(fb.Plan(ds, batch=256, seed=0)).image(size=224).to_torch([0, 1, 2, 3])
+pipe = forebay.Pipeline(forebay.Plan(ds, batch=256, seed=0)).image(size=224).to_torch([0, 1, 2, 3])
 for step, batches in pipe:            # batches[i]["image"] is [64, 3, 224, 224] on cuda:i
     ...
 ```
@@ -84,7 +84,7 @@ resumed at step 3 rank 1 of 4 reads [21, 23, 22, 0] = slice [4:8] of the global 
 
 The batches of one step hold the same items for any world size and shuffle. For `Shuffle.GLOBAL`,
 `Blocks`, `Shuffle.NONE`, window plans and `where=` the slices are contiguous pieces of the one-GPU batch
-(the output above); with `fb.Runs(k)` the items are the same but their order within the batch, and so the
+(the output above); with `forebay.Runs(k)` the items are the same but their order within the batch, and so the
 per-sample draws, depend on the world size. `Mixup` (one draw per local batch) and `Mosaic` (partners from
 the local batch) depend on the local batch by construction, so they are reproducible for a given rank layout
 and not across layouts.

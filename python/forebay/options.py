@@ -1,16 +1,16 @@
 """forebay's option values: enums for fixed sets of choices, frozen specs for parameterised ones.
 
 Every fixed set of choices is an enum here (re-exported as `fb.<Name>`), and parameterised choices are small
-frozen specs (`fb.Runs(64)`, `fb.Blocks(8, 64)`).
+frozen specs (`forebay.Runs(64)`, `forebay.Blocks(8, 64)`).
 
 ```python
-fb.Pipeline(fb.Plan(ds, shuffle=fb.Runs(64))).image(crop=fb.Crop.CENTER, jpeg=fb.Jpeg.HARDWARE)
+forebay.Pipeline(forebay.Plan(ds, shuffle=forebay.Runs(64))).image(crop=forebay.Crop.CENTER, jpeg=forebay.Jpeg.HARDWARE)
 ```
 
-Strings are not accepted: `Plan(shuffle="global")` raises a `TypeError` naming `fb.Shuffle.GLOBAL`. A member's
+Strings are not accepted: `Plan(shuffle="global")` raises a `TypeError` naming `forebay.Shuffle.GLOBAL`. A member's
 `.value` is its wire name: what the Rust lanes, manifests and saved JSON (Tuning, kinds.json) use.
 
-Convention: an enum option's automatic choice is its `AUTO` member (`fb.Decompress.AUTO`); a numeric or other
+Convention: an enum option's automatic choice is its `AUTO` member (`forebay.Decompress.AUTO`); a numeric or other
 non-enum option's automatic choice is `None` (`bake_for(frames=None)`: measured).
 """
 from __future__ import annotations
@@ -29,11 +29,11 @@ class Option(Enum):
     Every fixed set of choices in forebay is a subclass. Parameters taking one accept only its members:
     a string raises a `TypeError` naming the member to pass (see [`of`][forebay.options.Option.of]). A member's
     `.value` is its wire name, what the Rust lanes, manifests and saved JSON use; `repr` is the
-    spelling to write (`fb.Crop.CENTER`).
+    spelling to write (`forebay.Crop.CENTER`).
     """
 
     def __repr__(self) -> str:
-        return f"fb.{type(self).__name__}.{self.name}"
+        return f"forebay.{type(self).__name__}.{self.name}"
 
     __str__ = __repr__
 
@@ -89,7 +89,7 @@ class Option(Enum):
 def check_option(v: _T, types: tuple[type, ...], where: str) -> _T:
     """Check that `v` is an instance of one of `types` and return it.
 
-    For parameters taking an enum or something else (`Plan.shuffle`: an enum, `fb.Runs` or `fb.Blocks`).
+    For parameters taking an enum or something else (`Plan.shuffle`: an enum, `forebay.Runs` or `forebay.Blocks`).
     A string raises a `TypeError` naming the enum member it would be.
 
     Args:
@@ -110,7 +110,7 @@ def check_option(v: _T, types: tuple[type, ...], where: str) -> _T:
         for e in enums:
             if any(x.value == v or x.name.lower() == v.lower() for x in e):
                 e.of(v, where)   # (raises: the hint names the member)
-    names = ", ".join(", ".join(repr(x) for x in t) if t in enums else f"fb.{t.__name__}"
+    names = ", ".join(", ".join(repr(x) for x in t) if t in enums else f"forebay.{t.__name__}"
                       for t in types if t is not type(None))
     pre = "strings are not accepted, " if isinstance(v, str) else ""
     raise TypeError(f"{where}: {pre}expected {names}{' or None' if type(None) in types else ''} (got {v!r})")
@@ -122,7 +122,7 @@ def check_option(v: _T, types: tuple[type, ...], where: str) -> _T:
 class Shuffle(Option):
     """How `Plan.shuffle` orders each epoch.
 
-    Besides these members it takes a spec: [`fb.Runs`][forebay.Runs] or [`fb.Blocks`][forebay.Blocks].
+    Besides these members it takes a spec: [`forebay.Runs`][forebay.Runs] or [`forebay.Blocks`][forebay.Blocks].
     """
     GLOBAL = "global"
     """Every item anywhere in the dataset (a uniform permutation per epoch)."""
@@ -159,7 +159,7 @@ class Runs:
     k: int
 
     def __repr__(self) -> str:
-        return f"fb.Runs({self.k})"
+        return f"forebay.Runs({self.k})"
 
     def __post_init__(self) -> None:
         if int(self.k) < 1:
@@ -186,7 +186,7 @@ class Blocks:
     window: int | None = None
 
     def __repr__(self) -> str:
-        return f"fb.Blocks({self.block}" + ("" if self.window is None else f", {self.window}") + ")"
+        return f"forebay.Blocks({self.block}" + ("" if self.window is None else f", {self.window}") + ")"
 
     def __post_init__(self) -> None:
         if int(self.block) < 1 or (self.window is not None and int(self.window) < 1):
@@ -251,7 +251,7 @@ def shuffle_from_wire(s: str) -> ShuffleSpec:
 class RulePolicy(Option):
     """What a batch rule does with the uses a window cannot place.
 
-    Passed as `policy=` to a rule ([`fb.Distinct`][forebay.Distinct] and the others).
+    Passed as `policy=` to a rule ([`forebay.Distinct`][forebay.Distinct] and the others).
     """
     CARRY = "carry"
     """Carry them to later batches."""
@@ -262,7 +262,7 @@ class RulePolicy(Option):
 
 
 class Multi(Option):
-    """How `fb.Balance` weighs a sample over tags (several groups per sample)."""
+    """How `forebay.Balance` weighs a sample over tags (several groups per sample)."""
     RAREST = "rarest"
     """The sample's rarest tag decides its weight."""
     SUM = "sum"
@@ -313,7 +313,7 @@ class ImageFormat(Option):
     AUTO = "auto"
     """Each image is JPEG or PNG, detected per image."""
     FBZC = "fbzc"
-    """Every image is an FBZC blob (written with `fb.encode_blob`): exact like PNG, smaller, decodable on the GPU."""
+    """Every image is an FBZC blob (written with `forebay.encode_blob`): exact like PNG, smaller, decodable on the GPU."""
 
 
 class Decompress(Option):
@@ -391,7 +391,7 @@ class VideoCrop(Option):
 
 
 class VideoOutput(Option):
-    """The frame layout `fb.VideoDecoder` outputs (`output=`)."""
+    """The frame layout `forebay.VideoDecoder` outputs (`output=`)."""
     RGB = "rgb"
     """Interleaved RGB, `[H, W, 3]`."""
     RGB_PLANAR = "rgb_planar"
@@ -453,7 +453,7 @@ class DType(Option):
 
 
 DTypeArg: TypeAlias = Any
-"""A dtype argument: a `fb.DType`, or a NumPy / torch / JAX / ml_dtypes dtype (`Any`: forebay never imports the
+"""A dtype argument: a `forebay.DType`, or a NumPy / torch / JAX / ml_dtypes dtype (`Any`: forebay never imports the
 array libraries to type them; `dtype_of` checks it at run time)."""
 
 
@@ -487,7 +487,7 @@ def dtype_of(d: DTypeArg, where: str) -> DType:
 
 
 class BlobFilter(Option):
-    """The pre-compression filter of `fb.encode_blob(filter=)`."""
+    """The pre-compression filter of `forebay.encode_blob(filter=)`."""
     RGB8 = "rgb8"
     """For `uint8 [H, W, 3]` images."""
     SHUFFLE = "shuffle"
@@ -508,7 +508,7 @@ class Dist(Option):
 
 
 class EraseMode(Option):
-    """What `fb.RandomErasing(mode=)` fills the erased box with."""
+    """What `forebay.RandomErasing(mode=)` fills the erased box with."""
     CONST = "const"
     """The constant `value` (a number, or one per channel)."""
     RAND = "rand"
@@ -518,7 +518,7 @@ class EraseMode(Option):
 
 
 class MixupMode(Option):
-    """How often `fb.Mixup(mode=)` draws its mixing parameters (timm's Mixup modes)."""
+    """How often `forebay.Mixup(mode=)` draws its mixing parameters (timm's Mixup modes)."""
     BATCH = "batch"
     """One draw per batch: the batch is mixed with its flip."""
     PAIR = "pair"
@@ -528,7 +528,7 @@ class MixupMode(Option):
 
 
 class Coords(Option):
-    """The convention of point coordinates (`fb.Heatmaps(coords=)`, `crop_points(coords=)`)."""
+    """The convention of point coordinates (`forebay.Heatmaps(coords=)`, `crop_points(coords=)`)."""
     INDEX = "index"
     """Pixel indices: an integer is a pixel centre (300W, WFLW, STAR, COCO keypoints)."""
     CONTINUOUS = "continuous"
@@ -539,7 +539,7 @@ class Coords(Option):
 
 
 class Codec(Option):
-    """How a column's bytes decode (`fb.Kind.codec`, the codecs of `fb.bake.Image`, `fb.VideoDecoder`)."""
+    """How a column's bytes decode (`forebay.Kind.codec`, the codecs of `forebay.bake.Image`, `forebay.VideoDecoder`)."""
     OPAQUE = "opaque"
     """Unknown data: bytes for `.python()`."""
     AUTO = "auto"
@@ -553,7 +553,7 @@ class Codec(Option):
     AVIF = "avif"
     """AVIF image."""
     FBZC = "fbzc"
-    """forebay's compressed blob (`fb.encode_blob`): exact like PNG, decodable on the GPU."""
+    """forebay's compressed blob (`forebay.encode_blob`): exact like PNG, decodable on the GPU."""
     RAW = "raw"
     """Raw tensor bytes; the `Kind`'s `dtype` and `shape` give the layout."""
     NPY = "npy"
@@ -575,7 +575,7 @@ class Codec(Option):
 
 
 class Role(Option):
-    """How a column behaves under joint geometric transforms (`fb.Kind.role`; `forebay.geometric` targets)."""
+    """How a column behaves under joint geometric transforms (`forebay.Kind.role`; `forebay.geometric` targets)."""
     IMAGE = "image"
     """Resampled."""
     MASK = "mask"
@@ -600,7 +600,7 @@ class Role(Option):
 
 
 class BakeOrder(Option):
-    """The row order of `fb.bake(order=)`; it also takes a `Pipeline` (its read order)."""
+    """The row order of `forebay.bake(order=)`; it also takes a `Pipeline` (its read order)."""
     STORAGE = "storage"
     """The dataset's storage order."""
     PLAN = "plan"
@@ -608,7 +608,7 @@ class BakeOrder(Option):
 
 
 class BakeStore(Option):
-    """What `fb.bake_for(store=)` stores."""
+    """What `forebay.bake_for(store=)` stores."""
     COMPACT = "compact"
     """FBZC / JPEG at the lane's sizes."""
     OUTPUT = "output"
@@ -626,23 +626,23 @@ class Reads(Option):
 
 
 class Gop(Option):
-    """How `fb.Video(gop=)` chooses the keyframe interval; it also takes seconds or `{source row: seconds}`."""
+    """How `forebay.Video(gop=)` chooses the keyframe interval; it also takes seconds or `{source row: seconds}`."""
     AUTO = "auto"
-    """One GOP for the dataset (`fb.choose_gop`)."""
+    """One GOP for the dataset (`forebay.choose_gop`)."""
     PER_VIDEO = "per-video"
     """One per video (`choose_per_video`, under the same byte budget)."""
 
 
 class Encoder(Option):
-    """The H.264 encoder of `fb.Video(encoder=)`."""
+    """The H.264 encoder of `forebay.Video(encoder=)`."""
     X264 = "x264"
-    """libx264, on the CPU (in an ffmpeg program: `fb.Video(ffmpeg=)`)."""
+    """libx264, on the CPU (in an ffmpeg program: `forebay.Video(ffmpeg=)`)."""
     NVENC = "nvenc"
     """NVENC, on the GPU (in-process; an NVIDIA GPU)."""
 
 
 class X264Preset(Option):
-    """`fb.Video(preset=)`: libx264's speed / size trade-off, fastest (largest) to slowest (smallest)."""
+    """`forebay.Video(preset=)`: libx264's speed / size trade-off, fastest (largest) to slowest (smallest)."""
     ULTRAFAST = "ultrafast"
     """libx264 preset `ultrafast`."""
     SUPERFAST = "superfast"
@@ -669,7 +669,7 @@ class X264Preset(Option):
 class AttrKind(Option):
     """An attribute's kind (`Attributes.kinds`).
 
-    Annotations declare one with `fb.Category()`, `fb.Numeric()` or `fb.Tags()`.
+    Annotations declare one with `forebay.Category()`, `forebay.Numeric()` or `forebay.Tags()`.
     """
     CATEGORY = "category"
     """Int codes with names."""

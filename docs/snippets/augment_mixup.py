@@ -1,11 +1,11 @@
-import forebay as fb
+import forebay
 
-plan = fb.Plan(fb.Dataset("data/shapes/ds"), batch=8, seed=0, shuffle=fb.Shuffle.NONE)
-base = fb.Pipeline(plan).image(size=128, crop=fb.Crop.NONE, flip=False).augment(fb.Normalize((0.5,) * 3, (0.25,) * 3))
+plan = forebay.Plan(forebay.Dataset("data/shapes/ds"), batch=8, seed=0, shuffle=forebay.Shuffle.NONE)
+base = forebay.Pipeline(plan).image(size=128, crop=forebay.Crop.NONE, flip=False).augment(forebay.Normalize((0.5,) * 3, (0.25,) * 3))
 
 for name, mx in {
-    "mixup, one lambda per batch": fb.Mixup(mixup_alpha=0.8, cutmix_alpha=0.0, num_classes=4, label_smoothing=0.1),
-    "cutmix, one box per pair": fb.Mixup(mixup_alpha=0.0, cutmix_alpha=1.0, num_classes=4, mode=fb.MixupMode.PAIR),
+    "mixup, one lambda per batch": forebay.Mixup(mixup_alpha=0.8, cutmix_alpha=0.0, num_classes=4, label_smoothing=0.1),
+    "cutmix, one box per pair": forebay.Mixup(mixup_alpha=0.0, cutmix_alpha=1.0, num_classes=4, mode=forebay.MixupMode.PAIR),
 }.items():
     _, b = next(iter(base.mixup(mx).to_torch("cuda:0")))
     print(name)

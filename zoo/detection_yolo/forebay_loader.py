@@ -1,5 +1,5 @@
 """forebay: YOLO's training input. The image lane resizes each image with its long side 640
-(crop=fb.Crop.SHORT_EDGE, short_edge = max_size = 640: ultralytics load_image), placed top-left; a .map
+(crop=forebay.Crop.SHORT_EDGE, short_edge = max_size = 640: ultralytics load_image), placed top-left; a .map
 attaches each image's boxes scaled to it; .mosaic does Mosaic + RandomPerspective (translate 0.1,
 scale 0.5; ultralytics defaults) with partners from the batch."""
 import json
@@ -8,7 +8,7 @@ import os
 import numpy as np
 import torch
 
-import forebay as fb
+import forebay
 
 S = 640
 
@@ -48,11 +48,11 @@ class Boxes:
 
 
 def pipeline(uri, lvis_json, batch=16, seed=0, mosaic=True):
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=batch, seed=seed))
-         .image(crop=fb.Crop.SHORT_EDGE, short_edge=S, max_size=S, size_divisibility=S, flip=False))
+    p = (forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=batch, seed=seed))
+         .image(crop=forebay.Crop.SHORT_EDGE, short_edge=S, max_size=S, size_divisibility=S, flip=False))
     bx = Boxes(uri, lvis_json)
-    bx.src = fb.source_rows(p)
+    bx.src = forebay.source_rows(p)
     p = p.map(bx)
     if mosaic:
-        p = p.mosaic(fb.Mosaic(imgsz=S))
+        p = p.mosaic(forebay.Mosaic(imgsz=S))
     return p

@@ -12,7 +12,7 @@ flexible:
 
 ## A first kernel, end to end
 
-A kernel stage has two parts: a `@triton.jit` function, and a [`fb.Kernel`][forebay.kernel.Kernel]
+A kernel stage has two parts: a `@triton.jit` function, and a [`forebay.Kernel`][forebay.kernel.Kernel]
 declaration that binds each of the function's parameters by name. This one scales every image by a
 random gain per sample, drawn so that it is deterministic like the built-in ops (the plan seed and the
 sample's stream position):
@@ -37,24 +37,24 @@ with an empty kernel cache and 2.0 s with a warm one.)
 
 Two practical points: Triton needs the `@triton.jit` function to be defined in a Python file (not
 `exec`ed or typed into a bare REPL); and forebay's draws are exposed to your kernel: `uniform(seed,
-position, op, k)` is the generator every built-in op uses, so `fb.geometric.uniform(seed, positions,
+position, op, k)` is the generator every built-in op uses, so `forebay.geometric.uniform(seed, positions,
 op, k)` reproduces the draw in NumPy (the last line above). Use op ids from 256 up for your own (the
 built-ins use the ones below 256).
 
 ## The declaration
 
-[`fb.Kernel`][forebay.kernel.Kernel]`(fn, args, grid, constexprs=None, num_warps=4)`. `args` has one binding per
+[`forebay.Kernel`][forebay.kernel.Kernel]`(fn, args, grid, constexprs=None, num_warps=4)`. `args` has one binding per
 non-`constexpr` parameter of `fn`, by name (a missing or unknown name raises `ValueError`):
 
 | binding | the parameter gets |
 |---|---|
-| [`fb.In("col")`][forebay.kernel.In] | a pointer to a batch column (or to an earlier kernel's output); `dtype=` checks it per batch |
-| [`fb.Out("col", dtype, shape)`][forebay.kernel.Out] | a pointer to a new column forebay allocates; `zero=True` zeroes it, `keep=False` makes it scratch (not delivered) |
-| an `int` or an `fb.kernel` expression | `int32` (`fb.kernel.i64(...)` for `int64`) |
+| [`forebay.In("col")`][forebay.kernel.In] | a pointer to a batch column (or to an earlier kernel's output); `dtype=` checks it per batch |
+| [`forebay.Out("col", dtype, shape)`][forebay.kernel.Out] | a pointer to a new column forebay allocates; `zero=True` zeroes it, `keep=False` makes it scratch (not delivered) |
+| an `int` or an `forebay.kernel` expression | `int32` (`forebay.kernel.i64(...)` for `int64`) |
 | a `float` | `float32` |
 | a NumPy array | a pointer to a constant table, uploaded once |
-| `fb.kernel.SEED` | the plan seed (`int64`) |
-| `fb.kernel.POSITIONS` | a pointer to the samples' stream positions (`int64`, one per sample) |
+| `forebay.kernel.SEED` | the plan seed (`int64`) |
+| `forebay.kernel.POSITIONS` | a pointer to the samples' stream positions (`int64`, one per sample) |
 
 Shapes, numbers and the grid are **expressions over the inputs' shapes**, evaluated in Rust per batch:
 [`dim`][forebay.kernel.dim]`("image", 0)`, [`numel`][forebay.kernel.numel],
@@ -69,7 +69,7 @@ serves `uint8` and `float32` images, each compiled on first use.
 
 ## Several kernels, scratch columns, testing
 
-Kernels in one stage run in order and may read earlier outputs with `fb.In` of an `fb.Out` column;
+Kernels in one stage run in order and may read earlier outputs with `forebay.In` of an `forebay.Out` column;
 `keep=False` outputs are scratch and are not delivered. This one mean-centres each image: a reduction
 kernel writes the per-sample mean to scratch, the second kernel subtracts it.
 
@@ -86,7 +86,7 @@ K.run : ['centred'] True
 
 The stage works under every output: `to_torch` hands tensors, `to_dlpack` hands
 [`GpuTensor`][forebay._forebay.GpuTensor]s (see [Raw pointers and streams](dlpack.md)). A stage's shapes
-and numbers read inputs only: a stage output cannot size another output. [`fb.kernel.run`][forebay.kernel.run]
+and numbers read inputs only: a stage output cannot size another output. [`forebay.kernel.run`][forebay.kernel.run]
 runs the same declarations on arrays outside a pipeline, which is the way to unit-test a kernel; note
 that `samples()` counts the `positions`, so pass `positions=` to `run` when a kernel uses it.
 
@@ -140,7 +140,7 @@ the batch **stays on the host** even after `.to_torch("cuda:0")`).
 Use it for what has no lane: a format forebay does not decode, a library that wants bytes (OpenCV,
 a tokenizer, `pydicom`). Libraries that release the GIL (OpenCV, PIL decoding, NumPy, torchvision
 io) scale with `threads`; pure-Python work does not, and `pipe.explain()` says so when `fn`'s threads
-are saturated. `on_error=fb.OnError.REPLACE` swaps a failing sample for another of its batch (counted in
+are saturated. `on_error=forebay.OnError.REPLACE` swaps a failing sample for another of its batch (counted in
 `batch["failures"]`).
 
 ## Which to use
@@ -153,7 +153,7 @@ are saturated. `on_error=fb.OnError.REPLACE` swaps a failing sample for another 
 | a transform that needs host data or host syncs | `.map(overlap=False)` |
 | to decode a format forebay has no lane for, or to call a CPU library on bytes | `.python` |
 
-The built-in heatmap stage is declared as a `fb.Kernel` and prebuilt into the wheel, so a kernel of yours
+The built-in heatmap stage is declared as a `forebay.Kernel` and prebuilt into the wheel, so a kernel of yours
 has the same footing as a stock op: the same launcher, the same keyed randomness, no Python per batch.
 The costs to keep in mind: a kernel is compiled once per input dtype (the first batch; cached on disk),
 `.map` costs a Python call per batch on the training loop's thread, and `.python` costs a Python call

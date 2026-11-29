@@ -4,14 +4,14 @@
 `huggingface/lerobot` datasets (ported in `reference.py`): `delta_timestamps` become delta indices `round(s x fps)`; the query rows are `anchor + delta`, clamped to the episode's rows, with a `{key}_is_pad` flag; video frames are decoded at the queried rows' timestamps plus the episode's `from_timestamp` (all 206 episodes live in one AV1 mp4). Deltas: image and state (-0.1, 0) s, action (-0.1 ... 1.4) s (16 steps).
 
 ## The forebay pipeline
-forebay reads the dataset as it is. `index_files(DIR, [the mp4], column="media")` writes a sidecar media index under `DIR`; the video itself is untouched ([`index_files`][forebay.tools.index_files.index_files]).
+forebay reads the dataset as it is. `forebay.index.files(DIR, [the mp4], column="media")` writes a sidecar media index under `DIR`; the video itself is untouched ([`forebay.index.files`][forebay.index.files]).
 
 ```python
 --8<-- "zoo/lerobot_pusht/forebay_loader.py"
 ```
 
-- [`fb.UnitTable`][forebay.UnitTable]: one unit per frame, anchored at its episode-video time. `clamp=` is the episode's time span, so offset frames before the start or after the end repeat the edge frame, as LeRobot pads.
-- [`Pipeline.video`][forebay.Pipeline.video] with `offsets=(-0.1, 0)` decodes the frames at those offsets from each anchor. AV1 decodes on the CPU (libdav1d, `decode=fb.VideoDecode.CPU`).
+- [`forebay.UnitTable`][forebay.UnitTable]: one unit per frame, anchored at its episode-video time. `clamp=` is the episode's time span, so offset frames before the start or after the end repeat the edge frame, as LeRobot pads.
+- [`Pipeline.video`][forebay.Pipeline.video] with `offsets=(-0.1, 0)` decodes the frames at those offsets from each anchor. AV1 decodes on the CPU (libdav1d, `decode=forebay.VideoDecode.CPU`).
 - [`Pipeline.offsets`][forebay.Pipeline.offsets] gathers the state and action rows from the parquet table at the delta rows, clamped to the episode (`groups=`) and with `*_is_pad`.
 - Several cameras: one `.video(column="cam_a")` per camera in the same pipeline share units, starts and draws, and arrive as `batch[camera]`.
 

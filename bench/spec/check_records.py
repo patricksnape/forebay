@@ -13,7 +13,7 @@ import lance
 import numpy as np
 import torch
 import forebay as fb
-from forebay.tools.index_records import Bytes, FloatList, Int, Str, index_lines, index_tfrecord, parse_example
+from forebay.tools.index_records import parse_example
 
 lance_uri, scratch = sys.argv[1], sys.argv[2]
 N, B = 2000, 32
@@ -81,9 +81,9 @@ for k in range(3):
             # Data CRCs are left 0 (forebay does not check them; pure-Python CRC32C over ~120 MB of
             # JPEGs is minutes): readers that verify CRCs would reject these files.
             f.write(hdr + struct.pack("<I", masked(hdr)) + ex + struct.pack("<I", 0))
-index_tfrecord(root, f"{root}/*.tfrecord", features={
-    "image/encoded": Bytes("image"), "image/class/label": Int("label"),
-    "embedding": FloatList("emb", shape=(16,)), "caption": Str("caption")})
+fb.index.tfrecord(root, f"{root}/*.tfrecord", features={
+    "image/encoded": fb.index.Bytes("image"), "image/class/label": fb.index.Int("label"),
+    "embedding": fb.index.FloatList("emb", shape=(16,)), "caption": fb.index.Str("caption")})
 
 
 def take(p, n):
@@ -116,7 +116,7 @@ shutil.rmtree(whole, ignore_errors=True)
 os.makedirs(whole)
 for k in range(3):
     os.symlink(os.path.join(root, f"train-{k:03d}.tfrecord"), os.path.join(whole, f"train-{k:03d}.tfrecord"))
-index_tfrecord(whole, f"{whole}/*.tfrecord")
+fb.index.tfrecord(whole, f"{whole}/*.tfrecord")
 
 
 def labels_of(sample):
@@ -135,7 +135,7 @@ os.makedirs(jl)
 with open(os.path.join(jl, "a.jsonl"), "w") as f:
     for i in range(500):
         f.write(json.dumps({"caption": f"caption {i}", "id": i, "label": i % 7}) + "\n")
-index_lines(jl, f"{jl}/*.jsonl", fields=["id", "label"])
+fb.index.lines(jl, f"{jl}/*.jsonl", fields=["id", "label"])
 lines = take(fb.Pipeline(fb.Plan(fb.Dataset(jl), batch=B, shuffle=fb.Shuffle.NONE))
              .python(lambda s: {"caption": json.loads(bytes(s["line"]))["caption"]}), 2)
 assert lines[0]["caption"][3] == "caption 3"

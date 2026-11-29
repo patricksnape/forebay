@@ -52,14 +52,14 @@ capped  (3, 32000) length [32000, 32000, 32000]
 | `max_seconds` | longer clips are cut to this (30 s default) |
 | `buckets` | duration edges in seconds, e.g. `(4, 8, 12, 16)`: every batch holds clips of one duration range, which cuts padding (needs a numeric `duration` column in seconds, integer or float). Resume stays exact |
 | `blob` | the blob column of the audio files (`"audio"`) |
-| `budget` | a [`fb.Budget`][forebay.Budget]: batches of varying size |
+| `budget` | a [`forebay.Budget`][forebay.Budget]: batches of varying size |
 
-`fb.Tuning(decoded_pool_mb=...)` keeps decoded clips in host memory for repeated rows; off by default.
+`forebay.Tuning(decoded_pool_mb=...)` keeps decoded clips in host memory for repeated rows; off by default.
 
 ## Budget batching
 
 For ASR you want batches that hold about the same amount of audio, not the same number of clips:
-twenty 2 s utterances and four 30 s ones should be one batch each. [`fb.Budget`][forebay.Budget] does
+twenty 2 s utterances and four 30 s ones should be one batch each. [`forebay.Budget`][forebay.Budget] does
 what Lhotse's `DynamicBucketingSampler` does: each batch holds clips of one duration bucket, as many as
 fit in `seconds`, up to `Plan.batch` clips.
 
@@ -99,7 +99,7 @@ overhead 7.8% vs 7.9%. Throughput on 100 h of 16 kHz FLAC (12 cores): 1,030 clip
 
 ## Limits
 
-- Audio decode is CPU only; `threads` (and `fb.tune`) set how many threads decode.
+- Audio decode is CPU only; `threads` (and `forebay.tune`) set how many threads decode.
 - `buckets` needs a numeric `duration` column (integer or float seconds) in the manifest; there is no on-the-fly duration probing
   for audio datasets as there is for [video folders](video.md#folders-of-videos-with-no-ingest).
 - With video, the audio is always one window per clip; no variable-length audio next to a fixed clip.

@@ -1,10 +1,10 @@
-import forebay as fb
+import forebay
 
-plan = fb.Plan(fb.Dataset("data/asr"), batch=64, seed=0)       # 120 clips of 1-12 s; batch: at most 64 clips
+plan = forebay.Plan(forebay.Dataset("data/asr"), batch=64, seed=0)       # 120 clips of 1-12 s; batch: at most 64 clips
 edges = (3, 6, 9, 12)                                            # duration buckets: a batch holds one bucket
 
-fixed = fb.Pipeline(plan).audio(rate=8000, buckets=edges)
-budget = fb.Pipeline(plan).audio(rate=8000, buckets=edges, budget=fb.Budget(seconds=60, flush_epochs=True))
+fixed = forebay.Pipeline(plan).audio(rate=8000, buckets=edges)
+budget = forebay.Pipeline(plan).audio(rate=8000, buckets=edges, budget=forebay.Budget(seconds=60, flush_epochs=True))
 
 for name, pipe in (("batch of 64", fixed), ("Budget(60 s)", budget)):
     steps = pipe.plan_view(steps=12).steps

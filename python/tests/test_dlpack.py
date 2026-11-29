@@ -19,7 +19,6 @@ gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _fore
 def _folder(tmp_path, n=40):
     from PIL import Image
 
-    from forebay.tools.index_files import index_files
 
     rng = np.random.default_rng(0)
     img = tmp_path / "img" / "a"
@@ -31,7 +30,7 @@ def _folder(tmp_path, n=40):
         Image.fromarray(a).save(img / f"{i:03d}.jpg", quality=90)
     root = str(tmp_path / "ds")
     os.makedirs(root)
-    index_files(root, str(tmp_path / "img" / "**" / "*.jpg"))
+    fb.index.files(root, str(tmp_path / "img" / "**" / "*.jpg"))
     return root
 
 

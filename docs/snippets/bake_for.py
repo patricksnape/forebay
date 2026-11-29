@@ -1,15 +1,15 @@
-import forebay as fb
+import forebay
 
 # The pipeline from "Your first pipeline", reading the indexed JPEGs in place.
-pipe = fb.Pipeline(fb.Plan(fb.Dataset("data/ds"), batch=64, seed=0)).image(size=224).to_torch("cuda:0")
+pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0)).image(size=224).to_torch("cuda:0")
 
 # What would bake_for do? No IO, nothing written.
-specs, lane, notes = fb.plan_bake(pipe, codec=fb.Codec.JPEG)
+specs, lane, notes = forebay.plan_bake(pipe, codec=forebay.Codec.JPEG)
 print(notes)
 
 # Bake it: rows in the pipeline's epoch-0 read order, images at the size it reads. The codec is named
 # here to skip bake_for's own measurement of JPEG against FBZC on this machine.
-report = fb.bake_for(pipe, "data/baked", codec=fb.Codec.JPEG, verify=8)
+report = forebay.bake_for(pipe, "data/baked", codec=forebay.Codec.JPEG, verify=8)
 print(report.text())
 print(f"source {report.source_bytes / 1e6:.1f} MB -> baked {report.out_bytes / 1e6:.1f} MB")
 

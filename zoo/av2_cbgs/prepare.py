@@ -9,8 +9,7 @@ import sys
 import numpy as np
 import pyarrow.feather as feather
 
-import forebay as fb
-from forebay.tools.index_files import File, index_table
+import forebay
 
 CAMS = ("ring_front_center", "ring_front_left", "ring_front_right", "ring_rear_left", "ring_rear_right",
         "ring_side_left", "ring_side_right")
@@ -32,10 +31,10 @@ def build(root, out):
             cs = sorted({names.setdefault(x, len(names)) for x, tt in zip(cat, ts) if tt == t})
             cats.append(cs)
     os.makedirs(out, exist_ok=True)
-    index_table(out, rows, files={"lidar": File()} | {c: File() for c in CAMS})
-    ann = fb.annotate(fb.Dataset(out), "av2")
+    forebay.index.table(out, rows, files={"lidar": forebay.index.File()} | {c: forebay.index.File() for c in CAMS})
+    ann = forebay.annotate(forebay.Dataset(out), "av2")
     ann.from_table({"lidar": [r["lidar"] for r in rows], "cats": [",".join(map(str, c)) for c in cats]},
-                   on="lidar", columns={"cats": fb.Tags()})
+                   on="lidar", columns={"cats": forebay.Tags()})
     ann.commit()
     json.dump({"cats": cats, "names": names}, open(os.path.join(out, "av2_meta.json"), "w"))
     return len(rows), names

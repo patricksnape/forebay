@@ -8,7 +8,7 @@ import json
 import os
 import sys
 
-from forebay.tools.index_files import File, index_table
+import forebay
 
 
 def build(coco_dir, lvis_json, out):
@@ -28,7 +28,7 @@ def build(coco_dir, lvis_json, out):
                      "caption": ", ".join(["zoo_style"] + tags),
                      "subset": "focus" if im["id"] % 3 == 0 else "base", "image_id": im["id"]})
     os.makedirs(out, exist_ok=True)
-    index_table(out, rows, files={"image": File()})
+    forebay.index.table(out, rows, files={"image": forebay.index.File()})
     return len(rows)
 
 

@@ -3,7 +3,7 @@
 CBGSDataset._get_sample_indices (reference.py) over the samples, each sample's cameras by
 LoadMultiViewImageFromFiles' decode (cv2.imread, BGR -> RGB) and a cv2 bilinear resize, the previous
 5 sweeps' rows within the log; a torch DataLoader (best num_workers) - vs forebay on the files in
-place (Balance(multi=fb.Multi.SUM), 7 image lanes with DCT-scaled decode, .offsets for the sweeps). Both
+place (Balance(multi=forebay.Multi.SUM), 7 image lanes with DCT-scaled decode, .offsets for the sweeps). Both
 deliver uint8 [4, 3, 256, 512] per camera on the GPU.
 python zoo/av2_cbgs/bench.py DATA_DIR (from prepare.py)"""
 import json
@@ -59,7 +59,7 @@ def canonical(workers, paths, logs, cats, C):
     return gen()
 
 
-def forebay(pipe):
+def forebay_run(pipe):
     def gen():
         it = iter(pipe.to_torch("cuda:0"))
         try:
@@ -81,5 +81,5 @@ if __name__ == "__main__":
     w, _ = _bench.best_workers(lambda w: canonical(w, paths, logs, cats, C), options=(4, 8, 12), batches=20, warm=4)
     _bench.compare("av2_cbgs", {f"mmdet3d path ported: CBGS + cv2 multi-view load (workers {w})":
                                 lambda: canonical(w, paths, logs, cats, C),
-                                "forebay (7 image lanes, DCT-scaled decode)": forebay(fbp)}, batches=40, warm=6)
+                                "forebay (7 image lanes, DCT-scaled decode)": forebay_run(fbp)}, batches=40, warm=6)
     _bench.profile("av2_cbgs", "forebay", fbp)

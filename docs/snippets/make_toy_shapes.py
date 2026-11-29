@@ -6,7 +6,7 @@ import os
 import numpy as np
 from PIL import Image, ImageDraw
 
-from forebay.tools.index_files import File, index_table
+import forebay
 
 rng = np.random.default_rng(1)
 N, S = 64, 128
@@ -36,4 +36,4 @@ for i in range(N):
 np.savez("data/shapes/annot.npz", boxes=np.array(boxes, np.float32), points=np.stack(points), masks=np.stack(masks),
          cls=np.array(labels, np.int64))
 rows = {"image": [os.path.abspath(f"data/shapes/images/shape/{i:03d}.jpg") for i in range(N)], "label": labels, "width": [S] * N, "height": [S] * N}
-index_table("data/shapes/ds", rows, files={"image": File()})
+forebay.index.table("data/shapes/ds", rows, files={"image": forebay.index.File()})

@@ -2,7 +2,7 @@
 
 A clip does not have to come from a video file. If a video's frames are stored as image rows (JPEG
 files, one row per frame, in order), the [image lane](images.md) can read `T` consecutive rows as a
-clip: `.image(clips=fb.Clips(frames, units))` delivers `uint8 [B, T, 3, H, W]` like the
+clip: `.image(clips=forebay.Clips(frames, units))` delivers `uint8 [B, T, 3, H, W]` like the
 [video lane](video.md), with its own crops, jitter and extra columns. Use it for datasets that ship as
 frames (300VW, Sintel, most tracking and flow sets), or when you need region decode.
 
@@ -24,7 +24,7 @@ rows indexed with `index_table`, the frames of four 64-frame episodes back to ba
 
 ## Units
 
-[`fb.ClipUnits`][forebay.ClipUnits] are columns, one entry per unit: its `first` row, its number of
+[`forebay.ClipUnits`][forebay.ClipUnits] are columns, one entry per unit: its `first` row, its number of
 `rows`, its crop `box` `(x0, y0, x1, y1)` in source pixels, and optionally `extra_row`. The plan's
 items are then units, not rows (`batch["unit"]`). Each unit becomes one clip of `frames` consecutive
 rows from a random start inside it (`random` above: rows 45-52 of unit 0's rows 0-63); the box crops
@@ -38,7 +38,7 @@ every frame of the clip and only the box is decoded.
   than `T` is one window. So a long unit contributes `len / stride` clips per epoch, and a window plan
   reads only the frames its clips show (overlapping windows share their rows). `Clips.windowed()` shows
   the resulting units (`window_of` says each window's parent).
-- **`extra=fb.ClipExtra(blob, dtype, shape, codec)`** delivers another blob column per clip, from
+- **`extra=forebay.ClipExtra(blob, dtype, shape, codec)`** delivers another blob column per clip, from
   `units.extra_row` or from each clip's first row: `batch["flow"]` is `float32 [B, 2, 16, 16]` above. For
   optical flow with `frames=2` it is the flow of the first frame pair. Codecs `RAW`, `SHUFFLE_ZSTD`
   or `FBZC`.
@@ -46,7 +46,7 @@ every frame of the clip and only the box is decoded.
 The rows of a unit must be consecutive in the dataset (ingest or index frames in frame order, as the
 glob in `make_toy_video.py` does). Per-frame labels are your own `.map` stage: `batch["row"]` is
 `[B, T]` and `batch["crop"]` `[B, T, 4]` give the source row and crop of each output frame, which is all
-a stage needs to put landmarks or boxes in output pixels (`fb.geometric.crop_points`).
+a stage needs to put landmarks or boxes in output pixels (`forebay.geometric.crop_points`).
 
 ## Clips or video?
 

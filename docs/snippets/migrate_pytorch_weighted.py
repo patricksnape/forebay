@@ -3,10 +3,10 @@ import numpy as np
 import torch
 from torch.utils.data import WeightedRandomSampler
 
-import forebay as fb
+import forebay
 
-ds = fb.Dataset("data/imb")                                             # cat 240, dog 100, fox 50, owl 10
-labels = fb.attributes(ds)["label"]
+ds = forebay.Dataset("data/imb")                                             # cat 240, dog 100, fox 50, owl 10
+labels = forebay.attributes(ds)["label"]
 counts = np.bincount(labels)
 
 # torch: one weight per sample (1 / class count), drawn with replacement.
@@ -16,10 +16,10 @@ print("WeightedRandomSampler  ", np.bincount(labels[drawn], minlength=4).tolist(
 
 # forebay: the plan holds each row's expected uses, and the draws are a function of the seed.
 def epoch_counts(**plan):
-    pipe = fb.Pipeline(fb.Plan(ds, batch=40, seed=0, **plan)).image(size=16)
+    pipe = forebay.Pipeline(forebay.Plan(ds, batch=40, seed=0, **plan)).image(size=16)
     s = pipe.plan_view(steps=pipe.steps_per_epoch()).samples
     return np.bincount(labels[s["row"][s["epoch"] == 0]], minlength=4).tolist()
 
-print("Balance('kind')         ", epoch_counts(weights=fb.Balance("kind")))
-print("Balance('kind', 0.5)    ", epoch_counts(weights=fb.Balance("kind", alpha=0.5)))
-print("RepeatFactor('kind',0.2)", epoch_counts(weights=fb.RepeatFactor("kind", 0.2)))
+print("Balance('kind')         ", epoch_counts(weights=forebay.Balance("kind")))
+print("Balance('kind', 0.5)    ", epoch_counts(weights=forebay.Balance("kind", alpha=0.5)))
+print("RepeatFactor('kind',0.2)", epoch_counts(weights=forebay.RepeatFactor("kind", 0.2)))

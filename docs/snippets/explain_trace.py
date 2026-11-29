@@ -1,10 +1,10 @@
 import json
 
-import forebay as fb
+import forebay
 
-pipe = fb.Pipeline(fb.Plan(fb.Dataset("data/ds"), batch=64, seed=0)).image(size=224).to_torch("cuda:0")
+pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0)).image(size=224).to_torch("cuda:0")
 
-with fb.trace("data/run.json"):
+with forebay.trace("data/run.json"):
     for step, batch in pipe:
         if step == 5:
             break

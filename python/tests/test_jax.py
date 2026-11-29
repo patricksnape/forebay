@@ -12,7 +12,6 @@ if not any(d.platform == "gpu" for d in jax.devices()):
     pytest.skip("needs a GPU for JAX", allow_module_level=True)
 
 import forebay as fb  # noqa: E402
-from forebay.tools.index_files import File, index_table  # noqa: E402
 
 
 @pytest.fixture()
@@ -23,7 +22,7 @@ def ds(tmp_path):
         p = tmp_path / f"{i:03d}.jpg"
         PIL.fromarray(rng.integers(0, 256, (96 + i, 128, 3), dtype=np.uint8)).save(p, quality=90)
         rows.append({"image": str(p), "label": i % 10})
-    index_table(str(tmp_path), rows, files={"image": File()})
+    fb.index.table(str(tmp_path), rows, files={"image": fb.index.File()})
     return str(tmp_path)
 
 

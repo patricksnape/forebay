@@ -10,9 +10,9 @@ ceiling: not measured; pipe.ceiling(train_step) measures the IO-free limit (one 
 tuning: Tuning(defaults) (lane defaults)
 first batch after 1.4 s (planning, lane start-up; excluded above)
 
-1. Measure this machine's IO knobs (fb.tune)
+1. Measure this machine's IO knobs (forebay.tune)
    why: the loop waits for data and the IO knobs are at their defaults; their best values depend on the machine (cores, L3, DRAM / PCIe bandwidth, store latency): on the dev box the tensor lane went from 84% to 98% of PCIe by staging less
-   do:  rep = fb.tune(pipe); rep.tuning.save(PATH); then .to_torch(..., tuning=fb.Tuning.load(PATH))
+   do:  rep = forebay.tune(pipe); rep.tuning.save(PATH); then .to_torch(..., tuning=forebay.Tuning.load(PATH))
 
 True 1
 ['findings', 'hw_jpeg', 'loader_bound', 'summary']

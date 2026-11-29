@@ -231,7 +231,7 @@ def bundle(out: str, kernels: Kernel | Iterable[Kernel] = (), archs: Iterable[in
     ks: list[Kernel] = [kernels] if isinstance(kernels, Kernel) else list(kernels)
     for k in ks:
         if not k.variants:
-            raise ValueError(f"bundle: kernel {k.fn_name()} declares no variants (Kernel(..., variants=({{column: fb.DType...}}, "
+            raise ValueError(f"bundle: kernel {k.fn_name()} declares no variants (Kernel(..., variants=({{column: forebay.DType...}}, "
                              f"...)): the dtypes to prebuild)")
     done: list[tuple[str, int]] = []
     for a in archs:

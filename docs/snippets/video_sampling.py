@@ -1,7 +1,7 @@
-import forebay as fb
+import forebay
 
-ds = fb.Dataset("data/videos", kind=fb.SourceKind.FOLDER)   # 16 fps; row 0 has 96 frames, row 1 has 64
-base = fb.Pipeline(fb.Plan(ds, batch=2, seed=0, shuffle=fb.Shuffle.NONE))
+ds = forebay.Dataset("data/videos", kind=forebay.SourceKind.FOLDER)   # 16 fps; row 0 has 96 frames, row 1 has 64
+base = forebay.Pipeline(forebay.Plan(ds, batch=2, seed=0, shuffle=forebay.Shuffle.NONE))
 
 
 def frames(pipe):

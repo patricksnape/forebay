@@ -4,7 +4,7 @@ import torch.distributed as dist
 import torch.multiprocessing as mp
 from torch.distributed.device_mesh import init_device_mesh
 
-import forebay as fb
+import forebay
 
 WORLD = 4
 
@@ -13,8 +13,8 @@ def worker(rank, out):
     os.environ.update(MASTER_ADDR="127.0.0.1", MASTER_PORT="29533")
     dist.init_process_group("gloo", rank=rank, world_size=WORLD)
     mesh = init_device_mesh("cpu", (2, 2), mesh_dim_names=("dp", "tp"))     # 2 data-parallel x 2 tensor-parallel
-    size, dp_rank = fb.data_parallel(mesh, data=["dp"])
-    view = fb.Pipeline(fb.Plan(fb.Dataset("data/shapes/ds"), batch=8, seed=0, rank=(size, dp_rank))).image(size=64).plan_view(steps=1)
+    size, dp_rank = forebay.data_parallel(mesh, data=["dp"])
+    view = forebay.Pipeline(forebay.Plan(forebay.Dataset("data/shapes/ds"), batch=8, seed=0, rank=(size, dp_rank))).image(size=64).plan_view(steps=1)
     out.put((rank, size, dp_rank, view.samples["row"].tolist()))
     dist.destroy_process_group()
 

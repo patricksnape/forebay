@@ -10,7 +10,6 @@ import sys
 import numpy as np
 import torch
 import forebay as fb
-from forebay.tools.index_files import File, index_table
 
 folder, scratch = sys.argv[1:3]
 root = os.path.join(scratch, "pairs")
@@ -22,7 +21,7 @@ vec = np.random.default_rng(0).standard_normal((n, 16)).astype(np.float32)
 vec.tofile(os.path.join(root, "vec.bin"))
 rows = [{"img1": files[i], "img2": files[i + 1], "vec": (os.path.join(root, "vec.bin"), i * 64, 64),
          "label": int(files[i].rsplit("/", 2)[-2])} for i in range(n)]
-index_table(root, rows, files={"img1": File(), "img2": File(), "vec": File()})
+fb.index.table(root, rows, files={"img1": fb.index.File(), "img2": fb.index.File(), "vec": fb.index.File()})
 
 
 def take(p, k):

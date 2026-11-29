@@ -19,11 +19,19 @@ This page trains from a folder of JPEGs laid out like torchvision's `ImageFolder
 2 (64, 3, 224, 224) torch.float32 (64,) cuda:0
 ```
 
-Three objects, each with one job:
+First the data is indexed, then three objects each do one job.
 
-**Dataset** is where the data is: here a manifest (`data/ds/_forebay/`) that points at the JPEGs in
-place. Indexing reads no pixels and copies nothing; it records where each sample's bytes are, so
-every later read is one ranged read. The same works on `s3://` URIs.
+**Indexing** ([`forebay.index.files`][forebay.index.files]) lists the files the glob matches and writes a
+*manifest* for them under `data/ds/_forebay/`: a small table with one row per sample that records which file
+holds its bytes and at which byte range, plus its columns. With `label="parent"` the columns are `label`, the
+index of the file's parent directory among the sorted directory names, and `class`, that directory's name.
+It reads no pixels and copies nothing: the JPEGs stay where they are, and every later read of a sample is one
+ranged read of its file. The same call works on `s3://` and `http(s)://` URIs. Other layouts have their own
+indexers (a table of paths and labels, WebDataset tar shards, TFRecords, JSONL): see
+[Getting data in](../guides/ingest.md).
+
+**Dataset** opens the manifest: `forebay.Dataset("data/ds")` is the dataset's rows, their columns and where
+their bytes are.
 
 **Plan** decides what each step contains: which items, in what order. It does no IO and is a pure
 function of its arguments, so the same plan built in a notebook gives the same steps as the training
@@ -31,7 +39,7 @@ job. `shuffle=` chooses how random the order is and what that costs in reads
 ([Shuffling and IO cost](../concepts/shuffle.md)).
 
 **Pipeline** decides how each step is produced: `.image(size=224)` decodes and random-resized-crops
-each image to 224×224 (the default `crop=fb.Crop.RANDOM_RESIZED`, as torchvision's
+each image to 224×224 (the default `crop=forebay.Crop.RANDOM_RESIZED`, as torchvision's
 `RandomResizedCrop`), `.augment(...)` runs the augmentations as fused GPU kernels on the whole batch,
 and `.to_torch("cuda:0")` hands each batch over as PyTorch tensors.
 
@@ -39,6 +47,27 @@ Iterating yields `(step, batch)`. `batch` is a dict: the lane's output (`image`)
 columns (`label`, here from the parent directory) and per-item metadata (`row`, the dataset row of
 each item). The tensors are ready to use on your current CUDA stream: forebay makes that stream wait
 on the batch's ready event, so the CPU never blocks.
+
+## Epochs
+
+Iterating `pipe` is a continuous stream of steps: it does not stop at the end of an epoch, so a training loop
+ends it (`break`, or a step count). Each epoch is a new order of the rows, drawn from the seed.
+
+- **The last step of an epoch.** When the epoch's length is not a multiple of the batch, the default,
+  `forebay.Last.WRAP`, fills the last step with the first items of the next epoch, so every batch is full
+  and no item is skipped. `Plan(last=forebay.Last.DROP)` skips the short step instead, and
+  `forebay.Last.PARTIAL` delivers it as a smaller batch: every item exactly once, for evaluation.
+- **Which epoch a batch is from.** `batch["epoch"]` holds each item's epoch (a wrapped step holds two).
+- **One epoch at a time.** `pipe.epoch(e)` iterates exactly the steps of epoch `e`, then stops;
+  `len(pipe)` is the steps in an epoch, and `pipe.epoch_bounds(e)` its `[first, end)` steps.
+
+```python
+for epoch in range(10):
+    for step, batch in pipe.epoch(epoch):
+        ...
+```
+
+Details and an example: [Epochs](../concepts/model.md#epochs).
 
 ## Resume
 

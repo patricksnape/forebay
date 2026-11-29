@@ -8,7 +8,7 @@ checked in bench/spec/check_sintel.py.
 
 forebay: `.augment(RandomScaleCrop, HFlip, VFlip, ColorJitter(..., asymmetric=0.2),
 Occlude(p=0.5, count=(1, 2), size=(50, 100), columns=("img2",)), columns=("img1", "img2"),
-targets={..., "flow": fb.Role.VECTOR_FIELD})`.
+targets={..., "flow": forebay.Role.VECTOR_FIELD})`.
 
 Check (`python zoo/flow_raft/check.py SINTEL_VIEW`):
 | | RAFT | forebay |

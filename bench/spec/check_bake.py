@@ -11,7 +11,6 @@ import sys
 import numpy as np
 import torch
 import forebay as fb
-from forebay.tools.index_files import File, index_table
 
 train, scratch, mbin = sys.argv[1:4]
 src = os.path.join(scratch, "sintel-view")
@@ -24,8 +23,8 @@ for pas in ("clean", "final"):
         for i in range(len(fr) - 1):
             rows.append({"img1": fr[i], "img2": fr[i + 1], "pass": pas, "scene": scene,
                          "flow": os.path.join(train, "flow", scene, os.path.basename(fr[i])[:-4] + ".flo")})
-index_table(src, rows, files={"img1": File(), "img2": File(),
-                              "flow": File(offset=12, kind=fb.Kind(fb.Codec.RAW, fb.Role.VECTOR_FIELD, fb.DType.FLOAT32, (436, 1024, 2)))})
+fb.index.table(src, rows, files={"img1": fb.index.File(), "img2": fb.index.File(),
+                              "flow": fb.index.File(offset=12, kind=fb.Kind(fb.Codec.RAW, fb.Role.VECTOR_FIELD, fb.DType.FLOAT32, (436, 1024, 2)))})
 print(fb.bake(src, os.path.join(scratch, "unused"), dry_run=True).text())
 
 

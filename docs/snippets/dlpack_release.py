@@ -1,9 +1,9 @@
 import cupy as cp
 
-import forebay as fb
+import forebay
 
-plan = fb.Plan(fb.Dataset("data/shapes/ds"), batch=16, seed=0, shuffle=fb.Shuffle.NONE)
-pipe = fb.Pipeline(plan).image(size=64, crop=fb.Crop.CENTER).to_dlpack(0)
+plan = forebay.Plan(forebay.Dataset("data/shapes/ds"), batch=16, seed=0, shuffle=forebay.Shuffle.NONE)
+pipe = forebay.Pipeline(plan).image(size=64, crop=forebay.Crop.CENTER).to_dlpack(0)
 s1, s2 = cp.cuda.Stream(non_blocking=True), cp.cuda.Stream(non_blocking=True)
 
 # 1. Two streams: the buffer goes back after the work queued on the EXPORT stream, so that stream

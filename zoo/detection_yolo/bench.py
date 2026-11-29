@@ -35,7 +35,7 @@ def canonical(workers):
     return gen()
 
 
-def forebay(pipe):
+def forebay_run(pipe):
     def gen():
         it = iter(pipe.to_torch("cuda:0"))
         try:
@@ -52,14 +52,14 @@ if __name__ == "__main__":
     w, _ = _bench.best_workers(canonical, options=(4, 8, 12), batches=30, warm=6)
     fbp = L.pipeline(uri, lvis_json, batch=B)
     # Baked + tuned: the images transcoded to training resolution in read order (bake_for), the
-    # boxes still keyed by source row; tuned IO knobs (fb.tune).
+    # boxes still keyed by source row; tuned IO knobs (forebay.tune).
     bake_dir = os.path.join(os.path.dirname(os.path.abspath(ydir)), "yolo-lvis-baked")
     bk = _bench.baked(L.pipeline(uri, lvis_json, batch=B, mosaic=False), bake_dir)
     bx = next(m for m in bk._maps if isinstance(m, L.Boxes))
     bx.src = L.fb.source_rows(bk)
     bk = bk.mosaic(L.fb.Mosaic(imgsz=S))
     _bench.compare("detection_yolo", {f"ultralytics YOLODataset (workers {w})": lambda: canonical(w),
-                                      "forebay (image lane + mosaic kernel)": forebay(fbp),
-                                      "forebay baked + tuned": forebay(bk)}, batches=60, warm=6)
+                                      "forebay (image lane + mosaic kernel)": forebay_run(fbp),
+                                      "forebay baked + tuned": forebay_run(bk)}, batches=60, warm=6)
     _bench.profile("detection_yolo", "forebay", fbp)
     _bench.profile("detection_yolo", "forebay baked", bk)

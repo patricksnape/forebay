@@ -5,15 +5,15 @@ and step in batch mode, as timm's per-process random state gives each rank its o
 and plan views reproduce it.
 
 ```python
-pipe.augment(fb.RandAugment(), fb.Normalize(MEAN, STD), fb.RandomErasing(0.25, mode=fb.EraseMode.PIXEL))
-    .mixup(fb.Mixup(mixup_alpha=0.8, cutmix_alpha=1.0, label_smoothing=0.1, num_classes=1000))
+pipe.augment(forebay.RandAugment(), forebay.Normalize(MEAN, STD), forebay.RandomErasing(0.25, mode=forebay.EraseMode.PIXEL))
+    .mixup(forebay.Mixup(mixup_alpha=0.8, cutmix_alpha=1.0, label_smoothing=0.1, num_classes=1000))
 # batch["image"] mixed in place of the augmented images, batch["target"] float [B, C]
 ```
 
 Draws: forebay's keyed uniforms (seed, position, op, k), as every built-in op; Beta(a, a) from two
 Marsaglia-Tsang gammas.
 
-Semantics of `timm.data.mixup.Mixup`: modes `fb.MixupMode.BATCH` (one lambda, the batch mixed with
+Semantics of `timm.data.mixup.Mixup`: modes `forebay.MixupMode.BATCH` (one lambda, the batch mixed with
 its flip), `PAIR`, `ELEM` (per pair / element, partner `B - 1 - i`); mixup with probability
 `1 - switch_prob`, lambda `~ Beta(mixup_alpha)`, else CutMix lambda `~ Beta(cutmix_alpha)` with
 `rand_bbox` (corrected to the clipped area, `correct_lam`) or `cutmix_minmax`; applied with
@@ -57,7 +57,7 @@ class Mixup:
             `cutmix_alpha` for the box; `None`: timm's `rand_bbox` from lambda.
         prob: Probability of mixing a batch / pair / element at all.
         switch_prob: Probability of CutMix instead of Mixup when both are enabled.
-        mode: [`fb.MixupMode`][forebay.MixupMode]: `BATCH` (one draw, the batch mixed with its
+        mode: [`forebay.MixupMode`][forebay.MixupMode]: `BATCH` (one draw, the batch mixed with its
             flip), `PAIR` or `ELEM` (a draw per pair / element).
         correct_lam: Correct lambda to the clipped CutMix box area (timm).
         label_smoothing: Label smoothing of the one-hot targets before mixing.

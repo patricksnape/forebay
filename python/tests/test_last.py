@@ -20,7 +20,6 @@ N, B = 61, 8
 def root(tmp_path_factory):
     from PIL import Image
 
-    from forebay.tools.index_files import index_files
 
     tmp = tmp_path_factory.mktemp("last")
     d = tmp / "img" / "a"
@@ -30,7 +29,7 @@ def root(tmp_path_factory):
         Image.fromarray(a).save(d / f"{i:03d}.jpg", quality=95)
     out = str(tmp / "ds")
     os.makedirs(out)
-    index_files(out, str(tmp / "img" / "**" / "*.jpg"))
+    fb.index.files(out, str(tmp / "img" / "**" / "*.jpg"))
     return out
 
 

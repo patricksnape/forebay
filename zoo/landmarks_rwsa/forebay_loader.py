@@ -12,23 +12,23 @@ import os
 import numpy as np
 import torch
 
-import forebay as fb
+import forebay
 from reference import CONTOURS, FLIP_WFLW, SIZE
 
-GEO = (fb.HFlip(0.5, pairs=FLIP_WFLW), fb.RandomAffine(degrees=18, scale=0.1, translate=(0.05, 0.05), dist=fb.Dist.NORMAL))
-TEXTURE = (fb.RandomGrayscale(0.2), fb.RandomGamma(((0.25, 1.0), (1.0, 4.0)), p=0.2), fb.BoxBlur((0.0, 0.05 * SIZE), p=0.3),
-           fb.RandomNoise((0.0, 0.5), p=0.2), fb.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5), bgr=True),
-           fb.Occlude(0.4, (1, 1), (0.1, 0.4), relative=True, aspect_jitter=0.1, centred=True, fill=0))
-NORM = fb.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5), bgr=True)
-HEATMAPS = fb.Heatmaps(sigma=1.5, stride=4, snap=True, coords=fb.Coords.INDEX)
+GEO = (forebay.HFlip(0.5, pairs=FLIP_WFLW), forebay.RandomAffine(degrees=18, scale=0.1, translate=(0.05, 0.05), dist=forebay.Dist.NORMAL))
+TEXTURE = (forebay.RandomGrayscale(0.2), forebay.RandomGamma(((0.25, 1.0), (1.0, 4.0)), p=0.2), forebay.BoxBlur((0.0, 0.05 * SIZE), p=0.3),
+           forebay.RandomNoise((0.0, 0.5), p=0.2), forebay.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5), bgr=True),
+           forebay.Occlude(0.4, (1, 1), (0.1, 0.4), relative=True, aspect_jitter=0.1, centred=True, fill=0))
+NORM = forebay.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5), bgr=True)
+HEATMAPS = forebay.Heatmaps(sigma=1.5, stride=4, snap=True, coords=forebay.Coords.INDEX)
 #: Heatmaps stretched along the face's contours: an edge-map-like ridge from the landmarks alone
 #: (sigma 0.75, along 0.5: the closest to RwSa's edge maps in a sweep, cosine 0.80).
-CONTOUR_HEATMAPS = fb.Heatmaps(sigma=0.75, stride=4, along=0.5, contours=CONTOURS, coords=fb.Coords.INDEX, out="contour")
+CONTOUR_HEATMAPS = forebay.Heatmaps(sigma=0.75, stride=4, along=0.5, contours=CONTOURS, coords=forebay.Coords.INDEX, out="contour")
 
 
 def units(meta):
     u = np.load(os.path.join(meta, "units.npz"))
-    return u, fb.ClipUnits(first=u["row"], rows=np.ones(len(u["row"]), np.int64), box=u["box"])
+    return u, forebay.ClipUnits(first=u["row"], rows=np.ones(len(u["row"]), np.int64), box=u["box"])
 
 
 class Landmarks:
@@ -42,7 +42,7 @@ class Landmarks:
         out = dict(b)
         unit = np.asarray(b["unit"])
         crop = np.asarray(b["crop"])[:, 0]
-        pts = fb.geometric.crop_points(self.lmk[unit], crop, self.size, coords=fb.Coords.INDEX)
+        pts = forebay.geometric.crop_points(self.lmk[unit], crop, self.size, coords=forebay.Coords.INDEX)
         out["image"] = b["image"][:, 0]
         out["crop"] = crop
         out["lmk"] = torch.as_tensor(pts.astype(np.float32), device=b["image"].device)
@@ -52,11 +52,11 @@ class Landmarks:
 def pipeline(uri, meta, batch=32, size=SIZE, seed=0, augment=True, texture=True, labels=True, contours=False):
     """augment=False: the crop only (RwSa's GetCropMatrix), normalised."""
     u, table = units(meta)
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=batch, seed=seed))
-         .image(size=size, clips=fb.Clips(1, table))
+    p = (forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=batch, seed=seed))
+         .image(size=size, clips=forebay.Clips(1, table))
          .map(Landmarks(u["lmk"], size)))
     ops = (GEO if augment else ()) + (TEXTURE if augment and texture else (NORM,))
-    p = p.augment(*ops, columns=("image",), targets={"lmk": fb.Role.POINTS_INDEX})
+    p = p.augment(*ops, columns=("image",), targets={"lmk": forebay.Role.POINTS_INDEX})
     if labels:
         p = p.heatmaps(HEATMAPS)
     if contours:

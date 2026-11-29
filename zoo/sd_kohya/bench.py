@@ -2,7 +2,7 @@
 at 512^2 area, B 8): kohya sd-scripts' BaseDataset logic ported (bucket batches per epoch; per image
 cv2.imread, INTER_AREA / Lanczos resize to cover, centre trim, flip, ToTensor + Normalize(0.5, 0.5);
 caption ops) in a torch DataLoader (best num_workers) vs forebay on the JPEGs in place
-(index_table: aspect buckets, crop=fb.Crop.COVER, .text ops, Normalize). Both deliver float [8, 3, h, w]
+(index_table: aspect buckets, crop=forebay.Crop.COVER, .text ops, Normalize). Both deliver float [8, 3, h, w]
 bucket batches and captions.
 python zoo/sd_kohya/bench.py DATA_DIR"""
 import os
@@ -19,7 +19,7 @@ import _bench  # noqa: E402
 import forebay_loader as L  # noqa: E402
 import reference as K  # noqa: E402
 
-import forebay as fb  # noqa: E402
+import forebay  # noqa: E402
 
 uri = (sys.argv[1:2] + [None])[0]
 B = 8
@@ -61,13 +61,13 @@ def collate(items):
 
 
 def canonical(workers):
-    a = fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=1)).image().attributes()
+    a = forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=1)).image().attributes()
     kid = L.kohya_buckets(a.values)
     reps = [L.REPEATS[a.names["subset"][c]] for c in a.values["subset"]]
     paths = _bench.source_paths(uri)
     from forebay.text import column_strings
 
-    caps = column_strings(fb.Dataset(uri), "caption")
+    caps = column_strings(forebay.Dataset(uri), "caption")
     ds = KohyaDataset(paths, None, caps, kid)
     dl = torch.utils.data.DataLoader(ds, batch_sampler=BucketBatches(kid, reps), num_workers=workers,
                                      pin_memory=True, collate_fn=collate, prefetch_factor=2)
@@ -78,7 +78,7 @@ def canonical(workers):
     return gen()
 
 
-def forebay(pipe):
+def forebay_run(pipe):
     def gen():
         it = iter(pipe.to_torch("cuda:0"))
         try:
@@ -92,13 +92,13 @@ def forebay(pipe):
 
 if __name__ == "__main__":
     w, _ = _bench.best_workers(canonical, options=(4, 8, 12), batches=30, warm=5)
-    pipe = L.pipeline(uri, B).augment(fb.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)))
+    pipe = L.pipeline(uri, B).augment(forebay.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)))
     # Baked + tuned: the images in read order at the buckets' resolution (headroom for the crops);
     # captions and annotation sets come along.
     bk = _bench.baked(L.pipeline(uri, B), os.path.join(os.path.dirname(os.path.abspath(uri)), "kohya-lvis-baked"))
-    bk = bk.augment(fb.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)))
+    bk = bk.augment(forebay.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)))
     _bench.compare("sd_kohya", {f"kohya dataset (workers {w})": lambda: canonical(w),
-                                "forebay as-is (JPEGs in place)": forebay(pipe),
-                                "forebay baked + tuned": forebay(bk)}, batches=60, warm=8)
+                                "forebay as-is (JPEGs in place)": forebay_run(pipe),
+                                "forebay baked + tuned": forebay_run(bk)}, batches=60, warm=8)
     _bench.profile("sd_kohya", "forebay as-is", pipe)
     _bench.profile("sd_kohya", "forebay baked", bk)

@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _httpserve import serve  # noqa: E402
 
 from forebay.tools import _manifest as M  # noqa: E402
-from forebay.tools.index_shards import index  # noqa: E402
+import forebay as fb  # noqa: E402
 
 scratch = sys.argv[1]
 for name, n, size in (("big", 20, 3 << 20), ("small", 2000, 3000)):
@@ -37,7 +37,7 @@ for name, n, size in (("big", 20, 3 << 20), ("small", 2000, 3000)):
     out = os.path.join(scratch, f"remote-{name}-manifest")
     shutil.rmtree(out, ignore_errors=True)
     M.RANGED_STATS.update(requests=0, bytes=0)
-    index(url, shards=[f"{url}/a.tar"], out=out)
+    fb.index.shards(url, shards=[f"{url}/a.tar"], out=out)
     req, got = M.RANGED_STATS["requests"], M.RANGED_STATS["bytes"]
     srv.shutdown()
     rows = _read_rows(out).to_pydict()

@@ -52,10 +52,10 @@ follow kohya sd-scripts' semantics.
 
 | Op | Does | kohya / open_clip counterpart |
 |---|---|---|
-| [`fb.Choice(sep="\n")`][forebay.Choice] | picks one of the caption's alternatives, uniformly | open_clip webdataset with several captions per image |
-| [`fb.TagShuffle(sep=",", keep=0)`][forebay.TagShuffle] | shuffles the tags, the first `keep` stay in place | `shuffle_caption`, `keep_tokens` |
-| [`fb.TagDropout(p, sep=",", keep=0)`][forebay.TagDropout] | drops each tag with probability `p`, never the first `keep` | `caption_tag_dropout_rate` |
-| [`fb.CaptionDropout(p, replacement="")`][forebay.CaptionDropout] | replaces the whole caption with `replacement` with probability `p` | `caption_dropout_rate` (classifier-free guidance) |
+| [`forebay.Choice(sep="\n")`][forebay.Choice] | picks one of the caption's alternatives, uniformly | open_clip webdataset with several captions per image |
+| [`forebay.TagShuffle(sep=",", keep=0)`][forebay.TagShuffle] | shuffles the tags, the first `keep` stay in place | `shuffle_caption`, `keep_tokens` |
+| [`forebay.TagDropout(p, sep=",", keep=0)`][forebay.TagDropout] | drops each tag with probability `p`, never the first `keep` | `caption_tag_dropout_rate` |
+| [`forebay.CaptionDropout(p, replacement="")`][forebay.CaptionDropout] | replaces the whole caption with `replacement` with probability `p` | `caption_dropout_rate` (classifier-free guidance) |
 
 Order matters, as in any pipeline: `Choice` first picks the alternative the tag ops then work on;
 `CaptionDropout` last wipes whatever the rest produced. Tags are re-joined with `sep + " "`.
@@ -69,11 +69,11 @@ caption dropout rate (0.049 against 0.050) and tags kept per caption (6.30 again
 `batch[column + "_tokens"]` (or `out=`), in the batch's array library: a `torch.Tensor` for `to_torch`, but
 on the **host** (CPU), unlike the images; move it with `.to(device)` in your step.
 
-- [`fb.Tokenizer(source, max_length, pad_id=0, threads=1)`][forebay.Tokenizer] runs any Hugging Face
+- [`forebay.Tokenizer(source, max_length, pad_id=0, threads=1)`][forebay.Tokenizer] runs any Hugging Face
   `tokenizer.json` in Rust with the GIL released: pass a transformers fast tokenizer, a `tokenizers.Tokenizer`
   (as above), a path to the JSON or a directory holding it, or a hub id (needs `huggingface_hub`). It returns
   `int64 [B, max_length]`, truncated keeping the special tokens, padded with `pad_id`.
-  `fb.Tokenizer.clip(77)` is OpenAI CLIP's BPE with start / end tokens, loaded from the Hub
+  `forebay.Tokenizer.clip(77)` is OpenAI CLIP's BPE with start / end tokens, loaded from the Hub
   (`openai/clip-vit-base-patch32`; it gave `[49406, 320, 1125, 539, 320, 2368, 49407, 0, ...]` for
   "a photo of a cat" on the machine these pages were written on, with the model in its Hub cache). Needs the
   `tokenizers` package.
@@ -81,14 +81,14 @@ on the **host** (CPU), unlike the images; move it with `.to(device)` in your ste
   on the stage's thread: open_clip's takes about 20 ms per 256 captions, which can cap a loader running
   near 9k images/s. `workers=N` tokenizes each batch in `N` spawned processes (the pipeline's script need not
   be guarded by `if __name__ == "__main__"`, the workers start with a stub main); `zoo/clip_wds` runs open_clip's tokenizer
-  with `workers=4`, and its baked benchmark uses `fb.Tokenizer` ([Performance](../performance/index.md)).
+  with `workers=4`, and its baked benchmark uses `forebay.Tokenizer` ([Performance](../performance/index.md)).
 
-`fb.Tokenizer` objects pickle (rebuilt from their `tokenizer.json`), so they also work with `workers=`.
+`forebay.Tokenizer` objects pickle (rebuilt from their `tokenizer.json`), so they also work with `workers=`.
 
 ## Limits
 
 - The text stage is a `.map` stage on the consumer side of the pipeline: it costs host time per batch (the
-  ops are cheap; tokenization is the cost). `fb.Tokenizer` runs a batch ahead on a helper thread.
+  ops are cheap; tokenization is the cost). `forebay.Tokenizer` runs a batch ahead on a helper thread.
 - Text ops see strings, not tokens: dropping or shuffling tags happens before tokenization. There is no
   token-level augmentation.
 - One string column per `.text()` call. Call it again for another column (a negative prompt, a second caption).

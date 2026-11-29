@@ -3,8 +3,8 @@
 Runs on the GPU after the geometric augmentation, reading the transformed points where they are.
 
 ```python
-pipe.augment(fb.HFlip(0.5, pairs=FLIP), fb.RandomAffine(...), targets={"lmk": fb.Role.POINTS_INDEX})
-    .heatmaps(fb.Heatmaps(sigma=1.5, stride=4, coords=fb.Coords.INDEX))
+pipe.augment(forebay.HFlip(0.5, pairs=FLIP), forebay.RandomAffine(...), targets={"lmk": forebay.Role.POINTS_INDEX})
+    .heatmaps(forebay.Heatmaps(sigma=1.5, stride=4, coords=forebay.Coords.INDEX))
 # batch["heatmap"] float32 [B, K, H / 4, W / 4]
 ```
 
@@ -57,7 +57,7 @@ class Heatmaps:
         snap: Reproduce HRNet / STAR's integer-snapped windows exactly (the peak at an integer
             pixel, sub-pixel position dropped); `False`: centre each Gaussian on its point.
             Ignored for points on a contour with `along > 0`.
-        coords: [`fb.Coords`][forebay.Coords] of the points: `INDEX` (an integer is a pixel
+        coords: [`forebay.Coords`][forebay.Coords] of the points: `INDEX` (an integer is a pixel
             centre) or `CONTINUOUS` (centres at +0.5).
         column: Batch column of the points.
         image: Batch column whose last two dims give the image `(H, W)`.

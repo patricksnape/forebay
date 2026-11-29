@@ -49,7 +49,7 @@ What it looks at depends on the lane. Examples of findings, from the source:
   NVDEC path cannot decode;
 - tensors and object storage: the PCIe link binds, latency or store throughput binds, tensors are too
   small per GET, read more items at once;
-- every lane: map stages take a share of the wait; measure the IO knobs (`fb.tune`).
+- every lane: map stages take a share of the wait; measure the IO knobs (`forebay.tune`).
 
 `explain()` raises `RuntimeError` before the pipeline has been iterated and `NotImplementedError` for a
 pipeline with none of the lanes it covers.
@@ -96,12 +96,12 @@ form. The same spec checks run as Python warnings when iteration starts; only `c
 ```
 
 ```text
-[warning] Distinct rule met in 0.0% of batches: over 300 planned steps (policy fb.RulePolicy.CARRY)
+[warning] Distinct rule met in 0.0% of batches: over 300 planned steps (policy forebay.RulePolicy.CARRY)
     fix: smaller Window(block_mb) or larger pool_mb mixes more groups per window; or a coarser attribute
 ['warning'] 0
 plan                                                        samples/s   bound  GET/smp  MB/smp read/use  $/epoch divers. rule ok   pool
-  shuffle=fb.Shuffle.GLOBAL, no window                          51758      io    0.039   0.012     7.42   0.0000    1.00       -      -
-  shuffle=fb.Runs(32), no window                                78339      io    0.031   0.002     1.02   0.0000    1.00       -      -
+  shuffle=forebay.Shuffle.GLOBAL, no window                          51758      io    0.039   0.012     7.42   0.0000    1.00       -      -
+  shuffle=forebay.Runs(32), no window                                78339      io    0.031   0.002     1.02   0.0000    1.00       -      -
 * window(reuse=1, pool=256MB, block=2MB)                       479771      io    0.004   0.002     1.02   0.0000    1.00       -      -
 * window(reuse=4, pool=256MB, block=2MB)                       479771      io    0.004   0.002     1.02   0.0000    1.00       -      -
 * window(reuse=1, pool=256MB, block=8MB)                       479771      io    0.004   0.002     1.02   0.0000    1.00       -      -
@@ -146,14 +146,14 @@ model. The table above is the baked toy set modelled as object storage at 25 ms 
 Every number is a pure function of the spec, so the curve can be recomputed any time. Here a shuffled
 epoch of the baked set costs 0.039 GETs per sample with 7.4x over-read; any window plan costs 0.004
 with none, and the model says 480k against 52k samples per second. That is a model of IO over 8
-planned steps of a toy set, not a measurement: the zoo's S3 runs (`shuffle=fb.Runs(64)` 7,828/s against
+planned steps of a toy set, not a measurement: the zoo's S3 runs (`shuffle=forebay.Runs(64)` 7,828/s against
 2,387/s global, on local rustfs with 20 ms added latency) are the real numbers
 ([Performance](../performance/index.md)). `diversity` is the price of the cheaper plans; the table
 is how you see it.
 
 ## trace and debug
 
-[`fb.trace(path)`][forebay.trace] records what the lanes do inside the block as Chrome trace JSON (open it
+[`forebay.trace(path)`][forebay.trace] records what the lanes do inside the block as Chrome trace JSON (open it
 in ui.perfetto.dev): per-item decode spans on the decode threads, the lanes' waits and uploads, and on
 the consumer's thread `python.wait` (blocked on the loader) against `python.step` (your training step
 between batches). Under Nsight Systems the same spans are NVTX ranges in the `forebay` domain with no
@@ -169,7 +169,7 @@ between batches). Under Nsight Systems the same spans are NVTX ranges in the `fo
 
 `max_events` (2,000,000) caps the spans; spans over it are dropped with a warning.
 
-[`fb.debug(log=, verify=, no_skip=)`][forebay.debug] sets process-wide switches: `log=True` prints why
+[`forebay.debug(log=, verify=, no_skip=)`][forebay.debug] sets process-wide switches: `log=True` prints why
 each item was skipped or failed, `verify=True` checks every video clip's frames against a separate
 decode (slow; for tests), `no_skip=True` feeds every packet to the decoder (no non-reference picture
 skipping).

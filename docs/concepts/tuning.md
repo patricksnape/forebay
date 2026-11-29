@@ -2,8 +2,8 @@
 
 The best values for a handful of IO and loader settings depend on the machine: core count, cache size,
 DRAM and PCIe bandwidth, NIC, and for object storage the request latency. forebay does not guess them
-and does not compile them in. They are fields of [`fb.Tuning`][forebay.Tuning], set at run time,
-and [`fb.tune`][forebay.tune] measures them on your machine with your pipeline. Use it once per machine
+and does not compile them in. They are fields of [`forebay.Tuning`][forebay.Tuning], set at run time,
+and [`forebay.tune`][forebay.tune] measures them on your machine with your pipeline. Use it once per machine
 and pipeline shape, save the result, load it in training.
 
 ## The smallest tune
@@ -16,7 +16,7 @@ and pipeline shape, save the result, load it in training.
 --8<-- "snippets/output/tuning_tune.txt"
 ```
 
-The toy sweep starts from `Tuning(threads=2)` so there is something to find. A plain `fb.tune(pipe)`
+The toy sweep starts from `Tuning(threads=2)` so there is something to find. A plain `forebay.tune(pipe)`
 starts from the pipeline's own tuning, else the defaults, and sweeps the knobs below for its lanes. The
 rates are noisy on a set this small (the two `staging_buffers` runs of 29,170 and 38,501 are the same
 setting); on real data runs are longer and the default 3 per cent `min_gain` guards against keeping noise.
@@ -30,20 +30,20 @@ Every field defaults to `None`, which keeps the lane's own default. `str(tuning)
 |---|---|---|
 | IO runtime | `io_threads`, `part_mb`, `max_inflight_mb`, `inline_first` | worker threads of the IO runtime; reads above `part_mb` split into parallel parts; bytes requested but not received; poll single-part reads on the caller first |
 | Tensor lane | `chunk_mb`, `local_staged_mb`, `remote_staged_mb`, `local_window`, `remote_window` | streaming chunk; bytes staged in flight (small for local files so chunks stay in L3, latency x bandwidth for remote); chunks in flight per read |
-| Image lane | `staging_buffers`, `decode_chunk`, `read_arena_mb`, `hw_jpeg_batch`, `hw_jpeg_workers` | pinned staging regions; decode jobs per pull; read arena; batched nvJPEG (`jpeg=fb.Jpeg.HARDWARE`) |
+| Image lane | `staging_buffers`, `decode_chunk`, `read_arena_mb`, `hw_jpeg_batch`, `hw_jpeg_workers` | pinned staging regions; decode jobs per pull; read arena; batched nvJPEG (`jpeg=forebay.Jpeg.HARDWARE`) |
 | Video lane | `cpu_decoders`, `cpu_decode_nice`, `hybrid_extra_mb`, `gpu_pool_mb` | CPU decode workers (CPU / hybrid decode); their priority against NVDEC sessions; VRAM for hybrid output; GPU decoded pool |
 | Audio / patches | `decoded_pool_mb` | host pool of decoded samples (default off) |
 | Python stage | `steps_in_flight` | steps whose reads run at once |
 | CPU stages | `stage_threads` | worker threads of the built-in stages (`.augment`, `.geometric`, `.mixup`, `.mosaic`, `.heatmaps`) on a CPU pipeline; a pool of its own per pipeline, default all cores |
 | Loader | `threads`, `lookahead`, `max_batches_out`, `io_limit` | `to_torch`'s own arguments; set here they override the pipeline's, so one saved Tuning is a whole machine profile |
 
-The docstring of [`fb.Tuning`][forebay.Tuning] has each field's default and when to raise it.
+The docstring of [`forebay.Tuning`][forebay.Tuning] has each field's default and when to raise it.
 
 ## Saving, loading, passing
 
 ```python
 rep.tuning.save("~/.config/forebay/tuning-gpu0.json", note="A100, imagenet baked")
-t = fb.Tuning.load("~/.config/forebay/tuning-gpu0.json")
+t = forebay.Tuning.load("~/.config/forebay/tuning-gpu0.json")
 ```
 
 The file is JSON with the set fields and a free-text note (the output above shows one). `load` raises
@@ -57,9 +57,9 @@ Apply it either way (the snippet above does both):
   for pipelines with `.python()` stages, which have no `to_torch` to pass it to.
 
 `Pipeline.explain()` prints the tuning in effect, and when the loader waits on data with the defaults
-in place its first finding is to run `fb.tune` ([Explain and check](explain.md)).
+in place its first finding is to run `forebay.tune` ([Explain and check](explain.md)).
 
-## What fb.tune does
+## What forebay.tune does
 
 Knobs are swept one at a time, in the order of the grid. For each value it runs the pipeline for at
 least `batches` batches and `min_seconds`, `repeats` times, and takes the median samples per second. A
@@ -109,12 +109,12 @@ run will have it, since the sweep measures what it reads.
 The right `staging_buffers` is not the same on two machines: 3 left a baked-ImageNet lane at 15k images/s
 and 8 reached 22k on the dev box. In the zoo, hybrid video wants more look-ahead, an A100 box peaked
 at three quarters of the cores as-is and all of them baked, 6 threads beat 9 or 12 on LVIS because SMT
-adds nothing at that image size, and on a local object store with 20 ms latency `fb.tune` found +3 to
+adds nothing at that image size, and on a local object store with 20 ms latency `forebay.tune` found +3 to
 +23 per cent on tensors (`remote_window`, part size, one IO thread). A constant tuned on one box would be
 wrong on the next. Settings that depend on the machine therefore live where the machine is: a saved JSON
 profile you generate there, never in the library or the environment.
 
-`fb.tune` also says when there is nothing to find: it kept the defaults for `lerobot_pusht` (29,092/s
+`forebay.tune` also says when there is nothing to find: it kept the defaults for `lerobot_pusht` (29,092/s
 as-is, 29,021/s tuned), and the table of results in [Performance](../performance/index.md) separates
 what tuning alone gave (`landmarks_rwsa` 10,362 to 13,962/s) from what a [bake](bake.md) added.
 

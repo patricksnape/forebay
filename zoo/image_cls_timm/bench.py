@@ -37,7 +37,7 @@ def canonical(workers):
     return gen()
 
 
-def forebay(pipe):
+def forebay_run(pipe):
     def gen():
         it = iter(pipe.to_torch("cuda:0"))
         try:
@@ -50,14 +50,14 @@ def forebay(pipe):
 
 
 if not os.path.exists(os.path.join(index_dir, "_forebay")):
-    from forebay.tools.index_files import index_files
+    import forebay
 
-    index_files(index_dir, os.path.join(folder, "*/*.jpg"), label="parent")
+    forebay.index.files(index_dir, os.path.join(folder, "*/*.jpg"), label="parent")
 asis = L.pipeline(index_dir, batch=B, num_classes=C)
 w, _ = _bench.best_workers(canonical)
 baked = _bench.baked(asis, bake_dir)
 _bench.compare("image_cls_timm", {f"timm DataLoader (workers {w})": lambda: canonical(w),
-                                  "forebay as-is (JPEG folder)": forebay(asis),
-                                  "forebay baked + tuned": forebay(baked)})
+                                  "forebay as-is (JPEG folder)": forebay_run(asis),
+                                  "forebay baked + tuned": forebay_run(baked)})
 _bench.profile("image_cls_timm", "forebay as-is", asis)
 _bench.profile("image_cls_timm", "forebay baked", baked)

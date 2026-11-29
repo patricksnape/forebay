@@ -1,7 +1,7 @@
 import triton
 import triton.language as tl
 
-import forebay as fb
+import forebay
 from forebay import kernel as K
 from forebay.kernels.rand import uniform
 
@@ -17,24 +17,24 @@ def jitter_gain(x, out, seed, positions, per_sample, BLOCK: tl.constexpr):
 
 
 per_sample = K.numel("image") // K.samples()              # expressions are evaluated per batch, in Rust
-kern = fb.Kernel(
+kern = forebay.Kernel(
     jitter_gain,
-    args={"x": fb.In("image"),                                         # a batch column, as a pointer
-          "out": fb.Out("bright", fb.DType.FLOAT32, K.like("image")),  # a new column, shaped like "image"
+    args={"x": forebay.In("image"),                                         # a batch column, as a pointer
+          "out": forebay.Out("bright", forebay.DType.FLOAT32, K.like("image")),  # a new column, shaped like "image"
           "seed": K.SEED, "positions": K.POSITIONS,                    # the plan seed, each sample's position
           "per_sample": per_sample},                                   # an int32 per batch
     grid=(K.samples(), K.cdiv(per_sample, 1024)),
     constexprs={"BLOCK": 1024},
 )
 
-plan = fb.Plan(fb.Dataset("data/shapes/ds"), batch=8, seed=0)
-pipe = fb.Pipeline(plan).image(size=64, crop=fb.Crop.CENTER).kernel(kern).to_torch("cuda:0")
+plan = forebay.Plan(forebay.Dataset("data/shapes/ds"), batch=8, seed=0)
+pipe = forebay.Pipeline(plan).image(size=64, crop=forebay.Crop.CENTER).kernel(kern).to_torch("cuda:0")
 for step, batch in pipe:
     x, y = batch["image"], batch["bright"]
     print(sorted(batch))
     print(y.dtype, tuple(y.shape), "from", x.dtype)
     gain = (y / (x.float() / 255 + 1e-6))[:, 1, 5, 5]               # recover each sample's gain from one pixel
-    expected = 0.5 + fb.geometric.uniform(0, batch["position"], 300, 0)   # the same draw, in NumPy
+    expected = 0.5 + forebay.geometric.uniform(0, batch["position"], 300, 0)   # the same draw, in NumPy
     print("gain", [round(g, 3) for g in gain.tolist()][:4])
     print("matches the keyed draw:", max(abs(g - e) for g, e in zip(gain.tolist(), expected)) < 1e-3)
     break

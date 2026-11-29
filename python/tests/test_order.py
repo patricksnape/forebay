@@ -23,7 +23,6 @@ N, B = 40, 8
 def root(tmp_path_factory):
     from PIL import Image
 
-    from forebay.tools.index_files import index_files
 
     tmp = tmp_path_factory.mktemp("order")
     for c in ("easy", "hard"):
@@ -33,7 +32,7 @@ def root(tmp_path_factory):
             Image.fromarray(np.full((40, 40, 3), i * 6, np.uint8)).save(d / f"{i:03d}.jpg", quality=95)
     out = str(tmp / "ds")
     os.makedirs(out)
-    index_files(out, str(tmp / "img" / "**" / "*.jpg"), label="parent")
+    fb.index.files(out, str(tmp / "img" / "**" / "*.jpg"), label="parent")
     return out
 
 
@@ -128,7 +127,6 @@ def test_python_lane_follows_the_order(root):
 
 @pytest.fixture(scope="module")
 def vroot(tmp_path_factory):
-    from forebay.tools.index_files import index_files
 
     tmp = tmp_path_factory.mktemp("vorder")
     (tmp / "v").mkdir()
@@ -139,7 +137,7 @@ def vroot(tmp_path_factory):
                         str(tmp / "v" / f"{i}.mp4")], check=True)
     out = str(tmp / "vds")
     os.makedirs(out)
-    index_files(out, str(tmp / "v" / "*.mp4"), column="media")
+    fb.index.files(out, str(tmp / "v" / "*.mp4"), column="media")
     return out
 
 

@@ -1,14 +1,14 @@
 import torch
 
-import forebay as fb
+import forebay
 
-ds = fb.Dataset("data/shapes/ds")
-OPS = (fb.RandomScaleCrop((96, 96)), fb.HFlip(0.5), fb.ColorJitter(0.4, 0.4, 0.4, 0.1), fb.RandomErasing(0.5))
+ds = forebay.Dataset("data/shapes/ds")
+OPS = (forebay.RandomScaleCrop((96, 96)), forebay.HFlip(0.5), forebay.ColorJitter(0.4, 0.4, 0.4, 0.1), forebay.RandomErasing(0.5))
 
 
 def images(seed=7, rank=(1, 0), steps=4, start=None):
     """The first `steps` batches of `image` (global batch 16; this rank reads its slice of each)."""
-    pipe = fb.Pipeline(fb.Plan(ds, batch=16, seed=seed, rank=rank)).image(size=128).augment(*OPS).to_torch("cuda:0")
+    pipe = forebay.Pipeline(forebay.Plan(ds, batch=16, seed=seed, rank=rank)).image(size=128).augment(*OPS).to_torch("cuda:0")
     out = []
     for step, batch in pipe.iter(start):
         out.append(batch["image"].clone())

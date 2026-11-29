@@ -347,7 +347,6 @@ def test_heatmaps_match_reference(hm):
 def root(tmp_path_factory):
     from PIL import Image
 
-    from forebay.tools.index_files import index_files
 
     tmp = tmp_path_factory.mktemp("cpu_stages")
     rng = np.random.default_rng(0)
@@ -361,7 +360,7 @@ def root(tmp_path_factory):
             Image.fromarray(a).save(d / f"{i:03d}.jpg", quality=90)
     out = str(tmp / "ds")
     os.makedirs(out)
-    index_files(out, str(tmp / "img" / "**" / "*.jpg"), label="parent")
+    fb.index.files(out, str(tmp / "img" / "**" / "*.jpg"), label="parent")
     return out
 
 

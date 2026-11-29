@@ -2,7 +2,7 @@
 
 ```python
 forebay.tools.union.union("s3://bucket/mix", ["s3://bucket/a", "s3://bucket/b"], names=["web", "books"])
-plan = fb.Plan(fb.Dataset("s3://bucket/mix"), weights=fb.Mixture("dataset", proportion={"web": .7, "books": .3}))
+plan = forebay.Plan(forebay.Dataset("s3://bucket/mix"), weights=forebay.Mixture("dataset", proportion={"web": .7, "books": .3}))
 ```
 
 The union is a manifest only (nothing copied): rows of every dataset in order, object indices
@@ -58,7 +58,7 @@ def union(out: str, datasets: Sequence["str | Dataset"], names: Sequence[str] | 
 
     Args:
         out: Where to write the manifest, in the same store as the datasets.
-        datasets: The datasets, as URIs or [`fb.Dataset`][forebay.Dataset].
+        datasets: The datasets, as URIs or [`forebay.Dataset`][forebay.Dataset].
         names: One name per dataset, the values of the `dataset` column. `None`: each URI's last path component.
         endpoint: An S3 endpoint override (e.g. MinIO). `None`: the default.
 

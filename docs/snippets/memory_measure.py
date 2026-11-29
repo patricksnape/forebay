@@ -3,11 +3,11 @@ import subprocess
 
 import torch
 
-import forebay as fb
+import forebay
 
 
 def rss_mb():                      # host: this process's resident set
-    return fb.host.rss_bytes() >> 20
+    return forebay.host.rss_bytes() >> 20
 
 
 def gpu_mb():                      # device: what the driver attributes to this process (context included)
@@ -19,9 +19,9 @@ def gpu_mb():                      # device: what the driver attributes to this 
 torch.zeros(1, device="cuda")      # create torch's context first, so it is not counted below
 rss0, gpu0 = rss_mb(), gpu_mb()
 
-plan = fb.Plan(fb.Dataset("data/ds"), batch=128, seed=0)
-pipe = (fb.Pipeline(plan).image(size=224)
-        .augment(fb.HFlip(0.5), fb.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)))
+plan = forebay.Plan(forebay.Dataset("data/ds"), batch=128, seed=0)
+pipe = (forebay.Pipeline(plan).image(size=224)
+        .augment(forebay.HFlip(0.5), forebay.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)))
         .to_torch("cuda:0"))
 for step, batch in pipe:
     if step == 30:

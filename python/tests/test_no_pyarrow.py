@@ -15,7 +15,7 @@ def test_core_workflow_without_pyarrow(tmp_path):
         import numpy as np
         from PIL import Image
         import forebay as fb
-        from forebay.tools.index_files import index_files, index_table, File
+        import forebay as fb
         from forebay.tools.union import union
         from forebay.text import column_strings
 
@@ -25,8 +25,8 @@ def test_core_workflow_without_pyarrow(tmp_path):
             os.makedirs(f"{{root}}/img/{{c}}", exist_ok=True)
             for i in range(6):
                 Image.fromarray(np.full((8, 8, 3), i * 9, np.uint8)).save(f"{{root}}/img/{{c}}/{{i}}.jpg")
-        index_files(f"{{root}}/a", f"{{root}}/img/cat/*.jpg", label="parent")
-        index_files(f"{{root}}/b", f"{{root}}/img/dog/*.jpg", label="parent")
+        fb.index.files(f"{{root}}/a", f"{{root}}/img/cat/*.jpg", label="parent")
+        fb.index.files(f"{{root}}/b", f"{{root}}/img/dog/*.jpg", label="parent")
         ds = fb.Dataset(f"{{root}}/a")
         keys = fb.row_keys(ds)
         ann = fb.annotate(ds, "q")
@@ -41,8 +41,8 @@ def test_core_workflow_without_pyarrow(tmp_path):
         u = union(f"{{root}}/u", [f"{{root}}/a", f"{{root}}/b"], names=["a", "b"])
         ua = fb.attributes(fb.Dataset(f"{{root}}/u"))
         assert ua.rows == 12 and ua.names["dataset"] == ["a", "b"]
-        index_table(f"{{root}}/t", {{"img": [f"{{root}}/img/cat/{{i}}.jpg" for i in range(6)],
-                                    "caption": [f"a photo {{i}}" for i in range(6)]}}, files={{"img": File()}})
+        fb.index.table(f"{{root}}/t", {{"img": [f"{{root}}/img/cat/{{i}}.jpg" for i in range(6)],
+                                    "caption": [f"a photo {{i}}" for i in range(6)]}}, files={{"img": fb.index.File()}})
         import forebay.text
         forebay.text.CACHE_DIR = f"{{root}}/cache"
         assert column_strings(fb.Dataset(f"{{root}}/t"), "caption") == [f"a photo {{i}}" for i in range(6)]

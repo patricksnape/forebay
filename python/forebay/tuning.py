@@ -3,10 +3,10 @@
 The IO knobs whose best values depend on the machine (cores, L3 size, DRAM and PCIe bandwidth, NIC,
 store latency) are settings of `Tuning`.
 
-    t = fb.Tuning(io_threads=4, local_staged_mb=8)          # by hand
-    rep = fb.tune(pipe)                                      # measured on this machine, on this pipeline
+    t = forebay.Tuning(io_threads=4, local_staged_mb=8)          # by hand
+    rep = forebay.tune(pipe)                                      # measured on this machine, on this pipeline
     print(rep.text()); rep.tuning.save("~/.config/forebay/tuning-gpu0.json")
-    pipe = pipe.to_torch("cuda:0", tuning=fb.Tuning.load("~/.config/forebay/tuning-gpu0.json"))
+    pipe = pipe.to_torch("cuda:0", tuning=forebay.Tuning.load("~/.config/forebay/tuning-gpu0.json"))
 
 A field left None keeps the lane's default. Files are read only when you load them (no
 environment variables, no implicit config). Pipeline.explain() shows the tuning in effect.
@@ -48,15 +48,15 @@ class Tuning:
 
     The best values depend on the machine (cores, L3 size, DRAM and PCIe bandwidth, NIC, store
     latency). Every field defaults to `None`, which keeps the lane's own default. Measure a machine's
-    values with [`fb.tune`][forebay.tune], save them with `save`, and pass the loaded tuning to
+    values with [`forebay.tune`][forebay.tune], save them with `save`, and pass the loaded tuning to
     `Pipeline.to_torch(tuning=)`. Files are read only when you call `load` (no environment
     variables, no implicit config). `Pipeline.explain()` shows the tuning in effect.
 
     ```python
-    t = fb.Tuning(io_threads=4, local_staged_mb=8)           # by hand
-    rep = fb.tune(pipe)                                      # measured on this machine and pipeline
+    t = forebay.Tuning(io_threads=4, local_staged_mb=8)           # by hand
+    rep = forebay.tune(pipe)                                      # measured on this machine and pipeline
     rep.tuning.save("~/.config/forebay/tuning-gpu0.json")
-    pipe = pipe.to_torch("cuda:0", tuning=fb.Tuning.load("~/.config/forebay/tuning-gpu0.json"))
+    pipe = pipe.to_torch("cuda:0", tuning=forebay.Tuning.load("~/.config/forebay/tuning-gpu0.json"))
     ```
 
     Args:
@@ -83,15 +83,15 @@ class Tuning:
         decode_chunk: Image lane: decode jobs a decode thread takes per pull from the shared queue
             (default 1). One lock per chunk instead of per image cuts contention at high thread
             counts, at the cost of a few items of tail per batch.
-        hw_jpeg_batch: Image lane with `jpeg=fb.Jpeg.HARDWARE`: images per batched nvJPEG call
+        hw_jpeg_batch: Image lane with `jpeg=forebay.Jpeg.HARDWARE`: images per batched nvJPEG call
             (default 64; short chunks are padded to it).
-        hw_jpeg_workers: Image lane with `jpeg=fb.Jpeg.HARDWARE`: batched nvJPEG workers (default 4).
+        hw_jpeg_workers: Image lane with `jpeg=forebay.Jpeg.HARDWARE`: batched nvJPEG workers (default 4).
         read_arena_mb: Image lane: read arena in MiB (default: local item reads use 2 x the bytes of
             the batches in flight, 32 to 256 MiB; remote reads, clips and window plans 256 MiB).
         cpu_decode_nice: Video lane (hybrid): nice value of the CPU decode workers relative to the
             NVDEC sessions (default 5). The sessions need a little CPU (parsing, feeding) to keep
             the decoder busy and lose it to a full set of CPU decoders otherwise. 0 = same priority.
-        cpu_decoders: Video lane (`decode=fb.VideoDecode.CPU` or `HYBRID`): CPU decode workers.
+        cpu_decoders: Video lane (`decode=forebay.VideoDecode.CPU` or `HYBRID`): CPU decode workers.
             Overrides `.video(cpu_threads=)`.
         hybrid_extra_mb: Video lane (hybrid): VRAM in MiB for the output batches CPU workers decode
             ahead into (default 1024).
@@ -245,7 +245,7 @@ class Tuning:
 
 @dataclass(frozen=True)
 class Trial:
-    """One knob value that `fb.tune` measured.
+    """One knob value that `forebay.tune` measured.
 
     Args:
         knob: The `Tuning` field varied.
@@ -268,7 +268,7 @@ class Trial:
 
 @dataclass
 class TuneReport:
-    """The result of `fb.tune`: the best tuning found and every trial behind it.
+    """The result of `forebay.tune`: the best tuning found and every trial behind it.
 
     Args:
         tuning: The best `Tuning` found; save it with `Tuning.save`.
@@ -277,7 +277,7 @@ class TuneReport:
         unit: Unit of the rates (`"samples/s"`).
         trials: One `Trial` per knob value measured or rejected.
         gbps: Delivered GB/s of device tensors, keyed by the string of each tuning measured.
-        ram_budget_gb: Host RAM in GB a trial may add (`fb.tune(ram_budget_gb=)`).
+        ram_budget_gb: Host RAM in GB a trial may add (`forebay.tune(ram_budget_gb=)`).
     """
     tuning: Tuning
     baseline: float
@@ -383,7 +383,7 @@ def _nbytes(b: Any, lib: "Library") -> int:  # (b: a batch, or any value in one)
 
 
 class OverBudget(RuntimeError):
-    """Raised when a tune trial adds more host RAM than `fb.tune`'s `ram_budget_gb` (it stops early)."""
+    """Raised when a tune trial adds more host RAM than `forebay.tune`'s `ram_budget_gb` (it stops early)."""
 
 
 class _RamWatch:

@@ -15,7 +15,6 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_bake_for_named_video_column_relative_out(tmp_path, monkeypatch):
-    from forebay.tools.index_files import File, index_table
 
     monkeypatch.chdir(tmp_path)
     os.makedirs("videos")
@@ -23,8 +22,8 @@ def test_bake_for_named_video_column_relative_out(tmp_path, monkeypatch):
         subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
                         f"testsrc=duration=2:size=96x96:rate=16,hue=h={40 * i}", "-c:v", "libx264", "-g", "16",
                         "-pix_fmt", "yuv420p", f"videos/{i}.mp4"], check=True)
-    index_table("ds", {"front": [os.path.abspath(f"videos/{i}.mp4") for i in range(3)], "label": [0, 1, 2]},
-                files={"front": File()})
+    fb.index.table("ds", {"front": [os.path.abspath(f"videos/{i}.mp4") for i in range(3)], "label": [0, 1, 2]},
+                files={"front": fb.index.File()})
     p = fb.Pipeline(fb.Plan(fb.Dataset("ds"), batch=2, seed=0)).video(frames=4, size=(64, 64), column="front")
     specs, _, _ = fb.plan_bake(p)
     assert list(specs) == ["front"]

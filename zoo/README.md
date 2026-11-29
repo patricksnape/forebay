@@ -19,18 +19,18 @@ Run an entry: `python zoo/<domain>/check.py <dataset> [...]` (each README gives 
 | entry | canonical | forebay gaps found (fixed unless noted) |
 |---|---|---|
 | metric_learning | pytorch-metric-learning MPerClassSampler | PerBatch repeats / top-ups; window residency |
-| detection_lvis | detectron2 RepeatFactor + aspect grouping + ResizeShortestEdge / pad | RepeatFactor absolute; crop=fb.Crop.SHORT_EDGE (per-batch canvas); instance masks (batch crop / flip, crop_points) |
+| detection_lvis | detectron2 RepeatFactor + aspect grouping + ResizeShortestEdge / pad | RepeatFactor absolute; crop=forebay.Crop.SHORT_EDGE (per-batch canvas); instance masks (batch crop / flip, crop_points) |
 | clip_wds | open_clip webdataset | text column + ops, compressed manifests |
 | medical_monai | MONAI RandCropByPosNegLabeld | background image_threshold |
 | flow_raft | RAFT FlowAugmentor | asymmetric jitter, Occlude |
 | video_multiview | mmaction2 5 clips x 3 crops | UnitTable.multiview |
 | image_cls_timm | timm RandAugment + RandomErasing + Mixup | RandomAffine, RandAugment (PIL-exact, Triton), erasing modes, Mixup |
-| sd_kohya | kohya sd-scripts buckets / repeats / captions | crop=fb.Crop.COVER; partial batches (budget flush) |
+| sd_kohya | kohya sd-scripts buckets / repeats / captions | crop=forebay.Crop.COVER; partial batches (budget flush) |
 | faces_star | STAR on 300VW | HFlip pairs, normal affine, video points, pixel-index points |
 | landmarks_rwsa | STAR / RwSa AlignmentDataset on WFLW | heatmaps (+ contour heatmaps), BoxBlur, RandomNoise, gamma ranges, Occlude boxes / fill, BGR, clip units; edge maps not done |
 | asr_lhotse | Lhotse DynamicBucketingSampler | budget batching (variable B) |
 | lerobot_pusht | LeRobot v3 delta_timestamps | AV1, videos in place, offsets, unit clamp, several video columns (cameras) |
-| av2_cbgs | mmdet3d CBGS | Balance(multi=fb.Multi.SUM); sweep point clouds open |
+| av2_cbgs | mmdet3d CBGS | Balance(multi=forebay.Multi.SUM); sweep point clouds open |
 | ava256 | AVA-256 SingleCaptureDataset (official) | AVIF decode (libdav1d + libavif YUV -> RGB), zip members in place |
 | detection_yolo | ultralytics Mosaic + RandomPerspective + RandomHSV + RandomFlip | Pipeline.mosaic (cross-sample composition, OpenCV HSV port); CopyPaste / MixUp open |
 
@@ -38,7 +38,7 @@ Run an entry: `python zoo/<domain>/check.py <dataset> [...]` (each README gives 
 Every entry also measures three loaders delivering the same batch to the GPU (zoo/_bench.py):
 1. the canonical loader (its framework's own pipeline, torch DataLoader at its best num_workers);
 2. forebay on the data as-is ("don't change your data, just load it": indexed in place, defaults);
-3. forebay baked for the pipeline (bake_for) and tuned for the machine (fb.tune).
+3. forebay baked for the pipeline (bake_for) and tuned for the machine (forebay.tune).
 
 | entry | canonical | forebay as-is | baked + tuned |
 |---|---|---|---|
@@ -53,7 +53,7 @@ Every entry also measures three loaders delivering the same batch to the GPU (zo
 | video_multiview (K400 val, 5 clips x 3 crops) | 298 views/s (decord, 12 workers) | 112/s; + decoded pool 307/s | ingested + pool 337/s; + hybrid 788/s (x2.6) |
 | detection_yolo (LVIS val2017, imgsz 640, Mosaic + perspective + HSV + flip, B 16) | 416/s (ultralytics YOLODataset, 4 workers) | 2,890/s (x6.9; CPU JPEG decode bound) | 4,179/s (x10.1; FBZC at 640, GPU decode) |
 | asr_lhotse (LibriSpeech 100 h, 16 kHz, 200 s budget batches) | 1,030/s (Lhotse DynamicBucketingSampler + collate_audio, 12 workers) | 2,477/s (x2.4; FLAC decode) | 2,613/s tuned (x2.5; data 13 GB > page cache) |
-| lerobot_pusht (pusht, 2 x 96^2 frames + state + 16-step actions, B 64) | 950/s (LeRobot __getitem__ path ported: PyAV seek + decode per sample, 8 workers) | 29,092/s (x30.6; AV1 in place, CPU decode; was 2,741 before the per-video timeline, 2026-11-27) | 29,021/s tuned (fb.tune keeps the defaults) |
+| lerobot_pusht (pusht, 2 x 96^2 frames + state + 16-step actions, B 64) | 950/s (LeRobot __getitem__ path ported: PyAV seek + decode per sample, 8 workers) | 29,092/s (x30.6; AV1 in place, CPU decode; was 2,741 before the per-video timeline, 2026-11-27) | 29,021/s tuned (forebay.tune keeps the defaults) |
 | av2_cbgs (AV2 val, 7 ring cameras at 256 x 512, CBGS, B 4) | 38/s (mmdet3d path ported: CBGS + cv2 multi-view load, 12 workers) | 241/s (x6.4; 7 image lanes, 2 decode threads each) | |
 | sd_kohya (COCO + LVIS tags, 13 buckets, B 8) | 346/s (kohya dataset, 8 workers) | 2,582/s (x7.5) | 5,334/s (x15.4; JPEG at 736) |
 | detection_lvis (RFS + aspect grouping, B 16) | 331/s (detectron2 mapper, 12 workers) | 2,791/s (x8.4) | 3,862/s (x11.7; JPEG at 800 / 1333) |
@@ -115,7 +115,7 @@ while cores are left; "CPU-bound": the cores are saturated.
 | image_cls_timm as-is / baked | threads / CPU-bound (JPEG) | 7.5 / 11.3 cores, GPU 35 / 60% | as metric |
 | sd_kohya as-is / baked | threads / CPU-bound (JPEG) | 6.8 / 10.9 cores, GPU 28 / 42% | as metric |
 | landmarks_rwsa as-is / tuned | threads / CPU-bound (JPEG) | 7.4 / 11.0 cores, GPU 60% | as metric |
-| detection_lvis as-is / baked | CPU-bound at the physical cores (JPEG at 800 x 1333) | 6 threads 92-94%, 6.7 cores; 9 or 12 threads no faster (SMT adds nothing at this size), fb.tune keeps 6 | as metric |
+| detection_lvis as-is / baked | CPU-bound at the physical cores (JPEG at 800 x 1333) | 6 threads 92-94%, 6.7 cores; 9 or 12 threads no faster (SMT adds nothing at this size), forebay.tune keeps 6 | as metric |
 | av2_cbgs | CPU-bound (7 large camera JPEGs per sample, 7.4 ms each) | 11.0 of 12 cores, GPU 9% | as metric; bake at the training size |
 | ava256 as-is / baked | CPU-bound (AVIF / JPEG decode) | 10.7 / 10.2 cores, 12 threads 87-97% | more cores; baked JPEG -> nvJPEG engine |
 | asr_lhotse | CPU-bound (FLAC decode) | 6.3 cores at 6 threads, 11.4 tuned, GPU 17% | more cores; PCM storage decodes ~10x cheaper at ~2x bytes |
@@ -142,8 +142,8 @@ video group needs the session count raised to the engine count.
   box's measured page-cache ceiling: 19.4 GB/s). Filling PCIe 4 (~25 GB/s) this way takes ~8 cores:
   on the A100 box check cores per GPU and DRAM bandwidth, or skip the copy (GPUDirect Storage).
 - S3 (local rustfs + 20 ms netem; no TLS): every lane runs at the store's limit (raw boto3 GETs
-  peak at ~300/s for 230 KB ranges, forebay's audio reads 322/s); fb.tune finds +3 to +23%
+  peak at ~300/s for 230 KB ranges, forebay's audio reads 322/s); forebay.tune finds +3 to +23%
   (tensors 102 -> 124/s: remote_window, part size, one IO thread), video is NVDEC-bound (114/s
   S3 = local). The lever is fewer, larger reads, as explain says: images global shuffle 2,387/s,
-  shuffle=fb.Runs(64) 7,828/s (local defaults 7.4-9.4k); bake in plan order (0.02-0.04 GETs per
+  shuffle=forebay.Runs(64) 7,828/s (local defaults 7.4-9.4k); bake in plan order (0.02-0.04 GETs per
   sample). Real S3 (TLS CPU per GB, per-prefix request limits) is still a check for the A100 box.

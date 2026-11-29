@@ -13,7 +13,7 @@ princeton-vl/RAFT `core/utils/augmentor.py` (draws ported in `reference.py`).
 ```
 
 - Two [`Pipeline.image`][forebay.Pipeline.image] columns (`img1`, `img2`) and a [`Pipeline.tensor`][forebay.Pipeline.tensor] column for the `float32` flow field.
-- [`Pipeline.augment`][forebay.Pipeline.augment] runs [`RandomScaleCrop`][forebay.RandomScaleCrop], [`HFlip`][forebay.HFlip], [`VFlip`][forebay.VFlip], [`ColorJitter`][forebay.ColorJitter] and [`Occlude`][forebay.Occlude] on both images; `targets={"flow": fb.Role.VECTOR_FIELD}` moves the flow through the same geometry.
+- [`Pipeline.augment`][forebay.Pipeline.augment] runs [`RandomScaleCrop`][forebay.RandomScaleCrop], [`HFlip`][forebay.HFlip], [`VFlip`][forebay.VFlip], [`ColorJitter`][forebay.ColorJitter] and [`Occlude`][forebay.Occlude] on both images; `targets={"flow": forebay.Role.VECTOR_FIELD}` moves the flow through the same geometry.
 - `ColorJitter(asymmetric=0.2)` gives the columns after the first their own draws with probability 0.2. `Occlude(columns=("img2",))` restricts the boxes to the second image.
 
 ## Checked against the canonical loader

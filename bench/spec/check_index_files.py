@@ -8,7 +8,6 @@ import sys
 import lance
 import torch
 import forebay as fb
-from forebay.tools.index_files import index_files
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 lance_uri, folder, scratch = sys.argv[1:4]
@@ -30,7 +29,7 @@ ref = batches(lance_uri)
 d1 = os.path.join(scratch, "glob")
 shutil.rmtree(d1, ignore_errors=True)
 os.makedirs(d1)
-index_files(d1, f"{folder}/**/*.jpg", label="parent")
+fb.index.files(d1, f"{folder}/**/*.jpg", label="parent")
 g = batches(d1)
 assert all(torch.equal(a[0], b[0]) and torch.equal(a[1], b[1]) for a, b in zip(ref, g)), "glob != lance"
 print(f"local glob: {N * B} images == Lance copy (pixels, parent-dir labels)")
@@ -39,7 +38,7 @@ d2 = os.path.join(scratch, "list")
 shutil.rmtree(d2, ignore_errors=True)
 os.makedirs(d2)
 open(os.path.join(d2, "paths.txt"), "w").write("\n".join(src) + "\n")
-index_files(d2, os.path.join(d2, "paths.txt"), label="parent")
+fb.index.files(d2, os.path.join(d2, "paths.txt"), label="parent")
 l2 = batches(d2)
 assert all(torch.equal(a[0], b[0]) for a, b in zip(ref, l2)), "path list != lance"
 print("path list (.txt): == Lance copy")
@@ -50,7 +49,7 @@ srv, url = serve("/")
 d3 = os.path.join(scratch, "http")
 shutil.rmtree(d3, ignore_errors=True)
 os.makedirs(d3)
-index_files(url + "/", [url + p for p in src], label="parent", out=os.path.join(d3, "_forebay"))
+fb.index.files(url + "/", [url + p for p in src], label="parent", out=os.path.join(d3, "_forebay"))
 # Serve the manifest next to the files: a directory tree at / with _forebay at the URL root is not
 # writable here, so point a second server at a tree that has both (symlinks).
 tree = os.path.join(scratch, "httptree")
@@ -71,7 +70,7 @@ if os.environ.get("AWS_ACCESS_KEY_ID"):
     for p in src[:N * B]:
         rel = p.split("/folder/", 1)[1]
         s3.upload_file(p, "bench", f"check-files/{rel}")
-    index_files("s3://bench/check-files", "s3://bench/check-files/**/*.jpg", label="parent",
+    fb.index.files("s3://bench/check-files", "s3://bench/check-files/**/*.jpg", label="parent",
                 endpoint="http://localhost:9000")
     s = batches("s3://bench/check-files", endpoint="http://localhost:9000")
     assert all(torch.equal(a[0], b[0]) for a, b in zip(ref, s)), "s3 glob != lance"

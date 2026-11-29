@@ -1,6 +1,6 @@
-import forebay as fb
+import forebay
 
-pipe = fb.Pipeline(fb.Plan(fb.Dataset("data/ds"), batch=64, seed=0)).image(size=224).to_torch("cuda:0")
+pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0)).image(size=224).to_torch("cuda:0")
 
 
 def train_step(batch):

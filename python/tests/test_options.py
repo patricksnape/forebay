@@ -16,50 +16,50 @@ def _rejects(fn, hint):
 
 def test_strings_are_rejected_with_the_member_to_pass():
     p = fb.Pipeline(fb.Plan(None))
-    _rejects(lambda: fb.Plan(None, shuffle="global"), "fb.Shuffle.GLOBAL")
-    _rejects(lambda: fb.Plan(None, shuffle="runs:64"), "fb.Runs(64)")
-    _rejects(lambda: fb.Plan(None, shuffle="block:8,64"), "fb.Blocks(8, 64)")
-    _rejects(lambda: fb.Plan(None, rule="distinct"), "fb.Rule")
-    _rejects(lambda: p.image(crop="center"), "fb.Crop.CENTER")
-    _rejects(lambda: p.image(jpeg="hardware"), "fb.Jpeg.HARDWARE")
-    _rejects(lambda: p.image(resize="cpu"), "fb.Resize.CPU")
-    _rejects(lambda: p.image(format="fbzc"), "fb.ImageFormat.FBZC")
-    _rejects(lambda: p.image(decompress="gpu"), "fb.Decompress.GPU")
-    _rejects(lambda: p.image(interpolation="bicubic"), "fb.Interpolation.BICUBIC")
-    _rejects(lambda: p.video(decode="hybrid"), "fb.VideoDecode.HYBRID")
-    _rejects(lambda: p.video(align="keyframe"), "fb.Align.KEYFRAME")
-    _rejects(lambda: p.video(short="skip"), "fb.Short.SKIP")
-    _rejects(lambda: p.video(fit="contain"), "fb.Fit.CONTAIN")
-    _rejects(lambda: p.video(crop="units"), "fb.VideoCrop.UNITS")
-    _rejects(lambda: p.python(lambda s: s, on_error="replace"), "fb.OnError.REPLACE")
-    _rejects(lambda: p.python(lambda s: s, blobs="bytes"), "fb.Blobs.BYTES")
-    _rejects(lambda: p.patches(decompress="cpu"), "fb.Decompress.CPU")
-    _rejects(lambda: p.tensor("x", "float32"), "fb.DType.FLOAT32")
-    _rejects(lambda: fb.RandomErasing(mode="pixel"), "fb.EraseMode.PIXEL")
-    _rejects(lambda: fb.RandomNoise(dist="normal"), "fb.Dist.NORMAL")
-    _rejects(lambda: fb.RandomAffine(dist="normal"), "fb.Dist.NORMAL")
-    _rejects(lambda: fb.Mixup(mode="pair"), "fb.MixupMode.PAIR")
-    _rejects(lambda: fb.Heatmaps(coords="continuous"), "fb.Coords.CONTINUOUS")
-    _rejects(lambda: fb.Balance("label", multi="sum"), "fb.Multi.SUM")
-    _rejects(lambda: fb.Distinct("video", policy="strict"), "fb.RulePolicy.STRICT")
-    _rejects(lambda: fb.Kind("jpeg"), "fb.Codec.JPEG")
-    _rejects(lambda: fb.Kind(fb.Codec.RAW, "vector_field"), "fb.Role.VECTOR_FIELD")
-    _rejects(lambda: fb.Image("png"), "fb.Codec.PNG")
-    _rejects(lambda: fb.Video(encoder="nvenc"), "fb.Encoder.NVENC")
-    _rejects(lambda: fb.Video(gop="per-video"), "fb.Gop.PER_VIDEO")
-    _rejects(lambda: fb.Out("y", "float32", (1,)), "fb.DType.FLOAT32")
-    _rejects(lambda: fb.Dataset("/d", kind="folder"), "fb.SourceKind.FOLDER")
-    _rejects(lambda: fb.encode_blob(np.zeros(4, np.uint8), "none"), "fb.BlobFilter.NONE")
-    _rejects(lambda: fb.geometric.crop_points(np.zeros((1, 2)), np.zeros(4), 8, "index"), "fb.Coords.INDEX")
-    _rejects(lambda: fb.geometric.apply_reference({"position": np.arange(1)}, (), {"x": "mask"}, 0), "fb.Role.MASK")
+    _rejects(lambda: fb.Plan(None, shuffle="global"), "forebay.Shuffle.GLOBAL")
+    _rejects(lambda: fb.Plan(None, shuffle="runs:64"), "forebay.Runs(64)")
+    _rejects(lambda: fb.Plan(None, shuffle="block:8,64"), "forebay.Blocks(8, 64)")
+    _rejects(lambda: fb.Plan(None, rule="distinct"), "forebay.Rule")
+    _rejects(lambda: p.image(crop="center"), "forebay.Crop.CENTER")
+    _rejects(lambda: p.image(jpeg="hardware"), "forebay.Jpeg.HARDWARE")
+    _rejects(lambda: p.image(resize="cpu"), "forebay.Resize.CPU")
+    _rejects(lambda: p.image(format="fbzc"), "forebay.ImageFormat.FBZC")
+    _rejects(lambda: p.image(decompress="gpu"), "forebay.Decompress.GPU")
+    _rejects(lambda: p.image(interpolation="bicubic"), "forebay.Interpolation.BICUBIC")
+    _rejects(lambda: p.video(decode="hybrid"), "forebay.VideoDecode.HYBRID")
+    _rejects(lambda: p.video(align="keyframe"), "forebay.Align.KEYFRAME")
+    _rejects(lambda: p.video(short="skip"), "forebay.Short.SKIP")
+    _rejects(lambda: p.video(fit="contain"), "forebay.Fit.CONTAIN")
+    _rejects(lambda: p.video(crop="units"), "forebay.VideoCrop.UNITS")
+    _rejects(lambda: p.python(lambda s: s, on_error="replace"), "forebay.OnError.REPLACE")
+    _rejects(lambda: p.python(lambda s: s, blobs="bytes"), "forebay.Blobs.BYTES")
+    _rejects(lambda: p.patches(decompress="cpu"), "forebay.Decompress.CPU")
+    _rejects(lambda: p.tensor("x", "float32"), "forebay.DType.FLOAT32")
+    _rejects(lambda: fb.RandomErasing(mode="pixel"), "forebay.EraseMode.PIXEL")
+    _rejects(lambda: fb.RandomNoise(dist="normal"), "forebay.Dist.NORMAL")
+    _rejects(lambda: fb.RandomAffine(dist="normal"), "forebay.Dist.NORMAL")
+    _rejects(lambda: fb.Mixup(mode="pair"), "forebay.MixupMode.PAIR")
+    _rejects(lambda: fb.Heatmaps(coords="continuous"), "forebay.Coords.CONTINUOUS")
+    _rejects(lambda: fb.Balance("label", multi="sum"), "forebay.Multi.SUM")
+    _rejects(lambda: fb.Distinct("video", policy="strict"), "forebay.RulePolicy.STRICT")
+    _rejects(lambda: fb.Kind("jpeg"), "forebay.Codec.JPEG")
+    _rejects(lambda: fb.Kind(fb.Codec.RAW, "vector_field"), "forebay.Role.VECTOR_FIELD")
+    _rejects(lambda: fb.Image("png"), "forebay.Codec.PNG")
+    _rejects(lambda: fb.Video(encoder="nvenc"), "forebay.Encoder.NVENC")
+    _rejects(lambda: fb.Video(gop="per-video"), "forebay.Gop.PER_VIDEO")
+    _rejects(lambda: fb.Out("y", "float32", (1,)), "forebay.DType.FLOAT32")
+    _rejects(lambda: fb.Dataset("/d", kind="folder"), "forebay.SourceKind.FOLDER")
+    _rejects(lambda: fb.encode_blob(np.zeros(4, np.uint8), "none"), "forebay.BlobFilter.NONE")
+    _rejects(lambda: fb.geometric.crop_points(np.zeros((1, 2)), np.zeros(4), 8, "index"), "forebay.Coords.INDEX")
+    _rejects(lambda: fb.geometric.apply_reference({"position": np.arange(1)}, (), {"x": "mask"}, 0), "forebay.Role.MASK")
 
 
 def test_subsets_are_checked():
-    with pytest.raises(ValueError, match="fb.Codec.JPEG"):
+    with pytest.raises(ValueError, match="forebay.Codec.JPEG"):
         fb.Image(fb.Codec.H264)
-    with pytest.raises(ValueError, match="fb.SourceKind.LANCE"):
+    with pytest.raises(ValueError, match="forebay.SourceKind.LANCE"):
         fb.Dataset("/d", kind=fb.SourceKind.PACK)
-    with pytest.raises(ValueError, match="needs resize=fb.Resize.GPU"):
+    with pytest.raises(ValueError, match="needs resize=forebay.Resize.GPU"):
         fb.Pipeline(fb.Plan(None)).image(jpeg=fb.Jpeg.GPU, resize=fb.Resize.CPU)
 
 
@@ -95,12 +95,12 @@ def test_structured_specs_not_strings_or_tuples():
     from forebay.bake import Letterbox, ShortSide, Squash, Whole, _lane_geometry
     from forebay.plan_view import PlanView
 
-    _rejects(lambda: Attributes({"x": np.zeros(2)}, {"x": "numeric"}, {}, {}, 2), "fb.AttrKind.NUMERIC")
+    _rejects(lambda: Attributes({"x": np.zeros(2)}, {"x": "numeric"}, {}, {}, 2), "forebay.AttrKind.NUMERIC")
     _rejects(lambda: PlanView({}, {}, source="/d", batch=1, shuffle=fb.Shuffle.NONE, epoch_samples=0, kind="video"),
-             "fb.Lane.VIDEO")
-    _rejects(lambda: fb.Video(preset="slow"), "fb.X264Preset.SLOW")
+             "forebay.Lane.VIDEO")
+    _rejects(lambda: fb.Video(preset="slow"), "forebay.X264Preset.SLOW")
     _rejects(lambda: fb.Image(fb.Codec.RAW, geometry=("whole", 8, 8)), "ShortSide")
-    _rejects(lambda: fb.kernel.Kernel("m:f", {}, (), name="warp_{src}"), "fb.kernel.Name")
+    _rejects(lambda: fb.kernel.Kernel("m:f", {}, (), name="warp_{src}"), "forebay.kernel.Name")
     assert fb.kernel.Name("warp", "src").of({"src": "uint8"}) == "warp_u8"
     assert fb.kernel.Kernel("m:f", {}, (), name=fb.kernel.Name("warp", "src")).variant({"src": "float32"}) == "warp_f32"
 

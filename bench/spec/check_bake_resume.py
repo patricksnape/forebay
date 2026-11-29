@@ -10,7 +10,6 @@ import sys
 import pyarrow.ipc as ipc
 import forebay as fb
 from forebay.tools import _manifest as M
-from forebay.tools.index_files import File, index_table
 from forebay.tools.union import _objects_at, _read_manifest
 from forebay.bake import _obj_uri
 
@@ -23,7 +22,7 @@ for scene in sorted(os.listdir(os.path.join(train, "clean")))[:2]:
     fr = sorted(glob.glob(os.path.join(train, "clean", scene, "*.png")))
     for i in range(len(fr) - 1):
         rows.append({"img1": fr[i], "img2": fr[i + 1], "width": 1024, "height": 436})
-index_table(src, rows, files={"img1": File(), "img2": File()})
+fb.index.table(src, rows, files={"img1": fb.index.File(), "img2": fb.index.File()})
 spec = {"img1": fb.Image(fb.Codec.PNG, short_side=218), "img2": fb.Image(fb.Codec.PNG, short_side=218)}
 full, part = os.path.join(scratch, "resume-full"), os.path.join(scratch, "resume-part")
 for d in (full, part):

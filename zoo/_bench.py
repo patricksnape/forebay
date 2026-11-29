@@ -1,6 +1,6 @@
 """Shared throughput harness for zoo entries: canonical loader vs forebay on the data as-is (indexed
 in place, default settings) vs forebay baked for the pipeline (bake_for) + tuned for this machine
-(fb.tune). Every loader must deliver the same batch to the GPU (same content and dtype as the
+(forebay.tune). Every loader must deliver the same batch to the GPU (same content and dtype as the
 training step would consume); rates are samples/s in steady state (after `warm` batches), median of
 alternating runs (drift hits all alike), data warm in the page cache."""
 from __future__ import annotations
@@ -283,8 +283,8 @@ def compare(entry: str, loaders: dict, repeats: int = 3, batches: int = 100, war
 
 def baked(pipe, out: str, tune: bool = True, **kw):
     """`pipe` on a bake of its data for it (bake_for into `out`, reused when present), tuned for
-    this machine (fb.tune) when `tune`."""
-    import forebay as fb
+    this machine (forebay.tune) when `tune`."""
+    import forebay
     from forebay.bake import bake_for, baked_pipeline
 
     if os.path.exists(os.path.join(out, "_forebay")):
@@ -299,7 +299,7 @@ def baked(pipe, out: str, tune: bool = True, **kw):
 
         print("  bake " + describe_bake_plan(p._bake_plan))
     if tune:
-        rep = fb.tune(p)
+        rep = forebay.tune(p)
         print(f"  tuned: {rep.tuning}")
         p = p.tuned(rep.tuning)
     return p
@@ -314,7 +314,7 @@ def profile(entry: str, name: str, pipe, batches: int = 60, warm: int = 8, out_d
 
     import torch
 
-    import forebay as fb
+    import forebay
 
     out_dir = out_dir or os.path.join(os.path.expanduser("~"), ".cache", "claude-scratch", "traces")
     os.makedirs(out_dir, exist_ok=True)
@@ -327,7 +327,7 @@ def profile(entry: str, name: str, pipe, batches: int = 60, warm: int = 8, out_d
     torch.cuda.synchronize()
     t0 = time.perf_counter()
     use = Usage()
-    with use, fb.trace(path):
+    with use, forebay.trace(path):
         n = 0
         for i, (_, b) in enumerate(it):
             n += _count(b)

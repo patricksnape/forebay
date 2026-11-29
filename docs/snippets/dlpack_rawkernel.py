@@ -3,11 +3,11 @@ import ctypes
 import cupy as cp
 import numpy as np
 
-import forebay as fb
+import forebay
 from forebay import _forebay
 
-plan = fb.Plan(fb.Dataset("data/shapes/ds"), batch=16, seed=0, shuffle=fb.Shuffle.NONE)
-pipe = fb.Pipeline(plan).image(size=64, crop=fb.Crop.CENTER).to_dlpack(0)
+plan = forebay.Plan(forebay.Dataset("data/shapes/ds"), batch=16, seed=0, shuffle=forebay.Shuffle.NONE)
+pipe = forebay.Pipeline(plan).image(size=64, crop=forebay.Crop.CENTER).to_dlpack(0)
 stream = cp.cuda.Stream(non_blocking=True)
 
 # A kernel that takes a bare device pointer: count the bytes above a level.

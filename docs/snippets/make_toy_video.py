@@ -8,7 +8,7 @@ import subprocess
 
 import numpy as np
 
-from forebay.tools.index_files import File, index_files, index_table
+import forebay
 
 
 def ffmpeg(*args):
@@ -52,16 +52,16 @@ for i in range(24):
 
 # Indexes. index_table resolves relative file paths against the dataset directory, so the files are absolute.
 A = os.path.abspath
-index_files("data/vds", "data/videos/**/*.mp4", label="parent", column="media")
-index_files("data/mixed_ds", "data/mixed/*.mp4", column="media")
-index_table("data/cams", {c: [A(f"data/episodes/{c}/{i}.mp4") for i in range(4)] for c in ("front", "side")},
-            files={"front": File(), "side": File()})
+forebay.index.files("data/vds", "data/videos/**/*.mp4", label="parent", column="media")
+forebay.index.files("data/mixed_ds", "data/mixed/*.mp4", column="media")
+forebay.index.table("data/cams", {c: [A(f"data/episodes/{c}/{i}.mp4") for i in range(4)] for c in ("front", "side")},
+            files={"front": forebay.index.File(), "side": forebay.index.File()})
 frames = sorted(glob.glob("data/frames/*/*.jpg"))
 flows = sorted(glob.glob("data/flow/*/*.bin"))
-index_table("data/clipds", {"image": [A(p) for p in frames], "flow": [A(p) for p in flows]},
-            files={"image": File(), "flow": File()})
+forebay.index.table("data/clipds", {"image": [A(p) for p in frames], "flow": [A(p) for p in flows]},
+            files={"image": forebay.index.File(), "flow": forebay.index.File()})
 clips = sorted(glob.glob("data/audio/*.flac"))
-index_table("data/ads", {"audio": [A(p) for p in clips], "duration": [1 + i % 6 for i in range(len(clips))]},
-            files={"audio": File()})
+forebay.index.table("data/ads", {"audio": [A(p) for p in clips], "duration": [1 + i % 6 for i in range(len(clips))]},
+            files={"audio": forebay.index.File()})
 
 print(len(os.listdir("data/videos/a")) + len(os.listdir("data/videos/b")), "videos,", len(os.listdir("data/audio")), "audio files")

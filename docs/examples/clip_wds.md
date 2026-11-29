@@ -4,17 +4,17 @@
 OpenCLIP `get_wds_dataset` (`open_clip_train/data.py`): tar shards, decode, rename (`image` = jpg, `text` = txt), tokenize with the open_clip tokenizer, then `open_clip.image_transform` (train: `RandomResizedCrop(224, scale=(0.9, 1), bicubic, antialias)` + CLIP `Normalize`; eval: `Resize(224)` bicubic + `CenterCrop`), then batching. `reference.py` uses open_clip's own transforms and tokenizer over `webdataset`.
 
 ## The forebay pipeline
-Data: `python zoo/clip_wds/prepare.py COCO_VAL2017 captions_val2017.json OUT` makes 10 shards of COCO val2017 (`key.jpg`, `key.txt` = first caption, `key.captions` = all). The tars are indexed zero-copy by `forebay.tools.index_shards`.
+Data: `python zoo/clip_wds/prepare.py COCO_VAL2017 captions_val2017.json OUT` makes 10 shards of COCO val2017 (`key.jpg`, `key.txt` = first caption, `key.captions` = all). The tars are indexed zero-copy by `forebay.index.shards`.
 
 ```python
 --8<-- "zoo/clip_wds/forebay_loader.py"
 ```
 
-- [`Pipeline.image`][forebay.Pipeline.image]: train is `size=224, scale=(0.9, 1.0)`; eval is `crop=fb.Crop.CENTER`. `interpolation=fb.Interpolation.BICUBIC` selects PIL's / torchvision's antialiased bicubic filter on the GPU and CPU resize paths.
-- [`fb.Normalize`][forebay.Normalize] applies the CLIP mean and std.
-- [`Pipeline.text`][forebay.Pipeline.text] tokenizes a column. Any callable tokenizer works (open_clip's, run in worker processes here); [`fb.Tokenizer`][forebay.Tokenizer] is forebay's own Rust tokenizer (`fb.Tokenizer.clip()`, same tokens as the check shows). For several captions per sample use `.text("captions", fb.Choice("\n"))` ([`Choice`][forebay.Choice]: deterministic per use).
+- [`Pipeline.image`][forebay.Pipeline.image]: train is `size=224, scale=(0.9, 1.0)`; eval is `crop=forebay.Crop.CENTER`. `interpolation=forebay.Interpolation.BICUBIC` selects PIL's / torchvision's antialiased bicubic filter on the GPU and CPU resize paths.
+- [`forebay.Normalize`][forebay.Normalize] applies the CLIP mean and std.
+- [`Pipeline.text`][forebay.Pipeline.text] tokenizes a column. Any callable tokenizer works (open_clip's, run in worker processes here); [`forebay.Tokenizer`][forebay.Tokenizer] is forebay's own Rust tokenizer (`forebay.Tokenizer.clip()`, same tokens as the check shows). For several captions per sample use `.text("captions", forebay.Choice("\n"))` ([`Choice`][forebay.Choice]: deterministic per use).
 
-Text can also live outside the tars: files plus a csv / parquet / jsonl table (`index_table(root, "meta.parquet", files={"image": File()})` then `.text("caption")`), or a Lance table with an image blob column and a caption column. Parquet with embedded image bytes (Hugging Face, LAION / DataComp style) is not readable as byte ranges: ingest once with `python -m forebay.tools.ingest_parquet OUT 'train-*.parquet' --blob image`. See [`index_table`][forebay.tools.index_files.index_table].
+Text can also live outside the tars: files plus a csv / parquet / jsonl table (`index_table(root, "meta.parquet", files={"image": File()})` then `.text("caption")`), or a Lance table with an image blob column and a caption column. Parquet with embedded image bytes (Hugging Face, LAION / DataComp style) is not readable as byte ranges: ingest once with `python -m forebay.tools.ingest_parquet OUT 'train-*.parquet' --blob image`. See [`forebay.index.table`][forebay.index.table].
 
 ## Checked against the canonical loader
 `python zoo/clip_wds/check.py OUT`.
@@ -31,7 +31,7 @@ COCO webdataset, batch 256. Measured on an RTX 2060 SUPER (8 GB) with a Ryzen 5 
 
 | canonical (open_clip wds, 8 workers) | as-is | baked + tuned |
 |---|---|---|
-| 889/s | 3,315/s (x3.7; CPU JPEG decode bound) | 11,392/s (x12.8; antialiased bicubic as open_clip, `fb.Tokenizer`) |
+| 889/s | 3,315/s (x3.7; CPU JPEG decode bound) | 11,392/s (x12.8; antialiased bicubic as open_clip, `forebay.Tokenizer`) |
 
 ## Caveats
 - Output pixels differ from OpenCLIP's by the DCT-scaled decode (median PSNR 35.8 dB), not by the crop distribution.

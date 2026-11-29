@@ -5,8 +5,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-import forebay as fb
-from forebay.tools.index_files import index_files
+import forebay
 
 device = "cuda:0" if torch.cuda.is_available() else "cpu"
 amp_dtype = torch.float16 if device != "cpu" else torch.bfloat16
@@ -14,25 +13,25 @@ torch.manual_seed(0)
 
 # --- data: every 8th toy image is held out for evaluation; both sets are indexed in place --------
 files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))   # relative paths would resolve against the dataset
-index_files("data/train_ds", [f for i, f in enumerate(files) if i % 8], label="parent")
-index_files("data/val_ds", [f for i, f in enumerate(files) if i % 8 == 0], label="parent")
+forebay.index.files("data/train_ds", [f for i, f in enumerate(files) if i % 8], label="parent")
+forebay.index.files("data/val_ds", [f for i, f in enumerate(files) if i % 8 == 0], label="parent")
 
 STATS = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
 BATCH, SIZE = 32, 64
 
 
 def train_pipe():
-    plan = fb.Plan(fb.Dataset("data/train_ds"), batch=BATCH, seed=0)            # shuffled, endless
-    return (fb.Pipeline(plan).image(size=SIZE)                                  # random-resized crop + flip
-            .augment(fb.ColorJitter(brightness=0.2, contrast=0.2), fb.Normalize(*STATS))
+    plan = forebay.Plan(forebay.Dataset("data/train_ds"), batch=BATCH, seed=0)            # shuffled, endless
+    return (forebay.Pipeline(plan).image(size=SIZE)                                  # random-resized crop + flip
+            .augment(forebay.ColorJitter(brightness=0.2, contrast=0.2), forebay.Normalize(*STATS))
             .to_torch(device))
 
 
 def eval_pipe():
     # every image once per pass: 32 images in batches of 24 and 8 (Last.PARTIAL: a smaller last batch)
-    plan = fb.Plan(fb.Dataset("data/val_ds"), batch=24, seed=0, shuffle=fb.Shuffle.NONE, last=fb.Last.PARTIAL)
-    return (fb.Pipeline(plan).image(size=SIZE, crop=fb.Crop.CENTER)             # resize + centre crop
-            .augment(fb.Normalize(*STATS))
+    plan = forebay.Plan(forebay.Dataset("data/val_ds"), batch=24, seed=0, shuffle=forebay.Shuffle.NONE, last=forebay.Last.PARTIAL)
+    return (forebay.Pipeline(plan).image(size=SIZE, crop=forebay.Crop.CENTER)             # resize + centre crop
+            .augment(forebay.Normalize(*STATS))
             .to_torch(device))
 
 

@@ -10,7 +10,6 @@ import cv2
 import numpy as np
 import torch
 import forebay as fb
-from forebay.tools.index_files import File, index_table
 
 train, scratch, mbin = sys.argv[1:4]
 endpoint = sys.argv[4] if len(sys.argv) > 4 else None
@@ -22,8 +21,8 @@ for scene in sorted(os.listdir(os.path.join(train, "clean")))[:3]:
     for f in sorted(glob.glob(os.path.join(train, "clean", scene, "*.png")))[:-1]:
         rows.append({"img": f, "scene": scene, "width": 1024, "height": 436,
                      "flow": os.path.join(train, "flow", scene, os.path.basename(f)[:-4] + ".flo")})
-index_table(src, rows, files={"img": File(),
-                              "flow": File(offset=12, kind=fb.Kind(fb.Codec.RAW, fb.Role.VECTOR_FIELD, fb.DType.FLOAT32, (436, 1024, 2)))})
+fb.index.table(src, rows, files={"img": fb.index.File(),
+                              "flow": fb.index.File(offset=12, kind=fb.Kind(fb.Codec.RAW, fb.Role.VECTOR_FIELD, fb.DType.FLOAT32, (436, 1024, 2)))})
 
 
 def take(uri, size, fmt=fb.ImageFormat.AUTO, n=3, endpoint=None):

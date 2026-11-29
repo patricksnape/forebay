@@ -4,8 +4,7 @@ import tarfile
 
 from PIL import Image
 
-import forebay as fb
-from forebay.tools.index_shards import index
+import forebay
 
 root = "data/ing_shards"
 os.makedirs(root, exist_ok=True)
@@ -22,11 +21,11 @@ for s in range(2):
                 ti.size = len(data)
                 tf.addfile(ti, io.BytesIO(data))
 
-index(root, pattern="*.tar")       # writes data/ing_shards/_forebay
-ds = fb.Dataset(root)
-a = fb.attributes(ds)
+forebay.index.shards(root, pattern="*.tar")       # writes data/ing_shards/_forebay
+ds = forebay.Dataset(root)
+a = forebay.attributes(ds)
 print(sorted(a.keys()), a.rows, "rows")
-pipe = fb.Pipeline(fb.Plan(ds, batch=8, seed=0)).image(size=32).to_numpy(0)
+pipe = forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0)).image(size=32).to_numpy(0)
 for step, batch in pipe:
     print(batch["image"].shape, batch["label"])
     break

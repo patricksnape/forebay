@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, HERE)
 from _harness import Report, frequencies, tv  # noqa: E402
 
-import forebay as fb  # noqa: E402
+import forebay  # noqa: E402
 import forebay_loader as L  # noqa: E402
 import reference  # noqa: E402
 from forebay import augment as A  # noqa: E402
@@ -68,7 +68,7 @@ pos = np.asarray(ab["position"])
 ops, args = R.draws(L.RA, aug_p.plan.seed, pos)
 mean = torch.tensor(L.MEAN, device="cuda")[:, None, None]
 std = torch.tensor(L.STD, device="cuda")[:, None, None]
-pr = A.params([L.RA, fb.Normalize(L.MEAN, L.STD), L.ERASE], aug_p.plan.seed, pos, 224, 224)
+pr = A.params([L.RA, forebay.Normalize(L.MEAN, L.STD), L.ERASE], aug_p.plan.seed, pos, 224, 224)
 worst, off = 0.0, []
 for i in range(len(pos)):
     im = Image.fromarray(rb["image"][i].permute(1, 2, 0).cpu().numpy())
@@ -104,7 +104,7 @@ r.check("erased area share (KS)", d < crit, ks=d, critical=crit)
 
 # 4. Mixup.
 tm = reference.record_mixup(20000)
-mx = fb.Mixup(num_classes=1000)
+mx = forebay.Mixup(num_classes=1000)
 fm = [MX.params(mx, 0, np.arange(8 * s, 8 * s + 8), 224, 224) for s in range(20000)]
 tcut = np.mean([c for _, c in tm])
 fcut = np.mean([p["cutmix"][0] for p in fm])

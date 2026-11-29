@@ -1,5 +1,5 @@
 """SD fine-tuning (kohya sd-scripts): aspect buckets, per-subset repeats, caption ops, flip.
-forebay (image buckets with crop=fb.Crop.COVER, integer weights, .text ops) vs kohya's BucketManager /
+forebay (image buckets with crop=forebay.Crop.COVER, integer weights, .text ops) vs kohya's BucketManager /
 make_buckets / process_caption (ported, reference.py) on COCO val2017 + LVIS tag captions.
 python zoo/sd_kohya/check.py DATA_DIR (from prepare.py)"""
 import os
@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, HERE)
 from _harness import Report, frequencies, tv  # noqa: E402
 
-import forebay as fb  # noqa: E402
+import forebay  # noqa: E402
 import forebay_loader as L  # noqa: E402
 import reference as K  # noqa: E402
 from forebay import text as T  # noqa: E402
@@ -22,7 +22,7 @@ from forebay import text as T  # noqa: E402
 uri = sys.argv[1]
 r = Report("sd_kohya")
 B = 8
-attrs = fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=1)).image().attributes()
+attrs = forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=1)).image().attributes()
 kid = L.kohya_buckets(attrs.values)
 native = np.asarray(L.pipeline(uri, B, native_buckets=True)._image_buckets())
 r.check("bucket assignment: forebay's native nearest (log aspect) vs kohya (linear)", (native == kid).mean() > 0.98,
@@ -57,8 +57,8 @@ r.check("batches per bucket share (TV)", tv(kshare, fshare) < 0.05, tv=tv(kshare
 # Pixels: forebay's cover crop vs kohya's resize (cv2 area / PIL Lanczos) + centre trim.
 from PIL import Image  # noqa: E402
 
-it = iter(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, seed=0)).image(
-    size=512, buckets=[(h, w) for w, h in L.RESOS], crop=fb.Crop.COVER, flip=False, bucket_of=kid.tolist()).to_torch("cuda:0"))
+it = iter(forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=B, seed=0)).image(
+    size=512, buckets=[(h, w) for w, h in L.RESOS], crop=forebay.Crop.COVER, flip=False, bucket_of=kid.tolist()).to_torch("cuda:0"))
 diffs = []
 paths = __import__("forebay.tools._manifest", fromlist=["read_rows"]).read_rows(os.path.join(uri, "_forebay"), None)
 src_col = paths.column("image.object").to_numpy() if "image.object" in paths.column_names else None
@@ -91,7 +91,7 @@ cap = "zoo_style, person, dog, frisbee, tree, grass, bench, kite"
 n = 40000
 random.seed(0)
 kc = [K.process_caption(cap) for _ in range(n)]
-ops = (fb.CaptionDropout(0.05), fb.TagShuffle(keep=1), fb.TagDropout(0.1, keep=1))
+ops = (forebay.CaptionDropout(0.05), forebay.TagShuffle(keep=1), forebay.TagDropout(0.1, keep=1))
 fc = [T.apply(cap, ops, 0, p) for p in range(n)]
 tags = [t.strip() for t in cap.split(",")]
 
@@ -115,6 +115,6 @@ r.check("shuffle: which tag leads (TV, uniform)", tv(kl, fl) < 0.02, tv=tv(kl, f
 r.gap("kohya emits each bucket's last partial batch (variable batch size); forebay keeps batches full and "
       "carries leftovers to the next epoch (gap A: budget / variable batches)")
 r.gap("forebay's native bucket choice uses log aspect distance (kohya: linear); pass bucket_of for exact")
-r.gap("kohya random_crop (random trim offset) not offered by crop=fb.Crop.COVER (centre only)")
+r.gap("kohya random_crop (random trim offset) not offered by crop=forebay.Crop.COVER (centre only)")
 r.gap("kohya enlarges small images with PIL Lanczos; forebay's GPU resize is bilinear (see the enlarging row)")
 r.done()

@@ -8,7 +8,6 @@ import pytest
 pytest.importorskip("pyarrow")
 
 import forebay as fb  # noqa: E402
-from forebay.tools.index_files import File, index_table  # noqa: E402
 
 
 @pytest.fixture()
@@ -18,7 +17,7 @@ def ds(tmp_path):
         p = tmp_path / f"{i:03d}.bin"
         p.write_bytes(bytes([i]) * 8)
         rows.append({"blob": str(p), "label": i % 4})
-    index_table(str(tmp_path), rows, files={"blob": File()})
+    fb.index.table(str(tmp_path), rows, files={"blob": fb.index.File()})
     return str(tmp_path)
 
 

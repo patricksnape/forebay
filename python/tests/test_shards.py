@@ -8,7 +8,7 @@ import tarfile
 def test_index_tar(tmp_path):
     from forebay import _table
     from forebay.tools._manifest import read_rows as _read_rows
-    from forebay.tools.index_shards import index
+    import forebay as fb
 
     data = {}
     with tarfile.open(tmp_path / "a.tar", "w") as tf:
@@ -21,7 +21,7 @@ def test_index_tar(tmp_path):
                 ti.size = len(b)
                 tf.addfile(ti, io.BytesIO(b))
                 data[(f"d/k{i}", ext)] = b
-    out = index(str(tmp_path))
+    out = fb.index.shards(str(tmp_path))
     rows = {k: _table.tolist(v) for k, v in _read_rows(out).items()}
     objs = _table.read(os.path.join(out, "objects.arrow"))["path"]
     try:  # (the manifest is standard Arrow: pyarrow, where installed, reads it the same)

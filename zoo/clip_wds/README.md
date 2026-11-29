@@ -8,9 +8,9 @@ over `webdataset`.
 
 Data: `python zoo/clip_wds/prepare.py COCO_VAL2017 captions_val2017.json OUT`: 10 shards of COCO
 val2017 (key.jpg, key.txt = first caption, key.captions = all), indexed zero-copy by
-forebay.tools.index_shards.
-forebay: `.image(size=224, scale=(0.9, 1))` (eval: crop=fb.Crop.CENTER), `.augment(fb.Normalize(...))`,
-`.text("txt", tokenizer=open_clip.get_tokenizer(...))`; several captions: `.text("captions", fb.Choice("\n"))`.
+`forebay.index.shards`.
+forebay: `.image(size=224, scale=(0.9, 1))` (eval: crop=forebay.Crop.CENTER), `.augment(forebay.Normalize(...))`,
+`.text("txt", tokenizer=open_clip.get_tokenizer(...))`; several captions: `.text("captions", forebay.Choice("\n"))`.
 
 Check (`python zoo/clip_wds/check.py OUT`):
 | | result |
@@ -24,7 +24,7 @@ Gaps found:
 - FIXED (new feature): text. forebay delivered no strings at all: `Pipeline.text(column, *ops,
   tokenizer=)` with deterministic per-use ops (forebay.text: Choice, TagShuffle, TagDropout,
   CaptionDropout, kohya semantics) and a batch tokenizer.
-- FIXED: bicubic + antialias resize (`.image(interpolation=fb.Interpolation.BICUBIC)`: PIL / torchvision's filter on
+- FIXED: bicubic + antialias resize (`.image(interpolation=forebay.Interpolation.BICUBIC)`: PIL / torchvision's filter on
   the GPU and CPU resize paths; median PSNR 34.5 -> 35.8 dB). The rest is DCT-scaled decoding.
 
 ## Text in a column instead of tar members

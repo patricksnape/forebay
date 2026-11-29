@@ -1,12 +1,12 @@
 import numpy as np
 
-import forebay as fb
+import forebay
 
-ds = fb.Dataset("data/shapes/ds")
+ds = forebay.Dataset("data/shapes/ds")
 
 
 def pipe(size=1, rank=0, batch=16):
-    return fb.Pipeline(fb.Plan(ds, batch=batch, seed=0, rank=(size, rank))).image(size=64, crop=fb.Crop.CENTER)
+    return forebay.Pipeline(forebay.Plan(ds, batch=batch, seed=0, rank=(size, rank))).image(size=64, crop=forebay.Crop.CENTER)
 
 
 def rows(view, step):
@@ -22,7 +22,7 @@ for size in (2, 4):
 
 # 2. The global batch must divide by the world size.
 try:
-    fb.Plan(ds, batch=10, rank=(4, 0)).local_batch
+    forebay.Plan(ds, batch=10, rank=(4, 0)).local_batch
 except ValueError as e:
     print("ValueError:", e)
 

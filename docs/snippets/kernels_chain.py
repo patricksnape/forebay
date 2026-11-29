@@ -2,7 +2,7 @@ import torch
 import triton
 import triton.language as tl
 
-import forebay as fb
+import forebay
 from forebay import kernel as K
 
 
@@ -25,18 +25,18 @@ def subtract(x, mean, out, n, per_sample, BLOCK: tl.constexpr):
 
 n, per_sample = K.numel("image"), K.numel("image") // K.samples()
 center = [
-    fb.Kernel(row_mean, args={"x": fb.In("image"),
-                              "mean": fb.Out("mean", fb.DType.FLOAT32, (K.samples(),), keep=False),   # scratch
+    forebay.Kernel(row_mean, args={"x": forebay.In("image"),
+                              "mean": forebay.Out("mean", forebay.DType.FLOAT32, (K.samples(),), keep=False),   # scratch
                               "per_sample": per_sample},
               grid=(K.samples(),), constexprs={"BLOCK": 512}),
-    fb.Kernel(subtract, args={"x": fb.In("image"), "mean": fb.In("mean"),                   # reads the scratch
-                              "out": fb.Out("centred", fb.DType.FLOAT32, K.like("image")),
+    forebay.Kernel(subtract, args={"x": forebay.In("image"), "mean": forebay.In("mean"),                   # reads the scratch
+                              "out": forebay.Out("centred", forebay.DType.FLOAT32, K.like("image")),
                               "n": n, "per_sample": per_sample},
               grid=(K.cdiv(n, 1024),), constexprs={"BLOCK": 1024}),
 ]
 
-plan = fb.Plan(fb.Dataset("data/shapes/ds"), batch=8, seed=0)
-base = fb.Pipeline(plan).image(size=64, crop=fb.Crop.CENTER).kernel(*center)
+plan = forebay.Plan(forebay.Dataset("data/shapes/ds"), batch=8, seed=0)
+base = forebay.Pipeline(plan).image(size=64, crop=forebay.Crop.CENTER).kernel(*center)
 
 for step, batch in base.to_torch("cuda:0"):                   # torch tensors
     c = batch["centred"]

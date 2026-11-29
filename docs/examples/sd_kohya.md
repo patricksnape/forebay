@@ -15,8 +15,8 @@ Data: `prepare.py` indexes COCO val2017 (4,752 images with LVIS labels) in place
 --8<-- "zoo/sd_kohya/forebay_loader.py"
 ```
 
-- Repeats are integer `weights` on the [`fb.Plan`][forebay.Plan]: each image gets that many uses per epoch (`epoch_size` = their sum).
-- [`Pipeline.image`][forebay.Pipeline.image] with `buckets=` (kohya's resolutions) and [`crop=fb.Crop.COVER`][forebay.options.Crop]: resize to cover, trim at the centre on kohya's whole-pixel grid, flip with `flip=True`. `bucket_of=` passes kohya's assignment; without it forebay picks the bucket by log aspect distance.
+- Repeats are integer `weights` on the [`forebay.Plan`][forebay.Plan]: each image gets that many uses per epoch (`epoch_size` = their sum).
+- [`Pipeline.image`][forebay.Pipeline.image] with `buckets=` (kohya's resolutions) and [`crop=forebay.Crop.COVER`][forebay.options.Crop]: resize to cover, trim at the centre on kohya's whole-pixel grid, flip with `flip=True`. `bucket_of=` passes kohya's assignment; without it forebay picks the bucket by log aspect distance.
 - [`Pipeline.text`][forebay.Pipeline.text] applies [`CaptionDropout`][forebay.CaptionDropout], [`TagShuffle`][forebay.TagShuffle] and [`TagDropout`][forebay.TagDropout] in kohya's order, each keyed by the plan seed.
 
 ## Checked against the canonical loader

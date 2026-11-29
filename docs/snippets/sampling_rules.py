@@ -1,11 +1,11 @@
-import forebay as fb
+import forebay
 
-ds = fb.Dataset("data/imb")
-window = fb.Window(reuse=4, pool_mb=4, block_mb=1)      # batch rules compose batches from a resident pool
+ds = forebay.Dataset("data/imb")
+window = forebay.Window(reuse=4, pool_mb=4, block_mb=1)      # batch rules compose batches from a resident pool
 
 
 def batches(rule, batch=16, steps=3, **plan):
-    pipe = fb.Pipeline(fb.Plan(ds, batch=batch, seed=0, rule=rule, window=window, **plan)).image(size=16)
+    pipe = forebay.Pipeline(forebay.Plan(ds, batch=batch, seed=0, rule=rule, window=window, **plan)).image(size=16)
     v = pipe.plan_view(steps=steps, columns=["kind", "group", "origin"])
     s = v.samples
     for t in range(steps):
@@ -18,8 +18,8 @@ def batches(rule, batch=16, steps=3, **plan):
 print("no rule: groups repeat within a batch")
 batches(None)
 print("Distinct('group'): 16 rows, 16 different groups")
-batches(fb.Distinct("group"))
+batches(forebay.Distinct("group"))
 print("PerBatch('kind', k=4) with Balance('kind'): 4 classes x 4 rows")
-batches(fb.PerBatch("kind", k=4), weights=fb.Balance("kind"))
+batches(forebay.PerBatch("kind", k=4), weights=forebay.Balance("kind"))
 print("Homogeneous('origin'): one origin per batch")
-batches(fb.Homogeneous("origin"), steps=6)
+batches(forebay.Homogeneous("origin"), steps=6)

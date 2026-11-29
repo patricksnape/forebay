@@ -6,9 +6,9 @@
     view.samples["label"], view.steps["gets"]     # numpy columns (pandas: view.to_pandas())
     view.summary()                                # distribution + request numbers
     view.estimate(latency_ms=25, bandwidth_gbps=1, concurrency=64, decode_ms_per_sample=0.5)
-    pipe.plan_view(shuffle=fb.Runs(64)).summary()   # compare another plan
+    pipe.plan_view(shuffle=forebay.Runs(64)).summary()   # compare another plan
 
-Columns by pipeline (view.kind, a fb.Lane):
+Columns by pipeline (view.kind, a forebay.Lane):
 - IMAGE. samples: step, slot, position, epoch, unit (planned unit), row (first dataset row read),
   rows (rows read: clip frames), label, bytes, copy (window plans: which use of the row this epoch).
   steps: step, merge_group (first step of the merge group its reads go out with), samples, reads,
@@ -150,7 +150,7 @@ class PlanView:
     view.samples["label"], view.steps["gets"]     # numpy columns (pandas: view.to_pandas())
     view.summary()                                # distribution + request numbers
     view.estimate(latency_ms=25, bandwidth_gbps=1, concurrency=64, decode_ms_per_sample=0.5)
-    pipe.plan_view(shuffle=fb.Runs(64)).summary() # compare another plan
+    pipe.plan_view(shuffle=forebay.Runs(64)).summary() # compare another plan
     ```
 
     Args:

@@ -1,13 +1,13 @@
 # Image classification: timm ImageNet recipe (RandAugment + RandomErasing + Mixup / CutMix)
 
 Canonical (timm, its own classes in reference.py): `create_transform(224, is_training=True,
-auto_augment='rand-m9-mstd0.5-inc1', re_prob=0.25, re_mode='pixel', interpolation=fb.Interpolation.BICUBIC)`
+auto_augment='rand-m9-mstd0.5-inc1', re_prob=0.25, re_mode='pixel', interpolation=forebay.Interpolation.BICUBIC)`
 (RandomResizedCrop + flip, RandAugment, ToTensor, Normalize, RandomErasing) and
 `Mixup(mixup_alpha=0.8, cutmix_alpha=1.0, label_smoothing=0.1)`.
 
-forebay: `.image(size=224, scale=(0.08, 1))` (crop + flip on decode) `.augment(fb.RandAugment(m=9,
-mstd=0.5), fb.Normalize(...), fb.RandomErasing(0.25, (0.02, 1/3), (0.3, 1/0.3), mode=fb.EraseMode.PIXEL))
-.mixup(fb.Mixup(0.8, 1.0, label_smoothing=0.1, num_classes=C))`.
+forebay: `.image(size=224, scale=(0.08, 1))` (crop + flip on decode) `.augment(forebay.RandAugment(m=9,
+mstd=0.5), forebay.Normalize(...), forebay.RandomErasing(0.25, (0.02, 1/3), (0.3, 1/0.3), mode=forebay.EraseMode.PIXEL))
+.mixup(forebay.Mixup(0.8, 1.0, label_smoothing=0.1, num_classes=C))`.
 
 Check (`python zoo/image_cls_timm/check.py IMAGE_LANCE`): every random decision against timm's own
 recorded ones, and the pixels.

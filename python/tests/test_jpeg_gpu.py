@@ -15,7 +15,7 @@ gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _fore
 def test_hardware_needs_gpu_resize():
     with pytest.raises(ValueError, match="resize"):
         fb.Pipeline(fb.Plan(None)).image(size=64, jpeg=fb.Jpeg.HARDWARE, resize=fb.Resize.CPU)
-    with pytest.raises(TypeError, match="fb.Jpeg.HARDWARE"):   # (strings rejected, naming the members)
+    with pytest.raises(TypeError, match="forebay.Jpeg.HARDWARE"):   # (strings rejected, naming the members)
         fb.Pipeline(fb.Plan(None)).image(size=64, jpeg="nvjpeg")
 
 
@@ -23,7 +23,6 @@ def _folder(tmp_path, n=48):
     """Baseline 4:2:0 / 4:4:4 / grey JPEGs and every 8th progressive (which the hardware engine leaves to the CPU)."""
     from PIL import Image
 
-    from forebay.tools.index_files import index_files
 
     rng = np.random.default_rng(0)
     img = tmp_path / "img" / "a"
@@ -41,7 +40,7 @@ def _folder(tmp_path, n=48):
         im.save(img / f"{i:03d}.jpg", **kw)
     root = str(tmp_path / "ds")
     os.makedirs(root)
-    index_files(root, str(tmp_path / "img" / "**" / "*.jpg"))
+    fb.index.files(root, str(tmp_path / "img" / "**" / "*.jpg"))
     return root
 
 

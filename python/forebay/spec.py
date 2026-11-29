@@ -4,10 +4,10 @@ The spec works over any attribute (annotations or the dataset's own columns). Ev
 arrays the deterministic planner consumes: expected uses per epoch (0 = excluded) and group codes.
 
 ```python
-plan = fb.Plan(ds, batch=256,
+plan = forebay.Plan(ds, batch=256,
     where="split == 'train' and quality > 0.3",
-    weights=fb.Balance("subject") * fb.Mixture("source", repeat={"internal": 3}),
-    rule=fb.Distinct("video"))
+    weights=forebay.Balance("subject") * forebay.Mixture("source", repeat={"internal": 3}),
+    rule=forebay.Distinct("video"))
 ```
 
 Weight terms multiply. Their semantics are explicit:
@@ -271,8 +271,8 @@ class Balance(Term):
     """Weight rows by group size, so groups are drawn more evenly.
 
     A row's weight is `n_g ** (alpha - 1)` for its group of size `n_g`, so group g's share of uses is
-    ~ `n_g ** alpha`. Tags (several groups per sample): `multi=fb.Multi.RAREST` uses the sample's rarest
-    tag; `fb.Multi.SUM` sums over its tags (mmdet3d CBGSDataset: every class gets an equal share of draws
+    ~ `n_g ** alpha`. Tags (several groups per sample): `multi=forebay.Multi.RAREST` uses the sample's rarest
+    tag; `forebay.Multi.SUM` sums over its tags (mmdet3d CBGSDataset: every class gets an equal share of draws
     spread over the samples that contain it, so a sample counts once per class it holds; samples without
     tags get 0).
 
@@ -280,10 +280,10 @@ class Balance(Term):
         attr: The attribute to balance over (a category, tags, or integer-valued numeric).
         alpha: The exponent on group size. 0: every group equally often; 1: as stored; 0.5: temperature
             sampling.
-        multi: How a tags attribute gives one weight per sample: [`fb.Multi`][forebay.Multi].
+        multi: How a tags attribute gives one weight per sample: [`forebay.Multi`][forebay.Multi].
 
     Raises:
-        TypeError: `multi` is not an `fb.Multi` member.
+        TypeError: `multi` is not an `forebay.Multi` member.
     """
     attr: str
     alpha: float = 0.0
@@ -475,10 +475,10 @@ class Rule:
 
     Args:
         attr: The attribute the rule groups rows by. `None`: the rows' labels.
-        policy: What to do with uses a window cannot place ([`fb.RulePolicy`][forebay.RulePolicy]).
+        policy: What to do with uses a window cannot place ([`forebay.RulePolicy`][forebay.RulePolicy]).
 
     Raises:
-        TypeError: `attr` is not a string or `None`, or `policy` is not an `fb.RulePolicy` member.
+        TypeError: `attr` is not a string or `None`, or `policy` is not an `forebay.RulePolicy` member.
     """
 
     attr: str | None = None
@@ -503,7 +503,7 @@ class Distinct(Rule):
 
     Args:
         attr: The attribute rows must differ in. `None`: the rows' labels.
-        policy: What to do with uses a window cannot place ([`fb.RulePolicy`][forebay.RulePolicy]).
+        policy: What to do with uses a window cannot place ([`forebay.RulePolicy`][forebay.RulePolicy]).
     """
 
     _wire = "distinct"
@@ -515,7 +515,7 @@ class Homogeneous(Rule):
 
     Args:
         attr: The attribute that is constant within a batch. `None`: the rows' labels.
-        policy: What to do with uses a window cannot place ([`fb.RulePolicy`][forebay.RulePolicy]).
+        policy: What to do with uses a window cannot place ([`forebay.RulePolicy`][forebay.RulePolicy]).
     """
 
     _wire = "homogeneous"
@@ -527,7 +527,7 @@ class PerBatch(Rule):
 
     Args:
         attr: The attribute whose values form the groups. `None`: the rows' labels.
-        policy: What to do with uses a window cannot place ([`fb.RulePolicy`][forebay.RulePolicy]).
+        policy: What to do with uses a window cannot place ([`forebay.RulePolicy`][forebay.RulePolicy]).
         k: Rows per value; must divide the batch.
 
     Raises:

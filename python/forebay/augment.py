@@ -1,12 +1,12 @@
 """Photometric augmentation on the GPU, fused with the geometric resample in Triton kernels.
 
 ```python
-pipe = (fb.Pipeline(plan).image(size=(256, 256))
-        .augment(fb.RandomScaleCrop((224, 224), scale=(0.0, 0.5)), fb.HFlip(0.5),
-                 fb.ColorJitter(0.4, 0.4, 0.4, 0.1, p=0.8), fb.RandomGrayscale(0.2),
-                 fb.GaussianBlur(23, (0.1, 2.0), p=0.5),
-                 fb.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
-                 fb.RandomErasing(0.25)))
+pipe = (forebay.Pipeline(plan).image(size=(256, 256))
+        .augment(forebay.RandomScaleCrop((224, 224), scale=(0.0, 0.5)), forebay.HFlip(0.5),
+                 forebay.ColorJitter(0.4, 0.4, 0.4, 0.1, p=0.8), forebay.RandomGrayscale(0.2),
+                 forebay.GaussianBlur(23, (0.1, 2.0), p=0.5),
+                 forebay.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
+                 forebay.RandomErasing(0.25)))
 ```
 
 One pass over `uint8 [B, 3, H, W]` (images) or `[B, T, 3, H, W]` (video: one draw per clip) writes the
@@ -163,7 +163,7 @@ class RandomNoise:
     Args:
         alpha: `(lo, hi)`: strength `alpha ~ U[lo, hi]` per sample (STAR / RwSa: `(0, 0.5)`).
         p: Probability of adding noise to a sample.
-        dist: [`fb.Dist`][forebay.Dist]: `UNIFORM` blends, `NORMAL` adds.
+        dist: [`forebay.Dist`][forebay.Dist]: `UNIFORM` blends, `NORMAL` adds.
 
     Raises:
         TypeError: `dist` is a string.
@@ -195,10 +195,10 @@ class RandomErasing:
     """Erase a random box (torchvision / timm `RandomErasing`; on the normalised image after Normalize).
 
     With probability `p` a box of area `U[scale] x` the image and aspect `exp(U[log ratio])` is
-    drawn (10 attempts) and filled by `mode`: `fb.EraseMode.CONST` with `value`, `RAND` with one
+    drawn (10 attempts) and filled by `mode`: `forebay.EraseMode.CONST` with `value`, `RAND` with one
     `N(0, 1)` colour per box (timm `'rand'`), `PIXEL` with `N(0, 1)` noise per pixel and channel
     (timm `'pixel'`, `create_transform`'s default:
-    `RandomErasing(0.25, (0.02, 1/3), (0.3, 1/0.3), mode=fb.EraseMode.PIXEL)`). Noise is keyed
+    `RandomErasing(0.25, (0.02, 1/3), (0.3, 1/0.3), mode=forebay.EraseMode.PIXEL)`). Noise is keyed
     by `(seed, position)`: deterministic.
 
     Args:
@@ -207,7 +207,7 @@ class RandomErasing:
         ratio: `(lo, hi)` box aspect (w / h), log-uniform.
         value: Fill for `mode=CONST`, in the output's units (after Normalize: normalised): a
             number or one per channel.
-        mode: [`fb.EraseMode`][forebay.EraseMode] of the fill.
+        mode: [`forebay.EraseMode`][forebay.EraseMode] of the fill.
 
     Raises:
         TypeError: `mode` is a string.

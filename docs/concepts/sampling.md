@@ -1,14 +1,14 @@
 # Sampling and balance
 
 A plan decides *what* an epoch holds: which rows, how often each, and what a single batch may contain.
-Those are three separate questions, answered by three arguments of [`fb.Plan`][forebay.Plan]:
+Those are three separate questions, answered by three arguments of [`forebay.Plan`][forebay.Plan]:
 
 | question | argument | example |
 |---|---|---|
 | which rows take part? | `where=` | `"split == 'train' and quality > 0.3"` |
-| how often is each used? | `weights=`, `epoch_size=` | `fb.Balance("label")` |
-| what may one batch hold? | `rule=` | `fb.PerBatch("label", k=4)` |
-| all of it, spelled out per epoch | `order=` | `fb.Order(curriculum)` ([below](#an-explicit-order-order)) |
+| how often is each used? | `weights=`, `epoch_size=` | `forebay.Balance("label")` |
+| what may one batch hold? | `rule=` | `forebay.PerBatch("label", k=4)` |
+| all of it, spelled out per epoch | `order=` | `forebay.Order(curriculum)` ([below](#an-explicit-order-order)) |
 
 All three are planned ahead, like everything else in a plan: nothing is read to evaluate them, they are
 deterministic, resume is exact, and [`Pipeline.plan_view`][forebay.Pipeline.plan_view] shows their effect
@@ -29,10 +29,10 @@ one video, so which *clips* are drawn is a second question, answered by `Plan(un
 | `units=` | an item is | use |
 |---|---|---|
 | `None` | a whole video (a random clip inside it) | one clip per video per epoch |
-| [`fb.Segments(len, stride)`][forebay.Segments] | a `len`-second span every `stride` seconds of every video | long videos weigh more |
-| [`fb.UnitTable`][forebay.UnitTable] | an explicit `(video, start, end)` | scenes, events, test-time multi-view ([`UnitTable.multiview`][forebay.UnitTable.multiview]) |
-| [`fb.Intervals(set)`][forebay.Intervals] | an interval of an annotation set | captions, actions, tracks |
-| [`fb.Windows(seconds, stride, within=)`][forebay.Windows] | fixed windows over each video, or over each interval of a set | windows of annotated actions |
+| [`forebay.Segments(len, stride)`][forebay.Segments] | a `len`-second span every `stride` seconds of every video | long videos weigh more |
+| [`forebay.UnitTable`][forebay.UnitTable] | an explicit `(video, start, end)` | scenes, events, test-time multi-view ([`UnitTable.multiview`][forebay.UnitTable.multiview]) |
+| [`forebay.Intervals(set)`][forebay.Intervals] | an interval of an annotation set | captions, actions, tracks |
+| [`forebay.Windows(seconds, stride, within=)`][forebay.Windows] | fixed windows over each video, or over each interval of a set | windows of annotated actions |
 
 With units, `where`, `weights` and `rule` are over *units*: a unit has its video's attributes, its
 interval's columns, `seconds` (its length) and `row` (its video, as a category: `Distinct("row")` puts
@@ -62,8 +62,8 @@ else raises `ValueError`. Categories compare by name (`kind == 'cat'`) or code, 
 the plan raises.
 
 ```python
-fb.Plan(ds, where="split == 'train' and quality > 0.3")
-fb.Plan(ds, where="kind in ['dog', 'fox'] or 'ball' in objects")
+forebay.Plan(ds, where="split == 'train' and quality > 0.3")
+forebay.Plan(ds, where="kind in ['dog', 'fox'] or 'ball' in objects")
 ```
 
 ## How often: weights and the epoch
@@ -86,10 +86,10 @@ first items of the next ([Epochs](model.md#epochs)). The tables below count each
 
 | term | weight of a row | what it is for |
 |---|---|---|
-| [`fb.Balance(attr, alpha=0)`][forebay.Balance] | `n_g ** (alpha - 1)` for its group of size `n_g`, so group `g`'s share of uses is `~ n_g ** alpha` | alpha 0: every group equally often; 1: as stored; 0.5: temperature sampling |
-| [`fb.Mixture(attr, proportion= / repeat= / count=)`][forebay.Mixture] | exactly one of: shares of the epoch per group, expected uses of each row of a group, uses of the whole group | name the groups you care about, leave the rest |
-| [`fb.RepeatFactor(attr, thresh)`][forebay.RepeatFactor] | `max(1, sqrt(thresh / f))`, `f` the share of rows with the value | LVIS repeat-factor sampling: rare classes repeated, nothing dropped |
-| [`fb.Weight(attr)`][forebay.Weight] | the numeric attribute (NaN counts as 0) | quality scores, importance weights |
+| [`forebay.Balance(attr, alpha=0)`][forebay.Balance] | `n_g ** (alpha - 1)` for its group of size `n_g`, so group `g`'s share of uses is `~ n_g ** alpha` | alpha 0: every group equally often; 1: as stored; 0.5: temperature sampling |
+| [`forebay.Mixture(attr, proportion= / repeat= / count=)`][forebay.Mixture] | exactly one of: shares of the epoch per group, expected uses of each row of a group, uses of the whole group | name the groups you care about, leave the rest |
+| [`forebay.RepeatFactor(attr, thresh)`][forebay.RepeatFactor] | `max(1, sqrt(thresh / f))`, `f` the share of rows with the value | LVIS repeat-factor sampling: rare classes repeated, nothing dropped |
+| [`forebay.Weight(attr)`][forebay.Weight] | the numeric attribute (NaN counts as 0) | quality scores, importance weights |
 
 `Balance` and `Mixture(proportion=)` are *relative*: they redistribute a fixed number of uses.
 `RepeatFactor` and `Mixture(repeat=, count=)` are *absolute*: they add uses (a rare row repeated is an
@@ -142,7 +142,7 @@ where='quality > 0.5'       207 uses, 207 different rows, mean quality 0.75
 ### Tags
 
 An item with several tags belongs to several groups. `Balance(multi=)` and `RepeatFactor` say how that is
-resolved. `Balance` with `fb.Multi.RAREST` (default) weights an item by its rarest tag; `fb.Multi.SUM`
+resolved. `Balance` with `forebay.Multi.RAREST` (default) weights an item by its rarest tag; `forebay.Multi.SUM`
 sums over its tags, so every tag gets an equal share of draws spread over the items that contain it
 (mmdet3d's CBGS: [av2_cbgs](../examples/av2_cbgs.md)); items without tags get weight 0 under `SUM`.
 `RepeatFactor` takes the largest factor over an item's tags, as detectron2 does
@@ -170,7 +170,7 @@ to 160 uses); the classes end up near, not at, equal shares.
 Terms multiply, per row, and the product is then scaled to the epoch size:
 
 ```python
-fb.Plan(ds, weights=fb.Balance("kind") * fb.Mixture("origin", proportion={"internal": 0.5}))
+forebay.Plan(ds, weights=forebay.Balance("kind") * forebay.Mixture("origin", proportion={"internal": 0.5}))
 ```
 
 This is a product of two per-row weights, not a joint constraint, so the result balances both
@@ -207,15 +207,15 @@ the same with epoch_size=400
 ## What a batch may hold: rules
 
 A rule constrains each batch by an attribute. It needs a pool of items to choose from, so rules are
-composed from a window plan ([`fb.Window`][forebay.Window]): blocks of storage-adjacent rows are read
+composed from a window plan ([`forebay.Window`][forebay.Window]): blocks of storage-adjacent rows are read
 whole into a resident pool, batches are composed from it, and a read can serve a row several times
 ([Shuffling and IO cost](shuffle.md#window-plans)). Rules are deterministic like everything else.
 
 | rule | every batch | use |
 |---|---|---|
-| [`fb.Distinct(attr)`][forebay.Distinct] | has at most one item per value of `attr` | one clip per video |
-| [`fb.Homogeneous(attr)`][forebay.Homogeneous] | comes from one value of `attr` | buckets: shape, duration, orientation, task |
-| [`fb.PerBatch(attr, k=K)`][forebay.PerBatch] | has `batch / K` values of `attr` with `K` items each | P x K sampling for metric learning |
+| [`forebay.Distinct(attr)`][forebay.Distinct] | has at most one item per value of `attr` | one clip per video |
+| [`forebay.Homogeneous(attr)`][forebay.Homogeneous] | comes from one value of `attr` | buckets: shape, duration, orientation, task |
+| [`forebay.PerBatch(attr, k=K)`][forebay.PerBatch] | has `batch / K` values of `attr` with `K` items each | P x K sampling for metric learning |
 
 `attr=None` means the rows' labels. [`policy=`][forebay.RulePolicy] says what to do with a use the pool
 cannot place: `CARRY` (default) carries it to later batches, `RELAX` places it in a batch that breaks the
@@ -267,7 +267,7 @@ image orientation, as detectron2's aspect-ratio grouping) and [av2_cbgs](../exam
 ## An explicit order: `order=`
 
 When the order itself is the point (a curriculum, an order computed by another tool, a recorded order to
-replay), give it directly: [`fb.Order`][forebay.Order] holds each epoch's sequence of rows, in delivery
+replay), give it directly: [`forebay.Order`][forebay.Order] holds each epoch's sequence of rows, in delivery
 order, repeats and omissions allowed. It replaces `shuffle`, `where`, `weights` and `epoch_size` (filter,
 weight and shuffle inside it); everything else about the plan stays: steps of `batch` rows, rank slices,
 [`last=`](model.md#epochs), resume and `plan_view`.
@@ -283,7 +283,7 @@ epoch 1: {'cat': 240, 'dog': 100, 'fox': 100, 'owl': 20}
 rows of step 0: [12, 7, 399, 7]
 ```
 
-`fb.Order(seq)` is the same sequence every epoch; `fb.Order(fn)` calls `fn(epoch, rng, attrs)` for each
+`forebay.Order(seq)` is the same sequence every epoch; `forebay.Order(fn)` calls `fn(epoch, rng, attrs)` for each
 epoch's. The function must depend only on its arguments, because every data-parallel rank calls it on its
 own, a resumed run calls it again, and the lanes call it ahead of the epoch: `rng` is seeded by
 `(Plan.seed, epoch)` and `attrs` are the dataset's attributes (`pipe.attributes()`). A function that
@@ -291,8 +291,8 @@ reads training state (the latest losses) breaks that; to steer sampling from tra
 between runs or epochs from data you saved, so the function stays a function of the epoch.
 
 The entries are rows: positions in the manifest, as `batch["row"]` and `plan_view` show them.
-[`fb.row_keys(ds)`][forebay.row_keys] gives each row's key (the path it was indexed from, or its `id`),
-and `fb.Order.from_keys(...)` takes keys instead of rows, for orders made outside forebay; a key that
+[`forebay.row_keys(ds)`][forebay.row_keys] gives each row's key (the path it was indexed from, or its `id`),
+and `forebay.Order.from_keys(...)` takes keys instead of rows, for orders made outside forebay; a key that
 names no row raises `KeyError`. On a plan with `units=` the entries are unit ids: indexes into a
 [`UnitTable`][forebay.UnitTable] (with `attrs` per unit: its video's attributes and the table's `row`,
 `start`, `end`) or the units of `Intervals` / `Windows`. An order does not combine with window plans,
@@ -310,7 +310,7 @@ Resuming late in a run calls the function once per earlier epoch to count their 
 ## Budget batching
 
 A fixed batch size is the wrong thing when items differ greatly in cost: speech clips of 1 to 30 s, for
-one. [`fb.Budget`][forebay.Budget] (Lhotse's `DynamicBucketingSampler`, NeMo) sizes each batch by a budget
+one. [`forebay.Budget`][forebay.Budget] (Lhotse's `DynamicBucketingSampler`, NeMo) sizes each batch by a budget
 instead. Pass it to `Pipeline.audio(budget=)`: every batch holds as many clips of one duration bucket as
 fit in `seconds`, and `Plan.batch` becomes the cap on clips per batch.
 

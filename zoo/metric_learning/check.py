@@ -11,14 +11,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _harness import Report, expected_tv, frequencies, tv  # noqa: E402
 
-import forebay as fb  # noqa: E402
+import forebay  # noqa: E402
 import forebay_loader  # noqa: E402
 import reference  # noqa: E402
 
 uri = sys.argv[1]
 M, B = 4, 64
 r = Report("metric_learning")
-labels = np.asarray(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B)).image().attributes()["label"], np.int64)
+labels = np.asarray(forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=B)).image().attributes()["label"], np.int64)
 C = len(np.unique(labels))
 ref = reference.batches(labels, M, B, seed=0)
 E = len(ref)

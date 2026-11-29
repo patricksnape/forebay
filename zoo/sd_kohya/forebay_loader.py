@@ -1,11 +1,11 @@
 """forebay: the same fine-tuning input. Per-subset num_repeats are integer weights (each image that
-many uses per epoch); aspect buckets are kohya's resolutions with crop=fb.Crop.COVER (resize to cover the
+many uses per epoch); aspect buckets are kohya's resolutions with crop=forebay.Crop.COVER (resize to cover the
 bucket, centre trim, flip p 0.5), bucket_of = kohya's assignment (nearest |w/h - bucket w/h|;
 forebay's own nearest uses log aspect and agrees on ~99%); captions through .text in kohya's order:
 CaptionDropout, TagShuffle(keep 1), TagDropout(keep 1)."""
 import numpy as np
 
-import forebay as fb
+import forebay
 import reference as K
 
 RESOS = K.make_bucket_resolutions((512, 512), 256, 1024, 64)
@@ -18,12 +18,12 @@ def kohya_buckets(attrs):
 
 
 def pipeline(uri: str, batch: int = 8, seed: int = 0, native_buckets: bool = False):
-    ds = fb.Dataset(uri)
-    a = fb.Pipeline(fb.Plan(ds, batch=1)).image().attributes()
+    ds = forebay.Dataset(uri)
+    a = forebay.Pipeline(forebay.Plan(ds, batch=1)).image().attributes()
     names = a.names["subset"]
     reps = np.asarray([REPEATS[names[c]] for c in a.values["subset"]], float)
-    plan = fb.Plan(ds, batch=batch, seed=seed, weights=tuple(reps), epoch_size=float(reps.sum()))
-    return (fb.Pipeline(plan)
-            .image(size=512, buckets=[(h, w) for w, h in RESOS], crop=fb.Crop.COVER, flip=True,
+    plan = forebay.Plan(ds, batch=batch, seed=seed, weights=tuple(reps), epoch_size=float(reps.sum()))
+    return (forebay.Pipeline(plan)
+            .image(size=512, buckets=[(h, w) for w, h in RESOS], crop=forebay.Crop.COVER, flip=True,
                    bucket_of=None if native_buckets else kohya_buckets(a.values).tolist())
-            .text("caption", fb.CaptionDropout(0.05), fb.TagShuffle(keep=1), fb.TagDropout(0.1, keep=1)))
+            .text("caption", forebay.CaptionDropout(0.05), forebay.TagShuffle(keep=1), forebay.TagDropout(0.1, keep=1)))
