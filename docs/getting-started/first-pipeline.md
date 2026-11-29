@@ -48,8 +48,7 @@ job. `shuffle=` chooses how random the order is and what that costs in reads
 ([Shuffling and IO cost](../concepts/shuffle.md)).
 
 **Pipeline** decides how each step is produced: `.image(size=224)` decodes and random-resized-crops
-each image to 224×224 (the default `crop=forebay.Crop.RANDOM_RESIZED`, as torchvision's
-`RandomResizedCrop`), `.augment(...)` runs the augmentations as fused GPU kernels on the whole batch,
+each image to 224×224, `.augment(...)` runs the augmentations as fused GPU kernels on the whole batch,
 and `.to_torch("cuda:0")` hands each batch over as PyTorch tensors.
 
 Iterating yields `(step, batch)`. `batch` is a dict: the lane's output (`image`) plus the dataset's
@@ -60,7 +59,16 @@ on the batch's ready event, so the CPU never blocks.
 ## Epochs
 
 Iterating `pipe` is a continuous stream of steps: it does not stop at the end of an epoch, so a training loop
-ends it (`break`, or a step count). Each epoch is a new order of the rows, drawn from the seed.
+ends it (`break`, or a step count).
+
+- **A new order each epoch.** The default shuffle draws a fresh permutation of the rows per epoch, from the
+  seed. Block shuffles (`forebay.Runs`, `forebay.Blocks`) keep the same groups of storage-adjacent rows, so
+  reads stay large, and reshuffle which groups share a batch and in what order. `forebay.Shuffle.NONE` is
+  storage order every epoch ([Shuffling and IO cost](../concepts/shuffle.md)).
+- **New augmentations each epoch.** Every random draw (a crop, a flip, a jitter) is a function of the seed
+  and the sample's position in the stream, which keeps increasing, so an image is cropped differently each
+  time it comes round. The same seed gives the same epochs on any machine, and a resumed run continues
+  with exactly the draws it would have had.
 
 - **The last step of an epoch.** When the epoch's length is not a multiple of the batch, the default,
   `forebay.Last.WRAP`, fills the last step with the first items of the next epoch, so every batch is full
