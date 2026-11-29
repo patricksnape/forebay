@@ -409,3 +409,50 @@
 .fb-key.fb-gap {
   background: var(--md-default-fg-color--lightest);
 }
+
+/* Cards (Where batches go: the lanes on the CPU). */
+.fb-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  gap: 0.8rem;
+  margin: 1rem 0;
+}
+
+.md-typeset .fb-card {
+  padding: 0.7rem 0.9rem;
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-top: 3px solid var(--fb-teal-dark);
+  border-radius: 8px;
+  font-size: 0.7rem;
+}
+
+.md-typeset .fb-card p {
+  margin: 0.4rem 0 0;
+}
+
+.md-typeset .fb-card p:first-child {
+  margin-top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.fb-badge {
+  padding: 0.05rem 0.45rem;
+  border-radius: 999px;
+  background: var(--md-default-fg-color--lightest);
+  color: var(--md-default-fg-color--light);
+  font-size: 0.6rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.fb-badge.fb-same {
+  background: #12dccb33;
+  color: var(--fb-teal-dark);
+}
+
+[data-md-color-scheme="slate"] .fb-badge.fb-same {
+  color: var(--fb-teal);
+}

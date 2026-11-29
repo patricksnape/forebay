@@ -28,17 +28,59 @@ for step, batch in pipe:
 
 The arrays view the lane's memory (no copy) and go back to the lane once you drop them.
 
-### What runs on the CPU, and how close it is to the GPU
+### What runs on the CPU
 
-| part | what it does on the CPU (the parameter) | compared with the GPU |
-|---|---|---|
-| [`.image`][forebay.Pipeline.image] | [decode](../guides/images.md#decoding-and-resizing) the JPEG / PNG; [crop](../guides/images.md#crop-modes) (`crop=`) and [resize](../guides/images.md#decoding-and-resizing) to `size=`; [letterbox](../guides/images.md#crop-modes) (`letterbox=True`: fit inside `size` with black bars); [aspect buckets](../guides/images.md#aspect-buckets) (`buckets=`: one output size per batch, by aspect ratio); [detection canvases](../guides/images.md#detection-canvases) (`crop=forebay.Crop.SHORT_EDGE`) | identical to `resize=`[`forebay.Resize.CPU`][forebay.options.Resize]; within a few levels of the GPU resize kernel (under one on average) |
-| [`.video`][forebay.Pipeline.video] | [decode](../guides/video.md#decode-paths) H.264, HEVC and AV1 with libavcodec / dav1d (`decode=`); [convert to RGB and resize](../guides/video.md#crops-fit-and-sizes) to `size=` | at most one level, on a few pixels |
-| [`.audio`][forebay.Pipeline.audio] | [decode](../guides/audio.md); downmix (`mono=True`: the channels mixed into one); resample to `rate=` Hz | identical |
-| [`.tensor`][forebay.Pipeline.tensor] | streamed into the batch | identical |
-| [`.patches`][forebay.Pipeline.patches] | decompress the volume's [chunks](../guides/ingest.md#volumes) and [assemble each patch](../guides/augment.md#patches-3d) | identical |
-| [`.augment`][forebay.Pipeline.augment], [`.geometric`][forebay.Pipeline.geometric], [`.mixup`][forebay.Pipeline.mixup], [`.mosaic`][forebay.Pipeline.mosaic], [`.heatmaps`][forebay.Pipeline.heatmaps] | Rust, over all cores, with [the GPU's random draws](../guides/augment.md#determinism) | integer outputs identical; float within rounding ([Augmentation on the CPU](../guides/augment.md#on-the-cpu)) |
-| [`.map`][forebay.Pipeline.map], [`.text`][forebay.Pipeline.text], [`.offsets`][forebay.Pipeline.offsets] | on the CPU either way | identical |
+Every lane and built-in stage: what each does, and how its CPU output compares with the GPU's (in 8-bit pixel levels).
+
+<div class="fb-cards" markdown>
+
+<div class="fb-card" markdown>
+**[`.image`][forebay.Pipeline.image]** <span class="fb-badge">vs GPU: ≤ a few levels</span>
+
+Decodes JPEG / PNG, [crops](../guides/images.md#crop-modes) (`crop=`) and resizes to `size=`; or fits
+inside it with black bars (`letterbox=True`), or picks a size per batch by aspect ratio
+([`buckets=`](../guides/images.md#aspect-buckets)). Identical to `resize=forebay.Resize.CPU`.
+</div>
+
+<div class="fb-card" markdown>
+**[`.video`][forebay.Pipeline.video]** <span class="fb-badge">vs GPU: ≤ 1 level</span>
+
+Decodes H.264, HEVC and AV1 clips ([`decode=`](../guides/video.md#decode-paths)), converts them to RGB and
+resizes to `size=`.
+</div>
+
+<div class="fb-card" markdown>
+**[`.audio`][forebay.Pipeline.audio]** <span class="fb-badge fb-same">vs GPU: identical</span>
+
+Decodes, mixes the channels into one (`mono=True`) and resamples to `rate=` Hz.
+</div>
+
+<div class="fb-card" markdown>
+**[`.tensor`][forebay.Pipeline.tensor]** <span class="fb-badge fb-same">vs GPU: identical</span>
+
+Streams precomputed tensors (latents, embeddings) straight into the batch.
+</div>
+
+<div class="fb-card" markdown>
+**[`.patches`][forebay.Pipeline.patches]** <span class="fb-badge fb-same">vs GPU: identical</span>
+
+Decompresses 3D volumes' [chunks](../guides/ingest.md#volumes) and assembles each
+[patch](../guides/augment.md#patches-3d).
+</div>
+
+<div class="fb-card" markdown>
+**Built-in stages** <span class="fb-badge fb-same">vs GPU: integers identical</span>
+
+[`.augment`][forebay.Pipeline.augment], [`.geometric`][forebay.Pipeline.geometric],
+[`.mixup`][forebay.Pipeline.mixup], [`.mosaic`][forebay.Pipeline.mosaic],
+[`.heatmaps`][forebay.Pipeline.heatmaps]: Rust over all cores with
+[the GPU's random draws](../guides/augment.md#determinism). Float outputs within rounding.
+</div>
+
+</div>
+
+[`.map`][forebay.Pipeline.map], [`.text`][forebay.Pipeline.text] and [`.offsets`][forebay.Pipeline.offsets]
+run on the CPU either way.
 
 `decode=` ([`forebay.VideoDecode`][forebay.options.VideoDecode]) and `resize=` ([`forebay.Resize`][forebay.options.Resize]) default to `AUTO`, which picks the CPU path here and the GPU path on a GPU, so the
 same code runs in both places. [`pipe.explain()`][forebay.Pipeline.explain] says the pipeline ran on the CPU and what its lanes would use
