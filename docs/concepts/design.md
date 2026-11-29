@@ -86,29 +86,73 @@ RAM-resident data, not the default.
 
 ## Why Lance
 
-The engine reads a **manifest**. For every row, it holds the byte ranges of the row's media and its small
-columns (labels, sizes, durations). Any container that can say where a sample's bytes are works with it:
-plain files ([`forebay.index.files`][forebay.index.files], [`forebay.index.table`][forebay.index.table]),
-WebDataset tar shards and TFRecord files indexed in place, and bakes
-([Getting data in](../guides/ingest.md)).
+Two decisions sit behind forebay's storage: the format it writes when it creates a dataset, and the
+**manifest** its engine reads instead of reading that format directly.
 
-When forebay writes a dataset itself, as the Lance ingesters and every bake do, it writes
-[Lance](https://lance.org). Lance is the open format that does all of the following at once:
+### The format forebay writes
 
-- **Random access to large blobs.** A row's image or video is stored as a blob: its bytes sit in a packed
-  file, addressable by byte range, with no scan or decompression of anything around them. Parquet keeps
-  media inside the compressed pages of row groups. A tar shard has no index or columns of its own, so
-  forebay builds one when it indexes shards.
-- **Packing.** Many blobs go into a few large objects, back to back, so a bake in plan order becomes
-  contiguous ranges. The plan-first design needs exactly that.
-- **Metadata next to the media.** Labels, captions, annotations and the bake's provenance (`source_row`)
-  are columns of the same table. DuckDB, Polars and pandas can read them, and they are what forebay's own
-  `where` filters and weights see.
-- **Versions and appends,** on local disks and object stores alike.
+The rest of the design asks four things of a dataset format:
 
-forebay does not use Lance's reader in the training path. The manifest builder reads Lance's metadata once
-to learn where each blob is. After that, the lanes issue their own ranged reads into their own pinned
-buffers, so a Lance dataset reads as fast as raw ranged requests to a plain file. Measured while this was
-designed (4 MiB blobs, a store with 20 ms latency), Lance's own reader reached about 92% of that speed when
-its calls were pipelined. Going through the manifest therefore costs nothing and removes Lance from the
-hot path.
+- **A sample's media is one byte range.** Reading an image or a clip must be a single ranged request, with
+  no scan or decompression of anything around it.
+- **Media packs into large objects in an order forebay chooses.** A bake writes samples in plan order so
+  that the next steps' reads are contiguous ranges of a few objects.
+- **Metadata lives next to the media as columns.** Labels, captions, sizes and a bake's provenance must be
+  readable by ordinary tools, not locked in a sidecar.
+- **Versions and appends work on object stores,** so a training run reads a fixed snapshot while the
+  dataset grows.
+
+The common alternatives each miss one of these:
+
+| format | what it lacks |
+|---|---|
+| a file per sample | packing: every sample is its own object and its own request |
+| WebDataset tar shards, TFRecord | random access and columns: no index, so a reader starts at the front, and metadata is per sample, not columnar |
+| Parquet | byte-range media: media sits inside the compressed pages of row groups, so one image costs a page fetch and decode |
+| [Lance](https://lance.org) | nothing on this list |
+
+Lance stores media in blob columns. A small blob is stored inline with the row; larger ones are written
+back to back into packed sidecar files of up to 1 GiB, and each row records where its bytes are. By
+default Lance gives every blob above about 4 MiB an object of its own, which would turn a bake of video
+clips back into one object per sample. forebay's writers raise that threshold so that every blob packs: in
+a test with clips of 2 to 6 MB, 254 of 255 consecutive clips were contiguous, against 58 with the default.
+
+forebay reads the other formats too, indexed in place ([Getting data in](../guides/ingest.md)). It writes
+Lance when it writes a dataset itself: the Lance ingesters and every bake.
+
+### Why the engine reads a manifest
+
+Lance can answer queries over its tables, so a fair question is why forebay builds its own manifest (a
+directory of Feather files next to the data, described in [The manifest](manifest.md)) instead of asking
+Lance at run time. There are four reasons.
+
+**One engine for every source.** Files, tar shards and TFRecords have no Lance table. Indexing them writes
+the same manifest that a Lance dataset gets, so the planner and the lanes never branch on where the data
+came from.
+
+**The plan needs every row, not a filtered subset.** Before step 0, the planner computes the whole order:
+the permutation, which rows share a block because their bytes are adjacent, windows, weights and batch
+budgets. That needs every row's byte range and the small columns that `where`, weights and balance read. A
+query that returns matching rows does not save that work; the planner reads the full table either way. The
+manifest is that table in Arrow's own layout. Each machine decompresses it once into a local cache and
+memory-maps it, so it opens without parsing, and every rank on the machine shares one copy through the
+page cache.
+
+**The hot path is plain ranged reads.** Where a blob's bytes live depends on its storage kind, and the
+logic that resolves it is Lance's. The manifest builder runs that logic once, through the Lance library,
+and writes down `(object, offset, length)` for every row. The lanes then issue their own reads into their
+own pinned buffers, through forebay's scheduler, which merges nearby ranges into one request, splits large
+ones into parallel parts and adapts its concurrency to the store. In a test against a store with 20 ms of
+latency and 4 MiB blobs, Lance's own reader reached 77% of the speed of raw ranged reads for random rows and
+65% for sequential ones, because each batched call waits for its slowest read. Pipelining several calls
+raised that to about 92%. Reading through the manifest runs at the raw speed by construction.
+
+**A run reads one version.** A manifest is built for one version of the dataset
+([`forebay.lance.build_manifest`][forebay.lance.build_manifest] takes the version to pin, by default the
+latest). Appends and compactions after that do not change what a running job reads; rebuilding the
+manifest picks them up. Lance keeps an old version's files until its cleanup removes them, so cleanup must
+not remove a version that a job is still reading.
+
+The Lance dataset stays an ordinary Lance table. Query it with Lance, DuckDB or Polars for analysis; the
+manifest carries only the columns that planning needs (chosen when it is built), and forebay's own
+`where` filters and [`plan_view`](../guides/plan-view.md) queries run on those.

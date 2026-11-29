@@ -26,6 +26,9 @@ tables that any Arrow reader opens, including pyarrow, polars and DuckDB. They a
 Parquet. Arrow IPC stores the columns in their in-memory layout, so opening a dataset of millions of rows
 decompresses a few columns and parses nothing row by row.
 
+
+For why forebay keeps its own manifest instead of querying a Lance dataset at run time, see
+[Design](design.md#why-the-engine-reads-a-manifest).
 ## rows.arrow: one row per sample
 
 <div class="fb-sheet" markdown="0">
