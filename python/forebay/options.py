@@ -638,7 +638,7 @@ class Encoder(Option):
     X264 = "x264"
     """libx264, on the CPU (in an ffmpeg program: `fb.Video(ffmpeg=)`)."""
     NVENC = "nvenc"
-    """NVENC, on the GPU (in-process; the CUDA build)."""
+    """NVENC, on the GPU (in-process; an NVIDIA GPU)."""
 
 
 class X264Preset(Option):

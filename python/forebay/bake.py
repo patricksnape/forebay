@@ -693,8 +693,6 @@ def _video_frames(data: bytes, k: int, size: tuple[int, int] | None = None) -> l
     """The first `k` frames of the video in `data` as RGB `[H, W, 3]`, area-resized to `size` `(width, height)`."""
     from forebay import _forebay
 
-    if not hasattr(_forebay, "decode_video_frames"):
-        raise RuntimeError("checking a baked video decodes it: forebay's CUDA build")
     return [np.frombuffer(b, np.uint8).reshape(h, w, 3) for b, w, h in _forebay.decode_video_frames(data, k, size)]
 
 

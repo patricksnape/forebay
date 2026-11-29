@@ -64,32 +64,36 @@ jobs:
           cuda: "13.3.1"
           method: network
           sub-packages: '["nvcc", "nvtx", "nvrtc"]'
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libavcodec-dev libavutil-dev pkg-config clang libclang-dev cmake ninja-build nasm
-      - name: libjpeg-turbo 3 (turbojpeg-sys needs >= 3.0; Ubuntu 24.04 ships 2.1)
-        run: |
-          curl -sSfL https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.1/libjpeg-turbo-3.2.1.tar.gz | tar xz
-          cmake -S libjpeg-turbo-3.2.1 -B /tmp/ljt -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local -DENABLE_STATIC=OFF
-          cmake --build /tmp/ljt && sudo cmake --install /tmp/ljt && sudo ldconfig
-          rm -rf libjpeg-turbo-3.2.1
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config clang libclang-dev cmake ninja-build nasm meson protobuf-compiler
+      # The release wheels' own native dependencies (LGPL FFmpeg with NVENC, dav1d, libjpeg-turbo 3), cached by the
+      # script's contents.
+      - uses: actions/cache@v4
+        with:
+          path: ~/forebay-deps
+          key: forebay-deps-${{ runner.os }}-${{ hashFiles('ci/release/build-deps.sh') }}
+      - run: ci/release/build-deps.sh ~/forebay-deps
+      - run: |
+          echo "PKG_CONFIG_PATH=$HOME/forebay-deps/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$HOME/forebay-deps/lib" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy -p forebay-codec -p forebay-image -p forebay-cuda -p forebay-engine -p forebay-python --features forebay-python/cuda --all-targets -- -D warnings
-      - run: cargo test -p forebay-codec -p forebay-image -p forebay-cuda -p forebay-engine
+      - run: cargo clippy -p forebay-codec -p forebay-image -p forebay-cuda -p forebay-engine -p forebay-encode -p forebay-python --all-targets -- -D warnings
+      - run: cargo test -p forebay-codec -p forebay-image -p forebay-cuda -p forebay-engine -p forebay-encode
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: CUDA wheel, Python tests (GPU tests skip)
+      - name: The wheel, Python tests (GPU tests skip)
         run: |
           pip install maturin pytest numpy
-          cd python && maturin build --release --features cuda -o ../wheels && cd ..
+          cd python && maturin build --release -o ../wheels && cd ..
           pip install wheels/*.whl
           cd /tmp && python -m pytest -q $GITHUB_WORKSPACE/python/tests
-      # The stub of the native module (forebay/_forebay.pyi) describes the CUDA build: stubtest against
-      # this wheel (the non-CUDA build lacks the engine classes).
+      # The stub of the native module (forebay/_forebay.pyi): stubtest against this wheel.
       - run: pip install mypy && cd /tmp && MYPYPATH=$GITHUB_WORKSPACE/python python -m mypy.stubtest forebay._forebay --mypy-config-file $GITHUB_WORKSPACE/python/pyproject.toml
 
+  # Types: the Python layer passes mypy --strict (python/pyproject.toml); the extension's types are its stub.
   python:
     runs-on: ubuntu-latest
     steps:
@@ -97,11 +101,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
-      - uses: dtolnay/rust-toolchain@stable
-      - run: pip install ./python[test]
-      - run: pytest python/tests
-      # Types: the Python layer passes mypy --strict (python/pyproject.toml).
-      - run: pip install mypy torch --extra-index-url https://download.pytorch.org/whl/cpu
+      - run: pip install mypy numpy torch --extra-index-url https://download.pytorch.org/whl/cpu
       - run: cd python && mypy
 
   docs:

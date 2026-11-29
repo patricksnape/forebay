@@ -67,7 +67,7 @@ def encode_video(path: str, dst: str, gop: float | None = None, short_side: int 
     A keyframe every `gop` seconds (on a fixed time grid, no scene-cut keyframes), short side scaled to
     `short_side`, audio copied. encoder fb.Encoder.X264 (default: libx264 `preset` (fb.X264Preset, default
     VERYFAST), CRF `crf`, run in the program `ffmpeg`: libx264 is GPL) or NVENC (in-process: preset p4, constant
-    quality `crf`, forced keyframes as IDRs; the CUDA build)."""
+    quality `crf`, forced keyframes as IDRs; an NVIDIA GPU)."""
     from forebay import _forebay
     from forebay.options import Encoder, X264Preset
 

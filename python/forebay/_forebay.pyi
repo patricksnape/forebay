@@ -593,7 +593,7 @@ def mosaic_tables(spec: MosaicSpec, seed: int, positions: Sequence[int], sizes: 
 def mosaic_draws(spec: MosaicSpec, seed: int, positions: Sequence[int]) -> dict[str, _Arr]: ...
 
 # ---------------------------------------------------------------------------------------------
-# NVDEC decoding and Triton kernels (cuda.rs; CUDA builds only).
+# NVDEC decoding and Triton kernels (cuda.rs; their GPU work needs an NVIDIA driver).
 
 @final
 class VideoDecoder:
@@ -620,7 +620,7 @@ def cuda_compute_capability(device: int) -> tuple[int, int]: ...
 def cuda_driver_present() -> bool:
     """Return whether an NVIDIA driver (`libcuda.so.1`) can be loaded; no GPU work is done.
 
-    The CUDA build imports without a driver; GPU lanes and stages raise `RuntimeError` then."""
+    forebay imports without a driver; GPU lanes and stages raise `RuntimeError` then."""
 
 
 class _CudaProbe(TypedDict):
@@ -656,7 +656,7 @@ def register_triton_kernel(name: str, cubin: bytes, meta: str) -> None: ...
 def triton_kernel_source(name: str) -> Literal["runtime", "baseline"]: ...
 
 # ---------------------------------------------------------------------------------------------
-# Lanes, planners and executors (engine.rs; CUDA builds only).
+# Lanes, planners and executors (engine.rs).
 
 @final
 class GpuTensor:

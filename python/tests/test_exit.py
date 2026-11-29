@@ -32,7 +32,7 @@ def test_open_iterator_at_exit_cpu(tmp_path):
 
 
 @pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA,
-                    reason="needs FOREBAY_GPU_TESTS=1 and a CUDA build of forebay")
+                    reason="needs FOREBAY_GPU_TESTS=1 and an NVIDIA platform (not macOS)")
 def test_open_iterator_at_exit_gpu(tmp_path):
     pytest.importorskip("torch")
     r = _run(_folder(tmp_path), '.to_torch("cuda:0", threads=2)')

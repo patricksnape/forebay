@@ -1,5 +1,5 @@
 """.image(jpeg=fb.Jpeg.HARDWARE): batched nvJPEG workers (the GPU's JPEG engine, or GPU-hybrid batched decode on GPUs
-without one) sharing the decode queue with the CPU threads. GPU part: FOREBAY_GPU_TESTS=1 and a CUDA build."""
+without one) sharing the decode queue with the CPU threads. GPU part: FOREBAY_GPU_TESTS=1 and an NVIDIA GPU."""
 import os
 
 import numpy as np
@@ -9,7 +9,7 @@ import forebay as fb
 from forebay import _forebay
 
 gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA,
-                         reason="needs FOREBAY_GPU_TESTS=1 and a CUDA build of forebay")
+                         reason="needs FOREBAY_GPU_TESTS=1 and an NVIDIA platform (not macOS)")
 
 
 def test_hardware_needs_gpu_resize():

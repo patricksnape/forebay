@@ -14,8 +14,8 @@ PROJECT=${1:-/project}
 CUDA_VERSION=${CUDA_VERSION:-12-8}
 
 "$PROJECT/ci/release/build-deps.sh" /opt/forebay-deps
-rm -rf "$PROJECT/python/forebay/_bundled_licenses"
-cp -r /opt/forebay-deps/licenses "$PROJECT/python/forebay/_bundled_licenses"
+mkdir -p "$PROJECT/python/forebay/_bundled_licenses"
+cp -R /opt/forebay-deps/licenses/. "$PROJECT/python/forebay/_bundled_licenses/"
 
 case "$(uname -m)" in x86_64) repo=rhel8/x86_64 ;; aarch64) repo=rhel8/sbsa ;; *) echo "unsupported $(uname -m)"; exit 1 ;; esac
 dnf config-manager --add-repo "https://developer.download.nvidia.com/compute/cuda/repos/$repo/cuda-rhel8.repo"
@@ -36,7 +36,7 @@ export PATH="$HOME/.cargo/bin:/usr/local/cuda/bin:/opt/protoc/bin:$PATH" PROTOC=
 BASELINE=${FOREBAY_TRITON_BASELINE:-$PROJECT/.triton-baseline}
 PY=/opt/python/cp312-cp312/bin/python
 "$PY" -m pip install -q "maturin>=1.16,<2" numpy "triton==${TRITON_VERSION:-3.8.0}"
-(cd "$PROJECT/python" && env -u FOREBAY_TRITON_BASELINE "$PY" -m maturin build --profile wheel --features cuda \
+(cd "$PROJECT/python" && env -u FOREBAY_TRITON_BASELINE "$PY" -m maturin build --profile wheel \
     --auditwheel skip -o /tmp/forebay-first)
 "$PY" -m pip install -q /tmp/forebay-first/forebay-*.whl
 (cd / && "$PY" -m forebay.kernels.aot --baseline "$BASELINE")

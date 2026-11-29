@@ -13,7 +13,7 @@ from forebay import _forebay
 
 pytestmark = pytest.mark.skipif(not hasattr(_forebay, "ImageLane"), reason="needs forebay's engine")
 gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA,
-                         reason="needs FOREBAY_GPU_TESTS=1 and a CUDA build of forebay")
+                         reason="needs FOREBAY_GPU_TESTS=1 and an NVIDIA platform (not macOS)")
 ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
 
 N, B = 40, 8

@@ -22,8 +22,8 @@ from forebay import _forebay  # noqa: E402
 from forebay.tools.index_files import File, index_table  # noqa: E402
 
 cuda_platform = sys.platform.startswith("linux") or sys.platform == "win32"
-print("forebay", fb.__version__, "CUDA build" if _forebay.HAS_CUDA else "CPU build", "on", sys.platform)
-assert _forebay.HAS_CUDA == cuda_platform, "Linux and Windows wheels are the CUDA build; macOS's the CPU build"
+print("forebay", fb.__version__, "on", sys.platform, "(NVIDIA platform)" if _forebay.HAS_CUDA else "(no NVIDIA driver)")
+assert _forebay.HAS_CUDA == cuda_platform, "Linux and Windows drive NVIDIA GPUs; macOS has no NVIDIA driver"
 
 with tempfile.TemporaryDirectory() as d:
     rows = []
@@ -33,8 +33,9 @@ with tempfile.TemporaryDirectory() as d:
             f.write(bytes([i]) * 16)
         rows.append({"blob": p, "label": i % 4})
     index_table(os.path.join(d, "ds"), rows, files={"blob": File()})
-    pipe = fb.Pipeline(fb.Plan(fb.Dataset(os.path.join(d, "ds")), batch=8, seed=0, shuffle=fb.Runs(4))).python(
-        lambda s: {"v": np.frombuffer(s["blob"], np.uint8)[:1].copy()}, threads=2).to_numpy(0)
+    base = fb.Pipeline(fb.Plan(fb.Dataset(os.path.join(d, "ds")), batch=8, seed=0, shuffle=fb.Runs(4))).python(
+        lambda s: {"v": np.frombuffer(s["blob"], np.uint8)[:1].copy()}, threads=2)
+    pipe = base.to_numpy(0)
     view = pipe.plan_view(steps=4)
     assert len(view.sql("SELECT * FROM samples")) == 32
     try:
@@ -49,13 +50,13 @@ with tempfile.TemporaryDirectory() as d:
             assert "no NVIDIA driver found" in str(e), e
         else:
             raise AssertionError("a GPU lane ran without a driver")
-    if gpu:
-        it = iter(pipe)
-        for step, b in it:
-            assert sorted(int(v[0]) for v in b["v"]) == sorted(int(r) for r in b["row"])
-            if step == 3:
-                break
-        it.close()
+    # On the GPU where there is one, else on the CPU (every wheel has the engine).
+    it = iter(pipe if gpu else base.to_numpy())
+    for step, b in it:
+        assert sorted(int(v[0]) for v in b["v"]) == sorted(int(r) for r in b["row"])
+        if step == 3:
+            break
+    it.close()
 with tempfile.TemporaryDirectory() as d:
     uri = os.path.join(d, "ds.lance")
     schema = {"id": np.int64, "image": fl.Blob(), "label": np.int32, "caption": str, "kf": fl.List(np.float32)}
@@ -69,4 +70,4 @@ with tempfile.TemporaryDirectory() as d:
     lance_view = fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=3, seed=0)).python(
         lambda s: {"n": np.frombuffer(s["image"], np.uint8)[:0].copy()}, threads=1).to_numpy(0).plan_view(steps=1)
     assert len(lance_view.sql("SELECT * FROM samples")) == 3
-print("ok", "(iterated on the GPU)" if gpu else "(planned only: no GPU)")
+print("ok", "(iterated on the GPU)" if gpu else "(iterated on the CPU: no GPU)")

@@ -15,18 +15,20 @@ crate-type = ["cdylib"]
 [lints]
 workspace = true
 
+# One build on every platform: the engine and every CPU path; NVIDIA's libraries (driver, NVDEC, nvJPEG, nvCOMP)
+# are loaded at run time where present. No CUDA toolkit is needed (cudarc's fixed cuda-12000 bindings).
 [dependencies]
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py312"] }
 forebay-index = { workspace = true }
 forebay-manifest = { workspace = true }
 forebay-audio = { workspace = true }
-forebay-cuda = { workspace = true, optional = true }
-forebay-engine = { workspace = true, optional = true }
+forebay-cuda = { workspace = true }
+forebay-engine = { workspace = true }
 forebay-plan = { workspace = true, features = ["python"] }
-forebay-image = { workspace = true, optional = true }
-forebay-codec = { workspace = true, optional = true }
-forebay-core = { workspace = true, optional = true }
-forebay-cpu = { workspace = true, optional = true }
+forebay-image = { workspace = true }
+forebay-codec = { workspace = true }
+forebay-core = { workspace = true }
+forebay-cpu = { workspace = true }
 # HuggingFace tokenizers (tokenizer.json) for the text stage; fancy-regex: no C dependency.
 tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
 rayon = "1"
@@ -36,21 +38,14 @@ forebay-io = { workspace = true, features = ["object-store"] }
 forebay-columns = { workspace = true }
 # Lance datasets (forebay._forebay.lance): writing, reading, manifests.
 forebay-lance = { workspace = true, features = ["python"] }
-# Video encoding (src/encode.rs): x264 through an ffmpeg program in every build; NVENC in-process with `cuda`.
-forebay-encode = { workspace = true }
+# Video encoding (src/encode.rs): x264 through an ffmpeg program; NVENC in-process (an NVIDIA GPU).
+forebay-encode = { workspace = true, features = ["libav"] }
 object_store = { version = "0.14.2", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread"] }
 futures = "0.3"
 bytes = "1"
-cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "dynamic-loading", "cuda-12000"], optional = true }
+cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "dynamic-loading", "cuda-12000"] }
 
 [target.'cfg(windows)'.dependencies]
 # Host memory (src/host.rs).
 windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading"] }
-
-[features]
-default = []
-# The engine (lanes, stages), NVDEC decode + DLPack export. Builds without the CUDA toolkit (cudarc's fixed
-# cuda-12000 bindings); the driver is loaded at run time, and the CPU image lane needs none.
-cuda = ["dep:forebay-cuda", "dep:cudarc", "dep:forebay-engine", "dep:forebay-image", "dep:forebay-codec", "dep:forebay-core",
-        "dep:forebay-cpu", "forebay-encode/libav"]

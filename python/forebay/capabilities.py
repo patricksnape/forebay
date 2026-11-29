@@ -48,17 +48,17 @@ class Capabilities:
 
     Attributes:
         version: forebay's version.
-        cuda_build: The extension was built with the GPU paths (the Linux and Windows wheels).
+        nvidia: This platform can drive NVIDIA GPUs (Linux and Windows; not macOS).
         driver: An NVIDIA driver loads (`False`: the GPU paths are unavailable, the CPU paths work).
         gpus: The visible GPUs.
         cores: CPU cores this process may use (`forebay.host.cores()`).
         optional: Optional packages and programs: name to whether it is installed (`torch`, `jax`, `pyarrow`,
-            `triton` for your own kernels, `ffmpeg` for re-encoding when baking).
+            `triton` for your own kernels, `ffmpeg` for x264 re-encodes).
         problems: Why the GPU paths are unavailable, when they are.
     """
 
     version: str
-    cuda_build: bool
+    nvidia: bool
     driver: bool
     gpus: tuple[Gpu, ...]
     cores: int
@@ -71,7 +71,7 @@ class Capabilities:
         return any(g.supported for g in self.gpus)
 
     def __str__(self) -> str:
-        lines = [f"forebay {self.version} ({'CUDA' if self.cuda_build else 'CPU'} build), {self.cores} CPU cores",
+        lines = [f"forebay {self.version}, {self.cores} CPU cores",
                  f"NVIDIA driver: {'yes' if self.driver else 'no'}"]
         for g in self.gpus:
             cc = ".".join(map(str, g.compute_capability))
@@ -109,10 +109,9 @@ def capabilities() -> Capabilities:
     driver = bool(cuda and _forebay.cuda_driver_present())
     gpus: list[Gpu] = []
     if not cuda:
-        problems.append("this is a CPU build: the GPU paths are not compiled in (the macOS wheel; Linux and "
-                        "Windows wheels are CUDA builds)")
+        problems.append("macOS has no NVIDIA driver: forebay runs its CPU paths here")
     elif not driver:
-        problems.append("no NVIDIA driver (libcuda) loads: install the NVIDIA driver to use a GPU")
+        problems.append("no NVIDIA driver loads: install the NVIDIA driver to use a GPU")
     else:
         n = _forebay.cuda_device_count()
         if n == 0:
@@ -142,12 +141,12 @@ def capabilities() -> Capabilities:
             gpus.append(Gpu(index=i, name=d["name"], compute_capability=(cc[0], cc[1]),
                             memory_gb=d["memory_bytes"] / 1e9, supported=cc >= MIN_COMPUTE_CAPABILITY,
                             jpeg=tuple(jpeg), decompress=tuple(dec), video=tuple(video), problems=tuple(gp)))
-    return Capabilities(version=_forebay.__version__, cuda_build=cuda, driver=driver, gpus=tuple(gpus),
+    return Capabilities(version=_forebay.__version__, nvidia=cuda, driver=driver, gpus=tuple(gpus),
                         cores=cores(), optional=_optional(), problems=tuple(problems))
 
 
 def gpu_available() -> bool:
-    """Return whether forebay's GPU paths can run here: a CUDA build, an NVIDIA driver and a supported GPU.
+    """Return whether forebay's GPU paths can run here: an NVIDIA driver and a supported GPU (not on macOS).
 
     Cheaper than `capabilities()`: it only asks the driver for the GPUs' compute capabilities.
 

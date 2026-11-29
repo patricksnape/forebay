@@ -7,16 +7,16 @@ pip install forebay
 NumPy is the only mandatory dependency. Lance datasets (the ingesters, baking, manifests: `forebay.lance`) are
 built in. There is one wheel per platform:
 
-| platform | wheel | what runs |
-|---|---|---|
-| Linux x86_64, aarch64 (glibc 2.28+: Ubuntu 20.04, RHEL 8 and newer) | CUDA | everything: GPU decode and augmentation, and every CPU path |
-| Windows x86_64 | CUDA | not available yet (being ported) |
-| macOS arm64 | CPU | planning, the plan view, indexing, the Python lane |
+| platform | what runs |
+|---|---|
+| Linux x86_64, aarch64 (glibc 2.28+: Ubuntu 20.04, RHEL 8 and newer) | everything: GPU decode and augmentation, and every CPU path |
+| Windows x86_64 | not available yet (being ported) |
+| macOS arm64 | every CPU path (no NVIDIA driver on macOS) |
 
-The CUDA wheels need no CUDA toolkit. They load the NVIDIA driver when a pipeline first uses a GPU, so the
-same wheel works with a CUDA 12 or a CUDA 13 driver, and on a machine without one it runs the CPU paths
-([On the CPU](outputs.md#on-the-cpu)). There are no separate CUDA 12, CUDA 13 or CPU-only builds to choose
-between.
+Every wheel is the same build: the engine with its GPU and CPU paths. None needs a CUDA toolkit. A wheel loads
+the NVIDIA driver when a pipeline first uses a GPU, so the same wheel works with a CUDA 12 or a CUDA 13 driver,
+and on a machine without one it runs the CPU paths ([On the CPU](outputs.md#on-the-cpu)). There are no
+separate CUDA 12, CUDA 13 or CPU-only builds to choose between.
 
 ## GPU requirements
 
@@ -39,12 +39,12 @@ If you also install PyTorch or JAX built for CUDA, their NVIDIA wheels provide t
 ```python
 import forebay as fb
 
-fb.gpu_available()          # True: a CUDA build, a driver and a GPU of compute 7.5 or newer
-print(fb.capabilities())    # the build, the driver, each GPU and the decode paths that work on it
+fb.gpu_available()          # True: an NVIDIA driver and a GPU of compute 7.5 or newer
+print(fb.capabilities())    # the driver, each GPU and the decode paths that work on it
 ```
 
 ```text
-forebay 0.0.1 (CUDA build), 12 CPU cores
+forebay 0.0.1, 12 CPU cores
 NVIDIA driver: yes
 GPU 0: NVIDIA GeForce RTX 2060 SUPER, compute 7.5, 8.2 GB
   jpeg: CPU, GPU | decompress: CPU, GPU | video: CPU, NVDEC, HYBRID
@@ -108,20 +108,21 @@ optimised for size). It is the release workflow's own build ([Releasing](../deve
 ## Build from source without Docker
 
 You need Python 3.12 or newer, a Rust toolchain (`rustup`, stable) and `protoc` (Lance's build compiles protobuf
-schemas: `apt install protobuf-compiler`, `brew install protobuf`). For the CUDA build you also need the
-CUDA toolkit (12.x or 13.x: `nvcc`, the NVTX and NVRTC headers), and the development files of FFmpeg's
-libavcodec / libavutil and of libjpeg-turbo 3:
+schemas: `apt install protobuf-compiler`, `brew install protobuf`), and the development files of FFmpeg's
+libavcodec / libavutil / libavformat / libswscale and of libjpeg-turbo 3 (`ci/release/build-deps.sh PREFIX`
+builds the published wheels' own, then point `PKG_CONFIG_PATH` at `PREFIX/lib/pkgconfig`). With the CUDA
+toolkit's NVTX headers present, forebay's NVTX ranges are compiled in; nothing else needs the toolkit.
 
 ```sh
 git clone https://github.com/patricksnape/forebay
 cd forebay
-MATURIN_PEP517_ARGS="--features cuda" pip install ./python     # CUDA build
-pip install ./python                                            # CPU build
+pip install ./python
 ```
 
 A source build links the FFmpeg your system provides. Distribution builds of FFmpeg are often GPL (they
 include x264 and x265); the published wheels instead bundle an LGPL FFmpeg built with only the decoders
-forebay uses (H.264, HEVC and AV1 through dav1d), see `ci/release/build-deps.sh`. A source build without
+forebay uses (H.264, HEVC and AV1 through dav1d; MPEG-4, VP8 and VP9 for re-encoding) and NVENC, see
+`ci/release/build-deps.sh`. A source build without
 `FOREBAY_TRITON_BASELINE` compiles the built-in kernels on first use instead (it needs `triton` installed).
 
 ### Windows
@@ -139,7 +140,6 @@ $env:FFMPEG_DIR = "C:\forebay-deps"
 $env:TURBOJPEG_SOURCE = "explicit"; $env:TURBOJPEG_DYNAMIC = "1"
 $env:TURBOJPEG_LIB_DIR = "C:\forebay-deps\lib"; $env:TURBOJPEG_INCLUDE_DIR = "C:\forebay-deps\include"
 $env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
-$env:MATURIN_PEP517_ARGS = "--features cuda"
 pip install delvewheel
 pip wheel ./python --no-deps -w raw
 delvewheel repair --add-path C:\forebay-deps\bin -w dist (Get-ChildItem raw\*.whl)

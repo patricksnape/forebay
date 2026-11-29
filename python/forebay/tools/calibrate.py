@@ -16,7 +16,7 @@ machine's:
 The synthetic clips carry film-grain noise (~12 Mbit/s at 720p): a clean test pattern decodes ~3x
 cheaper than real footage (2.0 vs 6.2 ns/px on a Ryzen 5 3600; K400 clips 5.2).
 - Pinned host -> GPU bandwidth, and nvCOMP zstd decompression rate when nvidia-libnvcomp is installed.
-Needs ffmpeg (to make the test clips) and a CUDA build of forebay. Takes ~1 minute.
+Needs ffmpeg (to make the test clips) and an NVIDIA GPU. Takes ~1 minute.
 """
 from __future__ import annotations
 

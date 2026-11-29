@@ -1,6 +1,6 @@
 """Video re-encodes (forebay-encode): NVENC in-process and x264 in the ffmpeg program give the same keyframe grid,
 size and audio, and a bake that re-encodes with either verifies against its source.
-GPU: FOREBAY_GPU_TESTS=1, a CUDA build and ffmpeg with libx264."""
+GPU: FOREBAY_GPU_TESTS=1, an NVIDIA GPU and ffmpeg with libx264."""
 import os
 import shutil
 import subprocess
@@ -12,7 +12,7 @@ from forebay import _forebay
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA or not shutil.which("ffmpeg"),
-    reason="needs FOREBAY_GPU_TESTS=1, a CUDA build and ffmpeg")
+    reason="needs FOREBAY_GPU_TESTS=1, an NVIDIA GPU and ffmpeg")
 
 ENCODERS = [fb.Encoder.X264, fb.Encoder.NVENC]
 

@@ -11,7 +11,7 @@ import forebay as fb
 from forebay import _forebay
 
 gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA,
-                         reason="needs FOREBAY_GPU_TESTS=1 and a CUDA build of forebay")
+                         reason="needs FOREBAY_GPU_TESTS=1 and an NVIDIA platform (not macOS)")
 
 
 def test_no_visible_gpu():
@@ -25,7 +25,7 @@ def test_no_visible_gpu():
 @gpu
 def test_gpu_reported():
     c = fb.capabilities()
-    assert fb.gpu_available() and c.gpu and c.cuda_build and c.driver and c.cores >= 1
+    assert fb.gpu_available() and c.gpu and c.nvidia and c.driver and c.cores >= 1
     g = c.gpus[0]
     assert g.index == 0 and g.name and g.memory_gb > 0 and g.supported == (g.compute_capability >= (7, 5))
     assert fb.Jpeg.CPU in g.jpeg and fb.Decompress.CPU in g.decompress and fb.VideoDecode.CPU in g.video

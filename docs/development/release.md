@@ -24,9 +24,9 @@ checks the tag against `Cargo.toml`.
 
 | wheel | build | image |
 |---|---|---|
-| Linux x86_64, aarch64 | CUDA (CUDA loaded at run time) | `manylinux_2_28` (glibc 2.28) |
-| Windows x64 | CUDA (CUDA loaded at run time) | `windows-2022`, MSVC |
-| macOS arm64 | CPU | macOS 11+ |
+| Linux x86_64, aarch64 | CUDA loaded at run time | `manylinux_2_28` (glibc 2.28) |
+| Windows x64 | CUDA loaded at run time | `windows-2022`, MSVC |
+| macOS arm64 | the same (no NVIDIA driver: the CPU paths) | macOS 11+ |
 
 cibuildwheel reads `[tool.cibuildwheel]` in `python/pyproject.toml`, and runs every Linux build in its pinned
 `manylinux_2_28` image (`dependency-versions = "pinned"` fixes the image digest per cibuildwheel release). For

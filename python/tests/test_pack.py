@@ -1,4 +1,4 @@
-"""Image packs (fb.build_pack / fb.Pack) iterate through the image lane. GPU: FOREBAY_GPU_TESTS=1 and a CUDA build."""
+"""Image packs (fb.build_pack / fb.Pack) iterate through the image lane. GPU: FOREBAY_GPU_TESTS=1 and an NVIDIA GPU."""
 import os
 
 import numpy as np
@@ -9,7 +9,7 @@ from forebay import _forebay
 from test_dlpack import _folder
 
 pytestmark = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA,
-                                reason="needs FOREBAY_GPU_TESTS=1 and a CUDA build of forebay")
+                                reason="needs FOREBAY_GPU_TESTS=1 and an NVIDIA platform (not macOS)")
 
 
 def test_pack_iterates(tmp_path):

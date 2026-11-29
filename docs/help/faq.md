@@ -6,7 +6,7 @@ Every error message below is quoted as forebay raises it (text in `...` is the p
 
 ### `RuntimeError: no NVIDIA driver found (libcuda.so.1 could not be loaded)`
 
-The wheel is a CUDA build that loads the driver at run time, so `import forebay` works anywhere and the
+Every wheel loads the NVIDIA driver at run time, so `import forebay` works anywhere and the
 first call that needs a GPU says this. Either the machine has no NVIDIA driver (or the container does not
 see it: check `nvidia-smi` in the same shell), or the pipeline asked for a GPU it does not have. Install the
 driver (not the CUDA toolkit), or run on the CPU: `.to_numpy()`, `.to_torch("cpu")` and `.to_dlpack(None)`
@@ -37,13 +37,12 @@ needs nothing.
 ### Building from source
 
 You need Python 3.12+, a Rust toolchain, and the development files of FFmpeg's libavcodec / libavutil and
-libjpeg-turbo 3. `nvcc` is needed only for the CUDA build (`MATURIN_PEP517_ARGS="--features cuda"`); the CPU
-build has no CUDA dependency. Details: [Install](../getting-started/install.md#build-from-source).
+libjpeg-turbo 3; no CUDA toolkit (the driver and NVIDIA's libraries are loaded at run time). Details: [Install](../getting-started/install.md#build-from-source).
 
 ### macOS
 
-The macOS arm64 wheel is a CPU build: planning, indexing, `plan_view`, and the CPU lanes
-(`to_numpy()`, `to_torch("cpu")`) all run; nothing there touches CUDA. There is no GPU path on macOS.
+The macOS arm64 wheel is the same build as the others; macOS has no NVIDIA driver, so pipelines run their CPU
+paths (`to_numpy()`, `to_torch("cpu")`): decode, augmentation and every lane on the CPU.
 
 ## Common errors
 

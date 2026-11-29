@@ -1,4 +1,4 @@
-"""FBZC blobs and forebay.trace (CUDA build of forebay; no GPU work needed)."""
+"""FBZC blobs and forebay.trace (no GPU work: every build)."""
 import json
 import zlib
 import struct
@@ -7,7 +7,6 @@ import pytest
 
 import forebay._forebay as fb
 
-pytestmark = pytest.mark.skipif(not fb.HAS_CUDA, reason="needs a CUDA build of forebay")
 
 
 def _png(w, h, rgb):

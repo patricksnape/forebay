@@ -1,6 +1,6 @@
 """Pipeline.to_dlpack / to_numpy: batches without an array library. Batch arrays are forebay's own device
 tensors (DLPack producers, or raw pointers through GpuTensor.export) or host NumPy copies; they must equal
-to_torch's. GPU part: FOREBAY_GPU_TESTS=1 and a CUDA build."""
+to_torch's. GPU part: FOREBAY_GPU_TESTS=1 and an NVIDIA GPU."""
 import os
 import subprocess
 import sys
@@ -13,7 +13,7 @@ import forebay as fb
 from forebay import _forebay
 
 gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA,
-                         reason="needs FOREBAY_GPU_TESTS=1 and a CUDA build of forebay")
+                         reason="needs FOREBAY_GPU_TESTS=1 and an NVIDIA platform (not macOS)")
 
 
 def _folder(tmp_path, n=40):

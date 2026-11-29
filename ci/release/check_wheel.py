@@ -15,8 +15,8 @@ import re
 import sys
 import zipfile
 
-#: Bundled-library name stems allowed in forebay.libs (the name up to its first '-' or '.': auditwheel's
-#: libavcodec-1a2b3c4d.so.62, delvewheel's avcodec-63.dll).
+#: Bundled-library name stems allowed (the name up to its first '-' or '.': auditwheel's
+#: libavcodec-1a2b3c4d.so.62, delvewheel's avcodec-63.dll, delocate's libavcodec.63.dylib).
 ALLOWED = {"libavcodec", "libavutil", "libavformat", "libswscale", "libdav1d", "libturbojpeg", "libjpeg", "libgomp",
            "libstdc++", "libgcc_s", "avcodec", "avutil", "avformat", "swscale", "dav1d", "turbojpeg", "msvcp140"}
 #: GPL-only libraries that must never be bundled.
@@ -29,12 +29,13 @@ MAX_BYTES = 100 * 1024 * 1024
 def check(path: str, version: str | None) -> list[str]:
     errors = []
     with zipfile.ZipFile(path) as z:
-        libs = sorted(n.split("/", 1)[1] for n in z.namelist() if n.startswith("forebay.libs/") and not n.endswith("/"))
+        # (auditwheel / delvewheel: forebay.libs/; delocate: forebay/.dylibs/)
+        libs = sorted(n for n in z.namelist() if n.startswith(("forebay.libs/", "forebay/.dylibs/")) and not n.endswith("/"))
         sizes = {i.filename: i.file_size for i in z.infolist()}
     if libs and "forebay/_bundled_licenses/README.txt" not in sizes:
         errors.append("bundles libraries but not their licences (forebay/_bundled_licenses: ci/release/before-all-*)")
     for lib in libs:
-        stem = re.split(r"[-.]", lib, maxsplit=1)[0]
+        stem = re.split(r"[-.]", lib.rsplit("/", 1)[1], maxsplit=1)[0]
         if stem.startswith(GPL):
             errors.append(f"{lib}: GPL library bundled")
         elif stem not in ALLOWED:
@@ -49,7 +50,7 @@ def check(path: str, version: str | None) -> list[str]:
         errors.append(f"version {m.group(1) if m else '?'} != release {version}")
     print(f"{os.path.basename(path)}: {size / 2**20:.1f} MiB, {len(libs)} bundled libraries")
     for lib in libs:
-        print(f"  {lib:48} {sizes['forebay.libs/' + lib] / 2**20:7.1f} MiB")
+        print(f"  {lib:56} {sizes[lib] / 2**20:7.1f} MiB")
     return errors
 
 

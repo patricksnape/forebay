@@ -1,5 +1,5 @@
 """The docs' code examples (docs/snippets/*.py) run as written, in order, in one scratch directory (the
-`make_*.py` ones make the toy data the others read). GPU: FOREBAY_GPU_TESTS=1 and a CUDA build."""
+`make_*.py` ones make the toy data the others read). GPU: FOREBAY_GPU_TESTS=1 and an NVIDIA GPU."""
 import os
 import pathlib
 import subprocess
@@ -12,7 +12,7 @@ from forebay import _forebay
 SNIPPETS = pathlib.Path(__file__).resolve().parents[2] / "docs" / "snippets"
 
 pytestmark = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA,
-                                reason="needs FOREBAY_GPU_TESTS=1 and a CUDA build of forebay")
+                                reason="needs FOREBAY_GPU_TESTS=1 and an NVIDIA platform (not macOS)")
 
 
 def _snippets():

@@ -4,7 +4,7 @@ use pyo3::prelude::*;
 
 /// Re-encode the first video stream of `src` into the MP4 `dst` (audio copied): keyframes every `gop` seconds,
 /// short side `short_side`, quality `crf`; `encoder` "x264" (libx264 at `preset`, in the program `ffmpeg`) or
-/// "nvenc" (in-process; the CUDA build).
+/// "nvenc" (in-process; an NVIDIA GPU).
 #[pyfunction]
 #[pyo3(signature = (src, dst, gop, short_side, crf, encoder, preset, ffmpeg))]
 #[allow(clippy::too_many_arguments)]
@@ -55,7 +55,6 @@ fn transcode_audio(
 
 /// The first `k` frames of the video in `data`, as RGB `(height, width, 3)` byte strings with their sizes:
 /// `[(bytes, width, height)]`; `size`: resized to `(width, height)` with area averaging.
-#[cfg(feature = "cuda")]
 #[pyfunction]
 #[pyo3(signature = (data, k, size=None))]
 fn decode_video_frames(
@@ -82,7 +81,6 @@ fn decode_video_frames(
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(encode_video, m)?)?;
     m.add_function(wrap_pyfunction!(transcode_audio, m)?)?;
-    #[cfg(feature = "cuda")]
     m.add_function(wrap_pyfunction!(decode_video_frames, m)?)?;
     Ok(())
 }

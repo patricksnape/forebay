@@ -1,7 +1,8 @@
 #!/bin/bash
 # Native dependencies of a release wheel, built from source into $PREFIX (Linux: inside the manylinux container,
 # AlmaLinux 8, manylinux_2_28; Windows: an MSYS2 bash with the MSVC environment, MSYS2_PATH_TYPE=inherit, see
-# ci/release/build-deps-windows.ps1), so the wheel bundles only what forebay uses, under permissive / LGPL licences:
+# ci/release/build-deps-windows.ps1; macOS: with Homebrew's tools, see ci/release/before-all-macos.sh), so the
+# wheel bundles only what forebay uses, under permissive / LGPL licences:
 #   - dav1d (BSD-2): the AV1 decoder libavcodec wraps;
 #   - FFmpeg (LGPL-2.1, --disable-gpl --disable-nonfree): libavcodec + libavutil with only the decoders forebay
 #     calls (h264, hevc, libdav1d; mpeg4, vp8, vp9 for re-encoding sources) and their parsers, plus what the
@@ -15,8 +16,11 @@ set -euo pipefail
 PREFIX=${1:-/opt/forebay-deps}
 FFMPEG=9.1 DAV1D=1.5.5 LJT=3.2.1  # (FFmpeg major = the one ffmpeg-sys-next 9.x binds)
 NVCODEC=12.0.16.1  # nv-codec-headers: NVENC API 12.0 (any CUDA 12 or 13 driver)
-JOBS=$(nproc)
+JOBS=$(nproc 2>/dev/null || sysctl -n hw.ncpu)
 case "$(uname -s)" in MINGW* | MSYS*) WIN=1 ;; *) WIN=0 ;; esac
+# NVENC (NVIDIA's encoder, loaded from the driver at run time) everywhere but macOS, which has no NVIDIA driver.
+NVENC=1
+[ "$(uname -s)" = Darwin ] && NVENC=0
 PY=${PYTHON:-python3}
 FFMPEG_TOOLCHAIN=()
 if [ "$WIN" = 1 ]; then
@@ -26,13 +30,13 @@ if [ "$WIN" = 1 ]; then
     FFMPEG_TOOLCHAIN=(--toolchain=msvc)
     PREFIX=$(cygpath -m "$PREFIX")
 fi
-STAMP="$PREFIX/.forebay-deps-5-$FFMPEG-$DAV1D-$LJT-$NVCODEC"  # (bump the leading number when this script changes)
+STAMP="$PREFIX/.forebay-deps-6-$FFMPEG-$DAV1D-$LJT-$NVCODEC"  # (bump the leading number when this script changes)
 if [ -e "$STAMP" ]; then echo "deps already in $PREFIX ($STAMP)"; exit 0; fi  # (a cached prefix)
 WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
+trap 'rm -rf -- "${WORK:?}"' EXIT  # (WORK: mktemp's directory, never empty)
 cd "$WORK"
 command -v dnf >/dev/null && dnf install -y -q nasm cmake ninja-build python3-pip clang-devel >/dev/null
-"$PY" -m pip install -q meson  # (the container's system pip; on Windows the build's Python)
+command -v meson >/dev/null || "$PY" -m pip install -q meson  # (the container's / the build's Python)
 if [ "$WIN" = 1 ] && ! command -v ninja >/dev/null; then "$PY" -m pip install -q ninja; fi
 export PKG_CONFIG_PATH=$PREFIX/lib/pkgconfig:$PREFIX/lib64/pkgconfig
 # (Windows: MSYS2's pkgconf reads ':'-separated POSIX paths; C:/... would split at the drive letter)
@@ -43,11 +47,16 @@ meson setup "dav1d-$DAV1D/build" "dav1d-$DAV1D" --prefix="$PREFIX" --libdir=lib 
     -Denable_tools=false -Denable_tests=false -Ddefault_library=shared
 ninja -C "dav1d-$DAV1D/build" install
 
-curl -sSfL "https://github.com/FFmpeg/nv-codec-headers/releases/download/n$NVCODEC/nv-codec-headers-$NVCODEC.tar.gz" | tar xz
-make -C "nv-codec-headers-$NVCODEC" install PREFIX="$PREFIX" >/dev/null
+FFMPEG_NVENC=()
+if [ "$NVENC" = 1 ]; then
+    curl -sSfL "https://github.com/FFmpeg/nv-codec-headers/releases/download/n$NVCODEC/nv-codec-headers-$NVCODEC.tar.gz" \
+        | tar xz
+    make -C "nv-codec-headers-$NVCODEC" install PREFIX="$PREFIX" >/dev/null
+    FFMPEG_NVENC=(--enable-ffnvcodec --enable-nvenc --enable-encoder=h264_nvenc)
+fi
 
 curl -sSfL "https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.xz" | tar xJ
-(cd "ffmpeg-$FFMPEG" && ./configure "${FFMPEG_TOOLCHAIN[@]}" --prefix="$PREFIX" --libdir="$PREFIX/lib" \
+(cd "ffmpeg-$FFMPEG" && ./configure ${FFMPEG_TOOLCHAIN[@]+"${FFMPEG_TOOLCHAIN[@]}"} --prefix="$PREFIX" --libdir="$PREFIX/lib" \
     --enable-shared --disable-static \
     --disable-gpl --disable-nonfree --disable-autodetect --disable-programs --disable-doc --disable-everything \
     --disable-avdevice --disable-avfilter --disable-swresample --disable-network \
@@ -55,7 +64,7 @@ curl -sSfL "https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.xz" | tar xJ
     --enable-decoder=h264,hevc,libdav1d,mpeg4,vp8,vp9 --enable-parser=h264,hevc,av1,mpeg4video,vp8,vp9 \
     --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc \
     --enable-protocol=file --enable-demuxer=mov,matroska --enable-muxer=mp4 \
-    --enable-ffnvcodec --enable-nvenc --enable-encoder=h264_nvenc --enable-pic \
+    ${FFMPEG_NVENC[@]+"${FFMPEG_NVENC[@]}"} --enable-pic \
     && make -j"$JOBS" && make install)
 # (MSVC: FFmpeg installs its import libraries next to the DLLs; linkers look in lib/)
 if [ "$WIN" = 1 ]; then mv "$PREFIX"/bin/av*.lib "$PREFIX"/bin/sw*.lib "$PREFIX/lib/"; fi
@@ -76,10 +85,12 @@ cp "ffmpeg-$FFMPEG/COPYING.LGPLv2.1" "$L/FFmpeg-LGPL-2.1.txt"
 cp "dav1d-$DAV1D/COPYING" "$L/dav1d-BSD-2-Clause.txt"
 cp "libjpeg-turbo-$LJT/LICENSE.md" "$L/libjpeg-turbo-LICENSE.md"
 # (nv-codec-headers' MIT notice is the leading comment of its headers)
-sed -n '1,/\*\//p' "nv-codec-headers-$NVCODEC/include/ffnvcodec/nvEncodeAPI.h" > "$L/nv-codec-headers-MIT.txt"
-grep -q "Permission is hereby granted" "$L/nv-codec-headers-MIT.txt"
+if [ "$NVENC" = 1 ]; then
+    sed -n '1,/\*\//p' "nv-codec-headers-$NVCODEC/include/ffnvcodec/nvEncodeAPI.h" > "$L/nv-codec-headers-MIT.txt"
+    grep -q "Permission is hereby granted" "$L/nv-codec-headers-MIT.txt"
+fi
 cat > "$L/README.txt" <<NOTE
-forebay's wheels bundle these libraries (Linux: in forebay.libs; Windows: next to the extension), unmodified, built
+forebay's wheels bundle these libraries (Linux, Windows: in forebay.libs; macOS: forebay/.dylibs), unmodified, built
 from the upstream release sources:
 
 - FFmpeg $FFMPEG (libavcodec, libavutil, libavformat, libswscale), LGPL-2.1-or-later:
@@ -93,4 +104,4 @@ from the upstream release sources:
 - libjpeg-turbo $LJT, IJG / BSD-3-Clause / zlib: https://github.com/libjpeg-turbo/libjpeg-turbo/releases/tag/$LJT
 NOTE
 touch "$STAMP"
-echo "deps in $PREFIX:"; if [ "$WIN" = 1 ]; then ls "$PREFIX/bin"/*.dll; else ls "$PREFIX/lib"/*.so*; fi
+echo "deps in $PREFIX:"; if [ "$WIN" = 1 ]; then ls "$PREFIX/bin"/*.dll; else ls "$PREFIX/lib"/*.so* "$PREFIX/lib"/*.dylib 2>/dev/null; fi

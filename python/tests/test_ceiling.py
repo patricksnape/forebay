@@ -1,4 +1,4 @@
-"""Pipeline.ceiling: the IO-free limit, measured by cycling real batches. GPU: FOREBAY_GPU_TESTS=1 and a CUDA build."""
+"""Pipeline.ceiling: the IO-free limit, measured by cycling real batches. GPU: FOREBAY_GPU_TESTS=1 and an NVIDIA GPU."""
 import os
 
 import pytest
@@ -8,7 +8,7 @@ from forebay import _forebay
 from test_dlpack import _folder
 
 pytestmark = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA,
-                                reason="needs FOREBAY_GPU_TESTS=1 and a CUDA build of forebay")
+                                reason="needs FOREBAY_GPU_TESTS=1 and an NVIDIA platform (not macOS)")
 
 
 def test_ceiling(tmp_path):

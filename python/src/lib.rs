@@ -2,12 +2,9 @@
 use pyo3::prelude::*;
 
 mod augment;
-#[cfg(feature = "cuda")]
 mod cpu_stages;
-#[cfg(feature = "cuda")]
 mod cuda;
 mod encode;
-#[cfg(feature = "cuda")]
 mod engine;
 mod host;
 mod index;
@@ -18,7 +15,9 @@ mod text;
 #[pymodule(gil_used = false)]
 fn _forebay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
-    m.add("HAS_CUDA", cfg!(feature = "cuda"))?;
+    // Whether this platform can drive NVIDIA GPUs (the driver is loaded at run time, when a pipeline first uses
+    // a GPU): every build has the engine and its CPU paths; macOS has no NVIDIA driver.
+    m.add("HAS_CUDA", cfg!(not(target_os = "macos")))?;
     index::register(m)?;
     augment::register(m)?;
     text::register(m)?;
@@ -28,11 +27,8 @@ fn _forebay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let lance = PyModule::new(m.py(), "lance")?;
     forebay_lance::py::register(&lance)?;
     m.add_submodule(&lance)?;
-    #[cfg(feature = "cuda")]
-    cuda::register(m)?;
-    #[cfg(feature = "cuda")]
-    engine::register(m)?;
-    #[cfg(feature = "cuda")]
-    cpu_stages::register(m)?;
+        cuda::register(m)?;
+        engine::register(m)?;
+        cpu_stages::register(m)?;
     Ok(())
 }

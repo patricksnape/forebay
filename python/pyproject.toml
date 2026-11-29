@@ -72,12 +72,13 @@ convention = "google"
 
 # Release wheels (cibuildwheel; run from the repository root: `cibuildwheel python --output-dir dist`, the same
 # locally as in .github/workflows/release.yml). One abi3 wheel per platform (cp312, any later CPython):
-#   Linux x86_64 / aarch64, manylinux_2_28: the CUDA build, with forebay's own LGPL FFmpeg + dav1d + libjpeg-turbo,
+#   Linux x86_64 / aarch64, manylinux_2_28: with forebay's own LGPL FFmpeg + dav1d + libjpeg-turbo,
 #   protoc (Lance's build compiles protobuf schemas) and the Triton kernels' baseline PTX (FOREBAY_TRITON_BASELINE),
 #   all made in the container by ci/release/before-all-linux.sh;
-#   Windows x64: the CUDA build, with the same LGPL FFmpeg + dav1d + libjpeg-turbo built with MSVC
+#   Windows x64: with the same LGPL FFmpeg + dav1d + libjpeg-turbo built with MSVC
 #   (ci/release/before-all-windows.ps1) and the Linux x86_64 job's Triton baseline PTX; delvewheel bundles the DLLs;
-#   macOS arm64: the CPU build (protoc from Homebrew).
+#   macOS arm64: the same build (no NVIDIA driver there: the CPU paths), with the same LGPL FFmpeg (no NVENC) +
+#   dav1d + libjpeg-turbo (ci/release/before-all-macos.sh); delocate bundles them.
 # Every wheel is checked (ci/release/check_wheel.py: licences, bundled libraries, size) and smoke-tested installed
 # without torch / JAX / a GPU (ci/release/smoke.py).
 [tool.cibuildwheel]
@@ -105,12 +106,12 @@ CUDA_PATH = "/usr/local/cuda"
 PKG_CONFIG_PATH = "/opt/forebay-deps/lib/pkgconfig"
 LD_LIBRARY_PATH = "/opt/forebay-deps/lib"
 # maturin's own manylinux repair off: auditwheel (above) does it, as for every cibuildwheel project.
-MATURIN_PEP517_ARGS = "--features cuda --strip --auditwheel skip"
+MATURIN_PEP517_ARGS = "--strip --auditwheel skip"
 # The built-in Triton kernels' compute 7.5 PTX, compiled by before-all-linux.sh (embedded in the wheel).
 FOREBAY_TRITON_BASELINE = "/project/.triton-baseline"
 
 [tool.cibuildwheel.macos]
-before-all = "brew install protobuf"
+before-all = "bash {project}/ci/release/before-all-macos.sh {project}"
 repair-wheel-command = [
   "delocate-wheel --require-archs {delocate_archs} -w {dest_dir} {wheel}",
   "python {project}/ci/release/check_wheel.py {dest_dir}/*.whl",
@@ -119,6 +120,8 @@ repair-wheel-command = [
 [tool.cibuildwheel.macos.environment]
 MACOSX_DEPLOYMENT_TARGET = "11.0"
 MATURIN_PEP517_ARGS = "--strip"
+PKG_CONFIG_PATH = "$HOME/forebay-deps/lib/pkgconfig"
+DYLD_LIBRARY_PATH = "$HOME/forebay-deps/lib"
 
 [tool.cibuildwheel.windows]
 before-all = "powershell -ExecutionPolicy Bypass -File {project}/ci/release/before-all-windows.ps1 {project}"
@@ -138,6 +141,6 @@ TURBOJPEG_SOURCE = "explicit"
 TURBOJPEG_DYNAMIC = "1"
 TURBOJPEG_LIB_DIR = "C:/forebay-deps/lib"
 TURBOJPEG_INCLUDE_DIR = "C:/forebay-deps/include"
-MATURIN_PEP517_ARGS = "--features cuda --strip"
+MATURIN_PEP517_ARGS = "--strip"
 # The Linux x86_64 job's baseline PTX (release.yml downloads it into the checkout).
 FOREBAY_TRITON_BASELINE = "$GITHUB_WORKSPACE/.triton-baseline"

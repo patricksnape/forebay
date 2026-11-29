@@ -1,4 +1,4 @@
-"""GPU test (FOREBAY_GPU_TESTS=1, package built with --features cuda): NVDEC -> DLPack -> torch."""
+"""GPU test (FOREBAY_GPU_TESTS=1, an NVIDIA GPU): NVDEC -> DLPack -> torch."""
 import os
 import shutil
 import subprocess
@@ -10,7 +10,7 @@ from forebay import _forebay
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA or shutil.which("ffmpeg") is None,
-    reason="needs FOREBAY_GPU_TESTS=1, a CUDA build of forebay, and ffmpeg",
+    reason="needs FOREBAY_GPU_TESTS=1, an NVIDIA platform (not macOS), and ffmpeg",
 )
 
 

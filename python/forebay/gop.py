@@ -54,7 +54,7 @@ class Video:
         short_side: Short side of the encode in pixels (`None`: kept).
         crf: Constant-rate-factor quality (lower is better); with NVENC, its constant-quality level.
         preset: libx264 speed / size preset (`fb.X264Preset`).
-        encoder: `fb.Encoder.X264` (CPU) or `fb.Encoder.NVENC` (GPU encoder, in-process: the CUDA build).
+        encoder: `fb.Encoder.X264` (CPU) or `fb.Encoder.NVENC` (GPU encoder, in-process: an NVIDIA GPU).
         ffmpeg: The ffmpeg program `fb.Encoder.X264` runs (libx264 is GPL, so forebay never links it: the
             encode runs in this program). NVENC needs none.
         candidates: GOPs in seconds that `fb.Gop.AUTO` and `PER_VIDEO` choose among.
