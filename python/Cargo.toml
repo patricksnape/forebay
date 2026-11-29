@@ -36,6 +36,8 @@ forebay-io = { workspace = true, features = ["object-store"] }
 forebay-columns = { workspace = true }
 # Lance datasets (forebay._forebay.lance): writing, reading, manifests.
 forebay-lance = { workspace = true, features = ["python"] }
+# Video encoding (src/encode.rs): x264 through an ffmpeg program in every build; NVENC in-process with `cuda`.
+forebay-encode = { workspace = true }
 object_store = { version = "0.14.2", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread"] }
 futures = "0.3"
@@ -47,4 +49,4 @@ default = []
 # The engine (lanes, stages), NVDEC decode + DLPack export. Builds without the CUDA toolkit (cudarc's fixed
 # cuda-12000 bindings); the driver is loaded at run time, and the CPU image lane needs none.
 cuda = ["dep:forebay-cuda", "dep:cudarc", "dep:forebay-engine", "dep:forebay-image", "dep:forebay-codec", "dep:forebay-core",
-        "dep:forebay-cpu"]
+        "dep:forebay-cpu", "forebay-encode/libav"]

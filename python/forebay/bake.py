@@ -557,7 +557,7 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
         with open(a, "wb") as f:
             f.write(b)
         try:
-            encode_video(a, z, g, v.short_side, v.crf, v.preset, v.encoder)
+            encode_video(a, z, g, v.short_side, v.crf, v.preset, v.encoder, v.ffmpeg)
             ix, st = fbn.ingest(z)
             with open(z, "rb") as f:
                 return f.read(), ix, st
@@ -690,23 +690,12 @@ def _psnr(a: NDArray, b: NDArray) -> float:
 
 
 def _video_frames(data: bytes, k: int, size: tuple[int, int] | None = None) -> list[NDArray]:
-    import cv2
+    """The first `k` frames of the video in `data` as RGB `[H, W, 3]`, area-resized to `size` `(width, height)`."""
+    from forebay import _forebay
 
-    tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
-    try:
-        tmp.write(data)
-        tmp.close()
-        cap = cv2.VideoCapture(tmp.name)
-        out: list[NDArray] = []
-        while len(out) < k:
-            ok, fr = cap.read()
-            if not ok:
-                break
-            out.append(fr if size is None else cv2.resize(fr, size, interpolation=cv2.INTER_AREA))
-        cap.release()
-        return out
-    finally:
-        os.unlink(tmp.name)
+    if not hasattr(_forebay, "decode_video_frames"):
+        raise RuntimeError("checking a baked video decodes it: forebay's CUDA build")
+    return [np.frombuffer(b, np.uint8).reshape(h, w, 3) for b, w, h in _forebay.decode_video_frames(data, k, size)]
 
 
 def _pixels(data: bytes, mask: bool) -> NDArray:

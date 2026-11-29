@@ -54,7 +54,9 @@ class Video:
         short_side: Short side of the encode in pixels (`None`: kept).
         crf: Constant-rate-factor quality (lower is better); with NVENC, its constant-quality level.
         preset: libx264 speed / size preset (`fb.X264Preset`).
-        encoder: `fb.Encoder.X264` (CPU) or `fb.Encoder.NVENC` (GPU encoder).
+        encoder: `fb.Encoder.X264` (CPU) or `fb.Encoder.NVENC` (GPU encoder, in-process: the CUDA build).
+        ffmpeg: The ffmpeg program `fb.Encoder.X264` runs (libx264 is GPL, so forebay never links it: the
+            encode runs in this program). NVENC needs none.
         candidates: GOPs in seconds that `fb.Gop.AUTO` and `PER_VIDEO` choose among.
         budget: Bytes the chosen GOP may cost, as a multiple of the smallest candidate re-encode's
             (`PER_VIDEO`: of the longest GOP's).
@@ -77,6 +79,7 @@ class Video:
     crf: int = 20
     preset: X264Preset = X264Preset.VERYFAST
     encoder: Encoder = Encoder.X264
+    ffmpeg: str = "ffmpeg"
     candidates: tuple[float, ...] = (0.25, 0.5, 1.0, 2.0, 4.0)
     budget: float = 1.3
     sample: int = 24
@@ -89,6 +92,12 @@ class Video:
         object.__setattr__(self, "encoder", Encoder.of(self.encoder, "fb.Video(encoder=)"))
         X264Preset.of(self.preset, "fb.Video(preset=)")
         check_option(self.gop, (Gop, int, float, dict, type(None)), "fb.Video(gop=)")
+
+
+def _need_ffmpeg(spec: Video, what: str) -> None:
+    if spec.encoder is Encoder.X264 and shutil.which(spec.ffmpeg) is None:
+        raise RuntimeError(f"{what} with fb.Encoder.X264 need the ffmpeg program ({spec.ffmpeg!r} not found); "
+                           "fb.Encoder.NVENC needs none")
 
 
 class GopRow(TypedDict):
@@ -306,7 +315,7 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
 
     Raises:
         ValueError: `pipe` has no video stage.
-        RuntimeError: `ffmpeg` is not available.
+        RuntimeError: x264 and `spec.ffmpeg` is not available.
     """
     import concurrent.futures as cf
 
@@ -317,8 +326,7 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
     spec = spec or Video()
     if pipe._video is None:
         raise ValueError("choose_gop: a video pipeline (.video(...))")
-    if shutil.which("ffmpeg") is None:
-        raise RuntimeError("choose_gop needs ffmpeg")
+    _need_ffmpeg(spec, "choose_gop")
     src_uri = src or pipe.plan.source.uri
     endpoint = endpoint or getattr(pipe.plan.source, "endpoint", None)
     rows_tbl, objs, meta = _read_manifest(src_uri, endpoint)
@@ -341,7 +349,7 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
                 paths = [os.path.join(d, os.path.basename(p)) for p in srcs]
                 with cf.ThreadPoolExecutor(spec.workers) as ex:
                     list(ex.map(lambda ab: IL.encode_video(ab[0], ab[1], g, spec.short_side, spec.crf, spec.preset,
-                                                                spec.encoder),
+                                                                spec.encoder, spec.ffmpeg),
                                 zip(srcs, paths)))
             ds = os.path.join(d, "ds.lance")
             nbytes, secs = _write_sample(ds, paths, spec.workers)
@@ -467,7 +475,7 @@ def choose_per_video(pipe: "Pipeline", spec: Video, src_uri: str, rows: Sequence
         bake to reuse.
 
     Raises:
-        RuntimeError: `ffmpeg` is not available.
+        RuntimeError: x264 and `spec.ffmpeg` is not available.
     """
     import concurrent.futures as cf
 
@@ -475,8 +483,7 @@ def choose_per_video(pipe: "Pipeline", spec: Video, src_uri: str, rows: Sequence
     from forebay.tools import ingest_lance as IL
     from forebay.tools.union import _objects_at, _read_manifest
 
-    if shutil.which("ffmpeg") is None:
-        raise RuntimeError("per-video GOPs need ffmpeg")
+    _need_ffmpeg(spec, "per-video GOPs")
     assert pipe._video is not None, "choose_per_video: a video pipeline (.video(...))"
     rows = [int(r) for r in rows]
     rows_tbl, objs, meta = _read_manifest(src_uri, endpoint)
@@ -499,7 +506,7 @@ def choose_per_video(pipe: "Pipeline", spec: Video, src_uri: str, rows: Sequence
         paths = [os.path.join(d, f"{r}.mp4") for r in rows]
         with cf.ThreadPoolExecutor(spec.workers) as ex:
             list(ex.map(lambda ab: IL.encode_video(ab[0], ab[1], g, spec.short_side, spec.crf, spec.preset,
-                                                   spec.encoder), zip(srcs, paths)))
+                                                   spec.encoder, spec.ffmpeg), zip(srcs, paths)))
         ds = os.path.join(d, "ds.lance")
         sizes, _ = _write_sample(ds, paths, spec.workers, per_row=True)
         IL.build_manifest(ds, quiet=True)

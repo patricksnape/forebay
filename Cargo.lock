@@ -2518,6 +2518,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "forebay-encode"
+version = "0.0.1"
+dependencies = [
+ "ffmpeg-sys-next",
+]
+
+[[package]]
 name = "forebay-engine"
 version = "0.0.1"
 dependencies = [
@@ -2651,6 +2658,7 @@ dependencies = [
  "forebay-core",
  "forebay-cpu",
  "forebay-cuda",
+ "forebay-encode",
  "forebay-engine",
  "forebay-image",
  "forebay-index",

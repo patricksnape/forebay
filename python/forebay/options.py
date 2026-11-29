@@ -636,9 +636,9 @@ class Gop(Option):
 class Encoder(Option):
     """The H.264 encoder of `fb.Video(encoder=)`."""
     X264 = "x264"
-    """libx264, on the CPU."""
+    """libx264, on the CPU (in an ffmpeg program: `fb.Video(ffmpeg=)`)."""
     NVENC = "nvenc"
-    """NVENC, on the GPU."""
+    """NVENC, on the GPU (in-process; the CUDA build)."""
 
 
 class X264Preset(Option):

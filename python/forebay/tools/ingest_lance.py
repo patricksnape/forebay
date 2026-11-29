@@ -1,7 +1,7 @@
 """Build a forebay T1 (indexed) Lance dataset from media files or folders.
 
-    python -m forebay.tools.ingest_lance OUT_URI FILE_OR_DIR [...] [--gop S] [--short-side N]
-        [--seed 0] [--workers 8] [--no-manifest] [--storage-option k=v ...]
+    python -m forebay.tools.ingest_lance OUT_URI FILE_OR_DIR [...] [--gop S] [--short-side N] [--encoder x264|nvenc]
+        [--ffmpeg PROGRAM] [--seed 0] [--workers 8] [--no-manifest] [--storage-option k=v ...]
 
 Each row keeps the container bytes verbatim (packed blob, never one object per file) plus forebay's
 compact binary media index (blob) and planner metadata columns (duration, size, fps, keyframes, ...).
@@ -12,10 +12,12 @@ order (--seed -1 keeps input order) so runs of adjacent rows mix classes. The fo
 
 --gop S / --short-side N re-encode the video on the way in (H.264, a keyframe every S seconds, short
 side scaled to N; audio copied): what `Pipeline.explain()` suggests for long-GOP or oversized sources.
+--encoder x264 (default) runs libx264 in the ffmpeg program (--ffmpeg, default `ffmpeg`); nvenc encodes on
+the GPU in-process.
 
 Audio codecs forebay cannot decode (e.g. AC-3) are kept as-is and flagged (`audio_decodable`), or with
 `--transcode-audio flac|aac` the file is remuxed with the video stream copied untouched and only the
-audio re-encoded (needs ffmpeg).
+audio re-encoded (in the ffmpeg program).
 """
 
 from __future__ import annotations
@@ -24,7 +26,6 @@ import argparse
 import concurrent.futures as cf
 import os
 import shutil
-import subprocess
 import tempfile
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, TypeAlias
@@ -53,42 +54,33 @@ def schema() -> dict[str, Any]:
 
 
 TRANSCODE: str | None = None  # set from --transcode-audio
-REENCODE: tuple[float | None, int | None] | None = None  # (gop seconds | None, short side | None), set from --gop / --short-side
+# (gop seconds | None, short side | None, encoder), set from --gop / --short-side / --encoder
+REENCODE: "tuple[float | None, int | None, Encoder] | None" = None
+FFMPEG = "ffmpeg"  # set from --ffmpeg
 MEDIA_EXT = (".mp4", ".m4v", ".mov", ".mkv", ".webm")
 
 
 def encode_video(path: str, dst: str, gop: float | None = None, short_side: int | None = None, crf: int = 20,
-                 preset: "X264Preset | None" = None, encoder: "Encoder | None" = None) -> str:
-    """H.264 re-encode of `path` into `dst`.
+                 preset: "X264Preset | None" = None, encoder: "Encoder | None" = None, ffmpeg: str = "ffmpeg") -> str:
+    """H.264 re-encode of `path` into the MP4 `dst` (forebay-encode).
 
-    A keyframe every `gop` seconds (on a fixed time grid,
-    no scene-cut keyframes), short side scaled to `short_side`, audio copied. encoder fb.Encoder.X264
-    (default: libx264 `preset` (fb.X264Preset, default VERYFAST), CRF `crf`) or NVENC (h264_nvenc p4,
-    constant quality `crf`, forced IDRs)."""
+    A keyframe every `gop` seconds (on a fixed time grid, no scene-cut keyframes), short side scaled to
+    `short_side`, audio copied. encoder fb.Encoder.X264 (default: libx264 `preset` (fb.X264Preset, default
+    VERYFAST), CRF `crf`, run in the program `ffmpeg`: libx264 is GPL) or NVENC (in-process: preset p4, constant
+    quality `crf`, forced keyframes as IDRs; the CUDA build)."""
+    from forebay import _forebay
     from forebay.options import Encoder, X264Preset
 
     encoder = Encoder.of(Encoder.X264 if encoder is None else encoder, "encode_video(encoder=)")
     preset = X264Preset.of(X264Preset.VERYFAST if preset is None else preset, "encode_video(preset=)")
-    vf: list[str] = []
-    if short_side:
-        vf = ["-vf", f"scale='if(lt(iw,ih),{short_side},-2)':'if(lt(iw,ih),-2,{short_side})'"]
-    kf = ["-force_key_frames", f"expr:gte(t,n_forced*{gop})"] if gop else []
-    if encoder is Encoder.X264:
-        enc = ["-c:v", "libx264", "-preset", preset.value, "-crf", str(crf), *(["-sc_threshold", "0"] if gop else [])]
-    else:
-        # Only the forced keyframes (a GOP longer than any clip), as IDRs; no scene-cut I-frames.
-        enc = ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", str(crf), "-b:v", "0",
-               *(["-forced-idr", "1", "-g", "100000", "-no-scenecut", "1"] if gop else [])]
-    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", path, "-map", "0:v:0",
-                    "-map", "0:a?", *vf, "-fps_mode", "passthrough", *enc, "-pix_fmt", "yuv420p", *kf,
-                    "-c:a", "copy", "-movflags", "+faststart", dst], check=True)
+    _forebay.encode_video(path, dst, gop, short_side, crf, encoder.value, preset.value, ffmpeg)
     return dst
 
 
-def _reencode(path: str, gop: float | None, short_side: int | None) -> str:
+def _reencode(path: str, gop: float | None, short_side: int | None, encoder: "Encoder") -> str:
     tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
     tmp.close()
-    return encode_video(path, tmp.name, gop, short_side)
+    return encode_video(path, tmp.name, gop, short_side, encoder=encoder, ffmpeg=FFMPEG)
 
 
 def collect(inputs: Iterable[str]) -> list[tuple[str, str | None]]:
@@ -109,11 +101,11 @@ def collect(inputs: Iterable[str]) -> list[tuple[str, str | None]]:
 
 def _transcode_audio(path: str, codec: str) -> str:
     """Remux `path` with video copied and audio re-encoded to `codec`; returns the new file path."""
+    from forebay import _forebay
+
     tmp = tempfile.NamedTemporaryFile(suffix=os.path.splitext(path)[1], delete=False)
     tmp.close()
-    enc = {"flac": ["-c:a", "flac"], "aac": ["-c:a", "aac", "-b:a", "192k"]}[codec]
-    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", path, "-map", "0:v:0", "-map", "0:a?",
-                    "-c:v", "copy", *enc, tmp.name], check=True)
+    _forebay.transcode_audio(path, tmp.name, codec, FFMPEG)
     return tmp.name
 
 
@@ -170,6 +162,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     Args:
         argv: Arguments; `None`: the process's."""
     from forebay import lance as fl
+    from forebay.options import Encoder
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out")
@@ -178,18 +171,23 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--workers", type=int, default=None)
     ap.add_argument("--gop", type=float, default=None, help="re-encode: a keyframe every GOP seconds")
     ap.add_argument("--short-side", type=int, default=None, help="re-encode: scale the short side to N pixels")
+    ap.add_argument("--encoder", choices=[e.value for e in Encoder], default=Encoder.X264.value,
+                    help="re-encode: x264 (in the ffmpeg program) or nvenc (on the GPU, in-process)")
+    ap.add_argument("--ffmpeg", default="ffmpeg", help="the ffmpeg program (x264 re-encodes, --transcode-audio)")
     ap.add_argument("--no-manifest", action="store_true", help="skip building OUT/_forebay")
     ap.add_argument("--storage-option", action="append", default=[], metavar="K=V")
     ap.add_argument("--rows-per-file", type=int, default=None, help="rows per Lance fragment")
     ap.add_argument("--transcode-audio", choices=["flac", "aac"], default=None,
                     help="re-encode audio forebay cannot decode (video is copied untouched)")
     a = ap.parse_args(argv)
-    global TRANSCODE, REENCODE
-    TRANSCODE = a.transcode_audio
+    global TRANSCODE, REENCODE, FFMPEG
+    TRANSCODE, FFMPEG = a.transcode_audio, a.ffmpeg
+    encoder = Encoder(a.encoder)
     if a.gop or a.short_side:
-        REENCODE = (a.gop, a.short_side)
-    if (TRANSCODE or REENCODE) and shutil.which("ffmpeg") is None:
-        ap.error("--transcode-audio / --gop / --short-side need ffmpeg")
+        REENCODE = (a.gop, a.short_side, encoder)
+    needs = TRANSCODE or (REENCODE and encoder is Encoder.X264)
+    if needs and shutil.which(FFMPEG) is None:
+        ap.error(f"--transcode-audio and x264 re-encodes need the ffmpeg program ({FFMPEG!r} not found)")
     so = dict(kv.split("=", 1) for kv in a.storage_option)
     found = collect(a.files)
     if not found:

@@ -12,6 +12,7 @@ members = [
     "crates/forebay-audio",
     "crates/forebay-lance",
     "crates/forebay-columns",
+    "crates/forebay-encode",
     "crates/forebay-image",
     "crates/forebay-codec",
     "crates/forebay-engine",
@@ -44,6 +45,7 @@ rust-version = "1.90"
 forebay-audio = { path = "crates/forebay-audio", version = "0.0.1" }
 forebay-codec = { path = "crates/forebay-codec", version = "0.0.1" }
 forebay-columns = { path = "crates/forebay-columns", version = "0.0.1" }
+forebay-encode = { path = "crates/forebay-encode", version = "0.0.1" }
 forebay-core = { path = "crates/forebay-core", version = "0.0.1" }
 forebay-cpu = { path = "crates/forebay-cpu", version = "0.0.1" }
 forebay-cuda = { path = "crates/forebay-cuda", version = "0.0.1" }

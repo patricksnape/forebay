@@ -152,7 +152,9 @@ index. A short GOP cuts decode (a random clip start decodes from the keyframe be
 each with exact decoded-frame counts, and takes the cheapest decode whose bytes stay within `budget`
 (1.3x) of the smallest. `fb.Gop.PER_VIDEO` chooses one per video; seconds, or `{source row: seconds}`,
 fix it. [`fb.choose_gop`][forebay.choose_gop] shows the table without baking. The encoder is libx264
-(`preset`, `crf`) or NVENC.
+(`preset`, `crf`), which runs in the `ffmpeg` program because libx264 is GPL, or NVENC (`fb.Encoder.NVENC`),
+which runs in-process on the GPU. Both put keyframes on the same time grid: the first frame at or after each
+multiple of the GOP.
 
 ```python
 --8<-- "snippets/bake_video.py"

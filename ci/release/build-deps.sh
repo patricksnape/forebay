@@ -4,13 +4,17 @@
 # ci/release/build-deps-windows.ps1), so the wheel bundles only what forebay uses, under permissive / LGPL licences:
 #   - dav1d (BSD-2): the AV1 decoder libavcodec wraps;
 #   - FFmpeg (LGPL-2.1, --disable-gpl --disable-nonfree): libavcodec + libavutil with only the decoders forebay
-#     calls (h264, hevc, libdav1d) and their parsers; no programs, formats, filters, encoders or devices;
+#     calls (h264, hevc, libdav1d; mpeg4, vp8, vp9 for re-encoding sources) and their parsers, plus what the
+#     in-process NVENC re-encode needs (forebay-encode): libavformat with the mov / matroska demuxers and the mp4
+#     muxer (files only, no network), libswscale, and the h264_nvenc encoder (NVIDIA's nv-codec-headers, MIT;
+#     NVENC itself is the driver's, loaded at run time); no programs, filters, other encoders or devices;
 #   - libjpeg-turbo 3 (IJG / BSD-3 / zlib): the CPU JPEG path (turbojpeg-sys needs >= 3.0).
 # Usage: ci/release/build-deps.sh [PREFIX]   (default /opt/forebay-deps); then
 #   export PKG_CONFIG_PATH=$PREFIX/lib/pkgconfig:$PREFIX/lib64/pkgconfig LD_LIBRARY_PATH=$PREFIX/lib:$PREFIX/lib64
 set -euo pipefail
 PREFIX=${1:-/opt/forebay-deps}
 FFMPEG=9.1 DAV1D=1.5.5 LJT=3.2.1  # (FFmpeg major = the one ffmpeg-sys-next 9.x binds)
+NVCODEC=12.0.16.1  # nv-codec-headers: NVENC API 12.0 (any CUDA 12 or 13 driver)
 JOBS=$(nproc)
 case "$(uname -s)" in MINGW* | MSYS*) WIN=1 ;; *) WIN=0 ;; esac
 PY=${PYTHON:-python3}
@@ -22,7 +26,7 @@ if [ "$WIN" = 1 ]; then
     FFMPEG_TOOLCHAIN=(--toolchain=msvc)
     PREFIX=$(cygpath -m "$PREFIX")
 fi
-STAMP="$PREFIX/.forebay-deps-4-$FFMPEG-$DAV1D-$LJT"  # (bump the leading number when this script changes)
+STAMP="$PREFIX/.forebay-deps-5-$FFMPEG-$DAV1D-$LJT-$NVCODEC"  # (bump the leading number when this script changes)
 if [ -e "$STAMP" ]; then echo "deps already in $PREFIX ($STAMP)"; exit 0; fi  # (a cached prefix)
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -39,17 +43,22 @@ meson setup "dav1d-$DAV1D/build" "dav1d-$DAV1D" --prefix="$PREFIX" --libdir=lib 
     -Denable_tools=false -Denable_tests=false -Ddefault_library=shared
 ninja -C "dav1d-$DAV1D/build" install
 
+curl -sSfL "https://github.com/FFmpeg/nv-codec-headers/releases/download/n$NVCODEC/nv-codec-headers-$NVCODEC.tar.gz" | tar xz
+make -C "nv-codec-headers-$NVCODEC" install PREFIX="$PREFIX" >/dev/null
+
 curl -sSfL "https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.xz" | tar xJ
 (cd "ffmpeg-$FFMPEG" && ./configure "${FFMPEG_TOOLCHAIN[@]}" --prefix="$PREFIX" --libdir="$PREFIX/lib" \
     --enable-shared --disable-static \
     --disable-gpl --disable-nonfree --disable-autodetect --disable-programs --disable-doc --disable-everything \
-    --disable-avformat --disable-avdevice --disable-avfilter --disable-swscale --disable-swresample \
-    --enable-avcodec --enable-avutil --enable-libdav1d \
-    --enable-decoder=h264,hevc,libdav1d --enable-parser=h264,hevc,av1 \
-    --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb --enable-pic \
+    --disable-avdevice --disable-avfilter --disable-swresample --disable-network \
+    --enable-avcodec --enable-avutil --enable-avformat --enable-swscale --enable-libdav1d \
+    --enable-decoder=h264,hevc,libdav1d,mpeg4,vp8,vp9 --enable-parser=h264,hevc,av1,mpeg4video,vp8,vp9 \
+    --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc \
+    --enable-protocol=file --enable-demuxer=mov,matroska --enable-muxer=mp4 \
+    --enable-ffnvcodec --enable-nvenc --enable-encoder=h264_nvenc --enable-pic \
     && make -j"$JOBS" && make install)
 # (MSVC: FFmpeg installs its import libraries next to the DLLs; linkers look in lib/)
-if [ "$WIN" = 1 ]; then mv "$PREFIX"/bin/av*.lib "$PREFIX/lib/"; fi
+if [ "$WIN" = 1 ]; then mv "$PREFIX"/bin/av*.lib "$PREFIX"/bin/sw*.lib "$PREFIX/lib/"; fi
 
 curl -sSfL "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/$LJT/libjpeg-turbo-$LJT.tar.gz" | tar xz
 cmake -S "libjpeg-turbo-$LJT" -B ljt -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" \
@@ -66,14 +75,20 @@ mkdir -p "$L"
 cp "ffmpeg-$FFMPEG/COPYING.LGPLv2.1" "$L/FFmpeg-LGPL-2.1.txt"
 cp "dav1d-$DAV1D/COPYING" "$L/dav1d-BSD-2-Clause.txt"
 cp "libjpeg-turbo-$LJT/LICENSE.md" "$L/libjpeg-turbo-LICENSE.md"
+# (nv-codec-headers' MIT notice is the leading comment of its headers)
+sed -n '1,/\*\//p' "nv-codec-headers-$NVCODEC/include/ffnvcodec/nvEncodeAPI.h" > "$L/nv-codec-headers-MIT.txt"
+grep -q "Permission is hereby granted" "$L/nv-codec-headers-MIT.txt"
 cat > "$L/README.txt" <<NOTE
 forebay's wheels bundle these libraries (Linux: in forebay.libs; Windows: next to the extension), unmodified, built
 from the upstream release sources:
 
-- FFmpeg $FFMPEG (libavcodec, libavutil), LGPL-2.1-or-later: https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.xz
-  configured with: --disable-gpl --disable-nonfree --disable-autodetect --disable-everything --enable-libdav1d
-  --enable-decoder=h264,hevc,libdav1d --enable-parser=h264,hevc,av1 (see ci/release/build-deps.sh in the
-  forebay repository). The libraries are dynamically linked and may be replaced.
+- FFmpeg $FFMPEG (libavcodec, libavutil, libavformat, libswscale), LGPL-2.1-or-later:
+  https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.xz configured with: --disable-gpl --disable-nonfree
+  --disable-autodetect --disable-everything --enable-libdav1d --enable-decoder=h264,hevc,libdav1d,mpeg4,vp8,vp9
+  --enable-demuxer=mov,matroska --enable-muxer=mp4 --enable-nvenc --enable-encoder=h264_nvenc (see
+  ci/release/build-deps.sh in the forebay repository). The libraries are dynamically linked and may be replaced.
+- nv-codec-headers $NVCODEC (MIT, headers only, compiled into FFmpeg):
+  https://github.com/FFmpeg/nv-codec-headers/releases/tag/n$NVCODEC
 - dav1d $DAV1D, BSD-2-Clause: https://downloads.videolan.org/pub/videolan/dav1d/$DAV1D/dav1d-$DAV1D.tar.xz
 - libjpeg-turbo $LJT, IJG / BSD-3-Clause / zlib: https://github.com/libjpeg-turbo/libjpeg-turbo/releases/tag/$LJT
 NOTE

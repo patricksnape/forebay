@@ -17,8 +17,8 @@ import zipfile
 
 #: Bundled-library name stems allowed in forebay.libs (the name up to its first '-' or '.': auditwheel's
 #: libavcodec-1a2b3c4d.so.62, delvewheel's avcodec-63.dll).
-ALLOWED = {"libavcodec", "libavutil", "libdav1d", "libturbojpeg", "libjpeg", "libgomp", "libstdc++", "libgcc_s",
-           "avcodec", "avutil", "dav1d", "turbojpeg", "msvcp140"}
+ALLOWED = {"libavcodec", "libavutil", "libavformat", "libswscale", "libdav1d", "libturbojpeg", "libjpeg", "libgomp",
+           "libstdc++", "libgcc_s", "avcodec", "avutil", "avformat", "swscale", "dav1d", "turbojpeg", "msvcp140"}
 #: GPL-only libraries that must never be bundled.
 GPL = ("libx264", "libx265", "libxvidcore", "libpostproc", "libfdk-aac", "librubberband", "libvidstab",
        "x264", "x265", "xvidcore", "postproc")
