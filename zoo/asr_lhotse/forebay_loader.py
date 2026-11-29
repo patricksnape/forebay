@@ -1,10 +1,30 @@
-"""forebay: the audio lane with Lhotse's duration bins as bucket edges and Budget(max_duration,
-quadratic=..., padded=True: clips x the longest <= max_duration), flush_epochs (drop_last False:
-an epoch's leftovers are emitted). Plan.batch caps clips per batch (Lhotse max_cuts)."""
+"""Lhotse's duration-budget batching for speech, loaded with forebay.
+
+The audio lane uses Lhotse's duration bins as its bucket edges, and a `forebay.Budget` fills each
+batch up to `max_duration` seconds of padded audio (clips x the longest clip). Each epoch's
+leftovers are emitted as partial batches, as Lhotse does with `drop_last=False`. The plan's batch
+size caps the clips per batch, like Lhotse's `max_cuts`.
+"""
+
+from collections.abc import Sequence
+
 import forebay
 
 
-def pipeline(uri, edges, max_duration=200.0, quadratic=None, max_cuts=256, seed=0, dp=(1, 0)):
-    return (forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=max_cuts, seed=seed, rank=dp))
-            .audio(rate=16000, max_seconds=30.0, buckets=edges,
-                   budget=forebay.Budget(seconds=max_duration, quadratic=quadratic, flush_epochs=True)))
+def pipeline(
+    uri: str,
+    edges: Sequence[float],
+    max_duration: float = 200.0,
+    quadratic: float | None = None,
+    max_cuts: int = 256,
+    seed: int = 0,
+    dp: tuple[int, int] = (1, 0),
+) -> forebay.Pipeline:
+    return forebay.Pipeline(
+        forebay.Plan(forebay.Dataset(uri), batch=max_cuts, seed=seed, rank=dp)
+    ).audio(
+        rate=16000,
+        max_seconds=30.0,
+        buckets=edges,
+        budget=forebay.Budget(seconds=max_duration, quadratic=quadratic, flush_epochs=True),
+    )

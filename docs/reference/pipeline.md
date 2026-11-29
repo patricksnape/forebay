@@ -2,6 +2,8 @@
 
 ::: forebay.Pipeline
 
+::: forebay.Batch
+
 ::: forebay.ResumeState
 
 ::: forebay.data_parallel

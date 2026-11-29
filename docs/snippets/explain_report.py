@@ -1,16 +1,23 @@
+from typing import Any
+
 import forebay
 
 plan = forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0)
-pipe = (forebay.Pipeline(plan).image(size=224)
-        .augment(forebay.HFlip(0.5), forebay.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)))
-        .to_torch("cuda:0"))
+pipe = (
+    forebay.Pipeline(plan)
+    .image(size=224)
+    .augment(forebay.HFlip(0.5), forebay.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)))
+    .to_torch("cuda:0")
+)
 
-# Before reading a byte: problems in the spec and the plan.
+# check() reports problems in the spec and the plan before a byte is read.
 pipe.check()
 
-# Train a while (here: a cheap stand-in for a training step).
-def train_step(batch):
+
+# Train for a while. This train_step is a cheap stand-in for a real one.
+def train_step(batch: forebay.Batch) -> Any:
     return batch["image"].mean()
+
 
 for step, batch in pipe:
     train_step(batch)

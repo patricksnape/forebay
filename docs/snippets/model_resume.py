@@ -1,13 +1,16 @@
+from collections.abc import Iterable
+
 import forebay
 
 plan = forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0)
 
 
-def make():
+def make() -> forebay.Pipeline:
     return forebay.Pipeline(plan).image(size=64).to_torch("cuda:0")
 
 
-def rows(pipe, n):
+def rows(pipe: Iterable[tuple[int, forebay.Batch]], n: int) -> list[list[int]]:
+    """The rows of the next `n` steps of `pipe`."""
     out = []
     for step, batch in pipe:
         out.append(list(batch["row"]))
@@ -15,14 +18,14 @@ def rows(pipe, n):
             return out
 
 
-reference = rows(make(), 6)            # an uninterrupted run
+reference = rows(make(), 6)  # an uninterrupted run
 
 run = make()
-rows(run, 3)                            # train 3 steps ...
-state = run.state_dict()                # ... and checkpoint
+rows(run, 3)  # train for 3 steps ...
+state = run.state_dict()  # ... and checkpoint
 print(state)
 
-resumed = make()                        # a new process
+resumed = make()  # as in a new process
 resumed.load_state_dict(state)
 print("resumed run == uninterrupted run:", rows(resumed, 3) == reference[3:])
 

@@ -4,7 +4,7 @@ import forebay
 
 # encode_blob / decode_blob: forebay's exact, chunked, GPU-decodable codec.
 flow = np.random.default_rng(0).normal(size=(64, 64, 2)).astype(np.float32)
-blob = forebay.encode_blob(flow)                      # float32: shuffle filter chosen from the dtype
+blob = forebay.encode_blob(flow)  # the shuffle filter is chosen from the dtype, float32
 back = np.frombuffer(forebay.decode_blob(blob), np.float32).reshape(flow.shape)
 print(len(blob), "bytes encoded of", flow.nbytes, "; exact:", bool((back == flow).all()))
 
@@ -12,5 +12,6 @@ print(len(blob), "bytes encoded of", flow.nbytes, "; exact:", bool((back == flow
 forebay.index.files("data/ing_kinds", "data/images/cat/*.jpg")
 ds = forebay.Dataset("data/ing_kinds")
 print(forebay.kinds(ds)["image"])
-forebay.set_kinds(ds, {"image": forebay.Kind(forebay.Codec.OPAQUE)})            # e.g. you do not want it decoded as an image
+# For example, when the column should not be decoded as an image:
+forebay.set_kinds(ds, {"image": forebay.Kind(forebay.Codec.OPAQUE)})
 print(forebay.kinds(ds)["image"].codec)

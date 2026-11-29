@@ -1,29 +1,60 @@
-"""forebay: the same fine-tuning input. Per-subset num_repeats are integer weights (each image that
-many uses per epoch); aspect buckets are kohya's resolutions with crop=forebay.Crop.COVER (resize to cover the
-bucket, centre trim, flip p 0.5), bucket_of = kohya's assignment (nearest |w/h - bucket w/h|;
-forebay's own nearest uses log aspect and agrees on ~99%); captions through .text in kohya's order:
-CaptionDropout, TagShuffle(keep 1), TagDropout(keep 1)."""
+"""kohya sd-scripts' Stable Diffusion fine-tuning input, loaded with forebay.
+
+- Each subset's num_repeats becomes an integer sampling weight, so each image gets that many uses
+  per epoch.
+- The image lane uses kohya's resolutions as aspect buckets. It resizes each image to cover its
+  bucket, trims it at the centre and flips it with probability 0.5.
+- `.text` applies kohya's caption ops in kohya's order: caption dropout, tag shuffle and tag
+  dropout. The tag ops leave the first tag in place (kohya's keep_tokens).
+"""
+
+from collections.abc import Mapping
+from typing import Any
+
 import numpy as np
+from numpy.typing import NDArray
 
 import forebay
+
 import reference as K
 
 RESOS = K.make_bucket_resolutions((512, 512), 256, 1024, 64)
 REPEATS = {"focus": 3, "base": 1}
 
 
-def kohya_buckets(attrs):
+def kohya_buckets(attrs: Mapping[str, NDArray[Any]]) -> NDArray[np.int_]:
+    """Assign each image to a bucket as kohya does, by the nearest |w/h - bucket w/h|.
+
+    forebay's own assignment uses the log aspect instead, and agrees on about 99% of images.
+    """
     W, H = attrs["width"].astype(int), attrs["height"].astype(int)
     return np.asarray([RESOS.index(K.select_bucket(RESOS, w, h)[0]) for w, h in zip(W, H)])
 
 
-def pipeline(uri: str, batch: int = 8, seed: int = 0, native_buckets: bool = False):
+def pipeline(
+    uri: str, batch: int = 8, seed: int = 0, native_buckets: bool = False
+) -> forebay.Pipeline:
     ds = forebay.Dataset(uri)
+    # A one-off pipeline reads the rows' attributes: their subsets and image sizes.
     a = forebay.Pipeline(forebay.Plan(ds, batch=1)).image().attributes()
     names = a.names["subset"]
     reps = np.asarray([REPEATS[names[c]] for c in a.values["subset"]], float)
-    plan = forebay.Plan(ds, batch=batch, seed=seed, weights=tuple(reps), epoch_size=float(reps.sum()))
-    return (forebay.Pipeline(plan)
-            .image(size=512, buckets=[(h, w) for w, h in RESOS], crop=forebay.Crop.COVER, flip=True,
-                   bucket_of=None if native_buckets else kohya_buckets(a.values).tolist())
-            .text("caption", forebay.CaptionDropout(0.05), forebay.TagShuffle(keep=1), forebay.TagDropout(0.1, keep=1)))
+    plan = forebay.Plan(
+        ds, batch=batch, seed=seed, weights=tuple(reps), epoch_size=float(reps.sum())
+    )
+    return (
+        forebay.Pipeline(plan)
+        .image(
+            size=512,
+            buckets=[(h, w) for w, h in RESOS],
+            crop=forebay.Crop.COVER,
+            flip=True,
+            bucket_of=None if native_buckets else kohya_buckets(a.values).tolist(),
+        )
+        .text(
+            "caption",
+            forebay.CaptionDropout(0.05),
+            forebay.TagShuffle(keep=1),
+            forebay.TagDropout(0.1, keep=1),
+        )
+    )

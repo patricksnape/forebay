@@ -1,12 +1,14 @@
 import os
 import struct
+from typing import Any
 
 import numpy as np
 
 import forebay
 
 
-def varint(n):
+def varint(n: int) -> bytes:
+    """Encode `n` as a protobuf varint."""
     out = b""
     while True:
         b, n = n & 0x7F, n >> 7
@@ -15,11 +17,13 @@ def varint(n):
             return out
 
 
-def field(num, payload):                      # a length-delimited protobuf field
+def field(num: int, payload: bytes) -> bytes:
+    """Encode a length-delimited protobuf field."""
     return varint(num << 3 | 2) + varint(len(payload)) + payload
 
 
-def example(feats):                           # tf.Example from {key: (kind, value)}, by hand: no TensorFlow
+def example(feats: dict[str, tuple[str, Any]]) -> bytes:
+    """Encode a tf.Example from {key: (kind, value)} by hand, without TensorFlow."""
     entries = b""
     for key, (kind, v) in feats.items():
         if kind == "bytes":
@@ -35,17 +39,33 @@ def example(feats):                           # tf.Example from {key: (kind, val
 os.makedirs("data/ing_tfr", exist_ok=True)
 with open("data/ing_tfr/train-0.tfrecord", "wb") as f:
     for i in range(6):
-        rec = example({"image/encoded": ("bytes", bytes([i]) * 20), "image/class/label": ("int64", i % 3),
-                       "embedding": ("float", np.full(4, i))})
-        f.write(struct.pack("<Q", len(rec)) + b"\0" * 4 + rec + b"\0" * 4)   # [length][crc][data][crc]
+        rec = example(
+            {
+                "image/encoded": ("bytes", bytes([i]) * 20),
+                "image/class/label": ("int64", i % 3),
+                "embedding": ("float", np.full(4, i)),
+            }
+        )
+        # A TFRecord frame: [length][crc][data][crc].
+        f.write(struct.pack("<Q", len(rec)) + b"\0" * 4 + rec + b"\0" * 4)
 
-forebay.index.tfrecord("data/ing_tfr_ds", "data/ing_tfr/*.tfrecord", features={
-    "image/encoded": forebay.index.Bytes("image"),                 # a blob inside the record
-    "image/class/label": forebay.index.Int("label"),               # a scalar column
-    "embedding": forebay.index.FloatList("emb", shape=(4,))})      # packed floats: a tensor blob
+forebay.index.tfrecord(
+    "data/ing_tfr_ds",
+    "data/ing_tfr/*.tfrecord",
+    features={
+        "image/encoded": forebay.index.Bytes("image"),  # a blob inside the record
+        "image/class/label": forebay.index.Int("label"),  # a scalar column
+        "embedding": forebay.index.FloatList("emb", shape=(4,)),  # packed floats: a tensor blob
+    },
+)
 ds = forebay.Dataset("data/ing_tfr_ds")
 print(sorted(forebay.attributes(ds).keys()), forebay.attributes(ds).rows, "rows")
-pipe = forebay.Pipeline(forebay.Plan(ds, batch=6, seed=0, shuffle=forebay.Shuffle.NONE)).tensor("emb", forebay.DType.FLOAT32, (4,)).fields("label").to_torch("cuda:0")
+pipe = (
+    forebay.Pipeline(forebay.Plan(ds, batch=6, seed=0, shuffle=forebay.Shuffle.NONE))
+    .tensor("emb", forebay.DType.FLOAT32, (4,))
+    .fields("label")
+    .to_torch("cuda:0")
+)
 for step, batch in pipe:
     print(batch["emb"][:, 0].tolist(), batch["label"].tolist())
     break

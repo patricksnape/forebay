@@ -3,17 +3,24 @@ import torch
 import forebay
 
 plan = forebay.Plan(forebay.Dataset("data/ds"), batch=16, seed=0)
-pipe = (forebay.Pipeline(plan)
-        .image(size=128)
-        .augment(forebay.HFlip(0.5), forebay.Normalize())
-        .to_torch("cuda:0"))
+pipe = (
+    forebay.Pipeline(plan)
+    .image(size=128)
+    .augment(forebay.HFlip(0.5), forebay.Normalize())
+    .to_torch("cuda:0")
+)
 
-model = torch.nn.Sequential(torch.nn.Conv2d(3, 8, 3, stride=2), torch.nn.AdaptiveAvgPool2d(1),
-                            torch.nn.Flatten(), torch.nn.Linear(8, 4)).cuda()   # 4 classes
+# A small classifier for the 4 classes.
+model = torch.nn.Sequential(
+    torch.nn.Conv2d(3, 8, 3, stride=2),
+    torch.nn.AdaptiveAvgPool2d(1),
+    torch.nn.Flatten(),
+    torch.nn.Linear(8, 4),
+).cuda()
 opt = torch.optim.SGD(model.parameters(), lr=0.1)
 
 for step, batch in pipe:
-    x, y = batch["image"], batch["label"]   # torch tensors on cuda:0, ready on the current stream
+    x, y = batch["image"], batch["label"]  # torch tensors on cuda:0, ready on the current stream
     loss = torch.nn.functional.cross_entropy(model(x), y)
     opt.zero_grad()
     loss.backward()

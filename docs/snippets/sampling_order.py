@@ -1,13 +1,17 @@
-# An explicit order: a curriculum over the imbalanced toy set, and a recorded order replayed by row key.
+# Two explicit orders over the imbalanced toy set: a curriculum, and a recorded order replayed by
+# row key.
 import numpy as np
+from numpy.typing import NDArray
 
 import forebay
 
 ds = forebay.Dataset("data/imb")
 
 
-def curriculum(epoch, rng, attrs):
-    # Epoch 0: cats and dogs only; from epoch 1: everything, foxes and owls twice.
+def curriculum(
+    epoch: int, rng: np.random.Generator, attrs: forebay.annotations.Attributes
+) -> NDArray:
+    """Epoch 0 holds only cats and dogs. Later epochs hold everything, with foxes and owls twice."""
     names = attrs.names["kind"]
     kind = np.asarray(names)[attrs["kind"]]
     if epoch == 0:
@@ -16,7 +20,9 @@ def curriculum(epoch, rng, attrs):
     return rng.permutation(np.concatenate([np.arange(attrs.rows), rare]))
 
 
-pipe = forebay.Pipeline(forebay.Plan(ds, batch=40, seed=0, order=forebay.Order(curriculum), last=forebay.Last.PARTIAL)).image(size=32)
+pipe = forebay.Pipeline(
+    forebay.Plan(ds, batch=40, seed=0, order=forebay.Order(curriculum), last=forebay.Last.PARTIAL)
+).image(size=32)
 print("steps per epoch:", [pipe.steps_per_epoch(e) for e in range(2)])
 a, b = pipe.epoch_bounds(1)
 v = pipe.plan_view(steps=b, columns=["kind"])
@@ -25,8 +31,11 @@ for e in range(2):
     k = v.samples["kind"][v.samples["epoch"] == e]
     print(f"epoch {e}:", {names[c]: int((k == c).sum()) for c in range(len(names))})
 
-# A recorded order (paths, e.g. from another tool's sampler), replayed: the same sequence every epoch.
+# A recorded order of paths, such as another tool's sampler gives, replayed as the same sequence
+# every epoch.
 keys = forebay.row_keys(ds)
 recorded = [keys[i] for i in (12, 7, 399, 7)]
-p = forebay.Pipeline(forebay.Plan(ds, batch=4, order=forebay.Order.from_keys(recorded))).image(size=32)
+p = forebay.Pipeline(forebay.Plan(ds, batch=4, order=forebay.Order.from_keys(recorded))).image(
+    size=32
+)
 print("rows of step 0:", p.plan_view(steps=1).samples["row"].tolist())

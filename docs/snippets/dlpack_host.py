@@ -2,21 +2,25 @@ import numpy as np
 
 import forebay
 
-plan = forebay.Plan(forebay.Dataset("data/shapes/ds"), batch=16, seed=0, shuffle=forebay.Shuffle.NONE)
+plan = forebay.Plan(
+    forebay.Dataset("data/shapes/ds"), batch=16, seed=0, shuffle=forebay.Shuffle.NONE
+)
 pipe = forebay.Pipeline(plan).image(size=64, crop=forebay.Crop.CENTER).to_dlpack(0)
 
 it = iter(pipe)
-t = next(it)[1]["image"]                                       # uint8 [16, 3, 64, 64]
+t = next(it)[1]["image"]  # uint8 [16, 3, 64, 64]
 
-try:                                                           # the byte count must match
+# A reinterpretation must keep the byte count.
+try:
     t.reinterpret("float32", [7])
 except ValueError as e:
     print("ValueError:", e)
-words = t.reinterpret("int32", [16, 3 * 64 * 64 // 4])         # the same bytes as int32 words; consumes `t`
-print(words, words.nbytes)                                     # (the failed call left `t` usable)
+# The same bytes as int32 words. This call consumes `t`, which the failed call left usable.
+words = t.reinterpret("int32", [16, 3 * 64 * 64 // 4])
+print(words, words.nbytes)
 
-host = np.empty(words.nbytes, np.uint8)                        # a writable C-contiguous buffer of nbytes
-words.copy_to_host(host)                                       # waits for the data, returns when copied
+host = np.empty(words.nbytes, np.uint8)  # a writable C-contiguous buffer of nbytes
+words.copy_to_host(host)  # waits for the data and returns once it is copied
 print("copied", host.nbytes, "bytes; first row of pixels:", host[:6])
 try:
     words.copy_to_host(host)

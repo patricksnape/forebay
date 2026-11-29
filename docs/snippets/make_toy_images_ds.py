@@ -1,4 +1,5 @@
-# data/ds: the toy images indexed in place, label from the parent directory (as in "Your first pipeline").
+# The dataset data/ds: the toy images indexed in place, each labelled by its parent directory.
+# "Your first pipeline" builds the same dataset.
 import forebay
 
 forebay.index.files("data/ds", "data/images/**/*.jpg", label="parent")

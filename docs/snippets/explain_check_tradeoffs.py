@@ -1,18 +1,32 @@
 import forebay
 
 # A rule the data cannot meet: 64 distinct labels per batch, but the toy set has 4 classes.
-bad = forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0, window=forebay.Window(reuse=1, pool_mb=8, block_mb=1),
-                          rule=forebay.Distinct())).image(size=64)
+bad = forebay.Pipeline(
+    forebay.Plan(
+        forebay.Dataset("data/ds"),
+        batch=64,
+        seed=0,
+        window=forebay.Window(reuse=1, pool_mb=8, block_mb=1),
+        rule=forebay.Distinct(),
+    )
+).image(size=64)
 report = bad.check(print_report=False)
 print(report.text())
 print([i.severity.value for i in report], len(report.errors))
 
-# Candidate plans, planned without IO and costed with the pipelined model. Modelled as object
-# storage (25 ms per GET) and on the baked toy set, where reads can be merged: the files in
-# place cost one GET each whatever the plan.
+# tradeoffs() plans candidate plans without IO and costs them with the pipelined model. The model
+# here is object storage at 25 ms per GET, over the baked toy set, where reads can be merged.
+# The files in place would cost one GET each, whatever the plan.
 src = forebay.Dataset("data/ds")
 pipe = forebay.Pipeline(forebay.Plan(src, batch=32, seed=0)).image(size=64)
-forebay.bake(src, "data/baked-tr", order=pipe, transcode={"image": forebay.Image(forebay.Codec.JPEG, short_side=80)})
-baked = forebay.Pipeline(forebay.Plan(forebay.Dataset("data/baked-tr"), batch=32, seed=0)).image(size=64)
+forebay.bake(
+    src,
+    "data/baked-tr",
+    order=pipe,
+    transcode={"image": forebay.Image(forebay.Codec.JPEG, short_side=80)},
+)
+baked = forebay.Pipeline(forebay.Plan(forebay.Dataset("data/baked-tr"), batch=32, seed=0)).image(
+    size=64
+)
 table = baked.tradeoffs(steps=8, print_report=False, latency_ms=25, concurrency=64)
 print(table.text())

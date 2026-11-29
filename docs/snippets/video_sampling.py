@@ -1,10 +1,12 @@
 import forebay
 
-ds = forebay.Dataset("data/videos", kind=forebay.SourceKind.FOLDER)   # 16 fps; row 0 has 96 frames, row 1 has 64
+# 16 fps videos. Row 0 has 96 frames and row 1 has 64.
+ds = forebay.Dataset("data/videos", kind=forebay.SourceKind.FOLDER)
 base = forebay.Pipeline(forebay.Plan(ds, batch=2, seed=0, shuffle=forebay.Shuffle.NONE))
 
 
-def frames(pipe):
+def frames(pipe: forebay.Pipeline) -> list[list[int]]:
+    """The source frames of each clip in the first batch."""
     _, batch = next(iter(pipe.to_torch("cuda:0")))
     return batch["frame"].tolist()
 

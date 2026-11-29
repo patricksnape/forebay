@@ -2,7 +2,7 @@ import itertools
 
 import forebay
 
-ds = forebay.Dataset("data/ads")   # 24 FLAC files of 1-6 s (row i lasts 1 + i % 6 s)
+ds = forebay.Dataset("data/ads")  # 24 FLAC files of 1-6 s (row i lasts 1 + i % 6 s)
 plan = forebay.Plan(ds, batch=3, seed=0, shuffle=forebay.Shuffle.NONE)
 
 # Whole clips, zero-padded to the batch's longest; `length` has the real sample counts.

@@ -1,12 +1,14 @@
-# Read explain() as data: the findings by kind, most valuable first.
+# Read explain() as data: its findings come with a kind, most valuable first.
 import forebay
 
-pipe = (forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0))
-        .image(size=224)
-        .augment(forebay.HFlip(0.5), forebay.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)))
-        .to_torch("cuda:0"))
+pipe = (
+    forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0))
+    .image(size=224)
+    .augment(forebay.HFlip(0.5), forebay.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)))
+    .to_torch("cuda:0")
+)
 for step, batch in pipe:
-    batch["image"].mean()                     # a training step that costs nothing: the loader is the limit
+    batch["image"].mean()  # a training step that costs nothing, so the loader is the limit
     if step == 40:
         break
 

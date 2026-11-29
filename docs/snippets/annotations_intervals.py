@@ -10,15 +10,29 @@ videos = sorted(glob.glob(os.path.abspath("data/videos/*/*.mp4")))
 
 # Time ranges in seconds, several per video, each with its own attributes.
 ann = forebay.annotate(ds, "actions")
-ann.from_table({"path": [v for v in videos for _ in (0, 1)],
-                "t0": [0.0, 2.5] * len(videos), "t1": [2.0, 4.0] * len(videos),
-                "action": ["walk", "jump"] * len(videos), "score": [0.9, 0.4] * len(videos)},
-               on="path", start="t0", end="t1",
-               columns={"action": forebay.Category(), "score": forebay.Numeric()})
+ann.from_table(
+    {
+        "path": [v for v in videos for _ in (0, 1)],
+        "t0": [0.0, 2.5] * len(videos),
+        "t1": [2.0, 4.0] * len(videos),
+        "action": ["walk", "jump"] * len(videos),
+        "score": [0.9, 0.4] * len(videos),
+    },
+    on="path",
+    start="t0",
+    end="t1",
+    columns={"action": forebay.Category(), "score": forebay.Numeric()},
+)
 ann.commit()
 
-# Units are the intervals: an epoch is the intervals that pass `where`, one clip each.
-plan = forebay.Plan(ds, batch=4, seed=0, units=forebay.Intervals("actions"), where="score > 0.5 and action == 'walk'")
+# Each interval is a unit, so an epoch holds one clip from every interval that passes `where`.
+plan = forebay.Plan(
+    ds,
+    batch=4,
+    seed=0,
+    units=forebay.Intervals("actions"),
+    where="score > 0.5 and action == 'walk'",
+)
 pipe = forebay.Pipeline(plan).video(frames=8, size=64, column="video").to_torch("cuda:0")
 print(pipe.steps_per_epoch() * 4, "units per epoch (8 videos x 2 intervals, half pass)")
 for step, batch in pipe:

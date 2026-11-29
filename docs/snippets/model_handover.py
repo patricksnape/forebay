@@ -2,13 +2,21 @@ import torch
 
 import forebay
 
-pipe = (forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0))
-        .image(size=128)
-        .to_torch("cuda:0", tuning=forebay.Tuning(loader=forebay.tuning.Loader(threads=4, lookahead=4, max_batches_out=4))))
+pipe = (
+    forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0))
+    .image(size=128)
+    .to_torch(
+        "cuda:0",
+        tuning=forebay.Tuning(
+            loader=forebay.tuning.Loader(threads=4, lookahead=4, max_batches_out=4)
+        ),
+    )
+)
 
 total = torch.zeros((), device="cuda:0")
 for step, batch in pipe:
-    total += batch["image"].float().mean()         # queued on this thread's current stream; no synchronisation needed
+    # Queued on this thread's current stream, so no synchronisation is needed.
+    total += batch["image"].float().mean()
     if step == 7:
         break
 print("checksum", round(total.item(), 3))

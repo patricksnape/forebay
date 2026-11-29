@@ -1,19 +1,23 @@
 import forebay
 
 # The pipeline from "Your first pipeline", reading the indexed JPEGs in place.
-pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0)).image(size=224).to_torch("cuda:0")
+pipe = (
+    forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0))
+    .image(size=224)
+    .to_torch("cuda:0")
+)
 
-# What would bake_for do? No IO, nothing written.
+# plan_bake shows what bake_for would do, without IO and without writing anything.
 specs, lane, notes = forebay.plan_bake(pipe, codec=forebay.Codec.JPEG)
 print(notes)
 
-# Bake it: rows in the pipeline's epoch-0 read order, images at the size it reads. The codec is named
-# here to skip bake_for's own measurement of JPEG against FBZC on this machine.
+# bake_for writes the rows in the pipeline's epoch-0 read order and the images at the size it reads.
+# Naming the codec skips bake_for's own measurement of JPEG against FBZC on this machine.
 report = forebay.bake_for(pipe, "data/baked", codec=forebay.Codec.JPEG, verify=8)
 print(report.text())
 print(f"source {report.source_bytes / 1e6:.1f} MB -> baked {report.out_bytes / 1e6:.1f} MB")
 
-# What one epoch (4 steps of 64) reads: GET requests and MB fetched, as the lane would issue them.
+# The GET requests and MB that one epoch (4 steps of 64) issues, as the lane would read it.
 sql = "SELECT SUM(gets) AS gets, SUM(fetched) / 1e6 AS mb FROM steps"
 fast = report.pipeline
 for name, p in (("in place", pipe), ("baked", fast)):

@@ -1,18 +1,24 @@
+from typing import Any
+
 import numpy as np
 
 import forebay
 
-ds = forebay.Dataset("data/imb")        # 400 images: cat 240, dog 100, fox 50, owl 10
+ds = forebay.Dataset("data/imb")  # 400 images: cat 240, dog 100, fox 50, owl 10
 
 
-def uses(**plan):
-    """How often each class is used in one epoch, from the plan (no GPU, nothing is read)."""
+def uses(**plan: Any) -> None:
+    """Print how often each class is used in one epoch, from the plan alone: nothing is read."""
     pipe = forebay.Pipeline(forebay.Plan(ds, batch=40, seed=0, **plan)).image(size=16)
     steps = pipe.steps_per_epoch()
     v = pipe.plan_view(steps=steps, columns=["kind"])
-    epoch0 = v.samples["epoch"] == 0                  # the last step of an epoch may hold the next one's first items
+    # The last step of an epoch may hold the next epoch's first items.
+    epoch0 = v.samples["epoch"] == 0
     n = np.bincount(v.samples["kind"][epoch0], minlength=4)
-    print(f"{n.sum():3d} uses, {steps:2d} steps  " + "  ".join(f"{k} {c:3d}" for k, c in zip(v.names["kind"], n)))
+    print(
+        f"{n.sum():3d} uses, {steps:2d} steps  "
+        + "  ".join(f"{k} {c:3d}" for k, c in zip(v.names["kind"], n))
+    )
 
 
 print("as stored")

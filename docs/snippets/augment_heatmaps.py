@@ -7,19 +7,39 @@ annot = np.load("data/shapes/annot.npz")
 
 
 class Points:
-    def __call__(self, b):
+    """Map stage: attach each sample's three points as a GPU column."""
+
+    def __call__(self, b: forebay.Batch) -> forebay.Batch:
         rows = np.asarray(b["row"])
-        return {**b, "points": torch.from_numpy(annot["points"][rows]).to(b["image"].device)}   # float [B, 3, 2]
+        return {
+            **b,
+            "points": torch.from_numpy(annot["points"][rows]).to(b["image"].device),
+        }  # float [B, 3, 2]
 
 
-plan = forebay.Plan(forebay.Dataset("data/shapes/ds"), batch=8, seed=0, shuffle=forebay.Shuffle.NONE)
-pipe = (forebay.Pipeline(plan).image(size=128, crop=forebay.Crop.NONE, flip=False).map(Points())
-        .augment(forebay.HFlip(0.5, pairs=((0, 1),)), forebay.RandomAffine(degrees=20), targets={"points": forebay.Role.POINTS})
-        .heatmaps(forebay.Heatmaps(column="points", sigma=2.0, stride=4, coords=forebay.Coords.CONTINUOUS))
-        .to_torch("cuda:0"))
+plan = forebay.Plan(
+    forebay.Dataset("data/shapes/ds"), batch=8, seed=0, shuffle=forebay.Shuffle.NONE
+)
+pipe = (
+    forebay.Pipeline(plan)
+    .image(size=128, crop=forebay.Crop.NONE, flip=False)
+    .map(Points())
+    .augment(
+        forebay.HFlip(0.5, pairs=((0, 1),)),
+        forebay.RandomAffine(degrees=20),
+        targets={"points": forebay.Role.POINTS},
+    )
+    .heatmaps(
+        forebay.Heatmaps(column="points", sigma=2.0, stride=4, coords=forebay.Coords.CONTINUOUS)
+    )
+    .to_torch("cuda:0")
+)
 _, b = next(iter(pipe))
 hm, pts = b["heatmap"], b["points"]
 print("heatmap", hm.dtype, tuple(hm.shape), " points", tuple(pts.shape))
-peak = hm.flatten(2).argmax(2)                                # per sample and point: where the heatmap peaks
+peak = hm.flatten(2).argmax(2)  # per sample and point: where the heatmap peaks
 py, px = (peak // hm.shape[-1]).float() * 4 + 2, (peak % hm.shape[-1]).float() * 4 + 2
-print("peak - point, max over the batch (input pixels):", round((torch.stack([px, py], -1) - pts).abs().max().item(), 2))
+print(
+    "peak - point, max over the batch (input pixels):",
+    round((torch.stack([px, py], -1) - pts).abs().max().item(), 2),
+)

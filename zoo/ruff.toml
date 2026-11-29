@@ -1,0 +1,18 @@
+# Example code shown in the docs: formatted with `ruff format`, imports sorted, every function annotated.
+# CI checks it (`ruff format --check` and `ruff check`); .pre-commit-config.yaml runs both on commit.
+line-length = 100
+target-version = "py312"
+# Only the forebay loaders appear in the docs; the reference loaders reproduce upstream code as it is.
+include = ["*/forebay_loader.py"]
+
+[lint]
+select = ["E", "F", "W", "I", "UP", "B", "ANN"]
+ignore = ["ANN401", "B007", "B018", "B905", "E501", "UP031", "E731"]
+# ANN401: Any where a value really is anything. B007: `for step, batch in pipe` names both on purpose.
+# B018: expressions that raise on purpose. B905: zip without strict=, as written. E501: the formatter keeps
+# code within the line length; what is left is printed strings, whose text appears in the docs as output.
+# UP031: %-formatting, as in the upstream code it mirrors. E731: a named lambda reads better in an example.
+
+[lint.isort]
+known-first-party = ["forebay"]
+known-local-folder = ["reference"]

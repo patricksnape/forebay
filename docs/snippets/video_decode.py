@@ -8,8 +8,13 @@ ds = forebay.Dataset("data/videos", kind=forebay.SourceKind.FOLDER)
 plan = forebay.Plan(ds, batch=4, seed=0)
 
 
-def batches(decode):
-    pipe = forebay.Pipeline(plan).video(frames=8, size=64, decode=decode, align=forebay.Align.KEYFRAME).to_torch("cuda:0")
+def batches(decode: forebay.VideoDecode) -> list[torch.Tensor]:
+    """Copies of the first 4 batches of clips, decoded with `decode`."""
+    pipe = (
+        forebay.Pipeline(plan)
+        .video(frames=8, size=64, decode=decode, align=forebay.Align.KEYFRAME)
+        .to_torch("cuda:0")
+    )
     return [b["video"].clone() for _, b in itertools.islice(pipe, 4)]
 
 

@@ -9,8 +9,8 @@ ds = forebay.Dataset("data/cams")
 PERIOD = 1 / 16
 spans = [(0.5, 2.0), (2.0, 3.5)]
 
-# One unit per frame. A unit's window starts at its earliest offset (anchor - 0.125 s) and `clamp` is the
-# episode's span: offsets outside it repeat the edge frame and show as frame -1.
+# One unit per frame. A unit's window starts at its earliest offset, anchor - 0.125 s, and `clamp`
+# is the episode's span. Offsets outside the span repeat the edge frame and show as frame -1.
 start, end, clamp, episode = [], [], [], []
 for e, (lo, hi) in enumerate(spans):
     for anchor in np.arange(lo, hi, PERIOD):
@@ -18,14 +18,26 @@ for e, (lo, hi) in enumerate(spans):
         end.append(anchor + PERIOD * 1.001)
         clamp.append((lo, hi))
         episode.append(e)
-units = forebay.UnitTable(video=(0,) * len(start), start=tuple(start), end=tuple(end), clamp=tuple(clamp))
-state = np.arange(len(start), dtype=np.float32)[:, None]      # one number per unit: its index
+units = forebay.UnitTable(
+    video=(0,) * len(start), start=tuple(start), end=tuple(end), clamp=tuple(clamp)
+)
+state = np.arange(len(start), dtype=np.float32)[:, None]  # one number per unit, its index
 
-pipe = (forebay.Pipeline(forebay.Plan(ds, batch=4, shuffle=forebay.Shuffle.NONE, units=units))
-        .video(frames=2, offsets=[-0.125, 0.0], size=32, column="front")
-        .offsets(state, deltas=[-2, 0], groups=episode, key="unit", out="state")
-        .to_torch("cuda:0"))
+pipe = (
+    forebay.Pipeline(forebay.Plan(ds, batch=4, shuffle=forebay.Shuffle.NONE, units=units))
+    .video(frames=2, offsets=[-0.125, 0.0], size=32, column="front")
+    .offsets(state, deltas=[-2, 0], groups=episode, key="unit", out="state")
+    .to_torch("cuda:0")
+)
 for step, b in itertools.islice(pipe, 7):
-    if step in (0, 6):      # the first units of episode 0, and of episode 1 (unit 24)
-        print("units", b["unit"], "\n  frame", b["frame"].tolist(), "\n  state", b["state"][..., 0].tolist(),
-              "\n  pad  ", b["state_is_pad"].tolist())
+    if step in (0, 6):  # the first units of episode 0, and of episode 1 from unit 24
+        print(
+            "units",
+            b["unit"],
+            "\n  frame",
+            b["frame"].tolist(),
+            "\n  state",
+            b["state"][..., 0].tolist(),
+            "\n  pad  ",
+            b["state_is_pad"].tolist(),
+        )

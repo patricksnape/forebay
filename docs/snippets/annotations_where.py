@@ -3,44 +3,63 @@ import csv
 import glob
 import os
 import warnings
+from typing import Any
 
 import numpy as np
 
 import forebay
 
-forebay.index.files("data/ann_ds", "data/images/**/*.jpg")          # no labels from the indexer: they come from annotations
+# Index without labels: they come from the annotations below.
+forebay.index.files("data/ann_ds", "data/images/**/*.jpg")
 ds = forebay.Dataset("data/ann_ds")
 
-# A metadata table, as you would have it: one row per image, keyed by the same path the indexer recorded.
+# A typical metadata table: one row per image, keyed by the same path the indexer recorded.
 rng = np.random.default_rng(0)
 tags = ["person", "car", "dog", "tree"]
 with open("data/ann_meta.csv", "w", newline="") as f:
     w = csv.writer(f)
     w.writerow(["path", "split", "quality", "objects"])
     for p in sorted(glob.glob(os.path.abspath("data/images/*/*.jpg"))):
-        w.writerow([p, "val" if rng.random() < 0.2 else "train", round(rng.random(), 2),
-                    ",".join(rng.choice(tags, rng.integers(1, 3), replace=False))])
+        w.writerow(
+            [
+                p,
+                "val" if rng.random() < 0.2 else "train",
+                round(rng.random(), 2),
+                ",".join(rng.choice(tags, rng.integers(1, 3), replace=False)),
+            ]
+        )
 
-ann = forebay.annotate(ds, "meta")                                # a new version of the set "meta"
-ann.from_paths(r"/(?P<animal>\w+)/\d+\.jpg")                 # a column parsed from each row's key
-ann.from_table("data/ann_meta.csv", on="path",
-               columns={"split": forebay.Category(), "quality": forebay.Numeric(), "objects": forebay.Tags()})
+ann = forebay.annotate(ds, "meta")  # starts a new version of the annotation set "meta"
+ann.from_paths(r"/(?P<animal>\w+)/\d+\.jpg")  # a column parsed from each row's key
+ann.from_table(
+    "data/ann_meta.csv",
+    on="path",
+    columns={"split": forebay.Category(), "quality": forebay.Numeric(), "objects": forebay.Tags()},
+)
 ann.derive("tier", lambda a: np.where(a["quality"] > 0.5, "high", "low"))
 print(ann.commit().split("/_forebay/")[1])
 
 print(forebay.list_annotations(ds))
-a = forebay.attributes(ds)                                        # numpy arrays per row, with kinds and names
+a = forebay.attributes(ds)  # per-row numpy arrays, with each column's kind and names
 print({k: a.kinds[k].value for k in sorted(a.keys())})
 print("animal:", a.names["animal"], "| objects:", a.names["objects"])
-print("row 0:", a.label("animal", int(a["animal"][0])), a.label("split", int(a["split"][0])),
-      float(a["quality"][0]), [a.label("objects", int(t)) for t in a["objects"][0]])
+print(
+    "row 0:",
+    a.label("animal", int(a["animal"][0])),
+    a.label("split", int(a["split"][0])),
+    float(a["quality"][0]),
+    [a.label("objects", int(t)) for t in a["objects"][0]],
+)
 # --8<-- [end:annotate]
 
 
 # --8<-- [start:sample]
-# Sample over the attributes: `where` keeps rows, weights say how often, both read the annotations.
-def uses(**plan_kw):
-    warnings.simplefilter("ignore")     # oversampling rare owls warns that each repeat is another read
+# `where` chooses the rows to sample and `weights` how often. Both read the annotations.
+def uses(**plan_kw: Any) -> dict[str, int] | None:
+    """Count the animals in the first 40 batches of a plan built with `plan_kw`."""
+    warnings.simplefilter(
+        "ignore"
+    )  # oversampling the rare owls warns that every repeat is another read
     plan = forebay.Plan(ds, batch=64, seed=0, **plan_kw)
     pipe = forebay.Pipeline(plan).image(size=16).fields("animal").to_numpy(0)
     counts = np.zeros(4, int)
@@ -54,11 +73,15 @@ def uses(**plan_kw):
 where = "split == 'train' and (animal != 'owl' or quality > 0.8)"
 print("where only:     ", uses(where=where))
 print("+ Balance:      ", uses(where=where, weights=forebay.Balance("animal")))
-print("Mixture 50% owl:", uses(where=where, weights=forebay.Mixture("animal", proportion={"owl": 0.5})))
+print(
+    "Mixture 50% owl:",
+    uses(where=where, weights=forebay.Mixture("animal", proportion={"owl": 0.5})),
+)
 # --8<-- [end:sample]
 
 # --8<-- [start:tags]
-# Tags: `'car' in objects` keeps the rows that have the tag. Items per epoch (steps x batch of 8):
+# On a tags column, `'car' in objects` keeps the rows that carry the tag.
+# Each line prints the items per epoch (steps x batch of 8).
 for w in (None, "'car' in objects", "'car' in objects and quality > 0.5"):
     pipe = forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0, where=w)).image(size=16)
     print(f"{str(w):38} {pipe.steps_per_epoch() * 8:4d} items per epoch")

@@ -12,8 +12,11 @@ forebay.index.lines("data/ing_lines", "data/ing_caps/*.jsonl", fields=["caption"
 ds = forebay.Dataset("data/ing_lines")
 a = forebay.attributes(ds)
 print(sorted(a.keys()), a.rows, "rows")
-pipe = forebay.Pipeline(forebay.Plan(ds, batch=3, seed=0, shuffle=forebay.Shuffle.NONE)).python(
-    lambda s: {"n": len(bytes(s["line"]))}, columns=["line"]).to_numpy(0)
+pipe = (
+    forebay.Pipeline(forebay.Plan(ds, batch=3, seed=0, shuffle=forebay.Shuffle.NONE))
+    .python(lambda s: {"n": len(bytes(s["line"]))}, columns=["line"])
+    .to_numpy(0)
+)
 for step, batch in pipe:
     print(step, batch["n"].ravel(), batch["row"])
     break

@@ -2,21 +2,40 @@ import numpy as np
 
 import forebay
 
-# 256 items, 100 per step: an epoch is 2.56 steps.
-pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=100, seed=0)).image(size=64).to_torch("cuda:0")
+# 256 items at 100 per step make an epoch of 2.56 steps.
+pipe = (
+    forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=100, seed=0))
+    .image(size=64)
+    .to_torch("cuda:0")
+)
 print("len(pipe) =", len(pipe), "; epoch bounds:", [pipe.epoch_bounds(e) for e in range(3)])
 
-# Last.WRAP (the default) never drops items: step 2 (epoch 0's last) already holds the first items of epoch 1.
+# Last.WRAP, the default, never drops items. Step 2, the last of epoch 0, already holds the first
+# items of epoch 1.
 s = pipe.plan_view(steps=6).samples
 for step in range(4):
-    print("step", step, "items per epoch:", np.bincount(s["epoch"][s["step"] == step], minlength=2).tolist())
+    print(
+        "step",
+        step,
+        "items per epoch:",
+        np.bincount(s["epoch"][s["step"] == step], minlength=2).tolist(),
+    )
 
-for e in range(2):                      # one pass of exactly the steps of an epoch
+for e in range(2):  # pipe.epoch(e) runs exactly the steps of epoch e
     steps = [(step, sorted(set(batch["epoch"]))) for step, batch in pipe.epoch(e)]
     print("epoch", e, "(step, epochs in it):", steps)
 
-# Last.DROP and Last.PARTIAL: every step holds one epoch's items.
+# With Last.DROP and Last.PARTIAL, every step holds items of one epoch only.
 for last in (forebay.Last.DROP, forebay.Last.PARTIAL):
-    p = forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=100, seed=0, last=last)).image(size=64).to_torch("cuda:0")
-    print(last, "epoch bounds:", [p.epoch_bounds(e) for e in range(2)],
-          "batch sizes of epoch 0:", [len(b["row"]) for _, b in p.epoch(0)])
+    p = (
+        forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=100, seed=0, last=last))
+        .image(size=64)
+        .to_torch("cuda:0")
+    )
+    print(
+        last,
+        "epoch bounds:",
+        [p.epoch_bounds(e) for e in range(2)],
+        "batch sizes of epoch 0:",
+        [len(b["row"]) for _, b in p.epoch(0)],
+    )

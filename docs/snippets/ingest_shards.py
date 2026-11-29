@@ -16,12 +16,16 @@ for s in range(2):
             key = f"{s}{i}"
             jpg = io.BytesIO()
             Image.new("RGB", (96 + i, 64), (30 * i, 80, 160)).save(jpg, "JPEG")
-            for ext, data in (("jpg", jpg.getvalue()), ("cls", str(i % 2).encode()), ("txt", f"sample {key}".encode())):
+            for ext, data in (
+                ("jpg", jpg.getvalue()),
+                ("cls", str(i % 2).encode()),
+                ("txt", f"sample {key}".encode()),
+            ):
                 ti = tarfile.TarInfo(f"{key}.{ext}")
                 ti.size = len(data)
                 tf.addfile(ti, io.BytesIO(data))
 
-forebay.index.shards(root, pattern="*.tar")       # writes data/ing_shards/_forebay
+forebay.index.shards(root, pattern="*.tar")  # writes data/ing_shards/_forebay
 ds = forebay.Dataset(root)
 a = forebay.attributes(ds)
 print(sorted(a.keys()), a.rows, "rows")

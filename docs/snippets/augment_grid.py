@@ -9,37 +9,76 @@ dev = "cuda:0"
 
 
 class Annotations:
-    def __call__(self, b):
+    """Map stage: attach each sample's mask, box and points (by dataset row) as GPU columns."""
+
+    def __call__(self, b: forebay.Batch) -> forebay.Batch:
         rows = np.asarray(b["row"])
-        return {**b, "mask": torch.from_numpy(annot["masks"][rows]).to(dev),
-                "boxes": torch.from_numpy(annot["boxes"][rows])[:, None].to(dev),
-                "points": torch.from_numpy(annot["points"][rows]).to(dev)}
+        return {
+            **b,
+            "mask": torch.from_numpy(annot["masks"][rows]).to(dev),
+            "boxes": torch.from_numpy(annot["boxes"][rows])[:, None].to(dev),
+            "points": torch.from_numpy(annot["points"][rows]).to(dev),
+        }
 
 
 class MosaicBoxes:
-    """Per image its boxes and classes, in the resized image's pixels (here: the image is not resized)."""
+    """Map stage: attach each image's boxes and classes, in the resized image's pixels.
 
-    def __call__(self, b):
+    Here the image is not resized."""
+
+    def __call__(self, b: forebay.Batch) -> forebay.Batch:
         rows = np.asarray(b["row"])
-        return {**b, "boxes": [torch.from_numpy(annot["boxes"][r])[None].to(dev) for r in rows],
-                "cls": [torch.tensor([annot["cls"][r]], device=dev) for r in rows]}
+        return {
+            **b,
+            "boxes": [torch.from_numpy(annot["boxes"][r])[None].to(dev) for r in rows],
+            "cls": [torch.tensor([annot["cls"][r]], device=dev) for r in rows],
+        }
 
 
-plan = forebay.Plan(forebay.Dataset("data/shapes/ds"), batch=8, seed=0, shuffle=forebay.Shuffle.NONE)
-plain = forebay.Pipeline(plan).image(size=128, crop=forebay.Crop.NONE, flip=False)   # decode only: 128x128 uint8
+plan = forebay.Plan(
+    forebay.Dataset("data/shapes/ds"), batch=8, seed=0, shuffle=forebay.Shuffle.NONE
+)
+# Decode only: 128x128 uint8 images.
+plain = forebay.Pipeline(plan).image(size=128, crop=forebay.Crop.NONE, flip=False)
 targets = {"mask": forebay.Role.MASK, "boxes": forebay.Role.BOXES, "points": forebay.Role.POINTS}
 ROWS = {
     "original": plain.augment(),
     "RandomScaleCrop\nHFlip": plain.map(Annotations()).augment(
-        forebay.RandomScaleCrop((96, 96), scale=(0.0, 0.3), stretch_p=0.0), forebay.HFlip(0.5), targets=targets),
-    "RandomAffine": plain.augment(forebay.RandomAffine(degrees=25, translate=(0.1, 0.1), scale=(0.8, 1.2), fill=(128, 128, 128))),
-    "ColorJitter\nGrayscale": plain.augment(forebay.ColorJitter(0.5, 0.5, 0.5, 0.1), forebay.RandomGrayscale(0.25)),
+        forebay.RandomScaleCrop((96, 96), scale=(0.0, 0.3), stretch_p=0.0),
+        forebay.HFlip(0.5),
+        targets=targets,
+    ),
+    "RandomAffine": plain.augment(
+        forebay.RandomAffine(
+            degrees=25, translate=(0.1, 0.1), scale=(0.8, 1.2), fill=(128, 128, 128)
+        )
+    ),
+    "ColorJitter\nGrayscale": plain.augment(
+        forebay.ColorJitter(0.5, 0.5, 0.5, 0.1), forebay.RandomGrayscale(0.25)
+    ),
     "RandAugment": plain.augment(forebay.RandAugment(m=9, n=2, mstd=0.5, p=1.0)),
-    "Blur\nNoise": plain.augment(forebay.GaussianBlur(9, (1.0, 3.0), p=0.5), forebay.RandomNoise((0.2, 0.5), p=0.5)),
-    "RandomErasing\nOcclude": plain.augment(forebay.RandomErasing(0.5, mode=forebay.EraseMode.RAND), forebay.Occlude(0.5, (1, 1), (20, 40))),
-    "Mixup /\nCutMix": plain.augment().mixup(forebay.Mixup(mode=forebay.MixupMode.PAIR, num_classes=4, label_smoothing=0.0)),
-    "Mosaic": (forebay.Pipeline(plan).image(crop=forebay.Crop.SHORT_EDGE, short_edge=128, max_size=128, size_divisibility=128,
-                                       flip=False).map(MosaicBoxes()).mosaic(forebay.Mosaic(imgsz=128))),
+    "Blur\nNoise": plain.augment(
+        forebay.GaussianBlur(9, (1.0, 3.0), p=0.5), forebay.RandomNoise((0.2, 0.5), p=0.5)
+    ),
+    "RandomErasing\nOcclude": plain.augment(
+        forebay.RandomErasing(0.5, mode=forebay.EraseMode.RAND),
+        forebay.Occlude(0.5, (1, 1), (20, 40)),
+    ),
+    "Mixup /\nCutMix": plain.augment().mixup(
+        forebay.Mixup(mode=forebay.MixupMode.PAIR, num_classes=4, label_smoothing=0.0)
+    ),
+    "Mosaic": (
+        forebay.Pipeline(plan)
+        .image(
+            crop=forebay.Crop.SHORT_EDGE,
+            short_edge=128,
+            max_size=128,
+            size_divisibility=128,
+            flip=False,
+        )
+        .map(MosaicBoxes())
+        .mosaic(forebay.Mosaic(imgsz=128))
+    ),
 }
 
 CELL, LABEL = 96, 92
@@ -51,17 +90,30 @@ for r, (name, pipe) in enumerate(ROWS.items()):
     x = (x.float() / (255 if x.dtype == torch.uint8 else 1)).clamp(0, 1)
     scale = CELL / x.shape[-1]
     for i in range(8):
-        cell = Image.fromarray((x[i].permute(1, 2, 0).cpu().numpy() * 255).round().astype(np.uint8)).resize((CELL, CELL))
+        cell = Image.fromarray(
+            (x[i].permute(1, 2, 0).cpu().numpy() * 255).round().astype(np.uint8)
+        ).resize((CELL, CELL))
         d = ImageDraw.Draw(cell)
-        if "mask" in b:                                          # targets that followed the image: box and points
+        if "mask" in b:  # the box and points followed the image through the ops
             x0, y0, x1, y1 = (v * scale for v in b["boxes"][i, 0].tolist())
             d.rectangle([x0, y0, x1, y1], outline=(255, 220, 0), width=2)
-            for (px, py), c in zip(b["points"][i].tolist(), ((255, 0, 0), (0, 200, 0), (0, 0, 255))):
-                d.ellipse([px * scale - 5, py * scale - 5, px * scale + 5, py * scale + 5], outline=c, width=2)
+            for (px, py), c in zip(
+                b["points"][i].tolist(), ((255, 0, 0), (0, 200, 0), (0, 0, 255))
+            ):
+                d.ellipse(
+                    [px * scale - 5, py * scale - 5, px * scale + 5, py * scale + 5],
+                    outline=c,
+                    width=2,
+                )
         if name == "Mosaic":
             for bx in b["boxes"][i].tolist():
                 d.rectangle([v * scale for v in bx], outline=(255, 220, 0), width=2)
         sheet.paste(cell, (LABEL + i * CELL, r * CELL))
-    ImageDraw.Draw(sheet).multiline_text((4, r * CELL + CELL // 2 - 12), name, fill="black", font=font)
-    print(f"{name.replace(chr(10), ' '):24} {b['image'].dtype} {tuple(b['image'].shape)}" + (f" target {b['target'][1].tolist()}" if "target" in b else ""))
+    ImageDraw.Draw(sheet).multiline_text(
+        (4, r * CELL + CELL // 2 - 12), name, fill="black", font=font
+    )
+    print(
+        f"{name.replace(chr(10), ' '):24} {b['image'].dtype} {tuple(b['image'].shape)}"
+        + (f" target {b['target'][1].tolist()}" if "target" in b else "")
+    )
 sheet.save("data/augment_grid.png")

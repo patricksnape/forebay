@@ -3,8 +3,14 @@ import forebay
 ds = forebay.Dataset("data/ds")
 
 
-def step_rows(seed=0, rank=(1, 0), batch=64, steps=3, start=None):
-    """Rows of each of the first `steps` steps: planned, nothing is read or decoded."""
+def step_rows(
+    seed: int = 0,
+    rank: tuple[int, int] = (1, 0),
+    batch: int = 64,
+    steps: int = 3,
+    start: int | None = None,
+) -> list[list[int]]:
+    """The rows of each of `steps` steps from `start`, planned: nothing is read or decoded."""
     pipe = forebay.Pipeline(forebay.Plan(ds, batch=batch, seed=seed, rank=rank)).image(size=64)
     s = pipe.plan_view(steps=steps, start=start).samples
     return [s["row"][s["step"] == t].tolist() for t in range(s["step"].min(), s["step"].max() + 1)]
@@ -15,8 +21,11 @@ print("same arguments, same steps:", a == step_rows())
 print("another seed, another order:", a != step_rows(seed=1))
 print("step 2 planned on its own:  ", a[2] == step_rows(start=2, steps=1)[0])
 
-# The global batch is the concatenation of the ranks' slices, whatever the number of ranks.
+# Whatever the number of ranks, the global batch is the concatenation of the ranks' slices.
 for size in (2, 4):
     ranks = [step_rows(rank=(size, r)) for r in range(size)]
     merged = [sum((ranks[r][t] for r in range(size)), []) for t in range(3)]
-    print(f"{size} ranks: local batch {len(ranks[0][0])}, concatenated == 1-rank batches:", merged == a)
+    print(
+        f"{size} ranks: local batch {len(ranks[0][0])}, concatenated == 1-rank batches:",
+        merged == a,
+    )

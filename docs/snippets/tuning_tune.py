@@ -1,22 +1,32 @@
 import forebay
 
-pipe = (forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0))
-        .image(size=224).to_torch("cuda:0"))
+pipe = (
+    forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0))
+    .image(size=224)
+    .to_torch("cuda:0")
+)
 
-# Start from a deliberately small thread count so the sweep has something to find. A small grid and
-# short runs keep this quick; forebay.tune(pipe) alone sweeps default_grid(pipe) from the defaults.
-report = forebay.tune(pipe, grid={"loader.threads": [2, 4, 8], "image.staging_buffers": [3, 6]},
-                      start=forebay.Tuning(loader=forebay.tuning.Loader(threads=2)),
-                      batches=20, warmup=4, repeats=2, min_seconds=0.3)
+# Start from a deliberately small thread count, so that the sweep has something to find. A small
+# grid and short runs keep this quick. forebay.tune(pipe) alone sweeps default_grid(pipe) from the
+# defaults.
+report = forebay.tune(
+    pipe,
+    grid={"loader.threads": [2, 4, 8], "image.staging_buffers": [3, 6]},
+    start=forebay.Tuning(loader=forebay.tuning.Loader(threads=2)),
+    batches=20,
+    warmup=4,
+    repeats=2,
+    min_seconds=0.3,
+)
 print(report.text())
 
-# Save the machine profile; load it where the job runs.
+# Save the machine profile, and load it where the job runs.
 path = report.tuning.save("data/tuning.json", note="toy images, this machine")
 print(open(path).read())
 loaded = forebay.Tuning.load(path)
 print(loaded)
 
-# Use it: tuning= on the output, or Pipeline.tuned on a finished pipeline.
+# Use it with tuning= on the output, or with Pipeline.tuned on a finished pipeline.
 plan = forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0)
 a = forebay.Pipeline(plan).image(size=224).to_torch("cuda:0", tuning=loaded)
 b = pipe.tuned(loaded)

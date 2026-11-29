@@ -1,0 +1,11 @@
+# `pip install pre-commit && pre-commit install` once; then every commit formats and lints the example code
+# the docs show (docs/snippets, zoo/*/forebay_loader.py), with the same settings CI checks.
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff-format
+        files: ^(docs/snippets/.*\.py|zoo/[^/]+/forebay_loader\.py)$
+      - id: ruff-check
+        args: [--fix]
+        files: ^(docs/snippets/.*\.py|zoo/[^/]+/forebay_loader\.py)$

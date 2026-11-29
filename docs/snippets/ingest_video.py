@@ -1,17 +1,27 @@
 import forebay
 
-# No ingest: the folder is the dataset. Labels come from the first sub-directory; indexes are built on first touch.
+# No ingest: the folder is the dataset. Labels come from the first sub-directory, and the indexes
+# are built on first touch.
 folder = forebay.Dataset("data/videos", kind=forebay.SourceKind.FOLDER)
-pipe = forebay.Pipeline(forebay.Plan(folder, batch=4, seed=0)).video(frames=8, size=64).to_torch("cuda:0")
+pipe = (
+    forebay.Pipeline(forebay.Plan(folder, batch=4, seed=0))
+    .video(frames=8, size=64)
+    .to_torch("cuda:0")
+)
 for step, batch in pipe:
     print("folder:", tuple(batch["video"].shape), batch["video"].dtype, batch["label"].tolist())
     break
 
-# Indexed in place: one pass with ffprobe now (a media index per file next to the manifest), none at training time.
+# Indexed in place: one ffprobe pass at indexing time writes a media index per file next to the
+# manifest, so training runs none.
 forebay.index.files("data/vid_idx", "data/videos/*/*.mp4", column="video", label="parent")
 ds = forebay.Dataset("data/vid_idx")
 print(sorted(forebay.attributes(ds).keys()), forebay.attributes(ds).rows, "rows")
-pipe = forebay.Pipeline(forebay.Plan(ds, batch=4, seed=0)).video(frames=8, size=64, column="video").to_torch("cuda:0")
+pipe = (
+    forebay.Pipeline(forebay.Plan(ds, batch=4, seed=0))
+    .video(frames=8, size=64, column="video")
+    .to_torch("cuda:0")
+)
 for step, batch in pipe:
     print("indexed:", tuple(batch["video"].shape), batch["label"].tolist())
     break
