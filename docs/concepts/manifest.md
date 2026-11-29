@@ -1,0 +1,152 @@
+# The manifest
+
+A forebay dataset is your data where it already is, plus a **manifest**: a few small tables, one row per
+sample, that say where each sample's bytes are. Indexing writes it; nothing is copied. Every read forebay does
+later is one row looked up, then one ranged read.
+
+Here, two WebDataset tar shards indexed in place ([Getting data in](../guides/ingest.md#webdataset-shards)):
+
+```text
+data/ing_shards/
+├── shard-0.tar            your data, untouched
+├── shard-1.tar
+└── _forebay/              the manifest
+    ├── rows.arrow         one row per sample: where its bytes are, its labels
+    ├── objects.arrow      the files (objects) the rows point into
+    ├── text.arrow         long strings: keys, captions, source paths
+    ├── fragments.arrow    row ranges, for planning
+    └── meta.json          which columns are blobs, labels or text, and what the blobs are
+```
+
+The `.arrow` files are [Arrow IPC](https://arrow.apache.org/docs/format/Columnar.html#ipc-file-format)
+files (Feather v2), zstd-compressed: columnar tables that any Arrow reader opens (pyarrow, polars, DuckDB).
+Not a database, and not Parquet: Arrow IPC stores the columns in their in-memory layout, so opening a
+dataset of millions of rows decompresses a few columns and parses nothing row by row.
+
+## rows.arrow: one row per sample
+
+<div class="fb-sheet" markdown="0">
+<table>
+<caption>rows.arrow (16 rows; the first 5)</caption>
+<thead><tr><th class="fb-rownum">row</th><th class="fb-loc">image.object</th><th class="fb-loc">image.offset</th><th class="fb-loc">image.len</th><th>label</th></tr></thead>
+<tbody>
+<tr><td class="fb-rownum">0</td><td>0</td><td>512</td><td>725</td><td>0</td></tr>
+<tr><td class="fb-rownum">1</td><td>0</td><td>4096</td><td>741</td><td>1</td></tr>
+<tr><td class="fb-rownum">2</td><td>0</td><td>7680</td><td>740</td><td>0</td></tr>
+<tr><td class="fb-rownum">3</td><td>0</td><td>11264</td><td>740</td><td>1</td></tr>
+<tr><td class="fb-rownum">4</td><td>0</td><td>14848</td><td>740</td><td>0</td></tr>
+<tr><td class="fb-rownum">…</td><td>…</td><td>…</td><td>…</td><td>…</td></tr>
+</tbody>
+</table>
+</div>
+
+Each blob column (here `image`) is three columns: which object holds it, at what byte offset, and how many
+bytes. The other columns (`label` here; sizes, durations, anything you add) are what plans filter, weight and
+balance on ([Sampling and balance](sampling.md)).
+
+## objects.arrow: what the rows point into
+
+<div class="fb-sheet" markdown="0">
+<table>
+<caption>objects.arrow</caption>
+<thead><tr><th class="fb-rownum">object</th><th>path</th></tr></thead>
+<tbody>
+<tr><td class="fb-rownum">0</td><td>home/me/project/data/ing_shards/shard-0.tar</td></tr>
+<tr><td class="fb-rownum">1</td><td>home/me/project/data/ing_shards/shard-1.tar</td></tr>
+</tbody>
+</table>
+</div>
+
+Paths are relative to the store's root: for a local dataset, the absolute path without its leading `/`; for
+`s3://bucket/...`, the key in the bucket. A dataset can be moved or copied as a whole, and its manifest still
+resolves.
+
+## From a row to its bytes
+
+Row 3 is object 0, bytes `[11264, 11264 + 740)`:
+
+<div class="fb-object" markdown="0">
+  <div class="fb-object-name">shard-0.tar</div>
+  <div class="fb-object-bar">
+    <span class="fb-seg fb-hdr" style="flex: 512"></span><span class="fb-seg" style="flex: 725">0</span><span class="fb-seg fb-gap" style="flex: 2859"></span><span class="fb-seg" style="flex: 741">1</span><span class="fb-seg fb-gap" style="flex: 2843"></span><span class="fb-seg" style="flex: 740">2</span><span class="fb-seg fb-gap" style="flex: 2844"></span><span class="fb-seg fb-hit" style="flex: 740">3</span><span class="fb-seg fb-gap" style="flex: 2844"></span><span class="fb-seg" style="flex: 740">4</span><span class="fb-seg fb-gap" style="flex: 2000"></span>
+  </div>
+  <div class="fb-object-legend"><span class="fb-key"></span> a row's image bytes &nbsp; <span class="fb-key fb-hit"></span> row 3: one ranged read &nbsp; <span class="fb-key fb-gap"></span> the sample's other files (<code>.cls</code>, <code>.txt</code>) and tar headers, not read</div>
+</div>
+
+Because the rows know their byte ranges before any read, a plan that takes rows 0 to 4 together reads one
+range covering them, not five: that is how block shuffles ([Shuffling and IO cost](shuffle.md)) turn into
+fewer, larger reads.
+
+## Files in place: one object per row
+
+The same layout covers a folder of files, indexed with `forebay.index.files`: every row is its own object,
+read whole from offset 0.
+
+<div class="fb-sheet" markdown="0">
+<table>
+<caption>rows.arrow of an ImageFolder tree (256 rows; the first 3)</caption>
+<thead><tr><th class="fb-rownum">row</th><th class="fb-loc">image.object</th><th class="fb-loc">image.offset</th><th class="fb-loc">image.len</th><th>label</th><th>class</th></tr></thead>
+<tbody>
+<tr><td class="fb-rownum">0</td><td>0</td><td>0</td><td>7473</td><td>0</td><td>cat</td></tr>
+<tr><td class="fb-rownum">1</td><td>1</td><td>0</td><td>4766</td><td>0</td><td>cat</td></tr>
+<tr><td class="fb-rownum">2</td><td>2</td><td>0</td><td>3661</td><td>0</td><td>cat</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="fb-sheet" markdown="0">
+<table>
+<caption>its objects.arrow</caption>
+<thead><tr><th class="fb-rownum">object</th><th>path</th></tr></thead>
+<tbody>
+<tr><td class="fb-rownum">0</td><td>home/me/project/data/images/cat/000.jpg</td></tr>
+<tr><td class="fb-rownum">1</td><td>home/me/project/data/images/cat/001.jpg</td></tr>
+<tr><td class="fb-rownum">2</td><td>home/me/project/data/images/cat/002.jpg</td></tr>
+</tbody>
+</table>
+</div>
+
+One object per row is one request per sample on an object store. [Baking](bake.md) rewrites such a dataset
+into a few large objects in the order a pipeline reads them, and its manifest then looks like the tar
+shards': many rows per object, at increasing offsets.
+
+## The other files
+
+| file | holds |
+|---|---|
+| `text.arrow` | string columns that can be long or unique per row (`source`: the sample's key or path, captions such as the shards' `txt`), kept out of `rows.arrow` so planning reads only the small columns |
+| `fragments.arrow` | `fragment_id`, `first_row`, `rows`: contiguous row ranges (a Lance dataset's fragments; one range for indexed files) |
+| `meta.json` | the dataset's URI and version, which columns are blobs, scalars and text, the row count, which tool built it, and each blob column's kind |
+
+```json
+{"format_version": 1, "rows": 16, "blob_columns": ["image"], "scalar_columns": ["source", "label", "txt"],
+ "text_columns": ["source", "txt"], "builder": "forebay.tools.index_shards",
+ "kinds": {"image": {"codec": "jpeg", "role": "image", "dtype": null, "shape": null}}}
+```
+
+A blob's kind says how its lane decodes it: here JPEG images. Tensors carry a `dtype` and `shape`; masks and
+point sets have their own roles.
+
+## Reading it yourself
+
+Any Arrow reader opens the tables; nothing about them is private:
+
+```python
+--8<-- "snippets/manifest_read.py"
+```
+
+```text
+--8<-- "snippets/output/manifest_read.txt"
+```
+
+## Who writes manifests
+
+| how the data arrives | writes the manifest |
+|---|---|
+| files (a glob, a list, a table of paths) | [`forebay.index.files`][forebay.index.files], [`forebay.index.table`][forebay.index.table] |
+| WebDataset tar / zip shards | [`forebay.index.shards`][forebay.index.shards] |
+| TFRecords, JSONL / text | [`forebay.index.tfrecord`][forebay.index.tfrecord], [`forebay.index.lines`][forebay.index.lines] |
+| a Lance dataset | its ingesters, and [`forebay.lance.build_manifest`][forebay.lance.build_manifest] for one you wrote |
+| a bake | [`forebay.bake`][forebay.bake], [`forebay.bake_for`][forebay.bake_for] |
+
+[Getting data in](../guides/ingest.md) has each in detail.

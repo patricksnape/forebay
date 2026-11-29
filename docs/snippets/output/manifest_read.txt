@@ -1,0 +1,7 @@
+image.object: uint32 not null
+image.offset: uint64 not null
+image.len: uint32 not null
+label: int64
+16 rows; 2 objects
+{'image.object': 0, 'image.offset': 11264, 'image.len': 740, 'label': 1} -> shard-0.tar 740 bytes, JPEG: True
+{'image': {'codec': 'jpeg', 'role': 'image', 'dtype': None, 'shape': None}}

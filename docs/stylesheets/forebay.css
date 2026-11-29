@@ -296,3 +296,116 @@
 [data-md-color-scheme="slate"] .fb-install-copy.fb-copied {
   color: var(--fb-teal);
 }
+
+/* Spreadsheet-like tables of a manifest's contents (concepts/manifest.md). */
+.fb-sheet {
+  margin: 1rem 0;
+  overflow-x: auto;
+}
+
+.fb-sheet table {
+  border-collapse: collapse;
+  font-family: var(--md-code-font-family);
+  font-size: 0.66rem;
+}
+
+.fb-sheet caption {
+  caption-side: top;
+  text-align: left;
+  padding-bottom: 0.3rem;
+  font-family: var(--md-text-font-family);
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: var(--md-default-fg-color--light);
+}
+
+.fb-sheet th,
+.fb-sheet td {
+  padding: 0.25rem 0.8rem;
+  border: 1px solid var(--md-default-fg-color--lightest);
+  text-align: right;
+}
+
+.fb-sheet td:last-child,
+.fb-sheet th:last-child {
+  text-align: left;
+}
+
+.fb-sheet th {
+  background: var(--md-default-fg-color--lightest);
+  font-weight: 700;
+}
+
+.fb-sheet th.fb-loc {
+  background: #12dccb33;
+}
+
+.fb-sheet .fb-rownum {
+  background: var(--md-default-fg-color--lightest);
+  color: var(--md-default-fg-color--light);
+  text-align: center;
+}
+
+/* One object as a byte bar: where each row's bytes sit. */
+.fb-object {
+  margin: 1rem 0 1.4rem;
+  font-size: 0.66rem;
+}
+
+.fb-object-name {
+  font-family: var(--md-code-font-family);
+  font-weight: 700;
+  margin-bottom: 0.25rem;
+}
+
+.fb-object-bar {
+  display: flex;
+  height: 1.6rem;
+  border: 1px solid var(--md-default-fg-color--lighter);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.fb-seg {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.2rem;
+  background: #12dccb40;
+  border-right: 1px solid var(--md-default-bg-color);
+  font-family: var(--md-code-font-family);
+  font-weight: 700;
+}
+
+.fb-seg.fb-gap,
+.fb-seg.fb-hdr {
+  min-width: 0;
+  background: var(--md-default-fg-color--lightest);
+}
+
+.fb-seg.fb-hit {
+  background: var(--fb-teal-dark);
+  color: #fff;
+}
+
+.fb-object-legend {
+  margin-top: 0.35rem;
+  color: var(--md-default-fg-color--light);
+}
+
+.fb-key {
+  display: inline-block;
+  width: 0.7rem;
+  height: 0.7rem;
+  vertical-align: -0.1rem;
+  background: #12dccb40;
+  border-radius: 2px;
+}
+
+.fb-key.fb-hit {
+  background: var(--fb-teal-dark);
+}
+
+.fb-key.fb-gap {
+  background: var(--md-default-fg-color--lightest);
+}

@@ -90,6 +90,7 @@ nav:
       - concepts/index.md
       - Design: concepts/design.md
       - Dataset, Plan, Pipeline: concepts/model.md
+      - The manifest: concepts/manifest.md
       - Shuffling and IO cost: concepts/shuffle.md
       - Sampling and balance: concepts/sampling.md
       - Baking: concepts/bake.md

@@ -21,14 +21,23 @@ This page trains from a folder of JPEGs laid out like torchvision's `ImageFolder
 
 First the data is indexed, then three objects each do one job.
 
-**Indexing** ([`forebay.index.files`][forebay.index.files]) lists the files the glob matches and writes a
-*manifest* for them under `data/ds/_forebay/`: a small table with one row per sample that records which file
-holds its bytes and at which byte range, plus its columns. With `label="parent"` the columns are `label`, the
-index of the file's parent directory among the sorted directory names, and `class`, that directory's name.
-It reads no pixels and copies nothing: the JPEGs stay where they are, and every later read of a sample is one
-ranged read of its file. The same call works on `s3://` and `http(s)://` URIs. Other layouts have their own
-indexers (a table of paths and labels, WebDataset tar shards, TFRecords, JSONL): see
-[Getting data in](../guides/ingest.md).
+**Indexing** ([`forebay.index.files`][forebay.index.files]) writes a *manifest* under `data/ds/_forebay/`:
+small tables with one row per sample, saying where its bytes are, plus its labels (`label="parent"`: the
+parent directory). Nothing is copied, and every later read of a sample is one ranged read.
+
+<div class="fb-sheet" markdown="0">
+<table>
+<caption>data/ds/_forebay/rows.arrow (256 rows; the first 3)</caption>
+<thead><tr><th class="fb-rownum">row</th><th class="fb-loc">image.object</th><th class="fb-loc">image.offset</th><th class="fb-loc">image.len</th><th>label</th><th>class</th></tr></thead>
+<tbody>
+<tr><td class="fb-rownum">0</td><td>0 <small>(images/cat/000.jpg)</small></td><td>0</td><td>7473</td><td>0</td><td>cat</td></tr>
+<tr><td class="fb-rownum">1</td><td>1 <small>(images/cat/001.jpg)</small></td><td>0</td><td>4766</td><td>0</td><td>cat</td></tr>
+<tr><td class="fb-rownum">2</td><td>2 <small>(images/cat/002.jpg)</small></td><td>0</td><td>3661</td><td>0</td><td>cat</td></tr>
+</tbody>
+</table>
+</div>
+
+What is in it, how to read it yourself, and the other layouts: [The manifest](../concepts/manifest.md).
 
 **Dataset** opens the manifest: `forebay.Dataset("data/ds")` is the dataset's rows, their columns and where
 their bytes are.
