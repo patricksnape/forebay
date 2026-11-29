@@ -27,8 +27,8 @@ Parquet. Arrow IPC stores the columns in their in-memory layout, so opening a da
 decompresses a few columns and parses nothing row by row.
 
 
-For why forebay keeps its own manifest instead of querying a Lance dataset at run time, see
-[Design](design.md#why-the-engine-reads-a-manifest).
+For why forebay keeps a manifest even for a Lance dataset, see
+[Design](design.md#why-the-manifest-is-separate).
 ## rows.arrow: one row per sample
 
 <div class="fb-sheet" markdown="0">
