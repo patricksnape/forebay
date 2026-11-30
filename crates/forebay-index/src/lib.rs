@@ -47,19 +47,13 @@ pub struct Packets {
     /// Samples to drop from the start of this packet's decoded output (audio priming).
     pub skip_start: Vec<u32>,
     /// Audio only: sample index (at the track's sample rate) of this packet's first decoded sample.
-    /// Exact even when container timestamps are coarser than a sample (e.g. Matroska's 1 ms);
-    /// filled by `forebay_audio::refine_timeline`. Empty = derive from `pts`.
+    /// Each packet's first sample as decoded (container timestamps can be off by rounding or coarser
+    /// than a sample); filled by `forebay_audio::refine_timeline` at indexing. Empty = derive from `pts`.
     #[serde(default)]
     pub sample_start: Vec<i64>,
 }
 
 impl AudioTrack {
-    /// Whether container timestamps already resolve individual samples.
-    pub fn sample_exact_timestamps(&self) -> bool {
-        let tb = self.time_base;
-        tb.num == 1 && tb.den > 0 && tb.den % self.sample_rate.max(1) as i64 == 0
-    }
-
     /// Sample index of packet `i`'s first decoded sample.
     pub fn sample_start(&self, i: usize) -> i64 {
         match self.packets.sample_start.get(i) {

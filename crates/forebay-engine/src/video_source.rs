@@ -396,7 +396,14 @@ impl Indexes {
         };
         let _permit = self.builders.acquire().await.ok()?;
         let ix = tokio::task::spawn_blocking(move || {
-            forebay_index::ingest_with(&path, forebay_index::IngestOptions { validate: false })
+            let mut ix = forebay_index::ingest_with(
+                &path,
+                forebay_index::IngestOptions { validate: false },
+            )?;
+            if let Err(e) = forebay_audio::refine_file(&mut ix, &path) {
+                debug(format_args!("audio timeline {}: {e}", path.display()));
+            }
+            Ok::<_, forebay_index::IngestError>(ix)
         })
         .await
         .ok()?

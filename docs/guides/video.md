@@ -38,7 +38,7 @@ the same clips. The batch holds:
 | `video` | `uint8 [B, T, 3, H, W]` |
 | `label` | the dataset's label column (the first sub-directory of a folder source) |
 | `row`, `position`, `unit` | the video's dataset row, the item's position in the epoch, and the unit it came from (see [Units](#units-what-an-epoch-is-made-of)) |
-| `start` | the clip's start in seconds |
+| `start` | the clip's start in seconds: the presentation time of its first frame (with `offsets`, the anchor) |
 | `frame` | `int64 [B, T]`: the source frame number of each output frame, `-1` for a padded one |
 | `crop` | `[B, 4]` `(x, y, w, h)`: the region, in source pixels, that became the frame; NaN for a whole-frame clip |
 | `bucket`, `short` | the size bucket of the batch, and the number of padded short videos in it |

@@ -20,7 +20,10 @@ video (2, 8, 3, 32, 32) audio (2, 1, 16000) torch.float32
 audio (2, 2, 8000)
 ```
 
-After `.video(...)`, the audio is the clip's own window, sample-accurate from the clip's start.
+After `.video(...)`, the audio is the clip's own window, sample-accurate from the clip's start: the
+presentation time of its first frame, so the audio lines up with the frames shown. Samples are placed as the
+decoder outputs them, counted from the track's start (the media index records this when the file is indexed),
+not by the container's per-packet timestamps, which muxers round.
 `batch["audio"]` is `float32 [B, C, S]`, with `S = seconds * rate`. The window length defaults to the
 clip's duration, `frames / fps`. With a stride, offsets or spread the clip's duration is not
 `frames / fps`, so you must give `seconds`, and the lane raises an error without it. Setting `mono=False`

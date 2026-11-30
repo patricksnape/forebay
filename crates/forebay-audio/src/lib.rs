@@ -21,6 +21,8 @@ pub enum AudioError {
     Decode(#[from] symphonia::core::errors::Error),
     #[error("packet {0} lies outside the fetched range")]
     Range(usize),
+    #[error("reading the media: {0}")]
+    Io(#[from] std::io::Error),
 }
 
 fn registry() -> &'static CodecRegistry {
@@ -152,12 +154,13 @@ impl TrackDecoder {
 
 /// Fill `packets.sample_start` for every audio track, so clip cuts are sample-accurate.
 ///
-/// Tracks with sample-exact timestamps (e.g. MP4 with a 1/sample_rate time base) use their pts.
-/// Otherwise (e.g. Matroska's 1 ms ticks) the track is decoded once and samples are placed
-/// contiguously from the presentation start: `round(start_time * rate) - skip_start[0]`, then the
-/// running count of decoded samples, the same placement FFmpeg uses. Tracks whose codec has no
-/// decoder are left unrefined. `read(pos, len)` returns file bytes. Returns the number of tracks
-/// refined by decoding.
+/// Each track is decoded once and its samples placed contiguously from the presentation start:
+/// `round(start_time * rate) - skip_start[0]`, then the running count of decoded samples, as the
+/// decoders output them (and as FFmpeg-based loaders concatenate them). Container timestamps are not
+/// enough even at a 1/sample_rate time base: muxers round them (an MP4 sample table listing AAC
+/// frames of 1023 and 1025 samples, which decode to 1024 each), and Matroska ticks are 1 ms. Tracks
+/// whose codec has no decoder, or that fail to decode, are left unrefined (placed by pts). `read(pos, len)` returns file
+/// bytes. Returns the number of tracks refined.
 pub fn refine_timeline(
     ix: &mut MediaIndex,
     read: &mut dyn FnMut(u64, usize) -> std::io::Result<Vec<u8>>,
@@ -166,11 +169,6 @@ pub fn refine_timeline(
     for a in ix.audio.iter_mut() {
         let n = a.packets.len();
         if n == 0 {
-            continue;
-        }
-        if a.sample_exact_timestamps() {
-            let starts: Vec<i64> = (0..n).map(|i| a.sample_start(i)).collect();
-            a.packets.sample_start = starts;
             continue;
         }
         if !supported(&a.codec) {
@@ -201,6 +199,21 @@ pub fn refine_timeline(
 /// Decode a whole audio file held in memory (FLAC, MP3, Ogg Vorbis / Opus, AAC in MP4, ALAC, as
 /// enabled): its default audio track as interleaved f32. For datasets of short utterances (ASR),
 /// where each sample is one file and no media index is needed.
+/// [`refine_timeline`] for a media file on local disk.
+pub fn refine_file(ix: &mut MediaIndex, path: &std::path::Path) -> Result<usize, AudioError> {
+    use std::io::{Read, Seek, SeekFrom};
+    if ix.audio.iter().all(|a| !supported(&a.codec)) {
+        return Ok(0);
+    }
+    let mut f = std::fs::File::open(path)?;
+    refine_timeline(ix, &mut |pos, len| {
+        let mut buf = vec![0u8; len];
+        f.seek(SeekFrom::Start(pos))?;
+        f.read_exact(&mut buf)?;
+        Ok(buf)
+    })
+}
+
 pub fn decode_file(bytes: &[u8]) -> Result<Audio, AudioError> {
     use symphonia::core::formats::probe::Hint;
     use symphonia::core::formats::{FormatOptions, TrackType};

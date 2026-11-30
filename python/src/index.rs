@@ -11,7 +11,12 @@ fn ingest<'py>(
     path: std::path::PathBuf,
 ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyDict>)> {
     let ix = py
-        .detach(|| forebay_index::ingest(&path))
+        .detach(|| {
+            let mut ix = forebay_index::ingest(&path)?;
+            // (sample-accurate audio placement; a track that fails to decode keeps its timestamps)
+            let _ = forebay_audio::refine_file(&mut ix, &path);
+            Ok::<_, forebay_index::IngestError>(ix)
+        })
         .map_err(|e| PyRuntimeError::new_err(format!("{}: {e}", path.display())))?;
     let d = PyDict::new(py);
     d.set_item("format", &ix.format)?;

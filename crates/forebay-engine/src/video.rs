@@ -1939,7 +1939,15 @@ fn plan_clip(
         return None;
     }
     let clamp = unit_clamp.and_then(|c| c.get(it.unit as usize).copied());
+    let anchored = matches!(spacing, Spacing::Offsets(_));
     let ct = clip_times(v, &tl, frames, spacing, &it.selection, clamp);
+    // The clip's time: its first output frame's presentation time, so the audio and tensor windows line up
+    // with the frames shown (the drawn start falls between frames); with offsets, the anchor.
+    let t0 = if anchored {
+        ct.t0
+    } else {
+        ct.shown.first().map_or(ct.t0, |&p| v.time_base.seconds(p))
+    };
     // Frame numbers (display order) of the shown pts.
     let sorted = &tl.pts;
     let frame_index: Vec<i64> = ct
@@ -1994,7 +2002,7 @@ fn plan_clip(
         .src_pixels
         .fetch_add(v.width as u64 * v.height as u64, Relaxed);
     let aud = audio_secs.and_then(|secs| {
-        let cp = forebay_index::plan_clip(&ix, ct.t0, ct.t0 + secs).ok()?;
+        let cp = forebay_index::plan_clip(&ix, t0, t0 + secs).ok()?;
         let cut = cp
             .audio
             .into_iter()
@@ -2010,7 +2018,7 @@ fn plan_clip(
         ix: ix.clone(),
         groups,
         shown: ct.shown,
-        t0: ct.t0,
+        t0,
         short: ct.short,
         aud,
         crop,
