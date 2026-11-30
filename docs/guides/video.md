@@ -454,6 +454,27 @@ host memory.
 Calling `.audio()` after `.video()` adds the clip's own audio window, sample-accurate. See
 [Audio](audio.md).
 
+## Features with the clip
+
+Speech-driven video models condition each clip on features of its audio, such as wav2vec or Whisper embeddings,
+and other models on per-frame landmarks or masks. When those are precomputed, store them as one tensor per
+video, `[T, *row]` at a fixed rate, in a blob column, and call `.tensor()` after `.video()` with the rate.
+Each clip then gets the rows of its own time window, read with its media:
+
+```python
+pipe = (forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0))
+        .video(frames=81, fps=16, size=(480, 832))
+        .audio(rate=16000)                                    # the clip's waveform
+        .tensor("wav2vec", forebay.DType.FLOAT16, (1024,), rate=50))   # its embedding rows
+```
+
+`batch["wav2vec"]` is `[B, F, 1024]`, with `F = round(seconds * rate)` and `seconds` the clip's span
+(`frames / fps`, or `seconds=` with `stride=`). The window is rows `[round(start * rate), + F)`, where
+`start` is the clip's start in seconds (`batch["start"]`). Rows past the end of the tensor are zero, and
+`batch["wav2vec_len"]` counts the rows that are real. The bytes are copied as stored, so `dtype` and the row
+shape must be those of the tensor. [Priming](../concepts/priming.md) carries the column into the primed
+dataset, so the primed clips get the same windows.
+
 ## Limits
 
 - NVDEC decodes whole frames, whatever the crop. Region-of-interest decode needs the

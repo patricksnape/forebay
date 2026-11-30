@@ -946,6 +946,8 @@ class _Video:
     audio_rate: int | None = None
     audio_channels: int = 1
     audio_seconds: float | None = None
+    # (column, rows per second, seconds per clip or None: frames / fps, dtype, shape of one row)
+    feats: "tuple[str, float, float | None, DType, tuple[int, ...]] | None" = None
     offsets: tuple[float, ...] | None = None
     spread: float | None = None
     whole: bool = False
@@ -1464,24 +1466,49 @@ class Pipeline:
             yield step, batch
 
     def tensor(self, name: str, dtype: DType = DType.BFLOAT16, shape: Sequence[int] = (),
-               ragged: bool = False) -> Pipeline:
-        """Deliver a precomputed tensor column.
+               ragged: bool = False, rate: float | None = None, seconds: float | None = None) -> Pipeline:
+        """Deliver a precomputed tensor column: whole per item, or after `.video(...)` the window of each clip.
 
         Raw bytes: a Lance blob, a byte range in any file, a packed TFRecord float list. Batches get
         `{name: [B, *shape] of dtype on the GPU}` (host arrays on the CPU path), streamed in ~1 MiB chunks
         straight into the batch (never staged whole in host memory). Call once per column.
 
+        After `.video(...)`, with `rate`: the column is a time series per video, `[T, *shape]` rows at `rate`
+        rows per second (precomputed audio embeddings for speech-driven video, per-frame landmarks or masks).
+        Each clip gets the rows of its own time window, as `.audio()` gets its samples: rows
+        `[round(start * rate), + round(seconds * rate))`, read with the clip's media. Batches get
+        `batch[name]` `[B, F, *shape]` and `batch[name + "_len"]` `int64 [B]`, the rows that lie inside the
+        tensor (the rest of the window is zero).
+
         Args:
             name: The column (and batch key).
-            dtype: Element type (`forebay.DType`).
-            shape: Shape of one item (`[B, *shape]` per batch).
+            dtype: Element type (`forebay.DType`), as stored.
+            shape: Shape of one item (`[B, *shape]` per batch); after video, of one row.
             ragged: `True`: `shape = (max_len, *row)` and an item may hold up to `max_len` rows (whole rows; e.g.
                 boxes, tokens): the rest of its slot is zero and `batch[name + "_len"]` holds each item's row
                 count (tf.data `padded_batch`).
+            rate: After video: rows per second of the time series.
+            seconds: After video: the window length (default `frames / fps`, as for the clip's audio).
 
         Returns:
-            The pipeline with the tensor column."""
+            The pipeline with the tensor column.
+
+        Raises:
+            ValueError: After video: `rate` is missing or not positive, the window length is unknown (no `fps`
+                and no `seconds`), or a feature window is already set."""
         dtype = dtype_of(dtype, "Pipeline.tensor(dtype=)")
+        if self._video is not None:
+            if rate is None or not rate > 0:
+                raise ValueError("Pipeline.tensor after .video(): give rate= (the column's rows per second)")
+            if self._video.feats is not None:
+                raise ValueError("Pipeline.tensor after .video(): one feature window per pipeline")
+            if seconds is None and self._video.fps is None:
+                raise ValueError("Pipeline.tensor after .video(stride=): give seconds= (a clip's span in seconds "
+                                 "differs per video)")
+            return replace(self, _video=replace(self._video, feats=(name, float(rate), seconds, dtype,
+                                                                    tuple(int(x) for x in shape))))
+        if rate is not None or seconds is not None:
+            raise ValueError("Pipeline.tensor(rate=, seconds=) are for a window per clip: call .video() first")
         return replace(self, _tensors=self._tensors + ((name, dtype, list(shape), bool(ragged)),))
 
     def to_torch(self, device: _DeviceArg | list[_DeviceArg] | tuple[_DeviceArg, ...] = "cuda",
@@ -2774,7 +2801,8 @@ class Pipeline:
         per_unit = self.unit_attributes() is not None
         while True:
             step, frames, audio, labels, rows, positions, starts, meta = lane.next()
-            failures, skipped, replaced, end_position, bucket, short, frame_index, crops, units = meta
+            (failures, skipped, replaced, end_position, bucket, short, frame_index, crops, units, feats,
+             feat_len) = meta
             batch = {
                 "video": lib.wrap(frames),
                 **({"audio": lib.wrap(audio)} if audio is not None else {}),
@@ -2791,6 +2819,9 @@ class Pipeline:
                 "crop": lib.host(crops, "float32"),
                 "unit": units,
             }
+            if feats is not None and vd.feats is not None:
+                batch[vd.feats[0]] = lib.wrap(feats)
+                batch[vd.feats[0] + "_len"] = lib.host(feat_len, "int64")
             if fields:
                 batch.update(_field_tensors(fields, units if per_unit else rows, lib))
             self._state["step"] = step + 1
@@ -2843,7 +2874,7 @@ class Pipeline:
             # slower), so keep >= 16 batches in flight.
             lookahead=max(32, (max(self._lookahead, 16) if decode is VideoDecode.HYBRID else self._lookahead) * p.local_batch),
             region=p.source.region, manifest=vd.manifest, audio_rate=vd.audio_rate,
-            audio_channels=vd.audio_channels, audio_seconds=vd.audio_seconds,
+            audio_channels=vd.audio_channels, audio_seconds=vd.audio_seconds, feats=self._feats_arg(vd),
             start_position=self._start_position, source=p.source.kind.value, align=vd.align.value, short=vd.short.value,
             segments=p.units._args() if isinstance(p.units, Segments) else None,
             table=self._unit_table(),
@@ -2863,6 +2894,14 @@ class Pipeline:
         if self._tuning is not None:
             kw.update(self._tuning.lane_kw("video"))
         return (p.source.uri, p.local_batch, vd.frames), kw
+
+    def _feats_arg(self, vd: _Video) -> tuple[str, float, int, str, list[int]] | None:
+        """The video lane's feature window: (column, rate, rows per clip, dtype, row shape)."""
+        if vd.feats is None:
+            return None
+        name, rate, seconds, dtype, shape = vd.feats
+        secs = seconds if seconds is not None else vd.frames / float(vd.fps or 1.0)
+        return name, rate, max(1, round(secs * rate)), dtype.value, list(shape) or [1]
 
     def _video_decode(self, vd: _Video) -> tuple[VideoDecode, int, int]:
         """Return (decoder, NVDEC sessions, CPU decode threads) of a video lane.

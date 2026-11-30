@@ -1353,7 +1353,7 @@ type NextClips = (
 );
 
 /// (decode failures, items skipped, (slot, source slot) replacements, end position, bucket, short,
-/// frame index [B * T], crop rects, plan unit per clip).
+/// frame index [B * T], crop rects, plan unit per clip, feature windows and their rows per clip).
 type ClipMeta = (
     usize,
     usize,
@@ -1364,6 +1364,8 @@ type ClipMeta = (
     Vec<i64>,
     Vec<[f32; 4]>,
     Vec<u64>,
+    Option<LaneTensor>,
+    Vec<i64>,
 );
 /// Explicit unit table: (video, start, end) columns.
 type UnitTable = (Vec<u64>, Vec<f64>, Vec<f64>);
@@ -1578,6 +1580,9 @@ impl ImagePlanner {
 
 /// VideoLane's configuration from the Python arguments (also its planner's).
 #[allow(clippy::too_many_arguments)]
+/// A feature window per clip: (column, rows per second, rows per clip, dtype, shape of one row).
+type FeatArg = (String, f64, usize, String, Vec<i64>);
+
 fn video_cfg(
     uri: &str,
     batch: usize,
@@ -1602,6 +1607,7 @@ fn video_cfg(
     audio_rate: Option<u32>,
     audio_channels: u32,
     audio_seconds: Option<f64>,
+    feats: Option<FeatArg>,
     start_position: Option<u64>,
     source: &str,
     align: &str,
@@ -1703,6 +1709,26 @@ fn video_cfg(
         channels: audio_channels,
         seconds: audio_seconds,
     });
+    cfg.feats = match feats {
+        Some((column, rate, rows, dtype, shape)) => {
+            let dtype = parse_dtype(&dtype)?;
+            let per: i64 = shape.iter().product();
+            if rate <= 0.0 || rows == 0 || per <= 0 {
+                return Err(PyValueError::new_err(
+                    "feats: rate > 0, rows > 0 and a non-empty row shape",
+                ));
+            }
+            Some(forebay_engine::FeatOut {
+                column,
+                rate,
+                row_bytes: per as usize * dtype.size(),
+                rows,
+                dtype,
+                shape,
+            })
+        }
+        None => None,
+    };
     if let Some(sec) = spread
         && (sec.is_nan() || sec <= 0.0 || stride.is_some() || fps.is_some() || offsets.is_some())
     {
@@ -1794,7 +1820,7 @@ impl VideoPlanner {
     #[new]
     #[pyo3(signature = (uri, batch, frames, stride=None, fps=None, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0,
         shuffle="global", sessions=1, lookahead=32, device=Some(0), max_batches_out=3, io_limit=16,
-        arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, start_position=None,
+        arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, feats=None, start_position=None,
         source="manifest", align="random", short="pad", segments=None, table=None, weights=None, last="wrap", order=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), fit="squash", pad=None, window_reuse=0, window_pool_mb=256, window_block_mb=16,
@@ -1826,6 +1852,7 @@ impl VideoPlanner {
         audio_rate: Option<u32>,
         audio_channels: u32,
         audio_seconds: Option<f64>,
+        feats: Option<FeatArg>,
         start_position: Option<u64>,
         source: &str,
         align: &str,
@@ -1883,6 +1910,7 @@ impl VideoPlanner {
             audio_rate,
             audio_channels,
             audio_seconds,
+            feats,
             start_position,
             source,
             align,
@@ -1996,7 +2024,7 @@ impl VideoLane {
     #[new]
     #[pyo3(signature = (uri, batch, frames, stride=None, fps=None, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0,
         shuffle="global", sessions=1, lookahead=32, device=Some(0), max_batches_out=3, io_limit=16,
-        arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, start_position=None,
+        arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, feats=None, start_position=None,
         source="manifest", align="random", short="pad", segments=None, table=None, weights=None, last="wrap", order=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), fit="squash", pad=None, window_reuse=0, window_pool_mb=256, window_block_mb=16,
@@ -2027,6 +2055,7 @@ impl VideoLane {
         audio_rate: Option<u32>,
         audio_channels: u32,
         audio_seconds: Option<f64>,
+        feats: Option<FeatArg>,
         start_position: Option<u64>,
         source: &str,
         align: &str,
@@ -2087,6 +2116,7 @@ impl VideoLane {
             audio_rate,
             audio_channels,
             audio_seconds,
+            feats,
             start_position,
             source,
             align,
@@ -2166,6 +2196,8 @@ impl VideoLane {
                 b.frame_index,
                 b.crops,
                 b.units,
+                b.feats.map(LaneTensor::from),
+                b.feat_len,
             ),
         ))
     }

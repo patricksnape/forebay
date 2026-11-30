@@ -635,10 +635,11 @@ impl Grouped {
         let part = self.part(p);
         let i = (row - self.part_first[p]) as usize;
         let (rel, len) = (part.rel[blob][i], part.len[blob][i]);
-        if rel == 0 && len == 0 {
-            if let Some(&loc) = part.shared.get(&(row, blob as u16)) {
-                return loc;
-            }
+        if rel == 0
+            && len == 0
+            && let Some(&loc) = part.shared.get(&(row, blob as u16))
+        {
+            return loc;
         }
         let g = self.first_row.partition_point(|&s| s <= row) - 1;
         (self.object[blob][g], self.base[blob][g] + rel as u64, len)

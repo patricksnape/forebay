@@ -407,6 +407,10 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
     objs = _objects_at(objs, meta["dataset_uri"], src_uri)
     n_src = rows_tbl.num_rows
     cols = list(columns or meta["blob_columns"])
+    for c in list(cols):  # (a video column's media index goes with it, copied or rebuilt)
+        ic = f"{c}_index"
+        if ic in meta["blob_columns"] and ic not in cols:
+            cols.insert(cols.index(c) + 1, ic)
     transcode = dict(transcode or {})
     for c, v in transcode.items():
         check_option(v, (Image, Video), f"prime(transcode={{{c!r}: ...}})")
@@ -831,6 +835,8 @@ def _read_columns(pipe: "Pipeline") -> list[str] | None:
             add(im.clips.extra.blob)
     for vd in ((pipe._video,) if pipe._video is not None else ()) + pipe._more_videos:
         add(vd.column)  # (its index column follows it into the primed dataset)
+        if vd.feats is not None:
+            add(vd.feats[0])  # (the feature column each clip's window is read from)
     if pipe._audio is not None:
         add(pipe._audio.blob)
     for name, *_ in pipe._tensors:

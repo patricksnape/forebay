@@ -36,8 +36,8 @@ pub use image::{
 pub use tensor::{TensorBatch, TensorConfig, TensorLane, TensorSpec};
 pub use tuning::Tuning;
 pub use video::{
-    AudioOut, Crops, Facts, Short, SourceKind, Spacing, VideoBatch, VideoConfig, VideoLane,
-    VideoUnits,
+    AudioOut, Crops, Facts, FeatOut, Short, SourceKind, Spacing, VideoBatch, VideoConfig,
+    VideoLane, VideoUnits,
 };
 
 /// This lane's data-parallel slice: rank `rank` of `size` reads `local` consecutive items of every
