@@ -514,7 +514,8 @@ class Weight(Term):
         return w
 
 
-def compile_weights(attrs: AttrsLike, where: str | None, weights: Term | None, epoch_size: float | None = None) -> F64:
+def compile_weights(attrs: AttrsLike, where: str | None, weights: Term | None, epoch_size: float | None = None,
+                    keep: NDArray | None = None) -> F64:
     """Compile `where`, weights and epoch size to the expected uses per epoch of every row.
 
     Args:
@@ -522,6 +523,7 @@ def compile_weights(attrs: AttrsLike, where: str | None, weights: Term | None, e
         where: A [`where_mask`][forebay.spec.where_mask] expression, or `None` to keep every row.
         weights: The weight terms, or `None` for uniform.
         epoch_size: Uses per epoch. `None`: fixed by count / repeat terms, else the rows that pass `where`.
+        keep: A bool mask of the rows to consider (`Plan(rows=)`), combined with `where`; `None`: every row.
 
     Returns:
         A float64 array: expected uses per row (0 = excluded).
@@ -530,8 +532,10 @@ def compile_weights(attrs: AttrsLike, where: str | None, weights: Term | None, e
         ValueError: `where` excludes every row.
     """
     mask = where_mask(where, attrs) if where else np.ones(attrs.rows, bool)
+    if keep is not None:
+        mask &= keep
     if not mask.any():
-        raise ValueError(f"where={where!r} excludes every row")
+        raise ValueError(f"where={where!r}" + (" with Plan(rows=)" if keep is not None else "") + " excludes every row")
     w = weights.factors(attrs, mask) if weights is not None else np.ones(attrs.rows)
     w = np.where(mask, w, 0.0)
     if epoch_size is not None:

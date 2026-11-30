@@ -98,6 +98,7 @@ def VideoDecoder(codec: Codec = Codec.H264, output: VideoOutput = VideoOutput.RG
     output = VideoOutput.of(output, "VideoDecoder(output=)")
     return _forebay.VideoDecoder(codec.value, output.value, size, device)
 from forebay.annotations import Category, Numeric, Tags, annotate, attributes, list_annotations
+from forebay import _working  # noqa: E402 (plan working sets)
 from forebay import index  # noqa: E402 (forebay.index: indexing data where it is)
 from forebay import lance  # noqa: E402 (forebay.lance: Lance datasets indexed in place; pylance on use)
 from forebay import writer  # noqa: E402 (forebay.writer: datasets written from values)
@@ -713,6 +714,10 @@ class Plan:
             uses a window cannot place. `None`: no rule.
         where: Sampling spec over attributes (annotations and the dataset's own columns; see
             `forebay.spec`): rows to keep, e.g. `"split == 'train' and quality > 0.3"`.
+        rows: The dataset rows to use, selected elsewhere: row numbers, or a table with a `_row` column (an Arrow
+            table or a mapping of columns, as a Trino, Spark or `Dataset.sql` query returns it). Combined with
+            `where`. The compiled selection and weights (the plan's working set) are cached per plan and dataset
+            version in `~/.cache/forebay/working`, so later runs skip loading the attributes.
         epoch_size: Uses per epoch (with `weights`: their total is scaled to it); `None`: the rows kept, or what
             the weights say.
         last: An epoch's last step when the epoch's uses are not a multiple of `batch`: `forebay.Last.WRAP` (every
@@ -736,6 +741,7 @@ class Plan:
     window: "Window | None" = None
     rule: "Rule | None" = None
     where: str | None = None
+    rows: Any = None
     epoch_size: float | None = None
     last: Last = Last.WRAP
     order: Order | None = None
@@ -755,7 +761,8 @@ class Plan:
             raise ValueError(f"Plan(epoch_size={self.epoch_size}): must be positive")
         check_option(self.order, (Order, type(None)), "Plan(order=)")
         if self.order is not None:
-            clash = [n for n, v in (("weights", self.weights), ("where", self.where), ("epoch_size", self.epoch_size),
+            clash = [n for n, v in (("weights", self.weights), ("where", self.where), ("rows", self.rows),
+                                    ("epoch_size", self.epoch_size),
                                     ("window", self.window), ("rule", self.rule)) if v is not None]
             if self.shuffle is not Shuffle.GLOBAL:
                 clash.append("shuffle")
@@ -1660,9 +1667,10 @@ class Pipeline:
             if p.rule is not None:
                 raise ValueError("image buckets set the batch rule (one bucket per batch): drop rule=")
             groups = self._image_buckets().tolist()
-            if p.where is not None or isinstance(p.weights, Term) or p.epoch_size is not None:
+            if p.where is not None or p.rows is not None or isinstance(p.weights, Term) or p.epoch_size is not None:
                 attrs: Attributes | UnitAttributes = self.attributes()
-                wa = compile_weights(attrs, p.where, p.weights if isinstance(p.weights, Term) else None)
+                wa = compile_weights(attrs, p.where, p.weights if isinstance(p.weights, Term) else None,
+                                     keep=None if p.rows is None else _working.selection(p.rows, attrs.rows))
                 if p.weights is not None and not isinstance(p.weights, Term):
                     wa = wa * np.asarray(p.weights, float)
                 if p.epoch_size is not None:
@@ -1674,19 +1682,35 @@ class Pipeline:
         rule = None if p.rule is None else p.rule.spec()
         policy = RulePolicy.CARRY.value if p.rule is None else p.rule.policy.value
         on_attr = p.rule is not None and p.rule.attr is not None
-        uses_attrs = p.where is not None or isinstance(p.weights, Term) or on_attr or p.epoch_size is not None
+        uses_attrs = (p.where is not None or p.rows is not None or isinstance(p.weights, Term) or on_attr
+                      or p.epoch_size is not None)
         if not uses_attrs:
             w = None if p.weights is None or isinstance(p.weights, Term) else [float(x) for x in p.weights]
             self._check_label_rule(None if w is None else np.asarray(w))
             return w, rule, policy, None
+        # The working set (expected uses per row) is cached per plan and dataset version: a hit skips loading the
+        # attributes unless a rule groups by one.
+        wkey = None if on_attr else _working.key(p)
+        cached = None if wkey is None else _working.load(wkey)
+        if cached is not None:
+            w = cached
+            if p.rule is not None:
+                self._check_label_rule(w)
+            return w.tolist(), rule, policy, None
         units = self.unit_attributes()
         attrs = units or self.attributes()
-        w = compile_weights(attrs, p.where, p.weights if isinstance(p.weights, Term) else None)
+        keep = None
+        if p.rows is not None:
+            sel = _working.selection(p.rows, self.attributes().rows)
+            keep = sel[units.row] if units is not None else sel
+        w = compile_weights(attrs, p.where, p.weights if isinstance(p.weights, Term) else None, keep=keep)
         if p.weights is not None and not isinstance(p.weights, Term):
             pw = np.asarray(p.weights, float)
             w = w * (pw[units.row] if units is not None and len(pw) != attrs.rows else pw)
         if p.epoch_size is not None:
             w = w * (p.epoch_size / w.sum())
+        if wkey is not None:
+            _working.save(wkey, w)
         groups = rule_groups(attrs, p.rule) if on_attr and p.rule is not None else None
         if groups is not None and p.rule is not None:
             _check_rule_feasible(p.rule, np.asarray(groups)[np.asarray(w) > 0], p.batch)

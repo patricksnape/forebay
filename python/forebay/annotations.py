@@ -766,6 +766,22 @@ class Attributes:
 _CACHE: dict[tuple[object, ...], Any] = {}  # (uri, "__builtin__") -> builtin attributes; (uri, set, version) -> a loaded set
 
 
+def _manifest_stamp(ds: _Ds) -> tuple[int, int] | None:
+    """Return the size and modification time of a local manifest's meta.arrow; `None` for remote datasets.
+
+    Every manifest write rewrites meta.arrow last, so a re-indexed dataset is not served from the in-process
+    cache."""
+    from forebay.tools import _manifest as M
+
+    if "://" in ds.uri and not ds.uri.startswith("file://"):
+        return None
+    try:
+        st = os.stat(os.path.join(ds.uri.removeprefix("file://"), "_forebay", M.META_FILE))
+    except FileNotFoundError:
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
 def builtin_attributes(ds: _Ds) -> tuple[dict[str, NDArray], dict[str, AttrKind], dict[str, list[Any]]]:
     """The dataset's own scalar columns as attributes.
 
@@ -778,7 +794,7 @@ def builtin_attributes(ds: _Ds) -> tuple[dict[str, NDArray], dict[str, AttrKind]
     Returns:
         `(values, kinds, names)`.
     """
-    ck = (ds.uri, "__builtin__")
+    ck = (ds.uri, "__builtin__", _manifest_stamp(ds))
     if ck in _CACHE:
         cached: tuple[dict[str, NDArray], dict[str, AttrKind], dict[str, list[Any]]] = _CACHE[ck]
         return cached

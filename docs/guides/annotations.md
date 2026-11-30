@@ -87,6 +87,7 @@ The counts are uses over 40 steps of 64. Each plan argument does the following:
 | Argument | Over | Does |
 |---|---|---|
 | `where=` | any attribute | an expression with comparisons, `and` / `or` / `not`, `in`, arithmetic, `abs()` and `isnan()`. Categories compare by name (`split == 'train'`) or code, as in `x in ['a', 'b']`; on tags, `'car' in objects`. A missing number (NaN) fails every comparison but `!=` |
+| `rows=` | | row numbers, or a table with a `_row` column, selected elsewhere (Trino, Spark, `Dataset.sql`); combined with `where` |
 | `weights=` | any attribute | a sequence of per-row weights, or terms that multiply: `Balance(attr, alpha)`, `Mixture(attr, proportion= / repeat= / count=)`, `RepeatFactor(attr, thresh)`, `Weight(attr)` |
 | `rule=` | any attribute (window plans) | `Distinct(attr)`: one row per value in a batch; `Homogeneous(attr)`: one value per batch; `PerBatch(attr, k=)`: `batch / k` values with `k` rows each |
 | `units=` | interval sets (video) | `Intervals(set)`, `Windows(seconds, stride, within=set)` |

@@ -69,6 +69,30 @@ forebay.Plan(ds, where="split == 'train' and quality > 0.3")
 forebay.Plan(ds, where="kind in ['dog', 'fox'] or 'ball' in objects")
 ```
 
+The expression is compiled to SQL and run by DataFusion, forebay's SQL engine, with NumPy's semantics: a
+missing number (NaN) fails every comparison but `!=`.
+
+### Rows selected elsewhere: `rows`
+
+When the selection is a query over more labels than fit in one process, run it where the labels are, in
+Trino, Spark or DuckDB over a primed dataset's Parquet label table, and pass the result. `rows` takes row
+numbers, or a table with a `_row` column, and narrows the plan as `where` does; the two combine.
+
+```python
+selected = trino.query("SELECT _row FROM lake.labels WHERE quality > 0.8 AND camera IN ('a', 'b')")
+forebay.Plan(ds, rows=selected, weights=forebay.Balance("species"))
+forebay.Plan(ds, rows=ds.sql("SELECT _row FROM labels WHERE label < 500"))   # the same, in process
+```
+
+### The working set
+
+Compiling `where`, `rows` and the weight terms gives every row its expected uses per epoch, one float64
+per row. forebay caches that result, the plan's working set, in `~/.cache/forebay/working`, keyed by those
+plan fields and by the dataset's identity: its manifest files' sizes and times and its annotation set
+versions. A later run of the same plan maps the cached table instead of loading every attribute, and any
+change to the dataset or its annotations compiles a new one. Plans whose rule groups by an attribute, and
+plans over units, compile every time.
+
 ## How often: weights and the epoch
 
 Every row has an *expected number of uses per epoch*. Without weights, that is 1 for rows that pass
