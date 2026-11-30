@@ -40,6 +40,7 @@ annotation sets live beside the versions in `_forebay/` and apply to every versi
 
 For why forebay keeps a manifest even for a Lance dataset, see
 [Design](design.md#why-the-manifest-is-separate).
+
 ## rows.arrow: one row per sample
 
 <div class="fb-sheet" markdown="0">
@@ -127,6 +128,25 @@ row is then its own object, read whole from offset 0.
 One object per row means one request per sample on an object store. [Priming](priming.md) rewrites such a
 dataset into a few large objects, in the order a pipeline reads them. Its manifest then looks like the tar
 shards' manifest, with many rows per object at increasing offsets.
+
+## Grouped datasets: a location index instead of per-row locations
+
+A primed dataset, or one written with [`forebay.writer`](../reference/data.md#forebay.writer), stores its rows in
+groups, and its manifest keeps their locations as an index rather than as three columns per row in
+`rows.arrow`:
+
+| file | holds | read |
+|---|---|---|
+| `groups.arrow` | per group and blob column: the object holding the group's chunk and the chunk's first byte | at open |
+| `index/part-NNNNN.arrow` | per row of about a million: its offset from the chunk's first byte (u32) and its length (u32) | when one of its rows is first read |
+| `index/part-NNNNN.shared.arrow` | the rows whose value is stored in another chunk (a value shared with an earlier row), with their full location | with its part |
+| `index.arrow` | the parts: first row and rows of each | at open |
+
+`rows.arrow` then holds only the labels and other scalar columns. Opening the dataset reads about 0.2 bytes per
+row instead of 16 per row and blob column, so a dataset of ten billion rows opens with about 2.5 GB of index
+rather than 160 GB per blob column. A machine, local or reading from S3, loads the parts for the rows it reads,
+one request per million rows. A row's location is its group's object, at the group's first byte plus the
+row's offset, unless the shared table lists it.
 
 ## The other files
 
