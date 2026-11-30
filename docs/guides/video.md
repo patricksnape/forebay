@@ -475,6 +475,14 @@ pipe = (forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0))
 shape must be those of the tensor. [Priming](../concepts/priming.md) carries the column into the primed
 dataset, so the primed clips get the same windows.
 
+A column without a rate is delivered whole, from the start of the video's tensor: a precomputed caption
+embedding, for example. With `ragged=True` its shape is `(max_rows, *row)` and `batch[name + "_len"]` holds
+each item's rows. Several columns can follow one `.video()`:
+
+```python
+pipe = pipe.tensor("caption_emb", forebay.DType.BFLOAT16, (512, 4096), ragged=True)   # [B, 512, 4096]
+```
+
 ## Limits
 
 - NVDEC decodes whole frames, whatever the crop. Region-of-interest decode needs the

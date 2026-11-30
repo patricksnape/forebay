@@ -946,8 +946,9 @@ class _Video:
     audio_rate: int | None = None
     audio_channels: int = 1
     audio_seconds: float | None = None
-    # (column, rows per second, seconds per clip or None: frames / fps, dtype, shape of one row)
-    feats: "tuple[str, float, float | None, DType, tuple[int, ...]] | None" = None
+    # Tensor columns per clip: (column, rows per second or None: the row's tensor from its start, seconds per clip
+    # or None: frames / fps, dtype, shape of the item: (rows, *row))
+    feats: "tuple[tuple[str, float | None, float | None, DType, tuple[int, ...]], ...]" = ()
     offsets: tuple[float, ...] | None = None
     spread: float | None = None
     whole: bool = False
@@ -1467,7 +1468,7 @@ class Pipeline:
 
     def tensor(self, name: str, dtype: DType = DType.BFLOAT16, shape: Sequence[int] = (),
                ragged: bool = False, rate: float | None = None, seconds: float | None = None) -> Pipeline:
-        """Deliver a precomputed tensor column: whole per item, or after `.video(...)` the window of each clip.
+        """Deliver a precomputed tensor column: whole per item, or after `.video(...)` with each clip.
 
         Raw bytes: a Lance blob, a byte range in any file, a packed TFRecord float list. Batches get
         `{name: [B, *shape] of dtype on the GPU}` (host arrays on the CPU path), streamed in ~1 MiB chunks
@@ -1479,6 +1480,10 @@ class Pipeline:
         `[round(start * rate), + round(seconds * rate))`, read with the clip's media. Batches get
         `batch[name]` `[B, F, *shape]` and `batch[name + "_len"]` `int64 [B]`, the rows that lie inside the
         tensor (the rest of the window is zero).
+
+        After `.video(...)` without `rate`: the video's whole tensor (a caption's text embedding), read with the
+        clip's media: `batch[name]` `[B, *shape]`. With `ragged`, `shape = (max_rows, *row)` and
+        `batch[name + "_len"]` holds each item's rows. Several columns may follow one video.
 
         Args:
             name: The column (and batch key).
@@ -1494,19 +1499,27 @@ class Pipeline:
             The pipeline with the tensor column.
 
         Raises:
-            ValueError: After video: `rate` is missing or not positive, the window length is unknown (no `fps`
-                and no `seconds`), or a feature window is already set."""
+            ValueError: After video: `rate` is not positive, the window length is unknown (no `fps` and no
+                `seconds`), the column is already delivered, or a whole tensor has no shape."""
         dtype = dtype_of(dtype, "Pipeline.tensor(dtype=)")
         if self._video is not None:
-            if rate is None or not rate > 0:
-                raise ValueError("Pipeline.tensor after .video(): give rate= (the column's rows per second)")
-            if self._video.feats is not None:
-                raise ValueError("Pipeline.tensor after .video(): one feature window per pipeline")
-            if seconds is None and self._video.fps is None:
-                raise ValueError("Pipeline.tensor after .video(stride=): give seconds= (a clip's span in seconds "
-                                 "differs per video)")
-            return replace(self, _video=replace(self._video, feats=(name, float(rate), seconds, dtype,
-                                                                    tuple(int(x) for x in shape))))
+            if any(f[0] == name for f in self._video.feats):
+                raise ValueError(f"Pipeline.tensor after .video(): {name!r} is already delivered")
+            shp = tuple(int(x) for x in shape)
+            if rate is None:
+                if not shp:
+                    raise ValueError("Pipeline.tensor after .video() without rate: give the item's shape")
+                if seconds is not None:
+                    raise ValueError("Pipeline.tensor(seconds=) is for a window (rate=)")
+                entry = (name, None, None, dtype, shp)
+            else:
+                if not rate > 0:
+                    raise ValueError("Pipeline.tensor after .video(): rate= must be positive (rows per second)")
+                if seconds is None and self._video.fps is None:
+                    raise ValueError("Pipeline.tensor after .video(stride=): give seconds= (a clip's span in "
+                                     "seconds differs per video)")
+                entry = (name, float(rate), seconds, dtype, shp)
+            return replace(self, _video=replace(self._video, feats=self._video.feats + (entry,)))
         if rate is not None or seconds is not None:
             raise ValueError("Pipeline.tensor(rate=, seconds=) are for a window per clip: call .video() first")
         return replace(self, _tensors=self._tensors + ((name, dtype, list(shape), bool(ragged)),))
@@ -2801,8 +2814,7 @@ class Pipeline:
         per_unit = self.unit_attributes() is not None
         while True:
             step, frames, audio, labels, rows, positions, starts, meta = lane.next()
-            (failures, skipped, replaced, end_position, bucket, short, frame_index, crops, units, feats,
-             feat_len) = meta
+            failures, skipped, replaced, end_position, bucket, short, frame_index, crops, units, feats = meta
             batch = {
                 "video": lib.wrap(frames),
                 **({"audio": lib.wrap(audio)} if audio is not None else {}),
@@ -2819,9 +2831,12 @@ class Pipeline:
                 "crop": lib.host(crops, "float32"),
                 "unit": units,
             }
-            if feats is not None and vd.feats is not None:
-                batch[vd.feats[0]] = lib.wrap(feats)
-                batch[vd.feats[0] + "_len"] = lib.host(feat_len, "int64")
+            for (name, rate, _s, _d, shape), (t, n) in zip(vd.feats, feats):
+                ft = lib.wrap(t)
+                if rate is None and len(shape) == 1:  # (a whole item of shape (n,): [B, n], not [B, n, 1])
+                    ft = ft.reshape(len(rows), shape[0])
+                batch[name] = ft
+                batch[name + "_len"] = lib.host(n, "int64")
             if fields:
                 batch.update(_field_tensors(fields, units if per_unit else rows, lib))
             self._state["step"] = step + 1
@@ -2895,13 +2910,16 @@ class Pipeline:
             kw.update(self._tuning.lane_kw("video"))
         return (p.source.uri, p.local_batch, vd.frames), kw
 
-    def _feats_arg(self, vd: _Video) -> tuple[str, float, int, str, list[int]] | None:
-        """The video lane's feature window: (column, rate, rows per clip, dtype, row shape)."""
-        if vd.feats is None:
-            return None
-        name, rate, seconds, dtype, shape = vd.feats
-        secs = seconds if seconds is not None else vd.frames / float(vd.fps or 1.0)
-        return name, rate, max(1, round(secs * rate)), dtype.value, list(shape) or [1]
+    def _feats_arg(self, vd: _Video) -> list[tuple[str, float | None, int, str, list[int]]]:
+        """The video lane's tensor columns: (column, rate or None, rows per clip, dtype, row shape)."""
+        out = []
+        for name, rate, seconds, dtype, shape in vd.feats:
+            if rate is None:  # (the whole item: its first dimension is its rows)
+                out.append((name, None, shape[0], dtype.value, list(shape[1:]) or [1]))
+                continue
+            secs = seconds if seconds is not None else vd.frames / float(vd.fps or 1.0)
+            out.append((name, rate, max(1, round(secs * rate)), dtype.value, list(shape) or [1]))
+        return out
 
     def _video_decode(self, vd: _Video) -> tuple[VideoDecode, int, int]:
         """Return (decoder, NVDEC sessions, CPU decode threads) of a video lane.

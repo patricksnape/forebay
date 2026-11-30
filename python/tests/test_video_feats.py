@@ -18,7 +18,7 @@ RATE, T = 20, 60  # feature rows per second; rows per video (3 s)
 @pytest.fixture(scope="module")
 def ds(tmp_path_factory):
     d = tmp_path_factory.mktemp("feats")
-    media, feats = [], []
+    media, feats, texts = [], [], []
     for i in range(2):
         v = d / f"{i}.mp4"
         subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
@@ -27,12 +27,15 @@ def ds(tmp_path_factory):
         f = d / f"{i}.feat"
         t = np.arange(T, dtype=np.float32)
         f.write_bytes(np.stack([t, t + 1000 * (i + 1)], 1).tobytes())  # row t: (t, t + 1000 (i + 1))
+        tx = d / f"{i}.text"
+        tx.write_bytes(np.full((5 + 3 * i, 4), i + 1, np.float32).tobytes())  # (a text embedding: 5 or 8 rows)
         media.append(str(v))
         feats.append(str(f))
+        texts.append(str(tx))
     out = str(d / "ds")
     os.makedirs(out)
-    fb.index.table(out, {"media": media, "feat": feats, "label": [0, 1]},
-                   files={"media": fb.index.File(), "feat": fb.index.File()})
+    fb.index.table(out, {"media": media, "feat": feats, "text": texts, "label": [0, 1]},
+                   files={"media": fb.index.File(), "feat": fb.index.File(), "text": fb.index.File()})
     return fb.Dataset(out)
 
 
@@ -74,10 +77,14 @@ def test_clip_gets_its_feature_window_on_the_gpu(ds):
     it.close()
 
 
-def test_feature_window_needs_rate_and_a_known_span(ds):
+def test_feature_window_needs_a_known_span_and_a_shape(ds):
     v = fb.Pipeline(fb.Plan(ds, batch=4)).video(frames=8, fps=8)
-    with pytest.raises(ValueError, match="rate="):
-        v.tensor("feat", fb.DType.FLOAT32, (2,))
+    with pytest.raises(ValueError, match="positive"):
+        v.tensor("feat", fb.DType.FLOAT32, (2,), rate=0)
+    with pytest.raises(ValueError, match="shape"):
+        v.tensor("feat", fb.DType.FLOAT32)
+    with pytest.raises(ValueError, match="already delivered"):
+        v.tensor("feat", fb.DType.FLOAT32, (2,), rate=20).tensor("feat", fb.DType.FLOAT32, (8, 2))
     with pytest.raises(ValueError, match="seconds="):
         fb.Pipeline(fb.Plan(ds, batch=4)).video(frames=8, stride=2).tensor("feat", fb.DType.FLOAT32, (2,), rate=20)
 
@@ -99,3 +106,26 @@ def test_a_primed_copy_delivers_the_same_windows(ds, tmp_path):
     b.close()
     assert np.array_equal(np.asarray(x["start"]), np.asarray(y["start"]))
     assert np.array_equal(np.asarray(x["feat"]), np.asarray(y["feat"]))
+
+
+def test_several_columns_and_a_whole_row_tensor(ds, tmp_path):
+    """A window column and a whole-row column together: the whole row is the video's tensor from its start."""
+    pipe = fb.Pipeline(fb.Plan(ds, batch=4, seed=0)).video(frames=8, fps=8, size=(32, 32)).tensor(
+        "feat", fb.DType.FLOAT32, (2,), rate=RATE).tensor("text", fb.DType.FLOAT32, (16, 4), ragged=True)
+    it = iter(pipe.to_numpy())
+    _, b = next(it)
+    it.close()
+    seen = []
+    _check(b, seen)
+    text, n = np.asarray(b["text"]), np.asarray(b["text_len"])
+    assert text.shape == (4, 16, 4)
+    for j, row in enumerate(np.asarray(b["row"])):
+        rows = 5 + 3 * int(row)
+        assert n[j] == rows and (text[j, :rows] == int(row) + 1).all() and not text[j, rows:].any()
+    # A shorter whole item (8 rows) is cut to its shape.
+    p2 = fb.Pipeline(fb.Plan(ds, batch=4, seed=0)).video(frames=8, fps=8, size=(32, 32)).tensor(
+        "feat", fb.DType.FLOAT32, (8, 2))
+    it = iter(p2.to_numpy())
+    _, b2 = next(it)
+    it.close()
+    assert np.asarray(b2["feat"]).shape == (4, 8, 2) and (np.asarray(b2["feat_len"]) == 8).all()

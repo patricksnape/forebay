@@ -83,13 +83,14 @@ pub fn linspace_indices(n: usize, t: usize) -> Vec<usize> {
         .collect()
 }
 
-/// A time-indexed feature tensor delivered with each clip (`VideoConfig::feats`): blob column `column` holds
-/// per video `[T, ...]` rows of `row_bytes` bytes at `rate` rows per second (precomputed audio embeddings,
-/// per-frame landmarks); a clip gets rows `[round(t0 * rate), + rows)`, zero past the tensor's end.
+/// A tensor column delivered with each clip (`VideoConfig::feats`): blob column `column` holds per video `[T, ...]`
+/// rows of `row_bytes` bytes. With a `rate` (rows per second: precomputed audio embeddings, per-frame landmarks)
+/// a clip gets rows `[round(t0 * rate), + rows)`; without one, the row's tensor from its start (a caption's text
+/// embedding). Zero past the tensor's end.
 #[derive(Debug, Clone)]
 pub struct FeatOut {
     pub column: String,
-    pub rate: f64,
+    pub rate: Option<f64>,
     pub row_bytes: usize,
     pub rows: usize,
     /// Element type and shape of one row (the batch is `[B, rows, *shape]` of `dtype`).
@@ -146,8 +147,8 @@ pub struct VideoConfig {
     /// Pinned arena for compressed media in flight.
     pub arena_bytes: usize,
     pub audio: Option<AudioOut>,
-    /// A feature window per clip (see [`FeatOut`]).
-    pub feats: Option<FeatOut>,
+    /// Tensor columns per clip (see [`FeatOut`]).
+    pub feats: Vec<FeatOut>,
     /// `uri` is a Lance dataset with a forebay manifest, or a plain folder of media files.
     pub source: SourceKind,
     /// What an epoch is made of: one unit per video, fixed segments, or an explicit table.
@@ -300,7 +301,7 @@ impl VideoConfig {
             io_limit: 16,
             arena_bytes: 256 << 20,
             audio: None,
-            feats: None,
+            feats: Vec::new(),
             source: SourceKind::Manifest,
             units: VideoUnits::PerVideo,
             weights: None,
@@ -340,9 +341,8 @@ pub struct VideoBatch {
     pub starts: Vec<f64>,
     /// float32 [B, C, S] when audio is configured (zeros where the clip had no decodable audio).
     pub audio: Option<BatchTensor>,
-    /// `[B, rows, *shape]` feature windows when configured (zero past the tensor), and each slot's real rows.
-    pub feats: Option<BatchTensor>,
-    pub feat_len: Vec<i64>,
+    /// Per `VideoConfig::feats` column: `[B, rows, *shape]` (zero past the tensor) and each slot's real rows.
+    pub feats: Vec<(BatchTensor, Vec<i64>)>,
     /// Items skipped before/within this batch because they could not be read or planned (the
     /// batch was filled from the following items instead: later steps shift).
     pub skipped: usize,
@@ -410,7 +410,7 @@ fn manifest_rows(
     dir: &std::path::Path,
     uri: &str,
     blob: &str,
-    feat: Option<&str>,
+    feats: &[&str],
 ) -> Result<(Vec<Arc<str>>, Vec<Row>)> {
     use arrow::array::{Array, AsArray};
     use arrow::datatypes::{DataType, Int32Type, Int64Type};
@@ -449,20 +449,24 @@ fn manifest_rows(
         })
     };
     let labels = m.labels("label");
-    let fb = feat
+    let fb: Vec<usize> = feats
+        .iter()
         .map(|c| {
             m.blob(c).ok_or_else(|| {
                 Error::Other(format!("manifest has no `{c}` blob (the feature column)"))
             })
         })
-        .transpose()?;
+        .collect::<Result<_>>()?;
     let mut rows = Vec::with_capacity(m.len() as usize);
     for r in 0..m.len() {
         let (l, i) = (m.location(r, mb), m.location(r, ib));
-        let feat = fb.map(|c| {
-            let f = m.location(r, c);
-            (pos[f.object], f.offset, f.len as u64)
-        });
+        let feat = fb
+            .iter()
+            .map(|&c| {
+                let f = m.location(r, c);
+                (pos[f.object], f.offset, f.len as u64)
+            })
+            .collect();
         let label = labels.as_ref().map_or(-1, |v| v[r as usize]);
         rows.push(Row {
             media: (pos[l.object], l.offset, l.len as u64),
@@ -1147,8 +1151,8 @@ struct Batch {
     /// Pinned float32 [B, C, S] audio for the batch (when configured).
     audio: Option<Arc<forebay_cuda::pinned::PinnedRegion>>,
     /// The feature windows, [B, rows, row_bytes], and the rows each slot really holds (when configured).
-    feats: Option<Arc<forebay_cuda::pinned::PinnedRegion>>,
-    feat_len: Mutex<Vec<i64>>,
+    feats: Vec<Arc<forebay_cuda::pinned::PinnedRegion>>,
+    feat_len: Mutex<Vec<Vec<i64>>>,
     /// Slots served from the decoded pool (by next_batch, on the lane stream).
     hits: Mutex<Vec<PoolHit>>,
 }
@@ -1843,7 +1847,7 @@ pub struct VideoLane {
     audio_free: Option<SyncSender<Arc<PinnedRegion>>>,
     audio_shape: Option<(u32, usize)>,
     /// Host free list of the feature windows' batch buffers (`VideoConfig::feats`).
-    feat_free: Option<SyncSender<Arc<PinnedRegion>>>,
+    feat_free: Vec<SyncSender<Arc<PinnedRegion>>>,
     stats: Arc<LaneStats>,
     index_stats: Arc<IndexStats>,
     facts: Facts,
@@ -1859,8 +1863,8 @@ struct VideoCuda {
     /// Pinned audio buffers whose upload is in flight.
     inflight: std::collections::VecDeque<(CudaEvent, Arc<PinnedRegion>)>,
     /// Device pool and uploads in flight of the feature windows.
-    feat_pool: Option<BufferPool>,
-    feat_inflight: std::collections::VecDeque<(CudaEvent, Arc<PinnedRegion>)>,
+    feat_pool: Vec<BufferPool>,
+    feat_inflight: std::collections::VecDeque<(CudaEvent, usize, Arc<PinnedRegion>)>,
     /// Decoded pool: the kernels hits are converted with (on the lane stream).
     pool_kernels: Option<crate::video_pool::Kernels>,
 }
@@ -2615,7 +2619,10 @@ fn open_video(
                 &dir,
                 &cfg.uri,
                 &cfg.blob,
-                cfg.feats.as_ref().map(|f| f.column.as_str()),
+                &cfg.feats
+                    .iter()
+                    .map(|f| f.column.as_str())
+                    .collect::<Vec<_>>(),
             )?;
             (o, r, Vec::new())
         }
@@ -2628,7 +2635,10 @@ fn open_video(
                 &dir,
                 &cfg.uri,
                 &cfg.blob,
-                cfg.feats.as_ref().map(|f| f.column.as_str()),
+                &cfg.feats
+                    .iter()
+                    .map(|f| f.column.as_str())
+                    .collect::<Vec<_>>(),
             )?;
             (o, r, Vec::new())
         }
@@ -2966,24 +2976,21 @@ impl VideoLane {
             .as_ref()
             .filter(|_| audio_bytes > 0)
             .map(|c| BufferPool::new(c.clone(), audio_bytes, cfg.max_batches_out));
-        let feat_bytes = cfg
-            .feats
-            .as_ref()
-            .map_or(0, |f| cfg.batch * f.rows * f.row_bytes);
-        let (feat_free_tx, feat_free2) = if feat_bytes > 0 {
+        let (mut feat_free_tx, mut feat_free2, mut feat_pool) =
+            (Vec::new(), Vec::new(), Vec::new());
+        for f in &cfg.feats {
+            let bytes = cfg.batch * f.rows * f.row_bytes;
             let (tx, rx) = sync_channel::<Arc<PinnedRegion>>(n_audio);
             for _ in 0..n_audio {
-                tx.send(Arc::new(PinnedRegion::new(ctx.as_ref(), feat_bytes)?))
+                tx.send(Arc::new(PinnedRegion::new(ctx.as_ref(), bytes)?))
                     .map_err(|e| Error::Other(e.to_string()))?;
             }
-            (Some(tx), Some(rx))
-        } else {
-            (None, None)
-        };
-        let feat_pool = ctx
-            .as_ref()
-            .filter(|_| feat_bytes > 0)
-            .map(|c| BufferPool::new(c.clone(), feat_bytes, cfg.max_batches_out));
+            feat_free_tx.push(tx);
+            feat_free2.push(rx);
+            if let Some(c) = &ctx {
+                feat_pool.push(BufferPool::new(c.clone(), bytes, cfg.max_batches_out));
+            }
+        }
         let feats_io = cfg.feats.clone();
         let feats_slot = cfg.feats.clone();
         if cfg.sessions + cfg.cpu_decoders == 0 {
@@ -3202,8 +3209,8 @@ impl VideoLane {
                         let row = it.span.sample;
                         let r = &rows[row as usize];
                         let mut audio = None;
-                        // (the feature window's bytes, its leading rows before the tensor's start, its rows)
-                        let mut feat: Option<(Option<BufMut>, usize, usize)> = None;
+                        // (per tensor column: its bytes, its leading rows before the tensor's start, its rows)
+                        let mut feat: Vec<(Option<BufMut>, usize, usize)> = Vec::new();
                         let short = planned.as_ref().is_some_and(|p| p.short);
                         let crop = planned.as_ref().and_then(|p| p.crop);
                         let frame_index = planned
@@ -3246,11 +3253,14 @@ impl VideoLane {
                             }
                             // The feature window: rows [round(t0 * rate), + rows) of the row's tensor, the
                             // part inside it read (in the same batch of reads), the rest zero.
-                            let feat_read = match (&feats, r.feat) {
-                                (Some(f), Some((fo, foff, flen))) => {
+                            // (a column without a rate: the row's tensor from its start)
+                            let feat_read: Vec<(usize, usize)> = feats
+                                .iter()
+                                .zip(&r.feat)
+                                .map(|(f, &(fo, foff, flen))| {
                                     let rb = f.row_bytes as i64;
                                     let total = flen as i64 / rb;
-                                    let i0 = (t0 * f.rate).round() as i64;
+                                    let i0 = f.rate.map_or(0, |rate| (t0 * rate).round() as i64);
                                     let (a, e) =
                                         (i0.clamp(0, total), (i0 + f.rows as i64).clamp(0, total));
                                     if e > a {
@@ -3259,20 +3269,31 @@ impl VideoLane {
                                             foff + (a * rb) as u64..foff + (e * rb) as u64,
                                         ));
                                     }
-                                    Some(((a - i0).max(0) as usize, (e - a).max(0) as usize))
-                                }
-                                _ => None,
-                            };
+                                    ((a - i0).max(0) as usize, (e - a).max(0) as usize)
+                                })
+                                .collect();
                             let mut got = sched.read_many_mut(reqs).await;
-                            if let Some((lead, n)) = feat_read {
-                                let buf = if n > 0 {
-                                    got.pop().and_then(|b| b.ok())
-                                } else {
-                                    None
-                                };
-                                let n = if buf.is_some() { n } else { 0 };
-                                feat = Some((buf, lead, n));
-                            }
+                            // (the columns' reads came last, in order: popped from the back)
+                            let mut tail: Vec<Option<BufMut>> = feat_read
+                                .iter()
+                                .rev()
+                                .map(|&(_, n)| {
+                                    if n > 0 {
+                                        got.pop().and_then(|b| b.ok())
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .collect();
+                            tail.reverse();
+                            feat = feat_read
+                                .iter()
+                                .zip(tail)
+                                .map(|(&(lead, n), buf)| {
+                                    let n = if buf.is_some() { n } else { 0 };
+                                    (buf, lead, n)
+                                })
+                                .collect();
                             if let Some(mut a) = aud {
                                 a.buf = got.pop().and_then(|b| b.ok());
                                 audio = a.buf.is_some().then_some(a);
@@ -3356,15 +3377,13 @@ impl VideoLane {
                         }
                         None => None,
                     };
-                    let feat_buf = match &feat_free2 {
-                        Some(rx) => {
-                            let Ok(r) = tokio::task::block_in_place(|| rx.recv()) else {
-                                return;
-                            };
-                            Some(r)
-                        }
-                        None => None,
-                    };
+                    let mut feat_buf = Vec::with_capacity(feat_free2.len());
+                    for rx in &feat_free2 {
+                        let Ok(r) = tokio::task::block_in_place(|| rx.recv()) else {
+                            return;
+                        };
+                        feat_buf.push(r);
+                    }
                     current = Some(Arc::new(Batch {
                         step,
                         bucket,
@@ -3391,14 +3410,14 @@ impl VideoLane {
                         skipped: AtomicUsize::new(std::mem::take(&mut skipped)),
                         end_position: AtomicU64::new(0),
                         audio: audio_buf,
+                        feat_len: Mutex::new(vec![vec![0; b as usize]; feat_buf.len()]),
                         feats: feat_buf,
-                        feat_len: Mutex::new(vec![0; b as usize]),
                         hits: Mutex::new(Vec::new()),
                     }));
                 }
                 let batch = current.clone().unwrap();
                 let row = it.span.sample;
-                if let (Some(region), Some(f)) = (&batch.feats, &feats_slot) {
+                for (k, (region, f)) in batch.feats.iter().zip(&feats_slot).enumerate() {
                     // The slot's window: its rows inside the tensor, zero before and after.
                     let per = f.rows * f.row_bytes;
                     // SAFETY: slot `slot` owns bytes [slot * per, + per) of the batch's feature region; only
@@ -3408,13 +3427,13 @@ impl VideoLane {
                     };
                     dst.fill(0);
                     let mut n = 0;
-                    if let Some((Some(buf), lead, rows)) = &feat {
+                    if let Some((Some(buf), lead, rows)) = feat.get(k) {
                         let at = lead * f.row_bytes;
                         let len = (rows * f.row_bytes).min(buf.len()).min(per - at.min(per));
                         dst[at..at + len].copy_from_slice(&buf[..len]);
                         n = (len / f.row_bytes) as i64;
                     }
-                    batch.feat_len.lock().unwrap()[slot] = n;
+                    batch.feat_len.lock().unwrap()[k][slot] = n;
                 }
                 batch.labels.lock().unwrap()[slot] = rows2[row as usize].label;
                 batch.rows.lock().unwrap()[slot] = row;
@@ -3554,12 +3573,12 @@ impl VideoLane {
                 let _ = tx.send(r);
             }
         }
-        while let Some((ev, _)) = cu.feat_inflight.front() {
+        while let Some((ev, _, _)) = cu.feat_inflight.front() {
             if !ev.is_complete() {
                 break;
             }
-            let (_, r) = cu.feat_inflight.pop_front().unwrap();
-            if let Some(tx) = &self.feat_free {
+            let (_, k, r) = cu.feat_inflight.pop_front().unwrap();
+            if let Some(tx) = self.feat_free.get(k) {
                 let _ = tx.send(r);
             }
         }
@@ -3680,7 +3699,7 @@ impl VideoLane {
                         std::ptr::copy_nonoverlapping(base.add(src * per), base.add(s * per), per);
                     }
                 }
-                if let (Some(region), Some(f)) = (&b.feats, &self.cfg.feats) {
+                for (k, (region, f)) in b.feats.iter().zip(&self.cfg.feats).enumerate() {
                     let per = f.rows * f.row_bytes;
                     // SAFETY: the IO task wrote every slot before handing the batch over; slots are
                     // disjoint ranges.
@@ -3689,7 +3708,7 @@ impl VideoLane {
                         std::ptr::copy_nonoverlapping(base.add(src * per), base.add(s * per), per);
                     }
                     let mut fl = b.feat_len.lock().unwrap();
-                    fl[s] = fl[src];
+                    fl[k][s] = fl[k][src];
                 }
                 replaced.push((s, src));
             }
@@ -3773,49 +3792,49 @@ impl VideoLane {
                 ));
             }
         };
-        let feats = match (&b.feats, &self.cfg.feats) {
-            (Some(region), Some(f)) => {
-                let mut shape = vec![self.cfg.batch as i64, f.rows as i64];
-                shape.extend(&f.shape);
-                let bytes = self.cfg.batch * f.rows * f.row_bytes;
-                Some(match &mut self.cuda {
-                    Some(cu) => {
-                        // One H2D of the batch's pinned windows (released once the copy is done).
-                        let pool = cu
-                            .feat_pool
-                            .as_ref()
-                            .ok_or_else(|| Error::Other("feature pool".into()))?;
-                        let mut dst = pool.get(&cu.stream)?;
-                        // SAFETY: the region holds `bytes` written by the IO task and stays alive in
-                        // `feat_inflight` until the event below completes.
-                        let host = unsafe { std::slice::from_raw_parts(region.as_ptr(), bytes) };
-                        cu.stream.memcpy_htod(host, &mut dst.slice_mut(0..bytes))?;
-                        let done = cu.ctx.new_event(None)?;
-                        done.record(&cu.stream)?;
-                        cu.feat_inflight.push_back((done, region.clone()));
-                        let ready = Arc::new(cu.ctx.new_event(None)?);
-                        ready.record(&cu.stream)?;
-                        BatchTensor::Cuda(DeviceTensor::new(
-                            dst,
-                            pool.clone(),
-                            cu.stream.clone(),
-                            shape,
-                            f.dtype,
-                            ready,
-                            cu.ctx.ordinal() as i32,
-                        ))
-                    }
-                    None => BatchTensor::Host(HostTensor::new(
-                        region.clone(),
-                        0,
-                        self.feat_free.clone(),
+        let lens = std::mem::take(&mut *b.feat_len.lock().unwrap());
+        let mut feats = Vec::with_capacity(b.feats.len());
+        for (k, ((region, f), len)) in b.feats.iter().zip(&self.cfg.feats).zip(lens).enumerate() {
+            let mut shape = vec![self.cfg.batch as i64, f.rows as i64];
+            shape.extend(&f.shape);
+            let bytes = self.cfg.batch * f.rows * f.row_bytes;
+            let t = match &mut self.cuda {
+                Some(cu) => {
+                    // One H2D of the batch's pinned windows (released once the copy is done).
+                    let pool = cu
+                        .feat_pool
+                        .get(k)
+                        .ok_or_else(|| Error::Other("tensor column pool".into()))?;
+                    let mut dst = pool.get(&cu.stream)?;
+                    // SAFETY: the region holds `bytes` written by the IO task and stays alive in
+                    // `feat_inflight` until the event below completes.
+                    let host = unsafe { std::slice::from_raw_parts(region.as_ptr(), bytes) };
+                    cu.stream.memcpy_htod(host, &mut dst.slice_mut(0..bytes))?;
+                    let done = cu.ctx.new_event(None)?;
+                    done.record(&cu.stream)?;
+                    cu.feat_inflight.push_back((done, k, region.clone()));
+                    let ready = Arc::new(cu.ctx.new_event(None)?);
+                    ready.record(&cu.stream)?;
+                    BatchTensor::Cuda(DeviceTensor::new(
+                        dst,
+                        pool.clone(),
+                        cu.stream.clone(),
                         shape,
                         f.dtype,
-                    )?),
-                })
-            }
-            _ => None,
-        };
+                        ready,
+                        cu.ctx.ordinal() as i32,
+                    ))
+                }
+                None => BatchTensor::Host(HostTensor::new(
+                    region.clone(),
+                    0,
+                    self.feat_free.get(k).cloned(),
+                    shape,
+                    f.dtype,
+                )?),
+            };
+            feats.push((t, len));
+        }
         let shape = b.shape;
         Ok(VideoBatch {
             step: b.step,
@@ -3830,7 +3849,6 @@ impl VideoLane {
             end_position: b.end_position.load(Relaxed),
             audio,
             feats,
-            feat_len: b.feat_len.lock().unwrap().clone(),
             failures: b.fails.load(Relaxed),
             bucket: b.bucket,
             shape,

@@ -835,8 +835,8 @@ def _read_columns(pipe: "Pipeline") -> list[str] | None:
             add(im.clips.extra.blob)
     for vd in ((pipe._video,) if pipe._video is not None else ()) + pipe._more_videos:
         add(vd.column)  # (its index column follows it into the primed dataset)
-        if vd.feats is not None:
-            add(vd.feats[0])  # (the feature column each clip's window is read from)
+        for f in vd.feats:
+            add(f[0])  # (the tensor columns read with each clip)
     if pipe._audio is not None:
         add(pipe._audio.blob)
     for name, *_ in pipe._tensors:

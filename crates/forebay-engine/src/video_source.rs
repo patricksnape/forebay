@@ -28,8 +28,8 @@ pub(crate) struct Row {
     pub duration: f64,
     pub width: u32,
     pub height: u32,
-    /// (object, offset, length) of the row's time-indexed feature tensor (`VideoConfig::feats`).
-    pub feat: Option<(u32, u64, u64)>,
+    /// (object, offset, length) of the row's tensor per `VideoConfig::feats` column.
+    pub feat: Vec<(u32, u64, u64)>,
 }
 
 /// What getting indexes cost (all monotonic counters).
@@ -111,7 +111,7 @@ pub(crate) fn folder_rows(dir: &Path) -> Result<Listing> {
             duration: f64::NAN,
             width: 0,
             height: 0,
-            feat: None,
+            feat: Vec::new(),
         })
         .collect();
     Ok((objects, rows, classes))
@@ -163,7 +163,7 @@ pub(crate) async fn s3_folder_rows(
             duration: f64::NAN,
             width: 0,
             height: 0,
-            feat: None,
+            feat: Vec::new(),
         })
         .collect();
     Ok((objects, rows, classes))

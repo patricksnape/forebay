@@ -1010,7 +1010,7 @@ _NextBatch: TypeAlias = tuple[
 _NextClips: TypeAlias = tuple[
     int, GpuTensor | HostTensor, GpuTensor | HostTensor | None, list[int], list[int], list[int], list[float],
     tuple[int, int, list[tuple[int, int]], int, int, int, list[int], list[list[float]], list[int],
-          GpuTensor | HostTensor | None, list[int]],
+          list[tuple[GpuTensor | HostTensor, list[int]]]],
 ]
 #: TensorLane.next: (step, [(name, tensor)], rows, positions, failures).
 _NextTensors: TypeAlias = tuple[int, list[tuple[str, GpuTensor | HostTensor]], list[int], list[int], int]
@@ -1184,7 +1184,7 @@ class VideoPlanner:
         audio_rate: int | None = ...,
         audio_channels: int = ...,
         audio_seconds: float | None = ...,
-        feats: tuple[str, float, int, str, Sequence[int]] | None = ...,
+        feats: Sequence[tuple[str, float | None, int, str, Sequence[int]]] = ...,
         start_position: int | None = ...,
         source: str = ...,
         align: str = ...,
@@ -1251,7 +1251,7 @@ class VideoLane:
         audio_rate: int | None = ...,
         audio_channels: int = ...,
         audio_seconds: float | None = ...,
-        feats: tuple[str, float, int, str, Sequence[int]] | None = ...,
+        feats: Sequence[tuple[str, float | None, int, str, Sequence[int]]] = ...,
         start_position: int | None = ...,
         source: str = ...,
         align: str = ...,
