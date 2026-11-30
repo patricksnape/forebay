@@ -1,0 +1,68 @@
+# Speech-to-video training input: TalkVerse
+
+## What the canonical loader does
+TalkVerse trains a Wan2.2-S2V-style model on talking-person clips. Its dataset class,
+`VideoDatasetWithContextDynamicReso`, works per item:
+
+- decodes every frame of the 25 fps video to PIL;
+- picks the size bucket whose aspect ratio is nearest the first frame's (the 720p table);
+- draws a start in `0 .. frames - 145 - 40` and keeps 145 frames: 73 of motion context and 72 to generate;
+- resizes each frame to cover the bucket and centre-crops it;
+- decodes the whole audio track, averages the channels, resamples to 16 kHz and slices the clip's 92,160 samples
+  from `start / 25` seconds;
+- loads the caption's text embedding `[L, 4096]` from a `.pt` file;
+- draws a reference frame from the clip window.
+
+The entry imports the class from a clone of the TalkVerse repository (`reference.py`).
+
+## The forebay pipeline
+```python
+--8<-- "zoo/s2v_talkverse/forebay_loader.py"
+```
+
+- Each video's bucket and crop box come from the manifest's width and height, without decoding. A list `size`
+  with `buckets=` gives every batch one shape; `crop=` gives the region that covers the bucket's aspect.
+- A [`forebay.UnitTable`][forebay.UnitTable] with one unit per long-enough video sets the start range. Shorter
+  videos have no unit, so they are never drawn.
+- [`Pipeline.video`][forebay.Pipeline.video] decodes only the clip's frames on the GPU.
+  [`Pipeline.audio`][forebay.Pipeline.audio] reads the clip's audio window, starting at its first frame.
+  [`Pipeline.tensor`][forebay.Pipeline.tensor] without a rate reads the video's whole text embedding with the clip,
+  ragged with `batch["context_len"]`.
+- The reference frame is one of the delivered frames, picked on the GPU.
+
+## Checked against the canonical loader
+`python zoo/s2v_talkverse/check.py DATASET_DIR TALKVERSE_REPO` runs TalkVerse's `__getitem__` on each clip forebay
+delivers, with its random start forced to forebay's. The data is a stand-in in TalkVerse's layout: 64
+Kinetics-400 clips with audio at three aspect ratios, and synthetic embeddings.
+
+| | result |
+|---|---|
+| clip starts in TalkVerse's range; short videos never drawn | 24 / 24 |
+| bucket shape | 24 / 24 |
+| pixels (PIL bilinear and crop vs GPU crop-box resize) | mean 1.30, worst clip 2.64 uint8 levels |
+| reference frame | worst 2.52 uint8 levels |
+| audio, 92,160 samples | equal below 6 kHz: median 0.07 %, worst 0.31 % |
+| text embedding | 24 / 24 bit-identical |
+
+## Throughput
+Batch 1 (TalkVerse's training batch), everything on the GPU, the clip as float in [0, 1] as TalkVerse delivers it.
+Figures are clips/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5
+3600 (6 cores, 12 threads), 32 GB of RAM and the data in the page cache. [Performance](../performance/index.md)
+describes the method.
+
+| | clips/s | RAM / VRAM added | first batch |
+|---|---|---|---|
+| TalkVerse dataset (3 workers) | 0.47 | +15.5 / +1.1 GB | 6.29 s |
+| forebay (NVDEC, 1 session) | 3.16 (x6.8) | +0.4 / +7.0 GB | 0.68 s |
+
+Each TalkVerse worker holds a whole decoded video and a float clip, about 2.5 GB, so more workers do not fit in
+32 GB.
+
+## Caveats
+- The resamplers differ near the Nyquist frequency. torchaudio's default kernel (6 zero crossings, cutoff 0.99)
+  rolls off from about 6 kHz; forebay's (16 zero crossings) keeps the band up to 8 kHz.
+- A 145-frame clip at 720p is about 400 MB as uint8 on the GPU. On an 8 GB GPU, use
+  `decode=forebay.VideoDecode.NVDEC` with `forebay.tuning.Video(sessions=1)`: the default decode holds several
+  clips at once and runs out of memory. A clip that fails to decode counts in `batch["failures"]`.
+- AAC with perceptual noise substitution decodes differently in every decoder, because the decoder generates the
+  noise. Clips encoded that way differ from FFmpeg's decode in those bands.

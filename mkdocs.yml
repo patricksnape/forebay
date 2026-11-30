@@ -128,6 +128,7 @@ nav:
       - image_cls_timm: examples/image_cls_timm.md
       - landmarks_rwsa: examples/landmarks_rwsa.md
       - lerobot_pusht: examples/lerobot_pusht.md
+      - s2v_talkverse: examples/s2v_talkverse.md
       - medical_monai: examples/medical_monai.md
       - cinic10_lance: examples/cinic10_lance.md
       - flickr8k_clip: examples/flickr8k_clip.md

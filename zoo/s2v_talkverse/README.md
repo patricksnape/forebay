@@ -1,0 +1,50 @@
+# Speech-to-video training input: TalkVerse (Wan2.2-S2V style)
+
+Canonical: TalkVerse's own dataset class, `VideoDatasetWithContextDynamicReso` (snap-research/TalkVerse,
+`wan/src/dataset_resolution_bins.py`), imported from a clone of the repository (its licence is non-commercial,
+so nothing of it is copied here). Per item it decodes every frame of a 25 fps video to PIL, picks the size bucket
+whose aspect is nearest the first frame's, draws a start in `0 .. frames - 145 - 40`, resizes and centre-crops 145
+frames (73 of motion context + 72), decodes and resamples the whole audio track to 16 kHz mono and slices the
+clip's 92,160 samples, loads the caption's T5 embedding from a `.pt`, and draws a reference frame from the window.
+
+forebay (`forebay_loader.py`): the buckets and crop boxes come from the manifest's width / height (no decode), the
+starts from a `UnitTable` per eligible video; `.video(frames=145, fps=25, size=shapes, buckets=, crop=boxes)`
+decodes only the clip's frames on the GPU, `.audio(rate=16000, mono=True, seconds=144 / 25)` reads the clip's
+audio window, and `.tensor("context", ..., ragged=True)` reads the video's embedding with the clip.
+
+Data (`prepare.py SOURCE_MP4_DIR OUT_DIR`): a stand-in in TalkVerse's layout from 64 Kinetics-400 val clips with
+audio, at 960x720, 1280x720 and 720x960 so three buckets are used, with synthetic embeddings `[20..120, 4096]` bf16.
+
+Check (`python zoo/s2v_talkverse/check.py OUT_DIR TALKVERSE_REPO`, 24 clips; TalkVerse's random start forced to
+forebay's):
+| | result |
+|---|---|
+| clip starts in TalkVerse's range; short videos never drawn | 24 / 24; 61 of 64 eligible |
+| bucket shape | 24 / 24 |
+| pixels (PIL bilinear + crop vs GPU crop box resize) | mean 1.30, worst clip 2.64 levels |
+| reference frame (draw forced to frame 0) | worst 2.52 levels |
+| audio, 92,160 samples | equal below 6 kHz: median 0.07%, worst 0.31% (below 2 kHz: 0.04%) |
+| text embedding | 24 / 24 bit-identical |
+
+Throughput (`bench.py`, batch 1, everything on the GPU, the clip as float in [0, 1] as TalkVerse delivers it):
+| | clips/s | RAM / VRAM added | first batch |
+|---|---|---|---|
+| TalkVerse dataset (3 workers) | 0.47 | +15.5 / +1.1 GB | 6.29 s |
+| forebay (NVDEC, 1 session) | 3.16 (x6.8) | +0.4 / +7.0 GB | 0.68 s |
+
+Gaps:
+- FIXED: clip audio started at the drawn time, which falls between frames, so it was up to half a frame off the
+  pixels. A clip's time is now its first frame's presentation time.
+- FIXED: MP4 audio was placed by the container's timestamps, which muxers round (AAC frames listed as 1023 and
+  1025 samples): cuts after such a packet were one sample off FFmpeg's decode. Samples are now placed by the
+  decoder's count, recorded when the file is indexed.
+- FIXED: a video column after `.video()` was one windowed tensor; several columns, and whole-row tensors (the
+  caption embedding), now come with the clip.
+- OPEN (small): the resamplers differ near Nyquist: torchaudio's default kernel (6 zero crossings, cutoff 0.99)
+  rolls off from about 6 kHz, forebay's (16 crossings) at 8 kHz.
+- OPEN: on an 8 GB GPU the default decode (hybrid, 3 sessions) runs out of VRAM with 145-frame 720p clips (a
+  failed clip is counted in `failures`); one NVDEC session fits.
+- Data: the stand-in is encoded without AAC noise substitution, whose noise each decoder generates itself, and
+  with contiguous audio timestamps (TalkVerse concatenates decoded samples and ignores gaps). TalkVerse asserts a
+  clip's audio is not all zeros and catches `av.AVError`, which PyAV 14+ no longer has, so silent sources are
+  left out.

@@ -32,6 +32,7 @@ Run an entry: `python zoo/<domain>/check.py <dataset> [...]` (each README gives 
 | landmarks_rwsa | STAR / RwSa AlignmentDataset on WFLW | heatmaps (+ contour heatmaps), BoxBlur, RandomNoise, gamma ranges, Occlude boxes / fill, BGR, clip units; edge maps not done |
 | asr_lhotse | Lhotse DynamicBucketingSampler | budget batching (variable B) |
 | lerobot_pusht | LeRobot v3 delta_timestamps | AV1, videos in place, offsets, unit clamp, several video columns (cameras) |
+| s2v_talkverse | TalkVerse VideoDatasetWithContextDynamicReso | aspect buckets with per-video crop boxes, clip audio in sync with the frames, whole-row text embedding with the clip |
 | av2_cbgs | mmdet3d CBGS | Balance(multi=forebay.Multi.SUM); sweep point clouds open |
 | ava256 | AVA-256 SingleCaptureDataset (official) | AVIF decode (libdav1d + libavif YUV -> RGB), zip members in place |
 | detection_yolo | ultralytics Mosaic + RandomPerspective + RandomHSV + RandomFlip | Pipeline.mosaic (cross-sample composition, OpenCV HSV port); CopyPaste / MixUp open |
@@ -58,6 +59,7 @@ Every entry also measures three loaders delivering the same batch to the GPU (zo
 | detection_yolo (LVIS val2017, imgsz 640, Mosaic + perspective + HSV + flip, B 16) | 416/s (ultralytics YOLODataset, 4 workers) | 2,890/s (x6.9; CPU JPEG decode bound) | 4,179/s (x10.1; FBZC at 640, GPU decode) |
 | asr_lhotse (LibriSpeech 100 h, 16 kHz, 200 s budget batches) | 1,030/s (Lhotse DynamicBucketingSampler + collate_audio, 12 workers) | 2,477/s (x2.4; FLAC decode) | 2,613/s tuned (x2.5; data 13 GB > page cache) |
 | lerobot_pusht (pusht, 2 x 96^2 frames + state + 16-step actions, B 64) | 950/s (LeRobot __getitem__ path ported: PyAV seek + decode per sample, 8 workers) | 29,092/s (x30.6; AV1 in place, CPU decode; was 2,741 before the per-video timeline, 2026-11-27) | 29,021/s tuned (forebay.tune keeps the defaults) |
+| s2v_talkverse (145 x 720p-bucket frames + 16 kHz audio + text embedding + reference frame, B 1) | 0.47/s (TalkVerse dataset, 3 workers) | 3.16/s (x6.8; NVDEC, 1 session) | |
 | av2_cbgs (AV2 val, 7 ring cameras at 256 x 512, CBGS, B 4) | 38/s (mmdet3d path ported: CBGS + cv2 multi-view load, 12 workers) | 241/s (x6.4; 7 image lanes, 2 decode threads each) | |
 | sd_kohya (COCO + LVIS tags, 13 buckets, B 8) | 346/s (kohya dataset, 8 workers) | 2,582/s (x7.5) | 5,334/s (x15.4; JPEG at 736) |
 | detection_lvis (RFS + aspect grouping, B 16) | 331/s (detectron2 mapper, 12 workers) | 2,791/s (x8.4) | 3,862/s (x11.7; JPEG at 800 / 1333) |
@@ -87,6 +89,7 @@ start-up and kernel compiles, is in the bench output as "cold").
 | detection_yolo | +0.8 / +0.0 / 0.40 s | +0.1 / +0.1 / 0.10 s | +0.4 / +0.2 / 0.11 s |
 | asr_lhotse | +0.4 / +0.0 / 0.38 s | +0.2 / +0.0 / 0.07 s (was +3.0 / +0.9 / 1.66 s) | +0.2 / +0.0 / 0.07 s |
 | lerobot_pusht | +0.4 / +0.0 / 0.77 s | +0.0 / +0.0 / 0.05 s (was +0.7: every clip in flight parsed its own copy of the video's index) | +0.0 / +0.0 / 0.05 s |
+| s2v_talkverse | +15.5 / +1.1 / 6.29 s | +0.4 / +7.0 / 0.68 s (one 145-frame 720p float clip is 1.5 GB) | |
 | av2_cbgs | +0.8 / +0.0 / 1.63 s | +0.9 / +0.2 / 0.61 s | |
 | sd_kohya | +1.0 / +0.0 / 0.60 s | +1.2 / +0.2 / 0.28 s (bucket plan: a 256 MiB window, 4 pools resident) | +0.3 / +0.1 / 0.13 s |
 | detection_lvis | +0.8 / +0.1 / 0.97 s | +1.0 / +0.3 / 0.45 s (window plan: 4 x 128 MiB pools) | +1.0 / +0.3 / 0.43 s |
