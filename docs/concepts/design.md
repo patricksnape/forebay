@@ -104,48 +104,50 @@ RAM can prime its exact output tensors (`store=forebay.PrimeStore.OUTPUT`). Thes
 decode, at about 2.5x the bytes of compressed lossless storage. They are the exception for local,
 RAM-resident data, not the default.
 
-## Why Lance
+## Why Arrow
 
 forebay's engine does not read any storage format directly. It reads a **manifest**: for every row, the byte
 ranges of its media and the small columns that plans use ([The manifest](manifest.md)). Anything that lays a
-sample's bytes out contiguously can have one, so forebay trains from plain files, WebDataset tar shards and
-TFRecords where they are, without converting them ([Getting data in](../guides/ingest.md)).
+sample's bytes out contiguously can have one, so forebay trains from plain files, WebDataset tar shards,
+TFRecords and Lance datasets where they are, without converting them ([Getting data in](../guides/ingest.md)).
 
-That leaves the question of what forebay writes when it creates a dataset itself, as the Lance ingesters and
-every primed dataset do. The answer is [Lance](https://lance.org), because a primed dataset should be a good dataset in its own
-right, not a cache that only forebay can read.
+When forebay writes a dataset itself, by [priming](priming.md), it writes the media as **Arrow IPC files**:
 
-### A dataset you can use without forebay
+- **Row groups sized to the plan.** Each record batch is one group of rows, and each column of a batch is one
+  contiguous range. Priming sizes the groups to the plan's read unit: the rows of a `forebay.Blocks` block, or
+  one row when the plan reads rows one at a time.
+- **Media as raw bytes.** Media columns are uncompressed `LargeBinary` (the media are compressed already), so
+  every value is a plain byte range of the file.
+- **Shared values stored once.** A frame two optical-flow pairs share, or a mesh that eight camera views share,
+  is written at its first use; later uses point at that copy.
+- **Readable by any Arrow tool.** pyarrow, Polars, DuckDB and arrow-rs open a primed media file as a table.
 
-A Lance dataset is self-describing. Any Lance reader (Lance itself, DuckDB, Polars, LanceDB) can open it,
-query its columns and fetch any row's media, with no index of forebay's:
+The layout is the trade-off between reading a row's columns together and reading a column alone. Laying rows
+out one after another (row-major) gives one request per block of rows, but reading one of eight columns still
+moves all eight. Laying columns out one after another (columnar) reads only the columns asked for, but costs a
+request per column per block. Row groups sized to the read block get both. Measured on an S3-compatible store
+with 20 ms of latency, 128 KiB rows and blocks of 64 rows:
 
-- **Media and metadata in one table.** Images, clips and audio are blob columns; labels, captions, boxes,
-  sizes and a primed dataset's provenance (`source_row`) are typed columns beside them. Several media columns per row
-  are as natural as one.
-- **Media as raw bytes.** A blob is written back to back with its neighbours, not inside a compressed page,
-  so a reader fetches one sample's media as one byte range.
-- **Versions, appends and deletes,** committed atomically on local disks and object stores alike.
+| reading | row-major | groups of 64 rows | columnar |
+|---|---|---|---|
+| 1 of 8 columns | 8,846 samples/s | 41,521 | 41,134 |
+| 4 of 8, spread out | 8,777 | 13,237 | 13,359 |
+| all 8 | 8,497 | 8,465 | 6,955 |
 
-The alternatives each give up one of these. With a manifest, forebay reads tar shards and TFRecords just as
-fast, but without forebay they are read from the front, their metadata is a file per sample rather than
-columns, and they cannot change without being rewritten. Parquet has the table and the columns, but it
-stores every value inside an encoded, compressed page, so reading one image means fetching and decoding the
-page around it, and a Parquet file cannot change in place.
-
-Lance does need one setting for forebay's purpose. By default it gives every blob above about 4 MiB an object
-of its own, which would turn a primed dataset of video clips back into one object per sample. forebay's writers raise
-that threshold so that every blob packs: in a test with clips of 2 to 6 MB, 254 of 255 consecutive clips were
-contiguous, against 58 with the default.
+The alternatives each miss one of these. Tar shards and TFRecords have no columns and no layout choice.
+Parquet stores every value inside an encoded, compressed page, so one image costs a page fetch and decode.
+Lance chooses its own blob layout (small values inline, larger ones packed, a separate object for each blob
+above about 4 MiB), which forebay cannot size to a plan.
 
 ### Why the manifest is separate
 
-A primed dataset is Lance, and forebay still builds a manifest for it. The two do different jobs. The Lance dataset is
-storage, read at random from a store. The manifest is the planner's working set: every row's byte range and
-small columns, which every process needs in memory before step 0, because the plan computes the whole order
+A primed dataset's media files are self-describing, and forebay still builds a manifest for them. The two do
+different jobs. The media files are storage, read at random from a store. The manifest is the planner's working
+set: every row's byte range and small columns, which every process needs in memory before step 0, because the plan computes the whole order
 (the permutation, which rows share a block because their bytes are adjacent, windows, weights and budgets).
 
-Reading that working set from Lance at start-up would cost more than reading the manifest:
+A Lance dataset read in place gets a manifest too. Reading that working set from Lance at start-up would cost
+more than reading the manifest:
 
 - **Lance decodes; the manifest maps.** Lance stores its tables in its own encodings, so reading them means
   decoding them. The manifest is Arrow IPC (Feather v2), Arrow's in-memory layout written to a file. Each
