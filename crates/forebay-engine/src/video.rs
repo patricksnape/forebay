@@ -444,11 +444,29 @@ fn manifest_rows(
     Ok((objects, rows))
 }
 
+/// The runtime remote manifests fetch their index parts on (two workers, for the process).
+fn fetch_runtime() -> &'static tokio::runtime::Runtime {
+    static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("forebay-manifest-fetch")
+            .enable_all()
+            .build()
+            .expect("forebay: the manifest fetch runtime")
+    })
+}
+
+/// The dataset a remote manifest belongs to: its URI, endpoint and region (the fetcher of its index parts opens
+/// its own store from them).
+pub(crate) type RemoteSource<'a> = (&'a str, Option<&'a str>, &'a str);
+
 pub(crate) fn fetch_manifest(
     rt: &tokio::runtime::Runtime,
     store: &Arc<dyn object_store::ObjectStore>,
     key: &str,
     prefix: &str,
+    source: RemoteSource<'_>,
 ) -> Result<PathBuf> {
     use object_store::ObjectStoreExt;
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
@@ -514,12 +532,50 @@ pub(crate) fn fetch_manifest(
             Err(e) => return Err(Error::Read(format!("{path}: {e}"))),
         }
     }
-    let (st, h, base) = (store.clone(), rt.handle().clone(), src.clone());
+    let base = src.clone();
+    let (uri, endpoint, region) = (
+        source.0.to_string(),
+        source.1.map(str::to_string),
+        source.2.to_string(),
+    );
+    // (the fetcher's own store, made on the fetch runtime: a store's connections live on the runtime that
+    // made them, and the engine's may be gone by the time a part is first needed)
+    let own: Arc<tokio::sync::OnceCell<Arc<dyn object_store::ObjectStore>>> =
+        Arc::new(Default::default());
     forebay_manifest::register_fetcher(
         &local,
         Arc::new(move |name: &str| {
+            // A part is fetched where a row is first located: any thread, a worker of a runtime or none, and the
+            // runtime that opened the manifest may be gone or idle. The fetch runs on forebay's own fetch runtime,
+            // and the caller waits for its answer.
             let path = object_store::path::Path::from(format!("{base}/{name}"));
-            h.block_on(async { st.get(&path).await?.bytes().await })
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (own, p) = (own.clone(), path.clone());
+            let (uri, endpoint, region) = (uri.clone(), endpoint.clone(), region.clone());
+            fetch_runtime().spawn(async move {
+                let r = async {
+                    let st = own
+                        .get_or_try_init(|| async {
+                            forebay_io::remote_store(&uri, endpoint.as_deref(), &region)?
+                                .map(|r| r.store)
+                                .ok_or_else(|| object_store::Error::Generic {
+                                    store: "forebay",
+                                    source: format!("{uri}: not a remote dataset").into(),
+                                })
+                        })
+                        .await?;
+                    st.get(&p).await?.bytes().await
+                }
+                .await;
+                let _ = tx.send(r);
+            });
+            let got = match tokio::runtime::Handle::try_current() {
+                Ok(c) if c.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+                    tokio::task::block_in_place(|| rx.recv())
+                }
+                _ => rx.recv(),
+            };
+            got.map_err(|e| std::io::Error::other(format!("{path}: {e}")))?
                 .map(|b| b.to_vec())
                 .map_err(|e| std::io::Error::other(format!("{path}: {e}")))
         }),
@@ -2506,7 +2562,13 @@ fn open_video(
         (SourceKind::Manifest, Some((bucket, prefix)), Some(st)) => {
             let dir = match &cfg.manifest {
                 Some(d) => d.clone(),
-                None => fetch_manifest(rt, st, bucket, prefix)?,
+                None => fetch_manifest(
+                    rt,
+                    st,
+                    bucket,
+                    prefix,
+                    (&cfg.uri, cfg.endpoint.as_deref(), &cfg.region),
+                )?,
             };
             let (o, r) = manifest_rows(&dir, &cfg.uri, &cfg.blob)?;
             (o, r, Vec::new())

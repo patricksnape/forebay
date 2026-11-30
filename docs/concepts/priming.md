@@ -225,8 +225,10 @@ request. Two passes avoid that:
    instead of one request per blob.
 
 `pending` returns the staging tasks first and the shards once they are done, so the loop above runs one wave
-or two. `passes=None`, the default, chooses two passes when the source is on an object store and fewer than
-half of the plan's reads start within 1 MiB of the one before. `commit` deletes the staging files.
+or two. `passes=None`, the default, measures the source when it plans: five tiny reads give the store's latency and
+one of 8 MiB its bandwidth. It chooses two passes when one pass's scattered reads would spend longer waiting
+on that latency than two passes spend writing the staged data and reading it back. A local source is always
+one pass. `commit` deletes the staging files.
 
 Running `prime` or `prime_for` again with the same arguments resumes an interrupted prime the same way: the
 plan is the same, so the tasks already done are skipped.

@@ -104,7 +104,13 @@ pub(crate) fn open_store(
         Some(r) => {
             let dir = match manifest {
                 Some(d) => d.clone(),
-                None => crate::video::fetch_manifest(rt, &r.store, &r.key, &r.prefix)?,
+                None => crate::video::fetch_manifest(
+                    rt,
+                    &r.store,
+                    &r.key,
+                    &r.prefix,
+                    (uri, endpoint, region),
+                )?,
             };
             (
                 Arc::new(forebay_io::InflateTransport::new(Arc::new(

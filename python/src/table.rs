@@ -40,15 +40,59 @@ fn locate(uri: &str, endpoint: Option<&str>) -> PyResult<Loc> {
     if !uri.contains("://") {
         return Ok(Loc::Local(PathBuf::from(uri)));
     }
-    match forebay_io::transport::remote_store(uri, endpoint, "us-east-1").map_err(err)? {
-        Some(r) => Ok(Loc::Remote(
-            r.store,
-            object_store::path::Path::from(r.prefix),
-        )),
-        None => Err(PyValueError::new_err(format!(
-            "{uri}: local paths, s3:// and http(s):// are supported"
-        ))),
+    // One store per bucket (or host) and endpoint for the process: its connections are pooled and reused, where a
+    // client per call opened a connection per read (many readers at once then failed to connect).
+    let (scheme, rest) = uri.split_once("://").unwrap_or(("", uri));
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let root = format!("{scheme}://{host}");
+    let key = (root.clone(), endpoint.map(str::to_string));
+    let cached = STORES.lock().unwrap().get(&key).cloned();
+    let store = match cached {
+        Some(s) => s,
+        None => {
+            match forebay_io::transport::remote_store(&root, endpoint, "us-east-1").map_err(err)? {
+                Some(r) => {
+                    STORES.lock().unwrap().insert(key, r.store.clone());
+                    r.store
+                }
+                None => {
+                    return Err(PyValueError::new_err(format!(
+                        "{uri}: local paths, s3:// and http(s):// are supported"
+                    )));
+                }
+            }
+        }
+    };
+    Ok(Loc::Remote(
+        store,
+        object_store::path::Path::from(path.trim_end_matches('/')),
+    ))
+}
+
+type StoreKey = (String, Option<String>);
+static STORES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<StoreKey, Arc<dyn object_store::ObjectStore>>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Retry a store request on transient errors (connection, timeout, server): 3 more attempts, backing off 0.1 s,
+/// 0.4 s, 1.6 s. A missing object, an existing one (create-only puts) and failed preconditions are answers, not
+/// faults, and return at once.
+async fn retry<T, F, Fut>(f: F) -> object_store::Result<T>
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = object_store::Result<T>>,
+{
+    let mut wait = std::time::Duration::from_millis(100);
+    for _ in 0..3 {
+        match f().await {
+            Err(object_store::Error::Generic { .. }) => {
+                tokio::time::sleep(wait).await;
+                wait *= 4;
+            }
+            r => return r,
+        }
     }
+    f().await
 }
 
 fn not_found(uri: &str) -> PyErr {
@@ -73,8 +117,7 @@ fn store_get<'py>(
         Loc::Remote(store, path) => py
             .detach(|| {
                 rt().block_on(async move {
-                    let r = store.get(&path).await?;
-                    r.bytes().await
+                    retry(|| async { store.get(&path).await?.bytes().await }).await
                 })
             })
             .map_err(|e| match e {
@@ -157,7 +200,7 @@ fn store_get_range<'py>(
                     if length == 0 {
                         return Ok(bytes::Bytes::new());
                     }
-                    store.get_range(&path, offset..offset + length).await
+                    retry(|| store.get_range(&path, offset..offset + length)).await
                 })
             })
             .map_err(|e| match e {

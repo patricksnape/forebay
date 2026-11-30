@@ -383,8 +383,8 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
             `PrimeReport.verify`. 0: skip.
         workers: Transcode pool size (default: the largest spec's `workers`).
         passes: 1 reads each shard's blobs from the source; 2 first reads the source in storage order and stages
-            the transcoded blobs by destination shard (`forebay.priming.shard`). `None`: 2 when the source is on an
-            object store and the new order reads it mostly out of order, else 1.
+            the transcoded blobs by destination shard (`forebay.priming.shard`). `None`: chosen from the source's
+            measured latency and bandwidth (always 1 for a local source).
 
     Returns:
         A `PrimeReport`.
@@ -1088,18 +1088,46 @@ def _stage_list(spec: _shards.Spec, only: set[int]) -> list[Shard]:
 
 
 def _choose_passes(spec: _shards.Spec) -> int:
-    """Choose two passes when the source is on an object store and the plan reads it mostly out of order.
+    """Choose one pass or two from what the source's reads cost, measured on it.
 
-    Then each blob would be its own request, where staging reads the source in long sequential ranges."""
-    remote = any("://" in _obj_uri(spec.src_uri, o) and not _obj_uri(spec.src_uri, o).startswith("file://")
-                 for o in spec.objects[:1])
+    One pass reads each shard's blobs where they are: its merged ranges (`_shards._read_blobs`) each pay the
+    store's latency. Two passes read the source in storage order, but write the transcoded blobs once more and read
+    them back. Five tiny reads measure the latency and one of 8 MiB the bandwidth; two passes win when the latency
+    of the scattered reads exceeds the extra traffic's time. A local source is always one pass."""
+    import time
+
+    remote = [o for o in spec.objects[:1] if "://" in _obj_uri(spec.src_uri, o)
+              and not _obj_uri(spec.src_uri, o).startswith("file://")]
     real = np.flatnonzero(spec.b_vu < 0)
     if not remote or len(real) < 2:
         return 1
-    o, off, ln = spec.b_obj[real], spec.b_off[real], spec.b_len[real]
-    # Blobs that start within 1 MiB after the previous one in the same object: a ranged read covers both.
-    near = (o[1:] == o[:-1]) & (off[1:] >= off[:-1]) & (off[1:] - (off[:-1] + ln[:-1]) < (1 << 20))
-    return 2 if near.mean() < 0.5 else 1
+    uri = _obj_uri(spec.src_uri, remote[0])
+    size = int(spec.b_off[real].max() + spec.b_len[real].max())
+    lat = []
+    for _ in range(5):
+        t = time.perf_counter()
+        _table.get_range(uri, 0, 1, spec.endpoint)
+        lat.append(time.perf_counter() - t)
+    latency = float(np.median(lat))
+    n = min(8 << 20, size)
+    t = time.perf_counter()
+    _table.get_range(uri, 0, n, spec.endpoint)
+    bandwidth = n / max(time.perf_counter() - t - latency, 1e-6)
+    # Ranged reads per pass: one pass merges each shard's blobs in source order; staging reads them all in order.
+    def runs(us: I64) -> int:
+        o, a = spec.b_obj[us], spec.b_off[us]
+        order = np.lexsort((a, o))
+        o, a, e = o[order], a[order], (a + spec.b_len[us])[order]
+        new = (o[1:] != o[:-1]) | (a[1:] - e[:-1] > _shards.MERGE_GAP)
+        return int(new.sum()) + 1
+
+    one = sum(runs(real[(real >= spec.s_u0[i]) & (real < spec.s_u1[i])]) for i in range(spec.shards)
+              if spec.s_u1[i] > spec.s_u0[i])
+    staged = runs(real)
+    conc = _shards.READ_THREADS
+    t_one = one * latency / conc
+    t_two = staged * latency / conc + 2 * float(spec.b_len[real].sum()) / bandwidth
+    return 2 if t_one > t_two else 1
 
 
 def shard(source: "Pipeline | str | Dataset | Pack", out: str, **kw: Any) -> list[Shard]:
