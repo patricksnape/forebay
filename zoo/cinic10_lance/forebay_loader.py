@@ -2,7 +2,8 @@
 
 The dataset is read in place: its manifest gives each row's PNG as a byte range in the Lance file, so
 nothing is copied. The image lane decodes the 32 x 32 images, and `.augment` flips and normalises them on
-the GPU. forebay codes the string label by its sorted class names, which are the recipe's `CLASSES`.
+the GPU. The image lane delivers the string label as codes numbering the sorted class names, which are the
+recipe's `CLASSES`.
 
 The batch holds:
 
@@ -21,6 +22,5 @@ def pipeline(uri: str, batch: int = 64, seed: int = 0, augment: bool = True) -> 
     return (
         forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=batch, seed=seed))
         .image(size=32, crop=forebay.Crop.NONE)
-        .fields("label")
         .augment(*flip, forebay.Normalize(MEAN, STD))
     )

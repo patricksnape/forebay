@@ -427,16 +427,11 @@ fn manifest_rows(
             _ => return None,
         })
     };
+    let labels = m.labels("label");
     let mut rows = Vec::with_capacity(m.len() as usize);
     for r in 0..m.len() {
         let (l, i) = (m.location(r, mb), m.location(r, ib));
-        let label = match m.value(r, "label") {
-            Some(a) if a.data_type() == &DataType::Int32 => {
-                a.as_primitive::<Int32Type>().value(0) as i64
-            }
-            Some(a) if a.data_type() == &DataType::Int64 => a.as_primitive::<Int64Type>().value(0),
-            _ => -1,
-        };
+        let label = labels.as_ref().map_or(-1, |v| v[r as usize]);
         rows.push(Row {
             media: (pos[l.object], l.offset, l.len as u64),
             index: Some((pos[i.object], i.offset, i.len)),

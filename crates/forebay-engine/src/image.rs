@@ -73,8 +73,6 @@ fn manifest_items(
     uri: &str,
     blob: &str,
 ) -> Result<(Vec<Arc<str>>, Vec<Item>)> {
-    use arrow::array::{Array, AsArray};
-    use arrow::datatypes::{DataType, Int32Type, Int64Type};
     let m = forebay_manifest::Manifest::open(dir)
         .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
     let name = blob;
@@ -92,16 +90,11 @@ fn manifest_items(
         .enumerate()
         .map(|(i, o)| (o.as_str(), i as u32))
         .collect();
+    let labels = m.labels("label");
     let mut items = Vec::with_capacity(m.len() as usize);
     for row in 0..m.len() {
         let l = m.location(row, blob);
-        let label = match m.value(row, "label") {
-            Some(a) if a.data_type() == &DataType::Int32 => {
-                a.as_primitive::<Int32Type>().value(0) as i64
-            }
-            Some(a) if a.data_type() == &DataType::Int64 => a.as_primitive::<Int64Type>().value(0),
-            _ => -1,
-        };
+        let label = labels.as_ref().map_or(-1, |v| v[row as usize]);
         items.push(Item {
             object: index[l.object],
             offset: l.offset,

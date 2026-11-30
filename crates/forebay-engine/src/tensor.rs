@@ -190,19 +190,7 @@ fn open_tensors(
     let (objects, locs) = manifest_locs(&manifest, &cfg.tensors, &cfg.uri)?;
     let labels = forebay_manifest::Manifest::open(&manifest)
         .ok()
-        .and_then(|m| {
-            use arrow::array::AsArray;
-            (!m.is_empty() && m.value(0, "label").is_some()).then(|| {
-                (0..m.len())
-                    .map(|r| {
-                        let v = m.value(r, "label").unwrap();
-                        arrow::compute::cast(&v, &arrow::datatypes::DataType::Int64)
-                            .map(|a| a.as_primitive::<arrow::datatypes::Int64Type>().value(0))
-                            .unwrap_or(-1)
-                    })
-                    .collect()
-            })
-        });
+        .and_then(|m| m.labels("label"));
     Ok((transport, objects, locs, labels))
 }
 

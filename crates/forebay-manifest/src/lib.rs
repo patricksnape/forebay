@@ -443,6 +443,54 @@ impl Manifest {
         Some((f.0 << 32) | (row - f.1))
     }
 
+    /// Column `column` of every row as integer labels, or `None` when the manifest does not carry it.
+    ///
+    /// Integers are their values. Strings are codes numbering the sorted distinct values, as
+    /// `Pipeline.fields` codes them, so a dataset and its bake label a class alike. Other types are cast to
+    /// integers where Arrow can. Nulls, and values that do not cast, are -1.
+    pub fn labels(&self, column: &str) -> Option<Vec<i64>> {
+        let cols: Vec<&ArrayRef> = self
+            .batches
+            .iter()
+            .map(|b| b.column_by_name(column))
+            .collect::<Option<_>>()?;
+        let is_str = |t: &DataType| match t {
+            DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => true,
+            DataType::Dictionary(_, v) => matches!(**v, DataType::Utf8 | DataType::LargeUtf8),
+            _ => false,
+        };
+        let mut out = Vec::with_capacity(self.len() as usize);
+        if cols.first().is_some_and(|c| is_str(c.data_type())) {
+            let strs: Vec<ArrayRef> = cols
+                .iter()
+                .map(|c| arrow::compute::cast(c, &DataType::Utf8))
+                .collect::<Result<_, _>>()
+                .ok()?;
+            let mut names: Vec<&str> = strs
+                .iter()
+                .flat_map(|a| a.as_string::<i32>().iter().flatten())
+                .collect();
+            names.sort_unstable();
+            names.dedup();
+            for a in &strs {
+                for v in a.as_string::<i32>().iter() {
+                    out.push(v.map_or(-1, |v| names.binary_search(&v).map_or(-1, |i| i as i64)));
+                }
+            }
+            return Some(out);
+        }
+        for c in cols {
+            match arrow::compute::cast(c, &DataType::Int64) {
+                Ok(a) => {
+                    let a = a.as_primitive::<arrow::datatypes::Int64Type>();
+                    out.extend((0..a.len()).map(|i| if a.is_valid(i) { a.value(i) } else { -1 }));
+                }
+                Err(_) => out.extend(std::iter::repeat_n(-1, c.len())),
+            }
+        }
+        Some(out)
+    }
+
     /// The value of a carried column for `row` (as a length-1 array slice).
     pub fn value(&self, row: u64, column: &str) -> Option<ArrayRef> {
         let (b, i) = self.locate(row);
@@ -454,6 +502,45 @@ impl Manifest {
 mod tests {
     use super::*;
     use arrow::array::Float64Array;
+
+    #[test]
+    fn labels_code_strings_by_sorted_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut fields = location_fields("image").to_vec();
+        fields.push(Field::new("label", DataType::Utf8, true));
+        let schema = Arc::new(Schema::new(fields));
+        let mut w = ManifestWriter::create(dir.path(), schema.clone()).unwrap();
+        for chunk in [
+            vec![Some("cat"), Some("dog")],
+            vec![None, Some("airplane"), Some("cat")],
+        ] {
+            let n = chunk.len();
+            let b = RecordBatch::try_new(
+                schema.clone(),
+                vec![
+                    Arc::new(UInt32Array::from(vec![0; n])),
+                    Arc::new(UInt64Array::from(vec![0; n])),
+                    Arc::new(UInt32Array::from(vec![1; n])),
+                    Arc::new(StringArray::from(chunk)),
+                ],
+            )
+            .unwrap();
+            w.write(&b).unwrap();
+        }
+        let meta = Meta {
+            format_version: FORMAT_VERSION,
+            dataset_uri: "x".into(),
+            dataset_version: 1,
+            blob_columns: vec!["image".into()],
+            scalar_columns: vec!["label".into()],
+            rows: 0,
+            builder: "test".into(),
+        };
+        w.finish(&["o".to_string()], &[], meta).unwrap();
+        let m = Manifest::open_with_cache(dir.path(), &dir.path().join("cache")).unwrap();
+        assert_eq!(m.labels("label").unwrap(), vec![1, 2, -1, 0, 1]);
+        assert_eq!(m.labels("missing"), None);
+    }
 
     #[test]
     fn roundtrip_streamed_batches() {

@@ -162,7 +162,8 @@ rather than assuming one length.
 Iterating yields `(step, batch)`. `batch` is a dict with three kinds of entries:
 
 1. **The lane's outputs** are the decoded data, such as `image` for the image lane.
-2. **Dataset columns** come when you ask for them. `label` always comes with image and video, and
+2. **Dataset columns** come when you ask for them. `label` always comes with image, video and tensor lanes
+   (a string column as category codes), and
    [`Pipeline.fields`][forebay.Pipeline.fields] adds others. Category codes arrive as `int64` and numbers
    as `float32`, and the names of the codes are in `pipe.attributes().names[...]`. Codes number the sorted
    values, so they do not depend on the order of the rows: a dataset and its bake code a class the same way.
