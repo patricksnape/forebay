@@ -137,10 +137,10 @@ def msd_cases(task_dir: str, split: str = "training") -> Iterator[tuple[str, str
 
 def ingest(out: str, cases: Iterable[_Case], chunk: int = 32,
            preprocess: Callable[[NDArray, NDArray], tuple[NDArray, NDArray]] | None = None, level: int = 3,
-           storage_options: dict[str, str] | None = None, manifest: bool = True, rows_per_batch: int = 4,
+           endpoint: str | None = None, rows_per_batch: int = 4,
            frame_kb: int = 16, image_threshold: float | None = None) -> str:
-    """Write `cases` ((image, label[, name]) of paths or arrays) to `out` and build its manifest."""
-    from forebay import lance as fl
+    """Write `cases` ((image, label[, name]) of paths or arrays) as the dataset `out` (`forebay.writer`)."""
+    from forebay import writer as fl
 
     out = location(out)
     sch = {"id": np.int64, "source": str, "shape": fl.List(np.int32), "label_max": np.int32, "image": fl.Blob(),
@@ -162,15 +162,14 @@ def ingest(out: str, cases: Iterable[_Case], chunk: int = 32,
             cols = list(zip(*rows))
             yield dict(zip(sch, (list(c) for c in cols)))
 
-    fl.write(out, sch, batches(), mode="overwrite", storage_options=storage_options or None,
-             metadata={"forebay.volumes": json.dumps({"chunk": chunk})})
-    if manifest:
-        build_manifest(out, storage_options)
-    _write_codec(out, {"chunk": chunk, "frame_kb": frame_kb, "level": level}, storage_options)
+    # (one volume per record batch: a patch read touches one row's chunks)
+    fl.write(out, sch, batches(), endpoint=endpoint, overwrite=True, group_rows=1,
+             builder="forebay.tools.ingest_volumes")
+    _write_codec(out, {"chunk": chunk, "frame_kb": frame_kb, "level": level}, endpoint)
     return out
 
 
-def _write_codec(out: str, info: Mapping[str, int], storage_options: Mapping[str, str] | None = None) -> None:
+def _write_codec(out: str, info: Mapping[str, int], endpoint: str | None = None) -> None:
     """<out>/_forebay/volumes.arrow (one row): how the chunks were encoded.
 
     patches(decompress=forebay.Decompress.AUTO) reads
@@ -180,15 +179,7 @@ def _write_codec(out: str, info: Mapping[str, int], storage_options: Mapping[str
     from forebay import _table
 
     _table.write(out.rstrip("/") + "/_forebay/volumes.arrow", {k: np.asarray([int(v)], np.int64) for k, v in info.items()},
-                 (storage_options or {}).get("aws_endpoint"))
-
-
-def build_manifest(uri: str, storage_options: Mapping[str, str] | None = None) -> None:
-    """Build the forebay manifest of a volume dataset."""
-    from forebay import lance as fl
-
-    fl.build_manifest(uri, blobs=["image", "label", "patch_index"],
-                                                   columns=["label_max", "source"], storage_options=storage_options)
+                 endpoint)
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -199,14 +190,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--level", type=int, default=3)
     ap.add_argument("--frame-kb", type=int, default=16, help="FBZC frame size (KiB) of chunk blobs")
     ap.add_argument("--limit", type=int, default=0)
-    ap.add_argument("--storage-option", action="append", default=[], metavar="K=V")
+    ap.add_argument("--endpoint", default=None, help="object-store endpoint for an s3:// OUT")
     a = ap.parse_args(argv)
     cases = list(msd_cases(a.msd))
     if a.limit:
         cases = cases[:a.limit]
-    so = dict(kv.split("=", 1) for kv in a.storage_option)
-    ingest(a.out, cases, chunk=a.chunk, level=a.level, storage_options=so,
-           frame_kb=a.frame_kb)
+    ingest(a.out, cases, chunk=a.chunk, level=a.level, endpoint=a.endpoint, frame_kb=a.frame_kb)
     print(f"{len(cases)} cases -> {a.out}")
 
 

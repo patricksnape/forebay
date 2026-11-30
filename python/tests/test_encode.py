@@ -27,7 +27,7 @@ def _clip(path, hue=0, seconds=2):
 
 @pytest.mark.parametrize("encoder", ENCODERS)
 def test_encode_video_keyframe_grid(tmp_path, encoder):
-    from forebay.tools.ingest_lance import encode_video
+    from forebay.tools.ingest_video import encode_video
 
     src, dst = str(tmp_path / "src.mp4"), str(tmp_path / "out.mp4")
     _clip(src)
@@ -41,7 +41,7 @@ def test_encode_video_keyframe_grid(tmp_path, encoder):
 
 
 def test_encode_video_errors(tmp_path):
-    from forebay.tools.ingest_lance import encode_video
+    from forebay.tools.ingest_video import encode_video
 
     src = str(tmp_path / "src.mp4")
     _clip(src, seconds=1)
@@ -53,13 +53,13 @@ def test_encode_video_errors(tmp_path):
 
 @pytest.mark.parametrize("encoder", ENCODERS)
 def test_prime_reencode_verifies(tmp_path, encoder):
-    from forebay.tools import ingest_lance
+    from forebay.tools import ingest_video
 
     os.makedirs(tmp_path / "videos")
     for i in range(3):
         _clip(str(tmp_path / "videos" / f"{i}.mp4"), hue=40 * i)
     ds = str(tmp_path / "ds.lance")
-    ingest_lance.main([ds, str(tmp_path / "videos"), "--seed", "-1"])
+    ingest_video.main([ds, str(tmp_path / "videos"), "--seed", "-1"])
     rep = fb.prime(ds, str(tmp_path / "primed"),
                   transcode={"media": fb.Video(gop=0.5, encoder=encoder)}, verify=3)
     v = rep.verify["media"]

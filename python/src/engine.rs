@@ -928,7 +928,7 @@ fn image_cfg(
     groups: Option<Vec<u32>>,
 ) -> PyResult<ImageConfig> {
     let src = match (kind, source.strip_prefix("s3://")) {
-        ("lance", _) => Source::Lance {
+        ("manifest", _) => Source::Manifest {
             uri: source.into(),
             endpoint,
             region: region.into(),
@@ -943,7 +943,7 @@ fn image_cfg(
             }
         }
         ("pack", None) => Source::File(source.into()),
-        _ => return Err(PyValueError::new_err("kind: 'lance' or 'pack'")),
+        _ => return Err(PyValueError::new_err("kind: 'manifest' or 'pack'")),
     };
     let shuffle = parse_shuffle(shuffle, batch)?;
     let mut cfg = ImageConfig::new(src, batch);
@@ -1045,7 +1045,7 @@ impl ImageLane {
     #[pyo3(signature = (source, batch, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global",
         scale=(0.08, 1.0), ratio=(0.75, 4.0 / 3.0), flip=true, dct_scaling=true, threads=6,
         lookahead=4, device=Some(0), max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
-        kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
+        kind="manifest", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", order=None,
         groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_lens=None, jpeg_decode="cpu", jpeg_share=0.25, nvjpeg_lib=None, short_edge=None, item_sizes=None, interpolation="bilinear"))]
@@ -1398,7 +1398,7 @@ impl ImagePlanner {
     #[pyo3(signature = (source, batch, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global",
         scale=(0.08, 1.0), ratio=(0.75, 4.0 / 3.0), flip=true, dct_scaling=true, threads=6,
         lookahead=4, device=Some(0), max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
-        kind="lance", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
+        kind="manifest", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", order=None,
         groups=None, blob="image", tuning=None, window_lens=None, gpu_pool_mb=0, pool_sizes=None))]
@@ -1655,11 +1655,11 @@ fn video_cfg(
     };
     cfg.pad = pad.map(|(r, g, b)| [r, g, b]);
     cfg.source = match source {
-        "lance" => SourceKind::Manifest,
+        "manifest" => SourceKind::Manifest,
         "folder" => SourceKind::Folder,
         o => {
             return Err(PyValueError::new_err(format!(
-                "source {o}: lance or folder"
+                "source {o}: manifest or folder"
             )));
         }
     };
@@ -1794,7 +1794,7 @@ impl VideoPlanner {
     #[pyo3(signature = (uri, batch, frames, stride=None, fps=None, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0,
         shuffle="global", sessions=1, lookahead=32, device=Some(0), max_batches_out=3, io_limit=16,
         arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, start_position=None,
-        source="lance", align="random", short="pad", segments=None, table=None, weights=None, last="wrap", order=None, buckets=None,
+        source="manifest", align="random", short="pad", segments=None, table=None, weights=None, last="wrap", order=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), fit="squash", pad=None, window_reuse=0, window_pool_mb=256, window_block_mb=16,
         rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None, gpu_pool_mb=0, unit_clamp=None, blob="media"))]
@@ -1996,7 +1996,7 @@ impl VideoLane {
     #[pyo3(signature = (uri, batch, frames, stride=None, fps=None, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0,
         shuffle="global", sessions=1, lookahead=32, device=Some(0), max_batches_out=3, io_limit=16,
         arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, start_position=None,
-        source="lance", align="random", short="pad", segments=None, table=None, weights=None, last="wrap", order=None, buckets=None,
+        source="manifest", align="random", short="pad", segments=None, table=None, weights=None, last="wrap", order=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), fit="squash", pad=None, window_reuse=0, window_pool_mb=256, window_block_mb=16,
         rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None, gpu_pool_mb=0, unit_clamp=None, blob="media"))]
@@ -2182,7 +2182,7 @@ impl VideoLane {
         d.set_item(
             "source",
             match f.source {
-                SourceKind::Manifest => "lance",
+                SourceKind::Manifest => "manifest",
                 SourceKind::Folder => "folder",
             },
         )?;

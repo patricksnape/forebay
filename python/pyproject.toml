@@ -12,11 +12,10 @@ dynamic = ["version"]
 dependencies = ["numpy"]
 classifiers = ["Programming Language :: Rust", "Programming Language :: Python :: Implementation :: CPython"]
 
-[project.scripts]
-forebay-manifest = "forebay.tools.build_manifest:main"
-
 [project.optional-dependencies]
 test = ["pytest"]
+# Lance datasets indexed in place (forebay.lance) and the zoo's Lance entries.
+lance = ["pylance>=14", "pyarrow>=14"]
 # Type checking (CI: mypy --strict + stubtest of the extension).
 typecheck = ["mypy>=2.4"]
 # NVIDIA's run-time libraries for GPU JPEG decode (nvJPEG) and GPU decompression (nvCOMP), per CUDA major version

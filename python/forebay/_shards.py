@@ -337,7 +337,7 @@ PROBES: dict[str, dict[str, dict[tuple[float, int], str]]] = {}
 def _video_job(b: bytes, v: Video, row: int | None, probes: Mapping[tuple[float, int], str], work: str, u: int
                ) -> tuple[bytes, bytes, dict[str, Any]]:
     import forebay._forebay as fbn
-    from forebay.tools.ingest_lance import encode_video
+    from forebay.tools.ingest_video import encode_video
 
     from forebay.options import Gop
 

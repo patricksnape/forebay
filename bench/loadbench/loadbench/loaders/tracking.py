@@ -91,7 +91,7 @@ def forebay(uri: str, meta: str, batch: int = 8, frames: int = 8, size: int = 25
 
 def forebay_jpeg(uri: str, meta: str, batch: int = 8, frames: int = 8, size: int = 256, jitter=(0.1, 0.05),
                  threads: int = 10, dct_scaling: bool = True, endpoint: str | None = None, lookahead: int = 4, io_limit: int = 16):
-    """The JPEG frames themselves in Lance (ingest_images_lance --seed -1: rows in frame order),
+    """The JPEG frames themselves in Lance (ingest_images --seed -1: rows in frame order),
     through the image lane's clip mode: only each face box is decoded (libjpeg-turbo region + DCT
     scaling), resized on the GPU."""
     import torch

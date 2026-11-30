@@ -261,8 +261,8 @@ real numbers depend on the content. `explain` quotes +33% bytes for a 0.5 s GOP 
 `forebay.prime(src, out, transcode={"media": forebay.Video(gop=forebay.Gop.AUTO, pipeline=pipe)})` runs the
 choice and the re-encode in one go. `forebay.Gop.PER_VIDEO` chooses one GOP per video under the same byte
 budget. [Priming](../concepts/priming.md) covers the rest of `prime`: ordering, resume and verification. To
-re-encode on the way into a Lance dataset instead, run
-`python -m forebay.tools.ingest_lance OUT DIR --gop 0.5` ([Getting data in](ingest.md)).
+re-encode on the way into a packed dataset instead, run
+`python -m forebay.tools.ingest_video OUT DIR --gop 0.5` ([Getting data in](ingest.md)).
 
 ## Folders of videos with no ingest
 
@@ -275,7 +275,7 @@ once, to do this. `explain()` reports the cost and what ingesting would save:
 ```text
 source: folder (local): 8 videos in 8 objects, 0.8 MB; 8 units per epoch
 ...
-4. Ingest the folder once into a Lance dataset (indexes built once, travel with the data)
+4. Ingest the folder once into a packed dataset (indexes built once, travel with the data)
    why: 8 videos were indexed on the fly with ffprobe (138 ms each, 1 s of process time); ...
 ```
 
@@ -289,7 +289,7 @@ work.
 `index_files` keeps the files where they are and writes the manifest and the per-file media indexes next
 to the dataset, once. `video_folder.py` above does this and prints the planner columns it gets:
 `duration`, `fps`, `frames`, `width`, `height` and `video_codec`. For a packed dataset, or to re-encode,
-use `ingest_lance`. [Getting data in](ingest.md) lists all the options.
+use `ingest_video`. [Getting data in](ingest.md) lists all the options.
 
 ## Units: what an epoch is made of
 

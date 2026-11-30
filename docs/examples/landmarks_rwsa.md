@@ -12,7 +12,7 @@ The canonical loader is RwSa's `data/dataset.AlignmentDataset` with its WFLW dat
 The labels are 98 Gaussian heatmaps (sigma 1.5, 64^2) and 9 edge maps. They come from RwSa's bit-exact fast labels (`OLPCR_FAST_LABELS=1`), with one OpenCV thread per worker.
 
 ## The forebay pipeline
-The WFLW images are ingested as they are with `forebay.tools.ingest_images_lance`, giving 6,551 rows. `prepare.py` turns RwSa's `train.tsv` into 7,500 face units, each with an image row, a crop box and landmarks.
+The WFLW images are ingested as they are with `forebay.tools.ingest_images`, giving 6,551 rows. `prepare.py` turns RwSa's `train.tsv` into 7,500 face units, each with an image row, a crop box and landmarks.
 
 ```python
 --8<-- "zoo/landmarks_rwsa/forebay_loader.py"
@@ -26,7 +26,7 @@ The WFLW images are ingested as they are with `forebay.tools.ingest_images_lance
 The outputs are `batch["image"]` as `float32 [B, 3, 256, 256]`, `batch["lmk"]` as `[B, 98, 2]` in output pixels, and `batch["heatmap"]` as `[B, 98, 64, 64]`.
 
 ## Checked against the canonical loader
-`python zoo/landmarks_rwsa/check.py LANCE META RWSA_REPO TRAIN_TSV IMAGE_DIR` runs the check.
+`python zoo/landmarks_rwsa/check.py DATASET META RWSA_REPO TRAIN_TSV IMAGE_DIR` runs the check.
 
 | | RwSa | forebay |
 |---|---|---|

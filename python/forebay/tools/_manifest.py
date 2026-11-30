@@ -202,10 +202,12 @@ TEXT_BATCH = 65536
 
 
 def is_text_column(a: Any) -> bool:
-    """A string column of mostly distinct values (not a category): stored in text.arrow."""
+    """A string column of mostly distinct values (not a category), or lists of strings: stored in text.arrow."""
     if isinstance(a, np.ndarray) and a.dtype.kind not in "OUS" or len(a) == 0:
         return False
     vals = list(a)
+    if any(isinstance(x, list) for x in vals):
+        return all(x is None or (isinstance(x, list) and all(isinstance(y, str) for y in x)) for x in vals)
     if not all(x is None or isinstance(x, str) for x in vals) or all(x is None for x in vals):
         return False
     return len(set(vals)) > 0.5 * len(vals)
@@ -224,6 +226,10 @@ def _scalar(v: Any) -> Any:
     present = [x for x in vals if x is not None]
     if not present or all(isinstance(x, str) for x in present):
         return vals
+    if all(isinstance(x, (list, tuple, np.ndarray)) for x in present):
+        if all(isinstance(y, str) for x in present for y in x):  # lists of strings (several captions per row)
+            return [None if x is None else [str(y) for y in x] for x in vals]
+        return [np.asarray([] if x is None else x) for x in vals]  # lists of numbers (boxes, keyframes)
     if all(isinstance(x, (bool, np.bool_)) for x in present) and len(present) == len(vals):
         return np.asarray(vals, bool)
     if all(isinstance(x, (int, np.integer)) and not isinstance(x, bool) for x in present) and len(present) == len(vals):
@@ -317,7 +323,7 @@ def read_meta(dest: str, endpoint: str | None = None) -> JSON:
 def write_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Sequence[int], Sequence[int]]],
                    scalars: Mapping[str, Any], objects: Sequence[str], builder: str,
                    out: str | None = None, endpoint: str | None = None,
-                   kinds: Mapping[str, "Kind | JSON"] | None = None) -> str:
+                   kinds: Mapping[str, "Kind | JSON"] | None = None, dataset_version: int = 0) -> str:
     """Write a manifest.
 
     blobs: {column: (object index list, offset list, length list)}; scalars:
@@ -359,7 +365,7 @@ def write_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
                                           "rows": np.asarray([n], np.uint64)},
                                          required=["fragment_id", "first_row", "rows"]))
     meta: JSON = {"dataset_uri": dataset_uri if scheme != "file" else split(dataset_uri)[2],
-                  "dataset_version": 0, "blob_columns": list(blobs), "scalar_columns": list(scalars), "rows": n,
+                  "dataset_version": int(dataset_version), "blob_columns": list(blobs), "scalar_columns": list(scalars), "rows": n,
                   "text_columns": list(text), "builder": builder,
                   "kinds": {c: (k.as_dict() if hasattr(k, "as_dict") else k) for c, k in (kinds or {}).items()}}
     mb, cb = encode_meta(meta)

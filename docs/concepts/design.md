@@ -165,7 +165,7 @@ more than reading the manifest:
   sequential ones, because each batched call waits for its slowest read; pipelined, about 92%.
 
 A manifest is built for one version of the dataset
-([`forebay.lance.build_manifest`][forebay.lance.build_manifest] pins the latest unless told otherwise), so
+([`forebay.lance.index`][forebay.lance.index] pins the latest unless told otherwise), so
 appends and compactions do not change what a running job reads, and rebuilding the manifest picks them up.
 Lance keeps an old version's files until its cleanup removes them, so cleanup must not remove a version
 that a job is still reading.

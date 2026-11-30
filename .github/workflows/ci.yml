@@ -89,6 +89,8 @@ jobs:
           pip install maturin pytest numpy
           cd python && maturin build --release -o ../wheels && cd ..
           pip install wheels/*.whl
+          # (the Lance tests: pylance, the optional forebay[lance] dependency)
+          pip install "pylance>=14" "pyarrow>=14"
           cd /tmp && python -m pytest -q $GITHUB_WORKSPACE/python/tests
       # The stub of the native module (forebay/_forebay.pyi): stubtest against this wheel.
       - run: pip install mypy && cd /tmp && MYPYPATH=$GITHUB_WORKSPACE/python python -m mypy.stubtest forebay._forebay --mypy-config-file $GITHUB_WORKSPACE/python/pyproject.toml

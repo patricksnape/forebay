@@ -1,11 +1,9 @@
-"""WFLW for the forebay rows: the images as a forebay Lance dataset (one row per image, JPEG bytes
-verbatim) and, from RwSa's training tsv, one unit per face: its image's row, its crop box (the tsv
+"""WFLW for the forebay rows: the images as a forebay dataset (one row per image, JPEG bytes verbatim) and, from RwSa's training tsv, one unit per face: its image's row, its crop box (the tsv
 centre and scale: a square of side 200 x scale, pixel-index centre + 0.5 in continuous coordinates)
 and its 98 landmarks (pixel-index coordinates).
 
-    python -m forebay.tools.ingest_images_lance LANCE WFLW_IMAGES --seed 0
-    forebay-manifest LANCE --out LANCE/_forebay --blob image --column label --column width --column height
-    python zoo/landmarks_rwsa/prepare.py LANCE TRAIN_TSV OUT_DIR   # OUT_DIR/units.npz
+    python -m forebay.tools.ingest_images DATASET WFLW_IMAGES --seed 0
+    python zoo/landmarks_rwsa/prepare.py DATASET TRAIN_TSV OUT_DIR   # OUT_DIR/units.npz
 """
 import os
 import sys
@@ -13,12 +11,12 @@ import sys
 import numpy as np
 
 
-def main(lance_uri, tsv, out):
-    import lance
+def main(uri, tsv, out):
+    import forebay
 
-    src = lance.dataset(lance_uri).to_table(columns=["id", "source"]).to_pydict()
-    root = os.path.commonpath(src["source"])
-    row = {os.path.relpath(p, root): i for i, p in zip(src["id"], src["source"])}  # (id = row)
+    _, sources = forebay.row_keys(forebay.Dataset(uri), "source")  # (in row order)
+    root = os.path.commonpath(sources)
+    row = {os.path.relpath(p, root): i for i, p in enumerate(sources)}
     rows, boxes, lmk = [], [], []
     for line in open(tsv):
         f = line.rstrip("\n").split("\t")

@@ -37,9 +37,9 @@ use crate::{Error, Result};
 /// Where the images live.
 #[derive(Debug, Clone)]
 pub enum Source {
-    /// A Lance dataset (local path or `s3://bucket/prefix`) with an `image` blob column and a
-    /// `label` column, plus its forebay manifest in `<dataset>/_forebay` (forebay-manifest).
-    Lance {
+    /// A dataset with a forebay manifest in `<dataset>/_forebay` (local path or `s3://bucket/prefix`): an
+    /// image blob column and a `label` column.
+    Manifest {
         uri: String,
         endpoint: Option<String>,
         region: String,
@@ -2315,7 +2315,7 @@ fn open_source(
     let mut manifest_dir: Option<PathBuf> = None;
     let (transport, objects, idx): (Arc<dyn Transport>, Vec<Arc<str>>, Vec<Item>) =
         match &cfg.source {
-            Source::Lance {
+            Source::Manifest {
                 uri,
                 endpoint,
                 region,
@@ -3083,7 +3083,7 @@ impl ImageLane {
         // Window plans keep a few windows of compressed blocks resident (the current one, the one
         // before it for carried uses, the next one prefetching).
         let local = match &cfg.source {
-            Source::Lance { uri, .. } => !uri.contains("://") || uri.starts_with("file://"),
+            Source::Manifest { uri, .. } => !uri.contains("://") || uri.starts_with("file://"),
             Source::File(_) => true,
             Source::S3 { .. } => false,
         };

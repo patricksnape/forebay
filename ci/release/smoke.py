@@ -17,7 +17,6 @@ sys.modules["jax"] = None  # type: ignore[assignment]
 import numpy as np  # noqa: E402
 
 import forebay  # noqa: E402
-import forebay.lance
 from forebay import _forebay  # noqa: E402
 
 cuda_platform = sys.platform.startswith("linux") or sys.platform == "win32"
@@ -57,16 +56,14 @@ with tempfile.TemporaryDirectory() as d:
             break
     it.close()
 with tempfile.TemporaryDirectory() as d:
-    uri = os.path.join(d, "ds.lance")
-    schema = {"id": np.int64, "image": forebay.lance.Blob(), "label": np.int32, "caption": str, "kf": forebay.lance.List(np.float32)}
-    with forebay.lance.Writer(uri, schema) as w:
-        w.write({"id": [0, 1, 2], "image": [b"a" * 10, b"b" * 20, b""], "label": [1, None, 3],
+    uri = os.path.join(d, "ds")
+    schema = {"id": np.int64, "image": forebay.writer.Blob(), "label": np.int32, "caption": str,
+              "kf": forebay.writer.List(np.float32)}
+    with forebay.writer.Writer(uri, schema) as w:
+        w.write({"id": [0, 1, 2], "image": [b"a" * 10, b"b" * 20, b""], "label": [1, 2, 3],
                  "caption": ["x", None, "z"], "kf": [[0.0, 1.5], None, []]})
-    info = forebay.lance.info(uri)
-    assert info.rows == 3 and info.names == ["id", "image", "label", "caption", "kf"], info
-    assert [f[2] for f in info.fields] == [False, True, False, False, False], info.fields
-    assert forebay.lance.build_manifest(uri, blobs=["image"], columns=["label"])["rows"] == 3
-    lance_view = forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=3, seed=0)).python(
+    assert forebay.Dataset(uri).sql("SELECT COUNT(*) AS n FROM labels") == [{"n": 3}]
+    written_view = forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=3, seed=0)).python(
         lambda s: {"n": np.frombuffer(s["image"], np.uint8)[:0].copy()}).to_numpy(0, tuning=forebay.Tuning(python=forebay.tuning.Python(threads=1))).plan_view(steps=1)
-    assert len(lance_view.sql("SELECT * FROM samples")) == 3
+    assert len(written_view.sql("SELECT * FROM samples")) == 3
 print("ok", "(iterated on the GPU)" if gpu else "(iterated on the CPU: no GPU)")

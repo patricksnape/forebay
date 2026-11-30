@@ -178,7 +178,7 @@ def _sample_pipe(pipe: "Pipeline", uri: str, rows: Sequence[int] | None = None,
     p2 = forebay.Plan(forebay.Dataset(uri), batch=plan.batch, seed=plan.seed, units=units)
     src = _video_spec(pipe, column)
     vd = replace(src, column="media", manifest=None, sample_buckets=None, buckets=None,
-                 crop=None if not isinstance(src.crop, tuple) else src.crop)  # (the sample's column: ingest_lance layout)
+                 crop=None if not isinstance(src.crop, tuple) else src.crop)  # (the sample's column: ingest_video layout)
     return replace(pipe, plan=p2, _video=vd, _more_videos=(), _maps=())
 
 
@@ -240,14 +240,14 @@ def _write_sample(out: str, paths: Sequence[str], workers: int, per_row: Literal
 
 def _write_sample(out: str, paths: Sequence[str], workers: int,
                   per_row: bool = False) -> tuple[int, float] | tuple[list[int], list[float]]:
-    """Write a video Lance dataset (the ingest_lance layout) of `paths` (row i = paths[i]) in chunks.
+    """Write a video dataset (the ingest_video layout, `forebay.writer`) of `paths` (row i = paths[i]) in chunks.
 
     Returns (total bytes, total seconds), or per_row: ([bytes], [seconds])."""
     import concurrent.futures as cf
 
     import forebay._forebay as fbn
-    from forebay import lance as fl
-    from forebay.tools import ingest_lance as IL
+    from forebay import writer
+    from forebay.tools import ingest_video as IL
 
     sch = IL.schema()
     sizes: list[int] = []
@@ -276,7 +276,7 @@ def _write_sample(out: str, paths: Sequence[str], workers: int,
                     keys.append(len(kf))
                 yield IL._batch(rows)
 
-    fl.write(out, sch, batches(), mode="overwrite")
+    writer.write(out, sch, batches(), overwrite=True, builder="forebay.choose_gop")
     global _LAST_KEYFRAMES
     _LAST_KEYFRAMES = sum(keys)  # (last call's keyframe count: the start-point check)
     return (sizes, secs) if per_row else (sum(sizes), sum(secs))
@@ -320,7 +320,7 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
     import concurrent.futures as cf
 
     from forebay.plan_view import NVDEC_FPS_720P, PICTURE_PX
-    from forebay.tools import ingest_lance as IL
+    from forebay.tools import ingest_video as IL
     from forebay.tools.union import _objects_at, _read_manifest
 
     spec = spec or Video()
@@ -351,9 +351,8 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
                     list(ex.map(lambda ab: IL.encode_video(ab[0], ab[1], g, spec.short_side, spec.crf, spec.preset,
                                                                 spec.encoder, spec.ffmpeg),
                                 zip(srcs, paths)))
-            ds = os.path.join(d, "ds.lance")
+            ds = os.path.join(d, "ds")
             nbytes, secs = _write_sample(ds, paths, spec.workers)
-            IL.build_manifest(ds, quiet=True)
             v = _sample_pipe(pipe, ds, picked, col).plan_view(steps=spec.steps, resolve=True, media_sample=1 << 20)
             s = v.samples
             ok = s["ok"]
@@ -480,7 +479,7 @@ def choose_per_video(pipe: "Pipeline", spec: Video, src_uri: str, rows: Sequence
     import concurrent.futures as cf
 
     from forebay.plan_view import NVDEC_FPS_720P, PICTURE_PX
-    from forebay.tools import ingest_lance as IL
+    from forebay.tools import ingest_video as IL
     from forebay.tools.union import _objects_at, _read_manifest
 
     _need_ffmpeg(spec, "per-video GOPs")
@@ -507,9 +506,8 @@ def choose_per_video(pipe: "Pipeline", spec: Video, src_uri: str, rows: Sequence
         with cf.ThreadPoolExecutor(spec.workers) as ex:
             list(ex.map(lambda ab: IL.encode_video(ab[0], ab[1], g, spec.short_side, spec.crf, spec.preset,
                                                    spec.encoder, spec.ffmpeg), zip(srcs, paths)))
-        ds = os.path.join(d, "ds.lance")
+        ds = os.path.join(d, "ds")
         sizes, _ = _write_sample(ds, paths, spec.workers, per_row=True)
-        IL.build_manifest(ds, quiet=True)
         cost, cnt = _probe(pipe, ds, len(rows), clips_per_video, unit, PICTURE_PX, rows, col)
         meas[g] = (np.asarray(sizes, float), cost, cnt)
         probes.update({(g, r): p for r, p in zip(rows, paths)})

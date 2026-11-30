@@ -364,7 +364,7 @@ def _explain_video(pipe: Pipeline, st: _Stats) -> Report:
     engine_bound = decode_busy > 0.8 and (c.get("nvdec_call_ns", 0) + c.get("frame_output_ns", 0)) > 0.6 * c["decode_ns"]
     flags = (f" --gop {gop_s}" if long_gop else "") + (f" --short-side {side}" if oversized else "")
     uri = plan.source.uri.rstrip("/")
-    ingest = f"python -m forebay.tools.ingest_lance {uri}.lance {uri}{flags}"
+    ingest = f"python -m forebay.tools.ingest_video {uri}-ds {uri}{flags}"
     # --- CPU decoders next to NVDEC. Per-clip CPU decode cost ~ fed frames x source pixels; the
     # constant is fitted on this machine class (Ryzen, K400 320p: 26.5 clips/s per thread at 34 fed
     # frames of 166k px, i.e. ~6.7 ns per pixel per frame; colour conversion stays on the GPU).
@@ -410,9 +410,9 @@ def _explain_video(pipe: Pipeline, st: _Stats) -> Report:
         if c["index_download_bytes"]:
             gain = max(gain, (c["index_download_bytes"] + c["media_bytes"]) / max(c["media_bytes"], 1))
         f.append(Finding(
-            "Ingest the folder once into a Lance dataset (indexes built once, travel with the data)",
+            "Ingest the folder once into a packed dataset (indexes built once, travel with the data)",
             "; ".join(why) or "indexes are rebuilt per machine",
-            f"{ingest}  (builds the manifest too), then forebay.Dataset('{uri}.lance'); upload the directory "
+            f"{ingest}  (builds the manifest too), then forebay.Dataset('{uri}-ds'); upload the directory "
             "for S3",
             gain=gain, kind=FindingKind.SPEED if gain > 1.05 else FindingKind.COST))
     # --- Sessions vs. the NVDEC engine. Session time splits into waiting on the engine (decode calls
@@ -459,7 +459,7 @@ def _explain_video(pipe: Pipeline, st: _Stats) -> Report:
             f"decode time per frame ~ a fixed cost + pixels, so short side {side} decodes "
             f"{(picture_px + src_px) / (picture_px + new_px):.1f}x faster (and reads fewer bytes)",
             f"downscale while ingesting: {ingest}" if facts["source"] == "folder" else
-            f"re-ingest downscaled: python -m forebay.tools.ingest_lance NEW.lance <sources> --short-side {side}",
+            f"re-ingest downscaled: python -m forebay.tools.ingest_video NEW <sources> --short-side {side}",
             gain=(picture_px + src_px) / (picture_px + new_px) if loader_bound else 1.0))
     # --- Small crops: every frame is decoded whole, so a small region costs a full-frame decode.
     # 300VW faces (~10-20% of a 720p frame), 32-frame clips: whole H.264 frames 2.7k frames/s (hybrid);
@@ -585,7 +585,7 @@ def _explain_image(pipe: Pipeline, st: _Stats) -> Report:
             "when storage or IO binds (object storage, datasets larger than RAM). Lossless RGB video is not "
             "worth it: only ~1.4x smaller than PNG and 4-8x slower to decode",
             "measure on your frames: python -m forebay.tools.storage_probe <frame dirs>; then encode with "
-            "ffmpeg -c:v libx265 -pix_fmt yuv444p -x265-params crf=10:keyint=8 and ingest_lance",
+            "ffmpeg -c:v libx265 -pix_fmt yuv444p -x265-params crf=10:keyint=8 and ingest_video",
             kind=FindingKind.COST))
     if c.get("png", 0) > 0.5 * n and loader_bound and busy > 0.6:
         # Measured on MPI-Sintel (1024x436): FBZC rgb8 32 KiB chunks at zstd 3 2.76x / 2.26x of raw

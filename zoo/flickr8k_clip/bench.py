@@ -48,7 +48,7 @@ def forebay_run(pipe):
 
 
 if not os.path.exists(os.path.join(uri, "_forebay")):
-    forebay.lance.build_manifest(uri, blobs=["image"], columns=["image_id"])
+    forebay.lance.index(uri, blobs=["image"], columns=["image_id", "captions"])
 asis = forebay_loader.pipeline(uri, tok, batch=B)
 w, _ = _bench.best_workers(canonical)
 primed = _bench.primed(asis, bake_dir)

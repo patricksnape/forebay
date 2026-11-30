@@ -1,7 +1,6 @@
 # API reference
 
-Everything public is under `import forebay`, and Lance datasets are under `forebay.lance`. The pages
-group the API by job.
+Everything public is under `import forebay`. The pages group the API by job.
 
 | page | contents |
 |---|---|
@@ -11,7 +10,7 @@ group the API by job.
 | [Augmentation](augment.md) | geometric and photometric ops, RandAugment, Mixup, Mosaic, heatmaps, clips |
 | [Text](text.md) | tokenizer and caption ops |
 | [Prime and tuning](priming.md) | `forebay.prime`, `forebay.prime_for`, `forebay.Tuning`, `forebay.tune` |
-| [Lance datasets](lance.md) | `forebay.lance`: writing and reading Lance datasets, building their manifests |
+| [Lance datasets](lance.md) | `forebay.lance`: indexing a Lance dataset in place (pylance) |
 | [Diagnostics](diagnostics.md) | `explain()`, `check()`, `tradeoffs()`, the plan view |
 | [Options](options.md) | every option enum |
 | [Kernels](kernels.md) | custom Triton kernels as stages |

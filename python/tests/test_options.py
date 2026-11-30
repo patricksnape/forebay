@@ -57,7 +57,7 @@ def test_strings_are_rejected_with_the_member_to_pass():
 def test_subsets_are_checked():
     with pytest.raises(ValueError, match="forebay.Codec.JPEG"):
         fb.Image(fb.Codec.H264)
-    with pytest.raises(ValueError, match="forebay.SourceKind.LANCE"):
+    with pytest.raises(ValueError, match="forebay.SourceKind.MANIFEST"):
         fb.Dataset("/d", kind=fb.SourceKind.PACK)
     with pytest.raises(ValueError, match="needs resize=forebay.Resize.GPU"):
         fb.Pipeline(fb.Plan(None)).image(jpeg=fb.Jpeg.GPU, resize=fb.Resize.CPU)

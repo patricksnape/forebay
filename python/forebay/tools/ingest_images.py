@@ -1,13 +1,12 @@
-"""Build a forebay image dataset (Lance) from an ImageFolder tree (one directory per class).
+"""Build a forebay image dataset from an ImageFolder tree (one directory per class).
 
-    python -m forebay.tools.ingest_images_lance OUT_URI ROOT [--seed 0] [--storage-option k=v ...]
+    python -m forebay.tools.ingest_images OUT_URI ROOT [--seed 0] [--endpoint URL]
 
-Each row keeps the original JPEG bytes verbatim in a packed blob column (`image`; never one object per
-image) plus `label` (class index, sorted directory names), `width`, `height` and `source`. Rows are
-written in a seeded random order (as shard converters do) so runs of adjacent rows mix classes; pass
---seed -1 to keep directory order. Then build the manifest:
-
-    forebay-manifest OUT_URI --out OUT_URI/_forebay --blob image --column label
+Each row keeps the original JPEG bytes verbatim in the media files (`image`; never one object per image) plus
+`label` (class index, sorted directory names), `width`, `height` and `source`; the manifest is written with
+them (`forebay.writer`). Rows are written in a seeded random order (as shard converters do) so runs of adjacent
+rows mix classes; pass --seed -1 to keep directory order. To read the images where they are instead, index
+them: `forebay.index.files`.
 """
 
 from __future__ import annotations
@@ -41,10 +40,10 @@ def jpeg_size(b: bytes) -> tuple[int, int]:
 
 
 def schema() -> dict[str, Any]:
-    """The dataset's columns (`forebay.lance` types)."""
-    from forebay import lance as fl
+    """The dataset's columns (`forebay.writer` types)."""
+    from forebay import writer
 
-    return {"id": np.int64, "source": str, "image": fl.Blob(), "label": np.int32, "width": np.int32,
+    return {"id": np.int64, "source": str, "image": writer.Blob(), "label": np.int32, "width": np.int32,
             "height": np.int32}
 
 
@@ -63,14 +62,13 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     Args:
         argv: Arguments; `None`: the process's."""
-    from forebay import lance as fl
+    from forebay import writer
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out")
     ap.add_argument("root")
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--storage-option", action="append", default=[], metavar="K=V")
-    ap.add_argument("--rows-per-file", type=int, default=None, help="rows per Lance fragment")
+    ap.add_argument("--endpoint", default=None, help="object-store endpoint for an s3:// OUT_URI")
     a = ap.parse_args(argv)
     classes = sorted(d for d in os.listdir(a.root) if os.path.isdir(os.path.join(a.root, d)))
     files = [(os.path.join(a.root, c, f), y) for y, c in enumerate(classes)
@@ -78,9 +76,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     if a.seed >= 0:
         random.Random(a.seed).shuffle(files)
     items = [(i, p, y) for i, (p, y) in enumerate(files)]
-    so = dict(kv.split("=", 1) for kv in a.storage_option)
-    fl.write(a.out, schema(), batches(items), mode="overwrite",
-                                               storage_options=so or None, max_rows_per_file=a.rows_per_file)
+    writer.write(a.out, schema(), batches(items), endpoint=a.endpoint, overwrite=True,
+                 builder="forebay.tools.ingest_images")
     print(f"{len(items)} images, {len(classes)} classes -> {a.out}")
 
 

@@ -1,14 +1,15 @@
-"""Build a forebay T1 (indexed) Lance dataset from media files or folders.
+"""Build a forebay video dataset from media files or folders.
 
-    python -m forebay.tools.ingest_lance OUT_URI FILE_OR_DIR [...] [--gop S] [--short-side N] [--encoder x264|nvenc]
-        [--ffmpeg PROGRAM] [--seed 0] [--workers 8] [--no-manifest] [--storage-option k=v ...]
+    python -m forebay.tools.ingest_video OUT_URI FILE_OR_DIR [...] [--gop S] [--short-side N] [--encoder x264|nvenc]
+        [--ffmpeg PROGRAM] [--seed 0] [--workers 8] [--endpoint URL]
 
-Each row keeps the container bytes verbatim (packed blob, never one object per file) plus forebay's
-compact binary media index (blob) and planner metadata columns (duration, size, fps, keyframes, ...).
+Each row keeps the container bytes verbatim (in the media files, never one object per file) plus forebay's
+compact binary media index and planner metadata columns (duration, size, fps, keyframes, ...), written with
+`forebay.writer`.
 Directories are walked recursively; a file's first sub-directory is its class (`label`: index in the
 sorted class names, `class`: the name), as for a folder source. Rows are written in a seeded random
-order (--seed -1 keeps input order) so runs of adjacent rows mix classes. The forebay manifest
-(`OUT_URI/_forebay`) is built at the end (--no-manifest skips it).
+order (--seed -1 keeps input order) so runs of adjacent rows mix classes. The manifest (`OUT_URI/_forebay`)
+is written with them.
 
 --gop S / --short-side N re-encode the video on the way in (H.264, a keyframe every S seconds, short
 side scaled to N; audio copied): what `Pipeline.explain()` suggests for long-GOP or oversized sources.
@@ -43,12 +44,12 @@ if TYPE_CHECKING:
 _Row: TypeAlias = tuple[int, str, bytes, bytes, JSON, int, str | None]
 
 def schema() -> dict[str, Any]:
-    """The dataset's columns (`forebay.lance` types)."""
-    from forebay import lance as fl
+    """The dataset's columns (`forebay.writer` types)."""
+    from forebay import writer
 
-    return {"id": np.int64, "source": str, "label": np.int64, "class": str, "media": fl.Blob(),
-            "media_index": fl.Blob(), "format": str, "duration_s": np.float64, "video_codec": str, "width": np.int32,
-            "height": np.int32, "fps": np.float32, "frames": np.int32, "keyframe_times": fl.List(np.float32),
+    return {"id": np.int64, "source": str, "label": np.int64, "class": str, "media": writer.Blob(),
+            "media_index": writer.Blob(), "format": str, "duration_s": np.float64, "video_codec": str, "width": np.int32,
+            "height": np.int32, "fps": np.float32, "frames": np.int32, "keyframe_times": writer.List(np.float32),
             "audio_codec": str, "audio_rate": np.int32, "audio_channels": np.int32, "audio_decodable": np.bool_,
             "audio_transcoded": np.bool_}
 
@@ -161,7 +162,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     Args:
         argv: Arguments; `None`: the process's."""
-    from forebay import lance as fl
+    from forebay import writer
     from forebay.options import Encoder
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -174,9 +175,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--encoder", choices=[e.value for e in Encoder], default=Encoder.X264.value,
                     help="re-encode: x264 (in the ffmpeg program) or nvenc (on the GPU, in-process)")
     ap.add_argument("--ffmpeg", default="ffmpeg", help="the ffmpeg program (x264 re-encodes, --transcode-audio)")
-    ap.add_argument("--no-manifest", action="store_true", help="skip building OUT/_forebay")
-    ap.add_argument("--storage-option", action="append", default=[], metavar="K=V")
-    ap.add_argument("--rows-per-file", type=int, default=None, help="rows per Lance fragment")
+    ap.add_argument("--endpoint", default=None, help="object-store endpoint for an s3:// OUT_URI")
     ap.add_argument("--transcode-audio", choices=["flac", "aac"], default=None,
                     help="re-encode audio forebay cannot decode (video is copied untouched)")
     a = ap.parse_args(argv)
@@ -188,7 +187,6 @@ def main(argv: Sequence[str] | None = None) -> None:
     needs = TRANSCODE or (REENCODE and encoder is Encoder.X264)
     if needs and shutil.which(FFMPEG) is None:
         ap.error(f"--transcode-audio and x264 re-encodes need the ffmpeg program ({FFMPEG!r} not found)")
-    so = dict(kv.split("=", 1) for kv in a.storage_option)
     found = collect(a.files)
     if not found:
         ap.error("no media files found")
@@ -199,23 +197,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         import random
 
         random.Random(a.seed).shuffle(paths)
-    fl.write(a.out, schema(), batches(paths, workers=a.workers, labels=labels), mode="overwrite",
-             storage_options=so or None, max_rows_per_file=a.rows_per_file)
-    info = fl.info(a.out, so or None)
-    print(f"wrote {info.rows} rows, {info.fragments} fragments to {a.out}")
-    if not a.no_manifest:
-        build_manifest(a.out, so)
-
-
-def build_manifest(uri: str, storage_options: Mapping[str, str] | None = None, quiet: bool = False) -> None:
-    """Build the forebay manifest of a video dataset written by this tool."""
-    from forebay import lance as fl
-
-    fl.build_manifest(uri, blobs=["media", "media_index"],
-                                                 columns=["label", "duration_s", "width", "height", "fps", "source"],
-                                                 storage_options=storage_options)
-    if not quiet:
-        print(f"manifest: {uri.rstrip('/')}/_forebay")
+    rows = writer.write(a.out, schema(), batches(paths, workers=a.workers, labels=labels), endpoint=a.endpoint,
+                        overwrite=True, builder="forebay.tools.ingest_video")
+    print(f"wrote {rows} rows to {a.out}")
 
 
 if __name__ == "__main__":

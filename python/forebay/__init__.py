@@ -99,6 +99,8 @@ def VideoDecoder(codec: Codec = Codec.H264, output: VideoOutput = VideoOutput.RG
     return _forebay.VideoDecoder(codec.value, output.value, size, device)
 from forebay.annotations import Category, Numeric, Tags, annotate, attributes, list_annotations
 from forebay import index  # noqa: E402 (forebay.index: indexing data where it is)
+from forebay import lance  # noqa: E402 (forebay.lance: Lance datasets indexed in place; pylance on use)
+from forebay import writer  # noqa: E402 (forebay.writer: datasets written from values)
 from forebay._resume import ResumeState  # noqa: E402
 from forebay.priming import Image, prime, prime_for, plan_prime
 from forebay.tuning import Tuning, tune
@@ -422,11 +424,12 @@ def _check_local(uri: str, what: str) -> None:
 
 @dataclass(frozen=True)
 class Dataset:
-    """A Lance dataset (local path or `s3://bucket/prefix`) with its forebay manifest.
+    """A dataset with its forebay manifest (local path or `s3://bucket/prefix`).
 
-    The manifest lives in `_forebay/`, built with `forebay-manifest`.
+    The manifest lives in `_forebay/`. `forebay.index` writes one for data where it is (files, shards, records),
+    `forebay.lance.index` for a Lance dataset, and `forebay.writer` and `forebay.prime` write datasets with theirs.
 
-    Images: an `image` blob column and a `label` column (see `python -m forebay.tools.ingest_images_lance`).
+    Images: an image blob column and a `label` column.
 
     With `kind=forebay.SourceKind.FOLDER`: a plain folder of video files (local or `s3://bucket/prefix/`), no
     ingest step; labels from the first sub-directory. Indexes are built on first touch (ffprobe; S3 objects
@@ -437,7 +440,7 @@ class Dataset:
         uri: Local path or `s3://bucket/prefix`.
         endpoint: S3 endpoint URL for S3-compatible stores; `None`: AWS.
         region: S3 region.
-        kind: `forebay.SourceKind.LANCE` or `FOLDER`.
+        kind: `forebay.SourceKind.MANIFEST` or `FOLDER`.
 
     Raises:
         TypeError: `kind` is not a `SourceKind` of those two (or its string).
@@ -446,10 +449,10 @@ class Dataset:
     uri: str
     endpoint: str | None = None
     region: str = "us-east-1"
-    kind: SourceKind = SourceKind.LANCE
+    kind: SourceKind = SourceKind.MANIFEST
 
     def __post_init__(self) -> None:
-        SourceKind.of_any(self.kind, "Dataset(kind=)", (SourceKind.LANCE, SourceKind.FOLDER))
+        SourceKind.of_any(self.kind, "Dataset(kind=)", (SourceKind.MANIFEST, SourceKind.FOLDER))
         object.__setattr__(self, "uri", location(self.uri))
         _check_local(self.uri, "Dataset")
 

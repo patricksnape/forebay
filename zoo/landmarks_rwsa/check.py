@@ -6,7 +6,7 @@ as general ops, BGR normalisation) + heatmaps, against RwSa's own AlignmentDatas
   landmarks == the mapped (and, flipped, re-paired) points;
 - draw distributions vs RwSa's (flip, rotation, scale, shift; occlusion, blur, gamma, noise, gray);
 - heatmaps == RwSa's encoder on the same landmarks; contour heatmaps vs RwSa's edge maps (reported).
-python zoo/landmarks_rwsa/check.py LANCE META_DIR RWSA_REPO TRAIN_TSV IMAGE_DIR"""
+python zoo/landmarks_rwsa/check.py DATASET META_DIR RWSA_REPO TRAIN_TSV IMAGE_DIR"""
 import math
 import os
 import random

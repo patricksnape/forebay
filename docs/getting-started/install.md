@@ -70,7 +70,7 @@ forebay bundles its own FFmpeg libraries for decoding and NVENC. The `ffmpeg` pr
 libx264. libx264 is GPL, so it is never part of forebay, and forebay runs it as a separate program. Install
 `ffmpeg` from your system's package manager (`apt install ffmpeg`, `brew install ffmpeg` or `winget install
 ffmpeg`), or use any static build. forebay runs the `ffmpeg` on your `PATH`. To use another one, name it
-with `forebay.Video(ffmpeg=)` or `ingest_lance --ffmpeg`.
+with `forebay.Video(ffmpeg=)` or `ingest_video --ffmpeg`.
 
 ## Docker
 

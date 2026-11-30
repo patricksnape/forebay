@@ -35,7 +35,7 @@ for name, enc in variants.items():
         subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", s, "-an", *enc,
                         "-pix_fmt", "yuv420p", os.path.join(d, "mp4", os.path.basename(s))], check=True)
     lance_uri = os.path.join(d, "ds.lance")
-    subprocess.run([sys.executable, "-m", "forebay.tools.ingest_lance", lance_uri, os.path.join(d, "mp4"),
+    subprocess.run([sys.executable, "-m", "forebay.tools.ingest_video", lance_uri, os.path.join(d, "mp4"),
                     "--manifest-bin", mbin, "--seed", "-1"], check=True, capture_output=True)
     out = {}
     for dec in (os.environ.get("DECODERS", "nvdec,cpu").split(",")):

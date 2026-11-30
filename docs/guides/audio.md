@@ -111,5 +111,5 @@ clips/s tuned (`zoo/README.md`).
   [video folders](video.md#folders-of-videos-with-no-ingest) have.
 - With video, the audio is always one window per clip. Variable-length audio next to a fixed clip is not
   available.
-- Codecs forebay cannot decode, such as AC-3, are flagged at ingest. `ingest_lance
+- Codecs forebay cannot decode, such as AC-3, are flagged at ingest. `ingest_video
   --transcode-audio flac|aac` remuxes them ([Getting data in](ingest.md)).

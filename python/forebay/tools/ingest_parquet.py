@@ -1,4 +1,4 @@
-"""Ingest parquet with embedded media into a forebay Lance dataset.
+"""Ingest parquet with embedded media into a forebay dataset.
 
 For Hugging Face image / audio datasets, LAION / DataComp-style
 tables with image bytes.
@@ -6,20 +6,18 @@ tables with image bytes.
     python -m forebay.tools.ingest_parquet OUT_URI 'data/train-*.parquet' --blob image [--blob audio]
 
 Parquet stores binary values inside encoded (usually compressed) pages, so they cannot be read as
-byte ranges; this copies each `--blob` column's bytes verbatim (no re-encode) into a packed Lance
-blob column and keeps every other column (captions, labels, ids, metadata) as ordinary columns. A
+byte ranges; this copies each `--blob` column's bytes verbatim (no re-encode) into forebay's media files
+(`forebay.writer`) and keeps every other column (captions, labels, ids, metadata) as ordinary columns. A
 blob column may be plain binary or a Hugging Face struct {bytes, path} (the bytes are taken; a
 struct without bytes reads the file at `path`). Numbers, booleans, strings and lists of numbers keep their
-type; other column types (timestamps, structs, lists of strings) are stored as their text. Then the forebay
-manifest is built. Text columns are read by Pipeline.text straight from the Lance table. Needs pyarrow (to read
-the parquet).
+type; other column types (timestamps, structs, lists of strings) are stored as their text. All of them go into
+the manifest, where plans and `Pipeline.text` read them. Needs pyarrow (to read the parquet).
 """
 from __future__ import annotations
 
 import argparse
 import glob
 import os
-import shutil
 from collections.abc import Iterator, Sequence
 from typing import Any
 
@@ -31,7 +29,7 @@ from forebay._paths import location
 
 
 def _column_type(t: pa.DataType, fl: Any) -> Any:
-    """The `forebay.lance` type of a parquet column (None: stored as text)."""
+    """The `forebay.writer` type of a parquet column (None: stored as text)."""
     if pa.types.is_boolean(t):
         return np.bool_
     if pa.types.is_integer(t) or pa.types.is_floating(t):
@@ -68,12 +66,12 @@ def _bytes_column(col: pa.ChunkedArray | pa.Array, root: str | None) -> list[byt
 
 
 def ingest(out: str, files: str | Sequence[str], blobs: Sequence[str], key: str | None = None,
-           rows_per_batch: int = 1024, storage_options: dict[str, str] | None = None) -> str:
-    """Write OUT (Lance) from parquet `files` (paths or a glob).
+           rows_per_batch: int = 1024, endpoint: str | None = None) -> str:
+    """Write the dataset OUT from parquet `files` (paths or a glob), replacing one already there.
 
-    `blobs`: the media columns. The
-    manifest's key column is `key` (default: an `id` column if present, else a new row index)."""
-    from forebay import lance as fl
+    `blobs`: the media columns. The rows' key column is `key` (default: an `id` column if present, else a new
+    row index)."""
+    from forebay import writer as fl
 
     out = location(out)
     paths = sorted(glob.glob(files)) if isinstance(files, str) else list(files)
@@ -114,10 +112,7 @@ def ingest(out: str, files: str | Sequence[str], blobs: Sequence[str], key: str 
                 n += rb.num_rows
                 yield cols
 
-    if "://" not in out:
-        shutil.rmtree(out, ignore_errors=True)
-    fl.write(out, sch, batches(), storage_options=storage_options or None)
-    fl.build_manifest(out, blobs=list(blobs), columns=[key or "id"], storage_options=storage_options or None)
+    fl.write(out, sch, batches(), endpoint=endpoint, overwrite=True, builder="forebay.tools.ingest_parquet")
     return out
 
 
@@ -131,10 +126,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("files", help="parquet path or glob")
     ap.add_argument("--blob", action="append", required=True, help="media column (repeatable)")
     ap.add_argument("--key", default=None)
-    ap.add_argument("--storage-option", action="append", default=[])
+    ap.add_argument("--endpoint", default=None, help="object-store endpoint for an s3:// OUT_URI")
     a = ap.parse_args(argv)
-    so = dict(x.split("=", 1) for x in a.storage_option)
-    print(ingest(a.out, a.files, a.blob, a.key, storage_options=so))
+    print(ingest(a.out, a.files, a.blob, a.key, endpoint=a.endpoint))
 
 
 if __name__ == "__main__":

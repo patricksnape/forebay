@@ -1,0 +1,216 @@
+"""Write a dataset from values: blob columns into Arrow media files, everything else into the manifest.
+
+This is the format `forebay.prime` writes, for data that is not in files yet: decoded frames, encoded tensors,
+videos re-encoded on ingest. Rows go in the order they are written, `group_rows` per record batch, so a
+group's values of one column are one contiguous range.
+
+```python
+from forebay import writer
+
+schema = {"image": writer.Blob(), "label": np.int64, "caption": str, "boxes": writer.List(np.float32)}
+with writer.Writer("data/ds", schema) as w:
+    w.write({"image": jpegs, "label": labels, "caption": captions, "boxes": boxes})
+ds = forebay.Dataset("data/ds")
+```
+"""
+from __future__ import annotations
+
+import os
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+from forebay import _table
+from forebay._paths import location
+from forebay.tools import _manifest as M
+
+if TYPE_CHECKING:
+    from forebay.kinds import Kind
+
+
+@dataclass(frozen=True)
+class Blob:
+    """A column of binary payloads (images, video, tensors), stored in the media files and read by byte range."""
+
+
+@dataclass(frozen=True)
+class List:
+    """A column of lists of numbers of `dtype` (e.g. keyframe times, boxes).
+
+    Args:
+        dtype: The element type."""
+
+    dtype: Any
+
+
+ColumnType = Any
+"""A NumPy dtype, `str`, `List(dtype)` or `Blob()`."""
+
+
+class Writer:
+    """Write a dataset batch by batch; `finish` (or leaving the `with` block) writes the manifest.
+
+    Args:
+        out: The dataset's directory or `s3://` prefix.
+        schema: Column name to its type: `Blob()`, `List(dtype)`, a NumPy dtype or `str`. A number column with
+            missing values (None) is stored as float64 with NaN.
+        endpoint: The object-store endpoint for an `s3://` output.
+        group_rows: Rows per record batch of the media files.
+        file_mb: Size of each media file, MiB (about; files end on a row group).
+        overwrite: Replace a dataset already at `out` (else that is an error).
+        builder: Recorded in the manifest as the tool that wrote it.
+        kinds: Blob column to its `forebay.Kind` (how lanes decode it), recorded in the manifest.
+
+    Raises:
+        FileExistsError: `out` holds a dataset and `overwrite` is false.
+    """
+
+    def __init__(self, out: str, schema: Mapping[str, ColumnType], endpoint: str | None = None,
+                 group_rows: int = 64, file_mb: int = 1024, overwrite: bool = False,
+                 builder: str = "forebay.writer", kinds: Mapping[str, Kind] | None = None) -> None:
+        out = location(out)
+        self.out = out if "://" in out else os.path.abspath(out)
+        self.endpoint, self.group_rows, self.file_bytes, self.builder = endpoint, group_rows, file_mb << 20, builder
+        self.blobs = [c for c, t in schema.items() if isinstance(t, Blob)]
+        self.kinds = dict(kinds or {})
+        self.schema = dict(schema)
+        if not overwrite and _exists(self.out, endpoint):
+            raise FileExistsError(f"{self.out} already holds a dataset (overwrite=True replaces it)")
+        if "://" not in self.out:
+            os.makedirs(os.path.join(self.out, "data"), exist_ok=True)
+        self._pending: list[list[bytes]] = []  # per row: its blob values
+        self._groups: list[list[tuple[bytes, bytes, bytes]]] = []
+        self._group_rows: list[int] = []
+        self._size = 0
+        self._loc: dict[str, list[list[int]]] = {c: [[], [], []] for c in self.blobs}
+        self._objects: list[str] = []
+        self._scalars: dict[str, list[Any]] = {c: [] for c, t in schema.items() if not isinstance(t, Blob)}
+        self.rows = 0
+
+    def write(self, batch: Mapping[str, Any]) -> None:
+        """Append rows: column name to its values (every schema column, the same number of values each).
+
+        Raises:
+            ValueError: A column is missing, unknown, or has another number of values."""
+        missing = set(self.schema) - set(batch)
+        extra = set(batch) - set(self.schema)
+        if missing or extra:
+            raise ValueError(f"write: missing columns {sorted(missing)}, unknown {sorted(extra)}")
+        n = {len(v) for v in batch.values()}
+        if len(n) != 1:
+            raise ValueError(f"write: columns of different lengths {sorted(n)}")
+        k = n.pop()
+        for c, t in self.schema.items():
+            if not isinstance(t, Blob):
+                self._scalars[c].extend(_values(c, t, batch[c]))
+        cols = [[b"" if v is None else bytes(v) for v in batch[c]] for c in self.blobs]
+        for i in range(k):
+            self._pending.append([col[i] for col in cols])
+            if len(self._pending) == self.group_rows:
+                self._group()
+        self.rows += k
+
+    def _group(self) -> None:
+        if not self._pending:
+            return
+        group = []
+        for ci in range(len(self.blobs)):
+            vals = [r[ci] for r in self._pending]
+            offs = np.zeros(len(vals) + 1, np.int64)
+            np.cumsum([len(v) for v in vals], out=offs[1:])
+            group.append((b"".join(vals), offs.tobytes(), b""))
+            self._size += int(offs[-1])
+        self._groups.append(group)
+        self._group_rows.append(len(self._pending))
+        self._pending = []
+        if self._size >= self.file_bytes:
+            self._flush()
+
+    def _flush(self) -> None:
+        from forebay import _forebay
+        from forebay._shards import _put_file
+
+        if not self._groups:
+            return
+        if self.blobs:
+            data, ranges = _forebay.media_write(self.blobs, self._groups)
+            path = f"{self.out.rstrip('/')}/data/part-{len(self._objects):05d}.arrow"
+            _put_file(path, data, self.endpoint)
+            for ci, c in enumerate(self.blobs):
+                offs = np.frombuffer(ranges[ci][0], np.uint64).astype(np.int64).tolist()
+                lens = np.frombuffer(ranges[ci][1], np.uint64).astype(np.int64).tolist()
+                self._loc[c][0].extend([len(self._objects)] * len(offs))
+                self._loc[c][1].extend(offs)
+                self._loc[c][2].extend(lens)
+            self._objects.append(M.object_name(path))
+        self._groups, self._group_rows, self._size = [], [], 0
+
+    def finish(self) -> int:
+        """Write the remaining media and the manifest.
+
+        Returns:
+            Rows written.
+
+        Raises:
+            ValueError: No rows were written."""
+        if not self.rows:
+            raise ValueError(f"{self.out}: no rows written")
+        self._group()
+        self._flush()
+        blobs = {c: (v[0], v[1], v[2]) for c, v in self._loc.items()}
+        scalars = {c: (v if isinstance(self.schema[c], List) or self.schema[c] is str else _numbers(v, self.schema[c]))
+                   for c, v in self._scalars.items()}
+        M.write_manifest(self.out, blobs, scalars, self._objects, self.builder, None, self.endpoint,
+                         self.kinds or None)
+        return self.rows
+
+    def __enter__(self) -> Writer:
+        return self
+
+    def __exit__(self, kind: object, *_: object) -> None:
+        if kind is None:
+            self.finish()
+
+
+def write(out: str, schema: Mapping[str, ColumnType], batches: Iterable[Mapping[str, Any]],
+          endpoint: str | None = None, group_rows: int = 64, file_mb: int = 1024, overwrite: bool = False,
+          builder: str = "forebay.writer", kinds: Mapping[str, Kind] | None = None) -> int:
+    """Write a dataset from an iterable of batches (see `Writer`).
+
+    Returns:
+        Rows written."""
+    w = Writer(out, schema, endpoint, group_rows, file_mb, overwrite, builder, kinds)
+    for b in batches:
+        w.write(b)
+    return w.finish()
+
+
+def _exists(out: str, endpoint: str | None) -> bool:
+    try:
+        M.read_meta(f"{out.rstrip('/')}/_forebay", endpoint)
+    except (FileNotFoundError, ValueError):
+        return False
+    return True
+
+
+def _numbers(vals: list[Any], t: ColumnType) -> Any:
+    """A number column in its dtype; with missing values (None), float64 with NaN."""
+    if any(v is None for v in vals):
+        return np.asarray([np.nan if v is None else float(v) for v in vals], np.float64)
+    return np.asarray(vals, np.dtype(t))
+
+
+def _values(name: str, t: ColumnType, values: Any) -> list[Any]:
+    """A batch of a non-blob column as manifest values."""
+    if isinstance(t, List):
+        return [np.asarray([] if v is None else v, t.dtype) for v in values]
+    if t is str:
+        return [None if v is None else str(v) for v in values]
+    vals: list[Any] = values.tolist() if isinstance(values, np.ndarray) else list(values)
+    # (missing numbers stay None here: `finish` stores the column as float64 with NaN, the manifest's convention)
+    return vals
+
+
+__all__ = ["Blob", "ColumnType", "List", "Writer", "write"]

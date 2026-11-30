@@ -3,7 +3,7 @@
 A forebay source is a **manifest**: a few Arrow files in `<dataset>/_forebay/`. For every row, the
 manifest records where the row's bytes are (object, offset and length) and holds its scalar columns, such
 as labels, sizes and captions. Every lane reads those byte ranges directly. Most indexers write only the
-manifest and leave your files where they are, while the Lance ingesters write a new packed dataset. This
+manifest and leave your files where they are, while the ingesters write a new dataset of packed media files. This
 page covers every way to make a manifest. [Your first pipeline](../getting-started/first-pipeline.md) uses
 the first one.
 
@@ -16,16 +16,18 @@ the first one.
 | WebDataset `.tar` shards or stored `.zip` shards | [`index_shards`](#webdataset-shards) | no |
 | TFRecord, JSONL or text lines | [`index_records`](#tfrecord-and-lines) | no |
 | Hugging Face or LAION style Parquet with embedded media | [`ingest_parquet`](#parquet) | yes (media bytes, verbatim) |
-| An ImageFolder you want as one packed Lance dataset | [`ingest_images_lance`](#lance-datasets) | yes |
-| Video files you want packed, optionally re-encoded to a short GOP | [`ingest_lance`](#lance-datasets) | yes |
-| `.safetensors` latents or embeddings | [`ingest_tensors_lance`](#lance-datasets) | yes |
+| An ImageFolder you want as one packed dataset | [`ingest_images`](#writing-a-dataset) | yes |
+| Video files you want packed, optionally re-encoded to a short GOP | [`ingest_video`](#writing-a-dataset) | yes |
+| `.safetensors` latents or embeddings | [`ingest_tensors`](#writing-a-dataset) | yes |
+| Columns you have in memory (decoded frames, encoded tensors) | [`forebay.writer`](#writing-a-dataset) | yes |
+| A Lance dataset, from another tool or published | [`index_lance`](#lance-datasets) | no |
 | 3D volumes for patch training | [`ingest_volumes`](#volumes) | yes (chunked FBZC) |
 | Several indexed datasets mixed together | [`union`](#union-of-datasets) | no |
 | A folder of videos, with no indexing step at all | [`SourceKind.FOLDER`](#video-folders-without-ingest) | no |
 | Images for a quick local benchmark of IO shapes | [`build_pack`](#image-packs) | yes |
 
-As a rule of thumb, start with `index_files` or `index_table`, which copy nothing and take seconds. Pack
-into Lance when the files are many small objects on an object store, because one packed object is read with
+As a rule of thumb, start with `index_files` or `index_table`, which copy nothing and take seconds. Write a
+packed dataset when the files are many small objects on an object store, because one packed object is read with
 far fewer requests, or when you want the ingest to re-encode.
 
 Every tool on this page accepts an S3 location ([Object stores](#object-stores)).
@@ -160,20 +162,20 @@ The files are given as a glob (`dir/*.jsonl`), a list, or a `.txt` list of paths
 `python -m forebay.tools.ingest_parquet OUT_URI 'data/train-*.parquet' --blob image [--blob audio]` is for
 Hugging Face image and audio datasets and for LAION and DataComp style tables. Parquet stores binary values
 inside compressed pages, so they cannot be read as byte ranges. The ingest therefore copies the bytes of
-each `--blob` column verbatim, without re-encoding, into a packed Lance blob column. It keeps every other
+each `--blob` column verbatim, without re-encoding, into packed media files. It keeps every other
 column, such as captions, labels and ids, as an ordinary column. A blob column may be plain binary or a
 Hugging Face `{bytes, path}` struct.
 
-The ingest then builds the manifest. Numbers, booleans, strings and lists of numbers keep their type.
+The ingest writes the manifest with them. Numbers, booleans, strings and lists of numbers keep their type.
 Other column types, such as timestamps, structs and lists of strings, are stored as text.
-[`Pipeline.text`][forebay.Pipeline.text] reads captions straight from the Lance table ([Text](text.md)).
+[`Pipeline.text`][forebay.Pipeline.text] reads captions from the manifest ([Text](text.md)).
 
 ```bash
-python -m forebay.tools.ingest_parquet data/lance_pq 'data/pq/*.parquet' --blob image
+python -m forebay.tools.ingest_parquet data/pq_ds 'data/pq/*.parquet' --blob image
 ```
 
 ```python
-ds = forebay.Dataset("data/lance_pq")
+ds = forebay.Dataset("data/pq_ds")
 pipe = forebay.Pipeline(forebay.Plan(ds, batch=4, seed=0)).image(size=32).to_numpy(0)
 # image uint8 [4, 3, 32, 32]
 ```
@@ -181,65 +183,69 @@ pipe = forebay.Pipeline(forebay.Plan(ds, batch=4, seed=0)).image(size=32).to_num
 The ingest needs `pyarrow` to read the Parquet, so it is not one of the snippets the docs tests run. The
 command above was run on a toy 8-row table and iterates as shown.
 
-## Lance datasets
+## Writing a dataset
 
-A Lance dataset packs the media into a few large objects plus the manifest. On S3, one packed object read
-with ranged reads beats millions of small objects, and the ingester can transform the media on the way in.
-Lance is built into forebay: [`forebay.lance`](../reference/lance.md) writes and reads Lance datasets, and
-the `forebay-manifest` command builds a Lance dataset's manifest.
+When the media are not in files yet, or should change on the way in, forebay writes them: the media go into
+Arrow media files in `data/`, everything else into the manifest. These are the same files
+[priming](../concepts/priming.md) writes, so a written dataset reads like a primed one. A few large objects
+read by byte range beat millions of small objects on S3.
 
 | Tool | Input | Columns |
 |---|---|---|
-| `ingest_images_lance OUT ROOT` | ImageFolder tree | `image` (JPEG bytes verbatim), `label`, `width`, `height`, `source` |
-| `ingest_lance OUT FILE_OR_DIR...` | video and audio files | `media` (container bytes verbatim), `media_index`, `label`, `class`, `duration_s`, `width`, `height`, `fps`, ... |
-| `ingest_tensors_lance OUT FILE_OR_DIR...` | `.safetensors` (VAE latents, text embeddings) | one blob column per `--keys` entry, with dtype and shape in the schema metadata |
+| `ingest_images OUT ROOT` | ImageFolder tree | `image` (JPEG bytes verbatim), `label`, `width`, `height`, `source` |
+| `ingest_video OUT FILE_OR_DIR...` | video and audio files | `media` (container bytes verbatim), `media_index`, `label`, `class`, `duration_s`, `width`, `height`, `fps`, ... |
+| `ingest_tensors OUT FILE_OR_DIR...` | `.safetensors` (VAE latents, text embeddings) | one blob column per `--keys` entry, its dtype and shape recorded as the column's kind |
 
 ```bash
-python -m forebay.tools.ingest_images_lance data/lance_img data/images
-forebay-manifest data/lance_img --out data/lance_img/_forebay --blob image --column label
-
-python -m forebay.tools.ingest_tensors_lance data/lance_lat data/lat --keys latent,text
-forebay-manifest data/lance_lat --out data/lance_lat/_forebay --blob latent --blob text
+python -m forebay.tools.ingest_images data/img data/images
+python -m forebay.tools.ingest_tensors data/lat data/lat_files --keys latent,text
 ```
 
-```text
-256 images, 4 classes -> data/lance_img
-6 samples, tensors {'latent': ['float32', [4, 8, 8]], 'text': ['float32', [16]]} -> data/lance_lat
-```
+Each tool writes the manifest too, and `--endpoint` writes to an S3-compatible store. Rows are written in a
+seeded random order so that adjacent rows mix classes, which the cheaper shuffles rely on
+([Shuffling and IO cost](../concepts/shuffle.md)). `--seed -1` keeps the input order.
 
-`ingest_images_lance` and `ingest_tensors_lance` write only the Lance table, so run `forebay-manifest`
-after them, as above. `ingest_lance` and `ingest_parquet` run it themselves, and `--no-manifest` skips that
-step. Rows are written in a seeded random order so that adjacent rows mix classes, which the cheaper
-shuffles rely on ([Shuffling and IO cost](../concepts/shuffle.md)). `--seed -1` keeps the input order.
-
-`ingest_lance` can re-encode on the way in. `--gop S` puts a keyframe every S seconds, and
+`ingest_video` can re-encode on the way in. `--gop S` puts a keyframe every S seconds, and
 `--short-side N` re-encodes to H.264 with the audio copied. These are what
 [`Pipeline.explain()`][forebay.Pipeline.explain] suggests for long-GOP or oversized sources.
 `--transcode-audio flac|aac` remuxes audio that forebay cannot decode and leaves the video untouched.
 
+From Python, [`forebay.writer`](../reference/data.md#forebay.writer) writes any columns: media as
+`writer.Blob()`, lists of numbers as `writer.List(dtype)`, and numbers or strings as their NumPy dtype or `str`:
+
+```python
+from forebay import writer
+
+schema = {"image": writer.Blob(), "label": np.int64, "caption": str}
+with writer.Writer("data/ds", schema) as w:
+    w.write({"image": jpegs, "label": labels, "caption": captions})
+```
+
 These tools read real media folders and take a while, so they are not part of the docs' tested snippets.
-Both examples above were run on toy data and read back through `Pipeline.image` and `Pipeline.tensor`. The
-dataset is then opened with `forebay.Dataset("data/lance_img")`.
+The dataset is then opened with `forebay.Dataset("data/img")`.
 
-### Lance datasets written elsewhere
+## Lance datasets
 
-A Lance dataset that another tool wrote needs only its manifest. forebay indexes it in place, as it does a
-TFRecord, without copying any media:
+A Lance dataset needs only its manifest: [`forebay.lance.index`][forebay.lance.index] locates every row's
+media in the dataset's own files, as `forebay.index` does for a TFRecord, without copying anything. It
+needs pylance (`pip install 'forebay[lance]'`).
 
 ```bash
-forebay-manifest data/cinic_test.lance --blob image --column label
+python -m forebay.tools.index_lance data/cinic_test.lance --blob image --column label
 ```
 
 The media column can be a Lance blob column, or a plain binary column (`pa.binary()`) in a dataset written
 in Lance's legacy file format, as many Lance datasets published before blob columns existed are. That format
 stores a column's values as raw bytes, back to back, followed by their positions, so each row's media is one
-byte range. The Lance release of CINIC-10 indexes this way: all 90,000 rows in 0.06 s. A plain binary column in a 2.x file is
-encoded in pages and has no byte range, so the manifest build refuses it; rewrite that column as a blob
-column with [`forebay.lance.write`][forebay.lance.write].
+byte range; forebay reads those positions itself, since pylance does not expose them. The Lance release of
+CINIC-10 indexes this way: all 90,000 rows in about a second. A plain binary column in a 2.x file is encoded
+in pages and has no byte range, so the index refuses it: rewrite that column as a blob column, or
+[prime](../concepts/priming.md) the dataset. Without `--column`, every column of numbers, booleans or strings
+goes into the manifest.
 
 ## Volumes
 
-`forebay.tools.ingest_volumes` builds a Lance dataset for patch training on 3D images with label maps, such
+`forebay.tools.ingest_volumes` writes a dataset for patch training on 3D images with label maps, such
 as the Medical Segmentation Decathlon. From the command line, run
 `python -m forebay.tools.ingest_volumes OUT --msd Task09_Spleen --chunk 32`. From Python, call
 `ingest(out, [(image, label), ...], preprocess=fn)` with NIfTI paths (read through `nibabel`) or numpy
@@ -314,7 +320,7 @@ shuffle reads.
 
 A pack has no manifest and no attribute table. Without `width` and `height`, `batch["crop"]` is NaN, and
 the only label source is the ImageFolder directories, in `batch["label"]`. Use a pack to study what each
-shuffle reads with `plan_view`. For training, index the files or ingest them to Lance.
+shuffle reads with `plan_view`. For training, index the files or write a packed dataset.
 
 ## Object stores
 

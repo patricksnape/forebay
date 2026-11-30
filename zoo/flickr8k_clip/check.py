@@ -23,7 +23,7 @@ import reference  # noqa: E402
 
 uri = sys.argv[1]
 if not os.path.exists(os.path.join(uri, "_forebay")):
-    forebay.lance.build_manifest(uri, blobs=["image"], columns=["image_id"])
+    forebay.lance.index(uri, blobs=["image"], columns=["image_id", "captions"])
 r = Report("flickr8k_clip")
 B, STEPS = 32, 30
 tok = AutoTokenizer.from_pretrained(reference.Config.text_encoder_model)

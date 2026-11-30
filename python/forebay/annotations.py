@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     import pandas as pd
     import pyarrow as pa
 
-    from forebay import Dataset, Pack, lance
+    from forebay import Dataset, Pack
 
 
 #: What annotations attach to: a dataset or an image pack (both have a uri, endpoint and region).
@@ -93,24 +93,6 @@ def _endpoint(ds: _Ds) -> str | None:
     return getattr(ds, "endpoint", None)
 
 
-#: Arrow types of Lance columns that become attributes (numbers and strings).
-_LANCE_SCALARS = {"Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64", "Float32", "Float64",
-                  "Utf8", "LargeUtf8"}
-
-
-def _lance_read(ds: _Ds, columns: list[str]) -> dict[str, Any]:
-    """Columns of a Lance dataset."""
-    from forebay import _lance as L, lance
-
-    return lance.read(ds.uri, columns, L.storage_options(ds.uri, _endpoint(ds)))
-
-
-def _lance_info(ds: _Ds) -> lance.Info:
-    from forebay import _lance as L, lance
-
-    return lance.info(ds.uri, L.storage_options(ds.uri, _endpoint(ds)))
-
-
 def _manifest_scalars(ds: _Ds, text: bool = True) -> _table.Table:
     """The scalar columns of a dataset's forebay manifest, as a table in row order.
 
@@ -138,17 +120,10 @@ def _manifest_version(ds: _Ds) -> int:
         return 0
 
 
-def _is_lance(ds: _Ds) -> bool:
-    from forebay import _lance as L
-
-    return L.is_lance(ds.uri, _endpoint(ds))
-
-
 def row_keys(ds: _Ds, key: str | None = None) -> tuple[str, list[str | int]]:
     """The row-key column and the keys in row order.
 
-    The column is `key`, else `source`, else `id` (Lance datasets, or the manifest's scalar columns
-    otherwise).
+    The column is `key`, else `source`, else `id`, among the manifest's scalar columns.
 
     Args:
         ds: The dataset or pack.
@@ -160,20 +135,12 @@ def row_keys(ds: _Ds, key: str | None = None) -> tuple[str, list[str | int]]:
     Raises:
         ValueError: There is no key column.
     """
-    if _is_lance(ds):
-        names = _lance_info(ds).names
+    t = _manifest_scalars(ds)
+    names = list(t)
 
-        def get(c: str) -> list[str | int]:
-            keys: list[str | int] = _table.tolist(_lance_read(ds, [c])[c])
-            return keys
-
-    else:
-        t = _manifest_scalars(ds)
-        names = list(t)
-
-        def get(c: str) -> list[str | int]:
-            keys: list[str | int] = _table.tolist(t[c])
-            return keys
+    def get(c: str) -> list[str | int]:
+        keys: list[str | int] = _table.tolist(t[c])
+        return keys
 
     col = key or ("source" if "source" in names else "id" if "id" in names else None)
     if col is None or col not in names:
@@ -242,9 +209,9 @@ class Annotator:
         self.index = {k: i for i, k in enumerate(self.keys)}
         if len(self.index) != len(self.keys):
             raise ValueError(f"row key column {self.key!r} has duplicate values: pass a unique key=")
-        # Lance datasets: their version; other manifests (index_files / shards / records / unions):
-        # the manifest's. Sets are matched by row-key fingerprint either way.
-        self.version = _lance_info(self.ds).version if _is_lance(self.ds) else _manifest_version(self.ds)
+        # The manifest's dataset version (a Lance dataset's version when indexed from one). Sets are matched by
+        # row-key fingerprint either way.
+        self.version = _manifest_version(self.ds)
 
     def _rows_of(self, on_values: Sequence[Any], how: Match = Match.EXACT) -> tuple[NDArray, int]:
         rows = np.full(len(on_values), -1, np.int64)
@@ -819,12 +786,8 @@ def builtin_attributes(ds: _Ds) -> tuple[dict[str, NDArray], dict[str, AttrKind]
     kinds: dict[str, AttrKind] = {}
     names: dict[str, list[Any]] = {}
     cols: dict[str, Any]
-    if _is_lance(ds):
-        scalar = [n for n, typ, blob in _lance_info(ds).fields if not blob and typ in _LANCE_SCALARS]
-        cols = _lance_read(ds, scalar) if scalar else {}
-    else:
-        mt = _manifest_scalars(ds, text=False)  # (text columns are never attributes)
-        cols = {c: v for c, v in mt.items() if c != "source"}
+    mt = _manifest_scalars(ds, text=False)  # (text columns are never attributes)
+    cols = {c: v for c, v in mt.items() if c != "source"}
     for c, col in cols.items():
         if isinstance(col, np.ndarray) and col.dtype.kind in "iuf":
             idlike = c in ("label", "class", "category", "speaker", "subject", "video", "episode", "task",
@@ -958,6 +921,4 @@ def dataset_rows(ds: _Ds) -> int:
         return int(M.read_meta(ds.uri.rstrip("/") + "/_forebay", _endpoint(ds))["rows"])
     except FileNotFoundError:
         pass
-    if _is_lance(ds):
-        return int(_lance_info(ds).rows)
     return int(_manifest_scalars(ds, text=False).num_rows)

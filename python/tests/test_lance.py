@@ -1,0 +1,68 @@
+"""forebay.lance.index: a Lance dataset's media located by byte range (pylance), legacy binary and blob v2."""
+import numpy as np
+import pytest
+
+lance = pytest.importorskip("lance")
+pa = pytest.importorskip("pyarrow")
+
+import forebay  # noqa: E402
+import forebay.lance  # noqa: E402
+from forebay import _table  # noqa: E402
+from forebay.tools import _manifest as M  # noqa: E402
+
+
+def _values(uri):
+    rows = _table.read(f"{uri}/_forebay/rows.arrow")
+    objs = _table.tolist(_table.read(f"{uri}/_forebay/objects.arrow")["path"])
+    out = []
+    for i in range(len(rows["image.len"])):
+        o, off, ln = (int(rows[f"image.{k}"][i]) for k in ("object", "offset", "len"))
+        with M.open_ranged("/" + objs[o].lstrip("/")) as f:
+            f.seek(off)
+            out.append(f.read(ln))
+    return out
+
+
+def _payloads(n):
+    rng = np.random.default_rng(0)
+    # Small, medium and large values: a blob column stores them inline, packed and dedicated.
+    sizes = [rng.integers(1, 64), 70_000, 9 << 20] * (n // 3) + [5] * (n % 3)
+    return [rng.bytes(int(s)) for s in sizes]
+
+
+def test_legacy_plain_binary_columns_in_place(tmp_path):
+    vals = [bytes([i % 256]) * (i * 37 + 1) for i in range(300)]
+    t = pa.table({"image": pa.array(vals, pa.binary()), "label": pa.array([f"c{i % 4}" for i in range(300)]),
+                  "score": pa.array(np.linspace(0, 1, 300))})
+    uri = str(tmp_path / "legacy.lance")
+    lance.write_dataset(t, uri, data_storage_version="legacy", max_rows_per_group=64, max_rows_per_file=200)
+    r = forebay.lance.index(uri)
+    assert r.blobs == ["image"] and r.columns == ["label", "score"] and r.rows == 300
+    assert _values(uri) == vals
+    ds = forebay.Dataset(uri)
+    assert ds.sql("SELECT label, COUNT(*) AS n FROM labels GROUP BY label ORDER BY label")[0] == {"label": "c0",
+                                                                                                    "n": 75}
+
+
+def test_blob_v2_columns_inline_packed_and_dedicated(tmp_path):
+    vals = _payloads(7)
+    sch = pa.schema([lance.blob_field("image"), pa.field("label", pa.int64())])
+    t = pa.table([lance.blob_array(vals), pa.array(range(7))], schema=sch)
+    uri = str(tmp_path / "blob.lance")
+    lance.write_dataset(t, uri, data_storage_version="2.2")
+    r = forebay.lance.index(uri)
+    assert r.blobs == ["image"] and r.rows == 7 and r.version == 1
+    assert _values(uri) == vals
+
+
+def test_new_format_plain_binary_is_refused(tmp_path):
+    t = pa.table({"image": pa.array([b"x" * 10] * 4, pa.binary())})
+    uri = str(tmp_path / "v2.lance")
+    lance.write_dataset(t, uri, data_storage_version="2.2")
+    with pytest.raises(ValueError, match="encoded in pages"):
+        forebay.lance.index(uri)
+
+
+def test_blob_path_matches_lance():
+    # lance-core blob_path: the 32-bit id, bit-reversed, as 32 binary digits.
+    assert forebay.lance.blob_path("d", "k", 1).endswith("/k/10000000000000000000000000000000.blob")

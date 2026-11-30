@@ -25,5 +25,5 @@ done
 mkdir -p "$D/lance"
 for name in val val320 val320g05; do
   [ -d "$D/lance/$name/_forebay" ] && continue
-  (cd "$HOME" && "$PY" -m forebay.tools.ingest_lance "$D/lance/$name" "$D/$name" --workers 8 --manifest-bin "$MANIFEST_BIN")
+  (cd "$HOME" && "$PY" -m forebay.tools.ingest_video "$D/lance/$name" "$D/$name" --workers 8 --manifest-bin "$MANIFEST_BIN")
 done

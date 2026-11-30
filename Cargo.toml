@@ -10,7 +10,6 @@ members = [
     "crates/forebay-explain",
     "crates/forebay-cuda",
     "crates/forebay-audio",
-    "crates/forebay-lance",
     "crates/forebay-columns",
     "crates/forebay-encode",
     "crates/forebay-image",
@@ -19,7 +18,7 @@ members = [
     "crates/forebay-cpu",
     "python",
 ]
-# Heavy crates (lance, CUDA, python) are excluded from the default build/test set.
+# Heavy crates (CUDA, python) are excluded from the default build/test set.
 default-members = [
     "crates/forebay-core",
     "crates/forebay-io",
@@ -54,7 +53,6 @@ forebay-explain = { path = "crates/forebay-explain", version = "0.0.1" }
 forebay-image = { path = "crates/forebay-image", version = "0.0.1" }
 forebay-index = { path = "crates/forebay-index", version = "0.0.1" }
 forebay-io = { path = "crates/forebay-io", version = "0.0.1" }
-forebay-lance = { path = "crates/forebay-lance", version = "0.0.1" }
 forebay-manifest = { path = "crates/forebay-manifest", version = "0.0.1" }
 forebay-plan = { path = "crates/forebay-plan", version = "0.0.1" }
 
@@ -67,13 +65,13 @@ undocumented_unsafe_blocks = "warn"
 [profile.release]
 debug = 1
 
-# Dependencies (lance, arrow, datafusion...) without debug info: forebay's own code keeps it for
+# Dependencies (arrow, datafusion...) without debug info: forebay's own code keeps it for
 # profiling, and target/ stays tens of GB smaller.
 [profile.release.package."*"]
 debug = false
 
-# The wheel's build (`[tool.maturin] profile` in python/pyproject.toml), sized for the wheel: Lance, built into
-# the extension, is most of its code. Fat LTO over the whole extension and one codegen unit; dependencies at
+# The wheel's build (`[tool.maturin] profile` in python/pyproject.toml), sized for the wheel: DataFusion, built
+# into the extension, is most of its code. Fat LTO over the whole extension and one codegen unit; dependencies at
 # opt-level "z" except those on the data path, which stay at full speed (below); forebay's own crates at 3.
 [profile.wheel]
 inherits = "release"

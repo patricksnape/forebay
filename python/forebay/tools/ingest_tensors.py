@@ -1,15 +1,13 @@
-"""Build a forebay tensor dataset (Lance) from safetensors files.
+"""Build a forebay tensor dataset from safetensors files.
 
 E.g. cached VAE latents and text
 embeddings, one file per sample, as musubi-tuner / finetrainers write them).
 
-    python -m forebay.tools.ingest_tensors_lance OUT_URI FILE_OR_DIR... [--keys latent,text] [--seed 0]
+    python -m forebay.tools.ingest_tensors OUT_URI FILE_OR_DIR... [--keys latent,text] [--seed 0]
 
-Each tensor key becomes a packed blob column of its raw bytes (little endian, row-major); dtype and
-shape are recorded in the dataset's schema metadata (`forebay.tensors`: JSON {key: [dtype, shape]}).
-Every file must hold the listed keys with the same dtype and shape. Then build the manifest:
-
-    forebay-manifest OUT_URI --out OUT_URI/_forebay --blob latent --blob text
+Each tensor key becomes a blob column of its raw bytes (little endian, row-major), stored in the media files
+(`forebay.writer`); its dtype and shape are the column's kind (`forebay.Kind(forebay.Codec.RAW, dtype=,
+shape=)`), which the tensor lane reads. Every file must hold the listed keys with the same dtype and shape.
 """
 
 from __future__ import annotations
@@ -46,8 +44,9 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     Args:
         argv: Arguments; `None`: the process's."""
-    from forebay import lance as fl
-
+    from forebay import writer
+    from forebay.kinds import Kind
+    from forebay.options import Codec, DType
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out")
@@ -55,7 +54,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--keys", default=None, help="comma-separated tensor keys (default: all in the first file)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--rows", type=int, default=64, help="rows per write batch")
-    ap.add_argument("--storage-option", action="append", default=[], metavar="K=V")
+    ap.add_argument("--endpoint", default=None, help="object-store endpoint for an s3:// OUT_URI")
     a = ap.parse_args(argv)
     files: list[str] = []
     for p in a.inputs:
@@ -65,8 +64,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     keys = a.keys.split(",") if a.keys else None
     first = read_safetensors(files[0], keys)
     keys = keys or sorted(first)
-    spec = {k: [first[k][0], first[k][1]] for k in keys}
-    sch: dict[str, Any] = {"id": np.int64, "source": str, **{k: fl.Blob() for k in keys}}
+    spec: dict[str, tuple[str, list[int]]] = {k: (first[k][0], list(first[k][1])) for k in keys}
+    sch: dict[str, Any] = {"id": np.int64, "source": str, **{k: writer.Blob() for k in keys}}
 
     def batches() -> Iterator[dict[str, Any]]:
         for s in range(0, len(files), a.rows):
@@ -74,13 +73,13 @@ def main(argv: Sequence[str] | None = None) -> None:
             data = [read_safetensors(f, keys) for f in chunk]
             for f, d in zip(chunk, data):
                 for k in keys:
-                    if [d[k][0], d[k][1]] != spec[k]:
+                    if (d[k][0], list(d[k][1])) != spec[k]:
                         raise ValueError(f"{f}: {k} is {d[k][0]} {d[k][1]}, expected {spec[k]}")
             yield {"id": list(range(s, s + len(chunk))), "source": chunk, **{k: [d[k][2] for d in data] for k in keys}}
 
-    so = dict(kv.split("=", 1) for kv in a.storage_option)
-    fl.write(a.out, sch, batches(), mode="overwrite", storage_options=so or None,
-             metadata={"forebay.tensors": json.dumps(spec)})
+    kinds = {k: Kind(Codec.RAW, dtype=DType(spec[k][0]), shape=tuple(int(x) for x in spec[k][1])) for k in keys}
+    writer.write(a.out, sch, batches(), endpoint=a.endpoint, overwrite=True, builder="forebay.tools.ingest_tensors",
+                 kinds=kinds)
     print(f"{len(files)} samples, tensors {spec} -> {a.out}")
 
 

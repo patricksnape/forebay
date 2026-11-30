@@ -21,7 +21,7 @@ import reference  # noqa: E402
 
 uri = sys.argv[1]
 if not os.path.exists(os.path.join(uri, "_forebay")):
-    forebay.lance.build_manifest(uri, blobs=["image"], columns=["label", "filename"])
+    forebay.lance.index(uri, blobs=["image"], columns=["label", "filename"])
 r = Report("cinic10_lance")
 B, STEPS = 64, 40
 ref = reference.CustomImageDataset(reference.CLASSES, uri, transform=reference.transform_test)

@@ -189,8 +189,8 @@ global shuffle of small objects is the worst case. ImageNet was read from S3 wit
    batch rules over remote data. A dataset ingested in source order has a meaningful stored order (by
    class, speaker or video), and runs would batch near-duplicates. Prime it instead, which keeps the
    shuffle.
-2. **Pack small objects.** One object per image is one GET per image, whatever the shuffle. Ingest the data
-   into Lance or index WebDataset shards ([Getting data in](../guides/ingest.md)). `forebay.prime_for` can
+2. **Pack small objects.** One object per image is one GET per image, whatever the shuffle. Write the data
+   as a packed dataset or index WebDataset shards ([Getting data in](../guides/ingest.md)). `forebay.prime_for` can
    write `s3://` outputs.
 3. **See the cost before paying it.** `pipe.tradeoffs()` lists each candidate plan's GETs per sample, its
    estimated rate, its `$/epoch` at S3 request prices, and the diversity you give up. S3 sustains about
@@ -384,7 +384,7 @@ the code can produce, and where to go for each:
 | Use more decode threads (threads=N) (speed) | image, audio | the decode threads are busy while the loop waits, and cores are free | `forebay.tuning.Loader(threads=N)`, `forebay.tune` |
 | Image decode is CPU-bound / Audio decode is CPU-bound (cost) | image, audio | every hardware thread is busy decoding | [prime](priming.md) at the training size; `jpeg=GPU`; PCM instead of FLAC (about 10x cheaper to decode, for 2x the bytes); more cores |
 | Store the frames as FBZC and decompress them on the GPU (speed) | image | PNG decode binds | `format=forebay.ImageFormat.FBZC` |
-| Near-lossless video would store these frames ~20x smaller (cost) | image | PNG frames, and storage or IO binds | measure with `python -m forebay.tools.storage_probe`, then use HEVC 4:4:4 at CRF 10 and `ingest_lance` |
+| Near-lossless video would store these frames ~20x smaller (cost) | image | PNG frames, and storage or IO binds | measure with `python -m forebay.tools.storage_probe`, then use HEVC 4:4:4 at CRF 10 and `ingest_video` |
 | N items spilled past the batch's pinned staging (speed) | image | crops are larger than the staging assumed | `forebay.tuning.Image(staging_mb=)` |
 | Issue fewer, larger reads (a to b GETs per sample) (speed or cost) | image, audio | requests, not bandwidth, set the rate on object storage | `shuffle=forebay.Runs(k)` or `Blocks`, [prime](priming.md); the finding lists each option's GETs |
 | Bucket clips by duration (a % to b % padding) (cost) | audio | zero padding in batches | `.audio(buckets=[...])`; the finding gives the edges |
@@ -395,7 +395,7 @@ the code can produce, and where to go for each:
 | Store a downscaled copy (speed) | video | the sources are much larger than the output | re-ingest or prime downscaled |
 | Pre-crop the videos to the crop regions (speed) | video | whole frames are decoded for small crops | crop while ingesting, or store frames as JPEG rows with `.image(clips=...)` |
 | Turn on the decoded pool (speed) | video | several units decode the same clip | `forebay.tuning.Video(gpu_pool_mb=)` |
-| Ingest the folder once into a Lance dataset (speed or cost) | video | the videos are indexed on the fly on each run | `forebay.tools.ingest_lance` |
+| Ingest the folder once into a packed dataset (speed or cost) | video | the videos are indexed on the fly on each run | `forebay.tools.ingest_video` |
 | N clips skipped: codec not decodable on NVDEC; N clips shorter than requested; N items skipped / replaced (quality) | video | problems in the data | transcode; `short=forebay.Short.SKIP`; `forebay.debug(log=True)` |
 | Decompress on the GPU (or add workers); Reading binds (workers idle); The PCIe link binds (speed or cost) | patches | CPU decompression, the reads, or the link binds | `decompress=forebay.Decompress.GPU`; `Window(reuse=samples)`; a smaller dtype |
 | The PCIe link binds; Read more items at once; The store's throughput binds; Latency binds the reads; Tensors are small for object storage (speed or cost) | tensor | the link, concurrency, the store or the request size binds | `io.io_limit`; `forebay.tune` (`loader.lookahead`, `tensor.remote_window`); store several items per row; a nearer store or a local copy |

@@ -3,7 +3,7 @@ AlignmentDataset in a torch DataLoader (best num_workers; its bit-exact fast lab
 thread per worker, as its training scripts set) with and without its edge-map labels, vs forebay
 (face box decode from the JPEG, the whole augmentation in the fused kernels, heatmaps on the GPU).
 All deliver float images [32, 3, 256, 256] (BGR, [-1, 1]) and heatmaps [32, 98, 64, 64] on the GPU.
-python zoo/landmarks_rwsa/bench.py LANCE META_DIR RWSA_REPO TRAIN_TSV IMAGE_DIR"""
+python zoo/landmarks_rwsa/bench.py DATASET META_DIR RWSA_REPO TRAIN_TSV IMAGE_DIR"""
 import os
 import sys
 

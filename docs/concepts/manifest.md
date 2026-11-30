@@ -149,7 +149,8 @@ Any Arrow reader opens the tables, and nothing about them is private:
 | files (a glob, a list, a table of paths) | [`forebay.index.files`][forebay.index.files], [`forebay.index.table`][forebay.index.table] |
 | WebDataset tar / zip shards | [`forebay.index.shards`][forebay.index.shards] |
 | TFRecords, JSONL / text | [`forebay.index.tfrecord`][forebay.index.tfrecord], [`forebay.index.lines`][forebay.index.lines] |
-| a Lance dataset | its ingesters, and [`forebay.lance.build_manifest`][forebay.lance.build_manifest] for one you wrote |
+| a Lance dataset | [`forebay.lance.index`][forebay.lance.index] (needs pylance) |
+| columns in memory, or media re-encoded on the way in | [`forebay.writer`](../reference/data.md#forebay.writer) and the `ingest_*` tools |
 | a primed dataset | [`forebay.prime`][forebay.prime], [`forebay.prime_for`][forebay.prime_for] |
 
 [Getting data in](../guides/ingest.md) has each in detail.

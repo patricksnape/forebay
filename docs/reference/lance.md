@@ -4,18 +4,10 @@
     options:
       members: false
 
-::: forebay.lance.Writer
+::: forebay.lance.index
 
-::: forebay.lance.write
+::: forebay.lance.Indexed
 
-::: forebay.lance.info
+::: forebay.lance.legacy_binary_ranges
 
-::: forebay.lance.Info
-
-::: forebay.lance.read
-
-::: forebay.lance.build_manifest
-
-::: forebay.lance.Blob
-
-::: forebay.lance.List
+::: forebay.lance.blob_path

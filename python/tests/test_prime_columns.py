@@ -6,7 +6,7 @@ import pytest
 from PIL import Image
 
 import forebay
-import forebay.lance as L
+from forebay import writer
 
 
 def test_prime_for_skips_unread_columns(tmp_path):
@@ -19,10 +19,10 @@ def test_prime_for_skips_unread_columns(tmp_path):
         Image.fromarray(rng.integers(0, 255, (40, 48, 3), np.uint8)).save(b, "JPEG", quality=80)
         jpgs.append(b.getvalue())
         aux.append(rng.bytes(5000))
-    src = str(tmp_path / "src.lance")
-    with L.Writer(src, {"image": L.Blob(), "aux": L.Blob(), "label": np.int64}) as w:
+    src = str(tmp_path / "src")
+    with writer.Writer(src, {"image": writer.Blob(), "aux": writer.Blob(), "label": np.int64},
+                       kinds={"image": forebay.Kind(forebay.Codec.JPEG, forebay.Role.IMAGE)}) as w:
         w.write({"image": jpgs, "aux": aux, "label": [i % 4 for i in range(64)]})
-    L.build_manifest(src, blobs=["image", "aux"], columns=["label"])
 
     pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(src), batch=16, seed=0)).image(size=32)
     out = str(tmp_path / "prime")

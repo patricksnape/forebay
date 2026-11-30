@@ -271,8 +271,8 @@ class Multi(Option):
 
 class SourceKind(Option):
     """What a data source is (`Dataset.kind`, `Pack.kind`)."""
-    LANCE = "lance"
-    """An ingested Lance dataset (`Dataset.kind`)."""
+    MANIFEST = "manifest"
+    """A dataset with a forebay manifest: indexed in place, written, primed or a Lance dataset (`Dataset.kind`)."""
     FOLDER = "folder"
     """A plain folder of videos, local or `s3://`, with no ingest step (`Dataset.kind`)."""
     PACK = "pack"

@@ -4,6 +4,18 @@
 
 ::: forebay.Pack
 
+::: forebay.writer
+    options:
+      members: false
+
+::: forebay.writer.Writer
+
+::: forebay.writer.write
+
+::: forebay.writer.Blob
+
+::: forebay.writer.List
+
 ::: forebay.build_pack
 
 ::: forebay.UnitTable

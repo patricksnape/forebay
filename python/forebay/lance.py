@@ -1,242 +1,315 @@
-"""Lance datasets: write them with blob columns, read their columns and build their forebay manifests.
-
-forebay's Lance ingesters and `forebay.prime` use this module; it is built into forebay's extension.
+"""Index a Lance dataset in place: a forebay manifest over its media, read by byte range.
 
 ```python
-import numpy as np
-import forebay.lance
-
-schema = {"image": forebay.lance.Blob(), "label": np.int64, "caption": str, "boxes": forebay.lance.List(np.float32)}
-with forebay.lance.Writer("data/ds.lance", schema) as w:
-    w.write({"image": [jpeg0, jpeg1], "label": [3, 7], "caption": ["a", "b"], "boxes": [[0, 0, 4, 4], []]})
-forebay.lance.build_manifest("data/ds.lance", blobs=["image"], columns=["label"])
+forebay.lance.index("s3://bucket/train.lance", endpoint=E)       # writes s3://bucket/train.lance/_forebay
+pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset("s3://bucket/train.lance", endpoint=E), batch=256))
 ```
 
-A column's type is a NumPy dtype (`np.int64`, `np.float32`, `bool`, ...), `str`, `forebay.lance.List(dtype)` (lists of numbers)
-or `forebay.lance.Blob()` (binary payloads, stored in packed files that forebay reads by byte range). `None` values are
-missing. Storage options (`aws_endpoint`, ...) are Lance's.
+Blob columns (`lance.blob.v2`) are located from their descriptors: inline values in the data files, packed and
+dedicated blob files beside them, external URIs. Plain binary columns of legacy (0.x, "v1") data files are
+located from the files' position arrays, which pylance does not expose, so forebay reads them itself; plain
+binary columns of newer files are encoded in pages and cannot be read by byte range (re-write them as blob
+columns, or `forebay.prime` the dataset). Every other column of numbers, booleans or strings, and lists of
+numbers or strings, goes into the manifest, where plans, attributes and `Pipeline.text` read them.
+
+Needs pylance: `pip install 'forebay[lance]'`.
 """
 from __future__ import annotations
 
 import os
-import tempfile
-from collections.abc import Iterable, Mapping, Sequence
+import struct
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 
-from forebay import _table
-from forebay._forebay import lance as _native
+from forebay._paths import location
+from forebay.tools import _manifest as M
+
+#: Lance blob v2 descriptor kinds (lance-core `BlobKind`).
+_INLINE, _PACKED, _DEDICATED, _EXTERNAL = 0, 1, 2, 3
 
 
 @dataclass(frozen=True)
-class Blob:
-    """A column of binary payloads (images, video, tensors), kept in packed files read by byte range."""
-
-
-@dataclass(frozen=True)
-class List:
-    """A column of lists of numbers of `dtype` (e.g. keyframe times, boxes).
-
-    Args:
-        dtype: The element type."""
-
-    dtype: Any
-
-
-ColumnType = Any
-"""A NumPy dtype, `str`, `List(dtype)` or `Blob()`."""
-
-
-@dataclass(frozen=True)
-class Info:
-    """A Lance dataset's shape.
+class Indexed:
+    """What `index` wrote.
 
     Attributes:
-        rows: Rows.
-        version: The dataset version.
-        fragments: Data fragments.
-        fields: `(name, Arrow type, is a blob column)` per column.
+        rows: Rows indexed.
+        blobs: The media columns, located by byte range.
+        columns: The other columns, copied into the manifest.
+        objects: Files the rows' media live in.
+        version: The Lance dataset version indexed.
+        manifest: Where the manifest was written.
     """
 
     rows: int
+    blobs: list[str]
+    columns: list[str]
+    objects: int
     version: int
-    fragments: int
-    fields: tuple[tuple[str, str, bool], ...]
-
-    @property
-    def names(self) -> list[str]:
-        """Column names."""
-        return [f[0] for f in self.fields]
+    manifest: str
 
 
-def _spec(name: str, t: ColumnType) -> tuple[str, str, str | None, bool]:
-    if isinstance(t, Blob):
-        return (name, "blob", None, True)
-    if isinstance(t, List):
-        return (name, "list", np.dtype(t.dtype).name, True)
-    if t is str:
-        return (name, "str", None, True)
-    return (name, "num", np.dtype(t).name, True)
+def storage_options(uri: str, endpoint: str | None = None) -> dict[str, str] | None:
+    """Return the storage options pylance needs for `uri`.
 
-
-def _valid(values: Sequence[Any]) -> bytes | None:
-    if all(v is not None for v in values):
+    They are an S3 `endpoint`, and the process's AWS credentials as forebay's other S3 reads use them."""
+    if not uri.startswith("s3://"):
         return None
-    return bytes(int(v is not None) for v in values)
+    opts: dict[str, str] = {}
+    if endpoint:
+        opts["aws_endpoint"] = endpoint
+        opts["allow_http"] = "true" if endpoint.startswith("http://") else "false"
+    for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_REGION", "AWS_DEFAULT_REGION"):
+        if os.environ.get(k):
+            opts[k.lower()] = os.environ[k]
+    return opts or None
 
 
-def _tuple(name: str, t: ColumnType, values: Any) -> tuple[Any, ...]:
-    if isinstance(t, Blob):
-        parts = [b"" if v is None else bytes(v) for v in values]
-        offs = np.zeros(len(parts) + 1, np.int64)
-        np.cumsum([len(p) for p in parts], out=offs[1:])
-        return ("blob", b"".join(parts), offs.tobytes(), True)
-    if isinstance(t, List):
-        vals = list(values)
-        arrays = [np.asarray([] if v is None else v, t.dtype) for v in vals]
-        flat = np.concatenate(arrays) if arrays else np.zeros(0, t.dtype)
-        offs = np.zeros(len(arrays) + 1, np.int64)
-        np.cumsum([len(a) for a in arrays], out=offs[1:])
-        dt = np.dtype(t.dtype)
-        return ("list", dt.name, np.ascontiguousarray(flat, dt.newbyteorder("<")).tobytes(), offs.tobytes(), True,
-                _valid(vals))
-    if t is str:
-        return ("str", [None if v is None else str(v) for v in values], True)
-    dt = np.dtype(t)
-    if isinstance(values, np.ndarray) and values.dtype != object:
-        a, valid = values.astype(dt), None
-    else:
-        vals = list(values)
-        valid = _valid(vals)
-        a = np.asarray([0 if v is None else v for v in vals], dt)
-    if dt.kind == "b":
-        return ("num", "bool", a.astype(np.uint8).tobytes(), True, valid)
-    return ("num", dt.name, np.ascontiguousarray(a, dt.newbyteorder("<")).tobytes(), True, valid)
+def _pylance() -> Any:
+    try:
+        import lance
+    except ImportError as e:  # pragma: no cover (an optional dependency)
+        raise ImportError("forebay.lance needs pylance: pip install 'forebay[lance]'") from e
+    return lance
 
 
-class Writer:
-    """A streaming write of a Lance dataset (a context manager: `finish()` on leaving the block).
+def index(uri: str, blobs: Sequence[str] | None = None, columns: Sequence[str] | None = None, out: str | None = None,
+          version: int | None = None, endpoint: str | None = None, batch_rows: int = 65536) -> Indexed:
+    """Write a forebay manifest for a Lance dataset, which stays where it is.
 
     Args:
-        uri: Where to write (a local path or `s3://bucket/prefix`).
-        schema: Column name to type, in order (see the module docs).
-        mode: `"create"`, `"append"` or `"overwrite"`.
-        storage_options: Lance storage options (`aws_endpoint`, `aws_region`, ...).
-        max_rows_per_file: Rows per data fragment; `None`: Lance's default.
-        metadata: Key-value metadata stored in the dataset's schema.
+        uri: The Lance dataset (local path or `s3://`).
+        blobs: The media columns (default: every blob column and plain binary column).
+        columns: The other columns to copy into the manifest (default: every column of numbers, booleans or
+            strings, or lists of numbers or strings).
+        out: Where to write the manifest (default: `<uri>/_forebay`).
+        version: The Lance version to index (default: the latest).
+        endpoint: The S3 endpoint for an S3-compatible store.
+        batch_rows: Rows per scan batch.
+
+    Returns:
+        What was indexed.
+
+    Raises:
+        ValueError: A media column is neither a blob column nor a plain binary column of a legacy data file.
     """
+    import pyarrow as pa
 
-    def __init__(self, uri: str, schema: Mapping[str, ColumnType], mode: str = "create",
-                 storage_options: Mapping[str, str] | None = None, max_rows_per_file: int | None = None,
-                 metadata: Mapping[str, str] | None = None) -> None:
-        self.schema = dict(schema)
-        self._w = _native.Writer(uri, [_spec(n, t) for n, t in self.schema.items()], mode,
-                                 None if storage_options is None else dict(storage_options), max_rows_per_file,
-                                 None if metadata is None else dict(metadata))
-        self.rows = self.version = 0
+    lance = _pylance()
+    uri = location(uri)
+    if "://" not in uri:
+        uri = os.path.abspath(uri)
+    so = storage_options(uri, endpoint)
+    ds = lance.dataset(uri, version=version, storage_options=so)
+    schema = ds.schema
+    ids = {f.name(): f.id() for f in ds.lance_schema.fields()}
 
-    def write(self, batch: Mapping[str, Any]) -> None:
-        """Write one batch: column name to its values (every schema column).
+    def is_blob(f: pa.Field) -> bool:
+        return "blob" in str(f.type) or bool((f.metadata or {}).get(b"lance-encoding:blob"))
 
-        Args:
-            batch: The columns."""
-        missing = [n for n in self.schema if n not in batch]
-        if missing:
-            raise ValueError(f"batch lacks columns {missing}")
-        self._w.write([(n, _tuple(n, t, batch[n])) for n, t in self.schema.items()])
+    def is_binary(f: pa.Field) -> bool:
+        return bool(pa.types.is_binary(f.type) or pa.types.is_large_binary(f.type))
 
-    def finish(self) -> tuple[int, int]:
-        """Finish the write.
+    def is_scalar(t: pa.DataType) -> bool:
+        if pa.types.is_list(t) or pa.types.is_large_list(t):
+            v = t.value_type
+            return bool(pa.types.is_integer(v) or pa.types.is_floating(v) or pa.types.is_string(v)
+                        or pa.types.is_large_string(v))
+        return bool(pa.types.is_integer(t) or pa.types.is_floating(t) or pa.types.is_boolean(t)
+                    or pa.types.is_string(t) or pa.types.is_large_string(t))
 
-        Returns:
-            `(rows, version)` of the dataset written."""
-        self.rows, self.version = self._w.finish()
-        return self.rows, self.version
+    media = list(blobs) if blobs is not None else [f.name for f in schema if is_blob(f) or is_binary(f)]
+    scal = (list(columns) if columns is not None
+            else [f.name for f in schema if f.name not in media and is_scalar(f.type)])
+    data_dir = f"{uri.rstrip('/')}/data"
+    frags = {fr.fragment_id: fr.metadata for fr in ds.get_fragments()}
+    # Per media column and fragment: its data file, and for legacy binary columns every row's byte range.
+    file_of: dict[str, dict[int, Any]] = {}
+    legacy: dict[str, dict[int, list[tuple[int, int]]]] = {}
+    for c in media:
+        f = schema.field(c)
+        file_of[c] = {}
+        for fid, md in frags.items():
+            df = next((d for d in md.files if ids[c] in list(d.fields)), None)
+            if df is None:
+                raise ValueError(f"{uri}: fragment {fid} has no data file for {c}")
+            file_of[c][fid] = df
+        if is_blob(f):
+            continue
+        if not is_binary(f):
+            raise ValueError(f"{c} is not a blob or binary column ({f.type})")
+        legacy[c] = {}
+        for fid, df in file_of[c].items():
+            if df.file_major_version != 0 or df.base_id is not None:
+                raise ValueError(
+                    f"{c} is a plain binary column in a Lance {df.file_major_version}.{df.file_minor_version} data "
+                    "file, whose values are encoded in pages and cannot be read as byte ranges; write it as a blob "
+                    "column, or forebay.prime the dataset")
+            legacy[c][fid] = legacy_binary_ranges(f"{data_dir}/{df.path}", ids[c], list(df.fields), endpoint)
+    objects: list[str] = []
+    obj_id: dict[str, int] = {}
 
-    def __enter__(self) -> Writer:
-        return self
+    def oid(path: str) -> int:
+        if path not in obj_id:
+            obj_id[path] = len(objects)
+            objects.append(path)
+        return obj_id[path]
 
-    def __exit__(self, kind: object, *_: object) -> None:
-        if kind is None:
-            self.finish()
-
-
-def write(uri: str, schema: Mapping[str, ColumnType], batches: Iterable[Mapping[str, Any]], mode: str = "create",
-          storage_options: Mapping[str, str] | None = None, max_rows_per_file: int | None = None,
-          metadata: Mapping[str, str] | None = None) -> tuple[int, int]:
-    """Write `batches` as a Lance dataset (see `Writer`).
-
-    Args:
-        uri: Where to write.
-        schema: Column name to type.
-        batches: Batches of columns.
-        mode: `"create"`, `"append"` or `"overwrite"`.
-        storage_options: Lance storage options.
-        max_rows_per_file: Rows per data fragment.
-        metadata: Key-value metadata stored in the dataset's schema.
-
-    Returns:
-        `(rows, version)`."""
-    w = Writer(uri, schema, mode, storage_options, max_rows_per_file, metadata)
-    for b in batches:
-        w.write(b)
-    return w.finish()
-
-
-def info(uri: str, storage_options: Mapping[str, str] | None = None) -> Info:
-    """Return the shape of the Lance dataset at `uri`.
-
-    Args:
-        uri: The dataset.
-        storage_options: Lance storage options."""
-    d = _native.info(uri, None if storage_options is None else dict(storage_options))
-    return Info(int(d["rows"]), int(d["version"]), int(d["fragments"]), tuple(tuple(f) for f in d["fields"]))
-
-
-def read(uri: str, columns: Sequence[str], storage_options: Mapping[str, str] | None = None) -> dict[str, Any]:
-    """Read non-blob columns of the Lance dataset at `uri`, in row order.
-
-    Args:
-        uri: The dataset.
-        columns: The columns.
-        storage_options: Lance storage options.
-
-    Returns:
-        Column name to a NumPy array (numbers; integers with missing values as float64 with NaN), a list of
-        strings, a list of lists of strings (lists of strings), or an object array of NumPy arrays (lists of
-        numbers)."""
-    raw = _native.read(uri, list(columns), None if storage_options is None else dict(storage_options))
-    return {k: _table.from_tuple(v) for k, v in raw.items()}
-
-
-def build_manifest(uri: str, blobs: Sequence[str], columns: Sequence[str] = (), out: str | None = None,
-                   version: int | None = None, storage_options: Mapping[str, str] | None = None,
-                   endpoint: str | None = None) -> dict[str, Any]:
-    """Build the forebay manifest of the Lance dataset at `uri`.
-
-    Args:
-        uri: The dataset.
-        blobs: The blob columns whose byte ranges forebay reads.
-        columns: Columns carried into the manifest (labels, sizes, durations: what plans and attributes use).
-        out: Where to write it; `None`: `<uri>/_forebay`. A remote `out` (s3://) is built locally, then uploaded.
-        version: The dataset version to pin; `None`: the latest.
-        storage_options: Lance storage options.
-        endpoint: The S3 endpoint for uploading a remote `out` (as `forebay.Dataset(endpoint=)`).
-
-    Returns:
-        The build's statistics (rows, objects, fragments, dataset_version, bytes, seconds)."""
-    out = out or uri.rstrip("/") + "/_forebay"
-    so = None if storage_options is None else dict(storage_options)
-    if "://" not in out:
-        return dict(_native.build_manifest(uri, out, list(blobs), list(columns), version, so))
-    with tempfile.TemporaryDirectory(prefix="forebay-manifest-") as d:
-        stats = dict(_native.build_manifest(uri, d, list(blobs), list(columns), version, so))
-        for name in sorted(os.listdir(d)):
-            with open(os.path.join(d, name), "rb") as f:
-                _table.put(f"{out.rstrip('/')}/{name}", f.read(), endpoint)
-    return stats
+    loc: dict[str, list[list[int]]] = {c: [[], [], []] for c in media}
+    vals: dict[str, list[Any]] = {c: [] for c in scal}
+    scan_cols = scal + [c for c in media if c not in legacy]
+    sc = ds.scanner(columns=scan_cols, with_row_address=True, scan_in_order=True, batch_size=batch_rows)
+    for b in sc.to_batches():
+        addr = b.column("_rowaddr").to_numpy()
+        frag, off = (addr >> 32).astype(np.int64), (addr & 0xFFFFFFFF).astype(np.int64)
+        for c in media:
+            o, s, n = loc[c]
+            if c in legacy:
+                for fi, ri in zip(frag.tolist(), off.tolist()):
+                    start, ln = legacy[c][fi][ri]
+                    o.append(oid(f"{data_dir}/{file_of[c][fi].path}"))
+                    s.append(start)
+                    n.append(ln)
+                continue
+            d = b.column(c)
+            kind = d.field("kind").to_numpy()
+            pos = d.field("position").to_numpy().astype(np.int64)
+            size = d.field("size").to_numpy().astype(np.int64)
+            bid = d.field("blob_id").to_numpy()
+            buri = d.field("blob_uri").to_pylist()
+            for i, fi in enumerate(frag.tolist()):
+                path = file_of[c][fi].path
+                k = int(kind[i])
+                if k == _INLINE:
+                    o.append(oid(f"{data_dir}/{path}"))
+                    s.append(int(pos[i]))
+                elif k in (_PACKED, _DEDICATED):
+                    o.append(oid(blob_path(data_dir, path.removesuffix(".lance"), int(bid[i]))))
+                    s.append(int(pos[i]) if k == _PACKED else 0)
+                elif k == _EXTERNAL and buri[i]:
+                    o.append(oid(buri[i]))
+                    s.append(int(pos[i]))
+                else:
+                    raise ValueError(f"{c}: blob kind {k} at row address {int(addr[i])} cannot be located")
+                n.append(int(size[i]))
+        for c in scal:
+            col = b.column(c)
+            t = col.type
+            if (pa.types.is_list(t) or pa.types.is_large_list(t)) and (
+                    pa.types.is_string(t.value_type) or pa.types.is_large_string(t.value_type)):
+                vals[c].extend(col.to_pylist())  # (lists of strings: several captions per row)
+            elif pa.types.is_list(t) or pa.types.is_large_list(t):
+                vals[c].extend(np.asarray([] if v is None else v) for v in col.to_pylist())
+            elif pa.types.is_string(t) or pa.types.is_large_string(t):
+                vals[c].extend(col.to_pylist())
+            else:
+                vals[c].append(col.to_numpy(zero_copy_only=False))
+    scalars: dict[str, Any] = {}
+    for c in scal:
+        v = vals[c]
+        scalars[c] = np.concatenate(v) if v and isinstance(v[0], np.ndarray) and v[0].ndim == 1 and not (
+            pa.types.is_list(schema.field(c).type) or pa.types.is_large_list(schema.field(c).type)) else v
+    rows = len(loc[media[0]][0]) if media else ds.count_rows()
+    names = [M.object_name(p) for p in objects]
+    dest = M.write_manifest(uri, {c: (v[0], v[1], v[2]) for c, v in loc.items()}, scalars, names,
+                            f"forebay.lance (pylance {lance.__version__})", out, endpoint, None, int(ds.version))
+    return Indexed(rows=rows, blobs=media, columns=scal, objects=len(objects), version=int(ds.version),
+                   manifest=dest)
 
 
-__all__ = ["Blob", "List", "Info", "Writer", "write", "info", "read", "build_manifest"]
+def blob_path(data_dir: str, data_file_key: str, blob_id: int) -> str:
+    """Where Lance keeps a packed or dedicated blob file (lance-core `blob_path`)."""
+    rev = int(f"{blob_id & 0xFFFFFFFF:032b}"[::-1], 2)
+    return f"{data_dir}/{data_file_key}/{rev:032b}.blob"
+
+
+# ---------------------------------------------------------------------------------------------
+# legacy (0.x) data files
+
+def _varint(b: bytes, i: int) -> tuple[int, int]:
+    x = shift = 0
+    while True:
+        c = b[i]
+        i += 1
+        x |= (c & 0x7F) << shift
+        if c < 0x80:
+            return x, i
+        shift += 7
+
+
+def _metadata(msg: bytes) -> tuple[list[int], int]:
+    """Return `(batch_offsets, page_table_position)` of a legacy file's `Metadata` protobuf.
+
+    Its fields are 1: the manifest position, 2: batch_offsets, 3: page_table_position."""
+    offsets: list[int] = []
+    page_table = -1
+    i = 0
+    while i < len(msg):
+        key, i = _varint(msg, i)
+        field, wire = key >> 3, key & 7
+        if wire == 0:
+            v, i = _varint(msg, i)
+            if field == 2:
+                offsets.append(v)
+            elif field == 3:
+                page_table = v
+        elif wire == 2:
+            n, i = _varint(msg, i)
+            if field == 2:  # packed batch_offsets
+                end = i + n
+                while i < end:
+                    v, i = _varint(msg, i)
+                    offsets.append(v)
+            else:
+                i += n
+        elif wire == 1:
+            i += 8
+        elif wire == 5:
+            i += 4
+        else:
+            raise ValueError(f"legacy Lance metadata: wire type {wire}")
+    return offsets, page_table
+
+
+def legacy_binary_ranges(path: str, field_id: int, fields: Sequence[int], endpoint: str | None = None
+                         ) -> list[tuple[int, int]]:
+    """Every row's `(start, length)` in a legacy (0.x) Lance data file for the plain binary field `field_id`.
+
+    The legacy format writes each batch of a binary column as its values, back to back, followed by `rows + 1`
+    little-endian i64 absolute positions; the page table (`(position, length)` i64 pairs per field and batch) points
+    at those positions. Only the footer, the metadata, the page table and the position arrays are read.
+
+    Raises:
+        ValueError: The file is not a legacy Lance file, or a range is invalid."""
+    with M.open_ranged(path, endpoint) as f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        f.seek(size - 16)
+        meta_pos, major, minor, magic = struct.unpack("<qHH4s", f.read(16))
+        if magic != b"LANC" or major != 0:
+            raise ValueError(f"{path}: not a legacy Lance data file (version {major}.{minor})")
+        f.seek(meta_pos)
+        raw = f.read(size - 16 - meta_pos)
+        (n,) = struct.unpack("<I", raw[:4])
+        offsets, page_table = _metadata(raw[4:4 + n])
+        if page_table < 0:
+            raise ValueError(f"{path}: no page table in the legacy metadata")
+        batches = len(offsets) - 1 if offsets and offsets[0] == 0 else len(offsets)
+        lo = min(fields)
+        f.seek(page_table + ((field_id - lo) * batches) * 16)
+        pages = np.frombuffer(f.read(batches * 16), "<i8").reshape(batches, 2)
+        out: list[tuple[int, int]] = []
+        for b, (ppos, rows) in enumerate(pages.tolist()):
+            f.seek(int(ppos))
+            p = np.frombuffer(f.read((int(rows) + 1) * 8), "<i8")
+            ln = np.diff(p)
+            if (p[:-1] < 0).any() or (ln < 0).any() or (ln >= 1 << 32).any():
+                raise ValueError(f"{path}: batch {b} of field {field_id} has an invalid value range")
+            out.extend(zip(p[:-1].tolist(), ln.tolist()))
+    return out
+
+
+__all__ = ["Indexed", "blob_path", "index", "legacy_binary_ranges", "storage_options"]

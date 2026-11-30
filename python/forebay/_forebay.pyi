@@ -32,7 +32,7 @@ _IngestValue: TypeAlias = str | int | float | bool | list[float]
 _DrawValue: TypeAlias = _Arr | int | bool | tuple[float, float, float]
 
 class _VideoFacts(TypedDict):
-    source: Literal["lance", "folder"]
+    source: Literal["manifest", "folder"]
     videos: int
     units: int
     objects: int
@@ -53,7 +53,7 @@ __all__ = [
     "ExprKind", "ExprOp", "ShapeItem", "BindKind", "Binding", "OutputSpec", "Launch", "KernelSpec", "BoxBlur",
     "Noise", "NoiseDist", "MosaicSpec", "mixup_draws", "GeoOp", "WarpFlag", "Role", "Jitter", "Gamma", "Blur",
     "Erase", "Occlude", "Normalize", "AugSpec", "RaSpec", "EraseMode", "AugFlag", "RaKind", "LutOp", "RaOp",
-    "randaugment_draws", "augment_draws", "Tokenizer", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count", "cuda_probe", "store_get", "store_put", "store_list", "store_size", "store_delete", "store_get_range", "arrow_decode", "arrow_encode", "arrow_text_files", "lance", "encode_video", "transcode_audio", "host_memory", "decode_video_frames", "image_size", "transcode_image", "decode_image",
+    "randaugment_draws", "augment_draws", "Tokenizer", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count", "cuda_probe", "store_get", "store_put", "store_list", "store_size", "store_delete", "store_get_range", "arrow_decode", "arrow_encode", "arrow_text_files", "encode_video", "transcode_audio", "host_memory", "decode_video_frames", "image_size", "transcode_image", "decode_image",
     "register_triton_kernel", "triton_kernel_source", "nvtx_enabled", "nvtx_push", "nvtx_pop", "trace_dump",
     "trace_start", "trace_record", "encode_blob", "manifest_open", "decode_blob", "png_to_fbzc", "decode_lossless",
     "GpuTensor", "HostTensor", "EpochOrders", "DeviceView", "ImageLane", "ImagePlanner", "AudioPlanner", "VideoPlanner", "TensorPlanner",
@@ -1710,14 +1710,11 @@ def quiesce() -> None: ...
 # --- host memory where there is no /proc (src/host.rs; forebay.host)
 def host_memory() -> tuple[int | None, int | None]: ...
 
-# --- video encoding (src/encode.rs; forebay.tools.ingest_lance.encode_video and prime wrap them)
+# --- video encoding (src/encode.rs; forebay.tools.ingest_video.encode_video and prime wrap them)
 def encode_video(src: _Path, dst: _Path, gop: float | None, short_side: int | None, crf: int, encoder: str,
                  preset: str, ffmpeg: _Path) -> None: ...
 def transcode_audio(src: _Path, dst: _Path, codec: str, ffmpeg: _Path) -> None: ...
 def decode_video_frames(data: bytes, k: int, size: tuple[int, int] | None = ...) -> list[tuple[bytes, int, int]]: ...
-
-# --- Lance datasets (crates/forebay-lance/src/py.rs; forebay.lance wraps them, with their types)
-lance: ModuleType
 
 # --- objects and Arrow tables (src/table.rs; forebay._table wraps them)
 def store_get(uri: str, endpoint: str | None = ...) -> bytes:

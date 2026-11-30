@@ -42,14 +42,13 @@ only after that work. `.to_numpy()` copies each batch to the host (for inspectio
 | `crates/forebay-index` | ingest-time video/audio packet index |
 | `crates/forebay-cuda` | NVDEC decode, GPU transforms, DLPack |
 | `crates/forebay-audio` | CPU audio decode and cutting |
-| `crates/forebay-lance` | Lance datasets: manifests, and the bindings behind `forebay.lance` |
 | `crates/forebay-columns` | columns between Python and Arrow (no pyarrow) |
 | `python/` | Python package (`pip install ./python`) |
 | `bench/` | benchmarks and design spikes |
 
 ## Development
 ```sh
-cargo test                    # default members: no CUDA, no Lance
+cargo test                    # default members: no CUDA
 pip install -e ./python       # builds the extension with maturin (needs FFmpeg + libjpeg-turbo 3: docs/development/building.md)
 FOREBAY_GPU_TESTS=1 cargo test -p forebay-cuda --release          # GPU tests (need ffmpeg with NVENC/NVDEC)
 FOREBAY_GPU_TESTS=1 pytest python/tests

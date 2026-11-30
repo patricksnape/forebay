@@ -36,8 +36,6 @@ rayon = "1"
 arrow = { version = "58", default-features = false, features = ["ipc", "ipc_compression"] }
 forebay-io = { workspace = true, features = ["object-store"] }
 forebay-columns = { workspace = true }
-# Lance datasets (forebay._forebay.lance): writing, reading, manifests.
-forebay-lance = { workspace = true, features = ["python"] }
 # Video encoding (src/encode.rs): x264 through an ffmpeg program; NVENC in-process (an NVIDIA GPU).
 forebay-encode = { workspace = true, features = ["libav"] }
 # The one SQL engine (src/sql.rs): plan_view queries, where filters, Dataset.sql.
