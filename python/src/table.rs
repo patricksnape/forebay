@@ -301,6 +301,51 @@ fn arrow_decode<'py>(
     Ok(out)
 }
 
+/// A media file's bytes and, per column, `(offsets, lengths)` of its rows (little-endian uint64 bytes).
+type MediaWritten<'py> = (
+    Bound<'py, PyBytes>,
+    Vec<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)>,
+);
+
+/// A primed media file (`forebay_manifest::write_media`): `groups` are row groups, each a list per column of
+/// `(values, offsets)` (bytes; offsets little-endian int64, rows + 1). Returns the file's bytes and per column
+/// `(offsets, lengths)` of its rows in the file (little-endian uint64 bytes).
+#[pyfunction]
+fn media_write<'py>(
+    py: Python<'py>,
+    names: Vec<String>,
+    groups: Vec<Vec<(Vec<u8>, Vec<u8>)>>,
+) -> PyResult<MediaWritten<'py>> {
+    let groups: Vec<forebay_manifest::MediaGroup> = groups
+        .into_iter()
+        .map(|g| {
+            g.into_iter()
+                .map(|(v, o)| {
+                    let offs: Vec<i64> = o
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .map(|x| i64::from_le_bytes(*x))
+                        .collect();
+                    (v, offs)
+                })
+                .collect()
+        })
+        .collect();
+    let (bytes, ranges) = py
+        .detach(|| forebay_manifest::write_media(&names, &groups))
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let out = ranges
+        .iter()
+        .map(|r| {
+            let o: Vec<u8> = r.iter().flat_map(|x| x.0.to_le_bytes()).collect();
+            let l: Vec<u8> = r.iter().flat_map(|x| x.1.to_le_bytes()).collect();
+            (PyBytes::new(py, &o), PyBytes::new(py, &l))
+        })
+        .collect();
+    Ok((PyBytes::new(py, &bytes), out))
+}
+
 /// Encode columns `[(name, column)]` (the module docs' forms) as an Arrow IPC file, zstd-compressed, in batches
 /// of `batch_rows`; `metadata` goes into the schema.
 #[pyfunction]
@@ -427,5 +472,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(store_get_range, m)?)?;
     m.add_function(wrap_pyfunction!(arrow_decode, m)?)?;
     m.add_function(wrap_pyfunction!(arrow_encode, m)?)?;
+    m.add_function(wrap_pyfunction!(media_write, m)?)?;
     Ok(())
 }

@@ -288,6 +288,80 @@ fn decode_ipc(buf: Buffer) -> Result<Vec<RecordBatch>, ManifestError> {
     Ok(out)
 }
 
+/// Per media column, each row's `(offset, length)` in a media file.
+pub type MediaRanges = Vec<Vec<(u64, u64)>>;
+
+/// One row group of a media file: per column, the rows' values back to back and their `rows + 1` offsets.
+pub type MediaGroup = Vec<(Vec<u8>, Vec<i64>)>;
+
+/// Write a primed media file: Arrow IPC, one record batch per row group, uncompressed `LargeBinary` columns
+/// named `names`, so every value is a plain byte range of the file.
+///
+/// Returns the file's bytes and, per column, each row's `(offset, length)` in the file, read back from the
+/// written bytes (and checked against the values).
+pub fn write_media(
+    names: &[String],
+    groups: &[MediaGroup],
+) -> Result<(Vec<u8>, MediaRanges), ManifestError> {
+    use arrow::array::LargeBinaryArray;
+    use arrow::buffer::OffsetBuffer;
+
+    let schema = Arc::new(Schema::new(
+        names
+            .iter()
+            .map(|n| Field::new(n, DataType::LargeBinary, false))
+            .collect::<Vec<_>>(),
+    ));
+    let mut w = FileWriter::try_new_with_options(Vec::new(), &schema, IpcWriteOptions::default())?;
+    for g in groups {
+        if g.len() != names.len() {
+            return Err(ManifestError::Invalid(format!(
+                "a row group has {} columns, the file {}",
+                g.len(),
+                names.len()
+            )));
+        }
+        let cols: Vec<ArrayRef> = g
+            .iter()
+            .map(|(values, offsets)| {
+                Arc::new(LargeBinaryArray::new(
+                    OffsetBuffer::new(offsets.clone().into()),
+                    Buffer::from(values.clone()),
+                    None,
+                )) as ArrayRef
+            })
+            .collect();
+        w.write(&RecordBatch::try_new(schema.clone(), cols)?)?;
+    }
+    w.finish()?;
+    let bytes = w.into_inner()?;
+    let buf = Buffer::from(bytes.clone());
+    let base = buf.as_ptr() as usize;
+    let mut ranges: MediaRanges = vec![Vec::new(); names.len()];
+    for (batch, g) in decode_ipc(buf.clone())?.iter().zip(groups) {
+        for (c, (values, offsets)) in g.iter().enumerate() {
+            let a = batch.column(c).as_binary::<i64>();
+            let start = a.values().as_ptr() as usize;
+            if start < base || start + a.values().len() > base + bytes.len() {
+                return Err(ManifestError::Invalid(
+                    "the IPC reader copied a buffer: values are not byte ranges of the file".into(),
+                ));
+            }
+            let start = (start - base) as u64;
+            for w in offsets.windows(2) {
+                ranges[c].push((start + w[0] as u64, (w[1] - w[0]) as u64));
+            }
+            let (s, e) = (start as usize, start as usize + values.len());
+            if bytes[s..e] != values[..] {
+                return Err(ManifestError::Invalid(
+                    "a written value differs from its input".into(),
+                ));
+            }
+        }
+    }
+    Ok((bytes, ranges))
+}
+
 impl Manifest {
     /// Open the manifest in `dir`, decompressing into [`default_cache_dir`] (see the module docs).
     pub fn open(dir: impl AsRef<Path>) -> Result<Self, ManifestError> {
@@ -502,6 +576,44 @@ impl Manifest {
 mod tests {
     use super::*;
     use arrow::array::Float64Array;
+
+    #[test]
+    fn media_values_are_byte_ranges_of_the_file() {
+        let names = vec!["image".to_string(), "aux".to_string()];
+        let group = |seed: u8, rows: usize| -> MediaGroup {
+            (0..2)
+                .map(|c| {
+                    let vals: Vec<Vec<u8>> = (0..rows)
+                        .map(|r| vec![seed.wrapping_add((r * 7 + c) as u8); 10 + r * 3 + c])
+                        .collect();
+                    let mut offs = vec![0i64];
+                    for v in &vals {
+                        offs.push(offs.last().unwrap() + v.len() as i64);
+                    }
+                    (vals.concat(), offs)
+                })
+                .collect()
+        };
+        let groups = vec![group(1, 4), group(9, 3), group(50, 1)];
+        let (bytes, ranges) = write_media(&names, &groups).unwrap();
+        for (c, r) in ranges.iter().enumerate() {
+            assert_eq!(r.len(), 8);
+            let mut row = 0;
+            for g in &groups {
+                let (vals, offs) = &g[c];
+                for w in offs.windows(2) {
+                    let (o, l) = r[row];
+                    assert_eq!(
+                        &bytes[o as usize..(o + l) as usize],
+                        &vals[w[0] as usize..w[1] as usize]
+                    );
+                    row += 1;
+                }
+            }
+        }
+        // A group's values of one column are one contiguous range.
+        assert_eq!(ranges[0][1].0, ranges[0][0].0 + ranges[0][0].1);
+    }
 
     #[test]
     fn labels_code_strings_by_sorted_value() {
