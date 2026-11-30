@@ -29,7 +29,7 @@ print(forebay.choose_gop(pipe, spec).text())
 
 # Bake with the chosen GOP, here a fixed 0.5 s. The media column is re-encoded and its index
 # rebuilt.
-forebay.bake(src, baked, transcode={"media": forebay.Video(gop=0.5)}, resume=False)
+forebay.bake(src, baked, transcode={"media": forebay.Video(gop=0.5)})
 for align in (forebay.Align.RANDOM, forebay.Align.KEYFRAME):
     print(
         f"baked,  GOP 0.5 s, {align.name:8}: {decoded_per_shown(baked, align)} frames decoded per frame shown"

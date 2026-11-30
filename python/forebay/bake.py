@@ -1,4 +1,4 @@
-"""Bake a dataset view into a Lance dataset laid out for how it is read.
+"""Bake a dataset view into Arrow media files laid out for how it is read.
 
 The view is any forebay manifest: Lance, indexed files / shards / records, unions.
 
@@ -10,11 +10,11 @@ report = forebay.bake(src, "s3://bucket/imnet-baked", order=pipe, endpoint=E,
 pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset("sintel-baked/"), ...)).image(column="img1", format=forebay.ImageFormat.FBZC)
 ```
 
-Layout: `OUT/blobs.lance` holds every unique blob once (a blob shared by rows, e.g. a Sintel frame used
-by two pairs or one flow field used by the clean and final passes, is stored once), written in the
-order rows are read (`order`: `forebay.BakeOrder.STORAGE`, an attribute to group by (e.g. `"scene"`), row
-indices, or a `Pipeline`: its epoch-0 first-use order), a row's columns next to each other, so one
-range read brings a whole sample. `OUT/_forebay` is the logical manifest: the dataset's rows (in the
+Layout: `OUT/data/` holds the media as Arrow IPC files, rows in the order they are read (`order`:
+`forebay.BakeOrder.STORAGE`, an attribute to group by (e.g. `"scene"`), row indices, or a `Pipeline`: its
+epoch-0 first-use order), `group_rows` rows per record batch with each column of a batch one contiguous
+range. A blob several rows use (a Sintel frame two pairs share, one flow field the clean and final passes
+share) is stored once, at its first use; the other uses' slots are null. `OUT/_forebay` is the logical manifest: the dataset's rows (in the
 new order) pointing at those blobs, their scalar columns and kinds, and `source_row` (each row's row
 in the original dataset: `forebay.source_rows` maps `batch["row"]` back for side tables keyed by it).
 `OUT` may be local or `s3://` (`endpoint=`).
@@ -199,14 +199,13 @@ class BakeKwargs(TypedDict, total=False):
     """`forebay.bake`'s keyword arguments that `bake_for` passes through."""
 
     columns: Sequence[str]
-    rows_per_file: int
+    group_rows: int
+    file_mb: int
     dry_run: bool
     endpoint: str
     rows: Iterable[int]
     tmpdir: str
     workers: int
-    resume: bool
-    commit_blobs: int
 
 
 @dataclass
@@ -226,7 +225,6 @@ class BakeReport:
         gop: Video column to the report of the GOP choice (`GopReport` or `PerVideoReport`), when one
             was measured.
         pipeline: `bake_for`: the pipeline reading the bake.
-        resumed_from: Unique blobs already written by an interrupted bake this one continued.
         notes: Remarks (what `bake_for` chose and why, annotation sets carried).
         verify: Column to its check, `{"rows", "mode", "ok", ...}` (`"psnr_mean"` and `"psnr_min"` for
             lossy columns); `None` when `verify` was 0.
@@ -242,7 +240,6 @@ class BakeReport:
     out: str | None = None
     gop: "dict[str, GopReport | PerVideoReport] | None" = None
     pipeline: "Pipeline | None" = None
-    resumed_from: int = 0
     notes: list[str] = field(default_factory=list)
     verify: dict[str, dict[str, int | str | bool | float]] | None = None
 
@@ -342,32 +339,18 @@ def _image_job(data: bytes, spec: Image, role: Role) -> tuple[bytes, dict[str, i
     return out, {"height": th, "width": tw}
 
 
-def _storage_options(uri: str, endpoint: str | None) -> dict[str, str]:
-    if not uri.startswith("s3://"):
-        return {}
-    so = {"aws_region": os.environ.get("AWS_REGION", os.environ.get("AWS_DEFAULT_REGION", "us-east-1"))}
-    if endpoint:
-        so["aws_endpoint"] = endpoint
-        if endpoint.startswith("http://"):
-            so["allow_http"] = "true"
-    return so
-
-
 def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequence[int] | NDArray | Pipeline" = BakeOrder.STORAGE,
          columns: Sequence[str] | None = None, transcode: "Mapping[str, Image | Video] | None" = None,
-         rows_per_file: int = 4096, dry_run: bool = False, endpoint: str | None = None,
+         group_rows: int = 64, file_mb: int = 1024, dry_run: bool = False, endpoint: str | None = None,
          rows: Iterable[int] | None = None,
-         tmpdir: str | None = None, verify: int = 0, workers: int | None = None, resume: bool = True,
-         commit_blobs: int = 4096, _fail_after_commits: int | None = None,
-         _group_rows: int | None = None, _file_mb: int = 1024) -> BakeReport:
-    """Bake a dataset view into a Lance dataset laid out for how it is read.
+         tmpdir: str | None = None, verify: int = 0, workers: int | None = None) -> BakeReport:
+    """Bake a dataset view into Arrow media files laid out for how it is read.
 
-    `OUT/blobs.lance` holds every unique blob once, written in the order rows are read, a row's
-    columns next to each other, so one range read brings a whole sample. `OUT/_forebay` is the
-    logical manifest: the rows in the new order, their scalar columns and kinds, and `source_row`
+    `OUT/data/` holds the media as Arrow IPC files: rows in the order they are read, `group_rows` per record
+    batch, each column of a batch one contiguous range; a blob several rows use is stored once, at its
+    first use. `OUT/_forebay` is the logical manifest: the rows in the new order, their scalar columns and kinds, and `source_row`
     (each row's row in the original dataset; `forebay.source_rows` maps `batch["row"]` back).
-    Transcodes run on a worker pool. The bake is resumable: blobs are committed in groups of
-    `commit_blobs`, and a rerun with the same inputs continues after the last commit.
+    Transcodes run on a worker pool.
 
     ```python
     report = forebay.bake("sintel-index/", "sintel-baked/", order="scene",
@@ -383,7 +366,9 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
         columns: Blob columns to bake (default: all of the source's).
         transcode: Column to `forebay.Image` or `forebay.Video` transcode. Columns not listed are copied
             byte for byte. A video column needs its `<column>_index` column; it is rebuilt.
-        rows_per_file: Maximum rows per Lance data file.
+        group_rows: Rows per row group: a group's values of each column are one contiguous range. Match it to
+            the plan's read unit (`forebay.Blocks(b)`: b; one row per read: 1); `bake_for` does.
+        file_mb: Size of each media file, MiB (about; files end on a row group).
         dry_run: Only return the cost report (rows, unique blobs, bytes vs the source, duplication);
             write nothing.
         endpoint: Object-store endpoint for `s3://` sources and outputs (default: the source's).
@@ -394,8 +379,6 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
             untouched columns, pixels for lossless transcodes, PSNR for lossy ones); see
             `BakeReport.verify`. 0: skip.
         workers: Transcode pool size (default: the largest spec's `workers`).
-        resume: Continue an interrupted bake with the same inputs; `False` starts over.
-        commit_blobs: Unique blobs written per commit; the resume granularity.
 
     Returns:
         A `BakeReport`.
@@ -408,7 +391,6 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
     """
     out = location(out)
     from forebay import Pipeline
-    from forebay import lance as fl
     from forebay.gop import Video, choose_gop, choose_per_video
     from forebay.kinds import Kind, kinds as kinds_of
     from forebay.tools.union import _objects_at, _read_manifest
@@ -509,31 +491,13 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
     remote = out.startswith("s3://")
     if out.startswith(("http://", "https://")):
         raise ValueError("bake: OUT is a local directory or s3:// prefix")
-    blobs_uri = out.rstrip("/") + "/blobs.lance"
-    so = _storage_options(out, endpoint)
-    # Resumable: blobs are appended in commits of `commit_blobs`; after each, OUT/_forebay_bake/
-    # progress.json records how far it got (and the stats the final scalars need). A rerun with the
-    # same inputs continues after the last commit; other inputs start over.
-    import hashlib
-    import json
-
-    fp = hashlib.sha1(json.dumps([src_uri, cols, labels, rows_per_file, len(seq),
-                                  hashlib.sha1(repr(seq).encode()).hexdigest()]).encode()).hexdigest()
-    prog = _Progress(out, endpoint)
-    state = prog.load() if resume else None
-    if not (state and state.get("fingerprint") == fp and state.get("done", 0) > 0):
-        state = None
-        if not remote:
-            shutil.rmtree(blobs_uri, ignore_errors=True)
     if not remote:
         os.makedirs(out, exist_ok=True)
     uri_of = [_obj_uri(src_uri, o) for o in objs]
-    sch = {"id": np.int64, "column": str, "data": fl.Blob()}
-    written = [state["written"] if state else 0]
+    written = [0]
     new_index: dict[int, bytes] = {}  # video uid -> its rebuilt media index
     # transcoded uid -> {width, height (, fps, duration_s)} of the new encode
-    stats: dict[int, JSON] = {int(k): v for k, v in state["stats"].items()} if state else {}
-    done0 = state["done"] if state else 0
+    stats: dict[int, JSON] = {}
     work = tempfile.mkdtemp(prefix="forebay-bake-", dir=tmpdir)
     nw = workers or max([v.workers for v in transcode.values()] or [1])
     pool = cf.ThreadPoolExecutor(nw) if transcode else None
@@ -616,51 +580,20 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
             for f in files.values():
                 f.close()
 
-    if _group_rows is not None:
-        # Priming skeleton (design-priming-v2): Arrow media files, rows in plan order in groups of
-        # `_group_rows`, each group a record batch whose columns are contiguous chunks. No sharing of repeated
-        # values (each row stores its own copy) and no resume yet.
-        if videos:
-            raise NotImplementedError("bake(_group_rows=): video columns are not supported yet")
-        try:
-            blobs, bobjs = _write_media(out, remote, endpoint, cols, refs, n, batches(0, len(seq)), _group_rows,
-                                        _file_mb << 20, written)
-        finally:
-            if pool is not None:
-                pool.shutdown()
-            for d in pv_work:
-                shutil.rmtree(d, ignore_errors=True)
-            shutil.rmtree(work, ignore_errors=True)
-    else:
-        try:
-            s0, commits = done0, 0
-            while s0 < len(seq):
-                s1 = min(len(seq), s0 + max(1, commit_blobs))
-                while s1 < len(seq) and seq[s1][4] is not None:  # a video and its rebuilt index together
-                    s1 += 1
-                fl.write(blobs_uri, sch, batches(s0, s1), mode="overwrite" if s0 == 0 else "append",
-                         storage_options=so or None, max_rows_per_file=rows_per_file)
-                s0 = s1
-                prog.save({"fingerprint": fp, "done": s0, "written": written[0], "stats": stats})
-                commits += 1
-                if _fail_after_commits is not None and commits >= _fail_after_commits and s0 < len(seq):
-                    raise RuntimeError(f"bake stopped after {commits} commits (test hook)")
-            bman = os.path.join(work, "blobs")
-            fl.build_manifest(blobs_uri, blobs=["data"], columns=["id"], out=os.path.join(bman, "_forebay"),
-                              storage_options=so or None)
-            brows, bobjs, bmeta = _read_manifest(bman)
-        finally:
-            if pool is not None:
-                pool.shutdown()
-            for d in pv_work:
-                shutil.rmtree(d, ignore_errors=True)
-        bobjs = _objects_at(bobjs, bmeta["dataset_uri"], blobs_uri)
+    # Arrow media files: rows in plan order in groups of `group_rows`, each group a record batch whose
+    # columns are contiguous chunks; a blob several rows use is written once (design-priming-v2).
+    try:
+        # (read in ranges of _READ_BLOBS: each range's source files are closed when it is done)
+        chunks = (b for lo in range(0, len(seq), _READ_BLOBS)
+                  for b in batches(lo, min(len(seq), lo + _READ_BLOBS)))
+        blobs, bobjs = _write_media(out, remote, endpoint, cols, refs, n, chunks, group_rows, file_mb << 20,
+                                    len(seq))
+    finally:
+        if pool is not None:
+            pool.shutdown()
+        for d in pv_work:
+            shutil.rmtree(d, ignore_errors=True)
         shutil.rmtree(work, ignore_errors=True)
-        ids = np.asarray(brows["id"])
-        pos = np.empty(len(ids), np.int64)
-        pos[ids] = np.arange(len(ids))  # unique id -> manifest row
-        bo, boff, bln = (np.asarray(brows[f"data.{k}"]) for k in ("object", "offset", "len"))
-        blobs = {c: (bo[pos[refs[c]]].tolist(), boff[pos[refs[c]]].tolist(), bln[pos[refs[c]]].tolist()) for c in cols}
     scal = [c for c in meta["scalar_columns"] if c in rows_tbl]
     scalars: dict[str, list[Any]] = {}
     for c in scal:
@@ -690,12 +623,13 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
     M.write_manifest(out_uri, blobs, scalars, bobjs, "forebay.bake", None, endpoint, out_kinds)
     _carry_annotations(src, out_uri, rep)
     rep.out_bytes = written[0]
-    prog.clear()
-    rep.resumed_from = done0
     if verify:
         rep.verify = _verify(rows_tbl, uri_of, perm, out_uri, cols, transcode, derived, role, verify, endpoint)
     return rep
 
+
+#: Unique blobs read per range (each range's source files are closed after it).
+_READ_BLOBS = 4096
 
 #: Source files a bake keeps open at once (containers are reused; a dataset of a file per row would
 #: otherwise hold every file of a commit open and run out of descriptors).
@@ -703,23 +637,20 @@ _OPEN_SOURCES = 64
 
 
 def _write_media(out: str, remote: bool, endpoint: str | None, cols: Sequence[str], refs: Mapping[str, I64], n: int,
-                 blobs: Iterator[dict[str, Any]], group_rows: int, file_bytes: int, written: list[int]
+                 blobs: Iterator[dict[str, Any]], group_rows: int, file_bytes: int, n_blobs: int
                  ) -> tuple[dict[str, tuple[list[int], list[int], list[int]]], list[str]]:
-    """Write the baked rows as Arrow media files (the priming skeleton) and return the manifest's locations.
+    """Write the primed rows as Arrow media files and return the manifest's locations.
 
-    Rows go in order, `group_rows` per record batch; a batch's columns are `LargeBinary` chunks, so a group's
-    values of one column are one contiguous range. Files are cut at about `file_bytes`. `blobs` yields the
-    unique blobs (`id`, `data`) in first-use order, which is row order, so each group's values are available
-    once the blobs up to its last row have been read; a blob is kept only until its last use.
+    Rows go in order, `group_rows` per record batch, one nullable `LargeBinary` column per media column, so a
+    group's values of one column are one contiguous range. A blob used by several rows (a frame two pairs
+    share, a row the plan repeats) is written once, at its first use; the other uses' slots are null and the
+    manifest points them at that copy. Files are cut at about `file_bytes`. `blobs` yields the unique blobs
+    (`id`, `data`) in first-use order, which is row order.
 
     Returns:
         `({column: (object index, offset, length) per row}, object names)` for `write_manifest`."""
     from forebay import _forebay
 
-    last_use: dict[int, int] = {}
-    for c in cols:
-        for r, u in enumerate(refs[c].tolist()):
-            last_use[int(u)] = r
     have: dict[int, bytes] = {}
 
     def value(u: int) -> bytes:
@@ -727,11 +658,15 @@ def _write_media(out: str, remote: bool, endpoint: str | None, cols: Sequence[st
             b = next(blobs)
             for i, d in zip(b["id"], b["data"]):
                 have[int(i)] = d
-        return have[u]
+        return have.pop(u)  # (written once: later uses point at this copy)
 
-    loc = {c: (np.zeros(n, np.int64), np.zeros(n, np.int64), np.zeros(n, np.int64)) for c in cols}
+    # Where each unique blob was written (object, offset, length).
+    u_obj = np.full(n_blobs, -1, np.int64)
+    u_off = np.zeros(n_blobs, np.int64)
+    u_len = np.zeros(n_blobs, np.int64)
+    seen = np.zeros(n_blobs, bool)
     objects: list[str] = []
-    pending: list[tuple[range, list[tuple[bytes, bytes]]]] = []
+    pending: list[tuple[list[tuple[bytes, bytes, bytes]], list[NDArray]]] = []  # (columns, uid per row or -1)
     size = 0
     root = out.rstrip("/") if remote else os.path.abspath(out)
     if not remote:
@@ -741,40 +676,57 @@ def _write_media(out: str, remote: bool, endpoint: str | None, cols: Sequence[st
         nonlocal size
         if not pending:
             return
-        data, ranges = _forebay.media_write(list(cols), [g for _, g in pending])
+        data, ranges = _forebay.media_write(list(cols), [g for g, _ in pending])
         path = f"{root}/data/part-{len(objects):05d}.arrow"
         if remote:
             _table.put(path, data, endpoint)
         else:
             with open(path, "wb") as f:
                 f.write(data)
-        # (`written` already counts each value as the blob reader yields it)
-        rows = np.concatenate([np.arange(r.start, r.stop) for r, _ in pending])
-        for c, (offs, lens) in zip(cols, ranges):
-            o, off, ln = loc[c]
-            o[rows] = len(objects)
-            off[rows] = np.frombuffer(offs, np.uint64)
-            ln[rows] = np.frombuffer(lens, np.uint64)
+        offs = [np.frombuffer(o, np.uint64).astype(np.int64) for o, _ in ranges]
+        lens = [np.frombuffer(ln, np.uint64).astype(np.int64) for _, ln in ranges]
+        at = 0
+        for _, uids in pending:
+            k = len(uids[0])
+            for c in range(len(cols)):
+                u = uids[c]
+                first = u >= 0
+                u_obj[u[first]] = len(objects)
+                u_off[u[first]] = offs[c][at:at + k][first]
+                u_len[u[first]] = lens[c][at:at + k][first]
+            at += k
         objects.append(M.object_name(path))
         pending.clear()
         size = 0
 
     for g0 in range(0, n, group_rows):
         rows = range(g0, min(n, g0 + group_rows))
-        group = []
+        group, uids = [], []
         for c in cols:
-            vals = [value(int(refs[c][r])) for r in rows]
+            vals, valid, here = [], [], []
+            for r in rows:
+                u = int(refs[c][r])
+                if seen[u]:
+                    vals.append(b"")
+                    valid.append(0)
+                    here.append(-1)
+                else:
+                    seen[u] = True
+                    vals.append(value(u))
+                    valid.append(1)
+                    here.append(u)
             offs = np.zeros(len(vals) + 1, np.int64)
             np.cumsum([len(v) for v in vals], out=offs[1:])
-            group.append((b"".join(vals), offs.tobytes()))
+            group.append((b"".join(vals), offs.tobytes(), b"" if all(valid) else bytes(valid)))
+            uids.append(np.asarray(here, np.int64))
             size += int(offs[-1])
-        for u in [u for u in have if last_use[u] < rows.stop]:
-            del have[u]
-        pending.append((rows, group))
+        pending.append((group, uids))
         if size >= file_bytes:
             flush()
     flush()
-    return {c: (o.tolist(), off.tolist(), ln.tolist()) for c, (o, off, ln) in loc.items()}, objects
+    used = np.unique(np.concatenate([refs[c] for c in cols]))
+    assert (u_obj[used] >= 0).all(), "a blob was never written"
+    return {c: (u_obj[refs[c]].tolist(), u_off[refs[c]].tolist(), u_len[refs[c]].tolist()) for c in cols}, objects
 
 
 def _read(uri: str, off: int, ln: int, endpoint: str | None) -> bytes:
@@ -872,35 +824,6 @@ def _verify(rows_tbl: "_table.Table", uri_of: Sequence[str], perm: I64, out_uri:
             v["ok"] = bool(ok and psnr_min > 30.0)
         res[c] = v
     return res
-
-
-class _Progress:
-    """OUT/_forebay_bake/progress.json (local or s3://): an interrupted bake's state."""
-
-    def __init__(self, out: str, endpoint: str | None) -> None:
-        self.out, self.endpoint = out.rstrip("/"), endpoint
-        self.path = self.out + "/_forebay_bake/progress.json"
-
-    def load(self) -> JSON | None:
-        import json
-
-        try:
-            state: JSON = json.loads(_table.get(self.path, self.endpoint))
-            return state
-        except (FileNotFoundError, ValueError):
-            return None
-
-    def save(self, state: Mapping[str, Any]) -> None:
-        import json
-
-        _table.put(self.path, json.dumps(state).encode(), self.endpoint)  # (local: written whole, then renamed)
-
-    def clear(self) -> None:
-        scheme, _, key = M.split(self.path)
-        if scheme == "file":
-            shutil.rmtree(os.path.dirname(key), ignore_errors=True)
-        else:
-            _table.delete(self.path, self.endpoint)
 
 
 def _obj_uri(src_uri: str, obj: str) -> str:
@@ -1052,6 +975,23 @@ def plan_bake(pipe: "Pipeline", codec: Codec | None = None,
         notes.append(f"{vd.column}: H.264, short side {side}"
                      + (", encoder GOP (whole videos)" if whole else ", GOP measured"))
     return specs, lane, notes
+
+
+def _group_rows_for(pipe: "Pipeline") -> int:
+    """Rows per row group for `pipe`'s read unit.
+
+    A block's rows (`Blocks`, `Runs`), 1 for item reads (a global shuffle), 1024 for sequential reads, and 64
+    for window plans (they read blocks of `block_mb`)."""
+    from forebay.options import Blocks, Runs, Shuffle
+
+    sh = pipe.plan.shuffle
+    if pipe.plan.window is not None:
+        return 64
+    if isinstance(sh, Blocks):
+        return max(1, sh.block)
+    if isinstance(sh, Runs):
+        return max(1, sh.k)
+    return 1024 if sh is Shuffle.NONE else 1
 
 
 def _read_columns(pipe: "Pipeline") -> list[str] | None:
@@ -1265,6 +1205,7 @@ def bake_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: int
         read = _read_columns(pipe)
         if read is not None:
             kw["columns"] = read
+    kw.setdefault("group_rows", _group_rows_for(pipe))
     rep = bake(pipe.plan.source, out, order=pipe, transcode=specs, verify=verify, **kw)
     rep.pipeline = baked_pipeline(pipe, out, codec, endpoint=kw.get("endpoint"), store=store)
     if rep.pipeline._bake_plan is not None:

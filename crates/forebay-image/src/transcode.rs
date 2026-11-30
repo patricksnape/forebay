@@ -89,13 +89,24 @@ fn decode_mask(data: &[u8]) -> Result<Mask> {
         return Err(Error::Png("masks are PNG".into()));
     }
     let opts = DecoderOptions::default().set_byte_endian(zune_core::bit_depth::ByteEndian::BE);
-    let mut d = zune_png::PngDecoder::new_with_options(zune_core::bytestream::ZCursor::new(data), opts);
+    let mut d =
+        zune_png::PngDecoder::new_with_options(zune_core::bytestream::ZCursor::new(data), opts);
     d.decode_headers().map_err(err)?;
-    let (w, h) = d.dimensions().ok_or_else(|| Error::Png("no dimensions".into()))?;
-    let colorspace = d.colorspace().ok_or_else(|| Error::Png("no colorspace".into()))?;
+    let (w, h) = d
+        .dimensions()
+        .ok_or_else(|| Error::Png("no dimensions".into()))?;
+    let colorspace = d
+        .colorspace()
+        .ok_or_else(|| Error::Png("no colorspace".into()))?;
     let depth = d.depth().ok_or_else(|| Error::Png("no depth".into()))?;
     let data = d.decode_raw().map_err(err)?;
-    Ok(Mask { data, width: w as u32, height: h as u32, colorspace, depth })
+    Ok(Mask {
+        data,
+        width: w as u32,
+        height: h as u32,
+        colorspace,
+        depth,
+    })
 }
 
 /// Nearest-neighbour resize of packed pixels of `px` bytes (pixel centres; never blends values).
@@ -121,7 +132,8 @@ fn resize_rgb(rgb: Vec<u8>, (w, h): (u32, u32), (ow, oh): (u32, u32)) -> Result<
         return Ok(rgb);
     }
     let err = |e: String| Error::Png(format!("resize: {e}"));
-    let src = fir::images::Image::from_vec_u8(w, h, rgb, fir::PixelType::U8x3).map_err(|e| err(e.to_string()))?;
+    let src = fir::images::Image::from_vec_u8(w, h, rgb, fir::PixelType::U8x3)
+        .map_err(|e| err(e.to_string()))?;
     let mut dst = fir::images::Image::new(ow, oh, fir::PixelType::U8x3);
     let filter = if ow < w || oh < h {
         fir::FilterType::Box
@@ -141,7 +153,10 @@ pub fn encode_jpeg(rgb: &[u8], width: u32, height: u32, quality: i32) -> Result<
     // libjpeg-turbo allocates the output, which is copied out and freed with tjFree.
     unsafe {
         if rgb.len() < (width * height * 3) as usize {
-            return Err(Error::Png(format!("jpeg encode: {} bytes for {width} x {height} RGB", rgb.len())));
+            return Err(Error::Png(format!(
+                "jpeg encode: {} bytes for {width} x {height} RGB",
+                rgb.len()
+            )));
         }
         let h = tj::tjInitCompress();
         if h.is_null() {
@@ -165,7 +180,9 @@ pub fn encode_jpeg(rgb: &[u8], width: u32, height: u32, quality: i32) -> Result<
         let out = if rc == 0 && !buf.is_null() {
             Ok(std::slice::from_raw_parts(buf, len as usize).to_vec())
         } else {
-            let msg = std::ffi::CStr::from_ptr(tj::tjGetErrorStr2(h)).to_string_lossy().into_owned();
+            let msg = std::ffi::CStr::from_ptr(tj::tjGetErrorStr2(h))
+                .to_string_lossy()
+                .into_owned();
             Err(Error::Png(format!("jpeg encode: {msg}")))
         };
         if !buf.is_null() {
@@ -177,8 +194,15 @@ pub fn encode_jpeg(rgb: &[u8], width: u32, height: u32, quality: i32) -> Result<
 }
 
 /// Encode packed samples (16-bit big endian) as PNG.
-pub fn encode_png(data: &[u8], width: u32, height: u32, colorspace: ColorSpace, depth: BitDepth) -> Result<Vec<u8>> {
-    let opts = zune_core::options::EncoderOptions::new(width as usize, height as usize, colorspace, depth);
+pub fn encode_png(
+    data: &[u8],
+    width: u32,
+    height: u32,
+    colorspace: ColorSpace,
+    depth: BitDepth,
+) -> Result<Vec<u8>> {
+    let opts =
+        zune_core::options::EncoderOptions::new(width as usize, height as usize, colorspace, depth);
     let mut out = Vec::new();
     zune_png::PngEncoder::new(data, opts)
         .encode(&mut out)
@@ -219,7 +243,12 @@ pub fn decode(data: &[u8], mask: bool) -> Result<(Vec<u8>, u32, u32, usize, usiz
 /// Transcode one image: decode, resize to `size` ((width, height); `None`: keep), encode as `codec`. A `mask`
 /// keeps its stored samples, resizes by nearest neighbour and is written as PNG (the only lossless codec for
 /// masks).
-pub fn transcode(data: &[u8], mask: bool, size: Option<(u32, u32)>, codec: Codec) -> Result<Transcoded> {
+pub fn transcode(
+    data: &[u8],
+    mask: bool,
+    size: Option<(u32, u32)>,
+    codec: Codec,
+) -> Result<Transcoded> {
     if mask {
         if codec != Codec::Png {
             return Err(Error::Png("mask transcode: png only (lossless)".into()));
@@ -232,7 +261,11 @@ pub fn transcode(data: &[u8], mask: bool, size: Option<(u32, u32)>, codec: Codec
         } else {
             nearest(&m.data, (m.width, m.height), px, (w, h))
         };
-        return Ok(Transcoded { data: encode_png(&pixels, w, h, m.colorspace, m.depth)?, width: w, height: h });
+        return Ok(Transcoded {
+            data: encode_png(&pixels, w, h, m.colorspace, m.depth)?,
+            width: w,
+            height: h,
+        });
     }
     let (rgb, w0, h0) = decode_rgb(data)?;
     let (w, h) = size.unwrap_or((w0, h0));
@@ -240,15 +273,29 @@ pub fn transcode(data: &[u8], mask: bool, size: Option<(u32, u32)>, codec: Codec
     let data = match codec {
         Codec::Jpeg { quality } => encode_jpeg(&rgb, w, h, quality)?,
         Codec::Png => encode_png(&rgb, w, h, ColorSpace::RGB, BitDepth::Eight)?,
-        Codec::Fbzc { chunk, level } => {
-            forebay_codec::encode(&rgb, forebay_codec::Filter::Rgb8 { width: w, height: h }, chunk, level)
-                .map_err(|e| Error::Fbzc(e.to_string()))?
-        }
+        Codec::Fbzc { chunk, level } => forebay_codec::encode(
+            &rgb,
+            forebay_codec::Filter::Rgb8 {
+                width: w,
+                height: h,
+            },
+            chunk,
+            level,
+        )
+        .map_err(|e| Error::Fbzc(e.to_string()))?,
         Codec::Raw { out_h, out_w } => {
-            return Ok(Transcoded { data: lane_output(&rgb, (w, h), (out_w, out_h)), width: out_w, height: out_h });
+            return Ok(Transcoded {
+                data: lane_output(&rgb, (w, h), (out_w, out_h)),
+                width: out_w,
+                height: out_h,
+            });
         }
     };
-    Ok(Transcoded { data, width: w, height: h })
+    Ok(Transcoded {
+        data,
+        width: w,
+        height: h,
+    })
 }
 
 #[cfg(test)]
@@ -257,7 +304,15 @@ mod tests {
 
     fn gradient(w: u32, h: u32) -> Vec<u8> {
         (0..h)
-            .flat_map(|y| (0..w).flat_map(move |x| [(x * 255 / w) as u8, (y * 255 / h) as u8, ((x + y) % 256) as u8]))
+            .flat_map(|y| {
+                (0..w).flat_map(move |x| {
+                    [
+                        (x * 255 / w) as u8,
+                        (y * 255 / h) as u8,
+                        ((x + y) % 256) as u8,
+                    ]
+                })
+            })
             .collect()
     }
 
@@ -271,9 +326,23 @@ mod tests {
         let (back, w, h) = decode_rgb(&t.data).unwrap();
         assert_eq!((w, h), (32, 24));
         let small = resize_rgb(rgb, (64, 48), (32, 24)).unwrap();
-        let err = back.iter().zip(&small).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
+        let err = back
+            .iter()
+            .zip(&small)
+            .map(|(a, b)| (*a as i32 - *b as i32).abs())
+            .max()
+            .unwrap();
         assert!(err <= 12, "jpeg q95 error {err}");
-        let f = transcode(&png, false, None, Codec::Fbzc { chunk: 1 << 15, level: 3 }).unwrap();
+        let f = transcode(
+            &png,
+            false,
+            None,
+            Codec::Fbzc {
+                chunk: 1 << 15,
+                level: 3,
+            },
+        )
+        .unwrap();
         assert_eq!(decode_rgb(&f.data).unwrap().0, decode_rgb(&png).unwrap().0);
     }
 
@@ -281,13 +350,19 @@ mod tests {
     fn masks_keep_labels_and_depth() {
         // 16-bit gray labels: nearest neighbour keeps exactly the stored values.
         let (w, h) = (8u32, 6u32);
-        let labels: Vec<u16> = (0..w * h).map(|i| [0u16, 7, 300, 65535][(i % 4) as usize]).collect();
+        let labels: Vec<u16> = (0..w * h)
+            .map(|i| [0u16, 7, 300, 65535][(i % 4) as usize])
+            .collect();
         let be: Vec<u8> = labels.iter().flat_map(|v| v.to_be_bytes()).collect();
         let png = encode_png(&be, w, h, ColorSpace::Luma, BitDepth::Sixteen).unwrap();
         let t = transcode(&png, true, Some((4, 3)), Codec::Png).unwrap();
         let m = decode_mask(&t.data).unwrap();
         assert_eq!((m.width, m.height, m.depth), (4, 3, BitDepth::Sixteen));
-        let got: Vec<u16> = m.data.chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        let got: Vec<u16> = m
+            .data
+            .chunks(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
         assert!(got.iter().all(|v| [0u16, 7, 300, 65535].contains(v)));
         assert!(transcode(&png, true, None, Codec::Jpeg { quality: 90 }).is_err());
     }

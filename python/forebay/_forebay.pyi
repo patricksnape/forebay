@@ -1741,7 +1741,7 @@ def store_get_range(uri: str, offset: int, length: int, endpoint: str | None = .
 def arrow_decode(data: bytes, columns: Sequence[str] | None = ...) -> dict[str | None, Any]:
     """Decode an Arrow IPC file into column buffers (see forebay._table)."""
 
-def media_write(names: Sequence[str], groups: Sequence[Sequence[tuple[bytes, bytes]]]
+def media_write(names: Sequence[str], groups: Sequence[Sequence[tuple[bytes, bytes, bytes]]]
                 ) -> tuple[bytes, list[tuple[bytes, bytes]]]: ...
 def arrow_encode(columns: Sequence[tuple[str, tuple[Any, ...]]], batch_rows: int = ...,
                  metadata: dict[str, str] | None = ...) -> bytes:

@@ -301,6 +301,9 @@ fn arrow_decode<'py>(
     Ok(out)
 }
 
+/// One column of one row group from Python: `(values, offsets, valid)` as bytes.
+type MediaColumnIn = (Vec<u8>, Vec<u8>, Vec<u8>);
+
 /// A media file's bytes and, per column, `(offsets, lengths)` of its rows (little-endian uint64 bytes).
 type MediaWritten<'py> = (
     Bound<'py, PyBytes>,
@@ -308,26 +311,28 @@ type MediaWritten<'py> = (
 );
 
 /// A primed media file (`forebay_manifest::write_media`): `groups` are row groups, each a list per column of
-/// `(values, offsets)` (bytes; offsets little-endian int64, rows + 1). Returns the file's bytes and per column
+/// `(values, offsets, valid)` (bytes; offsets little-endian int64, rows + 1; valid one byte per row, empty:
+/// every row holds a value). Returns the file's bytes and per column
 /// `(offsets, lengths)` of its rows in the file (little-endian uint64 bytes).
 #[pyfunction]
 fn media_write<'py>(
     py: Python<'py>,
     names: Vec<String>,
-    groups: Vec<Vec<(Vec<u8>, Vec<u8>)>>,
+    groups: Vec<Vec<MediaColumnIn>>,
 ) -> PyResult<MediaWritten<'py>> {
     let groups: Vec<forebay_manifest::MediaGroup> = groups
         .into_iter()
         .map(|g| {
             g.into_iter()
-                .map(|(v, o)| {
+                .map(|(v, o, valid)| {
+                    let valid: Vec<bool> = valid.iter().map(|&b| b != 0).collect();
                     let offs: Vec<i64> = o
                         .as_chunks::<8>()
                         .0
                         .iter()
                         .map(|x| i64::from_le_bytes(*x))
                         .collect();
-                    (v, offs)
+                    (v, offs, valid)
                 })
                 .collect()
         })

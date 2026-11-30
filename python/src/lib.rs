@@ -27,8 +27,8 @@ fn _forebay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let lance = PyModule::new(m.py(), "lance")?;
     forebay_lance::py::register(&lance)?;
     m.add_submodule(&lance)?;
-        cuda::register(m)?;
-        engine::register(m)?;
-        cpu_stages::register(m)?;
+    cuda::register(m)?;
+    engine::register(m)?;
+    cpu_stages::register(m)?;
     Ok(())
 }

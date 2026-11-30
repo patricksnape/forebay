@@ -291,11 +291,13 @@ fn decode_ipc(buf: Buffer) -> Result<Vec<RecordBatch>, ManifestError> {
 /// Per media column, each row's `(offset, length)` in a media file.
 pub type MediaRanges = Vec<Vec<(u64, u64)>>;
 
-/// One row group of a media file: per column, the rows' values back to back and their `rows + 1` offsets.
-pub type MediaGroup = Vec<(Vec<u8>, Vec<i64>)>;
+/// One row group of a media file: per column, the rows' values back to back, their `rows + 1` offsets, and
+/// which rows hold a value (empty: all of them). A row without one is null: its value is stored elsewhere
+/// (a shared value written at its first use) and takes no bytes here.
+pub type MediaGroup = Vec<(Vec<u8>, Vec<i64>, Vec<bool>)>;
 
-/// Write a primed media file: Arrow IPC, one record batch per row group, uncompressed `LargeBinary` columns
-/// named `names`, so every value is a plain byte range of the file.
+/// Write a primed media file: Arrow IPC, one record batch per row group, uncompressed nullable `LargeBinary`
+/// columns named `names`, so every value is a plain byte range of the file.
 ///
 /// Returns the file's bytes and, per column, each row's `(offset, length)` in the file, read back from the
 /// written bytes (and checked against the values).
@@ -309,7 +311,7 @@ pub fn write_media(
     let schema = Arc::new(Schema::new(
         names
             .iter()
-            .map(|n| Field::new(n, DataType::LargeBinary, false))
+            .map(|n| Field::new(n, DataType::LargeBinary, true))
             .collect::<Vec<_>>(),
     ));
     let mut w = FileWriter::try_new_with_options(Vec::new(), &schema, IpcWriteOptions::default())?;
@@ -323,11 +325,13 @@ pub fn write_media(
         }
         let cols: Vec<ArrayRef> = g
             .iter()
-            .map(|(values, offsets)| {
+            .map(|(values, offsets, valid)| {
+                let nulls = (!valid.is_empty() && valid.iter().any(|v| !v))
+                    .then(|| arrow::buffer::NullBuffer::from(valid.clone()));
                 Arc::new(LargeBinaryArray::new(
                     OffsetBuffer::new(offsets.clone().into()),
                     Buffer::from(values.clone()),
-                    None,
+                    nulls,
                 )) as ArrayRef
             })
             .collect();
@@ -339,7 +343,7 @@ pub fn write_media(
     let base = buf.as_ptr() as usize;
     let mut ranges: MediaRanges = vec![Vec::new(); names.len()];
     for (batch, g) in decode_ipc(buf.clone())?.iter().zip(groups) {
-        for (c, (values, offsets)) in g.iter().enumerate() {
+        for (c, (values, offsets, _)) in g.iter().enumerate() {
             let a = batch.column(c).as_binary::<i64>();
             let start = a.values().as_ptr() as usize;
             if start < base || start + a.values().len() > base + bytes.len() {
@@ -590,7 +594,7 @@ mod tests {
                     for v in &vals {
                         offs.push(offs.last().unwrap() + v.len() as i64);
                     }
-                    (vals.concat(), offs)
+                    (vals.concat(), offs, Vec::new())
                 })
                 .collect()
         };
@@ -600,7 +604,7 @@ mod tests {
             assert_eq!(r.len(), 8);
             let mut row = 0;
             for g in &groups {
-                let (vals, offs) = &g[c];
+                let (vals, offs, _) = &g[c];
                 for w in offs.windows(2) {
                     let (o, l) = r[row];
                     assert_eq!(

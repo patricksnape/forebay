@@ -33,6 +33,8 @@ def test_bake_for_skips_unread_columns(tmp_path):
     off, ln = (m.column(f"image.{k}").to_numpy().astype(np.int64) for k in ("offset", "len"))
     order = np.argsort(off)
     gaps = off[order][1:] - (off[order][:-1] + ln[order][:-1])
-    assert gaps.max() < 64  # (back to back, up to Lance's 64-byte alignment)
+    # Nothing but Arrow's own framing between rows: a global shuffle primes one row per record batch, whose
+    # metadata is a few hundred bytes (the aux column, 5,000 bytes a row, would show).
+    assert gaps.max() < 1024
     step, b = next(iter(rep.pipeline.to_numpy()))
     assert b["image"].shape == (16, 3, 32, 32)
