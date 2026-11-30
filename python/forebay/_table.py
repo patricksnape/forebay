@@ -41,9 +41,16 @@ def get_range(uri: str, offset: int, length: int, endpoint: str | None = None) -
     return _forebay.store_get_range(uri, offset, length, endpoint)
 
 
-def put(uri: str, data: bytes, endpoint: str | None = None) -> None:
-    """Write `data` as the object at `uri` (local directories are created; the file appears whole)."""
-    _forebay.store_put(uri, data, endpoint)
+def put(uri: str, data: bytes, endpoint: str | None = None, create: bool = False) -> None:
+    """Write `data` as the object at `uri` (local directories are created; the file appears whole).
+
+    Args:
+        uri: Where to write.
+        data: The bytes.
+        endpoint: The S3 endpoint for an S3-compatible store.
+        create: Write only if nothing is there yet (S3 conditional write; locally an atomic link), else raise
+            `FileExistsError`: a commit point no two writers can both claim."""
+    _forebay.store_put(uri, data, endpoint, create)
 
 
 def delete(uri: str, endpoint: str | None = None) -> None:

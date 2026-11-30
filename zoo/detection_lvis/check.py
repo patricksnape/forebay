@@ -95,7 +95,7 @@ import pyarrow.ipc as ipc  # noqa: E402
 from forebay.tools._manifest import read_rows  # noqa: E402
 
 mrows = read_rows(os.path.join(uri, "_forebay"), None)
-objs = ipc.open_file(os.path.join(uri, "_forebay", "objects.arrow")).read_all()
+objs = ipc.open_file(os.path.join(forebay.Dataset(uri).manifest_dir(), "objects.arrow")).read_all()
 opaths = objs.column(objs.column_names[0]).to_pylist()
 src_obj = mrows.column("image.object").to_numpy()
 it = iter(tp.to_torch("cuda:0"))

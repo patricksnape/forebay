@@ -378,10 +378,11 @@ def source_paths(uri, column="image"):
     dataset, or to the root), for canonical loaders that read the same files."""
     import pyarrow.ipc as ipc
 
+    import forebay
     from forebay.tools._manifest import read_rows
 
     rows = read_rows(os.path.join(uri, "_forebay"), None)
-    objs = ipc.open_file(os.path.join(uri, "_forebay", "objects.arrow")).read_all()
+    objs = ipc.open_file(os.path.join(forebay.Dataset(uri).manifest_dir(), "objects.arrow")).read_all()
     keys = objs.column(objs.column_names[0]).to_pylist()
     out = []
     for o in rows.column(f"{column}.object").to_numpy():

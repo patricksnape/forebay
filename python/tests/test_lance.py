@@ -12,8 +12,9 @@ from forebay.tools import _manifest as M  # noqa: E402
 
 
 def _values(uri):
-    rows = _table.read(f"{uri}/_forebay/rows.arrow")
-    objs = _table.tolist(_table.read(f"{uri}/_forebay/objects.arrow")["path"])
+    man = forebay.Dataset(uri).manifest_dir()
+    rows = _table.read(f"{man}/rows.arrow")
+    objs = _table.tolist(_table.read(f"{man}/objects.arrow")["path"])
     out = []
     for i in range(len(rows["image.len"])):
         o, off, ln = (int(rows[f"image.{k}"][i]) for k in ("object", "offset", "len"))

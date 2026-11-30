@@ -25,7 +25,7 @@ import os
 import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import IO, TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -41,8 +41,6 @@ if TYPE_CHECKING:
 #: Unique blobs read (and transcoded) at a time; each batch's reads go in source order.
 READ_BLOBS = 4096
 
-#: Source files a shard keeps open at once (a dataset of a file per row would otherwise run out of descriptors).
-OPEN_SOURCES = 64
 
 PRIME_DIR = "_forebay/prime"
 SPEC_VERSION = 1
@@ -400,22 +398,12 @@ def _produce(spec: Spec, us: Sequence[int], workers: int | None, tmpdir: str | N
     work = tempfile.mkdtemp(prefix="forebay-prime-", dir=tmpdir)
     nw = workers or max([v.workers for v in transcode.values()] or [1])
     pool = cf.ThreadPoolExecutor(nw) if transcode else None
-    files: dict[int, IO[bytes]] = {}
     ua = np.asarray(us, np.int64)
+    reader = cf.ThreadPoolExecutor(READ_THREADS)
     try:
         for lo in range(0, len(ua), READ_BLOBS):
             part = ua[lo:lo + READ_BLOBS]
-            raw: dict[int, bytes] = {}
-            for u in part[np.lexsort((spec.b_off[part], spec.b_obj[part]))].tolist():  # source order
-                o = int(spec.b_obj[u])
-                f = files.pop(o, None)  # (re-inserted below: the dict keeps recency order)
-                if f is None:
-                    f = M.open_ranged(uri_of[o], spec.endpoint)
-                    if len(files) >= OPEN_SOURCES:
-                        files.pop(next(iter(files))).close()
-                files[o] = f
-                f.seek(int(spec.b_off[u]))
-                raw[u] = f.read(int(spec.b_len[u]))
+            raw = _read_blobs(spec, part, uri_of, reader)
             jobs: dict[int, cf.Future[Any]] = {}
             for u in part.tolist():
                 c = cols[int(spec.b_col[u])]
@@ -439,13 +427,51 @@ def _produce(spec: Spec, us: Sequence[int], workers: int | None, tmpdir: str | N
                     out.values[d] = index
             raw.clear()
     finally:
-        for f in files.values():
-            f.close()
+        reader.shutdown()
         if pool is not None:
             pool.shutdown()
         import shutil
 
         shutil.rmtree(work, ignore_errors=True)
+    return out
+
+
+#: Concurrent ranged reads of a shard's blobs.
+READ_THREADS = 16
+#: Reads closer than this merge into one range (as forebay's scheduler merges them), up to MERGE_MAX bytes.
+MERGE_GAP = 256 << 10
+MERGE_MAX = 64 << 20
+
+
+def _read_blobs(spec: Spec, us: I64, uri_of: Sequence[str], pool: cf.ThreadPoolExecutor) -> dict[int, bytes]:
+    """Return the source bytes of blobs `us`, read several ranges at a time.
+
+    The blobs are sorted by location and nearby ones merged into one ranged read; each read asks for exactly its
+    range, so an object store serves no more bytes than are used."""
+    order = us[np.lexsort((spec.b_off[us], spec.b_obj[us]))]
+    runs: list[tuple[int, int, int, list[int]]] = []  # (object, start, end, blobs)
+    for u in order.tolist():
+        o, a = int(spec.b_obj[u]), int(spec.b_off[u])
+        b = a + int(spec.b_len[u])
+        if runs and runs[-1][0] == o and a - runs[-1][2] <= MERGE_GAP and b - runs[-1][1] <= MERGE_MAX:
+            ro, rs, re_, rb = runs[-1]
+            runs[-1] = (ro, rs, max(re_, b), rb + [u])
+        else:
+            runs.append((o, a, b, [u]))
+
+    def get(run: tuple[int, int, int, list[int]]) -> dict[int, bytes]:
+        o, a, b, members = run
+        if "#deflate@" in uri_of[o]:  # (a deflated zip member: its inflated bytes)
+            with M.open_ranged(uri_of[o], spec.endpoint) as f:
+                f.seek(a)
+                data = f.read(b - a)
+        else:
+            data = _table.get_range(uri_of[o], a, b - a, spec.endpoint) if b > a else b""
+        return {u: data[int(spec.b_off[u]) - a:int(spec.b_off[u]) - a + int(spec.b_len[u])] for u in members}
+
+    out: dict[int, bytes] = {}
+    for got in pool.map(get, runs):
+        out.update(got)
     return out
 
 
@@ -606,11 +632,8 @@ def _read_staged(spec: Spec, i: int, own: I64) -> _Produced:
         mine = real[st == j]
         want = np.asarray(sorted(set(mine.tolist()) | {d for u in mine.tolist() for d in derived.get(u, ())}),
                           np.int64)
-        with M.open_ranged(spec.stage_path(j), spec.endpoint) as f:
-            f.seek(i * 16)
-            off, ln = np.frombuffer(f.read(16), np.uint64).tolist()
-            f.seek(int(off))
-            sec = f.read(int(ln))
+        off, ln = np.frombuffer(_table.get_range(spec.stage_path(j), i * 16, 16, spec.endpoint), np.uint64).tolist()
+        sec = _table.get_range(spec.stage_path(j), int(off), int(ln), spec.endpoint)
         k = int(np.frombuffer(sec[:8], np.uint64)[0])
         if k != len(want):
             raise RuntimeError(f"staging file {j} holds {k} blobs for shard {i}, the plan says {len(want)}")
@@ -703,7 +726,7 @@ def commit_spec(spec: Spec, src: Any = None) -> Committed:
                 got = stats[refs[gcol], j]
                 scalars[sk] = [x if np.isnan(g) else (int(g) if sk in ("width", "height") else float(g))
                                for g, x in zip(got.tolist(), scalars[sk])]
-    ks = kinds_of(spec.src_uri)
+    ks = kinds_of(spec.src_uri, spec.endpoint)
     out_kinds: dict[str, Kind] = {c: ks[c] for c in cols if c in ks}
     for c, how in transcode.items():
         kd = out_kinds.get(c, Kind(role=Role.IMAGE if isinstance(how, Image) else Role.NONE))
@@ -714,7 +737,8 @@ def commit_spec(spec: Spec, src: Any = None) -> Committed:
             out_kinds[c] = Kind(Codec.RAW, kd.role, DType.UINT8, (3, *how.geometry.out))
         else:
             out_kinds[c] = Kind(how.codec, kd.role, kd.dtype, kd.shape)
-    M.write_manifest(spec.out, blobs, scalars, objects, "forebay.prime", None, spec.endpoint, out_kinds)
+    M.write_manifest(spec.out, blobs, scalars, objects, "forebay.prime", None, spec.endpoint, out_kinds,
+                     group_rows=spec.group_rows)
     rep = PrimeReport(rows=len(perm), columns=cols, unique_blobs=n_blobs, blob_refs=0, source_bytes=0, unique_bytes=0)
     _carry_annotations(src if src is not None else spec.src_uri, spec.out, rep)
     # The label table (Parquet): the primed rows' labels and annotations, for Dataset.sql and lake engines.

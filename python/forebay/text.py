@@ -177,7 +177,7 @@ def column_array(ds: Dataset | Pack, column: str, cache_dir: str | None = None) 
     from forebay.tools import _manifest as M
 
     endpoint = getattr(ds, "endpoint", None)
-    src = ds.uri.rstrip("/") + "/_forebay/" + M.TEXT_FILE
+    src = M.manifest_dir(ds.uri.rstrip("/") + "/_forebay", getattr(ds, "endpoint", None)) + "/" + M.TEXT_FILE
     size = None
     if not ds.uri.startswith(("http://", "https://")):
         try:

@@ -56,10 +56,12 @@ r.check("class occurrence in the sampled set (TV vs CBGS)", t < 0.02, tv=t,
 from PIL import Image  # noqa: E402
 
 import pyarrow.ipc as ipc  # noqa: E402
+
+import forebay  # noqa: E402
 from forebay.tools._manifest import read_rows  # noqa: E402
 
 mrows = read_rows(os.path.join(uri, "_forebay"), None)
-objs = ipc.open_file(os.path.join(uri, "_forebay", "objects.arrow")).read_all()
+objs = ipc.open_file(os.path.join(forebay.Dataset(uri).manifest_dir(), "objects.arrow")).read_all()
 opaths = objs.column(objs.column_names[0]).to_pylist()
 it = iter(pipe.to_torch("cuda:0"))
 diffs, sweeps_ok, padded = [], True, 0

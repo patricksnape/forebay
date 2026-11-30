@@ -2,8 +2,10 @@ import os
 
 import pyarrow.feather as feather
 
-# The manifest of the two WebDataset shards that snippets/ingest_shards.py indexes in place.
-manifest = "data/ing_shards/_forebay"
+import forebay
+
+# The manifest of the two WebDataset shards that snippets/ingest_shards.py indexes in place: its current version.
+manifest = forebay.Dataset("data/ing_shards").manifest_dir()
 rows = feather.read_table(f"{manifest}/rows.arrow")
 objects = feather.read_table(f"{manifest}/objects.arrow")
 print(rows.schema)

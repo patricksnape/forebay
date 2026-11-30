@@ -149,16 +149,7 @@ impl RowSource {
             .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
         let names: Vec<String> = if cfg.columns.is_empty() {
             // Every blob column of the manifest.
-            m.batches()
-                .first()
-                .map(|b| {
-                    b.schema()
-                        .fields()
-                        .iter()
-                        .filter_map(|f| f.name().strip_suffix(".object").map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default()
+            m.meta.blob_columns.clone()
         } else {
             cfg.columns.clone()
         };

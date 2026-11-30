@@ -10,8 +10,6 @@ from forebay import writer
 
 
 def test_prime_for_skips_unread_columns(tmp_path):
-    F = pytest.importorskip("pyarrow.feather")  # (pyarrow is optional: only this check reads the manifest)
-
     rng = np.random.default_rng(0)
     jpgs, aux = [], []
     for _ in range(64):
@@ -28,9 +26,11 @@ def test_prime_for_skips_unread_columns(tmp_path):
     out = str(tmp_path / "prime")
     rep = forebay.prime_for(pipe, out, codec=forebay.Codec.JPEG)
     assert rep.columns == ["image"]
-    m = F.read_table(out + "/_forebay/rows.arrow")
-    assert not [c for c in m.column_names if c.startswith("aux.")]
-    off, ln = (m.column(f"image.{k}").to_numpy().astype(np.int64) for k in ("offset", "len"))
+    from forebay.tools import _manifest as M
+
+    m = M.read_rows(forebay.Dataset(out).manifest_dir())  # (a primed manifest is grouped: locations from its index)
+    assert not [c for c in m if c.startswith("aux.")]
+    off, ln = (np.asarray(m[f"image.{k}"], np.int64) for k in ("offset", "len"))
     order = np.argsort(off)
     gaps = off[order][1:] - (off[order][:-1] + ln[order][:-1])
     # Nothing but Arrow's own framing between rows: a global shuffle primes one row per record batch, whose

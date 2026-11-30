@@ -5,7 +5,6 @@ Rust tuples are Python tuples (arguments must be real tuples); [T; N] arrays acc
 lists. Classes are PyO3 classes: not subclassable, frozen ones read-only."""
 
 import os
-from types import ModuleType
 from collections.abc import Buffer, Callable, Sequence
 from typing import Any, ClassVar, Literal, Self, TypeAlias, TypedDict, final
 
@@ -1720,8 +1719,8 @@ def decode_video_frames(data: bytes, k: int, size: tuple[int, int] | None = ...)
 def store_get(uri: str, endpoint: str | None = ...) -> bytes:
     """Return the whole object at `uri` (a local path, `s3://bucket/key` or `http(s)://host/path`)."""
 
-def store_put(uri: str, data: bytes, endpoint: str | None = ...) -> None:
-    """Write `data` as the object at `uri`."""
+def store_put(uri: str, data: bytes, endpoint: str | None = ..., create: bool = ...) -> None:
+    """Write `data` as the object at `uri` (`create`: only if absent, else FileExistsError)."""
 
 def store_list(uri: str, endpoint: str | None = ...) -> list[tuple[str, int]]:
     """Return the objects under `uri`, recursively: `(relative path, size)`, sorted."""

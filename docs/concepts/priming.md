@@ -233,8 +233,8 @@ plan is the same, so the tasks already done are skipped.
 
 ## Querying its labels
 
-A primed dataset keeps its labels and annotations as a Parquet table, `labels/part-00000.parquet`, listed in
-`_forebay/labels.arrow`. It has a `_row` column, the row number that plans and pipelines use, then one column
+A primed dataset keeps its labels and annotations as a Parquet table in `labels/`, listed in its manifest's
+`labels.arrow`. It has a `_row` column, the row number that plans and pipelines use, then one column
 per attribute, with categories as their names and tags as lists of names.
 [`Dataset.sql`][forebay.Dataset.sql] runs SQL over it as the `labels` table:
 

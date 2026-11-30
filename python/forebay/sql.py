@@ -19,6 +19,7 @@ from typing import Any
 import numpy as np
 
 from forebay import _forebay, _table
+from forebay.tools import _manifest as M
 
 #: A value a placeholder takes.
 SqlValue = str | int | float | bool | None
@@ -101,8 +102,8 @@ def query(query: str, tables: Mapping[str, Mapping[str, Any]], params: Sequence[
 
 
 LABELS_FILE = "labels.arrow"
-"""A dataset's label table: `_forebay/labels.arrow` lists its Parquet files (path relative to the dataset,
-first_row, rows)."""
+"""A dataset's label table: the manifest version's `labels.arrow` lists its Parquet files (path relative to the
+dataset, first_row, rows)."""
 
 
 def labels(ds: Any) -> dict[str, Any]:
@@ -145,7 +146,8 @@ def _label_files(ds: Any) -> list[str] | None:
     if root.startswith(("http://", "https://")):
         return None
     try:
-        t = _table.read(f"{root}/_forebay/{LABELS_FILE}", getattr(ds, "endpoint", None))
+        man = M.manifest_dir(f"{root}/_forebay", getattr(ds, "endpoint", None))
+        t = _table.read(f"{man}/{LABELS_FILE}", getattr(ds, "endpoint", None))
     except FileNotFoundError:
         return None
     return [f"{root}/{p}" for p in _table.tolist(t["path"])]
@@ -154,7 +156,8 @@ def _label_files(ds: Any) -> list[str] | None:
 def write_labels(ds: Any) -> list[str]:
     """Write a dataset's label table (`labels`) as Parquet.
 
-    The table goes to `labels/part-00000.parquet`, and `_forebay/labels.arrow` lists it.
+    The table goes to `labels/vNNNNNNNN-part-00000.parquet` (the current manifest version's), and that version's
+    `labels.arrow` lists it.
 
     Args:
         ds: A `forebay.Dataset`.
@@ -165,7 +168,8 @@ def write_labels(ds: Any) -> list[str]:
     import tempfile
 
     cols = labels(ds)
-    rel = "labels/part-00000.parquet"
+    v = M.versions(f"{ds.uri.rstrip('/')}/_forebay", ds.endpoint)
+    rel = f"labels/v{v[-1] if v else 0:08d}-part-00000.parquet"
     root = ds.uri.rstrip("/")
     with tempfile.TemporaryDirectory(prefix="forebay-labels-") as tmp:
         local = os.path.join(tmp, "part.parquet")
@@ -173,7 +177,8 @@ def write_labels(ds: Any) -> list[str]:
         with open(local, "rb") as f:
             _table.put(f"{root}/{rel}", f.read(), ds.endpoint)
     n = len(cols["_row"])
-    _table.write(f"{root}/_forebay/{LABELS_FILE}", {"path": [rel], "first_row": np.asarray([0], np.int64),
+    man = M.manifest_dir(f"{root}/_forebay", ds.endpoint)  # (the version just committed: its label table)
+    _table.write(f"{man}/{LABELS_FILE}", {"path": [rel], "first_row": np.asarray([0], np.int64),
                                                    "rows": np.asarray([n], np.int64)}, ds.endpoint)
     return [rel]
 

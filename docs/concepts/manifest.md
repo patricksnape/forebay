@@ -13,12 +13,14 @@ data/ing_shards/
 ├── shard-0.tar            your data, untouched
 ├── shard-1.tar
 └── _forebay/              the manifest
-    ├── rows.arrow         one row per sample: where its bytes are, its labels
-    ├── objects.arrow      the files (objects) the rows point into
-    ├── text.arrow         long strings: keys, captions, source paths
-    ├── fragments.arrow    row ranges, for planning
-    ├── columns.arrow      which columns are blobs, labels or text, and what the blobs are
-    └── meta.arrow         the dataset's URI and version, its row count and the tool that built it
+    ├── v00000001.arrow    the root of version 1: written last, the commit; it names the directory below
+    └── v00000001-3f2a9c1e/  version 1's tables
+        ├── rows.arrow         one row per sample: where its bytes are, its labels
+        ├── objects.arrow      the files (objects) the rows point into
+        ├── text.arrow         long strings: keys, captions, source paths
+        ├── fragments.arrow    row ranges, for planning
+        ├── columns.arrow      which columns are blobs, labels or text, and what the blobs are
+        └── meta.arrow         the dataset's URI and version, its row count and the tool that built it
 ```
 
 The `.arrow` files are zstd-compressed Feather v2
@@ -27,6 +29,14 @@ tables that any Arrow reader opens, including pyarrow, polars and DuckDB. They a
 Parquet. Arrow IPC stores the columns in their in-memory layout, so opening a dataset of millions of rows
 decompresses a few columns and parses nothing row by row.
 
+
+Each time a manifest is written, as when a dataset is indexed again or a prime commits, the tables go into a
+new version's directory (its writer's own: the number and a random suffix) and its root is written last, only if no root of that number exists: an atomic link on
+a local disk, a conditional write on S3. A reader opens the highest-numbered root, so it sees either the old
+version or the new one, never a mix, and of two writers racing for a number the second takes the next one.
+[`Dataset.manifest_dir()`][forebay.Dataset.manifest_dir] gives the current version's directory. Old versions
+stay until you delete them, so a job reading one is not disturbed; corrections from `set_kinds` and
+annotation sets live beside the versions in `_forebay/` and apply to every version.
 
 For why forebay keeps a manifest even for a Lance dataset, see
 [Design](design.md#why-the-manifest-is-separate).

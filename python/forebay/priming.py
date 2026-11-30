@@ -410,7 +410,7 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
     transcode = dict(transcode or {})
     for c, v in transcode.items():
         check_option(v, (Image, Video), f"prime(transcode={{{c!r}: ...}})")
-    ks = kinds_of(src_uri)
+    ks = kinds_of(src_uri, endpoint)
     role = {c: (ks[c].role if c in ks else Role.IMAGE) for c in cols}
     for c, v in transcode.items():
         k = ks.get(c)
@@ -994,7 +994,7 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
         from forebay.kinds import kinds
 
         src = pipe.plan.source
-        ks = kinds(getattr(src, "uri", src))
+        ks = kinds(src)
         cols = [x.column for x in (pipe._image, *pipe._more_images) if x is not None]
         lossy_ok = all(c in ks and ks[c].codec in (Codec.JPEG, Codec.AVIF, Codec.WEBP) for c in cols)  # lossy sources
     if codec is None and store is PrimeStore.COMPACT and has_images and _nvcomp_path() is not None and not lossy_ok:

@@ -10,8 +10,10 @@ from __future__ import annotations
 import fnmatch
 import io
 import os
+import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from typing import IO, TYPE_CHECKING, Any
 
 import numpy as np
@@ -129,8 +131,11 @@ def read_rows(manifest_dir: str, endpoint: str | None = None) -> _table.Table:
 
     rows.arrow (locations, numeric / category columns) with text.arrow's columns added
     (high-cardinality strings). The way to read a manifest's table: the files' split is a storage detail."""
-    rows = _table.read(manifest_dir.rstrip("/") + "/rows.arrow", endpoint)
-    t = read_text_table(manifest_dir, endpoint)
+    d = current(manifest_dir, endpoint)
+    rows = _table.read(d + "/rows.arrow", endpoint)
+    rows.pop("_row", None)  # (a grouped manifest's row number: its locations come from the index)
+    rows.update(grouped_locations(d, read_meta(d, endpoint)["blob_columns"], endpoint))
+    t = read_text_table(d, endpoint)
     if t is not None:
         rows.update(t)
     return rows
@@ -140,7 +145,7 @@ def read_text_table(manifest_dir: str, endpoint: str | None = None,
                     columns: Sequence[str] | None = None) -> _table.Table | None:
     """The manifest's text.arrow as a table (the named columns), or None if the manifest has none."""
     try:
-        return _table.read(manifest_dir.rstrip("/") + "/" + TEXT_FILE, endpoint, columns)
+        return _table.read(current(manifest_dir, endpoint) + "/" + TEXT_FILE, endpoint, columns)
     except FileNotFoundError:
         return None
 
@@ -288,8 +293,56 @@ def encode_meta(meta: Mapping[str, Any]) -> tuple[bytes, bytes]:
     return _table.encode(m), _table.encode(cols)
 
 
+#: A committed manifest version's root: `_forebay/vNNNNNNNN.arrow`, written last and only if absent; it names the
+#: directory holding the version's files, `_forebay/vNNNNNNNN-<random>/` (each writer its own, so one that loses
+#: the race for a number never touches the winner's files). The newest version is the highest number.
+ROOT = re.compile(r"^v(\d{8})\.arrow$")
+
+
+def versions(dest: str, endpoint: str | None = None) -> list[int]:
+    """Return the committed manifest versions under the `_forebay` directory `dest`.
+
+    Empty means a format 2 manifest, whose files are in `dest` itself."""
+    dest = dest.rstrip("/")
+    scheme, _, path = split(dest)
+    try:
+        if scheme == "file":
+            names = os.listdir(path)
+        else:
+            names = [p for p, _ in _table.listing(dest, endpoint) if "/" not in p]
+    except (FileNotFoundError, NotADirectoryError, OSError):
+        return []
+    return sorted(int(m.group(1)) for m in map(ROOT.match, names) if m)
+
+
+def manifest_dir(dest: str, endpoint: str | None = None) -> str:
+    """Return where the current manifest's files are.
+
+    That is the directory the newest committed root under the `_forebay` directory `dest` names, or `dest` itself
+    for a format 2 manifest."""
+    dest = dest.rstrip("/")
+    v = versions(dest, endpoint)
+    if not v:
+        return dest
+    root = _table.read(f"{dest}/v{v[-1]:08d}.arrow", endpoint)
+    return f"{dest}/{_table.tolist(root['dir'])[0]}"
+
+
+_VERSION_DIR = re.compile(r"/v\d{8}-[0-9a-f]{8}$")
+
+
+def current(d: str, endpoint: str | None = None) -> str:
+    """Return `d` if it is a version's directory, else the current version's directory under it.
+
+    `d` is then a `_forebay` directory (see `manifest_dir`)."""
+    d = d.rstrip("/")
+    return d if _VERSION_DIR.search(d) else manifest_dir(d, endpoint)
+
+
 def read_meta(dest: str, endpoint: str | None = None) -> JSON:
-    """A manifest's metadata from `<dest>/meta.arrow` and `<dest>/columns.arrow` (dest: the `_forebay` directory).
+    """Return a manifest's metadata from `meta.arrow` and `columns.arrow` of its current version.
+
+    `dest` is the `_forebay` directory, or a version's directory.
 
     Returns:
         `{format_version, dataset_uri, dataset_version, rows, builder, blob_columns, scalar_columns, text_columns,
@@ -299,7 +352,7 @@ def read_meta(dest: str, endpoint: str | None = None) -> JSON:
         FileNotFoundError: No manifest there.
         ValueError: The manifest predates format 2 (its metadata is a JSON file): rebuild it, or convert it with
             `python -m forebay.tools.upgrade_manifest`."""
-    dest = dest.rstrip("/")
+    dest = current(dest, endpoint)
     try:
         m = _table.read(f"{dest}/{META_FILE}", endpoint)
     except FileNotFoundError:
@@ -320,16 +373,130 @@ def read_meta(dest: str, endpoint: str | None = None) -> JSON:
             "kinds": decode_kinds(c)}
 
 
+#: Grouped location index (see `write_manifest(group_rows=)`): per group and blob column the chunk's object and base
+#: offset; `index.arrow` lists the parts holding each row's offset within its chunk and its length.
+GROUPS_FILE = "groups.arrow"
+INDEX_FILE = "index.arrow"
+#: Rows per index part (a multiple of the group size): a reader loads a part when it first reaches its rows.
+PART_ROWS = 1 << 20
+
+
+@dataclass
+class GroupedIndex:
+    """`grouped_index`'s tables: per group, and per part (first row, per-row table, shared rows or None)."""
+
+    groups: dict[str, Any]
+    parts: list[tuple[int, dict[str, Any], "dict[str, Any] | None"]]
+
+
+def grouped_index(blobs: Mapping[str, tuple[Sequence[int], Sequence[int], Sequence[int]]], n: int,
+                  group_rows: int) -> GroupedIndex:
+    """Encode per-row locations as a per-group index and per-row parts.
+
+    Per group and column: the object of the group's first row and the smallest offset of the group's rows in that
+    object (the chunk's base). Per row: its offset from the base (u32) and its length (u32). A row whose value is
+    in another object or more than 4 GiB past the base (a value shared with an earlier group) is listed in its
+    part's shared table with its absolute location instead (its rel and len are 0)."""
+    starts = np.arange(0, n, group_rows, dtype=np.int64)
+    gid = np.repeat(np.arange(len(starts)), np.diff(np.append(starts, n)))
+    groups: dict[str, Any] = {"first_row": starts.astype(np.uint64)}
+    rel_cols: dict[str, np.ndarray] = {}
+    sh_row: list[np.ndarray] = []
+    sh_col: list[np.ndarray] = []
+    sh_o: list[np.ndarray] = []
+    sh_off: list[np.ndarray] = []
+    sh_len: list[np.ndarray] = []
+    for ci, c in enumerate(blobs):
+        o = np.asarray(blobs[c][0], np.int64)
+        off = np.asarray(blobs[c][1], np.int64)
+        ln = np.asarray(blobs[c][2], np.int64)
+        g_obj = o[starts]
+        same = o == g_obj[gid]
+        cand = np.where(same, off, np.iinfo(np.int64).max)
+        base = np.minimum.reduceat(cand, starts) if n else np.zeros(0, np.int64)
+        rel = off - base[gid]
+        ok = same & (rel >= 0) & (rel < (1 << 32))
+        groups[f"{c}.object"] = g_obj.astype(np.uint32)
+        groups[f"{c}.base"] = base.astype(np.uint64)
+        rel_cols[f"{c}.rel"] = np.where(ok, rel, 0).astype(np.uint32)
+        rel_cols[f"{c}.len"] = np.where(ok, ln, 0).astype(np.uint32)
+        bad = np.flatnonzero(~ok)
+        sh_row.append(bad)
+        sh_col.append(np.full(len(bad), ci, np.int64))
+        sh_o.append(o[bad])
+        sh_off.append(off[bad])
+        sh_len.append(ln[bad])
+    s_row, s_col, s_o, s_off, s_len = (np.concatenate(x) for x in (sh_row, sh_col, sh_o, sh_off, sh_len))
+    per = max(group_rows, PART_ROWS // group_rows * group_rows)
+    parts: list[tuple[int, dict[str, Any], dict[str, Any] | None]] = []
+    for first in range(0, n, per):
+        last = min(n, first + per)
+        part = {k: v[first:last] for k, v in rel_cols.items()}
+        m = (s_row >= first) & (s_row < last)
+        shared = None
+        if m.any():
+            order = np.lexsort((s_col[m], s_row[m]))
+            shared = {"row": s_row[m][order].astype(np.uint64), "column": s_col[m][order].astype(np.uint16),
+                      "object": s_o[m][order].astype(np.uint32), "offset": s_off[m][order].astype(np.uint64),
+                      "len": s_len[m][order].astype(np.uint32)}
+        parts.append((first, part, shared))
+    return GroupedIndex(groups, parts)
+
+
+def grouped_locations(d: str, blob_columns: Sequence[str], endpoint: str | None = None) -> dict[str, np.ndarray]:
+    """Return per-row `{c}.object / .offset / .len` of the grouped manifest version in `d`.
+
+    This is `grouped_index`'s inverse, for Python readers; `{}` when the manifest is not grouped."""
+    try:
+        g = _table.read(f"{d}/{GROUPS_FILE}", endpoint)
+    except FileNotFoundError:
+        return {}
+    head = _table.read(f"{d}/{INDEX_FILE}", endpoint)
+    firsts = np.asarray(g["first_row"], np.int64)
+    parts = [(_table.read(f"{d}/index/part-{i:05d}.arrow", endpoint),
+              _table.read(f"{d}/index/part-{i:05d}.shared.arrow", endpoint) if bool(head["shared"][i]) else None)
+             for i in range(len(head["rows"]))]
+    n = int(np.sum(np.asarray(head["rows"], np.int64)))
+    gid = np.searchsorted(firsts, np.arange(n), "right") - 1
+    out: dict[str, np.ndarray] = {}
+    for ci, c in enumerate(blob_columns):
+        rel = np.concatenate([np.asarray(p[f"{c}.rel"], np.int64) for p, _ in parts])
+        ln = np.concatenate([np.asarray(p[f"{c}.len"], np.int64) for p, _ in parts])
+        obj = np.asarray(g[f"{c}.object"], np.int64)[gid]
+        off = np.asarray(g[f"{c}.base"], np.int64)[gid] + rel
+        for _, sh in parts:
+            if sh is None:
+                continue
+            m = np.asarray(sh["column"], np.int64) == ci
+            rr = np.asarray(sh["row"], np.int64)[m]
+            obj[rr] = np.asarray(sh["object"], np.int64)[m]
+            off[rr] = np.asarray(sh["offset"], np.int64)[m]
+            ln[rr] = np.asarray(sh["len"], np.int64)[m]
+        out[f"{c}.object"] = obj.astype(np.uint32)
+        out[f"{c}.offset"] = off.astype(np.uint64)
+        out[f"{c}.len"] = ln.astype(np.uint32)
+    return out
+
+
 def write_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Sequence[int], Sequence[int]]],
                    scalars: Mapping[str, Any], objects: Sequence[str], builder: str,
                    out: str | None = None, endpoint: str | None = None,
-                   kinds: Mapping[str, "Kind | JSON"] | None = None, dataset_version: int = 0) -> str:
+                   kinds: Mapping[str, "Kind | JSON"] | None = None, dataset_version: int = 0,
+                   group_rows: int | None = None) -> str:
     """Write a manifest.
 
     blobs: {column: (object index list, offset list, length list)}; scalars:
     {column: list} (ints, floats, strings); objects: store-relative names. Written to `out`, else
     <dataset>/_forebay (s3: written to the bucket; http datasets need `out`, then serve it there).
-    Returns where it was written."""
+    The files go into a new version's directory (`_forebay/vNNNNNNNN-<random>/`), then its root is written only if absent
+    (`_forebay/vNNNNNNNN.arrow`, the commit point): readers see the old version until then, and of two commits
+    racing for a number, the second takes the next one.
+
+    `group_rows`: the rows are stored in groups of that many (primed and written datasets): locations are kept as
+    a per-group index (`groups.arrow`) plus per-row offsets within each group's chunk in parts that readers load
+    when they reach them (`index/`), instead of per-row object / offset / length columns in rows.arrow.
+
+    Returns the version's directory."""
     n = len(next(iter(blobs.values()))[0]) if blobs else len(next(iter(scalars.values())))
     rows: dict[str, Any] = {}
     required: list[str] = []
@@ -337,10 +504,13 @@ def write_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
         lens = np.asarray(ln, np.uint64)
         if len(lens) and int(lens.max()) >= 1 << 32:
             raise ValueError(f"{name}: a blob over 4 GiB")
+        if group_rows:
+            continue  # (grouped: the index files)
         rows[f"{name}.object"] = np.asarray(o, np.uint32)
         rows[f"{name}.offset"] = np.asarray(off, np.uint64)
         rows[f"{name}.len"] = lens.astype(np.uint32)
         required += [f"{name}.object", f"{name}.offset", f"{name}.len"]
+    index = grouped_index(blobs, n, group_rows) if group_rows and blobs else None
     text: dict[str, Any] = {}
     for name, v in scalars.items():
         col = _scalar(v)
@@ -348,18 +518,53 @@ def write_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
     scheme = split(dataset_uri)[0]
     if out is None and scheme in ("http", "https"):
         raise ValueError("http(s) datasets are read-only: pass out= (then serve it as <dataset>/_forebay)")
-    dest = (out or (os.path.join(split(dataset_uri)[2], "_forebay") if scheme == "file"
+    base = (out or (os.path.join(split(dataset_uri)[2], "_forebay") if scheme == "file"
                     else f"{dataset_uri.rstrip('/')}/_forebay")).rstrip("/")
     if not rows and text:  # nothing else to carry the row count: keep the text inline
         rows, text = text, {}
+    for _attempt in range(16):
+        version = (versions(base, endpoint) or [0])[-1] + 1
+        name = f"v{version:08d}-{os.urandom(4).hex()}"
+        dest = f"{base}/{name}"
+        _write_version(dest, rows, required, text, objects, n, dataset_uri, scheme, dataset_version, blobs, scalars,
+                       builder, kinds, endpoint, index)
+        root = _table.encode({"version": np.asarray([version], np.int64), "dir": [name],
+                              "rows": np.asarray([n], np.int64), "builder": [builder]})
+        try:
+            _table.put(f"{base}/v{version:08d}.arrow", root, endpoint, create=True)
+            return dest
+        except FileExistsError:
+            continue  # (another commit took this number: write the next)
+    raise RuntimeError(f"{base}: 16 commits raced this one; try again")
+
+
+def _write_version(dest: str, rows: Mapping[str, Any], required: Sequence[str], text: Mapping[str, Any],
+                   objects: Sequence[str], n: int, dataset_uri: str, scheme: str, dataset_version: int,
+                   blobs: Mapping[str, Any], scalars: Mapping[str, Any], builder: str,
+                   kinds: Mapping[str, "Kind | JSON"] | None, endpoint: str | None,
+                   index: "GroupedIndex | None" = None) -> None:
+    """One manifest version's files in `dest` (`meta.arrow` last)."""
     def put(name: str, data: bytes) -> None:
         _table.put(f"{dest}/{name}", data, endpoint)
 
+    if index is not None:
+        put(GROUPS_FILE, _table.encode(index.groups))
+        heads: dict[str, list[Any]] = {"first_row": [], "rows": [], "shared": []}
+        for i, (first, part, shared) in enumerate(index.parts):
+            put(f"index/part-{i:05d}.arrow", _table.encode(part))
+            if shared is not None:
+                put(f"index/part-{i:05d}.shared.arrow", _table.encode(shared))
+            heads["first_row"].append(first)
+            heads["rows"].append(len(next(iter(part.values()))))
+            heads["shared"].append(shared is not None)
+        put(INDEX_FILE, _table.encode({"first_row": np.asarray(heads["first_row"], np.uint64),
+                                       "rows": np.asarray(heads["rows"], np.uint64),
+                                       "shared": np.asarray(heads["shared"], bool)}))
+        if not rows:  # (rows.arrow carries the row count: the row number)
+            rows = {"_row": np.arange(n, dtype=np.uint64)}
     put("rows.arrow", _table.encode(rows, required=required))
     if text:
         put(TEXT_FILE, _table.encode(text, batch_rows=TEXT_BATCH))
-    elif split(dest)[0] == "file" and os.path.exists(os.path.join(split(dest)[2], TEXT_FILE)):
-        os.unlink(os.path.join(split(dest)[2], TEXT_FILE))
     put("objects.arrow", _table.encode({"path": list(objects)}, required=["path"]))
     put("fragments.arrow", _table.encode({"fragment_id": np.zeros(1, np.uint64), "first_row": np.zeros(1, np.uint64),
                                           "rows": np.asarray([n], np.uint64)},
@@ -370,5 +575,4 @@ def write_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
                   "kinds": {c: (k.as_dict() if hasattr(k, "as_dict") else k) for c, k in (kinds or {}).items()}}
     mb, cb = encode_meta(meta)
     put(COLUMNS_FILE, cb)
-    put(META_FILE, mb)  # (last: a manifest is complete once its meta.arrow exists)
-    return dest
+    put(META_FILE, mb)

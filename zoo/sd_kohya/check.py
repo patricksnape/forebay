@@ -64,7 +64,7 @@ paths = __import__("forebay.tools._manifest", fromlist=["read_rows"]).read_rows(
 src_col = paths.column("image.object").to_numpy() if "image.object" in paths.column_names else None
 import json  # noqa: E402
 
-objs = __import__("pyarrow.ipc", fromlist=["open_file"]).open_file(os.path.join(uri, "_forebay", "objects.arrow")).read_all()
+objs = __import__("pyarrow.ipc", fromlist=["open_file"]).open_file(os.path.join(forebay.Dataset(uri).manifest_dir(), "objects.arrow")).read_all()
 obj_paths = objs.column(objs.column_names[0]).to_pylist()
 for k in range(3):
     _, b = next(it)

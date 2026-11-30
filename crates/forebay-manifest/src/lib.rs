@@ -8,6 +8,14 @@
 //! - `fragments.arrow`: (`fragment_id`, `first_row`, `rows`) so Lance row addresses can be derived
 //!   without storing them per row.
 //! - `meta.arrow` (one row) and `columns.arrow` (one row per column): [`Meta`]; meta.arrow is written last.
+//! - Grouped datasets (primed or written: rows stored in groups) keep their locations as `groups.arrow` (per
+//!   group and blob column: the chunk's object and base offset) and `index/part-NNNNN.arrow` (per row: its offset
+//!   from the base and its length; rows whose value lives in another chunk in `part-NNNNN.shared.arrow`), listed
+//!   in `index.arrow`; rows.arrow then carries only the scalar columns. A part is read when a row of it is first
+//!   located.
+//!
+//! A dataset's `_forebay/` holds committed versions: `vNNNNNNNN.arrow` roots, each naming the directory of its
+//! files; [`Manifest::open`] resolves the newest ([`resolve`]).
 //!
 //! The files are written zstd-compressed (2.4-8.7x smaller to store and move: a manifest is what
 //! every rank fetches first). [`Manifest::open`] decompresses `rows.arrow` once per node into an
@@ -22,6 +30,7 @@ use arrow::ipc::convert::fb_to_schema;
 use arrow::ipc::reader::{FileDecoder, read_footer_length};
 use arrow::ipc::root_as_footer;
 use arrow::ipc::writer::{FileWriter, IpcWriteOptions};
+use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,6 +40,9 @@ pub const ROWS: &str = "rows.arrow";
 pub const OBJECTS: &str = "objects.arrow";
 pub const FRAGMENTS: &str = "fragments.arrow";
 pub const META: &str = "meta.arrow";
+/// Grouped locations: per group (see `Grouped`), and the list of per-row index parts.
+pub const GROUPS: &str = "groups.arrow";
+pub const INDEX: &str = "index.arrow";
 pub const COLUMNS: &str = "columns.arrow";
 
 /// A zstd-compressing IPC writer (the manifest's on-disk format).
@@ -303,10 +315,48 @@ pub fn write_meta(dir: &Path, meta: &Meta) -> Result<(), ManifestError> {
     Ok(())
 }
 
-/// Read a manifest's metadata from `meta.arrow` and `columns.arrow` in `dir`.
+/// The newest committed version under a `_forebay` directory (its roots are `vNNNNNNNN.arrow`, each naming the
+/// directory of its files), or `None` for a format 2 manifest, whose files are in the directory itself.
+pub fn newest_version(dir: &Path) -> Option<u64> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().into_string().ok()?;
+            let v = n.strip_prefix('v')?.strip_suffix(".arrow")?;
+            (v.len() == 8 && v.bytes().all(|b| b.is_ascii_digit())).then(|| v.parse().ok())?
+        })
+        .max()
+}
+
+/// The directory holding the current manifest's files: the one the newest root under `dir` names, else `dir`.
+pub fn resolve(dir: &Path) -> PathBuf {
+    use arrow::array::AsArray;
+
+    let Some(v) = newest_version(dir) else {
+        return dir.to_path_buf();
+    };
+    let root = dir.join(format!("v{v:08}.arrow"));
+    let name = read_small(&root).ok().and_then(|b| {
+        let c = b.column_by_name("dir")?;
+        let c = arrow::compute::cast(c, &DataType::Utf8).ok()?;
+        c.as_string::<i32>()
+            .iter()
+            .next()
+            .flatten()
+            .map(str::to_string)
+    });
+    dir.join(name.unwrap_or_else(|| format!("v{v:08}")))
+}
+
+/// Read a manifest's metadata from `meta.arrow` and `columns.arrow` of the current version in `dir` (a
+/// `_forebay` directory, or a version's).
 pub fn read_meta(dir: &Path) -> Result<Meta, ManifestError> {
     use arrow::array::AsArray;
     use arrow::datatypes::UInt32Type;
+
+    let resolved = resolve(dir);
+    let dir = resolved.as_path();
 
     let path = dir.join(META);
     if !path.exists() && dir.join("meta.json").exists() {
@@ -384,6 +434,217 @@ struct BlobCols {
     len: Vec<UInt32Array>,
 }
 
+/// Grouped locations (`groups.arrow` + `index/part-NNNNN.arrow`, written by priming and forebay.writer): per
+/// group and blob column the chunk's object and base offset, loaded at open; per row its offset from the base
+/// and its length, in parts loaded when a row of theirs is first located.
+struct Grouped {
+    first_row: Vec<u64>,
+    /// `[blob][group]`.
+    object: Vec<Vec<u32>>,
+    base: Vec<Vec<u64>>,
+    part_first: Vec<u64>,
+    part_shared: Vec<bool>,
+    parts: Vec<std::sync::OnceLock<Part>>,
+    dir: PathBuf,
+    names: Vec<String>,
+}
+
+/// One index part: per blob column each row's (offset from its group's base, length), and the rows whose value
+/// lives elsewhere (a value shared with an earlier group): `(row, blob) -> (object, offset, len)`.
+struct Part {
+    rel: Vec<Vec<u32>>,
+    len: Vec<Vec<u32>>,
+    shared: HashMap<(u64, u16), (u32, u64, u32)>,
+}
+
+/// Fetches a file of a remote manifest by its path relative to the version's directory.
+pub type Fetcher = Arc<dyn Fn(&str) -> std::io::Result<Vec<u8>> + Send + Sync>;
+
+static FETCHERS: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, Fetcher>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Register how to fetch the index parts of the remote manifest mirrored in the local version directory `dir`:
+/// a grouped manifest reads a part when a row of it is first located, so a node fetches only the parts of the
+/// rows it reads (one request per part of [about a million rows]).
+pub fn register_fetcher(dir: &Path, f: Fetcher) {
+    FETCHERS.lock().unwrap().insert(dir.to_path_buf(), f);
+}
+
+fn fetcher(dir: &Path) -> Option<Fetcher> {
+    FETCHERS.lock().unwrap().get(dir).cloned()
+}
+
+impl Grouped {
+    fn open(dir: &Path, names: &[String]) -> Result<Option<Grouped>, ManifestError> {
+        use arrow::array::AsArray;
+        use arrow::datatypes::UInt32Type;
+
+        let gp = dir.join(GROUPS);
+        if !gp.exists() {
+            return Ok(None);
+        }
+        let g = read_small(&gp)?;
+        let u64s = |b: &RecordBatch, c: &str| -> Result<Vec<u64>, ManifestError> {
+            let a = b
+                .column_by_name(c)
+                .ok_or_else(|| ManifestError::Invalid(format!("{}: no {c}", gp.display())))?;
+            Ok(arrow::compute::cast(a, &DataType::UInt64)?
+                .as_primitive::<UInt64Type>()
+                .values()
+                .to_vec())
+        };
+        let mut object = Vec::new();
+        let mut base = Vec::new();
+        for c in names {
+            let o = g.column_by_name(&format!("{c}.object")).ok_or_else(|| {
+                ManifestError::Invalid(format!("{}: no {c}.object", gp.display()))
+            })?;
+            object.push(
+                arrow::compute::cast(o, &DataType::UInt32)?
+                    .as_primitive::<UInt32Type>()
+                    .values()
+                    .to_vec(),
+            );
+            base.push(u64s(&g, &format!("{c}.base"))?);
+        }
+        let h = read_small(&dir.join(INDEX))?;
+        let part_first = u64s(&h, "first_row")?;
+        let shared = h
+            .column_by_name("shared")
+            .ok_or_else(|| ManifestError::Invalid("index.arrow: no shared".into()))?;
+        let part_shared: Vec<bool> = shared
+            .as_boolean()
+            .iter()
+            .map(|x| x.unwrap_or(false))
+            .collect();
+        if fetcher(dir).is_none() {
+            for i in 0..part_first.len() {
+                let p = dir.join(format!("index/part-{i:05}.arrow"));
+                if !p.exists() {
+                    return Err(ManifestError::Invalid(format!("{}: missing", p.display())));
+                }
+            }
+        }
+        Ok(Some(Grouped {
+            first_row: u64s(&g, "first_row")?,
+            object,
+            base,
+            parts: (0..part_first.len())
+                .map(|_| std::sync::OnceLock::new())
+                .collect(),
+            part_first,
+            part_shared,
+            dir: dir.to_path_buf(),
+            names: names.to_vec(),
+        }))
+    }
+
+    fn part(&self, p: usize) -> &Part {
+        self.parts[p].get_or_init(|| {
+            self.load(p).unwrap_or_else(|e| {
+                panic!(
+                    "forebay manifest {}: index part {p} unreadable: {e}",
+                    self.dir.display()
+                )
+            })
+        })
+    }
+
+    fn load(&self, p: usize) -> Result<Part, ManifestError> {
+        use arrow::array::AsArray;
+        use arrow::datatypes::{UInt16Type, UInt32Type};
+
+        let name = format!("index/part-{p:05}.arrow");
+        self.fetch_missing(&name)?;
+        if self.part_shared[p] {
+            self.fetch_missing(&format!("index/part-{p:05}.shared.arrow"))?;
+        }
+        let b = read_small(&self.dir.join(&name))?;
+        let col = |c: &str| -> Result<Vec<u32>, ManifestError> {
+            Ok(b.column_by_name(c)
+                .ok_or_else(|| ManifestError::Invalid(format!("index part {p}: no {c}")))?
+                .as_primitive::<UInt32Type>()
+                .values()
+                .to_vec())
+        };
+        let mut rel = Vec::new();
+        let mut len = Vec::new();
+        for c in &self.names {
+            rel.push(col(&format!("{c}.rel"))?);
+            len.push(col(&format!("{c}.len"))?);
+        }
+        let mut shared = HashMap::new();
+        if self.part_shared[p] {
+            let s = read_small(&self.dir.join(format!("index/part-{p:05}.shared.arrow")))?;
+            let a = |c: &str| {
+                s.column_by_name(c)
+                    .cloned()
+                    .ok_or_else(|| ManifestError::Invalid(format!("shared: no {c}")))
+            };
+            let (row, column, object, offset, l) = (
+                a("row")?,
+                a("column")?,
+                a("object")?,
+                a("offset")?,
+                a("len")?,
+            );
+            let (row, column) = (
+                row.as_primitive::<UInt64Type>(),
+                column.as_primitive::<UInt16Type>(),
+            );
+            let (object, offset, l) = (
+                object.as_primitive::<UInt32Type>(),
+                offset.as_primitive::<UInt64Type>(),
+                l.as_primitive::<UInt32Type>(),
+            );
+            for i in 0..s.num_rows() {
+                shared.insert(
+                    (row.value(i), column.value(i)),
+                    (object.value(i), offset.value(i), l.value(i)),
+                );
+            }
+        }
+        Ok(Part { rel, len, shared })
+    }
+
+    /// Fetch `name` into the local mirror when it is missing there and the manifest is remote.
+    fn fetch_missing(&self, name: &str) -> Result<(), ManifestError> {
+        let path = self.dir.join(name);
+        if path.exists() {
+            return Ok(());
+        }
+        let Some(f) = fetcher(&self.dir) else {
+            return Err(ManifestError::Invalid(format!(
+                "{}: missing",
+                path.display()
+            )));
+        };
+        let bytes = f(name)?;
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+        std::fs::write(&tmp, bytes)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
+    /// `(object index, offset, len)` of `row`'s value of blob column `blob`.
+    fn locate(&self, row: u64, blob: usize) -> (u32, u64, u32) {
+        let p = self.part_first.partition_point(|&s| s <= row) - 1;
+        let part = self.part(p);
+        let i = (row - self.part_first[p]) as usize;
+        let (rel, len) = (part.rel[blob][i], part.len[blob][i]);
+        if rel == 0 && len == 0 {
+            if let Some(&loc) = part.shared.get(&(row, blob as u16)) {
+                return loc;
+            }
+        }
+        let g = self.first_row.partition_point(|&s| s <= row) - 1;
+        (self.object[blob][g], self.base[blob][g] + rel as u64, len)
+    }
+}
+
 /// A memory-mapped manifest.
 pub struct Manifest {
     pub meta: Meta,
@@ -393,6 +654,7 @@ pub struct Manifest {
     /// Cumulative row counts: batch `i` holds rows `starts[i]..starts[i + 1]`.
     starts: Vec<u64>,
     blobs: Vec<BlobCols>,
+    grouped: Option<Grouped>,
     _mmap: Arc<memmap2::Mmap>,
 }
 
@@ -521,7 +783,8 @@ impl Manifest {
 
     /// [`Manifest::open`] with an explicit node-local cache for the decompressed rows.
     pub fn open_with_cache(dir: impl AsRef<Path>, cache_dir: &Path) -> Result<Self, ManifestError> {
-        let dir = dir.as_ref();
+        let resolved = resolve(dir.as_ref());
+        let dir = resolved.as_path();
         let meta = read_meta(dir)?;
         if meta.format_version != FORMAT_VERSION {
             return Err(ManifestError::Version(meta.format_version));
@@ -552,8 +815,9 @@ impl Manifest {
                 starts.last().unwrap()
             )));
         }
+        let grouped = Grouped::open(dir, &meta.blob_columns)?;
         let mut blobs = Vec::new();
-        for c in &meta.blob_columns {
+        for c in meta.blob_columns.iter().filter(|_| grouped.is_none()) {
             let get = |suffix: &str| -> Result<Vec<ArrayRef>, ManifestError> {
                 batches
                     .iter()
@@ -597,6 +861,7 @@ impl Manifest {
             batches,
             starts,
             blobs,
+            grouped,
             _mmap: mmap,
         })
     }
@@ -650,6 +915,14 @@ impl Manifest {
     }
 
     pub fn location(&self, row: u64, blob: usize) -> Location<'_> {
+        if let Some(g) = &self.grouped {
+            let (o, offset, len) = g.locate(row, blob);
+            return Location {
+                object: &self.objects[o as usize],
+                offset,
+                len,
+            };
+        }
         let (b, i) = self.locate(row);
         let c = &self.blobs[blob];
         Location {
@@ -910,5 +1183,145 @@ mod tests {
             m.objects_at("/mnt/x"),
             ["mnt/x/data/a.blob", "elsewhere/b.blob"]
         );
+    }
+
+    #[test]
+    fn open_resolves_the_newest_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let schema = Arc::new(Schema::new(vec![Field::new("x", DataType::UInt64, false)]));
+        let root = |v: u64| {
+            let s = Arc::new(Schema::new(vec![Field::new("dir", DataType::Utf8, false)]));
+            let b = RecordBatch::try_new(
+                s.clone(),
+                vec![Arc::new(StringArray::from(vec![format!(
+                    "v{v:08}-0000000{v}"
+                )]))],
+            )
+            .unwrap();
+            let f = File::create(dir.path().join(format!("v{v:08}.arrow"))).unwrap();
+            let mut w = arrow::ipc::writer::FileWriter::try_new(f, &s).unwrap();
+            w.write(&b).unwrap();
+            w.finish().unwrap();
+        };
+        for (v, n) in [(1u64, 3u64), (2, 5)] {
+            let d = dir.path().join(format!("v{v:08}-0000000{v}"));
+            std::fs::create_dir_all(&d).unwrap();
+            let mut w = ManifestWriter::create(&d, schema.clone()).unwrap();
+            let b = RecordBatch::try_new(
+                schema.clone(),
+                vec![Arc::new(UInt64Array::from_iter_values(0..n))],
+            )
+            .unwrap();
+            w.write(&b).unwrap();
+            let meta = Meta {
+                format_version: FORMAT_VERSION,
+                dataset_uri: "x".into(),
+                dataset_version: v,
+                blob_columns: vec![],
+                scalar_columns: vec!["x".into()],
+                rows: 0,
+                builder: "test".into(),
+            };
+            w.finish(&[], &[(0, 0, n)], meta).unwrap();
+            if v == 1 {
+                root(1);
+            }
+        }
+        // Version 2's files exist but its root does not: it is not committed.
+        let cache = tempfile::tempdir().unwrap();
+        assert_eq!(
+            Manifest::open_with_cache(dir.path(), cache.path())
+                .unwrap()
+                .len(),
+            3
+        );
+        root(2);
+        assert_eq!(newest_version(dir.path()), Some(2));
+        assert_eq!(
+            Manifest::open_with_cache(dir.path(), cache.path())
+                .unwrap()
+                .len(),
+            5
+        );
+        assert_eq!(read_meta(dir.path()).unwrap().dataset_version, 2);
+    }
+
+    #[test]
+    fn grouped_locations_load_parts_on_first_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let write = |name: &str, b: RecordBatch| {
+            if let Some(p) = d.join(name).parent() {
+                std::fs::create_dir_all(p).unwrap();
+            }
+            let f = File::create(d.join(name)).unwrap();
+            let mut w = FileWriter::try_new(f, &b.schema()).unwrap();
+            w.write(&b).unwrap();
+            w.finish().unwrap();
+        };
+        let batch = |cols: Vec<(&str, ArrayRef)>| RecordBatch::try_from_iter(cols).unwrap();
+        // 5 rows in groups of 2: groups at rows 0, 2, 4 in objects 0, 0, 1; row 3 shares row 0's value.
+        write(
+            GROUPS,
+            batch(vec![
+                ("first_row", Arc::new(UInt64Array::from(vec![0u64, 2, 4]))),
+                ("img.object", Arc::new(UInt32Array::from(vec![0u32, 0, 1]))),
+                (
+                    "img.base",
+                    Arc::new(UInt64Array::from(vec![100u64, 500, 0])),
+                ),
+            ]),
+        );
+        write(
+            INDEX,
+            batch(vec![
+                ("first_row", Arc::new(UInt64Array::from(vec![0u64]))),
+                ("rows", Arc::new(UInt64Array::from(vec![5u64]))),
+                (
+                    "shared",
+                    Arc::new(arrow::array::BooleanArray::from(vec![true])),
+                ),
+            ]),
+        );
+        write(
+            "index/part-00000.arrow",
+            batch(vec![
+                (
+                    "img.rel",
+                    Arc::new(UInt32Array::from(vec![0u32, 10, 0, 0, 7])),
+                ),
+                (
+                    "img.len",
+                    Arc::new(UInt32Array::from(vec![10u32, 20, 30, 0, 3])),
+                ),
+            ]),
+        );
+        write(
+            "index/part-00000.shared.arrow",
+            batch(vec![
+                ("row", Arc::new(UInt64Array::from(vec![3u64]))),
+                (
+                    "column",
+                    Arc::new(arrow::array::UInt16Array::from(vec![0u16])),
+                ),
+                ("object", Arc::new(UInt32Array::from(vec![0u32]))),
+                ("offset", Arc::new(UInt64Array::from(vec![100u64]))),
+                ("len", Arc::new(UInt32Array::from(vec![10u32]))),
+            ]),
+        );
+        let g = Grouped::open(d, &["img".to_string()]).unwrap().unwrap();
+        assert!(g.parts[0].get().is_none()); // (not read until a row is located)
+        let got: Vec<_> = (0..5).map(|r| g.locate(r, 0)).collect();
+        assert_eq!(
+            got,
+            vec![
+                (0, 100, 10),
+                (0, 110, 20),
+                (0, 500, 30),
+                (0, 100, 10),
+                (1, 7, 3)
+            ]
+        );
+        assert!(g.parts[0].get().is_some());
     }
 }

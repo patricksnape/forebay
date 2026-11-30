@@ -72,7 +72,15 @@ def test_upgrade_manifest_converts_json_metadata(tmp_path):
     forebay.set_kinds(out, {"image": forebay.Kind(forebay.Codec.PNG, forebay.Role.MASK)})
     man = out + "/_forebay"
     want, kinds_want = M.read_meta(man), forebay.kinds(out)
-    # Turn it back into a format-1 manifest: JSON metadata, no Arrow metadata.
+    # Turn it back into a format-1 manifest: its tables in _forebay/ itself (no versions), JSON metadata.
+    import shutil
+
+    vdir = M.manifest_dir(man)
+    for f in os.listdir(vdir):
+        shutil.move(os.path.join(vdir, f), os.path.join(man, f))
+    os.rmdir(vdir)
+    for v in M.versions(man):
+        os.unlink(f"{man}/v{v:08d}.arrow")
     old = dict(want, format_version=1)
     (tmp_path / "ds/_forebay/meta.json").write_text(json.dumps(old))
     (tmp_path / "ds/_forebay/kinds.json").write_text(json.dumps({"image": kinds_want["image"].as_dict()}))

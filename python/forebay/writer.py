@@ -163,7 +163,7 @@ class Writer:
         scalars = {c: (v if isinstance(self.schema[c], List) or self.schema[c] is str else _numbers(v, self.schema[c]))
                    for c, v in self._scalars.items()}
         M.write_manifest(self.out, blobs, scalars, self._objects, self.builder, None, self.endpoint,
-                         self.kinds or None)
+                         self.kinds or None, group_rows=self.group_rows if self.blobs else None)
         return self.rows
 
     def __enter__(self) -> Writer:

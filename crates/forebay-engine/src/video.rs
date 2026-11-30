@@ -456,6 +456,42 @@ pub(crate) fn fetch_manifest(
         .join(".cache/forebay/manifests")
         .join(key);
     std::fs::create_dir_all(&dir)?;
+    // The newest committed version (its root `_forebay/vNNNNNNNN.arrow`), mirrored here as root + directory so
+    // Manifest::open resolves it as it does a local one; a format 2 manifest's files sit in `_forebay/`.
+    let base = object_store::path::Path::from(format!("{prefix}/_forebay"));
+    let listed = rt
+        .block_on(async { store.list_with_delimiter(Some(&base)).await })
+        .map_err(|e| Error::Read(format!("{base}: {e}")))?;
+    let version = listed
+        .objects
+        .iter()
+        .filter_map(|o| {
+            let n = o.location.filename()?;
+            let v = n.strip_prefix('v')?.strip_suffix(".arrow")?;
+            (v.len() == 8 && v.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| v.parse::<u64>().ok())?
+        })
+        .max();
+    let (src, local) = match version {
+        Some(v) => {
+            let name = format!("v{v:08}");
+            let root = object_store::path::Path::from(format!("{prefix}/_forebay/{name}.arrow"));
+            let b = rt
+                .block_on(async { store.get(&root).await?.bytes().await })
+                .map_err(|e| Error::Read(format!("{root}: {e}")))?;
+            // (the root names its version's directory)
+            std::fs::write(dir.join(format!("{name}.arrow")), b)?;
+            let vdir = forebay_manifest::resolve(&dir);
+            let sub = vdir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&name)
+                .to_string();
+            std::fs::create_dir_all(&vdir)?;
+            (format!("{prefix}/_forebay/{sub}"), vdir)
+        }
+        None => (format!("{prefix}/_forebay"), dir.clone()),
+    };
     for f in [
         forebay_manifest::META,
         forebay_manifest::COLUMNS,
@@ -463,12 +499,31 @@ pub(crate) fn fetch_manifest(
         "fragments.arrow",
         "rows.arrow",
     ] {
-        let path = object_store::path::Path::from(format!("{prefix}/_forebay/{f}"));
+        let path = object_store::path::Path::from(format!("{src}/{f}"));
         let b = rt
             .block_on(async { store.get(&path).await?.bytes().await })
             .map_err(|e| Error::Read(format!("{path}: {e}")))?;
-        std::fs::write(dir.join(f), b)?;
+        std::fs::write(local.join(f), b)?;
     }
+    // A grouped manifest: its group table and part list now; each index part when a row of it is first read.
+    for f in [forebay_manifest::GROUPS, forebay_manifest::INDEX] {
+        let path = object_store::path::Path::from(format!("{src}/{f}"));
+        match rt.block_on(async { store.get(&path).await?.bytes().await }) {
+            Ok(b) => std::fs::write(local.join(f), b)?,
+            Err(object_store::Error::NotFound { .. }) => {}
+            Err(e) => return Err(Error::Read(format!("{path}: {e}"))),
+        }
+    }
+    let (st, h, base) = (store.clone(), rt.handle().clone(), src.clone());
+    forebay_manifest::register_fetcher(
+        &local,
+        Arc::new(move |name: &str| {
+            let path = object_store::path::Path::from(format!("{base}/{name}"));
+            h.block_on(async { st.get(&path).await?.bytes().await })
+                .map(|b| b.to_vec())
+                .map_err(|e| std::io::Error::other(format!("{path}: {e}")))
+        }),
+    );
     Ok(dir)
 }
 

@@ -171,25 +171,56 @@ fn store_get_range<'py>(
 
 /// Write `data` as the object at `uri` (local parent directories are created).
 #[pyfunction]
-#[pyo3(signature = (uri, data, endpoint=None))]
-fn store_put(py: Python<'_>, uri: &str, data: &[u8], endpoint: Option<&str>) -> PyResult<()> {
+#[pyo3(signature = (uri, data, endpoint=None, create=false))]
+fn store_put(
+    py: Python<'_>,
+    uri: &str,
+    data: &[u8],
+    endpoint: Option<&str>,
+    create: bool,
+) -> PyResult<()> {
     let data = data.to_vec();
+    let exists = || pyo3::exceptions::PyFileExistsError::new_err(uri.to_string());
     match locate(uri, endpoint)? {
-        Loc::Local(p) => py
-            .detach(|| {
+        Loc::Local(p) => {
+            let r = py.detach(|| -> std::io::Result<()> {
                 if let Some(d) = p.parent() {
                     std::fs::create_dir_all(d)?;
                 }
-                // (write then rename: a reader never sees a partial file)
-                let tmp = p.with_extension("forebay-tmp");
+                // (write then rename: a reader never sees a partial file; create-only: a hard link, which fails
+                // when the name exists, so two writers cannot both claim it)
+                let tmp = p.with_extension(format!("forebay-tmp-{}", std::process::id()));
                 std::fs::write(&tmp, &data)?;
-                std::fs::rename(&tmp, &p)
-            })
-            .map_err(err),
-        Loc::Remote(store, path) => py
-            .detach(|| rt().block_on(async move { store.put(&path, data.into()).await }))
-            .map(|_| ())
-            .map_err(err),
+                let out = if create {
+                    std::fs::hard_link(&tmp, &p)
+                } else {
+                    std::fs::rename(&tmp, &p)
+                };
+                if create || out.is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+                out
+            });
+            match r {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(exists()),
+                r => r.map_err(err),
+            }
+        }
+        Loc::Remote(store, path) => {
+            let mode = if create {
+                object_store::PutMode::Create
+            } else {
+                object_store::PutMode::Overwrite
+            };
+            let r = py.detach(|| {
+                rt().block_on(async move { store.put_opts(&path, data.into(), mode.into()).await })
+            });
+            match r {
+                Err(object_store::Error::AlreadyExists { .. })
+                | Err(object_store::Error::Precondition { .. }) => Err(exists()),
+                r => r.map(|_| ()).map_err(err),
+            }
+        }
     }
 }
 

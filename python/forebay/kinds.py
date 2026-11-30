@@ -103,11 +103,12 @@ def infer(path_or_ext: str, offset: int = 0) -> Kind:
     return k
 
 
-def kinds(ds: "str | Dataset | Pack") -> dict[str, Kind]:
+def kinds(ds: "str | Dataset | Pack", endpoint: str | None = None) -> dict[str, Kind]:
     """The kinds of a dataset's columns: the manifest's inferred kinds, overridden by `set_kinds`.
 
     Args:
         ds: A dataset or pack, or its URI.
+        endpoint: The S3 endpoint of a URI on an S3-compatible store (a `Dataset` carries its own).
 
     Returns:
         `{column: Kind}`.
@@ -115,7 +116,7 @@ def kinds(ds: "str | Dataset | Pack") -> dict[str, Kind]:
     from forebay.tools import _manifest as M
 
     uri = ds if isinstance(ds, str) else ds.uri
-    endpoint = None if isinstance(ds, str) else getattr(ds, "endpoint", None)
+    endpoint = endpoint if isinstance(ds, str) else getattr(ds, "endpoint", None)
     dest = uri.rstrip("/") + "/_forebay"
     try:
         meta = M.read_meta(dest, endpoint)

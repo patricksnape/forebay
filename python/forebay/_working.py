@@ -55,21 +55,23 @@ def _dataset_stamp(ds: Any) -> str | None:
     except (FileNotFoundError, ValueError, OSError):
         return None
     files: list[tuple[str, int, int]] = []
+    current = M.manifest_dir(root, ep)  # (the version's directory: a new commit is a new name)
     if "://" not in ds.uri or ds.uri.startswith("file://"):
-        base = root.removeprefix("file://")
-        for f in ("rows.arrow", M.TEXT_FILE, M.KINDS_FILE, M.META_FILE):
-            try:
-                st = os.stat(os.path.join(base, f))
-            except FileNotFoundError:
-                continue
-            files.append((f, st.st_size, st.st_mtime_ns))
+        for d, names in ((current, ("rows.arrow", M.TEXT_FILE, M.META_FILE)), (root, (M.KINDS_FILE,))):
+            for f in names:
+                try:
+                    st = os.stat(os.path.join(d.removeprefix("file://"), f))
+                except FileNotFoundError:
+                    continue
+                files.append((f, st.st_size, st.st_mtime_ns))
     else:
         try:
-            files = sorted((p, int(s), 0) for p, s in _table.listing(root, ep) if "/" not in p)
+            files = sorted((p, int(s), 0) for p, s in _table.listing(current, ep) if "/" not in p)
+            files += [(p, int(s), 0) for p, s in _table.listing(root, ep) if p == M.KINDS_FILE]
         except (FileNotFoundError, OSError):
             return None
     anns = sorted((k, tuple(v)) for k, v in list_annotations(ds).items())
-    return repr((ds.uri, sorted((k, repr(v)) for k, v in meta.items()), files, anns))
+    return repr((ds.uri, current, sorted((k, repr(v)) for k, v in meta.items()), files, anns))
 
 
 def key(plan: Any) -> str | None:

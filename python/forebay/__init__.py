@@ -381,7 +381,10 @@ def _volume_frame_kb(source: Dataset | Pack) -> int:
     from forebay import _table
 
     try:
-        t = _table.read(source.uri.rstrip("/") + "/_forebay/volumes.arrow", getattr(source, "endpoint", None))
+        from forebay.tools import _manifest as M
+
+        ep = getattr(source, "endpoint", None)
+        t = _table.read(M.manifest_dir(source.uri.rstrip("/") + "/_forebay", ep) + "/volumes.arrow", ep)
     except FileNotFoundError:
         return 64
     return int(t["frame_kb"][0]) if "frame_kb" in t else 64
@@ -456,6 +459,16 @@ class Dataset:
         SourceKind.of_any(self.kind, "Dataset(kind=)", (SourceKind.MANIFEST, SourceKind.FOLDER))
         object.__setattr__(self, "uri", location(self.uri))
         _check_local(self.uri, "Dataset")
+
+    def manifest_dir(self) -> str:
+        """Return the directory of the dataset's current manifest: its newest committed version.
+
+        Each commit writes its manifest into `_forebay/vNNNNNNNN/` and then the root `_forebay/vNNNNNNNN.arrow`
+        (only if absent); the newest version is the highest number. Manifests written before versions are in
+        `_forebay/` itself. Any Arrow reader opens the tables there (rows.arrow, objects.arrow, ...)."""
+        from forebay.tools import _manifest as M
+
+        return M.manifest_dir(self.uri.rstrip("/") + "/_forebay", self.endpoint)
 
     def sql(self, query: str, *params: str | int | float | bool | None) -> list[dict[str, Any]]:
         """Run a SQL query over the dataset's `labels` table and return the rows as dicts.
