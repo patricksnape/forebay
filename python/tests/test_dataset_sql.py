@@ -1,0 +1,47 @@
+"""Dataset.sql: the labels table of an indexed dataset (from its manifest) and of a primed one (Parquet)."""
+import io
+import os
+
+import numpy as np
+from PIL import Image
+
+import forebay
+
+
+def _dataset(tmp_path):
+    rng = np.random.default_rng(0)
+    paths = []
+    for i in range(32):
+        p = tmp_path / f"{i}.jpg"
+        b = io.BytesIO()
+        Image.fromarray(rng.integers(0, 255, (24, 32, 3), np.uint8)).save(b, "JPEG", quality=80)
+        p.write_bytes(b.getvalue())
+        paths.append(str(p))
+    out = str(tmp_path / "ds")
+    os.makedirs(out)
+    forebay.index.table(out, {"image": paths, "label": ["cat", "dog", "dog", "eel"] * 8,
+                              "score": np.linspace(0, 1, 32)}, files={"image": forebay.index.File()})
+    return forebay.Dataset(out)
+
+
+def test_dataset_sql_over_labels(tmp_path):
+    ds = _dataset(tmp_path)
+    got = ds.sql("SELECT label, COUNT(*) AS n FROM labels GROUP BY label ORDER BY label")
+    assert got == [{"label": "cat", "n": 8}, {"label": "dog", "n": 16}, {"label": "eel", "n": 8}]
+    (row,) = ds.sql("SELECT _row FROM labels WHERE label = ? AND score > ? ORDER BY _row LIMIT 1", "eel", 0.5)
+    assert row["_row"] == 19
+
+
+def test_primed_dataset_sql_reads_its_parquet_labels(tmp_path):
+    ds = _dataset(tmp_path)
+    pipe = forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0)).image(size=16)
+    out = str(tmp_path / "primed")
+    forebay.prime_for(pipe, out, codec=forebay.Codec.JPEG)
+    assert os.path.exists(f"{out}/labels/part-00000.parquet")
+    primed = forebay.Dataset(out)
+    got = primed.sql("SELECT label, COUNT(*) AS n FROM labels GROUP BY label ORDER BY label")
+    assert got == [{"label": "cat", "n": 8}, {"label": "dog", "n": 16}, {"label": "eel", "n": 8}]
+    # The Parquet table is the primed rows' labels, row for row.
+    names = primed.sql("SELECT _row, label FROM labels ORDER BY _row")
+    a = forebay.annotations.attributes(primed)
+    assert [r["label"] for r in names] == [a.names["label"][c] for c in a["label"]]

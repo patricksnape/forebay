@@ -83,7 +83,9 @@ def where_mask(expr: str, attrs: AttrsLike) -> NDArray:
     """Rows satisfying a `where` expression.
 
     Names are attributes; categories compare by their names (`subject == 'S01'`) or codes; `x in ['a', 'b']`;
-    `abs()`, `isnan()`. Comparisons, `and` / `or` / `not`, `in` and arithmetic are allowed.
+    `'rare' in tags` for tags; `abs()`, `isnan()`. Comparisons, `and` / `or` / `not`, `in` and arithmetic are
+    allowed. A missing number (NaN) fails every comparison but `!=`. The expression is compiled to SQL
+    (`where_sql`) and run by DataFusion, forebay's SQL engine.
 
     Args:
         expr: The expression.
@@ -95,14 +97,49 @@ def where_mask(expr: str, attrs: AttrsLike) -> NDArray:
     Raises:
         ValueError: The expression uses a disallowed construct or an unknown attribute.
     """
+    from forebay import sql
+
+    cond, used = where_sql(expr, attrs)
+    table: dict[str, Any] = {"__row": np.arange(attrs.rows, dtype=np.int64)}
+    for c in used:
+        v = attrs[c]
+        table[c] = list(v) if v.dtype == object else v
+    rows = sql.query_table(f'SELECT "__row" FROM t WHERE {cond}', {"t": table})["__row"]
+    m = np.zeros(attrs.rows, bool)
+    m[np.asarray(rows, np.int64)] = True
+    return m
+
+
+def _ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def where_sql(expr: str, attrs: AttrsLike) -> tuple[str, list[str]]:
+    """Compile a `where` expression (see `where_mask`) to a SQL condition over the attributes' columns.
+
+    Category and tags names become their codes; tags columns are lists of codes.
+
+    Args:
+        expr: The expression.
+        attrs: The attributes its names refer to.
+
+    Returns:
+        The condition and the attributes it reads.
+
+    Raises:
+        ValueError: The expression uses a disallowed construct or an unknown attribute.
+    """
+    from forebay.sql import literal
+
     tree = ast.parse(expr, mode="eval")
     for node in ast.walk(tree):
         if not isinstance(node, _ALLOWED):
             raise ValueError(f"where: {type(node).__name__} is not allowed in {expr!r}")
         if isinstance(node, ast.Call) and not (isinstance(node.func, ast.Name) and node.func.id in _FUNCS):
             raise ValueError(f"where: only {sorted(_FUNCS)} may be called")
+    used: list[str] = []
 
-    def cat_value(name: str, v: Any) -> Any:  # (v: an attribute's value or names; a category code, or a list of them)
+    def cat_value(name: str, v: Any) -> Any:  # (a category name or code; or a list of them)
         names = attrs.names.get(name)
         if names is None or attrs.kinds.get(name) not in (AttrKind.CATEGORY, AttrKind.TAGS):
             return v
@@ -117,75 +154,117 @@ def where_mask(expr: str, attrs: AttrsLike) -> NDArray:
                     return i
             return -2  # matches nothing
 
-    def ev(node: ast.AST, ctx: None = None) -> Any:  # (arrays, scalars and lists of them)
+    def const(node: ast.AST) -> Any:
+        """The Python value of a literal (a constant, a negated number, or a list of them)."""
+        if isinstance(node, ast.Constant):
+            return node.value
+        if (isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub) and isinstance(node.operand, ast.Constant)
+                and isinstance(node.operand.value, (int, float))):
+            return -node.operand.value
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return [const(e) for e in node.elts]
+        raise ValueError(f"where: expected a literal or a list of literals, got {ast.unparse(node)!r}")
+
+    def is_literal(node: ast.AST) -> bool:
+        try:
+            const(node)
+        except ValueError:
+            return False
+        return True
+
+    def kind(node: ast.AST) -> AttrKind | None:
+        return attrs.kinds.get(node.id) if isinstance(node, ast.Name) else None
+
+    def values(node: ast.AST, other: ast.AST) -> list[Any]:
+        """A literal side as a list, category names as codes when the other side is a category."""
+        v = const(node)
+        if isinstance(other, ast.Name):
+            v = cat_value(other.id, v)
+        return v if isinstance(v, list) else [v]
+
+    def array(vs: list[Any]) -> str:
+        return f"make_array({', '.join(literal(v) for v in vs)})"
+
+    def cond(node: ast.AST) -> str:
+        """`node` as a SQL boolean that is never NULL."""
+        if isinstance(node, (ast.BoolOp, ast.Compare)) or (isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not)):
+            return ev(node)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "isnan":
+            return ev(node)
+        # (NumPy truth: nonzero and NaN are true.)
+        return f"COALESCE(CAST({ev(node)} AS BOOLEAN), TRUE)"
+
+    def ev(node: ast.AST) -> str:
         if isinstance(node, ast.Expression):
-            return ev(node.body)
+            return cond(node.body)
         if isinstance(node, ast.BoolOp):
-            vs = [np.asarray(ev(v), bool) for v in node.values]
-            out = vs[0]
-            for v in vs[1:]:
-                out = (out & v) if isinstance(node.op, ast.And) else (out | v)
-            return out
+            joiner = " AND " if isinstance(node.op, ast.And) else " OR "
+            return "(" + joiner.join(cond(v) for v in node.values) + ")"
         if isinstance(node, ast.UnaryOp):
-            v = ev(node.operand)
-            return ~np.asarray(v, bool) if isinstance(node.op, ast.Not) else -v
+            return f"(NOT {cond(node.operand)})" if isinstance(node.op, ast.Not) else f"(-{ev(node.operand)})"
         if isinstance(node, ast.Name):
             if node.id not in attrs:
                 raise ValueError(f"where: unknown attribute {node.id!r} (have {sorted(attrs.keys())})")
-            return attrs[node.id]
+            if node.id not in used:
+                used.append(node.id)
+            return _ident(node.id)
         if isinstance(node, ast.Constant):
-            return node.value
+            if not isinstance(node.value, (str, int, float, bool)) and node.value is not None:
+                raise ValueError(f"where: {node.value!r} is not a string, number or bool")
+            return literal(node.value)
         if isinstance(node, (ast.List, ast.Tuple)):
-            return [ev(e) for e in node.elts]
+            raise ValueError(f"where: a list may only follow `in` ({ast.unparse(node)!r})")
         if isinstance(node, ast.Call):
             assert isinstance(node.func, ast.Name)  # (checked above)
-            return _FUNCS[node.func.id](*[ev(a) for a in node.args])
+            args = [ev(a) for a in node.args]
+            if len(args) != 1:
+                raise ValueError(f"where: {node.func.id}() takes one argument")
+            x = args[0]
+            return f"abs({x})" if node.func.id == "abs" else f"({x} IS NULL OR isnan(CAST({x} AS DOUBLE)))"
         if isinstance(node, ast.BinOp):
             a, b = ev(node.left), ev(node.right)
-            binop = node.op
-            return {ast.Add: np.add, ast.Sub: np.subtract, ast.Mult: np.multiply, ast.Div: np.divide,
-                    ast.Mod: np.mod, ast.FloorDiv: np.floor_divide}[type(binop)](a, b)
+            fa = f"CAST({a} AS DOUBLE)"
+            if isinstance(node.op, ast.Div):
+                return f"({fa} / {b})"
+            if isinstance(node.op, ast.FloorDiv):
+                return f"floor({fa} / {b})"
+            if isinstance(node.op, ast.Mod):  # (NumPy's sign: the divisor's)
+                return f"({a} - {b} * floor({fa} / {b}))"
+            arith = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}[type(node.op)]
+            return f"({a} {arith} {b})"
         if isinstance(node, ast.Compare):
+            parts: list[str] = []
             left = node.left
-            acc: Any = None
             for op, comp in zip(node.ops, node.comparators):
-                a = ev(left)
-                b = ev(comp)
-                # Category names on either side.
-                if isinstance(left, ast.Name):
-                    b = cat_value(left.id, b)
-                if isinstance(comp, ast.Name):
-                    a = cat_value(comp.id, a)
-                kind = attrs.kinds.get(left.id) if isinstance(left, ast.Name) else None
-                rkind = attrs.kinds.get(comp.id) if isinstance(comp, ast.Name) else None
-                if isinstance(op, (ast.In, ast.NotIn)) and rkind is AttrKind.TAGS:
-                    # 'rare' in tags: the row has that tag.
-                    want = set(a if isinstance(a, list) else [a])
-                    r = np.array([bool(want & set(x.tolist())) for x in b])
-                    r = ~r if isinstance(op, ast.NotIn) else r
-                elif isinstance(op, (ast.In, ast.NotIn)):
-                    if kind is AttrKind.TAGS:
-                        bs = set(b if isinstance(b, list) else [b])
-                        r = np.array([bool(bs & set(x.tolist())) for x in a])
-                    else:
-                        r = np.isin(a, b)
-                    r = ~r if isinstance(op, ast.NotIn) else r
-                elif kind is AttrKind.TAGS and isinstance(op, (ast.Eq, ast.NotEq)):
-                    r = np.array([b in set(x.tolist()) for x in a])
-                    r = ~r if isinstance(op, ast.NotEq) else r
-                else:
-                    f = {ast.Eq: np.equal, ast.NotEq: np.not_equal, ast.Lt: np.less, ast.LtE: np.less_equal,
-                         ast.Gt: np.greater, ast.GtE: np.greater_equal}[type(op)]
-                    r = f(a, b)
-                acc = r if acc is None else (acc & r)
+                parts.append(compare(left, op, comp))
                 left = comp
-            return acc
+            return parts[0] if len(parts) == 1 else "(" + " AND ".join(parts) + ")"
         raise ValueError(f"where: cannot evaluate {ast.dump(node)}")
 
-    m = np.asarray(ev(tree), bool)
-    if m.shape == ():
-        m = np.full(attrs.rows, bool(m))
-    return m
+    def compare(left: ast.AST, op: ast.cmpop, right: ast.AST) -> str:
+        negate = isinstance(op, (ast.NotIn, ast.NotEq))
+        if isinstance(op, (ast.In, ast.NotIn)):
+            if kind(right) is AttrKind.TAGS:  # 'rare' in tags: the row has that tag
+                r = (f"array_has({ev(right)}, {ev(left)})" if not is_literal(left)
+                     else f"array_has_any({ev(right)}, {array(values(left, right))})")
+            elif kind(left) is AttrKind.TAGS:  # tags in ['a', 'b']: the row has one of them
+                r = f"array_has_any({ev(left)}, {array(values(right, left))})"
+            else:
+                vs = values(right, left)
+                r = f"({ev(left)} IN ({', '.join(literal(v) for v in vs)}))" if vs else "FALSE"
+            r = f"COALESCE({r}, FALSE)"
+            return f"(NOT {r})" if negate else r
+        if isinstance(op, (ast.Eq, ast.NotEq)) and (kind(left) is AttrKind.TAGS or kind(right) is AttrKind.TAGS):
+            tags, other = (left, right) if kind(left) is AttrKind.TAGS else (right, left)
+            (v,) = values(other, tags)
+            r = f"COALESCE(array_has({ev(tags)}, {literal(v)}), FALSE)"
+            return f"(NOT {r})" if negate else r
+        a = literal(values(left, right)[0]) if is_literal(left) else ev(left)
+        b = literal(values(right, left)[0]) if is_literal(right) else ev(right)
+        sym = {ast.Eq: "=", ast.NotEq: "<>", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}[type(op)]
+        return f"COALESCE({a} {sym} {b}, {'TRUE' if negate else 'FALSE'})"
+
+    return ev(tree), used
 
 
 # ---------------------------------------------------------------------------------------------

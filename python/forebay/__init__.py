@@ -453,6 +453,25 @@ class Dataset:
         object.__setattr__(self, "uri", location(self.uri))
         _check_local(self.uri, "Dataset")
 
+    def sql(self, query: str, *params: str | int | float | bool | None) -> list[dict[str, Any]]:
+        """Run a SQL query over the dataset's `labels` table and return the rows as dicts.
+
+        `labels` has a `_row` column (the row number, as plans and pipelines count rows) and one column per
+        attribute: the dataset's own labels and its annotation sets, categories as their names, tags as lists of
+        names. A primed dataset stores it as Parquet (`labels/`); others build it from the manifest. The engine is
+        DataFusion (`forebay.sql`).
+
+        Args:
+            query: The SQL, with `?` placeholders.
+            *params: Values for the placeholders.
+
+        Returns:
+            One dict per row, keyed by column name.
+        """
+        from forebay import sql
+
+        return sql.dataset_query(self, query, params)
+
 
 @dataclass(frozen=True)
 class Pack:

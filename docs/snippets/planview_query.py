@@ -25,4 +25,4 @@ print(
 # Compare another plan for the same pipeline without changing the pipeline.
 print(pipe.plan_view(steps=16, shuffle=forebay.Runs(8)).summary()["gets_per_sample"])
 
-view.save("data/plan.sqlite", estimate=est)
+view.save("data/plan", estimate=est)

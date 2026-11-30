@@ -622,6 +622,11 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
     out_uri = out if remote else os.path.abspath(out)
     M.write_manifest(out_uri, blobs, scalars, bobjs, "forebay.prime", None, endpoint, out_kinds)
     _carry_annotations(src, out_uri, rep)
+    from forebay import Dataset as _Dataset
+    from forebay import sql
+
+    # The label table (Parquet): the primed rows' labels and annotations, for Dataset.sql and lake engines.
+    sql.write_labels(_Dataset(out_uri, endpoint=endpoint))
     rep.out_bytes = written[0]
     if verify:
         rep.verify = _verify(rows_tbl, uri_of, perm, out_uri, cols, transcode, derived, role, verify, endpoint)
@@ -1140,8 +1145,8 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
         frames: FBZC frame size in KiB, or `None` to measure it on this GPU (`choose_frames`).
         store: `forebay.PrimeStore.COMPACT` (FBZC / JPEG at the lane's sizes) or `forebay.PrimeStore.OUTPUT`
             (the lane's exact output tensors; see `plan_prime`).
-        **kw: `forebay.prime`'s `columns`, `rows_per_file`, `dry_run`, `endpoint`, `rows`,
-            `tmpdir`, `workers`, `resume`, `commit_blobs`. `columns` defaults to the blob columns the pipeline's
+        **kw: `forebay.prime`'s `columns`, `group_rows`, `file_mb`, `dry_run`, `endpoint`, `rows`,
+            `tmpdir`, `verify`, `workers`. `columns` defaults to the blob columns the pipeline's
             lanes read (all of them for a patches lane or a `.python` lane without `columns`). `tmpdir` defaults
             to `.forebay-tmp` beside a local `out`.
 

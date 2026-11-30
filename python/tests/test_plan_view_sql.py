@@ -18,4 +18,4 @@ def test_python_lane_plan_view_sql(tmp_path):
     got = view.sql("SELECT seed FROM samples")
     seeds = np.asarray(view.samples["seed"], np.uint64)
     assert seeds.max() > np.iinfo(np.int64).max  # (the case: seeds use all 64 bits)
-    assert np.array_equal(np.asarray([r["seed"] for r in got], np.int64).astype(np.uint64), seeds)
+    assert np.array_equal(np.asarray([r["seed"] for r in got], np.uint64), seeds)

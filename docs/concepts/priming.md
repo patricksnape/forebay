@@ -183,11 +183,26 @@ verify video: 4 rows, psnr: ok, PSNR mean 37.3 dB min 35.7
   switched as `plan_prime` said; for example, images primed as FBZC are decoded as FBZC. Everything after the
   lanes carries over: `.augment`, `.map`, `.to_torch` and `tuned`.
 - In a later run, do not prime again. `forebay.priming.primed_pipeline(pipe, "out/")` rebuilds that pipeline
-  from the primed dataset on disk; the zoo's `bench.py` does this when `out/_forebay` exists. Running `prime_for` or
-  `prime` again with the same inputs resumes an interrupted prime from its last commit (`commit_blobs`).
+  from the primed dataset on disk; the zoo's `bench.py` does this when `out/_forebay` exists.
 - After `forebay.prime`, open the primed dataset and build the pipeline yourself, naming what changed:
   `forebay.Pipeline(forebay.Plan(forebay.Dataset("out/"), ...)).image(column="img1", format=forebay.ImageFormat.FBZC)`.
   Only FBZC needs a format; JPEG and PNG are detected.
+
+## Querying its labels
+
+A primed dataset keeps its labels and annotations as a Parquet table, `labels/part-00000.parquet`, listed in
+`_forebay/labels.arrow`. It has a `_row` column, the row number that plans and pipelines use, then one column
+per attribute, with categories as their names and tags as lists of names.
+[`Dataset.sql`][forebay.Dataset.sql] runs SQL over it as the `labels` table:
+
+```python
+primed = forebay.Dataset("out/")
+primed.sql("SELECT label, COUNT(*) AS n FROM labels GROUP BY label ORDER BY n DESC LIMIT 5")
+```
+
+The engine is DataFusion, whose SQL is close to PostgreSQL's. Any Parquet reader, such as DuckDB, Spark,
+Trino, pandas or Polars, opens the same files. `Dataset.sql` works on datasets that are not primed too: it
+builds the table from the manifest.
 
 ## When it pays
 

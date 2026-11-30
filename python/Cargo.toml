@@ -40,6 +40,8 @@ forebay-columns = { workspace = true }
 forebay-lance = { workspace = true, features = ["python"] }
 # Video encoding (src/encode.rs): x264 through an ffmpeg program; NVENC in-process (an NVIDIA GPU).
 forebay-encode = { workspace = true, features = ["libav"] }
+# The one SQL engine (src/sql.rs): plan_view queries, where filters, Dataset.sql.
+datafusion = { version = "=54.2.0", default-features = false, features = ["parquet", "sql", "nested_expressions"] }
 object_store = { version = "0.14.2", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread"] }
 futures = "0.3"

@@ -142,6 +142,7 @@ nav:
       - Text: reference/text.md
       - Priming and tuning: reference/priming.md
       - Lance datasets: reference/lance.md
+      - SQL: reference/sql.md
       - Diagnostics: reference/diagnostics.md
       - Options: reference/options.md
       - Kernels: reference/kernels.md

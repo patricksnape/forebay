@@ -11,7 +11,7 @@ each lane, it plans:
   small reads that the lane does anyway. Clip starts match the delivered `start` exactly.
 
 [`Pipeline.plan_view`][forebay.Pipeline.plan_view] returns a [`PlanView`][forebay.plan_view.PlanView]. You
-can query it with SQL, through SQLite from the standard library, or read it as NumPy or pandas columns:
+can query it with SQL, or read it as NumPy or pandas columns:
 
 ```python
 --8<-- "snippets/planview_query.py"
@@ -36,12 +36,15 @@ IO is the binding stage. `train` and `h2d` are `inf` because no training step or
 view = pipe.plan_view(steps=500)
 view.sql("SELECT label, COUNT(*) AS n FROM samples GROUP BY label ORDER BY n DESC LIMIT 10")
 view.sql("SELECT step, gets, fetched / 1e6 AS mb FROM steps ORDER BY gets DESC LIMIT 5")
-view.save("plan.sqlite", estimate=view.estimate())   # tables samples, steps, meta, estimate
-#   sqlite3 plan.sqlite "SELECT json_extract(value, '$.binding') FROM meta WHERE key = 'estimate'"
+view.save("plan", estimate=view.estimate())   # plan/samples.parquet, steps, meta, estimate
 ```
 
-The `meta` table holds key and JSON value pairs: kind, source, batch, shuffle, resolved, epoch_samples,
-ceiling and summary. With an estimate, it also holds the estimate's model and per-stage rates.
+Queries run on DataFusion, whose SQL is close to PostgreSQL's. The `meta` table has one row: kind, source,
+batch, shuffle, resolved and epoch_samples, then the ceiling's and the summary's fields as `ceiling.step_ms`,
+`summary.gets_per_sample` and so on. Quote those names in SQL, as in `SELECT "summary.gets_per_sample" FROM
+meta`. With an estimate, `meta` also holds its model and per-stage rates as `estimate.*`, and the `estimate`
+table holds each step's times. The saved Parquet files open in any Parquet reader, such as DuckDB, pandas
+or Polars.
 
 ```python
 pipe = (forebay.Pipeline(forebay.Plan(forebay.Dataset("s3://bucket/imagenet"), batch=128, shuffle=forebay.Shuffle.GLOBAL))

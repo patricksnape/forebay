@@ -8,6 +8,7 @@ mod encode;
 mod engine;
 mod host;
 mod index;
+mod sql;
 mod table;
 mod text;
 
@@ -22,6 +23,7 @@ fn _forebay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     augment::register(m)?;
     text::register(m)?;
     table::register(m)?;
+    sql::register(m)?;
     encode::register(m)?;
     host::register(m)?;
     let lance = PyModule::new(m.py(), "lance")?;

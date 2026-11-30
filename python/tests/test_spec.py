@@ -34,6 +34,36 @@ def test_where():
         where_mask("nope > 1", a)
 
 
+def test_where_matches_numpy_semantics():
+    """The SQL-compiled filter gives NumPy's answers: NaN fails all but `!=`, true division, the divisor's sign
+    for `%`, chained comparisons, tags lists."""
+    a = attrs()
+    q = a["q"].copy()
+    q[::7] = np.nan
+    b = Attributes({**{k: a[k] for k in a.keys()}, "q": q, "x": np.arange(1000) - 500},
+                   {**a.kinds, "x": fb.AttrKind.NUMERIC}, a.names, {}, 1000)
+    x, g = b["x"], b["g"]
+    with np.errstate(invalid="ignore"):
+        cases = {
+            "q > 0.5": q > 0.5,
+            "q != 0.5": q != 0.5,
+            "not q > 0.5": ~(q > 0.5),
+            "isnan(q)": np.isnan(q),
+            "not isnan(q) and abs(x) < 10": ~np.isnan(q) & (np.abs(x) < 10),
+            "x / 3 > 100.2": x / 3 > 100.2,
+            "x // 7 == -3": x // 7 == -3,
+            "x % 7 == 2": x % 7 == 2,
+            "-5 < x <= 5": (-5 < x) & (x <= 5),
+            "g not in [0, 1, 2] or split == 'heldout'": ~np.isin(g, [0, 1, 2]) | (b["split"] == 1),
+            "tags in ['rare']": np.arange(1000) < 20,
+            "x in []": np.zeros(1000, bool),
+            "split == 'nonexistent'": np.zeros(1000, bool),
+            "x * 2 + 1 >= 3 and q < 0.9": (x * 2 + 1 >= 3) & (q < 0.9),
+        }
+    for expr, want in cases.items():
+        assert np.array_equal(where_mask(expr, b), want), expr
+
+
 def test_weights():
     a = attrs()
     # Balance over unequal groups: equalised.

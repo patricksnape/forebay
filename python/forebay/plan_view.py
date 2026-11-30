@@ -2,7 +2,7 @@
 
     view = pipe.plan_view(steps=500)              # no IO, no GPU
     view.sql("SELECT label, COUNT(*) n FROM samples GROUP BY label ORDER BY n DESC LIMIT 5")
-    view.save("plan.sqlite")                      # tables samples, steps, meta (+ estimate); sqlite3 CLI
+    view.save("plan")                             # Parquet: samples, steps, meta (+ estimate)
     view.samples["label"], view.steps["gets"]     # numpy columns (pandas: view.to_pandas())
     view.summary()                                # distribution + request numbers
     view.estimate(latency_ms=25, bandwidth_gbps=1, concurrency=64, decode_ms_per_sample=0.5)
@@ -33,9 +33,9 @@ Columns by pipeline (view.kind, a forebay.Lane):
 """
 from __future__ import annotations
 
-import json
 import math
-import sqlite3
+import os
+from enum import Enum
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, TypeAlias, TypedDict
 
@@ -47,8 +47,8 @@ from forebay.options import Lane, ShuffleSpec
 if TYPE_CHECKING:
     import pandas as pd  # (not imported at run time: to_pandas imports it)
 
-SqlValue: TypeAlias = int | float | str | bytes | None
-"""A SQLite value as `PlanView.sql` returns it."""
+SqlValue: TypeAlias = int | float | str | bool | None
+"""A value as `PlanView.sql` takes and returns it."""
 
 PICTURE_PX = 0.19e6
 """NVDEC default (RTX 2060 SUPER, 3 sessions; `python -m forebay.tools.calibrate` measures yours): fixed per-picture cost in equivalent pixels."""
@@ -146,7 +146,7 @@ class PlanView:
     ```python
     view = pipe.plan_view(steps=500)              # no IO, no GPU
     view.sql("SELECT label, COUNT(*) n FROM samples GROUP BY label ORDER BY n DESC LIMIT 5")
-    view.save("plan.sqlite")                      # tables samples, steps, meta (+ estimate); sqlite3 CLI
+    view.save("plan")                             # Parquet: samples, steps, meta (+ estimate)
     view.samples["label"], view.steps["gets"]     # numpy columns (pandas: view.to_pandas())
     view.summary()                                # distribution + request numbers
     view.estimate(latency_ms=25, bandwidth_gbps=1, concurrency=64, decode_ms_per_sample=0.5)
@@ -175,7 +175,6 @@ class PlanView:
         self.samples: dict[str, NDArray] = {k: np.asarray(v) for k, v in samples.items()}
         self.steps: dict[str, NDArray] = {k: np.asarray(v) for k, v in steps.items()}
         self.names: dict[str, Sequence[int | str]] = {}
-        self._db: sqlite3.Connection | None = None
         self.source, self.batch, self.shuffle = source, batch, shuffle
         self.kind, self.resolved = Lane.of(kind, "PlanView(kind=)"), resolved
         self.epoch_samples = epoch_samples
@@ -187,42 +186,39 @@ class PlanView:
                  else "requests: resolve=True")
         return f"PlanView({self.kind.value}: {self.source}, shuffle={self.shuffle!r}, {s['steps']} steps x {self.batch}: {reads})"
 
-    def to_sqlite(self, path: str = ":memory:", estimate: Estimate | None = None) -> sqlite3.Connection:
-        """Return the view as a SQLite database.
+    def tables(self, estimate: Estimate | None = None) -> dict[str, dict[str, Any]]:
+        """Return the view as SQL tables: name to columns.
 
-        Tables: `samples` and `steps` (the columns), `meta` (key, value: kind, source, batch, shuffle,
-        resolved, epoch_samples, ceiling, summary as JSON) and, given an estimate, `estimate` (step,
-        io_ms, decode_ms, bound_ms) with its model parameters in `meta`.
+        `samples` and `steps` (the columns); `meta`, one row: kind, source, batch, shuffle, resolved,
+        epoch_samples, the ceiling's fields (`ceiling.step_ms`, ...) and the summary's (`summary.gets_per_sample`,
+        ...; nested values as `summary.duration_s.50`); given an estimate, `estimate` (step, io_ms, decode_ms,
+        bound_ms), with its model and per-stage rates in `meta` as `estimate.*`.
 
         Args:
-            path: A file to keep the database in (default: in memory).
-            estimate: A `PlanView.estimate()` result to store.
+            estimate: A `PlanView.estimate()` result to include.
 
         Returns:
-            The open connection.
+            Table name to its columns.
         """
-        con = sqlite3.connect(path)
-        con.executescript("DROP TABLE IF EXISTS samples; DROP TABLE IF EXISTS steps; "
-                          "DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS estimate;")
-        for name, cols in (("samples", self.samples), ("steps", self.steps)):
-            _table(con, name, cols)
-            con.execute(f"CREATE INDEX {name}_step ON {name}(step)")
-        meta: dict[str, object] = {"kind": self.kind.value, "source": self.source, "batch": self.batch, "shuffle": self.shuffle.value,
-                "resolved": self.resolved, "epoch_samples": self.epoch_samples, "ceiling": self.ceiling,
-                "summary": self.summary()}
+        meta: dict[str, Any] = {"kind": self.kind.value, "source": self.source, "batch": self.batch,
+                                "shuffle": self.shuffle.value, "resolved": self.resolved,
+                                "epoch_samples": self.epoch_samples}
+        _flatten(meta, "ceiling", dict(self.ceiling) if self.ceiling else {})
+        _flatten(meta, "summary", self.summary())
+        out: dict[str, dict[str, Any]] = {"samples": self.samples, "steps": self.steps}
         if estimate is not None:
-            _table(con, "estimate", {"step": self.steps["step"], **{k: estimate[k] for k in ("io_ms", "decode_ms", "bound_ms")}})
-            meta["estimate"] = {k: estimate[k] for k in ("samples_per_s", "stage_samples_per_s", "binding", "model")}
-        con.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
-        con.executemany("INSERT INTO meta VALUES (?, ?)", [(k, json.dumps(v, default=_json)) for k, v in meta.items()])
-        con.commit()
-        return con
+            out["estimate"] = {"step": self.steps["step"],
+                               **{k: np.asarray(estimate[k], float) for k in ("io_ms", "decode_ms", "bound_ms")}}
+            _flatten(meta, "estimate", {k: estimate[k] for k in ("samples_per_s", "stage_samples_per_s", "binding",
+                                                                   "model")})
+        out["meta"] = {k: _column(v) for k, v in meta.items()}
+        return out
 
     def sql(self, query: str, *params: SqlValue) -> list[dict[str, SqlValue]]:
         """Run a SQL query on the view and return the rows as dicts.
 
-        Tables are `samples`, `steps` and `meta` (see `to_sqlite`). The database is built once, so
-        there is no `estimate` table here; `save(estimate=...)` writes one to a file.
+        Tables are `samples`, `steps` and `meta` (see `tables`). The engine is DataFusion (`forebay.sql`), whose
+        dialect is close to PostgreSQL's; quote column names with dots, as in `"image.len"`.
 
         Args:
             query: The SQL, with `?` placeholders.
@@ -231,23 +227,32 @@ class PlanView:
         Returns:
             One dict per row, keyed by column name.
         """
-        if self._db is None:
-            self._db = self.to_sqlite()
-        cur = self._db.execute(query, params)
-        names = [d[0] for d in cur.description or ()]
-        return [dict(zip(names, row)) for row in cur.fetchall()]
+        from forebay import sql
+
+        return sql.query(query, self.tables(), params)
 
     def save(self, path: str, estimate: Estimate | None = None) -> str:
-        """Write the view to a SQLite file (see `to_sqlite`).
+        """Write the view's tables (see `tables`) as Parquet files, `<path>/<table>.parquet`.
+
+        Any Parquet reader opens them: `forebay.sql.query(..., parquet={"samples": [f"{path}/samples.parquet"]})`,
+        DuckDB, pandas or Polars.
 
         Args:
-            path: The file to write.
+            path: The directory to write (created if missing; its tables are replaced).
             estimate: A `PlanView.estimate()` result to store as the `estimate` table.
 
         Returns:
             `path`.
         """
-        self.to_sqlite(path, estimate=estimate).close()
+        from forebay import sql
+
+        os.makedirs(path, exist_ok=True)
+        tables = self.tables(estimate)
+        for name in tables:
+            target = os.path.join(os.path.abspath(path), f"{name}.parquet")
+            if os.path.exists(target):
+                os.unlink(target)
+            sql.query_table(f"COPY {name} TO {sql.literal(target)} STORED AS PARQUET", {name: tables[name]})
         return path
 
     def to_pandas(self) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -428,30 +433,24 @@ def _nvdec() -> tuple[float, float, float, str]:
     return pp, 1280 * 720, NVDEC_FPS_720P, "defaults (RTX 2060 SUPER, synthetic 720p)"
 
 
-def _table(con: sqlite3.Connection, name: str, cols: Mapping[str, Sequence[Any] | NDArray]) -> None:
-    names = list(cols)
-    types = {k: "INTEGER" if np.asarray(v).dtype.kind in "biu" else "REAL" if np.asarray(v).dtype.kind == "f"
-             else "TEXT" for k, v in cols.items()}
-    con.execute(f"CREATE TABLE {name} ({', '.join(f'\"{k}\" {types[k]}' for k in names)})")
-    def values(v: Sequence[Any] | NDArray) -> list[Any]:
-        a = np.asarray(v)
-        # SQLite integers are signed 64-bit: uint64 columns (per-sample seeds) are stored as their int64 bit
-        # pattern (`value & 0xFFFFFFFFFFFFFFFF` in SQL, or `.astype(np.uint64)` in numpy, gives them back).
-        out: list[Any] = (a.view(np.int64) if a.dtype == np.uint64 else a).tolist()
-        return out
-
-    rows = zip(*(values(cols[k]) for k in names))
-    con.executemany(f"INSERT INTO {name} VALUES ({', '.join('?' * len(names))})", rows)
+def _flatten(out: dict[str, Any], prefix: str, d: Mapping[str, Any]) -> None:
+    """Add `d`'s values to `out` as `prefix.key` (nested mappings as `prefix.key.sub`; lists as text)."""
+    for k, v in d.items():
+        if isinstance(v, Mapping):
+            _flatten(out, f"{prefix}.{k}", v)
+        else:
+            out[f"{prefix}.{k}"] = v
 
 
-def _json(o: object) -> object:
-    if isinstance(o, np.generic):
-        return o.item()
-    if isinstance(o, np.ndarray):
-        return o.tolist()
-    if isinstance(o, float) and math.isinf(o):
-        return None
-    raise TypeError(type(o))
+def _column(v: Any) -> Any:
+    """One meta value as a one-row column."""
+    if isinstance(v, (bool, np.bool_)):
+        return np.asarray([v], bool)
+    if isinstance(v, (int, np.integer)):
+        return np.asarray([v], np.int64)
+    if isinstance(v, (float, np.floating)):
+        return np.asarray([v], np.float64)
+    return [None if v is None else v.value if isinstance(v, Enum) else str(v)]
 
 
 def _h2d_gbps() -> float:
