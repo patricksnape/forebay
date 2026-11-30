@@ -1144,8 +1144,9 @@ class Pipeline:
                 drawn per image.
             max_size: With `SHORT_EDGE`: cap of the long side.
             size_divisibility: With `SHORT_EDGE`: the batch canvas is rounded up to a multiple of this.
-            interpolation: `forebay.Interpolation.BILINEAR` (forebay's footprint-averaged bilinear) or `BICUBIC`
-                (PIL / torchvision antialiased bicubic: OpenCLIP's and torchvision's default).
+            interpolation: `forebay.Interpolation.BILINEAR` (forebay's footprint-averaged bilinear), `BICUBIC`
+                (PIL / torchvision antialiased bicubic: OpenCLIP's and torchvision's default) or `AREA` (OpenCV's
+                INTER_AREA, as forebay.prime downscales).
 
         Returns:
             The pipeline with the image lane.

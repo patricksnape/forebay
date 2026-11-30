@@ -343,6 +343,9 @@ class Interpolation(Option):
     """forebay's footprint-averaged bilinear."""
     BICUBIC = "bicubic"
     """PIL / torchvision antialiased bicubic (OpenCLIP's and torchvision's default)."""
+    AREA = "area"
+    """Area averaging (OpenCV's INTER_AREA): every source pixel under the output pixel, weighted by its overlap.
+    The resize forebay.prime uses, and albumentations' and many OpenCV pipelines' downscale."""
 
 
 # --- video lane

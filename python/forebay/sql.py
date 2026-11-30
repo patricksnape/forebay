@@ -74,26 +74,27 @@ def bind(query: str, params: Sequence[SqlValue]) -> str:
 
 
 def query_table(query: str, tables: Mapping[str, Mapping[str, Any]], params: Sequence[SqlValue] = (),
-                parquet: Mapping[str, Sequence[str]] | None = None) -> _table.Table:
+                parquet: Mapping[str, Sequence[str]] | None = None, endpoint: str | None = None) -> _table.Table:
     """Run `query` and return the result as columns (`forebay._table.Table`).
 
     Args:
         query: The SQL, with `?` placeholders.
         tables: Table name to its columns.
         params: Values for the placeholders.
-        parquet: Table name to Parquet files (local paths) to query in place.
+        parquet: Table name to Parquet files to query in place: local paths or `s3://` URIs.
+        endpoint: The S3 endpoint of `s3://` Parquet files on an S3-compatible store.
 
     Returns:
         The result's columns."""
     ipc = [(name, _table.encode(cols)) for name, cols in tables.items()]
-    raw = _forebay.sql_query(bind(query, params), ipc, [(k, list(v)) for k, v in (parquet or {}).items()])
+    raw = _forebay.sql_query(bind(query, params), ipc, [(k, list(v)) for k, v in (parquet or {}).items()], endpoint)
     return _table.decode(raw)[0]
 
 
 def query(query: str, tables: Mapping[str, Mapping[str, Any]], params: Sequence[SqlValue] = (),
-          parquet: Mapping[str, Sequence[str]] | None = None) -> list[dict[str, Any]]:
+          parquet: Mapping[str, Sequence[str]] | None = None, endpoint: str | None = None) -> list[dict[str, Any]]:
     """Run `query` and return one dict per row (see `query_table`)."""
-    t = query_table(query, tables, params, parquet)
+    t = query_table(query, tables, params, parquet, endpoint)
     cols = {k: _table.tolist(v) for k, v in t.items()}
     n = len(next(iter(cols.values()))) if cols else 0
     return [{k: v[i] for k, v in cols.items()} for i in range(n)]
@@ -137,12 +138,14 @@ def labels(ds: Any) -> dict[str, Any]:
 
 
 def _label_files(ds: Any) -> list[str] | None:
-    """The local Parquet files of a dataset's label table, if it has one (primed datasets)."""
+    """Return the Parquet files of a dataset's label table (local paths or `s3://` URIs), if it has one.
+
+    Primed datasets have one; `None` over HTTP, which DataFusion does not list."""
     root = ds.uri.rstrip("/")
-    if "://" in root:
+    if root.startswith(("http://", "https://")):
         return None
     try:
-        t = _table.read(f"{root}/_forebay/{LABELS_FILE}")
+        t = _table.read(f"{root}/_forebay/{LABELS_FILE}", getattr(ds, "endpoint", None))
     except FileNotFoundError:
         return None
     return [f"{root}/{p}" for p in _table.tolist(t["path"])]
@@ -187,7 +190,7 @@ def dataset_query(ds: Any, sql: str, params: Sequence[SqlValue] = ()) -> list[di
         One dict per row."""
     files = _label_files(ds)
     if files is not None:
-        return query(sql, {}, params, parquet={"labels": files})
+        return query(sql, {}, params, parquet={"labels": files}, endpoint=getattr(ds, "endpoint", None))
     return query(sql, {"labels": labels(ds)}, params)
 
 

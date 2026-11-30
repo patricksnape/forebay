@@ -1178,9 +1178,10 @@ impl ImageLane {
         cfg.interpolation = match interpolation {
             "bilinear" => forebay_engine::Interp::Bilinear,
             "bicubic" => forebay_engine::Interp::Bicubic,
+            "area" => forebay_engine::Interp::Area,
             _ => {
                 return Err(PyValueError::new_err(
-                    "interpolation: 'bilinear' or 'bicubic'",
+                    "interpolation: 'bilinear', 'bicubic' or 'area'",
                 ));
             }
         };

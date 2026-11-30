@@ -19,6 +19,7 @@ variants = {
     "resize=CPU": dict(resize=forebay.Resize.CPU),
     "dct_scaling=False": dict(dct_scaling=False),
     "BICUBIC": dict(interpolation=forebay.Interpolation.BICUBIC),
+    "AREA": dict(interpolation=forebay.Interpolation.AREA),
 }
 print(
     f"{'variant':26} {'max |diff|':>10} {'mean |diff|':>12}   (levels of 255, against the defaults)"

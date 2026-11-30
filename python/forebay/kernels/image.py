@@ -3,7 +3,9 @@
 image_crop_resize: batched crop + resize (the Triton port of forebay-cuda's crop_resize.cu): packed RGB images of
 different sizes in one staging buffer -> planar uint8 [B, 3, dh, dw]. MODE 0: downscaling averages
 n x n bilinear samples over the output pixel's footprint (n = ceil(scale), capped at 4); MODE 1:
-PIL / torchvision antialiased bicubic (a = -0.5, support 2 x the downscale, normalised weights).
+PIL / torchvision antialiased bicubic (a = -0.5, support 2 x the downscale, normalised weights); MODE 2: area
+averaging (OpenCV's INTER_AREA): every source pixel under the footprint, weighted by its overlap, over the
+footprint's area (past the image: black where the crop pads, the edge pixel where it clamps).
 
 descs: the CropDesc array (40 bytes each: u64 offset; i32 width, height; f32 x, y, w, h; i32 flip),
 passed three times as int64 / int32 / float32 views."""
@@ -89,7 +91,38 @@ def image_crop_resize(staging, d64, d32, df, out, dw, dh, MODE, BLOCK: tl.conste
         r = r * norm
         g = g * norm
         bl = bl * norm
-    nyb = tl.where(MODE == 0, ny, 0)  # (the bilinear footprint average: bicubic summed above)
+    if MODE == 2:
+        # Area averaging: the footprint [x0, x0 + sx) x [y0, y0 + sy) in source pixels; each source pixel it
+        # touches weighs its overlap (per item: the tap counts are this program's scalars).
+        fx0 = cx + ox.to(tl.float32) * sx
+        fy0 = cy + dy.to(tl.float32) * sy
+        ax0 = libdevice.floor(fx0)
+        ay0 = libdevice.floor(fy0)
+        ntx = tl.ceil(sx).to(tl.int32) + 1
+        nty = tl.ceil(sy).to(tl.int32) + 1
+        for j in range(0, nty):
+            yy = ay0 + j
+            wy = tl.maximum(tl.minimum(yy + 1.0, fy0 + sy) - tl.maximum(yy, fy0), 0.0)
+            yin = (yy >= 0.0) & (yy < hf)
+            yi = tl.minimum(tl.maximum(yy, 0.0), hf - 1.0).to(tl.int32)
+            for i in range(0, ntx):
+                xx = ax0 + i
+                wx = tl.maximum(tl.minimum(xx + 1.0, fx0 + sx) - tl.maximum(xx, fx0), 0.0)
+                xin = (xx >= 0.0) & (xx < wf)
+                xi = tl.minimum(tl.maximum(xx, 0.0), wf - 1.0).to(tl.int32)
+                take = live & (wx * wy > 0.0)
+                if pad:
+                    take = take & xin & yin  # (padded: black outside the image)
+                wgt = tl.where(take, wx * wy, 0.0)
+                pp = img + (yi * w + xi).to(tl.int64) * 3
+                r += wgt * tl.load(pp, mask=take, other=0).to(tl.float32)
+                g += wgt * tl.load(pp + 1, mask=take, other=0).to(tl.float32)
+                bl += wgt * tl.load(pp + 2, mask=take, other=0).to(tl.float32)
+        area = 1.0 / (sx * sy)
+        r = r * area
+        g = g * area
+        bl = bl * area
+    nyb = tl.where(MODE == 0, ny, 0)  # (the bilinear footprint average: bicubic and area summed above)
     for j in range(0, nyb):
         for i in range(0, nx):
             x = cx + (ox.to(tl.float32) + (i + 0.5) / nx) * sx - 0.5

@@ -1744,8 +1744,8 @@ def arrow_encode(columns: Sequence[tuple[str, tuple[Any, ...]]], batch_rows: int
                  metadata: dict[str, str] | None = ...) -> bytes:
     """Encode column buffers as a zstd-compressed Arrow IPC file (see forebay._table)."""
 
-def sql_query(query: str, tables: Sequence[tuple[str, bytes]], parquet: Sequence[tuple[str, Sequence[str]]] = ...
-              ) -> bytes:
+def sql_query(query: str, tables: Sequence[tuple[str, bytes]], parquet: Sequence[tuple[str, Sequence[str]]] = ...,
+              endpoint: str | None = ...) -> bytes:
     """Run SQL (DataFusion) over named Arrow IPC tables and Parquet files; the result as an Arrow IPC file."""
 
 def arrow_text_files(data: bytes, prefix: str) -> list[tuple[str, int]]:

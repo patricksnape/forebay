@@ -80,6 +80,7 @@ small amount.
 | `dct_scaling=` | `True` (default) | the CPU decode uses 1/2 to 1/8 IDCT scaling when the crop is much larger than the output |
 | `interpolation=` ([`forebay.Interpolation`][forebay.Interpolation]) | `BILINEAR` (default) | forebay's footprint-averaged bilinear |
 | | `BICUBIC` | PIL and torchvision antialiased bicubic, the default of open_clip and torchvision |
+| | `AREA` | OpenCV's `INTER_AREA`: each output pixel averages the source pixels under it, weighted by overlap. It is how `forebay.prime` downscales, and the downscale of albumentations and many OpenCV pipelines |
 
 The `GPU` and `HARDWARE` JPEG decoders need `resize=forebay.Resize.GPU` and libnvjpeg, which comes with
 the CUDA toolkit or from `pip install nvidia-nvjpeg-cu13`. The hardware share is part of the data spec, not
@@ -101,6 +102,7 @@ jpeg=HARDWARE, share 0.5            2        0.083
 resize=CPU                          1        0.179
 dct_scaling=False                   2        0.178
 BICUBIC                             1        0.094
+AREA                                1        0.063
 ```
 
 The toy images are smooth gradients, so this table shows decoder rounding rather than the real difference

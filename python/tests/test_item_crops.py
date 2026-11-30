@@ -114,3 +114,64 @@ def test_bicubic_matches_pil(tmp_path, resize):
         errs[interp] = float(np.mean(e))
     bic, bil = errs[fb.Interpolation.BICUBIC], errs[fb.Interpolation.BILINEAR]
     assert bic < 1.0 and bic < bil, errs
+
+
+def _area(img, box, size, pad):
+    """Area averaging of the box (x, y, w, h) of an HWC image to size x size (the reference of Interpolation.AREA):
+    each output pixel averages the source pixels under its footprint, weighted by overlap; past the image black
+    (pad) or the edge pixel."""
+    def taps(c0, s, n_src, n_out):
+        m = np.zeros((n_out, n_src))
+        for u in range(n_out):
+            a, b = c0 + u * s, c0 + (u + 1) * s
+            x = np.floor(a)
+            while x < b:
+                wgt = min(x + 1, b) - max(x, a)
+                if wgt > 0 and (0 <= x < n_src or not pad):
+                    m[u, int(min(max(x, 0), n_src - 1))] += wgt / s
+                x += 1
+        return m
+    x, y, w, h = box
+    ty, tx = taps(y, h / size, img.shape[0], size), taps(x, w / size, img.shape[1], size)
+    return np.einsum("ui,ijc,vj->uvc", ty, img.astype(np.float64), tx)
+
+
+def test_area_reference_is_opencv_inter_area():
+    cv2 = pytest.importorskip("cv2")
+    img = np.random.default_rng(0).integers(0, 256, (157, 211, 3), dtype=np.uint8)
+    for size in (96, 64, 50):
+        ref = cv2.resize(img, (size, size), interpolation=cv2.INTER_AREA).astype(np.float64)
+        assert np.abs(np.rint(_area(img, (0, 0, 211, 157), size, False)) - ref).max() <= 1
+
+
+@pytest.mark.parametrize("resize", [fb.Resize.GPU, fb.Resize.CPU])
+@pytest.mark.parametrize("crop", [fb.Crop.RANDOM_RESIZED, fb.Crop.NONE])
+def test_area_matches_the_reference(tmp_path, resize, crop):
+    """interpolation=fb.Interpolation.AREA: each item == the area average of the crop the batch reports, flipped
+    as it reports, to within rounding; letterbox boxes pad black past the image."""
+    rng = np.random.default_rng(3)
+    rows = []
+    for i in range(16):
+        h, w = int(rng.integers(300, 420)), int(rng.integers(300, 480))
+        im = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+        p = tmp_path / f"{i:03d}.png"
+        PIL.fromarray(im).save(p)
+        rows.append({"image": str(p), "label": 0, "width": w, "height": h})
+    fb.index.table(str(tmp_path), rows, files={"image": fb.index.File()})
+    kw = {"scale": (0.3, 1.0), "flip": True} if crop is fb.Crop.RANDOM_RESIZED else {"letterbox": True}
+    p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), batch=8, seed=2)).image(
+        size=96, crop=crop, resize=resize, interpolation=fb.Interpolation.AREA, dct_scaling=False, **kw)
+    it = iter(p.to_torch("cuda:0"))
+    _, b = next(it)
+    it.close()
+    assert b["failures"] == 0
+    flips = np.asarray(b["flip"]) if "flip" in b else np.zeros(8, bool)
+    for j, r in enumerate(np.asarray(b["row"])):
+        box = tuple(float(v) for v in np.asarray(b["crop"])[j])
+        src = np.asarray(PIL.open(rows[r]["image"]).convert("RGB"))
+        ref = _area(src, box, 96, crop is fb.Crop.NONE)
+        if flips[j]:
+            ref = ref[:, ::-1]
+        got = b["image"][j].permute(1, 2, 0).cpu().numpy().astype(np.float64)
+        d = np.abs(got - np.rint(ref))  # (outputs are rounded: compare with the rounded reference)
+        assert d.mean() < 0.01 and d.max() <= 1, (resize, crop, j, d.mean(), d.max())

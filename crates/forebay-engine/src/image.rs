@@ -295,6 +295,95 @@ pub enum Interp {
     /// PIL / torchvision antialiased bicubic (a = -0.5, support x the downscale, normalised):
     /// OpenCLIP's and torchvision's default.
     Bicubic,
+    /// Area averaging (OpenCV's INTER_AREA): every source pixel under the output pixel's footprint,
+    /// weighted by its overlap.
+    Area,
+}
+
+impl Interp {
+    /// The image kernel's `MODE` argument.
+    pub fn mode(self) -> i32 {
+        match self {
+            Interp::Bilinear => 0,
+            Interp::Bicubic => 1,
+            Interp::Area => 2,
+        }
+    }
+}
+
+/// Area taps of one axis: output pixel `u`'s footprint `[c0 + u s, c0 + (u + 1) s)` in source pixels, as
+/// `(source index, overlap / s)` pairs. Past the image a tap is dropped where the box pads (black there) and
+/// clamped to the edge pixel otherwise, as the image kernel's MODE 2 does.
+fn area_taps(c0: f64, s: f64, n_src: usize, n_out: usize, pad: bool) -> Vec<Vec<(usize, f32)>> {
+    (0..n_out)
+        .map(|u| {
+            let (a, b) = (c0 + u as f64 * s, c0 + (u + 1) as f64 * s);
+            let mut taps = Vec::new();
+            let mut x = a.floor();
+            while x < b {
+                let w = (x + 1.0).min(b) - x.max(a);
+                let inside = x >= 0.0 && x < n_src as f64;
+                if w > 0.0 && (inside || !pad) {
+                    let i = (x.max(0.0) as usize).min(n_src - 1);
+                    taps.push((i, (w / s) as f32));
+                }
+                x += 1.0;
+            }
+            taps
+        })
+        .collect()
+}
+
+/// Area-average the crop box of packed RGB `src` (`sw` x `sh`) into planar `out` (`w` x `h`), flipped
+/// horizontally when `flip`. Separable: rows first, then columns, in f32; rounded half to even (the
+/// kernel's `rint`, OpenCV's `lrint`).
+#[allow(clippy::too_many_arguments)]
+fn area_into(
+    src: &[u8],
+    (sw, sh): (usize, usize),
+    crop: &forebay_image::Rect,
+    (w, h): (usize, usize),
+    pad: bool,
+    flip: bool,
+    out: &mut [u8],
+) {
+    let tx = area_taps(crop.x, crop.w / w as f64, sw, w, pad);
+    let ty = area_taps(crop.y, crop.h / h as f64, sh, h, pad);
+    let mut rows: Vec<u32> = ty.iter().flatten().map(|t| t.0 as u32).collect();
+    rows.sort_unstable();
+    rows.dedup();
+    // Horizontal pass over just the source rows the vertical taps read.
+    let mut hp = vec![0f32; sh * w * 3];
+    for &y in &rows {
+        let y = y as usize;
+        let line = &src[y * sw * 3..(y + 1) * sw * 3];
+        let dst = &mut hp[y * w * 3..(y + 1) * w * 3];
+        for (x, taps) in tx.iter().enumerate() {
+            let mut acc = [0f32; 3];
+            for &(i, k) in taps {
+                for c in 0..3 {
+                    acc[c] += line[i * 3 + c] as f32 * k;
+                }
+            }
+            dst[x * 3..x * 3 + 3].copy_from_slice(&acc);
+        }
+    }
+    let plane = w * h;
+    for (y, taps) in ty.iter().enumerate() {
+        for x in 0..w {
+            let mut acc = [0f32; 3];
+            for &(i, k) in taps {
+                let p = &hp[(i * w + x) * 3..(i * w + x) * 3 + 3];
+                for c in 0..3 {
+                    acc[c] += p[c] * k;
+                }
+            }
+            let ox = if flip { w - 1 - x } else { x };
+            for (c, a) in acc.iter().enumerate() {
+                out[c * plane + y * w + ox] = a.round_ties_even().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
 }
 
 /// Where the crop is resized to the output size.
@@ -1558,8 +1647,20 @@ fn decode_one_cpu(
             3 * plane,
         )
     };
+    if aug.interp == Interp::Area {
+        area_into(
+            &cr.scratch[..n],
+            (dw as usize, dh as usize),
+            &crop,
+            (w, h),
+            pad,
+            flip,
+            out,
+        );
+        return Some(());
+    }
     let alg = ResizeAlg::Convolution(match aug.interp {
-        Interp::Bilinear => FilterType::Bilinear,
+        Interp::Bilinear | Interp::Area => FilterType::Bilinear,
         Interp::Bicubic => FilterType::CatmullRom, // (Keys a = -0.5: PIL's bicubic)
     });
     let src = ImageRef::new(dw, dh, &cr.scratch[..n], PixelType::U8x3).ok()?;
@@ -4434,7 +4535,7 @@ impl ImageLane {
                         Ptr(op),
                         I32(w),
                         I32(h),
-                        I32((self.cfg.interpolation == Interp::Bicubic) as i32),
+                        I32(self.cfg.interpolation.mode()),
                     ],
                 )
             }

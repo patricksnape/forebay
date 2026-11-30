@@ -40,6 +40,9 @@ forebay-columns = { workspace = true }
 forebay-encode = { workspace = true, features = ["libav"] }
 # The one SQL engine (src/sql.rs): plan_view queries, where filters, Dataset.sql.
 datafusion = { version = "=54.2.0", default-features = false, features = ["parquet", "sql", "nested_expressions"] }
+# S3 for DataFusion's Parquet reads (its object_store version, with S3).
+object_store_df = { package = "object_store", version = "0.13.2", default-features = false, features = ["aws"] }
+url = "2"
 object_store = { version = "0.14.2", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread"] }
 futures = "0.3"

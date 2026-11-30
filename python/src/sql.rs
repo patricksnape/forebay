@@ -76,15 +76,50 @@ fn decode(ipc: &[u8]) -> PyResult<(arrow::datatypes::SchemaRef, Vec<RecordBatch>
     Ok((schema, out))
 }
 
-/// Run `query` over `tables` (name, Arrow IPC file bytes) and `parquet` (name, Parquet file paths), and return the
-/// result as an Arrow IPC file.
+/// Register an S3 (or S3-compatible `endpoint`) store for every bucket the Parquet paths name; credentials and
+/// region come from the process's AWS environment, as forebay's other S3 reads take them.
+fn register_s3(ctx: &SessionContext, paths: &[String], endpoint: Option<&str>) -> PyResult<()> {
+    use object_store_df::ClientOptions;
+    use object_store_df::aws::AmazonS3Builder;
+
+    let mut done = std::collections::HashSet::new();
+    for p in paths {
+        let Some(rest) = p.strip_prefix("s3://") else {
+            continue;
+        };
+        let bucket = rest.split('/').next().unwrap_or_default().to_string();
+        if bucket.is_empty() || !done.insert(bucket.clone()) {
+            continue;
+        }
+        let mut b = AmazonS3Builder::from_env()
+            .with_bucket_name(&bucket)
+            .with_client_options(
+                ClientOptions::new()
+                    .with_allow_http(endpoint.is_some_and(|e| e.starts_with("http://"))),
+            );
+        if std::env::var("AWS_REGION").is_err() && std::env::var("AWS_DEFAULT_REGION").is_err() {
+            b = b.with_region("us-east-1");
+        }
+        if let Some(e) = endpoint {
+            b = b.with_endpoint(e);
+        }
+        let store = b.build().map_err(err)?;
+        let u = url::Url::parse(&format!("s3://{bucket}")).map_err(err)?;
+        ctx.register_object_store(&u, Arc::new(store));
+    }
+    Ok(())
+}
+
+/// Run `query` over `tables` (name, Arrow IPC file bytes) and `parquet` (name, Parquet files: local paths or
+/// `s3://` URIs, read in place), and return the result as an Arrow IPC file.
 #[pyfunction]
-#[pyo3(signature = (query, tables, parquet=Vec::new()))]
+#[pyo3(signature = (query, tables, parquet=Vec::new(), endpoint=None))]
 fn sql_query<'py>(
     py: Python<'py>,
     query: String,
     tables: Vec<(String, Vec<u8>)>,
     parquet: Vec<(String, Vec<String>)>,
+    endpoint: Option<String>,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let out = py.detach(|| -> PyResult<Vec<u8>> {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -102,9 +137,12 @@ fn sql_query<'py>(
                     .map_err(err)?;
             }
             for (name, paths) in &parquet {
-                let opts = ParquetReadOptions::default();
-                ctx.register_parquet(name.as_str(), paths.join(","), opts)
+                register_s3(&ctx, paths, endpoint.as_deref())?;
+                let df = ctx
+                    .read_parquet(paths.clone(), ParquetReadOptions::default())
                     .await
+                    .map_err(err)?;
+                ctx.register_table(name.as_str(), df.into_view())
                     .map_err(err)?;
             }
             let df = ctx.sql(&query).await.map_err(err)?;
