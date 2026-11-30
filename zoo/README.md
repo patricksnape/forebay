@@ -18,6 +18,7 @@ Run an entry: `python zoo/<domain>/check.py <dataset> [...]` (each README gives 
 ## Entries
 | entry | canonical | forebay gaps found (fixed unless noted) |
 |---|---|---|
+| flickr8k_clip | lance-deeplearning-recipes CLIP (Flickr8k) | list-of-strings text columns; forebay.Longest; GPU bilinear is not torchvision's (the loader resizes on the CPU) |
 | cinic10_lance | lance-deeplearning-recipes CINIC-10 | plain binary columns of legacy Lance files read in place; category codes follow sorted values (they followed row order, so a bake recoded labels) |
 | metric_learning | pytorch-metric-learning MPerClassSampler | PerBatch repeats / top-ups; window residency |
 | detection_lvis | detectron2 RepeatFactor + aspect grouping + ResizeShortestEdge / pad | RepeatFactor absolute; crop=forebay.Crop.SHORT_EDGE (per-batch canvas); instance masks (batch crop / flip, crop_points) |
@@ -44,6 +45,7 @@ Every entry also measures three loaders delivering the same batch to the GPU (zo
 | entry | canonical | forebay as-is | baked + tuned |
 |---|---|---|---|
 | clip_wds (COCO wds, B 256) | 889/s (open_clip wds, 8 workers) | 3,315/s (x3.7; CPU JPEG decode bound) | 11,392/s (x12.8; antialiased bicubic as open_clip, forebay.Tokenizer; bilinear was 13,183/s) |
+| flickr8k_clip (Flickr8k Lance, 128 x 128 + bert-base-cased, B 32; machine under load) | 781/s (recipe, Lance take + OpenCV, 8 workers) | 4,622/s (x5.9; CPU JPEG decode bound) | 14,738/s (x18.9) |
 | cinic10_lance (CINIC-10 Lance test split, B 64; machine under load) | 9,683/s (recipe, Lance take + PIL, 12 workers) | 83,593/s (x8.6; in place) | 89,717/s (x9.3) |
 | metric_learning (ImageNet-500, 64 x 4, B 256) | 1,567/s (PML + ImageFolder, 12 workers) | 12,635/s (x8.1) | 19,623/s (x12.5) |
 | image_cls_timm (ImageNet-500, RandAugment + erasing + mixup) | 1,358/s (timm, 12 workers) | 11,228/s (x8.3) | 17,772/s (x13.1) |
@@ -72,6 +74,7 @@ start-up and kernel compiles, is in the bench output as "cold").
 | entry | canonical: RAM / VRAM / first batch | forebay as-is | forebay baked + tuned |
 |---|---|---|---|
 | clip_wds | +4.8 GB / +0.3 GB / 2.4 s | +1.2 / +0.8 / 0.45 s (13.7 s cold: open_clip's tokenizer processes start) | +0.7 / +1.3 / 0.42 s (forebay.Tokenizer) |
+| flickr8k_clip | +0.3 / +0.0 / 0.62 s | +0.1 / +0.1 / 0.06 s | +0.2 / +0.0 / 0.90 s (tokenizer worker processes start) |
 | cinic10_lance | +0.2 / +0.0 / 0.39 s | +0.1 / +0.0 / 0.11 s | +0.0 / +0.0 / 0.10 s |
 | metric_learning | +2.1 / +0.3 / 2.4 s | +1.6 / +0.7 / 1.2 s | +1.4 / +0.4 / 0.95 s |
 | image_cls_timm | +2.1 / +0.4 / 2.8 s | +0.6 / +1.1 / 0.41 s (+0.7 VRAM the run before: open) | +0.3 / +0.4 / 0.26 s |
@@ -114,6 +117,7 @@ while cores are left; "CPU-bound": the cores are saturated.
 |---|---|---|---|
 | clip_wds as-is | decode threads (CPU JPEG) | 6.9 of 12 cores, 6 threads 100%, GPU 22% | threads (tuned), bake |
 | clip_wds baked | GPU + PCIe, then the map thread | SM 80%, H2D 7.9 GB/s, executor work outstanding 97%; map thread 96% (Rust tokenizer 15 ms + augment 6 ms per batch of 256) | a faster GPU / PCIe 4; then forebay.Tokenizer(threads=2) |
+| flickr8k_clip as-is / baked | CPU-bound (full-size JPEG) / the map thread | 10.8 / 3.8 of 12 cores; baked: Text 1.7 ms per batch on the consumer | bake (done); jpeg=forebay.Jpeg.GPU; tokenizer threads |
 | cinic10_lance as-is / baked | per-batch host time at B 64 | 3.6 / 2.0 of 12 cores, GPU 6 / 43%, decode threads 6% busy baked; stages on the consumer about 1/3 of the wait | fewer, larger batches; fewer stages on the consumer |
 | metric_learning as-is / baked | threads / CPU-bound (JPEG) | 6.6 / 11.5 of 12 cores, GPU 23 / 31% | nvJPEG on a hardware JPEG engine (A100, H100), more cores |
 | image_cls_timm as-is / baked | threads / CPU-bound (JPEG) | 7.5 / 11.3 cores, GPU 35 / 60% | as metric |

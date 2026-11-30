@@ -129,6 +129,7 @@ nav:
       - lerobot_pusht: examples/lerobot_pusht.md
       - medical_monai: examples/medical_monai.md
       - cinic10_lance: examples/cinic10_lance.md
+      - flickr8k_clip: examples/flickr8k_clip.md
       - metric_learning: examples/metric_learning.md
       - sd_kohya: examples/sd_kohya.md
       - video_multiview: examples/video_multiview.md

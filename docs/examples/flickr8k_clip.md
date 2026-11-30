@@ -1,0 +1,61 @@
+# Flickr8k CLIP training from its Lance release
+
+## What the canonical loader does
+
+The canonical loader is the CLIP training example of
+[lance-deeplearning-recipes](https://github.com/lancedb/lance-deeplearning-recipes/tree/main/examples/clip-training),
+which reads Flickr8k from a Lance dataset. Each item is two Lance `take`s. The image is decoded with OpenCV,
+converted to a tensor, resized to 128 x 128 and normalised to [-1, 1]. The caption is the longest of the
+image's five, tokenised with bert-base-cased to 18 tokens. A torch DataLoader batches 32 items without
+shuffling.
+
+## The forebay pipeline
+
+```python
+--8<-- "zoo/flickr8k_clip/forebay_loader.py"
+```
+
+- forebay reads the same Lance dataset in place: its images are a plain binary column in Lance's legacy file
+  format, so the [manifest](../concepts/manifest.md) records each JPEG as a byte range
+  ([Lance datasets written elsewhere](../guides/ingest.md#lance-datasets-written-elsewhere)).
+- [`Pipeline.image`][forebay.Pipeline.image] decodes each image at full size and resizes it on its CPU
+  threads, whose filter is torchvision's antialiased bilinear, so the pixels match the recipe's.
+- [`Pipeline.text`][forebay.Pipeline.text] reads the list of captions, [`forebay.Longest`][forebay.Longest]
+  takes the longest, and [`forebay.Tokenizer`][forebay.Tokenizer] tokenises it in Rust with the same
+  bert-base-cased vocabulary. A map stage adds the attention mask and token types that BERT takes.
+
+## Checked against the canonical loader
+
+`python zoo/flickr8k_clip/check.py flickr8k.lance` runs the check. Both loaders read the rows in order, and
+for every row the recipe's own dataset class provides the expected tokens and pixels.
+
+| | recipe | forebay |
+|---|---|---|
+| rows | in order | the same order |
+| token ids | longest caption, bert-base-cased, 18 tokens | equal for all 960 rows |
+| attention masks | | equal for all 960 rows |
+| pixels | OpenCV and torchvision | within 0.97 of a level (mean 0.26) |
+
+## Throughput
+
+The workload is the 8,091 images of the Lance release at the recipe's batch of 32. Figures are samples/s in
+steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12
+threads) and the data in the page cache. Other work was running on the machine at the time, at a load average
+of about 5. "As-is" is forebay on the Lance dataset indexed in place with default settings. "Baked + tuned" is
+forebay on data prepared with [`bake_for`][forebay.bake_for], with settings from [`tune`][forebay.tune].
+[Performance](../performance/index.md) describes the method.
+
+| canonical (recipe, 8 workers) | as-is | baked + tuned |
+|---|---|---|
+| 781/s | 4,622/s (x5.9) | 14,738/s (x18.9) |
+
+As-is, forebay is bound by decoding the full-size JPEGs on the CPU, with its 12 threads fully busy. The bake
+stores the images at 128 x 128, and the tokeniser on the training thread becomes the largest cost, at 1.7 ms
+per batch.
+
+## Caveats
+
+- forebay's GPU resize uses its own footprint-averaged bilinear filter, which is on average 1.4 levels from
+  torchvision's. The loader resizes on the CPU to match the recipe; a pipeline that does not need
+  torchvision's exact pixels can resize on the GPU instead.
+- The recipe's loader needs `pylance`; forebay reads the dataset with its own built-in Lance support.

@@ -67,8 +67,7 @@ def tolist(col: Any) -> list[Any]:
 
 
 def from_tuple(c: tuple[Any, ...]) -> Any:
-    """A column from its native tuple form (see forebay-columns): a NumPy array, or a list of strings (or of
-    lists of strings)."""
+    """A column from its native tuple form (see forebay-columns): a NumPy array, or a list of strings or lists."""
     kind = c[0]
     if kind == "num":
         a = np.frombuffer(c[2], dtype=np.uint8 if c[1] == "bool" else c[1])
