@@ -53,12 +53,16 @@ threads and ranks. The tag ops follow the semantics of kohya's sd-scripts.
 | Op | Does | kohya / open_clip counterpart |
 |---|---|---|
 | [`forebay.Choice(sep="\n")`][forebay.Choice] | picks one of the caption's alternatives, uniformly | open_clip webdataset with several captions per image |
+| [`forebay.Longest(sep="\n")`][forebay.Longest] | picks the longest alternative, the first on a tie | the lance-deeplearning-recipes CLIP example |
 | [`forebay.TagShuffle(sep=",", keep=0)`][forebay.TagShuffle] | shuffles the tags, keeping the first `keep` in place | `shuffle_caption`, `keep_tokens` |
 | [`forebay.TagDropout(p, sep=",", keep=0)`][forebay.TagDropout] | drops each tag with probability `p`, never the first `keep` | `caption_tag_dropout_rate` |
 | [`forebay.CaptionDropout(p, replacement="")`][forebay.CaptionDropout] | replaces the whole caption with `replacement` with probability `p` | `caption_dropout_rate` (classifier-free guidance) |
 
-Order matters, as in any pipeline. `Choice` comes first and picks the alternative that the tag ops then
-work on. `CaptionDropout` comes last and wipes whatever the others produced. Tags are re-joined with
+A column that holds a list of strings per row, such as Flickr8k's five captions in its Lance release,
+arrives as the items joined by newlines, so `Choice` and `Longest` pick among them as they are.
+
+Order matters, as in any pipeline. `Choice` or `Longest` comes first and picks the alternative that the tag
+ops then work on. `CaptionDropout` comes last and wipes whatever the others produced. Tags are re-joined with
 `sep + " "`.
 
 `zoo/sd_kohya` uses `CaptionDropout(0.05)`, `TagShuffle(keep=1)` and `TagDropout(0.1, keep=1)`. It matches

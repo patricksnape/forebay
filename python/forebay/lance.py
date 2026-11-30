@@ -205,7 +205,8 @@ def read(uri: str, columns: Sequence[str], storage_options: Mapping[str, str] | 
 
     Returns:
         Column name to a NumPy array (numbers; integers with missing values as float64 with NaN), a list of
-        strings, or an object array of NumPy arrays (lists)."""
+        strings, a list of lists of strings (lists of strings), or an object array of NumPy arrays (lists of
+        numbers)."""
     raw = _native.read(uri, list(columns), None if storage_options is None else dict(storage_options))
     return {k: _table.from_tuple(v) for k, v in raw.items()}
 

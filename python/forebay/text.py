@@ -1,7 +1,8 @@
 r"""Text with every batch: a string column delivered as a list per batch.
 
 The column (captions, prompts, transcripts) goes through deterministic per-use text ops and an optional
-tokenizer.
+tokenizer. A column of lists of strings (several captions per image) arrives as each row's items joined by
+newlines, the separator `Choice` and `Longest` split alternatives on.
 
 ```python
 pipe = (forebay.Pipeline(plan).image(size=224)
@@ -37,6 +38,16 @@ if TYPE_CHECKING:
 @dataclass(frozen=True)
 class Choice:
     """Pick one of the caption's alternatives, uniformly (several captions per image).
+
+    Args:
+        sep: The separator between alternatives.
+    """
+    sep: str = "\n"
+
+
+@dataclass(frozen=True)
+class Longest:
+    """Pick the longest of the caption's alternatives, the first of them on a tie.
 
     Args:
         sep: The separator between alternatives.
@@ -82,9 +93,9 @@ class CaptionDropout:
     replacement: str = ""
 
 
-_OPS = (Choice, TagShuffle, TagDropout, CaptionDropout)
-TextOp: TypeAlias = Choice | TagShuffle | TagDropout | CaptionDropout
-"""A text op: `Choice`, `TagShuffle`, `TagDropout` or `CaptionDropout`."""
+_OPS = (Choice, Longest, TagShuffle, TagDropout, CaptionDropout)
+TextOp: TypeAlias = Choice | Longest | TagShuffle | TagDropout | CaptionDropout
+"""A text op: `Choice`, `Longest`, `TagShuffle`, `TagDropout` or `CaptionDropout`."""
 
 
 def _split(s: str, sep: str) -> list[str]:
@@ -115,6 +126,9 @@ def apply(text: str, ops: Iterable[TextOp], seed: int, position: int) -> str:
         if isinstance(o, Choice):
             alts = [a for a in text.split(o.sep) if a.strip()] or [text]
             text = alts[int(g.integers(len(alts)))].strip()
+        elif isinstance(o, Longest):
+            alts = [a for a in text.split(o.sep) if a.strip()] or [text]
+            text = max(alts, key=len).strip()
         elif isinstance(o, TagShuffle):
             t = _split(text, o.sep)
             head, tail = t[: o.keep], t[o.keep:]
@@ -233,12 +247,17 @@ class StringColumn:
         return cls(offs, data, valid)
 
     @classmethod
-    def from_list(cls, values: Sequence[str | None]) -> StringColumn:
-        """Build a column from Python strings (`None`: missing).
+    def from_list(cls, values: Sequence[str | Sequence[str | None] | None]) -> StringColumn:
+        """Build a column from Python strings (`None`: missing); a list of strings is its items joined by newlines.
 
         Args:
-            values: The strings."""
-        enc = [b"" if v is None else str(v).encode() for v in values]
+            values: The strings, or lists of strings."""
+        def text(v: str | Sequence[str | None]) -> str:
+            if isinstance(v, (list, tuple)):
+                return "\n".join(x for x in v if x is not None)
+            return str(v)
+
+        enc = [b"" if v is None else text(v).encode() for v in values]
         offs = np.zeros(len(enc) + 1, np.int64)
         np.cumsum([len(b) for b in enc], out=offs[1:])
         valid = None if all(v is not None for v in values) else np.asarray([v is not None for v in values], np.uint8)

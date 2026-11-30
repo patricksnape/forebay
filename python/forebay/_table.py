@@ -67,12 +67,13 @@ def tolist(col: Any) -> list[Any]:
 
 
 def from_tuple(c: tuple[Any, ...]) -> Any:
-    """A column from its native tuple form (see forebay-columns): a NumPy array, or a list of strings."""
+    """A column from its native tuple form (see forebay-columns): a NumPy array, or a list of strings (or of
+    lists of strings)."""
     kind = c[0]
     if kind == "num":
         a = np.frombuffer(c[2], dtype=np.uint8 if c[1] == "bool" else c[1])
         return a.astype(bool) if c[1] == "bool" else a.copy()
-    if kind == "str":
+    if kind in ("str", "strs"):
         return list(c[1])
     values = np.frombuffer(c[2], dtype=c[1])
     offsets = np.frombuffer(c[3], dtype=np.int64)

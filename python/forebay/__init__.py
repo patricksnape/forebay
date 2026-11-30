@@ -117,12 +117,12 @@ if hasattr(_forebay, "quiesce"):
 from forebay.kernel import In, Kernel, Out
 from forebay.mixup import Mixup
 from forebay.mosaic import Mosaic
-from forebay.text import CaptionDropout, Choice, TagDropout, TagShuffle, Tokenizer
+from forebay.text import CaptionDropout, Choice, Longest, TagDropout, TagShuffle, Tokenizer
 from forebay.kinds import Kind, kinds, set_kinds
 from forebay.spec import (Balance, Distinct, Homogeneous, Intervals, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight,
                           Windows)
 
-__all__ = ["__version__", "index", "Batch", "ResumeState", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "TagShuffle", "TagDropout", "CaptionDropout", "Tokenizer", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "short_edge_sizes", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Order", "Window", "capabilities", "gpu_available", "Capabilities", "Gpu", "Pipeline", "source_rows", "row_keys",
+__all__ = ["__version__", "index", "Batch", "ResumeState", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "Longest", "TagShuffle", "TagDropout", "CaptionDropout", "Tokenizer", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "short_edge_sizes", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Order", "Window", "capabilities", "gpu_available", "Capabilities", "Gpu", "Pipeline", "source_rows", "row_keys",
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
            "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
            "Windows", "Clips", "ClipUnits", "ClipExtra", "build_pack",
@@ -1820,11 +1820,11 @@ class Pipeline:
 
         return replace(self, _maps=self._maps + (MixupStage(mx, self.plan.seed),))
 
-    def text(self, column: str, *ops: Choice | TagShuffle | TagDropout | CaptionDropout,
+    def text(self, column: str, *ops: Choice | Longest | TagShuffle | TagDropout | CaptionDropout,
              tokenizer: Callable[[Sequence[str]], Array] | Tokenizer | None = None, out: str | None = None) -> Pipeline:
         """Deliver a string column with every batch, after the text ops.
 
-        `batch[column]` is a list of str. Draws of the ops (`forebay.text`: `Choice`, `TagShuffle`,
+        `batch[column]` is a list of str. Draws of the ops (`forebay.text`: `Choice`, `Longest`, `TagShuffle`,
         `TagDropout`, `CaptionDropout`) are keyed by the plan seed and the sample's stream position:
         deterministic, resumable. Runs as a `.map` stage, on the consumer's thread; a Python tokenizer
         (open_clip's: 20 ms per 256 captions) can then cap the loader: tokenizer processes, set per stage by its

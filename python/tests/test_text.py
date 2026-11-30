@@ -79,3 +79,15 @@ def test_tokenize_workers_do_not_rerun_unguarded_main(tmp_path):
     out = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=120, env=env)
     assert out.returncode == 0, out.stderr[-2000:]
     assert out.stdout.count("body") == 1
+
+
+def test_longest_and_list_columns():
+    """`Longest` picks the longest alternative (the first on a tie); lists of strings join with newlines."""
+    import forebay
+    from forebay.text import StringColumn, apply
+
+    assert apply("a dog\na big dog\nbig dogs", [forebay.Longest()], 0, 0) == "a big dog"
+    assert apply("abc\nxyz", [forebay.Longest()], 0, 0) == "abc"
+    col = StringColumn.from_list([["a cat", "a black cat", None], None, ["x"]])
+    assert col.take([0, 2]) == ["a cat\na black cat", "x"]
+    assert apply(col.take([0])[0], [forebay.Longest()], 0, 0) == "a black cat"

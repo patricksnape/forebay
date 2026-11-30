@@ -7,6 +7,8 @@
 //! - `("str", [str | None], nullable)`: strings (dictionary-encoded and large strings included);
 //! - `("list", dtype, values, offsets, nullable[, valid])`: lists of a primitive (offsets: int64, one more than
 //!   rows; `valid` as for numbers, when written);
+//! - `("strs", [[str | None] | None], nullable)`: lists of strings, such as several captions per row (read
+//!   only);
 //! - `("blob", data, offsets, nullable)`: binary values (offsets: int64; written only).
 use arrow::array::{
     Array, ArrayRef, AsArray, BooleanArray, LargeBinaryArray, LargeListArray, ListArray,
@@ -127,10 +129,29 @@ pub fn to_python<'py>(
         }
         _ => {
             return Err(PyValueError::new_err(format!(
-                "column {name}: type {t} is not supported (numbers, booleans, strings and lists of numbers)"
+                "column {name}: type {t} is not supported (numbers, booleans, strings and lists of numbers or strings)"
             )));
         }
     };
+    if matches!(
+        values.data_type(),
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+    ) {
+        let v = cast(&values, &DataType::Utf8).map_err(err)?;
+        let v = v.as_string::<i32>();
+        let rows = PyList::empty(py);
+        for (i, w) in offsets.windows(2).enumerate() {
+            if a.is_null(i) {
+                rows.append(py.None())?;
+                continue;
+            }
+            let items: Vec<Option<&str>> = (w[0] as usize..w[1] as usize)
+                .map(|j| v.is_valid(j).then(|| v.value(j)))
+                .collect();
+            rows.append(PyList::new(py, items)?)?;
+        }
+        return ("strs", rows, nullable).into_pyobject(py);
+    }
     let Some((dt, vb)) = primitive(&values) else {
         return Err(PyValueError::new_err(format!(
             "column {name}: lists of {} are not supported",
