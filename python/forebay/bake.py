@@ -1388,7 +1388,7 @@ def baked_pipeline(pipe: "Pipeline", out: str, codec: Codec | None = None, endpo
         store = BakeStore.of(store, "baked_pipeline(store=)")
     if codec is not None:
         codec = Codec.of_any(codec, "baked_pipeline(codec=)", (Codec.JPEG, Codec.FBZC, Codec.PNG))
-    ks = kinds(out)
+    ks = kinds(forebay.Dataset(out, endpoint=endpoint) if endpoint else out)
     if store is None:
         store = (BakeStore.OUTPUT if any(k.codec is Codec.RAW and k.role is Role.IMAGE for k in ks.values())
                  else BakeStore.COMPACT)
