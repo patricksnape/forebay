@@ -1,0 +1,38 @@
+"""bake_for bakes only the blob columns its pipeline reads, so a skipped column does not sit between rows."""
+import io
+
+import numpy as np
+import pytest
+from PIL import Image
+
+import forebay
+import forebay.lance as L
+
+
+def test_bake_for_skips_unread_columns(tmp_path):
+    F = pytest.importorskip("pyarrow.feather")  # (pyarrow is optional: only this check reads the manifest)
+
+    rng = np.random.default_rng(0)
+    jpgs, aux = [], []
+    for _ in range(64):
+        b = io.BytesIO()
+        Image.fromarray(rng.integers(0, 255, (40, 48, 3), np.uint8)).save(b, "JPEG", quality=80)
+        jpgs.append(b.getvalue())
+        aux.append(rng.bytes(5000))
+    src = str(tmp_path / "src.lance")
+    with L.Writer(src, {"image": L.Blob(), "aux": L.Blob(), "label": np.int64}) as w:
+        w.write({"image": jpgs, "aux": aux, "label": [i % 4 for i in range(64)]})
+    L.build_manifest(src, blobs=["image", "aux"], columns=["label"])
+
+    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(src), batch=16, seed=0)).image(size=32)
+    out = str(tmp_path / "bake")
+    rep = forebay.bake_for(pipe, out, codec=forebay.Codec.JPEG)
+    assert rep.columns == ["image"]
+    m = F.read_table(out + "/_forebay/rows.arrow")
+    assert not [c for c in m.column_names if c.startswith("aux.")]
+    off, ln = (m.column(f"image.{k}").to_numpy().astype(np.int64) for k in ("offset", "len"))
+    order = np.argsort(off)
+    gaps = off[order][1:] - (off[order][:-1] + ln[order][:-1])
+    assert gaps.max() < 64  # (back to back, up to Lance's 64-byte alignment)
+    step, b = next(iter(rep.pipeline.to_numpy()))
+    assert b["image"].shape == (16, 3, 32, 32)

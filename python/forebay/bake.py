@@ -954,6 +954,32 @@ def plan_bake(pipe: "Pipeline", codec: Codec | None = None,
     return specs, lane, notes
 
 
+def _read_columns(pipe: "Pipeline") -> list[str] | None:
+    """The blob columns `pipe`'s lanes read; `None` (bake every column) for a patches lane or an unscoped `.python`."""
+    if pipe._patches is not None or (pipe._python is not None and pipe._python.columns is None):
+        return None
+    cols: list[str] = []
+
+    def add(c: str) -> None:
+        if c not in cols:
+            cols.append(c)
+
+    for im in (x for x in (pipe._image, *pipe._more_images) if x is not None):
+        add(im.column)
+        if im.clips is not None and im.clips.extra is not None:
+            add(im.clips.extra.blob)
+    for vd in ((pipe._video,) if pipe._video is not None else ()) + pipe._more_videos:
+        add(vd.column)  # (its index column follows it into the bake)
+    if pipe._audio is not None:
+        add(pipe._audio.blob)
+    for name, *_ in pipe._tensors:
+        add(name)
+    if pipe._python is not None and pipe._python.columns is not None:
+        for c in pipe._python.columns:
+            add(c)
+    return cols or None
+
+
 def choose_frames(pipe: "Pipeline", specs: "Mapping[str, Image | Video]", candidates: Sequence[int] = (2, 4, 8, 16),
                   sample: int = 1600, budget: float = 1.03, tmpdir: str | None = None) -> tuple[int, list[tuple[int, float, int]]]:
     """Choose the FBZC frame size for the GPU-decoded image columns, measured.
@@ -1075,8 +1101,9 @@ def bake_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: int
         store: `forebay.BakeStore.COMPACT` (FBZC / JPEG at the lane's sizes) or `forebay.BakeStore.OUTPUT`
             (the lane's exact output tensors; see `plan_bake`).
         **kw: `forebay.bake`'s `columns`, `rows_per_file`, `dry_run`, `endpoint`, `rows`,
-            `tmpdir`, `workers`, `resume`, `commit_blobs`. `tmpdir` defaults to `.forebay-tmp` beside a
-            local `out`.
+            `tmpdir`, `workers`, `resume`, `commit_blobs`. `columns` defaults to the blob columns the pipeline's
+            lanes read (all of them for a patches lane or a `.python` lane without `columns`). `tmpdir` defaults
+            to `.forebay-tmp` beside a local `out`.
 
     Returns:
         A `BakeReport` whose `pipeline` reads the bake and whose `notes` say what was chosen.
@@ -1133,6 +1160,11 @@ def bake_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: int
             sp = specs[c]
             assert isinstance(sp, Image)
             specs[c] = replace(sp, chunk_kb=kb)
+    if kw.get("columns") is None:
+        # Only the columns the pipeline reads: a column it skips would sit between every baked row's bytes.
+        read = _read_columns(pipe)
+        if read is not None:
+            kw["columns"] = read
     rep = bake(pipe.plan.source, out, order=pipe, transcode=specs, verify=verify, **kw)
     rep.pipeline = baked_pipeline(pipe, out, codec, endpoint=kw.get("endpoint"), store=store)
     if rep.pipeline._bake_plan is not None:

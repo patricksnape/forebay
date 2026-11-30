@@ -63,6 +63,17 @@ the toy set above, FBZC was 58 KB per row against JPEG's 8 KB and slower, so JPE
 the snippet does, skips this measurement, which takes about half a minute there. FBZC's frame size (`chunk_kb`) is also
 measured on the GPU unless you give it with `frames=`.
 
+`bake_for` bakes only the media columns the pipeline reads: an auxiliary image column the pipeline no longer
+uses stays in the source and out of the bake. A bake writes each row's media in plan order, with a row's
+columns side by side, so a column the pipeline skipped would otherwise sit between every row's bytes. A
+patches lane, or a `.python` lane that does not name its columns, bakes every column. Pass `columns=` to choose
+them yourself.
+
+The layout follows from that. Rows that are adjacent in the plan are adjacent in the bake, and the bake holds
+only the columns the pipeline reads, so a run of adjacent rows is one byte range covering all of their media.
+A training batch is contiguous where its rows are: one range per block of adjacent rows it draws from (with
+[`forebay.Blocks`][forebay.Blocks], for example), and one per item when the plan reads items one by one.
+
 [`forebay.BakeStore.OUTPUT`][forebay.options.BakeStore] instead stores a deterministic image lane's exact
 output tensors as raw `uint8 [3, H, W]`. The tensor lane reads them at PCIe bandwidth with no decode, and
 they take about 2.5x the bytes of compact FBZC. This works only for pipelines without random crops.

@@ -38,18 +38,22 @@ collected, and `explain()` says when baking would pay.
 
 ## Remote storage: latency, not bandwidth
 
-At scale, training data lives in object stores (S3, GCS, an HTTP server), not on the training machine. An
-object store answers each request after a fixed delay of tens of milliseconds before the first byte, and it
-bills per request. Three numbers follow from that:
+At scale, training data lives in object stores (S3, GCS, an HTTP server), not on the training machine. What
+limits a loader there is not bandwidth but the fixed cost of each request. Every request waits tens of
+milliseconds before its first byte arrives, and each one also costs work at both ends: an HTTP exchange, often
+a TLS session, and the store's own lookup. That cost is the same for 4 KB as for 16 MB, so small requests
+spend almost all their time on overhead:
 
-- **Requests, not bytes, limit the rate.** With 64 requests in flight at 20 ms each, a loader makes at most
-  3,200 requests per second. At one image per request, that is 3,200 images per second whatever the
-  bandwidth. Measured here against an S3-compatible store with 20 ms of added latency, globally shuffled
-  ImageNet at one request per image delivered 2.3k images/s, and runs of 64 adjacent images per request
-  delivered 8.5k ([Choosing settings](performance.md#object-store-s3)).
-- **Requests cost money.** At S3's price of $0.0004 per 1,000 GETs, reading a 100 TB dataset in 16 MB
-  requests costs about $2.50 per epoch in requests. In 64 KB requests it costs about $600.
-- **A prefix has a ceiling.** S3 serves about 5,500 GETs per second per prefix before it throttles.
+- **Latency caps the request rate.** With 64 requests in flight at 20 ms each, a loader makes at most 3,200
+  requests per second. At one image per request, that is 3,200 images per second whatever the bandwidth.
+  Measured here against an S3-compatible store with 20 ms of added latency, globally shuffled ImageNet at one
+  request per image delivered 2.3k images/s, and runs of 64 adjacent images per request delivered 8.5k
+  ([Choosing settings](performance.md#object-store-s3)).
+- **Overhead caps it again.** More requests in flight hide latency, but each one still costs client CPU and
+  connection work, and the store limits how many it serves: S3 serves about 5,500 GETs per second per prefix
+  before it throttles.
+- **Many platforms also bill per request.** At S3's price of $0.0004 per 1,000 GETs, reading a 100 TB
+  dataset in 16 MB requests costs about $2.50 per epoch in requests. In 64 KB requests it costs about $600.
 
 So forebay reads **byte ranges of large objects**, not one object per sample. Datasets are packed as Lance,
 WebDataset shards, TFRecords or a bake. Every request is a ranged read sized by the plan, and the scheduler
@@ -74,6 +78,22 @@ and decodes it where the pixels are used. JPEG is decoded on the GPU (nvJPEG and
 engine), video on the GPU's decoder (NVDEC), and lossless images are stored as FBZC and decompressed on the
 GPU. CPU decoders take over when there is no GPU. Only compressed bytes cross PCIe, and the decoded batch
 is born in GPU memory.
+
+Not all training data is pixels with a codec of its own. Optical flow, depth, masks, 3D volumes and other
+tensors have no JPEG or H.264, so forebay has its own lossless format for any array: FBZC. It runs a
+reversible filter suited to the data, then compresses the result as independent zstd frames of about 32 KiB,
+so the GPU decompresses one blob's frames in parallel (with nvCOMP), or several CPU threads do:
+
+- **Images** (8-bit RGB): green is subtracted from red and blue, and each byte is predicted from the row
+  above. At zstd level 19 in 32 KiB frames, Sintel frames come out 3.0x smaller than raw, against 2.9x for
+  PNG.
+- **Multi-byte numbers** (float32 flow, depth): the bytes are grouped by their position in each element, so
+  similar bytes sit together. Sintel flow compresses 1.7x this way, against 1.2x without the filter.
+- **Anything else** is compressed as it is.
+
+Decompression is fast because of the frames. On the benchmark card, six Sintel flow fields per call
+decompressed at 0.87 GB/s as one frame each, and at 5.6 to 6.4 GB/s in 32 KiB frames, with the same ratio. Bakes store lossless
+sources as FBZC, and [`forebay.encode_blob`][forebay.encode_blob] writes it for any array.
 
 Baking helps here too. Re-encoding at the training resolution makes each sample smaller and faster to
 decode. Storing ImageNet at a short side of 320 for 224 crops, rather than at full resolution, and tuning
