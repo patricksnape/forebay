@@ -1506,6 +1506,7 @@ class Pipeline:
             if any(f[0] == name for f in self._video.feats):
                 raise ValueError(f"Pipeline.tensor after .video(): {name!r} is already delivered")
             shp = tuple(int(x) for x in shape)
+            entry: tuple[str, float | None, float | None, DType, tuple[int, ...]]
             if rate is None:
                 if not shp:
                     raise ValueError("Pipeline.tensor after .video() without rate: give the item's shape")
@@ -2912,7 +2913,7 @@ class Pipeline:
 
     def _feats_arg(self, vd: _Video) -> list[tuple[str, float | None, int, str, list[int]]]:
         """The video lane's tensor columns: (column, rate or None, rows per clip, dtype, row shape)."""
-        out = []
+        out: list[tuple[str, float | None, int, str, list[int]]] = []
         for name, rate, seconds, dtype, shape in vd.feats:
             if rate is None:  # (the whole item: its first dimension is its rows)
                 out.append((name, None, shape[0], dtype.value, list(shape[1:]) or [1]))
