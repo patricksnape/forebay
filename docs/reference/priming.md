@@ -6,6 +6,16 @@
 
 ::: forebay.plan_prime
 
+::: forebay.priming.shard
+
+::: forebay.priming.run
+
+::: forebay.priming.commit
+
+::: forebay.priming.pending
+
+::: forebay.priming.Shard
+
 ::: forebay.Image
 
 ::: forebay.priming.Letterbox

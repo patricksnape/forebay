@@ -43,7 +43,7 @@ import numpy as np
 from forebay._typing import JSON, I64, NDArray
 from forebay.options import (PrimeOrder, PrimeStore, Codec, Crop, DType, Gop, ImageFormat, Reads, Role,
                              Shuffle, check_option)
-from forebay import _table
+from forebay import _shards, _table
 from forebay.tools import _manifest as M
 from forebay._paths import location
 
@@ -195,7 +195,7 @@ LaneChange: TypeAlias = dict[str, Any]
 """Image lane fields that change when it reads a primed dataset: `format` (`ImageFormat`) or `tensor` (the lane's output shape, `store=OUTPUT`); applied with `dataclasses.replace`, so the values are per field."""
 
 
-class BakeKwargs(TypedDict, total=False):
+class PrimeKwargs(TypedDict, total=False):
     """`forebay.prime`'s keyword arguments that `prime_for` passes through."""
 
     columns: Sequence[str]
@@ -206,6 +206,7 @@ class BakeKwargs(TypedDict, total=False):
     rows: Iterable[int]
     tmpdir: str
     workers: int
+    passes: int
 
 
 @dataclass
@@ -343,12 +344,14 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
          columns: Sequence[str] | None = None, transcode: "Mapping[str, Image | Video] | None" = None,
          group_rows: int = 64, file_mb: int = 1024, dry_run: bool = False, endpoint: str | None = None,
          rows: Iterable[int] | None = None,
-         tmpdir: str | None = None, verify: int = 0, workers: int | None = None) -> PrimeReport:
+         tmpdir: str | None = None, verify: int = 0, workers: int | None = None, passes: int | None = None, *,
+         _shard_only: bool = False) -> PrimeReport:
     """Prime a dataset view into Arrow media files laid out for how it is read.
 
     `OUT/data/` holds the media as Arrow IPC files: rows in the order they are read, `group_rows` per record
     batch, each column of a batch one contiguous range; a blob several rows use is stored once, at its
-    first use. `OUT/_forebay` is the logical manifest: the rows in the new order, their scalar columns and kinds, and `source_row`
+    first use. The work runs as shards (`forebay.priming.shard`, `run`, `commit`), one media file each; running
+    `prime` again with the same arguments resumes, skipping the shards already written. `OUT/_forebay` is the logical manifest: the rows in the new order, their scalar columns and kinds, and `source_row`
     (each row's row in the original dataset; `forebay.source_rows` maps `batch["row"]` back).
     Transcodes run on a worker pool.
 
@@ -379,6 +382,9 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
             untouched columns, pixels for lossless transcodes, PSNR for lossy ones); see
             `PrimeReport.verify`. 0: skip.
         workers: Transcode pool size (default: the largest spec's `workers`).
+        passes: 1 reads each shard's blobs from the source; 2 first reads the source in storage order and stages
+            the transcoded blobs by destination shard (`forebay.priming.shard`). `None`: 2 when the source is on an
+            object store and the new order reads it mostly out of order, else 1.
 
     Returns:
         A `PrimeReport`.
@@ -455,6 +461,7 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
     uid: dict[tuple[object, ...], int] = {}
     uid_row: dict[int, int] = {}  # video uid -> its first source row (per-video GOPs, probes)
     seq: list[tuple[str, int, int, int, int | None]] = []  # (column, object, offset, len, video uid for a derived index) per unique blob, in write order
+    first: list[int] = []  # each unique blob's first primed row
     refs = {c: np.empty(n, np.int64) for c in cols}
     src_bytes = 0
     for new, r in enumerate(perm):
@@ -475,6 +482,7 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
                 if c in videos:
                     uid_row[len(seq)] = int(r)
                 seq.append((c, o, off, ln, vu))
+                first.append(new)
             refs[c][new] = uid[key]
     def vlabel(v: Video) -> str:
         g = (f"per-video GOP ({len(set(v.gop.values()))} values)" if isinstance(v.gop, dict)
@@ -493,245 +501,53 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
         raise ValueError("prime: OUT is a local directory or s3:// prefix")
     if not remote:
         os.makedirs(out, exist_ok=True)
-    uri_of = [_obj_uri(src_uri, o) for o in objs]
-    written = [0]
-    new_index: dict[int, bytes] = {}  # video uid -> its rebuilt media index
-    # transcoded uid -> {width, height (, fps, duration_s)} of the new encode
-    stats: dict[int, JSON] = {}
-    work = tempfile.mkdtemp(prefix="forebay-prime-", dir=tmpdir)
-    nw = workers or max([v.workers for v in transcode.values()] or [1])
-    pool = cf.ThreadPoolExecutor(nw) if transcode else None
+    out_uri = out if remote else os.path.abspath(out)
+    def i64(xs: Any) -> I64:
+        return np.asarray(xs, np.int64)
 
-    def video(u: int, b: bytes, v: Video, c: str) -> tuple[bytes, bytes, dict[str, _IngestValue]]:
-        import forebay._forebay as fbn
-        from forebay.tools.ingest_lance import encode_video
-
-        row = uid_row.get(u)
-        gop = v.gop
-        assert not isinstance(gop, Gop)  # (AUTO / PER_VIDEO were resolved to seconds above)
-        g = gop[row] if isinstance(gop, dict) and row is not None else gop
-        assert not isinstance(g, dict)
-        probe = probes.get(c, {}).get((g, row)) if g is not None and row is not None else None
-        if probe is not None:  # encoded at this GOP while choosing it
-            ix, st = fbn.ingest(probe)
-            with open(probe, "rb") as f:
-                data = f.read()
-            os.unlink(probe)
-            return data, ix, st
-        a, z = os.path.join(work, f"{u}.in"), os.path.join(work, f"{u}.mp4")
-        with open(a, "wb") as f:
-            f.write(b)
-        try:
-            encode_video(a, z, g, v.short_side, v.crf, v.preset, v.encoder, v.ffmpeg)
-            ix, st = fbn.ingest(z)
-            with open(z, "rb") as f:
-                return f.read(), ix, st
-        finally:
-            for p in (a, z):
-                if os.path.exists(p):
-                    os.unlink(p)
-
-    def batches(lo: int, hi: int) -> Iterator[dict[str, Any]]:
-        files: dict[int, IO[bytes]] = {}
-        try:
-            for s in range(lo, hi, 256):
-                part = seq[s:min(s + 256, hi)]
-                raw: list[bytes | None] = []
-                for c, o, off, ln, vu in part:
-                    if vu is not None:
-                        raw.append(None)
-                        continue
-                    f = files.pop(o, None)  # (re-inserted below: the dict keeps recency order)
-                    if f is None:
-                        f = M.open_ranged(uri_of[o], endpoint)
-                        if len(files) >= _OPEN_SOURCES:  # a file per row: close the least recently used
-                            files.pop(next(iter(files))).close()
-                    files[o] = f
-                    f.seek(off)
-                    raw.append(f.read(ln))
-                jobs: dict[int, cf.Future[tuple[Any, ...]]] = {}
-                for j, (c, o, off, ln, vu) in enumerate(part):
-                    if c in transcode and vu is None and ln:
-                        t = transcode[c]
-                        rj = raw[j]
-                        assert pool is not None and rj is not None
-                        jobs[j] = (pool.submit(video, s + j, rj, t, c) if isinstance(t, Video)
-                                   else pool.submit(_image_job, rj, t, role[c]))
-                data: list[bytes] = []
-                for j, (c, o, off, ln, vu) in enumerate(part):
-                    if vu is not None:
-                        b = new_index.pop(vu, b"")
-                    elif j in jobs:
-                        res = jobs[j].result()
-                        keep = ("width", "height", "fps", "duration_s")
-                        if c in videos:
-                            b, new_index[s + j], st = res
-                        else:
-                            b, st = res
-                        stats[s + j] = {k: st[k] for k in keep if k in st}
-                    else:
-                        rj = raw[j]
-                        assert rj is not None
-                        b = rj
-                    written[0] += len(b)
-                    data.append(b)
-                yield {"id": list(range(s, s + len(part))), "column": [p[0] for p in part], "data": data}
-        finally:
-            for f in files.values():
-                f.close()
-
-    # Arrow media files: rows in plan order in groups of `group_rows`, each group a record batch whose
-    # columns are contiguous chunks; a blob several rows use is written once (design-priming-v2).
-    try:
-        # (read in ranges of _READ_BLOBS: each range's source files are closed when it is done)
-        chunks = (b for lo in range(0, len(seq), _READ_BLOBS)
-                  for b in batches(lo, min(len(seq), lo + _READ_BLOBS)))
-        blobs, bobjs = _write_media(out, remote, endpoint, cols, refs, n, chunks, group_rows, file_mb << 20,
-                                    len(seq))
-    finally:
-        if pool is not None:
-            pool.shutdown()
+    b_first, b_len = i64(first), i64([q[3] for q in seq])
+    s_first, s_rows, s_u0, s_u1 = _shards.cut_shards(b_first, b_len, n, group_rows, file_mb << 20)
+    spec = _shards.Spec(
+        src_uri=src_uri, endpoint=endpoint, out=out_uri, cols=cols, derived=derived,
+        roles=[role.get(c, ks[c].role if c in ks else Role.NONE) for c in cols],
+        transcode=transcode, group_rows=group_rows, perm=perm, refs=refs,
+        b_col=i64([cols.index(q[0]) for q in seq]), b_obj=i64([q[1] for q in seq]), b_off=i64([q[2] for q in seq]),
+        b_len=b_len, b_vu=i64([-1 if q[4] is None else q[4] for q in seq]), b_first=b_first,
+        b_srow=i64([uid_row.get(u, -1) for u in range(len(seq))]), objects=list(objs),
+        s_first=s_first, s_rows=s_rows, s_u0=s_u0, s_u1=s_u1)
+    spec.passes = passes or _choose_passes(spec)
+    if spec.passes == 2:
+        _shards.cut_stages(spec, file_mb << 20)
+    elif spec.passes != 1:
+        raise ValueError(f"prime(passes={passes}): 1 or 2")
+    _shards.save(spec)
+    if _shard_only:
         for d in pv_work:
             shutil.rmtree(d, ignore_errors=True)
-        shutil.rmtree(work, ignore_errors=True)
-    scal = [c for c in meta["scalar_columns"] if c in rows_tbl]
-    scalars: dict[str, list[Any]] = {}
-    for c in scal:
-        col = _table.tolist(rows_tbl[c])
-        scalars[c] = [col[int(r)] for r in perm]
-    # Provenance: each primed row's row in the source (composed through a primed dataset of a primed dataset: the
-    # source's own source_row is carried above), for side tables keyed by the original rows
-    # (forebay.source_rows).
-    scalars.setdefault("source_row", [int(r) for r in perm])
-    geo = [c for c in transcode if c in cols]
-    if len(geo) == 1 or videos:  # width / height (/ fps / duration) describe the one transcoded column
-        gcol = next(iter(videos), geo[0] if geo else None)
-        for sk in ("width", "height", "fps", "duration_s"):
-            if sk in scalars and gcol is not None:
-                scalars[sk] = [stats.get(int(u), {}).get(sk, x) for u, x in zip(refs[gcol], scalars[sk])]
-    out_kinds: dict[str, Kind] = {c: ks[c] for c in cols if c in ks}
-    for c, how in transcode.items():
-        k = out_kinds.get(c, Kind(role=Role.IMAGE if isinstance(how, Image) else Role.NONE))
-        if isinstance(how, Video):
-            out_kinds[c] = Kind(Codec.H264, k.role)
-        elif how.codec is Codec.RAW:
-            assert how.geometry is not None  # (checked in Image.__post_init__)
-            out_kinds[c] = Kind(Codec.RAW, k.role, DType.UINT8, (3, *how.geometry.out))
-        else:
-            out_kinds[c] = Kind(how.codec, k.role, k.dtype, k.shape)
-    out_uri = out if remote else os.path.abspath(out)
-    M.write_manifest(out_uri, blobs, scalars, bobjs, "forebay.prime", None, endpoint, out_kinds)
-    _carry_annotations(src, out_uri, rep)
-    from forebay import Dataset as _Dataset
-    from forebay import sql
-
-    # The label table (Parquet): the primed rows' labels and annotations, for Dataset.sql and lake engines.
-    sql.write_labels(_Dataset(out_uri, endpoint=endpoint))
-    rep.out_bytes = written[0]
+        return rep
+    done = _shards.done_shards(spec)
+    if done:
+        rep.notes.append(f"resumed: {len(done)} of {spec.shards} shards were already primed")
+    _shards.PROBES[spec.fingerprint] = probes
+    try:
+        staged = _shards.done_stages(spec)
+        for j in range(spec.stages):
+            if j not in staged and len(done) < spec.shards:
+                _shards.run_stage(spec, j, workers, tmpdir)
+        for i in range(spec.shards):
+            if i not in done:
+                _shards.run_shard(spec, i, workers, tmpdir)
+    finally:
+        _shards.PROBES.pop(spec.fingerprint, None)
+        for d in pv_work:
+            shutil.rmtree(d, ignore_errors=True)
+    committed = _shards.commit_spec(spec, src)
+    rep.notes.extend(committed.notes)
+    rep.out_bytes = committed.out_bytes
+    uri_of = [_obj_uri(src_uri, o) for o in objs]
     if verify:
         rep.verify = _verify(rows_tbl, uri_of, perm, out_uri, cols, transcode, derived, role, verify, endpoint)
     return rep
-
-
-#: Unique blobs read per range (each range's source files are closed after it).
-_READ_BLOBS = 4096
-
-#: Source files a primed dataset keeps open at once (containers are reused; a dataset of a file per row would
-#: otherwise hold every file of a commit open and run out of descriptors).
-_OPEN_SOURCES = 64
-
-
-def _write_media(out: str, remote: bool, endpoint: str | None, cols: Sequence[str], refs: Mapping[str, I64], n: int,
-                 blobs: Iterator[dict[str, Any]], group_rows: int, file_bytes: int, n_blobs: int
-                 ) -> tuple[dict[str, tuple[list[int], list[int], list[int]]], list[str]]:
-    """Write the primed rows as Arrow media files and return the manifest's locations.
-
-    Rows go in order, `group_rows` per record batch, one nullable `LargeBinary` column per media column, so a
-    group's values of one column are one contiguous range. A blob used by several rows (a frame two pairs
-    share, a row the plan repeats) is written once, at its first use; the other uses' slots are null and the
-    manifest points them at that copy. Files are cut at about `file_bytes`. `blobs` yields the unique blobs
-    (`id`, `data`) in first-use order, which is row order.
-
-    Returns:
-        `({column: (object index, offset, length) per row}, object names)` for `write_manifest`."""
-    from forebay import _forebay
-
-    have: dict[int, bytes] = {}
-
-    def value(u: int) -> bytes:
-        while u not in have:
-            b = next(blobs)
-            for i, d in zip(b["id"], b["data"]):
-                have[int(i)] = d
-        return have.pop(u)  # (written once: later uses point at this copy)
-
-    # Where each unique blob was written (object, offset, length).
-    u_obj = np.full(n_blobs, -1, np.int64)
-    u_off = np.zeros(n_blobs, np.int64)
-    u_len = np.zeros(n_blobs, np.int64)
-    seen = np.zeros(n_blobs, bool)
-    objects: list[str] = []
-    pending: list[tuple[list[tuple[bytes, bytes, bytes]], list[NDArray]]] = []  # (columns, uid per row or -1)
-    size = 0
-    root = out.rstrip("/") if remote else os.path.abspath(out)
-    if not remote:
-        os.makedirs(os.path.join(root, "data"), exist_ok=True)
-
-    def flush() -> None:
-        nonlocal size
-        if not pending:
-            return
-        data, ranges = _forebay.media_write(list(cols), [g for g, _ in pending])
-        path = f"{root}/data/part-{len(objects):05d}.arrow"
-        if remote:
-            _table.put(path, data, endpoint)
-        else:
-            with open(path, "wb") as f:
-                f.write(data)
-        offs = [np.frombuffer(o, np.uint64).astype(np.int64) for o, _ in ranges]
-        lens = [np.frombuffer(ln, np.uint64).astype(np.int64) for _, ln in ranges]
-        at = 0
-        for _, uids in pending:
-            k = len(uids[0])
-            for c in range(len(cols)):
-                u = uids[c]
-                first = u >= 0
-                u_obj[u[first]] = len(objects)
-                u_off[u[first]] = offs[c][at:at + k][first]
-                u_len[u[first]] = lens[c][at:at + k][first]
-            at += k
-        objects.append(M.object_name(path))
-        pending.clear()
-        size = 0
-
-    for g0 in range(0, n, group_rows):
-        rows = range(g0, min(n, g0 + group_rows))
-        group, uids = [], []
-        for c in cols:
-            vals, valid, here = [], [], []
-            for r in rows:
-                u = int(refs[c][r])
-                if seen[u]:
-                    vals.append(b"")
-                    valid.append(0)
-                    here.append(-1)
-                else:
-                    seen[u] = True
-                    vals.append(value(u))
-                    valid.append(1)
-                    here.append(u)
-            offs = np.zeros(len(vals) + 1, np.int64)
-            np.cumsum([len(v) for v in vals], out=offs[1:])
-            group.append((b"".join(vals), offs.tobytes(), b"" if all(valid) else bytes(valid)))
-            uids.append(np.asarray(here, np.int64))
-            size += int(offs[-1])
-        pending.append((group, uids))
-        if size >= file_bytes:
-            flush()
-    flush()
-    used = np.unique(np.concatenate([refs[c] for c in cols]))
-    assert (u_obj[used] >= 0).all(), "a blob was never written"
-    return {c: (u_obj[refs[c]].tolist(), u_off[refs[c]].tolist(), u_len[refs[c]].tolist()) for c in cols}, objects
 
 
 def _read(uri: str, off: int, ln: int, endpoint: str | None) -> bytes:
@@ -1125,7 +941,8 @@ def choose_codec(pipe: "Pipeline", candidates: Sequence[Codec] = (Codec.JPEG, Co
 
 
 def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: int = 16, frames: int | None = None,
-             store: PrimeStore = PrimeStore.COMPACT, **kw: Unpack[BakeKwargs]) -> PrimeReport:
+             store: PrimeStore = PrimeStore.COMPACT, *, _shard_only: bool = False,
+             **kw: Unpack[PrimeKwargs]) -> PrimeReport:
     """Prime `pipe`'s dataset for `pipe`.
 
     Uses `plan_prime`'s transcodes and writes the rows in the pipeline's read order into `out`.
@@ -1211,12 +1028,198 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
         if read is not None:
             kw["columns"] = read
     kw.setdefault("group_rows", _group_rows_for(pipe))
-    rep = prime(pipe.plan.source, out, order=pipe, transcode=specs, verify=verify, **kw)
+    rep = prime(pipe.plan.source, out, order=pipe, transcode=specs, verify=verify, _shard_only=_shard_only, **kw)
+    if _shard_only:
+        rep.notes = pre + notes
+        return rep
     rep.pipeline = primed_pipeline(pipe, out, codec, endpoint=kw.get("endpoint"), store=store)
     if rep.pipeline._prime_plan is not None:
         notes.append(describe_prime_plan(rep.pipeline._prime_plan))
     rep.notes = notes
     return rep
+
+
+@dataclass(frozen=True)
+class Shard:
+    """One unit of priming work: a shard of the primed dataset, or a staging task of a two-pass prime.
+
+    A shard is rows `[first_row, first_row + rows)` of the primed dataset, written as one media file.
+    `forebay.priming.run(shard)` does it on any machine that reads the source and writes the output.
+
+    Attributes:
+        out: The primed dataset's directory or `s3://` prefix.
+        index: The shard's number.
+        first_row: Its first row in the primed dataset.
+        rows: Its rows.
+        fingerprint: The prime it belongs to (a shard of an older prime of `out` is refused).
+        gpu: Whether it encodes on the GPU (`forebay.Encoder.NVENC`): schedule it on a GPU machine.
+        endpoint: The object-store endpoint.
+        stage: A first-pass task of a two-pass prime: it reads a range of the source in storage order and stages
+            the transcoded blobs for the shards (`first_row` and `rows` are then 0); it writes no media.
+    """
+
+    out: str
+    index: int
+    first_row: int
+    rows: int
+    fingerprint: str
+    gpu: bool = False
+    endpoint: str | None = None
+    stage: bool = False
+
+
+def _shard_list(spec: _shards.Spec, only: set[int] | None = None) -> list[Shard]:
+    from forebay.gop import Video
+    from forebay.options import Encoder
+
+    gpu = any(isinstance(v, Video) and v.encoder is Encoder.NVENC for v in spec.transcode.values())
+    return [Shard(spec.out, i, int(spec.s_first[i]), int(spec.s_rows[i]), spec.fingerprint, gpu and spec.passes == 1,
+                  spec.endpoint)
+            for i in range(spec.shards) if only is None or i in only]
+
+
+def _stage_list(spec: _shards.Spec, only: set[int]) -> list[Shard]:
+    from forebay.gop import Video
+    from forebay.options import Encoder
+
+    gpu = any(isinstance(v, Video) and v.encoder is Encoder.NVENC for v in spec.transcode.values())
+    return [Shard(spec.out, j, 0, 0, spec.fingerprint, gpu, spec.endpoint, stage=True)
+            for j in range(spec.stages) if j in only]
+
+
+def _choose_passes(spec: _shards.Spec) -> int:
+    """Choose two passes when the source is on an object store and the plan reads it mostly out of order.
+
+    Then each blob would be its own request, where staging reads the source in long sequential ranges."""
+    remote = any("://" in _obj_uri(spec.src_uri, o) and not _obj_uri(spec.src_uri, o).startswith("file://")
+                 for o in spec.objects[:1])
+    real = np.flatnonzero(spec.b_vu < 0)
+    if not remote or len(real) < 2:
+        return 1
+    o, off, ln = spec.b_obj[real], spec.b_off[real], spec.b_len[real]
+    # Blobs that start within 1 MiB after the previous one in the same object: a ranged read covers both.
+    near = (o[1:] == o[:-1]) & (off[1:] >= off[:-1]) & (off[1:] - (off[:-1] + ln[:-1]) < (1 << 20))
+    return 2 if near.mean() < 0.5 else 1
+
+
+def shard(source: "Pipeline | str | Dataset | Pack", out: str, **kw: Any) -> list[Shard]:
+    """Plan a prime and split it into shards, to run on many machines; `commit` finishes it.
+
+    ```python
+    forebay.priming.shard(pipe, "s3://lake/primed")               # the driver
+    while todo := forebay.priming.pending("s3://lake/primed"):    # one wave, or two with two passes
+        ray.get([run.remote(s) for s in todo])                    # any scheduler: Ray, Spark, a Slurm array
+    forebay.priming.commit("s3://lake/primed")                    # the driver, once every shard has run
+    ```
+
+    The plan (row order, unique blobs, transcodes, shard boundaries) is saved as Arrow tables under
+    `OUT/_forebay/prime/`, so `run` and `commit` need only `out`. A shard is a run of whole row groups of about
+    `file_mb` of source bytes. `forebay.prime` and `forebay.prime_for` do the three steps on one machine.
+
+    Args:
+        source: A `Pipeline` (as `forebay.prime_for`: its transcodes, order and columns), or a dataset (as
+            `forebay.prime`).
+        out: The primed dataset's directory or `s3://` prefix.
+        **kw: `forebay.prime_for`'s arguments for a pipeline (`codec`, `frames`, `store`, and `prime`'s), else
+            `forebay.prime`'s (`order`, `columns`, `transcode`, `group_rows`, `file_mb`, `endpoint`, `rows`,
+            `tmpdir`, `passes`).
+
+    Returns:
+        The first tasks to run (`pending`): the shards, or with two passes the staging tasks.
+    """
+    from forebay import Pipeline
+
+    if isinstance(source, Pipeline):
+        prime_for(source, out, verify=0, _shard_only=True, **kw)
+        ds: Any = source.plan.source
+    else:
+        prime(source, out, _shard_only=True, **kw)
+        ds = source
+    return pending(out, kw.get("endpoint") or getattr(ds, "endpoint", None))
+
+
+def pending(out: str, endpoint: str | None = None) -> list[Shard]:
+    """Return the tasks of `out`'s saved prime that can run now; empty when `commit` can run.
+
+    With two passes these are the staging tasks still to run, then (once they are all done) the shards whose
+    media is not written.
+
+    ```python
+    while todo := forebay.priming.pending(out):
+        ray.get([run.remote(s) for s in todo])       # each wave runs in parallel
+    forebay.priming.commit(out)
+    ```
+
+    Args:
+        out: The primed dataset's directory or `s3://` prefix.
+        endpoint: The object-store endpoint.
+
+    Returns:
+        The tasks that can run now, in parallel."""
+    spec = _shards.load(_out_uri(out), endpoint)
+    done = _shards.done_shards(spec)
+    if spec.stages and len(done) < spec.shards:
+        staged = _shards.done_stages(spec)
+        if len(staged) < spec.stages:
+            return _stage_list(spec, {j for j in range(spec.stages) if j not in staged})
+    return _shard_list(spec, {i for i in range(spec.shards) if i not in done})
+
+
+def run(shard: Shard, workers: int | None = None, tmpdir: str | None = None) -> int:
+    """Run one task: a shard or a staging task (see `Shard.stage`).
+
+    A shard reads its rows' blobs in source order (or from the staging files), then writes its media file.
+
+    Idempotent: a shard already written is skipped, and a retry rewrites the same bytes.
+
+    Args:
+        shard: From `shard` or `pending`.
+        workers: Transcode threads (default: the largest transcode's `workers`).
+        tmpdir: Scratch directory for video encodes.
+
+    Returns:
+        Bytes written (0 when the task was already done).
+
+    Raises:
+        ValueError: The task belongs to an older prime of its `out`.
+        RuntimeError: A shard of a two-pass prime ran before every staging task."""
+    spec = _shards.load(shard.out, shard.endpoint)
+    if spec.fingerprint != shard.fingerprint:
+        raise ValueError(f"shard {shard.index} is from another prime of {shard.out} (re-shard)")
+    if shard.stage:
+        if shard.index in _shards.done_stages(spec):
+            return 0
+        return _shards.run_stage(spec, shard.index, workers, tmpdir)
+    if shard.index in _shards.done_shards(spec):
+        return 0
+    if spec.stages and len(_shards.done_stages(spec)) < spec.stages:
+        raise RuntimeError(f"shard {shard.index}: the staging tasks of {shard.out} have not all run "
+                           "(forebay.priming.pending lists them)")
+    return _shards.run_shard(spec, shard.index, workers, tmpdir)
+
+
+def commit(out: str, endpoint: str | None = None) -> "Dataset":
+    """Write the primed dataset's manifest once every shard has run (see `shard`).
+
+    Args:
+        out: The primed dataset's directory or `s3://` prefix.
+        endpoint: The object-store endpoint.
+
+    Returns:
+        The primed dataset.
+
+    Raises:
+        RuntimeError: Shards have not run (`pending(out)` lists them)."""
+    from forebay import Dataset
+
+    spec = _shards.load(_out_uri(out), endpoint, cached=False)
+    _shards.commit_spec(spec)
+    return Dataset(spec.out, endpoint=spec.endpoint)
+
+
+def _out_uri(out: str) -> str:
+    out = location(out)
+    return out if "://" in out else os.path.abspath(out)
 
 
 MIN_DIVERSITY = 0.97

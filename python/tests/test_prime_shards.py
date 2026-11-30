@@ -1,0 +1,98 @@
+"""Priming as shard / run / commit: the same dataset as prime, resume, refusals, blobs shared across shards."""
+import os
+
+import numpy as np
+import pytest
+from PIL import Image
+
+import forebay
+from forebay import priming
+
+
+def _ds(tmp_path, n=96, repeat=False):
+    rng = np.random.default_rng(0)
+    paths = []
+    for i in range(n // 2 if repeat else n):
+        p = tmp_path / f"{i}.png"
+        Image.fromarray(rng.integers(0, 255, (20, 24, 3), np.uint8)).save(p)
+        paths.append(str(p))
+    if repeat:  # every image twice, far apart: rows in different shards share a blob
+        paths = paths + paths
+    os.makedirs(tmp_path / "ds")
+    forebay.index.table(str(tmp_path / "ds"), {"image": paths, "label": [i % 3 for i in range(n)]},
+                        files={"image": forebay.index.File()})
+    return forebay.Dataset(str(tmp_path / "ds"))
+
+
+def _pixels(ds, steps=4):
+    pipe = forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0, shuffle=forebay.Shuffle.NONE)).image(
+        size=16, crop=forebay.Crop.CENTER)
+    it = iter(pipe.to_numpy())
+    try:
+        return np.concatenate([b["image"] for _, (_s, b) in zip(range(steps), it)])
+    finally:
+        it.close()  # (an abandoned iterator keeps its loader threads blocked)
+
+
+def test_shard_run_commit_matches_prime(tmp_path):
+    ds = _ds(tmp_path)
+    kw = {"transcode": {"image": forebay.Image(forebay.Codec.JPEG, short_side=16)}, "file_mb": 0, "group_rows": 8}
+    forebay.prime(ds, str(tmp_path / "a"), **kw)
+    shards = priming.shard(ds, str(tmp_path / "b"), **kw)
+    assert len(shards) == 12 and [s.first_row for s in shards[:2]] == [0, 8]
+    for s in shards[:5]:
+        assert priming.run(s) > 0
+    assert len(priming.pending(str(tmp_path / "b"))) == 7
+    with pytest.raises(RuntimeError, match="7 of 12 shards have not run"):
+        priming.commit(str(tmp_path / "b"))
+    for s in priming.pending(str(tmp_path / "b")):
+        priming.run(s)
+    assert priming.run(shards[0]) == 0  # (done: skipped)
+    b = priming.commit(str(tmp_path / "b"))
+    assert np.array_equal(_pixels(forebay.Dataset(str(tmp_path / "a"))), _pixels(b))
+    # Running prime again resumes: every shard is already written.
+    rep = forebay.prime(ds, str(tmp_path / "a"), **kw)
+    assert "resumed: 12 of 12 shards were already primed" in rep.notes
+    # A shard of an older prime of the same output is refused.
+    priming.shard(ds, str(tmp_path / "b"), **{**kw, "group_rows": 16})
+    with pytest.raises(ValueError, match="another prime"):
+        priming.run(shards[0])
+
+
+def test_blob_shared_across_shards_is_written_once(tmp_path):
+    ds = _ds(tmp_path, repeat=True)
+    rep = forebay.prime(ds, str(tmp_path / "p"), file_mb=0, group_rows=8)
+    assert rep.unique_blobs == 48 and rep.blob_refs == 96
+    p = forebay.Dataset(str(tmp_path / "p"))
+    assert np.array_equal(_pixels(ds, 12), _pixels(p, 12))
+    files = sorted(os.listdir(tmp_path / "p" / "data"))
+    assert len(files) == 12
+    # The second half's rows point into the first half's files: their own files hold only null slots.
+    sizes = [os.path.getsize(tmp_path / "p" / "data" / f) for f in files]
+    assert max(sizes[6:]) < min(sizes[:6]) / 4
+
+
+def test_two_passes_stage_then_write_the_same_dataset(tmp_path):
+    ds = _ds(tmp_path, repeat=True)
+    pipe = forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0)).image(size=16)  # (a random order: blobs out of order)
+    kw = {"order": pipe, "transcode": {"image": forebay.Image(forebay.Codec.JPEG, short_side=16)}, "file_mb": 0,
+          "group_rows": 8}
+    forebay.prime(ds, str(tmp_path / "one"), passes=1, **kw)
+    out = str(tmp_path / "two")
+    first = priming.shard(ds, out, passes=2, **kw)
+    assert first and all(s.stage for s in first)
+    later = [s for s in priming._shard_list(priming._shards.load(out))][0]
+    with pytest.raises(RuntimeError, match="staging tasks"):
+        priming.run(later)
+    waves = 0
+    while todo := priming.pending(out):
+        for s in todo:
+            priming.run(s)
+        waves += 1
+    assert waves == 2
+    p = priming.commit(out)
+    assert np.array_equal(_pixels(forebay.Dataset(str(tmp_path / "one")), 12), _pixels(p, 12))
+    assert not [f for f in os.listdir(f"{out}/_forebay/prime/stage")]
+    # One call does both passes too.
+    rep = forebay.prime(ds, str(tmp_path / "three"), passes=2, **kw)
+    assert np.array_equal(_pixels(p, 12), _pixels(forebay.Dataset(rep.out), 12))

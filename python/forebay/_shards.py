@@ -1,0 +1,731 @@
+"""Priming as shard / run / commit: the work plan, one shard's media file, and the manifest (`forebay.priming`).
+
+A prime's work plan is saved beside its output, under `OUT/_forebay/prime/`, as Arrow tables:
+
+| file | holds |
+|---|---|
+| `rows.arrow` | per primed row: `source_row`, and `ref.<column>`, the unique blob it reads |
+| `blobs.arrow` | per unique blob, in first-use order: column, source object, offset, length, the video it indexes (derived media indexes), its first primed row, its source row |
+| `objects.arrow` | the source objects' URIs |
+| `transcodes.arrow`, `gops.arrow` | the transcodes, per column (`gops`: per-video GOPs) |
+| `shards.arrow` | per shard: its first row, rows, and unique blob range |
+| `spec.arrow` | one row: fingerprint, source, columns, roles, group size; written last |
+| `done/<fingerprint>-NNNNN.arrow` | per finished shard: where each of its blobs landed, and the transcodes' sizes |
+
+A shard is a contiguous run of row groups, so the blobs it writes (those first used in its rows) are a contiguous
+range of unique blobs, and its media file is `data/<fingerprint>-NNNNN.arrow`. `run` is deterministic: a retry
+rewrites the same file, and a shard with its `done` table is skipped. `commit` reads the done tables and writes
+the manifest.
+"""
+from __future__ import annotations
+
+import concurrent.futures as cf
+import hashlib
+import os
+import tempfile
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import IO, TYPE_CHECKING, Any
+
+import numpy as np
+
+from forebay import _table
+from forebay._typing import I64
+from forebay.options import Codec, Encoder, Role, X264Preset
+from forebay.tools import _manifest as M
+
+if TYPE_CHECKING:
+    from forebay.gop import Video
+    from forebay.priming import Geometry, Image
+
+#: Unique blobs read (and transcoded) at a time; each batch's reads go in source order.
+READ_BLOBS = 4096
+
+#: Source files a shard keeps open at once (a dataset of a file per row would otherwise run out of descriptors).
+OPEN_SOURCES = 64
+
+PRIME_DIR = "_forebay/prime"
+SPEC_VERSION = 1
+
+
+@dataclass
+class Spec:
+    """A prime's work plan (see the module docs)."""
+
+    src_uri: str
+    endpoint: str | None
+    out: str
+    cols: list[str]
+    roles: list[Role]
+    derived: dict[str, str]
+    transcode: dict[str, Image | Video]
+    group_rows: int
+    perm: I64
+    refs: dict[str, I64]
+    b_col: I64
+    b_obj: I64
+    b_off: I64
+    b_len: I64
+    b_vu: I64
+    b_first: I64
+    b_srow: I64
+    objects: list[str]
+    s_first: I64
+    s_rows: I64
+    s_u0: I64
+    s_u1: I64
+    passes: int = 1
+    t_order: I64 = field(default_factory=lambda: np.zeros(0, np.int64))
+    t_end: I64 = field(default_factory=lambda: np.zeros(0, np.int64))
+    fingerprint: str = ""
+
+    @property
+    def shards(self) -> int:
+        """The number of shards."""
+        return len(self.s_first)
+
+    def data_path(self, i: int) -> str:
+        """Shard `i`'s media file."""
+        return f"{self.out.rstrip('/')}/data/{self.fingerprint[:16]}-{i:05d}.arrow"
+
+    def done_path(self, i: int) -> str:
+        """Shard `i`'s done table."""
+        return f"{self.out.rstrip('/')}/{PRIME_DIR}/done/{self.fingerprint}-{i:05d}.arrow"
+
+    @property
+    def stages(self) -> int:
+        """The number of staging tasks (two passes; 0 with one)."""
+        return len(self.t_end)
+
+    def stage_path(self, j: int) -> str:
+        """Staging task `j`'s file."""
+        return f"{self.out.rstrip('/')}/{PRIME_DIR}/stage/{self.fingerprint}-{j:05d}.bin"
+
+    def stage_done_path(self, j: int) -> str:
+        """Staging task `j`'s done table."""
+        return f"{self.out.rstrip('/')}/{PRIME_DIR}/done/{self.fingerprint}-stage-{j:05d}.arrow"
+
+
+def cut_shards(b_first: I64, b_len: I64, n: int, group_rows: int, shard_bytes: int) -> tuple[I64, I64, I64, I64]:
+    """Shard boundaries: whole row groups, cut once a shard's unique source bytes reach `shard_bytes`.
+
+    Returns:
+        `(first row, rows, first unique blob, end unique blob)` per shard."""
+    first, rows, u0s, u1s = [], [], [], []
+    cum = np.concatenate([[0], np.cumsum(b_len)])
+    start = 0
+    for g0 in range(0, n, group_rows):
+        g1 = min(n, g0 + group_rows)
+        u_a = int(np.searchsorted(b_first, start, "left"))
+        u_b = int(np.searchsorted(b_first, g1, "left"))
+        if cum[u_b] - cum[u_a] >= shard_bytes or g1 == n:
+            first.append(start)
+            rows.append(g1 - start)
+            u0s.append(u_a)
+            u1s.append(u_b)
+            start = g1
+    return tuple(np.asarray(x, np.int64) for x in (first, rows, u0s, u1s))  # type: ignore[return-value]
+
+
+# ---------------------------------------------------------------------------------------------
+# transcodes as Arrow
+
+def _geometry(g: Geometry | None) -> tuple[str | None, list[int], int, list[int]]:
+    from forebay.priming import Letterbox, ShortSide, Squash, Whole
+
+    if g is None:
+        return None, [], -1, []
+    if isinstance(g, ShortSide):
+        return "short_side", [], g.short, list(g.out)
+    if isinstance(g, Whole):
+        return "whole", [], -1, list(g.out)
+    assert isinstance(g, (Letterbox, Squash))
+    return ("letterbox" if isinstance(g, Letterbox) else "squash"), list(g.resize), -1, list(g.out)
+
+
+def _geometry_of(kind: str | None, resize: Sequence[int], short: int, out: Sequence[int]) -> Geometry | None:
+    from forebay.priming import Letterbox, ShortSide, Squash, Whole
+
+    o = (int(out[0]), int(out[1])) if len(out) else (0, 0)
+    if kind is None:
+        return None
+    if kind == "short_side":
+        return ShortSide(short, o)
+    if kind == "whole":
+        return Whole(o)
+    rs = (int(resize[0]), int(resize[1]))
+    return Letterbox(rs, o) if kind == "letterbox" else Squash(rs, o)
+
+
+def encode_transcodes(t: Mapping[str, Image | Video]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The transcodes as two tables: one row per column, and the per-video GOPs."""
+    from forebay.gop import Video
+    from forebay.priming import Image
+
+    cols: dict[str, list[Any]] = {k: [] for k in (
+        "column", "kind", "codec", "short_side", "max_side", "quality", "workers", "chunk_kb", "geometry", "resize",
+        "short", "geometry_out", "gop", "gop_s", "crf", "preset", "encoder", "ffmpeg")}
+    gops: dict[str, list[Any]] = {"column": [], "row": [], "gop_s": []}
+
+    def add(**kw: Any) -> None:
+        for k in cols:
+            cols[k].append(kw.get(k, {"resize": [], "geometry_out": [], "gop_s": float("nan")}.get(
+                k, None if k in ("codec", "geometry", "gop", "preset", "encoder", "ffmpeg") else -1)))
+
+    for c, v in t.items():
+        if isinstance(v, Image):
+            g, rs, sh, go = _geometry(v.geometry)
+            add(column=c, kind="image", codec=v.codec.value, short_side=v.short_side or -1,
+                max_side=v.max_side or -1, quality=v.quality, workers=v.workers, chunk_kb=v.chunk_kb, geometry=g,
+                resize=rs, short=sh, geometry_out=go)
+        else:
+            assert isinstance(v, Video)
+            if isinstance(v.gop, dict):
+                how, s = "per_video", float("nan")
+                for r, x in v.gop.items():
+                    gops["column"].append(c)
+                    gops["row"].append(int(r))
+                    gops["gop_s"].append(float(x))
+            elif v.gop is None:
+                how, s = "encoder", float("nan")
+            else:
+                assert isinstance(v.gop, (int, float))  # (AUTO / PER_VIDEO are resolved before a spec is saved)
+                how, s = "seconds", float(v.gop)
+            add(column=c, kind="video", short_side=v.short_side or -1, workers=v.workers, gop=how, gop_s=s,
+                crf=v.crf, preset=X264Preset.of(v.preset, "Video(preset=)").value, encoder=v.encoder.value,
+                ffmpeg=v.ffmpeg)
+    ints = ("short_side", "max_side", "quality", "workers", "chunk_kb", "short", "crf")
+    table = {k: (np.asarray(v, np.int64) if k in ints else np.asarray(v, np.float64) if k == "gop_s" else v)
+             for k, v in cols.items()}
+    return table, {"column": gops["column"], "row": np.asarray(gops["row"], np.int64),
+                   "gop_s": np.asarray(gops["gop_s"], np.float64)}
+
+
+def decode_transcodes(t: _table.Table, gops: _table.Table) -> dict[str, Image | Video]:
+    """`encode_transcodes`' inverse."""
+    from forebay.gop import Video
+    from forebay.priming import Image
+
+    col = {k: _table.tolist(v) for k, v in t.items()}
+    per: dict[str, dict[int, float]] = {}
+    for c, r, s in zip(_table.tolist(gops["column"]), _table.tolist(gops["row"]), _table.tolist(gops["gop_s"])):
+        per.setdefault(c, {})[int(r)] = float(s)
+    out: dict[str, Image | Video] = {}
+
+    def opt(x: int) -> int | None:
+        return None if x < 0 else int(x)
+
+    for i, c in enumerate(col["column"]):
+        if col["kind"][i] == "image":
+            out[c] = Image(Codec(col["codec"][i]), short_side=opt(col["short_side"][i]), max_side=opt(col["max_side"][i]),
+                           quality=int(col["quality"][i]), workers=int(col["workers"][i]),
+                           chunk_kb=int(col["chunk_kb"][i]),
+                           geometry=_geometry_of(col["geometry"][i], col["resize"][i], int(col["short"][i]),
+                                                 col["geometry_out"][i]))
+        else:
+            how = col["gop"][i]
+            gop: float | dict[int, float] | None = (per.get(c, {}) if how == "per_video" else None if how == "encoder"
+                                                    else float(col["gop_s"][i]))
+            out[c] = Video(gop=gop, short_side=opt(col["short_side"][i]), crf=int(col["crf"][i]),
+                           preset=X264Preset(col["preset"][i]), encoder=Encoder(col["encoder"][i]),
+                           ffmpeg=col["ffmpeg"][i], workers=int(col["workers"][i]))
+    return out
+
+
+# ---------------------------------------------------------------------------------------------
+# saving and loading the plan
+
+def _tables(spec: Spec) -> dict[str, dict[str, Any]]:
+    tr, gops = encode_transcodes(spec.transcode)
+    return {
+        "rows": {"source_row": spec.perm, **{f"ref.{c}": spec.refs[c] for c in spec.cols}},
+        "blobs": {"column": spec.b_col, "object": spec.b_obj, "offset": spec.b_off, "len": spec.b_len,
+                  "video": spec.b_vu, "first_row": spec.b_first, "source_row": spec.b_srow},
+        "objects": {"uri": list(spec.objects)},
+        "transcodes": tr,
+        "gops": gops,
+        "shards": {"first_row": spec.s_first, "rows": spec.s_rows, "first_blob": spec.s_u0, "end_blob": spec.s_u1},
+        "stage_order": {"blob": spec.t_order},
+        "stages": {"end": spec.t_end},
+    }
+
+
+def save(spec: Spec) -> None:
+    """Fingerprint the plan and write it under `OUT/_forebay/prime/`; `spec.arrow` goes last."""
+    root = f"{spec.out.rstrip('/')}/{PRIME_DIR}"
+    encoded = {k: _table.encode(v) for k, v in _tables(spec).items()}
+    h = hashlib.blake2b(digest_size=16)
+    h.update(repr((SPEC_VERSION, spec.src_uri, spec.cols, [r.value for r in spec.roles], sorted(spec.derived.items()),
+                   spec.group_rows, spec.passes)).encode())
+    for k in sorted(encoded):
+        h.update(k.encode())
+        h.update(encoded[k])
+    spec.fingerprint = h.hexdigest()
+    if "://" not in root:
+        os.makedirs(f"{root}/done", exist_ok=True)
+    for k, b in encoded.items():
+        _table.put(f"{root}/{k}.arrow", b, spec.endpoint)
+    _table.write(f"{root}/spec.arrow", {
+        "version": np.asarray([SPEC_VERSION], np.int64), "fingerprint": [spec.fingerprint],
+        "source": [spec.src_uri], "endpoint": [spec.endpoint], "out": [spec.out],
+        "columns": [list(spec.cols)], "roles": [[r.value for r in spec.roles]],
+        "derived": [[spec.derived.get(c, "") for c in spec.cols]],
+        "group_rows": np.asarray([spec.group_rows], np.int64), "passes": np.asarray([spec.passes], np.int64)},
+        spec.endpoint)
+
+
+_CACHE: dict[tuple[str, str | None], Spec] = {}
+
+
+def load(out: str, endpoint: str | None = None, cached: bool = True) -> Spec:
+    """Read the plan saved under `OUT/_forebay/prime/` (the last one loaded is cached per process).
+
+    Raises:
+        FileNotFoundError: `out` has no saved plan."""
+    root = f"{out.rstrip('/')}/{PRIME_DIR}"
+    head = _table.read(f"{root}/spec.arrow", endpoint)
+    fp = _table.tolist(head["fingerprint"])[0]
+    key = (out.rstrip("/"), endpoint)
+    if cached and key in _CACHE and _CACHE[key].fingerprint == fp:
+        return _CACHE[key]
+    if int(head["version"][0]) != SPEC_VERSION:
+        raise ValueError(f"{root}: a priming plan from another forebay version; shard it again")
+    t = {k: _table.read(f"{root}/{k}.arrow", endpoint)
+         for k in ("rows", "blobs", "objects", "transcodes", "gops", "shards", "stage_order", "stages")}
+    cols = list(_table.tolist(head["columns"])[0])
+    derived = {c: v for c, v in zip(cols, _table.tolist(head["derived"])[0]) if v}
+    def i64(a: Any) -> I64:
+        return np.asarray(a, np.int64)
+
+    b, s = t["blobs"], t["shards"]
+    spec = Spec(
+        src_uri=_table.tolist(head["source"])[0], endpoint=_table.tolist(head["endpoint"])[0],
+        out=_table.tolist(head["out"])[0], cols=cols, roles=[Role(r) for r in _table.tolist(head["roles"])[0]],
+        derived=derived, transcode=decode_transcodes(t["transcodes"], t["gops"]),
+        group_rows=int(head["group_rows"][0]), perm=i64(t["rows"]["source_row"]),
+        refs={c: i64(t["rows"][f"ref.{c}"]) for c in cols},
+        b_col=i64(b["column"]), b_obj=i64(b["object"]), b_off=i64(b["offset"]), b_len=i64(b["len"]),
+        b_vu=i64(b["video"]), b_first=i64(b["first_row"]), b_srow=i64(b["source_row"]),
+        objects=list(_table.tolist(t["objects"]["uri"])),
+        s_first=i64(s["first_row"]), s_rows=i64(s["rows"]), s_u0=i64(s["first_blob"]), s_u1=i64(s["end_blob"]),
+        passes=int(head["passes"][0]), t_order=i64(t["stage_order"]["blob"]), t_end=i64(t["stages"]["end"]),
+        fingerprint=fp)
+    _CACHE.clear()
+    _CACHE[key] = spec
+    return spec
+
+
+def done_shards(spec: Spec) -> set[int]:
+    """The shards whose done tables exist (one listing)."""
+    d = f"{spec.out.rstrip('/')}/{PRIME_DIR}/done"
+    try:
+        names = [p for p, _ in _table.listing(d, spec.endpoint)]
+    except (FileNotFoundError, OSError):
+        return set()
+    pre = f"{spec.fingerprint}-"
+    return {int(p[len(pre):-len(".arrow")]) for p in names
+            if p.startswith(pre) and p.endswith(".arrow") and not p.startswith(f"{pre}stage-")}
+
+
+# ---------------------------------------------------------------------------------------------
+# run: one shard
+
+#: In-process GOP probe encodes (`choose_per_video`), by fingerprint: `forebay.prime` hands them to its shards.
+PROBES: dict[str, dict[str, dict[tuple[float, int], str]]] = {}
+
+
+def _video_job(b: bytes, v: Video, row: int | None, probes: Mapping[tuple[float, int], str], work: str, u: int
+               ) -> tuple[bytes, bytes, dict[str, Any]]:
+    import forebay._forebay as fbn
+    from forebay.tools.ingest_lance import encode_video
+
+    from forebay.options import Gop
+
+    gv = v.gop
+    g = gv.get(row) if isinstance(gv, dict) and row is not None else gv
+    assert not isinstance(g, (dict, Gop))  # (AUTO / PER_VIDEO are resolved before a spec is saved)
+    probe = probes.get((g, row)) if g is not None and row is not None else None
+    if probe is not None and os.path.exists(probe):  # encoded at this GOP while choosing it
+        ix, st = fbn.ingest(probe)
+        with open(probe, "rb") as f:
+            data = f.read()
+        os.unlink(probe)
+        return data, ix, st
+    a, z = os.path.join(work, f"{u}.in"), os.path.join(work, f"{u}.mp4")
+    with open(a, "wb") as f:
+        f.write(b)
+    try:
+        encode_video(a, z, g, v.short_side, v.crf, v.preset, v.encoder, v.ffmpeg)
+        ix, st = fbn.ingest(z)
+        with open(z, "rb") as f:
+            return f.read(), ix, st
+    finally:
+        for p in (a, z):
+            if os.path.exists(p):
+                os.unlink(p)
+
+
+_STATS = ("width", "height", "fps", "duration_s")
+
+
+@dataclass
+class _Produced:
+    """Transcoded (or copied) blob values, with the transcodes' sizes."""
+
+    values: dict[int, bytes] = field(default_factory=dict)
+    stats: dict[int, list[float]] = field(default_factory=dict)
+
+
+def _derived_of(spec: Spec) -> dict[int, list[int]]:
+    """Video blob to the rebuilt media index blobs that come from its encode."""
+    out: dict[int, list[int]] = {}
+    for d in np.flatnonzero(spec.b_vu >= 0).tolist():
+        out.setdefault(int(spec.b_vu[d]), []).append(d)
+    return out
+
+
+def _produce(spec: Spec, us: Sequence[int], workers: int | None, tmpdir: str | None) -> _Produced:
+    """Read blobs `us` in source order and transcode them.
+
+    `us` holds no derived media indexes: a video's rebuilt media index is produced with the video."""
+    from forebay.gop import Video
+    from forebay.priming import _image_job, _obj_uri
+
+    cols, transcode = spec.cols, spec.transcode
+    role = dict(zip(cols, spec.roles))
+    uri_of = [_obj_uri(spec.src_uri, o) for o in spec.objects]
+    probes = PROBES.get(spec.fingerprint, {})
+    derived = _derived_of(spec) if spec.derived else {}
+    out = _Produced()
+    work = tempfile.mkdtemp(prefix="forebay-prime-", dir=tmpdir)
+    nw = workers or max([v.workers for v in transcode.values()] or [1])
+    pool = cf.ThreadPoolExecutor(nw) if transcode else None
+    files: dict[int, IO[bytes]] = {}
+    ua = np.asarray(us, np.int64)
+    try:
+        for lo in range(0, len(ua), READ_BLOBS):
+            part = ua[lo:lo + READ_BLOBS]
+            raw: dict[int, bytes] = {}
+            for u in part[np.lexsort((spec.b_off[part], spec.b_obj[part]))].tolist():  # source order
+                o = int(spec.b_obj[u])
+                f = files.pop(o, None)  # (re-inserted below: the dict keeps recency order)
+                if f is None:
+                    f = M.open_ranged(uri_of[o], spec.endpoint)
+                    if len(files) >= OPEN_SOURCES:
+                        files.pop(next(iter(files))).close()
+                files[o] = f
+                f.seek(int(spec.b_off[u]))
+                raw[u] = f.read(int(spec.b_len[u]))
+            jobs: dict[int, cf.Future[Any]] = {}
+            for u in part.tolist():
+                c = cols[int(spec.b_col[u])]
+                t = transcode.get(c)
+                if t is not None and spec.b_len[u]:
+                    assert pool is not None
+                    jobs[u] = (pool.submit(_video_job, raw[u], t, int(spec.b_srow[u]) if spec.b_srow[u] >= 0 else None,
+                                           probes.get(c, {}), work, u) if isinstance(t, Video)
+                               else pool.submit(_image_job, raw[u], t, role[c]))
+            for u in part.tolist():
+                if u in jobs:
+                    res = jobs[u].result()
+                    if isinstance(transcode[cols[int(spec.b_col[u])]], Video):
+                        out.values[u], index, st = res
+                    else:
+                        (out.values[u], st), index = res, b""
+                    out.stats[u] = [float(st.get(k, np.nan)) for k in _STATS]
+                else:
+                    out.values[u], index = raw[u], b""
+                for d in derived.get(u, ()):
+                    out.values[d] = index
+            raw.clear()
+    finally:
+        for f in files.values():
+            f.close()
+        if pool is not None:
+            pool.shutdown()
+        import shutil
+
+        shutil.rmtree(work, ignore_errors=True)
+    return out
+
+
+def shard_of(spec: Spec, blobs: Any) -> I64:
+    """The shard each blob is written in (the one holding its first row)."""
+    return np.asarray(np.searchsorted(spec.s_first, spec.b_first[blobs], "right") - 1, np.int64)
+
+
+def run_shard(spec: Spec, i: int, workers: int | None = None, tmpdir: str | None = None) -> int:
+    """Prime shard `i`: get its blobs, then write its media file, then its done table.
+
+    The blobs come from the source, or with two passes from the staging files.
+
+    Returns:
+        Bytes of media written."""
+    u0, u1 = int(spec.s_u0[i]), int(spec.s_u1[i])
+    own = np.arange(u0, u1, dtype=np.int64)
+    if spec.passes == 1:
+        got = _produce(spec, own[spec.b_vu[own] < 0].tolist(), workers, tmpdir)
+    else:
+        got = _read_staged(spec, i, own)
+    return _write_shard(spec, i, got)
+
+
+def _write_shard(spec: Spec, i: int, got: _Produced) -> int:
+    from forebay import _forebay
+
+    r0, r1 = int(spec.s_first[i]), int(spec.s_first[i] + spec.s_rows[i])
+    u0, u1 = int(spec.s_u0[i]), int(spec.s_u1[i])
+    cols, values = spec.cols, got.values
+    # The media file: groups of `group_rows`, each column of a group one contiguous range; a blob is written at
+    # its first slot, later slots are null.
+    groups, slots = [], []
+    seen = np.zeros(u1 - u0, bool)
+    for g0 in range(r0, r1, spec.group_rows):
+        rows = range(g0, min(r1, g0 + spec.group_rows))
+        group, here_c = [], []
+        for c in cols:
+            vals, valid, here = [], [], []
+            for r in rows:
+                u = int(spec.refs[c][r])
+                if u0 <= u < u1 and not seen[u - u0]:
+                    seen[u - u0] = True
+                    vals.append(values.pop(u))
+                    valid.append(1)
+                    here.append(u)
+                else:
+                    vals.append(b"")
+                    valid.append(0)
+                    here.append(-1)
+            offs = np.zeros(len(vals) + 1, np.int64)
+            np.cumsum([len(v) for v in vals], out=offs[1:])
+            group.append((b"".join(vals), offs.tobytes(), b"" if all(valid) else bytes(valid)))
+            here_c.append(np.asarray(here, np.int64))
+        groups.append(group)
+        slots.append(here_c)
+    assert seen.all(), "a blob of the shard has no slot in its rows"
+    data, ranges = _forebay.media_write(list(cols), groups)
+    u_off = np.zeros(u1 - u0, np.int64)
+    u_len = np.zeros(u1 - u0, np.int64)
+    for ci in range(len(cols)):
+        offs = np.frombuffer(ranges[ci][0], np.uint64).astype(np.int64)
+        lens = np.frombuffer(ranges[ci][1], np.uint64).astype(np.int64)
+        at = 0
+        for here_c in slots:
+            h = here_c[ci]
+            k = len(h)
+            w = h >= 0
+            u_off[h[w] - u0] = offs[at:at + k][w]
+            u_len[h[w] - u0] = lens[at:at + k][w]
+            at += k
+    _put_file(spec.data_path(i), data, spec.endpoint)
+    stats = np.full((u1 - u0, len(_STATS)), np.nan)
+    for u, st in got.stats.items():
+        stats[u - u0] = st
+    _table.write(spec.done_path(i), {"blob": np.arange(u0, u1, dtype=np.int64), "offset": u_off, "len": u_len,
+                                     **{k: stats[:, j] for j, k in enumerate(_STATS)}}, spec.endpoint)
+    return int(u_len.sum())
+
+
+def _put_file(path: str, data: bytes, endpoint: str | None) -> None:
+    """Write a whole file: an object put, or a local write then rename (never a partial file)."""
+    if "://" in path:
+        _table.put(path, data, endpoint)
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "wb") as f:
+        f.write(data)
+    os.replace(path + ".tmp", path)
+
+
+# ---------------------------------------------------------------------------------------------
+# two passes: staging
+
+def stage_of(spec: Spec, blobs: Any) -> I64:
+    """The staging task that reads each (non-derived) blob."""
+    pos = np.empty(len(spec.b_col), np.int64)
+    pos[spec.t_order] = np.arange(len(spec.t_order))
+    return np.asarray(np.searchsorted(spec.t_end, pos[blobs], "right"), np.int64)
+
+
+def cut_stages(spec: Spec, stage_bytes: int) -> None:
+    """Plan the first pass: the non-derived blobs in source order, cut into ranges of about `stage_bytes`."""
+    real = np.flatnonzero(spec.b_vu < 0)
+    order = real[np.lexsort((spec.b_off[real], spec.b_obj[real]))]
+    cum = np.cumsum(spec.b_len[order])
+    ends, base = [], 0
+    for k in range(len(order)):
+        if cum[k] - base >= stage_bytes or k == len(order) - 1:
+            ends.append(k + 1)
+            base = int(cum[k])
+    spec.t_order = order.astype(np.int64)
+    spec.t_end = np.asarray(ends, np.int64)
+
+
+def run_stage(spec: Spec, j: int, workers: int | None = None, tmpdir: str | None = None) -> int:
+    """Run staging task `j`: read its source range in order, transcode, and write one staging file.
+
+    The file's sections hold each destination shard's blobs.
+
+    Layout: a fixed index of `(offset, length)` u64 pairs, one per shard, then the sections. A section is a u64
+    count, the values' lengths (u64 each), their sizes (`_STATS`, f64 each, NaN when absent), then the values, in
+    blob order. A shard's blobs from this task are known from the plan, so the section needs no ids.
+
+    Returns:
+        Bytes staged."""
+    t0 = 0 if j == 0 else int(spec.t_end[j - 1])
+    us = spec.t_order[t0:int(spec.t_end[j])]
+    got = _produce(spec, us.tolist(), workers, tmpdir)
+    ids = np.asarray(sorted(got.values), np.int64)
+    dest = shard_of(spec, ids)
+    index = np.zeros((spec.shards, 2), np.uint64)
+    parts: list[bytes] = []
+    at = spec.shards * 16
+    for s in np.unique(dest).tolist():
+        mine = ids[dest == s]
+        vals = [got.values[int(u)] for u in mine]
+        st = np.asarray([got.stats.get(int(u), [np.nan] * len(_STATS)) for u in mine], np.float64)
+        sec = (np.asarray([len(mine)], np.uint64).tobytes() + np.asarray([len(v) for v in vals], np.uint64).tobytes()
+               + st.tobytes() + b"".join(vals))
+        index[s] = (at, len(sec))
+        parts.append(sec)
+        at += len(sec)
+    _put_file(spec.stage_path(j), index.tobytes() + b"".join(parts), spec.endpoint)
+    _table.write(spec.stage_done_path(j), {"blobs": np.asarray([len(ids)], np.int64)}, spec.endpoint)
+    return at - spec.shards * 16
+
+
+def _read_staged(spec: Spec, i: int, own: I64) -> _Produced:
+    """Read shard `i`'s blobs from the staging files that hold them.
+
+    Each file costs one ranged read of its index entry and one of the shard's section."""
+    real = own[spec.b_vu[own] < 0]
+    derived = _derived_of(spec) if spec.derived else {}
+    out = _Produced()
+    st = stage_of(spec, real)
+    for j in np.unique(st).tolist():
+        mine = real[st == j]
+        want = np.asarray(sorted(set(mine.tolist()) | {d for u in mine.tolist() for d in derived.get(u, ())}),
+                          np.int64)
+        with M.open_ranged(spec.stage_path(j), spec.endpoint) as f:
+            f.seek(i * 16)
+            off, ln = np.frombuffer(f.read(16), np.uint64).tolist()
+            f.seek(int(off))
+            sec = f.read(int(ln))
+        k = int(np.frombuffer(sec[:8], np.uint64)[0])
+        if k != len(want):
+            raise RuntimeError(f"staging file {j} holds {k} blobs for shard {i}, the plan says {len(want)}")
+        lens = np.frombuffer(sec[8:8 + 8 * k], np.uint64).astype(np.int64)
+        stats = np.frombuffer(sec[8 + 8 * k:8 + 8 * k + 8 * k * len(_STATS)], np.float64).reshape(k, len(_STATS))
+        p = 8 + 8 * k + 8 * k * len(_STATS)
+        for u, n_, s_ in zip(want.tolist(), lens.tolist(), stats):
+            out.values[u] = sec[p:p + n_]
+            if not np.isnan(s_).all():
+                out.stats[u] = s_.tolist()
+            p += n_
+    return out
+
+
+def done_stages(spec: Spec) -> set[int]:
+    """The staging tasks whose done tables exist (one listing)."""
+    d = f"{spec.out.rstrip('/')}/{PRIME_DIR}/done"
+    try:
+        names = [p for p, _ in _table.listing(d, spec.endpoint)]
+    except (FileNotFoundError, OSError):
+        return set()
+    pre = f"{spec.fingerprint}-stage-"
+    return {int(p[len(pre):-len(".arrow")]) for p in names if p.startswith(pre) and p.endswith(".arrow")}
+
+
+# ---------------------------------------------------------------------------------------------
+# commit
+
+@dataclass
+class Committed:
+    """What `commit` read from the done tables."""
+
+    out_bytes: int
+    notes: list[str] = field(default_factory=list)
+
+
+def commit_spec(spec: Spec, src: Any = None) -> Committed:
+    """Write the manifest of a fully run prime: rows in the new order pointing at the shards' media files.
+
+    Raises:
+        RuntimeError: Shards have not run."""
+    from forebay import Dataset
+    from forebay import sql as _sql
+    from forebay.gop import Video
+    from forebay.kinds import Kind, kinds as kinds_of
+    from forebay.options import DType
+    from forebay.priming import Image, PrimeReport, _carry_annotations
+    from forebay.tools.union import _read_manifest
+
+    done = done_shards(spec)
+    missing = [i for i in range(spec.shards) if i not in done]
+    if missing:
+        raise RuntimeError(f"commit {spec.out}: {len(missing)} of {spec.shards} shards have not run (e.g. "
+                           f"{missing[:5]}): run forebay.priming.run on each of forebay.priming.pending(out) first")
+    n_blobs = len(spec.b_col)
+    u_obj = np.full(n_blobs, -1, np.int64)
+    u_off = np.zeros(n_blobs, np.int64)
+    u_len = np.zeros(n_blobs, np.int64)
+    stats = np.full((n_blobs, len(_STATS)), np.nan)
+    objects = []
+    for i in range(spec.shards):
+        t = _table.read(spec.done_path(i), spec.endpoint)
+        u = np.asarray(t["blob"], np.int64)
+        u_obj[u] = i
+        u_off[u] = np.asarray(t["offset"], np.int64)
+        u_len[u] = np.asarray(t["len"], np.int64)
+        for j, k in enumerate(_STATS):
+            stats[u, j] = np.asarray(t[k], np.float64)
+        objects.append(M.object_name(spec.data_path(i)))
+    cols, refs = spec.cols, spec.refs
+    used = np.unique(np.concatenate([refs[c] for c in cols])) if cols else np.zeros(0, np.int64)
+    assert (u_obj[used] >= 0).all(), "a blob was never written"
+    blobs = {c: (u_obj[refs[c]].tolist(), u_off[refs[c]].tolist(), u_len[refs[c]].tolist()) for c in cols}
+    rows_tbl, _, meta = _read_manifest(spec.src_uri, spec.endpoint)
+    perm = spec.perm
+    scalars: dict[str, list[Any]] = {}
+    for c in [c for c in meta["scalar_columns"] if c in rows_tbl]:
+        col = _table.tolist(rows_tbl[c])
+        scalars[c] = [col[int(r)] for r in perm]
+    # Provenance: each primed row's row in the source (composed through a primed dataset of a primed dataset: the
+    # source's own source_row is carried above), for side tables keyed by the original rows (forebay.source_rows).
+    scalars.setdefault("source_row", [int(r) for r in perm])
+    transcode = spec.transcode
+    videos = [c for c, v in transcode.items() if isinstance(v, Video)]
+    geo = [c for c in transcode if c in cols]
+    if len(geo) == 1 or videos:  # width / height (/ fps / duration) describe the one transcoded column
+        gcol = videos[0] if videos else geo[0]
+        for j, sk in enumerate(_STATS):
+            if sk in scalars:
+                got = stats[refs[gcol], j]
+                scalars[sk] = [x if np.isnan(g) else (int(g) if sk in ("width", "height") else float(g))
+                               for g, x in zip(got.tolist(), scalars[sk])]
+    ks = kinds_of(spec.src_uri)
+    out_kinds: dict[str, Kind] = {c: ks[c] for c in cols if c in ks}
+    for c, how in transcode.items():
+        kd = out_kinds.get(c, Kind(role=Role.IMAGE if isinstance(how, Image) else Role.NONE))
+        if isinstance(how, Video):
+            out_kinds[c] = Kind(Codec.H264, kd.role)
+        elif how.codec is Codec.RAW:
+            assert how.geometry is not None  # (checked in Image.__post_init__)
+            out_kinds[c] = Kind(Codec.RAW, kd.role, DType.UINT8, (3, *how.geometry.out))
+        else:
+            out_kinds[c] = Kind(how.codec, kd.role, kd.dtype, kd.shape)
+    M.write_manifest(spec.out, blobs, scalars, objects, "forebay.prime", None, spec.endpoint, out_kinds)
+    rep = PrimeReport(rows=len(perm), columns=cols, unique_blobs=n_blobs, blob_refs=0, source_bytes=0, unique_bytes=0)
+    _carry_annotations(src if src is not None else spec.src_uri, spec.out, rep)
+    # The label table (Parquet): the primed rows' labels and annotations, for Dataset.sql and lake engines.
+    _sql.write_labels(Dataset(spec.out, endpoint=spec.endpoint))
+    for j in range(spec.stages):  # (staging files are scratch: as large as the transcoded data)
+        try:
+            _table.delete(spec.stage_path(j), spec.endpoint)
+        except FileNotFoundError:
+            pass
+    return Committed(out_bytes=int(u_len.sum()), notes=rep.notes)
+
+
+__all__ = ["Spec", "commit_spec", "cut_shards", "decode_transcodes", "done_shards", "encode_transcodes", "load",
+           "run_shard", "save"]

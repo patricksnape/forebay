@@ -188,6 +188,49 @@ verify video: 4 rows, psnr: ok, PSNR mean 37.3 dB min 35.7
   `forebay.Pipeline(forebay.Plan(forebay.Dataset("out/"), ...)).image(column="img1", format=forebay.ImageFormat.FBZC)`.
   Only FBZC needs a format; JPEG and PNG are detected.
 
+## On many machines
+
+`prime` and `prime_for` run in three steps, which you can also call yourself to spread the work over machines:
+
+```python
+from forebay import priming
+
+priming.shard(pipe, "s3://lake/primed", endpoint=E)               # the driver plans the prime
+while todo := priming.pending("s3://lake/primed", endpoint=E):    # the tasks that can run now
+    ray.get([run.remote(s) for s in todo])                        # any scheduler: Ray, Spark, a Slurm array
+priming.commit("s3://lake/primed", endpoint=E)                    # the driver writes the manifest
+```
+
+Here `run` is a remote function that calls `priming.run(s)` on a worker.
+
+`shard` takes what `prime_for` takes (a pipeline) or what `prime` takes (a dataset and its options). It
+saves the plan as Arrow tables under `_forebay/prime/` in the output: the row order, the unique blobs, the
+transcodes and the shard boundaries. So `run` and `commit` need nothing but the output's location. A shard is
+a run of whole row groups holding about `file_mb` of source bytes, and it writes one media file.
+
+`run` is safe to retry, because a task always writes the same bytes, and a task that is already done is
+skipped. `pending` returns the tasks that can run now, and `commit` refuses to write the manifest until
+every shard is written. `Shard.gpu` marks tasks that encode video with NVENC, which need a GPU machine.
+
+### One pass or two
+
+With one pass, each shard reads its own blobs from the source, sorted by where they sit. That is fast when
+the source is on local disks, or when the new order keeps neighbouring blobs together, as block shuffles do.
+When the source is on an object store and the new order scatters its reads, each blob would be its own
+request. Two passes avoid that:
+
+1. Staging tasks (`Shard.stage`) each read a contiguous range of the source in storage order, transcode it,
+   and write one staging file, divided into a section per destination shard.
+2. Each shard reads its section of every staging file that holds its blobs: two ranged reads per file
+   instead of one request per blob.
+
+`pending` returns the staging tasks first and the shards once they are done, so the loop above runs one wave
+or two. `passes=None`, the default, chooses two passes when the source is on an object store and fewer than
+half of the plan's reads start within 1 MiB of the one before. `commit` deletes the staging files.
+
+Running `prime` or `prime_for` again with the same arguments resumes an interrupted prime the same way: the
+plan is the same, so the tasks already done are skipped.
+
 ## Querying its labels
 
 A primed dataset keeps its labels and annotations as a Parquet table, `labels/part-00000.parquet`, listed in
