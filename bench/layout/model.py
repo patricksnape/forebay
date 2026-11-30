@@ -2,7 +2,7 @@
 
 A layout stores N rows of C columns (each `size` bytes) in groups of G rows: within a group, each column's
 values are one contiguous run, the columns one after another. G = 1 is row-major (a row's columns side by
-side, as forebay's bake writes today); G = N is fully columnar; values between are row groups with column
+side, as forebay's prime writes today); G = N is fully columnar; values between are row groups with column
 chunks (PAX, as Parquet and Lance lay out a row group / write batch).
 
 A step reads `batch` rows drawn as blocks of `block` adjacent rows (forebay.Blocks) and k of the C columns,

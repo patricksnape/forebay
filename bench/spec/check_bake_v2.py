@@ -1,4 +1,4 @@
-"""Bake v2: image transcodes (downscale + JPEG / PNG / FBZC) with verify=, and a bake to S3.
+"""Prime v2: image transcodes (downscale + JPEG / PNG / FBZC) with verify=, and a primed dataset to S3.
 python bench/spec/check_bake_v2.py SINTEL_TRAINING SCRATCH MANIFEST_BIN [S3_ENDPOINT]
 (S3: credentials from the environment; writes s3://bench/check-bake-v2 and deletes it after.)"""
 import glob
@@ -42,7 +42,7 @@ cases = {"jpeg-218": fb.Image(fb.Codec.JPEG, short_side=218, quality=92), "png-2
          "fbzc-full": fb.Image(fb.Codec.FBZC)}
 for name, spec in cases.items():
     out = os.path.join(scratch, "v2-" + name)
-    rep = fb.bake(src, out, transcode={"img": spec}, manifest_bin=mbin, verify=12)
+    rep = fb.prime(src, out, transcode={"img": spec}, manifest_bin=mbin, verify=12)
     print(name, rep.text().replace("\n", " | "))
     assert all(v["ok"] for v in rep.verify.values()), rep.verify
     assert rep.verify["flow"]["mode"] == "bytes"
@@ -69,7 +69,7 @@ for name, spec in cases.items():
     if name != "png-218":
         shutil.rmtree(out)
 try:
-    fb.bake(src, os.path.join(scratch, "v2-bad"), transcode={"flow": fb.Image(fb.Codec.JPEG)}, manifest_bin=mbin, dry_run=False)
+    fb.prime(src, os.path.join(scratch, "v2-bad"), transcode={"flow": fb.Image(fb.Codec.JPEG)}, manifest_bin=mbin, dry_run=False)
     raise SystemExit("jpeg of a raw tensor column should fail")
 except ValueError as e:
     print("refused:", str(e)[:60])
@@ -80,13 +80,13 @@ if endpoint:
 
     s3 = boto3.client("s3", endpoint_url=endpoint)
     uri = "s3://bench/check-bake-v2"
-    rep = fb.bake(src, uri, transcode={"img": fb.Image(fb.Codec.PNG, short_side=218)}, manifest_bin=mbin, endpoint=endpoint,
+    rep = fb.prime(src, uri, transcode={"img": fb.Image(fb.Codec.PNG, short_side=218)}, manifest_bin=mbin, endpoint=endpoint,
                   verify=6, tmpdir=scratch)
     print("s3", rep.text().replace("\n", " | "))
     assert all(v["ok"] for v in rep.verify.values())
     loc, rem = take(os.path.join(scratch, "v2-png-218"), (218, 512)), take(uri, (218, 512), endpoint=endpoint)
-    assert all(torch.equal(x[k], y[k]) for x, y in zip(loc, rem) for k in ("img", "flow")), "s3 bake != local bake"
-    print("s3 bake (rustfs) == the local bake (img, flow)")
+    assert all(torch.equal(x[k], y[k]) for x, y in zip(loc, rem) for k in ("img", "flow")), "s3 prime != local prime"
+    print("s3 prime (rustfs) == the local prime (img, flow)")
     for o in s3.list_objects_v2(Bucket="bench", Prefix="check-bake-v2/").get("Contents", []):
         s3.delete_object(Bucket="bench", Key=o["Key"])
 shutil.rmtree(os.path.join(scratch, "v2-png-218"), ignore_errors=True)

@@ -137,8 +137,8 @@ png: (16, 3, 64, 64) exact: True, image 0 is 2562 bytes
 ```
 
 Both formats are exact. On this synthetic data PNG is smaller. FBZC is chosen for speed, because the GPU
-decodes it, not for size, and [baking](../concepts/bake.md) measures which codec is faster on your GPU. In
-the zoo, `detection_yolo` (baked, FBZC at 640) and `flow_raft` (PNG converted to FBZC) use it. nvCOMP was
+decodes it, not for size, and [priming](../concepts/priming.md) measures which codec is faster on your GPU. In
+the zoo, `detection_yolo` (primed, FBZC at 640) and `flow_raft` (PNG converted to FBZC) use it. nvCOMP was
 not installed on the machine these examples ran on, so the FBZC decode here ran on the CPU.
 
 ## Aspect buckets

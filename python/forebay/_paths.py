@@ -1,4 +1,4 @@
-"""Location handling shared by the datasets, the indexing tools and bake."""
+"""Location handling shared by the datasets, the indexing tools and prime."""
 from __future__ import annotations
 
 import os

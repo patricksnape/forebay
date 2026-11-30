@@ -144,9 +144,9 @@ def pipeline_precrop(
     augment: bool = True,
     decode: forebay.VideoDecode = forebay.VideoDecode.HYBRID,
 ) -> forebay.Pipeline:
-    """Read a bake in which each unit is pre-cut as its own small video around its face.
+    """Read a primed dataset in which each unit is pre-cut as its own small video around its face.
 
-    bench/loadbench's precrop_300vw makes the bake: the box x 1.2 at 308^2, H.264, with a keyframe
+    bench/loadbench's precrop_300vw makes the primed dataset: the box x 1.2 at 308^2, H.264, with a keyframe
     every 0.5 s. Decoding then reads about 13% of the source frames' pixels. The face box is the
     centred square, jittered and cropped as in `pipeline`.
     """

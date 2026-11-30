@@ -6,7 +6,7 @@ OS's available physical memory and working set).
 Some sandboxes hide their limits (gVisor-based containers such as Modal's report the host's RAM and
 cores, with no cgroup files). There, state them once per process with forebay.host.limits(cores=,
 ram_gb=); everything in forebay that sizes itself to the machine (default thread counts, forebay.tune's
-RAM budget and grids, explain's advice, bake's memory checks) reads them from here. A pipeline's default
+RAM budget and grids, explain's advice, prime's memory checks) reads them from here. A pipeline's default
 thread count is its process's share of `cores()` (see `Pipeline.to_torch`).
 
 The built-in stages on the CPU run on a worker pool: a pipeline's own (`forebay.tuning.Stages(threads=)`,

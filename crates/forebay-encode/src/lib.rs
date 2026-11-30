@@ -1,4 +1,4 @@
-//! Video encoding for forebay's ingest and bake: an H.264 re-encode with keyframes on a fixed time grid (each
+//! Video encoding for forebay's ingest and prime: an H.264 re-encode with keyframes on a fixed time grid (each
 //! GOP starts at a known time, so a clip's first frame is a short decode away), the short side scaled, the
 //! audio copied.
 //!

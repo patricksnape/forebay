@@ -1710,7 +1710,7 @@ def quiesce() -> None: ...
 # --- host memory where there is no /proc (src/host.rs; forebay.host)
 def host_memory() -> tuple[int | None, int | None]: ...
 
-# --- video encoding (src/encode.rs; forebay.tools.ingest_lance.encode_video and bake wrap them)
+# --- video encoding (src/encode.rs; forebay.tools.ingest_lance.encode_video and prime wrap them)
 def encode_video(src: _Path, dst: _Path, gop: float | None, short_side: int | None, crf: int, encoder: str,
                  preset: str, ffmpeg: _Path) -> None: ...
 def transcode_audio(src: _Path, dst: _Path, codec: str, ffmpeg: _Path) -> None: ...
@@ -1755,7 +1755,7 @@ def image_size(data: bytes) -> tuple[int, int]:
 
 def transcode_image(data: bytes, mask: bool, size: tuple[int, int] | None = ..., codec: str = ..., quality: int = ...,
                     chunk: int = ..., level: int = ..., out: tuple[int, int] | None = ...) -> tuple[bytes, int, int]:
-    """Transcode one image for baking: decode, resize to (width, height), encode; (bytes, width, height)."""
+    """Transcode one image for priming: decode, resize to (width, height), encode; (bytes, width, height)."""
 
 def decode_image(data: bytes, mask: bool) -> tuple[bytes, int, int, int, int]:
     """Decode an image: (samples, width, height, components, bytes per sample)."""

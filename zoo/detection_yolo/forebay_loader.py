@@ -21,7 +21,7 @@ class Boxes:
 
     It adds `batch["boxes"]` (a list of [n, 4] xyxy boxes in the resized image) and
     `batch["cls"]`. The boxes are looked up by the source dataset's rows (`forebay.source_rows`),
-    because a bake reorders rows. They are scaled by the source image's own size, because a bake may
+    because a primed dataset reorders rows. They are scaled by the source image's own size, because a primed dataset may
     have downscaled the image.
     """
 

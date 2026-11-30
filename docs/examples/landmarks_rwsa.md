@@ -40,13 +40,13 @@ The outputs are `batch["image"]` as `float32 [B, 3, 256, 256]`, `batch["lmk"]` a
 | contour heatmaps vs RwSa's edge maps (union, cosine) | | 0.80 |
 
 ## Throughput
-The workload is WFLW faces at 256^2 with 98 heatmaps, batch 32. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Baked + tuned" is forebay on data prepared with [`bake_for`][forebay.bake_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is WFLW faces at 256^2 with 98 heatmaps, batch 32. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
 | canonical (RwSa AlignmentDataset, 12 workers) | as-is | tuned |
 |---|---|---|
 | 309/s (330/s without edge maps) | 10,362/s (x34; 9,736/s with contour heatmaps) | 13,962/s (x45) |
 
-There is no baked column, because the face boxes are in source pixels and a downscaling bake would move them. JPEG decode is the limit.
+There is no primed column, because the face boxes are in source pixels and priming with downscaling would move them. JPEG decode is the limit.
 
 ## Caveats
 - Edge maps are not implemented. Contour heatmaps stretch each landmark along its face part with straight segments, where RwSa fits splines. Their cosine similarity to RwSa's edge maps is 0.80.

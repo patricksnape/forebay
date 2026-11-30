@@ -65,7 +65,7 @@ default and when to raise it.
 ## Saving, loading, passing
 
 ```python
-rep.tuning.save("~/.config/forebay/tuning-gpu0.json", note="A100, imagenet baked")
+rep.tuning.save("~/.config/forebay/tuning-gpu0.json", note="A100, imagenet primed")
 t = forebay.Tuning.load("~/.config/forebay/tuning-gpu0.json")
 ```
 
@@ -140,11 +140,11 @@ the page cache the way the real run will have it.
 
 ## Why runtime, not constants
 
-The right `image.staging_buffers` differs between machines. On the dev box, 3 buffers held a baked-ImageNet
+The right `image.staging_buffers` differs between machines. On the dev box, 3 buffers held a primed ImageNet
 lane at 15k images/s and 8 reached 22k. The zoo shows the same:
 
 - hybrid video wants more look-ahead;
-- an A100 box peaked at three quarters of the cores on the data as it is, and at all of them baked;
+- an A100 box peaked at three quarters of the cores on the data as it is, and at all of them primed;
 - on LVIS, 6 threads beat 9 or 12, because SMT adds nothing at that image size;
 - on a local object store with 20 ms latency, `forebay.tune` found +3 to +23 per cent on tensors, from
   `remote_window`, the part size and one IO thread.
@@ -154,7 +154,7 @@ with the machine, in a saved JSON profile you generate there, and never in the l
 
 `forebay.tune` also says when there is nothing to find. It kept the defaults for `lerobot_pusht`, which ran
 at 29,092/s as it is and 29,021/s tuned. The table of results in [Performance](../performance/index.md)
-separates what tuning alone gave (`landmarks_rwsa`, 10,362 to 13,962/s) from what a [bake](bake.md) added.
+separates what tuning alone gave (`landmarks_rwsa`, 10,362 to 13,962/s) from what [priming](priming.md) added.
 
 ## Limits
 
@@ -165,4 +165,4 @@ separates what tuning alone gave (`landmarks_rwsa`, 10,362 to 13,962/s) from wha
 - Sweeping one knob at a time is a coordinate search. It can miss a combination that pays only when two
   knobs move together.
 - A tuning is for one machine and one pipeline shape. Run it again when the GPU, the storage or the data
-  layout changes, for instance after a [bake](bake.md).
+  layout changes, for instance after [priming](priming.md).

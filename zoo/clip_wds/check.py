@@ -51,7 +51,7 @@ r.check("caption tokens identical for the same key", tok_eq == len(seen), equal=
 r.check("eval images close to OpenCLIP's (PSNR on normalised range ~4)", np.median(ps) > 25, median_db=float(np.median(ps)),
         p5_db=float(np.percentile(ps, 5)))
 # forebay.Tokenizer (HF tokenizers in Rust, CLIP's tokenizer.json) == open_clip's tokenizer on every
-# caption of every sample (the baked + tuned bench row uses it: no tokenizer processes).
+# caption of every sample (the primed + tuned bench row uses it: no tokenizer processes).
 all_caps = [a.strip() for c in column_strings(forebay.Dataset(root), "captions") for a in (c or "").split("\n") if a.strip()]
 ftok = forebay.Tokenizer.clip()
 same = sum(int((tok(all_caps[i:i + 256]).numpy() == ftok(all_caps[i:i + 256])).all(1).sum())

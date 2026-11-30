@@ -1,4 +1,4 @@
-//! Image transcodes for baking: decode (JPEG, PNG, FBZC), resize, encode (JPEG, PNG, FBZC, or the raw planar
+//! Image transcodes for priming: decode (JPEG, PNG, FBZC), resize, encode (JPEG, PNG, FBZC, or the raw planar
 //! output a deterministic lane would produce), all in Rust: libjpeg-turbo, zune-png and fast_image_resize.
 //!
 //! Images become 8-bit RGB and resize with an area filter when shrinking (bilinear when growing). Masks keep
@@ -228,7 +228,7 @@ fn lane_output(rgb: &[u8], (w, h): (u32, u32), (out_w, out_h): (u32, u32)) -> Ve
     out
 }
 
-/// Decoded pixels for comparison (bake's verify): images as packed 8-bit RGB, masks as stored (16-bit samples
+/// Decoded pixels for comparison (prime's verify): images as packed 8-bit RGB, masks as stored (16-bit samples
 /// big endian). Returns (samples, width, height, components, bytes per sample).
 pub fn decode(data: &[u8], mask: bool) -> Result<(Vec<u8>, u32, u32, usize, usize)> {
     if mask {

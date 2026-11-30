@@ -2,7 +2,7 @@
 //! whole span. The planner draws (pure, keyed); [`Selection::resolve`] turns the draws into times once
 //! the sample's duration and — for keyframe alignment — its keyframes are known (manifest columns, or
 //! the index blob the engine fetches ahead of the media). Same draws + same index = same times
-//! everywhere, so tests, bakes and traces reproduce execution exactly.
+//! everywhere, so tests, primes and traces reproduce execution exactly.
 use crate::items::Unit;
 use crate::keys::{ItemKeys, Op};
 

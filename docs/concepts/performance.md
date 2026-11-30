@@ -51,7 +51,7 @@ The rest of this page follows one loop: measure, change the one thing that binds
     Reading it: the loop waited for batches 65% of the time, so the verdict is loader-bound. The 12 decode
     threads were 62% busy, so decode is not saturated. The one finding is to measure this machine's IO
     knobs, with the line of code that does it. On a real pipeline the findings name the stage that binds:
-    CPU JPEG decode (use more threads, bake smaller, or decode on the GPU), NVDEC (more sessions, shorter
+    CPU JPEG decode (use more threads, prime smaller, or decode on the GPU), NVDEC (more sessions, shorter
     GOPs, or hybrid decode), the PCIe link, object-store latency (fewer, larger reads), or a slow `.map`.
     The full description is in [Explain and check](explain.md).
 
@@ -82,10 +82,10 @@ The rest of this page follows one loop: measure, change the one thing that binds
     `loader.threads=8` and `image.staging_buffers=3` were kept. Run it once per machine and pipeline
     shape. The full description is in [Tuning](tuning.md).
 
-=== "Bake"
+=== "Prime"
 
     **What it does.** The plan fixes the order of every read, so the data can be rewritten in that order.
-    [`forebay.bake_for(pipe, out)`][forebay.bake_for] writes a new dataset for this pipeline in three steps:
+    [`forebay.prime_for(pipe, out)`][forebay.prime_for] writes a new dataset for this pipeline in three steps:
 
     1. **Size and codec.** For each column it chooses the resolution the pipeline actually needs and the
        codec that decodes fastest on this machine, measured on a sample. For random crops the short side is
@@ -94,25 +94,25 @@ The rest of this page follows one loop: measure, change the one thing that binds
        pipeline's clips.
     2. **Order.** It writes the rows into a few large objects, in the order the pipeline's epoch reads
        them, so a shuffled epoch becomes long sequential reads instead of one request per file.
-    3. **Check.** It decodes sampled rows from the source and from the bake and compares them, by PSNR for
+    3. **Check.** It decodes sampled rows from the source and from the primed dataset and compares them, by PSNR for
        a lossy transcode and by exact pixels for a lossless one.
 
-    It returns a [`BakeReport`][forebay.bake.BakeReport], whose `pipeline` is your pipeline reading the
-    bake. Later epochs are still shuffled within the order the bake wrote, and each sample is still used
+    It returns a [`PrimeReport`][forebay.priming.PrimeReport], whose `pipeline` is your pipeline reading the
+    prime. Later epochs are still shuffled within the order the primed dataset wrote, and each sample is still used
     once per epoch.
 
     ```python
-    --8<-- "snippets/bake_for.py"
+    --8<-- "snippets/prime_for.py"
     ```
 
     ```text
-    --8<-- "snippets/output/bake_for.txt"
+    --8<-- "snippets/output/prime_for.txt"
     ```
 
     Reading it: the image column was kept at a short side of 320 for 224 crops. The rows went into one
     file in read order, so the epoch that took 256 requests in place, one per file, takes one. The check
-    decoded 8 rows at a PSNR of 55 dB. On a dataset this small the bake is larger than the source; what
-    matters is the request count. The full description is in [Baking](bake.md).
+    decoded 8 rows at a PSNR of 55 dB. On a dataset this small the primed dataset is larger than the source; what
+    matters is the request count. The full description is in [Priming](priming.md).
 
 ## Data that fits in RAM or the page cache
 
@@ -120,24 +120,24 @@ Index the data in place and leave everything at its defaults:
 [`index_files`](../guides/ingest.md#files-and-folders), `Plan(shuffle=forebay.Shuffle.GLOBAL)`, and one decode
 thread per core (`loader.threads`). With the files warm, a read costs a copy out of the page cache, and the loader
 is bound by decode. On the benchmark box every JPEG pipeline of the zoo ran with all cores busy and the GPU
-20 to 60 % busy. `image_cls_timm` used 7.5 cores as it is and 11.3 baked; `metric_learning` used 6.6 and
+20 to 60 % busy. `image_cls_timm` used 7.5 cores as it is and 11.3 primed; `metric_learning` used 6.6 and
 11.5 of 12. The levers, in order:
 
 1. **Threads.** `forebay.tune(pipe)` sweeps `loader.threads` from half to one and a half times the cores,
    along with the staging and decode-chunk knobs, and saves the result ([Tuning](tuning.md)). On LVIS, 6
    threads beat 9 or 12, because SMT adds nothing at 800 x 1333. On a 16-core A100 box, an image pipeline
-   reading a bake ran at 11.1k, 22.2k and 25.2k images/s with 6, 12 and 16 threads. The best value
+   reading a primed dataset ran at 11.1k, 22.2k and 25.2k images/s with 6, 12 and 16 threads. The best value
    depends on the machine, which is why it is a runtime knob.
-2. **Bake at the training size.** [`forebay.bake_for(pipe, out)`](bake.md) rewrites the dataset in the
+2. **Prime at the training size.** [`forebay.prime_for(pipe, out)`](priming.md) rewrites the dataset in the
    order the pipeline reads it, at the resolution it needs (a short side about 1.43x the output for random
    crops), so decode touches fewer pixels. `image_cls_timm` went from 11,228 images/s as it is to 17,772
-   baked and tuned, and `metric_learning` from 12,635 to 19,623. Check the baked size, which `bake_for`
+   primed and tuned, and `metric_learning` from 12,635 to 19,623. Check the primed size, which `prime_for`
    prints: this setup holds only while the data you read stays in the page cache.
 3. **A cheaper codec.** For lossless frames, PNG decode is the CPU cost. `format=forebay.ImageFormat.FBZC`
-   decompresses on the GPU instead, and `explain` suggests it. `store=forebay.BakeStore.OUTPUT` stores a
+   decompresses on the GPU instead, and `explain` suggests it. `store=forebay.PrimeStore.OUTPUT` stores a
    deterministic pipeline's output tensors raw. They are read with no decode, at PCIe speed, for about
    2.5x the bytes of compact FBZC, and this needs a pipeline without random crops
-   ([Baking](bake.md#what-bake_for-chooses)).
+   ([Priming](priming.md#what-prime_for-chooses)).
 4. **The GPU's decoders.** Set `jpeg=forebay.Jpeg.GPU` or `HARDWARE`
    ([Images](../guides/images.md#decoding-and-resizing)). The benchmark GPU has no hardware JPEG engine,
    and per-image nvJPEG on it was slower than the CPU decode. The engine of an A100 or H100 is where
@@ -161,10 +161,10 @@ them. The plan view shows this cost before any IO, as `over_read` in `plan_view(
 in `tradeoffs()`. On the 256-image toy pack, a global order read 6.2 MB for 1.5 MB of images
 ([Shuffling and IO cost](shuffle.md#measure-it)). On a real dataset the gap grows with the dataset's size.
 
-- **Bake in plan order.** `forebay.bake_for` writes the rows in the order epoch 0 reads them, so a shuffled
+- **Prime in plan order.** `forebay.prime_for` writes the rows in the order epoch 0 reads them, so a shuffled
   epoch becomes long sequential reads. That took the toy set from 256 GETs to 1, and gives 0.02 to 0.04 GETs
-  per sample on the zoo's object-store runs. `batch["row"]` then names baked rows
-  ([Baking](bake.md#order)).
+  per sample on the zoo's object-store runs. `batch["row"]` then names primed rows
+  ([Priming](priming.md#order)).
 - **Runs and blocks for packed data.** `forebay.Runs(k)` and `forebay.Blocks(b, w)` read adjacent items
   together. They trade away independence between the items of a batch. That costs nothing when the storage
   order is random and a lot when it is by class or by video, so check the label mix with `plan_view`.
@@ -184,13 +184,13 @@ global shuffle of small objects is the worst case. ImageNet was read from S3 wit
 `forebay.Blocks(64, 16)` delivered 7,150, and `forebay.Runs(64)`, with about 32x fewer GETs, delivered
 7,828 to 8,514. The same pipeline on local files runs at 7.4 to 9.4k. The levers, in order:
 
-1. **Fewer, larger reads.** If the stored order is random, as `build_pack` and `bake_for` write it, use
+1. **Fewer, larger reads.** If the stored order is random, as `build_pack` and `prime_for` write it, use
    `Plan(shuffle=forebay.Runs(64))` or `forebay.Blocks(b, w)`. Use a window plan if you oversample or need
    batch rules over remote data. A dataset ingested in source order has a meaningful stored order (by
-   class, speaker or video), and runs would batch near-duplicates. Bake it instead, which keeps the
+   class, speaker or video), and runs would batch near-duplicates. Prime it instead, which keeps the
    shuffle.
 2. **Pack small objects.** One object per image is one GET per image, whatever the shuffle. Ingest the data
-   into Lance or index WebDataset shards ([Getting data in](../guides/ingest.md)). `forebay.bake_for` can
+   into Lance or index WebDataset shards ([Getting data in](../guides/ingest.md)). `forebay.prime_for` can
    write `s3://` outputs.
 3. **See the cost before paying it.** `pipe.tradeoffs()` lists each candidate plan's GETs per sample, its
    estimated rate, its `$/epoch` at S3 request prices, and the diversity you give up. S3 sustains about
@@ -200,7 +200,7 @@ global shuffle of small objects is the worst case. ImageNet was read from S3 wit
    `io.max_inflight_mb` (about bandwidth x round trip). Over a 20 ms store, `forebay.tune` found +3 to
    +23 % on the tensor lane, from `remote_window`, the part size and one IO thread. Tune against the real
    store: by default the model assumes 25 ms and 64 streams for `s3://`.
-5. **Tensors and many small values** are read item by item, and runs, blocks and baking do not merge them.
+5. **Tensors and many small values** are read item by item, and runs, blocks and priming do not merge them.
    Store several items per row, so that one GET serves several.
 
 These measurements were made only against a local S3-compatible store with added latency. The CPU cost of
@@ -214,10 +214,10 @@ Start with the defaults, run `pipe.explain()`, and change what its first finding
 
 - run `forebay.tune` once per machine and pipeline shape, and pass the result with
   `pipe.to_torch(..., tuning=forebay.Tuning.load(path))` or `pipe.tuned(t)`;
-- run `forebay.bake_for` when the loader is decode-bound;
+- run `forebay.prime_for` when the loader is decode-bound;
 - run `ceiling(step)` to see how far a faster loader could go.
 
-A tuning is for a machine and a pipeline shape, so run it again after a bake or a GPU change.
+A tuning is for a machine and a pipeline shape, so run it again after a primed dataset or a GPU change.
 
 The batches in flight are set by `loader.lookahead` (default 4, swept by `forebay.tune`) and
 `loader.max_batches_out` (default 4). Batches your loop keeps alive, such as a list of tensors, hold their
@@ -323,7 +323,7 @@ ndarray float32 (32, 3, 64, 64)
 
 The first finding is about the augmentation. On the CPU, `.augment` runs in Rust over all cores on the
 consumer's side, so its time is the loop's wait, and it competes with the decode threads for the same
-cores. The levers are those of any CPU-bound pipeline: fewer and cheaper ops, a [bake](bake.md) at the
+cores. The levers are those of any CPU-bound pipeline: fewer and cheaper ops, a [primed copy](priming.md) at the
 training size so that decode touches fewer pixels, `loader.threads` and `forebay.tune`, and more cores.
 
 [Augmentation on the CPU](../guides/augment.md#on-the-cpu) gives measured speeds of the CPU stages. For
@@ -341,11 +341,11 @@ on the loader) against `python.step` (your step).
 |---|---|---|
 | GPU idle between steps, and `explain` says `loader-bound` | the loader is the limit: read the first finding | see the rows below |
 | GPU idle, and `explain` says `training-bound` | the loader keeps up; the idle time is in your step (host syncs, small kernels) | profile the step (`forebay.trace`, Nsight); a faster loader gains nothing; `ceiling(step)` |
-| CPU at 100 %, decode threads busy | decode-bound ("Image decode is CPU-bound", "Use more decode threads") | `forebay.tune` (threads); [`bake_for`](bake.md) at the training size; `jpeg=forebay.Jpeg.GPU` or `HARDWARE` on a GPU with a JPEG engine; FBZC for PNG; more cores per GPU |
+| CPU at 100 %, decode threads busy | decode-bound ("Image decode is CPU-bound", "Use more decode threads") | `forebay.tune` (threads); [`prime_for`](priming.md) at the training size; `jpeg=forebay.Jpeg.GPU` or `HARDWARE` on a GPU with a JPEG engine; FBZC for PNG; more cores per GPU |
 | CPU at 100 %, with many pipelines or ranks on one box | oversubscribed threads: ranks that each see one GPU, or several pipelines at once, each take every core | `forebay.tuning.Loader(threads=cores() // n)`, or pin the affinity per rank ([torchrun](#several-gpus-one-process-per-gpu-torchrun)) |
 | CPU at 100 %, in your `.python` function | the function holds the GIL | `forebay.tuning.Python(threads=)` helps only if the function releases the GIL; move the work to a lane, a `.map` or a kernel |
-| low read throughput on object storage, with high GET counts | one GET per item | `shuffle=forebay.Runs(k)` or `Blocks`, a window plan, `bake_for`, packed shards; `io.io_limit` |
-| low read throughput, drive busy, bytes read well above bytes used | the read amplification of a global shuffle | bake in plan order; runs or blocks ([`over_read` and `read/use`](#local-nvme-larger-than-ram)) |
+| low read throughput on object storage, with high GET counts | one GET per item | `shuffle=forebay.Runs(k)` or `Blocks`, a window plan, `prime_for`, packed shards; `io.io_limit` |
+| low read throughput, drive busy, bytes read well above bytes used | the read amplification of a global shuffle | prime in plan order; runs or blocks ([`over_read` and `read/use`](#local-nvme-larger-than-ram)) |
 | NVDEC at its limit (video) | the decoder engine binds; NVML's decoder % reads about 30 % at saturation on the benchmark card, so use `explain`'s session busy figure | `decode=forebay.VideoDecode.HYBRID`, `forebay.tuning.Video(sessions=)`, `align=forebay.Align.KEYFRAME`, short GOPs, a downscaled copy, a decoded pool ([Video](../guides/video.md)) |
 | padding wastes compute (audio) | batches padded to the longest clip | `.audio(buckets=...)` |
 | memory grows | `loader.lookahead`, `loader.max_batches_out`, pools, kept batches | [Memory](memory.md) |
@@ -382,17 +382,17 @@ the code can produce, and where to go for each:
 | Map stages take N% of the loop's wait (speed) | all | `.map`, `.augment` or `.text` host time on the consumer's thread | fewer, larger stages; per-sample Python out of `.map`; tokenizer processes (`forebay.tuning.Text(workers=)`); [Custom kernels](../guides/kernels.md) |
 | This pipeline runs on the CPU (cost) | all | no CUDA device was asked for | [`.to_torch("cuda")`][forebay.Pipeline.to_torch] if there is a GPU |
 | Use more decode threads (threads=N) (speed) | image, audio | the decode threads are busy while the loop waits, and cores are free | `forebay.tuning.Loader(threads=N)`, `forebay.tune` |
-| Image decode is CPU-bound / Audio decode is CPU-bound (cost) | image, audio | every hardware thread is busy decoding | [bake](bake.md) at the training size; `jpeg=GPU`; PCM instead of FLAC (about 10x cheaper to decode, for 2x the bytes); more cores |
+| Image decode is CPU-bound / Audio decode is CPU-bound (cost) | image, audio | every hardware thread is busy decoding | [prime](priming.md) at the training size; `jpeg=GPU`; PCM instead of FLAC (about 10x cheaper to decode, for 2x the bytes); more cores |
 | Store the frames as FBZC and decompress them on the GPU (speed) | image | PNG decode binds | `format=forebay.ImageFormat.FBZC` |
 | Near-lossless video would store these frames ~20x smaller (cost) | image | PNG frames, and storage or IO binds | measure with `python -m forebay.tools.storage_probe`, then use HEVC 4:4:4 at CRF 10 and `ingest_lance` |
 | N items spilled past the batch's pinned staging (speed) | image | crops are larger than the staging assumed | `forebay.tuning.Image(staging_mb=)` |
-| Issue fewer, larger reads (a to b GETs per sample) (speed or cost) | image, audio | requests, not bandwidth, set the rate on object storage | `shuffle=forebay.Runs(k)` or `Blocks`, [bake](bake.md); the finding lists each option's GETs |
+| Issue fewer, larger reads (a to b GETs per sample) (speed or cost) | image, audio | requests, not bandwidth, set the rate on object storage | `shuffle=forebay.Runs(k)` or `Blocks`, [prime](priming.md); the finding lists each option's GETs |
 | Bucket clips by duration (a % to b % padding) (cost) | audio | zero padding in batches | `.audio(buckets=[...])`; the finding gives the edges |
 | Decode on idle CPU cores too (decode=HYBRID) (speed) | video | NVDEC binds while the CPU is idle | `.video(decode=forebay.VideoDecode.HYBRID)`, `forebay.tuning.Video(cpu_decoders=N)` |
 | Use more NVDEC sessions (sessions=N) (speed) | video | the sessions are busy but mostly not waiting on the engine | `forebay.tuning.Video(sessions=N)` |
 | Start clips on keyframes (align=forebay.Align.KEYFRAME) (speed or quality) | video | lead-in decoding before each clip | `.video(align=forebay.Align.KEYFRAME)`; starts fall on the GOP grid |
-| Re-encode with short GOPs (speed or quality) | video | long GOPs cap random access | bake a re-encoded copy: `forebay.bake(..., transcode={"media": forebay.Video(gop=forebay.Gop.AUTO, pipeline=pipe)})` |
-| Store a downscaled copy (speed) | video | the sources are much larger than the output | re-ingest or bake downscaled |
+| Re-encode with short GOPs (speed or quality) | video | long GOPs cap random access | prime a re-encoded copy: `forebay.prime(..., transcode={"media": forebay.Video(gop=forebay.Gop.AUTO, pipeline=pipe)})` |
+| Store a downscaled copy (speed) | video | the sources are much larger than the output | re-ingest or prime downscaled |
 | Pre-crop the videos to the crop regions (speed) | video | whole frames are decoded for small crops | crop while ingesting, or store frames as JPEG rows with `.image(clips=...)` |
 | Turn on the decoded pool (speed) | video | several units decode the same clip | `forebay.tuning.Video(gpu_pool_mb=)` |
 | Ingest the folder once into a Lance dataset (speed or cost) | video | the videos are indexed on the fly on each run | `forebay.tools.ingest_lance` |

@@ -106,11 +106,11 @@ def forebay_run(pipe):
 if __name__ == "__main__":
     w, _ = _bench.best_workers(canonical, options=(4, 8, 12), batches=20, warm=4)
     p = L.train_pipeline(uri, B)
-    # Baked + tuned: images at the largest training size (short side 800, long side <= 1333) in
+    # Primed + tuned: images at the largest training size (short side 800, long side <= 1333) in
     # read order; the LVIS annotation sets come along (re-joined by source key).
-    bk = _bench.baked(p, os.path.join(os.path.dirname(os.path.abspath(uri)), "lvis-val2017-baked"))
+    bk = _bench.primed(p, os.path.join(os.path.dirname(os.path.abspath(uri)), "lvis-val2017-baked"))
     _bench.compare("detection_lvis", {f"detectron2 mapper (workers {w})": lambda: canonical(w),
                                       "forebay as-is (JPEGs in place)": forebay_run(p),
-                                      "forebay baked + tuned": forebay_run(bk)}, batches=40, warm=6)
+                                      "forebay primed + tuned": forebay_run(bk)}, batches=40, warm=6)
     _bench.profile("detection_lvis", "forebay as-is", p)
-    _bench.profile("detection_lvis", "forebay baked", bk)
+    _bench.profile("detection_lvis", "forebay primed", bk)

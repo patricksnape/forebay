@@ -122,7 +122,7 @@ None                                    256 items per epoch
 `batch[name]` holds one value per sample, in plan order, with category codes as `int64` and numbers as
 `float32`. Codes number the sorted values (numbers in numeric order, then text), so they are the same
 whatever order the rows are in. In a `.map` stage, `pipe.attributes()` is the full table, indexed by `batch["row"]`. Side
-tables keyed by the *original* row of a baked dataset are indexed through
+tables keyed by the *original* row of a primed dataset are indexed through
 [`forebay.source_rows(pipe)`][forebay.source_rows].
 
 ## Intervals for video

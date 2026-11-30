@@ -46,7 +46,7 @@ pub fn arena_bytes(spec: &WindowSpec, min: usize) -> usize {
     // Four windows resident (the previous, this one, two prefetching), each up to a pool plus the
     // block straddling its end; plus two blocks of slack. With one block less per window, two
     // windows fetching at once could each hold part of a full arena and wait for the rest forever
-    // (CLIP's bake with 128 MiB pools stalled at step 26).
+    // (CLIP's prime with 128 MiB pools stalled at step 26).
     min.max((4 * (spec.pool_bytes + spec.block_bytes) + 2 * spec.block_bytes) as usize)
 }
 
@@ -160,7 +160,7 @@ pub struct WindowReader {
 
 /// Window fetches read one after another, in the order they were started. Concurrent fetches
 /// interleave their arena allocations: two windows each held part of a full arena and waited for
-/// the rest, while the batch waited for the older of them (CLIP's bake in fb.tune, ~1 run in 4:
+/// the rest, while the batch waited for the older of them (CLIP's prime in fb.tune, ~1 run in 4:
 /// 242 of 268 MiB used, 4 allocations waiting, no read in flight). In order, only the newest fetch
 /// is ever partly allocated, and every older window is complete.
 #[derive(Default)]
@@ -270,7 +270,7 @@ impl WindowReader {
             }
         }
         // Prefetch the next two windows: one window of lead stalled every window change when
-        // reading a window took about as long as consuming it (CLIP's bake from the page cache:
+        // reading a window took about as long as consuming it (CLIP's prime from the page cache:
         // ~100 ms per change at 1 GB windows). The arena holds the previous window (carried uses),
         // this one and two ahead (window_io::arena_bytes: 4 pools).
         let mut next = (e, w);

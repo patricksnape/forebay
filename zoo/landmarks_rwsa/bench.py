@@ -51,7 +51,7 @@ if __name__ == "__main__":
     w, _ = _bench.best_workers(canonical, options=(4, 8, 12), batches=30, warm=6)
     fbp = L.pipeline(uri, meta, batch=B)
     fbc = L.pipeline(uri, meta, batch=B, contours=True)
-    # Tuned (no bake: the face boxes are in source pixels, which a downscaling bake would move).
+    # Tuned (no prime: the face boxes are in source pixels, which a downscaling prime would move).
     import forebay
 
     rep = forebay.tune(fbp)

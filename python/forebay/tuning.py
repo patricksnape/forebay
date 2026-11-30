@@ -493,7 +493,7 @@ def default_grid(pipe: "Pipeline") -> dict[str, list[int]]:
         g["python.steps_in_flight"] = [1, 2, 3, 4]
         g["python.threads"] = sorted({max(2, c // 2), c, 2 * c})
     if lanes & {"image", "patches", "audio"}:
-        # (A100 box: as-is peaked at 3/4 of the cores, a bake at all of them)
+        # (A100 box: as-is peaked at 3/4 of the cores, a primed dataset at all of them)
         g["loader.threads"] = sorted({max(2, c // 2), max(2, 3 * c // 4), c, 3 * c // 2})
     if "image" in lanes:
         g["image.staging_buffers"] = [2, 3, 4, 6, 8]
@@ -507,7 +507,7 @@ def default_grid(pipe: "Pipeline") -> dict[str, list[int]]:
             g["video.sessions"] = [2, 3, 5, 8]   # (one per NVDEC engine and then some: the A100 has 5)
         if pipe._video.decode != VideoDecode.NVDEC:
             g["video.cpu_decoders"] = sorted({max(1, c // 4), max(1, c // 2), max(1, 2 * c // 3), max(1, 5 * c // 6)})
-            # Hybrid: CPU workers decode further ahead with more look-ahead and output batches (baked whole
+            # Hybrid: CPU workers decode further ahead with more look-ahead and output batches (primed whole
             # videos: look-ahead 64 +7%, plus a 2 GiB budget +15% for 1 GB more VRAM). (Video look-ahead counts
             # batches, at least 16 and 32 items in hybrid.)
             g["loader.lookahead"] = [16, 32, 64, 128]

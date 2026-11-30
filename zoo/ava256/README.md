@@ -13,7 +13,7 @@ frames (5,015-5,022 members per camera), as upstream: the official loader drops 
 forebay's index lists only the frames present.
 
 forebay: image lanes over the zip members (AVIF: libdav1d + YUV -> RGB), the texture as a second
-image column, vertices / pose / calibration as tensor columns; baked + tuned for the pipeline.
+image column, vertices / pose / calibration as tensor columns; primed + tuned for the pipeline.
 
 Check (`python zoo/ava256/check.py CAPTURE_DECODER_DIR INDEX_DIR`): every (frame, camera) once per
 epoch; camera image vs the official loader (mean < 0.2 levels); texture (max <= 5 levels); mesh

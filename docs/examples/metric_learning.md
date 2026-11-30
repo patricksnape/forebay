@@ -28,13 +28,13 @@ An epoch is long enough to cover the largest class.
 | lane rows == plan view | - | yes |
 
 ## Throughput
-The workload is ImageNet-500 with 64 classes x 4 at batch 256. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Baked + tuned" is forebay on data prepared with [`bake_for`][forebay.bake_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is ImageNet-500 with 64 classes x 4 at batch 256. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
-| canonical (PML + ImageFolder, 12 workers) | as-is | baked + tuned |
+| canonical (PML + ImageFolder, 12 workers) | as-is | primed + tuned |
 |---|---|---|
 | 1,567/s | 12,635/s (x8.1) | 19,623/s (x12.5) |
 
-JPEG decode is the limit on this machine. As-is the loader is bound by its threads, and baked it is CPU-bound.
+JPEG decode is the limit on this machine. As-is the loader is bound by its threads, and primed it is CPU-bound.
 
 ## Caveats
 - forebay composes batches inside resident windows, while the reference rotates endlessly with random access. A few remainders at window boundaries are therefore relaxed. They account for the 0.4% of batches that are not exactly P x m, and for the repeated rows above.

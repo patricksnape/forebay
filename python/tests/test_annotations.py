@@ -1,7 +1,7 @@
 
 
 def test_category_codes_follow_sorted_values_not_row_order():
-    """A dataset and its bake (rows in another order) must code a class the same way."""
+    """A dataset and its primed dataset (rows in another order) must code a class the same way."""
     from forebay.annotations import _codes
 
     a, names_a = _codes(["cat", "dog", None, "airplane", "cat"])

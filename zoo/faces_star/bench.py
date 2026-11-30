@@ -112,7 +112,7 @@ if __name__ == "__main__":
     _bench.compare("faces_star", {f"STAR clip loader (workers {w})": lambda: canonical(w),
                                   "forebay (videos, NVDEC)": forebay_run(fbp),
                                   "forebay (videos, hybrid NVDEC + CPU)": forebay_run(hyb),
-                                  "forebay baked: per-track cropped videos (hybrid)": forebay_run(pre),
+                                  "forebay primed: per-track cropped videos (hybrid)": forebay_run(pre),
                                   "forebay on STAR's JPEG frames (image clips)": forebay_run(jpg, "image")},
                    batches=40, warm=6)
     _bench.profile("faces_star", "forebay videos", fbp)

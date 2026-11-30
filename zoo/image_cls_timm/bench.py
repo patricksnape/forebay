@@ -1,6 +1,6 @@
 """Throughput, timm ImageNet recipe (ImageNet-500 train JPEG folder, B 256): timm
 create_transform + ImageFolder in a torch DataLoader (best num_workers) + timm Mixup on the GPU, vs
-forebay on the folder as-is vs baked + tuned. All deliver normalised float32 [256, 3, 224, 224] and
+forebay on the folder as-is vs primed + tuned. All deliver normalised float32 [256, 3, 224, 224] and
 soft targets [256, C] on the GPU.
 python zoo/image_cls_timm/bench.py IMAGE_FOLDER INDEX_DIR BAKE_DIR"""
 import os
@@ -55,9 +55,9 @@ if not os.path.exists(os.path.join(index_dir, "_forebay")):
     forebay.index.files(index_dir, os.path.join(folder, "*/*.jpg"), label="parent")
 asis = L.pipeline(index_dir, batch=B, num_classes=C)
 w, _ = _bench.best_workers(canonical)
-baked = _bench.baked(asis, bake_dir)
+primed = _bench.primed(asis, bake_dir)
 _bench.compare("image_cls_timm", {f"timm DataLoader (workers {w})": lambda: canonical(w),
                                   "forebay as-is (JPEG folder)": forebay_run(asis),
-                                  "forebay baked + tuned": forebay_run(baked)})
+                                  "forebay primed + tuned": forebay_run(primed)})
 _bench.profile("image_cls_timm", "forebay as-is", asis)
-_bench.profile("image_cls_timm", "forebay baked", baked)
+_bench.profile("image_cls_timm", "forebay primed", primed)

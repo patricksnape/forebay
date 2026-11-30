@@ -1,7 +1,7 @@
 """Throughput, CINIC-10 image classification from its Lance release (32 x 32 PNG, B 64, the recipe's
 batch): the lance-deeplearning-recipes loader (a Lance `take` per item, PIL, torchvision flip and
 Normalize, in a torch DataLoader at its best num_workers) vs forebay on the same Lance dataset indexed
-in place (nothing copied) vs forebay baked for the pipeline + tuned. All deliver normalised float32
+in place (nothing copied) vs forebay primed for the pipeline + tuned. All deliver normalised float32
 [64, 3, 32, 32] + class indices on the GPU.
 python zoo/cinic10_lance/bench.py CINIC_LANCE BAKE_DIR"""
 import os
@@ -49,9 +49,9 @@ if not os.path.exists(os.path.join(uri, "_forebay")):
     forebay.lance.build_manifest(uri, blobs=["image"], columns=["label", "filename"])
 asis = forebay_loader.pipeline(uri, batch=B)
 w, _ = _bench.best_workers(canonical)
-baked = _bench.baked(asis, bake_dir)
+primed = _bench.primed(asis, bake_dir)
 _bench.compare("cinic10_lance", {f"recipe (Lance take + PIL, workers {w})": lambda: canonical(w),
                                  "forebay as-is (Lance, in place)": forebay_run(asis),
-                                 "forebay baked + tuned": forebay_run(baked)})
+                                 "forebay primed + tuned": forebay_run(primed)})
 _bench.profile("cinic10_lance", "forebay as-is", asis)
-_bench.profile("cinic10_lance", "forebay baked", baked)
+_bench.profile("cinic10_lance", "forebay primed", primed)

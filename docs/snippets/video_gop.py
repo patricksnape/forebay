@@ -1,7 +1,7 @@
 import forebay
 
 src = "data/vds"  # keyframe every 2 s (32 frames at 16 fps)
-baked = "data/vds_gop"
+primed = "data/vds_gop"
 
 
 def decoded_per_shown(uri: str, align: forebay.Align) -> float:
@@ -27,10 +27,10 @@ spec = forebay.Video(
 )
 print(forebay.choose_gop(pipe, spec).text())
 
-# Bake with the chosen GOP, here a fixed 0.5 s. The media column is re-encoded and its index
+# Prime with the chosen GOP, here a fixed 0.5 s. The media column is re-encoded and its index
 # rebuilt.
-forebay.bake(src, baked, transcode={"media": forebay.Video(gop=0.5)})
+forebay.prime(src, primed, transcode={"media": forebay.Video(gop=0.5)})
 for align in (forebay.Align.RANDOM, forebay.Align.KEYFRAME):
     print(
-        f"baked,  GOP 0.5 s, {align.name:8}: {decoded_per_shown(baked, align)} frames decoded per frame shown"
+        f"primed,  GOP 0.5 s, {align.name:8}: {decoded_per_shown(primed, align)} frames decoded per frame shown"
     )

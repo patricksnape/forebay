@@ -1,7 +1,7 @@
 """Throughput, CLIP training input on Flickr8k from its Lance release (JPEG -> 128 x 128, the longest
 caption tokenised with bert-base-cased to 18 tokens, B 32, the recipe's batch): the lance-deeplearning-recipes
 loader (two Lance `take`s per item, OpenCV, torchvision, a transformers tokenizer, in a torch DataLoader at
-its best num_workers) vs forebay on the same Lance dataset indexed in place vs forebay baked for the pipeline
+its best num_workers) vs forebay on the same Lance dataset indexed in place vs forebay primed for the pipeline
 + tuned. All deliver the normalised images and the token ids on the GPU.
 python zoo/flickr8k_clip/bench.py FLICKR8K_LANCE BAKE_DIR"""
 import os
@@ -51,9 +51,9 @@ if not os.path.exists(os.path.join(uri, "_forebay")):
     forebay.lance.build_manifest(uri, blobs=["image"], columns=["image_id"])
 asis = forebay_loader.pipeline(uri, tok, batch=B)
 w, _ = _bench.best_workers(canonical)
-baked = _bench.baked(asis, bake_dir)
+primed = _bench.primed(asis, bake_dir)
 _bench.compare("flickr8k_clip", {f"recipe (Lance take + OpenCV, workers {w})": lambda: canonical(w),
                                  "forebay as-is (Lance, in place)": forebay_run(asis),
-                                 "forebay baked + tuned": forebay_run(baked)})
+                                 "forebay primed + tuned": forebay_run(primed)})
 _bench.profile("flickr8k_clip", "forebay as-is", asis)
-_bench.profile("flickr8k_clip", "forebay baked", baked)
+_bench.profile("flickr8k_clip", "forebay primed", primed)

@@ -7,7 +7,7 @@ batch to the GPU.
    `num_workers`.
 2. forebay on the data as-is means "don't change your data, just load it". The data is indexed in place and
    loaded with default settings.
-3. forebay baked and tuned uses data baked for the pipeline with [`bake_for`][forebay.bake_for], and settings
+3. forebay primed and tuned uses data primed for the pipeline with [`prime_for`][forebay.prime_for], and settings
    tuned for the machine with [`tune`][forebay.tune].
 
 ## Method
@@ -25,7 +25,7 @@ batch to the GPU.
 
 ## Throughput
 
-| entry | canonical | forebay as-is | baked + tuned |
+| entry | canonical | forebay as-is | primed + tuned |
 |---|---|---|---|
 | [clip_wds](../examples/clip_wds.md) (COCO wds, B 256) | 889/s (open_clip wds, 8 workers) | 3,315/s (x3.7; CPU JPEG decode bound) | 11,392/s (x12.8; antialiased bicubic as open_clip, `forebay.Tokenizer`) |
 | [metric_learning](../examples/metric_learning.md) (ImageNet-500, 64 x 4, B 256) | 1,567/s (PML + ImageFolder, 12 workers) | 12,635/s (x8.1) | 19,623/s (x12.5) |
@@ -34,7 +34,7 @@ batch to the GPU.
 | [ava256](../examples/ava256.md) (8 cameras of one capture, B 16) | 16/s (official loader, 4 workers) | 299/s (x19; AVIF in zips) | 1,162/s (x73) |
 | [medical_monai](../examples/medical_monai.md) (MSD spleen, 96^3 x 4 per volume, B 8) | 33/s (CacheDataset, 4 workers) | 1,227/s (x37; ingested volumes) | 1,174/s (window plan) |
 | [faces_star](../examples/faces_star.md) (300VW, 8 x 256^2 clips, B 8) | 116/s (STAR clip loader on frame JPEGs, 12 workers) | 146/s NVDEC (x1.3); 334/s hybrid NVDEC + CPU (x2.9) | 1,674/s per-track cropped videos (x14); 1,256/s on STAR's own JPEG frames (x11) |
-| [landmarks_rwsa](../examples/landmarks_rwsa.md) (WFLW faces, 256^2 + 98 heatmaps, B 32) | 309/s (RwSa AlignmentDataset, 12 workers; 330/s without edge maps) | 10,362/s (x34; 9,736/s with contour heatmaps) | 13,962/s tuned (x45; no bake: boxes in source pixels) |
+| [landmarks_rwsa](../examples/landmarks_rwsa.md) (WFLW faces, 256^2 + 98 heatmaps, B 32) | 309/s (RwSa AlignmentDataset, 12 workers; 330/s without edge maps) | 10,362/s (x34; 9,736/s with contour heatmaps) | 13,962/s tuned (x45; no prime: boxes in source pixels) |
 | [video_multiview](../examples/video_multiview.md) (K400 val, 5 clips x 3 crops, views/s) | 298/s (decord, 12 workers) | 112/s; with a decoded pool 307/s | ingested + pool 337/s; + hybrid 788/s (x2.6) |
 | [detection_yolo](../examples/detection_yolo.md) (LVIS val2017, imgsz 640, Mosaic + perspective + HSV + flip, B 16) | 416/s (ultralytics YOLODataset, 4 workers) | 2,890/s (x6.9; CPU JPEG decode bound) | 4,179/s (x10.1; FBZC at 640, GPU decode) |
 | [asr_lhotse](../examples/asr_lhotse.md) (LibriSpeech 100 h, 16 kHz, 200 s budget batches) | 1,030/s (Lhotse DynamicBucketingSampler + collate_audio, 12 workers) | 2,477/s (x2.4; FLAC decode) | 2,613/s tuned (x2.5; data 13 GB, larger than the page cache) |
@@ -57,7 +57,7 @@ tree, also as added. First batch is the time in seconds from building the loader
 as a median. The bench reports the first run in a process, which includes worker start-up and kernel
 compiles, as "cold".
 
-| entry | canonical: RAM / VRAM / first batch | forebay as-is | forebay baked + tuned |
+| entry | canonical: RAM / VRAM / first batch | forebay as-is | forebay primed + tuned |
 |---|---|---|---|
 | clip_wds | +4.8 GB / +0.3 GB / 2.4 s | +1.2 / +0.8 / 0.45 s (13.7 s cold: open_clip's tokenizer processes start) | +0.7 / +1.3 / 0.42 s (`forebay.Tokenizer`) |
 | metric_learning | +2.1 / +0.3 / 2.4 s | +1.6 / +0.7 / 1.2 s | +1.4 / +0.4 / 0.95 s |
@@ -95,20 +95,20 @@ means the cores are saturated.
 
 | entry / path | limit | evidence | levers |
 |---|---|---|---|
-| clip_wds as-is | decode threads (CPU JPEG) | 6.9 of 12 cores, 6 threads 100%, GPU 22% | threads (tuned), bake |
-| clip_wds baked | GPU + PCIe, then the map thread | SM 80%, H2D 7.9 GB/s, executor work outstanding 97%; map thread 96% (Rust tokenizer 15 ms + augment 6 ms per batch of 256) | a faster GPU / PCIe 4; then `Tokenizer(threads=2)` |
-| metric_learning as-is / baked | threads / CPU-bound (JPEG) | 6.6 / 11.5 of 12 cores, GPU 23 / 31% | nvJPEG on a hardware JPEG engine (A100, H100), more cores |
-| image_cls_timm as-is / baked | threads / CPU-bound (JPEG) | 7.5 / 11.3 cores, GPU 35 / 60% | as metric_learning |
-| sd_kohya as-is / baked | threads / CPU-bound (JPEG) | 6.8 / 10.9 cores, GPU 28 / 42% | as metric_learning |
+| clip_wds as-is | decode threads (CPU JPEG) | 6.9 of 12 cores, 6 threads 100%, GPU 22% | threads (tuned), prime |
+| clip_wds primed | GPU + PCIe, then the map thread | SM 80%, H2D 7.9 GB/s, executor work outstanding 97%; map thread 96% (Rust tokenizer 15 ms + augment 6 ms per batch of 256) | a faster GPU / PCIe 4; then `Tokenizer(threads=2)` |
+| metric_learning as-is / primed | threads / CPU-bound (JPEG) | 6.6 / 11.5 of 12 cores, GPU 23 / 31% | nvJPEG on a hardware JPEG engine (A100, H100), more cores |
+| image_cls_timm as-is / primed | threads / CPU-bound (JPEG) | 7.5 / 11.3 cores, GPU 35 / 60% | as metric_learning |
+| sd_kohya as-is / primed | threads / CPU-bound (JPEG) | 6.8 / 10.9 cores, GPU 28 / 42% | as metric_learning |
 | landmarks_rwsa as-is / tuned | threads / CPU-bound (JPEG) | 7.4 / 11.0 cores, GPU 60% | as metric_learning |
-| detection_lvis as-is / baked | CPU-bound at the physical cores (JPEG at 800 x 1333) | 6 threads 92-94%, 6.7 cores; 9 or 12 threads no faster (SMT adds nothing at this size), `tune` keeps 6 | as metric_learning |
-| av2_cbgs | CPU-bound (7 large camera JPEGs per sample, 7.4 ms each) | 11.0 of 12 cores, GPU 9% | as metric_learning; bake at the training size |
-| ava256 as-is / baked | CPU-bound (AVIF / JPEG decode) | 10.7 / 10.2 cores, 12 threads 87-97% | more cores; baked JPEG goes to the nvJPEG engine |
+| detection_lvis as-is / primed | CPU-bound at the physical cores (JPEG at 800 x 1333) | 6 threads 92-94%, 6.7 cores; 9 or 12 threads no faster (SMT adds nothing at this size), `tune` keeps 6 | as metric_learning |
+| av2_cbgs | CPU-bound (7 large camera JPEGs per sample, 7.4 ms each) | 11.0 of 12 cores, GPU 9% | as metric_learning; prime at the training size |
+| ava256 as-is / primed | CPU-bound (AVIF / JPEG decode) | 10.7 / 10.2 cores, 12 threads 87-97% | more cores; primed JPEG goes to the nvJPEG engine |
 | asr_lhotse | CPU-bound (FLAC decode) | 6.3 cores at 6 threads, 11.4 tuned, GPU 17% | more cores; PCM storage decodes about 10x cheaper at about 2x the bytes |
-| flow_raft as-is | CPU PNG decode | 12 threads 100% | FBZC (`explain` suggests it): the baked path |
-| flow_raft baked | GPU (augment, warp kernels) + PCIe | SM 71%, executor work outstanding 74%, H2D 7.6 GB/s; decoders 14%, consumer 30% | a faster GPU / PCIe 4 |
-| detection_yolo as-is | threads (CPU JPEG) | 7.2 cores, 6 threads 100% | threads, bake |
-| detection_yolo baked | GPU (mosaic + resize), then the consumer thread | SM 75%, executor work outstanding 99%; consumer thread 78%; decoders 35% | a faster GPU; then the mosaic stage's host work |
+| flow_raft as-is | CPU PNG decode | 12 threads 100% | FBZC (`explain` suggests it): the primed path |
+| flow_raft primed | GPU (augment, warp kernels) + PCIe | SM 71%, executor work outstanding 74%, H2D 7.6 GB/s; decoders 14%, consumer 30% | a faster GPU / PCIe 4 |
+| detection_yolo as-is | threads (CPU JPEG) | 7.2 cores, 6 threads 100% | threads, prime |
+| detection_yolo primed | GPU (mosaic + resize), then the consumer thread | SM 75%, executor work outstanding 99%; consumer thread 78%; decoders 35% | a faster GPU; then the mosaic stage's host work |
 | medical_monai plain | GPU (nvCOMP decompress + patch gather) | SM 69%; the IO loop waits 67% of the time for a staging region (they return when their GPU work retires); patch workers 24% busy, reads 9 ms per step with 4 in flight; 42.8 chunks per patch | a faster GPU; larger chunks (fewer, bigger decompress frames) |
 | medical_monai window plan | window reads (a volume read whole per window) | each step waits 26 ms for its window (several in flight); staging never waits; SM 61% | larger / earlier window prefetch; plain per-patch reads are faster on page-cached volumes |
 | faces_star NVDEC | the NVDEC engine | 3 sessions 100%; 3, 5 or 8 sessions all 145/s (NVML's decoder % reads about 30% at saturation here: not a saturation signal) | more engines (A100: 5 NVDEC; raise sessions); hybrid |
@@ -120,7 +120,7 @@ On a machine with a hardware JPEG engine and a larger GPU, the CPU-bound group h
 group is metric_learning, image_cls_timm, sd_kohya, landmarks_rwsa, detection_lvis, av2_cbgs, ava256, and
 clip_wds and detection_yolo as-is. Its levers are batched nvJPEG on the engine and the core count per GPU.
 Per-image nvJPEG is slower than the CPU on this machine. The GPU and PCIe group (clip_wds, flow_raft and
-detection_yolo baked, and medical_monai) moves to its next limit, which the table names. The video group
+detection_yolo primed, and medical_monai) moves to its next limit, which the table names. The video group
 needs its session count raised to the engine count.
 
 ## PCIe and object storage
@@ -134,6 +134,6 @@ needs its session count raised to the engine count.
   322/s. [`tune`][forebay.tune] finds +3 to +23%. For tensors it raises the rate from 102 to 124/s by
   setting `remote_window`, the part size and one IO thread. Video is NVDEC-bound, at 114/s on S3, the same
   as local. As `explain` says, the lever is fewer, larger reads. Images with a global shuffle run at
-  2,387/s, and with `shuffle=forebay.Runs(64)` at 7,828/s, against local defaults of 7.4-9.4k/s. Baking in
+  2,387/s, and with `shuffle=forebay.Runs(64)` at 7,828/s, against local defaults of 7.4-9.4k/s. Priming in
   plan order brings the cost to 0.02-0.04 GETs per sample. Real S3, with its TLS CPU cost per GB and
   per-prefix request limits, has not been measured.

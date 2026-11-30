@@ -113,7 +113,7 @@ row is then its own object, read whole from offset 0.
 </table>
 </div>
 
-One object per row means one request per sample on an object store. [Baking](bake.md) rewrites such a
+One object per row means one request per sample on an object store. [Priming](priming.md) rewrites such a
 dataset into a few large objects, in the order a pipeline reads them. Its manifest then looks like the tar
 shards' manifest, with many rows per object at increasing offsets.
 
@@ -154,6 +154,6 @@ Any Arrow reader opens the tables, and nothing about them is private:
 | WebDataset tar / zip shards | [`forebay.index.shards`][forebay.index.shards] |
 | TFRecords, JSONL / text | [`forebay.index.tfrecord`][forebay.index.tfrecord], [`forebay.index.lines`][forebay.index.lines] |
 | a Lance dataset | its ingesters, and [`forebay.lance.build_manifest`][forebay.lance.build_manifest] for one you wrote |
-| a bake | [`forebay.bake`][forebay.bake], [`forebay.bake_for`][forebay.bake_for] |
+| a primed dataset | [`forebay.prime`][forebay.prime], [`forebay.prime_for`][forebay.prime_for] |
 
 [Getting data in](../guides/ingest.md) has each in detail.

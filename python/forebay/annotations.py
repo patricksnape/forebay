@@ -200,7 +200,7 @@ def _sort_key(v: Hashable) -> tuple[int, Any]:
 def _codes(values: Sequence[Hashable | None]) -> tuple[I32, list[Hashable]]:
     """(int32 codes, names) of categorical values; None/NaN -> -1.
 
-    Codes follow the sorted names, not the order the rows happen to be in, so a dataset and its bake (or a
+    Codes follow the sorted names, not the order the rows happen to be in, so a dataset and its primed dataset (or a
     re-ingest in another order) code the same values the same way, and string class names get the indices
     torchvision's ImageFolder gives them."""
     present = {v for v in values if not (v is None or (isinstance(v, float) and np.isnan(v)))}

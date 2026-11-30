@@ -1,6 +1,6 @@
 """Per-video GOPs: K400 val 320p, N videos, a 16-frame stride-2 clip pipeline whose plan reads every
-4th video 8x as often (weights 4 vs 0.5). Bakes with gop=fb.Gop.PER_VIDEO and with the best single GOP
-under the same byte budget; the planner on each bake (exact decoded counts, the same weights)
+4th video 8x as often (weights 4 vs 0.5). Primes with gop=fb.Gop.PER_VIDEO and with the best single GOP
+under the same byte budget; the planner on each primed dataset (exact decoded counts, the same weights)
 measures NVDEC time per epoch and the bytes. Checks: per-video decodes less within the budget, hot
 videos get shorter GOPs, predictions hold, each video's keyframes follow its own GOP, verify ok.
 python bench/spec/check_bake_pergop.py K400_LANCE SCRATCH MANIFEST_BIN [N] [nvenc|x264] [SECOND_LANCE]
@@ -36,7 +36,7 @@ total = n_of(src)
 hot = (lambda r: False) if second else (lambda r: r % 4 == 0)  # noqa: E731
 sel = set(SEL)
 W = tuple(((4.0 if hot(r) else 0.5) if not second else 1.0) if r in sel else 0.0 for r in range(total))
-WB = tuple(W[r] for r in SEL)  # the baked rows, in storage order
+WB = tuple(W[r] for r in SEL)  # the primed rows, in storage order
 
 
 def pipe_on(uri, w):
@@ -46,16 +46,16 @@ def pipe_on(uri, w):
 p = pipe_on(src, W)
 spec = dict(encoder=ENC, crf=20 if ENC is fb.Encoder.X264 else 23, workers=4 if ENC is fb.Encoder.X264 else 3, pipeline=p)
 out_pv = os.path.join(scratch, "pergop")
-rep = fb.bake(src, out_pv, rows=SEL, transcode={"media": fb.Video(gop=fb.Gop.PER_VIDEO, **spec)},
+rep = fb.prime(src, out_pv, rows=SEL, transcode={"media": fb.Video(gop=fb.Gop.PER_VIDEO, **spec)},
               manifest_bin=mbin, tmpdir=scratch, verify=6)
 print(rep.text())
 g = rep.gop["media"]
 assert rep.verify["media"]["ok"]
 g_uni = g.predicted["uniform"][0]
 out_un = os.path.join(scratch, "unigop")
-rep_u = fb.bake(src, out_un, rows=SEL, transcode={"media": fb.Video(gop=g_uni, **spec)}, manifest_bin=mbin,
+rep_u = fb.prime(src, out_un, rows=SEL, transcode={"media": fb.Video(gop=g_uni, **spec)}, manifest_bin=mbin,
                 tmpdir=scratch)
-print(f"uniform bake at {g_uni:g} s: {rep_u.out_bytes / 1e6:.1f} MB written")
+print(f"uniform prime at {g_uni:g} s: {rep_u.out_bytes / 1e6:.1f} MB written")
 unit = (1280 * 720 + PICTURE_PX) * NVDEC_FPS_720P
 
 
@@ -76,10 +76,10 @@ _, ub, uc = g.predicted["uniform"]
 print(f"per-video: {b_pv / 1e6:.1f} MB, {c_pv / 1e3:.2f} s NVDEC / epoch (predicted {pred_b / 1e6:.1f} MB, "
       f"{pred_c / 1e3:.2f} s)")
 print(f"uniform {g_uni:g} s: {b_un / 1e6:.1f} MB, {c_un / 1e3:.2f} s (predicted {ub / 1e6:.1f} MB, {uc / 1e3:.2f} s)")
-print(f"per-video decodes {100 * (1 - c_pv / c_un):.0f}% less at {b_pv / b_un:.2f}x the uniform bake's bytes")
+print(f"per-video decodes {100 * (1 - c_pv / c_un):.0f}% less at {b_pv / b_un:.2f}x the uniform prime's bytes")
 cap = g.budget * sum(v[0] + v[1] / max(fb.Video().candidates) for v in g.curves.values())
 same_b, same_c = g.predicted["per_video_same_bytes"]
-print(f"predicted at the uniform bake's bytes: per-video {same_c / 1e3:.2f} s vs {uc / 1e3:.2f} s")
+print(f"predicted at the uniform prime's bytes: per-video {same_c / 1e3:.2f} s vs {uc / 1e3:.2f} s")
 assert c_pv < c_un and b_pv <= 1.02 * cap, "per-video should decode less within the budget"
 assert same_b <= ub * 1.0001 and same_c <= uc, "per-video at the same bytes should not decode more"
 assert abs(b_pv / pred_b - 1) < 0.1 and abs(c_pv / pred_c - 1) < 0.15, "per-video predictions"
@@ -95,7 +95,7 @@ else:
 objs = ipc.open_file(os.path.join(out_pv, "_forebay", "objects.arrow")).read_all().column(0).to_pylist()
 seen = {}
 for k, r in enumerate(SEL):
-    seen.setdefault(g.gops[r], k)  # baked row k is source row SEL[k]
+    seen.setdefault(g.gops[r], k)  # primed row k is source row SEL[k]
 for gg, r in sorted(seen.items()):
     o, off, ln = (rows_pv.column(f"media.{k}")[r].as_py() for k in ("object", "offset", "len"))
     with open("/" + objs[o].lstrip("/"), "rb") as f:

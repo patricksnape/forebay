@@ -1,5 +1,5 @@
 """Video re-encodes (forebay-encode): NVENC in-process and x264 in the ffmpeg program give the same keyframe grid,
-size and audio, and a bake that re-encodes with either verifies against its source.
+size and audio, and a primed dataset that re-encodes with either verifies against its source.
 GPU: FOREBAY_GPU_TESTS=1, an NVIDIA GPU and ffmpeg with libx264."""
 import os
 import shutil
@@ -52,7 +52,7 @@ def test_encode_video_errors(tmp_path):
 
 
 @pytest.mark.parametrize("encoder", ENCODERS)
-def test_bake_reencode_verifies(tmp_path, encoder):
+def test_prime_reencode_verifies(tmp_path, encoder):
     from forebay.tools import ingest_lance
 
     os.makedirs(tmp_path / "videos")
@@ -60,7 +60,7 @@ def test_bake_reencode_verifies(tmp_path, encoder):
         _clip(str(tmp_path / "videos" / f"{i}.mp4"), hue=40 * i)
     ds = str(tmp_path / "ds.lance")
     ingest_lance.main([ds, str(tmp_path / "videos"), "--seed", "-1"])
-    rep = fb.bake(ds, str(tmp_path / "baked"),
+    rep = fb.prime(ds, str(tmp_path / "primed"),
                   transcode={"media": fb.Video(gop=0.5, encoder=encoder)}, verify=3)
     v = rep.verify["media"]
     assert v["ok"] and v["mode"] == "psnr" and v["rows"] == 3, v

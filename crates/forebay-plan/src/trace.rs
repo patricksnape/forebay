@@ -1,5 +1,5 @@
 //! Trace of an executed plan (feature `arrow`): one Arrow IPC row per item a rank consumed, with the
-//! draws and — once the engine resolved them — the exact times. Input for baking (V1a: rows in plan
+//! draws and — once the engine resolved them — the exact times. Input for priming (V1a: rows in plan
 //! order, transcoded at the resolved spans) and for audits ("what did step 50 000 see?").
 //!
 //! Schema metadata records the plan configuration and the planner version, so a trace says how to

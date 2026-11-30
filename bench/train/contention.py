@@ -98,16 +98,16 @@ def to_model_input(img_u8_nhwc_or_nchw, mean, std):
 
 # --- loaders: each yields (images fp16 NCHW channels_last on the GPU, labels int64 on the GPU)
 
-def forebay_loader(index, batch, res, threads, num_classes, baked=None, jpeg="cpu", jpeg_share=0.25, resize="gpu",
+def forebay_loader(index, batch, res, threads, num_classes, primed=None, jpeg="cpu", jpeg_share=0.25, resize="gpu",
                    prefetch=None):
     import forebay as fb
 
     p = (fb.Pipeline(fb.Plan(fb.Dataset(index), batch=batch, seed=0))
          .image(size=res, scale=(0.08, 1.0), jpeg=fb.Jpeg(jpeg), jpeg_share=jpeg_share, resize=fb.Resize(resize)))  # RRC + flip on decode
-    if baked:                                                 # the same pipeline reading a bake (forebay.bake)
-        from forebay.bake import baked_pipeline
+    if primed:                                                 # the same pipeline reading a primed dataset (forebay.prime)
+        from forebay.priming import primed_pipeline
 
-        p = baked_pipeline(p, baked)
+        p = primed_pipeline(p, primed)
     mean = torch.tensor(MEAN, device="cuda").view(1, 3, 1, 1).half() * 255
     std = torch.tensor(STD, device="cuda").view(1, 3, 1, 1).half() * 255
     tp = p.to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=threads or None, prefetch=prefetch)))
@@ -310,9 +310,9 @@ def time_loader(batches, steps, warmup):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--index", help="forebay dataset (index of the ImageFolder, or a baked set)")
+    ap.add_argument("--index", help="forebay dataset (index of the ImageFolder, or a primed set)")
     ap.add_argument("--folder", help="ImageFolder root (torch DataLoader)")
-    ap.add_argument("--baked", help="forebay bake of --index (loader forebay_baked)")
+    ap.add_argument("--baked", help="forebay prime of --index (loader forebay_baked)")
     ap.add_argument("--beton", help="FFCV .beton (loader ffcv)")
     ap.add_argument("--prefetch", type=int, default=None, help="forebay to_torch(prefetch=): batches produced ahead "
                     "on helper threads (None: the pipeline's default)")
@@ -359,9 +359,9 @@ def main():
             knob = dict(threads=a.threads or None, jpeg=a.jpeg, jpeg_share=a.jpeg_share, resize=a.resize,
                         prefetch=a.prefetch)
         elif name == "forebay_baked":
-            make = lambda: forebay_loader(a.index, a.batch, a.res, a.threads, a.classes, a.baked,  # noqa: E731
+            make = lambda: forebay_loader(a.index, a.batch, a.res, a.threads, a.classes, a.primed,  # noqa: E731
                                           jpeg=a.jpeg, jpeg_share=a.jpeg_share, resize=a.resize, prefetch=a.prefetch)
-            knob = dict(threads=a.threads or None, baked=a.baked, jpeg=a.jpeg, jpeg_share=a.jpeg_share, resize=a.resize,
+            knob = dict(threads=a.threads or None, primed=a.primed, jpeg=a.jpeg, jpeg_share=a.jpeg_share, resize=a.resize,
                         prefetch=a.prefetch)
         elif name == "ffcv":
             make = lambda: ffcv_loader(a.beton, a.batch, a.res, workers, a.classes)  # noqa: E731

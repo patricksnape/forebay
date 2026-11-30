@@ -185,7 +185,7 @@ unit boxes   [[0.0, 0.0, 64.0, 64.0], [64.0, 64.0, 64.0, 64.0]]
 The crop and the resize happen in the colour-conversion pass, so only the pixels you keep are converted.
 NVDEC still decodes whole frames, because the codec has no partial decode. A crop therefore saves
 conversion work, not decode work. To save decode work, cut each track into its own small cropped video and
-bake it. In `faces_star`, the per-track videos hold the face box x 1.2 at 308², about 13% of the source
+prime it. In `faces_star`, the per-track videos hold the face box x 1.2 at 308², about 13% of the source
 pixels. They run at 1,674 clips/s, against 334/s for hybrid decode of the original (`zoo/README.md`).
 
 ### Several sizes: buckets
@@ -224,7 +224,7 @@ There are three levers, and the plan view's `decoded_per_shown` shows the effect
 2. A shorter GOP at encode time shrinks the lead-in, and the file grows.
 3. Both together.
 
-[`forebay.Video`][forebay.Video] is a transcode spec for [`forebay.bake`][forebay.bake]: H.264 with a
+[`forebay.Video`][forebay.Video] is a transcode spec for [`forebay.prime`][forebay.prime]: H.264 with a
 keyframe every `gop` seconds, optionally at a smaller short side.
 [`forebay.choose_gop`][forebay.choose_gop] picks the GOP by measurement rather than by a model. It
 re-encodes a sample of your videos at every candidate GOP, plans your pipeline's own clips over each, and
@@ -246,8 +246,8 @@ GOP selection: 4 videos re-encoded per candidate, 80 planned clips each
   1 s           26 kB     1.06x         12.9          1.61          1.95      1.00
   2 s           25 kB     1.00x         17.4          2.18          2.63      0.50
   chosen: the cheapest decode within 1.3x the smallest re-encode's bytes
-baked,  GOP 0.5 s, RANDOM  : 1.34 frames decoded per frame shown
-baked,  GOP 0.5 s, KEYFRAME: 1.0 frames decoded per frame shown
+primed,  GOP 0.5 s, RANDOM  : 1.34 frames decoded per frame shown
+primed,  GOP 0.5 s, KEYFRAME: 1.0 frames decoded per frame shown
 ```
 
 The toy source has a 2 s GOP, so random starts decode 2.05 frames per frame shown. Re-encoding at 0.5 s
@@ -258,9 +258,9 @@ keyframe-aligned pipelines, `forebay.Video(min_starts_per_s=)` (default 1.0 for 
 from choosing a GOP that makes starts too coarse. The bytes column is for tiny 128 x 128 toy clips, and
 real numbers depend on the content. `explain` quotes +33% bytes for a 0.5 s GOP on K400 at 320p, CRF 20.
 
-`forebay.bake(src, out, transcode={"media": forebay.Video(gop=forebay.Gop.AUTO, pipeline=pipe)})` runs the
+`forebay.prime(src, out, transcode={"media": forebay.Video(gop=forebay.Gop.AUTO, pipeline=pipe)})` runs the
 choice and the re-encode in one go. `forebay.Gop.PER_VIDEO` chooses one GOP per video under the same byte
-budget. [Baking](../concepts/bake.md) covers the rest of `bake`: ordering, resume and verification. To
+budget. [Priming](../concepts/priming.md) covers the rest of `prime`: ordering, resume and verification. To
 re-encode on the way into a Lance dataset instead, run
 `python -m forebay.tools.ingest_lance OUT DIR --gop 0.5` ([Getting data in](ingest.md)).
 

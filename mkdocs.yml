@@ -93,7 +93,7 @@ nav:
       - The manifest: concepts/manifest.md
       - Shuffling and IO cost: concepts/shuffle.md
       - Sampling and balance: concepts/sampling.md
-      - Baking: concepts/bake.md
+      - Priming: concepts/priming.md
       - Tuning: concepts/tuning.md
       - Explain and check: concepts/explain.md
       - Memory and caching: concepts/memory.md
@@ -140,7 +140,7 @@ nav:
       - Plan and sampling: reference/plan.md
       - Augmentation: reference/augment.md
       - Text: reference/text.md
-      - Bake and tuning: reference/bake.md
+      - Priming and tuning: reference/priming.md
       - Lance datasets: reference/lance.md
       - Diagnostics: reference/diagnostics.md
       - Options: reference/options.md

@@ -28,13 +28,13 @@ The canonical loader is `core/utils/augmentor.py` from princeton-vl/RAFT, with i
 | Sintel batches: symmetric samples share one jitter, boxes only in img2 with one colour, img1 untouched | | yes |
 
 ## Throughput
-The workload is Sintel pairs with flow at batch 6. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Baked + tuned" is forebay on data prepared with [`bake_for`][forebay.bake_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is Sintel pairs with flow at batch 6. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
-| canonical (RAFT FlowDataset, 12 workers) | as-is | baked + tuned |
+| canonical (RAFT FlowDataset, 12 workers) | as-is | primed + tuned |
 |---|---|---|
 | 58/s | 640/s (x11.1) | 1,110/s (x19.2) |
 
-As-is, the loader is bound by PNG decode on the CPU. Baked to FBZC storage, it is GPU-bound on the augment and warp kernels and on PCIe.
+As-is, the loader is bound by PNG decode on the CPU. Primed to FBZC storage, it is GPU-bound on the augment and warp kernels and on PCIe.
 
 ## Caveats
 - In symmetric samples RAFT jitters the stacked pair, so its contrast uses the pair's mean. forebay applies the same factors to each frame, so its contrast uses each frame's own mean.

@@ -1,6 +1,6 @@
 //! Python bindings (`forebay._forebay.lance`, wrapped by `forebay.lance`): Lance datasets for forebay without pylance.
 //! Columns cross as forebay-columns' buffer tuples. Writes stream: `Writer.write` hands each batch to a writer
-//! thread that runs `Dataset::write`, so a bake of any size holds a few batches at a time.
+//! thread that runs `Dataset::write`, so a primed dataset of any size holds a few batches at a time.
 use crate::{BuildOptions, build};
 use arrow::array::{Array, ArrayRef, RecordBatch, RecordBatchReader, StringArray, StructArray};
 use arrow::datatypes::{DataType, Field, Fields, Schema, SchemaRef};

@@ -1,5 +1,5 @@
 """GETs a plan issues (forebay ImageLane.read_plan: no IO) for workloads and alternatives:
-cross-batch merge windows, block shuffles, a baked layout. python -m loadbench.read_plans"""
+cross-batch merge windows, block shuffles, a primed layout. python -m loadbench.read_plans"""
 import os
 
 from loadbench.loaders import flow, forebay_images, tracking
@@ -30,7 +30,7 @@ def report(title, gen, batch, alts=()):
         for w in (1, 4, 16):
             row(f"shuffle {sh}, window {w}", lane.read_plan(STEPS, shuffle=sh, window=w))
     r = lane.read_plan(STEPS)
-    print(f"| baked (rows in plan order) | {r['baked_gets'] / r['steps']:.1f} | {r['baked_gets'] / r['samples']:.2f} | "
+    print(f"| primed (rows in plan order) | {r['baked_gets'] / r['steps']:.1f} | {r['baked_gets'] / r['samples']:.2f} | "
           f"{r['reads'] / r['baked_gets']:.1f} | {r['bytes'] / r['baked_gets'] / 1e6:.2f} | 0 |")
 
 

@@ -1,5 +1,5 @@
-"""Bake: the Sintel view (index_table pairs: frames shared between pairs, flow shared by clean /
-final) into Lance with every unique blob once; batches of the baked dataset == the view's
+"""Prime: the Sintel view (index_table pairs: frames shared between pairs, flow shared by clean /
+final) into Lance with every unique blob once; batches of the primed dataset == the view's
 (storage order); grouped by scene with PNG -> FBZC: the same pixels (lossless) read as FBZC.
 python bench/spec/check_bake.py SINTEL_TRAINING SCRATCH MANIFEST_BIN"""
 import glob
@@ -25,7 +25,7 @@ for pas in ("clean", "final"):
                          "flow": os.path.join(train, "flow", scene, os.path.basename(fr[i])[:-4] + ".flo")})
 fb.index.table(src, rows, files={"img1": fb.index.File(), "img2": fb.index.File(),
                               "flow": fb.index.File(offset=12, kind=fb.Kind(fb.Codec.RAW, fb.Role.VECTOR_FIELD, fb.DType.FLOAT32, (436, 1024, 2)))})
-print(fb.bake(src, os.path.join(scratch, "unused"), dry_run=True).text())
+print(fb.prime(src, os.path.join(scratch, "unused"), dry_run=True).text())
 
 
 def take(uri, fmt=fb.ImageFormat.AUTO, n=4, **plan):
@@ -42,13 +42,13 @@ def take(uri, fmt=fb.ImageFormat.AUTO, n=4, **plan):
 
 
 out1 = os.path.join(scratch, "sintel-baked")
-rep = fb.bake(src, out1, manifest_bin=mbin)
+rep = fb.prime(src, out1, manifest_bin=mbin)
 print(rep.text())
 a, b = take(src), take(out1)
-assert all(torch.equal(x[k], y[k]) for x, y in zip(a, b) for k in ("img1", "img2", "flow")), "baked != view"
-print("storage-order bake: batches == the view (img1, img2, flow)")
+assert all(torch.equal(x[k], y[k]) for x, y in zip(a, b) for k in ("img1", "img2", "flow")), "primed != view"
+print("storage-order prime: batches == the view (img1, img2, flow)")
 out2 = os.path.join(scratch, "sintel-baked-fbzc")
-rep2 = fb.bake(src, out2, order="scene", transcode={"img1": "fbzc", "img2": "fbzc"}, manifest_bin=mbin)
+rep2 = fb.prime(src, out2, order="scene", transcode={"img1": "fbzc", "img2": "fbzc"}, manifest_bin=mbin)
 print(rep2.text())
 ks = fb.kinds(out2)
 assert ks["img1"].codec is fb.Codec.FBZC and ks["flow"].role is fb.Role.VECTOR_FIELD
@@ -56,7 +56,7 @@ attrs = fb.attributes(fb.Dataset(out2))
 names = attrs.names["scene"]
 sc = [names[i] for i in attrs["scene"]]
 assert sc == sorted(sc), "not grouped by scene"
-# Same rows: look the view's rows up by key (`source` = img1 path) in the baked order.
+# Same rows: look the view's rows up by key (`source` = img1 path) in the primed order.
 import pyarrow.ipc as ipc  # noqa: E402
 
 key_b = _read_rows(os.path.join(out2, "_forebay")).column("source").to_pylist()
@@ -73,18 +73,18 @@ for x in fz:
             assert torch.equal(x["img1"][j], by_src[s][0]) and torch.equal(x["flow"][j], by_src[s][1])
             checked += 1
 assert checked > 0
-print(f"scene-grouped FBZC bake: {checked} samples == the view's (lossless), kinds {ks['img1'].codec}")
+print(f"scene-grouped FBZC prime: {checked} samples == the view's (lossless), kinds {ks['img1'].codec}")
 # Plan order: rows in the order a pipeline's epoch 0 first reads them.
 pp = fb.Pipeline(fb.Plan(fb.Dataset(src), batch=4, seed=5)).image(column="img1", size=(436, 1024), crop=fb.Crop.NONE)
 out3 = os.path.join(scratch, "sintel-baked-plan")
-fb.bake(src, out3, order=pp, columns=["img1"], manifest_bin=mbin)
+fb.prime(src, out3, order=pp, columns=["img1"], manifest_bin=mbin)
 first = []
 for r in pp.plan_view(steps=10).samples["row"].tolist():
     if r not in first:
         first.append(r)
 key_p = _read_rows(os.path.join(out3, "_forebay")).column("source").to_pylist()
-assert key_p[:len(first)] == [key_s[r] for r in first], "plan-order bake order"
-print("plan-order bake: rows in the plan's first-use order")
+assert key_p[:len(first)] == [key_s[r] for r in first], "plan-order prime order"
+print("plan-order prime: rows in the plan's first-use order")
 for d in (src, out1, out2, out3):
     shutil.rmtree(d, ignore_errors=True)
 print("ok")

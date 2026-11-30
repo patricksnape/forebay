@@ -35,7 +35,7 @@ def pipeline(
             interpolation=forebay.Interpolation.BICUBIC,
         )
     # The tokenizer runs in worker processes. On the consumer's thread its 20 ms per batch capped
-    # the baked loader near 9k samples/s.
+    # the primed loader near 9k samples/s.
     return (
         p.augment(forebay.Normalize(MEAN, STD))
         .text(column, *ops, tokenizer=tokenizer)

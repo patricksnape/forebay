@@ -1501,7 +1501,7 @@ mod tests {
                 policy: Policy::Carry,
             },
         ] {
-            // Groups aligned to blocks (as a bake lays them out) and a pool holding more groups than
+            // Groups aligned to blocks (as a primed dataset lays them out) and a pool holding more groups than
             // a batch needs (Distinct: 16, PerBatch: 4): rules hold within residency.
             let p = plan(2000, 40, None, 1, 1024, rule.clone());
             let st = p.epoch_stats(0);

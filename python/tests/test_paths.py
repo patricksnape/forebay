@@ -1,4 +1,4 @@
-"""Datasets indexed, opened and baked through paths relative to the current directory read the same bytes
+"""Datasets indexed, opened and primed through paths relative to the current directory read the same bytes
 as through absolute ones (forebay._paths.location: local paths resolve once, where they enter the API).
 CPU only (Python stage)."""
 import os

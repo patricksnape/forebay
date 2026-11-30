@@ -39,7 +39,7 @@ CASES = {
     "video": (["spdl-cpu8", "spdl-nvdec", "forebay-nvdec", "forebay-hybrid", "forebay-baked"], "frames/s", 200, 10),
     "vcls": (["spdl", "forebay", "forebay-hybrid", "forebay-baked"], "clips/s", 160, 10),
 }
-BAKED = os.path.expanduser("~/.cache/claude-scratch/baked")  # forebay-baked: fb.bake_for + fb.tune, cached
+BAKED = os.path.expanduser("~/.cache/claude-scratch/baked")  # forebay-baked: fb.prime_for + fb.tune, cached
 MANIFEST_BIN = os.path.expanduser("~/git/forebay/target/release/forebay-manifest")
 
 
@@ -69,32 +69,32 @@ def source_pipe(case, data, decode=None):
 
 
 def prepare(case, data, store=None):
-    """What a downstream user does: bake_for the pipeline, tune the baked pipeline, save both. store: a
-    BakeStore name (CLI)."""
+    """What a downstream user does: prime_for the pipeline, tune the primed pipeline, save both. store: a
+    PrimeStore name (CLI)."""
     import forebay as fb
 
-    store = fb.BakeStore(store or "compact")
-    out = os.path.join(BAKED, case + ("-output" if store is fb.BakeStore.OUTPUT else ""))
+    store = fb.PrimeStore(store or "compact")
+    out = os.path.join(BAKED, case + ("-output" if store is fb.PrimeStore.OUTPUT else ""))
     if os.path.exists(os.path.join(out, "tuning.json")):
         return
     pipe = source_pipe(case, data)
-    if os.path.exists(os.path.join(out, "_forebay", "rows.arrow")):  # baked before: tune only
-        from forebay.bake import baked_pipeline
+    if os.path.exists(os.path.join(out, "_forebay", "rows.arrow")):  # primed before: tune only
+        from forebay.priming import primed_pipeline
 
-        tr = fb.tune(baked_pipeline(pipe, out), batches=60 if case != "image" else 150, repeats=2, min_gain=0.05)
+        tr = fb.tune(primed_pipeline(pipe, out), batches=60 if case != "image" else 150, repeats=2, min_gain=0.05)
         print(tr.text(), flush=True)
-        tr.tuning.save(os.path.join(out, "tuning.json"), note="fb.tune on the bake_for pipeline")
+        tr.tuning.save(os.path.join(out, "tuning.json"), note="fb.tune on the prime_for pipeline")
         return
     os.environ["PATH"] = os.path.dirname(MANIFEST_BIN) + os.pathsep + os.environ["PATH"]  # choose_gop
     rows = range(200) if case == "video" else None
     t = time.monotonic()
-    rep = fb.bake_for(pipe, out, rows=rows, manifest_bin=MANIFEST_BIN, tmpdir=BAKED, verify=8, store=store)
+    rep = fb.prime_for(pipe, out, rows=rows, manifest_bin=MANIFEST_BIN, tmpdir=BAKED, verify=8, store=store)
     bake_s = time.monotonic() - t
     print(rep.text(), flush=True)
     tr = fb.tune(rep.pipeline, batches=60 if case != "image" else 150, repeats=2, min_gain=0.05)
     print(tr.text(), flush=True)
-    tr.tuning.save(os.path.join(out, "tuning.json"), note=f"fb.tune on the bake_for pipeline; bake {bake_s:.0f} s")
-    with open(os.path.join(out, "bake.txt"), "w") as f:
+    tr.tuning.save(os.path.join(out, "tuning.json"), note=f"fb.tune on the prime_for pipeline; prime {bake_s:.0f} s")
+    with open(os.path.join(out, "prime.txt"), "w") as f:
         f.write(rep.text() + "\n" + tr.text() + f"\nbake time {bake_s:.0f} s\n")
 
 
@@ -120,7 +120,7 @@ def loader(case, which, data):
             return iter(p.get_iterator()), lambda x: x.shape[0], lambda: ctx.__exit__(None, None, None)
         pipe = source_pipe(case, data)
         if which.startswith("forebay-baked"):
-            pipe = baked(case, data, "output" if which.endswith("-output") else "compact")
+            pipe = primed(case, data, "output" if which.endswith("-output") else "compact")
         return iter(pipe), lambda b: b[1]["image"].shape[0], lambda: None
     if case == "video":
         if which.startswith("spdl"):
@@ -131,7 +131,7 @@ def loader(case, which, data):
             ctx = p.auto_stop()
             ctx.__enter__()
             return iter(p.get_iterator()), lambda x: x.shape[0], lambda: ctx.__exit__(None, None, None)
-        pipe = baked(case, data) if which == "forebay-baked" else source_pipe(case, data, which.split("-")[1])
+        pipe = primed(case, data) if which == "forebay-baked" else source_pipe(case, data, which.split("-")[1])
         return iter(pipe), lambda b: int((b[1]["frame"][0] >= 0).sum()), lambda: None
     if case == "vcls":
         sys.path.insert(0, SPDL)
@@ -151,7 +151,7 @@ def loader(case, which, data):
         elif which == "forebay-baked":
             from video_classification_forebay import as_spdl_batches
 
-            it = iter(as_spdl_batches(baked(case, data)))
+            it = iter(as_spdl_batches(primed(case, data)))
         else:
             it = iter(V.spdl_loader(a) if which == "spdl" else V.forebay_loader(a))
         return it, lambda b: b["video"].shape[0], lambda: None
@@ -210,14 +210,14 @@ def resident(d) -> float:
     return res / max(tot, 1)
 
 
-def baked(case, data, store=None):
-    """The case's pipeline on its bake_for bake, with the saved fb.tune result."""
+def primed(case, data, store=None):
+    """The case's pipeline on its prime_for prime, with the saved fb.tune result."""
     import forebay as fb
-    from forebay.bake import baked_pipeline
+    from forebay.priming import primed_pipeline
 
-    store = fb.BakeStore(store or "compact")
-    out = os.path.join(BAKED, case + ("-output" if store is fb.BakeStore.OUTPUT else ""))
-    return baked_pipeline(source_pipe(case, data), out).tuned(fb.Tuning.load(os.path.join(out, "tuning.json")))
+    store = fb.PrimeStore(store or "compact")
+    out = os.path.join(BAKED, case + ("-output" if store is fb.PrimeStore.OUTPUT else ""))
+    return primed_pipeline(source_pipe(case, data), out).tuned(fb.Tuning.load(os.path.join(out, "tuning.json")))
 
 
 def run(case, which, data):
@@ -373,8 +373,8 @@ def main():
         if not ahead and quiet["quiet"]:
             failed.append(f"spdl/{case} (forebay behind)")
         print(f"{case:6s} best forebay / best SPDL: same data {fb_raw / sp_best:.2f}x"
-              + (f", forebay-baked (bake_for + tune) {res['forebay-baked'][0] / sp_best:.2f}x" if "forebay-baked" in res else "")
-              + (f", output bake {res['forebay-baked-output'][0] / sp_best:.2f}x" if "forebay-baked-output" in res else "")
+              + (f", forebay-baked (prime_for + tune) {res['forebay-baked'][0] / sp_best:.2f}x" if "forebay-baked" in res else "")
+              + (f", output prime {res['forebay-baked-output'][0] / sp_best:.2f}x" if "forebay-baked-output" in res else "")
               + f"; first batch {fb_t:.2f} s vs {sp_t:.2f} s" + ("" if ahead else "  FOREBAY BEHIND"), flush=True)
     print(f"machine {mach}, commit {commit}{' (dirty)' if dirty else ''}; "
           + (f"FAILED: {', '.join(failed)}" if failed else "forebay ahead everywhere, no regressions"))

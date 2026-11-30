@@ -1,13 +1,13 @@
-"""GOP selection for video bakes: pick the keyframe interval from how a pipeline reads its clips.
+"""GOP selection for video primes: pick the keyframe interval from how a pipeline reads its clips.
 
     spec = forebay.Video(gop=forebay.Gop.AUTO, pipeline=pipe)          # or gop=0.5 (seconds), short_side=320
-    report = forebay.choose_gop(pipe, spec)                    # the table, without baking
-    forebay.bake(src, out, transcode={"media": spec})          # re-encodes media, rebuilds media_index
+    report = forebay.choose_gop(pipe, spec)                    # the table, without priming
+    forebay.prime(src, out, transcode={"media": spec})          # re-encodes media, rebuilds media_index
 
 Short GOPs cut decode (a random clip start decodes from the keyframe before it; clips spanning
 several groups decode each from its keyframe) but cost bytes (more intra frames). The trade-off
 depends on the clips (frames, stride / fps / spread, align) and on the encoder, so it is measured,
-not modelled: `sample` videos of the dataset are re-encoded at every candidate GOP with the bake's
+not modelled: `sample` videos of the dataset are re-encoded at every candidate GOP with the primed dataset's
 settings, and the pipeline's own planner (plan_view(resolve=True), exact decoded counts from the
 media: B-frames it skips included) plans `steps` of the same clips over each. The choice: the
 cheapest decode (frames x (fixed + pixels): NVDEC cost) whose bytes stay within `budget` x the
@@ -36,19 +36,19 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class Video:
-    """A video transcode for [`forebay.bake`][forebay.bake]: H.264 with a keyframe every `gop` seconds.
+    """A video transcode for [`forebay.prime`][forebay.prime]: H.264 with a keyframe every `gop` seconds.
 
     A short GOP cuts decode (a random clip start decodes from the keyframe before it) but costs
     bytes (more intra frames); see `choose_gop`, which measures the trade-off for the pipeline.
 
     ```python
     spec = forebay.Video(gop=forebay.Gop.AUTO, pipeline=pipe)    # or gop=0.5 (seconds), short_side=320
-    forebay.bake(src, out, transcode={"media": spec})       # re-encodes media, rebuilds media_index
+    forebay.prime(src, out, transcode={"media": spec})       # re-encodes media, rebuilds media_index
     ```
 
     Args:
         gop: Keyframe interval: seconds; `forebay.Gop.AUTO` (one GOP for the dataset: `choose_gop` for
-            `pipeline`, default the bake's order pipeline); `forebay.Gop.PER_VIDEO` (one per video:
+            `pipeline`, default the primed dataset's order pipeline); `forebay.Gop.PER_VIDEO` (one per video:
             `choose_per_video`, under the same byte budget); `{source row: seconds}`; or `None` (the
             encoder's own).
         short_side: Short side of the encode in pixels (`None`: kept).
@@ -66,7 +66,7 @@ class Video:
             GOP also bounds start-point variety: candidates must give at least this many keyframes per
             second (measured on the encoded sample). `None`: 1.0 for keyframe-aligned pipelines, no
             constraint otherwise.
-        pipeline: The pipeline whose clips the GOP is chosen for (`None`: the bake's `order`
+        pipeline: The pipeline whose clips the GOP is chosen for (`None`: the primed dataset's `order`
             pipeline).
         workers: Encode threads.
 
@@ -195,7 +195,7 @@ def _video_spec(pipe: "Pipeline", column: str | None) -> "_Video":
 
 
 def _pick_rows(n: int, sample: int, among: Iterable[int] | None = None) -> list[int]:
-    """Rows spread over the dataset, or over `among` (the rows a bake writes; deterministic)."""
+    """Rows spread over the dataset, or over `among` (the rows a primed dataset writes; deterministic)."""
     pool = np.arange(n) if among is None else np.sort(np.asarray(list(among), np.int64))
     k = min(sample, len(pool))
     return sorted(set(pool[np.linspace(0, len(pool) - 1, k).round().astype(int)].tolist()))
@@ -203,7 +203,7 @@ def _pick_rows(n: int, sample: int, among: Iterable[int] | None = None) -> list[
 
 def _extract(src_uri: str, objs: Sequence[str], rows_tbl: "Table", col: str, rows: Sequence[int], endpoint: str | None,
              tmp: str) -> list[str]:
-    from forebay.bake import _obj_uri
+    from forebay.priming import _obj_uri
     from forebay.tools import _manifest as M
 
     o = np.asarray(rows_tbl[f"{col}.object"])
@@ -291,13 +291,13 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
     several groups decode each from its keyframe) but cost bytes (more intra frames). The trade-off
     depends on the clips (frames, stride / fps / spread, align) and on the encoder, so it is
     measured, not modelled: `spec.sample` videos are re-encoded at every candidate GOP with the
-    bake's settings, and the pipeline's own planner (`plan_view(resolve=True)`, exact decoded counts
+    prime's settings, and the pipeline's own planner (`plan_view(resolve=True)`, exact decoded counts
     from the media, B-frames it skips included) plans `spec.steps` of the same clips over each. The
     choice is the cheapest decode (frames x (fixed + pixels): NVDEC cost) whose bytes stay within
     `spec.budget` x the smallest re-encode's; ties go to the longer GOP.
 
     ```python
-    report = forebay.choose_gop(pipe, forebay.Video(gop=forebay.Gop.AUTO, pipeline=pipe))   # the table, without baking
+    report = forebay.choose_gop(pipe, forebay.Video(gop=forebay.Gop.AUTO, pipeline=pipe))   # the table, without priming
     print(report.text())
     ```
 
@@ -307,7 +307,7 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
         src: Dataset to sample (default: `pipe`'s source).
         tmpdir: Scratch directory for the re-encodes (default: the system temp directory).
         endpoint: Object-store endpoint (default: the source's).
-        rows: Dataset rows to sample from; a bake passes the rows it writes. Default: all.
+        rows: Dataset rows to sample from; a primed dataset passes the rows it writes. Default: all.
         column: The video column to measure (one of the pipeline's `.video(column=)`); `None`: the first.
 
     Returns:
@@ -454,7 +454,7 @@ def choose_per_video(pipe: "Pipeline", spec: Video, src_uri: str, rows: Sequence
     """Choose one GOP per video.
 
     Every video is encoded at the shortest and the longest candidate GOP (probes, kept in `work` for
-    the bake to reuse); the pipeline's planner measures each probe's decode per clip exactly; per
+    the primed dataset to reuse); the pipeline's planner measures each probe's decode per clip exactly; per
     video, bytes(g) = a + k / g and decode(g) is linear in g through the two probes (both hold on
     K400 to ~1%). The allocation minimises sum(uses x decode) with sum(bytes) <= budget x sum(bytes
     at the longest GOP) (a Lagrangian sweep over the candidates); uses = the plan's expected clips
@@ -472,7 +472,7 @@ def choose_per_video(pipe: "Pipeline", spec: Video, src_uri: str, rows: Sequence
 
     Returns:
         `(PerVideoReport, probes)`: `probes` maps `(gop, row)` to the path of the probe encode for the
-        bake to reuse.
+        prime to reuse.
 
     Raises:
         RuntimeError: x264 and `spec.ffmpeg` is not available.

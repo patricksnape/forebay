@@ -59,9 +59,9 @@ with its wire name parses it, as in `forebay.Crop("center")`.
 
 ::: forebay.options.BlobFilter
 
-::: forebay.options.BakeOrder
+::: forebay.options.PrimeOrder
 
-::: forebay.options.BakeStore
+::: forebay.options.PrimeStore
 
 ::: forebay.options.Reads
 

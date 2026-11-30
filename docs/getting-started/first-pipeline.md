@@ -138,4 +138,4 @@ f.gain, f.kind                 # its estimated speedup (orders the findings), an
 
 When the loop did not wait, `loader_bound` is `False` and the report says there is nothing to change.
 [Choosing settings](../concepts/performance.md#find-the-bottleneck-then-remove-it) describes the loop of
-explain, tune and bake, and [Explain and check](../concepts/explain.md) lists every finding.
+explain, tune and prime, and [Explain and check](../concepts/explain.md) lists every finding.

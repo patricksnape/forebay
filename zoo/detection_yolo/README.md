@@ -28,12 +28,12 @@ Gaps:
 
 Bench (`python zoo/detection_yolo/prepare.py LVIS_INDEX LVIS_JSON YOLO_DIR`, then
 `bench.py LVIS_INDEX LVIS_JSON YOLO_DIR`): ultralytics' own build_yolo_dataset / build_dataloader
-(default training hyperparameters) on the same JPEGs vs forebay as-is and baked + tuned.
+(default training hyperparameters) on the same JPEGs vs forebay as-is and primed + tuned.
 
 - FIXED (found by the bench): the mosaic kernel located each tap's patch per channel (48 masked
   gathers a pixel; now 12) and ran its coordinates in float64 (1/32 rate on consumer GPUs): 5.2 ->
   1.2 ms per 16 x 640^2 batch (vs ultralytics: 0.0005 levels mean).
-- FIXED: bakes renumber rows; side tables keyed by row (these boxes) read forebay.source_rows (the
-  bake's `source_row` column). Short-edge resizes bake at the largest short side / long-side cap
+- FIXED: primes renumber rows; side tables keyed by row (these boxes) read forebay.source_rows (the
+  prime's `source_row` column). Short-edge resizes prime at the largest short side / long-side cap
   (was 1.43 x the output's short side: 928 for 640).
 

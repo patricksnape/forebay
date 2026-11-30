@@ -6,7 +6,7 @@
         python   DS    python stage blobs=fb.Blobs.VIEW over latents (host only) -> % of host memcpy
         patches  DS    patches lane (spleen-raw), delivered float32        -> % of pinned H2D (and source GB/s)
         sintel   DIR   img1 + img2 PNG + flow                             -> samples/s (CPU-bound)
-        sintel-fbzc DIR  the same view baked once to FBZC images (--decompress gpu|cpu)
+        sintel-fbzc DIR  the same view primed once to FBZC images (--decompress gpu|cpu)
         roof     DIR   this machine's ceilings: pinned H2D (torch), page cache -> L3-sized buffer
                        (what streaming lanes can reach) and -> cold memory (what lanes that hand whole
                        blobs to Python can reach), over the files under DIR (warm), 1-8 threads
@@ -32,7 +32,7 @@ import torch
 # dropped from the page cache before a run, so the measured one stays resident.
 HARNESS_DATA = [os.path.expanduser("~/.cache/claude-scratch/" + d) for d in (
     "datasets/latents", "datasets/flow/sintel", "datasets/medical", "datasets/in500", "datasets/k400",
-    "baked", "roofline-sintel-fbzc")]
+    "primed", "roofline-sintel-fbzc")]
 RESIDENT = [None]
 
 
@@ -171,7 +171,7 @@ def main():
     ap.add_argument("--host", type=float, default=8.4, help="page cache -> cold memory GB/s (roof)")
     ap.add_argument("--shuffle", default="global")
     ap.add_argument("--decompress", default="auto", help="sintel-fbzc: gpu (nvCOMP) / cpu / auto")
-    ap.add_argument("--chunk-kb", type=int, default=8, help="sintel-fbzc: FBZC frame size of the bake")
+    ap.add_argument("--chunk-kb", type=int, default=8, help="sintel-fbzc: FBZC frame size of the primed dataset")
     a = ap.parse_args()
     if a.workload == "roof":
         r = roof(a.data)
@@ -226,15 +226,15 @@ def main():
         root, paths = sintel_view(a.data, a.scratch, False)
         fmt = dict(staging_mb=96)
         if a.workload == "sintel-fbzc":
-            baked = os.path.join(a.scratch, "roofline-sintel-fbzc" + ("" if a.chunk_kb == 8 else f"-{a.chunk_kb}k"))
-            if not os.path.exists(os.path.join(baked, "_forebay", "rows.arrow")):
+            primed = os.path.join(a.scratch, "roofline-sintel-fbzc" + ("" if a.chunk_kb == 8 else f"-{a.chunk_kb}k"))
+            if not os.path.exists(os.path.join(primed, "_forebay", "rows.arrow")):
                 import shutil
 
                 spec = fb.Image(fb.Codec.FBZC, chunk_kb=a.chunk_kb)
-                print(fb.bake(root, baked, transcode={"img1": spec, "img2": spec},
+                print(fb.prime(root, primed, transcode={"img1": spec, "img2": spec},
                               manifest_bin=shutil.which("forebay-manifest") or os.path.expanduser(
                                   "~/git/forebay/target/release/forebay-manifest")).text())
-            root, paths = baked, files_of(os.path.join(baked, "blobs.lance"))
+            root, paths = primed, files_of(os.path.join(primed, "blobs.lance"))
             fmt.update(format=fb.ImageFormat.FBZC, decompress=a.decompress)
         warm(paths)
         it = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=a.batch, shuffle=a.shuffle))

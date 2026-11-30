@@ -1,95 +1,96 @@
-# Baking
+# Priming
 
 A dataset is stored the way it was collected: full-resolution files in whatever codec they came in, in an
-order that has nothing to do with how training reads them. **Baking** rewrites it once, in the order,
+order that has nothing to do with how training reads them. **Priming** rewrites it once, in the order,
 resolution and codec that a given pipeline reads. Training then reads fewer, larger pieces that are cheaper
-to decode. Bake when [`Pipeline.explain`][forebay.Pipeline.explain] says the loader is bound by JPEG or PNG
+to decode. Prime when [`Pipeline.explain`][forebay.Pipeline.explain] says the loader is bound by JPEG or PNG
 decode or by the number of reads ([Explain and check](explain.md)), and the pipeline is not going to change
 much.
 
-A baked dataset is an ordinary forebay dataset. `forebay.Dataset("out/")` opens it, and every lane reads it.
-Baking is optional: every other page of this site works on the data as it is.
+A primed dataset is an ordinary forebay dataset. `forebay.Dataset("out/")` opens it, and every lane reads it.
+Priming is optional: every other page of this site works on the data as it is.
 
-## The smallest bake
+## Priming in one call
 
-[`forebay.bake_for`][forebay.bake_for] bakes the pipeline's own dataset for that pipeline and returns a
-[`BakeReport`][forebay.bake.BakeReport]. Its `pipeline` attribute is the same pipeline, reading the bake.
+[`forebay.prime_for`][forebay.prime_for] primes the pipeline's own dataset for that pipeline and returns a
+[`PrimeReport`][forebay.priming.PrimeReport]. Its `pipeline` attribute is the same pipeline, reading the primed dataset.
 
 ```python
---8<-- "snippets/bake_for.py"
+--8<-- "snippets/prime_for.py"
 ```
 
 ```text
---8<-- "snippets/output/bake_for.txt"
+--8<-- "snippets/output/prime_for.txt"
 ```
 
 What happened:
 
-- [`forebay.plan_bake`][forebay.plan_bake] chose the transcode for the image column. The pipeline crops
+- [`forebay.plan_prime`][forebay.plan_prime] chose the transcode for the image column. The pipeline crops
   randomly, so the images are kept at a short side of 320 for a 224 output, which leaves 1.43x headroom
   for the crop.
-- The rows were written into `data/baked/blobs.lance` in the order that the pipeline's epoch 0 reads them,
-  so the baked dataset's reads are contiguous. The same epoch takes 256 GETs in place, one per file, and one
-  read of the baked file. These counts come from `plan_view`, which does no IO
-  ([Querying the plan](../guides/plan-view.md)). On this small toy set the bake is 2.0 MB against the
+- The rows were written into Arrow files under `data/primed/data/` in the order that the pipeline's epoch 0
+  reads them, so the primed dataset's reads are contiguous. The same epoch takes 256 GETs in place, one per file, and one
+  read of the primed file. These counts come from `plan_view`, which does no IO
+  ([Querying the plan](../guides/plan-view.md)). On this small toy set the primed dataset is 2.2 MB against the
   source's 1.5 MB; what matters is the request count.
-- `verify=8` decoded eight sampled rows from both the source and the bake and compared them. A lossy
+- `verify=8` decoded eight sampled rows from both the source and the primed dataset and compared them. A lossy
   transcode is compared by PSNR, a lossless one by exact pixels.
-- The bake also chose and measured a read plan: reading blocks rather than single items ran at 51,013
-  samples/s against 44,589/s on this machine. This changes the order inside a window, and each sample is
+- The primed dataset also chose and measured a read plan: reading blocks rather than single items ran at 52,159
+  samples/s against 48,754/s on this machine. This changes the order inside a window, and each sample is
   still seen once per epoch.
 
-The bake has two parts. `OUT/blobs.lance` holds every unique blob once, in read order, with a row's columns
-side by side. `OUT/_forebay` is the manifest: the rows in their new order, their scalar columns and kinds,
-and `source_row`. The output may be a local directory or an `s3://` prefix, with `endpoint=` for the store.
+The primed dataset has two parts. `OUT/data/` holds the media as Arrow IPC files, rows in read order, in row
+groups sized to the plan's read unit: each record batch is one group, and each column of a batch is one
+contiguous range. A value several rows use is stored once, at its first use. `OUT/_forebay` is the manifest:
+the rows in their new order, where their media are, their scalar columns and kinds, and `source_row`. The output may be a local directory or an `s3://` prefix, with `endpoint=` for the store.
 
-## What bake_for chooses
+## What prime_for chooses
 
-[`forebay.plan_bake`][forebay.plan_bake] returns `(specs, lane, notes)` without writing anything: the
-transcode for each column, the lane settings that change when reading the bake, and the reasons.
+[`forebay.plan_prime`][forebay.plan_prime] returns `(specs, lane, notes)` without writing anything: the
+transcode for each column, the lane settings that change when reading the primed dataset, and the reasons.
 
-| Source pipeline | What the bake stores |
+| Source pipeline | What the primed dataset stores |
 |---|---|
 | Random crops (`RANDOM_RESIZED`, the default) | the image at short side `max(256, 1.43 x output)`, rounded to 32, so crops still have pixels to choose from |
-| Deterministic resize (`Crop.CENTER` with `crop_resize`, `Crop.NONE`) | the image at exactly the size the lane would resize it to, so the baked lane copies pixels 1:1 (a geometry, below) |
+| Deterministic resize (`Crop.CENTER` with `crop_resize`, `Crop.NONE`) | the image at exactly the size the lane would resize it to, so the primed lane copies pixels 1:1 (a geometry, below) |
 | Short-edge resizes (`Crop.SHORT_EDGE`, for detection) | the largest short side the lane can ask for, with the long side capped |
 | Video | H.264 with short side equal to the output (x1.43 with crop jitter), and a keyframe interval measured for the clips |
 
 When the source is lossless, the codec is FBZC, which is lossless and decoded on the GPU with nvCOMP, so the
-pixels do not change. For a lossy source, `bake_for` bakes a sample both ways and runs the pipeline on each.
+pixels do not change. For a lossy source, `prime_for` primes a sample both ways and runs the pipeline on each.
 Which of GPU FBZC and CPU or GPU JPEG is faster depends on the GPU, the cores and the image sizes. On the
 8 GB RTX 2060 SUPER with 12 cores, ImageNet random crops ran at 11.9k/s from JPEG and 6.3k/s from FBZC. On
 the toy set above, FBZC was 58 KB per row against JPEG's 8 KB and slower, so JPEG won. Naming the codec, as
 the snippet does, skips this measurement, which takes about half a minute there. FBZC's frame size (`chunk_kb`) is also
 measured on the GPU unless you give it with `frames=`.
 
-`bake_for` bakes only the media columns the pipeline reads: an auxiliary image column the pipeline no longer
-uses stays in the source and out of the bake. A bake writes each row's media in plan order, with a row's
+`prime_for` primes only the media columns the pipeline reads: an auxiliary image column the pipeline no longer
+uses stays in the source and out of the primed dataset. A primed dataset writes each row's media in plan order, with a row's
 columns side by side, so a column the pipeline skipped would otherwise sit between every row's bytes. A
-patches lane, or a `.python` lane that does not name its columns, bakes every column. Pass `columns=` to choose
+patches lane, or a `.python` lane that does not name its columns, primes every column. Pass `columns=` to choose
 them yourself.
 
-The layout follows from that. Rows that are adjacent in the plan are adjacent in the bake, and the bake holds
+The layout follows from that. Rows that are adjacent in the plan are adjacent in the primed dataset, and the primed dataset holds
 only the columns the pipeline reads, so a run of adjacent rows is one byte range covering all of their media.
 A training batch is contiguous where its rows are: one range per block of adjacent rows it draws from (with
 [`forebay.Blocks`][forebay.Blocks], for example), and one per item when the plan reads items one by one.
 
-[`forebay.BakeStore.OUTPUT`][forebay.options.BakeStore] instead stores a deterministic image lane's exact
+[`forebay.PrimeStore.OUTPUT`][forebay.options.PrimeStore] instead stores a deterministic image lane's exact
 output tensors as raw `uint8 [3, H, W]`. The tensor lane reads them at PCIe bandwidth with no decode, and
 they take about 2.5x the bytes of compact FBZC. This works only for pipelines without random crops.
 
-## Writing the bake yourself
+## Writing the primed dataset yourself
 
-`bake_for` is `plan_bake` followed by [`forebay.bake`][forebay.bake], with the pipeline as the order. Call
-`forebay.bake` for anything else: another order, other columns, or transcodes you choose.
+`prime_for` is `plan_prime` followed by [`forebay.prime`][forebay.prime], with the pipeline as the order. Call
+`forebay.prime` for anything else: another order, other columns, or transcodes you choose.
 
 ```python
---8<-- "snippets/bake_explicit.py"
+--8<-- "snippets/prime_explicit.py"
 ```
 
 ```text
-bake: 256 rows x ['image']: 256 blob references -> 256 unique (1.00x shared); referenced 0.00 GiB, unique 0.00 GiB; transcoded {'image': 'jpeg q90 short side <= 128'}
-bake: 256 rows x ['image']: 256 blob references -> 256 unique (1.00x shared); referenced 0.00 GiB, unique 0.00 GiB, written 0.00 GiB (0.45x of unique); transcoded {'image': 'jpeg q90 short side <= 128'}
+prime: 256 rows x ['image']: 256 blob references -> 256 unique (1.00x shared); referenced 0.00 GiB, unique 0.00 GiB; transcoded {'image': 'jpeg q90 short side <= 128'}
+prime: 256 rows x ['image']: 256 blob references -> 256 unique (1.00x shared); referenced 0.00 GiB, unique 0.00 GiB, written 0.00 GiB (0.45x of unique); transcoded {'image': 'jpeg q90 short side <= 128'}
 verify image: 8 rows, psnr: ok, PSNR mean 48.0 dB min 47.2
 256 rows; 670 KiB written
 ['image: jpeg q95 as the lane resizes (ShortSide)']
@@ -106,17 +107,17 @@ The order decides which rows sit next to each other, and so which rows one range
 
 | `order=` | Rows are written |
 |---|---|
-| [`forebay.BakeOrder.STORAGE`][forebay.options.BakeOrder] | in the dataset's order |
+| [`forebay.PrimeOrder.STORAGE`][forebay.options.PrimeOrder] | in the dataset's order |
 | an attribute name (`"class"`, `"scene"`) | grouped by that attribute, sorted by its value, with ties in dataset order |
 | a permutation of the row indices | in that order |
 | a `Pipeline` | in its epoch-0 first-use order, followed by the rows the epoch never uses |
 
-`forebay.BakeOrder.PLAN` is not a value to pass; give the pipeline itself. Baking in a pipeline's plan order
+`forebay.PrimeOrder.PLAN` is not a value to pass; give the pipeline itself. Priming in a pipeline's plan order
 turns its shuffled epoch into long sequential reads. That is where the drop from 256 GETs to 1 above comes
-from, and why the zoo bakes measure 0.02 to 0.04 GETs per sample on object storage
+from, and why the zoo primes measure 0.02 to 0.04 GETs per sample on object storage
 ([Performance](../performance/index.md)).
 
-The cost is that the baked dataset is in a different order, so `batch["row"]` holds baked rows.
+The cost is that the primed dataset is in a different order, so `batch["row"]` holds primed rows.
 [`forebay.source_rows`][forebay.source_rows] maps them back to the original rows, for side tables such as
 boxes or landmarks that are keyed by the original index.
 
@@ -132,12 +133,12 @@ and masks with nearest-neighbour.
 | `short_side`, `max_side` | size caps; `None` for no cap |
 | `quality` | JPEG quality (default 90) |
 | `chunk_kb` | FBZC bytes per independent zstd frame: smaller frames give the GPU decompressor more parallelism, larger ones compress slightly better |
-| `geometry` | perform a deterministic lane's resize at bake time (below) |
+| `geometry` | perform a deterministic lane's resize at priming time (below) |
 | `workers` | transcode threads |
 
-A **geometry** says how a deterministic lane resizes. The bake then stores each image at the size the lane
-would produce, and the lane copies pixels. The geometry classes live in the `forebay.bake` module. They are
-not in the top-level `forebay` namespace, where `forebay.bake` is the function.
+A **geometry** says how a deterministic lane resizes. The primed dataset then stores each image at the size the lane
+would produce, and the lane copies pixels. The geometry classes live in the `forebay.prime` module. They are
+not in the top-level `forebay` namespace, where `forebay.prime` is the function.
 
 | Geometry | The lane's resize |
 |---|---|
@@ -146,7 +147,7 @@ not in the top-level `forebay` namespace, where `forebay.bake` is the function.
 | `Squash(resize, out)` | resize to exactly `resize`, not keeping the aspect ratio, then take the centre `out` crop |
 | `Whole(out)` | resize the whole image to `out`, with no crop |
 
-Stored sizes take the parity of `out`, so centring offsets are whole pixels. `plan_bake` derives the
+Stored sizes take the parity of `out`, so centring offsets are whole pixels. `plan_prime` derives the
 geometry from the pipeline, so you rarely write one.
 
 ### Video transcodes
@@ -156,45 +157,45 @@ index. A short GOP cuts decode work, because a random clip start decodes from th
 also costs bytes, because there are more intra frames. The balance depends on the clips, so forebay
 measures it.
 
-With `forebay.Gop.AUTO`, the bake re-encodes a sample of videos at each candidate GOP and plans the
+With `forebay.Gop.AUTO`, the primed dataset re-encodes a sample of videos at each candidate GOP and plans the
 pipeline's clips over each one with exact decoded-frame counts. It takes the cheapest decode whose bytes
 stay within the budget, 1.3x of the smallest. `forebay.Gop.PER_VIDEO` chooses a GOP for each video. A
 number of seconds, or a `{source row: seconds}` mapping, fixes it.
-[`forebay.choose_gop`][forebay.choose_gop] shows the table without baking.
+[`forebay.choose_gop`][forebay.choose_gop] shows the table without priming.
 
 The encoder is either libx264 or NVENC (`forebay.Encoder.NVENC`). libx264, with its preset and CRF, runs in
 the `ffmpeg` program because libx264 is GPL. NVENC runs in-process on the GPU. Both put keyframes on the
 same time grid: the first frame at or after each multiple of the GOP.
 
 ```python
---8<-- "snippets/bake_video.py"
+--8<-- "snippets/prime_video.py"
 ```
 
 ```text
-bake: 8 rows x ['video', 'video_index']: 16 blob references -> 16 unique (1.00x shared); referenced 0.00 GiB, unique 0.00 GiB, written 0.00 GiB (1.28x of unique); transcoded {'video': 'h264 gop 0.5 s (x264)'}
+prime: 8 rows x ['video', 'video_index']: 16 blob references -> 16 unique (1.00x shared); referenced 0.00 GiB, unique 0.00 GiB, written 0.00 GiB (1.28x of unique); transcoded {'video': 'h264 gop 0.5 s (x264)'}
 verify video: 4 rows, psnr: ok, PSNR mean 37.3 dB min 35.7
 (4, 8, 3, 64, 64) [1, 0, 1, 0]
 ```
 
-## Pointing training at the bake
+## Pointing training at the primed dataset
 
-- After `bake_for`, use `report.pipeline`. It is your pipeline over the baked dataset, with the lanes
-  switched as `plan_bake` said; for example, images baked as FBZC are decoded as FBZC. Everything after the
+- After `prime_for`, use `report.pipeline`. It is your pipeline over the primed dataset, with the lanes
+  switched as `plan_prime` said; for example, images primed as FBZC are decoded as FBZC. Everything after the
   lanes carries over: `.augment`, `.map`, `.to_torch` and `tuned`.
-- In a later run, do not bake again. `forebay.bake.baked_pipeline(pipe, "out/")` rebuilds that pipeline
-  from the bake on disk; the zoo's `bench.py` does this when `out/_forebay` exists. Running `bake_for` or
-  `bake` again with the same inputs resumes an interrupted bake from its last commit (`commit_blobs`).
-- After `forebay.bake`, open the bake and build the pipeline yourself, naming what changed:
+- In a later run, do not prime again. `forebay.priming.primed_pipeline(pipe, "out/")` rebuilds that pipeline
+  from the primed dataset on disk; the zoo's `bench.py` does this when `out/_forebay` exists. Running `prime_for` or
+  `prime` again with the same inputs resumes an interrupted prime from its last commit (`commit_blobs`).
+- After `forebay.prime`, open the primed dataset and build the pipeline yourself, naming what changed:
   `forebay.Pipeline(forebay.Plan(forebay.Dataset("out/"), ...)).image(column="img1", format=forebay.ImageFormat.FBZC)`.
   Only FBZC needs a format; JPEG and PNG are detected.
 
 ## When it pays
 
 The zoo measures every entry three ways with its `bench.py`, on one RTX 2060 SUPER with 12 cores: the
-framework's own loader, forebay on the data as it is, and forebay baked with `bake_for` and tuned with
+framework's own loader, forebay on the data as it is, and forebay primed with `prime_for` and tuned with
 [`forebay.tune`](tuning.md). The table gives samples per second, from [Performance](../performance/index.md).
 
-| Entry | Forebay as-is | Baked + tuned | What the bake did |
+| Entry | Forebay as-is | Primed + tuned | What the primed dataset did |
 |---|---|---|---|
 | clip_wds (COCO, B 256) | 3,315 | 11,392 | JPEG decode was the limit |
 | metric_learning (ImageNet-500) | 12,635 | 19,623 | JPEG decode was the limit |
@@ -205,29 +206,29 @@ framework's own loader, forebay on the data as it is, and forebay baked with `ba
 | flow_raft (Sintel + flow, B 6) | 640 | 1,110 | PNG to FBZC |
 | ava256 (8 cameras, B 16) | 299 | 1,162 | AVIF to JPEG |
 | faces_star (300VW, 8 x 256^2 clips) | 146 NVDEC, 334 hybrid | 1,674 | per-track cropped videos |
-| landmarks_rwsa | 10,362 | 13,962 | tuned only: boxes are in source pixels, so no bake |
+| landmarks_rwsa | 10,362 | 13,962 | tuned only: boxes are in source pixels, so no prime |
 | asr_lhotse | 2,477 | 2,613 | tuned only |
 | lerobot_pusht | 29,092 | 29,021 | tuned only; `forebay.tune` kept the defaults |
 
-The combined column cannot say how much comes from the bake and how much from the tuning; the zoo READMEs
-have the per-step numbers. The pattern is that baking pays where the loader is CPU-bound on decoding large
+The combined column cannot say how much comes from the primed dataset and how much from the tuning; the zoo READMEs
+have the per-step numbers. The pattern is that priming pays where the loader is CPU-bound on decoding large
 images, because JPEG at training resolution decodes faster than the original and FBZC moves the decode to
 the GPU. It also pays where reads are many and small. It does not pay where decode is already cheap or the
 data is read whole anyway (the tuned-only rows), or where the lane needs source-resolution pixels.
 
 ## What it costs
 
-- **Disk and time.** The baked copy is written next to the original and holds the transcoded blobs
+- **Disk and time.** The primed copy is written next to the original and holds the transcoded blobs
   (`report.out_bytes`). A dry run reports rows, unique blobs and the source's bytes before you commit, but
-  it does not estimate the output size. The time is the transcodes on a worker pool. For `bake_for` it also
+  it does not estimate the output size. The time is the transcodes on a worker pool. For `prime_for` it also
   includes measuring the codec, the FBZC frame size and the read plan on samples of the data, which took
   about half a minute on the toy set; each measurement is skipped if you name the value. Lossless FBZC is
   larger than JPEG, 58 KB against 8 KB per row on the toy set, and storing output tensors takes about 2.5x
-  compact FBZC. For in-memory speed the baked data should fit in the page cache, and `bake_for` prints
+  compact FBZC. For in-memory speed the primed data should fit in the page cache, and `prime_for` prints
   whether the chosen codec's size does.
-- **Fixed to the pipeline.** Random crops need headroom, so a bake made for 224 outputs is not the dataset
-  for 384. Bake again when the resolution or crop mode changes. Transcoded images are a new encode: lossy
-  JPEG loses some pixel detail, and `verify` reports the PSNR (55 dB for the toy bake above). Lossless FBZC
+- **Fixed to the pipeline.** Random crops need headroom, so a primed dataset made for 224 outputs is not the dataset
+  for 384. Prime again when the resolution or crop mode changes. Transcoded images are a new encode: lossy
+  JPEG loses some pixel detail, and `verify` reports the PSNR (55 dB for the toy prime above). Lossless FBZC
   and PNG lose nothing.
 - **Row order changes.** Rows follow the pipeline's epoch-0 read order. Use `forebay.source_rows` for
   tables keyed by the original row.
@@ -236,9 +237,9 @@ data is read whole anyway (the tuned-only rows), or where the lane needs source-
 
 ## Limits
 
-- The image lanes and the video lane can be baked.
+- The image lanes and the video lane can be primed.
 - Verifying a `forebay.Video` transcode compares frames against a PSNR floor of 30 dB. Rescaled
   high-frequency test patterns fail it even when the encode is fine.
 
-Reference: [`forebay.bake`][forebay.bake], [`forebay.bake_for`][forebay.bake_for], [`forebay.plan_bake`][forebay.plan_bake],
-[`forebay.Image`][forebay.Image], [`forebay.Video`][forebay.Video], [`BakeReport`][forebay.bake.BakeReport].
+Reference: [`forebay.prime`][forebay.prime], [`forebay.prime_for`][forebay.prime_for], [`forebay.plan_prime`][forebay.plan_prime],
+[`forebay.Image`][forebay.Image], [`forebay.Video`][forebay.Video], [`PrimeReport`][forebay.priming.PrimeReport].

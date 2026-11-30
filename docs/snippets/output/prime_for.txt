@@ -1,0 +1,10 @@
+['image: jpeg q95 short side <= 320 (random crops: short side 320)']
+prime: 256 rows x ['image']: 256 blob references -> 256 unique (1.00x shared); referenced 0.00 GiB, unique 0.00 GiB, written 0.00 GiB (1.44x of unique); transcoded {'image': 'jpeg q95 short side <= 320'}
+  image: jpeg q95 short side <= 320 (random crops: short side 320)
+  reads: block plan Window(reuse=1, pool_mb=32, block_mb=2): measured here: items 48754/s, blocks 52159/s; 0.004 GETs per sample, label diversity 1.000 of i.i.d. (the order changes; each sample still once per epoch)
+verify image: 8 rows, psnr: ok, PSNR mean 50.2 dB min 49.5
+source 1.5 MB -> primed 2.2 MB
+in place    256 GETs  1.54 MB
+primed        1 GETs  2.28 MB
+0 (64, 3, 224, 224) torch.uint8 (64,)
+1 (64, 3, 224, 224) torch.uint8 (64,)

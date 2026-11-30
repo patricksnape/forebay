@@ -11,7 +11,7 @@ Strings are not accepted: `Plan(shuffle="global")` raises a `TypeError` naming `
 `.value` is its wire name: what the Rust lanes, manifests and saved JSON (Tuning, kinds.json) use.
 
 Convention: an enum option's automatic choice is its `AUTO` member (`forebay.Decompress.AUTO`); a numeric or other
-non-enum option's automatic choice is `None` (`bake_for(frames=None)`: measured).
+non-enum option's automatic choice is `None` (`prime_for(frames=None)`: measured).
 """
 from __future__ import annotations
 
@@ -539,7 +539,7 @@ class Coords(Option):
 
 
 class Codec(Option):
-    """How a column's bytes decode (`forebay.Kind.codec`, the codecs of `forebay.bake.Image`, `forebay.VideoDecoder`)."""
+    """How a column's bytes decode (`forebay.Kind.codec`, the codecs of `forebay.priming.Image`, `forebay.VideoDecoder`)."""
     OPAQUE = "opaque"
     """Unknown data: bytes for `.python()`."""
     AUTO = "auto"
@@ -596,19 +596,19 @@ class Role(Option):
     """Untouched (labels, embeddings, text)."""
 
 
-# --- bakes
+# --- primes
 
 
-class BakeOrder(Option):
-    """The row order of `forebay.bake(order=)`; it also takes a `Pipeline` (its read order)."""
+class PrimeOrder(Option):
+    """The row order of `forebay.prime(order=)`; it also takes a `Pipeline` (its read order)."""
     STORAGE = "storage"
     """The dataset's storage order."""
     PLAN = "plan"
     """The plan's read order."""
 
 
-class BakeStore(Option):
-    """What `forebay.bake_for(store=)` stores."""
+class PrimeStore(Option):
+    """What `forebay.prime_for(store=)` stores."""
     COMPACT = "compact"
     """FBZC / JPEG at the lane's sizes."""
     OUTPUT = "output"
@@ -616,7 +616,7 @@ class BakeStore(Option):
 
 
 class Reads(Option):
-    """How a baked pipeline reads the bake (`baked_pipeline(reads=)`)."""
+    """How a primed pipeline reads the primed dataset (`primed_pipeline(reads=)`)."""
     AUTO = "auto"
     """Object storage: blocks. Local: whichever measures faster here."""
     ITEMS = "items"
@@ -729,4 +729,4 @@ class Severity(Option):
 __all__ = ["Option", "Shuffle", "Last", "Runs", "Blocks", "RulePolicy", "Multi", "SourceKind", "Crop", "Resize",
            "ImageFormat", "Decompress", "Jpeg", "Interpolation", "Align", "Short", "VideoDecode", "Fit", "VideoCrop",
            "VideoOutput", "OnError", "Blobs", "DType", "BlobFilter", "Dist", "EraseMode", "MixupMode", "Coords", "Codec", "Role",
-           "BakeOrder", "BakeStore", "Reads", "Gop", "Encoder", "X264Preset", "AttrKind", "Match", "Lane", "FindingKind", "Severity"]
+           "PrimeOrder", "PrimeStore", "Reads", "Gop", "Encoder", "X264Preset", "AttrKind", "Match", "Lane", "FindingKind", "Severity"]

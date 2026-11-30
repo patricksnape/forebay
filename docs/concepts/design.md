@@ -23,18 +23,18 @@ the items of that step. It has no shuffle buffer and no iterator state. That buy
 - **Reproducibility.** The same seed gives the same batches on any machine and with any thread count, so a
   loss spike at step 31,337 is something you can go back and look at.
 
-### From the plan to baking
+### From the plan to priming
 
 If the order of reads is known before training, the data can be rewritten in that order. That is
-[baking](bake.md). [`forebay.bake_for`][forebay.bake_for] writes the rows in the order the pipeline's
+[priming](priming.md). [`forebay.prime_for`][forebay.prime_for] writes the rows in the order the pipeline's
 epoch reads them, at the resolution and in the codec it decodes fastest. A shuffled epoch over files
-scattered across a store then becomes long sequential reads of a few large objects. In the baking example,
-256 requests become 1, and the zoo's baked datasets make 0.02 to 0.04 requests per sample from object
+scattered across a store then becomes long sequential reads of a few large objects. In the priming example,
+256 requests become 1, and the zoo's primed datasets make 0.02 to 0.04 requests per sample from object
 storage.
 
-Later epochs are still shuffled. Block and window plans mix within the order the bake wrote, and each
-sample is still used once per epoch. Baking is optional: every pipeline also runs on data as it was
-collected, and `explain()` says when baking would pay.
+Later epochs are still shuffled. Block and window plans mix within the order the primed dataset wrote, and each
+sample is still used once per epoch. Priming is optional: every pipeline also runs on data as it was
+collected, and `explain()` says when priming would pay.
 
 ## Remote storage: latency, not bandwidth
 
@@ -56,7 +56,7 @@ spend almost all their time on overhead:
   dataset in 16 MB requests costs about $2.50 per epoch in requests. In 64 KB requests it costs about $600.
 
 So forebay reads **byte ranges of large objects**, not one object per sample. Datasets are packed as Lance,
-WebDataset shards, TFRecords or a bake. Every request is a ranged read sized by the plan, and the scheduler
+WebDataset shards, TFRecords or a primed dataset. Every request is a ranged read sized by the plan, and the scheduler
 coalesces neighbouring ranges. The shuffle modes (`Runs`, `Blocks` and window plans) trade randomness for
 fewer, larger requests, and [`pipe.tradeoffs()`][forebay.Pipeline.tradeoffs] shows the cost up front. For
 video, a 2-second clip of a 2-hour file costs a 2-second byte range, found through an index of the file's
@@ -92,15 +92,15 @@ so the GPU decompresses one blob's frames in parallel (with nvCOMP), or several 
 - **Anything else** is compressed as it is.
 
 Decompression is fast because of the frames. On the benchmark card, six Sintel flow fields per call
-decompressed at 0.87 GB/s as one frame each, and at 5.6 to 6.4 GB/s in 32 KiB frames, with the same ratio. Bakes store lossless
+decompressed at 0.87 GB/s as one frame each, and at 5.6 to 6.4 GB/s in 32 KiB frames, with the same ratio. Primes store lossless
 sources as FBZC, and [`forebay.encode_blob`][forebay.encode_blob] writes it for any array.
 
-Baking helps here too. Re-encoding at the training resolution makes each sample smaller and faster to
+Priming helps here too. Re-encoding at the training resolution makes each sample smaller and faster to
 decode. Storing ImageNet at a short side of 320 for 224 crops, rather than at full resolution, and tuning
 the runtime knobs raised the zoo's ImageNet pipeline from 11.2k to 17.8k images/s.
 
 The uncompressed choice still exists where it fits. A deterministic pipeline over data that sits in local
-RAM can bake its exact output tensors (`store=forebay.BakeStore.OUTPUT`). These read at PCIe speed with no
+RAM can prime its exact output tensors (`store=forebay.PrimeStore.OUTPUT`). These read at PCIe speed with no
 decode, at about 2.5x the bytes of compressed lossless storage. They are the exception for local,
 RAM-resident data, not the default.
 
@@ -112,7 +112,7 @@ sample's bytes out contiguously can have one, so forebay trains from plain files
 TFRecords where they are, without converting them ([Getting data in](../guides/ingest.md)).
 
 That leaves the question of what forebay writes when it creates a dataset itself, as the Lance ingesters and
-every bake do. The answer is [Lance](https://lance.org), because a bake should be a good dataset in its own
+every primed dataset do. The answer is [Lance](https://lance.org), because a primed dataset should be a good dataset in its own
 right, not a cache that only forebay can read.
 
 ### A dataset you can use without forebay
@@ -121,7 +121,7 @@ A Lance dataset is self-describing. Any Lance reader (Lance itself, DuckDB, Pola
 query its columns and fetch any row's media, with no index of forebay's:
 
 - **Media and metadata in one table.** Images, clips and audio are blob columns; labels, captions, boxes,
-  sizes and a bake's provenance (`source_row`) are typed columns beside them. Several media columns per row
+  sizes and a primed dataset's provenance (`source_row`) are typed columns beside them. Several media columns per row
   are as natural as one.
 - **Media as raw bytes.** A blob is written back to back with its neighbours, not inside a compressed page,
   so a reader fetches one sample's media as one byte range.
@@ -134,13 +134,13 @@ stores every value inside an encoded, compressed page, so reading one image mean
 page around it, and a Parquet file cannot change in place.
 
 Lance does need one setting for forebay's purpose. By default it gives every blob above about 4 MiB an object
-of its own, which would turn a bake of video clips back into one object per sample. forebay's writers raise
+of its own, which would turn a primed dataset of video clips back into one object per sample. forebay's writers raise
 that threshold so that every blob packs: in a test with clips of 2 to 6 MB, 254 of 255 consecutive clips were
 contiguous, against 58 with the default.
 
 ### Why the manifest is separate
 
-A bake is Lance, and forebay still builds a manifest for it. The two do different jobs. The Lance dataset is
+A primed dataset is Lance, and forebay still builds a manifest for it. The two do different jobs. The Lance dataset is
 storage, read at random from a store. The manifest is the planner's working set: every row's byte range and
 small columns, which every process needs in memory before step 0, because the plan computes the whole order
 (the permutation, which rows share a block because their bytes are adjacent, windows, weights and budgets).

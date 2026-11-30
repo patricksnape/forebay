@@ -1,4 +1,4 @@
-"""bake_for bakes only the blob columns its pipeline reads, so a skipped column does not sit between rows."""
+"""prime_for primes only the blob columns its pipeline reads, so a skipped column does not sit between rows."""
 import io
 
 import numpy as np
@@ -9,7 +9,7 @@ import forebay
 import forebay.lance as L
 
 
-def test_bake_for_skips_unread_columns(tmp_path):
+def test_prime_for_skips_unread_columns(tmp_path):
     F = pytest.importorskip("pyarrow.feather")  # (pyarrow is optional: only this check reads the manifest)
 
     rng = np.random.default_rng(0)
@@ -25,8 +25,8 @@ def test_bake_for_skips_unread_columns(tmp_path):
     L.build_manifest(src, blobs=["image", "aux"], columns=["label"])
 
     pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(src), batch=16, seed=0)).image(size=32)
-    out = str(tmp_path / "bake")
-    rep = forebay.bake_for(pipe, out, codec=forebay.Codec.JPEG)
+    out = str(tmp_path / "prime")
+    rep = forebay.prime_for(pipe, out, codec=forebay.Codec.JPEG)
     assert rep.columns == ["image"]
     m = F.read_table(out + "/_forebay/rows.arrow")
     assert not [c for c in m.column_names if c.startswith("aux.")]

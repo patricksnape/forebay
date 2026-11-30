@@ -16,7 +16,7 @@ The data is 300VW converted to videos in Lance, with 2 s face-track units (boxes
 - A [`Pipeline.map`][forebay.Pipeline.map] stage, `Landmarks`, gathers each frame's landmarks using `batch["frame"]` and `batch["crop"]`, and maps them into output pixels with `forebay.geometric.crop_points`. 300VW stores pixel indices, so the points are index coordinates ([`Coords`][forebay.options.Coords]).
 - [`forebay.HFlip`][forebay.HFlip] swaps the left and right landmarks on a flip, using the 300W pairs. [`forebay.RandomAffine`][forebay.RandomAffine] with normal draws reproduces STAR's rotation, scale and shift. There is one draw per clip, and the landmarks move with it as a `forebay.Role.POINTS_INDEX` target.
 
-Two variants are there for speed. `pipeline_precrop` reads each track pre-cut as its own small video around its face. This is a bake: the box x 1.2 at 308^2, H.264, with a keyframe every 0.5 s, so decoding touches about 13% of the source pixels. `pipeline_frames` reads STAR's own pre-extracted JPEG frames through [`forebay.Clips`][forebay.Clips] and [`forebay.ClipUnits`][forebay.ClipUnits], and decodes only each face box.
+Two variants are there for speed. `pipeline_precrop` reads each track pre-cut as its own small video around its face. This is a primed dataset: the box x 1.2 at 308^2, H.264, with a keyframe every 0.5 s, so decoding touches about 13% of the source pixels. `pipeline_frames` reads STAR's own pre-extracted JPEG frames through [`forebay.Clips`][forebay.Clips] and [`forebay.ClipUnits`][forebay.ClipUnits], and decodes only each face box.
 
 ## Checked against the canonical loader
 `python zoo/faces_star/check.py w7/lance w7` runs the check.
@@ -30,9 +30,9 @@ Two variants are there for speed. `pipeline_precrop` reads each track pre-cut as
 | right eye corner left of left (upright faces) | 1.0 | 1.0 with pairs; 0.54 without |
 
 ## Throughput
-The workload is 300VW as 8-frame 256^2 clips at batch 8. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Baked + tuned" is forebay on data prepared with [`bake_for`][forebay.bake_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is 300VW as 8-frame 256^2 clips at batch 8. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
-| canonical (STAR clip loader on frame JPEGs, 12 workers) | as-is | baked + tuned |
+| canonical (STAR clip loader on frame JPEGs, 12 workers) | as-is | primed + tuned |
 |---|---|---|
 | 116/s | 146/s NVDEC (x1.3); 334/s hybrid NVDEC + CPU (x2.9) | 1,674/s per-track cropped videos (x14); 1,256/s on STAR's own JPEG frames (x11) |
 

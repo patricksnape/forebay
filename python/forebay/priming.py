@@ -1,17 +1,17 @@
-"""Bake a dataset view into Arrow media files laid out for how it is read.
+"""Prime a dataset view into Arrow media files laid out for how it is read.
 
 The view is any forebay manifest: Lance, indexed files / shards / records, unions.
 
 ```python
-report = forebay.bake("sintel-index/", "sintel-baked/", order="scene",
+report = forebay.prime("sintel-index/", "sintel-primed/", order="scene",
                  transcode={"img1": forebay.Image(forebay.Codec.FBZC), "img2": forebay.Image(forebay.Codec.FBZC)})
-report = forebay.bake(src, "s3://bucket/imnet-baked", order=pipe, endpoint=E,
+report = forebay.prime(src, "s3://bucket/imnet-primed", order=pipe, endpoint=E,
                  transcode={"image": forebay.Image(forebay.Codec.JPEG, short_side=320, quality=90)}, verify=64)
-pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset("sintel-baked/"), ...)).image(column="img1", format=forebay.ImageFormat.FBZC)
+pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset("sintel-primed/"), ...)).image(column="img1", format=forebay.ImageFormat.FBZC)
 ```
 
 Layout: `OUT/data/` holds the media as Arrow IPC files, rows in the order they are read (`order`:
-`forebay.BakeOrder.STORAGE`, an attribute to group by (e.g. `"scene"`), row indices, or a `Pipeline`: its
+`forebay.PrimeOrder.STORAGE`, an attribute to group by (e.g. `"scene"`), row indices, or a `Pipeline`: its
 epoch-0 first-use order), `group_rows` rows per record batch with each column of a batch one contiguous
 range. A blob several rows use (a Sintel frame two pairs share, one flow field the clean and final passes
 share) is stored once, at its first use; the other uses' slots are null. `OUT/_forebay` is the logical manifest: the dataset's rows (in the
@@ -23,7 +23,7 @@ Transcodes per column, run on a worker pool: `forebay.Image(codec, short_side / 
 PNG / FBZC, downscaled to training resolution: masks nearest and lossless only;
 `forebay.Image(forebay.Codec.FBZC)`: exact, GPU-decodable), `forebay.Video(gop, short_side, encoder)` (H.264 with a
 measured GOP, see `forebay.gop`; its media index is rebuilt). Kinds and width / height (/ fps /
-duration_s) scalars follow. `verify=K` decodes K sampled rows from the source and the bake and
+duration_s) scalars follow. `verify=K` decodes K sampled rows from the source and the primed dataset and
 compares them (bytes for untouched columns, pixels for lossless transcodes, PSNR for lossy ones):
 `report.verify`. `dry_run=True` only returns the cost report (rows, unique blobs, bytes vs the
 source, duplication).
@@ -41,7 +41,7 @@ from typing import IO, TYPE_CHECKING, Any, TypeAlias, TypedDict, Unpack
 import numpy as np
 
 from forebay._typing import JSON, I64, NDArray
-from forebay.options import (BakeOrder, BakeStore, Codec, Crop, DType, Gop, ImageFormat, Reads, Role,
+from forebay.options import (PrimeOrder, PrimeStore, Codec, Crop, DType, Gop, ImageFormat, Reads, Role,
                              Shuffle, check_option)
 from forebay import _table
 from forebay.tools import _manifest as M
@@ -130,7 +130,7 @@ Geometry: TypeAlias = Letterbox | ShortSide | Squash | Whole
 
 @dataclass(frozen=True)
 class Image:
-    """An image transcode for [`forebay.bake`][forebay.bake].
+    """An image transcode for [`forebay.prime`][forebay.prime].
 
     Images are scaled (area interpolation; masks nearest) so the short side is at most `short_side`
     and the long side at most `max_side` (never upscaled), then encoded with `codec`.
@@ -142,14 +142,14 @@ class Image:
 
     Args:
         codec: `forebay.Codec.JPEG` (lossy), `PNG` or `FBZC` (lossless; masks: PNG only), or `RAW`
-            (a deterministic lane's output tensor; needs `geometry`, which `bake_for` sets).
+            (a deterministic lane's output tensor; needs `geometry`, which `prime_for` sets).
         short_side: Scale so the short side is at most this (`None`: no limit).
         max_side: Scale so the long side is at most this (`None`: no limit).
         quality: JPEG quality.
         workers: Transcode worker threads.
         chunk_kb: FBZC: bytes per independent zstd frame (KiB). Smaller frames give a GPU
             decompressor (nvCOMP) more parallel work per image; larger ones compress slightly better.
-        geometry: A deterministic image lane's resize, done here instead (`forebay.bake_for` sets it):
+        geometry: A deterministic image lane's resize, done here instead (`forebay.prime_for` sets it):
             `Letterbox`, `ShortSide`, `Squash` or `Whole`. Each image is stored at the size the lane
             would resize it to, with dimensions of the output's parity so the lane's centring offsets
             are whole pixels; the lane then copies pixels 1:1.
@@ -172,10 +172,10 @@ class Image:
         object.__setattr__(self, "codec", Codec.of_any(self.codec, "forebay.Image(codec=)",
                                                        (Codec.JPEG, Codec.PNG, Codec.FBZC, Codec.RAW)))
         if self.geometry is not None and not isinstance(self.geometry, GEOMETRIES):
-            raise TypeError("forebay.Image(geometry=): forebay.bake Letterbox, ShortSide, Squash or Whole "
+            raise TypeError("forebay.Image(geometry=): forebay.prime Letterbox, ShortSide, Squash or Whole "
                             f"(got {self.geometry!r})")
         if self.codec is Codec.RAW and not self.geometry:
-            raise ValueError("Image(forebay.Codec.RAW) stores a deterministic lane's output: needs geometry (forebay.bake_for sets it)")
+            raise ValueError("Image(forebay.Codec.RAW) stores a deterministic lane's output: needs geometry (forebay.prime_for sets it)")
 
     @property
     def lossless(self) -> bool:
@@ -192,11 +192,11 @@ class Image:
 
 
 LaneChange: TypeAlias = dict[str, Any]
-"""Image lane fields that change when it reads a bake: `format` (`ImageFormat`) or `tensor` (the lane's output shape, `store=OUTPUT`); applied with `dataclasses.replace`, so the values are per field."""
+"""Image lane fields that change when it reads a primed dataset: `format` (`ImageFormat`) or `tensor` (the lane's output shape, `store=OUTPUT`); applied with `dataclasses.replace`, so the values are per field."""
 
 
 class BakeKwargs(TypedDict, total=False):
-    """`forebay.bake`'s keyword arguments that `bake_for` passes through."""
+    """`forebay.prime`'s keyword arguments that `prime_for` passes through."""
 
     columns: Sequence[str]
     group_rows: int
@@ -209,12 +209,12 @@ class BakeKwargs(TypedDict, total=False):
 
 
 @dataclass
-class BakeReport:
-    """What `forebay.bake` did (or, with `dry_run=True`, would do).
+class PrimeReport:
+    """What `forebay.prime` did (or, with `dry_run=True`, would do).
 
     Args:
-        rows: Rows in the bake.
-        columns: Blob columns baked.
+        rows: Rows in the primed dataset.
+        columns: Blob columns primed.
         unique_blobs: Unique blobs written (a blob shared by rows is stored once).
         blob_refs: Blob references (rows x columns).
         source_bytes: Bytes the rows reference in the source, duplicates included.
@@ -224,8 +224,8 @@ class BakeReport:
         out: The output directory or prefix.
         gop: Video column to the report of the GOP choice (`GopReport` or `PerVideoReport`), when one
             was measured.
-        pipeline: `bake_for`: the pipeline reading the bake.
-        notes: Remarks (what `bake_for` chose and why, annotation sets carried).
+        pipeline: `prime_for`: the pipeline reading the primed dataset.
+        notes: Remarks (what `prime_for` chose and why, annotation sets carried).
         verify: Column to its check, `{"rows", "mode", "ok", ...}` (`"psnr_mean"` and `"psnr_min"` for
             lossy columns); `None` when `verify` was 0.
     """
@@ -248,7 +248,7 @@ class BakeReport:
         def g(b: float) -> str:
             return f"{b / 2**30:.2f} GiB"
 
-        s = (f"bake: {self.rows} rows x {self.columns}: {self.blob_refs} blob references -> {self.unique_blobs} unique "
+        s = (f"prime: {self.rows} rows x {self.columns}: {self.blob_refs} blob references -> {self.unique_blobs} unique "
              f"({self.blob_refs / max(self.unique_blobs, 1):.2f}x shared); referenced {g(self.source_bytes)}, unique "
              f"{g(self.unique_bytes)}")
         if self.out_bytes:
@@ -264,22 +264,22 @@ class BakeReport:
         return s
 
 
-def _order(rows_tbl: "_table.Table", order: "BakeOrder | str | Sequence[int] | NDArray", n: int) -> I64:
+def _order(rows_tbl: "_table.Table", order: "PrimeOrder | str | Sequence[int] | NDArray", n: int) -> I64:
     if isinstance(order, (list, tuple, np.ndarray)):
         o = np.asarray(order, np.int64)
         if sorted(o.tolist()) != list(range(n)):
             raise ValueError("order: a permutation of the rows")
         return o
-    if order is BakeOrder.STORAGE:
+    if order is PrimeOrder.STORAGE:
         return np.arange(n)
-    if order is BakeOrder.PLAN:
-        raise ValueError("order=forebay.BakeOrder.PLAN: pass the Pipeline (order=pipe) whose epoch-0 order to bake")
+    if order is PrimeOrder.PLAN:
+        raise ValueError("order=forebay.PrimeOrder.PLAN: pass the Pipeline (order=pipe) whose epoch-0 order to prime")
     if isinstance(order, str):
-        if any(order == o.value for o in BakeOrder) and order not in rows_tbl:
-            BakeOrder.of(order, "bake(order=)")   # (raises, naming the member)
+        if any(order == o.value for o in PrimeOrder) and order not in rows_tbl:
+            PrimeOrder.of(order, "prime(order=)")   # (raises, naming the member)
         col = _table.tolist(rows_tbl[order])
         return np.asarray(sorted(range(n), key=lambda i: (str(col[i]), i)), np.int64)
-    raise ValueError("order: forebay.BakeOrder.STORAGE, an attribute name, row indices, or a Pipeline")
+    raise ValueError("order: forebay.PrimeOrder.STORAGE, an attribute name, row indices, or a Pipeline")
 
 
 def _plan_order(pipe: "Pipeline", n: int) -> I64:
@@ -339,12 +339,12 @@ def _image_job(data: bytes, spec: Image, role: Role) -> tuple[bytes, dict[str, i
     return out, {"height": th, "width": tw}
 
 
-def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequence[int] | NDArray | Pipeline" = BakeOrder.STORAGE,
+def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequence[int] | NDArray | Pipeline" = PrimeOrder.STORAGE,
          columns: Sequence[str] | None = None, transcode: "Mapping[str, Image | Video] | None" = None,
          group_rows: int = 64, file_mb: int = 1024, dry_run: bool = False, endpoint: str | None = None,
          rows: Iterable[int] | None = None,
-         tmpdir: str | None = None, verify: int = 0, workers: int | None = None) -> BakeReport:
-    """Bake a dataset view into Arrow media files laid out for how it is read.
+         tmpdir: str | None = None, verify: int = 0, workers: int | None = None) -> PrimeReport:
+    """Prime a dataset view into Arrow media files laid out for how it is read.
 
     `OUT/data/` holds the media as Arrow IPC files: rows in the order they are read, `group_rows` per record
     batch, each column of a batch one contiguous range; a blob several rows use is stored once, at its
@@ -353,35 +353,35 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
     Transcodes run on a worker pool.
 
     ```python
-    report = forebay.bake("sintel-index/", "sintel-baked/", order="scene",
+    report = forebay.prime("sintel-index/", "sintel-primed/", order="scene",
                      transcode={"img1": forebay.Image(forebay.Codec.FBZC), "img2": forebay.Image(forebay.Codec.FBZC)})
     ```
 
     Args:
-        src: The dataset to bake: a URI or `forebay.Dataset` (or `Pack`).
+        src: The dataset to prime: a URI or `forebay.Dataset` (or `Pack`).
         out: Output directory, or `s3://` prefix in the same endpoint.
-        order: Row order of the bake: `forebay.BakeOrder.STORAGE`, an attribute (column) name to group by
+        order: Row order of the primed dataset: `forebay.PrimeOrder.STORAGE`, an attribute (column) name to group by
             (e.g. `"scene"`), a permutation of the row indices, or a `Pipeline` (its epoch-0
             first-use order).
-        columns: Blob columns to bake (default: all of the source's).
+        columns: Blob columns to prime (default: all of the source's).
         transcode: Column to `forebay.Image` or `forebay.Video` transcode. Columns not listed are copied
             byte for byte. A video column needs its `<column>_index` column; it is rebuilt.
         group_rows: Rows per row group: a group's values of each column are one contiguous range. Match it to
-            the plan's read unit (`forebay.Blocks(b)`: b; one row per read: 1); `bake_for` does.
+            the plan's read unit (`forebay.Blocks(b)`: b; one row per read: 1); `prime_for` does.
         file_mb: Size of each media file, MiB (about; files end on a row group).
         dry_run: Only return the cost report (rows, unique blobs, bytes vs the source, duplication);
             write nothing.
         endpoint: Object-store endpoint for `s3://` sources and outputs (default: the source's).
-        rows: Bake only these dataset rows (in `order`). Default: all.
+        rows: Prime only these dataset rows (in `order`). Default: all.
         tmpdir: Scratch directory for video encodes and manifests (default: the system temp
             directory).
-        verify: Decode this many sampled rows from the source and the bake and compare them (bytes for
+        verify: Decode this many sampled rows from the source and the primed dataset and compare them (bytes for
             untouched columns, pixels for lossless transcodes, PSNR for lossy ones); see
-            `BakeReport.verify`. 0: skip.
+            `PrimeReport.verify`. 0: skip.
         workers: Transcode pool size (default: the largest spec's `workers`).
 
     Returns:
-        A `BakeReport`.
+        A `PrimeReport`.
 
     Raises:
         TypeError: A `transcode` value is not an `forebay.Image` or `forebay.Video`, or an option is a
@@ -403,7 +403,7 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
     cols = list(columns or meta["blob_columns"])
     transcode = dict(transcode or {})
     for c, v in transcode.items():
-        check_option(v, (Image, Video), f"bake(transcode={{{c!r}: ...}})")
+        check_option(v, (Image, Video), f"prime(transcode={{{c!r}: ...}})")
     ks = kinds_of(src_uri)
     role = {c: (ks[c].role if c in ks else Role.IMAGE) for c in cols}
     for c, v in transcode.items():
@@ -482,7 +482,7 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
         return f"h264 {g} ({v.encoder.value})" + (f" short side {v.short_side}" if v.short_side else "")
 
     labels = {c: (v.label() if isinstance(v, Image) else vlabel(v)) for c, v in transcode.items()}
-    rep = BakeReport(rows=n, columns=cols, unique_blobs=len(seq), blob_refs=n * len(cols), source_bytes=src_bytes,
+    rep = PrimeReport(rows=n, columns=cols, unique_blobs=len(seq), blob_refs=n * len(cols), source_bytes=src_bytes,
                      unique_bytes=sum(s[3] for s in seq), out=out, gop=gop_reports or None, transcoded=labels)
     if dry_run:
         for d in pv_work:
@@ -490,7 +490,7 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
         return rep
     remote = out.startswith("s3://")
     if out.startswith(("http://", "https://")):
-        raise ValueError("bake: OUT is a local directory or s3:// prefix")
+        raise ValueError("prime: OUT is a local directory or s3:// prefix")
     if not remote:
         os.makedirs(out, exist_ok=True)
     uri_of = [_obj_uri(src_uri, o) for o in objs]
@@ -498,7 +498,7 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
     new_index: dict[int, bytes] = {}  # video uid -> its rebuilt media index
     # transcoded uid -> {width, height (, fps, duration_s)} of the new encode
     stats: dict[int, JSON] = {}
-    work = tempfile.mkdtemp(prefix="forebay-bake-", dir=tmpdir)
+    work = tempfile.mkdtemp(prefix="forebay-prime-", dir=tmpdir)
     nw = workers or max([v.workers for v in transcode.values()] or [1])
     pool = cf.ThreadPoolExecutor(nw) if transcode else None
 
@@ -599,7 +599,7 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
     for c in scal:
         col = _table.tolist(rows_tbl[c])
         scalars[c] = [col[int(r)] for r in perm]
-    # Provenance: each baked row's row in the source (composed through a bake of a bake: the
+    # Provenance: each primed row's row in the source (composed through a primed dataset of a primed dataset: the
     # source's own source_row is carried above), for side tables keyed by the original rows
     # (forebay.source_rows).
     scalars.setdefault("source_row", [int(r) for r in perm])
@@ -620,7 +620,7 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
         else:
             out_kinds[c] = Kind(how.codec, k.role, k.dtype, k.shape)
     out_uri = out if remote else os.path.abspath(out)
-    M.write_manifest(out_uri, blobs, scalars, bobjs, "forebay.bake", None, endpoint, out_kinds)
+    M.write_manifest(out_uri, blobs, scalars, bobjs, "forebay.prime", None, endpoint, out_kinds)
     _carry_annotations(src, out_uri, rep)
     rep.out_bytes = written[0]
     if verify:
@@ -631,7 +631,7 @@ def bake(src: "str | Dataset | Pack", out: str, order: "BakeOrder | str | Sequen
 #: Unique blobs read per range (each range's source files are closed after it).
 _READ_BLOBS = 4096
 
-#: Source files a bake keeps open at once (containers are reused; a dataset of a file per row would
+#: Source files a primed dataset keeps open at once (containers are reused; a dataset of a file per row would
 #: otherwise hold every file of a commit open and run out of descriptors).
 _OPEN_SOURCES = 64
 
@@ -756,8 +756,8 @@ def _pixels(data: bytes, mask: bool) -> NDArray:
     return np.frombuffer(b, ">u2" if size == 2 else np.uint8).reshape(h, w, c)
 
 
-def _verify_image(src: bytes, baked: bytes, t: "Image", role: Role) -> tuple[bool, list[float]]:
-    """(the baked image matches the source transcoded again, PSNRs of a lossy codec)."""
+def _verify_image(src: bytes, primed: bytes, t: "Image", role: Role) -> tuple[bool, list[float]]:
+    """(the primed image matches the source transcoded again, PSNRs of a lossy codec)."""
     from forebay import _forebay
 
     mask = role is Role.MASK
@@ -767,9 +767,9 @@ def _verify_image(src: bytes, baked: bytes, t: "Image", role: Role) -> tuple[boo
     if t.codec is Codec.RAW:
         assert t.geometry is not None  # (checked in Image.__post_init__)
         raw, _, _ = _forebay.transcode_image(src, mask, size, "raw", out=t.geometry.out)
-        return baked == raw, []
+        return primed == raw, []
     ref, _, _ = _forebay.transcode_image(src, mask, size, "png")  # (lossless: the resized source pixels)
-    want, got = _pixels(ref, mask), _pixels(baked, mask)
+    want, got = _pixels(ref, mask), _pixels(primed, mask)
     if got.shape != want.shape:
         return False, []
     if t.lossless:
@@ -780,7 +780,7 @@ def _verify_image(src: bytes, baked: bytes, t: "Image", role: Role) -> tuple[boo
 def _verify(rows_tbl: "_table.Table", uri_of: Sequence[str], perm: I64, out_uri: str, cols: Sequence[str],
             transcode: "Mapping[str, Image | Video]", derived: Mapping[str, str], role: Mapping[str, Role], k: int,
             endpoint: str | None) -> dict[str, dict[str, int | str | bool | float]]:
-    """Compare k sampled rows of the bake with the source, per column (see the module doc)."""
+    """Compare k sampled rows of the primed dataset with the source, per column (see the module doc)."""
     from forebay.gop import Video
     from forebay.tools.union import _objects_at, _read_manifest
 
@@ -835,7 +835,7 @@ def _obj_uri(src_uri: str, obj: str) -> str:
 
 
 def on_rows_of(pipe: "Pipeline", src: "Dataset") -> "Pipeline":
-    """Return `pipe` reading dataset `src`, a bake of its source or a sample of one.
+    """Return `pipe` reading dataset `src`, a primed dataset of its source or a sample of one.
 
     The per-row inputs keyed by the source's rows (the plan's weights tuple, an image lane's
     `bucket_of` list) follow their rows (`forebay.source_rows`), so they stay attached to the same
@@ -843,7 +843,7 @@ def on_rows_of(pipe: "Pipeline", src: "Dataset") -> "Pipeline":
 
     Args:
         pipe: The pipeline over the original dataset.
-        src: The bake (or sample) to read instead.
+        src: The primed dataset (or sample) to read instead.
     """
     import forebay
 
@@ -867,16 +867,16 @@ def on_rows_of(pipe: "Pipeline", src: "Dataset") -> "Pipeline":
     return replace(p2, **ims, _more_images=more)
 
 
-def _carry_annotations(src: "str | Dataset | Pack", out_uri: str, rep: BakeReport) -> None:
-    """Carry the source's annotation sets beside the bake.
+def _carry_annotations(src: "str | Dataset | Pack", out_uri: str, rep: PrimeReport) -> None:
+    """Carry the source's annotation sets beside the primed dataset.
 
-    They are keyed by the rows' `source` key (the bake keeps it), so they re-join on the baked rows
+    They are keyed by the rows' `source` key (the primed dataset keeps it), so they re-join on the primed rows
     in their new order (forebay.annotations)."""
     d = getattr(src, "uri", str(src))
     a = os.path.join(d, "_forebay", "annotations")
     if "://" in d or "://" in out_uri:
         if not d.startswith("file://") and os.path.isdir(a):
-            rep.notes.append("annotation sets not carried (remote source / output): annotate the bake again")
+            rep.notes.append("annotation sets not carried (remote source / output): annotate the primed dataset again")
         return
     if os.path.isdir(a):
         dst = os.path.join(out_uri, "_forebay", "annotations")
@@ -900,39 +900,39 @@ def _lane_geometry(im: "_Image") -> Geometry | None:
     return None
 
 
-def plan_bake(pipe: "Pipeline", codec: Codec | None = None,
-              store: BakeStore = BakeStore.COMPACT) -> "tuple[dict[str, Image | Video], dict[str, LaneChange], list[str]]":
-    """Plan what `forebay.bake_for` would do for `pipe`.
+def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
+              store: PrimeStore = PrimeStore.COMPACT) -> "tuple[dict[str, Image | Video], dict[str, LaneChange], list[str]]":
+    """Plan what `forebay.prime_for` would do for `pipe`.
 
-    Deterministic image resizes (letterbox, squash, centre crops) are done by the bake, at exactly
+    Deterministic image resizes (letterbox, squash, centre crops) are done by the primed dataset, at exactly
     the lane's sizes. Random crops keep 1.43x headroom (short side 320 for 224 outputs). The image
     codec is FBZC (GPU-decodable with nvCOMP, exact) when nvCOMP is installed, else JPEG q95. Videos:
     the short side to the output (x1.43 with crop jitter), GOP measured for the clips (none forced
     for whole-video decode).
 
     Args:
-        pipe: The pipeline to bake for.
+        pipe: The pipeline to prime for.
         codec: Image codec: `forebay.Codec.JPEG`, `FBZC` or `PNG`. `None`: FBZC if nvCOMP is installed,
             else JPEG.
-        store: `forebay.BakeStore.COMPACT` (FBZC / JPEG at the lane's sizes) or `forebay.BakeStore.OUTPUT`
+        store: `forebay.PrimeStore.COMPACT` (FBZC / JPEG at the lane's sizes) or `forebay.PrimeStore.OUTPUT`
             (deterministic image lanes store their exact output tensors, raw `uint8 [3, H, W]`, read
             by the tensor lane at PCIe bandwidth with no decode; about 2.5x the bytes of compact
             FBZC).
 
     Returns:
         `(specs, lane, notes)`: column to its transcode spec, column to the image lane settings that
-        change for the baked pipeline, and notes saying what was chosen and why.
+        change for the primed pipeline, and notes saying what was chosen and why.
 
     Raises:
-        ValueError: `store=forebay.BakeStore.OUTPUT` and an image lane has random crops.
+        ValueError: `store=forebay.PrimeStore.OUTPUT` and an image lane has random crops.
         TypeError: `codec` or `store` is a string.
     """
     from forebay import _nvcomp_path
     from forebay.gop import Video
 
-    store = BakeStore.of(store, "plan_bake(store=)")
+    store = PrimeStore.of(store, "plan_prime(store=)")
     if codec is not None:
-        codec = Codec.of_any(codec, "plan_bake(codec=)", (Codec.JPEG, Codec.FBZC, Codec.PNG))
+        codec = Codec.of_any(codec, "plan_prime(codec=)", (Codec.JPEG, Codec.FBZC, Codec.PNG))
     codec = codec or (Codec.FBZC if _nvcomp_path() is not None else Codec.JPEG)
     specs: dict[str, Image | Video] = {}
     lane: dict[str, LaneChange] = {}
@@ -946,9 +946,9 @@ def plan_bake(pipe: "Pipeline", codec: Codec | None = None,
             # (detectron2 / YOLO resizes: the short side to one of the choices, the long side capped:
             # stored at the largest the lane can ask for, never more)
             short_edge = (int(max(im.crop_resize[:-2])), int(im.crop_resize[-2]))
-        if store is BakeStore.OUTPUT:
+        if store is PrimeStore.OUTPUT:
             if g is None:
-                raise ValueError(f"store=forebay.BakeStore.OUTPUT: {im.column} has random crops (only deterministic lanes)")
+                raise ValueError(f"store=forebay.PrimeStore.OUTPUT: {im.column} has random crops (only deterministic lanes)")
             specs[im.column] = Image(Codec.RAW, geometry=g)
             lane[im.column] = {"tensor": (3, oh, ow)}
             notes.append(f"{im.column}: the lane's output, raw uint8 [3, {oh}, {ow}] (tensor lane)")
@@ -995,7 +995,7 @@ def _group_rows_for(pipe: "Pipeline") -> int:
 
 
 def _read_columns(pipe: "Pipeline") -> list[str] | None:
-    """The blob columns `pipe`'s lanes read; `None` (bake every column) for a patches lane or an unscoped `.python`."""
+    """The blob columns `pipe`'s lanes read; `None` (prime every column) for a patches lane or an unscoped `.python`."""
     if pipe._patches is not None or (pipe._python is not None and pipe._python.columns is None):
         return None
     cols: list[str] = []
@@ -1009,7 +1009,7 @@ def _read_columns(pipe: "Pipeline") -> list[str] | None:
         if im.clips is not None and im.clips.extra is not None:
             add(im.clips.extra.blob)
     for vd in ((pipe._video,) if pipe._video is not None else ()) + pipe._more_videos:
-        add(vd.column)  # (its index column follows it into the bake)
+        add(vd.column)  # (its index column follows it into the primed dataset)
     if pipe._audio is not None:
         add(pipe._audio.blob)
     for name, *_ in pipe._tensors:
@@ -1024,16 +1024,16 @@ def choose_frames(pipe: "Pipeline", specs: "Mapping[str, Image | Video]", candid
                   sample: int = 1600, budget: float = 1.03, tmpdir: str | None = None) -> tuple[int, list[tuple[int, float, int]]]:
     """Choose the FBZC frame size for the GPU-decoded image columns, measured.
 
-    `sample` rows are baked at each candidate frame size and `pipe` is run on each. nvCOMP
+    `sample` rows are primed at each candidate frame size and `pipe` is run on each. nvCOMP
     parallelises over frames: too large starves the GPU, too small adds per-frame cost; the best
-    depends on the GPU and the image size. Every column the pipeline reads is baked, FBZC ones at
+    depends on the GPU and the image size. Every column the pipeline reads is primed, FBZC ones at
     each candidate. The choice is the fastest within `budget` x the smallest bytes.
 
     Args:
-        pipe: The pipeline to run on each bake.
-        specs: `plan_bake`'s transcodes.
+        pipe: The pipeline to run on each primed dataset.
+        specs: `plan_prime`'s transcodes.
         candidates: Frame sizes to try, in KiB.
-        sample: Dataset rows baked per candidate.
+        sample: Dataset rows primed per candidate.
         budget: Bytes allowed, as a multiple of the smallest candidate's.
         tmpdir: Scratch directory (default: the system temp directory).
 
@@ -1054,8 +1054,8 @@ def choose_frames(pipe: "Pipeline", specs: "Mapping[str, Image | Video]", candid
             # Every column the pipeline reads (pairs, stereo, multi-camera: all FBZC columns at kb).
             tr = {c: (replace(sp, chunk_kb=kb) if isinstance(sp, Image) and sp.codec is Codec.FBZC else sp)
                   for c, sp in specs.items()}
-            r = bake(pipe.plan.source, out, rows=rows, transcode=tr, tmpdir=tmpdir)
-            p = baked_pipeline(pipe, out, Codec.FBZC)
+            r = prime(pipe.plan.source, out, rows=rows, transcode=tr, tmpdir=tmpdir)
+            p = primed_pipeline(pipe, out, Codec.FBZC)
             steps = max(4, len(rows) // pipe.plan.local_batch)
             rate = max(measure(p, None, batches=max(2, steps - 4), warmup=min(4, steps // 2))[0] for _ in range(2))
             table.append((kb, rate, r.out_bytes))
@@ -1079,17 +1079,17 @@ def _page_cache_bytes() -> int | None:
 
 def choose_codec(pipe: "Pipeline", candidates: Sequence[Codec] = (Codec.JPEG, Codec.FBZC), sample: int = 4096,
                  batches: int = 30, tmpdir: str | None = None) -> tuple[Codec, list[tuple[Codec, float, float]]]:
-    """Choose the image codec for `bake_for`, measured on this machine.
+    """Choose the image codec for `prime_for`, measured on this machine.
 
-    `sample` rows are baked in each candidate and `pipe` is run on each. GPU FBZC decompression vs
+    `sample` rows are primed in each candidate and `pipe` is run on each. GPU FBZC decompression vs
     CPU / GPU JPEG decode: which is faster depends on the GPU, the cores and the image sizes. On an
     8 GB RTX 2060 SUPER with 12 cores, ImageNet random crops ran 11.9k/s from JPEG and 6.3k/s from
     FBZC. The choice is the fastest; the smaller one within 3%.
 
     Args:
-        pipe: The pipeline to run on each bake.
+        pipe: The pipeline to run on each primed dataset.
         candidates: Codecs to try.
-        sample: Dataset rows baked per candidate.
+        sample: Dataset rows primed per candidate.
         batches: Batches measured per candidate.
         tmpdir: Scratch directory (default: the system temp directory).
 
@@ -1106,10 +1106,10 @@ def choose_codec(pipe: "Pipeline", candidates: Sequence[Codec] = (Codec.JPEG, Co
     table: list[tuple[Codec, float, float]] = []
     try:
         for codec in candidates:
-            specs, _, _ = plan_bake(pipe, codec)
+            specs, _, _ = plan_prime(pipe, codec)
             out = os.path.join(work, codec.value)
-            r = bake(pipe.plan.source, out, rows=rows, transcode=specs, tmpdir=tmpdir)
-            p = baked_pipeline(pipe, out, codec)
+            r = prime(pipe.plan.source, out, rows=rows, transcode=specs, tmpdir=tmpdir)
+            p = primed_pipeline(pipe, out, codec)
             rate = max(measure(p, None, batches=batches, warmup=5, min_seconds=2.0)[0] for _ in range(2))
             table.append((codec, rate, r.out_bytes / len(rows)))
     finally:
@@ -1119,34 +1119,34 @@ def choose_codec(pipe: "Pipeline", candidates: Sequence[Codec] = (Codec.JPEG, Co
     return min(ok, key=lambda t: t[2])[0], table
 
 
-def bake_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: int = 16, frames: int | None = None,
-             store: BakeStore = BakeStore.COMPACT, **kw: Unpack[BakeKwargs]) -> BakeReport:
-    """Bake `pipe`'s dataset for `pipe`.
+def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: int = 16, frames: int | None = None,
+             store: PrimeStore = PrimeStore.COMPACT, **kw: Unpack[BakeKwargs]) -> PrimeReport:
+    """Prime `pipe`'s dataset for `pipe`.
 
-    Uses `plan_bake`'s transcodes and writes the rows in the pipeline's read order into `out`.
-    `report.pipeline` is `pipe` reading the bake (images decoded as FBZC on the GPU when baked so).
+    Uses `plan_prime`'s transcodes and writes the rows in the pipeline's read order into `out`.
+    `report.pipeline` is `pipe` reading the primed dataset (images decoded as FBZC on the GPU when primed so).
 
     ```python
-    report = forebay.bake_for(pipe, "imnet-baked/")
+    report = forebay.prime_for(pipe, "imnet-primed/")
     fast = report.pipeline
     ```
 
     Args:
-        pipe: The pipeline to bake for.
+        pipe: The pipeline to prime for.
         out: Output directory or `s3://` prefix.
         codec: Image codec. `None`: FBZC when the source is lossless; otherwise measured
             (`choose_codec`) when both JPEG and FBZC are possible here.
-        verify: Rows decoded from the source and the bake and compared (see `forebay.bake`). 0: skip.
+        verify: Rows decoded from the source and the primed dataset and compared (see `forebay.prime`). 0: skip.
         frames: FBZC frame size in KiB, or `None` to measure it on this GPU (`choose_frames`).
-        store: `forebay.BakeStore.COMPACT` (FBZC / JPEG at the lane's sizes) or `forebay.BakeStore.OUTPUT`
-            (the lane's exact output tensors; see `plan_bake`).
-        **kw: `forebay.bake`'s `columns`, `rows_per_file`, `dry_run`, `endpoint`, `rows`,
+        store: `forebay.PrimeStore.COMPACT` (FBZC / JPEG at the lane's sizes) or `forebay.PrimeStore.OUTPUT`
+            (the lane's exact output tensors; see `plan_prime`).
+        **kw: `forebay.prime`'s `columns`, `rows_per_file`, `dry_run`, `endpoint`, `rows`,
             `tmpdir`, `workers`, `resume`, `commit_blobs`. `columns` defaults to the blob columns the pipeline's
             lanes read (all of them for a patches lane or a `.python` lane without `columns`). `tmpdir` defaults
             to `.forebay-tmp` beside a local `out`.
 
     Returns:
-        A `BakeReport` whose `pipeline` reads the bake and whose `notes` say what was chosen.
+        A `PrimeReport` whose `pipeline` reads the primed dataset and whose `notes` say what was chosen.
 
     Raises:
         TypeError: `codec` or `store` is a string, or `frames` is not an int or `None`.
@@ -1154,13 +1154,13 @@ def bake_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: int
     out = location(out)
     from forebay import _nvcomp_path
 
-    store = BakeStore.of(store, "bake_for(store=)")
+    store = PrimeStore.of(store, "prime_for(store=)")
     if codec is not None:
-        codec = Codec.of_any(codec, "bake_for(codec=)", (Codec.JPEG, Codec.FBZC, Codec.PNG))
+        codec = Codec.of_any(codec, "prime_for(codec=)", (Codec.JPEG, Codec.FBZC, Codec.PNG))
     if frames is not None and not isinstance(frames, int):
-        raise TypeError(f"bake_for(frames=): KiB (an int) or None (measured) (got {frames!r})")
+        raise TypeError(f"prime_for(frames=): KiB (an int) or None (measured) (got {frames!r})")
     if kw.get("tmpdir") is None and "://" not in out:
-        # Sample bakes and manifests next to the output, not the system temp (often RAM: tmpfs).
+        # Sample primes and manifests next to the output, not the system temp (often RAM: tmpfs).
         kw["tmpdir"] = os.path.join(os.path.dirname(os.path.abspath(out)), ".forebay-tmp")
         os.makedirs(kw["tmpdir"], exist_ok=True)
     pre: list[str] = []
@@ -1175,10 +1175,10 @@ def bake_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: int
         ks = kinds(getattr(src, "uri", src))
         cols = [x.column for x in (pipe._image, *pipe._more_images) if x is not None]
         lossy_ok = all(c in ks and ks[c].codec in (Codec.JPEG, Codec.AVIF, Codec.WEBP) for c in cols)  # lossy sources
-    if codec is None and store is BakeStore.COMPACT and has_images and _nvcomp_path() is not None and not lossy_ok:
+    if codec is None and store is PrimeStore.COMPACT and has_images and _nvcomp_path() is not None and not lossy_ok:
         codec = Codec.FBZC
         pre.append("image codec: FBZC (the source is lossless; JPEG would change pixels)")
-    if codec is None and store is BakeStore.COMPACT and has_images and _nvcomp_path() is not None:
+    if codec is None and store is PrimeStore.COMPACT and has_images and _nvcomp_path() is not None:
         codec, table = choose_codec(pipe, tmpdir=kw.get("tmpdir"))
         n = _dataset_rows(pipe)  # dataset rows (epoch_samples counts uses)
         cache = _page_cache_bytes()
@@ -1186,7 +1186,7 @@ def bake_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: int
             f"{c} {r:.0f}/s {b / 1e3:.0f} KB/row (~{b * n / 1e9:.1f} GB"
             + (f", {'fits' if b * n < 0.8 * cache else 'exceeds'} page cache {cache / 1e9:.0f} GB" if cache else "")
             + ")" for c, r, b in table) + f" -> {codec}")
-    specs, lane, notes = plan_bake(pipe, codec, store)
+    specs, lane, notes = plan_prime(pipe, codec, store)
     notes = pre + notes
     fz = [c for c, sp in specs.items() if isinstance(sp, Image) and sp.codec is Codec.FBZC]
     if fz:
@@ -1201,21 +1201,21 @@ def bake_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: int
             assert isinstance(sp, Image)
             specs[c] = replace(sp, chunk_kb=kb)
     if kw.get("columns") is None:
-        # Only the columns the pipeline reads: a column it skips would sit between every baked row's bytes.
+        # Only the columns the pipeline reads: a column it skips would sit between every primed row's bytes.
         read = _read_columns(pipe)
         if read is not None:
             kw["columns"] = read
     kw.setdefault("group_rows", _group_rows_for(pipe))
-    rep = bake(pipe.plan.source, out, order=pipe, transcode=specs, verify=verify, **kw)
-    rep.pipeline = baked_pipeline(pipe, out, codec, endpoint=kw.get("endpoint"), store=store)
-    if rep.pipeline._bake_plan is not None:
-        notes.append(describe_bake_plan(rep.pipeline._bake_plan))
+    rep = prime(pipe.plan.source, out, order=pipe, transcode=specs, verify=verify, **kw)
+    rep.pipeline = primed_pipeline(pipe, out, codec, endpoint=kw.get("endpoint"), store=store)
+    if rep.pipeline._prime_plan is not None:
+        notes.append(describe_prime_plan(rep.pipeline._prime_plan))
     rep.notes = notes
     return rep
 
 
 MIN_DIVERSITY = 0.97
-"""Label diversity (distinct labels per batch vs i.i.d. sampling) a block plan for a bake must keep."""
+"""Label diversity (distinct labels per batch vs i.i.d. sampling) a block plan for a primed dataset must keep."""
 
 
 def _mem_available_mb() -> int:
@@ -1225,21 +1225,21 @@ def _mem_available_mb() -> int:
 
 
 def block_plan(pipe: "Pipeline", min_diversity: float = MIN_DIVERSITY) -> "tuple[Window, TradeoffRow] | None":  # (the Window, its Tradeoffs row)
-    """Choose a window plan that reads `pipe`'s (baked) dataset in whole blocks, or keep its plan.
+    """Choose a window plan that reads `pipe`'s (primed) dataset in whole blocks, or keep its plan.
 
-    A bake is laid out for the pipeline, so reading it item by item wastes it: one request per item
-    (0.95-1.0 GETs per image measured on the zoo's bakes) where whole blocks need 0.01-0.17.
+    A primed dataset is laid out for the pipeline, so reading it item by item wastes it: one request per item
+    (0.95-1.0 GETs per image measured on the zoo's primes) where whole blocks need 0.01-0.17.
     `reuse=1` keeps every sample exactly once per epoch; what changes is the order (blocks in a
     fresh random order each epoch, items shuffled within a resident pool), so batches mix fewer
     distant rows. The candidates are compared with `Pipeline.tradeoffs` (no IO): the fewest GETs per
     sample whose label diversity stays at least `min_diversity` of i.i.d.; datasets without labels
     get the smallest pool that holds at least 8 blocks (there are no labels to judge mixing by, and
-    the arena, four pools, is resident: CLIP's 1 GB pool held ~5 GB; bakes are laid out shuffled, so
+    the arena, four pools, is resident: CLIP's 1 GB pool held ~5 GB; primes are laid out shuffled, so
     small pools still mix). Pools are sized to the available memory, and blocks must at least halve
     the requests.
 
     Args:
-        pipe: The pipeline reading the bake.
+        pipe: The pipeline reading the primed dataset.
         min_diversity: Label diversity, as a share of i.i.d. sampling, the plan must keep.
 
     Returns:
@@ -1255,7 +1255,7 @@ def block_plan(pipe: "Pipeline", min_diversity: float = MIN_DIVERSITY) -> "tuple
     if any(getattr(pipe, a, None) is not None for a in ("_video", "_patches", "_audio", "_python")):
         return None
     # The window arena holds four pools (the previous window, this one, two prefetched): pools whose
-    # arena would take more than a quarter of the available memory are not candidates (RAFT's bake
+    # arena would take more than a quarter of the available memory are not candidates (RAFT's prime
     # with a 1 GB pool held ~4 GB of host memory and, with its page cache, hit a 12 GB limit).
     avail_mb = _mem_available_mb()
     pools = [pool for pool in (32, 64, 128, 256, 512, 1024) if 4 * pool <= max(avail_mb // 4, 256)]
@@ -1274,11 +1274,11 @@ def block_plan(pipe: "Pipeline", min_diversity: float = MIN_DIVERSITY) -> "tuple
     return best["overrides"]["window"], best
 
 
-def describe_bake_plan(bp: "tuple[Window | None, TradeoffRow, Mapping[str, float]]") -> str:
-    """Describe `baked_pipeline`'s read-plan choice in one line (`bake_for` notes).
+def describe_prime_plan(bp: "tuple[Window | None, TradeoffRow, Mapping[str, float]]") -> str:
+    """Describe `primed_pipeline`'s read-plan choice in one line (`prime_for` notes).
 
     Args:
-        bp: The choice, as stored in the baked pipeline's `_bake_plan`: the `Window` (or `None` for
+        bp: The choice, as stored in the primed pipeline's `_prime_plan`: the `Window` (or `None` for
             item reads), its `Tradeoffs` row, and the measured samples/s per plan (empty if not
             measured).
     """
@@ -1294,29 +1294,29 @@ def describe_bake_plan(bp: "tuple[Window | None, TradeoffRow, Mapping[str, float
             "sample still once per epoch)")
 
 
-def baked_pipeline(pipe: "Pipeline", out: str, codec: Codec | None = None, endpoint: str | None = None,
-                   store: BakeStore | None = None, reads: Reads = Reads.AUTO) -> "Pipeline":
-    """Return `pipe` reading a `bake_for(pipe, out)` bake, with its lanes switched as `plan_bake` says.
+def primed_pipeline(pipe: "Pipeline", out: str, codec: Codec | None = None, endpoint: str | None = None,
+                   store: PrimeStore | None = None, reads: Reads = Reads.AUTO) -> "Pipeline":
+    """Return `pipe` reading a `prime_for(pipe, out)` prime, with its lanes switched as `plan_prime` says.
 
-    The read-plan choice is the returned pipeline's `_bake_plan`: `(Window or None, its tradeoffs
+    The read-plan choice is the returned pipeline's `_prime_plan`: `(Window or None, its tradeoffs
     row, {plan: samples/s} when measured)`.
 
     Args:
-        pipe: The pipeline the bake was made for.
-        out: The bake.
-        codec: The bake's image codec (`None`: read from the bake's kinds).
+        pipe: The pipeline the primed dataset was made for.
+        out: The primed dataset.
+        codec: The primed dataset's image codec (`None`: read from the primed dataset's kinds).
         endpoint: Object-store endpoint of `out`.
-        store: `forebay.BakeStore` of the bake (`None`: from the bake's kinds; raw image columns are
-            output bakes).
-        reads: `forebay.Reads.BLOCKS` reads the bake in whole blocks (`block_plan`: a window plan, reuse
+        store: `forebay.PrimeStore` of the primed dataset (`None`: from the primed dataset's kinds; raw image columns are
+            output primes).
+        reads: `forebay.Reads.BLOCKS` reads the primed dataset in whole blocks (`block_plan`: a window plan, reuse
             1) when `pipe` has no window plan of its own; `ITEMS` reads item by item; `AUTO` uses
             blocks on object storage, where requests dominate, and locally whichever of the two
             measures faster here (about 2 x 40 batches: from the page cache item reads cost little
-            and the window path's overhead can lose; CLIP's bake read 13.0k/s per item, 11.3k in
+            and the window path's overhead can lose; CLIP's prime read 13.0k/s per item, 11.3k in
             blocks).
 
     Returns:
-        The pipeline over the bake.
+        The pipeline over the primed dataset.
 
     Raises:
         TypeError: `reads`, `store` or `codec` is a string.
@@ -1324,26 +1324,26 @@ def baked_pipeline(pipe: "Pipeline", out: str, codec: Codec | None = None, endpo
     import forebay
     from forebay.kinds import kinds
 
-    reads = Reads.of(reads, "baked_pipeline(reads=)")
+    reads = Reads.of(reads, "primed_pipeline(reads=)")
     if store is not None:
-        store = BakeStore.of(store, "baked_pipeline(store=)")
+        store = PrimeStore.of(store, "primed_pipeline(store=)")
     if codec is not None:
-        codec = Codec.of_any(codec, "baked_pipeline(codec=)", (Codec.JPEG, Codec.FBZC, Codec.PNG))
+        codec = Codec.of_any(codec, "primed_pipeline(codec=)", (Codec.JPEG, Codec.FBZC, Codec.PNG))
     ks = kinds(forebay.Dataset(out, endpoint=endpoint) if endpoint else out)
     if store is None:
-        store = (BakeStore.OUTPUT if any(k.codec is Codec.RAW and k.role is Role.IMAGE for k in ks.values())
-                 else BakeStore.COMPACT)
+        store = (PrimeStore.OUTPUT if any(k.codec is Codec.RAW and k.role is Role.IMAGE for k in ks.values())
+                 else PrimeStore.COMPACT)
     if codec is None:
-        # The bake's own image codec (bake_for measures it: JPEG or FBZC), not plan_bake's default:
-        # opening a JPEG bake as FBZC failed every item.
+        # The primed dataset's own image codec (prime_for measures it: JPEG or FBZC), not plan_prime's default:
+        # opening a JPEG prime as FBZC failed every item.
         cols = [x.column for x in (pipe._image, *pipe._more_images) if x is not None]
         got = {ks[c].codec for c in cols if c in ks and ks[c].codec in (Codec.JPEG, Codec.FBZC)}
         if len(got) == 1:
             codec = got.pop()
-    _, lane, _ = plan_bake(pipe, codec, store)
+    _, lane, _ = plan_prime(pipe, codec, store)
     src = forebay.Dataset(out, endpoint=endpoint) if endpoint else forebay.Dataset(out)
     p2 = on_rows_of(pipe, src)
-    if store is BakeStore.OUTPUT:
+    if store is PrimeStore.OUTPUT:
         ims = [x for x in (p2._image, *p2._more_images) if x is not None]
         tensors = tuple((m.column, DType.UINT8, list(lane[m.column]["tensor"]), False) for m in ims)
         fields = p2._fields + (("label",) if "label" not in p2._fields and _has_label(src) else ())
@@ -1363,9 +1363,9 @@ def baked_pipeline(pipe: "Pipeline", out: str, codec: Codec | None = None, endpo
                 rates = {"items": measure(p2, p2._tuning, 40, 8, 2.0)[0],
                          "blocks": measure(blocked, blocked._tuning, 40, 8, 2.0)[0]}
                 if rates["items"] >= rates["blocks"]:
-                    return replace(p2, _bake_plan=(None, bp[1], rates))
-                return replace(blocked, _bake_plan=(bp[0], bp[1], rates))
-            p2 = replace(blocked, _bake_plan=(bp[0], bp[1], {}))
+                    return replace(p2, _prime_plan=(None, bp[1], rates))
+                return replace(blocked, _prime_plan=(bp[0], bp[1], rates))
+            p2 = replace(blocked, _prime_plan=(bp[0], bp[1], {}))
     return p2
 
 

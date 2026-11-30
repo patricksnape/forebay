@@ -166,7 +166,7 @@ Iterating yields `(step, batch)`. `batch` is a dict with three kinds of entries:
    (a string column as category codes), and
    [`Pipeline.fields`][forebay.Pipeline.fields] adds others. Category codes arrive as `int64` and numbers
    as `float32`, and the names of the codes are in `pipe.attributes().names[...]`. Codes number the sorted
-   values, so they do not depend on the order of the rows: a dataset and its bake code a class the same way.
+   values, so they do not depend on the order of the rows: a dataset and its primed dataset code a class the same way.
 3. **Metadata** says where each item came from. `row` is the dataset row, `position` is the position in
    the item stream and `epoch` is each item's epoch. `failures` and `skipped` count unreadable samples
    ([below](#samples-that-cannot-be-read)). Lanes add their own keys, such as `crop` (the crop box in source

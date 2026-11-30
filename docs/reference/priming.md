@@ -1,22 +1,22 @@
-# Bake and tuning
+# Priming and tuning
 
-::: forebay.bake
+::: forebay.prime
 
-::: forebay.bake_for
+::: forebay.prime_for
 
-::: forebay.plan_bake
+::: forebay.plan_prime
 
 ::: forebay.Image
 
-::: forebay.bake.Letterbox
+::: forebay.priming.Letterbox
 
-::: forebay.bake.ShortSide
+::: forebay.priming.ShortSide
 
-::: forebay.bake.Squash
+::: forebay.priming.Squash
 
-::: forebay.bake.Whole
+::: forebay.priming.Whole
 
-::: forebay.bake.BakeReport
+::: forebay.priming.PrimeReport
 
 ::: forebay.Video
 

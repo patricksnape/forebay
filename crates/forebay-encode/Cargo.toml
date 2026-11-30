@@ -1,6 +1,6 @@
 [package]
 name = "forebay-encode"
-description = "Video encoding for forebay's ingest and bake: NVENC in-process (LGPL FFmpeg) and x264 through an ffmpeg program."
+description = "Video encoding for forebay's ingest and prime: NVENC in-process (LGPL FFmpeg) and x264 through an ffmpeg program."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

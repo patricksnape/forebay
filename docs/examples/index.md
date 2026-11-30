@@ -12,10 +12,10 @@ Run one with `python zoo/<entry>/check.py <dataset>`. Each page names the data i
 Every page has the same sections: what the canonical loader does, the forebay pipeline, how it is checked,
 throughput, and caveats. Speed-ups are in samples/s against the canonical loader at its best `num_workers`,
 on an RTX 2060 SUPER and a Ryzen 5 3600 with the data in the page cache. "As-is" is forebay on the data as it
-is. "Baked + tuned" is forebay after [`bake_for`][forebay.bake_for] and [`tune`][forebay.tune].
+is. "Primed + tuned" is forebay after [`prime_for`][forebay.prime_for] and [`tune`][forebay.tune].
 [Performance](../performance/index.md) has the details and the method.
 
-| example | canonical loader | forebay features it shows | speed-up as-is / baked + tuned |
+| example | canonical loader | forebay features it shows | speed-up as-is / primed + tuned |
 |---|---|---|---|
 | [cinic10_lance](cinic10_lance.md) | lance-deeplearning-recipes CINIC-10 | an existing Lance dataset read in place ([`Pipeline.image`][forebay.Pipeline.image], [`Pipeline.fields`][forebay.Pipeline.fields]) | x8.6 / x9.3 |
 | [flickr8k_clip](flickr8k_clip.md) | lance-deeplearning-recipes CLIP on Flickr8k | an existing Lance dataset in place, [`forebay.Longest`][forebay.Longest] over a list of captions, [`forebay.Tokenizer`][forebay.Tokenizer] | x5.9 / x18.9 |
@@ -28,7 +28,7 @@ is. "Baked + tuned" is forebay after [`bake_for`][forebay.bake_for] and [`tune`]
 | [image_cls_timm](image_cls_timm.md) | timm RandAugment + RandomErasing + Mixup / CutMix | [`RandAugment`][forebay.RandAugment], [`RandomErasing`][forebay.RandomErasing], [`Pipeline.mixup`][forebay.Pipeline.mixup] | x8.3 / x13.1 |
 | [sd_kohya](sd_kohya.md) | kohya sd-scripts buckets, repeats, captions | aspect buckets, cover crop, integer repeats, [`CaptionDropout`][forebay.CaptionDropout], [`TagShuffle`][forebay.TagShuffle], [`TagDropout`][forebay.TagDropout] | x7.5 / x15.4 |
 | [faces_star](faces_star.md) | STAR on 300VW | video face-track units with boxes, [`HFlip`][forebay.HFlip] with landmark pairs, normal [`RandomAffine`][forebay.RandomAffine], point targets | x1.3 (NVDEC), x2.9 (hybrid) / x14 |
-| [landmarks_rwsa](landmarks_rwsa.md) | STAR / RwSa AlignmentDataset on WFLW | [`Clips`][forebay.Clips] box crops, [`Heatmaps`][forebay.Heatmaps], [`BoxBlur`][forebay.BoxBlur], [`RandomNoise`][forebay.RandomNoise], [`RandomGamma`][forebay.RandomGamma] | x34 / x45 (tuned, no bake) |
+| [landmarks_rwsa](landmarks_rwsa.md) | STAR / RwSa AlignmentDataset on WFLW | [`Clips`][forebay.Clips] box crops, [`Heatmaps`][forebay.Heatmaps], [`BoxBlur`][forebay.BoxBlur], [`RandomNoise`][forebay.RandomNoise], [`RandomGamma`][forebay.RandomGamma] | x34 / x45 (tuned, not primed) |
 | [asr_lhotse](asr_lhotse.md) | Lhotse DynamicBucketingSampler | [`Budget`][forebay.Budget] batching (variable batch size), [`Pipeline.audio`][forebay.Pipeline.audio] | x2.4 / x2.5 (tuned) |
 | [lerobot_pusht](lerobot_pusht.md) | LeRobot v3 delta_timestamps | AV1 video in place, [`UnitTable`][forebay.UnitTable] clamped to episodes, [`Pipeline.offsets`][forebay.Pipeline.offsets], several video columns | x30.6 / x30.5 (tuned) |
 | [av2_cbgs](av2_cbgs.md) | mmdet3d CBGS | [`Balance`][forebay.Balance] with summed class shares, seven image lanes, [`Pipeline.offsets`][forebay.Pipeline.offsets] | x6.4 / not measured |

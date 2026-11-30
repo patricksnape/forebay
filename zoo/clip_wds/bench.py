@@ -1,6 +1,6 @@
 """Throughput, OpenCLIP training input (COCO val2017 wds shards, batch 256): open_clip's
 webdataset pipeline (resampled shards, torch DataLoader, best num_workers) vs forebay on the same
-tars as-is (index_shards byte ranges) vs forebay baked for the pipeline + tuned. Every loader
+tars as-is (index_shards byte ranges) vs forebay primed for the pipeline + tuned. Every loader
 delivers normalised float32 images [B, 3, 224, 224] and token ids [B, 77] on the GPU.
 python zoo/clip_wds/bench.py SHARDS_DIR BAKE_DIR"""
 import glob
@@ -52,11 +52,11 @@ def forebay_run(pipe):
 
 asis = L.pipeline(root, B, train=True, tokenizer=tok)
 w, _ = _bench.best_workers(canonical)
-# Baked + tuned: also forebay's Rust tokenizer (the same tokens: check.py), no tokenizer processes.
-baked = _bench.baked(L.pipeline(root, B, train=True, tokenizer=forebay.Tokenizer.clip(), tokenize_workers=0), bake_dir)
+# Primed + tuned: also forebay's Rust tokenizer (the same tokens: check.py), no tokenizer processes.
+primed = _bench.primed(L.pipeline(root, B, train=True, tokenizer=forebay.Tokenizer.clip(), tokenize_workers=0), bake_dir)
 _bench.warm(root, bake_dir)
 _bench.compare("clip_wds", {f"open_clip wds (workers {w})": lambda: canonical(w),
                             "forebay as-is (tars)": forebay_run(asis),
-                            "forebay baked + tuned": forebay_run(baked)})
+                            "forebay primed + tuned": forebay_run(primed)})
 _bench.profile("clip_wds", "forebay as-is", asis)
-_bench.profile("clip_wds", "forebay baked", baked)
+_bench.profile("clip_wds", "forebay primed", primed)

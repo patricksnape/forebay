@@ -40,7 +40,7 @@ global shuffle over a 1 TB dataset in 100 MB shards has essentially no neighbour
 
 Locality trades away independence between the items of a batch. With `forebay.Runs(8)`, each batch holds
 `batch / 8` groups of storage neighbours. If the storage order is random, as `build_pack` and
-[`forebay.bake_for`][forebay.bake_for] write it, neighbours are unrelated items and this costs nothing.
+[`forebay.prime_for`][forebay.prime_for] write it, neighbours are unrelated items and this costs nothing.
 
 If the storage order is meaningful, such as one class per shard or the frames of one video, pick blocks
 with a wide window or a window plan, and check the label mix per batch in the plan view. The toy dataset

@@ -1,4 +1,4 @@
-//! The first frames of a video held in memory, as RGB: what a bake compares between a source video and its
+//! The first frames of a video held in memory, as RGB: what a primed dataset compares between a source video and its
 //! re-encode.
 use std::ffi::{c_int, c_void};
 use std::ptr;

@@ -3863,7 +3863,7 @@ fn decode_image<'py>(
     Ok((pyo3::types::PyBytes::new(py, &b), w, h, c, s))
 }
 
-/// Transcode one image for baking (forebay_image::transcode): decode, resize to (width, height) (None: keep),
+/// Transcode one image for priming (forebay_image::transcode): decode, resize to (width, height) (None: keep),
 /// encode as `codec` ("jpeg" at `quality`, "png", "fbzc" in `chunk`-byte frames at zstd `level`, or "raw": the
 /// lane's planar output of (out_h, out_w)). A `mask` keeps its stored samples (nearest-neighbour resize, PNG).
 /// Returns (bytes, width, height). Releases the GIL.

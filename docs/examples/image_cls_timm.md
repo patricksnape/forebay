@@ -28,9 +28,9 @@
 | soft targets | | `[B, 1000]`, rows sum to 1 |
 
 ## Throughput
-The workload is ImageNet-500 with RandAugment, erasing and mixup at batch 256. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Baked + tuned" is forebay on data prepared with [`bake_for`][forebay.bake_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is ImageNet-500 with RandAugment, erasing and mixup at batch 256. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
-| canonical (timm, 12 workers) | as-is | baked + tuned |
+| canonical (timm, 12 workers) | as-is | primed + tuned |
 |---|---|---|
 | 1,358/s | 11,228/s (x8.3) | 17,772/s (x13.1) |
 

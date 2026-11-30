@@ -978,7 +978,7 @@ pub struct ReadPlan {
     pub fetched: u64,
     /// GET requests: reads merged within each group of `window` consecutive batches.
     pub gets: u64,
-    /// GET requests if the dataset were baked (rows rewritten in this plan's order, so each
+    /// GET requests if the dataset were primed (rows rewritten in this plan's order, so each
     /// batch is one contiguous range): about one per max-sized read.
     pub baked_gets: u64,
     /// Batches merged together.
@@ -2888,7 +2888,7 @@ impl ImagePlanner {
             // Window plan: from its tables (the composed batches and their windows' reads).
             let (st, tt) = self.tables(None, steps, None);
             let bytes: u64 = st.bytes.iter().sum();
-            let baked: u64 = tt
+            let primed: u64 = tt
                 .bytes
                 .iter()
                 .map(|&b| b.div_ceil(self.model.max_coalesced as u64).max(1))
@@ -2901,7 +2901,7 @@ impl ImagePlanner {
                 bytes,
                 fetched: tt.fetched.iter().sum::<f64>() as u64,
                 gets: tt.gets.iter().sum::<f64>().round() as u64,
-                baked_gets: baked,
+                baked_gets: primed,
                 window: 1,
                 adjacent_same_label_ppm: same,
                 chance_same_label_ppm: chance,

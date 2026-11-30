@@ -94,7 +94,7 @@ Tokenizer workers remove that cap. They are set per stage by the stage's output 
 `forebay.Tuning(text={"caption_tokens": forebay.tuning.Text(workers=N)})`, and tokenize each batch in `N`
 spawned processes. The workers start with a stub main, so the pipeline's script does not need an
 `if __name__ == "__main__"` guard. `zoo/clip_wds` runs open_clip's tokenizer with 4 tokenizer workers, and
-its baked benchmark uses `forebay.Tokenizer` ([Performance](../performance/index.md)).
+its primed benchmark uses `forebay.Tokenizer` ([Performance](../performance/index.md)).
 `forebay.Tokenizer` objects pickle, being rebuilt from their `tokenizer.json`, so they also work with
 tokenizer workers.
 

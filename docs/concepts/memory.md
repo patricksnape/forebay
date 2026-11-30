@@ -130,8 +130,8 @@ documentation are warm ones ([Performance](../performance/index.md)).
   kernel evict pages, so a dataset larger than the limit is read from storage every epoch, whatever else
   you set.
 - Whether the dataset stays warm depends on its size against the free RAM, and this is what
-  [baking](bake.md) is for. A baked copy at the training resolution is often an order of magnitude smaller
-  than the original JPEGs. `bake_for` prints whether the baked data fits in the page cache.
+  [priming](priming.md) is for. A primed copy at the training resolution is often an order of magnitude smaller
+  than the original JPEGs. `prime_for` prints whether the primed data fits in the page cache.
 - Plan the shuffle for the storage ([Shuffling and IO cost](shuffle.md)). A global shuffle of a cold
   dataset larger than the cache reads randomly, while a window plan reads blocks of adjacent rows.
 - For measurements, warm the cache the way the real run has it, because `forebay.tune` measures what it

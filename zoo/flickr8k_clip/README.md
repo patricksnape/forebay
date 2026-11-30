@@ -27,11 +27,11 @@ Check (`python zoo/flickr8k_clip/check.py flickr8k.lance`), 30 batches of 32:
 Throughput (`python zoo/flickr8k_clip/bench.py flickr8k.lance BAKE_DIR`), B 32, the machine under other load
 (load average about 5):
 
-| canonical (recipe, 8 workers) | as-is (Lance, in place) | baked + tuned |
+| canonical (recipe, 8 workers) | as-is (Lance, in place) | primed + tuned |
 |---|---|---|
 | 781/s | 4,622/s (x5.9) | 14,738/s (x18.9) |
 
-As-is, forebay is bound by decoding the full-size JPEGs on the CPU (12 threads, 100% busy). Baked, the images
+As-is, forebay is bound by decoding the full-size JPEGs on the CPU (12 threads, 100% busy). Primed, the images
 are stored at 128 x 128 and the tokeniser on the training thread is the largest cost (1.7 ms per batch).
 
 Gaps found and fixed (this entry): `.text` takes list-of-strings columns, and `forebay.Longest` picks the

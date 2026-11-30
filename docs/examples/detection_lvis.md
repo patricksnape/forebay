@@ -38,11 +38,11 @@
 | box / polygon transform vs detectron2 | | equal to 6e-5 px (1,353 polygons) |
 
 ## Throughput
-The workload is repeat-factor sampling with aspect grouping at batch 16. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Baked + tuned" is forebay on data prepared with [`bake_for`][forebay.bake_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is repeat-factor sampling with aspect grouping at batch 16. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
-| canonical (detectron2 mapper, 12 workers) | as-is | baked + tuned |
+| canonical (detectron2 mapper, 12 workers) | as-is | primed + tuned |
 |---|---|---|
-| 331/s | 2,791/s (x8.4) | 3,862/s (x11.7; JPEG baked at 800 / 1333) |
+| 331/s | 2,791/s (x8.4) | 3,862/s (x11.7; JPEG primed at 800 / 1333) |
 
 The loader is CPU-bound at the physical cores, on JPEG decode at 800 x 1333.
 

@@ -5,7 +5,7 @@ cannot meet, and [`Pipeline.tradeoffs`][forebay.Pipeline.tradeoffs] costs candid
 byte. During or after a run, [`Pipeline.explain`][forebay.Pipeline.explain] says whether the training loop
 waited on the loader, what the loader spent its time on, and what to change. It lists the changes most
 valuable first, each with the measurement behind it. [`Pipeline.ceiling`][forebay.Pipeline.ceiling] gives
-the speed that no loader change can pass. These calls tell you whether to [bake](bake.md), to
+the speed that no loader change can pass. These calls tell you whether to [prime](priming.md), to
 [tune](tuning.md) or to change the [shuffle](shuffle.md).
 
 ## explain
@@ -142,7 +142,7 @@ classic shuffles and a grid of window reuse and block sizes; you can pass your o
 `candidates=[{...Plan overrides...}]`. Each candidate is planned without IO and costed with the same
 pipelined model as `PlanView.estimate` ([Querying the plan](../guides/plan-view.md)). Extra keyword
 arguments, such as `latency_ms=`, `concurrency=`, `decode_ms_per_sample=` and `step_ms=`, go to that model.
-The table above is the baked toy set, modelled as object storage at 25 ms per GET:
+The table above is the primed toy set, modelled as object storage at 25 ms per GET:
 
 | Column | Meaning |
 |---|---|
@@ -155,7 +155,7 @@ The table above is the baked toy set, modelled as object storage at 25 ms per GE
 | `*` | on the Pareto set: no other plan is faster, uses fewer GETs and mixes as well at once |
 
 Every number is a pure function of the spec, so the curve can be recomputed at any time. Here a shuffled
-epoch of the baked set costs 0.039 GETs per sample with 7.4x over-read, while any window plan costs 0.004
+epoch of the primed set costs 0.039 GETs per sample with 7.4x over-read, while any window plan costs 0.004
 with none. The model puts them at 52k and 480k samples per second.
 
 That is a model of IO over 8 planned steps of a toy set, not a measurement. The zoo's S3 runs give the real

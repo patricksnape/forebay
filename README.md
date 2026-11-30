@@ -16,7 +16,7 @@ A deterministic planner decides, ahead of time, which samples every rank reads a
 (Rust) engine executes that plan: it reads only the byte ranges each sample needs from object storage,
 lands them in pinned memory once, decodes video on the GPU (NVDEC) and audio on the CPU, and hands
 batches to any framework through DLPack. Every stage is measured against the machine's real limits, so
-the bottleneck is reported, not guessed. Pipelines can be recorded and "baked" into a dataset laid out
+the bottleneck is reported, not guessed. Pipelines can be recorded and "primed" into a dataset laid out
 in exactly the order they read it.
 
 Options are enums and small specs, never strings (`forebay.options`, re-exported as `forebay.*`):

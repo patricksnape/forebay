@@ -27,12 +27,12 @@ Text can also live outside the tars. One option is files plus a csv, parquet or 
 | `Choice` over 5 captions | uniform (0.199-0.203 over 50k draws), deterministic |
 
 ## Throughput
-The workload is the COCO webdataset at batch 256. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Baked + tuned" is forebay on data prepared with [`bake_for`][forebay.bake_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is the COCO webdataset at batch 256. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
-| canonical (open_clip wds, 8 workers) | as-is | baked + tuned |
+| canonical (open_clip wds, 8 workers) | as-is | primed + tuned |
 |---|---|---|
 | 889/s | 3,315/s (x3.7; CPU JPEG decode bound) | 11,392/s (x12.8; antialiased bicubic as open_clip, `forebay.Tokenizer`) |
 
 ## Caveats
 - Output pixels differ from OpenCLIP's because forebay decodes at a reduced DCT scale (median PSNR 35.8 dB). The crop distribution is the same.
-- The baked path uses forebay's tokenizer rather than open_clip's; the two give the same tokens on COCO captions. With open_clip's tokenizer in worker processes, the loader is capped near 9k/s.
+- The primed path uses forebay's tokenizer rather than open_clip's; the two give the same tokens on COCO captions. With open_clip's tokenizer in worker processes, the loader is capped near 9k/s.

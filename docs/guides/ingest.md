@@ -248,7 +248,7 @@ arrays.
 Each volume is stored as a grid of independently compressed FBZC chunks, so
 [`Pipeline.patches`][forebay.Pipeline.patches] reads only the chunks a patch touches. The ingest also
 stores a per-label voxel index, so that patch centres are drawn at planning time. Orientation, resampling
-and intensity windows belong in the preprocess function, which bakes them in once. See
+and intensity windows belong in the preprocess function, which primes them in once. See
 [`zoo/medical_monai`](../examples/medical_monai.md).
 
 ## Union of datasets

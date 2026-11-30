@@ -401,7 +401,7 @@ async fn main() -> R<()> {
         .unwrap_or(&s);
     if best.decode_amp > 1.05 {
         println!(
-            "- bake (estimate): transcode with GOPs aligned to the clips{} -> decode ~ used frames, NVDEC {} -> ~{} per epoch",
+            "- prime (estimate): transcode with GOPs aligned to the clips{} -> decode ~ used frames, NVDEC {} -> ~{} per epoch",
             fps.map_or(String::new(), |f| format!(" at {f} fps")),
             human_s(best.epoch.nvdec_s),
             human_s(best.epoch.nvdec_s / best.decode_amp)

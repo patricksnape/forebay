@@ -1,4 +1,4 @@
-//! Video encoding (forebay-encode) for the Python layer: `forebay.tools.ingest_lance.encode_video` and bake.
+//! Video encoding (forebay-encode) for the Python layer: `forebay.tools.ingest_lance.encode_video` and prime.
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 

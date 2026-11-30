@@ -36,11 +36,11 @@ The canonical loader is kohya-ss/sd-scripts at commit 88ff6b5. `reference.py` po
 | which tag leads after shuffle (TV) | | 0.006 |
 
 ## Throughput
-The workload is COCO with LVIS tags in 13 buckets, at batch 8. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Baked + tuned" is forebay on data prepared with [`bake_for`][forebay.bake_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is COCO with LVIS tags in 13 buckets, at batch 8. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
-| canonical (kohya dataset, 8 workers) | as-is | baked + tuned |
+| canonical (kohya dataset, 8 workers) | as-is | primed + tuned |
 |---|---|---|
-| 346/s | 2,582/s (x7.5) | 5,334/s (x15.4; JPEG baked at 736) |
+| 346/s | 2,582/s (x7.5) | 5,334/s (x15.4; JPEG primed at 736) |
 
 JPEG decode on the CPU is the limit.
 

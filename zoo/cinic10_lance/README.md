@@ -25,13 +25,13 @@ Check (`python zoo/cinic10_lance/check.py cinic_test.lance`), 40 batches of 64:
 Throughput (`python zoo/cinic10_lance/bench.py cinic_test.lance BAKE_DIR`), B 64, the machine under
 other load (load average about 6):
 
-| canonical (recipe, 12 workers) | as-is (Lance, in place) | baked + tuned |
+| canonical (recipe, 12 workers) | as-is (Lance, in place) | primed + tuned |
 |---|---|---|
 | 9,683/s | 83,593/s (x8.6) | 89,717/s (x9.3) |
 
 The images are 32 x 32 PNGs of about 2.8 KB, so decoding is cheap and forebay is limited by its per-batch
 host time at batch 64: the stages on the training thread take about a third of its wait, and its decode
-threads are 6% busy baked.
+threads are 6% busy primed.
 
-Gap found and fixed: forebay coded a string column in order of first appearance, so a dataset and its bake
+Gap found and fixed: forebay coded a string column in order of first appearance, so a dataset and its primed dataset
 gave the same class different codes. Codes now follow the sorted values.

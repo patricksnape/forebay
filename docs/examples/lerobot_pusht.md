@@ -28,7 +28,7 @@ forebay reads the dataset as it is. `forebay.index.files(DIR, [the mp4], column=
 | two cameras (video columns) in one pipeline, synchronised | yes |
 
 ## Throughput
-The workload is pusht with 2 x 96^2 frames, state and 16-step actions, at batch 64. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Baked + tuned" is forebay on data prepared with [`bake_for`][forebay.bake_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is pusht with 2 x 96^2 frames, state and 16-step actions, at batch 64. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
 | canonical (LeRobot `__getitem__` path ported: PyAV seek + decode per sample, 8 workers) | as-is | tuned |
 |---|---|---|

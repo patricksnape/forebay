@@ -16,7 +16,7 @@ One row per case. Blob columns:
   when planning, before any read.
 
 `preprocess(image, label) -> (image, label)` runs before chunking (orientation, resampling,
-intensity windows, foreground crop: bake them in once). Arrays are taken in the order given
+intensity windows, foreground crop: prime them in once). Arrays are taken in the order given
 (nibabel's: x, y, z); `image` may have a leading channel axis.
 """
 from __future__ import annotations

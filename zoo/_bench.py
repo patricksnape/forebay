@@ -1,5 +1,5 @@
 """Shared throughput harness for zoo entries: canonical loader vs forebay on the data as-is (indexed
-in place, default settings) vs forebay baked for the pipeline (bake_for) + tuned for this machine
+in place, default settings) vs forebay primed for the pipeline (prime_for) + tuned for this machine
 (forebay.tune). Every loader must deliver the same batch to the GPU (same content and dtype as the
 training step would consume); rates are samples/s in steady state (after `warm` batches), median of
 alternating runs (drift hits all alike), data warm in the page cache."""
@@ -281,23 +281,23 @@ def compare(entry: str, loaders: dict, repeats: int = 3, batches: int = 100, war
     return med
 
 
-def baked(pipe, out: str, tune: bool = True, **kw):
-    """`pipe` on a bake of its data for it (bake_for into `out`, reused when present), tuned for
+def primed(pipe, out: str, tune: bool = True, **kw):
+    """`pipe` on a primed dataset of its data for it (prime_for into `out`, reused when present), tuned for
     this machine (forebay.tune) when `tune`."""
     import forebay
-    from forebay.bake import bake_for, baked_pipeline
+    from forebay.priming import prime_for, primed_pipeline
 
     if os.path.exists(os.path.join(out, "_forebay")):
-        p = baked_pipeline(pipe, out)
+        p = primed_pipeline(pipe, out)
     else:
-        rep = bake_for(pipe, out, **kw)
+        rep = prime_for(pipe, out, **kw)
         for note in rep.notes:
-            print(f"  bake: {note}")
+            print(f"  prime: {note}")
         p = rep.pipeline
-    if p._bake_plan is not None:
-        from forebay.bake import describe_bake_plan
+    if p._prime_plan is not None:
+        from forebay.priming import describe_prime_plan
 
-        print("  bake " + describe_bake_plan(p._bake_plan))
+        print("  prime " + describe_prime_plan(p._prime_plan))
     if tune:
         rep = forebay.tune(p)
         print(f"  tuned: {rep.tuning}")

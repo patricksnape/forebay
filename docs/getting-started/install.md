@@ -27,7 +27,7 @@ separate CUDA 12, CUDA 13 or CPU-only builds to choose between.
   (`forebay.Decompress.GPU`) use NVIDIA's nvJPEG and nvCOMP. The `cu12` or `cu13` extra in the command
   above installs them for your driver. PyTorch or JAX built for CUDA also bring the same libraries in their
   NVIDIA wheels.
-- Re-encoding video on the GPU when [baking](../concepts/bake.md) needs a GPU with the NVENC encoder. You
+- Re-encoding video on the GPU when [priming](../concepts/priming.md) needs a GPU with the NVENC encoder. You
   choose it with `forebay.Video(encoder=forebay.Encoder.NVENC)`. GeForce and RTX cards, T4, A10, A40, L4
   and L40 have NVENC. The A100 and H100 do not, so on those re-encode with x264, which is the default.
 
@@ -64,7 +64,7 @@ for example `pip install torch`. `ffmpeg` is a program, and the section below co
 | `jax` | [`Pipeline.to_jax`][forebay.Pipeline.to_jax] |
 | `pyarrow` | reading `.parquet` tables with `index_table(rows=...)` or `annotate(...).from_table(...)`, and passing pyarrow tables in. Indexing, annotations and attributes do not need it. |
 | `triton` | compiling your own kernels with [`Pipeline.kernel`][forebay.Pipeline.kernel]. The built-in kernels ship precompiled. |
-| `ffmpeg` (the program) | x264 re-encodes when [baking](../concepts/bake.md) or ingesting, and `--transcode-audio` |
+| `ffmpeg` (the program) | x264 re-encodes when [priming](../concepts/priming.md) or ingesting, and `--transcode-audio` |
 
 forebay bundles its own FFmpeg libraries for decoding and NVENC. The `ffmpeg` program is needed only for
 libx264. libx264 is GPL, so it is never part of forebay, and forebay runs it as a separate program. Install

@@ -1,7 +1,7 @@
 """Throughput, RAFT Sintel stage (crop 368x768, scale (-0.2, 0.6), batch 6): RAFT's FlowDataset
 fetch (PIL PNG + .flo) + RAFT's own FlowAugmentor (core/utils/augmentor.py) in a torch DataLoader
 (best num_workers) vs forebay on the files as-is (index_table: PNG pairs + .flo payload ranges,
-nothing copied) with the same augmentation on the GPU vs forebay baked for the pipeline + tuned.
+nothing copied) with the same augmentation on the GPU vs forebay primed for the pipeline + tuned.
 All deliver float32 img1, img2 [6, 3, 368, 768] and flow on the GPU.
 python zoo/flow_raft/bench.py SINTEL_ROOT SINTEL_INDEX BAKE_DIR"""
 import os
@@ -41,10 +41,10 @@ def forebay_run(pipe):
 
 asis = L.pipeline(index, batch=B)
 w, _ = _bench.best_workers(canonical, batches=60)
-baked = _bench.baked(asis, bake_dir)
+primed = _bench.primed(asis, bake_dir)
 _bench.warm(os.path.join(root, "training"), bake_dir)  # (as-is reads 3.6 MB of .flo per sample)
 _bench.compare("flow_raft", {f"RAFT FlowDataset (workers {w})": lambda: canonical(w),
                              "forebay as-is (PNG + .flo)": forebay_run(asis),
-                             "forebay baked + tuned": forebay_run(baked)}, batches=200, warm=20)
+                             "forebay primed + tuned": forebay_run(primed)}, batches=200, warm=20)
 _bench.profile("flow_raft", "forebay as-is", asis)
-_bench.profile("flow_raft", "forebay baked", baked)
+_bench.profile("flow_raft", "forebay primed", primed)

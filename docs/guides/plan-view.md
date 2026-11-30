@@ -26,7 +26,7 @@ io 533 {'io': '533', 'decode': '25000', 'train': 'inf', 'h2d': 'inf'}
 ```
 
 Here 16 steps of 32 span two epochs of the 256 toy images. The files are indexed in place, so each sample
-is its own GET whatever the shuffle, and `Runs(8)` also gives 1.0. A [bake](../concepts/bake.md) is what
+is its own GET whatever the shuffle, and `Runs(8)` also gives 1.0. A [prime](../concepts/priming.md) is what
 makes the plan's order matter for requests. `estimate()` models the toy set as object storage at 60 ms, so
 IO is the binding stage. `train` and `h2d` are `inf` because no training step or transfer rate was given.
 

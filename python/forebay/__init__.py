@@ -28,7 +28,7 @@ from numpy.typing import ArrayLike
 
 from forebay import _forebay
 from forebay._forebay import __version__
-from forebay.options import (Align, AttrKind, BakeOrder, BakeStore, BlobFilter, Blobs, Blocks, Codec, Coords, Crop,
+from forebay.options import (Align, AttrKind, PrimeOrder, PrimeStore, BlobFilter, Blobs, Blocks, Codec, Coords, Crop,
                              Decompress, Dist, DType, DTypeArg, Encoder, EraseMode, FindingKind, Fit, Gop, ImageFormat,
                              Interpolation, Jpeg, Lane, Last, Match, MixupMode, Multi, OnError, Option, Reads, Resize,
                              Role, RulePolicy, Runs, Severity, Short, Shuffle, SourceKind, VideoCrop, VideoDecode,
@@ -100,7 +100,7 @@ def VideoDecoder(codec: Codec = Codec.H264, output: VideoOutput = VideoOutput.RG
 from forebay.annotations import Category, Numeric, Tags, annotate, attributes, list_annotations
 from forebay import index  # noqa: E402 (forebay.index: indexing data where it is)
 from forebay._resume import ResumeState  # noqa: E402
-from forebay.bake import Image, bake, bake_for, plan_bake
+from forebay.priming import Image, prime, prime_for, plan_prime
 from forebay.tuning import Tuning, tune
 from forebay.gop import Video, choose_gop
 from forebay.geometric import HFlip, RandomAffine, RandomScaleCrop, VFlip
@@ -122,14 +122,14 @@ from forebay.kinds import Kind, kinds, set_kinds
 from forebay.spec import (Balance, Distinct, Homogeneous, Intervals, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight,
                           Windows)
 
-__all__ = ["__version__", "index", "Batch", "ResumeState", "trace", "debug", "Tuning", "tune", "bake", "bake_for", "plan_bake", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "Longest", "TagShuffle", "TagDropout", "CaptionDropout", "Tokenizer", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "short_edge_sizes", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Order", "Window", "capabilities", "gpu_available", "Capabilities", "Gpu", "Pipeline", "source_rows", "row_keys",
+__all__ = ["__version__", "index", "Batch", "ResumeState", "trace", "debug", "Tuning", "tune", "prime", "prime_for", "plan_prime", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "Longest", "TagShuffle", "TagDropout", "CaptionDropout", "Tokenizer", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "short_edge_sizes", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Order", "Window", "capabilities", "gpu_available", "Capabilities", "Gpu", "Pipeline", "source_rows", "row_keys",
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
            "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
            "Windows", "Clips", "ClipUnits", "ClipExtra", "build_pack",
            "data_parallel", "Rule", "Option", "Shuffle", "Last", "Runs", "Blocks", "RulePolicy", "Multi", "SourceKind", "Crop",
            "Resize", "ImageFormat", "Decompress", "Jpeg", "Interpolation", "Align", "Short", "VideoDecode", "Fit",
            "VideoCrop", "VideoOutput", "OnError", "Blobs", "DType", "Dist", "EraseMode", "MixupMode", "Coords", "Codec",
-           "Role", "BlobFilter", "BakeOrder", "BakeStore", "Reads", "Gop", "Encoder", "X264Preset", "AttrKind", "Match", "Lane", "FindingKind", "Severity"]
+           "Role", "BlobFilter", "PrimeOrder", "PrimeStore", "Reads", "Gop", "Encoder", "X264Preset", "AttrKind", "Match", "Lane", "FindingKind", "Severity"]
 
 
 def data_parallel(mesh: DeviceMesh, data: Sequence[str]) -> tuple[int, int]:
@@ -1002,8 +1002,8 @@ class Pipeline:
     #: Multi-lane pipelines on window plans: every lane cuts window blocks by these per-row bytes
     #: (the rows' total over all the lanes' columns), so all plan the same windows.
     _window_lens: tuple[int, ...] | None = None
-    #: bake.block_plan's choice for a baked pipeline: (Window, its tradeoffs row), or None.
-    _bake_plan: tuple[Window | None, TradeoffRow, dict[str, float]] | None = None
+    #: prime.block_plan's choice for a primed pipeline: (Window, its tradeoffs row), or None.
+    _prime_plan: tuple[Window | None, TradeoffRow, dict[str, float]] | None = None
     #: Batches gathered and mapped ahead on helper threads (0: inline, on the consumer's thread).
     _prefetch: int | None = None
     #: Resume point (configuration: set by load_state_dict / iter(start_step), kept by derived
@@ -1903,7 +1903,7 @@ class Pipeline:
 
         to_torch(prefetch=) when set, else 2 without map
         stages or when a map stage does GIL-free host work (e.g. .text with forebay.Tokenizer: ~8 ms per batch of 256 in
-        Rust, then off the consumer's path; CLIP baked: inline 11.7k/s, 1 ahead 12.5k, 2 ahead
+        Rust, then off the consumer's path; CLIP primed: inline 11.7k/s, 1 ahead 12.5k, 2 ahead
         12.9k = open_clip's tokenizer in 4 processes, 3 ahead 12.6k), else 0 (Python stages hold the
         GIL: a helper thread gained 0-3%)."""
         if self._prefetch is not None:
@@ -1920,7 +1920,7 @@ class Pipeline:
 
         Two helper threads: one gathers the lanes' batches (issuing their uploads and kernels), one
         runs the maps, so the consumer's step overlaps both and each batch costs the slowest stage
-        rather than their sum (RAFT baked: the lane gathers, Augment and uploads ran one after the
+        rather than their sum (RAFT primed: the lane gathers, Augment and uploads ran one after the
         other on the training thread). Each thread works on its own copy of the pipeline's state;
         every batch carries its step / position, restored when the consumer takes it, so
         state_dict() stays exact. The consumer's stream waits for the map thread's work."""
@@ -2922,7 +2922,7 @@ class Pipeline:
 
         The set threads (to_torch(threads=), a Tuning), else this process's share of the cores
         (`_process_cores`). (A100 box, 16 cores, rn18 input: threads 6 / 12 / 16 = 11.1k / 22.2k / 25.2k img/s
-        from a bake, 10.7k / 18.6k / 17.6k as-is.)"""
+        from a primed dataset, 10.7k / 18.6k / 17.6k as-is.)"""
         return self._process_cores() if self._threads is None else self._threads
 
     def _lane_threads(self, lanes: int) -> int:
@@ -3532,7 +3532,7 @@ def source_rows(x: Pipeline | Dataset | Pack) -> I64:
     """Map each row to its row in the original dataset.
 
     For side tables (boxes, landmarks, units) keyed by the original row: the identity for a dataset as
-    ingested, the bake's permutation for a bake (`forebay.bake` records `source_row`). In a map stage:
+    ingested, the primed dataset's permutation for a primed dataset (`forebay.prime` records `source_row`). In a map stage:
     `table[source_rows(pipe)[batch["row"]]]`.
 
     Args:

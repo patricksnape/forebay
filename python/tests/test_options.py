@@ -92,7 +92,7 @@ def test_rules_over_labels_or_attributes():
 
 def test_structured_specs_not_strings_or_tuples():
     from forebay.annotations import Attributes
-    from forebay.bake import Letterbox, ShortSide, Squash, Whole, _lane_geometry
+    from forebay.priming import Letterbox, ShortSide, Squash, Whole, _lane_geometry
     from forebay.plan_view import PlanView
 
     _rejects(lambda: Attributes({"x": np.zeros(2)}, {"x": "numeric"}, {}, {}, 2), "forebay.AttrKind.NUMERIC")

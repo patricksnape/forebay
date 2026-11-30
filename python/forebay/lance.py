@@ -1,6 +1,6 @@
 """Lance datasets: write them with blob columns, read their columns and build their forebay manifests.
 
-forebay's Lance ingesters and `forebay.bake` use this module; it is built into forebay's extension.
+forebay's Lance ingesters and `forebay.prime` use this module; it is built into forebay's extension.
 
 ```python
 import numpy as np

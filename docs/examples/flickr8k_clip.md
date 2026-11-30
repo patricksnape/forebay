@@ -41,15 +41,15 @@ for every row the recipe's own dataset class provides the expected tokens and pi
 The workload is the 8,091 images of the Lance release at the recipe's batch of 32. Figures are samples/s in
 steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12
 threads) and the data in the page cache. Other work was running on the machine at the time, at a load average
-of about 5. "As-is" is forebay on the Lance dataset indexed in place with default settings. "Baked + tuned" is
-forebay on data prepared with [`bake_for`][forebay.bake_for], with settings from [`tune`][forebay.tune].
+of about 5. "As-is" is forebay on the Lance dataset indexed in place with default settings. "Primed + tuned" is
+forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune].
 [Performance](../performance/index.md) describes the method.
 
-| canonical (recipe, 8 workers) | as-is | baked + tuned |
+| canonical (recipe, 8 workers) | as-is | primed + tuned |
 |---|---|---|
 | 781/s | 4,622/s (x5.9) | 14,738/s (x18.9) |
 
-As-is, forebay is bound by decoding the full-size JPEGs on the CPU, with its 12 threads fully busy. The bake
+As-is, forebay is bound by decoding the full-size JPEGs on the CPU, with its 12 threads fully busy. The primed dataset
 stores the images at 128 x 128, and the tokeniser on the training thread becomes the largest cost, at 1.7 ms
 per batch.
 

@@ -2,7 +2,7 @@
 
 These pages explain how forebay is put together and the choices you make with it.
 
-- [Design](design.md) explains why forebay plans every read before training, why that leads to baking, why
+- [Design](design.md) explains why forebay plans every read before training, why that leads to priming, why
   it reads compressed data in byte ranges, and why it writes Lance. Object-store latency and request costs
   drive most of these choices.
 
@@ -15,7 +15,7 @@ These pages explain how forebay is put together and the choices you make with it
 - [Sampling and balance](sampling.md) covers which rows an epoch holds and how often (`where`, `Balance`,
   `Mixture`, `RepeatFactor`, `Weight`), what a batch may contain (`Distinct`, `Homogeneous`, `PerBatch`),
   and batches sized by a budget instead of a count.
-- [Baking](bake.md) rewrites a dataset in the order and at the resolution a pipeline reads it.
+- [Priming](priming.md) rewrites a dataset in the order and at the resolution a pipeline reads it.
 - [Tuning](tuning.md) covers the runtime knobs that depend on the machine, and how to measure them.
 - [Explain and check](explain.md) shows where the time went and what to change.
 - [Choosing settings](performance.md) says what to set for RAM-resident data, NVMe, object stores, several

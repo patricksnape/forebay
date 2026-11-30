@@ -3,7 +3,7 @@
 A plan is a function of its fields and its dataset's rows; resuming is only sound on the same function. The
 fingerprint hashes every field that determines the item stream (not `rank`: a run may resume on another number
 of GPUs) and the dataset's identity (its rows, by key, not its location: a moved dataset resumes, a re-indexed
-or re-baked one with other rows does not)."""
+or re-primed one with other rows does not)."""
 from __future__ import annotations
 
 import dataclasses

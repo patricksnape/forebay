@@ -1,7 +1,7 @@
-"""Video bake with GOP selection: K400 val (320p, source GOPs) -> choose_gop for a 16-frame
-stride-2 clip pipeline -> bake N rows re-encoded at the chosen GOP with rebuilt media indexes.
-Checks: the baked keyframes sit on the chosen grid; the planner on the baked dataset decodes what the
-sample predicted (decoded / clip, bytes / s); the GPU lane decodes the baked clips, and its frames
+"""Video prime with GOP selection: K400 val (320p, source GOPs) -> choose_gop for a 16-frame
+stride-2 clip pipeline -> prime N rows re-encoded at the chosen GOP with rebuilt media indexes.
+Checks: the primed keyframes sit on the chosen grid; the planner on the primed dataset decodes what the
+sample predicted (decoded / clip, bytes / s); the GPU lane decodes the primed clips, and its frames
 match the source video's frames at the same frame numbers (same timing, PSNR).
 python bench/spec/check_bake_video.py K400_LANCE SCRATCH MANIFEST_BIN [N] [x264|nvenc]"""
 import os
@@ -31,7 +31,7 @@ p = pipe_on(src)
 out = os.path.join(scratch, "k400-baked")
 spec = fb.Video(gop=fb.Gop.AUTO, sample=12, pipeline=p, encoder=ENC, crf=20 if ENC is fb.Encoder.X264 else 23,
                 workers=4 if ENC is fb.Encoder.X264 else 3)
-rep = fb.bake(src, out, rows=range(N), transcode={"media": spec}, manifest_bin=mbin, tmpdir=scratch, verify=8)
+rep = fb.prime(src, out, rows=range(N), transcode={"media": spec}, manifest_bin=mbin, tmpdir=scratch, verify=8)
 print(rep.text())
 assert rep.verify["media"]["ok"], rep.verify
 g = rep.gop["media"]
@@ -50,9 +50,9 @@ for r in (0, N // 2, N - 1):
     _, st = fbn.ingest(tmp)
     kt = np.diff(st["keyframe_times"])
     assert np.all(kt <= g.chosen + 1.5 / st["fps"]), (r, kt.max())
-print(f"keyframes every <= {g.chosen:g} s (+1 frame) in the baked media")
+print(f"keyframes every <= {g.chosen:g} s (+1 frame) in the primed media")
 
-# The planner on the baked rows vs what the sample predicted.
+# The planner on the primed rows vs what the sample predicted.
 v = pipe_on(out).plan_view(steps=100, resolve=True, media_sample=1 << 20).samples
 ok = v["ok"]
 dec = v["decoded"][ok].mean()
@@ -63,11 +63,11 @@ sobjs = ipc.open_file(os.path.join(src, "_forebay", "objects.arrow")).read_all()
 grow = sum(rows.column("media.len").to_pylist()) / sum(srows.column("media.len").to_pylist()[:N])
 src_row = next(r for r in g.rows if r["gop"] is None)
 pred = chosen["bytes_per_s"] / src_row["bytes_per_s"]
-print(f"baked: {dec:.1f} decoded / clip (sample predicted {chosen['decoded']:.1f}); bytes {grow:.2f}x the source's "
+print(f"primed: {dec:.1f} decoded / clip (sample predicted {chosen['decoded']:.1f}); bytes {grow:.2f}x the source's "
       f"(sample predicted {pred:.2f}x)")
 assert abs(dec / chosen["decoded"] - 1) < 0.15 and abs(grow / pred - 1) < 0.15
 
-# The GPU lane decodes the baked clips; frames match the source's at the same frame numbers.
+# The GPU lane decodes the primed clips; frames match the source's at the same frame numbers.
 
 
 def frames_of(rows_t, objs_t, base, r, idx):
@@ -106,15 +106,15 @@ for j in range(4):
     fps = rows.column("fps")[r].as_py()
     idx = (b[fr_key][j].cpu().numpy() if fr_key else
            np.round(float(b["start"][j]) * fps).astype(int) + 2 * np.arange(16))
-    baked = frames_of(rows, objs, "b", r, idx)
-    orig = frames_of(srows, sobjs, "s", r, idx)  # baked row r is source row r (storage order)
+    primed = frames_of(rows, objs, "b", r, idx)
+    orig = frames_of(srows, sobjs, "s", r, idx)  # primed row r is source row r (storage order)
     lane = b["video"][j].permute(0, 2, 3, 1).float().cpu().numpy()
     for t in range(16):
-        if baked[t] is not None and orig[t] is not None:
-            ps_src.append(psnr(baked[t], orig[t]))
-            ps_lane.append(psnr(lane[t], baked[t]))
-print(f"baked vs source frames at the same numbers: PSNR {np.mean(ps_src):.1f} dB (min {np.min(ps_src):.1f}); "
-      f"lane vs cv2 decode of the baked media: {np.mean(ps_lane):.1f} dB")
+        if primed[t] is not None and orig[t] is not None:
+            ps_src.append(psnr(primed[t], orig[t]))
+            ps_lane.append(psnr(lane[t], primed[t]))
+print(f"primed vs source frames at the same numbers: PSNR {np.mean(ps_src):.1f} dB (min {np.min(ps_src):.1f}); "
+      f"lane vs cv2 decode of the primed media: {np.mean(ps_lane):.1f} dB")
 assert np.min(ps_src) > 30 and np.mean(ps_lane) > 28
 shutil.rmtree(out)
 print("ok")

@@ -13,7 +13,7 @@ New data types compose from the parts instead of being enumerated:
 The indexers write inferred defaults into the manifest (meta.json "kinds": `.jpg` -> jpeg image, `.flo`
 -> raw float32 vector_field after its 12-byte header, `.npy` -> npy, ...). `set_kinds(ds, {...})`
 records corrections in `<dataset>/_forebay/kinds.json` (the manifest is untouched); `kinds(ds)` merges
-both. Lanes pick decoders by codec, `forebay.geometric` picks transforms by role, a bake picks
+both. Lanes pick decoders by codec, `forebay.geometric` picks transforms by role, a primed dataset picks
 transcodes by kind (lossless for masks / flow, ...). Unknown data stays `opaque` (bytes for `.python()`).
 """
 from __future__ import annotations

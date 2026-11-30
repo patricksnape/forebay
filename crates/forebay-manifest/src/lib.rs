@@ -524,7 +524,7 @@ impl Manifest {
     /// Column `column` of every row as integer labels, or `None` when the manifest does not carry it.
     ///
     /// Integers are their values. Strings are codes numbering the sorted distinct values, as
-    /// `Pipeline.fields` codes them, so a dataset and its bake label a class alike. Other types are cast to
+    /// `Pipeline.fields` codes them, so a dataset and its primed dataset label a class alike. Other types are cast to
     /// integers where Arrow can. Nulls, and values that do not cast, are -1.
     pub fn labels(&self, column: &str) -> Option<Vec<i64>> {
         let cols: Vec<&ArrayRef> = self

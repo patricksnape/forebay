@@ -41,16 +41,16 @@ The workload is the 90,000-image test split of the Lance release at the recipe's
 samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600
 (6 cores, 12 threads) and the data in the page cache. Other work was running on the machine at the time, at
 a load average of about 6. "As-is" is forebay on the Lance dataset indexed in place with default settings.
-"Baked + tuned" is forebay on data prepared with [`bake_for`][forebay.bake_for], with settings from
+"Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from
 [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
-| canonical (recipe, 12 workers) | as-is | baked + tuned |
+| canonical (recipe, 12 workers) | as-is | primed + tuned |
 |---|---|---|
 | 9,683/s | 83,593/s (x8.6) | 89,717/s (x9.3) |
 
 The images are 32 x 32 PNGs of about 2.8 KB, so decoding is cheap. At batch 64, forebay is limited by its
 per-batch host time: the stages on the training thread take about a third of its wait, and its decode
-threads are 6% busy on the bake. A larger batch would raise its rate further.
+threads are 6% busy on the primed dataset. A larger batch would raise its rate further.
 
 ## Caveats
 

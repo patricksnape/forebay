@@ -24,7 +24,7 @@ class BertInputs:
 
     def __call__(self, b: forebay.Batch) -> forebay.Batch:
         out = dict(b)
-        # (a pipeline without a torch output, as forebay.tune and bake_for run it, holds NumPy arrays)
+        # (a pipeline without a torch output, as forebay.tune and prime_for run it, holds NumPy arrays)
         device = b["image"].device if torch.is_tensor(b["image"]) else None
         ids = torch.as_tensor(out.pop("captions_tokens"), device=device)
         out["input_ids"] = ids

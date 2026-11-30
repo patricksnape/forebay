@@ -156,7 +156,7 @@ Start with [`pipe.explain()`][forebay.Pipeline.explain] after a few hundred samp
 loop waited on the loader (`loader-bound`) or not (`training-bound`), what the loader spent its time on, and
 what to change. [`pipe.ceiling(step)`][forebay.Pipeline.ceiling] measures the speed that no loader change
 can exceed. The next steps are [tuning](../concepts/tuning.md) with `forebay.tune`,
-[baking](../concepts/bake.md) the data at the training resolution, and, for storage with high latency,
+[priming](../concepts/priming.md) the data at the training resolution, and, for storage with high latency,
 changing the [shuffle](../concepts/shuffle.md). The [performance page](../concepts/performance.md) walks
 through them in order. Warm the page cache before measuring
 ([Memory and caching](../concepts/memory.md#the-page-cache)).

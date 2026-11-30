@@ -29,9 +29,9 @@ The data is 4 Argoverse 2 Sensor val logs. `prepare.py` writes one row per annot
 | previous sweeps within the log | | yes |
 
 ## Throughput
-The workload is AV2 val with the 7 ring cameras at 256 x 512, CBGS sampling and batch 4. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Baked + tuned" is forebay on data prepared with [`bake_for`][forebay.bake_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is AV2 val with the 7 ring cameras at 256 x 512, CBGS sampling and batch 4. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
-| canonical (mmdet3d path ported: CBGS + cv2 multi-view load, 12 workers) | as-is | baked + tuned |
+| canonical (mmdet3d path ported: CBGS + cv2 multi-view load, 12 workers) | as-is | primed + tuned |
 |---|---|---|
 | 38/s | 241/s (x6.4; 7 image lanes, 2 decode threads each) | not measured |
 

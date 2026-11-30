@@ -465,7 +465,7 @@ def step_closeout(box_s=300):
 
 
 def step_train_fix(box_s=420):
-    """Training contention levers at the best loader settings (bake + block reads, 16 threads, CPU decode): resize on
+    """Training contention levers at the best loader settings (prime + block reads, 16 threads, CPU decode): resize on
     the GPU vs on the CPU (finished pixels uploaded once), trainer on the default vs a high-priority stream; 5 joint
     steps profiled (CUPTI: forebay's kernels and copies per step)."""
     link()
@@ -488,7 +488,7 @@ def step_train_fix(box_s=420):
 
 
 def step_train_best(box_s=600):
-    """Training contention at the best loader settings (bake + block reads, 16 threads; CPU only vs the JPEG engine at
+    """Training contention at the best loader settings (prime + block reads, 16 threads; CPU only vs the JPEG engine at
     share 0.3) on the TRAIN configs: each run measures its own trainer-alone baseline."""
     link()
     for arch, res, batch in TRAIN:
@@ -547,7 +547,7 @@ def _span_summary(path):
 
 
 def step_gpu_alone():
-    """(a) the JPEG engine alone on the bake's own JPEGs; (b) forebay with every image to the engine
+    """(a) the JPEG engine alone on the primed dataset's own JPEGs; (b) forebay with every image to the engine
     (jpeg_share=1.0) at 2 / 4 / 8 CPU threads, traced: what the pipeline costs on top of decode."""
     link()
     out = ROOT + "/local/bakejpg"
@@ -627,7 +627,7 @@ def step_hw_sweep(box_s=420):
 
 
 def step_block_sweep(box_s=600):
-    """The bake read item by item vs the block plan (window, reuse 1, label diversity >= 0.97 of i.i.d.) vs auto."""
+    """The primed dataset read item by item vs the block plan (window, reuse 1, label diversity >= 0.97 of i.i.d.) vs auto."""
     link()
     rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/loader_sweep.py",
                        "--index", f"{S}/datasets/zoo/in500-index", "--baked", f"{S}/datasets/zoo/in500-cls-baked",
@@ -692,7 +692,7 @@ def step_loader_trace():
 
 
 def step_loader_sweep(box_s=600):
-    """bench/train/loader_sweep.py: forebay as-is / baked loader alone over threads and jpeg backend, 2 reps."""
+    """bench/train/loader_sweep.py: forebay as-is / primed loader alone over threads and jpeg backend, 2 reps."""
     link()
     rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/loader_sweep.py",
                        "--index", f"{S}/datasets/zoo/in500-index", "--baked", f"{S}/datasets/zoo/in500-cls-baked",

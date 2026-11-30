@@ -10,7 +10,7 @@ group the API by job.
 | [Plan and sampling](plan.md) | `forebay.Plan`, shuffle modes, balance, mixtures, rules |
 | [Augmentation](augment.md) | geometric and photometric ops, RandAugment, Mixup, Mosaic, heatmaps, clips |
 | [Text](text.md) | tokenizer and caption ops |
-| [Bake and tuning](bake.md) | `forebay.bake`, `forebay.bake_for`, `forebay.Tuning`, `forebay.tune` |
+| [Prime and tuning](priming.md) | `forebay.prime`, `forebay.prime_for`, `forebay.Tuning`, `forebay.tune` |
 | [Lance datasets](lance.md) | `forebay.lance`: writing and reading Lance datasets, building their manifests |
 | [Diagnostics](diagnostics.md) | `explain()`, `check()`, `tradeoffs()`, the plan view |
 | [Options](options.md) | every option enum |

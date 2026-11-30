@@ -262,7 +262,7 @@ def _cpu_note(pipe: Pipeline, r: Report) -> None:
 def _map_note(st: _Stats, r: Report) -> None:
     """Report the map stages' host time.
 
-    They run on the consumer's thread, between the lanes' batches (RAFT baked: Augment was 3.7 of
+    They run on the consumer's thread, between the lanes' batches (RAFT primed: Augment was 3.7 of
     the 7.4 ms the loop waited per batch)."""
     m = st.get("map_ns") or {}
     if not m:
@@ -446,7 +446,7 @@ def _explain_video(pipe: Pipeline, st: _Stats) -> Report:
             "long GOPs cap random access: random starts decode up to a whole GOP of lead-in, keyframe-aligned "
             f"starts get few start points; a {gop_s} s GOP costs ~30% more bytes (K400 at 320p, CRF 20: +33%)",
             f"re-encode while ingesting: {ingest}" if facts["source"] == "folder" else
-            f"bake a re-encoded copy, the GOP measured for this pipeline: forebay.bake('{uri}', NEW, order=pipe, "
+            f"prime a re-encoded copy, the GOP measured for this pipeline: forebay.prime('{uri}', NEW, order=pipe, "
             "transcode={'media': forebay.Video(gop=forebay.Gop.AUTO, pipeline=pipe)}) (forebay.choose_gop(pipe): the table only)",
             gain=1 / max(1 - lead_first * (1 - gop_s / gop), 0.2) if loader_bound and vd.align is Align.RANDOM else 1.0,
             kind=FindingKind.SPEED if loader_bound and vd.align is Align.RANDOM else FindingKind.QUALITY))
@@ -615,10 +615,10 @@ def _explain_image(pipe: Pipeline, st: _Stats) -> Report:
                 "Image decode is CPU-bound",
                 f"the {threads} decode threads ({cores} hardware threads here) are {100 * min(busy, 1):.0f}% busy at "
                 f"{c.get('decode_ns', 0) / 1e6 / n:.2f} ms per image",
-                ("bake at the training size (forebay.bake.bake_for: fewer pixels to decode), "
+                ("prime at the training size (forebay.priming.prime_for: fewer pixels to decode), "
                  'jpeg=forebay.Jpeg.GPU (nvJPEG; the hardware JPEG engine on A100 / H100 frees the CPU), '
                  "or more CPU per GPU") if jpeg else
-                "bake at the training size (forebay.bake.bake_for), or more CPU per GPU", kind=FindingKind.COST))
+                "prime at the training size (forebay.priming.prime_for), or more CPU per GPU", kind=FindingKind.COST))
     _explain_reads(pipe, st, r, wall, unit, loader_bound)
     r.loader_bound = loader_bound
     return r
@@ -638,7 +638,7 @@ def _explain_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit: str
     """Report what the plan's reads cost in requests (from the manifest and the plan, no IO).
 
     Also suggests plans that issue fewer: shuffles that keep runs of adjacent rows, or a dataset
-    baked in plan order."""
+    primed in plan order."""
     from forebay import _forebay
 
     lanes = st["lanes"]
@@ -654,11 +654,11 @@ def _explain_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit: str
     rate = st["samples"] / wall * per
     remote = "://" in pipe.plan.source.uri
     merged = f", merged over {cur['window']} batches" if cur["window"] > 1 else ""
-    baked = cur["baked_gets"] / cur["samples"]
+    primed = cur["baked_gets"] / cur["samples"]
     r.summary.append(
         f"reads: {per:.2f} GETs per {unit[:-1]} ({mb:.2f} MB each{merged}) = {rate:.0f} GETs/s at this rate; "
-        f"baked in plan order: {baked:.2f} per {unit[:-1]}")
-    if mb >= SMALL_GET_MB or per <= 1.5 * baked or not remote:
+        f"primed in plan order: {primed:.2f} per {unit[:-1]}")
+    if mb >= SMALL_GET_MB or per <= 1.5 * primed or not remote:
         return
     # Alternatives: shuffles keeping runs of adjacent rows (item datasets; clips are already whole
     # runs), each read with the merge window the lane would use for it.
@@ -670,9 +670,9 @@ def _explain_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit: str
     alts = [(sh, a) for sh, a in alts if a["gets"] < 0.5 * cur["gets"]]
     lines = [f"shuffle={sh!r}: {a['gets'] / a['samples']:.2f} GETs per {unit[:-1]} "
              f"({a['fetched'] / a['gets'] / 1e6:.1f} MB each)" for sh, a in alts]
-    lines.append(f"bake (rows rewritten in this plan's order): {baked:.2f} per {unit[:-1]} "
+    lines.append(f"prime (rows rewritten in this plan's order): {primed:.2f} per {unit[:-1]} "
                  f"({cur['bytes'] / cur['baked_gets'] / 1e6:.1f} MB each), global-shuffle quality for the "
-                 "baked epochs")
+                 "primed epochs")
     best = min([a["gets"] for _, a in alts] + [cur["baked_gets"]])
     cost = per * 1e6 * S3_GET_PRICE / 1000
     why = (f"{per:.2f} GETs per {unit[:-1]} of {mb * 1e3:.0f} KB: on object storage each GET pays a round trip "
@@ -685,7 +685,7 @@ def _explain_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit: str
     same, chance = cur["adjacent_same_label_ppm"] / 1e4, cur["chance_same_label_ppm"] / 1e4
     if alts and same > max(5 * chance, chance + 10):
         mixing = (f". The rows are stored sorted by label ({same:.0f}% of neighbouring rows share one; random "
-                  f"order: {chance:.1f}%), so runs and blocks would be (nearly) single-class: bake, or rewrite "
+                  f"order: {chance:.1f}%), so runs and blocks would be (nearly) single-class: prime, or rewrite "
                   "the dataset in a random row order first")
         lines = lines[-1:]
     else:
@@ -787,7 +787,7 @@ def _explain_audio(pipe: Pipeline, st: _Stats) -> Report:
 def _explain_view_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit: str, loader_bound: bool) -> None:
     """Report the request cost of an audio / video plan from its plan view.
 
-    Also suggests shuffles / a bake that issue fewer GETs (as _explain_reads does for images)."""
+    Also suggests shuffles / a primed dataset that issue fewer GETs (as _explain_reads does for images)."""
     import numpy as np
 
     view = pipe.plan_view(steps=AUDIO_PLAN_STEPS, resolve=True) if pipe._video is not None else \
@@ -799,10 +799,10 @@ def _explain_view_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit
     rate = st["samples"] / wall * per
     remote = "://" in pipe.plan.source.uri
     bytes_step = np.asarray(view.steps["bytes"], float)
-    baked = float(np.maximum(1, np.ceil(bytes_step / (8 << 20))).sum()) / max(s["samples"], 1)
+    primed = float(np.maximum(1, np.ceil(bytes_step / (8 << 20))).sum()) / max(s["samples"], 1)
     r.summary.append(f"reads: {per:.2f} GETs per {unit[:-1]} ({mb:.2f} MB each) = {rate:.0f} GETs/s at this rate; "
-                     f"baked in plan order: {baked:.2f} per {unit[:-1]}")
-    if not remote or mb >= SMALL_GET_MB or per <= 1.5 * baked:
+                     f"primed in plan order: {primed:.2f} per {unit[:-1]}")
+    if not remote or mb >= SMALL_GET_MB or per <= 1.5 * primed:
         return
     alts = []
     for sh in (Runs(16), Blocks(16, 64)):
@@ -812,8 +812,8 @@ def _explain_view_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit
                 alts.append((sh, a))
     lines = [f"shuffle={sh!r}: {a['gets_per_sample']:.2f} GETs per {unit[:-1]} ({a['mb_per_get']:.1f} MB each)"
              for sh, a in alts]
-    lines.append(f"bake (rows rewritten in this plan's order): {baked:.2f} per {unit[:-1]}")
-    best = min([a["gets_per_sample"] for _, a in alts] + [baked])
+    lines.append(f"prime (rows rewritten in this plan's order): {primed:.2f} per {unit[:-1]}")
+    best = min([a["gets_per_sample"] for _, a in alts] + [primed])
     r.findings.append(Finding(
         f"Issue fewer, larger reads ({per:.2f} -> {best:.2f} GETs per {unit[:-1]})",
         f"{per:.2f} GETs per {unit[:-1]} of {mb * 1e3:.0f} KB: on object storage each GET pays a round trip, so "
@@ -821,7 +821,7 @@ def _explain_view_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit
         f"million {unit}",
         "; ".join(lines) + (". Runs and blocks train adjacent rows together: only if the rows are stored in a "
                             "random order. Datasets ingested in source order (LibriSpeech by speaker and chapter, "
-                            "video datasets by video or class) would batch near-duplicates; bake instead, which "
+                            "video datasets by video or class) would batch near-duplicates; prime instead, which "
                             "keeps the shuffle" if alts else ""),
         gain=min(per / best, 3.0) if loader_bound else 1.0, kind=FindingKind.SPEED if loader_bound else FindingKind.COST))
 
@@ -1013,7 +1013,7 @@ def _explain_tensor(pipe: Pipeline, st: _Stats) -> Report:
         r.findings.append(Finding(
             f"Tensors are small for object storage ({s['mb_per_get'] * 1e3:.0f} KB per GET)",
             "each GET pays a round trip, and the tensor lane reads every item's tensors separately (runs, blocks "
-            "and baking do not merge them)",
+            "and priming do not merge them)",
             "store several items per row (one blob holding K items' tensors), so one GET serves K items",
             gain=1.0 if not loader_bound else min(3.0, SMALL_GET_MB / max(s["mb_per_get"], 1e-3)),
             kind=FindingKind.SPEED if loader_bound else FindingKind.COST))

@@ -23,7 +23,7 @@
 | pixels vs decord + cv2 resize + crop | mean 1.26, worst 1.43 uint8 levels |
 
 ## Throughput
-The workload is Kinetics-400 val with 5 clips x 3 crops, counted in views/s. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Baked + tuned" is forebay on data prepared with [`bake_for`][forebay.bake_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is Kinetics-400 val with 5 clips x 3 crops, counted in views/s. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
 | canonical (decord, 12 workers) | as-is | ingested + tuned |
 |---|---|---|

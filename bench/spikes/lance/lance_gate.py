@@ -2,7 +2,7 @@
 
 write:   build blob datasets on the S3 endpoint (rows of random bytes, plan order = row order)
 layout:  list files and blob descriptors (contiguity / alignment of consecutive blobs)
-read:    sequential (baked) and random (indexed) read_blobs throughput
+read:    sequential (primed) and random (indexed) read_blobs throughput
 """
 import argparse, os, time, random
 from concurrent.futures import ThreadPoolExecutor
@@ -13,7 +13,7 @@ from lance.blob import blob_field, blob_array
 SO = dict(aws_endpoint="http://localhost:9000", aws_access_key_id="spike", aws_secret_access_key="spikespike",
           aws_region="us-east-1", allow_http="true")
 
-DEDICATED = int(os.environ.get("DEDICATED", str(1 << 40)))  # baked profile: never dedicated
+DEDICATED = int(os.environ.get("DEDICATED", str(1 << 40)))  # primed profile: never dedicated
 
 def uri(name): return f"s3://bench/lance/{name}"
 

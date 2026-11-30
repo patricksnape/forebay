@@ -1,7 +1,7 @@
 """Throughput, metric learning P x K batches (ImageNet-500 train JPEG folder, B 256 = 64 classes x
 4): torchvision ImageFolder + pytorch-metric-learning MPerClassSampler + RandomResizedCrop / flip /
 Normalize in a torch DataLoader (best num_workers) vs forebay on the folder as-is (index_files,
-nothing copied) vs forebay baked for the pipeline + tuned. All deliver normalised float32
+nothing copied) vs forebay primed for the pipeline + tuned. All deliver normalised float32
 [256, 3, 224, 224] + labels on the GPU.
 python zoo/metric_learning/bench.py IMAGE_FOLDER INDEX_DIR BAKE_DIR"""
 import os
@@ -60,9 +60,9 @@ if not os.path.exists(os.path.join(index_dir, "_forebay")):
     forebay.index.files(index_dir, os.path.join(folder, "*/*.jpg"), label="parent")
 asis = pipeline(index_dir)
 w, _ = _bench.best_workers(canonical)
-baked = _bench.baked(asis, bake_dir)
+primed = _bench.primed(asis, bake_dir)
 _bench.compare("metric_learning", {f"PML + ImageFolder (workers {w})": lambda: canonical(w),
                                    "forebay as-is (JPEG folder)": forebay_run(asis),
-                                   "forebay baked + tuned": forebay_run(baked)})
+                                   "forebay primed + tuned": forebay_run(primed)})
 _bench.profile("metric_learning", "forebay as-is", asis)
-_bench.profile("metric_learning", "forebay baked", baked)
+_bench.profile("metric_learning", "forebay primed", primed)

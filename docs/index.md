@@ -119,7 +119,7 @@ Each row of the [loader zoo](examples/index.md) pairs a canonical loader from an
 forebay pipeline that is checked to produce the same batches. Both were measured on one machine: an RTX
 2060 SUPER with a Ryzen 5 3600 (6 cores, 12 threads).
 
-| workload | canonical loader | forebay, data as-is | forebay, baked + tuned |
+| workload | canonical loader | forebay, data as-is | forebay, primed + tuned |
 |---|---|---|---|
 | ImageNet classification (timm RandAugment + erasing + Mixup) | 1,358/s | 11,228/s (×8.3) | 17,772/s (×13.1) |
 | CLIP pretraining (open_clip webdataset) | 889/s | 3,315/s (×3.7) | 11,392/s (×12.8) |
@@ -133,12 +133,12 @@ forebay pipeline that is checked to produce the same batches. Both were measured
 ## Where to start
 
 - [Install](getting-started/install.md), then [your first pipeline](getting-started/first-pipeline.md).
-- [Design](concepts/design.md) explains why forebay plans ahead, bakes, reads compressed byte ranges and
+- [Design](concepts/design.md) explains why forebay plans ahead, primes, reads compressed byte ranges and
   uses Lance.
 - [Concepts](concepts/index.md) introduces Dataset, Plan and Pipeline, and how each shuffling choice costs
   IO.
 - [Choosing settings](concepts/performance.md) shows how to find the bottleneck with `explain`, then tune
-  and bake.
+  and prime.
 - [Guides](guides/index.md) are organised by modality and feature, and [Examples](examples/index.md) by
   workload.
 - The [API reference](reference/index.md) documents every public name.
