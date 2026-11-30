@@ -97,6 +97,7 @@ nav:
       - Tuning: concepts/tuning.md
       - Explain and check: concepts/explain.md
       - Memory and caching: concepts/memory.md
+      - Reuse and caching: concepts/reuse.md
       - Choosing settings: concepts/performance.md
   - Guides:
       - guides/index.md
@@ -133,6 +134,12 @@ nav:
       - metric_learning: examples/metric_learning.md
       - sd_kohya: examples/sd_kohya.md
       - video_multiview: examples/video_multiview.md
+  - Performance: performance/index.md
+  - Help:
+      - FAQ and troubleshooting: help/faq.md
+  - Development:
+      - Building from source: development/building.md
+      - Releasing: development/release.md
   - API reference:
       - reference/index.md
       - Pipeline: reference/pipeline.md
@@ -147,9 +154,3 @@ nav:
       - Options: reference/options.md
       - Kernels: reference/kernels.md
       - Native types: reference/native.md
-  - Performance: performance/index.md
-  - Help:
-      - FAQ and troubleshooting: help/faq.md
-  - Development:
-      - Building from source: development/building.md
-      - Releasing: development/release.md
