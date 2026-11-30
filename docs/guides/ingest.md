@@ -345,7 +345,7 @@ The indexers infer the kind from the extension. For example, `.jpg` is a JPEG im
 offset 12 is a raw `float32` vector field, and `.npy`, `.mp4` and `.flac` are recognised too. Anything
 unknown is `OPAQUE` and is handed to `.python()` as bytes. [`forebay.kinds(ds)`][forebay.kinds] reads the
 kinds, and [`forebay.set_kinds(ds, {...})`][forebay.set_kinds] records corrections in
-`_forebay/kinds.json` without touching the manifest.
+`_forebay/kinds.arrow` without touching the manifest.
 
 [`forebay.encode_blob`][forebay.encode_blob] and [`forebay.decode_blob`][forebay.decode_blob] write and
 read FBZC, forebay's own exact, chunked compression. The chunks decompress on the GPU with nvCOMP, so PCIe

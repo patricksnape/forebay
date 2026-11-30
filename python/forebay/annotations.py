@@ -130,11 +130,10 @@ def _manifest_scalars(ds: _Ds, text: bool = True) -> _table.Table:
 
 
 def _manifest_version(ds: _Ds) -> int:
-    import json
+    from forebay.tools import _manifest as M
 
     try:
-        return int(json.loads(_table.get(ds.uri.rstrip("/") + "/_forebay/meta.json", _endpoint(ds)))
-                   .get("dataset_version", 0))
+        return int(M.read_meta(ds.uri.rstrip("/") + "/_forebay", _endpoint(ds))["dataset_version"])
     except (FileNotFoundError, ValueError):
         return 0
 
@@ -580,8 +579,54 @@ class Annotator:
             "fingerprint": _fingerprint(self.keys), "columns": {c: k.value for c, k in kinds.items()},
             "names": names, "interval_columns": {c: k.value for c, k in self.interval_kinds.items()}, "interval_names": inames, "intervals": len(self.intervals),
         }
-        _table.put(f"{d}/meta.json", json.dumps(meta, indent=1, default=str).encode(), ep)
+        _write_set_meta(d, meta, ep)
         return f"{self.ds.uri.rstrip('/')}/_forebay/annotations/{self.name}/v{version}"
+
+
+_SET_SCALARS = ("format", "name", "version", "created", "dataset", "dataset_version", "key", "rows", "fingerprint",
+                "intervals")
+
+
+def _write_set_meta(d: str, meta: Mapping[str, Any], ep: str | None) -> None:
+    """Write a set version's metadata as Arrow.
+
+    `columns.arrow` has one row per attribute (its kind, whether it is an interval column, its category names);
+    `meta.arrow` (one row) is written last, so the version is committed once it exists."""
+    cols: list[tuple[str, str, bool, list[Any]]] = []
+    for c, k in meta["columns"].items():
+        cols.append((c, k, False, list(meta["names"].get(c, []))))
+    for c, k in meta["interval_columns"].items():
+        cols.append((c, k, True, list(meta["interval_names"].get(c, []))))
+    numeric = [bool(n) and all(isinstance(x, (int, np.integer)) and not isinstance(x, bool) for x in n)
+               for _, _, _, n in cols]
+    _table.write(f"{d}/columns.arrow", {
+        "name": [c for c, _, _, _ in cols], "kind": [k for _, k, _, _ in cols],
+        "interval": np.asarray([i for _, _, i, _ in cols], bool), "names_are_ints": np.asarray(numeric, bool),
+        "names": [[str(x) for x in n] for _, _, _, n in cols]}, ep)
+    one = {k: meta[k] for k in _SET_SCALARS}
+    _table.write(f"{d}/meta.arrow", {
+        k: (np.asarray([v], np.int64) if isinstance(v, (int, np.integer)) and not isinstance(v, bool)
+            else [None if v is None else str(v)]) for k, v in one.items()}, ep)
+
+
+def _read_set_meta(d: str, ep: str | None) -> JSON:
+    """A set version's metadata (`_write_set_meta`'s inverse), as the dict the readers use."""
+    m = _table.read(f"{d}/meta.arrow", ep)
+    meta: JSON = {k: _table.tolist(v)[0] for k, v in m.items()}
+    meta.update(columns={}, names={}, interval_columns={}, interval_names={})
+    c = _table.read(f"{d}/columns.arrow", ep)
+    names = _table.tolist(c["names"])
+    for i, (n, k) in enumerate(zip(_table.tolist(c["name"]), _table.tolist(c["kind"]))):
+        nm = [int(x) for x in names[i]] if bool(c["names_are_ints"][i]) else list(names[i])
+        if bool(c["interval"][i]):
+            meta["interval_columns"][n] = k
+            if nm:
+                meta["interval_names"][n] = nm
+        else:
+            meta["columns"][n] = k
+            if nm:
+                meta["names"][n] = nm
+    return meta
 
 
 def _numeric(col: Sequence[Any]) -> bool:
@@ -667,9 +712,9 @@ def _next_version(base: str, endpoint: str | None = None) -> int:
 def _versions(base: str, endpoint: str | None = None) -> list[int]:
     """The committed versions under `base` (a set's directory).
 
-    `v<N>/meta.json` is written last, so a version is committed once its meta.json exists."""
+    `v<N>/meta.arrow` is written last, so a version is committed once its meta.arrow exists."""
     vs = {int(p.split("/", 1)[0][1:]) for p, _ in _table.listing(base, endpoint)
-          if p.startswith("v") and p.endswith("/meta.json") and p.split("/", 1)[0][1:].isdigit()}
+          if p.startswith("v") and p.endswith("/meta.arrow") and p.split("/", 1)[0][1:].isdigit()}
     return sorted(vs)
 
 
@@ -706,7 +751,7 @@ def list_annotations(ds: _Ds) -> dict[str, list[int]]:
     out: dict[str, list[int]] = {}
     for p, _ in _table.listing(_ann_root(ds), _endpoint(ds)):
         parts = p.split("/")
-        if len(parts) == 3 and parts[2] == "meta.json" and parts[1].startswith("v") and parts[1][1:].isdigit():
+        if len(parts) == 3 and parts[2] == "meta.arrow" and parts[1].startswith("v") and parts[1][1:].isdigit():
             out.setdefault(parts[0], []).append(int(parts[1][1:]))
     return {k: sorted(v) for k, v in sorted(out.items())}
 
@@ -844,7 +889,7 @@ def attributes(ds: _Ds, sets: Mapping[str, int] | None = None, include: bool = T
         if ck in _CACHE:
             part = _CACHE[ck]
         else:
-            meta = json.loads(_table.get(f"{d}/meta.json", ep))
+            meta = _read_set_meta(d, ep)
             cols = {k: _table.tolist(v) for k, v in _table.read(f"{d}/rows.arrow", ep).items()}
             key = meta["key"]
             stored = cols.pop(key)
@@ -868,7 +913,7 @@ def attributes(ds: _Ds, sets: Mapping[str, int] | None = None, include: bool = T
         meta, order = part["meta"], part["order"]
         n_rows = len(order)
         for c, k in meta["columns"].items():
-            k = AttrKind(k)   # (meta.json: wire names)
+            k = AttrKind(k)   # (columns.arrow: wire names)
             if c in vals and c not in builtin:
                 raise ValueError(f"attribute {c!r} is defined by two annotation sets")
             builtin.discard(c)  # an annotation overrides the dataset's own column
@@ -901,15 +946,17 @@ def attributes(ds: _Ds, sets: Mapping[str, int] | None = None, include: bool = T
 def dataset_rows(ds: _Ds) -> int:
     """The dataset's row count.
 
-    Lance: its rows; manifest datasets: meta.json, else rows.arrow. Attributes take it from their columns; a
+    Lance: its rows; manifest datasets: meta.arrow, else rows.arrow. Attributes take it from their columns; a
     dataset with none (only blobs and a source column: Sintel pairs) still has rows.
 
     Args:
         ds: The dataset or pack.
     """
+    from forebay.tools import _manifest as M
+
     try:
-        return int(json.loads(_table.get(ds.uri.rstrip("/") + "/_forebay/meta.json", _endpoint(ds)))["rows"])
-    except (FileNotFoundError, KeyError, ValueError):
+        return int(M.read_meta(ds.uri.rstrip("/") + "/_forebay", _endpoint(ds))["rows"])
+    except FileNotFoundError:
         pass
     if _is_lance(ds):
         return int(_lance_info(ds).rows)

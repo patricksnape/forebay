@@ -7,8 +7,7 @@
 //! - `("str", [str | None], nullable)`: strings (dictionary-encoded and large strings included);
 //! - `("list", dtype, values, offsets, nullable[, valid])`: lists of a primitive (offsets: int64, one more than
 //!   rows; `valid` as for numbers, when written);
-//! - `("strs", [[str | None] | None], nullable)`: lists of strings, such as several captions per row (read
-//!   only);
+//! - `("strs", [[str | None] | None], nullable)`: lists of strings, such as several captions per row;
 //! - `("blob", data, offsets, nullable)`: binary values (offsets: int64; written only).
 use arrow::array::{
     Array, ArrayRef, AsArray, BooleanArray, LargeBinaryArray, LargeListArray, ListArray,
@@ -270,6 +269,22 @@ pub fn from_python(name: &str, c: &Bound<'_, PyTuple>) -> PyResult<(ArrayRef, bo
             )
             .map_err(err)?;
             (Arc::new(l), c.get_item(4)?.extract()?)
+        }
+        "strs" => {
+            let rows: Vec<Option<Vec<Option<String>>>> = c.get_item(1)?.extract()?;
+            let mut b = arrow::array::ListBuilder::new(arrow::array::StringBuilder::new());
+            for r in rows {
+                match r {
+                    Some(items) => {
+                        for x in items {
+                            b.values().append_option(x);
+                        }
+                        b.append(true);
+                    }
+                    None => b.append(false),
+                }
+            }
+            (Arc::new(b.finish()) as ArrayRef, c.get_item(2)?.extract()?)
         }
         "blob" => {
             let data: Vec<u8> = c.get_item(1)?.extract()?;

@@ -13,7 +13,6 @@ store (filesystem / bucket / host).
 """
 from __future__ import annotations
 
-import json
 import os
 from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Any
@@ -33,7 +32,7 @@ def _read_manifest(uri: str, endpoint: str | None = None) -> tuple[_table.Table,
     man = uri.rstrip("/") + "/_forebay"
     rows = M.read_rows(man, endpoint)
     objects = list(_table.read(man + "/objects.arrow", endpoint)["path"])
-    meta: JSON = json.loads(_table.get(man + "/meta.json", endpoint))
+    meta: JSON = M.read_meta(man, endpoint)
     return rows, objects, meta
 
 

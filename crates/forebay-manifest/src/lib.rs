@@ -7,7 +7,7 @@
 //! - `objects.arrow`: object table (`path`: utf8), relative to the object store root.
 //! - `fragments.arrow`: (`fragment_id`, `first_row`, `rows`) so Lance row addresses can be derived
 //!   without storing them per row.
-//! - `meta.json`: [`Meta`].
+//! - `meta.arrow` (one row) and `columns.arrow` (one row per column): [`Meta`]; meta.arrow is written last.
 //!
 //! The files are written zstd-compressed (2.4-8.7x smaller to store and move: a manifest is what
 //! every rank fetches first). [`Manifest::open`] decompresses `rows.arrow` once per node into an
@@ -22,16 +22,16 @@ use arrow::ipc::convert::fb_to_schema;
 use arrow::ipc::reader::{FileDecoder, read_footer_length};
 use arrow::ipc::root_as_footer;
 use arrow::ipc::writer::{FileWriter, IpcWriteOptions};
-use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 pub const ROWS: &str = "rows.arrow";
 pub const OBJECTS: &str = "objects.arrow";
 pub const FRAGMENTS: &str = "fragments.arrow";
-pub const META: &str = "meta.json";
+pub const META: &str = "meta.arrow";
+pub const COLUMNS: &str = "columns.arrow";
 
 /// A zstd-compressing IPC writer (the manifest's on-disk format).
 fn compressed_writer(path: &Path, schema: &Schema) -> Result<FileWriter<File>, ManifestError> {
@@ -109,15 +109,13 @@ pub enum ManifestError {
     Io(#[from] std::io::Error),
     #[error("arrow: {0}")]
     Arrow(#[from] arrow::error::ArrowError),
-    #[error("meta.json: {0}")]
-    Json(#[from] serde_json::Error),
     #[error("unsupported manifest format version {0}")]
     Version(u32),
     #[error("{0}")]
     Invalid(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Meta {
     pub format_version: u32,
     pub dataset_uri: String,
@@ -218,9 +216,158 @@ impl ManifestWriter {
         w.finish()?;
         meta.rows = self.n;
         meta.format_version = FORMAT_VERSION;
-        std::fs::write(self.dir.join(META), serde_json::to_vec_pretty(&meta)?)?;
-        Ok(())
+        write_meta(&self.dir, &meta)
     }
+}
+
+/// Write `meta.arrow` (one row) and `columns.arrow` (one row per column: name, role and kind) into `dir`; meta.arrow
+/// goes last, so a manifest is complete once it exists. Kinds are left unset (the Python writers record them).
+pub fn write_meta(dir: &Path, meta: &Meta) -> Result<(), ManifestError> {
+    use arrow::array::{Int32Array, Int64Builder, ListBuilder, UInt32Array as U32};
+
+    let names: Vec<&String> = meta
+        .blob_columns
+        .iter()
+        .chain(
+            meta.scalar_columns
+                .iter()
+                .filter(|c| !meta.blob_columns.contains(c)),
+        )
+        .collect();
+    let roles: Vec<&str> = names
+        .iter()
+        .map(|c| {
+            if meta.blob_columns.contains(c) {
+                "blob"
+            } else {
+                "scalar"
+            }
+        })
+        .collect();
+    let n = names.len();
+    let none = || Arc::new(StringArray::from(vec![None::<&str>; n])) as ArrayRef;
+    let mut shape = ListBuilder::new(Int64Builder::new());
+    for _ in 0..n {
+        shape.append(true);
+    }
+    let cs = Arc::new(Schema::new(vec![
+        Field::new("name", DataType::Utf8, true),
+        Field::new("role", DataType::Utf8, true),
+        Field::new("codec", DataType::Utf8, true),
+        Field::new("kind_role", DataType::Utf8, true),
+        Field::new("dtype", DataType::Utf8, true),
+        Field::new("ndim", DataType::Int32, true),
+        Field::new(
+            "shape",
+            DataType::List(Arc::new(Field::new("item", DataType::Int64, true))),
+            true,
+        ),
+    ]));
+    let cb = RecordBatch::try_new(
+        cs.clone(),
+        vec![
+            Arc::new(StringArray::from_iter_values(
+                names.iter().map(|s| s.as_str()),
+            )),
+            Arc::new(StringArray::from_iter_values(roles.iter().copied())),
+            none(),
+            none(),
+            none(),
+            Arc::new(Int32Array::from(vec![-1; n])),
+            Arc::new(shape.finish()),
+        ],
+    )?;
+    let mut w = compressed_writer(&dir.join(COLUMNS), &cs)?;
+    w.write(&cb)?;
+    w.finish()?;
+    let ms = Arc::new(Schema::new(vec![
+        Field::new("format_version", DataType::UInt32, true),
+        Field::new("dataset_uri", DataType::Utf8, true),
+        Field::new("dataset_version", DataType::UInt64, true),
+        Field::new("rows", DataType::UInt64, true),
+        Field::new("builder", DataType::Utf8, true),
+    ]));
+    let mb = RecordBatch::try_new(
+        ms.clone(),
+        vec![
+            Arc::new(U32::from(vec![meta.format_version])),
+            Arc::new(StringArray::from(vec![meta.dataset_uri.as_str()])),
+            Arc::new(UInt64Array::from(vec![meta.dataset_version])),
+            Arc::new(UInt64Array::from(vec![meta.rows])),
+            Arc::new(StringArray::from(vec![meta.builder.as_str()])),
+        ],
+    )?;
+    let mut w = compressed_writer(&dir.join(META), &ms)?;
+    w.write(&mb)?;
+    w.finish()?;
+    Ok(())
+}
+
+/// Read a manifest's metadata from `meta.arrow` and `columns.arrow` in `dir`.
+pub fn read_meta(dir: &Path) -> Result<Meta, ManifestError> {
+    use arrow::array::AsArray;
+    use arrow::datatypes::UInt32Type;
+
+    let path = dir.join(META);
+    if !path.exists() && dir.join("meta.json").exists() {
+        return Err(ManifestError::Invalid(format!(
+            "{}: a manifest from an older forebay (meta.json): rebuild it, or convert it with \
+             python -m forebay.tools.upgrade_manifest",
+            dir.display()
+        )));
+    }
+    let one = |p: PathBuf| -> Result<RecordBatch, ManifestError> {
+        let b = decode_ipc(Buffer::from(std::fs::read(&p)?))?;
+        b.into_iter()
+            .next()
+            .ok_or_else(|| ManifestError::Invalid(format!("{}: empty", p.display())))
+    };
+    let m = one(path)?;
+    let c = one(dir.join(COLUMNS))?;
+    let s = |b: &RecordBatch, name: &str| -> Result<Vec<String>, ManifestError> {
+        let col = b
+            .column_by_name(name)
+            .ok_or_else(|| ManifestError::Invalid(format!("no column {name}")))?;
+        let col = arrow::compute::cast(col, &DataType::Utf8)?;
+        Ok(col
+            .as_string::<i32>()
+            .iter()
+            .map(|x| x.unwrap_or_default().to_string())
+            .collect())
+    };
+    let u64_of = |name: &str| -> Result<u64, ManifestError> {
+        let col = m
+            .column_by_name(name)
+            .ok_or_else(|| ManifestError::Invalid(format!("meta.arrow: no {name}")))?;
+        let col = arrow::compute::cast(col, &DataType::UInt64)?;
+        Ok(col.as_primitive::<UInt64Type>().value(0))
+    };
+    let names = s(&c, "name")?;
+    let roles = s(&c, "role")?;
+    let fv = arrow::compute::cast(
+        m.column_by_name("format_version")
+            .ok_or_else(|| ManifestError::Invalid("meta.arrow: no format_version".into()))?,
+        &DataType::UInt32,
+    )?;
+    Ok(Meta {
+        format_version: fv.as_primitive::<UInt32Type>().value(0),
+        dataset_uri: s(&m, "dataset_uri")?.remove(0),
+        dataset_version: u64_of("dataset_version")?,
+        blob_columns: names
+            .iter()
+            .zip(&roles)
+            .filter(|(_, r)| r.as_str() == "blob")
+            .map(|(n, _)| n.clone())
+            .collect(),
+        scalar_columns: names
+            .iter()
+            .zip(&roles)
+            .filter(|(_, r)| r.as_str() != "blob")
+            .map(|(n, _)| n.clone())
+            .collect(),
+        rows: u64_of("rows")?,
+        builder: s(&m, "builder")?.remove(0),
+    })
 }
 
 /// Where one blob value lives.
@@ -375,7 +522,7 @@ impl Manifest {
     /// [`Manifest::open`] with an explicit node-local cache for the decompressed rows.
     pub fn open_with_cache(dir: impl AsRef<Path>, cache_dir: &Path) -> Result<Self, ManifestError> {
         let dir = dir.as_ref();
-        let meta: Meta = serde_json::from_slice(&std::fs::read(dir.join(META))?)?;
+        let meta = read_meta(dir)?;
         if meta.format_version != FORMAT_VERSION {
             return Err(ManifestError::Version(meta.format_version));
         }

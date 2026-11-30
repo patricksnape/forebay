@@ -4,4 +4,4 @@ image.len: uint32 not null
 label: int64
 16 rows; 2 objects
 {'image.object': 0, 'image.offset': 11264, 'image.len': 740, 'label': 1} -> shard-0.tar 740 bytes, JPEG: True
-{'image': {'codec': 'jpeg', 'role': 'image', 'dtype': None, 'shape': None}}
+[{'name': 'image', 'role': 'blob', 'codec': 'jpeg', 'kind_role': 'image'}, {'name': 'source', 'role': 'text', 'codec': None, 'kind_role': None}, {'name': 'label', 'role': 'scalar', 'codec': None, 'kind_role': None}, {'name': 'txt', 'role': 'text', 'codec': None, 'kind_role': None}]

@@ -457,7 +457,8 @@ pub(crate) fn fetch_manifest(
         .join(key);
     std::fs::create_dir_all(&dir)?;
     for f in [
-        "meta.json",
+        forebay_manifest::META,
+        forebay_manifest::COLUMNS,
         "objects.arrow",
         "fragments.arrow",
         "rows.arrow",

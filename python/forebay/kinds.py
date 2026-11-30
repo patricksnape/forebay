@@ -10,15 +10,14 @@ New data types compose from the parts instead of being enumerated:
   none (labels, embeddings, text: untouched);
 - layout: dtype and shape for raw tensors (`None`: variable / decoded).
 
-The indexers write inferred defaults into the manifest (meta.json "kinds": `.jpg` -> jpeg image, `.flo`
+The indexers write inferred defaults into the manifest (columns.arrow: `.jpg` -> jpeg image, `.flo`
 -> raw float32 vector_field after its 12-byte header, `.npy` -> npy, ...). `set_kinds(ds, {...})`
-records corrections in `<dataset>/_forebay/kinds.json` (the manifest is untouched); `kinds(ds)` merges
+records corrections in `<dataset>/_forebay/kinds.arrow` (the manifest is untouched); `kinds(ds)` merges
 both. Lanes pick decoders by codec, `forebay.geometric` picks transforms by role, a primed dataset picks
 transcodes by kind (lossless for masks / flow, ...). Unknown data stays `opaque` (bytes for `.python()`).
 """
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -59,7 +58,7 @@ class Kind:
             object.__setattr__(self, "dtype", dtype_of(self.dtype, "Kind(dtype=)"))
 
     def as_dict(self) -> JSON:
-        """The JSON form of the kind, with wire names (meta.json / kinds.json)."""
+        """The dict form of the kind, with wire names (as columns.arrow / kinds.arrow store it)."""
         return {"codec": self.codec.value, "role": self.role.value,
                 "dtype": None if self.dtype is None else self.dtype.value,
                 "shape": None if self.shape is None else list(self.shape)}
@@ -69,7 +68,7 @@ class Kind:
         """The kind of its JSON form (`as_dict`'s inverse); missing keys take the defaults.
 
         Args:
-            d: A mapping with wire names, as read from meta.json / kinds.json.
+            d: A mapping with wire names, as columns.arrow / kinds.arrow store it.
         """
         return Kind(Codec(d.get("codec", "opaque")), Role(d.get("role", "none")),
                     None if d.get("dtype") is None else DType(d["dtype"]),
@@ -104,16 +103,6 @@ def infer(path_or_ext: str, offset: int = 0) -> Kind:
     return k
 
 
-def _read_json(uri: str, name: str, endpoint: str | None = None) -> JSON | None:
-    from forebay import _table
-
-    try:
-        d: JSON = json.loads(_table.get(uri.rstrip("/") + "/_forebay/" + name, endpoint))
-        return d
-    except FileNotFoundError:
-        return None
-
-
 def kinds(ds: "str | Dataset | Pack") -> dict[str, Kind]:
     """The kinds of a dataset's columns: the manifest's inferred kinds, overridden by `set_kinds`.
 
@@ -123,17 +112,33 @@ def kinds(ds: "str | Dataset | Pack") -> dict[str, Kind]:
     Returns:
         `{column: Kind}`.
     """
+    from forebay.tools import _manifest as M
+
     uri = ds if isinstance(ds, str) else ds.uri
     endpoint = None if isinstance(ds, str) else getattr(ds, "endpoint", None)
-    meta = _read_json(uri, "meta.json", endpoint) or {}
+    dest = uri.rstrip("/") + "/_forebay"
+    try:
+        meta = M.read_meta(dest, endpoint)
+    except FileNotFoundError:
+        meta = {}
     out = {c: Kind.from_dict(d) for c, d in (meta.get("kinds") or {}).items()}
-    over = _read_json(uri, "kinds.json", endpoint) or {}
-    out.update({c: Kind.from_dict(d) for c, d in over.items()})
+    out.update({c: Kind.from_dict(d) for c, d in _overrides(dest, endpoint).items()})
     return out
 
 
+def _overrides(dest: str, endpoint: str | None) -> JSON:
+    """`{column: Kind.as_dict()}` recorded by `set_kinds` (`_forebay/kinds.arrow`), empty when there is none."""
+    from forebay import _table
+    from forebay.tools import _manifest as M
+
+    try:
+        return M.decode_kinds(_table.read(f"{dest}/{M.KINDS_FILE}", endpoint))
+    except FileNotFoundError:
+        return {}
+
+
 def set_kinds(ds: "str | Dataset | Pack", mapping: Mapping[str, Kind]) -> dict[str, Kind]:
-    """Record kinds for columns in `<dataset>/_forebay/kinds.json`, merged with the ones recorded before.
+    """Record kinds for columns in `<dataset>/_forebay/kinds.arrow`, merged with the ones recorded before.
 
     Args:
         ds: A dataset or pack, or its URI (local or `s3://`; `http` is read-only).
@@ -148,17 +153,17 @@ def set_kinds(ds: "str | Dataset | Pack", mapping: Mapping[str, Kind]) -> dict[s
     """
     from forebay.tools import _manifest as M
 
+    from forebay import _table
+
     uri = ds if isinstance(ds, str) else ds.uri
     endpoint = None if isinstance(ds, str) else getattr(ds, "endpoint", None)
-    cur = _read_json(uri, "kinds.json", endpoint) or {}
+    dest = uri.rstrip("/") + "/_forebay"
     for c, k in mapping.items():
         if not isinstance(k, Kind):
             raise TypeError(f"set_kinds: {c!r} -> {k!r}: pass an forebay.Kind")
-    cur.update({c: k.as_dict() for c, k in mapping.items()})
-    data = json.dumps(cur, indent=1).encode()
     if M.split(uri)[0] in ("http", "https"):
-        raise ValueError(f"{uri}: read-only (http): write kinds.json next to the manifest yourself")
-    from forebay import _table
-
-    _table.put(uri.rstrip("/") + "/_forebay/kinds.json", data, endpoint)
+        raise ValueError(f"{uri}: read-only (http): write {M.KINDS_FILE} next to the manifest yourself")
+    cur = _overrides(dest, endpoint)
+    cur.update({c: k.as_dict() for c, k in mapping.items()})
+    _table.put(f"{dest}/{M.KINDS_FILE}", _table.encode(M.encode_kinds(cur)), endpoint)
     return kinds(ds)

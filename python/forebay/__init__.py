@@ -374,14 +374,14 @@ def _nvjpeg_path() -> str | None:
 
 
 def _volume_frame_kb(source: Dataset | Pack) -> int:
-    """FBZC frame size of a volume dataset's chunks (ingest_volumes' volumes.json).
+    """FBZC frame size of a volume dataset's chunks (ingest_volumes' volumes.arrow); 64 KiB when it is absent."""
+    from forebay import _table
 
-    64 if absent:
-    datasets ingested before it was recorded used 64 KiB frames)."""
-    from forebay.kinds import _read_json
-
-    d = _read_json(source.uri, "volumes.json", getattr(source, "endpoint", None)) or {}
-    return int(d.get("frame_kb", 64))
+    try:
+        t = _table.read(source.uri.rstrip("/") + "/_forebay/volumes.arrow", getattr(source, "endpoint", None))
+    except FileNotFoundError:
+        return 64
+    return int(t["frame_kb"][0]) if "frame_kb" in t else 64
 
 
 def _decompress_args(im: _Image, cuda: bool = True) -> _LaneKw:

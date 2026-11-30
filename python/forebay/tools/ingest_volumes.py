@@ -171,16 +171,16 @@ def ingest(out: str, cases: Iterable[_Case], chunk: int = 32,
 
 
 def _write_codec(out: str, info: Mapping[str, int], storage_options: Mapping[str, str] | None = None) -> None:
-    """<out>/_forebay/volumes.json: how the chunks were encoded.
+    """<out>/_forebay/volumes.arrow (one row): how the chunks were encoded.
 
     patches(decompress=forebay.Decompress.AUTO) reads
     frame_kb: GPU decompression needs small frames to pay."""
-    import json
+    import numpy as np
 
     from forebay import _table
 
-    _table.put(out.rstrip("/") + "/_forebay/volumes.json", json.dumps(info).encode(),
-               (storage_options or {}).get("aws_endpoint"))
+    _table.write(out.rstrip("/") + "/_forebay/volumes.arrow", {k: np.asarray([int(v)], np.int64) for k, v in info.items()},
+                 (storage_options or {}).get("aws_endpoint"))
 
 
 def build_manifest(uri: str, storage_options: Mapping[str, str] | None = None) -> None:

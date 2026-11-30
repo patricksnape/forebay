@@ -109,6 +109,9 @@ def _encode_column(name: str, v: Any, nullable: bool) -> tuple[Any, ...]:
     seq = list(v)
     if not seq or all(x is None or isinstance(x, str) for x in seq):
         return ("str", seq, nullable)
+    if all(x is None or (isinstance(x, (list, tuple)) and all(y is None or isinstance(y, str) for y in x))
+           for x in seq) and any(isinstance(x, (list, tuple)) and x for x in seq):  # lists of strings
+        return ("strs", [None if x is None else list(x) for x in seq], nullable)
     if all(isinstance(x, (np.ndarray, list, tuple)) for x in seq):  # lists of numbers (tags)
         parts = [np.asarray(x) for x in seq]
         values = np.concatenate(parts) if parts else np.empty(0, np.int32)

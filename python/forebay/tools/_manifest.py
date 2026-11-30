@@ -1,6 +1,6 @@
 """Shared helpers for the indexing tools: URIs, listing, ranged file objects and manifest writing.
 
-A forebay manifest (rows.arrow, objects.arrow, fragments.arrow, meta.json under <dataset>/_forebay)
+A forebay manifest (rows.arrow, objects.arrow, fragments.arrow, meta.arrow, columns.arrow under <dataset>/_forebay)
 names objects relative to the store root of the dataset URI (forebay_manifest::store_root): local
 paths without the leading '/', s3:// keys within the bucket, http(s):// URL paths. Every
 object of one dataset lives in the dataset's store (one transport per dataset).
@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import fnmatch
 import io
-import json
 import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -234,6 +233,87 @@ def _scalar(v: Any) -> Any:
     return [None if x is None else str(x) for x in vals]
 
 
+#: The manifest's metadata (one row) and its columns (one row each), Arrow IPC like the rest of it.
+META_FILE = "meta.arrow"
+COLUMNS_FILE = "columns.arrow"
+#: Kind corrections recorded by `forebay.set_kinds` (the manifest is untouched).
+KINDS_FILE = "kinds.arrow"
+#: Version 2: metadata in Arrow (meta.arrow + columns.arrow); version 1 kept it in a JSON file.
+FORMAT_VERSION = 2
+
+
+def encode_kinds(kinds: Mapping[str, JSON | None]) -> dict[str, Any]:
+    """Columns of a kinds table (name, codec, kind_role, dtype, ndim, shape) from `{column: Kind.as_dict()}`.
+
+    A shape is a list and its `ndim`; ndim -1 is no shape (a scalar tensor is ndim 0)."""
+    names = list(kinds)
+    ks = [kinds[c] or {} for c in names]
+    return {"name": names, "codec": [k.get("codec") for k in ks], "kind_role": [k.get("role") for k in ks],
+            "dtype": [k.get("dtype") for k in ks],
+            "ndim": np.asarray([-1 if k.get("shape") is None else len(k["shape"]) for k in ks], np.int32),
+            "shape": [np.asarray(k.get("shape") or [], np.int64) for k in ks]}
+
+
+def decode_kinds(t: Mapping[str, Any]) -> dict[str, JSON]:
+    """`{column: Kind.as_dict()}` from a kinds table (`encode_kinds`'s inverse); rows without a codec are skipped."""
+    out: dict[str, JSON] = {}
+    shapes = _table.tolist(t["shape"])
+    for i, c in enumerate(_table.tolist(t["name"])):
+        codec = _table.tolist(t["codec"])[i]
+        if codec is None:
+            continue
+        nd = int(t["ndim"][i])
+        out[c] = {"codec": codec, "role": _table.tolist(t["kind_role"])[i], "dtype": _table.tolist(t["dtype"])[i],
+                  "shape": None if nd < 0 else [int(x) for x in shapes[i]]}
+    return out
+
+
+def encode_meta(meta: Mapping[str, Any]) -> tuple[bytes, bytes]:
+    """`(meta.arrow, columns.arrow)` of a manifest's metadata, the dict `read_meta` returns."""
+    m = {"format_version": np.asarray([FORMAT_VERSION], np.uint32), "dataset_uri": [str(meta["dataset_uri"])],
+         "dataset_version": np.asarray([int(meta.get("dataset_version", 0))], np.uint64),
+         "rows": np.asarray([int(meta["rows"])], np.uint64), "builder": [str(meta.get("builder", ""))]}
+    blobs, text = list(meta.get("blob_columns", [])), set(meta.get("text_columns", []))
+    names = blobs + [c for c in meta.get("scalar_columns", []) if c not in blobs]
+    roles = ["blob" if c in blobs else "text" if c in text else "scalar" for c in names]
+    kinds = meta.get("kinds") or {}
+    k = encode_kinds({c: kinds.get(c) for c in names})
+    cols = {"name": names, "role": roles, **{c: v for c, v in k.items() if c != "name"}}
+    return _table.encode(m), _table.encode(cols)
+
+
+def read_meta(dest: str, endpoint: str | None = None) -> JSON:
+    """A manifest's metadata from `<dest>/meta.arrow` and `<dest>/columns.arrow` (dest: the `_forebay` directory).
+
+    Returns:
+        `{format_version, dataset_uri, dataset_version, rows, builder, blob_columns, scalar_columns, text_columns,
+        kinds}`.
+
+    Raises:
+        FileNotFoundError: No manifest there.
+        ValueError: The manifest predates format 2 (its metadata is a JSON file): rebuild it, or convert it with
+            `python -m forebay.tools.upgrade_manifest`."""
+    dest = dest.rstrip("/")
+    try:
+        m = _table.read(f"{dest}/{META_FILE}", endpoint)
+    except FileNotFoundError:
+        try:
+            _table.size(f"{dest}/meta.json", endpoint)
+        except (FileNotFoundError, OSError):
+            raise FileNotFoundError(f"{dest}: no forebay manifest") from None
+        raise ValueError(f"{dest}: a manifest from an older forebay (meta.json): rebuild it, or convert it with "
+                         f"python -m forebay.tools.upgrade_manifest {dest}") from None
+    c = _table.read(f"{dest}/{COLUMNS_FILE}", endpoint)
+    names, roles = _table.tolist(c["name"]), _table.tolist(c["role"])
+    return {"format_version": int(m["format_version"][0]), "dataset_uri": _table.tolist(m["dataset_uri"])[0],
+            "dataset_version": int(m["dataset_version"][0]), "rows": int(m["rows"][0]),
+            "builder": _table.tolist(m["builder"])[0],
+            "blob_columns": [n for n, r in zip(names, roles) if r == "blob"],
+            "scalar_columns": [n for n, r in zip(names, roles) if r != "blob"],
+            "text_columns": [n for n, r in zip(names, roles) if r == "text"],
+            "kinds": decode_kinds(c)}
+
+
 def write_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Sequence[int], Sequence[int]]],
                    scalars: Mapping[str, Any], objects: Sequence[str], builder: str,
                    out: str | None = None, endpoint: str | None = None,
@@ -278,10 +358,11 @@ def write_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
     put("fragments.arrow", _table.encode({"fragment_id": np.zeros(1, np.uint64), "first_row": np.zeros(1, np.uint64),
                                           "rows": np.asarray([n], np.uint64)},
                                          required=["fragment_id", "first_row", "rows"]))
-    meta: JSON = {"format_version": 1, "dataset_uri": dataset_uri if scheme != "file" else split(dataset_uri)[2],
+    meta: JSON = {"dataset_uri": dataset_uri if scheme != "file" else split(dataset_uri)[2],
                   "dataset_version": 0, "blob_columns": list(blobs), "scalar_columns": list(scalars), "rows": n,
-                  "text_columns": list(text), "builder": builder}
-    if kinds:
-        meta["kinds"] = {c: (k.as_dict() if hasattr(k, "as_dict") else k) for c, k in kinds.items()}
-    put("meta.json", json.dumps(meta, indent=1).encode())
+                  "text_columns": list(text), "builder": builder,
+                  "kinds": {c: (k.as_dict() if hasattr(k, "as_dict") else k) for c, k in (kinds or {}).items()}}
+    mb, cb = encode_meta(meta)
+    put(COLUMNS_FILE, cb)
+    put(META_FILE, mb)  # (last: a manifest is complete once its meta.arrow exists)
     return dest

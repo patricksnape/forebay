@@ -17,7 +17,8 @@ data/ing_shards/
     ├── objects.arrow      the files (objects) the rows point into
     ├── text.arrow         long strings: keys, captions, source paths
     ├── fragments.arrow    row ranges, for planning
-    └── meta.json          which columns are blobs, labels or text, and what the blobs are
+    ├── columns.arrow      which columns are blobs, labels or text, and what the blobs are
+    └── meta.arrow         the dataset's URI and version, its row count and the tool that built it
 ```
 
 The `.arrow` files are zstd-compressed Feather v2
@@ -123,16 +124,11 @@ shards' manifest, with many rows per object at increasing offsets.
 |---|---|
 | `text.arrow` | string columns that can be long or unique per row, such as `source` (the sample's key or path) and captions like the shards' `txt`; they are kept out of `rows.arrow` so planning reads only the small columns |
 | `fragments.arrow` | contiguous row ranges as `fragment_id`, `first_row` and `rows`: a Lance dataset's fragments, or one range for indexed files |
-| `meta.json` | the dataset's URI and version, which columns are blobs, scalars and text, the row count, which tool built it, and each blob column's kind |
+| `columns.arrow` | one row per column: its name, its role (a blob, a scalar or a text column) and, for a blob, its kind: `codec`, `kind_role`, `dtype` and `shape` |
+| `meta.arrow` | one row: the format version, the dataset's URI and version, the row count and the tool that built it. It is written last, so a manifest is complete once it exists |
 
-```json
-{"format_version": 1, "rows": 16, "blob_columns": ["image"], "scalar_columns": ["source", "label", "txt"],
- "text_columns": ["source", "txt"], "builder": "forebay.tools.index_shards",
- "kinds": {"image": {"codec": "jpeg", "role": "image", "dtype": null, "shape": null}}}
-```
-
-A blob's kind says how its lane decodes it, here as JPEG images. Tensors carry a `dtype` and a `shape`,
-and masks and point sets have their own roles.
+A blob's kind says how its lane decodes it, here as JPEG images (the last line of the output below). Tensors
+carry a `dtype` and a `shape`, and masks and point sets have their own roles.
 
 ## Reading it yourself
 
