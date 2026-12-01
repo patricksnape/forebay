@@ -3,8 +3,8 @@
 forebay measures itself. Before a run, [`Pipeline.check`][forebay.Pipeline.check] finds specs the data
 cannot meet, and [`Pipeline.tradeoffs`][forebay.Pipeline.tradeoffs] costs candidate plans. Neither reads a
 byte. During or after a run, [`Pipeline.explain`][forebay.Pipeline.explain] says whether the training loop
-waited on the loader, what the loader spent its time on, and what to change. It lists the changes most
-valuable first, each with the measurement behind it. [`Pipeline.ceiling`][forebay.Pipeline.ceiling] gives
+waited on the loader, what the loader spent its time on, and what to change. It lists the changes in order of
+their estimated gain, each with the measurement behind it. [`Pipeline.ceiling`][forebay.Pipeline.ceiling] gives
 the speed that no loader change can pass. These calls tell you whether to [prime](priming.md), to
 [tune](tuning.md) or to change the [shuffle](shuffle.md).
 
@@ -27,7 +27,7 @@ is `True`. In a real run, that wait is the number to read, not the loader's own 
 | `Report` field | Content |
 |---|---|
 | `summary` | lines of text: the delivered rate, decode work and thread utilisation, where the wait went, the tuning in effect, and the time to the first batch |
-| `findings` | a list of [`Finding`][forebay.explain.Finding]s, most valuable first (below) |
+| `findings` | a list of [`Finding`][forebay.explain.Finding]s, in order of estimated gain (below) |
 | `loader_bound` | `True` when the loop waited on the loader, `False` when it did not, `None` when this could not be determined |
 | `hw_jpeg` | batched nvJPEG facts, for image pipelines that use it |
 | `as_dict()` | the same as JSON-ready data, with enums as their wire names, for logging |

@@ -29,17 +29,24 @@ tables that any Arrow reader opens, including pyarrow, polars and DuckDB. They a
 Parquet. Arrow IPC stores the columns in their in-memory layout, so opening a dataset of millions of rows
 decompresses a few columns and parses nothing row by row.
 
-
-Each time a manifest is written, as when a dataset is indexed again or a prime commits, the tables go into a
-new version's directory (its writer's own: the number and a random suffix) and its root is written last, only if no root of that number exists: an atomic link on
-a local disk, a conditional write on S3. A reader opens the highest-numbered root, so it sees either the old
-version or the new one, never a mix, and of two writers racing for a number the second takes the next one.
-[`Dataset.manifest_dir()`][forebay.Dataset.manifest_dir] gives the current version's directory. Old versions
-stay until you delete them, so a job reading one is not disturbed; corrections from `set_kinds` and
-annotation sets live beside the versions in `_forebay/` and apply to every version.
-
 For why forebay keeps a manifest even for a Lance dataset, see
 [Design](design.md#why-the-manifest-is-separate).
+
+## Versions: how a manifest is committed
+
+A manifest is written again whenever a dataset is indexed again or a prime commits. Each write creates a new
+version. Its tables go into a directory of the writer's own, named by the version number and a random suffix,
+such as `v00000001-3f2a9c1e/`. When the tables are complete, the writer creates the version's root file,
+`v00000001.arrow`, which names that directory. It creates the root only if no root with that number exists
+yet: as an atomic hard link on a local disk, or as a conditional write on S3.
+
+The root is the commit. A reader opens the highest-numbered root, so it sees either the previous version or the
+new one, never a mixture of the two. If two writers race for the same number, the one that creates the root
+first wins, and the other retries with the next number.
+[`Dataset.manifest_dir()`][forebay.Dataset.manifest_dir] returns the current version's directory.
+
+Old versions stay until you delete them, so a job that is still reading one is not disturbed. Kind corrections
+from `set_kinds` and annotation sets are stored beside the versions in `_forebay/`, and apply to every version.
 
 ## rows.arrow: one row per sample
 
@@ -142,11 +149,13 @@ groups, and its manifest keeps their locations as an index rather than as three 
 | `index/part-NNNNN.shared.arrow` | the rows whose value is stored in another chunk (a value shared with an earlier row), with their full location | with its part |
 | `index.arrow` | the parts: first row and rows of each | at open |
 
-`rows.arrow` then holds only the labels and other scalar columns. Opening the dataset reads about 0.2 bytes per
-row instead of 16 per row and blob column, so a dataset of ten billion rows opens with about 2.5 GB of index
-rather than 160 GB per blob column. A machine, local or reading from S3, loads the parts for the rows it reads,
-one request per million rows. A row's location is its group's object, at the group's first byte plus the
-row's offset, unless the shared table lists it.
+`rows.arrow` then holds only the labels and other scalar columns.
+
+A row's location is its group's object, at the group's first byte plus the row's offset, unless the shared table
+lists the row with a location of its own. Opening the dataset reads about 0.2 bytes per row, instead of 16 bytes
+per row for each blob column, so a dataset of ten billion rows opens with about 2.5 GB of index rather than
+160 GB per blob column. A machine, whether it reads a local disk or S3, loads only the parts that hold the rows
+it reads, with one request per million rows.
 
 ## The other files
 

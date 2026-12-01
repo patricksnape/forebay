@@ -37,7 +37,7 @@ The rest of this page follows one loop: measure, change the one thing that binds
     - `loader_bound` is `True` when the loop waited for batches, and `False` when the loader kept up, in
       which case no setting makes training faster.
     - `summary` gives the delivered rate, how busy the decode threads were, and where the wait went.
-    - `findings` lists what to change, most valuable first. Each finding has the measurement behind it
+    - `findings` lists what to change, in order of estimated gain. Each finding has the measurement behind it
       (`why`), the exact call or argument that applies it (`do`) and an estimated `gain`.
 
     ```python
@@ -353,7 +353,7 @@ on the loader) against `python.step` (your step).
 
 ### The findings
 
-`explain()` returns [`Finding`][forebay.explain.Finding]s, most valuable first. Each has the measurement
+`explain()` returns [`Finding`][forebay.explain.Finding]s in order of estimated gain. Each has the measurement
 behind it (`why`), the call that applies it (`do`), and a [`FindingKind`][forebay.options.FindingKind]:
 
 - `speed` findings are about loader throughput;

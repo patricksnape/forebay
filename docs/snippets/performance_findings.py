@@ -1,4 +1,4 @@
-# Read explain() as data: its findings come with a kind, most valuable first.
+# Read explain() as data: its findings come with a kind, in order of estimated gain.
 import forebay
 
 pipe = (

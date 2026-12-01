@@ -20,8 +20,8 @@ own way, and `plan_view` shows most of them before you train.
 Reuse starts with the plan. Weights above 1, and the balance and mixture terms, give a row several uses per
 epoch, so rare classes and important sources are seen more often
 ([Sampling and balance](sampling.md)). The plan is fixed before any read: the same seed gives the same uses
-on any machine. Oversampling is free in the plan, and what it costs depends on the next levels. Without a
-window, every use is its own read.
+on any machine. Deciding on the extra uses costs nothing; what they cost at load time depends on the levels
+below. Without a window, every use is a read of its own.
 
 ## A resident window: one read, several uses
 
@@ -30,7 +30,7 @@ the rows that are resident. `reuse` is the most times one read may serve a row; 
 repeated use of a resident row costs a pool hit instead of a read
 ([Shuffling and IO cost](shuffle.md#window-plans)).
 
-The example below writes 800 small JPEGs and oversamples one class of four three times, then compares what
+The example below writes 800 small JPEGs in four classes, oversamples one class, the owls, three times, and compares what
 the first 20 steps read under three plans. The plan view computes this from the plan alone, with no IO and
 no GPU:
 
@@ -45,9 +45,10 @@ window, reuse=1   1000   686     14    17.17
 window, reuse=3   1000   655      5     6.07
 ```
 
-The global shuffle reads every use on its own: 610 requests for 1,000 uses, because the scheduler merges a
-few neighbours. A window with `reuse=1` reads in blocks, which cuts the requests to 14, but still reads each
-repeated use again. With `reuse=3` the repeated owls come from the pool: 5 requests and a third of the bytes.
+The global shuffle reads each use separately. The scheduler merges a few neighbouring reads, which leaves 610
+requests for 1,000 uses. A window with `reuse=1` reads in blocks, which cuts the requests to 14, but it still
+reads each repeated use again. With `reuse=3`, the repeated uses of the owls are served from the pool: 5
+requests, and a third of the bytes.
 
 `reuse` trades randomness for reads. A row used three times while it is resident lands in nearby batches,
 and the pool size sets how near: a larger `pool_mb` spreads the uses over more batches and costs host

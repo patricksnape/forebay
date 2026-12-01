@@ -85,7 +85,7 @@ class Report:
 
     Args:
         summary: Lines of text: where the time and bytes went.
-        findings: What to change, most valuable first.
+        findings: What to change, in order of estimated gain.
         loader_bound: Whether the training loop waits on the loader (`None`: not determined).
         hw_jpeg: Batched nvJPEG decode facts, for image pipelines that use it.
     """
