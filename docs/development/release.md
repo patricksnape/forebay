@@ -8,9 +8,13 @@ every run. It publishes only from a tag, and only once publishing is switched on
 There is one version, `[workspace.package] version` in the root `Cargo.toml`. The Rust crates inherit
 it, the internal `[workspace.dependencies]` pin it, and maturin gives the Python package the same version.
 A tag is `v<version>`, for example `v0.1.0`. A pre-release uses PEP 440 in the tag (`v0.1.0rc1`) and
-SemVer in `Cargo.toml` (`0.1.0-rc.1`). Pre-releases go to PyPI like final releases, so a
-release candidate tests the whole deployment; pip installs one only with `--pre` or an exact version. Their
-crates are not published. `ci/release/check_version.py` checks the tag against `Cargo.toml`.
+SemVer in `Cargo.toml` (`0.1.0-rc.1`). The tag's channel decides what it publishes:
+
+| Tag | Channel | Publishes |
+|---|---|---|
+| `v0.1.0` | final | PyPI and crates.io |
+| `v0.1.0rc1`, `v0.1.0a1`, `v0.1.0b1` | pre | PyPI only, so a release candidate tests the real deployment; pip installs it only with `--pre` or an exact version |
+| `v0.1.0.dev0`, `v0.1.0rc1.dev2` | dev | nothing: the workflow builds and checks every artefact | `ci/release/check_version.py` checks the tag against `Cargo.toml`.
 
 ## What a release builds
 
