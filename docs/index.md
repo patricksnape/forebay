@@ -148,7 +148,3 @@ forebay pipeline that is checked to produce the same batches. Both were measured
 - [Guides](guides/index.md) are organised by modality and feature, and [Examples](examples/index.md) by
   workload.
 - The [API reference](reference/index.md) documents every public name.
-
-!!! warning "Status"
-    forebay is pre-release. The API may still change, and until the first release you build it from
-    source.
