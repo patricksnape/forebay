@@ -3,7 +3,8 @@
     python ci/release/publish_crates.py            # publish (CARGO_REGISTRY_TOKEN from the environment)
     python ci/release/publish_crates.py --dry-run  # print the order and what would be published
 
-The order comes from `cargo metadata`: a crate is published after every workspace crate it depends on. A crate whose
+The order comes from `cargo metadata`: a crate is published after every workspace crate it depends on, dev-dependencies
+included (cargo checks them against crates.io too). A crate whose
 version is already on crates.io is skipped, so a release that stopped partway (a rate limit, a network error) can
 be run again and finishes the rest. Crates with `publish = false` (the Python extension) are left out.
 """
@@ -32,7 +33,9 @@ def workspace_crates() -> list[dict]:
         if name in path:
             raise SystemExit(f"dependency cycle: {' -> '.join(path + (name,))}")
         for dep in crates[name]["dependencies"]:
-            if dep["name"] in crates and dep.get("kind") != "dev":
+            # (dev-dependencies too: `cargo publish` resolves every dependency with a version on crates.io,
+            # dev ones included, so forebay-cuda's dev-dependency forebay-image must be published first)
+            if dep["name"] in crates and dep.get("req", "*") != "*":
                 visit(dep["name"], path + (name,))
         order.append(name)
 
