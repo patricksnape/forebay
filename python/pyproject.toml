@@ -40,7 +40,8 @@ enable_error_code = ["redundant-expr", "truthy-bool", "ignore-without-code", "po
 # Optional dependencies without type information (imported lazily, only where used).
 [[tool.mypy.overrides]]
 module = ["triton", "triton.*", "jax", "jax.*", "cupy", "cupy.*", "torchvision", "torchvision.*", "nvidia",
-          "nvidia.*", "pandas", "pandas.*", "pyarrow", "pyarrow.*"]
+          "nvidia.*", "pandas", "pandas.*", "pyarrow", "pyarrow.*", "huggingface_hub", "huggingface_hub.*", "nibabel",
+          "nibabel.*"]
 ignore_missing_imports = true
 
 # The Triton DSL modules (forebay/kernels/*.py with @triton.jit functions). Triton has no stubs, so `@triton.jit` is an

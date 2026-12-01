@@ -46,8 +46,9 @@ def _load(x: str | NDArray) -> NDArray:
         return x
     import nibabel as nib
 
-    # (nibabel types load() as FileBasedImage, which lacks the NIfTI images' dataobj)
-    return np.asanyarray(nib.load(x).dataobj)  # type: ignore[attr-defined]
+    # (nibabel types load() as FileBasedImage, which lacks the NIfTI images' dataobj; without nibabel installed, as in
+    # CI, the module is untyped and the ignore is unused)
+    return np.asanyarray(nib.load(x).dataobj)  # type: ignore[attr-defined, unused-ignore]
 
 
 def _image_dtype(a: NDArray) -> NDArray:

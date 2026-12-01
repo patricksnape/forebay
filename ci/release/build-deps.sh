@@ -104,4 +104,8 @@ from the upstream release sources:
 - libjpeg-turbo $LJT, IJG / BSD-3-Clause / zlib: https://github.com/libjpeg-turbo/libjpeg-turbo/releases/tag/$LJT
 NOTE
 touch "$STAMP"
-echo "deps in $PREFIX:"; if [ "$WIN" = 1 ]; then ls "$PREFIX/bin"/*.dll; else ls "$PREFIX/lib"/*.so* "$PREFIX/lib"/*.dylib 2>/dev/null; fi
+# (one platform's libraries only: a glob that matches nothing makes ls exit 2, which set -e turns into a failed build)
+echo "deps in $PREFIX:"
+if [ "$WIN" = 1 ]; then ls "$PREFIX/bin"/*.dll
+elif [ "$(uname)" = Darwin ]; then ls "$PREFIX/lib"/*.dylib
+else ls "$PREFIX/lib"/*.so*; fi
