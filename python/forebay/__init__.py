@@ -2557,8 +2557,8 @@ class Pipeline:
         By default the candidates are shuffles, and window plans with different reuse, pool and block sizes. For each
         one, the table reports the predicted samples/s and the stage that limits it, GET requests and MB per sample, the
         GET cost per epoch, read amplification, the label diversity of the batches and the share of batches that meet the
-        plan's rule. Candidates that no other beats on every count are marked as the Pareto set. See
-        [`forebay.tradeoffs`][forebay.tradeoffs.tradeoffs] for the details.
+        plan's rule. Candidates that no other beats on every count are marked as the Pareto set. The result is a
+        [`Tradeoffs`][forebay.tradeoffs.Tradeoffs] table.
 
         Args:
             candidates: Dictionaries of `Plan` overrides. `None` uses the default candidates above.
