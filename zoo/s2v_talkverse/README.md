@@ -34,12 +34,25 @@ Throughput (`bench.py OUT_DIR TALKVERSE_REPO PRIMED_DIR`, batch 1, everything on
 [0, 1] as TalkVerse delivers it; `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` on the 8 GB GPU):
 | | clips/s | RAM added / VRAM peak | first batch |
 |---|---|---|---|
-| TalkVerse dataset (3 workers) | 0.45 | +14.9 / 4.6 GB | 6.88 s |
-| forebay (NVDEC, 1 session) | 3.13 (x7.0) | +0.4 / 7.1 GB | 0.62 s |
-| forebay primed (NVDEC, 1 session) | 3.16 (x7.0) | +0.1 / 7.1 GB | 0.52 s |
+| TalkVerse dataset (3 workers) | 0.46 | +13.5 / 4.6 GB | 7.44 s |
+| forebay (NVDEC, 1 session) | 3.04 (x6.6) | +0.4 / 7.1 GB | 0.45 s |
+| forebay (CPU, 10 decoders) | 5.36 (x11.5) | +0.1 / 5.8 GB | 0.70 s |
+| forebay primed (NVDEC, 1 session) | 3.17 (x6.8) | +0.4 / 7.1 GB | 0.47 s |
+| forebay primed (CPU, 10 decoders) | 5.47 (x11.8) | +0.1 / 5.8 GB | 0.68 s |
 
-One NVDEC session binds; priming the stand-in changes little (it is already 720p with a 1 s GOP). On sources
-larger than the buckets (1080p and up), priming stores the bucket's resolution and the decode shrinks with it.
+Decode binds: one NVDEC session (more do not fit in 8 GB), or the CPU's 12 threads. Priming the stand-in changes
+little (it is already 720p with a 1 s GOP); on sources larger than the buckets (1080p and up), priming stores the
+bucket's resolution and the decode shrinks with it (not measured here).
+
+Hybrid decode (NVDEC + CPU decoders, the default on a GPU), primed, 40 batches per setting:
+| setting | clips/s |
+|---|---|
+| 1 session + 6 CPU decoders | 5.55 |
+| 1 session + 8 CPU decoders | 5.18, 5.49, a failed clip in another run |
+| 1 session + 4 CPU decoders, 2 or 3 sessions, the default | out of VRAM (a failed clip, or the float copy fails) |
+
+Hybrid is no faster than CPU decode here and does not fit reliably: the NVDEC lane takes 7.0 GB of VRAM for these
+clips against 2.3 GB for the CPU lane, next to the consumer's 1.5 GB float clip.
 
 Gaps:
 - FIXED: clip audio started at the drawn time, which falls between frames, so it was up to half a frame off the
@@ -57,8 +70,12 @@ Gaps:
   caption embedding), now come with the clip.
 - OPEN (small): the resamplers differ near Nyquist: torchaudio's default kernel (6 zero crossings, cutoff 0.99)
   rolls off from about 6 kHz, forebay's (16 crossings) at 8 kHz.
-- OPEN: on an 8 GB GPU the default decode (hybrid, 3 sessions) runs out of VRAM with 145-frame 720p clips (a
-  failed clip is counted in `failures`); one NVDEC session fits.
+- FIXED: an NVDEC session that could not allocate its zero clip (a batch's size, 400 MB here), or a CPU decoder
+  that could not start, exited without a word: the lane ran on fewer decoders or stopped with "lane stopped". It
+  now stops with the reason ("NVDEC thread failed: allocating its 394 MiB zero clip ...").
+- OPEN: the NVDEC lane's VRAM for long high-resolution clips (+7.0 GB with one session, batch 1, vs +2.3 GB on
+  the CPU path): the default decode (hybrid, 3 sessions) does not fit an 8 GB GPU with these clips; use CPU decode
+  or one session. A failed clip in a batch of 1 is delivered zeroed (counted in `failures`).
 - Data: the stand-in is encoded without AAC noise substitution, whose noise each decoder generates itself, and
   with contiguous audio timestamps (TalkVerse concatenates decoded samples and ignores gaps). TalkVerse asserts a
   clip's audio is not all zeros and catches `av.AVError`, which PyAV 14+ no longer has, so silent sources are

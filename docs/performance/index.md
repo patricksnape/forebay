@@ -38,7 +38,7 @@ batch to the GPU.
 | [video_multiview](../examples/video_multiview.md) (K400 val, 5 clips x 3 crops, views/s) | 298/s (decord, 12 workers) | 112/s; with a decoded pool 307/s | ingested + pool 337/s; + hybrid 788/s (x2.6) |
 | [detection_yolo](../examples/detection_yolo.md) (LVIS val2017, imgsz 640, Mosaic + perspective + HSV + flip, B 16) | 416/s (ultralytics YOLODataset, 4 workers) | 2,890/s (x6.9; CPU JPEG decode bound) | 4,179/s (x10.1; FBZC at 640, GPU decode) |
 | [asr_lhotse](../examples/asr_lhotse.md) (LibriSpeech 100 h, 16 kHz, 200 s budget batches) | 1,030/s (Lhotse DynamicBucketingSampler + collate_audio, 12 workers) | 2,477/s (x2.4; FLAC decode) | 2,613/s tuned (x2.5; data 13 GB, larger than the page cache) |
-| [s2v_talkverse](../examples/s2v_talkverse.md) (145 x 720p-bucket frames + 16 kHz audio + text embedding + reference frame, B 1) | 0.45/s (TalkVerse dataset, 3 workers) | 3.13/s (x7.0; NVDEC, 1 session) | 3.16/s primed (x7.0; source size, measured GOP) |
+| [s2v_talkverse](../examples/s2v_talkverse.md) (145 x 720p-bucket frames + 16 kHz audio + text embedding + reference frame, B 1) | 0.46/s (TalkVerse dataset, 3 workers) | 5.36/s (x11.5; CPU decode; NVDEC 1 session 3.04/s) | 5.47/s primed (x11.8; source size, measured GOP) |
 | [lerobot_pusht](../examples/lerobot_pusht.md) (pusht, 2 x 96^2 frames + state + 16-step actions, B 64) | 950/s (LeRobot `__getitem__` path ported: PyAV seek + decode per sample, 8 workers) | 29,092/s (x30.6; AV1 in place, CPU decode) | 29,021/s tuned (`tune` keeps the defaults) |
 | [av2_cbgs](../examples/av2_cbgs.md) (AV2 val, 7 ring cameras at 256 x 512, CBGS, B 4) | 38/s (mmdet3d path ported: CBGS + cv2 multi-view load, 12 workers) | 241/s (x6.4; 7 image lanes, 2 decode threads each) | not measured |
 | [sd_kohya](../examples/sd_kohya.md) (COCO + LVIS tags, 13 buckets, B 8) | 346/s (kohya dataset, 8 workers) | 2,582/s (x7.5) | 5,334/s (x15.4; JPEG at 736) |
@@ -72,7 +72,7 @@ compiles, as "cold".
 | detection_yolo | +0.8 / +0.0 / 0.40 s | +0.1 / +0.1 / 0.10 s | +0.4 / +0.2 / 0.11 s |
 | asr_lhotse | +0.4 / +0.0 / 0.38 s | +0.2 / +0.0 / 0.07 s | +0.2 / +0.0 / 0.07 s |
 | lerobot_pusht | +0.4 / +0.0 / 0.77 s | +0.0 / +0.0 / 0.05 s | +0.0 / +0.0 / 0.05 s |
-| s2v_talkverse | +14.9 / +2.3 / 6.88 s | +0.4 / +7.0 / 0.62 s | +0.1 / +3.7 / 0.52 s |
+| s2v_talkverse | +13.5 / +2.8 / 7.44 s | +0.1 / +2.3 / 0.70 s (CPU decode; NVDEC +7.0 VRAM) | +0.1 / +2.4 / 0.68 s |
 | av2_cbgs | +0.8 / +0.0 / 1.63 s | +0.9 / +0.2 / 0.61 s | not measured |
 | sd_kohya | +1.0 / +0.0 / 0.60 s | +1.2 / +0.2 / 0.28 s (bucket plan: a 256 MiB window, 4 pools resident) | +0.3 / +0.1 / 0.13 s |
 | detection_lvis | +0.8 / +0.1 / 0.97 s | +1.0 / +0.3 / 0.45 s (window plan: 4 x 128 MiB pools) | +1.0 / +0.3 / 0.43 s |

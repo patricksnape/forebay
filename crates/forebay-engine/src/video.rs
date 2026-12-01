@@ -1548,17 +1548,22 @@ fn session_thread(
     slot_bytes: usize,
     audio: Option<(u32, u32, usize)>,
     stats: Arc<LaneStats>,
-) {
-    if ctx.bind_to_thread().is_err() {
-        return;
-    }
+) -> std::result::Result<(), String> {
+    ctx.bind_to_thread()
+        .map_err(|e| format!("binding the CUDA context: {e}"))?;
     // (a stream of the session's own, not the default stream: see Session::fail_slot)
-    let Ok(zero) = ctx.new_stream().and_then(|s| {
-        s.alloc_zeros::<u8>(slot_bytes)
-            .and_then(|z| s.synchronize().map(|_| z))
-    }) else {
-        return;
-    };
+    let zero = ctx
+        .new_stream()
+        .and_then(|s| {
+            s.alloc_zeros::<u8>(slot_bytes)
+                .and_then(|z| s.synchronize().map(|_| z))
+        })
+        .map_err(|e| {
+            format!(
+                "allocating its {} MiB zero clip (device memory; fewer sessions or a smaller clip): {e}",
+                slot_bytes >> 20
+            )
+        })?;
     let mut s = Session {
         ctx,
         pad,
@@ -1577,7 +1582,7 @@ fn session_thread(
         jobs.nvdec_wait_ns
             .fetch_add(tw.elapsed().as_nanos() as u64, Relaxed);
         let Some(mut f) = job else {
-            return;
+            return Ok(());
         };
         let t0 = std::time::Instant::now();
         let ok = f.item.is_some() && {
@@ -1590,7 +1595,7 @@ fn session_thread(
             jobs.note_kind(true, run);
         }
         if !complete(f, ok, audio, &s.stats, &done) {
-            return;
+            return Ok(());
         }
     }
 }
@@ -1654,16 +1659,15 @@ fn cpu_thread(
     done: SyncSender<Arc<Batch>>,
     audio: Option<(u32, u32, usize)>,
     stats: Arc<LaneStats>,
-) {
-    if ctx.as_ref().is_some_and(|c| c.bind_to_thread().is_err()) {
-        return;
+) -> std::result::Result<(), String> {
+    if let Some(c) = &ctx {
+        c.bind_to_thread()
+            .map_err(|e| format!("binding the CUDA context: {e}"))?;
     }
     if hybrid && nice != 0 {
         lower_priority(nice);
     }
-    let Ok(mut w) = crate::video_cpu::CpuWorker::new(ctx, pad) else {
-        return;
-    };
+    let mut w = crate::video_cpu::CpuWorker::new(ctx, pad)?;
     loop {
         let job = if hybrid {
             jobs.pop_for_cpu()
@@ -1671,7 +1675,7 @@ fn cpu_thread(
             jobs.pop_oldest()
         };
         let Some(mut f) = job else {
-            return;
+            return Ok(());
         };
         let t0 = std::time::Instant::now();
         let ok = f.item.is_some() && cpu_run(&mut w, &mut f, &stats);
@@ -1679,7 +1683,7 @@ fn cpu_thread(
             jobs.note_kind(false, t0.elapsed().as_nanos() as u64);
         }
         if !complete(f, ok, audio, &stats, &done) {
-            return;
+            return Ok(());
         }
     }
 }
@@ -3013,21 +3017,27 @@ impl VideoLane {
             _ => None,
         };
         let pool_cap = cfg.gpu_pool_bytes as u64;
-        // A decode thread that panics is reported by next_batch (else its queue would stall).
+        // A decode thread that panics or cannot start (its device memory, its decoder) is reported by next_batch
+        // (else the lane would run on fewer decoders, or stop with no reason given).
         let panicked: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        let guard =
-            |slot: Arc<Mutex<Option<String>>>, name: &'static str, f: Box<dyn FnOnce() + Send>| {
-                move || {
-                    if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
-                        let msg = e
+        type ThreadFn = Box<dyn FnOnce() -> std::result::Result<(), String> + Send>;
+        let guard = |slot: Arc<Mutex<Option<String>>>, name: &'static str, f: ThreadFn| {
+            move || {
+                let msg = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+                    Ok(Ok(())) => return,
+                    Ok(Err(m)) => format!("{name} thread failed: {m}"),
+                    Err(e) => {
+                        let m = e
                             .downcast_ref::<String>()
                             .cloned()
                             .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
                             .unwrap_or_default();
-                        *slot.lock().unwrap() = Some(format!("{name} thread panicked: {msg}"));
+                        format!("{name} thread panicked: {m}")
                     }
-                }
-            };
+                };
+                slot.lock().unwrap().get_or_insert(msg);
+            }
+        };
         let nice = cfg.tuning.cpu_decode_nice.unwrap_or(5);
         let pad = cfg.pad;
         for _ in 0..cfg.cpu_decoders {
@@ -3601,6 +3611,9 @@ impl VideoLane {
         let wait = crate::trace::span(c"video.wait");
         let b = loop {
             self.retire_audio();
+            if let Some(m) = self.panicked.lock().unwrap().clone() {
+                return Err(Error::Other(m));
+            }
             if let Some(b) = self.pending.remove(&self.next) {
                 break b;
             }
@@ -3608,13 +3621,10 @@ impl VideoLane {
                 Ok(b) => {
                     self.pending.insert(b.step, b);
                 }
-                Err(RecvTimeoutError::Timeout) => {
-                    if let Some(m) = self.panicked.lock().unwrap().clone() {
-                        return Err(Error::Other(m));
-                    }
-                }
+                Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err(Error::Other("lane stopped".into()));
+                    let m = self.panicked.lock().unwrap().clone();
+                    return Err(Error::Other(m.unwrap_or_else(|| "lane stopped".into())));
                 }
             }
         };

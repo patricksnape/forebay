@@ -52,11 +52,14 @@ describes the method.
 
 | | clips/s | RAM added / VRAM peak | first batch |
 |---|---|---|---|
-| TalkVerse dataset (3 workers) | 0.45 | +14.9 / 4.6 GB | 6.88 s |
-| forebay as-is (NVDEC, 1 session) | 3.13 (x7.0) | +0.4 / 7.1 GB | 0.62 s |
-| forebay primed (NVDEC, 1 session) | 3.16 (x7.0) | +0.1 / 7.1 GB | 0.52 s |
+| TalkVerse dataset (3 workers) | 0.46 | +13.5 / 4.6 GB | 7.44 s |
+| forebay as-is (NVDEC, 1 session) | 3.04 (x6.6) | +0.4 / 7.1 GB | 0.45 s |
+| forebay as-is (CPU, 10 decoders) | 5.36 (x11.5) | +0.1 / 5.8 GB | 0.70 s |
+| forebay primed (NVDEC, 1 session) | 3.17 (x6.8) | +0.4 / 7.1 GB | 0.47 s |
+| forebay primed (CPU, 10 decoders) | 5.47 (x11.8) | +0.1 / 5.8 GB | 0.68 s |
 
-The NVDEC session is the limit. [`prime_for`][forebay.prime_for] keeps these 720p videos at their size, because
+Decode is the limit: one NVDEC session, or the CPU's 12 threads. Hybrid decode, both at once, reached 5.55
+clips/s, no faster than CPU decode, and does not fit the 8 GB GPU reliably with these clips. [`prime_for`][forebay.prime_for] keeps these 720p videos at their size, because
 the buckets need every pixel, and re-encodes them with a keyframe interval measured for the clips. On sources
 larger than the buckets, it stores the bucket's resolution, and the decode work shrinks with it. The check passes
 on the primed dataset too: pixels are 1.58 levels from TalkVerse's on average, the re-encode's rounding
@@ -69,8 +72,10 @@ decoded video and a float clip, about 2.5 GB, so more workers do not fit in 32 G
 ## Caveats
 - The resamplers differ near the Nyquist frequency. torchaudio's default kernel (6 zero crossings, cutoff 0.99)
   rolls off from about 6 kHz; forebay's (16 zero crossings) keeps the band up to 8 kHz.
-- A 145-frame clip at 720p is about 400 MB as uint8 on the GPU. On an 8 GB GPU, use
-  `decode=forebay.VideoDecode.NVDEC` with `forebay.tuning.Video(sessions=1)`: the default decode holds several
-  clips at once and runs out of memory. A clip that fails to decode counts in `batch["failures"]`.
+- A 145-frame clip at 720p is about 400 MB as uint8 on the GPU, and the NVDEC path holds several such buffers.
+  On an 8 GB GPU, use `decode=forebay.VideoDecode.CPU` (10 decoders here) or NVDEC with
+  `forebay.tuning.Video(sessions=1)`; the default (hybrid, 3 sessions) runs out of memory. A decoder that cannot
+  allocate its memory stops the pipeline with the reason; a clip that fails to decode counts in
+  `batch["failures"]`.
 - AAC with perceptual noise substitution decodes differently in every decoder, because the decoder generates the
   noise. Clips encoded that way differ from FFmpeg's decode in those bands.
