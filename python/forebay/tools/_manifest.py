@@ -320,6 +320,15 @@ def versions(dest: str, endpoint: str | None = None) -> list[int]:
 _PINNED: ContextVar[Mapping[str, str]] = ContextVar("forebay_pinned_manifests", default={})
 
 
+def _pin_key(d: str) -> str:
+    """One spelling of a `_forebay` directory: local paths absolute, '/'-separated, without `file://`."""
+    if d.startswith("file://"):
+        d = d[len("file://"):]
+    if "://" not in d:
+        d = os.path.abspath(d).replace("\\", "/")
+    return d.rstrip("/")
+
+
 @contextmanager
 def pinned(dest: str, version_dir: str) -> Iterator[None]:
     """Within the block, Python readers of the `_forebay` directory `dest` see `version_dir`.
@@ -328,7 +337,7 @@ def pinned(dest: str, version_dir: str) -> Iterator[None]:
     its root makes it current.
 
     Only Python readers follow the pin; the engine reads the published version."""
-    token = _PINNED.set({**_PINNED.get(), dest.rstrip("/"): version_dir.rstrip("/")})
+    token = _PINNED.set({**_PINNED.get(), _pin_key(dest): version_dir.rstrip("/\\")})
     try:
         yield
     finally:
@@ -341,7 +350,7 @@ def manifest_dir(dest: str, endpoint: str | None = None) -> str:
     That is the directory the newest committed root under the `_forebay` directory `dest` names, or `dest` itself
     for a format 2 manifest (or the version `pinned` names)."""
     dest = dest.rstrip("/")
-    pin = _PINNED.get().get(dest)
+    pin = _PINNED.get().get(_pin_key(dest)) if _PINNED.get() else None
     if pin is not None:
         return pin
     v = versions(dest, endpoint)

@@ -282,7 +282,10 @@ def _nvcomp_path() -> str | None:
     import os
     import sys
 
-    spec = importlib.util.find_spec("nvidia.libnvcomp")
+    try:
+        spec = importlib.util.find_spec("nvidia.libnvcomp")
+    except ModuleNotFoundError:  # (no `nvidia` namespace package at all)
+        return None
     if spec is None or not spec.submodule_search_locations:
         return None
     root = list(spec.submodule_search_locations)[0]

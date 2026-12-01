@@ -54,8 +54,9 @@ def test_limits_cap_hidden_sandbox(monkeypatch):
     fake_fs(monkeypatch, {}, 300 << 30)
     host.limits(cores=1, ram_gb=32)
     assert host.cores() == 1
+    rss = host.rss_bytes()  # (before: RSS only grows by the time available_ram_bytes reads it)
     ram = host.available_ram_bytes()
-    assert 0 < ram <= 32e9 - host.rss_bytes() + 1
+    assert 0 < ram <= 32e9 - rss + 1
     host.limits()
     assert host.available_ram_bytes() == 300 << 30
 

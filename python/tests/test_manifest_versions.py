@@ -60,6 +60,7 @@ def test_a_racing_commit_takes_the_next_version(tmp_path, monkeypatch):
     assert real(ds.uri + "/_forebay") == [1, 2]
     # Version 2's root names the directory the losing commit staged (its name keeps the number it first tried).
     root = forebay._table.read(ds.uri + "/_forebay/v00000002.arrow")
-    assert forebay._table.tolist(root["dir"]) == [os.path.basename(out)] and ds.manifest_dir() == out
+    assert forebay._table.tolist(root["dir"]) == [os.path.basename(out)]
+    assert os.path.basename(ds.manifest_dir()) == os.path.basename(out)
     # The loser of the race for version 1 wrote only into its own directory: version 1 is untouched.
     assert {f: open(os.path.join(committed, f), "rb").read() for f in os.listdir(committed)} == before
