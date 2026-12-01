@@ -28,6 +28,8 @@
 
 ::: forebay.priming.PrimeReport
 
+::: forebay.priming.VerifyFailed
+
 ::: forebay.Video
 
 ::: forebay.choose_gop

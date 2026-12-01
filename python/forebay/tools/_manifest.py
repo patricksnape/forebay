@@ -11,8 +11,10 @@ import fnmatch
 import io
 import os
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import IO, TYPE_CHECKING, Any
 
@@ -315,12 +317,33 @@ def versions(dest: str, endpoint: str | None = None) -> list[int]:
     return sorted(int(m.group(1)) for m in map(ROOT.match, names) if m)
 
 
+_PINNED: ContextVar[Mapping[str, str]] = ContextVar("forebay_pinned_manifests", default={})
+
+
+@contextmanager
+def pinned(dest: str, version_dir: str) -> Iterator[None]:
+    """Within the block, Python readers of the `_forebay` directory `dest` see `version_dir`.
+
+    That is a version not yet published (`stage_manifest`): its side tables are written and it is checked before
+    its root makes it current.
+
+    Only Python readers follow the pin; the engine reads the published version."""
+    token = _PINNED.set({**_PINNED.get(), dest.rstrip("/"): version_dir.rstrip("/")})
+    try:
+        yield
+    finally:
+        _PINNED.reset(token)
+
+
 def manifest_dir(dest: str, endpoint: str | None = None) -> str:
     """Return where the current manifest's files are.
 
     That is the directory the newest committed root under the `_forebay` directory `dest` names, or `dest` itself
-    for a format 2 manifest."""
+    for a format 2 manifest (or the version `pinned` names)."""
     dest = dest.rstrip("/")
+    pin = _PINNED.get().get(dest)
+    if pin is not None:
+        return pin
     v = versions(dest, endpoint)
     if not v:
         return dest
@@ -478,25 +501,24 @@ def grouped_locations(d: str, blob_columns: Sequence[str], endpoint: str | None 
     return out
 
 
-def write_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Sequence[int], Sequence[int]]],
+def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Sequence[int], Sequence[int]]],
                    scalars: Mapping[str, Any], objects: Sequence[str], builder: str,
                    out: str | None = None, endpoint: str | None = None,
                    kinds: Mapping[str, "Kind | JSON"] | None = None, dataset_version: int = 0,
-                   group_rows: int | None = None) -> str:
-    """Write a manifest.
+                   group_rows: int | None = None) -> "Staged":
+    """Write a manifest version's files, not yet published (`publish` writes its root).
 
     blobs: {column: (object index list, offset list, length list)}; scalars:
     {column: list} (ints, floats, strings); objects: store-relative names. Written to `out`, else
     <dataset>/_forebay (s3: written to the bucket; http datasets need `out`, then serve it there).
-    The files go into a new version's directory (`_forebay/vNNNNNNNN-<random>/`), then its root is written only if absent
-    (`_forebay/vNNNNNNNN.arrow`, the commit point): readers see the old version until then, and of two commits
-    racing for a number, the second takes the next one.
+    The files go into a new version's directory (`_forebay/vNNNNNNNN-<random>/`); `publish` then writes its root
+    only if absent (`_forebay/vNNNNNNNN.arrow`, the commit point): readers see the old version until then.
 
     `group_rows`: the rows are stored in groups of that many (primed and written datasets): locations are kept as
     a per-group index (`groups.arrow`) plus per-row offsets within each group's chunk in parts that readers load
     when they reach them (`index/`), instead of per-row object / offset / length columns in rows.arrow.
 
-    Returns the version's directory."""
+    Returns the staged version."""
     n = len(next(iter(blobs.values()))[0]) if blobs else len(next(iter(scalars.values())))
     rows: dict[str, Any] = {}
     required: list[str] = []
@@ -522,20 +544,77 @@ def write_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
                     else f"{dataset_uri.rstrip('/')}/_forebay")).rstrip("/")
     if not rows and text:  # nothing else to carry the row count: keep the text inline
         rows, text = text, {}
+    version = (versions(base, endpoint) or [0])[-1] + 1
+    name = f"v{version:08d}-{os.urandom(4).hex()}"
+    dest = f"{base}/{name}"
+    _write_version(dest, rows, required, text, objects, n, dataset_uri, scheme, dataset_version, blobs, scalars,
+                   builder, kinds, endpoint, index)
+    return Staged(base, name, n, builder, endpoint)
+
+
+@dataclass(frozen=True)
+class Staged:
+    """A manifest version whose files are written and whose root is not: readers do not see it yet.
+
+    Attributes:
+        base: The `_forebay` directory.
+        name: The version's directory name, `vNNNNNNNN-<random>`.
+        rows: Its rows.
+        builder: What wrote it.
+        endpoint: The object-store endpoint."""
+
+    base: str
+    name: str
+    rows: int
+    builder: str
+    endpoint: str | None = None
+
+    @property
+    def dir(self) -> str:
+        """The version's directory."""
+        return f"{self.base}/{self.name}"
+
+
+def publish(staged: Staged) -> str:
+    """Make a staged version current: write its root, only if absent (the commit point).
+
+    Of two commits racing for a number, the second takes the next one; its directory keeps its name.
+
+    Returns:
+        The version's directory."""
+    version = int(staged.name[1:9])
     for _attempt in range(16):
-        version = (versions(base, endpoint) or [0])[-1] + 1
-        name = f"v{version:08d}-{os.urandom(4).hex()}"
-        dest = f"{base}/{name}"
-        _write_version(dest, rows, required, text, objects, n, dataset_uri, scheme, dataset_version, blobs, scalars,
-                       builder, kinds, endpoint, index)
-        root = _table.encode({"version": np.asarray([version], np.int64), "dir": [name],
-                              "rows": np.asarray([n], np.int64), "builder": [builder]})
+        version = max(version, (versions(staged.base, staged.endpoint) or [0])[-1] + 1)
+        root = _table.encode({"version": np.asarray([version], np.int64), "dir": [staged.name],
+                              "rows": np.asarray([staged.rows], np.int64), "builder": [staged.builder]})
         try:
-            _table.put(f"{base}/v{version:08d}.arrow", root, endpoint, create=True)
-            return dest
+            _table.put(f"{staged.base}/v{version:08d}.arrow", root, staged.endpoint, create=True)
+            return staged.dir
         except FileExistsError:
-            continue  # (another commit took this number: write the next)
-    raise RuntimeError(f"{base}: 16 commits raced this one; try again")
+            continue  # (another commit took this number: take the next)
+    raise RuntimeError(f"{staged.base}: 16 commits raced this one; try again")
+
+
+def withdraw(staged: Staged) -> None:
+    """Delete the root that publishes `staged`, so the version before it is current again.
+
+    Readers that opened the version in the meantime keep reading it; its files stay."""
+    for v in versions(staged.base, staged.endpoint):
+        root = f"{staged.base}/v{v:08d}.arrow"
+        if _table.tolist(_table.read(root, staged.endpoint)["dir"])[0] == staged.name:
+            _table.delete(root, staged.endpoint)
+
+
+def write_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Sequence[int], Sequence[int]]],
+                   scalars: Mapping[str, Any], objects: Sequence[str], builder: str,
+                   out: str | None = None, endpoint: str | None = None,
+                   kinds: Mapping[str, "Kind | JSON"] | None = None, dataset_version: int = 0,
+                   group_rows: int | None = None) -> str:
+    """Write a manifest and publish it (`stage_manifest`, then `publish`).
+
+    Returns the version's directory."""
+    return publish(stage_manifest(dataset_uri, blobs, scalars, objects, builder, out, endpoint, kinds,
+                                  dataset_version, group_rows))
 
 
 def _write_version(dest: str, rows: Mapping[str, Any], required: Sequence[str], text: Mapping[str, Any],

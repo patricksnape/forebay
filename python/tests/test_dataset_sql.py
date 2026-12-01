@@ -36,7 +36,7 @@ def test_primed_dataset_sql_reads_its_parquet_labels(tmp_path):
     ds = _dataset(tmp_path)
     pipe = forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0)).image(size=16)
     out = str(tmp_path / "primed")
-    forebay.prime_for(pipe, out, codec=forebay.Codec.JPEG)
+    forebay.prime_for(pipe, out, codec=forebay.Codec.JPEG, verify=0)  # (noise: under the 30 dB floor)
     assert [f for f in os.listdir(f"{out}/labels") if f.endswith("-part-00000.parquet")]
     primed = forebay.Dataset(out)
     got = primed.sql("SELECT label, COUNT(*) AS n FROM labels GROUP BY label ORDER BY label")

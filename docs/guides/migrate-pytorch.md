@@ -84,8 +84,8 @@ What corresponds to what:
 | `prefetch_factor` | `forebay.tuning.Loader(lookahead=, max_batches_out=)` | `lookahead`: batches planned and read ahead; `max_batches_out`: finished batches held |
 | `pin_memory` | (always, internally) | |
 | `persistent_workers` | (nothing to persist) | lanes start when iteration starts; see [epochs](#samplers-shuffling-epochs) |
-| `collate_fn` | the lane's batch layout; `.map`; `.python(collate=)` | [below](#batches-and-collate) |
-| `drop_last` | `Plan(last=)` | `forebay.Last.DROP` is `drop_last=True`, `forebay.Last.PARTIAL` is `drop_last=False`; the default `forebay.Last.WRAP` fills the last batch from the next epoch ([below](#samplers-shuffling-epochs)) |
+| `collate_fn` | the lane's batch layout; `.map`; `.python(collate=)` | [Batches and collate](#batches-and-collate) |
+| `drop_last` | `Plan(last=)` | `forebay.Last.DROP` is `drop_last=True`, `forebay.Last.PARTIAL` is `drop_last=False`; the default `forebay.Last.WRAP` fills the last batch from the next epoch ([Samplers, shuffling, epochs](#samplers-shuffling-epochs)) |
 | `generator`, `worker_init_fn`, `multiprocessing_context` | `Plan(seed=)` | no processes; no worker state to seed |
 | `timeout` | none | |
 

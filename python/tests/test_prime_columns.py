@@ -23,7 +23,7 @@ def test_prime_for_skips_unread_columns(tmp_path):
 
     pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(src), batch=16, seed=0)).image(size=32)
     out = str(tmp_path / "prime")
-    rep = forebay.prime_for(pipe, out, codec=forebay.Codec.JPEG)
+    rep = forebay.prime_for(pipe, out, codec=forebay.Codec.JPEG, verify=0)  # (noise: under the 30 dB floor)
     assert rep.columns == ["image"]
     from forebay.tools import _manifest as M
 

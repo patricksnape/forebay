@@ -25,7 +25,7 @@ PNG / FBZC, downscaled to training resolution: masks nearest and lossless only;
 measured GOP, see `forebay.gop`; its media index is rebuilt). Kinds and width / height (/ fps /
 duration_s) scalars follow. `verify=K` decodes K sampled rows from the source and the primed dataset and
 compares them (bytes for untouched columns, pixels for lossless transcodes, PSNR for lossy ones):
-`report.verify`. `dry_run=True` only returns the cost report (rows, unique blobs, bytes vs the
+`report.verify`; a failure publishes nothing (`VerifyFailed`). `dry_run=True` only returns the cost report (rows, unique blobs, bytes vs the
 source, duplication).
 """
 from __future__ import annotations
@@ -41,8 +41,8 @@ from typing import IO, TYPE_CHECKING, Any, TypeAlias, TypedDict, Unpack
 import numpy as np
 
 from forebay._typing import JSON, I64, NDArray
-from forebay.options import (PrimeOrder, PrimeStore, Codec, Crop, DType, Gop, ImageFormat, Reads, Role,
-                             Shuffle, check_option)
+from forebay.options import (PrimeOrder, PrimeStore, Codec, Crop, DType, Gop, ImageFormat, Interpolation, Reads,
+                             Role, Shuffle, check_option)
 from forebay import _shards, _table
 from forebay.tools import _manifest as M
 from forebay._paths import location
@@ -221,7 +221,11 @@ class PrimeReport:
         blob_refs: Blob references (rows x columns).
         source_bytes: Bytes the rows reference in the source, duplicates included.
         unique_bytes: Bytes of the unique blobs before transcodes.
-        out_bytes: Bytes written, after transcodes (0 for a dry run).
+        out_bytes: The media payload written: the unique blobs' bytes after transcodes (0 for a dry run).
+        stored_bytes: The media files' sizes, which add Arrow IPC framing to the payload: per row group, the
+            column offsets, a validity bitmap where slots are null (a value stored at an earlier use) and the
+            record batch header, and per file a schema and footer. Small values in small row groups pay the most
+            (0 for a dry run).
         transcoded: Column to a description of its transcode.
         out: The output directory or prefix.
         gop: Video column to the report of the GOP choice (`GopReport` or `PerVideoReport`), when one
@@ -238,6 +242,7 @@ class PrimeReport:
     source_bytes: int
     unique_bytes: int
     out_bytes: int = 0
+    stored_bytes: int = 0
     transcoded: dict[str, str] = field(default_factory=dict)
     out: str | None = None
     gop: "dict[str, GopReport | PerVideoReport] | None" = None
@@ -255,6 +260,8 @@ class PrimeReport:
              f"{g(self.unique_bytes)}")
         if self.out_bytes:
             s += f", written {g(self.out_bytes)} ({self.out_bytes / max(self.unique_bytes, 1):.2f}x of unique)"
+        if self.stored_bytes:
+            s += f", stored {g(self.stored_bytes)} with framing"
         s += f"; transcoded {self.transcoded}" if self.transcoded else ""
         for x in self.notes:
             s += f"\n  {x}"
@@ -359,7 +366,8 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
 
     The work runs as shards, one media file each (see `forebay.priming.shard`, `run` and `commit`), and the
     transcodes run on a worker pool. Running `prime` again with the same arguments resumes it, skipping the
-    shards already written.
+    shards already written, as long as the source is unchanged: the plan records the source manifest's version
+    and each source object's identity, so a replaced object, even one of the same size, starts a new plan.
 
     ```python
     report = forebay.prime("sintel-index/", "sintel-primed/", order="scene",
@@ -387,8 +395,9 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
         tmpdir: The scratch directory for video encodes and manifests. `None` means the system's temporary
             directory.
         verify: The number of sampled rows to decode from both the source and the primed dataset and compare:
-            bytes for copied columns, pixels for lossless transcodes and PSNR for lossy ones. The result is in
-            `PrimeReport.verify`. 0 skips the check.
+            bytes for copied columns, pixels for lossless transcodes (against the source resized again by the
+            priming transcoder) and PSNR for lossy ones, with a floor of 30 dB. It runs before the new version is
+            published, and a failure publishes nothing. The result is in `PrimeReport.verify`. 0 skips the check.
         workers: The size of the transcode pool. `None` uses the largest spec's `workers`.
         passes: With 1, each shard reads its blobs from the source. With 2, a first pass reads the source in
             storage order and stages the transcoded blobs by destination shard (`forebay.priming.shard`), which
@@ -399,6 +408,8 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
         A `PrimeReport`.
 
     Raises:
+        VerifyFailed: `verify` found a mismatch; the output's previous version stays current.
+        RuntimeError: A source object changed while the prime ran.
         TypeError: A `transcode` value is not a `forebay.Image` or `forebay.Video`, or an option is a string.
         ValueError: `order` is not a permutation or a known column, a `forebay.Image` targets a column that is
             not an image or mask, a video column has no media index, or `out` is a URL.
@@ -526,7 +537,9 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
         b_col=i64([cols.index(q[0]) for q in seq]), b_obj=i64([q[1] for q in seq]), b_off=i64([q[2] for q in seq]),
         b_len=b_len, b_vu=i64([-1 if q[4] is None else q[4] for q in seq]), b_first=b_first,
         b_srow=i64([uid_row.get(u, -1) for u in range(len(seq))]), objects=list(objs),
-        s_first=s_first, s_rows=s_rows, s_u0=s_u0, s_u1=s_u1)
+        s_first=s_first, s_rows=s_rows, s_u0=s_u0, s_u1=s_u1,
+        source_version=_source_version(src_uri, endpoint),
+        tags=_shards.object_tags([_obj_uri(src_uri, o) for o in objs], endpoint))
     spec.passes = passes or _choose_passes(spec)
     if spec.passes == 2:
         _shards.cut_stages(spec, file_mb << 20)
@@ -553,13 +566,44 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
         _shards.PROBES.pop(spec.fingerprint, None)
         for d in pv_work:
             shutil.rmtree(d, ignore_errors=True)
-    committed = _shards.commit_spec(spec, src)
+    uri_of = [_obj_uri(src_uri, o) for o in objs]
+
+    def check(staged: M.Staged) -> None:  # (on the version before it is published)
+        if verify:
+            rep.verify = _verify(rows_tbl, uri_of, perm, out_uri, cols, transcode, derived, role, verify, endpoint)
+            failed = [c for c, v in rep.verify.items() if not v["ok"]]
+            if failed:
+                raise VerifyFailed(rep, failed, staged.dir)
+
+    committed = _shards.commit_spec(spec, src, check=check)
     rep.notes.extend(committed.notes)
     rep.out_bytes = committed.out_bytes
-    uri_of = [_obj_uri(src_uri, o) for o in objs]
-    if verify:
-        rep.verify = _verify(rows_tbl, uri_of, perm, out_uri, cols, transcode, derived, role, verify, endpoint)
+    rep.stored_bytes = committed.stored_bytes
     return rep
+
+
+class VerifyFailed(RuntimeError):
+    """`prime(verify=)` found primed rows that do not match the source: the new version was not published.
+
+    The output's previous version, if any, stays current; the new version's files stay in `OUT/_forebay` and
+    its media in `OUT/data` for inspection.
+
+    Attributes:
+        report: The `PrimeReport`, with `verify` filled in.
+        columns: The columns that failed.
+    """
+
+    def __init__(self, report: "PrimeReport", columns: Sequence[str], version_dir: str) -> None:
+        self.report = report
+        self.columns = list(columns)
+        super().__init__(f"prime {report.out}: verify failed for {self.columns}; the version in {version_dir} was "
+                         f"not published\n{report.text()}")
+
+
+def _source_version(src_uri: str, endpoint: str | None) -> str:
+    """The source manifest's current version: its version directory's name (a re-index is a new one)."""
+    d = M.manifest_dir(src_uri.rstrip("/") + "/_forebay", endpoint)
+    return d.rstrip("/").rsplit("/", 1)[-1]
 
 
 def _read(uri: str, off: int, ln: int, endpoint: str | None) -> bytes:
@@ -781,15 +825,16 @@ def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
     """Plan what `forebay.prime_for` would do for `pipe`.
 
     Deterministic image resizes (letterbox, squash, centre crops) are done by the primed dataset, at exactly
-    the lane's sizes. Random crops keep 1.43x headroom (short side 320 for 224 outputs). The image
-    codec is FBZC (GPU-decodable with nvCOMP, exact) when nvCOMP is installed, else JPEG q95. Videos:
+    the lane's sizes, resized by area averaging. Random crops keep 1.43x headroom (short side 320 for 224 outputs).
+    The image codec is FBZC (GPU-decodable with nvCOMP, exact) when nvCOMP is installed; without it, JPEG q95 for
+    a lossy source and PNG for a lossless one, so the default never makes a lossless source lossy. Videos:
     the short side to the output (x1.43 with crop jitter), GOP measured for the clips (none forced
     for whole-video decode).
 
     Args:
         pipe: Pipeline whose inputs, sampling order and output sizes determine the layout.
         codec: Image codec: `forebay.Codec.JPEG`, `FBZC` or `PNG`. `None`: FBZC if nvCOMP is installed,
-            else JPEG.
+            else JPEG for a lossy source and PNG for a lossless one.
         store: `forebay.PrimeStore.COMPACT` (FBZC / JPEG at the lane's sizes) or `forebay.PrimeStore.OUTPUT`
             (deterministic image lanes store their exact output tensors, raw `uint8 [3, H, W]`, read
             by the tensor lane at PCIe bandwidth with no decode; about 2.5x the bytes of compact
@@ -800,7 +845,8 @@ def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
         change for the primed pipeline, and notes saying what was chosen and why.
 
     Raises:
-        ValueError: `store=forebay.PrimeStore.OUTPUT` and an image lane has random crops.
+        ValueError: `store=forebay.PrimeStore.OUTPUT` and an image lane has random crops or resizes with a filter
+            other than `Interpolation.AREA` (priming's resize).
         TypeError: `codec` or `store` is a string.
     """
     from forebay import _nvcomp_path
@@ -809,13 +855,17 @@ def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
     store = PrimeStore.of(store, "plan_prime(store=)")
     if codec is not None:
         codec = Codec.of_any(codec, "plan_prime(codec=)", (Codec.JPEG, Codec.FBZC, Codec.PNG))
-    codec = codec or (Codec.FBZC if _nvcomp_path() is not None else Codec.JPEG)
+    nvcomp = _nvcomp_path() is not None
     specs: dict[str, Image | Video] = {}
     lane: dict[str, LaneChange] = {}
     notes: list[str] = []
+    lossy = _lossy_columns(pipe)
     for im in [x for x in (pipe._image, *pipe._more_images) if x is not None]:
         oh, ow = im.size
         g = _lane_geometry(im)
+        # The default codec keeps a lossless source lossless: FBZC with nvCOMP, else PNG (JPEG only when the
+        # source already is lossy, or when `codec` asks for it).
+        col_codec = codec or (Codec.FBZC if nvcomp else Codec.JPEG if im.column in lossy else Codec.PNG)
         side = max(256, 32 * round(1.43 * min(oh, ow) / 32))
         short_edge = None
         if im.crop is Crop.SHORT_EDGE and im.crop_resize is not None:
@@ -825,21 +875,31 @@ def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
         if store is PrimeStore.OUTPUT:
             if g is None:
                 raise ValueError(f"store=forebay.PrimeStore.OUTPUT: {im.column} has random crops (only deterministic lanes)")
+            if im.interpolation is not Interpolation.AREA:
+                raise ValueError(
+                    f"store=forebay.PrimeStore.OUTPUT: {im.column} resizes with {im.interpolation}, and priming "
+                    "resizes by area averaging, so the stored tensors would not be the lane's. Use "
+                    ".image(interpolation=forebay.Interpolation.AREA), or store=forebay.PrimeStore.COMPACT")
             specs[im.column] = Image(Codec.RAW, geometry=g)
             lane[im.column] = {"tensor": (3, oh, ow)}
             notes.append(f"{im.column}: the lane's output, raw uint8 [3, {oh}, {ow}] (tensor lane)")
             continue
         spec: Image
         if short_edge is not None:
-            spec = Image(codec, short_side=short_edge[0], max_side=short_edge[1], quality=95)
+            spec = Image(col_codec, short_side=short_edge[0], max_side=short_edge[1], quality=95)
             why = " (short-edge resize: the largest short side and the long-side cap)"
         elif g:
-            spec, why = Image(codec, geometry=g, quality=95), ""
+            spec, why = Image(col_codec, geometry=g, quality=95), ""
+            if im.interpolation is not Interpolation.AREA:
+                why = (f" (resized by area averaging; the lane's {im.interpolation.value} resize of the source "
+                       "gives slightly different pixels: .image(interpolation=forebay.Interpolation.AREA) matches)")
         else:
-            spec = Image(codec, short_side=side, quality=95)
+            spec = Image(col_codec, short_side=side, quality=95)
             why = f" (random crops: short side {side})"
+        if codec is None and not nvcomp and col_codec is Codec.PNG:
+            why += " (lossless source, no nvCOMP: PNG; codec=forebay.Codec.JPEG accepts lossy pixels)"
         specs[im.column] = spec
-        lane[im.column] = {"format": ImageFormat.FBZC} if codec is Codec.FBZC else {}
+        lane[im.column] = {"format": ImageFormat.FBZC} if col_codec is Codec.FBZC else {}
         notes.append(f"{im.column}: {spec.label()}{why}")
     for vd in ((pipe._video,) if pipe._video is not None else ()) + pipe._more_videos:
         vside = _video_short_side(pipe, vd)
@@ -848,6 +908,19 @@ def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
         notes.append(f"{vd.column}: H.264, " + (f"short side at most {vside}" if vside else "source size")
                      + (", encoder GOP (whole videos)" if whole else ", GOP measured"))
     return specs, lane, notes
+
+
+def _lossy_columns(pipe: "Pipeline") -> set[str]:
+    """The image lanes' columns whose source codec is lossy (JPEG, AVIF, WebP).
+
+    Priming those as JPEG makes no lossless source lossy."""
+    from forebay.kinds import kinds
+
+    cols = [x.column for x in (pipe._image, *pipe._more_images) if x is not None]
+    if not cols:
+        return set()
+    ks = kinds(pipe.plan.source)
+    return {c for c in cols if c in ks and ks[c].codec in (Codec.JPEG, Codec.AVIF, Codec.WEBP)}
 
 
 def _video_short_side(pipe: "Pipeline", vd: "_Video") -> int | None:
@@ -1051,7 +1124,10 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
         out: Output directory or `s3://` prefix.
         codec: Image codec. `None`: FBZC when the source is lossless; otherwise measured
             (`choose_codec`) when both JPEG and FBZC are possible here.
-        verify: Rows decoded from the source and the primed dataset and compared (see `forebay.prime`). 0: skip.
+        verify: Rows decoded from the source and the primed dataset and compared (see `forebay.prime`). For
+            deterministic image lanes, the source pipeline's output tensors are also compared with the primed
+            pipeline's, row by row: they must be byte-identical for `store=OUTPUT` and for a lossless codec when the
+            lane resizes with `Interpolation.AREA`. A failure withdraws the new version. 0: skip.
         frames: FBZC frame size in KiB, or `None` to measure it on this GPU (`choose_frames`).
         store: `forebay.PrimeStore.COMPACT` (FBZC / JPEG at the lane's sizes) or `forebay.PrimeStore.OUTPUT`
             (the lane's exact output tensors; see `plan_prime`).
@@ -1064,7 +1140,9 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
         A `PrimeReport` whose `pipeline` reads the primed dataset and whose `notes` say what was chosen.
 
     Raises:
+        VerifyFailed: `verify` found a mismatch; the output's previous version is current.
         TypeError: `codec` or `store` is a string, or `frames` is not an int or `None`.
+        ValueError: `store=OUTPUT` for a lane with random crops or a resize other than `Interpolation.AREA`.
     """
     out = location(out)
     from forebay import _nvcomp_path
@@ -1082,14 +1160,8 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
     has_images = any(x is not None for x in (pipe._image, *pipe._more_images))
     # JPEG is a candidate only when every image column already is lossy (JPEG / AVIF / WebP); a
     # lossless source (PNG flow / depth frames) must stay exact: FBZC.
-    lossy_ok = False
-    if has_images:
-        from forebay.kinds import kinds
-
-        src = pipe.plan.source
-        ks = kinds(src)
-        cols = [x.column for x in (pipe._image, *pipe._more_images) if x is not None]
-        lossy_ok = all(c in ks and ks[c].codec in (Codec.JPEG, Codec.AVIF, Codec.WEBP) for c in cols)  # lossy sources
+    lossy = _lossy_columns(pipe)
+    lossy_ok = has_images and all(x.column in lossy for x in (pipe._image, *pipe._more_images) if x is not None)
     if codec is None and store is PrimeStore.COMPACT and has_images and _nvcomp_path() is not None and not lossy_ok:
         codec = Codec.FBZC
         pre.append("image codec: FBZC (the source is lossless; JPEG would change pixels)")
@@ -1126,10 +1198,101 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
         rep.notes = pre + notes
         return rep
     rep.pipeline = primed_pipeline(pipe, out, codec, endpoint=kw.get("endpoint"), store=store)
+    if verify and not kw.get("dry_run"):
+        failed = _check_loader(pipe, rep, specs, store, verify)
+        if failed:
+            staged = M.Staged(f"{rep.pipeline.plan.source.uri.rstrip('/')}/_forebay",
+                              M.manifest_dir(rep.pipeline.plan.source.uri.rstrip("/") + "/_forebay",
+                                             kw.get("endpoint")).rstrip("/").rsplit("/", 1)[-1], rep.rows,
+                              "forebay.prime", kw.get("endpoint"))
+            M.withdraw(staged)
+            raise VerifyFailed(rep, failed, staged.dir)
     if rep.pipeline._prime_plan is not None:
         notes.append(describe_prime_plan(rep.pipeline._prime_plan))
     rep.notes = notes
     return rep
+
+
+def _check_loader(pipe: "Pipeline", rep: PrimeReport, specs: "Mapping[str, Image | Video]", store: PrimeStore,
+                  k: int) -> list[str]:
+    """Compare the training loader's output on the source with the primed pipeline's, for `k` sampled rows.
+
+    Deterministic image lanes only (a random crop draws differently on each); flips are off for the check. Both
+    pipelines run on the training pipeline's device, rows matched by their source row. The result goes into
+    `rep.verify[column]` as `loader_rows`, `loader_max_abs`, `loader_mean_abs` (on the 0-255 scale) and, for a lossy
+    codec, `loader_psnr`. The lane's output must be byte-identical for `store=OUTPUT` and for lossless codecs with an
+    area resize; a lossy codec must stay above 30 dB.
+
+    Returns:
+        The columns that failed."""
+    import forebay
+
+    primed = rep.pipeline
+    assert primed is not None
+    lanes = [(x, x is pipe._image) for x in (pipe._image, *pipe._more_images) if x is not None]
+    lanes = [(im, main) for im, main in lanes if _lane_geometry(im) is not None]
+    if not lanes:
+        return []
+    src_of = forebay.source_rows(primed)
+    pick = sorted(set(np.linspace(0, len(src_of) - 1, min(k, len(src_of))).round().astype(int).tolist()))
+    want_rows = [int(src_of[i]) for i in pick]
+    batch = max(1, min(len(pick), 32))
+
+    def strip(p: "Pipeline", rows: Sequence[int]) -> "Pipeline":
+        plan = replace(p.plan, batch=batch, seed=0, shuffle=Shuffle.NONE, rows=list(rows), window=None, rule=None,
+                       weights=None, where=None, epoch_size=None, units=None, order=None,
+                       last=forebay.Last.PARTIAL, rank=(1, 0))
+        im = replace(p._image, flip=False) if p._image is not None else None
+        more = tuple(replace(m, flip=False) for m in p._more_images)
+        return replace(p, plan=plan, _image=im, _more_images=more, _maps=(), _video=None, _more_videos=(),
+                       _audio=None, _patches=None, _python=None, _prime_plan=None, _devices=(), _start_step=0,
+                       _start_position=None)
+
+    def collect(p: "Pipeline", n: int, keys: Sequence[str], rows_of: "NDArray") -> dict[str, dict[int, NDArray]]:
+        out: dict[str, dict[int, NDArray]] = {c: {} for c in keys}
+        it = iter(p.to_numpy(device=pipe._device))
+        try:
+            got = 0
+            for _step, b in it:
+                rows = np.asarray(b["row"]).tolist()
+                for c in keys:
+                    v = b[c]
+                    a = np.asarray(v.cpu() if hasattr(v, "cpu") else v)
+                    for j, r in enumerate(rows):
+                        out[c][int(rows_of[r])] = a[j]
+                got += len(rows)
+                if got >= n:
+                    break
+        finally:
+            it.close()
+        return out
+
+    keys = ["image" if main else im.column for im, main in lanes]
+    primed_keys = [("image" if main and primed._image is not None else im.column) for im, main in lanes]
+    a = collect(strip(pipe, want_rows), len(pick), keys, np.arange(len(forebay.source_rows(pipe))))
+    b = collect(strip(primed, pick), len(pick), primed_keys, src_of)
+    failed: list[str] = []
+    rep.verify = rep.verify or {}
+    for (im, _main), ka, kb in zip(lanes, keys, primed_keys):
+        rows = sorted(set(a[ka]) & set(b[kb]))
+        d = np.concatenate([np.abs(a[ka][r].astype(np.int64) - b[kb][r].astype(np.int64)).ravel() for r in rows]) \
+            if rows else np.zeros(1, np.int64)
+        sp = specs.get(im.column)
+        exact = store is PrimeStore.OUTPUT or (isinstance(sp, Image) and sp.lossless
+                                               and im.interpolation is Interpolation.AREA)
+        v = rep.verify.setdefault(im.column, {"rows": 0, "mode": "loader", "ok": True})
+        v.update(loader_rows=len(rows), loader_max_abs=int(d.max()), loader_mean_abs=float(d.mean()))
+        ok = len(rows) == len(pick)
+        if exact:
+            ok &= int(d.max()) == 0
+        elif isinstance(sp, Image) and not sp.lossless:
+            psnr = float(10 * np.log10(255.0 ** 2 / max(float(np.mean(d.astype(np.float64) ** 2)), 1e-12)))
+            v["loader_psnr"] = psnr
+            ok &= psnr > 30.0
+        v["ok"] = bool(v["ok"] and ok)
+        if not v["ok"]:
+            failed.append(im.column)
+    return failed
 
 
 @dataclass(frozen=True)
@@ -1303,7 +1466,8 @@ def run(shard: Shard, workers: int | None = None, tmpdir: str | None = None) -> 
 
     Raises:
         ValueError: The task belongs to an older prime of its `out`.
-        RuntimeError: A shard of a two-pass prime ran before every staging task."""
+        RuntimeError: A shard of a two-pass prime ran before every staging task, or a local source object
+            changed since the prime was planned."""
     spec = _shards.load(shard.out, shard.endpoint)
     if spec.fingerprint != shard.fingerprint:
         raise ValueError(f"shard {shard.index} is from another prime of {shard.out} (re-shard)")
@@ -1329,8 +1493,13 @@ def commit(out: str, endpoint: str | None = None) -> "Dataset":
     Returns:
         The primed dataset.
 
+    The shards' media files are checked against the sizes their shards wrote, and the source objects against the
+    plan. The manifest and its label table are written before the version's root, so readers see the previous
+    version until the new one is complete.
+
     Raises:
-        RuntimeError: Shards have not run (`pending(out)` lists them)."""
+        RuntimeError: Shards have not run (`pending(out)` lists them), a shard's media file is missing or of the
+            wrong size (`pending` lists it again), or a source object changed since the prime was planned."""
     from forebay import Dataset
 
     spec = _shards.load(_out_uri(out), endpoint, cached=False)

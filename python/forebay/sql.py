@@ -156,7 +156,8 @@ def _label_files(ds: Any) -> list[str] | None:
 def write_labels(ds: Any) -> list[str]:
     """Write a dataset's label table (`labels`) as Parquet.
 
-    The table goes to `labels/vNNNNNNNN-part-00000.parquet` (the current manifest version's), and that version's
+    The table goes to `labels/<version>-part-00000.parquet`, named after the current manifest version's directory
+    (or the version `forebay.tools._manifest.pinned` names, before it is published), and that version's
     `labels.arrow` lists it.
 
     Args:
@@ -168,16 +169,16 @@ def write_labels(ds: Any) -> list[str]:
     import tempfile
 
     cols = labels(ds)
-    v = M.versions(f"{ds.uri.rstrip('/')}/_forebay", ds.endpoint)
-    rel = f"labels/v{v[-1] if v else 0:08d}-part-00000.parquet"
     root = ds.uri.rstrip("/")
+    man = M.manifest_dir(f"{root}/_forebay", ds.endpoint)  # (the version being committed: its label table)
+    name = man.rsplit("/", 1)[-1]
+    rel = f"labels/{name if name != '_forebay' else 'v00000000'}-part-00000.parquet"
     with tempfile.TemporaryDirectory(prefix="forebay-labels-") as tmp:
         local = os.path.join(tmp, "part.parquet")
         query_table(f"COPY labels TO {literal(local)} STORED AS PARQUET", {"labels": cols})
         with open(local, "rb") as f:
             _table.put(f"{root}/{rel}", f.read(), ds.endpoint)
     n = len(cols["_row"])
-    man = M.manifest_dir(f"{root}/_forebay", ds.endpoint)  # (the version just committed: its label table)
     _table.write(f"{man}/{LABELS_FILE}", {"path": [rel], "first_row": np.asarray([0], np.int64),
                                                    "rows": np.asarray([n], np.int64)}, ds.endpoint)
     return [rel]

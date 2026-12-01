@@ -7,6 +7,27 @@ All notable changes to forebay are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Priming publishes a complete, current version or nothing. `commit` checks every shard's media file against the
+  size its shard wrote, and a missing or truncated file fails the commit and puts the shard back in `pending`. The
+  label table is written before the version's root, so readers never see a version without it.
+- A prime's plan records the source manifest's version and each source object's identity (ETag, or a local
+  file's modification time). Resuming after a source object is replaced, even by one of the same size, starts a
+  new plan instead of reusing the old media. A `run` on a local source and every `commit` refuse a changed source.
+- `prime(verify=)` runs before the new version is published, and a failure raises
+  `forebay.priming.VerifyFailed` and leaves the previous version current.
+- `prime_for(verify=)` also compares the training loader's output on the source with the primed pipeline's, for
+  deterministic image lanes. `store=PrimeStore.OUTPUT` must be byte-identical, and a failure withdraws the version.
+- `store=PrimeStore.OUTPUT` requires `interpolation=Interpolation.AREA`, the resize priming does. With other
+  filters, the stored tensors were not the lane's.
+- Without nvCOMP, `plan_prime` and `prime_for` prime a lossless image source as PNG, not JPEG. `codec=Codec.JPEG`
+  still converts it.
+
+### Added
+
+- `PrimeReport.stored_bytes`: the media files' size, with their Arrow framing, beside the payload (`out_bytes`).
+
 ### Changed
 
 - Dev tags (`vX.Y.Z.devN`) upload to TestPyPI, to test the upload and installing from an index without reaching

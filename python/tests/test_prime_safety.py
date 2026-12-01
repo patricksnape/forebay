@@ -1,0 +1,188 @@
+"""What a prime publishes: the loader's own tensors, fresh media after a source changes, complete versions only,
+and a lossless default without nvCOMP."""
+import io
+import os
+
+import numpy as np
+import pytest
+from PIL import Image
+
+import forebay
+from forebay import priming
+from forebay.tools import _manifest as M
+
+
+def _ds(tmp_path, n=16, size=(80, 100)):
+    rng = np.random.default_rng(0)
+    y, x = np.mgrid[0:size[0], 0:size[1]]
+    paths = []
+    for i in range(n):
+        a = np.stack([(x * 2 + i * 10) % 256, (y * 3) % 256, ((x + y) * 1.5) % 256], -1)
+        a = (a + rng.integers(0, 40, a.shape)).clip(0, 255).astype(np.uint8)
+        p = tmp_path / f"{i}.png"
+        Image.fromarray(a).save(p, compress_level=0)  # (uncompressed: a replacement has the same length)
+        paths.append(str(p))
+    os.makedirs(tmp_path / "ds")
+    forebay.index.table(str(tmp_path / "ds"), {"image": paths, "label": list(range(n))},
+                        files={"image": forebay.index.File()})
+    return forebay.Dataset(str(tmp_path / "ds")), paths
+
+
+def _pipe(ds, interpolation=forebay.Interpolation.AREA, **kw):
+    kw = kw or {"crop": forebay.Crop.CENTER, "crop_resize": 40}
+    return forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0, shuffle=forebay.Shuffle.NONE)).image(
+        size=32, flip=False, interpolation=interpolation, **kw)
+
+
+def _images(pipe, steps=2):
+    it = iter(pipe.to_numpy())
+    try:
+        out = {}
+        for _, (_s, b) in zip(range(steps), it):
+            for r, a in zip(np.asarray(b["row"]).tolist(), np.asarray(b["image"])):
+                out[r] = a
+        return out
+    finally:
+        it.close()
+
+
+@pytest.mark.parametrize("kw", [{"crop": forebay.Crop.NONE}, {"crop": forebay.Crop.CENTER, "crop_resize": 40}])
+def test_output_prime_is_the_loaders_tensors(tmp_path, kw):
+    ds, _ = _ds(tmp_path)
+    pipe = _pipe(ds, **kw)
+    rep = forebay.prime_for(pipe, str(tmp_path / "out"), store=forebay.PrimeStore.OUTPUT, verify=8)
+    v = rep.verify["image"]
+    assert v["ok"] and v["loader_rows"] == 8 and v["loader_max_abs"] == 0, v
+    a, b = _images(pipe), _images(rep.pipeline)
+    src = forebay.source_rows(rep.pipeline)
+    assert all(np.array_equal(b[r], a[int(src[r])]) for r in b)
+
+
+def test_output_prime_refuses_a_resize_it_cannot_reproduce(tmp_path):
+    ds, _ = _ds(tmp_path, n=4)
+    with pytest.raises(ValueError, match="interpolation=forebay.Interpolation.AREA"):
+        forebay.prime_for(_pipe(ds, forebay.Interpolation.BILINEAR), str(tmp_path / "out"),
+                          store=forebay.PrimeStore.OUTPUT)
+
+
+def test_lossless_source_stays_lossless_without_nvcomp(tmp_path, monkeypatch):
+    ds, _ = _ds(tmp_path, n=4)
+    monkeypatch.setattr(forebay, "_nvcomp_path", lambda: None)
+    specs, lane, notes = forebay.plan_prime(_pipe(ds))
+    assert specs["image"].codec is forebay.Codec.PNG and lane["image"] == {}
+    assert "PNG" in notes[0]
+    specs, _, _ = forebay.plan_prime(_pipe(ds), codec=forebay.Codec.JPEG)  # (asked for: lossy)
+    assert specs["image"].codec is forebay.Codec.JPEG
+
+
+def test_a_failed_verify_leaves_the_last_version_current(tmp_path, monkeypatch):
+    ds, _ = _ds(tmp_path, n=8)
+    out = str(tmp_path / "out")
+    kw = {"transcode": {"image": forebay.Image(forebay.Codec.PNG, short_side=40)}, "verify": 4}
+    forebay.prime(ds, out, **kw)
+    before = M.versions(f"{out}/_forebay")
+    real = priming._image_job
+
+    def off_by_one(data, spec, role):  # (a transcode that drifts from the source)
+        b, st = real(data, spec, role)
+        px = priming._pixels(b, False).copy()
+        px[0, 0] ^= 1
+        buf = io.BytesIO()
+        Image.fromarray(px).save(buf, "PNG")
+        return buf.getvalue(), st
+
+    monkeypatch.setattr(priming, "_image_job", off_by_one)
+    with pytest.raises(priming.VerifyFailed) as e:
+        forebay.prime(ds, out, **{**kw, "group_rows": 4})
+    assert e.value.columns == ["image"] and not e.value.report.verify["image"]["ok"]
+    assert M.versions(f"{out}/_forebay") == before
+
+
+def test_the_loader_check_withdraws_a_drifting_prime(tmp_path, monkeypatch):
+    ds, _ = _ds(tmp_path, n=8)
+    out = str(tmp_path / "out")
+    pipe = _pipe(ds)
+    forebay.prime_for(pipe, str(tmp_path / "out"), store=forebay.PrimeStore.OUTPUT, verify=4)
+    before = M.versions(f"{out}/_forebay")
+    real = priming._image_job
+
+    def drift(data, spec, role):
+        b, st = real(data, spec, role)
+        return bytes([b[0] ^ 1]) + b[1:], st
+
+    monkeypatch.setattr(priming, "_image_job", drift)
+    monkeypatch.setattr(priming, "_verify_image", lambda *a: (True, []))  # (only the loader check can see it)
+    with pytest.raises(priming.VerifyFailed, match="image"):
+        forebay.prime_for(pipe, out, store=forebay.PrimeStore.OUTPUT, verify=4, group_rows=4)
+    assert M.versions(f"{out}/_forebay") == before
+
+
+def test_a_replaced_source_object_is_primed_again(tmp_path):
+    ds, paths = _ds(tmp_path, n=8)
+    out = str(tmp_path / "out")
+    forebay.prime(ds, out, file_mb=0, group_rows=4)
+    n = os.path.getsize(paths[3])
+    Image.fromarray(np.full((80, 100, 3), 200, np.uint8)).save(paths[3], compress_level=0)
+    assert os.path.getsize(paths[3]) == n  # (same length, different pixels)
+    rep = forebay.prime(ds, out, file_mb=0, group_rows=4)
+    assert not any(x.startswith("resumed") for x in rep.notes)
+    got = _images(forebay.Pipeline(forebay.Plan(forebay.Dataset(out), batch=8, seed=0, shuffle=forebay.Shuffle.NONE))
+                  .image(size=(80, 100), crop=forebay.Crop.NONE, flip=False), steps=1)
+    assert (got[3] == 200).all()
+
+
+def test_shards_reject_a_source_changed_after_planning(tmp_path):
+    ds, paths = _ds(tmp_path, n=8)
+    out = str(tmp_path / "out")
+    shards = priming.shard(ds, out, file_mb=0, group_rows=4)
+    os.utime(paths[0])  # (touched: the plan no longer describes it)
+    with pytest.raises(RuntimeError, match="changed since the prime was planned"):
+        priming.run(shards[0])
+
+
+def test_commit_refuses_a_missing_shard_and_pending_lists_it(tmp_path):
+    ds, _ = _ds(tmp_path, n=8)
+    out = str(tmp_path / "out")
+    for s in priming.shard(ds, out, file_mb=0, group_rows=4):
+        priming.run(s)
+    data = sorted(os.listdir(f"{out}/data"))
+    os.unlink(f"{out}/data/{data[1]}")
+    assert [s.index for s in priming.pending(out)] == [1]
+    with open(f"{out}/data/{data[1]}", "wb") as f:  # (a truncated file: present, the wrong size)
+        f.write(b"x")
+    with pytest.raises(RuntimeError, match="missing or not the size"):
+        priming.commit(out)
+    assert M.versions(f"{out}/_forebay") == []
+    assert [s.index for s in priming.pending(out)] == [1]
+    for s in priming.pending(out):
+        priming.run(s)
+    priming.commit(out)
+    assert len(M.versions(f"{out}/_forebay")) == 1
+
+
+def test_an_interrupted_label_write_publishes_nothing(tmp_path, monkeypatch):
+    from forebay import sql
+
+    ds, _ = _ds(tmp_path, n=8)
+    out = str(tmp_path / "out")
+    forebay.prime(ds, out)
+    before = M.versions(f"{out}/_forebay")
+
+    def boom(ds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(sql, "write_labels", boom)
+    with pytest.raises(KeyboardInterrupt):
+        forebay.prime(ds, out, group_rows=4)
+    assert M.versions(f"{out}/_forebay") == before
+    assert forebay.Dataset(out).sql("SELECT COUNT(*) AS n FROM labels")[0]["n"] == 8
+
+
+def test_report_separates_payload_and_stored_bytes(tmp_path):
+    ds, _ = _ds(tmp_path, n=8)
+    one = forebay.prime(ds, str(tmp_path / "g1"), group_rows=1)
+    big = forebay.prime(ds, str(tmp_path / "g8"), group_rows=8)
+    assert one.out_bytes == big.out_bytes
+    assert one.stored_bytes > big.stored_bytes > big.out_bytes
+    assert one.stored_bytes == sum(os.path.getsize(tmp_path / "g1" / "data" / f)
+                                   for f in os.listdir(tmp_path / "g1" / "data"))

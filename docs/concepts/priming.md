@@ -33,8 +33,9 @@ What happened:
   read of the primed file. These counts come from `plan_view`, which does no IO
   ([Querying the plan](../guides/plan-view.md)). On this small toy set the primed dataset is 2.2 MB against the
   source's 1.5 MB; what matters is the request count.
-- `verify=8` decoded eight sampled rows from both the source and the primed dataset and compared them. A lossy
-  transcode is compared by PSNR, a lossless one by exact pixels.
+- `verify=8` decoded eight sampled rows from both the source and the primed dataset and compared them
+  ([Checking a prime](#checking-a-prime) says what each comparison means). A version that fails the check is not
+  published.
 - The primed dataset also chose and measured a read plan: reading blocks rather than single items ran at 52,159
   samples/s against 48,754/s on this machine. This changes the order inside a window, and each sample is
   still seen once per epoch.
@@ -52,12 +53,13 @@ transcode for each column, the lane settings that change when reading the primed
 | Source pipeline | What the primed dataset stores |
 |---|---|
 | Random crops (`RANDOM_RESIZED`, the default) | the image at short side `max(256, 1.43 x output)`, rounded to 32, so crops still have pixels to choose from |
-| Deterministic resize (`Crop.CENTER` with `crop_resize`, `Crop.NONE`) | the image at exactly the size the lane would resize it to, so the primed lane copies pixels 1:1 (a geometry, below) |
+| Deterministic resize (`Crop.CENTER` with `crop_resize`, `Crop.NONE`) | the image at exactly the size the lane would resize it to, resized by area averaging, so the primed lane copies pixels 1:1 (a geometry, below) |
 | Short-edge resizes (`Crop.SHORT_EDGE`, for detection) | the largest short side the lane can ask for, with the long side capped |
 | Video | H.264 with the short side each video's region needs at its output size (its crop box, else the whole frame; x1.43 with crop jitter or unit boxes), never above the source, and a keyframe interval measured for the clips |
 
-When the source is lossless, the codec is FBZC, which is lossless and decoded on the GPU with nvCOMP, so the
-pixels do not change. For a lossy source, `prime_for` primes a sample both ways and runs the pipeline on each.
+The codec never makes a lossless source lossy unless you ask. When the source is lossless, the codec is FBZC,
+which is lossless and decoded on the GPU with nvCOMP; without nvCOMP it is PNG. `codec=forebay.Codec.JPEG`
+accepts lossy pixels for a lossless source. For a lossy source, `prime_for` primes a sample both ways and runs the pipeline on each.
 Which of GPU FBZC and CPU or GPU JPEG is faster depends on the GPU, the cores and the image sizes. On the
 8 GB RTX 2060 SUPER with 12 cores, ImageNet random crops ran at 11.9k/s from JPEG and 6.3k/s from FBZC. On
 the toy set above, FBZC was 58 KB per row against JPEG's 8 KB and slower, so JPEG won. Naming the codec, as
@@ -76,9 +78,39 @@ media.
 A training batch is contiguous where its rows are: one range per block of adjacent rows it draws from (with
 [`forebay.Blocks`][forebay.Blocks], for example), and one per item when the plan reads items one by one.
 
-[`forebay.PrimeStore.OUTPUT`][forebay.options.PrimeStore] instead stores a deterministic image lane's exact
-output tensors as raw `uint8 [3, H, W]`. The tensor lane reads them at PCIe bandwidth with no decode, and
-they take about 2.5x the bytes of compact FBZC. This works only for pipelines without random crops.
+[`forebay.PrimeStore.OUTPUT`][forebay.options.PrimeStore] instead stores a deterministic image lane's output
+tensors as raw `uint8 [3, H, W]`. The tensor lane reads them at PCIe bandwidth with no decode, and they take
+about 2.5x the bytes of compact FBZC. This works only for pipelines without random crops, and only for a lane
+that resizes with `interpolation=forebay.Interpolation.AREA`. Priming resizes by area averaging, and the lane's
+other filters give different pixels, so `prime_for` refuses them rather than store tensors the lane would not
+make.
+
+The resize matters for compact primes too. A deterministic lane reading a compact prime copies pixels that
+priming resized by area averaging. With the lane's default `BILINEAR` or with `BICUBIC`, those pixels differ
+from what the lane makes from the source, most where the image has fine detail, and `verify` reports by how
+much. With `AREA` and a lossless codec they are the same.
+
+## Checking a prime
+
+`verify=K` compares K sampled rows, and each comparison answers a different question:
+
+| Column | Compared | It shows |
+|---|---|---|
+| copied | the stored bytes with the source's bytes | the copy is exact |
+| lossless transcode | the primed image's pixels with the source's pixels resized again by the priming transcoder | the codec lost nothing; it says nothing about the lane |
+| lossy transcode | the same, by PSNR, with a floor of 30 dB | how much the codec lost |
+| video | the first frames by PSNR, with a floor of 30 dB | how much the encode lost |
+| `prime_for`, deterministic image lanes | the lane's output tensors from the source pipeline with the primed pipeline's, row by row, on the training device, flips off | what training sees changed: `loader_max_abs` and `loader_mean_abs` on the 0-255 scale (`loader_psnr` for JPEG) |
+
+The loader comparison must be byte-identical for `store=OUTPUT`, and for a lossless codec when the lane resizes
+with `AREA`. A JPEG prime must keep 30 dB. Other configurations report their differences without failing.
+
+A prime that fails a check raises [`forebay.priming.VerifyFailed`][forebay.priming.VerifyFailed], with the
+report in its `report`. The byte and pixel checks run before the new version is published, so the
+output's previous version stays current. The loader comparison needs the published version, and on failure the
+version is withdrawn, so the previous one is current again. The new version's files are kept for inspection.
+Synthetic media, such as noise or `testsrc` patterns, can fall under the 30 dB floor even when the encode is
+fine. Pass `verify=0` for those.
 
 ## Writing the primed dataset yourself
 
@@ -91,7 +123,7 @@ they take about 2.5x the bytes of compact FBZC. This works only for pipelines wi
 
 ```text
 prime: 256 rows x ['image']: 256 blob references -> 256 unique (1.00x shared); referenced 0.00 GiB, unique 0.00 GiB; transcoded {'image': 'jpeg q90 short side <= 128'}
-prime: 256 rows x ['image']: 256 blob references -> 256 unique (1.00x shared); referenced 0.00 GiB, unique 0.00 GiB, written 0.00 GiB (0.45x of unique); transcoded {'image': 'jpeg q90 short side <= 128'}
+prime: 256 rows x ['image']: 256 blob references -> 256 unique (1.00x shared); referenced 0.00 GiB, unique 0.00 GiB, written 0.00 GiB (0.45x of unique), stored 0.00 GiB with framing; transcoded {'image': 'jpeg q90 short side <= 128'}
 verify image: 8 rows, psnr: ok, PSNR mean 48.0 dB min 47.2
 256 rows; 670 KiB written
 ['image: jpeg q95 as the lane resizes (ShortSide)']
@@ -101,6 +133,28 @@ ShortSide(short=256, out=(224, 224))
 A dry run (`dry_run=True`) writes nothing and returns the cost report: rows, unique blobs, bytes against the
 source, and duplication. The first report above is a dry run. Columns that are not transcoded are copied
 byte for byte. A blob shared by several rows, such as a Sintel frame used by two pairs, is stored once.
+
+`report.out_bytes` is the payload, the blobs' bytes after transcodes. `report.stored_bytes` is the media files'
+size, which adds Arrow IPC framing: each row group carries its column offsets, a validity bitmap where slots are
+null, and a record batch header, and each file a schema and footer. The framing is small next to images and
+video, and large next to small values in small row groups. A one-column dataset of 256 distinct 128-byte values
+stores 104,786 bytes in one-row groups and 36,274 in groups of 64, for a payload of 32,768 either way. The
+row group is the layout, not the sampling unit: a reader fetches one item from a larger group by its byte range.
+
+### Shared values in the Arrow files
+
+The media files are ordinary Arrow IPC files, which any Arrow reader opens. A null slot does not mean a missing
+value: it means the row uses a value stored earlier, possibly in another file, and the manifest records where.
+For example, rows 0 and 200 of a prime with 64-row groups share one image:
+
+| Primed row | Its slot in the Arrow file | What a generic Arrow reader sees there | Where the manifest points |
+|---|---|---|---|
+| 0 | record batch 0, slot 0 | the image's bytes | that file, the bytes' offset and length |
+| 200 | record batch 3, slot 8 | null | the same file, offset and length as row 0 |
+
+Forebay reads each row through the manifest, so both rows get the image. A generic reader that wants the
+logical values must do the same: read `_forebay`'s locations, or open the dataset with `forebay.Dataset`, rather
+than take the Arrow columns as they are.
 
 ### Order
 
@@ -177,7 +231,7 @@ same time grid: the first frame at or after each multiple of the GOP.
 ```
 
 ```text
-prime: 8 rows x ['video', 'video_index']: 16 blob references -> 16 unique (1.00x shared); referenced 0.00 GiB, unique 0.00 GiB, written 0.00 GiB (1.28x of unique); transcoded {'video': 'h264 gop 0.5 s (x264)'}
+prime: 8 rows x ['video', 'video_index']: 16 blob references -> 16 unique (1.00x shared); referenced 0.00 GiB, unique 0.00 GiB, written 0.00 GiB (1.28x of unique), stored 0.00 GiB with framing; transcoded {'video': 'h264 gop 0.5 s (x264)'}
 verify video: 4 rows, psnr: ok, PSNR mean 37.3 dB min 35.7
 (4, 8, 3, 64, 64) [1, 0, 1, 0]
 ```
@@ -216,6 +270,16 @@ a run of whole row groups holding about `file_mb` of source bytes, and it writes
 `run` is safe to retry, because a task always writes the same bytes, and a task that is already done is
 skipped. `pending` returns the tasks that can run now, and `commit` refuses to write the manifest until
 every shard is written. `Shard.gpu` marks tasks that encode video with NVENC, which need a GPU machine.
+
+The plan records what it was made from: the source manifest's version, and each source object's size and
+identity (its ETag on an object store, its modification time on a local disk). A source that changed since
+the plan, even by a replacement of the same size, gets a new plan, and none of the old work is reused. A
+`run` on a local source and every `commit` check the objects again and refuse if they changed.
+
+`commit` publishes a complete version or nothing. It checks every shard's media file against the size its
+shard wrote. A missing or truncated file fails the commit and removes that shard's completion record, so
+`pending` lists the shard again. The manifest, the label table and the annotation sets are written first. The
+version's root goes last, and readers see the previous version until it is written.
 
 ### One pass or two
 
@@ -294,7 +358,8 @@ data is read whole anyway (the tuned-only rows), or where the lane needs source-
 - **Fixed to the pipeline.** Random crops need headroom, so a primed dataset made for 224 outputs is not the dataset
   for 384. Prime again when the resolution or crop mode changes. Transcoded images are a new encode: lossy
   JPEG loses some pixel detail, and `verify` reports the PSNR (55 dB for the toy prime above). Lossless FBZC
-  and PNG lose nothing.
+  and PNG lose nothing in the codec. A resize done at priming is area averaging, which matches the lane only
+  when the lane uses `AREA` too.
 - **Row order changes.** Rows follow the pipeline's epoch-0 read order. Use `forebay.source_rows` for
   tables keyed by the original row.
 - **Not for every column.** Columns that are not transcoded are copied as they are. A lane that reads
@@ -303,8 +368,8 @@ data is read whole anyway (the tuned-only rows), or where the lane needs source-
 ## Limits
 
 - The image lanes and the video lane can be primed.
-- Verifying a `forebay.Video` transcode compares frames against a PSNR floor of 30 dB. Rescaled
-  high-frequency test patterns fail it even when the encode is fine.
+- The lossy checks use a PSNR floor of 30 dB, which rescaled high-frequency test patterns fail even when the
+  encode is fine ([Checking a prime](#checking-a-prime)).
 
 Reference: [`forebay.prime`][forebay.prime], [`forebay.prime_for`][forebay.prime_for], [`forebay.plan_prime`][forebay.plan_prime],
 [`forebay.Image`][forebay.Image], [`forebay.Video`][forebay.Video], [`PrimeReport`][forebay.priming.PrimeReport].

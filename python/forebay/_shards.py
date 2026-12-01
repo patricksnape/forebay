@@ -23,7 +23,7 @@ import concurrent.futures as cf
 import hashlib
 import os
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -43,7 +43,7 @@ READ_BLOBS = 4096
 
 
 PRIME_DIR = "_forebay/prime"
-SPEC_VERSION = 1
+SPEC_VERSION = 2
 
 
 @dataclass
@@ -73,6 +73,8 @@ class Spec:
     s_u0: I64
     s_u1: I64
     passes: int = 1
+    source_version: str = ""
+    tags: list[str] = field(default_factory=list)
     t_order: I64 = field(default_factory=lambda: np.zeros(0, np.int64))
     t_end: I64 = field(default_factory=lambda: np.zeros(0, np.int64))
     fingerprint: str = ""
@@ -102,6 +104,57 @@ class Spec:
     def stage_done_path(self, j: int) -> str:
         """Staging task `j`'s done table."""
         return f"{self.out.rstrip('/')}/{PRIME_DIR}/done/{self.fingerprint}-stage-{j:05d}.arrow"
+
+
+def object_tags(uris: Sequence[str], endpoint: str | None = None) -> list[str]:
+    """Each source object's identity: its size and tag (`_table.stat`), so a replaced object changes the plan.
+
+    A deflated zip member is identified by its zip. Many objects on an object store are listed under their common
+    prefix (pages of a thousand) instead of one HEAD each.
+
+    Raises:
+        FileNotFoundError: An object is missing."""
+    base = [u.split("#", 1)[0] for u in uris]
+    remote = [u for u in base if "://" in u and not u.startswith("file://")]
+    if len(remote) > 256:
+        pre = os.path.commonprefix(remote)
+        pre = pre[:pre.rfind("/") + 1]
+        got = {pre + p: f"{n}:{t}" for p, n, t in _table.listing_stat(pre, endpoint)}
+        missing = [u for u in remote if u not in got]
+        for u in missing:  # (listed after a delete, or not under the prefix as written)
+            n, t = _table.stat(u, endpoint)
+            got[u] = f"{n}:{t}"
+    else:
+        got = {}
+    def one(u: str) -> str:
+        if u in got:
+            return got[u]
+        n, t = _table.stat(u, endpoint)
+        return f"{n}:{t}"
+
+    with cf.ThreadPoolExecutor(32) as pool:
+        return list(pool.map(one, base))
+
+
+def check_sources(spec: Spec, objects: Sequence[int] | None = None) -> None:
+    """Raise if the source objects (all, or the indices `objects`) are not the ones the plan was made from.
+
+    Raises:
+        RuntimeError: An object was replaced or removed since `forebay.priming.shard`."""
+    from forebay.priming import _obj_uri
+
+    ids = list(range(len(spec.objects))) if objects is None else sorted(set(int(o) for o in objects))
+    if not spec.tags or not ids:
+        return
+    try:
+        now = object_tags([_obj_uri(spec.src_uri, spec.objects[o]) for o in ids], spec.endpoint)
+    except FileNotFoundError as e:
+        raise RuntimeError(f"prime {spec.out}: a source object is gone since the prime was planned ({e}): "
+                           "plan it again (forebay.prime or forebay.priming.shard)") from e
+    changed = [spec.objects[o] for o, t in zip(ids, now) if t != spec.tags[o]]
+    if changed:
+        raise RuntimeError(f"prime {spec.out}: {len(changed)} source objects changed since the prime was planned "
+                           f"(e.g. {changed[:3]}): plan it again (forebay.prime or forebay.priming.shard)")
 
 
 def cut_shards(b_first: I64, b_len: I64, n: int, group_rows: int, shard_bytes: int) -> tuple[I64, I64, I64, I64]:
@@ -239,7 +292,7 @@ def _tables(spec: Spec) -> dict[str, dict[str, Any]]:
         "rows": {"source_row": spec.perm, **{f"ref.{c}": spec.refs[c] for c in spec.cols}},
         "blobs": {"column": spec.b_col, "object": spec.b_obj, "offset": spec.b_off, "len": spec.b_len,
                   "video": spec.b_vu, "first_row": spec.b_first, "source_row": spec.b_srow},
-        "objects": {"uri": list(spec.objects)},
+        "objects": {"uri": list(spec.objects), "tag": list(spec.tags)},
         "transcodes": tr,
         "gops": gops,
         "shards": {"first_row": spec.s_first, "rows": spec.s_rows, "first_blob": spec.s_u0, "end_blob": spec.s_u1},
@@ -253,8 +306,8 @@ def save(spec: Spec) -> None:
     root = f"{spec.out.rstrip('/')}/{PRIME_DIR}"
     encoded = {k: _table.encode(v) for k, v in _tables(spec).items()}
     h = hashlib.blake2b(digest_size=16)
-    h.update(repr((SPEC_VERSION, spec.src_uri, spec.cols, [r.value for r in spec.roles], sorted(spec.derived.items()),
-                   spec.group_rows, spec.passes)).encode())
+    h.update(repr((SPEC_VERSION, spec.src_uri, spec.source_version, spec.cols, [r.value for r in spec.roles],
+                   sorted(spec.derived.items()), spec.group_rows, spec.passes)).encode())
     for k in sorted(encoded):
         h.update(k.encode())
         h.update(encoded[k])
@@ -265,7 +318,7 @@ def save(spec: Spec) -> None:
         _table.put(f"{root}/{k}.arrow", b, spec.endpoint)
     _table.write(f"{root}/spec.arrow", {
         "version": np.asarray([SPEC_VERSION], np.int64), "fingerprint": [spec.fingerprint],
-        "source": [spec.src_uri], "endpoint": [spec.endpoint], "out": [spec.out],
+        "source": [spec.src_uri], "source_version": [spec.source_version], "endpoint": [spec.endpoint], "out": [spec.out],
         "columns": [list(spec.cols)], "roles": [[r.value for r in spec.roles]],
         "derived": [[spec.derived.get(c, "") for c in spec.cols]],
         "group_rows": np.asarray([spec.group_rows], np.int64), "passes": np.asarray([spec.passes], np.int64)},
@@ -304,7 +357,8 @@ def load(out: str, endpoint: str | None = None, cached: bool = True) -> Spec:
         refs={c: i64(t["rows"][f"ref.{c}"]) for c in cols},
         b_col=i64(b["column"]), b_obj=i64(b["object"]), b_off=i64(b["offset"]), b_len=i64(b["len"]),
         b_vu=i64(b["video"]), b_first=i64(b["first_row"]), b_srow=i64(b["source_row"]),
-        objects=list(_table.tolist(t["objects"]["uri"])),
+        objects=list(_table.tolist(t["objects"]["uri"])), tags=list(_table.tolist(t["objects"]["tag"])),
+        source_version=_table.tolist(head["source_version"])[0],
         s_first=i64(s["first_row"]), s_rows=i64(s["rows"]), s_u0=i64(s["first_blob"]), s_u1=i64(s["end_blob"]),
         passes=int(head["passes"][0]), t_order=i64(t["stage_order"]["blob"]), t_end=i64(t["stages"]["end"]),
         fingerprint=fp)
@@ -313,16 +367,23 @@ def load(out: str, endpoint: str | None = None, cached: bool = True) -> Spec:
     return spec
 
 
-def done_shards(spec: Spec) -> set[int]:
-    """The shards whose done tables exist (one listing)."""
-    d = f"{spec.out.rstrip('/')}/{PRIME_DIR}/done"
+def _list(d: str, endpoint: str | None) -> dict[str, int]:
     try:
-        names = [p for p, _ in _table.listing(d, spec.endpoint)]
+        return dict(_table.listing(d, endpoint))
     except (FileNotFoundError, OSError):
-        return set()
+        return {}
+
+
+def done_shards(spec: Spec) -> set[int]:
+    """The shards whose done tables and media files exist (two listings).
+
+    A shard whose media file is gone is not done: `pending` lists it again. `commit` also checks the files' sizes."""
+    names = _list(f"{spec.out.rstrip('/')}/{PRIME_DIR}/done", spec.endpoint)
+    media = _list(f"{spec.out.rstrip('/')}/data", spec.endpoint)
     pre = f"{spec.fingerprint}-"
-    return {int(p[len(pre):-len(".arrow")]) for p in names
+    done = {int(p[len(pre):-len(".arrow")]) for p in names
             if p.startswith(pre) and p.endswith(".arrow") and not p.startswith(f"{pre}stage-")}
+    return {i for i in done if spec.data_path(i).rsplit("/", 1)[-1] in media}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -489,6 +550,8 @@ def run_shard(spec: Spec, i: int, workers: int | None = None, tmpdir: str | None
         Bytes of media written."""
     u0, u1 = int(spec.s_u0[i]), int(spec.s_u1[i])
     own = np.arange(u0, u1, dtype=np.int64)
+    if spec.passes == 1 and "://" not in spec.src_uri.replace("file://", ""):
+        check_sources(spec, spec.b_obj[own[spec.b_vu[own] < 0]].tolist())  # (local: a stat per object, cheap)
     if spec.passes == 1:
         got = _produce(spec, own[spec.b_vu[own] < 0].tolist(), workers, tmpdir)
     else:
@@ -548,7 +611,8 @@ def _write_shard(spec: Spec, i: int, got: _Produced) -> int:
     for u, st in got.stats.items():
         stats[u - u0] = st
     _table.write(spec.done_path(i), {"blob": np.arange(u0, u1, dtype=np.int64), "offset": u_off, "len": u_len,
-                                     **{k: stats[:, j] for j, k in enumerate(_STATS)}}, spec.endpoint)
+                                     **{k: stats[:, j] for j, k in enumerate(_STATS)}}, spec.endpoint,
+                 metadata={"file_bytes": str(len(data))})
     return int(u_len.sum())
 
 
@@ -664,17 +728,38 @@ def done_stages(spec: Spec) -> set[int]:
 
 @dataclass
 class Committed:
-    """What `commit` read from the done tables."""
+    """What `commit` wrote: the staged manifest version, and what the done tables say.
+
+    Attributes:
+        out_bytes: The media payload: the bytes of the blobs written.
+        stored_bytes: The media files' sizes, with their Arrow framing (null slots, offsets, footers).
+        staged: The manifest version, published unless `commit_spec(publish=False)`.
+        notes: Remarks (annotation sets carried)."""
 
     out_bytes: int
+    stored_bytes: int
+    staged: M.Staged
     notes: list[str] = field(default_factory=list)
 
 
-def commit_spec(spec: Spec, src: Any = None) -> Committed:
+def commit_spec(spec: Spec, src: Any = None, publish: bool = True,
+                check: "Callable[[M.Staged], None] | None" = None) -> Committed:
     """Write the manifest of a fully run prime: rows in the new order pointing at the shards' media files.
 
+    The media files are checked against their done tables and the source objects against the plan; then the
+    version is written with its label table, `check` runs on it while it is still unpublished, and its root makes
+    it current last. A reader sees the previous version until then.
+
+    Args:
+        spec: The plan.
+        src: The source as given to `prime` (for its annotation sets).
+        publish: Write the version's root. `False` leaves it staged (`Committed.staged`, `M.publish`).
+        check: Called with the staged version before it is published (Python readers see it, `M.pinned`); an
+            exception leaves it unpublished.
+
     Raises:
-        RuntimeError: Shards have not run."""
+        RuntimeError: Shards have not run, a shard's media file is missing or of the wrong size (its done table is
+            removed, so `pending` lists it again), or a source object changed since the prime was planned."""
     from forebay import Dataset
     from forebay import sql as _sql
     from forebay.gop import Video
@@ -694,8 +779,23 @@ def commit_spec(spec: Spec, src: Any = None) -> Committed:
     u_len = np.zeros(n_blobs, np.int64)
     stats = np.full((n_blobs, len(_STATS)), np.nan)
     objects = []
+    media = _list(f"{spec.out.rstrip('/')}/data", spec.endpoint)
+    tables, bad = [], []
     for i in range(spec.shards):
-        t = _table.read(spec.done_path(i), spec.endpoint)
+        t, tmeta = _table.decode(_table.get(spec.done_path(i), spec.endpoint))
+        want = tmeta.get("file_bytes")
+        if want is None or media.get(spec.data_path(i).rsplit("/", 1)[-1]) != int(want):
+            bad.append(i)
+        tables.append(t)
+    if bad:
+        for i in bad:
+            _table.delete(spec.done_path(i), spec.endpoint)
+        raise RuntimeError(f"commit {spec.out}: the media files of {len(bad)} shards are missing or not the size "
+                           f"their shard wrote (e.g. {bad[:5]}); nothing was published. Run "
+                           "forebay.priming.pending(out) again (it lists them now), then commit")
+    check_sources(spec)
+    stored = sum(int(media[spec.data_path(i).rsplit("/", 1)[-1]]) for i in range(spec.shards))
+    for i, t in enumerate(tables):
         u = np.asarray(t["blob"], np.int64)
         u_obj[u] = i
         u_off[u] = np.asarray(t["offset"], np.int64)
@@ -737,18 +837,23 @@ def commit_spec(spec: Spec, src: Any = None) -> Committed:
             out_kinds[c] = Kind(Codec.RAW, kd.role, DType.UINT8, (3, *how.geometry.out))
         else:
             out_kinds[c] = Kind(how.codec, kd.role, kd.dtype, kd.shape)
-    M.write_manifest(spec.out, blobs, scalars, objects, "forebay.prime", None, spec.endpoint, out_kinds,
-                     group_rows=spec.group_rows)
     rep = PrimeReport(rows=len(perm), columns=cols, unique_blobs=n_blobs, blob_refs=0, source_bytes=0, unique_bytes=0)
     _carry_annotations(src if src is not None else spec.src_uri, spec.out, rep)
-    # The label table (Parquet): the primed rows' labels and annotations, for Dataset.sql and lake engines.
-    _sql.write_labels(Dataset(spec.out, endpoint=spec.endpoint))
+    staged = M.stage_manifest(spec.out, blobs, scalars, objects, "forebay.prime", None, spec.endpoint, out_kinds,
+                              group_rows=spec.group_rows)
+    with M.pinned(staged.base, staged.dir):
+        # The label table (Parquet): the primed rows' labels and annotations, for Dataset.sql and lake engines.
+        _sql.write_labels(Dataset(spec.out, endpoint=spec.endpoint))
+        if check is not None:
+            check(staged)
+    if publish:
+        M.publish(staged)
     for j in range(spec.stages):  # (staging files are scratch: as large as the transcoded data)
         try:
             _table.delete(spec.stage_path(j), spec.endpoint)
         except FileNotFoundError:
             pass
-    return Committed(out_bytes=int(u_len.sum()), notes=rep.notes)
+    return Committed(out_bytes=int(u_len.sum()), stored_bytes=stored, staged=staged, notes=rep.notes)
 
 
 __all__ = ["Spec", "commit_spec", "cut_shards", "decode_transcodes", "done_shards", "encode_transcodes", "load",

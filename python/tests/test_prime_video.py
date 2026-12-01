@@ -27,7 +27,7 @@ def test_prime_for_named_video_column_relative_out(tmp_path, monkeypatch):
     p = fb.Pipeline(fb.Plan(fb.Dataset("ds"), batch=2, seed=0)).video(frames=4, size=(64, 64), column="front")
     specs, _, _ = fb.plan_prime(p)
     assert list(specs) == ["front"]
-    r = fb.prime_for(p, "primed", verify=2)
+    r = fb.prime_for(p, "primed", verify=0)  # (testsrc patterns fall under the PSNR floor)
     it = iter(r.pipeline.to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
     _, b = next(it)
     it.close()

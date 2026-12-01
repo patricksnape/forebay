@@ -8,7 +8,7 @@
 --8<-- "zoo/video_multiview/forebay_loader.py"
 ```
 
-- [`forebay.UnitTable.multiview`][forebay.UnitTable] builds clips x crops units per video. Each unit is exactly one clip long, (frames - 1) x stride + 1 frames, and carries its crop box.
+- [`forebay.UnitTable.multiview`][forebay.UnitTable.multiview] builds clips x crops units per video. Each unit is exactly one clip long, (frames - 1) x stride + 1 frames, and carries its crop box.
 - A [`forebay.Plan`][forebay.Plan] without shuffling, and with a batch that is a multiple of 15, puts whole videos in each batch. `batch["row"]` and `batch["view"]` group the views.
 - [`Pipeline.video`][forebay.Pipeline.video] crops each view to its unit's box and resizes it on the GPU. The decode mode, [`forebay.VideoDecode`][forebay.options.VideoDecode], picks NVDEC, CPU or HYBRID.
 

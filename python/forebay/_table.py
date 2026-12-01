@@ -36,6 +36,17 @@ def size(uri: str, endpoint: str | None = None) -> int:
     return _forebay.store_size(uri, endpoint)
 
 
+def stat(uri: str, endpoint: str | None = None) -> tuple[int, str]:
+    """Return the size of the object at `uri` and its identity tag.
+
+    The tag is the object's ETag on an object store (else its version, else its last-modified time), or a local
+    file's modification time; replacing the object, even with one of the same size, changes it.
+
+    Raises:
+        FileNotFoundError: There is no such object."""
+    return _forebay.store_stat(uri, endpoint)
+
+
 def get_range(uri: str, offset: int, length: int, endpoint: str | None = None) -> bytes:
     """Return bytes `[offset, offset + length)` of the object at `uri` (the range lies within the object)."""
     return _forebay.store_get_range(uri, offset, length, endpoint)
@@ -61,6 +72,11 @@ def delete(uri: str, endpoint: str | None = None) -> None:
 def listing(uri: str, endpoint: str | None = None) -> list[tuple[str, int]]:
     """Return the objects under `uri`, recursively: `(path relative to uri, size)`, sorted."""
     return _forebay.store_list(uri, endpoint)
+
+
+def listing_stat(uri: str, endpoint: str | None = None) -> list[tuple[str, int, str]]:
+    """Return the objects under `uri`, recursively: `(path relative to uri, size, identity tag)`, sorted (see `stat`)."""
+    return _forebay.store_list_stat(uri, endpoint)
 
 
 def tolist(col: Any) -> list[Any]:

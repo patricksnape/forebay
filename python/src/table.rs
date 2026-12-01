@@ -169,6 +169,50 @@ fn store_size(py: Python<'_>, uri: &str, endpoint: Option<&str>) -> PyResult<u64
     }
 }
 
+/// An object's identity tag: its ETag on an object store (else its version, else its last-modified time); a local
+/// file's modification time in nanoseconds. A same-size replacement changes it.
+fn local_tag(m: &std::fs::Metadata) -> String {
+    let ns = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    format!("mtime:{ns}")
+}
+
+fn remote_tag(m: &object_store::ObjectMeta) -> String {
+    match (&m.e_tag, &m.version) {
+        (Some(e), _) => format!("etag:{e}"),
+        (None, Some(v)) => format!("version:{v}"),
+        _ => format!(
+            "modified:{}",
+            m.last_modified.timestamp_nanos_opt().unwrap_or(0)
+        ),
+    }
+}
+
+/// The size of the object at `uri` and its identity tag (see `local_tag`, `remote_tag`).
+#[pyfunction]
+#[pyo3(signature = (uri, endpoint=None))]
+fn store_stat(py: Python<'_>, uri: &str, endpoint: Option<&str>) -> PyResult<(u64, String)> {
+    match locate(uri, endpoint)? {
+        Loc::Local(p) => py
+            .detach(|| std::fs::metadata(&p))
+            .map(|m| (m.len(), local_tag(&m)))
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => not_found(uri),
+                _ => err(e),
+            }),
+        Loc::Remote(store, path) => py
+            .detach(|| rt().block_on(async move { store.head(&path).await }))
+            .map(|m| (m.size, remote_tag(&m)))
+            .map_err(|e| match e {
+                object_store::Error::NotFound { .. } => not_found(uri),
+                e => err(e),
+            }),
+    }
+}
+
 /// Bytes `[offset, offset + length)` of the object at `uri` (the range must lie within the object; local files
 /// return fewer at their end).
 #[pyfunction]
@@ -272,7 +316,29 @@ fn store_put(
 #[pyfunction]
 #[pyo3(signature = (uri, endpoint=None))]
 fn store_list(py: Python<'_>, uri: &str, endpoint: Option<&str>) -> PyResult<Vec<(String, u64)>> {
-    let mut out: Vec<(String, u64)> = match locate(uri, endpoint)? {
+    Ok(list_tagged(py, uri, endpoint)?
+        .into_iter()
+        .map(|(p, n, _)| (p, n))
+        .collect())
+}
+
+/// The objects under `uri` (recursively): `(path relative to uri, size, identity tag)`, sorted (see `store_stat`).
+#[pyfunction]
+#[pyo3(signature = (uri, endpoint=None))]
+fn store_list_stat(
+    py: Python<'_>,
+    uri: &str,
+    endpoint: Option<&str>,
+) -> PyResult<Vec<(String, u64, String)>> {
+    list_tagged(py, uri, endpoint)
+}
+
+fn list_tagged(
+    py: Python<'_>,
+    uri: &str,
+    endpoint: Option<&str>,
+) -> PyResult<Vec<(String, u64, String)>> {
+    let mut out: Vec<(String, u64, String)> = match locate(uri, endpoint)? {
         Loc::Local(root) => py.detach(|| {
             let mut v = Vec::new();
             let mut stack = vec![root.clone()];
@@ -293,7 +359,7 @@ fn store_list(py: Python<'_>, uri: &str, endpoint: Option<&str>) -> PyResult<Vec
                                 .map(|c| c.as_os_str().to_string_lossy())
                                 .collect::<Vec<_>>()
                                 .join("/");
-                            v.push((rel, m.len()));
+                            v.push((rel, m.len(), local_tag(&m)));
                         }
                         Err(_) => {}
                     }
@@ -317,7 +383,7 @@ fn store_list(py: Python<'_>, uri: &str, endpoint: Option<&str>) -> PyResult<Vec
                                     .strip_prefix(&base)
                                     .unwrap_or(&full)
                                     .trim_start_matches('/');
-                                (rel.to_string(), m.size)
+                                (rel.to_string(), m.size, remote_tag(&m))
                             })
                             .collect(),
                     )
@@ -547,6 +613,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(store_put, m)?)?;
     m.add_function(wrap_pyfunction!(store_list, m)?)?;
     m.add_function(wrap_pyfunction!(store_size, m)?)?;
+    m.add_function(wrap_pyfunction!(store_stat, m)?)?;
+    m.add_function(wrap_pyfunction!(store_list_stat, m)?)?;
     m.add_function(wrap_pyfunction!(store_delete, m)?)?;
     m.add_function(wrap_pyfunction!(store_get_range, m)?)?;
     m.add_function(wrap_pyfunction!(arrow_decode, m)?)?;
