@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class Choice:
-    """Pick one of the caption's alternatives, uniformly (several captions per image).
+    """Choose one of the alternative captions for an image with equal probability.
 
     Args:
         sep: The separator between alternatives.
@@ -47,7 +47,7 @@ class Choice:
 
 @dataclass(frozen=True)
 class Longest:
-    """Pick the longest of the caption's alternatives, the first of them on a tie.
+    """Select the longest alternative caption. If several have the same length, use the first.
 
     Args:
         sep: The separator between alternatives.
@@ -69,7 +69,7 @@ class TagShuffle:
 
 @dataclass(frozen=True)
 class TagDropout:
-    """Drop each tag with a probability, never the first few (kohya `caption_tag_dropout_rate`).
+    """Keep the first `keep` tags and drop each remaining tag independently with probability `p`.
 
     Args:
         p: Probability of dropping each tag.
@@ -83,7 +83,7 @@ class TagDropout:
 
 @dataclass(frozen=True)
 class CaptionDropout:
-    """Replace the whole caption with a probability (kohya `caption_dropout_rate`; classifier-free guidance training).
+    """With probability `p`, replace the entire caption with `replacement`. The default replacement is an empty string.
 
     Args:
         p: Probability of replacing the caption.

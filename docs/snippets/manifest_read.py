@@ -20,4 +20,8 @@ with open(path, "rb") as f:
     jpeg = f.read(r["image.len"])
 print(r, "->", os.path.basename(path), len(jpeg), "bytes, JPEG:", jpeg[:2] == b"\xff\xd8")
 # Which columns are blobs and how they decode: columns.arrow, one row per column.
-print(feather.read_table(f"{manifest}/columns.arrow").select(["name", "role", "codec", "kind_role"]).to_pylist())
+print(
+    feather.read_table(f"{manifest}/columns.arrow")
+    .select(["name", "role", "codec", "kind_role"])
+    .to_pylist()
+)

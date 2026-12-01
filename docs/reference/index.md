@@ -11,6 +11,7 @@ Everything public is under `import forebay`. The pages group the API by job.
 | [Text](text.md) | tokenizer and caption ops |
 | [Prime and tuning](priming.md) | `forebay.prime`, `forebay.prime_for`, `forebay.Tuning`, `forebay.tune` |
 | [Lance datasets](lance.md) | `forebay.lance`: indexing a Lance dataset in place (pylance) |
+| [SQL](sql.md) | query dataset labels and inspect planned samples and steps |
 | [Diagnostics](diagnostics.md) | `explain()`, `check()`, `tradeoffs()`, the plan view |
 | [Options](options.md) | every option enum |
 | [Kernels](kernels.md) | custom Triton kernels as stages |

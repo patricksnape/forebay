@@ -12,7 +12,7 @@ Priming is optional: every other page of this site works on the data as it is.
 
 ## Priming in one call
 
-[`forebay.prime_for`][forebay.prime_for] primes the pipeline's own dataset for that pipeline and returns a
+[`forebay.prime_for`][forebay.prime_for] writes a dataset laid out for the pipeline and returns a
 [`PrimeReport`][forebay.priming.PrimeReport]. Its `pipeline` attribute is the same pipeline, reading the primed dataset.
 
 ```python
@@ -117,11 +117,14 @@ turns its shuffled epoch into long sequential reads. That is where the drop from
 from, and why the zoo primes measure 0.02 to 0.04 GETs per sample on object storage
 ([Performance](../performance/index.md)).
 
-The cost is that the primed dataset is in a different order, so `batch["row"]` holds primed rows.
-[`forebay.source_rows`][forebay.source_rows] maps them back to the original rows, for side tables such as
-boxes or landmarks that are keyed by the original index. The pipeline's own per-row inputs follow their rows in
-the primed pipeline: plan weights, image and video buckets, video crop boxes and a `UnitTable`'s videos, with
-boxes in source pixels scaled to each primed video's size.
+After priming, `batch["row"]` indexes the prepared dataset. If you keep an external table keyed
+by the original row, use [`source_rows`][forebay.source_rows] to look up the source index before
+reading that table.
+
+Use `report.pipeline` to train on the prepared data. It carries weights, bucket assignments and
+video unit references into the new row order. If priming resized a video, the prepared pipeline
+also scales its source-pixel crop boxes to the new frame dimensions. The
+[TalkVerse example](../examples/s2v_talkverse.md) uses all three video settings together.
 
 ### Image transcodes
 
@@ -139,8 +142,7 @@ and masks with nearest-neighbour.
 | `workers` | transcode threads |
 
 A **geometry** says how a deterministic lane resizes. The primed dataset then stores each image at the size the lane
-would produce, and the lane copies pixels. The geometry classes live in the `forebay.prime` module. They are
-not in the top-level `forebay` namespace, where `forebay.prime` is the function.
+would produce, and the lane copies pixels. Import these classes from `forebay.priming`.
 
 | Geometry | The lane's resize |
 |---|---|
@@ -253,7 +255,7 @@ builds the table from the manifest.
 
 ## When it pays
 
-The zoo measures every entry three ways with its `bench.py`, on one RTX 2060 SUPER with 12 cores: the
+The zoo compares the available loading paths for each entry with its `bench.py`, on one RTX 2060 SUPER with 12 cores: the
 framework's own loader, forebay on the data as it is, and forebay primed with `prime_for` and tuned with
 [`forebay.tune`](tuning.md). The table gives samples per second, from [Performance](../performance/index.md).
 

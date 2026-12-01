@@ -20,14 +20,15 @@ video (2, 8, 3, 32, 32) audio (2, 1, 16000) torch.float32
 audio (2, 2, 8000)
 ```
 
-After `.video(...)`, the audio is the clip's own window, sample-accurate from the clip's start: the
-presentation time of its first frame, so the audio lines up with the frames shown. Samples are placed as the
-decoder outputs them, counted from the track's start (the media index records this when the file is indexed),
-not by the container's per-packet timestamps, which muxers round.
-`batch["audio"]` is `float32 [B, C, S]`, with `S = seconds * rate`. The window length defaults to the
-clip's duration, `frames / fps`. With a stride, offsets or spread the clip's duration is not
-`frames / fps`, so you must give `seconds`, and the lane raises an error without it. Setting `mono=False`
-gives two channels. The audio comes from the same file as the video; the toy mp4s have an AAC track.
+The audio window starts at the presentation time of the first frame shown. Forebay locates samples
+by counting from the start of the decoded audio track. This keeps the waveform aligned even when
+the container rounds packet timestamps.
+
+`batch["audio"]` has shape `(B, C, S)`, where `S = round(seconds * rate)`. By default `C` is 1.
+Set `mono=False` for stereo. The first example requests one second at 16 kHz, so each clip has
+16,000 samples. For fixed-rate video without shape buckets, the default duration is `frames / fps`.
+For `spread` sampling, it is the spread in seconds. With a frame stride, offsets, or bucketed
+fixed-rate video, set `seconds` explicitly.
 
 ## An audio dataset
 

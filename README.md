@@ -30,7 +30,7 @@ dependency) `.to_dlpack()`, whose batch arrays are forebay's own device tensors.
 consumer (`cupy.from_dlpack(t)`), or as raw pointers to PyCUDA / Numba / C:
 `with t.export(stream) as v:` gives `v.ptr`, `v.shape`, `v.strides`, `v.dtype` and
 `__cuda_array_interface__`. `stream` waits for the batch; queue your work on it, and the buffer is reused
-only after that work. `.to_numpy()` copies each batch to the host (for inspection and CPU consumers).
+only after that work. `.to_numpy()` runs on the CPU and returns host arrays. To inspect the CUDA output on the host, use `.to_numpy(0)`.
 
 ## Layout
 | path | contents |

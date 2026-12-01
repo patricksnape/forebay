@@ -1,8 +1,14 @@
 # Install
 
---8<-- "snippets/install_selector.html"
+Forebay requires **CPython 3.12 or later**. To install from this checkout, follow the
+[platform build instructions](../development/building.md#on-your-machine). On Linux you can also
+[build a wheel in Docker](../development/building.md#in-the-release-container-linux-docker-only).
 
-There is one wheel per platform, and NumPy is its only required dependency.
+If you already have a wheel, put it in a directory named `dist` and run the command below from its
+parent directory. Choose the CUDA version supported by your driver, or **None** for CPU use.
+NumPy is the only required Python dependency of the base package.
+
+--8<-- "snippets/install_selector.html"
 
 | platform | what runs |
 |---|---|
@@ -60,6 +66,7 @@ for example `pip install torch`. `ffmpeg` is a program, and the section below co
 
 | package | for |
 |---|---|
+| `forebay[lance]` | indexing an existing Lance dataset with pylance and PyArrow |
 | `torch` | [`Pipeline.to_torch`][forebay.Pipeline.to_torch] |
 | `jax` | [`Pipeline.to_jax`][forebay.Pipeline.to_jax] |
 | `pyarrow` | reading `.parquet` tables with `index_table(rows=...)` or `annotate(...).from_table(...)`, and passing pyarrow tables in. Indexing, annotations and attributes do not need it. |
@@ -81,7 +88,8 @@ needed, because the driver comes from the host.
 
 ```dockerfile
 FROM python:3.12-slim
-RUN pip install --no-cache-dir "forebay[cu12]" torch
+COPY dist/ /wheels/
+RUN python -m pip install --no-cache-dir --find-links=/wheels "forebay[cu12]" torch
 ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility,video
 ```
 

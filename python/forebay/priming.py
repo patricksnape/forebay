@@ -779,7 +779,7 @@ def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
     for whole-video decode).
 
     Args:
-        pipe: The pipeline to prime for.
+        pipe: Pipeline whose inputs, sampling order and output sizes determine the layout.
         codec: Image codec: `forebay.Codec.JPEG`, `FBZC` or `PNG`. `None`: FBZC if nvCOMP is installed,
             else JPEG.
         store: `forebay.PrimeStore.COMPACT` (FBZC / JPEG at the lane's sizes) or `forebay.PrimeStore.OUTPUT`
@@ -1028,10 +1028,10 @@ def choose_codec(pipe: "Pipeline", candidates: Sequence[Codec] = (Codec.JPEG, Co
 def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: int = 16, frames: int | None = None,
              store: PrimeStore = PrimeStore.COMPACT, *, _shard_only: bool = False,
              **kw: Unpack[PrimeKwargs]) -> PrimeReport:
-    """Prime `pipe`'s dataset for `pipe`.
+    """Prepare a dataset for the pipeline's read order and decoding settings.
 
-    Uses `plan_prime`'s transcodes and writes the rows in the pipeline's read order into `out`.
-    `report.pipeline` is `pipe` reading the primed dataset (images decoded as FBZC on the GPU when primed so).
+    Forebay writes the prepared data to `out`. The returned report describes the selected
+    encodings and contains a pipeline that reads the new dataset.
 
     ```python
     report = forebay.prime_for(pipe, "imnet-primed/")
@@ -1039,7 +1039,7 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
     ```
 
     Args:
-        pipe: The pipeline to prime for.
+        pipe: Pipeline whose inputs, sampling order and output sizes determine the layout.
         out: Output directory or `s3://` prefix.
         codec: Image codec. `None`: FBZC when the source is lossless; otherwise measured
             (`choose_codec`) when both JPEG and FBZC are possible here.

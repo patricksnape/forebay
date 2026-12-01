@@ -25,7 +25,7 @@ def selection(rows: Any, n: int) -> np.ndarray:
     """`Plan(rows=)` as a bool mask over `n` dataset rows.
 
     `rows` is row numbers (a sequence or array) or a table with a `_row` column (a mapping of columns, or an Arrow
-    table, as a query in Trino, Spark or `Dataset.sql` returns it).
+    table). For `Dataset.sql` results, extract the `_row` value from each returned dict.
 
     Raises:
         ValueError: A row is outside the dataset, or the table has no `_row` column."""

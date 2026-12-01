@@ -9,6 +9,7 @@ its audio window and its embedding, in one batch of ranged reads.
 
 The reference frame: TalkVerse draws it uniformly from the clip window (frames start .. start + 145), which is one of
 the delivered frames; `reference_frames` picks it on the GPU."""
+
 import numpy as np
 import torch
 
@@ -18,8 +19,14 @@ FPS, FRAMES, MARGIN = 25, 73 + 72, 40
 DIM, MAX_TOKENS = 4096, 512
 
 
-def plan_inputs(ds: forebay.Dataset, repo: str, size_bucket: str = "fasttalk-720") -> tuple[
-        list[tuple[int, int, int]], list[int], list[tuple[float, float, float, float]], forebay.UnitTable]:
+def plan_inputs(
+    ds: forebay.Dataset, repo: str, size_bucket: str = "fasttalk-720"
+) -> tuple[
+    list[tuple[int, int, int]],
+    list[int],
+    list[tuple[float, float, float, float]],
+    forebay.UnitTable,
+]:
     """Per video: (shape index, crop box) and the unit table of clip starts, with TalkVerse's rules.
 
     A video's bucket is the one TalkVerse picks from its aspect; its crop is the centred region of the bucket's aspect
@@ -46,18 +53,28 @@ def plan_inputs(ds: forebay.Dataset, repo: str, size_bucket: str = "fasttalk-720
     return shapes, idx, boxes, units
 
 
-def pipeline(uri: str, repo: str, batch: int = 1, seed: int = 0, size_bucket: str = "fasttalk-720",
-             decode: forebay.VideoDecode = forebay.VideoDecode.AUTO,
-             tuning: forebay.Tuning | None = None) -> forebay.Pipeline:
-    """The pipeline. A 720p clip of 145 frames is about 400 MB of uint8 on the GPU; on a small GPU, use
-    `decode=forebay.VideoDecode.NVDEC` with `forebay.tuning.Video(sessions=1)` (fewer clips decoding at once)."""
+def pipeline(
+    uri: str,
+    repo: str,
+    batch: int = 1,
+    seed: int = 0,
+    size_bucket: str = "fasttalk-720",
+    decode: forebay.VideoDecode = forebay.VideoDecode.AUTO,
+    tuning: forebay.Tuning | None = None,
+) -> forebay.Pipeline:
+    """Build batches of video, synchronized audio and caption embeddings for TalkVerse.
+
+    A 145-frame clip at 720p occupies about 400 MB as uint8. To reduce decoder memory on a small GPU,
+    select CPU decoding or limit NVDEC to one session with `forebay.tuning.Video(sessions=1)`."""
     ds = forebay.Dataset(uri)
     shapes, idx, boxes, units = plan_inputs(ds, repo, size_bucket)
     plan = forebay.Plan(ds, batch=batch, seed=seed, units=units)
-    pipe = (forebay.Pipeline(plan)
-            .video(frames=FRAMES, fps=FPS, size=shapes, buckets=idx, crop=boxes, decode=decode)
-            .audio(rate=16000, mono=True, seconds=(FRAMES - 1) / FPS)
-            .tensor("context", forebay.DType.BFLOAT16, (MAX_TOKENS, DIM), ragged=True))
+    pipe = (
+        forebay.Pipeline(plan)
+        .video(frames=FRAMES, fps=FPS, size=shapes, buckets=idx, crop=boxes, decode=decode)
+        .audio(rate=16000, mono=True, seconds=(FRAMES - 1) / FPS)
+        .tensor("context", forebay.DType.BFLOAT16, (MAX_TOKENS, DIM), ragged=True)
+    )
     return pipe.tuned(tuning) if tuning is not None else pipe
 
 

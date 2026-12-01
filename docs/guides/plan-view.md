@@ -1,14 +1,13 @@
 # Querying the plan
 
-You can ask forebay what a pipeline will read, and how fast it can go, before or during training. The plan
-view needs no GPU, and it does no IO for images, audio and tensors. It uses the same plan, index and
-selection code as the lanes, and `bench/plan/check_plan_view.py` checks it against delivered batches. For
-each lane, it plans:
+Inspect which samples a run will deliver and estimate the cost of reading them. A plan view
+runs on the CPU and reads dataset metadata. For indexed data, you can inspect the following
+information before decoding any samples.
 
-- **image**: the rows and labels of every step, with no IO;
-- **audio**: the rows, buckets and clip lengths, and the padding per batch, with no IO;
-- **video**: the videos, units, buckets and clip draws, with no IO. With `resolve=True`, it also gives each clip's start, span, frames decoded, GETs and bytes, from the videos' media indexes. These are
-  small reads that the lane does anyway. Clip starts match the delivered `start` exactly.
+- **Images and tensors** — source rows, labels and bytes per planned step.
+- **Audio** — source rows, duration buckets, clip lengths and padding per batch.
+- **Video** — source videos, units, buckets and clip selections. Set `resolve=True` to consult
+  the media indexes for clip start times, decode work and read requests.
 
 [`Pipeline.plan_view`][forebay.Pipeline.plan_view] returns a [`PlanView`][forebay.plan_view.PlanView]. You
 can query it with SQL, or read it as NumPy or pandas columns:

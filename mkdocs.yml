@@ -3,6 +3,9 @@ site_description: Fast, framework-agnostic data loading for GPU training
 repo_url: https://github.com/patricksnape/forebay
 edit_uri: edit/main/docs/
 strict: true
+validation:
+  links:
+    anchors: warn
 
 theme:
   name: material
@@ -84,7 +87,7 @@ nav:
   - Getting started:
       - getting-started/index.md
       - Install: getting-started/install.md
-      - First pipeline: getting-started/first-pipeline.md
+      - Read your first batch: getting-started/first-pipeline.md
       - Where batches go: getting-started/outputs.md
   - Concepts:
       - concepts/index.md
@@ -107,6 +110,7 @@ nav:
       - Video: guides/video.md
       - Clips: guides/clips.md
       - Audio: guides/audio.md
+      - Tensor columns: guides/tensors.md
       - Text: guides/text.md
       - Annotations: guides/annotations.md
       - Augmentation: guides/augment.md
@@ -117,24 +121,24 @@ nav:
   - Examples:
       - examples/index.md
       - A complete training loop: examples/train.md
-      - asr_lhotse: examples/asr_lhotse.md
-      - av2_cbgs: examples/av2_cbgs.md
-      - ava256: examples/ava256.md
-      - clip_wds: examples/clip_wds.md
-      - detection_lvis: examples/detection_lvis.md
-      - detection_yolo: examples/detection_yolo.md
-      - faces_star: examples/faces_star.md
-      - flow_raft: examples/flow_raft.md
-      - image_cls_timm: examples/image_cls_timm.md
-      - landmarks_rwsa: examples/landmarks_rwsa.md
-      - lerobot_pusht: examples/lerobot_pusht.md
-      - s2v_talkverse: examples/s2v_talkverse.md
-      - medical_monai: examples/medical_monai.md
-      - cinic10_lance: examples/cinic10_lance.md
-      - flickr8k_clip: examples/flickr8k_clip.md
-      - metric_learning: examples/metric_learning.md
-      - sd_kohya: examples/sd_kohya.md
-      - video_multiview: examples/video_multiview.md
+      - Batch speech by duration with Lhotse: examples/asr_lhotse.md
+      - Balance multi-camera driving data: examples/av2_cbgs.md
+      - Read synchronized camera captures: examples/ava256.md
+      - Load image–text pairs from WebDataset: examples/clip_wds.md
+      - Group LVIS detection images: examples/detection_lvis.md
+      - Apply YOLO mosaic augmentation: examples/detection_yolo.md
+      - Sample face tracks from video: examples/faces_star.md
+      - Read frame pairs and optical flow: examples/flow_raft.md
+      - Classify images with timm: examples/image_cls_timm.md
+      - Train a facial landmark detector: examples/landmarks_rwsa.md
+      - Align robot observations and actions: examples/lerobot_pusht.md
+      - Align speech and video for TalkVerse: examples/s2v_talkverse.md
+      - Sample 3D medical image patches: examples/medical_monai.md
+      - Read CINIC-10 from Lance: examples/cinic10_lance.md
+      - Read Flickr8k images and captions: examples/flickr8k_clip.md
+      - Build batches for metric learning: examples/metric_learning.md
+      - Bucket images for diffusion training: examples/sd_kohya.md
+      - Evaluate multiple views of a video: examples/video_multiview.md
   - Performance: performance/index.md
   - Help:
       - FAQ and troubleshooting: help/faq.md

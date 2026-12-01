@@ -456,32 +456,33 @@ Calling `.audio()` after `.video()` adds the clip's own audio window, sample-acc
 
 ## Features with the clip
 
-Speech-driven video models condition each clip on features of its audio, such as wav2vec or Whisper embeddings,
-and other models on per-frame landmarks or masks. When those are precomputed, store them as one tensor per
-video, `[T, *row]` at a fixed rate, in a blob column, and call `.tensor()` after `.video()` with the rate.
-Each clip then gets the rows of its own time window, read with its media:
+Attach a tensor column to each clip with [`Pipeline.tensor`][forebay.Pipeline.tensor].
+Use a rate for features that change over time, such as speech embeddings. Omit the rate for a
+value shared by every clip from the video, such as a caption embedding.
 
 ```python
-pipe = (forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0))
-        .video(frames=81, fps=16, size=(480, 832))
-        .audio(rate=16000)                                    # the clip's waveform
-        .tensor("wav2vec", forebay.DType.FLOAT16, (1024,), rate=50))   # its embedding rows
+pipe = (
+    forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0))
+    .video(frames=81, fps=16, size=(480, 832))
+    .audio(rate=16000)
+    .tensor("wav2vec", forebay.DType.FLOAT16, (1024,), rate=50)
+    .tensor("caption_emb", forebay.DType.BFLOAT16, (512, 4096), ragged=True)
+    .to_torch("cuda:0")
+)
 ```
 
-`batch["wav2vec"]` is `[B, F, 1024]`, with `F = round(seconds * rate)` and `seconds` the clip's span
-(`frames / fps`, or `seconds=` with `stride=`). The window is rows `[round(start * rate), + F)`, where
-`start` is the clip's start in seconds (`batch["start"]`). Rows past the end of the tensor are zero, and
-`batch["wav2vec_len"]` counts the rows that are real. The bytes are copied as stored, so `dtype` and the row
-shape must be those of the tensor. [Priming](../concepts/priming.md) carries the column into the primed
-dataset, so the primed clips get the same windows.
+| Output | What one batch contains |
+|---|---|
+| `wav2vec` | Eight windows of 1,024-element vectors. Each window starts at feature row `round(start * 50)` and contains `round(81 / 16 * 50)` rows. |
+| `wav2vec_len` | The number of valid feature rows per clip. Positions past the end of the source contain zeros. |
+| `caption_emb` | Eight caption embeddings with space for 512 rows of 4,096 elements each. Every clip from the same video reads the same caption. |
+| `caption_emb_len` | The number of caption rows delivered for each item, up to 512. Short captions are zero-padded. |
 
-A column without a rate is delivered whole, from the start of the video's tensor: a precomputed caption
-embedding, for example. With `ragged=True` its shape is `(max_rows, *row)` and `batch[name + "_len"]` holds
-each item's rows. Several columns can follow one `.video()`:
-
-```python
-pipe = pipe.tensor("caption_emb", forebay.DType.BFLOAT16, (512, 4096), ragged=True)   # [B, 512, 4096]
-```
+`start` is the clip start in seconds. For feature windows sampled with a frame stride, supply
+`seconds` explicitly. The stored bytes determine the dtype and row shape, so use the values used
+when writing the column. [Priming](../concepts/priming.md) carries these columns into the prepared
+dataset. The [TalkVerse recipe](../examples/s2v_talkverse.md) combines video, synchronized audio
+and a variable-length caption embedding in a training batch.
 
 ## Limits
 

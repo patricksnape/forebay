@@ -131,24 +131,22 @@ class Shuffle(Option):
 
 
 class Last(Option):
-    """What `Plan.last` does with an epoch's last step when the epoch is not a multiple of the batch."""
+    """Choose how to finish an epoch when fewer than a full batch of samples remain."""
     WRAP = "wrap"
-    """The step is filled up, every batch is full: a classic plan carries on into the next epoch's first
-    items, a window plan repeats recently read items of the same epoch."""
+    """Fill the last batch with the first items of the next epoch. With a window plan, fill it by
+    repeating recently read items from the current epoch."""
     DROP = "drop"
-    """The last partial step is skipped: every batch is full and holds one epoch, but up to `batch - 1`
-    items sit out each epoch (a different few each epoch when shuffled)."""
+    """Drop the incomplete batch. This can omit up to `batch - 1` sample occurrences per epoch."""
     PARTIAL = "partial"
-    """The last step holds only the epoch's remaining items: its batch is smaller (on a data-parallel plan,
-    each rank gets its share of them, possibly none). Every item exactly once per epoch: exact
-    evaluation."""
+    """Deliver the remaining samples in a smaller batch. In a data-parallel plan, a rank can receive
+    zero samples in this final step."""
 
 
 @dataclass(frozen=True)
 class Runs:
     """`Plan.shuffle` spec: each batch is `batch / k` runs of `k` storage-adjacent items.
 
-    One read per run, which suits object stores.
+    Adjacent ranges within one storage object can share a read.
 
     Args:
         k: Items per run; at least 1.
@@ -249,16 +247,16 @@ def shuffle_from_wire(s: str) -> ShuffleSpec:
 
 
 class RulePolicy(Option):
-    """What a batch rule does with the uses a window cannot place.
+    """Choose how to handle a sample occurrence that would break a window plan's batch rule.
 
     Passed as `policy=` to a rule ([`forebay.Distinct`][forebay.Distinct] and the others).
     """
     CARRY = "carry"
-    """Carry them to later batches."""
+    """Defer the sample occurrence to a later batch."""
     RELAX = "relax"
-    """Relax the rule for them: they are placed in a batch that breaks it."""
+    """Allow the batch to break the rule to include the pending sample."""
     STRICT = "strict"
-    """Drop them."""
+    """Omit sample occurrences that cannot satisfy the rule."""
 
 
 class Multi(Option):

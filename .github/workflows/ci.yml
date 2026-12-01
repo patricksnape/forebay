@@ -86,7 +86,7 @@ jobs:
           python-version: "3.12"
       - name: The wheel, Python tests (GPU tests skip)
         run: |
-          pip install maturin pytest numpy
+          pip install maturin pytest numpy Pillow
           cd python && maturin build --release -o ../wheels && cd ..
           pip install wheels/*.whl
           # (the Lance tests: pylance, the optional forebay[lance] dependency)

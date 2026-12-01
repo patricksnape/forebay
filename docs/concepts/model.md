@@ -202,7 +202,7 @@ The keys of each lane:
 | lane | entries |
 |---|---|
 | `.image` | `image`, `label`, `crop`, `row`, `position`, `failures`, `skipped`; `flip`, `unit` (image clips), `bucket`, `image_size` (short-edge crops) when the options call for them |
-| `.video` | `video` (and `audio` with `.audio`), `label`, `row`, `position`, `start`, `frame`, `crop`, `unit`, `bucket`, `short`, `failures`, `skipped`, `replaced` |
+| `.video` | `video`, plus `audio` with `.audio` and each attached tensor with its `<name>_len` row counts (see [features with the clip](../guides/video.md#features-with-the-clip)), `label`, `row`, `position`, `start`, `frame`, `crop`, `unit`, `bucket`, `short`, `failures`, `skipped`, `replaced` |
 | `.audio` (no video) | `audio`, `length`, `row`, `position`, `bucket`, `failures` |
 | `.tensor` | one entry per named column, `row`, `position`, `failures` (`<name>_len` for ragged columns) |
 | `.patches` | `image` (the patches), `label`, `row`, `position`, `class`, `centre`, `start`, `failures` |

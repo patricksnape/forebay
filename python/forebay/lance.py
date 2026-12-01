@@ -91,7 +91,7 @@ def index(uri: str, blobs: Sequence[str] | None = None, columns: Sequence[str] |
         batch_rows: Rows per scan batch.
 
     Returns:
-        What was indexed.
+        An `Indexed` result. Read `result.manifest` for the manifest location and `result.rows` for the row count.
 
     Raises:
         ValueError: A media column is neither a blob column nor a plain binary column of a legacy data file.

@@ -50,7 +50,7 @@ ColumnType = Any
 
 
 class Writer:
-    """Write a dataset batch by batch; `finish` (or leaving the `with` block) writes the manifest.
+    """Write batches of rows to a dataset. Call `finish()` to publish its manifest, or use the writer as a context manager.
 
     Args:
         out: The dataset's directory or `s3://` prefix.
@@ -58,7 +58,7 @@ class Writer:
             missing values (None) is stored as float64 with NaN.
         endpoint: The object-store endpoint for an `s3://` output.
         group_rows: Rows per record batch of the media files.
-        file_mb: Size of each media file, MiB (about; files end on a row group).
+        file_mb: Target media file size in MiB. Forebay finishes the current row group before starting a new file.
         overwrite: Replace a dataset already at `out` (else that is an error).
         builder: Recorded in the manifest as the tool that wrote it.
         kinds: Blob column to its `forebay.Kind` (how lanes decode it), recorded in the manifest.

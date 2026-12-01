@@ -1,6 +1,6 @@
 # Getting started
 
-1. [Install](install.md) forebay from source. The build needs Rust and, for GPU decode, the CUDA toolkit.
-2. [Your first pipeline](first-pipeline.md) indexes a folder of JPEGs and trains from it.
-3. [Where batches go](outputs.md) delivers batches to PyTorch, JAX, any DLPack consumer, raw device
-   pointers or NumPy.
+1. [Install forebay](install.md) for CPython 3.12 or later and check which devices it can use.
+2. [Read your first batch](first-pipeline.md) from a folder of JPEG images. The example runs on the CPU with NumPy and includes a PyTorch variant for CUDA.
+3. [Choose an output](outputs.md) for PyTorch, JAX, NumPy or a DLPack consumer.
+4. [Train a model](../examples/train.md) with separate training and evaluation pipelines, then resume from a checkpoint.

@@ -11,7 +11,7 @@
 
     function command() {
       var gpu = state.os === "macos" ? "none" : state.gpu;
-      return "pip install " + (gpu === "none" ? "forebay" : '"forebay[' + gpu + ']"');
+      return "python -m pip install --find-links=./dist " + (gpu === "none" ? "forebay" : '"forebay[' + gpu + ']"');
     }
 
     function render() {
@@ -20,6 +20,7 @@
         var on = b.dataset.key === "gpu" && state.os === "macos" ? b.dataset.value === "none"
                                                                  : state[b.dataset.key] === b.dataset.value;
         b.classList.toggle("fb-on", on);
+        b.setAttribute("aria-pressed", String(on));
         b.disabled = off;
       });
       out.textContent = command();

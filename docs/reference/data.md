@@ -36,13 +36,19 @@
 
 ::: forebay.Kind
 
-::: forebay.kinds
+## Column kinds { #forebay.kinds }
+
+::: forebay.kinds.kinds
 
 ::: forebay.set_kinds
 
 ::: forebay.annotate
 
+::: forebay.annotations.Annotator
+
 ::: forebay.attributes
+
+::: forebay.annotations.Attributes
 
 ::: forebay.list_annotations
 
@@ -65,6 +71,16 @@
 ::: forebay.index.shards
 
 ::: forebay.index.tfrecord
+
+::: forebay.index.Bytes
+
+::: forebay.index.Str
+
+::: forebay.index.Int
+
+::: forebay.index.Float
+
+::: forebay.index.FloatList
 
 ::: forebay.index.lines
 

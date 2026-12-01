@@ -1,5 +1,7 @@
 # Diagnostics
 
+::: forebay.PipelineStats
+
 ::: forebay.explain.Report
 
 ::: forebay.explain.Finding
