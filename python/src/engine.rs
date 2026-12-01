@@ -1577,12 +1577,12 @@ impl ImagePlanner {
     }
 }
 
-/// VideoLane's configuration from the Python arguments (also its planner's).
-#[allow(clippy::too_many_arguments)]
 /// A tensor column per clip: (column, rows per second or None: from the row's start, rows per clip, dtype, shape
 /// of one row).
 type FeatArg = (String, Option<f64>, usize, String, Vec<i64>);
 
+/// VideoLane's configuration from the Python arguments (also its planner's).
+#[allow(clippy::too_many_arguments)]
 fn video_cfg(
     uri: &str,
     batch: usize,

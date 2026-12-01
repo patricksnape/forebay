@@ -391,7 +391,7 @@ mod tests {
             vec![15, 15, 15]
         );
         assert!(
-            area_shrink_rgb(&vec![77u8; 7 * 5 * 3], (7, 5), (3, 2))
+            area_shrink_rgb(&[77u8; 7 * 5 * 3], (7, 5), (3, 2))
                 .iter()
                 .all(|&v| v == 77)
         );
