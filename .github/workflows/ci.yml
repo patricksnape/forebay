@@ -146,7 +146,16 @@ jobs:
         run: |
           pip install maturin pytest numpy Pillow
           cd python && maturin build --release -o ../wheels && cd ..
-          pip install wheels/*.whl
+          # (Windows: Python does not search PATH for an extension's DLLs, so the wheel carries them, as the release
+          # wheel does: delvewheel, the release's repair command, and its check)
+          if [ "$RUNNER_OS" = Windows ]; then
+            pip install delvewheel
+            delvewheel repair --add-path C:/forebay-deps/bin -w wheels/repaired wheels/*.whl
+            python ci/release/check_wheel.py "wheels/repaired/*.whl"
+            pip install wheels/repaired/*.whl
+          else
+            pip install wheels/*.whl
+          fi
           cd "$RUNNER_TEMP" && python -m pytest -q "$GITHUB_WORKSPACE/python/tests"
 
   # Types: the Python layer passes mypy --strict (python/pyproject.toml); the extension's types are its stub.
