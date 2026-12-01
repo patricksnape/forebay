@@ -14,6 +14,13 @@ All notable changes to forebay are recorded here. The format follows
 - A batch rule met by fewer planned batches than its `min_share` is an error, not a warning.
 - Prime reports give sizes in B, KiB, MiB or GiB, whichever fits.
 
+### Fixed
+
+- Audio resampling (the audio lane and clip audio in the video lane) computes its filter taps once per rate pair
+  instead of at every output sample: a 4-second 48 kHz clip resamples about 25 times faster, so clip audio holds
+  the NVDEC session's worker for milliseconds rather than a fifth of a second. The output is unchanged to within
+  1e-6.
+
 ### Added
 
 - `min_share=` on `Distinct`, `Homogeneous` and `PerBatch`: the share of planned batches that must meet the rule
