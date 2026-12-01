@@ -188,4 +188,4 @@ jobs:
       - run: ruff format --check docs/snippets zoo && ruff check docs/snippets zoo
       # The site builds with no warnings. mkdocstrings reads the source and _forebay.pyi statically: no build of
       # the extension. (The code examples, docs/snippets, run in python/tests/test_docs_snippets.py on a GPU.)
-      - run: pip install mkdocs-material "mkdocstrings[python]" && mkdocs build --strict
+      - run: pip install -r docs/requirements.txt && mkdocs build --strict

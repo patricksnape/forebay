@@ -71,13 +71,26 @@ pipx run cibuildwheel --platform linux --archs x86_64 --output-dir dist python  
 ## Cutting a release
 
 1. Set the version in `Cargo.toml`, in `[workspace.package]` and in the `forebay-*` entries of
-   `[workspace.dependencies]`, and commit.
+   `[workspace.dependencies]`. In `CHANGELOG.md`, rename `[Unreleased]` to `[<version>] - <date>`, using the PEP 440
+   version (`0.1.0rc2`), start a new empty `[Unreleased]` above it, and update the compare links at the end. Commit.
+   The release workflow refuses a final or pre-release tag whose version has no notes.
 2. For a dry run, optionally run the workflow by hand (Actions > release > Run workflow). Pull requests
    that touch the release machinery also run it.
 3. Tag and push with `git tag v0.1.0 && git push origin v0.1.0`.
 4. When every artefact has built, approve the `pypi` and `crates-io` deployments on the run's page. The uploads
    wait until you do.
-5. Check the draft GitHub release, then publish it.
+5. Check the draft GitHub release, then publish it. Its notes are the version's `CHANGELOG.md` section, and a
+   pre-release is marked as one, so it never shows as the latest release.
+
+## Documentation
+
+Read the Docs builds the site from `.readthedocs.yaml`, at https://forebay.readthedocs.io: `latest` from `main`, a
+version for each release tag, and `stable` for the newest final release. It rebuilds on every push and tag through
+its GitHub webhook, so the release workflow has no documentation job. The build is the strict build CI runs, from
+`docs/requirements.txt`.
+
+To set it up once: import the repository at readthedocs.org (signed in with GitHub), keep the project name
+`forebay`, and add an automation rule that activates new tags matching `^v` as versions.
 
 ## Switching publishing on
 

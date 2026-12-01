@@ -42,7 +42,10 @@ jobs:
         run: |
           # (final and pre: PyPI + crates.io; dev, or not a tag: nothing is published)
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            echo "channel=$(python ci/release/check_version.py --channel "$GITHUB_REF_NAME")" >> "$GITHUB_OUTPUT"
+            channel=$(python ci/release/check_version.py --channel "$GITHUB_REF_NAME")
+            # (a release needs its notes: its CHANGELOG.md section, checked before anything is built)
+            if [ "$channel" != dev ]; then python ci/release/release_notes.py "$GITHUB_REF_NAME" --check; fi
+            echo "channel=$channel" >> "$GITHUB_OUTPUT"
           else
             echo "channel=none" >> "$GITHUB_OUTPUT"
           fi
@@ -184,16 +187,25 @@ jobs:
   # A draft GitHub release with every artefact attached (published by hand after review).
   github:
     needs: [version, sdist, wheels, wheels-windows]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') && contains(fromJSON('["final", "pre"]'), needs.version.outputs.channel)
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           pattern: "{sdist,wheel-*}"
           path: dist
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"
+      # (the notes are the tag's CHANGELOG.md section; a pre-release is marked as one, so it never shows as the latest)
+      - run: |
+          python3 ci/release/release_notes.py "$GITHUB_REF_NAME" > notes.md
+          pre=(); [ "$CHANNEL" = pre ] && pre=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag "${pre[@]}" --title "forebay ${GITHUB_REF_NAME#v}" \
+            --notes-file notes.md --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ needs.version.outputs.channel }}

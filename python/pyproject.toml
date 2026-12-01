@@ -12,6 +12,12 @@ dynamic = ["version"]
 dependencies = ["numpy"]
 classifiers = ["Programming Language :: Rust", "Programming Language :: Python :: Implementation :: CPython"]
 
+
+[project.urls]
+Documentation = "https://forebay.readthedocs.io"
+Source = "https://github.com/patricksnape/forebay"
+Changelog = "https://forebay.readthedocs.io/en/latest/help/changelog/"
+Issues = "https://github.com/patricksnape/forebay/issues"
 [project.optional-dependencies]
 test = ["pytest"]
 # Lance datasets indexed in place (forebay.lance) and the zoo's Lance entries.

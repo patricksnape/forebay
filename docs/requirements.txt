@@ -1,0 +1,6 @@
+# The documentation build (Read the Docs, CI and local `mkdocs serve`). mkdocstrings reads the Python sources and
+# python/forebay/_forebay.pyi statically, so the site builds without compiling the extension.
+mkdocs>=1.6,<2
+mkdocs-material==9.8.2
+mkdocstrings==1.0.8
+mkdocstrings-python==2.0.11

@@ -1,23 +1,24 @@
 <div align="center">
 <p align="center">
 
-<img src="docs/assets/forebay-wordmark.png" alt="Forebay" width="420"/>
+<img src="https://raw.githubusercontent.com/patricksnape/forebay/main/docs/assets/forebay-wordmark.png" alt="Forebay" width="420"/>
 
 **Fast, framework-agnostic data loading for GPU training on multimodal data.**<br/>
 Images, video, audio, tensors and volumes, read in place from local disks or object stores.<br/>
 Every read planned before training starts.
 
-[Documentation](docs/index.md) •
-[Install](docs/getting-started/install.md) •
+[Documentation](https://forebay.readthedocs.io/en/latest/) •
+[Install](https://forebay.readthedocs.io/en/latest/getting-started/install/) •
 [Quickstart](#quickstart) •
-[Examples](docs/examples/index.md) •
-[Benchmarks](docs/performance/index.md)
+[Examples](https://forebay.readthedocs.io/en/latest/examples/) •
+[Benchmarks](https://forebay.readthedocs.io/en/latest/performance/)
 
 [![PyPI](https://img.shields.io/pypi/v/forebay?include_prereleases&label=PyPI)](https://pypi.org/project/forebay/)
+[![Docs](https://readthedocs.org/projects/forebay/badge/?version=latest)](https://forebay.readthedocs.io)
 [![crates.io](https://img.shields.io/crates/v/forebay-engine?label=crates.io)](https://crates.io/crates/forebay-engine)
 [![Python](https://img.shields.io/badge/python-3.12%2B-blue)](https://pypi.org/project/forebay/)
 [![CI](https://github.com/patricksnape/forebay/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/patricksnape/forebay/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
+[![License](https://img.shields.io/badge/license-Apache--2.0-green)](https://github.com/patricksnape/forebay/blob/main/LICENSE)
 
 </p>
 </div>
@@ -54,7 +55,7 @@ once in pinned memory, decodes on the GPU where it can, and hands batches to PyT
 
 ## Benchmarks
 
-Each entry in the [loader zoo](docs/examples/index.md) reproduces a published training recipe's input pipeline,
+Each entry in the [loader zoo](https://forebay.readthedocs.io/en/latest/examples/) reproduces a published training recipe's input pipeline,
 checks forebay's batches against the original loader's, and measures both. Samples per second, against the original
 loader at its best `num_workers`, and forebay's best path for the recipe (as-is or primed):
 
@@ -70,7 +71,7 @@ loader at its best `num_workers`, and forebay's best path for the recipe (as-is 
 | Speech recognition with Lhotse (budget batches) | 1,030/s | 2,613/s | **x2.5** |
 
 Measured on one RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads), with the data in the page cache.
-[Performance](docs/performance/index.md) has every entry, with memory, time to the first batch and what limits each
+[Performance](https://forebay.readthedocs.io/en/latest/performance/) has every entry, with memory, time to the first batch and what limits each
 one.
 
 ## Install
@@ -82,7 +83,7 @@ pip install --pre "forebay[cu12]"      # with NVIDIA's nvJPEG and nvCOMP runtime
 
 CPython 3.12 or newer on Linux or Windows. Without an NVIDIA GPU, pipelines run on the CPU with `to_numpy()` or
 `to_torch("cpu")`; only GPU-specific options such as NVDEC need one. See
-[Install](docs/getting-started/install.md) and [Building from source](docs/development/building.md).
+[Install](https://forebay.readthedocs.io/en/latest/getting-started/install/) and [Building from source](https://forebay.readthedocs.io/en/latest/development/building/).
 
 ## Quickstart
 
@@ -120,23 +121,23 @@ print(pipe.plan_view(steps=200).summary())   # rows, bytes and requests per step
 pipe.explain()                               # after iterating: what limited the loader, and what to change
 ```
 
-[Read your first batch](docs/getting-started/first-pipeline.md) walks through this in detail, and
-[Migrating from PyTorch](docs/guides/migrate-pytorch.md) maps a `DataLoader` onto a pipeline.
+[Read your first batch](https://forebay.readthedocs.io/en/latest/getting-started/first-pipeline/) walks through this in detail, and
+[Migrating from PyTorch](https://forebay.readthedocs.io/en/latest/guides/migrate-pytorch/) maps a `DataLoader` onto a pipeline.
 
 ## Where to go next
 
 | | |
 |---|---|
-| [Getting data in](docs/guides/ingest.md) | indexing files, shards, records, Lance datasets and videos in place |
-| [Images](docs/guides/images.md), [Video](docs/guides/video.md), [Audio](docs/guides/audio.md), [Tensors](docs/guides/tensors.md) | the lanes, and what each batch contains |
-| [Augmentation](docs/guides/augment.md) | GPU-native augmentation and joint geometric transforms |
-| [Sampling and balance](docs/concepts/sampling.md), [Shuffling and IO cost](docs/concepts/shuffle.md) | weights, mixtures, rules, and what each order reads |
-| [Priming](docs/concepts/priming.md), [Reuse and caching](docs/concepts/reuse.md) | laying data out for the plan, and every level of reuse |
-| [Explain and check](docs/concepts/explain.md), [Tuning](docs/concepts/tuning.md) | finding the limit, and measuring settings for a machine |
-| [Design](docs/concepts/design.md) | why forebay works the way it does |
+| [Getting data in](https://forebay.readthedocs.io/en/latest/guides/ingest/) | indexing files, shards, records, Lance datasets and videos in place |
+| [Images](https://forebay.readthedocs.io/en/latest/guides/images/), [Video](https://forebay.readthedocs.io/en/latest/guides/video/), [Audio](https://forebay.readthedocs.io/en/latest/guides/audio/), [Tensors](https://forebay.readthedocs.io/en/latest/guides/tensors/) | the lanes, and what each batch contains |
+| [Augmentation](https://forebay.readthedocs.io/en/latest/guides/augment/) | GPU-native augmentation and joint geometric transforms |
+| [Sampling and balance](https://forebay.readthedocs.io/en/latest/concepts/sampling/), [Shuffling and IO cost](https://forebay.readthedocs.io/en/latest/concepts/shuffle/) | weights, mixtures, rules, and what each order reads |
+| [Priming](https://forebay.readthedocs.io/en/latest/concepts/priming/), [Reuse and caching](https://forebay.readthedocs.io/en/latest/concepts/reuse/) | laying data out for the plan, and every level of reuse |
+| [Explain and check](https://forebay.readthedocs.io/en/latest/concepts/explain/), [Tuning](https://forebay.readthedocs.io/en/latest/concepts/tuning/) | finding the limit, and measuring settings for a machine |
+| [Design](https://forebay.readthedocs.io/en/latest/concepts/design/) | why forebay works the way it does |
 
-To browse the documentation locally, run `pip install mkdocs-material "mkdocstrings[python]" && mkdocs serve` and
-open http://127.0.0.1:8000.
+The documentation is at https://forebay.readthedocs.io, with a version for each release. To browse it locally,
+run `pip install -r docs/requirements.txt && mkdocs serve` and open http://127.0.0.1:8000.
 
 ## Repository layout
 
@@ -163,9 +164,9 @@ pip install -e ./python                      # builds the extension with maturin
 FOREBAY_GPU_TESTS=1 pytest python/tests      # the Python suite, including the GPU tests
 ```
 
-[Building from source](docs/development/building.md) lists the system dependencies, and
-[Releasing](docs/development/release.md) covers versions and publishing.
+[Building from source](https://forebay.readthedocs.io/en/latest/development/building/) lists the system dependencies, and
+[Releasing](https://forebay.readthedocs.io/en/latest/development/release/) covers versions and publishing.
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Apache-2.0. See [LICENSE](https://github.com/patricksnape/forebay/blob/main/LICENSE) and [NOTICE](https://github.com/patricksnape/forebay/blob/main/NOTICE).

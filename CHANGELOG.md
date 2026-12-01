@@ -1,0 +1,54 @@
+# Changelog
+
+All notable changes to forebay are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[PEP 440](https://peps.python.org/pep-0440/) on PyPI and [SemVer](https://semver.org/) on crates.io
+(`0.1.0rc1` is `0.1.0-rc.1`). Each release's section is also its GitHub release notes.
+
+## [Unreleased]
+
+### Added
+
+- Wheels for Linux (x86_64, aarch64), macOS (arm64) and Windows (x64), built and checked by the release workflow.
+- Continuous integration on macOS and Windows: the native dependencies, the Rust tests and the Python suite on the
+  CPU paths, beside the Linux CUDA build.
+- Hosted documentation at https://forebay.readthedocs.io, versioned per release.
+
+### Changed
+
+- The public API reference is rewritten in plain prose throughout: what each call does first, defaults and units as
+  sentences, tables for options and columns.
+- Release candidates are full releases, to PyPI and crates.io; pip and cargo install them only when asked. Dev tags
+  build and check everything and publish nothing.
+- Each upload waits for the maintainer's approval in the `pypi` and `crates-io` environments.
+
+### Fixed
+
+- macOS: `forebay.host.available_ram_bytes()` and `rss_bytes()` reported 0, so `forebay.tune`'s RAM budget did not
+  apply. They now come from the Mach VM and task statistics.
+- Linux aarch64: `forebay-cuda` did not compile (`c_char` is unsigned there).
+- `geometric.apply_reference` reports an invalid role before it needs PyTorch.
+
+## [0.1.0rc1] - 2026-12-01
+
+The first release candidate, published to reserve the names: `forebay` on PyPI (a source distribution) and the 14
+`forebay-*` crates on crates.io.
+
+### Added
+
+- The planner: every read of a run decided up front from a seed, deterministic and resumable on any number of GPUs,
+  with weights, mixtures, balance and batch rules, window plans and explicit orders.
+- Lanes for images (CPU or GPU JPEG decode, lossless FBZC on the GPU), video (NVDEC, CPU and hybrid decode), audio,
+  tensors, 3D volume patches and Python stages, delivered to PyTorch, JAX, NumPy or any DLPack consumer.
+- GPU-native augmentation with torchvision and timm semantics, joint geometric transforms for masks, flow, points
+  and boxes, Mixup, YOLO Mosaic and landmark heatmaps.
+- Indexing of data where it is (files, WebDataset shards, TFRecords, JSONL, Lance datasets, videos) into a manifest
+  of byte ranges, on local disks and object stores.
+- Priming: a copy of a dataset laid out and encoded for the pipeline that reads it, on one machine or sharded across
+  many.
+- `plan_view`, `check`, `tradeoffs`, `explain`, `ceiling` and `tune` to inspect a plan, find what limits a run and
+  measure settings.
+- Clip audio and tensor columns in sync with the frames shown; per-clip feature windows and whole-row tensors.
+
+[Unreleased]: https://github.com/patricksnape/forebay/compare/1e08e9c...HEAD
+[0.1.0rc1]: https://pypi.org/project/forebay/0.1.0rc1/
