@@ -52,6 +52,26 @@
   margin: 0.25rem 0.2rem;
 }
 
+/* The hero's buttons stay on one row; on a phone they shrink rather than wrap. */
+.fb-hero p:has(> .md-button) {
+  display: flex;
+  flex-wrap: nowrap;
+  justify-content: center;
+  gap: 0.4rem;
+}
+
+.fb-hero p:has(> .md-button) .md-button {
+  margin: 0.25rem 0;
+  white-space: nowrap;
+}
+
+@media screen and (max-width: 30em) {
+  .fb-hero p:has(> .md-button) .md-button {
+    padding: 0.5em 0.9em;
+    font-size: 0.7rem;
+  }
+}
+
 .md-typeset .md-button--primary {
   background-color: var(--fb-teal-dark);
   border-color: var(--fb-teal-dark);

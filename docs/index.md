@@ -99,6 +99,15 @@ of the design follows from knowing the future.
 - **Exact resume and reproducibility.** To resume, ask for step `s`. The global batches are the same on 1
   or 64 GPUs, and the same seed gives the same batches on any machine.
 
+## Prime data for repeated runs
+
+If a batch draws 64 images from 64 separate files, forebay can start those reads early, but it still has to
+open each file. Priming writes a separate copy in which the images the pipeline reads together are grouped
+into larger files. It can also resize the images once, so each epoch has fewer pixels to decode.
+
+Start with the original data. If `pipe.explain()` shows that small reads or image decoding are holding up
+training, consider priming before a long run. The [Priming guide](concepts/priming.md) shows how.
+
 ## Design goals
 
 | goal | how |
