@@ -13,7 +13,7 @@ SemVer in `Cargo.toml` (`0.1.0-rc.1`). The tag's channel decides what it publish
 | Tag | Channel | Publishes |
 |---|---|---|
 | `v0.1.0` | final | PyPI and crates.io |
-| `v0.1.0rc1`, `v0.1.0a1`, `v0.1.0b1` | pre | PyPI only, so a release candidate tests the real deployment; pip installs it only with `--pre` or an exact version |
+| `v0.1.0rc1`, `v0.1.0a1`, `v0.1.0b1` | pre | PyPI and crates.io, so a release candidate is a full release; pip installs it only with `--pre`, and cargo only for a requirement that names the pre-release |
 | `v0.1.0.dev0`, `v0.1.0rc1.dev2` | dev | nothing: the workflow builds and checks every artefact |
 
 `ci/release/check_version.py` checks the tag against `Cargo.toml` and prints its channel.
@@ -26,7 +26,7 @@ SemVer in `Cargo.toml` (`0.1.0-rc.1`). The tag's channel decides what it publish
 | `wheels` | one abi3 wheel per platform, built by [cibuildwheel](https://cibuildwheel.pypa.io) |
 | `wheels-windows` | the Windows wheel, built after `wheels` because it embeds the Triton PTX from the Linux x86_64 job |
 | `pypi` | uploads the wheels and sdist, with trusted publishing |
-| `crates` | `cargo publish --workspace`, with trusted publishing |
+| `crates` | the workspace crates in dependency order (`ci/release/publish_crates.py`, which skips versions already published, so a rerun finishes an interrupted release), with trusted publishing |
 | `github` | a draft GitHub release with every artefact attached |
 
 | wheel | build | image |

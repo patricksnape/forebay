@@ -12,7 +12,8 @@ Python package's version is read from the extension crate by maturin (`dynamic =
 The channel decides what a tag publishes:
 
 - `final` (`v0.1.0`): PyPI and crates.io;
-- `pre` (`v0.1.0rc1`, `a`, `b`): PyPI only, where pip installs it only with `--pre`;
+- `pre` (`v0.1.0rc1`, `a`, `b`): the same full release, which pip installs only with `--pre` and cargo only for a
+  requirement that names the pre-release;
 - `dev` (any `.devN`, such as `v0.1.0.dev0` or `v0.1.0rc1.dev2`): nothing; the workflow builds and checks it.
 """
 from __future__ import annotations
