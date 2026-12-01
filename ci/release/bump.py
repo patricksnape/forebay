@@ -10,7 +10,7 @@ It updates, in one step:
 - `Cargo.lock`: the workspace crates' entries only (`cargo update --workspace`);
 - `CHANGELOG.md`, for a final or pre-release: `[Unreleased]` becomes `[<version>] - <date>`, a new empty
   `[Unreleased]` goes above it, and the compare links at the end follow. It refuses an empty `[Unreleased]`: a
-  release needs notes. A dev version leaves the changelog alone, since it publishes nothing;
+  release needs notes. A dev version leaves the changelog alone, since it goes to TestPyPI only;
 - the example output in `docs/getting-started/install.md`, which prints the version.
 
 It then checks the result with check_version.py and, for a final or pre-release, release_notes.py. Nothing is

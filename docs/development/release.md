@@ -18,8 +18,9 @@ process; the sections after it describe the machinery.
   the branch's ruleset requires.
 - **Every release has notes.** The workflow refuses a final or pre-release tag whose version has no
   `CHANGELOG.md` section.
-- **To test the release machinery itself, use a dev tag** (`vX.Y.Z.devN`) or a manual run of the workflow. Both
-  build and check everything and publish nothing.
+- **To test the release machinery itself, use a dev tag** (`vX.Y.Z.devN`), which builds and checks everything and
+  uploads to TestPyPI only, or a manual run of the workflow, which builds and checks everything and uploads
+  nothing.
 
 ## Runbook
 
@@ -62,6 +63,9 @@ When a release candidate has been verified and used without a blocking problem, 
   --dry-run` reports every one as already published.
 - **Documentation**: Read the Docs lists the tag as a version, and its build succeeded.
 - **GitHub**: the draft release has the notes and the artefacts.
+- **A dev tag**: TestPyPI lists the version, and it installs from there in a clean environment with
+  `pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ forebay==X.Y.Z.devN`
+  (the extra index supplies numpy, which TestPyPI does not carry).
 
 ### When something goes wrong
 
@@ -85,7 +89,7 @@ SemVer in `Cargo.toml` (`0.1.0-rc.1`). The tag's channel decides what it publish
 |---|---|---|
 | `v0.1.0` | final | PyPI and crates.io |
 | `v0.1.0rc1`, `v0.1.0a1`, `v0.1.0b1` | pre | PyPI and crates.io, so a release candidate is a full release; pip installs it only with `--pre`, and cargo only for a requirement that names the pre-release |
-| `v0.1.0.dev0`, `v0.1.0rc1.dev2` | dev | nothing: the workflow builds and checks every artefact |
+| `v0.1.0.dev0`, `v0.1.0rc1.dev2` | dev | TestPyPI only, with no approval step: it tests the upload, the package page and installing from an index, without reaching PyPI. No crates (crates.io has no test registry) and no GitHub release |
 
 `ci/release/check_version.py` checks the tag against `Cargo.toml` and prints its channel.
 
@@ -155,9 +159,11 @@ Do this once, before the first release.
 
 - **PyPI.** Register a trusted publisher for the project, with owner `patricksnape`, repository `forebay`,
   workflow `release.yml` and environment `pypi`.
+- **TestPyPI.** The same at test.pypi.org, with environment `testpypi`, as a pending publisher until the first
+  dev tag creates the project there.
 - **crates.io.** Publish the first version of each crate by hand, because crates.io configures trusted
   publishing per existing crate. Then add the trusted publisher for workflow `release.yml` and environment
   `crates-io`.
-- **GitHub.** Create the environments `pypi` and `crates-io`, each deployable only from tags matching `v*`,
-  and add yourself as a required reviewer of each. A release tag then builds and checks everything, and each
-  upload waits for that approval on the run's page.
+- **GitHub.** Create the environments `pypi`, `testpypi` and `crates-io`, each deployable only from tags matching
+  `v*`, and add yourself as a required reviewer of `pypi` and `crates-io`. A release tag then builds and checks
+  everything, and each upload waits for that approval on the run's page.

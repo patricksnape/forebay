@@ -1,10 +1,11 @@
 name: release
 # Tag-driven release: push a tag `v<version>` (the root Cargo.toml's [workspace.package] version; PEP 440
 # pre-releases such as v0.1.0rc1 are released in full, to PyPI and crates.io, where pip and cargo pick them only when
-# asked for (pip --pre; an explicit "=0.1.0-rc.1" requirement); dev tags such as v0.1.0.dev0 publish nothing:
+# asked for (pip --pre; an explicit "=0.1.0-rc.1" requirement); dev tags such as v0.1.0.dev0 go to TestPyPI only:
 # ci/release/check_version.py classifies the tag). Every run builds,
-# tests and checks every artefact. Uploads use trusted publishing (no tokens) from the `pypi` and `crates-io`
-# environments, which deploy only from v* tags and wait for a required reviewer's approval.
+# tests and checks every artefact. Uploads use trusted publishing (no tokens) from the `pypi`, `crates-io` and
+# `testpypi` environments, which deploy only from v* tags; `pypi` and `crates-io` also wait for a required reviewer's
+# approval.
 # workflow_dispatch runs the same build as a dry run (nothing is published); so does a pull request that touches
 # the release machinery. Wheels are built by cibuildwheel from python/pyproject.toml's [tool.cibuildwheel]: run the
 # same build locally with `pipx run cibuildwheel --platform linux python` (Docker; nothing else to install). Maintainer notes: docs/development/release.md.
@@ -40,7 +41,7 @@ jobs:
           python-version: "3.12"
       - id: v
         run: |
-          # (final and pre: PyPI + crates.io; dev, or not a tag: nothing is published)
+          # (final and pre: PyPI + crates.io; dev: TestPyPI; not a tag: nothing is published)
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             channel=$(python ci/release/check_version.py --channel "$GITHUB_REF_NAME")
             # (a release needs its notes: its CHANGELOG.md section, checked before anything is built)
@@ -145,12 +146,14 @@ jobs:
           name: wheel-windows-AMD64
           path: dist/*.whl
 
+  # PyPI for final and pre-releases; TestPyPI for dev tags, which tests the upload itself (trusted publishing, the
+  # metadata, pip installing from an index) without reaching PyPI.
   pypi:
     needs: [version, sdist, wheels, wheels-windows]
-    if: startsWith(github.ref, 'refs/tags/v') && contains(fromJSON('["final", "pre"]'), needs.version.outputs.channel)
+    if: startsWith(github.ref, 'refs/tags/v') && needs.version.outputs.channel != 'none'
     runs-on: ubuntu-24.04
     environment:
-      name: pypi
+      name: ${{ needs.version.outputs.channel == 'dev' && 'testpypi' || 'pypi' }}
     permissions:
       id-token: write
     steps:
@@ -163,6 +166,7 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
         with:
           skip-existing: true
+          repository-url: ${{ needs.version.outputs.channel == 'dev' && 'https://test.pypi.org/legacy/' || 'https://upload.pypi.org/legacy/' }}
 
   # The Rust crates, in dependency order (ci/release/publish_crates.py, with cargo publish --no-verify: the CUDA crates
   # need the CUDA toolkit and native deps to build, which the ci workflow's engine job checks on every commit).

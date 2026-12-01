@@ -7,6 +7,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Dev tags (`vX.Y.Z.devN`) upload to TestPyPI, to test the upload and installing from an index without reaching
+  PyPI. Release candidates and final releases still go to PyPI and crates.io.
+
 ## [0.1.0rc2] - 2026-12-01
 
 ### Added
