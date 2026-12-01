@@ -58,7 +58,7 @@ class Category:
 
 @dataclass(frozen=True)
 class Numeric:
-    """A column of numbers (float64); NaN is missing."""
+    """An attribute of float64 numbers. NaN marks a missing value."""
 
 
 @dataclass(frozen=True)
@@ -178,21 +178,21 @@ def _codes(values: Sequence[Hashable | None]) -> tuple[I32, list[Hashable]]:
 
 @dataclass
 class Annotator:
-    """Builds one new version of an annotation set (see the module docs).
+    """Build one new version of an annotation set. Create one with [`forebay.annotate`][forebay.annotate].
 
-    Columns are aligned to the dataset's rows as they are added; nothing is written until `commit()`. Make
-    one with [`forebay.annotate`][forebay.annotate].
+    Columns are aligned to the dataset's rows as they are added, and nothing is written until `commit()`. The
+    `forebay.annotations` module describes annotation sets and their versions.
 
     Args:
         ds: The dataset or pack to annotate.
         name: The set's name.
-        key: The row-key column. `None`: `source`, else `id`.
-        columns: Column name to `(AttrKind, per-row values)`; filled by the `from_*` methods.
-        intervals: `(row, start, end, {attr: value})` per interval; filled by `from_table(start=, end=)`.
-        interval_kinds: Interval column name to its `AttrKind`.
+        key: The row-key column. `None` uses `source`, or `id` when there is no `source`.
+        columns: Each column's name mapped to `(AttrKind, values per row)`. The `from_*` methods fill it.
+        intervals: `(row, start, end, {attribute: value})` for each interval. `from_table(start=, end=)` fills it.
+        interval_kinds: Each interval column's name mapped to its `AttrKind`.
 
     Raises:
-        ValueError: The dataset is read-only (`http`), or the key column has duplicate values.
+        ValueError: The dataset is read-only, as over `http`, or the key column has duplicate values.
     """
 
     ds: _Ds

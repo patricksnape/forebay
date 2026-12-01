@@ -17,18 +17,19 @@ MIN_COMPUTE_CAPABILITY = (7, 5)
 
 @dataclass(frozen=True)
 class Gpu:
-    """One GPU and what forebay can do on it.
+    """One GPU, and what Forebay can do on it.
 
     Attributes:
-        index: The CUDA device index (as `to_torch(index)` takes it).
+        index: The CUDA device index, as `to_torch(index)` takes it.
         name: The GPU's name.
         compute_capability: `(major, minor)`.
-        memory_gb: Device memory, GB.
-        supported: The built-in kernels run on it (compute capability 7.5 or newer).
-        jpeg: The `forebay.Jpeg` decoders available on it (`HARDWARE` only on GPUs with a JPEG engine).
-        decompress: The `forebay.Decompress` paths available on it (`GPU`: nvCOMP is installed).
-        video: The `forebay.VideoDecode` paths available on it (`NVDEC` / `HYBRID`: the driver's decoder loads).
-        problems: Why an option is missing (a library that did not load, and how to install it).
+        memory_gb: The device memory, in GB.
+        supported: Whether the built-in kernels run on it, which needs compute capability 7.5 or newer.
+        jpeg: The `forebay.Jpeg` decoders available on it. `HARDWARE` needs a GPU with a JPEG engine.
+        decompress: The `forebay.Decompress` paths available on it. `GPU` needs nvCOMP to be installed.
+        video: The `forebay.VideoDecode` paths available on it. `NVDEC` and `HYBRID` need the driver's decoder to
+            load.
+        problems: Why an option is missing: a library that did not load, and how to install it.
     """
 
     index: int
@@ -44,16 +45,17 @@ class Gpu:
 
 @dataclass(frozen=True)
 class Capabilities:
-    """What this install can do here (see `capabilities()`).
+    """What this installation of Forebay can do on this machine, as `capabilities()` reports it.
 
     Attributes:
-        version: forebay's version.
-        nvidia: This platform can drive NVIDIA GPUs (Linux and Windows; not macOS).
-        driver: An NVIDIA driver loads (`False`: the GPU paths are unavailable, the CPU paths work).
+        version: Forebay's version.
+        nvidia: Whether this platform can drive NVIDIA GPUs: Linux and Windows can, macOS cannot.
+        driver: Whether an NVIDIA driver loads. Without one, the GPU paths are unavailable and the CPU paths still
+            work.
         gpus: The visible GPUs.
-        cores: CPU cores this process may use (`forebay.host.cores()`).
-        optional: Optional packages and programs: name to whether it is installed (`torch`, `jax`, `pyarrow`,
-            `triton` for your own kernels, `ffmpeg` for x264 re-encodes).
+        cores: The CPU cores this process may use, as `forebay.host.cores()` reports them.
+        optional: Each optional package or program mapped to whether it is installed: `torch`, `jax`, `pyarrow`,
+            `triton` for your own kernels, and `ffmpeg` for x264 re-encodes.
         problems: Why the GPU paths are unavailable, when they are.
     """
 

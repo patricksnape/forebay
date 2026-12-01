@@ -298,7 +298,7 @@ def _code_of(attrs: AttrsLike, attr: str, name: object) -> int:
 
 
 class Term:
-    """A weight term; terms multiply (`a * b`)."""
+    """A weight term. Terms combine by multiplication, as in `a * b`."""
 
     @property
     def absolute(self) -> bool:
@@ -348,22 +348,23 @@ class Product(Term):
 
 @dataclass
 class Balance(Term):
-    """Weight rows by group size, so groups are drawn more evenly.
+    """Weight rows by the size of their group, so that groups are drawn more evenly.
 
-    A row's weight is `n_g ** (alpha - 1)` for its group of size `n_g`, so group g's share of uses is
-    ~ `n_g ** alpha`. Tags (several groups per sample): `multi=forebay.Multi.RAREST` uses the sample's rarest
-    tag; `forebay.Multi.SUM` sums over its tags (mmdet3d CBGSDataset: every class gets an equal share of draws
-    spread over the samples that contain it, so a sample counts once per class it holds; samples without
-    tags get 0).
+    A row in a group of `n_g` rows gets weight `n_g ** (alpha - 1)`, so the group's share of the uses is about
+    `n_g ** alpha`. For a tags attribute, where a sample can belong to several groups, `multi` decides the weight.
+    With `forebay.Multi.RAREST`, the sample's rarest tag is used. With `forebay.Multi.SUM`, the weights of all of its
+    tags are added, as in mmdet3d's `CBGSDataset`: every class gets an equal share of the draws, spread over the
+    samples that contain it, so a sample counts once for each class it holds, and a sample without tags gets
+    weight 0.
 
     Args:
-        attr: The attribute to balance over (a category, tags, or integer-valued numeric).
-        alpha: The exponent on group size. 0: every group equally often; 1: as stored; 0.5: temperature
-            sampling.
-        multi: How a tags attribute gives one weight per sample: [`forebay.Multi`][forebay.Multi].
+        attr: The attribute to balance over: a category, tags, or an integer-valued number.
+        alpha: The exponent on group size. 0 draws every group equally often, 1 keeps the stored proportions, and
+            0.5 is temperature sampling.
+        multi: How a tags attribute gives each sample one weight: a [`forebay.Multi`][forebay.Multi].
 
     Raises:
-        TypeError: `multi` is not an `forebay.Multi` member.
+        TypeError: `multi` is not a `forebay.Multi` member.
     """
     attr: str
     alpha: float = 0.0
@@ -459,15 +460,16 @@ class Mixture(Term):
 
 @dataclass
 class RepeatFactor(Term):
-    """LVIS repeat-factor sampling (Gupta et al.; detectron2 RepeatFactorTrainingSampler).
+    """Repeat rows that contain rare categories, as LVIS repeat-factor sampling does (Gupta et al.).
 
-    A row is repeated `r = max over its categories of max(1, sqrt(thresh / f(c)))` times per epoch, `f(c)`
-    the share of rows with category `c`. Absolute: rare rows are added, not traded against others, so
-    an epoch holds `sum(r)` uses (as detectron2's).
+    This matches detectron2's `RepeatFactorTrainingSampler`. A row is used `r` times per epoch, where `r` is the
+    largest, over the row's categories `c`, of `max(1, sqrt(thresh / f(c)))`, and `f(c)` is the share of rows that
+    contain category `c`. The repeats are added, not traded against other rows, so an epoch holds `sum(r)` uses, as
+    in detectron2.
 
     Args:
         attr: The category or tags attribute.
-        thresh: The frequency threshold: categories rarer than this are repeated.
+        thresh: The frequency threshold. Categories rarer than this are repeated.
     """
     attr: str
     thresh: float = 0.001

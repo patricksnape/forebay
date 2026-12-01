@@ -285,7 +285,7 @@ class Tuning:
                 raise TypeError("forebay.Tuning(text=): {output name: forebay.tuning.Text(...)}")
 
     def get(self, knob: str) -> Any:
-        """Return the value of `knob` (`"loader.threads"`, `"text.caption.workers"`); `None` when unset."""
+        """Return the value of `knob`, named like `"loader.threads"` or `"text.caption.workers"`, or `None` when it is not set."""
         parts = knob.split(".")
         if parts[0] == "text":
             t = self.text.get(parts[1])

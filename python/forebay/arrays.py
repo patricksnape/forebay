@@ -123,18 +123,18 @@ def wrap_like(t: DLPack, like: object) -> Array:
 
 
 class Library:
-    """How a pipeline hands batches to an array library (`Pipeline.to_torch` / `to_jax`).
+    """The base class of the adapters that hand batches to an array library, for `Pipeline.to_torch` and `to_jax`.
 
-    forebay tensors are wrapped zero-copy, small per-batch metadata become host or device arrays.
-    This is the base class of the adapters; get one with [`adapter`][forebay.arrays.adapter].
+    An adapter wraps Forebay's tensors without copying them, and turns the small per-batch metadata into host or
+    device arrays. Get one with [`adapter`][forebay.arrays.adapter].
 
     Args:
-        device: The CUDA device ordinal; `None`: the CPU (host batches, no CUDA).
+        device: The CUDA device index. `None` means the CPU, with batches in host memory and no CUDA used.
 
     Attributes:
         name: The library's name.
-        overlap: Whether the library exposes CUDA streams, so map stages can run ahead on a side stream.
-        index: The CUDA device ordinal (`None`: the CPU).
+        overlap: Whether the library exposes CUDA streams, so that map stages can run ahead on a side stream.
+        index: The CUDA device index, or `None` for the CPU.
     """
 
     name = ""

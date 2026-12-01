@@ -42,28 +42,28 @@ _OP = int(_D.Mosaic)  # (the draw op ids are defined in Rust)
 
 @dataclass(frozen=True)
 class Mosaic:
-    """YOLO (ultralytics) Mosaic + RandomPerspective + RandomHSV + horizontal flip.
+    """Apply ultralytics YOLO's Mosaic, RandomPerspective, RandomHSV and horizontal flip, with the boxes moved to match.
 
-    Each output image is a mosaic of its own image and 3 partners from the batch on a `2s x 2s`
-    canvas, warped back to `s x s` (see the module docstring). Operates on the `image` column
-    (`uint8 [B, 3, s, s]`, the long side letterboxed top-left), `batch["image_size"]` and the
-    boxes / class columns, which are transformed with the images.
+    Each output image is a mosaic of its own image and 3 partners from the batch, laid out on a `2s x 2s` canvas and
+    warped back to `s x s`; the `forebay.mosaic` module describes the steps. The stage reads the `image` column,
+    `uint8 [B, 3, s, s]` with the long side letterboxed at the top left, along with `batch["image_size"]` and the box
+    and class columns, and transforms the boxes and classes with the images.
 
     Args:
-        imgsz: Output side `s` in pixels.
-        p: Probability of building the mosaic for a sample; otherwise the sample's own `s x s`
-            image goes through the warp alone.
-        degrees: Rotation `U(-degrees, degrees)` in degrees.
-        translate: Translation as a fraction of `s`: the image centre lands at
-            `s x U(0.5 - translate, 0.5 + translate)` per axis.
-        scale: Scale `U(1 - scale, 1 + scale)`.
-        shear: Shear `U(-shear, shear)` degrees per axis.
-        fill: Canvas and warp border value (0-255, ultralytics 114).
-        hsv: ultralytics RandomHSV gains `(h, s, v)` after the warp (`None`: off): OpenCV's 8-bit
-            HSV conversion (fixed-point tables), per-image LUTs.
-        fliplr: Probability of the horizontal flip (ultralytics RandomFlip) of image and boxes.
-        boxes: Batch column of per-image `[n, 4]` xyxy boxes.
-        cls: Batch column of per-image `[n]` class ids.
+        imgsz: The output side `s`, in pixels.
+        p: The probability of building a mosaic for a sample. Otherwise the sample's own `s x s` image goes through
+            the warp alone.
+        degrees: The rotation, drawn from `U(-degrees, degrees)`, in degrees.
+        translate: The translation, as a fraction of `s`: the image's centre lands at
+            `s x U(0.5 - translate, 0.5 + translate)` on each axis.
+        scale: The scale, drawn from `U(1 - scale, 1 + scale)`.
+        shear: The shear, drawn from `U(-shear, shear)` degrees on each axis.
+        fill: The value, from 0 to 255, of the canvas and the warp's border. ultralytics uses 114.
+        hsv: The gains `(h, s, v)` of ultralytics' RandomHSV, applied after the warp; `None` turns it off. It uses
+            OpenCV's 8-bit HSV conversion, with fixed-point tables, and one lookup table per image.
+        fliplr: The probability of flipping an image and its boxes horizontally, as ultralytics' RandomFlip.
+        boxes: The batch column of each image's `[n, 4]` boxes, as `(x0, y0, x1, y1)`.
+        cls: The batch column of each image's `[n]` class ids.
     """
     imgsz: int = 640
     p: float = 1.0

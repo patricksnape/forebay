@@ -77,17 +77,18 @@ _Gen: TypeAlias = Generator[_Step, None, None]
 
 def VideoDecoder(codec: Codec = Codec.H264, output: VideoOutput = VideoOutput.RGB,
                  size: tuple[int, int] | None = None, device: int = 0) -> _forebay.VideoDecoder:
-    """Decode an elementary stream on the GPU with NVDEC.
+    """Decode an H.264 or HEVC elementary stream on the GPU with NVDEC.
 
-    Feed it with `feed(bytes)` and `finish()`, which return frames; each frame is consumed once, zero-copy,
-    with the array library's `from_dlpack`. The GPU kernels are compiled for this GPU first, as when a
-    pipeline is built.
+    Pass the stream's bytes to `feed(bytes)`, and call `finish()` at the end; both return the frames decoded so far.
+    Each frame can be consumed once, without a copy, with an array library's `from_dlpack`. Creating the decoder
+    compiles the GPU kernels for this GPU first, as building a pipeline does.
 
     Args:
         codec: `forebay.Codec.H264` or `forebay.Codec.HEVC`.
-        output: `forebay.VideoOutput.RGB` (`H, W, 3`), `RGB_PLANAR` (`3, H, W`) or `NV12`.
-        size: `(width, height)` to resize to; `None`: the stream's own size.
-        device: CUDA device index.
+        output: The frame layout: `forebay.VideoOutput.RGB` gives `(H, W, 3)`, `RGB_PLANAR` gives `(3, H, W)`, and
+            `NV12` gives the decoder's native format.
+        size: The `(width, height)` to resize to. `None` keeps the stream's size.
+        device: The CUDA device index.
 
     Returns:
         The decoder."""
@@ -534,17 +535,20 @@ class Segments:
 
 @dataclass(frozen=True)
 class UnitTable:
-    """Explicit units (scenes, events, captions...): video row, start and end seconds per unit.
+    """List the units of a video dataset explicitly: for each unit, its video's row and its start and end in seconds.
+
+    A unit can be a scene, an event, a captioned span or an episode. The plan draws clips from units instead of
+    whole videos.
 
     Args:
-        video: Video row of each unit.
-        start: Start of each unit, seconds.
-        end: End of each unit, seconds.
-        box: Optional crop box per unit (`x0, y0, x1, y1` in source pixels), e.g. a face track's box over the
-            unit's span; used by `.video(crop=forebay.VideoCrop.UNITS)`.
-        clamp: Optional span `(lo, hi)` per unit, seconds from the video's start: `.video(offsets=)` frames
-            outside it repeat its first / last frame and are padded (`batch["frame"]` -1), e.g. a LeRobot
-            episode inside a video holding several episodes."""
+        video: Each unit's video row.
+        start: Each unit's start, in seconds.
+        end: Each unit's end, in seconds.
+        box: An optional crop box for each unit, `(x0, y0, x1, y1)` in source pixels, such as a face track's box
+            over the unit's span. `.video(crop=forebay.VideoCrop.UNITS)` uses it.
+        clamp: An optional span `(lo, hi)` for each unit, in seconds from the video's start. With
+            `.video(offsets=)`, frames outside the span repeat its first or last frame and are marked as padding
+            with -1 in `batch["frame"]`. This fits a LeRobot episode inside a video that holds several episodes."""
 
     video: tuple[int, ...]
     start: tuple[float, ...]
@@ -554,26 +558,28 @@ class UnitTable:
 
     @classmethod
     def chunks(cls, ds: Dataset, frames: int, where: str | None = None) -> UnitTable:
-        """Build back-to-back units of `frames` frames covering every frame of every video once.
+        """Build units of `frames` frames, back to back, that cover every frame of every video exactly once.
 
-        For evaluation over whole videos: with `Plan(units=..., shuffle=forebay.Shuffle.NONE, last=forebay.Last.PARTIAL)`
-        and `.video(frames=frames, whole=True)`, the batches hold every frame of every video exactly once,
-        video by video in order; a video's last chunk is shorter, and its missing frames are padding
-        (`batch["frame"]` -1). `batch["frame"]` is each frame's index in its video.
+        This is for evaluating over whole videos. With `Plan(units=..., shuffle=forebay.Shuffle.NONE,
+        last=forebay.Last.PARTIAL)` and `.video(frames=frames, whole=True)`, the batches hold every frame of every video
+        once, video by video in order. A video's last chunk is shorter, and its missing frames are padding, marked with
+        -1 in `batch["frame"]`. Otherwise `batch["frame"]` gives each frame's index in its video.
 
-        The chunks are cut from each video's frame count and frame rate in the manifest, with boundaries
-        half a frame before each chunk's first frame, so timestamps may drift by up to half a frame.
+        The chunks are cut from each video's frame count and frame rate in the manifest, with each boundary half a
+        frame before the chunk's first frame, so the timestamps may drift by up to half a frame.
 
         Args:
-            ds: The dataset of videos (indexed with frame counts: `frames` and `fps` columns).
-            frames: Frames per chunk.
-            where: Videos to cover (a `Plan(where=)` expression over the dataset's attributes); `None`: all.
+            ds: The dataset of videos, indexed with frame counts: it needs `frames` and `fps` columns.
+            frames: The frames per chunk.
+            where: The videos to cover, as a `Plan(where=)` expression over the dataset's attributes. `None` covers
+                every video.
 
         Returns:
-            The unit table, video by video, chunks in time order.
+            The unit table, video by video, with each video's chunks in time order.
 
         Raises:
-            ValueError: `frames` is not positive, the manifest has no `frames` / `fps`, or `where` keeps no video."""
+            ValueError: `frames` is not positive, the manifest has no `frames` or `fps` column, or `where` keeps no
+                video."""
         from forebay.spec import where_mask
         from forebay.tools.union import _read_manifest
 
@@ -602,25 +608,29 @@ class UnitTable:
     @classmethod
     def multiview(cls, ds: Dataset | Pack, clips: int = 5, crops: int = 3, frames: int = 16, stride: int = 1,
                   short: int = 224) -> UnitTable:
-        """Build test-time multi-view units (mmaction2 `SampleFrames(test_mode)` x `ThreeCrop` / `CenterCrop`).
+        """Build the units for test-time multi-view evaluation, as mmaction2's `SampleFrames(test_mode=True)` with `ThreeCrop` or `CenterCrop`.
 
-        Per video: `clips` clips at the centres of equal parts of the frames that leave room for a clip of
-        `frames` x `stride` frames, each with `crops` square boxes of the short side (3: first, last, centre
-        along the long side, as ThreeCrop after `Resize(-1, short)`; 1: centre). Units run in video order, view
-        = `clip * crops + crop`, so `Plan(shuffle=forebay.Shuffle.NONE, batch=k * clips * crops, units=...)` with
-        `.video(frames, stride, crop=forebay.VideoCrop.UNITS)` puts each video's views in one batch (`batch["row"]`
-        groups them). Clips past a video's end repeat its last frame (mmaction loops).
+        For each video, Forebay places `clips` clips at the centres of equal parts of the frames, leaving room for a clip
+        of `frames` frames at `stride`. Each clip gets `crops` square boxes, each the size of the short side. With 3
+        crops, the boxes are the first, last and centre positions along the long side, as `ThreeCrop` after
+        `Resize(-1, short)`; with 1, the centre. A clip that runs past a video's end repeats its last frame, where
+        mmaction loops to the start.
+
+        The units run in video order, and a unit's view number is `clip * crops + crop`. So
+        `Plan(shuffle=forebay.Shuffle.NONE, batch=k * clips * crops, units=...)` with
+        `.video(frames, stride, crop=forebay.VideoCrop.UNITS)` puts all of a video's views in one batch, and
+        `batch["row"]` groups them.
 
         Args:
-            ds: The dataset (or pack) of videos.
-            clips: Clips per video.
-            crops: Boxes per clip: 3 (ThreeCrop) or 1 (centre).
-            frames: Frames per clip.
-            stride: Source-frame stride within a clip.
-            short: Short side the boxes are measured at (`Resize(-1, short)`).
+            ds: The dataset or pack of videos.
+            clips: The clips per video.
+            crops: The boxes per clip: 3, as `ThreeCrop`, or 1, the centre.
+            frames: The frames per clip.
+            stride: The source-frame stride within a clip.
+            short: The short side the boxes are measured at, as in `Resize(-1, short)`.
 
         Returns:
-            The unit table, with boxes.
+            The unit table, with a box for each unit.
 
         Raises:
             ValueError: `crops` is not 1 or 3."""
@@ -899,19 +909,23 @@ class _Image:
 
 @dataclass(frozen=True)
 class Budget:
-    """Budget batching (Lhotse DynamicBucketingSampler / NeMo) for audio clips.
+    """Batch audio clips by a budget of seconds rather than a fixed count, as Lhotse's DynamicBucketingSampler and NeMo do.
 
-    Each batch holds as many clips of one duration bucket as fit in `seconds`. Batch sizes vary per step and rank (each rank takes its own batch of a step); deterministic and
-    resumable like every plan. At most `Plan.batch` clips per rank. Pass it as `Pipeline.audio(budget=)`.
+    Each batch holds as many clips from one duration bucket as fit in `seconds`, so the batch size varies from step
+    to step and from rank to rank, where each rank takes its own batch of a step. Like every plan, the batches are
+    deterministic and resumable. A rank's batch holds at most `Plan.batch` clips. Pass it as
+    `Pipeline.audio(budget=)`.
 
     Args:
-        seconds: The budget per batch: padded (default, Lhotse's TimeConstraint) clips x the longest clip's
-            seconds, else the summed seconds.
-        quadratic: With `quadratic` q a clip of d seconds counts `d + d^2 / q`.
-        bucket_seconds: One budget per bucket instead of `seconds`.
-        flush_epochs: An epoch's leftover queues become partial batches (kohya sd-scripts) instead of
-            waiting for their bucket to fill.
-        padded: `True`: padded cost (clips x longest clip); `False`: the summed seconds."""
+        seconds: The budget for each batch. With `padded=True`, the default and Lhotse's `TimeConstraint`, a batch
+            costs its number of clips multiplied by its longest clip's seconds. With `padded=False`, it costs the
+            sum of its clips' seconds.
+        quadratic: With `quadratic` set to `q`, a clip of `d` seconds counts as `d + d^2 / q`, which favours fewer
+            long clips, as attention costs grow quadratically.
+        bucket_seconds: A budget for each bucket, used instead of `seconds`.
+        flush_epochs: At the end of an epoch, deliver the leftover clips of each bucket as partial batches, as kohya's
+            sd-scripts does, instead of keeping them until their bucket fills.
+        padded: Cost a batch as its clips times its longest clip (`True`), or as its summed seconds (`False`)."""
 
     seconds: float
     quadratic: float | None = None
@@ -1627,15 +1641,16 @@ class Pipeline:
         return lib
 
     def tuned(self, tuning: Tuning | None) -> Pipeline:
-        """Return this pipeline with the IO knobs of `tuning`.
+        """Return this pipeline with `tuning`'s settings, without choosing an output.
 
-        For pipelines that do not call `to_torch` (`.python()` stages).
+        Use it for pipelines that never call `to_torch`, such as those with `.python()` stages. Output methods take
+        `tuning=` directly.
 
         Args:
-            tuning: `forebay.Tuning` (see `to_torch`); `None` clears it.
+            tuning: The [`forebay.Tuning`][forebay.Tuning] to apply. `None` clears the pipeline's tuning.
 
         Returns:
-            The pipeline."""
+            A pipeline with the tuning."""
         overrides: dict[str, Any] = tuning.pipeline_overrides() if tuning is not None else {}  # (replace's kwargs)
         return replace(self, _tuning=tuning, **overrides)
 
@@ -1830,21 +1845,22 @@ class Pipeline:
 
     def offsets(self, values: ArrayLike, deltas: Sequence[int], groups: ArrayLike | None = None, key: str = "unit",
                 out: str = "offsets") -> Pipeline:
-        """Gather values at row offsets from each anchor (`forebay.offsets`).
+        """Add the values at fixed row offsets from each sample, such as a robot's states and action chunks.
 
-        `batch[out]` = `values` at anchor + delta for each delta, clamped to the anchor's group (contiguous
-        rows: an episode); `batch[out + "_is_pad"]` marks the clamped ones (LeRobot `delta_timestamps` for
-        states / action chunks). Runs as a `.map` stage.
+        For each delta, `batch[out]` holds `values` at the anchor row plus the delta. An offset that falls outside the
+        anchor's group, a run of contiguous rows such as one episode, is clamped to the group's edge and marked in
+        `batch[out + "_is_pad"]`. This reproduces LeRobot's `delta_timestamps` for states and actions. The stage runs as
+        a map stage; see `forebay.offsets`.
 
         Args:
-            values: `[N, ...]` array aligned with `batch[key]`.
-            deltas: Offsets from the anchor, in rows.
-            groups: Group of each row (rows are clamped within the anchor's group); `None`: one group.
-            key: The anchor: `"unit"` for video units, `"row"` otherwise.
-            out: Output batch key.
+            values: An `[N, ...]` array aligned with `batch[key]`.
+            deltas: The offsets from the anchor, in rows.
+            groups: Each row's group. Offsets are clamped within the anchor's group. `None` puts every row in one group.
+            key: The anchor: `"unit"` for video units, otherwise `"row"`.
+            out: The output's batch key.
 
         Returns:
-            The pipeline with the stage."""
+            A pipeline with the offsets stage."""
         from forebay.offsets import Offsets
 
         return replace(self, _maps=self._maps + (Offsets(values, deltas, groups, key, out),))
@@ -1881,17 +1897,18 @@ class Pipeline:
         return replace(self, _maps=self._maps + (KernelStage(kernels, self.plan.seed),))
 
     def heatmaps(self, hm: Heatmaps) -> Pipeline:
-        """Render Gaussian landmark heatmaps (`forebay.heatmap.Heatmaps`).
+        """Render landmark points as Gaussian heatmaps, with a `forebay.heatmap.Heatmaps` spec.
 
-        Of `batch[hm.column]` (points `[B, (T,) K, 2]`, after `.augment`) for `batch[hm.image]`'s size:
-        `batch[hm.out]` `float32 [B, (T,) K, H / stride, W / stride]`, optionally stretched along contours. One
-        GPU kernel (on a CPU pipeline, natively on the CPU); runs as a `.map` stage.
+        The stage reads the points in `batch[hm.column]`, `[B, K, 2]` or `[B, T, K, 2]` after `.augment`, and writes
+        `batch[hm.out]`, float32 `[B, K, H / stride, W / stride]` (with `T` after `B` for clips), where `(H, W)` is the
+        size of `batch[hm.image]`. The Gaussians can be stretched along contours. The work is one GPU kernel, or native
+        code on a CPU pipeline, and runs as a map stage.
 
         Args:
             hm: The heatmap settings.
 
         Returns:
-            The pipeline with the stage."""
+            A pipeline with the heatmap stage."""
         from forebay.heatmap import HeatmapStage
 
         return replace(self, _maps=self._maps + (HeatmapStage(hm),))
@@ -2304,19 +2321,19 @@ class Pipeline:
         return d
 
     def load_state_dict(self, state: Mapping[str, Any]) -> None:
-        """Resume at `state` (from `state_dict()`, on this or any other number of GPUs).
+        """Resume from `state`, saved by `state_dict()`, on this or any other number of GPUs.
 
-        The next iteration of this pipeline, and of pipelines derived from it afterwards, starts there. The
-        saved position is used only when the state was saved under this pipeline's data-parallel layout
-        (`Plan.rank`); otherwise the pipeline resumes at the saved step. The plan must be the one the state was
-        saved from (the same fields and the same dataset rows, wherever the dataset now is): a state with a
-        `plan` fingerprint is checked against this pipeline's.
+        The next iteration of this pipeline, and of any pipeline derived from it afterwards, starts there. The saved
+        sample position is used only when the state was saved under the same data-parallel layout (`Plan.rank`);
+        otherwise the pipeline resumes at the saved step. The plan must be the one the state was saved from, with the
+        same fields and the same dataset rows, wherever the dataset is now stored. A state that carries a `plan`
+        fingerprint is checked against this pipeline's.
 
         Args:
-            state: A dict from `state_dict()`.
+            state: A dictionary from `state_dict()`.
 
         Raises:
-            ValueError: The state is from another plan; the message names the fields that differ."""
+            ValueError: The state is from a different plan. The message names the fields that differ."""
         if "plan" in state and not (self.plan.order is not None and callable(self.plan.order.source)):
             fp, fields = self._plan_fingerprint()
             if state["plan"] != fp:
@@ -2336,16 +2353,16 @@ class Pipeline:
             self._state["position"] = position
 
     def iter(self, start_step: int | None = None) -> _Gen:
-        """Iterate from `start_step`.
+        """Iterate the pipeline from `start_step`.
 
-        Every iteration starts at the resume point, not where a previous iteration of this object stopped: use
-        `state_dict` / `load_state_dict`.
+        Each new iteration starts at the resume point, not where an earlier iteration of the same object stopped. To
+        continue from where a run stopped, save `state_dict()` and restore it with `load_state_dict()`.
 
         Args:
-            start_step: The first step; `None`: the resume point.
+            start_step: The first step. `None` starts at the resume point.
 
         Returns:
-            A generator of `(step, batch)`; close it to release the lanes."""
+            A generator of `(step, batch)` pairs. Close it to release the lanes."""
         if start_step is not None:
             object.__setattr__(self, "_start_step", start_step)
             object.__setattr__(self, "_start_position", None)
@@ -2535,17 +2552,19 @@ class Pipeline:
 
     def tradeoffs(self, candidates: list[Candidate] | None = None, steps: int = 300, print_report: bool = True,
                   **estimate_kw: Unpack[EstimateKw]) -> Tradeoffs:
-        """Compute the cost / quality curve of candidate plans, all planned without IO (`forebay.tradeoffs`).
+        """Compare the cost and quality of candidate plans, all planned without reading data.
 
-        Candidates are shuffles and window reuse / pool / block, or `candidates`. Per candidate: predicted
-        samples/s and its binding stage, GETs and MB per sample, GET $ per epoch, read amplification, batch
-        label diversity and the rule's well-formed share, with the Pareto set marked.
+        By default the candidates are shuffles, and window plans with different reuse, pool and block sizes. For each
+        one, the table reports the predicted samples/s and the stage that limits it, GET requests and MB per sample, the
+        GET cost per epoch, read amplification, the label diversity of the batches and the share of batches that meet the
+        plan's rule. Candidates that no other beats on every count are marked as the Pareto set. See
+        [`forebay.tradeoffs`][forebay.tradeoffs.tradeoffs] for the details.
 
         Args:
-            candidates: Dicts of Plan overrides; `None`: shuffles and window reuse / pool / block.
-            steps: Steps to plan per candidate.
+            candidates: Dictionaries of `Plan` overrides. `None` uses the default candidates above.
+            steps: The steps planned for each candidate.
             print_report: Print the table.
-            **estimate_kw: Passed to `PlanView.estimate` (e.g. `decode_ms_per_sample=`, `step_ms=`).
+            **estimate_kw: Arguments for `PlanView.estimate`, such as `decode_ms_per_sample=` or `step_ms=`.
 
         Returns:
             The tradeoffs table."""
@@ -3287,14 +3306,14 @@ class Pipeline:
         return _forebay.ImagePlanner(*image_args, **image_kw)
 
     def epoch_bounds(self, epoch: int = 0) -> tuple[int, int]:
-        """Return the `[first, end)` global steps of `epoch`.
+        """Return the global steps of `epoch` as `(first, end)`, with `end` excluded.
 
-        With `Plan(last=forebay.Last.WRAP)` (the default) on a classic plan whose epoch is not a multiple of the global
-        batch, the step at the boundary carries the next epoch's first samples (it belongs to the epoch of its
-        first sample); with `DROP` / `PARTIAL` every step holds one epoch's items.
+        With `Plan(last=forebay.Last.WRAP)`, the default, an epoch whose samples are not a multiple of the global batch
+        ends in a step that also carries the next epoch's first samples. That step belongs to the epoch of its first
+        sample. With `DROP` or `PARTIAL`, every step holds samples from one epoch only.
 
         Args:
-            epoch: The epoch.
+            epoch: The zero-based epoch number.
 
         Returns:
             `(first, end)`."""
@@ -3483,18 +3502,19 @@ class Pipeline:
 
     def ceiling(self, step: Callable[[Batch], object] | None = None, steps: int = 50, warmup: int = 5,
                 batches: int = 1) -> Ceiling:
-        """Measure the IO-free limit of the loader.
+        """Measure the fastest a training step can run with this pipeline's batches, with reading and decoding removed.
 
-        Read `batches` real batches once, then run `step(batch)` (your training step; `None`: no step, the
-        delivery rate of cached batches) on them over and over with the `.map` transforms applied each time, so
-        nothing is read or decoded. `explain()` and `plan_view()` then report how far the loader is from it
-        (speeding the loader past it gains nothing). The pipeline's position is unchanged.
+        The method reads `batches` real batches once, then calls `step(batch)`, your training step, on them over and
+        over, applying the map stages each time, so nothing is read or decoded during the measurement. With
+        `step=None`, it measures the delivery rate of the cached batches alone. `explain()` and `plan_view()` then
+        report how far the loader is from this ceiling; making the loader faster than the ceiling gains nothing. The
+        pipeline's position is unchanged.
 
         Args:
-            step: Your training step, called with each batch; `None`: none.
-            steps: Timed steps.
-            warmup: Untimed steps first.
-            batches: Real batches read once and cycled.
+            step: Your training step, called with each batch. `None` calls nothing.
+            steps: The timed steps.
+            warmup: The untimed steps run first.
+            batches: The real batches read once and cycled.
 
         Returns:
             A `Ceiling` with `step_ms` and `samples_per_s`."""
@@ -3720,12 +3740,12 @@ def debug(log: bool | None = None, verify: bool | None = None, no_skip: bool | N
 
 @contextlib.contextmanager
 def trace(path: str | os.PathLike[str], max_events: int = 2_000_000) -> Iterator[None]:
-    """Record what the pipelines do inside the block as a Chrome trace.
+    """Record what the pipelines do inside the `with` block, as a Chrome trace.
 
-    The trace is written to `path` as Chrome trace JSON (open in ui.perfetto.dev): per-item decode / extra
-    spans on the decode threads, the lanes' waits and uploads, and on the consumer's thread `python.wait`
-    (blocked on the loader) vs `python.step` (your training step between batches). Under Nsight Systems the
-    same spans are NVTX ranges (domain "forebay") without this.
+    The trace is written to `path` as Chrome trace JSON, which ui.perfetto.dev opens. It shows each item's decode
+    and extra spans on the decode threads, the lanes' waits and uploads, and, on the thread that iterates the
+    pipeline, `python.wait`, time blocked on the loader, against `python.step`, your training step between batches.
+    Under Nsight Systems, the same spans appear as NVTX ranges in the domain "forebay", without this call.
 
     ```python
     with forebay.trace("run.json"):
@@ -3733,8 +3753,8 @@ def trace(path: str | os.PathLike[str], max_events: int = 2_000_000) -> Iterator
     ```
 
     Args:
-        path: Output file.
-        max_events: Span budget; spans beyond it are dropped, with a warning."""
+        path: The output file.
+        max_events: The most spans to record. Spans beyond it are dropped, with a warning."""
     _forebay.trace_start(max_events)
     _TRACING[0] = True
     try:
@@ -3771,17 +3791,16 @@ def _nvtx_range(name: str) -> contextlib.AbstractContextManager[object]:
 
 
 def encode_blob(data: ArrayLike, filter: BlobFilter | None = None, chunk: int = 32 << 10, level: int = 3) -> bytes:
-    """Encode an array as an FBZC blob.
-
-    Exact, and chunked so it decompresses on the GPU (nvCOMP) or the CPU.
+    """Encode an array as an FBZC blob: lossless, and chunked so that nvCOMP on the GPU, or the CPU, can decompress it.
 
     Args:
         data: The array.
-        filter: `forebay.BlobFilter`. `None`: follows the data. `uint8 [H, W, 3]` images get `RGB8` (read them
-            with `.image(format=forebay.ImageFormat.FBZC)`); multi-byte dtypes get `SHUFFLE` by element size (e.g.
-            float32 optical flow as a clips extra with `codec=forebay.Codec.FBZC`); anything else `NONE`.
-        chunk: Chunk size in bytes.
-        level: zstd level: 3 encodes fast; 19 is about 10% smaller for images and much slower to encode.
+        filter: The `forebay.BlobFilter`. `None` chooses from the data: `uint8 [H, W, 3]` images get `RGB8`, to be read
+            with `.image(format=forebay.ImageFormat.FBZC)`; dtypes of more than one byte get `SHUFFLE` by element
+            size, such as float32 optical flow stored as a clips extra with `codec=forebay.Codec.FBZC`; anything else
+            gets `NONE`.
+        chunk: The chunk size, in bytes.
+        level: The zstd level. 3 encodes quickly; 19 is about 10% smaller for images and much slower to encode.
 
     Returns:
         The blob."""

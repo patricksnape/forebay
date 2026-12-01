@@ -1224,7 +1224,7 @@ def _choose_passes(spec: _shards.Spec) -> int:
 
 
 def shard(source: "Pipeline | str | Dataset | Pack", out: str, **kw: Any) -> list[Shard]:
-    """Plan a prime and split it into shards, to run on many machines; `commit` finishes it.
+    """Plan a prime and split it into shards that many machines can run. `commit` finishes the prime.
 
     ```python
     forebay.priming.shard(pipe, "s3://lake/primed")               # the driver
@@ -1233,20 +1233,20 @@ def shard(source: "Pipeline | str | Dataset | Pack", out: str, **kw: Any) -> lis
     forebay.priming.commit("s3://lake/primed")                    # the driver, once every shard has run
     ```
 
-    The plan (row order, unique blobs, transcodes, shard boundaries) is saved as Arrow tables under
-    `OUT/_forebay/prime/`, so `run` and `commit` need only `out`. A shard is a run of whole row groups of about
-    `file_mb` of source bytes. `forebay.prime` and `forebay.prime_for` do the three steps on one machine.
+    The plan, with its row order, unique blobs, transcodes and shard boundaries, is saved as Arrow tables under
+    `OUT/_forebay/prime/`, so `run` and `commit` need only `out`. A shard is a run of whole row groups holding about
+    `file_mb` of source bytes. `forebay.prime` and `forebay.prime_for` run all three steps on one machine.
 
     Args:
-        source: A `Pipeline` (as `forebay.prime_for`: its transcodes, order and columns), or a dataset (as
-            `forebay.prime`).
+        source: A `Pipeline`, primed as `forebay.prime_for` does with its transcodes, order and columns; or a
+            dataset, primed as `forebay.prime` does.
         out: The primed dataset's directory or `s3://` prefix.
-        **kw: `forebay.prime_for`'s arguments for a pipeline (`codec`, `frames`, `store`, and `prime`'s), else
-            `forebay.prime`'s (`order`, `columns`, `transcode`, `group_rows`, `file_mb`, `endpoint`, `rows`,
-            `tmpdir`, `passes`).
+        **kw: For a pipeline, `forebay.prime_for`'s arguments (`codec`, `frames`, `store`, and `prime`'s). For a
+            dataset, `forebay.prime`'s (`order`, `columns`, `transcode`, `group_rows`, `file_mb`, `endpoint`,
+            `rows`, `tmpdir`, `passes`).
 
     Returns:
-        The first tasks to run (`pending`): the shards, or with two passes the staging tasks.
+        The first tasks to run, as `pending` lists them: the shards, or with two passes the staging tasks.
     """
     from forebay import Pipeline
 
@@ -1354,27 +1354,27 @@ def _mem_available_mb() -> int:
 
 
 def block_plan(pipe: "Pipeline", min_diversity: float = MIN_DIVERSITY) -> "tuple[Window, TradeoffRow] | None":  # (the Window, its Tradeoffs row)
-    """Choose a window plan that reads `pipe`'s (primed) dataset in whole blocks, or keep its plan.
+    """Choose a window plan that reads `pipe`'s primed dataset in whole blocks, or keep the pipeline's own plan.
 
-    A primed dataset is laid out for the pipeline, so reading it item by item wastes it: one request per item
-    (0.95-1.0 GETs per image measured on the zoo's primes) where whole blocks need 0.01-0.17.
-    `reuse=1` keeps every sample exactly once per epoch; what changes is the order (blocks in a
-    fresh random order each epoch, items shuffled within a resident pool), so batches mix fewer
-    distant rows. The candidates are compared with `Pipeline.tradeoffs` (no IO): the fewest GETs per
-    sample whose label diversity stays at least `min_diversity` of i.i.d.; datasets without labels
-    get the smallest pool that holds at least 8 blocks (there are no labels to judge mixing by, and
-    the arena, four pools, is resident: CLIP's 1 GB pool held ~5 GB; primes are laid out shuffled, so
-    small pools still mix). Pools are sized to the available memory, and blocks must at least halve
-    the requests.
+    A primed dataset is laid out for its pipeline, and reading it item by item wastes that layout: on the zoo's
+    primes, item reads cost 0.95 to 1.0 GET requests per image, where whole blocks need 0.01 to 0.17. With
+    `reuse=1`, every sample is still used exactly once per epoch. Only the order changes: blocks are read in a fresh
+    random order each epoch, and items are shuffled within a resident pool, so a batch mixes fewer distant rows.
+
+    The candidates are compared with `Pipeline.tradeoffs`, without reading data. The choice is the candidate with
+    the fewest GET requests per sample whose label diversity stays at least `min_diversity` of independent
+    sampling. A dataset without labels gives no way to judge mixing, so it gets the smallest pool that holds at
+    least 8 blocks; primes are laid out in shuffled order, so small pools still mix. Pools are sized to the
+    available memory, because the arena of four pools stays resident (CLIP's 1 GB pool held about 5 GB), and a
+    block plan must at least halve the requests to be chosen.
 
     Args:
         pipe: The pipeline reading the primed dataset.
-        min_diversity: Label diversity, as a share of i.i.d. sampling, the plan must keep.
+        min_diversity: The label diversity the plan must keep, as a share of independent sampling.
 
     Returns:
-        `(Window, row)`: the window and its row of the `Tradeoffs` comparison; or `None` when the
-        pipeline already has a window plan or a rule, is video / patches / audio / python, or no
-        block plan qualifies.
+        `(window, row)`: the window and its row of the `Tradeoffs` comparison. `None` when the pipeline already has
+        a window plan or a rule, reads video, patches, audio or Python samples, or no block plan qualifies.
     """
     import forebay
     from forebay.tradeoffs import tradeoffs
@@ -1425,24 +1425,24 @@ def describe_prime_plan(bp: "tuple[Window | None, TradeoffRow, Mapping[str, floa
 
 def primed_pipeline(pipe: "Pipeline", out: str, codec: Codec | None = None, endpoint: str | None = None,
                    store: PrimeStore | None = None, reads: Reads = Reads.AUTO) -> "Pipeline":
-    """Return `pipe` reading a `prime_for(pipe, out)` prime, with its lanes switched as `plan_prime` says.
+    """Return `pipe` reading the dataset that `prime_for(pipe, out)` wrote, with its lanes switched to the primed encodings.
 
-    The read-plan choice is the returned pipeline's `_prime_plan`: `(Window or None, its tradeoffs
-    row, {plan: samples/s} when measured)`.
+    The lanes change as `plan_prime` decided. The choice of read plan is stored in the returned pipeline's
+    `_prime_plan`, as `(window or None, its tradeoffs row, {plan: samples/s} when measured)`.
 
     Args:
         pipe: The pipeline the primed dataset was made for.
         out: The primed dataset.
-        codec: The primed dataset's image codec (`None`: read from the primed dataset's kinds).
-        endpoint: Object-store endpoint of `out`.
-        store: `forebay.PrimeStore` of the primed dataset (`None`: from the primed dataset's kinds; raw image columns are
-            output primes).
-        reads: `forebay.Reads.BLOCKS` reads the primed dataset in whole blocks (`block_plan`: a window plan, reuse
-            1) when `pipe` has no window plan of its own; `ITEMS` reads item by item; `AUTO` uses
-            blocks on object storage, where requests dominate, and locally whichever of the two
-            measures faster here (about 2 x 40 batches: from the page cache item reads cost little
-            and the window path's overhead can lose; CLIP's prime read 13.0k/s per item, 11.3k in
-            blocks).
+        codec: The primed dataset's image codec. `None` reads it from the primed dataset's kinds.
+        endpoint: The object-store endpoint of `out`.
+        store: The `forebay.PrimeStore` of the primed dataset. `None` reads it from the kinds, where raw image
+            columns mean an output prime.
+        reads: How to read the primed dataset when `pipe` has no window plan of its own. `forebay.Reads.BLOCKS` reads
+            whole blocks, through `block_plan`'s window plan with reuse 1. `ITEMS` reads item by item. `AUTO` uses
+            blocks on object storage, where requests dominate, and, for a local dataset, whichever of the two
+            measures faster on this machine over about 2 x 40 batches. From the page cache, item reads cost little
+            and the window path's overhead can make it slower: CLIP's prime read 13.0k samples/s item by item and
+            11.3k in blocks.
 
     Returns:
         The pipeline over the primed dataset.

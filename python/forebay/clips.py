@@ -25,22 +25,21 @@ Box: TypeAlias = tuple[float, float, float, float]
 
 @dataclass(frozen=True, init=False)
 class ClipUnits:
-    """Clip units, as columns (like [`forebay.UnitTable`][forebay.UnitTable]).
+    """The units that image clips are cut from, given as columns, like [`forebay.UnitTable`][forebay.UnitTable] for video.
 
-    Per unit its first row, number of rows, crop box and optionally the row whose `extra` column
-    the clip delivers. Columns may be sequences or numpy arrays; they are stored as tuples.
+    Each unit has its first row, its number of rows, its crop box, and optionally the row whose `extra` column the
+    clip delivers. The columns may be sequences or NumPy arrays; they are stored as tuples.
 
     Args:
-        first: Per unit, the first image row.
-        rows: Per unit, the number of rows (at least 1).
-        box: Per unit, the crop box `(x0, y0, x1, y1)` in source pixels.
-        extra_row: Per unit, the row whose `extra` column the clip delivers; `None`: each clip's
-            first row.
-        window_of: Per unit, the unit it is a window of (set by `Clips.windowed()`); `None`: not
-            windowed.
+        first: Each unit's first image row.
+        rows: Each unit's number of rows, at least 1.
+        box: Each unit's crop box, `(x0, y0, x1, y1)` in source pixels.
+        extra_row: Each unit's row whose `extra` column the clip delivers. `None` uses each clip's first row.
+        window_of: For each unit, the unit it is a window of, as set by `Clips.windowed()`. `None` when the units are
+            not windowed.
 
     Raises:
-        ValueError: Columns of different lengths, a box without 4 numbers, or a unit with no rows.
+        ValueError: The columns have different lengths, a box does not have 4 numbers, or a unit has no rows.
     """
 
     first: tuple[int, ...]
@@ -118,28 +117,28 @@ class ClipExtra:
 
 @dataclass(frozen=True)
 class Clips:
-    """Clips for `.image(clips=)`: `frames` consecutive rows per clip over `units`.
+    """Read clips of consecutive image rows, for `.image(clips=)`: `frames` rows per clip, cut from `units`.
 
-    `batch["image"]` is `uint8 [B, T, 3, H, W]`; `batch["row"]` and `batch["crop"]` are
-    `[B, T]` / `[B, T, 4]`, `batch["unit"]` `[B]`.
+    `batch["image"]` is `uint8 [B, T, 3, H, W]`. `batch["row"]` is `[B, T]`, `batch["crop"]` is `[B, T, 4]` and
+    `batch["unit"]` is `[B]`.
 
     Args:
-        frames: Frames `T` per clip (at least 1).
+        frames: The frames `T` per clip, at least 1.
         units: The [`forebay.ClipUnits`][forebay.ClipUnits] the clips are cut from.
-        jitter: `(size, shift)`: the crop box jittered by these fractions of the box, as
+        jitter: `(size, shift)`: how much the crop box is jittered, as fractions of the box, as in
             `.video(crop_jitter=)`.
-        window_stride: Split every unit into `T`-row windows every `window_stride` rows
-            (`window_stride=frames`: back to back). A remainder of at least `T / 2` rows gets a
-            last window ending at the unit's end; a unit shorter than `T` is one window. Each
-            window is a unit with a fixed start, so a long unit contributes `len / stride` clips
-            per epoch and a window plan reads only the frames its clips show (overlapping windows
-            share their rows' bytes). `None`: one clip per unit at a random start.
-        extra: A [`forebay.ClipExtra`][forebay.ClipExtra] column delivered per clip (from
-            `units.extra_row`, else each clip's first row).
+        window_stride: Split every unit into windows of `T` rows, starting every `window_stride` rows; with
+            `window_stride=frames`, the windows are back to back. A remainder of at least `T / 2` rows gets a last
+            window that ends at the unit's end, and a unit shorter than `T` is one window. Each window becomes a
+            unit with a fixed start, so a long unit contributes `len / stride` clips per epoch, and a window plan
+            reads only the frames its clips show; overlapping windows share their rows' bytes. `None` takes one clip
+            per unit at a random start.
+        extra: A [`forebay.ClipExtra`][forebay.ClipExtra] column delivered with each clip, read from the unit's
+            `extra_row`, or else from the clip's first row.
 
     Raises:
-        TypeError: `units` is not a `ClipUnits`, or `extra` not a `ClipExtra`.
-        ValueError: `frames` or `window_stride` below 1, or `jitter` not a pair.
+        TypeError: `units` is not a `ClipUnits`, or `extra` is not a `ClipExtra`.
+        ValueError: `frames` or `window_stride` is below 1, or `jitter` is not a pair.
     """
 
     frames: int

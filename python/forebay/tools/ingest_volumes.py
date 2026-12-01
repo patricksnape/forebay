@@ -62,14 +62,23 @@ def _image_dtype(a: NDArray) -> NDArray:
 
 def encode_case(image: NDArray, label: NDArray, chunk: int = 32, level: int = 3, frame_kb: int = 64,
                 image_threshold: float | None = None) -> tuple[bytes, bytes, bytes]:
-    """(image blob, label blob, index blob) of one case.
+    """Encode one case, an image volume and its label volume, as the three blobs that `ingest_volumes` stores.
 
-    frame_kb: FBZC frame size of each chunk's
-    blobs (independent zstd frames: smaller ones give GPU decompression (nvCOMP) more parallel work,
-    see patches(decompress=forebay.Decompress.GPU); larger compress slightly better). image_threshold: background
-    centres are then only voxels with label 0 and any channel > threshold (MONAI
-    RandCropByPosNegLabel's image_key / image_threshold: e.g. no crops centred in air), stored as runs
-    of the linear voxel index (a few hundred KB, not a voxel list)."""
+    Args:
+        image: The image volume.
+        label: The label volume.
+        chunk: The side of each cubic chunk, in voxels.
+        level: The zstd level.
+        frame_kb: The FBZC frame size of each chunk's blobs, in KiB. The frames are independent zstd frames: smaller
+            ones give GPU decompression with nvCOMP more parallel work (see `patches(decompress=forebay.Decompress.GPU)`),
+            and larger ones compress slightly better.
+        image_threshold: If set, background patch centres are restricted to voxels with label 0 and some channel
+            above this value, as MONAI's `RandCropByPosNegLabel` does with `image_key` and `image_threshold`, so that
+            no patch is centred in air. The centres are stored as runs of the linear voxel index, a few hundred KB
+            rather than a list of voxels.
+
+    Returns:
+        `(image blob, label blob, index blob)`."""
     from forebay import encode_blob
     from forebay.options import BlobFilter
 

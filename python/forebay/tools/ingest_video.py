@@ -63,12 +63,29 @@ MEDIA_EXT = (".mp4", ".m4v", ".mov", ".mkv", ".webm")
 
 def encode_video(path: str, dst: str, gop: float | None = None, short_side: int | None = None, crf: int = 20,
                  preset: "X264Preset | None" = None, encoder: "Encoder | None" = None, ffmpeg: str = "ffmpeg") -> str:
-    """H.264 re-encode of `path` into the MP4 `dst` (forebay-encode).
+    """Re-encode the video at `path` as H.264 in the MP4 file `dst`, copying its audio.
 
-    A keyframe every `gop` seconds (on a fixed time grid, no scene-cut keyframes), short side scaled to
-    `short_side`, audio copied. encoder forebay.Encoder.X264 (default: libx264 `preset` (forebay.X264Preset, default
-    VERYFAST), CRF `crf`, run in the program `ffmpeg`: libx264 is GPL) or NVENC (in-process: preset p4, constant
-    quality `crf`, forced keyframes as IDRs; an NVIDIA GPU)."""
+    Keyframes are placed every `gop` seconds on a fixed time grid, with no keyframes added at scene cuts, and the
+    short side is scaled down to at most `short_side`. The encoder is one of two:
+
+    - `forebay.Encoder.X264`, the default, runs libx264 in the `ffmpeg` program, because libx264 is GPL-licensed
+      and Forebay does not link it. It uses `preset`, a `forebay.X264Preset` that defaults to `VERYFAST`, and the
+      constant rate factor `crf`.
+    - `forebay.Encoder.NVENC` encodes in-process on an NVIDIA GPU, with preset p4, constant quality `crf`, and the
+      keyframes forced as IDR frames.
+
+    Args:
+        path: The source video.
+        dst: The MP4 file to write.
+        gop: The seconds between keyframes. `None` keeps the encoder's own placement.
+        short_side: The largest short side, in pixels. `None` keeps the source size.
+        crf: The constant rate factor with x264, or the constant-quality level with NVENC.
+        preset: The x264 preset. `None` means `VERYFAST`.
+        encoder: The `forebay.Encoder`. `None` means `X264`.
+        ffmpeg: The ffmpeg program that runs x264.
+
+    Returns:
+        `dst`."""
     from forebay import _forebay
     from forebay.options import Encoder, X264Preset
 

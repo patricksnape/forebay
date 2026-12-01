@@ -45,7 +45,7 @@ if TYPE_CHECKING:
 _Row: TypeAlias = dict[str, Any]
 
 class StorageModel(TypedDict, total=False):
-    """compare(storage=): the storage model of PlanView.estimate (None / absent: by source)."""
+    """The storage model for `compare(storage=)`: `PlanView.estimate`'s latency, bandwidth and concurrency. A missing or `None` field takes the source's default."""
 
     latency_ms: float | None
     bandwidth_gbps: float | None
@@ -355,11 +355,24 @@ def compare(pipe: "Pipeline", strategies: Mapping[str, Mapping[str, Any]] | None
             decode_ms_per_sample: float | None = None, decode_threads: int = 1,
             heatmaps: Sequence[str] | None = None, title: str | None = None,
             theme_toggle: bool = True) -> dict[str, dict[str, Any]]:
-    """Write an HTML report comparing `strategies` for an image pipeline over `epochs` epochs.
+    """Write an HTML report that compares read strategies for an image pipeline over `epochs` epochs.
 
-    `strategies`: name -> Plan field overrides, e.g. {"shuffle": forebay.Runs(64)}
-    or {"window": forebay.Window(reuse=4), "rule": forebay.Distinct()}. `storage`: PlanView.estimate's latency_ms / bandwidth_gbps / concurrency (defaults by source). Returns
-    the metrics per strategy."""
+    Args:
+        pipe: The image pipeline.
+        strategies: Each strategy's name mapped to its `Plan` overrides, such as `{"shuffle": forebay.Runs(64)}` or
+            `{"window": forebay.Window(reuse=4), "rule": forebay.Distinct()}`. `None` uses `DEFAULT_STRATEGIES`.
+        epochs: The epochs to plan.
+        out: The path of the HTML report.
+        storage: The storage model for `PlanView.estimate`. `None` uses the defaults for the source.
+        decode_ms_per_sample: The decode time per sample, for the estimate. `None` leaves decoding unmodelled.
+        decode_threads: The decode threads that share the per-sample cost.
+        heatmaps: The strategies to draw a heatmap of labels against steps for. `None` draws the first strategy,
+            the least diverse one and up to four window strategies.
+        title: The report's title.
+        theme_toggle: Include a light and dark theme switch.
+
+    Returns:
+        The metrics of each strategy, by name."""
     strategies = strategies or DEFAULT_STRATEGIES
     storage = storage or {}
     first = pipe.plan_view(steps=1)

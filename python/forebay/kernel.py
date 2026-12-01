@@ -94,13 +94,12 @@ _Op: TypeAlias = tuple[str, str | None, int, int]
 # Expressions over the inputs' shapes (evaluated in Rust per batch).
 
 class Expr:
-    """An integer expression over the inputs' shapes, evaluated in Rust for every batch.
+    """An integer expression over the shapes of a kernel's inputs, evaluated in Rust for every batch.
 
     Build one from [`dim`][forebay.kernel.dim], [`numel`][forebay.kernel.numel] and
-    [`samples`][forebay.kernel.samples], ints, `+ - * //` and
-    [`cdiv`][forebay.kernel.cdiv] / [`minimum`][forebay.kernel.minimum] /
-    [`maximum`][forebay.kernel.maximum]; it can then stand for a kernel argument, a launch grid
-    entry or an output shape entry.
+    [`samples`][forebay.kernel.samples], integers, the operators `+`, `-`, `*` and `//`, and the functions
+    [`cdiv`][forebay.kernel.cdiv], [`minimum`][forebay.kernel.minimum] and [`maximum`][forebay.kernel.maximum]. An
+    expression can then stand for a kernel argument, an entry of the launch grid or an entry of an output's shape.
 
     ```python
     n = forebay.kernel.numel("image")
@@ -108,8 +107,8 @@ class Expr:
     ```
 
     Args:
-        ops: The postfix steps `(kind, column, axis, value)`. Use the constructor functions above
-            rather than writing these.
+        ops: The expression's steps in postfix order, as `(kind, column, axis, value)`. Build expressions with the
+            functions above rather than writing these.
     """
     __slots__ = ("ops",)
 
@@ -226,16 +225,16 @@ class Dims:
 
 
 def dims(column: str, start: int = 0, stop: int | None = None) -> Dims:
-    """Column `column`'s dims `[start, stop)` as entries of an output shape.
+    """Use the dimensions `[start, stop)` of an input column as entries of an output's shape.
 
     Args:
         column: An input batch column.
-        start: The first dim; negative counts from the end.
-        stop: One past the last dim; `None`: to the end.
+        start: The first dimension. A negative value counts from the end.
+        stop: One past the last dimension. `None` runs to the end.
 
     Returns:
-        A [`Dims`][forebay.kernel.Dims], usable among the entries of [`Out`][forebay.kernel.Out]'s
-        `shape`: `shape=(forebay.kernel.dims("image", 0, 2), 3)`.
+        A [`Dims`][forebay.kernel.Dims], usable among the entries of an [`Out`][forebay.kernel.Out]'s `shape`, as in
+        `shape=(forebay.kernel.dims("image", 0, 2), 3)`.
     """
     return Dims(column, start, stop)
 
@@ -296,7 +295,7 @@ class In:
 
 @dataclass(frozen=True, init=False)
 class Out:
-    """An output column to allocate on the executor's stream and pass to the kernel as a pointer.
+    """An output column for a custom kernel: allocated on the executor's stream and passed to the kernel as a pointer.
 
     ```python
     forebay.Out("bright", forebay.DType.FLOAT32, forebay.kernel.like("image"))
@@ -305,12 +304,13 @@ class Out:
 
     Args:
         column: The batch column the output is delivered as.
-        dtype: An [`forebay.DType`][forebay.DType], a library dtype, or
-            [`forebay.kernel.dtype_like(column)`][forebay.kernel.dtype_like]: that input column's.
-        shape: The dims, each an int, an expression or [`forebay.kernel.dims`][forebay.kernel.dims]
-            (spliced-in dims of an input column).
-        zero: Zero the buffer before the launches (else it is not initialised).
-        keep: `False`: scratch for later launches of the stage, not delivered.
+        dtype: A [`forebay.DType`][forebay.DType], a library dtype, or
+            [`forebay.kernel.dtype_like(column)`][forebay.kernel.dtype_like] for an input column's dtype.
+        shape: The dimensions, each an integer, an expression, or [`forebay.kernel.dims`][forebay.kernel.dims] to
+            splice in an input column's dimensions.
+        zero: Fill the buffer with zeros before the launches. Otherwise it is not initialised.
+        keep: Deliver the output. With `False`, the buffer is scratch space for the stage's later launches and is
+            not delivered.
     """
     column: str
     dtype: DType | DTypeLike

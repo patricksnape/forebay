@@ -501,7 +501,7 @@ class BlobFilter(Option):
 
 
 class Dist(Option):
-    """How an augment draws its parameters (`RandomAffine(dist=)`, `RandomNoise(dist=)`)."""
+    """The distribution an augmentation draws its parameters from, for `RandomAffine(dist=)` and `RandomNoise(dist=)`."""
     UNIFORM = "uniform"
     """Uniform over the op's ranges."""
     NORMAL = "normal"
@@ -529,7 +529,7 @@ class MixupMode(Option):
 
 
 class Coords(Option):
-    """The convention of point coordinates (`forebay.Heatmaps(coords=)`, `crop_points(coords=)`)."""
+    """The pixel-coordinate convention of points, for `forebay.Heatmaps(coords=)` and `crop_points(coords=)`."""
     INDEX = "index"
     """Pixel indices: an integer is a pixel centre (300W, WFLW, STAR, COCO keypoints)."""
     CONTINUOUS = "continuous"
@@ -601,7 +601,7 @@ class Role(Option):
 
 
 class PrimeOrder(Option):
-    """The row order of `forebay.prime(order=)`; it also takes a `Pipeline` (its read order)."""
+    """A row order for `forebay.prime(order=)`. `order` also accepts a `Pipeline`, whose read order is used."""
     STORAGE = "storage"
     """The dataset's storage order."""
     PLAN = "plan"
@@ -643,7 +643,7 @@ class Encoder(Option):
 
 
 class X264Preset(Option):
-    """`forebay.Video(preset=)`: libx264's speed / size trade-off, fastest (largest) to slowest (smallest)."""
+    """libx264's trade between encoding speed and file size, for `forebay.Video(preset=)`, from fastest and largest to slowest and smallest."""
     ULTRAFAST = "ultrafast"
     """libx264 preset `ultrafast`."""
     SUPERFAST = "superfast"
@@ -668,9 +668,9 @@ class X264Preset(Option):
 
 
 class AttrKind(Option):
-    """An attribute's kind (`Attributes.kinds`).
+    """The kind of an attribute, as reported in `Attributes.kinds`.
 
-    Annotations declare one with `forebay.Category()`, `forebay.Numeric()` or `forebay.Tags()`.
+    Annotations declare it with `forebay.Category()`, `forebay.Numeric()` or `forebay.Tags()`.
     """
     CATEGORY = "category"
     """Int codes with names."""

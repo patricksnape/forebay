@@ -276,13 +276,13 @@ class PlanView:
         return sql.query(query, self.tables(), params)
 
     def save(self, path: str, estimate: Estimate | None = None) -> str:
-        """Write the view's tables (see `tables`) as Parquet files, `<path>/<table>.parquet`.
+        """Write the view's tables, as `tables` returns them, as Parquet files named `<path>/<table>.parquet`.
 
-        Any Parquet reader opens them: `forebay.sql.query(..., parquet={"samples": [f"{path}/samples.parquet"]})`,
-        DuckDB, pandas or Polars.
+        Any Parquet reader opens them: DuckDB, pandas, Polars, or Forebay's own
+        `forebay.sql.query(..., parquet={"samples": [f"{path}/samples.parquet"]})`.
 
         Args:
-            path: The directory to write (created if missing; its tables are replaced).
+            path: The directory to write. It is created if it is missing, and its tables are replaced.
             estimate: A `PlanView.estimate()` result to store as the `estimate` table.
 
         Returns:

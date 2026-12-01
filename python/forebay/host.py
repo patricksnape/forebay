@@ -134,9 +134,10 @@ def available_ram_bytes() -> int:
 
 
 def rss_bytes() -> int:
-    """Return this process's resident set size in bytes.
+    """Return this process's resident set size, in bytes.
 
-    Linux: `/proc/self/statm`; Windows: the working set; 0 where neither is available."""
+    It is read from `/proc/self/statm` on Linux and from the working set on Windows, and is 0 where neither is
+    available."""
     v = _read("/proc/self/statm")
     if v:
         return int(v.split()[1]) * os.sysconf("SC_PAGE_SIZE")
@@ -155,11 +156,11 @@ _SHARED_POOLS: dict[int, "CpuPool"] = {}
 
 
 def stage_pool() -> "CpuPool":
-    """Return the worker pool the built-in CPU stages run on now.
+    """Return the worker pool that the built-in CPU stages run on at this moment.
 
-    Inside a CPU pipeline's stages, the pipeline's own pool (`forebay.tuning.Stages(threads=)`, default
-    `cores()` workers); elsewhere (a direct call of `forebay.augment.fused`, `forebay.mixup.apply`, ...)
-    a pool of `cores()` workers shared by the process.
+    Inside a CPU pipeline's stages, this is the pipeline's own pool, sized by `forebay.tuning.Stages(threads=)` and
+    by default `cores()` workers. Elsewhere, as in a direct call of `forebay.augment.fused` or `forebay.mixup.apply`,
+    it is a pool of `cores()` workers shared by the whole process.
 
     Returns:
         A `forebay._forebay.CpuPool`.
@@ -178,13 +179,13 @@ def stage_pool() -> "CpuPool":
 
 @contextmanager
 def using_stage_pool(pool: "CpuPool") -> Iterator[None]:
-    """Run the CPU stages called inside the block on `pool` (see `stage_pool`).
+    """Run the built-in CPU stages called inside the `with` block on `pool`, as `stage_pool` would return it.
 
     Args:
-        pool: The pool (`forebay._forebay.CpuPool(threads)`).
+        pool: The pool, a `forebay._forebay.CpuPool(threads)`.
 
     Yields:
-        Nothing; the previous pool is restored on exit.
+        Nothing. The previous pool is restored when the block exits.
     """
     tok = _STAGE_POOL.set(pool)
     try:
