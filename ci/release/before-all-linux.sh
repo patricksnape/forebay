@@ -13,7 +13,16 @@ set -euo pipefail
 PROJECT=${1:-/project}
 CUDA_VERSION=${CUDA_VERSION:-12-8}
 
+# (The release workflow caches the built prefix. cibuildwheel copies the project into the container, so a cached
+# prefix arrives as $PROJECT/.cache/forebay-deps-linux-<arch> and is copied into /opt, where build-deps.sh skips it
+# by its stamp; the prefix leaves as /output/forebay-deps-linux-<arch>.tar.gz, which cibuildwheel copies to the
+# host's output dir for the workflow to cache.)
+ARCH=$(uname -m)
+if [ -d "$PROJECT/.cache/forebay-deps-linux-$ARCH" ]; then
+    mkdir -p /opt/forebay-deps && cp -a "$PROJECT/.cache/forebay-deps-linux-$ARCH/." /opt/forebay-deps/
+fi
 "$PROJECT/ci/release/build-deps.sh" /opt/forebay-deps
+mkdir -p /output && tar -C /opt/forebay-deps -czf "/output/forebay-deps-linux-$ARCH.tar.gz" .
 mkdir -p "$PROJECT/python/forebay/_bundled_licenses"
 cp -R /opt/forebay-deps/licenses/. "$PROJECT/python/forebay/_bundled_licenses/"
 

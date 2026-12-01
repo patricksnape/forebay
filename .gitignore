@@ -10,3 +10,6 @@
 site/
 /python/forebay/_bundled_licenses/
 /.triton-baseline/
+
+# CI caches (the release workflow unpacks the native dependencies here)
+.cache/
