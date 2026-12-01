@@ -81,8 +81,8 @@ tuned-only rows), or where the lane needs source-resolution pixels.
 ## What it costs
 
 - **Disk and time.** The primed copy is written next to the original (`report.stored_bytes`, see
-  [stored and payload bytes](#writing-the-primed-dataset-yourself)). A dry run reports rows, unique blobs and
-  the source's bytes, but it does not estimate the output size. The time is the transcodes on a worker pool.
+  [stored and payload bytes](#writing-the-primed-dataset-yourself)). A dry run reports rows, unique blobs, the
+  source's bytes and the estimated output size, `estimated_stored_bytes`. The time is the transcodes on a worker pool.
   For `prime_for`, it also includes measuring the codec, the FBZC frame size and the read plan on samples of
   the data, which took about half a minute on the toy set. Each measurement is skipped if you give its value
   yourself. Lossless FBZC is larger than JPEG, 58 KB against 8 KB per row on the toy set, and storing output
@@ -181,16 +181,18 @@ fall under the 30 dB floor even when the encode is fine. Pass `verify=0` for tho
 ```
 
 ```text
-prime: 256 rows x ['image']: 256 blob references -> 256 unique (1.00x shared); referenced 0.00 GiB, unique 0.00 GiB; transcoded {'image': 'jpeg q90 short side <= 128'}
-prime: 256 rows x ['image']: 256 blob references -> 256 unique (1.00x shared); referenced 0.00 GiB, unique 0.00 GiB, written 0.00 GiB (0.45x of unique), stored 0.00 GiB with framing; transcoded {'image': 'jpeg q90 short side <= 128'}
-verify image: 8 rows, psnr: ok, PSNR mean 48.0 dB min 47.2
-256 rows; 670 KiB written
-['image: jpeg q95 as the lane resizes (ShortSide)']
+prime: 256 rows x ['image']: 256 blob references -> 256 unique (1.00x shared); referenced 1.46 MiB, unique 1.46 MiB, estimated 664.27 KiB written, 667.82 KiB stored with framing; transcoded {'image': 'jpeg q90 short side <= 128'}
+prime: 256 rows x ['image']: 256 blob references -> 256 unique (1.00x shared); referenced 1.46 MiB, unique 1.46 MiB, written 658.27 KiB (0.44x of unique), stored 661.81 KiB with framing; transcoded {'image': 'jpeg q90 short side <= 128'}
+verify image: 8 rows, psnr: ok, PSNR mean 47.5 dB min 47.0
+256 rows; 658 KiB written
+["image: jpeg q95 as the lane resizes (ShortSide) (area resize: pixels differ slightly from the lane's bilinear; interpolation=forebay.Interpolation.AREA matches)"]
 ShortSide(short=256, out=(224, 224))
 ```
 
 The first report above is a dry run (`dry_run=True`): it writes nothing and returns the cost report, with
-rows, unique blobs, bytes against the source, and duplication. Columns that are not transcoded are copied
+rows, unique blobs, bytes against the source, duplication, and the estimated output size. Copied columns are
+counted exactly. A transcoded image column is estimated from a sample of 32 of its images, transcoded during the
+dry run, and video at its source size. The row groups' and files' framing is computed exactly. Columns that are not transcoded are copied
 byte for byte. A blob shared by several rows, such as a Sintel frame used by two pairs, is stored once.
 
 The report gives two sizes. `report.out_bytes` is the payload: the blobs' bytes after transcodes.
@@ -291,7 +293,7 @@ same time grid: the first frame at or after each multiple of the GOP.
 ```
 
 ```text
-prime: 8 rows x ['video', 'video_index']: 16 blob references -> 16 unique (1.00x shared); referenced 0.00 GiB, unique 0.00 GiB, written 0.00 GiB (1.28x of unique), stored 0.00 GiB with framing; transcoded {'video': 'h264 gop 0.5 s (x264)'}
+prime: 8 rows x ['video', 'video_index']: 16 blob references -> 16 unique (1.00x shared); referenced 826.24 KiB, unique 826.24 KiB, written 1.03 MiB (1.28x of unique), stored 1.04 MiB with framing; transcoded {'video': 'h264 gop 0.5 s (x264)'}
 verify video: 4 rows, psnr: ok, PSNR mean 37.3 dB min 35.7
 (4, 8, 3, 64, 64) [1, 0, 1, 0]
 ```

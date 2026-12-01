@@ -2536,22 +2536,29 @@ class Pipeline:
             raise RuntimeError(f"forebay: failure rate {f / n:.2%} ({f} of {n}) exceeds max_failure_rate="
                                f"{self._max_failure_rate:.2%}")
 
-    def check(self, plan: bool = True, steps: int = 300, print_report: bool = True) -> CheckReport:
+    def check(self, plan: bool = True, steps: int = 300, print_report: bool = True,
+              raise_on: Severity | None = Severity.ERROR) -> CheckReport:
         """Find problems with this pipeline's spec and plan, before reading a byte (see `forebay.check`).
 
         Rules the data cannot meet, oversampling without reuse, self-defeating windows, and with `plan` the
-        planned well-formed share, GETs per sample and padding over `steps` steps.
+        planned share of batches that meet the rule (an error below the rule's `min_share`), GETs per sample and
+        padding over `steps` steps.
 
         Args:
             plan: Also plan `steps` steps and report on them.
             steps: Steps to plan.
             print_report: Print the report.
+            raise_on: Raise `forebay.check.CheckFailed` when an issue is this severe or worse: `Severity.ERROR`
+                (the default), `Severity.WARNING`, or `None` to only return the report.
 
         Returns:
-            The report: a list of Issues (severity, title, detail, fix), worst first."""
+            The report: a list of Issues (severity, title, detail, fix), worst first.
+
+        Raises:
+            forebay.check.CheckFailed: An issue reached `raise_on`."""
         from forebay.check import check
 
-        return check(self, plan=plan, steps=steps, print_report=print_report)
+        return check(self, plan=plan, steps=steps, print_report=print_report, raise_on=raise_on)
 
     def tradeoffs(self, candidates: list[Candidate] | None = None, steps: int = 300, print_report: bool = True,
                   **estimate_kw: Unpack[EstimateKw]) -> Tradeoffs:

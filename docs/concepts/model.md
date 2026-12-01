@@ -61,12 +61,14 @@ position in this rank's item stream, and the data-parallel layout that the posit
 ```
 
 ```text
-{'step': 3, 'position': 192, 'ranks': 1, 'rank': 0}
+{'step': 3, 'position': 192, 'ranks': 1, 'rank': 0, 'plan': 'bdd2441dfda2d9f9'}
 resumed run == uninterrupted run: True
 iter(start_step=3):              True
 ```
 
-The state names the *next* step. Two points matter when you checkpoint:
+The state names the *next* step, and carries a fingerprint of the plan: `load_state_dict` raises `ValueError`,
+naming the fields that differ, if the pipeline's plan is not the one the state was saved from. Two points
+matter when you checkpoint:
 
 - Every iteration of a pipeline starts at its resume point: step 0, or the state that was loaded. It does
   not start where the previous iteration of the same object stopped, and neither does a pipeline derived
@@ -79,7 +81,19 @@ The state names the *next* step. Two points matter when you checkpoint:
 ### Any number of GPUs
 
 Change the number of GPUs and the training data stays the same. An 8-GPU run and a 1-GPU run of the
-same plan see the same samples in the same global order, and a run stopped on 8 GPUs can continue on 2.
+same plan see the same samples in the same global order, and a run stopped on 8 GPUs can continue on 2:
+
+```python
+--8<-- "snippets/model_resume_ranks.py"
+```
+
+```text
+{'step': 3, 'position': 24, 'ranks': 8, 'rank': 0}
+8 GPUs -> 2 GPUs == uninterrupted: True
+```
+
+The loop over ranks stands in for separate processes. Each rank of the 2-GPU run loads the same state and
+starts at step 3; the position is ignored, because it counts items in an 8-GPU rank's stream.
 
 The plan's batch size is the *global* batch. Passing `rank=(size, r)` to the plan makes this process
 rank `r` of `size`. Each rank reads its own contiguous slice of `batch // size` items from every global
@@ -291,7 +305,8 @@ machinery:
   of the buffer pool.
 - `io_limit` is the number of concurrent IO requests (default 16).
 - `prefetch` is how many batches are gathered, and passed through `.map` stages, ahead on helper
-  threads (default 2, or 0 when a `.map` stage holds the GIL).
+  threads (default 2, or 0 when the pipeline has Python stages that hold the GIL; `.text` with a
+  `forebay.Tokenizer` releases it).
 
 These knobs live in a [`forebay.Tuning`][forebay.Tuning], which the output call takes: `io_limit` in its
 `io` section, the others in its `loader` section. Set them by hand or measure them for the machine with

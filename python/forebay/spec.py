@@ -562,13 +562,18 @@ class Rule:
     Args:
         attr: The attribute the rule groups rows by. `None`: the rows' labels.
         policy: What to do with uses a window cannot place ([`forebay.RulePolicy`][forebay.RulePolicy]).
+        min_share: The share of planned batches that must meet the rule. `Pipeline.check()` reports a plan
+            below it as an error (and raises). Lower it to accept a plan that often breaks the rule, for
+            example with `RulePolicy.RELAX`; 0 never fails.
 
     Raises:
         TypeError: `attr` is not a string or `None`, or `policy` is not an `forebay.RulePolicy` member.
+        ValueError: `min_share` is outside [0, 1].
     """
 
     attr: str | None = None
     policy: RulePolicy = field(default=RulePolicy.CARRY, kw_only=True)
+    min_share: float = field(default=0.95, kw_only=True)
     #: (the lanes' name of the rule)
     _wire = ""
 
@@ -577,6 +582,8 @@ class Rule:
         attr: object = self.attr  # (checked at run time: callers may pass anything)
         if attr is not None and not isinstance(attr, str):
             raise TypeError(f"{type(self).__name__}(attr=): an attribute name or None (the rows' labels)")
+        if not 0.0 <= float(self.min_share) <= 1.0:
+            raise ValueError(f"{type(self).__name__}(min_share={self.min_share}): a share between 0 and 1")
 
     def spec(self) -> str:
         """The rule's wire name, as the lanes take it."""
@@ -590,6 +597,7 @@ class Distinct(Rule):
     Args:
         attr: The attribute rows must differ in. `None`: the rows' labels.
         policy: What to do with uses a window cannot place ([`forebay.RulePolicy`][forebay.RulePolicy]).
+        min_share: The share of planned batches that must meet the rule (see `Rule`).
     """
 
     _wire = "distinct"
@@ -602,6 +610,7 @@ class Homogeneous(Rule):
     Args:
         attr: The attribute that is constant within a batch. `None`: the rows' labels.
         policy: What to do with uses a window cannot place ([`forebay.RulePolicy`][forebay.RulePolicy]).
+        min_share: The share of planned batches that must meet the rule (see `Rule`).
     """
 
     _wire = "homogeneous"
@@ -614,6 +623,7 @@ class PerBatch(Rule):
     Args:
         attr: The attribute whose values form the groups. `None`: the rows' labels.
         policy: What to do with uses a window cannot place ([`forebay.RulePolicy`][forebay.RulePolicy]).
+        min_share: The share of planned batches that must meet the rule (see `Rule`).
         k: Rows per value; must divide the batch.
 
     Raises:

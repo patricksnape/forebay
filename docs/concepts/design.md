@@ -92,7 +92,7 @@ so the GPU decompresses one blob's frames in parallel (with nvCOMP), or several 
   similar bytes sit together. Sintel flow compresses 1.7x this way, against 1.2x without the filter.
 - **Anything else** is compressed as it is.
 
-The frames are what make decompression fast. On the benchmark card, six Sintel flow fields per call
+The frames are what make decompression fast. On an RTX 2060 SUPER with nvCOMP, six Sintel flow fields per call
 decompressed at 0.87 GB/s as one frame each, and at 5.6 to 6.4 GB/s in 32 KiB frames, with the same ratio. Primes store lossless
 sources as FBZC, and [`forebay.encode_blob`][forebay.encode_blob] writes it for any array.
 
@@ -156,9 +156,9 @@ more than reading the manifest:
   machine decompresses it once into a local cache and memory-maps it, so every process on the machine uses
   the same arrays with nothing parsed.
 - **Finding the bytes is Lance's work, done once.** Where a blob's bytes are depends on how Lance stored it,
-  and only Lance's library resolves that. In a test against a store with 20 ms of latency, opening a dataset of
-  65,000 rows and resolving every blob took 0.16 to 1.0 s, depending on its number of fragments. Building a
-  manifest took about a second and 250 MB per million rows. With a manifest, that cost is paid
+  and only Lance's library resolves that. In a test against a local S3-compatible store with 20 ms of added
+  latency, opening a dataset of 65,000 rows and resolving every blob took 0.16 to 1.0 s, depending on its number
+  of fragments. Building a manifest took about a second and a peak of 250 MB of memory per million rows. With a manifest, that cost is paid
   once per dataset version instead of by every process of every job.
 - **One input for every source.** Files, tar shards and TFRecords need a manifest anyway. Giving Lance
   datasets the same one keeps Lance out of the training path: the [lanes](model.md#lanes-stages-and-outputs) issue plain ranged reads through

@@ -536,6 +536,30 @@ def _read_blobs(spec: Spec, us: I64, uri_of: Sequence[str], pool: cf.ThreadPoolE
     return out
 
 
+def framing_bytes(cols: int, group_rows: Sequence[int], files: int) -> int:
+    """The Arrow IPC framing of media files holding row groups of `group_rows` rows with `cols` columns.
+
+    Measured on empty groups: a group's framing (its record batch header and column offsets) depends only on its
+    rows and columns, and a file adds its schema and footer. Values add their bytes plus padding to 64 bytes,
+    counted here as 32 bytes per column per group on average; null slots' bitmaps are left out."""
+    from forebay import _forebay
+
+    def size(groups: int, rows: int) -> int:
+        empty = (b"", np.zeros(rows + 1, np.int64).tobytes(), b"")
+        data, _ = _forebay.media_write([f"c{i}" for i in range(cols)], [[empty] * cols] * groups)
+        return len(data)
+
+    counts: dict[int, int] = {}
+    for r in group_rows:
+        counts[int(r)] = counts.get(int(r), 0) + 1
+    total, fixed = 0, 0
+    for rows, k in counts.items():
+        one, two = size(1, rows), size(2, rows)
+        total += k * (two - one + 32 * cols)
+        fixed = one - (two - one)
+    return total + files * fixed
+
+
 def shard_of(spec: Spec, blobs: Any) -> I64:
     """The shard each blob is written in (the one holding its first row)."""
     return np.asarray(np.searchsorted(spec.s_first, spec.b_first[blobs], "right") - 1, np.int64)

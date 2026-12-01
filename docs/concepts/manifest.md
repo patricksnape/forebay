@@ -49,7 +49,13 @@ one, never a mix. If two writers race for a number, the first to create the root
 the next number. [`Dataset.manifest_dir()`][forebay.Dataset.manifest_dir] returns the current version's
 directory.
 
-Old versions stay until you delete them. Kind corrections from `set_kinds` (`kinds.arrow`) and annotation sets
+Old versions stay until you delete them; forebay has no command for it yet. To delete one by hand, once no job
+still reads it, remove its root (`_forebay/vNNNNNNNN.arrow`) first and then the directory the root names. Never
+remove the newest root. In a primed dataset, media files under `data/` that the current version's
+`objects.arrow` does not list belong only to older versions, and `_forebay/prime/` (the plan and its
+completion records) is needed only to resume or re-run a prime.
+
+Kind corrections from `set_kinds` (`kinds.arrow`) and annotation sets
 (`annotations/`) sit beside the versions in `_forebay/` and apply to every version.
 
 ## rows.arrow: one row per sample
@@ -157,9 +163,11 @@ groups instead, and its manifest keeps their locations as an index that loads in
 `rows.arrow` then holds only the labels and other scalar columns.
 
 A row's location is its group's object, at the group's first byte plus the row's offset, unless the shared table
-lists the row with a location of its own. Opening the dataset reads about 0.2 bytes per row, instead of 16 bytes
-per row for each blob column. A dataset of ten billion rows therefore opens with about 2.5 GB of index, rather than
-160 GB per blob column. Each machine, on a local disk or S3, then loads only the parts that hold the rows it
+lists the row with a location of its own. Opening the dataset loads one entry per group: 8 bytes for its first
+row, plus 12 bytes per blob column (its object and base). With one blob column in groups of 64, that is about 0.3
+bytes per row, instead of 16 bytes per row for each blob column. A dataset of ten billion rows therefore opens with
+about 3 GB of index in memory (less on disk, where the tables are compressed), rather than 160 GB per blob
+column. Each machine, on a local disk or S3, then loads only the parts that hold the rows it
 reads, one request per million rows.
 
 ## The other files

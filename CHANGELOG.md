@@ -7,6 +7,20 @@ All notable changes to forebay are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `Pipeline.check()` raises `forebay.check.CheckFailed`, which carries the report, when it finds an error.
+  `raise_on=forebay.Severity.WARNING` fails on warnings too; `raise_on=None` only returns the report, as before.
+- A batch rule met by fewer planned batches than its `min_share` is an error, not a warning.
+- Prime reports give sizes in B, KiB, MiB or GiB, whichever fits.
+
+### Added
+
+- `min_share=` on `Distinct`, `Homogeneous` and `PerBatch`: the share of planned batches that must meet the rule
+  (0.95 by default).
+- A dry run of `forebay.prime` estimates the output size: `PrimeReport.estimated_out_bytes` and
+  `estimated_stored_bytes`, from a sample of each transcoded image column and the exact framing.
+
 ## [0.1.0rc3] - 2026-12-01
 
 ### Fixed

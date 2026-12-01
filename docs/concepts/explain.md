@@ -104,26 +104,31 @@ Call it with the real training step, because a cheaper stand-in measures a ceili
 meet fails in seconds rather than hours into a run. It returns a
 [`CheckReport`][forebay.check.CheckReport], a list of [`Issue`][forebay.check.Issue]s ordered worst first.
 Each issue has a severity, a title, a detail with the measured number, and a fix. `.errors` holds the errors
-alone, and `.text()` gives the printed form. The same spec checks run when iteration
-starts, as Python warnings; neither raises, so act on `.errors` yourself.
+alone, and `.text()` gives the printed form.
+
+`check()` raises [`forebay.check.CheckFailed`][forebay.check.CheckFailed], which carries the report, when it
+finds an error. `raise_on=forebay.Severity.WARNING` fails on warnings too, and `raise_on=None` only returns the
+report. A rule counts as unmet when fewer than its `min_share` of planned batches (0.95 by default) meet it;
+lower it, as in `forebay.Distinct(min_share=0.8)`, to accept a plan that sometimes breaks the rule. The spec
+checks also run when iteration starts, as Python warnings, and do not stop it.
 
 ```python
 --8<-- "snippets/explain_check_tradeoffs.py"
 ```
 
 ```text
-[warning] Distinct rule met in 0.0% of batches: over 300 planned steps (policy forebay.RulePolicy.CARRY)
-    fix: smaller Window(block_mb) or larger pool_mb mixes more groups per window; or a coarser attribute
-['warning'] 0
+[error] Distinct rule met in 0.0% of batches: over 300 planned steps, below min_share=0.95 (policy forebay.RulePolicy.CARRY)
+    fix: smaller Window(block_mb) or larger pool_mb mixes more groups per window; or a coarser attribute; or Distinct(..., min_share=...) to accept the plan
+['error'] 1
 plan                                                        samples/s   bound  GET/smp  MB/smp read/use  $/epoch divers. rule ok   pool
-  shuffle=forebay.Shuffle.GLOBAL, no window                          51758      io    0.039   0.012     7.42   0.0000    1.00       -      -
-  shuffle=forebay.Runs(32), no window                                78339      io    0.031   0.002     1.02   0.0000    1.00       -      -
-* window(reuse=1, pool=256MB, block=2MB)                       479771      io    0.004   0.002     1.02   0.0000    1.00       -      -
-* window(reuse=4, pool=256MB, block=2MB)                       479771      io    0.004   0.002     1.02   0.0000    1.00       -      -
-* window(reuse=1, pool=256MB, block=8MB)                       479771      io    0.004   0.002     1.02   0.0000    1.00       -      -
-* window(reuse=4, pool=256MB, block=8MB)                       479771      io    0.004   0.002     1.02   0.0000    1.00       -      -
-* window(reuse=1, pool=256MB, block=32MB)                      479771      io    0.004   0.002     1.02   0.0000    1.00       -      -
-* window(reuse=4, pool=256MB, block=32MB)                      479771      io    0.004   0.002     1.02   0.0000    1.00       -      -
+  shuffle=forebay.Shuffle.GLOBAL, no window                     56523      io    0.035   0.012     7.47   0.0000    1.00       -      -
+  shuffle=forebay.Runs(32), no window                           78512      io    0.031   0.002     1.00   0.0000    1.00       -      -
+* window(reuse=1, pool=256MB, block=2MB)                       485717      io    0.004   0.002     1.01   0.0000    1.00       -      -
+* window(reuse=4, pool=256MB, block=2MB)                       485717      io    0.004   0.002     1.01   0.0000    1.00       -      -
+* window(reuse=1, pool=256MB, block=8MB)                       485717      io    0.004   0.002     1.01   0.0000    1.00       -      -
+* window(reuse=4, pool=256MB, block=8MB)                       485717      io    0.004   0.002     1.01   0.0000    1.00       -      -
+* window(reuse=1, pool=256MB, block=32MB)                      485717      io    0.004   0.002     1.01   0.0000    1.00       -      -
+* window(reuse=4, pool=256MB, block=32MB)                      485717      io    0.004   0.002     1.01   0.0000    1.00       -      -
 * = Pareto (no other plan is faster, uses fewer GETs and mixes as well at once)
 ```
 

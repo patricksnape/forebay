@@ -53,10 +53,13 @@ def forebay_run(pipe):
 asis = L.pipeline(root, B, train=True, tokenizer=tok)
 w, _ = _bench.best_workers(canonical)
 # Primed + tuned: also forebay's Rust tokenizer (the same tokens: check.py), no tokenizer processes.
-primed = _bench.primed(L.pipeline(root, B, train=True, tokenizer=forebay.Tokenizer.clip(), tokenize_workers=0), bake_dir)
+rust_tok = L.pipeline(root, B, train=True, tokenizer=forebay.Tokenizer.clip(), tokenize_workers=0)
+primed_only = _bench.primed(rust_tok, bake_dir, tune=False)  # (what priming alone buys)
+primed = _bench.primed(rust_tok, bake_dir)
 _bench.warm(root, bake_dir)
 _bench.compare("clip_wds", {f"open_clip wds (workers {w})": lambda: canonical(w),
                             "forebay as-is (tars)": forebay_run(asis),
+                            "forebay primed": forebay_run(primed_only),
                             "forebay primed + tuned": forebay_run(primed)})
 _bench.profile("clip_wds", "forebay as-is", asis)
 _bench.profile("clip_wds", "forebay primed", primed)

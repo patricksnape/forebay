@@ -5,11 +5,12 @@ Two levels:
   data (groups too small for PerBatch k, Homogeneous groups smaller than a batch, Distinct groups
   with more uses than there are steps), weights that need more reuse than the window allows,
   `where` keeping almost nothing, window settings that defeat themselves. These also run (as
-  Python warnings, errors included) when iteration starts; neither raises.
+  Python warnings, errors included) when iteration starts, and do not stop it.
 - plan checks (`plan=True`; plan_view over `steps`, no IO): the share of batches that meet the
-  rule as planned, GETs per sample on remote sources, over-reads, and patch padding.
+  rule as planned (an error below the rule's `min_share`), GETs per sample on remote sources, over-reads, and patch padding.
 
-Every finding carries a measured number and the change that addresses it.
+Every finding carries a measured number and the change that addresses it. `check()` raises `CheckFailed` when it
+finds an error, unless `raise_on=None`.
 """
 from __future__ import annotations
 
@@ -27,8 +28,6 @@ from forebay.spec import Distinct, Homogeneous, PerBatch, Rule
 if TYPE_CHECKING:
     from forebay import Pipeline
 
-WELL_FORMED_MIN = 0.95
-"""Below this share of well-formed batches a rule is reported."""
 GETS_PER_SAMPLE_MAX = 0.5
 """Remote plans above this many GETs per sample are reported."""
 
@@ -203,10 +202,12 @@ def _plan_checks(pipe: Pipeline, steps: int) -> list[Issue]:
     share = _rule_share(rule, groups, sm, key)
     if share is None and "well_formed" in st and len(st["well_formed"]):
         share = float(np.mean(st["well_formed"]))
-    if share is not None and share < WELL_FORMED_MIN and rule is not None:
-        out.append(Issue(Severity.WARNING, f"{type(rule).__name__} rule met in {share:.1%} of batches",
-                         f"over {len(np.unique(sm['step']))} planned steps (policy {rule.policy!r})",
-                         "smaller Window(block_mb) or larger pool_mb mixes more groups per window; or a coarser attribute"))
+    if share is not None and rule is not None and share < rule.min_share:
+        out.append(Issue(Severity.ERROR, f"{type(rule).__name__} rule met in {share:.1%} of batches",
+                         f"over {len(np.unique(sm['step']))} planned steps, below min_share={rule.min_share:g} "
+                         f"(policy {rule.policy!r})",
+                         "smaller Window(block_mb) or larger pool_mb mixes more groups per window; or a coarser "
+                         f"attribute; or {type(rule).__name__}(..., min_share=...) to accept the plan"))
     remote = "://" in pipe.plan.source.uri
     s = view.summary()
     gps = s.get("gets_per_sample")
@@ -236,7 +237,20 @@ def _plan_checks(pipe: Pipeline, steps: int) -> list[Issue]:
     return out
 
 
-def check(pipe: Pipeline, plan: bool = True, steps: int = 300, print_report: bool = True) -> CheckReport:
+class CheckFailed(Exception):
+    """`Pipeline.check()` found issues at or above its `raise_on` severity (errors, by default).
+
+    Attributes:
+        report: The whole `CheckReport`, worst issue first.
+    """
+
+    def __init__(self, report: CheckReport) -> None:
+        self.report = report
+        super().__init__("forebay check failed:\n" + report.text())
+
+
+def check(pipe: Pipeline, plan: bool = True, steps: int = 300, print_report: bool = True,
+          raise_on: Severity | None = Severity.ERROR) -> CheckReport:
     """Check a pipeline's spec, and optionally its plan, before reading a byte.
 
     Spec checks are instant (attributes and the compiled spec only). Plan checks run `plan_view` over
@@ -247,9 +261,14 @@ def check(pipe: Pipeline, plan: bool = True, steps: int = 300, print_report: boo
         plan: Also run the plan checks.
         steps: Planned steps the plan checks cover.
         print_report: Print the report.
+        raise_on: Raise `CheckFailed` when an issue is this severe or worse: `Severity.ERROR` (the default),
+            `Severity.WARNING` for a strict run, or `None` to only return the report.
 
     Returns:
         A `CheckReport`, worst issue first.
+
+    Raises:
+        CheckFailed: An issue reached `raise_on`.
     """
     issues = _spec_checks(pipe)
     if plan and not any(i.severity is Severity.ERROR for i in issues):
@@ -257,14 +276,18 @@ def check(pipe: Pipeline, plan: bool = True, steps: int = 300, print_report: boo
     rep = CheckReport(sorted(issues, key=lambda i: _ORDER[i.severity]))
     if print_report:
         print(rep.text())
+    if raise_on is not None:
+        raise_on = Severity.of(raise_on, "check(raise_on=)")
+        if any(_ORDER[i.severity] <= _ORDER[raise_on] for i in rep):
+            raise CheckFailed(rep)
     return rep
 
 
 def warn_on_start(pipe: Pipeline) -> None:
     """Emit the spec checks as Python warnings, at iteration start.
 
-    Errors and warnings are both reported as warnings (`check()` returns them in a `CheckReport`; neither
-    raises); a check that itself fails is skipped.
+    Errors and warnings are both reported as warnings and do not stop iteration (`check()` raises on errors); a
+    check that itself fails is skipped.
 
     Args:
         pipe: The pipeline starting to iterate.

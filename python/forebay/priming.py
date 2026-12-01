@@ -226,6 +226,10 @@ class PrimeReport:
             column offsets, a validity bitmap where slots are null (a value stored at an earlier use) and the
             record batch header, and per file a schema and footer. Small values in small row groups pay the most
             (0 for a dry run).
+        estimated_out_bytes: A dry run's estimate of `out_bytes`: copied columns exactly, transcoded image
+            columns from a sample of transcodes, video at its source size (0 when not a dry run).
+        estimated_stored_bytes: A dry run's estimate of `stored_bytes`: the estimated payload plus the framing
+            of the row groups and files the prime would write.
         transcoded: Column to a description of its transcode.
         out: The output directory or prefix.
         gop: Video column to the report of the GOP choice (`GopReport` or `PerVideoReport`), when one
@@ -243,6 +247,8 @@ class PrimeReport:
     unique_bytes: int
     out_bytes: int = 0
     stored_bytes: int = 0
+    estimated_out_bytes: int = 0
+    estimated_stored_bytes: int = 0
     transcoded: dict[str, str] = field(default_factory=dict)
     out: str | None = None
     gop: "dict[str, GopReport | PerVideoReport] | None" = None
@@ -253,7 +259,10 @@ class PrimeReport:
     def text(self) -> str:
         """Return the report as text: sharing, bytes before and after, transcodes, notes and verification."""
         def g(b: float) -> str:
-            return f"{b / 2**30:.2f} GiB"
+            for unit, shift in (("GiB", 30), ("MiB", 20), ("KiB", 10)):
+                if b >= 1 << shift:
+                    return f"{b / 2**shift:.2f} {unit}"
+            return f"{b:.0f} B"
 
         s = (f"prime: {self.rows} rows x {self.columns}: {self.blob_refs} blob references -> {self.unique_blobs} unique "
              f"({self.blob_refs / max(self.unique_blobs, 1):.2f}x shared); referenced {g(self.source_bytes)}, unique "
@@ -262,6 +271,9 @@ class PrimeReport:
             s += f", written {g(self.out_bytes)} ({self.out_bytes / max(self.unique_bytes, 1):.2f}x of unique)"
         if self.stored_bytes:
             s += f", stored {g(self.stored_bytes)} with framing"
+        if self.estimated_stored_bytes:
+            s += (f", estimated {g(self.estimated_out_bytes)} written, {g(self.estimated_stored_bytes)} stored "
+                  "with framing")
         s += f"; transcoded {self.transcoded}" if self.transcoded else ""
         for x in self.notes:
             s += f"\n  {x}"
@@ -388,8 +400,9 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
             the plan's read unit: `b` for `forebay.Blocks(b)`, or 1 when each row is read on its own.
             `prime_for` sets it for you.
         file_mb: The target size of each media file, in MiB. A file always ends on a row group boundary.
-        dry_run: Return the cost report (rows, unique blobs, bytes against the source, duplication) and write
-            nothing.
+        dry_run: Return the cost report (rows, unique blobs, bytes against the source, duplication, and the
+            estimated output size: `PrimeReport.estimated_stored_bytes`) and write nothing. The estimate
+            transcodes a sample of each transcoded image column.
         endpoint: The object-store endpoint for `s3://` sources and outputs. `None` means the source's.
         rows: Prime only these dataset rows, in `order`. `None` primes every row.
         tmpdir: The scratch directory for video encodes and manifests. `None` means the system's temporary
@@ -518,6 +531,8 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
     if dry_run:
         for d in pv_work:
             shutil.rmtree(d, ignore_errors=True)
+        _estimate(rep, seq, first, n, cols, transcode, role, [_obj_uri(src_uri, o) for o in objs], group_rows,
+                  file_mb, endpoint)
         return rep
     remote = out.startswith("s3://")
     if out.startswith(("http://", "https://")):
@@ -598,6 +613,46 @@ class VerifyFailed(RuntimeError):
         self.columns = list(columns)
         super().__init__(f"prime {report.out}: verify failed for {self.columns}; the version in {version_dir} was "
                          f"not published\n{report.text()}")
+
+
+#: Unique blobs per transcoded image column that a dry run transcodes to estimate the output size.
+ESTIMATE_SAMPLE = 32
+
+
+def _estimate(rep: PrimeReport, seq: Sequence[tuple[str, int, int, int, int | None]], first: Sequence[int], n: int,
+              cols: Sequence[str], transcode: "Mapping[str, Image | Video]", role: Mapping[str, Role],
+              uri_of: Sequence[str], group_rows: int, file_mb: int, endpoint: str | None) -> None:
+    """Fill a dry run's `estimated_out_bytes` and `estimated_stored_bytes`.
+
+    Copied columns are exact. A transcoded image column is scaled by the size ratio of up to `ESTIMATE_SAMPLE`
+    of its blobs, transcoded here. Video columns count at their source size (an encode per sample would take
+    too long). The framing is `_shards.framing_bytes` over the shards `prime` would cut."""
+    from forebay.gop import Video
+
+    by_col: dict[str, list[int]] = {}
+    for u, q in enumerate(seq):
+        by_col.setdefault(q[0], []).append(u)
+    out = 0.0
+    for c, us in by_col.items():
+        src = sum(seq[u][3] for u in us)
+        t = transcode.get(c)
+        if isinstance(t, Image) and src:
+            pick = [us[int(i)] for i in np.linspace(0, len(us) - 1, min(ESTIMATE_SAMPLE, len(us))).round()]
+            pick = [u for u in dict.fromkeys(pick) if seq[u][3]]
+            raw = [_read(uri_of[seq[u][1]], seq[u][2], seq[u][3], endpoint) for u in pick]
+            with cf.ThreadPoolExecutor(t.workers) as pool:
+                got = list(pool.map(lambda b: len(_image_job(b, t, role.get(c, Role.IMAGE))[0]), raw))
+            out += src * sum(got) / max(sum(len(b) for b in raw), 1)
+        else:
+            if isinstance(t, Video):
+                rep.notes.append(f"estimate: {c} counted at its source size (video encodes are not sampled)")
+            out += src
+    b_first = np.asarray(first, np.int64)
+    b_len = np.asarray([q[3] for q in seq], np.int64)
+    s_first, s_rows, _, _ = _shards.cut_shards(b_first, b_len, n, group_rows, file_mb << 20)
+    groups = [min(group_rows, int(r) - g0) for r in s_rows.tolist() for g0 in range(0, int(r), group_rows)]
+    rep.estimated_out_bytes = int(out)
+    rep.estimated_stored_bytes = int(out) + _shards.framing_bytes(len(cols), groups, len(s_first))
 
 
 def _source_version(src_uri: str, endpoint: str | None) -> str:
@@ -891,8 +946,8 @@ def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
         elif g:
             spec, why = Image(col_codec, geometry=g, quality=95), ""
             if im.interpolation is not Interpolation.AREA:
-                why = (f" (resized by area averaging; the lane's {im.interpolation.value} resize of the source "
-                       "gives slightly different pixels: .image(interpolation=forebay.Interpolation.AREA) matches)")
+                why = (f" (area resize: pixels differ slightly from the lane's {im.interpolation.value}; "
+                       "interpolation=forebay.Interpolation.AREA matches)")
         else:
             spec = Image(col_codec, short_side=side, quality=95)
             why = f" (random crops: short side {side})"

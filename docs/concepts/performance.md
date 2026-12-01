@@ -127,7 +127,7 @@ Work in a loop: measure, change the one thing that binds, and measure again. Thr
 
     Reading it: the image column was kept at a short side of 320 for 224 crops. The rows went into one
     file in read order, so an epoch that took 256 requests in place, one per file, takes one. The check
-    decoded 8 rows at a PSNR of 55 dB. On a dataset this small the primed dataset is larger than the
+    decoded 8 rows at a mean PSNR of 50.2 dB. On a dataset this small the primed dataset is larger than the
     source; what matters is the request count. The full description is in [Priming](priming.md).
 
 ## What is slow
@@ -145,7 +145,7 @@ on the loader) against `python.step` (your step).
 | CPU at 100 %, in your `.python` function | the function holds the GIL | `forebay.tuning.Python(threads=)` helps only if the function releases the GIL; move the work to a lane, a `.map` or a kernel |
 | low read throughput on object storage, with high GET counts | one GET per item | `shuffle=forebay.Runs(k)` or `Blocks`, a window plan, `prime_for`, packed shards; `io.io_limit` |
 | low read throughput, drive busy, bytes read well above bytes used | the read amplification of a global shuffle | prime in plan order; runs or blocks ([`over_read` and `read/use`](#local-nvme-larger-than-ram)) |
-| NVDEC at its limit (video) | the decoder engine binds; NVML's decoder % reads about 30 % at saturation on the benchmark card, so use `explain`'s session busy figure | `decode=forebay.VideoDecode.HYBRID`, `forebay.tuning.Video(sessions=)`, `align=forebay.Align.KEYFRAME`, short GOPs, a downscaled copy, a decoded pool ([Video](../guides/video.md)) |
+| NVDEC at its limit (video) | the decoder engine binds; NVML's decoder % reads about 30 % at saturation on an RTX 2060 SUPER, so use `explain`'s session busy figure | `decode=forebay.VideoDecode.HYBRID`, `forebay.tuning.Video(sessions=)`, `align=forebay.Align.KEYFRAME`, short GOPs, a downscaled copy, a decoded pool ([Video](../guides/video.md)) |
 | padding wastes compute (audio) | batches padded to the longest clip | `.audio(buckets=...)` |
 | memory grows | `loader.lookahead`, `loader.max_batches_out`, pools, kept batches | [Memory](memory.md) |
 | the first batch takes seconds | planning and lane start-up; for video folders, indexing | `explain` prints the time to the first batch; ingest folders once |
@@ -298,7 +298,7 @@ What scales with the number of GPUs, and what does not:
 - Decode CPU is per GPU. The number of cores per GPU is the lever that the zoo's CPU-bound entries
   (`metric_learning`, `image_cls_timm`, `landmarks_rwsa`) name: "nvJPEG on a hardware JPEG engine, more
   cores".
-- NVDEC engines are per GPU: one on the benchmark card, five on an A100. `forebay.tuning.Video(sessions=)`
+- NVDEC engines are per GPU: one on an RTX 2060 SUPER, five on an A100. `forebay.tuning.Video(sessions=)`
   is per lane.
 - Each rank reads only its slice, so a shared store sees the union of the reads, not `world_size` copies.
   A shuffle that is cheap on one GPU is as cheap on eight; what grows is the request rate against the store.

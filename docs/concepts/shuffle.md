@@ -76,7 +76,10 @@ serve a row up to `reuse` times (default 4). Oversampling, through weights above
 and `PerBatch` need a window plan, because they choose each batch from the pool
 ([rules](sampling.md#what-a-batch-may-hold-rules)).
 
-With a GPU decoded pool, set in [`forebay.tuning.Image`][forebay.tuning.Image], the decoded images stay on
-the GPU too. Repeated uses then get a fresh crop and flip without decoding again
-([Reuse and caching](reuse.md#decoded-pools-one-decode-several-uses)). The window's host memory is about
-four pools ([Memory and caching](memory.md#window-plans-resident-pool)).
+`reuse` trades randomness for reads. A row used three times while resident lands in nearby batches, and the
+pool size sets how near: a larger `pool_mb` spreads the uses over more batches. `pipe.tradeoffs()` measures
+the label diversity of each choice against an independent draw ([Explain and check](explain.md#tradeoffs)).
+
+What a window saves, with numbers, is in [Reuse and caching](reuse.md#a-resident-window-one-read-several-uses);
+a GPU decoded pool on top of it skips the decode as well. The window's host memory is about four pools
+([Memory and caching](memory.md#window-plans-resident-pool)).

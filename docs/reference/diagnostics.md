@@ -10,6 +10,8 @@
 
 ::: forebay.check.CheckReport
 
+::: forebay.check.CheckFailed
+
 ::: forebay.check.Issue
 
 ::: forebay.tradeoffs.Tradeoffs

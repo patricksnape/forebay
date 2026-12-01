@@ -186,3 +186,14 @@ def test_report_separates_payload_and_stored_bytes(tmp_path):
     assert one.stored_bytes > big.stored_bytes > big.out_bytes
     assert one.stored_bytes == sum(os.path.getsize(tmp_path / "g1" / "data" / f)
                                    for f in os.listdir(tmp_path / "g1" / "data"))
+
+
+def test_dry_run_estimates_the_stored_size(tmp_path):
+    ds, _ = _ds(tmp_path, n=16)
+    for kw in ({"group_rows": 1}, {"group_rows": 8},
+               {"group_rows": 4, "transcode": {"image": forebay.Image(forebay.Codec.PNG, short_side=40)}}):
+        est = forebay.prime(ds, str(tmp_path / "est"), dry_run=True, **kw)
+        real = forebay.prime(ds, str(tmp_path / f"real{len(os.listdir(tmp_path))}"), **kw)
+        assert abs(est.estimated_stored_bytes - real.stored_bytes) <= 0.05 * real.stored_bytes, (kw, est, real)
+        if "transcode" not in kw:
+            assert est.estimated_out_bytes == real.out_bytes

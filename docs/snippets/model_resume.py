@@ -23,7 +23,8 @@ reference = rows(make(), 6)  # an uninterrupted run
 run = make()
 rows(run, 3)  # train for 3 steps ...
 state = run.state_dict()  # ... and checkpoint
-print(state)
+# (plan_fields, left out here, lists what the plan fingerprint covers)
+print({k: v for k, v in state.items() if k != "plan_fields"})
 
 resumed = make()  # as in a new process
 resumed.load_state_dict(state)

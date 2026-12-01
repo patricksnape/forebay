@@ -41,10 +41,12 @@ def forebay_run(pipe):
 
 asis = L.pipeline(index, batch=B)
 w, _ = _bench.best_workers(canonical, batches=60)
+primed_only = _bench.primed(asis, bake_dir, tune=False)  # (what priming alone buys)
 primed = _bench.primed(asis, bake_dir)
 _bench.warm(os.path.join(root, "training"), bake_dir)  # (as-is reads 3.6 MB of .flo per sample)
 _bench.compare("flow_raft", {f"RAFT FlowDataset (workers {w})": lambda: canonical(w),
                              "forebay as-is (PNG + .flo)": forebay_run(asis),
+                             "forebay primed": forebay_run(primed_only),
                              "forebay primed + tuned": forebay_run(primed)}, batches=200, warm=20)
 _bench.profile("flow_raft", "forebay as-is", asis)
 _bench.profile("flow_raft", "forebay primed", primed)

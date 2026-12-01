@@ -78,3 +78,51 @@ def test_pareto():
             {"samples_per_s": 500.0, "gets_per_sample": 0.1, "diversity": None}]  # dominated by row 1
     _pareto(rows)
     assert [r["pareto"] for r in rows] == [True, True, False, False]
+
+
+def test_check_raises_on_errors_unless_told_not_to():
+    import pytest
+
+    from forebay.check import CheckFailed, check
+    from forebay.options import Severity
+
+    bad = _Pipe(_Plan(batch=10, rank=(4, 0)))  # (batch not divisible: an error)
+    with pytest.raises(CheckFailed) as e:
+        check(bad, plan=False, print_report=False)
+    assert "batch not divisible" in str(e.value) and e.value.report.errors
+    assert check(bad, plan=False, print_report=False, raise_on=None).errors
+    warn = _Pipe(_Plan(), [1.0] * 399 + [8.0])  # (oversampling without a window: a warning)
+    assert check(warn, plan=False, print_report=False)
+    with pytest.raises(CheckFailed):
+        check(warn, plan=False, print_report=False, raise_on=Severity.WARNING)
+
+
+def test_rule_min_share(tmp_path):
+    import os
+
+    import pytest
+    from PIL import Image as PI
+
+    import forebay
+    from forebay.check import CheckFailed
+
+    with pytest.raises(ValueError, match="min_share"):
+        Distinct(min_share=1.5)
+    rng = np.random.default_rng(0)
+    paths = []
+    for i in range(64):
+        p = tmp_path / f"{i}.png"
+        PI.fromarray(rng.integers(0, 255, (8, 8, 3), np.uint8)).save(p)
+        paths.append(str(p))
+    os.makedirs(tmp_path / "ds")
+    forebay.index.table(str(tmp_path / "ds"), {"image": paths, "label": [i % 4 for i in range(64)]},
+                        files={"image": forebay.index.File()})
+
+    def pipe(rule):
+        plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), batch=8, seed=0, rule=rule,
+                            window=forebay.Window(reuse=1, pool_mb=8, block_mb=1))
+        return forebay.Pipeline(plan).image(size=8)
+
+    with pytest.raises(CheckFailed, match="Distinct rule met in"):  # (8 distinct labels of 4: never met)
+        pipe(Distinct()).check(print_report=False)
+    pipe(Distinct(min_share=0.0)).check(print_report=False)  # (accepted)

@@ -55,9 +55,11 @@ if not os.path.exists(os.path.join(index_dir, "_forebay")):
     forebay.index.files(index_dir, os.path.join(folder, "*/*.jpg"), label="parent")
 asis = L.pipeline(index_dir, batch=B, num_classes=C)
 w, _ = _bench.best_workers(canonical)
+primed_only = _bench.primed(asis, bake_dir, tune=False)  # (what priming alone buys)
 primed = _bench.primed(asis, bake_dir)
 _bench.compare("image_cls_timm", {f"timm DataLoader (workers {w})": lambda: canonical(w),
                                   "forebay as-is (JPEG folder)": forebay_run(asis),
+                                  "forebay primed": forebay_run(primed_only),
                                   "forebay primed + tuned": forebay_run(primed)})
 _bench.profile("image_cls_timm", "forebay as-is", asis)
 _bench.profile("image_cls_timm", "forebay primed", primed)

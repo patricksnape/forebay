@@ -109,8 +109,9 @@ on the pipeline's lanes and source:
 - the python lane: `python.steps_in_flight` and `python.threads`;
 - the image lane: `image.staging_buffers` and `image.decode_chunk`, plus `image.hw_jpeg_batch` and
   `image.hw_jpeg_workers` for hardware JPEG;
-- the video lane: `video.sessions` on a GPU with NVDEC, or `video.cpu_decoders`, `loader.lookahead` and
-  `video.hybrid_extra_mb` with CPU or hybrid decode;
+- the video lane: `video.sessions` with NVDEC or hybrid decode on a GPU; `video.cpu_decoders` and
+  `loader.lookahead` (16 to 128 batches) with CPU or hybrid decode; and `video.hybrid_extra_mb` with hybrid
+  decode on a GPU;
 - each tokenizing `.text` stage: `text.<out>.workers`;
 - always `loader.lookahead`, `io.io_threads` and `io.part_mb`, with `io.io_limit` added for remote sources.
 
@@ -154,7 +155,7 @@ A constant tuned on one box would be wrong on the next. So settings that depend 
 the machine, in a JSON profile you generate there, never in the library or the environment.
 
 `forebay.tune` also tells you when there is nothing to find. It kept the defaults for `lerobot_pusht`, which ran
-at 29,092/s as it is and 29,021/s tuned. The table of results in [Performance](../performance/index.md)
+at 29,092/s as it is and 29,021/s when the defaults it kept were measured again. The table of results in [Performance](../performance/index.md)
 separates what tuning alone gave (`landmarks_rwsa`, 10,362 to 13,962/s) from what [priming](priming.md) added.
 
 ## Limits

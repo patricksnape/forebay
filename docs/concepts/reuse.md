@@ -2,11 +2,11 @@
 
 A training run uses most rows more than once: across epochs, when the plan oversamples rare classes, when
 several crops come from one video, and when overlapping patches come from one volume. A repeated use can be
-almost free or cost a full read and decode. That depends on where an earlier copy still is. forebay can
-make repeated uses cheaper at six levels, and `plan_view` shows the effect of most of them before you
-train. To skip to the answer, see [Choosing what to turn on](#choosing-what-to-turn-on).
+almost free or cost a full read and decode, depending on where an earlier copy still is. The plan decides
+how often each row is used; four caches then make the repeated uses cheaper, and a sixth row of the table is a
+cache of the plan itself. `plan_view` shows the effect of most of them before you train. To skip to the answer, see [Choosing what to turn on](#choosing-what-to-turn-on).
 
-| level | what a repeated use skips | how to get it | what shows it |
+| | what a repeated use skips | how to get it | what shows it |
 |---|---|---|---|
 | [the plan](#in-the-plan-oversampling) | nothing yet: it decides how often each row is used | `weights=`, `Balance`, `Mixture`, `RepeatFactor` | `plan_view`: uses per row |
 | [a resident window](#a-resident-window-one-read-several-uses) | the read | `Plan(window=forebay.Window(reuse=k))` | `plan_view`: reads and bytes per step |
@@ -25,10 +25,8 @@ own.
 
 ## A resident window: one read, several uses
 
-A window turns several uses of a row into one read. It reads blocks of adjacent rows whole into a pool of
-compressed bytes, and composes batches from the resident rows. `reuse` is the most times one read may serve
-a row; the default is 4. A repeated use of a resident row costs a pool hit instead of a read
-([Shuffling and IO cost](shuffle.md#window-plans)).
+A [window plan](shuffle.md#window-plans) turns several uses of a row into one read: a repeated use of a
+resident row costs a pool hit instead of a read, up to `reuse` times (default 4).
 
 The example below writes 800 small JPEGs in four classes, uses the owls three times as often as the
 others, and compares what the first 20 steps read under three plans. The plan view computes this from the
@@ -50,10 +48,9 @@ The global shuffle reads each use separately. The scheduler merges a few neighbo
 reads a row again for each repeated use. With `reuse=3`, the repeated owl uses come from the pool: 5
 requests, and a third of the bytes.
 
-`reuse` trades randomness for reads. A row used three times while resident lands in nearby batches. The
-pool size sets how near: a larger `pool_mb` spreads the uses over more batches and costs host
-memory ([Memory and caching](memory.md#window-plans-resident-pool)). `pipe.tradeoffs()` measures the
-label diversity of each choice against an independent draw ([Explain and check](explain.md)).
+The repeated uses land in nearby batches, which costs some randomness
+([Shuffling and IO cost](shuffle.md#window-plans)); the pool's host memory is in
+[Memory and caching](memory.md#window-plans-resident-pool).
 
 ## Decoded pools: one decode, several uses
 
@@ -71,15 +68,14 @@ repeated use skips the decode too. Turn one on when decode is the bottleneck and
 
 The pools are tuning, not part of the data: they change the speed, never the batches. They are off by
 default, because when nothing repeats their memory is better spent elsewhere. `plan_view` models their hits
-(with `resolve=True` for images and video), so you can size one before a run.
+(with `resolve=True` for images and video), so you can size one before a run; what each costs in memory is
+in [Memory and caching](memory.md#where-the-memory-goes).
 
 ## The page cache: warm epochs
 
-A local dataset that fits in free RAM is read from storage once; every later epoch is served from memory.
-This needs no setting: forebay uses ordinary buffered reads, so everything it reads lands in the OS page
-cache. The kernel owns that cache, shares it between processes and evicts it under pressure
-([Memory and caching](memory.md#the-page-cache)). Whether the whole dataset fits is mostly a matter of its
-size, and priming, the next level, makes it smaller.
+A local dataset that fits in free RAM is read from storage once, and every later epoch is served from memory,
+with no setting ([Memory and caching](memory.md#the-page-cache)). Priming, the next level, makes a dataset
+small enough to fit more often.
 
 ## At rest: priming
 

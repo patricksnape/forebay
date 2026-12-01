@@ -66,10 +66,9 @@ The other lanes keep pinned regions too:
     real data the lane touches what it decodes. Budget with the full size,
     `staging_buffers x max(batch bytes, 16 MiB)`, not with what a freshly started pipeline shows.
 
-**Decoded pools.** `forebay.tuning.Pools(decoded_pool_mb=)` is off by default. It keeps a row's decoded
-audio samples, or a volume's decompressed chunks for patches with CPU decompression, in host memory, so
-that later uses skip the decode. Outputs never depend on it. `plan_view()` models its hits (`pool_hit`), so
-you can size it before a run.
+**Decoded pools.** `forebay.tuning.Pools(decoded_pool_mb=)`, for audio and patches, is off by default and
+takes its full size in host memory when on. What it holds and when it pays is in
+[Reuse and caching](reuse.md#decoded-pools-one-decode-several-uses).
 
 ## GPU memory
 
@@ -85,11 +84,9 @@ you can size it before a run.
   `video.hybrid_extra_mb` (1024 MiB) of extra buffers, and `.audio` adds audio buffers. A batch is
   `B x T x 3 x H x W` bytes, so clips of 16 frames at 224 x 224 are 2.4 MB each.
 - **Decoded pools.** `forebay.tuning.Video(gpu_pool_mb=)` and `forebay.tuning.Image(gpu_pool_mb=)` (for
-  window plans) are in MiB of VRAM and off by default. The video pool keeps a clip's shown frames at full
-  resolution, for later clips that use the same frames. With a window plan, the image pool keeps whole
-  decoded images and cuts them again for the further uses of a read
-  ([Shuffling and IO cost](shuffle.md)). Both are fixed-size caches, so set them to what you can spare,
-  not to what you want to hold.
+  window plans) are in MiB of VRAM and off by default
+  ([Reuse and caching](reuse.md#decoded-pools-one-decode-several-uses)). Both are fixed-size caches, so set
+  them to what you can spare, not to what you want to hold.
 - **The CUDA context.** The context and the built-in kernels cost a fixed amount per process and per
   device. On the measured machine, torch's own context was 106 MB in `nvidia-smi`.
 
@@ -101,7 +98,9 @@ garbage-collected or, for DLPack and `export()`, when the consumer releases it.
 
 A loop that lets each batch go out of scope costs nothing extra. Code that keeps batches, such as a list
 of the last N images, a replay buffer or a logged example, keeps pool buffers. If it keeps all
-`max_batches_out` of them, the lane has nothing to write into and stops. After 30 s the pipeline prints
+`max_batches_out` of them, the lane has nothing to write into and stops. After 30 s the pipeline prints, for
+example with `max_batches_out=2` and no prefetch (the number it prints counts every buffer in the pool,
+including the ones prefetched batches hold):
 
 ```text
 forebay: the training loop has held all 2 output batch buffers for 30 s; if it keeps batches (e.g. a list of tensors), clone what you keep or raise max_batches_out
@@ -143,9 +142,8 @@ documentation are warm ones ([Performance](../performance/index.md)).
 
 ## Window plans' resident pool
 
-A [`Window`][forebay.Window] plan reads blocks of adjacent rows whole, `block_mb` (16) at a time, into a
-pool of `pool_mb` (256) of compressed bytes, and serves each row from it up to `reuse` times. The lane keeps
-four windows resident: the current one, the one before it (for carried uses), and two prefetching. Its read
+A [window plan](shuffle.md#window-plans) holds `pool_mb` (256) of compressed bytes, read `block_mb` (16) at a
+time. The lane keeps four windows resident: the current one, the one before it (for carried uses), and two prefetching. Its read
 arena is therefore
 
 ```text

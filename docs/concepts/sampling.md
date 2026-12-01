@@ -241,9 +241,7 @@ the same with epoch_size=400
 
 Weights decide how often an item is used. A rule decides which items share a batch: one clip per video,
 one shape per batch, or K items of each class. A rule needs a pool of items to choose from, so batches
-under a rule are composed from a window plan ([`forebay.Window`][forebay.Window]). Blocks of
-storage-adjacent rows are read whole into a resident pool, batches are composed from it, and a read can
-serve a row several times ([Shuffling and IO cost](shuffle.md#window-plans)). Rules are deterministic like
+under a rule are composed from a [window plan](shuffle.md#window-plans). Rules are deterministic like
 everything else.
 
 | rule | every batch | use |
@@ -346,8 +344,8 @@ an exception, an entry out of range and an empty epoch.
 **Cost.** The function runs once per epoch, on your training thread between two batches. It runs one epoch
 ahead: when epoch `e` starts, epoch `e + 1` is computed. The lanes therefore find each epoch's order ready
 and never wait for Python. A random permutation of ImageNet's 1.28M rows takes about 23 ms, once per epoch.
-Training throughput matches the built-in shuffle: 15.5k images/s both ways over ImageNet-500 on this
-machine. Resuming late in a run calls the function once for each earlier epoch, to count their lengths.
+Training throughput matches the built-in shuffle: 15.5k images/s both ways over ImageNet-500 on an
+RTX 2060 SUPER with 6 cores. Resuming late in a run calls the function once for each earlier epoch, to count their lengths.
 
 ## Budget batching
 
