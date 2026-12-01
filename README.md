@@ -50,7 +50,8 @@ once in pinned memory, decodes on the GPU where it can, and hands batches to PyT
   3D patch sampling, and clips with synchronized audio and feature windows.
 
 > [!NOTE]
-> Forebay is a pre-release (0.1.0rc2), so pip installs it only with `--pre`. The API may still change.
+> Forebay is in pre-release, so pip installs it only with `--pre`, and the API may still change. The
+> [changelog](https://forebay.readthedocs.io/en/latest/help/changelog/) lists each release.
 
 ## Benchmarks
 

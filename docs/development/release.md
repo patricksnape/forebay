@@ -1,7 +1,78 @@
 # Releasing
 
-A release is cut by pushing a tag. `.github/workflows/release.yml` builds and checks every artefact on
-every run. It publishes only from a tag, and only once publishing is switched on.
+A release is cut by pushing a tag. `.github/workflows/release.yml` builds and checks every artefact on every run,
+and publishes only from a release tag, after the maintainer approves each upload. The runbook below is the whole
+process; the sections after it describe the machinery.
+
+## Rules
+
+- **Every final release is preceded by a release candidate.** Tag `vX.Y.ZrcN` first, install it from PyPI and
+  crates.io, and only then tag `vX.Y.Z`. A release candidate is a full release, so it exercises every step a final
+  release will take.
+- **A final release is the last release candidate's code.** Between the last rc and the final tag, the only
+  change is the version and the changelog. Any other fix means another rc.
+- **A version is published once.** PyPI and crates.io never accept the same version twice, and a published release
+  can only be yanked, not replaced. Never move, delete or reuse a tag that reached either registry; fix forward
+  with the next version.
+- **Tags are signed and annotated**: `git tag -s vX.Y.Z -m "forebay X.Y.Z"`. Commits on `main` are signed too, as
+  the branch's ruleset requires.
+- **Every release has notes.** The workflow refuses a final or pre-release tag whose version has no
+  `CHANGELOG.md` section.
+- **To test the release machinery itself, use a dev tag** (`vX.Y.Z.devN`) or a manual run of the workflow. Both
+  build and check everything and publish nothing.
+
+## Runbook
+
+### While developing
+
+Add each user-visible change to the `[Unreleased]` section of `CHANGELOG.md` as it lands, under Added, Changed,
+Deprecated, Removed, Fixed or Security. The release notes are this section, so write for someone upgrading.
+
+### Cutting a release candidate
+
+1. **Check `main`.** CI is green on the commit you will release. If the change touched the release machinery
+   (`.github/workflows/release.yml`, `ci/release/`, `python/pyproject.toml`), run the release workflow by hand
+   first (Actions > release > Run workflow): a dry run builds every wheel and publishes nothing.
+2. **Bump the version.** `python ci/release/bump.py X.Y.ZrcN` sets the version in `Cargo.toml` and `Cargo.lock`,
+   turns `[Unreleased]` into the version's section, and updates the version shown in the install docs. It refuses
+   an empty `[Unreleased]`. Review `git diff`, then commit and push: `git commit -am "Version X.Y.ZrcN"`.
+3. **Tag and push.** `git tag -s vX.Y.ZrcN -m "forebay X.Y.ZrcN" && git push origin vX.Y.ZrcN`. The workflow checks
+   the tag against `Cargo.toml` and the changelog before it builds anything.
+4. **Approve the uploads.** When every artefact has built (about 40 minutes), the run's page shows "Review
+   deployments" for `pypi` and `crates-io`. Approve both. Nothing is uploaded before.
+5. **Verify** the release, as below.
+6. **Publish the GitHub release.** The workflow leaves a draft, marked as a pre-release, with the changelog section
+   as its notes and every artefact attached. Check it, then publish it.
+
+### Promoting a release candidate to a final release
+
+When a release candidate has been verified and used without a blocking problem, release its code as `X.Y.Z`:
+
+1. Write the final release's notes in `[Unreleased]`: every change since the previous final release, gathered
+   from the release candidates' sections, which stay in place as a record.
+2. Follow steps 2 to 6 above with the version `X.Y.Z`: `python ci/release/bump.py X.Y.Z`, commit, then tag
+   `vX.Y.Z`. The draft GitHub release is then a full release, and Read the Docs points `stable` at it.
+
+### Verifying a release
+
+- **PyPI**: the project page lists the sdist and a wheel for Linux x86_64, Linux aarch64, macOS arm64 and
+  Windows x64. In a clean environment, `pip install --pre forebay==X.Y.ZrcN` (no `--pre` for a final release)
+  installs a wheel, and `python -c "import forebay; print(forebay.__version__)"` prints the version.
+- **crates.io**: each `forebay-*` crate shows the version (`X.Y.Z-rc.N`); `python ci/release/publish_crates.py
+  --dry-run` reports every one as already published.
+- **Documentation**: Read the Docs lists the tag as a version, and its build succeeded.
+- **GitHub**: the draft release has the notes and the artefacts.
+
+### When something goes wrong
+
+- **A build or check fails before the approval.** Nothing has been published. Fix the cause on `main` and release
+  the next rc number; leave the failed tag in place, so the history of tags stays honest.
+- **An upload fails partway**, for example on a network error or crates.io's rate limit for new crates. Rerun the
+  failed job from the run's page. The PyPI upload skips files already there, and `publish_crates.py` skips crate
+  versions already published, so the rerun finishes the release.
+- **A published release is broken.** Yank it, on PyPI from the project's release page and on crates.io with
+  `cargo yank --version X.Y.Z-rc.N forebay-<crate>` for each crate; pinned users keep working, new resolutions skip
+  it. Then fix forward with the next version, and say in its changelog entry what the yanked one broke.
 
 ## Versions
 
@@ -25,9 +96,9 @@ SemVer in `Cargo.toml` (`0.1.0-rc.1`). The tag's channel decides what it publish
 | `sdist` | the source distribution |
 | `wheels` | one abi3 wheel per platform, built by [cibuildwheel](https://cibuildwheel.pypa.io) |
 | `wheels-windows` | the Windows wheel, built after `wheels` because it embeds the Triton PTX from the Linux x86_64 job |
-| `pypi` | uploads the wheels and sdist, with trusted publishing |
+| `pypi` | uploads the wheels and sdist, with trusted publishing, skipping files already on PyPI so that a rerun finishes an interrupted upload |
 | `crates` | the workspace crates in dependency order (`ci/release/publish_crates.py`, which skips versions already published, so a rerun finishes an interrupted release), with trusted publishing |
-| `github` | a draft GitHub release with every artefact attached |
+| `github` | a draft GitHub release with every artefact attached and the version's `CHANGELOG.md` section as its notes, marked as a pre-release for a pre tag |
 
 | wheel | build | image |
 |---|---|---|
@@ -67,20 +138,6 @@ The same build runs locally from a clean checkout, with Docker and nothing else 
 ```sh
 pipx run cibuildwheel --platform linux --archs x86_64 --output-dir dist python   # (aarch64 on an arm64 host)
 ```
-
-## Cutting a release
-
-1. Set the version in `Cargo.toml`, in `[workspace.package]` and in the `forebay-*` entries of
-   `[workspace.dependencies]`. In `CHANGELOG.md`, rename `[Unreleased]` to `[<version>] - <date>`, using the PEP 440
-   version (`0.1.0rc2`), start a new empty `[Unreleased]` above it, and update the compare links at the end. Commit.
-   The release workflow refuses a final or pre-release tag whose version has no notes.
-2. For a dry run, optionally run the workflow by hand (Actions > release > Run workflow). Pull requests
-   that touch the release machinery also run it.
-3. Tag and push with `git tag v0.1.0 && git push origin v0.1.0`.
-4. When every artefact has built, approve the `pypi` and `crates-io` deployments on the run's page. The uploads
-   wait until you do.
-5. Check the draft GitHub release, then publish it. Its notes are the version's `CHANGELOG.md` section, and a
-   pre-release is marked as one, so it never shows as the latest release.
 
 ## Documentation
 

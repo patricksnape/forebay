@@ -159,7 +159,10 @@ jobs:
           pattern: "{sdist,wheel-*}"
           path: dist
           merge-multiple: true
+      # (skip-existing: files already on PyPI are skipped, so a rerun finishes an upload that stopped partway)
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          skip-existing: true
 
   # The Rust crates, in dependency order (ci/release/publish_crates.py, with cargo publish --no-verify: the CUDA crates
   # need the CUDA toolkit and native deps to build, which the ci workflow's engine job checks on every commit).
