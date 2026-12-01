@@ -42,20 +42,20 @@ export PKG_CONFIG_PATH=$PREFIX/lib/pkgconfig:$PREFIX/lib64/pkgconfig
 # (Windows: MSYS2's pkgconf reads ':'-separated POSIX paths; C:/... would split at the drive letter)
 [ "$WIN" = 1 ] && PKG_CONFIG_PATH=$(cygpath -u "$PREFIX/lib/pkgconfig"):$(cygpath -u "$PREFIX/lib64/pkgconfig")
 
-curl -sSfL "https://downloads.videolan.org/pub/videolan/dav1d/$DAV1D/dav1d-$DAV1D.tar.xz" | tar xJ
+curl -sSfL --retry 5 --retry-all-errors --retry-delay 10 "https://downloads.videolan.org/pub/videolan/dav1d/$DAV1D/dav1d-$DAV1D.tar.xz" | tar xJ
 meson setup "dav1d-$DAV1D/build" "dav1d-$DAV1D" --prefix="$PREFIX" --libdir=lib --buildtype=release \
     -Denable_tools=false -Denable_tests=false -Ddefault_library=shared
 ninja -C "dav1d-$DAV1D/build" install
 
 FFMPEG_NVENC=()
 if [ "$NVENC" = 1 ]; then
-    curl -sSfL "https://github.com/FFmpeg/nv-codec-headers/releases/download/n$NVCODEC/nv-codec-headers-$NVCODEC.tar.gz" \
+    curl -sSfL --retry 5 --retry-all-errors --retry-delay 10 "https://github.com/FFmpeg/nv-codec-headers/releases/download/n$NVCODEC/nv-codec-headers-$NVCODEC.tar.gz" \
         | tar xz
     make -C "nv-codec-headers-$NVCODEC" install PREFIX="$PREFIX" >/dev/null
     FFMPEG_NVENC=(--enable-ffnvcodec --enable-nvenc --enable-encoder=h264_nvenc)
 fi
 
-curl -sSfL "https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.xz" | tar xJ
+curl -sSfL --retry 5 --retry-all-errors --retry-delay 10 "https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.xz" | tar xJ
 (cd "ffmpeg-$FFMPEG" && ./configure ${FFMPEG_TOOLCHAIN[@]+"${FFMPEG_TOOLCHAIN[@]}"} --prefix="$PREFIX" --libdir="$PREFIX/lib" \
     --enable-shared --disable-static \
     --disable-gpl --disable-nonfree --disable-autodetect --disable-programs --disable-doc --disable-everything \
@@ -69,7 +69,7 @@ curl -sSfL "https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.xz" | tar xJ
 # (MSVC: FFmpeg installs its import libraries next to the DLLs; linkers look in lib/)
 if [ "$WIN" = 1 ]; then mv "$PREFIX"/bin/av*.lib "$PREFIX"/bin/sw*.lib "$PREFIX/lib/"; fi
 
-curl -sSfL "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/$LJT/libjpeg-turbo-$LJT.tar.gz" | tar xz
+curl -sSfL --retry 5 --retry-all-errors --retry-delay 10 "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/$LJT/libjpeg-turbo-$LJT.tar.gz" | tar xz
 cmake -S "libjpeg-turbo-$LJT" -B ljt -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" \
     -DCMAKE_INSTALL_LIBDIR=lib -DENABLE_STATIC=OFF
 cmake --build ljt && cmake --install ljt

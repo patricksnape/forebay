@@ -31,10 +31,10 @@ dnf config-manager --add-repo "https://developer.download.nvidia.com/compute/cud
 dnf install -y -q "cuda-nvcc-$CUDA_VERSION" "cuda-nvtx-$CUDA_VERSION" "cuda-nvrtc-devel-$CUDA_VERSION" \
     "cuda-cudart-devel-$CUDA_VERSION"
 
-curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+curl -sSf --retry 5 --retry-all-errors --retry-delay 10 https://sh.rustup.rs | sh -s -- -y --profile minimal
 PROTOC_VERSION=${PROTOC_VERSION:-29.3}
 case "$(uname -m)" in x86_64) parch=x86_64 ;; aarch64) parch=aarch_64 ;; esac
-curl -sSfL -o /tmp/protoc.zip \
+curl -sSfL --retry 5 --retry-all-errors --retry-delay 10 -o /tmp/protoc.zip \
     "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-${parch}.zip"
 mkdir -p /opt/protoc && (cd /opt/protoc && python3 -m zipfile -e /tmp/protoc.zip .) && chmod +x /opt/protoc/bin/protoc
 

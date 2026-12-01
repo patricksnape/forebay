@@ -204,7 +204,7 @@ pub fn numa_heap_region(len: usize, node: Option<usize>) -> HeapRegion {
 
 /// NUMA node of a CUDA device (from sysfs via its PCI bus id), if the platform reports one.
 pub fn device_numa_node(ctx: &CudaContext) -> Option<usize> {
-    let mut id = [0i8; 32];
+    let mut id = [0 as std::ffi::c_char; 32]; // (c_char: i8 on x86_64, u8 on aarch64 Linux)
     // SAFETY: buffer of the advertised length; device ordinal is valid for this context.
     unsafe { sys::cuDeviceGetPCIBusId(id.as_mut_ptr(), id.len() as i32, ctx.cu_device()) }
         .result()
