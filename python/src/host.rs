@@ -1,8 +1,8 @@
-//! Host memory where there is no /proc (forebay.host reads /proc and cgroups on Linux).
+//! Host memory where there is no /proc: Windows and macOS (forebay.host reads /proc and cgroups on Linux).
 use pyo3::prelude::*;
 
-/// `(available physical RAM, this process's resident set)` in bytes; `None` for what this platform does not
-/// report here (Linux: forebay.host reads /proc).
+/// `(available physical RAM, this process's resident set)` in bytes, on Windows and macOS; `None` for what this
+/// platform does not report here (Linux: forebay.host reads /proc).
 #[pyfunction]
 fn host_memory() -> (Option<u64>, Option<u64>) {
     #[cfg(windows)]
@@ -25,7 +25,34 @@ fn host_memory() -> (Option<u64>, Option<u64>) {
             (avail, rss)
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    // SAFETY: both structs are plain data, zeroed and passed with their sizes in natural_t / integer_t units, as the
+    // Mach calls require; the host and task ports are this process's own. (mach_host_self is marked deprecated in
+    // libc in favour of the mach2 crate; the call itself is current.)
+    #[allow(deprecated)]
+    unsafe {
+        let page = libc::sysconf(libc::_SC_PAGESIZE).max(0) as u64;
+        let mut vm: libc::vm_statistics64 = std::mem::zeroed();
+        let mut n = libc::HOST_VM_INFO64_COUNT;
+        let vm_ok = libc::host_statistics64(
+            libc::mach_host_self(),
+            libc::HOST_VM_INFO64,
+            (&mut vm as *mut libc::vm_statistics64).cast(),
+            &mut n,
+        ) == libc::KERN_SUCCESS;
+        // (free plus inactive pages: what the kernel can hand out without paging, as Activity Monitor counts it)
+        let avail = vm_ok.then(|| (vm.free_count as u64 + vm.inactive_count as u64) * page);
+        let mut t: libc::mach_task_basic_info = std::mem::zeroed();
+        let mut m = libc::MACH_TASK_BASIC_INFO_COUNT;
+        let task_ok = libc::task_info(
+            libc::mach_task_self(),
+            libc::MACH_TASK_BASIC_INFO,
+            (&mut t as *mut libc::mach_task_basic_info).cast(),
+            &mut m,
+        ) == libc::KERN_SUCCESS;
+        (avail, task_ok.then_some(t.resident_size))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         (None, None)
     }

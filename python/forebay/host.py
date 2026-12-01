@@ -145,7 +145,7 @@ def rss_bytes() -> int:
 
 
 def _native_memory() -> tuple[int | None, int | None]:
-    """`(available RAM, resident set)` from the OS where there is no /proc (Windows)."""
+    """`(available RAM, resident set)` from the OS where there is no /proc (Windows, macOS)."""
     from forebay import _forebay
 
     return _forebay.host_memory()

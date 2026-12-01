@@ -676,11 +676,11 @@ def apply_reference(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[s
         ValueError: There is no dense target and no `size`, the dense targets have different sizes, or a role is
             not supported.
     """
+    targets = _targets_of(targets)  # (the arguments first: a bad role is reported whether or not torch is installed)
     import torch
     import torch.nn.functional as F
 
     pos = np.asarray(batch["position"] if positions is None else positions, np.int64)
-    targets = _targets_of(targets)
     H, W = _input_size(batch, targets, size)
     spatial = [c for c, r in targets.items() if r in _DENSE and c in batch]
     pr = params(ops, seed, pos, H, W)

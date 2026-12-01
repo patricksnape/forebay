@@ -49,6 +49,9 @@ futures = "0.3"
 bytes = "1"
 cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "dynamic-loading", "cuda-12000"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"  # (src/host.rs: the Mach VM and task statistics)
+
 [target.'cfg(windows)'.dependencies]
 # Host memory (src/host.rs).
 windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading"] }

@@ -488,7 +488,8 @@ def test_stage_threads_size_the_pipelines_own_pool(root):
     b = _take(pipe(fb.Tuning(stages=fb.tuning.Stages(threads=1))), 2)
     assert seen[2:] == [1, 1]
     assert all(np.array_equal(x["image"], y["image"]) for x, y in zip(a, b))
-    p = pipe(fb.Tuning(stages=fb.tuning.Stages(threads=3)))
+    # (the lanes' threads set too: their default is this machine's share of the cores)
+    p = pipe(fb.Tuning(stages=fb.tuning.Stages(threads=3), loader=fb.tuning.Loader(threads=2)))
     it = iter(p)
     for _ in range(4):
         next(it)

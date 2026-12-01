@@ -1957,6 +1957,7 @@ dependencies = [
  "forebay-manifest",
  "forebay-plan",
  "futures",
+ "libc",
  "object_store 0.13.2",
  "object_store 0.14.2",
  "pyo3",
