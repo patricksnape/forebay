@@ -428,27 +428,26 @@ def _check_local(uri: str, what: str) -> None:
 
 @dataclass(frozen=True)
 class Dataset:
-    """A dataset with its forebay manifest (local path or `s3://bucket/prefix`).
+    """Identify a dataset by its local path or object-store URI.
 
-    The manifest lives in `_forebay/`. `forebay.index` writes one for data where it is (files, shards, records),
-    `forebay.lance.index` for a Lance dataset, and `forebay.writer` and `forebay.prime` write datasets with theirs.
-
-    Images: an image blob column and a `label` column.
-
-    With `kind=forebay.SourceKind.FOLDER`: a plain folder of video files (local or `s3://bucket/prefix/`), no
-    ingest step; labels from the first sub-directory. Indexes are built on first touch (ffprobe; S3 objects
-    are downloaded whole for it) and cached in `~/.cache/forebay/index`. `pipe.explain()` says what that
-    costs and what ingesting would save.
+    A Forebay manifest records the location of each sample and its attributes.
+    Use `forebay.index` to create a manifest for existing files, shards or records.
+    For an existing Lance dataset, use `forebay.lance.index`. Datasets created with
+    `forebay.writer` or `forebay.prime` already include a manifest.
 
     Args:
-        uri: Local path or `s3://bucket/prefix`.
-        endpoint: S3 endpoint URL for S3-compatible stores; `None`: AWS.
-        region: S3 region.
-        kind: `forebay.SourceKind.MANIFEST` or `FOLDER`.
+        uri: Dataset directory or `s3://bucket/prefix`.
+        endpoint: S3-compatible service URL. Omit it to use AWS.
+        region: S3 region for the dataset.
+        kind: `SourceKind.MANIFEST` reads an existing manifest. `SourceKind.FOLDER`
+            reads a directory of videos and takes labels from the first subdirectory.
+            Forebay indexes each video on first use with ffprobe and caches the index
+            in `~/.cache/forebay/index`. Indexing a video on S3 downloads the whole object.
 
     Raises:
-        TypeError: `kind` is not a `SourceKind` of those two (or its string).
-        FileNotFoundError: `uri` is a local path that does not exist."""
+        TypeError: `kind` is not a `SourceKind` member.
+        ValueError: `kind` is a source kind that `Dataset` does not support.
+        FileNotFoundError: The local dataset directory does not exist."""
 
     uri: str
     endpoint: str | None = None
@@ -701,48 +700,52 @@ class Order:
 
 @dataclass(frozen=True)
 class Plan:
-    """What each step contains: `batch` items per step in a seeded order.
+    """Select the samples for each training step.
+
+    A plan defines the global sample sequence. Each data-parallel rank reads its
+    slice of the same global batch. Use the seed to reproduce a sequence, or supply
+    an explicit [`Order`][forebay.Order] to specify it yourself.
 
     Args:
-        source: The [`Dataset`][forebay.Dataset] or [`Pack`][forebay.Pack].
-        batch: The global batch size; each rank reads a contiguous `batch // size` slice of every step.
-        seed: Seed of the order and of every draw.
-        shuffle: `forebay.Shuffle.GLOBAL` (every item anywhere), `forebay.Shuffle.NONE` (storage order every epoch:
-            evaluation), `forebay.Runs(k)` (each batch is `batch / k` runs of `k` adjacent items: one read per
-            run, for object stores), or `forebay.Blocks(b, w)` (blocks of `b` items mixed in windows of `w`).
-        rank: `(data-parallel size, this rank)`. The sequence of global batches does not depend on size.
-        units: What an epoch is made of (video): one unit per video (`None`), `Segments(len)`, a `UnitTable`,
-            or units from annotations: `Intervals(set)` or `Windows(seconds, stride, within=set)`. With the
-            latter, `where` / `weights` / `rule` / `fields` are over units (a unit has its video's attributes
-            plus its interval's columns and `seconds`).
-        weights: Expected repeats per epoch of each video (fractional allowed: 0.5 = every other epoch on
-            average, 3 = three clips per epoch); every unit of a video gets the video's weight. Images (with
-            `window`): expected uses per row. May also be spec terms (`Balance`, `Mixture`, `RepeatFactor`,
-            `Weight`; multiply them).
-        window: Window plan (images): read blocks of storage-adjacent rows into a resident pool and compose
-            batches from it, reusing a read up to `reuse` times (see [`Window`][forebay.Window]). `None`: the
-            classic plan.
-        rule: Batch rule (window plans): `Distinct()`, `Homogeneous()` or `PerBatch(k=K)` over the rows'
-            labels (attr `None`) or over any attribute; its policy (`forebay.RulePolicy`) says what to do with
-            uses a window cannot place. `None`: no rule.
-        where: Sampling spec over attributes (annotations and the dataset's own columns; see
-            `forebay.spec`): rows to keep, e.g. `"split == 'train' and quality > 0.3"`.
-        rows: The dataset rows to use, selected elsewhere: row numbers, or a table with a `_row` column (an Arrow
-            table or a mapping of columns, as a Trino, Spark or `Dataset.sql` query returns it). Combined with
-            `where`. The compiled selection and weights (the plan's working set) are cached per plan and dataset
-            version in `~/.cache/forebay/working`, so later runs skip loading the attributes.
-        epoch_size: Uses per epoch (with `weights`: their total is scaled to it); `None`: the rows kept, or what
-            the weights say.
-        last: An epoch's last step when the epoch's uses are not a multiple of `batch`: `forebay.Last.WRAP` (every
-            batch full, the step carries on into the next epoch), `forebay.Last.DROP` (skip it) or `forebay.Last.PARTIAL`
-            (a smaller last batch: every item exactly once, for evaluation).
-        order: Each epoch's units given explicitly ([`forebay.Order`][forebay.Order]), instead of `shuffle` and
-            `weights` / `where` / `epoch_size`; not with window plans, rules or `Segments`.
+        source: Dataset or image pack to sample.
+        batch: Global batch size. For a full step, each of `size` ranks reads
+            `batch // size` consecutive items.
+        seed: Seed for sample order and per-sample random draws.
+        shuffle: `Shuffle.GLOBAL` draws a fresh permutation each epoch. `Shuffle.NONE`
+            reads in storage order. `Runs(k)` and `Blocks(b, w)` group nearby rows.
+            Contiguous ranges in the same storage object can share a read.
+        rank: Pair `(size, rank_index)` for data-parallel training. Rank indices start at zero.
+        units: Sampling unit for video. By default each video is one unit. Use `Segments`
+            or `UnitTable` to divide videos into clips, or `Intervals` and `Windows` to
+            sample annotations. Annotated units inherit the video's attributes and add the
+            interval's columns and duration in seconds.
+        weights: Expected occurrences per epoch. For video, each unit inherits its video's
+            weight. For windowed image sampling, weights apply to rows. Fractions are allowed.
+            Combine `Balance`, `Mixture`, `RepeatFactor` or `Weight` terms by multiplying them.
+        window: Read adjacent image rows into a pool and compose batches from the pool.
+            [`Window`][forebay.Window] controls the pool size and how often a read can be reused.
+        rule: Constraint on batches composed from a window. Use `Distinct`, `Homogeneous`
+            or `PerBatch` to constrain labels or another attribute. The rule's policy
+            determines what happens when a sample would break the constraint.
+        where: Filter expression over dataset or annotation attributes, for example
+            `"split == 'train' and quality > 0.3"`.
+        rows: Row numbers, an Arrow table with a `_row` column, or a mapping containing
+            that column. This selects membership. Repeated numbers select the row once.
+            Forebay combines the selection with `where` and orders it according to the plan.
+            For `Dataset.sql()` results, pass `[row["_row"] for row in results]`.
+        epoch_size: Target number of sample occurrences per epoch. With weights, scales
+            their total to this size. By default the selected rows and their weights
+            determine the epoch size.
+        last: How to handle a short final step. `Last.WRAP` fills the batch, `DROP` omits
+            the short step, and `PARTIAL` delivers the remaining samples.
+            See [`Last`][forebay.options.Last] for window plans and rank boundaries.
+        order: Explicit sequence of units per epoch. Incompatible with a custom shuffle,
+            weights, filters, row selection, epoch size, window, batch rule or `Segments`.
 
     Raises:
-        TypeError: `shuffle`, `rule`, `last` or `order` is not of its type.
-        ValueError: `rank` is not `(size, r)` with `0 <= r < size`, `batch` is not positive, `epoch_size`
-            is not positive, or `order` is combined with what it replaces."""
+        TypeError: An option or sampling specification has the wrong type.
+        ValueError: The batch or epoch size is invalid, the rank is out of range,
+            or an explicit order conflicts with another sampling option."""
 
     source: Dataset | Pack
     batch: int = 256
@@ -1003,22 +1006,16 @@ def _check_rule_feasible(rule: Rule, groups: NDArray, batch: int) -> None:
 
 @dataclass(frozen=True)
 class Pipeline:
-    """How batches are produced. Build with `.image(...)` and `.to_torch(...)`, then iterate.
+    """Build and run a sequence of decoding and processing steps for a plan.
 
-    Every builder method returns a new pipeline; iterating yields `(step, batch)`. The lanes are
-    [`image`][forebay.Pipeline.image], [`video`][forebay.Pipeline.video], [`audio`][forebay.Pipeline.audio],
-    [`patches`][forebay.Pipeline.patches], [`tensor`][forebay.Pipeline.tensor] and
-    [`python`][forebay.Pipeline.python]; the stages (run as `.map` stages) are
-    [`geometric`][forebay.Pipeline.geometric], [`augment`][forebay.Pipeline.augment],
-    [`mosaic`][forebay.Pipeline.mosaic], [`mixup`][forebay.Pipeline.mixup],
-    [`kernel`][forebay.Pipeline.kernel], [`heatmaps`][forebay.Pipeline.heatmaps],
-    [`text`][forebay.Pipeline.text], [`offsets`][forebay.Pipeline.offsets] and
-    [`map`][forebay.Pipeline.map]; the outputs are [`to_torch`][forebay.Pipeline.to_torch],
-    [`to_jax`][forebay.Pipeline.to_jax], [`to_dlpack`][forebay.Pipeline.to_dlpack] and
-    [`to_numpy`][forebay.Pipeline.to_numpy].
+    Construct a pipeline with `forebay.Pipeline(plan)`. Add an input such as
+    [`image`][forebay.Pipeline.image] or [`video`][forebay.Pipeline.video], then
+    choose the transforms and output library. Each builder returns a new pipeline.
+    Iteration yields `(step, batch)` pairs and continues across epoch boundaries.
+    Use [`epoch`][forebay.Pipeline.epoch] to read a single epoch.
 
     Args:
-        plan: What each step contains."""
+        plan: Selects the samples for each global step and the portion assigned to this rank."""
 
     plan: Plan
     _image: _Image | None = None
@@ -1081,96 +1078,63 @@ class Pipeline:
               jpeg: Jpeg = Jpeg.CPU, jpeg_share: float = 0.25, short_edge: int | Sequence[int] | None = None,
               max_size: int = 1333,
               size_divisibility: int = 32, interpolation: Interpolation = Interpolation.BILINEAR) -> Pipeline:
-        """Decode images (JPEG / PNG / FBZC) on the CPU or GPU, crop and resize them, and deliver `batch["image"]`.
+        """Read an image column and add its decoded RGB images to each batch.
 
-        Calling `.image()` again with another `column` adds a second image lane over the same plan (e.g. a frame
-        pair): each lane decodes its column and the batch holds both.
+        By default, Forebay takes a random resized crop, may flip it horizontally, and
+        returns a uint8 array of shape `(B, 3, 224, 224)` in `batch["image"]`.
+        Here `B` is the number of images on this device. Set `column` to use another
+        column as both the source and the batch key. Call `image` again with a different
+        column to read aligned image pairs.
 
         Args:
-            size: Output size `(H, W)`, or one int for a square. With `crop=forebay.Crop.SHORT_EDGE` the buffers are
-                the largest canvas (`max_size` rounded up to `size_divisibility`) and `size` is ignored.
-            crop: How each image is cropped (`forebay.Crop`):
-
-                - `SHORT_EDGE`: detection, detectron2 `ResizeShortestEdge(short_edge, max_size, "choice")` +
-                  `ImageList` padding: the short side is resized to one of `short_edge` (drawn per image), the
-                  long side capped at `max_size`, placed top-left on a batch canvas of the batch's largest
-                  resized size rounded up to `size_divisibility` (window plans; other plans use the largest
-                  possible canvas), zeros elsewhere, flip with `flip`. `batch["image_size"]` `[B, 2]` is the
-                  `(h, w)` of each image. Needs `width` / `height` attributes.
-                - `COVER`: scaled to cover the output, centre crop, flip with `flip` (kohya sd-scripts'
-                  aspect-bucket resize + trim, per bucket).
-                - `RANDOM_RESIZED`: training: `RandomResizedCrop(scale, ratio)` + flip.
-                - `CENTER`: evaluation: resize, then a centre crop of `size`; see `crop_resize`.
-                - `NONE`: the whole image squashed to `size`; see `letterbox`.
-            scale: `RandomResizedCrop` area range, as a fraction of the image.
-            ratio: `RandomResizedCrop` aspect-ratio range.
-            flip: Random horizontal flip (where the `crop` mode says so).
-            dct_scaling: `True`: the CPU JPEG decode uses DCT downscaling when the crop is much larger than the
-                output; `False`: always full-resolution decode.
-            resize: Where images are resized (`forebay.Resize`): `GPU` (decode threads only decode the crop; a kernel
-                resizes on the lane stream), `CPU` (decode threads also resize, flip and lay out; the GPU only
-                receives a copy) or `AUTO` (`GPU` on a CUDA device, `CPU` when the pipeline runs on the CPU:
-                `to_numpy()`, `to_torch("cpu")`). On the CPU only `CPU` / `AUTO` apply: `GPU` raises there.
-            clips: A `forebay.Clips`: video frames stored as JPEG rows in order, read as T-frame clips over
-                `forebay.ClipUnits` (first row, rows, box per unit). The plan's items are then units; each becomes T
-                consecutive rows at a random start (or fixed windows: `Clips(window_stride=)`), cropped around
-                the unit's box (only the box is decoded). `batch["image"]` is `uint8 [B, T, 3, H, W]`;
-                `batch["row"]`, `batch["crop"]` are `[B, T(, 4)]`. `Clips(extra=forebay.ClipExtra(blob, dtype, shape,
-                codec))` delivers that column of each clip's first row as `batch[blob]` `[B, *shape]` (e.g.
-                optical flow with `frames=2`). PNG rows decode whole (lossless sources); size the pinned staging for
-                full frames (`forebay.tuning.Image(staging_mb=)`). `None`: plain images.
-            format: `forebay.ImageFormat.AUTO` (each image is JPEG or PNG, detected per image) or `FBZC` (every image
-                is an FBZC blob written with [`encode_blob`][forebay.encode_blob]: exact like PNG, smaller, and
-                decodable on the GPU).
-            decompress: Where FBZC images and FBZC clip extras decompress (`forebay.Decompress`): `GPU` (nvCOMP; the
-                decode threads only copy compressed chunks, PCIe carries compressed bytes; needs
-                `pip install nvidia-libnvcomp-cu13` or `-cu12`), `CPU`, or `AUTO` (GPU when nvCOMP is installed).
-            crop_resize: With `crop=forebay.Crop.CENTER`: an int, the short side, aspect kept (torchvision
-                `Resize(n)` + `CenterCrop`; default `size * 8 / 7`); or `(h, w)` to squash to first. With
-                `forebay.Crop.SHORT_EDGE` it is not used.
-            letterbox: `True`: fit inside the output instead of squashing, aspect kept, with black bars (FFmpeg
-                `scale force_original_aspect_ratio=decrease` + `pad`, which SPDL's `load_image_batch` uses: its
-                ImageNet example is `crop=forebay.Crop.CENTER, crop_resize=(256, 256), letterbox=True`). With
-                `buckets` the crop applies per bucket: aspect-preserving padded inputs (detection).
-            buckets: Variable-size batches: a list of `(h, w)` output shapes. Each image goes to the bucket
-                nearest its aspect ratio (from the dataset's `width` / `height` attributes, or `bucket_of`) and
-                every batch is one bucket (a window plan with a strict `Homogeneous` rule); `batch["image"]` is
-                `[B, 3, h, w]` of that bucket. The crop applies per bucket.
-            bucket_of: A bucket index per row, or an attribute name, in place of the aspect-ratio choice.
-            column: The blob column holding the images (batch key = the column name).
-            jpeg: JPEG decoder (`forebay.Jpeg`):
-
-                - `CPU`: the decode threads decode only the crop's region, DCT-scaled toward the output size.
-                - `GPU`: nvJPEG: the decode threads run the Huffman decode, the GPU the IDCT of the whole image
-                  and libjpeg-turbo's chroma upsampling / colour conversion, and the kernel cuts the crop as for
-                  PNG. Pixels are within the IDCT's rounding of the CPU decoder's, at most 3 levels. CMYK and
-                  images nvJPEG cannot decode fall back to the CPU. Needs libnvjpeg from the CUDA toolkit or
-                  `pip install nvidia-nvjpeg-cu13`; needs `resize=forebay.Resize.GPU`.
-                - `HARDWARE`: a fixed `jpeg_share` of the items (chosen by a hash of their stream position, so
-                  every image always takes the same path and batches are exactly reproducible) is decoded by
-                  batched nvJPEG workers (the GPU's hardware JPEG engine on A100 / A30 / H100 / L4-class GPUs,
-                  nvJPEG's GPU-hybrid batched decode on others; `explain` says which) as GPU decodes (whole
-                  image, the kernel cuts the crop); the rest by the CPU threads as `CPU`. Progressive, 4:1:0 /
-                  4:1:1 and 12-bit JPEGs routed to the engine are decoded on the CPU. Speed knobs (`forebay.tune`
-                  sweeps them): `forebay.tuning.Image(hw_jpeg_batch=, hw_jpeg_workers=)`. Needs `resize=forebay.Resize.GPU`.
-            jpeg_share: With `jpeg=forebay.Jpeg.HARDWARE`: the fraction of items the JPEG engine decodes, in
-                `[0, 1]`. Part of the spec (it decides which decoder an image gets, so it changes pixels within
-                IDCT rounding / resampling): fixed, not tuned; `explain` reports how busy each side is.
-            short_edge: With `crop=forebay.Crop.SHORT_EDGE`: the short side length, or 1-16 lengths one of which is
-                drawn per image.
-            max_size: With `SHORT_EDGE`: cap of the long side.
-            size_divisibility: With `SHORT_EDGE`: the batch canvas is rounded up to a multiple of this.
-            interpolation: `forebay.Interpolation.BILINEAR` (forebay's footprint-averaged bilinear), `BICUBIC`
-                (PIL / torchvision antialiased bicubic: OpenCLIP's and torchvision's default) or `AREA` (OpenCV's
-                INTER_AREA, as forebay.prime downscales).
+            size: Output height and width in pixels. One integer gives a square output.
+                `SHORT_EDGE` determines the size from the source dimensions.
+            crop: `Crop.RANDOM_RESIZED` samples a crop using `scale` and `ratio`.
+                `CENTER` resizes the source and takes a centre crop. `NONE` uses the full
+                image. `COVER` preserves aspect ratio and crops to fill the output.
+                `SHORT_EDGE` resizes the short side, caps the long side at `max_size` and
+                pads on the right and bottom. It requires width and height attributes.
+                Read each unpadded `(height, width)` from `batch["image_size"]`.
+            scale: Range of crop areas as fractions of the source area for `RANDOM_RESIZED`.
+            ratio: Range of crop aspect ratios for `RANDOM_RESIZED`.
+            flip: Allow random horizontal flips in crop modes that support them.
+            dct_scaling: Allow the CPU JPEG decoder to downsample large crops during decoding.
+            resize: `Resize.AUTO` resizes on the output device. Select `CPU` to resize before
+                upload or `GPU` to resize on CUDA.
+            clips: Read consecutive image rows as a video clip. Each item contains `T` frames
+                cropped to its unit's box, giving `(B, T, 3, H, W)`. See [`Clips`][forebay.Clips]
+                for window selection, extra columns and crop jitter.
+            format: `ImageFormat.AUTO` detects the encoded image format. Select `FBZC` for
+                images stored with Forebay's lossless blob encoding.
+            decompress: Where to decompress FBZC blobs. `AUTO` uses nvCOMP when available on CUDA.
+            crop_resize: Resize before a centre crop. An integer sets the short side and preserves
+                aspect ratio. A pair sets the height and width. The default short side is `size * 8 / 7`.
+            letterbox: Preserve aspect ratio and fill unused space with black pixels.
+            buckets: Output `(height, width)` pairs for variable-size batches. Each batch uses
+                one shape. By default Forebay picks the nearest aspect ratio using the dataset's
+                width and height attributes.
+            bucket_of: Bucket indices by row, or the name of an attribute containing them.
+                Overrides aspect-ratio assignment.
+            column: Name of the encoded image column and its output key.
+            jpeg: `Jpeg.CPU` decodes the crop on CPU threads. `GPU` uses nvJPEG and
+                `HARDWARE` sends a share of the batch to nvJPEG's batched decoder.
+                Both nvJPEG modes need GPU resizing. Unsupported JPEGs fall back to CPU decoding.
+            jpeg_share: Fraction in `[0, 1]` assigned to the batched decoder in `HARDWARE` mode.
+                The assignment is deterministic and can affect pixel values through decoder rounding.
+            short_edge: One to sixteen short-side lengths in pixels for `SHORT_EDGE`.
+                Forebay draws one per image.
+            max_size: Maximum long-side length in pixels for `SHORT_EDGE`.
+            size_divisibility: Round the padded canvas dimensions up to multiples of this value.
+            interpolation: Resampling filter. Choose footprint-averaged `BILINEAR`, antialiased
+                `BICUBIC`, or `AREA` for area-based downsampling.
 
         Returns:
-            The pipeline with the image lane.
+            A pipeline that reads the selected image column.
 
         Raises:
-            TypeError: `clips` is not a `forebay.Clips`, or an option is a string that is not one of its values.
-            ValueError: `jpeg_share` is outside `[0, 1]`; `jpeg` is not `CPU` with `resize=forebay.Resize.CPU`;
-                `SHORT_EDGE` without 1-16 `short_edge` values."""
+            TypeError: A decoder or crop option has the wrong type, or `clips` is not a `Clips` instance.
+            ValueError: `jpeg_share` is outside its range, an nvJPEG decoder is combined with CPU
+                resizing, or `SHORT_EDGE` is missing a valid list of short-side lengths."""
         crop = Crop.of(crop, "Pipeline.image(crop=)")
         resize = Resize.of(resize, "Pipeline.image(resize=)")
         format = ImageFormat.of(format, "Pipeline.image(format=)")
@@ -1216,61 +1180,53 @@ class Pipeline:
               crop_jitter: tuple[float, float] = (0.0, 0.0), offsets: Sequence[float] | None = None,
               spread: float | None = None, whole: bool = False, fit: Fit = Fit.SQUASH,
               pad: int | float | Sequence[int] | None = None, column: str = "media") -> Pipeline:
-        """Decode video clips with NVDEC (or the CPU) and deliver `batch["video"]`.
+        """Read clips from a video column and add the decoded RGB frames to each batch.
 
-        Clips of `frames` frames: every `stride`th source frame (default 1), or at `fps` frames per second
-        whatever the source rate (`frames=4k+1` for Wan-style VAEs is just `frames=81`), or at `offsets`
-        (seconds from an anchor time, LeRobot `delta_timestamps` style: `frames = len(offsets)`; frames past
-        either end of the video repeat its first / last frame and have `batch["frame"]` -1), or spread over
-        `spread` seconds from the clip start (the window's n source frames picked as `torch.linspace(0, n - 1,
-        frames).long()`, the last repeated when `n < frames`: SPDL's video classification sampling), or with
-        `whole` every frame of the unit from its start, in display order, up to `frames` (the rest repeat the
-        last frame with `batch["frame"]` -1: whole-video decode in a fixed-shape batch). Calling `.video()`
-        again with another `column` adds a video lane (another camera) over the same plan: same units, starts
-        and draws. Batches: `{"video": uint8 [B, T, 3, H, W], "label", "row", "start", "bucket", ...}`.
+        The default clip contains 16 consecutive source frames. Set `stride=3` to read every
+        third source frame, or set `fps` to sample at a fixed rate across videos. The default
+        media column produces `batch["video"]`, a uint8 array of shape `(B, T, 3, H, W)`.
+        Call `video` again with a different column to read another camera with the same plan
+        and clip draws.
 
         Args:
-            frames: Frames per clip.
-            stride: Source-frame stride; `None`: 1 (or see `fps`).
-            fps: Frames per second to sample at, whatever the source rate. Not with `stride`.
-            size: `(H, W)` (an int: square), or a list of `(H, W)` / `(frames, H, W)` shapes: bucketed batching,
-                each video goes to the shape nearest its aspect ratio (or `buckets`: one bucket index per video)
-                and every batch holds one shape. Frames are resized to it on the GPU (on the CPU path: by the
-                decode threads).
-            align: `forebay.Align.RANDOM` (start anywhere; decoding starts at the preceding keyframe) or `KEYFRAME`
-                (start on a keyframe, uniformly over keyframes that leave room: no wasted decode, starts on the
-                GOP grid).
-            short: Videos shorter than the clip: padded with their last frame (`forebay.Short.PAD`) or skipped
-                (`SKIP`: the batch is filled from the next items).
-            buckets: One bucket index per video, with a list `size`.
-            manifest: Manifest directory; `None`: `<uri>/_forebay`.
-            decode: `forebay.VideoDecode.NVDEC` (GPU decoder engine; sessions: `forebay.tuning.Video(sessions=)`),
-                `CPU` (libavcodec / dav1d threads: `forebay.tuning.Video(cpu_decoders=)`), `HYBRID` (both take clips from one queue) or `AUTO` (the default: `HYBRID` on a CUDA
-                device, `CPU` when the pipeline runs on the CPU). On a CUDA device colour conversion and resize run
-                on the GPU in every mode, so batches are byte-identical whichever decoder made them; on the CPU
-                (`to_numpy()`, `to_torch("cpu")`) the decode threads convert and resize too (the GPU's maths: within
-                a level of its output), and `NVDEC` / `HYBRID` raise.
-            crop: `None` (whole frame), a box `(x0, y0, x1, y1)` per video in source pixels, or
-                `forebay.VideoCrop.UNITS` (the `UnitTable`'s boxes): that region, expanded to the output aspect ratio
-                and jittered by `crop_jitter` from the planner's keys, is cropped and resized in the
-                colour-conversion pass. `batch["crop"]` `[B, 4]` (x, y, w, h) and `batch["frame"]` `[B, T]` (each
-                output frame's frame number) map per-frame labels into the output.
-            crop_jitter: `(relative size, relative shift)` of the jitter applied to `crop` boxes.
-            offsets: Seconds from the anchor time of each frame; `frames = len(offsets)`.
-            spread: Seconds from the clip start to spread the frames over.
-            whole: Every frame of the unit from its start, up to `frames`.
-            fit: How a whole frame maps to `size`: `forebay.Fit.SQUASH` (stretched) or `CONTAIN` (aspect kept,
-                centred, the rest padding: letterbox / pillarbox; SPDL's CPU path).
-            pad: What samples outside the frame become: `None`: the nearest edge pixel; a grey value or
-                `(r, g, b)` (0-255): that colour, for `CONTAIN` (default black) and for crop boxes reaching past
-                the frame.
-            column: The media column (batch key `video` for the default).
+            frames: Number of output frames per clip.
+            stride: Distance between samples in source frames. Defaults to one.
+            fps: Sampling rate in frames per second. Set either `stride` or `fps`.
+            size: Output height and width, or a single number for a square. A list of
+                `(H, W)` or `(T, H, W)` shapes groups clips into batches of the same shape.
+            align: `Align.RANDOM` can start between keyframes. `KEYFRAME` chooses a keyframe
+                with room for the clip, saving the decode work before its first displayed frame.
+            short: `Short.PAD` repeats the last frame of a short video. `SKIP` fills the batch
+                with subsequent samples.
+            buckets: Optional bucket index per video when `size` is a list. Otherwise Forebay
+                assigns buckets by aspect ratio.
+            manifest: Explicit manifest directory. By default Forebay resolves the dataset's manifest.
+            decode: `VideoDecode.AUTO` uses hybrid CPU and NVDEC decoding on CUDA and CPU decoding
+                on a CPU pipeline. `CPU`, `NVDEC` and `HYBRID` select an explicit decoder. Output
+                placement follows the output device even when the CPU decodes the frames.
+            crop: Crop boxes `(x0, y0, x1, y1)` in source pixels, one per video. Use
+                `VideoCrop.UNITS` for boxes supplied by the unit table. The default uses the full
+                frame. `batch["crop"]` reports the applied boxes as `(x, y, width, height)`.
+            crop_jitter: Relative size and position jitter for crop boxes.
+            offsets: Sample one frame at each offset in seconds from an anchor. Supply one
+                offset per output frame. Out-of-range times repeat an edge frame and have
+                frame index `-1` in `batch["frame"]`.
+            spread: Sample frames across this many seconds from the clip start. Repeat the last
+                frame when the window contains too few frames.
+            whole: Read from the unit's first frame in display order, up to `frames`. Pad
+                unused slots with the last frame and report frame index `-1` for those slots.
+            fit: `Fit.SQUASH` stretches the full frame to the requested size. `CONTAIN` preserves
+                its aspect ratio and centres it on a padded canvas.
+            pad: Padding colour as a grey level or RGB triple in the range 0–255. By default
+                `CONTAIN` pads with black and crop boxes outside the frame repeat the edge pixel.
+            column: Encoded video column. The default `media` column uses the output key `video`.
 
         Returns:
-            The pipeline with the video lane.
+            A pipeline that delivers the selected video clips.
 
         Raises:
-            ValueError: Both `stride` and `fps`; `pad` out of range; several video columns with `buckets`."""
+            ValueError: Both `stride` and `fps` were supplied, a padding colour is invalid,
+                or shape buckets were requested for a multi-camera pipeline."""
         fit = Fit.of(fit, "Pipeline.video(fit=)")
         align = Align.of(align, "Pipeline.video(align=)")
         short = Short.of(short, "Pipeline.video(short=)")
@@ -1311,29 +1267,29 @@ class Pipeline:
     def audio(self, rate: int = 16000, mono: bool = True, seconds: float | None = None,
               max_seconds: float = 30.0, buckets: Sequence[float] | None = None, blob: str = "audio",
               budget: "Budget | None" = None) -> Pipeline:
-        """Deliver audio: for each video clip after `.video(...)`, or an audio dataset without it.
+        """Decode audio, resample it and add a float32 waveform to each batch.
 
-        After `.video(...)`: audio for each video clip (the clip's window from its start, sample-accurate):
-        `batch["audio"]` `float32 [B, C, S]`; `seconds` defaults to `frames / fps`.
-
-        Without `.video`: an audio dataset (one audio file per row in blob column `blob`: FLAC, MP3, Ogg, ...;
-        ASR utterances, sound events). Each clip is decoded on the CPU, downmixed (mono) and resampled to
-        `rate`, then `batch["audio"]` `float32 [B, T]` (mono) or `[B, 2, T]` holds the clips zero-padded to the
-        batch's longest, `batch["length"]` `int64 [B]` their sample counts.
+        After `video`, audio starts at the presentation time of the clip's first displayed
+        frame. `batch["audio"]` has shape `(B, C, S)`, including a channel dimension for mono.
+        For standalone audio, each dataset row supplies one file. Forebay decodes it on the
+        CPU and pads the batch to its longest waveform. The output shape is `(B, T)` for
+        mono or `(B, 2, T)` for stereo. `batch["length"]` gives the valid sample count per item.
 
         Args:
-            rate: Sample rate in Hz.
-            mono: Downmix to one channel; `False`: two.
-            seconds: Without video: a random window of exactly that long per clip instead (shorter clips
-                padded); `None`: whole clips. After video: the window length, default `frames / fps`.
-            max_seconds: Without video: longer clips are cut to this.
-            buckets: Without video: duration edges in seconds (needs a `duration` column), e.g. `(4, 8, 12, 16)`:
-                every batch holds clips of one duration range, which cuts the padding; resume stays exact.
-            blob: Without video: the blob column of the audio files.
-            budget: Without video: a [`Budget`][forebay.Budget] for batches of varying size.
+            rate: Output sample rate in Hz.
+            mono: Downmix to one channel. Set to false for stereo.
+            seconds: Window duration. For standalone audio, draw a window at a random start
+                and pad short clips. Omit to use the whole clip up to `max_seconds`. After video,
+                the default is `frames / fps` for an unbucketed fixed-rate clip or the duration
+                of a `spread` window. Supply an explicit duration for other sampling modes.
+            max_seconds: Maximum duration in seconds for standalone audio.
+            buckets: Duration boundaries in seconds for standalone files. Requires a `duration`
+                attribute. Grouping similar durations reduces padding.
+            blob: Source column for standalone audio files.
+            budget: [`Budget`][forebay.Budget] for variable-size standalone audio batches.
 
         Returns:
-            The pipeline with the audio lane (or the audio added to the video lane)."""
+            A new pipeline that includes the waveform."""
         if self._video is not None:
             return replace(self, _video=replace(self._video, audio_rate=rate, audio_channels=1 if mono else 2,
                                                 audio_seconds=seconds))
@@ -1468,39 +1424,35 @@ class Pipeline:
 
     def tensor(self, name: str, dtype: DType = DType.BFLOAT16, shape: Sequence[int] = (),
                ragged: bool = False, rate: float | None = None, seconds: float | None = None) -> Pipeline:
-        """Deliver a precomputed tensor column: whole per item, or after `.video(...)` with each clip.
+        """Add a stored tensor column to each batch.
 
-        Raw bytes: a Lance blob, a byte range in any file, a packed TFRecord float list. Batches get
-        `{name: [B, *shape] of dtype on the GPU}` (host arrays on the CPU path), streamed in ~1 MiB chunks
-        straight into the batch (never staged whole in host memory). Call once per column.
-
-        After `.video(...)`, with `rate`: the column is a time series per video, `[T, *shape]` rows at `rate`
-        rows per second (precomputed audio embeddings for speech-driven video, per-frame landmarks or masks).
-        Each clip gets the rows of its own time window, as `.audio()` gets its samples: rows
-        `[round(start * rate), + round(seconds * rate))`, read with the clip's media. Batches get
-        `batch[name]` `[B, F, *shape]` and `batch[name + "_len"]` `int64 [B]`, the rows that lie inside the
-        tensor (the rest of the window is zero).
-
-        After `.video(...)` without `rate`: the video's whole tensor (a caption's text embedding), read with the
-        clip's media: `batch[name]` `[B, *shape]`. With `ragged`, `shape = (max_rows, *row)` and
-        `batch[name + "_len"]` holds each item's rows. Several columns may follow one video.
+        For a standalone column, `batch[name]` has shape `(B, *shape)`. After
+        [`video`][forebay.Pipeline.video], omit `rate` to attach the video's whole tensor
+        to each clip, or supply `rate` to read the clip's window from a time series.
+        Call `tensor` once per column to combine features such as caption embeddings
+        and time-aligned audio embeddings.
 
         Args:
-            name: The column (and batch key).
-            dtype: Element type (`forebay.DType`), as stored.
-            shape: Shape of one item (`[B, *shape]` per batch); after video, of one row.
-            ragged: `True`: `shape = (max_len, *row)` and an item may hold up to `max_len` rows (whole rows; e.g.
-                boxes, tokens): the rest of its slot is zero and `batch[name + "_len"]` holds each item's row
-                count (tf.data `padded_batch`).
-            rate: After video: rows per second of the time series.
-            seconds: After video: the window length (default `frames / fps`, as for the clip's audio).
+            name: Source column and output batch key.
+            dtype: Element type of the stored bytes.
+            shape: Output shape per item. For a time series, give the shape of one feature
+                row. The batch then has shape `(B, F, *shape)`, where `F = round(seconds * rate)`.
+            ragged: For a standalone variable-length column, use `shape=(max_rows, *row_shape)`.
+                Forebay pads each item with zeros and reports valid row counts in `batch[name + "_len"]`.
+                Video-associated tensors also report lengths. For a whole tensor, the first
+                dimension of `shape` limits the number of rows delivered.
+            rate: Feature rows per second, for a time series following `video`. The window
+                starts at `round(start * rate)`, where `start` is the clip start in seconds.
+                Rows past the end of the series are zero.
+            seconds: Duration of a time-series window. Defaults to `frames / fps` when the
+                video specifies a frame rate. Supply a duration when using a frame stride.
 
         Returns:
-            The pipeline with the tensor column.
+            A pipeline that delivers the named column with each batch.
 
         Raises:
-            ValueError: After video: `rate` is not positive, the window length is unknown (no `fps` and no
-                `seconds`), the column is already delivered, or a whole tensor has no shape."""
+            ValueError: A video column name is repeated, a whole video-associated tensor has
+                no shape, or the time-series arguments do not specify a valid rate and duration."""
         dtype = dtype_of(dtype, "Pipeline.tensor(dtype=)")
         if self._video is not None:
             if any(f[0] == name for f in self._video.feats):
@@ -1528,32 +1480,26 @@ class Pipeline:
     def to_torch(self, device: _DeviceArg | list[_DeviceArg] | tuple[_DeviceArg, ...] = "cuda",
                  max_failures: int | None = None, max_failure_rate: float | None = None,
                  tuning: Tuning | None = None) -> Pipeline:
-        """Set where batches go: torch tensors on CUDA devices, or on the CPU.
+        """Deliver batches as PyTorch tensors on the selected device or devices.
 
-        How hard the loader works (decode threads, look-ahead, batches in flight, concurrent reads, prefetch) is a
-        [`forebay.Tuning`][forebay.Tuning], set by hand (`tuning=forebay.Tuning(loader=forebay.tuning.Loader(threads=8))`) or measured on this
-        machine by `forebay.tune(pipe)`. Knobs it leaves unset keep their defaults: threads = this process's
-        share of the cores (`forebay.host.cores()` divided among a data-parallel plan's ranks on this machine and
-        among the lanes of a device list), lookahead 4, max_batches_out 4, io_limit 16, prefetch as described in
-        `forebay.Tuning`.
-
-        Unreadable / undecodable samples are replaced or skipped (`batch["failures"]`, `batch["skipped"]`);
-        `max_failures` (total) or `max_failure_rate` raise once exceeded.
+        On CUDA, Forebay makes the consumer stream wait until the batch is ready. On the
+        CPU, tensors can share the loader's buffers and built-in transforms run on CPU
+        workers. CUDA-only features, such as NVDEC and custom Triton kernels, require a CUDA output.
 
         Args:
-            device: A CUDA device (index, `"cuda"`, `"cuda:N"` or a `torch.device`), or a list of them: one
-                lane per device in this process, device i being data-parallel rank `rank * n + i`; the batch is
-                then a list of per-device batches. `"cpu"` (or `torch.device("cpu")`): the lanes run on the CPU
-                and batches are CPU tensors sharing the lanes' memory (no CUDA touched; forebay's GPU stages and
-                GPU-only lane options raise `RuntimeError` there).
-            max_failures: Raise once this many samples failed in total.
-            max_failure_rate: Raise once this share of delivered samples failed (checked once 1,000 are
-                delivered).
-            tuning: The loader's knobs (`forebay.Tuning`; `forebay.Tuning.load(path)` reads a saved one); `None`
-                keeps this pipeline's (from an earlier output or `.tuned()`, or the defaults).
+            device: A device index, device string or `torch.device`. With a list of `n` CUDA
+                devices, each step yields a list of per-device batches. Device `i` uses
+                data-parallel rank `rank * n + i`.
+            max_failures: Maximum cumulative number of failed or skipped samples. Forebay
+                raises if the total exceeds this value.
+            max_failure_rate: Maximum fraction of failed or skipped samples, checked after
+                at least 1,000 samples have been delivered.
+            tuning: [`Tuning`][forebay.Tuning] settings for threads, prefetch and I/O. Omit
+                to keep the current settings. Use [`tune`][forebay.tune] to measure settings
+                for this pipeline on the current machine.
 
         Returns:
-            The pipeline with the output set."""
+            A pipeline that delivers PyTorch tensors."""
         tuning = self._tuning if tuning is None else tuning
         knobs: dict[str, Any] = tuning.pipeline_overrides() if tuning is not None else {}  # (replace's kwargs)
         fail: dict[str, Any] = dict(_max_failures=self._max_failures if max_failures is None else max_failures,
@@ -1623,28 +1569,29 @@ class Pipeline:
 
     def to_numpy(self, device: int | None = None, max_failures: int | None = None,
                  max_failure_rate: float | None = None, tuning: Tuning | None = None) -> Pipeline:
-        """Deliver batches as host NumPy arrays: made on the CPU (the default), or on a GPU and copied back.
+        """Deliver batches as NumPy arrays in host memory.
 
-        `device=None` (the default, and what a pipeline without a `to_*()` call does): every lane (image, video,
-        audio, tensor, patches, Python) decodes, resizes and lays out each batch on its CPU threads, and the batch
-        arrays are NumPy arrays viewing the lanes' memory (zero-copy; it goes back to the lane once the array is
-        gone). No CUDA is touched, so it runs on machines without a GPU; forebay's GPU stages (`.augment`,
-        `.geometric`, `.mixup`, ...) and GPU-only lane options (NVDEC, nvJPEG, nvCOMP, GPU decoded pools) raise
-        `RuntimeError` there, and `.map` stages receive NumPy arrays.
+        With `device=None`, Forebay decodes and processes data on the CPU. Built-in
+        transforms such as `augment`, `geometric` and `mixup` run on CPU workers.
+        Arrays that view lane buffers keep those buffers alive until the arrays are released.
+        Python `map` stages on this path receive NumPy arrays.
 
-        `device=N`: like [`to_dlpack`][forebay.Pipeline.to_dlpack] on CUDA device `N`, then every batch array is
-        copied to the host once all stages have run (a synchronous device-to-host copy per array, on forebay's
-        streams): for inspecting what the GPU path makes. Feeding a GPU this way costs two copies (use
-        `to_torch` / `to_jax` / `to_dlpack`). NumPy has no bfloat16: bfloat16 batches raise `TypeError`.
+        An integer device index runs the CUDA pipeline, then copies its output arrays
+        to the host. This is useful for inspecting the results of GPU transforms.
 
         Args:
-            device: `None`: the CPU; else the CUDA device index.
-            max_failures: Raise once this many samples failed in total; see `to_torch`.
-            max_failure_rate: Raise once this share of delivered samples failed; see `to_torch`.
-            tuning: The loader's knobs (`forebay.Tuning`); see `to_torch`.
+            device: CUDA device index, or `None` to run entirely on the CPU (the default).
+            max_failures: Maximum total number of failed or skipped samples.
+            max_failure_rate: Maximum fraction of failed or skipped samples, checked after
+                at least 1,000 samples have been delivered.
+            tuning: Runtime settings. Omit to keep the pipeline's current settings.
 
         Returns:
-            The pipeline with the output set."""
+            A pipeline that delivers NumPy arrays.
+
+        Raises:
+            RuntimeError: A CPU pipeline requests a CUDA-only feature such as NVDEC or a custom Triton kernel.
+            TypeError: An output array uses bfloat16, which this NumPy output does not support."""
         return replace(self.to_dlpack(device, max_failures=max_failures, max_failure_rate=max_failure_rate,
                                       tuning=tuning), _library="numpy")
 
@@ -1672,17 +1619,21 @@ class Pipeline:
         return replace(self, _tuning=tuning, **overrides)
 
     def fields(self, *names: str) -> Pipeline:
-        """Deliver attributes with every batch.
+        """Add the requested attributes to each batch.
 
-        `batch[name]` is a tensor per sample; category codes as int64, numbers as float32; names via
-        `forebay.attributes(ds).names[name]`. Codes number the sorted values, so they do not depend on the
-        order of the rows.
+        Each attribute has its own array, with one value per sample. Numeric values use
+        `float32`. Categorical values use `int64` codes assigned in sorted order. Look up
+        a category by indexing `forebay.attributes(ds).names[name]` with its code.
 
         Args:
-            *names: Attribute names.
+            *names: Attribute names. For example, `fields("quality")` adds `batch["quality"]`.
 
         Returns:
-            The pipeline."""
+            A new pipeline with the requested fields.
+
+        Raises:
+            ValueError: An attribute is unknown or contains multiple tags per sample.
+                Forebay checks the fields when iteration starts."""
         return replace(self, _fields=self._fields + tuple(names))
 
     def attributes(self) -> Attributes:
@@ -2290,23 +2241,17 @@ class Pipeline:
         return fp
 
     def state_dict(self) -> ResumeState:
-        """Return the exact resume point: the next step, this rank's stream position and the plan's fingerprint.
+        """Return the information needed to resume at the next training step.
 
-        The position differs from `step * local batch` once unreadable items have been skipped; it belongs to
-        this rank's stream, so the state also records the data-parallel layout (`ranks`, `rank`). Loaded into a
-        pipeline with another layout (a different number of GPUs), only the step is used: the global batches do
-        not depend on the layout, so training continues at the same step of the same sequence. Bucketed video
-        pipelines resume from the step alone (the bucket cursor is replayed).
-
-        The state is a plain dict ([`ResumeState`][forebay.ResumeState]): `torch.save` / `torch.load` keep it
-        as is, and frameworks that checkpoint data loaders through `state_dict()` (Lightning, Accelerate,
-        torchdata's StatefulDataLoader) save it with the rest of the checkpoint.
+        Save this dictionary alongside the model and optimizer state. After a batch is
+        delivered, the dictionary includes the rank's position in the sample stream.
+        Skipping unreadable items can change that position. When the rank layout changes,
+        Forebay resumes from the saved global step. Bucketed video also resumes from the step.
 
         Returns:
-            `{"step", "position", "ranks", "rank", "plan", "plan_fields"}` (no position before the first batch).
-
-        Raises:
-            TypeError: The plan's `Order` is a Python function, which cannot be fingerprinted."""
+            A [`ResumeState`][forebay.ResumeState] containing the next step and, when
+            available, the stream position and rank layout. The plan fingerprint and its
+            fields are omitted for an order supplied as a Python function."""
         d: ResumeState = {"step": self._state.get("step", self._start_step)}
         if "position" in self._state:
             d["position"] = self._state["position"]
@@ -2388,15 +2333,19 @@ class Pipeline:
         }
 
     def explain(self, print_report: bool = True) -> Report:
-        """Say what the running pipeline is spending its time and bytes on, and what to change, most valuable first.
+        """Report how long the consumer waited for batches and what limited delivery.
 
-        From the lanes' counters; iterate for a while first.
+        Call this after consuming batches so the report has measurements to summarize.
+        The findings are ordered by estimated gain.
 
         Args:
-            print_report: Print the report.
+            print_report: Print a human-readable summary in addition to returning the report.
 
         Returns:
-            A `forebay.explain.Report` (summary, findings, loader_bound, hw_jpeg; `as_dict()` for JSON)."""
+            A [`Report`][forebay.explain.Report] with the measurements and recommendations.
+
+        Raises:
+            RuntimeError: The pipeline has no iteration statistics."""
         from forebay.explain import explain
 
         return explain(self, print_report=print_report)
@@ -3337,16 +3286,17 @@ class Pipeline:
         return self.steps_per_epoch(0)
 
     def epoch(self, epoch: int) -> _Gen:
-        """Iterate exactly the steps of `epoch` (then stop).
+        """Yield the batches for one epoch in plan order.
 
-        The same batches the continuous stream delivers at those steps, so `for e in range(E): for step, batch
-        in pipe.epoch(e)` and resume agree. The pipeline itself is not changed (each call starts its own lanes).
+        Step numbers count from the beginning of the plan. If epoch 0 contains ten steps,
+        the first step yielded by `epoch(1)` is 10. Each call starts a separate iterator
+        and leaves the original pipeline's resume position unchanged.
 
         Args:
-            epoch: The epoch.
+            epoch: Zero-based epoch number.
 
         Yields:
-            `(step, batch)`."""
+            A `(step, batch)` pair for each step in the epoch."""
         a, b = self.epoch_bounds(epoch)
         sub = replace(self)
         for k in ("_planner", "_order", "_order_errors"):

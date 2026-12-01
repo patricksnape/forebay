@@ -27,39 +27,39 @@ from forebay.tools import _manifest as M
 
 @dataclass(frozen=True)
 class Bytes:
-    """The (first) bytes value -> blob column `name`."""
+    """Read the first bytes value of the named feature as a blob."""
 
     name: str
 
 
 @dataclass(frozen=True)
 class Str:
-    """The (first) bytes value decoded as UTF-8 -> string scalar column."""
+    """Decode the first bytes value of the named feature as a UTF-8 string."""
 
     name: str
 
 
 @dataclass(frozen=True)
 class Int:
-    """The (first) int64 value -> integer scalar column (missing: -1)."""
+    """Read the first int64 value of the named feature. Missing values are stored as -1."""
 
     name: str
 
 
 @dataclass(frozen=True)
 class Float:
-    """The (first) float value -> float scalar column (missing: NaN)."""
+    """Read the first float value of the named feature. Missing values are stored as NaN."""
 
     name: str
 
 
 @dataclass(frozen=True)
 class FloatList:
-    """A packed float list -> blob of its float32 bytes (zero copy).
+    """Index a packed list of float32 values by its byte range in the record.
 
-    With `shape`, every record
-    must hold exactly prod(shape) values (read with .tensor(name, "float32", shape)); without it the
-    list is ragged and `name`_len holds each record's count."""
+    With `shape`, each list must contain exactly `prod(shape)` values. Read the
+    column with `Pipeline.tensor` and `forebay.DType.FLOAT32`. Omit `shape` for
+    variable-length lists. The index then records each list's element count."""
 
     name: str
     shape: tuple[int, ...] | None = None

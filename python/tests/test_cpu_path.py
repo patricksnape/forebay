@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -209,8 +210,21 @@ def test_cuda_device_without_gpu_raises(root):
     assert "RuntimeError" in out
 
 
-def test_first_pipeline_flow_on_cpu(tmp_path):
-    # docs/getting-started/first-pipeline.md without a GPU: index, plan, decode + crop, a NumPy normalise map.
+def test_documented_cpu_examples(tmp_path):
+    snippets = Path(__file__).resolve().parents[2] / "docs" / "snippets"
+    env = {**os.environ, "CUDA_VISIBLE_DEVICES": ""}
+    for name, expected in (
+        ("make_toy_images", ""),
+        ("first_pipeline", "0 (64, 3, 224, 224) float32 (64,) int64"),
+        ("tensors", "[[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]"),
+    ):
+        result = subprocess.run([sys.executable, str(snippets / f"{name}.py")], cwd=tmp_path,
+                                env=env, check=True, capture_output=True, text=True, timeout=300)
+        assert result.stdout.strip() == expected
+
+
+def test_cpu_normalize_map(tmp_path):
+    # A user-defined NumPy transform on the CPU image lane.
     snip = os.path.join(os.path.dirname(__file__), "..", "..", "docs", "snippets", "make_toy_images.py")
     subprocess.run([sys.executable, os.path.abspath(snip)], cwd=tmp_path, check=True, timeout=300)
     out = _run(f"""

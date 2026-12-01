@@ -32,7 +32,7 @@ nvJPEG not found (...): install the CUDA toolkit or pip install nvidia-nvjpeg-cu
 decompress=forebay.Decompress.GPU needs nvCOMP: pip install nvidia-libnvcomp-cu13 (CUDA 13) or -cu12
 ```
 
-`pip install "forebay[cu12]"` or `"forebay[cu13]"` installs both libraries for your driver. A PyTorch or
+Choose the `cu12` or `cu13` extra in the [installation instructions](../getting-started/install.md) to install both libraries for your driver. A PyTorch or
 JAX build for CUDA brings the same libraries. With the default, `forebay.Decompress.AUTO`, a missing nvCOMP
 selects the CPU path instead of raising. The default JPEG decoder is the CPU one, `forebay.Jpeg.CPU`, which
 needs nothing.
@@ -118,8 +118,16 @@ data, check the URI and the credentials.
 ### `ValueError: global batch 10 is not divisible by data-parallel size 4`
 
 The plan's batch size is the global batch, and each rank reads `batch // size`
-([Multi-GPU](../guides/multi-gpu.md)). `Plan(rank=(size, r))` does not check that `r < size`, so that check
-is up to you.
+([Multi-GPU](../guides/multi-gpu.md)). Choose a global batch size divisible by the number of ranks. The `Plan` constructor
+also checks that the rank index is in the range `0 <= r < size`.
+
+### A video decoder fails at startup
+
+If iteration reports a CPU or NVDEC worker startup error, read the underlying cause in the
+exception. A large clip can exhaust GPU memory before the first batch arrives. Reduce the
+batch size or clip dimensions, or select `VideoDecode.CPU` and keep the CUDA output if the model
+needs GPU tensors. The [TalkVerse comparison](../examples/s2v_talkverse.md) shows how memory use
+varies across decoders for the same large clips.
 
 ## Determinism and resume
 
@@ -214,7 +222,7 @@ not.
 ## Debugging a batch
 
 - **What will it read?** [`pipe.plan_view`][forebay.Pipeline.plan_view] lists the rows, labels, bytes and
-  requests of each step, with no GPU and no IO. You query it with SQL
+  requests for each step from dataset metadata on the CPU. You query it with SQL
   ([Querying the plan](../guides/plan-view.md)). `pipe.check()` finds specs the data cannot meet before the
   first read.
 - **Why was a sample skipped or replaced?** `forebay.debug(log=True)` prints the reason for each one.

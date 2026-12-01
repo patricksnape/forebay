@@ -1,6 +1,6 @@
 """What a pipeline will read, as columns: for plots, comparisons and throughput estimates.
 
-    view = pipe.plan_view(steps=500)              # no IO, no GPU
+    view = pipe.plan_view(steps=500)              # inspect the plan on the CPU
     view.sql("SELECT label, COUNT(*) n FROM samples GROUP BY label ORDER BY n DESC LIMIT 5")
     view.save("plan")                             # Parquet: samples, steps, meta (+ estimate)
     view.samples["label"], view.steps["gets"]     # numpy columns (pandas: view.to_pandas())
@@ -114,7 +114,7 @@ class EstimateKw(TypedDict, total=False):
 
 
 class PlanView:
-    """What a pipeline will read, as columns, from `Pipeline.plan_view()` (no IO, no GPU).
+    """Inspect planned samples and steps as column arrays. Construct a view with `Pipeline.plan_view()`.
 
     For plots, comparisons and throughput estimates. `samples` and `steps` are dicts of numpy
     columns (one row per planned sample, one per step). The columns depend on the lane, `kind`:
@@ -144,7 +144,7 @@ class PlanView:
       `resolve=True`).
 
     ```python
-    view = pipe.plan_view(steps=500)              # no IO, no GPU
+    view = pipe.plan_view(steps=500)              # inspect the plan on the CPU
     view.sql("SELECT label, COUNT(*) n FROM samples GROUP BY label ORDER BY n DESC LIMIT 5")
     view.save("plan")                             # Parquet: samples, steps, meta (+ estimate)
     view.samples["label"], view.steps["gets"]     # numpy columns (pandas: view.to_pandas())

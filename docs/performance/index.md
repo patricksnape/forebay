@@ -1,20 +1,22 @@
 # Performance
 
-Every example in the [zoo](../examples/index.md) is benchmarked three ways, and each way delivers the same
-batch to the GPU.
+The [loader zoo](../examples/index.md) measures how quickly each loader supplies the inputs for a
+particular training workload. The table distinguishes three configurations where measurements are
+available.
 
-1. The canonical loader is the framework's own pipeline, run as a torch `DataLoader` at its best
-   `num_workers`.
-2. forebay on the data as-is means "don't change your data, just load it". The data is indexed in place and
-   loaded with default settings.
-3. forebay primed and tuned uses data primed for the pipeline with [`prime_for`][forebay.prime_for], and settings
-   tuned for the machine with [`tune`][forebay.tune].
+1. **Canonical** uses the upstream loader or the port identified in the recipe. For PyTorch
+   DataLoader baselines, the table gives the measured worker count.
+2. **As-is** reads the source data using the preparation and decoder listed for that workload.
+3. **Primed or tuned** measures the effect of changing the stored layout, runtime settings or both.
+   The table identifies workloads that only use tuning.
 
 ## Method
-- Every loader delivers the same batch to the GPU, with the content and dtype the training step would
-  consume.
-- Rates are samples/s in steady state, after warm-up batches. Each rate is the median of 3 runs per loader,
-  and the loaders' runs alternate so that drift affects all of them alike.
+
+- Each recipe reports which outputs it checked against the reference loader and the tolerance used
+  for pixel or audio differences. Throughput measures batch delivery. End-to-end training time
+  also depends on the model.
+- Rates are steady-state samples per second unless the row specifies another unit, such as views per
+  second. The reported rates are medians of three runs after warm-up, alternating loaders between runs.
 - Data is warm in the page cache where it fits. The harness reads it in first, and says so when it does not
   fit.
 - The machine has an RTX 2060 SUPER (8 GB, one NVDEC, no hardware JPEG engine), a Ryzen 5 3600 (6 cores,

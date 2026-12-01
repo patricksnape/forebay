@@ -9,40 +9,37 @@ hide:
 
 ![forebay](assets/forebay-wordmark.png){ .fb-wordmark }
 
-**Keep the GPUs fed.** forebay loads images, video, audio, text and tensors from local disks or object
-stores. It decodes and augments them on the GPU and hands the batches to PyTorch, JAX or any DLPack
-consumer. Every read is planned before it happens, so the data path runs ahead of training instead of
-behind it.
+Forebay reads images, video, audio, text and tensors from local files or object storage.
+A plan selects the samples for each training step. A pipeline decodes those samples, applies
+transforms and delivers a batch in the array library you use.
 
 [Install](getting-started/install.md){ .md-button .md-button--primary }
 [First pipeline](getting-started/first-pipeline.md){ .md-button }
 [Design](concepts/design.md){ .md-button }
 
---8<-- "snippets/install_selector.html"
-
-
 </div>
 
+The following example uses a dataset that already has a Forebay manifest. To create one for your
+own files or an existing Lance dataset, see [Getting data in](guides/ingest.md).
+
 ```python
+from itertools import islice
+
 import forebay
 
-# The plan: every step's reads, from the seed. Blocks of 64 adjacent rows: one ranged read each.
-plan = forebay.Plan(forebay.Dataset("s3://bucket/imagenet.lance"), batch=256, seed=0, shuffle=forebay.Blocks(64, 16))
+ds = forebay.Dataset("s3://bucket/imagenet.lance")
+plan = forebay.Plan(ds, batch=256, seed=0, shuffle=forebay.Blocks(64, 16))
+pipe = forebay.Pipeline(plan).image(size=224).augment(forebay.Normalize()).to_torch("cuda:0")
 
-# The pipeline: decoded and augmented on the GPU, delivered on the device.
-pipe = (forebay.Pipeline(plan)
-        .image(size=224)
-        .augment(forebay.RandomScaleCrop((224, 224)), forebay.HFlip(0.5), forebay.Normalize())
-        .to_torch("cuda:0"))
-
-# Before paying for a training run: what it will sample, and what it will cost to read.
+# Estimate read requests for the first 500 steps from the manifest.
 view = pipe.plan_view(steps=500)
-view.sql("SELECT label, COUNT(*) AS n FROM samples GROUP BY label")   # the sampling distribution
-view.sql("SELECT AVG(gets) FROM steps")                               # object-store requests per step
-pipe.explain()                                                        # the bottleneck on this machine
+print(view.sql("SELECT AVG(gets) AS requests_per_step FROM steps"))
 
-for step, batch in pipe:
-    ...   # batch["image"]: float32 [256, 3, 224, 224], already on the GPU
+# Measure batch delivery. In a training loop, pass each batch to the model here.
+for step, batch in islice(pipe, 20):
+    images = batch["image"]  # float32 tensor on cuda:0, shape (256, 3, 224, 224)
+
+pipe.explain()
 ```
 
 ## Data should never be the bottleneck
@@ -51,7 +48,7 @@ A GPU waiting for its next batch is compute you pay for and do not use. Three fa
 normal case rather than the exception.
 
 1. **Datasets do not fit.** A training set is rarely resident in memory, or even on the training machine.
-   It lives on network storage (S3, GCS, a shared filesystem), and every epoch reads it again.
+   It lives on network storage (S3 or a shared filesystem), and every epoch reads it again.
 2. **Remote storage is priced and limited by requests, not bytes.** An object store answers each request
    tens of milliseconds after it is made, caps the requests per second, and bills per request. Reading one
    small file per sample spends that budget on round trips. The bandwidth is there, but the request rate
@@ -63,7 +60,7 @@ normal case rather than the exception.
 <div class="fb-path" markdown="0" role="table" aria-label="The data path from storage to the GPU, with typical figures for each hop">
   <div class="fb-path-grid">
     <div class="fb-row-label fb-corner">Typical</div>
-    <div class="fb-hop"><b>Object store</b><span>S3, GCS, HTTP</span></div>
+    <div class="fb-hop"><b>Object store</b><span>S3, HTTP</span></div>
     <div class="fb-hop"><b>Network or NVMe</b><span>to the host</span></div>
     <div class="fb-hop"><b>Host memory</b><span>pinned staging</span></div>
     <div class="fb-hop"><b>PCIe</b><span>host to GPU</span></div>

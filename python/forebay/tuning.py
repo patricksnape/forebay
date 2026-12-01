@@ -36,7 +36,7 @@ _MB = 1 << 20
 
 @dataclass(frozen=True)
 class Loader:
-    """The loader as a whole.
+    """Configure worker threads, batch prefetching and limits on queued batches.
 
     Args:
         threads: Decode / worker threads per lane (default: this process's share of the cores,
@@ -60,7 +60,7 @@ class Loader:
 
 @dataclass(frozen=True)
 class IO:
-    """Reads: concurrency, the IO runtime, request sizes.
+    """Control how many reads can run concurrently and how large each request can be.
 
     Args:
         io_limit: Concurrent IO requests (default 16; remote stores: about latency x request rate).

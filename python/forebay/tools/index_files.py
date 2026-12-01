@@ -78,7 +78,7 @@ def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[st
     ```
 
     Args:
-        dataset_uri: The dataset's location (a directory, `s3://` or `gs://` bucket path, or `http(s)://`
+        dataset_uri: The dataset's location (a directory, `s3://` bucket path, or `http(s)://`
             URL); relative file paths resolve against it, and all files must live in its store.
         rows: A list of dicts, a dict of lists, or a `.csv` / `.parquet` / `.jsonl` path.
         files: The file columns, `{column: File()}`.
@@ -213,7 +213,7 @@ def index_files(dataset_uri: str, files: str | list[str] | tuple[str, ...], colu
     ```
 
     Args:
-        dataset_uri: The dataset's location (a directory, `s3://` or `gs://` bucket path, or `http(s)://` URL).
+        dataset_uri: The dataset's location (a directory, `s3://` bucket path, or `http(s)://` URL).
         files: A glob (`*`, `?`, `[`), the path of a `.txt` / `.lst` / `.list` file with one path / URL
             per line (blank and `#` lines skipped), or a Python list of paths.
         column: The blob column's name.

@@ -70,7 +70,7 @@ other targets follow the image either way.
 | `NONE` | nothing: labels, embeddings and text are untouched |
 
 You can name the targets and their roles explicitly, as in `targets={"column": forebay.Role...}`.
-Otherwise they come from the dataset's column kinds ([`forebay.kinds`][forebay.kinds] and
+Otherwise they come from the dataset's column kinds ([`forebay.kinds`][forebay.kinds.kinds] and
 [`forebay.set_kinds`][forebay.set_kinds]), and a plain `image` column is an image.
 
 ```python

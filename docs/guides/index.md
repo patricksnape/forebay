@@ -7,6 +7,7 @@ working example, and then covers the variations and the limits.
 - [Images](images.md): how `Pipeline.image` crops, decodes and resizes, reads FBZC and PNG, letterboxes, buckets by aspect ratio, builds detection canvases and reads frame pairs.
 - [Video](video.md): how `Pipeline.video` decodes on NVDEC or the CPU, samples clips, crops them and builds multi-view batches.
 - [Clips](clips.md): reading video stored as JPEG frames as clips, with `forebay.Clips`.
+- [Tensor columns](tensors.md) covers fixed-size vectors, padded sequences and tensors attached to video clips.
 - [Audio](audio.md): how `Pipeline.audio` resamples and forms fixed or budgeted batches.
 - [Text](text.md): how `Pipeline.text` tokenizes captions and tags and augments them.
 - [Annotations](annotations.md): attributes you sample over, kept beside the dataset, which feed `where=`, weights and rules.

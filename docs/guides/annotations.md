@@ -14,6 +14,16 @@ a dataset column of the same name.
 Annotation sets are Arrow files beside the dataset, and writing or reading them needs no extra
 dependencies. Reading a `.parquet` table into `from_table` needs `pyarrow`.
 
+To select rows with SQL, extract their identifiers from the returned records:
+
+```python
+matches = ds.sql("SELECT _row FROM labels WHERE label = ?", 1)
+plan = forebay.Plan(ds, rows=[record["_row"] for record in matches])
+```
+
+`rows` selects membership. Duplicate identifiers select the row once. To prescribe the order in
+which rows appear, use [`Order`][forebay.Order].
+
 ## Annotate, commit, load
 
 ```python
@@ -87,7 +97,7 @@ The counts are uses over 40 steps of 64. Each plan argument does the following:
 | Argument | Over | Does |
 |---|---|---|
 | `where=` | any attribute | an expression with comparisons, `and` / `or` / `not`, `in`, arithmetic, `abs()` and `isnan()`. Categories compare by name (`split == 'train'`) or code, as in `x in ['a', 'b']`; on tags, `'car' in objects`. A missing number (NaN) fails every comparison but `!=` |
-| `rows=` | | row numbers, or a table with a `_row` column, selected elsewhere (Trino, Spark, `Dataset.sql`); combined with `where` |
+| `rows=` | | row numbers, a column mapping, or an Arrow table with a `_row` column. Combined with `where`. |
 | `weights=` | any attribute | a sequence of per-row weights, or terms that multiply: `Balance(attr, alpha)`, `Mixture(attr, proportion= / repeat= / count=)`, `RepeatFactor(attr, thresh)`, `Weight(attr)` |
 | `rule=` | any attribute (window plans) | `Distinct(attr)`: one row per value in a batch; `Homogeneous(attr)`: one value per batch; `PerBatch(attr, k=)`: `batch / k` values with `k` rows each |
 | `units=` | interval sets (video) | `Intervals(set)`, `Windows(seconds, stride, within=set)` |

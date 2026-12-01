@@ -17,7 +17,7 @@ flip and normalisation. A torch DataLoader shuffles and batches 64 images.
 - forebay reads the same Lance dataset without converting it. Its images are a plain binary column in
   Lance's legacy file format, which stores each value as raw bytes, so the
   [manifest](../concepts/manifest.md) records every PNG as a byte range in the Lance file
-  ([Lance datasets written elsewhere](../guides/ingest.md#lance-datasets-written-elsewhere)). Building it for
+  ([Lance datasets written elsewhere](../guides/ingest.md#lance-datasets)). Building it for
   the 90,000-row test split takes 0.06 s.
 - [`Pipeline.image`][forebay.Pipeline.image] decodes the 32 x 32 images whole, and
   [`Pipeline.augment`][forebay.Pipeline.augment] flips and normalises them on the GPU.

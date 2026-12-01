@@ -324,9 +324,10 @@ shuffle reads with `plan_view`. For training, index the files or write a packed 
 
 ## Object stores
 
-Every indexer accepts `s3://bucket/prefix` locations, and also `gs://` and `http(s)://` locations. For
-S3-compatible stores such as MinIO, pass the endpoint. The manifest is uploaded beside the data, and the
-dataset is opened with the same endpoint:
+Use local paths or `s3://bucket/prefix` to list inputs by glob and write a manifest beside the data.
+For HTTP or HTTPS, supply explicit object URLs and a local manifest output directory. HTTP sources
+cannot be listed by glob. For an S3-compatible store such as MinIO, use the same endpoint when
+indexing and opening the dataset.
 
 ```python
 import forebay
@@ -349,7 +350,7 @@ transforms: as an image, mask, vector field, depth, points or boxes. Raw tensors
 
 The indexers infer the kind from the extension. For example, `.jpg` is a JPEG image, a `.flo` file read at
 offset 12 is a raw `float32` vector field, and `.npy`, `.mp4` and `.flac` are recognised too. Anything
-unknown is `OPAQUE` and is handed to `.python()` as bytes. [`forebay.kinds(ds)`][forebay.kinds] reads the
+unknown is `OPAQUE` and is handed to `.python()` as bytes. [`forebay.kinds(ds)`][forebay.kinds.kinds] reads the
 kinds, and [`forebay.set_kinds(ds, {...})`][forebay.set_kinds] records corrections in
 `_forebay/kinds.arrow` without touching the manifest.
 
