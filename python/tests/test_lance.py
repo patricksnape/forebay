@@ -1,4 +1,6 @@
 """forebay.lance.index: a Lance dataset's media located by byte range (pylance), legacy binary and blob v2."""
+import os
+
 import numpy as np
 import pytest
 
@@ -18,7 +20,8 @@ def _values(uri):
     out = []
     for i in range(len(rows["image.len"])):
         o, off, ln = (int(rows[f"image.{k}"][i]) for k in ("object", "offset", "len"))
-        with M.open_ranged("/" + objs[o].lstrip("/")) as f:
+        # (a local object's path is absolute without its leading "/"; on Windows it is already absolute)
+        with M.open_ranged(objs[o] if os.path.isabs(objs[o]) else "/" + objs[o]) as f:
             f.seek(off)
             out.append(f.read(ln))
     return out
