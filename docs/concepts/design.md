@@ -156,15 +156,12 @@ more than reading the manifest:
   machine decompresses it once into a local cache and memory-maps it, so every process on the machine uses
   the same arrays with nothing parsed.
 - **Finding the bytes is Lance's work, done once.** Where a blob's bytes are depends on how Lance stored it,
-  and only Lance's library resolves that. In a test against a local S3-compatible store with 20 ms of added
-  latency, opening a dataset of 65,000 rows and resolving every blob took 0.16 to 1.0 s, depending on its number
-  of fragments. Building a manifest took about a second and a peak of 250 MB of memory per million rows. With a manifest, that cost is paid
-  once per dataset version instead of by every process of every job.
+  and only Lance's library resolves that, by opening the dataset and reading its blob descriptors. With a
+  manifest, that cost is paid once per dataset version instead of by every process of every job.
 - **One input for every source.** Files, tar shards and TFRecords need a manifest anyway. Giving Lance
-  datasets the same one keeps Lance out of the training path: the [lanes](model.md#lanes-stages-and-outputs) issue plain ranged reads through
-  forebay's scheduler, which merges nearby ranges, splits large ones and adapts to the store. In the same
-  test, Lance's own reader reached 77% of the speed of raw ranged reads for random rows and 65% for
-  sequential ones, because each batched call waits for its slowest read; pipelined, about 92%.
+  datasets the same one keeps Lance out of the training path: the [lanes](model.md#lanes-stages-and-outputs)
+  issue plain ranged reads through forebay's scheduler, which merges nearby ranges, splits large ones and adapts
+  to the store, whatever format the bytes came from.
 
 A manifest is built for one version of the dataset
 ([`forebay.lance.index`][forebay.lance.index] pins the latest unless told otherwise), so
