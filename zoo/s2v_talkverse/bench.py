@@ -7,7 +7,11 @@ embedding and reference frame, batch 1 (TalkVerse's training batch), on the GPU.
 - forebay: the same clips decoded on the GPU (NVDEC), the audio window and the embedding read with them; the clip
   converted to float in [0, 1] on the GPU as TalkVerse delivers it, the reference frame picked from it.
 
-python zoo/s2v_talkverse/bench.py DATASET_DIR TALKVERSE_REPO
+- forebay primed: the same pipeline on a primed dataset (`prime_for`: H.264 at the size the buckets need, GOP
+  measured for these clips; audio and embeddings carried), in PRIMED_DIR (made there if absent). Not tuned:
+  `forebay.tune` tries more decoder sessions, which do not fit an 8 GB GPU with these clips.
+
+python zoo/s2v_talkverse/bench.py DATASET_DIR TALKVERSE_REPO [PRIMED_DIR]
 """
 import os
 import sys
@@ -24,6 +28,7 @@ import forebay  # noqa: E402
 import reference as R  # noqa: E402
 
 root, repo = sys.argv[1:3]
+primed_dir = sys.argv[3] if len(sys.argv) > 3 else None
 KEYS = ("video", "audio", "context", "input_image")
 
 
@@ -37,10 +42,14 @@ def talkverse(workers):
     return make
 
 
-def fb(sessions: int = 1):
+def base(sessions: int = 1):
+    return L.pipeline(os.path.join(root, "forebay"), repo, batch=1, seed=0, decode=forebay.VideoDecode.NVDEC,
+                      tuning=forebay.Tuning(video=forebay.tuning.Video(sessions=sessions)))
+
+
+def fb(pipe_of=base):
     def make():
-        pipe = L.pipeline(os.path.join(root, "forebay"), repo, batch=1, seed=0, decode=forebay.VideoDecode.NVDEC,
-                          tuning=forebay.Tuning(video=forebay.tuning.Video(sessions=sessions)))
+        pipe = pipe_of()
         it = iter(pipe.to_torch("cuda:0"))
         try:
             for _, b in it:
@@ -52,6 +61,9 @@ def fb(sessions: int = 1):
     return make
 
 
-w, _ = _bench.best_workers(lambda n: talkverse(n)(), options=(1, 2, 3), batches=8, warm=2)
-_bench.compare("s2v_talkverse", {f"TalkVerse dataset ({w} workers)": talkverse(w), "forebay (NVDEC)": fb()},
-               repeats=2, batches=24, warm=3)
+w, _ = _bench.best_workers(lambda n: talkverse(n)(), options=(2, 3), batches=12, warm=2)
+loaders = {f"TalkVerse dataset ({w} workers)": talkverse(w), "forebay (NVDEC)": fb()}
+if primed_dir is not None:
+    primed = _bench.primed(base(), primed_dir, tune=False)
+    loaders["forebay primed (NVDEC)"] = fb(lambda: primed)
+_bench.compare("s2v_talkverse", loaders, repeats=2, batches=24, warm=3)

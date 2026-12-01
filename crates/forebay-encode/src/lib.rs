@@ -35,7 +35,8 @@ pub enum Encoder {
 pub struct VideoEncode {
     /// Seconds between forced keyframes; `None`: the encoder's own GOP structure.
     pub gop: Option<f64>,
-    /// The output's short side in pixels (the long side follows the aspect ratio, even); `None`: as the input.
+    /// The output's short side at most this many pixels (the long side follows the aspect ratio, even; a video
+    /// already that small is not scaled up); `None`: as the input.
     pub short_side: Option<u32>,
     /// x264's CRF, or NVENC's constant-quality level.
     pub crf: u32,
@@ -109,7 +110,8 @@ fn run(c: &mut Command, ffmpeg: &OsStr, src: &Path, what: &str) -> Result<(), St
     }
 }
 
-/// The output size of scaling `(w, h)` to short side `s`, as ffmpeg's
+/// The output size of scaling `(w, h)` to short side at most `s`: `(w, h)` when the short side is already at most `s`,
+/// else as ffmpeg's
 /// `scale='if(lt(iw,ih),S,-2)':'if(lt(iw,ih),-2,S)'`: the long side `round(long * S / short / 2) * 2`.
 pub fn scaled_size(w: u32, h: u32, s: u32) -> (u32, u32) {
     // (ffmpeg's -2: av_rescale(S, long, short * 2) * 2, rounding half away from zero)
@@ -118,6 +120,9 @@ pub fn scaled_size(w: u32, h: u32, s: u32) -> (u32, u32) {
         let den = short as u64 * 2;
         (((num + den / 2) / den) * 2) as u32
     };
+    if w.min(h) <= s {
+        return (w, h);
+    }
     if w < h {
         (s, other(h, w))
     } else {
@@ -140,7 +145,8 @@ fn x264(
     if let Some(s) = spec.short_side {
         c.args([
             "-vf",
-            &format!("scale='if(lt(iw,ih),{s},-2)':'if(lt(iw,ih),-2,{s})'"),
+            // (never up: a short side already at most s stays)
+            &format!("scale='if(lt(iw,ih),min({s},iw),-2)':'if(lt(iw,ih),-2,min({s},ih))'"),
         ]);
     }
     c.args([
@@ -174,5 +180,6 @@ mod tests {
         assert_eq!(scaled_size(1080, 1920, 256), (256, 456));
         assert_eq!(scaled_size(720, 720, 255), (256, 255)); // square: h = S, w = -2
         assert_eq!(scaled_size(640, 480, 240), (320, 240));
+        assert_eq!(scaled_size(1280, 720, 1556), (1280, 720)); // (never up)
     }
 }

@@ -51,7 +51,7 @@ class Video:
             `pipeline`, default the primed dataset's order pipeline); `forebay.Gop.PER_VIDEO` (one per video:
             `choose_per_video`, under the same byte budget); `{source row: seconds}`; or `None` (the
             encoder's own).
-        short_side: Short side of the encode in pixels (`None`: kept).
+        short_side: The encode's short side at most this many pixels (a smaller video is not scaled up; `None`: kept).
         crf: Constant-rate-factor quality (lower is better); with NVENC, its constant-quality level.
         preset: libx264 speed / size preset (`forebay.X264Preset`).
         encoder: `forebay.Encoder.X264` (CPU) or `forebay.Encoder.NVENC` (GPU encoder, in-process: an NVIDIA GPU).
@@ -177,8 +177,12 @@ def _sample_pipe(pipe: "Pipeline", uri: str, rows: Sequence[int] | None = None,
                                  box=None if ut.box is None else tuple(ut.box[k] for k in keep))
     p2 = forebay.Plan(forebay.Dataset(uri), batch=plan.batch, seed=plan.seed, units=units)
     src = _video_spec(pipe, column)
-    vd = replace(src, column="media", manifest=None, sample_buckets=None, buckets=None,
-                 crop=None if not isinstance(src.crop, tuple) else src.crop)  # (the sample's column: ingest_video layout)
+    # (the sample's column: ingest_video layout; the decode is what is measured: per-video boxes and buckets, which
+    # are keyed by the source's rows, and the tensor columns, which the sample does not have, are dropped)
+    per_video = (src.crop is not None and not isinstance(src.crop, forebay.VideoCrop)
+                 and not isinstance(src.crop[0], (int, float)))
+    vd = replace(src, column="media", manifest=None, sample_buckets=None, buckets=None, feats=(),
+                 crop=None if per_video or not isinstance(src.crop, tuple) else src.crop)
     return replace(pipe, plan=p2, _video=vd, _more_videos=(), _maps=())
 
 

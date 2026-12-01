@@ -49,7 +49,7 @@ from forebay._paths import location
 
 if TYPE_CHECKING:
 
-    from forebay import Dataset, Pack, Pipeline, Window, _Image
+    from forebay import Dataset, Pack, Pipeline, Window, _Image, _Video
     from forebay._forebay import _IngestValue
     from forebay.gop import GopReport, PerVideoReport, Video
     from forebay.kinds import Kind
@@ -663,8 +663,9 @@ def on_rows_of(pipe: "Pipeline", src: "Dataset") -> "Pipeline":
     """Return `pipe` reading dataset `src`, a primed dataset of its source or a sample of one.
 
     The per-row inputs keyed by the source's rows (the plan's weights tuple, an image lane's
-    `bucket_of` list) follow their rows (`forebay.source_rows`), so they stay attached to the same
-    samples.
+    `bucket_of` list, a video lane's per-video buckets and crop boxes, a `UnitTable`'s videos) follow their
+    rows (`forebay.source_rows`), so they stay attached to the same samples. Boxes in source pixels (video crop
+    boxes, unit boxes) are scaled to each primed video's size.
 
     Args:
         pipe: The pipeline over the original dataset.
@@ -689,7 +690,49 @@ def on_rows_of(pipe: "Pipeline", src: "Dataset") -> "Pipeline":
             ims[name] = replace(im, bucket_of=list(remap(im.bucket_of)))
     more = tuple(replace(m, bucket_of=list(remap(m.bucket_of))) if isinstance(m.bucket_of, (list, tuple)) else m
                  for m in p2._more_images)
-    return replace(p2, **ims, _more_images=more)
+    p2 = replace(p2, **ims, _more_images=more)
+    if p2._video is None and not p2._more_videos and not isinstance(p2.plan.units, forebay.UnitTable):
+        return p2
+    scale = _video_scales(pipe.plan.source, src, rows)  # (per primed row: primed / source size, x and y)
+
+    def boxes(bx: Sequence[Sequence[float]], at: Sequence[int]) -> tuple[tuple[float, float, float, float], ...]:
+        return tuple((b[0] * scale[i][0], b[1] * scale[i][1], b[2] * scale[i][0], b[3] * scale[i][1])
+                     for b, i in zip(bx, at))
+
+    def video_lane(vd: "_Video") -> "_Video":
+        if vd.sample_buckets is not None and len(vd.sample_buckets) == n_src:
+            vd = replace(vd, sample_buckets=remap(vd.sample_buckets))
+        if vd.crop is not None and not isinstance(vd.crop, forebay.VideoCrop) and len(vd.crop) == n_src:
+            vd = replace(vd, crop=boxes(remap(vd.crop), range(len(rows))))
+        return vd
+
+    if p2._video is not None:
+        p2 = replace(p2, _video=video_lane(p2._video))
+    p2 = replace(p2, _more_videos=tuple(video_lane(v) for v in p2._more_videos))
+    ut = p2.plan.units
+    if isinstance(ut, forebay.UnitTable):
+        new = {int(r): i for i, r in enumerate(rows)}
+        keep = [k for k, v in enumerate(ut.video) if int(v) in new]  # (units of videos not primed are dropped)
+        at = [new[int(ut.video[k])] for k in keep]
+        ut = forebay.UnitTable(video=tuple(at), start=tuple(ut.start[k] for k in keep),
+                               end=tuple(ut.end[k] for k in keep),
+                               box=None if ut.box is None else boxes([ut.box[k] for k in keep], at),
+                               clamp=None if ut.clamp is None else tuple(ut.clamp[k] for k in keep))
+        p2 = replace(p2, plan=replace(p2.plan, units=ut))
+    return p2
+
+
+def _video_scales(source: "Dataset | Pack", primed: "Dataset", rows: I64) -> list[tuple[float, float]]:
+    """Per primed row: (primed width / source width, primed height / source height); 1 where unknown."""
+    from forebay.annotations import attributes
+
+    a, b = attributes(source), attributes(primed)
+    if not all(k in a and k in b for k in ("width", "height")):
+        return [(1.0, 1.0)] * len(rows)
+    sw, sh = np.asarray(a["width"], np.float64)[rows], np.asarray(a["height"], np.float64)[rows]
+    pw, ph = np.asarray(b["width"], np.float64), np.asarray(b["height"], np.float64)
+    return [(pw[i] / sw[i] if sw[i] > 0 and pw[i] > 0 else 1.0, ph[i] / sh[i] if sh[i] > 0 and ph[i] > 0 else 1.0)
+            for i in range(len(rows))]
 
 
 def _carry_annotations(src: "str | Dataset | Pack", out_uri: str, rep: PrimeReport) -> None:
@@ -791,15 +834,51 @@ def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
         lane[im.column] = {"format": ImageFormat.FBZC} if codec is Codec.FBZC else {}
         notes.append(f"{im.column}: {spec.label()}{why}")
     for vd in ((pipe._video,) if pipe._video is not None else ()) + pipe._more_videos:
-        h, w = vd.size
-        jitter = vd.crop is not None or any(vd.crop_jitter)
-        side = int(max(h, w) * (1.43 if jitter else 1.0))
-        side += side % 2
+        vside = _video_short_side(pipe, vd)
         whole = vd.whole
-        specs[vd.column] = Video(gop=None if whole else Gop.AUTO, short_side=side, pipeline=pipe)
-        notes.append(f"{vd.column}: H.264, short side {side}"
+        specs[vd.column] = Video(gop=None if whole else Gop.AUTO, short_side=vside, pipeline=pipe)
+        notes.append(f"{vd.column}: H.264, " + (f"short side at most {vside}" if vside else "source size")
                      + (", encoder GOP (whole videos)" if whole else ", GOP measured"))
     return specs, lane, notes
+
+
+def _video_short_side(pipe: "Pipeline", vd: "_Video") -> int | None:
+    """The short side a primed video needs for lane `vd`, or None (the source size: nothing would shrink).
+
+    Per video: the source resolution at which its region (its crop box, else the whole frame) maps to its output
+    size (its bucket's, else `size`) one to one, with 1.43x headroom for random crop jitter or unit boxes; the
+    largest over the videos (the encode never scales a smaller video up). Without the videos' sizes in the
+    manifest: the largest output side, with the headroom when cropping."""
+    from forebay.annotations import attributes
+    from forebay.options import VideoCrop
+
+    shapes = [tuple(b[1:]) for b in vd.buckets] if vd.buckets else [tuple(vd.size)]
+    jitter = any(vd.crop_jitter) or vd.crop is VideoCrop.UNITS
+    head = 1.43 if jitter else 1.0
+    a = attributes(pipe.plan.source)
+    boxes = vd.crop if vd.crop is not None and not isinstance(vd.crop, VideoCrop) else None
+    if "width" not in a or "height" not in a or vd.crop is VideoCrop.UNITS:
+        oh, ow = max(shapes, key=lambda s: max(s))
+        side = int(max(oh, ow) * (1.43 if vd.crop is not None or jitter else 1.0))
+        return side + side % 2
+    ws, hs = np.asarray(a["width"], np.float64), np.asarray(a["height"], np.float64)
+    need, src_short = 0.0, 0.0
+    for v in range(len(ws)):
+        w, h = ws[v], hs[v]
+        if not (w > 0 and h > 0):
+            continue
+        if vd.sample_buckets is not None:
+            oh, ow = shapes[vd.sample_buckets[v]]
+        else:  # (the bucket nearest the video's aspect, as the lane picks it)
+            oh, ow = min(shapes, key=lambda s: abs(np.log((s[0] / s[1]) / (h / w))))
+        bw, bh = (boxes[v][2] - boxes[v][0], boxes[v][3] - boxes[v][1]) if boxes is not None else (w, h)
+        scale = max(ow / bw, oh / bh) * head  # (output pixels per source pixel)
+        need = max(need, min(w, h) * scale)
+        src_short = max(src_short, min(w, h))
+    if need == 0 or need >= src_short:
+        return None
+    side = int(np.ceil(need))
+    return side + side % 2
 
 
 def _group_rows_for(pipe: "Pipeline") -> int:

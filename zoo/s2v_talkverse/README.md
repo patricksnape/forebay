@@ -26,11 +26,20 @@ forebay's):
 | audio, 92,160 samples | equal below 6 kHz: median 0.07%, worst 0.31% (below 2 kHz: 0.04%) |
 | text embedding | 24 / 24 bit-identical |
 
-Throughput (`bench.py`, batch 1, everything on the GPU, the clip as float in [0, 1] as TalkVerse delivers it):
-| | clips/s | RAM / VRAM added | first batch |
+Primed (`check.py OUT_DIR TALKVERSE_REPO PRIMED_DIR`; `prime_for` keeps the source size, which the buckets
+need, and measures the GOP): every check passes; pixels mean 1.58, worst clip 3.22 levels (the re-encode); audio
+and embeddings as above.
+
+Throughput (`bench.py OUT_DIR TALKVERSE_REPO PRIMED_DIR`, batch 1, everything on the GPU, the clip as float in
+[0, 1] as TalkVerse delivers it; `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` on the 8 GB GPU):
+| | clips/s | RAM added / VRAM peak | first batch |
 |---|---|---|---|
-| TalkVerse dataset (3 workers) | 0.47 | +15.5 / +1.1 GB | 6.29 s |
-| forebay (NVDEC, 1 session) | 3.16 (x6.8) | +0.4 / +7.0 GB | 0.68 s |
+| TalkVerse dataset (3 workers) | 0.45 | +14.9 / 4.6 GB | 6.88 s |
+| forebay (NVDEC, 1 session) | 3.13 (x7.0) | +0.4 / 7.1 GB | 0.62 s |
+| forebay primed (NVDEC, 1 session) | 3.16 (x7.0) | +0.1 / 7.1 GB | 0.52 s |
+
+One NVDEC session binds; priming the stand-in changes little (it is already 720p with a 1 s GOP). On sources
+larger than the buckets (1080p and up), priming stores the bucket's resolution and the decode shrinks with it.
 
 Gaps:
 - FIXED: clip audio started at the drawn time, which falls between frames, so it was up to half a frame off the
@@ -38,6 +47,12 @@ Gaps:
 - FIXED: MP4 audio was placed by the container's timestamps, which muxers round (AAC frames listed as 1023 and
   1025 samples): cuts after such a packet were one sample off FFmpeg's decode. Samples are now placed by the
   decoder's count, recorded when the file is indexed.
+- FIXED: priming planned the video's short side from the largest output side, x1.43 for any crop (here 1556 for
+  720p sources: an upscale), and the encode scaled up to it. It now plans from each video's crop box and bucket,
+  and the encode never scales up.
+- FIXED: a primed pipeline kept the source's per-video buckets, crop boxes (in source pixels) and UnitTable
+  videos, while the primed rows are reordered and the videos rescaled; they now follow their rows, boxes scaled.
+  The GOP measurement's sample pipeline dropped the tensor columns it cannot read.
 - FIXED: a video column after `.video()` was one windowed tensor; several columns, and whole-row tensors (the
   caption embedding), now come with the clip.
 - OPEN (small): the resamplers differ near Nyquist: torchaudio's default kernel (6 zero crossings, cutoff 0.99)

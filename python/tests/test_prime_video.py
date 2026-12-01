@@ -62,3 +62,46 @@ def test_per_video_gops_go_through_the_shard_plan(tmp_path, monkeypatch):
     _, b = next(it)
     it.close()
     assert b["video"].shape == (3, 4, 3, 64, 64) and b["video"].any()
+
+
+def test_primed_pipeline_keeps_units_crop_boxes_and_buckets(tmp_path, monkeypatch):
+    """A UnitTable, per-video crop boxes and per-video buckets are keyed by the source's rows and its pixels: on the
+    primed dataset (rows reordered, videos downscaled to what the buckets need) they follow their videos, the boxes
+    scaled, so the clips are the same clips."""
+    import numpy as np
+
+    monkeypatch.chdir(tmp_path)
+    os.makedirs("videos")
+    sizes = [(160, 120), (96, 128), (128, 96)]  # (w, h)
+    for i, (w, h) in enumerate(sizes):
+        # (smooth and position-coded: red = x, green = y; a crop off by a few pixels shows)
+        src = f"nullsrc=s={w}x{h}:d=3:r=16,geq=r='X*255/W':g='Y*255/H':b='128+100*sin(T*2+{i})',format=yuv420p"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", src, "-c:v", "libx264", "-g", "16",
+                        f"videos/{i}.mp4"], check=True)
+    fb.index.table("ds", {"media": [os.path.abspath(f"videos/{i}.mp4") for i in range(3)], "label": [0, 1, 2]},
+                   files={"media": fb.index.File()})
+    shapes, buckets = [(4, 48, 64), (4, 64, 48)], [0, 1, 0]
+    boxes = [(16.0, 12.0, 144.0, 108.0), (0.0, 0.0, 96.0, 128.0), (8.0, 6.0, 120.0, 90.0)]
+    units = fb.UnitTable(video=(2, 0, 0, 1), start=(0.0, 0.5, 1.5, 0.25), end=(1.0, 1.5, 2.5, 1.25))
+    p = (fb.Pipeline(fb.Plan(fb.Dataset("ds"), batch=1, seed=3, units=units))
+         .video(frames=4, fps=8, size=shapes, buckets=buckets, crop=boxes))
+    specs, _, notes = fb.plan_prime(p)
+    assert specs["media"].short_side is not None and specs["media"].short_side < 96, notes  # (a downscale)
+    r = fb.prime_for(p, "primed")
+    to_source = fb.source_rows(r.pipeline)
+    tuning = fb.Tuning(loader=fb.tuning.Loader(threads=2))
+
+    def clips(pipe, rows_of):
+        it = iter(pipe.to_numpy(0, tuning=tuning))
+        out = [(int(rows_of[int(b["row"][0])]), float(b["start"][0]), np.asarray(b["video"])[0], np.asarray(b["crop"])[0])
+               for _, (_, b) in zip(range(8), it)]
+        it.close()
+        return out
+
+    a, b = clips(p, np.arange(3)), clips(r.pipeline, to_source)
+    primed_w = {int(to_source[x["_row"]]): x["width"] for x in fb.Dataset("primed").sql("SELECT _row, width FROM labels")}
+    for (ra, sa, va, ca), (rb, sb, vb, cb) in zip(a, b):
+        assert ra == rb and abs(sa - sb) < 1e-6  # (the same unit, the same start)
+        assert va.shape == vb.shape and np.abs(va.astype(int) - vb.astype(int)).mean() < 3
+        s = primed_w[ra] / sizes[ra][0]
+        assert np.allclose(cb, ca * s, atol=1.0)  # (x, y, w, h of the crop, in the primed video's pixels)

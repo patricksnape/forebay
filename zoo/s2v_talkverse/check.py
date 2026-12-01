@@ -15,7 +15,10 @@ forebay's first frame (and its reference-frame draw forced to the window's first
   resize rounding;
 - the clip starts: within TalkVerse's range (0 .. frames - 185); videos too short for a clip never drawn.
 
-python zoo/s2v_talkverse/check.py DATASET_DIR TALKVERSE_REPO
+With PRIMED_DIR, forebay reads a primed dataset of the same videos (`prime_for`, made there if absent) and its
+rows are mapped back to the source's (`forebay.source_rows`); the re-encode adds its own rounding to the pixels.
+
+python zoo/s2v_talkverse/check.py DATASET_DIR TALKVERSE_REPO [PRIMED_DIR]
 """
 import os
 import sys
@@ -34,6 +37,7 @@ import forebay_loader as L  # noqa: E402
 import reference as R  # noqa: E402
 
 root, repo = sys.argv[1:3]
+primed_dir = sys.argv[3] if len(sys.argv) > 3 else None
 if os.environ.get("CHECK_LOG"):
     forebay.debug(log=True)
 r = Report("s2v_talkverse")
@@ -66,6 +70,16 @@ class Forced:
 pipe = L.pipeline(os.path.join(root, "forebay"), repo, batch=1, seed=0, decode=forebay.VideoDecode.NVDEC,
                   tuning=forebay.Tuning(video=forebay.tuning.Video(sessions=1)))
 frames = {int(x["_row"]): int(x["frames"]) for x in pipe.plan.source.sql("SELECT _row, frames FROM labels")}
+if primed_dir is not None:
+    from forebay.priming import prime_for, primed_pipeline
+
+    if os.path.exists(os.path.join(primed_dir, "_forebay")):
+        pipe = primed_pipeline(pipe, primed_dir)
+    else:
+        rep = prime_for(pipe, primed_dir)
+        print("prime:", "; ".join(rep.notes))
+        pipe = rep.pipeline
+to_source = forebay.source_rows(pipe)  # (identity on the source dataset)
 eligible = {k for k, n in frames.items() if n >= L.FRAMES + L.MARGIN}
 it = iter(pipe.to_torch("cuda:0"))
 BANDS = (2000, 4000, 6000, 7000)
@@ -74,7 +88,7 @@ pix_mean, pix_p99, ref_img, full_err, lens, rows = [], [], [], [], [], []
 shapes_ok = ctx_ok = starts_ok = 0
 N = 24
 for _, (_, b) in zip(range(N), it):
-    row, f0 = int(np.asarray(b["row"])[0]), int(L.frame_starts(b)[0])
+    row, f0 = int(to_source[int(np.asarray(b["row"])[0])]), int(L.frame_starts(b)[0])
     rows.append(row)
     starts_ok += 0 <= f0 <= frames[row] - L.FRAMES - L.MARGIN
     g["random"] = Forced(f0)

@@ -54,7 +54,7 @@ transcode for each column, the lane settings that change when reading the primed
 | Random crops (`RANDOM_RESIZED`, the default) | the image at short side `max(256, 1.43 x output)`, rounded to 32, so crops still have pixels to choose from |
 | Deterministic resize (`Crop.CENTER` with `crop_resize`, `Crop.NONE`) | the image at exactly the size the lane would resize it to, so the primed lane copies pixels 1:1 (a geometry, below) |
 | Short-edge resizes (`Crop.SHORT_EDGE`, for detection) | the largest short side the lane can ask for, with the long side capped |
-| Video | H.264 with short side equal to the output (x1.43 with crop jitter), and a keyframe interval measured for the clips |
+| Video | H.264 with the short side each video's region needs at its output size (its crop box, else the whole frame; x1.43 with crop jitter or unit boxes), never above the source, and a keyframe interval measured for the clips |
 
 When the source is lossless, the codec is FBZC, which is lossless and decoded on the GPU with nvCOMP, so the
 pixels do not change. For a lossy source, `prime_for` primes a sample both ways and runs the pipeline on each.
@@ -119,7 +119,9 @@ from, and why the zoo primes measure 0.02 to 0.04 GETs per sample on object stor
 
 The cost is that the primed dataset is in a different order, so `batch["row"]` holds primed rows.
 [`forebay.source_rows`][forebay.source_rows] maps them back to the original rows, for side tables such as
-boxes or landmarks that are keyed by the original index.
+boxes or landmarks that are keyed by the original index. The pipeline's own per-row inputs follow their rows in
+the primed pipeline: plan weights, image and video buckets, video crop boxes and a `UnitTable`'s videos, with
+boxes in source pixels scaled to each primed video's size.
 
 ### Image transcodes
 

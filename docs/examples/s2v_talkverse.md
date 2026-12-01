@@ -50,13 +50,21 @@ Figures are clips/s in steady state, the median of alternating runs, on an RTX 2
 3600 (6 cores, 12 threads), 32 GB of RAM and the data in the page cache. [Performance](../performance/index.md)
 describes the method.
 
-| | clips/s | RAM / VRAM added | first batch |
+| | clips/s | RAM added / VRAM peak | first batch |
 |---|---|---|---|
-| TalkVerse dataset (3 workers) | 0.47 | +15.5 / +1.1 GB | 6.29 s |
-| forebay (NVDEC, 1 session) | 3.16 (x6.8) | +0.4 / +7.0 GB | 0.68 s |
+| TalkVerse dataset (3 workers) | 0.45 | +14.9 / 4.6 GB | 6.88 s |
+| forebay as-is (NVDEC, 1 session) | 3.13 (x7.0) | +0.4 / 7.1 GB | 0.62 s |
+| forebay primed (NVDEC, 1 session) | 3.16 (x7.0) | +0.1 / 7.1 GB | 0.52 s |
 
-Each TalkVerse worker holds a whole decoded video and a float clip, about 2.5 GB, so more workers do not fit in
-32 GB.
+The NVDEC session is the limit. [`prime_for`][forebay.prime_for] keeps these 720p videos at their size, because
+the buckets need every pixel, and re-encodes them with a keyframe interval measured for the clips. On sources
+larger than the buckets, it stores the bucket's resolution, and the decode work shrinks with it. The check passes
+on the primed dataset too: pixels are 1.58 levels from TalkVerse's on average, the re-encode's rounding
+included, and the audio and embeddings are unchanged.
+
+On the 8 GB GPU the benchmark sets `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`: the float copy of each
+clip (1.5 GB) otherwise fragments PyTorch's allocator and starves the decoder. Each TalkVerse worker holds a whole
+decoded video and a float clip, about 2.5 GB, so more workers do not fit in 32 GB.
 
 ## Caveats
 - The resamplers differ near the Nyquist frequency. torchaudio's default kernel (6 zero crossings, cutoff 0.99)
