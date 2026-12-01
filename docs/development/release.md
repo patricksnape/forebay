@@ -14,7 +14,9 @@ SemVer in `Cargo.toml` (`0.1.0-rc.1`). The tag's channel decides what it publish
 |---|---|---|
 | `v0.1.0` | final | PyPI and crates.io |
 | `v0.1.0rc1`, `v0.1.0a1`, `v0.1.0b1` | pre | PyPI only, so a release candidate tests the real deployment; pip installs it only with `--pre` or an exact version |
-| `v0.1.0.dev0`, `v0.1.0rc1.dev2` | dev | nothing: the workflow builds and checks every artefact | `ci/release/check_version.py` checks the tag against `Cargo.toml`.
+| `v0.1.0.dev0`, `v0.1.0rc1.dev2` | dev | nothing: the workflow builds and checks every artefact |
+
+`ci/release/check_version.py` checks the tag against `Cargo.toml` and prints its channel.
 
 ## What a release builds
 
