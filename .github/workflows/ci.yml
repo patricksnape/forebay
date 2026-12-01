@@ -64,6 +64,11 @@ jobs:
           cuda: "13.3.1"
           method: network
           sub-packages: '["nvcc", "nvtx", "nvrtc"]'
+      # (before the native dependencies' environment below: setup-python sets PKG_CONFIG_PATH to its own, which would
+      # hide the dependencies' .pc files from later steps)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config clang libclang-dev cmake ninja-build nasm meson protobuf-compiler
       # The release wheels' own native dependencies (LGPL FFmpeg with NVENC, dav1d, libjpeg-turbo 3), cached by the
       # script's contents.
@@ -81,9 +86,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy -p forebay-codec -p forebay-image -p forebay-cuda -p forebay-engine -p forebay-encode -p forebay-python --all-targets -- -D warnings
       - run: cargo test -p forebay-codec -p forebay-image -p forebay-cuda -p forebay-engine -p forebay-encode
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
       - name: The wheel, Python tests (GPU tests skip)
         run: |
           pip install maturin pytest numpy Pillow

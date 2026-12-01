@@ -31,11 +31,13 @@ dnf config-manager --add-repo "https://developer.download.nvidia.com/compute/cud
 dnf install -y -q "cuda-nvcc-$CUDA_VERSION" "cuda-nvtx-$CUDA_VERSION" "cuda-nvrtc-devel-$CUDA_VERSION" \
     "cuda-cudart-devel-$CUDA_VERSION"
 
-curl -sSf --retry 5 --retry-all-errors --retry-delay 10 https://sh.rustup.rs | sh -s -- -y --profile minimal
+# (downloads retried as whole attempts: the image's curl 7.61 has no --retry-all-errors)
+fetch() { local i; for i in 1 2 3 4 5; do curl -sSfL -o "$2" "$1" && return 0; sleep 10; done; return 1; }
+fetch https://sh.rustup.rs /tmp/rustup.sh && sh /tmp/rustup.sh -y --profile minimal
 PROTOC_VERSION=${PROTOC_VERSION:-29.3}
 case "$(uname -m)" in x86_64) parch=x86_64 ;; aarch64) parch=aarch_64 ;; esac
-curl -sSfL --retry 5 --retry-all-errors --retry-delay 10 -o /tmp/protoc.zip \
-    "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-${parch}.zip"
+fetch "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-${parch}.zip" \
+    /tmp/protoc.zip
 mkdir -p /opt/protoc && (cd /opt/protoc && python3 -m zipfile -e /tmp/protoc.zip .) && chmod +x /opt/protoc/bin/protoc
 
 # 4. The kernels' baseline: build and install a first forebay (without a baseline), compile the kernels with Triton.
