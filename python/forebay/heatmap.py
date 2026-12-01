@@ -147,24 +147,24 @@ _CPU_EXECS: dict[tuple[Heatmaps, int, int, int], _forebay.CpuHeatmapExec] = {}
 
 
 def apply(points: Array, hm: Heatmaps, h: int, w: int) -> Array:
-    """Make the heatmaps of `points`.
+    """Render the heatmaps of `points`.
 
-    On CUDA it runs from Rust (`forebay.kernel`: one Triton kernel); on host arrays (NumPy, CPU
-    PyTorch) the kernel's arithmetic runs in Rust on the CPU (`forebay._forebay.CpuHeatmapExec`);
-    `apply_reference` is the torch one.
+    On CUDA, one Triton kernel is launched from Rust through `forebay.kernel`. For host arrays, such as NumPy or CPU
+    PyTorch, the kernel's arithmetic runs in Rust on the CPU, in `forebay._forebay.CpuHeatmapExec`.
+    `apply_reference` is a PyTorch implementation to test against.
 
     Args:
         points: float32 points `[..., K, 2]`.
-        hm: The Heatmaps spec.
-        h: Image height in pixels.
-        w: Image width in pixels.
+        hm: The `Heatmaps` spec.
+        h: The image height, in pixels.
+        w: The image width, in pixels.
 
     Returns:
         float32 heatmaps `[..., K, h / stride, w / stride]`.
 
     Raises:
-        ValueError: On the GPU, points that are not float32 `[..., K, 2]`, or an image size that
-            is not a multiple of `stride`.
+        ValueError: On the GPU, the points are not float32 `[..., K, 2]`, or the image size is not a multiple of
+            `stride`.
     """
     from forebay import _forebay
     from forebay.arrays import cuda_device, dtype_name, host_input, is_host, wrap_like

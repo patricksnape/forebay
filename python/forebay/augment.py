@@ -90,23 +90,23 @@ class ColorJitter:
 
 @dataclass(frozen=True)
 class RandomGrayscale:
-    """Convert to grayscale, keeping three channels (torchvision `RandomGrayscale`).
+    """Convert images to grayscale while keeping three channels, as torchvision's `RandomGrayscale`.
 
     Args:
-        p: Probability of converting a sample.
+        p: The probability of converting a sample.
     """
     p: float = 0.1
 
 
 @dataclass(frozen=True)
 class RandomGamma:
-    """Gamma correction `x ** gamma` with probability `p` (torchvision `adjust_gamma`).
+    """Apply gamma correction, `x ** gamma`, with probability `p`, as torchvision's `adjust_gamma`.
 
     Args:
-        gamma: `(lo, hi)`: gamma `~ U[lo, hi]`; or a tuple of ranges `((lo, hi), ...)`, one picked
-            uniformly, then gamma drawn from it (STAR / RwSa: `((0.25, 1.0), (1.0, 4.0))`, darker
-            or brighter equally often).
-        p: Probability of applying the gamma to a sample.
+        gamma: `(lo, hi)`, from which gamma is drawn uniformly. Or several ranges, `((lo, hi), ...)`: one range is
+            picked uniformly, then gamma is drawn from it. STAR and RwSa use `((0.25, 1.0), (1.0, 4.0))`, which
+            darkens and brightens equally often.
+        p: The probability of correcting a sample.
 
     Attributes:
         ranges: `gamma` as a list of `(lo, hi)` ranges.
@@ -125,15 +125,15 @@ class RandomGamma:
 
 @dataclass(frozen=True)
 class GaussianBlur:
-    """Gaussian blur with probability `p` (torchvision `GaussianBlur`, reflect padding).
+    """Blur images with a Gaussian kernel with probability `p`, as torchvision's `GaussianBlur`, with reflect padding.
 
     Args:
-        kernel_size: Odd kernel side in pixels.
-        sigma: `(lo, hi)`: sigma `~ U[lo, hi]` per sample.
-        p: Probability of blurring a sample.
+        kernel_size: The side of the kernel, in pixels. It must be odd.
+        sigma: `(lo, hi)`, from which each sample's standard deviation is drawn uniformly.
+        p: The probability of blurring a sample.
 
     Raises:
-        ValueError: (in `Pipeline.augment`) `kernel_size` is even.
+        ValueError: Raised by `Pipeline.augment` when `kernel_size` is even.
     """
     kernel_size: int = 23
     sigma: tuple[float, float] = (0.1, 2.0)
@@ -142,12 +142,12 @@ class GaussianBlur:
 
 @dataclass(frozen=True)
 class BoxBlur:
-    """A `k x k` mean filter with probability `p` (`cv2.blur`: reflect-101 borders).
+    """Blur images with a `k x k` mean filter with probability `p`, as `cv2.blur` does, with reflect-101 borders.
 
     Args:
-        size: `(lo, hi)`: `k = floor(U[lo, hi])` pixels per sample; `k < 2` is no blur (STAR /
-            RwSa: `(0, 0.05 x the image side)`).
-        p: Probability of blurring a sample.
+        size: `(lo, hi)`: each sample's `k` is `floor(U[lo, hi])` pixels, and `k` below 2 means no blur. STAR and
+            RwSa use `(0, 0.05 x the image side)`.
+        p: The probability of blurring a sample.
     """
     size: tuple[float, float] = (0.0, 12.8)
     p: float = 0.3
@@ -155,20 +155,20 @@ class BoxBlur:
 
 @dataclass(frozen=True)
 class RandomNoise:
-    """Per-pixel noise with probability `p`.
+    """Add noise to every pixel with probability `p`.
 
-    `Dist.UNIFORM` blends with uniform noise of 256 levels, `(1 - alpha) x + alpha n` (STAR /
-    RwSa's 'noise fusion'); `Dist.NORMAL` adds `alpha x N(0, 1)`. The result is clamped to
-    `[0, 1]`. Applied after a blur, before Normalize; the noise is keyed by `(seed, position)`:
-    deterministic.
+    With `Dist.UNIFORM`, the image is blended with uniform noise of 256 levels, `(1 - alpha) x + alpha n`, which is
+    STAR's and RwSa's "noise fusion". With `Dist.NORMAL`, `alpha x N(0, 1)` is added. The result is clamped to
+    `[0, 1]`. The noise is applied after any blur and before `Normalize`. It is keyed by the plan's seed and the
+    sample's position, so a resumed run repeats it.
 
     Args:
-        alpha: `(lo, hi)`: strength `alpha ~ U[lo, hi]` per sample (STAR / RwSa: `(0, 0.5)`).
-        p: Probability of adding noise to a sample.
-        dist: [`forebay.Dist`][forebay.Dist]: `UNIFORM` blends, `NORMAL` adds.
+        alpha: `(lo, hi)`, from which each sample's strength is drawn uniformly. STAR and RwSa use `(0, 0.5)`.
+        p: The probability of adding noise to a sample.
+        dist: The [`forebay.Dist`][forebay.Dist]: `UNIFORM` blends, `NORMAL` adds.
 
     Raises:
-        TypeError: `dist` is a string.
+        TypeError: `dist` is a string rather than a `forebay.Dist`.
     """
     alpha: tuple[float, float] = (0.0, 0.5)
     p: float = 0.2
@@ -180,12 +180,12 @@ class RandomNoise:
 
 @dataclass(frozen=True)
 class Normalize:
-    """Normalise per RGB channel, `(x - mean) / std`, on `[0, 1]` floats (torchvision `normalize`).
+    """Normalise each RGB channel of `[0, 1]` floats as `(x - mean) / std`, as torchvision's `normalize`.
 
     Args:
-        mean: Per-channel mean (RGB), on the `[0, 1]` scale.
-        std: Per-channel standard deviation (RGB).
-        bgr: Write the channels in BGR order (models trained on OpenCV-loaded images).
+        mean: The mean of each channel, in RGB order, on the `[0, 1]` scale.
+        std: The standard deviation of each channel, in RGB order.
+        bgr: Write the channels in BGR order, for models trained on images loaded with OpenCV.
     """
     mean: tuple[float, float, float] = (0.485, 0.456, 0.406)
     std: tuple[float, float, float] = (0.229, 0.224, 0.225)
@@ -799,26 +799,26 @@ def _cpu_exec(ops: Sequence[AugOp], seed: int, dtype: DTypeArg | None) -> _foreb
 
 def fused(x: Array, ops: Sequence[AugOp], seed: int, positions: Sequence[int] | NDArray, frames: int = 1,
           dtype: DTypeArg | None = None, column: int = 0, occlude: bool = True) -> Array:
-    """Augment a batch: the geometric resample and photometric ops in one fused pass.
+    """Augment a batch in one fused pass: the geometric resample, then the photometric ops.
 
-    On CUDA it runs in Rust (`forebay._forebay.AugmentExec`: draws, one upload and the Triton
-    kernels, one call); on host arrays (NumPy, CPU PyTorch) in Rust on the CPU
-    (`forebay._forebay.CpuAugmentExec`: the same draws and the kernels' arithmetic, one call);
-    [`reference`][forebay.augment.reference] (torchvision op by op) is the oracle.
+    On CUDA, the work runs in Rust as one call to `forebay._forebay.AugmentExec`, which makes the draws, uploads them
+    once and launches the Triton kernels. For host arrays, such as NumPy or CPU PyTorch, one call to
+    `forebay._forebay.CpuAugmentExec` makes the same draws and does the kernels' arithmetic on the CPU.
+    [`reference`][forebay.augment.reference], which applies torchvision op by op, is the reference to test against.
 
     Args:
-        x: `uint8 [N, 3, H, W]` (`N = len(positions) x frames`) or clips `[B, T, 3, H, W]`; any
-            DLPack array (on a CUDA device or in host memory).
-        ops: Augment ops, in the order `Pipeline.augment` requires.
-        seed: Plan seed.
-        positions: Global stream position of each sample.
-        frames: Frames per sample (a clip's frames share its draws).
-        dtype: Output dtype (`bfloat16` / `float16`); `None`: float32.
+        x: `uint8 [N, 3, H, W]`, where `N = len(positions) x frames`, or clips `[B, T, 3, H, W]`. Any DLPack array,
+            on a CUDA device or in host memory.
+        ops: The augmentation ops, in the order `Pipeline.augment` requires.
+        seed: The plan's seed.
+        positions: Each sample's global position in the stream.
+        frames: The frames per sample. A clip's frames share its draws.
+        dtype: The output dtype, `bfloat16` or `float16`. `None` means float32.
         column: As in [`params`][forebay.augment.params].
-        occlude: Apply `Occlude`, if any.
+        occlude: Apply `Occlude`, if it is among the ops.
 
     Returns:
-        The augmented batch `[N, 3, ch, cw]` (or `[B, T, 3, ch, cw]`), same array type as `x`.
+        The augmented batch, `[N, 3, ch, cw]` or `[B, T, 3, ch, cw]`, as the same array type as `x`.
     """
     from forebay.arrays import cuda_device, host_input, is_host, wrap_like
     from forebay.host import stage_pool
@@ -843,26 +843,23 @@ def fused(x: Array, ops: Sequence[AugOp], seed: int, positions: Sequence[int] | 
 
 
 class Augment:
-    """A pipeline map stage ([`Pipeline.augment`][forebay.Pipeline.augment]).
+    """The map stage that [`Pipeline.augment`][forebay.Pipeline.augment] adds.
 
-    `columns` (`uint8 [B, 3, H, W]` images or `[B, T, 3, H, W]` video) go through the fused
-    kernels; the batch's other spatial targets through `forebay.geometric` with the same
-    geometric draws.
+    The `columns`, `uint8 [B, 3, H, W]` images or `[B, T, 3, H, W]` video, go through the fused kernels. The batch's
+    other spatial targets go through `forebay.geometric` with the same geometric draws.
 
     Args:
-        ops: Augment ops, in the required order (geometric, RandAugment, ColorJitter,
-            RandomGrayscale, RandomGamma, GaussianBlur / BoxBlur, RandomNoise, Normalize,
-            RandomErasing, Occlude).
-        columns: Image columns to augment.
-        seed: Plan seed.
-        source: Dataset or pack the other columns' kinds are read from.
-        targets: `{column: role}` for the other spatial targets; `None`: the dataset's kinds.
-        dtype: Output dtype of the augmented columns; `None`: float32.
+        ops: The augmentation ops, in the order `Pipeline.augment` requires.
+        columns: The image columns to augment.
+        seed: The plan's seed.
+        source: The dataset or pack whose kinds describe the other columns.
+        targets: `{column: role}` for the other spatial targets. `None` uses the dataset's kinds.
+        dtype: The output dtype of the augmented columns. `None` means float32.
 
     Raises:
-        TypeError: An unknown op.
-        ValueError: Ops out of order, duplicated, or with invalid options; none of `columns` in
-            the batch (on call).
+        TypeError: An op is not an augmentation op.
+        ValueError: The ops are out of order, an op kind appears twice, or an op's options are invalid. When the
+            stage is called: none of `columns` is in the batch.
     """
 
     def __init__(self, ops: Sequence[AugOp], columns: Iterable[str], seed: int, source: Dataset | Pack | None,

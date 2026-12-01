@@ -227,18 +227,22 @@ class PlanView:
         return f"PlanView({self.kind.value}: {self.source}, shuffle={self.shuffle!r}, {s['steps']} steps x {self.batch}: {reads})"
 
     def tables(self, estimate: Estimate | None = None) -> dict[str, dict[str, Any]]:
-        """Return the view as SQL tables: name to columns.
+        """Return the view as tables for SQL, mapping each table's name to its columns.
 
-        `samples` and `steps` (the columns); `meta`, one row: kind, source, batch, shuffle, resolved,
-        epoch_samples, the ceiling's fields (`ceiling.step_ms`, ...) and the summary's (`summary.gets_per_sample`,
-        ...; nested values as `summary.duration_s.50`); given an estimate, `estimate` (step, io_ms, decode_ms,
-        bound_ms), with its model and per-stage rates in `meta` as `estimate.*`.
+        The tables are:
+
+        - `samples` and `steps`, the view's columns;
+        - `meta`, one row holding the kind, source, batch, shuffle, `resolved` and `epoch_samples`, the ceiling's fields
+          as `ceiling.step_ms` and so on, and the summary's as `summary.gets_per_sample` and so on, with nested values
+          named like `summary.duration_s.50`;
+        - `estimate`, when an estimate is given: one row per step with `step`, `io_ms`, `decode_ms` and `bound_ms`. Its
+          model and per-stage rates are added to `meta` as `estimate.*`.
 
         Args:
             estimate: A `PlanView.estimate()` result to include.
 
         Returns:
-            Table name to its columns.
+            Each table's name mapped to its columns.
         """
         meta: dict[str, Any] = {"kind": self.kind.value, "source": self.source, "batch": self.batch,
                                 "shuffle": self.shuffle.value, "resolved": self.resolved,
@@ -362,44 +366,44 @@ class PlanView:
                  concurrency: int | None = None, decode_ms_per_sample: float | None = None,
                  decode_threads: int = 1, step_ms: float | None = None,
                  decode_ms_per_audio_second: float | None = None, h2d_gbps: float | None = None) -> Estimate:
-        """Model the throughput of the viewed steps.
+        """Estimate the throughput of the viewed steps.
 
-        The loader is pipelined (reads prefetch, decode and upload overlap training), so over the
-        viewed steps it runs at its slowest stage's total: the stage whose summed time is largest
-        binds. Per-step times are returned for plotting.
+        The loader is pipelined: reads are prefetched, and decoding and upload overlap training. Over the viewed steps
+        it therefore runs at the pace of its slowest stage, the stage whose time summed over the steps is largest. The
+        per-step times are returned too, for plotting. Each stage's time per step is modelled as follows.
 
-        - IO per step: its GETs over `concurrency` streams, each paying `latency_ms`, plus its fetched
-          bytes at `bandwidth_gbps`. Defaults by source: object storage 25 ms, 1 GB/s, 64 streams;
-          local files 0.1 ms, 3 GB/s, 16.
-        - Decode per step: samples x `decode_ms_per_sample` / `decode_threads`. Video (resolved), when
-          not given: NVDEC frames x (fixed + pixels) from this machine's calibration
-          (`python -m forebay.tools.calibrate`) or the RTX 2060 SUPER defaults. Audio: also
-          `decode_ms_per_audio_second` (FLAC ~0.27 ms per audio second per thread, Ryzen 5 3600) over
-          the seconds it decodes (`decoded_seconds`: whole files, decoded-pool hits free). Patches:
-          samples x `decode_ms_per_sample` x the share of a patch's chunks decompressed (pool hits
-          free). `None`: not modelled; `explain()` reports the measured cost.
-        - Host to GPU per step (tensors: their bytes cross PCIe as read): bytes at `h2d_gbps`.
-        - Training per step: `step_ms`, default the measured `Pipeline.ceiling()`.
+        - **IO**: the step's GET requests spread over `concurrency` streams, each paying `latency_ms`, plus its fetched
+          bytes at `bandwidth_gbps`. The defaults depend on the source: 25 ms, 1 GB/s and 64 streams for object
+          storage, and 0.1 ms, 3 GB/s and 16 streams for local files.
+        - **Decode**: the samples multiplied by `decode_ms_per_sample` and divided by `decode_threads`. For a resolved
+          video view without that cost, the NVDEC cost is modelled per frame, a fixed cost plus a cost per pixel, from
+          this machine's calibration (`python -m forebay.tools.calibrate`) or from defaults measured on an RTX 2060
+          SUPER. For audio, `decode_ms_per_audio_second` is applied to the seconds the step decodes,
+          `decoded_seconds`, which counts whole files and nothing for decoded-pool hits; FLAC takes about 0.27 ms per
+          audio second per thread on a Ryzen 5 3600. For patches, the samples are multiplied by `decode_ms_per_sample`
+          and by the share of each patch's chunks that must be decompressed, with pool hits free. Without a cost, decode
+          is not modelled, and `explain()` reports the measured cost instead.
+        - **Host to GPU**: the bytes at `h2d_gbps`. Tensor lanes copy their bytes across PCIe as they are read.
+        - **Training**: `step_ms`, by default the measured `Pipeline.ceiling()`.
 
         Args:
-            latency_ms: Per-request latency. Default by source (see above).
-            bandwidth_gbps: Fetch bandwidth in GB/s. Default by source.
-            concurrency: Requests in flight. Default by source.
-            decode_ms_per_sample: Decode time per sample in ms (per thread). `None`: modelled for
-                video, otherwise not modelled.
-            decode_threads: Decode threads the per-sample cost is divided over.
-            step_ms: Training time per step in ms. `None`: the measured ceiling's, else 0.
-            decode_ms_per_audio_second: Audio decode ms per audio second per thread.
-            h2d_gbps: Host-to-GPU bandwidth in GB/s. Default: this machine's calibrated pinned
-                bandwidth, else 12.
+            latency_ms: The latency of each request. The default depends on the source, as above.
+            bandwidth_gbps: The fetch bandwidth, in GB/s. The default depends on the source.
+            concurrency: The requests in flight. The default depends on the source.
+            decode_ms_per_sample: The decode time per sample per thread, in ms. `None` models video and leaves the
+                other lanes unmodelled.
+            decode_threads: The decode threads that share the per-sample cost.
+            step_ms: The training time per step, in ms. `None` uses the measured ceiling, or 0 without one.
+            decode_ms_per_audio_second: The audio decode time per second of audio per thread, in ms.
+            h2d_gbps: The host-to-GPU bandwidth, in GB/s. The default is this machine's calibrated pinned bandwidth,
+                or 12.
 
         Returns:
-            An `Estimate`: per-step `io_ms` / `decode_ms` / `h2d_ms` / `bound_ms` arrays,
-            `samples_per_s`, the `binding` stage, and each stage's own samples/s.
+            An `Estimate`: per-step arrays `io_ms`, `decode_ms`, `h2d_ms` and `bound_ms`, the overall `samples_per_s`,
+            the `binding` stage, and each stage's own samples/s.
 
         Raises:
-            ValueError: A video view that was not planned with `resolve=True` and no
-                `decode_ms_per_sample`.
+            ValueError: A video view was not planned with `resolve=True`, and no `decode_ms_per_sample` is given.
         """
         remote = "://" in self.source
         lat = latency_ms if latency_ms is not None else (25.0 if remote else 0.1)

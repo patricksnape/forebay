@@ -100,9 +100,13 @@ def _fields(b: bytes, i: int, end: int) -> Iterator[tuple[int, int, int, int, in
 
 
 def parse_example(b: bytes) -> dict[str, tuple[str, Any]]:  # (the value's type depends on the kind, as described)
-    """Parse a tf.Example in `b` into {feature key: (kind, value ranges or values)}.
+    """Find where the features of a serialised `tf.Example` lie in its bytes.
 
-    (kind, [(start, end) of each value in b] | packed (start, end) | values): kind "bytes" -> value ranges; "float" -> ("packed", start, end) or value list; "int64" -> values."""
+    Returns `{feature key: (kind, value)}`, where the value depends on the kind:
+
+    - `"bytes"`: a list of `(start, end)` byte ranges in `b`, one for each value;
+    - `"float"`: `("packed", start, end)` for a packed list, or a list of the float values;
+    - `"int64"`: a list of the integer values."""
     out: dict[str, tuple[str, Any]] = {}
     for f, wt, a, z, _ in _fields(b, 0, len(b)):
         if f != 1 or wt != 2:  # Example.features
@@ -163,10 +167,27 @@ def _records(f: IO[bytes]) -> Iterator[tuple[int, int]]:
 def index_tfrecord(dataset_uri: str, files: str | list[str] | tuple[str, ...],
                    features: Mapping[str, Bytes | Str | Int | Float | FloatList] | None = None, out: str | None = None,
                    endpoint: str | None = None) -> str:
-    """Index TFRecord files (glob / list) under `dataset_uri`: one row per record.
+    """Index TFRecord files in place, with one row per record.
 
-    `features`
-    {feature key: Bytes / Str / Int / Float / FloatList} as above, None = whole records."""
+    Each record's `tf.Example` is parsed once, without TensorFlow or protobuf, to find the byte ranges of its
+    features, so the lanes later read those ranges directly. The files must be uncompressed, because a compressed
+    file cannot be read by range.
+
+    Args:
+        dataset_uri: The dataset to write the manifest for.
+        files: A glob, or a list of TFRecord files, in the same store as `dataset_uri`.
+        features: `{feature key: spec}`, where each spec is a `Bytes`, `Str`, `Int`, `Float` or `FloatList` that
+            names the column it becomes. `None` indexes whole records, as a `record` blob of serialised
+            `tf.Example` bytes, for `Pipeline.python`.
+        out: Where to write the manifest. `None` writes it into `dataset_uri`.
+        endpoint: The object-store endpoint for `s3://` paths.
+
+    Returns:
+        The directory of the manifest version written.
+
+    Raises:
+        ValueError: No files match `files`, a file is GZIP-compressed, or a `FloatList` feature is not packed or
+            does not have `prod(shape)` values."""
     from forebay.tools.index_files import _paths
 
     uris = _paths(files, endpoint)
@@ -256,10 +277,21 @@ def index_tfrecord(dataset_uri: str, files: str | list[str] | tuple[str, ...],
 
 def index_lines(dataset_uri: str, files: str | list[str] | tuple[str, ...], fields: Sequence[str] | None = None,
                 out: str | None = None, endpoint: str | None = None, skip_header: bool = False) -> str:
-    """One row per line of text / JSONL files.
+    """Index text or JSONL files in place, with one row per line.
 
-    A `line` blob (zero copy) and, for JSONL, `fields`
-    parsed into scalar columns (attributes)."""
+    Each line becomes a `line` blob, read in place without a copy. For JSONL files, the keys in `fields` are parsed
+    from each line into scalar columns, which plans can filter and weight on. Blank lines are skipped.
+
+    Args:
+        dataset_uri: The dataset to write the manifest for.
+        files: A glob, or a list of text files, in the same store as `dataset_uri`.
+        fields: The JSON keys to store as scalar columns. `None` parses nothing.
+        out: Where to write the manifest. `None` writes it into `dataset_uri`.
+        endpoint: The object-store endpoint for `s3://` paths.
+        skip_header: Skip the first line of each file.
+
+    Returns:
+        The directory of the manifest version written."""
     from forebay.tools.index_files import _paths
 
     uris = _paths(files, endpoint)

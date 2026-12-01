@@ -39,24 +39,26 @@ Candidate: TypeAlias = dict[str, Any]
 
 
 class TradeoffRow(TypedDict):
-    """One candidate's numbers (a `Tradeoffs` row).
+    """The estimated numbers for one candidate plan: a row of `Tradeoffs`.
 
     Attributes:
-        plan: Label of the candidate (its overrides, as text).
-        overrides: The candidate's `Plan` overrides (and `tuning`).
-        samples_per_s: Estimated throughput.
-        binding: The binding stage under the estimate's assumptions (io / decode / h2d / train).
+        plan: The candidate's label: its overrides, as text.
+        overrides: The candidate's `Plan` overrides, and its `tuning` if it has one.
+        samples_per_s: The estimated throughput.
+        binding: The stage that limits the estimate under its assumptions: IO, decode, host-to-device copy or
+            training.
         gets_per_sample: GET requests per sample.
         mb_per_sample: MB fetched per sample.
-        read_per_use: Fetched bytes over the bytes the samples use (below 1: reuse; above 1:
-            over-read).
-        usd_per_epoch: GET cost of one epoch (object storage pricing).
-        diversity: Distinct labels per batch vs i.i.d. sampling (1 = as random as i.i.d.); `None`: no
-            labels.
-        well_formed: The share of batches meeting the plan's rule; `None`: no rule.
-        distinct_units: Distinct units in the planned steps.
-        pool_hits: The decoded pool's share of the decode work; `None`: no pool.
-        pareto: Not beaten on samples/s, GETs and diversity at once (set once every row exists).
+        read_per_use: The bytes fetched divided by the bytes the samples use. Below 1 means reads are reused;
+            above 1 means bytes are read and not used.
+        usd_per_epoch: The cost of one epoch's GET requests, at object-storage prices.
+        diversity: Distinct labels per batch, relative to independent sampling, where 1 is as random as
+            independent draws. `None` when there are no labels.
+        well_formed: The share of batches that meet the plan's rule. `None` when there is no rule.
+        distinct_units: The number of distinct units in the planned steps.
+        pool_hits: The decoded pool's share of the decode work. `None` when there is no pool.
+        pareto: Whether no other candidate beats this one on samples/s, GET requests and diversity at once. It
+            is set once every row exists.
     """
 
     plan: str
@@ -145,14 +147,14 @@ class Tradeoffs(list[TradeoffRow]):
 
 def tradeoffs(pipe: Pipeline, candidates: list[Candidate] | None = None, steps: int = 300,
               print_report: bool = True, **estimate_kw: Unpack[EstimateKw]) -> Tradeoffs:
-    """Compare the cost and quality of candidate sampling and read plans (`Pipeline.tradeoffs()`).
+    """Compare the cost and quality of candidate sampling and read plans, before training.
 
-    Each candidate is planned with `plan_view` (no IO) and estimated with `PlanView.estimate` (the
-    pipelined throughput model); see `TradeoffRow` for the numbers per candidate. Every number is a
-    pure function of the spec (deterministic), so the curve can be computed before training and
-    re-checked any time.
+    Each candidate is planned with `plan_view`, which reads no data, and estimated with `PlanView.estimate`, the
+    pipelined throughput model. `TradeoffRow` lists the numbers reported for each candidate. Every number depends
+    only on the spec, so the comparison can be made before training and repeated at any time with the same result.
+    `Pipeline.tradeoffs()` calls this function.
 
-    A candidate may carry `tuning` besides `Plan` overrides, e.g. to compare pool sizes:
+    Besides `Plan` overrides, a candidate may carry `tuning`, for example to compare pool sizes:
 
     ```python
     {"window": forebay.Window(reuse=4), "tuning": forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=2048))}
@@ -160,16 +162,16 @@ def tradeoffs(pipe: Pipeline, candidates: list[Candidate] | None = None, steps: 
 
     Args:
         pipe: The pipeline to compare plans for.
-        candidates: Dicts of `Plan` overrides (and optionally `tuning`). Default:
+        candidates: Dictionaries of `Plan` overrides, optionally with `tuning`. `None` uses
             `default_candidates(pipe)`.
-        steps: Steps planned per candidate.
+        steps: The steps planned for each candidate.
         print_report: Print the table.
-        **estimate_kw: Passed to `PlanView.estimate` (`latency_ms`, `bandwidth_gbps`, `concurrency`,
-            `decode_ms_per_sample`, `decode_threads`, `step_ms`, ...). Without a decode cost the
-            curve compares IO only.
+        **estimate_kw: Arguments for `PlanView.estimate`, such as `latency_ms`, `bandwidth_gbps`, `concurrency`,
+            `decode_ms_per_sample`, `decode_threads` and `step_ms`. Without a decode cost, the comparison covers
+            IO only.
 
     Returns:
-        A `Tradeoffs`, one row per candidate.
+        A `Tradeoffs` with one row per candidate.
     """
     from forebay.check import _rule_share, _units_and_groups
     from forebay.tools.plan_metrics import diversity

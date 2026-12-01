@@ -43,31 +43,32 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class Mixup:
-    """timm `Mixup` / CutMix: mix each image with its partner `B - 1 - i`, and its soft target.
+    """Mix each image with a partner and blend their labels, as timm's `Mixup` and CutMix do.
 
-    Applied to `column` (float `[B, C, H, W]` or `[B, T, C, H, W]`, after Normalize) and the
-    integer `label` column (`[B]`), writing the mixed images back to `column` and float32 soft
-    targets `[B, num_classes]` to `out`. The local batch size must be even.
+    Image `i` is mixed with image `B - 1 - i`. The stage reads `column`, float `[B, C, H, W]` or `[B, T, C, H, W]`
+    after `Normalize`, and the integer `label` column, `[B]`. It writes the mixed images back to `column` and the
+    float32 soft targets, `[B, num_classes]`, to `out`. The local batch size must be even.
 
     Args:
-        mixup_alpha: Beta parameter of the Mixup lambda `~ Beta(a, a)`; 0 disables Mixup.
-        cutmix_alpha: Beta parameter of the CutMix lambda; 0 disables CutMix (unless
-            `cutmix_minmax`).
-        cutmix_minmax: `(min, max)` box side as fractions of the image side, overriding
-            `cutmix_alpha` for the box; `None`: timm's `rand_bbox` from lambda.
-        prob: Probability of mixing a batch / pair / element at all.
-        switch_prob: Probability of CutMix instead of Mixup when both are enabled.
-        mode: [`forebay.MixupMode`][forebay.MixupMode]: `BATCH` (one draw, the batch mixed with its
-            flip), `PAIR` or `ELEM` (a draw per pair / element).
-        correct_lam: Correct lambda to the clipped CutMix box area (timm).
-        label_smoothing: Label smoothing of the one-hot targets before mixing.
-        num_classes: Number of classes `C` of the soft targets.
-        column: Image column to mix.
-        label: Integer class label column.
-        out: Column the soft targets are written to.
+        mixup_alpha: The Beta parameter of Mixup's mixing weight, drawn from `Beta(a, a)`. 0 turns Mixup off.
+        cutmix_alpha: The Beta parameter of CutMix's mixing weight. 0 turns CutMix off, unless `cutmix_minmax`
+            is set.
+        cutmix_minmax: `(min, max)`: the CutMix box's side as a fraction of the image's side, used instead of
+            `cutmix_alpha` to size the box. `None` sizes it from the mixing weight, as timm's `rand_bbox` does.
+        prob: The probability of mixing at all, per batch, pair or element according to `mode`.
+        switch_prob: The probability of CutMix rather than Mixup when both are on.
+        mode: The [`forebay.MixupMode`][forebay.MixupMode]. With `BATCH`, one draw mixes the whole batch with its
+            reversed order. With `PAIR` or `ELEM`, each pair or each element gets its own draw.
+        correct_lam: Correct the mixing weight to the CutMix box's area after it is clipped to the image, as timm
+            does.
+        label_smoothing: The label smoothing applied to the one-hot targets before mixing.
+        num_classes: The number of classes, `C`, in the soft targets.
+        column: The image column to mix.
+        label: The integer class label column.
+        out: The column the soft targets are written to.
 
     Raises:
-        TypeError: `mode` is a string.
+        TypeError: `mode` is a string rather than a `forebay.MixupMode`.
     """
     mixup_alpha: float = 0.8
     cutmix_alpha: float = 1.0
@@ -297,24 +298,24 @@ def _cpu_exec(mx: Mixup, seed: int) -> _forebay.CpuMixupExec | None:
 def apply(x: Array, labels: Array, mx: Mixup, seed: int, positions: Sequence[int] | NDArray) -> tuple[Array, Array]:
     """Mix a batch and make its soft targets.
 
-    On CUDA the draws are made in Rust (`forebay_plan::augment`) and the two kernels launched
-    from Rust (`forebay.kernel`, the user kernel interface); on host arrays (NumPy, CPU PyTorch)
-    the same draws and arithmetic run in Rust on the CPU (`forebay._forebay.CpuMixupExec`);
-    `apply_reference` is the torch implementation.
+    On CUDA, the draws are made in Rust (`forebay_plan::augment`) and the two kernels are launched from Rust through
+    `forebay.kernel`, the user kernel interface. For host arrays, such as NumPy or CPU PyTorch, the same draws and
+    arithmetic run in Rust on the CPU, in `forebay._forebay.CpuMixupExec`. `apply_reference` is a PyTorch
+    implementation to test against.
 
     Args:
-        x: Float images `[B, C, H, W]` (or `[B, T, C, H, W]`), float32 / bfloat16 / float16.
+        x: Float images, `[B, C, H, W]` or `[B, T, C, H, W]`, as float32, bfloat16 or float16.
         labels: `[B]` integer class labels.
-        mx: The Mixup spec.
-        seed: Plan seed.
-        positions: Global stream position of each element.
+        mx: The `Mixup` spec.
+        seed: The plan's seed.
+        positions: Each element's global position in the stream.
 
     Returns:
-        `(mixed images, soft targets [B, num_classes] float32)`.
+        `(mixed images, soft targets)`, where the soft targets are float32 `[B, num_classes]`.
 
     Raises:
-        ValueError: Unsupported image or label dtype / shape, or a positions / labels length
-            that is not the batch size.
+        ValueError: The images or labels have an unsupported dtype or shape, or the number of positions or labels
+            is not the batch size.
     """
     from forebay.arrays import cuda_device, dtype_name, host_input, is_host, wrap_like
     from forebay.host import stage_pool

@@ -88,7 +88,7 @@ def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[st
         key: The row-key column. `None`: the first file column's paths, as `source`.
 
     Returns:
-        The manifest's location.
+        The directory of the manifest version written.
 
     Raises:
         ValueError: A `files` column is missing from `rows`, an offset is past the end of its file, or
@@ -223,7 +223,7 @@ def index_files(dataset_uri: str, files: str | list[str] | tuple[str, ...], colu
         endpoint: An S3 endpoint override (e.g. MinIO). `None`: the default.
 
     Returns:
-        The manifest's location.
+        The directory of the manifest version written.
 
     Raises:
         ValueError: No files matched, `files` is not a glob / list file / list, or `label` is

@@ -400,18 +400,18 @@ class JaxLibrary(Library):
 
 
 class DLPackLibrary(Library):
-    """No array library (`Pipeline.to_dlpack`).
+    """The adapter for pipelines that deliver Forebay's own tensors, set by `Pipeline.to_dlpack`.
 
-    Batch arrays are forebay's own device tensors
-    ([`GpuTensor`][forebay._forebay.GpuTensor]: DLPack producers, or raw pointers through
-    `GpuTensor.export(stream)`), or on the CPU its host tensors
-    ([`HostTensor`][forebay._forebay.HostTensor]: DLPack producers and buffer-protocol exporters);
-    per-sample metadata NumPy arrays on the host. Map stages run inline; forebay's own stages (augment,
-    geometric, mixup, ...) take and return forebay tensors. Stages that need an array library
-    (`patches(intensity=)`, copying a batch) raise `NotImplementedError`.
+    On a GPU, batch arrays are [`GpuTensor`][forebay._forebay.GpuTensor]s, which hand over through DLPack or as raw
+    pointers with `GpuTensor.export(stream)`. On the CPU, they are [`HostTensor`][forebay._forebay.HostTensor]s,
+    which hand over through DLPack or the buffer protocol. Per-sample metadata are NumPy arrays in host memory.
+
+    Map stages run on the iterating thread. Forebay's own stages, such as augment, geometric and mixup, take and
+    return Forebay tensors. Operations that need an array library, such as `patches(intensity=)` or copying a
+    batch, raise `NotImplementedError`.
 
     Args:
-        device: The CUDA device ordinal; `None`: the CPU.
+        device: The CUDA device index. `None` means the CPU.
     """
 
     name = "dlpack"

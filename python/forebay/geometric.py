@@ -136,16 +136,16 @@ class RandomScaleCrop:
 
 @dataclass(frozen=True)
 class HFlip:
-    """Horizontal flip of every target (images, masks, flow, points, boxes, intrinsics).
+    """Mirror every target horizontally: images, masks, flow, points, boxes and intrinsics.
 
-    Vector fields have their x component negated. The flip is applied after the resize and before
-    the crop of [`forebay.RandomScaleCrop`][forebay.RandomScaleCrop].
+    A vector field's x component is negated. With [`forebay.RandomScaleCrop`][forebay.RandomScaleCrop], the flip
+    applies after its resize and before its crop.
 
     Args:
-        p: Probability of flipping a sample.
-        pairs: `(i, j)` index pairs of point targets swapped when flipped (left / right landmarks
-            keep their meaning: 300W's 68-point mirror map, COCO keypoints' left / right joints).
-            Empty: points are mirrored but not re-indexed.
+        p: The probability of flipping a sample.
+        pairs: `(i, j)` index pairs of points that swap places when the sample is flipped, so that left and right
+            landmarks keep their meaning, as in 300W's 68-point mirror map or COCO's left and right joints. When
+            empty, points are mirrored but keep their indices.
     """
     p: float = 0.5
     pairs: tuple[tuple[int, int], ...] = ()
@@ -153,12 +153,12 @@ class HFlip:
 
 @dataclass(frozen=True)
 class VFlip:
-    """Vertical flip of every target (images, masks, flow, points, boxes, intrinsics).
+    """Mirror every target vertically: images, masks, flow, points, boxes and intrinsics.
 
-    Vector fields have their y component negated.
+    A vector field's y component is negated.
 
     Args:
-        p: Probability of flipping a sample.
+        p: The probability of flipping a sample.
     """
     p: float = 0.1
 
@@ -382,21 +382,24 @@ def params(ops: Sequence[GeometricOp], seed: int, positions: Sequence[int] | NDA
 
 def params_reference(ops: Sequence[GeometricOp], seed: int, positions: Sequence[int] | NDArray, H: int,
                      W: int) -> Params:
-    """Make the geometric draws in Python (the oracle of `params`).
+    """Make the geometric draws in Python, as a reference for `params` to be tested against.
 
-    Per-sample `sx`, `sy` (resize factors), `fx`, `fy` (+-1 flips), scaled size `sh`, `sw`, crop
-    origin `y0`, `x0` and output size `(ch, cw)`; and the maps in continuous pixel coordinates
-    (pixel `i` spans `[i, i + 1)`): `crop` `[n, 3, 3]` (source <- pre-affine output), `affine_inv`
-    `[n, 3, 3]` (pre-affine output <- output; identity without `RandomAffine`),
-    `inv = crop @ affine_inv` (source <- output), `fwd` (output <- source), `fill` (r, g, b) and
-    `affine` (any `RandomAffine`).
+    For each sample, the result holds the resize factors `sx` and `sy`, the flips `fx` and `fy` (each +1 or -1),
+    the scaled size `sh` and `sw`, the crop's origin `y0` and `x0`, and the output size `(ch, cw)`. It also holds
+    the maps between images, in continuous pixel coordinates, where pixel `i` spans `[i, i + 1)`:
+
+    - `crop`, `[n, 3, 3]`, from the output before the affine to the source;
+    - `affine_inv`, `[n, 3, 3]`, from the output to the output before the affine, or the identity without
+      `RandomAffine`;
+    - `inv = crop @ affine_inv`, from the output to the source, and `fwd`, from the source to the output;
+    - `fill`, the `(r, g, b)` fill, and `affine`, the `RandomAffine` if there is one.
 
     Args:
-        ops: Geometric ops, in order.
-        seed: Plan seed.
-        positions: Global stream position of each sample.
-        H: Input height in pixels.
-        W: Input width in pixels.
+        ops: The geometric ops, in the order they apply.
+        seed: The plan's seed.
+        positions: Each sample's global position in the stream.
+        H: The input height, in pixels.
+        W: The input width, in pixels.
 
     Returns:
         The draws and maps above, by name.
@@ -603,28 +606,27 @@ def _role(role: Role) -> _forebay.Role:
 
 def apply(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[str, Role | str], seed: int,
           positions: Sequence[int] | NDArray | None = None, size: tuple[int, int] | None = None) -> Batch:
-    """Apply geometric ops to a batch: every target column by its role, one draw per sample.
+    """Apply geometric ops to a batch, transforming every target column by its role with one draw per sample.
 
-    The draws are those the augment stage makes for the same ops, seed and positions. On CUDA it
-    runs in Rust (`forebay._forebay.GeometricExec`: draws, one upload, one kernel per target); on
-    host arrays (NumPy, CPU PyTorch) in Rust on the CPU (`forebay._forebay.CpuGeometricExec`: the
-    same draws and the kernels' arithmetic);
-    [`apply_reference`][forebay.geometric.apply_reference] is the torch implementation (the
-    tests' oracle).
+    The draws are the same ones the augment stage makes for the same ops, seed and positions. On CUDA, the work runs
+    in Rust through `forebay._forebay.GeometricExec`, which makes the draws, uploads them once and launches one kernel
+    per target. For host arrays, such as NumPy or CPU PyTorch, `forebay._forebay.CpuGeometricExec` makes the same
+    draws and does the kernels' arithmetic on the CPU. [`apply_reference`][forebay.geometric.apply_reference] is a
+    PyTorch implementation that the tests compare against.
 
     Args:
-        batch: Column name to array / tensor; `batch["position"]` unless `positions` is given.
-        ops: Geometric ops, in order.
-        targets: Column to [`forebay.Role`][forebay.Role]; columns not listed are copied unchanged.
-        seed: Plan seed.
-        positions: Global stream position of each sample; `None`: `batch["position"]`.
-        size: The input `(H, W)` when no image-like target gives it (points / boxes only).
+        batch: Column names mapped to arrays or tensors. It needs `batch["position"]` unless `positions` is given.
+        ops: The geometric ops, in the order they apply.
+        targets: Each column's [`forebay.Role`][forebay.Role]. Columns not listed are copied unchanged.
+        seed: The plan's seed.
+        positions: Each sample's global position in the stream. `None` reads `batch["position"]`.
+        size: The input `(H, W)`, needed when no image-like target gives it, as with only points or boxes.
 
     Returns:
         A new batch with the transformed columns.
 
     Raises:
-        ValueError: No dense target and no `size`, or dense targets of different sizes.
+        ValueError: There is no dense target and no `size`, or the dense targets have different sizes.
     """
     from forebay.arrays import cuda_device, host_input, is_host, wrap_like
     from forebay.host import stage_pool
@@ -654,26 +656,25 @@ def apply(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[str, Role |
 
 def apply_reference(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[str, Role | str], seed: int,
                     positions: Sequence[int] | NDArray | None = None, size: tuple[int, int] | None = None) -> Batch:
-    """Apply geometric ops in torch (CPU, and the native path's oracle).
+    """Apply geometric ops with PyTorch, on the CPU, as a reference for the native path to be tested against.
 
-    Uses `grid_sample` for dense targets and the forward matrices for points, boxes and
-    intrinsics. Video targets (`[B, T, ...]`) take one draw per clip, every frame through the
-    same grid.
+    Dense targets are resampled with `grid_sample`, and points, boxes and intrinsics are mapped with the forward
+    matrices. A video target, `[B, T, ...]`, gets one draw per clip, and every frame goes through the same grid.
 
     Args:
-        batch: Column name to array / tensor; `batch["position"]` unless `positions` is given.
-        ops: Geometric ops, in order.
-        targets: Column to [`forebay.Role`][forebay.Role].
-        seed: Plan seed.
-        positions: Global stream position of each sample; `None`: `batch["position"]`.
-        size: The input `(H, W)` when no image-like target gives it (points / boxes only).
+        batch: Column names mapped to arrays or tensors. It needs `batch["position"]` unless `positions` is given.
+        ops: The geometric ops, in the order they apply.
+        targets: Each column's [`forebay.Role`][forebay.Role].
+        seed: The plan's seed.
+        positions: Each sample's global position in the stream. `None` reads `batch["position"]`.
+        size: The input `(H, W)`, needed when no image-like target gives it, as with only points or boxes.
 
     Returns:
         A new batch with the transformed columns.
 
     Raises:
-        ValueError: No dense target and no `size`, dense targets of different sizes, or an
-            unsupported role.
+        ValueError: There is no dense target and no `size`, the dense targets have different sizes, or a role is
+            not supported.
     """
     import torch
     import torch.nn.functional as F
