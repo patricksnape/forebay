@@ -1764,7 +1764,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "forebay-audio"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "forebay-index",
  "symphonia",
@@ -1774,7 +1774,7 @@ dependencies = [
 
 [[package]]
 name = "forebay-codec"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "thiserror 2.0.21",
  "zstd",
@@ -1782,7 +1782,7 @@ dependencies = [
 
 [[package]]
 name = "forebay-columns"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "arrow",
  "pyo3",
@@ -1790,14 +1790,14 @@ dependencies = [
 
 [[package]]
 name = "forebay-core"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "forebay-cpu"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "forebay-plan",
  "half",
@@ -1806,7 +1806,7 @@ dependencies = [
 
 [[package]]
 name = "forebay-cuda"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "arrow",
  "cc",
@@ -1831,14 +1831,14 @@ dependencies = [
 
 [[package]]
 name = "forebay-encode"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "ffmpeg-sys-next",
 ]
 
 [[package]]
 name = "forebay-engine"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "arrow",
  "cudarc",
@@ -1864,7 +1864,7 @@ dependencies = [
 
 [[package]]
 name = "forebay-explain"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "arrow",
  "forebay-core",
@@ -1880,7 +1880,7 @@ dependencies = [
 
 [[package]]
 name = "forebay-image"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "cc",
  "fast_image_resize",
@@ -1896,7 +1896,7 @@ dependencies = [
 
 [[package]]
 name = "forebay-index"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -1905,7 +1905,7 @@ dependencies = [
 
 [[package]]
 name = "forebay-io"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "forebay-core",
  "futures",
@@ -1918,7 +1918,7 @@ dependencies = [
 
 [[package]]
 name = "forebay-manifest"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "arrow",
  "memmap2",
@@ -1928,7 +1928,7 @@ dependencies = [
 
 [[package]]
 name = "forebay-plan"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "arrow",
  "proptest",
@@ -1937,7 +1937,7 @@ dependencies = [
 
 [[package]]
 name = "forebay-python"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 dependencies = [
  "arrow",
  "bytes",

@@ -7,6 +7,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0rc3] - 2026-12-01
+
 ### Fixed
 
 - Priming publishes a complete, current version or nothing. `commit` checks every shard's media file against the
@@ -23,6 +25,10 @@ All notable changes to forebay are recorded here. The format follows
   filters, the stored tensors were not the lane's.
 - Without nvCOMP, `plan_prime` and `prime_for` prime a lossless image source as PNG, not JPEG. `codec=Codec.JPEG`
   still converts it.
+
+- The release publishes each crate after its dev-dependencies, which `cargo publish` looks up on crates.io.
+  0.1.0rc2 stopped at `forebay-cuda`, and its crates `forebay-image`, `-io`, `-manifest`, `-cuda`, `-encode`,
+  `-engine` and `-explain` were not published at 0.1.0-rc.2.
 
 ### Added
 
@@ -78,6 +84,7 @@ The first release candidate, published to reserve the names: `forebay` on PyPI (
   measure settings.
 - Clip audio and tensor columns in sync with the frames shown; per-clip feature windows and whole-row tensors.
 
-[Unreleased]: https://github.com/patricksnape/forebay/compare/v0.1.0rc2...HEAD
+[Unreleased]: https://github.com/patricksnape/forebay/compare/v0.1.0rc3...HEAD
+[0.1.0rc3]: https://github.com/patricksnape/forebay/compare/v0.1.0rc2...v0.1.0rc3
 [0.1.0rc2]: https://github.com/patricksnape/forebay/compare/1e08e9c...v0.1.0rc2
 [0.1.0rc1]: https://pypi.org/project/forebay/0.1.0rc1/

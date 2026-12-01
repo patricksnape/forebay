@@ -32,7 +32,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.3"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/patricksnape/forebay"
@@ -41,20 +41,20 @@ rust-version = "1.90"
 # Internal crates: one path + version each (crates.io needs a version on every dependency; all follow the
 # workspace version). Crates use `forebay-x = { workspace = true }`.
 [workspace.dependencies]
-forebay-audio = { path = "crates/forebay-audio", version = "=0.1.0-rc.2" }
-forebay-codec = { path = "crates/forebay-codec", version = "=0.1.0-rc.2" }
-forebay-columns = { path = "crates/forebay-columns", version = "=0.1.0-rc.2" }
-forebay-encode = { path = "crates/forebay-encode", version = "=0.1.0-rc.2" }
-forebay-core = { path = "crates/forebay-core", version = "=0.1.0-rc.2" }
-forebay-cpu = { path = "crates/forebay-cpu", version = "=0.1.0-rc.2" }
-forebay-cuda = { path = "crates/forebay-cuda", version = "=0.1.0-rc.2" }
-forebay-engine = { path = "crates/forebay-engine", version = "=0.1.0-rc.2" }
-forebay-explain = { path = "crates/forebay-explain", version = "=0.1.0-rc.2" }
-forebay-image = { path = "crates/forebay-image", version = "=0.1.0-rc.2" }
-forebay-index = { path = "crates/forebay-index", version = "=0.1.0-rc.2" }
-forebay-io = { path = "crates/forebay-io", version = "=0.1.0-rc.2" }
-forebay-manifest = { path = "crates/forebay-manifest", version = "=0.1.0-rc.2" }
-forebay-plan = { path = "crates/forebay-plan", version = "=0.1.0-rc.2" }
+forebay-audio = { path = "crates/forebay-audio", version = "=0.1.0-rc.3" }
+forebay-codec = { path = "crates/forebay-codec", version = "=0.1.0-rc.3" }
+forebay-columns = { path = "crates/forebay-columns", version = "=0.1.0-rc.3" }
+forebay-encode = { path = "crates/forebay-encode", version = "=0.1.0-rc.3" }
+forebay-core = { path = "crates/forebay-core", version = "=0.1.0-rc.3" }
+forebay-cpu = { path = "crates/forebay-cpu", version = "=0.1.0-rc.3" }
+forebay-cuda = { path = "crates/forebay-cuda", version = "=0.1.0-rc.3" }
+forebay-engine = { path = "crates/forebay-engine", version = "=0.1.0-rc.3" }
+forebay-explain = { path = "crates/forebay-explain", version = "=0.1.0-rc.3" }
+forebay-image = { path = "crates/forebay-image", version = "=0.1.0-rc.3" }
+forebay-index = { path = "crates/forebay-index", version = "=0.1.0-rc.3" }
+forebay-io = { path = "crates/forebay-io", version = "=0.1.0-rc.3" }
+forebay-manifest = { path = "crates/forebay-manifest", version = "=0.1.0-rc.3" }
+forebay-plan = { path = "crates/forebay-plan", version = "=0.1.0-rc.3" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
