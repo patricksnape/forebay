@@ -8,8 +8,9 @@ every run. It publishes only from a tag, and only once publishing is switched on
 There is one version, `[workspace.package] version` in the root `Cargo.toml`. The Rust crates inherit
 it, the internal `[workspace.dependencies]` pin it, and maturin gives the Python package the same version.
 A tag is `v<version>`, for example `v0.1.0`. A pre-release uses PEP 440 in the tag (`v0.1.0rc1`) and
-SemVer in `Cargo.toml` (`0.1.0-rc.1`). Pre-releases go to TestPyPI only, and their crates are not
-published. `ci/release/check_version.py` checks the tag against `Cargo.toml`.
+SemVer in `Cargo.toml` (`0.1.0-rc.1`). Pre-releases go to PyPI like final releases, so a
+release candidate tests the whole deployment; pip installs one only with `--pre` or an exact version. Their
+crates are not published. `ci/release/check_version.py` checks the tag against `Cargo.toml`.
 
 ## What a release builds
 
@@ -74,11 +75,11 @@ pipx run cibuildwheel --platform linux --archs x86_64 --output-dir dist python  
 
 Do this once, before the first release.
 
-- **PyPI and TestPyPI.** Register a trusted publisher for the project, with owner `patricksnape`,
-  repository `forebay`, workflow `release.yml`, and environments `pypi` and `testpypi`.
+- **PyPI.** Register a trusted publisher for the project, with owner `patricksnape`, repository `forebay`,
+  workflow `release.yml` and environment `pypi`.
 - **crates.io.** Publish the first version of each crate by hand, because crates.io configures trusted
   publishing per existing crate. Then add the trusted publisher for workflow `release.yml` and environment
   `crates-io`.
-- **GitHub.** Create the environments `pypi`, `testpypi` and `crates-io`, and add required reviewers to
-  gate each upload. Set the repository variables `FOREBAY_PUBLISH_PYPI=true` and
+- **GitHub.** Create the environments `pypi` and `crates-io`, each deployable only from tags matching `v*`,
+  and add required reviewers to gate each upload. Set the repository variables `FOREBAY_PUBLISH_PYPI=true` and
   `FOREBAY_PUBLISH_CRATES=true`.

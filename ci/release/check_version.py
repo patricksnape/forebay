@@ -5,7 +5,7 @@
 The single source of the version is `[workspace.package] version` in the root Cargo.toml: the Rust crates
 inherit it (`version.workspace = true`), the internal `[workspace.dependencies]` pin it, and the Python
 package's version is read from the extension crate by maturin (`dynamic = ["version"]`). Tags are
-`v<version>`; a pre-release (`v0.1.0rc1`, PEP 440) goes to TestPyPI only."""
+`v<version>`; a pre-release (`v0.1.0rc1`, PEP 440) goes to PyPI as well, but its crates are not published."""
 from __future__ import annotations
 
 import re

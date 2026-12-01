@@ -1,8 +1,9 @@
 name: release
 # Tag-driven release: push a tag `v<version>` (the root Cargo.toml's [workspace.package] version; PEP 440
-# pre-releases such as v0.1.0rc1 go to TestPyPI only). Every run builds, tests and checks every artefact;
+# pre-releases such as v0.1.0rc1 go to PyPI too, where pip installs them only with --pre; their crates are not
+# published). Every run builds, tests and checks every artefact;
 # publishing is off until the repository variables are set (Settings > Variables):
-#   FOREBAY_PUBLISH_PYPI=true     wheels + sdist to PyPI / TestPyPI (trusted publishing: no token)
+#   FOREBAY_PUBLISH_PYPI=true     wheels + sdist to PyPI (trusted publishing: no token)
 #   FOREBAY_PUBLISH_CRATES=true   the Rust crates to crates.io (trusted publishing)
 # workflow_dispatch runs the same build as a dry run (nothing is published); so does a pull request that touches
 # the release machinery. Wheels are built by cibuildwheel from python/pyproject.toml's [tool.cibuildwheel]: run the
@@ -129,7 +130,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') && vars.FOREBAY_PUBLISH_PYPI == 'true'
     runs-on: ubuntu-24.04
     environment:
-      name: ${{ needs.version.outputs.prerelease == 'true' && 'testpypi' || 'pypi' }}
+      name: pypi
     permissions:
       id-token: write
     steps:
@@ -139,8 +140,6 @@ jobs:
           path: dist
           merge-multiple: true
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
-        with:
-          repository-url: ${{ needs.version.outputs.prerelease == 'true' && 'https://test.pypi.org/legacy/' || 'https://upload.pypi.org/legacy/' }}
 
   # The Rust crates, in dependency order (cargo publish --workspace). --no-verify: the CUDA crates need the CUDA
   # toolkit and native deps to build, which the ci workflow's engine job checks on every commit.
