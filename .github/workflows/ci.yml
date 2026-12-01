@@ -57,6 +57,7 @@ jobs:
   # and the NVTX headers.
   engine:
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: Jimver/cuda-toolkit@v0.2.36
@@ -88,12 +89,13 @@ jobs:
       - run: cargo test -p forebay-codec -p forebay-image -p forebay-cuda -p forebay-engine -p forebay-encode
       - name: The wheel, Python tests (GPU tests skip)
         run: |
-          pip install maturin pytest numpy Pillow
+          pip install maturin pytest pytest-timeout numpy Pillow
           cd python && maturin build --release -o ../wheels && cd ..
           pip install wheels/*.whl
           # (the Lance tests: pylance, the optional forebay[lance] dependency)
           pip install "pylance>=14" "pyarrow>=14"
-          cd /tmp && python -m pytest -q $GITHUB_WORKSPACE/python/tests
+          # (--timeout: a test that hangs fails after 15 minutes with every thread's stack, instead of holding the job)
+          cd /tmp && python -m pytest -q --timeout=900 $GITHUB_WORKSPACE/python/tests
       # The stub of the native module (forebay/_forebay.pyi): stubtest against this wheel.
       # (torch, CPU build: the package's modules import it for their types, as in the python job)
       - run: pip install mypy torch --extra-index-url https://download.pytorch.org/whl/cpu && cd /tmp && MYPYPATH=$GITHUB_WORKSPACE/python python -m mypy.stubtest forebay._forebay --mypy-config-file $GITHUB_WORKSPACE/python/pyproject.toml
@@ -110,6 +112,7 @@ jobs:
           - {os: macos-15, deps: ~/forebay-deps}
           - {os: windows-2022, deps: 'C:\forebay-deps'}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -145,7 +148,7 @@ jobs:
       - name: The wheel, Python tests (GPU tests skip)
         shell: bash
         run: |
-          pip install maturin pytest numpy Pillow
+          pip install maturin pytest pytest-timeout numpy Pillow
           cd python && maturin build --release -o ../wheels && cd ..
           # (Windows: Python does not search PATH for an extension's DLLs, so the wheel carries them, as the release
           # wheel does: delvewheel, the release's repair command, and its check)
@@ -157,7 +160,8 @@ jobs:
           else
             pip install wheels/*.whl
           fi
-          cd "$RUNNER_TEMP" && python -m pytest -q "$GITHUB_WORKSPACE/python/tests"
+          # (--timeout: a test that hangs fails after 15 minutes with every thread's stack, instead of holding the job)
+          cd "$RUNNER_TEMP" && python -m pytest -q --timeout=900 "$GITHUB_WORKSPACE/python/tests"
 
   # Types: the Python layer passes mypy --strict (python/pyproject.toml); the extension's types are its stub.
   python:
