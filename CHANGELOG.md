@@ -7,6 +7,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0rc2] - 2026-12-01
+
 ### Added
 
 - Wheels for Linux (x86_64, aarch64), macOS (arm64) and Windows (x64), built and checked by the release workflow.
@@ -50,5 +52,6 @@ The first release candidate, published to reserve the names: `forebay` on PyPI (
   measure settings.
 - Clip audio and tensor columns in sync with the frames shown; per-clip feature windows and whole-row tensors.
 
-[Unreleased]: https://github.com/patricksnape/forebay/compare/1e08e9c...HEAD
+[Unreleased]: https://github.com/patricksnape/forebay/compare/v0.1.0rc2...HEAD
+[0.1.0rc2]: https://github.com/patricksnape/forebay/compare/1e08e9c...v0.1.0rc2
 [0.1.0rc1]: https://pypi.org/project/forebay/0.1.0rc1/

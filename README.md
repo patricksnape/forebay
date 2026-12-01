@@ -50,8 +50,7 @@ once in pinned memory, decodes on the GPU where it can, and hands batches to PyT
   3D patch sampling, and clips with synchronized audio and feature windows.
 
 > [!NOTE]
-> Forebay is a pre-release (0.1.0rc1). The API may still change, and PyPI has a source distribution only, so
-> installing builds from source.
+> Forebay is a pre-release (0.1.0rc2), so pip installs it only with `--pre`. The API may still change.
 
 ## Benchmarks
 
@@ -77,12 +76,14 @@ one.
 ## Install
 
 ```sh
-pip install --pre forebay              # builds from source: needs Rust, the CUDA toolkit, FFmpeg and libjpeg-turbo 3
+pip install --pre forebay              # a wheel for Linux (x86_64, aarch64), macOS (arm64) or Windows (x64)
 pip install --pre "forebay[cu12]"      # with NVIDIA's nvJPEG and nvCOMP runtime wheels (CUDA 12; cu13 for CUDA 13)
 ```
 
-CPython 3.12 or newer on Linux or Windows. Without an NVIDIA GPU, pipelines run on the CPU with `to_numpy()` or
-`to_torch("cpu")`; only GPU-specific options such as NVDEC need one. See
+CPython 3.12 or newer. The wheels bundle FFmpeg and libjpeg-turbo; the GPU paths need an NVIDIA driver on Linux or
+Windows, and load CUDA at run time. Without an NVIDIA GPU, as on macOS, pipelines run on the CPU with `to_numpy()`
+or `to_torch("cpu")`; only GPU-specific options such as NVDEC need one. Other platforms build from the source
+distribution. See
 [Install](https://forebay.readthedocs.io/en/latest/getting-started/install/) and [Building from source](https://forebay.readthedocs.io/en/latest/development/building/).
 
 ## Quickstart
