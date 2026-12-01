@@ -42,7 +42,11 @@ def test_written_dataset_is_grouped_and_reads_back(tmp_path):
     assert "blob.offset" not in _table.read(f"{man}/rows.arrow")  # (no per-row locations in rows.arrow)
     rows = M.read_rows(man)
     objs = _table.tolist(_table.read(f"{man}/objects.arrow")["path"])
-    got = [_table.get_range("/" + objs[int(rows["blob.object"][i])].lstrip("/"), int(rows["blob.offset"][i]),
+    # (a local object's path is absolute without its leading "/": "home/..." on Unix, already "C:/..." on Windows)
+    def local(p):
+        return p if os.path.isabs(p) else "/" + p
+
+    got = [_table.get_range(local(objs[int(rows["blob.object"][i])]), int(rows["blob.offset"][i]),
                             int(rows["blob.len"][i])) for i in range(150)]
     assert got == vals
     # The engine reads it too (Rust: groups.arrow at open, the part on first use).

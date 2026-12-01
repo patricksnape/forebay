@@ -30,12 +30,14 @@ if [ "$WIN" = 1 ]; then
     FFMPEG_TOOLCHAIN=(--toolchain=msvc)
     PREFIX=$(cygpath -m "$PREFIX")
 fi
+# The manylinux container's build tools, before the cached-prefix check below: the wheel build needs clang-devel
+# (bindgen, for ffmpeg-sys) even when the prefix comes from a cache.
+command -v dnf >/dev/null && dnf install -y -q nasm cmake ninja-build python3-pip clang-devel >/dev/null
 STAMP="$PREFIX/.forebay-deps-6-$FFMPEG-$DAV1D-$LJT-$NVCODEC"  # (bump the leading number when this script changes)
 if [ -e "$STAMP" ]; then echo "deps already in $PREFIX ($STAMP)"; exit 0; fi  # (a cached prefix)
 WORK=$(mktemp -d)
 trap 'rm -rf -- "${WORK:?}"' EXIT  # (WORK: mktemp's directory, never empty)
 cd "$WORK"
-command -v dnf >/dev/null && dnf install -y -q nasm cmake ninja-build python3-pip clang-devel >/dev/null
 command -v meson >/dev/null || "$PY" -m pip install -q meson  # (the container's / the build's Python)
 if [ "$WIN" = 1 ] && ! command -v ninja >/dev/null; then "$PY" -m pip install -q ninja; fi
 export PKG_CONFIG_PATH=$PREFIX/lib/pkgconfig:$PREFIX/lib64/pkgconfig
