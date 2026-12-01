@@ -47,27 +47,30 @@ _OP = int(_D.RandAugment)  # (the draw op ids are defined in Rust)
 
 @dataclass(frozen=True)
 class RandAugment:
-    """timm RandAugment with increasing-severity ops (`rand-m9-mstd0.5-inc1`), on the lane's uint8 output.
+    """Apply timm's RandAugment with its increasing-severity ops (`rand-m9-mstd0.5-inc1`).
 
-    Per image, `n` ops are chosen uniformly with replacement from `ops`; each is applied with
-    probability `p`; its magnitude is `N(m, mstd)` clipped to `[0, mmax]`; signed ops are negated
-    with probability 1/2. Geometric ops are PIL affine transforms (bilinear; timm picks bilinear or
-    bicubic at random, forebay bilinear) with `fill` outside the image. Must not be combined with
-    the geometric ops of `Pipeline.augment` (do the crop / flip in the image lane).
+    For each image, `n` ops are chosen uniformly, with replacement, from `ops`, and each is applied with
+    probability `p`. An op's magnitude is drawn from `N(m, mstd)` and clipped to `[0, mmax]`; ops with a
+    direction, such as rotation, are negated with probability 1/2. The geometric ops are PIL affine transforms
+    with bilinear sampling, and pixels brought in from outside the image take `fill`. timm chooses bilinear or
+    bicubic sampling at random; Forebay always uses bilinear.
+
+    RandAugment works on the image lane's uint8 output. Do not combine it with the geometric ops of
+    `Pipeline.augment`: crop and flip in the image lane instead.
 
     Args:
-        m: Mean magnitude, on a `0..mmax` scale (9 in `rand-m9`).
-        n: Number of ops (layers) per image.
-        mstd: Standard deviation of the magnitude noise; `inf`: magnitude `U[0, m]` (timm's
-            `mstd=inf`).
-        p: Probability of applying each chosen op.
-        mmax: Maximum magnitude (timm's `_LEVEL_DENOM`, 10).
-        ops: Op names to draw from; a subset of `forebay.randaugment.NAMES` (default: all 15 of
-            timm's increasing set).
-        fill: RGB fill (0-255) for pixels the geometric ops bring in from outside the image
-            (timm: the ImageNet mean, `(124, 116, 104)`).
-        translate_pct: Maximum translation of `TranslateXRel` / `TranslateYRel` as a fraction of
-            the image size, at full magnitude (timm: 0.45).
+        m: The mean magnitude, on a scale from 0 to `mmax`; `rand-m9` means 9.
+        n: The number of ops (layers) applied to each image.
+        mstd: The standard deviation of the magnitude. `inf` draws the magnitude uniformly from `[0, m]`, as
+            timm's `mstd=inf` does.
+        p: The probability of applying each chosen op.
+        mmax: The largest magnitude, timm's `_LEVEL_DENOM` (10).
+        ops: The names of the ops to choose from, a subset of `forebay.randaugment.NAMES`. The default is all 15
+            ops of timm's increasing set.
+        fill: The RGB fill, from 0 to 255, for pixels that the geometric ops bring in from outside the image.
+            timm uses the ImageNet mean, `(124, 116, 104)`.
+        translate_pct: The largest translation of `TranslateXRel` and `TranslateYRel` at full magnitude, as a
+            fraction of the image's size. timm uses 0.45.
     """
     m: float = 9.0
     n: int = 2

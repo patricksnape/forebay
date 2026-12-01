@@ -39,17 +39,21 @@ class Loader:
     """Configure worker threads, batch prefetching and limits on queued batches.
 
     Args:
-        threads: Decode / worker threads per lane (default: this process's share of the cores,
-            `forebay.host.cores()` divided among a data-parallel plan's ranks on this machine and among the lanes
-            of a device list).
-        lookahead: Batches planned and read ahead (default 4; video counts batches, at least 16 and 32 items
-            in hybrid decode).
-        max_batches_out: Finished batches the lanes hold at once (default 4).
-        prefetch: Batches gathered (and mapped) ahead on helper threads. Default: 2 without map stages (the
-            lanes' uploads and kernels are then issued off the training loop's thread, so per-step host syncs
-            in the loop do not delay them) and 2 when a stage does GIL-free host work (`.text` with
-            `forebay.Tokenizer`), else 0 (GIL-bound Python stages run inline). Each prefetched batch holds two
-            more lane output buffers.
+        threads: The decode and worker threads per lane. The default is this process's share of the cores:
+            `forebay.host.cores()` divided among the data-parallel ranks on this machine and among the lanes of
+            a device list.
+        lookahead: The number of batches planned and read ahead of the one being delivered (default 4). More
+            lookahead hides slow or variable reads at the cost of memory for the batches in flight. The video
+            lane counts batches too, with at least 16 items in flight, or 32 in hybrid decode.
+        max_batches_out: The finished batches the lanes hold at once, waiting for the consumer (default 4).
+            Each holds a full output buffer, so lowering it saves memory when batches are large, such as long
+            video clips, at the cost of less slack when the consumer's step time varies.
+        prefetch: The batches gathered, and passed through map stages, ahead of time on helper threads. The
+            default is 2 when there are no map stages, so that the lanes' uploads and kernels are issued off the
+            training loop's thread and its host synchronisations do not delay them. It is also 2 when a stage
+            does host work that releases the GIL, such as `.text` with a `forebay.Tokenizer`. Otherwise it is 0,
+            and Python stages that hold the GIL run on the iterating thread. Each prefetched batch holds two more
+            lane output buffers.
     """
 
     threads: int | None = None
@@ -63,15 +67,18 @@ class IO:
     """Control how many reads can run concurrently and how large each request can be.
 
     Args:
-        io_limit: Concurrent IO requests (default 16; remote stores: about latency x request rate).
-        io_threads: Worker threads of a lane's IO runtime (page-cache copies and transfers run on them). Raise
-            it when IO is the binding stage and cores are free.
-        part_mb: Reads larger than this (MiB; default 8) are split into parallel parts. Smaller parts spread one
-            large read over more connections or threads; larger ones cut request overhead.
-        max_inflight_mb: MiB requested but not yet received (default 512). About target bandwidth x round-trip
-            time.
-        inline_first: Poll single-part reads once on the caller's task first (default off). Helps sequential
-            readers on page-cache hits; hurts callers that issue many reads from one task.
+        io_limit: The number of IO requests in flight at once (default 16). For a remote store, about the
+            store's latency multiplied by the request rate you want.
+        io_threads: The worker threads of a lane's IO runtime, which also copy page-cache hits and run
+            transfers. Raise it when IO is the limiting stage and cores are idle.
+        part_mb: The size in MiB above which a read is split into parts fetched in parallel (default 8).
+            Smaller parts spread one large read over more connections or threads; larger parts reduce the
+            overhead per request.
+        max_inflight_mb: The MiB requested but not yet received, at most (default 512). Set it to about the
+            target bandwidth multiplied by the round-trip time.
+        inline_first: Poll a read of one part once on the calling task before handing it to the runtime
+            (default off). This helps sequential readers whose data is in the page cache, and hurts callers that
+            issue many reads from one task.
     """
 
     io_limit: int | None = None
@@ -83,24 +90,26 @@ class IO:
 
 @dataclass(frozen=True)
 class Image:
-    """The image lane.
+    """Tune the image lane.
 
     Args:
-        staging_mb: Pinned staging per batch buffer, MiB (default 0: the output size, grown as needed; items
-            that do not fit spill, and `explain()` reports it). Clips of full frames need it sized.
-        staging_buffers: Pinned staging regions, i.e. batches between IO and upload at once (default 6).
-        decode_chunk: Decode jobs a decode thread takes per pull from the shared queue (default 1). One lock
-            per chunk instead of per image cuts contention at high thread counts, at the cost of a few items of
-            tail per batch.
-        read_arena_mb: Read arena in MiB (default: local item reads use 2 x the bytes of the batches in flight,
-            32 to 256 MiB; remote reads, clips and window plans 256 MiB).
-        hw_jpeg_batch: With `jpeg=forebay.Jpeg.HARDWARE`: images per batched nvJPEG call (default 64; short
-            chunks are padded to it).
-        hw_jpeg_workers: With `jpeg=forebay.Jpeg.HARDWARE`: batched nvJPEG workers (default 4).
-        gpu_pool_mb: With a window plan: GPU decoded pool in MiB of VRAM (default 0, off). Further uses of a
-            read are cut from the whole decoded image (a fresh crop / flip) without decoding again; images then
-            decode whole at full resolution, hit or miss, so the output never depends on the pool.
-            `plan_view(resolve=True)` models its hits.
+        staging_mb: The pinned staging memory per batch buffer, in MiB. The default, 0, sizes it to the output
+            and grows it as needed. Items that do not fit spill to a slower path, which `explain()` reports.
+            Clips of full frames need it set explicitly.
+        staging_buffers: The pinned staging regions, which is the number of batches between IO and upload at
+            once (default 6).
+        decode_chunk: The decode jobs a decode thread takes from the shared queue at a time (default 1).
+            Taking several with one lock reduces contention at high thread counts, at the cost of a few items of
+            imbalance at the end of each batch.
+        read_arena_mb: The read arena, in MiB. By default, local item reads use twice the bytes of the batches
+            in flight, between 32 and 256 MiB; remote reads, clips and window plans use 256 MiB.
+        hw_jpeg_batch: With `jpeg=forebay.Jpeg.HARDWARE`, the images per batched nvJPEG call (default 64).
+            Shorter chunks are padded to this size.
+        hw_jpeg_workers: With `jpeg=forebay.Jpeg.HARDWARE`, the batched nvJPEG workers (default 4).
+        gpu_pool_mb: With a window plan, the GPU decoded pool in MiB of VRAM (default 0, off). A later use of an
+            image is then cut from the whole decoded image, with a fresh crop and flip, without decoding it
+            again. With the pool on, every image is decoded whole at full resolution, whether it hits or misses,
+            so the output never depends on the pool. `plan_view(resolve=True)` models its hits.
     """
 
     staging_mb: int | None = None
@@ -114,20 +123,24 @@ class Image:
 
 @dataclass(frozen=True)
 class Video:
-    """The video lane.
+    """Tune the video lane.
 
     Args:
-        sessions: NVDEC decoder sessions per lane (default 3; a GPU with several NVDEC engines takes more).
-        cpu_decoders: CPU decode workers with `decode=forebay.VideoDecode.CPU` or `HYBRID` (default: on the
-            CPU the loader's threads, on a GPU half the cores).
-        cpu_decode_nice: Hybrid decode: nice value of the CPU decode workers relative to the NVDEC sessions
-            (default 5). The sessions need a little CPU (parsing, feeding) to keep the decoder busy and lose it
-            to a full set of CPU decoders otherwise. 0 = same priority.
-        hybrid_extra_mb: Hybrid decode: VRAM in MiB for the output batches CPU workers decode ahead into
-            (default 1024).
-        gpu_pool_mb: GPU decoded pool in MiB of VRAM (default 0, off): a clip's shown frames at full resolution
-            serve later uses of the same frames of the same video (keyframe-aligned clips of oversampled videos
-            repeat; random starts do not). `plan_view(resolve=True)` models its hits.
+        sessions: The NVDEC decoder sessions per lane (default 3). A GPU with several NVDEC engines can use
+            more. Each session holds device memory of its own, including a zero-filled buffer of one clip's
+            output and its decoder's frames, so long high-resolution clips may need fewer sessions on a small
+            GPU.
+        cpu_decoders: The CPU decode workers with `decode=forebay.VideoDecode.CPU` or `HYBRID`. The default is
+            the loader's threads on a CPU pipeline and half the cores on a GPU.
+        cpu_decode_nice: In hybrid decode, the nice value of the CPU decode workers relative to the NVDEC
+            sessions (default 5; 0 means the same priority). The sessions need a little CPU time for parsing and
+            feeding to keep the decoder busy, and a full set of CPU decoders would otherwise take it.
+        hybrid_extra_mb: In hybrid decode, the VRAM in MiB for the output batches that CPU workers decode ahead
+            into (default 1024).
+        gpu_pool_mb: The GPU decoded pool in MiB of VRAM (default 0, off). A clip's shown frames are kept at full
+            resolution and serve later uses of the same frames of the same video. Keyframe-aligned clips of
+            oversampled videos repeat and benefit; clips with random starts rarely do.
+            `plan_view(resolve=True)` models its hits.
     """
 
     sessions: int | None = None
@@ -139,15 +152,16 @@ class Video:
 
 @dataclass(frozen=True)
 class Tensor:
-    """The tensor lane's streaming.
+    """Tune how the tensor lane streams large tensors through staging memory.
 
     Args:
-        chunk_mb: Streaming chunk (MiB; default 1).
-        local_staged_mb: Local files: MiB staged in flight (default 8). Keep it small so staged chunks stay in
-            L3 between the read that fills them and the copy that drains them.
-        remote_staged_mb: Remote stores: MiB staged in flight (default 64). Size it to latency x bandwidth.
-        local_window: Local files: chunks in flight per streamed read (default 2).
-        remote_window: Remote stores: chunks in flight per streamed read (default 8).
+        chunk_mb: The size of each streamed chunk, in MiB (default 1).
+        local_staged_mb: For local files, the MiB staged in flight (default 8). Keep it small, so that staged
+            chunks stay in the CPU's L3 cache between the read that fills them and the copy that drains them.
+        remote_staged_mb: For remote stores, the MiB staged in flight (default 64). Set it to about the latency
+            multiplied by the bandwidth.
+        local_window: For local files, the chunks in flight for each streamed read (default 2).
+        remote_window: For remote stores, the chunks in flight for each streamed read (default 8).
     """
 
     chunk_mb: float | None = None
@@ -159,12 +173,13 @@ class Tensor:
 
 @dataclass(frozen=True)
 class Pools:
-    """Host decoded pools.
+    """Size the host memory pools that keep decoded data for reuse.
 
     Args:
-        decoded_pool_mb: Audio and patches lanes: host decoded pool in MiB (default 0, off). Keeps a row's
-            decoded samples (audio) or a volume's decompressed chunks (patches, CPU decompression) so later
-            uses skip the decode. Outputs never depend on it; `plan_view()` models its hits (`pool_hit`).
+        decoded_pool_mb: The host decoded pool of the audio and patch lanes, in MiB (default 0, off). It keeps a
+            row's decoded audio, or a volume's decompressed chunks when patches are decompressed on the CPU, so
+            that later uses skip decoding. The output never depends on the pool. `plan_view()` models its hits in
+            the `pool_hit` column.
     """
 
     decoded_pool_mb: int | None = None
@@ -172,12 +187,12 @@ class Pools:
 
 @dataclass(frozen=True)
 class Stages:
-    """The built-in stages on the CPU.
+    """Tune the built-in stages when they run on the CPU.
 
     Args:
-        threads: Worker threads of `.augment`, `.geometric`, `.mixup`, `.mosaic` and `.heatmaps` on a CPU
-            pipeline (default: the process's cores): a pool of the pipeline's own, beside the lanes' decode
-            threads. GPU pipelines do not use it.
+        threads: The worker threads of `.augment`, `.geometric`, `.mixup`, `.mosaic` and `.heatmaps` on a CPU
+            pipeline. The default is the process's cores. The pool belongs to the pipeline and is separate from
+            the lanes' decode threads. GPU pipelines do not use it.
     """
 
     threads: int | None = None
@@ -185,12 +200,13 @@ class Stages:
 
 @dataclass(frozen=True)
 class Python:
-    """The Python lane (`.python(fn)`).
+    """Tune the Python lane, `Pipeline.python(fn)`.
 
     Args:
-        threads: Threads calling `fn` (default 8).
-        lookahead: Steps planned ahead (default 4).
-        steps_in_flight: Steps whose reads run at once (default 2; 1 = one step after another).
+        threads: The threads that call `fn` (default 8).
+        lookahead: The steps planned ahead (default 4).
+        steps_in_flight: The steps whose reads run at once (default 2). With 1, each step's reads start after
+            the previous step's finish.
     """
 
     threads: int | None = None
@@ -200,10 +216,11 @@ class Python:
 
 @dataclass(frozen=True)
 class Text:
-    """A `.text` stage, in `Tuning.text` under the stage's output name.
+    """Tune one `.text` stage. Pass it in `Tuning.text`, keyed by the stage's output name.
 
     Args:
-        workers: Processes to tokenize in (default 0: the consumer's thread).
+        workers: The processes that tokenize batches in parallel. The default, 0, tokenizes on the thread that
+            iterates the pipeline.
     """
 
     workers: int | None = None

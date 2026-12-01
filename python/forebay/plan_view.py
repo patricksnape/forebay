@@ -114,34 +114,74 @@ class EstimateKw(TypedDict, total=False):
 
 
 class PlanView:
-    """Inspect planned samples and steps as column arrays. Construct a view with `Pipeline.plan_view()`.
+    """Planned samples and steps as columns of NumPy arrays. Create one with `Pipeline.plan_view()`.
 
-    For plots, comparisons and throughput estimates. `samples` and `steps` are dicts of numpy
-    columns (one row per planned sample, one per step). The columns depend on the lane, `kind`:
+    Use a view for plots, plan comparisons and throughput estimates. `samples` has one entry per planned sample
+    and `steps` one per step. Every lane's samples have `step`, `slot`, `position` and `epoch`; the other columns
+    depend on the lane, `kind`.
 
-    - `Lane.IMAGE`. samples: `step`, `slot`, `position`, `epoch`, `unit` (planned unit), `row` (first
-      dataset row read), `rows` (rows read: clip frames), `label`, `bytes`, `copy` (window plans:
-      which use of the row this epoch). steps: `step`, `merge_group` (first step of the merge group
-      its reads go out with), `samples`, `reads`, `bytes`, `gets`, `fetched` (merged GETs split
-      between the steps they serve, by bytes; window plans: a window's block reads at its first
-      step), `window`, `well_formed` (the batch satisfies the rule).
-    - `Lane.AUDIO`. samples: `step`, `slot`, `position`, `epoch`, `row`, `bucket`, `duration`
-      (manifest, s), `seconds` (delivered: cut to `max_seconds` or the window), `bytes`. steps:
-      `step`, `bucket`, `samples`, `reads`, `bytes`, `gets`, `fetched`, `batch_seconds` (T of the
-      `[B, C, T]` batch), `audio_seconds`, `padded_seconds`, `pool_hits` and `decoded_seconds`
-      (`Tuning(decoded_pool_mb)`: uses served from the host decoded pool; samples `pool_hit`).
-    - `Lane.TENSOR`. samples: `step`, `slot`, `position`, `epoch`, `row`, `label` (the dataset's
-      `label` column, -1 without one), `bytes`, `ok` (every tensor has the configured size). steps:
-      `step`, `samples`, `reads`, `bytes`, `gets` (one per `part_size` segment of each tensor: the
-      lane streams tensors one by one), `fetched`.
-    - `Lane.VIDEO`. samples: `step`, `slot`, `position`, `epoch`, `unit`, `row` (video), `copy`,
-      `bucket`, `lo` / `hi` (the unit's span, s), `draw` (clip draw in `[0, 1)`), `duration` /
-      `width` / `height` (the video's), and with `resolve=True`: `ok` (plannable), `t0`, `span` (s),
-      `frames` (shown), `decoded` (frames the lane decodes: exact where `decoded_exact`, from the
-      clip's media; else scaled by the sampled share), `decoded_upper` (every packet of the clip's
-      GOP groups), `gets`, `bytes`, `aligned` (keyframe start), `short`. steps: `step`, `bucket`,
-      `samples`, `decoded`, `decoded_px`, `gets`, `bytes`, `fetched` (resolved columns are 0 unless
-      `resolve=True`).
+    **Image** (`Lane.IMAGE`)
+
+    | samples | meaning |
+    |---|---|
+    | `unit`, `row` | the planned unit, and the first dataset row it reads |
+    | `rows` | the rows read: more than one for clips of frames |
+    | `label`, `bytes` | the label and the bytes read |
+    | `copy` | in a window plan, which use of the row this is within the epoch |
+
+    | steps | meaning |
+    |---|---|
+    | `samples`, `reads`, `bytes`, `gets` | the step's samples, reads, bytes and GET requests |
+    | `merge_group` | the first step of the merge group whose GET requests also carry this step's reads |
+    | `fetched` | merged GET requests divided between the steps they serve, by bytes; in a window plan, a window's block reads count at its first step |
+    | `window`, `well_formed` | the window, and whether the batch satisfies the plan's rule |
+
+    **Audio** (`Lane.AUDIO`)
+
+    | samples | meaning |
+    |---|---|
+    | `row`, `bucket`, `bytes` | the row, its duration bucket and its bytes |
+    | `duration` | the clip's duration in the manifest, in seconds |
+    | `seconds` | the seconds delivered, after cutting to `max_seconds` or the window |
+    | `pool_hit` | whether the host decoded pool served the clip |
+
+    | steps | meaning |
+    |---|---|
+    | `bucket`, `samples`, `reads`, `bytes`, `gets`, `fetched` | as for images |
+    | `batch_seconds` | the length `T` of the `[B, C, T]` batch, in seconds |
+    | `audio_seconds`, `padded_seconds` | the seconds of audio, and of padding, in the batch |
+    | `pool_hits` | the uses served by the host decoded pool (`Tuning(decoded_pool_mb=)`) |
+    | `decoded_seconds` | the seconds of audio the step decodes: whole files for the clips the pool misses, since the lane decodes a file whole before cutting its window |
+
+    **Tensor** (`Lane.TENSOR`)
+
+    | samples | meaning |
+    |---|---|
+    | `row`, `bytes` | the row and its bytes |
+    | `label` | the dataset's `label` column, or -1 without one |
+    | `ok` | whether every tensor has the configured size |
+
+    | steps | meaning |
+    |---|---|
+    | `samples`, `reads`, `bytes`, `fetched` | as for images |
+    | `gets` | one GET request per `part_size` segment of each tensor, because the lane streams tensors one at a time |
+
+    **Video** (`Lane.VIDEO`)
+
+    | samples | meaning |
+    |---|---|
+    | `unit`, `row`, `copy`, `bucket` | the unit, the video's row, the use of the row, and the size bucket |
+    | `lo`, `hi` | the unit's span, in seconds |
+    | `draw` | the clip's draw, in `[0, 1)` |
+    | `duration`, `width`, `height` | the video's |
+    | `ok`, `t0`, `span` | with `resolve=True`: whether the clip can be planned, its start and its span, in seconds |
+    | `frames`, `decoded`, `decoded_upper` | with `resolve=True`: the frames shown, the frames the lane decodes, and every packet of the clip's GOP groups as an upper bound. `decoded` is exact where `decoded_exact` is set, from the clip's media, and scaled from that sample elsewhere |
+    | `gets`, `bytes`, `aligned`, `short` | with `resolve=True`: GET requests, bytes, whether the clip starts on a keyframe, and whether the video is shorter than the clip |
+
+    | steps | meaning |
+    |---|---|
+    | `bucket`, `samples` | the step's bucket and samples |
+    | `decoded`, `decoded_px`, `gets`, `bytes`, `fetched` | decoded frames and pixels, GET requests and bytes; 0 unless `resolve=True` |
 
     ```python
     view = pipe.plan_view(steps=500)              # inspect the plan on the CPU
@@ -161,12 +201,12 @@ class PlanView:
         shuffle: The shuffle the plan used.
         epoch_samples: Samples in one epoch.
         ceiling: The IO-free limit from `Pipeline.ceiling()`, if it ran.
-        kind: The lane the columns describe; video request and decode columns need `resolve=True`.
-        resolved: Whether the video request / decode columns were resolved.
+        kind: The lane the columns describe.
+        resolved: Whether the video columns for requests and decoding were filled in (`resolve=True`).
 
     Attributes:
-        names: Category names of the attributes joined in by `Pipeline.plan_view(columns=)`: column
-            to the name per code.
+        names: For each attribute joined in by `Pipeline.plan_view(columns=)`, the category name of each
+            code.
     """
 
     def __init__(self, samples: Mapping[str, Sequence[Any] | NDArray], steps: Mapping[str, Sequence[Any] | NDArray], *,

@@ -163,30 +163,34 @@ class VFlip:
 
 @dataclass(frozen=True)
 class RandomAffine:
-    """Random affine on the (cropped) output, about its centre (torchvision `RandomAffine`).
+    """Apply a random affine transform about the centre of the output, as torchvision's `RandomAffine`.
 
-    With `dist=forebay.Dist.UNIFORM`: angle `U(-degrees, degrees)` (counter-clockwise), translation
-    `round(U(-t, t) x size)` pixels per axis, scale `U(lo, hi)`, shear `U(-s, s)` degrees along x
-    (a 4-tuple: x and y ranges). Applied to every target by its role (vector fields are
-    transformed by the linear part). Pixels from outside the pre-affine image take `fill`.
+    The transform acts on the lane's output, after any crop, and moves every target by its role; a vector
+    field is transformed by the affine's linear part. Pixels that come from outside the image before the
+    transform take `fill`. The parameters are drawn from one of two distributions, chosen by `dist`:
 
-    With `dist=forebay.Dist.NORMAL` (face / pose alignment recipes, e.g. STAR): angle `N(0, degrees)`,
-    translation `N(0, t) x size` per axis (not rounded), scale `N(1, scale)` (`scale` a number:
-    the sigma), no shear.
+    | parameter | `forebay.Dist.UNIFORM` | `forebay.Dist.NORMAL` |
+    |---|---|---|
+    | angle, counter-clockwise | `U(-degrees, degrees)`, or `U(lo, hi)` for a pair | `N(0, degrees)` |
+    | translation per axis | `round(U(-t, t) x size)` pixels | `N(0, t) x size` pixels, not rounded |
+    | scale | `U(lo, hi)` | `N(1, scale)` |
+    | shear | `U(-s, s)` degrees along x, or x and y ranges for a 4-tuple | none |
+
+    The normal distribution suits face and pose alignment recipes, such as STAR's.
 
     Args:
-        degrees: Rotation in degrees: a number `d` is `U(-d, d)`, a pair `(lo, hi)` is
-            `U(lo, hi)`; with `Dist.NORMAL` a number, the sigma.
-        translate: `(tx, ty)` maximum translation as a fraction of the output width / height
-            (`Dist.NORMAL`: the sigmas); `None`: no translation.
-        scale: `(lo, hi)` scale range; with `Dist.NORMAL` a number, the sigma around 1. `None`:
-            scale 1.
-        shear: Shear in degrees: a number `s` is x-shear `U(-s, s)`, a pair is the x range, a
-            4-tuple is the x and y ranges; `None`: no shear. Ignored with `Dist.NORMAL`.
-        p: Probability of applying the affine to a sample.
-        fill: Per-channel fill (0-255) for pixels from outside the pre-affine image; timm's
-            RandAugment uses the ImageNet mean `(124, 116, 104)`.
-        dist: [`forebay.Dist`][forebay.Dist] the parameters are drawn from.
+        degrees: The rotation in degrees: a number `d` for `U(-d, d)` or a pair `(lo, hi)`. With `Dist.NORMAL`,
+            a number: the standard deviation.
+        translate: `(tx, ty)`: the largest translation as a fraction of the output's width and height. With
+            `Dist.NORMAL`, the standard deviations. `None` means no translation.
+        scale: `(lo, hi)`: the scale range. With `Dist.NORMAL`, a number: the standard deviation around 1.
+            `None` keeps the scale at 1.
+        shear: The shear in degrees: a number `s` for an x-shear in `U(-s, s)`, a pair for the x range, or a
+            4-tuple for the x and y ranges. `None` means no shear. Ignored with `Dist.NORMAL`.
+        p: The probability of transforming a sample.
+        fill: The fill per channel, from 0 to 255, for pixels from outside the image. timm's RandAugment uses
+            the ImageNet mean, `(124, 116, 104)`.
+        dist: The [`forebay.Dist`][forebay.Dist] that the parameters are drawn from.
 
     Raises:
         TypeError: `dist` is a string, or `scale` is a number without `Dist.NORMAL`.

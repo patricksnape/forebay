@@ -257,6 +257,12 @@ stores a per-label voxel index, so that patch centres are drawn at planning time
 and intensity windows belong in the preprocess function, which primes them in once. See
 [`zoo/medical_monai`](../examples/medical_monai.md).
 
+The chunks' compression frame size, `frame_kb`, decides where they are best decoded. Small frames give the GPU
+decoder enough independent work: on the spleen task with an RTX 2060 SUPER, 8 KiB frames decoded on the GPU
+delivered 1,106 to 1,721 patches/s, against about 550 on the CPU, while using a third of the CPU time. With
+64 KiB frames, GPU decoding was slower at batch 2. `decompress=forebay.Decompress.AUTO` therefore picks the GPU
+only for frames of at most 16 KiB.
+
 ## Union of datasets
 
 [`union`][forebay.tools.union.union] writes a manifest whose rows are the rows of several datasets, in

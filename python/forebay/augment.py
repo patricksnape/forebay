@@ -57,25 +57,27 @@ _GEOMETRIC = (RandomScaleCrop, HFlip, VFlip, RandomAffine)
 
 @dataclass(frozen=True)
 class ColorJitter:
-    """Brightness / contrast / saturation / hue jitter (torchvision `ColorJitter`).
+    """Randomly change the brightness, contrast, saturation and hue of images, as torchvision's `ColorJitter`.
 
-    Factors are `U[max(0, 1 - x), 1 + x]` (hue `U[-h, h]`); 0 skips an op. Applied to the
-    augmented image columns only, with probability `p` (torchvision `RandomApply`).
+    For brightness, contrast and saturation, a jitter of `x` draws a factor uniformly from
+    `[max(0, 1 - x), 1 + x]`. Hue is shifted by a draw from `[-hue, hue]`. A jitter of 0 turns that
+    adjustment off. With probability `p`, a sample is jittered, as with torchvision's `RandomApply`; only the
+    augmented image columns change.
 
     Args:
-        brightness: Brightness jitter `x`: factor `U[max(0, 1 - x), 1 + x]`; 0: off.
-        contrast: Contrast jitter `x`, as `brightness`; blends with each image's mean grey after
-            the ops before it.
-        saturation: Saturation jitter `x`, as `brightness`.
-        hue: Hue shift `U[-h, h]` in fractions of the colour wheel; must be in `[0, 0.5]`; 0: off.
-        p: Probability of jittering a sample.
-        random_order: Apply the four ops in a per-sample random order (torchvision); `False`:
-            brightness, contrast, saturation, hue.
-        asymmetric: Probability that the columns get independent draws (RAFT: 0.2, "asymmetric
-            colour augmentation"); otherwise every column of a sample gets the same jitter.
+        brightness: The brightness jitter.
+        contrast: The contrast jitter. Each image is blended with its mean grey, as it is after the
+            adjustments applied before contrast.
+        saturation: The saturation jitter.
+        hue: The largest hue shift, as a fraction of the colour wheel, in `[0, 0.5]`.
+        p: The probability that a sample is jittered.
+        random_order: Apply the four adjustments in a random order per sample, as torchvision does. With
+            `False`, the order is brightness, contrast, saturation, hue.
+        asymmetric: The probability that a sample's columns get independent draws. Otherwise every column of
+            a sample gets the same jitter. RAFT's "asymmetric colour augmentation" uses 0.2.
 
     Raises:
-        ValueError: (in `Pipeline.augment`) `hue` outside `[0, 0.5]`.
+        ValueError: Raised by `Pipeline.augment` when `hue` is outside `[0, 0.5]`.
     """
     brightness: float = 0.0
     contrast: float = 0.0
@@ -192,25 +194,30 @@ class Normalize:
 
 @dataclass(frozen=True)
 class RandomErasing:
-    """Erase a random box (torchvision / timm `RandomErasing`; on the normalised image after Normalize).
+    """Erase a random box in each image, as torchvision's and timm's `RandomErasing`.
 
-    With probability `p` a box of area `U[scale] x` the image and aspect `exp(U[log ratio])` is
-    drawn (10 attempts) and filled by `mode`: `forebay.EraseMode.CONST` with `value`, `RAND` with one
-    `N(0, 1)` colour per box (timm `'rand'`), `PIXEL` with `N(0, 1)` noise per pixel and channel
-    (timm `'pixel'`, `create_transform`'s default:
-    `RandomErasing(0.25, (0.02, 1/3), (0.3, 1/0.3), mode=forebay.EraseMode.PIXEL)`). Noise is keyed
-    by `(seed, position)`: deterministic.
+    The box is erased after `Normalize`, so it is filled in normalised units. With probability `p`, Forebay
+    draws a box whose area is a uniform fraction `scale` of the image and whose aspect ratio is log-uniform in
+    `ratio`, making up to 10 attempts to fit it in the image. The fill depends on `mode`:
+
+    - `forebay.EraseMode.CONST` fills the box with `value`;
+    - `RAND` fills it with one colour drawn from `N(0, 1)`, as timm's `'rand'` mode;
+    - `PIXEL` fills each pixel and channel with noise from `N(0, 1)`, as timm's `'pixel'` mode.
+
+    timm's `create_transform` default is
+    `RandomErasing(0.25, (0.02, 1/3), (0.3, 1/0.3), mode=forebay.EraseMode.PIXEL)`. The noise is keyed by the
+    plan's seed and the sample's position, so a resumed run repeats it.
 
     Args:
-        p: Probability of erasing a box in a sample.
-        scale: `(lo, hi)` box area as a fraction of the image, `U[lo, hi]`.
-        ratio: `(lo, hi)` box aspect (w / h), log-uniform.
-        value: Fill for `mode=CONST`, in the output's units (after Normalize: normalised): a
-            number or one per channel.
-        mode: [`forebay.EraseMode`][forebay.EraseMode] of the fill.
+        p: The probability of erasing a box in a sample.
+        scale: `(lo, hi)`: the box's area as a fraction of the image, drawn uniformly.
+        ratio: `(lo, hi)`: the box's aspect ratio, width over height, drawn log-uniformly.
+        value: The fill for `mode=CONST`, in the output's units (normalised after `Normalize`). One number,
+            or one per channel.
+        mode: The [`forebay.EraseMode`][forebay.EraseMode] of the fill.
 
     Raises:
-        TypeError: `mode` is a string.
+        TypeError: `mode` is a string rather than a `forebay.EraseMode`.
     """
     p: float = 0.5
     scale: tuple[float, float] = (0.02, 0.33)
@@ -229,29 +236,31 @@ def _per_channel(v: float | Sequence[float]) -> list[float]:
 
 @dataclass(frozen=True)
 class Occlude:
-    """Occluding boxes, filled last.
+    """Cover random boxes in each image, as the last augmentation.
 
-    With probability `p`, `count` boxes. Height uniform in `[size[0], size[1])` pixels
-    (`relative=True`: fractions of the image's height); width drawn the same way independently,
-    or with `aspect_jitter` `j` the height's value `+ U[-j, j]` (same units: near-square boxes).
-    Placed by a uniform top-left corner, or (`centred=True`) a uniform centre; clipped at the
-    edges. Filled with the image's mean colour, or `fill`.
+    With probability `p`, a sample gets between `count[0]` and `count[1]` boxes. Each box's height is drawn
+    uniformly from `[size[0], size[1])`, in pixels, or as a fraction of the image's height with
+    `relative=True`. Its width is drawn the same way and independently, unless `aspect_jitter` is set; then
+    the width is the height's value plus a uniform draw from `[-aspect_jitter, aspect_jitter]`, which keeps
+    boxes close to square. A box is placed by a uniform top-left corner, or by a uniform centre with
+    `centred=True`, and clipped at the image's edges. It is filled with the image's mean colour, or with
+    `fill`.
 
-    RAFT's eraser: `Occlude(0.5, (1, 2), (50, 100), columns=("img2",))`. STAR / RwSa's occlusion:
+    RAFT's eraser is `Occlude(0.5, (1, 2), (50, 100), columns=("img2",))`. STAR's and RwSa's occlusion is
     `Occlude(0.4, (1, 1), (0.1, 0.4), relative=True, aspect_jitter=0.1, centred=True, fill=0)`.
 
     Args:
-        p: Probability of occluding a sample.
-        count: `(lo, hi)` number of boxes, uniform integer in `[lo, hi]`.
-        size: `(lo, hi)` box height (and width unless `aspect_jitter`) in pixels, or fractions of
-            the image side with `relative=True`.
-        columns: Augmented columns to occlude; `None`: all of them.
-        relative: `size` is a fraction of the image's height (width: of its width).
-        aspect_jitter: `j`: width = height's value `+ U[-j, j]`, in the units of `size`; `None`:
-            width drawn independently.
-        centred: Box position is its centre (uniform) rather than its top-left corner.
-        fill: Constant fill in 0..255 input units (through Normalize when there is one: `0` is
-            black), a number or one per channel; `None`: the image's mean colour.
+        p: The probability of occluding a sample.
+        count: `(lo, hi)`: the number of boxes, a uniform integer from `lo` to `hi` inclusive.
+        size: `(lo, hi)`: the box height, and the width unless `aspect_jitter` is set. In pixels, or as a
+            fraction of the image's side with `relative=True`.
+        columns: The augmented columns to occlude. `None` occludes all of them.
+        relative: Read `size` as a fraction of the image's height for heights and of its width for widths.
+        aspect_jitter: The largest difference between a box's width and its height, in the units of `size`.
+            `None` draws the width independently.
+        centred: Place each box by its centre rather than its top-left corner.
+        fill: A constant fill in the input's 0 to 255 units, passed through `Normalize` when there is one, so
+            `0` is black. One number, or one per channel. `None` fills with the image's mean colour.
 
     Attributes:
         fill3: `fill` as three per-channel floats, or `None`.
