@@ -95,7 +95,8 @@ jobs:
           pip install "pylance>=14" "pyarrow>=14"
           cd /tmp && python -m pytest -q $GITHUB_WORKSPACE/python/tests
       # The stub of the native module (forebay/_forebay.pyi): stubtest against this wheel.
-      - run: pip install mypy && cd /tmp && MYPYPATH=$GITHUB_WORKSPACE/python python -m mypy.stubtest forebay._forebay --mypy-config-file $GITHUB_WORKSPACE/python/pyproject.toml
+      # (torch, CPU build: the package's modules import it for their types, as in the python job)
+      - run: pip install mypy torch --extra-index-url https://download.pytorch.org/whl/cpu && cd /tmp && MYPYPATH=$GITHUB_WORKSPACE/python python -m mypy.stubtest forebay._forebay --mypy-config-file $GITHUB_WORKSPACE/python/pyproject.toml
 
   # The CPU paths on macOS (arm64) and Windows (x64), as the release wheels build them: the same native dependencies
   # (ci/release/before-all-*.{sh,ps1} through build-deps.sh, cached by those scripts' contents), then the Rust tests of

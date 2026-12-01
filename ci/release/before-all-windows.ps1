@@ -11,7 +11,11 @@ $ErrorActionPreference = "Stop"
 $protoc = if ($env:PROTOC_VERSION) { $env:PROTOC_VERSION } else { "29.3" }
 Invoke-WebRequest -OutFile "$env:TEMP\protoc.zip" `
     "https://github.com/protocolbuffers/protobuf/releases/download/v$protoc/protoc-$protoc-win64.zip"
-Expand-Archive -Force "$env:TEMP\protoc.zip" C:\protoc
+# (Windows' own bsdtar reads zip files. Not Expand-Archive: launched from PowerShell 7, as cibuildwheel does, Windows
+# PowerShell inherits PowerShell 7's module path and its Archive module, which fails there.)
+New-Item -ItemType Directory -Force C:\protoc | Out-Null
+& "$env:SystemRoot\System32\tar.exe" -xf "$env:TEMP\protoc.zip" -C C:\protoc
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 choco install -y --no-progress nasm
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & C:\msys64\usr\bin\bash.exe -lc "pacman -S --needed --noconfirm make diffutils pkgconf"
