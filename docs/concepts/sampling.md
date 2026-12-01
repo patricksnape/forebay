@@ -11,10 +11,9 @@ batch may contain. Those are three separate questions, and three arguments of
 | what may one batch hold? | `rule=` | `forebay.PerBatch("label", k=4)` |
 | all of it, spelled out per epoch | `order=` | `forebay.Order(curriculum)` ([below](#an-explicit-order-order)) |
 
-All of them are planned ahead, like everything else in a plan. Nothing is read to evaluate them, they
-are deterministic, resume is exact, and [`Pipeline.plan_view`][forebay.Pipeline.plan_view] shows their
-effect without a GPU. The examples on this page use the plan view: each builds a pipeline, plans one epoch
-and counts.
+All of them are planned ahead. Nothing is read to evaluate them, the result is deterministic, resume is
+exact, and [`Pipeline.plan_view`][forebay.Pipeline.plan_view] shows the effect without a GPU. Each example
+on this page builds a pipeline, plans one epoch with the plan view and counts.
 
 The toy data is an imbalanced set of 400 tiny images. It has four classes in `kind` (cat 240, dog 100,
 fox 50, owl 10), an `origin` (`web` or `internal`), a `group`, a numeric `quality` and a tags column
@@ -86,12 +85,14 @@ forebay.Plan(ds, rows=ds.sql("SELECT _row FROM labels WHERE label < 500"))   # t
 
 ### The working set
 
-Compiling `where`, `rows` and the weight terms gives every row its expected uses per epoch, one float64
-per row. forebay caches that result, the plan's working set, in `~/.cache/forebay/working`. The cache is keyed by
-those plan fields and by the dataset's identity: the sizes and times of its manifest files, and the versions of its
-annotation sets. A later run of the same plan maps the cached table instead of loading every attribute, and any
-change to the dataset or its annotations compiles a new one. Plans whose rule groups by an attribute, and
-plans over units, compile every time.
+A rerun of the same plan starts without loading every attribute. Compiling `where`, `rows` and the
+weight terms gives every row its expected uses per epoch, one float64 per row. This is the plan's working
+set, and forebay caches it in `~/.cache/forebay/working`. A later run of the same plan maps the cached
+table instead.
+
+The cache key is those plan fields plus the dataset's identity: the sizes and times of its manifest files,
+and the versions of its annotation sets. Any change to the dataset or its annotations compiles a new
+working set. Plans whose rule groups by an attribute, and plans over units, compile every time.
 
 ## How often: weights and the epoch
 
@@ -104,8 +105,8 @@ first of these that applies:
    those uses.
 3. Otherwise, the number of rows that pass `where`. Relative terms redistribute uses; they do not add any.
 
-A plain `Sequence[float]` of weights is the same thing written out: the expected uses of each video. A
-weight of 0.5 means every other epoch on average, and 3 means three clips per epoch.
+A plain `Sequence[float]` of weights is the same thing written out: the expected uses of each item (for
+video, each video). A weight of 0.5 means every other epoch on average, and 3 means three uses per epoch.
 
 The number of steps follows from the epoch size: `epoch_size / batch`, rounded up. The last step of an
 epoch holds the first items of the next ([Epochs](model.md#epochs)). The tables below count each epoch's
@@ -238,7 +239,8 @@ the same with epoch_size=400
 
 ## What a batch may hold: rules
 
-A rule constrains each batch by an attribute. A rule needs a pool of items to choose from, so batches
+Weights decide how often an item is used. A rule decides which items share a batch: one clip per video,
+one shape per batch, or K items of each class. A rule needs a pool of items to choose from, so batches
 under a rule are composed from a window plan ([`forebay.Window`][forebay.Window]). Blocks of
 storage-adjacent rows are read whole into a resident pool, batches are composed from it, and a read can
 serve a row several times ([Shuffling and IO cost](shuffle.md#window-plans)). Rules are deterministic like
@@ -303,7 +305,8 @@ The zoo has real examples. [metric_learning](../examples/metric_learning.md) com
 Sometimes the order itself is the point: a curriculum, an order computed by another tool, or a recorded
 order to replay. Give it directly as a [`forebay.Order`][forebay.Order], which holds each epoch's sequence
 of rows in delivery order, with repeats and omissions allowed. An order replaces `shuffle`, `where`,
-`weights` and `epoch_size`, so filter, weight and shuffle inside it. Everything else about the plan stays
+`rows`, `weights`, `epoch_size`, `window` and `rule`, and setting any of them with it is an error, so filter,
+weight and shuffle inside it. Everything else about the plan stays
 the same: steps of `batch` rows, rank slices, [the end of an epoch](model.md#epochs), resume and the plan
 view.
 

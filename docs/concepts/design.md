@@ -2,21 +2,22 @@
 
 forebay's choices follow from one observation: **a training run's reads are known before it starts.** The
 order of the samples, their crops and their augmentations come from a seed, and none of them depends on
-what the model does. forebay takes that literally, and the rest of the design follows from it.
+what the model does. So forebay computes the reads up front. This page explains what that buys you, and why
+forebay reads large byte ranges, keeps data compressed until the GPU, and keeps a manifest beside the data.
 
 ## Plan first: the reads are a function
 
 A [`Plan`](model.md#the-plan-is-a-function) is a pure function from the seed, the step and the rank to
 the items of that step. It has no shuffle buffer and no iterator state. That buys five things:
 
-- **Lookahead.** The lanes know what step 5,000 reads while step 4,990 trains, so they fetch exactly
+- **Lookahead.** While step 4,990 trains, the readers already know what step 5,000 reads, so they fetch exactly
   those bytes early and never fetch anything the run will not use. A loader that finds its next sample by
   advancing an iterator can only guess.
 - **Fewer, larger reads.** Because the next steps' byte ranges are known, the read scheduler merges nearby
   ranges into one request. The number of requests an epoch costs is a property of the plan, visible before
   training ([Shuffling and IO cost](shuffle.md)).
-- **Exact resume on any number of GPUs.** Resuming means asking for step `s`. The global batches are the
-  same on 1 or 64 GPUs, so a checkpoint resumes on a different world size.
+- **[Exact resume](model.md#exact-resume) on any number of GPUs.** Resuming means asking for step `s`. The
+  global batches are the same on 1 or 64 GPUs, so a checkpoint resumes on a different world size.
 - **Inspection.** [`plan_view`](../guides/plan-view.md) shows the rows, bytes and requests of any future
   step without reading data and without a GPU. [`check()`][forebay.Pipeline.check] finds plans the data
   cannot satisfy before you pay for them.
@@ -28,8 +29,8 @@ the items of that step. It has no shuffle buffer and no iterator state. That buy
 If the order of reads is known before training, the data can be rewritten in that order. That is
 [priming](priming.md). [`forebay.prime_for`][forebay.prime_for] writes the rows in the order the pipeline's
 epoch reads them, at the resolution and in the codec it decodes fastest. A shuffled epoch over files
-scattered across a store then becomes long sequential reads of a few large objects. In the priming example,
-256 requests become 1, and the zoo's primed datasets make 0.02 to 0.04 requests per sample from object
+scattered across a store then becomes long sequential reads of a few large objects. In the
+[priming](priming.md) example, 256 requests become 1, and the zoo's primed datasets make 0.02 to 0.04 requests per sample from object
 storage.
 
 Later epochs are still shuffled. Block and window plans mix within the order the primed dataset wrote, and each
@@ -38,8 +39,8 @@ collected, and `explain()` says when priming would pay.
 
 ## Remote storage: latency, not bandwidth
 
-At scale, training data lives in object stores (S3, GCS, an HTTP server), not on the training machine. What
-limits a loader there is not bandwidth but the fixed cost of each request. Every request waits tens of
+At scale, training data lives in object stores (S3, GCS, an HTTP server), not on the training machine. There,
+a loader is limited by the fixed cost of each request, not by bandwidth. Every request waits tens of
 milliseconds before its first byte arrives, and each one also costs work at both ends: an HTTP exchange, often
 a TLS session, and the store's own lookup. That cost is the same for 4 KB as for 16 MB, so small requests
 spend almost all their time on overhead:
@@ -75,9 +76,9 @@ memory and PCIe before the GPU sees it, and decoded pixels are much larger than 
 Storing a dataset decoded, as raw pixel arrays or uncompressed frames, multiplies its storage, the
 bandwidth every epoch needs and the page cache needed to hold it. forebay keeps data compressed end to end
 and decodes it where the pixels are used. JPEG is decoded on the GPU (nvJPEG and the hardware JPEG
-engine), video on the GPU's decoder (NVDEC), and lossless images are stored as FBZC and decompressed on the
-GPU. CPU decoders take over when there is no GPU. Only compressed bytes cross PCIe, and the decoded batch
-is born in GPU memory.
+engine), video on the GPU's decoder (NVDEC), and lossless images and other arrays are stored as FBZC (below)
+and decompressed on the GPU. CPU decoders take over when there is no GPU. Only compressed bytes cross PCIe,
+and the decoded batch is created in GPU memory.
 
 Not all training data is pixels with a codec of its own. Optical flow, depth, masks, 3D volumes and other
 tensors have no JPEG or H.264, so forebay has its own lossless format for any array: FBZC. It runs a
@@ -91,11 +92,11 @@ so the GPU decompresses one blob's frames in parallel (with nvCOMP), or several 
   similar bytes sit together. Sintel flow compresses 1.7x this way, against 1.2x without the filter.
 - **Anything else** is compressed as it is.
 
-Decompression is fast because of the frames. On the benchmark card, six Sintel flow fields per call
+The frames are what make decompression fast. On the benchmark card, six Sintel flow fields per call
 decompressed at 0.87 GB/s as one frame each, and at 5.6 to 6.4 GB/s in 32 KiB frames, with the same ratio. Primes store lossless
 sources as FBZC, and [`forebay.encode_blob`][forebay.encode_blob] writes it for any array.
 
-Priming helps here too. Re-encoding at the training resolution makes each sample smaller and faster to
+Priming helps here too: re-encoding at the training resolution makes each sample smaller and faster to
 decode. Storing ImageNet at a short side of 320 for 224 crops, rather than at full resolution, and tuning
 the runtime knobs raised the zoo's ImageNet pipeline from 11.2k to 17.8k images/s.
 
@@ -160,7 +161,7 @@ more than reading the manifest:
   manifest took about a second and 250 MB per million rows. With a manifest, that cost is paid
   once per dataset version instead of by every process of every job.
 - **One input for every source.** Files, tar shards and TFRecords need a manifest anyway. Giving Lance
-  datasets the same one keeps Lance out of the training path: the lanes issue plain ranged reads through
+  datasets the same one keeps Lance out of the training path: the [lanes](model.md#lanes-stages-and-outputs) issue plain ranged reads through
   forebay's scheduler, which merges nearby ranges, splits large ones and adapts to the store. In the same
   test, Lance's own reader reached 77% of the speed of raw ranged reads for random rows and 65% for
   sequential ones, because each batched call waits for its slowest read; pipelined, about 92%.

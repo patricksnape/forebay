@@ -1,15 +1,17 @@
 # Concepts
 
-These pages explain how forebay is put together and the choices you make with it.
+These pages explain how forebay works and the choices you make with it. Read [Design](design.md) first for
+the why; the rest cover one topic each.
 
 - [Design](design.md) explains why forebay plans every read before training, why that leads to priming, why
   it reads compressed data in byte ranges, and why it keeps a manifest beside the data. Object-store latency and request costs
   drive most of these choices.
-
 - [Dataset, Plan, Pipeline](model.md) describes the three objects and what each one promises. The plan is
   a pure function of its arguments, which makes resume exact and keeps batches the same on any number of
   GPUs. The page also covers epochs, what a batch contains, what happens to samples that cannot be read,
   and how batches reach your CUDA stream.
+- [The manifest](manifest.md) describes the small index forebay keeps beside your data: one row per sample
+  saying where its bytes are. Indexing writes it and copies nothing.
 - [Shuffling and IO cost](shuffle.md) shows how the randomness of the order decides how many reads it
   costs. It covers the shuffle modes and window plans, and how to compare them without reading anything.
 - [Sampling and balance](sampling.md) covers which rows an epoch holds and how often (`where`, `Balance`,

@@ -1,9 +1,9 @@
 # The manifest
 
-A forebay dataset is your data where it already is, plus a **manifest**. The manifest is a directory,
-`_forebay/`, of Feather v2 files with one row per sample that say where each sample's bytes are. Indexing
-writes the manifest and copies nothing. Every read forebay does later is one row lookup followed by one
-ranged read.
+A forebay dataset is your data where it already is, plus a **manifest**: a few Arrow tables in `_forebay/`
+that say, for each sample, which file holds its bytes, at what offset and how many. Indexing writes the
+manifest and copies nothing. Because the byte ranges are known up front, forebay plans its reads before it
+touches your data, and gets each sample with a row lookup and one ranged read.
 
 Here are two WebDataset tar shards indexed in place
 ([Getting data in](../guides/ingest.md#webdataset-shards)):
@@ -25,28 +25,32 @@ data/ing_shards/
 
 The `.arrow` files are zstd-compressed Feather v2
 ([Arrow IPC](https://arrow.apache.org/docs/format/Columnar.html#ipc-file-format) files). They are columnar
-tables that any Arrow reader opens, including pyarrow, polars and DuckDB. They are neither a database nor
-Parquet. Arrow IPC stores the columns in their in-memory layout, so opening a dataset of millions of rows
-decompresses a few columns and parses nothing row by row.
+tables that any Arrow reader opens, including pyarrow, polars and DuckDB. They are not a database or Parquet:
+Arrow IPC stores columns in their in-memory layout, so opening a dataset of millions of rows decompresses a
+few columns and parses nothing row by row.
 
 For why forebay keeps a manifest even for a Lance dataset, see
 [Design](design.md#why-the-manifest-is-separate).
 
 ## Versions: how a manifest is committed
 
-A manifest is written again whenever a dataset is indexed again or a prime commits. Each write creates a new
-version. Its tables go into a directory of the writer's own, named by the version number and a random suffix,
-such as `v00000001-3f2a9c1e/`. When the tables are complete, the writer creates the version's root file,
-`v00000001.arrow`, which names that directory. It creates the root only if no root with that number exists
-yet: as an atomic hard link on a local disk, or as a conditional write on S3.
+You can index a dataset again, or prime it, while a job reads it. The job keeps a complete manifest, and new
+readers see the new one only once it is complete.
 
-The root is the commit. A reader opens the highest-numbered root, so it sees either the previous version or the
-new one, never a mixture of the two. If two writers race for the same number, the one that creates the root
-first wins, and the other retries with the next number.
-[`Dataset.manifest_dir()`][forebay.Dataset.manifest_dir] returns the current version's directory.
+Each write (an index or a prime commit) creates a new version:
 
-Old versions stay until you delete them, so a job that is still reading one is not disturbed. Kind corrections
-from `set_kinds` and annotation sets are stored beside the versions in `_forebay/`, and apply to every version.
+1. The writer puts the tables in a directory of its own, named by the version number and a random suffix,
+   such as `v00000001-3f2a9c1e/`.
+2. It then creates the root file, `v00000001.arrow`, which names that directory. It creates the root only if no
+   root with that number exists: as an atomic hard link on a local disk, or as a conditional write on S3.
+
+The root is the commit. A reader opens the highest-numbered root, so it sees the previous version or the new
+one, never a mix. If two writers race for a number, the first to create the root wins, and the other takes
+the next number. [`Dataset.manifest_dir()`][forebay.Dataset.manifest_dir] returns the current version's
+directory.
+
+Old versions stay until you delete them. Kind corrections from `set_kinds` (`kinds.arrow`) and annotation sets
+(`annotations/`) sit beside the versions in `_forebay/` and apply to every version.
 
 ## rows.arrow: one row per sample
 
@@ -65,8 +69,8 @@ from `set_kinds` and annotation sets are stored beside the versions in `_forebay
 </table>
 </div>
 
-Each blob column, here `image`, is stored as three columns: which object holds the blob, at what byte
-offset, and how many bytes long it is. Plans filter, weight and balance on the other columns
+Each blob column, here `image`, is stored as three columns: which object holds the blob (`image.object`,
+u32), at what byte offset (`image.offset`, u64) and how many bytes (`image.len`, u32). Plans filter, weight and balance on the other columns
 ([Sampling and balance](sampling.md)). Here that is `label`, but it can be sizes, durations or anything you
 add.
 
@@ -84,8 +88,9 @@ add.
 </div>
 
 Paths are relative to the store's root. For a local dataset, a path is the absolute path without its
-leading `/`. For `s3://bucket/...`, it is the key in the bucket. A dataset can be moved or copied as a
-whole, and its manifest still resolves.
+leading `/`. For `s3://bucket/...`, it is the key in the bucket. If you move or copy a dataset as a whole,
+for example from a local disk to S3, forebay rebases the paths under its old location onto the new one, so
+the manifest still resolves.
 
 ## From a row to its bytes
 
@@ -99,8 +104,8 @@ Row 3 is object 0, bytes `[11264, 11264 + 740)`:
   <div class="fb-object-legend"><span class="fb-key"></span> a row's image bytes &nbsp; <span class="fb-key fb-hit"></span> row 3: one ranged read &nbsp; <span class="fb-key fb-gap"></span> the sample's other files (<code>.cls</code>, <code>.txt</code>) and tar headers, not read</div>
 </div>
 
-The rows record their byte ranges before any read, so a plan that takes rows 0 to 4 together reads one
-range that covers them, not five ranges. That is how block shuffles
+Because the byte ranges are known before any read, a plan that takes rows 0 to 4 together reads one range
+that covers them, not five. That is how block shuffles
 ([Shuffling and IO cost](shuffle.md)) turn into fewer, larger reads.
 
 ## Files in place: one object per row
@@ -138,9 +143,9 @@ shards' manifest, with many rows per object at increasing offsets.
 
 ## Grouped datasets: a location index instead of per-row locations
 
-A primed dataset, or one written with [`forebay.writer`](../reference/data.md#forebay.writer), stores its rows in
-groups, and its manifest keeps their locations as an index rather than as three columns per row in
-`rows.arrow`:
+Per-row locations cost 16 bytes per row per blob column, which adds up at billions of rows. A primed
+dataset, or one written with [`forebay.writer`](../reference/data.md#forebay.writer), stores its rows in
+groups instead, and its manifest keeps their locations as an index that loads in parts:
 
 | file | holds | read |
 |---|---|---|
@@ -154,8 +159,8 @@ groups, and its manifest keeps their locations as an index rather than as three 
 A row's location is its group's object, at the group's first byte plus the row's offset, unless the shared table
 lists the row with a location of its own. Opening the dataset reads about 0.2 bytes per row, instead of 16 bytes
 per row for each blob column. A dataset of ten billion rows therefore opens with about 2.5 GB of index, rather than
-160 GB per blob column. A machine, whether it reads a local disk or S3, loads only the parts that hold the rows
-it reads, with one request per million rows.
+160 GB per blob column. Each machine, on a local disk or S3, then loads only the parts that hold the rows it
+reads, one request per million rows.
 
 ## The other files
 
@@ -164,14 +169,14 @@ it reads, with one request per million rows.
 | `text.arrow` | string columns that can be long or unique per row, such as `source` (the sample's key or path) and captions like the shards' `txt`; they are kept out of `rows.arrow` so planning reads only the small columns |
 | `fragments.arrow` | contiguous row ranges as `fragment_id`, `first_row` and `rows`: a Lance dataset's fragments, or one range for indexed files |
 | `columns.arrow` | one row per column: its name, its role (a blob, a scalar or a text column) and, for a blob, its kind: `codec`, `kind_role`, `dtype` and `shape` |
-| `meta.arrow` | one row: the format version, the dataset's URI and version, the row count and the tool that built it. It is written last, so a manifest is complete once it exists |
+| `meta.arrow` | one row: the format version, the dataset's URI and version, the row count and the tool that built it. It is the last table written into a version's directory |
 
-A blob's kind says how its lane decodes it, here as JPEG images (the last line of the output below). Tensors
-carry a `dtype` and a `shape`, and masks and point sets have their own roles.
+A blob's kind says how its lane decodes it: here, JPEG images (the last line of the output below). Tensors
+carry a `dtype` and a `shape`; masks and point sets have their own roles.
 
 ## Reading it yourself
 
-Any Arrow reader opens the tables, and nothing about them is private:
+The tables are plain Arrow with no private parts. This reads row 3's bytes by hand:
 
 ```python
 --8<-- "snippets/manifest_read.py"

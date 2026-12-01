@@ -5,7 +5,7 @@ Two levels:
   data (groups too small for PerBatch k, Homogeneous groups smaller than a batch, Distinct groups
   with more uses than there are steps), weights that need more reuse than the window allows,
   `where` keeping almost nothing, window settings that defeat themselves. These also run (as
-  Python warnings, errors only raise in check()) when iteration starts.
+  Python warnings, errors included) when iteration starts; neither raises.
 - plan checks (`plan=True`; plan_view over `steps`, no IO): the share of batches that meet the
   rule as planned, GETs per sample on remote sources, over-reads, and patch padding.
 
@@ -263,8 +263,8 @@ def check(pipe: Pipeline, plan: bool = True, steps: int = 300, print_report: boo
 def warn_on_start(pipe: Pipeline) -> None:
     """Emit the spec checks as Python warnings, at iteration start.
 
-    Errors and warnings are reported (errors only raise in `check()`); a check that itself fails is
-    skipped.
+    Errors and warnings are both reported as warnings (`check()` returns them in a `CheckReport`; neither
+    raises); a check that itself fails is skipped.
 
     Args:
         pipe: The pipeline starting to iterate.

@@ -1,6 +1,6 @@
 # Memory and caching
 
-A pipeline holds memory in five places:
+A forebay pipeline holds memory in five places:
 
 - host RAM, for the read arenas and staging regions;
 - GPU memory, for the output pools, device staging and decoded pools;
@@ -8,8 +8,8 @@ A pipeline holds memory in five places:
 - the resident pool of a window plan;
 - the batches your training loop keeps.
 
-A few knobs size all of them, and their defaults fit a workstation. This page says what each one costs, so
-that you can budget a container and know which knob to turn when memory is short or a lane is starved.
+A few knobs size all of them, and the defaults fit a workstation. This page shows what each place costs, so
+you can size a container and know which knob to turn when memory runs short or a lane starves.
 
 ## Where the memory goes
 
@@ -23,10 +23,10 @@ that you can budget a container and know which knob to turn when memory is short
 | GPU, decoded pool | optional: whole decoded images or video frames (`forebay.tuning.Image(gpu_pool_mb=)`, `forebay.tuning.Video(gpu_pool_mb=)`) | what you set | when the pipeline is closed |
 | page cache | every file the pipeline read, for as long as the kernel keeps it | the data read | by the kernel, under pressure |
 
-Pools and regions are created when the pipeline starts iterating, and they live until its iteration is
-closed. A `pipe.iter()` generator closes on `close()` or on garbage collection, so a pipeline you have
-finished with does not keep them. Output pools allocate buffers on demand up to their cap, so a loop that
-returns each batch quickly uses fewer buffers than the cap.
+Pools and regions are created when the pipeline starts iterating and live until that iteration is closed.
+A `pipe.iter()` generator closes on `close()` or on garbage collection, so a finished pipeline does not keep
+them. Output pools allocate buffers on demand up to their cap, so a loop that returns each batch quickly
+uses fewer buffers than the cap.
 
 ## Host RAM
 
@@ -75,11 +75,11 @@ you can size it before a run.
 
 - **Output pools.** Each output column has one device buffer per batch in flight, each the size of one
   batch, up to `loader.max_batches_out` of them (4 by default). Image, video, audio, tensor and patch lanes
-  each have their own pools, and a tensor lane has one per tensor column. The default `loader.prefetch`
-  gathers 2 batches ahead on helper threads, and the lanes' cap is then
-  `max_batches_out + 2 x prefetch + 2`, which is 10. Batches in the helper queues therefore count, not only
-  the ones your loop holds. Stages after the lane, such as `.augment` and `Normalize`, write new arrays that
-  are not part of these pools. A float32 batch after `Normalize` is four times the size of the uint8 one.
+  each have their own pools, and a tensor lane has one per tensor column. With `loader.prefetch` (2 by
+  default, gathered ahead on helper threads) the cap becomes `max_batches_out + 2 x prefetch + 2`, which is
+  10. Batches waiting in the helper queues count, not only the ones your loop holds. Stages after the lane,
+  such as `.augment` and `Normalize`, write new arrays outside these pools. A float32 batch after
+  `Normalize` is four times the size of the uint8 one.
 - **Device staging.** The lane's upload target is the size of one staging region.
 - **Video.** The video lane keeps a pool of `max_batches_out` decoded batches. Hybrid decode adds up to
   `video.hybrid_extra_mb` (1024 MiB) of extra buffers, and `.audio` adds audio buffers. A batch is
@@ -99,18 +99,21 @@ Each batch your loop receives is a view of a pool buffer for as long as you hold
 that buffer until you drop the last reference. The batch returns to the pool when the tensor is
 garbage-collected or, for DLPack and `export()`, when the consumer releases it.
 
-Per-step code that lets the batch go out of scope costs nothing extra. Code that keeps batches, such as a
-list of the last N images, a replay buffer or a logged example, keeps pool buffers. If it keeps all
+A loop that lets each batch go out of scope costs nothing extra. Code that keeps batches, such as a list
+of the last N images, a replay buffer or a logged example, keeps pool buffers. If it keeps all
 `max_batches_out` of them, the lane has nothing to write into and stops. After 30 s the pipeline prints
 
 ```text
 forebay: the training loop has held all 2 output batch buffers for 30 s; if it keeps batches (e.g. a list of tensors), clone what you keep or raise max_batches_out
 ```
 
-and goes on waiting. This is a deadlock until you release a batch. Either `.clone()` what you keep, which
-makes it your memory, from torch's allocator, or raise `loader.max_batches_out` by the number of batches you
-keep. Only the lane's own output is pooled. An array that a stage made, after `.augment` or `.map`, is not,
-so keeping those does not stall the lane, but it is your memory and it grows with what you keep.
+and goes on waiting: the pipeline is deadlocked until you release a batch. There are two fixes:
+
+- `.clone()` what you keep, which moves it into your own memory (torch's allocator);
+- raise `loader.max_batches_out` by the number of batches you keep.
+
+Only the lane's own output is pooled. An array made by a stage such as `.augment` or `.map` is not, so
+keeping it does not stall the lane. It is still your memory, and it grows with what you keep.
 
 `loader.lookahead`, the number of batches planned and read ahead (default 4), does not hold GPU memory
 itself. It sizes the read arena (above) and the number of staging regions that the audio, patches and video
@@ -118,10 +121,10 @@ lanes keep (`lookahead + 2`). With hybrid video decode it also adds up to `video
 
 ## The page cache
 
-forebay reads files with ordinary buffered ranged reads, not `O_DIRECT`. Everything it reads therefore
-passes through the OS page cache and stays there until the kernel needs the memory. That is the intended
-path for data that fits. The first epoch is cold, with reads coming from the disk or the network
-filesystem, and later ones are warm. A warm epoch needs no storage bandwidth. The throughput tables in this
+A dataset that fits in free RAM is read from storage once. forebay reads files with ordinary buffered
+ranged reads, not `O_DIRECT`, so everything it reads passes through the OS page cache and stays there until
+the kernel needs the memory. The first epoch is cold, with reads from the disk or network filesystem. Later
+epochs are warm and need no storage bandwidth. The throughput tables in this
 documentation are warm ones ([Performance](../performance/index.md)).
 
 - The cache belongs to the kernel, is shared by every process, and is reclaimable. It does not count
@@ -149,12 +152,12 @@ arena is therefore
 4 x (pool_mb + block_mb) + 2 x block_mb    (at least 256 MiB)
 ```
 
-With the defaults that is 1.1 GiB of host memory, not 256 MiB;
+With the defaults that is 1.1 GiB of host memory, not 256 MiB.
 [`Window.memory_mb`][forebay.Window.memory_mb] computes it. The pool is clipped to the dataset's stored
 size plus one block, so a small dataset does not pay for a pool it cannot fill.
 
-A smaller arena would deadlock, so the bound cannot be tuned below this. To use less memory, lower
-`pool_mb`. Each halving halves the arena and costs reuse, because fewer rows sit in the pool to draw from.
+A smaller arena would deadlock, so you cannot tune the bound below this. To use less memory, lower
+`pool_mb`. Each halving roughly halves the arena and costs reuse, because fewer rows sit in the pool.
 `forebay.tuning.Image(gpu_pool_mb=)` is the VRAM side, described above.
 
 ## Budgeting a container
@@ -248,6 +251,5 @@ max_batches_out=4, read_arena_mb=256: resident set +690 MB after 41 steps
 
 Twelve more regions of 18 MB account for the 220 MB between the second and third rows. In the last row the
 arena is raised from its 32 MiB floor to 256 MiB. The rest, 409 MB at `max_batches_out=1`, is the seven
-staging regions (about 130 MB), the arena, and whatever the decode threads and the iteration allocate; it
-was not split further. The numbers are for this machine and these settings, and they differ on every
-setup.
+staging regions (about 130 MB), the arena, and what the decode threads and the iteration allocate. These
+numbers are for one machine and these settings; measure your own.

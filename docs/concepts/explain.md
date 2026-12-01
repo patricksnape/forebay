@@ -1,17 +1,23 @@
 # Explain and check
 
-forebay measures itself. Before a run, [`Pipeline.check`][forebay.Pipeline.check] finds specs the data
-cannot meet, and [`Pipeline.tradeoffs`][forebay.Pipeline.tradeoffs] costs candidate plans. Neither reads a
-byte. During or after a run, [`Pipeline.explain`][forebay.Pipeline.explain] says whether the training loop
-waited on the loader, what the loader spent its time on, and what to change. It lists the changes in order of
-their estimated gain, each with the measurement behind it. [`Pipeline.ceiling`][forebay.Pipeline.ceiling] gives
-the speed that no loader change can pass. These calls tell you whether to [prime](priming.md), to
-[tune](tuning.md) or to change the [shuffle](shuffle.md).
+forebay measures itself, so you do not have to guess why training is slow. Four calls answer four
+questions:
+
+| Question | Call | When | Reads data |
+|---|---|---|---|
+| Is my loop waiting on the loader, and what should I change? | [`Pipeline.explain`][forebay.Pipeline.explain] | during or after a run | no, it reads the run's counters |
+| How fast could training go if the loader were free? | [`Pipeline.ceiling`][forebay.Pipeline.ceiling] | any time | one batch (`batches=`), read once |
+| Can the data meet my spec? | [`Pipeline.check`][forebay.Pipeline.check] | before a run | no |
+| What would other plans cost? | [`Pipeline.tradeoffs`][forebay.Pipeline.tradeoffs] | before a run | no |
+
+The answers tell you whether to [prime](priming.md), to [tune](tuning.md) or to change the
+[shuffle](shuffle.md).
 
 ## explain
 
-Iterate the pipeline for a while, at least a few hundred samples, and then ask. Start-up is excluded from
-the rates. `explain()` prints the report and returns a [`Report`][forebay.explain.Report].
+`explain()` tells you whether the training loop waited on the loader and, if so, what to change. Iterate
+the pipeline for at least a few hundred samples, then call it. Start-up is excluded from the rates. `explain()` prints the report and returns a
+[`Report`][forebay.explain.Report].
 
 ```python
 --8<-- "snippets/explain_report.py"
@@ -32,20 +38,18 @@ is `True`. In a real run, that wait is the number to read, not the loader's own 
 | `hw_jpeg` | batched nvJPEG facts, for image pipelines that use it |
 | `as_dict()` | the same as JSON-ready data, with enums as their wire names, for logging |
 
-A `Finding` has five fields:
-
-- `title`;
-- `why`, the measurement behind it;
-- `do`, the call or argument that applies it;
-- `gain`, an estimate used to order the findings, where 1.0 means no gain. It is capped at the ceiling when
-  one has been measured.
-- `kind`, which is `speed`, `cost` (CPU, bytes or setup time), or `quality` (what the pipeline delivers
-  rather than how fast).
+| `Finding` field | Content |
+|---|---|
+| `title` | the change, in one line |
+| `why` | the measurement behind it |
+| `do` | the call or argument that applies it |
+| `gain` | an estimate used to order the findings, where 1.0 means no gain; capped at the ceiling once one is measured |
+| `kind` | `speed`, `cost` (CPU, bytes or setup time), or `quality` (what the pipeline delivers rather than how fast) |
 
 If the loader is not the bottleneck, the report says so ("Nothing to change"). If it is, but no check found
 the cause, the report says that and points to `ceiling`.
 
-What `explain` looks at depends on the lane. Examples of findings from the source:
+What `explain` looks at depends on the lane. Some findings it can give:
 
 - **Images:** decode is CPU-bound; use more decode threads; store the frames as FBZC and decompress them on
   the GPU; items spilled past the pinned staging; unreadable items were skipped or decode failures replaced.
@@ -61,11 +65,12 @@ What `explain` looks at depends on the lane. Examples of findings from the sourc
 `explain()` raises `RuntimeError` if the pipeline has not been iterated yet, and `NotImplementedError` for
 a pipeline that has none of the lanes it covers.
 
-[`Pipeline.stats`][forebay.Pipeline.stats] is the raw side of the same counters. It reports the steps and
+[`Pipeline.stats`][forebay.Pipeline.stats] gives the raw counters behind `explain`. It reports the steps and
 samples delivered, `samples_per_s`, the time the consumer waited for a batch (`wait_ms_mean`,
 `wait_ms_p99`), and the IO scheduler's summary for each lane under `io`. Its rate counts from the start of
-iteration, start-up included: 1,382/s above, against 32,814/s steady-state in `explain`. Compare it with
-`explain`'s rate, not with a benchmark. Use `stats()` for a logging hook and `explain()` for a diagnosis.
+iteration, start-up included: 1,382/s above, against 32,814/s steady-state in `explain`. So compare a
+benchmark with `explain`'s rate, not with `stats()`. Use `stats()` for a logging hook and `explain()` for a
+diagnosis.
 
 ## The ceiling
 
@@ -95,11 +100,12 @@ Call it with the real training step, because a cheaper stand-in measures a ceili
 
 ## check
 
-`pipe.check()` finds problems in the spec and the plan before reading a byte. It returns a
+`pipe.check()` finds problems in the spec and the plan before reading a byte, so a spec the data cannot
+meet fails in seconds rather than hours into a run. It returns a
 [`CheckReport`][forebay.check.CheckReport], a list of [`Issue`][forebay.check.Issue]s ordered worst first.
 Each issue has a severity, a title, a detail with the measured number, and a fix. `.errors` holds the errors
-alone, and `.text()` gives the printed form. The same spec checks run as Python warnings when iteration
-starts, but only `check()` raises errors.
+alone, and `.text()` gives the printed form. The same spec checks run when iteration
+starts, as Python warnings; neither raises, so act on `.errors` yourself.
 
 ```python
 --8<-- "snippets/explain_check_tradeoffs.py"
@@ -137,7 +143,8 @@ instant spec checks. The checks cover:
 
 ## tradeoffs
 
-`pipe.tradeoffs()` gives the cost and quality curve of candidate plans. By default the candidates are the
+`pipe.tradeoffs()` shows what each candidate plan would cost in speed, requests and mixing, so you can pick
+one before paying for any IO. By default the candidates are the
 classic shuffles and a grid of window reuse and block sizes; you can pass your own as
 `candidates=[{...Plan overrides...}]`. Each candidate is planned without IO and costed with the same
 pipelined model as `PlanView.estimate` ([Querying the plan](../guides/plan-view.md)). Extra keyword
@@ -165,8 +172,8 @@ cheaper plans, and the table is how you see it.
 
 ## trace and debug
 
-[`forebay.trace(path)`][forebay.trace] records what the lanes do inside the block as Chrome trace JSON,
-which you can open in ui.perfetto.dev. It shows per-item decode spans on the decode threads and the lanes'
+When `explain` is not enough, look at a timeline. [`forebay.trace(path)`][forebay.trace] records what
+the lanes do inside the block as Chrome trace JSON, which you can open in ui.perfetto.dev. It shows per-item decode spans on the decode threads and the lanes'
 waits and uploads. On the consumer's thread it shows `python.wait`, time blocked on the loader, against
 `python.step`, your training step between batches. Under Nsight Systems the same spans appear as NVTX ranges
 in the `forebay` domain, with no `trace` needed.

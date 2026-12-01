@@ -1,38 +1,38 @@
 # Reuse and caching
 
-A training run uses most rows more than once. It does so across epochs, when a plan oversamples rare
-classes, when several crops come from one video, and when overlapping patches come from one volume.
-Whether each use costs a new read and a new decode depends on where the earlier copy still is. forebay
-keeps copies at six levels, from the plan down to the disk. Each level makes a repeated use cheaper in its
-own way, and `plan_view` shows most of them before you train.
+A training run uses most rows more than once: across epochs, when the plan oversamples rare classes, when
+several crops come from one video, and when overlapping patches come from one volume. A repeated use can be
+almost free or cost a full read and decode. That depends on where an earlier copy still is. forebay can
+make repeated uses cheaper at six levels, and `plan_view` shows the effect of most of them before you
+train. To skip to the answer, see [Choosing what to turn on](#choosing-what-to-turn-on).
 
 | level | what a repeated use skips | how to get it | what shows it |
 |---|---|---|---|
 | [the plan](#in-the-plan-oversampling) | nothing yet: it decides how often each row is used | `weights=`, `Balance`, `Mixture`, `RepeatFactor` | `plan_view`: uses per row |
 | [a resident window](#a-resident-window-one-read-several-uses) | the read | `Plan(window=forebay.Window(reuse=k))` | `plan_view`: reads and bytes per step |
-| [decoded pools](#decoded-pools-one-decode-several-uses) | the read and the decode | `gpu_pool_mb=` for images and video, `decoded_pool_mb=` for audio and patches | `plan_view(resolve=True)`: pool hits |
+| [decoded pools](#decoded-pools-one-decode-several-uses) | the read and the decode | `gpu_pool_mb=` for images and video, `decoded_pool_mb=` for audio and patches | `plan_view`: pool hits (`resolve=True` for images and video) |
 | [the page cache](#the-page-cache-warm-epochs) | the read from storage | local datasets that fit in RAM | `fincore`; `prime_for` says whether the data fits |
 | [at rest](#at-rest-priming) | storing and moving the bytes twice | `forebay.prime`, `forebay.prime_for` | the prime report: unique blobs, sharing |
 | [the plan's working set](#the-plans-working-set) | compiling the plan again | automatic for row-level plans | `~/.cache/forebay/working` |
 
 ## In the plan: oversampling
 
-Reuse starts with the plan. Weights above 1, and the balance and mixture terms, give a row several uses per
-epoch, so rare classes and important sources are seen more often
+The plan decides how often each row is used. Weights above 1, and the balance and mixture terms, give a
+row several uses per epoch, so rare classes and important sources are seen more often
 ([Sampling and balance](sampling.md)). The plan is fixed before any read: the same seed gives the same uses
-on any machine. Deciding on the extra uses costs nothing; what they cost at load time depends on the levels
-below. Without a window, every use is a read of its own.
+on any machine. The levels below decide what those uses cost. Without a window, every use is a read of its
+own.
 
 ## A resident window: one read, several uses
 
-A window plan reads blocks of adjacent rows whole into a pool of compressed bytes, and composes batches from
-the rows that are resident. `reuse` is the most times one read may serve a row; the default is 4. A
-repeated use of a resident row costs a pool hit instead of a read
+A window turns several uses of a row into one read. It reads blocks of adjacent rows whole into a pool of
+compressed bytes, and composes batches from the resident rows. `reuse` is the most times one read may serve
+a row; the default is 4. A repeated use of a resident row costs a pool hit instead of a read
 ([Shuffling and IO cost](shuffle.md#window-plans)).
 
-The example below writes 800 small JPEGs in four classes, oversamples one class, the owls, three times, and compares what
-the first 20 steps read under three plans. The plan view computes this from the plan alone, with no IO and
-no GPU:
+The example below writes 800 small JPEGs in four classes, uses the owls three times as often as the
+others, and compares what the first 20 steps read under three plans. The plan view computes this from the
+plan alone, with no IO and no GPU:
 
 ```python
 --8<-- "snippets/reuse_levels.py"
@@ -45,20 +45,20 @@ window, reuse=1   1000   686     14    17.17
 window, reuse=3   1000   655      5     6.07
 ```
 
-The global shuffle reads each use separately. The scheduler merges a few neighbouring reads, which leaves 610
-requests for 1,000 uses. A window with `reuse=1` reads in blocks, which cuts the requests to 14, but it still
-reads each repeated use again. With `reuse=3`, the repeated uses of the owls are served from the pool: 5
+The global shuffle reads each use separately. The scheduler merges a few neighbouring reads, which leaves
+610 requests for 1,000 uses. A window with `reuse=1` reads in blocks, so it needs only 14 requests, but it
+reads a row again for each repeated use. With `reuse=3`, the repeated owl uses come from the pool: 5
 requests, and a third of the bytes.
 
-`reuse` trades randomness for reads. A row used three times while it is resident lands in nearby batches,
-and the pool size sets how near: a larger `pool_mb` spreads the uses over more batches and costs host
+`reuse` trades randomness for reads. A row used three times while resident lands in nearby batches. The
+pool size sets how near: a larger `pool_mb` spreads the uses over more batches and costs host
 memory ([Memory and caching](memory.md#window-plans-resident-pool)). `pipe.tradeoffs()` measures the
 label diversity of each choice against an independent draw ([Explain and check](explain.md)).
 
 ## Decoded pools: one decode, several uses
 
 A window saves the read, but each use still decodes its row. A decoded pool keeps the decoded result, so a
-repeated use skips the decode as well:
+repeated use skips the decode too. Turn one on when decode is the bottleneck and uses repeat:
 
 - **Images** in a window plan: `forebay.tuning.Image(gpu_pool_mb=)` keeps whole decoded images in VRAM. A
   repeated use cuts a fresh crop and flip from the decoded image. With the pool on, images decode whole at
@@ -70,20 +70,21 @@ repeated use skips the decode as well:
   volume's decompressed chunks, in host memory ([Audio](../guides/audio.md)).
 
 The pools are tuning, not part of the data: they change the speed, never the batches. They are off by
-default, because their memory is better spent elsewhere when nothing repeats. `plan_view` models their hits
+default, because when nothing repeats their memory is better spent elsewhere. `plan_view` models their hits
 (with `resolve=True` for images and video), so you can size one before a run.
 
 ## The page cache: warm epochs
 
-forebay reads local files with ordinary buffered reads, so everything it reads also lands in the OS page
-cache. A dataset that fits in free RAM is read from storage once; every later epoch is served from memory
-([Memory and caching](memory.md#the-page-cache)). The page cache is shared by every process on the machine
-and belongs to the kernel, which evicts it under pressure. Whether it holds the whole dataset is mostly a
-question of the dataset's size, and that is what the next level changes.
+A local dataset that fits in free RAM is read from storage once; every later epoch is served from memory.
+This needs no setting: forebay uses ordinary buffered reads, so everything it reads lands in the OS page
+cache. The kernel owns that cache, shares it between processes and evicts it under pressure
+([Memory and caching](memory.md#the-page-cache)). Whether the whole dataset fits is mostly a matter of its
+size, and priming, the next level, makes it smaller.
 
 ## At rest: priming
 
-[Priming](priming.md) writes the dataset in the layout and size the plan reads. Three things in it are reuse:
+[Priming](priming.md) writes a copy of the dataset in the layout and size the plan reads. It helps reuse in
+three ways:
 
 - **The training resolution.** Images stored at the size the lane crops from are often an order of
   magnitude smaller than the originals, so a dataset that did not fit in the page cache now does.
@@ -95,10 +96,10 @@ question of the dataset's size, and that is what the next level changes.
 
 ## The plan's working set
 
-Compiling `where`, `rows` and the weight terms gives every row its expected uses per epoch, one float64 per
-row. forebay caches that result per plan and dataset version, so a later run of the same plan skips loading
-every attribute ([Sampling and balance](sampling.md#the-working-set)). Any change to the dataset or its
-annotations compiles it again.
+A later run of the same plan starts faster. Compiling `where`, `rows` and the weight terms gives every row
+its expected uses per epoch, one float64 per row. forebay caches that result per plan and dataset version,
+so the next run skips loading every attribute ([Sampling and balance](sampling.md#the-working-set)). Any
+change to the dataset or its annotations compiles it again.
 
 ## Choosing what to turn on
 

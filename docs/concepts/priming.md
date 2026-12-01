@@ -1,11 +1,13 @@
 # Priming
 
-A dataset is stored the way it was collected: full-resolution files in whatever codec they came in, in an
-order that has nothing to do with how training reads them. **Priming** rewrites it once, in the order,
-resolution and codec that a given pipeline reads. Training then reads fewer, larger pieces that are cheaper
-to decode. Prime when [`Pipeline.explain`][forebay.Pipeline.explain] says the loader is bound by JPEG or PNG
-decode or by the number of reads ([Explain and check](explain.md)), and the pipeline is not going to change
-much.
+A dataset is stored the way it was collected: full-resolution files in their original codec, in an order
+that has nothing to do with how training reads them. **Priming** rewrites it once, in the order, resolution
+and codec that one pipeline reads. Training then makes fewer, larger reads of images that are cheaper to
+decode. In the example below, one epoch drops from 256 GETs to 1.
+
+Prime before a long run, when [`Pipeline.explain`][forebay.Pipeline.explain] shows that JPEG or PNG decode
+or the number of small reads is holding up training ([Explain and check](explain.md)), and the pipeline is
+not going to change much.
 
 A primed dataset is an ordinary forebay dataset. `forebay.Dataset("out/")` opens it, and every lane reads it.
 Priming is optional: every other page of this site works on the data as it is.
@@ -29,21 +31,72 @@ What happened:
   randomly, so the images are kept at a short side of 320 for a 224 output, which leaves 1.43x headroom
   for the crop.
 - The rows were written into Arrow files under `data/primed/data/` in the order that the pipeline's epoch 0
-  reads them, so the primed dataset's reads are contiguous. The same epoch takes 256 GETs in place, one per file, and one
-  read of the primed file. These counts come from `plan_view`, which does no IO
+  reads them, so the epoch's reads are contiguous. In place, the epoch takes 256 GETs, one per file; primed,
+  it takes one. These counts come from `plan_view`, which does no IO
   ([Querying the plan](../guides/plan-view.md)). On this small toy set the primed dataset is 2.2 MB against the
   source's 1.5 MB; what matters is the request count.
 - `verify=8` decoded eight sampled rows from both the source and the primed dataset and compared them
-  ([Checking a prime](#checking-a-prime) says what each comparison means). A version that fails the check is not
-  published.
-- The primed dataset also chose and measured a read plan: reading blocks rather than single items ran at 52,159
+  ([Checking a prime](#checking-a-prime)). A version that fails the check is not published.
+- `prime_for` also chose and measured a read plan: reading blocks rather than single items ran at 52,159
   samples/s against 48,754/s on this machine. This changes the order inside a window, and each sample is
   still seen once per epoch.
 
-The primed dataset has two parts. `OUT/data/` holds the media as Arrow IPC files, rows in read order, in row
-groups sized to the plan's read unit: each record batch is one group, and each column of a batch is one
-contiguous range. A value several rows use is stored once, at its first use. `OUT/_forebay` is the manifest:
-the rows in their new order, where their media are, their scalar columns and kinds, and `source_row`. The output may be a local directory or an `s3://` prefix, with `endpoint=` for the store.
+The primed dataset has two parts:
+
+- `OUT/data/` holds the media as Arrow IPC files, rows in read order, in row groups sized to the plan's read
+  unit. Each record batch is one group, and each column of a batch is one contiguous range. A value that
+  several rows use is stored once, at its first use.
+- `OUT/_forebay` is the manifest: the rows in their new order, where their media are, their scalar columns
+  and kinds, and `source_row`.
+
+The output may be a local directory or an `s3://` prefix, with `endpoint=` for the store.
+
+## When it pays
+
+Each zoo entry's `bench.py` compares three ways of loading its data, on one RTX 2060 SUPER with 12 cores: the
+framework's own loader, forebay on the data as it is, and forebay on data primed with `prime_for` and tuned with
+[`forebay.tune`](tuning.md). The table gives samples per second, from [Performance](../performance/index.md).
+
+| Entry | Forebay as-is | Primed + tuned | What the primed dataset did |
+|---|---|---|---|
+| clip_wds (COCO, B 256) | 3,315 | 11,392 | JPEG decode was the limit |
+| metric_learning (ImageNet-500) | 12,635 | 19,623 | JPEG decode was the limit |
+| image_cls_timm (ImageNet-500, RandAugment) | 11,228 | 17,772 | JPEG decode was the limit |
+| sd_kohya (COCO + LVIS tags) | 2,582 | 5,334 | JPEG at 736 |
+| detection_lvis | 2,791 | 3,862 | JPEG at 800 / 1333 |
+| detection_yolo (imgsz 640) | 2,890 | 4,179 | FBZC at 640, GPU decode |
+| flow_raft (Sintel + flow, B 6) | 640 | 1,110 | PNG to FBZC |
+| ava256 (8 cameras, B 16) | 299 | 1,162 | AVIF to JPEG |
+| faces_star (300VW, 8 x 256^2 clips) | 146 NVDEC, 334 hybrid | 1,674 | per-track cropped videos |
+| landmarks_rwsa | 10,362 | 13,962 | tuned only: boxes are in source pixels, so no prime |
+| asr_lhotse | 2,477 | 2,613 | tuned only |
+| lerobot_pusht | 29,092 | 29,021 | tuned only; `forebay.tune` kept the defaults |
+
+The combined column does not split the gain between priming and tuning; the zoo READMEs have the per-step
+numbers. Priming pays where the loader is CPU-bound on decoding large images, because JPEG at training
+resolution decodes faster than the original and FBZC moves the decode to the GPU. It also pays where reads
+are many and small. It does not pay where decode is already cheap or the data is read whole anyway (the
+tuned-only rows), or where the lane needs source-resolution pixels.
+
+## What it costs
+
+- **Disk and time.** The primed copy is written next to the original (`report.stored_bytes`, see
+  [stored and payload bytes](#writing-the-primed-dataset-yourself)). A dry run reports rows, unique blobs and
+  the source's bytes, but it does not estimate the output size. The time is the transcodes on a worker pool.
+  For `prime_for`, it also includes measuring the codec, the FBZC frame size and the read plan on samples of
+  the data, which took about half a minute on the toy set. Each measurement is skipped if you give its value
+  yourself. Lossless FBZC is larger than JPEG, 58 KB against 8 KB per row on the toy set, and storing output
+  tensors takes about 2.5x compact FBZC. For in-memory speed the primed data should fit in the page cache,
+  and `prime_for` prints whether the chosen codec's size does.
+- **Fixed to the pipeline.** Random crops need headroom, so a primed dataset made for 224 outputs is not the
+  dataset for 384. Prime again when the resolution or crop mode changes. A transcode is a new encode: lossy
+  JPEG loses some pixel detail, and `verify` reports the PSNR (50.2 dB mean for the toy prime above).
+  Lossless FBZC and PNG lose nothing in the codec. A resize done at priming is area averaging, which matches
+  the lane only when the lane uses `AREA` too.
+- **Row order changes.** Rows follow the pipeline's epoch-0 read order. Use `forebay.source_rows` for
+  tables keyed by the original row.
+- **Not for every column.** Columns that are not transcoded are copied as they are. A lane that reads
+  source-resolution pixels, such as landmark boxes given in source pixels, is better left in place.
 
 ## What prime_for chooses
 
@@ -57,25 +110,26 @@ transcode for each column, the lane settings that change when reading the primed
 | Short-edge resizes (`Crop.SHORT_EDGE`, for detection) | the largest short side the lane can ask for, with the long side capped |
 | Video | H.264 with the short side each video's region needs at its output size (its crop box, else the whole frame; x1.43 with crop jitter or unit boxes), never above the source, and a keyframe interval measured for the clips |
 
-The codec never makes a lossless source lossy unless you ask. When the source is lossless, the codec is FBZC,
-which is lossless and decoded on the GPU with nvCOMP; without nvCOMP it is PNG. `codec=forebay.Codec.JPEG`
-accepts lossy pixels for a lossless source. For a lossy source, `prime_for` primes a sample both ways and runs the pipeline on each.
-Which of GPU FBZC and CPU or GPU JPEG is faster depends on the GPU, the cores and the image sizes. On the
-8 GB RTX 2060 SUPER with 12 cores, ImageNet random crops ran at 11.9k/s from JPEG and 6.3k/s from FBZC. On
-the toy set above, FBZC was 58 KB per row against JPEG's 8 KB and slower, so JPEG won. Naming the codec, as
-the snippet does, skips this measurement, which takes about half a minute there. FBZC's frame size (`chunk_kb`) is also
-measured on the GPU unless you give it with `frames=`.
+The codec never makes a lossless source lossy unless you ask:
 
-`prime_for` primes only the media columns the pipeline reads: an auxiliary image column the pipeline no longer
-uses stays in the source and out of the primed dataset. A primed dataset writes each row's media in plan order, with a row's
-columns side by side, so a column the pipeline skipped would otherwise sit between every row's bytes. A
-patches lane, or a `.python` lane that does not name its columns, primes every column. Pass `columns=` to choose
-them yourself.
+- A lossless source becomes FBZC, which is lossless and decoded on the GPU with nvCOMP, or PNG without
+  nvCOMP. `codec=forebay.Codec.JPEG` accepts lossy pixels.
+- For a lossy source, `prime_for` primes a sample as JPEG and as FBZC and runs the pipeline on each. Without
+  nvCOMP it uses JPEG.
 
-The layout follows from that. Rows that are adjacent in the plan are adjacent in the primed dataset, which holds
-only the columns the pipeline reads. A run of adjacent rows is therefore one byte range that covers all of their
-media.
-A training batch is contiguous where its rows are: one range per block of adjacent rows it draws from (with
+Which is faster depends on the GPU, the cores and the image sizes. On the 8 GB RTX 2060 SUPER with 12 cores,
+ImageNet random crops ran at 11.9k/s from JPEG and 6.3k/s from FBZC. On the toy set above, FBZC was 58 KB per
+row against JPEG's 8 KB and slower, so JPEG won. Naming the codec, as the snippet does, skips this
+measurement, which takes about half a minute there. FBZC's frame size (`chunk_kb`) is also measured on the
+GPU unless you give it with `frames=`.
+
+`prime_for` primes only the media columns the pipeline reads. A row's columns sit side by side, so a column
+the pipeline skips would otherwise sit between every row's bytes; it stays in the source instead. A patches
+lane, or a `.python` lane that does not name its columns, primes every column. Pass `columns=` to choose them
+yourself.
+
+So rows that are adjacent in the plan are adjacent on disk, and a run of them is one byte range that covers
+all of their media. A training batch takes one range per block of adjacent rows it draws from (with
 [`forebay.Blocks`][forebay.Blocks], for example), and one per item when the plan reads items one by one.
 
 [`forebay.PrimeStore.OUTPUT`][forebay.options.PrimeStore] instead stores a deterministic image lane's output
@@ -92,11 +146,12 @@ much. With `AREA` and a lossless codec they are the same.
 
 ## Checking a prime
 
-`verify=K` compares K sampled rows, and each comparison answers a different question:
+`verify=K` tells you, before you train, whether the primed data matches the source and by how much it
+differs where it does not. It compares K sampled rows, and each comparison answers a different question:
 
-| Column | Compared | It shows |
+| What is checked | Compared | It shows |
 |---|---|---|
-| copied | the stored bytes with the source's bytes | the copy is exact |
+| copied column | the stored bytes with the source's bytes | the copy is exact |
 | lossless transcode | the primed image's pixels with the source's pixels resized again by the priming transcoder | the codec lost nothing; it says nothing about the lane |
 | lossy transcode | the same, by PSNR, with a floor of 30 dB | how much the codec lost |
 | video | the first frames by PSNR, with a floor of 30 dB | how much the encode lost |
@@ -105,12 +160,16 @@ much. With `AREA` and a lossless codec they are the same.
 The loader comparison must be byte-identical for `store=OUTPUT`, and for a lossless codec when the lane resizes
 with `AREA`. A JPEG prime must keep 30 dB. Other configurations report their differences without failing.
 
-A prime that fails a check raises [`forebay.priming.VerifyFailed`][forebay.priming.VerifyFailed], with the
-report in its `report`. The byte and pixel checks run before the new version is published, so the
-output's previous version stays current. The loader comparison needs the published version, and on failure the
-version is withdrawn, so the previous one is current again. The new version's files are kept for inspection.
-Synthetic media, such as noise or `testsrc` patterns, can fall under the 30 dB floor even when the encode is
-fine. Pass `verify=0` for those.
+A failed check raises [`forebay.priming.VerifyFailed`][forebay.priming.VerifyFailed], with the report in its
+`report`, and training never sees the bad version:
+
+- The byte and pixel checks run before the new version is published, so the output's previous version stays
+  current.
+- The loader comparison needs the published version. On failure that version is withdrawn, so the previous
+  one is current again.
+
+The new version's files are kept for inspection. Synthetic media, such as noise or `testsrc` patterns, can
+fall under the 30 dB floor even when the encode is fine. Pass `verify=0` for those.
 
 ## Writing the primed dataset yourself
 
@@ -130,22 +189,30 @@ verify image: 8 rows, psnr: ok, PSNR mean 48.0 dB min 47.2
 ShortSide(short=256, out=(224, 224))
 ```
 
-A dry run (`dry_run=True`) writes nothing and returns the cost report: rows, unique blobs, bytes against the
-source, and duplication. The first report above is a dry run. Columns that are not transcoded are copied
+The first report above is a dry run (`dry_run=True`): it writes nothing and returns the cost report, with
+rows, unique blobs, bytes against the source, and duplication. Columns that are not transcoded are copied
 byte for byte. A blob shared by several rows, such as a Sintel frame used by two pairs, is stored once.
 
-`report.out_bytes` is the payload, the blobs' bytes after transcodes. `report.stored_bytes` is the media files'
-size, which adds Arrow IPC framing: each row group carries its column offsets, a validity bitmap where slots are
-null, and a record batch header, and each file a schema and footer. The framing is small next to images and
-video, and large next to small values in small row groups. A one-column dataset of 256 distinct 128-byte values
-stores 104,786 bytes in one-row groups and 36,274 in groups of 64, for a payload of 32,768 either way. The
-row group is the layout, not the sampling unit: a reader fetches one item from a larger group by its byte range.
+The report gives two sizes. `report.out_bytes` is the payload: the blobs' bytes after transcodes.
+`report.stored_bytes` is the media files' size on disk, which adds Arrow IPC framing: each row group carries
+its column offsets, a validity bitmap where slots are null, and a record batch header, and each file a schema
+and footer. The framing is small next to images and video, and large next to small values in small row
+groups. For a one-column dataset of 256 distinct 128-byte values:
+
+| Row group | Payload (`out_bytes`) | Stored (`stored_bytes`) |
+|---|---|---|
+| 1 row | 32,768 | 104,786 |
+| 64 rows | 32,768 | 36,274 |
+
+The row group is the layout, not the sampling unit: a reader fetches one item from a larger group by its
+byte range.
 
 ### Shared values in the Arrow files
 
-The media files are ordinary Arrow IPC files, which any Arrow reader opens. A null slot does not mean a missing
-value: it means the row uses a value stored earlier, possibly in another file, and the manifest records where.
-For example, rows 0 and 200 of a prime with 64-row groups share one image:
+This matters only if you read the media files without forebay. They are ordinary Arrow IPC files, which any
+Arrow reader opens. A null slot does not mean a missing value: it means the row uses a value stored earlier,
+possibly in another file, and the manifest records where. For example, rows 0 and 200 of a prime with
+64-row groups share one image:
 
 | Primed row | Its slot in the Arrow file | What a generic Arrow reader sees there | Where the manifest points |
 |---|---|---|---|
@@ -172,14 +239,8 @@ turns its shuffled epoch into long sequential reads. That is where the drop from
 from, and why the zoo primes measure 0.02 to 0.04 GETs per sample on object storage
 ([Performance](../performance/index.md)).
 
-After priming, `batch["row"]` indexes the prepared dataset. If you keep an external table keyed
-by the original row, use [`source_rows`][forebay.source_rows] to look up the source index before
-reading that table.
-
-Use `report.pipeline` to train on the prepared data. It carries weights, bucket assignments and
-video unit references into the new row order. If priming resized a video, the prepared pipeline
-also scales its source-pixel crop boxes to the new frame dimensions. The
-[TalkVerse example](../examples/s2v_talkverse.md) uses all three video settings together.
+After priming, `batch["row"]` indexes the primed dataset. If you keep an external table keyed by the
+original row, use [`source_rows`][forebay.source_rows] to look up the source index before reading that table.
 
 ### Image transcodes
 
@@ -212,9 +273,8 @@ geometry from the pipeline, so you rarely write one.
 ### Video transcodes
 
 [`forebay.Video`][forebay.Video] re-encodes H.264 with a keyframe every `gop` seconds and rebuilds the media
-index. A short GOP cuts decode work, because a random clip start decodes from the keyframe before it. It
-also costs bytes, because there are more intra frames. The balance depends on the clips, so forebay
-measures it.
+index. A random clip start decodes from the keyframe before it, so a short GOP cuts decode work. It also
+adds bytes, because there are more intra frames. The balance depends on the clips, so forebay measures it.
 
 With `forebay.Gop.AUTO`, the primed dataset re-encodes a sample of videos at each candidate GOP and plans the
 pipeline's clips over each one with exact decoded-frame counts. It takes the cheapest decode whose bytes
@@ -239,8 +299,11 @@ verify video: 4 rows, psnr: ok, PSNR mean 37.3 dB min 35.7
 ## Pointing training at the primed dataset
 
 - After `prime_for`, use `report.pipeline`. It is your pipeline over the primed dataset, with the lanes
-  switched as `plan_prime` said; for example, images primed as FBZC are decoded as FBZC. Everything after the
-  lanes carries over: `.augment`, `.map`, `.to_torch` and `tuned`.
+  switched as `plan_prime` said; for example, images primed as FBZC are decoded as FBZC. It carries weights,
+  bucket assignments and video unit references into the new row order, and if priming resized a video, it
+  scales the source-pixel crop boxes to the new frame size. Everything after the lanes carries over:
+  `.augment`, `.map`, `.to_torch` and `tuned`. The [TalkVerse example](../examples/s2v_talkverse.md) uses all
+  three video settings together.
 - In a later run, do not prime again. `forebay.priming.primed_pipeline(pipe, "out/")` rebuilds that pipeline
   from the primed dataset on disk; the zoo's `bench.py` does this when `out/_forebay` exists.
 - After `forebay.prime`, open the primed dataset and build the pipeline yourself, naming what changed:
@@ -249,7 +312,8 @@ verify video: 4 rows, psnr: ok, PSNR mean 37.3 dB min 35.7
 
 ## On many machines
 
-`prime` and `prime_for` run in three steps, which you can also call yourself to spread the work over machines:
+A large prime can be spread over a cluster. `prime` and `prime_for` run in three steps, which you can call
+yourself:
 
 ```python
 from forebay import priming
@@ -267,19 +331,20 @@ saves the plan as Arrow tables under `_forebay/prime/` in the output: the row or
 transcodes and the shard boundaries. So `run` and `commit` need nothing but the output's location. A shard is
 a run of whole row groups holding about `file_mb` of source bytes, and it writes one media file.
 
-`run` is safe to retry, because a task always writes the same bytes, and a task that is already done is
-skipped. `pending` returns the tasks that can run now, and `commit` refuses to write the manifest until
-every shard is written. `Shard.gpu` marks tasks that encode video with NVENC, which need a GPU machine.
+Failures are cheap to recover from:
 
-The plan records what it was made from: the source manifest's version, and each source object's size and
-identity (its ETag on an object store, its modification time on a local disk). A source that changed since
-the plan, even by a replacement of the same size, gets a new plan, and none of the old work is reused. A
-`run` on a local source and every `commit` check the objects again and refuse if they changed.
-
-`commit` publishes a complete version or nothing. It checks every shard's media file against the size its
-shard wrote. A missing or truncated file fails the commit and removes that shard's completion record, so
-`pending` lists the shard again. The manifest, the label table and the annotation sets are written first. The
-version's root goes last, and readers see the previous version until it is written.
+- `run` is safe to retry, because a task always writes the same bytes, and a task that is already done is
+  skipped. `pending` returns the tasks that can run now. `Shard.gpu` marks tasks that encode video with
+  NVENC, which need a GPU machine.
+- The plan records what it was made from: the source manifest's version, and each source object's size and
+  identity (its ETag on an object store, its modification time on a local disk). A source that changed since
+  the plan, even by a replacement of the same size, gets a new plan, and none of the old work is reused. A
+  `run` on a local source and every `commit` check the objects again and refuse if they changed.
+- `commit` publishes a complete version or nothing. It refuses until every shard is written, and checks each
+  shard's media file against the size the shard wrote. A missing or truncated file fails the commit and
+  removes that shard's completion record, so `pending` lists the shard again. The manifest, the label table
+  and the annotation sets are written first, and the version's root last, so readers see the previous
+  version until the new one is complete.
 
 ### One pass or two
 
@@ -318,56 +383,10 @@ The engine is DataFusion, whose SQL is close to PostgreSQL's. Any Parquet reader
 Trino, pandas or Polars, opens the same files. `Dataset.sql` works on datasets that are not primed too: it
 builds the table from the manifest.
 
-## When it pays
-
-Each zoo entry's `bench.py` compares three ways of loading its data, on one RTX 2060 SUPER with 12 cores: the
-framework's own loader, forebay on the data as it is, and forebay on data primed with `prime_for` and tuned with
-[`forebay.tune`](tuning.md). The table gives samples per second, from [Performance](../performance/index.md).
-
-| Entry | Forebay as-is | Primed + tuned | What the primed dataset did |
-|---|---|---|---|
-| clip_wds (COCO, B 256) | 3,315 | 11,392 | JPEG decode was the limit |
-| metric_learning (ImageNet-500) | 12,635 | 19,623 | JPEG decode was the limit |
-| image_cls_timm (ImageNet-500, RandAugment) | 11,228 | 17,772 | JPEG decode was the limit |
-| sd_kohya (COCO + LVIS tags) | 2,582 | 5,334 | JPEG at 736 |
-| detection_lvis | 2,791 | 3,862 | JPEG at 800 / 1333 |
-| detection_yolo (imgsz 640) | 2,890 | 4,179 | FBZC at 640, GPU decode |
-| flow_raft (Sintel + flow, B 6) | 640 | 1,110 | PNG to FBZC |
-| ava256 (8 cameras, B 16) | 299 | 1,162 | AVIF to JPEG |
-| faces_star (300VW, 8 x 256^2 clips) | 146 NVDEC, 334 hybrid | 1,674 | per-track cropped videos |
-| landmarks_rwsa | 10,362 | 13,962 | tuned only: boxes are in source pixels, so no prime |
-| asr_lhotse | 2,477 | 2,613 | tuned only |
-| lerobot_pusht | 29,092 | 29,021 | tuned only; `forebay.tune` kept the defaults |
-
-The combined column cannot say how much comes from the primed dataset and how much from the tuning; the zoo READMEs
-have the per-step numbers. The pattern is that priming pays where the loader is CPU-bound on decoding large
-images, because JPEG at training resolution decodes faster than the original and FBZC moves the decode to
-the GPU. It also pays where reads are many and small. It does not pay where decode is already cheap or the
-data is read whole anyway (the tuned-only rows), or where the lane needs source-resolution pixels.
-
-## What it costs
-
-- **Disk and time.** The primed copy is written next to the original and holds the transcoded blobs
-  (`report.out_bytes`). A dry run reports rows, unique blobs and the source's bytes before you commit, but
-  it does not estimate the output size. The time is the transcodes on a worker pool. For `prime_for`, it also
-  includes measuring the codec, the FBZC frame size and the read plan on samples of the data, which took about half
-  a minute on the toy set. Each measurement is skipped if you give its value yourself. Lossless FBZC is
-  larger than JPEG, 58 KB against 8 KB per row on the toy set, and storing output tensors takes about 2.5x
-  compact FBZC. For in-memory speed the primed data should fit in the page cache, and `prime_for` prints
-  whether the chosen codec's size does.
-- **Fixed to the pipeline.** Random crops need headroom, so a primed dataset made for 224 outputs is not the dataset
-  for 384. Prime again when the resolution or crop mode changes. Transcoded images are a new encode: lossy
-  JPEG loses some pixel detail, and `verify` reports the PSNR (55 dB for the toy prime above). Lossless FBZC
-  and PNG lose nothing in the codec. A resize done at priming is area averaging, which matches the lane only
-  when the lane uses `AREA` too.
-- **Row order changes.** Rows follow the pipeline's epoch-0 read order. Use `forebay.source_rows` for
-  tables keyed by the original row.
-- **Not for every column.** Columns that are not transcoded are copied as they are. A lane that reads
-  source-resolution pixels, such as landmark boxes given in source pixels, is better left in place.
-
 ## Limits
 
-- The image lanes and the video lane can be primed.
+- Only image and video columns are transcoded. Other columns the pipeline reads, such as audio, are reordered
+  and copied byte for byte.
 - The lossy checks use a PSNR floor of 30 dB, which rescaled high-frequency test patterns fail even when the
   encode is fine ([Checking a prime](#checking-a-prime)).
 

@@ -1,7 +1,8 @@
 # Dataset, Plan, Pipeline
 
-A forebay program has three objects. Each has one job and one contract. Keeping them apart is what lets
-forebay plan ahead, resume exactly and give the same batches on any number of GPUs.
+A forebay program has three objects, each with one job. Keeping them apart gives you three things:
+forebay reads ahead because it knows every future step, a run resumes at the exact batch it stopped on,
+and 1 GPU or 8 see the same samples in the same order.
 
 | object | job | contract |
 |---|---|---|
@@ -16,21 +17,23 @@ plan = forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0)
 pipe = forebay.Pipeline(plan).image(size=64).to_torch("cuda:0")
 ```
 
-The [first pipeline](../getting-started/first-pipeline.md) shows this end to end. This page describes
-what each object guarantees.
+The [first pipeline](../getting-started/first-pipeline.md) runs this end to end. This page says what
+each object guarantees and what you can build on it.
 
 ## The plan is a function
 
+You can ask the plan for any step, at any time, on any machine, and get the same answer. Resume,
+multi-GPU and lookahead all rest on this.
+
 `Plan` holds everything that decides *what* is read: the source, the global batch size, the seed, the
 shuffle ([Shuffling and IO cost](shuffle.md)), the sampling spec ([Sampling and balance](sampling.md))
-and the data-parallel rank. The items of step `s` are a function of those arguments and `s`, and of
-nothing else. They do not depend on the machine, the number of threads or what was read before, and there
-is no shuffle buffer whose state could matter. The draws that pipeline stages make (crops, flips,
-augmentation parameters) are seeded from the plan's seed and the item's position in the stream, so they
-follow the same rule.
+and the data-parallel rank. The items of step `s` depend on those arguments and `s`, and nothing else.
+The machine, the number of threads and what was read before do not matter, and there is no shuffle
+buffer with hidden state. The random draws of pipeline stages (crops, flips, augmentation parameters)
+are seeded from the plan's seed and the item's position in the stream, so they follow the same rule.
 
-Everything below follows from that. [`Pipeline.plan_view`][forebay.Pipeline.plan_view] plans steps
-without a GPU and without reading anything, which makes the properties easy to check:
+[`Pipeline.plan_view`][forebay.Pipeline.plan_view] plans steps without a GPU and without reading
+anything, so the properties are easy to check:
 
 ```python
 --8<-- "snippets/model_plan_function.py"
@@ -46,8 +49,9 @@ step 2 planned on its own:   True
 
 ### Exact resume
 
-Step `s` can be planned without planning steps `0 .. s-1`, so resuming means starting at step `s`.
-[`Pipeline.state_dict`][forebay.Pipeline.state_dict] returns a small dict. It holds the step, the
+A resumed run gets exactly the batches the uninterrupted run would have had, with no replay of the
+steps before. Step `s` can be planned without planning steps `0 .. s-1`, so resuming means starting at
+step `s`. [`Pipeline.state_dict`][forebay.Pipeline.state_dict] returns a small dict. It holds the step, the
 position in this rank's item stream, and the data-parallel layout that the position belongs to.
 [`Pipeline.load_state_dict`][forebay.Pipeline.load_state_dict] continues from that dict, and
 [`Pipeline.iter`][forebay.Pipeline.iter] can start at a given step:
@@ -62,12 +66,11 @@ resumed run == uninterrupted run: True
 iter(start_step=3):              True
 ```
 
-The state names the *next* step. Two further points matter:
+The state names the *next* step. Two points matter when you checkpoint:
 
-- Every iteration of a pipeline starts at its resume point, which is step 0 or the state that was loaded.
-  It does not start where the previous iteration of the same object stopped. A pipeline derived from it by
-  any builder call also starts at the resume point. Save `state_dict()` when you checkpoint, not when you
-  iterate.
+- Every iteration of a pipeline starts at its resume point: step 0, or the state that was loaded. It does
+  not start where the previous iteration of the same object stopped, and neither does a pipeline derived
+  from it by a builder call. Save `state_dict()` when you checkpoint, not when you iterate.
 - `position` is a position in *this rank's* item stream. It equals `step * local_batch` unless unreadable
   items were skipped ([below](#samples-that-cannot-be-read)). `load_state_dict` uses it only when the state
   was saved under the same data-parallel layout (`ranks` and `rank`). Under any other layout it resumes at
@@ -75,11 +78,13 @@ The state names the *next* step. Two further points matter:
 
 ### Any number of GPUs
 
+Change the number of GPUs and the training data stays the same. An 8-GPU run and a 1-GPU run of the
+same plan see the same samples in the same global order, and a run stopped on 8 GPUs can continue on 2.
+
 The plan's batch size is the *global* batch. Passing `rank=(size, r)` to the plan makes this process
 rank `r` of `size`. Each rank reads its own contiguous slice of `batch // size` items from every global
 batch, so the batch must be divisible by `size`. The ranks' slices concatenate to the same global batch
-whatever `size` is. A run can therefore be stopped on 8 GPUs and continued on 2, as the previous example shows. An
-8-GPU run and a 1-GPU run of the same plan also see the same samples in the same global order.
+whatever `size` is, as the first example on this page checks for 2 and 4 ranks.
 
 With a torch `DeviceMesh`, [`forebay.data_parallel`][forebay.data_parallel] returns this process's
 `(size, rank)` along the mesh dimensions that shard data. Ranks that differ only along tensor, pipeline or
@@ -113,12 +118,12 @@ The plan is a stream of steps. When an epoch's length is not a multiple of the g
 | `forebay.Last.DROP` | is skipped, so up to `batch - 1` items sit out the epoch (a different few each epoch when shuffled) | no | yes |
 | `forebay.Last.PARTIAL` | is a smaller batch that holds only the epoch's remaining items | yes | no |
 
-`WRAP` suits training, because no item is lost and no step is short. `PARTIAL` is for exact evaluation:
-one pass covers every item exactly once. Each batch's `epoch` entry holds its items' epochs.
+Use `WRAP` for training: no item is lost and no step is short. Use `PARTIAL` for exact evaluation: one
+pass covers every item exactly once. Each batch's `epoch` entry holds its items' epochs.
 
-On a data-parallel plan, a `PARTIAL` step's items fill the start of its global batch. Ranks therefore get
-unequal shares of the last step, and some may get none (an empty batch). Sum the per-rank counts rather
-than averaging per-rank means.
+On a data-parallel plan, a `PARTIAL` step's items fill the start of its global batch. Ranks then get
+unequal shares of the last step, and some may get an empty batch. To combine metrics, sum the per-rank
+counts rather than averaging per-rank means.
 
 Bucketed batches (image, video and audio buckets, and audio budgets) accept only `WRAP`, because a
 bucket's items wait for the bucket to fill.
@@ -162,11 +167,11 @@ rather than assuming one length.
 Iterating yields `(step, batch)`. `batch` is a dict with three kinds of entries:
 
 1. **The lane's outputs** are the decoded data, such as `image` for the image lane.
-2. **Dataset columns** come when you ask for them. `label` always comes with image, video and tensor lanes
-   (a string column as category codes), and
-   [`Pipeline.fields`][forebay.Pipeline.fields] adds others. Category codes arrive as `int64` and numbers
-   as `float32`, and the names of the codes are in `pipe.attributes().names[...]`. Codes number the sorted
-   values, so they do not depend on the order of the rows: a dataset and its primed dataset code a class the same way.
+2. **Dataset columns** come when you ask for them. `label` always comes with image, video and tensor
+   lanes, and [`Pipeline.fields`][forebay.Pipeline.fields] adds others. Numbers arrive as `float32`.
+   String columns arrive as `int64` category codes, and `pipe.attributes().names[...]` holds the names.
+   Codes number the sorted values, so they do not depend on row order: a dataset and its primed dataset
+   code a class the same way.
 3. **Metadata** says where each item came from. `row` is the dataset row, `position` is the position in
    the item stream and `epoch` is each item's epoch. `failures` and `skipped` count unreadable samples
    ([below](#samples-that-cannot-be-read)). Lanes add their own keys, such as `crop` (the crop box in source
@@ -210,7 +215,8 @@ The keys of each lane:
 
 ## Samples that cannot be read
 
-A dataset of a million files has broken ones. By default forebay keeps going and counts them:
+A dataset of a million files has broken ones. By default one bad file does not stop a run: forebay
+keeps going and counts what it could not read.
 
 - A sample whose bytes cannot be read or decoded is replaced by another sample of the same batch. It is
   counted in `batch["failures"]`.
@@ -233,8 +239,7 @@ step 0: failures 2, skipped 0, image (64, 3, 64, 64)
 raised: forebay: 3 failed samples in 128 delivered exceeds max_failures=2
 ```
 
-The limits are checked on the consumer's side as batches arrive, so the error surfaces in the training
-loop. This behaviour has three limits:
+The limits are checked as batches arrive, so the error surfaces in your training loop. Three caveats:
 
 - **No limit is set by default.** A dataset that is entirely broken therefore trains on repeated copies of
   the few samples that loaded, without an error. Only a step in which every read fails raises. Set
@@ -248,7 +253,8 @@ loop. This behaviour has three limits:
 
 ## Lanes, stages and outputs
 
-A pipeline is built in three parts, normally in this order.
+A pipeline is built in three parts, normally in this order. Each part has one job, so you can swap the
+output library or add a stage without touching how data is read.
 
 | part | what it does | methods |
 |---|---|---|
@@ -273,8 +279,9 @@ The *output* picks the array library. Everything before it is the same for every
 
 ## Threads, lookahead and the hand-over
 
-Nothing in forebay is a worker process. Native threads read and decode, and the consumer is your
-training loop. A few runtime knobs size this machinery:
+forebay has no worker processes: there is nothing to fork and no dataset copy per worker. Native
+threads read and decode, and the consumer is your training loop. A few runtime knobs size this
+machinery:
 
 - `threads` is the number of decode and worker threads per lane. By default it is this process's share of
   the machine's cores.
@@ -283,13 +290,14 @@ training loop. A few runtime knobs size this machinery:
 - `max_batches_out` is how many finished batches the lanes hold out at once (default 4), which is the size
   of the buffer pool.
 - `io_limit` is the number of concurrent IO requests (default 16).
-- `prefetch` is how many batches are gathered, and mapped, ahead on helper threads.
+- `prefetch` is how many batches are gathered, and passed through `.map` stages, ahead on helper
+  threads (default 2, or 0 when a `.map` stage holds the GIL).
 
-These knobs are fields of a [`forebay.Tuning`][forebay.Tuning], which the output call takes. You can set
-them by hand or measure them for the machine with [`forebay.tune`][forebay.tune]
-([Tuning](tuning.md)).
+These knobs live in a [`forebay.Tuning`][forebay.Tuning], which the output call takes: `io_limit` in its
+`io` section, the others in its `loader` section. Set them by hand or measure them for the machine with
+[`forebay.tune`][forebay.tune] ([Tuning](tuning.md)).
 
-A batch is handed over without the CPU waiting for the GPU. Each batch has a *ready event* recorded on the
+The hand-over never makes the CPU wait for the GPU, so your loop keeps queueing work. Each batch has a *ready event* recorded on the
 stream that produced it. When you read `batch["image"]`, forebay makes **your current CUDA stream wait on
 that event** and returns the tensor zero-copy through DLPack. The loop below therefore queues work behind
 the batch without synchronising. forebay recycles the buffer only after the work queued on it so far is

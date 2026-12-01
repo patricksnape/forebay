@@ -466,7 +466,7 @@ class Dataset:
     def manifest_dir(self) -> str:
         """Return the directory of the dataset's current manifest: its newest committed version.
 
-        Each commit writes its manifest into `_forebay/vNNNNNNNN/` and then the root `_forebay/vNNNNNNNN.arrow`
+        Each commit writes its manifest into `_forebay/vNNNNNNNN-<random>/` and then the root `_forebay/vNNNNNNNN.arrow`
         (only if absent); the newest version is the highest number. Manifests written before versions are in
         `_forebay/` itself. Any Arrow reader opens the tables there (rows.arrow, objects.arrow, ...)."""
         from forebay.tools import _manifest as M
