@@ -75,7 +75,9 @@ pipx run cibuildwheel --platform linux --archs x86_64 --output-dir dist python  
 2. For a dry run, optionally run the workflow by hand (Actions > release > Run workflow). Pull requests
    that touch the release machinery also run it.
 3. Tag and push with `git tag v0.1.0 && git push origin v0.1.0`.
-4. Check the draft GitHub release, then publish it.
+4. When every artefact has built, approve the `pypi` and `crates-io` deployments on the run's page. The uploads
+   wait until you do.
+5. Check the draft GitHub release, then publish it.
 
 ## Switching publishing on
 
@@ -87,5 +89,5 @@ Do this once, before the first release.
   publishing per existing crate. Then add the trusted publisher for workflow `release.yml` and environment
   `crates-io`.
 - **GitHub.** Create the environments `pypi` and `crates-io`, each deployable only from tags matching `v*`,
-  and add required reviewers to gate each upload. Set the repository variables `FOREBAY_PUBLISH_PYPI=true` and
-  `FOREBAY_PUBLISH_CRATES=true`.
+  and add yourself as a required reviewer of each. A release tag then builds and checks everything, and each
+  upload waits for that approval on the run's page.

@@ -1,10 +1,9 @@
 name: release
 # Tag-driven release: push a tag `v<version>` (the root Cargo.toml's [workspace.package] version; PEP 440
 # pre-releases such as v0.1.0rc1 go to PyPI too, where pip installs them only with --pre, but not to crates.io;
-# dev tags such as v0.1.0.dev0 publish nothing: ci/release/check_version.py classifies the tag). Every run builds, tests and checks every artefact;
-# publishing is off until the repository variables are set (Settings > Variables):
-#   FOREBAY_PUBLISH_PYPI=true     wheels + sdist to PyPI (trusted publishing: no token)
-#   FOREBAY_PUBLISH_CRATES=true   the Rust crates to crates.io (trusted publishing)
+# dev tags such as v0.1.0.dev0 publish nothing: ci/release/check_version.py classifies the tag). Every run builds,
+# tests and checks every artefact. Uploads use trusted publishing (no tokens) from the `pypi` and `crates-io`
+# environments, which deploy only from v* tags and wait for a required reviewer's approval.
 # workflow_dispatch runs the same build as a dry run (nothing is published); so does a pull request that touches
 # the release machinery. Wheels are built by cibuildwheel from python/pyproject.toml's [tool.cibuildwheel]: run the
 # same build locally with `pipx run cibuildwheel --platform linux python` (Docker; nothing else to install). Maintainer notes: docs/development/release.md.
@@ -144,7 +143,7 @@ jobs:
 
   pypi:
     needs: [version, sdist, wheels, wheels-windows]
-    if: startsWith(github.ref, 'refs/tags/v') && contains(fromJSON('["final", "pre"]'), needs.version.outputs.channel) && vars.FOREBAY_PUBLISH_PYPI == 'true'
+    if: startsWith(github.ref, 'refs/tags/v') && contains(fromJSON('["final", "pre"]'), needs.version.outputs.channel)
     runs-on: ubuntu-24.04
     environment:
       name: pypi
@@ -162,7 +161,7 @@ jobs:
   # toolkit and native deps to build, which the ci workflow's engine job checks on every commit.
   crates:
     needs: [version, wheels]
-    if: startsWith(github.ref, 'refs/tags/v') && needs.version.outputs.channel == 'final' && vars.FOREBAY_PUBLISH_CRATES == 'true'
+    if: startsWith(github.ref, 'refs/tags/v') && needs.version.outputs.channel == 'final'
     runs-on: ubuntu-24.04
     environment:
       name: crates-io
