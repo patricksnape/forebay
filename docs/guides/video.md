@@ -478,9 +478,9 @@ pipe = (
 | `caption_emb` | Eight caption embeddings with space for 512 rows of 4,096 elements each. Every clip from the same video reads the same caption. |
 | `caption_emb_len` | The number of caption rows delivered for each item, up to 512. Short captions are zero-padded. |
 
-`start` is the clip start in seconds. For feature windows sampled with a frame stride, supply
-`seconds` explicitly. The stored bytes determine the dtype and row shape, so use the values used
-when writing the column. [Priming](../concepts/priming.md) carries these columns into the prepared
+`start` is the presentation time of the clip's first frame, in seconds, and the audio and feature windows
+start there too. For feature windows with a frame stride, give `seconds` explicitly. Forebay reads the stored
+bytes as the dtype and row shape you declare, so declare the ones the column was written with. [Priming](../concepts/priming.md) carries these columns into the prepared
 dataset. The [TalkVerse recipe](../examples/s2v_talkverse.md) combines video, synchronized audio
 and a variable-length caption embedding in a training batch.
 
