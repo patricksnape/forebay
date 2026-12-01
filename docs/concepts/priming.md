@@ -70,8 +70,9 @@ columns side by side, so a column the pipeline skipped would otherwise sit betwe
 patches lane, or a `.python` lane that does not name its columns, primes every column. Pass `columns=` to choose
 them yourself.
 
-The layout follows from that. Rows that are adjacent in the plan are adjacent in the primed dataset, and the primed dataset holds
-only the columns the pipeline reads, so a run of adjacent rows is one byte range covering all of their media.
+The layout follows from that. Rows that are adjacent in the plan are adjacent in the primed dataset, which holds
+only the columns the pipeline reads. A run of adjacent rows is therefore one byte range that covers all of their
+media.
 A training batch is contiguous where its rows are: one range per block of adjacent rows it draws from (with
 [`forebay.Blocks`][forebay.Blocks], for example), and one per item when the plan reads items one by one.
 
@@ -255,8 +256,8 @@ builds the table from the manifest.
 
 ## When it pays
 
-The zoo compares the available loading paths for each entry with its `bench.py`, on one RTX 2060 SUPER with 12 cores: the
-framework's own loader, forebay on the data as it is, and forebay primed with `prime_for` and tuned with
+Each zoo entry's `bench.py` compares three ways of loading its data, on one RTX 2060 SUPER with 12 cores: the
+framework's own loader, forebay on the data as it is, and forebay on data primed with `prime_for` and tuned with
 [`forebay.tune`](tuning.md). The table gives samples per second, from [Performance](../performance/index.md).
 
 | Entry | Forebay as-is | Primed + tuned | What the primed dataset did |
@@ -284,9 +285,9 @@ data is read whole anyway (the tuned-only rows), or where the lane needs source-
 
 - **Disk and time.** The primed copy is written next to the original and holds the transcoded blobs
   (`report.out_bytes`). A dry run reports rows, unique blobs and the source's bytes before you commit, but
-  it does not estimate the output size. The time is the transcodes on a worker pool. For `prime_for` it also
-  includes measuring the codec, the FBZC frame size and the read plan on samples of the data, which took
-  about half a minute on the toy set; each measurement is skipped if you name the value. Lossless FBZC is
+  it does not estimate the output size. The time is the transcodes on a worker pool. For `prime_for`, it also
+  includes measuring the codec, the FBZC frame size and the read plan on samples of the data, which took about half
+  a minute on the toy set. Each measurement is skipped if you give its value yourself. Lossless FBZC is
   larger than JPEG, 58 KB against 8 KB per row on the toy set, and storing output tensors takes about 2.5x
   compact FBZC. For in-memory speed the primed data should fit in the page cache, and `prime_for` prints
   whether the chosen codec's size does.

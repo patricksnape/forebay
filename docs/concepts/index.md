@@ -22,9 +22,9 @@ These pages explain how forebay is put together and the choices you make with it
   GPUs, several experiments per GPU and CPU-only machines, and what each finding or symptom points to.
 - [Memory and caching](memory.md) covers what a pipeline holds in host RAM, GPU memory and the page cache,
   the knobs that size it, and how to budget a container.
-- [Reuse and caching](reuse.md) walks down the levels at which a repeated use of a row gets cheaper, from
-  oversampling in the plan to windows, decoded pools, the page cache and priming, and how to see each one
-  before training.
+- [Reuse and caching](reuse.md) walks through the levels at which a repeated use of a row gets cheaper:
+  oversampling in the plan, windows, decoded pools, the page cache and priming. It shows how to see each one before
+  training.
 
 If you are new to the library, start with [your first pipeline](../getting-started/first-pipeline.md). The
 [guides](../guides/index.md) are organised by data type.

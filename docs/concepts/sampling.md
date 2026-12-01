@@ -87,9 +87,9 @@ forebay.Plan(ds, rows=ds.sql("SELECT _row FROM labels WHERE label < 500"))   # t
 ### The working set
 
 Compiling `where`, `rows` and the weight terms gives every row its expected uses per epoch, one float64
-per row. forebay caches that result, the plan's working set, in `~/.cache/forebay/working`, keyed by those
-plan fields and by the dataset's identity: its manifest files' sizes and times and its annotation set
-versions. A later run of the same plan maps the cached table instead of loading every attribute, and any
+per row. forebay caches that result, the plan's working set, in `~/.cache/forebay/working`. The cache is keyed by
+those plan fields and by the dataset's identity: the sizes and times of its manifest files, and the versions of its
+annotation sets. A later run of the same plan maps the cached table instead of loading every attribute, and any
 change to the dataset or its annotations compiles a new one. Plans whose rule groups by an attribute, and
 plans over units, compile every time.
 

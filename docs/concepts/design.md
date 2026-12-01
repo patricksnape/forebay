@@ -50,7 +50,7 @@ spend almost all their time on overhead:
   request per image delivered 2.3k images/s, and runs of 64 adjacent images per request delivered 8.5k
   ([Choosing settings](performance.md#object-store-s3)).
 - **Overhead caps it again.** More requests in flight hide latency, but each one still costs client CPU and
-  connection work, and the store limits how many it serves: S3 serves about 5,500 GETs per second per prefix
+  connection work. The store also limits how many it serves: S3 serves about 5,500 GETs per second per prefix
   before it throttles.
 - **Many platforms also bill per request.** At S3's price of $0.0004 per 1,000 GETs, reading a 100 TB
   dataset in 16 MB requests costs about $2.50 per epoch in requests. In 64 KB requests it costs about $600.
@@ -143,8 +143,9 @@ above about 4 MiB), which forebay cannot size to a plan.
 
 A primed dataset's media files are self-describing, and forebay still builds a manifest for them. The two do
 different jobs. The media files are storage, read at random from a store. The manifest is the planner's working
-set: every row's byte range and small columns, which every process needs in memory before step 0, because the plan computes the whole order
-(the permutation, which rows share a block because their bytes are adjacent, windows, weights and budgets).
+set: every row's byte range and small columns. Every process needs it in memory before step 0, because the plan
+computes the whole order up front: the permutation, which rows share a block because their bytes are adjacent, the
+windows, the weights and the budgets.
 
 A Lance dataset read in place gets a manifest too. Reading that working set from Lance at start-up would cost
 more than reading the manifest:
@@ -154,9 +155,9 @@ more than reading the manifest:
   machine decompresses it once into a local cache and memory-maps it, so every process on the machine uses
   the same arrays with nothing parsed.
 - **Finding the bytes is Lance's work, done once.** Where a blob's bytes are depends on how Lance stored it,
-  and only Lance's library resolves that. In a test against a store with 20 ms of latency, opening a dataset
-  of 65,000 rows and resolving every blob took 0.16 to 1.0 s, depending on its number of fragments, and
-  building a manifest took about a second and 250 MB per million rows. With a manifest, that cost is paid
+  and only Lance's library resolves that. In a test against a store with 20 ms of latency, opening a dataset of
+  65,000 rows and resolving every blob took 0.16 to 1.0 s, depending on its number of fragments. Building a
+  manifest took about a second and 250 MB per million rows. With a manifest, that cost is paid
   once per dataset version instead of by every process of every job.
 - **One input for every source.** Files, tar shards and TFRecords need a manifest anyway. Giving Lance
   datasets the same one keeps Lance out of the training path: the lanes issue plain ranged reads through

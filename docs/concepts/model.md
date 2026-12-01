@@ -78,8 +78,8 @@ The state names the *next* step. Two further points matter:
 The plan's batch size is the *global* batch. Passing `rank=(size, r)` to the plan makes this process
 rank `r` of `size`. Each rank reads its own contiguous slice of `batch // size` items from every global
 batch, so the batch must be divisible by `size`. The ranks' slices concatenate to the same global batch
-whatever `size` is. A run can therefore be stopped on 8 GPUs and continued on 2, as the previous example
-shows, and an 8-GPU run and a 1-GPU run of the same plan see the same samples in the same global order.
+whatever `size` is. A run can therefore be stopped on 8 GPUs and continued on 2, as the previous example shows. An
+8-GPU run and a 1-GPU run of the same plan also see the same samples in the same global order.
 
 With a torch `DeviceMesh`, [`forebay.data_parallel`][forebay.data_parallel] returns this process's
 `(size, rank)` along the mesh dimensions that shard data. Ranks that differ only along tensor, pipeline or

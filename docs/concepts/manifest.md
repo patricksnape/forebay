@@ -153,7 +153,7 @@ groups, and its manifest keeps their locations as an index rather than as three 
 
 A row's location is its group's object, at the group's first byte plus the row's offset, unless the shared table
 lists the row with a location of its own. Opening the dataset reads about 0.2 bytes per row, instead of 16 bytes
-per row for each blob column, so a dataset of ten billion rows opens with about 2.5 GB of index rather than
+per row for each blob column. A dataset of ten billion rows therefore opens with about 2.5 GB of index, rather than
 160 GB per blob column. A machine, whether it reads a local disk or S3, loads only the parts that hold the rows
 it reads, with one request per million rows.
 

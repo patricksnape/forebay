@@ -50,9 +50,10 @@ The rest of this page follows one loop: measure, change the one thing that binds
 
     Reading it: the loop waited for batches 65% of the time, so the verdict is loader-bound. The 12 decode
     threads were 62% busy, so decode is not saturated. The one finding is to measure this machine's IO
-    knobs, with the line of code that does it. On a real pipeline the findings name the stage that binds:
-    CPU JPEG decode (use more threads, prime smaller, or decode on the GPU), NVDEC (more sessions, shorter
-    GOPs, or hybrid decode), the PCIe link, object-store latency (fewer, larger reads), or a slow `.map`.
+    knobs, with the line of code that does it. On a real pipeline, the findings name the stage that limits it. For
+    CPU JPEG decode, use more threads, prime smaller images, or decode on the GPU. For NVDEC, use more sessions,
+    shorter GOPs or hybrid decode. The limit can also be the PCIe link, object-store latency, which fewer and
+    larger reads address, or a slow `.map`.
     The full description is in [Explain and check](explain.md).
 
 === "Tune"
@@ -142,9 +143,10 @@ is bound by decode. On the benchmark box every JPEG pipeline of the zoo ran with
    ([Images](../guides/images.md#decoding-and-resizing)). The benchmark GPU has no hardware JPEG engine,
    and per-image nvJPEG on it was slower than the CPU decode. The engine of an A100 or H100 is where
    `HARDWARE` should pay, but this repository has not measured it.
-5. **Reuse decoded images.** With oversampling (weights above 1), a window plan with a GPU decoded pool
-   (`forebay.tuning.Image(gpu_pool_mb=)`) keeps decoded images on the GPU and cuts a fresh crop and flip
-   from them, so repeats are not decoded again ([Shuffling](shuffle.md#window-plans), [Memory](memory.md)).
+5. **Reuse decoded images.** With oversampling, where weights are above 1, a window plan with a GPU decoded pool
+   (`forebay.tuning.Image(gpu_pool_mb=)`) keeps decoded images on the GPU. A repeated use cuts a fresh crop and
+   flip from the decoded image, so it is not decoded again ([Shuffling](shuffle.md#window-plans),
+   [Memory](memory.md)).
 
 Before measuring or tuning, warm the cache the way the run will have it, because the sweep measures what it
 reads.
