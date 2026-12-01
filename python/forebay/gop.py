@@ -36,42 +36,49 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class Video:
-    """A video transcode for [`forebay.prime`][forebay.prime]: H.264 with a keyframe every `gop` seconds.
+    """Re-encode a video column as H.264 with a fixed keyframe interval, for [`forebay.prime`][forebay.prime].
 
-    A short GOP cuts decode (a random clip start decodes from the keyframe before it) but costs
-    bytes (more intra frames); see `choose_gop`, which measures the trade-off for the pipeline.
+    The keyframe interval, or GOP, trades decode work for bytes. A clip that starts at a random time is decoded
+    from the keyframe before its start, so a shorter GOP wastes fewer decoded frames, but its extra intra frames
+    make the files larger. [`choose_gop`][forebay.gop.choose_gop] measures that trade for a pipeline's clips.
 
     ```python
     spec = forebay.Video(gop=forebay.Gop.AUTO, pipeline=pipe)    # or gop=0.5 (seconds), short_side=320
-    forebay.prime(src, out, transcode={"media": spec})       # re-encodes media, rebuilds media_index
+    forebay.prime(src, out, transcode={"media": spec})           # re-encodes media, rebuilds its media index
     ```
 
     Args:
-        gop: Keyframe interval: seconds; `forebay.Gop.AUTO` (one GOP for the dataset: `choose_gop` for
-            `pipeline`, default the primed dataset's order pipeline); `forebay.Gop.PER_VIDEO` (one per video:
-            `choose_per_video`, under the same byte budget); `{source row: seconds}`; or `None` (the
-            encoder's own).
-        short_side: The encode's short side at most this many pixels (a smaller video is not scaled up; `None`: kept).
-        crf: Constant-rate-factor quality (lower is better); with NVENC, its constant-quality level.
-        preset: libx264 speed / size preset (`forebay.X264Preset`).
-        encoder: `forebay.Encoder.X264` (CPU) or `forebay.Encoder.NVENC` (GPU encoder, in-process: an NVIDIA GPU).
-        ffmpeg: The ffmpeg program `forebay.Encoder.X264` runs (libx264 is GPL, so forebay never links it: the
-            encode runs in this program). NVENC needs none.
-        candidates: GOPs in seconds that `forebay.Gop.AUTO` and `PER_VIDEO` choose among.
-        budget: Bytes the chosen GOP may cost, as a multiple of the smallest candidate re-encode's
-            (`PER_VIDEO`: of the longest GOP's).
-        sample: Videos of the dataset re-encoded at every candidate GOP to measure them.
-        steps: Steps of the pipeline's planner run over each candidate to count decoded frames.
-        min_starts_per_s: For `align=forebay.Align.KEYFRAME` pipelines clips start only on keyframes, so a
-            GOP also bounds start-point variety: candidates must give at least this many keyframes per
-            second (measured on the encoded sample). `None`: 1.0 for keyframe-aligned pipelines, no
-            constraint otherwise.
-        pipeline: The pipeline whose clips the GOP is chosen for (`None`: the primed dataset's `order`
-            pipeline).
-        workers: Encode threads.
+        gop: The keyframe interval. One of:
+
+            - a number of seconds;
+            - `forebay.Gop.AUTO`, one interval for the dataset, chosen by `choose_gop` for `pipeline`;
+            - `forebay.Gop.PER_VIDEO`, one interval per video, chosen by `choose_per_video` within the same byte
+              budget;
+            - `{source row: seconds}`, an interval for each video;
+            - `None`, the encoder's own keyframe placement.
+        short_side: The encode's short side, at most this many pixels. A smaller video is not scaled up.
+            `None` keeps the source size.
+        crf: The constant rate factor; lower is better quality. With NVENC, its constant-quality level.
+        preset: The libx264 speed and size preset, a `forebay.X264Preset`.
+        encoder: `forebay.Encoder.X264` encodes on the CPU; `forebay.Encoder.NVENC` encodes in-process on an
+            NVIDIA GPU.
+        ffmpeg: The ffmpeg program that runs `forebay.Encoder.X264`. libx264 is GPL-licensed, so Forebay never
+            links it and runs the encode in this program instead. NVENC needs no ffmpeg program.
+        candidates: The intervals, in seconds, that `forebay.Gop.AUTO` and `PER_VIDEO` choose among.
+        budget: The bytes the chosen interval may cost, as a multiple of the smallest candidate re-encode. With
+            `PER_VIDEO`, a multiple of the longest interval's re-encode.
+        sample: The number of videos re-encoded at every candidate interval to measure them.
+        steps: The pipeline steps planned over each candidate to count decoded frames.
+        min_starts_per_s: The fewest keyframes per second a candidate may give, measured on the encoded sample.
+            This matters for pipelines with `align=forebay.Align.KEYFRAME`, whose clips start only on keyframes,
+            so the interval also limits how many distinct starts there are. `None` means 1.0 for keyframe-aligned
+            pipelines and no limit otherwise.
+        pipeline: The pipeline whose clips the interval is chosen for. `None` uses the primed dataset's `order`
+            pipeline.
+        workers: The encode threads.
 
     Raises:
-        TypeError: `encoder`, `preset` or `gop` is of the wrong type (for example a string).
+        TypeError: `encoder`, `preset` or `gop` has the wrong type, for example a string.
     """
 
     gop: "float | Gop | dict[int, float] | None" = Gop.AUTO
@@ -289,16 +296,19 @@ def _write_sample(out: str, paths: Sequence[str], workers: int,
 def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = None, tmpdir: str | None = None,
                endpoint: str | None = None,
                rows: Iterable[int] | None = None, column: str | None = None) -> GopReport:
-    """Measure each candidate GOP on a sample of `pipe`'s dataset and choose one.
+    """Measure each candidate keyframe interval on a sample of the dataset, and choose one for `pipe`.
 
-    Short GOPs cut decode (a random clip start decodes from the keyframe before it; clips spanning
-    several groups decode each from its keyframe) but cost bytes (more intra frames). The trade-off
-    depends on the clips (frames, stride / fps / spread, align) and on the encoder, so it is
-    measured, not modelled: `spec.sample` videos are re-encoded at every candidate GOP with the
-    prime's settings, and the pipeline's own planner (`plan_view(resolve=True)`, exact decoded counts
-    from the media, B-frames it skips included) plans `spec.steps` of the same clips over each. The
-    choice is the cheapest decode (frames x (fixed + pixels): NVDEC cost) whose bytes stay within
-    `spec.budget` x the smallest re-encode's; ties go to the longer GOP.
+    A shorter interval, or GOP, means less decoding: a clip that starts at a random time is decoded from the
+    keyframe before its start, and a clip that spans several groups decodes each from its keyframe. It also
+    means more intra frames, and so more bytes. The balance depends on the clips (their frames, stride, frame
+    rate, spread and alignment) and on the encoder, so Forebay measures it instead of modelling it.
+
+    `spec.sample` videos are re-encoded at every candidate interval with the prime's settings. The pipeline's
+    own planner then plans `spec.steps` of the same clips over each re-encode with `plan_view(resolve=True)`,
+    which counts the decoded frames exactly from the media, including the B-frames the lane skips. The choice is
+    the interval with the cheapest decode, costed as NVDEC costs it (frames multiplied by a fixed cost plus the
+    pixels), among those whose bytes stay within `spec.budget` times the smallest re-encode. A tie goes to the
+    longer interval.
 
     ```python
     report = forebay.choose_gop(pipe, forebay.Video(gop=forebay.Gop.AUTO, pipeline=pipe))   # the table, without priming
@@ -306,20 +316,20 @@ def choose_gop(pipe: "Pipeline", spec: Video | None = None, src: str | None = No
     ```
 
     Args:
-        pipe: A video pipeline (`.video(...)`).
-        spec: The transcode whose candidates, budget and encoder to measure (default `Video()`).
-        src: Dataset to sample (default: `pipe`'s source).
-        tmpdir: Scratch directory for the re-encodes (default: the system temp directory).
-        endpoint: Object-store endpoint (default: the source's).
-        rows: Dataset rows to sample from; a primed dataset passes the rows it writes. Default: all.
-        column: The video column to measure (one of the pipeline's `.video(column=)`); `None`: the first.
+        pipe: A pipeline with a video lane.
+        spec: The transcode whose candidates, budget and encoder to measure. `None` means `Video()`.
+        src: The dataset to sample. `None` means `pipe`'s source.
+        tmpdir: The scratch directory for the re-encodes. `None` means the system's temporary directory.
+        endpoint: The object-store endpoint. `None` means the source's.
+        rows: The dataset rows to sample from; a prime passes the rows it writes. `None` means every row.
+        column: The video column to measure, one of the pipeline's `.video(column=)`. `None` means the first.
 
     Returns:
-        A `GopReport`; its `chosen` is the GOP in seconds.
+        A `GopReport`, whose `chosen` is the chosen interval in seconds.
 
     Raises:
-        ValueError: `pipe` has no video stage.
-        RuntimeError: x264 and `spec.ffmpeg` is not available.
+        ValueError: `pipe` has no video lane.
+        RuntimeError: The encoder is x264 and `spec.ffmpeg` is not available.
     """
     import concurrent.futures as cf
 
@@ -454,31 +464,34 @@ def choose_per_video(pipe: "Pipeline", spec: Video, src_uri: str, rows: Sequence
                      endpoint: str | None = None,
                      clips_per_video: int = 6, column: str | None = None
                      ) -> tuple[PerVideoReport, dict[tuple[float, int], str]]:
-    """Choose one GOP per video.
+    """Choose a keyframe interval for each video, minimising decode work within a byte budget.
 
-    Every video is encoded at the shortest and the longest candidate GOP (probes, kept in `work` for
-    the primed dataset to reuse); the pipeline's planner measures each probe's decode per clip exactly; per
-    video, bytes(g) = a + k / g and decode(g) is linear in g through the two probes (both hold on
-    K400 to ~1%). The allocation minimises sum(uses x decode) with sum(bytes) <= budget x sum(bytes
-    at the longest GOP) (a Lagrangian sweep over the candidates); uses = the plan's expected clips
-    per epoch of each video (weights, units).
+    Every video is encoded twice, at the shortest and at the longest candidate interval. These probe encodes
+    stay in `work`, so the prime can reuse them. The pipeline's planner measures each probe's decode work per
+    clip exactly. Each video is then modelled from its two probes: its bytes as `a + k / g` for interval `g`,
+    and its decode work as linear in `g`. On Kinetics-400 both models hold to about 1%.
+
+    The intervals are allocated to minimise the total decode work, each video's weighted by its uses: the
+    clips per epoch the plan expects from it, after weights and units. The constraint is that the total bytes
+    stay within `spec.budget` times the total at the longest interval. A Lagrangian sweep over the candidates
+    solves it.
 
     Args:
-        pipe: A video pipeline.
-        spec: The transcode (candidates, budget, encoder, workers).
+        pipe: A pipeline with a video lane.
+        spec: The transcode, which gives the candidates, budget, encoder and workers.
         src_uri: The source dataset.
-        rows: Source rows to choose for.
-        work: Scratch directory; the probe encodes stay there.
-        endpoint: Object-store endpoint.
-        clips_per_video: Clips planned per video to measure decode.
-        column: The video column to measure (one of the pipeline's `.video(column=)`); `None`: the first.
+        rows: The source rows to choose intervals for.
+        work: The scratch directory, where the probe encodes stay.
+        endpoint: The object-store endpoint.
+        clips_per_video: The clips planned per video to measure its decode work.
+        column: The video column to measure, one of the pipeline's `.video(column=)`. `None` means the first.
 
     Returns:
-        `(PerVideoReport, probes)`: `probes` maps `(gop, row)` to the path of the probe encode for the
-        prime to reuse.
+        `(report, probes)`, where `report` is a `PerVideoReport` and `probes` maps `(interval, row)` to the path
+        of the probe encode, for the prime to reuse.
 
     Raises:
-        RuntimeError: x264 and `spec.ffmpeg` is not available.
+        RuntimeError: The encoder is x264 and `spec.ffmpeg` is not available.
     """
     import concurrent.futures as cf
 

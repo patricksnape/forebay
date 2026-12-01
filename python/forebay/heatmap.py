@@ -40,31 +40,32 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class Heatmaps:
-    """Gaussian landmark heatmap encoder (HRNet / STAR / RwSa).
+    """Render landmark points as Gaussian heatmaps, as HRNet, STAR and RwSa train with.
 
-    Reads `column` (float32 points `[B, K, 2]`, after the geometric ops) and writes float32
-    `[B, K, H / stride, W / stride]` to `out`, `(H, W)` being the size of the `image` column.
+    The stage reads the points in `column`, float32 `[B, K, 2]` after the geometric ops, and writes float32
+    heatmaps of shape `[B, K, H / stride, W / stride]` to `out`, where `(H, W)` is the size of the `image`
+    column.
 
     Args:
-        sigma: Gaussian sigma in input pixels.
-        stride: Downsampling of the heatmap relative to the image; the image size must be a
-            multiple of it.
-        radius: Extent of each Gaussian, in sigmas.
-        along: Contour stretch factor: points on a contour get sigma `max(sigma, along x the mean
-            spacing to their contour neighbours)` along the local tangent; 0: isotropic.
-        contours: `(closed, point indices)` lists (e.g. a face's jaw, brows, eyes, lips); a point
-            is on at most one contour.
-        snap: Reproduce HRNet / STAR's integer-snapped windows exactly (the peak at an integer
-            pixel, sub-pixel position dropped); `False`: centre each Gaussian on its point.
-            Ignored for points on a contour with `along > 0`.
-        coords: [`forebay.Coords`][forebay.Coords] of the points: `INDEX` (an integer is a pixel
-            centre) or `CONTINUOUS` (centres at +0.5).
-        column: Batch column of the points.
-        image: Batch column whose last two dims give the image `(H, W)`.
-        out: Column the heatmaps are written to.
+        sigma: The Gaussian's standard deviation, in input pixels.
+        stride: The heatmap's downsampling relative to the image. The image's size must be a multiple of it.
+        radius: The extent of each Gaussian, in standard deviations.
+        along: The stretch along contours. A point on a contour gets a standard deviation of
+            `max(sigma, along x the mean spacing to its contour neighbours)` along the contour's local tangent.
+            0 keeps every Gaussian isotropic.
+        contours: `(closed, point indices)` pairs, such as a face's jaw, brows, eyes and lips. A point belongs
+            to at most one contour.
+        snap: Reproduce HRNet's and STAR's integer-snapped windows exactly, with the peak at an integer pixel
+            and the sub-pixel position dropped. With `False`, each Gaussian is centred on its point. Points on a
+            contour with `along > 0` are never snapped.
+        coords: The [`forebay.Coords`][forebay.Coords] of the points: with `INDEX`, an integer is a pixel
+            centre; with `CONTINUOUS`, pixel centres are at +0.5.
+        column: The batch column of the points.
+        image: The batch column whose last two dimensions give the image's `(H, W)`.
+        out: The batch column the heatmaps are written to.
 
     Raises:
-        TypeError: `coords` is a string.
+        TypeError: `coords` is a string rather than a `forebay.Coords`.
     """
     sigma: float = 1.5
     stride: int = 4

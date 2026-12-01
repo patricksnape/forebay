@@ -652,23 +652,24 @@ class UnitTable:
 
 @dataclass(frozen=True)
 class Order:
-    """`Plan.order`: each epoch's units given explicitly, in delivery order, instead of a shuffle and weights.
+    """Give each epoch's samples explicitly, in delivery order, instead of a shuffle and weights. Pass it as `Plan.order`.
 
-    `source` is a fixed sequence (the same every epoch) or a function `source(epoch, rng, attrs)` returning
-    the epoch's sequence. Entries are rows (or, on a plan with `units=`, unit ids: indexes into the
-    `UnitTable`, or the units of `Intervals` / `Windows`); repeats and omissions are allowed. The rest of
-    the plan applies unchanged: steps of `batch` entries, `rank` slices, `last`, resume, `plan_view`.
+    `source` is either a fixed sequence, used for every epoch, or a function `source(epoch, rng, attrs)` that
+    returns each epoch's sequence. The entries are rows. On a plan with `units=`, they are unit ids instead:
+    indexes into the `UnitTable`, or the units of `Intervals` or `Windows`. An entry may repeat, and rows may be
+    left out. The rest of the plan applies unchanged: steps of `batch` entries, the rank slices, `last`, resume
+    and `plan_view`.
 
-    The function must depend only on its arguments: every data-parallel rank calls it on its own, a
-    resumed run calls it again, and lanes call it ahead of the epoch. `rng` is a NumPy generator seeded by
-    `(Plan.seed, epoch)`; `attrs` are the planned units' attributes (`Pipeline.attributes()`, or per unit:
-    `Pipeline.unit_attributes()`, and for a `UnitTable` each unit's video's attributes with the table's
-    `row` / `start` / `end`).
+    The function must depend only on its arguments. Every data-parallel rank calls it independently, a resumed
+    run calls it again, and the lanes call it before the epoch starts. `rng` is a NumPy generator seeded by
+    `(Plan.seed, epoch)`. `attrs` holds the planned units' attributes: those of `Pipeline.attributes()`, or of
+    `Pipeline.unit_attributes()` for units. For a `UnitTable`, each unit carries its video's attributes and the
+    table's `row`, `start` and `end`.
 
     Args:
-        source: The sequence, or the function giving each epoch's.
-        keys: Entries are row keys (the `source` path, or `id`, of each row: [`row_keys`][forebay.row_keys])
-            instead of rows; see `from_keys`.
+        source: The sequence, or the function that returns each epoch's sequence.
+        keys: Read the entries as row keys instead of rows: each row's `source` path or `id`, as given by
+            [`row_keys`][forebay.row_keys]. See `from_keys`.
 
     Examples:
         A curriculum, easy rows first, harder ones added each epoch:

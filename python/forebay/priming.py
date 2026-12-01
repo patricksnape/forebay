@@ -130,33 +130,34 @@ Geometry: TypeAlias = Letterbox | ShortSide | Squash | Whole
 
 @dataclass(frozen=True)
 class Image:
-    """An image transcode for [`forebay.prime`][forebay.prime].
+    """Re-encode an image column for [`forebay.prime`][forebay.prime], optionally scaling it down first.
 
-    Images are scaled (area interpolation; masks nearest) so the short side is at most `short_side`
-    and the long side at most `max_side` (never upscaled), then encoded with `codec`.
+    Each image is scaled so that its short side is at most `short_side` and its long side at most `max_side`,
+    then encoded with `codec`. Images are never scaled up. Images are scaled with area interpolation and masks
+    with nearest neighbour.
 
     ```python
     forebay.Image(forebay.Codec.JPEG, short_side=320, quality=90)
-    forebay.Image(forebay.Codec.FBZC)    # lossless, GPU-decodable
+    forebay.Image(forebay.Codec.FBZC)    # lossless, decodable on the GPU
     ```
 
     Args:
-        codec: `forebay.Codec.JPEG` (lossy), `PNG` or `FBZC` (lossless; masks: PNG only), or `RAW`
-            (a deterministic lane's output tensor; needs `geometry`, which `prime_for` sets).
-        short_side: Scale so the short side is at most this (`None`: no limit).
-        max_side: Scale so the long side is at most this (`None`: no limit).
-        quality: JPEG quality.
-        workers: Transcode worker threads.
-        chunk_kb: FBZC: bytes per independent zstd frame (KiB). Smaller frames give a GPU
-            decompressor (nvCOMP) more parallel work per image; larger ones compress slightly better.
-        geometry: A deterministic image lane's resize, done here instead (`forebay.prime_for` sets it):
-            `Letterbox`, `ShortSide`, `Squash` or `Whole`. Each image is stored at the size the lane
-            would resize it to, with dimensions of the output's parity so the lane's centring offsets
-            are whole pixels; the lane then copies pixels 1:1.
+        codec: `forebay.Codec.JPEG` is lossy. `PNG` and `FBZC` are lossless, and masks support only `PNG`.
+            `RAW` stores a deterministic lane's output tensor and needs `geometry`, which `prime_for` sets.
+        short_side: The largest short side, in pixels. `None` sets no limit.
+        max_side: The largest long side, in pixels. `None` sets no limit.
+        quality: The JPEG quality.
+        workers: The transcode worker threads.
+        chunk_kb: For FBZC, the size of each independent zstd frame, in KiB. Smaller frames give a GPU
+            decompressor (nvCOMP) more parallel work per image; larger frames compress slightly better.
+        geometry: A deterministic image lane's resize, done here instead of at load time: `Letterbox`,
+            `ShortSide`, `Squash` or `Whole`. `forebay.prime_for` sets it. Each image is stored at the size the
+            lane would resize it to, with dimensions of the same parity as the output so that the lane's
+            centring offsets are whole pixels, and the lane then copies pixels one to one.
 
     Raises:
-        TypeError: `codec` is not a `forebay.Codec` (for example a string), or `geometry` is not one of
-            the four geometries.
+        TypeError: `codec` is not a `forebay.Codec`, for example a string, or `geometry` is not one of the four
+            geometries.
         ValueError: `codec` is `RAW` without `geometry`.
     """
 
@@ -346,14 +347,19 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
          rows: Iterable[int] | None = None,
          tmpdir: str | None = None, verify: int = 0, workers: int | None = None, passes: int | None = None, *,
          _shard_only: bool = False) -> PrimeReport:
-    """Prime a dataset view into Arrow media files laid out for how it is read.
+    """Write a copy of a dataset laid out for the order in which it will be read.
 
-    `OUT/data/` holds the media as Arrow IPC files: rows in the order they are read, `group_rows` per record
-    batch, each column of a batch one contiguous range; a blob several rows use is stored once, at its
-    first use. The work runs as shards (`forebay.priming.shard`, `run`, `commit`), one media file each; running
-    `prime` again with the same arguments resumes, skipping the shards already written. `OUT/_forebay` is the logical manifest: the rows in the new order, their scalar columns and kinds, and `source_row`
-    (each row's row in the original dataset; `forebay.source_rows` maps `batch["row"]` back).
-    Transcodes run on a worker pool.
+    The media go to `OUT/data/` as Arrow IPC files. Rows are stored in the order they are read, `group_rows` to
+    a record batch, and each column of a batch is one contiguous byte range, so neighbouring reads become one
+    request. A blob that several rows use is stored once, at its first use.
+
+    `OUT/_forebay` holds the manifest: the rows in their new order, their scalar columns and kinds, and
+    `source_row`, each row's index in the original dataset. Use `forebay.source_rows` to map `batch["row"]`
+    back to the original rows.
+
+    The work runs as shards, one media file each (see `forebay.priming.shard`, `run` and `commit`), and the
+    transcodes run on a worker pool. Running `prime` again with the same arguments resumes it, skipping the
+    shards already written.
 
     ```python
     report = forebay.prime("sintel-index/", "sintel-primed/", order="scene",
@@ -361,39 +367,41 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
     ```
 
     Args:
-        src: The dataset to prime: a URI or `forebay.Dataset` (or `Pack`).
-        out: Output directory, or `s3://` prefix in the same endpoint.
-        order: Row order of the primed dataset: `forebay.PrimeOrder.STORAGE`, an attribute (column) name to group by
-            (e.g. `"scene"`), a permutation of the row indices, or a `Pipeline` (its epoch-0
-            first-use order).
-        columns: Blob columns to prime (default: all of the source's).
-        transcode: Column to `forebay.Image` or `forebay.Video` transcode. Columns not listed are copied
-            byte for byte. A video column needs its `<column>_index` column; it is rebuilt.
-        group_rows: Rows per row group: a group's values of each column are one contiguous range. Match it to
-            the plan's read unit (`forebay.Blocks(b)`: b; one row per read: 1); `prime_for` does.
-        file_mb: Size of each media file, MiB (about; files end on a row group).
-        dry_run: Only return the cost report (rows, unique blobs, bytes vs the source, duplication);
-            write nothing.
-        endpoint: Object-store endpoint for `s3://` sources and outputs (default: the source's).
-        rows: Prime only these dataset rows (in `order`). Default: all.
-        tmpdir: Scratch directory for video encodes and manifests (default: the system temp
-            directory).
-        verify: Decode this many sampled rows from the source and the primed dataset and compare them (bytes for
-            untouched columns, pixels for lossless transcodes, PSNR for lossy ones); see
-            `PrimeReport.verify`. 0: skip.
-        workers: Transcode pool size (default: the largest spec's `workers`).
-        passes: 1 reads each shard's blobs from the source; 2 first reads the source in storage order and stages
-            the transcoded blobs by destination shard (`forebay.priming.shard`). `None`: chosen from the source's
-            measured latency and bandwidth (always 1 for a local source).
+        src: The dataset to prime: a URI, a `forebay.Dataset` or a `Pack`.
+        out: The output directory, or an `s3://` prefix at the same endpoint.
+        order: The row order of the primed dataset. One of `forebay.PrimeOrder.STORAGE`; an attribute name to
+            group rows by, such as `"scene"`; a permutation of the row indices; or a `Pipeline`, whose epoch-0
+            order of first use is taken.
+        columns: The blob columns to prime. `None` primes all of the source's.
+        transcode: A `forebay.Image` or `forebay.Video` transcode for each column that should be re-encoded.
+            Other columns are copied byte for byte. A video column needs its `<column>_index` column, which is
+            rebuilt.
+        group_rows: The rows per row group, whose values of each column form one contiguous range. Match it to
+            the plan's read unit: `b` for `forebay.Blocks(b)`, or 1 when each row is read on its own.
+            `prime_for` sets it for you.
+        file_mb: The target size of each media file, in MiB. A file always ends on a row group boundary.
+        dry_run: Return the cost report (rows, unique blobs, bytes against the source, duplication) and write
+            nothing.
+        endpoint: The object-store endpoint for `s3://` sources and outputs. `None` means the source's.
+        rows: Prime only these dataset rows, in `order`. `None` primes every row.
+        tmpdir: The scratch directory for video encodes and manifests. `None` means the system's temporary
+            directory.
+        verify: The number of sampled rows to decode from both the source and the primed dataset and compare:
+            bytes for copied columns, pixels for lossless transcodes and PSNR for lossy ones. The result is in
+            `PrimeReport.verify`. 0 skips the check.
+        workers: The size of the transcode pool. `None` uses the largest spec's `workers`.
+        passes: With 1, each shard reads its blobs from the source. With 2, a first pass reads the source in
+            storage order and stages the transcoded blobs by destination shard (`forebay.priming.shard`), which
+            suits sources with high latency. `None` chooses from the source's measured latency and bandwidth,
+            and always chooses 1 for a local source.
 
     Returns:
         A `PrimeReport`.
 
     Raises:
-        TypeError: A `transcode` value is not an `forebay.Image` or `forebay.Video`, or an option is a
-            string.
-        ValueError: `order` is not a permutation or a known column, an `forebay.Image` targets a column
-            that is not an image or mask, a video column has no media index, or `out` is a URL.
+        TypeError: A `transcode` value is not a `forebay.Image` or `forebay.Video`, or an option is a string.
+        ValueError: `order` is not a permutation or a known column, a `forebay.Image` targets a column that is
+            not an image or mask, a video column has no media index, or `out` is a URL.
     """
     out = location(out)
     from forebay import Pipeline

@@ -106,23 +106,25 @@ def to_device_many(items: Sequence[tuple[npt.ArrayLike, torch.dtype]], dev: str 
 
 @dataclass(frozen=True)
 class RandomScaleCrop:
-    """Random rescale, then random crop to `size` (RAFT's FlowAugmentor spatial transform).
+    """Rescale each sample randomly, then crop it to `size` at a random position, as RAFT's FlowAugmentor does.
 
-    The scale is `2^U(lo, hi)` with probability `p`; with probability `stretch_p` each axis also
-    gets its own stretch `2^U(-stretch, stretch)`. The scaled size is clamped to at least
-    `size + margin` per axis, then a crop of `size` is taken at a uniform random origin. Flips
-    ([`forebay.HFlip`][forebay.HFlip], [`forebay.VFlip`][forebay.VFlip]) apply after the resize and before the crop. Every
-    target column is transformed by its role (see the `forebay.geometric` module docstring); vector
-    fields are scaled by the drawn factors, not the rounded sizes.
+    With probability `p`, the sample is scaled by `2^U(lo, hi)` on both axes. With probability `stretch_p`,
+    each axis is also stretched on its own, by `2^U(-stretch, stretch)`. The scaled size is then raised, if
+    needed, to at least `size + margin` on each axis, and a crop of `size` is taken at a uniformly random
+    origin. Flips ([`forebay.HFlip`][forebay.HFlip] and [`forebay.VFlip`][forebay.VFlip]) apply after the resize
+    and before the crop.
+
+    Every target column is transformed by its role, as described in the `forebay.geometric` module. A vector
+    field's values are scaled by the drawn factors, not by the ratio of the rounded sizes.
 
     Args:
-        size: Output `(height, width)` in pixels.
-        scale: `(lo, hi)` exponent range of the isotropic scale `2^U(lo, hi)`; `(-0.2, 0.6)` is
-            RAFT's default.
-        stretch: Per-axis stretch exponent: each axis is multiplied by `2^U(-stretch, stretch)`.
-        stretch_p: Probability of applying the per-axis stretch.
-        p: Probability of rescaling at all; otherwise the scale is 1 (the crop still happens).
-        margin: Pixels the scaled size must exceed `size` by (so a crop always fits).
+        size: The output `(height, width)`, in pixels.
+        scale: `(lo, hi)`: the range of the exponent of the scale applied to both axes. RAFT's default is
+            `(-0.2, 0.6)`.
+        stretch: The largest exponent of the per-axis stretch.
+        stretch_p: The probability of stretching the axes separately.
+        p: The probability of rescaling at all. Otherwise the scale is 1, and the crop still happens.
+        margin: The pixels by which the scaled size must exceed `size`, so that a crop always fits.
     """
     size: tuple[int, int]
     scale: tuple[float, float] = (-0.2, 0.6)
@@ -768,23 +770,27 @@ def apply_reference(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[s
 
 def crop_points(points: npt.ArrayLike, crop: npt.ArrayLike, size: int | Sequence[int], coords: Coords = Coords.INDEX,
                 flip: npt.ArrayLike | None = None) -> F64:
-    """Place points of a source image into a lane's output.
+    """Map points from a source image into the coordinates of a lane's output.
+
+    Use it to move landmarks or keypoints given in source pixels into the cropped and resized image that a
+    lane delivered, using the crop rectangle and flips the lane reports.
 
     Args:
         points: Points `(..., n, 2)` as `(x, y)` in source pixels.
-        crop: `(..., 4)` source rectangle `(x, y, w, h)` the output covers, as lanes report it
-            (`batch["crop"]`, continuous coordinates); a 3-wide `(x, y, side)` square also works.
-        size: The output side, or `(h, w)`.
-        coords: [`forebay.Coords.INDEX`][forebay.Coords]: pixel-index points (an integer is a pixel
-            centre: 300W, WFLW, STAR, COCO keypoints), in and out; `CONTINUOUS`: pixel centres at
-            +0.5 (boxes, polygons).
-        flip: `(...)` bool, the item was mirrored (`batch["flip"]`); `None`: no flips.
+        crop: `(..., 4)`: the source rectangle `(x, y, w, h)` that the output covers, in continuous
+            coordinates, as lanes report it in `batch["crop"]`. A square `(x, y, side)` with three values also
+            works.
+        size: The output's side, or its `(h, w)`.
+        coords: The coordinate convention, used for both input and output. With
+            [`forebay.Coords.INDEX`][forebay.Coords], an integer is a pixel centre, as in 300W, WFLW, STAR and
+            COCO keypoints. With `CONTINUOUS`, pixel centres are at +0.5, as for boxes and polygons.
+        flip: `(...)` booleans: whether each item was mirrored, as in `batch["flip"]`. `None` means no flips.
 
     Returns:
         float64 points `(..., n, 2)` in the output, in the same `coords` convention.
 
     Raises:
-        TypeError: `coords` is a string.
+        TypeError: `coords` is a string rather than a `forebay.Coords`.
     """
     import numpy as np
 
@@ -805,16 +811,16 @@ def crop_points(points: npt.ArrayLike, crop: npt.ArrayLike, size: int | Sequence
 
 def crop_boxes(boxes: npt.ArrayLike, crop: npt.ArrayLike, size: int | Sequence[int],
                flip: npt.ArrayLike | None = None) -> F64:
-    """Place xyxy boxes of a source image into a lane's output.
+    """Map `(x0, y0, x1, y1)` boxes from a source image into the coordinates of a lane's output.
 
-    Continuous coordinates (see [`crop_points`][forebay.geometric.crop_points]); a flipped box's
-    `x0` / `x1` swap.
+    The boxes use continuous coordinates, as described in [`crop_points`][forebay.geometric.crop_points]. For a
+    mirrored item, each box's `x0` and `x1` are swapped back into order.
 
     Args:
-        boxes: xyxy boxes `(..., n, 4)` in source pixels.
-        crop: `(..., 4)` source rectangle `(x, y, w, h)` the output covers (`batch["crop"]`).
-        size: The output side, or `(h, w)`.
-        flip: `(...)` bool, the item was mirrored (`batch["flip"]`); `None`: no flips.
+        boxes: Boxes `(..., n, 4)` as `(x0, y0, x1, y1)` in source pixels.
+        crop: `(..., 4)`: the source rectangle `(x, y, w, h)` that the output covers, as in `batch["crop"]`.
+        size: The output's side, or its `(h, w)`.
+        flip: `(...)` booleans: whether each item was mirrored, as in `batch["flip"]`. `None` means no flips.
 
     Returns:
         float64 xyxy boxes `(..., n, 4)` in the output.

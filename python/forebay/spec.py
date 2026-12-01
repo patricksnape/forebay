@@ -80,12 +80,13 @@ _FUNCS = {"abs": np.abs, "isnan": np.isnan}
 
 
 def where_mask(expr: str, attrs: AttrsLike) -> NDArray:
-    """Rows satisfying a `where` expression.
+    """Return which rows satisfy a `where` expression.
 
-    Names are attributes; categories compare by their names (`subject == 'S01'`) or codes; `x in ['a', 'b']`;
-    `'rare' in tags` for tags; `abs()`, `isnan()`. Comparisons, `and` / `or` / `not`, `in` and arithmetic are
-    allowed. A missing number (NaN) fails every comparison but `!=`. The expression is compiled to SQL
-    (`where_sql`) and run by DataFusion, forebay's SQL engine.
+    The names in the expression are attributes. A category compares by its name, as in `subject == 'S01'`, or by
+    its code. Membership is written `x in ['a', 'b']`, and a tag test `'rare' in tags`. The expression may use
+    comparisons, `and`, `or`, `not`, `in`, arithmetic, `abs()` and `isnan()`. A missing number (NaN) fails
+    every comparison except `!=`. The expression is compiled to SQL by `where_sql` and run by DataFusion,
+    Forebay's SQL engine.
 
     Args:
         expr: The expression.
