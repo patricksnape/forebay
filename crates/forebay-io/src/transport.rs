@@ -658,8 +658,37 @@ pub struct FileTransport {
     root: std::path::PathBuf,
     direct: bool,
     nowait_ok: Arc<std::sync::atomic::AtomicBool>,
-    files: std::sync::Mutex<std::collections::HashMap<Arc<str>, Arc<OpenFile>>>,
+    /// Open files by object, at most `open_cap()` of them: a folder of a million images would otherwise keep a
+    /// million descriptors open. The oldest is closed first; a read in flight holds its own `Arc`, so closing it
+    /// here never closes it under the read.
+    files: std::sync::Mutex<OpenFiles>,
     stats: Arc<FileStats>,
+}
+
+#[derive(Default)]
+struct OpenFiles {
+    by_object: std::collections::HashMap<Arc<str>, Arc<OpenFile>>,
+    order: std::collections::VecDeque<Arc<str>>,
+}
+
+/// The most files a transport keeps open: an eighth of the process's descriptor limit (several transports and
+/// the rest of the process share it), within 64 to 4096.
+fn open_cap() -> usize {
+    static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| {
+        #[cfg(unix)]
+        {
+            let mut lim = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: getrlimit writes one rlimit struct we own.
+            if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } == 0 {
+                return ((lim.rlim_cur / 8) as usize).clamp(64, 4096);
+            }
+        }
+        1024
+    })
 }
 
 impl FileTransport {
@@ -689,7 +718,7 @@ impl FileTransport {
 
     fn open(&self, object: &Arc<str>) -> Result<Arc<OpenFile>, Error> {
         let mut m = self.files.lock().unwrap();
-        if let Some(f) = m.get(object) {
+        if let Some(f) = m.by_object.get(object) {
             return Ok(f.clone());
         }
         let path = self.root.join(&**object);
@@ -708,7 +737,16 @@ impl FileTransport {
             None
         };
         let f = Arc::new(OpenFile { buffered, direct });
-        m.insert(object.clone(), f.clone());
+        while m.by_object.len() >= open_cap() {
+            match m.order.pop_front() {
+                Some(old) => {
+                    m.by_object.remove(&old);
+                }
+                None => break,
+            }
+        }
+        m.by_object.insert(object.clone(), f.clone());
+        m.order.push_back(object.clone());
         Ok(f)
     }
 }
@@ -1355,5 +1393,33 @@ mod crt_impl {
                 }
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod open_file_cap_tests {
+    use super::*;
+
+    #[test]
+    fn open_files_stay_under_the_cap() {
+        let dir = std::env::temp_dir().join(format!("forebay-open-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let n = open_cap() + 50;
+        for i in 0..n {
+            std::fs::write(dir.join(format!("{i}.bin")), [i as u8; 16]).unwrap();
+        }
+        let t = FileTransport::new(&dir);
+        for i in 0..n {
+            t.open(&Arc::from(format!("{i}.bin").as_str())).unwrap();
+        }
+        let m = t.files.lock().unwrap();
+        assert_eq!(m.by_object.len(), open_cap());
+        assert_eq!(m.order.len(), open_cap());
+        assert!(
+            !m.by_object.contains_key("0.bin")
+                && m.by_object.contains_key(format!("{}.bin", n - 1).as_str())
+        );
+        drop(m);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

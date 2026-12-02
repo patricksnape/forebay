@@ -16,6 +16,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- Reading a dataset of many local files no longer keeps every file open. A pipeline over more distinct files than
+  the process's descriptor limit (65,536 by default under systemd) failed with "Too many open files" partway through
+  its first epoch; each file transport now keeps at most an eighth of the limit open, up to 4,096.
 - Audio resampling (the audio lane and clip audio in the video lane) computes its filter taps once per rate pair
   instead of at every output sample: a 4-second 48 kHz clip resamples about 25 times faster, so clip audio holds
   the NVDEC session's worker for milliseconds rather than a fifth of a second. The output is unchanged to within
