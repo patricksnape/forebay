@@ -47,27 +47,10 @@ ZOO_SMALL = {
 
 
 V = str(VOLS)                                    # the Volume itself (network store: the S3 stand-in)
-ZOO_ALL = {   # = ~/.cache/claude-scratch/zoo-prof/run.sh, ordered by value (CPU-JPEG group, GPU/PCIe group, video, rest)
-    "image_cls_timm": [f"{S}/datasets/in500/train/folder", f"{S}/datasets/zoo/in500-index", f"{S}/datasets/zoo/in500-cls-primed3"],
-    "clip_wds": ZOO_SMALL["clip_wds"],
-    "metric_learning": [f"{S}/datasets/in500/train/folder", f"{S}/datasets/zoo/in500-index", f"{S}/datasets/zoo/in500-ml-primed3"],
-    "detection_lvis": [f"{S}/datasets/zoo/lvis-val2017"],
-    "detection_yolo": [f"{S}/datasets/zoo/lvis-val2017", f"{S}/datasets/zoo/lvis/lvis_v1_val.json", f"{S}/datasets/zoo/yolo-lvis"],
-    "sd_kohya": [f"{S}/datasets/zoo/kohya-lvis"],
-    "landmarks_rwsa": ZOO_SMALL["landmarks_rwsa"],
-    "flow_raft": [f"{S}/datasets/flow/sintel", f"{S}/roofline-sintel", f"{S}/datasets/zoo/sintel-raft-primed2"],
-    "medical_monai": [f"{S}/datasets/medical/Task09_Spleen", f"{S}/datasets/zoo"],
-    "video_multiview": ZOO_SMALL["video_multiview"],
-    "faces_star": [f"{S}/datasets/body/w7/lance", f"{S}/datasets/body/w7"],
-    "lerobot_pusht": ZOO_SMALL["lerobot_pusht"],
-    "asr_lhotse": [f"{S}/datasets/librispeech/lance-train-clean-100", f"{S}/datasets/librispeech"],
-    "av2_cbgs": [f"{S}/datasets/zoo/av2-index"],
-    "ava256": [f"{S}/datasets/zoo/ava256/20230405--1635--AAN112/decoder", f"{S}/datasets/zoo/ava256-index",
-               f"{S}/datasets/zoo/ava256-baked"],
-    "cinic10_lance": [f"{S}/datasets/lance-recipes/cinic/test.lance", f"{S}/datasets/lance-recipes/cinic/bake"],
-    "flickr8k_clip": [f"{S}/datasets/lance-recipes/flickr8k/flickr8k.lance", f"{S}/datasets/lance-recipes/flickr8k/bake"],
-    "s2v_talkverse": [f"{S}/datasets/zoo/s2v_talkverse6", f"{S}/ext/TalkVerse", f"{S}/datasets/zoo/s2v_talkverse6-primed"],
-}
+sys.path.insert(0, ZOO)
+import entries as _entries  # noqa: E402  (zoo/entries.py: the one list of entries and their arguments)
+
+ZOO_ALL = {name: _entries.args(name, S) for name in _entries.ENTRIES}
 ZOO_REMOTE = {   # read straight from the Volume (no local copy)
     "clip_wds": [f"{V}/datasets/zoo/coco-wds", f"{V}/datasets/zoo/coco-wds-baked"],
     "video_multiview": [f"{V}/datasets/k400/val320g05", f"{V}/datasets/zoo/k400-g05-index", f"{V}/datasets/k400/lance/val320g05"],

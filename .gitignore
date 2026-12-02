@@ -13,3 +13,4 @@ site/
 
 # CI caches (the release workflow unpacks the native dependencies here)
 .cache/
+zoo-runs/
