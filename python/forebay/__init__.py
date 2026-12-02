@@ -3600,8 +3600,11 @@ class Pipeline:
         if im.crop is Crop.SHORT_EDGE:
             assert im.crop_resize is not None  # (set from short_edge=)
             a = self.attributes()
+            # (read once: attributes() rebuilds every attribute each call, ~3 ms on LVIS, and per batch it capped
+            # the lane near 3k images/s at batch 16)
+            se_w, se_h = np.asarray(a["width"]), np.asarray(a["height"])
             kw.update(crop_mode="short_edge", short_edge=(list(im.crop_resize[:-2]), im.crop_resize[-2], im.crop_resize[-1]),
-                      item_sizes=[(int(x), int(y)) for x, y in zip(a["width"], a["height"])])
+                      item_sizes=[(int(x), int(y)) for x, y in zip(se_w, se_h)])
         elif im.crop is not Crop.RANDOM_RESIZED:
             kw.update(crop_mode=im.crop.value, crop_resize=None if im.crop_resize is None else list(im.crop_resize),
                       letterbox=im.letterbox)
@@ -3647,10 +3650,9 @@ class Pipeline:
                 batch["bucket"] = int(self._image_buckets()[int(rows[0])])
             if im.crop is Crop.SHORT_EDGE:
                 assert im.crop_resize is not None  # (set from short_edge=)
-                a = self.attributes()
                 r = np.asarray(rows, np.int64)
                 batch["image_size"] = lib.host(short_edge_sizes(
-                    self.plan.seed, positions, a["width"][r], a["height"][r], im.crop_resize[:-2], im.crop_resize[-2]),
+                    self.plan.seed, positions, se_w[r], se_h[r], im.crop_resize[:-2], im.crop_resize[-2]),
                     "int64")
             self._state["step"] = step + 1
             self._state["position"] = end_position
