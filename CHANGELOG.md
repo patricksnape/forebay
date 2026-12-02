@@ -20,7 +20,8 @@ All notable changes to forebay are recorded here. The format follows
 
 - The image lane with `crop=forebay.Crop.SHORT_EDGE` rebuilt every dataset attribute on each batch to report its
   `image_size` (about 3 ms per batch on LVIS), which capped detection pipelines near 3k images/s at batch 16 on any
-  machine. It reads the image sizes once: LVIS as-is 2,693 -> 4,328 images/s, primed 3,151 -> 5,968.
+  machine. It reads the image sizes once. On the A100, LVIS as-is went from 3,137 to 7,532 images/s and primed + tuned from
+  2,727 to 9,740, both now limited by the CPU cores.
 - Reading a dataset of many local files no longer keeps every file open. A pipeline over more distinct files than
   the process's descriptor limit (65,536 by default under systemd) failed with "Too many open files" partway through
   its first epoch; each file transport now keeps at most an eighth of the limit open, up to 4,096.

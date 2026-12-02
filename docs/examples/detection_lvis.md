@@ -38,15 +38,15 @@
 | box / polygon transform vs detectron2 | | equal to 6e-5 px (1,353 polygons) |
 
 ## Throughput
-The workload is repeat-factor sampling with aspect grouping at batch 16. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is repeat-factor sampling with aspect grouping at batch 16. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-40GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
-| detectron2 mapper (workers 12) | 806/s |  | 2.2 GB | 0.2 GB | 0.95 s |
-| forebay as-is (JPEGs in place) | 3,137/s | x3.9 | 1.0 GB | 0.7 GB | 0.41 s |
-| forebay primed + tuned | 2,727/s | x3.4 | 1.0 GB | 0.3 GB | 0.24 s |
+| detectron2 mapper (workers 12) | 851/s |  | 1.9 GB | 0.1 GB | 0.97 s |
+| forebay as-is (JPEGs in place) | 7,532/s | x8.9 | 1.0 GB | 0.8 GB | 0.38 s |
+| forebay primed + tuned | 9,740/s | x11.4 | 1.0 GB | 0.8 GB | 0.40 s |
 
-Neither the cores (8 of 16) nor the GPU (24%) is saturated: the short-edge resize costs about 5 ms per batch whatever the batch holds, so at batch 16 it caps the loader near 3k images/s on any machine (batch 32 reaches about 4k). COCO's images are mostly smaller than the 800-pixel short side, so priming stores them at about their size and has little to gain; the tuned primed run is slightly slower than as-is here.
+The cores set the pace: decoding the JPEGs at full size keeps all 16 busy, while the GPU is at 56% as-is and 75% primed. COCO's images are mostly smaller than the 800-pixel short side, so priming stores them at about their size, and it gains less here (+29%) than in entries whose training resolution is smaller than their images.
 
 ## Caveats
 - Polygons move with the image but are not rasterised. Masks are the model's job.

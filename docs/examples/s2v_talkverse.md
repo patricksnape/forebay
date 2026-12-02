@@ -53,19 +53,19 @@ which includes the rounding of the re-encode; the audio and the embeddings are u
 ## Throughput
 The batch size is 1, TalkVerse's training batch. Everything is delivered on the GPU, and the clip is converted
 to float in [0, 1], as TalkVerse delivers it. Figures are clips/s in steady state, the median of alternating
-runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the
+runs, on an A100-SXM4-40GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the
 page cache. [Performance](../performance/index.md) describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
-| TalkVerse dataset (3 workers) | 0.58/s |  | 23.4 GB | 3.6 GB | 5.18 s |
-| forebay (NVDEC) | 7.64/s | x13.1 | 0.3 GB | 8.4 GB | 0.40 s |
-| forebay (CPU) | 8.19/s | x14.0 | 0.3 GB | 3.9 GB | 0.49 s |
-| forebay primed (NVDEC) | 7.76/s | x13.3 | 0.3 GB | 7.2 GB | 0.36 s |
-| forebay primed (CPU) | 8.71/s | x14.9 | 0.3 GB | 3.8 GB | 0.48 s |
+| TalkVerse dataset (3 workers) | 0.60/s |  | 22.8 GB | 2.9 GB | 6.86 s |
+| forebay (NVDEC) | 7.33/s | x12.1 | 0.3 GB | 8.0 GB | 0.38 s |
+| forebay (CPU) | 6.98/s | x11.6 | 0.2 GB | 4.9 GB | 0.57 s |
+| forebay primed (NVDEC) | 7.57/s | x12.5 | 0.3 GB | 6.9 GB | 0.38 s |
+| forebay primed (CPU) | 7.41/s | x12.3 | 0.2 GB | 5.0 GB | 0.57 s |
 
 Decoding sets the pace: one NVDEC session, or the CPU decoders. The bench keeps NVDEC at one session, which
-is what fits an 8 GB GPU with these clips; on the A100 the NVDEC path takes 8.4 GB of VRAM.
+is what fits an 8 GB GPU with these clips; on the A100 the NVDEC path takes 8.0 GB of VRAM.
 
 Priming barely changes the figures here. The stand-in videos are already 720p, and every bucket needs all of
 their pixels, so `prime_for` keeps them at their size and only re-encodes them with a keyframe interval
@@ -81,7 +81,7 @@ the float copy of each clip, 1.5 GB, fragments PyTorch's allocator until the dec
   cutoff of 0.99, rolls off from about 6 kHz. forebay's, with 16 zero crossings, keeps the band up to 8 kHz.
 - A 145-frame clip at 720p takes about 400 MB as uint8 on the GPU, and the NVDEC path holds several such
   buffers. On an 8 GB GPU, use `decode=forebay.VideoDecode.CPU`, or NVDEC with
-  `forebay.tuning.Video(sessions=1)`. The default, hybrid decode with 3 sessions, runs out of memory. A decoder
+  `forebay.tuning.Video(sessions=1)`. The default, hybrid decode with at least 3 sessions, runs out of memory. A decoder
   that cannot allocate its memory stops the pipeline and reports why; a clip that fails to decode is counted
   in `batch["failures"]`.
 - AAC audio encoded with perceptual noise substitution decodes differently in every decoder, because the

@@ -36,4 +36,4 @@ is. "Primed + tuned" is forebay after [`prime_for`][forebay.prime_for] and [`tun
 | [ava256](ava256.md) | AVA-256 SingleCaptureDataset | AVIF decode, zip members in place, tensor columns | x35.3 / x141.6 |
 | [detection_yolo](detection_yolo.md) | ultralytics Mosaic + RandomPerspective + RandomHSV + RandomFlip | [`Pipeline.mosaic`][forebay.Pipeline.mosaic], [`source_rows`][forebay.source_rows] | x2.0 / x5.4 |
 
-The video_multiview as-is figure is below the canonical loader: forebay's three NVDEC sessions leave the A100's five engines half busy. The decoded pool comes close, and the hybrid path is 1.8x faster than decord.
+The video_multiview as-is figure is below the canonical loader: without the decoded pool, forebay decodes each view's clip. With the pool it is 1.2x faster than decord, and the hybrid path 1.7x.

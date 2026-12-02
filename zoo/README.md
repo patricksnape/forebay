@@ -54,17 +54,17 @@ first, but at least 10 batches.
 | image_cls_timm (ImageNet-500, RandAugment + erasing + mixup) | 2,069/s (timm DataLoader (workers 12)) | 15,102/s (x7.3) | 29,179/s (x14.1) (forebay primed + tuned) |
 | clip_wds (COCO wds, B 256) | 1,578/s (open_clip wds (workers 12)) | 7,419/s (x4.7) | 23,300/s (x14.8) (forebay primed + tuned) |
 | metric_learning (ImageNet-500, 64 x 4, B 256) | 2,615/s (PML + ImageFolder (workers 12)) | 28,986/s (x11.1) | 33,014/s (x12.6) (forebay primed + tuned) |
-| detection_lvis (RFS + aspect grouping, B 16) | 806/s (detectron2 mapper (workers 12)) | 3,137/s (x3.9) | 2,727/s (x3.4) (forebay primed + tuned) |
+| detection_lvis (RFS + aspect grouping, B 16) | 851/s (detectron2 mapper (workers 12)) | 7,532/s (x8.9) | 9,740/s (x11.4) (forebay primed + tuned) |
 | sd_kohya (COCO + LVIS tags, 13 buckets, B 8) | 606/s (kohya dataset (workers 12)) | 5,635/s (x9.3) | 6,369/s (x10.5) (forebay primed + tuned) |
 | landmarks_rwsa (WFLW faces, 256^2 + 98 heatmaps, B 32) | 988/s (RwSa AlignmentDataset, heatmaps + edge maps (workers 12)) | 19,107/s (x19.3) | 20,933/s (x21.2) (forebay tuned) |
 | cinic10_lance (CINIC-10 Lance test split, B 64; machine under load) | 14,671/s (recipe (Lance take + PIL, workers 12)) | 59,696/s (x4.1) | 61,635/s (x4.2) (forebay primed + tuned) |
 | flickr8k_clip (Flickr8k Lance, 128 x 128 + bert-base-cased, B 32; machine under load) | 1,216/s (recipe (Lance take + OpenCV, workers 12)) | 8,972/s (x7.4) | 10,402/s (x8.6) (forebay primed + tuned) |
 | flow_raft (Sintel pairs + flow, B 6) | 108/s (RAFT FlowDataset (workers 12)) | 1,200/s (x11.1) | 1,612/s (x14.9) (forebay primed + tuned) |
 | medical_monai (MSD spleen, 96^3 x 4 per volume, B 8) | 29/s (MONAI CacheDataset (workers 8)) | 2,163/s (x74.3) | 1,906/s (x65.5) (forebay + window plan) |
-| video_multiview (K400 val, 5 clips x 3 crops) | 574/s (mmaction-style decord (workers 12)) | 200/s (x0.3) | 1,058/s (x1.8) (forebay ingested + pool + hybrid decode) |
-| faces_star (300VW, 8 x 256^2 clips, B 8) | 202/s (STAR clip loader (workers 12)) | 276/s (x1.4) | 2,596/s (x12.8) (forebay on STAR's JPEG frames (image clips)) |
+| video_multiview (K400 val, 5 clips x 3 crops, views/s) | 552/s (mmaction-style decord (workers 12)) | 290/s (x0.5) | 946/s (x1.7) (forebay ingested + pool + hybrid decode) |
+| faces_star (300VW, 8 x 256^2 clips, B 8) | 195/s (STAR clip loader (workers 12)) | 411/s (x2.1) | 3,220/s (x16.5) (forebay on STAR's JPEG frames (image clips)) |
 | lerobot_pusht (pusht, 2 x 96^2 frames + state + 16-step actions, B 64) | 828/s (LeRobot __getitem__ path, ported (workers 8)) | 20,482/s (x24.7) | 24,356/s (x29.4) (forebay tuned) |
-| s2v_talkverse (145 x 720p-bucket frames + 16 kHz audio + text embedding + reference frame, B 1) | 0.58/s (TalkVerse dataset (3 workers)) | 7.64/s (x13.1) | 8.71/s (x14.9) (forebay primed (CPU)) |
+| s2v_talkverse (145 x 720p-bucket frames + 16 kHz audio + text embedding + reference frame, B 1) | 0.60/s (TalkVerse dataset (3 workers)) | 7.33/s (x12.1) | 7.41/s (x12.3) (forebay primed (CPU)) |
 | asr_lhotse (LibriSpeech 100 h, 16 kHz, 200 s budget batches) | 1,561/s (Lhotse DynamicBucketingSampler + collate_audio (workers 12)) | 5,722/s (x3.7) | 6,479/s (x4.2) (forebay tuned) |
 | av2_cbgs (AV2 val, 7 ring cameras at 256 x 512, CBGS, B 4) | 70/s (mmdet3d path ported: CBGS + cv2 multi-view load (workers 12)) | 381/s (x5.5) |  |
 | ava256 (8 cameras of one capture, B 16) | 20/s (official loader (workers 4)) | 698/s (x35.3) | 2,802/s (x141.6) (forebay primed + tuned) |
@@ -89,17 +89,17 @@ VRAM: the GPU's used memory, as added (the bench is its only user). First batch:
 | image_cls_timm | +6.2 / +0.4 / 2.34 s | +0.6 / +1.1 / 0.40 s | +0.9 / +0.6 / 0.89 s |
 | clip_wds | +10.1 / +0.3 / 3.09 s | +3.6 / +0.8 / 23.85 s | +1.0 / +1.5 / 1.83 s |
 | metric_learning | +5.8 / +0.3 / 1.97 s | +1.6 / +0.7 / 1.51 s | +1.5 / +0.4 / 0.53 s |
-| detection_lvis | +2.2 / +0.2 / 0.95 s | +1.0 / +0.7 / 0.41 s | +1.0 / +0.3 / 0.24 s |
+| detection_lvis | +1.9 / +0.1 / 0.97 s | +1.0 / +0.8 / 0.38 s | +1.0 / +0.8 / 0.40 s |
 | sd_kohya | +1.5 / +0.0 / 1.05 s | +1.2 / +0.2 / 0.34 s | +0.3 / +0.0 / 0.08 s |
 | landmarks_rwsa | +3.9 / +0.2 / 1.24 s | +0.3 / +0.3 / 0.10 s | +0.0 / +0.0 / 0.08 s |
 | cinic10_lance | +0.8 / +0.0 / 0.53 s | +0.0 / +0.0 / 0.06 s | +0.0 / +0.0 / 0.06 s |
 | flickr8k_clip | +1.2 / +0.0 / 0.93 s | +0.1 / +0.1 / 0.06 s | +0.0 / +0.0 / 0.03 s |
 | flow_raft | +2.1 / +0.1 / 1.29 s | +0.5 / +0.3 / 0.33 s | +0.5 / +0.3 / 0.50 s |
 | medical_monai | +3.2 / +0.1 / 2.70 s | +1.9 / +0.8 / 0.70 s | +3.1 / +0.8 / 1.46 s |
-| video_multiview | +4.3 / +0.0 / 2.49 s | +0.3 / +0.8 / 0.53 s | +0.3 / +1.6 / 0.42 s |
-| faces_star | +2.5 / +0.1 / 1.22 s | +0.3 / +0.5 / 0.47 s | +0.2 / +0.0 / 0.28 s |
+| video_multiview | +4.8 / +0.0 / 2.14 s | +0.3 / +1.0 / 0.55 s | +0.3 / +1.7 / 0.45 s |
+| faces_star | +2.5 / +0.1 / 1.23 s | +0.3 / +0.7 / 0.44 s | +0.4 / +0.0 / 0.13 s |
 | lerobot_pusht | +1.2 / +0.0 / 1.15 s | +0.3 / +0.0 / 0.12 s | +0.0 / +0.0 / 0.07 s |
-| s2v_talkverse | +23.4 / +3.6 / 5.18 s | +0.3 / +8.4 / 0.40 s | +0.3 / +3.8 / 0.48 s |
+| s2v_talkverse | +22.8 / +2.9 / 6.86 s | +0.3 / +8.0 / 0.38 s | +0.2 / +5.0 / 0.57 s |
 | asr_lhotse | +1.4 / +0.0 / 0.60 s | +0.2 / +0.1 / 0.06 s | +0.2 / +0.1 / 0.06 s |
 | av2_cbgs | +1.2 / +0.0 / 1.33 s | +0.9 / +0.2 / 0.29 s | |
 | ava256 | +8.8 / +0.6 / 16.97 s | +0.9 / +2.0 / 0.23 s | +0.9 / +2.9 / 0.22 s |

@@ -23,19 +23,19 @@
 | pixels vs decord + cv2 resize + crop | mean 1.26, worst 1.43 uint8 levels |
 
 ## Throughput
-The workload is Kinetics-400 val with 5 clips x 3 crops, counted in views/s. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is Kinetics-400 val with 5 clips x 3 crops, counted in views/s. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-40GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
-| mmaction-style decord (workers 12) | 574/s |  | 4.3 GB | 0.0 GB | 2.49 s |
-| forebay as-is (mp4 files) | 200/s | x0.3 | 0.3 GB | 0.8 GB | 0.53 s |
-| forebay as-is + decoded pool | 540/s | x0.9 | 0.3 GB | 0.8 GB | 0.42 s |
-| forebay ingested + decoded pool | 545/s | x0.9 | 0.3 GB | 0.7 GB | 0.37 s |
-| forebay ingested + pool + hybrid decode | 1,058/s | x1.8 | 0.3 GB | 1.6 GB | 0.42 s |
+| mmaction-style decord (workers 12) | 552/s |  | 4.8 GB | 0.0 GB | 2.14 s |
+| forebay as-is (mp4 files) | 290/s | x0.5 | 0.3 GB | 1.0 GB | 0.55 s |
+| forebay as-is + decoded pool | 659/s | x1.2 | 0.3 GB | 0.7 GB | 0.49 s |
+| forebay ingested + decoded pool | 651/s | x1.2 | 0.3 GB | 0.6 GB | 0.43 s |
+| forebay ingested + pool + hybrid decode | 946/s | x1.7 | 0.3 GB | 1.7 GB | 0.45 s |
 
-The NVDEC sessions are the limit: 3 sessions keep the A100's five engines about half busy, so more sessions are the next lever. The decoded pool serves the three crops of a clip from one decode, and the hybrid path adds CPU decoders.
+NVDEC is the limit: the default of one session per engine keeps the A100's five engines about 80% busy as-is. The decoded pool serves the three crops of a clip from one decode, and the hybrid path adds CPU decoders.
 
 ## Caveats
 - When a clip runs past the end of a short video, mmaction loops to the start and forebay repeats the last frame.
 - forebay crops first and then resizes on the GPU. mmaction resizes the whole frame with cv2 bilinear and then crops. The pixels agree up to interpolation.
-- On the A100, throughput beats decord only with the hybrid path (1,058 against 574 views/s); the decoded pool alone comes close (540). Three NVDEC sessions leave its five engines half busy.
+- On the A100, forebay beats decord once the decoded pool serves the three crops from one decode (659 against 552 views/s), and the hybrid path goes further (946). Without the pool it decodes each view's clip and trails (290).

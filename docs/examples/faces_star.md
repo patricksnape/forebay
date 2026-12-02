@@ -30,17 +30,17 @@ Two variants are there for speed. `pipeline_precrop` reads each track pre-cut as
 | right eye corner left of left (upright faces) | 1.0 | 1.0 with pairs; 0.54 without |
 
 ## Throughput
-The workload is 300VW as 8-frame 256^2 clips at batch 8. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is 300VW as 8-frame 256^2 clips at batch 8. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-40GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
-| STAR clip loader (workers 12) | 202/s |  | 2.5 GB | 0.1 GB | 1.22 s |
-| forebay (videos, NVDEC) | 276/s | x1.4 | 0.3 GB | 0.5 GB | 0.47 s |
-| forebay (videos, hybrid NVDEC + CPU) | 577/s | x2.9 | 0.4 GB | 0.6 GB | 0.38 s |
-| forebay primed: per-track cropped videos (hybrid) | 2,548/s | x12.6 | 0.2 GB | 0.3 GB | 0.65 s |
-| forebay on STAR's JPEG frames (image clips) | 2,596/s | x12.8 | 0.2 GB | 0.0 GB | 0.28 s |
+| STAR clip loader (workers 12) | 195/s |  | 2.5 GB | 0.1 GB | 1.23 s |
+| forebay (videos, NVDEC) | 411/s | x2.1 | 0.3 GB | 0.7 GB | 0.44 s |
+| forebay (videos, hybrid NVDEC + CPU) | 693/s | x3.5 | 0.2 GB | 0.7 GB | 0.39 s |
+| forebay primed: per-track cropped videos (hybrid) | 2,322/s | x11.9 | 0.3 GB | 0.5 GB | 0.35 s |
+| forebay on STAR's JPEG frames (image clips) | 3,220/s | x16.5 | 0.4 GB | 0.0 GB | 0.13 s |
 
-As-is, the NVDEC sessions are the limit: 3 sessions keep the A100's five engines about half busy. The hybrid path adds CPU decoders, and the per-track cropped videos and the JPEG frames decode far less.
+As-is, NVDEC is the limit: the default of one session per engine keeps the A100's five engines about 84% busy. The hybrid path adds CPU decoders, and the per-track cropped videos and the JPEG frames decode far less.
 
 ## Caveats
 - This entry reproduces STAR's geometry only. [landmarks_rwsa](landmarks_rwsa.md) covers the texture ops.

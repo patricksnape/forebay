@@ -22,7 +22,8 @@ available.
 - The machine is a Modal container with an A100-SXM4-80GB (5 NVDEC engines, a hardware JPEG engine, PCIe 4),
   16 CPU cores and 64 GiB of RAM. The data is copied to the container's local disk first. Every entry ran once,
   in one container, with `bench/modal/runbook.py` (`--steps zoo`); `bench/modal/zoo_tables.py` writes these
-  tables from its results.
+  tables from its results. detection_lvis, video_multiview, faces_star and s2v_talkverse were re-run after
+  fixes on an A100-SXM4-40GB, the same chip with half the HBM.
 - Each run measures its batches or 20 seconds, whichever comes first, but at least 10 batches, after a warm-up
   of its batches or 10 seconds.
 - To reproduce one entry, run `python zoo/<entry>/bench.py ...`. Each bench script's header lists its
@@ -36,17 +37,17 @@ available.
 | [image_cls_timm](../examples/image_cls_timm.md) (ImageNet-500, RandAugment + erasing + mixup) | 2,069/s (timm DataLoader (workers 12)) | 15,102/s (x7.3) | 29,179/s (x14.1) (forebay primed + tuned) |
 | [clip_wds](../examples/clip_wds.md) (COCO wds, B 256) | 1,578/s (open_clip wds (workers 12)) | 7,419/s (x4.7) | 23,300/s (x14.8) (forebay primed + tuned) |
 | [metric_learning](../examples/metric_learning.md) (ImageNet-500, 64 x 4, B 256) | 2,615/s (PML + ImageFolder (workers 12)) | 28,986/s (x11.1) | 33,014/s (x12.6) (forebay primed + tuned) |
-| [detection_lvis](../examples/detection_lvis.md) (RFS + aspect grouping, B 16) | 806/s (detectron2 mapper (workers 12)) | 3,137/s (x3.9) | 2,727/s (x3.4) (forebay primed + tuned) |
+| [detection_lvis](../examples/detection_lvis.md) (RFS + aspect grouping, B 16) | 851/s (detectron2 mapper (workers 12)) | 7,532/s (x8.9) | 9,740/s (x11.4) (forebay primed + tuned) |
 | [sd_kohya](../examples/sd_kohya.md) (COCO + LVIS tags, 13 buckets, B 8) | 606/s (kohya dataset (workers 12)) | 5,635/s (x9.3) | 6,369/s (x10.5) (forebay primed + tuned) |
 | [landmarks_rwsa](../examples/landmarks_rwsa.md) (WFLW faces, 256^2 + 98 heatmaps, B 32) | 988/s (RwSa AlignmentDataset, heatmaps + edge maps (workers 12)) | 19,107/s (x19.3) | 20,933/s (x21.2) (forebay tuned) |
 | [cinic10_lance](../examples/cinic10_lance.md) (CINIC-10 test, Lance in place, B 64) | 14,671/s (recipe (Lance take + PIL, workers 12)) | 59,696/s (x4.1) | 61,635/s (x4.2) (forebay primed + tuned) |
 | [flickr8k_clip](../examples/flickr8k_clip.md) (Flickr8k images + captions, Lance, B 32) | 1,216/s (recipe (Lance take + OpenCV, workers 12)) | 8,972/s (x7.4) | 10,402/s (x8.6) (forebay primed + tuned) |
 | [flow_raft](../examples/flow_raft.md) (Sintel pairs + flow, B 6) | 108/s (RAFT FlowDataset (workers 12)) | 1,200/s (x11.1) | 1,612/s (x14.9) (forebay primed + tuned) |
 | [medical_monai](../examples/medical_monai.md) (MSD spleen, 96^3 x 4 per volume, B 8) | 29/s (MONAI CacheDataset (workers 8)) | 2,163/s (x74.3) | 1,906/s (x65.5) (forebay + window plan) |
-| [video_multiview](../examples/video_multiview.md) (K400 val, 5 clips x 3 crops, views/s) | 574/s (mmaction-style decord (workers 12)) | 200/s (x0.3) | 1,058/s (x1.8) (forebay ingested + pool + hybrid decode) |
-| [faces_star](../examples/faces_star.md) (300VW, 8 x 256^2 clips, B 8) | 202/s (STAR clip loader (workers 12)) | 276/s (x1.4) | 2,596/s (x12.8) (forebay on STAR's JPEG frames (image clips)) |
+| [video_multiview](../examples/video_multiview.md) (K400 val, 5 clips x 3 crops, views/s) | 552/s (mmaction-style decord (workers 12)) | 290/s (x0.5) | 946/s (x1.7) (forebay ingested + pool + hybrid decode) |
+| [faces_star](../examples/faces_star.md) (300VW, 8 x 256^2 clips, B 8) | 195/s (STAR clip loader (workers 12)) | 411/s (x2.1) | 3,220/s (x16.5) (forebay on STAR's JPEG frames (image clips)) |
 | [lerobot_pusht](../examples/lerobot_pusht.md) (pusht, 2 x 96^2 frames + state + 16-step actions, B 64) | 828/s (LeRobot __getitem__ path, ported (workers 8)) | 20,482/s (x24.7) | 24,356/s (x29.4) (forebay tuned) |
-| [s2v_talkverse](../examples/s2v_talkverse.md) (145 x 720p-bucket frames + 16 kHz audio + text embedding + reference frame, B 1) | 0.58/s (TalkVerse dataset (3 workers)) | 7.64/s (x13.1) | 8.71/s (x14.9) (forebay primed (CPU)) |
+| [s2v_talkverse](../examples/s2v_talkverse.md) (145 x 720p-bucket frames + 16 kHz audio + text embedding + reference frame, B 1) | 0.60/s (TalkVerse dataset (3 workers)) | 7.33/s (x12.1) | 7.41/s (x12.3) (forebay primed (CPU)) |
 | [asr_lhotse](../examples/asr_lhotse.md) (LibriSpeech 100 h, 16 kHz, 200 s budget batches) | 1,561/s (Lhotse DynamicBucketingSampler + collate_audio (workers 12)) | 5,722/s (x3.7) | 6,479/s (x4.2) (forebay tuned) |
 | [av2_cbgs](../examples/av2_cbgs.md) (AV2 val, 7 ring cameras at 256 x 512, CBGS, B 4) | 70/s (mmdet3d path ported: CBGS + cv2 multi-view load (workers 12)) | 381/s (x5.5) |  |
 | [ava256](../examples/ava256.md) (8 cameras of one capture, B 16) | 20/s (official loader (workers 4)) | 698/s (x35.3) | 2,802/s (x141.6) (forebay primed + tuned) |
@@ -72,17 +73,17 @@ compiles, as "cold".
 | image_cls_timm | +6.2 / +0.4 / 2.34 s | +0.6 / +1.1 / 0.40 s | +0.9 / +0.6 / 0.89 s |
 | clip_wds | +10.1 / +0.3 / 3.09 s | +3.6 / +0.8 / 23.85 s | +1.0 / +1.5 / 1.83 s |
 | metric_learning | +5.8 / +0.3 / 1.97 s | +1.6 / +0.7 / 1.51 s | +1.5 / +0.4 / 0.53 s |
-| detection_lvis | +2.2 / +0.2 / 0.95 s | +1.0 / +0.7 / 0.41 s | +1.0 / +0.3 / 0.24 s |
+| detection_lvis | +1.9 / +0.1 / 0.97 s | +1.0 / +0.8 / 0.38 s | +1.0 / +0.8 / 0.40 s |
 | sd_kohya | +1.5 / +0.0 / 1.05 s | +1.2 / +0.2 / 0.34 s | +0.3 / +0.0 / 0.08 s |
 | landmarks_rwsa | +3.9 / +0.2 / 1.24 s | +0.3 / +0.3 / 0.10 s | +0.0 / +0.0 / 0.08 s |
 | cinic10_lance | +0.8 / +0.0 / 0.53 s | +0.0 / +0.0 / 0.06 s | +0.0 / +0.0 / 0.06 s |
 | flickr8k_clip | +1.2 / +0.0 / 0.93 s | +0.1 / +0.1 / 0.06 s | +0.0 / +0.0 / 0.03 s |
 | flow_raft | +2.1 / +0.1 / 1.29 s | +0.5 / +0.3 / 0.33 s | +0.5 / +0.3 / 0.50 s |
 | medical_monai | +3.2 / +0.1 / 2.70 s | +1.9 / +0.8 / 0.70 s | +3.1 / +0.8 / 1.46 s |
-| video_multiview | +4.3 / +0.0 / 2.49 s | +0.3 / +0.8 / 0.53 s | +0.3 / +1.6 / 0.42 s |
-| faces_star | +2.5 / +0.1 / 1.22 s | +0.3 / +0.5 / 0.47 s | +0.2 / +0.0 / 0.28 s |
+| video_multiview | +4.8 / +0.0 / 2.14 s | +0.3 / +1.0 / 0.55 s | +0.3 / +1.7 / 0.45 s |
+| faces_star | +2.5 / +0.1 / 1.23 s | +0.3 / +0.7 / 0.44 s | +0.4 / +0.0 / 0.13 s |
 | lerobot_pusht | +1.2 / +0.0 / 1.15 s | +0.3 / +0.0 / 0.12 s | +0.0 / +0.0 / 0.07 s |
-| s2v_talkverse | +23.4 / +3.6 / 5.18 s | +0.3 / +8.4 / 0.40 s | +0.3 / +3.8 / 0.48 s |
+| s2v_talkverse | +22.8 / +2.9 / 6.86 s | +0.3 / +8.0 / 0.38 s | +0.2 / +5.0 / 0.57 s |
 | asr_lhotse | +1.4 / +0.0 / 0.60 s | +0.2 / +0.1 / 0.06 s | +0.2 / +0.1 / 0.06 s |
 | av2_cbgs | +1.2 / +0.0 / 1.33 s | +0.9 / +0.2 / 0.29 s | |
 | ava256 | +8.8 / +0.6 / 16.97 s | +0.9 / +2.0 / 0.23 s | +0.9 / +2.9 / 0.22 s |
@@ -109,7 +110,7 @@ sandbox's CPU accounting is approximate: clip_wds as-is shows 21 cores in a 16-c
 | image_cls_timm as-is / primed | 15,861 / 25,489 | 8.9 / 15.2 | 37 / 65% | | 3.6 / 4.6 | decode threads / the cores (CPU JPEG) |
 | clip_wds as-is / primed | 7,440 / 21,819 | 21.1 / 5.5 | 34 / 95% | | 3.5 / 6.0 | CPU JPEG at full size / the GPU (augment, normalise) |
 | metric_learning as-is / primed | 26,617 / 30,039 | 15.4 / 15.3 | 51 / 48% | | 5.7 / 5.4 | the cores (CPU JPEG) |
-| detection_lvis as-is / primed | 3,034 / 2,799 | 7.9 / 5.3 | 24 / 19% | | 2.7 / 2.2 | a fixed cost per batch in the short-edge resize (~5 ms; batch 16 caps near 3k/s on any machine) |
+| detection_lvis as-is / primed | 6,335 / 8,581 | 15.8 / 15.4 | 56 / 75% | | 5.7 / 8.0 | the cores (CPU JPEG decode at full size) |
 | detection_yolo as-is / primed | 2,351 / 7,221 | 5.6 / 4.5 | 18 / 90% | | 2.2 / 3.6 | neither the cores nor the GPU as-is / the GPU (mosaic, resize) |
 | sd_kohya as-is / primed | 4,961 / 5,677 | 11.7 / 10.6 | 56 / 74% | | 4.2 / 5.0 | CPU JPEG, then the GPU |
 | landmarks_rwsa as-is / tuned | 21,019 / 21,525 | 13.4 / 14.1 | 47% | | 2.2 | the cores (CPU JPEG) |
@@ -117,8 +118,8 @@ sandbox's CPU accounting is approximate: clip_wds as-is shows 21 cores in a 16-c
 | flickr8k_clip as-is / primed | 8,229 / 10,681 | 15.7 / 3.0 | 5 / 7% | | 0.5 / 0.6 | the cores (full-size JPEG) / the consumer's text stage |
 | flow_raft as-is / primed | 968 / 1,439 | 13.6 / 8.7 | 75 / 91% | | 7.9 / 8.9 | CPU PNG, then the GPU (augment, warp) / the GPU |
 | medical_monai plain / window | 2,224 / 1,791 | 5.4 / 7.5 | 94 / 93% | | 3.5 / 2.8 | the GPU (nvCOMP decompress, patch gather) |
-| video_multiview as-is / pool / hybrid | 198 / 532 / 1,001 | 1.2 / 1.3 / 9.4 | 17 / 29 / 35% | 56 / 52 / 40% | 0.2 / 0.2 / 1.0 | NVDEC sessions, then the CPU decoders in hybrid |
-| faces_star NVDEC / hybrid / cropped / frames | 277 / 585 / 2,419 / 2,657 | 0.8 / 8.9 / 9.8 / 14.6 | 10 / 31 / 33 / 54% | 55 / 51 / 44 / 1% | 0.2 / 3.4 / 2.0 / 7.2 | NVDEC sessions; CPU JPEG for the frames |
+| video_multiview as-is / pool / hybrid | 288 / 735 / 1,161 | 1.7 / 1.8 / 9.8 | 28 / 48 / 48% | 81 / 72 / 54% | 0.3 / 0.3 / 1.1 | NVDEC sessions, then the CPU decoders in hybrid |
+| faces_star NVDEC / hybrid / cropped / frames | 423 / 682 / 2,743 / 2,660 | 1.3 / 9.2 / 10.5 / 14.7 | 14 / 38 / 42 / 62% | 84 / 81 / 72 / 0% | 0.3 / 3.2 / 1.9 / 7.1 | NVDEC sessions; CPU JPEG for the frames |
 | lerobot_pusht / tuned | 20,268 / 25,014 | 7.0 / 8.8 | 30 / 34% | | 0.6 / 0.8 | AV1 decode on the CPU (the bench decodes on the CPU, not NVDEC) |
 | asr_lhotse / tuned | 5,365 / 5,767 | 15.0 / 15.1 | 40 / 36% | | 4.6 / 5.3 | the cores (FLAC decode) |
 | av2_cbgs | 363 | 13.3 | 14% | | 2.4 | the cores (7 large camera JPEGs per sample) |
