@@ -58,6 +58,10 @@ def _rank_main(a: argparse.Namespace) -> None:
     procs_per_node = 1 if a.mode == "devices" else G
     cores = max(1, (a.cores or os.cpu_count() or 1) // K // procs_per_node)
     local_batch = a.batch // N
+    if a.pin:   # this process's own slice of the CPUs (the process index: the rank, or the node in devices mode)
+        cpus = sorted(os.sched_getaffinity(0))
+        p_i = node if a.mode == "devices" else a.rank
+        os.sched_setaffinity(0, cpus[p_i * cores:(p_i + 1) * cores] or cpus)
     torch.cuda.set_device(devs[0])
 
     if a.sync in ("barrier", "ddp"):
@@ -68,6 +72,14 @@ def _rank_main(a: argparse.Namespace) -> None:
 
     mean = torch.tensor(C.MEAN, device="cuda").view(1, 3, 1, 1).half() * 255
     std = torch.tensor(C.STD, device="cuda").view(1, 3, 1, 1).half() * 255
+
+    per_dev = {}
+
+    def norm(d):
+        """mean, std on device `d` (devices mode delivers each GPU's batch on its own device)."""
+        if d not in per_dev:
+            per_dev[d] = (mean.to(d), std.to(d))
+        return per_dev[d]
 
     def batches():
         """Yields, per step, a list of (images, labels) per device of this process."""
@@ -87,7 +99,8 @@ def _rank_main(a: argparse.Namespace) -> None:
             try:
                 for _, b in it:
                     bs = b if isinstance(b, list) else [b]
-                    yield [(C.to_model_input(x["image"], mean, std), x["label"].long() % a.classes) for x in bs]
+                    yield [(C.to_model_input(x["image"], *norm(x["image"].device)), x["label"].long() % a.classes)
+                           for x in bs]
             finally:
                 it.close()
         elif a.loader == "torch":
@@ -227,7 +240,7 @@ def run(a: argparse.Namespace) -> int:
     os.makedirs(out, exist_ok=True)
     procs = []
     world = K if a.mode == "devices" else K * G
-    for p in range(world):
+    for p in range(1 if a.solo else world):   # (--solo: the layout's first process alone, at its share of cores)
         node = p if a.mode == "devices" else p // G
         rank = p
         argv = [sys.executable, "-u", os.path.abspath(__file__), "_rank", "--rank", str(rank), "--node", str(node),
@@ -243,7 +256,7 @@ def run(a: argparse.Namespace) -> int:
 def _passthrough(a: argparse.Namespace) -> list[str]:
     keys = ("index", "primed", "folder", "beton", "loader", "mode", "nodes", "gpus_per_node", "gpu_ids", "cores",
             "batch", "res", "jpeg", "arch", "lr", "classes", "compute_ms", "sync", "steps", "warmup", "port")
-    out = []
+    out = ["--pin"] if a.pin else []
     for k in keys:
         v = getattr(a, k)
         if v is not None:
@@ -277,7 +290,7 @@ def report_dirs(dirs: list[str]) -> list[dict]:
         s0 = summ[0]
         ranks = sum(len(s["ranks"]) for s in summ)
         wall = max(s["wall_s"] for s in summ)
-        agg = s0["batch"] * s0["steps"] / wall
+        agg = sum(s["local_batch"] * len(s["ranks"]) for s in summ) * s0["steps"] / wall   # (the ranks that ran)
         waits = [x["wait_ms"] for rs in per_rank.values() for x in rs]
         steps_by = {}
         for rs in per_rank.values():
@@ -287,7 +300,7 @@ def report_dirs(dirs: list[str]) -> list[dict]:
         row = dict(dir=d, loader=s0["loader"], mode=s0["mode"], nodes=s0["nodes"], gpus=s0["gpus"], ranks=ranks,
                    arch=s0["arch"], sync=s0["sync"], cores_per_proc=s0["cores"], img_s=agg,
                    img_s_per_rank=agg / ranks, wait_p50=_pct(waits, 0.5), wait_p99=_pct(waits, 0.99),
-                   coupled_img_s=s0["batch"] / coupled * 1e3 if coupled == coupled else None)
+                   coupled_img_s=agg * wall / s0["steps"] / coupled * 1e3 if coupled == coupled else None)
         rows.append(row)
         print(f"{d}\n  {row['loader']} {row['mode']} {row['nodes']} node(s) x {row['gpus']} GPU(s) = {ranks} ranks, "
               f"{row['arch']}, sync {row['sync']}, {row['cores_per_proc']} cores per process")
@@ -364,6 +377,8 @@ def main(argv: list[str]) -> int:
         p.add_argument("--classes", type=int, default=1000)
         p.add_argument("--compute-ms", type=float, default=0.0, help="GPU busy work per step instead of a model")
         p.add_argument("--sync", default="none", choices=("none", "barrier", "ddp"))
+        p.add_argument("--pin", action="store_true", help="pin each process to its own slice of the CPUs")
+        p.add_argument("--solo", action="store_true", help="run only the layout's first process")
         p.add_argument("--steps", type=int, default=60)
         p.add_argument("--warmup", type=int, default=10)
         p.add_argument("--port", type=int, default=29533)

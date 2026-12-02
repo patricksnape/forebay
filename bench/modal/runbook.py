@@ -432,17 +432,35 @@ MULTIGPU = [
 ]
 
 
-def step_multigpu(box_s=600):
+# The loader alone at the container's core budget split ways: is one process at half the cores half as fast, do
+# two processes share the cores worse than one, and does pinning each to its own CPUs change that?
+MULTIGPU_SPLIT_STEPS = "preflight,hostcheck,stage_train,kernels_cached,multigpu_split"
+MULTIGPU_SPLIT = [
+    ("load-k1g1", ["--nodes", "1", "--gpus-per-node", "1"]),
+    ("load-k1g1-half-pin", ["--nodes", "2", "--gpus-per-node", "1", "--gpu-ids", "0", "--pin", "--solo"]),
+    ("load-k1g2-procs", ["--nodes", "1", "--gpus-per-node", "2"]),
+    ("load-k1g2-procs-pin", ["--nodes", "1", "--gpus-per-node", "2", "--pin"]),
+    ("load-k1g2-devices", ["--nodes", "1", "--gpus-per-node", "2", "--mode", "devices"]),
+    ("load-k1g1-again", ["--nodes", "1", "--gpus-per-node", "1"]),
+]
+
+
+def step_multigpu_split():
+    sh(["lscpu"], "multigpu_split", 30, log_name="lscpu")
+    step_multigpu(configs=MULTIGPU_SPLIT, tag="multigpu_split")
+
+
+def step_multigpu(box_s=600, configs=None, tag="multigpu"):
     """bench/train/multigpu.py per MULTIGPU config on this container's GPUs (in500 at 160 px, global batch 512)."""
     link()
     data = ["--index", f"{S}/datasets/zoo/in500-index", "--folder", f"{S}/datasets/in500/train/folder",
             "--primed", f"{S}/datasets/zoo/in500-cls-primed3", "--batch", "512", "--res", "160", "--steps", "80"]
-    for name, args in MULTIGPU:
-        out = str(OUT / f"multigpu-{name}")
+    for name, args in configs or MULTIGPU:
+        out = str(OUT / f"{tag}-{name}")
         rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/multigpu.py", "run", *data, *args,
-                           "--out", out], "multigpu", box_s, env={"TRITON_CACHE_DIR": ROOT + "/vol/triton-cache"},
-                          log_name=f"multigpu-{name}")
-        record("multigpu", name=name, rc=rc, s=round(dt, 1), lines=tail.splitlines()[-4:])
+                           "--out", out], tag, box_s, env={"TRITON_CACHE_DIR": ROOT + "/vol/triton-cache"},
+                          log_name=f"{tag}-{name}")
+        record(tag, name=name, rc=rc, s=round(dt, 1), lines=tail.splitlines()[-4:])
 
 
 TRAIN = [("resnet18", 160, 1024), ("resnet18", 192, 1024), ("resnet50", 160, 512)]   # (arch, res, batch)
@@ -761,10 +779,10 @@ STEP = {"preflight": step_preflight, "copy": step_copy, "micro": step_micro,
         "file_reads": step_file_reads, "loader_trace": step_loader_trace, "block_sweep": step_block_sweep, "hw_sweep": step_hw_sweep, "engine_bench": step_engine_bench, "gpu_alone": step_gpu_alone, "ycc_bench": step_ycc_bench, "split_sweep": step_split_sweep, "train_best": step_train_best, "train_fix": step_train_fix, "closeout": step_closeout,
         "stage_engine": lambda: stage(["datasets/in500/train/folder"]), "kernels_ptx": lambda: step_kernels_ptx(ZOO_BOX), "stage_train": lambda: stage(TRAIN_ROOTS),
         "stage_sweep": lambda: stage(SWEEP_ROOTS), "zoo_sweep": lambda: step_zoo_sweep(ZOO_BOX), "zoo_small": lambda: step_zoo(ZOO_SMALL, 480),
-        "zoo_full": lambda: step_zoo_full(ZOO_FULL_BOX), "multigpu": step_multigpu}
+        "zoo_full": lambda: step_zoo_full(ZOO_FULL_BOX), "multigpu": step_multigpu, "multigpu_split": step_multigpu_split}
 
 if __name__ == "__main__":
-    names = {"zoo": ZOO_STEPS, "smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS, "a100": A100, "lsweep": LSWEEP_STEPS, "files": FILES_STEPS, "blocks": BLOCKS_STEPS, "hw": HW_STEPS, "engine": ENGINE_STEPS, "gpualone": GPUALONE_STEPS, "ycc": YCC_STEPS, "split": SPLIT_STEPS, "trainbest": TRAINBEST_STEPS, "trainfix": TRAINFIX_STEPS, "closeout": CLOSEOUT_STEPS, "multigpu": MULTIGPU_STEPS}.get(STEPS, STEPS).split(",")
+    names = {"zoo": ZOO_STEPS, "smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS, "a100": A100, "lsweep": LSWEEP_STEPS, "files": FILES_STEPS, "blocks": BLOCKS_STEPS, "hw": HW_STEPS, "engine": ENGINE_STEPS, "gpualone": GPUALONE_STEPS, "ycc": YCC_STEPS, "split": SPLIT_STEPS, "trainbest": TRAINBEST_STEPS, "trainfix": TRAINFIX_STEPS, "closeout": CLOSEOUT_STEPS, "multigpu": MULTIGPU_STEPS, "multigpu_split": MULTIGPU_SPLIT_STEPS}.get(STEPS, STEPS).split(",")
     t_all = time.time()
     if DONE_STEPS:
         record("resume", done=sorted(DONE_STEPS), zoo_rows=len(DONE_ZOO), train_configs=len(DONE_TRAIN))
