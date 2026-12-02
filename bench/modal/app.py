@@ -38,6 +38,9 @@ image = (
     .uv_pip_install(requirements=[str(HERE / "requirements.txt")],
                     extra_index_url="https://download.pytorch.org/whl/cu130",
                     extra_options="--index-strategy unsafe-best-match")
+    # torchaudio for TalkVerse's own dataset class (zoo/s2v_talkverse reference); no build for torch 2.14 exists, and
+    # 2.11's resample (all it uses) works against it, as on the local machine.
+    .run_commands("python -m pip install --no-deps torchaudio==2.11.0 --extra-index-url https://download.pytorch.org/whl/cu130")
     .add_local_file(str(WHEEL), f"/wheels/{WHEEL.name}", copy=True)
     .run_commands(f"python -m pip install --no-deps /wheels/{WHEEL.name}")
     # python files newer than the wheel (python-only edits) overlay the installed package
