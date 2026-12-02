@@ -68,19 +68,24 @@ def _pss_bytes(pids) -> int:
             pass
     if found or not pids:
         return total
-    # No smaps_rollup (gVisor): resident sets, which count pages the workers share once per process, so an upper
-    # bound on what the PSS would be.
-    MEMORY_METHOD["ram"] = "rss"
-    for p in pids:
-        try:
-            with open(f"/proc/{p}/status") as f:
-                for line in f:
-                    if line.startswith("VmRSS:"):
-                        total += int(line.split()[1]) * 1024
-                        break
-        except OSError:
-            pass
-    return total
+    # No smaps_rollup (gVisor, where VmRSS also counts shared mappings many times over): the sandbox's own
+    # anonymous and shared memory from /proc/meminfo. Its only processes are the bench's, each page counts once,
+    # and the page cache (the dataset) is left out, as with PSS.
+    MEMORY_METHOD["ram"] = "sandbox"
+    got = {}
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                k, v = line.split(":", 1)
+                got[k] = int(v.split()[0]) * 1024
+    except OSError:
+        return 0
+    return got.get("AnonPages", 0) + got.get("Shmem", 0)
+
+
+def _sandboxed() -> bool:
+    """Whether /proc hides per-process memory (gVisor: no smaps_rollup), as on Modal."""
+    return not os.path.exists(f"/proc/{os.getpid()}/smaps_rollup")
 
 
 def _gpu_bytes(pids) -> int:
@@ -90,18 +95,18 @@ def _gpu_bytes(pids) -> int:
         import pynvml
 
         pynvml.nvmlInit()
-        want, total, listed = set(pids), 0, False
+        want, total, ours = set(pids), 0, False
         hs = [pynvml.nvmlDeviceGetHandleByIndex(i) for i in range(pynvml.nvmlDeviceGetCount())]
         for h in hs:
-            procs = pynvml.nvmlDeviceGetComputeRunningProcesses(h)
-            listed |= bool(procs)
-            for pr in procs:
-                if pr.pid in want and pr.usedGpuMemory:
-                    total += pr.usedGpuMemory
-        if listed:
+            for pr in pynvml.nvmlDeviceGetComputeRunningProcesses(h):
+                if pr.pid in want:
+                    ours = True
+                    total += pr.usedGpuMemory or 0
+        if ours or MEMORY_METHOD["vram"] == "process" and not _sandboxed():
             return total
-        # No per-process list (sandboxes do not map the driver's PIDs): the devices' used memory. The bench is the
-        # only GPU user in its container, so the change over a run is the loader's.
+        # None of the driver's processes is ours (a sandbox's PIDs are not the host's, which NVML reports): the
+        # devices' used memory. The bench is the only GPU user in its container, so the change over a run is the
+        # loader's.
         MEMORY_METHOD["vram"] = "device"
         return sum(pynvml.nvmlDeviceGetMemoryInfo(h).used for h in hs)
     except Exception:  # noqa: BLE001 (no NVML: report nothing rather than fail the bench)
