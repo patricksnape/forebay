@@ -58,7 +58,7 @@ image = (
 
 
 @app.function(image=image, volumes={"/vol": vol}, gpu="T4", cpu=8.0, memory=32768, timeout=30 * 60)
-def run(run_id: str, steps: str, cores: int, ram_gb: float, repeats: int = 1):
+def run(run_id: str, steps: str, cores: int, ram_gb: float, repeats: int = 1, entries: str = ""):
     import sys
     import threading
     t0 = time.time()
@@ -73,7 +73,7 @@ def run(run_id: str, steps: str, cores: int, ram_gb: float, repeats: int = 1):
 
     threading.Thread(target=sync, daemon=True).start()
     env = dict(os.environ, BENCH_CORES=str(cores), BENCH_RAM_GB=str(ram_gb), PYTHONPATH="/bench/site",
-               RUNBOOK_REPEATS=str(repeats))
+               RUNBOOK_REPEATS=str(repeats), RUNBOOK_ENTRIES=entries)
     p = subprocess.run([sys.executable, "/bench/runbook.py", run_id, steps], text=True, env=env)
     done.set()
     vol.commit()
@@ -145,7 +145,7 @@ def month_metered():
 
 @app.local_entrypoint()
 def main(steps: str = "smoke", gpu: str = "T4", cpu: float = 8.0, mem_gib: int = 32, timeout_min: int = 30,
-         cap: float = 25.0, repeats: int = 1, sweep_cores: str = "", ffcv: str = ""):
+         cap: float = 25.0, repeats: int = 1, sweep_cores: str = "", ffcv: str = "", entries: str = ""):
     """One container (steps), or with --sweep-cores "4,8,16" one container per core level (cpu=(k, k): the only
     CPU limit gVisor enforces; taskset inside does nothing) running the 'sweep' steps."""
     levels = [int(x) for x in sweep_cores.split(",") if x] or [int(cpu)]
@@ -173,7 +173,7 @@ def main(steps: str = "smoke", gpu: str = "T4", cpu: float = 8.0, mem_gib: int =
             if ffcv:
                 res = run_ffcv.with_options(**opts).remote(run_id, ffcv)
             else:
-                res = run.with_options(**opts).remote(run_id, steps, k, mem_gib * 1.073741824, repeats)
+                res = run.with_options(**opts).remote(run_id, steps, k, mem_gib * 1.073741824, repeats, entries)
         except Exception as e:                   # the spend is logged either way
             err = repr(e)[:500]
         cs = time.time() - t0

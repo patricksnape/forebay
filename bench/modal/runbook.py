@@ -51,6 +51,8 @@ sys.path.insert(0, ZOO)
 import entries as _entries  # noqa: E402  (zoo/entries.py: the one list of entries and their arguments)
 
 ZOO_ALL = {name: _entries.args(name, S) for name in _entries.ENTRIES}
+if os.environ.get("RUNBOOK_ENTRIES"):   # (a comma list: run only these zoo entries, e.g. for a smoke test)
+    ZOO_ALL = {n: ZOO_ALL[n] for n in os.environ["RUNBOOK_ENTRIES"].split(",")}
 ZOO_REMOTE = {   # read straight from the Volume (no local copy)
     "clip_wds": [f"{V}/datasets/zoo/coco-wds", f"{V}/datasets/zoo/coco-wds-baked"],
     "video_multiview": [f"{V}/datasets/k400/val320g05", f"{V}/datasets/zoo/k400-g05-index", f"{V}/datasets/k400/lance/val320g05"],
