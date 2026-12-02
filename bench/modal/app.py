@@ -19,16 +19,22 @@ import modal
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent.parent
-# The newest local wheel (python/ maturin build --release: the Linux CUDA build of this checkout).
-WHEEL = max((REPO / "target" / "wheels").glob("forebay-*-cp312-abi3-*.whl"), key=lambda p: p.stat().st_mtime)
+# The newest local wheel (python/ maturin build --release: the Linux CUDA build of this checkout). Only the client
+# has target/wheels; inside the container this module is imported again, where the image is already built and the
+# path is never read, so it must not fail there.
+_WHEELS = sorted((REPO / "target" / "wheels").glob("forebay-*-cp312-abi3-*.whl"), key=lambda p: p.stat().st_mtime)
+if modal.is_local() and not _WHEELS:
+    raise SystemExit("no wheel in target/wheels: cd python && maturin build --release")
+WHEEL = _WHEELS[-1] if _WHEELS else REPO / "target" / "wheels" / "forebay-0-cp312-abi3-linux_x86_64.whl"
 
 app = modal.App("forebay-bench")
 vol = modal.Volume.from_name("forebay-data", create_if_missing=True, version=2)
 image = (
-    # the wheel's bundled ffmpeg needs glibc 2.44 (built on Arch; a manylinux build is a follow-up). Python is a
+    # The local wheel (maturin build on Arch) links Arch's system FFmpeg, so the image installs the same package (a
+    # release wheel bundles its own LGPL FFmpeg instead). Python is a
     # standalone 3.12 from uv (Modal's add_python copy fails on the Arch layout).
     modal.Image.from_registry("archlinux:latest", setup_dockerfile_commands=[
-        "RUN pacman -Syu --noconfirm --needed gcc curl libx11 libxext libxrender glib2 expat libffi libxcb mesa libsndfile "
+        "RUN pacman -Syu --noconfirm --needed gcc curl ffmpeg libx11 libxext libxrender glib2 expat libffi libxcb mesa libsndfile "
         "fio pciutils procps-ng rsync && pacman -Scc --noconfirm",
         "RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh && "
         "export UV_PYTHON_INSTALL_DIR=/opt/py && uv python install 3.12 && "
