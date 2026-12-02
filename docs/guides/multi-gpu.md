@@ -30,6 +30,31 @@ The batch size given to `Plan` is the **global** batch. It must divide by the wo
 otherwise [`Plan.local_batch`][forebay.Plan.local_batch] raises `ValueError`. Every rank runs the same
 number of steps, so collectives never wait for a rank that ran out.
 
+### Cores per rank
+
+Every rank decodes on the CPU, so the ranks of a machine share its cores. A data-parallel GPU pipeline takes the
+cores it detects divided by the GPUs it sees: under torchrun every rank sees every GPU of its node, so 8 ranks on
+a 32-core, 8-GPU node take 4 decode threads each. A rank that sees only its own GPU (`CUDA_VISIBLE_DEVICES` set
+per rank) cannot count the others and takes every core. State its share with
+`forebay.host.limits(cores=)`, which forebay takes whole rather than dividing again, or set
+`forebay.tuning.Loader(threads=)`.
+
+On a 4-GPU A100 machine, one rank per GPU pinned to its own cores delivered 35.0k images/s, against 29.9k from
+unpinned ranks taking the default share. [Choosing settings](../concepts/performance.md#several-gpus-one-process-per-gpu-torchrun)
+shows how a rank pins itself, and [the measurements](../concepts/performance.md#measured-on-4-a100s) give
+training rates, cores per GPU and RAM. [`bench/train/multigpu.py`](https://github.com/patricksnape/forebay/blob/main/bench/train/multigpu.py) measures these layouts on
+your own machine:
+
+```bash
+# 4 ranks on 4 GPUs, each pinned to 8 cores, ResNet-18 steps under DDP
+python bench/train/multigpu.py run --index DATASET --gpus-per-node 4 --cores 32 --pin --batch 1024 \
+    --arch resnet18 --sync ddp
+# the same 4 GPUs from one process (to_torch([0, 1, 2, 3])), the loader alone
+python bench/train/multigpu.py run --index DATASET --gpus-per-node 4 --cores 32 --mode devices --batch 1024
+```
+
+### Model-parallel meshes
+
 A `DeviceMesh` can have dimensions other than data, such as tensor, pipeline or context parallel. Ranks
 that differ only along those dimensions must read the **same** data.
 [`forebay.data_parallel(mesh, data=[...])`][forebay.data_parallel] returns the `(size, rank)` along the
@@ -54,7 +79,9 @@ process 3: data-parallel size 2, rank 1, reads rows [58, 14, 57, 16]
 indices, as `"cuda:N"` strings or as `torch.device`s. Device `i` is data-parallel rank `rank * n + i` of
 `size * n`, and each batch is a **list** of per-device batches. Use it when a single process drives several
 GPUs, as in a `DataParallel`-style loop or a notebook. By default, the lanes split the process's cores
-between them. A thread count that you set in `forebay.tuning.Loader` applies to each lane.
+between them. A thread count that you set in `forebay.tuning.Loader` applies to each lane. On the 4-GPU A100
+machine this layout delivered 6 to 12 % less than one pinned process per GPU, and it saves one process's RAM,
+about 0.5 GB, per extra GPU ([measured](../concepts/performance.md#measured-on-4-a100s)).
 
 ```python
 pipe = forebay.Pipeline(forebay.Plan(ds, batch=256, seed=0)).image(size=224).to_torch([0, 1, 2, 3])

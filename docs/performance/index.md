@@ -18,7 +18,11 @@ available.
 - Rates are steady-state samples per second unless the row specifies another unit, such as views per
   second. The reported rates are medians of three runs after warm-up, alternating loaders between runs.
 - Data is warm in the page cache where it fits. The harness reads it in first, and says so when it does not
-  fit.
+  fit. Steady numbers need that warm-up to finish before timing starts. Comparing loaders on different datasets
+  (forebay against FFCV's format, say) that together exceed the RAM, warm each dataset right before its loader
+  and run that loader's repeats back to back. Alternating between them left the kernel reclaiming pages during
+  the next run: on the desktop, forebay's rate then varied from 8k to 18k images/s, against 17.3k to 17.9k back
+  to back.
 - The machine is a Modal container with an A100-SXM4-80GB (5 NVDEC engines, a hardware JPEG engine, PCIe 4),
   16 CPU cores and 64 GiB of RAM. The data is copied to the container's local disk first. Every entry ran once,
   in one container, with `bench/modal/runbook.py` (`--steps zoo`); `bench/modal/zoo_tables.py` writes these
@@ -26,6 +30,10 @@ available.
   fixes on an A100-SXM4-40GB, the same chip with half the HBM.
 - Each run measures its batches or 20 seconds, whichever comes first, but at least 10 batches, after a warm-up
   of its batches or 10 seconds.
+- The multi-GPU figures in [Choosing settings](../concepts/performance.md#measured-on-4-a100s) come from
+  [`bench/train/multigpu.py`](https://github.com/patricksnape/forebay/blob/main/bench/train/multigpu.py). It runs N data-parallel ranks as processes or from one process, as
+  simulated machines with their own share of the cores, pinned or not, with or without a training step and DDP,
+  and reports images/s, the wait per step and the machine's RAM.
 - To reproduce one entry, run `python zoo/<entry>/bench.py ...`. Each bench script's header lists its
   arguments. `ZOO_PROFILE_ONLY=1` prints a `resources:` line per profile. Each run keeps its
   [`forebay.trace`][forebay.trace] and [`explain`][forebay.explain.Report] profiles.
