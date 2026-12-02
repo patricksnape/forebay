@@ -413,6 +413,38 @@ def step_zoo_sweep(box_s):
     step_zoo({e: ZOO_ALL[e] for e in SWEEP}, box_s, tag=f"cores{os.environ.get('BENCH_CORES', '')}")
 
 
+MULTIGPU_STEPS = "preflight,hostcheck,stage_train,kernels_cached,multigpu"
+# (name, multigpu.py arguments): the loader alone over 1 and 2 GPUs (two processes, one process driving both, two
+# simulated machines with half the cores each), then ResNet-18 steps under NCCL DDP and the simulated machines'
+# coupled estimate, the torch DataLoader under the same DDP, and the primed dataset.
+MULTIGPU = [
+    ("load-k1g1", ["--nodes", "1", "--gpus-per-node", "1"]),
+    ("load-k1g2-procs", ["--nodes", "1", "--gpus-per-node", "2"]),
+    ("load-k1g2-devices", ["--nodes", "1", "--gpus-per-node", "2", "--mode", "devices"]),
+    ("load-k2g1", ["--nodes", "2", "--gpus-per-node", "1"]),
+    ("r18-k1g1", ["--nodes", "1", "--gpus-per-node", "1", "--arch", "resnet18"]),
+    ("r18-k1g2-ddp", ["--nodes", "1", "--gpus-per-node", "2", "--arch", "resnet18", "--sync", "ddp"]),
+    ("r18-k2g1-none", ["--nodes", "2", "--gpus-per-node", "1", "--arch", "resnet18"]),
+    ("r18-k1g2-ddp-torch", ["--nodes", "1", "--gpus-per-node", "2", "--arch", "resnet18", "--sync", "ddp",
+                            "--loader", "torch"]),
+    ("r18-k1g2-ddp-primed", ["--nodes", "1", "--gpus-per-node", "2", "--arch", "resnet18", "--sync", "ddp",
+                             "--loader", "forebay_primed"]),
+]
+
+
+def step_multigpu(box_s=600):
+    """bench/train/multigpu.py per MULTIGPU config on this container's GPUs (in500 at 160 px, global batch 512)."""
+    link()
+    data = ["--index", f"{S}/datasets/zoo/in500-index", "--folder", f"{S}/datasets/in500/train/folder",
+            "--primed", f"{S}/datasets/zoo/in500-cls-primed3", "--batch", "512", "--res", "160", "--steps", "80"]
+    for name, args in MULTIGPU:
+        out = str(OUT / f"multigpu-{name}")
+        rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/multigpu.py", "run", *data, *args,
+                           "--out", out], "multigpu", box_s, env={"TRITON_CACHE_DIR": ROOT + "/vol/triton-cache"},
+                          log_name=f"multigpu-{name}")
+        record("multigpu", name=name, rc=rc, s=round(dt, 1), lines=tail.splitlines()[-4:])
+
+
 TRAIN = [("resnet18", 160, 1024), ("resnet18", 192, 1024), ("resnet50", 160, 512)]   # (arch, res, batch)
 
 
@@ -729,10 +761,10 @@ STEP = {"preflight": step_preflight, "copy": step_copy, "micro": step_micro,
         "file_reads": step_file_reads, "loader_trace": step_loader_trace, "block_sweep": step_block_sweep, "hw_sweep": step_hw_sweep, "engine_bench": step_engine_bench, "gpu_alone": step_gpu_alone, "ycc_bench": step_ycc_bench, "split_sweep": step_split_sweep, "train_best": step_train_best, "train_fix": step_train_fix, "closeout": step_closeout,
         "stage_engine": lambda: stage(["datasets/in500/train/folder"]), "kernels_ptx": lambda: step_kernels_ptx(ZOO_BOX), "stage_train": lambda: stage(TRAIN_ROOTS),
         "stage_sweep": lambda: stage(SWEEP_ROOTS), "zoo_sweep": lambda: step_zoo_sweep(ZOO_BOX), "zoo_small": lambda: step_zoo(ZOO_SMALL, 480),
-        "zoo_full": lambda: step_zoo_full(ZOO_FULL_BOX)}
+        "zoo_full": lambda: step_zoo_full(ZOO_FULL_BOX), "multigpu": step_multigpu}
 
 if __name__ == "__main__":
-    names = {"zoo": ZOO_STEPS, "smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS, "a100": A100, "lsweep": LSWEEP_STEPS, "files": FILES_STEPS, "blocks": BLOCKS_STEPS, "hw": HW_STEPS, "engine": ENGINE_STEPS, "gpualone": GPUALONE_STEPS, "ycc": YCC_STEPS, "split": SPLIT_STEPS, "trainbest": TRAINBEST_STEPS, "trainfix": TRAINFIX_STEPS, "closeout": CLOSEOUT_STEPS}.get(STEPS, STEPS).split(",")
+    names = {"zoo": ZOO_STEPS, "smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS, "a100": A100, "lsweep": LSWEEP_STEPS, "files": FILES_STEPS, "blocks": BLOCKS_STEPS, "hw": HW_STEPS, "engine": ENGINE_STEPS, "gpualone": GPUALONE_STEPS, "ycc": YCC_STEPS, "split": SPLIT_STEPS, "trainbest": TRAINBEST_STEPS, "trainfix": TRAINFIX_STEPS, "closeout": CLOSEOUT_STEPS, "multigpu": MULTIGPU_STEPS}.get(STEPS, STEPS).split(",")
     t_all = time.time()
     if DONE_STEPS:
         record("resume", done=sorted(DONE_STEPS), zoo_rows=len(DONE_ZOO), train_configs=len(DONE_TRAIN))

@@ -141,7 +141,8 @@ LEDGER = HERE / "results" / "ledger.jsonl"
 
 
 def rate_h(gpu, cpu, mem_gib):
-    return GPU_H[gpu] + cpu * CPU_H + mem_gib * MEM_H
+    name, _, n = (gpu or "").partition(":")   # ("T4:2": two T4s)
+    return GPU_H[name or None] * int(n or 1) + cpu * CPU_H + mem_gib * MEM_H
 
 
 def month_metered():
