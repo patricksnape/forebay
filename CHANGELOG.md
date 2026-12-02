@@ -9,6 +9,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- The video lane's default NVDEC sessions are one per NVDEC engine, and at least 3: 5 on an A100 and 7 on an H100,
+  where 3 left the engines about half busy (`forebay.capabilities.nvdec_engines`, `Gpu.nvdec_engines`).
 - `Pipeline.check()` raises `forebay.check.CheckFailed`, which carries the report, when it finds an error.
   `raise_on=forebay.Severity.WARNING` fails on warnings too; `raise_on=None` only returns the report, as before.
 - A batch rule met by fewer planned batches than its `min_share` is an error, not a warning.

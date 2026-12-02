@@ -35,3 +35,12 @@ def test_gpu_reported():
 def test_module_prints_report():
     r = subprocess.run([sys.executable, "-m", "forebay"], capture_output=True, text=True, timeout=120, cwd=tempfile.gettempdir())
     assert r.returncode == 0 and r.stdout.startswith("forebay ") and "optional:" in r.stdout, r.stderr
+
+
+def test_nvdec_engines_from_the_model():
+    from forebay.capabilities import nvdec_engines
+
+    assert nvdec_engines("NVIDIA A100-SXM4-80GB") == 5
+    assert nvdec_engines("NVIDIA H100 80GB HBM3") == 7
+    assert nvdec_engines("NVIDIA L40S") == 3 and nvdec_engines("NVIDIA L4") == 4
+    assert nvdec_engines("NVIDIA GeForce RTX 2060 SUPER") == 1

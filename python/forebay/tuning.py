@@ -126,10 +126,10 @@ class Video:
     """Tune the video lane.
 
     Args:
-        sessions: The NVDEC decoder sessions per lane (default 3). A GPU with several NVDEC engines can use
-            more. Each session holds device memory of its own, including a zero-filled buffer of one clip's
-            output and its decoder's frames, so long high-resolution clips may need fewer sessions on a small
-            GPU.
+        sessions: The NVDEC decoder sessions per lane. The default is one per NVDEC engine of the GPU, and at least
+            3 (`forebay.capabilities.nvdec_engines`: 5 on an A100, 7 on an H100). Each session holds device memory of
+            its own, including a zero-filled buffer of one clip's output and its decoder's frames, so long
+            high-resolution clips may need fewer sessions on a small GPU.
         cpu_decoders: The CPU decode workers with `decode=forebay.VideoDecode.CPU` or `HYBRID`. The default is
             the loader's threads on a CPU pipeline and half the cores on a GPU.
         cpu_decode_nice: In hybrid decode, the nice value of the CPU decode workers relative to the NVDEC

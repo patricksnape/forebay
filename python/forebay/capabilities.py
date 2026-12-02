@@ -5,6 +5,7 @@ is the yes / no. Nothing here starts a pipeline: it loads the driver and the lib
 """
 from __future__ import annotations
 
+import functools
 import importlib.util
 import shutil
 from dataclasses import dataclass, field
@@ -30,6 +31,7 @@ class Gpu:
         video: The `forebay.VideoDecode` paths available on it. `NVDEC` and `HYBRID` need the driver's decoder to
             load.
         problems: Why an option is missing: a library that did not load, and how to install it.
+        nvdec_engines: The GPU's NVDEC engines, from its model (`nvdec_engines`); 1 for a model not listed.
     """
 
     index: int
@@ -41,6 +43,7 @@ class Gpu:
     decompress: tuple[Decompress, ...]
     video: tuple[VideoDecode, ...]
     problems: tuple[str, ...] = ()
+    nvdec_engines: int = 1
 
 
 @dataclass(frozen=True)
@@ -142,9 +145,34 @@ def capabilities() -> Capabilities:
                 gp.append(f"NVDEC: {d['nvdec']}")
             gpus.append(Gpu(index=i, name=d["name"], compute_capability=(cc[0], cc[1]),
                             memory_gb=d["memory_bytes"] / 1e9, supported=cc >= MIN_COMPUTE_CAPABILITY,
-                            jpeg=tuple(jpeg), decompress=tuple(dec), video=tuple(video), problems=tuple(gp)))
+                            jpeg=tuple(jpeg), decompress=tuple(dec), video=tuple(video), problems=tuple(gp),
+                            nvdec_engines=nvdec_engines(d["name"])))
     return Capabilities(version=_forebay.__version__, nvidia=cuda, driver=driver, gpus=tuple(gpus),
                         cores=cores(), optional=_optional(), problems=tuple(problems))
+
+
+#: NVDEC engines per GPU model (NVIDIA's Video Codec SDK support matrix), matched as substrings of the device name,
+#: most specific first. The driver does not report the count; models not listed count as one engine.
+NVDEC_ENGINES: tuple[tuple[str, int], ...] = (("H200", 7), ("H100", 7), ("A100", 5), ("L40S", 3), ("L4", 4),
+                                               ("T4", 2))
+
+
+def nvdec_engines(name: str) -> int:
+    """Return the NVDEC engines of the GPU model `name` (as the driver names it), 1 when it is not in the table."""
+    return next((n for k, n in NVDEC_ENGINES if k in name), 1)
+
+
+@functools.cache
+def device_nvdec_engines(device: int) -> int:
+    """Return CUDA device `device`'s NVDEC engines (`nvdec_engines` of its name); 1 without a driver."""
+    from forebay import _forebay
+
+    if not getattr(_forebay, "HAS_CUDA", False) or not _forebay.cuda_driver_present():
+        return 1
+    try:
+        return nvdec_engines(_forebay.cuda_probe(device)["name"])
+    except Exception:  # noqa: BLE001 (a device that cannot be probed decodes with the defaults)
+        return 1
 
 
 def gpu_available() -> bool:

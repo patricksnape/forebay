@@ -2947,7 +2947,7 @@ class Pipeline:
         """Return (decoder, NVDEC sessions, CPU decode threads) of a video lane.
 
         `vd.decode` with AUTO resolved for the pipeline's device (HYBRID on a CUDA device, CPU on the CPU); the
-        sessions and CPU decoders from `Tuning.video` (`sessions`, default 3; `cpu_decoders`), the decoders
+        sessions and CPU decoders from `Tuning.video` (`sessions`, default one per NVDEC engine and at least 3; `cpu_decoders`), the decoders
         defaulting to 0 with NVDEC, on the CPU to the pipeline's worker threads (the decode threads
         also convert and resize there: K400 320p -> 16 x 224^2 on 12 threads, 6 / 12 decoders = 325 / 495
         clips/s), else half the cores (on a GPU device the CPU decoders share the cores with the GPU lanes'
@@ -2956,7 +2956,7 @@ class Pipeline:
         if decode is VideoDecode.AUTO:
             decode = VideoDecode.CPU if self._device is None else VideoDecode.HYBRID
         tv = self._tuning.video if self._tuning is not None else None
-        sessions = tv.sessions if tv is not None and tv.sessions is not None else 3
+        sessions = tv.sessions if tv is not None and tv.sessions is not None else self._default_sessions()
         if decode is VideoDecode.NVDEC:
             threads = 0
         elif tv is not None and tv.cpu_decoders is not None:
@@ -2964,6 +2964,16 @@ class Pipeline:
         else:
             threads = self._worker_threads() if self._device is None else max(1, self._process_cores() // 2)
         return decode, 0 if decode is VideoDecode.CPU else sessions, threads
+
+    def _default_sessions(self) -> int:
+        """Return the NVDEC sessions per video lane: one per engine of the device, and at least 3.
+
+        One engine is busy at 3; an A100's five engines measured 181 / 249 / 277 clips/s at 3 / 5 / 8 sessions."""
+        if self._device is None:
+            return 3
+        from forebay.capabilities import device_nvdec_engines
+
+        return max(3, device_nvdec_engines(self._device))
 
     def _unit_table(self) -> tuple[list[int], list[float], list[float]] | None:
         """(video rows, starts, ends) of an explicit or annotation unit table, else None."""
