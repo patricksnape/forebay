@@ -16,7 +16,25 @@ import numpy as np
 
 
 def _tree(pid: int) -> list:
-    """pid and all its descendants (DataLoader workers, decoder processes)."""
+    """pid and all its descendants (DataLoader workers, decoder processes).
+
+    From /proc/PID/task/PID/children where the kernel has it, else from every process's parent in /proc/*/stat
+    (sandboxes such as gVisor, Modal's, omit the children file)."""
+    if not os.path.exists(f"/proc/{pid}/task/{pid}/children"):
+        parent = {}
+        for d in os.listdir("/proc"):
+            if d.isdigit():
+                try:
+                    with open(f"/proc/{d}/stat") as f:
+                        parent[int(d)] = int(f.read().rsplit(")", 1)[1].split()[1])
+                except (OSError, IndexError, ValueError):
+                    pass
+        out, todo = [], [pid]
+        while todo:
+            p = todo.pop()
+            out.append(p)
+            todo.extend(c for c, pp in parent.items() if pp == p)
+        return out
     out, todo = [], [pid]
     while todo:
         p = todo.pop()
@@ -29,15 +47,35 @@ def _tree(pid: int) -> list:
     return out
 
 
+#: How the host and GPU memory figures were measured on this machine ("pss" / "rss", "process" / "device"),
+#: recorded with the results (sandboxes hide the per-process figures; see _pss_bytes, _gpu_bytes).
+MEMORY_METHOD = {"ram": "pss", "vram": "process"}
+
+
 def _pss_bytes(pids) -> int:
     """Proportional set size of the processes: shared pages (workers' shared memory, libraries)
     counted once over the tree; pinned host memory included; the page cache (the dataset) not."""
-    total = 0
+    total, found = 0, False
     for p in pids:
         try:
             with open(f"/proc/{p}/smaps_rollup") as f:
                 for line in f:
                     if line.startswith("Pss:"):
+                        total += int(line.split()[1]) * 1024
+                        found = True
+                        break
+        except OSError:
+            pass
+    if found or not pids:
+        return total
+    # No smaps_rollup (gVisor): resident sets, which count pages the workers share once per process, so an upper
+    # bound on what the PSS would be.
+    MEMORY_METHOD["ram"] = "rss"
+    for p in pids:
+        try:
+            with open(f"/proc/{p}/status") as f:
+                for line in f:
+                    if line.startswith("VmRSS:"):
                         total += int(line.split()[1]) * 1024
                         break
         except OSError:
@@ -52,15 +90,34 @@ def _gpu_bytes(pids) -> int:
         import pynvml
 
         pynvml.nvmlInit()
-        want, total = set(pids), 0
-        for i in range(pynvml.nvmlDeviceGetCount()):
-            h = pynvml.nvmlDeviceGetHandleByIndex(i)
-            for pr in pynvml.nvmlDeviceGetComputeRunningProcesses(h):
+        want, total, listed = set(pids), 0, False
+        hs = [pynvml.nvmlDeviceGetHandleByIndex(i) for i in range(pynvml.nvmlDeviceGetCount())]
+        for h in hs:
+            procs = pynvml.nvmlDeviceGetComputeRunningProcesses(h)
+            listed |= bool(procs)
+            for pr in procs:
                 if pr.pid in want and pr.usedGpuMemory:
                     total += pr.usedGpuMemory
-        return total
+        if listed:
+            return total
+        # No per-process list (sandboxes do not map the driver's PIDs): the devices' used memory. The bench is the
+        # only GPU user in its container, so the change over a run is the loader's.
+        MEMORY_METHOD["vram"] = "device"
+        return sum(pynvml.nvmlDeviceGetMemoryInfo(h).used for h in hs)
     except Exception:  # noqa: BLE001 (no NVML: report nothing rather than fail the bench)
         return 0
+
+
+def _gpu_name() -> str | None:
+    """GPU 0's name (NVML), for the results."""
+    try:
+        import pynvml
+
+        pynvml.nvmlInit()
+        n = pynvml.nvmlDeviceGetName(pynvml.nvmlDeviceGetHandleByIndex(0))
+        return n.decode() if isinstance(n, bytes) else n
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _cpu_seconds(pids) -> float:
@@ -277,7 +334,8 @@ def compare(entry: str, loaders: dict, repeats: int = 3, batches: int = 100, war
         print(f"  {k:28s} first batch {f['cold_s']:6.2f} s cold (first run in the process), "
               f"{f['warm_s']:6.2f} s warm (median)")
     print("ZOOBENCH " + json.dumps({"entry": entry, "samples_per_s": med, "runs": runs, "memory": mem,
-                                    "first_batch": first, "cpus": os.cpu_count()}))
+                                    "first_batch": first, "cpus": os.cpu_count(),
+                                    "memory_method": dict(MEMORY_METHOD), "gpu": _gpu_name()}))
     return med
 
 
