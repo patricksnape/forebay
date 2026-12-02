@@ -281,6 +281,20 @@ def compare(entry: str, loaders: dict, repeats: int = 3, batches: int = 100, war
     return med
 
 
+def tuned(pipe, device: str = "cuda:0"):
+    """`pipe` with the tuning `forebay.tune` measures for it on `device`, where the bench runs it.
+
+    The zoo's loaders return pipelines without an output device, and every bench delivers them with
+    `to_torch("cuda:0")`. Tuning the device-less pipeline measures the CPU path instead (CPU decode workers sized to
+    the loader's threads, transforms on the CPU), and its choices then oversubscribe the GPU path: on an 8-core T4,
+    lerobot_pusht's tuned video.cpu_decoders=8 ran 25% slower than the defaults."""
+    import forebay
+
+    rep = forebay.tune(pipe.to_torch(device))
+    print(f"  tuned: {rep.tuning}")
+    return pipe.tuned(rep.tuning)
+
+
 def primed(pipe, out: str, tune: bool = True, **kw):
     """`pipe` on a primed dataset of its data for it (prime_for into `out`, reused when present), tuned for
     this machine (forebay.tune) when `tune`."""
@@ -299,9 +313,7 @@ def primed(pipe, out: str, tune: bool = True, **kw):
 
         print("  prime " + describe_prime_plan(p._prime_plan))
     if tune:
-        rep = forebay.tune(p)
-        print(f"  tuned: {rep.tuning}")
-        p = p.tuned(rep.tuning)
+        p = tuned(p)
     return p
 
 

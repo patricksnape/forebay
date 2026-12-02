@@ -75,11 +75,7 @@ if __name__ == "__main__":
     _bench.warm(os.path.join(corpus, "LibriSpeech", "train-clean-100"), uri)
     w, _ = _bench.best_workers(lambda w: canonical(w, cuts), options=(4, 8, 12), batches=30, warm=6)
     fbp = L.pipeline(uri, edges, MAXD)
-    import forebay
-
-    rep = forebay.tune(fbp)
-    print(f"  tuned: {rep.tuning}")
-    tuned = fbp.tuned(rep.tuning)
+    tuned = _bench.tuned(fbp)
     _bench.compare("asr_lhotse", {f"Lhotse DynamicBucketingSampler + collate_audio (workers {w})": lambda: canonical(w, cuts),
                                   "forebay (audio lane, budget batches)": forebay_run(fbp),
                                   "forebay tuned": forebay_run(tuned)}, batches=100, warm=10)

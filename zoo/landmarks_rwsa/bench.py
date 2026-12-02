@@ -52,11 +52,7 @@ if __name__ == "__main__":
     fbp = L.pipeline(uri, meta, batch=B)
     fbc = L.pipeline(uri, meta, batch=B, contours=True)
     # Tuned (no prime: the face boxes are in source pixels, which a downscaling prime would move).
-    import forebay
-
-    rep = forebay.tune(fbp)
-    print(f"  tuned: {rep.tuning}")
-    fbt = fbp.tuned(rep.tuning)
+    fbt = _bench.tuned(fbp)
     _bench.compare("landmarks_rwsa", {
         f"RwSa AlignmentDataset, heatmaps + edge maps (workers {w})": lambda: canonical(w),
         f"RwSa AlignmentDataset, heatmaps only (workers {w})": lambda: canonical(w, edge_maps=False),
