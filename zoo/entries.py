@@ -36,7 +36,7 @@ ENTRIES: dict[str, list[str]] = {
     "medical_monai": ["{root}/datasets/medical/Task09_Spleen", "{root}/datasets/zoo"],
     # video
     "video_multiview": ["{root}/datasets/k400/val320g05", "{root}/datasets/zoo/k400-g05-index",
-                        "{root}/datasets/k400/lance/val320g05"],
+                        "{root}/datasets/k400/ingested/val320g05"],
     "faces_star": ["{root}/datasets/body/w7/lance", "{root}/datasets/body/w7"],
     "lerobot_pusht": ["{root}/datasets/zoo/lerobot/pusht", "{root}/datasets/zoo/pusht-index"],
     "s2v_talkverse": ["{root}/datasets/zoo/s2v_talkverse6", "{root}/ext/TalkVerse",

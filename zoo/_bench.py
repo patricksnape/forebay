@@ -388,16 +388,16 @@ def profile(entry: str, name: str, pipe, batches: int = 60, warm: int = 8, out_d
 def source_paths(uri, column="image"):
     """Each row's source file of an index_table dataset (manifest object keys: relative to the
     dataset, or to the root), for canonical loaders that read the same files."""
-    import pyarrow.ipc as ipc
+    import numpy as np
 
     import forebay
+    from forebay import _table
     from forebay.tools._manifest import read_rows
 
     rows = read_rows(os.path.join(uri, "_forebay"), None)
-    objs = ipc.open_file(os.path.join(forebay.Dataset(uri).manifest_dir(), "objects.arrow")).read_all()
-    keys = objs.column(objs.column_names[0]).to_pylist()
+    keys = _table.tolist(_table.read(os.path.join(forebay.Dataset(uri).manifest_dir(), "objects.arrow"))["path"])
     out = []
-    for o in rows.column(f"{column}.object").to_numpy():
+    for o in np.asarray(rows[f"{column}.object"]).tolist():
         p = keys[int(o)]
         if not os.path.isabs(p):
             p = os.path.join(uri, p) if os.path.exists(os.path.join(uri, p)) else "/" + p

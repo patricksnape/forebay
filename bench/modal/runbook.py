@@ -35,14 +35,14 @@ A100 = ("preflight,hostcheck,stage_all,micro,gds,kernels,kernels_cached,nvdec,zo
 ZOO_STEPS = "preflight,hostcheck,stage_all,kernels_cached,zoo_full"   # every zoo entry, the full comparison
 SUBSET = ["datasets/zoo/lerobot", "datasets/zoo/pusht-index", "datasets/wflw", "rwsa-local/repo", "wflw-meta",
           "datasets/zoo/coco-wds", "datasets/zoo/coco-wds-baked", "datasets/k400/val320g05",
-          "datasets/zoo/k400-g05-index", "datasets/k400/lance/val320g05"]
+          "datasets/zoo/k400-g05-index", "datasets/k400/ingested/val320g05"]
 ZOO_SMALL = {
     "lerobot_pusht": [f"{S}/datasets/zoo/lerobot/pusht", f"{S}/datasets/zoo/pusht-index"],
     "landmarks_rwsa": [f"{S}/datasets/wflw/lance", f"{S}/datasets/wflw", f"{S}/rwsa-local/repo",
                        f"{S}/wflw-meta/train.tsv", f"{S}/datasets/wflw/root"],
     "clip_wds": [f"{S}/datasets/zoo/coco-wds", f"{S}/datasets/zoo/coco-wds-baked"],
     "video_multiview": [f"{S}/datasets/k400/val320g05", f"{S}/datasets/zoo/k400-g05-index",
-                        f"{S}/datasets/k400/lance/val320g05"],
+                        f"{S}/datasets/k400/ingested/val320g05"],
 }
 
 
@@ -55,7 +55,7 @@ if os.environ.get("RUNBOOK_ENTRIES"):   # (a comma list: run only these zoo entr
     ZOO_ALL = {n: ZOO_ALL[n] for n in os.environ["RUNBOOK_ENTRIES"].split(",")}
 ZOO_REMOTE = {   # read straight from the Volume (no local copy)
     "clip_wds": [f"{V}/datasets/zoo/coco-wds", f"{V}/datasets/zoo/coco-wds-baked"],
-    "video_multiview": [f"{V}/datasets/k400/val320g05", f"{V}/datasets/zoo/k400-g05-index", f"{V}/datasets/k400/lance/val320g05"],
+    "video_multiview": [f"{V}/datasets/k400/val320g05", f"{V}/datasets/zoo/k400-g05-index", f"{V}/datasets/k400/ingested/val320g05"],
     "asr_lhotse": [f"{V}/datasets/librispeech/lance-train-clean-100", f"{S}/datasets/librispeech"],
     "lerobot_pusht": [f"{V}/datasets/zoo/lerobot/pusht", f"{V}/datasets/zoo/pusht-index"],
 }
@@ -154,14 +154,14 @@ PACKED = ["datasets/wflw", "datasets/k400/val320g05", "datasets/zoo/coco", "data
           "datasets/medical/Task09_Spleen", "datasets/body/w7", "datasets/zoo/av2", "datasets/in500/train/folder",
           "datasets/flow/sintel", "datasets/librispeech/LibriSpeech/train-clean-100"]
 PLAIN = ["datasets/zoo/lerobot", "datasets/zoo/pusht-index", "rwsa-local/repo", "wflw-meta", "datasets/zoo/coco-wds",
-         "datasets/zoo/coco-wds-baked", "datasets/zoo/k400-g05-index", "datasets/k400/lance/val320g05",
+         "datasets/zoo/coco-wds-baked", "datasets/zoo/k400-g05-index", "datasets/k400/ingested/val320g05",
          "datasets/zoo/in500-index", "datasets/zoo/av2-index", "datasets/zoo/ava256", "datasets/zoo/ava256-index",
          "datasets/zoo/spleen8-plain", "datasets/zoo/spleen8-thr", "datasets/zoo/lvis", "datasets/zoo/lvis-val2017",
          "datasets/zoo/kohya-lvis", "roofline-sintel", "datasets/zoo/lvis-val2017-baked", "datasets/zoo/kohya-lvis-baked",
          "datasets/zoo/yolo-lvis-baked", "datasets/zoo/ava256-baked",
          "datasets/librispeech/lance-train-clean-100", "datasets/librispeech/lhotse-manifests",
          "datasets/zoo/in500-cls-primed3", "datasets/zoo/in500-ml-primed3", "datasets/zoo/sintel-raft-primed2",
-         "datasets/lance-recipes", "datasets/zoo/s2v_talkverse6", "ext/TalkVerse"]
+         "datasets/lance-recipes", "datasets/zoo/s2v_talkverse6", "ext/TalkVerse", "sota/raft", "sota/ava-256"]
 
 
 def stage(roots, threads=32):
@@ -235,6 +235,11 @@ def link():
     p.parent.mkdir(parents=True, exist_ok=True)
     if not p.exists():
         p.symlink_to(LOCAL if LOCAL.exists() else VOLS)
+    # (reference loaders find their upstream clones under ~/.cache/claude-scratch; the container's home is /root)
+    home = pathlib.Path(os.path.expanduser("~/.cache/claude-scratch"))
+    if not ROOT and home != p and not home.exists():
+        home.parent.mkdir(parents=True, exist_ok=True)
+        home.symlink_to(p)
 
 
 def step_micro():
@@ -346,7 +351,7 @@ def step_nvdec():
         import dataclasses, json, subprocess, threading, time
         import forebay as fb
         from forebay.tuning import measure
-        ds = fb.Dataset("{S}/datasets/k400/lance/val320g05")
+        ds = fb.Dataset("{S}/datasets/k400/ingested/val320g05")
         util = []
         stop = threading.Event()
         def smi():
