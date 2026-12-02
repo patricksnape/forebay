@@ -81,8 +81,34 @@ def _units_and_groups(pipe: Pipeline) -> tuple[F64 | None, Rule | None, I64 | No
     return w, (p.rule if isinstance(p.rule, Rule) else None), g
 
 
-def _spec_checks(pipe: Pipeline) -> list[Issue]:
+def _tuning_issues(pipe: Pipeline) -> list[Issue]:
+    """Tuning sections set for lanes the pipeline does not have: they are ignored, which is almost always a slip
+    (an image pool on a video pipeline measured no pool at all)."""
+    from forebay.tuning import _lanes
+
+    t = getattr(pipe, "_tuning", None)
+    if t is None:
+        return []
+    lanes = _lanes(pipe)
+    want = {"image": {"image"}, "video": {"video"}, "tensor": {"tensor"}, "python": {"python"},
+            "pools": {"audio", "patches"}}
     out: list[Issue] = []
+    for name, needs in want.items():
+        sec = getattr(t, name)
+        if sec != type(sec)() and not (lanes & needs):
+            out.append(Issue(Severity.WARNING, f"tuning.{name} is ignored",
+                             f"{sec} is set, but the pipeline has no {' or '.join(sorted(needs))} lane",
+                             f"set the section of the lane the pipeline has ({', '.join(sorted(lanes)) or 'none'})"))
+    texts = set(pipe._text_outputs()) if hasattr(pipe, "_text_outputs") else set()
+    for k in sorted(set(t.text) - texts):
+        out.append(Issue(Severity.WARNING, f"tuning.text[{k!r}] is ignored",
+                         f"no tokenizing .text stage writes {k!r}" + (f" (they write {sorted(texts)})" if texts else ""),
+                         "key Tuning(text=...) by the .text stage's output name"))
+    return out
+
+
+def _spec_checks(pipe: Pipeline) -> list[Issue]:
+    out: list[Issue] = _tuning_issues(pipe) if hasattr(pipe, "_text_outputs") else []
     p = pipe.plan
     size = p.rank[0]
     if p.batch % size:

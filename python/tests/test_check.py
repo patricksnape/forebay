@@ -126,3 +126,26 @@ def test_rule_min_share(tmp_path):
     with pytest.raises(CheckFailed, match="Distinct rule met in"):  # (8 distinct labels of 4: never met)
         pipe(Distinct()).check(print_report=False)
     pipe(Distinct(min_share=0.0)).check(print_report=False)  # (accepted)
+
+
+def test_tuning_for_a_missing_lane_is_reported(tmp_path):
+    import os
+
+    from PIL import Image as PI
+
+    import forebay
+
+    rng = np.random.default_rng(0)
+    paths = []
+    for i in range(8):
+        p = tmp_path / f"{i}.png"
+        PI.fromarray(rng.integers(0, 255, (8, 8, 3), np.uint8)).save(p)
+        paths.append(str(p))
+    os.makedirs(tmp_path / "ds")
+    forebay.index.table(str(tmp_path / "ds"), {"image": paths}, files={"image": forebay.index.File()})
+    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), batch=4, seed=0)).image(size=8)
+    wrong = pipe.tuned(forebay.Tuning(video=forebay.tuning.Video(gpu_pool_mb=64)))
+    rep = wrong.check(plan=False, print_report=False, raise_on=None)
+    assert [i.title for i in rep] == ["tuning.video is ignored"]
+    right = pipe.tuned(forebay.Tuning(image=forebay.tuning.Image(gpu_pool_mb=64)))
+    assert not right.check(plan=False, print_report=False, raise_on=None)
