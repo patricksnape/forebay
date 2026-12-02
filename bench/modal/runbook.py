@@ -472,16 +472,38 @@ def step_multigpu_a100():
     step_multigpu(configs=_mg_a100(), tag="multigpu_a100", batch=None)
 
 
+# One A100, 32 cores, the loader alone with every "GPU" on GPU 0 (the loader barely uses it): one loader driving 4
+# GPUs against four pinned loaders at half the machine (16 cores) and the whole of it (32), and at 28 cores (does
+# headroom recover the per-core rate lost when all cores decode?). One loader at 8 cores is the per-core reference;
+# four loaders at 32 cores repeat the A100 x4 run's 35.0k (does sharing one GPU change it?). Twice, alternating.
+MULTIGPU_PROBE_STEPS = "preflight,hostcheck,stage_train,kernels_cached,multigpu_probe"
+
+
+def _mg_probe():
+    out = []
+    for rep in (1, 2):
+        out.append((f"g1-c8-r{rep}", ["--gpus-per-node", "1", "--cores", "8", "--pin", "--batch", "256"]))
+        for cores in (16, 28, 32):
+            g4 = ["--gpus-per-node", "4", "--gpu-ids", "0", "--cores", str(cores), "--pin", "--batch", "1024"]
+            out.append((f"procs-g4-{cores}c-r{rep}", g4))
+            out.append((f"devices-g4-{cores}c-r{rep}", g4 + ["--mode", "devices"]))
+    return out
+
+
+def step_multigpu_probe():
+    step_multigpu(configs=_mg_probe(), tag="multigpu_probe", batch=None, steps="300")
+
+
 def step_multigpu_split():
     sh(["lscpu"], "multigpu_split", 30, log_name="lscpu")
     step_multigpu(configs=MULTIGPU_SPLIT, tag="multigpu_split")
 
 
-def step_multigpu(box_s=600, configs=None, tag="multigpu", batch="512"):
+def step_multigpu(box_s=600, configs=None, tag="multigpu", batch="512", steps="80"):
     """bench/train/multigpu.py per MULTIGPU config on this container's GPUs (in500 at 160 px, global batch 512)."""
     link()
     data = ["--index", f"{S}/datasets/zoo/in500-index", "--folder", f"{S}/datasets/in500/train/folder",
-            "--primed", f"{S}/datasets/zoo/in500-cls-primed3", "--res", "160", "--steps", "80"] + (["--batch", batch] if batch else [])
+            "--primed", f"{S}/datasets/zoo/in500-cls-primed3", "--res", "160", "--steps", steps] + (["--batch", batch] if batch else [])
     for name, args in configs or MULTIGPU:
         out = str(OUT / f"{tag}-{name}")
         rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/multigpu.py", "run", *data, *args,
@@ -806,10 +828,10 @@ STEP = {"preflight": step_preflight, "copy": step_copy, "micro": step_micro,
         "file_reads": step_file_reads, "loader_trace": step_loader_trace, "block_sweep": step_block_sweep, "hw_sweep": step_hw_sweep, "engine_bench": step_engine_bench, "gpu_alone": step_gpu_alone, "ycc_bench": step_ycc_bench, "split_sweep": step_split_sweep, "train_best": step_train_best, "train_fix": step_train_fix, "closeout": step_closeout,
         "stage_engine": lambda: stage(["datasets/in500/train/folder"]), "kernels_ptx": lambda: step_kernels_ptx(ZOO_BOX), "stage_train": lambda: stage(TRAIN_ROOTS),
         "stage_sweep": lambda: stage(SWEEP_ROOTS), "zoo_sweep": lambda: step_zoo_sweep(ZOO_BOX), "zoo_small": lambda: step_zoo(ZOO_SMALL, 480),
-        "zoo_full": lambda: step_zoo_full(ZOO_FULL_BOX), "multigpu": step_multigpu, "multigpu_split": step_multigpu_split, "multigpu_a100": step_multigpu_a100}
+        "zoo_full": lambda: step_zoo_full(ZOO_FULL_BOX), "multigpu": step_multigpu, "multigpu_split": step_multigpu_split, "multigpu_a100": step_multigpu_a100, "multigpu_probe": step_multigpu_probe}
 
 if __name__ == "__main__":
-    names = {"zoo": ZOO_STEPS, "smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS, "a100": A100, "lsweep": LSWEEP_STEPS, "files": FILES_STEPS, "blocks": BLOCKS_STEPS, "hw": HW_STEPS, "engine": ENGINE_STEPS, "gpualone": GPUALONE_STEPS, "ycc": YCC_STEPS, "split": SPLIT_STEPS, "trainbest": TRAINBEST_STEPS, "trainfix": TRAINFIX_STEPS, "closeout": CLOSEOUT_STEPS, "multigpu": MULTIGPU_STEPS, "multigpu_split": MULTIGPU_SPLIT_STEPS, "multigpu_a100": MULTIGPU_A100_STEPS}.get(STEPS, STEPS).split(",")
+    names = {"zoo": ZOO_STEPS, "smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS, "a100": A100, "lsweep": LSWEEP_STEPS, "files": FILES_STEPS, "blocks": BLOCKS_STEPS, "hw": HW_STEPS, "engine": ENGINE_STEPS, "gpualone": GPUALONE_STEPS, "ycc": YCC_STEPS, "split": SPLIT_STEPS, "trainbest": TRAINBEST_STEPS, "trainfix": TRAINFIX_STEPS, "closeout": CLOSEOUT_STEPS, "multigpu": MULTIGPU_STEPS, "multigpu_split": MULTIGPU_SPLIT_STEPS, "multigpu_a100": MULTIGPU_A100_STEPS, "multigpu_probe": MULTIGPU_PROBE_STEPS}.get(STEPS, STEPS).split(",")
     t_all = time.time()
     if DONE_STEPS:
         record("resume", done=sorted(DONE_STEPS), zoo_rows=len(DONE_ZOO), train_configs=len(DONE_TRAIN))
