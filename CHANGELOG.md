@@ -26,6 +26,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `forebay.tune` warns when it is given a pipeline without an output device on a machine with a GPU: it would
+  measure the CPU path, whose best settings can slow the GPU path down. Tune the pipeline as it runs, with its
+  `to_torch(...)` call.
 - `min_share=` on `Distinct`, `Homogeneous` and `PerBatch`: the share of planned batches that must meet the rule
   (0.95 by default).
 - A dry run of `forebay.prime` estimates the output size: `PrimeReport.estimated_out_bytes` and

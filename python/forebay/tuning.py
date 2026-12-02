@@ -662,6 +662,10 @@ def tune(pipe: "Pipeline", grid: Mapping[str, Sequence[float]] | None = None, st
     are the knob's larger values (grids ascend: deeper look-ahead and bigger windows only hold
     more). Every trial reports the RAM it added in `TuneReport.trials`.
 
+    Tune the pipeline with its output call (`to_torch("cuda")`, `to_jax(...)`): a pipeline without one runs on
+    the CPU, where decode workers, look-ahead and the stages are sized differently, and its best values can slow the
+    GPU path down. Without an output device on a machine with a GPU, `tune` warns.
+
     Args:
         pipe: The pipeline to tune, as it will run.
         grid: Dotted knob name (`"loader.threads"`) to the values to try, in sweep order. Default:
@@ -681,6 +685,15 @@ def tune(pipe: "Pipeline", grid: Mapping[str, Sequence[float]] | None = None, st
     Raises:
         RuntimeError: A trial failed for a reason other than running out of GPU memory.
     """
+    if getattr(pipe, "_device", None) is None and not getattr(pipe, "_devices", ()):
+        from forebay.capabilities import gpu_available
+
+        if gpu_available():
+            import warnings
+
+            warnings.warn("forebay.tune: this pipeline has no output device, so the CPU path is measured. If it will "
+                          "run on a GPU, tune it as it runs: forebay.tune(pipe.to_torch('cuda')); the two paths "
+                          "size decode workers and look-ahead differently", stacklevel=2)
     grid = grid or default_grid(pipe)
     cur = start or (pipe._tuning if pipe._tuning is not None else Tuning())
     budget = int((ram_budget_gb * 1e9) if ram_budget_gb is not None else available_ram_bytes() / 4)

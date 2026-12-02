@@ -107,6 +107,7 @@ def test_tune_ram_budget_stops_trials():
 
     @dataclass
     class FakePipe:
+        _device: object = 0  # (a GPU pipeline: tune does not warn)
         _tuning: object = None
         _lookahead: int = 4
         plan: Plan = field(default_factory=Plan)
@@ -166,3 +167,49 @@ def test_tuning_sections_are_typed():
         fb.Tuning(loader=fb.tuning.IO())  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="unknown tuning knob"):
         fb.Tuning().with_knob("threads", 4)
+
+
+def test_tune_warns_on_a_device_less_pipeline_where_a_gpu_is(monkeypatch):
+    """A pipeline without an output device runs the CPU path, whose best settings can slow the GPU path down."""
+    import warnings
+    from dataclasses import dataclass, field
+
+    import sys
+
+    from forebay.tuning import tune
+
+    class Lib:
+        def synchronize(self):
+            pass
+
+        def release_cache(self):
+            pass
+
+        def is_array(self, b):
+            return False
+
+    @dataclass
+    class Plan:
+        local_batch: int = 1
+
+    @dataclass
+    class FakePipe:
+        _device: object = None
+        _tuning: object = None
+        plan: Plan = field(default_factory=Plan)
+        _lib: Lib = field(default_factory=Lib)
+
+        def tuned(self, t):
+            return self
+
+        def __iter__(self):
+            for i in range(10_000):
+                yield i, {}
+
+    monkeypatch.setattr(sys.modules["forebay.capabilities"], "gpu_available", lambda: True)
+    kw = dict(grid={"loader.lookahead": [8]}, batches=3, warmup=1, repeats=1, min_seconds=0.01)
+    with pytest.warns(UserWarning, match="no output device"):
+        tune(FakePipe(), **kw)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        tune(FakePipe(_device=0), **kw)
