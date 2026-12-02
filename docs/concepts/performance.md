@@ -283,10 +283,12 @@ Under `torchrun`, where every rank sees every GPU of its node, eight ranks on a 
 decode threads each.
 
 When each rank sees only its own GPU (`CUDA_VISIBLE_DEVICES` set per rank), forebay cannot count the ranks,
-and each rank takes every core. Give each rank its cores, either with `forebay.tuning.Loader(threads=)` or
-by pinning the rank's CPU affinity before building the pipeline. `forebay.host.cores()` reads the affinity
-mask and the cgroup limits, so a scheduler that pins ranks, such as SLURM with `--cpu-bind`, needs nothing
-more.
+and each rank takes every core. Give each rank its cores with `forebay.tuning.Loader(threads=)`, or state them
+with `forebay.host.limits(cores=)`: stated cores are the process's own share, and forebay does not divide them
+again. A scheduler that pins each rank to its cores, such as SLURM with `--cpu-bind`, is a special case.
+`forebay.host.cores()` reads the pinned affinity mask, and a rank that sees only its own GPU then takes
+exactly its cores. A pinned rank that still sees every GPU of the node has its share divided again among
+them, so state its cores or threads.
 
 ```python
 pipe = (forebay.Pipeline(plan).image(size=224)

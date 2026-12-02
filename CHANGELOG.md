@@ -18,6 +18,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- Cores stated with `forebay.host.limits(cores=)` are the process's own share, as documented: a data-parallel GPU
+  pipeline that sees several GPUs no longer divides them again among the GPUs. Two ranks on a 2-GPU T4 machine, each
+  stating 4 of its 8 cores, ran 2 decode threads each and delivered 5.0k images/s between them, against 8.9k from one
+  rank with all 8 cores. `forebay.host.stated_cores()` returns the stated value.
 - The image lane with `crop=forebay.Crop.SHORT_EDGE` rebuilt every dataset attribute on each batch to report its
   `image_size` (about 3 ms per batch on LVIS), which capped detection pipelines near 3k images/s at batch 16 on any
   machine. It reads the image sizes once. On the A100, LVIS as-is went from 3,137 to 7,532 images/s and primed + tuned from

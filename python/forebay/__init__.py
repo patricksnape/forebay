@@ -3056,11 +3056,12 @@ class Pipeline:
         `forebay.host.cores()`, divided among the data-parallel processes that share the machine.
 
         A data-parallel plan (`rank` size > 1) on a GPU counts one process per visible GPU, up to the world
-        size (torchrun: every rank sees every GPU of its node)."""
-        from forebay.host import cores
+        size (torchrun: every rank sees every GPU of its node). Cores stated with `forebay.host.limits(cores=)`
+        are already the process's share and are not divided."""
+        from forebay.host import cores, stated_cores
 
         n, size = cores(), self.plan.rank[0]
-        if size > 1 and (self._device is not None or self._devices):
+        if size > 1 and stated_cores() is None and (self._device is not None or self._devices):
             gpus = getattr(_forebay, "cuda_device_count", lambda: 0)()
             if gpus > 1:
                 n = max(1, n // min(size, gpus))

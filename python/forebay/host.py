@@ -32,7 +32,8 @@ def limits(cores: int | None = None, ram_gb: float | None = None) -> None:
     The stated values cap what is detected, never raise it.
 
     Args:
-        cores: CPU cores this process may use. `None`: detect.
+        cores: CPU cores this process may use, its own share when several processes share the machine: a
+            data-parallel pipeline does not divide it again among the GPUs. `None`: detect.
         ram_gb: RAM in GB this process may use. `None`: detect.
 
     Raises:
@@ -44,6 +45,14 @@ def limits(cores: int | None = None, ram_gb: float | None = None) -> None:
         raise ValueError("ram_gb: positive")
     _LIMITS["cores"] = None if cores is None else int(cores)
     _LIMITS["ram_bytes"] = None if ram_gb is None else int(ram_gb * 1e9)
+
+
+def stated_cores() -> int | None:
+    """Return the cores stated with `limits(cores=)`, or `None` when none were stated.
+
+    A stated value is this process's own share: a data-parallel pipeline takes it whole rather than dividing it
+    among the GPUs it sees."""
+    return _LIMITS["cores"]
 
 
 def _cgroup_dirs() -> list[str]:

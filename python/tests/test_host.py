@@ -109,3 +109,23 @@ def test_tune_thread_grid_relative_to_cores(monkeypatch, tmp_path):
 
     g = tuning.default_grid(fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), batch=2)).image(size=64))
     assert g["loader.threads"] == [8, 12, 16, 24]
+
+
+
+def test_stated_cores_are_the_process_share(monkeypatch, tmp_path):
+    # A data-parallel GPU pipeline divides the detected cores among the GPUs it sees (torchrun: every rank sees
+    # every GPU of its node), but cores stated with limits() are already this process's share: 2 GPUs and 2
+    # stated cores give 2 decode threads, not 1.
+    from test_dlpack import _folder
+
+    import forebay
+    from forebay import _forebay
+
+    _folder(tmp_path)
+    ds = forebay.index.files(str(tmp_path / "idx"), str(tmp_path / "img" / "**" / "*.jpg"))
+    monkeypatch.setattr(_forebay, "cuda_device_count", lambda: 2, raising=False)
+    p = forebay.Pipeline(forebay.Plan(forebay.Dataset(ds), batch=8, seed=0, rank=(2, 0))).image(size=32)
+    object.__setattr__(p, "_device", "cuda:0")
+    assert p._process_cores() == max(1, host.cores() // 2)   # detected: shared by the GPUs' ranks
+    host.limits(cores=2)
+    assert host.stated_cores() == 2 and p._process_cores() == 2
