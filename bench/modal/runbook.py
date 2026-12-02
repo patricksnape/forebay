@@ -26,12 +26,13 @@ PROBE = "preflight,hostcheck,gds,stage_probe"
 FULL = "preflight,hostcheck,stage_all,micro,gds,kernels,kernels_cached,nvdec,zoo_all,zoo_remote"
 ZOO_BOX = int(os.environ.get("RUNBOOK_ZOO_BOX", "420"))   # seconds per zoo entry (and repeat)
 REPEATS = int(os.environ.get("RUNBOOK_REPEATS", "1"))      # each zoo entry runs this many times (noise)
-SWEEP_ROOTS = ["datasets/in500/train/folder", "datasets/zoo/in500-index", "datasets/zoo/in500-cls-baked",
+SWEEP_ROOTS = ["datasets/in500/train/folder", "datasets/zoo/in500-index", "datasets/zoo/in500-cls-primed3",
                "datasets/zoo/lerobot", "datasets/zoo/pusht-index", "datasets/zoo/coco-wds", "datasets/zoo/coco-wds-baked"]
 SWEEP_STEPS = "preflight,hostcheck,stage_sweep,kernels_cached,zoo_sweep"
-TRAIN_ROOTS = ["datasets/in500/train/folder", "datasets/zoo/in500-index", "datasets/zoo/in500-cls-baked"]
+TRAIN_ROOTS = ["datasets/in500/train/folder", "datasets/zoo/in500-index", "datasets/zoo/in500-cls-primed3"]
 TRAIN_STEPS = "preflight,hostcheck,stage_train,kernels_cached,train"
 A100 = ("preflight,hostcheck,stage_all,micro,gds,kernels,kernels_cached,nvdec,zoo_all,kernels_ptx,zoo_remote,train")
+ZOO_STEPS = "preflight,hostcheck,stage_all,kernels_cached,zoo_full"   # every zoo entry, the full comparison
 SUBSET = ["datasets/zoo/lerobot", "datasets/zoo/pusht-index", "datasets/wflw", "rwsa-local/repo", "wflw-meta",
           "datasets/zoo/coco-wds", "datasets/zoo/coco-wds-baked", "datasets/k400/val320g05",
           "datasets/zoo/k400-g05-index", "datasets/k400/lance/val320g05"]
@@ -47,14 +48,14 @@ ZOO_SMALL = {
 
 V = str(VOLS)                                    # the Volume itself (network store: the S3 stand-in)
 ZOO_ALL = {   # = ~/.cache/claude-scratch/zoo-prof/run.sh, ordered by value (CPU-JPEG group, GPU/PCIe group, video, rest)
-    "image_cls_timm": [f"{S}/datasets/in500/train/folder", f"{S}/datasets/zoo/in500-index", f"{S}/datasets/zoo/in500-cls-baked"],
+    "image_cls_timm": [f"{S}/datasets/in500/train/folder", f"{S}/datasets/zoo/in500-index", f"{S}/datasets/zoo/in500-cls-primed3"],
     "clip_wds": ZOO_SMALL["clip_wds"],
-    "metric_learning": [f"{S}/datasets/in500/train/folder", f"{S}/datasets/zoo/in500-index", f"{S}/datasets/zoo/in500-ml-baked"],
+    "metric_learning": [f"{S}/datasets/in500/train/folder", f"{S}/datasets/zoo/in500-index", f"{S}/datasets/zoo/in500-ml-primed3"],
     "detection_lvis": [f"{S}/datasets/zoo/lvis-val2017"],
     "detection_yolo": [f"{S}/datasets/zoo/lvis-val2017", f"{S}/datasets/zoo/lvis/lvis_v1_val.json", f"{S}/datasets/zoo/yolo-lvis"],
     "sd_kohya": [f"{S}/datasets/zoo/kohya-lvis"],
     "landmarks_rwsa": ZOO_SMALL["landmarks_rwsa"],
-    "flow_raft": [f"{S}/datasets/flow/sintel", f"{S}/roofline-sintel", f"{S}/datasets/zoo/sintel-raft-baked"],
+    "flow_raft": [f"{S}/datasets/flow/sintel", f"{S}/roofline-sintel", f"{S}/datasets/zoo/sintel-raft-primed2"],
     "medical_monai": [f"{S}/datasets/medical/Task09_Spleen", f"{S}/datasets/zoo"],
     "video_multiview": ZOO_SMALL["video_multiview"],
     "faces_star": [f"{S}/datasets/body/w7/lance", f"{S}/datasets/body/w7"],
@@ -63,6 +64,9 @@ ZOO_ALL = {   # = ~/.cache/claude-scratch/zoo-prof/run.sh, ordered by value (CPU
     "av2_cbgs": [f"{S}/datasets/zoo/av2-index"],
     "ava256": [f"{S}/datasets/zoo/ava256/20230405--1635--AAN112/decoder", f"{S}/datasets/zoo/ava256-index",
                f"{S}/datasets/zoo/ava256-baked"],
+    "cinic10_lance": [f"{S}/datasets/lance-recipes/cinic/test.lance", f"{S}/datasets/lance-recipes/cinic/bake"],
+    "flickr8k_clip": [f"{S}/datasets/lance-recipes/flickr8k/flickr8k.lance", f"{S}/datasets/lance-recipes/flickr8k/bake"],
+    "s2v_talkverse": [f"{S}/datasets/zoo/s2v_talkverse6", f"{S}/ext/TalkVerse", f"{S}/datasets/zoo/s2v_talkverse6-primed"],
 }
 ZOO_REMOTE = {   # read straight from the Volume (no local copy)
     "clip_wds": [f"{V}/datasets/zoo/coco-wds", f"{V}/datasets/zoo/coco-wds-baked"],
@@ -169,9 +173,10 @@ PLAIN = ["datasets/zoo/lerobot", "datasets/zoo/pusht-index", "rwsa-local/repo", 
          "datasets/zoo/in500-index", "datasets/zoo/av2-index", "datasets/zoo/ava256", "datasets/zoo/ava256-index",
          "datasets/zoo/spleen8-plain", "datasets/zoo/spleen8-thr", "datasets/zoo/lvis", "datasets/zoo/lvis-val2017",
          "datasets/zoo/kohya-lvis", "roofline-sintel", "datasets/zoo/lvis-val2017-baked", "datasets/zoo/kohya-lvis-baked",
-         "datasets/zoo/yolo-lvis-baked", "datasets/zoo/ava256-baked", "datasets/zoo/sintel-raft-baked",
+         "datasets/zoo/yolo-lvis-baked", "datasets/zoo/ava256-baked",
          "datasets/librispeech/lance-train-clean-100", "datasets/librispeech/lhotse-manifests",
-         "datasets/zoo/in500-cls-baked", "datasets/zoo/in500-ml-baked"]
+         "datasets/zoo/in500-cls-primed3", "datasets/zoo/in500-ml-primed3", "datasets/zoo/sintel-raft-primed2",
+         "datasets/lance-recipes", "datasets/zoo/s2v_talkverse6", "ext/TalkVerse"]
 
 
 def stage(roots, threads=32):
@@ -391,6 +396,28 @@ def step_zoo(entries, box_s, tag="zoo", extra_env=None):
                    profiles=prof, lines=keep if prof else tail[-1500:])
 
 
+ZOO_FULL_BOX = int(os.environ.get("RUNBOOK_ZOO_FULL_BOX", "2400"))   # seconds per entry: canonical sweep + 3 forebay rows
+
+
+def step_zoo_full(box_s):
+    """Every zoo entry's full bench.py: the canonical loader at its best workers, forebay as-is, primed and (where the
+    entry tunes) primed + tuned, each with the compare's runs, memory and first batch (ZOOBENCH lines). Primes that
+    were uploaded are reused; the others are made on this machine (their time is in the log)."""
+    link()
+    env = {"TRITON_CACHE_DIR": ROOT + "/vol/triton-cache"}
+    for rep_ in range(REPEATS):
+        for name, args in ZOO_ALL.items():
+            if ("full", name, rep_) in DONE_ZOO:
+                continue
+            log_name = f"full-{name}" + (f"-r{rep_}" if REPEATS > 1 else "")
+            rc, dt, tail = sh([PY, "-u", f"{ZOO}/{name}/bench.py", *args], "full", box_s, env=env, log_name=log_name)
+            log = (OUT / f"{log_name}.log").read_text(errors="replace")
+            bench = [json.loads(l[len("ZOOBENCH "):]) for l in log.splitlines() if l.startswith("ZOOBENCH ")]
+            prof = [json.loads(l[len("ZOOPROFILE "):]) for l in log.splitlines() if l.startswith("ZOOPROFILE ")]
+            record("full", entry=name, rep=rep_, rc=rc, s=round(dt, 1), bench=bench, profiles=prof,
+                   lines=[] if bench else tail[-1500:])
+
+
 def step_zoo_sweep(box_s):
     """This container's core level (the app launches one container per level with cpu=(k, k))."""
     step_zoo({e: ZOO_ALL[e] for e in SWEEP}, box_s, tag=f"cores{os.environ.get('BENCH_CORES', '')}")
@@ -408,7 +435,7 @@ def step_train(box_s=900, configs=TRAIN, steps=100):
         tag = f"train-{arch}-{res}"
         rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/contention.py",
                            "--index", f"{S}/datasets/zoo/in500-index", "--folder", f"{S}/datasets/in500/train/folder",
-                           "--baked", f"{S}/datasets/zoo/in500-cls-baked", "--loaders", "forebay,forebay_baked,torch",
+                           "--baked", f"{S}/datasets/zoo/in500-cls-primed3", "--loaders", "forebay,forebay_baked,torch",
                            "--arch", arch, "--res", str(res), "--batch", str(batch), "--steps", str(steps)],
                           "train", box_s, env={"TRITON_CACHE_DIR": ROOT + "/vol/triton-cache"}, log_name=tag)
         log = (OUT / f"{tag}.log").read_text(errors="replace")
@@ -430,7 +457,7 @@ def step_kernels_ptx(box_s):
     step_zoo({e: ZOO_ALL[e] for e in PTX_ENTRIES}, box_s, tag="ptx", extra_env={"BENCH_KERNELS": "ptx"})
 
 
-LSWEEP_ROOTS = ["datasets/in500/train/folder", "datasets/zoo/in500-index", "datasets/zoo/in500-cls-baked"]
+LSWEEP_ROOTS = ["datasets/in500/train/folder", "datasets/zoo/in500-index", "datasets/zoo/in500-cls-primed3"]
 LSWEEP_STEPS = "preflight,hostcheck,stage_lsweep,kernels_cached,loader_sweep"
 FILES_STEPS = "preflight,hostcheck,stage_lsweep,kernels_cached,file_reads,loader_trace"
 BLOCKS_STEPS = "preflight,hostcheck,stage_lsweep,kernels_cached,block_sweep"
@@ -452,7 +479,7 @@ def step_closeout(box_s=300):
     for arch, res, batch, jpeg, pf in runs:
         tag = f"closeout-{arch}-{res}-{jpeg}-pf{'auto' if pf is None else pf}"
         cmd = [PY, "-u", "/home/psnape/git/forebay/bench/train/contention.py",
-               "--index", f"{S}/datasets/zoo/in500-index", "--baked", f"{S}/datasets/zoo/in500-cls-baked",
+               "--index", f"{S}/datasets/zoo/in500-index", "--baked", f"{S}/datasets/zoo/in500-cls-primed3",
                "--loaders", "forebay_baked", "--threads", "16", "--jpeg", jpeg, "--jpeg-share", "0.3", "--profile", "4",
                "--arch", arch, "--res", str(res), "--batch", str(batch), "--steps", "50", "--warmup", "8"]
         if pf is not None:
@@ -474,7 +501,7 @@ def step_train_fix(box_s=420):
             for prio in (None, -3):
                 tag = f"trainfix-{arch}-{res}-{resize}-{'hi' if prio else 'def'}"
                 cmd = [PY, "-u", "/home/psnape/git/forebay/bench/train/contention.py",
-                       "--index", f"{S}/datasets/zoo/in500-index", "--baked", f"{S}/datasets/zoo/in500-cls-baked",
+                       "--index", f"{S}/datasets/zoo/in500-index", "--baked", f"{S}/datasets/zoo/in500-cls-primed3",
                        "--loaders", "forebay_baked", "--threads", "16", "--resize", resize, "--profile", "5",
                        "--arch", arch, "--res", str(res), "--batch", str(batch), "--steps", "60", "--warmup", "10"]
                 if prio is not None:
@@ -495,7 +522,7 @@ def step_train_best(box_s=600):
         for jpeg, share in (("cpu", 0.25), ("hardware", 0.3)):
             tag = f"trainbest-{arch}-{res}-{jpeg}"
             rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/contention.py",
-                               "--index", f"{S}/datasets/zoo/in500-index", "--baked", f"{S}/datasets/zoo/in500-cls-baked",
+                               "--index", f"{S}/datasets/zoo/in500-index", "--baked", f"{S}/datasets/zoo/in500-cls-primed3",
                                "--loaders", "forebay_baked", "--threads", "16", "--jpeg", jpeg, "--jpeg-share", str(share),
                                "--arch", arch, "--res", str(res), "--batch", str(batch), "--steps", "100"],
                               "train_best", box_s, env={"TRITON_CACHE_DIR": ROOT + "/vol/triton-cache"}, log_name=tag)
@@ -509,7 +536,7 @@ def step_split_sweep(box_s=480):
     """CPU decode + the JPEG engine together: jpeg_share 0.30 / 0.35 / 0.40 at 12 and 16 CPU threads vs CPU alone."""
     link()
     rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/loader_sweep.py",
-                       "--index", f"{S}/datasets/zoo/in500-index", "--baked", f"{S}/datasets/zoo/in500-cls-baked",
+                       "--index", f"{S}/datasets/zoo/in500-index", "--baked", f"{S}/datasets/zoo/in500-cls-primed3",
                        "--reads", "auto", "--threads", "16", "--gpu-jpeg-threads", "0",
                        "--hw-threads", "12,16", "--hw-shares", "0.3,0.35,0.4", "--chunks", "",
                        "--reps", "2", "--steps", "30", "--warmup", "8"], "split_sweep", box_s,
@@ -552,7 +579,7 @@ def step_gpu_alone():
     link()
     out = ROOT + "/local/bakejpg"
     rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/extract_bake_jpegs.py",
-                       f"{S}/datasets/zoo/in500-cls-baked", out, "--n", "2048"], "gpu_alone", 300)
+                       f"{S}/datasets/zoo/in500-cls-primed3", out, "--n", "2048"], "gpu_alone", 300)
     record("extract", rc=rc, s=round(dt, 1), out=tail[-200:])
     exe = ROOT + "/local/nvjpeg_batch_bench"
     shutil.copy("/bench/nvjpeg_batch_bench", exe)
@@ -571,7 +598,7 @@ def step_gpu_alone():
     record("engine_bench", runs=runs)
     tdir = OUT / "traces"
     rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/loader_sweep.py",
-                       "--index", f"{S}/datasets/zoo/in500-index", "--baked", f"{S}/datasets/zoo/in500-cls-baked",
+                       "--index", f"{S}/datasets/zoo/in500-index", "--baked", f"{S}/datasets/zoo/in500-cls-primed3",
                        "--skip-asis", "--gpu-jpeg-threads", "0", "--hw-threads", "2,4,8", "--hw-shares", "1.0",
                        "--reps", "1", "--steps", "30", "--warmup", "8", "--trace", str(tdir)], "gpu_alone_fb", 400,
                       env={"TRITON_CACHE_DIR": ROOT + "/vol/triton-cache"})
@@ -616,7 +643,7 @@ def step_hw_sweep(box_s=420):
     """jpeg=fb.Jpeg.HARDWARE (the A100 JPEG engine + CPU threads) vs CPU decode, and decode_chunk at high thread counts."""
     link()
     rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/loader_sweep.py",
-                       "--index", f"{S}/datasets/zoo/in500-index", "--baked", f"{S}/datasets/zoo/in500-cls-baked",
+                       "--index", f"{S}/datasets/zoo/in500-index", "--baked", f"{S}/datasets/zoo/in500-cls-primed3",
                        "--reads", "auto", "--threads", "16,24", "--gpu-jpeg-threads", "0",
                        "--hw-threads", "16,24", "--hw-shares", "0.25,0.4", "--chunks", "",
                        "--reps", "2", "--steps", "30", "--warmup", "8"], "hw_sweep", box_s,
@@ -630,7 +657,7 @@ def step_block_sweep(box_s=600):
     """The primed dataset read item by item vs the block plan (window, reuse 1, label diversity >= 0.97 of i.i.d.) vs auto."""
     link()
     rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/loader_sweep.py",
-                       "--index", f"{S}/datasets/zoo/in500-index", "--baked", f"{S}/datasets/zoo/in500-cls-baked",
+                       "--index", f"{S}/datasets/zoo/in500-index", "--baked", f"{S}/datasets/zoo/in500-cls-primed3",
                        "--skip-asis", "--gpu-jpeg-threads", "0", "--reads", "items,blocks,auto",
                        "--threads", "12,16,24,32", "--reps", "2"], "block_sweep", box_s,
                       env={"TRITON_CACHE_DIR": ROOT + "/vol/triton-cache"})
@@ -695,7 +722,7 @@ def step_loader_sweep(box_s=600):
     """bench/train/loader_sweep.py: forebay as-is / primed loader alone over threads and jpeg backend, 2 reps."""
     link()
     rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/loader_sweep.py",
-                       "--index", f"{S}/datasets/zoo/in500-index", "--baked", f"{S}/datasets/zoo/in500-cls-baked",
+                       "--index", f"{S}/datasets/zoo/in500-index", "--baked", f"{S}/datasets/zoo/in500-cls-primed3",
                        "--threads", "6,8,12,16,24,32", "--gpu-jpeg-threads", "6,16", "--reps", "2"],
                       "loader_sweep", box_s, env={"TRITON_CACHE_DIR": ROOT + "/vol/triton-cache"})
     log = (OUT / "loader_sweep.log").read_text(errors="replace")
@@ -711,10 +738,11 @@ STEP = {"preflight": step_preflight, "copy": step_copy, "micro": step_micro,
         "train": step_train, "stage_lsweep": lambda: stage(LSWEEP_ROOTS), "loader_sweep": step_loader_sweep,
         "file_reads": step_file_reads, "loader_trace": step_loader_trace, "block_sweep": step_block_sweep, "hw_sweep": step_hw_sweep, "engine_bench": step_engine_bench, "gpu_alone": step_gpu_alone, "ycc_bench": step_ycc_bench, "split_sweep": step_split_sweep, "train_best": step_train_best, "train_fix": step_train_fix, "closeout": step_closeout,
         "stage_engine": lambda: stage(["datasets/in500/train/folder"]), "kernels_ptx": lambda: step_kernels_ptx(ZOO_BOX), "stage_train": lambda: stage(TRAIN_ROOTS),
-        "stage_sweep": lambda: stage(SWEEP_ROOTS), "zoo_sweep": lambda: step_zoo_sweep(ZOO_BOX), "zoo_small": lambda: step_zoo(ZOO_SMALL, 480)}
+        "stage_sweep": lambda: stage(SWEEP_ROOTS), "zoo_sweep": lambda: step_zoo_sweep(ZOO_BOX), "zoo_small": lambda: step_zoo(ZOO_SMALL, 480),
+        "zoo_full": lambda: step_zoo_full(ZOO_FULL_BOX)}
 
 if __name__ == "__main__":
-    names = {"smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS, "a100": A100, "lsweep": LSWEEP_STEPS, "files": FILES_STEPS, "blocks": BLOCKS_STEPS, "hw": HW_STEPS, "engine": ENGINE_STEPS, "gpualone": GPUALONE_STEPS, "ycc": YCC_STEPS, "split": SPLIT_STEPS, "trainbest": TRAINBEST_STEPS, "trainfix": TRAINFIX_STEPS, "closeout": CLOSEOUT_STEPS}.get(STEPS, STEPS).split(",")
+    names = {"zoo": ZOO_STEPS, "smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS, "a100": A100, "lsweep": LSWEEP_STEPS, "files": FILES_STEPS, "blocks": BLOCKS_STEPS, "hw": HW_STEPS, "engine": ENGINE_STEPS, "gpualone": GPUALONE_STEPS, "ycc": YCC_STEPS, "split": SPLIT_STEPS, "trainbest": TRAINBEST_STEPS, "trainfix": TRAINFIX_STEPS, "closeout": CLOSEOUT_STEPS}.get(STEPS, STEPS).split(",")
     t_all = time.time()
     if DONE_STEPS:
         record("resume", done=sorted(DONE_STEPS), zoo_rows=len(DONE_ZOO), train_configs=len(DONE_TRAIN))

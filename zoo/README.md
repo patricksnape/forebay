@@ -64,6 +64,15 @@ Every entry also measures three loaders delivering the same batch to the GPU (zo
 | sd_kohya (COCO + LVIS tags, 13 buckets, B 8) | 346/s (kohya dataset, 8 workers) | 2,582/s (x7.5) | 5,334/s (x15.4; JPEG at 736) |
 | detection_lvis (RFS + aspect grouping, B 16) | 331/s (detectron2 mapper, 12 workers) | 2,791/s (x8.4) | 3,862/s (x11.7; JPEG at 800 / 1333) |
 
+Priming alone vs priming + tuning: image_cls_timm, clip_wds and flow_raft also run the primed dataset with the
+default settings ("forebay primed"). One run (2026-12-02), same machine:
+
+| entry | as-is | primed | primed + tuned | tuning |
+|---|---|---|---|---|
+| image_cls_timm | 12,548/s | 13,949/s | 13,148/s | loader.threads=6 (noise) |
+| clip_wds | 4,524/s | 11,887/s | 11,896/s | none measurable |
+| flow_raft | 604/s | 360/s | 1,171/s | tensor.local_staged_mb=4 (the default 8 MiB is slower than as-is here) |
+
 ### Memory and time to the first batch
 
 RAM: peak PSS over the loader's process tree (DataLoader workers and their shared memory counted

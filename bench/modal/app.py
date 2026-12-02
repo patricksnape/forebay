@@ -1,6 +1,7 @@
 """forebay benchmarks on Modal: one container, one GPU, an unattended runbook (bench/modal/runbook.py).
 
   modal run bench/modal/app.py --gpu T4 --cpu 8 --mem-gib 32 --timeout-min 30 --steps smoke
+  modal run bench/modal/app.py --gpu A100-40GB --cpu 16 --mem-gib 64 --timeout-min 360 --steps zoo   # every zoo entry
 
 Data: the Volume 'forebay-data' mirrors ~/.cache/claude-scratch (bench/modal/upload.py). Some indexes hold
 absolute source paths, so the container links /home/psnape/.cache/claude-scratch to the local copy.
@@ -18,7 +19,8 @@ import modal
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent.parent
-WHEEL = REPO / "target" / "wheels" / "forebay-0.0.1-cp312-abi3-manylinux_2_39_x86_64.whl"
+# The newest local wheel (python/ maturin build --release: the Linux CUDA build of this checkout).
+WHEEL = max((REPO / "target" / "wheels").glob("forebay-*-cp312-abi3-*.whl"), key=lambda p: p.stat().st_mtime)
 
 app = modal.App("forebay-bench")
 vol = modal.Volume.from_name("forebay-data", create_if_missing=True, version=2)

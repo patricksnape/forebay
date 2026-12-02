@@ -72,8 +72,21 @@ framework's own loader, forebay on the data as it is, and forebay on data primed
 | asr_lhotse | 2,477 | 2,613 | tuned only |
 | lerobot_pusht | 29,092 | 29,021 | tuned only; `forebay.tune` kept the defaults |
 
-The combined column does not split the gain between priming and tuning; the zoo READMEs have the per-step
-numbers. Priming pays where the loader is CPU-bound on decoding large images, because JPEG at training
+The combined column does not split the gain between priming and tuning. Three entries also measure the primed
+dataset with the default settings, in one run on the same machine:
+
+| Entry | Forebay as-is | Primed | Primed + tuned | What tuning changed |
+|---|---|---|---|---|
+| image_cls_timm | 12,548 | 13,949 | 13,148 | `loader.threads=6`: within run-to-run noise |
+| clip_wds | 4,524 | 11,887 | 11,896 | nothing measurable: priming is the whole gain |
+| flow_raft | 604 | 360 | 1,171 | `tensor.local_staged_mb=4`: the default staging is too large for these flow fields |
+
+So priming alone carried CLIP, and only priming and tuning together paid for RAFT: on its primed dataset the
+default tensor staging was slower than reading the source as it is, until `forebay.tune` measured a smaller
+one. Run `forebay.tune` on the primed pipeline before judging a
+prime by its speed.
+
+Priming pays where the loader is CPU-bound on decoding large images, because JPEG at training
 resolution decodes faster than the original and FBZC moves the decode to the GPU. It also pays where reads
 are many and small. It does not pay where decode is already cheap or the data is read whole anyway (the
 tuned-only rows), or where the lane needs source-resolution pixels.
