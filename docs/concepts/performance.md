@@ -16,7 +16,9 @@ shuffle. Other setups spend their time elsewhere, so a different setting matters
 If you start from a symptom rather than a setup, go to [What is slow](#what-is-slow).
 
 Every number comes from the [zoo](../examples/index.md) or the [Performance](../performance/index.md) page
-and names its machine. Unless it says otherwise, that is an RTX 2060 SUPER with 6 cores and 12 threads.
+and names its machine. Unless it says otherwise, that is the Performance page's A100 machine: a Modal container
+with 16 CPU cores, 64 GiB of RAM and an A100 on PCIe 4. "The desktop" is an RTX 2060 SUPER with 6 cores and 12
+threads, on PCIe 3.
 Where nothing was measured, the page says so.
 
 ## Measure first
@@ -58,7 +60,7 @@ Work in a loop: measure, change the one thing that binds, and measure again. Thr
     --8<-- "snippets/output/explain_report.txt"
     ```
 
-    Reading it: the loop waited for batches 65% of the time, so the verdict is loader-bound. The 12 decode
+    Reading it (output from the desktop): the loop waited for batches 65% of the time, so the verdict is loader-bound. The 12 decode
     threads were 62% busy, so decode is not saturated. The one finding is to measure this machine's IO
     knobs, and its `do` line is the code that does it.
 
@@ -93,7 +95,7 @@ Work in a loop: measure, change the one thing that binds, and measure again. Thr
     --8<-- "snippets/output/tuning_tune.txt"
     ```
 
-    Reading it: the first line gives the start and end rates (+181% here) and the tuning kept. Each line
+    Reading it (output from the desktop): the first line gives the start and end rates (+181% here) and the tuning kept. Each line
     below it is one trial, with its median rate, the two runs behind it, and the RAM it added.
     `loader.threads=8` and `image.staging_buffers=3` were kept. Run it once per machine and pipeline
     shape. The full description is in [Tuning](tuning.md).
@@ -156,29 +158,30 @@ Each message `explain` can print is listed, with its fix, in [The findings](#the
 
 With the files warm, a read is a copy out of the page cache, so the loader is bound by decode. Index the
 data in place and keep the defaults: [`index_files`](../guides/ingest.md#files-and-folders),
-`Plan(shuffle=forebay.Shuffle.GLOBAL)`, and one decode thread per core (`loader.threads`). On the benchmark
-box every JPEG pipeline of the zoo ran with all cores busy and the GPU 20 to 60 % busy. `image_cls_timm`
-used 7.5 cores as it is and 11.3 primed; `metric_learning` used 6.6 and 11.5 of 12.
+`Plan(shuffle=forebay.Shuffle.GLOBAL)`, and one decode thread per core (`loader.threads`). On the A100
+machine most JPEG pipelines of the zoo ran with every core busy and the GPU 37 to 75 % busy: `metric_learning`
+used 15.4 of 16 cores as it is and 15.3 primed, `detection_lvis` 15.8 and 15.4. `image_cls_timm` as it is used
+8.9, limited by its decode threads, and 15.2 primed.
 
 Before measuring or tuning, warm the cache the way the run will have it, because the sweep measures what it
 reads. Then work through the levers in order:
 
 1. **Threads.** `forebay.tune(pipe)` sweeps `loader.threads` from half to one and a half times the cores,
-   along with the staging and decode-chunk knobs, and saves the result ([Tuning](tuning.md)). On LVIS, 6
-   threads beat 9 or 12, because SMT adds nothing at 800 x 1333. On a 16-core A100 box, an image pipeline
-   reading a primed dataset ran at 11.1k, 22.2k and 25.2k images/s with 6, 12 and 16 threads. The best value
+   along with the staging and decode-chunk knobs, and saves the result ([Tuning](tuning.md)). On the A100
+   machine, an image pipeline reading a primed dataset ran at 11.1k, 22.2k and 25.2k images/s with 6, 12 and
+   16 threads. On the desktop's LVIS run, 6 threads beat 9 or 12, because SMT added nothing at 800 x 1333. The best value
    depends on the machine, which is why it is a runtime knob.
 2. **Prime at the training size.** [`forebay.prime_for(pipe, out)`](priming.md) rewrites the dataset in the
    order the pipeline reads it, at the resolution it needs (a short side about 1.43x the output for random
-   crops), so decode touches fewer pixels. `image_cls_timm` went from 11,228 images/s as it is to 17,772
-   primed and tuned, and `metric_learning` from 12,635 to 19,623. `prime_for` prints the primed size: check
+   crops), so decode touches fewer pixels. `image_cls_timm` went from 15,102 images/s as it is to 29,179
+   primed and tuned, and `metric_learning` from 28,986 to 33,014. `prime_for` prints the primed size: check
    that it still fits in the page cache, or you are in the [next section](#local-nvme-larger-than-ram).
 3. **A cheaper codec.** For lossless frames, PNG decode is the CPU cost. `format=forebay.ImageFormat.FBZC`
    decompresses on the GPU instead, and `explain` suggests it. For a deterministic pipeline, without random
    crops, `store=forebay.PrimeStore.OUTPUT` stores the output tensors raw. They are read with no decode, at
    PCIe speed, for about 2.5x the bytes of compact FBZC ([Priming](priming.md#what-prime_for-chooses)).
 4. **The GPU's decoders.** Set `jpeg=forebay.Jpeg.GPU` or `HARDWARE`
-   ([Images](../guides/images.md#decoding-and-resizing)). The benchmark GPU has no hardware JPEG engine,
+   ([Images](../guides/images.md#decoding-and-resizing)). The desktop's GPU has no hardware JPEG engine,
    and per-image nvJPEG on it was slower than the CPU decode. The engine of an A100 or H100 is where
    `HARDWARE` should pay, but this repository has not measured it.
 5. **Reuse decoded images.** With oversampling (weights above 1), a window plan with a GPU decoded pool
@@ -187,7 +190,7 @@ reads. Then work through the levers in order:
    [Memory](memory.md)).
 
 For the tensor lane (latents, embeddings), the limit is the page cache's copy into pinned memory. That copy
-runs at about 3.2 GB/s per core, and at most 19.4 GB/s on the benchmark box. Reaching 12.3 GB/s, 94 % of its
+runs at about 3.2 GB/s per core, and at most 19.4 GB/s on the desktop. Reaching 12.3 GB/s, 94 % of its
 PCIe 3 link, took 4.5 cores. Filling a PCIe 4 link that way takes about 8 cores.
 
 ## Local NVMe, larger than RAM
@@ -208,8 +211,10 @@ in `tradeoffs()`. On the 256-image toy pack, a global order read 6.2 MB for 1.5 
 - **IO knobs.** `io.io_threads`, `io.part_mb`, `io.io_limit` and `io.max_inflight_mb` are in
   [`forebay.Tuning`][forebay.Tuning]. `forebay.tune` always sweeps `loader.lookahead`, `io.io_threads` and
   `io.part_mb`. If the real run will read cold data, measure with the data cold.
-- **What was measured.** `asr_lhotse` reads 13 GB of LibriSpeech against a smaller page cache. Tuned, it
-  delivered 2,613 samples/s (Lhotse's loader: 1,030/s), bound by FLAC decode rather than by the drive. No
+- **What was measured.** On the desktop, `asr_lhotse` read 13 GB of LibriSpeech against a smaller page
+  cache. Tuned, it delivered 2,613 samples/s (Lhotse's loader: 1,030/s), bound by FLAC decode rather than by
+  the drive. On the A100 machine the data fits in RAM, and the cores still bind (15 of 16, 6,479 against
+  Lhotse's 1,561). No
   zoo entry compares a cold NVMe with a warm one for images, so there is no number here for the cost of
   cold random reads. Compare the plan view's request and byte counts instead.
 
@@ -217,7 +222,7 @@ in `tradeoffs()`. On the 256-image toy pack, a global order read 6.2 MB for 1.5 
 
 Each GET has a latency and a price, so the number of requests, not the bandwidth, sets the read rate. A
 global shuffle of small objects is the worst case. On ImageNet read from S3 with 20 ms of added latency
-(local rustfs plus `netem`, no TLS), at batch 256:
+(local rustfs plus `netem`, no TLS, on the desktop), at batch 256:
 
 | shuffle | images/s |
 |---|---|
@@ -371,7 +376,8 @@ cores. The levers are those of any CPU-bound pipeline: fewer and cheaper ops, a 
 the training size so that decode touches fewer pixels, `loader.threads` and `forebay.tune`, and more cores.
 
 [Augmentation on the CPU](../guides/augment.md#on-the-cpu) gives measured speeds of the CPU stages. For
-example, `.augment` from 256² to 224² runs at 9,100 images/s on 12 threads, and RandAugment at 9,800. The
+example, on the desktop's 12 threads, `.augment` from 256² to 224² runs at 9,100 images/s, and RandAugment
+at 9,800. The
 zoo has no end-to-end CPU-only entry, so there is no whole-pipeline number. Whatever needs a GPU (your own
 Triton kernels, `jpeg=GPU`, NVDEC, the GPU pools) raises an error rather than falling back.
 
