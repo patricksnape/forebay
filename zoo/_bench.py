@@ -241,29 +241,46 @@ class Memory:
         self._t.join()
 
 
-def rate(make, batches: int = 100, warm: int = 10, mem: Memory | None = None, stats: dict | None = None) -> float:
+#: A run measures for `batches` batches or this many seconds, whichever comes first, but at least MIN_BATCHES: the
+#: precision of a rate comes from seconds of steady state, and slow canonical loaders would otherwise take minutes
+#: per run (ava256's official loader at 4 samples/s: 100 batches of 16 = 400 s).
+MEASURE_S = 20.0
+#: Warm-up stops after `warm` batches or this many seconds.
+WARM_S = 10.0
+MIN_BATCHES = 10
+
+
+def rate(make, batches: int = 100, warm: int = 10, mem: Memory | None = None, stats: dict | None = None,
+         seconds: float | None = None) -> float:
     """samples/s of the iterator `make()` yields: batches of anything with a sample count
-    (`len(first tensor)`); the iterator is closed after. `mem`: a Memory sampling while it runs;
-    `stats["ttfb_s"]`: seconds from make() to the first batch (worker start-up, index loading,
-    kernel compiles: what a training job waits before its first step)."""
+    (`len(first tensor)`); the iterator is closed after. Warm-up: `warm` batches or WARM_S seconds; then
+    `batches` batches or `seconds` (default MEASURE_S), whichever first, at least MIN_BATCHES. `mem`: a Memory
+    sampling while it runs; `stats["ttfb_s"]`: seconds from make() to the first batch (worker start-up, index
+    loading, kernel compiles: what a training job waits before its first step); `stats["batches"]`: batches timed."""
     import torch
 
     if mem is not None:
         with mem:
-            return rate(make, batches, warm, stats=stats)
+            return rate(make, batches, warm, stats=stats, seconds=seconds)
+    limit = MEASURE_S if seconds is None else seconds
     t_start = time.perf_counter()
     it = iter(make())
-    n, t0 = 0, None
+    n, t0, timed = 0, None, 0
     for i, b in enumerate(it):
+        now = time.perf_counter()
         if i == 0 and stats is not None:
-            stats["ttfb_s"] = time.perf_counter() - t_start
-        if i == warm:
+            stats["ttfb_s"] = now - t_start
+        if t0 is None and (i >= warm or (i > 0 and now - t_start >= WARM_S)):
             torch.cuda.synchronize()
             t0, n = time.perf_counter(), 0
-        if i == warm + batches:
+        elif t0 is not None and (timed >= batches or (timed >= MIN_BATCHES and now - t0 >= limit)):
             break
-        n += _count(b)
+        if t0 is not None:
+            timed += 1
+            n += _count(b)
         _check(b)
+    if stats is not None:
+        stats["batches"] = timed
     torch.cuda.synchronize()
     dt = time.perf_counter() - t0
     if hasattr(it, "close"):
@@ -298,7 +315,7 @@ def best_workers(make_for, options=(4, 8, 12), batches: int = 40, warm: int = 8)
     """The canonical loader's best num_workers (one short run each): (workers, samples/s)."""
     if PROFILE_ONLY:
         return options[0], float("nan")
-    rs = {w: rate(lambda: make_for(w), batches, warm) for w in options}
+    rs = {w: rate(lambda: make_for(w), batches, warm, seconds=MEASURE_S / 2) for w in options}
     w = max(rs, key=rs.get)
     print("  canonical num_workers sweep: " + ", ".join(f"{k}: {v:.0f}/s" for k, v in rs.items()))
     return w, rs[w]
@@ -311,7 +328,7 @@ def compare(entry: str, loaders: dict, repeats: int = 3, batches: int = 100, war
     cold = {}
     for k, make in loaders.items():  # warm caches / compile once (its first batch: the cold start)
         st = {}
-        rate(make, max(10, batches // 5), warm, stats=st)
+        rate(make, max(10, batches // 5), warm, stats=st, seconds=MEASURE_S / 4)
         cold[k] = st.get("ttfb_s", float("nan"))
     runs = {k: [] for k in loaders}
     mems = {k: [] for k in loaders}
@@ -353,7 +370,7 @@ def tuned(pipe, device: str = "cuda:0"):
     lerobot_pusht's tuned video.cpu_decoders=8 ran 25% slower than the defaults."""
     import forebay
 
-    rep = forebay.tune(pipe.to_torch(device))
+    rep = forebay.tune(pipe.to_torch(device), batches=30)  # (each trial still lasts at least tune's 3 s)
     print(f"  tuned: {rep.tuning}")
     return pipe.tuned(rep.tuning)
 
