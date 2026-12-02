@@ -9,7 +9,7 @@ shuffle. Other setups spend their time elsewhere, so a different setting matters
 | [data fits in RAM or the page cache](#data-that-fits-in-ram-or-the-page-cache) | CPU decode | `forebay.tune`, then `forebay.prime_for` at the training size |
 | [local NVMe, larger than RAM](#local-nvme-larger-than-ram) | random reads and over-read | `forebay.prime_for` in plan order, or `Runs` / `Blocks` |
 | [object store (S3)](#object-store-s3) | requests per sample | `forebay.Runs(64)` or `Blocks`, packed objects |
-| [several GPUs](#several-gpus-one-process-per-gpu-torchrun) | cores shared between ranks | `loader.threads` per rank |
+| [several GPUs](#several-gpus-one-process-per-gpu-torchrun) | cores shared between ranks | one process per GPU, pinned to its cores |
 | [several pipelines in one process](#several-models-or-experiments-per-gpu) | cores shared between pipelines | `loader.threads` summing to the cores |
 | [no GPU](#a-machine-without-a-gpu) | CPU decode and augmentation | fewer ops, a primed copy, `loader.threads` |
 
@@ -295,10 +295,57 @@ pipe = (forebay.Pipeline(plan).image(size=224)
         .to_torch(local, tuning=forebay.Tuning(loader=forebay.tuning.Loader(threads=cores_for_this_rank))))
 ```
 
+Pinning each rank to its own cores was the fastest layout measured (below). Under torchrun, a rank can pin itself
+before it builds the pipeline:
+
+```python
+import os
+
+cpus = sorted(os.sched_getaffinity(0))
+per_rank = len(cpus) // int(os.environ["LOCAL_WORLD_SIZE"])
+local_rank = int(os.environ["LOCAL_RANK"])
+os.sched_setaffinity(0, cpus[local_rank * per_rank:(local_rank + 1) * per_rank])
+forebay.host.limits(cores=per_rank)  # this rank's share: not divided again among the GPUs it sees
+```
+
 To find the per-rank value, run `forebay.tune` on one rank with the real thread budget. Every rank can then
 load the one saved `Tuning` profile, which holds `loader.threads` and `loader.lookahead` too. Several
 pipelines in one process, such as training and evaluation iterating at the same time, each take the
 process's share, so give the second one fewer `loader.threads`.
+
+### Measured on 4 A100s
+
+The machine is a Modal container with 4 A100-SXM4-40GB and 32 cores. The data is ImageNet-500 JPEGs, indexed
+in place and warm in the page cache. Each GPU takes 256 images per step at 160 px, and each rank is pinned to
+8 cores. The figures are images/s across all GPUs; `bench/train/multigpu.py` measures them.
+
+ResNet-18 training, with DDP on more than one GPU:
+
+| loader | 1 GPU | 2 GPUs | 4 GPUs | slowest waits (p99) |
+|---|---|---|---|---|
+| forebay | 11,439 | 20,571 | 39,154 | under 2 ms |
+| forebay, primed | 11,410 | 20,234 | 38,983 | under 5 ms |
+| torch DataLoader, 8 workers per rank | 4,533 | 8,533 | 14,403 | 0.33 to 0.43 s |
+
+The GPUs set forebay's pace here, so priming adds nothing. Its 86 % scaling from 1 to 4 GPUs is lost in
+DDP's gradient exchange, not in waiting for data. The torch DataLoader is the limit throughout.
+
+The loader alone, with no model, shows the cores each GPU needs:
+
+- **Throughput follows the cores.** At 4 cores per GPU, each GPU got 6.7k images/s on 1, 2 and 4 GPUs. At 8
+  cores per GPU, one GPU got 13.4k, about 1.7k images/s per core.
+- **A fully busy machine loses some of that.** With all 32 cores decoding (4 GPUs x 8 cores), each GPU got 8.7k,
+  35 % less per core. Up to 16 busy cores the rate per core held. Why it drops is not yet measured.
+- **One pinned process per GPU delivered most.** On all 32 cores, four pinned processes delivered 35.0k. One
+  process driving all four GPUs (`to_torch([0, 1, 2, 3])`) delivered 30.6k. Four unpinned ranks taking
+  forebay's default share of the cores delivered 29.9k. On 16 cores, one process for four GPUs was 6 to 7 %
+  behind four pinned processes.
+
+RAM is per process. On the desktop, a process with torch, forebay and a CUDA context held about 0.5 GB
+before any loading. The loader itself added about 0.8 GB per GPU at 256 images per step, about the same as
+the torch DataLoader with 6 workers (0.75 GB), while delivering 3.5 times the images. One process driving two
+GPUs used 1.8 GB against 2.5 GB for two ranks, because it pays the per-process part once. [Memory](memory.md)
+describes what the loader holds and how to size it.
 
 What scales with the number of GPUs, and what does not:
 
@@ -316,7 +363,9 @@ What scales with the number of GPUs, and what does not:
 `pipe.to_torch([0, 1, 2, 3])` starts one lane per device in this process and delivers a list of per-device
 batches. By default the lanes split the process's cores between them, so four lanes on 32 cores get 8
 threads each. A `loader.threads` you set is per lane. Your loop is one Python thread stepping all the
-devices, which is the usual reason to prefer torchrun for more than a couple of GPUs. The data side is the
+devices, which is the usual reason to prefer torchrun for more than a couple of GPUs. It also delivered less
+than one pinned process per GPU: 6 to 7 % less on half of a 32-core machine, and 12 % less on all of it
+([measured](#measured-on-4-a100s)). It saves one process's RAM per extra GPU. The data side is the
 same in both ([Multi-GPU](../guides/multi-gpu.md#one-process-several-gpus)).
 
 ## Several models or experiments per GPU

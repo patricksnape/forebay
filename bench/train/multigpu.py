@@ -232,6 +232,40 @@ def _calibrate(m, ms: float) -> int:
 
 # --- the launcher
 
+def _ram_used() -> int:
+    """Machine-wide anonymous + shared memory in bytes (/proc/meminfo AnonPages + Shmem): every process's heap,
+    pinned buffers and shared memory (DataLoader workers' tensors), not the page cache. It reads the same inside
+    sandboxes (gVisor) whose per-process RSS is wrong."""
+    kv = {}
+    with open("/proc/meminfo") as f:
+        for line in f:
+            k, v = line.split(":", 1)
+            kv[k] = int(v.split()[0]) * 1024
+    return kv["AnonPages"] + kv["Shmem"]
+
+
+class _RamPeak:
+    """The peak of `_ram_used()` over a run, sampled every 0.2 s from the launcher, against the value at start."""
+
+    def __init__(self) -> None:
+        import threading
+
+        self.base = self.peak = _ram_used()
+        self._stop = threading.Event()
+        self._t = threading.Thread(target=self._run, daemon=True)
+        self._t.start()
+
+    def _run(self) -> None:
+        while not self._stop.wait(0.2):
+            self.peak = max(self.peak, _ram_used())
+
+    def stop(self) -> float:
+        """GB added at the peak."""
+        self._stop.set()
+        self._t.join()
+        return (self.peak - self.base) / 1e9
+
+
 def run(a: argparse.Namespace) -> int:
     K, G = a.nodes, a.gpus_per_node
     if a.batch % (K * G):
@@ -240,6 +274,7 @@ def run(a: argparse.Namespace) -> int:
                                 + f"-{a.loader}-{a.mode}-k{K}g{G}-{a.arch}-{a.sync}")
     os.makedirs(out, exist_ok=True)
     procs = []
+    ram = _RamPeak()
     world = K if a.mode == "devices" else K * G
     for p in range(1 if a.solo else world):   # (--solo: the layout's first process alone, at its share of cores)
         node = p if a.mode == "devices" else p // G
@@ -249,6 +284,8 @@ def run(a: argparse.Namespace) -> int:
         procs.append(subprocess.Popen(argv, stdout=open(os.path.join(out, f"proc-{p:02d}.log"), "w"),
                                       stderr=subprocess.STDOUT))
     rcs = [p.wait() for p in procs]
+    with open(os.path.join(out, "run.json"), "w") as f:
+        json.dump({"ram_added_gb": ram.stop()}, f)
     print(f"{out}: process exit codes {rcs}")
     report_dirs([out])
     return 0 if all(rc == 0 for rc in rcs) else 1
@@ -302,12 +339,16 @@ def report_dirs(dirs: list[str]) -> list[dict]:
                    arch=s0["arch"], sync=s0["sync"], cores_per_proc=s0["cores"], img_s=agg,
                    img_s_per_rank=agg / ranks, wait_p50=_pct(waits, 0.5), wait_p99=_pct(waits, 0.99),
                    coupled_img_s=agg * wall / s0["steps"] / coupled * 1e3 if coupled == coupled else None)
+        rj = os.path.join(d, "run.json")
+        row["ram_added_gb"] = json.load(open(rj))["ram_added_gb"] if os.path.exists(rj) else None
         rows.append(row)
         print(f"{d}\n  {row['loader']} {row['mode']} {row['nodes']} node(s) x {row['gpus']} GPU(s) = {ranks} ranks, "
               f"{row['arch']}, sync {row['sync']}, {row['cores_per_proc']} cores per process")
         print(f"  {agg:,.0f} img/s ({agg / ranks:,.0f} per rank); wait p50 {row['wait_p50']:.1f} ms, p99 "
               f"{row['wait_p99']:.1f} ms" + (f"; coupled (DDP) estimate {row['coupled_img_s']:,.0f} img/s"
-                                              if s0["sync"] == "none" and row["coupled_img_s"] else ""))
+                                              if s0["sync"] == "none" and row["coupled_img_s"] else "")
+              + (f"; RAM +{row['ram_added_gb']:.1f} GB (machine, all processes)" if row["ram_added_gb"] is not None
+                 else ""))
     return rows
 
 
