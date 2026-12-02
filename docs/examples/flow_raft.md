@@ -28,13 +28,16 @@ The canonical loader is `core/utils/augmentor.py` from princeton-vl/RAFT, with i
 | Sintel batches: symmetric samples share one jitter, boxes only in img2 with one colour, img1 untouched | | yes |
 
 ## Throughput
-The workload is Sintel pairs with flow at batch 6. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is Sintel pairs with flow at batch 6. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
-| canonical (RAFT FlowDataset, 12 workers) | as-is | primed + tuned |
-|---|---|---|
-| 58/s | 640/s (x11.1) | 1,110/s (x19.2) |
+| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+|---|---|---|---|---|---|
+| RAFT FlowDataset (workers 12) | 108/s |  | 2.1 GB | 0.1 GB | 1.29 s |
+| forebay as-is (PNG + .flo) | 1,200/s | x11.1 | 0.5 GB | 0.3 GB | 0.33 s |
+| forebay primed | 1,633/s | x15.1 | 0.5 GB | 0.3 GB | 0.25 s |
+| forebay primed + tuned | 1,612/s | x14.9 | 0.5 GB | 0.3 GB | 0.50 s |
 
-As-is, the loader is bound by PNG decode on the CPU. Primed to FBZC storage, it is GPU-bound on the augment and warp kernels and on PCIe.
+As-is, PNG decode on the CPU (14 of 16 cores) and the GPU (75%) both run near their limits. Primed to FBZC, the GPU sets the pace (91% busy, 8.9 GB/s over PCIe).
 
 ## Caveats
 - In symmetric samples RAFT jitters the stacked pair, so its contrast uses the pair's mean. forebay applies the same factors to each frame, so its contrast uses each frame's own mean.

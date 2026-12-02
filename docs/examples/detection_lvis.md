@@ -38,13 +38,15 @@
 | box / polygon transform vs detectron2 | | equal to 6e-5 px (1,353 polygons) |
 
 ## Throughput
-The workload is repeat-factor sampling with aspect grouping at batch 16. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is repeat-factor sampling with aspect grouping at batch 16. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
-| canonical (detectron2 mapper, 12 workers) | as-is | primed + tuned |
-|---|---|---|
-| 331/s | 2,791/s (x8.4) | 3,862/s (x11.7; JPEG primed at 800 / 1333) |
+| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+|---|---|---|---|---|---|
+| detectron2 mapper (workers 12) | 806/s |  | 2.2 GB | 0.2 GB | 0.95 s |
+| forebay as-is (JPEGs in place) | 3,137/s | x3.9 | 1.0 GB | 0.7 GB | 0.41 s |
+| forebay primed + tuned | 2,727/s | x3.4 | 1.0 GB | 0.3 GB | 0.24 s |
 
-The loader is CPU-bound at the physical cores, on JPEG decode at 800 x 1333.
+Neither the cores (8 of 16) nor the GPU (24%) is saturated as-is, and the primed dataset is slower than the files as they are on this machine; why is still open.
 
 ## Caveats
 - Polygons move with the image but are not rasterised. Masks are the model's job.

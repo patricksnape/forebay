@@ -36,13 +36,15 @@ The canonical loader is kohya-ss/sd-scripts at commit 88ff6b5. `reference.py` po
 | which tag leads after shuffle (TV) | | 0.006 |
 
 ## Throughput
-The workload is COCO with LVIS tags in 13 buckets, at batch 8. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is COCO with LVIS tags in 13 buckets, at batch 8. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
-| canonical (kohya dataset, 8 workers) | as-is | primed + tuned |
-|---|---|---|
-| 346/s | 2,582/s (x7.5) | 5,334/s (x15.4; JPEG primed at 736) |
+| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+|---|---|---|---|---|---|
+| kohya dataset (workers 12) | 606/s |  | 1.5 GB | 0.0 GB | 1.05 s |
+| forebay as-is (JPEGs in place) | 5,635/s | x9.3 | 1.2 GB | 0.2 GB | 0.34 s |
+| forebay primed + tuned | 6,369/s | x10.5 | 0.3 GB | 0.0 GB | 0.08 s |
 
-JPEG decode on the CPU is the limit.
+JPEG decode on the CPU is the limit as-is (12 of 16 cores); primed, the GPU is 74% busy.
 
 ## Caveats
 - kohya emits each bucket's last partial batch. forebay keeps batches full and carries the leftovers into the next epoch.

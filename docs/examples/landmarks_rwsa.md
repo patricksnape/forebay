@@ -40,11 +40,15 @@ The outputs are `batch["image"]` as `float32 [B, 3, 256, 256]`, `batch["lmk"]` a
 | contour heatmaps vs RwSa's edge maps (union, cosine) | | 0.80 |
 
 ## Throughput
-The workload is WFLW faces at 256^2 with 98 heatmaps, batch 32. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is WFLW faces at 256^2 with 98 heatmaps, batch 32. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
-| canonical (RwSa AlignmentDataset, 12 workers) | as-is | tuned |
-|---|---|---|
-| 309/s (330/s without edge maps) | 10,362/s (x34; 9,736/s with contour heatmaps) | 13,962/s (x45) |
+| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+|---|---|---|---|---|---|
+| RwSa AlignmentDataset, heatmaps + edge maps (workers 12) | 988/s |  | 3.9 GB | 0.2 GB | 1.24 s |
+| RwSa AlignmentDataset, heatmaps only (workers 12) | 993/s | x1.0 | 4.3 GB | 0.2 GB | 1.29 s |
+| forebay (face box decode, fused augment, GPU heatmaps) | 19,107/s | x19.3 | 0.3 GB | 0.3 GB | 0.10 s |
+| forebay + contour heatmaps | 16,480/s | x16.7 | 0.4 GB | 0.2 GB | 0.08 s |
+| forebay tuned | 20,933/s | x21.2 | 0.0 GB | 0.0 GB | 0.08 s |
 
 There is no primed column, because the face boxes are in source pixels and priming with downscaling would move them. JPEG decode is the limit.
 

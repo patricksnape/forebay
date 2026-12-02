@@ -39,19 +39,20 @@ for every row the recipe's own dataset class provides the expected tokens and pi
 ## Throughput
 
 The workload is the 8,091 images of the Lance release at the recipe's batch of 32. Figures are samples/s in
-steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12
-threads) and the data in the page cache. Other work was running on the machine at the time, at a load average
+steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. Other work was running on the machine at the time, at a load average
 of about 5. "As-is" is forebay on the Lance dataset indexed in place with default settings. "Primed + tuned" is
 forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune].
 [Performance](../performance/index.md) describes the method.
 
-| canonical (recipe, 8 workers) | as-is | primed + tuned |
-|---|---|---|
-| 781/s | 4,622/s (x5.9) | 14,738/s (x18.9) |
+| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+|---|---|---|---|---|---|
+| recipe (Lance take + OpenCV, workers 12) | 1,216/s |  | 1.2 GB | 0.0 GB | 0.93 s |
+| forebay as-is (Lance, in place) | 8,972/s | x7.4 | 0.1 GB | 0.1 GB | 0.06 s |
+| forebay primed + tuned | 10,402/s | x8.6 | 0.0 GB | 0.0 GB | 0.03 s |
 
-As-is, forebay is bound by decoding the full-size JPEGs on the CPU, with its 12 threads fully busy. The primed dataset
-stores the images at 128 x 128, and the tokeniser on the training thread becomes the largest cost, at 1.7 ms
-per batch.
+As-is, forebay is bound by decoding the full-size JPEGs on the CPU (all 16 cores). The primed dataset stores the
+images at 128 x 128; then 3 cores and a 7% busy GPU deliver 10.7k samples/s, and the text stage on the training
+thread is the largest cost.
 
 ## Caveats
 

@@ -28,13 +28,16 @@
 | soft targets | | `[B, 1000]`, rows sum to 1 |
 
 ## Throughput
-The workload is ImageNet-500 with RandAugment, erasing and mixup at batch 256. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is ImageNet-500 with RandAugment, erasing and mixup at batch 256. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
-| canonical (timm, 12 workers) | as-is | primed + tuned |
-|---|---|---|
-| 1,358/s | 11,228/s (x8.3) | 17,772/s (x13.1) |
+| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+|---|---|---|---|---|---|
+| timm DataLoader (workers 12) | 2,069/s |  | 6.2 GB | 0.4 GB | 2.34 s |
+| forebay as-is (JPEG folder) | 15,102/s | x7.3 | 0.6 GB | 1.1 GB | 0.40 s |
+| forebay primed | 29,454/s | x14.2 | 0.9 GB | 0.4 GB | 0.26 s |
+| forebay primed + tuned | 29,179/s | x14.1 | 0.9 GB | 0.6 GB | 0.89 s |
 
-JPEG decode on the CPU is the limit.
+JPEG decode on the CPU is the limit: as-is the decode threads use 9 of the 16 cores, primed all of them, with the GPU 65% busy.
 
 ## Caveats
 - timm picks bilinear or bicubic at random for each geometric RandAugment op. forebay uses bilinear.

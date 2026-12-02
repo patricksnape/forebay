@@ -28,11 +28,13 @@ forebay reads the dataset as it is. `forebay.index.files(DIR, [the mp4], column=
 | two cameras (video columns) in one pipeline, synchronised | yes |
 
 ## Throughput
-The workload is pusht with 2 x 96^2 frames, state and 16-step actions, at batch 64. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is pusht with 2 x 96^2 frames, state and 16-step actions, at batch 64. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
-| canonical (LeRobot `__getitem__` path ported: PyAV seek + decode per sample, 8 workers) | as-is | tuned |
-|---|---|---|
-| 950/s | 29,092/s (x30.6; AV1 in place, CPU decode) | 29,021/s ([`tune`][forebay.tune] keeps the defaults) |
+| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+|---|---|---|---|---|---|
+| LeRobot __getitem__ path, ported (workers 8) | 828/s |  | 1.2 GB | 0.0 GB | 1.15 s |
+| forebay (AV1 in place, CPU decode, offsets) | 20,482/s | x24.7 | 0.3 GB | 0.0 GB | 0.12 s |
+| forebay tuned | 24,356/s | x29.4 | 0.0 GB | 0.0 GB | 0.07 s |
 
 The loader is CPU-bound on AV1 decode with libdav1d.
 

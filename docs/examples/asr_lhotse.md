@@ -26,13 +26,15 @@
 | lane == plan view; 2 ranks disjoint, covering the epoch | | yes |
 
 ## Throughput
-The workload is LibriSpeech 100 h at 16 kHz in 200 s budget batches. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method. To reproduce, run `python zoo/asr_lhotse/bench.py LIBRISPEECH_LANCE LIBRISPEECH_DIR`.
+The workload is LibriSpeech 100 h at 16 kHz in 200 s budget batches. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method. To reproduce, run `python zoo/asr_lhotse/bench.py LIBRISPEECH_LANCE LIBRISPEECH_DIR`.
 
-| canonical (Lhotse DynamicBucketingSampler + collate_audio, 12 workers) | as-is | tuned |
-|---|---|---|
-| 1,030/s | 2,477/s (x2.4; FLAC decode) | 2,613/s (x2.5; data is 13 GB, larger than the page cache) |
+| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+|---|---|---|---|---|---|
+| Lhotse DynamicBucketingSampler + collate_audio (workers 12) | 1,561/s |  | 1.4 GB | 0.0 GB | 0.60 s |
+| forebay (audio lane, budget batches) | 5,722/s | x3.7 | 0.2 GB | 0.1 GB | 0.06 s |
+| forebay tuned | 6,479/s | x4.2 | 0.2 GB | 0.1 GB | 0.06 s |
 
-FLAC decode on the CPU is the limit, and [`tune`][forebay.tune] sweeps the audio lane's decode threads. PCM storage decodes about 10x more cheaply but takes about 2x the bytes.
+FLAC decode on the CPU is the limit (15 of 16 cores), and [`tune`][forebay.tune] sweeps the audio lane's decode threads. PCM storage decodes about 10x more cheaply but takes about 2x the bytes.
 
 ## Caveats
 - Budget batching works on the audio lane only. Image and video lanes use a fixed batch size.

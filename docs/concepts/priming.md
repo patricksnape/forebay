@@ -53,38 +53,36 @@ The output may be a local directory or an `s3://` prefix, with `endpoint=` for t
 
 ## When it pays
 
-Each zoo entry's `bench.py` compares three ways of loading its data, on one RTX 2060 SUPER with 12 cores: the
+Each zoo entry's `bench.py` compares three ways of loading its data, on an A100-SXM4-80GB with 16 CPU cores: the
 framework's own loader, forebay on the data as it is, and forebay on data primed with `prime_for` and tuned with
 [`forebay.tune`](tuning.md). The table gives samples per second, from [Performance](../performance/index.md).
 
 | Entry | Forebay as-is | Primed + tuned | What the primed dataset did |
 |---|---|---|---|
-| clip_wds (COCO, B 256) | 3,315 | 11,392 | JPEG decode was the limit |
-| metric_learning (ImageNet-500) | 12,635 | 19,623 | JPEG decode was the limit |
-| image_cls_timm (ImageNet-500, RandAugment) | 11,228 | 17,772 | JPEG decode was the limit |
-| sd_kohya (COCO + LVIS tags) | 2,582 | 5,334 | JPEG at 736 |
-| detection_lvis | 2,791 | 3,862 | JPEG at 800 / 1333 |
-| detection_yolo (imgsz 640) | 2,890 | 4,179 | FBZC at 640, GPU decode |
-| flow_raft (Sintel + flow, B 6) | 640 | 1,110 | PNG to FBZC |
-| ava256 (8 cameras, B 16) | 299 | 1,162 | AVIF to JPEG |
-| faces_star (300VW, 8 x 256^2 clips) | 146 NVDEC, 334 hybrid | 1,674 | per-track cropped videos |
-| landmarks_rwsa | 10,362 | 13,962 | tuned only: boxes are in source pixels, so no prime |
-| asr_lhotse | 2,477 | 2,613 | tuned only |
-| lerobot_pusht | 29,092 | 29,021 | tuned only; `forebay.tune` kept the defaults |
+| clip_wds (COCO, B 256) | 7,419 | 23,300 | JPEG at training resolution: the GPU became the limit |
+| metric_learning (ImageNet-500) | 28,986 | 33,014 | JPEG at training resolution; still CPU-bound |
+| image_cls_timm (ImageNet-500, RandAugment) | 15,102 | 29,179 | JPEG at training resolution |
+| sd_kohya (COCO + LVIS tags) | 5,635 | 6,369 | JPEG at 736 |
+| detection_lvis | 3,137 | 2,727 | JPEG at 800 / 1333: slower than as-is on this machine (open) |
+| flow_raft (Sintel + flow, B 6) | 1,200 | 1,612 | PNG to FBZC: the GPU became the limit |
+| ava256 (8 cameras, B 16) | 698 | 2,802 | AVIF to JPEG |
+| faces_star (300VW, 8 x 256^2 clips) | 276 NVDEC, 577 hybrid | 2,548 | per-track cropped videos |
+| landmarks_rwsa | 19,107 | 20,933 | tuned only: boxes are in source pixels, so no prime |
+| asr_lhotse | 5,722 | 6,479 | tuned only |
+| lerobot_pusht | 20,482 | 24,356 | tuned only |
 
 The combined column does not split the gain between priming and tuning. Three entries also measure the primed
-dataset with the default settings, in one run on the same machine:
+dataset with the default settings, in the same run:
 
 | Entry | Forebay as-is | Primed | Primed + tuned | What tuning changed |
 |---|---|---|---|---|
-| image_cls_timm | 12,548 | 13,949 | 13,148 | `loader.threads=6`: within run-to-run noise |
-| clip_wds | 4,524 | 11,887 | 11,896 | nothing measurable: priming is the whole gain |
-| flow_raft | 604 | 360 | 1,171 | `tensor.local_staged_mb=4`: the default staging is too large for these flow fields |
+| image_cls_timm | 15,102 | 29,454 | 29,179 | `image.decode_chunk=1`: within run-to-run noise |
+| clip_wds | 7,419 | 14,815 | 23,300 | `loader.threads=8`, `loader.lookahead=2`, 4 tokenizer workers: +57% |
+| flow_raft | 1,200 | 1,633 | 1,612 | it kept the defaults |
 
-So priming alone carried CLIP, and only priming and tuning together paid for RAFT: on its primed dataset the
-default tensor staging was slower than reading the source as it is, until `forebay.tune` measured a smaller
-one. Run `forebay.tune` on the primed pipeline before judging a
-prime by its speed.
+So priming alone carried ImageNet classification, which nearly doubled, while CLIP needed tuning as well: once
+its images decode cheaply, the text stage's tokenizer workers and the loader threads set its pace. Run
+`forebay.tune` on the primed pipeline before judging a prime by its speed.
 
 Priming pays where the loader is CPU-bound on decoding large images, because JPEG at training
 resolution decodes faster than the original and FBZC moves the decode to the GPU. It also pays where reads

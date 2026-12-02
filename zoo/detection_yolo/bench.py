@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, HERE)
 import _bench  # noqa: E402
 import forebay_loader as L  # noqa: E402
+import forebay  # noqa: E402
 
 uri, lvis_json, ydir = sys.argv[1:4]
 B, S = 16, 640
@@ -56,8 +57,8 @@ if __name__ == "__main__":
     bake_dir = os.path.join(os.path.dirname(os.path.abspath(ydir)), "yolo-lvis-baked")
     bk = _bench.primed(L.pipeline(uri, lvis_json, batch=B, mosaic=False), bake_dir)
     bx = next(m for m in bk._maps if isinstance(m, L.Boxes))
-    bx.src = L.fb.source_rows(bk)
-    bk = bk.mosaic(L.fb.Mosaic(imgsz=S))
+    bx.src = forebay.source_rows(bk)
+    bk = bk.mosaic(forebay.Mosaic(imgsz=S))
     _bench.compare("detection_yolo", {f"ultralytics YOLODataset (workers {w})": lambda: canonical(w),
                                       "forebay (image lane + mosaic kernel)": forebay_run(fbp),
                                       "forebay primed + tuned": forebay_run(bk)}, batches=60, warm=6)

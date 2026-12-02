@@ -25,13 +25,15 @@
 | patch voxels vs scaled raw crop | | max 6e-8 |
 
 ## Throughput
-The workload is MSD Spleen with 4 patches of 96^3 per volume, at batch 8. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is MSD Spleen with 4 patches of 96^3 per volume, at batch 8. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
-| canonical (MONAI CacheDataset, 4 workers) | as-is (ingested volumes) | primed + tuned |
-|---|---|---|
-| 33/s | 1,227/s (x37) | 1,174/s (window plan) |
+| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+|---|---|---|---|---|---|
+| MONAI CacheDataset (workers 8) | 29/s |  | 3.2 GB | 0.1 GB | 2.70 s |
+| forebay (ingested volumes) | 2,163/s | x74.3 | 1.9 GB | 0.8 GB | 0.70 s |
+| forebay + window plan | 1,906/s | x65.5 | 3.1 GB | 0.8 GB | 1.46 s |
 
-The plain path is GPU-bound on nvCOMP decompression and the patch gather. On page-cached volumes it is faster than the window plan.
+Both paths are GPU-bound (93-94% busy) on nvCOMP decompression and the patch gather. On page-cached volumes the plain path is faster than the window plan.
 
 ## Caveats
 - forebay cuts patches from the volumes as they were ingested. MONAI pipelines usually resample first with `Spacingd` and `Orientationd`. With forebay, do that at ingest with a `preprocess` function.

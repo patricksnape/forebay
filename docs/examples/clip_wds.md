@@ -27,11 +27,14 @@ Text can also live outside the tars. One option is files plus a csv, parquet or 
 | `Choice` over 5 captions | uniform (0.199-0.203 over 50k draws), deterministic |
 
 ## Throughput
-The workload is the COCO webdataset at batch 256. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is the COCO webdataset at batch 256. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
-| canonical (open_clip wds, 8 workers) | as-is | primed + tuned |
-|---|---|---|
-| 889/s | 3,315/s (x3.7; CPU JPEG decode bound) | 11,392/s (x12.8; antialiased bicubic as open_clip, `forebay.Tokenizer`) |
+| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+|---|---|---|---|---|---|
+| open_clip wds (workers 12) | 1,578/s |  | 10.1 GB | 0.3 GB | 3.09 s |
+| forebay as-is (tars) | 7,419/s | x4.7 | 3.6 GB | 0.8 GB | 23.85 s |
+| forebay primed | 14,815/s | x9.4 | 0.7 GB | 1.2 GB | 0.21 s |
+| forebay primed + tuned | 23,300/s | x14.8 | 1.0 GB | 1.5 GB | 1.83 s |
 
 ## Caveats
 - Output pixels differ from OpenCLIP's because forebay decodes at a reduced DCT scale (median PSNR 35.8 dB). The crop distribution is the same.

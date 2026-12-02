@@ -19,8 +19,12 @@ available.
   second. The reported rates are medians of three runs after warm-up, alternating loaders between runs.
 - Data is warm in the page cache where it fits. The harness reads it in first, and says so when it does not
   fit.
-- The machine has an RTX 2060 SUPER (8 GB, one NVDEC, no hardware JPEG engine), a Ryzen 5 3600 (6 cores,
-  12 threads), PCIe 3 x16 (about 12 GB/s pinned) and local NVMe.
+- The machine is a Modal container with an A100-SXM4-80GB (5 NVDEC engines, a hardware JPEG engine, PCIe 4),
+  16 CPU cores and 64 GiB of RAM. The data is copied to the container's local disk first. Every entry ran once,
+  in one container, with `bench/modal/runbook.py` (`--steps zoo`); `bench/modal/zoo_tables.py` writes these
+  tables from its results.
+- Each run measures its batches or 20 seconds, whichever comes first, but at least 10 batches, after a warm-up
+  of its batches or 10 seconds.
 - To reproduce one entry, run `python zoo/<entry>/bench.py ...`. Each bench script's header lists its
   arguments. `ZOO_PROFILE_ONLY=1` prints a `resources:` line per profile. Each run keeps its
   [`forebay.trace`][forebay.trace] and [`explain`][forebay.explain.Report] profiles.
@@ -29,105 +33,105 @@ available.
 
 | entry | canonical | forebay as-is | primed + tuned |
 |---|---|---|---|
-| [clip_wds](../examples/clip_wds.md) (COCO wds, B 256) | 889/s (open_clip wds, 8 workers) | 3,315/s (x3.7; CPU JPEG decode bound) | 11,392/s (x12.8; antialiased bicubic as open_clip, `forebay.Tokenizer`) |
-| [metric_learning](../examples/metric_learning.md) (ImageNet-500, 64 x 4, B 256) | 1,567/s (PML + ImageFolder, 12 workers) | 12,635/s (x8.1) | 19,623/s (x12.5) |
-| [image_cls_timm](../examples/image_cls_timm.md) (ImageNet-500, RandAugment + erasing + mixup) | 1,358/s (timm, 12 workers) | 11,228/s (x8.3) | 17,772/s (x13.1) |
-| [flow_raft](../examples/flow_raft.md) (Sintel pairs + flow, B 6) | 58/s (RAFT FlowDataset, 12 workers) | 640/s (x11.1) | 1,110/s (x19.2) |
-| [ava256](../examples/ava256.md) (8 cameras of one capture, B 16) | 16/s (official loader, 4 workers) | 299/s (x19; AVIF in zips) | 1,162/s (x73) |
-| [medical_monai](../examples/medical_monai.md) (MSD spleen, 96^3 x 4 per volume, B 8) | 33/s (CacheDataset, 4 workers) | 1,227/s (x37; ingested volumes) | 1,174/s (window plan) |
-| [faces_star](../examples/faces_star.md) (300VW, 8 x 256^2 clips, B 8) | 116/s (STAR clip loader on frame JPEGs, 12 workers) | 146/s NVDEC (x1.3); 334/s hybrid NVDEC + CPU (x2.9) | 1,674/s per-track cropped videos (x14); 1,256/s on STAR's own JPEG frames (x11) |
-| [landmarks_rwsa](../examples/landmarks_rwsa.md) (WFLW faces, 256^2 + 98 heatmaps, B 32) | 309/s (RwSa AlignmentDataset, 12 workers; 330/s without edge maps) | 10,362/s (x34; 9,736/s with contour heatmaps) | 13,962/s tuned (x45; no prime: boxes in source pixels) |
-| [video_multiview](../examples/video_multiview.md) (K400 val, 5 clips x 3 crops, views/s) | 298/s (decord, 12 workers) | 112/s; with a decoded pool 307/s | ingested + pool 337/s; + hybrid 788/s (x2.6) |
-| [detection_yolo](../examples/detection_yolo.md) (LVIS val2017, imgsz 640, Mosaic + perspective + HSV + flip, B 16) | 416/s (ultralytics YOLODataset, 4 workers) | 2,890/s (x6.9; CPU JPEG decode bound) | 4,179/s (x10.1; FBZC at 640, GPU decode) |
-| [asr_lhotse](../examples/asr_lhotse.md) (LibriSpeech 100 h, 16 kHz, 200 s budget batches) | 1,030/s (Lhotse DynamicBucketingSampler + collate_audio, 12 workers) | 2,477/s (x2.4; FLAC decode) | 2,613/s tuned (x2.5; data 13 GB, larger than the page cache) |
-| [s2v_talkverse](../examples/s2v_talkverse.md) (145 x 720p-bucket frames + 16 kHz audio + text embedding + reference frame, B 1) | 0.46/s (TalkVerse dataset, 3 workers) | 5.36/s (x11.5; CPU decode; NVDEC 1 session 3.04/s) | 5.47/s primed (x11.8; source size, measured GOP) |
-| [lerobot_pusht](../examples/lerobot_pusht.md) (pusht, 2 x 96^2 frames + state + 16-step actions, B 64) | 950/s (LeRobot `__getitem__` path ported: PyAV seek + decode per sample, 8 workers) | 29,092/s (x30.6; AV1 in place, CPU decode) | 29,021/s tuned (`tune` keeps the defaults) |
-| [av2_cbgs](../examples/av2_cbgs.md) (AV2 val, 7 ring cameras at 256 x 512, CBGS, B 4) | 38/s (mmdet3d path ported: CBGS + cv2 multi-view load, 12 workers) | 241/s (x6.4; 7 image lanes, 2 decode threads each) | not measured |
-| [sd_kohya](../examples/sd_kohya.md) (COCO + LVIS tags, 13 buckets, B 8) | 346/s (kohya dataset, 8 workers) | 2,582/s (x7.5) | 5,334/s (x15.4; JPEG at 736) |
-| [detection_lvis](../examples/detection_lvis.md) (RFS + aspect grouping, B 16) | 331/s (detectron2 mapper, 12 workers) | 2,791/s (x8.4) | 3,862/s (x11.7; JPEG at 800 / 1333) |
+| [image_cls_timm](../examples/image_cls_timm.md) (ImageNet-500, RandAugment + erasing + mixup) | 2,069/s (timm DataLoader (workers 12)) | 15,102/s (x7.3) | 29,179/s (x14.1) (forebay primed + tuned) |
+| [clip_wds](../examples/clip_wds.md) (COCO wds, B 256) | 1,578/s (open_clip wds (workers 12)) | 7,419/s (x4.7) | 23,300/s (x14.8) (forebay primed + tuned) |
+| [metric_learning](../examples/metric_learning.md) (ImageNet-500, 64 x 4, B 256) | 2,615/s (PML + ImageFolder (workers 12)) | 28,986/s (x11.1) | 33,014/s (x12.6) (forebay primed + tuned) |
+| [detection_lvis](../examples/detection_lvis.md) (RFS + aspect grouping, B 16) | 806/s (detectron2 mapper (workers 12)) | 3,137/s (x3.9) | 2,727/s (x3.4) (forebay primed + tuned) |
+| [sd_kohya](../examples/sd_kohya.md) (COCO + LVIS tags, 13 buckets, B 8) | 606/s (kohya dataset (workers 12)) | 5,635/s (x9.3) | 6,369/s (x10.5) (forebay primed + tuned) |
+| [landmarks_rwsa](../examples/landmarks_rwsa.md) (WFLW faces, 256^2 + 98 heatmaps, B 32) | 988/s (RwSa AlignmentDataset, heatmaps + edge maps (workers 12)) | 19,107/s (x19.3) | 20,933/s (x21.2) (forebay tuned) |
+| [cinic10_lance](../examples/cinic10_lance.md) (CINIC-10 test, Lance in place, B 64) | 14,671/s (recipe (Lance take + PIL, workers 12)) | 59,696/s (x4.1) | 61,635/s (x4.2) (forebay primed + tuned) |
+| [flickr8k_clip](../examples/flickr8k_clip.md) (Flickr8k images + captions, Lance, B 32) | 1,216/s (recipe (Lance take + OpenCV, workers 12)) | 8,972/s (x7.4) | 10,402/s (x8.6) (forebay primed + tuned) |
+| [flow_raft](../examples/flow_raft.md) (Sintel pairs + flow, B 6) | 108/s (RAFT FlowDataset (workers 12)) | 1,200/s (x11.1) | 1,612/s (x14.9) (forebay primed + tuned) |
+| [medical_monai](../examples/medical_monai.md) (MSD spleen, 96^3 x 4 per volume, B 8) | 29/s (MONAI CacheDataset (workers 8)) | 2,163/s (x74.3) | 1,906/s (x65.5) (forebay + window plan) |
+| [video_multiview](../examples/video_multiview.md) (K400 val, 5 clips x 3 crops, views/s) | 574/s (mmaction-style decord (workers 12)) | 200/s (x0.3) | 1,058/s (x1.8) (forebay ingested + pool + hybrid decode) |
+| [faces_star](../examples/faces_star.md) (300VW, 8 x 256^2 clips, B 8) | 202/s (STAR clip loader (workers 12)) | 276/s (x1.4) | 2,596/s (x12.8) (forebay on STAR's JPEG frames (image clips)) |
+| [lerobot_pusht](../examples/lerobot_pusht.md) (pusht, 2 x 96^2 frames + state + 16-step actions, B 64) | 828/s (LeRobot __getitem__ path, ported (workers 8)) | 20,482/s (x24.7) | 24,356/s (x29.4) (forebay tuned) |
+| [s2v_talkverse](../examples/s2v_talkverse.md) (145 x 720p-bucket frames + 16 kHz audio + text embedding + reference frame, B 1) | 0.58/s (TalkVerse dataset (3 workers)) | 7.64/s (x13.1) | 8.71/s (x14.9) (forebay primed (CPU)) |
+| [asr_lhotse](../examples/asr_lhotse.md) (LibriSpeech 100 h, 16 kHz, 200 s budget batches) | 1,561/s (Lhotse DynamicBucketingSampler + collate_audio (workers 12)) | 5,722/s (x3.7) | 6,479/s (x4.2) (forebay tuned) |
+| [av2_cbgs](../examples/av2_cbgs.md) (AV2 val, 7 ring cameras at 256 x 512, CBGS, B 4) | 70/s (mmdet3d path ported: CBGS + cv2 multi-view load (workers 12)) | 381/s (x5.5) |  |
+| [ava256](../examples/ava256.md) (8 cameras of one capture, B 16) | 20/s (official loader (workers 4)) | 698/s (x35.3) | 2,802/s (x141.6) (forebay primed + tuned) |
 
-ava256's canonical rate comes from a run of the official loader at 4 workers. At that setting the loader
-adds 8.6 GB of RAM, and together with the warmed capture it can exceed a bench memory cap. Upstream, each
-camera lacks 0-7 of its 5,022 frames, and that loader reports them as failed members.
+ava256's official loader reads the 40,110 (frame, camera) samples whose files exist, as forebay's index does:
+the published capture lists 5 frames with no mesh, texture or head pose, and 31 camera images its zips do not
+hold. At 4 workers the official loader adds 8.8 GB of RAM.
 
 ## Memory and time to the first batch
 
-RAM is the peak PSS over the loader's process tree. DataLoader workers and their shared memory are
-counted once, and pinned host memory is included. The page cache, which holds the dataset, is excluded.
-The figure is what the loader added over the moment it started, since the interpreter, the libraries and
-the CUDA context are there for every loader. VRAM is the peak NVML per-process GPU memory over the same
-tree, also as added. First batch is the time in seconds from building the loader to its first batch, warm,
+RAM is the peak of the container's anonymous and shared memory (`AnonPages` + `Shmem` in its
+`/proc/meminfo`): the container holds only the bench, each page counts once, DataLoader workers' shared memory
+included, and the page cache, which holds the dataset, is excluded. The sandbox hides the per-process figures
+(`zoo/_bench.py` uses the PSS of the loader's process tree where it can). The figure is what the loader added
+over the moment it started, since the interpreter, the libraries and the CUDA context are there for every
+loader. VRAM is the peak of the GPU's used memory, also as added; the bench is the GPU's only user. First batch is the time in seconds from building the loader to its first batch, warm,
 as a median. The bench reports the first run in a process, which includes worker start-up and kernel
 compiles, as "cold".
 
-| entry | canonical: RAM / VRAM / first batch | forebay as-is | forebay primed + tuned |
+| entry | canonical: RAM / VRAM / first batch | forebay as-is | forebay, the last row of the throughput table |
 |---|---|---|---|
-| clip_wds | +4.8 GB / +0.3 GB / 2.4 s | +1.2 / +0.8 / 0.45 s (13.7 s cold: open_clip's tokenizer processes start) | +0.7 / +1.3 / 0.42 s (`forebay.Tokenizer`) |
-| metric_learning | +2.1 / +0.3 / 2.4 s | +1.6 / +0.7 / 1.2 s | +1.4 / +0.4 / 0.95 s |
-| image_cls_timm | +2.1 / +0.4 / 2.8 s | +0.6 / +1.1 / 0.41 s | +0.3 / +0.4 / 0.26 s |
-| flow_raft | +1.4 / +0.1 / 1.7 s | +0.5 / +0.3 / 0.31 s | +0.5 / +0.3 / 0.28 s |
-| ava256 | +8.6 / +0.8 / 19.7 s | +2.0 / +2.4 / 1.4 s | +2.0 / +2.0 / 1.4 s |
-| medical_monai | +2.6 / +0.1 / 14.3 s | +1.5 / +0.6 / 0.74 s | +2.7 / +0.6 / 0.93 s (window plan) |
-| faces_star | +1.9 / +0.1 / 1.4 s | +0.4 / +0.6 / 0.29 s (hybrid) | +0.3 / +0.5 / 0.12 s (cropped videos); +0.2 / +0.2 / 0.12 s (JPEG frames) |
-| landmarks_rwsa | +2.3 / +0.2 / 2.25 s | +0.3 / +0.3 / 0.11 s | +0.3 / +0.0 / 0.11 s |
-| video_multiview | +2.0 / +0.0 / 2.0 s | +0.3 / +0.6 / 0.5 s | +0.3 / +1.2 / 0.24 s (hybrid) |
-| detection_yolo | +0.8 / +0.0 / 0.40 s | +0.1 / +0.1 / 0.10 s | +0.4 / +0.2 / 0.11 s |
-| asr_lhotse | +0.4 / +0.0 / 0.38 s | +0.2 / +0.0 / 0.07 s | +0.2 / +0.0 / 0.07 s |
-| lerobot_pusht | +0.4 / +0.0 / 0.77 s | +0.0 / +0.0 / 0.05 s | +0.0 / +0.0 / 0.05 s |
-| s2v_talkverse | +13.5 / +2.8 / 7.44 s | +0.1 / +2.3 / 0.70 s (CPU decode; NVDEC +7.0 VRAM) | +0.1 / +2.4 / 0.68 s |
-| av2_cbgs | +0.8 / +0.0 / 1.63 s | +0.9 / +0.2 / 0.61 s | not measured |
-| sd_kohya | +1.0 / +0.0 / 0.60 s | +1.2 / +0.2 / 0.28 s (bucket plan: a 256 MiB window, 4 pools resident) | +0.3 / +0.1 / 0.13 s |
-| detection_lvis | +0.8 / +0.1 / 0.97 s | +1.0 / +0.3 / 0.45 s (window plan: 4 x 128 MiB pools) | +1.0 / +0.3 / 0.43 s |
+| image_cls_timm | +6.2 / +0.4 / 2.34 s | +0.6 / +1.1 / 0.40 s | +0.9 / +0.6 / 0.89 s |
+| clip_wds | +10.1 / +0.3 / 3.09 s | +3.6 / +0.8 / 23.85 s | +1.0 / +1.5 / 1.83 s |
+| metric_learning | +5.8 / +0.3 / 1.97 s | +1.6 / +0.7 / 1.51 s | +1.5 / +0.4 / 0.53 s |
+| detection_lvis | +2.2 / +0.2 / 0.95 s | +1.0 / +0.7 / 0.41 s | +1.0 / +0.3 / 0.24 s |
+| sd_kohya | +1.5 / +0.0 / 1.05 s | +1.2 / +0.2 / 0.34 s | +0.3 / +0.0 / 0.08 s |
+| landmarks_rwsa | +3.9 / +0.2 / 1.24 s | +0.3 / +0.3 / 0.10 s | +0.0 / +0.0 / 0.08 s |
+| cinic10_lance | +0.8 / +0.0 / 0.53 s | +0.0 / +0.0 / 0.06 s | +0.0 / +0.0 / 0.06 s |
+| flickr8k_clip | +1.2 / +0.0 / 0.93 s | +0.1 / +0.1 / 0.06 s | +0.0 / +0.0 / 0.03 s |
+| flow_raft | +2.1 / +0.1 / 1.29 s | +0.5 / +0.3 / 0.33 s | +0.5 / +0.3 / 0.50 s |
+| medical_monai | +3.2 / +0.1 / 2.70 s | +1.9 / +0.8 / 0.70 s | +3.1 / +0.8 / 1.46 s |
+| video_multiview | +4.3 / +0.0 / 2.49 s | +0.3 / +0.8 / 0.53 s | +0.3 / +1.6 / 0.42 s |
+| faces_star | +2.5 / +0.1 / 1.22 s | +0.3 / +0.5 / 0.47 s | +0.2 / +0.0 / 0.28 s |
+| lerobot_pusht | +1.2 / +0.0 / 1.15 s | +0.3 / +0.0 / 0.12 s | +0.0 / +0.0 / 0.07 s |
+| s2v_talkverse | +23.4 / +3.6 / 5.18 s | +0.3 / +8.4 / 0.40 s | +0.3 / +3.8 / 0.48 s |
+| asr_lhotse | +1.4 / +0.0 / 0.60 s | +0.2 / +0.1 / 0.06 s | +0.2 / +0.1 / 0.06 s |
+| av2_cbgs | +1.2 / +0.0 / 1.33 s | +0.9 / +0.2 / 0.29 s | |
+| ava256 | +8.8 / +0.6 / 16.97 s | +0.9 / +2.0 / 0.23 s | +0.9 / +2.9 / 0.22 s |
 
-Where the canonical loader's workers carry heavy state, forebay adds less RAM: 6x less for CLIP, 4x for
-AVA, 4x for image_cls, 3x for RAFT and 7-20x for faces and multiview. For the light loaders (metric, LVIS
-and kohya) it adds about the same. forebay's staging starts at the batch's output size and grows to the
-high-water need, and the local read arena is sized to the batches in flight.
+Where the canonical loader's workers carry heavy state, forebay adds less RAM: about 10x less for CLIP and AVA,
+7x for image_cls, 4x for RAFT and metric learning, and 12-14x for faces and multiview. TalkVerse's workers add
+23.4 GB, forebay 0.3 GB.
 
-forebay uses more VRAM, +0.2 to +2.4 GB, for decode buffers, output pools and a prefetched batch. Warm, it
-reaches its first batch sooner on every entry. As-is VRAM for image_cls varies between +0.7 and +1.1 GB from
-run to run. kohya's bucket-plan window takes +1.2 GB of RAM as-is.
+forebay uses more VRAM, up to +2.9 GB for decode buffers, output pools and a prefetched batch, and +8.4 GB for
+TalkVerse's 145-frame 720p clips decoded by NVDEC (+3.9 GB on the CPU path). Warm, it reaches its first batch
+sooner than the canonical loader on every entry except clip_wds as-is, whose 23.9 s is its tokenizer processes
+starting.
 
 ## Bottlenecks
 
-This table shows what limits each path, and what to check on another machine. For each path it gives the
-CPU cores used (process-tree CPU time over wall time), the GPU SM busy share and host-to-GPU PCIe rate from
-NVML, and the per-thread busy share from the [`forebay.trace`][forebay.trace] JSON. A thread kind near 100%
-is the binding limit. A busy `exec.retire` thread means the executor's GPU work is outstanding.
-"Threads-bound" means the as-is default of 6 decode threads is busy while cores are left. "CPU-bound"
-means the cores are saturated.
+This table shows what limits each path on the A100 machine, and what to check on another. For each profiled path
+it gives the samples/s while traced, the CPU cores used (process-tree CPU time over wall time), and from NVML the
+GPU's SM busy share, the NVDEC busy share and the host-to-GPU PCIe rate. The limit is read from those figures. The
+sandbox's CPU accounting is approximate: clip_wds as-is shows 21 cores in a 16-core container.
 
-| entry / path | limit | evidence | levers |
-|---|---|---|---|
-| clip_wds as-is | decode threads (CPU JPEG) | 6.9 of 12 cores, 6 threads 100%, GPU 22% | threads (tuned), prime |
-| clip_wds primed | GPU + PCIe, then the map thread | SM 80%, H2D 7.9 GB/s, executor work outstanding 97%; map thread 96% (Rust tokenizer 15 ms + augment 6 ms per batch of 256) | a faster GPU / PCIe 4; then `Tokenizer(threads=2)` |
-| metric_learning as-is / primed | threads / CPU-bound (JPEG) | 6.6 / 11.5 of 12 cores, GPU 23 / 31% | nvJPEG on a hardware JPEG engine (A100, H100), more cores |
-| image_cls_timm as-is / primed | threads / CPU-bound (JPEG) | 7.5 / 11.3 cores, GPU 35 / 60% | as metric_learning |
-| sd_kohya as-is / primed | threads / CPU-bound (JPEG) | 6.8 / 10.9 cores, GPU 28 / 42% | as metric_learning |
-| landmarks_rwsa as-is / tuned | threads / CPU-bound (JPEG) | 7.4 / 11.0 cores, GPU 60% | as metric_learning |
-| detection_lvis as-is / primed | CPU-bound at the physical cores (JPEG at 800 x 1333) | 6 threads 92-94%, 6.7 cores; 9 or 12 threads no faster (SMT adds nothing at this size), `tune` keeps 6 | as metric_learning |
-| av2_cbgs | CPU-bound (7 large camera JPEGs per sample, 7.4 ms each) | 11.0 of 12 cores, GPU 9% | as metric_learning; prime at the training size |
-| ava256 as-is / primed | CPU-bound (AVIF / JPEG decode) | 10.7 / 10.2 cores, 12 threads 87-97% | more cores; primed JPEG goes to the nvJPEG engine |
-| asr_lhotse | CPU-bound (FLAC decode) | 6.3 cores at 6 threads, 11.4 tuned, GPU 17% | more cores; PCM storage decodes about 10x cheaper at about 2x the bytes |
-| flow_raft as-is | CPU PNG decode | 12 threads 100% | FBZC (`explain` suggests it): the primed path |
-| flow_raft primed | GPU (augment, warp kernels) + PCIe | SM 71%, executor work outstanding 74%, H2D 7.6 GB/s; decoders 14%, consumer 30% | a faster GPU / PCIe 4 |
-| detection_yolo as-is | threads (CPU JPEG) | 7.2 cores, 6 threads 100% | threads, prime |
-| detection_yolo primed | GPU (mosaic + resize), then the consumer thread | SM 75%, executor work outstanding 99%; consumer thread 78%; decoders 35% | a faster GPU; then the mosaic stage's host work |
-| medical_monai plain | GPU (nvCOMP decompress + patch gather) | SM 69%; the IO loop waits 67% of the time for a staging region (they return when their GPU work retires); patch workers 24% busy, reads 9 ms per step with 4 in flight; 42.8 chunks per patch | a faster GPU; larger chunks (fewer, bigger decompress frames) |
-| medical_monai window plan | window reads (a volume read whole per window) | each step waits 26 ms for its window (several in flight); staging never waits; SM 61% | larger / earlier window prefetch; plain per-patch reads are faster on page-cached volumes |
-| faces_star NVDEC | the NVDEC engine | 3 sessions 100%; 3, 5 or 8 sessions all 145/s (NVML's decoder % reads about 30% at saturation here: not a saturation signal) | more engines (A100: 5 NVDEC; raise sessions); hybrid |
-| faces_star hybrid / cropped videos | NVDEC + CPU decoders both saturated | 3 sessions and 6 CPU workers about 100% | as above; more cores |
-| video_multiview | the NVDEC engine (+ CPU in hybrid) | 3 sessions 100%, 0.4 cores; hybrid 6.6 cores | as faces_star |
-| lerobot_pusht | CPU-bound (AV1 decode, libdav1d; Turing NVDEC has no AV1) | 8.1 of 12 cores, GPU 21-25% | NVDEC AV1 (Ampere or newer, e.g. A100), more cores |
+| entry / path | samples/s | cores of 16 | SM | NVDEC | H2D GB/s | limit |
+|---|---|---|---|---|---|---|
+| image_cls_timm as-is / primed | 15,861 / 25,489 | 8.9 / 15.2 | 37 / 65% | | 3.6 / 4.6 | decode threads / the cores (CPU JPEG) |
+| clip_wds as-is / primed | 7,440 / 21,819 | 21.1 / 5.5 | 34 / 95% | | 3.5 / 6.0 | CPU JPEG at full size / the GPU (augment, normalise) |
+| metric_learning as-is / primed | 26,617 / 30,039 | 15.4 / 15.3 | 51 / 48% | | 5.7 / 5.4 | the cores (CPU JPEG) |
+| detection_lvis as-is / primed | 3,034 / 2,799 | 7.9 / 5.3 | 24 / 19% | | 2.7 / 2.2 | neither the cores nor the GPU: the loop waited 68% as-is; the primed plan is slower (open) |
+| sd_kohya as-is / primed | 4,961 / 5,677 | 11.7 / 10.6 | 56 / 74% | | 4.2 / 5.0 | CPU JPEG, then the GPU |
+| landmarks_rwsa as-is / tuned | 21,019 / 21,525 | 13.4 / 14.1 | 47% | | 2.2 | the cores (CPU JPEG) |
+| cinic10_lance as-is / primed | 57,809 / 59,873 | 7.2 / 5.8 | 5 / 44% | | 0.2 | per-batch host work at B 64 (the loop waits 89%) |
+| flickr8k_clip as-is / primed | 8,229 / 10,681 | 15.7 / 3.0 | 5 / 7% | | 0.5 / 0.6 | the cores (full-size JPEG) / the consumer's text stage |
+| flow_raft as-is / primed | 968 / 1,439 | 13.6 / 8.7 | 75 / 91% | | 7.9 / 8.9 | CPU PNG, then the GPU (augment, warp) / the GPU |
+| medical_monai plain / window | 2,224 / 1,791 | 5.4 / 7.5 | 94 / 93% | | 3.5 / 2.8 | the GPU (nvCOMP decompress, patch gather) |
+| video_multiview as-is / pool / hybrid | 198 / 532 / 1,001 | 1.2 / 1.3 / 9.4 | 17 / 29 / 35% | 56 / 52 / 40% | 0.2 / 0.2 / 1.0 | NVDEC sessions, then the CPU decoders in hybrid |
+| faces_star NVDEC / hybrid / cropped / frames | 277 / 585 / 2,419 / 2,657 | 0.8 / 8.9 / 9.8 / 14.6 | 10 / 31 / 33 / 54% | 55 / 51 / 44 / 1% | 0.2 / 3.4 / 2.0 / 7.2 | NVDEC sessions; CPU JPEG for the frames |
+| lerobot_pusht / tuned | 20,268 / 25,014 | 7.0 / 8.8 | 30 / 34% | | 0.6 / 0.8 | AV1 decode on the CPU (the bench decodes on the CPU, not NVDEC) |
+| asr_lhotse / tuned | 5,365 / 5,767 | 15.0 / 15.1 | 40 / 36% | | 4.6 / 5.3 | the cores (FLAC decode) |
+| av2_cbgs | 363 | 13.3 | 14% | | 2.4 | the cores (7 large camera JPEGs per sample) |
+| ava256 as-is / primed | 696 / 2,449 | 14.0 / 11.4 | 24 / 94% | | 4.1 / 14.0 | the cores (AVIF) / the GPU and PCIe |
 
-On a machine with a hardware JPEG engine and a larger GPU, the CPU-bound group has the most to gain. This
-group is metric_learning, image_cls_timm, sd_kohya, landmarks_rwsa, detection_lvis, av2_cbgs, ava256, and
-clip_wds and detection_yolo as-is. Its levers are batched nvJPEG on the engine and the core count per GPU.
-Per-image nvJPEG is slower than the CPU on this machine. The GPU and PCIe group (clip_wds, flow_raft and
-detection_yolo primed, and medical_monai) moves to its next limit, which the table names. The video group
-needs its session count raised to the engine count.
+The A100's NVDEC figure is the engines' average: the video paths stop at about half, so their sessions (3 by
+default), not the five engines, set the pace, and `forebay.tuning.Video(sessions=)` is the lever. The CPU-bound
+group (image_cls, metric_learning, landmarks_rwsa, asr_lhotse, av2_cbgs, ava256 as-is) gains from more cores per
+GPU or, for JPEG, from the hardware engine (`jpeg=forebay.Jpeg.HARDWARE`), which these runs did not use. The
+primed image paths of clip_wds, flow_raft, medical_monai and ava256 reach the GPU itself.
 
 ## PCIe and object storage
+
+These were measured on a desktop (an RTX 2060 SUPER, a Ryzen 5 3600 with 12 threads, PCIe 3) and have not been
+repeated on the A100 machine.
+
 - **PCIe.** The tensor lane, reading page-cached latents, delivers 12.3 GB/s at 4.5 cores. That is 94% of
   the pinned host-to-device bandwidth of 13.1 GB/s. 89% of that CPU time is the kernel's copy from the page
   cache to pinned memory, at about 3.2 GB/s per core. This machine's measured page-cache ceiling is

@@ -21,7 +21,8 @@ import re
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-OLD_MACHINE = re.compile(r"on an RTX 2060 SUPER \(8 GB\) with a Ryzen 5 3600 \(6 cores, 12 threads\)")
+OLD_MACHINE = re.compile(r"on an RTX 2060 SUPER\s+\(8 GB\)\s+with\s+a\s+Ryzen\s+5\s+3600\s+\(6\s+cores,\s+12\s+threads\)"
+                         r"(,\s+32\s+GB\s+of\s+RAM)?")
 
 
 def load(run_dir: str) -> dict[str, dict]:
@@ -46,12 +47,21 @@ def _x(v: float, base: float) -> str:
     return f" (x{v / base:.1f})" if base > 0 else ""
 
 
+def _pick(b: dict) -> tuple[str, str, str | None]:
+    """(canonical, forebay as-is, the last forebay row or None): the first loader, the first whose name starts with
+    "forebay", and the last when it is another."""
+    keys = list(b["samples_per_s"])
+    asis = next((k for k in keys if k.startswith("forebay")), keys[1])
+    return keys[0], asis, (keys[-1] if keys[-1] != asis else None)
+
+
 def throughput(results: dict[str, dict], descriptions: dict[str, str]) -> list[str]:
     rows = ["| entry | canonical | forebay as-is | primed + tuned |", "|---|---|---|---|"]
     for name, b in results.items():
-        items = list(b["samples_per_s"].items())
-        (cname, can), (_, asis) = items[0], items[1]
-        last = items[-1] if len(items) > 2 else None
+        r = b["samples_per_s"]
+        ck, ak, lk = _pick(b)
+        cname, can, asis = ck, r[ck], r[ak]
+        last = (lk, r[lk]) if lk else None
         cell = f"{_rate(can)} ({cname})"
         rows.append(f"| {descriptions.get(name, name)} | {cell} | {_rate(asis)}{_x(asis, can)} | "
                     + (f"{_rate(last[1])}{_x(last[1], can)} ({last[0]})" if last else "") + " |")
@@ -61,8 +71,8 @@ def throughput(results: dict[str, dict], descriptions: dict[str, str]) -> list[s
 def memory(results: dict[str, dict]) -> list[str]:
     rows = ["| entry | canonical: RAM / VRAM / first batch | forebay as-is | forebay, last row |", "|---|---|---|---|"]
     for name, b in results.items():
-        keys = list(b["samples_per_s"])
-        pick = [keys[0], keys[1]] + ([keys[-1]] if len(keys) > 2 else [])
+        ck, ak, lk = _pick(b)
+        pick = [ck, ak] + ([lk] if lk else [])
         cells = []
         for k in pick:
             m, fb = b["memory"].get(k, {}), b["first_batch"].get(k, {})
@@ -73,10 +83,16 @@ def memory(results: dict[str, dict]) -> list[str]:
 
 
 def entry_table(b: dict) -> list[str]:
+    """One row per loader: rate, against the canonical (first) loader, memory added and the warm first batch."""
     items = list(b["samples_per_s"].items())
     base = items[0][1]
-    return ["| " + " | ".join(k for k, _ in items) + " |", "|" + "---|" * len(items),
-            "| " + " | ".join(_rate(v) + ("" if i == 0 else _x(v, base)) for i, (_, v) in enumerate(items)) + " |"]
+    rows = ["| loader | rate | vs canonical | RAM added | VRAM added | first batch |", "|---|---|---|---|---|---|"]
+    for i, (k, v) in enumerate(items):
+        m, fb = b["memory"].get(k, {}), b["first_batch"].get(k, {})
+        rows.append(f"| {k} | {_rate(v)} | {'' if i == 0 else f'x{v / base:.1f}' if base > 0 else ''} | "
+                    f"{m.get('ram_added_gb', 0):.1f} GB | {m.get('vram_added_gb', 0):.1f} GB | "
+                    f"{fb.get('warm_s', float('nan')):.2f} s |")
+    return rows
 
 
 def _descriptions() -> dict[str, str]:

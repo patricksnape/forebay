@@ -53,20 +53,19 @@ which includes the rounding of the re-encode; the audio and the embeddings are u
 ## Throughput
 The batch size is 1, TalkVerse's training batch. Everything is delivered on the GPU, and the clip is converted
 to float in [0, 1], as TalkVerse delivers it. Figures are clips/s in steady state, the median of alternating
-runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads), 32 GB of RAM and the data in the
+runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the
 page cache. [Performance](../performance/index.md) describes the method.
 
-| | clips/s | RAM added / VRAM peak | first batch |
-|---|---|---|---|
-| TalkVerse dataset (3 workers) | 0.46 | +13.5 / 4.6 GB | 7.44 s |
-| forebay as-is (NVDEC, 1 session) | 3.04 (x6.6) | +0.4 / 7.1 GB | 0.45 s |
-| forebay as-is (CPU, 10 decoders) | 5.36 (x11.5) | +0.1 / 5.8 GB | 0.70 s |
-| forebay primed (NVDEC, 1 session) | 3.17 (x6.8) | +0.4 / 7.1 GB | 0.47 s |
-| forebay primed (CPU, 10 decoders) | 5.47 (x11.8) | +0.1 / 5.8 GB | 0.68 s |
+| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+|---|---|---|---|---|---|
+| TalkVerse dataset (3 workers) | 0.58/s |  | 23.4 GB | 3.6 GB | 5.18 s |
+| forebay (NVDEC) | 7.64/s | x13.1 | 0.3 GB | 8.4 GB | 0.40 s |
+| forebay (CPU) | 8.19/s | x14.0 | 0.3 GB | 3.9 GB | 0.49 s |
+| forebay primed (NVDEC) | 7.76/s | x13.3 | 0.3 GB | 7.2 GB | 0.36 s |
+| forebay primed (CPU) | 8.71/s | x14.9 | 0.3 GB | 3.8 GB | 0.48 s |
 
-Decoding sets the pace: one NVDEC session, or the CPU's 12 threads. Hybrid decode, which uses both at once,
-reached 5.55 clips/s, no faster than the CPU alone, and it does not fit reliably in 8 GB of VRAM with these
-clips.
+Decoding sets the pace: one NVDEC session, or the CPU decoders. The bench keeps NVDEC at one session, which
+is what fits an 8 GB GPU with these clips; on the A100 the NVDEC path takes 8.4 GB of VRAM.
 
 Priming barely changes the figures here. The stand-in videos are already 720p, and every bucket needs all of
 their pixels, so `prime_for` keeps them at their size and only re-encodes them with a keyframe interval

@@ -122,17 +122,17 @@ training, consider priming before a long run. The [Priming guide](concepts/primi
 ## How fast
 
 Each row of the [loader zoo](examples/index.md) pairs a canonical loader from another framework with a
-forebay pipeline that is checked to produce the same batches. Both were measured on one machine: an RTX
-2060 SUPER with a Ryzen 5 3600 (6 cores, 12 threads).
+forebay pipeline that is checked to produce the same batches. Both were measured on one machine: an
+A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM.
 
 | workload | canonical loader | forebay, data as-is | forebay, primed + tuned |
 |---|---|---|---|
-| ImageNet classification (timm RandAugment + erasing + Mixup) | 1,358/s | 11,228/s (×8.3) | 17,772/s (×13.1) |
-| CLIP pretraining (open_clip webdataset) | 889/s | 3,315/s (×3.7) | 11,392/s (×12.8) |
+| ImageNet classification (timm RandAugment + erasing + Mixup) | 2,069/s | 15,102/s (×7.3) | 29,179/s (×14.1) |
+| CLIP pretraining (open_clip webdataset) | 1,578/s | 7,419/s (×4.7) | 23,300/s (×14.8) |
 | YOLO detection (ultralytics Mosaic + perspective + HSV) | 416/s | 2,890/s (×6.9) | 4,179/s (×10.1) |
-| Optical flow (RAFT, Sintel) | 58/s | 640/s (×11.1) | 1,110/s (×19.2) |
-| Robot learning (LeRobot pusht, AV1 video) | 950/s | 29,092/s (×30.6) | 29,021/s |
-| Face landmarks (WFLW + 98 heatmaps) | 309/s | 10,362/s (×34) | 13,962/s (×45) |
+| Optical flow (RAFT, Sintel) | 108/s | 1,200/s (×11.1) | 1,612/s (×14.9) |
+| Robot learning (LeRobot pusht, AV1 video) | 828/s | 20,482/s (×24.7) | 24,356/s (×29.4) |
+| Face landmarks (WFLW + 98 heatmaps) | 988/s | 19,107/s (×19.3) | 20,933/s (×21.2) |
 
 [Performance](performance/index.md) has the full table and the methodology.
 

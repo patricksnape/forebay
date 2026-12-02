@@ -38,19 +38,20 @@ recipe's own dataset class provides the label and the pixels.
 ## Throughput
 
 The workload is the 90,000-image test split of the Lance release at the recipe's batch of 64. Figures are
-samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600
-(6 cores, 12 threads) and the data in the page cache. Other work was running on the machine at the time, at
+samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. Other work was running on the machine at the time, at
 a load average of about 6. "As-is" is forebay on the Lance dataset indexed in place with default settings.
 "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from
 [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
-| canonical (recipe, 12 workers) | as-is | primed + tuned |
-|---|---|---|
-| 9,683/s | 83,593/s (x8.6) | 89,717/s (x9.3) |
+| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+|---|---|---|---|---|---|
+| recipe (Lance take + PIL, workers 12) | 14,671/s |  | 0.8 GB | 0.0 GB | 0.53 s |
+| forebay as-is (Lance, in place) | 59,696/s | x4.1 | 0.0 GB | 0.0 GB | 0.06 s |
+| forebay primed + tuned | 61,635/s | x4.2 | 0.0 GB | 0.0 GB | 0.06 s |
 
 The images are 32 x 32 PNGs of about 2.8 KB, so decoding is cheap. At batch 64, forebay is limited by its
-per-batch host time: the stages on the training thread take about a third of its wait, and its decode
-threads are 6% busy on the primed dataset. A larger batch would raise its rate further.
+per-batch host time: the stages on the training thread take about a third of its wait, and the GPU is 5% (as-is) to 44% (primed) busy.
+A larger batch would raise its rate further.
 
 ## Caveats
 
