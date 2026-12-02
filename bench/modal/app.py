@@ -186,12 +186,15 @@ def main(steps: str = "smoke", gpu: str = "T4", cpu: float = 8.0, mem_gib: int =
         except Exception as e:                   # the spend is logged either way
             err = repr(e)[:500]
         cs = time.time() - t0
+        # Billed time is the container's: the client also waits for capacity (A100 x4: 6 min run, 50 min client).
+        # Without a result (the call failed) the client time is the upper bound.
+        bs = res["wall_s"] if res else cs
         LEDGER.parent.mkdir(parents=True, exist_ok=True)
         with open(LEDGER, "a") as fh:
             fh.write(json.dumps(dict(run=run_id, gpu=gpu, cpu=k, mem_gib=mem_gib, rc=res and res["rc"], err=err,
-                                     wall_s=res and res["wall_s"], client_s=cs, cost_est=r_h * cs / 3600,
+                                     wall_s=res and res["wall_s"], client_s=cs, cost_est=r_h * bs / 3600,
                                      t=time.strftime("%Y-%m-%d %H:%M:%S"))) + "\n")
-        print(f"client {cs:.0f} s, est ${r_h * cs / 3600:.2f}")
+        print(f"container {bs:.0f} s (client {cs:.0f} s), est ${r_h * bs / 3600:.2f}")
         if res:
             d = HERE / "results" / run_id
             d.mkdir(parents=True, exist_ok=True)
