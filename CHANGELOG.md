@@ -26,6 +26,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- A tuning section for a lane the pipeline does not have (for example `Tuning(image=...)` on a video pipeline)
+  is reported by `Pipeline.check()` and warned about when iteration starts: it is ignored.
 - `forebay.tune` warns when it is given a pipeline without an output device on a machine with a GPU: it would
   measure the CPU path, whose best settings can slow the GPU path down. Tune the pipeline as it runs, with its
   `to_torch(...)` call.

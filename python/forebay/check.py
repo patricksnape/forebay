@@ -82,8 +82,9 @@ def _units_and_groups(pipe: Pipeline) -> tuple[F64 | None, Rule | None, I64 | No
 
 
 def _tuning_issues(pipe: Pipeline) -> list[Issue]:
-    """Tuning sections set for lanes the pipeline does not have: they are ignored, which is almost always a slip
-    (an image pool on a video pipeline measured no pool at all)."""
+    """Tuning sections set for lanes the pipeline does not have.
+
+    They are ignored, which is almost always a slip: an image pool on a video pipeline measured no pool at all."""
     from forebay.tuning import _lanes
 
     t = getattr(pipe, "_tuning", None)
