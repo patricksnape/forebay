@@ -68,6 +68,7 @@ first, but at least 10 batches.
 | asr_lhotse (LibriSpeech 100 h, 16 kHz, 200 s budget batches) | 1,561/s (Lhotse DynamicBucketingSampler + collate_audio (workers 12)) | 5,722/s (x3.7) | 6,479/s (x4.2) (forebay tuned) |
 | av2_cbgs (AV2 val, 7 ring cameras at 256 x 512, CBGS, B 4) | 70/s (mmdet3d path ported: CBGS + cv2 multi-view load (workers 12)) | 381/s (x5.5) |  |
 | ava256 (8 cameras of one capture, B 16) | 20/s (official loader (workers 4)) | 698/s (x35.3) | 2,802/s (x141.6) (forebay primed + tuned) |
+| detection_yolo (LVIS val2017, imgsz 640, Mosaic + perspective + HSV + flip, B 16) | 1,167/s (ultralytics YOLODataset (workers 12)) | 2,363/s (x2.0) | 6,266/s (x5.4) (forebay primed + tuned) |
 
 Priming alone vs priming + tuning (same run):
 
@@ -102,6 +103,7 @@ VRAM: the GPU's used memory, as added (the bench is its only user). First batch:
 | asr_lhotse | +1.4 / +0.0 / 0.60 s | +0.2 / +0.1 / 0.06 s | +0.2 / +0.1 / 0.06 s |
 | av2_cbgs | +1.2 / +0.0 / 1.33 s | +0.9 / +0.2 / 0.29 s | |
 | ava256 | +8.8 / +0.6 / 16.97 s | +0.9 / +2.0 / 0.23 s | +0.9 / +2.9 / 0.22 s |
+| detection_yolo | +2.4 / +0.0 / 0.92 s | +0.1 / +0.1 / 0.09 s | +0.4 / +0.2 / 0.09 s |
 
 ## Bottlenecks
 

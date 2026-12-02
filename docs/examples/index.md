@@ -34,6 +34,6 @@ is. "Primed + tuned" is forebay after [`prime_for`][forebay.prime_for] and [`tun
 | [lerobot_pusht](lerobot_pusht.md) | LeRobot v3 delta_timestamps | AV1 video in place, [`UnitTable`][forebay.UnitTable] clamped to episodes, [`Pipeline.offsets`][forebay.Pipeline.offsets], several video columns | x24.7 / x29.4 |
 | [av2_cbgs](av2_cbgs.md) | mmdet3d CBGS | [`Balance`][forebay.Balance] with summed class shares, seven image lanes, [`Pipeline.offsets`][forebay.Pipeline.offsets] | x5.5 |
 | [ava256](ava256.md) | AVA-256 SingleCaptureDataset | AVIF decode, zip members in place, tensor columns | x35.3 / x141.6 |
-| [detection_yolo](detection_yolo.md) | ultralytics Mosaic + RandomPerspective + RandomHSV + RandomFlip | [`Pipeline.mosaic`][forebay.Pipeline.mosaic], [`source_rows`][forebay.source_rows] | x6.9 / x10.1 |
+| [detection_yolo](detection_yolo.md) | ultralytics Mosaic + RandomPerspective + RandomHSV + RandomFlip | [`Pipeline.mosaic`][forebay.Pipeline.mosaic], [`source_rows`][forebay.source_rows] | x2.0 / x5.4 |
 
 The video_multiview as-is figure is below the canonical loader: forebay's three NVDEC sessions leave the A100's five engines half busy. The decoded pool comes close, and the hybrid path is 1.8x faster than decord.

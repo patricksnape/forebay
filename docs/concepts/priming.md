@@ -63,7 +63,8 @@ framework's own loader, forebay on the data as it is, and forebay on data primed
 | metric_learning (ImageNet-500) | 28,986 | 33,014 | JPEG at training resolution; still CPU-bound |
 | image_cls_timm (ImageNet-500, RandAugment) | 15,102 | 29,179 | JPEG at training resolution |
 | sd_kohya (COCO + LVIS tags) | 5,635 | 6,369 | JPEG at 736 |
-| detection_lvis | 3,137 | 2,727 | JPEG at 800 / 1333: slower than as-is on this machine (open) |
+| detection_lvis | 3,137 | 2,727 | JPEG at 800 / 1333: COCO images are mostly smaller, so little to gain; a per-batch cost of the short-edge resize binds both |
+| detection_yolo (imgsz 640) | 2,363 | 6,266 | FBZC at 640, GPU decode: the GPU became the limit |
 | flow_raft (Sintel + flow, B 6) | 1,200 | 1,612 | PNG to FBZC: the GPU became the limit |
 | ava256 (8 cameras, B 16) | 698 | 2,802 | AVIF to JPEG |
 | faces_star (300VW, 8 x 256^2 clips) | 276 NVDEC, 577 hybrid | 2,548 | per-track cropped videos |

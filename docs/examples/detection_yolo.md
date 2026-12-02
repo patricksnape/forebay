@@ -26,13 +26,15 @@ The canonical loader is ultralytics 8.x `data/augment.py`, whose own classes `ch
 | centre / scale / translation draws | U[320, 960) / U(0.5, 1.5) / 640 x U(0.4, 0.6) |
 
 ## Throughput
-The workload is LVIS val2017 at imgsz 640 and batch 16. Prepare it with `python zoo/detection_yolo/prepare.py LVIS_INDEX LVIS_JSON YOLO_DIR`, then run `bench.py LVIS_INDEX LVIS_JSON YOLO_DIR`. Figures are samples/s in steady state, the median of alternating runs, on an RTX 2060 SUPER (8 GB) with a Ryzen 5 3600 (6 cores, 12 threads) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is LVIS val2017 at imgsz 640 and batch 16. Prepare it with `python zoo/detection_yolo/prepare.py LVIS_INDEX LVIS_JSON YOLO_DIR`, then run `bench.py LVIS_INDEX LVIS_JSON YOLO_DIR`. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
-| canonical (ultralytics YOLODataset, 4 workers, default training hyperparameters) | as-is | primed + tuned |
-|---|---|---|
-| 416/s | 2,890/s (x6.9; CPU JPEG decode bound) | 4,179/s (x10.1; FBZC at 640, GPU decode) |
+| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+|---|---|---|---|---|---|
+| ultralytics YOLODataset (workers 12) | 1,167/s |  | 2.4 GB | 0.0 GB | 0.92 s |
+| forebay (image lane + mosaic kernel) | 2,363/s | x2.0 | 0.1 GB | 0.1 GB | 0.09 s |
+| forebay primed + tuned | 6,266/s | x5.4 | 0.4 GB | 0.2 GB | 0.09 s |
 
-Primed, the loader is bound first by the GPU (mosaic and resize), then by the consumer thread.
+As-is, neither the cores (6 of 16) nor the GPU (18%) is busy, so something other than decode sets the pace (under investigation). Primed, the GPU does (90% busy on mosaic and resize).
 
 ## Caveats
 - CopyPaste and MixUp are not implemented. Both default to 0 in ultralytics.

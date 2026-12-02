@@ -129,7 +129,7 @@ A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM.
 |---|---|---|---|
 | ImageNet classification (timm RandAugment + erasing + Mixup) | 2,069/s | 15,102/s (×7.3) | 29,179/s (×14.1) |
 | CLIP pretraining (open_clip webdataset) | 1,578/s | 7,419/s (×4.7) | 23,300/s (×14.8) |
-| YOLO detection (ultralytics Mosaic + perspective + HSV) | 416/s | 2,890/s (×6.9) | 4,179/s (×10.1) |
+| YOLO detection (ultralytics Mosaic + perspective + HSV) | 1,167/s | 2,363/s (×2.0) | 6,266/s (×5.4) |
 | Optical flow (RAFT, Sintel) | 108/s | 1,200/s (×11.1) | 1,612/s (×14.9) |
 | Robot learning (LeRobot pusht, AV1 video) | 828/s | 20,482/s (×24.7) | 24,356/s (×29.4) |
 | Face landmarks (WFLW + 98 heatmaps) | 988/s | 19,107/s (×19.3) | 20,933/s (×21.2) |

@@ -50,6 +50,7 @@ available.
 | [asr_lhotse](../examples/asr_lhotse.md) (LibriSpeech 100 h, 16 kHz, 200 s budget batches) | 1,561/s (Lhotse DynamicBucketingSampler + collate_audio (workers 12)) | 5,722/s (x3.7) | 6,479/s (x4.2) (forebay tuned) |
 | [av2_cbgs](../examples/av2_cbgs.md) (AV2 val, 7 ring cameras at 256 x 512, CBGS, B 4) | 70/s (mmdet3d path ported: CBGS + cv2 multi-view load (workers 12)) | 381/s (x5.5) |  |
 | [ava256](../examples/ava256.md) (8 cameras of one capture, B 16) | 20/s (official loader (workers 4)) | 698/s (x35.3) | 2,802/s (x141.6) (forebay primed + tuned) |
+| [detection_yolo](../examples/detection_yolo.md) (LVIS val2017, imgsz 640, Mosaic + perspective + HSV + flip, B 16) | 1,167/s (ultralytics YOLODataset (workers 12)) | 2,363/s (x2.0) | 6,266/s (x5.4) (forebay primed + tuned) |
 
 ava256's official loader reads the 40,110 (frame, camera) samples whose files exist, as forebay's index does:
 the published capture lists 5 frames with no mesh, texture or head pose, and 31 camera images its zips do not
@@ -85,6 +86,7 @@ compiles, as "cold".
 | asr_lhotse | +1.4 / +0.0 / 0.60 s | +0.2 / +0.1 / 0.06 s | +0.2 / +0.1 / 0.06 s |
 | av2_cbgs | +1.2 / +0.0 / 1.33 s | +0.9 / +0.2 / 0.29 s | |
 | ava256 | +8.8 / +0.6 / 16.97 s | +0.9 / +2.0 / 0.23 s | +0.9 / +2.9 / 0.22 s |
+| detection_yolo | +2.4 / +0.0 / 0.92 s | +0.1 / +0.1 / 0.09 s | +0.4 / +0.2 / 0.09 s |
 
 Where the canonical loader's workers carry heavy state, forebay adds less RAM: about 10x less for CLIP and AVA,
 7x for image_cls, 4x for RAFT and metric learning, and 12-14x for faces and multiview. TalkVerse's workers add
@@ -107,7 +109,8 @@ sandbox's CPU accounting is approximate: clip_wds as-is shows 21 cores in a 16-c
 | image_cls_timm as-is / primed | 15,861 / 25,489 | 8.9 / 15.2 | 37 / 65% | | 3.6 / 4.6 | decode threads / the cores (CPU JPEG) |
 | clip_wds as-is / primed | 7,440 / 21,819 | 21.1 / 5.5 | 34 / 95% | | 3.5 / 6.0 | CPU JPEG at full size / the GPU (augment, normalise) |
 | metric_learning as-is / primed | 26,617 / 30,039 | 15.4 / 15.3 | 51 / 48% | | 5.7 / 5.4 | the cores (CPU JPEG) |
-| detection_lvis as-is / primed | 3,034 / 2,799 | 7.9 / 5.3 | 24 / 19% | | 2.7 / 2.2 | neither the cores nor the GPU: the loop waited 68% as-is; the primed plan is slower (open) |
+| detection_lvis as-is / primed | 3,034 / 2,799 | 7.9 / 5.3 | 24 / 19% | | 2.7 / 2.2 | a fixed cost per batch in the short-edge resize (~5 ms; batch 16 caps near 3k/s on any machine) |
+| detection_yolo as-is / primed | 2,351 / 7,221 | 5.6 / 4.5 | 18 / 90% | | 2.2 / 3.6 | neither the cores nor the GPU as-is / the GPU (mosaic, resize) |
 | sd_kohya as-is / primed | 4,961 / 5,677 | 11.7 / 10.6 | 56 / 74% | | 4.2 / 5.0 | CPU JPEG, then the GPU |
 | landmarks_rwsa as-is / tuned | 21,019 / 21,525 | 13.4 / 14.1 | 47% | | 2.2 | the cores (CPU JPEG) |
 | cinic10_lance as-is / primed | 57,809 / 59,873 | 7.2 / 5.8 | 5 / 44% | | 0.2 | per-batch host work at B 64 (the loop waits 89%) |

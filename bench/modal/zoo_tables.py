@@ -1,4 +1,4 @@
-"""The zoo's result tables from one run: python bench/modal/zoo_tables.py RESULTS_DIR [--machine TEXT] [--write]
+"""The zoo's result tables: python bench/modal/zoo_tables.py RESULTS_DIR [RESULTS_DIR ...] [--machine TEXT] [--write]
 
 RESULTS_DIR is a run's directory (bench/modal/results/<run>, or a zoo/run.py --out directory): its results.jsonl
 holds each entry's ZOOBENCH line (runbook `full` records, or zoo/run.py rows). Prints, as markdown:
@@ -124,17 +124,19 @@ def write_example(name: str, b: dict, machine: str) -> bool:
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("run_dir")
+    ap.add_argument("run_dir", nargs="+", help="run directories; an entry in a later run replaces the earlier one")
     ap.add_argument("--machine", default="an A100-SXM4-40GB with 16 cores and 64 GiB",
                     help="the machine, as the docs name it")
     ap.add_argument("--write", action="store_true", help="rewrite the example pages' throughput tables")
     a = ap.parse_args(argv)
-    res = load(a.run_dir)
+    res: dict[str, dict] = {}
+    for d in a.run_dir:
+        res.update(load(d))
     if not res:
         print(f"{a.run_dir}: no ZOOBENCH results", file=sys.stderr)
         return 1
     any_b = next(iter(res.values()))
-    print(f"<!-- {len(res)} entries from {a.run_dir}; GPU {any_b.get('gpu')}, {any_b.get('cpus')} CPUs, memory "
+    print(f"<!-- {len(res)} entries from {', '.join(a.run_dir)}; GPU {any_b.get('gpu')}, {any_b.get('cpus')} CPUs, memory "
           f"{any_b.get('memory_method')} -->\n")
     print("\n".join(throughput(res, _descriptions())) + "\n")
     print("\n".join(memory(res)) + "\n")

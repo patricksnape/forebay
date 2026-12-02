@@ -46,7 +46,7 @@ The workload is repeat-factor sampling with aspect grouping at batch 16. Figures
 | forebay as-is (JPEGs in place) | 3,137/s | x3.9 | 1.0 GB | 0.7 GB | 0.41 s |
 | forebay primed + tuned | 2,727/s | x3.4 | 1.0 GB | 0.3 GB | 0.24 s |
 
-Neither the cores (8 of 16) nor the GPU (24%) is saturated as-is, and the primed dataset is slower than the files as they are on this machine; why is still open.
+Neither the cores (8 of 16) nor the GPU (24%) is saturated: the short-edge resize costs about 5 ms per batch whatever the batch holds, so at batch 16 it caps the loader near 3k images/s on any machine (batch 32 reaches about 4k). COCO's images are mostly smaller than the 800-pixel short side, so priming stores them at about their size and has little to gain; the tuned primed run is slightly slower than as-is here.
 
 ## Caveats
 - Polygons move with the image but are not rasterised. Masks are the model's job.
