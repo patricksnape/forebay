@@ -86,7 +86,8 @@ def _rank_main(a: argparse.Namespace) -> None:
         if a.loader in ("forebay", "forebay_primed"):
             import forebay
 
-            forebay.host.limits(cores=cores)
+            if not a.auto_cores:   # (else forebay divides the cores it detects among the GPUs it sees itself)
+                forebay.host.limits(cores=cores)
             rank = (K, node) if a.mode == "devices" else (N, a.rank)
             p = (forebay.Pipeline(forebay.Plan(forebay.Dataset(a.index), batch=a.batch, seed=0, rank=rank))
                  .image(size=a.res, scale=(0.08, 1.0), jpeg=forebay.Jpeg(a.jpeg)))
@@ -256,7 +257,7 @@ def run(a: argparse.Namespace) -> int:
 def _passthrough(a: argparse.Namespace) -> list[str]:
     keys = ("index", "primed", "folder", "beton", "loader", "mode", "nodes", "gpus_per_node", "gpu_ids", "cores",
             "batch", "res", "jpeg", "arch", "lr", "classes", "compute_ms", "sync", "steps", "warmup", "port")
-    out = ["--pin"] if a.pin else []
+    out = (["--pin"] if a.pin else []) + (["--auto-cores"] if a.auto_cores else [])
     for k in keys:
         v = getattr(a, k)
         if v is not None:
@@ -379,6 +380,8 @@ def main(argv: list[str]) -> int:
         p.add_argument("--sync", default="none", choices=("none", "barrier", "ddp"))
         p.add_argument("--pin", action="store_true", help="pin each process to its own slice of the CPUs")
         p.add_argument("--solo", action="store_true", help="run only the layout's first process")
+        p.add_argument("--auto-cores", action="store_true",
+                       help="forebay: state no cores (its default split among the GPUs a process sees, as under torchrun)")
         p.add_argument("--steps", type=int, default=60)
         p.add_argument("--warmup", type=int, default=10)
         p.add_argument("--port", type=int, default=29533)
