@@ -85,7 +85,7 @@ if __name__ == "__main__":
     w, _ = _bench.best_workers(canonical, options=(4, 8, 12), batches=15, warm=3)
     asis, ing = L.pipeline(index_dir, V), L.pipeline(lance_uri, V)
     # The 3 crops of a clip are 3 units: without the decoded pool each decodes the clip again.
-    pool = forebay.Tuning(image=forebay.tuning.Image(gpu_pool_mb=256))
+    pool = forebay.Tuning(video=forebay.tuning.Video(gpu_pool_mb=256))
     asis_p, ing_p = asis.tuned(pool), ing.tuned(pool)
     ing_h = L.pipeline(lance_uri, V, decode=forebay.VideoDecode.HYBRID).tuned(pool)
     _bench.compare("video_multiview", {f"mmaction-style decord (workers {w})": lambda: canonical(w),
