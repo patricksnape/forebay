@@ -3598,6 +3598,7 @@ class Pipeline:
             self._check_cpu_image(im)
         args, kw = self._image_args()
         kw.update(self._image_pool_kw())
+        se_w = se_h = np.zeros(0, np.int64)  # (the items' widths and heights, read below for SHORT_EDGE)
         if im.crop is Crop.SHORT_EDGE:
             assert im.crop_resize is not None  # (set from short_edge=)
             a = self.attributes()
