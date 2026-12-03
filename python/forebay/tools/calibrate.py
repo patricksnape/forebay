@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import pathlib
 import platform
 import shutil
 import subprocess
@@ -40,7 +41,7 @@ def machine() -> JSON:
     """GPU and CPU model, which a calibration belongs to."""
     cpu = platform.processor() or ""
     try:
-        for line in open("/proc/cpuinfo"):
+        for line in pathlib.Path("/proc/cpuinfo").read_text().splitlines():
             if line.startswith("model name"):
                 cpu = line.split(":", 1)[1].strip()
                 break
@@ -59,7 +60,7 @@ def machine() -> JSON:
 def load(path: str = DEFAULT_PATH) -> JSON | None:
     """This machine's calibration, or None (missing, or made on another GPU / CPU)."""
     try:
-        c: JSON = json.load(open(path))
+        c: JSON = json.loads(pathlib.Path(path).read_text())
     except (OSError, ValueError):
         return None
     m = machine()
@@ -89,7 +90,7 @@ def _nvdec_fps(path: str, frames: int, sessions: int = 3, reps: int = 3) -> floa
 
     from forebay import _forebay as fb
 
-    data = open(path, "rb").read()
+    data = pathlib.Path(path).read_bytes()
 
     def work(n: int) -> None:
         for _ in range(n):
@@ -139,7 +140,7 @@ def _nvdec_files(paths: Sequence[str], sessions: int = 3) -> JSON | None:
             out = os.path.join(d, f"{i}.{name}")
             subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", p, "-map", "0:v:0", "-c:v", "copy",
                             "-bsf:v", f"{name}_mp4toannexb", "-f", name, out], check=True)
-            streams.append((name, open(out, "rb").read(), w * h))
+            streams.append((name, pathlib.Path(out).read_bytes(), w * h))
     if not streams:
         return None
 
@@ -269,7 +270,7 @@ def main() -> None:
             i += 1
     c = calibrate(videos)
     os.makedirs(os.path.dirname(out), exist_ok=True)
-    json.dump(c, open(out, "w"), indent=2)
+    pathlib.Path(out).write_text(json.dumps(c, indent=2))
     pp = c["picture_px"]
     print(f"{c['machine']['gpu']} / {c['machine']['cpu']} ({c['machine']['cores']} threads)")
     print(f"NVDEC H.264 (3 sessions): {c['nvdec_fps_360p']:.0f} fps at 360p, {c['nvdec_fps_720p']:.0f} at 720p; fixed cost per "

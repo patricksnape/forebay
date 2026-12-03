@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import pathlib
 import struct
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, TypeAlias
@@ -139,7 +140,7 @@ def encode_case(image: NDArray, label: NDArray, chunk: int = 32, level: int = 3,
 
 def msd_cases(task_dir: str, split: str = "training") -> Iterator[tuple[str, str, str]]:
     """(image path, label path, case name) of a Medical Segmentation Decathlon task folder."""
-    meta = json.load(open(os.path.join(task_dir, "dataset.json")))
+    meta = json.loads(pathlib.Path(task_dir, "dataset.json").read_text())
     for c in meta[split]:
         yield (os.path.join(task_dir, c["image"]), os.path.join(task_dir, c["label"]),
                os.path.basename(c["image"]).split(".")[0])

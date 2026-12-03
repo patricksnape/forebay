@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import pathlib
 import random
 import struct
 from collections.abc import Iterator, Sequence
@@ -51,7 +52,7 @@ def batches(items: Sequence[tuple[int, str, int]], rows: int = 1024) -> Iterator
     """The rows of `items` ((id, path, label)) in batches of `rows`, with each image's bytes and size."""
     for s in range(0, len(items), rows):
         chunk = items[s:s + rows]
-        data = [open(p, "rb").read() for _, p, _ in chunk]
+        data = [pathlib.Path(p).read_bytes() for _, p, _ in chunk]
         wh = [jpeg_size(d) for d in data]
         yield {"id": [i for i, _, _ in chunk], "source": [p for _, p, _ in chunk], "image": data,
                "label": [y for _, _, y in chunk], "width": [w for w, _ in wh], "height": [h for _, h in wh]}

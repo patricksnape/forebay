@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import pathlib
 import struct
 import tarfile
 import zipfile
@@ -181,7 +182,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--out", default=None)
     ap.add_argument("--endpoint", default=None)
     a = ap.parse_args(argv)
-    shards = [x.strip() for x in open(a.shards) if x.strip()] if a.shards else None
+    shards = [x.strip() for x in pathlib.Path(a.shards).read_text().splitlines() if x.strip()] if a.shards else None
     out = index(a.root, a.pattern, tuple(a.image_ext.split(",")), tuple(a.text_ext.split(",")), a.out, shards,
                 a.endpoint)
     print(f"manifest: {out}")

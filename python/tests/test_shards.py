@@ -33,7 +33,7 @@ def test_index_tar(tmp_path):
     assert rows["source"] == [f"d/k{i}" for i in range(5)]
     assert rows["label"] == [0, 1, 2, 0, 1] and rows["txt"][3] == "caption 3"
     assert objs[0].endswith("a.tar")
-    raw = open(tmp_path / "a.tar", "rb").read()
+    raw = (tmp_path / "a.tar").read_bytes()
     for i in range(5):
         o, ln = rows["image.offset"][i], rows["image.len"][i]
         assert raw[o:o + ln] == data[(f"d/k{i}", "jpg")]

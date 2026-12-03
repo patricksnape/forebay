@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import pathlib
 import re
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -64,7 +65,7 @@ def source_sha256(name: str) -> str:
 
     spec = importlib.util.find_spec(KERNELS[name][0])
     assert spec is not None and spec.origin is not None
-    return hashlib.sha256(open(spec.origin, "rb").read()).hexdigest()
+    return hashlib.sha256(pathlib.Path(spec.origin).read_bytes()).hexdigest()
 
 
 def kernel_key(fn_name: str, sig: Mapping[str, str], consts: Mapping[str, object], warps: int, arch: int,
@@ -95,9 +96,11 @@ def _load(key: str) -> Compiled | None:
     for d in search_dirs():
         base = os.path.join(d, key)
         if os.path.exists(base + ".json"):
-            meta: Compiled = json.load(open(base + ".json"))
-            meta["cubin"] = open(base + ".cubin", "rb").read() if os.path.exists(base + ".cubin") else None
-            meta["ptx"] = open(base + ".ptx").read() if os.path.exists(base + ".ptx") else ""
+            meta: Compiled = json.loads(pathlib.Path(base + ".json").read_text())
+            cubin = pathlib.Path(base + ".cubin")
+            meta["cubin"] = cubin.read_bytes() if cubin.exists() else None
+            ptx = pathlib.Path(base + ".ptx")
+            meta["ptx"] = ptx.read_text() if ptx.exists() else ""
             return meta
     return None
 
@@ -108,9 +111,9 @@ def _store(d: str, key: str, meta: Mapping[str, object], cubin: bytes | None, pt
     base = os.path.join(d, key)
     exts = (".ptx", ".json") if cubin is None else (".cubin", ".ptx", ".json")
     if cubin is not None:
-        open(base + ".cubin.tmp", "wb").write(cubin)
-    open(base + ".ptx.tmp", "w").write(ptx)
-    json.dump(meta, open(base + ".json.tmp", "w"))
+        pathlib.Path(base + ".cubin.tmp").write_bytes(cubin)
+    pathlib.Path(base + ".ptx.tmp").write_text(ptx)
+    pathlib.Path(base + ".json.tmp").write_text(json.dumps(meta))
     for ext in exts:  # (the json last: it marks the entry complete)
         os.replace(base + ext + ".tmp", base + ext)
 
@@ -243,9 +246,9 @@ def bundle(out: str, kernels: Kernel | Iterable[Kernel] = (), archs: Iterable[in
             for d in k.variant_dtypes():
                 k.compile(d, int(a), into=out, ptx_only=ptx)
                 done.append((k.variant(d), int(a)))
-    json.dump({"triton": triton.__version__, "format": "ptx" if ptx else "cubin",
-               "kernels": [{"name": n, "arch": a} for n, a in done]},
-              open(os.path.join(out, "bundle.json"), "w"), indent=1)
+    pathlib.Path(out, "bundle.json").write_text(json.dumps(
+        {"triton": triton.__version__, "format": "ptx" if ptx else "cubin",
+         "kernels": [{"name": n, "arch": a} for n, a in done]}, indent=1))
     return done
 
 
@@ -278,9 +281,9 @@ def main(out: str, arch: int | None = None, baseline: bool = False) -> None:
         for x in ("source", "label", "triton"):
             k.pop(x, None)
         if not baseline:
-            open(os.path.join(out, f"{name}.cubin"), "wb").write(cubin)
-        open(os.path.join(out, f"{name}.ptx"), "w").write(ptx)
-        json.dump(k, open(os.path.join(out, f"{name}.json"), "w"), indent=1)
+            pathlib.Path(out, f"{name}.cubin").write_bytes(cubin)
+        pathlib.Path(out, f"{name}.ptx").write_text(ptx)
+        pathlib.Path(out, f"{name}.json").write_text(json.dumps(k, indent=1))
         print(name, k)
 
 

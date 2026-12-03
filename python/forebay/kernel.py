@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import pathlib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeAlias
@@ -450,7 +451,7 @@ class Kernel:
 
             spec = importlib.util.find_spec(self.fn.split(":")[0])
             assert spec is not None and spec.origin is not None
-            return hashlib.sha256(open(spec.origin, "rb").read()).hexdigest()
+            return hashlib.sha256(pathlib.Path(spec.origin).read_bytes()).hexdigest()
         return hashlib.sha256(getattr(self.fn, "src", repr(self.fn)).encode()).hexdigest()
 
     def registered(self) -> Name:

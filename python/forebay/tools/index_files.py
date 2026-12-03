@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import pathlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -100,7 +101,7 @@ def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[st
     if isinstance(rows, str) and rows.endswith(".jsonl"):
         import json
 
-        rows = [json.loads(line) for line in open(rows) if line.strip()]
+        rows = [json.loads(line) for line in pathlib.Path(rows).read_text().splitlines() if line.strip()]
     cols: dict[str, list[Any]]
     if isinstance(rows, list):
         cols = {k: [r.get(k) for r in rows] for k in dict.fromkeys(k for r in rows for k in r)}
@@ -195,8 +196,9 @@ def _paths(files: str | list[str] | tuple[str, ...], endpoint: str | None = None
     if any(ch in files for ch in "*?["):
         return [u for u, _ in M.list_files(files, endpoint)]
     if files.endswith((".txt", ".lst", ".list")):
-        return [line.strip() for line in M.open_ranged(files, endpoint).read().decode().splitlines()
-                if line.strip() and not line.startswith("#")]
+        with M.open_ranged(files, endpoint) as f:
+            listing = f.read().decode()
+        return [line.strip() for line in listing.splitlines() if line.strip() and not line.startswith("#")]
     raise ValueError("files: a glob, a .txt / .lst list of paths, or a Python list")
 
 
