@@ -1,7 +1,7 @@
 """MPI-Sintel training pairs -> forebay tensor dataset (Lance): img1, img2 uint8 [H,W,3], flow float32
 [H,W,2] as raw blob columns (forebay.tools.ingest_tensors layout), rows in a seeded random order.
 
-    python -m loadbench.convert_flow SINTEL_ROOT OUT_URI   (then forebay-manifest ... --blob img1 --blob img2 --blob flow)
+    python -m loadbench.convert_flow SINTEL_ROOT OUT_URI   (then indexes it: forebay.lance.index)
 """
 import json
 import random
@@ -42,6 +42,9 @@ def main():
                                   + [blob_array(cols[k]) for k in spec], schema=sch)
 
     lance.write_dataset(pa.RecordBatchReader.from_batches(sch, batches()), out, schema=sch, mode="overwrite")
+    import forebay.lance
+
+    forebay.lance.index(out, blobs=["img1", "img2", "flow"])
     print(f"{len(pairs)} pairs {spec} -> {out}")
 
 

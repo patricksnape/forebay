@@ -227,14 +227,10 @@ def main():
         fmt = dict(staging_mb=96)
         if a.workload == "sintel-fbzc":
             primed = os.path.join(a.scratch, "roofline-sintel-fbzc" + ("" if a.chunk_kb == 8 else f"-{a.chunk_kb}k"))
-            if not os.path.exists(os.path.join(primed, "_forebay", "rows.arrow")):
-                import shutil
-
+            if not os.path.isdir(os.path.join(primed, "_forebay")):
                 spec = fb.Image(fb.Codec.FBZC, chunk_kb=a.chunk_kb)
-                print(fb.prime(root, primed, transcode={"img1": spec, "img2": spec},
-                              manifest_bin=shutil.which("forebay-manifest") or os.path.expanduser(
-                                  "~/git/forebay/target/release/forebay-manifest")).text())
-            root, paths = primed, files_of(os.path.join(primed, "blobs.lance"))
+                print(fb.prime(root, primed, transcode={"img1": spec, "img2": spec}).text())
+            root, paths = primed, files_of(os.path.join(primed, "data"))   # (the primed media: data/*.arrow)
             fmt.update(format=fb.ImageFormat.FBZC, decompress=a.decompress)
         warm(paths)
         it = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=a.batch, shuffle=a.shuffle))

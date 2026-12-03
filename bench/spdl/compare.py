@@ -40,7 +40,6 @@ CASES = {
     "vcls": (["spdl", "forebay", "forebay-hybrid", "forebay-baked"], "clips/s", 160, 10),
 }
 BAKED = os.path.expanduser("~/.cache/claude-scratch/baked")  # forebay-baked: fb.prime_for + fb.tune, cached
-MANIFEST_BIN = os.path.expanduser("~/git/forebay/target/release/forebay-manifest")
 
 
 def source_pipe(case, data, decode=None):
@@ -85,10 +84,9 @@ def prepare(case, data, store=None):
         print(tr.text(), flush=True)
         tr.tuning.save(os.path.join(out, "tuning.json"), note="fb.tune on the prime_for pipeline")
         return
-    os.environ["PATH"] = os.path.dirname(MANIFEST_BIN) + os.pathsep + os.environ["PATH"]  # choose_gop
     rows = range(200) if case == "video" else None
     t = time.monotonic()
-    rep = fb.prime_for(pipe, out, rows=rows, manifest_bin=MANIFEST_BIN, tmpdir=BAKED, verify=8, store=store)
+    rep = fb.prime_for(pipe, out, rows=rows, tmpdir=BAKED, verify=8, store=store)
     bake_s = time.monotonic() - t
     print(rep.text(), flush=True)
     tr = fb.tune(rep.pipeline, batches=60 if case != "image" else 150, repeats=2, min_gain=0.05)

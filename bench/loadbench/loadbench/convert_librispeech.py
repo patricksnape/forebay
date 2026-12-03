@@ -2,7 +2,7 @@
 NeMo manifest (JSON lines: audio_filepath, duration, text) over the same files.
 
     python -m loadbench.convert_librispeech LIBRISPEECH_SPLIT_DIR OUT_LANCE NEMO_MANIFEST_JSON
-Then: forebay-manifest OUT_LANCE --out OUT_LANCE/_forebay --blob audio --column duration --column speaker
+The dataset is then indexed (forebay.lance.index: blob audio, columns duration and speaker).
 """
 import json
 import os
@@ -53,6 +53,9 @@ def main():
                 pa.array([r[3] for r in ch]), blob_array([open(r[0], "rb").read() for r in ch])], schema=sch)
 
     lance.write_dataset(pa.RecordBatchReader.from_batches(sch, batches()), out, schema=sch, mode="overwrite")
+    import forebay.lance
+
+    forebay.lance.index(out, blobs=["audio"], columns=["duration", "speaker"])
     hours = sum(r[1] for r in rows) / 3600
     print(f"{len(rows)} utterances, {hours:.1f} h -> {out}; NeMo manifest {nemo}")
 

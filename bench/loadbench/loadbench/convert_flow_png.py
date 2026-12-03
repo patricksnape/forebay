@@ -9,7 +9,7 @@ filters, independent 32 KiB zstd chunks): exact, decompressed on the GPU (nvCOMP
 .image(format=fb.ImageFormat.FBZC) and the clips extra codec "fbzc".
 
 Pairs are 2-frame clips over consecutive rows (units.json: [first row, 2, box]); see loaders/flow.py
-forebay_png. Then: forebay-manifest OUT --out OUT/_forebay --blob image --blob flow --column label
+forebay_png. The dataset is then indexed (forebay.lance.index: blobs image and flow, column label).
 """
 import json
 import os
@@ -89,6 +89,9 @@ def main():
                 blob_array([pack_flow(read_flo(r[1])) if r[1] else b"" for r in ch])], schema=sch)
 
     lance.write_dataset(pa.RecordBatchReader.from_batches(sch, batches()), out, schema=sch, mode="overwrite")
+    import forebay.lance
+
+    forebay.lance.index(out, blobs=["image", "flow"], columns=["label"])
     json.dump({"units": units, "extra_rows": extra_rows}, open(os.path.join(out, "units.json"), "w"))
     print(f"{len(rows)} frames, {len(units)} pairs -> {out}")
 

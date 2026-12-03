@@ -3,7 +3,7 @@ x265 with temporal sub-layers, NVENC with B-frames), ingested, read as strided c
 most pictures are not shown) with forebay.debug(verify=True) (each clip's frames re-decoded on their
 own and compared). Passes when no clip fails verification, pictures were skipped (packets_dropped),
 and NVDEC and CPU decode give identical batches.
-python bench/video/check_hevc_skip.py K400_MP4_DIR SCRATCH MANIFEST_BIN"""
+python bench/video/check_hevc_skip.py K400_MP4_DIR SCRATCH"""
 import glob
 import os
 import shutil
@@ -15,9 +15,9 @@ import numpy as np
 import torch
 import forebay as fb
 
-src_dir, scratch, mbin = sys.argv[1:4]
+src_dir, scratch = sys.argv[1:3]
 srcs = sorted(glob.glob(os.path.join(src_dir, "*.mp4")))[:6]
-ONLY = sys.argv[4].split(",") if len(sys.argv) > 4 else None
+ONLY = sys.argv[3].split(",") if len(sys.argv) > 3 else None
 variants = {
     "x265-b": ["-c:v", "libx265", "-preset", "fast", "-x265-params", "bframes=4:b-pyramid=1:log-level=error"],
     "x265-b-closed": ["-c:v", "libx265", "-preset", "fast", "-x265-params", "bframes=4:b-pyramid=1:open-gop=0:log-level=error"],
@@ -36,7 +36,7 @@ for name, enc in variants.items():
                         "-pix_fmt", "yuv420p", os.path.join(d, "mp4", os.path.basename(s))], check=True)
     lance_uri = os.path.join(d, "ds.lance")
     subprocess.run([sys.executable, "-m", "forebay.tools.ingest_video", lance_uri, os.path.join(d, "mp4"),
-                    "--manifest-bin", mbin, "--seed", "-1"], check=True, capture_output=True)
+                    "--seed", "-1"], check=True, capture_output=True)
     out = {}
     for dec in (os.environ.get("DECODERS", "nvdec,cpu").split(",")):
         p = (fb.Pipeline(fb.Plan(fb.Dataset(lance_uri), batch=2, seed=0))

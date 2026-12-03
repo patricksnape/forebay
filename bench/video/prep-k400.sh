@@ -7,7 +7,6 @@
 set -euo pipefail
 D=${D:-$HOME/.cache/claude-scratch/datasets/k400}
 PY=${PY:-$HOME/.cache/claude-scratch/forebay-venv/bin/python}
-MANIFEST_BIN=${MANIFEST_BIN:-$HOME/git/forebay/target/release/forebay-manifest}
 JOBS=${JOBS:-6}
 enc() {  # in out gop|-
   local vf="scale='if(lt(iw,ih),320,-2)':'if(lt(iw,ih),-2,320)'" kf=()
@@ -25,5 +24,5 @@ done
 mkdir -p "$D/lance"
 for name in val val320 val320g05; do
   [ -d "$D/lance/$name/_forebay" ] && continue
-  (cd "$HOME" && "$PY" -m forebay.tools.ingest_video "$D/lance/$name" "$D/$name" --workers 8 --manifest-bin "$MANIFEST_BIN")
+  (cd "$HOME" && "$PY" -m forebay.tools.ingest_video "$D/lance/$name" "$D/$name" --workers 8)
 done
