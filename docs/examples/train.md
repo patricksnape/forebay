@@ -49,8 +49,9 @@ batches of 32. The image lane does the random resized crop to an output size of 
 image lane resizes and then takes a centre crop. It reads the same images in the same order each time, and
 `val.epoch(0)` iterates exactly one pass and stops ([Dataset, Plan, Pipeline](../concepts/model.md#epochs)).
 Its last step is partial, so that pass holds every held-out image exactly once whatever the batch size: the
-32 images come in batches of 24 and 8. The training plan keeps the default, which fills every step and
-completes an epoch's last step from the next epoch.
+32 images come in batches of 24 and 8. Evaluation uses `max_failures=0` so a skipped or replaced
+sample raises an error before it can affect accuracy. See [unreadable samples](../concepts/model.md#samples-that-cannot-be-read).
+The training plan fills its last step with samples from the next epoch.
 
 **The batch is ready on the device.** `batch["image"]` is a normalised `float32 [B, 3, H, W]` tensor and
 `batch["label"]` an `int64 [B]` tensor, both on the device the pipeline was given. There is no `.to(device)`
@@ -73,11 +74,10 @@ call reports what to do ([Explain and check](../concepts/explain.md)).
 
 ## The same loop under `torchrun` (DDP)
 
-forebay has no distributed runtime. Each rank builds the same plan with its own rank and world size, and
-reads its slice of every global batch. Nothing is communicated between ranks. The loop changes in four
-places: the plan's rank, the device, the model wrapper, and evaluation, where the counts are summed because
-each rank sees a slice. This loop is not run here. [Multi-GPU](../guides/multi-gpu.md) has the CPU-side
-layout checks.
+Each process builds the same forebay plan, passes its world size and rank, and reads its slice of
+each global batch. PyTorch synchronizes the model during training. During evaluation, sum the number
+of correct predictions and the number of real samples across ranks to get global accuracy.
+The [multi-GPU guide](../guides/multi-gpu.md) shows how to inspect the split on the CPU.
 
 ```python
 # torchrun --nproc-per-node 4 train_ddp.py
@@ -98,13 +98,25 @@ train_plan = forebay.Plan(forebay.Dataset("data/train_ds"), batch=BATCH, seed=0,
 val_plan = forebay.Plan(forebay.Dataset("data/val_ds"), batch=24, seed=0, shuffle=forebay.Shuffle.NONE, last=forebay.Last.PARTIAL,
                    rank=(size, rank))
 train = forebay.Pipeline(train_plan).image(size=SIZE).augment(forebay.ColorJitter(0.2, 0.2), forebay.Normalize(*STATS)).to_torch(local)
-val = forebay.Pipeline(val_plan).image(size=SIZE, crop=forebay.Crop.CENTER).augment(forebay.Normalize(*STATS)).to_torch(local)
+val = forebay.Pipeline(val_plan).image(size=SIZE, crop=forebay.Crop.CENTER).augment(forebay.Normalize(*STATS)).to_torch(local, max_failures=0)
 
 model = DDP(make_model().cuda(local), device_ids=[local])
 ...
-# evaluation: every rank counts its slice, then the counts are summed
-counts = torch.tensor([hit, n], device=f"cuda:{local}")
+# Evaluate the CNN above. Each rank enters every DDP forward.
+model.eval()
+counts = torch.zeros(2, dtype=torch.int64, device=f"cuda:{local}")
+with torch.no_grad():
+    for _, batch in val.epoch(0):
+        images, labels = batch["image"], batch["label"]
+        n = len(labels)
+        if n == 0:
+            images = images.new_zeros((1, 3, SIZE, SIZE))
+        pred = model(images).argmax(1)[:n]
+        counts[0] += (pred == labels).sum()
+        counts[1] += n
 dist.all_reduce(counts)
+accuracy = counts[0].item() / counts[1].item()
+model.train()
 
 # checkpoint on rank 0 only; every rank can load it (see below)
 if rank == 0:
@@ -119,10 +131,9 @@ if rank == 0:
   that differ only along those dimensions must read the same data.
   [`forebay.data_parallel`][forebay.data_parallel] returns the layout along the data dimensions, to pass to
   the plan as its rank: `size, rank = forebay.data_parallel(mesh, ["dp"])`, then `rank=(size, rank)`.
-- **Every rank runs the same number of steps**, so collectives never wait for a rank that ran out of data.
-  In training, with `forebay.Last.WRAP`, every step is full. In the evaluation pass, with
-  `forebay.Last.PARTIAL`, the last step's items go to the first ranks. A rank can then get an empty batch,
-  for which `n` adds 0. That is why the counts are summed with `all_reduce` rather than averaged. If your
-  model cannot take an empty batch, skip the forward pass for it.
+- **Partial evaluation batches.** The last step can give a rank zero images. DDP can synchronize model
+  buffers during a forward pass, so every rank calls the wrapped model once per step. An empty rank
+  passes one dummy image through this CNN in evaluation mode and discards its prediction. Each rank
+  contributes only its real examples to the global counts.
 - **One process, several GPUs**, as in a notebook or `DataParallel`-style code, works too.
   `to_torch([0, 1, ...])` makes one lane per device, and each batch is a list of per-device batches.

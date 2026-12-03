@@ -89,15 +89,17 @@ of the design follows from knowing the future.
   request. Most training does not need every sample to be independently random in every run. Blocks of
   adjacent rows, mixed within a window, cost one request per block and still give well-mixed batches.
   `pipe.tradeoffs()` shows the trade-off before training, so it is not discovered afterwards.
-- **Throughput allocated across the system.** Lookahead is sized from the measured latency of each stage.
-  Reads, decode and transfers run far enough ahead that they never stall the training stream, and no
-  further.
+- **Work ahead of the model.** Reads, decode and transfers for the next batches run while the model trains
+  on this one. [`pipe.explain()`](concepts/explain.md) reports whether training still waited for data, and
+  [`forebay.tune`](concepts/tuning.md) sizes how far ahead to run for your machine.
 - **The sampling distribution, up front.** [`plan_view`](guides/plan-view.md) answers SQL questions about
-  any future step without reading data or touching a GPU. It covers class balance, repeats, curriculum,
-  and the requests and bytes of every step. `check()` finds plans that the data cannot satisfy before a
+  any future step from the manifest and media indexes, without decoding a sample or touching a GPU. It
+  covers class balance, repeats, curriculum, and the requests and bytes of every step. `check()` finds plans that the data cannot satisfy before a
   training run finds them for you.
-- **Exact resume and reproducibility.** To resume, ask for step `s`. The global batches are the same on 1
-  or 64 GPUs, and the same seed gives the same batches on any machine.
+- **Exact resume and reproducibility.** To resume, ask for step `s`. The plan's global row sequence is the
+  same on 1 or 64 GPUs, and the same seed gives the same rows on any machine. Pixels can differ slightly
+  between CPU and GPU decoders, and batch-level Mixup and Mosaic depend on which samples share a GPU
+  ([determinism and resume](help/faq.md#is-a-run-reproducible)).
 
 ## Prime data for repeated runs
 
@@ -115,24 +117,25 @@ training, consider priming before a long run. The [Priming guide](concepts/primi
 | **Never block the training stream** | Native threads produce whole batches ahead of time. Your CUDA stream waits on each batch's ready event, never on the host. |
 | **Zero-copy wherever possible** | Bytes land in pinned memory once and move to the GPU by DMA. Batches are exported through DLPack without a copy, and host arrays are views of the lanes' memory. |
 | **Sampling that permits block reads** | The shuffle modes (`Runs`, `Blocks` and window plans) trade per-sample randomness for fewer, larger reads. The cost of each choice is measured before training. |
-| **Compressed for as long as possible** | JPEG, video and compressed tensors stay compressed across the network, host memory and PCIe. NVDEC, nvJPEG and GPU kernels decode them on the device. A 2-second clip of a 2-hour video costs a 2-second byte range. |
+| **Compressed for as long as possible** | JPEG, video and compressed tensors stay compressed across the network, host memory and PCIe. NVDEC, nvJPEG and GPU kernels decode them on the device. A 2-second clip of a 2-hour video costs a byte range from the keyframe before it to its last frame. |
 | **No Python multiprocessing** | There are no worker processes and no pickling. Decode, augmentation and batching run in Rust, CUDA and Triton, and Python runs only where you ask for it, in `.map` and `.python`. |
 | **Fast augmentation you can extend** | The built-in augmentations are Triton kernels over whole batches, shipped precompiled. [`Pipeline.kernel`][forebay.Pipeline.kernel] runs your own Triton kernels as pipeline stages, scheduled like the built-ins and with no Python per sample ([Custom kernels](guides/kernels.md)). |
 
 ## How fast
 
 Each row of the [loader zoo](examples/index.md) pairs a canonical loader from another framework with a
-forebay pipeline that is checked to produce the same batches. Both were measured on one machine: an
-A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM.
+forebay pipeline that is checked against it: each recipe says which outputs it compares and which pixel or
+audio differences it allows. Both were measured on one machine: an A100-SXM4-80GB with 16 CPU cores and
+64 GiB of RAM.
 
-| workload | canonical loader | forebay, data as-is | forebay, primed + tuned |
+| workload | canonical loader | forebay, data as-is | forebay, after optimization |
 |---|---|---|---|
-| ImageNet classification (timm RandAugment + erasing + Mixup) | 2,069/s | 15,102/s (×7.3) | 29,179/s (×14.1) |
-| CLIP pretraining (open_clip webdataset) | 1,578/s | 7,419/s (×4.7) | 23,300/s (×14.8) |
-| YOLO detection (ultralytics Mosaic + perspective + HSV) | 1,167/s | 2,363/s (×2.0) | 6,266/s (×5.4) |
-| Optical flow (RAFT, Sintel) | 108/s | 1,200/s (×11.1) | 1,612/s (×14.9) |
-| Robot learning (LeRobot pusht, AV1 video) | 828/s | 20,482/s (×24.7) | 24,356/s (×29.4) |
-| Face landmarks (WFLW + 98 heatmaps) | 988/s | 19,107/s (×19.3) | 20,933/s (×21.2) |
+| ImageNet classification (timm RandAugment + erasing + Mixup) | 2,069/s | 15,102/s (×7.3) | 29,179/s (×14.1), primed and tuned |
+| CLIP pretraining (open_clip webdataset) | 1,578/s | 7,419/s (×4.7) | 23,300/s (×14.8), primed and tuned |
+| YOLO detection (ultralytics Mosaic + perspective + HSV) | 1,167/s | 2,363/s (×2.0) | 6,266/s (×5.4), primed and tuned |
+| Optical flow (RAFT, Sintel) | 108/s | 1,200/s (×11.1) | 1,612/s (×14.9), primed and tuned |
+| Robot learning (LeRobot pusht, AV1 video) | 828/s | 20,482/s (×24.7) | 24,356/s (×29.4), tuned |
+| Face landmarks (WFLW + 98 heatmaps) | 988/s | 19,107/s (×19.3) | 20,933/s (×21.2), tuned |
 
 [Performance](performance/index.md) has the full table and the methodology.
 

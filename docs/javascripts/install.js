@@ -11,7 +11,7 @@
 
     function command() {
       var gpu = state.os === "macos" ? "none" : state.gpu;
-      return "python -m pip install --find-links=./dist " + (gpu === "none" ? "forebay" : '"forebay[' + gpu + ']"');
+      return "python -m pip install --pre " + (gpu === "none" ? "forebay" : '"forebay[' + gpu + ']"');
     }
 
     function render() {
