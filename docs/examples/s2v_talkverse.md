@@ -79,10 +79,11 @@ the float copy of each clip, 1.5 GB, fragments PyTorch's allocator until the dec
 ## Caveats
 - The resamplers differ near the Nyquist frequency. torchaudio's default kernel, with 6 zero crossings and a
   cutoff of 0.99, rolls off from about 6 kHz. forebay's, with 16 zero crossings, keeps the band up to 8 kHz.
-- A 145-frame clip at 720p takes about 400 MB as uint8 on the GPU, and the NVDEC path holds several such
-  buffers. On an 8 GB GPU, use `decode=forebay.VideoDecode.CPU`, or NVDEC with
-  `forebay.tuning.Video(sessions=1)`. The default, hybrid decode with at least 3 sessions, runs out of memory. A decoder
-  that cannot allocate its memory stops the pipeline and reports why; a clip that fails to decode is counted
-  in `batch["failures"]`.
+- A 145-frame clip at 720p takes about 375 MiB as uint8 on the GPU, and the loader holds several. On the
+  8 GB desktop GPU, the loader alone added 6.9 GB at its default (hybrid decode, 3 NVDEC sessions), 3.6 GB
+  with `forebay.tuning.Video(sessions=1)` and 2.7 GB with `decode=forebay.VideoDecode.CPU`. The default fits
+  on its own, but not beside a training step that holds the 1.5 GB float copy of a clip, as the benchmark
+  does: there, use one session or CPU decoding. A decoder that cannot allocate its memory stops the pipeline
+  and reports why; a clip that fails to decode is counted in `batch["failures"]`.
 - AAC audio encoded with perceptual noise substitution decodes differently in every decoder, because the
   decoder generates the noise itself. In those frequency bands, such audio differs from FFmpeg's decode.
