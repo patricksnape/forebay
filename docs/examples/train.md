@@ -74,7 +74,7 @@ call reports what to do ([Explain and check](../concepts/explain.md)).
 
 ## The same loop under `torchrun` (DDP)
 
-Each process builds the same Forebay plan, passes its world size and rank, and reads its slice of
+Each process builds the same forebay plan, passes its world size and rank, and reads its slice of
 each global batch. PyTorch synchronizes the model during training. During evaluation, sum the number
 of correct predictions and the number of real samples across ranks to get global accuracy.
 The [multi-GPU guide](../guides/multi-gpu.md) shows how to inspect the split on the CPU.

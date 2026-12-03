@@ -1,6 +1,6 @@
 # Install
 
-Install Forebay from PyPI with **CPython 3.12 or later**. Choose your platform and the CUDA version
+Install forebay from PyPI with **CPython 3.12 or later**. Choose your platform and the CUDA version
 supported by your NVIDIA driver, or **None** for CPU use. The command includes `--pre` to select
 a release candidate. Omit `--pre` when installing a final release. The base package requires only NumPy.
 
@@ -69,12 +69,12 @@ for example `pip install torch`. `ffmpeg` is a program, and the section below co
 | `triton` | compiling your own kernels with [`Pipeline.kernel`][forebay.Pipeline.kernel]. The built-in kernels ship precompiled. |
 | `ffmpeg` (the program) | x264 re-encodes when [priming](../concepts/priming.md) or ingesting, and `--transcode-audio` |
 
-Forebay uses its bundled FFmpeg libraries to decode video. Builds after 0.1.0rc3 also use them to
+forebay uses its bundled FFmpeg libraries to decode video. Builds after 0.1.0rc3 also use them to
 index video. If you use 0.1.0rc3, video indexing needs `ffprobe` on your `PATH`.
 
-For an x264 encode or an audio transcode during ingest, Forebay calls the `ffmpeg` program. Install
+For an x264 encode or an audio transcode during ingest, forebay calls the `ffmpeg` program. Install
 `ffmpeg` from your system's package manager (`apt install ffmpeg`, `brew install ffmpeg` or `winget install
-ffmpeg`), or use a static build. Forebay looks for `ffmpeg` on your `PATH`. To use another executable, set its path
+ffmpeg`), or use a static build. forebay looks for `ffmpeg` on your `PATH`. To use another executable, set its path
 with `forebay.Video(ffmpeg=)` or `ingest_video --ffmpeg`.
 
 ## Docker

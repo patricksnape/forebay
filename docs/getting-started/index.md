@@ -1,6 +1,6 @@
 # Getting started
 
-Forebay works with datasets whose samples can be indexed before training. It is a good fit when
+forebay works with datasets whose samples can be indexed before training. It is a good fit when
 decoding media, aligning video with audio or features, or making many small reads is slowing down
 a training loop. A custom Python transform can run inside the pipeline.
 
