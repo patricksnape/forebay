@@ -1,5 +1,5 @@
-"""The docs' code examples (docs/snippets/*.py) run as written, in order, in one scratch directory (the
-`make_*.py` ones make the toy data the others read). GPU: FOREBAY_GPU_TESTS=1 and an NVIDIA GPU."""
+"""The docs' code examples (docs/snippets/*.py) run as written in one scratch directory, where the `make_*.py`
+ones have made the toy data the others read. GPU: FOREBAY_GPU_TESTS=1 and an NVIDIA GPU."""
 import os
 import pathlib
 import subprocess
@@ -21,9 +21,24 @@ def _snippets():
     return [n for n in names if n.startswith("make_")] + [n for n in names if not n.startswith("make_")]
 
 
+def _run(name, cwd):
+    return subprocess.run([sys.executable, str(SNIPPETS / name)], cwd=cwd, capture_output=True, text=True,
+                          timeout=600)
+
+
 @pytest.fixture(scope="module")
 def workdir(tmp_path_factory):
-    return tmp_path_factory.mktemp("docs")
+    """The scratch directory, with the toy data the snippets read made first (so any order, or one snippet, runs)."""
+    d = tmp_path_factory.mktemp("docs")
+    for name in _snippets():
+        if name.startswith("make_"):
+            r = _run(name, d)
+            assert r.returncode == 0, f"{name}:\n{r.stdout[-2000:]}\n{r.stderr[-4000:]}"
+    return d
+
+
+#: Snippets that read what another (not a make_*) writes: that one runs first, in the same directory.
+NEEDS = {"manifest_read.py": "ingest_shards.py"}
 
 
 @pytest.mark.parametrize("name", _snippets())
@@ -32,6 +47,8 @@ def test_snippet(name, workdir):
     for dep in ("cupy", "jax"):
         if f"import {dep}" in src:
             pytest.importorskip(dep)
-    r = subprocess.run([sys.executable, str(SNIPPETS / name)], cwd=workdir, capture_output=True, text=True,
-                       timeout=600)
+    if name in NEEDS:
+        dep = _run(NEEDS[name], workdir)
+        assert dep.returncode == 0, f"{NEEDS[name]} (needed by {name}):\n{dep.stderr[-4000:]}"
+    r = _run(name, workdir)
     assert r.returncode == 0, f"{name}:\n{r.stdout[-2000:]}\n{r.stderr[-4000:]}"

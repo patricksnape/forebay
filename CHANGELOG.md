@@ -18,6 +18,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `forebay.__version__` is the installed package's version as pip reports it (`0.1.0rc3`), not the extension's
+  Cargo spelling (`0.1.0-rc.3`).
 - Cores stated with `forebay.host.limits(cores=)` are the process's own share, as documented: a data-parallel GPU
   pipeline that sees several GPUs no longer divides them again among the GPUs. Two ranks on a 2-GPU T4 machine, each
   stating 4 of its 8 cores, ran 2 decode threads each and delivered 5.0k images/s between them, against 8.9k from one

@@ -27,7 +27,6 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from forebay import _forebay
-from forebay._forebay import __version__
 from forebay.options import (Align, AttrKind, PrimeOrder, PrimeStore, BlobFilter, Blobs, Blocks, Codec, Coords, Crop,
                              Decompress, Dist, DType, DTypeArg, Encoder, EraseMode, FindingKind, Fit, Gop, ImageFormat,
                              Interpolation, Jpeg, Lane, Last, Match, MixupMode, Multi, OnError, Option, Reads, Resize,
@@ -125,6 +124,19 @@ from forebay.text import CaptionDropout, Choice, Longest, TagDropout, TagShuffle
 from forebay.kinds import Kind, kinds, set_kinds
 from forebay.spec import (Balance, Distinct, Homogeneous, Intervals, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight,
                           Windows)
+
+
+def _dist_version() -> str:
+    """The installed distribution's version (PEP 440, as pip shows it); the extension's own when not installed."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version("forebay")
+    except PackageNotFoundError:
+        return str(_forebay.__version__)
+
+
+__version__ = _dist_version()
 
 __all__ = ["__version__", "index", "Batch", "ResumeState", "trace", "debug", "Tuning", "tune", "prime", "prime_for", "plan_prime", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "Longest", "TagShuffle", "TagDropout", "CaptionDropout", "Tokenizer", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "short_edge_sizes", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Order", "Window", "capabilities", "gpu_available", "Capabilities", "Gpu", "Pipeline", "source_rows", "row_keys",
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
