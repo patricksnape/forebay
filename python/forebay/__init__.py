@@ -457,7 +457,7 @@ class Dataset:
         region: S3 region for the dataset.
         kind: `SourceKind.MANIFEST` reads an existing manifest. `SourceKind.FOLDER`
             reads a directory of videos and takes labels from the first subdirectory.
-            Forebay indexes each video on first use with ffprobe and caches the index
+            Forebay indexes each video on first use (its packet table, read in-process) and caches the index
             in `~/.cache/forebay/index`. Indexing a video on S3 downloads the whole object.
 
     Raises:

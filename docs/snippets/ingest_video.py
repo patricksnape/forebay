@@ -12,7 +12,7 @@ for step, batch in pipe:
     print("folder:", tuple(batch["video"].shape), batch["video"].dtype, batch["label"].tolist())
     break
 
-# Indexed in place: one ffprobe pass at indexing time writes a media index per file next to the
+# Indexed in place: one pass over each file's packets at indexing time writes a media index per file next to the
 # manifest, so training runs none.
 forebay.index.files("data/vid_idx", "data/videos/*/*.mp4", column="video", label="parent")
 ds = forebay.Dataset("data/vid_idx")

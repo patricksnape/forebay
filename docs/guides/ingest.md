@@ -59,8 +59,8 @@ The column argument names the blob column. The same name is the batch key, and i
     the working directory and stored as absolute paths. The dataset location itself may be relative, as in
     `forebay.index.files("data/ds", ...)` or `forebay.Dataset("data/ds")`.
 
-Indexing reads no pixels. For video files, it runs `ffprobe` once per file and stores forebay's media
-index beside the manifest, in `<dataset>/_forebay_media/`. It also adds the planner columns `duration`,
+Indexing reads no pixels. For video files, it reads each file's packet table once, with the FFmpeg
+libraries the wheel bundles (no external program), and stores forebay's media index beside the manifest, in `<dataset>/_forebay_media/`. It also adds the planner columns `duration`,
 `fps`, `frames`, `width`, `height` and `video_codec`.
 
 From the command line, run `python -m forebay.tools.index_files DATASET 'images/**/*.jpg' --label parent`.
@@ -290,8 +290,8 @@ average. Individual batches vary, because batches are draws, not quotas
 ## Video folders without ingest
 
 `forebay.Dataset(path, kind=forebay.SourceKind.FOLDER)` treats a plain folder of videos, local or on
-`s3://`, as a dataset with no ingest step. Labels come from the first sub-directory. Indexes are built with
-`ffprobe` the first time a file is touched and cached in `~/.cache/forebay/index`; S3 objects are
+`s3://`, as a dataset with no ingest step. Labels come from the first sub-directory. Indexes are built the
+first time a file is touched and cached in `~/.cache/forebay/index`; S3 objects are
 downloaded whole for this. `pipe.explain()` says what that costs and what ingesting would save. For
 anything beyond a first run, run `index_files` over the videos to build the same indexes once, up front.
 

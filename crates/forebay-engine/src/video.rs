@@ -191,7 +191,7 @@ pub struct VideoConfig {
     pub cpu_decoders: usize,
     /// Folder source: keep built indexes in ~/.cache/forebay/index.
     pub index_cache: bool,
-    /// Folder source: ffprobe processes at once (0 = half the cores, at least 4).
+    /// Folder source: videos indexed at once, one thread each (0 = half the cores, at least 4).
     pub index_builders: usize,
     /// Window plan (manifest sources): blocks of adjacent videos are read whole into a resident
     /// pool and clips are composed from it (several clips of a video per read). With aspect
@@ -2698,7 +2698,7 @@ fn open_video(
         rows.clone(),
         folder_store,
         cfg.index_cache,
-        // 0 = automatic: ffprobe is CPU-bound, so half the cores (at least 4).
+        // 0 = automatic: indexing is CPU-bound, so half the cores (at least 4).
         if cfg.index_builders == 0 {
             (std::thread::available_parallelism().map_or(8, |n| n.get()) / 2).max(4)
         } else {

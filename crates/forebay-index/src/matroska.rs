@@ -1,4 +1,4 @@
-//! Matroska/WebM fix-up: ffprobe reports a packet's `pos` as the start of its (Simple)Block payload,
+//! Matroska/WebM fix-up: libavformat reports a packet's `pos` as the start of its (Simple)Block payload,
 //! which begins with a block header (track number vint, 16-bit timecode, flags) and, for laced
 //! blocks, lace sizes. Rewrite `pos` to the first byte of each frame's data.
 use crate::Packets;
@@ -11,7 +11,7 @@ pub enum BlockError {
     Io(#[from] std::io::Error),
     #[error("malformed Matroska block at byte {0}")]
     Malformed(u64),
-    #[error("block at byte {pos}: {got} laced frames but ffprobe reported {want}")]
+    #[error("block at byte {pos}: {got} laced frames but the demuxer reported {want}")]
     LaceCount { pos: u64, got: usize, want: usize },
 }
 
@@ -85,7 +85,7 @@ fn frame_offsets(hdr: &[u8], n: usize, sizes: &[u32], at: u64) -> Result<Vec<u64
         }
         _ => {} // fixed-size lacing: no size fields
     }
-    // Frame sizes come from ffprobe (it already decoded the lace); just lay them out.
+    // Frame sizes come from the demuxer (it already decoded the lace); just lay them out.
     let mut offs = Vec::with_capacity(n);
     let mut o = i as u64;
     for &s in sizes {

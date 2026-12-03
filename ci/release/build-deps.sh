@@ -6,7 +6,8 @@
 #   - dav1d (BSD-2): the AV1 decoder libavcodec wraps;
 #   - FFmpeg (LGPL-2.1, --disable-gpl --disable-nonfree): libavcodec + libavutil with only the decoders forebay
 #     calls (h264, hevc, libdav1d; mpeg4, vp8, vp9 for re-encoding sources) and their parsers, plus what the
-#     in-process NVENC re-encode needs (forebay-encode): libavformat with the mov / matroska demuxers and the mp4
+#     in-process NVENC re-encode (forebay-encode) and video indexing (forebay-index) need: libavformat with the
+#     mov / matroska / avi demuxers, the extract_extradata filter (MPEG-4 Part 2 headers in AVI) and the mp4
 #     muxer (files only, no network), libswscale, and the h264_nvenc encoder (NVIDIA's nv-codec-headers, MIT;
 #     NVENC itself is the driver's, loaded at run time); no programs, filters, other encoders or devices;
 #   - libjpeg-turbo 3 (IJG / BSD-3 / zlib): the CPU JPEG path (turbojpeg-sys needs >= 3.0).
@@ -76,8 +77,8 @@ fetch "https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.xz" ffmpeg.tar.xz && tar x
     --disable-avdevice --disable-avfilter --disable-swresample --disable-network \
     --enable-avcodec --enable-avutil --enable-avformat --enable-swscale --enable-libdav1d \
     --enable-decoder=h264,hevc,libdav1d,mpeg4,vp8,vp9 --enable-parser=h264,hevc,av1,mpeg4video,vp8,vp9 \
-    --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc \
-    --enable-protocol=file --enable-demuxer=mov,matroska --enable-muxer=mp4 \
+    --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata \
+    --enable-protocol=file --enable-demuxer=mov,matroska,avi --enable-muxer=mp4 \
     ${FFMPEG_NVENC[@]+"${FFMPEG_NVENC[@]}"} --enable-pic \
     && make -j"$JOBS" && make install)
 # (MSVC: FFmpeg installs its import libraries next to the DLLs; linkers look in lib/)
@@ -111,7 +112,7 @@ from the upstream release sources:
 - FFmpeg $FFMPEG (libavcodec, libavutil, libavformat, libswscale), LGPL-2.1-or-later:
   https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.xz configured with: --disable-gpl --disable-nonfree
   --disable-autodetect --disable-everything --enable-libdav1d --enable-decoder=h264,hevc,libdav1d,mpeg4,vp8,vp9
-  --enable-demuxer=mov,matroska --enable-muxer=mp4 --enable-nvenc --enable-encoder=h264_nvenc (see
+  --enable-demuxer=mov,matroska,avi --enable-muxer=mp4 --enable-nvenc --enable-encoder=h264_nvenc (see
   ci/release/build-deps.sh in the forebay repository). The libraries are dynamically linked and may be replaced.
 - nv-codec-headers $NVCODEC (MIT, headers only, compiled into FFmpeg):
   https://github.com/FFmpeg/nv-codec-headers/releases/tag/n$NVCODEC

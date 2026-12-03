@@ -18,7 +18,7 @@ forebay-image = { workspace = true }
 forebay-codec = { workspace = true }
 forebay-cuda = { workspace = true }
 forebay-manifest = { workspace = true }
-forebay-index = { workspace = true }
+forebay-index = { workspace = true, features = ["libav"] }
 forebay-audio = { workspace = true }
 arrow = "58"
 fast_image_resize = "6"

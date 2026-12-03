@@ -1898,6 +1898,7 @@ dependencies = [
 name = "forebay-index"
 version = "0.1.0-rc.3"
 dependencies = [
+ "ffmpeg-sys-next",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

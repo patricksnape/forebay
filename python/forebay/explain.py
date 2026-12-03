@@ -391,7 +391,7 @@ def _explain_video(pipe: Pipeline, st: _Stats) -> Report:
         setup = c["setup_ns"] / 1e9
         why = []
         if built:
-            why.append(f"{built} videos were indexed on the fly with ffprobe ({ms:.0f} ms each, "
+            why.append(f"{built} videos were indexed on the fly ({ms:.0f} ms each, "
                        f"{c['index_build_ns'] / 1e9:.0f} s of process time)")
         if c["index_disk_hits"]:
             why.append(f"{c['index_disk_hits']} came from the local index cache (a new machine or job pays again)")
@@ -401,11 +401,14 @@ def _explain_video(pipe: Pipeline, st: _Stats) -> Report:
             why.append(f"{_mb(c['index_download_bytes'])} of whole S3 objects were downloaded only to index them")
         if facts["remote"]:
             why.append(f"{facts['objects']} small objects on S3: one GET per clip per object, no coalescing")
-        busy_cores = c["index_build_ns"] / 1e9 / wall  # ffprobe processes busy, on average
+        # Indexing runs during start-up and the run, on up to max(4, cores // 2) builder threads: measure it
+        # against both (against the timed run alone, start-up indexing read as hundreds of busy cores).
+        elapsed = wall + setup
+        busy_cores = c["index_build_ns"] / 1e9 / elapsed
         if busy_cores > 0.05:
             why.append(f"indexing kept ~{busy_cores:.1f} CPU cores busy"
                        + (" (off the critical path: NVDEC is the binding resource)" if engine_bound else ""))
-        share = min(c["index_build_ns"] / 1e9 / 4 / wall, 0.5)  # 4 builder processes
+        share = min(c["index_build_ns"] / 1e9 / max(4, cores // 2) / elapsed, 0.5)
         gain = 1 / (1 - share) if loader_bound and not engine_bound else 1.0
         if c["index_download_bytes"]:
             gain = max(gain, (c["index_download_bytes"] + c["media_bytes"]) / max(c["media_bytes"], 1))

@@ -7,11 +7,13 @@
 //! H.264/HEVC packets into the Annex-B form NVDEC's parser takes, in place. No demuxer runs at read time.
 pub mod annexb;
 mod codec;
-mod ffprobe;
+mod ingest;
+#[cfg(feature = "libav")]
+mod libav;
 mod matroska;
 
 pub use codec::CodecError;
-pub use ffprobe::{IngestError, IngestOptions, ingest, ingest_with};
+pub use ingest::{IngestError, IngestOptions, ingest, ingest_with};
 use serde::{Deserialize, Serialize};
 
 /// Rational time base: a timestamp `t` means `t * num / den` seconds.

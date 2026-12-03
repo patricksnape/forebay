@@ -4,7 +4,7 @@
 //!   precomputed media index blob (`media_index`), read with one small ranged read.
 //! * A plain folder of media files, local or `s3://bucket/prefix/` (no ingest step): each file is a
 //!   row, labelled by its first sub-directory (ImageFolder style). There is no precomputed index, so
-//!   the lane builds one with ffprobe the first time it touches a file (an S3 object is downloaded
+//!   the lane builds one (in-process, libavformat) the first time it touches a file (an S3 object is downloaded
 //!   whole for that) and caches it on disk (`~/.cache/forebay/index`). This is the "meet people where
 //!   they are" path; [`IndexStats`] records what it costs so `explain` can point at `ingest`.
 use std::collections::HashMap;
@@ -38,7 +38,7 @@ pub struct IndexStats {
     /// Index blobs read from the manifest's dataset.
     pub blob_reads: AtomicU64,
     pub blob_bytes: AtomicU64,
-    /// Indexes built with ffprobe (folder source), and the wall time spent building them.
+    /// Indexes built on the fly (folder source), and the wall time spent building them.
     pub built: AtomicU64,
     pub build_ns: AtomicU64,
     /// Bytes downloaded only to build an index (whole S3 objects).
@@ -187,7 +187,7 @@ pub(crate) struct Indexes {
     /// Each cached index's video timeline (display order, frame period, keyframes), derived once.
     timelines: Mutex<HashMap<MediaKey, Arc<forebay_index::Timeline>>>,
     disk: Option<PathBuf>,
-    /// ffprobe processes at once.
+    /// Videos indexed at once (one blocking thread each).
     builders: tokio::sync::Semaphore,
     /// Whole-object downloads at once (S3 folders; network-bound, so separate from `builders`).
     downloads: tokio::sync::Semaphore,
@@ -354,7 +354,7 @@ impl Indexes {
         Some(dir.join(format!("{:016x}.fbix", h.finish())))
     }
 
-    /// Build the index of a folder row: disk cache, else ffprobe (downloading S3 objects first).
+    /// Build the index of a folder row: disk cache, else index it (downloading S3 objects first).
     async fn build(&self, row: u64) -> Option<MediaIndex> {
         let r = &self.rows[row as usize];
         let object = self.objects[r.media.0 as usize].clone();
@@ -372,7 +372,7 @@ impl Indexes {
             Some(store) => {
                 use object_store::ObjectStoreExt;
                 let p = object_store::path::Path::from(&*object);
-                // Downloads overlap freely (up to `downloads`); only ffprobe is limited by `builders`.
+                // Downloads overlap freely (up to `downloads`); only indexing is limited by `builders`.
                 let bytes = {
                     let _d = self.downloads.acquire().await.ok()?;
                     async { store.get(&p).await?.bytes().await }

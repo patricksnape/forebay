@@ -268,7 +268,7 @@ re-encode on the way into a packed dataset instead, run
 
 `forebay.Dataset("videos/", kind=forebay.SourceKind.FOLDER)` reads a plain folder of video files, local or
 `s3://`, with labels from the first sub-directory. The examples above use it. There is no ingest step. The
-first time a video is touched, forebay runs `ffprobe` on it, builds its media index (keyframes, frame
+first time a video is touched, forebay reads its packet table, builds its media index (keyframes, frame
 timeline and byte offsets), and caches it in `~/.cache/forebay/index`. An S3 object is downloaded whole,
 once, to do this. `explain()` reports the cost and what ingesting would save:
 
@@ -276,12 +276,13 @@ once, to do this. `explain()` reports the cost and what ingesting would save:
 source: folder (local): 8 videos in 8 objects, 0.8 MB; 8 units per epoch
 ...
 4. Ingest the folder once into a packed dataset (indexes built once, travel with the data)
-   why: 8 videos were indexed on the fly with ffprobe (138 ms each, 1 s of process time); ...
+   why: 8 videos were indexed on the fly (29 ms each, 0 s of process time); indexing kept ~1.1 CPU cores busy
 ```
 
 This is `pipe.explain()` on the toy folder, on this machine. A folder source has three costs. The first
-epoch spends ffprobe time on every video, about 140 ms each here, so a large bucket is not something to
-index on the fly. The cache is per machine and not shared. There is no manifest, so
+epoch spends indexing time on every video, about 30 ms each here (5 ms when indexed one at a time), so a
+large bucket is still better ingested once than indexed on the fly on every machine. The cache is per
+machine and not shared. There is no manifest, so
 `forebay.attributes(ds)` (the planner columns `duration`, `fps`, `width` and so on) and
 `UnitTable.multiview`, which both read it, fail on a folder source. `Segments` and your own `UnitTable`
 work.

@@ -10,7 +10,15 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Index media in-process with FFmpeg's libavformat (the libraries the wheel bundles). Without it, ingest returns
+# IngestError::Unavailable: the crate's types and clip planning need no FFmpeg.
+libav = ["dep:ffmpeg-sys-next"]
+
 [dependencies]
+ffmpeg-sys-next = { version = "9.1", default-features = false, features = ["avcodec", "avformat"], optional = true }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 thiserror = "2"
+
+[dev-dependencies]
+serde_json = "1"

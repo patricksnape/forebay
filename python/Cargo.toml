@@ -19,7 +19,7 @@ workspace = true
 # are loaded at run time where present. No CUDA toolkit is needed (cudarc's fixed cuda-12000 bindings).
 [dependencies]
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py312"] }
-forebay-index = { workspace = true }
+forebay-index = { workspace = true, features = ["libav"] }
 forebay-manifest = { workspace = true }
 forebay-audio = { workspace = true }
 forebay-cuda = { workspace = true }

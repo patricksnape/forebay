@@ -9,6 +9,12 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- Video indexing (`forebay.index.files`, folder sources indexed on the fly) reads each file's packets in-process
+  with the FFmpeg libraries the wheel bundles, instead of running the `ffprobe` program: indexing a video no
+  longer fails when `ffprobe` is not installed. The indexes are byte-identical to ffprobe's on 44 test files
+  (MP4, MOV, MKV, WebM, AVI; H.264, HEVC, VP9, AV1, MPEG-4, FFV1), and building one takes about 5 ms instead of
+  about 140 ms. The bundled FFmpeg adds the AVI demuxer. `forebay-index` gets a `libav` feature; without it,
+  `ingest` returns `IngestError::Unavailable`.
 - The video lane's default NVDEC sessions are one per NVDEC engine, and at least 3: 5 on an A100 and 7 on an H100,
   where 3 left the engines about half busy (`forebay.capabilities.nvdec_engines`, `Gpu.nvdec_engines`).
 - `Pipeline.check()` raises `forebay.check.CheckFailed`, which carries the report, when it finds an error.
@@ -18,6 +24,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `explain()`'s folder-source finding measured indexing against the timed batches only, so indexing during
+  start-up read as more busy cores than the machine has (115.8 on 12) and capped its estimate at 2x.
 - `forebay.__version__` is the installed package's version as pip reports it (`0.1.0rc3`), not the extension's
   Cargo spelling (`0.1.0-rc.3`).
 - Cores stated with `forebay.host.limits(cores=)` are the process's own share, as documented: a data-parallel GPU
