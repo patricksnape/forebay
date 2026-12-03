@@ -1,5 +1,14 @@
 # Getting started
 
+Forebay works with datasets whose samples can be indexed before training. It is a good fit when
+decoding media, aligning video with audio or features, or making many small reads is slowing down
+a training loop. A custom Python transform can run inside the pipeline.
+
+For a live stream of unknown length or a sampler that changes after every model step, see the
+[limits of the PyTorch migration](../guides/migrate-pytorch.md#what-has-no-forebay-equivalent).
+If a trainer manages placement or sharding for you, check the
+[Lightning and Accelerate integration notes](../help/faq.md#pytorch-lightning-accelerate-a-dataloader-api).
+
 1. [Install forebay](install.md) for CPython 3.12 or later and check which devices it can use.
 2. [Read your first batch](first-pipeline.md) from a folder of JPEG images. The example runs on the CPU with NumPy and includes a PyTorch variant for CUDA.
 3. [Choose an output](outputs.md) for PyTorch, JAX, NumPy or a DLPack consumer.

@@ -1,12 +1,8 @@
 # Install
 
-Forebay requires **CPython 3.12 or later**. To install from this checkout, follow the
-[platform build instructions](../development/building.md#on-your-machine). On Linux you can also
-[build a wheel in Docker](../development/building.md#in-the-release-container-linux-docker-only).
-
-If you already have a wheel, put it in a directory named `dist` and run the command below from its
-parent directory. Choose the CUDA version supported by your driver, or **None** for CPU use.
-NumPy is the only required Python dependency of the base package.
+Install Forebay from PyPI with **CPython 3.12 or later**. Choose your platform and the CUDA version
+supported by your NVIDIA driver, or **None** for CPU use. The command includes `--pre` to select
+a release candidate. Omit `--pre` when installing a final release. The base package requires only NumPy.
 
 --8<-- "snippets/install_selector.html"
 
@@ -73,10 +69,12 @@ for example `pip install torch`. `ffmpeg` is a program, and the section below co
 | `triton` | compiling your own kernels with [`Pipeline.kernel`][forebay.Pipeline.kernel]. The built-in kernels ship precompiled. |
 | `ffmpeg` (the program) | x264 re-encodes when [priming](../concepts/priming.md) or ingesting, and `--transcode-audio` |
 
-forebay bundles its own FFmpeg libraries for decoding and NVENC. The `ffmpeg` program is needed only for
-libx264. libx264 is GPL, so it is never part of forebay, and forebay runs it as a separate program. Install
+Forebay uses its bundled FFmpeg libraries to decode video. Builds after 0.1.0rc3 also use them to
+index video. If you use 0.1.0rc3, video indexing needs `ffprobe` on your `PATH`.
+
+For an x264 encode or an audio transcode during ingest, Forebay calls the `ffmpeg` program. Install
 `ffmpeg` from your system's package manager (`apt install ffmpeg`, `brew install ffmpeg` or `winget install
-ffmpeg`), or use any static build. forebay runs the `ffmpeg` on your `PATH`. To use another one, name it
+ffmpeg`), or use a static build. Forebay looks for `ffmpeg` on your `PATH`. To use another executable, set its path
 with `forebay.Video(ffmpeg=)` or `ingest_video --ffmpeg`.
 
 ## Docker
@@ -88,8 +86,7 @@ needed, because the driver comes from the host.
 
 ```dockerfile
 FROM python:3.12-slim
-COPY dist/ /wheels/
-RUN python -m pip install --no-cache-dir --find-links=/wheels "forebay[cu12]" torch
+RUN python -m pip install --no-cache-dir --pre "forebay[cu12]"
 ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility,video
 ```
 

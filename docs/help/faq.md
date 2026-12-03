@@ -151,6 +151,19 @@ it works on a different number of GPUs ([Dataset, Plan, Pipeline](../concepts/mo
 [training example](../examples/train.md) resumes mid-epoch and checks the batches. Every iteration of a
 pipeline object starts at its resume point, not where the previous iteration stopped.
 
+### Can I reuse an index or checkpoint after upgrading Forebay?
+
+A manifest version identifies a revision of your dataset. Forebay also checks the manifest's
+on-disk format when it opens the dataset. If an upgrade reports an unsupported format version,
+keep the original data and rebuild the index with the new release. For a primed dataset, you can
+rerun the original priming pipeline into a new directory. See [manifest versions](../concepts/manifest.md).
+
+Save the Forebay package version and pipeline configuration with your training checkpoint.
+`load_state_dict` checks the plan fingerprint in the saved state. If it reports a mismatch,
+use the reported fields to reconstruct the original plan. For a long-running experiment, try the
+upgrade on a saved checkpoint and compare the next batch's row IDs before switching the training job.
+See [exact resume](../concepts/model.md#exact-resume).
+
 ### Why do I get the same batches every run?
 
 This is by design. The seed is the plan's `seed` argument, which defaults to 0. Change it for each run to

@@ -46,7 +46,7 @@ def eval_pipe() -> forebay.Pipeline:
         forebay.Pipeline(plan)
         .image(size=SIZE, crop=forebay.Crop.CENTER)  # resize and centre crop
         .augment(forebay.Normalize(*STATS))
-        .to_torch(device)
+        .to_torch(device, max_failures=0)
     )
 
 

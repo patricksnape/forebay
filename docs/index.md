@@ -42,20 +42,16 @@ for step, batch in islice(pipe, 20):
 pipe.explain()
 ```
 
-## Data should never be the bottleneck
+## Where training waits for data
 
-A GPU waiting for its next batch is compute you pay for and do not use. Three facts make that wait the
-normal case rather than the exception.
+When the GPU waits for a batch, the delay can come from reading the data, decoding it, or transferring
+it to the device.
 
-1. **Datasets do not fit.** A training set is rarely resident in memory, or even on the training machine.
-   It lives on network storage (S3 or a shared filesystem), and every epoch reads it again.
-2. **Remote storage is priced and limited by requests, not bytes.** An object store answers each request
-   tens of milliseconds after it is made, caps the requests per second, and bills per request. Reading one
-   small file per sample spends that budget on round trips. The bandwidth is there, but the request rate
-   is not.
-3. **The path to the GPU has many stages, each with its own speed.** Storage, network, host memory, CPU
-   decode and the PCIe link all have to keep up, and each needs enough work in flight to cover its
-   latency. The aim is to keep PCIe, the narrowest pipe into the GPU, busy with useful bytes.
+1. **Storage.** A dataset larger than the page cache needs fresh reads each epoch.
+2. **Requests.** Reading one small file per sample can exhaust an object store's request budget while
+   using only a fraction of its bandwidth.
+3. **Decode and transfer.** The network, CPU decoders and host-to-device link each have a throughput
+   limit. Measuring them separately shows which stage holds up the next batch.
 
 <div class="fb-path" markdown="0" role="table" aria-label="The data path from storage to the GPU, with typical figures for each hop">
   <div class="fb-path-grid">
@@ -78,26 +74,24 @@ normal case rather than the exception.
 </div>
 
 
-## So plan ahead
+## How Forebay uses the plan
 
-The samples a training run reads, their order, their crops and their augmentations all follow from a
-seed. None of them depends on what the model does. forebay makes this explicit. A
-[`Plan`](concepts/model.md) is a pure function from (seed, step, rank) to that step's items, and the rest
-of the design follows from knowing the future.
+For a given dataset and sampling configuration, the plan determines which samples each rank will read
+at each step. Forebay uses those positions to schedule reads before the model needs the batch.
 
 - **Block reads.** The byte ranges of the next steps are known, so neighbouring ranges merge into one
   request. Most training does not need every sample to be independently random in every run. Blocks of
   adjacent rows, mixed within a window, cost one request per block and still give well-mixed batches.
   `pipe.tradeoffs()` shows the trade-off before training, so it is not discovered afterwards.
-- **Throughput allocated across the system.** Lookahead is sized from the measured latency of each stage.
-  Reads, decode and transfers run far enough ahead that they never stall the training stream, and no
-  further.
+- **Prefetch.** Forebay reads, decodes and transfers upcoming batches while the model runs.
+  [`pipe.explain()`](concepts/explain.md) reports whether training still waited for data.
 - **The sampling distribution, up front.** [`plan_view`](guides/plan-view.md) answers SQL questions about
-  any future step without reading data or touching a GPU. It covers class balance, repeats, curriculum,
+  any future step from the manifest and media indexes, before decoding samples. It covers class balance, repeats, curriculum,
   and the requests and bytes of every step. `check()` finds plans that the data cannot satisfy before a
   training run finds them for you.
-- **Exact resume and reproducibility.** To resume, ask for step `s`. The global batches are the same on 1
-  or 64 GPUs, and the same seed gives the same batches on any machine.
+- **Reproducible sampling.** With the same plan, changing the number of ranks preserves the planned
+  global row sequence. CPU and GPU decoders can produce slightly different pixels. Batch-level Mixup
+  and Mosaic also depend on which samples share a rank. See [determinism and resume](help/faq.md#is-a-run-reproducible).
 
 ## Prime data for repeated runs
 
@@ -112,27 +106,27 @@ training, consider priming before a long run. The [Priming guide](concepts/primi
 
 | goal | how |
 |---|---|
-| **Never block the training stream** | Native threads produce whole batches ahead of time. Your CUDA stream waits on each batch's ready event, never on the host. |
+| **Overlap loading with training** | Native threads prepare batches ahead of time. A CUDA event signals when a batch is ready for the training stream. |
 | **Zero-copy wherever possible** | Bytes land in pinned memory once and move to the GPU by DMA. Batches are exported through DLPack without a copy, and host arrays are views of the lanes' memory. |
 | **Sampling that permits block reads** | The shuffle modes (`Runs`, `Blocks` and window plans) trade per-sample randomness for fewer, larger reads. The cost of each choice is measured before training. |
-| **Compressed for as long as possible** | JPEG, video and compressed tensors stay compressed across the network, host memory and PCIe. NVDEC, nvJPEG and GPU kernels decode them on the device. A 2-second clip of a 2-hour video costs a 2-second byte range. |
+| **Compressed for as long as possible** | JPEG, video and compressed tensors stay compressed across the network, host memory and PCIe. NVDEC, nvJPEG and GPU kernels decode them on the device. Video reads start at the keyframe needed to decode the requested frames. |
 | **No Python multiprocessing** | There are no worker processes and no pickling. Decode, augmentation and batching run in Rust, CUDA and Triton, and Python runs only where you ask for it, in `.map` and `.python`. |
 | **Fast augmentation you can extend** | The built-in augmentations are Triton kernels over whole batches, shipped precompiled. [`Pipeline.kernel`][forebay.Pipeline.kernel] runs your own Triton kernels as pipeline stages, scheduled like the built-ins and with no Python per sample ([Custom kernels](guides/kernels.md)). |
 
 ## How fast
 
-Each row of the [loader zoo](examples/index.md) pairs a canonical loader from another framework with a
-forebay pipeline that is checked to produce the same batches. Both were measured on one machine: an
-A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM.
+The [loader zoo](examples/index.md) measures batch delivery on an A100-SXM4-80GB with 16 CPU cores
+and 64 GiB of RAM. Each recipe describes which outputs it compared with its reference loader and
+which pixel or audio differences it allowed. The rates below are samples per second.
 
-| workload | canonical loader | forebay, data as-is | forebay, primed + tuned |
+| workload | canonical loader | forebay, data as-is | forebay, after optimization |
 |---|---|---|---|
-| ImageNet classification (timm RandAugment + erasing + Mixup) | 2,069/s | 15,102/s (×7.3) | 29,179/s (×14.1) |
-| CLIP pretraining (open_clip webdataset) | 1,578/s | 7,419/s (×4.7) | 23,300/s (×14.8) |
-| YOLO detection (ultralytics Mosaic + perspective + HSV) | 1,167/s | 2,363/s (×2.0) | 6,266/s (×5.4) |
-| Optical flow (RAFT, Sintel) | 108/s | 1,200/s (×11.1) | 1,612/s (×14.9) |
-| Robot learning (LeRobot pusht, AV1 video) | 828/s | 20,482/s (×24.7) | 24,356/s (×29.4) |
-| Face landmarks (WFLW + 98 heatmaps) | 988/s | 19,107/s (×19.3) | 20,933/s (×21.2) |
+| ImageNet classification (timm RandAugment + erasing + Mixup) | 2,069/s | 15,102/s (×7.3) | 29,179/s (×14.1), primed and tuned |
+| CLIP pretraining (open_clip webdataset) | 1,578/s | 7,419/s (×4.7) | 23,300/s (×14.8), primed and tuned |
+| YOLO detection (ultralytics Mosaic + perspective + HSV) | 1,167/s | 2,363/s (×2.0) | 6,266/s (×5.4), primed and tuned |
+| Optical flow (RAFT, Sintel) | 108/s | 1,200/s (×11.1) | 1,612/s (×14.9), primed and tuned |
+| Robot learning (LeRobot pusht, AV1 video) | 828/s | 20,482/s (×24.7) | 24,356/s (×29.4), tuned |
+| Face landmarks (WFLW + 98 heatmaps) | 988/s | 19,107/s (×19.3) | 20,933/s (×21.2), tuned |
 
 [Performance](performance/index.md) has the full table and the methodology.
 
