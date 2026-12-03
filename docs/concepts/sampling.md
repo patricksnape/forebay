@@ -325,8 +325,8 @@ attributes (`pipe.attributes()`).
 
 The function must depend only on its arguments. Every data-parallel rank calls it on its own, a resumed
 run calls it again, and the lanes call it ahead of the epoch. A function that reads training state, such
-as the latest losses, breaks that. To steer sampling from training, change the order between runs or
-epochs from data you saved, so that the function stays a function of the epoch.
+as the latest losses, breaks that. To steer sampling from training, build each epoch's plan from what the
+epoch before measured instead ([below](#sampling-steered-by-training)).
 
 The entries are rows: positions in the manifest, as `batch["row"]` and the plan view show them.
 [`forebay.row_keys`][forebay.row_keys] gives each row's key, which is the path it was indexed from or its
@@ -346,6 +346,36 @@ ahead: when epoch `e` starts, epoch `e + 1` is computed. The lanes therefore fin
 and never wait for Python. A random permutation of ImageNet's 1.28M rows takes about 23 ms, once per epoch.
 Training throughput matches the built-in shuffle: 15.5k images/s both ways over ImageNet-500 on an
 RTX 2060 SUPER with 6 cores. Resuming late in a run calls the function once for each earlier epoch, to count their lengths.
+
+### Sampling steered by training
+
+A plan is fixed before its steps run, so sampling cannot react to a loss within an epoch. Between epochs it
+can: build each epoch's plan from what training measured in the epoch before. Curricula by loss and hard
+example mining work this way, one epoch behind the losses. The example trains a small classifier on
+`data/imb` and weights each row by its mean loss in the previous epoch, so the rows it gets wrong are drawn
+more often. Here that moves uses from the plentiful cats to the rare classes:
+
+```python
+--8<-- "snippets/sampling_from_losses.py"
+```
+
+```text
+epoch 0: mean loss 0.96, uses {'cat': 240, 'dog': 100, 'fox': 50, 'owl': 10}
+epoch 1: mean loss 0.89, uses {'cat': 144, 'dog': 141, 'fox': 95, 'owl': 20}
+epoch 2: mean loss 0.81, uses {'cat': 153, 'dog': 141, 'fox': 69, 'owl': 37}
+epoch 3: mean loss 0.69, uses {'cat': 163, 'dog': 130, 'fox': 80, 'owl': 27}
+```
+
+- **Every rank builds the same plan.** All-reduce what you measured before computing the weights, as the
+  comment in the example says. Ranks that built different plans would read overlapping or missing rows.
+- **Each epoch starts a new pipeline.** Its first batch waits for the lanes to start, a fraction of a second
+  for an image pipeline, and the batches the previous pipeline had read ahead are dropped.
+- **Resume from the weights.** Save the epoch and its weights next to the pipeline's `state_dict`. To resume,
+  build that epoch's plan from the saved weights, load the state into its pipeline and iterate the pipeline,
+  as the example does: it continues from the saved step. `pipe.epoch(e)` would start the epoch again,
+  because it runs an iterator of its own.
+- **`forebay.Order(fn)` cannot do this.** Its function runs ahead of the epoch, on every rank, and again on
+  resume, so it must not read training state.
 
 ## Budget batching
 

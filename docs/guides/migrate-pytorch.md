@@ -337,8 +337,9 @@ pipelines are checked to deliver the same batches as their canonical loaders.
 - **Custom Python samplers and `batch_sampler`.** The order comes from the plan's arguments: the shuffle
   mode, filters, weights, rules, units and windows. The plan is fixed ahead of the step, so a sampler that
   needs state from the training loop, such as online hard example mining or curriculum learning by loss,
-  cannot steer it. The lever is a filter or weights over [annotations](annotations.md) that you update
-  between runs, in a new `Plan`.
+  cannot steer it within an epoch. Between epochs it can: build each epoch's `Plan` with weights from what
+  the epoch before measured ([Sampling steered by training](../concepts/sampling.md#sampling-steered-by-training)
+  has a working example), or update a filter or weights over [annotations](annotations.md) between runs.
 - **`drop_last`.** Use `Plan(last=forebay.Last.DROP)` or `forebay.Last.PARTIAL`. The default carries the
   last step into the next epoch ([above](#samplers-shuffling-epochs)).
 - **Per-batch collate functions for built-in lanes**, `worker_init_fn`, `get_worker_info`, `timeout` and
