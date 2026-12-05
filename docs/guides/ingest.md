@@ -36,17 +36,19 @@ Every tool on this page accepts an S3 location ([Object stores](#object-stores))
 
 [`forebay.index.files`][forebay.index.files] takes a glob, a `.txt`, `.lst` or `.list` file with one path
 per line, or a Python list. With `label="parent"` it adds two columns, as torchvision's `ImageFolder` does:
-`label` holds codes of the sorted parent directory names, and `class` holds the names.
+`label` holds codes of the sorted parent directory names, and `class` holds the names. Local JPEG, PNG
+and AVIF files also get `width` and `height`, read from each file's header, so each batch reports the crop
+box and flip that each sample drew.
 
 ```python
 --8<-- "snippets/ingest_index_files.py"
 ```
 
 ```text
-['class', 'label'] 256 rows
+['class', 'height', 'label', 'width'] 256 rows
 {'image': Kind(codec=forebay.Codec.JPEG, role=forebay.Role.IMAGE, dtype=None, shape=None)}
 cat <- name of the first row's class
-0 (4, 3, 64, 64) ['crop', 'epoch', 'failures', 'label', 'photo', 'position', 'row', 'skipped']
+0 (4, 3, 64, 64) ['crop', 'epoch', 'failures', 'flip', 'label', 'photo', 'position', 'row', 'skipped']
 ```
 
 The column argument names the blob column. The same name is the batch key, and it is the column that

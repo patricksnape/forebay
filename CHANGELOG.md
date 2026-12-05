@@ -7,6 +7,13 @@ All notable changes to forebay are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `forebay.index.files` and `forebay.index.table` record `width` and `height` for local JPEG, PNG and AVIF files,
+  read from each file's header (150k ImageNet files in 12 s), so image batches report the crop box and flip each
+  sample drew (`batch["crop"]`, `batch["flip"]`) without a hand-built table of sizes. Folders with an image whose
+  header is not read (WebP) and remote files get no size columns.
+
 ### Changed
 
 - Video indexing (`forebay.index.files`, folder sources indexed on the fly) reads each file's packets in-process
@@ -24,6 +31,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `prime_for(..., dry_run=True)` no longer opens the primed dataset it did not write (it raised
+  `FileNotFoundError` after measuring).
 - `explain()`'s folder-source finding measured indexing against the timed batches only, so indexing during
   start-up read as more busy cores than the machine has (115.8 on 12) and capped its estimate at 2x.
 - `forebay.__version__` is the installed package's version as pip reports it (`0.1.0rc3`), not the extension's

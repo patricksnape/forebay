@@ -1,0 +1,53 @@
+"""index.files / index.table record local images' width and height from their headers, so batches report crops."""
+import io
+import os
+
+import numpy as np
+from PIL import Image
+
+import forebay
+
+
+def _write(path, w, h, fmt):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    b = io.BytesIO()
+    Image.fromarray(np.full((h, w, 3), 128, np.uint8)).save(b, fmt)
+    with open(path, "wb") as f:
+        f.write(b.getvalue())
+
+
+def test_index_files_records_image_sizes(tmp_path):
+    sizes = {"a/0.jpg": (40, 30), "a/1.png": (25, 50), "b/2.jpg": (64, 48), "b/3.jpeg": (33, 17)}
+    for rel, (w, h) in sizes.items():
+        _write(str(tmp_path / "img" / rel), w, h, "PNG" if rel.endswith(".png") else "JPEG")
+    forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "**" / "*.*"), label="parent")
+    ds = forebay.Dataset(str(tmp_path / "ds"))
+    attrs = forebay.Pipeline(forebay.Plan(ds)).attributes()
+    keys = [os.path.relpath(k, tmp_path / "img") for k in forebay.row_keys(ds)]
+    assert [(int(w), int(h)) for w, h in zip(attrs["width"], attrs["height"])] == [sizes[k] for k in keys]
+    # The crop box each sample drew, inside its source image, and the flip.
+    _, b = next(iter(forebay.Pipeline(forebay.Plan(ds, batch=4, seed=0)).image(size=16).to_numpy()))
+    crop = np.asarray(b["crop"])
+    assert not np.isnan(crop).any() and "flip" in b
+    for r, (x, y, w, h) in zip(b["row"], crop):
+        sw, sh = sizes[keys[r]]
+        assert 0 <= x and 0 <= y and x + w <= sw + 1e-3 and y + h <= sh + 1e-3
+
+
+def test_unknown_size_leaves_no_partial_columns(tmp_path):
+    # One image whose size the header parser does not read (WebP): no width / height columns at all.
+    _write(str(tmp_path / "img" / "a" / "0.jpg"), 20, 10, "JPEG")
+    _write(str(tmp_path / "img" / "a" / "1.webp"), 20, 10, "WEBP")
+    rows = {"image": [str(tmp_path / "img" / "a" / "0.jpg"), str(tmp_path / "img" / "a" / "1.webp")]}
+    forebay.index.table(str(tmp_path / "ds"), rows, files={"image": forebay.index.File()})
+    attrs = forebay.Pipeline(forebay.Plan(forebay.Dataset(str(tmp_path / "ds")))).attributes()
+    assert "width" not in attrs and "height" not in attrs
+
+
+def test_given_sizes_are_kept(tmp_path):
+    # Rows that carry width and height keep them: the headers are not read.
+    _write(str(tmp_path / "img" / "0.jpg"), 20, 10, "JPEG")
+    rows = {"image": [str(tmp_path / "img" / "0.jpg")], "width": [999], "height": [7]}
+    forebay.index.table(str(tmp_path / "ds"), rows, files={"image": forebay.index.File()})
+    attrs = forebay.Pipeline(forebay.Plan(forebay.Dataset(str(tmp_path / "ds")))).attributes()
+    assert int(attrs["width"][0]) == 999 and int(attrs["height"][0]) == 7

@@ -45,3 +45,14 @@ def test_primed_dataset_sql_reads_its_parquet_labels(tmp_path):
     names = primed.sql("SELECT _row, label FROM labels ORDER BY _row")
     a = forebay.annotations.attributes(primed)
     assert [r["label"] for r in names] == [a.names["label"][c] for c in a["label"]]
+
+
+def test_prime_for_dry_run_writes_nothing(tmp_path):
+    # A dry run estimates the primed size and returns without opening the primed dataset (none was written).
+    ds = _dataset(tmp_path)
+    pipe = forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0)).image(size=16)
+    out = str(tmp_path / "primed")
+    rep = forebay.prime_for(pipe, out, codec=forebay.Codec.JPEG, dry_run=True)
+    assert rep.pipeline is None
+    assert rep.estimated_stored_bytes > 0
+    assert not os.path.exists(f"{out}/_forebay") and not os.path.exists(f"{out}/data")

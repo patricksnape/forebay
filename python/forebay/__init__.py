@@ -3550,7 +3550,7 @@ class Pipeline:
             batches: The real batches read once and cycled.
 
         Returns:
-            A `Ceiling` with `step_ms` and `samples_per_s`."""
+            A `Ceiling` dict, with the keys `step_ms`, `samples_per_s`, `batch`, `with_step` and `maps`."""
         import time
 
         from forebay.plan_view import Ceiling

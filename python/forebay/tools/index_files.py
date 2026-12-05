@@ -72,7 +72,8 @@ def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[st
     `where` / weights / rules / `.fields()`). Local video file columns also get a `<column>_index`
     sidecar column (forebay's media index per file, under `DATASET/_forebay_media/`) and, for the
     first video column, the planner columns `duration`, `fps`, `frames`, `width`, `height` and
-    `video_codec`.
+    `video_codec`. The first local image column (JPEG, PNG, AVIF) gets `width` and `height` from each file's
+    header, unless the rows give them.
 
     ```python
     index_table("sintel/", rows, files={"img1": File(), "img2": File(), "flow": File(offset=12)})
@@ -127,6 +128,17 @@ def index_table(dataset_uri: str, rows: "str | list[dict[str, Any]] | Mapping[st
                     for k, vv in idx.items():
                         cols.setdefault(k, vv)
                     first_video = False
+    # Image file columns (local): the first one's `width` and `height` from each file's header, so batches report
+    # the crop and flip each sample drew (`batch["crop"]`) and short-edge / bucket planning has the sizes.
+    if "://" not in dataset_uri and "width" not in cols and "height" not in cols:
+        for c in files:
+            vals = [v for v in cols[c] if isinstance(v, str)]
+            if vals and len(vals) == len(cols[c]) and all(v.lower().endswith(IMAGE_EXT) for v in vals) \
+                    and files[c].offset == 0 and files[c].length is None:
+                sizes = _image_sizes([_resolve(v, files[c].root or dataset_uri) for v in vals])
+                if sizes is not None:
+                    cols["width"], cols["height"] = [w for w, _ in sizes], [h for _, h in sizes]
+                break
     # Resolve every file value to (uri, offset, length or None).
     refs: dict[str, list[tuple[str, int, int | None] | None]] = {}
     for c, spec in files.items():
@@ -221,6 +233,10 @@ def index_files(dataset_uri: str, files: str | list[str] | tuple[str, ...], colu
         column: The blob column's name.
         label: `"parent"` adds `label` (codes of the sorted parent directory names) and `class` (the
             names). `None`: no labels.
+
+    Local JPEG, PNG and AVIF files also get `width` and `height` columns, read from each file's header, so batches
+    report the crop box and flip each sample drew (`batch["crop"]`, `batch["flip"]`). Remote files, and folders
+    with an image whose header is not read (such as WebP), get none.
         out: Where to write the manifest for `http(s)://` datasets. `None`: in the dataset.
         endpoint: An S3 endpoint override (e.g. MinIO). `None`: the default.
 
@@ -248,6 +264,32 @@ def index_files(dataset_uri: str, files: str | list[str] | tuple[str, ...], colu
 
 
 VIDEO_EXT = (".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v")
+IMAGE_EXT = (".jpg", ".jpeg", ".png", ".avif")
+
+
+def _image_sizes(paths: Sequence[str]) -> list[tuple[int, int]] | None:
+    """(width, height) of each local image from its header, or `None` if any cannot be read (no partial columns).
+
+    The first 64 KiB holds the header of almost every file (a JPEG's frame header follows its EXIF and ICC
+    segments); a file whose header lies further in is read whole. Threads: the parser releases the GIL."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from forebay import _forebay
+
+    def one(p: str) -> tuple[int, int] | None:
+        try:
+            with open(p, "rb") as f:
+                head = f.read(1 << 16)
+                try:
+                    return _forebay.image_size(head)
+                except ValueError:
+                    return _forebay.image_size(head + f.read())
+        except (OSError, ValueError):
+            return None
+
+    with ThreadPoolExecutor(max_workers=min(32, (os.cpu_count() or 4) * 2)) as ex:
+        sizes = list(ex.map(one, paths, chunksize=64))
+    return None if any(s is None for s in sizes) else [s for s in sizes if s is not None]
 
 
 def _media_indexes(dataset_uri: str, paths: Sequence[str], column: str = "media") -> dict[str, list[Any]]:

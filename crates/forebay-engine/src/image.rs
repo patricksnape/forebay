@@ -189,7 +189,8 @@ impl ShortEdge {
 /// The resize before a centre crop.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CenterResize {
-    /// Short side to this many pixels, aspect kept (torchvision Resize(n) + CenterCrop).
+    /// Short side to this many pixels, aspect kept (torchvision Resize(n) + CenterCrop, centred exactly: torchvision
+    /// rounds the resized size and the crop offset to whole pixels, up to half an output pixel apart).
     Short(u32),
     /// Squash to (height, width), aspect not kept (e.g. 256 x 256 then a 224 crop).
     Squash(u32, u32),

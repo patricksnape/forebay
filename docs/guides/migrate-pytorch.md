@@ -49,7 +49,7 @@ names, as `ImageFolder` does:
 4 steps per epoch; ['cat', 'dog', 'fox', 'owl']
 epoch 0 (64, 3, 64, 64) torch.float32 cuda:0 mean 0.19 std 1.18 labels [64, 64, 64, 64]
 epoch 1 (64, 3, 64, 64) torch.float32 cuda:0 mean 0.15 std 1.22 labels [64, 64, 64, 64]
-batch keys: ['crop', 'epoch', 'failures', 'image', 'label', 'position', 'row', 'skipped']
+batch keys: ['crop', 'epoch', 'failures', 'flip', 'image', 'label', 'position', 'row', 'skipped']
 ```
 
 What corresponds to what:
@@ -297,10 +297,10 @@ RNG. The parameters are in the [API reference](../reference/augment.md).
 | from | forebay | exactness |
 |---|---|---|
 | torchvision `RandomResizedCrop(size, scale, ratio)` | `.image(size=, scale=, ratio=)` (default `crop=forebay.Crop.RANDOM_RESIZED`) | same distribution of boxes; forebay's footprint-averaged bilinear resample (or `interpolation=forebay.Interpolation.BICUBIC`, PIL's antialiased bicubic) |
-| `Resize(n)` + `CenterCrop(m)` | `.image(size=m, crop=forebay.Crop.CENTER, crop_resize=n)` | same; the default `crop_resize` is `size * 8 / 7` (timm's `crop_pct` 0.875) |
+| `Resize(n)` + `CenterCrop(m)` | `.image(size=m, crop=forebay.Crop.CENTER, crop_resize=n)` | same region, up to rounding: forebay centres the crop exactly, while torchvision rounds the resized size and the crop offset to whole pixels, so the two crops can sit up to half an output pixel apart; the default `crop_resize` is `size * 8 / 7` (timm's `crop_pct` 0.875) |
 | `Resize((h, w))` | `.image(size=(h, w), crop=forebay.Crop.NONE)` | squashes; `letterbox=True` keeps the aspect with black bars |
 | `RandomHorizontalFlip`, `RandomVerticalFlip` | `forebay.HFlip`, `forebay.VFlip` (the image lane's `flip=True` is the horizontal flip of `RANDOM_RESIZED`) | same |
-| `ColorJitter` | `forebay.ColorJitter` | same (v2 functional arithmetic, per-sample random order) |
+| `ColorJitter` | `forebay.ColorJitter` | same as v2 on tensors (functional arithmetic, per-sample random order); v1 on PIL images rounds each step to whole levels, about one level away |
 | `RandomGrayscale` | `forebay.RandomGrayscale` | same |
 | `GaussianBlur` | `forebay.GaussianBlur` | same |
 | `RandomAffine`, `RandomRotation` | `forebay.RandomAffine` (rotation, translation, scale, shear) | same (uniform) |
@@ -315,7 +315,7 @@ RNG. The parameters are in the [API reference](../reference/augment.md).
 | `Lambda`, custom `nn.Module` transform | [`.map`][forebay.Pipeline.map] (batch, torch) or [`.kernel`][forebay.Pipeline.kernel] (Triton) | [Custom kernels and .map](kernels.md) |
 | timm `RandAugment('rand-m9-mstd0.5-inc1')` | `forebay.RandAugment(m=9, mstd=0.5)` | same, except bilinear only (timm picks bilinear or bicubic per op) |
 | timm `RandomErasing(mode='pixel')`, `Mixup` / `CutMix` | `forebay.RandomErasing(mode=forebay.EraseMode.PIXEL)`, `forebay.Mixup(...)` | same |
-| timm `Resize(crop_pct)` + `CenterCrop` (eval) | `crop=forebay.Crop.CENTER` | same |
+| timm `Resize(crop_pct)` + `CenterCrop` (eval) | `crop=forebay.Crop.CENTER` | same region, up to the rounding above |
 | albumentations `HorizontalFlip`, `VerticalFlip`, `Affine` / `ShiftScaleRotate`, `ColorJitter`, `ToGray`, `GaussianBlur`, `Blur`, `RandomGamma`, `GaussNoise`, `CoarseDropout`, `Normalize` | `HFlip`, `VFlip`, `RandomAffine`, `ColorJitter`, `RandomGrayscale`, `GaussianBlur`, `BoxBlur`, `RandomGamma`, `RandomNoise`, `Occlude`, `Normalize` | closest, per op; `Blur` / `BoxBlur` reflect-101 as OpenCV |
 | albumentations masks, bboxes, keypoints (`additional_targets`) | `Pipeline.geometric` / `.augment(targets={col: forebay.Role...})` | masks (nearest), boxes, points, depth, flow and camera matrices follow the geometry by role |
 | albumentations anything else (`CLAHE`, `GridDistortion`, `MotionBlur`, `ImageCompression`, `RandomBrightnessContrast`, ...) | none | `ColorJitter(brightness=, contrast=)` is the nearest to `RandomBrightnessContrast`; the rest are a kernel or `.map` |

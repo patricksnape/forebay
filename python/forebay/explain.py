@@ -552,7 +552,7 @@ def _explain_image(pipe: Pipeline, st: _Stats) -> Report:
             "decoded crops larger than the staging sizing assumed (large boxes, high-resolution PNG / FBZC "
             "frames) went to a heap buffer uploaded with a pageable copy (batches are unchanged); the lane's "
             "regions grow to the high-water need, so spills stop after the first batches",
-            "raise staging_mb in .image(...) to skip the early spills", gain=1.0))
+            "raise forebay.tuning.Image(staging_mb=...) to skip the early spills", gain=1.0))
     unit = "clips" if im.clips else "images"
     r.summary += [
         f"delivered: {st['samples']} {unit} in {wall:.1f} s = {st['samples'] / wall:.1f}/s; the training loop "

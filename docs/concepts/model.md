@@ -189,7 +189,8 @@ Iterating yields `(step, batch)`. `batch` is a dict with three kinds of entries:
 3. **Metadata** says where each item came from. `row` is the dataset row, `position` is the position in
    the item stream and `epoch` is each item's epoch. `failures` and `skipped` count unreadable samples
    ([below](#samples-that-cannot-be-read)). Lanes add their own keys, such as `crop` (the crop box in source
-   pixels), `start` (video), and `unit`, `bucket` and `length` (audio).
+   pixels) and `flip` when the dataset records image sizes, `start` (video), and `unit`, `bucket` and `length`
+   (audio).
 
 ```python
 --8<-- "snippets/model_batch.py"

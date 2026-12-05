@@ -234,7 +234,7 @@ class PrimeReport:
         out: The output directory or prefix.
         gop: Video column to the report of the GOP choice (`GopReport` or `PerVideoReport`), when one
             was measured.
-        pipeline: `prime_for`: the pipeline reading the primed dataset.
+        pipeline: `prime_for`: the pipeline reading the primed dataset; `None` after a dry run.
         notes: Remarks (what `prime_for` chose and why, annotation sets carried).
         verify: Column to its check, `{"rows", "mode", "ok", ...}` (`"psnr_mean"` and `"psnr_min"` for
             lossy columns); `None` when `verify` was 0.
@@ -1252,8 +1252,11 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
     if _shard_only:
         rep.notes = pre + notes
         return rep
+    if kw.get("dry_run"):  # (nothing was written: no primed dataset to open, check or describe)
+        rep.notes = notes
+        return rep
     rep.pipeline = primed_pipeline(pipe, out, codec, endpoint=kw.get("endpoint"), store=store)
-    if verify and not kw.get("dry_run"):
+    if verify:
         failed = _check_loader(pipe, rep, specs, store, verify)
         if failed:
             staged = M.Staged(f"{rep.pipeline.plan.source.uri.rstrip('/')}/_forebay",

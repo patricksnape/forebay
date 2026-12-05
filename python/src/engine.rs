@@ -3877,11 +3877,17 @@ fn quiesce(py: Python<'_>) {
     py.detach(forebay_engine::quiesce);
 }
 
-/// (width, height) of a JPEG, PNG or FBZC image, from its header.
+/// (width, height) of a JPEG, PNG, AVIF or FBZC image, from its header.
 #[pyfunction]
 fn image_size(py: Python<'_>, data: &[u8]) -> PyResult<(u32, u32)> {
-    py.detach(|| forebay_image::transcode::size(data))
-        .map_err(|e| PyValueError::new_err(e.to_string()))
+    py.detach(|| {
+        if forebay_image::avif::is_avif(data) {
+            forebay_image::avif::size(data)
+        } else {
+            forebay_image::transcode::size(data)
+        }
+    })
+    .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
 /// Decode an image for comparison: (samples, width, height, components, bytes per sample); images as 8-bit

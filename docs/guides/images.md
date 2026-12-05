@@ -53,6 +53,8 @@ past the image on both sides, with a negative `x`, and that extra width is the b
   narrows the area range to `(0.9, 1.0)`, as open_clip does.
 - `CENTER` first resizes the image. An integer resizes the short side and keeps the aspect ratio, as
   torchvision's `Resize(n)` followed by `CenterCrop` does; a pair `(h, w)` squashes the image to that size.
+  forebay centres the crop exactly, while torchvision rounds the resized size and the crop offset to whole
+  pixels, so the two can sit up to half an output pixel apart.
   `clip_wds` evaluates with `crop_resize=224`.
 - `COVER` is the aspect-bucket resize and trim of kohya's sd-scripts (see [buckets](#aspect-buckets)).
 - `NONE` does not crop. The lane delivers the whole image, so that a later stage can crop it jointly with
