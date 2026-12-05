@@ -141,6 +141,19 @@ pipe.explain()                               # after iterating: what limited the
 The documentation is at https://forebay.readthedocs.io, with a version for each release. To browse it locally,
 run `pip install -r docs/requirements.txt && mkdocs serve` and open http://127.0.0.1:8000.
 
+## Coding agents
+
+For Claude Code, the forebay plugin adds two skills: `/forebay:convert-loader` turns an existing loader
+(torch, timm, WebDataset, FFCV, DALI and others) into a forebay pipeline and proves the two deliver the same
+data, and `/forebay:optimize-loader` speeds up a forebay pipeline by measurement. Install it with:
+
+```
+/plugin install forebay --marketplace patricksnape/forebay
+```
+
+[`AGENTS.md`](AGENTS.md) is the guide for any coding agent, both for using forebay and for working on this
+repository ([plugins/forebay](plugins/forebay/README.md) describes the skills).
+
 ## Repository layout
 
 | Path | Contents |
@@ -155,6 +168,7 @@ run `pip install -r docs/requirements.txt && mkdocs serve` and open http://127.0
 | `crates/forebay-image`, `crates/forebay-audio`, `crates/forebay-codec`, `crates/forebay-encode` | image, audio and lossless codecs, and video re-encoding |
 | `crates/forebay-columns`, `crates/forebay-explain` | Arrow columns without pyarrow, and the performance model |
 | `zoo/` | reproduced training recipes, each with a parity check and a benchmark |
+| `plugins/forebay` | the Claude Code plugin: skills that convert loaders to forebay and optimize them |
 | `docs/` | the documentation site (MkDocs) |
 | `bench/` | benchmarks and design experiments |
 

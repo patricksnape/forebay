@@ -1,0 +1,13 @@
+{
+  "name": "forebay",
+  "owner": {"name": "Patrick Snape", "url": "https://github.com/patricksnape"},
+  "description": "Claude Code plugins for forebay, the GPU data loader.",
+  "plugins": [
+    {
+      "name": "forebay",
+      "source": "./plugins/forebay",
+      "description": "Convert existing data loaders to forebay and optimize forebay pipelines by measurement.",
+      "category": "development"
+    }
+  ]
+}

@@ -11,7 +11,9 @@ It updates, in one step:
 - `CHANGELOG.md`, for a final or pre-release: `[Unreleased]` becomes `[<version>] - <date>`, a new empty
   `[Unreleased]` goes above it, and the compare links at the end follow. It refuses an empty `[Unreleased]`: a
   release needs notes. A dev version leaves the changelog alone, since it goes to TestPyPI only;
-- the example output in `docs/getting-started/install.md`, which prints the version.
+- the example output in `docs/getting-started/install.md`, which prints the version;
+- the Claude Code plugin's `version` in `plugins/forebay/.claude-plugin/plugin.json`, in SemVer (users of the
+  plugin receive updates when it changes).
 
 It then checks the result with check_version.py and, for a final or pre-release, release_notes.py. Nothing is
 committed: review the diff, then commit it.
@@ -93,6 +95,15 @@ def bump_docs(version: str) -> None:
         p.write_text(s2)
 
 
+def bump_plugin(cargo: str) -> None:
+    p = REPO / "plugins/forebay/.claude-plugin/plugin.json"
+    s = p.read_text()
+    s2 = re.sub(r'("version":\s*")[^"]*(")', rf"\g<1>{cargo}\g<2>", s, count=1)
+    if s2 == s and f'"version": "{cargo}"' not in s:
+        raise SystemExit(f"{p}: no version field")
+    p.write_text(s2)
+
+
 def main(argv: list[str]) -> int:
     if not argv or argv[0].startswith("-"):
         print(__doc__)
@@ -108,6 +119,7 @@ def main(argv: list[str]) -> int:
     if kind != "dev":
         bump_changelog(version, date)
     bump_docs(version)
+    bump_plugin(cargo)
     subprocess.run([sys.executable, "ci/release/check_version.py", f"v{version}"], cwd=REPO, check=True)
     if kind != "dev":
         subprocess.run([sys.executable, "ci/release/release_notes.py", f"v{version}", "--check"], cwd=REPO, check=True)

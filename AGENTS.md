@@ -1,0 +1,152 @@
+# AGENTS.md
+
+forebay is a GPU data loader for training: a Rust engine with a Python API. It plans every read ahead of the
+step, decodes and augments whole batches on native threads and GPU kernels, and hands them to PyTorch, JAX or
+NumPy. Documentation: https://forebay.readthedocs.io/en/latest/
+
+This file has two parts. **Using forebay** is for agents writing or changing forebay loaders in a training
+project. **Working on forebay** is for agents changing this repository.
+
+## Using forebay
+
+### Skills
+
+The Claude Code plugin in [plugins/forebay](plugins/forebay/README.md) has the two workflows in full. Install
+it with `/plugin install forebay --marketplace patricksnape/forebay`. Other agents can read the same files:
+
+- **Converting an existing loader** (torch `Dataset`/`DataLoader`, torchvision, timm, WebDataset, FFCV, DALI and
+  others): [convert-loader/SKILL.md](plugins/forebay/skills/convert-loader/SKILL.md). A conversion is finished
+  when a check shows both loaders deliver the same data:
+  [reference/verify.md](plugins/forebay/skills/convert-loader/reference/verify.md).
+- **Making a forebay loader faster**: [optimize-loader/SKILL.md](plugins/forebay/skills/optimize-loader/SKILL.md).
+  First find out whether training waits for data, then change one thing at a time and re-measure fairly.
+
+### The model in a few lines
+
+```python
+import forebay
+
+MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
+forebay.index.files("data/ds", "data/images/**/*.jpg", label="parent")    # a manifest; nothing is copied
+plan = forebay.Plan(forebay.Dataset("data/ds"), batch=256, seed=0)       # every step's items, from the seed
+pipe = forebay.Pipeline(plan).image(size=224).augment(forebay.Normalize(MEAN, STD)).to_torch("cuda:0")
+for step, batch in pipe.epoch(0):                                         # batch: a dict, already on the GPU
+    loss = model(batch["image"], batch["label"])
+```
+
+### Rules that prevent most mistakes
+
+- `Plan(batch=)` is the **global** batch over all ranks: `batch_size * world_size` of a torch loader. Pass the
+  rank as `Plan(rank=(world_size, rank))`.
+- A batch is a **dict**: the lane's tensors (`image`, `label`, ...) already on the output device and ready on the
+  current CUDA stream, and metadata on the host (`row`, `position` and `epoch` as lists, `failures` and `skipped`
+  as counts). No `.cuda()`, no `pin_memory`.
+- Randomness is drawn per sample from `(seed, position)`. The same seed gives the same batches on any machine,
+  thread count or rank layout (pixels can differ slightly between CPU and GPU decoders). Never put a random
+  torchvision transform in `.map`: on a batch it draws one set of parameters for every sample.
+- `.augment` ops run in a fixed order (geometric, RandAugment, colour, blur, noise, Normalize, erasing); list
+  them in that order.
+- `.python(fn)` runs your per-sample Python on threads under the GIL: an escape hatch for one missing op, not
+  the main path.
+- `for step, batch in pipe` never ends; `pipe.epoch(e)` is one epoch. Evaluation plans use
+  `last=forebay.Last.PARTIAL` and `.to_torch(device, max_failures=0)`.
+- Resume with `pipe.state_dict()` / `load_state_dict()` saved alongside the model, then iterate the pipeline
+  (not `pipe.epoch(e)`, which starts its own iterator at the epoch's first step).
+- Runtime knobs (threads, look-ahead, staging, IO) live in `forebay.Tuning` and never change the data. Measure
+  them per machine with `forebay.tune(pipe.to_torch(device))` and save the result.
+- `pipe.explain()` after a few hundred steps of real training says whether the loop waited for data and what to
+  change. `pipe.ceiling(train_step)` says how fast the step could go with free data.
+- Look up exact signatures with `help(forebay.Pipeline.image)` and friends: the docstrings are the API reference.
+
+### What forebay does not do
+
+A stream of unknown length with no index, a sampler that changes within an epoch from training state (between
+epochs it works: see "Sampling steered by training" in the docs), formats no lane decodes (they still work
+through `.python`), and a few augmentations (AutoAugment, TrivialAugment, AugMix, elastic). Say so rather than
+forcing a port.
+
+## Working on forebay
+
+### Layout
+
+| Path | Contents |
+|---|---|
+| `python/forebay/` | the Python package (API, planner front end, priming, explain, tuning) |
+| `python/src/` | the PyO3 extension module `forebay._forebay` (its types: `python/forebay/_forebay.pyi`) |
+| `python/tests/` | the Python suite; GPU tests run with `FOREBAY_GPU_TESTS=1` |
+| `crates/` | the Rust engine: `forebay-core`, `-plan`, `-io`, `-manifest`, `-index`, `-engine`, `-cuda`, `-cpu`, `-image`, `-audio`, `-codec`, `-encode`, `-columns`, `-explain` |
+| `docs/` | the MkDocs site; `docs/snippets/*.py` are the code examples, run by the test suite |
+| `zoo/` | canonical loaders from other projects next to their forebay versions, each with a parity check and a benchmark |
+| `bench/` | benchmarks and experiments (`bench/train/multigpu.py`, `bench/modal/` for cloud GPU runs) |
+| `plugins/forebay/` | the Claude Code plugin (skills); `.claude-plugin/marketplace.json` at the root lists it |
+| `ci/release/` | release scripts; `build-deps.sh` builds the native libraries the wheels bundle (FFmpeg, dav1d, libjpeg-turbo) |
+
+### Build and test
+
+```sh
+cargo test                                    # the default crates; needs no CUDA or FFmpeg
+pip install -e ./python                       # builds the extension with maturin (needs CUDA, FFmpeg dev libraries)
+FOREBAY_GPU_TESTS=1 pytest python/tests       # the full suite, GPU tests and the docs snippets included
+```
+
+[Building from source](https://forebay.readthedocs.io/en/latest/development/building/) lists the system
+dependencies. The full suite takes about 11 minutes on one GPU. It also passes in random order
+(`pytest -p randomly`); keep it that way, since tests that depend on each other hide bugs.
+
+### Before pushing: what CI checks
+
+Run what CI runs; a red `main` blocks everyone.
+
+| CI job | Commands |
+|---|---|
+| rust | `cargo fmt --all --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test` |
+| engine | `cargo clippy -p forebay-codec -p forebay-image -p forebay-cuda -p forebay-engine -p forebay-encode -p forebay-python --all-targets -- -D warnings`; `cargo test` of those crates; `mypy.stubtest forebay._forebay` |
+| python | `cd python && mypy` (strict) |
+| docs | `cd python && ruff check --select D forebay`; `ruff format --check docs/snippets zoo && ruff check docs/snippets zoo`; `python plugins/forebay/build_references.py --check`; `mkdocs build --strict` |
+| engine-cpu | the engine crates' tests on macOS and Windows |
+
+The engine jobs build against `ci/release/build-deps.sh`; changing that script rebuilds the bundled libraries
+in CI. After pushing, check the run (`gh run list --branch main`), and fix a red run first.
+
+### Commits and changes
+
+- Commits on `main` must be signed; the branch ruleset rejects unsigned commits and non-linear history. A pull
+  request whose commits are unsigned cannot be merged as is: squash it into one signed commit.
+- Every user-visible change gets a line in `CHANGELOG.md` under `[Unreleased]` (Added, Changed, Removed, Fixed),
+  written for someone upgrading.
+- Releases follow [Releasing](https://forebay.readthedocs.io/en/latest/development/release/): a release
+  candidate first, `ci/release/bump.py` to set the version everywhere (the plugin's version too).
+
+### Design rules
+
+These are decisions, not suggestions; a change that breaks one needs the maintainer's agreement first.
+
+- **Explicit APIs.** Library code never reads environment variables for its own settings (debug switches, tool
+  paths, test hooks); those are arguments. Environment variables belong to scripts.
+- **No magic strings.** Options are enums or structured specs (`forebay.Crop.CENTER`, `forebay.Runs(64)`), and an
+  option changed in one place is changed everywhere at once: one pattern per concept, no half-migrations.
+- **Machine-dependent knobs live in `forebay.Tuning`**, chosen at run time and measured by `forebay.tune`, never
+  compiled-in constants.
+- **Built-in stages are native.** Decode, augmentation, mixup, mosaic and text run in Rust, CUDA or Triton with no
+  per-batch Python; `.map` and `.python` are the escape hatches for user code.
+- **User-facing code says `import forebay` and `forebay.X`**, never an alias. Data-in tools are `forebay.index.*`.
+
+### Documentation
+
+- Write whole sentences in plain words, one idea per sentence, leading with what the reader needs. No marketing,
+  no "we", no "simply" or "just".
+- Docs describe the library as it is: no history ("now", "used to", "was fixed"), no bug stories or workarounds.
+- Code examples live in `docs/snippets/*.py` and are included with `--8<--`; the test suite runs every one, so an
+  example in the docs is a tested example. Keep printed outputs in the page in step with the snippet.
+- Every number names its machine. Keep every link and heading anchor working (`mkdocs build --strict`).
+- The plugin's skills quote `docs/guides/migrate-pytorch.md` and `docs/concepts/performance.md`. After editing
+  either, run `python plugins/forebay/build_references.py`; CI fails while the skills are stale.
+
+### Benchmarks
+
+Numbers that reach the docs are measured, on a named machine, by a script in the repository (`zoo/*/bench.py`,
+`bench/`). Measure on an idle machine with warm data, time-boxed (at least 10 batches and 20 seconds after a
+warm-up), with repeats back to back; the optimize-loader skill's
+[benchmarking.md](plugins/forebay/skills/optimize-loader/reference/benchmarking.md) lists the traps each rule
+prevents. A zoo entry has `reference.py` (the canonical loader), `forebay_loader.py`, `check.py` (equivalence:
+exact where both are deterministic, distributions at stated tolerances otherwise) and `bench.py`.

@@ -1,0 +1,19 @@
+{
+  "name": "forebay",
+  "version": "0.1.0-rc.3",
+  "description": "Skills for forebay, the GPU data loader: convert an existing loader (torch, timm, WebDataset, FFCV, DALI, ...) to a forebay pipeline and prove it matches, and optimize a forebay pipeline by measurement.",
+  "author": {
+    "name": "Patrick Snape",
+    "url": "https://github.com/patricksnape"
+  },
+  "homepage": "https://forebay.readthedocs.io/en/latest/",
+  "repository": "https://github.com/patricksnape/forebay",
+  "license": "Apache-2.0",
+  "keywords": [
+    "data-loading",
+    "pytorch",
+    "gpu",
+    "dataloader",
+    "training"
+  ]
+}

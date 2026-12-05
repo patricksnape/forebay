@@ -13,6 +13,10 @@ All notable changes to forebay are recorded here. The format follows
   read from each file's header (150k ImageNet files in 12 s), so image batches report the crop box and flip each
   sample drew (`batch["crop"]`, `batch["flip"]`) without a hand-built table of sizes. Folders with an image whose
   header is not read (WebP) and remote files get no size columns.
+- A Claude Code plugin with two skills, installed with `/plugin install forebay --marketplace patricksnape/forebay`:
+  `convert-loader` turns an existing loader into a forebay pipeline and proves the two deliver the same data, and
+  `optimize-loader` speeds a forebay pipeline up by measurement. `AGENTS.md` guides any coding agent, both for
+  using forebay and for working on it.
 
 ### Changed
 

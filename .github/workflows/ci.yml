@@ -186,6 +186,8 @@ jobs:
       # The example code the docs show (docs/snippets, zoo/*/forebay_loader.py) is formatted and fully
       # annotated: docs/snippets/ruff.toml and zoo/ruff.toml. `pre-commit install` runs the same on commit.
       - run: ruff format --check docs/snippets zoo && ruff check docs/snippets zoo
+      # The plugin's skills quote two docs pages; regenerate them with the script when those pages change.
+      - run: python plugins/forebay/build_references.py --check
       # The site builds with no warnings. mkdocstrings reads the source and _forebay.pyi statically: no build of
       # the extension. (The code examples, docs/snippets, run in python/tests/test_docs_snippets.py on a GPU.)
       - run: pip install -r docs/requirements.txt && mkdocs build --strict

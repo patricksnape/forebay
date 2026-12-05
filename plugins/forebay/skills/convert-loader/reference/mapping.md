@@ -1,0 +1,128 @@
+# Mapping an existing loader to forebay
+
+Extracted from the PyTorch migration guide (https://forebay.readthedocs.io/en/latest/guides/migrate-pytorch/) by `build_references.py`, which the online page keeps current; that page also runs both versions on toy data. `help(...)` on the installed package gives exact signatures.
+
+The data-in calls are `forebay.index.files` / `.table` / `.shards` / `.tfrecord` / `.lines` (the tables call them `index_files`, `index_table` and so on, after their command-line tools).
+
+## DataLoader arguments
+
+| `DataLoader(...)` | forebay | notes |
+|---|---|---|
+| `dataset` | `Plan(source)` | a `Dataset` (manifest, Lance, S3) or `Pack` |
+| `batch_size` | `Plan(batch=)` | **global**: with `DistributedSampler` torch's `batch_size` is per rank, forebay's `batch` is the sum over ranks (`batch = per_gpu * world_size`; it must divide) |
+| `shuffle=True` | `Plan(shuffle=forebay.Shuffle.GLOBAL)` (default) | `shuffle=False` is `forebay.Shuffle.NONE`; the others trade randomness for fewer reads ([Shuffling and IO cost](https://forebay.readthedocs.io/en/latest/concepts/shuffle/)) |
+| `sampler`, `batch_sampler` | `Plan(where=, weights=, rule=, window=, units=, epoch_size=)` | declarative, not a Python object: see [Sampling and balance](https://forebay.readthedocs.io/en/latest/concepts/sampling/) |
+| `num_workers` | `forebay.tuning.Loader(threads=)` | threads in your process, default one per core of this process's CPU affinity / cgroup limit |
+| `prefetch_factor` | `forebay.tuning.Loader(lookahead=, max_batches_out=)` | `lookahead`: batches planned and read ahead; `max_batches_out`: finished batches held |
+| `pin_memory` | (always, internally) | |
+| `persistent_workers` | (nothing to persist) | lanes start when iteration starts; see [epochs](https://forebay.readthedocs.io/en/latest/guides/migrate-pytorch/#samplers-shuffling-epochs) |
+| `collate_fn` | the lane's batch layout; `.map`; `.python(collate=)` | [Batches and collate](https://forebay.readthedocs.io/en/latest/guides/migrate-pytorch/#batches-and-collate) |
+| `drop_last` | `Plan(last=)` | `forebay.Last.DROP` is `drop_last=True`, `forebay.Last.PARTIAL` is `drop_last=False`; the default `forebay.Last.WRAP` fills the last batch from the next epoch ([Samplers, shuffling, epochs](https://forebay.readthedocs.io/en/latest/guides/migrate-pytorch/#samplers-shuffling-epochs)) |
+| `generator`, `worker_init_fn`, `multiprocessing_context` | `Plan(seed=)` | no processes; no worker state to seed |
+| `timeout` | none | |
+
+## Dataset and `__getitem__`
+
+A map-style `Dataset` is a Python object that knows how to build sample `i`. forebay has no such object.
+A dataset is a *manifest* that records where each sample's bytes are (file, offset and length) and holds its
+scalar columns, such as labels, sizes, captions and attributes. The lanes read and decode those bytes. What
+replaces `__getitem__` depends on what it did:
+
+| `__getitem__` does | in forebay |
+|---|---|
+| opens a file, decodes an image, crops, resizes | `index_files` once, then `.image(...)` (the lane decodes, on native threads) |
+| reads a label or metadata from a CSV / a list | `index_table(rows=...)`: columns of the manifest, usable in `where=`, weights, `.fields(...)` ([Getting data in](https://forebay.readthedocs.io/en/latest/guides/ingest/)) |
+| reads several files per sample (a pair, a camera rig) | one `index_table` row with several `File()` columns; one lane per column |
+| reads video clips, audio, tensors, 3D patches | the matching lane ([Video](https://forebay.readthedocs.io/en/latest/guides/video/), [Audio](https://forebay.readthedocs.io/en/latest/guides/audio/), `.tensor`, `.patches`) |
+| calls a library on bytes or anything else | `Pipeline.python(fn)`: `fn(sample)` per sample on forebay's threads |
+
+`.python` keeps your function and moves everything around it into forebay. forebay plans the step,
+including the shuffle, ranks, weights and resume. It reads each row's bytes ahead with ranged, coalesced IO,
+hands `fn` a dict with the bytes as zero-copy views, and collates the results. Here is a torch `Dataset`
+over the toy files, and the same function as a `.python` stage:
+
+## Samplers, shuffling, epochs
+
+A torch sampler is an iterator of indices, advanced by `set_epoch` and sliced by `DistributedSampler`. A
+forebay plan is a pure function: the items of step `s` depend only on the plan's arguments and on `s`. The
+correspondence is:
+
+| torch | forebay |
+|---|---|
+| `shuffle=True`, a new order per epoch via `sampler.set_epoch(e)` | the default; every epoch is another permutation, a function of `(seed, epoch)`: nothing to call |
+| `shuffle=False` | `Plan(shuffle=forebay.Shuffle.NONE)`: storage order every epoch |
+| `DistributedSampler(num_replicas, rank)` | `Plan(rank=(size, rank))`; each rank reads a contiguous `batch // size` slice of every global batch ([Multi-GPU](https://forebay.readthedocs.io/en/latest/guides/multi-gpu/)) |
+| `Subset`, `random_split`, filtering | `Plan(where="split == 'train'")` over a column, or index separate datasets |
+| a seeded `Generator` | `Plan(seed=)` |
+| `len(loader)` | `len(pipe)` (epoch 0); `pipe.steps_per_epoch(e)`, `pipe.epoch_bounds(e)` |
+| one pass over the data | `for step, batch in pipe.epoch(e)` |
+| `for epoch: for batch in loader` | `for step, batch in pipe` runs forever; or one `pipe.epoch(e)` per epoch |
+
+## Transforms
+
+forebay's image ops run on the GPU, on the whole batch, after decode; the crop runs during decode. The
+table maps the common ones. "Same" means that the op's docstring states those semantics, and that the op is
+checked against the library's own functional implementation. `forebay.augment.reference` is the oracle that
+the fused path must match ([Augmentation](https://forebay.readthedocs.io/en/latest/guides/augment/#the-op-catalogue)). "Closest" means a comparable op
+that was not compared parameter by parameter. The draws always come from forebay, not from the library's
+RNG. The parameters are in the [API reference](https://forebay.readthedocs.io/en/latest/reference/augment/).
+
+| from | forebay | exactness |
+|---|---|---|
+| torchvision `RandomResizedCrop(size, scale, ratio)` | `.image(size=, scale=, ratio=)` (default `crop=forebay.Crop.RANDOM_RESIZED`) | same distribution of boxes; forebay's footprint-averaged bilinear resample (or `interpolation=forebay.Interpolation.BICUBIC`, PIL's antialiased bicubic) |
+| `Resize(n)` + `CenterCrop(m)` | `.image(size=m, crop=forebay.Crop.CENTER, crop_resize=n)` | same region, up to rounding: forebay centres the crop exactly, while torchvision rounds the resized size and the crop offset to whole pixels, so the two crops can sit up to half an output pixel apart; the default `crop_resize` is `size * 8 / 7` (timm's `crop_pct` 0.875) |
+| `Resize((h, w))` | `.image(size=(h, w), crop=forebay.Crop.NONE)` | squashes; `letterbox=True` keeps the aspect with black bars |
+| `RandomHorizontalFlip`, `RandomVerticalFlip` | `forebay.HFlip`, `forebay.VFlip` (the image lane's `flip=True` is the horizontal flip of `RANDOM_RESIZED`) | same |
+| `ColorJitter` | `forebay.ColorJitter` | same as v2 on tensors (functional arithmetic, per-sample random order); v1 on PIL images rounds each step to whole levels, about one level away |
+| `RandomGrayscale` | `forebay.RandomGrayscale` | same |
+| `GaussianBlur` | `forebay.GaussianBlur` | same |
+| `RandomAffine`, `RandomRotation` | `forebay.RandomAffine` (rotation, translation, scale, shear) | same (uniform) |
+| `Normalize` | `forebay.Normalize` (`bgr=True` writes BGR) | same |
+| `RandomErasing` | `forebay.RandomErasing` | same (timm's `const` / `rand` / `pixel` modes) |
+| `ToTensor`, `ConvertImageDtype` | automatic: `.augment` writes `float32` in `[0, 1]` (or the `Normalize` range); `dtype=torch.bfloat16` | |
+| v2 `MixUp`, `CutMix` | `.mixup(forebay.Mixup(...))` | timm's `Mixup` semantics (Beta draws, soft `batch["target"]`), not v2's `MixUp` / `CutMix` classes; the local batch must be even |
+| `RandomAdjustSharpness`, `RandomPosterize`, `RandomSolarize`, `RandomEqualize`, `RandomAutocontrast` | only inside `forebay.RandAugment`'s timm op set | not standalone |
+| `RandAugment` (torchvision) | `forebay.RandAugment` | timm's `rand-m9-mstd0.5-inc1`, not torchvision's op set |
+| `AutoAugment`, `TrivialAugmentWide`, `AugMix` | none | `.map`, a kernel, or `.python` with the torchvision transform on CPU |
+| `RandomCrop`, `Pad`, `RandomPerspective`, `ElasticTransform`, `RandomIoUCrop`, `SanitizeBoundingBoxes` | none | `RandomScaleCrop` is scale-then-crop (RAFT's), not `RandomCrop`; boxes and points follow the geometry but are not clipped or dropped |
+| `Lambda`, custom `nn.Module` transform | `.map` (batch, torch) or `.kernel` (Triton) | [Custom kernels and .map](https://forebay.readthedocs.io/en/latest/guides/kernels/) |
+| timm `RandAugment('rand-m9-mstd0.5-inc1')` | `forebay.RandAugment(m=9, mstd=0.5)` | same, except bilinear only (timm picks bilinear or bicubic per op) |
+| timm `RandomErasing(mode='pixel')`, `Mixup` / `CutMix` | `forebay.RandomErasing(mode=forebay.EraseMode.PIXEL)`, `forebay.Mixup(...)` | same |
+| timm `Resize(crop_pct)` + `CenterCrop` (eval) | `crop=forebay.Crop.CENTER` | same region, up to the rounding above |
+| albumentations `HorizontalFlip`, `VerticalFlip`, `Affine` / `ShiftScaleRotate`, `ColorJitter`, `ToGray`, `GaussianBlur`, `Blur`, `RandomGamma`, `GaussNoise`, `CoarseDropout`, `Normalize` | `HFlip`, `VFlip`, `RandomAffine`, `ColorJitter`, `RandomGrayscale`, `GaussianBlur`, `BoxBlur`, `RandomGamma`, `RandomNoise`, `Occlude`, `Normalize` | closest, per op; `Blur` / `BoxBlur` reflect-101 as OpenCV |
+| albumentations masks, bboxes, keypoints (`additional_targets`) | `Pipeline.geometric` / `.augment(targets={col: forebay.Role...})` | masks (nearest), boxes, points, depth, flow and camera matrices follow the geometry by role |
+| albumentations anything else (`CLAHE`, `GridDistortion`, `MotionBlur`, `ImageCompression`, `RandomBrightnessContrast`, ...) | none | `ColorJitter(brightness=, contrast=)` is the nearest to `RandomBrightnessContrast`; the rest are a kernel or `.map` |
+
+Ops apply in one fixed order: geometric, `RandAugment`, colour, blur, noise, `Normalize`, erasing and
+occlusion. Listing them out of order is an error. A `Compose` that puts a colour op before a flip or an
+affine cannot be written that way, because the geometric op runs first. The [zoo](https://forebay.readthedocs.io/en/latest/examples/)
+pipelines are checked to deliver the same batches as their canonical loaders.
+
+## What has no forebay equivalent
+
+- **A `Dataset` object you index in Python at run time.** There is no `ds[i]`, no `random_split` over
+  objects, and no `ConcatDataset` of arbitrary classes. A dataset is a manifest built once. `.python` calls
+  your code per sample, but each sample must be addressable by a row of the manifest.
+- **`IterableDataset` and unbounded streams.** The plan needs the sample count and positions, so a source
+  is indexed first. WebDataset shards, TFRecord files and JSONL files are indexed in place
+  ([Getting data in](https://forebay.readthedocs.io/en/latest/guides/ingest/)). A generator that produces samples on the fly, or a stream of unknown
+  length, has no lane.
+- **Custom Python samplers and `batch_sampler`.** The order comes from the plan's arguments: the shuffle
+  mode, filters, weights, rules, units and windows. The plan is fixed ahead of the step, so a sampler that
+  needs state from the training loop, such as online hard example mining or curriculum learning by loss,
+  cannot steer it within an epoch. Between epochs it can: build each epoch's `Plan` with weights from what
+  the epoch before measured ([Sampling steered by training](https://forebay.readthedocs.io/en/latest/concepts/sampling/#sampling-steered-by-training)
+  has a working example), or update a filter or weights over [annotations](https://forebay.readthedocs.io/en/latest/guides/annotations/) between runs.
+- **`drop_last`.** Use `Plan(last=forebay.Last.DROP)` or `forebay.Last.PARTIAL`. The default carries the
+  last step into the next epoch ([above](https://forebay.readthedocs.io/en/latest/guides/migrate-pytorch/#samplers-shuffling-epochs)).
+- **Per-batch collate functions for built-in lanes**, `worker_init_fn`, `get_worker_info`, `timeout` and
+  `multiprocessing_context`. There are no worker processes.
+- **Ops not in the table.** These include `AutoAugment`, `TrivialAugment`, `AugMix`, elastic and optical
+  distortions, and 3D augmentation ops. Volumes come through [`.patches`](https://forebay.readthedocs.io/en/latest/guides/augment/#patches-3d) without
+  them.
+- **Arbitrary decoders.** The lanes decode JPEG, PNG, WebP, AVIF, FBZC, H.264, HEVC, AV1, FLAC, WAV, AAC and
+  raw tensors ([Getting data in](https://forebay.readthedocs.io/en/latest/guides/ingest/#blobs-codecs-and-kinds)). Other formats are `OPAQUE` bytes for
+  `.python`.
+- **Sharing a loaded dataset between runs.** Pipelines share nothing in memory, so two pipelines over one
+  dataset each read and decode it
+  ([Choosing settings](https://forebay.readthedocs.io/en/latest/concepts/performance/#several-models-or-experiments-per-gpu)).
