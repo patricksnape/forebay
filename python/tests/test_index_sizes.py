@@ -1,6 +1,7 @@
 """index.files / index.table record local images' width and height from their headers, so batches report crops."""
 import io
 import os
+import pathlib
 
 import numpy as np
 from PIL import Image
@@ -23,7 +24,7 @@ def test_index_files_records_image_sizes(tmp_path):
     forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "**" / "*.*"), label="parent")
     ds = forebay.Dataset(str(tmp_path / "ds"))
     attrs = forebay.Pipeline(forebay.Plan(ds)).attributes()
-    keys = [os.path.relpath(k, tmp_path / "img") for k in forebay.row_keys(ds)]
+    keys = [pathlib.Path(os.path.relpath(k, tmp_path / "img")).as_posix() for k in forebay.row_keys(ds)]  # (any OS)
     assert [(int(w), int(h)) for w, h in zip(attrs["width"], attrs["height"])] == [sizes[k] for k in keys]
     # The crop box each sample drew, inside its source image, and the flip.
     _, b = next(iter(forebay.Pipeline(forebay.Plan(ds, batch=4, seed=0)).image(size=16).to_numpy()))
