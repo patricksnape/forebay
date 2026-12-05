@@ -33,6 +33,9 @@ measurement invented is worse than none: it gets kept.
 - **Synchronise.** Wait for the device before reading the clock (`torch.cuda.synchronize()`), or asynchronous
   copies look free.
 - **Repeat.** Three runs and the median; report the spread. One run is an anecdote.
+- **Interleave on a shared machine.** When other jobs come and go, run the configurations in turn (baseline, A, B,
+  baseline, A, B, ...) rather than all repeats of one then the next, so drift hits every configuration alike, and
+  include the baseline in every round. Report the other load you saw.
 - **Long enough to see the steady state.** A pipeline that slows down after its look-ahead fills, or across an
   epoch boundary, shows it only in a run longer than one epoch of a small dataset.
 

@@ -32,6 +32,9 @@ report = pipe.explain()                          # verdict, where the wait went,
 - `True`: the loop waited for data. Read the summary (delivered rate, decode-thread utilisation, where the wait
   went) and the findings, which are ordered by estimated gain and capped at the ceiling.
 
+Call `ceiling` and `explain` on the **same pipeline object**: `explain()` caps its findings at the ceiling
+measured on that object, and prints "ceiling: not measured" for any other.
+
 Read the verdict against the ceiling. The summary's wait share counts asynchronous GPU work as waiting, so with a
 CUDA training step it overstates the loader's share; "the loader delivers 66% of the ceiling" is the number that
 decides. `explain()` on a loader-alone loop makes everything look loader-bound: use that only to compare
@@ -46,9 +49,9 @@ own.
 
 | Tier | What stays the same | What may change | Levers | Check |
 |---|---|---|---|---|
-| **0. Identical** | every batch, bit for bit | nothing | `forebay.tune` (threads, look-ahead, staging, IO), cores per GPU and pinning, process layout | rows step by step |
-| **1. Same samples, correct pixels** | which samples, labels, targets and augmentation draws | pixels, by about a level (decoder, resize filter, re-encode at training resolution) | GPU or hardware JPEG decode, reduced-scale decode, resize device and filter, lossless (FBZC) or lossy priming at training resolution | evaluation pixels per source row: mean about 1 level, PSNR above 35-40 dB; labels exact |
-| **2. Same dataset and distribution** | the dataset, coverage per epoch, label distribution, augmentation distribution | the sample sequence and which samples share a batch, to read fewer and larger ranges | primed read order and block reads, `forebay.Runs(k)`, `forebay.Blocks(b, w)`, `forebay.Window(...)` plans, keyframe-aligned video clips | coverage per epoch, per-batch label mix, `tradeoffs()` |
+| **0. Identical** | every batch, bit for bit | nothing | `forebay.tune` (threads, look-ahead, staging, IO), `loader.prefetch` (map stages on helper threads), cores per GPU and pinning, process layout | rows step by step |
+| **1. Same samples, correct pixels** | which samples, labels, targets and augmentation draws | pixels, by about a level (decoder, resize filter) | GPU or hardware JPEG decode, reduced-scale decode, resize device and filter | evaluation pixels per source row: mean about 1 level, PSNR above 40 dB; labels exact |
+| **2. Same dataset and distribution** | the dataset, coverage per epoch, label distribution, augmentation distribution | the sample sequence and which samples share a batch; for priming also pixels (re-encode and resize) | priming at training resolution (stored in read order), `forebay.Runs(k)`, `forebay.Blocks(b, w)`, `forebay.Window(...)` plans, keyframe-aligned video clips | coverage per epoch, per-batch label mix, `tradeoffs()`; for priming also pixels per source row |
 | **3. Different training** | nothing guaranteed | resolution, augmentation strength, which samples are used | lower resolution, fewer ops, subsampling | not a loader optimization: only on the user's explicit decision |
 
 Ask which tiers are allowed when the request does not say. "Without changing what it trains on" usually allows
@@ -95,8 +98,17 @@ One change at a time, re-measured, checked for its tier.
   pipe = make_pipeline().to_torch("cuda:0", tuning=forebay.Tuning.load("tuning-gpu0.json"))
   ```
   Tune with the output device; tuning a device-less pipeline measures the CPU path and its choices slow the GPU
-  path. It runs about 25 short trials (about 4 minutes on a desktop) with no progress output, and its own gains
-  come from short trial pairs: on a shared machine a +27% "gain" re-measured at +0.6%. Re-measure before keeping.
+  path. It runs about 25 short trials (about 4 minutes on a desktop) with no progress output. It measures the
+  loader alone, without your step, and its gains come from short trial pairs: on a shared machine a +27% "gain"
+  re-measured at +0.6%. Re-measure with the step before keeping. When it keeps the defaults, that is a result:
+  report the rung as "defaults confirmed".
+- **Map stages on the training thread.** When `explain()` says "Map stages take N% of the loop's wait", the
+  stages after the lanes run on the training loop's thread. `forebay.tuning.Loader(prefetch=2)` runs them on
+  helper threads, 2 batches ahead, with identical batches. GPU pipelines whose stages are all forebay's own
+  (`.augment`, `.mixup`, `.mosaic`, ...) do this by default from forebay 0.1.0 (it took ImageNet-500 with
+  RandAugment from 12.0k to 15.0k images/s with the step on an RTX 2060 SUPER; earlier releases ran them inline);
+  a user `.map` stays inline unless you set `prefetch`, so check that the function is safe to run on another
+  thread first. `forebay.tune` does not sweep `prefetch`: try 0, 2 and 4 by hand.
 - **Your own stages.** A `.python(fn)` stage is limited by the GIL, and `.map` by what it runs; `explain()` says
   when. Move the work to a built-in op, `.augment`, or a Triton `.kernel` (same results, by construction or by a
   check against the old stage).
@@ -111,35 +123,42 @@ One change at a time, re-measured, checked for its tier.
   `forebay.capabilities()` lists `HARDWARE` for the GPU (A100, H100 and similar). On a GPU without one it cost 43%
   and peaked at 7 GB of VRAM. `forebay.Jpeg.GPU` is nvJPEG on any GPU; on small GPUs it can be slower than the
   CPU decode: measure. The default CPU path already decodes large crops at a reduced DCT scale (`dct_scaling`).
-- **Priming at training resolution.** `forebay.prime_for` re-encodes the data at the size the pipeline needs, which
-  cuts decode work when the sources are much larger than the training resolution, or expensive to decode (PNG,
-  AVIF, long-GOP video):
-  ```python
-  report = forebay.prime_for(pipe, "data/primed")     # measures the codec, verifies samples, writes, publishes
-  print(report.text())                                # sizes, chosen codecs, verification PSNR
-  fast = report.pipeline                              # later runs: forebay.priming.primed_pipeline(pipe, "data/primed")
-  ```
-  Check first whether it can pay: if the median short side is already near the primed size (ImageNet's is about
-  374 px, against about 320 for 224 px crops), the copy saves little and is as large as the source (+7.6% there).
-  `prime_for(pipe, out, dry_run=True)` estimates the size without writing, after a few minutes of codec
-  measurement. Priming 150k images took about 6 minutes on 12 cores; the copy should fit in the page cache.
-  Re-tune on the primed pipeline: the bottleneck moves. Lossless FBZC (`codec=forebay.Codec.FBZC`, then
-  `.image(format=forebay.ImageFormat.FBZC)`) keeps pixels exact apart from the area resize and moves decode to the
-  GPU, at a larger size. **A primed pipeline also changes the sample sequence** (tier 2, below): rows are stored
-  in read order and the plan shuffles them again. Check it as both tiers, matching rows with
-  `forebay.source_rows(fast)`.
+- **Resize device.** `resize=forebay.Resize.AUTO` (the default) already resizes on the GPU; `Resize.CPU` moves it
+  to the decode threads, which costs throughput when they are busy (-20% on ImageNet-500). Measure it only when the
+  GPU is the limit.
 - **Video.** `decode=forebay.VideoDecode.HYBRID` adds CPU decoders when NVDEC is busy and cores are idle;
   `forebay.tuning.Video(sessions=)` sets NVDEC sessions (default one per engine). Both are tier 0 for which frames
   arrive and tier 1 for their pixels.
 
 ### Tier 2: same dataset and distribution, fewer and larger reads
 
-These pay most over an object store, a network filesystem, or data larger than RAM, where each request costs
-milliseconds; on a warm local page cache they gain little. Compare candidates with `pipe.tradeoffs()` first.
+Priming pays wherever decode is expensive. The read-pattern levers (runs, blocks, windows) pay over an object
+store, a network filesystem, or data larger than RAM, where each request costs milliseconds; on a warm local page
+cache they gain little, and on data indexed in place as one file per sample they gain nothing (each file is its
+own read whatever the order: `tradeoffs()` shows 1.0 requests per sample for every candidate). Compare candidates
+with `pipe.tradeoffs()` first.
 
-- **Primed read order.** A primed dataset is stored in the order the plan reads it, so a shuffled epoch becomes
-  long sequential reads (`primed_pipeline(..., reads=forebay.Reads.BLOCKS)`, which `prime_for` chooses when it
-  pays; `forebay.Reads.ITEMS` reads item by item).
+- **Priming at training resolution.** `forebay.prime_for` re-encodes the data at the size the pipeline needs and
+  stores it in the order the plan reads it, which cuts decode work when the sources are much larger than the
+  training resolution or expensive to decode (PNG, AVIF, long-GOP video), and turns many small reads into a few
+  long ones:
+  ```python
+  report = forebay.prime_for(pipe, "data/primed")     # measures the codec, verifies samples, writes, publishes
+  print(report.text())                                # sizes, chosen codecs, verification PSNR
+  fast = report.pipeline                              # later runs: forebay.priming.primed_pipeline(pipe, "data/primed")
+  ```
+  Estimate before priming: compare the sources' median short side with the primed size (about 1.43x the output
+  side for random crops, so about 320 px for 224 px crops). ImageNet's median is about 374 px, so its copy is as
+  large as the source and gained +5 to +8% with the step; sources several times the training size gain far more.
+  A `dry_run=True` measures codecs first and takes nearly as long as priming itself (minutes for 150k images), so
+  use it for size on large datasets, not as a quick check. The copy should fit in the page cache.
+  `prime_for` chooses item or block reads by measuring without your step; with the step, item reads won on
+  ImageNet-500 (12.6k against 12.4k): try both with `primed_pipeline(pipe, out, reads=forebay.Reads.ITEMS)` and
+  `forebay.Reads.BLOCKS`. Re-tune on the primed pipeline. It changes pixels (re-encode, and an area resize before
+  the pipeline's own resize: about 2 levels and 37 dB for JPEG q95) and the sample sequence; check both
+  (fidelity.md), matching rows with `forebay.source_rows(fast)`. Lossless FBZC (`codec=forebay.Codec.FBZC`, then
+  `.image(format=forebay.ImageFormat.FBZC)`) keeps pixels exact apart from the area resize and moves decode to the
+  GPU, at a larger size.
 - **`Plan(shuffle=forebay.Runs(k))`** reads `k` neighbouring rows per request; **`forebay.Blocks(b, w)`** reads
   blocks of `b` rows and mixes `w` of them per batch. Batches hold neighbours, so on data stored in class or video
   order the per-batch label mix narrows: check it (fidelity.md) and prefer a primed copy, which is stored in a

@@ -20,39 +20,48 @@ assert rows(baseline) == rows(candidate)   # the same rows, step by step
 
 ## Tier 1: same samples, pixels correct but not bit-exact
 
-Decoder placement (`jpeg=`, `resize=`, `dct_scaling=`, `interpolation=`) and the re-encode of priming change pixels
-slightly. Compare the **evaluation path** (no random ops) image by image, matched by source row, against the
-baseline:
+Decoder placement (`jpeg=`, `resize=`, `dct_scaling=`, `interpolation=`) changes pixels slightly, and priming
+re-encodes and resizes them. Compare the **evaluation path** (no random ops) image by image, matched by source row:
 
 ```python
 import numpy as np
 
-def eval_images(pipe_fn, source_rows=None, batches=8):
-    """{source row: image} from a deterministic pipeline: shuffle off, centre crop, no random ops."""
-    pipe = pipe_fn()
+import forebay
+
+def eval_images(pipe, source_rows=None, batches=8):
+    """{source row: float image} from a deterministic pipeline: shuffle off, centre crop, no random ops."""
     out, it = {}, iter(pipe)
     for _ in range(batches):
         _, b = next(it)
-        for i, r in enumerate(b["row"]):
-            key = int(source_rows[r]) if source_rows is not None else int(r)
-            out[key] = np.asarray(b["image"][i].float().cpu() if hasattr(b["image"], "cpu") else b["image"][i],
-                                  np.float32)
+        img = b["image"].float().cpu().numpy() if hasattr(b["image"], "cpu") else np.asarray(b["image"], np.float32)
+        for i, r in enumerate(b["row"]):          # (b["row"] is a list of ints)
+            out[int(source_rows[r]) if source_rows is not None else int(r)] = img[i]
     it.close()
     return out
 
-base = eval_images(make_eval_baseline)
-cand = eval_images(make_eval_candidate, forebay.source_rows(primed))   # source_rows only for a primed dataset
-common = base.keys() & cand.keys()
-d = np.array([np.abs(base[k] - cand[k]).mean() for k in common])          # in the images' own units
+def levels(a, b):
+    """Mean and worst-image absolute difference, and the worst PSNR, in the images' own units (0-255 for uint8)."""
+    keys = sorted(a.keys() & b.keys())
+    d = np.array([np.abs(a[k] - b[k]).mean() for k in keys])
+    mse = np.array([((a[k] - b[k]) ** 2).mean() for k in keys])
+    return {"images": len(keys), "mean": float(d.mean()), "worst": float(d.max()),
+            "min_psnr_db": float(10 * np.log10(255 ** 2 / max(mse.max(), 1e-12)))}
+
+# A primed pipeline with shuffle off reads primed rows 0..N, which map to scattered source rows: build the
+# baseline over exactly those source rows (Plan(rows=...)), so the two sets overlap.
+src = forebay.source_rows(primed)                       # primed row -> source row
+cand = eval_images(primed_eval, src)                    # primed_eval: the eval pipeline on the primed dataset
+base = eval_images(make_eval(rows=sorted(cand)))        # make_eval(rows=): the baseline eval pipeline over those rows
+print(levels(base, cand))
 ```
 
-Convert to 0-255 levels (multiply by the `Normalize` std times 255 if the batch is normalised) and report the
-mean, the worst image, and the PSNR. Good results: mean about 1 level or less, PSNR above 40 dB for decoder
-choices; above 35-40 dB for a lossy prime at training resolution (`prime_for`'s `report.text()` prints its own
-PSNR on verification samples). Labels must match exactly per source row.
-
-If the change is large or the PSNR low, look at the worst image: a shifted crop, a wrong channel order or a
-missing normalisation is a bug, not a trade-off.
+Read the numbers against the baseline's own decoder spread: compare the baseline's default decode path with its
+CPU path (`dct_scaling=False, resize=forebay.Resize.CPU`) the same way. That gap, about 1 level and above 40 dB,
+is the scale of "correct but not bit-exact". A decoder choice should land within it. A prime adds a re-encode
+and a second resize (area to the primed size, then the pipeline's own): about 2 levels and 37 dB for JPEG
+quality 95 on ImageNet, with single images near 28 dB. Look at any image below 25 dB, or a mean above about 3
+levels: a shifted crop, a wrong channel order or a missing normalisation is a bug, not a trade-off. Labels must
+match exactly per source row.
 
 ## Tier 2: same dataset and distribution, different sample sequence
 
