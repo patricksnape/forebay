@@ -20,6 +20,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- A GPU pipeline whose map stages are all forebay's own (`.augment`, `.geometric`, `.mixup`, `.mosaic`,
+  `.heatmaps`, `.kernel`) produces 2 batches ahead on helper threads by default, so the stages' kernel launches
+  leave the training loop's thread. ImageNet-500 with RandAugment, Normalize and RandomErasing and a small model on
+  an RTX 2060 SUPER: 12.0k to 15.0k images/s with the training step, the batches bit-identical. A user `.map` still
+  runs inline unless `forebay.tuning.Loader(prefetch=)` says otherwise.
 - Video indexing (`forebay.index.files`, folder sources indexed on the fly) reads each file's packets in-process
   with the FFmpeg libraries the wheel bundles, instead of running the `ffprobe` program: indexing a video no
   longer fails when `ffprobe` is not installed. The indexes are byte-identical to ffprobe's on 44 test files

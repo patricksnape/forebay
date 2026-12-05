@@ -323,7 +323,7 @@ when the stage takes a third of the wait. The table lists every message the code
 | finding (kind) | lane | means | fix |
 |---|---|---|---|
 | Measure this machine's IO knobs (forebay.tune) (speed) | all | the loop waits and the knobs are at their defaults | [`forebay.tune`](https://forebay.readthedocs.io/en/latest/concepts/tuning/) |
-| Map stages take N% of the loop's wait (speed) | all | `.map`, `.augment` or `.text` host time on the consumer's thread | fewer, larger stages; per-sample Python out of `.map`; tokenizer processes (`forebay.tuning.Text(workers=)`); [Custom kernels](https://forebay.readthedocs.io/en/latest/guides/kernels/) |
+| Map stages take N% of the loop's wait (speed) | all | `.map`, `.augment` or `.text` host time on the consumer's thread | run them on helper threads with `forebay.tuning.Loader(prefetch=2)` (identical batches; a `.map` function must be thread-safe); fewer, larger stages; per-sample Python out of `.map`; tokenizer processes (`forebay.tuning.Text(workers=)`); [Custom kernels](https://forebay.readthedocs.io/en/latest/guides/kernels/) |
 | This pipeline runs on the CPU (cost) | all | no CUDA device was asked for | `.to_torch("cuda")` if there is a GPU |
 | Use more decode threads (threads=N) (speed) | image, audio | the decode threads are busy while the loop waits, and cores are free | `forebay.tuning.Loader(threads=N)`, `forebay.tune` |
 | Image decode is CPU-bound / Audio decode is CPU-bound (cost) | image, audio | every hardware thread is busy decoding | [prime](https://forebay.readthedocs.io/en/latest/concepts/priming/) at the training size; `jpeg=GPU`; PCM instead of FLAC (about 10x cheaper to decode, for 2x the bytes); more cores |

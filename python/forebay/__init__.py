@@ -2029,7 +2029,7 @@ class Pipeline:
         """Batches produced (and mapped) ahead on helper threads.
 
         to_torch(prefetch=) when set, else 2 without map
-        stages or when a map stage does GIL-free host work (e.g. .text with forebay.Tokenizer: ~8 ms per batch of 256 in
+        stages, with only forebay's own stages on a device pipeline, or when a map stage does GIL-free host work (e.g. .text with forebay.Tokenizer: ~8 ms per batch of 256 in
         Rust, then off the consumer's path; CLIP primed: inline 11.7k/s, 1 ahead 12.5k, 2 ahead
         12.9k = open_clip's tokenizer in 4 processes, 3 ahead 12.6k), else 0 (Python stages hold the
         GIL: a helper thread gained 0-3%)."""
@@ -2040,7 +2040,24 @@ class Pipeline:
             # issued off the training loop's thread (A100, ResNet-18: issued inline they waited for the loop's
             # per-step host syncs and the batch upload ran after each step instead of during it, +17% per step).
             return 2
-        return 2 if any(getattr(f, "host_work", False) for f in self._maps) else 0
+        if any(getattr(f, "host_work", False) for f in self._maps):
+            return 2
+        # Only forebay's own stages on a device pipeline: their work is kernel launches, so a helper thread takes it
+        # off the training loop (ImageNet-500, .augment RandAugment + Normalize + RandomErasing, ResNet-style step on
+        # an RTX 2060 SUPER: 12.0k inline, 15.0k with 2 ahead). A user .map keeps running inline: its Python holds the
+        # GIL, and it may not expect another thread.
+        from forebay.augment import Augment
+        from forebay.geometric import Geometric
+        from forebay.heatmap import HeatmapStage
+        from forebay.kernel import KernelStage
+        from forebay.mixup import MixupStage
+        from forebay.mosaic import MosaicStage
+        from forebay.offsets import Offsets
+
+        builtin = (Geometric, Augment, Offsets, MosaicStage, KernelStage, HeatmapStage, MixupStage)
+        if self._device is not None and all(isinstance(f, builtin) for f in self._maps):
+            return 2
+        return 0
 
     def _pipelined(self, make_src: Callable[[Pipeline], _Gen]) -> _Gen:
         """The batches of make_src(pipeline) after the map stages (if any), produced ahead when _prefetch > 0.
