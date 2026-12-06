@@ -16,7 +16,8 @@ All notable changes to forebay are recorded here. The format follows
 - A Claude Code plugin with two skills, installed with `/plugin install forebay --marketplace patricksnape/forebay`:
   `convert-loader` turns an existing loader into a forebay pipeline and proves the two deliver the same data, and
   `optimize-loader` speeds a forebay pipeline up by measurement. `AGENTS.md` guides any coding agent, both for
-  using forebay and for working on it.
+  using forebay and for working on it. The [Coding agents](https://forebay.readthedocs.io/en/latest/guides/agents/)
+  guide describes what each skill does, what it hands back and what to check.
 
 ### Changed
 

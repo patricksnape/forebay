@@ -13,3 +13,5 @@ If a trainer manages placement or sharding for you, check the
 2. [Read your first batch](first-pipeline.md) from a folder of JPEG images. The example runs on the CPU with NumPy and includes a PyTorch variant for CUDA.
 3. [Choose an output](outputs.md) for PyTorch, JAX, NumPy or a DLPack consumer.
 4. [Train a model](../examples/train.md) with separate training and evaluation pipelines, then resume from a checkpoint.
+
+To move an existing loader to forebay with a coding agent, see [Coding agents](../guides/agents.md).

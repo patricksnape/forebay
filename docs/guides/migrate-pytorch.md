@@ -8,7 +8,8 @@ forebay keeps the same three jobs but splits them differently. The [`Dataset`][f
 manifest of where every sample's bytes are. The [`Plan`][forebay.Plan] decides every step's items ahead of
 time. The [`Pipeline`][forebay.Pipeline] decodes and augments whole batches on native threads. This page
 maps each piece of the torch version to its forebay counterpart, runs both on the same toy data, and lists
-what has no counterpart.
+what has no counterpart. A coding agent can do the conversion for you and check the result: see
+[Coding agents](agents.md).
 
 | torch | forebay |
 |---|---|
