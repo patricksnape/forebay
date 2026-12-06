@@ -155,5 +155,6 @@ repeated on the A100 machine.
   setting `remote_window`, the part size and one IO thread. Video is NVDEC-bound, at 114/s on S3, the same
   as local. As `explain` says, the lever is fewer, larger reads. Images with a global shuffle run at
   2,387/s, and with `shuffle=forebay.Runs(64)` at 7,828/s, against local defaults of 7.4-9.4k/s. Priming in
-  plan order brings the cost to 0.02-0.04 GETs per sample. Real S3, with its TLS CPU cost per GB and
+  plan order brings the cost to 0.02-0.04 GETs per sample. [Choosing settings](../concepts/performance.md#object-store-s3)
+  compares every read shape with a training step. Real S3, with its TLS CPU cost per GB and
   per-prefix request limits, has not been measured.

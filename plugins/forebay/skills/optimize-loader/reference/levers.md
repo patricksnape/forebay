@@ -91,35 +91,50 @@ in `tradeoffs()`. On the 256-image toy pack, a global order read 6.2 MB for 1.5 
 ## Object store (S3)
 
 Each GET has a latency and a price, so the number of requests, not the bandwidth, sets the read rate. A
-global shuffle of small objects is the worst case. On ImageNet read from S3 with 20 ms of added latency
-(local rustfs plus `netem`, no TLS, on the desktop), at batch 256:
+global shuffle of small objects is the worst case. On the ImageNet-500 validation set (50,000 JPEGs in a Lance
+dataset, stored in a random order) read from S3 with 20 ms of added latency (local rustfs plus `netem`, no TLS),
+on the desktop (12 cores, RTX 2060 SUPER, other jobs running), at batch 256 with a small training step, measured by
+`bench/io/read_shapes.py`:
 
-| shuffle | images/s |
-|---|---|
-| global | 2,295 to 2,387 |
-| `forebay.Blocks(64, 16)` | 7,150 |
-| `forebay.Runs(64)` (about 32x fewer GETs) | 7,828 to 8,514 |
-| same pipeline, local files | 7.4 to 9.4k |
+| read shape | images/s | requests per sample |
+|---|---|---|
+| global shuffle | 1,970 | 0.97 |
+| `forebay.Runs(16)`, `Runs(64)`, `Runs(256)` | 4,323, 4,710, 4,651 | 0.28, 0.22, 0.21 |
+| `forebay.Blocks(64, 16)` | 4,917 | 0.17 |
+| `forebay.Blocks(256, 16)` | 2,837 | 0.60 |
+| `forebay.Blocks(256, 16)`, `read_arena_mb=1024` | 4,703 | 0.17 |
+| `forebay.Window(reuse=1, pool_mb=256, block_mb=)` 2, 8, 32 MB | 7,572, 8,188, 8,586 | 0.051, 0.013, 0.008 |
+| `forebay.prime_for` copy on the same store, `reads=forebay.Reads.BLOCKS` | 9,893 to 10,056 | 0.007 |
+| `forebay.prime_for` copy, `reads=forebay.Reads.ITEMS` | 2,015 to 2,021 | 0.90 to 0.97 |
+
+Every shape kept the batch mix of a global shuffle (the largest class held 1.2% of a batch), because the stored
+order is random.
 
 The levers, in order:
 
-1. **Fewer, larger reads.** If the stored order is random, as `build_pack` and `prime_for` write it, use
-   `Plan(shuffle=forebay.Runs(64))` or `forebay.Blocks(b, w)`. Use a window plan if you oversample or need
-   batch rules over remote data. A dataset ingested in source order has a meaningful stored order (by
-   class, speaker or video), and runs would batch near-duplicates. Prime it instead, which keeps the
-   shuffle.
-2. **Pack small objects.** One object per image is one GET per image, whatever the shuffle. Write the data
-   as a packed dataset or index WebDataset shards ([Getting data in](https://forebay.readthedocs.io/en/latest/guides/ingest/)). `forebay.prime_for`
-   can write `s3://` outputs.
-3. **See the cost before paying it.** `pipe.tradeoffs()` lists each candidate plan's GETs per sample, its
-   estimated rate, its `$/epoch` at S3 request prices, and the diversity you give up. S3 sustains about
-   5,500 GETs per prefix per second before throttling, and `explain` warns when the rate nears that.
-4. **IO knobs for the store.** These are `io.io_limit` (concurrent requests), `tensor.remote_window` and
+1. **Fewer, larger reads.** If the stored order is random, as `build_pack` and `prime_for` write it, a window
+   plan reads the fewest requests: `Plan(window=forebay.Window(reuse=1, pool_mb=256, block_mb=8))`.
+   `forebay.Runs(k)` and `forebay.Blocks(b, w)` are a smaller step. A block shuffle merges the reads of the
+   batches that share its window, up to a quarter of the read arena: keep `b x w x` the mean item size under
+   `read_arena_mb / 4` (256 MiB by default), or raise `forebay.tuning.Image(read_arena_mb=)`. A dataset
+   ingested in source order has a meaningful stored order (by class, speaker or video), and runs would batch
+   near-duplicates. Prime it instead, which keeps the shuffle.
+2. **Prime onto the store.** `forebay.prime_for(pipe, "s3://...")` writes a copy in the order the plan reads it
+   and measures its codec on the store itself. Read it with `reads=forebay.Reads.BLOCKS`: item reads keep one
+   request per sample. `group_rows` from 16 to 256 made no difference.
+3. **Pack small objects.** One object per image is one GET per image, whatever the shuffle. Write the data
+   as a packed dataset or index WebDataset shards ([Getting data in](https://forebay.readthedocs.io/en/latest/guides/ingest/)).
+4. **See the cost before paying it.** `pipe.tradeoffs()` lists each candidate plan's GETs per sample, its
+   estimated rate, its `$/epoch` at S3 request prices, and the diversity you give up. It ranked the shapes above
+   in the measured order but estimated rates 1.1 to 2 times too high; measure the best few with the training
+   step. S3 sustains about 5,500 GETs per prefix per second before throttling, and `explain` warns when the
+   rate nears that.
+5. **IO knobs for the store.** These are `io.io_limit` (concurrent requests), `tensor.remote_window` and
    `tensor.remote_staged_mb` (tensor lane; size them to latency x bandwidth), `io.part_mb`, and
    `io.max_inflight_mb` (about bandwidth x round trip). Over a 20 ms store, `forebay.tune` found +3 to
    +23 % on the tensor lane, from `remote_window`, the part size and one IO thread. Tune against the real
    store: by default the model assumes 25 ms and 64 streams for `s3://`.
-5. **Tensors and many small values** are read item by item, and runs, blocks and priming do not merge them.
+6. **Tensors and many small values** are read item by item, and runs, blocks and priming do not merge them.
    Store several items per row, so that one GET serves several.
 
 These numbers come only from a local S3-compatible store with added latency. They leave out the CPU cost of

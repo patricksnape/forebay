@@ -170,10 +170,11 @@ Every number is a pure function of the spec, so the curve can be recomputed at a
 epoch of the primed set costs 0.039 GETs per sample with 7.4x over-read, while any window plan costs 0.004
 with none. The model puts them at 52k and 480k samples per second.
 
-That is a model of IO over 8 planned steps of a toy set, not a measurement. The zoo's S3 runs give the real
-numbers: on local rustfs with 20 ms of added latency, `shuffle=forebay.Runs(64)` delivered 7,828/s against
-2,387/s with a global shuffle ([Performance](../performance/index.md)). Diversity is the price of the
-cheaper plans, and the table is how you see it.
+That is a model of IO over 8 planned steps of a toy set, not a measurement. Measured on ImageNet over a local
+S3 store with 20 ms of added latency, a window plan delivered 8,188/s and a global shuffle 1,970/s; the model
+ranked the plans in that order and put their rates 1.1 to 2 times too high
+([Choosing settings](performance.md#object-store-s3)). Diversity is the price of the cheaper plans, and the table
+is how you see it.
 
 ## trace and debug
 

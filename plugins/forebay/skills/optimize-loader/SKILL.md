@@ -153,8 +153,10 @@ with `pipe.tradeoffs()` first.
   A `dry_run=True` measures codecs first and takes nearly as long as priming itself (minutes for 150k images), so
   use it for size on large datasets, not as a quick check. The copy should fit in the page cache.
   `prime_for` chooses item or block reads by measuring without your step; with the step, item reads won on
-  ImageNet-500 (12.6k against 12.4k): try both with `primed_pipeline(pipe, out, reads=forebay.Reads.ITEMS)` and
-  `forebay.Reads.BLOCKS`. Re-tune on the primed pipeline. It changes pixels (re-encode, and an area resize before
+  ImageNet-500 from the local page cache (12.6k against 12.4k), and block reads won five times over from S3 (10.0k
+  against 2.0k): try both with `primed_pipeline(pipe, out, reads=forebay.Reads.ITEMS)` and
+  `forebay.Reads.BLOCKS`. For an object store, prime onto the store itself (`prime_for(pipe, "s3://...")`): the
+  codec is then measured where it is read. Re-tune on the primed pipeline. It changes pixels (re-encode, and an area resize before
   the pipeline's own resize: about 2 levels and 37 dB for JPEG q95) and the sample sequence; check both
   (fidelity.md), matching rows with `forebay.source_rows(fast)`. Lossless FBZC (`codec=forebay.Codec.FBZC`, then
   `.image(format=forebay.ImageFormat.FBZC)`) keeps pixels exact apart from the area resize and moves decode to the
@@ -162,9 +164,20 @@ with `pipe.tradeoffs()` first.
 - **`Plan(shuffle=forebay.Runs(k))`** reads `k` neighbouring rows per request; **`forebay.Blocks(b, w)`** reads
   blocks of `b` rows and mixes `w` of them per batch. Batches hold neighbours, so on data stored in class or video
   order the per-batch label mix narrows: check it (fidelity.md) and prefer a primed copy, which is stored in a
-  shuffled order, or a smaller `k` / `b`.
+  shuffled order, or a smaller `k` / `b`. A block shuffle merges reads only up to a quarter of the read arena:
+  keep `b x w x` the mean item size under `read_arena_mb / 4` (256 MiB by default) or raise
+  `forebay.tuning.Image(read_arena_mb=)`. Past it, `Blocks(256, 16)` on ImageNet fell from 4.9k to 2.8k/s.
 - **Window plans** (`Plan(window=forebay.Window(reuse=, pool_mb=, block_mb=))`) read blocks into a resident pool
-  and serve several uses from one read, for oversampled data and rules over remote data.
+  and serve several uses from one read, for oversampled data and rules over remote data. On data stored in a
+  random order they read the fewest requests of any in-place plan: `Window(reuse=1, pool_mb=256, block_mb=8)`
+  ran ImageNet from S3 at 4x a global shuffle with the same batch mix.
+- **Sweep the read shape on a slow store.** The sizes matter and `tradeoffs()` only ranks them (its rates ran 1.1
+  to 2 times high over S3). Shortlist 3 or 4 candidates with it, then measure each with the training step, in
+  interleaved rounds (benchmarking.md), next to its requests per sample (`pipe.stats()["io"]`) and its batch mix
+  (fidelity.md): window plans with `block_mb` 2, 8 and 32; `Runs(64)`; `Blocks(64, 16)`; a primed copy read in
+  blocks. `bench/io/read_shapes.py` in the forebay repository runs this whole sweep; on ImageNet over S3 with 20 ms
+  it measured global 2.0k, runs 4.3 to 4.7k, `Blocks(64, 16)` 4.9k, windows 7.6 to 8.6k, and a primed copy read
+  in blocks 10.0k samples/s (any `group_rows` from 16 to 256).
 - **Video clips aligned to keyframes** (`.video(..., align=forebay.Align.KEYFRAME)`) skip decoding up to a
   keyframe; clip starts move by up to one GOP (prime with a short GOP to make that small).
 
