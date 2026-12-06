@@ -201,7 +201,7 @@ class PrimeKwargs(TypedDict, total=False):
 
     columns: Sequence[str]
     group_rows: int
-    file_mb: int
+    file_mb: int | None
     dry_run: bool
     endpoint: str
     rows: Iterable[int]
@@ -362,7 +362,7 @@ def _image_job(data: bytes, spec: Image, role: Role) -> tuple[bytes, dict[str, i
 
 def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequence[int] | NDArray | Pipeline" = PrimeOrder.STORAGE,
          columns: Sequence[str] | None = None, transcode: "Mapping[str, Image | Video] | None" = None,
-         group_rows: int = 64, file_mb: int = 1024, dry_run: bool = False, endpoint: str | None = None,
+         group_rows: int = 64, file_mb: int | None = None, dry_run: bool = False, endpoint: str | None = None,
          rows: Iterable[int] | None = None,
          tmpdir: str | None = None, verify: int = 0, workers: int | None = None, passes: int | None = None, *,
          _shard_only: bool = False) -> PrimeReport:
@@ -399,7 +399,8 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
         group_rows: The rows per row group, whose values of each column form one contiguous range. Match it to
             the plan's read unit: `b` for `forebay.Blocks(b)`, or 1 when each row is read on its own.
             `prime_for` sets it for you.
-        file_mb: The target size of each media file, in MiB. A file always ends on a row group boundary.
+        file_mb: The target size of each media file, in MiB. A file always ends on a row group boundary. `None`:
+            1024 for a local output, 256 for an object store, where each file is held in memory while it uploads.
         dry_run: Return the cost report (rows, unique blobs, bytes against the source, duplication, and the
             estimated output size: `PrimeReport.estimated_stored_bytes`) and write nothing. The estimate
             transcodes a sample of each transcoded image column.
@@ -427,6 +428,8 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
         ValueError: `order` is not a permutation or a known column, a `forebay.Image` targets a column that is
             not an image or mask, a video column has no media index, or `out` is a URL.
     """
+    if file_mb is None:  # (a file is built in memory before it is written; on a store it is also held while it uploads)
+        file_mb = 256 if "://" in out and not out.startswith("file://") else 1024
     out = location(out)
     from forebay import Pipeline
     from forebay.gop import Video, choose_gop, choose_per_video
@@ -975,7 +978,53 @@ def _lossy_columns(pipe: "Pipeline") -> set[str]:
     if not cols:
         return set()
     ks = kinds(pipe.plan.source)
-    return {c for c in cols if c in ks and ks[c].codec in (Codec.JPEG, Codec.AVIF, Codec.WEBP)}
+    lossy = (Codec.JPEG, Codec.AVIF, Codec.WEBP)
+    known = {c for c in cols if c in ks and ks[c].codec not in (Codec.OPAQUE, Codec.AUTO)}
+    out = {c for c in known if ks[c].codec in lossy}
+    unknown = [c for c in cols if c not in known]
+    if unknown:  # (a packed source, Lance / Parquet / WebDataset, often records no codec: look at the bytes)
+        sniffed = _sniff_codecs(pipe.plan.source, unknown)
+        out |= {c for c in unknown if sniffed.get(c) in lossy}
+    return out
+
+
+def _sniff_codecs(src: "Dataset | Pack", cols: Sequence[str], samples: int = 8) -> dict[str, Codec]:
+    """Each column's image codec, from the first bytes of `samples` evenly spaced blobs.
+
+    JPEG, PNG, WebP or AVIF when every sample agrees; absent otherwise (mixed, unknown, or unreadable)."""
+    from forebay.tools.union import _objects_at, _read_manifest
+
+    def codec_of(head: bytes) -> Codec | None:
+        if head[:3] == b"\xff\xd8\xff":
+            return Codec.JPEG
+        if head[:8] == b"\x89PNG\r\n\x1a\n":
+            return Codec.PNG
+        if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+            return Codec.WEBP
+        if head[4:8] == b"ftyp" and head[8:12] in (b"avif", b"avis"):
+            return Codec.AVIF
+        return None
+
+    uri, endpoint = src.uri, getattr(src, "endpoint", None)
+    try:
+        rows_tbl, objs, meta = _read_manifest(uri, endpoint)
+    except Exception:  # noqa: BLE001 (no manifest to read: nothing is known)
+        return {}
+    objs = _objects_at(objs, meta["dataset_uri"], uri)
+    n = rows_tbl.num_rows
+    picks = sorted(set(np.linspace(0, n - 1, min(samples, n)).round().astype(int).tolist())) if n else []
+    out: dict[str, Codec] = {}
+    for c in cols:
+        if f"{c}.object" not in rows_tbl:
+            continue
+        o, off = np.asarray(rows_tbl[f"{c}.object"]), np.asarray(rows_tbl[f"{c}.offset"])
+        try:
+            found = {codec_of(_read(_obj_uri(uri, objs[int(o[r])]), int(off[r]), 16, endpoint)) for r in picks}
+        except Exception:  # noqa: BLE001 (unreadable: leave the column unknown)
+            continue
+        if len(found) == 1 and (k := found.pop()) is not None:
+            out[c] = k
+    return out
 
 
 def _video_short_side(pipe: "Pipeline", vd: "_Video") -> int | None:
@@ -1120,13 +1169,17 @@ def _page_cache_bytes() -> int | None:
 
 
 def choose_codec(pipe: "Pipeline", candidates: Sequence[Codec] = (Codec.JPEG, Codec.FBZC), sample: int = 4096,
-                 batches: int = 30, tmpdir: str | None = None) -> tuple[Codec, list[tuple[Codec, float, float]]]:
-    """Choose the image codec for `prime_for`, measured on this machine.
+                 batches: int = 30, tmpdir: str | None = None, out: str | None = None,
+                 endpoint: str | None = None) -> tuple[Codec, list[tuple[Codec, float, float]]]:
+    """Choose the image codec for `prime_for`, measured on this machine and, for a remote output, on its store.
 
     `sample` rows are primed in each candidate and `pipe` is run on each. GPU FBZC decompression vs
     CPU / GPU JPEG decode: which is faster depends on the GPU, the cores and the image sizes. On an
     8 GB RTX 2060 SUPER with 12 cores, ImageNet random crops ran 11.9k/s from JPEG and 6.3k/s from
-    FBZC. The choice is the fastest; the smaller one within 3%.
+    FBZC. When `out` is on a remote store, the samples are written there (under
+    `<out>/_forebay/prime/codec-sample/`, deleted afterwards) and read back from it, so a codec's bytes cost what
+    the store charges for them: FBZC is several times JPEG's size, and measured on local disk it was chosen for an
+    S3 output that it made 2.5 times slower to read. The choice is the fastest; the smaller one within 3%.
 
     Args:
         pipe: The pipeline to run on each primed dataset.
@@ -1134,28 +1187,42 @@ def choose_codec(pipe: "Pipeline", candidates: Sequence[Codec] = (Codec.JPEG, Co
         sample: Dataset rows primed per candidate.
         batches: Batches measured per candidate.
         tmpdir: Scratch directory (default: the system temp directory).
+        out: The prime's output. On a remote store (`s3://`, `http(s)://`), the samples are measured there.
+        endpoint: The store's endpoint override, for a remote `out`.
 
     Returns:
         `(codec, [(codec, images/s, bytes per row)])`: the chosen codec and the measurements.
     """
     import tempfile
+    import uuid
 
+    from forebay import _table
     from forebay.tuning import measure
 
     n = _dataset_rows(pipe)  # dataset rows (epoch_samples counts uses)
     rows = sorted(set(np.linspace(0, n - 1, min(sample, n)).round().astype(int).tolist()))
-    work = tempfile.mkdtemp(prefix="forebay-codec-", dir=tmpdir)
+    remote = out is not None and "://" in out and not out.startswith("file://")
+    if remote:
+        assert out is not None
+        work = f"{out.rstrip('/')}/_forebay/prime/codec-sample/{uuid.uuid4().hex[:12]}"
+    else:
+        work = tempfile.mkdtemp(prefix="forebay-codec-", dir=tmpdir)
     table: list[tuple[Codec, float, float]] = []
     try:
         for codec in candidates:
             specs, _, _ = plan_prime(pipe, codec)
-            out = os.path.join(work, codec.value)
-            r = prime(pipe.plan.source, out, rows=rows, transcode=specs, tmpdir=tmpdir)
-            p = primed_pipeline(pipe, out, codec)
+            dest = f"{work}/{codec.value}" if remote else os.path.join(work, codec.value)
+            r = prime(pipe.plan.source, dest, rows=rows, transcode=specs, tmpdir=tmpdir,
+                      endpoint=endpoint if remote else None)
+            p = primed_pipeline(pipe, dest, codec, endpoint=endpoint if remote else None)
             rate = max(measure(p, None, batches=batches, warmup=5, min_seconds=2.0)[0] for _ in range(2))
             table.append((codec, rate, r.out_bytes / len(rows)))
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        if remote:
+            for key, _ in _table.listing(work, endpoint):
+                _table.delete(f"{work}/{key}", endpoint)
+        else:
+            shutil.rmtree(work, ignore_errors=True)
     best = max(t[1] for t in table)
     ok = [t for t in table if t[1] >= best / 1.03]
     return min(ok, key=lambda t: t[2])[0], table
@@ -1221,13 +1288,13 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
         codec = Codec.FBZC
         pre.append("image codec: FBZC (the source is lossless; JPEG would change pixels)")
     if codec is None and store is PrimeStore.COMPACT and has_images and _nvcomp_path() is not None:
-        codec, table = choose_codec(pipe, tmpdir=kw.get("tmpdir"))
+        codec, table = choose_codec(pipe, tmpdir=kw.get("tmpdir"), out=out, endpoint=kw.get("endpoint"))
         n = _dataset_rows(pipe)  # dataset rows (epoch_samples counts uses)
         cache = _page_cache_bytes()
         pre.append("image codec measured: " + ", ".join(
-            f"{c} {r:.0f}/s {b / 1e3:.0f} KB/row (~{b * n / 1e9:.1f} GB"
+            f"{c.name} {r:.0f}/s {b / 1e3:.0f} KB/row (~{b * n / 1e9:.1f} GB"
             + (f", {'fits' if b * n < 0.8 * cache else 'exceeds'} page cache {cache / 1e9:.0f} GB" if cache else "")
-            + ")" for c, r, b in table) + f" -> {codec}")
+            + ")" for c, r, b in table) + f" -> {codec.name}")
     specs, lane, notes = plan_prime(pipe, codec, store)
     notes = pre + notes
     fz = [c for c, sp in specs.items() if isinstance(sp, Image) and sp.codec is Codec.FBZC]

@@ -20,6 +20,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `forebay.prime`'s `file_mb` defaults to 256 MiB for an object-store output (1024 MiB locally): each media file is
+  built in memory and held while it uploads, so 1 GiB files with several workers took a remote prime to 16 GB of RAM.
 - A GPU pipeline whose map stages are all forebay's own (`.augment`, `.geometric`, `.mixup`, `.mosaic`,
   `.heatmaps`, `.kernel`) produces 2 batches ahead on helper threads by default, so the stages' kernel launches
   leave the training loop's thread. ImageNet-500 with RandAugment, Normalize and RandomErasing and a small model on
@@ -40,6 +42,18 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `prime_for` treated an image column with no recorded codec (common in packed Lance, Parquet and WebDataset
+  sources) as lossless and primed JPEGs as FBZC without measuring. It now reads the codec from the first bytes of a
+  few images.
+- `prime_for` measured its image codec candidates on local temporary storage even when the output was on an object
+  store, so it chose lossless FBZC (GPU decode, about 3.3 times JPEG's size) for an S3 output: the primed copy read
+  at 3.0k images/s against 7.6k for the source read in place with a window plan. For a remote output the samples are now written to and read from that
+  store, and deleted afterwards.
+- A block shuffle could not merge its reads past a fixed 64 MiB group, whatever `forebay.tuning.Image(read_arena_mb=)`
+  said: `Blocks(256, 16)` over ImageNet on S3 kept 0.6 requests per sample. The merge groups now follow the tuned read
+  arena (0.17 requests per sample and 1.8x the rate at 1 GiB).
+- Writing a large object to S3 (a primed media file, up to `file_mb`) was one PUT with a 30-second timeout and failed
+  on a slow or busy link; writes above 32 MiB go up as multipart uploads.
 - `prime_for(..., dry_run=True)` no longer opens the primed dataset it did not write (it raised
   `FileNotFoundError` after measuring).
 - `explain()`'s folder-source finding measured indexing against the timed batches only, so indexing during

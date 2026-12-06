@@ -256,6 +256,11 @@ fn store_get_range<'py>(
     Ok(PyBytes::new(py, &data))
 }
 
+/// Remote overwrites above this go up as multipart uploads, in parts of `MULTIPART_PART` (each part a request
+/// with its own timeout).
+const MULTIPART_BYTES: usize = 32 << 20;
+const MULTIPART_PART: usize = 16 << 20;
+
 /// Write `data` as the object at `uri` (local parent directories are created).
 #[pyfunction]
 #[pyo3(signature = (uri, data, endpoint=None, create=false))]
@@ -299,6 +304,23 @@ fn store_put(
             } else {
                 object_store::PutMode::Overwrite
             };
+            // A large overwrite (a primed media file, up to `file_mb`) goes up in parts: one PUT of a gigabyte had
+            // to finish within the client's 30 s request timeout and failed on a slow or busy link. A create-only
+            // write (a commit point) stays one conditional PUT; those are small.
+            if !create && data.len() > MULTIPART_BYTES {
+                let r = py.detach(|| {
+                    rt().block_on(async move {
+                        let upload = store.put_multipart(&path).await?;
+                        let mut w = object_store::WriteMultipart::new_with_chunk_size(
+                            upload,
+                            MULTIPART_PART,
+                        );
+                        w.write(&data);
+                        w.finish().await
+                    })
+                });
+                return r.map(|_| ()).map_err(err);
+            }
             let r = py.detach(|| {
                 rt().block_on(async move { store.put_opts(&path, data.into(), mode.into()).await })
             });

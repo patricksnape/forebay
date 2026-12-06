@@ -197,3 +197,21 @@ def test_dry_run_estimates_the_stored_size(tmp_path):
         assert abs(est.estimated_stored_bytes - real.stored_bytes) <= 0.05 * real.stored_bytes, (kw, est, real)
         if "transcode" not in kw:
             assert est.estimated_out_bytes == real.out_bytes
+
+
+@pytest.mark.parametrize("fmt, lossy", [("JPEG", True), ("PNG", False)])
+def test_an_unrecorded_codec_is_read_from_the_bytes(tmp_path, fmt, lossy):
+    # A packed source often records no codec (here: a `.bin` extension). Priming must not assume lossless (forcing
+    # FBZC on JPEGs) or lossy (re-encoding PNGs as JPEG): it reads the codec from the blobs' first bytes.
+    paths = []
+    for i in range(6):
+        p = tmp_path / f"{i}.bin"
+        Image.fromarray(np.full((40, 50, 3), i * 30, np.uint8)).save(p, format=fmt)
+        paths.append(str(p))
+    os.makedirs(tmp_path / "ds")
+    forebay.index.table(str(tmp_path / "ds"), {"image": paths, "label": list(range(6))},
+                        files={"image": forebay.index.File()})
+    ds = forebay.Dataset(str(tmp_path / "ds"))
+    pipe = forebay.Pipeline(forebay.Plan(ds, batch=2)).image(size=32)
+    assert priming._sniff_codecs(ds, ["image"]) == {"image": forebay.Codec[fmt]}
+    assert priming._lossy_columns(pipe) == ({"image"} if lossy else set())

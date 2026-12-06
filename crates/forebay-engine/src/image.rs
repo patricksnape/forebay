@@ -2669,7 +2669,7 @@ impl ImagePlanner {
         }
         let n_items = clips.as_ref().map_or(n, |c| c.units.len() as u64);
         repeats_of(&cfg, n_items)?;
-        let group = merge_batches(&cfg, &idx, ARENA);
+        let group = merge_batches(&cfg, &idx, merge_arena(&cfg));
         let window = match &cfg.window {
             None => None,
             Some(spec) => Some(Arc::new(window_plan(&cfg, spec, &idx, clips.as_deref())?)),
@@ -2739,7 +2739,7 @@ impl ImagePlanner {
         let window = if shuffle.is_some() {
             let mut c = cfg.clone();
             c.shuffle = sh;
-            merge_batches(&c, &m.idx, ARENA)
+            merge_batches(&c, &m.idx, merge_arena(&c))
         } else {
             m.group
         } as u64;
@@ -3018,7 +3018,7 @@ impl ImagePlanner {
             (0, Some(sh)) => {
                 let mut c = cfg.clone();
                 c.shuffle = sh;
-                merge_batches(&c, &m.idx, ARENA)
+                merge_batches(&c, &m.idx, merge_arena(&c))
             }
             (w, _) => w,
         } as u64;
@@ -3068,6 +3068,14 @@ impl ImagePlanner {
 /// of many blocks: merging over the window's batches recovers the blocks (ImageNet batch 256,
 /// block:64,64: 228 -> 11 GETs per batch). Capped so a group's bytes stay within a quarter of
 /// the read arena. `cfg.merge_batches` > 0 overrides.
+/// The read arena that [`merge_batches`] sizes its groups against: the tuned one (`forebay.tuning.Image(
+/// read_arena_mb=)`) when set, else the default. (With the fixed default, a block shuffle whose window outgrew a
+/// quarter of 256 MiB could not merge whatever the tuning: Blocks(256, 16) over ImageNet on S3 kept 0.6 GETs per
+/// sample at a 1 GiB arena.)
+fn merge_arena(cfg: &ImageConfig) -> usize {
+    cfg.tuning.read_arena.unwrap_or(ARENA)
+}
+
 fn merge_batches(cfg: &ImageConfig, idx: &[Item], arena: usize) -> usize {
     if cfg.merge_batches > 0 {
         return cfg.merge_batches;
@@ -4890,6 +4898,39 @@ impl Drop for ImageLane {
                 .unwrap(),
         );
         rt.shutdown_background();
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::{ImageConfig, Item, Source, merge_arena, merge_batches};
+    use forebay_plan::Shuffle;
+
+    /// A block shuffle merges the reads of the batches that share a mixing window, as many as a quarter of the read
+    /// arena holds; a tuned arena raises that, so large blocks can merge (Blocks(256, 16): 16 batches of 256).
+    #[test]
+    fn merge_groups_follow_the_tuned_arena() {
+        let idx: Vec<Item> = (0..50_000)
+            .map(|i| Item {
+                object: 0,
+                offset: i * 60_000,
+                len: 60_000,
+                label: 0,
+            })
+            .collect();
+        let mut cfg = ImageConfig::new(Source::File(std::path::PathBuf::from("unused")), 256);
+        cfg.shuffle = Shuffle {
+            block: 256,
+            window: 16,
+        };
+        let default = merge_batches(&cfg, &idx, merge_arena(&cfg));
+        assert_eq!(default, 4, "256 MiB / 4 over 256 x 60 KB per batch");
+        cfg.tuning.read_arena = Some(1 << 30);
+        assert_eq!(
+            merge_batches(&cfg, &idx, merge_arena(&cfg)),
+            16,
+            "the whole window of 16 batches"
+        );
     }
 }
 
