@@ -50,8 +50,8 @@ def test_prune_deletes_media_only_old_versions_used(tmp_path):
     primed = forebay.Dataset(out)
     second = sorted(set(os.listdir(os.path.join(out, "data"))) - set(first))
     assert first and second
-    removed = [u for u, _ in primed.prune(min_age=NOW)]
-    assert {os.path.join(out, "data", f) for f in first} <= set(removed)
+    removed = {os.path.normpath(u) for u, _ in primed.prune(min_age=NOW)}  # (forebay's paths use '/' everywhere)
+    assert {os.path.normpath(os.path.join(out, "data", f)) for f in first} <= removed
     assert sorted(os.listdir(os.path.join(out, "data"))) == second
     assert not os.path.exists(os.path.join(out, "_forebay", "prime"))  # (the finished prime's working files)
     assert all(os.path.exists(p) for p in paths)

@@ -28,7 +28,7 @@ def test_reindex_publishes_a_new_version_file(tmp_path):
     ds = _index(tmp_path, [0, 1, 2, 3])
     man = ds.uri + "/_forebay"
     assert M.versions(man) == [1]
-    assert ds.manifest_path() == f"{man}/v00000001.penstock"
+    assert os.path.normpath(ds.manifest_path()) == os.path.normpath(f"{man}/v00000001.penstock")
     assert {"rows.arrow", "objects.arrow", "meta.arrow", "columns.arrow"} <= set(
         zipfile.ZipFile(ds.manifest_path()).namelist())
     ds = _index(tmp_path, [5, 5, 6, 6])

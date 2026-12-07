@@ -201,6 +201,32 @@ impl Files {
         }
     }
 
+    /// The table `name`'s bytes as a memory mapping, ready for zero-copy decoding: a compressed table (as the
+    /// manifest stores them) maps its uncompressed copy in `cache_dir`, written once per machine and shared by
+    /// every process there through the page cache; an uncompressed one maps where it is.
+    fn mapped(&self, name: &str, cache_dir: &Path) -> Result<Buffer, ManifestError> {
+        let raw = self.get(name)?;
+        let file = if raw.len() >= 10 && ipc_compressed(&raw)? {
+            uncompressed_copy(
+                &self.cache_key(name)?,
+                std::io::Cursor::new(raw.as_slice()),
+                cache_dir,
+            )?
+        } else {
+            match self {
+                Files::Penstock { .. } => return Ok(raw), // (already a slice of the mapped penstock)
+                Files::Dir(d) => d.join(name),
+            }
+        };
+        let f = File::open(file)?;
+        // SAFETY: cache copies and manifest files are written once, then only read.
+        let map = Arc::new(unsafe { memmap2::Mmap::map(&f)? });
+        let ptr = std::ptr::NonNull::new(map.as_ptr() as *mut u8)
+            .ok_or_else(|| ManifestError::Invalid(format!("{}: empty", self.label(name))))?;
+        // SAFETY: the buffer holds an Arc of the mapping, which is never written.
+        Ok(unsafe { Buffer::from_custom_allocation(ptr, map.len(), map) })
+    }
+
     /// The table `name` as one record batch.
     fn small(&self, name: &str) -> Result<RecordBatch, ManifestError> {
         let batches = decode_ipc(self.get(name)?)?;
@@ -568,13 +594,18 @@ struct Grouped {
     parts: Vec<std::sync::OnceLock<Part>>,
     files: Arc<Files>,
     names: Vec<String>,
+    /// Where parts' uncompressed copies go (shared by every process on the machine).
+    cache_dir: PathBuf,
 }
 
 /// One index part: per blob column each row's (offset from its group's base, length), and the rows whose value
 /// lives elsewhere (a value shared with an earlier group): `(row, blob) -> (object, offset, len)`.
 struct Part {
-    rel: Vec<Vec<u32>>,
-    len: Vec<Vec<u32>>,
+    /// First row (within the part) of each of its record batches.
+    starts: Vec<u64>,
+    /// `[blob][batch]`: the part's own (mapped) arrays, not copies.
+    rel: Vec<Vec<UInt32Array>>,
+    len: Vec<Vec<UInt32Array>>,
     shared: HashMap<(u64, u16), (u32, u64, u32)>,
 }
 
@@ -596,7 +627,11 @@ fn fetcher(dir: &Path) -> Option<Fetcher> {
 }
 
 impl Grouped {
-    fn open(files: &Arc<Files>, names: &[String]) -> Result<Option<Grouped>, ManifestError> {
+    fn open(
+        files: &Arc<Files>,
+        names: &[String],
+        cache_dir: &Path,
+    ) -> Result<Option<Grouped>, ManifestError> {
         use arrow::array::AsArray;
         use arrow::datatypes::UInt32Type;
 
@@ -660,6 +695,7 @@ impl Grouped {
             part_shared,
             files: files.clone(),
             names: names.to_vec(),
+            cache_dir: cache_dir.to_path_buf(),
         }))
     }
 
@@ -683,13 +719,23 @@ impl Grouped {
         if self.part_shared[p] {
             self.fetch_missing(&format!("index/part-{p:05}.shared.arrow"))?;
         }
-        let b = self.files.small(&name)?;
-        let col = |c: &str| -> Result<Vec<u32>, ManifestError> {
-            Ok(b.column_by_name(c)
-                .ok_or_else(|| ManifestError::Invalid(format!("index part {p}: no {c}")))?
-                .as_primitive::<UInt32Type>()
-                .values()
-                .to_vec())
+        // (the part's mapped batches: shared by every process on the machine, nothing copied)
+        let batches = decode_ipc(self.files.mapped(&name, &self.cache_dir)?)?;
+        let mut starts = vec![0u64];
+        for b in &batches {
+            starts.push(starts.last().unwrap() + b.num_rows() as u64);
+        }
+        starts.pop();
+        let col = |c: &str| -> Result<Vec<UInt32Array>, ManifestError> {
+            batches
+                .iter()
+                .map(|b| {
+                    Ok(b.column_by_name(c)
+                        .ok_or_else(|| ManifestError::Invalid(format!("index part {p}: no {c}")))?
+                        .as_primitive::<UInt32Type>()
+                        .clone())
+                })
+                .collect()
         };
         let mut rel = Vec::new();
         let mut len = Vec::new();
@@ -730,7 +776,12 @@ impl Grouped {
                 );
             }
         }
-        Ok(Part { rel, len, shared })
+        Ok(Part {
+            starts,
+            rel,
+            len,
+            shared,
+        })
     }
 
     /// Fetch `name` into the local mirror when it is missing there and the manifest is remote.
@@ -762,8 +813,10 @@ impl Grouped {
     fn locate(&self, row: u64, blob: usize) -> (u32, u64, u32) {
         let p = self.part_first.partition_point(|&s| s <= row) - 1;
         let part = self.part(p);
-        let i = (row - self.part_first[p]) as usize;
-        let (rel, len) = (part.rel[blob][i], part.len[blob][i]);
+        let i = row - self.part_first[p];
+        let b = part.starts.partition_point(|&s| s <= i) - 1;
+        let j = (i - part.starts[b]) as usize;
+        let (rel, len) = (part.rel[blob][b].value(j), part.len[blob][b].value(j));
         if rel == 0
             && len == 0
             && let Some(&loc) = part.shared.get(&(row, blob as u16))
@@ -911,23 +964,8 @@ impl Manifest {
         if meta.format_version != FORMAT_VERSION {
             return Err(ManifestError::Version(meta.format_version));
         }
-        let mut rows = files.get(ROWS)?;
-        if rows.len() >= 10 && ipc_compressed(&rows)? {
-            // Compressed at rest: map the node's decompressed copy instead (shared page cache).
-            let copy = uncompressed_copy(
-                &files.cache_key(ROWS)?,
-                std::io::Cursor::new(rows.as_slice()),
-                cache_dir,
-            )?;
-            let f = File::open(copy)?;
-            // SAFETY: cache copies are written once, then only read.
-            let map = Arc::new(unsafe { memmap2::Mmap::map(&f)? });
-            let ptr = std::ptr::NonNull::new(map.as_ptr() as *mut u8)
-                .ok_or_else(|| ManifestError::Invalid("empty rows.arrow".into()))?;
-            // SAFETY: the buffer holds an Arc of the mapping, which is never written.
-            rows = unsafe { Buffer::from_custom_allocation(ptr, map.len(), map) };
-        }
-        let batches = decode_ipc(rows)?;
+        // (compressed at rest: the node's decompressed copy, mapped and shared through the page cache)
+        let batches = decode_ipc(files.mapped(ROWS, cache_dir)?)?;
         let mut starts = vec![0u64];
         for b in &batches {
             starts.push(starts.last().unwrap() + b.num_rows() as u64);
@@ -939,7 +977,7 @@ impl Manifest {
                 starts.last().unwrap()
             )));
         }
-        let grouped = Grouped::open(&files, &meta.blob_columns)?;
+        let grouped = Grouped::open(&files, &meta.blob_columns, cache_dir)?;
         let mut blobs = Vec::new();
         for c in meta.blob_columns.iter().filter(|_| grouped.is_none()) {
             let get = |suffix: &str| -> Result<Vec<ArrayRef>, ManifestError> {
@@ -1465,9 +1503,14 @@ mod tests {
                 ("len", Arc::new(UInt32Array::from(vec![10u32]))),
             ]),
         );
-        let g = Grouped::open(&Arc::new(Files::Dir(d.to_path_buf())), &["img".to_string()])
-            .unwrap()
-            .unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let g = Grouped::open(
+            &Arc::new(Files::Dir(d.to_path_buf())),
+            &["img".to_string()],
+            cache.path(),
+        )
+        .unwrap()
+        .unwrap();
         assert!(g.parts[0].get().is_none()); // (not read until a row is located)
         let got: Vec<_> = (0..5).map(|r| g.locate(r, 0)).collect();
         assert_eq!(
