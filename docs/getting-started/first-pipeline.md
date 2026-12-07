@@ -26,9 +26,36 @@ Run this code in the same directory as the previous example.
 0 (64, 3, 224, 224) float32 (64,) int64
 ```
 
-[`index.files`][forebay.index.files] writes a manifest that points to the original JPEGs. Each row
-gets its class from the parent directory. To inspect the current manifest, use
-[`dataset.manifest_dir()`][forebay.Dataset.manifest_dir].
+## What `data/ds` is
+
+`data/ds` is the dataset: a directory that `index.files` creates to hold the dataset's **manifest**. The manifest is
+a few small Arrow tables in `data/ds/_forebay/` that list each image's path and label. Each image's label comes
+from the name of its parent directory, so the four class folders become labels 0 to 3. The images themselves stay
+where they are; nothing is copied:
+
+```text
+data/
+├── images/            your JPEGs, untouched
+│   ├── cat/
+│   ├── dog/
+│   ├── fox/
+│   └── owl/
+└── ds/                the dataset
+    └── _forebay/      its manifest: which file holds each sample, and its label
+```
+
+`forebay.Dataset("data/ds")` opens the dataset by reading that manifest. Because the manifest only points at the
+images, keep them where they were when you indexed them. If an image goes missing, batches fill its place with
+another image and count it in `batch["skipped"]`. Pass `max_failures=0` to `to_numpy` or `to_torch` to raise an
+error instead.
+
+A directory holds one dataset. Indexing into a directory that already holds one replaces it: the new manifest
+becomes the dataset's next version, and jobs that open the dataset afterwards see only the new rows. Give each
+dataset its own directory, such as `data/train` and `data/val`. Datasets in separate directories do not affect each
+other, even when one sits inside another's folder. [The manifest](../concepts/manifest.md) describes the tables and
+how versions work.
+
+## How the batch is made
 
 The [plan][forebay.Plan] chooses 64 rows per step in a seeded order. The
 [image lane][forebay.Pipeline.image] takes a random crop of each image, resizes it to 224 × 224 pixels
