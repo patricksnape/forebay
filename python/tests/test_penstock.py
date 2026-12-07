@@ -2,23 +2,13 @@
 import zipfile
 
 import numpy as np
-import pyarrow as pa
-import pyarrow.ipc as ipc
 import pytest
 
-from forebay import _forebay
-
-
-def _arrow(n=10000):
-    t = pa.table({"label": np.arange(n, dtype=np.int64)})
-    sink = pa.BufferOutputStream()
-    with ipc.new_file(sink, t.schema, options=ipc.IpcWriteOptions(compression="zstd")) as w:
-        w.write_table(t)
-    return t, sink.getvalue().to_pybytes()
+from forebay import _forebay, _table
 
 
 def test_a_penstock_is_a_zip_with_aligned_arrow_members(tmp_path):
-    t, rows = _arrow()
+    rows = _table.encode({"label": np.arange(10000, dtype=np.int64)})
     p = tmp_path / "v00000001.penstock"
     p.write_bytes(_forebay.penstock_encode([("rows.arrow", rows), ("meta.arrow", b"meta"), ("empty", b"")]))
     index = _forebay.penstock_index(str(p))
@@ -28,9 +18,12 @@ def test_a_penstock_is_a_zip_with_aligned_arrow_members(tmp_path):
     z = zipfile.ZipFile(p)  # any ZIP tool reads it
     assert z.testzip() is None and z.read("rows.arrow") == rows and z.read("meta.arrow") == b"meta"
     assert all(i.compress_type == zipfile.ZIP_STORED for i in z.infolist())
+    pa = pytest.importorskip("pyarrow")
+    import pyarrow.ipc as ipc
+
     _, off, length = index[1]
     buf = pa.memory_map(str(p)).read_buffer()  # a member decodes from its byte range, without a copy
-    assert ipc.open_file(buf.slice(off, length)).read_all().equals(t)
+    assert ipc.open_file(buf.slice(off, length)).read_all()["label"].to_pylist() == list(range(10000))
 
 
 def test_other_zips_and_duplicate_names_are_refused(tmp_path):
