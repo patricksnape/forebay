@@ -28,8 +28,8 @@ Run this code in the same directory as the previous example.
 
 ## What `data/ds` is
 
-`data/ds` is the dataset: a directory that `index.files` creates to hold the dataset's **manifest**. The manifest is
-a few small Arrow tables in `data/ds/_forebay/` that list each image's path and label. Each image's label comes
+`data/ds` is the dataset: a directory that `index.files` creates to hold the dataset's
+[manifest](../concepts/manifest.md). The manifest is a few small Arrow tables in `data/ds/_forebay/` that list each image's path and label. Each image's label comes
 from the name of its parent directory, so the four class folders become labels 0 to 3. The images themselves stay
 where they are; nothing is copied:
 
@@ -52,8 +52,8 @@ error instead.
 A directory holds one dataset. Indexing into a directory that already holds one replaces it: the new manifest
 becomes the dataset's next version, and jobs that open the dataset afterwards see only the new rows. Give each
 dataset its own directory, such as `data/train` and `data/val`. Datasets in separate directories do not affect each
-other, even when one sits inside another's folder. [The manifest](../concepts/manifest.md) describes the tables and
-how versions work.
+other, even when one sits inside another's folder. [Versions](../concepts/manifest.md#versions-how-a-manifest-is-committed)
+explains how a replaced dataset's earlier versions are kept and removed.
 
 ## How the batch is made
 
