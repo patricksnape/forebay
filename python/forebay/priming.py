@@ -659,8 +659,8 @@ def _estimate(rep: PrimeReport, seq: Sequence[tuple[str, int, int, int, int | No
 
 
 def _source_version(src_uri: str, endpoint: str | None) -> str:
-    """The source manifest's current version: its version directory's name (a re-index is a new one)."""
-    d = M.manifest_dir(src_uri.rstrip("/") + "/_forebay", endpoint)
+    """The source manifest's current version: its penstock's name (a re-index is a new one; numbers are not reused)."""
+    d = M.manifest_path(src_uri.rstrip("/") + "/_forebay", endpoint)
     return d.rstrip("/").rsplit("/", 1)[-1]
 
 
@@ -1326,12 +1326,9 @@ def prime_for(pipe: "Pipeline", out: str, codec: Codec | None = None, verify: in
     if verify:
         failed = _check_loader(pipe, rep, specs, store, verify)
         if failed:
-            staged = M.Staged(f"{rep.pipeline.plan.source.uri.rstrip('/')}/_forebay",
-                              M.manifest_dir(rep.pipeline.plan.source.uri.rstrip("/") + "/_forebay",
-                                             kw.get("endpoint")).rstrip("/").rsplit("/", 1)[-1], rep.rows,
-                              "forebay.prime", kw.get("endpoint"))
-            M.withdraw(staged)
-            raise VerifyFailed(rep, failed, staged.dir)
+            published = M.manifest_path(rep.pipeline.plan.source.uri.rstrip("/") + "/_forebay", kw.get("endpoint"))
+            M.withdraw(published, kw.get("endpoint"))
+            raise VerifyFailed(rep, failed, published)
     if rep.pipeline._prime_plan is not None:
         notes.append(describe_prime_plan(rep.pipeline._prime_plan))
     rep.notes = notes

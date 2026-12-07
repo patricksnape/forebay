@@ -1,6 +1,6 @@
 # Getting data in
 
-A forebay source is a **manifest**: a few Arrow files in `<dataset>/_forebay/`. For every row, the
+A forebay source is a **manifest**: a few Arrow tables in one file under `<dataset>/_forebay/`. For every row, the
 manifest records where the row's bytes are (object, offset and length) and holds its scalar columns, such
 as labels, sizes and captions. Every lane reads those byte ranges directly. Most indexers write only the
 manifest and leave your files where they are, while the ingesters write a new dataset of packed media files. This

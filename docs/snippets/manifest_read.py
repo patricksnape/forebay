@@ -1,13 +1,22 @@
 import os
+import zipfile
 
-import pyarrow.feather as feather
+import pyarrow as pa
+import pyarrow.ipc as ipc
 
 import forebay
 
-# The manifest of the two WebDataset shards that snippets/ingest_shards.py indexes in place: its current version.
-manifest = forebay.Dataset("data/ing_shards").manifest_dir()
-rows = feather.read_table(f"{manifest}/rows.arrow")
-objects = feather.read_table(f"{manifest}/objects.arrow")
+# The manifest of the two WebDataset shards that snippets/ingest_shards.py indexes in place: its current version,
+# one file (a ZIP of Arrow tables).
+manifest = zipfile.ZipFile(forebay.Dataset("data/ing_shards").manifest_path())
+print(manifest.namelist())
+
+
+def table(name: str) -> pa.Table:
+    return ipc.open_file(pa.py_buffer(manifest.read(name))).read_all()
+
+
+rows, objects = table("rows.arrow"), table("objects.arrow")
 print(rows.schema)
 print(rows.num_rows, "rows;", objects.num_rows, "objects")
 
@@ -20,8 +29,4 @@ with open(path, "rb") as f:
     jpeg = f.read(r["image.len"])
 print(r, "->", os.path.basename(path), len(jpeg), "bytes, JPEG:", jpeg[:2] == b"\xff\xd8")
 # Which columns are blobs and how they decode: columns.arrow, one row per column.
-print(
-    feather.read_table(f"{manifest}/columns.arrow")
-    .select(["name", "role", "codec", "kind_role"])
-    .to_pylist()
-)
+print(table("columns.arrow").select(["name", "role", "codec", "kind_role"]).to_pylist())

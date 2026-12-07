@@ -21,6 +21,13 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- A manifest version is one file, `_forebay/vNNNNNNNN.penstock`: a ZIP archive of the version's Arrow tables,
+  each stored without ZIP compression and aligned, so forebay memory-maps them or fetches each with one ranged
+  read, and `zipfile` or `unzip` open them. Writers claim each version number (`vNNNNNNNN.claim`) before
+  publishing, so racing writers never collide and a number is never reused. Manifests written by earlier
+  pre-releases (a version directory per version, or tables in `_forebay/` itself) are not read: index or prime
+  the data again. `python -m forebay.tools.upgrade_manifest` is removed.
+- `Dataset.manifest_dir()` is now `Dataset.manifest_path()`: it returns the current version's penstock.
 - `forebay.prime`'s `file_mb` defaults to 256 MiB for an object-store output (1024 MiB locally): each media file is
   built in memory and held while it uploads, so 1 GiB files with several workers took a remote prime to 16 GB of RAM.
 - A GPU pipeline whose map stages are all forebay's own (`.augment`, `.geometric`, `.mixup`, `.mosaic`,

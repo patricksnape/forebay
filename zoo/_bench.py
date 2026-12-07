@@ -475,7 +475,7 @@ def source_paths(uri, column="image"):
     from forebay.tools._manifest import read_rows
 
     rows = read_rows(os.path.join(uri, "_forebay"), None)
-    keys = _table.tolist(_table.read(os.path.join(forebay.Dataset(uri).manifest_dir(), "objects.arrow"))["path"])
+    keys = _table.tolist(_table.read(os.path.join(forebay.Dataset(uri).manifest_path(), "objects.arrow"))["path"])
     out = []
     for o in np.asarray(rows[f"{column}.object"]).tolist():
         p = keys[int(o)]

@@ -59,7 +59,7 @@ def prime_with_ray(pipe: forebay.Pipeline, out: str, endpoint: str, passes: int 
 
 def values(out: str, endpoint: str, rows: list[int]) -> list[bytes]:
     """The image bytes of `rows` in the primed dataset `out`."""
-    man = forebay.Dataset(out, endpoint=endpoint).manifest_dir()
+    man = forebay.Dataset(out, endpoint=endpoint).manifest_path()
     t = M.read_rows(man, endpoint)  # (a primed manifest is grouped: per-row locations from its index)
     objs = _table.tolist(_table.read(f"{man}/objects.arrow", endpoint)["path"])
     bucket = out.split("/")[2]

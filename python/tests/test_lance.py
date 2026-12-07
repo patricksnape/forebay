@@ -14,7 +14,7 @@ from forebay.tools import _manifest as M  # noqa: E402
 
 
 def _values(uri):
-    man = forebay.Dataset(uri).manifest_dir()
+    man = forebay.Dataset(uri).manifest_path()
     rows = _table.read(f"{man}/rows.arrow")
     objs = _table.tolist(_table.read(f"{man}/objects.arrow")["path"])
     out = []

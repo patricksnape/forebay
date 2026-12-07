@@ -191,8 +191,8 @@ def _write_codec(out: str, info: Mapping[str, int], endpoint: str | None = None)
 
     from forebay.tools import _manifest as M
 
-    _table.write(M.manifest_dir(out.rstrip("/") + "/_forebay", endpoint) + "/volumes.arrow", {k: np.asarray([int(v)], np.int64) for k, v in info.items()},
-                 endpoint)
+    M.amend(out.rstrip("/") + "/_forebay",
+            {"volumes.arrow": _table.encode({k: np.asarray([int(v)], np.int64) for k, v in info.items()})}, endpoint)
 
 
 def main(argv: Sequence[str] | None = None) -> None:

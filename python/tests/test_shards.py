@@ -27,7 +27,12 @@ def test_index_tar(tmp_path):
     try:  # (the manifest is standard Arrow: pyarrow, where installed, reads it the same)
         import pyarrow.ipc as ipc
 
-        assert ipc.open_file(os.path.join(out, "objects.arrow")).read_all().column("path").to_pylist() == objs
+        import zipfile
+
+        import pyarrow as pa
+
+        member = zipfile.ZipFile(out).read("objects.arrow")
+        assert ipc.open_file(pa.py_buffer(member)).read_all().column("path").to_pylist() == objs
     except ImportError:
         pass
     assert rows["source"] == [f"d/k{i}" for i in range(5)]

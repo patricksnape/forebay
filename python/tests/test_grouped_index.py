@@ -1,5 +1,6 @@
 """Grouped manifests (primed and written datasets): locations as a per-group index plus per-row parts."""
 import os
+import zipfile
 
 import numpy as np
 
@@ -37,8 +38,8 @@ def test_written_dataset_is_grouped_and_reads_back(tmp_path):
     out = str(tmp_path / "ds")
     with writer.Writer(out, {"blob": writer.Blob(), "label": np.int64}, group_rows=16) as w:
         w.write({"blob": vals, "label": list(range(150))})
-    man = forebay.Dataset(out).manifest_dir()
-    assert os.path.exists(f"{man}/groups.arrow") and os.path.exists(f"{man}/index/part-00000.arrow")
+    man = forebay.Dataset(out).manifest_path()
+    assert {"groups.arrow", "index/part-00000.arrow"} <= set(zipfile.ZipFile(man).namelist())
     assert "blob.offset" not in _table.read(f"{man}/rows.arrow")  # (no per-row locations in rows.arrow)
     rows = M.read_rows(man)
     objs = _table.tolist(_table.read(f"{man}/objects.arrow")["path"])

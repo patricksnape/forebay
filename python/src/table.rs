@@ -28,6 +28,7 @@ fn rt() -> &'static tokio::runtime::Runtime {
     })
 }
 
+#[derive(Clone)]
 enum Loc {
     Local(PathBuf),
     Remote(Arc<dyn ObjectStore>, object_store::path::Path),
@@ -99,6 +100,153 @@ fn not_found(uri: &str) -> PyErr {
     PyFileNotFoundError::new_err(format!("{uri}: no such object"))
 }
 
+/// A URI that passes through a penstock (`.../v00000003.penstock/rows.arrow`): `(the penstock's URI, the member
+/// path)`. A URI ending in `.penstock` names the penstock as a directory of members (member path empty).
+fn split_penstock(uri: &str) -> Option<(&str, &str)> {
+    const EXT: &str = ".penstock";
+    if let Some(i) = uri.find(".penstock/") {
+        return Some((&uri[..i + EXT.len()], &uri[i + EXT.len() + 1..]));
+    }
+    uri.ends_with(EXT).then_some((uri, ""))
+}
+
+type PenstockKey = (String, Option<String>, Option<(u64, String)>);
+/// Each penstock's members, read once per process. Remote penstocks are keyed by URI alone: a version's file
+/// never changes under its name (writers claim each number once). Local ones also by size and modification time.
+static PENSTOCKS: std::sync::LazyLock<
+    std::sync::Mutex<
+        std::collections::HashMap<PenstockKey, Arc<Vec<forebay_manifest::penstock::Entry>>>,
+    >,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Bytes `[offset, offset + length)` of the object at `loc` (`uri` names it in errors).
+fn read_range(py: Python<'_>, loc: &Loc, offset: u64, length: u64, uri: &str) -> PyResult<Vec<u8>> {
+    match loc.clone() {
+        Loc::Local(p) => py
+            .detach(|| -> std::io::Result<Vec<u8>> {
+                use std::io::{Read, Seek, SeekFrom};
+                let mut f = std::fs::File::open(&p)?;
+                f.seek(SeekFrom::Start(offset))?;
+                let mut v = Vec::new();
+                f.take(length).read_to_end(&mut v)?;
+                Ok(v)
+            })
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => not_found(uri),
+                _ => err(e),
+            }),
+        Loc::Remote(store, path) => Ok(py
+            .detach(|| {
+                rt().block_on(async move {
+                    if length == 0 {
+                        return Ok(bytes::Bytes::new());
+                    }
+                    retry(|| store.get_range(&path, offset..offset + length)).await
+                })
+            })
+            .map_err(|e| match e {
+                object_store::Error::NotFound { .. } => not_found(uri),
+                e => err(e),
+            })?
+            .to_vec()),
+    }
+}
+
+/// The penstock at `uri`: its location and members (cached, see `PENSTOCKS`).
+fn penstock_at(
+    py: Python<'_>,
+    uri: &str,
+    endpoint: Option<&str>,
+) -> PyResult<(Loc, Arc<Vec<forebay_manifest::penstock::Entry>>)> {
+    use forebay_manifest::penstock;
+    let loc = locate(uri, endpoint)?;
+    let stamp = match &loc {
+        Loc::Local(p) => {
+            let m = std::fs::metadata(p).map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => not_found(uri),
+                _ => err(e),
+            })?;
+            Some((m.len(), local_tag(&m)))
+        }
+        Loc::Remote(..) => None,
+    };
+    let key = (uri.to_string(), endpoint.map(str::to_string), stamp);
+    if let Some(e) = PENSTOCKS.lock().unwrap().get(&key) {
+        return Ok((loc, e.clone()));
+    }
+    let bad = |e: penstock::PenstockError| match e {
+        penstock::PenstockError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            not_found(uri)
+        }
+        e => PyValueError::new_err(format!("{uri}: {e}")),
+    };
+    let entries = match loc.clone() {
+        Loc::Local(p) => py.detach(|| penstock::index_file(&p)).map_err(bad)?,
+        Loc::Remote(store, path) => py
+            .detach(|| {
+                rt().block_on(async move {
+                    let io = |e: object_store::Error| match e {
+                        object_store::Error::NotFound { .. } => penstock::PenstockError::Io(
+                            std::io::Error::from(std::io::ErrorKind::NotFound),
+                        ),
+                        e => penstock::PenstockError::Io(std::io::Error::other(e)),
+                    };
+                    let opts = object_store::GetOptions {
+                        range: Some(object_store::GetRange::Suffix(penstock::TAIL)),
+                        ..Default::default()
+                    };
+                    let got = retry(|| store.get_opts(&path, opts.clone()))
+                        .await
+                        .map_err(io)?;
+                    let size = got.meta.size;
+                    let tail = got.bytes().await.map_err(io)?;
+                    let (cd_off, cd_len) = penstock::central_directory(&tail, size)?;
+                    let head_len = penstock::MARKER_OFFSET + penstock::MARKER.len() as u64;
+                    let ranges = [cd_off..cd_off + cd_len, 0..head_len];
+                    let parts = retry(|| store.get_ranges(&path, &ranges))
+                        .await
+                        .map_err(io)?;
+                    if !penstock::is_penstock(&parts[1]) {
+                        return Err(penstock::PenstockError::Invalid(
+                            "no penstock marker at the start".into(),
+                        ));
+                    }
+                    penstock::entries(&parts[0])
+                })
+            })
+            .map_err(bad)?,
+    };
+    let entries = Arc::new(entries);
+    PENSTOCKS.lock().unwrap().insert(key, entries.clone());
+    Ok((loc, entries))
+}
+
+/// The member a URI names inside a penstock: `(penstock location, member)`; `None` when the URI does not pass
+/// through a penstock, or names the penstock file itself.
+fn penstock_member(
+    py: Python<'_>,
+    uri: &str,
+    endpoint: Option<&str>,
+) -> PyResult<Option<(Loc, forebay_manifest::penstock::Entry)>> {
+    let Some((file, name)) = split_penstock(uri) else {
+        return Ok(None);
+    };
+    if name.is_empty() {
+        return Ok(None); // (the penstock file itself: an object like any other)
+    }
+    let (loc, entries) = penstock_at(py, file, endpoint)?;
+    match forebay_manifest::penstock::find(&entries, name) {
+        Some(e) => Ok(Some((loc, e.clone()))),
+        None => Err(not_found(uri)),
+    }
+}
+
+fn read_only(uri: &str) -> PyErr {
+    PyValueError::new_err(format!(
+        "{uri}: a penstock's members are read-only (a version is written whole)"
+    ))
+}
+
 /// The whole object at `uri` (a local path, `s3://bucket/key` or `http(s)://host/path`).
 #[pyfunction]
 #[pyo3(signature = (uri, endpoint=None))]
@@ -107,6 +255,12 @@ fn store_get<'py>(
     uri: &str,
     endpoint: Option<&str>,
 ) -> PyResult<Bound<'py, PyBytes>> {
+    if let Some((loc, e)) = penstock_member(py, uri, endpoint)? {
+        return Ok(PyBytes::new(
+            py,
+            &read_range(py, &loc, e.offset, e.len, uri)?,
+        ));
+    }
     let data: Vec<u8> = match locate(uri, endpoint)? {
         Loc::Local(p) => py
             .detach(|| std::fs::read(&p))
@@ -133,6 +287,9 @@ fn store_get<'py>(
 #[pyfunction]
 #[pyo3(signature = (uri, endpoint=None))]
 fn store_delete(py: Python<'_>, uri: &str, endpoint: Option<&str>) -> PyResult<()> {
+    if split_penstock(uri).is_some_and(|(_, m)| !m.is_empty()) {
+        return Err(read_only(uri));
+    }
     match locate(uri, endpoint)? {
         Loc::Local(p) => match py.detach(|| std::fs::remove_file(&p)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(err(e)),
@@ -151,6 +308,9 @@ fn store_delete(py: Python<'_>, uri: &str, endpoint: Option<&str>) -> PyResult<(
 #[pyfunction]
 #[pyo3(signature = (uri, endpoint=None))]
 fn store_size(py: Python<'_>, uri: &str, endpoint: Option<&str>) -> PyResult<u64> {
+    if let Some((_, e)) = penstock_member(py, uri, endpoint)? {
+        return Ok(e.len);
+    }
     match locate(uri, endpoint)? {
         Loc::Local(p) => py
             .detach(|| std::fs::metadata(&p))
@@ -195,6 +355,9 @@ fn remote_tag(m: &object_store::ObjectMeta) -> String {
 #[pyfunction]
 #[pyo3(signature = (uri, endpoint=None))]
 fn store_stat(py: Python<'_>, uri: &str, endpoint: Option<&str>) -> PyResult<(u64, String)> {
+    if let Some((_, e)) = penstock_member(py, uri, endpoint)? {
+        return Ok((e.len, format!("penstock:{}:{:08x}", e.offset, e.crc32)));
+    }
     match locate(uri, endpoint)? {
         Loc::Local(p) => py
             .detach(|| std::fs::metadata(&p))
@@ -224,36 +387,20 @@ fn store_get_range<'py>(
     length: u64,
     endpoint: Option<&str>,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    let data: Vec<u8> = match locate(uri, endpoint)? {
-        Loc::Local(p) => py
-            .detach(|| -> std::io::Result<Vec<u8>> {
-                use std::io::{Read, Seek, SeekFrom};
-                let mut f = std::fs::File::open(&p)?;
-                f.seek(SeekFrom::Start(offset))?;
-                let mut v = Vec::new();
-                f.take(length).read_to_end(&mut v)?;
-                Ok(v)
-            })
-            .map_err(|e| match e.kind() {
-                std::io::ErrorKind::NotFound => not_found(uri),
-                _ => err(e),
-            })?,
-        Loc::Remote(store, path) => py
-            .detach(|| {
-                rt().block_on(async move {
-                    if length == 0 {
-                        return Ok(bytes::Bytes::new());
-                    }
-                    retry(|| store.get_range(&path, offset..offset + length)).await
-                })
-            })
-            .map_err(|e| match e {
-                object_store::Error::NotFound { .. } => not_found(uri),
-                e => err(e),
-            })?
-            .to_vec(),
-    };
-    Ok(PyBytes::new(py, &data))
+    if let Some((loc, e)) = penstock_member(py, uri, endpoint)? {
+        // (within the member: a range past its end returns fewer bytes, as a local file does)
+        let start = offset.min(e.len);
+        let n = length.min(e.len - start);
+        return Ok(PyBytes::new(
+            py,
+            &read_range(py, &loc, e.offset + start, n, uri)?,
+        ));
+    }
+    let loc = locate(uri, endpoint)?;
+    Ok(PyBytes::new(
+        py,
+        &read_range(py, &loc, offset, length, uri)?,
+    ))
 }
 
 /// A penstock (forebay's one-file manifest version) of `members`, in order, as bytes.
@@ -281,52 +428,10 @@ fn penstock_index(
     uri: &str,
     endpoint: Option<&str>,
 ) -> PyResult<Vec<(String, u64, u64)>> {
-    use forebay_manifest::penstock;
-    let bad = |e: penstock::PenstockError| match e {
-        penstock::PenstockError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            not_found(uri)
-        }
-        e => PyValueError::new_err(format!("{uri}: {e}")),
-    };
-    let entries = match locate(uri, endpoint)? {
-        Loc::Local(p) => py.detach(|| penstock::index_file(&p)).map_err(bad)?,
-        Loc::Remote(store, path) => py
-            .detach(|| {
-                rt().block_on(async move {
-                    let io = |e: object_store::Error| match e {
-                        object_store::Error::NotFound { .. } => penstock::PenstockError::Io(
-                            std::io::Error::from(std::io::ErrorKind::NotFound),
-                        ),
-                        e => penstock::PenstockError::Io(std::io::Error::other(e)),
-                    };
-                    let opts = object_store::GetOptions {
-                        range: Some(object_store::GetRange::Suffix(penstock::TAIL)),
-                        ..Default::default()
-                    };
-                    let got = retry(|| store.get_opts(&path, opts.clone()))
-                        .await
-                        .map_err(io)?;
-                    let size = got.meta.size;
-                    let tail = got.bytes().await.map_err(io)?;
-                    let (cd_off, cd_len) = penstock::central_directory(&tail, size)?;
-                    let head_len = penstock::MARKER_OFFSET + penstock::MARKER.len() as u64;
-                    let ranges = [cd_off..cd_off + cd_len, 0..head_len];
-                    let parts = retry(|| store.get_ranges(&path, &ranges))
-                        .await
-                        .map_err(io)?;
-                    if !penstock::is_penstock(&parts[1]) {
-                        return Err(penstock::PenstockError::Invalid(
-                            "no penstock marker at the start".into(),
-                        ));
-                    }
-                    penstock::entries(&parts[0])
-                })
-            })
-            .map_err(bad)?,
-    };
+    let (_, entries) = penstock_at(py, uri, endpoint)?;
     Ok(entries
-        .into_iter()
-        .map(|e| (e.name, e.offset, e.len))
+        .iter()
+        .map(|e| (e.name.clone(), e.offset, e.len))
         .collect())
 }
 
@@ -345,6 +450,9 @@ fn store_put(
     endpoint: Option<&str>,
     create: bool,
 ) -> PyResult<()> {
+    if split_penstock(uri).is_some_and(|(_, m)| !m.is_empty()) {
+        return Err(read_only(uri));
+    }
     let data = data.to_vec();
     let exists = || pyo3::exceptions::PyFileExistsError::new_err(uri.to_string());
     match locate(uri, endpoint)? {
@@ -434,6 +542,30 @@ fn list_tagged(
     uri: &str,
     endpoint: Option<&str>,
 ) -> PyResult<Vec<(String, u64, String)>> {
+    if let Some((file, inner)) = split_penstock(uri) {
+        // A penstock listed as a directory of its members (or a prefix of them).
+        let (_, entries) = penstock_at(py, file, endpoint)?;
+        let prefix = if inner.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", inner.trim_end_matches('/'))
+        };
+        let mut out: Vec<(String, u64, String)> = entries
+            .iter()
+            .filter(|e| {
+                e.name != forebay_manifest::penstock::MARKER_NAME && e.name.starts_with(&prefix)
+            })
+            .map(|e| {
+                (
+                    e.name[prefix.len()..].to_string(),
+                    e.len,
+                    format!("penstock:{}:{:08x}", e.offset, e.crc32),
+                )
+            })
+            .collect();
+        out.sort();
+        return Ok(out);
+    }
     let mut out: Vec<(String, u64, String)> = match locate(uri, endpoint)? {
         Loc::Local(root) => py.detach(|| {
             let mut v = Vec::new();

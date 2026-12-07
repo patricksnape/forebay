@@ -18,6 +18,7 @@ def test_a_penstock_is_a_zip_with_aligned_arrow_members(tmp_path):
     z = zipfile.ZipFile(p)  # any ZIP tool reads it
     assert z.testzip() is None and z.read("rows.arrow") == rows and z.read("meta.arrow") == b"meta"
     assert all(i.compress_type == zipfile.ZIP_STORED for i in z.infolist())
+    assert list(_table.read(f"{p}/rows.arrow")["label"]) == list(range(10000))  # (a path through the penstock)
     pa = pytest.importorskip("pyarrow")
     import pyarrow.ipc as ipc
 

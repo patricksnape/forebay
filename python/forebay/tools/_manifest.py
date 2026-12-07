@@ -11,6 +11,7 @@ import fnmatch
 import io
 import os
 import re
+import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -20,7 +21,7 @@ from typing import IO, TYPE_CHECKING, Any
 
 import numpy as np
 
-from forebay import _table
+from forebay import _forebay, _table
 from forebay._typing import JSON
 
 if TYPE_CHECKING:
@@ -128,12 +129,12 @@ class _Ranged(io.RawIOBase):
         return len(data)
 
 
-def read_rows(manifest_dir: str, endpoint: str | None = None) -> _table.Table:
+def read_rows(manifest_path: str, endpoint: str | None = None) -> _table.Table:
     """A manifest's rows as one table.
 
     rows.arrow (locations, numeric / category columns) with text.arrow's columns added
     (high-cardinality strings). The way to read a manifest's table: the files' split is a storage detail."""
-    d = current(manifest_dir, endpoint)
+    d = current(manifest_path, endpoint)
     rows = _table.read(d + "/rows.arrow", endpoint)
     rows.pop("_row", None)  # (a grouped manifest's row number: its locations come from the index)
     rows.update(grouped_locations(d, read_meta(d, endpoint)["blob_columns"], endpoint))
@@ -143,11 +144,11 @@ def read_rows(manifest_dir: str, endpoint: str | None = None) -> _table.Table:
     return rows
 
 
-def read_text_table(manifest_dir: str, endpoint: str | None = None,
+def read_text_table(manifest_path: str, endpoint: str | None = None,
                     columns: Sequence[str] | None = None) -> _table.Table | None:
     """The manifest's text.arrow as a table (the named columns), or None if the manifest has none."""
     try:
-        return _table.read(current(manifest_dir, endpoint) + "/" + TEXT_FILE, endpoint, columns)
+        return _table.read(current(manifest_path, endpoint) + "/" + TEXT_FILE, endpoint, columns)
     except FileNotFoundError:
         return None
 
@@ -295,26 +296,39 @@ def encode_meta(meta: Mapping[str, Any]) -> tuple[bytes, bytes]:
     return _table.encode(m), _table.encode(cols)
 
 
-#: A committed manifest version's root: `_forebay/vNNNNNNNN.arrow`, written last and only if absent; it names the
-#: directory holding the version's files, `_forebay/vNNNNNNNN-<random>/` (each writer its own, so one that loses
-#: the race for a number never touches the winner's files). The newest version is the highest number.
-ROOT = re.compile(r"^v(\d{8})\.arrow$")
+#: A manifest version: `_forebay/vNNNNNNNN.penstock`, one file holding all of the version's tables (see
+#: forebay_manifest::penstock). The newest version is the highest number.
+PENSTOCK = re.compile(r"^v(\d{8})\.penstock$")
+#: A writer claims version number N with `_forebay/vNNNNNNNN.claim` (created only if absent) before it writes the
+#: version, so two writers never take one number and a number is never used twice (a withdrawn version keeps its
+#: claim): a reader can cache a version file by its name.
+CLAIM = re.compile(r"^v(\d{8})\.claim$")
 
 
-def versions(dest: str, endpoint: str | None = None) -> list[int]:
-    """Return the committed manifest versions under the `_forebay` directory `dest`.
-
-    Empty means a format 2 manifest, whose files are in `dest` itself."""
+def _names(dest: str, endpoint: str | None) -> list[str]:
+    """The names directly in the `_forebay` directory `dest` (none when it is missing)."""
     dest = dest.rstrip("/")
     scheme, _, path = split(dest)
     try:
         if scheme == "file":
-            names = os.listdir(path)
-        else:
-            names = [p for p, _ in _table.listing(dest, endpoint) if "/" not in p]
+            return os.listdir(path)
+        return [p for p, _ in _table.listing(dest, endpoint) if "/" not in p]
     except (FileNotFoundError, NotADirectoryError, OSError):
         return []
-    return sorted(int(m.group(1)) for m in map(ROOT.match, names) if m)
+
+
+def _numbered(names: Iterable[str], *patterns: re.Pattern[str]) -> list[int]:
+    return sorted({int(m.group(1)) for n in names for p in patterns if (m := p.match(n))})
+
+
+def versions(dest: str, endpoint: str | None = None) -> list[int]:
+    """Return the published manifest versions under the `_forebay` directory `dest` (empty: no manifest)."""
+    return _numbered(_names(dest, endpoint), PENSTOCK)
+
+
+def version_path(dest: str, version: int) -> str:
+    """Version `version`'s penstock under the `_forebay` directory `dest`."""
+    return f"{dest.rstrip('/')}/v{version:08d}.penstock"
 
 
 _PINNED: ContextVar[Mapping[str, str]] = ContextVar("forebay_pinned_manifests", default={})
@@ -344,56 +358,42 @@ def pinned(dest: str, version_dir: str) -> Iterator[None]:
         _PINNED.reset(token)
 
 
-def manifest_dir(dest: str, endpoint: str | None = None) -> str:
-    """Return where the current manifest's files are.
+def manifest_path(dest: str, endpoint: str | None = None) -> str:
+    """Return the current manifest version: the newest penstock under the `_forebay` directory `dest`.
 
-    That is the directory the newest committed root under the `_forebay` directory `dest` names, or `dest` itself
-    for a format 2 manifest (or the version `pinned` names)."""
+    Its tables read as `<that>/rows.arrow` and so on (see `forebay._table`), or the staged version `pinned` names.
+
+    Raises:
+        FileNotFoundError: `dest` holds no manifest."""
     dest = dest.rstrip("/")
     pin = _PINNED.get().get(_pin_key(dest)) if _PINNED.get() else None
     if pin is not None:
         return pin
     v = versions(dest, endpoint)
     if not v:
-        return dest
-    root = _table.read(f"{dest}/v{v[-1]:08d}.arrow", endpoint)
-    return f"{dest}/{_table.tolist(root['dir'])[0]}"
-
-
-_VERSION_DIR = re.compile(r"/v\d{8}-[0-9a-f]{8}$")
+        raise FileNotFoundError(f"{dest}: no forebay manifest")
+    return version_path(dest, v[-1])
 
 
 def current(d: str, endpoint: str | None = None) -> str:
-    """Return `d` if it is a version's directory, else the current version's directory under it.
-
-    `d` is then a `_forebay` directory (see `manifest_dir`)."""
+    """Return `d` if it is a version (a penstock), else the current version under the `_forebay` directory `d`."""
     d = d.rstrip("/")
-    return d if _VERSION_DIR.search(d) else manifest_dir(d, endpoint)
+    return d if d.endswith(".penstock") else manifest_path(d, endpoint)
 
 
 def read_meta(dest: str, endpoint: str | None = None) -> JSON:
     """Return a manifest's metadata from `meta.arrow` and `columns.arrow` of its current version.
 
-    `dest` is the `_forebay` directory, or a version's directory.
+    `dest` is the `_forebay` directory, or a version.
 
     Returns:
         `{format_version, dataset_uri, dataset_version, rows, builder, blob_columns, scalar_columns, text_columns,
         kinds}`.
 
     Raises:
-        FileNotFoundError: No manifest there.
-        ValueError: The manifest predates format 2 (its metadata is a JSON file): rebuild it, or convert it with
-            `python -m forebay.tools.upgrade_manifest`."""
+        FileNotFoundError: No manifest there."""
     dest = current(dest, endpoint)
-    try:
-        m = _table.read(f"{dest}/{META_FILE}", endpoint)
-    except FileNotFoundError:
-        try:
-            _table.size(f"{dest}/meta.json", endpoint)
-        except (FileNotFoundError, OSError):
-            raise FileNotFoundError(f"{dest}: no forebay manifest") from None
-        raise ValueError(f"{dest}: a manifest from an older forebay (meta.json): rebuild it, or convert it with "
-                         f"python -m forebay.tools.upgrade_manifest {dest}") from None
+    m = _table.read(f"{dest}/{META_FILE}", endpoint)
     c = _table.read(f"{dest}/{COLUMNS_FILE}", endpoint)
     names, roles = _table.tolist(c["name"]), _table.tolist(c["role"])
     return {"format_version": int(m["format_version"][0]), "dataset_uri": _table.tolist(m["dataset_uri"])[0],
@@ -514,14 +514,14 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
                    scalars: Mapping[str, Any], objects: Sequence[str], builder: str,
                    out: str | None = None, endpoint: str | None = None,
                    kinds: Mapping[str, "Kind | JSON"] | None = None, dataset_version: int = 0,
-                   group_rows: int | None = None) -> "Staged":
-    """Write a manifest version's files, not yet published (`publish` writes its root).
+                   group_rows: int | None = None, tmpdir: str | None = None) -> "Staged":
+    """Write a manifest version as a penstock, not yet published (`publish` makes it a version).
 
     blobs: {column: (object index list, offset list, length list)}; scalars:
-    {column: list} (ints, floats, strings); objects: store-relative names. Written to `out`, else
+    {column: list} (ints, floats, strings); objects: store-relative names. Published to `out`, else
     <dataset>/_forebay (s3: written to the bucket; http datasets need `out`, then serve it there).
-    The files go into a new version's directory (`_forebay/vNNNNNNNN-<random>/`); `publish` then writes its root
-    only if absent (`_forebay/vNNNNNNNN.arrow`, the commit point): readers see the old version until then.
+    The penstock is staged on local disk: `_forebay/staging/<random>.penstock` for a local dataset, else in
+    `tmpdir` (default: the system temp directory). Readers see the old version until `publish`.
 
     `group_rows`: the rows are stored in groups of that many (primed and written datasets): locations are kept as
     a per-group index (`groups.arrow`) plus per-row offsets within each group's chunk in parts that readers load
@@ -553,65 +553,148 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
                     else f"{dataset_uri.rstrip('/')}/_forebay")).rstrip("/")
     if not rows and text:  # nothing else to carry the row count: keep the text inline
         rows, text = text, {}
-    version = (versions(base, endpoint) or [0])[-1] + 1
-    name = f"v{version:08d}-{os.urandom(4).hex()}"
-    dest = f"{base}/{name}"
-    _write_version(dest, rows, required, text, objects, n, dataset_uri, scheme, dataset_version, blobs, scalars,
-                   builder, kinds, endpoint, index)
-    return Staged(base, name, n, builder, endpoint)
+    members = _version_members(rows, required, text, objects, n, dataset_uri, scheme, dataset_version, blobs,
+                               scalars, builder, kinds, index)
+    if split(base)[0] == "file":
+        work = os.path.join(split(base)[2], "staging")
+        os.makedirs(work, exist_ok=True)
+    else:
+        work = tempfile.mkdtemp(prefix="forebay-staged-", dir=tmpdir)
+    path = os.path.join(work, f"{os.urandom(8).hex()}.penstock")
+    with open(path, "wb") as f:
+        f.write(_forebay.penstock_encode(list(members.items())))
+    return Staged(base, path, n, builder, endpoint)
 
 
 @dataclass(frozen=True)
 class Staged:
-    """A manifest version whose files are written and whose root is not: readers do not see it yet.
+    """A manifest version written as a penstock on local disk and not yet published: readers do not see it.
 
     Attributes:
-        base: The `_forebay` directory.
-        name: The version's directory name, `vNNNNNNNN-<random>`.
+        base: The `_forebay` directory it will be published to.
+        path: The staged penstock (a local file). `pinned(base, path)` lets Python readers check it first.
         rows: Its rows.
         builder: What wrote it.
         endpoint: The object-store endpoint."""
 
     base: str
-    name: str
+    path: str
     rows: int
     builder: str
     endpoint: str | None = None
 
     @property
     def dir(self) -> str:
-        """The version's directory."""
-        return f"{self.base}/{self.name}"
+        """Where the staged version's tables are read (`<path>/rows.arrow` and so on)."""
+        return self.path
 
 
 def publish(staged: Staged) -> str:
-    """Make a staged version current: write its root, only if absent (the commit point).
+    """Make a staged version current: claim the next version number, then write `vNNNNNNNN.penstock`.
 
-    Of two commits racing for a number, the second takes the next one; its directory keeps its name.
+    The claim (`vNNNNNNNN.claim`, created only if absent) is the commit point between writers: of two racing for
+    a number, the second takes the next. Readers see the version once its penstock exists, which happens at
+    once: a rename on a local disk, a completed upload on an object store.
 
     Returns:
-        The version's directory."""
-    version = int(staged.name[1:9])
+        The published penstock's URI."""
+    base = staged.base.rstrip("/")
     for _attempt in range(16):
-        version = max(version, (versions(staged.base, staged.endpoint) or [0])[-1] + 1)
-        root = _table.encode({"version": np.asarray([version], np.int64), "dir": [staged.name],
-                              "rows": np.asarray([staged.rows], np.int64), "builder": [staged.builder]})
+        version = _next_number(base, staged.endpoint)
+        if _claim(base, version, staged.endpoint):
+            return _place(staged, version)
+    raise RuntimeError(f"{base}: 16 commits raced this one; try again")
+
+
+def _next_number(base: str, endpoint: str | None) -> int:
+    return (_numbered(_names(base, endpoint), PENSTOCK, CLAIM) or [0])[-1] + 1
+
+
+def _claim(base: str, version: int, endpoint: str | None) -> bool:
+    """Claim version number `version` (create-only); `False` when another writer has it."""
+    try:
+        _table.put(f"{base}/v{version:08d}.claim", b"", endpoint, create=True)
+        return True
+    except FileExistsError:
+        return False
+
+
+def _place(staged: Staged, version: int) -> str:
+    """Publish `staged` as the claimed version `version`."""
+    base = staged.base.rstrip("/")
+    final = f"{base}/v{version:08d}.penstock"
+    if split(base)[0] == "file":
+        os.replace(staged.path, os.path.join(split(base)[2], f"v{version:08d}.penstock"))
         try:
-            _table.put(f"{staged.base}/v{version:08d}.arrow", root, staged.endpoint, create=True)
-            return staged.dir
-        except FileExistsError:
-            continue  # (another commit took this number: take the next)
-    raise RuntimeError(f"{staged.base}: 16 commits raced this one; try again")
+            os.rmdir(os.path.dirname(staged.path))  # (the staging directory, once no other writer is using it)
+        except OSError:
+            pass
+    else:
+        with open(staged.path, "rb") as f:
+            _table.put(final, f.read(), staged.endpoint)
+        os.remove(staged.path)
+        try:
+            os.rmdir(os.path.dirname(staged.path))
+        except OSError:
+            pass
+    return final
 
 
-def withdraw(staged: Staged) -> None:
-    """Delete the root that publishes `staged`, so the version before it is current again.
+def version_members(version: str, endpoint: str | None = None) -> dict[str, bytes]:
+    """A penstock version's members, `{name: bytes}` in file order (the marker left out)."""
+    return {name: _table.get(f"{version}/{name}", endpoint)
+            for name, _, _ in _forebay.penstock_index(version, endpoint) if name != "penstock"}
 
-    Readers that opened the version in the meantime keep reading it; its files stay."""
-    for v in versions(staged.base, staged.endpoint):
-        root = f"{staged.base}/v{v:08d}.arrow"
-        if _table.tolist(_table.read(root, staged.endpoint)["dir"])[0] == staged.name:
-            _table.delete(root, staged.endpoint)
+
+def _write_penstock(path: str, members: Mapping[str, bytes]) -> None:
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "wb") as f:
+        f.write(_forebay.penstock_encode(list(members.items())))
+    os.replace(tmp, path)
+
+
+def amend(dest: str, add: Mapping[str, bytes], endpoint: str | None = None) -> str:
+    """Add or replace tables of a manifest version.
+
+    `dest` is a `_forebay` directory, or a version. A staged version (a local penstock not yet published, such as
+    the one `pinned` names) is rewritten in place. A published version never changes: the newest version's tables
+    and `add` are published as the next version. If another writer publishes first, the amendment is applied to
+    that version instead, so no change is lost.
+
+    Returns:
+        The version that holds the tables."""
+    version = current(dest, endpoint)
+    base = version.rsplit("/", 1)[0]
+    if PENSTOCK.match(version.rsplit("/", 1)[1]) is None:  # (staged: a local file of its own)
+        _write_penstock(version, {**version_members(version), **add})
+        return version
+    for _attempt in range(16):
+        before = versions(base, endpoint)
+        members = {**version_members(version_path(base, before[-1]), endpoint), **add}
+        if split(base)[0] == "file":
+            work = os.path.join(split(base)[2], "staging")
+            os.makedirs(work, exist_ok=True)
+        else:
+            work = tempfile.mkdtemp(prefix="forebay-staged-")
+        path = os.path.join(work, f"{os.urandom(8).hex()}.penstock")
+        _write_penstock(path, members)
+        meta = read_meta(path)
+        staged = Staged(base, path, int(meta["rows"]), str(meta["builder"]), endpoint)
+        number = _next_number(base, endpoint)
+        if _claim(base, number, endpoint):
+            if versions(base, endpoint) == before:
+                return _place(staged, number)
+            # (another version was published meanwhile: give the unused number back and amend that one)
+            _table.delete(f"{base}/v{number:08d}.claim", endpoint)
+        os.remove(path)
+    raise RuntimeError(f"{base}: 16 versions were published during this amendment; try again")
+
+
+def withdraw(version: str, endpoint: str | None = None) -> None:
+    """Delete a published version's penstock, so the one before is current again.
+
+    Readers that opened it in the meantime keep what they read; its number stays claimed."""
+    _table.delete(version.rstrip("/"), endpoint)
 
 
 def write_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Sequence[int], Sequence[int]]],
@@ -621,19 +704,21 @@ def write_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
                    group_rows: int | None = None) -> str:
     """Write a manifest and publish it (`stage_manifest`, then `publish`).
 
-    Returns the version's directory."""
+    Returns the published penstock's URI."""
     return publish(stage_manifest(dataset_uri, blobs, scalars, objects, builder, out, endpoint, kinds,
                                   dataset_version, group_rows))
 
 
-def _write_version(dest: str, rows: Mapping[str, Any], required: Sequence[str], text: Mapping[str, Any],
-                   objects: Sequence[str], n: int, dataset_uri: str, scheme: str, dataset_version: int,
-                   blobs: Mapping[str, Any], scalars: Mapping[str, Any], builder: str,
-                   kinds: Mapping[str, "Kind | JSON"] | None, endpoint: str | None,
-                   index: "GroupedIndex | None" = None) -> None:
-    """One manifest version's files in `dest` (`meta.arrow` last)."""
+def _version_members(rows: Mapping[str, Any], required: Sequence[str], text: Mapping[str, Any],
+                     objects: Sequence[str], n: int, dataset_uri: str, scheme: str, dataset_version: int,
+                     blobs: Mapping[str, Any], scalars: Mapping[str, Any], builder: str,
+                     kinds: Mapping[str, "Kind | JSON"] | None,
+                     index: "GroupedIndex | None" = None) -> dict[str, bytes]:
+    """One manifest version's tables, `{member name: Arrow IPC bytes}`, in the order the penstock stores them."""
+    members: dict[str, bytes] = {}
+
     def put(name: str, data: bytes) -> None:
-        _table.put(f"{dest}/{name}", data, endpoint)
+        members[name] = data
 
     if index is not None:
         put(GROUPS_FILE, _table.encode(index.groups))
@@ -664,3 +749,4 @@ def _write_version(dest: str, rows: Mapping[str, Any], required: Sequence[str], 
     mb, cb = encode_meta(meta)
     put(COLUMNS_FILE, cb)
     put(META_FILE, mb)
+    return members

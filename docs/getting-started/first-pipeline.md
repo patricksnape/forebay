@@ -29,9 +29,10 @@ Run this code in the same directory as the previous example.
 ## What `data/ds` is
 
 `data/ds` is the dataset: a directory that `index.files` creates to hold the dataset's
-[manifest](../concepts/manifest.md). The manifest is a few small Arrow tables in `data/ds/_forebay/` that list each image's path and label. Each image's label comes
-from the name of its parent directory, so the four class folders become labels 0 to 3. The images themselves stay
-where they are; nothing is copied:
+[manifest](../concepts/manifest.md). The manifest is one file, `data/ds/_forebay/v00000001.penstock`, holding a few
+small Arrow tables that list each image's path and label. Each image's label comes from the name of its parent
+directory, so the four class folders become labels 0 to 3. The images themselves stay where they are; nothing is
+copied:
 
 ```text
 data/
@@ -41,7 +42,8 @@ data/
 │   ├── fox/
 │   └── owl/
 └── ds/                the dataset
-    └── _forebay/      its manifest: which file holds each sample, and its label
+    └── _forebay/
+        └── v00000001.penstock   its manifest: which file holds each sample, and its label
 ```
 
 `forebay.Dataset("data/ds")` opens the dataset by reading that manifest. Because the manifest only points at the

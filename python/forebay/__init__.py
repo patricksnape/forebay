@@ -400,7 +400,7 @@ def _volume_frame_kb(source: Dataset | Pack) -> int:
         from forebay.tools import _manifest as M
 
         ep = getattr(source, "endpoint", None)
-        t = _table.read(M.manifest_dir(source.uri.rstrip("/") + "/_forebay", ep) + "/volumes.arrow", ep)
+        t = _table.read(M.manifest_path(source.uri.rstrip("/") + "/_forebay", ep) + "/volumes.arrow", ep)
     except FileNotFoundError:
         return 64
     return int(t["frame_kb"][0]) if "frame_kb" in t else 64
@@ -475,15 +475,15 @@ class Dataset:
         object.__setattr__(self, "uri", location(self.uri))
         _check_local(self.uri, "Dataset")
 
-    def manifest_dir(self) -> str:
-        """Return the directory of the dataset's current manifest: its newest committed version.
+    def manifest_path(self) -> str:
+        """Return where the dataset's current manifest is: its newest version's penstock.
 
-        Each commit writes its manifest into `_forebay/vNNNNNNNN-<random>/` and then the root `_forebay/vNNNNNNNN.arrow`
-        (only if absent); the newest version is the highest number. Manifests written before versions are in
-        `_forebay/` itself. Any Arrow reader opens the tables there (rows.arrow, objects.arrow, ...)."""
+        Each version is one file, `_forebay/vNNNNNNNN.penstock`; the newest version is the highest number. A
+        penstock is a ZIP archive of Arrow IPC tables (`rows.arrow`, `objects.arrow`, ...), each stored without
+        ZIP compression, so Python's `zipfile` lists and reads them and any Arrow reader opens the tables."""
         from forebay.tools import _manifest as M
 
-        return M.manifest_dir(self.uri.rstrip("/") + "/_forebay", self.endpoint)
+        return M.manifest_path(self.uri.rstrip("/") + "/_forebay", self.endpoint)
 
     def sql(self, query: str, *params: str | int | float | bool | None) -> list[dict[str, Any]]:
         """Run a SQL query over the dataset's `labels` table and return the rows as dicts.
@@ -1230,7 +1230,8 @@ class Pipeline:
                 with subsequent samples.
             buckets: Optional bucket index per video when `size` is a list. Otherwise Forebay
                 assigns buckets by aspect ratio.
-            manifest: Explicit manifest directory. By default Forebay resolves the dataset's manifest.
+            manifest: An explicit manifest: a `_forebay` directory or a version's penstock. By default Forebay
+                uses the dataset's current version.
             decode: `VideoDecode.AUTO` uses hybrid CPU and NVDEC decoding on CUDA and CPU decoding
                 on a CPU pipeline. `CPU`, `NVDEC` and `HYBRID` select an explicit decoder. Output
                 placement follows the output device even when the CPU decodes the frames.

@@ -511,8 +511,8 @@ pub(crate) fn fetch_manifest(
         .join(".cache/forebay/manifests")
         .join(key);
     std::fs::create_dir_all(&dir)?;
-    // The newest committed version (its root `_forebay/vNNNNNNNN.arrow`), mirrored here as root + directory so
-    // Manifest::open resolves it as it does a local one; a format 2 manifest's files sit in `_forebay/`.
+    // The newest version's penstock, mirrored here as a directory of its tables (fetched by byte range), which
+    // Manifest::open reads as a version. Index parts are fetched when a row of theirs is first read.
     let base = object_store::path::Path::from(format!("{prefix}/_forebay"));
     let listed = rt
         .block_on(async { store.list_with_delimiter(Some(&base)).await })
@@ -520,56 +520,57 @@ pub(crate) fn fetch_manifest(
     let version = listed
         .objects
         .iter()
-        .filter_map(|o| {
-            let n = o.location.filename()?;
-            let v = n.strip_prefix('v')?.strip_suffix(".arrow")?;
-            (v.len() == 8 && v.bytes().all(|b| b.is_ascii_digit()))
-                .then(|| v.parse::<u64>().ok())?
-        })
+        .filter_map(|o| forebay_manifest::version_of(o.location.filename()?))
         .max();
-    let (src, local) = match version {
-        Some(v) => {
-            let name = format!("v{v:08}");
-            let root = object_store::path::Path::from(format!("{prefix}/_forebay/{name}.arrow"));
-            let b = rt
-                .block_on(async { store.get(&root).await?.bytes().await })
-                .map_err(|e| Error::Read(format!("{root}: {e}")))?;
-            // (the root names its version's directory)
-            std::fs::write(dir.join(format!("{name}.arrow")), b)?;
-            let vdir = forebay_manifest::resolve(&dir);
-            let sub = vdir
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(&name)
-                .to_string();
-            std::fs::create_dir_all(&vdir)?;
-            (format!("{prefix}/_forebay/{sub}"), vdir)
-        }
-        None => (format!("{prefix}/_forebay"), dir.clone()),
+    let v = version.ok_or_else(|| {
+        Error::Read(format!(
+            "{base}: no forebay manifest (no vNNNNNNNN.penstock)"
+        ))
+    })?;
+    use forebay_manifest::penstock;
+    let name = format!("v{v:08}.penstock");
+    let path = object_store::path::Path::from(format!("{prefix}/_forebay/{name}"));
+    let read = |e: object_store::Error| Error::Read(format!("{path}: {e}"));
+    let opts = object_store::GetOptions {
+        range: Some(object_store::GetRange::Suffix(penstock::TAIL)),
+        ..Default::default()
     };
-    for f in [
-        forebay_manifest::META,
-        forebay_manifest::COLUMNS,
-        "objects.arrow",
-        "fragments.arrow",
-        "rows.arrow",
-    ] {
-        let path = object_store::path::Path::from(format!("{src}/{f}"));
+    let got = rt
+        .block_on(async { store.get_opts(&path, opts).await })
+        .map_err(read)?;
+    let size = got.meta.size;
+    let tail = rt.block_on(got.bytes()).map_err(read)?;
+    let bad = |e: penstock::PenstockError| Error::Read(format!("{path}: {e}"));
+    let (cd_off, cd_len) = penstock::central_directory(&tail, size).map_err(bad)?;
+    let head_len = penstock::MARKER_OFFSET + penstock::MARKER.len() as u64;
+    let parts = rt
+        .block_on(async {
+            store
+                .get_ranges(&path, &[cd_off..cd_off + cd_len, 0..head_len])
+                .await
+        })
+        .map_err(read)?;
+    if !penstock::is_penstock(&parts[1]) {
+        return Err(Error::Read(format!("{path}: not a penstock")));
+    }
+    let entries = penstock::entries(&parts[0]).map_err(bad)?;
+    let local = dir.join(format!("v{v:08}-penstock"));
+    std::fs::create_dir_all(&local)?;
+    for e in entries
+        .iter()
+        .filter(|e| e.name != penstock::MARKER_NAME && !e.name.starts_with("index/"))
+    {
         let b = rt
-            .block_on(async { store.get(&path).await?.bytes().await })
-            .map_err(|e| Error::Read(format!("{path}: {e}")))?;
-        std::fs::write(local.join(f), b)?;
+            .block_on(async { store.get_range(&path, e.offset..e.offset + e.len).await })
+            .map_err(read)?;
+        std::fs::write(local.join(&e.name), b)?;
     }
-    // A grouped manifest: its group table and part list now; each index part when a row of it is first read.
-    for f in [forebay_manifest::GROUPS, forebay_manifest::INDEX] {
-        let path = object_store::path::Path::from(format!("{src}/{f}"));
-        match rt.block_on(async { store.get(&path).await?.bytes().await }) {
-            Ok(b) => std::fs::write(local.join(f), b)?,
-            Err(object_store::Error::NotFound { .. }) => {}
-            Err(e) => return Err(Error::Read(format!("{path}: {e}"))),
-        }
-    }
-    let base = src.clone();
+    // (each member's byte range in the penstock, for the index parts fetched later)
+    let members: std::collections::HashMap<String, (u64, u64)> = entries
+        .into_iter()
+        .map(|e| (e.name, (e.offset, e.len)))
+        .collect();
+    let base = format!("{prefix}/_forebay/{name}");
     let (uri, endpoint, region) = (
         source.0.to_string(),
         source.1.map(str::to_string),
@@ -585,9 +586,14 @@ pub(crate) fn fetch_manifest(
             // A part is fetched where a row is first located: any thread, a worker of a runtime or none, and the
             // runtime that opened the manifest may be gone or idle. The fetch runs on forebay's own fetch runtime,
             // and the caller waits for its answer.
-            let path = object_store::path::Path::from(format!("{base}/{name}"));
+            // (a member is a byte range of the penstock)
+            let &(off, len) = members.get(name).ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::NotFound, format!("{base}/{name}"))
+            })?;
+            let path = object_store::path::Path::from(base.as_str());
+            let range = off..off + len;
             let (tx, rx) = std::sync::mpsc::channel();
-            let (own, p) = (own.clone(), path.clone());
+            let (own, p, range) = (own.clone(), path.clone(), range.clone());
             let (uri, endpoint, region) = (uri.clone(), endpoint.clone(), region.clone());
             fetch_runtime().spawn(async move {
                 let r = async {
@@ -601,7 +607,7 @@ pub(crate) fn fetch_manifest(
                                 })
                         })
                         .await?;
-                    st.get(&p).await?.bytes().await
+                    st.get_range(&p, range).await
                 }
                 .await;
                 let _ = tx.send(r);
@@ -617,7 +623,7 @@ pub(crate) fn fetch_manifest(
                 .map_err(|e| std::io::Error::other(format!("{path}: {e}")))
         }),
     );
-    Ok(dir)
+    Ok(local)
 }
 
 const BUDGET_UNIT: u64 = 64 << 10;

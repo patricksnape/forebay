@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 def _read_manifest(uri: str, endpoint: str | None = None) -> tuple[_table.Table, list[str], JSON]:
     """(rows table, objects, meta) of a dataset's manifest (local, s3, http)."""
-    man = M.manifest_dir(uri.rstrip("/") + "/_forebay", endpoint)
+    man = M.manifest_path(uri.rstrip("/") + "/_forebay", endpoint)
     rows = M.read_rows(man, endpoint)
     objects = list(_table.read(man + "/objects.arrow", endpoint)["path"])
     meta: JSON = M.read_meta(man, endpoint)

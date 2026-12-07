@@ -146,7 +146,7 @@ def _label_files(ds: Any) -> list[str] | None:
     if root.startswith(("http://", "https://")):
         return None
     try:
-        man = M.manifest_dir(f"{root}/_forebay", getattr(ds, "endpoint", None))
+        man = M.manifest_path(f"{root}/_forebay", getattr(ds, "endpoint", None))
         t = _table.read(f"{man}/{LABELS_FILE}", getattr(ds, "endpoint", None))
     except FileNotFoundError:
         return None
@@ -156,9 +156,9 @@ def _label_files(ds: Any) -> list[str] | None:
 def write_labels(ds: Any) -> list[str]:
     """Write a dataset's label table (`labels`) as Parquet.
 
-    The table goes to `labels/<version>-part-00000.parquet`, named after the current manifest version's directory
-    (or the version `forebay.tools._manifest.pinned` names, before it is published), and that version's
-    `labels.arrow` lists it.
+    The table goes to `labels/<version>-part-00000.parquet`, named after the current manifest version (or the staged
+    version `forebay.tools._manifest.pinned` names, before it is published), and that version's `labels.arrow`
+    lists it (`forebay.tools._manifest.amend`).
 
     Args:
         ds: A `forebay.Dataset`.
@@ -170,8 +170,8 @@ def write_labels(ds: Any) -> list[str]:
 
     cols = labels(ds)
     root = ds.uri.rstrip("/")
-    man = M.manifest_dir(f"{root}/_forebay", ds.endpoint)  # (the version being committed: its label table)
-    name = man.rsplit("/", 1)[-1]
+    man = M.manifest_path(f"{root}/_forebay", ds.endpoint)  # (the version being committed: its label table)
+    name = man.rsplit("/", 1)[-1].removesuffix(".penstock")
     rel = f"labels/{name if name != '_forebay' else 'v00000000'}-part-00000.parquet"
     with tempfile.TemporaryDirectory(prefix="forebay-labels-") as tmp:
         local = os.path.join(tmp, "part.parquet")
@@ -179,8 +179,8 @@ def write_labels(ds: Any) -> list[str]:
         with open(local, "rb") as f:
             _table.put(f"{root}/{rel}", f.read(), ds.endpoint)
     n = len(cols["_row"])
-    _table.write(f"{man}/{LABELS_FILE}", {"path": [rel], "first_row": np.asarray([0], np.int64),
-                                                   "rows": np.asarray([n], np.int64)}, ds.endpoint)
+    M.amend(man, {LABELS_FILE: _table.encode({"path": [rel], "first_row": np.asarray([0], np.int64),
+                                               "rows": np.asarray([n], np.int64)})}, ds.endpoint)
     return [rel]
 
 

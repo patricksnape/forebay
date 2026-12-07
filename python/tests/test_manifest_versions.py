@@ -1,6 +1,8 @@
-"""Versioned manifests: each write commits a new version (root written last, only if absent); readers see the
-newest committed one; a racing commit takes the next number."""
+"""Versioned manifests: each write publishes a new version, one penstock file (`_forebay/vNNNNNNNN.penstock`); a
+writer claims its number first (`vNNNNNNNN.claim`, create-only), so racing writers take different numbers and no
+number is used twice; readers see the newest published version."""
 import os
+import zipfile
 
 import numpy as np
 import pytest
@@ -22,45 +24,83 @@ def _index(tmp_path, labels):
     return forebay.Dataset(out)
 
 
-def test_reindex_commits_a_new_version(tmp_path):
+def test_reindex_publishes_a_new_version_file(tmp_path):
     ds = _index(tmp_path, [0, 1, 2, 3])
-    assert M.versions(ds.uri + "/_forebay") == [1]
-    assert os.path.basename(ds.manifest_dir()).startswith("v00000001-")
+    man = ds.uri + "/_forebay"
+    assert M.versions(man) == [1]
+    assert ds.manifest_path() == f"{man}/v00000001.penstock"
+    assert {"rows.arrow", "objects.arrow", "meta.arrow", "columns.arrow"} <= set(
+        zipfile.ZipFile(ds.manifest_path()).namelist())
     ds = _index(tmp_path, [5, 5, 6, 6])
-    assert M.versions(ds.uri + "/_forebay") == [1, 2]
-    assert os.path.basename(ds.manifest_dir()).startswith("v00000002-")
+    assert M.versions(man) == [1, 2] and ds.manifest_path().endswith("v00000002.penstock")
     assert ds.sql("SELECT COUNT(DISTINCT label) AS n FROM labels") == [{"n": 2}]
-    # An uncommitted version (files, no root) is invisible.
-    os.makedirs(ds.uri + "/_forebay/v00000003-0badc0de")
-    assert os.path.basename(ds.manifest_dir()).startswith("v00000002-")
-    assert M.read_meta(ds.uri + "/_forebay")["rows"] == 4
+    assert sorted(os.listdir(man)) == ["v00000001.claim", "v00000001.penstock", "v00000002.claim",
+                                       "v00000002.penstock"]
+
+
+def test_a_claimed_number_is_never_reused(tmp_path):
+    ds = _index(tmp_path, [0, 1])
+    man = ds.uri + "/_forebay"
+    first = open(ds.manifest_path(), "rb").read()
+    # Another writer has claimed 2 and is still uploading: its version is invisible, and the next writer takes 3.
+    _table.put(f"{man}/v00000002.claim", b"", create=True)
+    assert ds.manifest_path().endswith("v00000001.penstock")
+    out = M.write_manifest(ds.uri, {}, {"label": np.asarray([7, 8])}, [], "test")
+    assert out.endswith("v00000003.penstock") and M.versions(man) == [1, 3]
+    assert open(f"{man}/v00000001.penstock", "rb").read() == first  # (a published version never changes)
+    # A withdrawn version keeps its claim: the number stays used.
+    M.withdraw(out)
+    assert M.versions(man) == [1]
+    assert M.write_manifest(ds.uri, {}, {"label": np.asarray([9, 9])}, [], "test").endswith("v00000004.penstock")
 
 
 def test_create_only_put_refuses_a_second_writer(tmp_path):
-    p = str(tmp_path / "root.arrow")
+    p = str(tmp_path / "v00000001.claim")
     _table.put(p, b"a", create=True)
     with pytest.raises(FileExistsError):
         _table.put(p, b"b", create=True)
     assert _table.get(p) == b"a"
 
 
-def test_a_racing_commit_takes_the_next_version(tmp_path, monkeypatch):
-    ds = _index(tmp_path, [0, 1])
-    real = M.versions
-    calls = []
+def test_amend_publishes_the_next_version_and_rebases(tmp_path, monkeypatch):
+    ds = _index(tmp_path, [0, 1, 2])
+    man = ds.uri + "/_forebay"
+    v1 = open(ds.manifest_path(), "rb").read()
+    out = M.amend(man, {"extra.arrow": _table.encode({"x": np.arange(3)})})
+    assert out.endswith("v00000002.penstock")
+    assert open(f"{man}/v00000001.penstock", "rb").read() == v1
+    assert list(_table.read(f"{out}/extra.arrow")["x"]) == [0, 1, 2]
+    assert M.read_meta(man)["rows"] == 3
+    # Another writer publishes between this amendment's read and its claim: the amendment moves onto that version.
+    real, calls = M.versions, []
 
-    def stale(dest, endpoint=None):  # (the first look misses a commit that lands meanwhile)
+    def racing(dest, endpoint=None):
         calls.append(1)
-        return [] if len(calls) == 1 else real(dest, endpoint)
+        if len(calls) == 2:  # (after the amendment read version 2: another writer publishes version 3)
+            M.amend(man, {"other.arrow": _table.encode({"y": np.arange(3)})})
+        return real(dest, endpoint)
 
-    committed = ds.manifest_dir()
-    before = {f: open(os.path.join(committed, f), "rb").read() for f in os.listdir(committed)}
-    monkeypatch.setattr(M, "versions", stale)
-    out = M.write_manifest(ds.uri, {}, {"label": np.asarray([7, 8])}, [], "test")
-    assert real(ds.uri + "/_forebay") == [1, 2]
-    # Version 2's root names the directory the losing commit staged (its name keeps the number it first tried).
-    root = forebay._table.read(ds.uri + "/_forebay/v00000002.arrow")
-    assert forebay._table.tolist(root["dir"]) == [os.path.basename(out)]
-    assert os.path.basename(ds.manifest_dir()) == os.path.basename(out)
-    # The loser of the race for version 1 wrote only into its own directory: version 1 is untouched.
-    assert {f: open(os.path.join(committed, f), "rb").read() for f in os.listdir(committed)} == before
+    monkeypatch.setattr(M, "versions", racing)
+    out = M.amend(man, {"mine.arrow": _table.encode({"z": np.arange(3)})})
+    monkeypatch.setattr(M, "versions", real)
+    names = set(zipfile.ZipFile(out).namelist())
+    assert {"extra.arrow", "other.arrow", "mine.arrow"} <= names, names
+
+
+def test_a_staged_version_is_invisible_until_published(tmp_path):
+    ds = _index(tmp_path, [0, 1])
+    man = ds.uri + "/_forebay"
+    staged = M.stage_manifest(ds.uri, {}, {"label": np.asarray([3, 4, 5])}, [], "test")
+    assert M.read_meta(man)["rows"] == 2 and os.path.exists(staged.path)
+    with M.pinned(man, staged.dir):  # (Python readers can check it first)
+        assert M.read_meta(man)["rows"] == 3
+        M.amend(man, {"labels-like.arrow": _table.encode({"a": np.arange(3)})})  # (rewritten in place: staged)
+    assert M.versions(man) == [1]
+    out = M.publish(staged)
+    assert M.read_meta(man)["rows"] == 3 and "labels-like.arrow" in zipfile.ZipFile(out).namelist()
+    assert not os.path.exists(staged.path)
+
+
+def test_no_manifest_is_a_clear_error(tmp_path):
+    with pytest.raises(FileNotFoundError, match="no forebay manifest"):
+        M.manifest_path(str(tmp_path / "_forebay"))

@@ -101,7 +101,7 @@ def _manifest_scalars(ds: _Ds, text: bool = True) -> _table.Table:
     """
     from forebay.tools import _manifest as M
 
-    man = M.manifest_dir(ds.uri.rstrip("/") + "/_forebay", _endpoint(ds))
+    man = M.manifest_path(ds.uri.rstrip("/") + "/_forebay", _endpoint(ds))
     tbl = _table.read(man + "/rows.arrow", _endpoint(ds))
     out = _table.Table({c: v for c, v in tbl.items() if not c.endswith((".object", ".offset", ".len")) and c != "_row"})
     if text:
@@ -767,7 +767,7 @@ _CACHE: dict[tuple[object, ...], Any] = {}  # (uri, "__builtin__") -> builtin at
 
 
 def _manifest_stamp(ds: _Ds) -> tuple[int, int] | None:
-    """Return the size and modification time of a local manifest's current meta.arrow; `None` for remote datasets.
+    """Return the size and modification time of a local manifest's current version; `None` for remote datasets.
 
     Every manifest write commits a new version, so a re-indexed dataset is not served from the in-process
     cache."""
@@ -776,9 +776,8 @@ def _manifest_stamp(ds: _Ds) -> tuple[int, int] | None:
     if "://" in ds.uri and not ds.uri.startswith("file://"):
         return None
     try:
-        # (the current version's meta.arrow: a new commit is a new file)
-        st = os.stat(os.path.join(M.manifest_dir(os.path.join(ds.uri.removeprefix("file://"), "_forebay")),
-                                  M.META_FILE))
+        # (the current version's penstock: a new commit is a new file)
+        st = os.stat(M.manifest_path(os.path.join(ds.uri.removeprefix("file://"), "_forebay")))
     except FileNotFoundError:
         return None
     return st.st_size, st.st_mtime_ns

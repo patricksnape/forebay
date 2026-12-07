@@ -1,29 +1,35 @@
 # The manifest
 
-A forebay dataset is your data where it already is, plus a **manifest**: a few Arrow tables in `_forebay/`
-that say, for each sample, which file holds its bytes, at what offset and how many. Indexing writes the
-manifest and copies nothing. Because the byte ranges are known up front, forebay plans its reads before it
-touches your data, and gets each sample with a row lookup and one ranged read.
+A forebay dataset is your data where it already is, plus a **manifest**: a few Arrow tables that say, for each
+sample, which file holds its bytes, at what offset and how many. Indexing writes the manifest and copies nothing.
+Because the byte ranges are known up front, forebay plans its reads before it touches your data, and gets each
+sample with a row lookup and one ranged read.
 
 Here are two WebDataset tar shards indexed in place
 ([Getting data in](../guides/ingest.md#webdataset-shards)):
 
 ```text
 data/ing_shards/
-├── shard-0.tar            your data, untouched
+├── shard-0.tar                 your data, untouched
 ├── shard-1.tar
-└── _forebay/              the manifest
-    ├── v00000001.arrow    the root of version 1: written last, the commit; it names the directory below
-    └── v00000001-3f2a9c1e/  version 1's tables
-        ├── rows.arrow         one row per sample: where its bytes are, its labels
-        ├── objects.arrow      the files (objects) the rows point into
-        ├── text.arrow         long strings: keys, captions, source paths
-        ├── fragments.arrow    row ranges, for planning
-        ├── columns.arrow      which columns are blobs, labels or text, and what the blobs are
-        └── meta.arrow         the dataset's URI and version, its row count and the tool that built it
+└── _forebay/
+    ├── v00000001.penstock      the manifest: version 1, one file
+    │   ├── rows.arrow              one row per sample: where its bytes are, its labels
+    │   ├── objects.arrow           the files (objects) the rows point into
+    │   ├── text.arrow              long strings: keys, captions, source paths
+    │   ├── fragments.arrow         row ranges, for planning
+    │   ├── columns.arrow           which columns are blobs, labels or text, and what the blobs are
+    │   └── meta.arrow              the dataset's URI and version, its row count and the tool that built it
+    └── v00000001.claim         the writer's claim on version number 1
 ```
 
-The `.arrow` files are zstd-compressed Feather v2
+A **penstock** is a ZIP archive with a fixed structure. Each table in it is stored uncompressed in the ZIP, so it
+is one contiguous byte range of the file: forebay memory-maps it locally, or fetches it with one ranged read
+from an object store, and reads it without a copy. Its first member, `penstock`, holds the format's version, so
+a penstock is recognisable even when renamed. Any ZIP tool lists it (`unzip -l`), and Python's `zipfile` reads
+its tables.
+
+The tables are zstd-compressed Feather v2
 ([Arrow IPC](https://arrow.apache.org/docs/format/Columnar.html#ipc-file-format) files). They are columnar
 tables that any Arrow reader opens, including pyarrow, polars and DuckDB. They are not a database or Parquet:
 Arrow IPC stores columns in their in-memory layout, so opening a dataset of millions of rows decompresses a
@@ -37,23 +43,25 @@ For why forebay keeps a manifest even for a Lance dataset, see
 You can index a dataset again, or prime it, while a job reads it. The job keeps a complete manifest, and new
 readers see the new one only once it is complete.
 
-Each write (an index or a prime commit) creates a new version:
+Each write (an index, a prime commit, or a table added to a version) publishes a new version:
 
-1. The writer puts the tables in a directory of its own, named by the version number and a random suffix,
-   such as `v00000001-3f2a9c1e/`.
-2. It then creates the root file, `v00000001.arrow`, which names that directory. It creates the root only if no
-   root with that number exists: as an atomic hard link on a local disk, or as a conditional write on S3.
+1. The writer builds the whole penstock on local disk.
+2. It claims the next version number by creating `vNNNNNNNN.claim`, only if no claim with that number exists:
+   as an atomic hard link on a local disk, or as a conditional write on S3. If two writers race for a number,
+   the first to claim it wins, and the other takes the next number.
+3. It then moves or uploads the penstock to `vNNNNNNNN.penstock`. A rename on a local disk and a completed
+   upload on S3 make the file appear whole, so a reader never sees part of a version.
 
-The root is the commit. A reader opens the highest-numbered root, so it sees the previous version or the new
-one, never a mix. If two writers race for a number, the first to create the root wins, and the other takes
-the next number. [`Dataset.manifest_dir()`][forebay.Dataset.manifest_dir] returns the current version's
-directory.
+A reader opens the highest-numbered penstock, so it sees the previous version or the new one, never a mix. A
+claim whose penstock has not appeared yet belongs to a writer that is still uploading, or one that stopped; its
+number is skipped. Numbers are never reused, so a version's file never changes under its name.
+[`Dataset.manifest_path()`][forebay.Dataset.manifest_path] returns the current version's penstock.
 
 Old versions stay until you delete them; forebay has no command for it yet. To delete one by hand, once no job
-still reads it, remove its root (`_forebay/vNNNNNNNN.arrow`) first and then the directory the root names. Never
-remove the newest root. In a primed dataset, media files under `data/` that the current version's
-`objects.arrow` does not list belong only to older versions, and `_forebay/prime/` (the plan and its
-completion records) is needed only to resume or re-run a prime.
+still reads it, remove its penstock (`_forebay/vNNNNNNNN.penstock`) and keep its claim. Never remove the newest
+penstock. In a primed dataset, media files under `data/` that the current version's `objects.arrow` does not
+list belong only to older versions, and `_forebay/prime/` (the plan and its completion records) is needed only
+to resume or re-run a prime.
 
 Kind corrections from `set_kinds` (`kinds.arrow`) and annotation sets
 (`annotations/`) sit beside the versions in `_forebay/` and apply to every version.
@@ -153,7 +161,7 @@ Per-row locations cost 16 bytes per row per blob column, which adds up at billio
 dataset, or one written with [`forebay.writer`](../reference/data.md#forebay.writer), stores its rows in
 groups instead, and its manifest keeps their locations as an index that loads in parts:
 
-| file | holds | read |
+| table | holds | read |
 |---|---|---|
 | `groups.arrow` | per group and blob column: the object holding the group's chunk and the chunk's first byte | at open |
 | `index/part-NNNNN.arrow` | per row of about a million: its offset from the chunk's first byte (u32) and its length (u32) | when one of its rows is first read |
@@ -170,21 +178,22 @@ about 3 GB of index in memory (less on disk, where the tables are compressed), r
 column. Each machine, on a local disk or S3, then loads only the parts that hold the rows it
 reads, one request per million rows.
 
-## The other files
+## The other tables
 
-| file | holds |
+| table | holds |
 |---|---|
 | `text.arrow` | string columns that can be long or unique per row, such as `source` (the sample's key or path) and captions like the shards' `txt`; they are kept out of `rows.arrow` so planning reads only the small columns |
 | `fragments.arrow` | contiguous row ranges as `fragment_id`, `first_row` and `rows`: a Lance dataset's fragments, or one range for indexed files |
 | `columns.arrow` | one row per column: its name, its role (a blob, a scalar or a text column) and, for a blob, its kind: `codec`, `kind_role`, `dtype` and `shape` |
-| `meta.arrow` | one row: the format version, the dataset's URI and version, the row count and the tool that built it. It is the last table written into a version's directory |
+| `meta.arrow` | one row: the format version, the dataset's URI and version, the row count and the tool that built it |
 
 A blob's kind says how its lane decodes it: here, JPEG images (the last line of the output below). Tensors
 carry a `dtype` and a `shape`; masks and point sets have their own roles.
 
 ## Reading it yourself
 
-The tables are plain Arrow with no private parts. This reads row 3's bytes by hand:
+The penstock is a plain ZIP of plain Arrow tables, with no private parts. This reads row 3's bytes by hand, with
+Python's `zipfile` and pyarrow:
 
 ```python
 --8<-- "snippets/manifest_read.py"

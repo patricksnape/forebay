@@ -84,8 +84,17 @@ fn ipc_compressed(buf: &[u8]) -> Result<bool, ManifestError> {
         .is_some_and(|rb| rb.compression().is_some()))
 }
 
-/// The uncompressed copy of compressed IPC file `path` in `cache_dir` (written once, atomically).
-fn uncompressed_copy(path: &Path, cache_dir: &Path) -> Result<PathBuf, ManifestError> {
+/// A stable cache name for `key`: FNV-1a, without a hashing dependency.
+fn cache_name(key: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in key.bytes() {
+        h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// `(canonical path, size, mtime in ns)` of a file: what its cached copies are keyed by.
+fn file_key(path: &Path) -> Result<String, ManifestError> {
     let md = std::fs::metadata(path)?;
     let mtime = md
         .modified()
@@ -93,19 +102,25 @@ fn uncompressed_copy(path: &Path, cache_dir: &Path) -> Result<PathBuf, ManifestE
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
     let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    // FNV-1a of (path, size, mtime): a stable name without a hashing dependency.
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in format!("{}|{}|{}", canon.display(), md.len(), mtime).bytes() {
-        h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
-    }
-    let out = cache_dir.join(format!("{h:016x}.arrow"));
+    Ok(format!("{}|{}|{}", canon.display(), md.len(), mtime))
+}
+
+/// The uncompressed copy, in `cache_dir`, of the compressed IPC file read from `data` and identified by `key`
+/// (written once, atomically).
+fn uncompressed_copy(
+    key: &str,
+    data: impl std::io::Read + std::io::Seek,
+    cache_dir: &Path,
+) -> Result<PathBuf, ManifestError> {
+    let h = cache_name(key);
+    let out = cache_dir.join(format!("{h}.arrow"));
     if out.exists() {
         return Ok(out);
     }
     std::fs::create_dir_all(cache_dir)?;
-    let tmp = cache_dir.join(format!("{h:016x}.{}.tmp", std::process::id()));
+    let tmp = cache_dir.join(format!("{h}.{}.tmp", std::process::id()));
     {
-        let r = arrow::ipc::reader::FileReader::try_new(File::open(path)?, None)?;
+        let r = arrow::ipc::reader::FileReader::try_new(data, None)?;
         let schema = r.schema();
         let mut w = FileWriter::try_new(File::create(&tmp)?, &schema)?;
         for b in r {
@@ -115,6 +130,105 @@ fn uncompressed_copy(path: &Path, cache_dir: &Path) -> Result<PathBuf, ManifestE
     }
     std::fs::rename(&tmp, &out)?;
     Ok(out)
+}
+
+/// Where one manifest version's tables are: the members of a memory-mapped penstock, or a directory of files (a
+/// remote penstock's local mirror, see forebay-engine's `fetch_manifest`).
+enum Files {
+    Dir(PathBuf),
+    Penstock {
+        path: PathBuf,
+        map: Arc<memmap2::Mmap>,
+        entries: Vec<penstock::Entry>,
+    },
+}
+
+fn is_penstock_path(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e == "penstock")
+}
+
+impl Files {
+    /// The version at `p`: a penstock file, or a directory.
+    fn open(p: &Path) -> Result<Self, ManifestError> {
+        if !is_penstock_path(p) {
+            return Ok(Files::Dir(p.to_path_buf()));
+        }
+        let f = File::open(p)?;
+        // SAFETY: a version's file is immutable once published; we never write through the mapping.
+        let map = Arc::new(unsafe { memmap2::Mmap::map(&f)? });
+        let entries = penstock::index(map.len() as u64, |o, n| {
+            Ok(map[o as usize..(o + n) as usize].to_vec())
+        })
+        .map_err(|e| ManifestError::Invalid(format!("{}: {e}", p.display())))?;
+        Ok(Files::Penstock {
+            path: p.to_path_buf(),
+            map,
+            entries,
+        })
+    }
+
+    fn label(&self, name: &str) -> String {
+        match self {
+            Files::Dir(d) => d.join(name).display().to_string(),
+            Files::Penstock { path, .. } => format!("{}/{name}", path.display()),
+        }
+    }
+
+    fn exists(&self, name: &str) -> bool {
+        match self {
+            Files::Dir(d) => d.join(name).exists(),
+            Files::Penstock { entries, .. } => penstock::find(entries, name).is_some(),
+        }
+    }
+
+    /// The table `name`'s bytes: read from its file, or the penstock member's range of the mapping (no copy).
+    fn get(&self, name: &str) -> Result<Buffer, ManifestError> {
+        match self {
+            Files::Dir(d) => Ok(Buffer::from(std::fs::read(d.join(name))?)),
+            Files::Penstock { map, entries, .. } => {
+                let e = penstock::find(entries, name).ok_or_else(|| {
+                    ManifestError::Io(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        self.label(name),
+                    ))
+                })?;
+                let ptr = std::ptr::NonNull::new(map.as_ptr() as *mut u8)
+                    .ok_or_else(|| ManifestError::Invalid("empty penstock mapping".into()))?;
+                // SAFETY: the mapping outlives the buffer (the buffer holds an Arc of it) and is never written.
+                let whole = unsafe { Buffer::from_custom_allocation(ptr, map.len(), map.clone()) };
+                Ok(whole.slice_with_length(e.offset as usize, e.len as usize))
+            }
+        }
+    }
+
+    /// The table `name` as one record batch.
+    fn small(&self, name: &str) -> Result<RecordBatch, ManifestError> {
+        let batches = decode_ipc(self.get(name)?)?;
+        let schema = batches
+            .first()
+            .map(|b| b.schema())
+            .ok_or_else(|| ManifestError::Invalid(format!("{}: empty", self.label(name))))?;
+        Ok(arrow::compute::concat_batches(&schema, &batches)?)
+    }
+
+    /// A key for cached copies of the table `name`: its file's, or the penstock's plus the member's offset.
+    fn cache_key(&self, name: &str) -> Result<String, ManifestError> {
+        match self {
+            Files::Dir(d) => file_key(&d.join(name)),
+            Files::Penstock { path, entries, .. } => {
+                let off = penstock::find(entries, name).map_or(0, |e| e.offset);
+                Ok(format!("{}#{off}", file_key(path)?))
+            }
+        }
+    }
+
+    /// The local directory of a mirrored remote version (where its index parts are fetched to).
+    fn dir(&self) -> Option<&Path> {
+        match self {
+            Files::Dir(d) => Some(d),
+            Files::Penstock { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -317,65 +431,47 @@ pub fn write_meta(dir: &Path, meta: &Meta) -> Result<(), ManifestError> {
     Ok(())
 }
 
-/// The newest committed version under a `_forebay` directory (its roots are `vNNNNNNNN.arrow`, each naming the
-/// directory of its files), or `None` for a format 2 manifest, whose files are in the directory itself.
+/// The version number of a `_forebay` entry `vNNNNNNNN.penstock`.
+pub fn version_of(name: &str) -> Option<u64> {
+    let v = name.strip_prefix('v')?.strip_suffix(".penstock")?;
+    (v.len() == 8 && v.bytes().all(|b| b.is_ascii_digit())).then(|| v.parse().ok())?
+}
+
+/// The newest version under a `_forebay` directory (the highest `vNNNNNNNN.penstock`).
 pub fn newest_version(dir: &Path) -> Option<u64> {
     std::fs::read_dir(dir)
         .ok()?
         .flatten()
-        .filter_map(|e| {
-            let n = e.file_name().into_string().ok()?;
-            let v = n.strip_prefix('v')?.strip_suffix(".arrow")?;
-            (v.len() == 8 && v.bytes().all(|b| b.is_ascii_digit())).then(|| v.parse().ok())?
-        })
+        .filter_map(|e| version_of(&e.file_name().into_string().ok()?))
         .max()
 }
 
-/// The directory holding the current manifest's files: the one the newest root under `dir` names, else `dir`.
+/// Where the current manifest's tables are: the newest version's penstock under the `_forebay` directory `dir`;
+/// `dir` itself when it is a version already (a penstock, or a remote version's local mirror).
 pub fn resolve(dir: &Path) -> PathBuf {
-    use arrow::array::AsArray;
-
-    let Some(v) = newest_version(dir) else {
+    if is_penstock_path(dir) {
         return dir.to_path_buf();
-    };
-    let root = dir.join(format!("v{v:08}.arrow"));
-    let name = read_small(&root).ok().and_then(|b| {
-        let c = b.column_by_name("dir")?;
-        let c = arrow::compute::cast(c, &DataType::Utf8).ok()?;
-        c.as_string::<i32>()
-            .iter()
-            .next()
-            .flatten()
-            .map(str::to_string)
-    });
-    dir.join(name.unwrap_or_else(|| format!("v{v:08}")))
+    }
+    match newest_version(dir) {
+        Some(v) => dir.join(format!("v{v:08}.penstock")),
+        None => dir.to_path_buf(),
+    }
 }
 
 /// Read a manifest's metadata from `meta.arrow` and `columns.arrow` of the current version in `dir` (a
 /// `_forebay` directory, or a version's).
 pub fn read_meta(dir: &Path) -> Result<Meta, ManifestError> {
+    let resolved = resolve(dir);
+    let files = Files::open(&resolved)?;
+    read_meta_of(&files)
+}
+
+fn read_meta_of(files: &Files) -> Result<Meta, ManifestError> {
     use arrow::array::AsArray;
     use arrow::datatypes::UInt32Type;
 
-    let resolved = resolve(dir);
-    let dir = resolved.as_path();
-
-    let path = dir.join(META);
-    if !path.exists() && dir.join("meta.json").exists() {
-        return Err(ManifestError::Invalid(format!(
-            "{}: a manifest from an older forebay (meta.json): rebuild it, or convert it with \
-             python -m forebay.tools.upgrade_manifest",
-            dir.display()
-        )));
-    }
-    let one = |p: PathBuf| -> Result<RecordBatch, ManifestError> {
-        let b = decode_ipc(Buffer::from(std::fs::read(&p)?))?;
-        b.into_iter()
-            .next()
-            .ok_or_else(|| ManifestError::Invalid(format!("{}: empty", p.display())))
-    };
-    let m = one(path)?;
-    let c = one(dir.join(COLUMNS))?;
+    let m = files.small(META)?;
+    let c = files.small(COLUMNS)?;
     let s = |b: &RecordBatch, name: &str| -> Result<Vec<String>, ManifestError> {
         let col = b
             .column_by_name(name)
@@ -447,7 +543,7 @@ struct Grouped {
     part_first: Vec<u64>,
     part_shared: Vec<bool>,
     parts: Vec<std::sync::OnceLock<Part>>,
-    dir: PathBuf,
+    files: Arc<Files>,
     names: Vec<String>,
 }
 
@@ -477,19 +573,19 @@ fn fetcher(dir: &Path) -> Option<Fetcher> {
 }
 
 impl Grouped {
-    fn open(dir: &Path, names: &[String]) -> Result<Option<Grouped>, ManifestError> {
+    fn open(files: &Arc<Files>, names: &[String]) -> Result<Option<Grouped>, ManifestError> {
         use arrow::array::AsArray;
         use arrow::datatypes::UInt32Type;
 
-        let gp = dir.join(GROUPS);
-        if !gp.exists() {
+        if !files.exists(GROUPS) {
             return Ok(None);
         }
-        let g = read_small(&gp)?;
+        let gp = files.label(GROUPS);
+        let g = files.small(GROUPS)?;
         let u64s = |b: &RecordBatch, c: &str| -> Result<Vec<u64>, ManifestError> {
             let a = b
                 .column_by_name(c)
-                .ok_or_else(|| ManifestError::Invalid(format!("{}: no {c}", gp.display())))?;
+                .ok_or_else(|| ManifestError::Invalid(format!("{gp}: no {c}")))?;
             Ok(arrow::compute::cast(a, &DataType::UInt64)?
                 .as_primitive::<UInt64Type>()
                 .values()
@@ -498,9 +594,9 @@ impl Grouped {
         let mut object = Vec::new();
         let mut base = Vec::new();
         for c in names {
-            let o = g.column_by_name(&format!("{c}.object")).ok_or_else(|| {
-                ManifestError::Invalid(format!("{}: no {c}.object", gp.display()))
-            })?;
+            let o = g
+                .column_by_name(&format!("{c}.object"))
+                .ok_or_else(|| ManifestError::Invalid(format!("{gp}: no {c}.object")))?;
             object.push(
                 arrow::compute::cast(o, &DataType::UInt32)?
                     .as_primitive::<UInt32Type>()
@@ -509,7 +605,7 @@ impl Grouped {
             );
             base.push(u64s(&g, &format!("{c}.base"))?);
         }
-        let h = read_small(&dir.join(INDEX))?;
+        let h = files.small(INDEX)?;
         let part_first = u64s(&h, "first_row")?;
         let shared = h
             .column_by_name("shared")
@@ -519,11 +615,14 @@ impl Grouped {
             .iter()
             .map(|x| x.unwrap_or(false))
             .collect();
-        if fetcher(dir).is_none() {
+        if files.dir().is_none_or(|d| fetcher(d).is_none()) {
             for i in 0..part_first.len() {
-                let p = dir.join(format!("index/part-{i:05}.arrow"));
-                if !p.exists() {
-                    return Err(ManifestError::Invalid(format!("{}: missing", p.display())));
+                let p = format!("index/part-{i:05}.arrow");
+                if !files.exists(&p) {
+                    return Err(ManifestError::Invalid(format!(
+                        "{}: missing",
+                        files.label(&p)
+                    )));
                 }
             }
         }
@@ -536,7 +635,7 @@ impl Grouped {
                 .collect(),
             part_first,
             part_shared,
-            dir: dir.to_path_buf(),
+            files: files.clone(),
             names: names.to_vec(),
         }))
     }
@@ -546,7 +645,7 @@ impl Grouped {
             self.load(p).unwrap_or_else(|e| {
                 panic!(
                     "forebay manifest {}: index part {p} unreadable: {e}",
-                    self.dir.display()
+                    self.files.label("")
                 )
             })
         })
@@ -561,7 +660,7 @@ impl Grouped {
         if self.part_shared[p] {
             self.fetch_missing(&format!("index/part-{p:05}.shared.arrow"))?;
         }
-        let b = read_small(&self.dir.join(&name))?;
+        let b = self.files.small(&name)?;
         let col = |c: &str| -> Result<Vec<u32>, ManifestError> {
             Ok(b.column_by_name(c)
                 .ok_or_else(|| ManifestError::Invalid(format!("index part {p}: no {c}")))?
@@ -577,7 +676,9 @@ impl Grouped {
         }
         let mut shared = HashMap::new();
         if self.part_shared[p] {
-            let s = read_small(&self.dir.join(format!("index/part-{p:05}.shared.arrow")))?;
+            let s = self
+                .files
+                .small(&format!("index/part-{p:05}.shared.arrow"))?;
             let a = |c: &str| {
                 s.column_by_name(c)
                     .cloned()
@@ -611,11 +712,14 @@ impl Grouped {
 
     /// Fetch `name` into the local mirror when it is missing there and the manifest is remote.
     fn fetch_missing(&self, name: &str) -> Result<(), ManifestError> {
-        let path = self.dir.join(name);
+        let Some(dir) = self.files.dir() else {
+            return Ok(()); // (a local penstock holds every part)
+        };
+        let path = dir.join(name);
         if path.exists() {
             return Ok(());
         }
-        let Some(f) = fetcher(&self.dir) else {
+        let Some(f) = fetcher(dir) else {
             return Err(ManifestError::Invalid(format!(
                 "{}: missing",
                 path.display()
@@ -658,14 +762,6 @@ pub struct Manifest {
     starts: Vec<u64>,
     blobs: Vec<BlobCols>,
     grouped: Option<Grouped>,
-    _mmap: Arc<memmap2::Mmap>,
-}
-
-fn read_small(path: &Path) -> Result<RecordBatch, ManifestError> {
-    let r = arrow::ipc::reader::FileReader::try_new(File::open(path)?, None)?;
-    let schema = r.schema();
-    let batches: Vec<RecordBatch> = r.collect::<Result<_, _>>()?;
-    Ok(arrow::compute::concat_batches(&schema, &batches)?)
 }
 
 /// Zero-copy decode of an Arrow IPC file held in `buf`.
@@ -787,26 +883,28 @@ impl Manifest {
     /// [`Manifest::open`] with an explicit node-local cache for the decompressed rows.
     pub fn open_with_cache(dir: impl AsRef<Path>, cache_dir: &Path) -> Result<Self, ManifestError> {
         let resolved = resolve(dir.as_ref());
-        let dir = resolved.as_path();
-        let meta = read_meta(dir)?;
+        let files = Arc::new(Files::open(&resolved)?);
+        let meta = read_meta_of(&files)?;
         if meta.format_version != FORMAT_VERSION {
             return Err(ManifestError::Version(meta.format_version));
         }
-        let rows = dir.join(ROWS);
-        let mut f = File::open(&rows)?;
-        // SAFETY: the manifest is immutable once written; we never write through the mapping.
-        let mut mmap = Arc::new(unsafe { memmap2::Mmap::map(&f)? });
-        if mmap.len() >= 10 && ipc_compressed(&mmap)? {
+        let mut rows = files.get(ROWS)?;
+        if rows.len() >= 10 && ipc_compressed(&rows)? {
             // Compressed at rest: map the node's decompressed copy instead (shared page cache).
-            f = File::open(uncompressed_copy(&rows, cache_dir)?)?;
-            // SAFETY: as above (cache copies are written once, then only read).
-            mmap = Arc::new(unsafe { memmap2::Mmap::map(&f)? });
+            let copy = uncompressed_copy(
+                &files.cache_key(ROWS)?,
+                std::io::Cursor::new(rows.as_slice()),
+                cache_dir,
+            )?;
+            let f = File::open(copy)?;
+            // SAFETY: cache copies are written once, then only read.
+            let map = Arc::new(unsafe { memmap2::Mmap::map(&f)? });
+            let ptr = std::ptr::NonNull::new(map.as_ptr() as *mut u8)
+                .ok_or_else(|| ManifestError::Invalid("empty rows.arrow".into()))?;
+            // SAFETY: the buffer holds an Arc of the mapping, which is never written.
+            rows = unsafe { Buffer::from_custom_allocation(ptr, map.len(), map) };
         }
-        let ptr = std::ptr::NonNull::new(mmap.as_ptr() as *mut u8)
-            .ok_or_else(|| ManifestError::Invalid("empty rows file".into()))?;
-        // SAFETY: `ptr`/`len` describe the live mapping, which the Buffer keeps alive via the Arc.
-        let buf = unsafe { Buffer::from_custom_allocation(ptr, mmap.len(), mmap.clone()) };
-        let batches = decode_ipc(buf)?;
+        let batches = decode_ipc(rows)?;
         let mut starts = vec![0u64];
         for b in &batches {
             starts.push(starts.last().unwrap() + b.num_rows() as u64);
@@ -818,7 +916,7 @@ impl Manifest {
                 starts.last().unwrap()
             )));
         }
-        let grouped = Grouped::open(dir, &meta.blob_columns)?;
+        let grouped = Grouped::open(&files, &meta.blob_columns)?;
         let mut blobs = Vec::new();
         for c in meta.blob_columns.iter().filter(|_| grouped.is_none()) {
             let get = |suffix: &str| -> Result<Vec<ArrayRef>, ManifestError> {
@@ -846,14 +944,14 @@ impl Manifest {
                     .collect(),
             });
         }
-        let ob = read_small(&dir.join(OBJECTS))?;
+        let ob = files.small(OBJECTS)?;
         let objects = ob
             .column(0)
             .as_string::<i32>()
             .iter()
             .map(|s| s.unwrap_or("").to_string())
             .collect();
-        let fb = read_small(&dir.join(FRAGMENTS))?;
+        let fb = files.small(FRAGMENTS)?;
         let fc = |i: usize| fb.column(i).as_primitive::<UInt64Type>().values().to_vec();
         let (a, b, c) = (fc(0), fc(1), fc(2));
         let fragments = (0..a.len()).map(|i| (a[i], b[i], c[i])).collect();
@@ -865,7 +963,6 @@ impl Manifest {
             starts,
             blobs,
             grouped,
-            _mmap: mmap,
         })
     }
 
@@ -1192,24 +1289,10 @@ mod tests {
     fn open_resolves_the_newest_version() {
         let dir = tempfile::tempdir().unwrap();
         let schema = Arc::new(Schema::new(vec![Field::new("x", DataType::UInt64, false)]));
-        let root = |v: u64| {
-            let s = Arc::new(Schema::new(vec![Field::new("dir", DataType::Utf8, false)]));
-            let b = RecordBatch::try_new(
-                s.clone(),
-                vec![Arc::new(StringArray::from(vec![format!(
-                    "v{v:08}-0000000{v}"
-                )]))],
-            )
-            .unwrap();
-            let f = File::create(dir.path().join(format!("v{v:08}.arrow"))).unwrap();
-            let mut w = arrow::ipc::writer::FileWriter::try_new(f, &s).unwrap();
-            w.write(&b).unwrap();
-            w.finish().unwrap();
-        };
-        for (v, n) in [(1u64, 3u64), (2, 5)] {
-            let d = dir.path().join(format!("v{v:08}-0000000{v}"));
-            std::fs::create_dir_all(&d).unwrap();
-            let mut w = ManifestWriter::create(&d, schema.clone()).unwrap();
+        // Each version's tables, written to a scratch directory and packed as `vNNNNNNNN.penstock`.
+        let publish = |v: u64, n: u64| {
+            let d = tempfile::tempdir().unwrap();
+            let mut w = ManifestWriter::create(d.path(), schema.clone()).unwrap();
             let b = RecordBatch::try_new(
                 schema.clone(),
                 vec![Arc::new(UInt64Array::from_iter_values(0..n))],
@@ -1226,27 +1309,36 @@ mod tests {
                 builder: "test".into(),
             };
             w.finish(&[], &[(0, 0, n)], meta).unwrap();
-            if v == 1 {
-                root(1);
-            }
-        }
-        // Version 2's files exist but its root does not: it is not committed.
+            let names = [ROWS, OBJECTS, FRAGMENTS, COLUMNS, META];
+            let data: Vec<Vec<u8>> = names
+                .iter()
+                .map(|f| std::fs::read(d.path().join(f)).unwrap())
+                .collect();
+            let file =
+                penstock::encode(names.iter().copied().zip(data.iter().map(|d| d.as_slice())))
+                    .unwrap();
+            std::fs::write(dir.path().join(format!("v{v:08}.penstock")), file).unwrap();
+        };
+        publish(1, 3);
+        // A claim without a penstock (a writer still uploading) is not a version.
+        std::fs::write(dir.path().join("v00000002.claim"), b"").unwrap();
         let cache = tempfile::tempdir().unwrap();
-        assert_eq!(
+        let open = || {
             Manifest::open_with_cache(dir.path(), cache.path())
+                .unwrap()
+                .len()
+        };
+        assert_eq!(open(), 3);
+        publish(2, 5);
+        assert_eq!(newest_version(dir.path()), Some(2));
+        assert_eq!(open(), 5);
+        assert_eq!(read_meta(dir.path()).unwrap().dataset_version, 2);
+        assert_eq!(
+            Manifest::open_with_cache(dir.path().join("v00000001.penstock"), cache.path())
                 .unwrap()
                 .len(),
             3
         );
-        root(2);
-        assert_eq!(newest_version(dir.path()), Some(2));
-        assert_eq!(
-            Manifest::open_with_cache(dir.path(), cache.path())
-                .unwrap()
-                .len(),
-            5
-        );
-        assert_eq!(read_meta(dir.path()).unwrap().dataset_version, 2);
     }
 
     #[test]
@@ -1312,7 +1404,9 @@ mod tests {
                 ("len", Arc::new(UInt32Array::from(vec![10u32]))),
             ]),
         );
-        let g = Grouped::open(d, &["img".to_string()]).unwrap().unwrap();
+        let g = Grouped::open(&Arc::new(Files::Dir(d.to_path_buf())), &["img".to_string()])
+            .unwrap()
+            .unwrap();
         assert!(g.parts[0].get().is_none()); // (not read until a row is located)
         let got: Vec<_> = (0..5).map(|r| g.locate(r, 0)).collect();
         assert_eq!(

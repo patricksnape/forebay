@@ -27,7 +27,7 @@ def test_prime_for_skips_unread_columns(tmp_path):
     assert rep.columns == ["image"]
     from forebay.tools import _manifest as M
 
-    m = M.read_rows(forebay.Dataset(out).manifest_dir())  # (a primed manifest is grouped: locations from its index)
+    m = M.read_rows(forebay.Dataset(out).manifest_path())  # (a primed manifest is grouped: locations from its index)
     assert not [c for c in m if c.startswith("aux.")]
     off, ln = (np.asarray(m[f"image.{k}"], np.int64) for k in ("offset", "len"))
     order = np.argsort(off)
