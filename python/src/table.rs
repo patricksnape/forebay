@@ -256,6 +256,80 @@ fn store_get_range<'py>(
     Ok(PyBytes::new(py, &data))
 }
 
+/// A penstock (forebay's one-file manifest version) of `members`, in order, as bytes.
+#[pyfunction]
+fn penstock_encode<'py>(
+    py: Python<'py>,
+    members: Vec<(String, Vec<u8>)>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let data = py
+        .detach(|| {
+            forebay_manifest::penstock::encode(
+                members.iter().map(|(n, d)| (n.as_str(), d.as_slice())),
+            )
+        })
+        .map_err(err)?;
+    Ok(PyBytes::new(py, &data))
+}
+
+/// The members of the penstock at `uri`: `(name, offset of its data, length)`, in file order. Reads the file's
+/// tail, its central directory and its marker: three ranged reads.
+#[pyfunction]
+#[pyo3(signature = (uri, endpoint=None))]
+fn penstock_index(
+    py: Python<'_>,
+    uri: &str,
+    endpoint: Option<&str>,
+) -> PyResult<Vec<(String, u64, u64)>> {
+    use forebay_manifest::penstock;
+    let bad = |e: penstock::PenstockError| match e {
+        penstock::PenstockError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            not_found(uri)
+        }
+        e => PyValueError::new_err(format!("{uri}: {e}")),
+    };
+    let entries = match locate(uri, endpoint)? {
+        Loc::Local(p) => py.detach(|| penstock::index_file(&p)).map_err(bad)?,
+        Loc::Remote(store, path) => py
+            .detach(|| {
+                rt().block_on(async move {
+                    let io = |e: object_store::Error| match e {
+                        object_store::Error::NotFound { .. } => penstock::PenstockError::Io(
+                            std::io::Error::from(std::io::ErrorKind::NotFound),
+                        ),
+                        e => penstock::PenstockError::Io(std::io::Error::other(e)),
+                    };
+                    let opts = object_store::GetOptions {
+                        range: Some(object_store::GetRange::Suffix(penstock::TAIL)),
+                        ..Default::default()
+                    };
+                    let got = retry(|| store.get_opts(&path, opts.clone()))
+                        .await
+                        .map_err(io)?;
+                    let size = got.meta.size;
+                    let tail = got.bytes().await.map_err(io)?;
+                    let (cd_off, cd_len) = penstock::central_directory(&tail, size)?;
+                    let head_len = penstock::MARKER_OFFSET + penstock::MARKER.len() as u64;
+                    let ranges = [cd_off..cd_off + cd_len, 0..head_len];
+                    let parts = retry(|| store.get_ranges(&path, &ranges))
+                        .await
+                        .map_err(io)?;
+                    if !penstock::is_penstock(&parts[1]) {
+                        return Err(penstock::PenstockError::Invalid(
+                            "no penstock marker at the start".into(),
+                        ));
+                    }
+                    penstock::entries(&parts[0])
+                })
+            })
+            .map_err(bad)?,
+    };
+    Ok(entries
+        .into_iter()
+        .map(|e| (e.name, e.offset, e.len))
+        .collect())
+}
+
 /// Remote overwrites above this go up as multipart uploads, in parts of `MULTIPART_PART` (each part a request
 /// with its own timeout).
 const MULTIPART_BYTES: usize = 32 << 20;
@@ -639,6 +713,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(store_list_stat, m)?)?;
     m.add_function(wrap_pyfunction!(store_delete, m)?)?;
     m.add_function(wrap_pyfunction!(store_get_range, m)?)?;
+    m.add_function(wrap_pyfunction!(penstock_encode, m)?)?;
+    m.add_function(wrap_pyfunction!(penstock_index, m)?)?;
     m.add_function(wrap_pyfunction!(arrow_decode, m)?)?;
     m.add_function(wrap_pyfunction!(arrow_encode, m)?)?;
     m.add_function(wrap_pyfunction!(media_write, m)?)?;

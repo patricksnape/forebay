@@ -22,6 +22,8 @@
 //! uncompressed copy in a local cache directory (atomic rename; keyed by path, size and mtime), then
 //! memory-maps that copy and decodes it zero-copy, so every rank on a node shares one copy through
 //! the page cache. Uncompressed manifests (older ones) are mapped directly.
+pub mod penstock;
+
 use arrow::array::{Array, ArrayRef, AsArray, RecordBatch, StringArray, UInt32Array, UInt64Array};
 use arrow::buffer::Buffer;
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef, UInt32Type, UInt64Type};
