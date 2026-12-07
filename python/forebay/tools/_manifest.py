@@ -321,6 +321,11 @@ def _numbered(names: Iterable[str], *patterns: re.Pattern[str]) -> list[int]:
     return sorted({int(m.group(1)) for n in names for p in patterns if (m := p.match(n))})
 
 
+def _slashes_local(p: str) -> str:
+    """A local path with `/` separators (Windows accepts them), so versions split on `/` everywhere."""
+    return p.replace("\\", "/") if os.sep == "\\" and "://" not in p else p
+
+
 def versions(dest: str, endpoint: str | None = None) -> list[int]:
     """Return the published manifest versions under the `_forebay` directory `dest` (empty: no manifest)."""
     return _numbered(_names(dest, endpoint), PENSTOCK)
@@ -328,7 +333,7 @@ def versions(dest: str, endpoint: str | None = None) -> list[int]:
 
 def version_path(dest: str, version: int) -> str:
     """Version `version`'s penstock under the `_forebay` directory `dest`."""
-    return f"{dest.rstrip('/')}/v{version:08d}.penstock"
+    return f"{_slashes_local(dest).rstrip('/')}/v{version:08d}.penstock"
 
 
 _PINNED: ContextVar[Mapping[str, str]] = ContextVar("forebay_pinned_manifests", default={})
@@ -351,7 +356,7 @@ def pinned(dest: str, version_dir: str) -> Iterator[None]:
     its root makes it current.
 
     Only Python readers follow the pin; the engine reads the published version."""
-    token = _PINNED.set({**_PINNED.get(), _pin_key(dest): version_dir.rstrip("/\\")})
+    token = _PINNED.set({**_PINNED.get(), _pin_key(dest): _slashes_local(version_dir).rstrip("/")})
     try:
         yield
     finally:
@@ -365,7 +370,7 @@ def manifest_path(dest: str, endpoint: str | None = None) -> str:
 
     Raises:
         FileNotFoundError: `dest` holds no manifest."""
-    dest = dest.rstrip("/")
+    dest = _slashes_local(dest).rstrip("/")
     pin = _PINNED.get().get(_pin_key(dest)) if _PINNED.get() else None
     if pin is not None:
         return pin
@@ -377,7 +382,7 @@ def manifest_path(dest: str, endpoint: str | None = None) -> str:
 
 def current(d: str, endpoint: str | None = None) -> str:
     """Return `d` if it is a version (a penstock), else the current version under the `_forebay` directory `d`."""
-    d = d.rstrip("/")
+    d = _slashes_local(d).rstrip("/")
     return d if d.endswith(".penstock") else manifest_path(d, endpoint)
 
 
@@ -514,7 +519,8 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
                    scalars: Mapping[str, Any], objects: Sequence[str], builder: str,
                    out: str | None = None, endpoint: str | None = None,
                    kinds: Mapping[str, "Kind | JSON"] | None = None, dataset_version: int = 0,
-                   group_rows: int | None = None, tmpdir: str | None = None) -> "Staged":
+                   group_rows: int | None = None, tmpdir: str | None = None,
+                   carry: "str | None | bool" = True, carry_endpoint: str | None = None) -> "Staged":
     """Write a manifest version as a penstock, not yet published (`publish` makes it a version).
 
     blobs: {column: (object index list, offset list, length list)}; scalars:
@@ -522,6 +528,10 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
     <dataset>/_forebay (s3: written to the bucket; http datasets need `out`, then serve it there).
     The penstock is staged on local disk: `_forebay/staging/<random>.penstock` for a local dataset, else in
     `tmpdir` (default: the system temp directory). Readers see the old version until `publish`.
+
+    `carry`: the version whose kind corrections and annotation sets the new version keeps (see
+    `forebay.annotations.carried`): `True` (the default) carries those of the output's current version, if any; a
+    penstock URI (on `carry_endpoint`) carries another dataset's, as priming does; `None` carries nothing.
 
     `group_rows`: the rows are stored in groups of that many (primed and written datasets): locations are kept as
     a per-group index (`groups.arrow`) plus per-row offsets within each group's chunk in parts that readers load
@@ -549,18 +559,27 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
     scheme = split(dataset_uri)[0]
     if out is None and scheme in ("http", "https"):
         raise ValueError("http(s) datasets are read-only: pass out= (then serve it as <dataset>/_forebay)")
-    base = (out or (os.path.join(split(dataset_uri)[2], "_forebay") if scheme == "file"
-                    else f"{dataset_uri.rstrip('/')}/_forebay")).rstrip("/")
+    base = _slashes_local(out or (os.path.join(split(dataset_uri)[2], "_forebay") if scheme == "file"
+                                  else f"{dataset_uri.rstrip('/')}/_forebay")).rstrip("/")
     if not rows and text:  # nothing else to carry the row count: keep the text inline
         rows, text = text, {}
     members = _version_members(rows, required, text, objects, n, dataset_uri, scheme, dataset_version, blobs,
                                scalars, builder, kinds, index)
+    if carry is True:
+        try:
+            carry, carry_endpoint = manifest_path(base, endpoint), endpoint
+        except FileNotFoundError:
+            carry = None
+    if isinstance(carry, str):
+        from forebay.annotations import carried
+
+        members.update(carried(carry, carry_endpoint, {**rows, **text}))
     if split(base)[0] == "file":
         work = os.path.join(split(base)[2], "staging")
         os.makedirs(work, exist_ok=True)
     else:
         work = tempfile.mkdtemp(prefix="forebay-staged-", dir=tmpdir)
-    path = os.path.join(work, f"{os.urandom(8).hex()}.penstock")
+    path = _slashes_local(os.path.join(work, f"{os.urandom(8).hex()}.penstock"))
     with open(path, "wb") as f:
         f.write(_forebay.penstock_encode(list(members.items())))
     return Staged(base, path, n, builder, endpoint)
@@ -598,7 +617,7 @@ def publish(staged: Staged) -> str:
 
     Returns:
         The published penstock's URI."""
-    base = staged.base.rstrip("/")
+    base = _slashes_local(staged.base).rstrip("/")
     for _attempt in range(16):
         version = _next_number(base, staged.endpoint)
         if _claim(base, version, staged.endpoint):
@@ -621,7 +640,7 @@ def _claim(base: str, version: int, endpoint: str | None) -> bool:
 
 def _place(staged: Staged, version: int) -> str:
     """Publish `staged` as the claimed version `version`."""
-    base = staged.base.rstrip("/")
+    base = _slashes_local(staged.base).rstrip("/")
     final = f"{base}/v{version:08d}.penstock"
     if split(base)[0] == "file":
         os.replace(staged.path, os.path.join(split(base)[2], f"v{version:08d}.penstock"))
@@ -653,8 +672,10 @@ def _write_penstock(path: str, members: Mapping[str, bytes]) -> None:
     os.replace(tmp, path)
 
 
-def amend(dest: str, add: Mapping[str, bytes], endpoint: str | None = None) -> str:
+def amend(dest: str, add: Mapping[str, bytes], endpoint: str | None = None, remove: Sequence[str] = ()) -> str:
     """Add or replace tables of a manifest version.
+
+    `remove` drops tables first: a name, or a prefix ending in `/` (an annotation set's earlier version).
 
     `dest` is a `_forebay` directory, or a version. A staged version (a local penstock not yet published, such as
     the one `pinned` names) is rewritten in place. A published version never changes: the newest version's tables
@@ -665,18 +686,23 @@ def amend(dest: str, add: Mapping[str, bytes], endpoint: str | None = None) -> s
         The version that holds the tables."""
     version = current(dest, endpoint)
     base = version.rsplit("/", 1)[0]
+    def merged(members: Mapping[str, bytes]) -> dict[str, bytes]:
+        def dropped(name: str) -> bool:
+            return any(name == r or (r.endswith("/") and name.startswith(r)) for r in remove)
+        return {**{k: v for k, v in members.items() if not dropped(k)}, **add}
+
     if PENSTOCK.match(version.rsplit("/", 1)[1]) is None:  # (staged: a local file of its own)
-        _write_penstock(version, {**version_members(version), **add})
+        _write_penstock(version, merged(version_members(version)))
         return version
     for _attempt in range(16):
         before = versions(base, endpoint)
-        members = {**version_members(version_path(base, before[-1]), endpoint), **add}
+        members = merged(version_members(version_path(base, before[-1]), endpoint))
         if split(base)[0] == "file":
             work = os.path.join(split(base)[2], "staging")
             os.makedirs(work, exist_ok=True)
         else:
             work = tempfile.mkdtemp(prefix="forebay-staged-")
-        path = os.path.join(work, f"{os.urandom(8).hex()}.penstock")
+        path = _slashes_local(os.path.join(work, f"{os.urandom(8).hex()}.penstock"))
         _write_penstock(path, members)
         meta = read_meta(path)
         staged = Staged(base, path, int(meta["rows"]), str(meta["builder"]), endpoint)
@@ -688,6 +714,94 @@ def amend(dest: str, add: Mapping[str, bytes], endpoint: str | None = None) -> s
             _table.delete(f"{base}/v{number:08d}.claim", endpoint)
         os.remove(path)
     raise RuntimeError(f"{base}: 16 versions were published during this amendment; try again")
+
+
+def _object_uri(dataset_uri: str, obj: str) -> str:
+    """A store-relative object name (an `objects.arrow` entry) as a URI in the dataset's store."""
+    scheme, store, _ = split(dataset_uri)
+    if scheme == "file":
+        return os.path.join(os.sep, obj)
+    return f"{scheme}://{store}/{obj}"
+
+
+def prune(dataset_uri: str, keep: int = 1, min_age_s: float = 86400.0, dry_run: bool = False,
+          endpoint: str | None = None) -> list[tuple[str, int]]:
+    """Delete old manifest versions of a dataset and what only they used (see `forebay.Dataset.prune`).
+
+    Returns:
+        `(uri, bytes)` of each object deleted (or, with `dry_run`, that would be)."""
+    import time
+
+    if keep < 1:
+        raise ValueError("prune keeps at least the newest version (keep >= 1)")
+    root = dataset_uri.rstrip("/")
+    base = f"{root}/_forebay"
+    listed = {p: (n, t) for p, n, t in _table.listing_modified(base, endpoint)}
+    published = _numbered(listed, PENSTOCK)
+    if not published:
+        return []
+    now = time.time_ns()
+    kept = set(published[-keep:])
+    for i, v in enumerate(published[:-keep]):
+        # (a version stays until its successor has been current for min_age: a job may still be reading it)
+        successor = published[i + 1]
+        if now - listed[f"v{successor:08d}.penstock"][1] < min_age_s * 1e9:
+            kept.add(v)
+    gone = [v for v in published if v not in kept]
+    out: list[tuple[str, int]] = [(version_path(base, v), listed[f"v{v:08d}.penstock"][0]) for v in gone]
+
+    def used(versions: Iterable[int], table: str, column: str) -> set[str]:
+        names: set[str] = set()
+        for v in versions:
+            try:
+                names.update(str(x) for x in _table.tolist(_table.read(f"{version_path(base, v)}/{table}",
+                                                                     endpoint)[column]))
+            except FileNotFoundError:
+                pass
+        return names
+
+    # Media forebay wrote into the dataset (primed and written data, label tables) that no kept version uses. Files
+    # indexed in place are never deleted: only `<dataset>/data/` and `<dataset>/labels/` are considered.
+    if gone:
+        live = {_object_uri(root, o) for o in used(kept, "objects.arrow", "path")}
+        for o in sorted({_object_uri(root, o) for o in used(gone, "objects.arrow", "path")} - live):
+            if o.startswith(f"{root}/data/"):
+                out.append((o, _size_or_zero(o, endpoint)))
+        live_labels = used(kept, "labels.arrow", "path")
+        for rel in sorted(used(gone, "labels.arrow", "path") - live_labels):
+            if rel.startswith("labels/"):
+                out.append((f"{root}/{rel}", _size_or_zero(f"{root}/{rel}", endpoint)))
+    # Claims below the oldest kept version (their numbers can no longer be taken).
+    oldest = min(kept)
+    out += [(f"{base}/{p}", n) for p, (n, _) in listed.items()
+            if (m := CLAIM.match(p)) is not None and int(m.group(1)) < oldest]
+    # A finished prime's working state: its media files are the newest version's.
+    prime = [(p, n) for p, (n, _) in listed.items() if p.startswith("prime/")]
+    if "prime/spec.arrow" in listed:
+        fp = str(_table.tolist(_table.read(f"{base}/prime/spec.arrow", endpoint)["fingerprint"])[0])
+        newest = used([published[-1]], "objects.arrow", "path")
+        if any(f"/data/{fp[:16]}-" in "/" + o for o in newest):
+            out += [(f"{base}/{p}", n) for p, n in prime]
+    # Staged versions a writer left behind (a local dataset's staging directory), as old as min_age.
+    out += [(f"{base}/{p}", n) for p, (n, t) in listed.items()
+            if p.startswith("staging/") and now - t >= min_age_s * 1e9]
+    if not dry_run:
+        for uri, _ in out:
+            _table.delete(uri, endpoint)
+        if split(base)[0] == "file":  # (local directories left empty: an object store has none)
+            for d in ("prime/done", "prime/stage", "prime", "staging"):
+                try:
+                    os.rmdir(os.path.join(split(base)[2], d))
+                except OSError:
+                    pass
+    return out
+
+
+def _size_or_zero(uri: str, endpoint: str | None) -> int:
+    try:
+        return _table.size(uri, endpoint)
+    except FileNotFoundError:
+        return 0
 
 
 def withdraw(version: str, endpoint: str | None = None) -> None:

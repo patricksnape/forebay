@@ -13,6 +13,7 @@ missing number) becomes NULL, which no comparison matches. The dialect is DataFu
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -171,7 +172,7 @@ def write_labels(ds: Any) -> list[str]:
     cols = labels(ds)
     root = ds.uri.rstrip("/")
     man = M.manifest_path(f"{root}/_forebay", ds.endpoint)  # (the version being committed: its label table)
-    name = man.rsplit("/", 1)[-1].removesuffix(".penstock")
+    name = re.split(r"[\\/]", man)[-1].removesuffix(".penstock")
     rel = f"labels/{name if name != '_forebay' else 'v00000000'}-part-00000.parquet"
     with tempfile.TemporaryDirectory(prefix="forebay-labels-") as tmp:
         local = os.path.join(tmp, "part.parquet")

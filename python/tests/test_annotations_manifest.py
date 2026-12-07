@@ -47,7 +47,7 @@ def test_annotate_manifest_dataset(tmp_path, make):
                     "split": ["train" if i % 3 else "held" for i in range(len(keys))]},
                    on=key, columns={"quality": fb.Numeric(), "split": fb.Category()})
     out = ann.commit()
-    assert out.endswith("/_forebay/annotations/meta/v1")
+    assert out.endswith("/_forebay/v00000002.penstock/annotations/meta/v1")
     a = fb.attributes(ds)
     assert "quality" in a and "split" in a
     assert np.allclose(a["quality"], [i / len(keys) for i in range(len(keys))])

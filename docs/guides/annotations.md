@@ -1,11 +1,15 @@
 # Annotations
 
 Annotations are the attributes you sample over: a split, a quality score, the objects in an image, the
-subject of a video, or time ranges inside a video. They are stored beside the dataset, in
-`<dataset>/_forebay/annotations/`, as versioned *sets* keyed on a stable row key. They feed the plan's
+subject of a video, or time ranges inside a video. They are stored in the dataset's
+[manifest](../concepts/manifest.md), as versioned *sets* keyed on a stable row key. They feed the plan's
 `where=`, `weights=`, `rule=` and `units=` arguments, [`Pipeline.fields`][forebay.Pipeline.fields] (which
 puts attributes in the batch) and `.map` stages. The dataset's files are never touched. You can annotate a
 dataset on read-only storage by indexing a copy of the manifest, and re-annotate as often as you like.
+
+Committing a set publishes a new version of the manifest that holds it, under `annotations/<name>/v<N>/`, in the
+order of the dataset's rows. Indexing the dataset again carries every set over: a set whose rows are unchanged
+stays as it is, and one whose rows were added or reordered re-joins by its row key when it is loaded.
 
 A dataset has attributes before any annotation: its own scalar columns, such as `label`, `class`,
 `width`, `height` and a table's non-file columns. Annotations add to these, and a set's column overrides
@@ -60,7 +64,9 @@ animal: ['cat', 'dog', 'fox', 'owl'] | objects: ['car', 'dog', 'person', 'tree']
 row 0: cat train 0.27 ['person']
 ```
 
-[`forebay.list_annotations(ds)`][forebay.list_annotations] lists the committed sets and their versions.
+[`forebay.list_annotations(ds)`][forebay.list_annotations] lists the committed sets and their versions. The
+current manifest version holds the newest version of each set; older versions stay in the manifest versions
+that held them, until those are deleted.
 [`forebay.attributes(ds)`][forebay.attributes] loads the latest version of every set, or a pinned version
 such as `sets={"meta": 1}`. It returns numpy arrays in row order, with their kinds and category names.
 `a["split"]` is an `int32` array of codes, `a.names["split"]` holds the names, and `a.label("split", code)`

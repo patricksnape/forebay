@@ -845,23 +845,6 @@ def _video_scales(source: "Dataset | Pack", primed: "Dataset", rows: I64) -> lis
             for i in range(len(rows))]
 
 
-def _carry_annotations(src: "str | Dataset | Pack", out_uri: str, rep: PrimeReport) -> None:
-    """Carry the source's annotation sets beside the primed dataset.
-
-    They are keyed by the rows' `source` key (the primed dataset keeps it), so they re-join on the primed rows
-    in their new order (forebay.annotations)."""
-    d = getattr(src, "uri", str(src))
-    a = os.path.join(d, "_forebay", "annotations")
-    if "://" in d or "://" in out_uri:
-        if not d.startswith("file://") and os.path.isdir(a):
-            rep.notes.append("annotation sets not carried (remote source / output): annotate the primed dataset again")
-        return
-    if os.path.isdir(a):
-        dst = os.path.join(out_uri, "_forebay", "annotations")
-        shutil.copytree(a, dst, dirs_exist_ok=True)
-        rep.notes.append(f"annotation sets carried: {', '.join(sorted(os.listdir(a)))} (re-joined by source key)")
-
-
 def _lane_geometry(im: "_Image") -> Geometry | None:
     """Return the deterministic resize of image lane spec `im`, or None (random crops).
 

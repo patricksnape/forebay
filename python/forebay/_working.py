@@ -57,7 +57,7 @@ def _dataset_stamp(ds: Any) -> str | None:
     files: list[tuple[str, int, int]] = []
     current = M.manifest_path(root, ep)  # (the version's penstock: a new commit is a new name)
     if "://" not in ds.uri or ds.uri.startswith("file://"):
-        for d, names in ((root, (os.path.basename(current), M.KINDS_FILE)),):
+        for d, names in ((root, (os.path.basename(current),)),):
             for f in names:
                 try:
                     st = os.stat(os.path.join(d.removeprefix("file://"), f))
@@ -67,7 +67,7 @@ def _dataset_stamp(ds: Any) -> str | None:
     else:
         try:
             files = [(p, int(s), 0) for p, s in _table.listing(root, ep)
-                     if p in (os.path.basename(current), M.KINDS_FILE)]
+                     if p == os.path.basename(current)]
         except (FileNotFoundError, OSError):
             return None
     anns = sorted((k, tuple(v)) for k, v in list_annotations(ds).items())

@@ -12,7 +12,7 @@ New data types compose from the parts instead of being enumerated:
 
 The indexers write inferred defaults into the manifest (columns.arrow: `.jpg` -> jpeg image, `.flo`
 -> raw float32 vector_field after its 12-byte header, `.npy` -> npy, ...). `set_kinds(ds, {...})`
-records corrections in `<dataset>/_forebay/kinds.arrow` (the manifest is untouched); `kinds(ds)` merges
+records corrections as `kinds.arrow` in a new manifest version; `kinds(ds)` merges
 both. Lanes pick decoders by codec, `forebay.geometric` picks transforms by role, a primed dataset picks
 transcodes by kind (lossless for masks / flow, ...). Unknown data stays `opaque` (bytes for `.python()`).
 """
@@ -128,18 +128,22 @@ def kinds(ds: "str | Dataset | Pack", endpoint: str | None = None) -> dict[str, 
 
 
 def _overrides(dest: str, endpoint: str | None) -> JSON:
-    """`{column: Kind.as_dict()}` recorded by `set_kinds` (`_forebay/kinds.arrow`), empty when there is none."""
+    """`{column: Kind.as_dict()}` recorded by `set_kinds`, empty when there is none.
+
+    They are the current manifest version's `kinds.arrow`."""
     from forebay import _table
     from forebay.tools import _manifest as M
 
     try:
-        return M.decode_kinds(_table.read(f"{dest}/{M.KINDS_FILE}", endpoint))
+        return M.decode_kinds(_table.read(f"{M.manifest_path(dest, endpoint)}/{M.KINDS_FILE}", endpoint))
     except FileNotFoundError:
         return {}
 
 
 def set_kinds(ds: "str | Dataset | Pack", mapping: Mapping[str, Kind]) -> dict[str, Kind]:
-    """Record kinds for columns in `<dataset>/_forebay/kinds.arrow`, merged with the ones recorded before.
+    """Record kinds for columns, merged with the ones recorded before: a new manifest version holding `kinds.arrow`.
+
+    Later versions of the dataset (an index again, a prime) keep the recorded kinds.
 
     Args:
         ds: A dataset or pack, or its URI (local or `s3://`; `http` is read-only).
@@ -163,8 +167,8 @@ def set_kinds(ds: "str | Dataset | Pack", mapping: Mapping[str, Kind]) -> dict[s
         if not isinstance(k, Kind):
             raise TypeError(f"set_kinds: {c!r} -> {k!r}: pass an forebay.Kind")
     if M.split(uri)[0] in ("http", "https"):
-        raise ValueError(f"{uri}: read-only (http): write {M.KINDS_FILE} next to the manifest yourself")
+        raise ValueError(f"{uri}: read-only (http): set kinds on a local or s3:// copy of the manifest")
     cur = _overrides(dest, endpoint)
     cur.update({c: k.as_dict() for c, k in mapping.items()})
-    _table.put(f"{dest}/{M.KINDS_FILE}", _table.encode(M.encode_kinds(cur)), endpoint)
+    M.amend(dest, {M.KINDS_FILE: _table.encode(M.encode_kinds(cur))}, endpoint)
     return kinds(ds)

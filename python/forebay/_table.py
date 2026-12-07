@@ -74,6 +74,11 @@ def listing(uri: str, endpoint: str | None = None) -> list[tuple[str, int]]:
     return _forebay.store_list(uri, endpoint)
 
 
+def listing_modified(uri: str, endpoint: str | None = None) -> list[tuple[str, int, int]]:
+    """Return the objects under `uri`, recursively: `(path relative to uri, size, modified ns since the epoch)`, sorted."""
+    return _forebay.store_list_modified(uri, endpoint)
+
+
 def listing_stat(uri: str, endpoint: str | None = None) -> list[tuple[str, int, str]]:
     """Return the objects under `uri`, recursively: `(path relative to uri, size, identity tag)`, sorted (see `stat`)."""
     return _forebay.store_list_stat(uri, endpoint)

@@ -57,14 +57,16 @@ claim whose penstock has not appeared yet belongs to a writer that is still uplo
 number is skipped. Numbers are never reused, so a version's file never changes under its name.
 [`Dataset.manifest_path()`][forebay.Dataset.manifest_path] returns the current version's penstock.
 
-Old versions stay until you delete them; forebay has no command for it yet. To delete one by hand, once no job
-still reads it, remove its penstock (`_forebay/vNNNNNNNN.penstock`) and keep its claim. Never remove the newest
-penstock. In a primed dataset, media files under `data/` that the current version's `objects.arrow` does not
-list belong only to older versions, and `_forebay/prime/` (the plan and its completion records) is needed only
-to resume or re-run a prime.
+Old versions stay until you delete them with [`Dataset.prune()`][forebay.Dataset.prune]. It keeps the newest
+version, and any version whose successor was published less than a day ago (`min_age=`), since a job that opened
+it may still be reading it. It also deletes what only the deleted versions used: media files and label tables
+forebay wrote into the dataset (under `data/` and `labels/`), a finished prime's working files in
+`_forebay/prime/`, and claims below the oldest version kept. Files indexed in place are never deleted.
+`dry_run=True` lists what would go.
 
-Kind corrections from `set_kinds` (`kinds.arrow`) and annotation sets
-(`annotations/`) sit beside the versions in `_forebay/` and apply to every version.
+Kind corrections from `set_kinds` (`kinds.arrow`) and [annotation sets](../guides/annotations.md)
+(`annotations/<name>/v<N>/`) are tables in the penstock too. Recording one publishes a new version, and a new
+version of the dataset carries them over.
 
 ## rows.arrow: one row per sample
 

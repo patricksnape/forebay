@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import datetime
 import os
 import weakref
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
@@ -484,6 +485,28 @@ class Dataset:
         from forebay.tools import _manifest as M
 
         return M.manifest_path(self.uri.rstrip("/") + "/_forebay", self.endpoint)
+
+    def prune(self, keep: int = 1, min_age: datetime.timedelta = datetime.timedelta(days=1),
+              dry_run: bool = False) -> list[tuple[str, int]]:
+        """Delete old versions of the dataset's manifest, and what only they used.
+
+        Every index, prime, annotation commit or `set_kinds` call publishes a new manifest version, and the old ones
+        stay until they are deleted. This keeps the newest `keep` versions, and any version whose successor was
+        published less than `min_age` ago: a job that opened that version may still be reading it. It also deletes
+        what only the deleted versions used: media files and label tables forebay wrote into the dataset (under
+        `data/` and `labels/`; files indexed in place are never deleted), a finished prime's working files, number
+        claims below the oldest kept version, and staged versions a writer left behind.
+
+        Args:
+            keep: How many of the newest versions to keep (at least 1).
+            min_age: How long a version stays after its successor was published.
+            dry_run: List what would be deleted, and delete nothing.
+
+        Returns:
+            `(uri, bytes)` of each object deleted (or, with `dry_run`, that would be)."""
+        from forebay.tools import _manifest as M
+
+        return M.prune(self.uri, keep, min_age.total_seconds(), dry_run, self.endpoint)
 
     def sql(self, query: str, *params: str | int | float | bool | None) -> list[dict[str, Any]]:
         """Run a SQL query over the dataset's `labels` table and return the rows as dicts.

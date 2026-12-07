@@ -9,6 +9,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `forebay.Dataset.prune(keep=1, min_age=1 day, dry_run=False)` deletes old manifest versions and what only they
+  used: media files and label tables forebay wrote into the dataset, a finished prime's working files and stale
+  version claims. Versions whose successor is younger than `min_age` stay, as a job may still read them; files
+  indexed in place are never deleted.
 - `forebay.index.files` and `forebay.index.table` record `width` and `height` for local JPEG, PNG and AVIF files,
   read from each file's header (150k ImageNet files in 12 s), so image batches report the crop box and flip each
   sample drew (`batch["crop"]`, `batch["flip"]`) without a hand-built table of sizes. Folders with an image whose
@@ -28,6 +32,12 @@ All notable changes to forebay are recorded here. The format follows
   pre-releases (a version directory per version, or tables in `_forebay/` itself) are not read: index or prime
   the data again. `python -m forebay.tools.upgrade_manifest` is removed.
 - `Dataset.manifest_dir()` is now `Dataset.manifest_path()`: it returns the current version's penstock.
+- Annotation sets and kind corrections are tables in the manifest's penstock: committing a set or calling
+  `set_kinds` publishes a new manifest version, and indexing the dataset again or priming it carries them over.
+  A set is stored in row order without repeating the row keys; one carried into a version whose rows changed keeps
+  its keys and re-joins by them. Each version holds the newest version of each set; `forebay.list_annotations`
+  and `forebay.attributes(sets=)` find older set versions in older manifest versions. Priming carries annotation
+  sets from and to object stores too.
 - `forebay.prime`'s `file_mb` defaults to 256 MiB for an object-store output (1024 MiB locally): each media file is
   built in memory and held while it uploads, so 1 GiB files with several workers took a remote prime to 16 GB of RAM.
 - A GPU pipeline whose map stages are all forebay's own (`.augment`, `.geometric`, `.mixup`, `.mosaic`,

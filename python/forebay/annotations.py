@@ -6,20 +6,23 @@ ann.from_paths(r"/(?P<subject>\d+)/(?P<take>\w+)\.mp4")  # columns parsed from t
 ann.from_table("meta.csv", on="path", columns={"split": forebay.Category(), "quality": forebay.Numeric()})
 ann.from_table("expr.csv", on="path", start="t0", end="t1", columns={"expression": forebay.Category()})
 ann.derive("superclass", lambda a: a["label"] // 50)    # computed from attributes already present
-ann.commit()                                            # <dataset>/_forebay/annotations/labels/v1
+ann.commit()                                            # a new manifest version holding annotations/labels/v1
 
 attrs = forebay.attributes(ds)          # every committed set (latest versions) as numpy arrays per row
 ```
 
-Each set is keyed on a stable row key (default: the `source` column, a path; else `id`), and records
-the dataset's Lance version and a fingerprint of the keys in row order. Loading checks both: a set
-built for another version of the dataset still loads when every key is found (it is re-joined by
-key), and fails loudly when keys are missing or ambiguous.
+Each set is keyed on a stable row key (default: the `source` column, a path; else `id`), and records a fingerprint
+of the keys in row order. A set lives in the dataset's manifest: committing one publishes a new manifest version
+(a penstock) that holds it as tables under `annotations/<name>/v<N>/`, beside the rows it annotates and in their
+order, so it does not repeat the keys. A new version of the dataset (an index again, a prime) carries the sets
+over; where its rows differ, a carried set keeps its keys, re-joins by them when loaded, and fails loudly when keys
+are missing or ambiguous. Each manifest version holds the newest version of each set; older set versions stay in
+the manifest versions that held them.
 
 Kinds: `Category` (values -> int codes, names kept), `Numeric` (float64), `Tags` (several categories per
 row, e.g. the classes in an image), `Intervals` (time ranges in seconds with their own attributes;
-stored separately, used by `units=Intervals(...)`). Sets are Arrow files beside the dataset, read and written
-without extra dependencies; `from_table` reads `.csv` and `.arrow` files too, and `.parquet` with pyarrow.
+stored separately, used by `units=Intervals(...)`). Sets are Arrow tables, read and written without extra
+dependencies; `from_table` reads `.csv` and `.arrow` files too, and `.parquet` with pyarrow.
 """
 from __future__ import annotations
 
@@ -85,27 +88,29 @@ def _kind_of(k: ColumnKind) -> AttrKind:
     return m
 
 
-def _ann_root(ds: _Ds) -> str:
-    return ds.uri.rstrip("/") + "/_forebay/annotations"
-
-
 def _endpoint(ds: _Ds) -> str | None:
     return getattr(ds, "endpoint", None)
 
 
 def _manifest_scalars(ds: _Ds, text: bool = True) -> _table.Table:
-    """The scalar columns of a dataset's forebay manifest, as a table in row order.
+    """The scalar columns of a dataset's forebay manifest (its current version), as a table in row order.
 
     For datasets that are not Lance, e.g. tar shards indexed by forebay.index.shards. text=False
     leaves out the high-cardinality strings kept in text.arrow (captions, paths).
     """
     from forebay.tools import _manifest as M
 
-    man = M.manifest_path(ds.uri.rstrip("/") + "/_forebay", _endpoint(ds))
-    tbl = _table.read(man + "/rows.arrow", _endpoint(ds))
+    return _version_scalars(M.manifest_path(ds.uri.rstrip("/") + "/_forebay", _endpoint(ds)), _endpoint(ds), text)
+
+
+def _version_scalars(version: str, endpoint: str | None, text: bool = True) -> _table.Table:
+    """The scalar columns of one manifest version (a penstock), as a table in row order."""
+    from forebay.tools import _manifest as M
+
+    tbl = _table.read(version + "/rows.arrow", endpoint)
     out = _table.Table({c: v for c, v in tbl.items() if not c.endswith((".object", ".offset", ".len")) and c != "_row"})
     if text:
-        t = M.read_text_table(man, _endpoint(ds))
+        t = M.read_text_table(version, endpoint)
         if t is not None:
             out.update(t)
     return out
@@ -500,15 +505,18 @@ class Annotator:
         return self
 
     def commit(self) -> str:
-        """Write the set as the next version under `<dataset>/_forebay/annotations/<name>/`.
+        """Publish the set as its next version: a new manifest version holding `annotations/<name>/v<N>/`.
+
+        The set's columns are stored in row order, without the keys (they are the version's own); the version
+        keeps only this newest version of the set.
 
         Returns:
-            The URI of the new version (`.../<name>/v<N>`).
+            Where the set version is: `<the new manifest version>/annotations/<name>/v<N>`.
         """
+        from forebay.tools import _manifest as M
+
         ep = _endpoint(self.ds)
-        base = f"{self.ds.uri.rstrip('/')}/_forebay/annotations/{self.name}"
-        version = _next_version(base, ep)
-        d = f"{base}/v{version}"
+        version = max(list_annotations(self.ds).get(self.name, [0])) + 1
         arrays: dict[str, NDArray] = {}
         kinds: dict[str, AttrKind] = {}
         names: dict[str, list[Any]] = {}
@@ -519,14 +527,12 @@ class Annotator:
             kinds[c] = k
             if nm is not None:
                 names[c] = nm
-        tbl: dict[str, Any] = {self.key: self.keys if all(isinstance(k, str) for k in self.keys)
-                               else np.asarray(self.keys)}
-        tbl.update(arrays)
-        _table.write(f"{d}/rows.arrow", tbl, ep)
+        prefix = f"{SETS}{self.name}/v{version}/"
+        members = {prefix + "rows.arrow": _table.encode(dict(arrays) or {"_row": np.arange(len(self.keys))})}
+        inames: dict[str, list[Any]] = {}
         if self.intervals:
             it: dict[str, Any] = {"row": [r for r, _, _, _ in self.intervals], "start": [a for _, a, _, _ in self.intervals],
                   "end": [b for _, _, b, _ in self.intervals]}
-            inames: dict[str, list[Any]] = {}
             for c, k in self.interval_kinds.items():
                 vals = [x[c] for _, _, _, x in self.intervals]
                 if k is AttrKind.NUMERIC:
@@ -537,28 +543,30 @@ class Annotator:
                     inames[c] = nm
             it["row"] = np.asarray(it["row"], np.int64)
             it["start"], it["end"] = np.asarray(it["start"], float), np.asarray(it["end"], float)
-            _table.write(f"{d}/intervals.arrow", it, ep)
-        else:
-            inames = {}
+            members[prefix + "intervals.arrow"] = _table.encode(it)
         meta: JSON = {
             "format": 1, "name": self.name, "version": version, "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "dataset": self.ds.uri, "dataset_version": self.version, "key": self.key, "rows": len(self.keys),
             "fingerprint": _fingerprint(self.keys), "columns": {c: k.value for c, k in kinds.items()},
             "names": names, "interval_columns": {c: k.value for c, k in self.interval_kinds.items()}, "interval_names": inames, "intervals": len(self.intervals),
         }
-        _write_set_meta(d, meta, ep)
-        return f"{self.ds.uri.rstrip('/')}/_forebay/annotations/{self.name}/v{version}"
+        members.update({prefix + n: b for n, b in _set_meta_tables(meta).items()})
+        out = M.amend(self.ds.uri.rstrip("/") + "/_forebay", members, ep, remove=[f"{SETS}{self.name}/"])
+        return f"{out}/{prefix.rstrip('/')}"
 
 
+#: Where a manifest version keeps its annotation sets: `annotations/<name>/v<N>/` (rows.arrow, columns.arrow,
+#: meta.arrow, and intervals.arrow when the set has intervals).
+SETS = "annotations/"
 _SET_SCALARS = ("format", "name", "version", "created", "dataset", "dataset_version", "key", "rows", "fingerprint",
                 "intervals")
 
 
-def _write_set_meta(d: str, meta: Mapping[str, Any], ep: str | None) -> None:
-    """Write a set version's metadata as Arrow.
+def _set_meta_tables(meta: Mapping[str, Any]) -> dict[str, bytes]:
+    """A set version's metadata as Arrow tables: `{"columns.arrow": ..., "meta.arrow": ...}`.
 
     `columns.arrow` has one row per attribute (its kind, whether it is an interval column, its category names);
-    `meta.arrow` (one row) is written last, so the version is committed once it exists."""
+    `meta.arrow` has one row (name, version, key column, rows, key fingerprint, ...)."""
     cols: list[tuple[str, str, bool, list[Any]]] = []
     for c, k in meta["columns"].items():
         cols.append((c, k, False, list(meta["names"].get(c, []))))
@@ -566,18 +574,19 @@ def _write_set_meta(d: str, meta: Mapping[str, Any], ep: str | None) -> None:
         cols.append((c, k, True, list(meta["interval_names"].get(c, []))))
     numeric = [bool(n) and all(isinstance(x, (int, np.integer)) and not isinstance(x, bool) for x in n)
                for _, _, _, n in cols]
-    _table.write(f"{d}/columns.arrow", {
-        "name": [c for c, _, _, _ in cols], "kind": [k for _, k, _, _ in cols],
-        "interval": np.asarray([i for _, _, i, _ in cols], bool), "names_are_ints": np.asarray(numeric, bool),
-        "names": [[str(x) for x in n] for _, _, _, n in cols]}, ep)
     one = {k: meta[k] for k in _SET_SCALARS}
-    _table.write(f"{d}/meta.arrow", {
-        k: (np.asarray([v], np.int64) if isinstance(v, (int, np.integer)) and not isinstance(v, bool)
-            else [None if v is None else str(v)]) for k, v in one.items()}, ep)
+    return {
+        "columns.arrow": _table.encode({
+            "name": [c for c, _, _, _ in cols], "kind": [k for _, k, _, _ in cols],
+            "interval": np.asarray([i for _, _, i, _ in cols], bool), "names_are_ints": np.asarray(numeric, bool),
+            "names": [[str(x) for x in n] for _, _, _, n in cols]}),
+        "meta.arrow": _table.encode({
+            k: (np.asarray([v], np.int64) if isinstance(v, (int, np.integer)) and not isinstance(v, bool)
+                else [None if v is None else str(v)]) for k, v in one.items()})}
 
 
 def _read_set_meta(d: str, ep: str | None) -> JSON:
-    """A set version's metadata (`_write_set_meta`'s inverse), as the dict the readers use."""
+    """A set version's metadata (`_set_meta_tables`' inverse), as the dict the readers use."""
     m = _table.read(f"{d}/meta.arrow", ep)
     meta: JSON = {k: _table.tolist(v)[0] for k, v in m.items()}
     meta.update(columns={}, names={}, interval_columns={}, interval_names={})
@@ -671,18 +680,58 @@ def _read_csv(path: str) -> dict[str, list[Any]]:
     return {h: typed(c) for h, c in zip(header, cols)}
 
 
-def _next_version(base: str, endpoint: str | None = None) -> int:
-    """The next version number under an annotation set's directory `base`."""
-    return max(_versions(base, endpoint), default=0) + 1
+def _set_versions(ds: _Ds) -> dict[str, dict[int, str]]:
+    """`{set name: {set version: the newest manifest version (penstock) holding it}}`, over every manifest version."""
+    from forebay import _forebay
+    from forebay.tools import _manifest as M
+
+    base = ds.uri.rstrip("/") + "/_forebay"
+    ep = _endpoint(ds)
+    out: dict[str, dict[int, str]] = {}
+    for v in M.versions(base, ep):
+        pen = M.version_path(base, v)
+        for name, _, _ in _forebay.penstock_index(pen, ep):
+            parts = name.split("/")
+            if len(parts) == 4 and parts[0] + "/" == SETS and parts[3] == "meta.arrow" and parts[2][1:].isdigit():
+                out.setdefault(parts[1], {})[int(parts[2][1:])] = pen  # (later versions overwrite earlier)
+    return out
 
 
-def _versions(base: str, endpoint: str | None = None) -> list[int]:
-    """The committed versions under `base` (a set's directory).
+def carried(version: str, endpoint: str | None, columns: Mapping[str, Any]) -> dict[str, bytes]:
+    """The kind corrections and annotation sets of manifest version `version`, as tables for a new version.
 
-    `v<N>/meta.arrow` is written last, so a version is committed once its meta.arrow exists."""
-    vs = {int(p.split("/", 1)[0][1:]) for p, _ in _table.listing(base, endpoint)
-          if p.startswith("v") and p.endswith("/meta.arrow") and p.split("/", 1)[0][1:].isdigit()}
-    return sorted(vs)
+    `columns` are the new version's scalar columns. A set stored in row order whose keys are the new rows' keys,
+    in the same order, is copied as it is. Any other set gets its keys added (the old version's key column), so it
+    re-joins by key when it is loaded: a re-index that adds or reorders rows, or a primed copy of the dataset.
+
+    Returns:
+        `{table name: bytes}`, to add to the new version's penstock."""
+    from forebay import _forebay
+    from forebay.tools import _manifest as M
+
+    names = [n for n, _, _ in _forebay.penstock_index(version, endpoint)]
+    out: dict[str, bytes] = {}
+    if M.KINDS_FILE in names:
+        out[M.KINDS_FILE] = _table.get(f"{version}/{M.KINDS_FILE}", endpoint)
+    sets = sorted({n.rsplit("/", 1)[0] for n in names if n.startswith(SETS) and n.endswith("/meta.arrow")})
+    scalars: _table.Table | None = None
+    for d in sets:
+        members = [n for n in names if n.startswith(d + "/")]
+        meta = _read_set_meta(f"{version}/{d}", endpoint)
+        key = meta["key"]
+        rows = _table.read(f"{version}/{d}/rows.arrow", endpoint)
+        new = columns.get(key)
+        keep_order = key in rows or (new is not None and _fingerprint(_table.tolist(new)) == meta["fingerprint"])
+        for n in members:
+            if n == f"{d}/rows.arrow" and not keep_order:
+                if scalars is None:
+                    scalars = _version_scalars(version, endpoint)
+                keys = _table.tolist(scalars[key])
+                out[n] = _table.encode({key: keys if all(isinstance(k, str) for k in keys) else np.asarray(keys),
+                                        **{c: v for c, v in rows.items() if c != "_row"}})
+            else:
+                out[n] = _table.get(f"{version}/{n}", endpoint)
+    return out
 
 
 def annotate(ds: _Ds, name: str, key: str | None = None) -> Annotator:
@@ -711,16 +760,11 @@ def list_annotations(ds: _Ds) -> dict[str, list[int]]:
         ds: The dataset or pack.
 
     Returns:
-        `{set name: [versions]}`; empty for read-only `http` datasets.
+        `{set name: [versions]}` over every manifest version still kept; empty for read-only `http` datasets.
     """
     if ds.uri.startswith(("http://", "https://")):
         return {}  # read-only HTTP datasets: no annotation listing
-    out: dict[str, list[int]] = {}
-    for p, _ in _table.listing(_ann_root(ds), _endpoint(ds)):
-        parts = p.split("/")
-        if len(parts) == 3 and parts[2] == "meta.arrow" and parts[1].startswith("v") and parts[1][1:].isdigit():
-            out.setdefault(parts[0], []).append(int(parts[1][1:]))
-    return {k: sorted(v) for k, v in sorted(out.items())}
+    return {k: sorted(v) for k, v in sorted(_set_versions(ds).items())}
 
 
 @dataclass
@@ -853,31 +897,44 @@ def attributes(ds: _Ds, sets: Mapping[str, int] | None = None, include: bool = T
         ValueError: A set was built for another version of the dataset and keys are missing, or two sets
             define the same attribute.
     """
-    avail = list_annotations(ds)
+    from forebay.tools import _manifest as M
+
+    avail = {} if ds.uri.startswith(("http://", "https://")) else _set_versions(ds)
     ep = _endpoint(ds)
+    current = M.manifest_path(ds.uri.rstrip("/") + "/_forebay", ep) if avail else ""
     bv, bk, bn = builtin_attributes(ds)
     vals, kinds, names = dict(bv), dict(bk), dict(bn)
     ivals: dict[str, dict[str, Any]] = {}
     builtin = set(bv)
     keys_cache: list[str | int] | None = None
     n_rows: int | None = None
-    for name, versions in sorted(avail.items()):
-        v = (sets or {}).get(name, versions[-1])
-        d = f"{_ann_root(ds)}/{name}/v{v}"
-        ck = (ds.uri, name, v)
+    for name, held in sorted(avail.items()):
+        v = (sets or {}).get(name, max(held))
+        if v not in held:
+            raise ValueError(f"annotation set {name!r} has no version {v} (kept: {sorted(held)})")
+        d = f"{held[v]}/{SETS}{name}/v{v}"
+        ck = (ds.uri, current, name, v)
         part: dict[str, Any]
         if ck in _CACHE:
             part = _CACHE[ck]
         else:
             meta = _read_set_meta(d, ep)
             cols = {k: _table.tolist(v) for k, v in _table.read(f"{d}/rows.arrow", ep).items()}
+            cols.pop("_row", None)
             key = meta["key"]
-            stored = cols.pop(key)
-            if keys_cache is None:
-                keys_cache = row_keys(ds, key)[1]
-            if _fingerprint(keys_cache) == meta["fingerprint"]:
+            if key in cols:  # (carried into a version whose rows differ: it keeps its keys)
+                stored = cols.pop(key)
+            elif held[v] == current:  # (stored with the rows it annotates, in their order)
+                stored = None
+            else:  # (stored in an older manifest version: its keys are that version's)
+                stored = _table.tolist(_version_scalars(held[v], ep)[key])
+            if stored is None:
+                order = np.arange(int(meta["rows"]))
+            elif _fingerprint(stored) == _fingerprint(keys_cache if keys_cache is not None else
+                                                      (keys_cache := row_keys(ds, key)[1])):
                 order = np.arange(len(stored))
             else:
+                assert keys_cache is not None
                 pos = {k: i for i, k in enumerate(stored)}
                 missing = [k for k in keys_cache if k not in pos]
                 if missing:

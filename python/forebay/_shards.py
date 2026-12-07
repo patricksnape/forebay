@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from forebay import _table
+from forebay import _forebay, _table
 from forebay._typing import I64
 from forebay.options import Codec, Encoder, Role, X264Preset
 from forebay.tools import _manifest as M
@@ -789,7 +789,7 @@ def commit_spec(spec: Spec, src: Any = None, publish: bool = True,
     from forebay.gop import Video
     from forebay.kinds import Kind, kinds as kinds_of
     from forebay.options import DType
-    from forebay.priming import Image, PrimeReport, _carry_annotations
+    from forebay.priming import Image, PrimeReport
     from forebay.tools.union import _read_manifest
 
     done = done_shards(spec)
@@ -862,9 +862,15 @@ def commit_spec(spec: Spec, src: Any = None, publish: bool = True,
         else:
             out_kinds[c] = Kind(how.codec, kd.role, kd.dtype, kd.shape)
     rep = PrimeReport(rows=len(perm), columns=cols, unique_blobs=n_blobs, blob_refs=0, source_bytes=0, unique_bytes=0)
-    _carry_annotations(src if src is not None else spec.src_uri, spec.out, rep)
+    # (the source's kind corrections and annotation sets, re-joined on the primed rows by their source key)
     staged = M.stage_manifest(spec.out, blobs, scalars, objects, "forebay.prime", None, spec.endpoint, out_kinds,
-                              group_rows=spec.group_rows)
+                              group_rows=spec.group_rows,
+                              carry=M.manifest_path(spec.src_uri.rstrip("/") + "/_forebay", spec.endpoint),
+                              carry_endpoint=spec.endpoint)
+    carried = sorted({n.split("/")[1] for n, _, _ in _forebay.penstock_index(staged.path)
+                      if n.startswith("annotations/") and n.endswith("/meta.arrow")})
+    if carried:
+        rep.notes.append(f"annotation sets carried: {', '.join(carried)} (re-joined by source key)")
     with M.pinned(staged.base, staged.dir):
         # The label table (Parquet): the primed rows' labels and annotations, for Dataset.sql and lake engines.
         _sql.write_labels(Dataset(spec.out, endpoint=spec.endpoint))

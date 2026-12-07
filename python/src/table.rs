@@ -104,7 +104,8 @@ fn not_found(uri: &str) -> PyErr {
 /// path)`. A URI ending in `.penstock` names the penstock as a directory of members (member path empty).
 fn split_penstock(uri: &str) -> Option<(&str, &str)> {
     const EXT: &str = ".penstock";
-    if let Some(i) = uri.find(".penstock/") {
+    // (or a backslash: a Windows path joined with os.path.join)
+    if let Some(i) = uri.find(".penstock/").or_else(|| uri.find(".penstock\\")) {
         return Some((&uri[..i + EXT.len()], &uri[i + EXT.len() + 1..]));
     }
     uri.ends_with(EXT).then_some((uri, ""))
@@ -537,6 +538,80 @@ fn store_list_stat(
     list_tagged(py, uri, endpoint)
 }
 
+/// The objects directly or recursively under `uri`: `(path relative to uri, size, modified)`, modified in
+/// nanoseconds since the epoch (a local file's modification time, an object's last-modified time), sorted.
+#[pyfunction]
+#[pyo3(signature = (uri, endpoint=None))]
+fn store_list_modified(
+    py: Python<'_>,
+    uri: &str,
+    endpoint: Option<&str>,
+) -> PyResult<Vec<(String, u64, i64)>> {
+    let mut out: Vec<(String, u64, i64)> = match locate(uri, endpoint)? {
+        Loc::Local(root) => py.detach(|| {
+            let mut v = Vec::new();
+            let mut stack = vec![root.clone()];
+            while let Some(d) = stack.pop() {
+                let Ok(rd) = std::fs::read_dir(&d) else {
+                    continue;
+                };
+                for e in rd.flatten() {
+                    let p = e.path();
+                    match e.metadata() {
+                        Ok(m) if m.is_dir() => stack.push(p),
+                        Ok(m) => {
+                            let rel = p
+                                .strip_prefix(&root)
+                                .unwrap_or(&p)
+                                .components()
+                                .map(|c| c.as_os_str().to_string_lossy())
+                                .collect::<Vec<_>>()
+                                .join("/");
+                            let ns = m
+                                .modified()
+                                .ok()
+                                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                .map_or(0, |d| d.as_nanos() as i64);
+                            v.push((rel, m.len(), ns));
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+            v
+        }),
+        Loc::Remote(store, prefix) => py
+            .detach(|| {
+                rt().block_on(async move {
+                    use futures::TryStreamExt;
+                    let base = prefix.to_string();
+                    let metas: Vec<object_store::ObjectMeta> =
+                        store.list(Some(&prefix)).try_collect().await?;
+                    Ok::<_, object_store::Error>(
+                        metas
+                            .into_iter()
+                            .map(|m| {
+                                let full = m.location.to_string();
+                                let rel = full
+                                    .strip_prefix(&base)
+                                    .unwrap_or(&full)
+                                    .trim_start_matches('/');
+                                (
+                                    rel.to_string(),
+                                    m.size,
+                                    m.last_modified.timestamp_nanos_opt().unwrap_or(0),
+                                )
+                            })
+                            .collect(),
+                    )
+                })
+            })
+            .map_err(err)?,
+    };
+    out.sort();
+    Ok(out)
+}
+
 fn list_tagged(
     py: Python<'_>,
     uri: &str,
@@ -847,6 +922,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(store_get_range, m)?)?;
     m.add_function(wrap_pyfunction!(penstock_encode, m)?)?;
     m.add_function(wrap_pyfunction!(penstock_index, m)?)?;
+    m.add_function(wrap_pyfunction!(store_list_modified, m)?)?;
     m.add_function(wrap_pyfunction!(arrow_decode, m)?)?;
     m.add_function(wrap_pyfunction!(arrow_encode, m)?)?;
     m.add_function(wrap_pyfunction!(media_write, m)?)?;

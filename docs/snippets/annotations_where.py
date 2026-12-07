@@ -37,7 +37,7 @@ ann.from_table(
     columns={"split": forebay.Category(), "quality": forebay.Numeric(), "objects": forebay.Tags()},
 )
 ann.derive("tier", lambda a: np.where(a["quality"] > 0.5, "high", "low"))
-print(ann.commit().split("/_forebay/")[1])
+print(ann.commit().split(".penstock/")[1])
 
 print(forebay.list_annotations(ds))
 a = forebay.attributes(ds)  # per-row numpy arrays, with each column's kind and names
