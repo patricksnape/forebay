@@ -22,6 +22,7 @@ you can size a container and know which knob to turn when memory runs short or a
 | GPU, device staging | the lane's upload target, the same size as one staging region | batch bytes | when the pipeline is closed |
 | GPU, decoded pool | optional: whole decoded images or video frames (`forebay.tuning.Image(gpu_pool_mb=)`, `forebay.tuning.Video(gpu_pool_mb=)`) | what you set | when the pipeline is closed |
 | page cache | every file the pipeline read, for as long as the kernel keeps it | the data read | by the kernel, under pressure |
+| page cache, manifest | the rows' locations and labels, decompressed once per machine into `~/.cache/forebay/manifests` and memory-mapped: shared by every process on the machine, not copied into each ([The manifest](manifest.md#how-a-job-reads-the-manifest)) | rows, about 24 bytes each on disk | by the kernel, under pressure |
 
 Pools and regions are created when the pipeline starts iterating and live until that iteration is closed.
 A `pipe.iter()` generator closes on `close()` or on garbage collection, so a finished pipeline does not keep

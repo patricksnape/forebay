@@ -180,6 +180,21 @@ about 3 GB of index in memory (less on disk, where the tables are compressed), r
 column. Each machine, on a local disk or S3, then loads only the parts that hold the rows it
 reads, one request per million rows.
 
+## How a job reads the manifest
+
+A job does not load the manifest into each process. The first process on a machine to open a version decompresses
+its rows table (and, for a grouped dataset, each index part when it is first needed) into
+`~/.cache/forebay/manifests`, once per machine, and every process then memory-maps that copy. A lane looks up a
+row's location and label in the mapped table when it plans or reads that row, so the processes of a multi-GPU job
+share one copy through the page cache, and a process's own memory does not grow with the dataset: opening a
+100-million-row image dataset added 0.05 GB to the process. The copy takes about 24 bytes per row of disk and page
+cache on each machine (a blob column's location and an integer label), and the kernel can drop its pages under
+pressure.
+
+Two features read a value of every row when they are built: window plans, which size their windows by every row's
+bytes, and duration-budgeted batching, which needs every row's duration. They hold those values for the plan's
+lifetime.
+
 ## The other tables
 
 | table | holds |
