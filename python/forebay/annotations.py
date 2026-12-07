@@ -697,6 +697,31 @@ def _set_versions(ds: _Ds) -> dict[str, dict[int, str]]:
     return out
 
 
+def source_sizes(ds: _Ds) -> tuple[NDArray, NDArray] | None:
+    """Each row's `(width, height)` as int64 arrays, or `None` when the dataset does not record them.
+
+    Reads only those two columns of the manifest (not every attribute), unless an annotation set defines them."""
+    from forebay.tools import _manifest as M
+
+    ep = _endpoint(ds)
+    held = {} if ds.uri.startswith(("http://", "https://")) else _set_versions(ds)
+    for name, versions in held.items():
+        v = max(versions)
+        if {"width", "height"} & set(_read_set_meta(f"{versions[v]}/{SETS}{name}/v{v}", ep)["columns"]):
+            a = attributes(ds)
+            return (np.asarray(a["width"], np.int64), np.asarray(a["height"], np.int64)) \
+                if "width" in a and "height" in a else None
+    base = ds.uri.rstrip("/") + "/_forebay"
+    try:
+        meta = M.read_meta(base, ep)
+    except FileNotFoundError:
+        return None
+    if not {"width", "height"} <= set(meta["scalar_columns"]) - set(meta["text_columns"]):
+        return None
+    t = _table.read(f"{M.manifest_path(base, ep)}/rows.arrow", ep, columns=["width", "height"])
+    return np.asarray(t["width"], np.int64), np.asarray(t["height"], np.int64)
+
+
 def carried(version: str, endpoint: str | None, columns: Mapping[str, Any]) -> dict[str, bytes]:
     """The kind corrections and annotation sets of manifest version `version`, as tables for a new version.
 

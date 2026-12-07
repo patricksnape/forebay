@@ -518,6 +518,29 @@ fn read_meta_of(files: &Files) -> Result<Meta, ManifestError> {
     })
 }
 
+/// A label per row: the manifest's own `Int64` arrays (no copy), or coded values held here.
+#[derive(Clone)]
+pub enum Labels {
+    Int64 {
+        arrays: Vec<arrow::array::Int64Array>,
+        starts: Arc<[u64]>,
+    },
+    Owned(Arc<[i64]>),
+}
+
+impl Labels {
+    /// The label of `row` (`-1` for a missing value).
+    pub fn get(&self, row: u64) -> i64 {
+        match self {
+            Labels::Int64 { arrays, starts } => {
+                let b = starts.partition_point(|&s| s <= row) - 1;
+                arrays[b].value((row - starts[b]) as usize)
+            }
+            Labels::Owned(v) => v[row as usize],
+        }
+    }
+}
+
 /// Where one blob value lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Location<'a> {
@@ -1032,6 +1055,44 @@ impl Manifest {
         }
     }
 
+    /// Where `row`'s value of blob column `blob` is, as `(object index, offset, length)`: the index into
+    /// [`Manifest::objects`] (and [`Manifest::objects_at`], same order), without naming the object.
+    pub fn location_index(&self, row: u64, blob: usize) -> (u32, u64, u32) {
+        if let Some(g) = &self.grouped {
+            return g.locate(row, blob);
+        }
+        let (b, i) = self.locate(row);
+        let c = &self.blobs[blob];
+        (
+            c.object[b].value(i),
+            c.offset[b].value(i),
+            c.len[b].value(i),
+        )
+    }
+
+    /// Column `column` as a per-row label reader, or `None` when the manifest does not carry it. Integer labels are
+    /// read from the manifest's own (mapped) arrays; see [`Manifest::labels`] for how other types are coded.
+    pub fn label_reader(&self, column: &str) -> Option<Labels> {
+        let cols: Vec<&ArrayRef> = self
+            .batches
+            .iter()
+            .map(|b| b.column_by_name(column))
+            .collect::<Option<_>>()?;
+        let starts: Arc<[u64]> = self.starts.clone().into();
+        if cols
+            .iter()
+            .all(|c| c.data_type() == &DataType::Int64 && c.null_count() == 0)
+        {
+            return Some(Labels::Int64 {
+                arrays: cols
+                    .iter()
+                    .map(|c| c.as_primitive::<arrow::datatypes::Int64Type>().clone())
+                    .collect(),
+                starts,
+            });
+        }
+        Some(Labels::Owned(self.labels(column)?.into()))
+    }
     /// Lance row address (`fragment_id << 32 | offset in fragment`) of `row`, for fallbacks/debugging.
     pub fn row_addr(&self, row: u64) -> Option<u64> {
         let f = self

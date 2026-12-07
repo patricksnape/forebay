@@ -25,6 +25,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- Lanes read each row's location and label from the manifest when they plan or read it, instead of copying every
+  row into their own tables when they open: the manifest's arrays are memory-mapped and shared by every process
+  on a machine. On a 100-million-row image dataset a process adds 0.05 GB of its own memory (it added 54 bytes per
+  row before) and reaches its first batch in 0.2 s (7 s at 20 million rows before). Image batches read only the
+  `width` and `height` columns for their crop boxes, not every attribute.
 - A manifest version is one file, `_forebay/vNNNNNNNN.penstock`: a ZIP archive of the version's Arrow tables,
   each stored without ZIP compression and aligned, so forebay memory-maps them or fetches each with one ranged
   read, and `zipfile` or `unzip` open them. Writers claim each version number (`vNNNNNNNN.claim`) before

@@ -351,7 +351,7 @@ struct AudioModel {
     window: Option<Arc<forebay_plan::WindowPlan>>,
     buckets: Arc<Vec<u32>>,
     objects: Arc<Vec<Arc<str>>>,
-    locs: Arc<Vec<(u32, u64, u32)>>,
+    locs: Arc<crate::rows::Locs>,
     durations: Vec<f64>,
     plan: Arc<Plan<Box<dyn forebay_plan::Units>>>,
     bucketed: bool,
@@ -378,12 +378,6 @@ fn open_audio(
         .iter()
         .map(|o| Arc::from(o.as_str()))
         .collect();
-    let index: std::collections::HashMap<&str, u32> = m
-        .objects()
-        .iter()
-        .enumerate()
-        .map(|(i, o)| (o.as_str(), i as u32))
-        .collect();
     let n = m.len();
     let bucketed = !cfg.bucket_edges.is_empty();
     let has_duration = n > 0 && m.value(0, "duration").is_some();
@@ -403,12 +397,10 @@ fn open_audio(
         ));
     }
     let durations = durations || cfg.budget.is_some();
-    let mut locs = Vec::with_capacity(n as usize);
     let mut durs = Vec::new();
-    for row in 0..n {
-        let l = m.location(row, bl);
-        locs.push((index[l.object], l.offset, l.len));
-        if (durations || bucketed) && has_duration {
+    // (durations, when buckets or budgets need them, are a pass over every row; locations are read per row)
+    for row in (0..n).filter(|_| (durations || bucketed) && has_duration) {
+        {
             use arrow::array::{Array, AsArray};
             use arrow::datatypes::{DataType, Float64Type};
             let d = m.value(row, "duration").unwrap();
@@ -431,6 +423,7 @@ fn open_audio(
             durs.push(d.value(0));
         }
     }
+    let locs = Arc::new(crate::rows::Locs::of(Arc::new(m), vec![bl]));
     let plan = audio_plan(cfg, cfg.shuffle, n, &durs)?;
     let buckets: Arc<Vec<u32>> = Arc::new(if bucketed {
         forebay_plan::buckets_by_edges(&durs, &cfg.bucket_edges)
@@ -445,7 +438,7 @@ fn open_audio(
                 spec.rule = crate::window_io::RuleSpec::Homogeneous(forebay_plan::Policy::Carry);
                 spec.groups = Some(buckets.clone());
             }
-            let lens: Vec<u64> = locs.iter().map(|l| l.2 as u64).collect();
+            let lens: Vec<u64> = (0..n).map(|r| locs.at(r, 0).2 as u64).collect();
             Some(Arc::new(
                 crate::window_io::build_plan(
                     cfg.seed,
@@ -480,7 +473,7 @@ fn open_audio(
         transport,
         AudioModel {
             objects: Arc::new(objects),
-            locs: Arc::new(locs),
+            locs,
             durations: durs,
             plan,
             bucketed,
@@ -688,7 +681,7 @@ impl AudioPlanner {
         let mut pl =
             crate::decoded_pool::HostPlacement::<u64, ()>::new(cfg.decoded_pool_bytes as u64);
         let read = |u: u64| {
-            let (o, off, len) = m.locs[u as usize];
+            let (o, off, len) = m.locs.at(u, 0);
             Read::new(m.objects[o as usize].clone(), off..off + len as u64)
         };
         for s in s0..s0 + steps {
@@ -722,7 +715,7 @@ impl AudioPlanner {
                 st.bucket.push(m.buckets[x.unit as usize]);
                 st.duration.push(d);
                 st.seconds.push(sec);
-                let len = m.locs[x.unit as usize].2 as u64;
+                let len = m.locs.at(x.unit, 0).2 as u64;
                 st.bytes.push(len);
                 bytes += len;
             }
@@ -785,7 +778,7 @@ impl AudioPlanner {
             let reqs: Vec<Read> = items
                 .iter()
                 .map(|&(row, _, _)| {
-                    let (o, off, len) = m.locs[row as usize];
+                    let (o, off, len) = m.locs.at(row, 0);
                     Read::new(m.objects[o as usize].clone(), off..off + len as u64)
                 })
                 .collect();
@@ -908,8 +901,7 @@ impl AudioLane {
         let arena = match &cfg.plan_window {
             Some(w) => crate::window_io::arena_bytes(w, ARENA),
             None => {
-                let mean_bytes =
-                    locs.iter().map(|l| l.2 as f64).sum::<f64>() / (locs.len().max(1) as f64);
+                let mean_bytes = locs.mean_len(0);
                 let known: Vec<f64> = durations
                     .iter()
                     .copied()
@@ -1020,7 +1012,7 @@ impl AudioLane {
                 // Window plan: blocks read whole into the pool, uses composed by the plan.
                 let (locs2, objects2) = (locs.clone(), objects.clone());
                 let reads: crate::window_io::UnitReads = Arc::new(move |u| {
-                    let (o, off, len) = locs2[u as usize];
+                    let (o, off, len) = locs2.at(u, 0);
                     vec![Read::new(
                         objects2[o as usize].clone(),
                         off..off + len as u64,
@@ -1062,7 +1054,7 @@ impl AudioLane {
                                 let reqs: Vec<Read> = items
                                     .iter()
                                     .map(|&(row, _, _)| {
-                                        let (o, off, len) = locs[row as usize];
+                                        let (o, off, len) = locs.at(row, 0);
                                         Read::new(
                                             objects[o as usize].clone(),
                                             off..off + len as u64,

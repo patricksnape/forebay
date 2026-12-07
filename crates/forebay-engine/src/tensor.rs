@@ -10,7 +10,7 @@
 //! On [`Device::Cpu`] no CUDA context exists: the arena is plain host memory, the copier copies
 //! each chunk into a host batch buffer (handed out as a [`HostTensor`] that returns to the lane
 //! when the consumer drops it).
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
@@ -133,7 +133,7 @@ pub struct TensorBatch {
 }
 
 /// (object, offset, len) per tensor column, per row.
-type Locs = Vec<Vec<(u32, u64, u32)>>;
+use crate::rows::Locs;
 
 fn manifest_locs(
     dir: &std::path::Path,
@@ -154,23 +154,7 @@ fn manifest_locs(
         .iter()
         .map(|o| Arc::from(o.as_str()))
         .collect();
-    let pos: HashMap<&str, u32> = m
-        .objects()
-        .iter()
-        .enumerate()
-        .map(|(i, o)| (o.as_str(), i as u32))
-        .collect();
-    let locs = (0..m.len())
-        .map(|r| {
-            cols.iter()
-                .map(|&c| {
-                    let l = m.location(r, c);
-                    (pos[l.object], l.offset, l.len)
-                })
-                .collect()
-        })
-        .collect();
-    Ok((objects, locs))
+    Ok((objects, Locs::of(Arc::new(m), cols)))
 }
 
 /// Open the tensor source: transport, object names, per-row tensor locations, and the rows'
@@ -179,7 +163,12 @@ fn manifest_locs(
 fn open_tensors(
     cfg: &TensorConfig,
     rt: &tokio::runtime::Runtime,
-) -> Result<(Arc<dyn Transport>, Vec<Arc<str>>, Locs, Option<Vec<i64>>)> {
+) -> Result<(
+    Arc<dyn Transport>,
+    Vec<Arc<str>>,
+    Locs,
+    Option<forebay_manifest::Labels>,
+)> {
     let (transport, manifest): (Arc<dyn Transport>, PathBuf) = crate::rows::open_store(
         &cfg.uri,
         cfg.endpoint.as_deref(),
@@ -190,7 +179,7 @@ fn open_tensors(
     let (objects, locs) = manifest_locs(&manifest, &cfg.tensors, &cfg.uri)?;
     let labels = forebay_manifest::Manifest::open(&manifest)
         .ok()
-        .and_then(|m| m.labels("label"));
+        .and_then(|m| m.label_reader("label"));
     Ok((transport, objects, locs, labels))
 }
 
@@ -212,9 +201,9 @@ fn tensor_window(cfg: &TensorConfig, locs: &Locs) -> Result<Option<Arc<forebay_p
         return Ok(None);
     };
     let n = locs.len() as u64;
-    let lens: Vec<u64> = locs
-        .iter()
-        .map(|r| r.iter().map(|l| l.2 as u64).sum())
+    // (window plans size their windows by every row's bytes: one pass over the rows)
+    let lens: Vec<u64> = (0..n)
+        .map(|r| locs.row(r).iter().map(|l| l.2 as u64).sum())
         .collect();
     Ok(Some(Arc::new(
         crate::window_io::build_plan(
@@ -315,7 +304,7 @@ pub struct TensorPlanner {
     window: Option<Arc<forebay_plan::WindowPlan>>,
     cfg: TensorConfig,
     locs: Locs,
-    labels: Option<Vec<i64>>,
+    labels: Option<forebay_manifest::Labels>,
     plan: Arc<Plan<PerSample>>,
 }
 
@@ -396,7 +385,7 @@ impl TensorPlanner {
             let pos0 = s * g + cfg.rank.rank * cfg.batch as u64;
             let mut bytes = 0u64;
             for (i, x) in b.uses.iter().enumerate() {
-                let row = &self.locs[x.unit as usize];
+                let row = &self.locs.row(x.unit);
                 let item: u64 = row.iter().map(|l| l.2 as u64).sum();
                 let ok = cfg
                     .tensors
@@ -409,7 +398,7 @@ impl TensorPlanner {
                 st.epoch.push(b.epoch);
                 st.row.push(x.unit);
                 st.label
-                    .push(self.labels.as_ref().map_or(-1, |l| l[x.unit as usize]));
+                    .push(self.labels.as_ref().map_or(-1, |l| l.get(x.unit)));
                 st.bytes.push(item);
                 st.ok.push(ok);
                 bytes += item;
@@ -421,7 +410,7 @@ impl TensorPlanner {
                 let mut reqs = Vec::new();
                 for (blk, _) in wp.window_reads(b.epoch, b.window) {
                     for u in wp.read_units(blk as usize) {
-                        for &(o, off, len) in &self.locs[u as usize] {
+                        for &(o, off, len) in &self.locs.row(u) {
                             reqs.push(Read::new(format!("{o}"), off..off + len as u64));
                         }
                     }
@@ -465,7 +454,7 @@ impl TensorPlanner {
             let (mut reads, mut bytes, mut gets) = (0u32, 0u64, 0f64);
             for slot in 0..b {
                 let it = plan.item(cfg.rank.position(b, step * b + slot));
-                let row = &self.locs[it.unit as usize];
+                let row = &self.locs.row(it.unit);
                 let ok = cfg
                     .tensors
                     .iter()
@@ -486,7 +475,7 @@ impl TensorPlanner {
                 st.epoch.push(it.epoch);
                 st.row.push(it.unit);
                 st.label
-                    .push(self.labels.as_ref().map_or(-1, |l| l[it.unit as usize]));
+                    .push(self.labels.as_ref().map_or(-1, |l| l.get(it.unit)));
                 st.bytes.push(item_bytes);
                 st.ok.push(ok);
             }
@@ -867,7 +856,8 @@ impl TensorLane {
             let (outs3, tx3, sched3) = (outs.clone(), chunk_tx.clone(), sched.clone());
             rt.spawn(async move {
                 let reads: crate::window_io::UnitReads = Arc::new(move |u| {
-                    locs3[u as usize]
+                    locs3
+                        .row(u)
                         .iter()
                         .map(|&(o, off, len)| {
                             Read::new(objects3[o as usize].clone(), off..off + len as u64)
@@ -966,7 +956,7 @@ impl TensorLane {
                         );
                         let it = plan.item(p);
                         let (step, slot) = (q / b, (q % b) as usize);
-                        let row = &locs[it.unit as usize];
+                        let row = &locs.row(it.unit);
                         let streams: Vec<_> = specs
                             .iter()
                             .enumerate()

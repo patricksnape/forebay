@@ -77,7 +77,83 @@ pub struct RowUse {
 }
 
 /// (object, offset, len) per column, per row.
-type Locs = Vec<Vec<(u32, u64, u32)>>;
+/// Rows sampled to estimate whole-dataset statistics (mean item size, label runs) without a pass over every row:
+/// 64 evenly spaced runs of 1,024 consecutive rows, or every row when there are fewer than 65,536. Runs, not single
+/// rows spread over the dataset, so the sample touches a few pages of the memory-mapped manifest, not nearly all.
+pub(crate) fn sample_rows(n: u64) -> impl Iterator<Item = u64> {
+    const RUNS: u64 = 64;
+    const RUN: u64 = 1024;
+    let (runs, stride, run) = if n <= RUNS * RUN {
+        (1, n, n)
+    } else {
+        (RUNS, n / RUNS, RUN)
+    };
+    (0..runs).flat_map(move |i| i * stride..(i * stride + run).min(n))
+}
+
+/// Each row's locations of a lane's blob columns, `(object index, offset, length)` per column: read from the
+/// manifest when a row is planned or read (its arrays are memory-mapped, shared by every process on the machine), or
+/// held (tests).
+pub(crate) enum Locs {
+    #[allow(dead_code)] // (built by tests)
+    Owned(Vec<Vec<(u32, u64, u32)>>),
+    Manifest {
+        m: Arc<forebay_manifest::Manifest>,
+        cols: Vec<usize>,
+    },
+}
+
+impl Locs {
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Locs::Owned(v) => v.len(),
+            Locs::Manifest { m, .. } => m.len() as usize,
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Row `r`'s locations, one per column, or `None` past the last row.
+    pub(crate) fn get(&self, r: usize) -> Option<Vec<(u32, u64, u32)>> {
+        match self {
+            Locs::Owned(v) => v.get(r).cloned(),
+            Locs::Manifest { m, cols } => (r < m.len() as usize).then(|| {
+                cols.iter()
+                    .map(|&c| m.location_index(r as u64, c))
+                    .collect()
+            }),
+        }
+    }
+
+    /// Row `r`'s locations (`r` must be a row).
+    pub(crate) fn row(&self, r: u64) -> Vec<(u32, u64, u32)> {
+        self.get(r as usize)
+            .unwrap_or_else(|| panic!("row {r} out of range"))
+    }
+
+    /// Row `r`'s location of its `k`-th column (`r` must be a row).
+    pub(crate) fn at(&self, r: u64, k: usize) -> (u32, u64, u32) {
+        match self {
+            Locs::Owned(v) => v[r as usize][k],
+            Locs::Manifest { m, cols } => m.location_index(r, cols[k]),
+        }
+    }
+
+    /// The mean length of column `k`'s values, from a sample of rows ([`sample_rows`]).
+    pub(crate) fn mean_len(&self, k: usize) -> f64 {
+        let (sum, count) = sample_rows(self.len() as u64).fold((0u64, 0u64), |(s, c), r| {
+            (s + self.at(r, k).2 as u64, c + 1)
+        });
+        sum as f64 / count.max(1) as f64
+    }
+
+    /// Locations of the manifest's blob columns `cols`, read per row.
+    pub(crate) fn of(m: Arc<forebay_manifest::Manifest>, cols: Vec<usize>) -> Self {
+        Locs::Manifest { m, cols }
+    }
+}
 
 pub struct RowSource {
     cfg: RowConfig,
@@ -171,22 +247,7 @@ impl RowSource {
             .iter()
             .map(|o| Arc::from(o.as_str()))
             .collect();
-        let pos: std::collections::HashMap<&str, u32> = m
-            .objects()
-            .iter()
-            .enumerate()
-            .map(|(i, o)| (o.as_str(), i as u32))
-            .collect();
-        let locs: Locs = (0..m.len())
-            .map(|r| {
-                cols.iter()
-                    .map(|&c| {
-                        let l = m.location(r, c);
-                        (pos[l.object], l.offset, l.len)
-                    })
-                    .collect()
-            })
-            .collect();
+        let locs = Locs::of(Arc::new(m), cols);
         let n = locs.len() as u64;
         if n == 0 {
             return Err(Error::Other(format!("no rows in {}", cfg.uri)));
@@ -221,9 +282,9 @@ impl RowSource {
         let window = match &cfg.plan_window {
             None => None,
             Some(spec) => {
-                let lens: Vec<u64> = locs
-                    .iter()
-                    .map(|r| r.iter().map(|l| l.2 as u64).sum())
+                // (window plans size their windows by every row's bytes: one pass over the rows)
+                let lens: Vec<u64> = (0..n)
+                    .map(|r| locs.row(r).iter().map(|l| l.2 as u64).sum())
                     .collect();
                 let wp = Arc::new(
                     crate::window_io::build_plan(
@@ -238,7 +299,7 @@ impl RowSource {
                 );
                 let (l2, o2) = (locs.clone(), objects.clone());
                 let reads: crate::window_io::UnitReads = Arc::new(move |u| {
-                    l2[u as usize]
+                    l2.row(u)
                         .iter()
                         .map(|&(o, off, len)| {
                             Read::new(o2[o as usize].clone(), off..off + len as u64)
@@ -413,7 +474,7 @@ impl RowSource {
 
     /// Bytes per row of the read columns (for plan views).
     pub fn row_bytes(&self, row: u64) -> u64 {
-        self.locs[row as usize].iter().map(|l| l.2 as u64).sum()
+        self.locs.row(row).iter().map(|l| l.2 as u64).sum()
     }
 
     pub fn scheduler(&self) -> &Scheduler {
@@ -422,5 +483,30 @@ impl RowSource {
 
     pub fn window_scheduler(&self) -> Option<&Scheduler> {
         self.window.as_ref().map(|(_, rc)| rc.scheduler())
+    }
+}
+
+#[cfg(test)]
+mod sample_tests {
+    use super::sample_rows;
+
+    #[test]
+    fn samples_every_row_of_a_small_dataset_and_runs_of_a_large_one() {
+        assert_eq!(
+            sample_rows(10).collect::<Vec<_>>(),
+            (0..10).collect::<Vec<_>>()
+        );
+        assert_eq!(sample_rows(0).count(), 0);
+        let big: Vec<u64> = sample_rows(100_000_000).collect();
+        assert_eq!(big.len(), 64 * 1024);
+        assert!(big.iter().all(|&r| r < 100_000_000));
+        // (64 runs of consecutive rows, spread over the whole range)
+        let starts: Vec<u64> = big.chunks(1024).map(|c| c[0]).collect();
+        assert!(
+            big.chunks(1024)
+                .all(|c| c.windows(2).all(|w| w[1] == w[0] + 1))
+        );
+        assert_eq!(starts[0], 0);
+        assert!(starts[63] > 98_000_000);
     }
 }

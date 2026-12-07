@@ -160,8 +160,10 @@ jobs:
           else
             pip install wheels/*.whl
           fi
-          # (--timeout: a test that hangs fails after 15 minutes with every thread's stack, instead of holding the job)
-          cd "$RUNNER_TEMP" && python -m pytest -q --timeout=900 "$GITHUB_WORKSPACE/python/tests"
+          # (--timeout: a test that hangs fails after 15 minutes with every thread's stack, instead of holding the job;
+          # it needs the GIL, so faulthandler_timeout also dumps every thread's stack from C when native code holds it.
+          # -v names each test, so a hang points at one.)
+          cd "$RUNNER_TEMP" && python -m pytest -v --timeout=900 -o faulthandler_timeout=960 "$GITHUB_WORKSPACE/python/tests"
 
   # Types: the Python layer passes mypy --strict (python/pyproject.toml); the extension's types are its stub.
   python:

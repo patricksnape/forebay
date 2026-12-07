@@ -428,12 +428,6 @@ fn manifest_rows(
         .iter()
         .map(|o| Arc::from(o.as_str()))
         .collect();
-    let pos: HashMap<&str, u32> = m
-        .objects()
-        .iter()
-        .enumerate()
-        .map(|(i, o)| (o.as_str(), i as u32))
-        .collect();
     let num = |r: u64, c: &str| -> Option<f64> {
         use arrow::datatypes::{Float32Type, Float64Type};
         let a = m.value(r, c)?;
@@ -448,7 +442,7 @@ fn manifest_rows(
             _ => return None,
         })
     };
-    let labels = m.labels("label");
+    let labels = m.label_reader("label");
     let fb: Vec<usize> = feats
         .iter()
         .map(|c| {
@@ -459,18 +453,18 @@ fn manifest_rows(
         .collect::<Result<_>>()?;
     let mut rows = Vec::with_capacity(m.len() as usize);
     for r in 0..m.len() {
-        let (l, i) = (m.location(r, mb), m.location(r, ib));
+        let (l, i) = (m.location_index(r, mb), m.location_index(r, ib));
         let feat = fb
             .iter()
             .map(|&c| {
-                let f = m.location(r, c);
-                (pos[f.object], f.offset, f.len as u64)
+                let f = m.location_index(r, c);
+                (f.0, f.1, f.2 as u64)
             })
             .collect();
-        let label = labels.as_ref().map_or(-1, |v| v[r as usize]);
+        let label = labels.as_ref().map_or(-1, |v| v.get(r));
         rows.push(Row {
-            media: (pos[l.object], l.offset, l.len as u64),
-            index: Some((pos[i.object], i.offset, i.len)),
+            media: (l.0, l.1, l.2 as u64),
+            index: Some(i),
             label,
             duration: num(r, "duration_s").unwrap_or(f64::NAN),
             width: num(r, "width").unwrap_or(0.0) as u32,

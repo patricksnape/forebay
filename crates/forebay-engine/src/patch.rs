@@ -596,13 +596,11 @@ fn half_bits(f: f32) -> u16 {
 // ---------------------------------------------------------------------------------------------
 // The source: manifest locations, indexes, plans.
 
-/// (object, offset, len) of a row's image, label and patch_index blobs.
-type Loc = [(u32, u64, u32); 3];
-
 struct PatchModel {
     transport: Arc<dyn Transport>,
     objects: Arc<Vec<Arc<str>>>,
-    locs: Arc<Vec<Loc>>,
+    /// Per volume: its image, label and patch_index blobs.
+    locs: Arc<crate::rows::Locs>,
     index: Arc<Vec<VolumeIndex>>,
     plan: Arc<Plan<PerSample>>,
     window: Option<Arc<forebay_plan::WindowPlan>>,
@@ -650,20 +648,7 @@ fn open_patches(cfg: &PatchConfig, rt: &tokio::runtime::Runtime) -> Result<Patch
         .iter()
         .map(|o| Arc::from(o.as_str()))
         .collect();
-    let pos: std::collections::HashMap<&str, u32> = m
-        .objects()
-        .iter()
-        .enumerate()
-        .map(|(i, o)| (o.as_str(), i as u32))
-        .collect();
-    let locs: Vec<Loc> = (0..m.len())
-        .map(|r| {
-            [0, 1, 2].map(|k| {
-                let l = m.location(r, cols[k]);
-                (pos[l.object], l.offset, l.len)
-            })
-        })
-        .collect();
+    let locs = crate::rows::Locs::of(Arc::new(m), cols);
     let n = locs.len() as u64;
     if n == 0 {
         return Err(Error::Other(format!("no volumes in {}", cfg.uri)));
@@ -681,7 +666,9 @@ fn open_patches(cfg: &PatchConfig, rt: &tokio::runtime::Runtime) -> Result<Patch
     );
     let objects = Arc::new(objects);
     let got: Vec<(usize, Result<VolumeIndex>)> = rt.block_on(
-        futures::stream::iter(locs.iter().enumerate().map(|(r, l)| {
+        futures::stream::iter((0..n).map(|r| {
+            let l = locs.row(r);
+            let r = r as usize;
             let (s, o) = (sched.clone(), objects[l[2].0 as usize].clone());
             let range = l[2].1..l[2].1 + l[2].2 as u64;
             async move {
@@ -710,7 +697,8 @@ fn open_patches(cfg: &PatchConfig, rt: &tokio::runtime::Runtime) -> Result<Patch
             "volume {r}: dtype / channels differ from volume 0 (one batch tensor needs one of each)"
         )));
     }
-    for (r, (v, l)) in index.iter().zip(&locs).enumerate() {
+    for (r, v) in index.iter().enumerate() {
+        let l = locs.row(r as u64);
         let (ie, le) = (*v.img_end.last().unwrap(), *v.lab_end.last().unwrap());
         if ie != l[0].2 as u64 || le != l[1].2 as u64 {
             return Err(Error::Other(format!(
@@ -736,7 +724,9 @@ fn open_patches(cfg: &PatchConfig, rt: &tokio::runtime::Runtime) -> Result<Patch
     let window = match &cfg.plan_window {
         None => None,
         Some(spec) => {
-            let lens: Vec<u64> = locs.iter().map(|l| l[0].2 as u64 + l[1].2 as u64).collect();
+            let lens: Vec<u64> = (0..n)
+                .map(|r| locs.at(r, 0).2 as u64 + locs.at(r, 1).2 as u64)
+                .collect();
             Some(Arc::new(
                 crate::window_io::build_plan(
                     cfg.seed,
@@ -816,7 +806,7 @@ fn slot_reads(m: &PatchModel, cfg: &PatchConfig, s: &Slot) -> (PatchDraw, Vec<us
     let vi = &m.index[s.unit as usize];
     let d = draw_patch(cfg, vi, &s.keys);
     let chunks = vi.chunks_of(d.start, cfg.size);
-    let l = &m.locs[s.unit as usize];
+    let l = &m.locs.row(s.unit);
     let (oi, ol) = (
         m.objects[l[0].0 as usize].clone(),
         m.objects[l[1].0 as usize].clone(),
@@ -976,7 +966,7 @@ impl PatchPlanner {
                         let mut wr = Vec::new();
                         for (blk, _) in wp.window_reads(e, w) {
                             for u in wp.read_units(blk as usize) {
-                                let l = &m.locs[u as usize];
+                                let l = &m.locs.row(u);
                                 for x in &l[..2] {
                                     wr.push(Read::new(
                                         m.objects[x.0 as usize].clone(),
@@ -1266,7 +1256,7 @@ impl PatchLane {
             (Some(wp), Some(spec)) => {
                 let (locs, objects) = (m.locs.clone(), m.objects.clone());
                 let reads: crate::window_io::UnitReads = Arc::new(move |u| {
-                    let l = &locs[u as usize];
+                    let l = &locs.row(u);
                     (0..2)
                         .map(|k| {
                             Read::new(

@@ -3078,9 +3078,9 @@ class Pipeline:
         if "_wh" not in self._state and self.plan.source.kind is SourceKind.PACK:
             self._state["_wh"] = None  # (a pack has no attribute table: no source sizes)
         if "_wh" not in self._state:
-            a = self.attributes()
-            self._state["_wh"] = ((np.asarray(a["width"], np.int64), np.asarray(a["height"], np.int64))
-                                  if "width" in a and "height" in a else None)
+            from forebay.annotations import source_sizes
+
+            self._state["_wh"] = source_sizes(self.plan.source)
         wh = self._state["_wh"]
         r = np.asarray(rows, np.int64)
         if wh is None:

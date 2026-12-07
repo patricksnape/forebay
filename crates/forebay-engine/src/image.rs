@@ -64,15 +64,73 @@ struct Item {
     label: i64,
 }
 
+/// The lane's rows: where each image is and its label. A manifest source reads each row from the manifest when it
+/// is planned or read (the manifest's arrays are memory-mapped, shared by every process on the machine); packs
+/// (`images.idx`) and tests hold their rows.
+enum Items {
+    Owned(Vec<Item>),
+    Manifest {
+        m: Arc<forebay_manifest::Manifest>,
+        blob: usize,
+        labels: Option<forebay_manifest::Labels>,
+        mean_len: u64,
+    },
+}
+
+impl Items {
+    fn manifest(m: Arc<forebay_manifest::Manifest>, blob: usize) -> Self {
+        let labels = m.label_reader("label");
+        let (sum, k) = crate::rows::sample_rows(m.len()).fold((0u64, 0u64), |(s, k), r| {
+            (s + m.location_index(r, blob).2 as u64, k + 1)
+        });
+        Items::Manifest {
+            mean_len: sum / k.max(1),
+            m,
+            blob,
+            labels,
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Items::Owned(v) => v.len(),
+            Items::Manifest { m, .. } => m.len() as usize,
+        }
+    }
+
+    fn get(&self, row: u64) -> Item {
+        match self {
+            Items::Owned(v) => v[row as usize],
+            Items::Manifest {
+                m, blob, labels, ..
+            } => {
+                let (object, offset, len) = m.location_index(row, *blob);
+                Item {
+                    object,
+                    offset,
+                    len,
+                    label: labels.as_ref().map_or(-1, |l| l.get(row)),
+                }
+            }
+        }
+    }
+
+    /// The mean item size in bytes (estimated from a sample of rows for a manifest: `rows::sample_rows`).
+    fn mean_len(&self) -> u64 {
+        match self {
+            Items::Owned(v) => {
+                v.iter().map(|e| e.len as u64).sum::<u64>() / (v.len() as u64).max(1)
+            }
+            Items::Manifest { mean_len, .. } => *mean_len,
+        }
+    }
+}
+
 /// Granularity of the clip read-byte budget.
 const BUDGET_UNIT: u64 = 64 << 10;
 
 /// Rows of a manifest with an `image` blob and a `label` column.
-fn manifest_items(
-    dir: &std::path::Path,
-    uri: &str,
-    blob: &str,
-) -> Result<(Vec<Arc<str>>, Vec<Item>)> {
+fn manifest_items(dir: &std::path::Path, uri: &str, blob: &str) -> Result<(Vec<Arc<str>>, Items)> {
     let m = forebay_manifest::Manifest::open(dir)
         .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
     let name = blob;
@@ -84,25 +142,7 @@ fn manifest_items(
         .iter()
         .map(|o| Arc::from(o.as_str()))
         .collect();
-    let index: std::collections::HashMap<&str, u32> = m
-        .objects()
-        .iter()
-        .enumerate()
-        .map(|(i, o)| (o.as_str(), i as u32))
-        .collect();
-    let labels = m.labels("label");
-    let mut items = Vec::with_capacity(m.len() as usize);
-    for row in 0..m.len() {
-        let l = m.location(row, blob);
-        let label = labels.as_ref().map_or(-1, |v| v[row as usize]);
-        items.push(Item {
-            object: index[l.object],
-            offset: l.offset,
-            len: l.len,
-            label,
-        });
-    }
-    Ok((objects, items))
+    Ok((objects, Items::manifest(Arc::new(m), blob)))
 }
 
 /// Which part of each image becomes the output (item mode; clips crop their unit's box).
@@ -1028,9 +1068,9 @@ fn clip_reads(
     cl: &ImageClips,
     items: &[forebay_plan::Item],
     rows: &[u64],
-    idx: &[Item],
+    idx: &Items,
     objects: &[Arc<str>],
-    xlocs: Option<&Vec<(u32, u64, u32)>>,
+    xlocs: Option<&crate::rows::Locs>,
 ) -> Vec<Read> {
     let t = cl.frames as usize;
     let mut reqs: Vec<Read> = rows.iter().map(|&r| item_read(idx, objects, r)).collect();
@@ -1041,15 +1081,15 @@ fn clip_reads(
                 .get(items[i].unit as usize)
                 .copied()
                 .unwrap_or(rows[i * t]);
-            let (o, off, len) = l[xr as usize];
+            let (o, off, len) = l.at(xr, 0);
             Read::new(objects[o as usize].clone(), off..off + len as u64)
         }));
     }
     reqs
 }
 
-fn item_read(idx: &[Item], objects: &[Arc<str>], row: u64) -> Read {
-    let e = idx[row as usize];
+fn item_read(idx: &Items, objects: &[Arc<str>], row: u64) -> Read {
+    let e = idx.get(row);
     Read::new(
         objects[e.object as usize].clone(),
         e.offset..e.offset + e.len as u64,
@@ -2382,7 +2422,7 @@ struct LaneCuda {
 struct ReadModel {
     /// Window plan (cfg.window, item mode).
     window: Option<Arc<forebay_plan::WindowPlan>>,
-    idx: Arc<Vec<Item>>,
+    idx: Arc<Items>,
     objects: Arc<Vec<Arc<str>>>,
     clips: Option<Arc<ImageClips>>,
     xlocs: Option<XLocs>,
@@ -2397,12 +2437,7 @@ struct ReadModel {
 fn open_source(
     cfg: &ImageConfig,
     rt: &tokio::runtime::Runtime,
-) -> Result<(
-    Arc<dyn Transport>,
-    Vec<Arc<str>>,
-    Vec<Item>,
-    Option<PathBuf>,
-)> {
+) -> Result<(Arc<dyn Transport>, Vec<Arc<str>>, Items, Option<PathBuf>)> {
     let pack_items = |idx: Vec<u8>| -> Vec<Item> {
         parse_index(&idx)
             .into_iter()
@@ -2415,56 +2450,55 @@ fn open_source(
             .collect()
     };
     let mut manifest_dir: Option<PathBuf> = None;
-    let (transport, objects, idx): (Arc<dyn Transport>, Vec<Arc<str>>, Vec<Item>) =
-        match &cfg.source {
-            Source::Manifest {
-                uri,
-                endpoint,
-                region,
-            } => {
-                // s3:// and http(s):// datasets fetch their manifest; local manifests name objects
-                // relative to the filesystem root.
-                let (t, dir) = crate::rows::open_store(uri, endpoint.as_deref(), region, None, rt)?;
-                manifest_dir = Some(dir.clone());
-                let (objects, items) = manifest_items(&dir, uri, &cfg.blob)?;
-                (t, objects, items)
-            }
-            Source::File(dir) => {
-                let idx = std::fs::read(dir.join("images.idx"))?;
-                (
-                    Arc::new(FileTransport::new(dir)),
-                    vec!["images.pack".into()],
-                    pack_items(idx),
-                )
-            }
-            Source::S3 {
-                endpoint,
-                bucket,
-                prefix,
-                region,
-            } => {
-                let store = s3_store(endpoint.as_deref(), bucket, region)
-                    .map_err(|e| Error::Read(e.to_string()))?;
-                let p = prefix.trim_end_matches('/');
-                let idx = rt.block_on(async {
-                    use object_store::ObjectStoreExt;
-                    let path = object_store::path::Path::from(format!("{p}/images.idx"));
-                    store.get(&path).await?.bytes().await
-                });
-                let idx = idx.map_err(|e| Error::Read(e.to_string()))?.to_vec();
-                let object: Arc<str> = format!("{p}/images.pack").into();
-                (
-                    Arc::new(ObjectStoreTransport::new(store)),
-                    vec![object],
-                    pack_items(idx),
-                )
-            }
-        };
+    let (transport, objects, idx): (Arc<dyn Transport>, Vec<Arc<str>>, Items) = match &cfg.source {
+        Source::Manifest {
+            uri,
+            endpoint,
+            region,
+        } => {
+            // s3:// and http(s):// datasets fetch their manifest; local manifests name objects
+            // relative to the filesystem root.
+            let (t, dir) = crate::rows::open_store(uri, endpoint.as_deref(), region, None, rt)?;
+            manifest_dir = Some(dir.clone());
+            let (objects, items) = manifest_items(&dir, uri, &cfg.blob)?;
+            (t, objects, items)
+        }
+        Source::File(dir) => {
+            let idx = std::fs::read(dir.join("images.idx"))?;
+            (
+                Arc::new(FileTransport::new(dir)),
+                vec!["images.pack".into()],
+                Items::Owned(pack_items(idx)),
+            )
+        }
+        Source::S3 {
+            endpoint,
+            bucket,
+            prefix,
+            region,
+        } => {
+            let store = s3_store(endpoint.as_deref(), bucket, region)
+                .map_err(|e| Error::Read(e.to_string()))?;
+            let p = prefix.trim_end_matches('/');
+            let idx = rt.block_on(async {
+                use object_store::ObjectStoreExt;
+                let path = object_store::path::Path::from(format!("{p}/images.idx"));
+                store.get(&path).await?.bytes().await
+            });
+            let idx = idx.map_err(|e| Error::Read(e.to_string()))?.to_vec();
+            let object: Arc<str> = format!("{p}/images.pack").into();
+            (
+                Arc::new(ObjectStoreTransport::new(store)),
+                vec![object],
+                Items::Owned(pack_items(idx)),
+            )
+        }
+    };
     Ok((transport, objects, idx, manifest_dir))
 }
 
 /// Per row: (object index, offset, length) of its extra blob.
-type XLocs = Arc<Vec<(u32, u64, u32)>>;
+type XLocs = Arc<crate::rows::Locs>;
 
 /// Extra blob locations per row (clips with an extra column; Lance sources only).
 fn extra_locs(cfg: &ImageConfig, manifest_dir: Option<&std::path::Path>) -> Result<Option<XLocs>> {
@@ -2479,22 +2513,8 @@ fn extra_locs(cfg: &ImageConfig, manifest_dir: Option<&std::path::Path>) -> Resu
             let bl = m
                 .blob(&x.blob)
                 .ok_or_else(|| Error::Other(format!("manifest has no `{}` blob column", x.blob)))?;
-            // Keyed by the manifest's own object names (`objects` holds them rebased onto
-            // the dataset's current root, in the same order).
-            let pos: std::collections::HashMap<&str, u32> = m
-                .objects()
-                .iter()
-                .enumerate()
-                .map(|(i, o)| (o.as_str(), i as u32))
-                .collect();
-            Some(Arc::new(
-                (0..m.len())
-                    .map(|r| {
-                        let l = m.location(r, bl);
-                        (pos[l.object], l.offset, l.len)
-                    })
-                    .collect(),
-            ))
+            // (object indexes are the lane's: `objects` holds the manifest's objects in the same order)
+            Some(Arc::new(crate::rows::Locs::of(Arc::new(m), vec![bl])))
         }
     })
 }
@@ -2506,13 +2526,19 @@ pub use crate::window_io::{RuleSpec, WindowSpec};
 fn window_plan(
     cfg: &ImageConfig,
     spec: &WindowSpec,
-    idx: &[Item],
+    idx: &Items,
     clips: Option<&ImageClips>,
 ) -> Result<forebay_plan::WindowPlan> {
     // Planned units: rows (item mode) or clip units (a unit's bytes: its rows the previous unit
     // does not already hold, so overlapping windows over one track count their shared rows once).
     let (lens, labels): (Vec<u64>, Vec<i64>) = match clips {
-        None => idx.iter().map(|e| (e.len as u64, e.label)).unzip(),
+        // (window plans size their windows by every row's bytes: one pass over the rows)
+        None => (0..idx.len() as u64)
+            .map(|r| {
+                let e = idx.get(r);
+                (e.len as u64, e.label)
+            })
+            .unzip(),
         Some(cl) => {
             let mut prev = 0..0u64;
             cl.units
@@ -2524,9 +2550,9 @@ fn window_plan(
                     } else {
                         first
                     };
-                    let b: u64 = (from..rows.end).map(|r| idx[r as usize].len as u64).sum();
+                    let b: u64 = (from..rows.end).map(|r| idx.get(r).len as u64).sum();
                     prev = rows;
-                    (b.max(1), idx[first as usize].label)
+                    (b.max(1), idx.get(first).label)
                 })
                 .unzip()
         }
@@ -2558,9 +2584,9 @@ fn window_plan(
 fn clip_unit_reads(
     cl: &ImageClips,
     unit: u64,
-    idx: &[Item],
+    idx: &Items,
     objects: &[Arc<str>],
-    xlocs: Option<&Vec<(u32, u64, u32)>>,
+    xlocs: Option<&crate::rows::Locs>,
 ) -> Vec<Read> {
     let (first, len, _) = cl.units[unit as usize];
     let mut v: Vec<Read> = (first..first + len as u64)
@@ -2572,7 +2598,7 @@ fn clip_unit_reads(
             xr = vec![r];
         }
         for r in xr {
-            let (o, off, n) = l[r as usize];
+            let (o, off, n) = l.at(r, 0);
             v.push(Read::new(objects[o as usize].clone(), off..off + n as u64));
         }
     }
@@ -2653,7 +2679,7 @@ impl ImagePlanner {
 
     fn from_parts(
         cfg: ImageConfig,
-        idx: Arc<Vec<Item>>,
+        idx: Arc<Items>,
         objects: Arc<Vec<Arc<str>>>,
         xlocs: Option<XLocs>,
     ) -> Result<Self> {
@@ -2772,7 +2798,7 @@ impl ImagePlanner {
                         st.unit.push(it.unit);
                         st.row.push(first[i]);
                         st.rows.push(per as u32);
-                        st.label.push(m.idx[first[i] as usize].label);
+                        st.label.push(m.idx.get(first[i]).label);
                         st.bytes.push(b);
                         st.copy.push(0);
                         st.pool_hit.push(false);
@@ -2911,7 +2937,7 @@ impl ImagePlanner {
                     None => (x.unit, 1),
                 };
                 let item_bytes: u64 = (row..row + nrows as u64)
-                    .map(|r| m.idx[r as usize].len as u64)
+                    .map(|r| m.idx.get(r).len as u64)
                     .sum();
                 st.step.push(s);
                 st.slot.push(i as u32);
@@ -2920,7 +2946,7 @@ impl ImagePlanner {
                 st.unit.push(x.unit);
                 st.row.push(row);
                 st.rows.push(nrows);
-                st.label.push(m.idx[row as usize].label);
+                st.label.push(m.idx.get(row).label);
                 st.bytes.push(item_bytes);
                 st.copy.push(x.copy);
                 let hit = pool.as_mut().is_some_and(|(pl, sz)| {
@@ -3076,7 +3102,7 @@ fn merge_arena(cfg: &ImageConfig) -> usize {
     cfg.tuning.read_arena.unwrap_or(ARENA)
 }
 
-fn merge_batches(cfg: &ImageConfig, idx: &[Item], arena: usize) -> usize {
+fn merge_batches(cfg: &ImageConfig, idx: &Items, arena: usize) -> usize {
     if cfg.merge_batches > 0 {
         return cfg.merge_batches;
     }
@@ -3085,27 +3111,31 @@ fn merge_batches(cfg: &ImageConfig, idx: &[Item], arena: usize) -> usize {
     }
     let span = cfg.shuffle.block.saturating_mul(cfg.shuffle.window);
     let want = span.div_ceil(cfg.batch as u64).clamp(1, 64) as usize;
-    let mean = idx.iter().map(|e| e.len as u64).sum::<u64>() / idx.len().max(1) as u64;
+    let mean = idx.mean_len();
     let fits = (arena as u64 / 4 / (cfg.batch as u64 * mean.max(1))).max(1) as usize;
     want.min(fits)
 }
 
 /// (neighbouring rows sharing a label, the chance of two random rows sharing one), per million.
-fn label_runs(idx: &[Item]) -> (u64, u64) {
-    if idx.len() < 2 {
+/// Estimated from the neighbouring pairs of a sample of rows (`rows::sample_rows`).
+fn label_runs(idx: &Items) -> (u64, u64) {
+    let n = idx.len() as u64;
+    if n < 2 {
         return (0, 0);
     }
-    let same = idx.windows(2).filter(|w| w[0].label == w[1].label).count() as u64;
+    let (mut same, mut pairs) = (0u64, 0u64);
     let mut counts: std::collections::HashMap<i64, u64> = Default::default();
-    for e in idx {
-        *counts.entry(e.label).or_default() += 1;
+    for r in crate::rows::sample_rows(n - 1) {
+        let (a, b) = (idx.get(r).label, idx.get(r + 1).label);
+        same += (a == b) as u64;
+        pairs += 1;
+        *counts.entry(a).or_default() += 1;
     }
-    let n = idx.len() as f64;
-    let chance: f64 = counts.values().map(|&c| (c as f64 / n).powi(2)).sum();
-    (
-        same * 1_000_000 / (idx.len() as u64 - 1),
-        (chance * 1e6) as u64,
-    )
+    let chance: f64 = counts
+        .values()
+        .map(|&c| (c as f64 / pairs as f64).powi(2))
+        .sum();
+    (same * 1_000_000 / pairs, (chance * 1e6) as u64)
 }
 
 /// Repeats of the planned items: cfg.weights (expected uses per epoch) or once each.
@@ -3163,7 +3193,7 @@ impl ImageLane {
         let rt = cfg.tuning.runtime(2)?;
         let (transport, objects, idx, manifest_dir) = open_source(&cfg, &rt)?;
         let xlocs = extra_locs(&cfg, manifest_dir.as_deref())?;
-        let idx: Arc<Vec<Item>> = Arc::new(idx);
+        let idx: Arc<Items> = Arc::new(idx);
         let objects = Arc::new(objects);
         let n = idx.len() as u64;
         if n == 0 {
@@ -3203,8 +3233,7 @@ impl ImageLane {
             // Local item reads: the bytes of the batches in flight, twice (the arena is resident:
             // its pages are faulted in up front). Remote stores want latency x bandwidth in flight.
             (None, None) if local && clips.is_none() => {
-                let mean =
-                    idx.iter().map(|i| i.len as u64).sum::<u64>() / (idx.len() as u64).max(1);
+                let mean = idx.mean_len();
                 let in_flight = (cfg.batch * (cfg.lookahead + 2)) as u64;
                 ((2 * in_flight * mean) as usize).clamp(32 << 20, ARENA)
             }
@@ -3572,7 +3601,7 @@ impl ImageLane {
                         descs: Mutex::new(descs0),
                         left: AtomicUsize::new(jobs),
                         fails: AtomicUsize::new(0),
-                        labels: b.uses.iter().map(|x| idx2[x.unit as usize].label).collect(),
+                        labels: b.uses.iter().map(|x| idx2.get(x.unit).label).collect(),
                         positions: (pos0..pos0 + k as u64).collect(),
                         rows: b.uses.iter().map(|x| x.unit).collect(),
                         failed: Mutex::new(vec![false; k]),
@@ -3817,7 +3846,7 @@ impl ImageLane {
                         descs: Mutex::new(descs0),
                         left: AtomicUsize::new(jobs),
                         fails: AtomicUsize::new(0),
-                        labels: rows.iter().map(|&r| idx2[r as usize].label).collect(),
+                        labels: rows.iter().map(|&r| idx2.get(r).label).collect(),
                         positions: pos.clone(),
                         rows: rows.clone(),
                         failed: Mutex::new(vec![false; k]),
@@ -3986,7 +4015,7 @@ impl ImageLane {
                         descs: Mutex::new(vec![zero_desc(); batch]),
                         left: AtomicUsize::new(batch),
                         fails: AtomicUsize::new(0),
-                        labels: items.iter().map(|it| idx[it.unit as usize].label).collect(),
+                        labels: items.iter().map(|it| idx.get(it.unit).label).collect(),
                         positions: items.iter().map(|it| it.position).collect(),
                         rows: items.iter().map(|it| it.unit).collect(),
                         failed: Mutex::new(vec![false; batch]),
@@ -4903,21 +4932,23 @@ impl Drop for ImageLane {
 
 #[cfg(test)]
 mod merge_tests {
-    use super::{ImageConfig, Item, Source, merge_arena, merge_batches};
+    use super::{ImageConfig, Item, Items, Source, merge_arena, merge_batches};
     use forebay_plan::Shuffle;
 
     /// A block shuffle merges the reads of the batches that share a mixing window, as many as a quarter of the read
     /// arena holds; a tuned arena raises that, so large blocks can merge (Blocks(256, 16): 16 batches of 256).
     #[test]
     fn merge_groups_follow_the_tuned_arena() {
-        let idx: Vec<Item> = (0..50_000)
-            .map(|i| Item {
-                object: 0,
-                offset: i * 60_000,
-                len: 60_000,
-                label: 0,
-            })
-            .collect();
+        let idx = Items::Owned(
+            (0..50_000)
+                .map(|i| Item {
+                    object: 0,
+                    offset: i * 60_000,
+                    len: 60_000,
+                    label: 0,
+                })
+                .collect(),
+        );
         let mut cfg = ImageConfig::new(Source::File(std::path::PathBuf::from("unused")), 256);
         cfg.shuffle = Shuffle {
             block: 256,
