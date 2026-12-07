@@ -720,7 +720,7 @@ def _object_uri(dataset_uri: str, obj: str) -> str:
     """A store-relative object name (an `objects.arrow` entry) as a URI in the dataset's store."""
     scheme, store, _ = split(dataset_uri)
     if scheme == "file":
-        return os.path.join(os.sep, obj)
+        return _slashes_local(os.path.join(os.sep, obj))
     return f"{scheme}://{store}/{obj}"
 
 
@@ -734,7 +734,7 @@ def prune(dataset_uri: str, keep: int = 1, min_age_s: float = 86400.0, dry_run: 
 
     if keep < 1:
         raise ValueError("prune keeps at least the newest version (keep >= 1)")
-    root = dataset_uri.rstrip("/")
+    root = _slashes_local(dataset_uri).rstrip("/")
     base = f"{root}/_forebay"
     listed = {p: (n, t) for p, n, t in _table.listing_modified(base, endpoint)}
     published = _numbered(listed, PENSTOCK)

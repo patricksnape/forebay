@@ -18,6 +18,7 @@ use forebay_io::{Read, Scheduler};
 
 use crate::{Error, Result};
 
+#[derive(Clone)]
 pub(crate) struct Row {
     /// (object, offset, length) of the media bytes.
     pub media: (u32, u64, u64),
@@ -30,6 +31,85 @@ pub(crate) struct Row {
     pub height: u32,
     /// (object, offset, length) of the row's tensor per `VideoConfig::feats` column.
     pub feat: Vec<(u32, u64, u64)>,
+}
+
+/// The lane's videos: a folder source holds its rows; a manifest source reads each row's locations and label from
+/// the manifest when it is planned or read (its arrays are memory-mapped, shared by every process on the machine),
+/// keeping only what planning needs of every video (duration and frame size).
+pub(crate) enum VideoRows {
+    Owned(Vec<Row>),
+    Manifest {
+        m: Arc<forebay_manifest::Manifest>,
+        media: usize,
+        index: usize,
+        feats: Vec<usize>,
+        labels: Option<forebay_manifest::Labels>,
+        /// Per video: (duration s, width, height), NaN / 0 when unknown.
+        meta: Vec<(f64, u32, u32)>,
+    },
+}
+
+impl VideoRows {
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            VideoRows::Owned(v) => v.len(),
+            VideoRows::Manifest { meta, .. } => meta.len(),
+        }
+    }
+
+    /// Video `r`.
+    pub(crate) fn get(&self, r: u64) -> Row {
+        match self {
+            VideoRows::Owned(v) => v[r as usize].clone(),
+            VideoRows::Manifest {
+                m,
+                media,
+                index,
+                feats,
+                labels,
+                meta,
+            } => {
+                let (l, i) = (m.location_index(r, *media), m.location_index(r, *index));
+                let (duration, width, height) = meta[r as usize];
+                Row {
+                    media: (l.0, l.1, l.2 as u64),
+                    index: Some(i),
+                    label: labels.as_ref().map_or(-1, |v| v.get(r)),
+                    duration,
+                    width,
+                    height,
+                    feat: feats
+                        .iter()
+                        .map(|&c| {
+                            let f = m.location_index(r, c);
+                            (f.0, f.1, f.2 as u64)
+                        })
+                        .collect(),
+                }
+            }
+        }
+    }
+
+    /// Every video's (duration s, width, height).
+    pub(crate) fn meta(&self) -> Vec<(f64, u32, u32)> {
+        match self {
+            VideoRows::Owned(v) => v.iter().map(|r| (r.duration, r.width, r.height)).collect(),
+            VideoRows::Manifest { meta, .. } => meta.clone(),
+        }
+    }
+
+    /// The videos' total media bytes: exact for held rows, estimated from a sample of rows for a manifest.
+    pub(crate) fn media_bytes(&self) -> u64 {
+        match self {
+            VideoRows::Owned(v) => v.iter().map(|r| r.media.2).sum(),
+            VideoRows::Manifest { m, media, .. } => {
+                let (sum, k) = crate::rows::sample_rows(m.len()).fold((0u64, 0u64), |(s, k), r| {
+                    (s + m.location_index(r, *media).2 as u64, k + 1)
+                });
+                sum / k.max(1) * m.len()
+            }
+        }
+    }
 }
 
 /// What getting indexes cost (all monotonic counters).
@@ -176,7 +256,7 @@ type MediaKey = (u32, u64, u64);
 pub(crate) struct Indexes {
     sched: Scheduler,
     objects: Arc<Vec<Arc<str>>>,
-    rows: Arc<Vec<Row>>,
+    rows: Arc<VideoRows>,
     /// Set for S3 folders: objects are downloaded whole to build their index.
     store: Option<Arc<dyn object_store::ObjectStore>>,
     /// Parsed indexes by media (object, offset, length): rows of one video share it (LeRobot: one
@@ -248,7 +328,7 @@ impl Indexes {
     pub fn new(
         sched: Scheduler,
         objects: Arc<Vec<Arc<str>>>,
-        rows: Arc<Vec<Row>>,
+        rows: Arc<VideoRows>,
         store: Option<Arc<dyn object_store::ObjectStore>>,
         disk_cache: bool,
         builders: usize,
@@ -272,7 +352,7 @@ impl Indexes {
     /// The index of `row` (None when it cannot be read, built or parsed; a failure is not kept,
     /// the next use tries again).
     pub async fn get(&self, row: u64) -> Option<Arc<MediaIndex>> {
-        let media = self.rows[row as usize].media;
+        let media = self.rows.get(row).media;
         let cell = {
             let mut m = self.memory.lock().unwrap();
             if m.len() > 1 << 16 {
@@ -296,7 +376,7 @@ impl Indexes {
     }
 
     async fn load(&self, row: u64) -> Option<MediaIndex> {
-        let r = &self.rows[row as usize];
+        let r = &self.rows.get(row);
         let ix = match r.index {
             Some((o, off, len)) => {
                 let rd = Read::new(self.objects[o as usize].clone(), off..off + len as u64);
@@ -324,7 +404,7 @@ impl Indexes {
     /// kept with the index.
     pub fn timeline(&self, row: u64, ix: &MediaIndex) -> Option<Arc<forebay_index::Timeline>> {
         let v = ix.video.as_ref()?;
-        let media = self.rows[row as usize].media;
+        let media = self.rows.get(row).media;
         // Built under the lock (one sort of the packets, ~ms once per video): the clips planned at
         // once would otherwise each build and hold their own.
         let mut m = self.timelines.lock().unwrap();
@@ -356,7 +436,7 @@ impl Indexes {
 
     /// Build the index of a folder row: disk cache, else index it (downloading S3 objects first).
     async fn build(&self, row: u64) -> Option<MediaIndex> {
-        let r = &self.rows[row as usize];
+        let r = &self.rows.get(row);
         let object = self.objects[r.media.0 as usize].clone();
         let key = self.disk_key(&object, r.media.2);
         if let Some(k) = &key

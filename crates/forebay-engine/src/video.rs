@@ -33,7 +33,7 @@ use forebay_plan::{
 use futures::StreamExt;
 
 use crate::device::{BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor};
-use crate::video_source::{IndexStats, Indexes, Row, folder_rows, s3_folder_rows};
+use crate::video_source::{IndexStats, Indexes, VideoRows, folder_rows, s3_folder_rows};
 use crate::{Error, Result};
 use forebay_cuda::pinned::PinnedRegion;
 
@@ -411,7 +411,7 @@ fn manifest_rows(
     uri: &str,
     blob: &str,
     feats: &[&str],
-) -> Result<(Vec<Arc<str>>, Vec<Row>)> {
+) -> Result<(Vec<Arc<str>>, VideoRows)> {
     use arrow::array::{Array, AsArray};
     use arrow::datatypes::{DataType, Int32Type, Int64Type};
     let m = forebay_manifest::Manifest::open(dir)
@@ -451,28 +451,27 @@ fn manifest_rows(
             })
         })
         .collect::<Result<_>>()?;
-    let mut rows = Vec::with_capacity(m.len() as usize);
-    for r in 0..m.len() {
-        let (l, i) = (m.location_index(r, mb), m.location_index(r, ib));
-        let feat = fb
-            .iter()
-            .map(|&c| {
-                let f = m.location_index(r, c);
-                (f.0, f.1, f.2 as u64)
-            })
-            .collect();
-        let label = labels.as_ref().map_or(-1, |v| v.get(r));
-        rows.push(Row {
-            media: (l.0, l.1, l.2 as u64),
-            index: Some(i),
-            label,
-            duration: num(r, "duration_s").unwrap_or(f64::NAN),
-            width: num(r, "width").unwrap_or(0.0) as u32,
-            height: num(r, "height").unwrap_or(0.0) as u32,
-            feat,
-        });
-    }
-    Ok((objects, rows))
+    // (planning needs every video's duration and frame size; locations and labels are read per row)
+    let meta = (0..m.len())
+        .map(|r| {
+            (
+                num(r, "duration_s").unwrap_or(f64::NAN),
+                num(r, "width").unwrap_or(0.0) as u32,
+                num(r, "height").unwrap_or(0.0) as u32,
+            )
+        })
+        .collect();
+    Ok((
+        objects,
+        VideoRows::Manifest {
+            m: Arc::new(m),
+            media: mb,
+            index: ib,
+            feats: fb,
+            labels,
+            meta,
+        },
+    ))
 }
 
 /// The runtime remote manifests fetch their index parts on (two workers, for the process).
@@ -2302,7 +2301,7 @@ impl VideoPlanner {
             futures::stream::iter(pick.iter().copied())
                 .map(|k| {
                     let p = planned[k].as_ref().unwrap();
-                    let r = &m.rows[items[k].1.span.sample as usize];
+                    let r = &m.rows.get(items[k].1.span.sample);
                     let obj = m.objects[r.media.0 as usize].clone();
                     let reqs: Vec<Read> = p
                         .groups
@@ -2381,7 +2380,7 @@ impl VideoPlanner {
             };
             let mut reqs = Vec::new();
             if let Some(p) = &p {
-                let r = &m.rows[row as usize];
+                let r = &m.rows.get(row);
                 let obj = m.objects[r.media.0 as usize].clone();
                 // A pool hit reads only its audio.
                 for g in p.groups.iter().filter(|_| !hit) {
@@ -2439,7 +2438,7 @@ impl VideoPlanner {
                     let mut wr = Vec::new();
                     for (blk, _) in wp.window_reads(bt.epoch, bt.window) {
                         for u in wp.read_units(blk as usize) {
-                            let r = &m.rows[m.plan.units().unit(u).sample as usize];
+                            let r = &m.rows.get(m.plan.units().unit(u).sample);
                             wr.push(Read::new(
                                 m.objects[r.media.0 as usize].clone(),
                                 r.media.1..r.media.1 + r.media.2,
@@ -2579,7 +2578,7 @@ struct VideoModel {
     )>,
     remote: bool,
     objects: Arc<Vec<Arc<str>>>,
-    rows: Arc<Vec<Row>>,
+    rows: Arc<VideoRows>,
     classes: Vec<String>,
     n: u64,
     nu: u64,
@@ -2655,19 +2654,20 @@ fn open_video(
             (o, r, Vec::new())
         }
         (SourceKind::Folder, Some((_, prefix)), Some(st)) => {
-            rt.block_on(s3_folder_rows(st, prefix))?
+            let (o, r, c) = rt.block_on(s3_folder_rows(st, prefix))?;
+            (o, VideoRows::Owned(r), c)
         }
-        (SourceKind::Folder, _, _) => folder_rows(std::path::Path::new(&cfg.uri))?,
+        (SourceKind::Folder, _, _) => {
+            let (o, r, c) = folder_rows(std::path::Path::new(&cfg.uri))?;
+            (o, VideoRows::Owned(r), c)
+        }
     };
     let n = rows.len() as u64;
     if n == 0 {
         return Err(Error::Other(format!("no videos in {}", cfg.uri)));
     }
-    let media_bytes = rows.iter().map(|r| r.media.2).sum();
-    let mut meta: Vec<(f64, u32, u32)> = rows
-        .iter()
-        .map(|r| (r.duration, r.width, r.height))
-        .collect();
+    let media_bytes = rows.media_bytes();
+    let mut meta: Vec<(f64, u32, u32)> = rows.meta();
     let (objects, rows) = (Arc::new(objects), Arc::new(rows));
     let io_cfg = cfg.tuning.io(IoConfig {
         hedge: None,
@@ -2783,7 +2783,7 @@ fn open_video(
             }
             let lens: Vec<u64> = unit_row
                 .iter()
-                .map(|&r| (rows[r as usize].media.2 / per_video[r as usize].max(1)).max(1))
+                .map(|&r| (rows.get(r).media.2 / per_video[r as usize].max(1)).max(1))
                 .collect();
             let wp = Arc::new(
                 crate::window_io::build_plan(
@@ -2799,7 +2799,7 @@ fn open_video(
             let (rows2, objects2) = (rows.clone(), objects.clone());
             let unit_row = Arc::new(unit_row);
             let reads: crate::window_io::UnitReads = Arc::new(move |u| {
-                let r = &rows2[unit_row[u as usize] as usize];
+                let r = &rows2.get(unit_row[u as usize]);
                 vec![Read::new(
                     objects2[r.media.0 as usize].clone(),
                     r.media.1..r.media.1 + r.media.2,
@@ -3225,7 +3225,7 @@ impl VideoLane {
                             rc.wait(bt.epoch, bt.window).await;
                         }
                         let row = it.span.sample;
-                        let r = &rows[row as usize];
+                        let r = &rows.get(row);
                         let mut audio = None;
                         // (per tensor column: its bytes, its leading rows before the tensor's start, its rows)
                         let mut feat: Vec<(Option<BufMut>, usize, usize)> = Vec::new();
@@ -3453,7 +3453,7 @@ impl VideoLane {
                     }
                     batch.feat_len.lock().unwrap()[k][slot] = n;
                 }
-                batch.labels.lock().unwrap()[slot] = rows2[row as usize].label;
+                batch.labels.lock().unwrap()[slot] = rows2.get(row).label;
                 batch.rows.lock().unwrap()[slot] = row;
                 batch.units.lock().unwrap()[slot] = it.unit;
                 batch.positions.lock().unwrap()[slot] = it.position;
