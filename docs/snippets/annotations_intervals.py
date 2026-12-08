@@ -33,7 +33,12 @@ plan = forebay.Plan(
     units=forebay.Intervals("actions"),
     where="score > 0.5 and action == 'walk'",
 )
-pipe = forebay.Pipeline(plan).video(frames=8, size=64, column="video").to_torch("cuda:0")
+pipe = (
+    forebay.Pipeline(plan)
+    .video(frames=8, column="video")
+    .transform(forebay.Resize((64, 64)))
+    .to_torch("cuda:0")
+)
 print(pipe.steps_per_epoch() * 4, "units per epoch (8 videos x 2 intervals, half pass)")
 for step, batch in pipe:
     print(tuple(batch["video"].shape), "starts (s):", batch["start"].round(2).tolist())

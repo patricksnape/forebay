@@ -57,16 +57,13 @@ each with its box, three corner points, a class and a mask. A small [`.map`][for
 keyed by the dataset row attaches the annotation arrays to the batch, as the zoo's pipelines do
 ([Custom kernels and .map](kernels.md)).
 
-## `.geometric` and `.transform`
+## Geometric transforms and targets
 
-[`Pipeline.geometric`][forebay.Pipeline.geometric] applies only the geometric ops. It transforms every
-target column according to its **role** ([`forebay.Role`][forebay.Role]) and leaves dtypes alone, so a
-`uint8` image stays `uint8`.
-
-[`Pipeline.transform`][forebay.Pipeline.transform] runs the geometric ops *and* the photometric ones in one
-fused pass over the `uint8` image column, after the sizing transforms that open its chain. It writes `float32` in `[0, 1]`, or in the `Normalize` range, and
-can write another output type such as `torch.bfloat16`. Both stages make the same geometric draws, so the
-other targets follow the image either way.
+The geometric ops transform every target column according to its **role** ([`forebay.Role`][forebay.Role]).
+A chain of geometric ops only leaves dtypes alone, so a `uint8` image stays `uint8`, as torchvision's
+geometric transforms do. With photometric ops in the chain, both run in one fused pass over the `uint8` image
+column, which writes `float32` in `[0, 1]`, or in the `Normalize` range, or another output type such as
+`torch.bfloat16`. Either way the geometric draws are the same, so the other targets follow the image.
 
 | role | follows the geometry by |
 |---|---|
@@ -284,7 +281,7 @@ Two details of the pass:
 `Mosaic` and `Heatmaps` are separate stages that run in the order you call them, as in
 `.transform(...).mixup(...)` or `.transform(...).heatmaps(...)`.
 
-Every one of these stages (`.geometric`, `.transform`, `.mixup`, `.mosaic`, `.heatmaps`, `.kernel` and
+Every one of these stages (`.transform`, `.mixup`, `.mosaic`, `.heatmaps`, `.kernel` and
 `.map`) is a map stage. The batch's kernels are launched on a side CUDA stream while the previous batch is
 still in your training step, and your stream waits for them before the batch is handed over. The draws of
 `.transform` are made in Rust with the GIL released, with one upload and the kernel launches per batch.
@@ -322,7 +319,7 @@ them to log or test what a sample received. Custom kernels draw from the same ge
 ## On the CPU
 
 A pipeline that delivers to the CPU, through `to_numpy()`, `to_torch("cpu")` or no `to_*()` call, runs
-`.transform` (RandAugment included), `.geometric`, `.mixup`, `.mosaic` and `.heatmaps` in Rust on the CPU.
+`.transform` (RandAugment included), `.mixup`, `.mosaic` and `.heatmaps` in Rust on the CPU.
 Each stage is one call per batch, with the images spread over the pipeline's stage threads. Each pixel goes
 through vectorised loops, using AVX2 and FMA where the CPU has them. No Python runs per image, and PyTorch
 is not needed. The functions behave the same on host arrays: `forebay.augment.fused(x)` with a NumPy array
@@ -344,8 +341,8 @@ add. Against the GPU stage on the same batch, the results are:
 
 | stage | CPU against GPU |
 |---|---|
-| `.geometric`: uint8 images (bilinear), masks (nearest), points, boxes, intrinsics | identical |
-| `.geometric`: float targets (depth, float images; flow under `RandomAffine`) | identical; flow within float rounding (1e-7 relative) |
+| geometric ops: uint8 images (bilinear), masks (nearest), points, boxes, intrinsics | identical |
+| geometric ops: float targets (depth, float images; flow under `RandomAffine`) | identical; flow within float rounding (1e-7 relative) |
 | RandAugment | identical, except pixels whose affine source point sits exactly on a rounding tie (a few in 10,000 at the largest shear) |
 | `.mixup` (images and soft targets), `.mosaic` (images and boxes) | identical |
 | `.transform`'s float ops, `.heatmaps` | within float rounding, because the GPU's division, exp, log and cos are not exactly rounded; the CPU is as close to the torchvision reference as the GPU is, or closer |
@@ -358,8 +355,8 @@ User kernels (`.kernel`) are Triton code and need a GPU. The throughputs below a
 | `.transform` 256² → 224² float32 (crop, flip, ColorJitter, grayscale, Normalize, erasing) | 1,560 img/s | 9,100 img/s | 56,000 img/s |
 | the same + `GaussianBlur(23)` (p = 0.5) | 970 | 5,900 | 31,500 |
 | RandAugment (n = 2) + Normalize, 224² | 1,800 | 9,800 | 44,000 |
-| `.geometric` uint8 256² → 224² (crop, flip) | 1,120 | 5,700 | 55,000 |
-| `.geometric` uint8 256², `RandomAffine` | 410 | 2,800 | 35,600 |
+| geometric ops, uint8 256² → 224² (crop, flip) | 1,120 | 5,700 | 55,000 |
+| geometric ops, uint8 256², `RandomAffine` | 410 | 2,800 | 35,600 |
 | `.mixup` float32 224² | 11,300 | 11,400 (memory bound) | 55,000 |
 | `.mosaic` 640 (+ perspective, HSV) | 49 | 380 | 15,400 |
 | `.heatmaps`, 17 points, 256 → 64 | 32,000 | 117,000 | 108,000 |

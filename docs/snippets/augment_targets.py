@@ -29,9 +29,9 @@ base = forebay.Pipeline(plan).image().transform(forebay.Resize((128, 128))).map(
 targets = {"mask": forebay.Role.MASK, "boxes": forebay.Role.BOXES, "points": forebay.Role.POINTS}
 ops = (forebay.RandomScaleCrop((96, 96), scale=(0.0, 0.3)), forebay.HFlip(0.5))
 
-# `.geometric` runs the geometric ops only. Every target follows by its role. The image stays uint8.
-geo = base.geometric(*ops, targets={"image": forebay.Role.IMAGE, **targets}).to_torch("cuda:0")
-# `.augment` fuses them with photometric ops. The image comes out float32 in [0, 1].
+# Geometric ops only: every target follows by its role, and the image stays uint8.
+geo = base.transform(*ops, targets=targets).to_torch("cuda:0")
+# With photometric ops they run in one fused pass. The image comes out float32 in [0, 1].
 aug = base.transform(*ops, forebay.ColorJitter(0.4, 0.4, 0.4, 0.05), targets=targets).to_torch(
     "cuda:0"
 )

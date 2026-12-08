@@ -32,7 +32,7 @@ def spdl_clip(path):
 rows = list(range(N))
 plan = fb.Plan(ds, batch=8, shuffle=fb.Shuffle.NONE,
                units=fb.UnitTable(video=tuple(rows), start=(0.0,) * N, end=(SEC,) * N))
-pipe = fb.Pipeline(plan).video(frames=T, spread=SEC, size=(H, H)).to_torch("cuda:0")
+pipe = fb.Pipeline(plan).video(frames=T, spread=SEC).transform(fb.Resize((H, H))).to_torch("cuda:0")
 same = 0
 diffs = []
 for k, (_, b) in enumerate(pipe):

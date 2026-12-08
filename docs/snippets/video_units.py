@@ -7,7 +7,8 @@ ds = forebay.Dataset("data/vds")  # 8 videos: 6 of 4 s and 2 of 6 s
 
 def first(plan: forebay.Plan, **kw: Any) -> forebay.Batch:
     """The first batch of 8-frame clips under `plan`, with the video options `kw`."""
-    _, b = next(iter(forebay.Pipeline(plan).video(frames=8, size=32, **kw).to_torch("cuda:0")))
+    pipe = forebay.Pipeline(plan).video(frames=8, **kw).transform(forebay.Resize((32, 32)))
+    _, b = next(iter(pipe.to_torch("cuda:0")))
     return b
 
 
@@ -52,7 +53,8 @@ mv = forebay.UnitTable.multiview(wide, clips=2, crops=3, frames=8, stride=2, sho
 plan = forebay.Plan(wide, batch=6, shuffle=forebay.Shuffle.NONE, units=mv)
 pipe = (
     forebay.Pipeline(plan)
-    .video(frames=8, stride=2, size=64, crop=forebay.VideoCrop.UNITS)
+    .video(frames=8, stride=2, crop=forebay.VideoCrop.UNITS)
+    .transform(forebay.Resize((64, 64)))
     .to_torch("cuda:0")
 )
 _, b = next(iter(pipe))

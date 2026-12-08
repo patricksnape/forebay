@@ -48,8 +48,7 @@ output library. For a complete example, see [Read your first batch](../getting-s
     options:
       heading_level: 3
 
-::: forebay.Pipeline.geometric
-    options:
+options:
       heading_level: 3
 
 ::: forebay.Pipeline.transform

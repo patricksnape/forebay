@@ -83,7 +83,7 @@ Decompresses the [chunks](../guides/ingest.md#volumes) of 3D volumes and assembl
 <div class="fb-card" markdown>
 **Built-in stages** <span class="fb-badge fb-same">vs GPU: integers identical</span>
 
-[Augmentation][forebay.Pipeline.transform], [geometric transforms][forebay.Pipeline.geometric],
+[Transforms][forebay.Pipeline.transform],
 [Mixup][forebay.Pipeline.mixup], [Mosaic][forebay.Pipeline.mosaic] and [heatmaps][forebay.Pipeline.heatmaps]
 run in Rust across all cores, with [the same random draws](../guides/augment.md#determinism) as on the
 GPU. Float outputs agree to rounding.

@@ -63,7 +63,7 @@ for x, y in zip(r, a):
 print("sintel: both images same geometry (== reference), flow == geometric on the same draws")
 
 def vp():
-    return fb.Pipeline(fb.Plan(fb.Dataset(k400), batch=4, seed=3)).video(frames=8, stride=2, size=128)
+    return fb.Pipeline(fb.Plan(fb.Dataset(k400), batch=4, seed=3)).video(frames=8, stride=2).transform(fb.Resize((128, 128)))
 
 
 vr = take(vp().to_torch("cuda:0"), 2)

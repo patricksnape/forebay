@@ -10,7 +10,8 @@ One draw per sample, applied consistently to every target column by its role (`f
 ```python
 pipe = (forebay.Pipeline(plan).image(column="img1", ...).image(column="img2", ...)
         .tensor("flow", "float32", (436, 1024, 2))
-        .geometric(forebay.RandomScaleCrop((368, 768), scale=(-0.2, 0.6)), forebay.HFlip(0.5), forebay.VFlip(0.1)))
+        .transform(forebay.RandomScaleCrop((368, 768), scale=(-0.2, 0.6)), forebay.HFlip(0.5), forebay.VFlip(0.1),
+                   columns=["img1", "img2"], targets={"flow": forebay.Role.VECTOR_FIELD}))
 ```
 
 Draws are a pure function of (plan seed, the sample's global stream position, op): the same for any
@@ -839,7 +840,7 @@ def crop_intrinsics(K: npt.ArrayLike | torch.Tensor, crop: npt.ArrayLike | torch
                     ) -> torch.Tensor:
     """Return camera matrices after a lane's crop + resize.
 
-    Flips are not in a lane's crop box (use `.geometric` / `.augment` flips, which map intrinsics
+    Flips are not in a lane's crop box (use `.transform` flips, which map intrinsics
     themselves).
 
     Args:
@@ -864,7 +865,7 @@ def crop_intrinsics(K: npt.ArrayLike | torch.Tensor, crop: npt.ArrayLike | torch
 
 
 class Geometric:
-    """A pipeline map stage ([`Pipeline.geometric`][forebay.Pipeline.geometric]).
+    """The map stage of a [`Pipeline.transform`][forebay.Pipeline.transform] chain of geometric ops only.
 
     Args:
         ops: Geometric ops, in order.
@@ -878,12 +879,15 @@ class Geometric:
     """
 
     def __init__(self, ops: Sequence[GeometricOp], targets: Mapping[str, Role | str] | None, seed: int,
-                 source: Dataset | Pack | None) -> None:
+                 source: Dataset | Pack | None, images: Sequence[str] = ()) -> None:
         self.ops, self.targets, self.seed, self.source = tuple(ops), targets, seed, source
+        self.images = tuple(images)
 
     def _targets(self, batch: Batch) -> dict[str, Role]:
         if self.targets is not None:
             resolved = _targets_of(self.targets)
+            # (the transformed image columns join the explicit targets, as images)
+            resolved = {**{c: Role.IMAGE for c in self.images if c in batch}, **resolved}
             self.targets = resolved
             return resolved
         from forebay.kinds import kinds
@@ -892,8 +896,9 @@ class Geometric:
             raise ValueError("geometric: no targets given and no dataset to read the column kinds from")
         ks = kinds(self.source)
         t = {c: ks[c].role for c in batch if c in ks and ks[c].role is not Role.NONE}
-        if "image" in batch and "image" not in t:
-            t["image"] = Role.IMAGE
+        for c in ("image", *self.images):
+            if c in batch and c not in t:
+                t[c] = Role.IMAGE
         self.targets = t
         return t
 

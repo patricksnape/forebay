@@ -59,7 +59,7 @@ for buckets in (None, (4, 8, 11, 13, 14, 15, 16, 18)):
 # Video: rows and buckets per step, resolved clip starts vs delivered ("start").
 K = f"{D}/k400/lance/val320g05"
 for align in ("random", "keyframe"):
-    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(K), batch=8)).video(frames=16, stride=4, size=(224, 224), align=align)
+    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(K), batch=8)).video(frames=16, stride=4, align=align).transform(fb.Resize((224, 224)))
             .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(lookahead=4))))
     view = pipe.plan_view(steps=12, resolve=True)
     rows, starts = [], []
@@ -84,8 +84,8 @@ for i, (_, b) in enumerate(other):
         break
 assert rows == view.samples["row"].tolist(), "audio shuffle override: rows differ"
 print(f"audio plan_view(shuffle=fb.Runs(16)) matches a runs:16 pipeline ({len(rows)} clips); {view}")
-base = (fb.Pipeline(fb.Plan(fb.Dataset(K), batch=8)).video(frames=16, stride=4, size=(224, 224)).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(lookahead=4))))
-other = (fb.Pipeline(fb.Plan(fb.Dataset(K), batch=8, shuffle=fb.Blocks(8, 4))).video(frames=16, stride=4, size=(224, 224))
+base = (fb.Pipeline(fb.Plan(fb.Dataset(K), batch=8)).video(frames=16, stride=4).transform(fb.Resize((224, 224))).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(lookahead=4))))
+other = (fb.Pipeline(fb.Plan(fb.Dataset(K), batch=8, shuffle=fb.Blocks(8, 4))).video(frames=16, stride=4).transform(fb.Resize((224, 224)))
          .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(lookahead=4))))
 view = base.plan_view(steps=8, shuffle=fb.Blocks(8, 4))
 rows = []

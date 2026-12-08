@@ -11,11 +11,20 @@ def frames(pipe: forebay.Pipeline) -> list[list[int]]:
     return batch["frame"].tolist()
 
 
-print("stride=2     ", frames(base.video(frames=8, stride=2, size=32))[0])
-print("fps=4        ", frames(base.video(frames=8, fps=4, size=32))[0])
-print("offsets      ", frames(base.video(frames=4, offsets=[-0.25, 0, 0.25, 1.0], size=32))[0])
-print("spread=2 s   ", frames(base.video(frames=8, spread=2.0, size=32))[0])
-whole = frames(base.video(frames=100, whole=True, size=32))
+print(
+    "stride=2     ", frames(base.video(frames=8, stride=2).transform(forebay.Resize((32, 32))))[0]
+)
+print("fps=4        ", frames(base.video(frames=8, fps=4).transform(forebay.Resize((32, 32))))[0])
+print(
+    "offsets      ",
+    frames(base.video(frames=4, offsets=[-0.25, 0, 0.25, 1.0]).transform(forebay.Resize((32, 32))))[
+        0
+    ],
+)
+print(
+    "spread=2 s   ", frames(base.video(frames=8, spread=2.0).transform(forebay.Resize((32, 32))))[0]
+)
+whole = frames(base.video(frames=100, whole=True).transform(forebay.Resize((32, 32))))
 print("whole, row 0 ", whole[0][90:])
 print("whole, row 1 ", whole[1][58:70])
-print("short=PAD    ", frames(base.video(frames=80, size=32))[1][-20:])
+print("short=PAD    ", frames(base.video(frames=80).transform(forebay.Resize((32, 32))))[1][-20:])

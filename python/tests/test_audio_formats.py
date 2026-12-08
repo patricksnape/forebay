@@ -67,8 +67,7 @@ def test_clip_audio_ignores_rounded_container_timestamps(tmp_path):
     ds = fb.Dataset(str(tmp_path / "ds"))
     for f0 in range(20, 40):
         units = fb.UnitTable(video=(0,), start=(f0 / 25,), end=(f0 / 25 + 0.04,))
-        pipe = fb.Pipeline(fb.Plan(ds, batch=1, seed=0, units=units)).video(
-            frames=1, fps=25, size=(32, 32), decode=fb.VideoDecode.CPU).audio(rate=44100, mono=True, seconds=0.5)
+        pipe = fb.Pipeline(fb.Plan(ds, batch=1, seed=0, units=units)).video(frames=1, fps=25, decode=fb.VideoDecode.CPU).transform(fb.Resize((32, 32))).audio(rate=44100, mono=True, seconds=0.5)
         it = iter(pipe.to_numpy())
         _, b = next(it)
         it.close()

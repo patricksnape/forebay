@@ -383,7 +383,7 @@ def test_cpu_pipeline_runs_the_stages(root):
     assert isinstance(b["image"], np.ndarray) and b["image"].dtype == np.float32 and b["image"].shape == (8, 3, 40, 40)
     ref = A.reference(torch.from_numpy(x["image"]), _PIPE_OPS, 3, x["position"])
     assert np.abs(b["image"] - ref.numpy()).max() < 2e-4
-    g = _first(base.geometric(fb.RandomAffine(degrees=10), targets={"image": fb.Role.IMAGE}))
+    g = _first(base.transform(fb.RandomAffine(degrees=10), targets={"image": fb.Role.IMAGE}))
     assert g["image"].dtype == np.uint8 and g["image"].shape == (8, 3, 48, 48)
     t = _first(base.transform(fb.Normalize()).mixup(fb.Mixup(num_classes=2)).to_torch("cpu"))
     assert t["image"].dtype == torch.float32 and t["target"].shape == (8, 2) and t["target"].dtype == torch.float32

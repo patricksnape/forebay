@@ -22,7 +22,7 @@ The entry imports this class from a clone of the TalkVerse repository, in `refer
 ```
 
 - Each video's bucket and crop box are computed from the width and height in the manifest, without decoding
-  anything. A list of sizes with `buckets=` gives every batch a single shape, and `crop=` selects the region of
+  anything. The shapes in `buckets=` give every batch a single shape, and `crop=` selects the region of
   each video that covers its bucket's aspect ratio.
 - A [`forebay.UnitTable`][forebay.UnitTable] with one unit per video sets the range of start times. A video too
   short for a clip has no unit, so it is never drawn.

@@ -52,18 +52,26 @@ class Resize:
             it with `CenterCrop`, since the images still differ in shape. `(height, width)` gives exactly that size,
             fitted as `fit` says. `None` with `Pipeline.image(buckets=)`: each batch's bucket shape.
         fit: For a `(height, width)` size: `Fit.SQUASH` stretches the image to it, `Fit.CONTAIN` keeps the aspect
-            ratio and fills the rest with black (letterbox), `Fit.COVER` keeps the aspect ratio and crops the
-            overflow at the centre.
+            ratio and fills the rest (letterbox), `Fit.COVER` keeps the aspect ratio and crops the overflow at the
+            centre.
         interpolation: The resampling filter.
+        fill: Video: the padding colour, a grey level or `(r, g, b)` from 0 to 255, for `Fit.CONTAIN` and for
+            crop boxes that reach past the frame (`None`: black bars, and the frame's edge pixels repeated). Images
+            letterbox in black.
     """
 
     size: int | tuple[int, int] | None
     fit: Fit = Fit.SQUASH
     interpolation: Interpolation = Interpolation.BILINEAR
+    fill: int | tuple[int, int, int] | None = None
 
     def __post_init__(self) -> None:
         Fit.of(self.fit, "forebay.Resize(fit=)")
         Interpolation.of(self.interpolation, "forebay.Resize(interpolation=)")
+        if self.fill is not None:
+            v = (self.fill,) * 3 if isinstance(self.fill, (int, float)) else tuple(self.fill)
+            if len(v) != 3 or not all(0 <= x <= 255 for x in v):
+                raise ValueError(f"forebay.Resize(fill=): a grey level 0-255 or (r, g, b), got {self.fill!r}")
 
 
 @dataclass(frozen=True)
@@ -141,6 +149,8 @@ class Fused:
     flip: bool = False
     interpolation: Interpolation = Interpolation.BILINEAR
     stored_crop: bool = False
+    #: Resize(fill=): the padding colour (video).
+    fill: tuple[int, int, int] | None = None
     ops: tuple[object, ...] = field(default=())
 
 
@@ -221,6 +231,9 @@ def _decoder_run(head: tuple[object, ...]) -> Fused:
         size = None if a.size is None else _hw(a.size, "Resize")
         if a.fit is Fit.COVER:
             return Fused(Crop.COVER, size, interpolation=a.interpolation, ops=head)
-        return Fused(Crop.NONE, size, letterbox=a.fit is Fit.CONTAIN, interpolation=a.interpolation, ops=head)
+        fill = None if a.fill is None else ((int(a.fill),) * 3 if isinstance(a.fill, (int, float))
+                                            else (int(a.fill[0]), int(a.fill[1]), int(a.fill[2])))
+        return Fused(Crop.NONE, size, letterbox=a.fit is Fit.CONTAIN, interpolation=a.interpolation, fill=fill,
+                     ops=head)
     raise ValueError(f"transform: {names}: not a chain the image decoder runs; the sizing transforms open the chain "
                      f"as one of: RandomResizedCrop; Resize, CenterCrop; Resize; CenterCrop; ResizeShortestEdge")

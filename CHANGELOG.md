@@ -36,6 +36,12 @@ All notable changes to forebay are recorded here. The format follows
   `crop=SHORT_EDGE` is `forebay.ResizeShortestEdge`. `interpolation=` moves to the sizing transform, and
   `.image(resize=forebay.Resize.CPU)` is `.image(resize_on=forebay.ResizeOn.CPU)`. Without a sizing transform
   the images keep their stored size, and a pipeline whose images are not all one size says so when it is built.
+- `Pipeline.video()` only reads too: `size=`, `fit=` and `pad=` move to a `forebay.Resize((h, w))` that opens the
+  transform chain (`fit=forebay.Fit.CONTAIN` for a letterbox, `fill=` for the padding colour), which the video
+  decoder runs as before. A list of shapes is `.video(buckets=[...])`, and the per-video bucket indices that
+  `buckets=` took are `bucket_of=`, as for images. Without a `Resize`, the frames keep their stored size.
+- `Pipeline.geometric` is part of `Pipeline.transform`: a chain of geometric ops only keeps the dtype, so uint8
+  images stay uint8 as they did, and `targets=` works as before.
 - Lanes read each row's location and label from the manifest when they plan or read it, instead of copying every
   row into their own tables when they open: the manifest's arrays are memory-mapped and shared by every process
   on a machine. On a 100-million-row image dataset a process adds 0.05 GB of its own memory (it added 54 bytes per
@@ -58,7 +64,7 @@ All notable changes to forebay are recorded here. The format follows
   sets from and to object stores too.
 - `forebay.prime`'s `file_mb` defaults to 256 MiB for an object-store output (1024 MiB locally): each media file is
   built in memory and held while it uploads, so 1 GiB files with several workers took a remote prime to 16 GB of RAM.
-- A GPU pipeline whose map stages are all forebay's own (`.transform`, `.geometric`, `.mixup`, `.mosaic`,
+- A GPU pipeline whose map stages are all forebay's own (`.transform`, `.mixup`, `.mosaic`,
   `.heatmaps`, `.kernel`) produces 2 batches ahead on helper threads by default, so the stages' kernel launches
   leave the training loop's thread. ImageNet-500 with RandAugment, Normalize and RandomErasing and a small model on
   an RTX 2060 SUPER: 12.0k to 15.0k images/s with the training step, the batches bit-identical. A user `.map` still

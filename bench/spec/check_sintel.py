@@ -38,7 +38,7 @@ def pipe(aug=True, **plan):
          .image(column="img2", dct_scaling=False).transform(fb.Resize((436, 1024)), columns=["img2"])
          .tensor("flow", fb.DType.FLOAT32, (436, 1024, 2)).tuned(fb.Tuning(image=fb.tuning.Image(staging_mb=96))))
     if aug:
-        p = p.geometric(fb.RandomScaleCrop((368, 768), scale=(-0.2, 0.6)), fb.HFlip(0.5), fb.VFlip(0.1))
+        p = p.transform(fb.RandomScaleCrop((368, 768), scale=(-0.2, 0.6)), fb.HFlip(0.5), fb.VFlip(0.1))
     return p.to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8)))
 
 

@@ -42,7 +42,7 @@ assert SET in attrs.intervals and len(attrs.intervals[SET]["row"]) == n_ev
 
 
 def pipe(units, **plan):
-    return (fb.Pipeline(fb.Plan(ds, batch=8, units=units, **plan)).video(frames=8, stride=4, size=(160, 160))
+    return (fb.Pipeline(fb.Plan(ds, batch=8, units=units, **plan)).video(frames=8, stride=4).transform(fb.Resize((160, 160)))
             .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(lookahead=4))))
 
 

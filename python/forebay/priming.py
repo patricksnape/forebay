@@ -946,7 +946,7 @@ def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
         specs[im.column] = spec
         lane[im.column] = {"format": ImageFormat.FBZC} if col_codec is Codec.FBZC else {}
         notes.append(f"{im.column}: {spec.label()}{why}")
-    for vd in ((pipe._video,) if pipe._video is not None else ()) + pipe._more_videos:
+    for vd in ((built._video,) if built._video is not None else ()) + built._more_videos:
         vside = _video_short_side(pipe, vd)
         whole = vd.whole
         specs[vd.column] = Video(gop=None if whole else Gop.AUTO, short_side=vside, pipeline=pipe)
@@ -1024,6 +1024,7 @@ def _video_short_side(pipe: "Pipeline", vd: "_Video") -> int | None:
     from forebay.annotations import attributes
     from forebay.options import VideoCrop
 
+    assert vd.size is not None  # (a built pipeline's spec: Pipeline._finalized)
     shapes = [tuple(b[1:]) for b in vd.buckets] if vd.buckets else [tuple(vd.size)]
     jitter = any(vd.crop_jitter) or vd.crop is VideoCrop.UNITS
     head = 1.43 if jitter else 1.0

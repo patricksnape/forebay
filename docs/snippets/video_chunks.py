@@ -13,7 +13,8 @@ pipe = (
             ds, batch=4, units=units, shuffle=forebay.Shuffle.NONE, last=forebay.Last.PARTIAL
         )
     )
-    .video(frames=24, size=64, whole=True)
+    .video(frames=24, whole=True)
+    .transform(forebay.Resize((64, 64)))
     .to_torch("cuda:0")
 )
 

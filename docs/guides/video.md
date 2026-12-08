@@ -2,7 +2,8 @@
 
 [`Pipeline.video`][forebay.Pipeline.video] turns a plan over videos into batches of clips. It decodes a
 window of frames from each video on NVDEC or the CPU, converts colour, crops and resizes on the GPU, and
-delivers `uint8 [B, T, 3, H, W]`. It reads the files in place with ranged reads. The use case is a folder
+delivers `uint8 [B, T, 3, H, W]`. The size comes from a `forebay.Resize((h, w))` that opens a
+[`.transform`](augment.md) chain, and the decoder runs it; without one, the frames keep their stored size. It reads the files in place with ranged reads. The use case is a folder
 of mp4s on disk or S3 that you want clips from straight away.
 
 The examples on this page use toy videos made with `ffmpeg`: 8 H.264 videos of 4 or 6 s at 128 x 128 and
@@ -170,9 +171,9 @@ contain      [-32.0, 0.0, 192.0, 128.0] red padding pixel [255, 0, 0] picture pi
 unit boxes   [[0.0, 0.0, 64.0, 64.0], [64.0, 64.0, 64.0, 64.0]]
 ```
 
-- **No crop** (the default) resizes the whole frame to the output size. By default it is stretched
-  (`forebay.Fit.SQUASH`). `forebay.Fit.CONTAIN` keeps the aspect ratio and pads the frame, as a letterbox
-  or pillarbox. The padding is black by default, or a grey value or an `(r, g, b)` colour. The `crop` the
+- **No crop** (the default) resizes the whole frame to the output size. `forebay.Resize((h, w))` stretches
+  it. `forebay.Resize((h, w), fit=forebay.Fit.CONTAIN)` keeps the aspect ratio and pads the frame, as a
+  letterbox or pillarbox. The padding is black by default, or `fill=` a grey value or an `(r, g, b)` colour. The `crop` the
   batch reports is then the whole padded region in source pixels: `[-32, 0, 192, 128]` for a square
   frame in a 64 x 96 output.
 - **A box per video** is a list of `(x0, y0, x1, y1)` boxes in source pixels, one per video row.
@@ -180,7 +181,7 @@ unit boxes   [[0.0, 0.0, 64.0, 64.0], [64.0, 64.0, 64.0, 64.0]]
   unit, such as a face track, an object or a multi-view crop.
 - **Jitter**, `crop_jitter=(size, shift)`, perturbs the box by fractions of its size, using the planner's
   keys. A box is first expanded to the output's aspect ratio. Boxes that reach past the frame are padded
-  with the pad value, which by default is the nearest edge pixel.
+  with `Resize(fill=)`, which by default repeats the nearest edge pixel.
 
 The crop and the resize happen in the colour-conversion pass, so only the pixels you keep are converted.
 NVDEC still decodes whole frames, because the codec has no partial decode. A crop therefore saves
@@ -190,9 +191,10 @@ pixels. They run at 1,674 clips/s, against 334/s for hybrid decode of the origin
 
 ### Several sizes: buckets
 
-A list of sizes, `[(H, W), (H, W), ...]` or `(frames, H, W)` triples, makes the batch shape bucketed.
-Every video goes to the shape nearest its aspect ratio, or to the bucket you give it with `buckets=`, one
-index per video. Every batch holds a single shape.
+`buckets=[(H, W), (H, W), ...]`, or `(frames, H, W)` triples, makes the batch shape bucketed. Every video
+goes to the shape nearest its aspect ratio, or to the bucket you give it with `bucket_of=`, one index per
+video. Every batch holds a single shape. A sizing transform then takes no size, as in
+`forebay.Resize(None, fit=forebay.Fit.CONTAIN)`; without one, each clip is stretched to its bucket.
 
 ```python
 --8<-- "snippets/video_sizes.py"
@@ -464,7 +466,7 @@ value shared by every clip from the video, such as a caption embedding.
 ```python
 pipe = (
     forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0))
-    .video(frames=81, fps=16, size=(480, 832))
+    .video(frames=81, fps=16).transform(forebay.Resize((480, 832)))
     .audio(rate=16000)
     .tensor("wav2vec", forebay.DType.FLOAT16, (1024,), rate=50)
     .tensor("caption_emb", forebay.DType.BFLOAT16, (512, 4096), ragged=True)
@@ -494,4 +496,4 @@ and a variable-length caption embedding in a training batch.
 - A folder source has no manifest, so `forebay.attributes` and `UnitTable.multiview` are unavailable.
   Index the folder to use them.
 - Keyframe-aligned clip starts (`align=KEYFRAME`) are as coarse as the GOP. Check `starts_per_s`.
-- A batch has a single shape unless you give a list of sizes. Several video columns cannot use buckets.
+- A batch has a single shape unless you give `buckets=`. Several video columns cannot use buckets.

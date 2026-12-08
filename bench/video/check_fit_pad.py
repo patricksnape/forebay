@@ -17,8 +17,9 @@ W, H = np.asarray(attrs["width"]), np.asarray(attrs["height"])
 PAD = (10, 20, 30)
 
 
-def take(n=6, **kw):
-    p = fb.Pipeline(fb.Plan(ds, batch=4, seed=3)).video(frames=4, stride=4, size=(224, 224), **kw).to_torch("cuda:0")
+def take(n=6, fit=fb.Fit.SQUASH, pad=None, **kw):
+    p = (fb.Pipeline(fb.Plan(ds, batch=4, seed=3)).video(frames=4, stride=4, **kw)
+         .transform(fb.Resize((224, 224), fit=fit, fill=pad)).to_torch("cuda:0"))
     out, it = [], iter(p)
     for i, (_, b) in enumerate(it):
         out.append({k: (v.clone() if torch.is_tensor(v) else v) for k, v in b.items()})

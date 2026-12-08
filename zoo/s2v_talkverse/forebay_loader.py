@@ -71,7 +71,7 @@ def pipeline(
     plan = forebay.Plan(ds, batch=batch, seed=seed, units=units)
     pipe = (
         forebay.Pipeline(plan)
-        .video(frames=FRAMES, fps=FPS, size=shapes, buckets=idx, crop=boxes, decode=decode)
+        .video(frames=FRAMES, fps=FPS, buckets=shapes, bucket_of=idx, crop=boxes, decode=decode)
         .audio(rate=16000, mono=True, seconds=(FRAMES - 1) / FPS)
         .tensor("context", forebay.DType.BFLOAT16, (MAX_TOKENS, DIM), ragged=True)
     )

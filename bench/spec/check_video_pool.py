@@ -13,13 +13,12 @@ import forebay as fb
 
 uri = sys.argv[1]
 N, MB = 60, 1024
-n = int(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=8)).video(frames=16).plan_view(steps=1).epoch_samples)
+n = int(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=8)).video(frames=16).transform(fb.Resize((224, 224))).plan_view(steps=1).epoch_samples)
 
 
 def pipe(decode, pool, fit=fb.Fit.SQUASH, audio=False):
     p = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=8, seed=1, window=fb.Window(reuse=4), weights=(4.0,) * n))
-         .video(frames=16, stride=2, size=112, align=fb.Align.KEYFRAME, decode=decode, fit=fit,
-                pad=(30, 60, 90) if fit == "contain" else None))
+         .video(frames=16, stride=2, align=fb.Align.KEYFRAME, decode=decode).transform(fb.Resize((112, 112), fit=fit, fill=(30, 60, 90) if fit == "contain" else None)))
     if audio:
         p = p.audio(rate=16000, seconds=1.0)
     return p.to_torch("cuda:0", tuning=fb.Tuning(video=fb.tuning.Video(gpu_pool_mb=pool)) if pool else None)

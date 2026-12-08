@@ -154,7 +154,7 @@ def test_chunks_deliver_every_frame_once(vroot, T):
     ds = fb.Dataset(vroot)
     units = fb.UnitTable.chunks(ds, frames=T)
     p = (fb.Pipeline(fb.Plan(ds, batch=3, units=units, shuffle=fb.Shuffle.NONE, last=fb.Last.PARTIAL))
-         .video(frames=T, size=(64, 96), whole=True).to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
+         .video(frames=T, whole=True).transform(fb.Resize((64, 96))).to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
     frames: dict[int, list[int]] = {}
     pixels = {}
     for _, b in p.epoch(0):
@@ -180,7 +180,7 @@ def test_order_over_unit_table(vroot):
     # The last video's chunks first, then the rest: units ordered by their video, descending.
     order = fb.Order(lambda epoch, rng, attrs: np.argsort(-attrs.row, kind="stable"))
     p = (fb.Pipeline(fb.Plan(ds, batch=2, units=units, order=order, last=fb.Last.PARTIAL))
-         .video(frames=16, size=(64, 96), whole=True).to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
+         .video(frames=16, whole=True).transform(fb.Resize((64, 96))).to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
     rows = [int(r) for _, b in p.epoch(0) for r in b["row"]]
     assert rows == sorted(np.asarray(units.video).tolist(), reverse=True)
 

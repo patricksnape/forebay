@@ -8,7 +8,7 @@ frames (73 of motion context + 72), decodes and resamples the whole audio track 
 clip's 92,160 samples, loads the caption's T5 embedding from a `.pt`, and draws a reference frame from the window.
 
 forebay (`forebay_loader.py`): the buckets and crop boxes come from the manifest's width / height (no decode), the
-starts from a `UnitTable` per eligible video; `.video(frames=145, fps=25, size=shapes, buckets=, crop=boxes)`
+starts from a `UnitTable` per eligible video; `.video(frames=145, fps=25, buckets=shapes, bucket_of=, crop=boxes)`
 decodes only the clip's frames on the GPU, `.audio(rate=16000, mono=True, seconds=144 / 25)` reads the clip's
 audio window, and `.tensor("context", ..., ragged=True)` reads the video's embedding with the clip.
 

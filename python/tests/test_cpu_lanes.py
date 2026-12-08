@@ -73,9 +73,9 @@ def vds(tmp_path_factory):
     return out
 
 
-def _video(vds, batch=4, plan=None, **kw):
+def _video(vds, batch=4, plan=None, ops=(fb.Resize((48, 64)),), **kw):
     plan = plan or dict(seed=1)
-    return fb.Pipeline(fb.Plan(fb.Dataset(vds), batch=batch, **plan)).video(**{"frames": 4, "size": (48, 64), **kw})
+    return fb.Pipeline(fb.Plan(fb.Dataset(vds), batch=batch, **plan)).video(**{"frames": 4, **kw}).transform(*ops)
 
 
 @media
@@ -84,7 +84,7 @@ def test_video_default_is_host_numpy_without_cuda(vds):
         import sys
         import numpy as np
         import forebay as fb
-        p = fb.Pipeline(fb.Plan(fb.Dataset({vds!r}), batch=4, seed=1)).video(frames=4, size=(48, 64))
+        p = fb.Pipeline(fb.Plan(fb.Dataset({vds!r}), batch=4, seed=1)).video(frames=4).transform(fb.Resize((48, 64)))
         it = iter(p)
         _, b = next(it)
         x = b["video"]
@@ -116,7 +116,7 @@ def test_video_on_cpu_every_codec(vds):
 @media
 def test_video_features_on_cpu(vds):
     # Two video columns, segments units, offsets, crops with padding, fit=CONTAIN, aspect buckets, the clip's audio.
-    b = _take(_video(vds).video(frames=4, size=(32, 32), column="side"), 1)[0]
+    b = _take(_video(vds).video(frames=4, column="side").transform(fb.Resize((32, 32)), columns=['side']), 1)[0]
     assert b["media"].shape == (4, 4, 3, 48, 64) and b["side"].shape == (4, 4, 3, 32, 32)
     assert b["side"].std() > 0 and not np.array_equal(b["media"][:, :, :, :32, :32], b["side"])
     b = _take(_video(vds, plan=dict(seed=1, units=fb.Segments(1.0))), 1)[0]
@@ -125,13 +125,13 @@ def test_video_features_on_cpu(vds):
     assert b["video"].shape == (4, 3, 3, 48, 64)
     fr = np.asarray(b["frame"])
     assert ((fr[:, 1] - fr[:, 0] == 2) | (fr[:, 0] == -1)).all() and (fr[:, 2] - fr[:, 1] == 1).all()
-    b = _take(_video(vds, crop=[(-20, -10, 60, 50)] * 8, pad=(255, 0, 0)), 1)[0]
+    b = _take(_video(vds, crop=[(-20, -10, 60, 50)] * 8, ops=(fb.Resize((48, 64), fill=(255, 0, 0)),)), 1)[0]
     v = b["video"]
     assert (v[:, :, 0, 0, 0] == 255).all() and (v[:, :, 1:, 0, 0] == 0).all()  # (the pad colour past the frame)
-    b = _take(_video(vds, size=(48, 48), fit=fb.Fit.CONTAIN), 2)
+    b = _take(_video(vds, ops=(fb.Resize((48, 48), fit=fb.Fit.CONTAIN),)), 2)
     wide = [x["video"][i] for x in b for i in range(4) if x["row"][i] % 2 == 1]  # (128 x 72: bars top and bottom)
     assert wide and all((w[:, :, :2] == 0).all() and w[:, :, 24].std() > 0 for w in wide)
-    bs = _take(_video(vds, size=[(48, 64), (36, 64)]), 4)
+    bs = _take(_video(vds, buckets=[(48, 64), (36, 64)], ops=()), 4)
     assert {x["video"].shape[3:] for x in bs} <= {(48, 64), (36, 64)}
     b = _take(_video(vds, fps=8).audio(rate=8000), 1)[0]
     assert b["audio"].shape == (4, 1, 4000) and b["audio"].dtype == np.float32 and np.abs(b["audio"]).max() > 0.1
@@ -153,7 +153,7 @@ def test_video_gpu_only_options_raise_on_cpu(vds):
         with pytest.raises(RuntimeError, match=msg):
             _take(_video(vds, **kw), 1)
     with pytest.raises(RuntimeError, match="gpu_pool_mb"):
-        _take(fb.Pipeline(fb.Plan(fb.Dataset(vds), batch=4)).video(frames=4, size=32).to_numpy(
+        _take(fb.Pipeline(fb.Plan(fb.Dataset(vds), batch=4)).video(frames=4).transform(fb.Resize((32, 32))).to_numpy(
             tuning=fb.Tuning(video=fb.tuning.Video(gpu_pool_mb=64))), 1)
     with pytest.raises(RuntimeError, match="NVDEC sessions"):
         _forebay.VideoLane(vds, 4, 4, device=None, sessions=1)
@@ -176,8 +176,8 @@ def test_video_cpu_vs_gpu(vds):
         assert list(a["row"]) == list(b["row"]) and np.array_equal(a["frame"], b["frame"])
         assert np.allclose(a["start"], b["start"]) and np.allclose(a["crop"], b["crop"], equal_nan=True)
     h264 = fb.Plan(fb.Dataset(vds), batch=2, seed=1, shuffle=fb.Shuffle.NONE)
-    cpu = _take(fb.Pipeline(h264).video(frames=4, size=(48, 64)), 1)[0]
-    nv = _take(fb.Pipeline(h264).video(frames=4, size=(48, 64)).to_numpy(0), 1)[0]
+    cpu = _take(fb.Pipeline(h264).video(frames=4).transform(fb.Resize((48, 64))), 1)[0]
+    nv = _take(fb.Pipeline(h264).video(frames=4).transform(fb.Resize((48, 64))).to_numpy(0), 1)[0]
     assert list(cpu["row"]) == [0, 1] and nv["failures"] == 0
     d = np.abs(cpu["video"].astype(np.int16) - nv["video"].astype(np.int16))
     print(f"video cpu vs nvdec (h264): max {d.max()} differing {100 * (d > 0).mean():.4f}%")

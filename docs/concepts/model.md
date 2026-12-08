@@ -274,7 +274,7 @@ output library or add a stage without touching how data is read.
 | part | what it does | methods |
 |---|---|---|
 | **lane** | reads and decodes the plan's items into the batch's arrays, on native threads | [`.image`][forebay.Pipeline.image], [`.video`][forebay.Pipeline.video], [`.audio`][forebay.Pipeline.audio], [`.patches`][forebay.Pipeline.patches], [`.tensor`][forebay.Pipeline.tensor], [`.python`][forebay.Pipeline.python] |
-| **stages** | transform the whole batch, in the order you call them | [`.geometric`][forebay.Pipeline.geometric], [`.transform`][forebay.Pipeline.transform], [`.mosaic`][forebay.Pipeline.mosaic], [`.mixup`][forebay.Pipeline.mixup], [`.kernel`][forebay.Pipeline.kernel], [`.heatmaps`][forebay.Pipeline.heatmaps], [`.text`][forebay.Pipeline.text], [`.offsets`][forebay.Pipeline.offsets], [`.map`][forebay.Pipeline.map] |
+| **stages** | transform the whole batch, in the order you call them | [`.transform`][forebay.Pipeline.transform], [`.mosaic`][forebay.Pipeline.mosaic], [`.mixup`][forebay.Pipeline.mixup], [`.kernel`][forebay.Pipeline.kernel], [`.heatmaps`][forebay.Pipeline.heatmaps], [`.text`][forebay.Pipeline.text], [`.offsets`][forebay.Pipeline.offsets], [`.map`][forebay.Pipeline.map] |
 | **output** | hands the batch to a library and sets the loader knobs | [`.to_torch`][forebay.Pipeline.to_torch], [`.to_jax`][forebay.Pipeline.to_jax], [`.to_dlpack`][forebay.Pipeline.to_dlpack], [`.to_numpy`][forebay.Pipeline.to_numpy] |
 
 A *lane* is the part that touches the dataset. It receives the plan's rows and returns decoded arrays.

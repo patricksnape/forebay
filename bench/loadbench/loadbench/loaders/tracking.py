@@ -6,7 +6,7 @@ frames: the frame-folder pipeline most landmark codebases use (STAR AlignmentDat
     cv2.imread per frame, one affine crop + resize per clip with cv2.warpAffine, landmarks mapped by
     the same matrix) in DataLoader workers.
 forebay: the videos ingested to Lance (H.264, 0.5 s GOPs), Plan(units=UnitTable(..., box=...)),
-    .video(crop=fb.VideoCrop.UNITS): decode + crop + resize on the GPU; landmarks gathered by batch["frame"] and
+    .video(crop=fb.VideoCrop.UNITS).transform(fb.Resize((224, 224))): decode + crop + resize on the GPU; landmarks gathered by batch["frame"] and
     mapped by batch["crop"].
 """
 import json
@@ -81,7 +81,8 @@ def forebay(uri: str, meta: str, batch: int = 8, frames: int = 8, size: int = 25
     table = fb.UnitTable(video=tuple(u[0] for u in units), start=tuple(u[1] for u in units),
                          end=tuple(u[2] for u in units), box=tuple(tuple(u[3]) for u in units))
     pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), batch=batch, units=table))
-            .video(frames=frames, stride=1, size=size, crop=fb.VideoCrop.UNITS, crop_jitter=tuple(jitter), decode=fb.VideoDecode(decode)).to_torch("cuda:0", tuning=fb.Tuning(video=fb.tuning.Video(cpu_decoders=cpu_threads))))
+            .video(frames=frames, stride=1, crop=fb.VideoCrop.UNITS, crop_jitter=tuple(jitter), decode=fb.VideoDecode(decode))
+            .transform(fb.Resize((size, size))).to_torch("cuda:0", tuning=fb.Tuning(video=fb.tuning.Video(cpu_decoders=cpu_threads))))
     for _, b in pipe:
         fr, cr = b["frame"].numpy(), b["crop"].numpy()
         pts = np.stack([lm[vids[r]][np.clip(fr[i], 0, len(lm[vids[r]]) - 1)] for i, r in enumerate(b["row"])])
@@ -135,8 +136,9 @@ def forebay_precrop(uri: str, meta: str, batch: int = 8, frames: int = 8, size: 
     b0 = side / 1.2
     box = ((side - b0) / 2, (side - b0) / 2, (side + b0) / 2, (side + b0) / 2)
     pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), batch=batch))
-            .video(frames=frames, stride=1, size=size, crop=[box] * len(pu), crop_jitter=tuple(jitter),
-                   decode=fb.VideoDecode(decode)).to_torch("cuda:0", tuning=fb.Tuning(video=fb.tuning.Video(cpu_decoders=cpu_threads))))
+            .video(frames=frames, stride=1, crop=[box] * len(pu), crop_jitter=tuple(jitter),
+                   decode=fb.VideoDecode(decode))
+            .transform(fb.Resize((size, size))).to_torch("cuda:0", tuning=fb.Tuning(video=fb.tuning.Video(cpu_decoders=cpu_threads))))
     for _, b in pipe:
         fr, cr = b["frame"].numpy(), b["crop"].numpy()
         pts = []

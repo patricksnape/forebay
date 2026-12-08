@@ -361,7 +361,7 @@ def step_nvdec():
                 util.append(r); time.sleep(0.5)
         th = threading.Thread(target=smi, daemon=True); th.start()
         for sessions in (1, 2, 3, 5, 8):
-            p = fb.Pipeline(fb.Plan(ds, batch=8)).video(frames=16, stride=4, size=(224, 224))
+            p = fb.Pipeline(fb.Plan(ds, batch=8)).video(frames=16, stride=4).transform(fb.Resize((224, 224)))
             p = dataclasses.replace(p, _video=dataclasses.replace(p._video, sessions=sessions)).to_torch("cuda:0")
             r = measure(p, None, batches=30, warmup=5)[0]
             print("NVDEC", json.dumps(dict(sessions=sessions, clips_s=round(r, 1), util=util[-6:])), flush=True)

@@ -36,7 +36,7 @@ def image():
 
 
 def video():
-    return (forebay.Pipeline(forebay.Plan(forebay.Dataset(K400), batch=8, seed=0)).video(frames=16, size=(224, 224))
+    return (forebay.Pipeline(forebay.Plan(forebay.Dataset(K400), batch=8, seed=0)).video(frames=16).transform(forebay.Resize((224, 224)))
             .to_torch("cuda:0"))
 
 

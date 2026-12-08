@@ -190,7 +190,7 @@ class Stages:
     """Tune the built-in stages when they run on the CPU.
 
     Args:
-        threads: The worker threads of `.augment`, `.geometric`, `.mixup`, `.mosaic` and `.heatmaps` on a CPU
+        threads: The worker threads of `.transform`, `.mixup`, `.mosaic` and `.heatmaps` on a CPU
             pipeline. The default is the process's cores. The pool belongs to the pipeline and is separate from
             the lanes' decode threads. GPU pipelines do not use it.
     """

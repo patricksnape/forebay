@@ -5,7 +5,8 @@ import forebay
 folder = forebay.Dataset("data/videos", kind=forebay.SourceKind.FOLDER)
 pipe = (
     forebay.Pipeline(forebay.Plan(folder, batch=4, seed=0))
-    .video(frames=8, size=64)
+    .video(frames=8)
+    .transform(forebay.Resize((64, 64)))
     .to_torch("cuda:0")
 )
 for step, batch in pipe:
@@ -19,7 +20,8 @@ ds = forebay.Dataset("data/vid_idx")
 print(sorted(forebay.attributes(ds).keys()), forebay.attributes(ds).rows, "rows")
 pipe = (
     forebay.Pipeline(forebay.Plan(ds, batch=4, seed=0))
-    .video(frames=8, size=64, column="video")
+    .video(frames=8, column="video")
+    .transform(forebay.Resize((64, 64)))
     .to_torch("cuda:0")
 )
 for step, batch in pipe:

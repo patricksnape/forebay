@@ -84,11 +84,11 @@ def pipeline(
         .video(
             frames=frames,
             stride=1,
-            size=size,
             crop=forebay.VideoCrop.UNITS,
             crop_jitter=tuple(jitter),
             decode=decode,
         )
+        .transform(forebay.Resize((size, size)))
         .map(Landmarks(meta, size))
     )
     if augment:
@@ -159,11 +159,11 @@ def pipeline_precrop(
         .video(
             frames=frames,
             stride=1,
-            size=size,
             crop=[box] * n,
             crop_jitter=tuple(jitter),
             decode=decode,
         )
+        .transform(forebay.Resize((size, size)))
         .map(PrecropLandmarks(meta, size))
     )
     if augment:

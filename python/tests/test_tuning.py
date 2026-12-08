@@ -162,7 +162,7 @@ def test_stage_knobs_come_from_tuning(tmp_path):
         txt.tuned(fb.Tuning(text={"caption": fb.tuning.Text(workers=2)}))._maps_tuned()
     assert "text.caption_tokens.workers" in default_grid(txt)
 
-    vid = p.to_torch("cuda:0").video(frames=4, decode=fb.VideoDecode.HYBRID)
+    vid = p.to_torch("cuda:0").video(frames=4, decode=fb.VideoDecode.HYBRID).transform(fb.Resize((224, 224)))
     assert vid._video_decode(vid._video)[1] == 3
     tv = vid.tuned(fb.Tuning(video=fb.tuning.Video(sessions=5, cpu_decoders=2)))
     assert tv._video_decode(tv._video)[1:] == (5, 2)

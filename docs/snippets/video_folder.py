@@ -6,7 +6,12 @@ import forebay
 # A folder of videos, read in place with no ingest step. Labels come from the first sub-directory.
 folder = forebay.Dataset("data/videos", kind=forebay.SourceKind.FOLDER)
 plan = forebay.Plan(folder, batch=4, seed=0)
-pipe = forebay.Pipeline(plan).video(frames=8, stride=2, size=64).to_torch("cuda:0")
+pipe = (
+    forebay.Pipeline(plan)
+    .video(frames=8, stride=2)
+    .transform(forebay.Resize((64, 64)))
+    .to_torch("cuda:0")
+)
 
 for step, batch in itertools.islice(pipe, 2):
     print(
@@ -33,6 +38,7 @@ print(
         k: v[:3].tolist()
         for k, v in forebay.Pipeline(forebay.Plan(indexed, batch=1))
         .video()
+        .transform(forebay.Resize((224, 224)))
         .attributes()
         .values.items()
         if k in ("duration", "fps", "frames", "width")

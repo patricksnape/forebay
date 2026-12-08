@@ -58,7 +58,7 @@ def source_pipe(case, data, decode=None):
         ds = fb.Dataset(f"{data}/k400/lance/val320g05")
         mf = int(np.nanmax(fb.attributes(ds)["frames"])) + 2
         return (fb.Pipeline(fb.Plan(ds, batch=1, shuffle=fb.Shuffle.NONE))
-                .video(frames=mf, whole=True, size=(222, 222), decode=decode).to_torch("cuda:0"))
+                .video(frames=mf, whole=True, decode=decode).transform(fb.Resize((222, 222))).to_torch("cuda:0"))
     sys.path.insert(0, HERE)
     from video_classification_forebay import forebay_pipeline
 

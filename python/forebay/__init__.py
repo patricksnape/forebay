@@ -1010,7 +1010,8 @@ class _Video:
     frames: int = 16
     stride: int | None = None
     fps: float | None = None
-    size: tuple[int, int] = (224, 224)
+    #: None: the stored size (no transform sized the column), resolved when the pipeline is built.
+    size: tuple[int, int] | None = None
     manifest: str | None = None
     align: Align = Align.RANDOM
     short: Short = Short.PAD
@@ -1021,6 +1022,8 @@ class _Video:
     crop_jitter: tuple[float, float] = (0.0, 0.0)
     fit: Fit = Fit.SQUASH
     pad: tuple[int, int, int] | None = None
+    #: A transform chain sized the column; a second one may not.
+    sized: bool = False
     audio_rate: int | None = None
     audio_channels: int = 1
     audio_seconds: float | None = None
@@ -1222,6 +1225,8 @@ class Pipeline:
             size = im.size
         elif size is None:
             raise ValueError(f"transform: {what}: a size, or Pipeline.image(buckets=)")
+        if fused.fill is not None:
+            raise ValueError(f"transform: {what}: images letterbox in black; fill= is for video")
         if im.clips is not None and (fused.crop is not Crop.NONE or fused.letterbox):
             raise ValueError(f"transform: {what}: image clips are cropped to their units' boxes; size them with "
                              f"forebay.Resize((height, width))")
@@ -1229,6 +1234,31 @@ class Pipeline:
         return replace(im, size=size, crop=crop, crop_resize=fused.crop_resize, letterbox=fused.letterbox,
                        scale=fused.scale, ratio=fused.ratio, flip=fused.flip, interpolation=fused.interpolation,
                        stored_crop=fused.stored_crop, sized=True)
+
+    def _sized_video(self, vd: _Video, fused: Fused) -> _Video:
+        """`vd` with a transform chain's opening sizing run as its decoder's output size and fit."""
+        what = ", ".join(type(o).__name__ for o in fused.ops)
+        if vd.sized:
+            raise ValueError(f"transform: {what}: video column {vd.column!r} is sized already; one chain sizes it")
+        if fused.crop is not Crop.NONE:
+            raise ValueError(f"transform: {what}: the video decoder resizes each clip's region to a size, so a video "
+                             f"chain opens with forebay.Resize((height, width)), fit=forebay.Fit.CONTAIN for a "
+                             f"letterbox; random crops follow it on the decoded clips (forebay.RandomScaleCrop, "
+                             f"forebay.RandomAffine)")
+        size = fused.size
+        if vd.buckets is not None:
+            if size is not None:
+                raise ValueError(f"transform: {what}: with Pipeline.video(buckets=) each batch's shape is its "
+                                 f"bucket's: forebay.Resize(None)")
+            size = vd.size
+        elif size is None:
+            raise ValueError(f"transform: {what}: a size, or Pipeline.video(buckets=)")
+        pad = fused.fill if fused.fill is not None else ((0, 0, 0) if fused.letterbox else None)
+        return replace(vd, size=size, fit=Fit.CONTAIN if fused.letterbox else Fit.SQUASH, pad=pad, sized=True)
+
+    def _resolved_video(self, vd: _Video) -> _Video:
+        """`vd` with its stored size filled in (a video column no transform sized)."""
+        return vd if vd.size is not None else replace(vd, size=self._stored_size())
 
     def _stored_size(self) -> tuple[int, int]:
         """The one `(height, width)` every image is stored at, from the dataset's recorded sizes.
@@ -1273,40 +1303,43 @@ class Pipeline:
 
         An image column that is not sized and not all one size fails here, when the pipeline is built, before
         anything is read."""
-        if self._image is None:
-            return self
-        return replace(self, _image=self._resolved(self._image),
-                       _more_images=tuple(self._resolved(m) for m in self._more_images))
+        p = self
+        if self._image is not None:
+            p = replace(p, _image=self._resolved(self._image),
+                        _more_images=tuple(self._resolved(m) for m in self._more_images))
+        if self._video is not None:
+            p = replace(p, _video=self._resolved_video(self._video),
+                        _more_videos=tuple(self._resolved_video(m) for m in self._more_videos))
+        return p
 
     def video(self, frames: int = 16, stride: int | None = None, fps: float | None = None,
-              size: int | tuple[int, int] | list[tuple[int, int] | tuple[int, int, int]] = 224,
               align: Align = Align.RANDOM, short: Short = Short.PAD,
-              buckets: Sequence[int] | None = None, manifest: str | None = None,
-              decode: VideoDecode = VideoDecode.AUTO,
+              buckets: Sequence[Sequence[int]] | None = None, bucket_of: Sequence[int] | None = None,
+              manifest: str | None = None, decode: VideoDecode = VideoDecode.AUTO,
               crop: VideoCrop | Sequence[Sequence[float]] | None = None,
               crop_jitter: tuple[float, float] = (0.0, 0.0), offsets: Sequence[float] | None = None,
-              spread: float | None = None, whole: bool = False, fit: Fit = Fit.SQUASH,
-              pad: int | float | Sequence[int] | None = None, column: str = "media") -> Pipeline:
+              spread: float | None = None, whole: bool = False, column: str = "media") -> Pipeline:
         """Read clips from a video column and add the decoded RGB frames to each batch.
 
         The default clip contains 16 consecutive source frames. Set `stride=3` to read every
         third source frame, or set `fps` to sample at a fixed rate across videos. The default
         media column produces `batch["video"]`, a uint8 array of shape `(B, T, 3, H, W)`.
-        Call `video` again with a different column to read another camera with the same plan
-        and clip draws.
+        Reading changes nothing about the frames' size: they keep their stored size, so every video must be stored
+        at one size, checked from the dataset's `width` and `height` when the pipeline is built. To size them, open
+        a [`transform`][forebay.Pipeline.transform] chain with `forebay.Resize((height, width))`, which the decoder
+        runs. Call `video` again with a different column to read another camera with the same plan and clip draws.
 
         Args:
             frames: Number of output frames per clip.
             stride: Distance between samples in source frames. Defaults to one.
             fps: Sampling rate in frames per second. Set either `stride` or `fps`.
-            size: Output height and width, or a single number for a square. A list of
-                `(H, W)` or `(T, H, W)` shapes groups clips into batches of the same shape.
             align: `Align.RANDOM` can start between keyframes. `KEYFRAME` chooses a keyframe
                 with room for the clip, saving the decode work before its first displayed frame.
             short: `Short.PAD` repeats the last frame of a short video. `SKIP` fills the batch
                 with subsequent samples.
-            buckets: Optional bucket index per video when `size` is a list. Otherwise Forebay
-                assigns buckets by aspect ratio.
+            buckets: `(H, W)` or `(T, H, W)` shapes: each batch has one of them. The sizing transform then takes no
+                size, as in `forebay.Resize(None)`; with none, each clip is stretched to its bucket's shape.
+            bucket_of: The bucket index of each video. By default Forebay assigns buckets by aspect ratio.
             manifest: An explicit manifest: a `_forebay` directory or a version's penstock. By default Forebay
                 uses the dataset's current version.
             decode: `VideoDecode.AUTO` uses hybrid CPU and NVDEC decoding on CUDA and CPU decoding
@@ -1323,49 +1356,34 @@ class Pipeline:
                 frame when the window contains too few frames.
             whole: Read from the unit's first frame in display order, up to `frames`. Pad
                 unused slots with the last frame and report frame index `-1` for those slots.
-            fit: `Fit.SQUASH` stretches the full frame to the requested size. `CONTAIN` preserves
-                its aspect ratio and centres it on a padded canvas.
-            pad: Padding colour as a grey level or RGB triple in the range 0–255. By default
-                `CONTAIN` pads with black and crop boxes outside the frame repeat the edge pixel.
             column: Encoded video column. The default `media` column uses the output key `video`.
 
         Returns:
             A pipeline that delivers the selected video clips.
 
         Raises:
-            ValueError: Both `stride` and `fps` were supplied, a padding colour is invalid,
-                or shape buckets were requested for a multi-camera pipeline."""
-        fit = Fit.of(fit, "Pipeline.video(fit=)")
-        if fit is Fit.COVER:
-            raise ValueError("Pipeline.video(fit=): forebay.Fit.SQUASH or CONTAIN")
+            ValueError: Both `stride` and `fps` were supplied, or shape buckets were requested for a multi-camera
+                pipeline."""
         align = Align.of(align, "Pipeline.video(align=)")
         short = Short.of(short, "Pipeline.video(short=)")
         decode = VideoDecode.of(decode, "Pipeline.video(decode=)")
         if crop is not None and not isinstance(crop, (list, tuple)):
             crop = VideoCrop.of(crop, "Pipeline.video(crop=)")
-        if pad is None and fit is Fit.CONTAIN:
-            pad = 0
-        pad_rgb: tuple[int, int, int] | None = None
-        if pad is not None:
-            padv = (int(pad),) * 3 if isinstance(pad, (int, float)) else tuple(int(x) for x in pad)
-            if len(padv) != 3 or not all(0 <= x <= 255 for x in padv):
-                raise ValueError("pad: a value 0-255 or (r, g, b)")
-            pad_rgb = (padv[0], padv[1], padv[2])
         if stride is not None and fps is not None:
             raise ValueError("give stride or fps, not both")
         shapes: tuple[tuple[int, int, int], ...] | None = None
-        if isinstance(size, list):
-            shapes = tuple((frames, s[0], s[1]) if len(s) == 2 else (s[0], s[1], s[2]) for s in size)
+        hw: tuple[int, int] | None = None  # (no transform yet: the stored size, resolved when the pipeline is built)
+        if buckets is not None:
+            shapes = tuple((frames, int(s[0]), int(s[1])) if len(s) == 2 else (int(s[0]), int(s[1]), int(s[2]))
+                           for s in buckets)
             hw = (shapes[0][1], shapes[0][2])
-        else:
-            hw = (size, size) if isinstance(size, int) else (size[0], size[1])
         spec = _Video(frames, stride, fps, hw, manifest,
                       align=align, short=short, decode=decode,
-                      crop=crop, crop_jitter=(crop_jitter[0], crop_jitter[1]), fit=fit, pad=pad_rgb,
+                      crop=crop, crop_jitter=(crop_jitter[0], crop_jitter[1]),
                       offsets=None if offsets is None else tuple(float(x) for x in offsets),
                       spread=None if spread is None else float(spread), whole=bool(whole),
                       buckets=shapes,
-                      sample_buckets=None if buckets is None else tuple(buckets), column=column)
+                      sample_buckets=None if bucket_of is None else tuple(int(b) for b in bucket_of), column=column)
         if self._video is not None and self._video.column != column:
             # Another camera: its own video lane over the same plan (same units, starts and draws).
             if spec.buckets or self._video.buckets:
@@ -1878,27 +1896,6 @@ class Pipeline:
         labels = np.asarray(a["label"])
         _check_rule_feasible(rule, labels if w is None or len(w) != len(labels) else labels[w > 0], self.plan.batch)
 
-    def geometric(self, *ops: _GeometricOp, targets: Mapping[str, Role] | None = None) -> Pipeline:
-        """Apply the same random geometric transform to an image and everything aligned with it.
-
-        Each sample gets one draw per op, and every target column is transformed according to its
-        [`forebay.Role`][forebay.Role]. An image is resampled and a mask is resampled by nearest neighbour. A
-        vector field, such as optical flow, is resampled and its values scale with the resize and negate on a
-        flip. Points, boxes and camera intrinsics are mapped to follow the image. The ops come from `forebay.geometric` and run on the GPU, or natively on a
-        CPU pipeline. The draws are keyed by the plan's seed and the sample's position in the stream, so a resumed
-        run repeats them exactly. The stage runs as a map stage, overlapped with training.
-
-        Args:
-            *ops: The geometric ops: `RandomScaleCrop`, `HFlip`, `VFlip` and `RandomAffine`.
-            targets: `{column: role}` with a `forebay.Role` for each column. `None` uses the dataset's kinds, as
-                set by `forebay.set_kinds` and read by `forebay.kinds`.
-
-        Returns:
-            A pipeline with the geometric stage."""
-        from forebay.geometric import Geometric
-
-        return replace(self, _maps=self._maps + (Geometric(ops, targets, self.plan.seed, self.plan.source),))
-
     def transform(self, *ops: _TransformOp, columns: Sequence[str] | None = None,
                 targets: Mapping[str, Role] | None = None, dtype: DTypeArg | None = None) -> Pipeline:
         """Transform image or video columns: size, crop, flip and augment them, then convert them to floating point.
@@ -1908,7 +1905,12 @@ class Pipeline:
         runs inside the image decoder together with an `HFlip` that follows them; `forebay.sizing` lists the
         chains it runs. The rest are fused kernels on the decoded batch, on the GPU or natively on a CPU pipeline;
         `forebay.augment.reference` holds a reference implementation of each for testing. The output is float32,
-        or `dtype` when given, such as `torch.bfloat16`; with only sizing transforms it stays uint8.
+        or `dtype` when given, such as `torch.bfloat16`. A chain of only sizing and geometric transforms keeps the
+        dtype, so uint8 images stay uint8, as torchvision's geometric transforms do.
+
+        The geometric ops transform every spatial target by its [`forebay.Role`][forebay.Role]: an image is
+        resampled, a mask by nearest neighbour, a vector field such as optical flow is resampled and its values
+        scale with the resize and negate on a flip, and points, boxes and camera intrinsics are mapped.
 
         Pass the transforms in the order in which they apply, using at most one of each kind:
 
@@ -1950,11 +1952,24 @@ class Pipeline:
         p = self
         if fused is not None:
             specs = ([self._image] if self._image is not None else []) + list(self._more_images)
-            if not any(m.column in cols for m in specs):
-                raise ValueError(f"transform: {', '.join(type(o).__name__ for o in fused.ops)} size image columns "
-                                 f"read with .image(), and none of {list(cols)} is one (video: Pipeline.video(size=))")
-            sized = [self._sized(m, fused) if m.column in cols else m for m in specs]
-            p = replace(self, _image=sized[0], _more_images=tuple(sized[1:]))
+            videos = ([self._video] if self._video is not None else []) + list(self._more_videos)
+            # (a video column's batch key: "video" for the default media column, which several cameras call "media")
+            vcols = [m for m in videos if m.column in cols or m.column == "media" and "video" in cols]
+            if not any(m.column in cols for m in specs) and not vcols:
+                raise ValueError(f"transform: {', '.join(type(o).__name__ for o in fused.ops)} size image and video "
+                                 f"columns, and none of {list(cols)} is one")
+            if specs:
+                sized = [self._sized(m, fused) if m.column in cols else m for m in specs]
+                p = replace(p, _image=sized[0], _more_images=tuple(sized[1:]))
+            if videos:
+                vs = [self._sized_video(m, fused) if m in vcols else m for m in videos]
+                p = replace(p, _video=vs[0], _more_videos=tuple(vs[1:]))
+        from forebay.geometric import Geometric, HFlip, RandomAffine, RandomScaleCrop, VFlip
+
+        if rest and dtype is None and all(isinstance(o, (RandomScaleCrop, HFlip, VFlip, RandomAffine)) for o in rest):
+            # Geometric ops only: every target, the columns included, keeps its dtype (uint8 stays uint8).
+            geo = cast("tuple[_GeometricOp, ...]", rest)
+            return replace(p, _maps=p._maps + (Geometric(geo, targets, self.plan.seed, self.plan.source, cols),))
         if rest or dtype is not None:  # (dtype alone: a conversion to float in [0, 1])
             aug = cast("tuple[_AugmentOp, ...]", rest)  # (fuse() leaves no sizing transform in the rest)
             p = replace(p, _maps=p._maps + (Augment(aug, cols, self.plan.seed, self.plan.source, targets, dtype),))
@@ -3028,6 +3043,7 @@ class Pipeline:
         """VideoLane / VideoPlanner arguments of this pipeline."""
         vd, p = self._video, self.plan
         assert vd is not None
+        vd = self._resolved_video(vd)  # (a pipeline iterated without a to_*() call: its stored size, checked here)
         decode, sessions, cpu_threads = self._video_decode(vd)
         kw: _LaneKw = dict(
             stride=vd.stride, fps=vd.fps, size=vd.size, seed=p.seed,

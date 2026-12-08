@@ -105,8 +105,8 @@ for step, batch in pipe.epoch(0):
 ```
 
 Lanes: `.image`, `.video`, `.audio`, `.tensor`, `.patches` (3D volumes), `.text`, and `.python(fn)` for any
-per-sample Python. Stages after the lanes: `.transform(...)` (fused per-sample ops), `.geometric`/`targets=` (masks,
-boxes, points follow the image), `.mixup`, `.mosaic`, `.heatmaps`, `.map(fn)` (batch dict to batch dict, torch),
+per-sample Python. Stages after the lanes: `.transform(...)` (sizing, geometric and photometric ops in one chain;
+`targets=` makes masks, boxes and points follow the image), `.mixup`, `.mosaic`, `.heatmaps`, `.map(fn)` (batch dict to batch dict, torch),
 `.kernel(...)` (your own Triton). Outputs: `.to_torch(device)`, `.to_numpy()`, `.to_jax(...)`, `.to_dlpack(...)`.
 Ask for extra dataset columns with `.fields("col", ...)`.
 

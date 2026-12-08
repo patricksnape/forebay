@@ -76,7 +76,7 @@ if not os.path.exists(os.path.join(two, "_forebay")):
 p2 = L.pipeline(index_uri, d, batch=16)
 p2 = __import__("dataclasses").replace(p2, plan=__import__("dataclasses").replace(p2.plan, source=__import__("forebay").Dataset(two)),
                                        _video=__import__("dataclasses").replace(p2._video, column="cam_a"))
-p2 = p2.video(frames=2, offsets=R.DELTAS["observation.image"], size=96, decode=forebay.VideoDecode.CPU, column="cam_b").tuned(forebay.Tuning(video=forebay.tuning.Video(cpu_decoders=8)))
+p2 = p2.video(frames=2, offsets=R.DELTAS["observation.image"], decode=forebay.VideoDecode.CPU, column="cam_b").transform(forebay.Resize((96, 96)), columns=['cam_b']).tuned(forebay.Tuning(video=forebay.tuning.Video(cpu_decoders=8)))
 it = iter(p2.to_torch("cuda:0"))
 _, b2 = next(it)
 it.close()

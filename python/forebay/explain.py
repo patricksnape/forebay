@@ -310,6 +310,8 @@ def _explain_video(pipe: Pipeline, st: _Stats) -> Report:
 
     vd, plan = pipe._video, pipe.plan
     assert vd is not None
+    vd = pipe._resolved_video(vd)
+    assert vd.size is not None
     lanes = [lane for lane in st["lanes"] if isinstance(lane, _FactsLane)]
     c: dict[str, int] = {}
     for lane in lanes:
