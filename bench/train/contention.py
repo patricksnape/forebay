@@ -99,7 +99,7 @@ def to_model_input(img_u8_nhwc_or_nchw, mean, std):
 # --- loaders: each yields (images fp16 NCHW channels_last on the GPU, labels int64 on the GPU)
 
 def forebay_loader(index, batch, res, threads, num_classes, primed=None, jpeg="cpu", jpeg_share=0.25, resize="gpu",
-                   prefetch=None):
+                   prefetch=None, reads=None):
     import forebay as fb
 
     p = (fb.Pipeline(fb.Plan(fb.Dataset(index), batch=batch, seed=0))
@@ -107,7 +107,7 @@ def forebay_loader(index, batch, res, threads, num_classes, primed=None, jpeg="c
     if primed:                                                 # the same pipeline reading a primed dataset (forebay.prime)
         from forebay.priming import primed_pipeline
 
-        p = primed_pipeline(p, primed)
+        p = primed_pipeline(p, primed, **({"reads": fb.Reads(reads)} if reads else {}))
     mean = torch.tensor(MEAN, device="cuda").view(1, 3, 1, 1).half() * 255
     std = torch.tensor(STD, device="cuda").view(1, 3, 1, 1).half() * 255
     tp = p.to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=threads or None, prefetch=prefetch)))
@@ -312,7 +312,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--index", help="forebay dataset (index of the ImageFolder, or a primed set)")
     ap.add_argument("--folder", help="ImageFolder root (torch DataLoader)")
-    ap.add_argument("--baked", help="forebay prime of --index (loader forebay_baked)")
+    ap.add_argument("--primed", help="forebay prime of --index (loader forebay_baked)")
+    ap.add_argument("--reads", default=None, choices=["items", "blocks"],
+                    help="how loader forebay_baked reads the primed copy (default: what prime_for chose)")
     ap.add_argument("--beton", help="FFCV .beton (loader ffcv)")
     ap.add_argument("--prefetch", type=int, default=None, help="forebay to_torch(prefetch=): batches produced ahead "
                     "on helper threads (None: the pipeline's default)")
@@ -360,9 +362,10 @@ def main():
                         prefetch=a.prefetch)
         elif name == "forebay_baked":
             make = lambda: forebay_loader(a.index, a.batch, a.res, a.threads, a.classes, a.primed,  # noqa: E731
-                                          jpeg=a.jpeg, jpeg_share=a.jpeg_share, resize=a.resize, prefetch=a.prefetch)
+                                          jpeg=a.jpeg, jpeg_share=a.jpeg_share, resize=a.resize, prefetch=a.prefetch,
+                                          reads=a.reads)
             knob = dict(threads=a.threads or None, primed=a.primed, jpeg=a.jpeg, jpeg_share=a.jpeg_share, resize=a.resize,
-                        prefetch=a.prefetch)
+                        prefetch=a.prefetch, reads=a.reads)
         elif name == "ffcv":
             make = lambda: ffcv_loader(a.beton, a.batch, a.res, workers, a.classes)  # noqa: E731
             knob = dict(workers=workers, beton=os.path.basename(a.beton))

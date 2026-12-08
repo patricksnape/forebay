@@ -1,7 +1,7 @@
 """Loader-alone sweep (no trainer): forebay as-is / primed over decode threads and JPEG decode backend, on the
 contention benchmark's input (RandomResizedCrop + flip at --res, batch --batch, fp16 normalised on the GPU).
 
-  python bench/train/loader_sweep.py --index IN500_INDEX --baked IN500_BAKE --threads 6,12,16,24 --reps 2
+  python bench/train/loader_sweep.py --index IN500_INDEX --primed IN500_PRIMED --threads 6,12,16,24 --reps 2
 
 Configs run interleaved per repeat (noise shows as rep-to-rep spread). One JSON line per run: LOADERSWEEP {...}."""
 import argparse
@@ -49,7 +49,7 @@ def make(index, primed, batch, res, threads, jpeg, num_classes=1000, reads="item
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--index", required=True)
-    ap.add_argument("--baked")
+    ap.add_argument("--primed", help="forebay prime of --index")
     ap.add_argument("--res", type=int, default=160)
     ap.add_argument("--batch", type=int, default=1024)
     ap.add_argument("--threads", default="6,12,16,24")

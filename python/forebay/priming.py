@@ -1129,7 +1129,7 @@ def choose_frames(pipe: "Pipeline", specs: "Mapping[str, Image | Video]", candid
             tr = {c: (replace(sp, chunk_kb=kb) if isinstance(sp, Image) and sp.codec is Codec.FBZC else sp)
                   for c, sp in specs.items()}
             r = prime(pipe.plan.source, out, rows=rows, transcode=tr, tmpdir=tmpdir)
-            p = primed_pipeline(pipe, out, Codec.FBZC)
+            p = _for_measuring(primed_pipeline(pipe, out, Codec.FBZC))
             steps = max(4, len(rows) // pipe.plan.local_batch)
             rate = max(measure(p, None, batches=max(2, steps - 4), warmup=min(4, steps // 2))[0] for _ in range(2))
             table.append((kb, rate, r.out_bytes))
@@ -1198,6 +1198,7 @@ def choose_codec(pipe: "Pipeline", candidates: Sequence[Codec] = (Codec.JPEG, Co
             r = prime(pipe.plan.source, dest, rows=rows, transcode=specs, tmpdir=tmpdir,
                       endpoint=endpoint if remote else None)
             p = primed_pipeline(pipe, dest, codec, endpoint=endpoint if remote else None)
+            p = _for_measuring(p)
             rate = max(measure(p, None, batches=batches, warmup=5, min_seconds=2.0)[0] for _ in range(2))
             table.append((codec, rate, r.out_bytes / len(rows)))
     finally:
@@ -1763,13 +1764,29 @@ def primed_pipeline(pipe: "Pipeline", out: str, codec: Codec | None = None, endp
             if reads is Reads.AUTO and not remote:
                 from forebay.tuning import measure
 
-                rates = {"items": measure(p2, p2._tuning, 40, 8, 2.0)[0],
-                         "blocks": measure(blocked, blocked._tuning, 40, 8, 2.0)[0]}
+                rates = {"items": measure(_for_measuring(p2), p2._tuning, 40, 8, 2.0)[0],
+                         "blocks": measure(_for_measuring(blocked), blocked._tuning, 40, 8, 2.0)[0]}
                 if rates["items"] >= rates["blocks"]:
                     return replace(p2, _prime_plan=(None, bp[1], rates))
                 return replace(blocked, _prime_plan=(bp[0], bp[1], rates))
             p2 = replace(blocked, _prime_plan=(bp[0], bp[1], {}))
     return p2
+
+
+def _for_measuring(p: "Pipeline") -> "Pipeline":
+    """`p` as a measurement should run it: on its output device.
+
+    A pipeline without one yet (no `to_torch` call) that uses GPU-only image options (GPU resize or JPEG decode, GPU
+    decompression, a GPU pool) runs on `cuda:0`, since it can only run on a GPU; any other runs as it is."""
+    if p._device is not None:
+        return p
+    try:
+        for im in (p._image, *p._more_images):
+            if im is not None:
+                p._check_cpu_image(im)
+    except RuntimeError:
+        return p.to_torch("cuda:0")
+    return p
 
 
 def _has_label(ds: "Dataset") -> bool:

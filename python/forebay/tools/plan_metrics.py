@@ -72,24 +72,30 @@ def diversity(view: "PlanView", labels_all: NDArray | None = None) -> Diversity:
     if len(ue) >= 2:
         n_rows = view.epoch_samples
         probe = rng.choice(np.unique(rows), size=min(4000, len(np.unique(rows))), replace=False)
-        probe_set = set(probe.tolist())
         rec: list[float] = []
+
+        def first_steps(e: int) -> tuple[NDArray, NDArray]:
+            """The probe rows used in epoch `e` and the step of each one's first use, sorted by row."""
+            m = (epochs == e) & np.isin(rows, probe)
+            r, i = np.unique(rows[m], return_index=True)
+            return r, steps[m][i]
+
+        def same_batch_pairs(*keys: NDArray) -> int:
+            """Pairs of rows with equal keys: sum over groups of n * (n - 1) / 2."""
+            _, n = np.unique(np.stack(keys, 1), axis=0, return_counts=True)
+            return int((n * (n - 1) // 2).sum())
+
         for e0, e1 in zip(ue[:-1], ue[1:]):
-            def pairs(e: int) -> set[tuple[int, int]]:
-                m = epochs == e
-                out: set[tuple[int, int]] = set()
-                st, rw = steps[m], rows[m]
-                by: dict[int, list[int]] = {}
-                for s, r in zip(st.tolist(), rw.tolist()):
-                    if r in probe_set:
-                        by.setdefault(s, []).append(r)
-                for v in by.values():
-                    v = sorted(set(v))
-                    out.update((a, b) for i, a in enumerate(v) for b in v[i + 1:])
-                return out
-            a, b = pairs(e0), pairs(e1)
-            if a:
-                rec.append(len(a & b) / len(a))
+            # (counted, not enumerated: pairs per batch grow as the batch squared. A row used more than once in an
+            # epoch counts at its first use.)
+            r0, s0 = first_steps(e0)
+            r1, s1 = first_steps(e1)
+            both, i0, i1 = np.intersect1d(r0, r1, assume_unique=True, return_indices=True)
+            if len(both) < 2:
+                continue
+            together = same_batch_pairs(s0[i0])
+            if together:
+                rec.append(same_batch_pairs(s0[i0], s1[i1]) / together)
         recur = float(np.mean(rec)) if rec else None
         recur_iid = batch / n_rows
     # Coverage: share of rows used at least once per epoch, and uses per row.

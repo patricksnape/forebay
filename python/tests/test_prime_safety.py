@@ -215,3 +215,17 @@ def test_an_unrecorded_codec_is_read_from_the_bytes(tmp_path, fmt, lossy):
     pipe = forebay.Pipeline(forebay.Plan(ds, batch=2)).image(size=32)
     assert priming._sniff_codecs(ds, ["image"]) == {"image": forebay.Codec[fmt]}
     assert priming._lossy_columns(pipe) == ({"image"} if lossy else set())
+
+
+@pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not forebay._forebay.HAS_CUDA,
+                    reason="needs FOREBAY_GPU_TESTS=1 and an NVIDIA platform (not macOS)")
+def test_primed_pipeline_measures_a_gpu_only_pipeline_on_the_gpu(tmp_path):
+    # reads=AUTO times item against block reads; a pipeline with GPU-only options and no to_torch() yet (as training
+    # code writes it) is timed on the GPU it needs, not run on the CPU, where it raised.
+    ds, _ = _ds(tmp_path, n=64)
+    pipe = forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0)).image(size=32, resize=forebay.Resize.GPU)
+    out = str(tmp_path / "primed")
+    forebay.prime(ds, out, order=pipe)
+    primed = priming.primed_pipeline(pipe, out)
+    _, b = next(iter(primed.to_torch("cuda:0")))
+    assert tuple(b["image"].shape[:2]) == (8, 3)
