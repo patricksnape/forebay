@@ -15,10 +15,24 @@ from typing import Any
 import numpy as np
 
 from forebay import _table
-from forebay._typing import F64
+from forebay._typing import F64, NDArray
 
 CACHE_DIR = os.path.join(os.path.expanduser("~"), ".cache", "forebay", "working")
 """Where working sets are cached (one file per plan and dataset version)."""
+
+
+def selected_rows(rows: Any) -> NDArray:
+    """`Plan(rows=)` as the sorted, distinct row numbers it selects (a selection is membership).
+
+    Raises:
+        ValueError: A table has no `_row` column."""
+    if isinstance(rows, dict) or hasattr(rows, "column_names"):
+        names = list(rows) if isinstance(rows, dict) else list(rows.column_names)
+        if "_row" not in names:
+            raise ValueError(f"Plan(rows=): a table needs a _row column (has {names})")
+        col = rows["_row"] if isinstance(rows, dict) else rows.column("_row")
+        rows = col.to_numpy() if hasattr(col, "to_numpy") else col
+    return np.unique(np.asarray(rows, np.int64).ravel())
 
 
 def selection(rows: Any, n: int) -> np.ndarray:
@@ -29,13 +43,7 @@ def selection(rows: Any, n: int) -> np.ndarray:
 
     Raises:
         ValueError: A row is outside the dataset, or the table has no `_row` column."""
-    if isinstance(rows, dict) or hasattr(rows, "column_names"):
-        names = list(rows) if isinstance(rows, dict) else list(rows.column_names)
-        if "_row" not in names:
-            raise ValueError(f"Plan(rows=): a table needs a _row column (has {names})")
-        col = rows["_row"] if isinstance(rows, dict) else rows.column("_row")
-        rows = col.to_numpy() if hasattr(col, "to_numpy") else col
-    r = np.asarray(rows, np.int64).ravel()
+    r = selected_rows(rows)
     if len(r) and (r.min() < 0 or r.max() >= n):
         raise ValueError(f"Plan(rows=): rows must be in [0, {n}) (got {int(r.min())}..{int(r.max())})")
     m = np.zeros(n, bool)

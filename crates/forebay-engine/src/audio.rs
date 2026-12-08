@@ -79,6 +79,8 @@ pub struct AudioConfig {
     /// Budget batching (needs a `duration` column): batches of up to `batch` clips whose costs sum
     /// to at most the budget, from one duration bucket each (with bucket edges). None: `batch` clips.
     pub budget: Option<AudioBudget>,
+    /// Dataset columns delivered with every batch (`Pipeline.fields`), gathered by the batch's rows.
+    pub fields: Vec<crate::FieldColumn>,
 }
 
 /// Lhotse DynamicBucketingSampler-style batch budget, in seconds.
@@ -113,6 +115,7 @@ fn pooled_bytes(cfg: &AudioConfig, duration: f64) -> u64 {
 impl AudioConfig {
     pub fn new(uri: impl Into<String>, batch: usize) -> Self {
         AudioConfig {
+            fields: Vec::new(),
             uri: uri.into(),
             endpoint: None,
             region: "us-east-1".into(),
@@ -157,6 +160,8 @@ pub struct AudioBatch {
     pub epochs: Vec<u32>,
     /// This rank's real items in the batch: all of it but at a `Last::Partial` epoch's end.
     pub valid: u64,
+    /// The batch's dataset fields (`Pipeline.fields`): one tensor of its items' values per column.
+    pub fields: Vec<(String, BatchTensor)>,
 }
 
 /// Audio lane counters (monotonic).
@@ -346,6 +351,8 @@ struct AudioCuda {
     ctx: Arc<CudaContext>,
     pool: BufferPool,
     inflight: VecDeque<(CudaEvent, Arc<PinnedRegion>)>,
+    /// The batches' fields on the GPU.
+    uploads: crate::device::SmallUploads,
 }
 
 const BUDGET_UNIT: u64 = 64 << 10;
@@ -978,6 +985,7 @@ impl AudioLane {
             ctx,
             stream,
             inflight: VecDeque::new(),
+            uploads: Default::default(),
         });
         // On the CPU: the [B, C, T] batches the consumer may hold, as host buffers.
         let host_out = match cuda {
@@ -1260,7 +1268,7 @@ impl AudioLane {
         let shape = vec![rows as i64, ch as i64, t as i64];
         // (staging float offset, samples) of each (slot, channel) row of the [B, C, T] batch.
         let src = |slot: usize, c: usize| (b.offs[slot] + c * b.caps[slot], lengths[slot] as usize);
-        let audio = match (&mut self.cuda, &self.host_out) {
+        let (audio, fields) = match (&mut self.cuda, &self.host_out) {
             (Some(cu), _) => {
                 let out = cu.pool.get(&cu.stream)?;
                 let base = out.device_ptr(&cu.stream).0;
@@ -1287,20 +1295,35 @@ impl AudioLane {
                         };
                     }
                 }
-                let ready = cu.ctx.new_event(None)?;
+                let fields = crate::device::field_tensors(
+                    &self.cfg.fields,
+                    &b.rows,
+                    Some((&cu.ctx, &cu.stream, &mut cu.uploads)),
+                )?;
+                let ready = Arc::new(cu.ctx.new_event(None)?);
                 ready.record(&cu.stream)?;
                 let done = cu.ctx.new_event(None)?;
                 done.record(&cu.stream)?;
                 cu.inflight.push_back((done, b.staging.clone()));
-                BatchTensor::Cuda(DeviceTensor::new(
+                let fields = fields
+                    .into_iter()
+                    .map(|(n, f)| {
+                        Ok((
+                            n,
+                            f.tensor(vec![rows as i64], Some((&cu.ctx, &cu.stream, &ready)))?,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let audio = BatchTensor::Cuda(DeviceTensor::new(
                     out,
                     cu.pool.clone(),
                     cu.stream.clone(),
                     shape,
                     DType::F32,
-                    Arc::new(ready),
+                    ready,
                     cu.ctx.ordinal() as i32,
-                ))
+                ));
+                (audio, fields)
             }
             (None, Some(free)) => {
                 // The consumer hands buffers back by dropping its HostTensors.
@@ -1323,13 +1346,18 @@ impl AudioLane {
                     }
                 }
                 let _ = self.free_tx.send(b.staging.clone());
-                BatchTensor::Host(HostTensor::new(
+                let fields = crate::device::field_tensors(&self.cfg.fields, &b.rows, None)?
+                    .into_iter()
+                    .map(|(n, f)| Ok((n, f.tensor(vec![rows as i64], None)?)))
+                    .collect::<Result<Vec<_>>>()?;
+                let audio = BatchTensor::Host(HostTensor::new(
                     out,
                     0,
                     Some(free.tx.clone()),
                     shape,
                     DType::F32,
-                )?)
+                )?);
+                (audio, fields)
             }
             (None, None) => return Err(Error::Other("audio lane: no output buffers".into())),
         };
@@ -1337,6 +1365,7 @@ impl AudioLane {
         Ok(AudioBatch {
             step: b.step,
             audio,
+            fields,
             lengths,
             rows: b.rows.clone(),
             epochs: self.epochs.epochs(&b.positions),

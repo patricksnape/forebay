@@ -107,9 +107,9 @@ pipelines so a replacement raises.
 Two more properties are cheap to assert and catch plan mistakes:
 
 - The same seed gives the same rows: two fresh iterations of epoch 0 deliver identical `batch["row"]` arrays.
-- Resume: take `k` steps, save `pipe.state_dict()`, build the same pipeline again, `load_state_dict`, iterate the
-  pipeline itself (not `pipe.epoch(e)`, which runs an iterator of its own from the epoch's start) and compare the
-  next step's rows with an uninterrupted run.
+- Resume: take `k` steps of `pipe.epoch(0)`, save `pipe.state_dict()`, build the same pipeline again,
+  `load_state_dict`, run `pipe.epoch(0)` again (it continues from the saved step) and compare its rows with an
+  uninterrupted epoch.
 
 ## Other modalities
 

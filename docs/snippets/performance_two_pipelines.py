@@ -15,7 +15,6 @@ def pipe(seed: int, threads: int) -> forebay.Pipeline:
         .transform(
             forebay.RandomResizedCrop(224),
             forebay.HFlip(),
-            forebay.HFlip(0.5),
             forebay.Normalize((0.5,) * 3, (0.25,) * 3),
         )
         .to_torch("cuda:0", tuning=forebay.Tuning(loader=forebay.tuning.Loader(threads=threads)))

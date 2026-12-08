@@ -9,6 +9,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `Pipeline.batch_schema()` describes the batches a pipeline delivers, every stage included: each key's kind, type,
+  dtype, shape and device, printed as a table. It reads one batch from an iterator of its own and leaves the
+  pipeline's position and checkpoint state unchanged, so a recipe can be checked before training.
 - `forebay.Dataset.prune(keep=1, min_age=1 day, dry_run=False)` deletes old manifest versions and what only they
   used: media files and label tables forebay wrote into the dataset, a finished prime's working files and stale
   version claims. Versions whose successor is younger than `min_age` stay, as a job may still read them; files
@@ -111,6 +114,20 @@ All notable changes to forebay are recorded here. The format follows
   of items share a batch took time quadratic in the batch. It counts them in one pass.
 - `primed_pipeline(..., reads=forebay.Reads.AUTO)` measured a pipeline whose image options need a GPU on the CPU and
   raised `RuntimeError` when the pipeline had no output device yet. It measures such a pipeline on `cuda:0`.
+- `pipe.state_dict()` during a `for step, batch in pipe.epoch(e)` loop still reported the pipeline's own start, so
+  a checkpoint saved with the model replayed the epoch's batches on restart. It reports the loop's progress, and
+  after `load_state_dict()` the epoch that holds the saved step continues from it, with its saved stream position
+  (so a skipped unreadable item is not read again), also from a pipeline derived by `to_numpy()` or `tuned()`.
+- `Plan(rows=)` given as an Arrow table raised `TypeError` at the first `state_dict()`. Row selections are
+  fingerprinted by the rows they select, so an Arrow table, an array and a list of the same rows resume each other.
+- A pipeline whose inputs no lane set delivers together, such as `.audio().tensor(...)`, ran and left some of them
+  out of the batch. It is refused when it is built, and the message says when calling `.video()` first fixes it.
+- A sizing transform after a `.map()` or another stage ran first anyway, in the decoder, so the callback saw the
+  resized images. That order is refused. So is decoder sizing with masks, points, boxes or other spatial targets
+  that would not follow it, checked on the finished pipeline whatever the order of the calls, and so is a mask read
+  as an image column, which the decoder would resample as a photo and blend its labels.
+- `.audio().fields(...)` left the fields out of the batch. The audio lane delivers them, as the image, video and
+  tensor lanes do; the patch lane refuses them.
 - `pipe.stats()` and `pipe.explain()` after a `for step, batch in pipe.epoch(e)` loop raised as if the pipeline had
   never run: `epoch()` iterates a copy, whose numbers stayed with the copy. They report the most recent epoch.
 - `prime_for(..., dry_run=True)` no longer opens the primed dataset it did not write (it raised

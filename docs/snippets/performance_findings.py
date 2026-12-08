@@ -7,7 +7,6 @@ pipe = (
     .transform(
         forebay.RandomResizedCrop(224),
         forebay.HFlip(),
-        forebay.HFlip(0.5),
         forebay.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
     )
     .to_torch("cuda:0")

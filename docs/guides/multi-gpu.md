@@ -20,7 +20,7 @@ torch.cuda.set_device(local)
 
 plan = forebay.Plan(forebay.Dataset("s3://bucket/train"), batch=256, seed=0, rank=(size, rank))   # 256 is global: 64 per rank
 pipe = (forebay.Pipeline(plan).image()
-        .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.HFlip(0.5), forebay.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)))
+        .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)))
         .to_torch(local))
 for step, batch in pipe:
     ...        # batch["image"]: [64, 3, 224, 224] on this rank's GPU

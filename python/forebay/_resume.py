@@ -76,10 +76,15 @@ def fingerprint(plan: Plan) -> tuple[str, dict[str, str]]:
     Raises:
         TypeError: The plan holds a Python function (a curriculum `Order`)."""
     fields: dict[str, str] = {"dataset": _dataset_identity(plan)}
+    from forebay._working import selected_rows
+
     for f in dataclasses.fields(plan):
         if f.name in ("source", "rank"):
             continue
-        text = json.dumps(_canon(getattr(plan, f.name)), sort_keys=True, separators=(",", ":"))
+        v = getattr(plan, f.name)
+        if f.name == "rows" and v is not None:  # (Arrow, NumPy or list: the same membership, the same fingerprint)
+            v = selected_rows(v)
+        text = json.dumps(_canon(v), sort_keys=True, separators=(",", ":"))
         fields[f.name] = text if len(text) <= 120 else "sha256:" + hashlib.sha256(text.encode()).hexdigest()[:16]
     digest = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:16]
     return digest, fields

@@ -1022,9 +1022,10 @@ _NextClips: TypeAlias = tuple[
 #: tensor column its items' rows (ragged columns; empty otherwise)); rows, positions, epochs and lengths as int64 buffers.
 _NextTensors: TypeAlias = tuple[int, list[tuple[str, GpuTensor | HostTensor]], bytearray, bytearray, int, bytearray,
                                 int, list[tuple[str, GpuTensor | HostTensor]], list[bytearray]]
-#: AudioLane.next: (step, audio [B, C, T], lengths, rows, positions, bucket, failures, epochs, real items); lengths,
-#: rows, positions and epochs as int64 buffers.
-_NextAudio: TypeAlias = tuple[int, GpuTensor | HostTensor, bytearray, bytearray, bytearray, int, int, bytearray, int]
+#: AudioLane.next: (step, audio [B, C, T], lengths, rows, positions, bucket, failures, epochs, real items,
+#: [(field, tensor)]); lengths, rows, positions and epochs as int64 buffers.
+_NextAudio: TypeAlias = tuple[int, GpuTensor | HostTensor, bytearray, bytearray, bytearray, int, int, bytearray, int,
+                              list[tuple[str, GpuTensor | HostTensor]]]
 #: PatchLane.next: (step, image, label, rows, positions, classes, centres (x3), starts (x3), failures, epochs, real
 #: items); the per-item values as int64 buffers.
 _NextPatches: TypeAlias = tuple[int, GpuTensor | HostTensor, GpuTensor | HostTensor, bytearray, bytearray, bytearray,
@@ -1464,6 +1465,7 @@ class AudioLane:
         tuning: _TuningKw | None = ...,
         decoded_pool_mb: int = ...,
         budget: _BudgetArgs | None = ...,
+        fields: Sequence[tuple[str, NDArray, str]] | None = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...

@@ -1,5 +1,9 @@
 # Diagnostics
 
+::: forebay.schema.BatchSchema
+
+::: forebay.schema.BatchField
+
 ::: forebay.PipelineStats
 
 ::: forebay.explain.Report

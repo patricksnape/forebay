@@ -6,9 +6,7 @@ plan = forebay.Plan(forebay.Dataset("data/ds"), batch=16, seed=0)
 pipe = (
     forebay.Pipeline(plan)
     .image()
-    .transform(
-        forebay.RandomResizedCrop(128), forebay.HFlip(), forebay.HFlip(0.5), forebay.Normalize()
-    )
+    .transform(forebay.RandomResizedCrop(128), forebay.HFlip(), forebay.Normalize())
     .to_torch("cuda:0")
 )
 

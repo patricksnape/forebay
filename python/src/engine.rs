@@ -3224,8 +3224,8 @@ impl TensorLane {
     }
 }
 
-/// (step, audio tensor [B, C, T], lengths, rows, positions, bucket, failures, epochs, real items): lengths, rows,
-/// positions and epochs as int64 buffers.
+/// (step, audio tensor [B, C, T], lengths, rows, positions, bucket, failures, epochs, real items, [(field, tensor)]):
+/// lengths, rows, positions and epochs as int64 buffers.
 type NextAudio<'py> = (
     u64,
     LaneTensor,
@@ -3236,6 +3236,7 @@ type NextAudio<'py> = (
     usize,
     Bound<'py, PyByteArray>,
     u64,
+    Vec<(String, LaneTensor)>,
 );
 
 /// Audio lane: Lance rows of audio files -> GPU waveform batches [B, C, T] (zero-padded) + lengths.
@@ -3486,7 +3487,7 @@ impl AudioLane {
     #[pyo3(signature = (uri, batch, rate=16000, channels=1, max_seconds=30.0, window=None, bucket_edges=None,
         blob="audio", seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", threads=6, lookahead=4,
         device=Some(0), max_batches_out=4, io_limit=32, endpoint=None, region="us-east-1", window_reuse=0,
-        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", order=None, groups=None, tuning=None, decoded_pool_mb=0, budget=None))]
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", order=None, groups=None, tuning=None, decoded_pool_mb=0, budget=None, fields=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -3522,6 +3523,7 @@ impl AudioLane {
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
         decoded_pool_mb: usize,
         budget: Option<BudgetArgs>,
+        fields: Option<Vec<(String, Bound<'_, PyAny>, String)>>,
     ) -> PyResult<Self> {
         if device.is_some() {
             crate::cuda::require_driver()?;
@@ -3557,6 +3559,7 @@ impl AudioLane {
             order,
             groups,
         )?;
+        cfg.fields = field_columns(fields.unwrap_or_default())?;
         cfg.budget = budget.map(
             |(seconds, bucket_seconds, quadratic, flush_epochs, padded)| {
                 forebay_engine::audio::AudioBudget {
@@ -3605,6 +3608,10 @@ impl AudioLane {
             b.failures,
             i64_buffer(py, b.epochs.iter().map(|&e| e as i64)),
             b.valid,
+            b.fields
+                .into_iter()
+                .map(|(n, t)| (n, LaneTensor::from(t)))
+                .collect::<Vec<_>>(),
         ))
     }
 }

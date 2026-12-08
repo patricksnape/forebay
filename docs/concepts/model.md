@@ -70,9 +70,11 @@ The state names the *next* step, and carries a fingerprint of the plan: `load_st
 naming the fields that differ, if the pipeline's plan is not the one the state was saved from. Two points
 matter when you checkpoint:
 
-- Every iteration of a pipeline starts at its resume point: step 0, or the state that was loaded. It does
-  not start where the previous iteration of the same object stopped, and neither does a pipeline derived
-  from it by a builder call. Save `state_dict()` when you checkpoint, not when you iterate.
+- `state_dict()` reports the progress of the loop being consumed, `for step, batch in pipe.epoch(e)` included,
+  so save it with the model at the checkpoint. After `load_state_dict()`, iterating the pipeline starts at the
+  saved step, and so does the `pipe.epoch(e)` whose epoch holds it. A fresh iteration otherwise starts at its
+  resume point, step 0 or the state loaded, not where an earlier iteration of the same object stopped, and so
+  does a pipeline derived from it by a builder call.
 - `position` is a position in *this rank's* item stream. It equals `step * local_batch` unless unreadable
   items were skipped ([below](#samples-that-cannot-be-read)). `load_state_dict` uses it only when the state
   was saved under the same data-parallel layout (`ranks` and `rank`). Under any other layout it resumes at
@@ -197,20 +199,22 @@ Iterating yields `(step, batch)`. `batch` is a dict with three kinds of entries:
 ```
 
 ```text
-crop      Tensor  torch.float32  (8, 4)
-image     Tensor  torch.uint8    (8, 3, 16, 16)
-label     Tensor  torch.int64    (8,)
-position  ndarray int64          (8,)
-row       ndarray int64          (8,)
-failures  int                    0
-skipped   int                    0
-epoch     ndarray int64          (8,)
-kind      Tensor  torch.int64    (8,)
-quality   Tensor  torch.float32  (8,)
+key       kind   type       dtype      shape                 device
+crop      array  Tensor     float32    (8, 4)                cpu
+image     array  Tensor     uint8      (8, 3, 16, 16)        cuda:0
+label     array  Tensor     int64      (8,)                  cuda:0
+position  array  ndarray    int64      (8,)                  cpu
+row       array  ndarray    int64      (8,)                  cpu
+failures  count  int
+skipped   count  int
+epoch     array  ndarray    int64      (8,)                  cpu
+kind      array  Tensor     int64      (8,)                  cuda:0
+quality   array  Tensor     float32    (8,)                  cuda:0
 ['cat', 'dog', 'fox', 'owl']
 ```
 
-Data arrays are tensors of the output library, on the device. The small per-sample metadata (`row`,
+[`pipe.batch_schema()`][forebay.Pipeline.batch_schema] describes the next batch without changing the pipeline's
+position, so you can check a recipe before training. Data arrays are tensors of the output library, on the device. The small per-sample metadata (`row`,
 `position`, `epoch`) stays on the host as int64 NumPy arrays, whatever the output library. Stages modify entries or add them. For example, `.transform` changes
 `image`, `.mixup` mixes `image` and adds soft targets in `target`, `.heatmaps` adds `heatmap`, and `.text`
 can add tokens. The reference for each method lists what it adds.

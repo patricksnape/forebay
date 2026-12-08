@@ -116,6 +116,7 @@ from forebay.tuning import Tuning, tune
 from forebay.gop import Video, choose_gop
 from forebay.geometric import HFlip, RandomAffine, RandomScaleCrop, VFlip
 from forebay.sizing import CenterCrop, Fused, RandomResizedCrop, Resize, ResizeShortestEdge
+from forebay.schema import BatchField, BatchSchema
 from forebay.augment import (BoxBlur, ColorJitter, GaussianBlur, Normalize, Occlude, RandomErasing, RandomGamma,
                              RandomGrayscale, RandomNoise)
 from forebay.randaugment import RandAugment
@@ -147,7 +148,7 @@ def _dist_version() -> str:
 
 __version__ = _dist_version()
 
-__all__ = ["__version__", "index", "Batch", "ResumeState", "trace", "debug", "Tuning", "tune", "prime", "prime_for", "plan_prime", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "Resize", "CenterCrop", "RandomResizedCrop", "ResizeShortestEdge", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "Longest", "TagShuffle", "TagDropout", "CaptionDropout", "Tokenizer", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "short_edge_sizes", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Order", "Window", "capabilities", "gpu_available", "Capabilities", "Gpu", "Pipeline", "source_rows", "row_keys",
+__all__ = ["__version__", "index", "Batch", "ResumeState", "trace", "debug", "Tuning", "tune", "prime", "prime_for", "plan_prime", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "BatchSchema", "BatchField", "Resize", "CenterCrop", "RandomResizedCrop", "ResizeShortestEdge", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "Longest", "TagShuffle", "TagDropout", "CaptionDropout", "Tokenizer", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "short_edge_sizes", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Order", "Window", "capabilities", "gpu_available", "Capabilities", "Gpu", "Pipeline", "source_rows", "row_keys",
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
            "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
            "Windows", "Clips", "ClipUnits", "ClipExtra", "build_pack",
@@ -963,6 +964,8 @@ class _Image:
     jpeg_share: float = 0.25
     #: A transform chain sized the column (forebay.sizing.fuse); a second one may not.
     sized: bool = False
+    #: The transforms that sized it, for messages.
+    sized_by: str = ""
     #: CenterCrop alone: the centre of the stored size (crop_resize filled in when the pipeline is built).
     stored_crop: bool = False
 
@@ -1131,6 +1134,9 @@ class Pipeline:
     #: step x batch; differs once unreadable items were skipped).
     _start_step: int = 0
     _start_position: int | None = None
+    #: load_state_dict's step, until an iteration starts from it: the epoch(e) that holds it continues from it (kept
+    #: by builder calls, as the start is).
+    _resume_step: int | None = None
     _devices: tuple[int, ...] = ()
     #: The .map stages (batch -> batch): fn, Augment, Geometric, Text, ...
     _maps: tuple[Callable[[Batch], Batch], ...] = ()
@@ -1233,7 +1239,8 @@ class Pipeline:
         crop = Crop.RANDOM_RESIZED if im.clips is not None else fused.crop  # (clips: the lane's clip-box mode)
         return replace(im, size=size, crop=crop, crop_resize=fused.crop_resize, letterbox=fused.letterbox,
                        scale=fused.scale, ratio=fused.ratio, flip=fused.flip, interpolation=fused.interpolation,
-                       stored_crop=fused.stored_crop, sized=True)
+                       stored_crop=fused.stored_crop, sized=True,
+                       sized_by=", ".join(type(o).__name__ for o in fused.ops))
 
     def _sized_video(self, vd: _Video, fused: Fused) -> _Video:
         """`vd` with a transform chain's opening sizing run as its decoder's output size and fit."""
@@ -1259,6 +1266,63 @@ class Pipeline:
     def _resolved_video(self, vd: _Video) -> _Video:
         """`vd` with its stored size filled in (a video column no transform sized)."""
         return vd if vd.size is not None else replace(vd, size=self._stored_size())
+
+    def _left_behind(self, cols: Sequence[str], targets: Mapping[str, Role | str] | None) -> dict[str, Role]:
+        """Return the spatial targets decoder-side sizing of `cols` would not handle.
+
+        Those are masks, points, boxes, depth, flow or camera matrices given in `targets` or read with such a kind,
+        the sized columns themselves included: the decoder resamples them as photos, which would blend mask labels
+        and leave flow values unscaled."""
+        from forebay.geometric import _targets_of
+
+        out: dict[str, Role] = {}
+        if targets is not None:
+            out.update({c: r for c, r in _targets_of(targets).items() if r not in (Role.IMAGE, Role.NONE)})
+        if self.plan.source is not None:
+            from forebay.kinds import kinds
+
+            try:
+                ks = kinds(self.plan.source)
+            except Exception:  # noqa: BLE001 (no kinds to read: nothing declared spatial)
+                ks = {}
+            read = ({t[0] for t in self._tensors} | set(self._fields) | {m.column for m in self._more_images}
+                    | ({self._image.column} if self._image is not None else set()) | set(cols))
+            out.update({c: ks[c].role for c in read if c in ks and ks[c].role not in (Role.IMAGE, Role.NONE)
+                        and c not in out})
+        return out
+
+    def _refuse_left_behind(self, what: str, left: Mapping[str, Role]) -> None:
+        """Raise for spatial targets decoder-side sizing would not handle (see `_left_behind`)."""
+        if left:
+            listed = ", ".join(f"{c} ({r.name})" for c, r in sorted(left.items()))
+            raise ValueError(
+                f"transform: {what} run in the image decoder, which sizes images before the batch exists and "
+                f"resamples them as photos, so {listed} would not stay aligned and intact. Move points, boxes and "
+                f"camera matrices with batch['crop'] (forebay.geometric.crop_points / crop_boxes / crop_intrinsics) "
+                f"in a .map, or keep the images' stored size and size everything with a geometric op such as "
+                f"RandomScaleCrop, which moves every target by its role (masks by nearest neighbour)")
+
+    def _check_built_targets(self) -> None:
+        """Re-check, on the finished pipeline, that decoder-side sizing leaves no spatial target behind.
+
+        Columns read after the transform, and the targets of later stages, count too.
+
+        Raises:
+            ValueError: A spatial target would not follow the decoder's sizing."""
+        specs = ([self._image] if self._image is not None else []) + list(self._more_images)
+        sized = [m for m in specs if m.sized]
+        if not sized:
+            return
+        # (later stages' targets count when the lanes read them; a key a .map makes after decoding is already in the
+        # sized images' coordinates)
+        read = ({t[0] for t in self._tensors} | set(self._fields) | {m.column for m in specs})
+        stage_targets: dict[str, Role | str] = {}
+        for m in self._maps:
+            t = getattr(m, "targets", None)
+            if isinstance(t, Mapping):
+                stage_targets.update({k: v for k, v in t.items() if k in read})
+        left = self._left_behind([m.column for m in sized], stage_targets or None)
+        self._refuse_left_behind(sized[0].sized_by or "the sizing transforms", left)
 
     def _stored_size(self) -> tuple[int, int]:
         """The one `(height, width)` every image is stored at, from the dataset's recorded sizes.
@@ -1298,11 +1362,37 @@ class Pipeline:
             return replace(im, size=hw)
         return replace(im, crop_resize=hw)  # (CenterCrop alone: the centre of the stored size, not resized)
 
+    def _check_lanes(self) -> None:
+        """Raise unless one iterator delivers every requested input.
+
+        A combination no iterator covers would leave some inputs out of the batch.
+
+        Raises:
+            ValueError: The pipeline reads a combination of inputs that no lane set delivers together."""
+        kinds = [k for k, on in (("image", self._image is not None or bool(self._more_images)),
+                                 ("tensor", bool(self._tensors)), ("video", self._video is not None),
+                                 ("audio", self._audio is not None), ("patches", self._patches is not None),
+                                 ("python", self._python is not None)) if on]
+        if self._fields and kinds == ["patches"]:
+            raise ValueError("forebay: Pipeline.fields: the patch lane does not deliver dataset fields; read them "
+                             "from forebay.attributes by batch['row'] in a .map")
+        if len(kinds) <= 1 or set(kinds) == {"image", "tensor"}:
+            return
+        hint = ""
+        if "video" in kinds and ("tensor" in kinds or "audio" in kinds):
+            hint = ("; after .video(), .tensor() and .audio() join each clip, so call them after .video() rather "
+                    "than before it")
+        raise ValueError(f"forebay: this pipeline reads {' + '.join(kinds)}, and no lane set delivers those together "
+                         f"(images with tensor columns, or a video's clips with their audio and tensor columns, do)"
+                         + hint)
+
     def _finalized(self) -> Pipeline:
         """Return this pipeline with every image column's stored size resolved.
 
         An image column that is not sized and not all one size fails here, when the pipeline is built, before
-        anything is read."""
+        anything is read, as does a combination of inputs no lane set delivers."""
+        self._check_lanes()
+        self._check_built_targets()
         p = self
         if self._image is not None:
             p = replace(p, _image=self._resolved(self._image),
@@ -1950,6 +2040,13 @@ class Pipeline:
         cols = tuple(columns) if columns is not None else ("video",) if self._video is not None else ("image",)
         fused, rest = fuse(ops)
         p = self
+        if fused is not None and self._maps:
+            raise ValueError(f"transform: {', '.join(type(o).__name__ for o in fused.ops)} run in the decoder, before "
+                             f"every stage, so they cannot follow the {type(self._maps[-1]).__name__} stage added "
+                             f"before them: put the transform chain that sizes the images before .map() and the "
+                             f"other stages")
+        if fused is not None:
+            self._refuse_left_behind(", ".join(type(o).__name__ for o in fused.ops), self._left_behind(cols, targets))
         if fused is not None:
             specs = ([self._image] if self._image is not None else []) + list(self._more_images)
             videos = ([self._video] if self._video is not None else []) + list(self._more_videos)
@@ -2501,6 +2598,7 @@ class Pipeline:
         object.__setattr__(self, "_start_position", position)
         self._state.pop("position", None)
         self._state["step"] = int(state["step"])
+        object.__setattr__(self, "_resume_step", int(state["step"]))  # (an epoch(e) loop continues from it)
         if position is not None:
             self._state["position"] = position
 
@@ -2543,6 +2641,36 @@ class Pipeline:
             "wait_ms_p99": 1e3 * waits[min(len(waits) - 1, int(len(waits) * 0.99))],
             "io": [lane.io_stats() for lane in st["lanes"]],
         }
+
+    def batch_schema(self) -> BatchSchema:
+        """Describe the batches this pipeline delivers: each key, and its kind, dtype, shape and device.
+
+        Forebay builds a separate iterator, takes its first batch (the one the pipeline would deliver next) and
+        describes it, so every stage, `.map` included, is accounted for. The pipeline's own position, statistics and
+        checkpoint state are unchanged. Use it to check a recipe before training, for example that every input is
+        in the batch, on the device and of the dtype the model expects.
+
+        Returns:
+            A [`BatchSchema`][forebay.schema.BatchSchema]: `{key: BatchField}`, printed as one line per key.
+
+        Raises:
+            ValueError: The pipeline cannot be built, for the same reasons as iterating it."""
+        from forebay.schema import BatchSchema, describe
+
+        sub = replace(self)
+        for k in ("_planner", "_order", "_order_errors"):
+            if k in self._state:
+                sub._state[k] = self._state[k]
+        it = sub.iter()
+        try:
+            step, b = next(it)
+        finally:
+            it.close()
+        if isinstance(b, list):  # (several devices: the first device's batch)
+            b = b[0]
+        if not isinstance(b, dict):
+            return BatchSchema({"batch": describe(b)}, step)
+        return BatchSchema({k: describe(v) for k, v in b.items()}, step)
 
     def explain(self, print_report: bool = True) -> Report:
         """Report how long the consumer waited for batches and what limited delivery.
@@ -2759,6 +2887,9 @@ class Pipeline:
         return g
 
     def _iterate(self) -> _Gen:
+        object.__setattr__(self, "_resume_step", None)  # (this iteration starts at the resume point itself)
+        self._check_lanes()
+        self._check_built_targets()
         if not self._state.get("_checked"):
             from forebay.check import warn_on_start
 
@@ -2890,10 +3021,11 @@ class Pipeline:
         au = self._audio
         assert au is not None
         args, kw = self._audio_args()
-        lane = _forebay.AudioLane(*args, **kw)
+        lane_fields = _lane_fields(_resolve_fields(self) if self._fields else None)
+        lane = _forebay.AudioLane(*args, **kw, fields=lane_fields)
         lanes.append(lane)
         while True:
-            step, audio, len_b, row_b, pos_b, bucket, failures, epoch_b, valid = lane.next()
+            step, audio, len_b, row_b, pos_b, bucket, failures, epoch_b, valid, field_ts = lane.next()
             a = lib.wrap(audio)
             if au.channels == 1:
                 # [B, 1, S] -> [B, S]; forebay's own tensors (to_dlpack / to_numpy) reshape, they don't index.
@@ -2901,7 +3033,8 @@ class Pipeline:
                 a = a.reinterpret(a.dtype, [a.shape[0], a.shape[-1]]) if own else a[:, 0]
             batch = {"audio": a, "length": lib.host(np.frombuffer(len_b, np.int64)),
                      "row": np.frombuffer(row_b, np.int64), "position": np.frombuffer(pos_b, np.int64),
-                     "epoch": np.frombuffer(epoch_b, np.int64), "bucket": bucket, "failures": failures, "_valid": valid}
+                     "epoch": np.frombuffer(epoch_b, np.int64), "bucket": bucket, "failures": failures, "_valid": valid,
+                     **{n: lib.wrap(t) for n, t in field_ts}}
             self._state["step"] = step + 1
             yield step, batch
 
@@ -3518,9 +3651,11 @@ class Pipeline:
         """Yield the batches for one epoch in plan order.
 
         Step numbers count from the beginning of the plan. If epoch 0 contains ten steps,
-        the first step yielded by `epoch(1)` is 10. Each call starts a separate iterator
-        and leaves the original pipeline's resume position unchanged. `stats()` and
-        `explain()` on the pipeline then report the most recent epoch.
+        the first step yielded by `epoch(1)` is 10. Each call starts its own iterator, and
+        the pipeline reports its progress: `state_dict()` saved with the model after a batch
+        resumes after that batch, and `stats()` and `explain()` report the most recent epoch.
+        After `load_state_dict`, the epoch that holds the saved step continues from it, so an
+        epoch loop restarted from a checkpoint repeats no samples.
 
         Args:
             epoch: Zero-based epoch number.
@@ -3532,10 +3667,24 @@ class Pipeline:
         for k in ("_planner", "_order", "_order_errors"):
             if k in self._state:
                 sub._state[k] = self._state[k]
-        it = sub.iter(start_step=a)
+        resume = self._resume_step  # (load_state_dict's step: the epoch that holds it continues from it)
+        if resume is not None and a <= resume < b:
+            start = resume
+            object.__setattr__(self, "_resume_step", None)
+            it = sub.iter()  # (the saved step and stream position, also at the epoch's first step)
+        else:
+            start = a
+            it = sub.iter(start_step=a)
         try:
-            for _ in range(b - a):
-                yield next(it)
+            for _ in range(b - start):
+                item = next(it)
+                # The pipeline reports this iterator's progress, so its state_dict() resumes after this batch.
+                self._state["step"] = sub._state.get("step", item[0] + 1)
+                if "position" in sub._state:
+                    self._state["position"] = sub._state["position"]
+                else:
+                    self._state.pop("position", None)
+                yield item
         finally:
             it.close()
             if "stats" in sub._state:  # (stats() and explain() report this epoch's run)

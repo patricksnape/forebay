@@ -26,7 +26,7 @@ The same pipeline runs on the CPU, including on machines with no NVIDIA driver. 
 ```python
 pipe = (forebay.Pipeline(plan)
         .image()
-        .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.HFlip(0.5), forebay.Normalize())
+        .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize())
         .to_numpy())
 for step, batch in pipe:
     ...   # batch["image"]: numpy float32 [B, 3, 224, 224]

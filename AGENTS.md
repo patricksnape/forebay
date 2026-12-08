@@ -53,8 +53,9 @@ for step, batch in pipe.epoch(0):                                         # batc
   the main path.
 - `for step, batch in pipe` never ends; `pipe.epoch(e)` is one epoch. Evaluation plans use
   `last=forebay.Last.PARTIAL` and `.to_torch(device, max_failures=0)`.
-- Resume with `pipe.state_dict()` / `load_state_dict()` saved alongside the model, then iterate the pipeline
-  (not `pipe.epoch(e)`, which starts its own iterator at the epoch's first step).
+- Resume with `pipe.state_dict()` / `load_state_dict()` saved alongside the model. `state_dict()` reports the
+  progress of the loop being consumed, `pipe.epoch(e)` included, and after `load_state_dict()` the epoch that holds
+  the saved step continues from it.
 - Runtime knobs (threads, look-ahead, staging, IO) live in `forebay.Tuning` and never change the data. Measure
   them per machine with `forebay.tune(pipe.to_torch(device))` and save the result.
 - `pipe.explain()` after a few hundred steps of real training says whether the loop waited for data and what to
