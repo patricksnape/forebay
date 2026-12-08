@@ -139,6 +139,8 @@ pub struct TensorBatch {
     pub valid: u64,
     /// The batch's dataset fields (`Pipeline.fields`): one tensor of its items' values per column.
     pub fields: Vec<(String, BatchTensor)>,
+    /// Per tensor column: each item's rows (ragged columns; empty for the others).
+    pub ragged_lens: Vec<Vec<i64>>,
 }
 
 /// (object, offset, len) per tensor column, per row.
@@ -769,6 +771,8 @@ pub struct TensorLane {
     n: u64,
     /// The batches' fields on the GPU.
     uploads: crate::device::SmallUploads,
+    /// Each row's tensor locations: ragged columns' lengths.
+    locs: Arc<Locs>,
 }
 
 impl TensorLane {
@@ -788,6 +792,7 @@ impl TensorLane {
             return Err(Error::Other("empty dataset".into()));
         }
         let (objects, locs) = (Arc::new(objects), Arc::new(locs));
+        let lane_locs = locs.clone();
         repeats_of(&cfg, n)?;
         let plan = tensor_plan(&cfg, cfg.shuffle, n);
         let window = tensor_window(&cfg, &locs)?;
@@ -1030,6 +1035,7 @@ impl TensorLane {
             })
         };
         Ok(TensorLane {
+            locs: lane_locs,
             uploads: Default::default(),
             window,
             next: cfg.start_step,
@@ -1142,6 +1148,22 @@ impl TensorLane {
                 )
             }
         };
+        let ragged_lens = self
+            .cfg
+            .tensors
+            .iter()
+            .enumerate()
+            .map(|(k, s)| match s.ragged {
+                true => {
+                    let row =
+                        (s.shape[1..].iter().product::<i64>() as usize * s.dtype.size()).max(1);
+                    rows.iter()
+                        .map(|&r| (self.locs.at(r, k).2 as usize / row) as i64)
+                        .collect()
+                }
+                false => Vec::new(),
+            })
+            .collect();
         let fields = match &self.outs {
             Outs::Cuda { stream, ctx, .. } if !self.cfg.fields.is_empty() => {
                 let f = crate::device::field_tensors(
@@ -1152,12 +1174,17 @@ impl TensorLane {
                 let ready = Arc::new(ctx.new_event(None)?);
                 ready.record(stream)?;
                 f.into_iter()
-                    .map(|(n, x)| Ok((n, x.tensor(rows.len(), Some((ctx, stream, &ready)))?)))
+                    .map(|(n, x)| {
+                        Ok((
+                            n,
+                            x.tensor(vec![rows.len() as i64], Some((ctx, stream, &ready)))?,
+                        ))
+                    })
                     .collect::<Result<Vec<_>>>()?
             }
             _ => crate::device::field_tensors(&self.cfg.fields, &rows, None)?
                 .into_iter()
-                .map(|(n, x)| Ok((n, x.tensor(rows.len(), None)?)))
+                .map(|(n, x)| Ok((n, x.tensor(vec![rows.len() as i64], None)?)))
                 .collect::<Result<Vec<_>>>()?,
         };
         let epochs = crate::epochs_of(
@@ -1176,6 +1203,7 @@ impl TensorLane {
             step,
             tensors,
             fields,
+            ragged_lens,
             rows,
             positions,
             epochs,

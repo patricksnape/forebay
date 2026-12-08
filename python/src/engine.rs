@@ -482,6 +482,16 @@ pub(crate) fn import_array(
     obj: &Bound<'_, PyAny>,
     stream: u64,
 ) -> PyResult<forebay_engine::Imported> {
+    // forebay's own GPU tensors are read in place, not consumed: a stage reading a batch's labels or fields leaves
+    // them in the batch.
+    if let Ok(g) = obj.cast::<GpuTensor>() {
+        let g = g.borrow();
+        let mut inner = g.inner.lock().unwrap();
+        let t = inner
+            .as_mut()
+            .ok_or_else(|| PyRuntimeError::new_err("tensor already exported"))?;
+        return forebay_engine::Imported::borrow(t, consumer_stream(stream as isize)?).map_err(err);
+    }
     let (dev, _id): (i32, i32) = obj.call_method0("__dlpack_device__")?.extract()?;
     let kw = pyo3::types::PyDict::new(obj.py());
     if dev == 2 {
@@ -2354,6 +2364,7 @@ type NextTensors<'py> = (
     Bound<'py, PyByteArray>,
     u64,
     Vec<(String, LaneTensor)>,
+    Vec<Bound<'py, PyByteArray>>,
 );
 
 /// Precomputed-tensor lane: Lance blob columns of raw tensors -> device batches, streamed in chunks.
@@ -3204,6 +3215,10 @@ impl TensorLane {
             b.fields
                 .into_iter()
                 .map(|(n, t)| (n, LaneTensor::from(t)))
+                .collect::<Vec<_>>(),
+            b.ragged_lens
+                .iter()
+                .map(|l| i64_buffer(py, l.iter().copied()))
                 .collect::<Vec<_>>(),
         ))
     }

@@ -134,15 +134,11 @@ class Library:
     Attributes:
         name: The library's name.
         overlap: Whether the library exposes CUDA streams, so that map stages can run ahead on a side stream.
-        device_metadata: Whether the labels and dataset fields a lane puts on the GPU reach the library as they are.
-            `False` hands them over through `device` instead: JAX applies its own integer width, and forebay's own
-            tensors keep per-item metadata on the host.
         index: The CUDA device index, or `None` for the CPU.
     """
 
     name = ""
     overlap = False
-    device_metadata = True
 
     def __init__(self, device: int | None) -> None:
         self.index = None if device is None else int(device)
@@ -342,7 +338,6 @@ class JaxLibrary(Library):
     """
 
     name = "jax"
-    device_metadata = False  # (int64 is JAX's only with jax_enable_x64: `device` applies its width)
 
     def __init__(self, device: int | None) -> None:
         if device is None:
@@ -422,7 +417,6 @@ class DLPackLibrary(Library):
     """
 
     name = "dlpack"
-    device_metadata = False  # (no array library to hold small device arrays: metadata stays on the host)
 
     def __init__(self, device: int | None) -> None:
         super().__init__(device)

@@ -72,8 +72,9 @@ All notable changes to forebay are recorded here. The format follows
 - Image batches get their `crop` and `flip` from the lane, which draws them, instead of drawing them again in Python
   on every batch. With `crop=forebay.Crop.SHORT_EDGE`, `image_size` comes from the lane too.
 - The image and video lanes put `label` on the GPU themselves, and the image, video and tensor lanes gather and
-  upload the columns asked for with `Pipeline.fields`, without Python on the path of each batch. JAX output keeps
-  copying them from the host, so that JAX applies its own integer width (`forebay.arrays.Library.device_metadata`).
+  upload the columns asked for with `Pipeline.fields`, without Python on the path of each batch. `to_dlpack` delivers
+  `label` and the fields as GPU tensors like the images (they were NumPy arrays); `to_jax` imports them on the GPU,
+  as int32 unless `jax_enable_x64` is set. A ragged tensor column's `<name>_len` comes from the lane.
 
 ### Fixed
 

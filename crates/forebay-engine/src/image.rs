@@ -4388,7 +4388,8 @@ impl ImageLane {
         let mut r = self.batch_of(&b, BatchTensor::Host(images));
         r.extra = extra;
         for (name, f) in crate::device::field_tensors(&self.cfg.fields, &b.rows, None)? {
-            r.fields.push((name, f.tensor(b.rows.len(), None)?));
+            r.fields
+                .push((name, f.tensor(self.field_shape(b.rows.len()), None)?));
         }
         Ok(r)
     }
@@ -4785,10 +4786,21 @@ impl ImageLane {
         for (name, f) in fields {
             r.fields.push((
                 name,
-                f.tensor(b.rows.len(), Some((&cu.ctx, &cu.stream, &ready)))?,
+                f.tensor(
+                    self.field_shape(b.rows.len()),
+                    Some((&cu.ctx, &cu.stream, &ready)),
+                )?,
             ));
         }
         Ok((r, ready))
+    }
+
+    /// A field's shape for `n` values: [n], or [clips, frames] (one value per frame).
+    fn field_shape(&self, n: usize) -> Vec<i64> {
+        match &self.cfg.clips {
+            Some(c) if c.frames > 0 => vec![(n / c.frames as usize) as i64, c.frames as i64],
+            _ => vec![n as i64],
+        }
     }
 
     /// The batch's metadata around its images.

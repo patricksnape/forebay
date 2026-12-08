@@ -1018,10 +1018,10 @@ _NextClips: TypeAlias = tuple[
           list[tuple[GpuTensor | HostTensor, bytearray]], bytearray, int], GpuTensor | None,
     list[tuple[str, GpuTensor | HostTensor]],
 ]
-#: TensorLane.next: (step, [(name, tensor)], rows, positions, failures, epochs, real items, [(field, tensor)]); rows,
-#: positions and epochs as int64 buffers.
+#: TensorLane.next: (step, [(name, tensor)], rows, positions, failures, epochs, real items, [(field, tensor)], per
+#: tensor column its items' rows (ragged columns; empty otherwise)); rows, positions, epochs and lengths as int64 buffers.
 _NextTensors: TypeAlias = tuple[int, list[tuple[str, GpuTensor | HostTensor]], bytearray, bytearray, int, bytearray,
-                                int, list[tuple[str, GpuTensor | HostTensor]]]
+                                int, list[tuple[str, GpuTensor | HostTensor]], list[bytearray]]
 #: AudioLane.next: (step, audio [B, C, T], lengths, rows, positions, bucket, failures, epochs, real items); lengths,
 #: rows, positions and epochs as int64 buffers.
 _NextAudio: TypeAlias = tuple[int, GpuTensor | HostTensor, bytearray, bytearray, bytearray, int, int, bytearray, int]

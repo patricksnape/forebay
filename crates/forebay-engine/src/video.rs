@@ -3804,7 +3804,10 @@ impl VideoLane {
                     .map(|(n, f)| {
                         Ok((
                             n,
-                            f.tensor(field_idx.len(), Some((&cu.ctx, &cu.stream, &ready)))?,
+                            f.tensor(
+                                vec![field_idx.len() as i64],
+                                Some((&cu.ctx, &cu.stream, &ready)),
+                            )?,
                         ))
                     })
                     .collect::<Result<Vec<_>>>()?;
@@ -3861,7 +3864,7 @@ impl VideoLane {
                 };
                 let fields = crate::device::field_tensors(&self.cfg.fields, &field_idx, None)?
                     .into_iter()
-                    .map(|(n, f)| Ok((n, f.tensor(field_idx.len(), None)?)))
+                    .map(|(n, f)| Ok((n, f.tensor(vec![field_idx.len() as i64], None)?)))
                     .collect::<Result<Vec<_>>>()?;
                 (BatchTensor::Host(frames), audio, None, fields)
             }

@@ -67,7 +67,9 @@ def test_dlpack_batches_equal_torch(tmp_path):
     t = got[0]["image"]
     assert isinstance(t, _forebay.GpuTensor) and t.dtype == "uint8" and t.shape == [8, 3, 48, 48]
     assert t.strides is None and t.device == 0 and t.nbytes == 8 * 3 * 48 * 48
-    assert isinstance(got[0]["label"], np.ndarray) and isinstance(got[0]["row"], (list, np.ndarray))
+    # Labels come from the lane on the GPU, as the images do; the per-item metadata is NumPy on the host.
+    assert isinstance(got[0]["label"], _forebay.GpuTensor) and got[0]["label"].dtype == "int64"
+    assert isinstance(got[0]["row"], np.ndarray)
     # Any DLPack consumer: torch here (consumes the tensor, once).
     a = torch.from_dlpack(t)
     assert np.array_equal(a.cpu().numpy(), ref[0])
@@ -144,3 +146,20 @@ print("ok")
 """
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300, cwd=tempfile.gettempdir())
     assert r.returncode == 0 and "ok" in r.stdout, r.stderr[-3000:]
+
+
+@gpu
+def test_a_stage_reads_labels_in_place():
+    """A stage reading a lane GPU tensor it does not replace (mixup's labels) borrows it: the batch still has it."""
+    with tempfile.TemporaryDirectory() as d:
+        root = _folder(__import__("pathlib").Path(d), n=16)
+        p = (_pipe(root).augment(fb.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25)))
+             .mixup(fb.Mixup(mixup_alpha=0.8, cutmix_alpha=1.0, num_classes=4)))
+        got = _first(p.to_numpy(0))  # (to_numpy copies every GPU tensor, the labels included, once mixed)
+        assert all(isinstance(b["label"], np.ndarray) and b["target"].shape == (8, 4) for b in got)
+        b = _first(p.to_dlpack(0), n=1)[0]
+        t = b["label"]
+        assert isinstance(t, _forebay.GpuTensor)
+        raw = np.empty(t.nbytes, np.uint8)
+        t.copy_to_host(raw)  # (still the batch's: not exported by the stage)
+        assert np.array_equal(raw.view(np.int64), got[0]["label"])

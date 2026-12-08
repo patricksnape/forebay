@@ -283,13 +283,12 @@ class _LaneSnapshot:
         return str(self._io)
 
 
-def _lane_fields(fields: Mapping[str, tuple[NDArray, AttrKind]] | None,
-                 lib: Library) -> list[tuple[str, NDArray, str]] | None:
+def _lane_fields(fields: Mapping[str, tuple[NDArray, AttrKind]] | None) -> list[tuple[str, NDArray, str]] | None:
     """Return `fields` as a lane's `fields=` argument.
 
     Each column's values as bytes, which the lane gathers and uploads with every batch. None when there are no
-    fields, or when the library takes them through `device` (`Library.device_metadata`)."""
-    if not fields or not lib.device_metadata:
+    fields."""
+    if not fields:
         return None
     out = []
     for n, (v, kind) in fields.items():
@@ -297,11 +296,6 @@ def _lane_fields(fields: Mapping[str, tuple[NDArray, AttrKind]] | None,
         out.append((n, np.ascontiguousarray(v, dt).view(np.uint8), dt))
     return out
 
-
-def _field_tensors(fields: Mapping[str, tuple[NDArray, AttrKind]], rows: Array, lib: Library) -> Batch:
-    """The requested attributes of `rows` as device arrays of the pipeline's library."""
-    r = np.asarray(rows.cpu() if hasattr(rows, "cpu") else rows)
-    return {n: lib.device(v[r], "float32" if kind is AttrKind.NUMERIC else "int64") for n, (v, kind) in fields.items()}
 
 
 def _nvcomp_path() -> str | None:
@@ -1623,10 +1617,10 @@ class Pipeline:
                   max_failure_rate: float | None = None, tuning: Tuning | None = None) -> Pipeline:
         """Deliver batches as Forebay's own tensors, for any library that accepts DLPack or a raw pointer.
 
-        On CUDA device `device`, each batch array is a `forebay._forebay.GpuTensor`. With `device=None`, the
-        pipeline runs on the CPU without touching CUDA, and each array is a `forebay._forebay.HostTensor`.
-        Per-sample metadata, such as `batch["row"]`, arrives as NumPy arrays in both cases. No array library is
-        required.
+        On CUDA device `device`, each batch array is a `forebay._forebay.GpuTensor`, `label` and the dataset fields
+        included. With `device=None`, the pipeline runs on the CPU without touching CUDA, and each array is a
+        `forebay._forebay.HostTensor`. Per-sample metadata, such as `batch["row"]`, arrives as NumPy arrays in both
+        cases. No array library is required.
 
         A host tensor can be viewed in place with `np.asarray(t)`, or handed over once through DLPack with
         `torch.from_dlpack(t)` or `np.from_dlpack(t)`. Its memory returns to the loader when the consumer
@@ -2832,40 +2826,26 @@ class Pipeline:
             self._state["step"] = step + 1
             yield step, batch
 
-    def _ragged_lens(self, name: str, dtype: DType, shape: Sequence[int]) -> I64:
-        """Rows per item of a ragged tensor column (from the manifest's byte lengths; cached)."""
-        import numpy as np
-
-        k = f"_ragged:{name}"
-        if k not in self._state:
-            src = _forebay.RowSource(self.plan.source.uri, 1, [name], endpoint=self.plan.source.endpoint,
-                                     region=self.plan.source.region)
-            row = int(np.prod(shape[1:], dtype=np.int64)) * np.dtype(dtype.value if dtype is not DType.BFLOAT16 else "float16").itemsize
-            self._state[k] = np.asarray(src.row_bytes(list(range(src.len))), np.int64) // max(row, 1)
-        lens: I64 = self._state[k]
-        return lens
-
     def _iter_tensors(self, lanes: list[_Lane]) -> _Gen:
         import numpy as np
 
         lib = self._lib
         args, kw = self._tensor_args()
         fields = _resolve_fields(self) if self._fields else None
-        lane_fields = _lane_fields(fields, lib)
+        lane_fields = _lane_fields(fields)
         lane = _forebay.TensorLane(*args, **kw, fields=lane_fields)
         lanes.append(lane)
         while True:
-            step, tensors, row_b, pos_b, failures, epoch_b, valid, field_ts = lane.next()
+            step, tensors, row_b, pos_b, failures, epoch_b, valid, field_ts, len_bs = lane.next()
             rows = np.frombuffer(row_b, np.int64)
             batch = {name: lib.wrap(t) for name, t in tensors}
             batch.update(row=rows, position=np.frombuffer(pos_b, np.int64), epoch=np.frombuffer(epoch_b, np.int64),
                          failures=failures, _valid=valid)
             if fields:
-                batch.update({n: lib.wrap(t) for n, t in field_ts} if lane_fields else _field_tensors(fields, rows, lib))
-            for name, dtype, shape, ragged in self._tensors:
+                batch.update({n: lib.wrap(t) for n, t in field_ts})
+            for (name, _dt, _shape, ragged), len_b in zip(self._tensors, len_bs):
                 if ragged:
-                    lens = self._ragged_lens(name, dtype, shape)
-                    batch[name + "_len"] = lib.host(lens[rows])
+                    batch[name + "_len"] = lib.host(np.frombuffer(len_b, np.int64))
             self._state["step"] = step + 1
             yield step, batch
 
@@ -2910,7 +2890,7 @@ class Pipeline:
         args, kw = self._video_args()
         fields = _resolve_fields(self) if self._fields else None
         per_unit = self.unit_attributes() is not None
-        lane_fields = _lane_fields(fields, lib)
+        lane_fields = _lane_fields(fields)
         lane = _forebay.VideoLane(*args, **kw, fields=lane_fields, fields_by_unit=per_unit)
         lanes.append(lane)
         while True:
@@ -2922,7 +2902,7 @@ class Pipeline:
             batch = {
                 "video": lib.wrap(frames),
                 **({"audio": lib.wrap(audio)} if audio is not None else {}),
-                "label": (lib.wrap(label_t) if label_t is not None and lib.device_metadata
+                "label": (lib.wrap(label_t) if label_t is not None
                           else lib.device(np.frombuffer(label_b, np.int64), "int64")),
                 "row": rows,
                 "position": np.frombuffer(pos_b, np.int64),
@@ -2945,8 +2925,7 @@ class Pipeline:
                 batch[name] = ft
                 batch[name + "_len"] = lib.host(np.frombuffer(n, np.int64))
             if fields:
-                batch.update({n: lib.wrap(t) for n, t in field_ts} if lane_fields
-                             else _field_tensors(fields, units if per_unit else rows, lib))
+                batch.update({n: lib.wrap(t) for n, t in field_ts})
             self._state["step"] = step + 1
             self._state["position"] = end_position
             yield step, batch
@@ -3698,7 +3677,7 @@ class Pipeline:
         if im.buckets:
             kw.update(buckets=list(im.buckets), sample_buckets=self._image_buckets().tolist())
         fields = _resolve_fields(self) if self._fields else None
-        lane_fields = _lane_fields(fields, lib)
+        lane_fields = _lane_fields(fields)
         lane = _forebay.ImageLane(*args, **kw, fields=lane_fields)
         lanes.append(lane)
         x = im.clips.extra if im.clips is not None else None
@@ -3728,8 +3707,7 @@ class Pipeline:
                 **({x.blob: xt} if x is not None and extra is not None else {}),
                 "crop": crops,
                 im.column: img,
-                "label": (lib.wrap(label_t) if label_t is not None and lib.device_metadata
-                          else lib.device(labels, "int64")),
+                "label": lib.wrap(label_t) if label_t is not None else lib.device(labels, "int64"),
                 "position": positions,
                 "row": rows,
                 **({"unit": units} if im.clips else {}),
@@ -3740,10 +3718,7 @@ class Pipeline:
                 "_valid": valid,
             }
             if fields:
-                if lane_fields:  # (clips: [B, T], one value per frame)
-                    batch.update({n: lib.wrap(t).reshape(rows.shape) for n, t in field_ts})
-                else:
-                    batch.update(_field_tensors(fields, rows, lib))
+                batch.update({n: lib.wrap(t) for n, t in field_ts})  # (clips: [B, T], one value per frame)
             if im.buckets:
                 batch["bucket"] = int(self._image_buckets()[int(rows[0])])
             if im.crop is Crop.SHORT_EDGE:  # (the lane's draws: each item's resized (h, w))

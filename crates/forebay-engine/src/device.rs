@@ -379,6 +379,29 @@ impl DeviceTensor {
     /// itself; `Some(null)`: the legacy default stream): the stream is made to wait on `ready`, and
     /// on drop the buffer goes back to its pool after the work the consumer queued on it so far.
     pub fn export_to(&mut self, consumer: Option<sys::CUstream>) -> Result<()> {
+        if let (Some(old), Some(new)) = (self.consumer, consumer)
+            && old != new
+        {
+            // A second consumer (after a stage borrowed the tensor): it waits for the first one's work, so
+            // the release event recorded on it covers both.
+            self.ctx.bind_to_thread()?;
+            let ev = self.ctx.new_event(None)?;
+            // SAFETY: both are stream handles from the export protocol; the event outlives the calls (the wait
+            // is queued before it drops, and CUDA keeps a recorded event's state).
+            let r = unsafe {
+                let r = sys::cuEventRecord(ev.cu_event(), old);
+                if r == sys::CUresult::CUDA_SUCCESS {
+                    sys::cuStreamWaitEvent(new, ev.cu_event(), 0)
+                } else {
+                    r
+                }
+            };
+            if r != sys::CUresult::CUDA_SUCCESS {
+                return Err(Error::Other(format!(
+                    "export: ordering after the earlier consumer: {r:?}"
+                )));
+            }
+        }
         if let Some(s) = consumer {
             // SAFETY: `s` is a stream handle supplied by the consumer (DLPack / export protocol);
             // the event is alive (Arc).
@@ -904,8 +927,29 @@ impl Imported {
     }
 }
 
+impl Imported {
+    /// A forebay tensor read in place, not consumed: `stream` waits for it to be ready and becomes its consumer, so
+    /// its buffer is freed (or pooled again) only after the work queued on `stream` so far, whenever it is dropped.
+    pub fn borrow(t: &mut DeviceTensor, stream: sys::CUstream) -> Result<Imported> {
+        t.export_to(Some(stream))?;
+        Ok(Imported {
+            mt: std::ptr::null_mut(),
+            view: View {
+                ptr: t.ptr(),
+                memory: Memory::Cuda(t.device),
+                dtype: t.dtype,
+                shape: t.shape.clone(),
+                strides: t.element_strides(),
+            },
+        })
+    }
+}
+
 impl Drop for Imported {
     fn drop(&mut self) {
+        if self.mt.is_null() {
+            return; // (borrowed: the tensor's owner releases it)
+        }
         // SAFETY: `mt` is owned by this value; its deleter (if any) is called exactly once.
         unsafe {
             if let Some(d) = (*self.mt).deleter {
@@ -1031,10 +1075,10 @@ pub(crate) enum FieldOut {
 }
 
 impl FieldOut {
-    /// The tensor of `n` items (device: ready with `ready`).
+    /// The tensor of `shape` (its items' values; device: ready with `ready`).
     pub fn tensor(
         self,
-        n: usize,
+        shape: Vec<i64>,
         cuda: Option<(&Arc<CudaContext>, &Arc<CudaStream>, &Arc<CudaEvent>)>,
     ) -> Result<BatchTensor> {
         Ok(match (self, cuda) {
@@ -1043,7 +1087,7 @@ impl FieldOut {
                     ctx.clone(),
                     buf,
                     stream.clone(),
-                    vec![n as i64],
+                    shape,
                     None,
                     dtype,
                     ready.clone(),
@@ -1055,7 +1099,7 @@ impl FieldOut {
                 unsafe {
                     std::ptr::copy_nonoverlapping(bytes.as_ptr(), region.as_ptr(), bytes.len())
                 };
-                BatchTensor::Host(HostTensor::new(region, 0, None, vec![n as i64], dtype)?)
+                BatchTensor::Host(HostTensor::new(region, 0, None, shape, dtype)?)
             }
             (FieldOut::Device(..), None) => {
                 return Err(Error::Other("field: device values without a stream".into()));
