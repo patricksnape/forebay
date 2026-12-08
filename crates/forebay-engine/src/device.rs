@@ -914,3 +914,152 @@ impl Drop for Imported {
         }
     }
 }
+
+/// Uploads of small per-item values (labels, dataset fields) on a lane stream: each into a device buffer of its own
+/// (not pooled: a consumer may keep a batch's labels), copied from pinned staging that is reused once its copy
+/// completes (a pageable copy would wait for the batch's kernels queued before it).
+#[derive(Default)]
+pub(crate) struct SmallUploads {
+    free: Vec<PinnedRegion>,
+    inflight: std::collections::VecDeque<(CudaEvent, PinnedRegion)>,
+}
+
+impl SmallUploads {
+    /// `bytes` on `stream`'s device, ready once an event recorded on `stream` after this call completes.
+    pub fn upload(
+        &mut self,
+        ctx: &Arc<CudaContext>,
+        stream: &Arc<CudaStream>,
+        bytes: &[u8],
+    ) -> Result<CudaSlice<u8>> {
+        while self
+            .inflight
+            .front()
+            .is_some_and(|(ev, _)| ev.is_complete())
+        {
+            let (_, r) = self.inflight.pop_front().unwrap();
+            self.free.push(r);
+        }
+        let n = bytes.len().max(8);
+        let region = match self.free.pop() {
+            Some(r) if r.len() >= n => r,
+            _ => PinnedRegion::alloc(ctx, n)?,
+        };
+        // SAFETY: the region is free (its last copy completed) or new, and at least n bytes.
+        let host = unsafe { std::slice::from_raw_parts_mut(region.as_ptr(), n) };
+        host[..bytes.len()].copy_from_slice(bytes);
+        // SAFETY: written by the copy below before any reader (the batch's ready event follows it).
+        let mut dst = unsafe { stream.alloc::<u8>(n) }?;
+        stream.memcpy_htod(&host[..], &mut dst)?;
+        let done = ctx.new_event(None)?;
+        done.record(stream)?;
+        self.inflight.push_back((done, region));
+        Ok(dst)
+    }
+
+    /// `values` as int64 on the device (see [`SmallUploads::upload`]).
+    pub fn upload_i64(
+        &mut self,
+        ctx: &Arc<CudaContext>,
+        stream: &Arc<CudaStream>,
+        values: &[i64],
+    ) -> Result<CudaSlice<u8>> {
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        self.upload(ctx, stream, &bytes)
+    }
+}
+
+/// A dataset column a lane delivers with every batch (`Pipeline.fields`): one value per row, or per unit when the
+/// plan's units carry their own values.
+#[derive(Clone)]
+pub struct FieldColumn {
+    pub name: String,
+    /// The values, little-endian, `dtype.size()` bytes each (the caller's memory, kept alive by the Arc).
+    pub values: Arc<dyn AsRef<[u8]> + Send + Sync>,
+    pub dtype: DType,
+}
+
+impl std::fmt::Debug for FieldColumn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "FieldColumn({}, {:?})", self.name, self.dtype)
+    }
+}
+
+impl FieldColumn {
+    /// The values of items `idx`, packed.
+    fn gather(&self, idx: &[u64]) -> Vec<u8> {
+        let (v, k) = ((*self.values).as_ref(), self.dtype.size());
+        let mut out = Vec::with_capacity(idx.len() * k);
+        for &i in idx {
+            let i = i as usize * k;
+            out.extend_from_slice(v.get(i..i + k).unwrap_or(&[0; 8][..k]));
+        }
+        out
+    }
+}
+
+/// The batch's fields: the values of items `idx` of each column, uploaded on the lane's stream (`cuda`: the
+/// tensors are ready once `ready`, recorded after this call, completes) or as host tensors.
+pub(crate) fn field_tensors(
+    cols: &[FieldColumn],
+    idx: &[u64],
+    cuda: Option<(&Arc<CudaContext>, &Arc<CudaStream>, &mut SmallUploads)>,
+) -> Result<Vec<(String, FieldOut)>> {
+    let mut out = Vec::with_capacity(cols.len());
+    match cuda {
+        Some((ctx, stream, up)) => {
+            for c in cols {
+                out.push((
+                    c.name.clone(),
+                    FieldOut::Device(up.upload(ctx, stream, &c.gather(idx))?, c.dtype),
+                ));
+            }
+        }
+        None => {
+            for c in cols {
+                out.push((c.name.clone(), FieldOut::Host(c.gather(idx), c.dtype)));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A field's batch values before they become a [`BatchTensor`] (device ones once the batch's ready event exists).
+pub(crate) enum FieldOut {
+    Device(CudaSlice<u8>, DType),
+    Host(Vec<u8>, DType),
+}
+
+impl FieldOut {
+    /// The tensor of `n` items (device: ready with `ready`).
+    pub fn tensor(
+        self,
+        n: usize,
+        cuda: Option<(&Arc<CudaContext>, &Arc<CudaStream>, &Arc<CudaEvent>)>,
+    ) -> Result<BatchTensor> {
+        Ok(match (self, cuda) {
+            (FieldOut::Device(buf, dtype), Some((ctx, stream, ready))) => {
+                BatchTensor::Cuda(DeviceTensor::owned(
+                    ctx.clone(),
+                    buf,
+                    stream.clone(),
+                    vec![n as i64],
+                    None,
+                    dtype,
+                    ready.clone(),
+                ))
+            }
+            (FieldOut::Host(bytes, dtype), _) => {
+                let region = Arc::new(PinnedRegion::host(bytes.len().max(8)));
+                // SAFETY: the new region is at least bytes.len() long and nothing else holds it.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), region.as_ptr(), bytes.len())
+                };
+                BatchTensor::Host(HostTensor::new(region, 0, None, vec![n as i64], dtype)?)
+            }
+            (FieldOut::Device(..), None) => {
+                return Err(Error::Other("field: device values without a stream".into()));
+            }
+        })
+    }
+}

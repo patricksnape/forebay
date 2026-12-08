@@ -25,7 +25,9 @@ pub(crate) mod video_pool;
 mod video_source;
 pub mod window_io;
 
-pub use device::{BatchTensor, DType, Device, DeviceTensor, HostTensor, Imported, Memory, View};
+pub use device::{
+    BatchTensor, DType, Device, DeviceTensor, FieldColumn, HostTensor, Imported, Memory, View,
+};
 pub use exec_buf::quiesce;
 pub use forebay_core::Buf;
 pub use forebay_plan::Align;

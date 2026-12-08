@@ -803,6 +803,50 @@ fn i64_buffer<'py>(py: Python<'py>, v: impl Iterator<Item = i64>) -> Bound<'py, 
     le_buffer(py, v.map(i64::to_le_bytes))
 }
 
+/// A NumPy array's memory for a lane's `Pipeline.fields` column: read by the lane without the GIL, kept alive (and
+/// unchanged: forebay owns the array) by the buffer.
+struct FieldValues {
+    buf: pyo3::buffer::PyBuffer<u8>,
+}
+
+impl AsRef<[u8]> for FieldValues {
+    fn as_ref(&self) -> &[u8] {
+        // SAFETY: a C-contiguous buffer of len_bytes, alive while `buf` holds it.
+        unsafe { std::slice::from_raw_parts(self.buf.buf_ptr() as *const u8, self.buf.len_bytes()) }
+    }
+}
+
+/// `Pipeline.fields` columns: (name, a C-contiguous uint8 view of the values, dtype "int64" / "float32").
+fn field_columns(
+    fields: Vec<(String, Bound<'_, PyAny>, String)>,
+) -> PyResult<Vec<forebay_engine::FieldColumn>> {
+    fields
+        .into_iter()
+        .map(|(name, values, dtype)| {
+            let buf = pyo3::buffer::PyBuffer::<u8>::get(&values)?;
+            if !buf.is_c_contiguous() {
+                return Err(PyValueError::new_err(format!(
+                    "fields: {name}: values must be C-contiguous"
+                )));
+            }
+            let dtype = match dtype.as_str() {
+                "int64" => DType::I64,
+                "float32" => DType::F32,
+                d => {
+                    return Err(PyValueError::new_err(format!(
+                        "fields: {name}: dtype {d:?}"
+                    )));
+                }
+            };
+            Ok(forebay_engine::FieldColumn {
+                name,
+                values: std::sync::Arc::new(FieldValues { buf }),
+                dtype,
+            })
+        })
+        .collect()
+}
+
 /// Run `f` on a lane under its lock, with the GIL released while waiting for the lock. `next` holds the lock for a
 /// whole batch, and a batch can call back into Python (a `Plan(order=)` epoch), so waiting for the lock with the
 /// GIL held deadlocks: every lane method takes the lock through this.
@@ -815,8 +859,9 @@ fn locked<L: Send, R: Send>(
 }
 
 /// (step, images, labels, positions, (rows, failures, skipped, end position, crops as f32 x, y, w, h per image
-/// (bytes), flips as one byte per image (empty: not drawn), extra, units, epochs, valid items)); labels, positions,
-/// rows, units and epochs as int64 buffers.
+/// (bytes), flips as one byte per image (empty: not drawn), extra, units, epochs, valid items, labels on the GPU
+/// (None on the CPU)), [(field, tensor)], short-edge (height, width) per item (empty otherwise)); labels, positions,
+/// rows, units, epochs and sizes as int64 buffers.
 type NextBatch<'py> = (
     u64,
     LaneTensor,
@@ -833,7 +878,10 @@ type NextBatch<'py> = (
         Bound<'py, PyByteArray>,
         Bound<'py, PyByteArray>,
         u64,
+        Option<LaneTensor>,
     ),
+    Vec<(String, LaneTensor)>,
+    Bound<'py, PyByteArray>,
 );
 /// A lane batch's tensor as Python receives it: a GpuTensor, or a HostTensor from a CPU lane.
 #[derive(IntoPyObject)]
@@ -1078,7 +1126,7 @@ impl ImageLane {
         kind="manifest", resize="gpu", start_position=None, clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", order=None,
-        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_lens=None, jpeg_decode="cpu", jpeg_share=0.25, nvjpeg_lib=None, short_edge=None, item_sizes=None, interpolation="bilinear"))]
+        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_lens=None, jpeg_decode="cpu", jpeg_share=0.25, nvjpeg_lib=None, short_edge=None, item_sizes=None, interpolation="bilinear", fields=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1138,6 +1186,7 @@ impl ImageLane {
         short_edge: Option<(Vec<u32>, u32, u32)>,
         item_sizes: Option<Vec<(u32, u32)>>,
         interpolation: &str,
+        fields: Option<Vec<(String, Bound<'_, PyAny>, String)>>,
     ) -> PyResult<Self> {
         if device.is_some() {
             crate::cuda::require_driver()?;
@@ -1185,6 +1234,7 @@ impl ImageLane {
             order,
             groups,
         )?;
+        cfg.fields = field_columns(fields.unwrap_or_default())?;
         cfg.tuning = tuning_of(tuning.as_ref())?;
         if let (Some(w), Some(l)) = (cfg.window.as_mut(), window_lens) {
             w.unit_bytes = Some(std::sync::Arc::new(l));
@@ -1339,8 +1389,7 @@ impl ImageLane {
         )
     }
 
-    /// Next batch: (step, images GpuTensor, labels list, positions list, failures). The GIL is
-    /// released while waiting.
+    /// Next batch ([`NextBatch`]). The GIL is released while waiting.
     fn next<'py>(&self, py: Python<'py>) -> PyResult<NextBatch<'py>> {
         let b = locked(py, &self.lane, |l| l.next_batch()).map_err(err)?;
         // (crops and flips as bytes: one buffer each, not a Python object per value)
@@ -1366,13 +1415,19 @@ impl ImageLane {
                 i64_buffer(py, b.units.iter().map(|&u| u as i64)),
                 i64_buffer(py, b.epochs.iter().map(|&e| e as i64)),
                 b.valid,
+                b.label_tensor.map(LaneTensor::from),
             ),
+            b.fields
+                .into_iter()
+                .map(|(n, t)| (n, LaneTensor::from(t)))
+                .collect::<Vec<_>>(),
+            i64_buffer(py, b.image_sizes.iter().flatten().copied()),
         ))
     }
 }
 
-/// (step, frames, audio, labels, rows, positions, starts, meta): labels, rows and positions as int64 buffers, starts
-/// as float64.
+/// (step, frames, audio, labels, rows, positions, starts, meta, labels on the GPU (None on the CPU)): labels, rows
+/// and positions as int64 buffers, starts as float64.
 type NextClips<'py> = (
     u64,
     LaneTensor,
@@ -1382,6 +1437,8 @@ type NextClips<'py> = (
     Bound<'py, PyByteArray>,
     Bound<'py, PyByteArray>,
     ClipMeta<'py>,
+    Option<LaneTensor>,
+    Vec<(String, LaneTensor)>,
 );
 
 /// (decode failures, items skipped, (slot, source slot) replacements, end position, bucket, short,
@@ -2063,7 +2120,7 @@ impl VideoLane {
         source="manifest", align="random", short="pad", segments=None, table=None, weights=None, last="wrap", order=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), fit="squash", pad=None, window_reuse=0, window_pool_mb=256, window_block_mb=16,
-        rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None, gpu_pool_mb=0, unit_clamp=None, blob="media"))]
+        rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None, gpu_pool_mb=0, unit_clamp=None, blob="media", fields=None, fields_by_unit=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -2123,6 +2180,8 @@ impl VideoLane {
         gpu_pool_mb: usize,
         unit_clamp: Option<Vec<(f64, f64)>>,
         blob: &str,
+        fields: Option<Vec<(String, Bound<'_, PyAny>, String)>>,
+        fields_by_unit: bool,
     ) -> PyResult<Self> {
         if device.is_some() {
             crate::cuda::require_driver()?;
@@ -2183,6 +2242,8 @@ impl VideoLane {
             unit_clamp,
             blob,
         )?;
+        cfg.fields = field_columns(fields.unwrap_or_default())?;
+        cfg.fields_by_unit = fields_by_unit;
         cfg.tuning = tuning_of(tuning.as_ref())?;
         cfg.gpu_pool_bytes = gpu_pool_mb << 20;
         let lane = py.detach(|| VLane::new(cfg)).map_err(err)?;
@@ -2212,6 +2273,12 @@ impl VideoLane {
     fn next<'py>(&self, py: Python<'py>) -> PyResult<NextClips<'py>> {
         let b = locked(py, &self.lane, |l| l.next_batch()).map_err(err)?;
         let audio = b.audio.map(LaneTensor::from);
+        let label_tensor = b.label_tensor.map(LaneTensor::from);
+        let fields: Vec<(String, LaneTensor)> = b
+            .fields
+            .into_iter()
+            .map(|(n, t)| (n, LaneTensor::from(t)))
+            .collect();
         Ok((
             b.step,
             LaneTensor::from(b.frames),
@@ -2237,6 +2304,8 @@ impl VideoLane {
                 i64_buffer(py, b.epochs.iter().map(|&e| e as i64)),
                 b.valid,
             ),
+            label_tensor,
+            fields,
         ))
     }
 
@@ -2284,6 +2353,7 @@ type NextTensors<'py> = (
     usize,
     Bound<'py, PyByteArray>,
     u64,
+    Vec<(String, LaneTensor)>,
 );
 
 /// Precomputed-tensor lane: Lance blob columns of raw tensors -> device batches, streamed in chunks.
@@ -3027,7 +3097,7 @@ impl TensorLane {
     #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", items_in_flight=0,
         chunk_mb=1, window=0, arena_mb=256, device=Some(0), max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, window_reuse=0, window_pool_mb=256, window_block_mb=16, rule="none",
-        rule_policy="carry", weights=None, last="wrap", order=None, groups=None, tuning=None, window_lens=None))]
+        rule_policy="carry", weights=None, last="wrap", order=None, groups=None, tuning=None, window_lens=None, fields=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -3060,6 +3130,7 @@ impl TensorLane {
         groups: Option<Vec<u32>>,
         tuning: Option<Bound<'_, pyo3::types::PyDict>>,
         window_lens: Option<Vec<u64>>,
+        fields: Option<Vec<(String, Bound<'_, PyAny>, String)>>,
     ) -> PyResult<Self> {
         if device.is_some() {
             crate::cuda::require_driver()?;
@@ -3093,6 +3164,7 @@ impl TensorLane {
             order,
             groups,
         )?;
+        cfg.fields = field_columns(fields.unwrap_or_default())?;
         cfg.tuning = tuning_of(tuning.as_ref())?;
         if let (Some(w), Some(l)) = (cfg.plan_window.as_mut(), window_lens) {
             w.unit_bytes = Some(std::sync::Arc::new(l));
@@ -3129,6 +3201,10 @@ impl TensorLane {
             b.failures,
             i64_buffer(py, b.epochs.iter().map(|&e| e as i64)),
             b.valid,
+            b.fields
+                .into_iter()
+                .map(|(n, t)| (n, LaneTensor::from(t)))
+                .collect::<Vec<_>>(),
         ))
     }
 }

@@ -17,6 +17,7 @@ from __future__ import annotations
 import atexit
 import contextlib
 import datetime
+import collections
 import os
 import weakref
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
@@ -239,7 +240,7 @@ class _Stats(TypedDict):
 
     steps: int
     samples: int
-    waits: list[float]
+    waits: collections.deque[float]  # (the last 10,000)
     lanes: list[_Lane]
     t0: float
     last: float
@@ -280,6 +281,21 @@ class _LaneSnapshot:
 
     def io_stats(self) -> str:
         return str(self._io)
+
+
+def _lane_fields(fields: Mapping[str, tuple[NDArray, AttrKind]] | None,
+                 lib: Library) -> list[tuple[str, NDArray, str]] | None:
+    """Return `fields` as a lane's `fields=` argument.
+
+    Each column's values as bytes, which the lane gathers and uploads with every batch. None when there are no
+    fields, or when the library takes them through `device` (`Library.device_metadata`)."""
+    if not fields or not lib.device_metadata:
+        return None
+    out = []
+    for n, (v, kind) in fields.items():
+        dt = "float32" if kind is AttrKind.NUMERIC else "int64"
+        out.append((n, np.ascontiguousarray(v, dt).view(np.uint8), dt))
+    return out
 
 
 def _field_tensors(fields: Mapping[str, tuple[NDArray, AttrKind]], rows: Array, lib: Library) -> Batch:
@@ -2477,7 +2493,8 @@ class Pipeline:
         import time
 
         t0 = time.perf_counter()
-        st: _Stats = {"steps": 0, "samples": 0, "waits": [], "lanes": lanes, "t0": t0, "last": t0}
+        st: _Stats = {"steps": 0, "samples": 0, "waits": collections.deque(maxlen=10000), "lanes": lanes, "t0": t0,
+                      "last": t0}
         self._state["stats"] = st
         import os
 
@@ -2516,7 +2533,6 @@ class Pipeline:
             item = lib.finish(item)  # (to_numpy: the host copies count as loader time)
             now = time.perf_counter()
             st["waits"].append(now - t)
-            st["waits"] = st["waits"][-10000:]
             st["steps"] += 1
             st["samples"] += n_of(item)
             st["last"] = now
@@ -2767,14 +2783,15 @@ class Pipeline:
         specs = ([self._image] if self._image is not None else []) + list(self._more_images)
         wl = self._multi_window_lens(specs) if (p.window is not None or p.rule is not None) else None
         th = self._lane_threads(len(specs))
-        subs = [(m.column, _checked(replace(self, _image=m, _more_images=(), _tensors=(), _fields=(), _maps=(),
-                                            _window_lens=wl, _threads=th))) for m in specs]
+        # (the first lane delivers the fields: the lanes plan the same rows)
+        subs = [(m.column, _checked(replace(self, _image=m, _more_images=(), _tensors=(),
+                                            _fields=self._fields if i == 0 else (), _maps=(), _window_lens=wl,
+                                            _threads=th))) for i, m in enumerate(specs)]
         gens = [sub._iter_image(lanes) for _, sub in subs]
         if self._tensors:
             tsub = _checked(replace(self, _image=None, _more_images=(), _fields=(), _maps=(), _window_lens=wl))
             gens.append(tsub._iter_tensors(lanes))
             subs.append(("tensors", tsub))
-        fields = _resolve_fields(self) if self._fields else None
         shared = {"row", "position", "epoch", "label", "_valid"}
         while True:
             outs = [next(g) for g in gens]
@@ -2792,8 +2809,6 @@ class Pipeline:
                         merged[k] = v
                     elif k not in shared:
                         merged[f"{name}.{k}"] = v
-            if fields:
-                merged.update(_field_tensors(fields, outs[0][1]["row"], self._lib))
             self._state["step"] = step + 1
             yield step, merged
 
@@ -2835,17 +2850,18 @@ class Pipeline:
 
         lib = self._lib
         args, kw = self._tensor_args()
-        lane = _forebay.TensorLane(*args, **kw)
-        lanes.append(lane)
         fields = _resolve_fields(self) if self._fields else None
+        lane_fields = _lane_fields(fields, lib)
+        lane = _forebay.TensorLane(*args, **kw, fields=lane_fields)
+        lanes.append(lane)
         while True:
-            step, tensors, row_b, pos_b, failures, epoch_b, valid = lane.next()
+            step, tensors, row_b, pos_b, failures, epoch_b, valid, field_ts = lane.next()
             rows = np.frombuffer(row_b, np.int64)
             batch = {name: lib.wrap(t) for name, t in tensors}
             batch.update(row=rows, position=np.frombuffer(pos_b, np.int64), epoch=np.frombuffer(epoch_b, np.int64),
                          failures=failures, _valid=valid)
             if fields:
-                batch.update(_field_tensors(fields, rows, lib))
+                batch.update({n: lib.wrap(t) for n, t in field_ts} if lane_fields else _field_tensors(fields, rows, lib))
             for name, dtype, shape, ragged in self._tensors:
                 if ragged:
                     lens = self._ragged_lens(name, dtype, shape)
@@ -2861,7 +2877,9 @@ class Pipeline:
         batch[column], batch[column + ".frame"] / [".crop"]; shared keys once."""
         assert self._video is not None
         specs = [self._video, *self._more_videos]
-        subs = [(m.column, _checked(replace(self, _video=m, _more_videos=(), _fields=(), _maps=()))) for m in specs]
+        # (the first lane delivers the fields: the lanes plan the same units)
+        subs = [(m.column, _checked(replace(self, _video=m, _more_videos=(), _fields=self._fields if i == 0 else (),
+                                            _maps=()))) for i, m in enumerate(specs)]
         gens = [sub._iter_video(lanes) for _, sub in subs]
         own = ("video", "frame", "crop", "audio", "short")
         while True:
@@ -2882,10 +2900,6 @@ class Pipeline:
                         merged[k] = merged.get(k, 0) + (v or 0)
                     elif k not in merged:
                         merged[k] = v
-            if self._fields:
-                fields = _resolve_fields(self)
-                per_unit = self.unit_attributes() is not None
-                merged.update(_field_tensors(fields, merged["unit"] if per_unit else merged["row"], self._lib))
             self._state["step"] = step + 1
             yield step, merged
 
@@ -2894,12 +2908,13 @@ class Pipeline:
         vd, p = self._video, self.plan
         assert vd is not None
         args, kw = self._video_args()
-        lane = _forebay.VideoLane(*args, **kw)
-        lanes.append(lane)
         fields = _resolve_fields(self) if self._fields else None
         per_unit = self.unit_attributes() is not None
+        lane_fields = _lane_fields(fields, lib)
+        lane = _forebay.VideoLane(*args, **kw, fields=lane_fields, fields_by_unit=per_unit)
+        lanes.append(lane)
         while True:
-            step, frames, audio, label_b, row_b, pos_b, start_b, meta = lane.next()
+            step, frames, audio, label_b, row_b, pos_b, start_b, meta, label_t, field_ts = lane.next()
             (failures, skipped, replaced, end_position, bucket, short, frame_b, crop_b, unit_b, feats, epoch_b,
              valid) = meta
             rows = np.frombuffer(row_b, np.int64)
@@ -2907,7 +2922,8 @@ class Pipeline:
             batch = {
                 "video": lib.wrap(frames),
                 **({"audio": lib.wrap(audio)} if audio is not None else {}),
-                "label": lib.device(np.frombuffer(label_b, np.int64), "int64"),
+                "label": (lib.wrap(label_t) if label_t is not None and lib.device_metadata
+                          else lib.device(np.frombuffer(label_b, np.int64), "int64")),
                 "row": rows,
                 "position": np.frombuffer(pos_b, np.int64),
                 "epoch": np.frombuffer(epoch_b, np.int64),
@@ -2929,7 +2945,8 @@ class Pipeline:
                 batch[name] = ft
                 batch[name + "_len"] = lib.host(np.frombuffer(n, np.int64))
             if fields:
-                batch.update(_field_tensors(fields, units if per_unit else rows, lib))
+                batch.update({n: lib.wrap(t) for n, t in field_ts} if lane_fields
+                             else _field_tensors(fields, units if per_unit else rows, lib))
             self._state["step"] = step + 1
             self._state["position"] = end_position
             yield step, batch
@@ -3667,12 +3684,9 @@ class Pipeline:
             self._check_cpu_image(im)
         args, kw = self._image_args()
         kw.update(self._image_pool_kw())
-        se_w = se_h = np.zeros(0, np.int64)  # (the items' widths and heights, read below for SHORT_EDGE)
         if im.crop is Crop.SHORT_EDGE:
             assert im.crop_resize is not None  # (set from short_edge=)
             a = self.attributes()
-            # (read once: attributes() rebuilds every attribute each call, ~3 ms on LVIS, and per batch it capped
-            # the lane near 3k images/s at batch 16)
             se_w, se_h = np.asarray(a["width"]), np.asarray(a["height"])
             kw.update(crop_mode="short_edge", short_edge=(list(im.crop_resize[:-2]), im.crop_resize[-2], im.crop_resize[-1]),
                       item_sizes=[(int(x), int(y)) for x, y in zip(se_w, se_h)])
@@ -3683,13 +3697,14 @@ class Pipeline:
             kw["interpolation"] = im.interpolation.value
         if im.buckets:
             kw.update(buckets=list(im.buckets), sample_buckets=self._image_buckets().tolist())
-        lane = _forebay.ImageLane(*args, **kw)
-        lanes.append(lane)
         fields = _resolve_fields(self) if self._fields else None
+        lane_fields = _lane_fields(fields, lib)
+        lane = _forebay.ImageLane(*args, **kw, fields=lane_fields)
+        lanes.append(lane)
         x = im.clips.extra if im.clips is not None else None
         while True:
             step, images, label_b, pos_b, (row_b, failures, skipped, end_position, crop_b, flip_b, extra, unit_b,
-                                           epoch_b, valid) = lane.next()
+                                           epoch_b, valid, label_t), field_ts, size_b = lane.next()
             img = lib.wrap(images)
             labels = np.frombuffer(label_b, np.int64)
             rows: NDArray = np.frombuffer(row_b, np.int64)
@@ -3713,7 +3728,8 @@ class Pipeline:
                 **({x.blob: xt} if x is not None and extra is not None else {}),
                 "crop": crops,
                 im.column: img,
-                "label": lib.device(labels, "int64"),
+                "label": (lib.wrap(label_t) if label_t is not None and lib.device_metadata
+                          else lib.device(labels, "int64")),
                 "position": positions,
                 "row": rows,
                 **({"unit": units} if im.clips else {}),
@@ -3724,15 +3740,14 @@ class Pipeline:
                 "_valid": valid,
             }
             if fields:
-                batch.update(_field_tensors(fields, rows, lib))
+                if lane_fields:  # (clips: [B, T], one value per frame)
+                    batch.update({n: lib.wrap(t).reshape(rows.shape) for n, t in field_ts})
+                else:
+                    batch.update(_field_tensors(fields, rows, lib))
             if im.buckets:
                 batch["bucket"] = int(self._image_buckets()[int(rows[0])])
-            if im.crop is Crop.SHORT_EDGE:
-                assert im.crop_resize is not None  # (set from short_edge=)
-                r = np.asarray(rows, np.int64)
-                batch["image_size"] = lib.host(short_edge_sizes(
-                    self.plan.seed, positions, se_w[r], se_h[r], im.crop_resize[:-2], im.crop_resize[-2]),
-                    "int64")
+            if im.crop is Crop.SHORT_EDGE:  # (the lane's draws: each item's resized (h, w))
+                batch["image_size"] = lib.host(np.frombuffer(size_b, np.int64).reshape(-1, 2))
             self._state["step"] = step + 1
             self._state["position"] = end_position
             yield step, batch

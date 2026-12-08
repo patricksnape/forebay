@@ -92,11 +92,14 @@ pub struct TensorConfig {
     pub order: Option<forebay_plan::Order>,
     /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
     pub tuning: crate::Tuning,
+    /// Dataset columns delivered with every batch (`Pipeline.fields`), gathered by the batch's rows.
+    pub fields: Vec<crate::FieldColumn>,
 }
 
 impl TensorConfig {
     pub fn new(uri: impl Into<String>, batch: usize, tensors: Vec<TensorSpec>) -> Self {
         TensorConfig {
+            fields: Vec::new(),
             uri: uri.into(),
             manifest: None,
             endpoint: None,
@@ -134,6 +137,8 @@ pub struct TensorBatch {
     pub epochs: Vec<u32>,
     /// This rank's real items in the batch: all of it but at a `Last::Partial` epoch's end.
     pub valid: u64,
+    /// The batch's dataset fields (`Pipeline.fields`): one tensor of its items' values per column.
+    pub fields: Vec<(String, BatchTensor)>,
 }
 
 /// (object, offset, len) per tensor column, per row.
@@ -762,6 +767,8 @@ pub struct TensorLane {
     pending: BTreeMap<u64, (Pending, Option<CudaEvent>)>,
     next: u64,
     n: u64,
+    /// The batches' fields on the GPU.
+    uploads: crate::device::SmallUploads,
 }
 
 impl TensorLane {
@@ -1023,6 +1030,7 @@ impl TensorLane {
             })
         };
         Ok(TensorLane {
+            uploads: Default::default(),
             window,
             next: cfg.start_step,
             cfg,
@@ -1134,6 +1142,24 @@ impl TensorLane {
                 )
             }
         };
+        let fields = match &self.outs {
+            Outs::Cuda { stream, ctx, .. } if !self.cfg.fields.is_empty() => {
+                let f = crate::device::field_tensors(
+                    &self.cfg.fields,
+                    &rows,
+                    Some((ctx, stream, &mut self.uploads)),
+                )?;
+                let ready = Arc::new(ctx.new_event(None)?);
+                ready.record(stream)?;
+                f.into_iter()
+                    .map(|(n, x)| Ok((n, x.tensor(rows.len(), Some((ctx, stream, &ready)))?)))
+                    .collect::<Result<Vec<_>>>()?
+            }
+            _ => crate::device::field_tensors(&self.cfg.fields, &rows, None)?
+                .into_iter()
+                .map(|(n, x)| Ok((n, x.tensor(rows.len(), None)?)))
+                .collect::<Result<Vec<_>>>()?,
+        };
         let epochs = crate::epochs_of(
             self.window.as_deref(),
             |p| self.plan.epoch_of(p),
@@ -1149,6 +1175,7 @@ impl TensorLane {
         Ok(TensorBatch {
             step,
             tensors,
+            fields,
             rows,
             positions,
             epochs,

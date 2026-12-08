@@ -1,13 +1,14 @@
 """explain() reads the stats from the first batch on (start-up excluded from rates and waits)."""
+import collections
 from forebay.explain import _steady
 
 
 def test_steady_excludes_startup():
     st = {"steps": 3, "samples": 768, "t0": 0.0, "first": 5.0, "first_samples": 256, "last": 5.2,
-          "waits": [5.0, 0.1, 0.1], "lanes": []}
+          "waits": collections.deque([5.0, 0.1, 0.1], maxlen=10000), "lanes": []}
     s = _steady(st)
     assert s["startup"] == 5.0 and s["t0"] == 5.0 and s["samples"] == 512 and s["steps"] == 2
-    assert s["waits"] == [0.1, 0.1]
+    assert list(s["waits"]) == [0.1, 0.1]
     assert st["t0"] == 0.0  # (the pipeline's own stats are untouched)
 
 

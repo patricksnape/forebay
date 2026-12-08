@@ -204,6 +204,10 @@ pub struct VideoConfig {
     /// crop / flip), skipping reads and decode. Keyframe-aligned clips of oversampled videos repeat
     /// often; random starts almost never. Not with audio.
     pub gpu_pool_bytes: usize,
+    /// Dataset columns delivered with every batch (`Pipeline.fields`), gathered by the clips' rows, or by their
+    /// units when `fields_by_unit` (values per unit: intervals, windows).
+    pub fields: Vec<crate::FieldColumn>,
+    pub fields_by_unit: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -281,6 +285,8 @@ pub enum Short {
 impl VideoConfig {
     pub fn new(uri: impl Into<String>, batch: usize, frames: u32) -> Self {
         VideoConfig {
+            fields: Vec::new(),
+            fields_by_unit: false,
             uri: uri.into(),
             manifest: None,
             endpoint: None,
@@ -333,6 +339,8 @@ pub struct VideoBatch {
     /// uint8 [B, T, 3, H, W].
     pub frames: BatchTensor,
     pub labels: Vec<i64>,
+    /// `labels` on the lane's GPU (None on the CPU).
+    pub label_tensor: Option<BatchTensor>,
     pub rows: Vec<u64>,
     /// The epoch of each clip (its position's).
     pub epochs: Vec<u32>,
@@ -365,6 +373,8 @@ pub struct VideoBatch {
     pub frame_index: Vec<i64>,
     /// Source rectangle [x, y, w, h] each clip was cropped from (NaN: whole frame).
     pub crops: Vec<[f32; 4]>,
+    /// The batch's dataset fields (`Pipeline.fields`): one tensor of its clips' values per column.
+    pub fields: Vec<(String, BatchTensor)>,
 }
 
 /// Lane counters (monotonic), for `stats()` / `explain()`.
@@ -1876,6 +1886,8 @@ struct VideoCuda {
     feat_inflight: std::collections::VecDeque<(CudaEvent, usize, Arc<PinnedRegion>)>,
     /// Decoded pool: the kernels hits are converted with (on the lane stream).
     pool_kernels: Option<crate::video_pool::Kernels>,
+    /// The batches' labels and fields on the GPU.
+    uploads: crate::device::SmallUploads,
 }
 
 /// What the lane is reading (for `explain`).
@@ -3542,6 +3554,7 @@ impl VideoLane {
                 feat_pool,
                 feat_inflight: std::collections::VecDeque::new(),
                 pool_kernels,
+                uploads: Default::default(),
             }),
             _ => None,
         };
@@ -3752,7 +3765,12 @@ impl VideoLane {
             .take()
             .ok_or_else(|| Error::Other("batch taken".into()))?;
         let fshape = vec![self.cfg.batch as i64, frames as i64, 3, h as i64, w as i64];
-        let (frames, audio) = match (&mut self.cuda, out) {
+        let field_idx: Vec<u64> = if self.cfg.fields_by_unit {
+            b.units.lock().unwrap().clone()
+        } else {
+            b.rows.lock().unwrap().clone()
+        };
+        let (frames, audio, label_tensor, fields) = match (&mut self.cuda, out) {
             (Some(cu), BatchOut::Cuda(out)) => {
                 // Audio: one H2D of the batch's pinned [B, C, S] buffer (released once the copy is
                 // done).
@@ -3772,9 +3790,34 @@ impl VideoLane {
                     }
                     _ => None,
                 };
+                let labels: Vec<i64> = b.labels.lock().unwrap().clone();
+                let label_buf = cu.uploads.upload_i64(&cu.ctx, &cu.stream, &labels)?;
+                let fields = crate::device::field_tensors(
+                    &self.cfg.fields,
+                    &field_idx,
+                    Some((&cu.ctx, &cu.stream, &mut cu.uploads)),
+                )?;
                 let ready = Arc::new(cu.ctx.new_event(None)?);
                 ready.record(&cu.stream)?;
+                let fields = fields
+                    .into_iter()
+                    .map(|(n, f)| {
+                        Ok((
+                            n,
+                            f.tensor(field_idx.len(), Some((&cu.ctx, &cu.stream, &ready)))?,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
                 let ordinal = cu.ctx.ordinal() as i32;
+                let label_tensor = BatchTensor::Cuda(DeviceTensor::owned(
+                    cu.ctx.clone(),
+                    label_buf,
+                    cu.stream.clone(),
+                    vec![labels.len() as i64],
+                    None,
+                    DType::I64,
+                    ready.clone(),
+                ));
                 let audio = audio.map(|(dst, pool, c, n)| {
                     BatchTensor::Cuda(DeviceTensor::new(
                         dst,
@@ -3795,7 +3838,7 @@ impl VideoLane {
                     ready,
                     ordinal,
                 ));
-                (frames, audio)
+                (frames, audio, Some(label_tensor), fields)
             }
             (None, BatchOut::Host(region)) => {
                 // The host regions themselves are the batch: back to the lane once dropped.
@@ -3816,7 +3859,11 @@ impl VideoLane {
                     )?)),
                     _ => None,
                 };
-                (BatchTensor::Host(frames), audio)
+                let fields = crate::device::field_tensors(&self.cfg.fields, &field_idx, None)?
+                    .into_iter()
+                    .map(|(n, f)| Ok((n, f.tensor(field_idx.len(), None)?)))
+                    .collect::<Result<Vec<_>>>()?;
+                (BatchTensor::Host(frames), audio, None, fields)
             }
             _ => {
                 return Err(Error::Other(
@@ -3874,6 +3921,8 @@ impl VideoLane {
             step: b.step,
             frames,
             labels: b.labels.lock().unwrap().clone(),
+            label_tensor,
+            fields,
             rows: b.rows.lock().unwrap().clone(),
             units: b.units.lock().unwrap().clone(),
             positions,

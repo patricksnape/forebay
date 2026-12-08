@@ -1001,23 +1001,27 @@ class DeviceView:
 
 #: ImageLane.next: (step, images, labels, positions, (rows, decode failures, items skipped, end position,
 #: crops (float32 x, y, w, h per image, as bytes), flips (one byte per image; empty when not drawn), extra, units,
-#: epochs, valid items)); labels, positions, rows, units and epochs as int64 buffers.
+#: epochs, valid items, labels on the GPU (None on the CPU)), [(field, tensor)], short-edge (height, width) per item
+#: (empty otherwise)); labels, positions, rows, units, epochs and sizes as int64 buffers.
 _NextBatch: TypeAlias = tuple[
     int, GpuTensor | HostTensor, bytearray, bytearray,
-    tuple[bytearray, int, int, int, bytes, bytes, GpuTensor | HostTensor | None, bytearray, bytearray, int],
+    tuple[bytearray, int, int, int, bytes, bytes, GpuTensor | HostTensor | None, bytearray, bytearray, int,
+          GpuTensor | None],
+    list[tuple[str, GpuTensor | HostTensor]], bytearray,
 ]
 #: VideoLane.next: (step, frames, audio, labels, rows, positions, starts, (decode failures, items skipped,
 #: (slot, source slot) replacements, end position, bucket, short, frame index, crop rects, units, feature windows and
-#: their rows, epochs, real clips)); per-clip values as little-endian buffers (int64; starts float64, crops float32).
+#: their rows, epochs, real clips), labels on the GPU (None on the CPU), [(field, tensor)]); per-clip values as little-endian buffers (int64; starts float64, crops float32).
 _NextClips: TypeAlias = tuple[
     int, GpuTensor | HostTensor, GpuTensor | HostTensor | None, bytearray, bytearray, bytearray, bytearray,
     tuple[int, int, list[tuple[int, int]], int, int, int, bytearray, bytearray, bytearray,
-          list[tuple[GpuTensor | HostTensor, bytearray]], bytearray, int],
+          list[tuple[GpuTensor | HostTensor, bytearray]], bytearray, int], GpuTensor | None,
+    list[tuple[str, GpuTensor | HostTensor]],
 ]
-#: TensorLane.next: (step, [(name, tensor)], rows, positions, failures, epochs, real items); rows, positions and
-#: epochs as int64 buffers.
+#: TensorLane.next: (step, [(name, tensor)], rows, positions, failures, epochs, real items, [(field, tensor)]); rows,
+#: positions and epochs as int64 buffers.
 _NextTensors: TypeAlias = tuple[int, list[tuple[str, GpuTensor | HostTensor]], bytearray, bytearray, int, bytearray,
-                                int]
+                                int, list[tuple[str, GpuTensor | HostTensor]]]
 #: AudioLane.next: (step, audio [B, C, T], lengths, rows, positions, bucket, failures, epochs, real items); lengths,
 #: rows, positions and epochs as int64 buffers.
 _NextAudio: TypeAlias = tuple[int, GpuTensor | HostTensor, bytearray, bytearray, bytearray, int, int, bytearray, int]
@@ -1086,6 +1090,7 @@ class ImageLane:
         short_edge: tuple[Sequence[int], int, int] | None = ...,
         item_sizes: Sequence[tuple[int, int]] | None = ...,
         interpolation: str = ...,
+        fields: Sequence[tuple[str, NDArray, str]] | None = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...
@@ -1287,6 +1292,8 @@ class VideoLane:
         gpu_pool_mb: int = ...,
         unit_clamp: Sequence[tuple[float, float]] | None = ...,
         blob: str = ...,
+        fields: Sequence[tuple[str, NDArray, str]] | None = ...,
+        fields_by_unit: bool = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...
@@ -1368,6 +1375,7 @@ class TensorLane:
         groups: Sequence[int] | None = ...,
         tuning: _TuningKw | None = ...,
         window_lens: Sequence[int] | None = ...,
+        fields: Sequence[tuple[str, NDArray, str]] | None = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...

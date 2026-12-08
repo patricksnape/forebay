@@ -558,11 +558,14 @@ pub struct ImageConfig {
     pub sample_buckets: Option<Arc<Vec<u32>>>,
     /// Runtime IO knobs (machine-dependent; see forebay_engine::tuning).
     pub tuning: crate::Tuning,
+    /// Dataset columns delivered with every batch (`Pipeline.fields`), gathered by the batch's rows.
+    pub fields: Vec<crate::FieldColumn>,
 }
 
 impl ImageConfig {
     pub fn new(source: Source, batch: usize) -> Self {
         ImageConfig {
+            fields: Vec::new(),
             source,
             batch,
             size: (224, 224),
@@ -738,6 +741,8 @@ pub struct ImageBatch {
     /// uint8 [B, 3, H, W].
     pub images: BatchTensor,
     pub labels: Vec<i64>,
+    /// `labels` on the lane's GPU (None on the CPU).
+    pub label_tensor: Option<BatchTensor>,
     /// Planner positions of the items (for logging / traces) and their dataset rows.
     pub positions: Vec<u64>,
     pub rows: Vec<u64>,
@@ -761,6 +766,11 @@ pub struct ImageBatch {
     pub skipped: usize,
     /// Index in this rank's item stream after the batch's last item (resume: `start_position`).
     pub end_position: u64,
+    /// The batch's dataset fields (`Pipeline.fields`): one tensor of its items' values per column.
+    pub fields: Vec<(String, BatchTensor)>,
+    /// `CropMode::ShortEdge`: each item's resized (height, width) inside the padded canvas, from the draw its decode
+    /// used (empty otherwise).
+    pub image_sizes: Vec<[i64; 2]>,
 }
 
 struct Batch {
@@ -2438,6 +2448,8 @@ struct LaneCuda {
     inflight: VecDeque<Inflight>,
     /// Status location of the batch being assembled (decode_gpu -> finish).
     pending_status: Option<(usize, usize)>,
+    /// The batches' labels and fields on the GPU.
+    uploads: crate::device::SmallUploads,
 }
 
 struct ReadModel {
@@ -4099,6 +4111,7 @@ impl ImageLane {
                     gpu,
                     inflight: VecDeque::new(),
                     pending_status: None,
+                    uploads: Default::default(),
                 })
             }
         };
@@ -4374,6 +4387,9 @@ impl ImageLane {
         self.next += 1;
         let mut r = self.batch_of(&b, BatchTensor::Host(images));
         r.extra = extra;
+        for (name, f) in crate::device::field_tensors(&self.cfg.fields, &b.rows, None)? {
+            r.fields.push((name, f.tensor(b.rows.len(), None)?));
+        }
         Ok(r)
     }
 
@@ -4733,6 +4749,13 @@ impl ImageLane {
         h: i32,
         w: i32,
     ) -> Result<(ImageBatch, Arc<CudaEvent>)> {
+        let n_labels = b.labels.len();
+        let labels = cu.uploads.upload_i64(&cu.ctx, &cu.stream, &b.labels)?;
+        let fields = crate::device::field_tensors(
+            &self.cfg.fields,
+            &b.rows,
+            Some((&cu.ctx, &cu.stream, &mut cu.uploads)),
+        )?;
         let ready = Arc::new(cu.ctx.new_event(None)?);
         ready.record(&cu.stream)?;
         let upload_done = cu.ctx.new_event(None)?;
@@ -4749,7 +4772,23 @@ impl ImageLane {
             ready.clone(),
             cu.ctx.ordinal() as i32,
         );
-        Ok((self.batch_of(&b, BatchTensor::Cuda(images)), ready))
+        let mut r = self.batch_of(&b, BatchTensor::Cuda(images));
+        r.label_tensor = Some(BatchTensor::Cuda(DeviceTensor::owned(
+            cu.ctx.clone(),
+            labels,
+            cu.stream.clone(),
+            vec![n_labels as i64],
+            None,
+            DType::I64,
+            ready.clone(),
+        )));
+        for (name, f) in fields {
+            r.fields.push((
+                name,
+                f.tensor(b.rows.len(), Some((&cu.ctx, &cu.stream, &ready)))?,
+            ));
+        }
+        Ok((r, ready))
     }
 
     /// The batch's metadata around its images.
@@ -4778,6 +4817,21 @@ impl ImageLane {
             step: b.step,
             images,
             labels: b.labels.clone(),
+            label_tensor: None,
+            fields: Vec::new(),
+            image_sizes: match (&self.cfg.crop, &self.cfg.item_sizes) {
+                (CropMode::ShortEdge(se), Some(sz)) if b.units.is_empty() => b
+                    .rows
+                    .iter()
+                    .zip(&b.positions)
+                    .map(|(&r, &p)| {
+                        let (w, h) = sz.get(r as usize).copied().unwrap_or((0, 0));
+                        let (nw, nh) = se.item_size(self.aug.seed, p, w, h);
+                        [nh as i64, nw as i64]
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            },
             positions: b.positions.clone(),
             rows: b.rows.clone(),
             crops,
