@@ -3874,8 +3874,8 @@ impl AugmentExec {
     }
 
     /// (ch, cw) of the output for an (h, w) input.
-    fn out_size(&self, h: u32, w: u32) -> (u32, u32) {
-        self.inner.lock().unwrap().out_size(h, w)
+    fn out_size(&self, py: Python<'_>, h: u32, w: u32) -> (u32, u32) {
+        locked(py, &self.inner, |e| e.out_size(h, w))
     }
 
     /// Augment `x` (any DLPack array: uint8 [positions x frames, 3, H, W], contiguous, on this
@@ -3891,16 +3891,10 @@ impl AugmentExec {
         column: u32,
         occlude: bool,
     ) -> PyResult<GpuTensor> {
-        let x = import_array(x, self.inner.lock().unwrap().stream())?;
+        let x = import_array(x, locked(py, &self.inner, |e| e.stream()))?;
         let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
-        let t = py
-            .detach(|| {
-                self.inner
-                    .lock()
-                    .unwrap()
-                    .run(x, frames, &pos, column, occlude)
-            })
-            .map_err(err)?;
+        let t =
+            locked(py, &self.inner, |e| e.run(x, frames, &pos, column, occlude)).map_err(err)?;
         Ok(t.into())
     }
 }
@@ -3949,7 +3943,7 @@ impl GeometricExec {
         positions: Vec<i64>,
         size: Option<(u32, u32)>,
     ) -> PyResult<Vec<GpuTensor>> {
-        let stream = self.inner.lock().unwrap().stream();
+        let stream = locked(py, &self.inner, |e| e.stream());
         let tg = targets
             .iter()
             .map(|(r, a)| Ok((*r, import_array(a, stream)?)))
@@ -3997,8 +3991,8 @@ impl KernelExec {
     }
 
     /// The executor's CUDA stream.
-    fn stream(&self) -> u64 {
-        self.inner.lock().unwrap().stream()
+    fn stream(&self, py: Python<'_>) -> u64 {
+        locked(py, &self.inner, |e| e.stream())
     }
 
     /// Run the launches on `inputs` (DLPack arrays: on this executor's GPU, or host arrays) for the
@@ -4009,20 +4003,14 @@ impl KernelExec {
         inputs: Vec<Bound<'_, PyAny>>,
         positions: Vec<i64>,
     ) -> PyResult<Vec<GpuTensor>> {
-        let stream = self.inner.lock().unwrap().stream();
+        let stream = locked(py, &self.inner, |e| e.stream());
         let imports = inputs
             .iter()
             .map(|x| import_array(x, stream))
             .collect::<PyResult<Vec<_>>>()?;
         let pos: Vec<u64> = positions.iter().map(|&p| p as u64).collect();
-        let out = py
-            .detach(|| {
-                self.inner
-                    .lock()
-                    .unwrap()
-                    .run(&self.spec, imports, &[], &pos)
-            })
-            .map_err(err)?;
+        let out =
+            locked(py, &self.inner, |e| e.run(&self.spec, imports, &[], &pos)).map_err(err)?;
         Ok(out.into_iter().map(GpuTensor::from).collect())
     }
 }

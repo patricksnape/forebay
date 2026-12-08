@@ -44,7 +44,7 @@ import numpy.typing as npt
 
 from forebay._typing import F64, Array, Batch, NDArray
 from forebay.options import DTypeArg, Dist, EraseMode, Role
-from forebay.geometric import HFlip, Params, RandomAffine, RandomScaleCrop, VFlip, uniform
+from forebay.geometric import Geometric, HFlip, Params, RandomAffine, RandomScaleCrop, VFlip, uniform
 from forebay.geometric import params_reference as _geometric_params_reference
 
 if TYPE_CHECKING:
@@ -868,13 +868,13 @@ class Augment:
         self.ops, self.columns, self.seed, self.source, self.dtype = tuple(ops), tuple(columns), seed, source, dtype
         self.targets = targets
         self._geo = tuple(o for o in self.ops if isinstance(o, _GEOMETRIC))
+        # (one for the stage's life: it resolves the batch's spatial targets, from the dataset's kinds, once)
+        self._geometric = Geometric(self._geo, targets, seed, source)
 
     def _others(self, batch: Batch) -> dict[str, Role]:
-        from forebay.geometric import Geometric
-
         if self.targets is None and self.source is None:
             return {}
-        t = Geometric(self._geo, self.targets, self.seed, self.source)._targets(batch)
+        t = self._geometric._targets(batch)
         return {c: r for c, r in t.items() if c not in self.columns and r is not Role.NONE and c in batch}
 
     def __call__(self, batch: Batch) -> Batch:
