@@ -38,7 +38,8 @@ words.pre_tokenizer = pre_tokenizers.Whitespace()
 
 pipe = (
     forebay.Pipeline(forebay.Plan(ds, batch=4, seed=0))
-    .image(size=16)
+    .image()
+    .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
     .text("caption", *ops, tokenizer=forebay.Tokenizer(words, max_length=10))
     .to_numpy(0)
 )

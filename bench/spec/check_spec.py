@@ -33,7 +33,7 @@ assert (attrs["wnid"] >= 0).all() and len(attrs.names["superclass"]) == 20
 # 2. where + Balance + PerBatch over the annotations.
 plan = fb.Plan(ds, batch=64, where="split == 'train' and quality > 0.2",
                weights=fb.Balance("superclass"), rule=fb.PerBatch("superclass", k=4))
-pipe = fb.Pipeline(plan).image(size=224).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8))).fields("superclass", "quality")
+pipe = fb.Pipeline(plan).image().transform(fb.RandomResizedCrop(224), fb.HFlip()).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8))).fields("superclass", "quality")
 view = pipe.plan_view(steps=300, columns=("superclass", "quality", "split"))
 sm = view.samples
 train = attrs.names["split"].index("train")
@@ -63,7 +63,7 @@ for name, w, check in [
     ("Mixture(split, repeat heldout x3)", fb.Mixture("split", repeat={"heldout": 3}),
      lambda v: (v.samples["split"] != train).mean()),
 ]:
-    p = fb.Pipeline(fb.Plan(ds, batch=64, weights=w)).image(size=224)
+    p = fb.Pipeline(fb.Plan(ds, batch=64, weights=w)).image().transform(fb.RandomResizedCrop(224), fb.HFlip())
     v = p.plan_view(steps=700, columns=("split",))
     print(f"{name}: heldout share {check(v):.3f}; epoch rows {v.epoch_samples}")
 
@@ -73,6 +73,6 @@ rare = rng.random(len(keys)) < 0.01
 ann.from_table({"path": keys, "objects": [("rare,common" if r else "common") for r in rare]}, on="path",
                columns={"objects": fb.Tags()})
 ann.commit()
-p = fb.Pipeline(fb.Plan(ds, batch=64, weights=fb.RepeatFactor("objects", thresh=0.1))).image(size=224)
+p = fb.Pipeline(fb.Plan(ds, batch=64, weights=fb.RepeatFactor("objects", thresh=0.1))).image().transform(fb.RandomResizedCrop(224), fb.HFlip())
 v = p.plan_view(steps=200)
 print(f"RepeatFactor(objects, 0.1): rare-tag rows {100 * rare[v.samples['row']].mean():.1f}% of samples (stored: {100 * rare.mean():.1f}%)")

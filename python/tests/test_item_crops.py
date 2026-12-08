@@ -44,19 +44,19 @@ def landed(img):
     return float((m * xx).sum() / m.sum()) + 0.5, float((m * yy).sum() / m.sum()) + 0.5
 
 
-@pytest.mark.parametrize("mode,resize", [(fb.Crop.RANDOM_RESIZED, fb.Resize.GPU), (fb.Crop.SHORT_EDGE, fb.Resize.GPU),
-                                         (fb.Crop.CENTER, fb.Resize.GPU), (fb.Crop.RANDOM_RESIZED, fb.Resize.CPU),
-                                         (fb.Crop.CENTER, fb.Resize.CPU)])
+@pytest.mark.parametrize("mode,resize", [(fb.Crop.RANDOM_RESIZED, fb.ResizeOn.GPU), (fb.Crop.SHORT_EDGE, fb.ResizeOn.GPU),
+                                         (fb.Crop.CENTER, fb.ResizeOn.GPU), (fb.Crop.RANDOM_RESIZED, fb.ResizeOn.CPU),
+                                         (fb.Crop.CENTER, fb.ResizeOn.CPU)])
 def test_square_lands_where_crop_points_says(ds, mode, resize):
-    """(PNG items: resize=fb.Resize.CPU decodes lossless images whole on the decode threads, as the GPU path.)"""
+    """(PNG items: resize_on=fb.ResizeOn.CPU decodes lossless images whole on the decode threads, as the GPU path.)"""
     uri, centres = ds
     p = fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=8, seed=5))
     if mode is fb.Crop.RANDOM_RESIZED:
-        p = p.image(size=96, scale=(0.5, 1.0), flip=True, resize=resize)
+        p = p.image(resize_on=resize).transform(fb.RandomResizedCrop(96, scale=(0.5, 1.0)), fb.HFlip())
     elif mode is fb.Crop.SHORT_EDGE:
-        p = p.image(crop=fb.Crop.SHORT_EDGE, short_edge=(120, 140), max_size=200, size_divisibility=32, flip=True)
+        p = p.image().transform(fb.ResizeShortestEdge((120, 140), max_size=200, divisibility=32), fb.HFlip())
     else:
-        p = p.image(size=96, crop=fb.Crop.CENTER, crop_resize=112, resize=resize)
+        p = p.image(resize_on=resize).transform(fb.Resize(112), fb.CenterCrop(96))
     it = iter(p.to_torch("cuda:0"))
     errs, flips = [], 0
     for k, (_, b) in enumerate(it):
@@ -82,7 +82,7 @@ def test_square_lands_where_crop_points_says(ds, mode, resize):
         assert flips > 0  # (the flipped items were checked too)
 
 
-@pytest.mark.parametrize("resize", [fb.Resize.GPU, fb.Resize.CPU])
+@pytest.mark.parametrize("resize", [fb.ResizeOn.GPU, fb.ResizeOn.CPU])
 def test_bicubic_matches_pil(tmp_path, resize):
     """interpolation=fb.Interpolation.BICUBIC: each item == PIL's antialiased bicubic resize of its crop (the crop
     the batch reports), to within rounding; bilinear differs more."""
@@ -98,8 +98,7 @@ def test_bicubic_matches_pil(tmp_path, resize):
     fb.index.table(str(tmp_path), rows, files={"image": fb.index.File()})
     errs = {}
     for interp in (fb.Interpolation.BICUBIC, fb.Interpolation.BILINEAR):
-        p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), batch=8, seed=2)).image(
-            size=96, scale=(0.3, 1.0), flip=False, resize=resize, interpolation=interp, dct_scaling=False)
+        p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), batch=8, seed=2)).image(dct_scaling=False, resize_on=resize).transform(fb.RandomResizedCrop(96, scale=(0.3, 1.0), interpolation=interp))
         it = iter(p.to_torch("cuda:0"))
         _, b = next(it)
         it.close()
@@ -144,7 +143,7 @@ def test_area_reference_is_opencv_inter_area():
         assert np.abs(np.rint(_area(img, (0, 0, 211, 157), size, False)) - ref).max() <= 1
 
 
-@pytest.mark.parametrize("resize", [fb.Resize.GPU, fb.Resize.CPU])
+@pytest.mark.parametrize("resize", [fb.ResizeOn.GPU, fb.ResizeOn.CPU])
 @pytest.mark.parametrize("crop", [fb.Crop.RANDOM_RESIZED, fb.Crop.NONE])
 def test_area_matches_the_reference(tmp_path, resize, crop):
     """interpolation=fb.Interpolation.AREA: each item == the area average of the crop the batch reports, flipped
@@ -158,9 +157,10 @@ def test_area_matches_the_reference(tmp_path, resize, crop):
         PIL.fromarray(im).save(p)
         rows.append({"image": str(p), "label": 0, "width": w, "height": h})
     fb.index.table(str(tmp_path), rows, files={"image": fb.index.File()})
-    kw = {"scale": (0.3, 1.0), "flip": True} if crop is fb.Crop.RANDOM_RESIZED else {"letterbox": True}
-    p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), batch=8, seed=2)).image(
-        size=96, crop=crop, resize=resize, interpolation=fb.Interpolation.AREA, dct_scaling=False, **kw)
+    area = fb.Interpolation.AREA
+    ops = ([fb.RandomResizedCrop(96, scale=(0.3, 1.0), interpolation=area), fb.HFlip()]
+           if crop is fb.Crop.RANDOM_RESIZED else [fb.Resize((96, 96), fit=fb.Fit.CONTAIN, interpolation=area)])
+    p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), batch=8, seed=2)).image(resize_on=resize, dct_scaling=False).transform(*ops)
     it = iter(p.to_torch("cuda:0"))
     _, b = next(it)
     it.close()

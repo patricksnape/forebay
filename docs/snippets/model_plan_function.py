@@ -11,7 +11,11 @@ def step_rows(
     start: int | None = None,
 ) -> list[list[int]]:
     """The rows of each of `steps` steps from `start`, planned: nothing is read or decoded."""
-    pipe = forebay.Pipeline(forebay.Plan(ds, batch=batch, seed=seed, rank=rank)).image(size=64)
+    pipe = (
+        forebay.Pipeline(forebay.Plan(ds, batch=batch, seed=seed, rank=rank))
+        .image()
+        .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
+    )
     s = pipe.plan_view(steps=steps, start=start).samples
     return [s["row"][s["step"] == t].tolist() for t in range(s["step"].min(), s["step"].max() + 1)]
 

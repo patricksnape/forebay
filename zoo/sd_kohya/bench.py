@@ -61,7 +61,7 @@ def collate(items):
 
 
 def canonical(workers):
-    a = forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=1)).image().attributes()
+    a = forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=1)).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip()).attributes()
     kid = L.kohya_buckets(a.values)
     reps = [L.REPEATS[a.names["subset"][c]] for c in a.values["subset"]]
     paths = _bench.source_paths(uri)
@@ -92,11 +92,11 @@ def forebay_run(pipe):
 
 if __name__ == "__main__":
     w, _ = _bench.best_workers(canonical, options=(4, 8, 12), batches=30, warm=5)
-    pipe = L.pipeline(uri, B).augment(forebay.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)))
+    pipe = L.pipeline(uri, B).transform(forebay.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)))
     # Primed + tuned: the images in read order at the buckets' resolution (headroom for the crops);
     # captions and annotation sets come along.
     bk = _bench.primed(L.pipeline(uri, B), os.path.join(os.path.dirname(os.path.abspath(uri)), "kohya-lvis-baked"))
-    bk = bk.augment(forebay.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)))
+    bk = bk.transform(forebay.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)))
     _bench.compare("sd_kohya", {f"kohya dataset (workers {w})": lambda: canonical(w),
                                 "forebay as-is (JPEGs in place)": forebay_run(pipe),
                                 "forebay primed + tuned": forebay_run(bk)}, batches=60, warm=8)

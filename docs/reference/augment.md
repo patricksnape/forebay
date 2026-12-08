@@ -1,4 +1,20 @@
-# Augmentation
+# Transforms
+
+The transforms [`Pipeline.transform`][forebay.Pipeline.transform] takes, in the order a chain uses them. The
+sizing transforms open a chain over images; [`forebay.sizing`](#forebay.sizing) lists the chains the image
+decoder runs.
+
+::: forebay.sizing
+    options:
+      members: false
+
+::: forebay.Resize
+
+::: forebay.CenterCrop
+
+::: forebay.RandomResizedCrop
+
+::: forebay.ResizeShortestEdge
 
 ::: forebay.HFlip
 

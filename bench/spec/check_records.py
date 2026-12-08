@@ -98,7 +98,7 @@ def take(p, n):
 
 def images(uri):
     return take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, shuffle=fb.Shuffle.NONE))
-                .image(128, crop=fb.Crop.CENTER, crop_resize=146).to_torch("cuda:0"), 8)
+                .image().transform(fb.Resize(146), fb.CenterCrop(128)).to_torch("cuda:0"), 8)
 
 
 ref, rec = images(lance_uri), images(root)

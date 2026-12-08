@@ -20,4 +20,6 @@ def pipeline(
         epoch_size=epoch_batches * batch,
         window=forebay.Window(reuse=8, pool_mb=256, block_mb=16),
     )
-    return forebay.Pipeline(plan).image(size=size)
+    return (
+        forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(size), forebay.HFlip())
+    )

@@ -12,7 +12,7 @@ BUCKETS = [(160, 224), (192, 192), (224, 160)]
 
 def pipe(**plan):
     return (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=32, seed=2, **plan))
-            .image(192, crop=fb.Crop.NONE, letterbox=True, buckets=BUCKETS).to_torch("cuda:0"))
+            .image(buckets=BUCKETS).transform(fb.Resize(None, fit=fb.Fit.CONTAIN)).to_torch("cuda:0"))
 
 
 p = pipe()
@@ -41,7 +41,7 @@ print(f"40 batches: buckets {sorted(seen)}, shapes per bucket, rows == plan_view
       f"letterbox black share {np.mean(black):.3f}")
 pp = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=32, seed=2, weights=fb.Mixture("label", repeat={0: 4}),
                           window=fb.Window(reuse=4, pool_mb=64, block_mb=4)))
-      .image(192, buckets=BUCKETS).to_torch("cuda:0", tuning=fb.Tuning(image=fb.tuning.Image(gpu_pool_mb=512))))
+      .image(buckets=BUCKETS).transform(fb.RandomResizedCrop(None), fb.HFlip()).to_torch("cuda:0", tuning=fb.Tuning(image=fb.tuning.Image(gpu_pool_mb=512))))
 for i, (_, b) in enumerate(pp):
     h, w = BUCKETS[b["bucket"]]
     assert tuple(b["image"].shape[2:]) == (h, w)

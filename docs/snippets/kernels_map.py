@@ -22,7 +22,8 @@ def batch_mean(batch: forebay.Batch) -> forebay.Batch:
 
 pipe = (
     forebay.Pipeline(plan)
-    .image(size=64, crop=forebay.Crop.CENTER)
+    .image()
+    .transform(forebay.Resize(73), forebay.CenterCrop(64))
     .map(add_stats)
     .map(batch_mean, overlap=False)  # the flag applies to all map stages: both run inline
     .to_torch("cuda:0")

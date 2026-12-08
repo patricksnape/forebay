@@ -7,7 +7,8 @@ BUCKETS = [(64, 128), (96, 96), (128, 64)]  # (h, w) output shapes
 
 pipe = (
     forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0))
-    .image(size=96, crop=forebay.Crop.COVER, buckets=BUCKETS)
+    .image(buckets=BUCKETS)
+    .transform(forebay.Resize(None, fit=forebay.Fit.COVER), forebay.HFlip())
     .to_torch("cuda:0")
 )
 shapes = Counter()
@@ -21,7 +22,8 @@ print("batches per shape over 24 steps:", dict(shapes))
 n = forebay.attributes(ds).rows
 pipe = (
     forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0))
-    .image(size=96, crop=forebay.Crop.COVER, buckets=BUCKETS, bucket_of=[i % 3 for i in range(n)])
+    .image(buckets=BUCKETS, bucket_of=[i % 3 for i in range(n)])
+    .transform(forebay.Resize(None, fit=forebay.Fit.COVER), forebay.HFlip())
     .to_torch("cuda:0")
 )
 for step, batch in pipe:
@@ -31,7 +33,10 @@ for step, batch in pipe:
 # For detection: draw the short side per image, cap the long side, and pad onto one canvas per step.
 pipe = (
     forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0))
-    .image(crop=forebay.Crop.SHORT_EDGE, short_edge=(96, 128), max_size=192, size_divisibility=32)
+    .image()
+    .transform(
+        forebay.ResizeShortestEdge((96, 128), max_size=192, divisibility=32), forebay.HFlip()
+    )
     .to_torch("cuda:0")
 )
 for step, batch in pipe:

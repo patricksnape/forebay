@@ -99,11 +99,12 @@ def pipeline(
     u, table = units(meta)
     p = (
         forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=batch, seed=seed))
-        .image(size=size, clips=forebay.Clips(1, table))
+        .image(clips=forebay.Clips(1, table))
+        .transform(forebay.Resize((size, size)))
         .map(Landmarks(u["lmk"], size))
     )
     ops = (GEO if augment else ()) + (TEXTURE if augment and texture else (NORM,))
-    p = p.augment(*ops, columns=("image",), targets={"lmk": forebay.Role.POINTS_INDEX})
+    p = p.transform(*ops, columns=("image",), targets={"lmk": forebay.Role.POINTS_INDEX})
     if labels:
         p = p.heatmaps(HEATMAPS)
     if contours:

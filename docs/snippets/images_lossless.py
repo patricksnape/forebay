@@ -25,7 +25,8 @@ plan = forebay.Plan(ds, batch=16, seed=0, shuffle=forebay.Shuffle.NONE)
 for column, fmt in (("fbzc", forebay.ImageFormat.FBZC), ("png", forebay.ImageFormat.AUTO)):
     pipe = (
         forebay.Pipeline(plan)
-        .image(column=column, size=64, crop=forebay.Crop.NONE, format=fmt)
+        .image(column=column, format=fmt)
+        .transform(forebay.Resize((64, 64)), columns=[column])
         .to_torch("cuda:0")
     )
     for step, batch in pipe:

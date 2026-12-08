@@ -11,7 +11,11 @@ ds = forebay.Dataset("data/ds")  # 256 rows
 
 def planned(steps: int, batch: int = 64, **plan: Any) -> dict[str, NDArray]:
     """The planned samples of the first `steps` steps, as numpy columns."""
-    pipe = forebay.Pipeline(forebay.Plan(ds, batch=batch, seed=0, **plan)).image(size=32)
+    pipe = (
+        forebay.Pipeline(forebay.Plan(ds, batch=batch, seed=0, **plan))
+        .image()
+        .transform(forebay.RandomResizedCrop(32), forebay.HFlip())
+    )
     return pipe.plan_view(steps=steps).samples
 
 

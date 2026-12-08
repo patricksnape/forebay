@@ -90,7 +90,7 @@ def _rank_main(a: argparse.Namespace) -> None:
                 forebay.host.limits(cores=cores)
             rank = (K, node) if a.mode == "devices" else (N, a.rank)
             p = (forebay.Pipeline(forebay.Plan(forebay.Dataset(a.index), batch=a.batch, seed=0, rank=rank))
-                 .image(size=a.res, scale=(0.08, 1.0), jpeg=forebay.Jpeg(a.jpeg)))
+                 .image(jpeg=forebay.Jpeg(a.jpeg)).transform(forebay.RandomResizedCrop(a.res, scale=(0.08, 1.0)), forebay.HFlip()))
             if a.loader == "forebay_primed":
                 from forebay.priming import primed_pipeline
 
@@ -366,7 +366,7 @@ def check(a: argparse.Namespace) -> int:
     plan = forebay.Plan(forebay.Dataset(a.index), batch=a.batch, seed=0)
 
     def view(n, r, steps):
-        p = forebay.Pipeline(dataclasses.replace(plan, rank=(n, r))).image(size=64)
+        p = forebay.Pipeline(dataclasses.replace(plan, rank=(n, r))).image().transform(forebay.RandomResizedCrop(64), forebay.HFlip())
         sm = p.plan_view(steps=steps).samples
         return [sm["row"][sm["step"] == s].tolist() for s in range(steps)]
 
@@ -379,7 +379,7 @@ def check(a: argparse.Namespace) -> int:
         ok &= same
 
     def rows(n, r, k, state=None):
-        p = forebay.Pipeline(dataclasses.replace(plan, rank=(n, r))).image(size=32).to_numpy()
+        p = forebay.Pipeline(dataclasses.replace(plan, rank=(n, r))).image().transform(forebay.RandomResizedCrop(32), forebay.HFlip()).to_numpy()
         if state is not None:
             p.load_state_dict(state)
         it = iter(p)

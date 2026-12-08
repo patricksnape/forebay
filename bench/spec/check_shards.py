@@ -36,7 +36,7 @@ print("manifest:", fb.index.shards(root))
 
 def batches(uri, n=8, endpoint=None, **kw):
     p = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), batch=B, shuffle=fb.Shuffle.NONE, seed=0))
-         .image(128, crop=fb.Crop.CENTER, crop_resize=146).to_torch("cuda:0", **kw))
+         .image().transform(fb.Resize(146), fb.CenterCrop(128)).to_torch("cuda:0", **kw))
     out = []
     for i, (_, b) in enumerate(p):
         out.append((b["image"].cpu(), b["label"].cpu(), b["row"].tolist()))

@@ -6,7 +6,12 @@ plan = forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0)
 
 
 def make() -> forebay.Pipeline:
-    return forebay.Pipeline(plan).image(size=64).to_torch("cuda:0")
+    return (
+        forebay.Pipeline(plan)
+        .image()
+        .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
+        .to_torch("cuda:0")
+    )
 
 
 def rows(pipe: Iterable[tuple[int, forebay.Batch]], n: int) -> list[list[int]]:

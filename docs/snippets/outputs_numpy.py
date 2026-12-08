@@ -2,7 +2,12 @@ import forebay
 
 plan = forebay.Plan(forebay.Dataset("data/ds"), batch=16, seed=0, shuffle=forebay.Shuffle.NONE)
 # No torch and no JAX are needed.
-pipe = forebay.Pipeline(plan).image(size=128, crop=forebay.Crop.CENTER).to_numpy(0)
+pipe = (
+    forebay.Pipeline(plan)
+    .image()
+    .transform(forebay.Resize(146), forebay.CenterCrop(128))
+    .to_numpy(0)
+)
 
 for step, batch in pipe:
     img = batch["image"]  # numpy uint8 [16, 3, 128, 128], copied to the host

@@ -4,9 +4,15 @@ import forebay
 n = forebay.build_pack("data/images", "data/ing_pack")
 print(n, "images packed")
 
-pipe = forebay.Pipeline(
-    forebay.Plan(forebay.Pack("data/ing_pack"), batch=32, seed=0, shuffle=forebay.Shuffle.GLOBAL)
-).image(size=64)
+pipe = (
+    forebay.Pipeline(
+        forebay.Plan(
+            forebay.Pack("data/ing_pack"), batch=32, seed=0, shuffle=forebay.Shuffle.GLOBAL
+        )
+    )
+    .image()
+    .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
+)
 view = pipe.plan_view(steps=4)  # what the first 4 steps read, without IO or a GPU
 (row,) = view.sql("SELECT SUM(gets) AS gets, SUM(fetched) / 1e6 AS mb FROM steps")
 print(f"{round(row['gets'])} reads, {row['mb']:.2f} MB for 4 steps of 32 images")

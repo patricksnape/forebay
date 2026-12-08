@@ -63,23 +63,23 @@ correspondence is:
 forebay's image ops run on the GPU, on the whole batch, after decode; the crop runs during decode. The
 table maps the common ones. "Same" means that the op's docstring states those semantics, and that the op is
 checked against the library's own functional implementation. `forebay.augment.reference` is the oracle that
-the fused path must match ([Augmentation](https://forebay.readthedocs.io/en/latest/guides/augment/#the-op-catalogue)). "Closest" means a comparable op
+the fused path must match ([Transforms](https://forebay.readthedocs.io/en/latest/guides/augment/#the-op-catalogue)). "Closest" means a comparable op
 that was not compared parameter by parameter. The draws always come from forebay, not from the library's
 RNG. The parameters are in the [API reference](https://forebay.readthedocs.io/en/latest/reference/augment/).
 
 | from | forebay | exactness |
 |---|---|---|
-| torchvision `RandomResizedCrop(size, scale, ratio)` | `.image(size=, scale=, ratio=)` (default `crop=forebay.Crop.RANDOM_RESIZED`) | same distribution of boxes; forebay's footprint-averaged bilinear resample (or `interpolation=forebay.Interpolation.BICUBIC`, PIL's antialiased bicubic) |
-| `Resize(n)` + `CenterCrop(m)` | `.image(size=m, crop=forebay.Crop.CENTER, crop_resize=n)` | same region, up to rounding: forebay centres the crop exactly, while torchvision rounds the resized size and the crop offset to whole pixels, so the two crops can sit up to half an output pixel apart; the default `crop_resize` is `size * 8 / 7` (timm's `crop_pct` 0.875) |
-| `Resize((h, w))` | `.image(size=(h, w), crop=forebay.Crop.NONE)` | squashes; `letterbox=True` keeps the aspect with black bars |
-| `RandomHorizontalFlip`, `RandomVerticalFlip` | `forebay.HFlip`, `forebay.VFlip` (the image lane's `flip=True` is the horizontal flip of `RANDOM_RESIZED`) | same |
+| torchvision `RandomResizedCrop(size, scale, ratio)` | `forebay.RandomResizedCrop(size, scale, ratio)` | same distribution of boxes; forebay's footprint-averaged bilinear resample (or `interpolation=forebay.Interpolation.BICUBIC`, PIL's antialiased bicubic) |
+| `Resize(n)` + `CenterCrop(m)` | `forebay.Resize(n)`, `forebay.CenterCrop(m)` | same region, up to rounding: forebay centres the crop exactly, while torchvision rounds the resized size and the crop offset to whole pixels, so the two crops can sit up to half an output pixel apart |
+| `Resize((h, w))` | `forebay.Resize((h, w))` | squashes; `fit=forebay.Fit.CONTAIN` keeps the aspect with black bars |
+| `RandomHorizontalFlip`, `RandomVerticalFlip` | `forebay.HFlip`, `forebay.VFlip` (an `HFlip` right after a `RandomResizedCrop` runs in the decoder) | same |
 | `ColorJitter` | `forebay.ColorJitter` | same as v2 on tensors (functional arithmetic, per-sample random order); v1 on PIL images rounds each step to whole levels, about one level away |
 | `RandomGrayscale` | `forebay.RandomGrayscale` | same |
 | `GaussianBlur` | `forebay.GaussianBlur` | same |
 | `RandomAffine`, `RandomRotation` | `forebay.RandomAffine` (rotation, translation, scale, shear) | same (uniform) |
 | `Normalize` | `forebay.Normalize` (`bgr=True` writes BGR) | same |
 | `RandomErasing` | `forebay.RandomErasing` | same (timm's `const` / `rand` / `pixel` modes) |
-| `ToTensor`, `ConvertImageDtype` | automatic: `.augment` writes `float32` in `[0, 1]` (or the `Normalize` range); `dtype=torch.bfloat16` | |
+| `ToTensor`, `ConvertImageDtype` | automatic: `.transform` writes `float32` in `[0, 1]` (or the `Normalize` range); `dtype=torch.bfloat16` | |
 | v2 `MixUp`, `CutMix` | `.mixup(forebay.Mixup(...))` | timm's `Mixup` semantics (Beta draws, soft `batch["target"]`), not v2's `MixUp` / `CutMix` classes; the local batch must be even |
 | `RandomAdjustSharpness`, `RandomPosterize`, `RandomSolarize`, `RandomEqualize`, `RandomAutocontrast` | only inside `forebay.RandAugment`'s timm op set | not standalone |
 | `RandAugment` (torchvision) | `forebay.RandAugment` | timm's `rand-m9-mstd0.5-inc1`, not torchvision's op set |
@@ -88,9 +88,9 @@ RNG. The parameters are in the [API reference](https://forebay.readthedocs.io/en
 | `Lambda`, custom `nn.Module` transform | `.map` (batch, torch) or `.kernel` (Triton) | [Custom kernels and .map](https://forebay.readthedocs.io/en/latest/guides/kernels/) |
 | timm `RandAugment('rand-m9-mstd0.5-inc1')` | `forebay.RandAugment(m=9, mstd=0.5)` | same, except bilinear only (timm picks bilinear or bicubic per op) |
 | timm `RandomErasing(mode='pixel')`, `Mixup` / `CutMix` | `forebay.RandomErasing(mode=forebay.EraseMode.PIXEL)`, `forebay.Mixup(...)` | same |
-| timm `Resize(crop_pct)` + `CenterCrop` (eval) | `crop=forebay.Crop.CENTER` | same region, up to the rounding above |
+| timm `Resize(crop_pct)` + `CenterCrop` (eval) | `forebay.Resize(int(size / crop_pct))`, `forebay.CenterCrop(size)` | same region, up to the rounding above |
 | albumentations `HorizontalFlip`, `VerticalFlip`, `Affine` / `ShiftScaleRotate`, `ColorJitter`, `ToGray`, `GaussianBlur`, `Blur`, `RandomGamma`, `GaussNoise`, `CoarseDropout`, `Normalize` | `HFlip`, `VFlip`, `RandomAffine`, `ColorJitter`, `RandomGrayscale`, `GaussianBlur`, `BoxBlur`, `RandomGamma`, `RandomNoise`, `Occlude`, `Normalize` | closest, per op; `Blur` / `BoxBlur` reflect-101 as OpenCV |
-| albumentations masks, bboxes, keypoints (`additional_targets`) | `Pipeline.geometric` / `.augment(targets={col: forebay.Role...})` | masks (nearest), boxes, points, depth, flow and camera matrices follow the geometry by role |
+| albumentations masks, bboxes, keypoints (`additional_targets`) | `Pipeline.geometric` / `.transform(targets={col: forebay.Role...})` | masks (nearest), boxes, points, depth, flow and camera matrices follow the geometry by role |
 | albumentations anything else (`CLAHE`, `GridDistortion`, `MotionBlur`, `ImageCompression`, `RandomBrightnessContrast`, ...) | none | `ColorJitter(brightness=, contrast=)` is the nearest to `RandomBrightnessContrast`; the rest are a kernel or `.map` |
 
 Ops apply in one fixed order: geometric, `RandAugment`, colour, blur, noise, `Normalize`, erasing and

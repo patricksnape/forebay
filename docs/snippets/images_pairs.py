@@ -4,8 +4,10 @@ import forebay
 plan = forebay.Plan(forebay.Dataset("data/sized"), batch=8, seed=0)
 pipe = (
     forebay.Pipeline(plan)
-    .image(column="image", size=96)
-    .image(column="other", size=96, crop=forebay.Crop.NONE)  # each lane has its own crop mode
+    .image(column="image")
+    .transform(forebay.RandomResizedCrop(96), forebay.HFlip())
+    .image(column="other")
+    .transform(forebay.Resize((96, 96)), columns=["other"])  # each lane has its own crop mode
     .to_torch("cuda:0")
 )
 for step, batch in pipe:
@@ -22,8 +24,10 @@ for step, batch in pipe:
 # the same crop and the same flip.
 pipe = (
     forebay.Pipeline(plan)
-    .image(column="image", size=96)
-    .image(column="same", size=96)
+    .image(column="image")
+    .transform(forebay.RandomResizedCrop(96), forebay.HFlip())
+    .image(column="same")
+    .transform(forebay.RandomResizedCrop(96), forebay.HFlip(), columns=["same"])
     .to_torch("cuda:0")
 )
 for step, batch in pipe:

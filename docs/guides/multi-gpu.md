@@ -19,8 +19,8 @@ size, rank, local = dist.get_world_size(), dist.get_rank(), int(os.environ["LOCA
 torch.cuda.set_device(local)
 
 plan = forebay.Plan(forebay.Dataset("s3://bucket/train"), batch=256, seed=0, rank=(size, rank))   # 256 is global: 64 per rank
-pipe = (forebay.Pipeline(plan).image(size=224)
-        .augment(forebay.HFlip(0.5), forebay.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)))
+pipe = (forebay.Pipeline(plan).image()
+        .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.HFlip(0.5), forebay.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)))
         .to_torch(local))
 for step, batch in pipe:
     ...        # batch["image"]: [64, 3, 224, 224] on this rank's GPU
@@ -84,7 +84,7 @@ machine this layout delivered 6 to 12 % less than one pinned process per GPU, an
 about 0.5 GB, per extra GPU ([measured](../concepts/performance.md#measured-on-4-a100s)).
 
 ```python
-pipe = forebay.Pipeline(forebay.Plan(ds, batch=256, seed=0)).image(size=224).to_torch([0, 1, 2, 3])
+pipe = forebay.Pipeline(forebay.Plan(ds, batch=256, seed=0)).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip()).to_torch([0, 1, 2, 3])
 for step, batches in pipe:            # batches[i]["image"] is [64, 3, 224, 224] on cuda:i
     ...
 ```
@@ -96,7 +96,7 @@ Combined with torchrun, a plan rank of `(nproc, r)` and a list of `n` devices gi
 
 The sequence of global batches does not depend on the world size. The same run on 1, 2 or 4 GPUs
 therefore sees the same data per step. A per-sample augmentation is keyed by the sample's global position,
-so it is the same too ([Augmentation](augment.md)).
+so it is the same too ([Transforms](augment.md)).
 
 One GPU is enough to show this. The example prints the plans of each rank, the union of their slices, the
 divisibility check, a device list and a resume on another world size. Both entries of the device list are

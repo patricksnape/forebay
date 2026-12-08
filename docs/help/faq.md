@@ -50,9 +50,9 @@ with `to_numpy()` or `to_torch("cpu")` and run decode, augmentation and every la
 
 ## Common errors
 
-### `TypeError: Pipeline.image(resize=): strings are not accepted, pass forebay.Resize.CPU (got 'cpu')`
+### `TypeError: Pipeline.image(resize_on=): strings are not accepted, pass forebay.ResizeOn.CPU (got 'cpu')`
 
-Option arguments are enum members such as `forebay.Shuffle.GLOBAL`, `forebay.Resize.CPU` and
+Option arguments are enum members such as `forebay.Shuffle.GLOBAL`, `forebay.ResizeOn.CPU` and
 `forebay.Jpeg.GPU`, never strings. The error names the argument and a valid member. For example,
 `Plan(shuffle='window')` says `strings are not accepted, expected forebay.Shuffle.GLOBAL,
 forebay.Shuffle.NONE, forebay.Runs, forebay.Blocks`. The [options reference](../reference/options.md) lists
@@ -81,7 +81,7 @@ The lane writes each batch into a pooled buffer and cannot reuse a buffer you st
 appends `batch["image"]` to a list, a replay buffer or a logger keeps the pool's buffers. When it holds all
 of them, the lane has none to write into. Call `.clone()` on what you keep, or raise `max_batches_out` by
 the number of batches you keep ([Memory and caching](../concepts/memory.md#what-holding-batches-costs)).
-The output of a stage such as `.augment` or `.map` is not pooled, so keeping it does not stall.
+The output of a stage such as `.transform` or `.map` is not pooled, so keeping it does not stall.
 
 A different 30 s message, `forebay image lane: waited 30 s for step N: IO has dispatched steps < M ...`,
 means a read or decode is not finishing. The line also prints the state of the read arena and of the IO
@@ -96,7 +96,7 @@ against the current directory. Indexing `data/images/cat/001.jpg` into `data/tra
 `data/train_ds/data/images/cat/001.jpg`. When the files live elsewhere, pass absolute paths (from
 `os.path.abspath`) or URIs, as the [training example](../examples/train.md) does.
 
-### `RuntimeError: forebay: Pipeline.image(resize=forebay.Resize.GPU) needs a CUDA device, and this pipeline runs on the CPU ...`
+### `RuntimeError: forebay: Pipeline.image(resize_on=forebay.ResizeOn.GPU) needs a CUDA device, and this pipeline runs on the CPU ...`
 
 A pipeline runs on the CPU when it ends in `to_numpy()` or `to_torch("cpu")`, or has no `to_*()` call. A
 GPU-only option on such a pipeline raises an error that names the option and the way out. forebay never

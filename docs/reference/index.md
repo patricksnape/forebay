@@ -7,7 +7,7 @@ Everything public is under `import forebay`. The pages group the API by job.
 | [Pipeline](pipeline.md) | `forebay.Pipeline`, its lanes (`.image`, `.video`, `.audio`, `.patches`, `.tensor`), stages and outputs |
 | [Data](data.md) | datasets, packs, unit tables, blobs, kinds, annotations, indexing tools |
 | [Plan and sampling](plan.md) | `forebay.Plan`, shuffle modes, balance, mixtures, rules |
-| [Augmentation](augment.md) | geometric and photometric ops, RandAugment, Mixup, Mosaic, heatmaps, clips |
+| [Transforms](augment.md) | sizing transforms, geometric and photometric ops, RandAugment, Mixup, Mosaic, heatmaps, clips |
 | [Text](text.md) | tokenizer and caption ops |
 | [Prime and tuning](priming.md) | `forebay.prime`, `forebay.prime_for`, `forebay.Tuning`, `forebay.tune` |
 | [Lance datasets](lance.md) | `forebay.lance`: indexing a Lance dataset in place (pylance) |

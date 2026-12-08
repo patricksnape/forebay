@@ -188,7 +188,7 @@ def explain(pipe: Pipeline, print_report: bool = True) -> Report:
     """
     st = pipe._state.get("stats")
     if not st or not st["lanes"]:
-        raise RuntimeError("iterate the pipeline for a while (a few hundred clips) before explain()")
+        raise RuntimeError("iterate the pipeline (a few hundred batches of training) before explain()")
     st = _steady(st)
     if pipe._video is not None:
         r = _explain_video(pipe, st)
@@ -219,7 +219,7 @@ def _cpu_paths(pipe: Pipeline) -> list[str]:
     """The GPU paths a CPU pipeline's lanes would take on a CUDA device (for `_cpu_note`)."""
     paths = []
     if pipe._image is not None:
-        paths.append("images resized by the GPU kernel (resize=forebay.Resize.GPU), optionally nvJPEG / the hardware "
+        paths.append("images resized by the GPU kernel (resize_on=forebay.ResizeOn.GPU), optionally nvJPEG / the hardware "
                      "JPEG engine (jpeg=forebay.Jpeg.HARDWARE), nvCOMP for FBZC and a GPU decoded pool "
                      "(forebay.tuning.Image(gpu_pool_mb=))")
     if pipe._video is not None:

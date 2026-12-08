@@ -35,7 +35,7 @@ def test_core_workflow_without_pyarrow(tmp_path):
         ann.commit()
         a = fb.attributes(ds)
         assert list(a["quality"]) == [i / 10 for i in range(6)] and a.names["split"] == ["tr", "va"]
-        pipe = fb.Pipeline(fb.Plan(ds, batch=2, where="split == 'va'", shuffle=fb.Shuffle.NONE)).image(size=8)
+        pipe = fb.Pipeline(fb.Plan(ds, batch=2, where="split == 'va'", shuffle=fb.Shuffle.NONE)).image().transform(fb.RandomResizedCrop(8), fb.HFlip())
         v = pipe.plan_view(steps=1, columns=["quality"])
         assert sorted(v.samples["row"].tolist()) == [4, 5]
         u = union(f"{{root}}/u", [f"{{root}}/a", f"{{root}}/b"], names=["a", "b"])

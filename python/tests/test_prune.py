@@ -55,6 +55,6 @@ def test_prune_deletes_media_only_old_versions_used(tmp_path):
     assert sorted(os.listdir(os.path.join(out, "data"))) == second
     assert not os.path.exists(os.path.join(out, "_forebay", "prime"))  # (the finished prime's working files)
     assert all(os.path.exists(p) for p in paths)
-    pipe = forebay.Pipeline(forebay.Plan(primed, batch=6, shuffle=forebay.Shuffle.NONE)).image(size=8).to_numpy()
+    pipe = forebay.Pipeline(forebay.Plan(primed, batch=6, shuffle=forebay.Shuffle.NONE)).image().transform(forebay.RandomResizedCrop(8), forebay.HFlip()).to_numpy()
     _, b = next(iter(pipe.epoch(0)))
     assert b["failures"] == 0 and b["skipped"] == 0

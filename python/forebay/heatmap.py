@@ -3,7 +3,7 @@
 Runs on the GPU after the geometric augmentation, reading the transformed points where they are.
 
 ```python
-pipe.augment(forebay.HFlip(0.5, pairs=FLIP), forebay.RandomAffine(...), targets={"lmk": forebay.Role.POINTS_INDEX})
+pipe.transform(forebay.HFlip(0.5, pairs=FLIP), forebay.RandomAffine(...), targets={"lmk": forebay.Role.POINTS_INDEX})
     .heatmaps(forebay.Heatmaps(sigma=1.5, stride=4, coords=forebay.Coords.INDEX))
 # batch["heatmap"] float32 [B, K, H / 4, W / 4]
 ```

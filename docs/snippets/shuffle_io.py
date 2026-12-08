@@ -12,7 +12,11 @@ orders = {
 }
 print(f"{'plan':20} {'reads':>6} {'MB read':>8}")
 for name, kw in orders.items():
-    pipe = forebay.Pipeline(forebay.Plan(src, batch=32, seed=0, **kw)).image(size=128)
+    pipe = (
+        forebay.Pipeline(forebay.Plan(src, batch=32, seed=0, **kw))
+        .image()
+        .transform(forebay.RandomResizedCrop(128), forebay.HFlip())
+    )
     view = pipe.plan_view(steps=8)  # what the first 8 steps read, with no IO and no GPU
     (row,) = view.sql("SELECT SUM(gets) AS gets, SUM(fetched) / 1e6 AS mb FROM steps")
     print(f"{name:20} {round(row['gets']):6d} {row['mb']:8.2f}")

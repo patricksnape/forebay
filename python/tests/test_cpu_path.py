@@ -39,8 +39,8 @@ def root(tmp_path_factory):
     return out
 
 
-def _pipe(root, batch=8, **kw):
-    return fb.Pipeline(fb.Plan(fb.Dataset(root), batch=batch, seed=3)).image(size=48, **kw)
+def _pipe(root, batch=8, ops=(fb.RandomResizedCrop(48), fb.HFlip()), **kw):
+    return fb.Pipeline(fb.Plan(fb.Dataset(root), batch=batch, seed=3)).image(**kw).transform(*ops)
 
 
 def _take(p, n=3):
@@ -67,7 +67,7 @@ def test_default_is_host_numpy_without_cuda_or_torch(root):
         import sys
         import numpy as np
         import forebay as fb
-        p = fb.Pipeline(fb.Plan(fb.Dataset({root!r}), batch=8, seed=3)).image(size=48)
+        p = fb.Pipeline(fb.Plan(fb.Dataset({root!r}), batch=8, seed=3)).image().transform(fb.RandomResizedCrop(48), fb.HFlip())
         it = iter(p)
         _, b = next(it)
         x = b["image"]
@@ -167,7 +167,7 @@ def test_host_tensor_dlpack_and_buffer(root):
 
 def test_gpu_only_options_raise_on_cpu(root):
     cases = [
-        (dict(resize=fb.Resize.GPU), "resize=forebay.Resize.GPU"),
+        (dict(resize_on=fb.ResizeOn.GPU), "resize_on=forebay.ResizeOn.GPU"),
         (dict(jpeg=fb.Jpeg.GPU), "jpeg="),
         (dict(jpeg=fb.Jpeg.HARDWARE), "jpeg="),
         (dict(format=fb.ImageFormat.FBZC, decompress=fb.Decompress.GPU), "decompress=forebay.Decompress.GPU"),
@@ -177,7 +177,7 @@ def test_gpu_only_options_raise_on_cpu(root):
             _take(_pipe(root, **kw), 1)
     plan = fb.Plan(fb.Dataset(root), batch=8, seed=3, window=fb.Window())
     with pytest.raises(RuntimeError, match="gpu_pool_mb"):
-        _take(fb.Pipeline(plan).image(size=48).tuned(fb.Tuning(image=fb.tuning.Image(gpu_pool_mb=4096))), 1)
+        _take(fb.Pipeline(plan).image().transform(fb.RandomResizedCrop(48), fb.HFlip()).tuned(fb.Tuning(image=fb.tuning.Image(gpu_pool_mb=4096))), 1)
     # The engine rejects them too (named), never falls back.
     with pytest.raises(RuntimeError, match="resize=\"gpu\""):
         _forebay.ImageLane(root, 8, (48, 48), device=None, resize="gpu")
@@ -201,7 +201,7 @@ def test_cuda_device_without_gpu_raises(root):
     # Asking for a GPU where none is visible is an error, not a silent CPU fallback (and not a panic).
     out = _run(f"""
         import forebay as fb
-        p = fb.Pipeline(fb.Plan(fb.Dataset({root!r}), batch=8, seed=3)).image(size=48).to_dlpack(0)
+        p = fb.Pipeline(fb.Plan(fb.Dataset({root!r}), batch=8, seed=3)).image().transform(fb.RandomResizedCrop(48), fb.HFlip()).to_dlpack(0)
         try:
             next(iter(p))
         except RuntimeError as e:
@@ -237,7 +237,7 @@ def test_cpu_normalize_map(tmp_path):
         mean = np.array([0.485, 0.456, 0.406], np.float32)[:, None, None] * 255
         std = np.array([0.229, 0.224, 0.225], np.float32)[:, None, None] * 255
         pipe = (fb.Pipeline(plan)
-                .image(size=224)
+                .image().transform(fb.RandomResizedCrop(224), fb.HFlip())
                 .map(lambda b: {{**b, "image": (b["image"] - mean) / std}})
                 .to_numpy())
         for step, batch in pipe:
@@ -252,12 +252,12 @@ def test_cpu_normalize_map(tmp_path):
 
 
 @gpu
-@pytest.mark.parametrize("kw", [dict(), dict(crop=fb.Crop.CENTER, crop_resize=56),
-                                dict(interpolation=fb.Interpolation.BICUBIC, flip=True)])
-def test_cpu_lane_equals_gpu_lane_cpu_resize(root, kw):
+@pytest.mark.parametrize("ops", [(fb.RandomResizedCrop(48), fb.HFlip()), (fb.Resize(56), fb.CenterCrop(48)),
+                                 (fb.RandomResizedCrop(48, interpolation=fb.Interpolation.BICUBIC), fb.HFlip())])
+def test_cpu_lane_equals_gpu_lane_cpu_resize(root, ops):
     # Same CPU decode + resize code on both lanes: bit-identical batches (the GPU lane only uploads them).
-    cpu = _take(_pipe(root, **kw), 4)
-    dev = _take(_pipe(root, resize=fb.Resize.CPU, **kw).to_numpy(0), 4)
+    cpu = _take(_pipe(root, ops=ops), 4)
+    dev = _take(_pipe(root, ops=ops, resize_on=fb.ResizeOn.CPU).to_numpy(0), 4)
     for a, b in zip(cpu, dev):
         assert np.array_equal(a["image"], b["image"])
         assert np.array_equal(a["label"], b["label"]) and list(a["row"]) == list(b["row"])
@@ -330,21 +330,23 @@ def clipds(tmp_path_factory):
     return out
 
 
-def _sized(sized, batch=8, **kw):
-    window = fb.Window(reuse=2, block_mb=1) if kw.pop("window", False) else None
-    return fb.Pipeline(fb.Plan(fb.Dataset(sized), batch=batch, seed=4, window=window)).image(**kw)
+def _sized(sized, mode, batch=8, **kw):
+    image_kw, ops = _MODES[mode]
+    window = fb.Window(reuse=2, block_mb=1) if image_kw.get("window") else None
+    kw.update({k: v for k, v in image_kw.items() if k != "window"})
+    return fb.Pipeline(fb.Plan(fb.Dataset(sized), batch=batch, seed=4, window=window)).image(**kw).transform(*ops)
 
 
 _BUCKETS = [(32, 64), (48, 48), (64, 32)]
-#: name -> .image() options of the image-lane modes that pad or vary their output per batch.
+#: name -> .image() + .transform() options of the image-lane modes that pad or vary their output per batch.
 _MODES = {
-    "letterbox": dict(size=48, crop=fb.Crop.NONE, letterbox=True),
-    "center_letterbox": dict(size=48, crop=fb.Crop.CENTER, crop_resize=(56, 56), letterbox=True),
-    "cover_buckets": dict(size=48, crop=fb.Crop.COVER, buckets=_BUCKETS),
-    "short_edge": dict(crop=fb.Crop.SHORT_EDGE, short_edge=(48, 64), max_size=96, size_divisibility=16, flip=True),
+    "letterbox": ({}, (fb.Resize((48, 48), fit=fb.Fit.CONTAIN),)),
+    "center_letterbox": ({}, (fb.Resize((56, 56), fit=fb.Fit.CONTAIN), fb.CenterCrop(48))),
+    "cover_buckets": ({"buckets": _BUCKETS}, (fb.Resize(None, fit=fb.Fit.COVER), fb.HFlip())),
+    "short_edge": ({}, (fb.ResizeShortestEdge((48, 64), max_size=96, divisibility=16), fb.HFlip())),
     # (window plans: each batch's canvas is its largest image, rounded up)
-    "short_edge_window": dict(crop=fb.Crop.SHORT_EDGE, short_edge=(32, 48), max_size=96, size_divisibility=16,
-                              window=True),
+    "short_edge_window": ({"window": True},
+                          (fb.ResizeShortestEdge((32, 48), max_size=96, divisibility=16), fb.HFlip())),
 }
 
 
@@ -355,18 +357,18 @@ def _units():
 
 def _clips(clipds, extra=None, **kw):
     clips = fb.Clips(4, _units(), jitter=(0.1, 0.05), extra=extra)
-    return fb.Pipeline(fb.Plan(fb.Dataset(clipds), batch=3, seed=2)).image(size=(32, 40), clips=clips, **kw)
+    return (fb.Pipeline(fb.Plan(fb.Dataset(clipds), batch=3, seed=2)).image(clips=clips, **kw)
+            .transform(fb.Resize((32, 40))))
 
 
 @pytest.mark.parametrize("mode", list(_MODES))
 def test_image_modes_on_cpu(sized, mode):
-    kw = dict(_MODES[mode])
-    bs = _take(_sized(sized, **kw), 6)
+    bs = _take(_sized(sized, mode), 6)
     for b in bs:
         x = b["image"]
         assert isinstance(x, np.ndarray) and x.dtype == np.uint8 and x.ndim == 4 and x.shape[:2] == (8, 3)
         assert b["failures"] == 0 and x.std() > 0
-    again = _take(_sized(sized, **_MODES[mode]).to_numpy(None, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))), 6)
+    again = _take(_sized(sized, mode).to_numpy(None, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))), 6)
     for a, c in zip(bs, again):
         assert np.array_equal(a["image"], c["image"])  # (deterministic whatever the threads)
     if mode in ("letterbox", "center_letterbox"):
@@ -420,10 +422,9 @@ def test_clips_on_cpu(clipds, extra):
 def test_image_modes_cpu_equals_gpu_cpu_resize_and_close_to_gpu(sized, mode):
     # Bit-identical to the GPU lane with resize=CPU (the same decode-thread layout, then one upload); within the
     # resampling tolerance of the GPU kernel (same crops / canvases / draws; bars and padding agree).
-    kw = _MODES[mode]
-    cpu = _take(_sized(sized, **dict(kw)), 6)
-    dev_cpu = _take(_sized(sized, resize=fb.Resize.CPU, **dict(kw)).to_numpy(0), 6)
-    dev = _take(_sized(sized, **dict(kw)).to_numpy(0), 6)
+    cpu = _take(_sized(sized, mode), 6)
+    dev_cpu = _take(_sized(sized, mode, resize_on=fb.ResizeOn.CPU).to_numpy(0), 6)
+    dev = _take(_sized(sized, mode).to_numpy(0), 6)
     d = []
     for a, b, c in zip(cpu, dev_cpu, dev):
         assert np.array_equal(a["image"], b["image"])
@@ -446,7 +447,7 @@ def test_clips_cpu_equals_gpu_cpu_resize_and_close_to_gpu(clipds, fmt):
     x = (fb.ClipExtra("flow", fb.DType.FLOAT32, (2, 4, 4)) if fmt == "raw"
          else fb.ClipExtra("flowz", fb.DType.FLOAT32, (2, 4, 4), fb.Codec.FBZC))
     cpu = _take(_clips(clipds, x), 4)
-    dev_cpu = _take(_clips(clipds, x, resize=fb.Resize.CPU).to_numpy(0), 4)
+    dev_cpu = _take(_clips(clipds, x, resize_on=fb.ResizeOn.CPU).to_numpy(0), 4)
     dev = _take(_clips(clipds, x).to_numpy(0), 4)
     d = []
     for a, b, c in zip(cpu, dev_cpu, dev):
@@ -466,7 +467,15 @@ def test_explain_reports_the_cpu_path(root):
     r = p.explain(print_report=False)
     it.close()
     f = [x for x in r.findings if x.title == "This pipeline runs on the CPU"]
-    assert len(f) == 1 and "resize=forebay.Resize.GPU" in f[0].why and any(s.startswith("device: the CPU") for s in r.summary)
+    assert len(f) == 1 and "resize_on=forebay.ResizeOn.GPU" in f[0].why and any(s.startswith("device: the CPU") for s in r.summary)
+
+
+def test_explain_after_an_epoch_loop(root):
+    """`for step, batch in pipe.epoch(e)` iterates a copy; stats() and explain() report that epoch."""
+    p = _pipe(root, batch=4)
+    n = sum(1 for _ in p.epoch(0))
+    assert p.stats()["steps"] == n
+    assert any(s.startswith("delivered:") for s in p.explain(print_report=False).summary)
 
 
 def test_stage_threads_size_the_pipelines_own_pool(root):
@@ -480,7 +489,7 @@ def test_stage_threads_size_the_pipelines_own_pool(root):
         return b
 
     def pipe(t):
-        return (_pipe(root, batch=4).augment(fb.HFlip(0.5), fb.ColorJitter(0.4, 0.4, 0.4), fb.Normalize())
+        return (_pipe(root, batch=4).transform(fb.HFlip(0.5), fb.ColorJitter(0.4, 0.4, 0.4), fb.Normalize())
                 .map(probe).to_numpy(tuning=t))
 
     a = _take(pipe(fb.Tuning(stages=fb.tuning.Stages(threads=3))), 2)

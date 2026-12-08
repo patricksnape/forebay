@@ -28,10 +28,10 @@ def _ds(tmp_path, n=16, size=(80, 100)):
     return forebay.Dataset(str(tmp_path / "ds")), paths
 
 
-def _pipe(ds, interpolation=forebay.Interpolation.AREA, **kw):
-    kw = kw or {"crop": forebay.Crop.CENTER, "crop_resize": 40}
-    return forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0, shuffle=forebay.Shuffle.NONE)).image(
-        size=32, flip=False, interpolation=interpolation, **kw)
+def _pipe(ds, interpolation=forebay.Interpolation.AREA, center=True):
+    ops = ([forebay.Resize(40, interpolation=interpolation), forebay.CenterCrop(32)] if center
+           else [forebay.Resize((32, 32), interpolation=interpolation)])
+    return forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0, shuffle=forebay.Shuffle.NONE)).image().transform(*ops)
 
 
 def _images(pipe, steps=2):
@@ -46,10 +46,10 @@ def _images(pipe, steps=2):
         it.close()
 
 
-@pytest.mark.parametrize("kw", [{"crop": forebay.Crop.NONE}, {"crop": forebay.Crop.CENTER, "crop_resize": 40}])
-def test_output_prime_is_the_loaders_tensors(tmp_path, kw):
+@pytest.mark.parametrize("center", [False, True])
+def test_output_prime_is_the_loaders_tensors(tmp_path, center):
     ds, _ = _ds(tmp_path)
-    pipe = _pipe(ds, **kw)
+    pipe = _pipe(ds, center=center)
     rep = forebay.prime_for(pipe, str(tmp_path / "out"), store=forebay.PrimeStore.OUTPUT, verify=8)
     v = rep.verify["image"]
     assert v["ok"] and v["loader_rows"] == 8 and v["loader_max_abs"] == 0, v
@@ -127,7 +127,7 @@ def test_a_replaced_source_object_is_primed_again(tmp_path):
     rep = forebay.prime(ds, out, file_mb=0, group_rows=4)
     assert not any(x.startswith("resumed") for x in rep.notes)
     got = _images(forebay.Pipeline(forebay.Plan(forebay.Dataset(out), batch=8, seed=0, shuffle=forebay.Shuffle.NONE))
-                  .image(size=(80, 100), crop=forebay.Crop.NONE, flip=False), steps=1)
+                  .image().transform(forebay.Resize((80, 100))), steps=1)
     assert (got[3] == 200).all()
 
 
@@ -212,7 +212,7 @@ def test_an_unrecorded_codec_is_read_from_the_bytes(tmp_path, fmt, lossy):
     forebay.index.table(str(tmp_path / "ds"), {"image": paths, "label": list(range(6))},
                         files={"image": forebay.index.File()})
     ds = forebay.Dataset(str(tmp_path / "ds"))
-    pipe = forebay.Pipeline(forebay.Plan(ds, batch=2)).image(size=32)
+    pipe = forebay.Pipeline(forebay.Plan(ds, batch=2)).image().transform(forebay.RandomResizedCrop(32), forebay.HFlip())
     assert priming._sniff_codecs(ds, ["image"]) == {"image": forebay.Codec[fmt]}
     assert priming._lossy_columns(pipe) == ({"image"} if lossy else set())
 
@@ -223,7 +223,7 @@ def test_primed_pipeline_measures_a_gpu_only_pipeline_on_the_gpu(tmp_path):
     # reads=AUTO times item against block reads; a pipeline with GPU-only options and no to_torch() yet (as training
     # code writes it) is timed on the GPU it needs, not run on the CPU, where it raised.
     ds, _ = _ds(tmp_path, n=64)
-    pipe = forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0)).image(size=32, resize=forebay.Resize.GPU)
+    pipe = forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0)).image(resize_on=forebay.ResizeOn.GPU).transform(forebay.RandomResizedCrop(32), forebay.HFlip())
     out = str(tmp_path / "primed")
     forebay.prime(ds, out, order=pipe)
     primed = priming.primed_pipeline(pipe, out)

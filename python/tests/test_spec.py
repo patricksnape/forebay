@@ -191,7 +191,7 @@ def test_clip_windows():
     with pytest.raises(TypeError, match="forebay.ClipUnits"):
         fb.Clips(8, [(0, 50, box)])
     with pytest.raises(TypeError, match="forebay.Clips"):
-        fb.Pipeline(fb.Plan(None)).image(clips={"frames": 8})
+        fb.Pipeline(fb.Plan(None)).image(clips={"frames": 8}).transform(fb.Resize((224, 224)))
     with pytest.raises(ValueError, match="one per unit"):
         fb.ClipUnits([0, 1], [2, 2], [box, box], extra_row=[0])
     with pytest.raises(TypeError, match="forebay.DType.FLOAT32"):

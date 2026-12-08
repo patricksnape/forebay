@@ -5,7 +5,7 @@ rounded to uint8, as timm's PIL pipeline), draws keyed by (seed, the sample's st
 op) like `forebay.augment`.
 
 ```python
-pipe.augment(forebay.RandAugment(m=9, mstd=0.5), forebay.Normalize(MEAN, STD), forebay.RandomErasing(0.25))
+pipe.transform(forebay.RandAugment(m=9, mstd=0.5), forebay.Normalize(MEAN, STD), forebay.RandomErasing(0.25))
 ```
 
 Ops (timm _RAND_INCREASING_TRANSFORMS): AutoContrast, Equalize, Invert, Rotate,
@@ -55,8 +55,9 @@ class RandAugment:
     with bilinear sampling, and pixels brought in from outside the image take `fill`. timm chooses bilinear or
     bicubic sampling at random; Forebay always uses bilinear.
 
-    RandAugment works on the image lane's uint8 output. Do not combine it with the geometric ops of
-    `Pipeline.augment`: crop and flip in the image lane instead.
+    RandAugment works on uint8 images. Do not combine it with the geometric ops `RandomScaleCrop`, `HFlip`,
+    `VFlip` or `RandomAffine` in one chain: open the chain with `RandomResizedCrop` and `HFlip`, which run in the
+    image decoder, as in `transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.RandAugment(), ...)`.
 
     Args:
         m: The mean magnitude, on a scale from 0 to `mmax`; `rand-m9` means 9.

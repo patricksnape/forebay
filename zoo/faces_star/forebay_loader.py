@@ -92,7 +92,7 @@ def pipeline(
         .map(Landmarks(meta, size))
     )
     if augment:
-        p = p.augment(*GEO, columns=("video",), targets={"lmk": forebay.Role.POINTS_INDEX})
+        p = p.transform(*GEO, columns=("video",), targets={"lmk": forebay.Role.POINTS_INDEX})
     return p
 
 
@@ -167,7 +167,7 @@ def pipeline_precrop(
         .map(PrecropLandmarks(meta, size))
     )
     if augment:
-        p = p.augment(*GEO, columns=("video",), targets={"lmk": forebay.Role.POINTS_INDEX})
+        p = p.transform(*GEO, columns=("video",), targets={"lmk": forebay.Role.POINTS_INDEX})
     return p
 
 
@@ -241,9 +241,10 @@ def pipeline_frames(
     """
     p = (
         forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=batch, seed=seed))
-        .image(size=size, clips=forebay.Clips(frames, frame_units(meta), jitter=jitter))
+        .image(clips=forebay.Clips(frames, frame_units(meta), jitter=jitter))
+        .transform(forebay.Resize((size, size)))
         .map(FrameLandmarks(meta, size))
     )
     if augment:
-        p = p.augment(*GEO, columns=("image",), targets={"lmk": forebay.Role.POINTS_INDEX})
+        p = p.transform(*GEO, columns=("image",), targets={"lmk": forebay.Role.POINTS_INDEX})
     return p

@@ -34,8 +34,8 @@ print(f"{len(rows)} pairs; kinds:", {k: (v.codec, v.role) for k, v in fb.kinds(r
 
 def pipe(aug=True, **plan):
     p = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=4, seed=0, **plan))
-         .image(column="img1", size=(436, 1024), crop=fb.Crop.NONE, dct_scaling=False)
-         .image(column="img2", size=(436, 1024), crop=fb.Crop.NONE, dct_scaling=False)
+         .image(column="img1", dct_scaling=False).transform(fb.Resize((436, 1024)), columns=["img1"])
+         .image(column="img2", dct_scaling=False).transform(fb.Resize((436, 1024)), columns=["img2"])
          .tensor("flow", fb.DType.FLOAT32, (436, 1024, 2)).tuned(fb.Tuning(image=fb.tuning.Image(staging_mb=96))))
     if aug:
         p = p.geometric(fb.RandomScaleCrop((368, 768), scale=(-0.2, 0.6)), fb.HFlip(0.5), fb.VFlip(0.1))

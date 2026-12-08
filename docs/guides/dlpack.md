@@ -10,7 +10,7 @@ they run as written.
 ## The model: a ready event and a stream
 
 forebay writes every tensor it produces on one of its own CUDA streams, and then records a **ready event**
-on that stream. This holds for a lane's batch, for an executor's output such as `.augment` or `.kernel`, and
+on that stream. This holds for a lane's batch, for an executor's output such as `.transform` or `.kernel`, and
 for a decoded frame. Taking a tensor out of forebay is a single, once-only act: you hand it to a consumer on
 a stream you name.
 

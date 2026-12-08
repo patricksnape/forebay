@@ -10,7 +10,11 @@ TAGS = ("cat", "dog", "fox", "owl", "ball", "bone")
 
 def tag_uses(label: str, **plan: Any) -> None:
     """Print how often each tag is used in epoch 0 under the plan options `plan`."""
-    pipe = forebay.Pipeline(forebay.Plan(ds, batch=40, seed=0, **plan)).image(size=16)
+    pipe = (
+        forebay.Pipeline(forebay.Plan(ds, batch=40, seed=0, **plan))
+        .image()
+        .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
+    )
     v = pipe.plan_view(steps=pipe.steps_per_epoch(), columns=["objects"])
     names = v.names["objects"]  # tags come as comma-joined codes, and names[code] is the tag
     objs = [

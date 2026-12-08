@@ -30,14 +30,14 @@ def take(p, n):
 
 def imgs(uri, **plan):
     return take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=32, shuffle=fb.Shuffle.NONE, **plan))
-                .image(96, crop=fb.Crop.CENTER, crop_resize=110).to_torch("cuda:0"), 6)
+                .image().transform(fb.Resize(110), fb.CenterCrop(96)).to_torch("cuda:0"), 6)
 
 
 ref, got = imgs(b), imgs(out, where="dataset == 'nette'")
 assert all(torch.equal(x["image"], y["image"]) and torch.equal(x["label"], y["label"]) for x, y in zip(ref, got))
 print("where dataset == 'nette': == Imagenette alone (pixels, labels)")
 p = (fb.Pipeline(fb.Plan(fb.Dataset(out), batch=64, weights=fb.Mixture("dataset", proportion={"in": 0.25, "nette": 0.75})))
-     .image(96).to_torch("cuda:0"))
+     .image().transform(fb.RandomResizedCrop(96), fb.HFlip()).to_torch("cuda:0"))
 v = p.plan_view(steps=60, columns=("dataset",))
 share = np.mean(v.samples["dataset"] == attrs.names["dataset"].index("nette"))
 print(f"Mixture 25/75: nette share {share:.3f} over {len(v.samples['dataset'])} samples")

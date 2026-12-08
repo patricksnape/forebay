@@ -13,7 +13,7 @@ The canonical loader is `core/utils/augmentor.py` from princeton-vl/RAFT, with i
 ```
 
 - Two [`Pipeline.image`][forebay.Pipeline.image] columns, `img1` and `img2`, read the frames, and a [`Pipeline.tensor`][forebay.Pipeline.tensor] column reads the `float32` flow field.
-- [`Pipeline.augment`][forebay.Pipeline.augment] runs [`RandomScaleCrop`][forebay.RandomScaleCrop], [`HFlip`][forebay.HFlip], [`VFlip`][forebay.VFlip], [`ColorJitter`][forebay.ColorJitter] and [`Occlude`][forebay.Occlude] on both images. The flow is a vector-field target, so it moves through the same geometry.
+- [`Pipeline.transform`][forebay.Pipeline.transform] runs [`RandomScaleCrop`][forebay.RandomScaleCrop], [`HFlip`][forebay.HFlip], [`VFlip`][forebay.VFlip], [`ColorJitter`][forebay.ColorJitter] and [`Occlude`][forebay.Occlude] on both images. The flow is a vector-field target, so it moves through the same geometry.
 - `ColorJitter` gives the columns after the first their own draws with probability 0.2. `Occlude` is restricted to the second image's column, so its boxes land only on `img2`.
 
 ## Checked against the canonical loader

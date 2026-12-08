@@ -24,7 +24,7 @@ class Annotations:
 plan = forebay.Plan(
     forebay.Dataset("data/shapes/ds"), batch=8, seed=0, shuffle=forebay.Shuffle.NONE
 )
-base = forebay.Pipeline(plan).image(size=128, crop=forebay.Crop.NONE).map(Annotations())
+base = forebay.Pipeline(plan).image().transform(forebay.Resize((128, 128))).map(Annotations())
 
 targets = {"mask": forebay.Role.MASK, "boxes": forebay.Role.BOXES, "points": forebay.Role.POINTS}
 ops = (forebay.RandomScaleCrop((96, 96), scale=(0.0, 0.3)), forebay.HFlip(0.5))
@@ -32,7 +32,7 @@ ops = (forebay.RandomScaleCrop((96, 96), scale=(0.0, 0.3)), forebay.HFlip(0.5))
 # `.geometric` runs the geometric ops only. Every target follows by its role. The image stays uint8.
 geo = base.geometric(*ops, targets={"image": forebay.Role.IMAGE, **targets}).to_torch("cuda:0")
 # `.augment` fuses them with photometric ops. The image comes out float32 in [0, 1].
-aug = base.augment(*ops, forebay.ColorJitter(0.4, 0.4, 0.4, 0.05), targets=targets).to_torch(
+aug = base.transform(*ops, forebay.ColorJitter(0.4, 0.4, 0.4, 0.05), targets=targets).to_torch(
     "cuda:0"
 )
 

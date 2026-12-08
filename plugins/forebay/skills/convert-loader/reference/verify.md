@@ -47,21 +47,21 @@ check is for and how to adapt it.
 Turn the random ops off on both sides and compare image by image, in 0-255 units after undoing `Normalize`:
 mean absolute difference, maximum, and PSNR. Resampling filters differ, so expect about one level of mean
 difference, not zero. To match torchvision's antialiased PIL resize closely, use `dct_scaling=False` (no
-reduced-scale JPEG decode) and `resize=forebay.Resize.CPU`, and match the filter (`interpolation=
-forebay.Interpolation.BICUBIC` for PIL bicubic). On the GPU path the bilinear filter is footprint-averaged and
+reduced-scale JPEG decode) and `resize_on=forebay.ResizeOn.CPU`, and match the filter of the sizing transform
+(`interpolation=forebay.Interpolation.BICUBIC` for PIL bicubic). On the GPU path the bilinear filter is footprint-averaged and
 lands within one to two levels of PIL's.
 
 Good results: mean under 2 levels, PSNR above 30 dB on every image. A mean of 5 or more levels means a different
 crop, resize size, channel order or normalisation, not a filter difference: look at the worst image side by side.
 
-**Centre crops sit up to half a pixel apart.** `forebay.Crop.CENTER` centres exactly; torchvision's `Resize(n)` +
+**Centre crops sit up to half a pixel apart.** `forebay.CenterCrop` centres exactly; torchvision's `Resize(n)` +
 `CenterCrop(m)` rounds the resized size and the crop offset to whole pixels. On real photos about 40% of images
 shift by up to half an output pixel, which leaves a mean near 2.4 levels and some images above 5 (ImageNet,
 128 px), against about 1 level where the two agree. To tell this from a real mismatch, resample forebay's own
 reported box (`batch["crop"]`, source pixels) with PIL and compare: that isolates the filter (0.16 levels on the
 same data). Report the shift as a known difference; it does not matter for accuracy.
 
-**Which path to compare.** Compare on the CPU path (`dct_scaling=False`, `resize=forebay.Resize.CPU`), where the
+**Which path to compare.** Compare on the CPU path (`dct_scaling=False`, `resize_on=forebay.ResizeOn.CPU`), where the
 filter matches PIL closely. The default fast path (reduced-scale JPEG decode, GPU resize) is also fine for
 training and evaluation: it lands within about two levels. Pick the production setting for speed, and keep the
 check on the CPU path.
@@ -81,7 +81,7 @@ cannot match one for one, so compare distributions over about 10k samples:
   `forebay.augment.params(ops, plan.seed, batch["position"], H, W)`, a dict by name: `cj_factors` (brightness,
   contrast, saturation, hue factors per sample) and `cj_order` (the order applied, 4 = skipped), and the same for
   the other ops (`geometric`, `erase`, `gamma`, `sigma`, ...). The uint8 crops behind those draws come from the same
-  plan without the `.augment` stage.
+  plan without the `.transform` stage.
 - **Pixels of a random op**: apply the reference library's op to forebay's crop with forebay's draws and compare.
   `forebay.augment.reference(x, ops, seed, positions)` applies them with torchvision v2's functional ops and matches forebay to
   about 1e-4 levels; against v1 on PIL images expect about one level (PIL rounds each step).
@@ -93,7 +93,7 @@ real: a real one keeps failing, and its distance stays put as `n` grows while th
 ## 4. Shapes, dtypes, devices, keys
 
 Assert what the training loop reads: `batch["image"]` shape, dtype (`uint8` from the lane, `float32` after
-`.augment(... Normalize)`), device, and `batch["label"]` as `int64`. The batch is a dict: if the training loop
+`.transform(... Normalize)`), device, and `batch["label"]` as `int64`. The batch is a dict: if the training loop
 unpacks a tuple, change the loop.
 
 ## 5. No silent replacements

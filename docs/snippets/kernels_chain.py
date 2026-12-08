@@ -55,7 +55,12 @@ center = [
 ]
 
 plan = forebay.Plan(forebay.Dataset("data/shapes/ds"), batch=8, seed=0)
-base = forebay.Pipeline(plan).image(size=64, crop=forebay.Crop.CENTER).kernel(*center)
+base = (
+    forebay.Pipeline(plan)
+    .image()
+    .transform(forebay.Resize(73), forebay.CenterCrop(64))
+    .kernel(*center)
+)
 
 for step, batch in base.to_torch("cuda:0"):  # torch tensors
     c = batch["centred"]

@@ -29,7 +29,7 @@ def run(shard: priming.Shard, threads: int) -> int:
 
 def pipeline(src: str, endpoint: str) -> forebay.Pipeline:
     plan = forebay.Plan(forebay.Dataset(src, endpoint=endpoint), batch=256, seed=0, shuffle=forebay.Shuffle.GLOBAL)
-    return forebay.Pipeline(plan).image(size=224)
+    return forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip())
 
 
 def prime_with_ray(pipe: forebay.Pipeline, out: str, endpoint: str, passes: int | None, tasks: int, threads: int,

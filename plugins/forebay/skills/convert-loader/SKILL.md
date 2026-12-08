@@ -95,8 +95,9 @@ plan = forebay.Plan(forebay.Dataset("ds"), batch=GLOBAL_BATCH, seed=0, rank=(wor
 ```python
 pipe = (
     forebay.Pipeline(plan)
-    .image(size=224)  # decode + random resized crop + flip, on native threads
-    .augment(forebay.ColorJitter(0.4, 0.4, 0.4), forebay.Normalize(MEAN, STD))  # one fused GPU pass
+    .image()                                   # decode, on native threads
+    .transform(forebay.RandomResizedCrop(224), forebay.HFlip(),       # in the decoder
+               forebay.ColorJitter(0.4, 0.4, 0.4), forebay.Normalize(MEAN, STD))  # one fused GPU pass
     .to_torch("cuda:0")
 )
 for step, batch in pipe.epoch(0):
@@ -104,7 +105,7 @@ for step, batch in pipe.epoch(0):
 ```
 
 Lanes: `.image`, `.video`, `.audio`, `.tensor`, `.patches` (3D volumes), `.text`, and `.python(fn)` for any
-per-sample Python. Stages after the lanes: `.augment(...)` (fused per-sample ops), `.geometric`/`targets=` (masks,
+per-sample Python. Stages after the lanes: `.transform(...)` (fused per-sample ops), `.geometric`/`targets=` (masks,
 boxes, points follow the image), `.mixup`, `.mosaic`, `.heatmaps`, `.map(fn)` (batch dict to batch dict, torch),
 `.kernel(...)` (your own Triton). Outputs: `.to_torch(device)`, `.to_numpy()`, `.to_jax(...)`, `.to_dlpack(...)`.
 Ask for extra dataset columns with `.fields("col", ...)`.
@@ -132,7 +133,7 @@ mapping the transforms. Rules that catch people:
 - Resume with `pipe.state_dict()` / `pipe.load_state_dict()`, saved with the model checkpoint.
 - Evaluation pipelines: `last=forebay.Last.PARTIAL` and `.to_torch(device, max_failures=0)`, so a replaced
   sample raises instead of changing accuracy.
-- `crop=forebay.Crop.CENTER` centres the crop exactly; torchvision's `Resize` + `CenterCrop` rounds the resized
+- `forebay.Resize(n), forebay.CenterCrop(m)` centres the crop exactly; torchvision's `Resize` + `CenterCrop` rounds the resized
   size and the crop offset to whole pixels. The crops can sit up to half an output pixel apart, which shows as a
   few levels of pixel difference on some images (step 5 separates it from a real mismatch).
 - `forebay.ColorJitter` follows torchvision **v2** on tensors. v1 `ColorJitter` on PIL images rounds each step to

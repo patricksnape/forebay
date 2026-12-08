@@ -85,8 +85,10 @@ def pipeline(
 ) -> forebay.Pipeline:
     return (
         forebay.Pipeline(forebay.Plan(forebay.Dataset(index_uri), batch=batch, seed=seed))
-        .image(column="image", size=size, crop=forebay.Crop.NONE, flip=False)
-        .image(column="avgtex", size=(1024, 1024), crop=forebay.Crop.NONE, flip=False)
+        .image(column="image")
+        .transform(forebay.Resize(size))
+        .image(column="avgtex")
+        .transform(forebay.Resize((1024, 1024)), columns=["avgtex"])
         .tensor("verts", forebay.DType.FLOAT32, (NV, 3))
         .fields("camera", "frame", *[f"pose{k}" for k in range(12)])
         .map(AvaMap(capture_dir, cameras))

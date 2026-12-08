@@ -107,8 +107,8 @@ def forebay_jpeg(uri: str, meta: str, batch: int = 8, frames: int = 8, size: int
     clip_units = fb.ClipUnits(first=f0, rows=n, box=[box for *_, box in units])
     row_video = np.repeat(np.arange(len(vids)), counts)
     pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), batch=batch))
-            .image(size=size, clips=fb.Clips(frames, clip_units, jitter=jitter),
-                   dct_scaling=dct_scaling)
+            .image(clips=fb.Clips(frames, clip_units, jitter=jitter), dct_scaling=dct_scaling)
+            .transform(fb.Resize((size, size) if isinstance(size, int) else size))
             .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=threads, lookahead=lookahead), io=fb.tuning.IO(io_limit=io_limit))))
     for _, b in pipe:
         rows, cr = b["row"], b["crop"].numpy()

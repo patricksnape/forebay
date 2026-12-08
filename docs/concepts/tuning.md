@@ -51,7 +51,7 @@ print(t)   # Tuning(loader.threads=12, loader.lookahead=8, image.staging_buffers
 | [`video`][forebay.tuning.Video] | `sessions`, `cpu_decoders`, `cpu_decode_nice`, `hybrid_extra_mb`, `gpu_pool_mb` | NVDEC sessions; CPU decode workers for CPU or hybrid decode, and their priority against the sessions; VRAM for hybrid output; the GPU decoded pool |
 | [`tensor`][forebay.tuning.Tensor] | `chunk_mb`, `local_staged_mb`, `remote_staged_mb`, `local_window`, `remote_window` | the streaming chunk; bytes staged in flight (small for local files, so chunks stay in L3; latency x bandwidth for remote ones); chunks in flight per read |
 | [`pools`][forebay.tuning.Pools] | `decoded_pool_mb` | the host pool of decoded samples for audio and patches (off by default) |
-| [`stages`][forebay.tuning.Stages] | `threads` | worker threads of the built-in stages (`.augment`, `.geometric`, `.mixup`, `.mosaic`, `.heatmaps`) on a CPU pipeline; each pipeline has its own pool, which defaults to all cores |
+| [`stages`][forebay.tuning.Stages] | `threads` | worker threads of the built-in stages (`.transform`, `.geometric`, `.mixup`, `.mosaic`, `.heatmaps`) on a CPU pipeline; each pipeline has its own pool, which defaults to all cores |
 | [`python`][forebay.tuning.Python] | `threads`, `lookahead`, `steps_in_flight` | the `.python(fn)` lane: threads calling `fn`, steps planned ahead, and steps whose reads run at once |
 | `text` | `{out: `[`Text`][forebay.tuning.Text]`(workers)}` | tokenizer processes for each `.text` stage, keyed by its output name (`out=`, default `f"{column}_tokens"`) |
 
@@ -118,8 +118,8 @@ on the pipeline's lanes and source:
 A knob is named by its section and field, in the grid as in `report.trials` and `Tuning.set()`.
 
 `stages.threads` is not in the default grid, because its default, all cores, is already close to the best.
-On a 12-thread Ryzen 5 3600 it came within 2 per cent of the best value for images with `.augment`, both
-light and with blur, and for K400 video with `.augment`. Fewer threads cost up to 57 per cent. Sweep it with
+On a 12-thread Ryzen 5 3600 it came within 2 per cent of the best value for images with `.transform`, both
+light and with blur, and for K400 video with `.transform`. Fewer threads cost up to 57 per cent. Sweep it with
 `grid={"stages.threads": [...]}` on a machine where the stages share the cores with other work.
 
 To sweep your own values, pass a grid such as `grid={"loader.threads": [4, 8, 12]}`; to begin from another

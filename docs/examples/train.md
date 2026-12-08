@@ -97,8 +97,8 @@ torch.cuda.set_device(local)
 train_plan = forebay.Plan(forebay.Dataset("data/train_ds"), batch=BATCH, seed=0, rank=(size, rank))
 val_plan = forebay.Plan(forebay.Dataset("data/val_ds"), batch=24, seed=0, shuffle=forebay.Shuffle.NONE, last=forebay.Last.PARTIAL,
                    rank=(size, rank))
-train = forebay.Pipeline(train_plan).image(size=SIZE).augment(forebay.ColorJitter(0.2, 0.2), forebay.Normalize(*STATS)).to_torch(local)
-val = forebay.Pipeline(val_plan).image(size=SIZE, crop=forebay.Crop.CENTER).augment(forebay.Normalize(*STATS)).to_torch(local, max_failures=0)
+train = forebay.Pipeline(train_plan).image().transform(forebay.RandomResizedCrop(SIZE), forebay.HFlip(), forebay.ColorJitter(0.2, 0.2), forebay.Normalize(*STATS)).to_torch(local)
+val = forebay.Pipeline(val_plan).image().transform(forebay.Resize(RESIZE), forebay.CenterCrop(SIZE), forebay.Normalize(*STATS)).to_torch(local, max_failures=0)
 
 model = DDP(make_model().cuda(local), device_ids=[local])
 ...

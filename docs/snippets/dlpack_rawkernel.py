@@ -9,7 +9,12 @@ from forebay import _forebay
 plan = forebay.Plan(
     forebay.Dataset("data/shapes/ds"), batch=16, seed=0, shuffle=forebay.Shuffle.NONE
 )
-pipe = forebay.Pipeline(plan).image(size=64, crop=forebay.Crop.CENTER).to_dlpack(0)
+pipe = (
+    forebay.Pipeline(plan)
+    .image()
+    .transform(forebay.Resize(73), forebay.CenterCrop(64))
+    .to_dlpack(0)
+)
 stream = cp.cuda.Stream(non_blocking=True)
 
 # A kernel that takes a bare device pointer: count the bytes above a level.

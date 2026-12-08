@@ -2,7 +2,8 @@ import forebay
 
 pipe = (
     forebay.Pipeline(forebay.Plan(forebay.Dataset("data/imb"), batch=8, seed=0))
-    .image(size=16)
+    .image()
+    .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
     .fields("kind", "quality")  # more dataset attributes, delivered as tensors
     .to_torch("cuda:0")
 )

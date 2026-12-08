@@ -27,7 +27,7 @@ def test_index_files_records_image_sizes(tmp_path):
     keys = [pathlib.Path(os.path.relpath(k, tmp_path / "img")).as_posix() for k in forebay.row_keys(ds)]  # (any OS)
     assert [(int(w), int(h)) for w, h in zip(attrs["width"], attrs["height"])] == [sizes[k] for k in keys]
     # The crop box each sample drew, inside its source image, and the flip.
-    _, b = next(iter(forebay.Pipeline(forebay.Plan(ds, batch=4, seed=0)).image(size=16).to_numpy()))
+    _, b = next(iter(forebay.Pipeline(forebay.Plan(ds, batch=4, seed=0)).image().transform(forebay.RandomResizedCrop(16), forebay.HFlip()).to_numpy()))
     crop = np.asarray(b["crop"])
     assert not np.isnan(crop).any() and "flip" in b
     for r, (x, y, w, h) in zip(b["row"], crop):

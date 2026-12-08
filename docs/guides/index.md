@@ -4,14 +4,14 @@ Each page covers one modality or feature. It starts from what the feature is for
 working example, and then covers the variations and the limits.
 
 - [Getting data in](ingest.md): every way to make a source, from index files, tables, shards, TFRecord, Parquet, Lance and packs to unions, folders and S3.
-- [Images](images.md): how `Pipeline.image` crops, decodes and resizes, reads FBZC and PNG, letterboxes, buckets by aspect ratio, builds detection canvases and reads frame pairs.
+- [Images](images.md): how `Pipeline.image` decodes, how the sizing transforms crop and resize in the decoder, reading FBZC and PNG, letterboxes, buckets by aspect ratio, detection canvases and frame pairs.
 - [Video](video.md): how `Pipeline.video` decodes on NVDEC or the CPU, samples clips, crops them and builds multi-view batches.
 - [Clips](clips.md): reading video stored as JPEG frames as clips, with `forebay.Clips`.
 - [Tensor columns](tensors.md) covers fixed-size vectors, padded sequences and tensors attached to video clips.
 - [Audio](audio.md): how `Pipeline.audio` resamples and forms fixed or budgeted batches.
 - [Text](text.md): how `Pipeline.text` tokenizes captions and tags and augments them.
 - [Annotations](annotations.md): attributes you sample over, kept beside the dataset, which feed `where=`, weights and rules.
-- [Augmentation](augment.md): fused GPU augmentations on whole batches.
+- [Transforms](augment.md): fused GPU augmentations on whole batches.
 - [Custom kernels and .map](kernels.md): your own Triton or CUDA kernels and Python stages.
 - [Raw pointers and streams](dlpack.md): handing batches to CuPy, your own kernels and CUDA streams.
 - [Multi-GPU](multi-gpu.md): data-parallel ranks, global batches and resume.

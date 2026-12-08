@@ -117,9 +117,9 @@ transcode for each column, the lane settings that change when reading the primed
 
 | Source pipeline | What the primed dataset stores |
 |---|---|
-| Random crops (`RANDOM_RESIZED`, the default) | the image at short side `max(256, 1.43 x output)`, rounded to 32, so crops still have pixels to choose from |
-| Deterministic resize (`Crop.CENTER` with `crop_resize`, `Crop.NONE`) | the image at exactly the size the lane would resize it to, resized by area averaging, so the primed lane copies pixels 1:1 (a geometry, below) |
-| Short-edge resizes (`Crop.SHORT_EDGE`, for detection) | the largest short side the lane can ask for, with the long side capped |
+| Random crops (`RandomResizedCrop`) | the image at short side `max(256, 1.43 x output)`, rounded to 32, so crops still have pixels to choose from |
+| Deterministic resize (`Resize`, then `CenterCrop` or not) | the image at exactly the size the decoder would resize it to, resized by area averaging, so the primed lane copies pixels 1:1 (a geometry, below) |
+| Short-edge resizes (`ResizeShortestEdge`, for detection) | the largest short side the decoder can ask for, with the long side capped |
 | Video | H.264 with the short side each video's region needs at its output size (its crop box, else the whole frame; x1.43 with crop jitter or unit boxes), never above the source, and a keyframe interval measured for the clips |
 
 The codec never makes a lossless source lossy unless you ask:
@@ -146,8 +146,8 @@ all of their media. A training batch takes one range per block of adjacent rows 
 
 [`forebay.PrimeStore.OUTPUT`][forebay.options.PrimeStore] instead stores a deterministic image lane's output
 tensors as raw `uint8 [3, H, W]`. The tensor lane reads them at PCIe bandwidth with no decode, and they take
-about 2.5x the bytes of compact FBZC. This works only for pipelines without random crops, and only for a lane
-that resizes with `interpolation=forebay.Interpolation.AREA`. Priming resizes by area averaging, and the lane's
+about 2.5x the bytes of compact FBZC. This works only for pipelines without random crops, and only for a sizing
+transform with `interpolation=forebay.Interpolation.AREA`. Priming resizes by area averaging, and the lane's
 other filters give different pixels, so `prime_for` refuses them rather than store tensors the lane would not
 make.
 
@@ -316,7 +316,7 @@ verify video: 4 rows, psnr: ok, PSNR mean 37.3 dB min 35.7
   switched as `plan_prime` said; for example, images primed as FBZC are decoded as FBZC. It carries weights,
   bucket assignments and video unit references into the new row order, and if priming resized a video, it
   scales the source-pixel crop boxes to the new frame size. Everything after the lanes carries over:
-  `.augment`, `.map`, `.to_torch` and `tuned`. The [TalkVerse example](../examples/s2v_talkverse.md) uses all
+  `.transform`, `.map`, `.to_torch` and `tuned`. The [TalkVerse example](../examples/s2v_talkverse.md) uses all
   three video settings together.
 - In a later run, do not prime again. `forebay.priming.primed_pipeline(pipe, "out/")` rebuilds that pipeline
   from the primed dataset on disk; the zoo's `bench.py` does this when `out/_forebay` exists.

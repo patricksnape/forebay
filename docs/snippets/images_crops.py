@@ -4,18 +4,18 @@ plan = forebay.Plan(forebay.Dataset("data/sized"), batch=8, seed=0, shuffle=fore
 wh = forebay.Pipeline(plan).attributes()
 print("source of item 0:", int(wh["width"][0]), "x", int(wh["height"][0]))
 
-modes = {
-    "RANDOM_RESIZED": dict(crop=forebay.Crop.RANDOM_RESIZED, scale=(0.25, 1.0)),
-    "CENTER": dict(crop=forebay.Crop.CENTER),
-    "COVER": dict(crop=forebay.Crop.COVER),
-    "NONE": dict(crop=forebay.Crop.NONE),
-    "NONE+letterbox": dict(crop=forebay.Crop.NONE, letterbox=True),
+chains = {
+    "RandomResizedCrop": [forebay.RandomResizedCrop((96, 128), scale=(0.25, 1.0)), forebay.HFlip()],
+    "Resize, CenterCrop": [forebay.Resize(146), forebay.CenterCrop((96, 128))],
+    "Resize COVER": [forebay.Resize((96, 128), fit=forebay.Fit.COVER), forebay.HFlip()],
+    "Resize": [forebay.Resize((96, 128))],
+    "Resize CONTAIN": [forebay.Resize((96, 128), fit=forebay.Fit.CONTAIN)],
 }
-for name, kw in modes.items():
-    pipe = forebay.Pipeline(plan).image(size=(96, 128), **kw).to_torch("cuda:0")
+for name, ops in chains.items():
+    pipe = forebay.Pipeline(plan).image().transform(*ops).to_torch("cuda:0")
     for step, batch in pipe:
         x, box = batch["image"], batch["crop"][0].tolist()  # box: x, y, w, h in the source image
         print(
-            f"{name:15} {str(tuple(x.shape)):18} {x.dtype}  source box of item 0: {[round(v) for v in box]}"
+            f"{name:18} {str(tuple(x.shape)):18} {x.dtype}  source box of item 0: {[round(v) for v in box]}"
         )
         break

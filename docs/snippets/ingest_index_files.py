@@ -16,7 +16,8 @@ paths = [os.path.abspath(f"data/images/cat/{i:03d}.jpg") for i in range(8)]
 forebay.index.files("data/ing_list", paths, column="photo")
 pipe = (
     forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ing_list"), batch=4, seed=0))
-    .image(size=64, column="photo")
+    .image(column="photo")
+    .transform(forebay.RandomResizedCrop(64), forebay.HFlip(), columns=["photo"])
     .to_numpy(0)
 )
 for step, batch in pipe:

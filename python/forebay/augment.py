@@ -1,8 +1,8 @@
 """Photometric augmentation on the GPU, fused with the geometric resample in Triton kernels.
 
 ```python
-pipe = (forebay.Pipeline(plan).image(size=(256, 256))
-        .augment(forebay.RandomScaleCrop((224, 224), scale=(0.0, 0.5)), forebay.HFlip(0.5),
+pipe = (forebay.Pipeline(plan).image()
+        .transform(forebay.Resize((256, 256)), forebay.RandomScaleCrop((224, 224), scale=(0.0, 0.5)), forebay.HFlip(0.5),
                  forebay.ColorJitter(0.4, 0.4, 0.4, 0.1, p=0.8), forebay.RandomGrayscale(0.2),
                  forebay.GaussianBlur(23, (0.1, 2.0), p=0.5),
                  forebay.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
@@ -77,7 +77,7 @@ class ColorJitter:
             a sample gets the same jitter. RAFT's "asymmetric colour augmentation" uses 0.2.
 
     Raises:
-        ValueError: Raised by `Pipeline.augment` when `hue` is outside `[0, 0.5]`.
+        ValueError: Raised by `Pipeline.transform` when `hue` is outside `[0, 0.5]`.
     """
     brightness: float = 0.0
     contrast: float = 0.0
@@ -133,7 +133,7 @@ class GaussianBlur:
         p: The probability of blurring a sample.
 
     Raises:
-        ValueError: Raised by `Pipeline.augment` when `kernel_size` is even.
+        ValueError: Raised by `Pipeline.transform` when `kernel_size` is even.
     """
     kernel_size: int = 23
     sigma: tuple[float, float] = (0.1, 2.0)
@@ -283,7 +283,7 @@ class Occlude:
 
 from forebay.randaugment import RandAugment  # noqa: E402
 
-#: Every op `Pipeline.augment` takes.
+#: Every op `Pipeline.transform` takes.
 AugOp: TypeAlias = ("RandomScaleCrop | HFlip | VFlip | RandomAffine | RandAugment | ColorJitter | RandomGrayscale"
                     " | RandomGamma | GaussianBlur | BoxBlur | RandomNoise | Normalize | RandomErasing | Occlude")
 _Op = TypeVar("_Op")
@@ -367,7 +367,7 @@ def params(ops: Sequence[AugOp], seed: int, positions: Sequence[int] | NDArray, 
     One call per batch with the GIL released; `params_reference` is the same draws in Python.
 
     Args:
-        ops: Augment ops, in the order `Pipeline.augment` requires.
+        ops: Augment ops, in the order `Pipeline.transform` requires.
         seed: Plan seed.
         positions: Global stream position of each sample.
         H: Input height in pixels.
@@ -412,7 +412,7 @@ def params_reference(ops: Sequence[AugOp], seed: int, positions: Sequence[int] |
     output size `(ch, cw)`.
 
     Args:
-        ops: Augment ops, in the order `Pipeline.augment` requires.
+        ops: Augment ops, in the order `Pipeline.transform` requires.
         seed: Plan seed.
         positions: Global stream position of each sample.
         H: Input height in pixels.
@@ -654,7 +654,7 @@ def reference(x: torch.Tensor, ops: Sequence[AugOp], seed: int, positions: Seque
 
     Args:
         x: `uint8 [N, 3, H, W]`, `N = len(positions) x frames`.
-        ops: Augment ops, in the order `Pipeline.augment` requires.
+        ops: Augment ops, in the order `Pipeline.transform` requires.
         seed: Plan seed.
         positions: Global stream position of each sample.
         frames: Frames per sample (a clip's frames share its draws).
@@ -809,7 +809,7 @@ def fused(x: Array, ops: Sequence[AugOp], seed: int, positions: Sequence[int] | 
     Args:
         x: `uint8 [N, 3, H, W]`, where `N = len(positions) x frames`, or clips `[B, T, 3, H, W]`. Any DLPack array,
             on a CUDA device or in host memory.
-        ops: The augmentation ops, in the order `Pipeline.augment` requires.
+        ops: The augmentation ops, in the order `Pipeline.transform` requires.
         seed: The plan's seed.
         positions: Each sample's global position in the stream.
         frames: The frames per sample. A clip's frames share its draws.
@@ -843,13 +843,13 @@ def fused(x: Array, ops: Sequence[AugOp], seed: int, positions: Sequence[int] | 
 
 
 class Augment:
-    """The map stage that [`Pipeline.augment`][forebay.Pipeline.augment] adds.
+    """The map stage that [`Pipeline.transform`][forebay.Pipeline.transform] adds.
 
     The `columns`, `uint8 [B, 3, H, W]` images or `[B, T, 3, H, W]` video, go through the fused kernels. The batch's
     other spatial targets go through `forebay.geometric` with the same geometric draws.
 
     Args:
-        ops: The augmentation ops, in the order `Pipeline.augment` requires.
+        ops: The augmentation ops, in the order `Pipeline.transform` requires.
         columns: The image columns to augment.
         seed: The plan's seed.
         source: The dataset or pack whose kinds describe the other columns.

@@ -25,8 +25,8 @@ The same pipeline runs on the CPU, including on machines with no NVIDIA driver. 
 
 ```python
 pipe = (forebay.Pipeline(plan)
-        .image(size=224)
-        .augment(forebay.HFlip(0.5), forebay.Normalize())
+        .image()
+        .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.HFlip(0.5), forebay.Normalize())
         .to_numpy())
 for step, batch in pipe:
     ...   # batch["image"]: numpy float32 [B, 3, 224, 224]
@@ -38,7 +38,7 @@ when you drop them.
 ### Available lanes
 
 A *lane* is the part of a pipeline that reads the dataset: it takes the plan's items and decodes them into
-one of the batch's arrays, so `.image(size=224)` produces `batch["image"]`. *Stages* come after the lanes
+one of the batch's arrays, so `.image()` produces `batch["image"]`. *Stages* come after the lanes
 and transform whole batches ([Lanes, stages and outputs](../concepts/model.md#lanes-stages-and-outputs)).
 
 Every lane and every built-in stage also runs without a GPU. The badges say how close the CPU output is
@@ -49,9 +49,9 @@ to the GPU's, in 8-bit pixel levels.
 <div class="fb-card" markdown>
 **[`.image`][forebay.Pipeline.image]** <span class="fb-badge">vs GPU: ≤ a few levels</span>
 
-Decodes JPEG and PNG, then crops and resizes each image to the output size. A GPU pipeline that resizes on
-the CPU gives exactly the same pixels. [Images](../guides/images.md) covers crops, letterboxing and
-aspect buckets.
+Decodes JPEG and PNG, cropped and resized by the sizing transforms that open a `.transform` chain. A GPU
+pipeline that resizes on the CPU gives exactly the same pixels. [Images](../guides/images.md) covers crops,
+letterboxing and aspect buckets.
 </div>
 
 <div class="fb-card" markdown>
@@ -83,7 +83,7 @@ Decompresses the [chunks](../guides/ingest.md#volumes) of 3D volumes and assembl
 <div class="fb-card" markdown>
 **Built-in stages** <span class="fb-badge fb-same">vs GPU: integers identical</span>
 
-[Augmentation][forebay.Pipeline.augment], [geometric transforms][forebay.Pipeline.geometric],
+[Augmentation][forebay.Pipeline.transform], [geometric transforms][forebay.Pipeline.geometric],
 [Mixup][forebay.Pipeline.mixup], [Mosaic][forebay.Pipeline.mosaic] and [heatmaps][forebay.Pipeline.heatmaps]
 run in Rust across all cores, with [the same random draws](../guides/augment.md#determinism) as on the
 GPU. Float outputs agree to rounding.
@@ -95,7 +95,7 @@ GPU. Float outputs agree to rounding.
 run on the CPU in either case.
 
 The video decoder ([`forebay.VideoDecode`][forebay.options.VideoDecode]) and the image resize
-([`forebay.Resize`][forebay.options.Resize]) default to `AUTO`, which chooses the CPU path here and the GPU
+([`forebay.ResizeOn`][forebay.options.ResizeOn]) default to `AUTO`, which chooses the CPU path here and the GPU
 path on a GPU, so the same code runs in both places. [`pipe.explain()`][forebay.Pipeline.explain] reports
 that the pipeline ran on the CPU and what its lanes would use on a GPU.
 
@@ -110,7 +110,7 @@ Two pools of threads do the CPU work, and both default to the process's cores: t
 A CPU pipeline raises a `RuntimeError` naming the option for each of these; nothing falls back silently.
 
 - Your own Triton kernels ([`Pipeline.kernel`][forebay.Pipeline.kernel]).
-- GPU resizing ([`forebay.Resize`][forebay.options.Resize]), nvJPEG ([`forebay.Jpeg`][forebay.options.Jpeg])
+- GPU resizing ([`forebay.ResizeOn`][forebay.options.ResizeOn]), nvJPEG ([`forebay.Jpeg`][forebay.options.Jpeg])
   and GPU decompression ([`forebay.Decompress`][forebay.options.Decompress]).
 - NVDEC video decode, on its own or in hybrid mode ([`forebay.VideoDecode`][forebay.options.VideoDecode]).
 - The GPU decoded pools ([`forebay.tuning.Image`][forebay.tuning.Image],

@@ -25,6 +25,17 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `Pipeline.image()` only reads: it no longer sizes, crops or flips, so nothing random happens unless a pipeline
+  asks for it. Sizing is a transform, in [`Pipeline.transform`][forebay.Pipeline.transform] (renamed from
+  `Pipeline.augment`), whose chain opens with the new sizing transforms `forebay.Resize`, `forebay.CenterCrop`,
+  `forebay.RandomResizedCrop` and `forebay.ResizeShortestEdge`. Forebay runs them, and an `HFlip` right after them,
+  inside the decoder, with the same pixels and draws as before. `.image(size=224)` with its old random default is
+  now `.image().transform(forebay.RandomResizedCrop(224), forebay.HFlip())`; `crop=CENTER, crop_resize=256` is
+  `forebay.Resize(256), forebay.CenterCrop(224)`; `crop=NONE` is `forebay.Resize((h, w))`, with
+  `fit=forebay.Fit.CONTAIN` for a letterbox; `crop=COVER` is `forebay.Resize((h, w), fit=forebay.Fit.COVER)`;
+  `crop=SHORT_EDGE` is `forebay.ResizeShortestEdge`. `interpolation=` moves to the sizing transform, and
+  `.image(resize=forebay.Resize.CPU)` is `.image(resize_on=forebay.ResizeOn.CPU)`. Without a sizing transform
+  the images keep their stored size, and a pipeline whose images are not all one size says so when it is built.
 - Lanes read each row's location and label from the manifest when they plan or read it, instead of copying every
   row into their own tables when they open: the manifest's arrays are memory-mapped and shared by every process
   on a machine. On a 100-million-row image dataset a process adds 0.05 GB of its own memory (it added 54 bytes per
@@ -47,7 +58,7 @@ All notable changes to forebay are recorded here. The format follows
   sets from and to object stores too.
 - `forebay.prime`'s `file_mb` defaults to 256 MiB for an object-store output (1024 MiB locally): each media file is
   built in memory and held while it uploads, so 1 GiB files with several workers took a remote prime to 16 GB of RAM.
-- A GPU pipeline whose map stages are all forebay's own (`.augment`, `.geometric`, `.mixup`, `.mosaic`,
+- A GPU pipeline whose map stages are all forebay's own (`.transform`, `.geometric`, `.mixup`, `.mosaic`,
   `.heatmaps`, `.kernel`) produces 2 batches ahead on helper threads by default, so the stages' kernel launches
   leave the training loop's thread. ImageNet-500 with RandAugment, Normalize and RandomErasing and a small model on
   an RTX 2060 SUPER: 12.0k to 15.0k images/s with the training step, the batches bit-identical. A user `.map` still
@@ -70,7 +81,7 @@ All notable changes to forebay are recorded here. The format follows
   them with `==` against a list, or prints them, needs `.tolist()`. The video lane's `start` and `unit`, the audio
   lane's `length` and the patch lane's `class`, `centre` and `start` arrive the same way.
 - Image batches get their `crop` and `flip` from the lane, which draws them, instead of drawing them again in Python
-  on every batch. With `crop=forebay.Crop.SHORT_EDGE`, `image_size` comes from the lane too.
+  on every batch. With `forebay.ResizeShortestEdge`, `image_size` comes from the lane too.
 - The image and video lanes put `label` on the GPU themselves, and the image, video and tensor lanes gather and
   upload the columns asked for with `Pipeline.fields`, without Python on the path of each batch. `to_dlpack` delivers
   `label` and the fields as GPU tensors like the images (they were NumPy arrays); `to_jax` imports them on the GPU,
@@ -94,6 +105,8 @@ All notable changes to forebay are recorded here. The format follows
   of items share a batch took time quadratic in the batch. It counts them in one pass.
 - `primed_pipeline(..., reads=forebay.Reads.AUTO)` measured a pipeline whose image options need a GPU on the CPU and
   raised `RuntimeError` when the pipeline had no output device yet. It measures such a pipeline on `cuda:0`.
+- `pipe.stats()` and `pipe.explain()` after a `for step, batch in pipe.epoch(e)` loop raised as if the pipeline had
+  never run: `epoch()` iterates a copy, whose numbers stayed with the copy. They report the most recent epoch.
 - `prime_for(..., dry_run=True)` no longer opens the primed dataset it did not write (it raised
   `FileNotFoundError` after measuring).
 - `explain()`'s folder-source finding measured indexing against the timed batches only, so indexing during
@@ -104,7 +117,7 @@ All notable changes to forebay are recorded here. The format follows
   pipeline that sees several GPUs no longer divides them again among the GPUs. Two ranks on a 2-GPU T4 machine, each
   stating 4 of its 8 cores, ran 2 decode threads each and delivered 5.0k images/s between them, against 8.9k from one
   rank with all 8 cores. `forebay.host.stated_cores()` returns the stated value.
-- The image lane with `crop=forebay.Crop.SHORT_EDGE` rebuilt every dataset attribute on each batch to report its
+- The image lane with short-edge resizing (`forebay.ResizeShortestEdge`) rebuilt every dataset attribute on each batch to report its
   `image_size` (about 3 ms per batch on LVIS), which capped detection pipelines near 3k images/s at batch 16 on any
   machine. It reads the image sizes once. On the A100, LVIS as-is went from 3,137 to 7,532 images/s and primed + tuned from
   2,727 to 9,740, both now limited by the CPU cores.

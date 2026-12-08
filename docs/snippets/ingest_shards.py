@@ -29,7 +29,12 @@ forebay.index.shards(root, pattern="*.tar")  # writes data/ing_shards/_forebay
 ds = forebay.Dataset(root)
 a = forebay.attributes(ds)
 print(sorted(a.keys()), a.rows, "rows")
-pipe = forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0)).image(size=32).to_numpy(0)
+pipe = (
+    forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0))
+    .image()
+    .transform(forebay.RandomResizedCrop(32), forebay.HFlip())
+    .to_numpy(0)
+)
 for step, batch in pipe:
     print(batch["image"].shape, batch["label"])
     break

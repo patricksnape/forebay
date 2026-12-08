@@ -36,8 +36,8 @@ def test_lane_label_codes_a_string_column(tmp_path):
     forebay.index.table(out, {"image": paths, "label": names}, files={"image": forebay.index.File()})
 
     plan = forebay.Plan(forebay.Dataset(out), batch=8, seed=0, shuffle=forebay.Shuffle.NONE)
-    lane = forebay.Pipeline(plan).image(size=32, crop=forebay.Crop.NONE).to_numpy()
-    fields = forebay.Pipeline(plan).image(size=32, crop=forebay.Crop.NONE).fields("label").to_numpy()
+    lane = forebay.Pipeline(plan).image().transform(forebay.Resize((32, 32))).to_numpy()
+    fields = forebay.Pipeline(plan).image().transform(forebay.Resize((32, 32))).fields("label").to_numpy()
     expected = {"bird": 0, "cat": 1, "dog": 2}
     for (_, a), (_, b) in zip(lane, fields):
         want = [expected[names[r]] for r in a["row"]]
@@ -45,4 +45,4 @@ def test_lane_label_codes_a_string_column(tmp_path):
         assert np.asarray(b["label"]).tolist() == want
         if a["position"][-1] + 1 >= len(names):
             break
-    assert forebay.Pipeline(plan).image().attributes().names["label"] == ["bird", "cat", "dog"]
+    assert forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip()).attributes().names["label"] == ["bird", "cat", "dog"]

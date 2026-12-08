@@ -19,15 +19,20 @@ forebay.index.files("data/train_ds", [f for i, f in enumerate(files) if i % 8], 
 forebay.index.files("data/val_ds", [f for i, f in enumerate(files) if i % 8 == 0], label="parent")
 
 STATS = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
-BATCH, SIZE = 32, 64
+BATCH, SIZE, RESIZE = 32, 64, 73  # (RESIZE: the evaluation short side before the centre crop)
 
 
 def train_pipe() -> forebay.Pipeline:
     plan = forebay.Plan(forebay.Dataset("data/train_ds"), batch=BATCH, seed=0)  # shuffled, endless
     return (
         forebay.Pipeline(plan)
-        .image(size=SIZE)  # random resized crop and flip
-        .augment(forebay.ColorJitter(brightness=0.2, contrast=0.2), forebay.Normalize(*STATS))
+        .image()
+        .transform(
+            forebay.RandomResizedCrop(SIZE),
+            forebay.HFlip(),
+            forebay.ColorJitter(brightness=0.2, contrast=0.2),
+            forebay.Normalize(*STATS),
+        )
         .to_torch(device)
     )
 
@@ -44,8 +49,8 @@ def eval_pipe() -> forebay.Pipeline:
     )
     return (
         forebay.Pipeline(plan)
-        .image(size=SIZE, crop=forebay.Crop.CENTER)  # resize and centre crop
-        .augment(forebay.Normalize(*STATS))
+        .image()
+        .transform(forebay.Resize(RESIZE), forebay.CenterCrop(SIZE), forebay.Normalize(*STATS))
         .to_torch(device, max_failures=0)
     )
 

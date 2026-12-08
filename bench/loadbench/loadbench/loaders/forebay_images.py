@@ -9,6 +9,6 @@ def forebay(uri: str, batch: int = 256, threads: int = 10, shuffle: str = "globa
 
     src = fb.Dataset(uri, endpoint=endpoint) if kind == "lance" else fb.Pack(uri, endpoint=endpoint)
     pipe = (fb.Pipeline(fb.Plan(src, batch=batch, shuffle=shuffle_from_wire(shuffle)))
-            .image(size=224, resize=fb.Resize(resize)).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=threads, lookahead=lookahead), io=fb.tuning.IO(io_limit=io_limit))))
+            .image(resize_on=fb.ResizeOn(resize)).transform(fb.RandomResizedCrop(224), fb.HFlip()).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=threads, lookahead=lookahead), io=fb.tuning.IO(io_limit=io_limit))))
     for _, b in pipe:
         yield b["image"], b["label"]

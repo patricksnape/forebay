@@ -13,7 +13,7 @@ B = 64
 
 
 def pipe(**plan):
-    return (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, where="label < 20", **plan)).image(128)
+    return (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=B, where="label < 20", **plan)).image().transform(fb.RandomResizedCrop(128), fb.HFlip())
             .to_torch("cuda:0"))
 
 

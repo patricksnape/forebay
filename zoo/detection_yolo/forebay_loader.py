@@ -60,8 +60,10 @@ class Boxes:
 def pipeline(
     uri: str, lvis_json: str, batch: int = 16, seed: int = 0, mosaic: bool = True
 ) -> forebay.Pipeline:
-    p = forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=batch, seed=seed)).image(
-        crop=forebay.Crop.SHORT_EDGE, short_edge=S, max_size=S, size_divisibility=S, flip=False
+    p = (
+        forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=batch, seed=seed))
+        .image()
+        .transform(forebay.ResizeShortestEdge(S, max_size=S, divisibility=S))
     )
     bx = Boxes(uri, lvis_json)
     bx.src = forebay.source_rows(p)

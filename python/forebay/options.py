@@ -4,7 +4,7 @@ Every fixed set of choices is an enum here (re-exported as `fb.<Name>`), and par
 frozen specs (`forebay.Runs(64)`, `forebay.Blocks(8, 64)`).
 
 ```python
-forebay.Pipeline(forebay.Plan(ds, shuffle=forebay.Runs(64))).image(crop=forebay.Crop.CENTER, jpeg=forebay.Jpeg.HARDWARE)
+forebay.Pipeline(forebay.Plan(ds, shuffle=forebay.Runs(64))).image(jpeg=forebay.Jpeg.HARDWARE)
 ```
 
 Strings are not accepted: `Plan(shuffle="global")` raises a `TypeError` naming `forebay.Shuffle.GLOBAL`. A member's
@@ -45,7 +45,7 @@ class Option(Enum):
 
         Args:
             v: The value a caller passed.
-            where: The parameter, for the message (e.g. `"Pipeline.image(crop=)"`).
+            where: The parameter, for the message (e.g. `"Pipeline.image(jpeg=)"`).
 
         Returns:
             `v`, as a member of this enum.
@@ -281,23 +281,25 @@ class SourceKind(Option):
 
 
 class Crop(Option):
-    """How `Pipeline.image` crops each image before resizing to `size` (`crop=`)."""
+    """How the image decoder crops each image.
+
+    The mode an opening run of sizing transforms compiles to (`forebay.sizing`). Not an argument of any API: the
+    transforms choose it."""
     RANDOM_RESIZED = "random_resized"
-    """Training crop: random area and aspect (`scale`, `ratio`), plus a flip (torchvision RandomResizedCrop)."""
+    """`RandomResizedCrop`: a random area and aspect ratio."""
     CENTER = "center"
-    """Evaluation: resize (`crop_resize`: the short side, default `size * 8 / 7`), then a centre crop of `size`
-    (torchvision Resize + CenterCrop)."""
+    """`Resize` then `CenterCrop`, or `CenterCrop` alone."""
     COVER = "cover"
-    """Scaled to cover the output, then a centre crop, with a flip (kohya sd-scripts' aspect-bucket resize and trim)."""
+    """`Resize((h, w), fit=Fit.COVER)`: scaled to cover the output, then a centre crop (kohya's buckets)."""
     NONE = "none"
-    """No crop: the whole image squashed to `size` (`letterbox=True`: fitted inside, aspect kept, black bars)."""
+    """`Resize((h, w))`: the whole image stretched, or with `fit=Fit.CONTAIN` fitted inside with black bars."""
     SHORT_EDGE = "short_edge"
-    """Detection: the short side resized to one of `short_edge`, the long side capped at `max_size`, placed top-left
-    on a padded batch canvas (detectron2 ResizeShortestEdge + ImageList)."""
+    """`ResizeShortestEdge`: the short side resized, the long side capped, placed top-left on a padded batch
+    canvas (detectron2 ResizeShortestEdge + ImageList)."""
 
 
-class Resize(Option):
-    """Where `Pipeline.image` resizes (`resize=`)."""
+class ResizeOn(Option):
+    """Where the image decoder resamples (`Pipeline.image(resize_on=)`)."""
     AUTO = "auto"
     """`GPU` when the pipeline delivers to a CUDA device, `CPU` on the CPU (`to_numpy()`, `to_torch("cpu")`)."""
     GPU = "gpu"
@@ -336,7 +338,7 @@ class Jpeg(Option):
 
 
 class Interpolation(Option):
-    """The resampling filter of `Pipeline.image(interpolation=)`."""
+    """The resampling filter of the sizing transforms (`forebay.Resize(interpolation=)` and the others)."""
     BILINEAR = "bilinear"
     """forebay's footprint-averaged bilinear."""
     BICUBIC = "bicubic"
@@ -378,11 +380,13 @@ class VideoDecode(Option):
 
 
 class Fit(Option):
-    """How `Pipeline.video` fits a frame to the output size (`fit=`)."""
+    """How a frame or image is fitted to an output size: `Pipeline.video(fit=)` and `forebay.Resize(fit=)`."""
     SQUASH = "squash"
     """Stretched to the size."""
     CONTAIN = "contain"
-    """Aspect kept, padded (see `pad=`)."""
+    """Aspect kept, padded: black bars for `Resize`, `pad=` for `Pipeline.video`."""
+    COVER = "cover"
+    """Aspect kept, scaled to cover the size, the overflow cropped at the centre (`Resize` only)."""
 
 
 class VideoCrop(Option):
@@ -727,7 +731,7 @@ class Severity(Option):
     """Informational."""
 
 
-__all__ = ["Option", "Shuffle", "Last", "Runs", "Blocks", "RulePolicy", "Multi", "SourceKind", "Crop", "Resize",
+__all__ = ["Option", "Shuffle", "Last", "Runs", "Blocks", "RulePolicy", "Multi", "SourceKind", "Crop", "ResizeOn",
            "ImageFormat", "Decompress", "Jpeg", "Interpolation", "Align", "Short", "VideoDecode", "Fit", "VideoCrop",
            "VideoOutput", "OnError", "Blobs", "DType", "BlobFilter", "Dist", "EraseMode", "MixupMode", "Coords", "Codec", "Role",
            "PrimeOrder", "PrimeStore", "Reads", "Gop", "Encoder", "X264Preset", "AttrKind", "Match", "Lane", "FindingKind", "Severity"]

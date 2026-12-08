@@ -18,7 +18,11 @@ plans = {
 
 print(f"{'plan':16} {'GETs/sample':>11}  " + "  ".join(f"{s:>22}" for s in stores))
 for name, kw in plans.items():
-    pipe = forebay.Pipeline(forebay.Plan(src, batch=32, seed=0, **kw)).image(size=128)
+    pipe = (
+        forebay.Pipeline(forebay.Plan(src, batch=32, seed=0, **kw))
+        .image()
+        .transform(forebay.RandomResizedCrop(128), forebay.HFlip())
+    )
     view = pipe.plan_view(steps=8)
     rates = []
     for s in stores.values():

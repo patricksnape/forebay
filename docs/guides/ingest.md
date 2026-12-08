@@ -178,7 +178,7 @@ python -m forebay.tools.ingest_parquet data/pq_ds 'data/pq/*.parquet' --blob ima
 
 ```python
 ds = forebay.Dataset("data/pq_ds")
-pipe = forebay.Pipeline(forebay.Plan(ds, batch=4, seed=0)).image(size=32).to_numpy(0)
+pipe = forebay.Pipeline(forebay.Plan(ds, batch=4, seed=0)).image().transform(forebay.RandomResizedCrop(32), forebay.HFlip()).to_numpy(0)
 # image uint8 [4, 3, 32, 32]
 ```
 

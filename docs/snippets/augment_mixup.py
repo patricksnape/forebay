@@ -5,8 +5,8 @@ plan = forebay.Plan(
 )
 base = (
     forebay.Pipeline(plan)
-    .image(size=128, crop=forebay.Crop.NONE, flip=False)
-    .augment(forebay.Normalize((0.5,) * 3, (0.25,) * 3))
+    .image()
+    .transform(forebay.Resize((128, 128)), forebay.Normalize((0.5,) * 3, (0.25,) * 3))
 )
 
 for name, mx in {

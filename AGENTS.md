@@ -29,7 +29,10 @@ import forebay
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
 forebay.index.files("data/ds", "data/images/**/*.jpg", label="parent")    # a manifest; nothing is copied
 plan = forebay.Plan(forebay.Dataset("data/ds"), batch=256, seed=0)       # every step's items, from the seed
-pipe = forebay.Pipeline(plan).image(size=224).augment(forebay.Normalize(MEAN, STD)).to_torch("cuda:0")
+pipe = (forebay.Pipeline(plan).image()                                     # decode; nothing else
+        .transform(forebay.RandomResizedCrop(224), forebay.HFlip(),       # torchvision's transforms, in order
+                   forebay.Normalize(MEAN, STD))
+        .to_torch("cuda:0"))
 for step, batch in pipe.epoch(0):                                         # batch: a dict, already on the GPU
     loss = model(batch["image"], batch["label"])
 ```
@@ -44,7 +47,7 @@ for step, batch in pipe.epoch(0):                                         # batc
 - Randomness is drawn per sample from `(seed, position)`. The same seed gives the same batches on any machine,
   thread count or rank layout (pixels can differ slightly between CPU and GPU decoders). Never put a random
   torchvision transform in `.map`: on a batch it draws one set of parameters for every sample.
-- `.augment` ops run in a fixed order (geometric, RandAugment, colour, blur, noise, Normalize, erasing); list
+- `.transform` ops run in a fixed order (geometric, RandAugment, colour, blur, noise, Normalize, erasing); list
   them in that order.
 - `.python(fn)` runs your per-sample Python on threads under the GIL: an escape hatch for one missing op, not
   the main path.
@@ -123,7 +126,7 @@ These are decisions, not suggestions; a change that breaks one needs the maintai
 
 - **Explicit APIs.** Library code never reads environment variables for its own settings (debug switches, tool
   paths, test hooks); those are arguments. Environment variables belong to scripts.
-- **No magic strings.** Options are enums or structured specs (`forebay.Crop.CENTER`, `forebay.Runs(64)`), and an
+- **No magic strings.** Options are enums or structured specs (`forebay.Jpeg.GPU`, `forebay.Runs(64)`), and an
   option changed in one place is changed everywhere at once: one pattern per concept, no half-migrations.
 - **Machine-dependent knobs live in `forebay.Tuning`**, chosen at run time and measured by `forebay.tune`, never
   compiled-in constants.

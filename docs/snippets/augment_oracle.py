@@ -17,7 +17,7 @@ torch.manual_seed(0)
 x = torch.randint(0, 256, (8, 3, 128, 128), dtype=torch.uint8, device="cuda:0")
 positions = np.arange(100, 108)  # the samples' stream positions
 
-fast = fused(x, ops, seed=0, positions=positions)  # the Triton kernels that Pipeline.augment runs
+fast = fused(x, ops, seed=0, positions=positions)  # the Triton kernels that Pipeline.transform runs
 # The reference runs torchvision.transforms.v2.functional, op by op.
 oracle = reference(x, ops, seed=0, positions=positions)
 print(
@@ -29,7 +29,7 @@ print(
 
 # The ops run in a fixed order, and passing them out of order is an error.
 try:
-    forebay.Pipeline(forebay.Plan(forebay.Dataset("data/shapes/ds"), batch=8)).augment(
+    forebay.Pipeline(forebay.Plan(forebay.Dataset("data/shapes/ds"), batch=8)).transform(
         forebay.Normalize(), forebay.ColorJitter(0.4)
     )
 except ValueError as e:

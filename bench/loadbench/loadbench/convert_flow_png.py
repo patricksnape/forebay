@@ -6,7 +6,7 @@ and its flow to the next frame as a byte-shuffled zstd float32 blob (empty on a 
 
 --frames fbzc / --flow fbzc store frames / flow as FBZC blobs (forebay.encode_blob: rgb8 / shuffle
 filters, independent 32 KiB zstd chunks): exact, decompressed on the GPU (nvCOMP) or the CPU. Read with
-.image(format=fb.ImageFormat.FBZC) and the clips extra codec "fbzc".
+.image(format=fb.ImageFormat.FBZC).transform(forebay.RandomResizedCrop(224), forebay.HFlip()) and the clips extra codec "fbzc".
 
 Pairs are 2-frame clips over consecutive rows (units.json: [first row, 2, box]); see loaders/flow.py
 forebay_png. The dataset is then indexed (forebay.lance.index: blobs image and flow, column label).

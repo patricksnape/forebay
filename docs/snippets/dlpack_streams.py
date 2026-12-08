@@ -5,7 +5,12 @@ import forebay
 plan = forebay.Plan(
     forebay.Dataset("data/shapes/ds"), batch=16, seed=0, shuffle=forebay.Shuffle.NONE
 )
-pipe = forebay.Pipeline(plan).image(size=64, crop=forebay.Crop.CENTER).to_dlpack(0)
+pipe = (
+    forebay.Pipeline(plan)
+    .image()
+    .transform(forebay.Resize(73), forebay.CenterCrop(64))
+    .to_dlpack(0)
+)
 stream = cp.cuda.Stream(non_blocking=True)  # any stream: one you create, torch's or a C library's
 
 it = iter(pipe)
@@ -62,8 +67,8 @@ except RuntimeError as e:
 _, batch = next(
     iter(
         forebay.Pipeline(plan)
-        .image(size=64, crop=forebay.Crop.CENTER)
-        .augment(dtype="bfloat16")
+        .image()
+        .transform(forebay.Resize(73), forebay.CenterCrop(64), dtype="bfloat16")
         .to_dlpack(0)
     )
 )

@@ -21,8 +21,7 @@ u = json.load(open(os.path.join(S, "lance-png", "units.json")))
 
 def pipe(name, fmt, codec, dec):
     return iter(fb.Pipeline(fb.Plan(fb.Dataset(os.path.join(S, name)), batch=6))
-                .image(size=(436, 1024), dct_scaling=False, format=fmt, decompress=dec,
-                       clips=sintel_clips(u, codec))
+                .image(dct_scaling=False, format=fmt, decompress=dec, clips=sintel_clips(u, codec)).transform(fb.Resize((436, 1024)))
                 .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=10), image=fb.tuning.Image(staging_mb=96))))
 
 

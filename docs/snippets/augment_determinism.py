@@ -17,8 +17,8 @@ def images(
     """Return this rank's slice of the first `steps` image batches, from a global batch of 16."""
     pipe = (
         forebay.Pipeline(forebay.Plan(ds, batch=16, seed=seed, rank=rank))
-        .image(size=128)
-        .augment(*OPS)
+        .image()
+        .transform(forebay.RandomResizedCrop(128), forebay.HFlip(), *OPS)
         .to_torch("cuda:0")
     )
     out = []

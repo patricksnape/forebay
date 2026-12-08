@@ -2,7 +2,7 @@
 
 ```python
 units = forebay.ClipUnits(first=[0, 120], rows=[120, 80], box=[(10, 20, 110, 140), (0, 0, 64, 64)])
-p.image(size=256, clips=forebay.Clips(8, units, jitter=(0.1, 0.05)))
+p.image(clips=forebay.Clips(8, units, jitter=(0.1, 0.05))).transform(forebay.Resize((256, 256)))
 ```
 
 The plan's items are then units; each becomes `frames` consecutive rows at a random start, cropped

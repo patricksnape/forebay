@@ -21,6 +21,6 @@ def pipeline(uri: str, batch: int = 64, seed: int = 0, augment: bool = True) -> 
     flip = (forebay.HFlip(0.5),) if augment else ()
     return (
         forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=batch, seed=seed))
-        .image(size=32, crop=forebay.Crop.NONE)
-        .augment(*flip, forebay.Normalize(MEAN, STD))
+        .image()
+        .transform(forebay.Resize((32, 32)), *flip, forebay.Normalize(MEAN, STD))
     )

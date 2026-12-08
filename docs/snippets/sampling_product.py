@@ -7,7 +7,11 @@ ds = forebay.Dataset("data/imb")
 
 def table(**plan: Any) -> None:
     """Print the uses of each kind and origin in epoch 0 under the plan options `plan`."""
-    pipe = forebay.Pipeline(forebay.Plan(ds, batch=40, seed=0, **plan)).image(size=16)
+    pipe = (
+        forebay.Pipeline(forebay.Plan(ds, batch=40, seed=0, **plan))
+        .image()
+        .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
+    )
     v = pipe.plan_view(steps=pipe.steps_per_epoch(), columns=["kind", "origin"])
     s = v.samples
     e = s["epoch"] == 0

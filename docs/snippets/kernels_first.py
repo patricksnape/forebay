@@ -35,7 +35,11 @@ kern = forebay.Kernel(
 
 plan = forebay.Plan(forebay.Dataset("data/shapes/ds"), batch=8, seed=0)
 pipe = (
-    forebay.Pipeline(plan).image(size=64, crop=forebay.Crop.CENTER).kernel(kern).to_torch("cuda:0")
+    forebay.Pipeline(plan)
+    .image()
+    .transform(forebay.Resize(73), forebay.CenterCrop(64))
+    .kernel(kern)
+    .to_torch("cuda:0")
 )
 for step, batch in pipe:
     x, y = batch["image"], batch["bright"]

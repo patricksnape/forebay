@@ -22,12 +22,14 @@ GEO = (
 def pipeline(uri: str, batch: int = 4, seed: int = 0, photometric: bool = True) -> forebay.Pipeline:
     p = (
         forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=batch, seed=seed))
-        .image(column="img1", size=(436, 1024), crop=forebay.Crop.NONE)
-        .image(column="img2", size=(436, 1024), crop=forebay.Crop.NONE)
+        .image(column="img1")
+        .transform(forebay.Resize((436, 1024)), columns=["img1"])
+        .image(column="img2")
+        .transform(forebay.Resize((436, 1024)), columns=["img2"])
         .tensor("flow", forebay.DType.FLOAT32, (436, 1024, 2))
     )
     ops = GEO + ((JITTER, ERASER) if photometric else ())
-    return p.augment(
+    return p.transform(
         *ops,
         columns=("img1", "img2"),
         targets={

@@ -37,8 +37,9 @@ def psnr(a, b):
     return 10 * np.log10(255 ** 2 / max(mse, 1e-9))
 
 
-def pipe(src, jpeg, **kw):
-    return fb.Pipeline(fb.Plan(fb.Dataset(src), batch=32, seed=6)).image(jpeg=jpeg, dct_scaling=False, **kw).to_torch("cuda:0")
+def pipe(src, jpeg, ops=(fb.RandomResizedCrop(224), fb.HFlip()), **kw):
+    return (fb.Pipeline(fb.Plan(fb.Dataset(src), batch=32, seed=6)).image(jpeg=jpeg, dct_scaling=False, **kw)
+            .transform(*ops).to_torch("cuda:0"))
 
 
 for name, kw in (("whole", dict(size=(224, 224), crop=fb.Crop.NONE)), ("random_resized", dict(size=(224, 224)))):
@@ -92,7 +93,7 @@ fb.index.table(syn, rows, files={"image": fb.index.File()})
 
 def synp(jpeg):
     return (fb.Pipeline(fb.Plan(fb.Dataset(syn), batch=len(rows), seed=0, shuffle=fb.Shuffle.NONE))
-            .image(jpeg=jpeg, dct_scaling=False, size=(40, 40), crop=fb.Crop.NONE).to_torch("cuda:0"))
+            .image(jpeg=jpeg, dct_scaling=False).transform(fb.Resize((40, 40))).to_torch("cuda:0"))
 
 
 c, _ = take(synp(fb.Jpeg.CPU), 1)
@@ -119,7 +120,7 @@ print("resume at step 3: identical")
 d = os.path.join(scratch, "gpu-jpeg-mixed")
 shutil.rmtree(d, ignore_errors=True)
 os.makedirs(d)
-raw, _ = take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=32, seed=0, shuffle=fb.Shuffle.NONE)).image(size=(160, 160), crop=fb.Crop.NONE)
+raw, _ = take(fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=32, seed=0, shuffle=fb.Shuffle.NONE)).image().transform(fb.Resize((160, 160)))
               .to_torch("cuda:0"), 1)
 rows = []
 for i, im in enumerate(raw[0]["image"].permute(0, 2, 3, 1).cpu().numpy()):

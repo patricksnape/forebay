@@ -3,7 +3,12 @@ import cupy as cp
 import forebay
 
 plan = forebay.Plan(forebay.Dataset("data/ds"), batch=16, seed=0)
-pipe = forebay.Pipeline(plan).image(size=128).to_dlpack(0)
+pipe = (
+    forebay.Pipeline(plan)
+    .image()
+    .transform(forebay.RandomResizedCrop(128), forebay.HFlip())
+    .to_dlpack(0)
+)
 # Your own stream. Any CUstream works, from PyCUDA, Numba or a C library.
 stream = cp.cuda.Stream(non_blocking=True)
 

@@ -81,7 +81,7 @@ def test_to_torch_prefetch_knob():
     assert p.to_torch("cpu", tuning=fb.Tuning(loader=fb.tuning.Loader(prefetch=2))).to_torch("cpu")._prefetch == 2  # kept
     # forebay's own stages on a device pipeline: 2 ahead (their kernel launches leave the training loop's thread);
     # a user .map keeps the stages inline, and so does a CPU pipeline
-    aug = p.image(size=8).augment(fb.Normalize((0.5,) * 3, (0.2,) * 3))
+    aug = p.image().transform(fb.RandomResizedCrop(8), fb.HFlip(), fb.Normalize((0.5,) * 3, (0.2,) * 3))
     assert aug.to_torch("cuda:0")._prefetch_depth() == 2
     assert aug.map(lambda b: b).to_torch("cuda:0")._prefetch_depth() == 0
     assert aug.to_torch("cpu")._prefetch_depth() == 0

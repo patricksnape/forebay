@@ -53,8 +53,8 @@ def make_step():
 
 
 def pipeline(ds, **plan_kw):
-    return (forebay.Pipeline(forebay.Plan(ds, batch=256, seed=0, **plan_kw)).image(size=224)
-            .augment(forebay.Normalize(MEAN, STD)))
+    return (forebay.Pipeline(forebay.Plan(ds, batch=256, seed=0, **plan_kw)).image()
+            .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize(MEAN, STD)))
 
 
 def io_numbers(pipe, samples: int) -> tuple[float, float]:

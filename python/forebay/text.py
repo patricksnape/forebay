@@ -5,7 +5,7 @@ tokenizer. A column of lists of strings (several captions per image) arrives as 
 newlines, the separator `Choice` and `Longest` split alternatives on.
 
 ```python
-pipe = (forebay.Pipeline(plan).image(size=224)
+pipe = (forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip())
         .text("txt", forebay.Choice("\n"), forebay.TagShuffle(keep=1), forebay.CaptionDropout(0.05),
               tokenizer=open_clip.get_tokenizer("ViT-B-32")))
 for step, b in pipe:  # b["txt"]: list[str]; b["txt_tokens"]: the tokenizer's output

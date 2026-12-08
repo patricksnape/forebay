@@ -306,7 +306,7 @@ exactly its cores. A pinned rank that still sees every GPU of the node has its s
 them, so state its cores or threads.
 
 ```python
-pipe = (forebay.Pipeline(plan).image(size=224)
+pipe = (forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip())
         .to_torch(local, tuning=forebay.Tuning(loader=forebay.tuning.Loader(threads=cores_for_this_rank))))
 ```
 
@@ -436,13 +436,13 @@ ndarray float32 (32, 3, 64, 64)
 [speed] Measure this machine's IO knobs (forebay.tune)
 ```
 
-The first finding is about the augmentation. On the CPU, `.augment` runs in Rust over all cores on the
+The first finding is about the augmentation. On the CPU, `.transform` runs in Rust over all cores on the
 consumer's side, so its time is the loop's wait, and it competes with the decode threads for the same
 cores. The levers are those of any CPU-bound pipeline: fewer and cheaper ops, a [primed copy](priming.md) at
 the training size so that decode touches fewer pixels, `loader.threads` and `forebay.tune`, and more cores.
 
-[Augmentation on the CPU](../guides/augment.md#on-the-cpu) gives measured speeds of the CPU stages. For
-example, on the desktop's 12 threads, `.augment` from 256² to 224² runs at 9,100 images/s, and RandAugment
+[Transforms on the CPU](../guides/augment.md#on-the-cpu) gives measured speeds of the CPU stages. For
+example, on the desktop's 12 threads, `.transform` from 256² to 224² runs at 9,100 images/s, and RandAugment
 at 9,800. The
 zoo has no end-to-end CPU-only entry, so there is no whole-pipeline number. Whatever needs a GPU (your own
 Triton kernels, `jpeg=GPU`, NVDEC, the GPU pools) raises an error rather than falling back.
@@ -477,7 +477,7 @@ when the stage takes a third of the wait. The table lists every message the code
 | finding (kind) | lane | means | fix |
 |---|---|---|---|
 | Measure this machine's IO knobs (forebay.tune) (speed) | all | the loop waits and the knobs are at their defaults | [`forebay.tune`](tuning.md) |
-| Map stages take N% of the loop's wait (speed) | all | `.map`, `.augment` or `.text` host time on the consumer's thread | run them on helper threads with `forebay.tuning.Loader(prefetch=2)` (identical batches; a `.map` function must be thread-safe); fewer, larger stages; per-sample Python out of `.map`; tokenizer processes (`forebay.tuning.Text(workers=)`); [Custom kernels](../guides/kernels.md) |
+| Map stages take N% of the loop's wait (speed) | all | `.map`, `.transform` or `.text` host time on the consumer's thread | run them on helper threads with `forebay.tuning.Loader(prefetch=2)` (identical batches; a `.map` function must be thread-safe); fewer, larger stages; per-sample Python out of `.map`; tokenizer processes (`forebay.tuning.Text(workers=)`); [Custom kernels](../guides/kernels.md) |
 | This pipeline runs on the CPU (cost) | all | no CUDA device was asked for | [`.to_torch("cuda")`][forebay.Pipeline.to_torch] if there is a GPU |
 | Use more decode threads (threads=N) (speed) | image, audio | the decode threads are busy while the loop waits, and cores are free | `forebay.tuning.Loader(threads=N)`, `forebay.tune` |
 | Image decode is CPU-bound / Audio decode is CPU-bound (cost) | image, audio | every hardware thread is busy decoding | [prime](priming.md) at the training size; `jpeg=GPU`; PCM instead of FLAC (about 10x cheaper to decode, for 2x the bytes); more cores |

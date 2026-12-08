@@ -78,7 +78,7 @@ takes its full size in host memory when on. What it holds and when it pays is in
   each have their own pools, and a tensor lane has one per tensor column. With `loader.prefetch` (2 by
   default, gathered ahead on helper threads) the cap becomes `max_batches_out + 2 x prefetch + 2`, which is
   10. Batches waiting in the helper queues count, not only the ones your loop holds. Stages after the lane,
-  such as `.augment` and `Normalize`, write new arrays outside these pools. A float32 batch after
+  such as `.transform` and `Normalize`, write new arrays outside these pools. A float32 batch after
   `Normalize` is four times the size of the uint8 one.
 - **Device staging.** The lane's upload target is the size of one staging region.
 - **Video.** The video lane keeps a pool of `max_batches_out` decoded batches. Hybrid decode adds up to
@@ -112,7 +112,7 @@ and goes on waiting: the pipeline is deadlocked until you release a batch. There
 - `.clone()` what you keep, which moves it into your own memory (torch's allocator);
 - raise `loader.max_batches_out` by the number of batches you keep.
 
-Only the lane's own output is pooled. An array made by a stage such as `.augment` or `.map` is not, so
+Only the lane's own output is pooled. An array made by a stage such as `.transform` or `.map` is not, so
 keeping it does not stall the lane. It is still your memory, and it grows with what you keep.
 
 `loader.lookahead`, the number of batches planned and read ahead (default 4), does not hold GPU memory

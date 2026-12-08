@@ -17,7 +17,7 @@ def pipeline(uri: str, batch: int, thresh: float = 0.001, seed: int = 0) -> fore
         rule=forebay.Homogeneous("orient"),
         window=forebay.Window(reuse=8, pool_mb=128, block_mb=8),
     )
-    return forebay.Pipeline(plan).image(size=(512, 512), crop=forebay.Crop.NONE)
+    return forebay.Pipeline(plan).image().transform(forebay.Resize((512, 512)))
 
 
 def train_pipeline(uri: str, batch: int, thresh: float = 0.001, seed: int = 0) -> forebay.Pipeline:
@@ -35,12 +35,13 @@ def train_pipeline(uri: str, batch: int, thresh: float = 0.001, seed: int = 0) -
         rule=forebay.Homogeneous("orient"),
         window=forebay.Window(reuse=8, pool_mb=128, block_mb=8),
     )
-    return forebay.Pipeline(plan).image(
-        crop=forebay.Crop.SHORT_EDGE,
-        short_edge=tuple(range(640, 801, 32)),
-        max_size=1333,
-        size_divisibility=32,
-        flip=True,
+    return (
+        forebay.Pipeline(plan)
+        .image()
+        .transform(
+            forebay.ResizeShortestEdge(tuple(range(640, 801, 32)), max_size=1333, divisibility=32),
+            forebay.HFlip(),
+        )
     )
 
 

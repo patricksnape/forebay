@@ -234,8 +234,9 @@ def main():
             fmt.update(format=fb.ImageFormat.FBZC, decompress=a.decompress)
         warm(paths)
         it = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=a.batch, shuffle=a.shuffle))
-              .image(column="img1", size=(436, 1024), crop=fb.Crop.NONE, dct_scaling=False, **fmt)
-              .image(column="img2", size=(436, 1024), crop=fb.Crop.NONE, dct_scaling=False, **fmt)
+              .image(column="img1", dct_scaling=False, **fmt)
+              .image(column="img2", dct_scaling=False, **fmt)
+              .transform(fb.Resize((436, 1024)), columns=["img1", "img2"])
               .tensor("flow", fb.DType.FLOAT32, (436, 1024, 2)).to_torch("cuda:0", **tt))
         got, dt, dc = run(it, a.batches, a.warmup)
     else:

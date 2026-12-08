@@ -36,7 +36,7 @@ def _folder(tmp_path, n=40):
 
 def _pipe(root, **kw):
     return (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=8, seed=1, shuffle=fb.Shuffle.NONE))
-            .image(size=48, crop=fb.Crop.CENTER, crop_resize=56, **kw))
+            .image(**kw).transform(fb.Resize(56), fb.CenterCrop(48)))
 
 
 def _first(p, n=2):
@@ -118,8 +118,8 @@ def test_numpy_batches_equal_torch(tmp_path):
     pytest.importorskip("torch")
     root = _folder(tmp_path)
     aug = (fb.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25)),)
-    ref = _first(_pipe(root).augment(*aug).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
-    got = _first(_pipe(root).augment(*aug).to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
+    ref = _first(_pipe(root).transform(*aug).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
+    got = _first(_pipe(root).transform(*aug).to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
     for r, g in zip(ref, got):
         assert isinstance(g["image"], np.ndarray) and g["image"].dtype == np.float32
         assert np.array_equal(g["image"], r["image"].cpu().numpy())
@@ -136,8 +136,8 @@ import sys
 sys.modules["torch"] = None; sys.modules["jax"] = None
 import forebay as fb
 p = (fb.Pipeline(fb.Plan(fb.Dataset({root!r}), batch=8, shuffle=fb.Shuffle.NONE))
-     .image(size=48, crop=fb.Crop.CENTER, crop_resize=56)
-     .augment(fb.HFlip(0.5), fb.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25))).to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
+     .image()
+     .transform(fb.Resize(56), fb.CenterCrop(48), fb.HFlip(0.5), fb.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25))).to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
 it = iter(p)
 _, b = next(it)
 it.close()
@@ -153,7 +153,7 @@ def test_a_stage_reads_labels_in_place():
     """A stage reading a lane GPU tensor it does not replace (mixup's labels) borrows it: the batch still has it."""
     with tempfile.TemporaryDirectory() as d:
         root = _folder(__import__("pathlib").Path(d), n=16)
-        p = (_pipe(root).augment(fb.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25)))
+        p = (_pipe(root).transform(fb.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25)))
              .mixup(fb.Mixup(mixup_alpha=0.8, cutmix_alpha=1.0, num_classes=4)))
         got = _first(p.to_numpy(0))  # (to_numpy copies every GPU tensor, the labels included, once mixed)
         assert all(isinstance(b["label"], np.ndarray) and b["target"].shape == (8, 4) for b in got)

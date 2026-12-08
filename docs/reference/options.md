@@ -1,7 +1,7 @@
 # Options
 
 Every option is an enum member or a small spec, never a string. For configs and CLIs, calling an option
-with its wire name parses it, as in `forebay.Crop("center")`.
+with its wire name parses it, as in `forebay.Jpeg("gpu")`.
 
 ::: forebay.options.Option
 
@@ -15,9 +15,7 @@ with its wire name parses it, as in `forebay.Crop("center")`.
 
 ::: forebay.options.SourceKind
 
-::: forebay.options.Crop
-
-::: forebay.options.Resize
+::: forebay.options.ResizeOn
 
 ::: forebay.options.ImageFormat
 

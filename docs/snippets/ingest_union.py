@@ -14,7 +14,13 @@ plan = forebay.Plan(
     seed=0,
     weights=forebay.Mixture("dataset", proportion={"cats": 0.75, "dogs": 0.25}),
 )
-pipe = forebay.Pipeline(plan).image(size=32).fields("dataset").to_numpy(0)
+pipe = (
+    forebay.Pipeline(plan)
+    .image()
+    .transform(forebay.RandomResizedCrop(32), forebay.HFlip())
+    .fields("dataset")
+    .to_numpy(0)
+)
 for step, batch in pipe:
     print(step, "share of cats:", float((batch["dataset"] == 0).mean()))
     if step == 3:

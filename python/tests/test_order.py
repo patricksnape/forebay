@@ -49,7 +49,7 @@ def _rows(p, epochs=1):
 
 
 def _pipe(root, order, **kw):
-    return fb.Pipeline(fb.Plan(fb.Dataset(root), batch=B, seed=3, order=order, **kw)).image(size=32)
+    return fb.Pipeline(fb.Plan(fb.Dataset(root), batch=B, seed=3, order=order, **kw)).image().transform(fb.RandomResizedCrop(32), fb.HFlip())
 
 
 def test_fixed_order_is_delivered_as_given(root):

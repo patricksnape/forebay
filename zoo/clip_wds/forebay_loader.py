@@ -26,18 +26,21 @@ def pipeline(
 ) -> forebay.Pipeline:
     p = forebay.Pipeline(forebay.Plan(forebay.Dataset(root), batch=batch, seed=0, shuffle=shuffle))
     if train:
-        p = p.image(size=224, scale=(0.9, 1.0), interpolation=forebay.Interpolation.BICUBIC)
+        p = p.image().transform(
+            forebay.RandomResizedCrop(
+                224, scale=(0.9, 1.0), interpolation=forebay.Interpolation.BICUBIC
+            ),
+            forebay.HFlip(),
+        )
     else:
-        p = p.image(
-            size=224,
-            crop=forebay.Crop.CENTER,
-            crop_resize=224,
-            interpolation=forebay.Interpolation.BICUBIC,
+        p = p.image().transform(
+            forebay.Resize(224, interpolation=forebay.Interpolation.BICUBIC),
+            forebay.CenterCrop(224),
         )
     # The tokenizer runs in worker processes. On the consumer's thread its 20 ms per batch capped
     # the primed loader near 9k samples/s.
     return (
-        p.augment(forebay.Normalize(MEAN, STD))
+        p.transform(forebay.Normalize(MEAN, STD))
         .text(column, *ops, tokenizer=tokenizer)
         .tuned(
             forebay.Tuning(text={f"{column}_tokens": forebay.tuning.Text(workers=tokenize_workers)})

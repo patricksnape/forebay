@@ -25,8 +25,7 @@ def _ds(tmp_path, n=96, repeat=False):
 
 
 def _pixels(ds, steps=4):
-    pipe = forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0, shuffle=forebay.Shuffle.NONE)).image(
-        size=16, crop=forebay.Crop.CENTER)
+    pipe = forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0, shuffle=forebay.Shuffle.NONE)).image().transform(forebay.Resize(18), forebay.CenterCrop(16))
     it = iter(pipe.to_numpy())
     try:
         return np.concatenate([b["image"] for _, (_s, b) in zip(range(steps), it)])
@@ -74,7 +73,7 @@ def test_blob_shared_across_shards_is_written_once(tmp_path):
 
 def test_two_passes_stage_then_write_the_same_dataset(tmp_path):
     ds = _ds(tmp_path, repeat=True)
-    pipe = forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0)).image(size=16)  # (a random order: blobs out of order)
+    pipe = forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0)).image().transform(forebay.RandomResizedCrop(16), forebay.HFlip())  # (a random order: blobs out of order)
     kw = {"order": pipe, "transcode": {"image": forebay.Image(forebay.Codec.JPEG, short_side=16)}, "file_mb": 0,
           "group_rows": 8}
     forebay.prime(ds, str(tmp_path / "one"), passes=1, **kw)

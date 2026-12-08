@@ -35,7 +35,7 @@ def root(tmp_path_factory):
 
 def _pipe(root, last, shuffle=fb.Shuffle.GLOBAL, rank=(1, 0), batch=B, **kw):
     plan = fb.Plan(fb.Dataset(root), batch=batch, seed=5, shuffle=shuffle, last=last, rank=rank, **kw)
-    return fb.Pipeline(plan).image(size=32, crop=fb.Crop.CENTER, crop_resize=32)
+    return fb.Pipeline(plan).image().transform(fb.Resize(32), fb.CenterCrop(32))
 
 
 def _epoch(p, epochs=1):

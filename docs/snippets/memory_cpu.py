@@ -16,7 +16,12 @@ if len(sys.argv) > 1:
         image=forebay.tuning.Image(read_arena_mb=arena),
     )
     plan = forebay.Plan(forebay.Dataset("data/ds"), batch=128, seed=0)
-    pipe = forebay.Pipeline(plan).image(size=224).to_torch("cpu", tuning=tuning)
+    pipe = (
+        forebay.Pipeline(plan)
+        .image()
+        .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
+        .to_torch("cpu", tuning=tuning)
+    )
     before = forebay.host.rss_bytes() >> 20
     for step, batch in pipe:
         if step == 40:

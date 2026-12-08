@@ -5,8 +5,13 @@ import forebay
 plan = forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0)
 pipe = (
     forebay.Pipeline(plan)
-    .image(size=224)
-    .augment(forebay.HFlip(0.5), forebay.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)))
+    .image()
+    .transform(
+        forebay.RandomResizedCrop(224),
+        forebay.HFlip(),
+        forebay.HFlip(0.5),
+        forebay.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
+    )
     .to_torch("cuda:0")
 )
 

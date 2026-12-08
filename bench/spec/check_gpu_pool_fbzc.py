@@ -14,7 +14,7 @@ def run(pool_mb, decompress):
     p = (fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=8, seed=2,
                              window=fb.Window(reuse=4, pool_mb=64, block_mb=16),
                              weights=W))
-         .image(column="img1", size=(218, 512), format=fb.ImageFormat.FBZC, decompress=decompress)
+         .image(column="img1", format=fb.ImageFormat.FBZC, decompress=decompress).transform(fb.RandomResizedCrop((218, 512)), fb.HFlip(), columns=["img1"])
          .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=6),
                                                 image=fb.tuning.Image(gpu_pool_mb=pool_mb))))
     it, out = iter(p), []
@@ -29,7 +29,7 @@ def run(pool_mb, decompress):
     return out, c
 
 
-rows = fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=8)).image(column="img1", format=fb.ImageFormat.FBZC).plan_view(steps=1).epoch_samples
+rows = fb.Pipeline(fb.Plan(fb.Dataset(uri), batch=8)).image(column="img1", format=fb.ImageFormat.FBZC).transform(fb.RandomResizedCrop(224), fb.HFlip(), columns=["img1"]).plan_view(steps=1).epoch_samples
 W = (4.0,) * int(rows)
 big, cb = run(1024, fb.Decompress.GPU)
 small, cs = run(1, fb.Decompress.GPU)

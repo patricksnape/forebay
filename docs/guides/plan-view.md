@@ -47,7 +47,7 @@ or Polars.
 
 ```python
 pipe = (forebay.Pipeline(forebay.Plan(forebay.Dataset("s3://bucket/imagenet"), batch=128, shuffle=forebay.Shuffle.GLOBAL))
-        .image(size=224).to_torch("cuda:0").map(normalise))
+        .image().transform(forebay.RandomResizedCrop(224), forebay.HFlip()).to_torch("cuda:0").map(normalise))
 
 view = pipe.plan_view(steps=500)          # PlanView: numpy columns
 view.samples                              # per image / clip: step, slot, position, epoch, unit, row, rows, label, bytes

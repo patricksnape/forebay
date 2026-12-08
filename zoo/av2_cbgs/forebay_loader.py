@@ -43,6 +43,6 @@ def pipeline(
         )
     )
     for c in cameras:
-        p = p.image(column=c, size=size, crop=forebay.Crop.NONE)
+        p = p.image(column=c).transform(forebay.Resize(size), columns=[c])
     logs = p.attributes()["log"]
     return p.offsets(np.arange(len(cats)), range(-5, 1), groups=logs, key="row", out="sweeps")

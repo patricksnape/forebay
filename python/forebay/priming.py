@@ -849,6 +849,7 @@ def _lane_geometry(im: "_Image") -> Geometry | None:
     """Return the deterministic resize of image lane spec `im`, or None (random crops).
 
     The result is a Letterbox / ShortSide / Squash / Whole."""
+    assert im.size is not None  # (a built pipeline's spec: Pipeline._finalized)
     oh, ow = im.size
     cr = im.crop_resize   # (.image() stores an int crop_resize as a 1-tuple: the short side)
     if im.crop is Crop.NONE:
@@ -901,7 +902,9 @@ def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
     lane: dict[str, LaneChange] = {}
     notes: list[str] = []
     lossy = _lossy_columns(pipe)
-    for im in [x for x in (pipe._image, *pipe._more_images) if x is not None]:
+    built = pipe._finalized()
+    for im in [x for x in (built._image, *built._more_images) if x is not None]:
+        assert im.size is not None
         oh, ow = im.size
         g = _lane_geometry(im)
         # The default codec keeps a lossless source lossless: FBZC with nvCOMP, else PNG (JPEG only when the
@@ -920,7 +923,8 @@ def plan_prime(pipe: "Pipeline", codec: Codec | None = None,
                 raise ValueError(
                     f"store=forebay.PrimeStore.OUTPUT: {im.column} resizes with {im.interpolation}, and priming "
                     "resizes by area averaging, so the stored tensors would not be the lane's. Use "
-                    ".image(interpolation=forebay.Interpolation.AREA), or store=forebay.PrimeStore.COMPACT")
+                    "interpolation=forebay.Interpolation.AREA on the sizing transform, or "
+                    "store=forebay.PrimeStore.COMPACT")
             specs[im.column] = Image(Codec.RAW, geometry=g)
             lane[im.column] = {"tensor": (3, oh, ow)}
             notes.append(f"{im.column}: the lane's output, raw uint8 [3, {oh}, {ow}] (tensor lane)")

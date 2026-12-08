@@ -5,7 +5,7 @@ and step in batch mode, as timm's per-process random state gives each rank its o
 and plan views reproduce it.
 
 ```python
-pipe.augment(forebay.RandAugment(), forebay.Normalize(MEAN, STD), forebay.RandomErasing(0.25, mode=forebay.EraseMode.PIXEL))
+pipe.transform(forebay.RandAugment(), forebay.Normalize(MEAN, STD), forebay.RandomErasing(0.25, mode=forebay.EraseMode.PIXEL))
     .mixup(forebay.Mixup(mixup_alpha=0.8, cutmix_alpha=1.0, label_smoothing=0.1, num_classes=1000))
 # batch["image"] mixed in place of the augmented images, batch["target"] float [B, C]
 ```

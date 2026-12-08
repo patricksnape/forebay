@@ -125,7 +125,7 @@ resumes exactly.
 
 For this to work, `fn` must only queue GPU work. A `.item()`, a `.cpu()` or any other host sync stalls the
 thread that launches it. Give such a function `overlap=False`, and it then runs inline on the current
-stream. The setting applies to the pipeline's map stages as a whole, including `.augment` and `.kernel`.
+stream. The setting applies to the pipeline's map stages as a whole, including `.transform` and `.kernel`.
 Outputs without CUDA streams, `to_dlpack` and `to_numpy`, run their map stages inline.
 
 A `.map` costs one Python call per batch on the consumer's thread, between the lanes' batches. Its host
@@ -167,7 +167,7 @@ sample of its batch, and counts it in `batch["failures"]`.
 | you want to | use |
 |---|---|
 | apply a per-pixel or per-element op to a batch column, deterministic per sample, with no Python per batch | `.kernel` |
-| combine the stock ops differently | [`.augment`](augment.md) (it is already fused) |
+| combine the stock ops differently | [`.transform`](augment.md) (it is already fused) |
 | run torch code on the batch: a loss-side transform, bookkeeping, attaching annotations by row | `.map` (GPU work only) |
 | run a transform that needs host data or host syncs | `.map(overlap=False)` |
 | decode a format forebay has no lane for, or call a CPU library on bytes | `.python` |

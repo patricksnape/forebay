@@ -107,7 +107,7 @@ def test_tune_thread_grid_relative_to_cores(monkeypatch, tmp_path):
     monkeypatch.setattr(tuning, "cores", lambda: 16)
     import forebay as fb
 
-    g = tuning.default_grid(fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), batch=2)).image(size=64))
+    g = tuning.default_grid(fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), batch=2)).image().transform(fb.RandomResizedCrop(64), fb.HFlip()))
     assert g["loader.threads"] == [8, 12, 16, 24]
 
 
@@ -124,7 +124,7 @@ def test_stated_cores_are_the_process_share(monkeypatch, tmp_path):
     _folder(tmp_path)
     ds = forebay.index.files(str(tmp_path / "idx"), str(tmp_path / "img" / "**" / "*.jpg"))
     monkeypatch.setattr(_forebay, "cuda_device_count", lambda: 2, raising=False)
-    p = forebay.Pipeline(forebay.Plan(forebay.Dataset(ds), batch=8, seed=0, rank=(2, 0))).image(size=32)
+    p = forebay.Pipeline(forebay.Plan(forebay.Dataset(ds), batch=8, seed=0, rank=(2, 0))).image().transform(forebay.RandomResizedCrop(32), forebay.HFlip())
     object.__setattr__(p, "_device", "cuda:0")
     assert p._process_cores() == max(1, host.cores() // 2)   # detected: shared by the GPUs' ranks
     host.limits(cores=2)

@@ -7,8 +7,10 @@ ds = forebay.Dataset("data/shapes/ds")
 
 
 def pipe(size: int = 1, rank: int = 0, batch: int = 16) -> forebay.Pipeline:
-    return forebay.Pipeline(forebay.Plan(ds, batch=batch, seed=0, rank=(size, rank))).image(
-        size=64, crop=forebay.Crop.CENTER
+    return (
+        forebay.Pipeline(forebay.Plan(ds, batch=batch, seed=0, rank=(size, rank)))
+        .image()
+        .transform(forebay.Resize(73), forebay.CenterCrop(64))
     )
 
 

@@ -14,7 +14,7 @@ and 1 GPU or 8 see the same samples in the same order.
 import forebay
 
 plan = forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0)
-pipe = forebay.Pipeline(plan).image(size=64).to_torch("cuda:0")
+pipe = forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(64), forebay.HFlip()).to_torch("cuda:0")
 ```
 
 The [first pipeline](../getting-started/first-pipeline.md) runs this end to end. This page says what
@@ -211,7 +211,7 @@ quality   Tensor  torch.float32  (8,)
 ```
 
 Data arrays are tensors of the output library, on the device. The small per-sample metadata (`row`,
-`position`, `epoch`) stays on the host as int64 NumPy arrays, whatever the output library. Stages modify entries or add them. For example, `.augment` changes
+`position`, `epoch`) stays on the host as int64 NumPy arrays, whatever the output library. Stages modify entries or add them. For example, `.transform` changes
 `image`, `.mixup` mixes `image` and adds soft targets in `target`, `.heatmaps` adds `heatmap`, and `.text`
 can add tokens. The reference for each method lists what it adds.
 
@@ -274,7 +274,7 @@ output library or add a stage without touching how data is read.
 | part | what it does | methods |
 |---|---|---|
 | **lane** | reads and decodes the plan's items into the batch's arrays, on native threads | [`.image`][forebay.Pipeline.image], [`.video`][forebay.Pipeline.video], [`.audio`][forebay.Pipeline.audio], [`.patches`][forebay.Pipeline.patches], [`.tensor`][forebay.Pipeline.tensor], [`.python`][forebay.Pipeline.python] |
-| **stages** | transform the whole batch, in the order you call them | [`.geometric`][forebay.Pipeline.geometric], [`.augment`][forebay.Pipeline.augment], [`.mosaic`][forebay.Pipeline.mosaic], [`.mixup`][forebay.Pipeline.mixup], [`.kernel`][forebay.Pipeline.kernel], [`.heatmaps`][forebay.Pipeline.heatmaps], [`.text`][forebay.Pipeline.text], [`.offsets`][forebay.Pipeline.offsets], [`.map`][forebay.Pipeline.map] |
+| **stages** | transform the whole batch, in the order you call them | [`.geometric`][forebay.Pipeline.geometric], [`.transform`][forebay.Pipeline.transform], [`.mosaic`][forebay.Pipeline.mosaic], [`.mixup`][forebay.Pipeline.mixup], [`.kernel`][forebay.Pipeline.kernel], [`.heatmaps`][forebay.Pipeline.heatmaps], [`.text`][forebay.Pipeline.text], [`.offsets`][forebay.Pipeline.offsets], [`.map`][forebay.Pipeline.map] |
 | **output** | hands the batch to a library and sets the loader knobs | [`.to_torch`][forebay.Pipeline.to_torch], [`.to_jax`][forebay.Pipeline.to_jax], [`.to_dlpack`][forebay.Pipeline.to_dlpack], [`.to_numpy`][forebay.Pipeline.to_numpy] |
 
 A *lane* is the part that touches the dataset. It receives the plan's rows and returns decoded arrays.

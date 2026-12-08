@@ -25,7 +25,11 @@ print("WeightedRandomSampler  ", np.bincount(labels[drawn], minlength=4).tolist(
 # In forebay the plan holds each row's expected uses, and the draws are a function of the seed.
 def epoch_counts(**plan: Any) -> list[int]:
     """The class counts of epoch 0 under the plan options `plan`."""
-    pipe = forebay.Pipeline(forebay.Plan(ds, batch=40, seed=0, **plan)).image(size=16)
+    pipe = (
+        forebay.Pipeline(forebay.Plan(ds, batch=40, seed=0, **plan))
+        .image()
+        .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
+    )
     s = pipe.plan_view(steps=pipe.steps_per_epoch()).samples
     return np.bincount(labels[s["row"][s["epoch"] == 0]], minlength=4).tolist()
 

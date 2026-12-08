@@ -11,8 +11,10 @@ units = forebay.ClipUnits(first=[0, 64, 128, 192], rows=[64] * 4, box=[(0, 0, 12
 
 def show(name: str, clips: forebay.Clips, **kw: Any) -> dict[str, Any]:
     """Print the shapes and rows of one batch of `clips`, and return the batch."""
-    pipe = forebay.Pipeline(forebay.Plan(ds, batch=4, seed=0, shuffle=forebay.Shuffle.NONE)).image(
-        size=32, clips=clips
+    pipe = (
+        forebay.Pipeline(forebay.Plan(ds, batch=4, seed=0, shuffle=forebay.Shuffle.NONE))
+        .image(clips=clips)
+        .transform(forebay.Resize((32, 32)))
     )
     _, b = next(iter(pipe.to_torch("cuda:0")))
     print(

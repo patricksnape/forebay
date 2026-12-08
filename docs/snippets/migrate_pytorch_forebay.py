@@ -9,8 +9,13 @@ MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
 plan = forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0)
 pipe = (
     forebay.Pipeline(plan)
-    .image(size=64)  # RandomResizedCrop(64) + RandomHorizontalFlip
-    .augment(forebay.ColorJitter(0.4, 0.4, 0.4, 0.1), forebay.Normalize(MEAN, STD))
+    .image()
+    .transform(
+        forebay.RandomResizedCrop(64),
+        forebay.HFlip(),
+        forebay.ColorJitter(0.4, 0.4, 0.4, 0.1),
+        forebay.Normalize(MEAN, STD),
+    )
     .to_torch("cuda:0")
 )
 

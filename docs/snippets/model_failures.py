@@ -14,7 +14,8 @@ def run(**limits: int) -> None:
     """Run three steps with the failure limits `limits`, printing each step or the error raised."""
     pipe = (
         forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds_bad"), batch=64, seed=0))
-        .image(size=64)
+        .image()
+        .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
         .to_torch("cuda:0", **limits)
     )
     try:

@@ -377,15 +377,15 @@ def _first(p):
 def test_cpu_pipeline_runs_the_stages(root):
     """A CPU pipeline (no to_*(): NumPy) runs augment / geometric / mixup natively; the batch equals the reference
     ops applied to the plain uint8 batch."""
-    base = fb.Pipeline(fb.Plan(fb.Dataset(root), batch=8, seed=3)).image(size=48)
+    base = fb.Pipeline(fb.Plan(fb.Dataset(root), batch=8, seed=3)).image().transform(fb.RandomResizedCrop(48), fb.HFlip())
     x = _first(base)
-    b = _first(base.augment(*_PIPE_OPS))
+    b = _first(base.transform(*_PIPE_OPS))
     assert isinstance(b["image"], np.ndarray) and b["image"].dtype == np.float32 and b["image"].shape == (8, 3, 40, 40)
     ref = A.reference(torch.from_numpy(x["image"]), _PIPE_OPS, 3, x["position"])
     assert np.abs(b["image"] - ref.numpy()).max() < 2e-4
     g = _first(base.geometric(fb.RandomAffine(degrees=10), targets={"image": fb.Role.IMAGE}))
     assert g["image"].dtype == np.uint8 and g["image"].shape == (8, 3, 48, 48)
-    t = _first(base.augment(fb.Normalize()).mixup(fb.Mixup(num_classes=2)).to_torch("cpu"))
+    t = _first(base.transform(fb.Normalize()).mixup(fb.Mixup(num_classes=2)).to_torch("cpu"))
     assert t["image"].dtype == torch.float32 and t["target"].shape == (8, 2) and t["target"].dtype == torch.float32
 
 
@@ -393,7 +393,7 @@ def test_cpu_pipeline_runs_the_stages(root):
 def test_cpu_pipeline_equals_gpu_pipeline(root):
     """The same pipeline on the CPU and on the GPU (resize=CPU: identical uint8 batches) gives the same augmented
     batches, to float rounding."""
-    p = fb.Pipeline(fb.Plan(fb.Dataset(root), batch=8, seed=3)).image(size=48, resize=fb.Resize.CPU).augment(*_PIPE_OPS)
+    p = fb.Pipeline(fb.Plan(fb.Dataset(root), batch=8, seed=3)).image(resize_on=fb.ResizeOn.CPU).transform(fb.RandomResizedCrop(48), fb.HFlip(), *_PIPE_OPS)
     a = _first(p)["image"]
     b = _first(p.to_torch("cuda:0"))["image"].cpu().numpy()
     assert np.abs(a - b).max() < 1e-5
@@ -404,8 +404,8 @@ def test_cpu_stages_need_neither_torch_nor_cuda(root):
         import sys
         import numpy as np
         import forebay as fb
-        p = (fb.Pipeline(fb.Plan(fb.Dataset({root!r}), batch=8, seed=3)).image(size=48)
-             .augment(fb.RandomScaleCrop((40, 40)), fb.HFlip(0.5), fb.ColorJitter(0.4, 0.4, 0.4, 0.1), fb.Normalize()))
+        p = (fb.Pipeline(fb.Plan(fb.Dataset({root!r}), batch=8, seed=3)).image()
+             .transform(fb.RandomResizedCrop(48), fb.HFlip(), fb.RandomScaleCrop((40, 40)), fb.HFlip(0.5), fb.ColorJitter(0.4, 0.4, 0.4, 0.1), fb.Normalize()))
         it = iter(p)
         _, b = next(it)
         it.close()

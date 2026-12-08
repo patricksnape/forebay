@@ -61,7 +61,13 @@ def uses(**plan_kw: Any) -> dict[str, int] | None:
         "ignore"
     )  # oversampling the rare owls warns that every repeat is another read
     plan = forebay.Plan(ds, batch=64, seed=0, **plan_kw)
-    pipe = forebay.Pipeline(plan).image(size=16).fields("animal").to_numpy(0)
+    pipe = (
+        forebay.Pipeline(plan)
+        .image()
+        .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
+        .fields("animal")
+        .to_numpy(0)
+    )
     counts = np.zeros(4, int)
     for step, batch in pipe:
         counts += np.bincount(batch["animal"], minlength=4)
@@ -83,6 +89,10 @@ print(
 # On a tags column, `'car' in objects` keeps the rows that carry the tag.
 # Each line prints the items per epoch (steps x batch of 8).
 for w in (None, "'car' in objects", "'car' in objects and quality > 0.5"):
-    pipe = forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0, where=w)).image(size=16)
+    pipe = (
+        forebay.Pipeline(forebay.Plan(ds, batch=8, seed=0, where=w))
+        .image()
+        .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
+    )
     print(f"{str(w):38} {pipe.steps_per_epoch() * 8:4d} items per epoch")
 # --8<-- [end:tags]

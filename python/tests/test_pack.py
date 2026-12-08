@@ -16,7 +16,7 @@ def test_pack_iterates(tmp_path):
     _folder(tmp_path)                                   # tmp_path/img/a/*.jpg (an ImageFolder tree)
     n = fb.build_pack(str(tmp_path / "img"), str(tmp_path / "pack"))
     assert n == 40
-    p = fb.Pipeline(fb.Plan(fb.Pack(str(tmp_path / "pack")), batch=8, seed=0)).image(size=32).to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2)))
+    p = fb.Pipeline(fb.Plan(fb.Pack(str(tmp_path / "pack")), batch=8, seed=0)).image().transform(fb.RandomResizedCrop(32), fb.HFlip()).to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2)))
     it = iter(p)
     seen = []
     for i, (_, b) in enumerate(it):

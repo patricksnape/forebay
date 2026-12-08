@@ -5,7 +5,7 @@ auto_augment='rand-m9-mstd0.5-inc1', re_prob=0.25, re_mode='pixel', interpolatio
 (RandomResizedCrop + flip, RandAugment, ToTensor, Normalize, RandomErasing) and
 `Mixup(mixup_alpha=0.8, cutmix_alpha=1.0, label_smoothing=0.1)`.
 
-forebay: `.image(size=224, scale=(0.08, 1))` (crop + flip on decode) `.augment(forebay.RandAugment(m=9,
+forebay: `.image(size=224, scale=(0.08, 1))` (crop + flip on decode) `.transform(forebay.RandAugment(m=9,
 mstd=0.5), forebay.Normalize(...), forebay.RandomErasing(0.25, (0.02, 1/3), (0.3, 1/0.3), mode=forebay.EraseMode.PIXEL))
 .mixup(forebay.Mixup(0.8, 1.0, label_smoothing=0.1, num_classes=C))`.
 

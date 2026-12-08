@@ -16,7 +16,7 @@ The canonical loader is kohya-ss/sd-scripts at commit 88ff6b5. `reference.py` po
 ```
 
 - Repeats are integer weights on the [`forebay.Plan`][forebay.Plan]. Each image gets that many uses per epoch, and the epoch size is their sum.
-- [`Pipeline.image`][forebay.Pipeline.image] takes kohya's resolutions as aspect buckets and uses the [cover crop][forebay.options.Crop]. It resizes each image to cover its bucket, trims it at the centre on kohya's whole-pixel grid, and flips it horizontally at random. Passing `bucket_of` gives kohya's own assignment. Without it, forebay picks the bucket by log aspect distance.
+- [`Pipeline.image`][forebay.Pipeline.image] takes kohya's resolutions as aspect buckets, and `forebay.Resize(None, fit=forebay.Fit.COVER)` opens the transform chain. It resizes each image to cover its bucket, trims it at the centre on kohya's whole-pixel grid, and flips it horizontally at random. Passing `bucket_of` gives kohya's own assignment. Without it, forebay picks the bucket by log aspect distance.
 - [`Pipeline.text`][forebay.Pipeline.text] applies [`CaptionDropout`][forebay.CaptionDropout], [`TagShuffle`][forebay.TagShuffle] and [`TagDropout`][forebay.TagDropout] in kohya's order, each keyed by the plan seed.
 
 ## Checked against the canonical loader

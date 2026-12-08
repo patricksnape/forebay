@@ -14,9 +14,9 @@ gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _fore
 
 def test_hardware_needs_gpu_resize():
     with pytest.raises(ValueError, match="resize"):
-        fb.Pipeline(fb.Plan(None)).image(size=64, jpeg=fb.Jpeg.HARDWARE, resize=fb.Resize.CPU)
+        fb.Pipeline(fb.Plan(None)).image(jpeg=fb.Jpeg.HARDWARE, resize_on=fb.ResizeOn.CPU).transform(fb.RandomResizedCrop(64), fb.HFlip())
     with pytest.raises(TypeError, match="forebay.Jpeg.HARDWARE"):   # (strings rejected, naming the members)
-        fb.Pipeline(fb.Plan(None)).image(size=64, jpeg="nvjpeg")
+        fb.Pipeline(fb.Plan(None)).image(jpeg="nvjpeg").transform(fb.RandomResizedCrop(64), fb.HFlip())
 
 
 def _folder(tmp_path, n=48):
@@ -48,7 +48,7 @@ def _batches(root, jpeg, steps=3, share=0.25):
     import torch
 
     p = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=16, seed=3, shuffle=fb.Shuffle.NONE))
-         .image(size=64, jpeg=jpeg, jpeg_share=share, resize=fb.Resize.GPU).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
+         .image(jpeg=jpeg, jpeg_share=share, resize_on=fb.ResizeOn.GPU).transform(fb.RandomResizedCrop(64), fb.HFlip()).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
     it = iter(p)
     out = []
     for i, (_, b) in enumerate(it):

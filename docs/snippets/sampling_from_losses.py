@@ -20,7 +20,12 @@ for epoch in range(4):
     plan = forebay.Plan(
         ds, batch=50, seed=epoch, weights=weights.tolist(), last=forebay.Last.PARTIAL
     )
-    pipe = forebay.Pipeline(plan).image(size=24).to_torch("cuda:0")
+    pipe = (
+        forebay.Pipeline(plan)
+        .image()
+        .transform(forebay.RandomResizedCrop(24), forebay.HFlip())
+        .to_torch("cuda:0")
+    )
     loss_sum = torch.zeros(n, device="cuda")
     seen = torch.zeros(n, device="cuda")
     # One epoch of this plan. Iterating the pipeline itself (not pipe.epoch(0)) continues from a

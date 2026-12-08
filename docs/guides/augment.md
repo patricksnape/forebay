@@ -1,13 +1,23 @@
-# Augmentation
+# Transforms
 
-Augmentation runs on the GPU, on the whole batch, after decode. A crop and a flip, a colour jitter, a
-normalisation and an erased box are one fused kernel launch per batch. Everything that carries coordinates,
-such as masks, boxes, landmarks and flow, follows the geometry. Without a GPU, the same stages run natively
-on the CPU with the same draws ([On the CPU](#on-the-cpu)).
+[`Pipeline.transform`][forebay.Pipeline.transform] takes one chain of transforms, in the order they apply,
+as torchvision's `transforms.Compose` does. A chain over images opens with the sizing transforms, which run
+inside the decoder ([Images](images.md#sizing-and-cropping)). The rest run on the GPU, on the whole batch:
+a crop and a flip, a colour jitter, a normalisation and an erased box are one fused kernel launch per batch.
+Everything that carries coordinates, such as masks, boxes, landmarks and flow, follows the geometry. Without a
+GPU, the same stages run natively on the CPU with the same draws ([On the CPU](#on-the-cpu)).
 
-This page covers the two entry points, the op catalogue, and the batch-level stages: Mixup and CutMix,
+```python
+train = (forebay.Pipeline(plan).image()
+         .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.ColorJitter(0.4, 0.4, 0.4),
+                    forebay.Normalize(MEAN, STD), forebay.RandomErasing(0.25)))
+val = forebay.Pipeline(val_plan).image().transform(forebay.Resize(256), forebay.CenterCrop(224),
+                                                   forebay.Normalize(MEAN, STD))
+```
+
+This page covers the batch transforms, the op catalogue, and the batch-level stages: Mixup and CutMix,
 Mosaic, and heatmaps. It then explains the ordering and fusion rules, and why a batch is reproducible. The
-ops' parameters are in the [API reference](../reference/augment.md).
+transforms' parameters are in the [API reference](../reference/augment.md).
 
 ![Eight toy images through each stage](../assets/augment_grid.png)
 
@@ -31,7 +41,7 @@ This snippet makes the image. It needs the toy data described below.
 ```
 
 ```text
-original                 torch.float32 (8, 3, 128, 128)
+original                 torch.uint8 (8, 3, 128, 128)
 RandomScaleCrop HFlip    torch.float32 (8, 3, 96, 96)
 RandomAffine             torch.float32 (8, 3, 128, 128)
 ColorJitter Grayscale    torch.float32 (8, 3, 128, 128)
@@ -47,14 +57,14 @@ each with its box, three corner points, a class and a mask. A small [`.map`][for
 keyed by the dataset row attaches the annotation arrays to the batch, as the zoo's pipelines do
 ([Custom kernels and .map](kernels.md)).
 
-## `.geometric` and `.augment`
+## `.geometric` and `.transform`
 
 [`Pipeline.geometric`][forebay.Pipeline.geometric] applies only the geometric ops. It transforms every
 target column according to its **role** ([`forebay.Role`][forebay.Role]) and leaves dtypes alone, so a
 `uint8` image stays `uint8`.
 
-[`Pipeline.augment`][forebay.Pipeline.augment] runs the geometric ops *and* the photometric ones in one
-fused pass over the `uint8` image column. It writes `float32` in `[0, 1]`, or in the `Normalize` range, and
+[`Pipeline.transform`][forebay.Pipeline.transform] runs the geometric ops *and* the photometric ones in one
+fused pass over the `uint8` image column, after the sizing transforms that open its chain. It writes `float32` in `[0, 1]`, or in the `Normalize` range, and
 can write another output type such as `torch.bfloat16`. Both stages make the same geometric draws, so the
 other targets follow the image either way.
 
@@ -98,9 +108,9 @@ Things to know:
 - Photometric ops touch only the augmented columns. The default is `image`, or `video` after
   [`.video()`][forebay.Pipeline.video], with one draw per clip. You can augment several image columns, such
   as `("img1", "img2")`, and give `ColorJitter` an independent jitter per column, as RAFT does.
-- What the image lane already does is not repeated here.
-  `.image(crop=forebay.Crop.RANDOM_RESIZED, flip=True)` is torchvision's `RandomResizedCrop` plus a flip,
-  applied during decode ([Images](images.md)).
+- The sizing transforms and an `HFlip` right after them run in the decoder, so other targets are not moved
+  by them; the crop box each image was cut from is in `batch["crop"]` for a `.map` stage that needs it
+  ([Images](images.md#sizing-and-cropping)). A geometric op later in the chain moves every target.
 
 ## The op catalogue
 
@@ -150,14 +160,17 @@ ops uniformly, with replacement, from timm's increasing-severity set, and applie
 The magnitude is drawn from `N(m, mstd)` and clipped to `[0, mmax]`, and signed ops are negated half the
 time.
 
-RandAugment works on the image lane's `uint8` output with PIL's arithmetic, and rounds each op's result to
-`uint8` as timm's PIL pipeline does. It cannot be combined with the geometric ops of `.augment`, and trying
-raises an error. Do the crop and flip in the lane instead, as timm does.
+RandAugment works on `uint8` images with PIL's arithmetic, and rounds each op's result to `uint8` as timm's PIL
+pipeline does. It cannot be combined with the batch geometric ops (`RandomScaleCrop`, `HFlip`, `VFlip`,
+`RandomAffine`) in one chain, and trying raises an error. Open the chain with `RandomResizedCrop` and `HFlip`,
+which run in the decoder, as timm does: `transform(forebay.RandomResizedCrop(224), forebay.HFlip(),
+forebay.RandAugment(), ...)`.
 
 ```python
-pipe = (forebay.Pipeline(plan).image(size=224, scale=(0.08, 1.0))                   # RandomResizedCrop + flip
-        .augment(forebay.RandAugment(m=9, mstd=0.5), forebay.Normalize(MEAN, STD),
-                 forebay.RandomErasing(0.25, mode=forebay.EraseMode.PIXEL))
+pipe = (forebay.Pipeline(plan).image()
+        .transform(forebay.RandomResizedCrop(224), forebay.HFlip(),  # in the decoder
+                   forebay.RandAugment(m=9, mstd=0.5), forebay.Normalize(MEAN, STD),
+                   forebay.RandomErasing(0.25, mode=forebay.EraseMode.PIXEL))
         .mixup(forebay.Mixup(mixup_alpha=0.8, cutmix_alpha=1.0, label_smoothing=0.1, num_classes=1000)))
 ```
 
@@ -172,7 +185,7 @@ own loader with 12 workers. forebay's number is bound by JPEG decode on the CPU,
 integer `label` column into **soft targets**, written to `batch["target"]` as `float32 [B, num_classes]`.
 The images are mixed in place, and `label` is left as it was.
 
-Use it after `.augment`, because it mixes normalised float images, and train with a loss that takes
+Use it after `.transform`, because it mixes normalised float images, and train with a loss that takes
 probabilities, such as `F.cross_entropy(logits, batch["target"])`. The local batch size must be even.
 
 The modes are timm's. `forebay.MixupMode.BATCH` makes one draw for the batch and mixes it with its flip,
@@ -202,11 +215,11 @@ classes keep `0.1 / 4 = 0.025`, so the first row reads `0.362 + 0.588 + 2 x 0.02
 own image and three partners **from the same batch** on a `2s x 2s` canvas filled with 114. The canvas is
 warped back to `s x s` by `RandomPerspective`'s matrix (rotation, scale, shear and translation), followed by
 HSV gains and a horizontal flip. Boxes follow, and ultralytics' `box_candidates` filters them. The input is
-the letterboxed image lane plus your per-image boxes and classes:
+images letterboxed by `ResizeShortestEdge` plus your per-image boxes and classes:
 
 ```python
 pipe = (forebay.Pipeline(plan)
-        .image(crop=forebay.Crop.SHORT_EDGE, short_edge=640, max_size=640, size_divisibility=640, flip=False)
+        .image().transform(forebay.ResizeShortestEdge(640, max_size=640, divisibility=640))
         .map(attach_boxes)                        # batch["boxes"]: per image [n, 4] xyxy, batch["cls"]: [n]
         .mosaic(forebay.Mosaic(imgsz=640)))
 ```
@@ -244,9 +257,11 @@ with batch 32 at 256x256, it runs at 10,362 samples/s, against 309/s for the ref
 
 ## Ordering and fusion
 
-The ops run in **one fixed order**, whatever order you list them in. Listing them out of order is an error
-(the message above), and each kind of op may appear once:
+The transforms run in **one fixed order**. Listing them out of order is an error (the message above), and each
+kind may appear once:
 
+0. the sizing transforms (`RandomResizedCrop`, `Resize`, `CenterCrop`, `ResizeShortestEdge`), with an
+   `HFlip` right after them, all in the decoder
 1. geometric ops (`RandomScaleCrop`, `HFlip` / `VFlip`, `RandomAffine`)
 2. `RandAugment` (alone, never with geometric ops)
 3. `ColorJitter`, `RandomGrayscale`, `RandomGamma`
@@ -267,12 +282,12 @@ Two details of the pass:
 
 `RandAugment` is a stage of its own, with PIL arithmetic op by op and `uint8` between ops. `Mixup`,
 `Mosaic` and `Heatmaps` are separate stages that run in the order you call them, as in
-`.augment(...).mixup(...)` or `.augment(...).heatmaps(...)`.
+`.transform(...).mixup(...)` or `.transform(...).heatmaps(...)`.
 
-Every one of these stages (`.geometric`, `.augment`, `.mixup`, `.mosaic`, `.heatmaps`, `.kernel` and
+Every one of these stages (`.geometric`, `.transform`, `.mixup`, `.mosaic`, `.heatmaps`, `.kernel` and
 `.map`) is a map stage. The batch's kernels are launched on a side CUDA stream while the previous batch is
 still in your training step, and your stream waits for them before the batch is handed over. The draws of
-`.augment` are made in Rust with the GIL released, with one upload and the kernel launches per batch.
+`.transform` are made in Rust with the GIL released, with one upload and the kernel launches per batch.
 `pipe.explain()` ([Explain and check](../concepts/explain.md)) reports how much host time the map stages
 take on the training loop's thread.
 
@@ -307,7 +322,7 @@ them to log or test what a sample received. Custom kernels draw from the same ge
 ## On the CPU
 
 A pipeline that delivers to the CPU, through `to_numpy()`, `to_torch("cpu")` or no `to_*()` call, runs
-`.augment` (RandAugment included), `.geometric`, `.mixup`, `.mosaic` and `.heatmaps` in Rust on the CPU.
+`.transform` (RandAugment included), `.geometric`, `.mixup`, `.mosaic` and `.heatmaps` in Rust on the CPU.
 Each stage is one call per batch, with the images spread over the pipeline's stage threads. Each pixel goes
 through vectorised loops, using AVX2 and FMA where the CPU has them. No Python runs per image, and PyTorch
 is not needed. The functions behave the same on host arrays: `forebay.augment.fused(x)` with a NumPy array
@@ -333,14 +348,14 @@ add. Against the GPU stage on the same batch, the results are:
 | `.geometric`: float targets (depth, float images; flow under `RandomAffine`) | identical; flow within float rounding (1e-7 relative) |
 | RandAugment | identical, except pixels whose affine source point sits exactly on a rounding tie (a few in 10,000 at the largest shear) |
 | `.mixup` (images and soft targets), `.mosaic` (images and boxes) | identical |
-| `.augment`'s float ops, `.heatmaps` | within float rounding, because the GPU's division, exp, log and cos are not exactly rounded; the CPU is as close to the torchvision reference as the GPU is, or closer |
+| `.transform`'s float ops, `.heatmaps` | within float rounding, because the GPU's division, exp, log and cos are not exactly rounded; the CPU is as close to the torchvision reference as the GPU is, or closer |
 
 User kernels (`.kernel`) are Triton code and need a GPU. The throughputs below are for a batch of 64 on a
 6-core Ryzen 5 3600 (12 threads):
 
 | stage | CPU, 1 thread | CPU, 12 threads | RTX 2060 SUPER |
 |---|---|---|---|
-| `.augment` 256² → 224² float32 (crop, flip, ColorJitter, grayscale, Normalize, erasing) | 1,560 img/s | 9,100 img/s | 56,000 img/s |
+| `.transform` 256² → 224² float32 (crop, flip, ColorJitter, grayscale, Normalize, erasing) | 1,560 img/s | 9,100 img/s | 56,000 img/s |
 | the same + `GaussianBlur(23)` (p = 0.5) | 970 | 5,900 | 31,500 |
 | RandAugment (n = 2) + Normalize, 224² | 1,800 | 9,800 | 44,000 |
 | `.geometric` uint8 256² → 224² (crop, flip) | 1,120 | 5,700 | 55,000 |

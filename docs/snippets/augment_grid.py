@@ -39,43 +39,38 @@ plan = forebay.Plan(
     forebay.Dataset("data/shapes/ds"), batch=8, seed=0, shuffle=forebay.Shuffle.NONE
 )
 # Decode only: 128x128 uint8 images.
-plain = forebay.Pipeline(plan).image(size=128, crop=forebay.Crop.NONE, flip=False)
+plain = forebay.Pipeline(plan).image().transform(forebay.Resize((128, 128)))
 targets = {"mask": forebay.Role.MASK, "boxes": forebay.Role.BOXES, "points": forebay.Role.POINTS}
 ROWS = {
-    "original": plain.augment(),
-    "RandomScaleCrop\nHFlip": plain.map(Annotations()).augment(
+    "original": plain,
+    "RandomScaleCrop\nHFlip": plain.map(Annotations()).transform(
         forebay.RandomScaleCrop((96, 96), scale=(0.0, 0.3), stretch_p=0.0),
         forebay.HFlip(0.5),
         targets=targets,
     ),
-    "RandomAffine": plain.augment(
+    "RandomAffine": plain.transform(
         forebay.RandomAffine(
             degrees=25, translate=(0.1, 0.1), scale=(0.8, 1.2), fill=(128, 128, 128)
         )
     ),
-    "ColorJitter\nGrayscale": plain.augment(
+    "ColorJitter\nGrayscale": plain.transform(
         forebay.ColorJitter(0.5, 0.5, 0.5, 0.1), forebay.RandomGrayscale(0.25)
     ),
-    "RandAugment": plain.augment(forebay.RandAugment(m=9, n=2, mstd=0.5, p=1.0)),
-    "Blur\nNoise": plain.augment(
+    "RandAugment": plain.transform(forebay.RandAugment(m=9, n=2, mstd=0.5, p=1.0)),
+    "Blur\nNoise": plain.transform(
         forebay.GaussianBlur(9, (1.0, 3.0), p=0.5), forebay.RandomNoise((0.2, 0.5), p=0.5)
     ),
-    "RandomErasing\nOcclude": plain.augment(
+    "RandomErasing\nOcclude": plain.transform(
         forebay.RandomErasing(0.5, mode=forebay.EraseMode.RAND),
         forebay.Occlude(0.5, (1, 1), (20, 40)),
     ),
-    "Mixup /\nCutMix": plain.augment().mixup(
+    "Mixup /\nCutMix": plain.transform(dtype=torch.float32).mixup(
         forebay.Mixup(mode=forebay.MixupMode.PAIR, num_classes=4, label_smoothing=0.0)
     ),
     "Mosaic": (
         forebay.Pipeline(plan)
-        .image(
-            crop=forebay.Crop.SHORT_EDGE,
-            short_edge=128,
-            max_size=128,
-            size_divisibility=128,
-            flip=False,
-        )
+        .image()
+        .transform(forebay.ResizeShortestEdge(128, max_size=128, divisibility=128))
         .map(MosaicBoxes())
         .mosaic(forebay.Mosaic(imgsz=128))
     ),

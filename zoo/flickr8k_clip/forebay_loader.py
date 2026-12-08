@@ -38,8 +38,8 @@ def pipeline(uri: str, tokenizer: object, batch: int = 32, seed: int = 0) -> for
     plan = forebay.Plan(forebay.Dataset(uri), batch=batch, seed=seed, shuffle=forebay.Shuffle.NONE)
     return (
         forebay.Pipeline(plan)
-        .image(size=SIZE, crop=forebay.Crop.NONE, dct_scaling=False, resize=forebay.Resize.CPU)
-        .augment(forebay.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)))
+        .image(dct_scaling=False, resize_on=forebay.ResizeOn.CPU)
+        .transform(forebay.Resize(SIZE), forebay.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)))
         .text("captions", forebay.Longest(), tokenizer=forebay.Tokenizer(tokenizer, MAX_LEN))
         .map(BertInputs())
     )

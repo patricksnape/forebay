@@ -22,9 +22,10 @@ plan = forebay.Plan(
 )
 pipe = (
     forebay.Pipeline(plan)
-    .image(size=128, crop=forebay.Crop.NONE, flip=False)
+    .image()
+    .transform(forebay.Resize((128, 128)))
     .map(Points())
-    .augment(
+    .transform(
         forebay.HFlip(0.5, pairs=((0, 1),)),
         forebay.RandomAffine(degrees=20),
         targets={"points": forebay.Role.POINTS},

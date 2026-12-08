@@ -18,7 +18,7 @@ import reference  # noqa: E402
 uri = sys.argv[1]
 M, B = 4, 64
 r = Report("metric_learning")
-labels = np.asarray(forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=B)).image().attributes()["label"], np.int64)
+labels = np.asarray(forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=B)).image().transform(forebay.RandomResizedCrop(224), forebay.HFlip()).attributes()["label"], np.int64)
 C = len(np.unique(labels))
 ref = reference.batches(labels, M, B, seed=0)
 E = len(ref)

@@ -1,6 +1,10 @@
 import forebay
 
-pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=32, seed=0)).image(size=224)
+pipe = (
+    forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=32, seed=0))
+    .image()
+    .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
+)
 
 view = pipe.plan_view(steps=16)  # what the first 16 steps read, with no IO and no GPU
 print(view)

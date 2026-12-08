@@ -25,7 +25,7 @@ def check(name, pipe, steps=12, frames=1):
 
 for sh in (fb.Shuffle.GLOBAL, fb.Blocks(64, 16)):
     pipe = (fb.Pipeline(fb.Plan(fb.Dataset(f"{D}/in500/val/lance"), batch=64, shuffle=sh))
-            .image(size=224).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=4))))
+            .image().transform(fb.RandomResizedCrop(224), fb.HFlip()).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=4))))
     check(f"ImageNet val {sh}", pipe, steps=40)
 
 from loadbench.loaders import tracking  # noqa: E402  (clip units of W7)

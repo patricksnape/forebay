@@ -115,7 +115,7 @@ nav:
       - Tensor columns: guides/tensors.md
       - Text: guides/text.md
       - Annotations: guides/annotations.md
-      - Augmentation: guides/augment.md
+      - Transforms: guides/augment.md
       - Custom kernels and .map: guides/kernels.md
       - Raw pointers and streams: guides/dlpack.md
       - Multi-GPU: guides/multi-gpu.md
@@ -154,7 +154,7 @@ nav:
       - Pipeline: reference/pipeline.md
       - Data: reference/data.md
       - Plan and sampling: reference/plan.md
-      - Augmentation: reference/augment.md
+      - Transforms: reference/augment.md
       - Text: reference/text.md
       - Priming and tuning: reference/priming.md
       - Lance datasets: reference/lance.md

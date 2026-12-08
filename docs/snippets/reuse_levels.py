@@ -30,7 +30,7 @@ plans = {
 print(f"{'plan':16} {'uses':>5} {'rows':>5} {'reads':>6} {'MB read':>8}")
 for name, kw in plans.items():
     plan = forebay.Plan(ds, batch=50, seed=0, weights=more_owls, **kw)
-    pipe = forebay.Pipeline(plan).image(size=64)
+    pipe = forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(64), forebay.HFlip())
     view = pipe.plan_view(steps=20)  # the plan's first 20 steps, with no IO and no GPU
     (s,) = view.sql("SELECT COUNT(*) AS uses, COUNT(DISTINCT row) AS rows FROM samples")
     (r,) = view.sql("SELECT SUM(gets) AS gets, SUM(fetched) / 1e6 AS mb FROM steps")

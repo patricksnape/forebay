@@ -36,7 +36,7 @@ for mode, method in (("stored", zipfile.ZIP_STORED), ("deflated", zipfile.ZIP_DE
 
 def batches(d, n=3):
     p = (fb.Pipeline(fb.Plan(fb.Dataset(d), batch=8, seed=0, shuffle=fb.Shuffle.NONE))
-         .image(column="image", size=(96, 128), crop=fb.Crop.NONE, dct_scaling=False)
+         .image(column="image", dct_scaling=False).transform(fb.Resize((96, 128)))
          .tensor("bin", fb.DType.FLOAT32, (300000,)).fields("label").to_torch("cuda:0"))
     out, it = [], iter(p)
     for i, (_, b) in enumerate(it):

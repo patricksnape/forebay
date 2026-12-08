@@ -103,7 +103,7 @@ def forebay_loader(index, batch, res, threads, num_classes, primed=None, jpeg="c
     import forebay as fb
 
     p = (fb.Pipeline(fb.Plan(fb.Dataset(index), batch=batch, seed=0))
-         .image(size=res, scale=(0.08, 1.0), jpeg=fb.Jpeg(jpeg), jpeg_share=jpeg_share, resize=fb.Resize(resize)))  # RRC + flip on decode
+         .image(jpeg=fb.Jpeg(jpeg), jpeg_share=jpeg_share, resize_on=fb.ResizeOn(resize)).transform(fb.RandomResizedCrop(res, scale=(0.08, 1.0)), fb.HFlip()))  # RRC + flip on decode
     if primed:                                                 # the same pipeline reading a primed dataset (forebay.prime)
         from forebay.priming import primed_pipeline
 

@@ -20,7 +20,7 @@ assert rows(baseline) == rows(candidate)   # the same rows, step by step
 
 ## Tier 1: same samples, pixels correct but not bit-exact
 
-Decoder placement (`jpeg=`, `resize=`, `dct_scaling=`, `interpolation=`) changes pixels slightly, and priming
+Decoder placement (`jpeg=`, `resize_on=`, `dct_scaling=`, the sizing transforms' `interpolation=`) changes pixels slightly, and priming
 re-encodes and resizes them. Compare the **evaluation path** (no random ops) image by image, matched by source row:
 
 ```python
@@ -56,7 +56,7 @@ print(levels(base, cand))
 ```
 
 Read the numbers against the baseline's own decoder spread: compare the baseline's default decode path with its
-CPU path (`dct_scaling=False, resize=forebay.Resize.CPU`) the same way. That gap, about 1 level and above 40 dB,
+CPU path (`dct_scaling=False, resize_on=forebay.ResizeOn.CPU`) the same way. That gap, about 1 level and above 40 dB,
 is the scale of "correct but not bit-exact". A decoder choice should land within it. A prime adds a re-encode
 and a second resize (area to the primed size, then the pipeline's own): about 2 levels and 37 dB for JPEG
 quality 95 on ImageNet, with single images near 28 dB. Look at any image below 25 dB, or a mean above about 3

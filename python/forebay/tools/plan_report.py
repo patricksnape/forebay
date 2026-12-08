@@ -507,7 +507,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--decode-ms", type=float, default=None)
     ap.add_argument("--decode-threads", type=int, default=1)
     a = ap.parse_args(argv)
-    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(a.uri, endpoint=a.endpoint), batch=a.batch)).image(size=224)
+    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(a.uri, endpoint=a.endpoint), batch=a.batch)).image().transform(
+        forebay.RandomResizedCrop(224), forebay.HFlip())
     storage = StorageModel(latency_ms=a.latency_ms, bandwidth_gbps=a.bandwidth_gbps, concurrency=a.concurrency)
     res = compare(pipe, epochs=a.epochs, out=a.out, storage=storage, decode_ms_per_sample=a.decode_ms,
                   decode_threads=a.decode_threads)

@@ -9,7 +9,7 @@ over `webdataset`.
 Data: `python zoo/clip_wds/prepare.py COCO_VAL2017 captions_val2017.json OUT`: 10 shards of COCO
 val2017 (key.jpg, key.txt = first caption, key.captions = all), indexed zero-copy by
 `forebay.index.shards`.
-forebay: `.image(size=224, scale=(0.9, 1))` (eval: crop=forebay.Crop.CENTER), `.augment(forebay.Normalize(...))`,
+forebay: `.image(size=224, scale=(0.9, 1))` (eval: crop=forebay.Crop.CENTER), `.transform(forebay.Normalize(...))`,
 `.text("txt", tokenizer=open_clip.get_tokenizer(...))`; several captions: `.text("captions", forebay.Choice("\n"))`.
 
 Check (`python zoo/clip_wds/check.py OUT`):

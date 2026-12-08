@@ -54,14 +54,13 @@ assert "width" in forebay.Pipeline(forebay.Plan(ds)).attributes(), "no image siz
 
 def forebay_train(seed=0):
     plan = forebay.Plan(ds, batch=64, seed=seed)
-    return forebay.Pipeline(plan).image(size=SIZE, scale=SCALE, ratio=RATIO).augment(forebay.Normalize(MEAN, STD))
+    return forebay.Pipeline(plan).image().transform(forebay.RandomResizedCrop(SIZE, scale=SCALE, ratio=RATIO), forebay.HFlip(), forebay.Normalize(MEAN, STD))
 
 
 def forebay_eval():
     plan = forebay.Plan(ds, batch=64, shuffle=forebay.Shuffle.NONE, last=forebay.Last.PARTIAL)
-    return (forebay.Pipeline(plan).image(size=SIZE, crop=forebay.Crop.CENTER, crop_resize=RESIZE,
-                                         dct_scaling=False, resize=forebay.Resize.CPU)
-            .augment(forebay.Normalize(MEAN, STD)))
+    return (forebay.Pipeline(plan).image(dct_scaling=False, resize_on=forebay.ResizeOn.CPU)
+            .transform(forebay.Resize(RESIZE), forebay.CenterCrop(SIZE), forebay.Normalize(MEAN, STD)))
 
 
 keys = forebay.row_keys(ds)  # (row -> the path it was indexed from)

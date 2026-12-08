@@ -9,9 +9,7 @@ hide:
 
 ![forebay](assets/forebay-wordmark.png){ .fb-wordmark }
 
-Forebay reads images, video, audio, text and tensors from local files or object storage.
-A plan selects the samples for each training step. A pipeline decodes those samples, applies
-transforms and delivers a batch in the array library you use.
+Forebay is a framework agnostic data loading library that prevents data loading from ever being your training bottleneck. Plan upfront to guarantee your sample distribution and enable optimizing your dataset to maximize throughput.
 
 [Install](getting-started/install.md){ .md-button .md-button--primary }
 [First pipeline](getting-started/first-pipeline.md){ .md-button }
@@ -19,28 +17,15 @@ transforms and delivers a batch in the array library you use.
 
 </div>
 
-The following example uses a dataset that already has a Forebay manifest. To create one for your
-own files or an existing Lance dataset, see [Getting data in](guides/ingest.md).
+Let's take a look at an example that sets up a classic ImageNet training mirroring torchvision's ImageNet recipe:
 
 ```python
-from itertools import islice
-
-import forebay
-
-ds = forebay.Dataset("s3://bucket/imagenet.lance")
-plan = forebay.Plan(ds, batch=256, seed=0, shuffle=forebay.Blocks(64, 16))
-pipe = forebay.Pipeline(plan).image(size=224).augment(forebay.Normalize()).to_torch("cuda:0")
-
-# Estimate read requests for the first 500 steps from the manifest.
-view = pipe.plan_view(steps=500)
-print(view.sql("SELECT AVG(gets) AS requests_per_step FROM steps"))
-
-# Measure batch delivery. In a training loop, pass each batch to the model here.
-for step, batch in islice(pipe, 20):
-    images = batch["image"]  # float32 tensor on cuda:0, shape (256, 3, 224, 224)
-
-pipe.explain()
+--8<-- "snippets/home_imagenet.py"
 ```
+
+After a few hundred steps of real training, [`train.explain()`](concepts/explain.md) says whether training
+waited for data and what to change. To read other formats, or a dataset on S3, see
+[Getting data in](guides/ingest.md).
 
 ## Data should never be the bottleneck
 

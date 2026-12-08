@@ -20,7 +20,7 @@ flip and normalisation. A torch DataLoader shuffles and batches 64 images.
   ([Lance datasets written elsewhere](../guides/ingest.md#lance-datasets)). Building it for
   the 90,000-row test split takes 0.06 s.
 - [`Pipeline.image`][forebay.Pipeline.image] decodes the 32 x 32 images whole, and
-  [`Pipeline.augment`][forebay.Pipeline.augment] flips and normalises them on the GPU.
+  [`Pipeline.transform`][forebay.Pipeline.transform] flips and normalises them on the GPU.
 - The image lane delivers the string label as category codes, numbering the sorted class names. Those are
   the recipe's `CLASSES`, so the codes are its class indices.
 

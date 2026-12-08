@@ -2,7 +2,9 @@
 
     import forebay
     plan = forebay.Plan(forebay.Dataset("s3://bucket/imagenet.lance"), batch=256, seed=0)
-    pipe = forebay.Pipeline(plan).image(size=224).to_torch("cuda:0")
+    pipe = (forebay.Pipeline(plan).image()
+            .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
+            .to_torch("cuda:0"))
     for step, batch in pipe:            # batch["image"]: uint8 [256, 3, 224, 224] on the GPU
         ...
     state = pipe.state_dict()            # {"step": ...}: exact resume with load_state_dict
@@ -23,7 +25,7 @@ import weakref
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 import dataclasses
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, NotRequired, Protocol, TypeAlias, TypedDict, Unpack, runtime_checkable
+from typing import TYPE_CHECKING, Any, NotRequired, Protocol, TypeAlias, TypedDict, Unpack, cast, runtime_checkable
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -31,7 +33,7 @@ from numpy.typing import ArrayLike
 from forebay import _forebay
 from forebay.options import (Align, AttrKind, PrimeOrder, PrimeStore, BlobFilter, Blobs, Blocks, Codec, Coords, Crop,
                              Decompress, Dist, DType, DTypeArg, Encoder, EraseMode, FindingKind, Fit, Gop, ImageFormat,
-                             Interpolation, Jpeg, Lane, Last, Match, MixupMode, Multi, OnError, Option, Reads, Resize,
+                             Interpolation, Jpeg, Lane, Last, Match, MixupMode, Multi, OnError, Option, Reads, ResizeOn,
                              Role, RulePolicy, Runs, Severity, Short, Shuffle, SourceKind, VideoCrop, VideoDecode,
                              VideoOutput, X264Preset, ShuffleSpec, check_option, dtype_of, shuffle_of)
 from forebay.capabilities import Capabilities, Gpu, capabilities, gpu_available
@@ -69,6 +71,10 @@ _Planner: TypeAlias = ("_forebay.RowSource | _forebay.PatchPlanner | _forebay.Te
 _GeometricOp: TypeAlias = "RandomScaleCrop | HFlip | VFlip | RandomAffine"
 _AugmentOp: TypeAlias = ("RandomScaleCrop | HFlip | VFlip | RandomAffine | RandAugment | ColorJitter | RandomGrayscale | "
                          "RandomGamma | GaussianBlur | BoxBlur | RandomNoise | Normalize | RandomErasing | Occlude")
+#: What .transform takes: the sizing transforms (forebay.sizing), then the ops above.
+_TransformOp: TypeAlias = ("Resize | CenterCrop | RandomResizedCrop | ResizeShortestEdge | RandomScaleCrop | HFlip | VFlip | "
+                           "RandomAffine | RandAugment | ColorJitter | RandomGrayscale | RandomGamma | GaussianBlur | "
+                           "BoxBlur | RandomNoise | Normalize | RandomErasing | Occlude")
 #: What iterating a pipeline yields: (step, batch). The batch is a Batch, a list of Batches with several devices
 #: (to_torch(device=[...])), or what `.python(collate=)` returns (Any: user code).
 _Step: TypeAlias = tuple[int, Any]
@@ -109,6 +115,7 @@ from forebay.priming import Image, prime, prime_for, plan_prime
 from forebay.tuning import Tuning, tune
 from forebay.gop import Video, choose_gop
 from forebay.geometric import HFlip, RandomAffine, RandomScaleCrop, VFlip
+from forebay.sizing import CenterCrop, Fused, RandomResizedCrop, Resize, ResizeShortestEdge
 from forebay.augment import (BoxBlur, ColorJitter, GaussianBlur, Normalize, Occlude, RandomErasing, RandomGamma,
                              RandomGrayscale, RandomNoise)
 from forebay.randaugment import RandAugment
@@ -140,12 +147,12 @@ def _dist_version() -> str:
 
 __version__ = _dist_version()
 
-__all__ = ["__version__", "index", "Batch", "ResumeState", "trace", "debug", "Tuning", "tune", "prime", "prime_for", "plan_prime", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "Longest", "TagShuffle", "TagDropout", "CaptionDropout", "Tokenizer", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "short_edge_sizes", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Order", "Window", "capabilities", "gpu_available", "Capabilities", "Gpu", "Pipeline", "source_rows", "row_keys",
+__all__ = ["__version__", "index", "Batch", "ResumeState", "trace", "debug", "Tuning", "tune", "prime", "prime_for", "plan_prime", "Image", "Video", "choose_gop", "Kind", "kinds", "set_kinds", "Resize", "CenterCrop", "RandomResizedCrop", "ResizeShortestEdge", "RandomScaleCrop", "HFlip", "VFlip", "RandomAffine", "Choice", "Longest", "TagShuffle", "TagDropout", "CaptionDropout", "Tokenizer", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise", "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "short_edge_sizes", "encode_blob", "decode_blob", "Dataset", "Pack", "Plan", "Order", "Window", "capabilities", "gpu_available", "Capabilities", "Gpu", "Pipeline", "source_rows", "row_keys",
            "annotate", "attributes", "list_annotations", "Category", "Numeric", "Tags", "Balance", "Mixture",
            "RepeatFactor", "Weight", "Distinct", "Homogeneous", "PerBatch", "Segments", "UnitTable", "Intervals",
            "Windows", "Clips", "ClipUnits", "ClipExtra", "build_pack",
            "data_parallel", "Rule", "Option", "Shuffle", "Last", "Runs", "Blocks", "RulePolicy", "Multi", "SourceKind", "Crop",
-           "Resize", "ImageFormat", "Decompress", "Jpeg", "Interpolation", "Align", "Short", "VideoDecode", "Fit",
+           "ResizeOn", "ImageFormat", "Decompress", "Jpeg", "Interpolation", "Align", "Short", "VideoDecode", "Fit",
            "VideoCrop", "VideoOutput", "OnError", "Blobs", "DType", "Dist", "EraseMode", "MixupMode", "Coords", "Codec",
            "Role", "BlobFilter", "PrimeOrder", "PrimeStore", "Reads", "Gop", "Encoder", "X264Preset", "AttrKind", "Match", "Lane", "FindingKind", "Severity"]
 
@@ -934,12 +941,13 @@ class Window:
 
 @dataclass(frozen=True)
 class _Image:
-    size: tuple[int, int] = (224, 224)
+    #: None: the stored size (no transform sized the column), resolved when the pipeline is built.
+    size: tuple[int, int] | None = None
     scale: tuple[float, float] = (0.08, 1.0)
     ratio: tuple[float, float] = (3 / 4, 4 / 3)
     flip: bool = True
     dct_scaling: bool = True
-    resize: Resize = Resize.AUTO
+    resize: ResizeOn = ResizeOn.AUTO
     clips: Clips | None = None
     format: ImageFormat = ImageFormat.AUTO
     decompress: Decompress = Decompress.AUTO
@@ -953,6 +961,10 @@ class _Image:
     interpolation: Interpolation = Interpolation.BILINEAR
     #: jpeg=forebay.Jpeg.HARDWARE: the share of items the JPEG engine decodes (by stream position; part of the spec).
     jpeg_share: float = 0.25
+    #: A transform chain sized the column (forebay.sizing.fuse); a second one may not.
+    sized: bool = False
+    #: CenterCrop alone: the centre of the stored size (crop_resize filled in when the pipeline is built).
+    stored_crop: bool = False
 
 
 @dataclass(frozen=True)
@@ -1130,109 +1142,141 @@ class Pipeline:
     #: (Any: stats, the planner, caches of attributes / buckets / units: keys of different types.)
     _state: dict[str, Any] = field(default_factory=dict, init=False, compare=False, repr=False)
 
-    def image(self, size: int | tuple[int, int] = 224, crop: Crop = Crop.RANDOM_RESIZED,
-              scale: tuple[float, float] = (0.08, 1.0), ratio: tuple[float, float] = (3 / 4, 4 / 3),
-              flip: bool = True, dct_scaling: bool = True,
-              resize: Resize = Resize.AUTO, clips: Clips | None = None,
-              format: ImageFormat = ImageFormat.AUTO, decompress: Decompress = Decompress.AUTO,
-              crop_resize: int | Sequence[int] | None = None,
-              letterbox: bool = False, buckets: Sequence[Sequence[int]] | None = None,
-              bucket_of: Sequence[int] | NDArray | str | None = None, column: str = "image",
-              jpeg: Jpeg = Jpeg.CPU, jpeg_share: float = 0.25, short_edge: int | Sequence[int] | None = None,
-              max_size: int = 1333,
-              size_divisibility: int = 32, interpolation: Interpolation = Interpolation.BILINEAR) -> Pipeline:
+    def image(self, column: str = "image", format: ImageFormat = ImageFormat.AUTO,
+              decompress: Decompress = Decompress.AUTO, jpeg: Jpeg = Jpeg.CPU, jpeg_share: float = 0.25,
+              resize_on: ResizeOn = ResizeOn.AUTO, dct_scaling: bool = True, clips: Clips | None = None,
+              buckets: Sequence[Sequence[int]] | None = None,
+              bucket_of: Sequence[int] | NDArray | str | None = None) -> Pipeline:
         """Read an image column and add its decoded RGB images to each batch.
 
-        By default, Forebay takes a random resized crop, may flip it horizontally, and
-        returns a uint8 array of shape `(B, 3, 224, 224)` in `batch["image"]`.
-        Here `B` is the number of images on this device. Set `column` to use another
-        column as both the source and the batch key. Call `image` again with a different
-        column to read aligned image pairs.
+        Each batch holds a uint8 array of shape `(B, 3, H, W)` in `batch[column]`, where `B` is the number of
+        images on this device. Reading changes nothing: the images keep their stored size, so they must all be
+        stored at one size, checked from the dataset's `width` and `height` when the pipeline is built. To size,
+        crop or flip them, open a [`transform`][forebay.Pipeline.transform] chain with a sizing transform such as
+        `forebay.Resize` or `forebay.RandomResizedCrop`; forebay runs it inside the decoder. Call `image` again
+        with a different column to read aligned image pairs.
 
         Args:
-            size: Output height and width in pixels. One integer gives a square output.
-                `SHORT_EDGE` determines the size from the source dimensions.
-            crop: `Crop.RANDOM_RESIZED` samples a crop using `scale` and `ratio`.
-                `CENTER` resizes the source and takes a centre crop. `NONE` uses the full
-                image. `COVER` preserves aspect ratio and crops to fill the output.
-                `SHORT_EDGE` resizes the short side, caps the long side at `max_size` and
-                pads on the right and bottom. It requires width and height attributes.
-                Read each unpadded `(height, width)` from `batch["image_size"]`.
-            scale: Range of crop areas as fractions of the source area for `RANDOM_RESIZED`.
-            ratio: Range of crop aspect ratios for `RANDOM_RESIZED`.
-            flip: Allow random horizontal flips in crop modes that support them.
-            dct_scaling: Allow the CPU JPEG decoder to downsample large crops during decoding.
-            resize: `Resize.AUTO` resizes on the output device. Select `CPU` to resize before
-                upload or `GPU` to resize on CUDA.
-            clips: Read consecutive image rows as a video clip. Each item contains `T` frames
-                cropped to its unit's box, giving `(B, T, 3, H, W)`. See [`Clips`][forebay.Clips]
-                for window selection, extra columns and crop jitter.
-            format: `ImageFormat.AUTO` detects the encoded image format. Select `FBZC` for
-                images stored with Forebay's lossless blob encoding.
-            decompress: Where to decompress FBZC blobs. `AUTO` uses nvCOMP when available on CUDA.
-            crop_resize: Resize before a centre crop. An integer sets the short side and preserves
-                aspect ratio. A pair sets the height and width. The default short side is `size * 8 / 7`.
-            letterbox: Preserve aspect ratio and fill unused space with black pixels.
-            buckets: Output `(height, width)` pairs for variable-size batches. Each batch uses
-                one shape. By default Forebay picks the nearest aspect ratio using the dataset's
-                width and height attributes.
-            bucket_of: Bucket indices by row, or the name of an attribute containing them.
-                Overrides aspect-ratio assignment.
             column: Name of the encoded image column and its output key.
-            jpeg: `Jpeg.CPU` decodes the crop on CPU threads. `GPU` uses nvJPEG and
-                `HARDWARE` sends a share of the batch to nvJPEG's batched decoder.
-                Both nvJPEG modes need GPU resizing. Unsupported JPEGs fall back to CPU decoding.
-            jpeg_share: Fraction in `[0, 1]` assigned to the batched decoder in `HARDWARE` mode.
-                The assignment is deterministic and can affect pixel values through decoder rounding.
-            short_edge: One to sixteen short-side lengths in pixels for `SHORT_EDGE`.
-                Forebay draws one per image.
-            max_size: Maximum long-side length in pixels for `SHORT_EDGE`.
-            size_divisibility: Round the padded canvas dimensions up to multiples of this value.
-            interpolation: Resampling filter. Choose footprint-averaged `BILINEAR`, antialiased
-                `BICUBIC`, or `AREA` for area-based downsampling.
+            format: `ImageFormat.AUTO` detects the encoded image format. Select `FBZC` for images stored with
+                Forebay's lossless blob encoding.
+            decompress: Where to decompress FBZC blobs. `AUTO` uses nvCOMP when available on CUDA.
+            jpeg: `Jpeg.CPU` decodes on CPU threads. `GPU` uses nvJPEG and `HARDWARE` sends a share of the batch
+                to nvJPEG's batched decoder. Both nvJPEG modes resize on the GPU. Unsupported JPEGs fall back to CPU
+                decoding.
+            jpeg_share: Fraction in `[0, 1]` assigned to the batched decoder in `HARDWARE` mode. The assignment is
+                deterministic and can affect pixel values through decoder rounding.
+            resize_on: Where the decoder resamples: `ResizeOn.AUTO` on the output device, `CPU` before the upload,
+                `GPU` on CUDA.
+            dct_scaling: Allow the CPU JPEG decoder to downsample large crops while decoding.
+            clips: Read consecutive image rows as a video clip. Each item contains `T` frames cropped to its unit's
+                box, giving `(B, T, 3, H, W)`; a `forebay.Resize((height, width))` transform sets `H` and `W`. See
+                [`Clips`][forebay.Clips] for window selection, extra columns and crop jitter.
+            buckets: Output `(height, width)` pairs for variable-size batches: each batch has one of these shapes.
+                By default Forebay picks the nearest aspect ratio using the dataset's width and height attributes.
+                The sizing transform then takes no size, as in `forebay.Resize(None, fit=forebay.Fit.COVER)`; with
+                none, each image is stretched to its bucket's shape.
+            bucket_of: Bucket indices by row, or the name of an attribute containing them. Overrides aspect-ratio
+                assignment.
 
         Returns:
             A pipeline that reads the selected image column.
 
         Raises:
-            TypeError: A decoder or crop option has the wrong type, or `clips` is not a `Clips` instance.
-            ValueError: `jpeg_share` is outside its range, an nvJPEG decoder is combined with CPU
-                resizing, or `SHORT_EDGE` is missing a valid list of short-side lengths."""
-        crop = Crop.of(crop, "Pipeline.image(crop=)")
-        resize = Resize.of(resize, "Pipeline.image(resize=)")
+            TypeError: A decoder option has the wrong type, or `clips` is not a `Clips` instance.
+            ValueError: `jpeg_share` is outside its range, or an nvJPEG decoder is combined with CPU resampling."""
+        resize_on = ResizeOn.of(resize_on, "Pipeline.image(resize_on=)")
         format = ImageFormat.of(format, "Pipeline.image(format=)")
         decompress = Decompress.of(decompress, "Pipeline.image(decompress=)")
         jpeg = Jpeg.of(jpeg, "Pipeline.image(jpeg=)")
-        interpolation = Interpolation.of(interpolation, "Pipeline.image(interpolation=)")
         if not 0.0 <= jpeg_share <= 1.0:
             raise ValueError("jpeg_share: a fraction in [0, 1]")
-        if jpeg is not Jpeg.CPU and resize is Resize.CPU:
-            raise ValueError(f"jpeg={jpeg!r} needs resize=forebay.Resize.GPU")
-        if crop is Crop.SHORT_EDGE:
-            se = (short_edge,) if isinstance(short_edge, int) else tuple(short_edge or ())
-            if not se or len(se) > 16:
-                raise ValueError("short_edge: 1-16 short side lengths")
-            m = -(-int(max_size) // int(size_divisibility)) * int(size_divisibility)
-            size = (m, m)  # the largest canvas (buffers); each batch's canvas is computed per step
-            crop_wire: tuple[int, ...] | None = tuple(int(x) for x in se) + (int(max_size), int(size_divisibility))
-        elif crop_resize is not None:
-            crop_wire = (int(crop_resize),) if isinstance(crop_resize, int) else tuple(int(x) for x in crop_resize)
-        else:
-            crop_wire = None
-        hw = (size, size) if isinstance(size, int) else (size[0], size[1])
+        if jpeg is not Jpeg.CPU and resize_on is ResizeOn.CPU:
+            raise ValueError(f"jpeg={jpeg!r} needs resize_on=forebay.ResizeOn.GPU")
         if clips is not None:
             if not isinstance(clips, Clips):
                 raise TypeError(f"Pipeline.image(clips=): expected forebay.Clips (got {type(clips).__name__})")
             clips = clips.windowed()
-        spec = _Image(hw, (scale[0], scale[1]), (ratio[0], ratio[1]), flip, dct_scaling, resize, clips,
-                      format, decompress, crop, crop_wire, bool(letterbox),
-                      None if buckets is None else tuple((int(h), int(w)) for h, w in buckets),
-                      bucket_of, column, jpeg, interpolation, float(jpeg_share))
+        bk = None if buckets is None else tuple((int(h), int(w)) for h, w in buckets)
+        # (no transform yet: the stored size (None, resolved when the pipeline is built), or the largest bucket)
+        size = None if bk is None else (max(h for h, _ in bk), max(w for _, w in bk))
+        spec = _Image(size, (0.08, 1.0), (3 / 4, 4 / 3), False, dct_scaling, resize_on, clips, format, decompress,
+                      Crop.NONE, None, False, bk, bucket_of, column, jpeg, Interpolation.BILINEAR,
+                      float(jpeg_share))
         if self._image is not None and self._image.column != column:
             if any(m.column == column for m in self._more_images):
                 return replace(self, _more_images=tuple(spec if m.column == column else m for m in self._more_images))
             return replace(self, _more_images=self._more_images + (spec,))
         return replace(self, _image=spec)
+
+    def _sized(self, im: _Image, fused: Fused) -> _Image:
+        """`im` with a transform chain's opening sizing run (forebay.sizing.fuse) as its decoder settings."""
+        what = ", ".join(type(o).__name__ for o in fused.ops)
+        if im.sized:
+            raise ValueError(f"transform: {what}: column {im.column!r} is sized already; one chain sizes it")
+        size = fused.size
+        if im.buckets is not None:
+            if size is not None:
+                raise ValueError(f"transform: {what}: with Pipeline.image(buckets=) each batch's shape is its "
+                                 f"bucket's: give the sizing transform no size, as in forebay.Resize(None)")
+            size = im.size
+        elif size is None:
+            raise ValueError(f"transform: {what}: a size, or Pipeline.image(buckets=)")
+        if im.clips is not None and (fused.crop is not Crop.NONE or fused.letterbox):
+            raise ValueError(f"transform: {what}: image clips are cropped to their units' boxes; size them with "
+                             f"forebay.Resize((height, width))")
+        crop = Crop.RANDOM_RESIZED if im.clips is not None else fused.crop  # (clips: the lane's clip-box mode)
+        return replace(im, size=size, crop=crop, crop_resize=fused.crop_resize, letterbox=fused.letterbox,
+                       scale=fused.scale, ratio=fused.ratio, flip=fused.flip, interpolation=fused.interpolation,
+                       stored_crop=fused.stored_crop, sized=True)
+
+    def _stored_size(self) -> tuple[int, int]:
+        """The one `(height, width)` every image is stored at, from the dataset's recorded sizes.
+
+        Raises:
+            ValueError: The dataset records no image sizes, or the images are not all one size."""
+        k = "_stored_size"
+        if k in self._state:
+            hw: tuple[int, int] = self._state[k]
+            return hw
+        a = self.attributes()
+        if "width" not in a.keys() or "height" not in a.keys():
+            raise ValueError("Pipeline.image: the images keep their stored size until a transform sizes them, and "
+                             "this dataset records no image sizes (width, height) to check that they are all one "
+                             "size: open .transform() with a sizing transform such as forebay.Resize((224, 224)), "
+                             "or index the files with forebay.index.files, which records the sizes")
+        both = np.stack([np.asarray(a["height"], np.int64), np.asarray(a["width"], np.int64)], 1)
+        shapes, counts = np.unique(both, axis=0, return_counts=True)
+        if len(shapes) != 1:
+            top = np.argsort(-counts)[:3]
+            seen = ", ".join(f"{int(counts[i])} at {int(shapes[i][0])}x{int(shapes[i][1])}" for i in top)
+            raise ValueError(f"Pipeline.image: the images are not all one size, so they do not batch ({len(shapes)} "
+                             f"sizes, height x width: {seen}, ...): open .transform() with a sizing transform, such "
+                             f"as forebay.Resize((224, 224)) or forebay.RandomResizedCrop(224)")
+        hw = (int(shapes[0][0]), int(shapes[0][1]))
+        self._state[k] = hw
+        return hw
+
+    def _resolved(self, im: _Image) -> _Image:
+        """Return `im` with its stored size filled in.
+
+        That is an image column no transform sized, or a centre crop of images stored at one size."""
+        if im.size is not None and not (im.stored_crop and im.crop_resize is None):
+            return im
+        hw = self._stored_size()
+        if im.size is None:
+            return replace(im, size=hw)
+        return replace(im, crop_resize=hw)  # (CenterCrop alone: the centre of the stored size, not resized)
+
+    def _finalized(self) -> Pipeline:
+        """Return this pipeline with every image column's stored size resolved.
+
+        An image column that is not sized and not all one size fails here, when the pipeline is built, before
+        anything is read."""
+        if self._image is None:
+            return self
+        return replace(self, _image=self._resolved(self._image),
+                       _more_images=tuple(self._resolved(m) for m in self._more_images))
 
     def video(self, frames: int = 16, stride: int | None = None, fps: float | None = None,
               size: int | tuple[int, int] | list[tuple[int, int] | tuple[int, int, int]] = 224,
@@ -1292,6 +1336,8 @@ class Pipeline:
             ValueError: Both `stride` and `fps` were supplied, a padding colour is invalid,
                 or shape buckets were requested for a multi-camera pipeline."""
         fit = Fit.of(fit, "Pipeline.video(fit=)")
+        if fit is Fit.COVER:
+            raise ValueError("Pipeline.video(fit=): forebay.Fit.SQUASH or CONTAIN")
         align = Align.of(align, "Pipeline.video(align=)")
         short = Short.of(short, "Pipeline.video(short=)")
         decode = VideoDecode.of(decode, "Pipeline.video(decode=)")
@@ -1588,8 +1634,8 @@ class Pipeline:
             devs = tuple(d for d in idx if d is not None)
             if len(devs) != len(idx):
                 raise ValueError("to_torch(device=[...]): a list of CUDA devices (one CPU pipeline: device='cpu')")
-            return replace(self, _devices=devs, _device=devs[0], _library="torch", **knobs, **fail)
-        return replace(self, _device=_device_index(device), _library="torch", **knobs, **fail)
+            return replace(self, _devices=devs, _device=devs[0], _library="torch", **knobs, **fail)._finalized()
+        return replace(self, _device=_device_index(device), _library="torch", **knobs, **fail)._finalized()
 
     def to_jax(self, device: int = 0, max_failures: int | None = None, max_failure_rate: float | None = None,
                tuning: Tuning | None = None) -> Pipeline:
@@ -1611,7 +1657,7 @@ class Pipeline:
         Returns:
             A pipeline that delivers JAX arrays."""
         p = self.to_torch(device, max_failures=max_failures, max_failure_rate=max_failure_rate, tuning=tuning)
-        return replace(p, _library="jax")
+        return replace(p, _library="jax")._finalized()
 
     def to_dlpack(self, device: int | None = 0, max_failures: int | None = None,
                   max_failure_rate: float | None = None, tuning: Tuning | None = None) -> Pipeline:
@@ -1653,7 +1699,7 @@ class Pipeline:
             A pipeline that delivers Forebay tensors."""
         p = self.to_torch("cpu" if device is None else device, max_failures=max_failures,
                           max_failure_rate=max_failure_rate, tuning=tuning)
-        return replace(p, _library="dlpack")
+        return replace(p, _library="dlpack")._finalized()
 
     def to_numpy(self, device: int | None = None, max_failures: int | None = None,
                  max_failure_rate: float | None = None, tuning: Tuning | None = None) -> Pipeline:
@@ -1853,48 +1899,66 @@ class Pipeline:
 
         return replace(self, _maps=self._maps + (Geometric(ops, targets, self.plan.seed, self.plan.source),))
 
-    def augment(self, *ops: _AugmentOp, columns: Sequence[str] | None = None,
+    def transform(self, *ops: _TransformOp, columns: Sequence[str] | None = None,
                 targets: Mapping[str, Role] | None = None, dtype: DTypeArg | None = None) -> Pipeline:
-        """Augment uint8 image or video columns in fused kernels and convert them to floating point.
+        """Transform image or video columns: size, crop, flip and augment them, then convert them to floating point.
 
-        The ops come from `forebay.augment` and follow torchvision's semantics; `forebay.augment.reference` holds a
-        reference implementation of each op for testing. They run on the GPU, or natively on a CPU pipeline. The
-        output is float32, or `dtype` when given, such as `torch.bfloat16`.
+        The transforms follow torchvision's semantics. A chain over image columns opens with the sizing transforms
+        from `forebay.sizing` (`Resize`, `CenterCrop`, `RandomResizedCrop`, `ResizeShortestEdge`), which Forebay
+        runs inside the image decoder together with an `HFlip` that follows them; `forebay.sizing` lists the
+        chains it runs. The rest are fused kernels on the decoded batch, on the GPU or natively on a CPU pipeline;
+        `forebay.augment.reference` holds a reference implementation of each for testing. The output is float32,
+        or `dtype` when given, such as `torch.bfloat16`; with only sizing transforms it stays uint8.
 
-        Pass the ops in the order in which they apply, using at most one op of each kind:
+        Pass the transforms in the order in which they apply, using at most one of each kind:
 
-        1. the geometric ops `RandomScaleCrop`, `HFlip` and `VFlip`, or `RandAugment`, but not both;
+        0. the sizing transforms, for image columns;
+        1. the geometric ops `RandomScaleCrop`, `HFlip`, `VFlip` and `RandomAffine`, or `RandAugment`, but not both;
         2. `ColorJitter`, then `RandomGrayscale`, then `RandomGamma`;
         3. `GaussianBlur` or `BoxBlur`, then `RandomNoise`;
         4. `Normalize`;
         5. `RandomErasing`, then `Occlude`.
 
-        `RandAugment` works on the lane's uint8 output, so a timm-style pipeline crops and flips in the image lane
-        and passes only `RandAugment` here.
+        `RandAugment` works on uint8 images, so a timm-style chain is `RandomResizedCrop`, `HFlip`, `RandAugment`
+        and the rest: the crop and flip run in the decoder, and `RandAugment` on its uint8 output.
 
         The random draws are keyed by the plan's seed and the sample's position in the stream, so a resumed run
         repeats them exactly. The geometric ops move the batch's other spatial targets, such as masks or boxes,
         with the same draws. The stage runs as a map stage, overlapped with training.
 
         Args:
-            *ops: The augmentation ops, in the order above.
-            columns: The uint8 columns to augment. `None` augments `"image"`, or `"video"` after `.video()`, where
+            *ops: The transforms, in the order above.
+            columns: The uint8 columns to transform. `None` augments `"image"`, or `"video"` after `.video()`, where
                 each clip gets one draw for all of its frames.
             targets: `{column: role}` for the other spatial targets. `None` uses the dataset's kinds.
-            dtype: The output dtype. `None` means float32.
+            dtype: The output dtype. `None` means float32, or the decoder's uint8 when the chain has only sizing
+                transforms. Given with no transforms, the chain converts the images to it, in `[0, 1]`.
 
         Returns:
-            A pipeline with the augmentation stage.
+            A pipeline with the transforms.
 
         Raises:
-            TypeError: An op is not an augmentation op.
+            TypeError: An op is not a transform.
             ValueError: The ops are out of order, an op kind appears twice, `RandAugment` is combined with
-                geometric ops, or an op's options are invalid."""
+                geometric ops, a sizing transform is not at the start, an image column is sized twice, or an op's
+                options are invalid."""
         from forebay.augment import Augment
+        from forebay.sizing import fuse
 
         cols = tuple(columns) if columns is not None else ("video",) if self._video is not None else ("image",)
-        return replace(self, _maps=self._maps + (Augment(ops, cols, self.plan.seed, self.plan.source, targets,
-                                                         dtype),))
+        fused, rest = fuse(ops)
+        p = self
+        if fused is not None:
+            specs = ([self._image] if self._image is not None else []) + list(self._more_images)
+            if not any(m.column in cols for m in specs):
+                raise ValueError(f"transform: {', '.join(type(o).__name__ for o in fused.ops)} size image columns "
+                                 f"read with .image(), and none of {list(cols)} is one (video: Pipeline.video(size=))")
+            sized = [self._sized(m, fused) if m.column in cols else m for m in specs]
+            p = replace(self, _image=sized[0], _more_images=tuple(sized[1:]))
+        if rest or dtype is not None:  # (dtype alone: a conversion to float in [0, 1])
+            aug = cast("tuple[_AugmentOp, ...]", rest)  # (fuse() leaves no sizing transform in the rest)
+            p = replace(p, _maps=p._maps + (Augment(aug, cols, self.plan.seed, self.plan.source, targets, dtype),))
+        return p
 
     def offsets(self, values: ArrayLike, deltas: Sequence[int], groups: ArrayLike | None = None, key: str = "unit",
                 out: str = "offsets") -> Pipeline:
@@ -1922,7 +1986,7 @@ class Pipeline:
         """Apply YOLO Mosaic + RandomPerspective (`forebay.mosaic.Mosaic`).
 
         Works on `batch["image"]` (resized with the long side `m.imgsz`, top-left:
-        `.image(crop=forebay.Crop.SHORT_EDGE, short_edge=s, max_size=s, size_divisibility=s)`) with per-image boxes /
+        `.transform(forebay.ResizeShortestEdge(s, max_size=s, divisibility=s))`) with per-image boxes /
         classes; partners from the batch, draws keyed by the plan seed and position. Runs as a `.map` stage.
 
         Args:
@@ -3155,6 +3219,7 @@ class Pipeline:
         """ImageLane / ImagePlanner arguments of this pipeline."""
         im, p = self._image, self.plan
         assert im is not None
+        im = self._resolved(im)  # (a pipeline iterated without a to_*() call: its stored size, checked here)
         kw: _LaneKw = dict(
             size=im.size, seed=p.seed, start_step=self._start_step,
             dp_size=p.rank[0], dp_rank=p.rank[1], shuffle=p.shuffle.value,
@@ -3178,18 +3243,18 @@ class Pipeline:
         kw.update(spec)
         return (p.source.uri, p.local_batch), kw
 
-    def _resize(self, im: _Image) -> Resize:
+    def _resize(self, im: _Image) -> ResizeOn:
         """Where this pipeline's image lane resizes: `im.resize`, AUTO resolved for the pipeline's device."""
-        if im.resize is not Resize.AUTO:
+        if im.resize is not ResizeOn.AUTO:
             return im.resize
-        return Resize.CPU if self._device is None else Resize.GPU
+        return ResizeOn.CPU if self._device is None else ResizeOn.GPU
 
     def _check_cpu_image(self, im: _Image) -> None:
         """A CPU image lane: the GPU-only options raise (named), never fall back."""
         x = im.clips.extra if im.clips else None
         fbzc = im.format is ImageFormat.FBZC or (x is not None and x.codec is Codec.FBZC)
         mb = (self._tuning.image.gpu_pool_mb or 0) if self._tuning is not None and self.plan.window is not None else 0
-        gpu_only = [(im.resize is Resize.GPU, "resize=forebay.Resize.GPU"), (im.jpeg is not Jpeg.CPU, f"jpeg={im.jpeg!r}"),
+        gpu_only = [(im.resize is ResizeOn.GPU, "resize_on=forebay.ResizeOn.GPU"), (im.jpeg is not Jpeg.CPU, f"jpeg={im.jpeg!r}"),
                     (fbzc and im.decompress is Decompress.GPU, "decompress=forebay.Decompress.GPU"),
                     (mb > 0, f"a GPU decoded pool (gpu_pool_mb={mb})")]
         for on, what in gpu_only:
@@ -3438,7 +3503,8 @@ class Pipeline:
 
         Step numbers count from the beginning of the plan. If epoch 0 contains ten steps,
         the first step yielded by `epoch(1)` is 10. Each call starts a separate iterator
-        and leaves the original pipeline's resume position unchanged.
+        and leaves the original pipeline's resume position unchanged. `stats()` and
+        `explain()` on the pipeline then report the most recent epoch.
 
         Args:
             epoch: Zero-based epoch number.
@@ -3456,6 +3522,8 @@ class Pipeline:
                 yield next(it)
         finally:
             it.close()
+            if "stats" in sub._state:  # (stats() and explain() report this epoch's run)
+                self._state["stats"] = sub._state["stats"]
 
     def plan_view(self, steps: int = 200, start: int | None = None, shuffle: ShuffleSpec | None = None,
                   resolve: bool = False, media_sample: int = 32, columns: Sequence[str] = ()) -> PlanView:
@@ -3658,7 +3726,7 @@ class Pipeline:
         lib = self._lib
         if self._image is None:
             raise ValueError("call .image(...) first")
-        im = self._image
+        im = self._resolved(self._image)
         if self._device is None:
             self._check_cpu_image(im)
         args, kw = self._image_args()
@@ -3782,7 +3850,7 @@ def source_rows(x: Pipeline | Dataset | Pack) -> I64:
 
 def short_edge_sizes(seed: int, positions: ArrayLike, widths: Iterable[float], heights: Iterable[float],
                      choices: Sequence[int], max_size: int) -> I64:
-    """Compute the resized `(h, w)` of each item for `crop=forebay.Crop.SHORT_EDGE`.
+    """Compute the resized `(h, w)` of each item for `forebay.ResizeShortestEdge`.
 
     The lane's first draw for the item (splitmix64 keyed by seed and position) picks the short side from
     `choices`, then detectron2's `get_output_shape` gives the size.
@@ -3792,8 +3860,8 @@ def short_edge_sizes(seed: int, positions: ArrayLike, widths: Iterable[float], h
         positions: Each item's stream position.
         widths: Each item's source width.
         heights: Each item's source height.
-        choices: The short side lengths drawn from (`Pipeline.image(short_edge=)`).
-        max_size: Cap of the long side (`Pipeline.image(max_size=)`).
+        choices: The short side lengths drawn from (`ResizeShortestEdge(sizes=)`).
+        max_size: Cap of the long side (`ResizeShortestEdge(max_size=)`).
 
     Returns:
         `int64 [N, 2]`: `(h, w)` per item."""

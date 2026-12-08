@@ -21,7 +21,8 @@ def worker(rank: int, out: Any) -> None:
         forebay.Pipeline(
             forebay.Plan(forebay.Dataset("data/shapes/ds"), batch=8, seed=0, rank=(size, dp_rank))
         )
-        .image(size=64)
+        .image()
+        .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
         .plan_view(steps=1)
     )
     out.put((rank, size, dp_rank, view.samples["row"].tolist()))

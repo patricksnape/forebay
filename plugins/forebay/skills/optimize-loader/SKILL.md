@@ -105,12 +105,12 @@ One change at a time, re-measured, checked for its tier.
 - **Map stages on the training thread.** When `explain()` says "Map stages take N% of the loop's wait", the
   stages after the lanes run on the training loop's thread. `forebay.tuning.Loader(prefetch=2)` runs them on
   helper threads, 2 batches ahead, with identical batches. GPU pipelines whose stages are all forebay's own
-  (`.augment`, `.mixup`, `.mosaic`, ...) do this by default from forebay 0.1.0 (it took ImageNet-500 with
+  (`.transform`, `.mixup`, `.mosaic`, ...) do this by default from forebay 0.1.0 (it took ImageNet-500 with
   RandAugment from 12.0k to 15.0k images/s with the step on an RTX 2060 SUPER; earlier releases ran them inline);
   a user `.map` stays inline unless you set `prefetch`, so check that the function is safe to run on another
   thread first. `forebay.tune` does not sweep `prefetch`: try 0, 2 and 4 by hand.
 - **Your own stages.** A `.python(fn)` stage is limited by the GIL, and `.map` by what it runs; `explain()` says
-  when. Move the work to a built-in op, `.augment`, or a Triton `.kernel` (same results, by construction or by a
+  when. Move the work to a built-in op, `.transform`, or a Triton `.kernel` (same results, by construction or by a
   check against the old stage).
 - **Several GPUs per machine.** Ranks share the cores. One process per GPU, each pinned to its own cores, delivered
   the most in forebay's measurements (35.0k against 29.9k images/s on 4 A100s); state each rank's share with
@@ -123,7 +123,7 @@ One change at a time, re-measured, checked for its tier.
   `forebay.capabilities()` lists `HARDWARE` for the GPU (A100, H100 and similar). On a GPU without one it cost 43%
   and peaked at 7 GB of VRAM. `forebay.Jpeg.GPU` is nvJPEG on any GPU; on small GPUs it can be slower than the
   CPU decode: measure. The default CPU path already decodes large crops at a reduced DCT scale (`dct_scaling`).
-- **Resize device.** `resize=forebay.Resize.AUTO` (the default) already resizes on the GPU; `Resize.CPU` moves it
+- **Resize device.** `resize_on=forebay.ResizeOn.AUTO` (the default) already resizes on the GPU; `ResizeOn.CPU` moves it
   to the decode threads, which costs throughput when they are busy (-20% on ImageNet-500). Measure it only when the
   GPU is the limit.
 - **Video.** `decode=forebay.VideoDecode.HYBRID` adds CPU decoders when NVDEC is busy and cores are idle;

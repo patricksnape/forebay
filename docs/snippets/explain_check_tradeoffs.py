@@ -1,15 +1,19 @@
 import forebay
 
 # A rule the data cannot meet: 64 distinct labels per batch, but the toy set has 4 classes.
-bad = forebay.Pipeline(
-    forebay.Plan(
-        forebay.Dataset("data/ds"),
-        batch=64,
-        seed=0,
-        window=forebay.Window(reuse=1, pool_mb=8, block_mb=1),
-        rule=forebay.Distinct(),
+bad = (
+    forebay.Pipeline(
+        forebay.Plan(
+            forebay.Dataset("data/ds"),
+            batch=64,
+            seed=0,
+            window=forebay.Window(reuse=1, pool_mb=8, block_mb=1),
+            rule=forebay.Distinct(),
+        )
     )
-).image(size=64)
+    .image()
+    .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
+)
 # raise_on=None returns the report; by default check() raises forebay.check.CheckFailed on an error.
 report = bad.check(print_report=False, raise_on=None)
 print(report.text())
@@ -19,15 +23,21 @@ print([i.severity.value for i in report], len(report.errors))
 # here is object storage at 25 ms per GET, over the primed toy set, where reads can be merged.
 # The files in place would cost one GET each, whatever the plan.
 src = forebay.Dataset("data/ds")
-pipe = forebay.Pipeline(forebay.Plan(src, batch=32, seed=0)).image(size=64)
+pipe = (
+    forebay.Pipeline(forebay.Plan(src, batch=32, seed=0))
+    .image()
+    .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
+)
 forebay.prime(
     src,
     "data/primed-tr",
     order=pipe,
     transcode={"image": forebay.Image(forebay.Codec.JPEG, short_side=80)},
 )
-primed = forebay.Pipeline(forebay.Plan(forebay.Dataset("data/primed-tr"), batch=32, seed=0)).image(
-    size=64
+primed = (
+    forebay.Pipeline(forebay.Plan(forebay.Dataset("data/primed-tr"), batch=32, seed=0))
+    .image()
+    .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
 )
 table = primed.tradeoffs(steps=8, print_report=False, latency_ms=25, concurrency=64)
 print(table.text())

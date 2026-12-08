@@ -36,7 +36,12 @@ def pipeline(
 ) -> forebay.Pipeline:
     ds = forebay.Dataset(uri)
     # A one-off pipeline reads the rows' attributes: their subsets and image sizes.
-    a = forebay.Pipeline(forebay.Plan(ds, batch=1)).image().attributes()
+    a = (
+        forebay.Pipeline(forebay.Plan(ds, batch=1))
+        .image()
+        .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
+        .attributes()
+    )
     names = a.names["subset"]
     reps = np.asarray([REPEATS[names[c]] for c in a.values["subset"]], float)
     plan = forebay.Plan(
@@ -45,12 +50,10 @@ def pipeline(
     return (
         forebay.Pipeline(plan)
         .image(
-            size=512,
             buckets=[(h, w) for w, h in RESOS],
-            crop=forebay.Crop.COVER,
-            flip=True,
             bucket_of=None if native_buckets else kohya_buckets(a.values).tolist(),
         )
+        .transform(forebay.Resize(None, fit=forebay.Fit.COVER), forebay.HFlip())
         .text(
             "caption",
             forebay.CaptionDropout(0.05),

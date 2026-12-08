@@ -24,12 +24,14 @@ def pipeline(
     augment: bool = True,
     mixup: bool = True,
 ) -> forebay.Pipeline:
-    p = forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=batch, seed=seed)).image(
-        size=224, scale=(0.08, 1.0)
+    p = (
+        forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), batch=batch, seed=seed))
+        .image()
+        .transform(forebay.RandomResizedCrop(224, scale=(0.08, 1.0)), forebay.HFlip())
     )
     if not augment:
         return p
-    p = p.augment(RA, forebay.Normalize(MEAN, STD), ERASE)
+    p = p.transform(RA, forebay.Normalize(MEAN, STD), ERASE)
     if mixup:
         p = p.mixup(
             forebay.Mixup(

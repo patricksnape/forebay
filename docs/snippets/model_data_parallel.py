@@ -14,7 +14,14 @@ def worker(rank: int, world: int) -> None:
     mesh = init_device_mesh("cpu", (2, 2), mesh_dim_names=("dp", "tp"))
     size, dp_rank = forebay.data_parallel(mesh, ["dp"])
     plan = forebay.Plan(forebay.Dataset("data/ds"), batch=64, seed=0, rank=(size, dp_rank))
-    rows = forebay.Pipeline(plan).image(size=32).plan_view(steps=1).samples["row"][:3].tolist()
+    rows = (
+        forebay.Pipeline(plan)
+        .image()
+        .transform(forebay.RandomResizedCrop(32), forebay.HFlip())
+        .plan_view(steps=1)
+        .samples["row"][:3]
+        .tolist()
+    )
     out = [None] * world
     dist.all_gather_object(out, (rank, dp_rank, plan.local_batch, rows))
     if rank == 0:

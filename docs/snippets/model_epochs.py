@@ -5,7 +5,8 @@ import forebay
 # 256 items at 100 per step make an epoch of 2.56 steps.
 pipe = (
     forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=100, seed=0))
-    .image(size=64)
+    .image()
+    .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
     .to_torch("cuda:0")
 )
 print("len(pipe) =", len(pipe), "; epoch bounds:", [pipe.epoch_bounds(e) for e in range(3)])
@@ -29,7 +30,8 @@ for e in range(2):  # pipe.epoch(e) runs exactly the steps of epoch e
 for last in (forebay.Last.DROP, forebay.Last.PARTIAL):
     p = (
         forebay.Pipeline(forebay.Plan(forebay.Dataset("data/ds"), batch=100, seed=0, last=last))
-        .image(size=64)
+        .image()
+        .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
         .to_torch("cuda:0")
     )
     print(
