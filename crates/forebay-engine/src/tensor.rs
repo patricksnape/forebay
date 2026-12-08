@@ -130,6 +130,10 @@ pub struct TensorBatch {
     pub rows: Vec<u64>,
     pub positions: Vec<u64>,
     pub failures: usize,
+    /// The epoch of each item (its position's).
+    pub epochs: Vec<u32>,
+    /// This rank's real items in the batch: all of it but at a `Last::Partial` epoch's end.
+    pub valid: u64,
 }
 
 /// (object, offset, len) per tensor column, per row.
@@ -167,7 +171,7 @@ fn open_tensors(
     Arc<dyn Transport>,
     Vec<Arc<str>>,
     Locs,
-    Option<forebay_manifest::Labels>,
+    Option<forebay_manifest::IntColumn>,
 )> {
     let (transport, manifest): (Arc<dyn Transport>, PathBuf) = crate::rows::open_store(
         &cfg.uri,
@@ -179,7 +183,7 @@ fn open_tensors(
     let (objects, locs) = manifest_locs(&manifest, &cfg.tensors, &cfg.uri)?;
     let labels = forebay_manifest::Manifest::open(&manifest)
         .ok()
-        .and_then(|m| m.label_reader("label"));
+        .and_then(|m| m.int_column("label"));
     Ok((transport, objects, locs, labels))
 }
 
@@ -304,7 +308,7 @@ pub struct TensorPlanner {
     window: Option<Arc<forebay_plan::WindowPlan>>,
     cfg: TensorConfig,
     locs: Locs,
-    labels: Option<forebay_manifest::Labels>,
+    labels: Option<forebay_manifest::IntColumn>,
     plan: Arc<Plan<PerSample>>,
 }
 
@@ -1106,7 +1110,7 @@ impl TensorLane {
                 Ok((s.name.clone(), t))
             })
             .collect::<Result<Vec<_>>>()?;
-        let (rows, positions) = match &self.window {
+        let (rows, positions): (Vec<u64>, Vec<u64>) = match &self.window {
             Some(wp) => {
                 let b = wp.rank_batch(step, self.cfg.rank.size, self.cfg.rank.rank);
                 let g = self.cfg.batch as u64 * self.cfg.rank.size;
@@ -1130,11 +1134,25 @@ impl TensorLane {
                 )
             }
         };
+        let epochs = crate::epochs_of(
+            self.window.as_deref(),
+            |p| self.plan.epoch_of(p),
+            self.cfg.batch as u64 * self.cfg.rank.size,
+            &positions,
+        );
+        let valid = crate::valid_items(
+            self.window.as_deref(),
+            |s, d, r| self.plan.valid(s, d, r),
+            self.cfg.rank,
+            step,
+        );
         Ok(TensorBatch {
             step,
             tensors,
             rows,
             positions,
+            epochs,
+            valid,
             failures: p.fails,
         })
     }

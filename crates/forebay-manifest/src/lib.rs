@@ -544,9 +544,10 @@ fn read_meta_of(files: &Files) -> Result<Meta, ManifestError> {
     })
 }
 
-/// A label per row: the manifest's own `Int64` arrays (no copy), or coded values held here.
+/// An integer column read per row (labels, image sizes): the manifest's own `Int64` arrays (no copy), or coded
+/// values held here.
 #[derive(Clone)]
-pub enum Labels {
+pub enum IntColumn {
     Int64 {
         arrays: Vec<arrow::array::Int64Array>,
         starts: Arc<[u64]>,
@@ -554,15 +555,15 @@ pub enum Labels {
     Owned(Arc<[i64]>),
 }
 
-impl Labels {
-    /// The label of `row` (`-1` for a missing value).
+impl IntColumn {
+    /// The value of `row` (`-1` for a missing value).
     pub fn get(&self, row: u64) -> i64 {
         match self {
-            Labels::Int64 { arrays, starts } => {
+            IntColumn::Int64 { arrays, starts } => {
                 let b = starts.partition_point(|&s| s <= row) - 1;
                 arrays[b].value((row - starts[b]) as usize)
             }
-            Labels::Owned(v) => v[row as usize],
+            IntColumn::Owned(v) => v[row as usize],
         }
     }
 }
@@ -1108,9 +1109,9 @@ impl Manifest {
         )
     }
 
-    /// Column `column` as a per-row label reader, or `None` when the manifest does not carry it. Integer labels are
-    /// read from the manifest's own (mapped) arrays; see [`Manifest::labels`] for how other types are coded.
-    pub fn label_reader(&self, column: &str) -> Option<Labels> {
+    /// Column `column` read per row, or `None` when the manifest does not carry it. `Int64` columns are read from
+    /// the manifest's own (mapped) arrays; see [`Manifest::labels`] for how other types are coded.
+    pub fn int_column(&self, column: &str) -> Option<IntColumn> {
         let cols: Vec<&ArrayRef> = self
             .batches
             .iter()
@@ -1121,7 +1122,7 @@ impl Manifest {
             .iter()
             .all(|c| c.data_type() == &DataType::Int64 && c.null_count() == 0)
         {
-            return Some(Labels::Int64 {
+            return Some(IntColumn::Int64 {
                 arrays: cols
                     .iter()
                     .map(|c| c.as_primitive::<arrow::datatypes::Int64Type>().clone())
@@ -1129,7 +1130,7 @@ impl Manifest {
                 starts,
             });
         }
-        Some(Labels::Owned(self.labels(column)?.into()))
+        Some(IntColumn::Owned(self.labels(column)?.into()))
     }
     /// Lance row address (`fragment_id << 32 | offset in fragment`) of `row`, for fallbacks/debugging.
     pub fn row_addr(&self, row: u64) -> Option<u64> {

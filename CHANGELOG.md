@@ -64,6 +64,13 @@ All notable changes to forebay are recorded here. The format follows
   `raise_on=forebay.Severity.WARNING` fails on warnings too; `raise_on=None` only returns the report, as before.
 - A batch rule met by fewer planned batches than its `min_share` is an error, not a warning.
 - Prime reports give sizes in B, KiB, MiB or GiB, whichever fits.
+- A batch's `row`, `position` and `epoch` are int64 NumPy arrays (they were Python lists, or for image clips a
+  host tensor of the output library), whatever the output library. The lanes hand every per-item value to Python as
+  one buffer instead of a Python object per value, and work out each item's epoch themselves. Code that compares
+  them with `==` against a list, or prints them, needs `.tolist()`. The video lane's `start` and `unit`, the audio
+  lane's `length` and the patch lane's `class`, `centre` and `start` arrive the same way.
+- Image batches get their `crop` and `flip` from the lane, which draws them, instead of drawing them again in Python
+  on every batch.
 
 ### Fixed
 
@@ -79,6 +86,10 @@ All notable changes to forebay are recorded here. The format follows
   arena (0.17 requests per sample and 1.8x the rate at 1 GiB).
 - Writing a large object to S3 (a primed media file, up to `file_mb`) was one PUT with a 30-second timeout and failed
   on a slow or busy link; writes above 32 MiB go up as multipart uploads.
+- `prime_for` could run for an hour on a large dataset while it scored its candidate plans: counting how often pairs
+  of items share a batch took time quadratic in the batch. It counts them in one pass.
+- `primed_pipeline(..., reads=forebay.Reads.AUTO)` measured a pipeline whose image options need a GPU on the CPU and
+  raised `RuntimeError` when the pipeline had no output device yet. It measures such a pipeline on `cuda:0`.
 - `prime_for(..., dry_run=True)` no longer opens the primed dataset it did not write (it raised
   `FileNotFoundError` after measuring).
 - `explain()`'s folder-source finding measured indexing against the timed batches only, so indexing during

@@ -39,8 +39,8 @@ for step, batch in pipe.epoch(0):                                         # batc
 - `Plan(batch=)` is the **global** batch over all ranks: `batch_size * world_size` of a torch loader. Pass the
   rank as `Plan(rank=(world_size, rank))`.
 - A batch is a **dict**: the lane's tensors (`image`, `label`, ...) already on the output device and ready on the
-  current CUDA stream, and metadata on the host (`row`, `position` and `epoch` as lists, `failures` and `skipped`
-  as counts). No `.cuda()`, no `pin_memory`.
+  current CUDA stream, and metadata on the host (`row`, `position` and `epoch` as int64 NumPy arrays, `failures` and
+  `skipped` as counts). No `.cuda()`, no `pin_memory`.
 - Randomness is drawn per sample from `(seed, position)`. The same seed gives the same batches on any machine,
   thread count or rank layout (pixels can differ slightly between CPU and GPU decoders). Never put a random
   torchvision transform in `.map`: on a batch it draws one set of parameters for every sample.

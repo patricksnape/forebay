@@ -51,7 +51,7 @@ def lane_matches(p, view, steps=12, start=0):
     units, rows, fields = [], [], []
     for i, (_, b) in enumerate(it):
         units += list(b["unit"])
-        rows += list(b["row"])
+        rows += b["row"].tolist()
         if "action" in b:
             fields += b["action"].cpu().tolist()
         if i == steps - 1:

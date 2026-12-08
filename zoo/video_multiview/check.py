@@ -27,7 +27,7 @@ frames_ok = boxes_ok = grouped = loop_views = views = 0
 batches = []
 for k in range(10):
     _, b = next(it)
-    rows = np.asarray(b["row"])
+    rows = b["row"]
     fr = b["frame"].cpu().numpy()
     crop = b["crop"].cpu().numpy()
     grouped += all((rows[i * V:(i + 1) * V] == rows[i * V]).all() for i in range(len(rows) // V))

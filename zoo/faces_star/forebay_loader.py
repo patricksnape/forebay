@@ -190,7 +190,7 @@ class FrameLandmarks:
 
     def __call__(self, b: forebay.Batch) -> forebay.Batch:
         rows, cr = (
-            np.asarray(b["row"].cpu() if hasattr(b["row"], "cpu") else b["row"]),
+            b["row"],
             np.asarray(b["crop"]),
         )
         v = self.row_video[rows]

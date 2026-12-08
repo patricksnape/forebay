@@ -72,14 +72,17 @@ enum Items {
     Manifest {
         m: Arc<forebay_manifest::Manifest>,
         blob: usize,
-        labels: Option<forebay_manifest::Labels>,
+        labels: Option<forebay_manifest::IntColumn>,
+        /// The `width` and `height` columns, when the manifest records them (batches report crop boxes and flips).
+        sizes: Option<(forebay_manifest::IntColumn, forebay_manifest::IntColumn)>,
         mean_len: u64,
     },
 }
 
 impl Items {
     fn manifest(m: Arc<forebay_manifest::Manifest>, blob: usize) -> Self {
-        let labels = m.label_reader("label");
+        let labels = m.int_column("label");
+        let sizes = m.int_column("width").zip(m.int_column("height"));
         let (sum, k) = crate::rows::sample_rows(m.len()).fold((0u64, 0u64), |(s, k), r| {
             (s + m.location_index(r, blob).2 as u64, k + 1)
         });
@@ -88,6 +91,7 @@ impl Items {
             m,
             blob,
             labels,
+            sizes,
         }
     }
 
@@ -112,6 +116,16 @@ impl Items {
                     label: labels.as_ref().map_or(-1, |l| l.get(row)),
                 }
             }
+        }
+    }
+
+    /// Row `row`'s source image size `(width, height)`, when the manifest records it.
+    fn size(&self, row: u64) -> Option<(u32, u32)> {
+        match self {
+            Items::Owned(_) => None,
+            Items::Manifest { sizes, .. } => sizes
+                .as_ref()
+                .map(|(w, h)| (w.get(row).max(0) as u32, h.get(row).max(0) as u32)),
         }
     }
 
@@ -727,8 +741,15 @@ pub struct ImageBatch {
     /// Planner positions of the items (for logging / traces) and their dataset rows.
     pub positions: Vec<u64>,
     pub rows: Vec<u64>,
-    /// Clips: the source rectangle [x, y, w, h] of every image (NaN otherwise).
+    /// The source rectangle [x, y, w, h] of every image: a clip's box, or an item's crop as it was drawn when the
+    /// manifest records the images' sizes (NaN otherwise).
     pub crops: Vec<[f32; 4]>,
+    /// Items: whether each image was flipped (empty for clips, and without recorded sizes).
+    pub flips: Vec<bool>,
+    /// The epoch of every item (its position's).
+    pub epochs: Vec<u32>,
+    /// This rank's real items in the batch: all of it but at a `Last::Partial` epoch's end.
+    pub valid: u64,
     /// The plan unit of every image (clips: its clip's unit; otherwise its row).
     pub units: Vec<u64>,
     /// Clips with an extra column: uint8 [B, bytes] (zeros where it failed).
@@ -4733,13 +4754,36 @@ impl ImageLane {
 
     /// The batch's metadata around its images.
     fn batch_of(&self, b: &Batch, images: BatchTensor) -> ImageBatch {
+        // Items: the crop and flip each image drew, replayed from its size and position (the decode threads drew the
+        // same: the draws depend only on them) for the batch's output size, so the batch carries them.
+        let idx = &self.planner.model.idx;
+        let shape = images.shape();
+        let (crops, flips) = if b.units.is_empty()
+            && shape.len() >= 2
+            && b.rows.first().is_some_and(|&r| idx.size(r).is_some())
+        {
+            let out = (shape[shape.len() - 2] as u32, shape[shape.len() - 1] as u32);
+            let sizes: Vec<(u32, u32)> = b
+                .rows
+                .iter()
+                .map(|&r| idx.size(r).unwrap_or((0, 0)))
+                .collect();
+            self.item_crops(out, &sizes, &b.positions)
+                .into_iter()
+                .unzip()
+        } else {
+            (b.crops.clone(), Vec::new())
+        };
         ImageBatch {
             step: b.step,
             images,
             labels: b.labels.clone(),
             positions: b.positions.clone(),
             rows: b.rows.clone(),
-            crops: b.crops.clone(),
+            crops,
+            flips,
+            epochs: self.planner.epochs_of(&b.positions),
+            valid: self.planner.valid(b.step),
             units: if b.units.is_empty() {
                 b.rows.clone()
             } else {

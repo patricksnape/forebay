@@ -19,8 +19,8 @@ pipe = (
 
 frames = collections.defaultdict(list)
 for step, batch in pipe.epoch(0):
-    for row, f in zip(batch["row"], batch["frame"].tolist()):
-        frames[int(row)] += [i for i in f if i >= 0]  # -1 is padding after a video's last frame
+    for row, f in zip(batch["row"].tolist(), batch["frame"].tolist()):
+        frames[row] += [i for i in f if i >= 0]  # -1 is padding after a video's last frame
 print(len(units.video), "chunks in", len(pipe), "steps")
 for row in sorted(frames)[:3]:
     print(

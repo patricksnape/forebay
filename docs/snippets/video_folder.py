@@ -9,10 +9,16 @@ plan = forebay.Plan(folder, batch=4, seed=0)
 pipe = forebay.Pipeline(plan).video(frames=8, stride=2, size=64).to_torch("cuda:0")
 
 for step, batch in itertools.islice(pipe, 2):
-    print(step, batch["video"].shape, batch["video"].dtype, batch["label"].tolist(), batch["row"])
+    print(
+        step,
+        batch["video"].shape,
+        batch["video"].dtype,
+        batch["label"].tolist(),
+        batch["row"].tolist(),
+    )
     print(
         "  first clip: starts at",
-        round(batch["start"][0], 2),
+        round(float(batch["start"][0]), 2),
         "s, source frames",
         batch["frame"][0].tolist(),
     )

@@ -39,7 +39,7 @@ def batches(uri, n=8, endpoint=None, **kw):
          .image(128, crop=fb.Crop.CENTER, crop_resize=146).to_torch("cuda:0", **kw))
     out = []
     for i, (_, b) in enumerate(p):
-        out.append((b["image"].cpu(), b["label"].cpu(), list(b["row"])))
+        out.append((b["image"].cpu(), b["label"].cpu(), b["row"].tolist()))
         if i == n - 1:
             break
     return out

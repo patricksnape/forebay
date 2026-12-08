@@ -43,7 +43,7 @@ pub(crate) enum VideoRows {
         media: usize,
         index: usize,
         feats: Vec<usize>,
-        labels: Option<forebay_manifest::Labels>,
+        labels: Option<forebay_manifest::IntColumn>,
         /// Per video: (duration s, width, height), NaN / 0 when unknown.
         meta: Vec<(f64, u32, u32)>,
     },

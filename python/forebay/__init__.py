@@ -1473,16 +1473,20 @@ class Pipeline:
         lane = _forebay.PatchLane(*args, **kw)
         lanes.append(lane)
         while True:
-            step, image, label, rows, positions, classes, centres, starts, failures = lane.next()
+            (step, image, label, row_b, pos_b, class_b, centre_b, start_b, failures, epoch_b,
+             valid) = lane.next()
             img = lib.wrap(image)
             if pa.intensity is not None:
                 a0, a1, b0, b1 = (float(x) for x in pa.intensity[:4])
                 img = (lib.to_float(img) - a0) * ((b1 - b0) / (a1 - a0)) + b0
                 if len(pa.intensity) < 5 or pa.intensity[4]:
                     img = lib.clip(img, min(b0, b1), max(b0, b1))
-            batch = {"image": img, "label": lib.wrap(label), "row": rows, "position": positions,
-                     "class": lib.host(classes, "int64"), "centre": lib.host(centres), "start": lib.host(starts),
-                     "failures": failures}
+            batch = {"image": img, "label": lib.wrap(label), "row": np.frombuffer(row_b, np.int64),
+                     "position": np.frombuffer(pos_b, np.int64), "epoch": np.frombuffer(epoch_b, np.int64),
+                     "class": lib.host(np.frombuffer(class_b, np.int64)),
+                     "centre": lib.host(np.frombuffer(centre_b, np.int64).reshape(-1, 3)),
+                     "start": lib.host(np.frombuffer(start_b, np.int64).reshape(-1, 3)),
+                     "failures": failures, "_valid": valid}
             self._state["step"] = step + 1
             yield step, batch
 
@@ -2263,8 +2267,11 @@ class Pipeline:
             # Host time of each stage (its launches are asynchronous, so this is what it costs the
             # consumer's thread): summed per stage for explain(), and a trace span map.<Stage>.
             t0 = _time.monotonic_ns()  # (the clock of the python.wait / python.step spans)
+            valid = b.pop("_valid", None)  # (the lane's real items, for _epoch_post: no stage sees it)
             with _nvtx_range(f"map.{type(f).__name__}"):
                 out = f(b)
+            if valid is not None and isinstance(out, dict):
+                out["_valid"] = valid
             t1 = _time.monotonic_ns()
             st = self._state.get("stats")
             if st is not None and st["steps"] >= 2:  # (the first batches compile kernels)
@@ -2558,15 +2565,16 @@ class Pipeline:
             step, b = item
             if not isinstance(b, dict):
                 return item
+            valid = b.pop("_valid", None)  # (a lane that reports its batch's real items)
             if "epoch" not in b and "position" in b:
-                b["epoch"] = get().epochs_of([int(x) for x in b["position"]])
+                b["epoch"] = np.asarray(get().epochs_of(np.asarray(b["position"], np.int64).tolist()), np.int64)
             if order is not None and b.get("epoch") is not None and len(b["epoch"]):
                 e = int(b["epoch"][-1])
                 if e != seen_epoch[0]:
                     seen_epoch[0] = e
                     order.prefetch(e + 1)
             if partial:
-                n = get().valid(step)
+                n = valid if valid is not None else get().valid(step)
                 if n < local:
                     b = _narrow(b, n, local)
             return step, b
@@ -2767,14 +2775,14 @@ class Pipeline:
             gens.append(tsub._iter_tensors(lanes))
             subs.append(("tensors", tsub))
         fields = _resolve_fields(self) if self._fields else None
-        shared = {"row", "position", "label"}
+        shared = {"row", "position", "epoch", "label", "_valid"}
         while True:
             outs = [next(g) for g in gens]
             step = outs[0][0]
-            rows0 = [int(r) for r in outs[0][1]["row"]]
+            rows0 = outs[0][1]["row"]
             merged: Batch = {}
             for (name, _), (s, b) in zip(subs, outs):
-                if s != step or [int(r) for r in b["row"]] != rows0:
+                if s != step or not np.array_equal(b["row"], rows0):
                     raise RuntimeError(f"forebay: lanes disagree at step {step} ({name}): an unreadable item was "
                                        f"skipped in one lane; several lanes need every item readable")
                 for k, v in b.items():
@@ -2797,14 +2805,15 @@ class Pipeline:
         lane = _forebay.AudioLane(*args, **kw)
         lanes.append(lane)
         while True:
-            step, audio, lengths, rows, positions, bucket, failures = lane.next()
+            step, audio, len_b, row_b, pos_b, bucket, failures, epoch_b, valid = lane.next()
             a = lib.wrap(audio)
             if au.channels == 1:
                 # [B, 1, S] -> [B, S]; forebay's own tensors (to_dlpack / to_numpy) reshape, they don't index.
                 own = isinstance(a, (_forebay.GpuTensor, _forebay.HostTensor))
                 a = a.reinterpret(a.dtype, [a.shape[0], a.shape[-1]]) if own else a[:, 0]
-            batch = {"audio": a, "length": lib.host(lengths, "int64"), "row": rows,
-                     "position": positions, "bucket": bucket, "failures": failures}
+            batch = {"audio": a, "length": lib.host(np.frombuffer(len_b, np.int64)),
+                     "row": np.frombuffer(row_b, np.int64), "position": np.frombuffer(pos_b, np.int64),
+                     "epoch": np.frombuffer(epoch_b, np.int64), "bucket": bucket, "failures": failures, "_valid": valid}
             self._state["step"] = step + 1
             yield step, batch
 
@@ -2830,15 +2839,17 @@ class Pipeline:
         lanes.append(lane)
         fields = _resolve_fields(self) if self._fields else None
         while True:
-            step, tensors, rows, positions, failures = lane.next()
+            step, tensors, row_b, pos_b, failures, epoch_b, valid = lane.next()
+            rows = np.frombuffer(row_b, np.int64)
             batch = {name: lib.wrap(t) for name, t in tensors}
-            batch.update(row=rows, position=positions, failures=failures)
+            batch.update(row=rows, position=np.frombuffer(pos_b, np.int64), epoch=np.frombuffer(epoch_b, np.int64),
+                         failures=failures, _valid=valid)
             if fields:
                 batch.update(_field_tensors(fields, rows, lib))
             for name, dtype, shape, ragged in self._tensors:
                 if ragged:
                     lens = self._ragged_lens(name, dtype, shape)
-                    batch[name + "_len"] = lib.host(lens[np.asarray(rows, np.int64)])
+                    batch[name + "_len"] = lib.host(lens[rows])
             self._state["step"] = step + 1
             yield step, batch
 
@@ -2856,10 +2867,10 @@ class Pipeline:
         while True:
             outs = [next(g) for g in gens]
             step = outs[0][0]
-            units0 = list(outs[0][1]["unit"])
+            units0 = outs[0][1]["unit"]
             merged: Batch = {}
             for (name, _), (s_, b) in zip(subs, outs):
-                if s_ != step or list(b["unit"]) != units0:
+                if s_ != step or not np.array_equal(b["unit"], units0):
                     raise RuntimeError(f"forebay: video lanes disagree at step {step} ({name}): an item was skipped "
                                        f"in one camera; several cameras need every clip readable")
                 for k, v in b.items():
@@ -2888,30 +2899,35 @@ class Pipeline:
         fields = _resolve_fields(self) if self._fields else None
         per_unit = self.unit_attributes() is not None
         while True:
-            step, frames, audio, labels, rows, positions, starts, meta = lane.next()
-            failures, skipped, replaced, end_position, bucket, short, frame_index, crops, units, feats = meta
+            step, frames, audio, label_b, row_b, pos_b, start_b, meta = lane.next()
+            (failures, skipped, replaced, end_position, bucket, short, frame_b, crop_b, unit_b, feats, epoch_b,
+             valid) = meta
+            rows = np.frombuffer(row_b, np.int64)
+            units = np.frombuffer(unit_b, np.int64)
             batch = {
                 "video": lib.wrap(frames),
                 **({"audio": lib.wrap(audio)} if audio is not None else {}),
-                "label": lib.device(labels, "int64"),
+                "label": lib.device(np.frombuffer(label_b, np.int64), "int64"),
                 "row": rows,
-                "position": positions,
-                "start": starts,
+                "position": np.frombuffer(pos_b, np.int64),
+                "epoch": np.frombuffer(epoch_b, np.int64),
+                "start": np.frombuffer(start_b, np.float64),
                 "failures": failures,
                 "skipped": skipped,
                 "replaced": replaced,
                 "bucket": bucket,
                 "short": short,
-                "frame": lib.host(frame_index, "int64").reshape(len(rows), -1),
-                "crop": lib.host(crops, "float32"),
+                "frame": lib.host(np.frombuffer(frame_b, np.int64).reshape(len(rows), -1)),
+                "crop": lib.host(np.frombuffer(crop_b, np.float32).reshape(-1, 4)),
                 "unit": units,
+                "_valid": valid,
             }
             for (name, rate, _s, _d, shape), (t, n) in zip(vd.feats, feats):
                 ft = lib.wrap(t)
                 if rate is None and len(shape) == 1:  # (a whole item of shape (n,): [B, n], not [B, n, 1])
                     ft = ft.reshape(len(rows), shape[0])
                 batch[name] = ft
-                batch[name + "_len"] = lib.host(n, "int64")
+                batch[name + "_len"] = lib.host(np.frombuffer(n, np.int64))
             if fields:
                 batch.update(_field_tensors(fields, units if per_unit else rows, lib))
             self._state["step"] = step + 1
@@ -3067,29 +3083,29 @@ class Pipeline:
                 kw["pool_sizes"] = self._state["_pool_sizes"]
         return kw
 
-    def _item_crops(self, lane: _forebay.ImageLane, img: Array, rows: Sequence[int], positions: Sequence[int],
-                    lib: Library) -> tuple[Array, Array | None]:
+    def _item_crops(self, lane: _forebay.ImageLane, img: Array, rows: I64, positions: I64,
+                    lib: Library, drawn: NDArray, flipped: bytes) -> tuple[Array, Array | None]:
         """The (crop, flip) of an image batch's items as their decodes drew them.
 
-        crop [B, 4] source x, y, w, h; flip [B] (ImageLane.item_crops), for map stages moving annotations with the image
-        (forebay.geometric.crop_points); (NaN crops, None) without width / height attributes."""
+        crop [B, 4] source x, y, w, h; flip [B], for map stages moving annotations with the image
+        (forebay.geometric.crop_points). The lane reports them when the manifest records the images' `width` and
+        `height` (`drawn`, `flipped`); an annotation set that defines those columns replays the draws from its
+        sizes; without sizes, NaN crops and no flips."""
         import numpy as np
 
-        if "_wh" not in self._state and self.plan.source.kind is SourceKind.PACK:
-            self._state["_wh"] = None  # (a pack has no attribute table: no source sizes)
         if "_wh" not in self._state:
-            from forebay.annotations import source_sizes
+            from forebay.annotations import set_sizes
 
-            self._state["_wh"] = source_sizes(self.plan.source)
+            self._state["_wh"] = None if self.plan.source.kind is SourceKind.PACK else set_sizes(self.plan.source)
         wh = self._state["_wh"]
-        r = np.asarray(rows, np.int64)
-        if wh is None:
-            return lib.host(np.full((len(r), 4), np.nan, np.float32)), None
-        cb, fl = lane.item_crops((int(img.shape[-2]), int(img.shape[-1])), wh[0][r].tolist(), wh[1][r].tolist(),
-                                 np.asarray(positions, np.int64).tolist())
-        crop = np.frombuffer(cb, np.float32).reshape(-1, 4).copy()  # (writable for the array library)
-        flip = np.frombuffer(fl, np.uint8).astype(bool)  # (a copy)
-        return lib.host(crop), lib.host(flip)
+        if wh is not None:
+            cb, fl = lane.item_crops((int(img.shape[-2]), int(img.shape[-1])), wh[0][rows].tolist(),
+                                     wh[1][rows].tolist(), positions.tolist())
+            return (lib.host(np.frombuffer(cb, np.float32).reshape(-1, 4).copy()),
+                    lib.host(np.frombuffer(fl, np.uint8).astype(bool)))
+        if flipped:
+            return lib.host(drawn.copy()), lib.host(np.frombuffer(flipped, np.uint8).astype(bool))
+        return lib.host(np.full((len(rows), 4), np.nan, np.float32)), None
 
     def _stage_pool(self) -> CpuPool:
         """The worker pool of this CPU pipeline's built-in stages: `Tuning.stages.threads` threads, else the cores.
@@ -3672,17 +3688,23 @@ class Pipeline:
         fields = _resolve_fields(self) if self._fields else None
         x = im.clips.extra if im.clips is not None else None
         while True:
-            step, images, labels, positions, (rows, failures, skipped, end_position, crops, extra, units) = lane.next()
+            step, images, label_b, pos_b, (row_b, failures, skipped, end_position, crop_b, flip_b, extra, unit_b,
+                                           epoch_b, valid) = lane.next()
             img = lib.wrap(images)
+            labels = np.frombuffer(label_b, np.int64)
+            rows: NDArray = np.frombuffer(row_b, np.int64)
+            positions: I64 = np.frombuffer(pos_b, np.int64)
+            units = np.frombuffer(unit_b, np.int64)
             flips: Array | None = None
+            drawn = np.frombuffer(crop_b, np.float32).reshape(-1, 4)
             if im.clips:
                 t = im.clips.frames
                 img = lib.bytes_as(img, "uint8", (t, *img.shape[1:]))  # (any library's arrays, forebay's tensors)
-                rows = lib.host(rows).reshape(-1, t)
-                crops = lib.host(crops).reshape(-1, t, 4)
-                units = lib.host(units).reshape(-1, t)[:, 0]  # (one unit per clip)
+                rows = rows.reshape(-1, t)
+                crops = lib.host(drawn.copy()).reshape(-1, t, 4)  # (a copy: writable for the array library)
+                units = units.reshape(-1, t)[:, 0]  # (one unit per clip)
             else:
-                crops, flips = self._item_crops(lane, img, rows, positions, lib)
+                crops, flips = self._item_crops(lane, img, rows, positions, lib, drawn, flip_b)
             xt: Array | None = None
             if extra is not None:
                 assert x is not None  # (extra: the clips' extra column was asked for)
@@ -3698,6 +3720,8 @@ class Pipeline:
                 **({"flip": flips} if flips is not None else {}),
                 "failures": failures,
                 "skipped": skipped,
+                "epoch": np.frombuffer(epoch_b, np.int64),  # (one per position, as `position`)
+                "_valid": valid,
             }
             if fields:
                 batch.update(_field_tensors(fields, rows, lib))

@@ -25,7 +25,7 @@ def run(pool_mb, start=0, steps=STEPS, jpeg=fb.Jpeg.CPU):
     imgs, rows = [], []
     for i, (_, b) in enumerate(it):
         imgs.append(b["image"].cpu())
-        rows += list(b["row"])
+        rows += b["row"].tolist()
         if i == steps - 1:
             break
     lane = p._state["stats"]["lanes"][0]

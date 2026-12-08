@@ -1000,26 +1000,31 @@ class DeviceView:
         ...
 
 #: ImageLane.next: (step, images, labels, positions, (rows, decode failures, items skipped, end position,
-#: crops [x0, y0, x1, y1], extra, units)).
+#: crops (float32 x, y, w, h per image, as bytes), flips (one byte per image; empty when not drawn), extra, units,
+#: epochs, valid items)); labels, positions, rows, units and epochs as int64 buffers.
 _NextBatch: TypeAlias = tuple[
-    int, GpuTensor | HostTensor, list[int], list[int],
-    tuple[list[int], int, int, int, list[list[float]], GpuTensor | HostTensor | None, list[int]],
+    int, GpuTensor | HostTensor, bytearray, bytearray,
+    tuple[bytearray, int, int, int, bytes, bytes, GpuTensor | HostTensor | None, bytearray, bytearray, int],
 ]
 #: VideoLane.next: (step, frames, audio, labels, rows, positions, starts, (decode failures, items skipped,
-#: (slot, source slot) replacements, end position, bucket, short, frame index, crop rects, units)).
+#: (slot, source slot) replacements, end position, bucket, short, frame index, crop rects, units, feature windows and
+#: their rows, epochs, real clips)); per-clip values as little-endian buffers (int64; starts float64, crops float32).
 _NextClips: TypeAlias = tuple[
-    int, GpuTensor | HostTensor, GpuTensor | HostTensor | None, list[int], list[int], list[int], list[float],
-    tuple[int, int, list[tuple[int, int]], int, int, int, list[int], list[list[float]], list[int],
-          list[tuple[GpuTensor | HostTensor, list[int]]]],
+    int, GpuTensor | HostTensor, GpuTensor | HostTensor | None, bytearray, bytearray, bytearray, bytearray,
+    tuple[int, int, list[tuple[int, int]], int, int, int, bytearray, bytearray, bytearray,
+          list[tuple[GpuTensor | HostTensor, bytearray]], bytearray, int],
 ]
-#: TensorLane.next: (step, [(name, tensor)], rows, positions, failures).
-_NextTensors: TypeAlias = tuple[int, list[tuple[str, GpuTensor | HostTensor]], list[int], list[int], int]
-#: AudioLane.next: (step, audio [B, C, T], lengths, rows, positions, bucket, failures).
-_NextAudio: TypeAlias = tuple[int, GpuTensor | HostTensor, list[int], list[int], list[int], int, int]
-#: PatchLane.next: (step, image, label, rows, positions, classes, centres, starts, failures).
-_NextPatches: TypeAlias = tuple[int, GpuTensor | HostTensor, GpuTensor | HostTensor, list[int], list[int], list[int],
-                                list[list[int]],
-                                list[list[int]], int]
+#: TensorLane.next: (step, [(name, tensor)], rows, positions, failures, epochs, real items); rows, positions and
+#: epochs as int64 buffers.
+_NextTensors: TypeAlias = tuple[int, list[tuple[str, GpuTensor | HostTensor]], bytearray, bytearray, int, bytearray,
+                                int]
+#: AudioLane.next: (step, audio [B, C, T], lengths, rows, positions, bucket, failures, epochs, real items); lengths,
+#: rows, positions and epochs as int64 buffers.
+_NextAudio: TypeAlias = tuple[int, GpuTensor | HostTensor, bytearray, bytearray, bytearray, int, int, bytearray, int]
+#: PatchLane.next: (step, image, label, rows, positions, classes, centres (x3), starts (x3), failures, epochs, real
+#: items); the per-item values as int64 buffers.
+_NextPatches: TypeAlias = tuple[int, GpuTensor | HostTensor, GpuTensor | HostTensor, bytearray, bytearray, bytearray,
+                                bytearray, bytearray, int, bytearray, int]
 #: PatchPlanner.volume: (dtype, channels, (D, H, W), chunk, voxels per label value 1..K).
 _VolumeInfo: TypeAlias = tuple[str, int, tuple[int, int, int], tuple[int, int, int], list[int]]
 

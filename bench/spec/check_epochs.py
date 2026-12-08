@@ -33,7 +33,7 @@ for name, plan in (("classic", {}), ("window", {"window": fb.Window(reuse=2, poo
     for s, e in zip(sm["step"], sm["epoch"]):
         first.setdefault(int(s), int(e))
     assert all(first[s] == 0 for s in range(a0, b0)) and all(first[s] == 1 for s in range(a1, b1)), name
-    rows = [list(b["row"]) for _, b in p.epoch(1)]
+    rows = [b["row"].tolist() for _, b in p.epoch(1)]
     assert len(rows) == b1 - a1
     want = [sm["row"][sm["step"] == s].tolist() for s in range(a1, b1)]
     assert rows == want, f"{name}: pipe.epoch(1) differs from the stream"

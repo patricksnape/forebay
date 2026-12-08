@@ -22,7 +22,7 @@ def global_rows(
         it = iter(pipe)
         for i in range(steps):
             _step, batch = next(it)
-            out[i] += [int(r) for r in batch["row"]]
+            out[i] += batch["row"].tolist()
         it.close()
     return out
 

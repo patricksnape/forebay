@@ -66,7 +66,7 @@ r.check("per-sample usage spread (coefficient of variation) comparable", usage_c
 it = iter(pipe.to_torch("cuda:0"))
 got = []
 for i, (_, b) in enumerate(it):
-    got.append([int(x) for x in b["row"]])
+    got.append(b["row"].tolist())
     if i == 4:
         break
 it.close()

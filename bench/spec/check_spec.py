@@ -47,7 +47,7 @@ print(view.sql("SELECT superclass, COUNT(*) AS n FROM samples GROUP BY superclas
 # 3. Delivered batches match the plan and carry the fields.
 rows, sup = [], []
 for i, (_, b) in enumerate(pipe):
-    rows += list(b["row"])
+    rows += b["row"].tolist()
     sup += b["superclass"].cpu().tolist()
     assert b["quality"].dtype.is_floating_point
     if i == 19:

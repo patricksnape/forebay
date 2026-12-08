@@ -20,14 +20,14 @@ it, p = pipe(**W)
 v = p.plan_view(steps=20)
 rows = []
 for i, (_, b) in enumerate(it):
-    rows += list(b["row"])
+    rows += b["row"].tolist()
     if i == 19:
         break
 assert rows == v.samples["row"].tolist(), "rows differ"
 it2, _ = pipe(start=8, **W)
 rows2 = []
 for i, (_, b) in enumerate(it2):
-    rows2 += list(b["row"])
+    rows2 += b["row"].tolist()
     if i == 3:
         break
 assert rows2 == v.samples["row"][64:96].tolist(), "resume differs"

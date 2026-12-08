@@ -46,7 +46,7 @@ print(
     "lanes:",
     [tuple(b["image"].shape) for b in per_device],
     "rows:",
-    [b["row"][:3] for b in per_device],
+    [b["row"][:3].tolist() for b in per_device],
 )
 
 # 4. Resume on another world size. The checkpoint's step is all that is needed.
@@ -64,7 +64,7 @@ print(
     "resumed at step",
     step,
     "rank 1 of 4 reads",
-    batch["row"],
+    batch["row"].tolist(),
     "= slice [4:8] of the global step 3:",
     rows(whole, 3)[4:8].tolist(),
 )

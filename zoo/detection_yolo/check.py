@@ -29,7 +29,7 @@ it = iter(raw.to_torch("cuda:0"))
 _, b = next(it)
 it.close()
 m = forebay.Mosaic(imgsz=L.S)
-pos = np.asarray(b["position"])
+pos = b["position"]
 img, boxes, cls = MO.apply(b["image"], np.asarray(b["image_size"]), b["boxes"], b["cls"], m, raw.plan.seed, pos)
 pr = MO.params(m, raw.plan.seed, pos)
 sizes = np.asarray(b["image_size"])

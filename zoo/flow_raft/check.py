@@ -45,7 +45,7 @@ raw = L.pipeline(uri, batch=8, photometric=False)
 it = iter(raw.to_torch("cuda:0"))
 _, rb = next(it)
 it.close()
-pos = np.asarray(b["position"])
+pos = b["position"]
 q0, q1 = A.params(ops, pipe.plan.seed, pos, 436, 1024, 0), A.params(ops, pipe.plan.seed, pos, 436, 1024, 1)
 same_ok, fill_ok, img1_ok = True, True, True
 for j in range(len(pos)):

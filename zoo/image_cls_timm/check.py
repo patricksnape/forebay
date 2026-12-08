@@ -64,7 +64,7 @@ it.close()
 it = iter(aug_p.to_torch("cuda:0"))
 _, ab = next(it)
 it.close()
-pos = np.asarray(ab["position"])
+pos = ab["position"]
 ops, args = R.draws(L.RA, aug_p.plan.seed, pos)
 mean = torch.tensor(L.MEAN, device="cuda")[:, None, None]
 std = torch.tensor(L.STD, device="cuda")[:, None, None]

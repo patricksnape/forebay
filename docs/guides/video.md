@@ -22,9 +22,9 @@ measured.
 
 ```text
 0 torch.Size([4, 8, 3, 64, 64]) torch.uint8 [0, 1, 0, 1] [1, 7, 3, 5]
-  first clip: starts at 1.09 s, source frames [17, 19, 21, 23, 25, 27, 29, 31]
+  first clip: starts at 1.06 s, source frames [17, 19, 21, 23, 25, 27, 29, 31]
 1 torch.Size([4, 8, 3, 64, 64]) torch.uint8 [1, 0, 1, 0] [6, 0, 4, 2]
-  first clip: starts at 0.02 s, source frames [0, 2, 4, 6, 8, 10, 12, 14]
+  first clip: starts at 0.0 s, source frames [0, 2, 4, 6, 8, 10, 12, 14]
 ['_forebay', '_forebay_media']
 {'duration': [6.0, 4.0, 6.0], 'fps': [16.0, 16.0, 16.0], 'frames': [96.0, 64.0, 96.0], 'width': [128.0, 128.0, 128.0]}
 ```
@@ -302,9 +302,9 @@ the items are:
 ```
 
 ```text
-videos   units [1, 7, 3, 5] rows [1, 7, 3, 5] starts [1.25, 2.46, 1.57, 0.62]
-segments units [0, 1, 2, 3] rows [0, 0, 0, 1] starts [0.79, 2.53, 4.34, 0.67]
-table    units [0, 1, 2] rows [3, 3, 5] starts [0.26, 2.53, 1.0]
+videos   units [1, 7, 3, 5] rows [1, 7, 3, 5] starts [1.25, 2.44, 1.56, 0.62]
+segments units [0, 1, 2, 3] rows [0, 0, 0, 1] starts [0.81, 2.56, 4.31, 0.69]
+table    units [0, 1, 2] rows [3, 3, 5] starts [0.25, 2.56, 1.0]
 multiview 36 units; batch rows [0, 0, 0, 0, 0, 0]
   video 1 (192 x 96): clip starts [0.75, 0.75, 0.75, 2.25, 2.25, 2.25] crop x0 [0, 96, 48, 0, 96, 48]
 ```
@@ -398,8 +398,8 @@ same units, the same clip starts and the same draws, and the cameras stay synchr
 ```
 
 ```text
-{'front': (2, 4, 3, 32, 32), 'label': (2,), 'front.frame': (2, 4), 'front.crop': (2, 4), 'side': (2, 4, 3, 48, 48), 'side.frame': (2, 4), 'side.crop': (2, 4)}
-rows [3, 1] start [1.68, 1.34]
+{'front': (2, 4, 3, 32, 32), 'label': (2,), 'row': (2,), 'position': (2,), 'epoch': (2,), 'start': (2,), 'front.frame': (2, 4), 'front.crop': (2, 4), 'unit': (2,), 'side': (2, 4, 3, 48, 48), 'side.frame': (2, 4), 'side.crop': (2, 4)}
+rows [3, 1] start [1.69, 1.31]
 ```
 
 With two or more columns, the batch keys are the column names (`front`, `front.frame`, `front.crop`).

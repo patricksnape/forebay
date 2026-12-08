@@ -43,7 +43,7 @@ for name, enc in variants.items():
              .video(frames=8, stride=3, size=(128, 128), decode=dec).to_torch("cuda:0"))
         it, got, fails = iter(p), [], 0
         for i, (_, b) in enumerate(it):
-            got.append((b["video"].clone(), list(b["row"]), b["start"], b["frame"].tolist()))
+            got.append((b["video"].clone(), b["row"].tolist(), b["start"], b["frame"].tolist()))
             fails += int(b["failures"])
             if i == 11:
                 break

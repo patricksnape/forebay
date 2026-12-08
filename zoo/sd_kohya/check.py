@@ -73,7 +73,7 @@ objs = ipc.open_file(pa.py_buffer(zipfile.ZipFile(forebay.Dataset(uri).manifest_
 obj_paths = objs.column(objs.column_names[0]).to_pylist()
 for k in range(3):
     _, b = next(it)
-    for j, row in enumerate(np.asarray(b["row"])):
+    for j, row in enumerate(b["row"]):
         path = obj_paths[int(src_col[row])]
         if not os.path.isabs(path):  # (manifest object keys: relative to the dataset, or the root)
             path = os.path.join(uri, path) if os.path.exists(os.path.join(uri, path)) else "/" + path

@@ -13,7 +13,7 @@ def rows(pipe: Iterable[tuple[int, forebay.Batch]], n: int) -> list[list[int]]:
     """The rows of the next `n` steps of `pipe`."""
     out = []
     for step, batch in pipe:
-        out.append(list(batch["row"]))
+        out.append(batch["row"].tolist())
         if len(out) == n:
             return out
 

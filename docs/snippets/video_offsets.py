@@ -33,7 +33,7 @@ for step, b in itertools.islice(pipe, 7):
     if step in (0, 6):  # the first units of episode 0, and of episode 1 from unit 24
         print(
             "units",
-            b["unit"],
+            b["unit"].tolist(),
             "\n  frame",
             b["frame"].tolist(),
             "\n  state",

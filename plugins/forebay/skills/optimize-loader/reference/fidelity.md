@@ -34,7 +34,7 @@ def eval_images(pipe, source_rows=None, batches=8):
     for _ in range(batches):
         _, b = next(it)
         img = b["image"].float().cpu().numpy() if hasattr(b["image"], "cpu") else np.asarray(b["image"], np.float32)
-        for i, r in enumerate(b["row"]):          # (b["row"] is a list of ints)
+        for i, r in enumerate(b["row"]):          # (b["row"] is an int64 NumPy array)
             out[int(source_rows[r]) if source_rows is not None else int(r)] = img[i]
     it.close()
     return out

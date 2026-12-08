@@ -13,17 +13,38 @@ def first(plan: forebay.Plan, **kw: Any) -> forebay.Batch:
 
 # By default each video is one unit, and its clip starts anywhere in it.
 b = first(forebay.Plan(ds, batch=4, seed=0))
-print("videos   units", b["unit"], "rows", b["row"], "starts", [round(s, 2) for s in b["start"]])
+print(
+    "videos   units",
+    b["unit"].tolist(),
+    "rows",
+    b["row"].tolist(),
+    "starts",
+    b["start"].round(2).tolist(),
+)
 
 # Segments makes a unit every 2 s, so long videos weigh more. Each clip starts inside its unit.
 plan = forebay.Plan(ds, batch=4, shuffle=forebay.Shuffle.NONE, units=forebay.Segments(2.0))
 b = first(plan)
-print("segments units", b["unit"], "rows", b["row"], "starts", [round(s, 2) for s in b["start"]])
+print(
+    "segments units",
+    b["unit"].tolist(),
+    "rows",
+    b["row"].tolist(),
+    "starts",
+    b["start"].round(2).tolist(),
+)
 
 # A UnitTable gives your own units as a video row, a start and an end, in seconds.
 table = forebay.UnitTable(video=(3, 3, 5), start=(0.0, 2.0, 1.0), end=(1.0, 4.0, 1.5))
 b = first(forebay.Plan(ds, batch=3, shuffle=forebay.Shuffle.NONE, units=table))
-print("table    units", b["unit"], "rows", b["row"], "starts", [round(s, 2) for s in b["start"]])
+print(
+    "table    units",
+    b["unit"].tolist(),
+    "rows",
+    b["row"].tolist(),
+    "starts",
+    b["start"].round(2).tolist(),
+)
 
 # Multi-view evaluation: 2 clips times 3 crops per video, in video order, with one video per batch.
 wide = forebay.Dataset("data/mixed_ds")
@@ -35,7 +56,7 @@ pipe = (
     .to_torch("cuda:0")
 )
 _, b = next(iter(pipe))
-print("multiview", len(mv.video), "units; batch rows", b["row"])
+print("multiview", len(mv.video), "units; batch rows", b["row"].tolist())
 print(
     "  video 1 (192 x 96): clip starts",
     [round(float(s), 2) for s in mv.start[6:12]],

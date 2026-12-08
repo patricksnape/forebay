@@ -23,7 +23,7 @@ def check(name, steps=30, **plan):
     view = p.plan_view(steps=steps)
     rows, labels = [], []
     for i, (_, b) in enumerate(it):
-        rows += list(b["row"]); labels += b["label"].cpu().tolist()
+        rows += b["row"].tolist(); labels += b["label"].cpu().tolist()
         if i + 1 == steps:
             break
     assert rows == view.samples["row"].tolist(), f"{name}: rows differ"
@@ -31,7 +31,7 @@ def check(name, steps=30, **plan):
     it2, _ = pipe(start=10, **plan)
     rows2 = []
     for i, (_, b) in enumerate(it2):
-        rows2 += list(b["row"])
+        rows2 += b["row"].tolist()
         if i == 4:
             break
     assert rows2 == view.samples["row"][10 * 64:15 * 64].tolist(), f"{name}: resume differs"

@@ -200,18 +200,18 @@ Iterating yields `(step, batch)`. `batch` is a dict with three kinds of entries:
 crop      Tensor  torch.float32  (8, 4)
 image     Tensor  torch.uint8    (8, 3, 16, 16)
 label     Tensor  torch.int64    (8,)
-position  list                   [0, 1, 2, 3, 4, 5, 6, 7]
-row       list                   [34, 74, 152, 138, 19, 208, 172, 107]
+position  ndarray int64          (8,)
+row       ndarray int64          (8,)
 failures  int                    0
 skipped   int                    0
+epoch     ndarray int64          (8,)
 kind      Tensor  torch.int64    (8,)
 quality   Tensor  torch.float32  (8,)
-epoch     list                   [0, 0, 0, 0, 0, 0, 0, 0]
 ['cat', 'dog', 'fox', 'owl']
 ```
 
 Data arrays are tensors of the output library, on the device. The small per-sample metadata (`row`,
-`position`, `epoch`) stays on the host. Stages modify entries or add them. For example, `.augment` changes
+`position`, `epoch`) stays on the host as int64 NumPy arrays, whatever the output library. Stages modify entries or add them. For example, `.augment` changes
 `image`, `.mixup` mixes `image` and adds soft targets in `target`, `.heatmaps` adds `heatmap`, and `.text`
 can add tokens. The reference for each method lists what it adds.
 

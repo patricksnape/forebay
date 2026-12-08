@@ -87,7 +87,7 @@ class Instances:
     def __call__(self, b: forebay.Batch) -> forebay.Batch:
         import numpy as np
 
-        rows = self.src[np.asarray(b["row"])]
+        rows = self.src[b["row"]]
         crop, flip = np.asarray(b["crop"]), np.asarray(b["flip"])
         oh, ow = b["image"].shape[-2:]
         out = dict(b)

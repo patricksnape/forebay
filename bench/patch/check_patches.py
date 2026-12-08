@@ -67,7 +67,7 @@ def check(name, steps=8, **plan):
     it2, _ = pipe(start=steps // 2, **plan)
     _, b = next(iter(it2))
     lo = steps // 2 * B
-    assert list(b["row"]) == sm["row"][lo:lo + B].tolist(), "resume differs"
+    assert b["row"].tolist() == sm["row"][lo:lo + B].tolist(), "resume differs"
     print(f"{name}: {n} patches = numpy crops of the NIfTI volumes; fg share {np.mean(sm['class'] > 0):.2f}; "
           f"resume ok; {v.summary().get('gets_per_sample', float('nan')):.2f} GETs/patch predicted")
 

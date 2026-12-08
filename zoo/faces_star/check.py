@@ -60,7 +60,7 @@ it.close()
 it = iter(raw.to_torch("cuda:0"))
 _, rb = next(it)
 it.close()
-pos = np.asarray(ab["position"])
+pos = ab["position"]
 pr = forebay.geometric.params(list(L.GEO), aug.plan.seed, pos, S, S)
 pix, lmk_err = [], 0.0
 for i in range(len(pos)):

@@ -12,7 +12,7 @@ class Annotations:
     """Map stage: attach each sample's mask, box and points (by dataset row) as GPU columns."""
 
     def __call__(self, b: forebay.Batch) -> forebay.Batch:
-        rows = np.asarray(b["row"])
+        rows = b["row"]
         return {
             **b,
             "mask": torch.from_numpy(annot["masks"][rows]).to(dev),
@@ -27,7 +27,7 @@ class MosaicBoxes:
     Here the image is not resized."""
 
     def __call__(self, b: forebay.Batch) -> forebay.Batch:
-        rows = np.asarray(b["row"])
+        rows = b["row"]
         return {
             **b,
             "boxes": [torch.from_numpy(annot["boxes"][r])[None].to(dev) for r in rows],

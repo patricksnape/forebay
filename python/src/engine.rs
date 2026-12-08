@@ -8,7 +8,7 @@ use forebay_engine::{
 use forebay_plan::Shuffle;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyCapsule;
+use pyo3::types::{PyByteArray, PyBytes, PyCapsule};
 use std::sync::Mutex;
 
 fn err<E: std::fmt::Display>(e: E) -> PyErr {
@@ -788,21 +788,51 @@ fn parse_shuffle(s: &str, batch: usize) -> PyResult<Shuffle> {
     }
 }
 
-/// (step, images, labels, positions, (rows, decode failures, items skipped, end position, crops,
-/// extra)).
-type NextBatch = (
+/// Per-item values as little-endian bytes Python views as a NumPy array (writable: a bytearray), one buffer per
+/// column instead of a Python object per value.
+fn le_buffer<'py, const N: usize>(
+    py: Python<'py>,
+    v: impl Iterator<Item = [u8; N]>,
+) -> Bound<'py, PyByteArray> {
+    let bytes: Vec<u8> = v.flatten().collect();
+    PyByteArray::new(py, &bytes)
+}
+
+/// [`le_buffer`] of int64 values.
+fn i64_buffer<'py>(py: Python<'py>, v: impl Iterator<Item = i64>) -> Bound<'py, PyByteArray> {
+    le_buffer(py, v.map(i64::to_le_bytes))
+}
+
+/// Run `f` on a lane under its lock, with the GIL released while waiting for the lock. `next` holds the lock for a
+/// whole batch, and a batch can call back into Python (a `Plan(order=)` epoch), so waiting for the lock with the
+/// GIL held deadlocks: every lane method takes the lock through this.
+fn locked<L: Send, R: Send>(
+    py: Python<'_>,
+    lane: &Mutex<L>,
+    f: impl FnOnce(&mut L) -> R + Send,
+) -> R {
+    py.detach(|| f(&mut lane.lock().unwrap()))
+}
+
+/// (step, images, labels, positions, (rows, failures, skipped, end position, crops as f32 x, y, w, h per image
+/// (bytes), flips as one byte per image (empty: not drawn), extra, units, epochs, valid items)); labels, positions,
+/// rows, units and epochs as int64 buffers.
+type NextBatch<'py> = (
     u64,
     LaneTensor,
-    Vec<i64>,
-    Vec<u64>,
+    Bound<'py, PyByteArray>,
+    Bound<'py, PyByteArray>,
     (
-        Vec<u64>,
+        Bound<'py, PyByteArray>,
         usize,
         usize,
         u64,
-        Vec<[f32; 4]>,
+        Bound<'py, PyBytes>,
+        Bound<'py, PyBytes>,
         Option<LaneTensor>,
-        Vec<u64>,
+        Bound<'py, PyByteArray>,
+        Bound<'py, PyByteArray>,
+        u64,
     ),
 );
 /// A lane batch's tensor as Python receives it: a GpuTensor, or a HostTensor from a CPU lane.
@@ -1242,13 +1272,14 @@ impl ImageLane {
 
     /// The step the next batch will be.
     /// IO scheduler summary (requests, bytes, latency, limit, retries, hedges, coalescing).
-    fn io_stats(&self) -> String {
-        let l = self.lane.lock().unwrap();
-        let s = l.scheduler().stats().to_string();
-        match l.window_scheduler() {
-            Some(w) => format!("{s}; window reads: {}", w.stats()),
-            None => s,
-        }
+    fn io_stats(&self, py: Python<'_>) -> String {
+        locked(py, &self.lane, |l| {
+            let s = l.scheduler().stats().to_string();
+            match l.window_scheduler() {
+                Some(w) => format!("{s}; window reads: {}", w.stats()),
+                None => s,
+            }
+        })
     }
 
     /// Predicted reads of `steps` steps (no IO): with `shuffle` ('global', 'runs:K', 'block:B[,W]';
@@ -1264,25 +1295,21 @@ impl ImageLane {
         gap: Option<u64>,
         window: usize,
     ) -> PyResult<std::collections::HashMap<&'static str, u64>> {
-        let batch = self.lane.lock().unwrap().planner().batch();
+        let batch = locked(py, &self.lane, |l| l.planner().batch());
         let sh = shuffle.map(|s| parse_shuffle(s, batch)).transpose()?;
-        let r = py.detach(|| {
-            self.lane
-                .lock()
-                .unwrap()
-                .planner()
-                .read_plan(steps, sh, gap, window)
+        let r = locked(py, &self.lane, |l| {
+            l.planner().read_plan(steps, sh, gap, window)
         });
         Ok(read_plan_dict(&r))
     }
 
-    fn step(&self) -> u64 {
-        self.lane.lock().unwrap().step()
+    fn step(&self, py: Python<'_>) -> u64 {
+        locked(py, &self.lane, |l| l.step())
     }
 
     /// Counters since start (images, png, jpeg, bytes, extra_bytes, decode_ns).
-    fn counters(&self) -> std::collections::HashMap<&'static str, u64> {
-        self.lane.lock().unwrap().counters().into_iter().collect()
+    fn counters(&self, py: Python<'_>) -> std::collections::HashMap<&'static str, u64> {
+        locked(py, &self.lane, |l| l.counters().into_iter().collect())
     }
 
     /// Each item's source rectangle (x, y, w, h) and flip as its decode drew them, for an (oh, ow)
@@ -1300,11 +1327,7 @@ impl ImageLane {
         Bound<'py, pyo3::types::PyBytes>,
     ) {
         let sizes: Vec<(u32, u32)> = widths.into_iter().zip(heights).collect();
-        let got = self
-            .lane
-            .lock()
-            .unwrap()
-            .item_crops(out, &sizes, &positions);
+        let got = locked(py, &self.lane, |l| l.item_crops(out, &sizes, &positions));
         let crops: Vec<u8> = got
             .iter()
             .flat_map(|(c, _)| c.iter().flat_map(|v| v.to_le_bytes()))
@@ -1318,53 +1341,65 @@ impl ImageLane {
 
     /// Next batch: (step, images GpuTensor, labels list, positions list, failures). The GIL is
     /// released while waiting.
-    fn next(&self, py: Python<'_>) -> PyResult<NextBatch> {
-        let b = py
-            .detach(|| self.lane.lock().unwrap().next_batch())
-            .map_err(err)?;
+    fn next<'py>(&self, py: Python<'py>) -> PyResult<NextBatch<'py>> {
+        let b = locked(py, &self.lane, |l| l.next_batch()).map_err(err)?;
+        // (crops and flips as bytes: one buffer each, not a Python object per value)
+        let crops: Vec<u8> = b
+            .crops
+            .iter()
+            .flat_map(|c| c.iter().flat_map(|v| v.to_le_bytes()))
+            .collect();
+        let flips: Vec<u8> = b.flips.iter().map(|&f| f as u8).collect();
         Ok((
             b.step,
             LaneTensor::from(b.images),
-            b.labels,
-            b.positions,
+            i64_buffer(py, b.labels.iter().copied()),
+            i64_buffer(py, b.positions.iter().map(|&p| p as i64)),
             (
-                b.rows,
+                i64_buffer(py, b.rows.iter().map(|&r| r as i64)),
                 b.failures,
                 b.skipped,
                 b.end_position,
-                b.crops,
+                PyBytes::new(py, &crops),
+                PyBytes::new(py, &flips),
                 b.extra.map(LaneTensor::from),
-                b.units,
+                i64_buffer(py, b.units.iter().map(|&u| u as i64)),
+                i64_buffer(py, b.epochs.iter().map(|&e| e as i64)),
+                b.valid,
             ),
         ))
     }
 }
 
-/// (step, frames, audio, labels, rows, positions, starts, meta).
-type NextClips = (
+/// (step, frames, audio, labels, rows, positions, starts, meta): labels, rows and positions as int64 buffers, starts
+/// as float64.
+type NextClips<'py> = (
     u64,
     LaneTensor,
     Option<LaneTensor>,
-    Vec<i64>,
-    Vec<u64>,
-    Vec<u64>,
-    Vec<f64>,
-    ClipMeta,
+    Bound<'py, PyByteArray>,
+    Bound<'py, PyByteArray>,
+    Bound<'py, PyByteArray>,
+    Bound<'py, PyByteArray>,
+    ClipMeta<'py>,
 );
 
 /// (decode failures, items skipped, (slot, source slot) replacements, end position, bucket, short,
-/// frame index [B * T], crop rects, plan unit per clip, feature windows and their rows per clip).
-type ClipMeta = (
+/// frame index [B * T] (int64), crop rects (float32 x4), plan unit per clip (int64), feature windows and their rows
+/// per clip (int64), epochs (int64), real clips in the batch).
+type ClipMeta<'py> = (
     usize,
     usize,
     Vec<(usize, usize)>,
     u64,
     u32,
     usize,
-    Vec<i64>,
-    Vec<[f32; 4]>,
-    Vec<u64>,
-    Vec<(LaneTensor, Vec<i64>)>,
+    Bound<'py, PyByteArray>,
+    Bound<'py, PyByteArray>,
+    Bound<'py, PyByteArray>,
+    Vec<(LaneTensor, Bound<'py, PyByteArray>)>,
+    Bound<'py, PyByteArray>,
+    u64,
 );
 /// Explicit unit table: (video, start, end) columns.
 type UnitTable = (Vec<u64>, Vec<f64>, Vec<f64>);
@@ -2159,33 +2194,32 @@ impl VideoLane {
     }
 
     /// IO scheduler summary (requests, bytes, latency, limit, retries, hedges, coalescing).
-    fn io_stats(&self) -> String {
-        let l = self.lane.lock().unwrap();
-        let s = l.scheduler().stats().to_string();
-        match l.window_scheduler() {
-            Some(w) => format!("{s}; window reads: {}", w.stats()),
-            None => s,
-        }
+    fn io_stats(&self, py: Python<'_>) -> String {
+        locked(py, &self.lane, |l| {
+            let s = l.scheduler().stats().to_string();
+            match l.window_scheduler() {
+                Some(w) => format!("{s}; window reads: {}", w.stats()),
+                None => s,
+            }
+        })
     }
 
-    fn step(&self) -> u64 {
-        self.lane.lock().unwrap().step()
+    fn step(&self, py: Python<'_>) -> u64 {
+        locked(py, &self.lane, |l| l.step())
     }
 
     /// Next batch: (step, frames GpuTensor, labels, rows, positions, clip starts, failures).
-    fn next(&self, py: Python<'_>) -> PyResult<NextClips> {
-        let b = py
-            .detach(|| self.lane.lock().unwrap().next_batch())
-            .map_err(err)?;
+    fn next<'py>(&self, py: Python<'py>) -> PyResult<NextClips<'py>> {
+        let b = locked(py, &self.lane, |l| l.next_batch()).map_err(err)?;
         let audio = b.audio.map(LaneTensor::from);
         Ok((
             b.step,
             LaneTensor::from(b.frames),
             audio,
-            b.labels,
-            b.rows,
-            b.positions,
-            b.starts,
+            i64_buffer(py, b.labels.iter().copied()),
+            i64_buffer(py, b.rows.iter().map(|&r| r as i64)),
+            i64_buffer(py, b.positions.iter().map(|&p| p as i64)),
+            le_buffer(py, b.starts.iter().map(|s| s.to_le_bytes())),
             (
                 b.failures,
                 b.skipped,
@@ -2193,26 +2227,28 @@ impl VideoLane {
                 b.end_position,
                 b.bucket,
                 b.short,
-                b.frame_index,
-                b.crops,
-                b.units,
+                i64_buffer(py, b.frame_index.iter().copied()),
+                le_buffer(py, b.crops.iter().flatten().map(|v| v.to_le_bytes())),
+                i64_buffer(py, b.units.iter().map(|&u| u as i64)),
                 b.feats
                     .into_iter()
-                    .map(|(t, n)| (LaneTensor::from(t), n))
+                    .map(|(t, n)| (LaneTensor::from(t), i64_buffer(py, n.into_iter())))
                     .collect(),
+                i64_buffer(py, b.epochs.iter().map(|&e| e as i64)),
+                b.valid,
             ),
         ))
     }
 
     /// Lane counters since start (items, bytes, packets fed, lead-in, index builds, times in ns).
-    fn counters(&self) -> std::collections::HashMap<&'static str, u64> {
-        self.lane.lock().unwrap().counters().into_iter().collect()
+    fn counters(&self, py: Python<'_>) -> std::collections::HashMap<&'static str, u64> {
+        locked(py, &self.lane, |l| l.counters().into_iter().collect())
     }
 
     /// What the lane reads: source kind, videos, units, objects, bytes, classes, shapes, per bucket.
     fn facts<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
-        let l = self.lane.lock().unwrap();
-        let f = l.facts();
+        let f = locked(py, &self.lane, |l| l.facts().clone());
+        let f = &f;
         let d = pyo3::types::PyDict::new(py);
         d.set_item(
             "source",
@@ -2238,7 +2274,17 @@ fn parse_dtype(s: &str) -> PyResult<DType> {
 }
 
 /// (step, [(name, tensor)], rows, positions, failures).
-type NextTensors = (u64, Vec<(String, LaneTensor)>, Vec<u64>, Vec<u64>, usize);
+/// (step, [(name, tensor)], rows, positions, failures, epochs, real items): rows, positions and epochs as int64
+/// buffers.
+type NextTensors<'py> = (
+    u64,
+    Vec<(String, LaneTensor)>,
+    Bound<'py, PyByteArray>,
+    Bound<'py, PyByteArray>,
+    usize,
+    Bound<'py, PyByteArray>,
+    u64,
+);
 
 /// Precomputed-tensor lane: Lance blob columns of raw tensors -> device batches, streamed in chunks.
 /// TensorLane's configuration from the Python arguments (also its planner's).
@@ -2665,17 +2711,20 @@ impl PatchPlanner {
     }
 }
 
-/// (step, image, label, rows, positions, classes, centres, starts, failures).
-type NextPatches = (
+/// (step, image, label, rows, positions, classes, centres (x3), starts (x3), failures, epochs, real items): the
+/// per-item values as int64 buffers.
+type NextPatches<'py> = (
     u64,
     LaneTensor,
     LaneTensor,
-    Vec<u64>,
-    Vec<u64>,
-    Vec<i32>,
-    Vec<[u32; 3]>,
-    Vec<[i64; 3]>,
+    Bound<'py, PyByteArray>,
+    Bound<'py, PyByteArray>,
+    Bound<'py, PyByteArray>,
+    Bound<'py, PyByteArray>,
+    Bound<'py, PyByteArray>,
     usize,
+    Bound<'py, PyByteArray>,
+    u64,
 );
 
 /// Patch lane: 3D patches (image + label) from chunked volumes -> device batches.
@@ -2710,24 +2759,25 @@ impl PatchLane {
         })
     }
 
-    fn io_stats(&self) -> String {
-        let l = self.lane.lock().unwrap();
-        let s = l.scheduler().stats().to_string();
-        match l.window_scheduler() {
-            Some(w) => format!("{s}; window reads: {}", w.stats()),
-            None => s,
-        }
+    fn io_stats(&self, py: Python<'_>) -> String {
+        locked(py, &self.lane, |l| {
+            let s = l.scheduler().stats().to_string();
+            match l.window_scheduler() {
+                Some(w) => format!("{s}; window reads: {}", w.stats()),
+                None => s,
+            }
+        })
     }
 
-    fn step(&self) -> u64 {
-        self.lane.lock().unwrap().step()
+    fn step(&self, py: Python<'_>) -> u64 {
+        locked(py, &self.lane, |l| l.step())
     }
 
-    fn counters(&self) -> std::collections::HashMap<&'static str, u64> {
-        let l = self.lane.lock().unwrap();
-        let [patches, chunks, worker_ns, wait_ns, workers] = l.counters();
+    fn counters(&self, py: Python<'_>) -> std::collections::HashMap<&'static str, u64> {
+        let (counts, pool_hits) = locked(py, &self.lane, |l| (l.counters(), l.pool_hits()));
+        let [patches, chunks, worker_ns, wait_ns, workers] = counts;
         [
-            ("pool_hits", l.pool_hits()),
+            ("pool_hits", pool_hits),
             ("patches", patches),
             ("chunks", chunks),
             ("worker_ns", worker_ns),
@@ -2737,21 +2787,21 @@ impl PatchLane {
         .into()
     }
 
-    fn next(&self, py: Python<'_>) -> PyResult<NextPatches> {
-        let b = py
-            .detach(|| self.lane.lock().unwrap().next_batch())
-            .map_err(err)?;
+    fn next<'py>(&self, py: Python<'py>) -> PyResult<NextPatches<'py>> {
+        let b = locked(py, &self.lane, |l| l.next_batch()).map_err(err)?;
         let wrap = LaneTensor::from;
         Ok((
             b.step,
             wrap(b.image),
             wrap(b.label),
-            b.rows,
-            b.positions,
-            b.classes,
-            b.centres,
-            b.starts,
+            i64_buffer(py, b.rows.iter().map(|&r| r as i64)),
+            i64_buffer(py, b.positions.iter().map(|&p| p as i64)),
+            i64_buffer(py, b.classes.iter().map(|&c| c as i64)),
+            i64_buffer(py, b.centres.iter().flatten().map(|&c| c as i64)),
+            i64_buffer(py, b.starts.iter().flatten().copied()),
             b.failures,
+            i64_buffer(py, b.epochs.iter().map(|&e| e as i64)),
+            b.valid,
         ))
     }
 }
@@ -3056,29 +3106,46 @@ impl TensorLane {
     }
 
     /// IO scheduler summary (requests, bytes, latency, limit, retries, hedges, coalescing).
-    fn io_stats(&self) -> String {
-        self.lane.lock().unwrap().scheduler().stats().to_string()
+    fn io_stats(&self, py: Python<'_>) -> String {
+        locked(py, &self.lane, |l| l.scheduler().stats().to_string())
     }
 
-    fn step(&self) -> u64 {
-        self.lane.lock().unwrap().step()
+    fn step(&self, py: Python<'_>) -> u64 {
+        locked(py, &self.lane, |l| l.step())
     }
 
-    fn next(&self, py: Python<'_>) -> PyResult<NextTensors> {
-        let b = py
-            .detach(|| self.lane.lock().unwrap().next_batch())
-            .map_err(err)?;
+    fn next<'py>(&self, py: Python<'py>) -> PyResult<NextTensors<'py>> {
+        let b = locked(py, &self.lane, |l| l.next_batch()).map_err(err)?;
         let ts = b
             .tensors
             .into_iter()
             .map(|(n, t)| (n, LaneTensor::from(t)))
             .collect();
-        Ok((b.step, ts, b.rows, b.positions, b.failures))
+        Ok((
+            b.step,
+            ts,
+            i64_buffer(py, b.rows.iter().map(|&r| r as i64)),
+            i64_buffer(py, b.positions.iter().map(|&p| p as i64)),
+            b.failures,
+            i64_buffer(py, b.epochs.iter().map(|&e| e as i64)),
+            b.valid,
+        ))
     }
 }
 
-/// (step, audio tensor [B, C, T], lengths, rows, positions, bucket, failures).
-type NextAudio = (u64, LaneTensor, Vec<u32>, Vec<u64>, Vec<u64>, u32, usize);
+/// (step, audio tensor [B, C, T], lengths, rows, positions, bucket, failures, epochs, real items): lengths, rows,
+/// positions and epochs as int64 buffers.
+type NextAudio<'py> = (
+    u64,
+    LaneTensor,
+    Bound<'py, PyByteArray>,
+    Bound<'py, PyByteArray>,
+    Bound<'py, PyByteArray>,
+    u32,
+    usize,
+    Bound<'py, PyByteArray>,
+    u64,
+);
 
 /// Audio lane: Lance rows of audio files -> GPU waveform batches [B, C, T] (zero-padded) + lengths.
 /// AudioLane's configuration from the Python arguments (also its planner's).
@@ -3422,31 +3489,31 @@ impl AudioLane {
         })
     }
 
-    fn io_stats(&self) -> String {
-        self.lane.lock().unwrap().scheduler().stats().to_string()
+    fn io_stats(&self, py: Python<'_>) -> String {
+        locked(py, &self.lane, |l| l.scheduler().stats().to_string())
     }
 
-    fn step(&self) -> u64 {
-        self.lane.lock().unwrap().step()
+    fn step(&self, py: Python<'_>) -> u64 {
+        locked(py, &self.lane, |l| l.step())
     }
 
     /// Counters (monotonic): clips, bytes, decode_ns, samples, padded, failed.
-    fn counters(&self) -> std::collections::HashMap<&'static str, u64> {
-        self.lane.lock().unwrap().counters().into_iter().collect()
+    fn counters(&self, py: Python<'_>) -> std::collections::HashMap<&'static str, u64> {
+        locked(py, &self.lane, |l| l.counters().into_iter().collect())
     }
 
-    fn next(&self, py: Python<'_>) -> PyResult<NextAudio> {
-        let b = py
-            .detach(|| self.lane.lock().unwrap().next_batch())
-            .map_err(err)?;
+    fn next<'py>(&self, py: Python<'py>) -> PyResult<NextAudio<'py>> {
+        let b = locked(py, &self.lane, |l| l.next_batch()).map_err(err)?;
         Ok((
             b.step,
             LaneTensor::from(b.audio),
-            b.lengths,
-            b.rows,
-            b.positions,
+            i64_buffer(py, b.lengths.iter().map(|&l| l as i64)),
+            i64_buffer(py, b.rows.iter().map(|&r| r as i64)),
+            i64_buffer(py, b.positions.iter().map(|&p| p as i64)),
             b.bucket,
             b.failures,
+            i64_buffer(py, b.epochs.iter().map(|&e| e as i64)),
+            b.valid,
         ))
     }
 }

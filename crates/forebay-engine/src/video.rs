@@ -334,6 +334,10 @@ pub struct VideoBatch {
     pub frames: BatchTensor,
     pub labels: Vec<i64>,
     pub rows: Vec<u64>,
+    /// The epoch of each clip (its position's).
+    pub epochs: Vec<u32>,
+    /// This rank's real clips in the batch: all of it but at a `Last::Partial` epoch's end.
+    pub valid: u64,
     /// Plan unit of each clip (index into the unit table / segments; the row for one unit per video).
     pub units: Vec<u64>,
     pub positions: Vec<u64>,
@@ -442,7 +446,7 @@ fn manifest_rows(
             _ => return None,
         })
     };
-    let labels = m.label_reader("label");
+    let labels = m.int_column("label");
     let fb: Vec<usize> = feats
         .iter()
         .map(|c| {
@@ -1854,6 +1858,8 @@ pub struct VideoLane {
     stats: Arc<LaneStats>,
     index_stats: Arc<IndexStats>,
     facts: Facts,
+    /// Each batch's epochs and real items.
+    epochs: crate::BatchEpochs<Box<dyn Units>>,
 }
 
 /// A video lane's CUDA state: context, lane stream, output pools, audio uploads, decoded pool.
@@ -2914,6 +2920,13 @@ impl VideoLane {
             window,
             arena_bytes,
         } = open_video(&cfg, &rt, &arena_for)?;
+        // (the batches' epochs and real items, from the plan the IO stage runs)
+        let epochs = crate::BatchEpochs {
+            plan: plan.clone(),
+            window: window.as_ref().map(|(w, _)| w.clone()),
+            global_batch: cfg.batch as u64 * cfg.rank.size,
+            rank: cfg.rank,
+        };
         let stats = Arc::new(LaneStats::default());
         stats
             .setup_ns
@@ -3553,6 +3566,7 @@ impl VideoLane {
             stats,
             index_stats,
             facts,
+            epochs,
         })
     }
 
@@ -3854,13 +3868,17 @@ impl VideoLane {
             feats.push((t, len));
         }
         let shape = b.shape;
+        let positions = b.positions.lock().unwrap().clone();
+        let (epochs, valid) = (self.epochs.epochs(&positions), self.epochs.valid(b.step));
         Ok(VideoBatch {
             step: b.step,
             frames,
             labels: b.labels.lock().unwrap().clone(),
             rows: b.rows.lock().unwrap().clone(),
             units: b.units.lock().unwrap().clone(),
-            positions: b.positions.lock().unwrap().clone(),
+            positions,
+            epochs,
+            valid,
             starts: b.starts.lock().unwrap().clone(),
             skipped: b.skipped.load(Relaxed),
             replaced,

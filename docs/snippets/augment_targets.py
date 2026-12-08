@@ -11,7 +11,7 @@ class Annotations:
     """Map stage: attach each sample's annotations (by dataset row) as GPU columns."""
 
     def __call__(self, b: forebay.Batch) -> forebay.Batch:
-        rows, dev = np.asarray(b["row"]), b["image"].device
+        rows, dev = b["row"], b["image"].device
         return {
             **b,
             "mask": torch.from_numpy(annot["masks"][rows]).to(dev),  # uint8 [B, H, W]

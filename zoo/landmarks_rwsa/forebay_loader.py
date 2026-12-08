@@ -68,7 +68,7 @@ class Landmarks:
 
     def __call__(self, b: forebay.Batch) -> forebay.Batch:
         out = dict(b)
-        unit = np.asarray(b["unit"])
+        unit = b["unit"]
         crop = np.asarray(b["crop"])[:, 0]
         # WFLW stores pixel-index landmarks, so they are placed with Coords.INDEX.
         pts = forebay.geometric.crop_points(

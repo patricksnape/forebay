@@ -22,7 +22,7 @@ for step in range(4):
     )
 
 for e in range(2):  # pipe.epoch(e) runs exactly the steps of epoch e
-    steps = [(step, sorted(set(batch["epoch"]))) for step, batch in pipe.epoch(e)]
+    steps = [(step, sorted(set(batch["epoch"].tolist()))) for step, batch in pipe.epoch(e)]
     print("epoch", e, "(step, epochs in it):", steps)
 
 # With Last.DROP and Last.PARTIAL, every step holds items of one epoch only.

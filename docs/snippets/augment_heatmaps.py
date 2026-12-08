@@ -10,7 +10,7 @@ class Points:
     """Map stage: attach each sample's three points as a GPU column."""
 
     def __call__(self, b: forebay.Batch) -> forebay.Batch:
-        rows = np.asarray(b["row"])
+        rows = b["row"]
         return {
             **b,
             "points": torch.from_numpy(annot["points"][rows]).to(b["image"].device),

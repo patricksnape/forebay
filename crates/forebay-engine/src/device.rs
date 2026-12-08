@@ -517,6 +517,16 @@ pub enum BatchTensor {
     Host(HostTensor),
 }
 
+impl BatchTensor {
+    /// The tensor's shape.
+    pub fn shape(&self) -> &[i64] {
+        match self {
+            BatchTensor::Cuda(t) => &t.shape,
+            BatchTensor::Host(t) => &t.shape,
+        }
+    }
+}
+
 /// A host tensor that owns its memory: a lane's staging region (at `offset`), sent back to the
 /// lane's free-region channel when the last tensor over it drops (a batch's tensors can share one
 /// region: [`HostTensor::view`]), the way device batches return to their pool. Its bytes are

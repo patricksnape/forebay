@@ -258,8 +258,9 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
                 batch = _to_device(batch, dev)
             timing["collate_s"] += time.perf_counter() - t
             if isinstance(batch, dict):
-                for name, v in (("row", [u[0] for u in uses]), ("position", [u[1] for u in uses]),
-                                ("epoch", [u[2] for u in uses]), ("failures", len(fails))):
+                rows, positions, epochs = np.asarray([u[:3] for u in uses], np.int64).reshape(-1, 3).T.copy()
+                for name, v in (("row", rows), ("position", positions), ("epoch", epochs),
+                                ("failures", len(fails))):
                     batch.setdefault(name, v)
             pipe._state["step"] = s + 1
             yield s, batch

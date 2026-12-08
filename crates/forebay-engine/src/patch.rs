@@ -1013,6 +1013,10 @@ pub struct PatchBatch {
     pub starts: Vec<[i64; 3]>,
     /// Patches whose chunks could not be read or decoded (left as padding).
     pub failures: usize,
+    /// The epoch of each item (its position's).
+    pub epochs: Vec<u32>,
+    /// This rank's real items in the batch: all of it but at a `Last::Partial` epoch's end.
+    pub valid: u64,
 }
 
 /// A step being assembled in its pinned staging.
@@ -1187,6 +1191,8 @@ pub struct PatchLane {
     pad: Vec<u8>,
     /// Chunks served from the decoded pool.
     pool_hits: Arc<AtomicUsize>,
+    /// Each batch's epochs and real items.
+    epochs: crate::BatchEpochs<PerSample>,
 }
 
 /// A patch lane's CUDA state: context, lane stream, the (image, label) output pools.
@@ -1233,6 +1239,12 @@ impl PatchLane {
             }
         };
         let m = open_patches(&cfg, &rt)?;
+        let epochs = crate::BatchEpochs {
+            plan: m.plan.clone(),
+            window: m.window.clone(),
+            global_batch: cfg.batch as u64 * cfg.rank.size,
+            rank: cfg.rank,
+        };
         let (dtype, channels, volumes) = (m.dtype, m.channels, m.locs.len() as u64);
         let vox: usize = cfg.size.iter().map(|&x| x as usize).product();
         let (img_slot, lab_slot) = (channels as usize * vox * dtype.size(), vox);
@@ -1581,6 +1593,7 @@ impl PatchLane {
             }
         });
         Ok(PatchLane {
+            epochs,
             n: volumes,
             cfg,
             rt: Some(rt),
@@ -1771,12 +1784,16 @@ impl PatchLane {
         };
         let step = self.next;
         self.next += 1;
+        let positions: Vec<u64> = bt.slots.iter().map(|s| s.position).collect();
+        let (epochs, valid) = (self.epochs.epochs(&positions), self.epochs.valid(step));
         Ok(PatchBatch {
             step,
             image,
             label,
             rows: bt.slots.iter().map(|s| s.unit).collect(),
-            positions: bt.slots.iter().map(|s| s.position).collect(),
+            positions,
+            epochs,
+            valid,
             classes: bt.draws.iter().map(|d| d.class).collect(),
             centres: bt.draws.iter().map(|d| d.centre).collect(),
             starts: bt.draws.iter().map(|d| d.start).collect(),

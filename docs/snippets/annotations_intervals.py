@@ -36,5 +36,5 @@ plan = forebay.Plan(
 pipe = forebay.Pipeline(plan).video(frames=8, size=64, column="video").to_torch("cuda:0")
 print(pipe.steps_per_epoch() * 4, "units per epoch (8 videos x 2 intervals, half pass)")
 for step, batch in pipe:
-    print(tuple(batch["video"].shape), "starts (s):", [round(float(s), 2) for s in batch["start"]])
+    print(tuple(batch["video"].shape), "starts (s):", batch["start"].round(2).tolist())
     break

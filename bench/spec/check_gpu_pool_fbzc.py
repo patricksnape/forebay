@@ -19,7 +19,7 @@ def run(pool_mb, decompress):
                                                 image=fb.tuning.Image(gpu_pool_mb=pool_mb))))
     it, out = iter(p), []
     for i, (_, b) in enumerate(it):
-        out.append((list(b["row"]), b["img1"].clone()))
+        out.append((b["row"].tolist(), b["img1"].clone()))
         if i == N - 1:
             break
     it.close()

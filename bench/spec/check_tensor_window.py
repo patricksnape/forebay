@@ -24,14 +24,14 @@ for name, plan in (("window reuse 1", {"window": fb.Window(reuse=1, pool_mb=512,
     v = p.plan_view(steps=40)
     rows = []
     for i, (_, b) in enumerate(it):
-        rows += list(b["row"])
+        rows += b["row"].tolist()
         if i == 39:
             break
     assert rows == v.samples["row"].tolist(), f"{name}: rows differ"
     it2, _ = pipe(start=10, **plan)
     rows2 = []
     for i, (_, b) in enumerate(it2):
-        rows2 += list(b["row"])
+        rows2 += b["row"].tolist()
         if i == 4:
             break
     assert rows2 == v.samples["row"][80:120].tolist(), f"{name}: resume differs"

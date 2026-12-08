@@ -81,7 +81,7 @@ v = pipe.plan_view(steps=6).samples
 it = iter(pipe.to_torch("cuda:0"))
 ok = True
 for k, (_, b) in enumerate(it):
-    ok &= np.asarray(b["row"]).tolist() == v["row"][v["step"] == k].tolist()
+    ok &= b["row"].tolist() == v["row"][v["step"] == k].tolist()
     ok &= tuple(b["audio"].shape)[0] == int((v["step"] == k).sum())
     if k == 5:
         break

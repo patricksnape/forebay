@@ -18,5 +18,5 @@ pipe = (
     .to_numpy(0)
 )
 for step, batch in pipe:
-    print(step, batch["n"].ravel(), batch["row"])
+    print(step, batch["n"].ravel(), batch["row"].tolist())
     break

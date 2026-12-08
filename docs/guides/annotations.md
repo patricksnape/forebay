@@ -156,7 +156,7 @@ weights and rules apply per interval, and the video lane draws each clip inside 
 
 ```text
 8 units per epoch (8 videos x 2 intervals, half pass)
-(4, 8, 3, 64, 64) starts (s): [0.34, 0.9, 0.01, 1.16]
+(4, 8, 3, 64, 64) starts (s): [0.31, 0.88, 0.0, 1.19]
 ```
 
 `forebay.Windows(seconds, stride, within=set)` cuts fixed windows over each interval, or over each whole

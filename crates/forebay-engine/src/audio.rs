@@ -153,6 +153,10 @@ pub struct AudioBatch {
     pub positions: Vec<u64>,
     pub bucket: u32,
     pub failures: usize,
+    /// The epoch of each item (its position's).
+    pub epochs: Vec<u32>,
+    /// This rank's real items in the batch: all of it but at a `Last::Partial` epoch's end.
+    pub valid: u64,
 }
 
 /// Audio lane counters (monotonic).
@@ -332,6 +336,8 @@ pub struct AudioLane {
     /// Bytes of each pooled device batch.
     pool_bytes: usize,
     fatal: Arc<Mutex<Option<String>>>,
+    /// Each batch's epochs and real items.
+    epochs: crate::BatchEpochs<Box<dyn forebay_plan::Units>>,
 }
 
 /// An audio lane's CUDA state: context, lane stream, output pool, uploads in flight.
@@ -884,6 +890,12 @@ impl AudioLane {
             budget: batch_budget,
             ..
         } = model;
+        let epochs = crate::BatchEpochs {
+            plan: plan.clone(),
+            window: window.clone(),
+            global_batch: cfg.batch as u64 * cfg.rank.size,
+            rank: cfg.rank,
+        };
         let pool_sizes: Vec<u64> = (0..n as usize)
             .map(|r| pooled_bytes(&cfg, durations.get(r).copied().unwrap_or(f64::NAN)))
             .collect();
@@ -1142,6 +1154,7 @@ impl AudioLane {
         });
         let len = n / cfg.batch.max(1) as u64;
         Ok(AudioLane {
+            epochs,
             next: cfg.start_step,
             cfg,
             stats,
@@ -1326,6 +1339,8 @@ impl AudioLane {
             audio,
             lengths,
             rows: b.rows.clone(),
+            epochs: self.epochs.epochs(&b.positions),
+            valid: self.epochs.valid(b.step),
             positions: b.positions.clone(),
             bucket: b.bucket,
             failures: b.fails.load(Relaxed),

@@ -70,7 +70,7 @@ it = iter(pipe.to_torch("cuda:0"))
 diffs, sweeps_ok, padded = [], True, 0
 logs = pipe.attributes()["log"]
 for k, (_, b) in enumerate(it):
-    rws = np.asarray(b["row"])
+    rws = b["row"]
     for c in CAMS:
         for j, row in enumerate(rws):
             p_ = opaths[int(mrows.column(f"{c}.object").to_numpy()[row])]

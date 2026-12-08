@@ -27,14 +27,14 @@ it, p = make(**WIN)
 v = p.plan_view(steps=20)
 rows = []
 for i, (_, b) in enumerate(it):
-    rows += np.asarray(b["row"]).reshape(-1, 32)[:, 0].tolist()
+    rows += b["row"].reshape(-1, 32)[:, 0].tolist()
     if i == 19:
         break
 assert rows == v.samples["row"].tolist(), "clip rows differ"
 it2, _ = make(start=8, **WIN)
 rows2 = []
 for i, (_, b) in enumerate(it2):
-    rows2 += np.asarray(b["row"]).reshape(-1, 32)[:, 0].tolist()
+    rows2 += b["row"].reshape(-1, 32)[:, 0].tolist()
     if i == 3:
         break
 assert rows2 == v.samples["row"][32:48].tolist(), "resume differs"
@@ -51,7 +51,7 @@ p = replace(fb.Pipeline(replace(base.plan, **WIN)), _image=im).to_torch("cuda:0"
 v = p.plan_view(steps=150)  # GETs/clip over 150 steps (20 are dominated by the first window)
 rows = []
 for i, (_, b) in enumerate(p):
-    rows.append(np.asarray(b["row"]).reshape(-1, T))
+    rows.append(b["row"].reshape(-1, T))
     if i == 19:
         break
 rows = np.concatenate(rows)

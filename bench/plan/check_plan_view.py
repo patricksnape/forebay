@@ -13,7 +13,7 @@ def check(name, pipe, steps=12, frames=1):
     view = pipe.plan_view(steps=steps)
     got_rows, got_labels = [], []
     for i, (_, b) in enumerate(pipe):
-        got_rows.append(np.asarray(b["row"]).reshape(-1, frames)[:, 0])
+        got_rows.append(b["row"].reshape(-1, frames)[:, 0])
         got_labels.append(b["label"].cpu().numpy().reshape(-1, frames)[:, 0])
         if i + 1 == steps:
             break
@@ -46,7 +46,7 @@ for buckets in (None, (4, 8, 11, 13, 14, 15, 16, 18)):
     view = pipe.plan_view(steps=20)
     rows, lens, bks = [], [], []
     for i, (_, b) in enumerate(pipe):
-        rows += list(b["row"]); lens += b["length"].tolist(); bks += [b["bucket"]] * len(b["row"])
+        rows += b["row"].tolist(); lens += b["length"].tolist(); bks += [b["bucket"]] * len(b["row"])
         if i == 19:
             break
     assert rows == view.samples["row"].tolist(), f"audio {buckets}: rows differ"
@@ -64,7 +64,7 @@ for align in ("random", "keyframe"):
     view = pipe.plan_view(steps=12, resolve=True)
     rows, starts = [], []
     for i, (_, b) in enumerate(pipe):
-        rows += list(b["row"]); starts += list(b["start"])
+        rows += b["row"].tolist(); starts += list(b["start"])
         if i == 11:
             break
     assert rows == view.samples["row"].tolist(), f"video {align}: rows differ"
@@ -79,7 +79,7 @@ other = fb.Pipeline(fb.Plan(fb.Dataset(L), batch=32, shuffle=fb.Runs(16))).audio
 view = base.plan_view(steps=10, shuffle=fb.Runs(16))
 rows = []
 for i, (_, b) in enumerate(other):
-    rows += list(b["row"])
+    rows += b["row"].tolist()
     if i == 9:
         break
 assert rows == view.samples["row"].tolist(), "audio shuffle override: rows differ"
@@ -90,7 +90,7 @@ other = (fb.Pipeline(fb.Plan(fb.Dataset(K), batch=8, shuffle=fb.Blocks(8, 4))).v
 view = base.plan_view(steps=8, shuffle=fb.Blocks(8, 4))
 rows = []
 for i, (_, b) in enumerate(other):
-    rows += list(b["row"])
+    rows += b["row"].tolist()
     if i == 7:
         break
 assert rows == view.samples["row"].tolist(), "video shuffle override: rows differ"
@@ -103,7 +103,7 @@ pipe = (fb.Pipeline(fb.Plan(fb.Dataset(T), batch=8)).tensor("latent", fb.DType.B
 view = pipe.plan_view(steps=30)
 rows = []
 for i, (_, b) in enumerate(pipe):
-    rows += list(b["row"])
+    rows += b["row"].tolist()
     if i == 29:
         break
 assert rows == view.samples["row"].tolist(), "tensor rows differ"

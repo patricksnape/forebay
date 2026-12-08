@@ -45,7 +45,7 @@ class Boxes:
         self.src = None
 
     def __call__(self, b: forebay.Batch) -> forebay.Batch:
-        rows = self.src[np.asarray(b["row"])]
+        rows = self.src[b["row"]]
         sz = np.asarray(b["image_size"])
         out = dict(b)
         out["boxes"], out["cls"] = [], []

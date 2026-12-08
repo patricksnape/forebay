@@ -107,7 +107,7 @@ it.close()
 it = iter(geo.to_torch("cuda:0"))
 _, gb = next(it)
 it.close()
-units = np.asarray(rb["unit"])
+units = rb["unit"]
 pix, lmk = [], 0.0
 for i, u in enumerate(units):
     s = ds[int(u)]
@@ -121,7 +121,7 @@ r.check("unaugmented face == RwSa's crop (mean abs, uint8 levels)", np.mean(pix)
 r.check("unaugmented landmarks == RwSa's (px)", lmk < 1e-2, max_px=lmk)
 
 T, Ti = np.array([[1, 0, 0.5], [0, 1, 0.5], [0, 0, 1.0]]), np.array([[1, 0, -0.5], [0, 1, -0.5], [0, 0, 1.0]])
-pr = forebay.geometric.params(list(L.GEO), geo.plan.seed, np.asarray(gb["position"]), S, S)
+pr = forebay.geometric.params(list(L.GEO), geo.plan.seed, gb["position"], S, S)
 perm = np.arange(98)
 for p, q in R.FLIP_WFLW:
     perm[p], perm[q] = q, perm[p]

@@ -111,7 +111,7 @@ def forebay_jpeg(uri: str, meta: str, batch: int = 8, frames: int = 8, size: int
                    dct_scaling=dct_scaling)
             .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=threads, lookahead=lookahead), io=fb.tuning.IO(io_limit=io_limit))))
     for _, b in pipe:
-        rows, cr = b["row"].numpy(), b["crop"].numpy()
+        rows, cr = b["row"], b["crop"].numpy()
         v = row_video[rows]
         f = rows - first[v]
         pts = np.stack([[lm[vids[v[i, j]]][f[i, j]] for j in range(rows.shape[1])] for i in range(rows.shape[0])])

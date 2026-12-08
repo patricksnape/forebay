@@ -88,7 +88,7 @@ pix_mean, pix_p99, ref_img, full_err, lens, rows = [], [], [], [], [], []
 shapes_ok = ctx_ok = starts_ok = 0
 N = 24
 for _, (_, b) in zip(range(N), it):
-    row, f0 = int(to_source[int(np.asarray(b["row"])[0])]), int(L.frame_starts(b)[0])
+    row, f0 = int(to_source[int(b["row"][0])]), int(L.frame_starts(b)[0])
     rows.append(row)
     starts_ok += 0 <= f0 <= frames[row] - L.FRAMES - L.MARGIN
     g["random"] = Forced(f0)

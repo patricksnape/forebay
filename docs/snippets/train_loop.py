@@ -108,7 +108,7 @@ def fit(
         scaler.scale(loss).backward()
         scaler.step(opt)
         scaler.update()
-        rows[step] = batch["row"]
+        rows[step] = batch["row"].tolist()
         if (step + 1) % steps_per_epoch == 0:
             print(
                 f"epoch {step // steps_per_epoch}: step {step} loss {loss.item():.3f} "

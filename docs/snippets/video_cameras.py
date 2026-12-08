@@ -11,4 +11,4 @@ pipe = (
 )
 for step, b in itertools.islice(pipe, 1):
     print({k: tuple(v.shape) for k, v in b.items() if hasattr(v, "shape")})
-    print("rows", b["row"], "start", [round(s, 2) for s in b["start"]])
+    print("rows", b["row"].tolist(), "start", b["start"].round(2).tolist())

@@ -67,7 +67,7 @@ r.check("batches of one orientation", hom >= 0.99, share=float(hom), well_formed
 it = iter(pipe.to_torch("cuda:0"))
 got = []
 for i, (_, b) in enumerate(it):
-    got.append([int(x) for x in b["row"]])
+    got.append(b["row"].tolist())
     if i == 3:
         break
 it.close()
@@ -105,7 +105,7 @@ it = iter(tp.to_torch("cuda:0"))
 for k, (_, b) in enumerate(it):
     x, sz = b["image"], b["image_size"].numpy()
     canv_ok &= x.shape[2] == -(-sz[:, 0].max() // 32) * 32 and x.shape[3] == -(-sz[:, 1].max() // 32) * 32
-    for i, row in enumerate(np.asarray(b["row"])):
+    for i, row in enumerate(b["row"]):
         h, w = int(sz[i, 0]), int(sz[i, 1])
         pad_ok &= bool((x[i, :, h:] == 0).all()) and bool((x[i, :, :, w:] == 0).all())
         sizes.append((h, w, int(attrs["height"][row]), int(attrs["width"][row])))
@@ -147,7 +147,7 @@ if lvis_json:
     it = iter(ip.to_torch("cuda:0"))
     err, n_poly, n_flip = 0.0, 0, 0
     for k, (_, b) in enumerate(it):
-        for j, r_ in enumerate(np.asarray(b["row"])):
+        for j, r_ in enumerate(b["row"]):
             W, H = size[meta["image_id"][int(r_)]]
             nh, nw = (int(x) for x in np.asarray(b["image_size"])[j])
             f = bool(np.asarray(b["flip"])[j])

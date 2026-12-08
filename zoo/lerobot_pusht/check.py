@@ -42,7 +42,7 @@ with av.open(os.path.join(root, "videos/observation.image/chunk-000/file-000.mp4
 it = iter(pipe.to_torch("cuda:0"))
 tab_ok, pad_ok, pix, frame_ok, edge = True, True, [], True, 0
 for k, (_, b) in enumerate(it):
-    for i, u in enumerate(np.asarray(b["unit"])):
+    for i, u in enumerate(b["unit"]):
         ref = R.item(d, int(u))
         for key in ("observation.state", "action"):
             tab_ok &= np.array_equal(b[key][i].cpu().numpy(), d[key.split(".")[-1]][ref[key]])

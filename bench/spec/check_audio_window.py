@@ -21,14 +21,14 @@ def check(name, steps=40, **plan):
     v = p.plan_view(steps=steps)
     rows, bks = [], []
     for i, (_, b) in enumerate(it):
-        rows += list(b["row"]); bks += [b["bucket"]] * len(b["row"])
+        rows += b["row"].tolist(); bks += [b["bucket"]] * len(b["row"])
         if i + 1 == steps:
             break
     assert rows == v.samples["row"].tolist(), f"{name}: rows differ"
     it2, _ = pipe(start=10, **plan)
     rows2 = []
     for i, (_, b) in enumerate(it2):
-        rows2 += list(b["row"])
+        rows2 += b["row"].tolist()
         if i == 4:
             break
     assert rows2 == v.samples["row"][10 * 32:15 * 32].tolist(), f"{name}: resume differs"

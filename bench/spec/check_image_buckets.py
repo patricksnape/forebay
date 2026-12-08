@@ -21,7 +21,7 @@ print("rows per bucket:", np.bincount(bk, minlength=3).tolist())
 v = p.plan_view(steps=40)
 seen, rows, black = set(), [], []
 for i, (_, b) in enumerate(p):
-    r = list(b["row"])
+    r = b["row"].tolist()
     assert len({int(bk[x]) for x in r}) == 1, "batch mixes buckets"
     h, w = BUCKETS[b["bucket"]]
     assert tuple(b["image"].shape) == (32, 3, h, w), b["image"].shape
@@ -33,7 +33,7 @@ for i, (_, b) in enumerate(p):
 assert rows == v.samples["row"].tolist(), "rows != plan_view"
 r2 = []
 for i, (_, b) in enumerate(pipe().iter(start_step=20)):
-    r2 += list(b["row"])
+    r2 += b["row"].tolist()
     if i == 4:
         break
 assert r2 == rows[20 * 32:25 * 32], "resume differs"
