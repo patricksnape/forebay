@@ -181,16 +181,40 @@ fn mixup_draws<'py>(
     Ok(out)
 }
 
-/// (tables, per image boxes bytes, per image classes bytes).
-type MosaicTables<'py> = (
-    Bound<'py, PyDict>,
-    Vec<Bound<'py, PyBytes>>,
-    Vec<Bound<'py, PyBytes>>,
+/// A batch's output boxes and classes, packed: (boxes float32 [m, 4] bytes, classes int64 [m] bytes, the
+/// boxes per image), writable.
+pub(crate) type PackedBoxes<'py> = (
+    Bound<'py, pyo3::types::PyByteArray>,
+    Bound<'py, pyo3::types::PyByteArray>,
+    Vec<usize>,
 );
+
+/// Pack per-image boxes and classes (one Python object each instead of two per image).
+pub(crate) fn packed_boxes<'py>(
+    py: Python<'py>,
+    boxes: &[Vec<f32>],
+    cls: &[Vec<i64>],
+) -> PackedBoxes<'py> {
+    let b: Vec<u8> = boxes
+        .iter()
+        .flatten()
+        .flat_map(|x| x.to_le_bytes())
+        .collect();
+    let c: Vec<u8> = cls.iter().flatten().flat_map(|x| x.to_le_bytes()).collect();
+    let counts = cls.iter().map(Vec::len).collect();
+    (
+        pyo3::types::PyByteArray::new(py, &b),
+        pyo3::types::PyByteArray::new(py, &c),
+        counts,
+    )
+}
+
+/// (tables, the packed output boxes and classes).
+type MosaicTables<'py> = (Bound<'py, PyDict>, PackedBoxes<'py>);
 
 /// One batch's Mosaic kernel tables and output boxes (forebay_plan::augment::mosaic_tables):
 /// {prm f64 [B, 6], rect i32 [B, 28], lut u8 [B, 768], flip i32 [B], tabs i32 [512]} as (bytes,
-/// dtype, shape), plus the per image boxes (float32 [m x 4] bytes) and classes (int64 [m] bytes).
+/// dtype, shape), plus the output boxes and classes packed ([`packed_boxes`]).
 #[pyfunction]
 fn mosaic_tables<'py>(
     py: Python<'py>,
@@ -222,27 +246,7 @@ fn mosaic_tables<'py>(
     out.set_item("lut", (PyBytes::new(py, &t.lut), "|u1", vec![n, 768]))?;
     out.set_item("flip", i32s(py, t.flip.iter().copied(), vec![n]))?;
     out.set_item("tabs", i32s(py, plan::mosaic_hsv_tables(), vec![512]))?;
-    let ob = t
-        .boxes
-        .iter()
-        .map(|b| {
-            PyBytes::new(
-                py,
-                &b.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>(),
-            )
-        })
-        .collect();
-    let oc = t
-        .cls
-        .iter()
-        .map(|c| {
-            PyBytes::new(
-                py,
-                &c.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>(),
-            )
-        })
-        .collect();
-    Ok((out, ob, oc))
+    Ok((out, packed_boxes(py, &t.boxes, &t.cls)))
 }
 
 /// The Mosaic draws (forebay.mosaic.params in Rust): on, partners [B, 3], yc, xc, M [B, 3, 3],

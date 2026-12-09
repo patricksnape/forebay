@@ -651,12 +651,8 @@ impl CpuMixupExec {
 // ---------------------------------------------------------------------------------------------
 // Mosaic (forebay.mosaic.apply on host batches).
 
-/// (images, per image boxes float32 [m x 4] bytes, per image classes int64 [m] bytes).
-type MosaicOut<'py> = (
-    HostTensor,
-    Vec<Bound<'py, pyo3::types::PyBytes>>,
-    Vec<Bound<'py, pyo3::types::PyBytes>>,
-);
+/// (images, the packed output boxes and classes: crate::augment::packed_boxes).
+type MosaicOut<'py> = (HostTensor, crate::augment::PackedBoxes<'py>);
 
 /// forebay.mosaic.apply's work on the CPU: the tables (forebay_plan::augment::mosaic_tables) and
 /// the composition, one call per batch, the GIL released.
@@ -679,8 +675,8 @@ impl CpuMosaicExec {
     }
 
     /// The mosaics of `images` (a host array: uint8 [B, 3, s, s]), with per image content
-    /// `sizes` (h, w), xyxy `boxes` (flat) and `cls`: (images HostTensor, boxes float32 bytes,
-    /// classes int64 bytes per image). The work runs on `pool`.
+    /// `sizes` (h, w), xyxy `boxes` (flat) and `cls`: the images HostTensor and the output boxes and classes
+    /// packed (crate::augment::packed_boxes). The work runs on `pool`.
     #[pyo3(signature = (images, positions, sizes, boxes, cls, *, pool))]
     #[allow(clippy::too_many_arguments)]
     fn run<'py>(
@@ -731,18 +727,10 @@ impl CpuMosaicExec {
                 Ok::<_, String>(tb)
             })
             .map_err(value_err)?;
-        let bytes = |v: Vec<u8>| pyo3::types::PyBytes::new(py, &v);
-        let ob = tables
-            .boxes
-            .iter()
-            .map(|b| bytes(b.iter().flat_map(|x| x.to_le_bytes()).collect()))
-            .collect();
-        let oc = tables
-            .cls
-            .iter()
-            .map(|c| bytes(c.iter().flat_map(|x| x.to_le_bytes()).collect()))
-            .collect();
-        Ok((t, ob, oc))
+        Ok((
+            t,
+            crate::augment::packed_boxes(py, &tables.boxes, &tables.cls),
+        ))
     }
 }
 

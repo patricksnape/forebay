@@ -422,17 +422,16 @@ def apply(images: Array, sizes: npt.ArrayLike, boxes: Sequence[Array], cls: Sequ
     dev = cuda_device(images)
     cx = _cpu_exec(m, seed) if dev is None and is_host(images) else None
     if cx is not None:
-        img, ob, oc = cx.run(host_input(images), pos, hw, [host(b, np.float64) for b in boxes],
+        img, packed = cx.run(host_input(images), pos, hw, [host(b, np.float64) for b in boxes],
                              [host(c, np.int64) for c in cls], pool=stage_pool())
-        return (wrap_like(img, images), [wrap_like(np.frombuffer(b, np.float32).reshape(-1, 4).copy(), images) for b in ob],
-                [wrap_like(np.frombuffer(c, np.int64).copy(), images) for c in oc])
+        return (wrap_like(img, images), *_per_image(packed, images))
     if dev is None:
         return apply_reference(images, sizes, boxes, cls, m, seed, positions)
     s = int(m.imgsz)
     if dtype_name(images.dtype) != "uint8" or tuple(images.shape[1:]) != (3, s, s):
         raise ValueError(f"mosaic: uint8 images [B, 3, {s}, {s}] on the GPU expected, got {dtype_name(images.dtype)} "
                          f"{list(images.shape)}")
-    t, ob, oc = _forebay.mosaic_tables(_native(m), int(seed) & 0xFFFFFFFFFFFFFFFF, pos, hw,
+    t, packed = _forebay.mosaic_tables(_native(m), int(seed) & 0xFFFFFFFFFFFFFFFF, pos, hw,
                                        [host(b, np.float64) for b in boxes], [host(c, np.int64) for c in cls])
     from forebay.geometric import _from_native
 
@@ -443,8 +442,29 @@ def apply(images: Array, sizes: npt.ArrayLike, boxes: Sequence[Array], cls: Sequ
 
         st = _STAGES[m] = KernelStage(kernels(m))
     out = st({"x": images, **{"_" + k: np.ascontiguousarray(v) for k, v in t.items()}})["image"]
-    return (wrap_like(out, images), [wrap_like(np.frombuffer(b, np.float32).reshape(-1, 4).copy(), images) for b in ob],
-            [wrap_like(np.frombuffer(c, np.int64).copy(), images) for c in oc])
+    return (wrap_like(out, images), *_per_image(packed, images))
+
+
+def _per_image(packed: tuple[bytearray, bytearray, list[int]], like: Array) -> tuple[list[Array], list[Array]]:
+    """Return the packed output boxes `[m, 4]` and classes `[m]` as per-image host arrays of `like`'s library.
+
+    One array each is split into views (PyTorch, NumPy); other libraries get each piece wrapped."""
+    from forebay.arrays import library, wrap_like
+
+    b, c, counts = packed
+    boxes, cls = np.frombuffer(b, np.float32).reshape(-1, 4), np.frombuffer(c, np.int64)
+    lib = library(like)
+    if lib == "torch":
+        import torch
+
+        tb: Any = torch.from_numpy(boxes)  # (torch's split is untyped in its stubs)
+        tc: Any = torch.from_numpy(cls)
+        return list(tb.split(counts)), list(tc.split(counts))
+    cut = np.cumsum(counts)[:-1]
+    bs, cs = np.split(boxes, cut), np.split(cls, cut)
+    if lib in ("numpy", "forebay"):
+        return list(bs), list(cs)
+    return [wrap_like(x, like) for x in bs], [wrap_like(x, like) for x in cs]
 
 
 def apply_reference(images: torch.Tensor, sizes: npt.ArrayLike, boxes: Sequence[npt.ArrayLike], cls: Sequence[npt.ArrayLike],

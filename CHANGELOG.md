@@ -39,6 +39,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- Mosaic returns a batch's output boxes and classes from Rust packed, and splits them into the per-image arrays in
+  one call of the array library, instead of a copy and a wrap per image: its Python per batch of 64 images fell from
+  about 1.7 ms to 0.35 ms (Ryzen 5 3600).
 - `patches(intensity=)` maps the image in the lane: one kernel into the float32 batch on the GPU, Rust on the CPU,
   instead of three array-library operations per batch in Python. `to_dlpack()` pipelines can use it.
 - `Pipeline.offsets` gathers in Rust over the values array in place and sends GPU batches up with one pinned upload
