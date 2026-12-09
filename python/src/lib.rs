@@ -9,6 +9,7 @@ mod encode;
 mod engine;
 mod host;
 mod index;
+mod offsets;
 mod prime;
 mod sql;
 mod table;
@@ -24,6 +25,7 @@ fn _forebay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     index::register(m)?;
     augment::register(m)?;
     text::register(m)?;
+    offsets::register(m)?;
     table::register(m)?;
     sql::register(m)?;
     encode::register(m)?;

@@ -39,6 +39,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `Pipeline.offsets` gathers in Rust over the values array in place and sends GPU batches up with one pinned upload
+  on its own stream. A pageable copy waited for the step's GPU work queued before it: with a matmul step on an RTX
+  2060 Super, the stage took 18 ms of host time per batch and now takes 0.3 ms. Its NumPy outputs are writable.
 - `.python(fn)`: `sample["rng"]` is each worker thread's NumPy generator, set from the sample's seed just before the
   call, instead of a new generator per sample (1.6 µs instead of 10 µs per sample, on the submitting thread no
   longer). Draw from it during the call. Its draws for a given seed differ from before.

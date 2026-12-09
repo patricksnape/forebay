@@ -56,7 +56,7 @@ __all__ = [
     "ExprKind", "ExprOp", "ShapeItem", "BindKind", "Binding", "OutputSpec", "Launch", "KernelSpec", "BoxBlur",
     "Noise", "NoiseDist", "MosaicSpec", "mixup_draws", "GeoOp", "WarpFlag", "Role", "Jitter", "Gamma", "Blur",
     "Erase", "Occlude", "Normalize", "AugSpec", "RaSpec", "EraseMode", "AugFlag", "RaKind", "LutOp", "RaOp",
-    "randaugment_draws", "augment_draws", "Tokenizer", "TextOp", "TextOps", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count", "cuda_probe", "store_get", "store_put", "store_list", "store_list_stat", "store_size", "store_stat", "store_delete", "store_get_range", "penstock_encode", "penstock_index", "store_list_modified", "arrow_decode", "arrow_encode", "media_write", "sql_query", "arrow_text_files", "encode_video", "transcode_audio", "host_memory", "decode_video_frames", "image_size", "transcode_image", "decode_image",
+    "randaugment_draws", "augment_draws", "Tokenizer", "TextOp", "TextOps", "OffsetsExec", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count", "cuda_probe", "store_get", "store_put", "store_list", "store_list_stat", "store_size", "store_stat", "store_delete", "store_get_range", "penstock_encode", "penstock_index", "store_list_modified", "arrow_decode", "arrow_encode", "media_write", "sql_query", "arrow_text_files", "encode_video", "transcode_audio", "host_memory", "decode_video_frames", "image_size", "transcode_image", "decode_image",
     "register_triton_kernel", "triton_kernel_source", "nvtx_enabled", "nvtx_push", "nvtx_pop", "trace_dump",
     "trace_start", "trace_record", "encode_blob", "manifest_open", "decode_blob", "png_to_fbzc", "decode_lossless",
     "GpuTensor", "HostTensor", "EpochOrders", "DeviceView", "ImageLane", "ImagePlanner", "AudioPlanner", "VideoPlanner", "TensorPlanner",
@@ -80,6 +80,15 @@ class Tokenizer:
 
     def __new__(cls, json: str, *, max_length: int, pad_id: int = ..., threads: int = ...) -> Self: ...
     def encode(self, texts: Sequence[str]) -> _Arr: ...
+
+@final
+class OffsetsExec:
+    """Pipeline.offsets' gather (in place over the values) and, for GPU batches, its upload."""
+
+    def __new__(cls, values: NDArray, row: Sequence[int], row_bytes: int, dtype: str | None, deltas: Sequence[int],
+                start: NDArray, end: NDArray) -> Self: ...
+    def host(self, anchors: NDArray) -> tuple[bytearray, bytearray]: ...
+    def device(self, anchors: NDArray, device: int) -> tuple[GpuTensor, GpuTensor]: ...
 
 @disjoint_base
 class TextOp:

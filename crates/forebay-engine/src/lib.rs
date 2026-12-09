@@ -12,6 +12,7 @@ mod exec_buf;
 pub mod geometric_exec;
 pub mod image;
 pub mod kernel_exec;
+pub mod offsets;
 pub mod pack;
 pub mod patch;
 pub mod rows;

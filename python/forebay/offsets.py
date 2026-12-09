@@ -14,14 +14,17 @@ round(seconds x fps)).
 """
 from __future__ import annotations
 
-from collections.abc import Iterable
-from typing import Any
+from collections.abc import Iterable, Sequence
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import numpy.typing as npt
 
 from forebay._typing import Batch, I64, NDArray
-from forebay.arrays import library
+from forebay.arrays import cuda_device, library, wrap_like
+
+if TYPE_CHECKING:
+    from forebay import _forebay
 
 
 def bounds(groups: npt.ArrayLike) -> tuple[I64, I64]:
@@ -42,9 +45,33 @@ def bounds(groups: npt.ArrayLike) -> tuple[I64, I64]:
     return starts[seg], ends[seg]
 
 
+#: NumPy dtype names that forebay's tensors carry (values of another dtype are gathered for host batches only).
+_DTYPES = frozenset({"uint8", "int16", "uint16", "int32", "int64", "float16", "float32", "float64", "bool"})
+
+
+def _exec(values: NDArray, deltas: Sequence[int], start: I64, end: I64) -> _forebay.OffsetsExec:
+    """The Rust gather over `values` (C-contiguous; read in place, so keep it alive with the exec)."""
+    from forebay import _forebay
+
+    row = values.shape[1:]
+    flat = values.reshape(-1).view(np.uint8) if values.size else np.zeros(0, np.uint8)
+    return _forebay.OffsetsExec(flat, [int(x) for x in row], values.itemsize * int(np.prod(row, dtype=np.int64)),
+                                values.dtype.name if values.dtype.name in _DTYPES else None,
+                                [int(d) for d in deltas], np.ascontiguousarray(start, np.int64),
+                                np.ascontiguousarray(end, np.int64))
+
+
+def _host(ex: _forebay.OffsetsExec, values: NDArray, anchors: NDArray, k: int
+          ) -> tuple[NDArray, npt.NDArray[np.bool_]]:
+    v, pad = ex.host(anchors)
+    b = len(anchors)
+    return (np.frombuffer(v, values.dtype).reshape(b, k, *values.shape[1:]),
+            np.frombuffer(pad, np.bool_).reshape(b, k))
+
+
 def gather(values: npt.ArrayLike, anchors: npt.ArrayLike, deltas: Iterable[int], start: I64,
            end: I64) -> tuple[NDArray, npt.NDArray[np.bool_]]:
-    """Gather the rows at `anchor + delta`, clamped to each anchor's group (LeRobot `delta_window`).
+    """Gather the rows at `anchor + delta`, clamped to each anchor's group (LeRobot `delta_window`), in Rust.
 
     Args:
         values: Array `[N, ...]` to gather from.
@@ -57,11 +84,9 @@ def gather(values: npt.ArrayLike, anchors: npt.ArrayLike, deltas: Iterable[int],
         `(values, pad)`: the values at the clamped rows `[B, K, ...]`, and a bool mask `[B, K]` that
         is true where the requested row fell outside the group.
     """
-    a = np.asarray(anchors, np.int64)[:, None]
-    q = a + np.asarray(list(deltas), np.int64)[None]
-    lo, hi = start[a[:, 0]][:, None], end[a[:, 0]][:, None]
-    pad = (q < lo) | (q >= hi)
-    return np.asarray(values)[np.clip(q, lo, hi - 1)], pad
+    vals = np.ascontiguousarray(values)
+    d = list(deltas)
+    return _host(_exec(vals, d, start, end), vals, np.ascontiguousarray(anchors, np.int64).reshape(-1), len(d))
 
 
 class Offsets:
@@ -94,6 +119,12 @@ class Offsets:
             raise ValueError(f"offsets: {len(g)} group ids for {n} rows")
         self.start, self.end = bounds(g)
         self.key, self.out = key, out
+        self._exec: _forebay.OffsetsExec | None = None  # (built on first use: a Rust object does not pickle)
+
+    def __getstate__(self) -> dict[str, Any]:
+        d = dict(self.__dict__)
+        d["_exec"] = None
+        return d
 
     def __call__(self, batch: Batch) -> Batch:
         """Return `batch` with the gathered rows and their padding mask added.
@@ -102,10 +133,18 @@ class Offsets:
         (`to_torch`, `to_jax`), else NumPy arrays (`to_numpy()`, `to_dlpack`, the CPU path: no array
         library is imported).
         """
-        anchors = np.asarray(batch[self.key]).reshape(-1)
-        v, pad = gather(self.values, anchors, self.deltas, self.start, self.end)
+        anchors = np.ascontiguousarray(np.asarray(batch[self.key]).reshape(-1), np.int64)
+        if self._exec is None:
+            self.values = np.ascontiguousarray(self.values)
+            self._exec = _exec(self.values, self.deltas, self.start, self.end)
         out = dict(batch)
         like = next((x for x in batch.values() if library(x) in ("torch", "jax", "cupy")), None)
+        dev = cuda_device(like) if like is not None else None
+        if dev is not None and self.values.dtype.name in _DTYPES:
+            dv, dpad = self._exec.device(anchors, dev)  # (gathered on the host, one pinned upload on the stage's stream)
+            out[self.out], out[f"{self.out}_is_pad"] = wrap_like(dv, like), wrap_like(dpad, like)
+            return out
+        v, pad = _host(self._exec, self.values, anchors, len(self.deltas))
         out[self.out] = _as_like(v, like)
         out[f"{self.out}_is_pad"] = _as_like(pad, like)
         return out
