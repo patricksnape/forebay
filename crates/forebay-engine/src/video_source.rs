@@ -320,8 +320,10 @@ impl forebay_io::Cache for WholeObjects {
 }
 
 fn cache_root() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-    PathBuf::from(home).join(".cache/forebay/index")
+    // (the home directory on every platform: Windows has no HOME, only a profile directory)
+    std::env::home_dir()
+        .map(|h| h.join(".cache").join("forebay").join("index"))
+        .unwrap_or_else(|| std::env::temp_dir().join("forebay-index"))
 }
 
 impl Indexes {

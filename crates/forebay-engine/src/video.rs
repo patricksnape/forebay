@@ -505,6 +505,27 @@ fn fetch_runtime() -> &'static tokio::runtime::Runtime {
 /// its own store from them).
 pub(crate) type RemoteSource<'a> = (&'a str, Option<&'a str>, &'a str);
 
+/// A remote dataset's key (`http/host:port/path`, `bucket/prefix`) as one directory name that is valid on every
+/// platform (Windows refuses `:` and other characters in names): the characters other than letters, digits, `.`,
+/// `_` and `-` replaced by `_`, then a hash of the whole key, so two keys never share a directory.
+pub(crate) fn local_name(key: &str) -> String {
+    let safe: String = key
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "._-".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325; // (FNV-1a)
+    for b in key.bytes() {
+        h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{safe}-{h:016x}")
+}
+
 pub(crate) fn fetch_manifest(
     rt: &tokio::runtime::Runtime,
     store: &Arc<dyn object_store::ObjectStore>,
@@ -513,10 +534,9 @@ pub(crate) fn fetch_manifest(
     source: RemoteSource<'_>,
 ) -> Result<PathBuf> {
     use object_store::ObjectStoreExt;
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-    let dir = PathBuf::from(home)
-        .join(".cache/forebay/manifests")
-        .join(key);
+    let dir = forebay_manifest::default_cache_dir()
+        .join("remote")
+        .join(local_name(key));
     std::fs::create_dir_all(&dir)?;
     // The newest version's penstock, mirrored here as a directory of its tables (fetched by byte range), which
     // Manifest::open reads as a version. Index parts are fetched when a row of theirs is first read.
@@ -4088,5 +4108,23 @@ mod tests {
             "12 kHz leaked: rms {}",
             rms(&out[2000..14000])
         );
+    }
+}
+
+#[cfg(test)]
+mod local_name_tests {
+    use super::local_name;
+
+    /// A remote key becomes one directory name with no character Windows refuses, distinct per key.
+    #[test]
+    fn remote_keys_make_valid_distinct_names() {
+        let a = local_name("http/127.0.0.1:59312/ds");
+        assert!(
+            !a.contains([':', '/', '\\', '*', '?', '"', '<', '>', '|']),
+            "{a}"
+        );
+        assert!(a.starts_with("http_127.0.0.1_59312_ds-"), "{a}");
+        assert_ne!(a, local_name("http/127.0.0.1_59312/ds")); // (the same safe text, another key)
+        assert_eq!(local_name("bucket/x/y"), local_name("bucket/x/y"));
     }
 }

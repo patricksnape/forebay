@@ -139,6 +139,9 @@ All notable changes to forebay are recorded here. The format follows
 - A prime shard read its blobs in its rows' order, so with a shuffled order each chunk of reads spanned whole
   source objects again: a 65,000-row shard of tiny blobs read 4 GB to use 1 MB. It reads them in storage order
   (280 MB in 16 ranges for the same shard).
+- An `http://` dataset served on a port could not be read on Windows: its manifest was mirrored into a local
+  directory named after the URL, `:` included, which Windows refuses (os error 123). The mirror's directory name is
+  valid on every platform, and the manifest and media-index caches find the home directory on Windows too.
 - `priming.run(shard)` checked whether its shard was done by listing every done marker and media file of the
   prime, so a run's listings grew with the square of its shards. A worker looks up its own shard's two objects;
   the coordinator's `pending` and `commit` still list and check everything.

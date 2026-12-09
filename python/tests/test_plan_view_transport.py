@@ -9,7 +9,6 @@ import http.server
 import io
 import os
 import re
-import sys
 import threading
 import time
 
@@ -89,7 +88,7 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
                              os.path.join(path, n)) for n in sorted(os.listdir(path))]
             else:
                 for d, ds, fs in os.walk(path):
-                    rel = os.path.relpath(d, path)
+                    rel = os.path.relpath(d, path).replace(os.sep, "/")  # (URL paths: '/' on Windows too)
                     pre = base if rel == "." else f"{base}/{rel}"
                     entries += [(f"{pre}/{n}/", os.path.join(d, n)) for n in ds]
                     entries += [(f"{pre}/{n}", os.path.join(d, n)) for n in fs]
@@ -135,8 +134,6 @@ def served(tmp_path_factory):
     srv.shutdown()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="an http dataset written on Windows reads its objects as local "
-                    "paths (os error 123): the objects' recorded root and the dataset's do not match there; open")
 @pytest.mark.parametrize("shuffle", [forebay.Runs(16), forebay.Shuffle.GLOBAL])
 @pytest.mark.parametrize("lane", ["image", "tensor"])
 def test_the_plan_view_predicts_the_requests_and_bytes_read(served, lane, shuffle):
