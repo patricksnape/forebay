@@ -717,10 +717,20 @@ fn arrow_decode<'py>(
     data: &[u8],
     columns: Option<Vec<String>>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let data = data.to_vec();
     let (schema, batches) = py
         .detach(|| -> Result<_, arrow::error::ArrowError> {
+            // (the file read where it is, and only the named columns decoded)
             let r = FileReader::try_new(std::io::Cursor::new(data), None)?;
+            let projection = columns.as_ref().map(|c| {
+                let fields = r.schema();
+                (0..fields.fields().len())
+                    .filter(|&i| c.iter().any(|n| n == fields.field(i).name()))
+                    .collect::<Vec<usize>>()
+            });
+            let r = match projection {
+                Some(p) => FileReader::try_new(std::io::Cursor::new(data), Some(p))?,
+                None => r,
+            };
             let schema = r.schema();
             let batches = r.collect::<Result<Vec<RecordBatch>, _>>()?;
             Ok((schema, batches))
@@ -737,6 +747,8 @@ fn arrow_decode<'py>(
         let parts: Vec<ArrayRef> = batches.iter().map(|b| b.column(i).clone()).collect();
         let a: ArrayRef = if parts.is_empty() {
             arrow::array::new_empty_array(f.data_type())
+        } else if parts.len() == 1 {
+            parts[0].clone() // (one record batch: its column as it is)
         } else {
             arrow::compute::concat(&parts.iter().map(|a| a.as_ref()).collect::<Vec<_>>())
                 .map_err(err)?

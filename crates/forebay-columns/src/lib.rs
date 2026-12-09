@@ -1,7 +1,7 @@
 //! Columns between Python and Arrow, shared by forebay's tables and its Lance bindings: a column crosses as a
 //! tuple of plain buffers that NumPy builds arrays over, so neither side needs pyarrow.
 //!
-//! - `("num", dtype, bytes, nullable[, valid])`: a primitive column (`int8` .. `uint64`, `float32`, `float64`,
+//! - `("num", dtype, bytes, nullable[, valid])` (bytes: a writable bytearray when read): a primitive column (`int8` .. `uint64`, `float32`, `float64`,
 //!   `bool` as one byte per value); integers with nulls read as `float64` with NaN; written with an optional
 //!   `valid` (one byte per row, 0: null);
 //! - `("str", [str | None], nullable)`: strings (dictionary-encoded and large strings included);
@@ -19,19 +19,19 @@ use arrow::datatypes::{
 };
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyList, PyTuple};
+use pyo3::types::{PyByteArray, PyBytes, PyList, PyTuple};
 use std::sync::Arc;
 
 fn err<E: std::fmt::Display>(e: E) -> PyErr {
     PyRuntimeError::new_err(e.to_string())
 }
 
-fn prim_bytes<T: ArrowPrimitiveType>(a: &ArrayRef) -> Vec<u8> {
+/// A primitive column's values as their bytes, in place.
+fn prim_bytes<T: ArrowPrimitiveType>(a: &ArrayRef) -> &[u8] {
     let a = a.as_primitive::<T>();
     let v = a.values();
-    // SAFETY: a primitive buffer of T::Native is plain old data; viewed as its bytes.
+    // SAFETY: a primitive buffer of T::Native is plain old data; viewed as its bytes, borrowed from `a`.
     unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), std::mem::size_of_val(&v[..])) }
-        .to_vec()
 }
 
 fn dtype_name(t: &DataType) -> Option<&'static str> {
@@ -50,7 +50,7 @@ fn dtype_name(t: &DataType) -> Option<&'static str> {
     })
 }
 
-fn primitive(a: &ArrayRef) -> Option<(&'static str, Vec<u8>)> {
+fn primitive(a: &ArrayRef) -> Option<(&'static str, &[u8])> {
     let name = dtype_name(a.data_type())?;
     Some((
         name,
@@ -94,7 +94,7 @@ pub fn to_python<'py>(
         let v: Vec<u8> = (0..b.len())
             .map(|i| u8::from(b.is_valid(i) && b.value(i)))
             .collect();
-        return ("num", "bool", PyBytes::new(py, &v), nullable).into_pyobject(py);
+        return ("num", "bool", PyByteArray::new(py, &v), nullable).into_pyobject(py);
     }
     if matches!(t, DataType::Null) {
         let v: Vec<Option<&str>> = vec![None; a.len()];
@@ -109,10 +109,10 @@ pub fn to_python<'py>(
                 .map(|i| if f.is_valid(i) { f.value(i) } else { f64::NAN })
                 .collect();
             let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
-            return ("num", "float64", PyBytes::new(py, &bytes), nullable).into_pyobject(py);
+            return ("num", "float64", PyByteArray::new(py, &bytes), nullable).into_pyobject(py);
         }
         let (dt, bytes) = primitive(a).expect("primitive");
-        return ("num", dt, PyBytes::new(py, &bytes), nullable).into_pyobject(py);
+        return ("num", dt, PyByteArray::new(py, bytes), nullable).into_pyobject(py);
     }
     let (values, offsets): (ArrayRef, Vec<i64>) = match &t {
         DataType::List(_) => {
@@ -161,7 +161,7 @@ pub fn to_python<'py>(
     (
         "list",
         dt,
-        PyBytes::new(py, &vb),
+        PyBytes::new(py, vb),
         PyBytes::new(py, &ob),
         nullable,
     )
