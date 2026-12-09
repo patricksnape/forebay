@@ -196,3 +196,33 @@ def test_standalone_audio_delivers_fields(ds):
 def test_batch_schema_reports_host_tensors_on_the_cpu(ds):
     s = fb.Pipeline(_plan(ds)).image().to_dlpack(None).batch_schema()
     assert s["image"].type == "HostTensor" and s["image"].device == "cpu"
+
+
+def test_consecutive_epochs_carry_the_stream_position(tmp_path):
+    from PIL import Image
+
+    paths = []
+    for i in range(8):
+        Image.fromarray(np.full((8, 8, 3), i * 20, np.uint8)).save(tmp_path / f"{i}.png")
+        paths.append(str(tmp_path / f"{i}.png"))
+    root = str(tmp_path / "ds")
+    fb.index.table(root, {"image": paths, "label": list(range(8))}, files={"image": fb.index.File()})
+    import os
+
+    os.remove(paths[2])  # (a skip shifts every later position by one)
+
+    def pipe():
+        return fb.Pipeline(fb.Plan(fb.Dataset(root), batch=2, seed=0, shuffle=fb.Shuffle.NONE)).image().to_numpy()
+
+    p = pipe()
+    a, b = p.epoch_bounds(1)
+    continuous = [b_["row"].tolist() for _, b_ in itertools.islice(p, b)][a:]
+    q = pipe()
+    for _ in q.epoch(0):
+        pass
+    state = q.state_dict()
+    consecutive = [b_["row"].tolist() for _, b_ in q.epoch(1)]
+    r = pipe()
+    r.load_state_dict(state)
+    restored = [b_["row"].tolist() for _, b_ in r.epoch(1)]
+    assert consecutive == continuous == restored, (consecutive, continuous, restored)

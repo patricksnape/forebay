@@ -132,7 +132,7 @@ def geometric_points(src, dst, fwd, flip, perm, per_sample, K, D, n_rows, BLOCK:
     K points per row group; a flipped sample's point k is its point perm[k] (HFlip's pairs)."""
     r = (tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)).to(tl.int64)
     live = r < n_rows
-    b = r // per_sample
+    b = tl.where(live, r // per_sample, 0)  # (dead lanes read sample 0's map: _fwd_rows loads unmasked)
     k = r % K
     fl = tl.load(flip + b, mask=live, other=0)
     sr = r - k + tl.where(fl != 0, tl.load(perm + k, mask=live, other=0).to(tl.int64), k)
@@ -153,7 +153,7 @@ def geometric_boxes(src, dst, fwd, per_sample, D, n_rows, BLOCK: tl.constexpr):
     the four mapped corners."""
     r = (tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)).to(tl.int64)
     live = r < n_rows
-    f = fwd + (r // per_sample) * 9
+    f = fwd + tl.where(live, r // per_sample, 0) * 9  # (dead lanes read sample 0's map: _fwd_rows loads unmasked)
     q = src + r * D
     x0 = tl.load(q, mask=live, other=0.0)
     y0 = tl.load(q + 1, mask=live, other=0.0)

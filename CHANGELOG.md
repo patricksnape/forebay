@@ -118,8 +118,15 @@ All notable changes to forebay are recorded here. The format follows
   a checkpoint saved with the model replayed the epoch's batches on restart. It reports the loop's progress, and
   after `load_state_dict()` the epoch that holds the saved step continues from it, with its saved stream position
   (so a skipped unreadable item is not read again), also from a pipeline derived by `to_numpy()` or `tuned()`.
+  `epoch(e + 1)` right after `epoch(e)` on the same pipeline carries that position too, so consecutive epochs,
+  continuous iteration and a restored checkpoint deliver the same samples.
 - `Plan(rows=)` given as an Arrow table raised `TypeError` at the first `state_dict()`. Row selections are
   fingerprinted by the rows they select, so an Arrow table, an array and a list of the same rows resume each other.
+  A checkpoint of a plan with `rows=` saved by an earlier pre-release does not load: its fingerprint was the list
+  itself. Pass the state without its `plan` key to resume at its step.
+- Point and box targets of a geometric transform on CUDA could fail with `CUDA_ERROR_ILLEGAL_ADDRESS`, depending
+  on where earlier work had left the executor's parameter buffer. The kernels read each sample's transform in
+  lanes past the last point, up to 4.5 kB beyond the buffer; those lanes now read the first sample's.
 - A pipeline whose inputs no lane set delivers together, such as `.audio().tensor(...)`, ran and left some of them
   out of the batch. It is refused when it is built, and the message says when calling `.video()` first fixes it.
 - A sizing transform after a `.map()` or another stage ran first anyway, in the decoder, so the callback saw the

@@ -3672,6 +3672,13 @@ class Pipeline:
             start = resume
             object.__setattr__(self, "_resume_step", None)
             it = sub.iter()  # (the saved step and stream position, also at the epoch's first step)
+        elif self._state.get("step") == a and self._state.get("position") is not None:
+            # The epoch right after the one this pipeline last ran: its stream position, which skipped unreadable
+            # items move past step x batch, as continuous iteration and a restored checkpoint have it.
+            start = a
+            object.__setattr__(sub, "_start_step", a)
+            object.__setattr__(sub, "_start_position", int(self._state["position"]))
+            it = sub.iter()
         else:
             start = a
             it = sub.iter(start_step=a)
