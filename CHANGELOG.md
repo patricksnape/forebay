@@ -33,6 +33,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- Planning a prime runs no per-row Python: the blob table is built with sorts, and the plan order views the epoch
+  a million samples at a time. On a million rows, `prime(dry_run=True)` peaks at 269 MB above import instead of
+  474 MB and takes 1.95 seconds instead of 5.0; on ten million, 1.9 GB and 44 seconds (`bench/prime_memory.py`,
+  one machine).
 - `batch["crop"]` and `batch["flip"]` are replayed from each image's size as its decode read it from the header,
   so they are the boxes the decoder applied even where the manifest records other sizes or none (packs,
   datasets without `width` and `height`). They are NaN only for an item that failed to decode.

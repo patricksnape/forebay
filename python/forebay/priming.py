@@ -303,19 +303,33 @@ def _order(rows_tbl: "_table.Table", order: "PrimeOrder | str | Sequence[int] | 
     raise ValueError("order: forebay.PrimeOrder.STORAGE, an attribute name, row indices, or a Pipeline")
 
 
+#: Samples per plan view while `_plan_order` walks an epoch: its memory is bounded by this, not the epoch.
+_ORDER_CHUNK = 1 << 20
+
+
 def _plan_order(pipe: "Pipeline", n: int) -> I64:
     """Rows in the order the plan's epoch 0 reads them (first use), then the never-used ones.
 
     The global sequence, whichever rank asks: the plan with one rank, whose steps hold every rank's samples, so
-    every rank lays out the same prime."""
+    every rank lays out the same prime. The epoch is viewed `_ORDER_CHUNK` samples at a time, with a byte per row
+    for the rows already placed, so memory is the order itself plus a chunk."""
     from dataclasses import replace
 
     whole = replace(pipe, plan=replace(pipe.plan, rank=(1, 0)))
     a, b = whole.epoch_bounds(0)
-    rows = np.asarray(whole.plan_view(steps=b - a, start=a).samples["row"], np.int64)
-    _, first = np.unique(rows, return_index=True)
-    used = rows[np.sort(first)]
-    return np.concatenate([used, np.setdiff1d(np.arange(n, dtype=np.int64), used, assume_unique=True)])
+    step = max(1, _ORDER_CHUNK // max(whole.plan.batch, 1))
+    seen = np.zeros(n, bool)
+    parts: list[I64] = []
+    for s0 in range(a, b, step):
+        rows = np.asarray(whole.plan_view(steps=min(step, b - s0), start=s0).samples["row"], np.int64)
+        rows = rows[~seen[rows]]
+        if len(rows):
+            _, first = np.unique(rows, return_index=True)
+            new = rows[np.sort(first)]
+            seen[new] = True
+            parts.append(new)
+    parts.append(np.flatnonzero(~seen).astype(np.int64))
+    return np.concatenate(parts)
 
 
 def _scale(h: int, w: int, spec: "Image") -> tuple[int, int]:
@@ -461,8 +475,7 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
                              "(images and masks only; forebay.set_kinds if the kind is wrong)")
     perm = _plan_order(order, n_src) if isinstance(order, Pipeline) else _order(rows_tbl, order, n_src)
     if rows is not None:
-        keep = set(int(r) for r in rows)
-        perm = np.asarray([r for r in perm if int(r) in keep], np.int64)
+        perm = perm[np.isin(perm, np.asarray(rows, np.int64))]
     videos = {c: v for c, v in transcode.items() if isinstance(v, Video)}
     derived: dict[str, str] = {}  # index column -> its video column
     for c in videos:
@@ -497,46 +510,21 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
     n = len(perm)
     loc = {c: (np.asarray(rows_tbl[f"{c}.object"]), np.asarray(rows_tbl[f"{c}.offset"]),
                np.asarray(rows_tbl[f"{c}.len"])) for c in cols}
-    # Unique blobs in first-use order (rows in the new order, a row's columns together).
-    uid: dict[tuple[object, ...], int] = {}
-    uid_row: dict[int, int] = {}  # video uid -> its first source row (per-video GOPs, probes)
-    seq: list[tuple[str, int, int, int, int | None]] = []  # (column, object, offset, len, video uid for a derived index) per unique blob, in write order
-    first: list[int] = []  # each unique blob's first primed row
-    refs = {c: np.empty(n, np.int64) for c in cols}
-    src_bytes = 0
-    for new, r in enumerate(perm):
-        for c in cols:
-            o, off, ln = int(loc[c][0][r]), int(loc[c][1][r]), int(loc[c][2][r])
-            src_bytes += ln
-            key: tuple[object, ...]
-            vu: int | None
-            if c in derived:  # rebuilt from its video's new encode
-                vu = int(refs[derived[c]][new])
-                key = ("index of", vu)
-            else:
-                # Keyed by the transcode (not the column): a frame used as img2 and as the next
-                # pair's img1 is one blob; a raw and a transcoded copy of the same bytes are two.
-                key, vu = (repr(transcode.get(c)), o, off, ln), None
-            if key not in uid:
-                uid[key] = len(seq)
-                if c in videos:
-                    uid_row[len(seq)] = int(r)
-                seq.append((c, o, off, ln, vu))
-                first.append(new)
-            refs[c][new] = uid[key]
+    bt = _blob_table(perm, cols, loc, transcode, derived, set(videos))
+    refs, src_bytes = bt.refs, bt.src_bytes
     def vlabel(v: Video) -> str:
         g = (f"per-video GOP ({len(set(v.gop.values()))} values)" if isinstance(v.gop, dict)
              else "encoder GOP" if v.gop is None else f"gop {v.gop:g} s")
         return f"h264 {g} ({v.encoder.value})" + (f" short side {v.short_side}" if v.short_side else "")
 
     labels = {c: (v.label() if isinstance(v, Image) else vlabel(v)) for c, v in transcode.items()}
-    rep = PrimeReport(rows=n, columns=cols, unique_blobs=len(seq), blob_refs=n * len(cols), source_bytes=src_bytes,
-                     unique_bytes=sum(s[3] for s in seq), out=out, gop=gop_reports or None, transcoded=labels)
+    rep = PrimeReport(rows=n, columns=cols, unique_blobs=len(bt.len), blob_refs=n * len(cols), source_bytes=src_bytes,
+                     unique_bytes=int(bt.len.sum()), out=out, gop=gop_reports or None, transcoded=labels)
     if dry_run:
         for d in pv_work:
             shutil.rmtree(d, ignore_errors=True)
-        _estimate(rep, seq, first, n, cols, transcode, role, [_obj_uri(src_uri, o) for o in objs], group_rows,
-                  file_mb, endpoint)
+        _estimate(rep, bt, n, cols, transcode, role, [_obj_uri(src_uri, o) for o in objs], group_rows, file_mb,
+                  endpoint)
         return rep
     remote = out.startswith("s3://")
     if out.startswith(("http://", "https://")):
@@ -547,15 +535,14 @@ def prime(src: "str | Dataset | Pack", out: str, order: "PrimeOrder | str | Sequ
     def i64(xs: Any) -> I64:
         return np.asarray(xs, np.int64)
 
-    b_first, b_len = i64(first), i64([q[3] for q in seq])
+    b_first, b_len = bt.first, bt.len
     s_first, s_rows, s_u0, s_u1 = _shards.cut_shards(b_first, b_len, n, group_rows, file_mb << 20)
     spec = _shards.Spec(
         src_uri=src_uri, endpoint=endpoint, out=out_uri, cols=cols, derived=derived,
         roles=[role.get(c, ks[c].role if c in ks else Role.NONE) for c in cols],
         transcode=transcode, group_rows=group_rows, perm=perm, refs=refs,
-        b_col=i64([cols.index(q[0]) for q in seq]), b_obj=i64([q[1] for q in seq]), b_off=i64([q[2] for q in seq]),
-        b_len=b_len, b_vu=i64([-1 if q[4] is None else q[4] for q in seq]), b_first=b_first,
-        b_srow=i64([uid_row.get(u, -1) for u in range(len(seq))]), objects=list(objs),
+        b_col=bt.col, b_obj=bt.obj, b_off=bt.off, b_len=b_len, b_vu=bt.vu, b_first=b_first, b_srow=bt.srow,
+        objects=list(objs),
         s_first=s_first, s_rows=s_rows, s_u0=s_u0, s_u1=s_u1,
         source_version=_source_version(src_uri, endpoint),
         tags=_shards.object_tags([_obj_uri(src_uri, o) for o in objs], endpoint))
@@ -623,9 +610,97 @@ class VerifyFailed(RuntimeError):
 ESTIMATE_SAMPLE = 32
 
 
-def _estimate(rep: PrimeReport, seq: Sequence[tuple[str, int, int, int, int | None]], first: Sequence[int], n: int,
-              cols: Sequence[str], transcode: "Mapping[str, Image | Video]", role: Mapping[str, Role],
-              uri_of: Sequence[str], group_rows: int, file_mb: int, endpoint: str | None) -> None:
+@dataclass
+class _Blobs:
+    """A prime's unique blobs, in write order (`_blob_table`)."""
+
+    col: I64  # the column index of each blob's first use
+    obj: I64
+    off: I64
+    len: I64
+    vu: I64  # a derived index blob: its video's blob (-1 otherwise)
+    first: I64  # each blob's first primed row
+    srow: I64  # a video blob: its first source row (-1 otherwise)
+    refs: dict[str, I64]  # per column, each primed row's blob
+    src_bytes: int
+
+
+def _blob_table(perm: I64, cols: Sequence[str], loc: Mapping[str, tuple[NDArray, NDArray, NDArray]],
+                transcode: "Mapping[str, Image | Video]", derived: Mapping[str, str], videos: set[str]) -> _Blobs:
+    """The unique blobs of the primed rows `perm`, and each row's blob per column.
+
+    Blobs are numbered in first-use order: rows in the new order, a row's columns together. A blob is its bytes' range and its transcode (not its column: a frame used as img2 and as the next pair's
+    img1 is one blob; a raw and a transcoded copy of the same bytes are two). A video's index column is rebuilt
+    from its video's new encode, so it is keyed by that video's blob. Sorts, no per-row Python: memory is a few
+    int64 arrays per (row, column)."""
+    n, k = len(perm), len(cols)
+    groups: dict[str, int] = {}
+    gid = [groups.setdefault(repr(transcode.get(c)), len(groups)) for c in cols]
+    plain = [i for i, c in enumerate(cols) if c not in derived]
+    # Each entry (row, column) of a plain column, in write order e = new * k + column.
+    e = (np.arange(n, dtype=np.int64)[:, None] * k + np.asarray(plain, np.int64)[None, :]).reshape(-1)
+    ci = np.tile(np.asarray(plain, np.int64), n)
+    o = np.stack([loc[cols[i]][0][perm] for i in plain], 1).reshape(-1).astype(np.int64)
+    off = np.stack([loc[cols[i]][1][perm] for i in plain], 1).reshape(-1).astype(np.int64)
+    ln = np.stack([loc[cols[i]][2][perm] for i in plain], 1).reshape(-1).astype(np.int64)
+    g = np.asarray(gid, np.int64)[ci]
+    order = np.lexsort((e, ln, off, o, g))  # (by key, then write order: each run's first entry is its first use)
+    ks = (g[order], o[order], off[order], ln[order])
+    new = np.ones(len(order), bool)
+    new[1:] = np.any([x[1:] != x[:-1] for x in ks], axis=0)
+    key_of = np.empty(len(order), np.int64)  # each entry's key (a provisional id, in key order)
+    key_of[order] = np.cumsum(new) - 1
+    key_first = order[new]  # each key's first entry (an index into the entries)
+    src_bytes = int(ln.sum())
+    del order, ks, new
+    # A derived index column: keyed by its row's video key (one blob per video blob, whichever index column),
+    # numbered after the plain keys.
+    nk = len(key_first)
+    kp = key_of.reshape(n, len(plain))
+    d_key: dict[str, NDArray] = {}
+    d_first = np.zeros(0, np.int64)
+    if derived:
+        dcols = list(derived)
+        vkey = np.concatenate([kp[:, plain.index(cols.index(derived[c]))] for c in dcols])
+        de = np.concatenate([np.arange(n, dtype=np.int64) * k + cols.index(c) for c in dcols])
+        u, inv = np.unique(vkey, return_inverse=True)
+        d_first = np.full(len(u), np.iinfo(np.int64).max, np.int64)
+        np.minimum.at(d_first, inv, de)
+        for j, c in enumerate(dcols):
+            d_key[c] = nk + inv[j * n:(j + 1) * n]
+            src_bytes += int(loc[c][2][perm].sum())
+    # Number every key by its first use in write order.
+    first_e = np.concatenate([e[key_first], d_first])
+    uid_of_key = np.empty(len(first_e), np.int64)
+    rank = np.argsort(first_e, kind="stable")
+    uid_of_key[rank] = np.arange(len(first_e), dtype=np.int64)
+    refs: dict[str, I64] = {}
+    for j, i in enumerate(plain):
+        refs[cols[i]] = uid_of_key[kp[:, j]]
+    for c in derived:
+        refs[c] = uid_of_key[d_key[c]]
+    fe = first_e[rank]  # each blob's first entry, in uid order
+    col = fe % k
+    first = fe // k
+    obj = np.empty(len(fe), np.int64)
+    boff = np.empty(len(fe), np.int64)
+    blen = np.empty(len(fe), np.int64)
+    vu = np.full(len(fe), -1, np.int64)
+    for i, c in enumerate(cols):
+        m = col == i
+        rows = perm[first[m]]
+        obj[m], boff[m], blen[m] = loc[c][0][rows], loc[c][1][rows], loc[c][2][rows]
+        if c in derived:
+            vu[m] = refs[derived[c]][first[m]]
+    srow = np.full(len(fe), -1, np.int64)
+    vid = np.isin(col, [cols.index(c) for c in videos])
+    srow[vid] = perm[first[vid]]
+    return _Blobs(col=col, obj=obj, off=boff, len=blen, vu=vu, first=first, srow=srow, refs=refs, src_bytes=src_bytes)
+
+
+def _estimate(rep: PrimeReport, bt: "_Blobs", n: int, cols: Sequence[str], transcode: "Mapping[str, Image | Video]",
+              role: Mapping[str, Role], uri_of: Sequence[str], group_rows: int, file_mb: int,
+              endpoint: str | None) -> None:
     """Fill a dry run's `estimated_out_bytes` and `estimated_stored_bytes`.
 
     Copied columns are exact. A transcoded image column is scaled by the size ratio of up to `ESTIMATE_SAMPLE`
@@ -633,17 +708,17 @@ def _estimate(rep: PrimeReport, seq: Sequence[tuple[str, int, int, int, int | No
     too long). The framing is `_shards.framing_bytes` over the shards `prime` would cut."""
     from forebay.gop import Video
 
-    by_col: dict[str, list[int]] = {}
-    for u, q in enumerate(seq):
-        by_col.setdefault(q[0], []).append(u)
     out = 0.0
-    for c, us in by_col.items():
-        src = sum(seq[u][3] for u in us)
+    for ci, c in enumerate(cols):
+        us = np.flatnonzero(bt.col == ci)
+        src = int(bt.len[us].sum())
+        if not len(us):
+            continue
         t = transcode.get(c)
         if isinstance(t, Image) and src:
-            pick = [us[int(i)] for i in np.linspace(0, len(us) - 1, min(ESTIMATE_SAMPLE, len(us))).round()]
-            pick = [u for u in dict.fromkeys(pick) if seq[u][3]]
-            raw = [_read(uri_of[seq[u][1]], seq[u][2], seq[u][3], endpoint) for u in pick]
+            pick = [int(us[int(i)]) for i in np.linspace(0, len(us) - 1, min(ESTIMATE_SAMPLE, len(us))).round()]
+            pick = [u for u in dict.fromkeys(pick) if bt.len[u]]
+            raw = [_read(uri_of[int(bt.obj[u])], int(bt.off[u]), int(bt.len[u]), endpoint) for u in pick]
             with cf.ThreadPoolExecutor(t.workers) as pool:
                 got = list(pool.map(lambda b: len(_image_job(b, t, role.get(c, Role.IMAGE))[0]), raw))
             out += src * sum(got) / max(sum(len(b) for b in raw), 1)
@@ -651,9 +726,7 @@ def _estimate(rep: PrimeReport, seq: Sequence[tuple[str, int, int, int, int | No
             if isinstance(t, Video):
                 rep.notes.append(f"estimate: {c} counted at its source size (video encodes are not sampled)")
             out += src
-    b_first = np.asarray(first, np.int64)
-    b_len = np.asarray([q[3] for q in seq], np.int64)
-    s_first, s_rows, _, _ = _shards.cut_shards(b_first, b_len, n, group_rows, file_mb << 20)
+    s_first, s_rows, _, _ = _shards.cut_shards(bt.first, bt.len, n, group_rows, file_mb << 20)
     groups = [min(group_rows, int(r) - g0) for r in s_rows.tolist() for g0 in range(0, int(r), group_rows)]
     rep.estimated_out_bytes = int(out)
     rep.estimated_stored_bytes = int(out) + _shards.framing_bytes(len(cols), groups, len(s_first))
