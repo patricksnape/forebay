@@ -38,6 +38,10 @@ def test_forwarded_to_lane_args(tmp_path):
     remote = fb.Pipeline(fb.Plan(fb.Dataset("s3://b/x"), batch=2)).tensor("x", fb.DType.FLOAT32, (4,))
     assert "tensor.remote_staged_mb" in default_grid(remote)
     assert default_grid(remote)["io.io_limit"] == [16, 32, 64, 128] and "io.io_limit" not in default_grid(pipe)
+    # (inline_first: bools, which the lanes take as is; local sources only)
+    assert default_grid(pipe)["io.inline_first"] == [False, True] and "io.inline_first" not in default_grid(remote)
+    assert all(type(v) is bool for v in default_grid(pipe)["io.inline_first"])
+    assert fb.Tuning().with_knob("io.inline_first", True).as_kw()["inline_first"] is True
 
 
 def test_loader_knobs_override(tmp_path):

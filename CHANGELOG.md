@@ -39,6 +39,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `forebay.tune` also tries `io.inline_first` (on or off) for local sources, where reading page-cache hits on the
+  calling task instead of a task of their own depends on the machine.
 - Mosaic returns a batch's output boxes and classes from Rust packed, and splits them into the per-image arrays in
   one call of the array library, instead of a copy and a wrap per image: its Python per batch of 64 images fell from
   about 1.7 ms to 0.35 ms (Ryzen 5 3600).

@@ -541,6 +541,10 @@ def default_grid(pipe: "Pipeline") -> dict[str, list[int]]:
         g["io.io_limit"] = [16, 32, 64, 128]
     g["io.io_threads"] = [1, 2, 4, 6, 8]
     g["io.part_mb"] = [1, 2, 8, 32]
+    if not remote:
+        # (Page-cache hits read inline instead of on a task of their own: within run-to-run noise on a 6-core
+        # Ryzen's image lane, so measured per machine.)
+        g["io.inline_first"] = [False, True]
     return g
 
 
