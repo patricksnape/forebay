@@ -39,10 +39,10 @@ All notable changes to forebay are recorded here. The format follows
   and peaks at 133 MB (`bench/prime_memory.py`, one machine).
 - A manifest records the digest of its rows' keys when it is written, and a checkpoint's plan fingerprint reads it
   instead of hashing every key in Python.
-- Planning a prime runs no per-row Python: the blob table is built with sorts, and the plan order views the epoch
-  a million samples at a time. On a million rows, `prime(dry_run=True)` peaks at 269 MB above import instead of
-  474 MB and takes 1.95 seconds instead of 5.0; on ten million, 1.9 GB and 44 seconds (`bench/prime_memory.py`,
-  one machine).
+- Planning a prime runs in Rust with no per-row Python: the lane planner gives the plan order, a million samples at
+  a time in parallel with a bit per row, and the blob table is one sort of packed keys on the manifest's arrays in
+  place. On a million rows, `prime(dry_run=True)` peaks at 164 MB above import instead of 474 MB; on ten million,
+  1.4 GB and 18 seconds (`bench/prime_memory.py`, one machine).
 - `batch["crop"]` and `batch["flip"]` are replayed from each image's size as its decode read it from the header,
   so they are the boxes the decoder applied even where the manifest records other sizes or none (packs,
   datasets without `width` and `height`). They are NaN only for an item that failed to decode.

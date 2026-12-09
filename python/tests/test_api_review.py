@@ -317,3 +317,16 @@ def test_the_row_key_digest_is_recorded_when_the_manifest_is_written(ds):
     meta = M.read_meta(M.manifest_path(ds.uri + "/_forebay"))
     keys = fb.row_keys(ds)
     assert meta["row_keys"] == f"{len(keys)} rows, keys {_fingerprint(keys)}"
+
+
+def test_the_planners_first_use_order_matches_the_plan_view(ds):
+    from forebay.priming import _plan_order
+
+    for shuffle in (fb.Shuffle.GLOBAL, fb.Shuffle.NONE, fb.Runs(4)):
+        for p in (fb.Pipeline(fb.Plan(ds, batch=4, seed=1, shuffle=shuffle)).image(),
+                  fb.Pipeline(fb.Plan(ds, batch=4, seed=1, shuffle=shuffle)).image().tensor("mask", fb.DType.UINT8,
+                                                                                            (16, 16))):
+            a, b = p.epoch_bounds(0)
+            rows = p.plan_view(steps=b - a, start=a).samples["row"].tolist()
+            want = list(dict.fromkeys(rows)) + [r for r in range(16) if r not in set(rows)]
+            assert _plan_order(p, 16).tolist() == want, shuffle

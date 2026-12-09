@@ -1621,6 +1621,27 @@ impl ImagePlanner {
         Ok(ImagePlanner { planner, len })
     }
 
+    /// The rows in the order steps `[start, end)` first plan them, then the rest of `0..n`
+    /// (`forebay.priming`'s plan order), as an int64 buffer: `chunk` steps at a time, the GIL released.
+    fn first_use_order<'py>(
+        &self,
+        py: Python<'py>,
+        n: u64,
+        start: u64,
+        end: u64,
+        chunk: u64,
+    ) -> PyResult<Bound<'py, PyByteArray>> {
+        crate::prime::first_use_buffer(py, n, start, end, chunk, |s, k| {
+            let st = self.planner.tables(Some(s), k, None).0;
+            Ok(st
+                .row
+                .iter()
+                .zip(&st.rows)
+                .flat_map(|(&r, &c)| r..r + c as u64)
+                .collect())
+        })
+    }
+
     /// Steps [start, start + steps) (start: the configured start step if None), with `shuffle`
     /// (default: the configured one): (samples, steps) as dicts of column lists. samples: step,
     /// slot, position, epoch, unit, row, rows, label, bytes. steps: step, merge_group (first step of
@@ -2058,6 +2079,24 @@ impl VideoPlanner {
             .map_err(err)?;
         let len = planner.len();
         Ok(VideoPlanner { planner, len })
+    }
+
+    /// The rows in the order steps `[start, end)` first plan them, then the rest of `0..n`
+    /// (`forebay.priming`'s plan order), as an int64 buffer: `chunk` steps at a time, the GIL released.
+    fn first_use_order<'py>(
+        &self,
+        py: Python<'py>,
+        n: u64,
+        start: u64,
+        end: u64,
+        chunk: u64,
+    ) -> PyResult<Bound<'py, PyByteArray>> {
+        crate::prime::first_use_buffer(py, n, start, end, chunk, |s, k| {
+            self.planner
+                .tables(Some(s), k, false, None, 0)
+                .map(|t| t.0.row)
+                .map_err(|e| e.to_string())
+        })
     }
 
     /// (samples, steps) of steps [start, start + steps) as dicts of column lists.
@@ -2557,6 +2596,21 @@ impl TensorPlanner {
             .map_err(err)?;
         let len = planner.len();
         Ok(TensorPlanner { planner, len })
+    }
+
+    /// The rows in the order steps `[start, end)` first plan them, then the rest of `0..n`
+    /// (`forebay.priming`'s plan order), as an int64 buffer: `chunk` steps at a time, the GIL released.
+    fn first_use_order<'py>(
+        &self,
+        py: Python<'py>,
+        n: u64,
+        start: u64,
+        end: u64,
+        chunk: u64,
+    ) -> PyResult<Bound<'py, PyByteArray>> {
+        crate::prime::first_use_buffer(py, n, start, end, chunk, |s, k| {
+            Ok(self.planner.tables(Some(s), k, None).0.row)
+        })
     }
 
     /// (samples, steps) of steps [start, start + steps) as dicts of column lists.
@@ -3435,6 +3489,21 @@ impl AudioPlanner {
             .map_err(err)?;
         let len = planner.len();
         Ok(AudioPlanner { planner, len })
+    }
+
+    /// The rows in the order steps `[start, end)` first plan them, then the rest of `0..n`
+    /// (`forebay.priming`'s plan order), as an int64 buffer: `chunk` steps at a time, the GIL released.
+    fn first_use_order<'py>(
+        &self,
+        py: Python<'py>,
+        n: u64,
+        start: u64,
+        end: u64,
+        chunk: u64,
+    ) -> PyResult<Bound<'py, PyByteArray>> {
+        crate::prime::first_use_buffer(py, n, start, end, chunk, |s, k| {
+            Ok(self.planner.tables(Some(s), k, None).0.row)
+        })
     }
 
     /// (samples, steps) of steps [start, start + steps) as dicts of column lists.

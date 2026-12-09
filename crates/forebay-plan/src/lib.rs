@@ -13,6 +13,7 @@ pub mod mesh;
 pub mod order;
 pub mod philox;
 pub mod plan;
+pub mod prime;
 pub mod sampler;
 pub mod shuffle;
 #[cfg(feature = "arrow")]

@@ -8,6 +8,7 @@ mod encode;
 mod engine;
 mod host;
 mod index;
+mod prime;
 mod sql;
 mod table;
 mod text;
@@ -29,5 +30,6 @@ fn _forebay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     cuda::register(m)?;
     engine::register(m)?;
     cpu_stages::register(m)?;
+    prime::register(m)?;
     Ok(())
 }

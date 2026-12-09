@@ -311,13 +311,18 @@ def _plan_order(pipe: "Pipeline", n: int) -> I64:
     """Rows in the order the plan's epoch 0 reads them (first use), then the never-used ones.
 
     The global sequence, whichever rank asks: the plan with one rank, whose steps hold every rank's samples, so
-    every rank lays out the same prime. The epoch is viewed `_ORDER_CHUNK` samples at a time, with a byte per row
-    for the rows already placed, so memory is the order itself plus a chunk."""
+    every rank lays out the same prime. The lane planner walks the epoch `_ORDER_CHUNK` samples at a time in Rust,
+    with a bit per row for the rows already placed (patch and Python-stage pipelines: their plan views, with a byte
+    per row), so memory is the order itself plus a chunk."""
     from dataclasses import replace
 
     whole = replace(pipe, plan=replace(pipe.plan, rank=(1, 0)))
     a, b = whole.epoch_bounds(0)
     step = max(1, _ORDER_CHUNK // max(whole.plan.batch, 1))
+    lanes = whole._lane_subs() if whole._more_images or (whole._tensors and whole._image is not None) else []
+    planner = (lanes[0][1] if lanes else whole)._planner()  # (several lanes plan the same rows: the first)
+    if hasattr(planner, "first_use_order"):  # (in Rust: the planner's steps, a bit per row)
+        return np.frombuffer(planner.first_use_order(n, a, b, step), np.int64)
     seen = np.zeros(n, bool)
     parts: list[I64] = []
     for s0 in range(a, b, step):
@@ -629,73 +634,26 @@ def _blob_table(perm: I64, cols: Sequence[str], loc: Mapping[str, tuple[NDArray,
                 transcode: "Mapping[str, Image | Video]", derived: Mapping[str, str], videos: set[str]) -> _Blobs:
     """The unique blobs of the primed rows `perm`, and each row's blob per column.
 
-    Blobs are numbered in first-use order: rows in the new order, a row's columns together. A blob is its bytes' range and its transcode (not its column: a frame used as img2 and as the next pair's
-    img1 is one blob; a raw and a transcoded copy of the same bytes are two). A video's index column is rebuilt
-    from its video's new encode, so it is keyed by that video's blob. Sorts, no per-row Python: memory is a few
-    int64 arrays per (row, column)."""
-    n, k = len(perm), len(cols)
+    Blobs are numbered in first-use order: rows in the new order, a row's columns together. A blob is its bytes'
+    range and its transcode (not its column: a frame used as img2 and as the next pair's img1 is one blob; a raw and
+    a transcoded copy of the same bytes are two). A video's index column is rebuilt from its video's new encode, so
+    it is keyed by that video's blob. Computed in Rust (`forebay_plan::prime::blob_table`) on the arrays in place."""
+    from forebay import _forebay
+
     groups: dict[str, int] = {}
-    gid = [groups.setdefault(repr(transcode.get(c)), len(groups)) for c in cols]
-    plain = [i for i, c in enumerate(cols) if c not in derived]
-    # Each entry (row, column) of a plain column, in write order e = new * k + column.
-    e = (np.arange(n, dtype=np.int64)[:, None] * k + np.asarray(plain, np.int64)[None, :]).reshape(-1)
-    ci = np.tile(np.asarray(plain, np.int64), n)
-    o = np.stack([loc[cols[i]][0][perm] for i in plain], 1).reshape(-1).astype(np.int64)
-    off = np.stack([loc[cols[i]][1][perm] for i in plain], 1).reshape(-1).astype(np.int64)
-    ln = np.stack([loc[cols[i]][2][perm] for i in plain], 1).reshape(-1).astype(np.int64)
-    g = np.asarray(gid, np.int64)[ci]
-    order = np.lexsort((e, ln, off, o, g))  # (by key, then write order: each run's first entry is its first use)
-    ks = (g[order], o[order], off[order], ln[order])
-    new = np.ones(len(order), bool)
-    new[1:] = np.any([x[1:] != x[:-1] for x in ks], axis=0)
-    key_of = np.empty(len(order), np.int64)  # each entry's key (a provisional id, in key order)
-    key_of[order] = np.cumsum(new) - 1
-    key_first = order[new]  # each key's first entry (an index into the entries)
-    src_bytes = int(ln.sum())
-    del order, ks, new
-    # A derived index column: keyed by its row's video key (one blob per video blob, whichever index column),
-    # numbered after the plain keys.
-    nk = len(key_first)
-    kp = key_of.reshape(n, len(plain))
-    d_key: dict[str, NDArray] = {}
-    d_first = np.zeros(0, np.int64)
-    if derived:
-        dcols = list(derived)
-        vkey = np.concatenate([kp[:, plain.index(cols.index(derived[c]))] for c in dcols])
-        de = np.concatenate([np.arange(n, dtype=np.int64) * k + cols.index(c) for c in dcols])
-        u, inv = np.unique(vkey, return_inverse=True)
-        d_first = np.full(len(u), np.iinfo(np.int64).max, np.int64)
-        np.minimum.at(d_first, inv, de)
-        for j, c in enumerate(dcols):
-            d_key[c] = nk + inv[j * n:(j + 1) * n]
-            src_bytes += int(loc[c][2][perm].sum())
-    # Number every key by its first use in write order.
-    first_e = np.concatenate([e[key_first], d_first])
-    uid_of_key = np.empty(len(first_e), np.int64)
-    rank = np.argsort(first_e, kind="stable")
-    uid_of_key[rank] = np.arange(len(first_e), dtype=np.int64)
-    refs: dict[str, I64] = {}
-    for j, i in enumerate(plain):
-        refs[cols[i]] = uid_of_key[kp[:, j]]
-    for c in derived:
-        refs[c] = uid_of_key[d_key[c]]
-    fe = first_e[rank]  # each blob's first entry, in uid order
-    col = fe % k
-    first = fe // k
-    obj = np.empty(len(fe), np.int64)
-    boff = np.empty(len(fe), np.int64)
-    blen = np.empty(len(fe), np.int64)
-    vu = np.full(len(fe), -1, np.int64)
-    for i, c in enumerate(cols):
-        m = col == i
-        rows = perm[first[m]]
-        obj[m], boff[m], blen[m] = loc[c][0][rows], loc[c][1][rows], loc[c][2][rows]
-        if c in derived:
-            vu[m] = refs[derived[c]][first[m]]
-    srow = np.full(len(fe), -1, np.int64)
-    vid = np.isin(col, [cols.index(c) for c in videos])
-    srow[vid] = perm[first[vid]]
-    return _Blobs(col=col, obj=obj, off=boff, len=blen, vu=vu, first=first, srow=srow, refs=refs, src_bytes=src_bytes)
+    spec: list[tuple[NDArray, NDArray, NDArray, int, int, bool]] = []
+    for c in cols:
+        o, off, ln = (np.ascontiguousarray(a, np.int64) for a in loc[c])
+        spec.append((o, off, ln, groups.setdefault(repr(transcode.get(c)), len(groups)),
+                     cols.index(derived[c]) if c in derived else -1, c in videos))
+    t = _forebay.prime_blob_table(np.ascontiguousarray(perm, np.int64), spec)
+
+    def a(b: bytearray) -> I64:
+        return np.frombuffer(b, np.int64)
+
+    return _Blobs(col=a(t["col"]), obj=a(t["obj"]), off=a(t["off"]), len=a(t["len"]), vu=a(t["vu"]),
+                  first=a(t["first"]), srow=a(t["srow"]), refs={c: a(r) for c, r in zip(cols, t["refs"])},
+                  src_bytes=int(t["src_bytes"]))
 
 
 def _estimate(rep: PrimeReport, bt: "_Blobs", n: int, cols: Sequence[str], transcode: "Mapping[str, Image | Video]",
