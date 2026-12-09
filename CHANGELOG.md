@@ -39,6 +39,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `.python(fn)`: `sample["rng"]` is each worker thread's NumPy generator, set from the sample's seed just before the
+  call, instead of a new generator per sample (1.6 µs instead of 10 µs per sample, on the submitting thread no
+  longer). Draw from it during the call. Its draws for a given seed differ from before.
 - The text ops (`Choice`, `Longest`, `TagShuffle`, `TagDropout`, `CaptionDropout`) run in Rust on the column's
   memory-mapped strings, with forebay's keyed draws instead of a NumPy generator per item. A batch of 256 captions
   with four ops takes 0.26 ms instead of 22 ms (Ryzen 5 3600). The same seed now gives different captions than

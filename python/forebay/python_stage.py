@@ -9,8 +9,9 @@ with `threads`.
 
 A sample is a dict:
 - "row", "position", "epoch", "copy": where the plan put it;
-- "seed" and "rng" (numpy Generator seeded with it): deterministic per use, the same for any
-  thread count, rank layout or resume; draw augmentations from it;
+- "seed" and "rng" (a numpy Generator set from it): deterministic per use, the same for any
+  thread count, rank layout or resume; draw augmentations from it during the call (each worker thread
+  has one generator, set again for every sample it runs);
 - one key per read blob column: a zero-copy read-only view of forebay's read buffer (blobs=forebay.Blobs.VIEW,
   default: memoryview(x), np.frombuffer(x, np.uint8), cv2.imdecode(np.frombuffer(x, np.uint8), ..)
   read it in place; bytes(x) copies; keep bytes(x), not x, beyond the sample) or bytes
@@ -40,6 +41,10 @@ if TYPE_CHECKING:
 
     from forebay import Pipeline, _DeviceArg, _forebay, _Lane
     from forebay.plan_view import PlanView
+
+#: The PCG64 state of a sample's generator is (seed, seed ^ _SEED_MIX), with the fixed odd increment _PCG_INC.
+_SEED_MIX = 0x9E3779B97F4A7C15
+_PCG_INC = 0xDA3E39CB94B95BDB5851F42D4C957F2D
 
 #: What fn receives: a dict of the keys above (row, position, epoch, copy, seed, rng, read, blob columns,
 #: fields): values of many types (Any: user code reads them by key).
@@ -201,8 +206,19 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
     th = threading.Thread(target=reader, name="forebay-python-read", daemon=True)
     th.start()
 
+    local = threading.local()
+
     def call(sample: Sample) -> _Result:
         t = time.perf_counter()
+        # This thread's generator, set from the sample's seed: setting a bit generator's state costs about a
+        # tenth of making a seeded Generator.
+        g = getattr(local, "rng", None)
+        if g is None:
+            g = local.rng = np.random.Generator(np.random.PCG64(0))
+        seed = int(sample["seed"])
+        g.bit_generator.state = {"bit_generator": "PCG64", "has_uint32": 0, "uinteger": 0,
+                                 "state": {"state": (seed << 64) | (seed ^ _SEED_MIX), "inc": _PCG_INC}}
+        sample["rng"] = g
         try:
             return spec.fn(sample), None
         except Exception as e:  # noqa: BLE001 (user code)
@@ -227,8 +243,7 @@ def iter_python(pipe: Pipeline, lanes: list[_Lane]) -> Generator[tuple[int, Any]
         s, uses, blobs = item
         futs = []
         for (row, position, epoch, copy, seed), b in zip(uses, blobs):
-            smp = {"row": row, "position": position, "epoch": epoch, "copy": copy, "seed": seed,
-                   "rng": np.random.Generator(np.random.PCG64(seed)), "read": read}
+            smp = {"row": row, "position": position, "epoch": epoch, "copy": copy, "seed": seed, "read": read}
             smp.update(zip(cols, b))
             if fields:
                 for k, (v, _) in fields.items():

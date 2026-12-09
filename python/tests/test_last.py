@@ -171,3 +171,24 @@ def test_plan_view_shows_partial_batches(root):
     assert sorted(v.samples["row"][v.samples["epoch"] == 0].tolist()) == list(range(N))
     d = _pipe(root, fb.Last.DROP).plan_view(14)
     assert np.bincount(d.samples["step"]).tolist() == [8] * 14
+
+
+def test_python_rng_is_per_use_whatever_the_threads(root):
+    """`sample["rng"]` (each worker thread's generator, set from the sample's seed) draws the same per use for any
+    thread count, and differently per use."""
+    def draws(threads):
+        p = (fb.Pipeline(fb.Plan(fb.Dataset(root), batch=B, seed=5))
+             .python(lambda s: {"u": s["rng"].random(4)})
+             .tuned(fb.Tuning(python=fb.tuning.Python(threads=threads))))
+        out = {}
+        it = iter(p)
+        for step, b in it:
+            for pos, u in zip(b["position"], b["u"]):
+                out[int(pos)] = tuple(np.asarray(u).tolist())
+            if step == 3:
+                break
+        it.close()
+        return out
+
+    one, many = draws(1), draws(4)
+    assert one == many and len(set(one.values())) == len(one)

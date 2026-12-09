@@ -122,9 +122,9 @@ forebay: {'img': ((32, 32, 32, 3), 'torch.uint8', 'cuda'), 'label': ((32,), 'tor
 Differences to know:
 
 - The function receives bytes that you did not open. `sample["image"]` is a read-only view of forebay's
-  read buffer, and `bytes(x)` keeps a copy. `sample["rng"]` is a NumPy generator seeded per sample, and it is
-  deterministic for any thread count, rank layout or resume. Use it instead of the global RNG; there is no
-  `worker_init_fn`.
+  read buffer, and `bytes(x)` keeps a copy. `sample["rng"]` is a NumPy generator set from the sample's seed, and it is
+  deterministic for any thread count, rank layout or resume. Draw from it during the call instead of the global
+  RNG; there is no `worker_init_fn`.
 - The function runs in threads, not processes, so pure-Python work serialises on the GIL. Libraries that
   release the GIL, such as PIL decoding, OpenCV and NumPy, scale with the thread count set in
   `forebay.tuning.Python`. `explain()` says when the function's threads are the limit. The built-in lanes
