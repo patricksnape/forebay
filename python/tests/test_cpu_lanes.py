@@ -269,7 +269,7 @@ def test_audio_cpu_equals_gpu(ads, mode):
         assert list(a["row"]) == list(b["row"])
 
 
-# The tensor lane: chunks copied straight into host batch buffers.
+# The tensor lane: items read straight into host batch buffers.
 
 @pytest.fixture(scope="module")
 def tds(tmp_path_factory):
@@ -316,6 +316,35 @@ def test_tensor_lane_on_cpu(tds, window):
     for b in bs:
         assert b["failures"] == 0
         _check_tensors(b)
+
+
+def test_tensor_lane_on_cpu_failed_reads_zero_their_slots(tmp_path):
+    """Items read straight into reused host batch slots: an item whose file is cut short (failing after some of its
+    parts landed) or missing comes back all zero and counted, and every other slot holds exactly its row."""
+    paths = []
+    for i in range(16):
+        p = tmp_path / f"t{i:02d}.bin"
+        np.full((256, 1024), i + 1, np.float32).tofile(p)
+        paths.append(str(p))
+    fb.index.table(str(tmp_path / "ds"), {"t": paths, "label": list(range(16))}, files={"t": fb.index.File()})
+    os.truncate(paths[3], (1 << 20) // 2 + 100)  # (1 MiB items read as four 256 KiB parts: two land, two fail)
+    os.remove(paths[5])
+    tuning = fb.Tuning(io=fb.tuning.IO(part_mb=0.25))
+    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path / "ds")), batch=4, seed=1))
+            .tensor("t", fb.DType.FLOAT32, (256, 1024)).to_numpy(tuning=tuning, max_failures=100))
+    failed = 0
+    it = iter(pipe)
+    for _ in range(8):  # (each batch checked and released, so its slots are refilled by later batches)
+        _, b = next(it)
+        rows = np.asarray(b["row"])
+        bad = np.isin(rows, [3, 5])
+        assert b["failures"] == bad.sum()
+        for t, row, f in zip(b["t"], rows, bad):
+            assert (t == (0 if f else row + 1)).all(), row
+        failed += bad.sum()
+        del b
+    it.close()
+    assert failed == 4  # (two epochs of 16 rows)
 
 
 def test_tensor_lane_no_cuda_and_torch_cpu(tds):

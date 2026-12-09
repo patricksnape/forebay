@@ -41,6 +41,45 @@ async fn run_many(s: &Scheduler, reads: Vec<Read>, conc: usize) {
         .await;
 }
 
+/// `read_into` fills the caller's buffer (here one piece of a separate arena, as a batch slot would be) in parts,
+/// takes none of the scheduler's own memory, and reports a range past the object's end as an error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn read_into_fills_the_callers_buffer_in_parts() {
+    let cfg = Config {
+        part_size: 64 << 10,
+        ..Default::default()
+    };
+    let sim = SimConfig {
+        object_size: 1 << 20,
+        ..fast_sim()
+    };
+    let (s, store) = sched(sim, cfg, 1);
+    let batch = Arena::heap(4 << 20);
+    let mut whole = batch.alloc(3 << 20).await.unwrap();
+    for (len, at) in [(1usize, 0u64), (65_537, 100), (300_000, 7_000)] {
+        let dst = whole.split_to(1 << 20).split_to(len);
+        let b = s
+            .read_into(Read::new("a", at..at + len as u64), dst)
+            .await
+            .unwrap();
+        assert_eq!(&b[..], &expected("a", at, len)[..], "len {len}");
+    }
+    assert_eq!(s.arena().stats().used, 0, "no scheduler memory used");
+    let st = s.stats();
+    assert_eq!((st.requests, st.failures), (3, 0));
+    assert_eq!(store.counters.requests.load(Ordering::Relaxed), st.parts);
+    assert!(st.parts > 3, "large reads were split: {st}");
+    // Past the end: some parts fail, and the call returns only once every part has finished.
+    let past = (1u64 << 20) - 1000..(1 << 20) + (255 << 10);
+    let dst = batch
+        .alloc(past.end as usize - past.start as usize)
+        .await
+        .unwrap();
+    let e = s.read_into(Read::new("a", past), dst).await.unwrap_err();
+    assert_eq!(e.kind, ErrorKind::NotFound);
+    assert_eq!(s.stats().failures, 1);
+}
+
 fn random_reads(n: usize, len: u64, objects: usize, seed: u64) -> Vec<Read> {
     let mut x = seed | 1;
     (0..n)

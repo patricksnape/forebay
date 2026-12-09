@@ -533,11 +533,50 @@ enum Msg {
     Begin { step: u64, outs: Vec<Out> },
 }
 
-/// Host batches (Device::Cpu): each pending step's buffer address per tensor, recorded by the IO task before the
-/// step's reads start, so the IO threads copy each chunk into place as its read completes (in parallel) instead of
-/// one copier thread copying them all. The copier removes a step once it is complete. Each copy holds its region,
-/// so a copy still running when the lane is dropped writes into memory that is still there.
-type HostDsts = Arc<std::sync::Mutex<std::collections::HashMap<u64, Vec<Arc<PinnedRegion>>>>>;
+/// Host batches (Device::Cpu): each pending step's slots, per tensor then per slot, made by the IO task before the
+/// step's reads start. Each item reads straight into its slot (`Scheduler::read_into`), so the bytes land in the
+/// batch with no staging copy, and the copier only counts them. The copier removes a step once it is complete.
+type HostDsts =
+    Arc<std::sync::Mutex<std::collections::HashMap<u64, Vec<Vec<Option<forebay_core::BufMut>>>>>>;
+
+/// A host batch region lent to a one-step arena, which splits it into the step's slots.
+struct BatchRegion(Arc<PinnedRegion>);
+
+// SAFETY: a PinnedRegion is GRANULE-aligned, never moves, and is valid while the Arc lives. During the step the
+// region is written only through the arena's slot pieces, or by the copier in ranges no live piece covers (the
+// unread rest of a short item; a failed item's slot after its read returned). The consumer reads it only after
+// the copier counted every slot, when no piece is left.
+unsafe impl Region for BatchRegion {
+    fn as_ptr(&self) -> *mut u8 {
+        self.0.as_ptr()
+    }
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+/// The slots of a host batch, per tensor then per slot (None for device batches).
+fn host_slots(
+    outs: &[Out],
+    specs: &[TensorSpec],
+    batch: usize,
+) -> Option<Vec<Vec<Option<forebay_core::BufMut>>>> {
+    outs.iter()
+        .zip(specs)
+        .map(|(o, s)| {
+            let Out::Host(r) = o else { return None };
+            let tb = s.bytes();
+            let arena = forebay_core::Arena::new(BatchRegion(r.clone()));
+            let mut whole = arena.alloc_blocking(tb * batch).ok()?;
+            assert_eq!(
+                whole.as_ptr(),
+                r.as_ptr() as *const u8,
+                "slot 0 at the region's start"
+            );
+            Some((0..batch).map(|_| Some(whole.split_to(tb))).collect())
+        })
+        .collect()
+}
 
 /// One tensor's batch buffer: pooled device memory, or a host region (Device::Cpu).
 enum Out {
@@ -895,7 +934,7 @@ impl TensorLane {
         };
         let (sched2, plan2) = (sched.clone(), plan.clone());
         let (outs2, chunk_tx2) = (outs.clone(), chunk_tx.clone());
-        let host_dsts2 = host_dsts.clone();
+        let (host_dsts2, specs2) = (host_dsts.clone(), specs.clone());
         let rank = cfg.rank;
         let io = if let Some(wp) = window.clone() {
             let (locs3, objects3, specs3) = (locs.clone(), objects.clone(), specs.clone());
@@ -969,7 +1008,12 @@ impl TensorLane {
                     .then(move |q| {
                         // A step's buffers before its first item (in step order; waits for the consumer
                         // to release one, which never needs the copier).
-                        let (o, tx, dsts) = (outs2.clone(), chunk_tx2.clone(), host_dsts2.clone());
+                        let (o, tx, dsts, specs0) = (
+                            outs2.clone(),
+                            chunk_tx2.clone(),
+                            host_dsts2.clone(),
+                            specs2.clone(),
+                        );
                         async move {
                             if q % b == 0 {
                                 // On a blocking thread, awaited: the IO task keeps polling the
@@ -980,16 +1024,10 @@ impl TensorLane {
                                     .and_then(|r| r);
                                 match outs {
                                     Ok(outs) => {
-                                        // Host batches: where this step's chunks go, before any is read.
-                                        let host: Option<Vec<Arc<PinnedRegion>>> = outs
-                                            .iter()
-                                            .map(|o| match o {
-                                                Out::Host(r) => Some(r.clone()),
-                                                Out::Cuda(_) => None,
-                                            })
-                                            .collect();
-                                        if let Some(ptrs) = host {
-                                            dsts.lock().unwrap().insert(q / b, ptrs);
+                                        // Host batches: this step's slots, before any item is read.
+                                        if let Some(slots) = host_slots(&outs, &specs0, b as usize)
+                                        {
+                                            dsts.lock().unwrap().insert(q / b, slots);
                                         }
                                         let _ = tx.send(Msg::Begin { step: q / b, outs }).await;
                                     }
@@ -1043,76 +1081,41 @@ impl TensorLane {
                                 if len == 0 {
                                     return head.boxed();
                                 }
-                                let body = sched
-                                    .read_stream(
-                                        Read::new(
-                                            objects[o as usize].clone(),
-                                            off..off + len as u64,
-                                        ),
-                                        opts.clone(),
-                                    )
-                                    .then({
-                                        // Host batches: each chunk copied into place on a blocking thread as
-                                        // its read completes (several items' copies at once); after a failed
-                                        // read the item's later chunks are not copied, so its slot stays zero.
-                                        let (dsts, tb) = (host_dsts.clone(), s.bytes());
-                                        let mut failed = false;
-                                        move |c| {
-                                            let dst = dsts
-                                                .lock()
-                                                .unwrap()
-                                                .get(&step)
-                                                .map(|p| p[col].clone());
-                                            let msg = match c {
-                                                Err(_) => {
-                                                    failed = true;
-                                                    Ok(Msg::Fail { step, slot, col })
-                                                }
-                                                Ok(c) => {
-                                                    let at = (c.offset - off) as usize;
-                                                    match dst {
-                                                        Some(_) if failed => Err(None),
-                                                        Some(base) => Err(Some((base, at, c.buf))),
-                                                        None => Ok(Msg::Chunk {
-                                                            step,
-                                                            slot,
-                                                            col,
-                                                            at,
-                                                            buf: c.buf,
-                                                        }),
-                                                    }
-                                                }
-                                            };
-                                            async move {
-                                                match msg {
-                                                    Ok(m) => Some(m),
-                                                    Err(None) => None,
-                                                    Err(Some((region, at, buf))) => {
-                                                        let n =
-                                                            buf.len().min(tb.saturating_sub(at));
-                                                        let off = slot * tb + at;
-                                                        tokio::task::spawn_blocking(move || {
-                                                            // SAFETY: [off, off + n) lies inside the host
-                                                            // batch region (slot `slot`, offset `at` < tb),
-                                                            // held here, which no other copy writes; the copier
-                                                            // hands the batch out only after counting these.
-                                                            unsafe {
-                                                                std::ptr::copy_nonoverlapping(
-                                                                    buf.as_ptr(),
-                                                                    region.as_ptr().add(off),
-                                                                    n,
-                                                                )
-                                                            }
-                                                        })
-                                                        .await
-                                                        .ok()?;
-                                                        Some(Msg::Copied { step, slot, col, n })
-                                                    }
-                                                }
+                                let read =
+                                    Read::new(objects[o as usize].clone(), off..off + len as u64);
+                                let slot_buf = host_dsts
+                                    .lock()
+                                    .unwrap()
+                                    .get_mut(&step)
+                                    .and_then(|t| t[col][slot].take());
+                                let body = match slot_buf {
+                                    // Host batch: read straight into the slot.
+                                    Some(mut dst) => {
+                                        let n = len as usize;
+                                        let dst = dst.split_to(n);
+                                        let sched = sched.clone();
+                                        futures::stream::once(async move {
+                                            match sched.read_into(read, dst).await {
+                                                Ok(_) => Msg::Copied { step, slot, col, n },
+                                                Err(_) => Msg::Fail { step, slot, col },
                                             }
-                                        }
-                                    })
-                                    .filter_map(futures::future::ready);
+                                        })
+                                        .boxed()
+                                    }
+                                    None => sched
+                                        .read_stream(read, opts.clone())
+                                        .map(move |c| match c {
+                                            Ok(c) => Msg::Chunk {
+                                                step,
+                                                slot,
+                                                col,
+                                                at: (c.offset - off) as usize,
+                                                buf: c.buf,
+                                            },
+                                            Err(_) => Msg::Fail { step, slot, col },
+                                        })
+                                        .boxed(),
+                                };
                                 head.chain(body).boxed()
                             })
                             .collect();

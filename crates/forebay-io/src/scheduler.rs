@@ -1050,61 +1050,90 @@ impl Scheduler {
             }
         } else {
             // Split into parts; each part runs as its own task so body copies spread over workers.
-            let mut buf = self.alloc(len).await?;
-            let ps = self.0.cfg.part_size;
-            let mut pieces = Vec::with_capacity(len.div_ceil(ps));
-            let mut off = 0usize;
-            while !buf.is_empty() {
-                let n = ps.min(buf.len());
-                pieces.push((off, buf.split_to(n)));
-                off += n;
-            }
-            let handles: Vec<_> = pieces
-                .into_iter()
-                .map(|(off, p)| {
-                    let inner = self.0.clone();
-                    let obj = r.object.clone();
-                    let start = r.range.start + off as u64;
-                    let deadline = r.deadline;
-                    AbortOnDrop(tokio::spawn(async move {
-                        let r = fetch_part(inner, obj, start, p, deadline).await;
-                        (r, Instant::now())
-                    }))
-                })
-                .collect();
-            let mut whole: Option<BufMut> = None;
-            let mut err = None;
-            let mut done = t0;
-            for h in handles {
-                let r = match h.await {
-                    Ok((r, at)) => {
-                        done = done.max(at);
-                        r
-                    }
-                    Err(e) => Err(Error::new(ErrorKind::Fatal, format!("part task: {e}"))),
-                };
-                match r {
-                    Ok(p) => match &mut whole {
-                        None => whole = Some(p),
-                        Some(w) => {
-                            if w.unsplit(p).is_err() {
-                                err.get_or_insert(Error::new(
-                                    ErrorKind::Fatal,
-                                    "parts not adjacent",
-                                ));
-                            }
+            let buf = self.alloc(len).await?;
+            self.fetch_parts(r, buf).await
+        };
+        self.account(len, t0, res)
+    }
+
+    /// Read `r` into `dst`, the caller's buffer of exactly `r.len()` bytes (for instance a slot of an output
+    /// batch, so the bytes land where they are used without a second copy). Bypasses the cache. Split into
+    /// parts of at most `part_size` like any read; every part has finished, or failed, when this returns.
+    pub async fn read_into(&self, r: Read, dst: BufMut) -> Result<BufMut, Error> {
+        assert_eq!(dst.len(), r.len(), "read_into: destination length");
+        let t0 = Instant::now();
+        self.0.c.requests.fetch_add(1, Ordering::Relaxed);
+        let len = r.len();
+        if len == 0 {
+            return Ok(dst);
+        }
+        let res = self.fetch_parts(&r, dst).await;
+        self.account(len, t0, res)
+    }
+
+    /// Fetch `r` into `buf` as parts of at most `part_size`, each on its own task; returns the buffer whole
+    /// and when the last part completed.
+    async fn fetch_parts(&self, r: &Read, mut buf: BufMut) -> (Result<BufMut, Error>, Instant) {
+        let t0 = Instant::now();
+        let len = r.len();
+        let ps = self.0.cfg.part_size;
+        let mut pieces = Vec::with_capacity(len.div_ceil(ps));
+        let mut off = 0usize;
+        while !buf.is_empty() {
+            let n = ps.min(buf.len());
+            pieces.push((off, buf.split_to(n)));
+            off += n;
+        }
+        let handles: Vec<_> = pieces
+            .into_iter()
+            .map(|(off, p)| {
+                let inner = self.0.clone();
+                let obj = r.object.clone();
+                let start = r.range.start + off as u64;
+                let deadline = r.deadline;
+                AbortOnDrop(tokio::spawn(async move {
+                    let r = fetch_part(inner, obj, start, p, deadline).await;
+                    (r, Instant::now())
+                }))
+            })
+            .collect();
+        let mut whole: Option<BufMut> = None;
+        let mut err = None;
+        let mut done = t0;
+        for h in handles {
+            let r = match h.await {
+                Ok((r, at)) => {
+                    done = done.max(at);
+                    r
+                }
+                Err(e) => Err(Error::new(ErrorKind::Fatal, format!("part task: {e}"))),
+            };
+            match r {
+                Ok(p) => match &mut whole {
+                    None => whole = Some(p),
+                    Some(w) => {
+                        if w.unsplit(p).is_err() {
+                            err.get_or_insert(Error::new(ErrorKind::Fatal, "parts not adjacent"));
                         }
-                    },
-                    Err(e) => {
-                        err.get_or_insert(e);
                     }
+                },
+                Err(e) => {
+                    err.get_or_insert(e);
                 }
             }
-            match err {
-                Some(e) => (Err(e), done),
-                None => (Ok(whole.expect("at least one part")), done),
-            }
-        };
+        }
+        match err {
+            Some(e) => (Err(e), done),
+            None => (Ok(whole.expect("at least one part")), done),
+        }
+    }
+
+    fn account(
+        &self,
+        len: usize,
+        t0: Instant,
+        res: (Result<BufMut, Error>, Instant),
+    ) -> Result<BufMut, Error> {
         // Latency to when the transfer completed (inside the read's tasks), not to when this
         // caller got round to polling: a busy consumer no longer inflates it.
         let (res, done) = res;

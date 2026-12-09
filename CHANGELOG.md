@@ -39,9 +39,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
-- The tensor lane's CPU batches copy each chunk into place on the IO threads as its read completes, in parallel,
-  instead of on one copier thread. On a Ryzen 5 3600 with the data in the page cache, the lane went from 4.4 to
-  6.3 GB/s.
+- The tensor lane reads each item straight into its slot of a CPU batch, with no staging copy. On a Ryzen 5 3600
+  with the data in the page cache, the lane went from 4.4 to 8.9 GB/s, about the speed of reading those bytes into
+  fresh memory, and uses a fifth of the CPU time it did.
 - CPU pipelines whose stages are all forebay's own (`.transform` and the other built-in stages) run them two batches
   ahead on a helper thread, as GPU pipelines do: their native work releases the GIL. A CPU pipeline with
   RandomResizedCrop, HFlip, ColorJitter and Normalize and a 5 ms training step went from 128 to 196 steps per second.
